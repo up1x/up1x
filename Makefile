@@ -1,0 +1,40 @@
+# Tool versions. CI runs these targets too, so a version bump here applies
+# everywhere. Tools are built with the local Go toolchain, which keeps them
+# able to read code that needs the newest Go release.
+GOLANGCI_LINT_VERSION := v2.16.0
+GOVULNCHECK_VERSION := v1.11.0
+
+GOLANGCI_LINT := go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)
+GOVULNCHECK := go run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION)
+
+# Directory of every Go module in the repository.
+MODULES := .
+
+# each runs a command in every module directory and stops at the first
+# failure.
+each = for m in $(MODULES); do (cd $$m && $(1)) || exit 1; done
+
+.PHONY: check tidy lint vet test vulncheck fmt
+
+# check is the gate for every change: tidy modules, lint (including
+# formatting), vet, race-enabled tests, and known vulnerabilities.
+check: tidy lint vet test vulncheck
+
+tidy:
+	@$(call each,go mod tidy -diff)
+
+lint:
+	@$(call each,$(GOLANGCI_LINT) run ./...)
+
+vet:
+	@$(call each,go vet ./...)
+
+test:
+	@$(call each,go test -race ./...)
+
+vulncheck:
+	@$(call each,$(GOVULNCHECK) ./...)
+
+# fmt rewrites files with the configured formatters.
+fmt:
+	@$(call each,$(GOLANGCI_LINT) fmt ./...)
