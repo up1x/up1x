@@ -57,7 +57,9 @@ and `plugin`/`plugins`.
   | `metadata.ownership` | `managed`, `observed` |
 
 - **Overlays.** `target` names its objects by exactly one of `name` and
-  `labelSelector`. `patch` is a JSON Merge Patch
+  `labelSelector`. An object matches a selector when it declares every
+  label of the selector, so an empty selector matches every object of the
+  kind. `patch` is a JSON Merge Patch
   ([RFC 7396](https://www.rfc-editor.org/rfc/rfc7396)) of `spec`,
   `metadata.labels` and `metadata.annotations` only. A label in the patch
   is a string and never `null`, since an Overlay only adds labels, and no
