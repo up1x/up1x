@@ -56,6 +56,13 @@ and `plugin`/`plugins`.
   | Project `profile`, Package `objects[].profiles` | `local`, `serve` |
   | `metadata.ownership` | `managed`, `observed` |
 
+- **Overlays.** `target` names its objects by exactly one of `name` and
+  `labelSelector`. `patch` is a JSON Merge Patch
+  ([RFC 7396](https://www.rfc-editor.org/rfc/rfc7396)) of `spec`,
+  `metadata.labels` and `metadata.annotations` only. A label in the patch
+  is a string and never `null`, since an Overlay only adds labels, and no
+  label or annotation key of the patch starts with `up1x.dev/`, which
+  only the kernel writes.
 - **Project policies.** Each item of `policies` in a Project is an object.
   Its fields are checked by the policy engine.
 - **Project shorthands.** A member of a Project spec that is not one of its
