@@ -3,44 +3,53 @@
 package atomicfile
 
 import (
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
-	"path/filepath"
+	"path"
 )
 
-// Write replaces the file at path with data and mode perm. The data is
-// written to a temporary file in the same folder, synced, and renamed over
-// path.
-func Write(path string, data []byte, perm fs.FileMode) (err error) {
-	dir, name := filepath.Split(path)
-	if dir == "" {
-		dir = "."
+// attempts is how many temporary names Write tries before it gives up.
+const attempts = 10
+
+// Write replaces the file name within root with data and mode perm. The
+// data is written to a new temporary file in the same folder, synced, and
+// renamed over name. A symbolic link at name is replaced, never followed.
+func Write(root *os.Root, name string, data []byte, perm fs.FileMode) (err error) {
+	dir, base := path.Split(name)
+	var tmp string
+	var f *os.File
+	for range attempts {
+		tmp = dir + "." + base + "." + rand.Text()
+		f, err = root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
+		if !errors.Is(err, fs.ErrExist) {
+			break
+		}
 	}
-	tmp, err := os.CreateTemp(dir, "."+name+".*")
 	if err != nil {
-		return fmt.Errorf("write %s: %w", path, err)
+		return fmt.Errorf("write %s: %w", name, err)
 	}
 	defer func() {
 		if err != nil {
-			_ = os.Remove(tmp.Name())
+			_ = root.Remove(tmp)
 		}
 	}()
-	if err := tmp.Chmod(perm); err != nil {
-		return errors.Join(fmt.Errorf("write %s: %w", path, err), tmp.Close())
+	for _, step := range []func() error{
+		func() error { return f.Chmod(perm) },
+		func() error { _, err := f.Write(data); return err },
+		f.Sync,
+	} {
+		if err := step(); err != nil {
+			return errors.Join(fmt.Errorf("write %s: %w", name, err), f.Close())
+		}
 	}
-	if _, err := tmp.Write(data); err != nil {
-		return errors.Join(fmt.Errorf("write %s: %w", path, err), tmp.Close())
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("write %s: %w", name, err)
 	}
-	if err := tmp.Sync(); err != nil {
-		return errors.Join(fmt.Errorf("write %s: %w", path, err), tmp.Close())
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("write %s: %w", path, err)
-	}
-	if err := os.Rename(tmp.Name(), path); err != nil {
-		return fmt.Errorf("write %s: %w", path, err)
+	if err := root.Rename(tmp, name); err != nil {
+		return fmt.Errorf("write %s: %w", name, err)
 	}
 	return nil
 }
