@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/up1x/up1x/kernel/internal/rootfile"
 	"github.com/up1x/up1x/kernel/kinds"
 	"github.com/up1x/up1x/kernel/manifest"
 	"github.com/up1x/up1x/kernel/object"
@@ -61,7 +62,7 @@ func Load(root *os.Root, entry string) (*Files, error) {
 	if !fs.ValidPath(entry) || entry == "." {
 		return nil, fmt.Errorf("entry file %q is not a path within the workspace", entry)
 	}
-	data, err := readFile(root, entry)
+	data, err := rootfile.Read(root, entry)
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", entry, err)
 	}

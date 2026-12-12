@@ -4,24 +4,19 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"os"
 	"path"
 	"slices"
 	"strings"
 
 	"github.com/bmatcuk/doublestar/v4"
 
+	"github.com/up1x/up1x/kernel/internal/rootfile"
 	"github.com/up1x/up1x/kernel/yamlval"
 )
 
 // metaFolder is the folder at the root of a workspace that up1x keeps for
 // itself.
 const metaFolder = ".up1x"
-
-var (
-	errFolder     = errors.New("is a folder")
-	errNotRegular = errors.New("is not a regular file")
-)
 
 // pattern is a valid include pattern.
 type pattern struct {
@@ -85,7 +80,7 @@ func (l *loader) loadIncludes() {
 			if p == "." {
 				return err
 			}
-			l.add(yamlval.Position{File: p}, "cannot read the folder: "+cause(err))
+			l.add(yamlval.Position{File: p}, "cannot read the folder: "+rootfile.Cause(err))
 			return nil
 		}
 		if d.IsDir() {
@@ -103,17 +98,17 @@ func (l *loader) loadIncludes() {
 		return nil
 	})
 	if err != nil {
-		l.add(yamlval.Position{File: "."}, "cannot read the workspace: "+cause(err))
+		l.add(yamlval.Position{File: "."}, "cannot read the workspace: "+rootfile.Cause(err))
 		return
 	}
 	slices.Sort(matched)
 	for _, p := range matched {
-		data, err := readFile(l.root, p)
+		data, err := rootfile.Read(l.root, p)
 		switch {
-		case errors.Is(err, errFolder):
+		case errors.Is(err, rootfile.ErrFolder):
 			// A symbolic link to a folder is not entered.
 		case err != nil:
-			l.add(yamlval.Position{File: p}, "cannot read the file: "+cause(err))
+			l.add(yamlval.Position{File: p}, "cannot read the file: "+rootfile.Cause(err))
 		default:
 			l.files.Paths = append(l.files.Paths, p)
 			l.loadInclude(p, data)
@@ -153,29 +148,4 @@ func (l *loader) neverIncluded(p string) bool {
 		stem, ok = strings.CutSuffix(p, ".yml")
 	}
 	return ok && (stem == "up1x" || strings.HasPrefix(stem, "up1x.") && len(stem) > len("up1x."))
-}
-
-// readFile reads the regular file at p within root. It never opens anything
-// else, so a named pipe cannot block it.
-func readFile(root *os.Root, p string) ([]byte, error) {
-	info, err := root.Stat(p)
-	if err != nil {
-		return nil, err
-	}
-	if info.IsDir() {
-		return nil, errFolder
-	}
-	if !info.Mode().IsRegular() {
-		return nil, errNotRegular
-	}
-	return root.ReadFile(p)
-}
-
-// cause returns the message of err without the operation and path that a
-// *fs.PathError adds, since the position already names the file.
-func cause(err error) string {
-	if pe, ok := errors.AsType[*fs.PathError](err); ok {
-		return pe.Err.Error()
-	}
-	return err.Error()
 }
