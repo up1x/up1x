@@ -1,19 +1,17 @@
 package workspace
 
 import (
-	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io/fs"
 	"maps"
 	"os"
-	"reflect"
 	"slices"
 	"strings"
 
 	"github.com/up1x/up1x/kernel/kinds"
+	"github.com/up1x/up1x/kernel/manifest"
 	"github.com/up1x/up1x/kernel/object"
-	"github.com/up1x/up1x/kernel/schema"
 	"github.com/up1x/up1x/kernel/value"
 	"github.com/up1x/up1x/kernel/yamlval"
 )
@@ -22,29 +20,16 @@ import (
 type Files struct {
 	// Project is the one Project of the workspace. Its spec keeps the
 	// shorthand keys, as a Project manifest writes them.
-	Project Manifest
+	Project manifest.Manifest
 	// Manifests are the other manifests, in the order of Paths and, within
 	// a file, of its documents.
-	Manifests []Manifest
+	Manifests []manifest.Manifest
 	// Shorthands are the objects written under the shorthand keys of the
 	// Project, sorted by key and name.
 	Shorthands []Shorthand
 	// Paths are the root files that were read: the entry file, then the
 	// included files in path order.
 	Paths []string
-}
-
-// Manifest is an object declared in a root file.
-type Manifest struct {
-	Object object.Object
-	src    source
-}
-
-// Position returns where the value at the JSON Pointer ptr within the object
-// is written. For a value that is not written, such as a missing field, it
-// returns the position of the nearest value around it.
-func (m *Manifest) Position(ptr string) yamlval.Position {
-	return m.src.position(ptr)
 }
 
 // Shorthand is an object written under a shorthand key of the Project. Its
@@ -58,35 +43,15 @@ type Shorthand struct {
 	Metadata object.Meta
 	// Spec is the item without its metadata.
 	Spec map[string]any
-	src  source
+	src  manifest.Source
 }
 
 // Position returns where the value at the JSON Pointer ptr within the object
 // that the item becomes is written: /metadata/name is the key of the item,
 // and /spec/... is within the item.
 func (s *Shorthand) Position(ptr string) yamlval.Position {
-	return s.src.position(ptr)
+	return s.src.Position(ptr)
 }
-
-// source maps JSON Pointers within an object to positions in the document
-// that declares it.
-type source struct {
-	doc *yamlval.Document
-	// pointer maps a pointer within the object to a pointer within doc.
-	pointer func(string) string
-}
-
-func (s source) position(ptr string) yamlval.Position {
-	return s.doc.Position(s.pointer(ptr))
-}
-
-// within returns the source of a value inside the object, whose pointers f
-// maps to pointers within the object.
-func (s source) within(f func(string) string) source {
-	return source{doc: s.doc, pointer: func(ptr string) string { return s.pointer(f(ptr)) }}
-}
-
-func identity(ptr string) string { return ptr }
 
 // Load reads the root files of the workspace at root, starting with entry,
 // the path of the entry file relative to root. Problems in the files are
@@ -119,7 +84,7 @@ type loader struct {
 	entry string
 	files Files
 	// project is the Project once one is declared, valid or not.
-	project *Manifest
+	project *manifest.Manifest
 	// shortFormSeen is set once the entry file starts with the short form,
 	// whether or not it gives a Project.
 	shortFormSeen bool
@@ -150,7 +115,7 @@ func (l *loader) loadEntry(data []byte) {
 	for i := range docs {
 		d := &docs[i]
 		switch {
-		case isManifest(d.Value):
+		case manifest.Is(d.Value):
 			l.manifest(d, true)
 		case i == 0:
 			l.shortFormSeen = true
@@ -172,7 +137,7 @@ func (l *loader) loadInclude(file string, data []byte) {
 	}
 	for i := range docs {
 		d := &docs[i]
-		if !isManifest(d.Value) {
+		if !manifest.Is(d.Value) {
 			l.add(d.Position(""), "an included file holds manifests only; this document has no apiVersion and kind")
 			continue
 		}
@@ -180,25 +145,15 @@ func (l *loader) loadInclude(file string, data []byte) {
 	}
 }
 
-// isManifest reports whether the document m is a manifest rather than the
-// short form.
-func isManifest(m map[string]any) bool {
-	_, api := m["apiVersion"]
-	_, kind := m["kind"]
-	return api && kind
-}
-
 // manifest reads the manifest in d, a document of the entry file or of an
 // included file.
 func (l *loader) manifest(d *yamlval.Document, inEntry bool) {
-	src := source{doc: d, pointer: identity}
-	var obj object.Object
-	if err := value.UnmarshalValue(d.Value, &obj); err != nil {
-		ptr, msg := decodeProblem(err)
-		l.add(d.Position(ptr), msg)
+	m, errs := manifest.Decode(d)
+	if len(errs) > 0 {
+		l.errs = append(l.errs, errs...)
 		return
 	}
-	m := Manifest{Object: obj, src: src}
+	obj := m.Object
 	if !strings.HasPrefix(obj.APIVersion, kinds.Group+"/") {
 		l.pluginKind(&m)
 		return
@@ -206,19 +161,19 @@ func (l *loader) manifest(d *yamlval.Document, inEntry bool) {
 	switch obj.Kind {
 	case kinds.Project:
 		if !inEntry {
-			l.add(src.position("/kind"), "the Project is declared only in the entry file")
+			l.add(m.Position("/kind"), "the Project is declared only in the entry file")
 			return
 		}
 		l.setProject(m)
 		return
 	case kinds.Definition:
-		l.add(src.position("/kind"), "Definitions come only from Packages; declare a kind of the workspace in a local Package")
+		l.add(m.Position("/kind"), "Definitions come only from Packages; declare a kind of the workspace in a local Package")
 		return
 	case kinds.Package:
-		l.add(src.position("/kind"), "a Package is declared in its own up1x-package.yaml; list it under packages to use it")
+		l.add(m.Position("/kind"), "a Package is declared in its own up1x-package.yaml; list it under packages to use it")
 		return
 	case kinds.Run, kinds.Input, kinds.Plugin:
-		l.add(src.position("/kind"), obj.Kind+" objects are written by the kernel and cannot be declared in a file")
+		l.add(m.Position("/kind"), obj.Kind+" objects are written by the kernel and cannot be declared in a file")
 		return
 	}
 	if l.validate(&m) {
@@ -229,50 +184,26 @@ func (l *loader) manifest(d *yamlval.Document, inEntry bool) {
 
 // pluginKind checks what makes the identity of a manifest of a plugin kind.
 // The rest is checked against the Definition of the kind.
-func (l *loader) pluginKind(m *Manifest) {
-	obj := m.Object
-	ok := true
-	check := func(ptr string, err error) {
-		if err != nil {
-			l.add(m.Position(ptr), err.Error())
-			ok = false
-		}
-	}
-	_, _, err := object.ParseAPIVersion(obj.APIVersion)
-	check("/apiVersion", err)
-	check("/kind", object.CheckKind(obj.Kind))
-	if obj.Metadata.Name == "" {
-		check("/metadata", errors.New(`missing required field "name"`))
-	} else {
-		check("/metadata/name", object.CheckName(obj.Metadata.Name))
-	}
-	check("/metadata/namespace", object.CheckNamespace(obj.Metadata.Namespace))
-	if ok {
+func (l *loader) pluginKind(m *manifest.Manifest) {
+	errs := m.CheckIdentity()
+	if len(errs) == 0 {
 		l.declare(m)
 	}
+	l.errs = append(l.errs, errs...)
 	l.files.Manifests = append(l.files.Manifests, *m)
 }
 
 // validate validates a manifest of a kernel kind and reports whether it is
 // valid.
-func (l *loader) validate(m *Manifest) bool {
-	err := kinds.Validate(m.Object)
-	if err == nil {
-		return true
-	}
-	if ve, ok := errors.AsType[*schema.ValidationError](err); ok {
-		for _, p := range ve.Problems {
-			l.add(m.Position(p.Pointer), p.Message)
-		}
-	} else {
-		l.add(m.Position(""), err.Error())
-	}
-	return false
+func (l *loader) validate(m *manifest.Manifest) bool {
+	errs := m.Validate()
+	l.errs = append(l.errs, errs...)
+	return len(errs) == 0
 }
 
 // declare records the identity of m and reports a second declaration of the
 // same object.
-func (l *loader) declare(m *Manifest) {
+func (l *loader) declare(m *manifest.Manifest) {
 	key := m.Object.Key()
 	pos := m.Position("/metadata/name")
 	if first, dup := l.declared[key]; dup {
@@ -284,7 +215,7 @@ func (l *loader) declare(m *Manifest) {
 
 // setProject records the Project of the workspace, validates it, and reads
 // the objects under its shorthand keys.
-func (l *loader) setProject(m Manifest) {
+func (l *loader) setProject(m manifest.Manifest) {
 	if l.project != nil {
 		l.add(m.Position("/metadata/name"), fmt.Sprintf("a workspace has exactly one Project; the first is declared at %s", l.project.Position("/metadata/name")))
 		return
@@ -311,7 +242,7 @@ func (l *loader) shorthands() {
 				Key:      key,
 				Metadata: object.Meta{Name: name},
 				Spec:     map[string]any{},
-				src:      l.project.src.within(itemPointer("/spec/" + escape(key) + "/" + escape(name))),
+				src:      l.project.Source().Within(itemPointer("/spec/" + escape(key) + "/" + escape(name))),
 			}
 			for k, v := range item {
 				if k != "metadata" {
@@ -352,50 +283,6 @@ func itemPointer(prefix string) func(string) string {
 			return prefix + strings.TrimPrefix(ptr, "/spec")
 		}
 		return prefix
-	}
-}
-
-// decodeProblem returns the pointer and the message of an error from
-// decoding a manifest into an object.
-func decodeProblem(err error) (ptr, msg string) {
-	se, ok := errors.AsType[*jsonv2.SemanticError](err)
-	if !ok {
-		return "", err.Error()
-	}
-	ptr = string(se.JSONPointer)
-	if errors.Is(err, jsonv2.ErrUnknownName) {
-		return ptr, fmt.Sprintf("unknown field %q", unescape(ptr[strings.LastIndex(ptr, "/")+1:]))
-	}
-	if se.GoType != nil && se.JSONKind != 0 {
-		return ptr, fmt.Sprintf("got %s, want %s", jsonKindName(se.JSONKind.String()), goKindName(se.GoType.Kind()))
-	}
-	return ptr, se.Error()
-}
-
-func jsonKindName(k string) string {
-	switch k {
-	case "{":
-		return "object"
-	case "[":
-		return "array"
-	case "true", "false":
-		return "boolean"
-	}
-	return k
-}
-
-func goKindName(k reflect.Kind) string {
-	switch k {
-	case reflect.Map, reflect.Struct:
-		return "object"
-	case reflect.Slice, reflect.Array:
-		return "array"
-	case reflect.Bool:
-		return "boolean"
-	case reflect.String:
-		return "string"
-	default:
-		return "number"
 	}
 }
 
