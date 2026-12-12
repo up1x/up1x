@@ -9,7 +9,6 @@ import (
 	"strings"
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
-	"github.com/santhosh-tekuri/jsonschema/v6/kind"
 
 	"github.com/up1x/up1x/kernel/jcs"
 )
@@ -88,9 +87,7 @@ func Compile(doc any) (*Schema, error) {
 		var invalid *jsonschema.SchemaValidationError
 		var ve *jsonschema.ValidationError
 		if errors.As(err, &invalid) && errors.As(invalid.Err, &ve) {
-			var ps problems
-			ps.addValidation(ve)
-			return nil, &Error{Problems: ps.sorted()}
+			return nil, &Error{Problems: failuresOf(ve).sorted()}
 		}
 		return nil, fmt.Errorf("compile schema: %w", err)
 	}
@@ -113,20 +110,28 @@ func Digest(doc any) (string, error) {
 // schema is then not evaluated at all.
 func (s *Schema) Validate(instance any) error {
 	var ps problems
-	checkNumbers(instance, "", ps.add)
-	if len(ps) == 0 {
-		if err := s.compiled.Validate(instance); err != nil {
-			var ve *jsonschema.ValidationError
-			if !errors.As(err, &ve) {
-				return fmt.Errorf("validate: %w", err)
-			}
-			ps.addValidation(ve)
-		}
+	if checkNumbers(instance, "", ps.add); len(ps) > 0 {
+		return NewValidationError(ps)
 	}
+	if err := s.compiled.Validate(instance); err != nil {
+		var ve *jsonschema.ValidationError
+		if !errors.As(err, &ve) {
+			return fmt.Errorf("validate: %w", err)
+		}
+		return NewValidationError(failuresOf(ve))
+	}
+	return nil
+}
+
+// NewValidationError returns a *ValidationError with the problems ps,
+// sorted by pointer and message and without duplicates, or nil when there
+// are none. It lets checks other than a schema report problems the same
+// way.
+func NewValidationError(ps []Problem) error {
 	if len(ps) == 0 {
 		return nil
 	}
-	return &ValidationError{Problems: ps.sorted()}
+	return &ValidationError{Problems: problems(ps).sorted()}
 }
 
 // noLoader refuses to load a schema: a schema is one self-contained
@@ -143,44 +148,6 @@ type problems []Problem
 
 func (ps *problems) add(ptr, msg string) {
 	*ps = append(*ps, Problem{Pointer: ptr, Message: msg})
-}
-
-// addValidation adds the failures at the leaves of the validation error e.
-// Missing and unknown members each become a problem of their own.
-func (ps *problems) addValidation(e *jsonschema.ValidationError) {
-	if len(e.Causes) > 0 {
-		for _, c := range e.Causes {
-			ps.addValidation(c)
-		}
-		return
-	}
-	ptr := pointer(e.InstanceLocation)
-	switch k := e.ErrorKind.(type) {
-	case *kind.Required:
-		for _, name := range k.Missing {
-			ps.add(ptr, "missing required field "+quote(name))
-		}
-	case *kind.AdditionalProperties:
-		for _, name := range k.Properties {
-			ps.add(ptr+"/"+escape(name), "unknown field "+quote(name))
-		}
-	case *kind.FalseSchema:
-		if loc := e.InstanceLocation; len(loc) > 0 && strings.HasSuffix(e.SchemaURL, "/unevaluatedProperties") {
-			ps.add(ptr, "unknown field "+quote(loc[len(loc)-1]))
-			return
-		}
-		ps.add(ptr, "no value is allowed here")
-	default:
-		ps.add(ptr, message(e))
-	}
-}
-
-// message returns the text the validator gives for the failure e.
-func message(e *jsonschema.ValidationError) string {
-	if out := e.BasicOutput(); out != nil && out.Error != nil {
-		return out.Error.String()
-	}
-	return e.Error()
 }
 
 // sorted returns the problems sorted by pointer and message, without
@@ -219,14 +186,4 @@ func compareTokens(a, b string) int {
 		return 1
 	}
 	return cmp.Compare(a, b)
-}
-
-// pointer returns the JSON Pointer of the reference tokens toks.
-func pointer(toks []string) string {
-	var b strings.Builder
-	for _, t := range toks {
-		b.WriteByte('/')
-		b.WriteString(escape(t))
-	}
-	return b.String()
 }

@@ -308,6 +308,67 @@ func TestMessagesNameTheField(t *testing.T) {
 	}
 }
 
+func TestFieldNameProblemsPointAtTheMember(t *testing.T) {
+	t.Parallel()
+	sch := compile(t, `{
+		"properties": {"description": {"type": "string"}},
+		"propertyNames": {"not": {"enum": ["name"]}},
+		"additionalProperties": {"type": "object", "propertyNames": {"pattern": "^[a-z]+$"}}
+	}`)
+	ps := problems(t, sch, `{"name": {}, "apps": {"ok": {}, "Bad": {}}}`)
+	want := []schema.Problem{
+		{Pointer: "/apps/Bad", Message: `field name "Bad" is not valid: 'Bad' does not match pattern '^[a-z]+$'`},
+		{Pointer: "/name", Message: `field name "name" is not allowed here`},
+	}
+	if diff := cmp.Diff(want, ps); diff != "" {
+		t.Errorf("(-want +got):\n%s", diff)
+	}
+}
+
+func TestEachFieldIsReportedOnceForWhatIsWrongWithIt(t *testing.T) {
+	t.Parallel()
+	sch := compile(t, `{
+		"properties": {
+			"a": {"$ref": "#/$defs/x"},
+			"b": {"type": "object", "properties": {"n": {"type": "string"}}}
+		},
+		"propertyNames": {"not": {"enum": ["name"]}},
+		"additionalProperties": {"type": "object"},
+		"$defs": {"x": {"type": "object", "properties": {"n": {"enum": [1, 2]}}}}
+	}`)
+	ps := problems(t, sch, `{"a": {"n": 3, "m": 1}, "b": {"n": 1}, "name": "x"}`)
+	want := []schema.Problem{
+		{Pointer: "/a/m", Message: `unknown field "m"`},
+		{Pointer: "/a/n", Message: "value must be one of 1, 2"},
+		{Pointer: "/b/n", Message: "got number, want string"},
+		{Pointer: "/name", Message: `field name "name" is not allowed here`},
+	}
+	if diff := cmp.Diff(want, ps); diff != "" {
+		t.Errorf("(-want +got):\n%s", diff)
+	}
+}
+
+func TestNewValidationErrorSortsAndDropsDuplicates(t *testing.T) {
+	t.Parallel()
+	if err := schema.NewValidationError(nil); err != nil {
+		t.Errorf("NewValidationError(nil) = %v, want nil", err)
+	}
+	err := schema.NewValidationError([]schema.Problem{
+		{Pointer: "/b", Message: "x"},
+		{Pointer: "/a/10", Message: "y"},
+		{Pointer: "/a/9", Message: "y"},
+		{Pointer: "/b", Message: "x"},
+	})
+	var ve *schema.ValidationError
+	if !errors.As(err, &ve) {
+		t.Fatalf("NewValidationError = %T, want a *ValidationError", err)
+	}
+	want := []schema.Problem{{Pointer: "/a/9", Message: "y"}, {Pointer: "/a/10", Message: "y"}, {Pointer: "/b", Message: "x"}}
+	if diff := cmp.Diff(want, ve.Problems); diff != "" {
+		t.Errorf("(-want +got):\n%s", diff)
+	}
+}
+
 func TestValidateIsSafeForConcurrentUse(t *testing.T) {
 	t.Parallel()
 	sch := compile(t, `{"properties": {"a": {"type": "string"}}}`)
