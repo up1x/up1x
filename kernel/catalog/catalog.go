@@ -27,9 +27,9 @@ type Kind struct {
 	// spec. Both are nil for a kernel kind.
 	Definition *manifest.Manifest
 	Spec       *kinds.DefinitionSpec
-	// Schema validates the spec of the objects of a kind from a Package.
-	// A Definition without a spec schema allows only an empty spec. It is
-	// nil for a kernel kind, whose manifests kinds.Validate checks.
+	// Schema validates the spec of the objects of a kind from a Package. It
+	// is nil for a kind whose Definition writes no spec schema, and for a
+	// kernel kind, whose manifests kinds.Validate checks.
 	Schema *schema.Schema
 	// StatusOutputs validates the status.outputs of the objects of a kind
 	// from a Package, or is nil when its Definition types none.

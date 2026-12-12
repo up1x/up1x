@@ -31,12 +31,6 @@ var (
 // have, since its objects only hold data.
 var dataExcluded = []string{"actions", "lifecycle", "compose", "events", "defaultAction"}
 
-// emptySpec is the schema of a kind whose Definition writes none: an
-// object without members.
-func emptySpec() map[string]any {
-	return map[string]any{"type": "object", "properties": map[string]any{}}
-}
-
 // definition checks one Definition of a Package.
 type definition struct {
 	in   *installer
@@ -235,8 +229,6 @@ func (d *definition) schemas() {
 		v := s.Versions[0].Schema
 		if v.Spec != nil {
 			d.kind.Schema = d.compile("/spec/versions/0/schema/spec", v.Spec)
-		} else {
-			d.kind.Schema = d.compile("/spec/versions/0/schema", emptySpec())
 		}
 		if d.kind.Schema != nil {
 			if ptr, ok := d.kind.Schema.RootProperties()["metadata"]; ok {

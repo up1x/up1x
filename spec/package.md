@@ -114,8 +114,7 @@ its line and column, all at once.
 - **Schemas.** Every schema of a Definition compiles under the rules of
   [`schema.md`](schema.md): the spec and status schemas of its version,
   the `inputs` and `outputs` of its actions and the schema of its events.
-  The spec schema declares no top-level property `metadata`. A Definition
-  without a spec schema allows only an empty spec.
+  The spec schema declares no top-level property `metadata`.
 - **Plugins.** `plugin.roles.kinds` and `plugin.roles.controllers` name
   only kinds that the plugin owns, as `Kind` when no other kind the plugin
   owns has that Kind, or as `<group>/<Kind>`. A plugin that owns a kind
