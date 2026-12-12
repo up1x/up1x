@@ -62,9 +62,10 @@ func Unmarshal(data []byte, v any) error {
 
 // UnmarshalValue decodes v, a value in the value model, into dst with the
 // rules of Unmarshal. It is how a free-form part of an object, such as a
-// spec, becomes a typed struct.
+// spec, becomes a typed struct. Members are decoded in sorted order, so of
+// several problems the same one is always reported.
 func UnmarshalValue(v, dst any) error {
-	data, err := jsonv2.Marshal(v)
+	data, err := jsonv2.Marshal(v, jsonv2.Deterministic(true))
 	if err != nil {
 		return fmt.Errorf("encode value: %w", err)
 	}

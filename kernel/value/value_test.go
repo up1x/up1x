@@ -246,3 +246,22 @@ func TestUnmarshalValueKeepsNumbers(t *testing.T) {
 		t.Errorf("UnmarshalValue into a struct without b and c: err = %v; want ErrUnknownName", err)
 	}
 }
+
+func TestUnmarshalValueReportsTheSameProblemEveryTime(t *testing.T) {
+	t.Parallel()
+	type target struct {
+		A string `json:"a"`
+	}
+	v := map[string]any{"a": "x"}
+	for i := range 20 {
+		v[string(rune('b'+i))] = true
+	}
+	for range 20 {
+		var dst target
+		err := value.UnmarshalValue(v, &dst)
+		var se *jsonv2.SemanticError
+		if !errors.As(err, &se) || se.JSONPointer != "/b" {
+			t.Fatalf("UnmarshalValue = %v, want the unknown member /b", err)
+		}
+	}
+}
