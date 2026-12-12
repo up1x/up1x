@@ -92,10 +92,11 @@ func (t *Tx) Acquire(ctx context.Context, key LeaseKey, holder string, ttl time.
 	if err != nil {
 		return Lease{}, fmt.Errorf("acquire lease %s: %w", key, err)
 	}
-	l := Lease{Key: key, Holder: holder, Token: token, Scope: t.scope, Granted: t.now}
+	// Times are in UTC, as they are when the lease is read back.
+	l := Lease{Key: key, Holder: holder, Token: token, Scope: t.scope, Granted: t.now.UTC()}
 	var expires sql.NullInt64
 	if ttl > 0 {
-		l.Expires = t.now.Add(ttl)
+		l.Expires = t.now.Add(ttl).UTC()
 		expires = sql.NullInt64{Int64: l.Expires.UnixNano(), Valid: true}
 	}
 	if _, err := t.tx.ExecContext(ctx,
