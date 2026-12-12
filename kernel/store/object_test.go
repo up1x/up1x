@@ -205,7 +205,7 @@ func TestRevisionsRecordAuthorOfEachSpecChange(t *testing.T) {
 	rec := create(t, s, service("web", map[string]any{"image": "nginx:1"}), alice)
 
 	c.Advance(time.Minute)
-	bob := &store.Author{Principal: "agent:claude", FieldManager: "mcp"}
+	bob := &store.Author{Principal: "agent:helper", FieldManager: "mcp"}
 	rec.Object.Spec = map[string]any{"image": "nginx:2"}
 	rec, err := update(t.Context(), s, rec, bob)
 	if err != nil {
