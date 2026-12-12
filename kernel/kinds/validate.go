@@ -1,0 +1,233 @@
+package kinds
+
+import (
+	jsonv2 "encoding/json/v2"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+
+	"github.com/up1x/up1x/kernel/object"
+	"github.com/up1x/up1x/kernel/schema"
+	"github.com/up1x/up1x/kernel/value"
+	"github.com/up1x/up1x/spec"
+)
+
+// schemas are the compiled schemas of the specs of the declared kinds.
+var schemas = sync.OnceValues(func() (map[string]*schema.Schema, error) {
+	m := map[string]*schema.Schema{}
+	for _, kind := range declared {
+		b, err := spec.KindSchema(kind)
+		if err != nil {
+			return nil, err
+		}
+		doc, err := value.Decode(b)
+		if err != nil {
+			return nil, fmt.Errorf("schema of kind %s: %w", kind, err)
+		}
+		s, err := schema.Compile(doc)
+		if err != nil {
+			return nil, fmt.Errorf("schema of kind %s: %w", kind, err)
+		}
+		m[kind] = s
+	}
+	return m, nil
+})
+
+// Validate checks a manifest of a kernel kind as it is declared, in a file
+// or through the API, before the kernel stores it: its apiVersion and kind,
+// the metadata a manifest may write, and its spec, first against the schema
+// of the kind and then by decoding it into the spec type.
+//
+// A manifest that breaks a rule gives a *schema.ValidationError whose
+// pointers are within obj. A part that is valid in shape but not supported
+// yet, such as a second version of a Definition, is reported as such.
+func Validate(obj object.Object) error {
+	var ps problems
+	if checkKind(obj, &ps) {
+		checkMeta(obj.Kind, obj.Metadata, &ps)
+		if obj.Status != nil {
+			ps.add("/status", "status is written by the owner of the kind, never in a manifest")
+		}
+		if err := checkSpec(obj.Kind, obj.Spec, &ps); err != nil {
+			return err
+		}
+	}
+	return schema.NewValidationError(ps)
+}
+
+// problems collects problems with pointers within a manifest.
+type problems []schema.Problem
+
+func (ps *problems) add(ptr, msg string) {
+	*ps = append(*ps, schema.Problem{Pointer: ptr, Message: msg})
+}
+
+// checkKind reports whether obj is of a declared kernel kind, and adds a
+// problem when it is not.
+func checkKind(obj object.Object, ps *problems) bool {
+	ok := true
+	if obj.APIVersion != APIVersion {
+		ps.add("/apiVersion", fmt.Sprintf("the apiVersion of the kernel kinds is %q", APIVersion))
+		ok = false
+	}
+	switch {
+	case slices.Contains(declared, obj.Kind):
+	case obj.Kind == Run || obj.Kind == Input || obj.Kind == Plugin:
+		ps.add("/kind", fmt.Sprintf("%s objects are written by the kernel and cannot be declared", obj.Kind))
+		ok = false
+	default:
+		ps.add("/kind", fmt.Sprintf("%q is not a kernel kind", obj.Kind))
+		ok = false
+	}
+	return ok
+}
+
+// checkMeta adds a problem for each field of m that a manifest of kind may
+// not write as it is.
+func checkMeta(kind string, m object.Meta, ps *problems) {
+	switch {
+	case m.Name == "":
+		ps.add("/metadata", `missing required field "name"`)
+	case kind == Definition:
+		if err := object.CheckSubdomain(m.Name); err != nil {
+			ps.add("/metadata/name", err.Error())
+		}
+	default:
+		if err := object.CheckName(m.Name); err != nil {
+			ps.add("/metadata/name", err.Error())
+		}
+	}
+	if err := object.CheckNamespace(m.Namespace); err != nil {
+		ps.add("/metadata/namespace", err.Error())
+	}
+	for _, f := range []struct {
+		name    string
+		written bool
+	}{
+		{"uid", m.UID != ""},
+		{"generation", m.Generation != 0},
+		{"resourceVersion", m.ResourceVersion != ""},
+		{"ownerReferences", m.OwnerReferences != nil},
+		{"finalizers", m.Finalizers != nil},
+		{"deletionTimestamp", m.DeletionTimestamp != nil},
+	} {
+		if f.written {
+			ps.add("/metadata/"+f.name, f.name+" is written by the kernel, never in a manifest")
+		}
+	}
+	switch m.Ownership {
+	case "", object.Managed, object.Observed:
+	default:
+		ps.add("/metadata/ownership", fmt.Sprintf("ownership must be %q or %q", object.Managed, object.Observed))
+	}
+}
+
+// checkSpec adds the problems of the spec m of a manifest of kind. Problems
+// of the schema inside a part that is not supported yet are left out: the
+// part is reported instead. It returns an error only when the schema of the
+// kind cannot be used.
+func checkSpec(kind string, m map[string]any, ps *problems) error {
+	if m == nil {
+		m = map[string]any{}
+	}
+	all, err := schemas()
+	if err != nil {
+		return err
+	}
+	deferred := unsupported(kind, m)
+	*ps = append(*ps, deferred...)
+	err = all[kind].Validate(m)
+	var ve *schema.ValidationError
+	switch {
+	case errors.As(err, &ve):
+		for _, p := range ve.Problems {
+			if !within(deferred, p.Pointer) {
+				ps.add("/spec"+p.Pointer, p.Message)
+			}
+		}
+		return nil
+	case err != nil:
+		return fmt.Errorf("validate %s spec: %w", kind, err)
+	case len(deferred) > 0:
+		return nil
+	}
+	typed := NewSpec(kind)
+	if err := value.UnmarshalValue(m, typed); err != nil {
+		ptr := "/spec"
+		if se, ok := errors.AsType[*jsonv2.SemanticError](err); ok {
+			ptr += string(se.JSONPointer)
+		}
+		ps.add(ptr, err.Error())
+		return nil
+	}
+	checkDurations(typed, ps)
+	return nil
+}
+
+// unsupported returns a problem for each part of the spec m of kind that has
+// a valid shape but is not supported yet.
+func unsupported(kind string, m map[string]any) problems {
+	var ps problems
+	switch kind {
+	case Definition:
+		if versions, ok := m["versions"].([]any); ok && len(versions) > 1 {
+			ps.add("/spec/versions/1", "a second version is not supported yet; a Definition has exactly one version")
+		}
+		actions, _ := m["actions"].([]any)
+		for i, a := range actions {
+			if action, ok := a.(map[string]any); ok && action["interactive"] == true {
+				ps.add(fmt.Sprintf("/spec/actions/%d/interactive", i), "interactive actions are not supported yet")
+			}
+		}
+	case Package:
+		if _, ok := m["values"]; ok {
+			ps.add("/spec/values", "Package values are not supported yet")
+		}
+		plugin, _ := m["plugin"].(map[string]any)
+		if t, ok := plugin["type"].(string); ok && t != PluginExec {
+			ps.add("/spec/plugin/type", fmt.Sprintf("plugin type %q is not supported yet; only %q is", t, PluginExec))
+		}
+	}
+	return ps
+}
+
+// within reports whether the pointer ptr, within a spec, is at or under the
+// pointer of one of the problems ps, which are within the manifest.
+func within(ps problems, ptr string) bool {
+	ptr = "/spec" + ptr
+	for _, p := range ps {
+		if ptr == p.Pointer || strings.HasPrefix(ptr, p.Pointer+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+// checkDurations adds a problem for each duration of the spec s that has the
+// right shape but that a time.Duration cannot hold.
+func checkDurations(s any, ps *problems) {
+	check := func(ptr, d string) {
+		if d == "" {
+			return
+		}
+		if _, err := parseDuration(d); err != nil {
+			ps.add(ptr, err.Error())
+		}
+	}
+	switch s := s.(type) {
+	case *DefinitionSpec:
+		for i, a := range s.Actions {
+			at := fmt.Sprintf("/spec/actions/%d", i)
+			check(at+"/timeout", a.Timeout)
+			if a.TimeoutFrom != nil {
+				check(at+"/timeoutFrom/max", a.TimeoutFrom.Max)
+			}
+		}
+	case *PolicySpec:
+		if s.Require != nil {
+			check("/spec/require/input/expiresIn", s.Require.Input.ExpiresIn)
+		}
+	}
+}

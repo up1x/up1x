@@ -1,0 +1,68 @@
+# Manifests of the kernel kinds
+
+The kernel kinds that manifests declare are Project, Package, Definition,
+Policy, Role, RoleBinding, Secret and Overlay. The kernel writes Run, Input
+and Plugin objects itself; a manifest of one of them is rejected.
+
+The JSON Schema of the spec of each kind is in
+[`kinds/<kind>.schema.json`](kinds/), in lowercase, such as
+`kinds/rolebinding.schema.json`. The schemas follow the rules of
+[`schema.md`](schema.md), so a field that no schema describes is rejected.
+The examples in [`examples/`](examples/) are valid manifests.
+
+## Envelope
+
+- `apiVersion` is `up1x.dev/v1alpha1`.
+- `metadata` may only hold `name`, `namespace`, `labels`, `annotations` and
+  `ownership`.
+  - `name` is required. The name of a Definition is a DNS-1123 subdomain, at
+    most 253 characters; every other name is a DNS-1123 label, at most 63
+    lowercase letters, digits and dashes.
+  - `namespace` is `default` or left out.
+  - `ownership` is `managed`, the default, or `observed`. `adopted` is only
+    ever reported in the status.
+  - `uid`, `generation`, `resourceVersion`, `ownerReferences`, `finalizers`
+    and `deletionTimestamp` are written by the kernel and rejected in a
+    manifest.
+- `status` is written by the owner of the kind and rejected in a manifest.
+
+## Values
+
+- **Durations** (`timeout` and `timeoutFrom.max` of an action, `expiresIn`
+  of a required Input) are whole positive numbers of hours, minutes and
+  seconds, in that order and each at most once: `10m`, `24h`, `1h30m`, `90s`.
+  There is no unit for days. `7d`, `10`, `0m` and `1.5h` are rejected, and so
+  is a duration too long to represent.
+- **Closed enums.** A value outside these lists is rejected:
+
+  | Field | Values |
+  | --- | --- |
+  | `effect` | `none`, `read`, `write` |
+  | `reversibility` | `reversible`, `compensable`, `irreversible` |
+  | `privilege` | `user`, `root` |
+  | `concurrency` | `object`, `kind`, `none` |
+  | `logs` | `stored`, `ephemeral` |
+  | Policy `decision` | `allow`, `deny`, `require` |
+  | Policy `match.surfaces` | `cli`, `tui`, `web`, `mcp`, `chat`, `event`, `orchestrator`, `controller` |
+  | Role `rules[].verbs` | `get`, `list`, `watch`, `apply`, `delete`, `run`, `approve`, `cancel`, `update`, `adopt`, `use` |
+  | Project `profile`, Package `objects[].profiles` | `local`, `serve` |
+  | `metadata.ownership` | `managed`, `observed` |
+
+- **Project policies.** Each item of `policies` in a Project is an object.
+  Its fields are checked by the policy engine.
+- **Project shorthands.** A member of a Project spec that is not one of its
+  fields holds objects of the kind that claims that key: a map from object
+  names, which are DNS-1123 labels, to their specs. An item may have
+  `metadata` with `labels`, `annotations` and `ownership`. `up1x`,
+  `project`, `name`, `apiVersion`, `kind`, `metadata`, `spec` and `status`
+  are never shorthand keys.
+
+## Not supported yet
+
+These have a valid shape but are rejected with a message that says they are
+not supported yet:
+
+- a second version of a Definition;
+- a Package plugin of a type other than `exec`;
+- the `values` of a Package;
+- an action with `interactive: true`.

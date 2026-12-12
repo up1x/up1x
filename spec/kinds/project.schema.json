@@ -1,0 +1,182 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Project spec",
+  "description": "The spec of the one Project of a workspace. The name of the Project is its metadata.name. Every member that is not listed here is a shorthand key: it holds objects of the kind whose Definition claims that key.",
+  "type": "object",
+  "properties": {
+    "description": {
+      "type": "string",
+      "description": "What the project is."
+    },
+    "repository": {
+      "type": "string",
+      "description": "The URL of the source repository."
+    },
+    "homepage": {
+      "type": "string",
+      "description": "The URL of the home page."
+    },
+    "license": {
+      "type": "string",
+      "description": "The license, as an SPDX expression such as Apache-2.0."
+    },
+    "authors": {
+      "type": "array",
+      "description": "The authors of the project.",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The name of the author."
+          },
+          "email": {
+            "type": "string",
+            "description": "The email address of the author."
+          },
+          "url": {
+            "type": "string",
+            "description": "The web page of the author."
+          }
+        }
+      }
+    },
+    "timezone": {
+      "type": "string",
+      "description": "The IANA time zone, such as Europe/Paris, that time conditions use. UTC when it is not written."
+    },
+    "profile": {
+      "enum": ["local", "serve"],
+      "description": "The security profile: local, the default on one machine, or serve, the stricter rules of a shared server."
+    },
+    "groups": {
+      "type": "object",
+      "description": "Named groups of principals. A policy or role binding names a group as group:<name>.",
+      "additionalProperties": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "description": "A principal, written user:<name>, group:<name> or agent:<name>."
+        }
+      }
+    },
+    "packages": {
+      "type": "array",
+      "description": "The Packages the project uses, each written <source>@<requirement>, such as runtime@^0.1.",
+      "items": {
+        "type": "string"
+      }
+    },
+    "include": {
+      "type": "array",
+      "description": "Glob patterns, relative to the workspace, of more files of manifests. ** matches any number of folders.",
+      "items": {
+        "type": "string"
+      }
+    },
+    "policies": {
+      "type": "array",
+      "description": "The policies of the project, in their short form.",
+      "items": {
+        "type": "object"
+      }
+    },
+    "traits": {
+      "type": "array",
+      "description": "Traits that make actions of installed kinds heavier. Making an action lighter than its Definition says is an error.",
+      "items": {
+        "type": "object",
+        "required": ["kind", "action", "set"],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "description": "The kind of the action."
+          },
+          "action": {
+            "type": "string",
+            "description": "The name of the action."
+          },
+          "set": {
+            "$ref": "#/$defs/overrideSet",
+            "description": "The traits to set. Fields that are not written keep the value of the Definition."
+          }
+        }
+      }
+    }
+  },
+  "propertyNames": {
+    "not": {
+      "enum": ["up1x", "project", "name", "apiVersion", "kind", "metadata", "spec", "status"]
+    }
+  },
+  "additionalProperties": {
+    "type": "object",
+    "description": "Objects of the kind that claims this shorthand key, by name.",
+    "propertyNames": {
+      "maxLength": 63,
+      "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
+    },
+    "additionalProperties": {
+      "type": "object",
+      "description": "One object: the fields of its spec, and its metadata under the reserved key metadata.",
+      "properties": {
+        "metadata": {
+          "type": "object",
+          "description": "The metadata of the object that a file may write.",
+          "properties": {
+            "labels": {
+              "type": "object",
+              "description": "Labels of the object.",
+              "additionalProperties": {
+                "type": "string"
+              }
+            },
+            "annotations": {
+              "type": "object",
+              "description": "Annotations of the object.",
+              "additionalProperties": {
+                "type": "string"
+              }
+            },
+            "ownership": {
+              "enum": ["managed", "observed"],
+              "description": "managed, the default, if up1x creates and deletes what the object describes; observed if up1x only reads it."
+            }
+          }
+        }
+      },
+      "additionalProperties": true
+    }
+  },
+  "$defs": {
+    "overrideSet": {
+      "type": "object",
+      "properties": {
+        "effect": {
+          "enum": ["none", "read", "write"],
+          "description": "What the action does to the world."
+        },
+        "reversibility": {
+          "enum": ["reversible", "compensable", "irreversible"],
+          "description": "Whether the effect of the action can be undone."
+        },
+        "idempotent": {
+          "type": "boolean",
+          "description": "Whether running the action again with the same inputs has no further effect."
+        },
+        "dryRun": {
+          "type": "boolean",
+          "description": "Whether the action can run without effect to show what it would do."
+        },
+        "privilege": {
+          "enum": ["user", "root"],
+          "description": "Whether the action needs root."
+        },
+        "agentic": {
+          "type": "boolean",
+          "description": "Whether an AI model chooses other actions inside the action. A root file may add this claim but never remove it."
+        }
+      }
+    }
+  }
+}

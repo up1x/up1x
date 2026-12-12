@@ -1,0 +1,44 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Role spec",
+  "description": "The spec of a Role: rights on kinds. Roles are evaluated only by a server.",
+  "type": "object",
+  "required": ["rules"],
+  "properties": {
+    "rules": {
+      "type": "array",
+      "description": "The rights the role grants.",
+      "items": {
+        "type": "object",
+        "required": ["kinds", "verbs"],
+        "properties": {
+          "kinds": {
+            "type": "array",
+            "description": "The kinds the rule is about, each written <group>/<Kind>.",
+            "items": {
+              "type": "string"
+            }
+          },
+          "verbs": {
+            "type": "array",
+            "description": "The verbs the rule grants on the kinds.",
+            "items": {
+              "enum": ["get", "list", "watch", "apply", "delete", "run", "approve", "cancel", "update", "adopt", "use"]
+            }
+          },
+          "actions": {
+            "type": "array",
+            "description": "The actions the run verb is limited to.",
+            "items": {
+              "type": "string"
+            }
+          },
+          "when": {
+            "type": "string",
+            "description": "A CEL expression. The rule applies only when it is true."
+          }
+        }
+      }
+    }
+  }
+}
