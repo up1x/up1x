@@ -1,0 +1,6 @@
+{
+  "apiVersion": "up1x.dev/v1alpha1",
+  "kind": "Overlay",
+  "metadata": {"name": "prod-port"},
+  "spec": {"target": {"kind": "WebApp", "name": "shop-web"}, "patch": {"spec": {"port": 80}}}
+}

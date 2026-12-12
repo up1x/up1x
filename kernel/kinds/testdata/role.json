@@ -1,0 +1,15 @@
+{
+  "apiVersion": "up1x.dev/v1alpha1",
+  "kind": "Role",
+  "metadata": {"name": "deployer"},
+  "spec": {
+    "rules": [
+      {
+        "kinds": ["runtime.up1x.dev/Service"],
+        "verbs": ["get", "list", "watch", "apply", "delete", "run", "approve", "cancel"],
+        "actions": ["deploy", "rollback"],
+        "when": "object.metadata.labels[?'env'].orValue('') != 'prod'"
+      }
+    ]
+  }
+}

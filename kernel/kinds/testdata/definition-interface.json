@@ -1,0 +1,18 @@
+{
+  "apiVersion": "up1x.dev/v1alpha1",
+  "kind": "Definition",
+  "metadata": {"name": "notifiers.notify.up1x.dev"},
+  "spec": {
+    "abstract": true,
+    "group": "notify.up1x.dev",
+    "names": {"kind": "Notifier", "plural": "notifiers"},
+    "versions": [{"name": "v1", "schema": {"status": {"required": ["ready"], "properties": {"ready": {"type": "boolean"}}}}}],
+    "actions": [
+      {
+        "name": "send",
+        "inputs": {"required": ["text"], "properties": {"text": {"type": "string"}, "level": {"enum": ["info", "warn", "error"]}}},
+        "traits": {"effect": "write", "reversibility": "irreversible"}
+      }
+    ]
+  }
+}

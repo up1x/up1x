@@ -1,0 +1,50 @@
+{
+  "apiVersion": "up1x.dev/v1alpha1",
+  "kind": "Definition",
+  "metadata": {"name": "services.runtime.up1x.dev"},
+  "spec": {
+    "group": "runtime.up1x.dev",
+    "names": {"kind": "Service", "plural": "services", "singular": "service", "shortNames": ["svc"], "categories": ["all", "runtime"]},
+    "shorthand": "services",
+    "owner": {"plugin": "runtime"},
+    "implements": [],
+    "defaultAction": "deploy",
+    "lifecycle": {"converge": "apply-spec", "delete": "delete"},
+    "versions": [
+      {
+        "name": "v1alpha1",
+        "served": true,
+        "storage": true,
+        "schema": {
+          "spec": {"type": "object", "properties": {"image": {"type": "string"}, "replicas": {"type": "integer", "maximum": 9007199254740991}, "ratio": {"type": "number", "multipleOf": 0.1}}},
+          "status": {"type": "object", "properties": {"url": {"type": "string"}}}
+        },
+        "columns": [{"name": "Image", "path": ".spec.image"}]
+      }
+    ],
+    "actions": [
+      {
+        "name": "deploy",
+        "description": "Roll out a new version",
+        "inputs": {"properties": {"strategy": {"enum": ["rolling", "recreate"], "default": "rolling"}}},
+        "outputs": {"properties": {"url": {"type": "string", "format": "uri"}}},
+        "traits": {"effect": "write", "reversibility": "compensable", "idempotent": true, "dryRun": true, "privilege": "user"},
+        "traitsWhen": [{"if": "self.spec.scope == 'system'", "set": {"privilege": "root"}}],
+        "compensate": "rollback",
+        "timeout": "10m",
+        "timeoutFrom": {"path": "spec.timeout", "max": "24h"},
+        "concurrency": "object",
+        "keepResult": true,
+        "orchestrates": true,
+        "agentic": true,
+        "logs": "stored",
+        "interactive": true
+      },
+      {"name": "rollback"},
+      {"name": "apply-spec", "traits": {}},
+      {"name": "delete", "traits": {"effect": "read"}}
+    ],
+    "events": [{"type": "dev.up1x.service.restarted", "schema": {"type": "object"}}]
+  },
+  "status": {"origin": "Package"}
+}
