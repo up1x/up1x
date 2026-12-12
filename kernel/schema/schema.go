@@ -79,7 +79,8 @@ func Compile(doc any) (*Schema, error) {
 	for _, name := range []string{formatFile, formatDir} {
 		c.RegisterFormat(&jsonschema.Format{Name: name, Validate: checkPath})
 	}
-	if err := c.AddResource(baseURI, d.inject(doc)); err != nil {
+	injected := d.inject(doc)
+	if err := c.AddResource(baseURI, injected); err != nil {
 		return nil, fmt.Errorf("compile schema: %w", err)
 	}
 	compiled, err := c.Compile(baseURI)
@@ -87,7 +88,7 @@ func Compile(doc any) (*Schema, error) {
 		var invalid *jsonschema.SchemaValidationError
 		var ve *jsonschema.ValidationError
 		if errors.As(err, &invalid) && errors.As(invalid.Err, &ve) {
-			return nil, &Error{Problems: failuresOf(ve).sorted()}
+			return nil, &Error{Problems: failuresOf(ve, injected).sorted()}
 		}
 		return nil, fmt.Errorf("compile schema: %w", err)
 	}
@@ -118,7 +119,7 @@ func (s *Schema) Validate(instance any) error {
 		if !errors.As(err, &ve) {
 			return fmt.Errorf("validate: %w", err)
 		}
-		return NewValidationError(failuresOf(ve))
+		return NewValidationError(failuresOf(ve, instance))
 	}
 	return nil
 }
