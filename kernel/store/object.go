@@ -23,8 +23,9 @@ import (
 // The errors of object operations. They are wrapped with the operation and
 // the object it was about.
 var (
-	// ErrNotFound reports that no object has the key.
-	ErrNotFound = errors.New("object not found")
+	// ErrNotFound reports that what was asked for is not in the store: an
+	// object, or a blob.
+	ErrNotFound = errors.New("not found")
 	// ErrExists reports a create of an object whose key is taken.
 	ErrExists = errors.New("object already exists")
 	// ErrConflict reports a write based on a resource version that is no
@@ -282,9 +283,10 @@ func (t *Tx) Update(ctx context.Context, rec Record, by *Author) (Record, error)
 	return rec, nil
 }
 
-// Delete removes the object with key and its revisions. The resource
-// version must be the current one; otherwise Delete fails with ErrConflict
-// and changes nothing.
+// Delete removes the object with key, its revisions, and its log if it is a
+// Run, and lets go of the blobs it refers to. The resource version must be
+// the current one; otherwise Delete fails with ErrConflict and changes
+// nothing.
 func (t *Tx) Delete(ctx context.Context, key object.Key, resourceVersion string) error {
 	key = normalize(key)
 	if resourceVersion == "" {
@@ -302,6 +304,9 @@ func (t *Tx) Delete(ctx context.Context, key object.Key, resourceVersion string)
 		return fmt.Errorf("delete %s: %w", describe(key), err)
 	}
 	uid := cur.Object.Metadata.UID
+	if err := t.releaseBlobs(ctx, uid); err != nil {
+		return fmt.Errorf("delete %s: %w", describe(key), err)
+	}
 	if _, err := t.tx.ExecContext(ctx, `DELETE FROM objects WHERE uid = ?`, uid); err != nil {
 		return fmt.Errorf("delete %s: %w", describe(key), err)
 	}

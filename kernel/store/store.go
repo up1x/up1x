@@ -28,6 +28,8 @@ const (
 	// counterCompacted is the latest resource version whose change is no
 	// longer in the change log.
 	counterCompacted = "compactedThrough"
+	// counterAudit is the number of the latest audit entry.
+	counterAudit = "auditSeq"
 )
 
 // ErrInvalid is wrapped by the error for a request that the store cannot

@@ -60,4 +60,75 @@ CREATE TABLE leases (
 	expires INTEGER
 ) STRICT;
 `,
+	// The audit log, blobs and the logs of Runs. A blob is unreferenced
+	// since a time exactly when nothing refers to it. A log entry holds its
+	// data or names the blob that does.
+	`
+INSERT INTO counters (name, value) VALUES ('auditSeq', 0);
+
+CREATE TABLE audit (
+	seq        INTEGER PRIMARY KEY,
+	at         INTEGER NOT NULL,
+	privileged INTEGER NOT NULL,
+	record     TEXT NOT NULL
+) STRICT;
+
+CREATE INDEX audit_at ON audit (at);
+
+CREATE TRIGGER audit_no_update BEFORE UPDATE ON audit
+BEGIN
+	SELECT RAISE(ABORT, 'audit entries cannot be changed');
+END;
+
+-- This also stops an insert that would replace an entry.
+CREATE TRIGGER audit_append_after_last BEFORE INSERT ON audit
+WHEN NEW.seq <= (SELECT MAX(seq) FROM audit)
+BEGIN
+	SELECT RAISE(ABORT, 'audit entries can only be added after the last one');
+END;
+
+CREATE TABLE blobs (
+	id                 INTEGER PRIMARY KEY,
+	digest             TEXT UNIQUE,
+	size               INTEGER NOT NULL,
+	unreferenced_since INTEGER
+) STRICT;
+
+CREATE INDEX blobs_unreferenced ON blobs (unreferenced_since);
+
+CREATE TABLE blob_chunks (
+	blob INTEGER NOT NULL REFERENCES blobs (id) ON DELETE CASCADE,
+	n    INTEGER NOT NULL,
+	data BLOB NOT NULL,
+	PRIMARY KEY (blob, n)
+) STRICT;
+
+CREATE TABLE blob_refs (
+	owner TEXT NOT NULL REFERENCES objects (uid),
+	blob  INTEGER NOT NULL REFERENCES blobs (id),
+	PRIMARY KEY (owner, blob)
+) STRICT;
+
+CREATE INDEX blob_refs_blob ON blob_refs (blob);
+
+CREATE TABLE log_streams (
+	run    TEXT NOT NULL REFERENCES objects (uid) ON DELETE CASCADE,
+	stream TEXT NOT NULL,
+	bytes  INTEGER NOT NULL,
+	PRIMARY KEY (run, stream)
+) STRICT;
+
+CREATE TABLE logs (
+	run    TEXT NOT NULL REFERENCES objects (uid) ON DELETE CASCADE,
+	seq    INTEGER NOT NULL,
+	stream TEXT NOT NULL,
+	at     INTEGER NOT NULL,
+	data   BLOB,
+	blob   INTEGER REFERENCES blobs (id),
+	PRIMARY KEY (run, seq),
+	CHECK ((data IS NULL) != (blob IS NULL))
+) STRICT;
+
+CREATE INDEX logs_blob ON logs (blob);
+`,
 }

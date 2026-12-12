@@ -21,8 +21,9 @@ const (
 
 // Prune removes what the store no longer has to keep: revisions beyond
 // RevisionsKept that are older than RevisionAge, changes older than
-// ChangeAge, and leases that have lapsed. The kernel calls it from time to
-// time.
+// ChangeAge, leases that have lapsed, audit entries older than AuditAge,
+// and blobs that nothing has referred to for BlobGrace. The kernel calls it
+// from time to time.
 func (s *Store) Prune(ctx context.Context) error {
 	err := s.Tx(ctx, func(t *Tx) error {
 		if _, err := t.tx.ExecContext(ctx,
@@ -34,6 +35,14 @@ func (s *Store) Prune(ctx context.Context) error {
 		if _, err := t.tx.ExecContext(ctx,
 			`DELETE FROM leases WHERE expires <= ?`, t.now.UnixNano()); err != nil {
 			return fmt.Errorf("leases: %w", err)
+		}
+		if _, err := t.tx.ExecContext(ctx,
+			`DELETE FROM audit WHERE at < ?`, t.now.Add(-AuditAge).UnixNano()); err != nil {
+			return fmt.Errorf("audit log: %w", err)
+		}
+		if _, err := t.tx.ExecContext(ctx,
+			`DELETE FROM blobs WHERE unreferenced_since <= ?`, t.now.Add(-BlobGrace).UnixNano()); err != nil {
+			return fmt.Errorf("blobs: %w", err)
 		}
 		return t.compactChanges(ctx, t.now.Add(-ChangeAge))
 	})

@@ -53,3 +53,38 @@ every token the store has granted before, and has the id of the store as
 its fencing scope. A tool that remembers the highest token it has seen
 for a scope can refuse a request that carries a lower one. Tokens of
 different scopes cannot be compared.
+
+## Blobs
+
+A blob is content addressed by its SHA-256: `sha256:` and the lowercase
+hex digest. The store keeps the same content once, inside the database,
+so a backup of the database holds every blob. One read of a blob returns
+at most 8 MiB, from an offset in the blob.
+
+An object, such as a Run, refers to the blobs it needs, and they stay
+while it does. A blob that nothing refers to is removed one hour after
+it was stored or after its last reference went, so its writer has that
+long to refer to it.
+
+## Run logs
+
+The log of a Run is a sequence of entries, numbered from 1 across its
+streams, such as `stdout` and `stderr`. A stream keeps its first 1 MiB
+in the log itself. The data of an append that takes the stream past
+1 MiB, and of every later append to it, is stored as a blob that the Run
+refers to. A log reads the same either way. Deleting the Run deletes its
+log.
+
+## Audit log
+
+The audit log records what happens to Runs, one entry each time: who
+asked for the Run, through which surface, its target, action and
+effective traits, the Policies that matched it and what they decided,
+the phases it entered, and who answered its Inputs and through what. An
+answer is recorded without its value. Traits are recorded complete: a
+trait the Action leaves out is recorded as its most dangerous value.
+
+Entries are numbered in the order they are added and cannot be changed
+or replaced. An entry is kept for 90 days. The log is exported as JSON
+Lines, one entry per line, oldest first; an export of privileged entries
+holds only those of Runs whose traits ask for root.
