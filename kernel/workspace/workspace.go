@@ -31,6 +31,9 @@ type Files struct {
 	// Paths are the root files that were read: the entry file, then the
 	// included files in path order.
 	Paths []string
+	// Layers are the names of the layers of the workspace, sorted. Their
+	// files are read only when a layer is active, with LoadLayer.
+	Layers []string
 }
 
 // Shorthand is an object written under a shorthand key of the Project. Its
@@ -78,6 +81,11 @@ func Load(root *os.Root, entry string) (*Files, error) {
 	if l.project != nil {
 		l.loadIncludes()
 	}
+	layers, err := Layers(root)
+	if err != nil {
+		l.addFileErrors(".", err)
+	}
+	l.files.Layers = layers
 	if len(l.errs) > 0 {
 		l.errs.Sort()
 		return nil, l.errs

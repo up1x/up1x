@@ -143,9 +143,9 @@ func (l *loader) neverIncluded(p string) bool {
 	if strings.Contains(p, "/") {
 		return false
 	}
-	stem, ok := strings.CutSuffix(p, ".yaml")
-	if !ok {
-		stem, ok = strings.CutSuffix(p, ".yml")
+	if p == "up1x.yaml" || p == "up1x.yml" {
+		return true
 	}
-	return ok && (stem == "up1x" || strings.HasPrefix(stem, "up1x.") && len(stem) > len("up1x."))
+	_, layer := layerFile(p)
+	return layer
 }
