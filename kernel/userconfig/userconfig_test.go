@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -267,5 +268,38 @@ func TestSourcesDigestIgnoresOrder(t *testing.T) {
 	c, _ := userconfig.SourcesDigest([]string{"../shared"})
 	if a != b || a == c {
 		t.Errorf("digests %s, %s, %s: want the first two equal and the third different", a, b, c)
+	}
+}
+
+func TestTrustFileWithTwoEntriesForAWorkspaceIsRejected(t *testing.T) {
+	t.Parallel()
+	f := folder(t, "")
+	ws := t.TempDir()
+	resolved, err := filepath.EvalSymlinks(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := "  - { path: " + resolved + ", lock: \"\", sources: \"sha256:a\", at: \"2026-12-12T00:00:00Z\" }\n"
+	if err := os.WriteFile(filepath.Join(f.Path(), "trust.yaml"), []byte("workspaces:\n"+entry+entry), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := userconfig.TrustRecord{Path: ws, Sources: "sha256:a"}
+	if ok, err := f.Trusted(r); ok || err == nil || !strings.Contains(err.Error(), "two entries for workspace") {
+		t.Errorf("Trusted = %v, %v; want an error about the two entries", ok, err)
+	}
+	if err := f.Record(r, time.Now()); err == nil {
+		t.Error("Record kept a file with two entries for a workspace")
+	}
+}
+
+func TestNamedPipeIsNotReadAsConfiguration(t *testing.T) {
+	t.Parallel()
+	f := folder(t, "")
+	if err := syscall.Mkfifo(filepath.Join(f.Path(), "config.yaml"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := f.Config()
+	if err == nil || !strings.Contains(err.Error(), "is not a regular file") {
+		t.Errorf("Config = %v, want an error about the named pipe", err)
 	}
 }

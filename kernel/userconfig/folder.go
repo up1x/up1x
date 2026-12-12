@@ -3,6 +3,7 @@ package userconfig
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -73,11 +74,18 @@ func (f *Folder) Path() string {
 }
 
 // read returns the content of the regular file name in the folder, after
-// checking its owner. A missing file gives an error that wraps
+// checking its owner. The file is checked and read through one open file,
+// opened without blocking, so neither a swapped file nor a named pipe can
+// slip past the checks. A missing file gives an error that wraps
 // fs.ErrNotExist.
 func (f *Folder) read(name string) ([]byte, error) {
 	p := filepath.Join(f.path, name)
-	info, err := os.Stat(p)
+	file, err := os.OpenFile(p, os.O_RDONLY|syscall.O_NONBLOCK, 0) //nolint:gosec // p is a fixed file name in the checked configuration folder
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = file.Close() }()
+	info, err := file.Stat()
 	if err != nil {
 		return nil, err
 	}
@@ -87,7 +95,7 @@ func (f *Folder) read(name string) ([]byte, error) {
 	if err := checkOwner(p, info); err != nil {
 		return nil, err
 	}
-	return os.ReadFile(p) //nolint:gosec // p is a fixed file name in the checked configuration folder
+	return io.ReadAll(file)
 }
 
 // checkOwner returns an error when the file at p, described by info, does
