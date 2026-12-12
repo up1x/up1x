@@ -1,0 +1,90 @@
+# Expressions
+
+Expressions are written in [CEL](https://cel.dev), as `cel.dev/cel-go`
+implements it, with its standard library and optional types. A `when` or
+`if` is a CEL expression that gives a bool. The string values of a spec,
+of the template of a child of a Composition, and of the outputs of a
+Composition hold CEL inside `${...}` templates.
+
+## Variables and their types
+
+Each place where an expression is written gives it a set of variables.
+Every variable has a declared type, so an expression is type checked when
+it is compiled: a variable that does not exist, a field that a type does
+not have, or a value used against its type is an error before anything
+runs.
+
+The types of the spec and of the `status.outputs` of an object come from
+the JSON Schemas of its kind:
+
+| JSON Schema | CEL type |
+| --- | --- |
+| `type: string`, `integer`, `number` or `boolean` | `string`, `int`, `double` or `bool` |
+| one of these and `null` | the same type, which may also be `null` |
+| `type: array` with `items` | a list of the type of the items |
+| `type: array` without `items`, or with `prefixItems` | a list of `dyn` |
+| an object whose schema names its fields in `properties` and allows no others | an object type with one field per property |
+| an object with `additionalProperties` as its only description of its fields | a map from `string` to the type of `additionalProperties` |
+| any other object | a map from `string` to `dyn` |
+| an `enum` or `const` of strings only, of integers only, or of bools only, without `type` | `string`, `int` or `bool` |
+| anything else, and a schema whose shape depends on `anyOf`, `oneOf`, `not`, `if`, `then`, `else` or `dependentSchemas` | `dyn` |
+
+Only the schemas that always apply to a value count: the schema at its
+place and those that `$ref`, `$dynamicRef` and `allOf` add. A kind whose
+Definition types no `status.outputs` gives a map from `string` to `dyn`.
+
+`refs` is indexed with a string literal only, `refs["service/db"]`, so the
+objects an expression refers to are known before it runs. `refs.name` is
+the same as `refs["name"]`, also for a name with dashes: `refs.toko-web`
+is read as `refs["toko-web"]`, outside string literals.
+
+## Values
+
+A value is read from JSON: an integer is an `int` where its type is `int`
+or `dyn`, and any other number a `double`. A result goes back to JSON and
+obeys the rules for numbers of [`schema.md`](schema.md): an integer beyond
+±(2^53−1), and a number that a 64-bit float does not hold exactly, is an
+error, and so is a value JSON cannot hold, such as a timestamp or NaN.
+
+Selecting a key that a map does not have, or a field that an object does
+not have, is an error. Optional types are on, so
+`object.metadata.labels[?'env'].orValue('')` reads a key that may be
+missing, and so do `has()` and `in`.
+
+## Templates
+
+A `${` in a string value starts an expression, and the `}` that closes it
+is found as the CEL lexer finds it: brackets nest, and a `}` inside a
+string literal or a comment closes nothing, so `${"}"}` is the string `}`.
+`$${` is the literal text `${`. A template never writes a key or a
+structure; it only gives the value of the string it is in.
+
+- A string that is one expression and nothing else, such as `${1}`, gives
+  the value of the expression, of any type.
+- An expression inside other text, such as `port-${1}`, must give a
+  string, a number or a bool. A string is inserted as it is, a number in
+  its canonical JSON form (RFC 8785), and a bool as `true` or `false`.
+  `null`, a list or a map inside other text is an error.
+
+## Values not known yet
+
+Some values are not known when an expression is first evaluated, such as
+an output of a child of a Composition before the child has written it. An
+expression that needs such a value gives, in its place:
+
+```json
+{"up1x.dev/unknown": ["db.status.outputs"]}
+```
+
+The list names the values it depends on, sorted. An expression that does
+not need them gives its value. A string with an expression that gives a
+value not known yet is not known as a whole.
+
+## Cost
+
+Each evaluation of an expression is bounded to a cost of 1,000,000 in the
+runtime cost model of `cel-go`, which counts about one unit per operation
+and per element that a function or a macro visits. An expression that
+goes over it is an error. The bound leaves room for expressions over
+objects with thousands of labels, conditions or list elements, and stops
+nested loops over them.

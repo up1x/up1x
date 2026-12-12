@@ -34,6 +34,9 @@ type document struct {
 	// that apply to the same value: its in-place applicators and the
 	// targets of its references.
 	inPlace map[string][]string
+	// targets maps the pointer of a schema to the pointers of the schemas its
+	// references name.
+	targets map[string][]string
 	refs    []reference
 	errs    problems
 }
@@ -56,6 +59,7 @@ func analyze(doc any) *document {
 		resources: map[string]string{},
 		anchors:   map[string]map[string]string{},
 		inPlace:   map[string][]string{},
+		targets:   map[string][]string{},
 	}
 	checkNumbers(doc, "", d.errs.add)
 	d.walk(doc, "", baseURI)
@@ -213,6 +217,7 @@ func (d *document) resolveRefs() {
 			continue
 		}
 		d.inPlace[r.at] = append(d.inPlace[r.at], target)
+		d.targets[r.at] = append(d.targets[r.at], target)
 	}
 }
 
