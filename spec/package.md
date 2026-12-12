@@ -80,3 +80,66 @@ byte order:
   folders.
 - `sha256` is the lowercase hex SHA-256 of the bytes of the file. For a
   symbolic link it is that of the file the link leads to.
+
+## Installing
+
+Before any of them is used, the Packages of a workspace are checked
+against each other and against its Project. Every problem is reported at
+its line and column, all at once.
+
+- **Names and groups.** A workspace uses one Package of each name. A
+  group belongs to one Package, and a kind is declared once in it. The
+  group `up1x.dev` belongs to the kernel. Groups that end in `.up1x.dev`
+  are reserved for the official Packages; a local Package under one of
+  the official sources of the user configuration may use them, and every
+  command then warns of the development mode.
+- **Definitions.** `group` is a DNS-1123 subdomain, `names.kind` is
+  PascalCase, and `names.plural`, `names.singular` and each of
+  `names.shortNames` are DNS-1123 labels. The name of a Definition is
+  `<names.plural>.<group>`. Its one version is `v<N>`, `v<N>alpha<M>` or
+  `v<N>beta<M>`.
+- **Owners.** A Definition that is not abstract has exactly one of
+  `owner.plugin`, `owner.compose` and `owner.data`. `owner.plugin` is the
+  name of the Package that brings the Definition, and that Package has a
+  `plugin`. A data Definition has no `actions`, `lifecycle`, `compose`,
+  `events`, `defaultAction` or status schema.
+- **Interfaces.** An abstract Definition holds only `group`, `names`,
+  `versions` and `actions`, its version is a major version such as `v1`,
+  and each of its actions holds only `name`, `description`, `inputs`,
+  `outputs` and `traits`.
+- **Actions.** Action names are DNS-1123 labels, unique in their kind.
+  `defaultAction` and each action of `lifecycle` name an action of the
+  kind. A compensable action names in `compensate` an action of the kind
+  that is not irreversible.
+- **Schemas.** Every schema of a Definition compiles under the rules of
+  [`schema.md`](schema.md): the spec and status schemas of its version,
+  the `inputs` and `outputs` of its actions and the schema of its events.
+  The spec schema declares no top-level property `metadata`. A Definition
+  without a spec schema allows only an empty spec.
+- **Plugins.** `plugin.roles.kinds` and `plugin.roles.controllers` name
+  only kinds that the plugin owns, as `Kind` when no other kind the plugin
+  owns has that Kind, or as `<group>/<Kind>`. A plugin that owns a kind
+  with actions has `roles.actions: true`. A plugin that owns an action
+  that can run as root, by its base traits, where an unwritten privilege
+  counts as root, or by the `set` of any of its `traitsWhen`, holds the
+  permission `privileged`.
+- **Shorthand keys.** The keys of the short form of a workspace and of a
+  manifest are never shorthand keys. A key that several kinds claim
+  stands for none of them, with a warning; their objects are written as
+  manifests.
+- **Dependencies.** Each item of `dependencies`, written
+  `<package>@<requirement>`, is met by a Package that the Project lists
+  under `packages`, whose version matches the requirement. Dependencies
+  are never fetched on their own.
+- **Built-in objects** are of the kinds of the Package itself or of the
+  Packages it depends on, in their installed version, never of a kernel
+  kind or an Interface.
+- **Traits of the root files** name a kind, as `Kind` or
+  `<group>/<Kind>`, and one of its actions, and only make the action
+  heavier: write over read over none, irreversible over compensable over
+  reversible, root over user, false over true for `idempotent` and
+  `dryRun`. They may add `agentic: true` and never set `agentic: false`
+  for an action that says it is agentic.
+
+Not supported yet: `tools`, orchestrating actions (`orchestrates: true`),
+and the formats `up1x-file` and `up1x-dir`.

@@ -10,6 +10,12 @@ The JSON Schema of the spec of each kind is in
 [`schema.md`](schema.md), so a field that no schema describes is rejected.
 The examples in [`examples/`](examples/) are valid manifests.
 
+Each kernel kind is also known by a lowercase singular and plural:
+`project`/`projects`, `package`/`packages`, `definition`/`definitions`,
+`run`/`runs`, `input`/`inputs`, `policy`/`policies`, `role`/`roles`,
+`rolebinding`/`rolebindings`, `secret`/`secrets`, `overlay`/`overlays`
+and `plugin`/`plugins`.
+
 ## Envelope
 
 - `apiVersion` is `up1x.dev/v1alpha1`.

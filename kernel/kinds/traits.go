@@ -72,3 +72,41 @@ func (t *Traits) Complete() Traits {
 	}
 	return out
 }
+
+// Lighter returns the JSON names of the fields that the partial traits t
+// writes with a value lighter than the complete traits base, in field
+// order. Heavier means write over read over none, irreversible over
+// compensable over reversible, root over user, and false over true for
+// idempotent and dryRun. Fields that t does not write are never lighter.
+func (t *Traits) Lighter(base Traits) []string {
+	var out []string
+	if t.Effect != "" && effectRank[t.Effect] < effectRank[base.Effect] {
+		out = append(out, "effect")
+	}
+	if t.Reversibility != "" && reversibilityRank[t.Reversibility] < reversibilityRank[base.Reversibility] {
+		out = append(out, "reversibility")
+	}
+	if t.Idempotent != nil && *t.Idempotent && !boolOr(base.Idempotent) {
+		out = append(out, "idempotent")
+	}
+	if t.DryRun != nil && *t.DryRun && !boolOr(base.DryRun) {
+		out = append(out, "dryRun")
+	}
+	if t.Privilege != "" && privilegeRank[t.Privilege] < privilegeRank[base.Privilege] {
+		out = append(out, "privilege")
+	}
+	return out
+}
+
+// The ranks of trait values, lightest first. A value outside the closed
+// enum, which the schema rejects, ranks with the lightest.
+var (
+	effectRank        = map[Effect]int{EffectNone: 0, EffectRead: 1, EffectWrite: 2}
+	reversibilityRank = map[Reversibility]int{Reversible: 0, Compensable: 1, Irreversible: 2}
+	privilegeRank     = map[Privilege]int{PrivilegeUser: 0, PrivilegeRoot: 1}
+)
+
+// boolOr returns *b, or false for nil, the heavier value.
+func boolOr(b *bool) bool {
+	return b != nil && *b
+}

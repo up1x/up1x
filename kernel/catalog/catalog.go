@@ -1,0 +1,246 @@
+package catalog
+
+import (
+	"cmp"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+
+	"github.com/up1x/up1x/kernel/kinds"
+	"github.com/up1x/up1x/kernel/manifest"
+	"github.com/up1x/up1x/kernel/object"
+	"github.com/up1x/up1x/kernel/packages"
+	"github.com/up1x/up1x/kernel/schema"
+)
+
+// Kind is a kind that a workspace can use.
+type Kind struct {
+	Group   string
+	Version string
+	Names   kinds.Names
+	Origin  kinds.Origin
+	// Package is the Package that brings the kind, or nil for a kernel
+	// kind.
+	Package *packages.Package
+	// Definition is the Definition of a kind from a Package, and Spec its
+	// spec. Both are nil for a kernel kind.
+	Definition *manifest.Manifest
+	Spec       *kinds.DefinitionSpec
+	// Schema validates the spec of the objects of a kind from a Package.
+	// A Definition without a spec schema allows only an empty spec. It is
+	// nil for a kernel kind, whose manifests kinds.Validate checks.
+	Schema *schema.Schema
+	// StatusOutputs validates the status.outputs of the objects of a kind
+	// from a Package, or is nil when its Definition types none.
+	StatusOutputs *schema.Schema
+	// Shorthand is the shorthand key registered for the kind. It is empty
+	// when the kind claims none or when another kind claims the same key.
+	Shorthand string
+}
+
+// Name returns the kind as group/Kind, a form that never needs anything
+// else to tell it apart from another kind.
+func (k *Kind) Name() string {
+	return k.Group + "/" + k.Names.Kind
+}
+
+// APIVersion returns the apiVersion of the objects of the kind.
+func (k *Kind) APIVersion() string {
+	return k.Group + "/" + k.Version
+}
+
+// Abstract reports whether the kind is an Interface, which has no objects
+// of its own.
+func (k *Kind) Abstract() bool {
+	return k.Spec != nil && k.Spec.Abstract
+}
+
+// Action returns the action of the kind named name, or nil.
+func (k *Kind) Action(name string) *kinds.Action {
+	if k.Spec == nil {
+		return nil
+	}
+	i := slices.IndexFunc(k.Spec.Actions, func(a kinds.Action) bool { return a.Name == name })
+	if i < 0 {
+		return nil
+	}
+	return &k.Spec.Actions[i]
+}
+
+// answersTo reports whether the kind answers to name as its Kind, singular,
+// plural, a short name or its registered shorthand key.
+func (k *Kind) answersTo(name string) bool {
+	n := k.Names
+	return name == n.Kind || name == n.Singular || name == n.Plural ||
+		slices.Contains(n.ShortNames, name) || (k.Shorthand != "" && name == k.Shorthand)
+}
+
+// Catalog is the set of kinds a workspace can use.
+type Catalog struct {
+	kinds []*Kind
+	// byName maps group/Kind to the kind.
+	byName map[string]*Kind
+	// shorthands maps each registered shorthand key to its kind.
+	shorthands map[string]*Kind
+	// contested maps each shorthand key that several kinds claim to them.
+	contested map[string][]*Kind
+}
+
+// newCatalog returns a catalog of the kernel kinds.
+func newCatalog() *Catalog {
+	c := &Catalog{byName: map[string]*Kind{}, shorthands: map[string]*Kind{}, contested: map[string][]*Kind{}}
+	for _, n := range kinds.KernelNames() {
+		c.add(&Kind{Group: kinds.Group, Version: kinds.KernelVersion, Names: n, Origin: kinds.OriginKernel})
+	}
+	return c
+}
+
+func (c *Catalog) add(k *Kind) {
+	c.kinds = append(c.kinds, k)
+	c.byName[k.Name()] = k
+}
+
+// Kinds returns every kind: the kernel kinds, then the kinds from Packages
+// sorted by name.
+func (c *Catalog) Kinds() []*Kind {
+	out := slices.Clone(c.kinds)
+	slices.SortStableFunc(out, func(a, b *Kind) int {
+		if a.Origin != b.Origin {
+			if a.Origin == kinds.OriginKernel {
+				return -1
+			}
+			return 1
+		}
+		if a.Origin == kinds.OriginKernel {
+			return 0
+		}
+		return cmp.Compare(a.Name(), b.Name())
+	})
+	return out
+}
+
+// NotFoundError reports a name that no installed kind answers to.
+type NotFoundError struct {
+	Name string
+}
+
+// Error implements the error interface.
+func (e *NotFoundError) Error() string {
+	return fmt.Sprintf("no installed kind is named %q", e.Name)
+}
+
+// AmbiguousError reports a name that several installed kinds answer to.
+type AmbiguousError struct {
+	Name string
+	// Candidates are the kinds it may be, as group/Kind, sorted.
+	Candidates []string
+}
+
+// Error implements the error interface.
+func (e *AmbiguousError) Error() string {
+	return fmt.Sprintf("%q may be any of %s; write it as <group>/<Kind>", e.Name, strings.Join(e.Candidates, ", "))
+}
+
+// Kind returns the kind written name, as group/Kind or as a Kind alone.
+// A Kind alone must be the Kind of exactly one installed kind.
+func (c *Catalog) Kind(name string) (*Kind, error) {
+	if strings.Contains(name, "/") {
+		if k, ok := c.byName[name]; ok {
+			return k, nil
+		}
+		return nil, &NotFoundError{Name: name}
+	}
+	return c.only(name, func(k *Kind) bool { return k.Names.Kind == name })
+}
+
+// Lookup returns the kind that name stands for: group/Kind, or a Kind,
+// singular, plural, short name or shorthand key that exactly one installed
+// kind answers to.
+func (c *Catalog) Lookup(name string) (*Kind, error) {
+	if strings.Contains(name, "/") {
+		return c.Kind(name)
+	}
+	return c.only(name, func(k *Kind) bool { return k.answersTo(name) })
+}
+
+// only returns the one kind that match selects, or an error naming the
+// candidates.
+func (c *Catalog) only(name string, match func(*Kind) bool) (*Kind, error) {
+	var found []*Kind
+	for _, k := range c.kinds {
+		if match(k) {
+			found = append(found, k)
+		}
+	}
+	switch len(found) {
+	case 0:
+		return nil, &NotFoundError{Name: name}
+	case 1:
+		return found[0], nil
+	}
+	names := make([]string, len(found))
+	for i, k := range found {
+		names[i] = k.Name()
+	}
+	slices.Sort(names)
+	return nil, &AmbiguousError{Name: name, Candidates: names}
+}
+
+// ForObject returns the kind of an object written with apiVersion and
+// kind. The group and the kind must name an installed kind, and the version
+// must be its version.
+func (c *Catalog) ForObject(apiVersion, kind string) (*Kind, error) {
+	group, version, err := object.ParseAPIVersion(apiVersion)
+	if err != nil {
+		return nil, err
+	}
+	k, ok := c.byName[group+"/"+kind]
+	if !ok {
+		return nil, &NotFoundError{Name: group + "/" + kind}
+	}
+	if version != k.Version {
+		return nil, fmt.Errorf("version %s of kind %s is not installed; the installed version is %s", version, k.Name(), k.Version)
+	}
+	return k, nil
+}
+
+// Shorthand returns the kind registered for the shorthand key.
+func (c *Catalog) Shorthand(key string) (*Kind, error) {
+	if k, ok := c.shorthands[key]; ok {
+		return k, nil
+	}
+	if claimants, ok := c.contested[key]; ok {
+		names := make([]string, len(claimants))
+		for i, k := range claimants {
+			names[i] = k.Name()
+		}
+		return nil, fmt.Errorf("shorthand key %q is claimed by %s, so it stands for none of them; write these objects as manifests with apiVersion and kind", key, strings.Join(names, " and "))
+	}
+	return nil, fmt.Errorf("no installed kind claims the shorthand key %q; install the Package of its kind, or write these objects as manifests with apiVersion and kind", key)
+}
+
+// registerShorthands registers the shorthand key of each kind from a
+// Package that claims one, unless another kind claims the same key. It
+// returns the contested keys, sorted.
+func (c *Catalog) registerShorthands() []string {
+	claims := map[string][]*Kind{}
+	for _, k := range c.kinds {
+		if k.Spec != nil && k.Spec.Shorthand != "" && !kinds.IsReservedKey(k.Spec.Shorthand) {
+			claims[k.Spec.Shorthand] = append(claims[k.Spec.Shorthand], k)
+		}
+	}
+	var contested []string
+	for _, key := range slices.Sorted(maps.Keys(claims)) {
+		ks := claims[key]
+		if len(ks) > 1 {
+			slices.SortFunc(ks, func(a, b *Kind) int { return cmp.Compare(a.Name(), b.Name()) })
+			c.contested[key] = ks
+			contested = append(contested, key)
+			continue
+		}
+		ks[0].Shorthand = key
+		c.shorthands[key] = ks[0]
+	}
+	return contested
+}

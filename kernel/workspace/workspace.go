@@ -54,6 +54,12 @@ func (s *Shorthand) Position(ptr string) yamlval.Position {
 	return s.src.Position(ptr)
 }
 
+// Source returns where the item is written, as a source of the object it
+// becomes.
+func (s *Shorthand) Source() manifest.Source {
+	return s.src
+}
+
 // Load reads the root files of the workspace at root, starting with entry,
 // the path of the entry file relative to root. Problems in the files are
 // returned together as a yamlval.Errors sorted by file, line and column. An

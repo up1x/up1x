@@ -49,17 +49,21 @@ type Package struct {
 	// Policies are the policy proposals in the files that the policies
 	// patterns match, in path order.
 	Policies []manifest.Manifest
+	// BuiltIns are the built-in objects in the files that the objects
+	// patterns match, in the order of the objects items and, within an
+	// item, of path.
+	BuiltIns []BuiltIn
 	// Digest is the digest of the content of the Package: its Package
 	// file, the files its patterns match, and the program of its plugin.
-	Digest  string
-	objects []builtIn
+	Digest string
 }
 
-// builtIn is a built-in object and the profiles it is created in. No
-// profiles means every profile.
-type builtIn struct {
-	manifest manifest.Manifest
-	profiles []kinds.Profile
+// BuiltIn is a built-in object of a Package.
+type BuiltIn struct {
+	Manifest manifest.Manifest
+	// Profiles are the security profiles the object is created in; every
+	// profile when there are none.
+	Profiles []kinds.Profile
 }
 
 // Name returns the name of the Package.
@@ -72,9 +76,9 @@ func (p *Package) Name() string {
 // of path.
 func (p *Package) Objects(profile kinds.Profile) []manifest.Manifest {
 	var out []manifest.Manifest
-	for _, o := range p.objects {
-		if len(o.profiles) == 0 || slices.Contains(o.profiles, profile) {
-			out = append(out, o.manifest)
+	for _, o := range p.BuiltIns {
+		if len(o.Profiles) == 0 || slices.Contains(o.Profiles, profile) {
+			out = append(out, o.Manifest)
 		}
 	}
 	return out
