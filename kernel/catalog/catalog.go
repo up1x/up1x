@@ -34,6 +34,10 @@ type Kind struct {
 	// StatusOutputs validates the status.outputs of the objects of a kind
 	// from a Package, or is nil when its Definition types none.
 	StatusOutputs *schema.Schema
+	// SchemaDigest is the digest of the schema of the version of a kind
+	// from a Package: its spec and status schemas, as written. It is empty
+	// for a kernel kind.
+	SchemaDigest string
 	// Shorthand is the shorthand key registered for the kind. It is empty
 	// when the kind claims none or when another kind claims the same key.
 	Shorthand string
@@ -85,11 +89,18 @@ type Catalog struct {
 	shorthands map[string]*Kind
 	// contested maps each shorthand key that several kinds claim to them.
 	contested map[string][]*Kind
+	// official holds the Packages accepted through an official source.
+	official map[*packages.Package]bool
 }
 
 // newCatalog returns a catalog of the kernel kinds.
 func newCatalog() *Catalog {
-	c := &Catalog{byName: map[string]*Kind{}, shorthands: map[string]*Kind{}, contested: map[string][]*Kind{}}
+	c := &Catalog{
+		byName:     map[string]*Kind{},
+		shorthands: map[string]*Kind{},
+		contested:  map[string][]*Kind{},
+		official:   map[*packages.Package]bool{},
+	}
 	for _, n := range kinds.KernelNames() {
 		c.add(&Kind{Group: kinds.Group, Version: kinds.KernelVersion, Names: n, Origin: kinds.OriginKernel})
 	}
@@ -118,6 +129,13 @@ func (c *Catalog) Kinds() []*Kind {
 		return cmp.Compare(a.Name(), b.Name())
 	})
 	return out
+}
+
+// OfficialSource reports whether the Package p was accepted through an
+// official source of the user configuration, which it needs because it
+// uses a group reserved for the official Packages of up1x.
+func (c *Catalog) OfficialSource(p *packages.Package) bool {
+	return c.official[p]
 }
 
 // NotFoundError reports a name that no installed kind answers to.

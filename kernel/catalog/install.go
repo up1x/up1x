@@ -99,6 +99,7 @@ func (in *installer) pkg(p *packages.Package) bool {
 	}
 	in.roles(p, own)
 	if official {
+		in.c.official[p] = true
 		in.warns.Add(p.Manifest.Position("/metadata/name"), fmt.Sprintf("Package %q uses a group reserved for up1x from the official source %s: development mode for the official plugins", name, p.Dir))
 	}
 	return true
