@@ -252,7 +252,7 @@ func (pl *pkgLoader) objects(f string, profiles []kinds.Profile) {
 			continue
 		}
 		if pl.declare(&m) {
-			pl.p.objects = append(pl.p.objects, builtIn{manifest: m, profiles: profiles})
+			pl.p.BuiltIns = append(pl.p.BuiltIns, BuiltIn{Manifest: m, Profiles: profiles})
 		}
 	}
 }

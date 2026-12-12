@@ -1,0 +1,298 @@
+package catalog
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/up1x/up1x/kernel/kinds"
+	"github.com/up1x/up1x/kernel/manifest"
+	"github.com/up1x/up1x/kernel/object"
+	"github.com/up1x/up1x/kernel/packages"
+	"github.com/up1x/up1x/kernel/semver"
+	"github.com/up1x/up1x/kernel/userconfig"
+	"github.com/up1x/up1x/kernel/value"
+	"github.com/up1x/up1x/kernel/yamlval"
+)
+
+// Install checks the Packages pkgs of a workspace whose Project is project
+// against each other and against the Project, with cfg the configuration
+// of the user, and returns the catalog of the kinds they bring.
+//
+// Problems are returned together as a yamlval.Errors sorted by file, line
+// and column. Warnings, at their positions too, are returned in either
+// case: a Package that uses a reserved group of up1x from an official
+// source, and a shorthand key that several kinds claim.
+func Install(project *manifest.Manifest, pkgs []*packages.Package, cfg *userconfig.Config) (*Catalog, yamlval.Errors, error) {
+	if cfg == nil {
+		cfg = &userconfig.Config{}
+	}
+	in := &installer{
+		c:      newCatalog(),
+		cfg:    cfg,
+		names:  map[string]*packages.Package{},
+		groups: map[string]*packages.Package{},
+		deps:   map[*packages.Package][]string{},
+	}
+	var installed []*packages.Package
+	for _, p := range pkgs {
+		if in.pkg(p) {
+			installed = append(installed, p)
+		}
+	}
+	in.shorthands()
+	for _, p := range installed {
+		in.dependencies(p)
+	}
+	for _, p := range installed {
+		in.builtIns(p)
+	}
+	in.rootTraits(project)
+	in.warns.Sort()
+	if len(in.errs) > 0 {
+		in.errs.Sort()
+		return nil, in.warns, in.errs
+	}
+	return in.c, in.warns, nil
+}
+
+// installer holds what Install has found so far.
+type installer struct {
+	c   *Catalog
+	cfg *userconfig.Config
+	// names maps each Package name to its Package.
+	names map[string]*packages.Package
+	// groups maps each group to the Package that owns it.
+	groups map[string]*packages.Package
+	// deps maps each Package to the names of the Packages it depends on.
+	deps  map[*packages.Package][]string
+	errs  yamlval.Errors
+	warns yamlval.Errors
+}
+
+// pkg checks the Package p and adds its kinds to the catalog. It reports
+// whether p is installed, which it is not when another Package has its
+// name.
+func (in *installer) pkg(p *packages.Package) bool {
+	name := p.Name()
+	if first, dup := in.names[name]; dup {
+		in.errs.Add(p.Manifest.Position("/metadata/name"), fmt.Sprintf("Package %q is listed twice: as %q and as %q; a workspace uses one Package of each name", name, first.Source.Item, p.Source.Item))
+		return false
+	}
+	in.names[name] = p
+	if len(p.Spec.Tools) > 0 {
+		in.errs.Add(p.Manifest.Position("/spec/tools"), "tools is not supported yet")
+	}
+	official := false
+	var own []*Kind
+	for i := range p.Definitions {
+		k, added := in.definition(p, &p.Definitions[i])
+		if k == nil {
+			continue
+		}
+		if added && strings.HasSuffix(k.Group, "."+kinds.Group) {
+			official = true
+		}
+		if k.Spec.Owner.Plugin == name && !k.Abstract() {
+			own = append(own, k)
+		}
+	}
+	in.roles(p, own)
+	if official {
+		in.warns.Add(p.Manifest.Position("/metadata/name"), fmt.Sprintf("Package %q uses a group reserved for up1x from the official source %s: development mode for the official plugins", name, p.Dir))
+	}
+	return true
+}
+
+// definition checks the Definition m of the Package p. It returns its kind,
+// or nil when the kind has no valid identity, and whether the kind joined
+// the catalog, which it does not when the Package may not use its group or
+// when the kind is declared twice.
+func (in *installer) definition(p *packages.Package, m *manifest.Manifest) (k *Kind, added bool) {
+	spec := new(kinds.DefinitionSpec)
+	if err := value.UnmarshalValue(m.Object.Spec, spec); err != nil {
+		// The Package loader has validated the Definition already.
+		in.errs.Add(m.Position("/spec"), err.Error())
+		return nil, false
+	}
+	k = &Kind{Group: spec.Group, Names: spec.Names, Origin: kinds.OriginPackage, Package: p, Definition: m, Spec: spec}
+	d := &definition{in: in, p: p, m: m, spec: spec, kind: k}
+	ok := d.identity()
+	d.owner()
+	d.references()
+	d.actions()
+	d.schemas()
+	if !ok {
+		return nil, false
+	}
+	if !in.group(p, m) {
+		return k, false
+	}
+	if prev, dup := in.c.byName[k.Name()]; dup {
+		in.errs.Add(m.Position("/spec/names/kind"), fmt.Sprintf("kind %s is declared twice; it is first declared at %s", k.Name(), prev.Definition.Position("/spec/names/kind")))
+		return k, false
+	}
+	in.c.add(k)
+	return k, true
+}
+
+// group checks the group of the Definition m of the Package p and records
+// p as its owner. It reports whether the Package may use the group.
+func (in *installer) group(p *packages.Package, m *manifest.Manifest) bool {
+	group, _ := m.Object.Spec["group"].(string)
+	at := m.Position("/spec/group")
+	switch {
+	case group == kinds.Group:
+		in.errs.Add(at, fmt.Sprintf("group %s belongs to the kernel; a Package uses a group of its own, such as a domain it owns", group))
+		return false
+	case strings.HasSuffix(group, "."+kinds.Group) && !in.cfg.OfficialSource(p.Dir):
+		in.errs.Add(at, fmt.Sprintf("group %s is reserved for the official Packages of up1x; to develop one from a working copy of up1x, list the working copy under dev.officialSources in the user configuration", group))
+		return false
+	}
+	if owner, ok := in.groups[group]; ok && owner != p {
+		in.errs.Add(at, fmt.Sprintf("group %s belongs to Package %q; a group belongs to one Package", group, owner.Name()))
+		return false
+	}
+	in.groups[group] = p
+	return true
+}
+
+// roles checks the roles of the plugin of the Package p against own, the
+// concrete kinds that the plugin owns.
+func (in *installer) roles(p *packages.Package, own []*Kind) {
+	plugin := p.Spec.Plugin
+	if plugin == nil {
+		return
+	}
+	m := &p.Manifest
+	owned := func(name string) bool {
+		if strings.Contains(name, "/") {
+			return slices.ContainsFunc(own, func(k *Kind) bool { return k.Name() == name })
+		}
+		n := 0
+		for _, k := range own {
+			if k.Names.Kind == name {
+				n++
+			}
+		}
+		return n == 1
+	}
+	for _, field := range []struct {
+		name  string
+		items []string
+	}{{"kinds", plugin.Roles.Kinds}, {"controllers", plugin.Roles.Controllers}} {
+		for i, name := range field.items {
+			if !owned(name) {
+				in.errs.Add(m.Position(fmt.Sprintf("/spec/plugin/roles/%s/%d", field.name, i)), fmt.Sprintf("roles.%s names %q, which is not a kind its plugin owns; a plugin owns the kinds of its Package whose Definitions name it in owner.plugin", field.name, name))
+			}
+		}
+	}
+	if plugin.Roles.Actions {
+		return
+	}
+	if i := slices.IndexFunc(own, func(k *Kind) bool { return len(k.Spec.Actions) > 0 }); i >= 0 {
+		in.errs.Add(m.Position("/spec/plugin/roles/actions"), fmt.Sprintf("the plugin owns kinds with actions, such as %s, so roles.actions must be true", own[i].Name()))
+	}
+}
+
+// shorthands registers the shorthand keys and warns of each key that
+// several kinds claim.
+func (in *installer) shorthands() {
+	for _, key := range in.c.registerShorthands() {
+		claimants := in.c.contested[key]
+		names := make([]string, len(claimants))
+		for i, k := range claimants {
+			names[i] = k.Name()
+		}
+		for _, k := range claimants {
+			in.warns.Add(k.Definition.Position("/spec/shorthand"), fmt.Sprintf("shorthand key %q is claimed by %s, so it stands for none of them; objects of these kinds are written as manifests", key, strings.Join(names, " and ")))
+		}
+	}
+}
+
+// dependencies checks that each dependency of the Package p is met by a
+// Package that the Project lists, in a version that matches.
+func (in *installer) dependencies(p *packages.Package) {
+	for i, dep := range p.Spec.Dependencies {
+		at := p.Manifest.Position(fmt.Sprintf("/spec/dependencies/%d", i))
+		name, reqText, ok := strings.Cut(dep, "@")
+		if !ok || object.CheckName(name) != nil {
+			in.errs.Add(at, fmt.Sprintf("dependency %q must be written <package>@<requirement>, such as events@^0.1", dep))
+			continue
+		}
+		req, err := semver.ParseReq(reqText)
+		if err != nil {
+			in.errs.Add(at, fmt.Sprintf("dependency %q: %v", dep, err))
+			continue
+		}
+		in.deps[p] = append(in.deps[p], name)
+		q, ok := in.names[name]
+		if !ok {
+			in.errs.Add(at, fmt.Sprintf("dependency %s is not met: list a Package named %s whose version matches %s under packages; dependencies are never fetched on their own", dep, name, reqText))
+			continue
+		}
+		if err := req.Check(q.Version); err != nil {
+			in.errs.Add(at, fmt.Sprintf("dependency %s is not met by %q: %v", dep, q.Source.Item, err))
+		}
+	}
+}
+
+// builtIns checks that the built-in objects of the Package p are of its own
+// kinds or of the kinds of the Packages it depends on.
+func (in *installer) builtIns(p *packages.Package) {
+	for _, b := range p.BuiltIns {
+		m := &b.Manifest
+		obj := m.Object
+		group, _, err := object.ParseAPIVersion(obj.APIVersion)
+		if err == nil && group == kinds.Group {
+			in.errs.Add(m.Position("/kind"), fmt.Sprintf("a Package brings objects of its own kinds or of the kinds of its dependencies, never %s objects", obj.Kind))
+			continue
+		}
+		k, err := in.c.ForObject(obj.APIVersion, obj.Kind)
+		if err != nil {
+			in.errs.Add(m.Position("/kind"), err.Error())
+			continue
+		}
+		if k.Abstract() {
+			in.errs.Add(m.Position("/kind"), fmt.Sprintf("%s is an Interface, which has no objects of its own", k.Name()))
+			continue
+		}
+		if k.Package != p && !slices.Contains(in.deps[p], k.Package.Name()) {
+			in.errs.Add(m.Position("/kind"), fmt.Sprintf("kind %s belongs to Package %q, which Package %q does not depend on; a Package brings objects of its own kinds or of the kinds of its dependencies", k.Name(), k.Package.Name(), p.Name()))
+		}
+	}
+}
+
+// rootTraits checks the traits that the root files make heavier.
+func (in *installer) rootTraits(project *manifest.Manifest) {
+	if project == nil {
+		return
+	}
+	var spec kinds.ProjectSpec
+	if err := value.UnmarshalValue(project.Object.Spec, &spec); err != nil {
+		// The workspace loader has validated the Project already.
+		in.errs.Add(project.Position("/spec"), err.Error())
+		return
+	}
+	for i, o := range spec.Traits {
+		at := func(field string) yamlval.Position {
+			return project.Position(fmt.Sprintf("/spec/traits/%d/%s", i, field))
+		}
+		k, err := in.c.Kind(o.Kind)
+		if err != nil {
+			in.errs.Add(at("kind"), err.Error())
+			continue
+		}
+		a := k.Action(o.Action)
+		if a == nil {
+			in.errs.Add(at("action"), fmt.Sprintf("kind %s has no action %q", k.Name(), o.Action))
+			continue
+		}
+		for _, field := range o.Set.Lighter(a.Traits.Complete()) {
+			in.errs.Add(at("set/"+field), fmt.Sprintf("traits make an action heavier, never lighter; %s of action %s of %s is lighter than its Definition says", field, o.Action, k.Name()))
+		}
+		if o.Set.Agentic != nil && !*o.Set.Agentic && a.Agentic {
+			in.errs.Add(at("set/agentic"), fmt.Sprintf("action %s of %s says it is agentic; traits can add agentic, never take it away", o.Action, k.Name()))
+		}
+	}
+}
