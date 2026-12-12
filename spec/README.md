@@ -9,5 +9,6 @@ plugins.
 | [`schema.md`](schema.md) | The rules for JSON Schemas and how values are validated against them |
 | [`kinds.md`](kinds.md) | Manifests of the kernel kinds; the schemas of their specs are in [`kinds/`](kinds/) |
 | [`examples/`](examples/) | Valid manifests of the kernel kinds |
+| [`lock.md`](lock.md) | `up1x.lock`, described by [`lock.schema.json`](lock.schema.json) |
 | [`package.md`](package.md) | Package sources, local Package folders and the digest of their content |
 | [`trust.md`](trust.md) | The configuration folder of a user: `config.yaml`, described by [`config.schema.json`](config.schema.json), and the record of trusted workspaces |

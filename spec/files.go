@@ -13,3 +13,12 @@ var configSchema []byte
 func ConfigSchema() []byte {
 	return bytes.Clone(configSchema)
 }
+
+//go:embed lock.schema.json
+var lockSchema []byte
+
+// LockSchema returns the JSON Schema of up1x.lock, the record of what a
+// workspace has installed.
+func LockSchema() []byte {
+	return bytes.Clone(lockSchema)
+}

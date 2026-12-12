@@ -1,0 +1,67 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "up1x.lock",
+  "description": "What a workspace has installed: each Package with its source, version and the digest of its content, and each of its Definitions with the digest of its schema. up1x writes this file; it is committed with the workspace and never edited by hand.",
+  "type": "object",
+  "required": ["schemaVersion"],
+  "properties": {
+    "schemaVersion": {
+      "const": 1,
+      "description": "The version of the format of this file."
+    },
+    "packages": {
+      "type": "array",
+      "description": "The installed Packages, sorted by name.",
+      "items": {
+        "type": "object",
+        "required": ["name", "source", "version", "digest"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The name of the Package."
+          },
+          "source": {
+            "type": "string",
+            "description": "The item of packages that names the Package, as written."
+          },
+          "version": {
+            "type": "string",
+            "description": "The version of the Package."
+          },
+          "digest": {
+            "$ref": "#/$defs/digest",
+            "description": "The digest of the content of the Package."
+          },
+          "officialSource": {
+            "const": true,
+            "description": "The Package uses a group reserved for the official Packages of up1x and was accepted because its folder is under an official source of the user configuration."
+          },
+          "definitions": {
+            "type": "array",
+            "description": "The Definitions of the Package, sorted by name.",
+            "items": {
+              "type": "object",
+              "required": ["name", "schema"],
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "description": "The name of the Definition, <plural>.<group>."
+                },
+                "schema": {
+                  "$ref": "#/$defs/digest",
+                  "description": "The digest of the schema of the version of the Definition."
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "digest": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    }
+  }
+}
