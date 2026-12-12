@@ -4,21 +4,38 @@ import (
 	"encoding/json"
 	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
+	"errors"
 	"fmt"
+	"math"
+	"strconv"
+
+	"github.com/up1x/up1x/kernel/jcs"
 )
 
-// options make every destination of type any receive the value model and
-// reject object members that the destination does not declare. Member names
-// match case-sensitively.
+// options make every destination of type any receive the value model, make
+// Go integers accept integer-valued numbers, and reject object members that
+// the destination does not declare. Member names match case-sensitively.
 var options = jsonv2.JoinOptions(
-	jsonv2.WithUnmarshalers(jsonv2.UnmarshalFromFunc(func(dec *jsontext.Decoder, v *any) error {
-		x, err := read(dec)
-		if err != nil {
+	jsonv2.WithUnmarshalers(jsonv2.JoinUnmarshalers(
+		jsonv2.UnmarshalFromFunc(func(dec *jsontext.Decoder, v *any) error {
+			x, err := read(dec)
+			if err != nil {
+				return err
+			}
+			*v = x
+			return nil
+		}),
+		jsonv2.UnmarshalFromFunc(func(dec *jsontext.Decoder, v *int) error {
+			n, err := readInteger(dec, math.MinInt, math.MaxInt)
+			*v = int(n)
 			return err
-		}
-		*v = x
-		return nil
-	})),
+		}),
+		jsonv2.UnmarshalFromFunc(func(dec *jsontext.Decoder, v *int64) error {
+			n, err := readInteger(dec, math.MinInt64, math.MaxInt64)
+			*v = n
+			return err
+		}),
+	)),
 	jsonv2.RejectUnknownMembers(true),
 )
 
@@ -41,6 +58,46 @@ func Unmarshal(data []byte, v any) error {
 		return fmt.Errorf("decode json: %w", err)
 	}
 	return nil
+}
+
+// UnmarshalValue decodes v, a value in the value model, into dst with the
+// rules of Unmarshal. It is how a free-form part of an object, such as a
+// spec, becomes a typed struct.
+func UnmarshalValue(v, dst any) error {
+	data, err := jsonv2.Marshal(v)
+	if err != nil {
+		return fmt.Errorf("encode value: %w", err)
+	}
+	return Unmarshal(data, dst)
+}
+
+// ErrNotInteger is wrapped by the error for a number that a Go integer field
+// cannot hold.
+var ErrNotInteger = errors.New("not an integer")
+
+// readInteger reads a JSON number whose value is an integer in [lo, hi].
+// Like the JSON Schema integer type, it judges the value, not the text, so
+// 1.0 and 1e3 are integers. A number that the canonical form would change,
+// or whose magnitude is above jcs.MaxSafeInteger, is rejected.
+func readInteger(dec *jsontext.Decoder, lo, hi int64) (int64, error) {
+	if k := dec.PeekKind(); k != jsontext.KindNumber {
+		return 0, fmt.Errorf("JSON %v: %w", k, ErrNotInteger)
+	}
+	tok, err := dec.ReadToken()
+	if err != nil {
+		return 0, err
+	}
+	text := tok.String()
+	if err := jcs.CheckNumber(text); err != nil {
+		return 0, err
+	}
+	// CheckNumber guarantees that the text equals its float64 value and that
+	// the value is within 2^53-1, so the float holds the number exactly.
+	f, err := strconv.ParseFloat(text, 64)
+	if err != nil || f != math.Trunc(f) || f < float64(lo) || f > float64(hi) {
+		return 0, fmt.Errorf("number %s: %w", text, ErrNotInteger)
+	}
+	return int64(f), nil
 }
 
 // read reads one JSON value from dec in the value model.

@@ -8,6 +8,9 @@
 // never rounded to a 64-bit float on the way in. Whether a number is
 // acceptable is decided later, where it is validated.
 //
+// A Go integer field accepts any JSON number whose value is an integer, as
+// the JSON Schema integer type does: 1.0 and 1e3 decode, 1.5 does not.
+//
 // Decoding is strict: duplicate object member names, invalid UTF-8, unpaired
 // surrogates, nesting deeper than 10000, and data after the value are
 // rejected.

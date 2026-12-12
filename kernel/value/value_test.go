@@ -177,3 +177,72 @@ func FuzzDecode(f *testing.F) {
 		}
 	})
 }
+
+func TestUnmarshalIntegerJudgesTheValue(t *testing.T) {
+	t.Parallel()
+	type target struct {
+		N int   `json:"n"`
+		M int64 `json:"m,omitzero"`
+	}
+	for _, tt := range []struct {
+		in   string
+		want int
+	}{
+		{`{"n":3}`, 3},
+		{`{"n":1.0}`, 1},
+		{`{"n":1e3}`, 1000},
+		{`{"n":-0}`, 0},
+		{`{"n":9007199254740991}`, 9007199254740991},
+	} {
+		var got target
+		if err := value.Unmarshal([]byte(tt.in), &got); err != nil || got.N != tt.want {
+			t.Errorf("Unmarshal(%s) = %d, %v; want %d", tt.in, got.N, err, tt.want)
+		}
+	}
+	for _, in := range []string{
+		`{"n":1.5}`,
+		`{"n":"3"}`,
+		`{"n":true}`,
+		`{"n":9007199254740993}`,
+		`{"n":0.10000000000000001}`,
+		`{"n":1e400}`,
+		`{"m":1.25}`,
+	} {
+		var got target
+		err := value.Unmarshal([]byte(in), &got)
+		if err == nil {
+			t.Errorf("Unmarshal(%s) = %+v; want error", in, got)
+			continue
+		}
+		var se *jsonv2.SemanticError
+		if !errors.As(err, &se) || se.JSONPointer == "" {
+			t.Errorf("Unmarshal(%s) error %v does not name the member", in, err)
+		}
+	}
+}
+
+func TestUnmarshalValueKeepsNumbers(t *testing.T) {
+	t.Parallel()
+	v, err := value.Decode([]byte(`{"a":9007199254740993,"b":[0.10],"c":{"d":1e400}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		A any            `json:"a"`
+		B []any          `json:"b"`
+		C map[string]any `json:"c"`
+	}
+	if err := value.UnmarshalValue(v, &got); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{"d": json.Number("1e400")}
+	if got.A != json.Number("9007199254740993") || got.B[0] != json.Number("0.10") || !cmp.Equal(got.C, want) {
+		t.Errorf("UnmarshalValue = %+v", got)
+	}
+	var strict struct {
+		A any `json:"a"`
+	}
+	if err := value.UnmarshalValue(v, &strict); !errors.Is(err, jsonv2.ErrUnknownName) {
+		t.Errorf("UnmarshalValue into a struct without b and c: err = %v; want ErrUnknownName", err)
+	}
+}
