@@ -1,0 +1,145 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Policy spec",
+  "description": "The spec of a Policy: which Runs it matches, and whether they are allowed, denied, or must first satisfy an Input such as an approval.",
+  "type": "object",
+  "required": ["decision"],
+  "properties": {
+    "match": {
+      "type": "object",
+      "description": "The Runs the policy is about. Every field that is written must match; a field that is not written matches every Run.",
+      "properties": {
+        "kinds": {
+          "type": "array",
+          "description": "Kinds of the target, each written <group>/<Kind>. An Interface matches the kinds that implement it.",
+          "items": {
+            "type": "string"
+          }
+        },
+        "names": {
+          "type": "array",
+          "description": "Targets, each written <kind>/<name>.",
+          "items": {
+            "type": "string"
+          }
+        },
+        "actions": {
+          "type": "array",
+          "description": "Names of actions. An action of an Interface matches the actions that implement it.",
+          "items": {
+            "type": "string"
+          }
+        },
+        "traits": {
+          "type": "object",
+          "description": "Effective traits of the action. Each field lists the values that match.",
+          "properties": {
+            "effect": {
+              "type": "array",
+              "description": "Effects that match.",
+              "items": {
+                "enum": ["none", "read", "write"]
+              }
+            },
+            "reversibility": {
+              "type": "array",
+              "description": "Reversibilities that match.",
+              "items": {
+                "enum": ["reversible", "compensable", "irreversible"]
+              }
+            },
+            "privilege": {
+              "type": "array",
+              "description": "Privileges that match.",
+              "items": {
+                "enum": ["user", "root"]
+              }
+            }
+          }
+        },
+        "labels": {
+          "type": "object",
+          "description": "Labels the target must all have.",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "principals": {
+          "type": "array",
+          "description": "Principals on whose behalf the Run is made, each written user:<name>, group:<name> or agent:<name>.",
+          "items": {
+            "type": "string"
+          }
+        },
+        "surfaces": {
+          "type": "array",
+          "description": "The ways the Run entered the kernel.",
+          "items": {
+            "enum": ["cli", "tui", "web", "mcp", "chat", "event", "orchestrator", "controller"]
+          }
+        },
+        "dryRun": {
+          "type": "boolean",
+          "description": "Whether the Run is a dry run."
+        }
+      }
+    },
+    "when": {
+      "type": "string",
+      "description": "A CEL expression. The policy matches only when it is true."
+    },
+    "decision": {
+      "enum": ["allow", "deny", "require"],
+      "description": "What happens to the matched Runs: allow, deny, or require the Input in require first."
+    },
+    "require": {
+      "type": "object",
+      "description": "What a Run must satisfy before it runs, for the require decision.",
+      "required": ["input"],
+      "properties": {
+        "input": {
+          "type": "object",
+          "description": "The Input the Run waits for.",
+          "required": ["type"],
+          "properties": {
+            "type": {
+              "type": "string",
+              "description": "The type of the Input, such as approval."
+            },
+            "from": {
+              "type": "array",
+              "description": "The principals who may answer, each written user:<name>, group:<name> or agent:<name>.",
+              "items": {
+                "type": "string"
+              }
+            },
+            "quorum": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "How many answers are needed."
+            },
+            "selfApprove": {
+              "type": "boolean",
+              "description": "Whether the principal of the Run may answer. The security profile decides when it is not written."
+            },
+            "expiresIn": {
+              "$ref": "#/$defs/duration",
+              "description": "How long the Input waits for answers, such as 24h."
+            }
+          }
+        }
+      }
+    },
+    "message": {
+      "type": "string",
+      "description": "Text shown with the decision."
+    }
+  },
+  "$defs": {
+    "duration": {
+      "type": "string",
+      "minLength": 2,
+      "pattern": "^([1-9][0-9]*h)?([1-9][0-9]*m)?([1-9][0-9]*s)?$"
+    }
+  }
+}

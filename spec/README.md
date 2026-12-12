@@ -6,3 +6,6 @@ plugins.
 | File | What it defines |
 | --- | --- |
 | [`yaml.md`](yaml.md) | The subset of YAML that workspace and Package files use |
+| [`schema.md`](schema.md) | The rules for JSON Schemas and how values are validated against them |
+| [`kinds.md`](kinds.md) | Manifests of the kernel kinds; the schemas of their specs are in [`kinds/`](kinds/) |
+| [`examples/`](examples/) | Valid manifests of the kernel kinds |

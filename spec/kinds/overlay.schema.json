@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Overlay spec",
+  "description": "The spec of an Overlay: a patch applied to objects of a Package's kind without copying them.",
+  "type": "object",
+  "required": ["target", "patch"],
+  "properties": {
+    "target": {
+      "type": "object",
+      "description": "The objects to patch: objects of kind with the name name, or with every label of labelSelector. Exactly one of name and labelSelector is written.",
+      "required": ["kind"],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "description": "The kind of the objects. It is always a kind from a Package."
+        },
+        "name": {
+          "type": "string",
+          "description": "The name of the one object to patch."
+        },
+        "labelSelector": {
+          "type": "object",
+          "description": "Labels an object must all have to be patched.",
+          "additionalProperties": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "patch": {
+      "type": "object",
+      "description": "A JSON Merge Patch (RFC 7386). It may change spec and add labels and annotations, nothing else.",
+      "properties": {
+        "spec": {
+          "type": "object",
+          "description": "The patch of the spec."
+        },
+        "metadata": {
+          "type": "object",
+          "description": "The patch of the metadata.",
+          "properties": {
+            "labels": {
+              "type": "object",
+              "description": "Labels to add."
+            },
+            "annotations": {
+              "type": "object",
+              "description": "Annotations to set."
+            }
+          }
+        }
+      }
+    }
+  }
+}

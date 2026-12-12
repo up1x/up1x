@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "RoleBinding spec",
+  "description": "The spec of a RoleBinding: it gives a Role to subjects.",
+  "type": "object",
+  "required": ["role", "subjects"],
+  "properties": {
+    "role": {
+      "type": "string",
+      "description": "The name of the Role."
+    },
+    "subjects": {
+      "type": "array",
+      "description": "Who gets the role, each written user:<name>, group:<name> or agent:<name>.",
+      "items": {
+        "type": "string"
+      }
+    }
+  }
+}

@@ -37,14 +37,12 @@
         "keepResult": true,
         "orchestrates": true,
         "agentic": true,
-        "logs": "stored",
-        "interactive": true
+        "logs": "stored"
       },
       {"name": "rollback"},
       {"name": "apply-spec", "traits": {}},
       {"name": "delete", "traits": {"effect": "read"}}
     ],
     "events": [{"type": "dev.up1x.service.restarted", "schema": {"type": "object"}}]
-  },
-  "status": {"origin": "Package"}
+  }
 }

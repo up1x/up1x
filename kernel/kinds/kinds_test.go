@@ -19,26 +19,11 @@ import (
 // newSpec returns a pointer to the spec type of kind.
 func newSpec(t *testing.T, kind string) any {
 	t.Helper()
-	switch kind {
-	case "Definition":
-		return new(kinds.DefinitionSpec)
-	case "Project":
-		return new(kinds.ProjectSpec)
-	case "Package":
-		return new(kinds.PackageSpec)
-	case "Policy":
-		return new(kinds.PolicySpec)
-	case "Role":
-		return new(kinds.RoleSpec)
-	case "RoleBinding":
-		return new(kinds.RoleBindingSpec)
-	case "Secret":
-		return new(kinds.SecretSpec)
-	case "Overlay":
-		return new(kinds.OverlaySpec)
+	dst := kinds.NewSpec(kind)
+	if dst == nil {
+		t.Fatalf("no spec type for kind %s", kind)
 	}
-	t.Fatalf("no spec type for kind %s", kind)
-	return nil
+	return dst
 }
 
 // roundTrip decodes v into dst and returns dst encoded back in the value
@@ -59,11 +44,15 @@ func roundTrip(t *testing.T, v, dst any) any {
 	return got
 }
 
-func TestSpecsRoundTripTheDesignExamples(t *testing.T) {
+// examples are the manifests of spec/examples: the examples of the design
+// written as JSON.
+const examples = "../../spec/examples/*.json"
+
+func TestDesignExamplesAreValidAndRoundTrip(t *testing.T) {
 	t.Parallel()
-	files, err := filepath.Glob("testdata/*.json")
+	files, err := filepath.Glob(examples)
 	if err != nil || len(files) == 0 {
-		t.Fatalf("no testdata: %v", err)
+		t.Fatalf("no examples: %v", err)
 	}
 	for _, file := range files {
 		t.Run(filepath.Base(file), func(t *testing.T) {
@@ -76,18 +65,25 @@ func TestSpecsRoundTripTheDesignExamples(t *testing.T) {
 			if err := value.Unmarshal(data, &obj); err != nil {
 				t.Fatal(err)
 			}
+			if err := kinds.Validate(obj); err != nil {
+				t.Errorf("Validate: %v", err)
+			}
 			got := roundTrip(t, obj.Spec, newSpec(t, obj.Kind))
 			if diff := cmp.Diff(any(obj.Spec), got); diff != "" {
 				t.Errorf("spec round trip (-want +got):\n%s", diff)
 			}
-			if obj.Kind == "Definition" && obj.Status != nil {
-				var st kinds.DefinitionStatus
-				got := roundTrip(t, obj.Status, &st)
-				if diff := cmp.Diff(any(obj.Status), got); diff != "" {
-					t.Errorf("status round trip (-want +got):\n%s", diff)
-				}
-			}
 		})
+	}
+}
+
+func TestDefinitionStatusRoundTrips(t *testing.T) {
+	t.Parallel()
+	for _, origin := range []kinds.Origin{kinds.OriginKernel, kinds.OriginPackage} {
+		status := map[string]any{"origin": string(origin)}
+		var st kinds.DefinitionStatus
+		if diff := cmp.Diff(any(status), roundTrip(t, status, &st)); diff != "" {
+			t.Errorf("status round trip (-want +got):\n%s", diff)
+		}
 	}
 }
 

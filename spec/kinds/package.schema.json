@@ -1,0 +1,136 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Package spec",
+  "description": "The spec of a Package: the kinds, plugin, policy proposals and built-in objects it brings. The name of the Package is its metadata.name.",
+  "type": "object",
+  "properties": {
+    "version": {
+      "type": "string",
+      "description": "The version of the Package, a SemVer version such as 0.1.3."
+    },
+    "description": {
+      "type": "string",
+      "description": "What the Package provides."
+    },
+    "license": {
+      "type": "string",
+      "description": "The license, as an SPDX expression such as Apache-2.0."
+    },
+    "repository": {
+      "type": "string",
+      "description": "The URL of the source repository."
+    },
+    "plugin": {
+      "type": "object",
+      "description": "The plugin that runs the actions and controllers of the Package.",
+      "properties": {
+        "type": {
+          "enum": ["exec"],
+          "description": "How the plugin runs. exec runs a local program; it is the only type supported."
+        },
+        "entry": {
+          "type": "string",
+          "description": "The program of the plugin, relative to the Package."
+        },
+        "protocol": {
+          "type": "string",
+          "description": "The major version of the plugin protocol, such as \"1\"."
+        },
+        "roles": {
+          "type": "object",
+          "description": "What the plugin takes part in.",
+          "properties": {
+            "kinds": {
+              "type": "array",
+              "description": "The kinds the plugin owns.",
+              "items": {
+                "type": "string"
+              }
+            },
+            "actions": {
+              "type": "boolean",
+              "description": "Whether the plugin runs actions."
+            },
+            "controllers": {
+              "type": "array",
+              "description": "The kinds the plugin reconciles.",
+              "items": {
+                "type": "string"
+              }
+            },
+            "sources": {
+              "type": "array",
+              "description": "The event sources the plugin provides.",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "permissions": {
+          "type": "array",
+          "description": "The permissions the plugin asks for, such as exec, net:<host> or secret:resolve.",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "dependencies": {
+      "type": "array",
+      "description": "Other Packages this one needs, each written <name>@<requirement>.",
+      "items": {
+        "type": "string"
+      }
+    },
+    "tools": {
+      "type": "array",
+      "description": "Programs that must be on PATH, each optionally written <name>@<requirement>. They are checked, never installed.",
+      "items": {
+        "type": "string"
+      }
+    },
+    "definitions": {
+      "type": "array",
+      "description": "Glob patterns of the files that hold the Definitions of the Package.",
+      "items": {
+        "type": "string"
+      }
+    },
+    "policies": {
+      "type": "array",
+      "description": "Glob patterns of the files that hold policy proposals. A proposal applies only when a root file refers to it.",
+      "items": {
+        "type": "string"
+      }
+    },
+    "assets": {
+      "type": "array",
+      "description": "Glob patterns of other files the Package ships.",
+      "items": {
+        "type": "string"
+      }
+    },
+    "objects": {
+      "type": "array",
+      "description": "Built-in objects the kernel creates when the Package is installed.",
+      "items": {
+        "type": "object",
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "A glob pattern of the files that hold the objects."
+          },
+          "profiles": {
+            "type": "array",
+            "description": "The security profiles in which the objects are created. Every profile when it is not written.",
+            "items": {
+              "enum": ["local", "serve"]
+            }
+          }
+        }
+      }
+    }
+  }
+}
