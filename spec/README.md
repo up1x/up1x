@@ -9,3 +9,4 @@ plugins.
 | [`schema.md`](schema.md) | The rules for JSON Schemas and how values are validated against them |
 | [`kinds.md`](kinds.md) | Manifests of the kernel kinds; the schemas of their specs are in [`kinds/`](kinds/) |
 | [`examples/`](examples/) | Valid manifests of the kernel kinds |
+| [`trust.md`](trust.md) | The configuration folder of a user: `config.yaml`, described by [`config.schema.json`](config.schema.json), and the record of trusted workspaces |

@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "User configuration",
+  "description": "config.yaml in the configuration folder of a user, which only that user writes. Its values never come from a workspace or from the environment.",
+  "type": "object",
+  "properties": {
+    "env": {
+      "type": "object",
+      "description": "The environment that up1x passes on.",
+      "properties": {
+        "allow": {
+          "type": "array",
+          "description": "Names of environment variables that the kernel keeps, and that plugins allowed to run the user's own programs receive.",
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+          }
+        }
+      }
+    },
+    "dev": {
+      "type": "object",
+      "description": "Settings for developing up1x itself.",
+      "properties": {
+        "officialSources": {
+          "type": "array",
+          "description": "Absolute paths of working copies of the up1x repository. A local Package inside one of them may use a group under up1x.dev. Every command warns while this list is not empty.",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    }
+  }
+}

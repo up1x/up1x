@@ -1,0 +1,175 @@
+package userconfig
+
+import (
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+
+	"github.com/up1x/up1x/kernel/schema"
+	"github.com/up1x/up1x/kernel/value"
+	"github.com/up1x/up1x/kernel/yamlval"
+	"github.com/up1x/up1x/spec"
+)
+
+// configFile is the file of the configuration that the user writes.
+const configFile = "config.yaml"
+
+// deferredFields are fields of config.yaml that up1x will read once the
+// features they configure exist. Until then they are rejected rather than
+// ignored, so a setting never looks applied when it is not.
+var deferredFields = []string{"allowRoot", "contexts", "runAs", "sudo", "workspaces"}
+
+var configSchema = sync.OnceValues(func() (*schema.Schema, error) {
+	doc, err := value.Decode(spec.ConfigSchema())
+	if err != nil {
+		return nil, fmt.Errorf("schema of %s: %w", configFile, err)
+	}
+	s, err := schema.Compile(doc)
+	if err != nil {
+		return nil, fmt.Errorf("schema of %s: %w", configFile, err)
+	}
+	return s, nil
+})
+
+// Config is the configuration a user writes in config.yaml.
+type Config struct {
+	// EnvAllow are the names of the environment variables that the kernel
+	// keeps and passes to plugins that run the user's own programs.
+	EnvAllow []string
+	// OfficialSources are the paths, with every symbolic link resolved, of
+	// working copies of the up1x repository, inside which a local Package
+	// may use a group under up1x.dev.
+	OfficialSources []string
+}
+
+// Config reads config.yaml in the folder. A missing file is an empty
+// configuration. Problems in the file are returned together as a
+// yamlval.Errors.
+func (f *Folder) Config() (*Config, error) {
+	data, err := f.read(configFile)
+	if isNotExist(err) {
+		return &Config{}, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read the user configuration: %w", err)
+	}
+	return parseConfig(filepath.Join(f.path, configFile), data)
+}
+
+// parseConfig reads data, the content of the configuration file name.
+func parseConfig(name string, data []byte) (*Config, error) {
+	docs, err := yamlval.Parse(name, data)
+	if err != nil {
+		return nil, err
+	}
+	if len(docs) == 0 {
+		return &Config{}, nil
+	}
+	var errs yamlval.Errors
+	for _, d := range docs[1:] {
+		errs.Add(d.Position(""), configFile+" holds one document")
+	}
+	d := &docs[0]
+	m := maps.Clone(d.Value)
+	for _, k := range deferredFields {
+		if _, ok := m[k]; ok {
+			errs.Add(d.Position("/"+k), fmt.Sprintf("%s is not supported yet", k))
+			delete(m, k)
+		}
+	}
+	s, err := configSchema()
+	if err != nil {
+		return nil, err
+	}
+	if err := s.Validate(m); err != nil {
+		ve, ok := errors.AsType[*schema.ValidationError](err)
+		if !ok {
+			return nil, err
+		}
+		for _, p := range ve.Problems {
+			errs.Add(d.Position(p.Pointer), p.Message)
+		}
+	}
+	if len(errs) > 0 {
+		errs.Sort()
+		return nil, errs
+	}
+	var raw struct {
+		Env struct {
+			Allow []string `json:"allow"`
+		} `json:"env"`
+		Dev struct {
+			OfficialSources []string `json:"officialSources"`
+		} `json:"dev"`
+	}
+	if err := value.UnmarshalValue(m, &raw); err != nil {
+		return nil, fmt.Errorf("%s: %w", name, err)
+	}
+	c := &Config{EnvAllow: raw.Env.Allow}
+	for i, p := range raw.Dev.OfficialSources {
+		resolved, msg := officialSource(p)
+		if msg != "" {
+			errs.Add(d.Position(fmt.Sprintf("/dev/officialSources/%d", i)), msg)
+			continue
+		}
+		c.OfficialSources = append(c.OfficialSources, resolved)
+	}
+	if len(errs) > 0 {
+		errs.Sort()
+		return nil, errs
+	}
+	return c, nil
+}
+
+// officialSource returns the resolved path of p, an item of
+// dev.officialSources, or why it cannot be one.
+func officialSource(p string) (resolved, problem string) {
+	if !filepath.IsAbs(p) {
+		return "", fmt.Sprintf("official source %q must be an absolute path", p)
+	}
+	resolved, err := filepath.EvalSymlinks(p)
+	if err != nil {
+		return "", fmt.Sprintf("official source %q cannot be used: %v", p, err)
+	}
+	info, err := os.Stat(resolved)
+	if err != nil {
+		return "", fmt.Sprintf("official source %q cannot be used: %v", p, err)
+	}
+	if !info.IsDir() {
+		return "", fmt.Sprintf("official source %q is not a folder", p)
+	}
+	return resolved, ""
+}
+
+// DevMode reports whether official sources are configured, the mode for
+// developing the official plugins, of which every command warns.
+func (c *Config) DevMode() bool {
+	return len(c.OfficialSources) > 0
+}
+
+// OfficialSource reports whether the folder dir, once its symbolic links
+// are resolved, is one of the official sources or inside one. Paths are
+// compared one element at a time, so /x/up1x-other is not inside /x/up1x.
+func (c *Config) OfficialSource(dir string) bool {
+	resolved, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return false
+	}
+	return slices.ContainsFunc(c.OfficialSources, func(src string) bool {
+		return within(src, resolved)
+	})
+}
+
+// within reports whether the clean absolute path p is base or below it,
+// compared one path element at a time.
+func within(base, p string) bool {
+	if p == base || base == string(filepath.Separator) {
+		return true
+	}
+	return strings.HasPrefix(p, base+string(filepath.Separator))
+}
