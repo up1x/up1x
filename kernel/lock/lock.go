@@ -150,7 +150,32 @@ func Read(root *os.Root) (*Lock, error) {
 	if err := value.UnmarshalValue(d.Value, l); err != nil {
 		return nil, fmt.Errorf("read %s: %w", File, err)
 	}
+	if errs := duplicates(d, l); len(errs) > 0 {
+		return nil, errs
+	}
 	return l, nil
+}
+
+// duplicates returns a problem for each Package of l, read from d, whose
+// name an earlier Package has, and for each Definition whose name an
+// earlier Definition of the same Package has. A lock lists each once.
+func duplicates(d *yamlval.Document, l *Lock) yamlval.Errors {
+	var errs yamlval.Errors
+	pkgs := map[string]bool{}
+	for i, p := range l.Packages {
+		if pkgs[p.Name] {
+			errs.Add(d.Position(fmt.Sprintf("/packages/%d/name", i)), fmt.Sprintf("Package %s is listed twice in %s; write the lock again with up1x", p.Name, File))
+		}
+		pkgs[p.Name] = true
+		defs := map[string]bool{}
+		for j, def := range p.Definitions {
+			if defs[def.Name] {
+				errs.Add(d.Position(fmt.Sprintf("/packages/%d/definitions/%d/name", i, j)), fmt.Sprintf("Definition %s of Package %s is listed twice in %s; write the lock again with up1x", def.Name, p.Name, File))
+			}
+			defs[def.Name] = true
+		}
+	}
+	return errs
 }
 
 // Encode returns the lock file of l. The same lock always gives the same
