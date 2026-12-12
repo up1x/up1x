@@ -6,8 +6,10 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
+	"io"
 	"path/filepath"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/up1x/up1x/kernel/store"
@@ -48,7 +50,8 @@ func deleteObject(t *testing.T, s *store.Store, rec store.Record) {
 	}
 }
 
-// countRows returns the number of rows in table of the closed store at path.
+// countRows returns the count that query reads from the store at path,
+// through a connection of its own.
 func countRows(t *testing.T, path, query string) int {
 	t.Helper()
 	db, err := sql.Open("sqlite", path)
@@ -244,5 +247,35 @@ func prune(t *testing.T, s *store.Store) {
 	t.Helper()
 	if err := s.Prune(t.Context()); err != nil {
 		t.Fatalf("Prune: %v", err)
+	}
+}
+
+func TestFailedPutBlobLeavesNothingAfterGrace(t *testing.T) {
+	t.Parallel()
+	c := newClock()
+	path := filepath.Join(t.TempDir(), "store.db")
+	s := open(t, path, store.Options{Now: c.Now})
+	// A caller that ignores the error of a put still commits what the put
+	// wrote before it failed.
+	broken := io.MultiReader(bytes.NewReader(pattern(10)), iotest.ErrReader(errors.New("disk gone")))
+	err := s.Tx(t.Context(), func(tx *store.Tx) error {
+		if _, err := tx.PutBlob(t.Context(), broken); err == nil {
+			t.Error("PutBlob of a failing reader succeeded")
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := countRows(t, path, `SELECT COUNT(*) FROM blobs`); n != 1 {
+		t.Fatalf("%d blob rows after the failed put, want the 1 it left", n)
+	}
+	c.Advance(store.BlobGrace)
+	prune(t, s)
+	if n := countRows(t, path, `SELECT COUNT(*) FROM blobs`); n != 0 {
+		t.Errorf("%d blob rows after the grace period, want 0", n)
+	}
+	if n := countRows(t, path, `SELECT COUNT(*) FROM blob_chunks`); n != 0 {
+		t.Errorf("%d chunks after the grace period, want 0", n)
 	}
 }
