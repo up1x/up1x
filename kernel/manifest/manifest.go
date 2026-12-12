@@ -59,8 +59,12 @@ func NewSource(d *yamlval.Document, pointer func(string) string) Source {
 }
 
 // Position returns where the value at the JSON Pointer ptr within the object
-// is written.
+// is written. The zero Source, of an object that no file declares, gives
+// the zero Position.
 func (s Source) Position(ptr string) yamlval.Position {
+	if s.doc == nil {
+		return yamlval.Position{}
+	}
 	return s.doc.Position(s.pointer(ptr))
 }
 
