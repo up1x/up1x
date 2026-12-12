@@ -16,6 +16,8 @@ import (
 // Schema is a compiled schema. It is safe for concurrent use.
 type Schema struct {
 	compiled *jsonschema.Schema
+	// doc indexes the schema as written.
+	doc *document
 }
 
 // Problem is one thing wrong with a schema or with a value.
@@ -92,7 +94,7 @@ func Compile(doc any) (*Schema, error) {
 		}
 		return nil, fmt.Errorf("compile schema: %w", err)
 	}
-	return &Schema{compiled: compiled}, nil
+	return &Schema{compiled: compiled, doc: d}, nil
 }
 
 // Digest returns the digest of the schema doc as written, before Compile
