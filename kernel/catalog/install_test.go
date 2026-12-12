@@ -27,6 +27,8 @@ func TestDependenciesAreListedUnderPackages(t *testing.T) {
 		{"matching version", "[web@^1.2]", "1.2.5", "", true},
 		{"other version", "[web@^1.2]", "2.0.0", `dependency web@^1.2 is not met by "./pkgs/web"`, true},
 		{"pre-release", "[web@^1.2]", "1.3.0-alpha.1", "pre-release", true},
+		{"zero major, same minor", "[web@^0.1]", "0.1.4", "", true},
+		{"zero major, next minor", "[web@^0.1]", "0.2.0", `dependency web@^0.1 is not met by "./pkgs/web"`, true},
 		{"malformed", "[web]", "1.2.0", "must be written <package>@<requirement>", true},
 	}
 	for _, tt := range tests {
