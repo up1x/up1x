@@ -1,0 +1,318 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"strconv"
+	"sync"
+	"time"
+
+	// The pure Go SQLite driver registers itself as "sqlite".
+	_ "modernc.org/sqlite"
+
+	"github.com/up1x/up1x/kernel/ids"
+)
+
+// readers is the most read-only connections a store keeps open.
+const readers = 4
+
+// The counters of a store.
+const (
+	// counterResourceVersion is the latest resource version. Every write
+	// of an object takes the next one, whatever its kind.
+	counterResourceVersion = "resourceVersion"
+	// counterCompacted is the latest resource version whose change is no
+	// longer in the change log.
+	counterCompacted = "compactedThrough"
+)
+
+// ErrInvalid is wrapped by the error for a request that the store cannot
+// carry out as asked, such as an object without a name or an update without
+// a resource version.
+var ErrInvalid = errors.New("invalid store request")
+
+// SchemaVersionError reports a store written by a newer up1x, whose schema
+// this binary does not know.
+type SchemaVersionError struct {
+	Path string
+	// Version is the schema version of the store; Supported is the newest
+	// version this binary knows.
+	Version, Supported int
+}
+
+// Error implements the error interface.
+func (e *SchemaVersionError) Error() string {
+	return fmt.Sprintf("store %s has schema version %d, newer than %d known to this up1x; upgrade up1x to open it",
+		e.Path, e.Version, e.Supported)
+}
+
+// Options configure Open.
+type Options struct {
+	// Workspace is the real path of the workspace. It is recorded when the
+	// store is created; opening an existing store keeps the recorded path.
+	Workspace string
+
+	// Now returns the current time. Nil means time.Now.
+	Now func() time.Time
+}
+
+// Store is an open store. It is safe for concurrent use.
+type Store struct {
+	path      string
+	w         *sql.DB // the single writing connection
+	r         *sql.DB // read-only connections
+	id        string
+	workspace string
+	now       func() time.Time
+
+	mu      sync.Mutex
+	changed chan struct{} // closed and replaced after each change
+}
+
+// Open opens the store in the SQLite file at path, creating it with a new
+// store id when it does not exist, and brings its schema up to date. A store
+// whose schema is newer than this binary knows is not opened; the error is a
+// *SchemaVersionError.
+func Open(ctx context.Context, path string, opts Options) (_ *Store, err error) {
+	s := &Store{path: path, now: opts.Now, changed: make(chan struct{})}
+	if s.now == nil {
+		s.now = time.Now
+	}
+	// SQLite gives the files it adds next to the database, such as the
+	// write-ahead log, the mode of the database file, so creating it first
+	// keeps all of them private to the user.
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600) //nolint:gosec // the kernel chooses the store path
+	if err != nil {
+		return nil, fmt.Errorf("open store %s: %w", path, err)
+	}
+	if err := f.Close(); err != nil {
+		return nil, fmt.Errorf("open store %s: %w", path, err)
+	}
+	s.w, err = sql.Open("sqlite", dsn(path, url.Values{
+		// A write transaction takes the write lock when it begins, not at
+		// its first write, so it cannot fail halfway for want of the lock.
+		"_txlock": {"immediate"},
+		"_pragma": {"journal_mode(WAL)", "synchronous(FULL)", "foreign_keys(1)", "busy_timeout(10000)"},
+	}))
+	if err != nil {
+		return nil, fmt.Errorf("open store %s: %w", path, err)
+	}
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, s.Close())
+		}
+	}()
+	s.w.SetMaxOpenConns(1)
+	s.w.SetConnMaxLifetime(0)
+	s.w.SetConnMaxIdleTime(0)
+	if err := s.migrate(ctx, opts.Workspace); err != nil {
+		return nil, fmt.Errorf("open store %s: %w", path, err)
+	}
+	s.r, err = sql.Open("sqlite", dsn(path, url.Values{
+		"_pragma": {"query_only(1)", "busy_timeout(10000)"},
+	}))
+	if err != nil {
+		return nil, fmt.Errorf("open store %s: %w", path, err)
+	}
+	s.r.SetMaxOpenConns(readers)
+	return s, nil
+}
+
+// dsn returns the data source name that opens the file at path with the
+// connection parameters q, such as pragmas.
+func dsn(path string, q url.Values) string {
+	return "file:" + (&url.URL{Path: path}).EscapedPath() + "?" + q.Encode()
+}
+
+// Close closes the store. Watchers that are waiting for changes stop with an
+// error.
+func (s *Store) Close() error {
+	var errs []error
+	if s.r != nil {
+		errs = append(errs, s.r.Close())
+	}
+	if s.w != nil {
+		errs = append(errs, s.w.Close())
+	}
+	s.notify()
+	if err := errors.Join(errs...); err != nil {
+		return fmt.Errorf("close store %s: %w", s.path, err)
+	}
+	return nil
+}
+
+// ID returns the id of the store, a version 7 UUID chosen when the store was
+// created. It is also the fencing scope: resources that up1x marks as
+// managed by this store carry it.
+func (s *Store) ID() string { return s.id }
+
+// Workspace returns the real path of the workspace recorded when the store
+// was created.
+func (s *Store) Workspace() string { return s.workspace }
+
+// notify wakes everyone waiting for a change.
+func (s *Store) notify() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	close(s.changed)
+	s.changed = make(chan struct{})
+}
+
+// changes returns a channel that is closed at the next change.
+func (s *Store) changes() <-chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.changed
+}
+
+// view runs fn in a read-only transaction, so everything fn reads is from
+// one point in time.
+func (s *Store) view(ctx context.Context, fn func(*sql.Tx) error) (err error) {
+	tx, err := s.r.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin store read: %w", err)
+	}
+	defer func() {
+		if rbErr := tx.Rollback(); rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) {
+			err = errors.Join(err, fmt.Errorf("end store read: %w", rbErr))
+		}
+	}()
+	return fn(tx)
+}
+
+// Tx is a write transaction. Its methods may only be called from within the
+// function given to Store.Tx.
+type Tx struct {
+	tx      *sql.Tx
+	now     time.Time
+	changed bool
+}
+
+// Tx runs fn in a write transaction. The transaction commits when fn returns
+// nil and rolls back otherwise. Write transactions run one at a time, so fn
+// must not start another one. Reads through the Store from within fn do not
+// see the writes of fn; read through the Tx instead.
+func (s *Store) Tx(ctx context.Context, fn func(*Tx) error) (err error) {
+	sqlTx, err := s.w.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin store transaction: %w", err)
+	}
+	t := &Tx{tx: sqlTx, now: s.now()}
+	committed := false
+	defer func() {
+		if !committed {
+			if rbErr := sqlTx.Rollback(); rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) {
+				err = errors.Join(err, fmt.Errorf("roll back store transaction: %w", rbErr))
+			}
+		}
+	}()
+	if err := fn(t); err != nil {
+		return err
+	}
+	if err := sqlTx.Commit(); err != nil {
+		return fmt.Errorf("commit store transaction: %w", err)
+	}
+	committed = true
+	if t.changed {
+		s.notify()
+	}
+	return nil
+}
+
+// eachRow runs query in tx and calls scan for each row it returns.
+func eachRow(ctx context.Context, tx *sql.Tx, query string, args []any, scan func(*sql.Rows) error) (err error) {
+	rows, err := tx.QueryContext(ctx, query, args...)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, rows.Close()) }()
+	for rows.Next() {
+		if err := scan(rows); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
+}
+
+// next increments the counter name and returns its new value.
+func (t *Tx) next(ctx context.Context, name string) (int64, error) {
+	var v int64
+	err := t.tx.QueryRowContext(ctx,
+		`UPDATE counters SET value = value + 1 WHERE name = ? RETURNING value`, name).Scan(&v)
+	if err != nil {
+		return 0, fmt.Errorf("next %s: %w", name, err)
+	}
+	return v, nil
+}
+
+// migrate brings the schema of the store up to date and reads its id. A new
+// store gets a new id and records workspace.
+func (s *Store) migrate(ctx context.Context, workspace string) error {
+	return s.Tx(ctx, func(t *Tx) error {
+		if _, err := t.tx.ExecContext(ctx,
+			`CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT`); err != nil {
+			return fmt.Errorf("create meta table: %w", err)
+		}
+		version := 0
+		if v, ok, err := t.meta(ctx, "schemaVersion"); err != nil {
+			return err
+		} else if ok {
+			if version, err = strconv.Atoi(v); err != nil || version < 1 {
+				return fmt.Errorf("schema version %q is not a positive number", v)
+			}
+		}
+		if version > len(migrations) {
+			return &SchemaVersionError{Path: s.path, Version: version, Supported: len(migrations)}
+		}
+		for i := version; i < len(migrations); i++ {
+			if _, err := t.tx.ExecContext(ctx, migrations[i]); err != nil {
+				return fmt.Errorf("migrate schema to version %d: %w", i+1, err)
+			}
+		}
+		if version == 0 {
+			if err := t.setMeta(ctx, "id", ids.New()); err != nil {
+				return err
+			}
+			if err := t.setMeta(ctx, "workspace", workspace); err != nil {
+				return err
+			}
+		}
+		if err := t.setMeta(ctx, "schemaVersion", strconv.Itoa(len(migrations))); err != nil {
+			return err
+		}
+		var err error
+		if s.id, _, err = t.meta(ctx, "id"); err != nil {
+			return err
+		}
+		if !ids.Valid(s.id) {
+			return fmt.Errorf("store id %q is not a version 7 UUID", s.id)
+		}
+		s.workspace, _, err = t.meta(ctx, "workspace")
+		return err
+	})
+}
+
+func (t *Tx) meta(ctx context.Context, key string) (string, bool, error) {
+	var v string
+	err := t.tx.QueryRowContext(ctx, `SELECT value FROM meta WHERE key = ?`, key).Scan(&v)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("read %s from store: %w", key, err)
+	}
+	return v, true, nil
+}
+
+func (t *Tx) setMeta(ctx context.Context, key, value string) error {
+	if _, err := t.tx.ExecContext(ctx,
+		`INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value`,
+		key, value); err != nil {
+		return fmt.Errorf("write %s to store: %w", key, err)
+	}
+	return nil
+}
