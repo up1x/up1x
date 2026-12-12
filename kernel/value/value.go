@@ -164,3 +164,23 @@ func readArray(dec *jsontext.Decoder) ([]any, error) {
 	}
 	return a, nil
 }
+
+// Clone returns a deep copy of v, a value in the value model: its maps and
+// slices share nothing with those of v.
+func Clone(v any) any {
+	switch val := v.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(val))
+		for k, e := range val {
+			out[k] = Clone(e)
+		}
+		return out
+	case []any:
+		out := make([]any, len(val))
+		for i, e := range val {
+			out[i] = Clone(e)
+		}
+		return out
+	}
+	return v
+}

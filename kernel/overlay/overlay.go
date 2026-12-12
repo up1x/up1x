@@ -261,7 +261,7 @@ func (e *entry) labelPosition(k string) yamlval.Position {
 // nothing with it.
 func copyObject(obj object.Object) object.Object {
 	if obj.Spec != nil {
-		obj.Spec, _ = clone(obj.Spec).(map[string]any)
+		obj.Spec, _ = value.Clone(obj.Spec).(map[string]any)
 	}
 	obj.Metadata.Labels = maps.Clone(obj.Metadata.Labels)
 	obj.Metadata.Annotations = maps.Clone(obj.Metadata.Annotations)

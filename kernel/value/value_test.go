@@ -265,3 +265,17 @@ func TestUnmarshalValueReportsTheSameProblemEveryTime(t *testing.T) {
 		}
 	}
 }
+
+func TestCloneSharesNothing(t *testing.T) {
+	t.Parallel()
+	orig := map[string]any{"a": []any{map[string]any{"b": json.Number("1")}}, "c": "x"}
+	c := value.Clone(orig).(map[string]any)
+	if diff := cmp.Diff(orig, c); diff != "" {
+		t.Fatalf("clone differs (-orig +clone):\n%s", diff)
+	}
+	c["a"].([]any)[0].(map[string]any)["b"] = json.Number("2")
+	c["c"] = "y"
+	if got := orig["a"].([]any)[0].(map[string]any)["b"]; got != json.Number("1") {
+		t.Fatalf("changing the clone changed the original: %v", got)
+	}
+}
