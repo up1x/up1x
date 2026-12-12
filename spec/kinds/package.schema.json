@@ -3,6 +3,7 @@
   "title": "Package spec",
   "description": "The spec of a Package: the kinds, plugin, policy proposals and built-in objects it brings. The name of the Package is its metadata.name.",
   "type": "object",
+  "required": ["version"],
   "properties": {
     "version": {
       "type": "string",
