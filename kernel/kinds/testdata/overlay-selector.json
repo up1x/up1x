@@ -1,0 +1,6 @@
+{
+  "apiVersion": "up1x.dev/v1alpha1",
+  "kind": "Overlay",
+  "metadata": {"name": "prod-labels"},
+  "spec": {"target": {"kind": "WebApp", "labelSelector": {"env": "prod"}}, "patch": {"metadata": {"labels": {"tier": "front"}}, "spec": {"replicas": null}}}
+}

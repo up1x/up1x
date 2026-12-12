@@ -1,0 +1,19 @@
+{
+  "apiVersion": "up1x.dev/v1alpha1",
+  "kind": "Definition",
+  "metadata": {"name": "telegramchannels.telegram.example.dev"},
+  "spec": {
+    "group": "telegram.example.dev",
+    "names": {"kind": "TelegramChannel", "plural": "telegramchannels", "singular": "telegramchannel"},
+    "owner": {"compose": true},
+    "implements": [
+      {
+        "interface": "notify.up1x.dev/v1",
+        "map": {"status.ready": "self.status.conditions.exists(c, c.type == 'Ready' && c.status == 'True')"},
+        "actions": {"send": "sendMessage"}
+      }
+    ],
+    "versions": [{"name": "v1alpha1", "served": true, "storage": true, "schema": {"spec": {"type": "object"}}}],
+    "actions": [{"name": "sendMessage", "traits": {"effect": "write", "reversibility": "irreversible", "privilege": "user"}}]
+  }
+}

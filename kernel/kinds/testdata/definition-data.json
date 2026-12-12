@@ -1,0 +1,11 @@
+{
+  "apiVersion": "up1x.dev/v1alpha1",
+  "kind": "Definition",
+  "metadata": {"name": "people.catalog.example.dev"},
+  "spec": {
+    "group": "catalog.example.dev",
+    "names": {"kind": "Person", "plural": "people", "singular": "person"},
+    "owner": {"data": true},
+    "versions": [{"name": "v1alpha1", "served": true, "storage": true, "schema": {"spec": {"type": "object", "properties": {"email": {"type": "string"}}}}}]
+  }
+}

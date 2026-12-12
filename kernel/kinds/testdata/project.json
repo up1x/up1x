@@ -1,0 +1,26 @@
+{
+  "apiVersion": "up1x.dev/v1alpha1",
+  "kind": "Project",
+  "metadata": {"name": "shop"},
+  "spec": {
+    "description": "Online shop",
+    "repository": "https://github.com/example/shop",
+    "homepage": "https://shop.example",
+    "license": "Apache-2.0",
+    "authors": [{"name": "Alex", "email": "alex@example.com", "url": "https://alex.example"}],
+    "timezone": "Asia/Makassar",
+    "profile": "local",
+    "groups": {"finance": ["user:alex"]},
+    "packages": ["runtime@^0.1.0-alpha.1", "github.com/example/webapp@^1.2"],
+    "include": ["app/**/*.yaml"],
+    "policies": [
+      {"name": "prod-needs-approval", "when": "write", "kind": "Service", "labels": {"env": "prod"}, "approve": "owner"},
+      {"file": "ops/rules.yaml"}
+    ],
+    "traits": [
+      {"kind": "Tool", "action": "purge", "set": {"effect": "write", "reversibility": "irreversible"}},
+      {"kind": "Assistant", "action": "chat", "set": {"idempotent": false, "agentic": true}}
+    ],
+    "webapps": {"shop-web": {"image": "ghcr.io/example/shop:2.0", "replicas": 9007199254740991, "metadata": {"labels": {"env": "prod"}}}}
+  }
+}

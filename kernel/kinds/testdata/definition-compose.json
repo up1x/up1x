@@ -1,0 +1,36 @@
+{
+  "apiVersion": "up1x.dev/v1alpha1",
+  "kind": "Definition",
+  "metadata": {"name": "webapps.example.dev"},
+  "spec": {
+    "group": "example.dev",
+    "names": {"kind": "WebApp", "plural": "webapps"},
+    "owner": {"compose": true},
+    "versions": [{"name": "v1", "served": true, "storage": true, "schema": {"spec": {"type": "object", "properties": {"image": {"type": "string"}, "port": {"type": "integer"}, "notifier": {"x-up1x-ref": {"interface": "notify.up1x.dev/v1"}}}}}}],
+    "compose": [
+      {
+        "id": "svc",
+        "template": {
+          "apiVersion": "runtime.up1x.dev/v1alpha1",
+          "kind": "Service",
+          "metadata": {"name": "web", "labels": {"tier": "front"}},
+          "spec": {"image": "${self.spec.image}", "ports": ["${self.spec.port}"]}
+        }
+      }
+    ],
+    "composeStatus": {
+      "ready": "svc.status.conditions.exists(c, c.type == 'Ready' && c.status == 'True')",
+      "outputs": {"url": "${svc.status.outputs.url}"}
+    },
+    "actions": [
+      {
+        "name": "deploy",
+        "calls": [
+          {"id": "main", "child": "svc", "action": "deploy"},
+          {"id": "notify", "slot": "notifier", "action": "send", "with": {"text": "Deployed at ${calls.main.outputs.url}"}}
+        ],
+        "outputs": {"url": "${calls.main.outputs.url}"}
+      }
+    ]
+  }
+}

@@ -1,0 +1,24 @@
+{
+  "apiVersion": "up1x.dev/v1alpha1",
+  "kind": "Package",
+  "metadata": {"name": "runtime"},
+  "spec": {
+    "version": "0.1.3",
+    "description": "Services, networks and volumes",
+    "license": "Apache-2.0",
+    "repository": "https://github.com/up1x/up1x",
+    "plugin": {
+      "type": "exec",
+      "entry": "bin/up1x-runtime",
+      "protocol": "1",
+      "roles": {"kinds": ["Service"], "actions": true, "controllers": ["Service"], "sources": ["timer"]},
+      "permissions": ["exec", "net:listen"]
+    },
+    "dependencies": ["events@^0.1"],
+    "tools": ["docker@>=24"],
+    "definitions": ["defs/*.yaml"],
+    "policies": ["policies/*.yaml"],
+    "assets": ["ui/**"],
+    "objects": [{"path": "objects/host-local.yaml", "profiles": ["local"]}, {"path": "objects/all.yaml"}]
+  }
+}

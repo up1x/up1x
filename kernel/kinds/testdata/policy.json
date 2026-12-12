@@ -1,0 +1,21 @@
+{
+  "apiVersion": "up1x.dev/v1alpha1",
+  "kind": "Policy",
+  "metadata": {"name": "prod-deploy"},
+  "spec": {
+    "match": {
+      "kinds": ["runtime.up1x.dev/Service"],
+      "names": ["service/shop-web"],
+      "actions": ["deploy", "stop"],
+      "traits": {"effect": ["write"], "reversibility": ["irreversible"], "privilege": ["root"]},
+      "labels": {"env": "prod"},
+      "principals": ["group:dev"],
+      "surfaces": ["cli", "mcp", "event"],
+      "dryRun": false
+    },
+    "when": "now().getHours(project.timezone) >= 22",
+    "decision": "require",
+    "require": {"input": {"type": "approval", "from": ["group:owner"], "quorum": 1, "selfApprove": false, "expiresIn": "24h"}},
+    "message": "Deploying to prod at night needs the owner's approval"
+  }
+}
