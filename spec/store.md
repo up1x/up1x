@@ -41,3 +41,15 @@ replays the changes after it, then follows new ones as they are made.
 The log keeps a change for 24 hours. A watch from a resource version
 whose following changes are no longer in the log fails; list the
 objects again and watch from the resource version of the list.
+
+## Leases
+
+A Run that may write an object holds a lease: on the object, or on
+every object of its kind. A lease lasts until the Run releases it, also
+across restarts of the kernel.
+
+Each grant of a lease takes a fencing token, an integer higher than
+every token the store has granted before, and has the id of the store as
+its fencing scope. A tool that remembers the highest token it has seen
+for a scope can refuse a request that carries a lower one. Tokens of
+different scopes cannot be compared.

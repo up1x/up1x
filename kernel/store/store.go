@@ -189,6 +189,7 @@ func (s *Store) view(ctx context.Context, fn func(*sql.Tx) error) (err error) {
 type Tx struct {
 	tx      *sql.Tx
 	now     time.Time
+	scope   string // the id of the store
 	changed bool
 }
 
@@ -201,7 +202,7 @@ func (s *Store) Tx(ctx context.Context, fn func(*Tx) error) (err error) {
 	if err != nil {
 		return fmt.Errorf("begin store transaction: %w", err)
 	}
-	t := &Tx{tx: sqlTx, now: s.now()}
+	t := &Tx{tx: sqlTx, now: s.now(), scope: s.id}
 	committed := false
 	defer func() {
 		if !committed {

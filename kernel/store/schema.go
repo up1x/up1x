@@ -48,4 +48,16 @@ CREATE TABLE changes (
 ) STRICT;
 CREATE INDEX changes_at ON changes (at);
 `,
+	// Leases. A lease without an expiry lasts until it is released.
+	`
+INSERT INTO counters (name, value) VALUES ('fencingToken', 0);
+
+CREATE TABLE leases (
+	key     TEXT PRIMARY KEY,
+	holder  TEXT NOT NULL,
+	token   INTEGER NOT NULL,
+	granted INTEGER NOT NULL,
+	expires INTEGER
+) STRICT;
+`,
 }

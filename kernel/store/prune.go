@@ -20,8 +20,9 @@ const (
 )
 
 // Prune removes what the store no longer has to keep: revisions beyond
-// RevisionsKept that are older than RevisionAge, and changes older than
-// ChangeAge. The kernel calls it from time to time.
+// RevisionsKept that are older than RevisionAge, changes older than
+// ChangeAge, and leases that have lapsed. The kernel calls it from time to
+// time.
 func (s *Store) Prune(ctx context.Context) error {
 	err := s.Tx(ctx, func(t *Tx) error {
 		if _, err := t.tx.ExecContext(ctx,
@@ -29,6 +30,10 @@ func (s *Store) Prune(ctx context.Context) error {
 			AND number <= (SELECT MAX(r.number) FROM revisions r WHERE r.uid = revisions.uid) - ?`,
 			t.now.Add(-RevisionAge).UnixNano(), RevisionsKept); err != nil {
 			return fmt.Errorf("revisions: %w", err)
+		}
+		if _, err := t.tx.ExecContext(ctx,
+			`DELETE FROM leases WHERE expires <= ?`, t.now.UnixNano()); err != nil {
+			return fmt.Errorf("leases: %w", err)
 		}
 		return t.compactChanges(ctx, t.now.Add(-ChangeAge))
 	})

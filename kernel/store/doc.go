@@ -1,6 +1,7 @@
 // Package store keeps the state of one workspace in a SQLite database: its
-// objects, the revisions of their declared specs, and a log of changes that
-// watchers follow.
+// objects, the revisions of their declared specs, a log of changes that
+// watchers follow, and the leases that let one Run at a time write an
+// object.
 //
 // Only the kernel process opens a store. It writes through a single
 // connection, so writes are serialized, and reads through a small pool of
