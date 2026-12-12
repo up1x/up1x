@@ -1,0 +1,546 @@
+package expr
+
+import (
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"cel.dev/cel-go/cel"
+	celast "cel.dev/cel-go/common/ast"
+	"cel.dev/cel-go/common/operators"
+	"cel.dev/cel-go/common/types"
+	"cel.dev/cel-go/common/types/ref"
+	"cel.dev/cel-go/interpreter"
+
+	"github.com/up1x/up1x/kernel/schema"
+
+	// Time zones such as Asia/Makassar resolve the same on every system.
+	_ "time/tzdata"
+)
+
+// CostLimit bounds the cost of evaluating one expression, in the units of
+// the CEL cost model: roughly one per operation, and one per element that a
+// function such as size or a macro such as all visits.
+const CostLimit = 1_000_000
+
+// ErrCostLimit reports an expression whose evaluation went over CostLimit.
+var ErrCostLimit = errors.New("expression is too costly: it went over the cost limit")
+
+// Options configure an environment.
+type Options struct {
+	// Now returns the time that now() gives. It is time.Now when nil.
+	Now func() time.Time
+}
+
+// Env is what the expressions of one context may use: their variables,
+// each with its type, and whether they may call now().
+type Env struct {
+	opts Options
+	vars []Var
+	now  bool
+}
+
+// Var is a variable of an environment.
+type Var struct {
+	name string
+	typ  func(p *provider) *types.Type
+	// refs resolves the keys of refs, the one variable whose type depends
+	// on the expression.
+	refs RefTypes
+}
+
+// RefTypes returns the schema of the status.outputs of the object that the
+// key of refs names, such as "service/db", or nil when its kind types
+// none. An error says why the key names no object.
+type RefTypes func(key string) (*schema.Schema, error)
+
+// New returns an environment with the variables vars. With now, its
+// expressions may call now().
+func New(opts Options, now bool, vars ...Var) *Env {
+	return &Env{opts: opts, vars: vars, now: now}
+}
+
+// Policy returns the environment of the when and if of a Policy: action,
+// object, run, principal, project and now(). The spec and status.outputs
+// of object follow spec and outputs, which may be nil.
+func Policy(opts Options, spec, outputs *schema.Schema) *Env {
+	return New(opts, true, Action(), Object("object", spec, outputs), Run(), Principal(), Project())
+}
+
+// Role returns the environment of the when of a Role: object, oldObject,
+// principal, project and now().
+func Role(opts Options, spec, outputs *schema.Schema) *Env {
+	return New(opts, true, Object("object", spec, outputs), Object("oldObject", spec, outputs), Principal(), Project())
+}
+
+// Spec returns the environment of the ${...} in the spec of an object: refs
+// and project.
+func Spec(opts Options, refs RefTypes) *Env {
+	return New(opts, false, Refs(refs), Project())
+}
+
+// TraitsWhen returns the environment of the if of a traitsWhen: self, the
+// object with the effective spec that spec describes.
+func TraitsWhen(opts Options, spec *schema.Schema) *Env {
+	return New(opts, false, Self(spec))
+}
+
+// Map returns the environment of the map of a kind that implements an
+// Interface: self, the object with its status.
+func Map(opts Options, spec, outputs *schema.Schema) *Env {
+	return New(opts, false, SelfWithStatus(spec, outputs))
+}
+
+// Action is the variable action of a Policy: the Action of the Run with its
+// effective traits.
+func Action() Var {
+	return Var{name: "action", typ: (*provider).action}
+}
+
+// Run is the variable run of a Policy.
+func Run() Var {
+	return Var{name: "run", typ: (*provider).run}
+}
+
+// Principal is the variable principal: the principal on whose behalf the
+// Run or the write is made.
+func Principal() Var {
+	return Var{name: "principal", typ: (*provider).principal}
+}
+
+// Project is the variable project: the name, time zone and profile of the
+// Project.
+func Project() Var {
+	return Var{name: "project", typ: (*provider).project}
+}
+
+// Object is the variable name, an object with its effective spec and its
+// status, whose spec and status.outputs spec and outputs describe.
+func Object(name string, spec, outputs *schema.Schema) Var {
+	return Var{name: name, typ: func(p *provider) *types.Type {
+		return p.object("up1x."+name, spec, outputs, true)
+	}}
+}
+
+// Self is the variable self: the object with its effective spec, which spec
+// describes, and without its status.
+func Self(spec *schema.Schema) Var {
+	return Var{name: "self", typ: func(p *provider) *types.Type {
+		return p.object("up1x.self", spec, nil, false)
+	}}
+}
+
+// SelfWithStatus is the variable self with the status of the object, whose
+// status.outputs outputs describes.
+func SelfWithStatus(spec, outputs *schema.Schema) Var {
+	return Var{name: "self", typ: func(p *provider) *types.Type {
+		return p.object("up1x.self", spec, outputs, true)
+	}}
+}
+
+// Child is the variable named after the id of a child of a Composition: the
+// child as another object refers to it, whose status.outputs outputs
+// describes. With conditions, its status has its conditions too.
+func Child(id string, outputs *schema.Schema, conditions bool) Var {
+	return Var{name: id, typ: func(p *provider) *types.Type {
+		return p.ref("up1x.child."+id, outputs, conditions)
+	}}
+}
+
+// Inputs is the variable inputs: the inputs of a Run, which s describes.
+func Inputs(s *schema.Schema) Var {
+	return Var{name: "inputs", typ: func(p *provider) *types.Type {
+		return p.schemaType("up1x.inputs", s)
+	}}
+}
+
+// Calls is the variable calls of an Action of a Composition: for the id of
+// each earlier call, the outputs of its Run, which outputs[id] describes.
+func Calls(outputs map[string]*schema.Schema) Var {
+	return Var{name: "calls", typ: func(p *provider) *types.Type {
+		fields := map[string]*types.Type{}
+		for _, id := range sortedKeys(outputs) {
+			fields[id] = p.declare("up1x.calls."+id, map[string]*types.Type{
+				"outputs": p.schemaType("up1x.calls."+id+".outputs", outputs[id]),
+			})
+		}
+		return p.declare("up1x.calls", fields)
+	}}
+}
+
+// Refs is the variable refs: the objects that the expression refers to,
+// each by its key, as resolve gives their types.
+func Refs(resolve RefTypes) Var {
+	return Var{name: "refs", refs: resolve}
+}
+
+// parseEnv parses expressions. It declares nothing, so it only parses.
+var parseEnv = sync.OnceValues(func() (*cel.Env, error) {
+	return cel.NewEnv(cel.OptionalTypes(), cel.EnableIdentifierEscapeSyntax())
+})
+
+// CompileError lists what is wrong with an expression.
+type CompileError struct {
+	Messages []string
+}
+
+// Error implements the error interface.
+func (e *CompileError) Error() string {
+	return strings.Join(e.Messages, "; ")
+}
+
+// Compile parses and checks the expression src: it must use only the
+// variables of the environment, as their types allow.
+func (e *Env) Compile(src string) (*Program, error) {
+	refs := e.refsVar()
+	if refs != nil {
+		src = rewriteRefs(src)
+	}
+	pe, err := parseEnv()
+	if err != nil {
+		return nil, err
+	}
+	ast, iss := pe.Parse(src)
+	if iss.Err() != nil {
+		return nil, issuesError(iss)
+	}
+	p, err := newProvider()
+	if err != nil {
+		return nil, err
+	}
+	prg := &Program{p: p, vars: map[string]*types.Type{}}
+	opts := []cel.EnvOption{
+		cel.CustomTypeProvider(p),
+		cel.OptionalTypes(),
+		cel.EnableIdentifierEscapeSyntax(),
+		cel.CrossTypeNumericComparisons(true),
+		cel.DefaultUTCTimeZone(true),
+		cel.EagerlyValidateDeclarations(true),
+	}
+	for _, v := range e.vars {
+		var t *types.Type
+		if v.refs != nil {
+			if t, err = prg.refsType(ast.NativeRep(), v.refs); err != nil {
+				return nil, err
+			}
+		} else {
+			t = v.typ(p)
+		}
+		prg.vars[v.name] = t
+		opts = append(opts, cel.Variable(v.name, t))
+	}
+	if e.now {
+		opts = append(opts, nowFunction(e.opts.Now))
+	}
+	env, err := cel.NewEnv(opts...)
+	if err != nil {
+		return nil, fmt.Errorf("environment: %w", err)
+	}
+	checked, iss := env.Check(ast)
+	if iss.Err() != nil {
+		return nil, issuesError(iss)
+	}
+	prg.out = checked.OutputType()
+	prg.uses = usedVars(checked.NativeRep().Expr(), prg.vars)
+	prg.prg, err = env.Program(checked, cel.EvalOptions(cel.OptPartialEval), cel.CostLimit(CostLimit))
+	if err != nil {
+		return nil, fmt.Errorf("program: %w", err)
+	}
+	return prg, nil
+}
+
+func (e *Env) refsVar() RefTypes {
+	for _, v := range e.vars {
+		if v.refs != nil {
+			return v.refs
+		}
+	}
+	return nil
+}
+
+func issuesError(iss *cel.Issues) error {
+	var msgs []string
+	for _, e := range iss.Errors() {
+		msgs = append(msgs, e.Message)
+	}
+	return &CompileError{Messages: msgs}
+}
+
+func nowFunction(now func() time.Time) cel.EnvOption {
+	if now == nil {
+		now = time.Now
+	}
+	return cel.Function("now", cel.Overload("now", nil, cel.TimestampType,
+		cel.FunctionBinding(func(...ref.Val) ref.Val {
+			return types.Timestamp{Time: now()}
+		})))
+}
+
+// refsType returns the type of refs for the expression e: an object type
+// with one field for each key that e uses. It makes every refs[<key>] a
+// select of the field, since an index of an object type does not check.
+// refs may only be indexed with a string literal, so that the objects an
+// expression refers to are known before it runs.
+func (p *Program) refsType(ast *celast.AST, resolve RefTypes) (*types.Type, error) {
+	var msgs []string
+	keys := map[string]bool{}
+	fac := celast.NewExprFactory()
+	visit(ast.Expr(), nil, func(e celast.Expr, bound map[string]bool) bool {
+		if bound["refs"] {
+			return true
+		}
+		switch e.Kind() {
+		case celast.IdentKind:
+			if e.AsIdent() == "refs" {
+				msgs = append(msgs, `refs is used only with the key of an object, such as refs["service/db"]`)
+			}
+		case celast.SelectKind:
+			s := e.AsSelect()
+			if isIdent(s.Operand(), "refs") {
+				keys[s.FieldName()] = true
+				return false
+			}
+		case celast.CallKind:
+			c := e.AsCall()
+			if (c.FunctionName() != operators.Index && c.FunctionName() != operators.OptIndex) || len(c.Args()) != 2 || !isIdent(c.Args()[0], "refs") {
+				return true
+			}
+			key, ok := stringLiteral(c.Args()[1])
+			if !ok || c.FunctionName() == operators.OptIndex {
+				msgs = append(msgs, `the key of refs is a string literal, such as refs["service/db"]`)
+				return false
+			}
+			keys[key] = true
+			e.SetKindCase(fac.NewSelect(e.ID(), c.Args()[0], key))
+			return false
+		default:
+		}
+		return true
+	})
+	fields := map[string]*types.Type{}
+	for _, k := range sortedKeys(keys) {
+		outputs, err := resolve(k)
+		if err != nil {
+			msgs = append(msgs, fmt.Sprintf("refs[%q]: %v", k, err))
+			continue
+		}
+		fields[k] = p.p.ref("up1x.refs."+k, outputs, false)
+		p.refs = append(p.refs, k)
+	}
+	if len(msgs) > 0 {
+		return nil, &CompileError{Messages: slices.Compact(msgs)}
+	}
+	return p.p.declare("up1x.refs", fields), nil
+}
+
+// visit calls f for e and, while f returns true, for each expression in
+// it. bound holds the names that the comprehensions around the expression
+// bind, which hide the variables of the environment with the same names.
+func visit(e celast.Expr, bound map[string]bool, f func(e celast.Expr, bound map[string]bool) bool) {
+	if !f(e, bound) {
+		return
+	}
+	switch e.Kind() {
+	case celast.SelectKind:
+		visit(e.AsSelect().Operand(), bound, f)
+	case celast.CallKind:
+		c := e.AsCall()
+		if c.IsMemberFunction() {
+			visit(c.Target(), bound, f)
+		}
+		for _, a := range c.Args() {
+			visit(a, bound, f)
+		}
+	case celast.ComprehensionKind:
+		c := e.AsComprehension()
+		visit(c.IterRange(), bound, f)
+		visit(c.AccuInit(), bound, f)
+		inner := binding(bound, c.IterVar(), c.IterVar2(), c.AccuVar())
+		visit(c.LoopCondition(), inner, f)
+		visit(c.LoopStep(), inner, f)
+		visit(c.Result(), binding(bound, c.AccuVar()), f)
+	case celast.ListKind:
+		for _, x := range e.AsList().Elements() {
+			visit(x, bound, f)
+		}
+	case celast.MapKind:
+		for _, entry := range e.AsMap().Entries() {
+			m := entry.AsMapEntry()
+			visit(m.Key(), bound, f)
+			visit(m.Value(), bound, f)
+		}
+	case celast.StructKind:
+		for _, field := range e.AsStruct().Fields() {
+			visit(field.AsStructField().Value(), bound, f)
+		}
+	default:
+		// An identifier or a literal has no expressions in it.
+	}
+}
+
+// binding returns bound with names added.
+func binding(bound map[string]bool, names ...string) map[string]bool {
+	out := make(map[string]bool, len(bound)+len(names))
+	for k := range bound {
+		out[k] = true
+	}
+	for _, n := range names {
+		if n != "" {
+			out[n] = true
+		}
+	}
+	return out
+}
+
+func isIdent(e celast.Expr, name string) bool {
+	return e.Kind() == celast.IdentKind && e.AsIdent() == name
+}
+
+func stringLiteral(e celast.Expr) (string, bool) {
+	if e.Kind() != celast.LiteralKind {
+		return "", false
+	}
+	s, ok := e.AsLiteral().(types.String)
+	return string(s), ok
+}
+
+// usedVars returns the variables of vars that e uses, sorted.
+func usedVars(e celast.Expr, vars map[string]*types.Type) []string {
+	seen := map[string]bool{}
+	visit(e, nil, func(x celast.Expr, bound map[string]bool) bool {
+		if x.Kind() == celast.IdentKind && !bound[x.AsIdent()] {
+			if _, ok := vars[x.AsIdent()]; ok {
+				seen[x.AsIdent()] = true
+			}
+		}
+		return true
+	})
+	return sortedKeys(seen)
+}
+
+// Program is an expression that has been compiled. It is safe for
+// concurrent use.
+type Program struct {
+	prg  cel.Program
+	p    *provider
+	vars map[string]*types.Type
+	out  *types.Type
+	uses []string
+	refs []string
+}
+
+// Refs returns the keys of refs that the expression uses, sorted.
+func (p *Program) Refs() []string {
+	return slices.Clone(p.refs)
+}
+
+// Uses returns the variables that the expression uses, sorted.
+func (p *Program) Uses() []string {
+	return slices.Clone(p.uses)
+}
+
+// ReturnsBool reports whether the expression gives a bool, or a dyn value,
+// which EvalBool checks when it runs.
+func (p *Program) ReturnsBool() bool {
+	return p.out.Kind() == types.BoolKind || p.out.Kind() == types.DynKind
+}
+
+// OutputType returns the CEL type of the value the expression gives, such
+// as string, int or dyn.
+func (p *Program) OutputType() string {
+	return p.out.String()
+}
+
+// scalar reports whether the expression may give a string, a number or a
+// bool, which text can hold.
+func (p *Program) scalar() bool {
+	switch p.out.Kind() {
+	case types.StringKind, types.IntKind, types.UintKind, types.DoubleKind, types.BoolKind, types.DynKind, types.AnyKind:
+		return true
+	default:
+		return false
+	}
+}
+
+// Attribute names a value that is not known yet: a variable and the members
+// under it, such as {"db", "status", "outputs"}.
+type Attribute []string
+
+// Eval evaluates the expression with vars, the values of its variables in
+// the value model. The values under each of the attributes unknown are not
+// known yet: an expression that needs one of them gives the value that
+// stands for a value not known yet (see Unknown), and one that does not
+// gives its value. An expression that goes over the cost limit gives an
+// error that wraps ErrCostLimit.
+func (p *Program) Eval(vars map[string]any, unknown ...Attribute) (any, error) {
+	act, err := p.activation(vars, unknown)
+	if err != nil {
+		return nil, err
+	}
+	out, _, err := p.prg.Eval(act)
+	if err != nil {
+		if cancelled, ok := errors.AsType[interpreter.EvalCancelledError](err); ok && cancelled.Cause == interpreter.CostLimitExceeded {
+			return nil, ErrCostLimit
+		}
+		return nil, err
+	}
+	if u, ok := out.(*types.Unknown); ok {
+		return unknownValue(trails(u)), nil
+	}
+	return fromCEL(out)
+}
+
+// EvalBool evaluates an expression that gives a bool.
+func (p *Program) EvalBool(vars map[string]any) (bool, error) {
+	v, err := p.Eval(vars)
+	if err != nil {
+		return false, err
+	}
+	b, ok := v.(bool)
+	if !ok {
+		return false, fmt.Errorf("expression gives %T, not a bool", v)
+	}
+	return b, nil
+}
+
+func (p *Program) activation(vars map[string]any, unknown []Attribute) (cel.Activation, error) {
+	native := make(map[string]any, len(vars))
+	for name, v := range vars {
+		t, ok := p.vars[name]
+		if !ok {
+			continue
+		}
+		n, err := p.p.native(v, t)
+		if err != nil {
+			return nil, fmt.Errorf("variable %s: %w", name, err)
+		}
+		native[name] = n
+	}
+	patterns := make([]*cel.AttributePatternType, 0, len(unknown))
+	for _, a := range unknown {
+		if len(a) == 0 {
+			continue
+		}
+		pat := cel.AttributePattern(a[0])
+		for _, q := range a[1:] {
+			pat = pat.QualString(q)
+		}
+		patterns = append(patterns, pat)
+	}
+	return cel.PartialVars(native, patterns...)
+}
+
+// trails returns the attributes that the unknown value u depends on.
+func trails(u *types.Unknown) []string {
+	var out []string
+	for _, id := range u.IDs() {
+		ts, _ := u.GetAttributeTrails(id)
+		for _, t := range ts {
+			out = append(out, t.String())
+		}
+	}
+	return out
+}
