@@ -2,7 +2,9 @@ package userconfig
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"time"
@@ -90,7 +92,11 @@ func (f *Folder) Record(r TrustRecord, at time.Time) error {
 	if err != nil {
 		return fmt.Errorf("encode %s: %w", trustFile, err)
 	}
-	return atomicfile.Write(filepath.Join(f.path, trustFile), data, 0o600)
+	root, err := os.OpenRoot(f.path)
+	if err != nil {
+		return fmt.Errorf("write %s: %w", trustFile, err)
+	}
+	return errors.Join(atomicfile.Write(root, trustFile, data, 0o600), root.Close())
 }
 
 // readTrust reads trust.yaml, sorted by path. A missing file has no

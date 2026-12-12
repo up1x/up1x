@@ -214,10 +214,23 @@ func (d *definition) actions() {
 	}
 }
 
-// schemas compiles the schemas of the Definition and keeps those of the
-// spec and the status of its objects.
+// schemas compiles the schemas of the Definition, keeps those of the spec
+// and the status of its objects, and takes the digest of its schema.
 func (d *definition) schemas() {
 	s := d.spec
+	written := map[string]any{}
+	if vs, _ := d.m.Object.Spec["versions"].([]any); len(vs) > 0 {
+		if v, _ := vs[0].(map[string]any); v != nil {
+			if w, ok := v["schema"].(map[string]any); ok {
+				written = w
+			}
+		}
+	}
+	digest, err := schema.Digest(written)
+	if err != nil {
+		d.add("/spec/versions/0/schema", err.Error())
+	}
+	d.kind.SchemaDigest = digest
 	if len(s.Versions) > 0 {
 		v := s.Versions[0].Schema
 		if v.Spec != nil {

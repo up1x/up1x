@@ -1,0 +1,218 @@
+package lock
+
+import (
+	"bytes"
+	"cmp"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"sync"
+
+	"go.yaml.in/yaml/v4"
+
+	"github.com/up1x/up1x/kernel/catalog"
+	"github.com/up1x/up1x/kernel/internal/atomicfile"
+	"github.com/up1x/up1x/kernel/internal/rootfile"
+	"github.com/up1x/up1x/kernel/packages"
+	"github.com/up1x/up1x/kernel/schema"
+	"github.com/up1x/up1x/kernel/userconfig"
+	"github.com/up1x/up1x/kernel/value"
+	"github.com/up1x/up1x/kernel/yamlval"
+	"github.com/up1x/up1x/spec"
+)
+
+// File is the name of the lock file at the root of a workspace.
+const File = "up1x.lock"
+
+// SchemaVersion is the version of the format of the lock file that this
+// package reads and writes.
+const SchemaVersion = 1
+
+// header is the comment on the first line of the lock file.
+const header = "# up1x.lock is written by up1x. Do not edit it by hand.\n"
+
+var lockSchema = sync.OnceValues(func() (*schema.Schema, error) {
+	doc, err := value.Decode(spec.LockSchema())
+	if err != nil {
+		return nil, fmt.Errorf("schema of %s: %w", File, err)
+	}
+	s, err := schema.Compile(doc)
+	if err != nil {
+		return nil, fmt.Errorf("schema of %s: %w", File, err)
+	}
+	return s, nil
+})
+
+// Lock is what a workspace has installed.
+type Lock struct {
+	SchemaVersion int `json:"schemaVersion" yaml:"schemaVersion"`
+	// Packages are sorted by name.
+	Packages []Package `json:"packages,omitzero" yaml:"packages,omitempty"`
+}
+
+// Package is an installed Package.
+type Package struct {
+	Name string `json:"name" yaml:"name"`
+	// Source is the item of packages that names the Package, as written.
+	Source  string `json:"source" yaml:"source"`
+	Version string `json:"version" yaml:"version"`
+	// Digest is the digest of the content of the Package.
+	Digest string `json:"digest" yaml:"digest"`
+	// OfficialSource marks a Package accepted through an official source of
+	// the user configuration.
+	OfficialSource bool `json:"officialSource,omitzero" yaml:"officialSource,omitempty"`
+	// Definitions are sorted by name.
+	Definitions []Definition `json:"definitions,omitzero" yaml:"definitions,omitempty"`
+}
+
+// Definition is a Definition of an installed Package.
+type Definition struct {
+	Name string `json:"name" yaml:"name"`
+	// Schema is the digest of the schema of its version.
+	Schema string `json:"schema" yaml:"schema"`
+}
+
+// Compute returns the lock of the Packages pkgs, which Install has made the
+// catalog cat of.
+func Compute(cat *catalog.Catalog, pkgs []*packages.Package) *Lock {
+	l := &Lock{SchemaVersion: SchemaVersion}
+	defs := map[*packages.Package][]Definition{}
+	for _, k := range cat.Kinds() {
+		if k.Package != nil {
+			defs[k.Package] = append(defs[k.Package], Definition{Name: k.Definition.Object.Metadata.Name, Schema: k.SchemaDigest})
+		}
+	}
+	for _, p := range pkgs {
+		l.Packages = append(l.Packages, Package{
+			Name:           p.Name(),
+			Source:         p.Source.Item,
+			Version:        p.Version.String(),
+			Digest:         p.Digest,
+			OfficialSource: cat.OfficialSource(p),
+			Definitions:    defs[p],
+		})
+	}
+	l.sort()
+	return l
+}
+
+// sort puts the Packages and their Definitions in name order.
+func (l *Lock) sort() {
+	slices.SortFunc(l.Packages, func(a, b Package) int { return cmp.Compare(a.Name, b.Name) })
+	for i := range l.Packages {
+		slices.SortFunc(l.Packages[i].Definitions, func(a, b Definition) int { return cmp.Compare(a.Name, b.Name) })
+	}
+}
+
+// Read reads the lock file of the workspace at root. A missing file gives
+// an error that wraps fs.ErrNotExist. Problems in the file are returned
+// together as a yamlval.Errors.
+func Read(root *os.Root) (*Lock, error) {
+	data, err := rootfile.Read(root, File)
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", File, err)
+	}
+	docs, err := yamlval.Parse(File, data)
+	if err != nil {
+		return nil, err
+	}
+	if len(docs) != 1 {
+		return nil, yamlval.Errors{{Pos: yamlval.Position{File: File}, Msg: File + " holds one document; write it again with up1x"}}
+	}
+	d := &docs[0]
+	if v, ok := d.Value["schemaVersion"].(json.Number); ok {
+		if n, err := v.Int64(); err == nil && n > SchemaVersion {
+			return nil, yamlval.Errors{d.ErrorAt("/schemaVersion", fmt.Sprintf("%s is written in format version %d, newer than version %d that this up1x reads; update up1x", File, n, SchemaVersion))}
+		}
+	}
+	s, err := lockSchema()
+	if err != nil {
+		return nil, err
+	}
+	if err := s.Validate(d.Value); err != nil {
+		ve, ok := errors.AsType[*schema.ValidationError](err)
+		if !ok {
+			return nil, err
+		}
+		var errs yamlval.Errors
+		for _, p := range ve.Problems {
+			errs.Add(d.Position(p.Pointer), p.Message)
+		}
+		return nil, errs
+	}
+	l := &Lock{}
+	if err := value.UnmarshalValue(d.Value, l); err != nil {
+		return nil, fmt.Errorf("read %s: %w", File, err)
+	}
+	return l, nil
+}
+
+// Encode returns the lock file of l. The same lock always gives the same
+// bytes.
+func Encode(l *Lock) ([]byte, error) {
+	c := *l
+	c.Packages = slices.Clone(l.Packages)
+	for i := range c.Packages {
+		c.Packages[i].Definitions = slices.Clone(c.Packages[i].Definitions)
+	}
+	c.sort()
+	var buf bytes.Buffer
+	buf.WriteString(header)
+	enc := yaml.NewEncoder(&buf)
+	enc.SetIndent(2)
+	if err := enc.Encode(&c); err != nil {
+		return nil, fmt.Errorf("encode %s: %w", File, err)
+	}
+	if err := enc.Close(); err != nil {
+		return nil, fmt.Errorf("encode %s: %w", File, err)
+	}
+	return buf.Bytes(), nil
+}
+
+// Write replaces the lock file of the workspace at root with l.
+func Write(root *os.Root, l *Lock) error {
+	data, err := Encode(l)
+	if err != nil {
+		return err
+	}
+	return atomicfile.Write(root, File, data, 0o644)
+}
+
+// FileDigest returns the digest of the bytes of the lock file of the
+// workspace at root, "sha256:" and their lowercase hex SHA-256, or an empty
+// string when the workspace has no lock file.
+func FileDigest(root *os.Root) (string, error) {
+	data, err := rootfile.Read(root, File)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("read %s: %w", File, err)
+	}
+	sum := sha256.Sum256(data)
+	return "sha256:" + hex.EncodeToString(sum[:]), nil
+}
+
+// CheckOfficialSources returns an error, naming dev.officialSources, for
+// each Package of l that was accepted through an official source when the
+// user configuration cfg does not cover its folder. dir is the workspace
+// folder, which local sources are relative to.
+func (l *Lock) CheckOfficialSources(dir string, cfg *userconfig.Config) error {
+	var errs []error
+	for _, p := range l.Packages {
+		if !p.OfficialSource {
+			continue
+		}
+		if cfg != nil && cfg.OfficialSource(filepath.Join(dir, filepath.FromSlash(p.Source))) {
+			continue
+		}
+		errs = append(errs, fmt.Errorf("%s installs Package %s from %s as an official source of up1x, but dev.officialSources in the user configuration does not cover that folder; add the working copy of up1x to dev.officialSources", File, p.Name, p.Source))
+	}
+	return errors.Join(errs...)
+}
