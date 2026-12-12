@@ -84,6 +84,9 @@ func TestClosedEnumsAndShapesAreChecked(t *testing.T) {
 		{"shorthand item name", manifest("Project", "p", `{"webapps": {"Shop": {}}}`), "/spec/webapps/Shop", "field name"},
 		{"shorthand item ownership", manifest("Project", "p", `{"webapps": {"shop": {"metadata": {"ownership": "adopted"}}}}`), "/spec/webapps/shop/metadata/ownership", "must be one of"},
 		{"package nested under spec", manifest("Package", "p", `{"package": {"version": "1.0.0"}}`), "/spec/package", "unknown field"},
+		{"package without version", manifest("Package", "p", `{"license": "MIT"}`), "/spec", `missing required field "version"`},
+		{"package version with v", manifest("Package", "p", `{"version": "v1.0.0"}`), "/spec/version", "v1.0.0"},
+		{"package version not semver", manifest("Package", "p", `{"version": "1.0"}`), "/spec/version", "1.0"},
 		{"quorum of zero", manifest("Policy", "p", `{"decision": "require", "require": {"input": {"type": "approval", "quorum": 0}}}`), "/spec/require/input/quorum", "minimum"},
 	}
 	for _, tt := range tests {
@@ -135,6 +138,7 @@ func TestMetadataAManifestMayNotWrite(t *testing.T) {
 		secret(`{"name": "s", "namespace": "default", "ownership": "observed", "labels": {"env": "prod"}, "annotations": {"note": "x"}}`),
 		secret(`{"name": "s", "ownership": "managed"}`),
 		manifest("Definition", "things.example.dev", `{"group": "example.dev", "names": {"kind": "Thing", "plural": "things"}, "versions": [{"name": "v1"}]}`),
+		manifest("Package", "p", `{"version": "0.1.0-alpha.1+build.5", "plugin": {"type": "exec", "entry": "bin/p"}}`),
 	}
 	for _, m := range valid {
 		if ps := validate(t, m); ps != nil {

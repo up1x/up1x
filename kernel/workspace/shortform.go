@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/up1x/up1x/kernel/kinds"
+	"github.com/up1x/up1x/kernel/manifest"
 	"github.com/up1x/up1x/kernel/object"
 	"github.com/up1x/up1x/kernel/yamlval"
 )
@@ -66,15 +67,12 @@ func (l *loader) shortForm(d *yamlval.Document) {
 	if !ok || !nameOK {
 		return
 	}
-	l.setProject(Manifest{
-		Object: object.Object{
-			APIVersion: kinds.APIVersion,
-			Kind:       kinds.Project,
-			Metadata:   object.Meta{Name: name},
-			Spec:       spec,
-		},
-		src: source{doc: d, pointer: shortFormPointer},
-	})
+	l.setProject(manifest.New(object.Object{
+		APIVersion: kinds.APIVersion,
+		Kind:       kinds.Project,
+		Metadata:   object.Meta{Name: name},
+		Spec:       spec,
+	}, manifest.NewSource(d, shortFormPointer)))
 }
 
 // checkFormatVersion reports whether the short form in d is written up1x: 1.

@@ -33,6 +33,8 @@ The examples in [`examples/`](examples/) are valid manifests.
   seconds, in that order and each at most once: `10m`, `24h`, `1h30m`, `90s`.
   There is no unit for days. `7d`, `10`, `0m` and `1.5h` are rejected, and so
   is a duration too long to represent.
+- **Package version.** `version` is required and is a Semantic Versioning
+  2.0.0 version, such as `0.1.3` or `0.1.0-alpha.1`, without a leading `v`.
 - **Closed enums.** A value outside these lists is rejected:
 
   | Field | Values |

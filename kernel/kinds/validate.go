@@ -10,6 +10,7 @@ import (
 
 	"github.com/up1x/up1x/kernel/object"
 	"github.com/up1x/up1x/kernel/schema"
+	"github.com/up1x/up1x/kernel/semver"
 	"github.com/up1x/up1x/kernel/value"
 	"github.com/up1x/up1x/spec"
 )
@@ -163,6 +164,7 @@ func checkSpec(kind string, m map[string]any, ps *problems) error {
 		return nil
 	}
 	checkDurations(typed, ps)
+	checkVersion(typed, ps)
 	return nil
 }
 
@@ -229,5 +231,18 @@ func checkDurations(s any, ps *problems) {
 		if s.Require != nil {
 			check("/spec/require/input/expiresIn", s.Require.Input.ExpiresIn)
 		}
+	}
+}
+
+// checkVersion adds a problem when the version of a Package is not a
+// semantic version, since dependencies and the lock file match versions
+// against requirements.
+func checkVersion(s any, ps *problems) {
+	p, ok := s.(*PackageSpec)
+	if !ok {
+		return
+	}
+	if _, err := semver.Parse(p.Version); err != nil {
+		ps.add("/spec/version", err.Error())
 	}
 }
