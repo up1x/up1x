@@ -28,8 +28,9 @@ holds the workspace, the folder `git rev-parse --show-toplevel` gives, or
 inside the workspace itself when the workspace is in no git repository or
 git is not installed. A path that leads out, through `..` or through a
 symbolic link, is an error. Git runs without the `GIT_*` variables of the
-environment, and a top that does not hold the workspace or has no `.git`
-entry is not trusted: the workspace folder is used instead.
+environment, and a top other than the closest folder at or above the
+workspace with a `.git` entry, as a `core.worktree` setting can make it,
+is not trusted: the workspace folder is used instead.
 
 The folder holds exactly one `up1x-package.yaml` or `up1x-package.yml`,
 with one document: the short form of a Package or a manifest of kind
@@ -45,8 +46,10 @@ definitions: ["defs/*.yaml"]
 ```
 
 Every path a Package names is relative to its folder and stays inside it.
-A pattern or an `entry` with `..` or a leading `/`, and a symbolic link
-that leads out of the folder, are errors.
+A pattern or an `entry` with `..` or a leading `/` is an error, and so is
+a file of the Package, one that a pattern matches or its `entry`, that is
+a symbolic link leading out of the folder. Other files in the folder are
+never read.
 
 - `definitions`, `policies`, `assets` and the `path` of each item of
   `objects` are doublestar patterns: `*` matches within one folder and
