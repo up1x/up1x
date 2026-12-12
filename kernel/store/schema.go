@@ -1,0 +1,134 @@
+package store
+
+// migrations bring a store from one schema version to the next: entry i
+// moves it from version i to version i+1. Entries are only ever appended, so
+// a store created by an older binary can be brought up to date. A change to
+// the JSON of a stored record appends an entry too, even an empty one, so
+// that an older binary refuses the store instead of misreading it. Times are
+// Unix nanoseconds.
+var migrations = []string{
+	// Objects, the revisions of their declared specs, and the change log.
+	`
+CREATE TABLE counters (
+	name  TEXT PRIMARY KEY,
+	value INTEGER NOT NULL
+) STRICT;
+INSERT INTO counters (name, value) VALUES ('resourceVersion', 0), ('compactedThrough', 0);
+
+CREATE TABLE objects (
+	uid              TEXT PRIMARY KEY,
+	api_version      TEXT NOT NULL,
+	kind             TEXT NOT NULL,
+	namespace        TEXT NOT NULL,
+	name             TEXT NOT NULL,
+	resource_version INTEGER NOT NULL,
+	record           TEXT NOT NULL,
+	UNIQUE (api_version, kind, namespace, name)
+) STRICT;
+
+CREATE TABLE revisions (
+	uid           TEXT NOT NULL REFERENCES objects (uid) ON DELETE CASCADE,
+	number        INTEGER NOT NULL,
+	spec          TEXT NOT NULL,
+	principal     TEXT NOT NULL,
+	field_manager TEXT NOT NULL,
+	at            INTEGER NOT NULL,
+	PRIMARY KEY (uid, number)
+) STRICT;
+
+CREATE TABLE changes (
+	resource_version INTEGER PRIMARY KEY,
+	type             TEXT NOT NULL,
+	uid              TEXT NOT NULL,
+	api_version      TEXT NOT NULL,
+	kind             TEXT NOT NULL,
+	namespace        TEXT NOT NULL,
+	name             TEXT NOT NULL,
+	at               INTEGER NOT NULL
+) STRICT;
+CREATE INDEX changes_at ON changes (at);
+`,
+	// Leases. A lease without an expiry lasts until it is released.
+	`
+INSERT INTO counters (name, value) VALUES ('fencingToken', 0);
+
+CREATE TABLE leases (
+	key     TEXT PRIMARY KEY,
+	holder  TEXT NOT NULL,
+	token   INTEGER NOT NULL,
+	granted INTEGER NOT NULL,
+	expires INTEGER
+) STRICT;
+`,
+	// The audit log, blobs and the logs of Runs. A blob is unreferenced
+	// since a time exactly when nothing refers to it. A log entry holds its
+	// data or names the blob that does.
+	`
+INSERT INTO counters (name, value) VALUES ('auditSeq', 0);
+
+CREATE TABLE audit (
+	seq        INTEGER PRIMARY KEY,
+	at         INTEGER NOT NULL,
+	privileged INTEGER NOT NULL,
+	record     TEXT NOT NULL
+) STRICT;
+
+CREATE INDEX audit_at ON audit (at);
+
+CREATE TRIGGER audit_no_update BEFORE UPDATE ON audit
+BEGIN
+	SELECT RAISE(ABORT, 'audit entries cannot be changed');
+END;
+
+-- This also stops an insert that would replace an entry.
+CREATE TRIGGER audit_append_after_last BEFORE INSERT ON audit
+WHEN NEW.seq <= (SELECT MAX(seq) FROM audit)
+BEGIN
+	SELECT RAISE(ABORT, 'audit entries can only be added after the last one');
+END;
+
+CREATE TABLE blobs (
+	id                 INTEGER PRIMARY KEY,
+	digest             TEXT UNIQUE,
+	size               INTEGER NOT NULL,
+	unreferenced_since INTEGER
+) STRICT;
+
+CREATE INDEX blobs_unreferenced ON blobs (unreferenced_since);
+
+CREATE TABLE blob_chunks (
+	blob INTEGER NOT NULL REFERENCES blobs (id) ON DELETE CASCADE,
+	n    INTEGER NOT NULL,
+	data BLOB NOT NULL,
+	PRIMARY KEY (blob, n)
+) STRICT;
+
+CREATE TABLE blob_refs (
+	owner TEXT NOT NULL REFERENCES objects (uid),
+	blob  INTEGER NOT NULL REFERENCES blobs (id),
+	PRIMARY KEY (owner, blob)
+) STRICT;
+
+CREATE INDEX blob_refs_blob ON blob_refs (blob);
+
+CREATE TABLE log_streams (
+	run    TEXT NOT NULL REFERENCES objects (uid) ON DELETE CASCADE,
+	stream TEXT NOT NULL,
+	bytes  INTEGER NOT NULL,
+	PRIMARY KEY (run, stream)
+) STRICT;
+
+CREATE TABLE logs (
+	run    TEXT NOT NULL REFERENCES objects (uid) ON DELETE CASCADE,
+	seq    INTEGER NOT NULL,
+	stream TEXT NOT NULL,
+	at     INTEGER NOT NULL,
+	data   BLOB,
+	blob   INTEGER REFERENCES blobs (id),
+	PRIMARY KEY (run, seq),
+	CHECK ((data IS NULL) != (blob IS NULL))
+) STRICT;
+
+CREATE INDEX logs_blob ON logs (blob);
+`,
+}

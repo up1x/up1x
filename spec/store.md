@@ -1,0 +1,90 @@
+# Store
+
+The kernel keeps the state of a workspace in its store: one SQLite
+database in WAL mode with `synchronous=FULL`, which only the kernel
+process opens. A write is on disk before the kernel goes on, so a Run
+is stored before any plugin is called for it.
+
+A store has an id, a version 7 UUID chosen when the store is created. A
+store written by a newer up1x, whose schema version this up1x does not
+know, is not opened.
+
+## Objects
+
+| Field | Value |
+| --- | --- |
+| `metadata.uid` | A version 7 UUID chosen when the object is created. Deleting an object and creating it again with the same name gives a new UID. |
+| `metadata.resourceVersion` | A decimal integer, written as a string. Every write of an object in a store takes the next one, whatever its kind. A write that carries a resource version fails with a conflict when the object has another one by then. |
+| `metadata.generation` | 1 when the object is created. It rises by one when the value of the effective spec changes. A number written another way, such as `0.10` for `0.1`, is the same value. |
+
+The store keeps the spec as it was declared, with the text of every
+number as written, and the effective spec beside it.
+
+## Revisions
+
+Each write that changes the declared spec as written, the text of
+numbers included, adds a revision: the spec, the principal on whose
+behalf the write was made, the field manager that made it, and the time.
+Revisions are numbered from 1 for each object.
+
+A revision is kept while it is one of the 50 latest of its object or is
+younger than 90 days, whichever keeps more. Deleting an object deletes
+its revisions.
+
+## Changes
+
+Every write of an object adds a change to the change log: `ADDED`,
+`MODIFIED` or `DELETED`, the resource version of the write, and the
+UID and identity of the object. A watch from a resource version first
+replays the changes after it, then follows new ones as they are made.
+
+The log keeps a change for 24 hours. A watch from a resource version
+whose following changes are no longer in the log fails; list the
+objects again and watch from the resource version of the list.
+
+## Leases
+
+A Run that may write an object holds a lease: on the object, or on
+every object of its kind. A lease lasts until the Run releases it, also
+across restarts of the kernel.
+
+Each grant of a lease takes a fencing token, an integer higher than
+every token the store has granted before, and has the id of the store as
+its fencing scope. A tool that remembers the highest token it has seen
+for a scope can refuse a request that carries a lower one. Tokens of
+different scopes cannot be compared.
+
+## Blobs
+
+A blob is content addressed by its SHA-256: `sha256:` and the lowercase
+hex digest. The store keeps the same content once, inside the database,
+so a backup of the database holds every blob. One read of a blob returns
+at most 8 MiB, from an offset in the blob.
+
+An object, such as a Run, refers to the blobs it needs, and they stay
+while it does. A blob that nothing refers to is removed one hour after
+it was stored or after its last reference went, so its writer has that
+long to refer to it.
+
+## Run logs
+
+The log of a Run is a sequence of entries, numbered from 1 across its
+streams, such as `stdout` and `stderr`. A stream keeps its first 1 MiB
+in the log itself. The data of an append that takes the stream past
+1 MiB, and of every later append to it, is stored as a blob that the Run
+refers to. A log reads the same either way. Deleting the Run deletes its
+log.
+
+## Audit log
+
+The audit log records what happens to Runs, one entry each time: who
+asked for the Run, through which surface, its target, action and
+effective traits, the Policies that matched it and what they decided,
+the phases it entered, and who answered its Inputs and through what. An
+answer is recorded without its value. Traits are recorded complete: a
+trait the Action leaves out is recorded as its most dangerous value.
+
+Entries are numbered in the order they are added and cannot be changed
+or replaced. An entry is kept for 90 days. The log is exported as JSON
+Lines, one entry per line, oldest first; an export of privileged entries
+holds only those of Runs whose traits ask for root.

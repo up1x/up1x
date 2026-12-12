@@ -12,3 +12,4 @@ plugins.
 | [`lock.md`](lock.md) | `up1x.lock`, described by [`lock.schema.json`](lock.schema.json) |
 | [`package.md`](package.md) | Package sources, local Package folders and the digest of their content |
 | [`trust.md`](trust.md) | The configuration folder of a user: `config.yaml`, described by [`config.schema.json`](config.schema.json), and the record of trusted workspaces |
+| [`store.md`](store.md) | What the kernel keeps in the store of a workspace, and for how long |

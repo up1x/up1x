@@ -1,0 +1,146 @@
+package store
+
+import (
+	"bufio"
+	"context"
+	"database/sql"
+	"fmt"
+	"io"
+	"time"
+
+	"github.com/up1x/up1x/kernel/ids"
+	"github.com/up1x/up1x/kernel/kinds"
+)
+
+// AuditAge is how long the audit log keeps an entry.
+const AuditAge = 90 * 24 * time.Hour
+
+// AuditEntry is one entry of the audit log: something that happened to a
+// Run. Each entry names the Run and repeats who asked for it and what it
+// does, so it can be read on its own.
+type AuditEntry struct {
+	// Seq numbers the entries of the store in the order they were added,
+	// from 1; At is when. The store assigns both.
+	Seq int64     `json:"seq"`
+	At  time.Time `json:"at"`
+
+	// Run is the name of the Run.
+	Run string `json:"run"`
+
+	// Principal is on whose behalf the Run runs, CreatedBy who made it, and
+	// Surface through what it was asked for.
+	Principal string `json:"principal"`
+	CreatedBy string `json:"createdBy"`
+	Surface   string `json:"surface"`
+
+	// Target and Action are what the Run does, and Traits the effective
+	// traits of the action. Traits are recorded complete: a field left
+	// empty is recorded as its most dangerous value, so a Run that does not
+	// say it needs no root counts as one that does.
+	Target AuditTarget  `json:"target"`
+	Action string       `json:"action"`
+	Traits kinds.Traits `json:"traits"`
+
+	// Phase is the phase the Run entered and Reason why, for an entry that
+	// records a change of phase.
+	Phase  string `json:"phase,omitzero"`
+	Reason string `json:"reason,omitzero"`
+
+	// Policies are the Policies that matched the Run, each with what it
+	// decided, for an entry that records the evaluation of the Run.
+	Policies []PolicyDecision `json:"policies,omitzero"`
+
+	// Answer is an answer to an Input of the Run, for an entry that records
+	// one.
+	Answer *AuditAnswer `json:"answer,omitzero"`
+}
+
+// AuditTarget is the object a Run acts on.
+type AuditTarget struct {
+	APIVersion string `json:"apiVersion"`
+	Kind       string `json:"kind"`
+	Name       string `json:"name"`
+}
+
+// PolicyDecision is a Policy that matched a Run and what it decided.
+type PolicyDecision struct {
+	Policy   string         `json:"policy"`
+	Decision kinds.Decision `json:"decision"`
+}
+
+// AuditAnswer records who answered an Input of a Run, and through what. It
+// holds no value, since the value of an Input may be a secret.
+type AuditAnswer struct {
+	Input   string `json:"input"`
+	By      string `json:"by"`
+	Surface string `json:"surface"`
+	// SelfApproved marks an answer by the principal of the Run itself.
+	SelfApproved bool `json:"selfApproved,omitzero"`
+}
+
+// AuditFilter selects the entries that ExportAudit writes.
+type AuditFilter struct {
+	// Privileged selects only the entries of Runs whose traits ask for
+	// root.
+	Privileged bool
+}
+
+// AppendAudit adds e to the audit log and returns it as stored, with its
+// number, time and complete traits. Entries cannot be changed afterwards;
+// the store removes them only once they are older than AuditAge.
+func (t *Tx) AppendAudit(ctx context.Context, e AuditEntry) (AuditEntry, error) {
+	if !ids.Valid(e.Run) {
+		return AuditEntry{}, fmt.Errorf("append audit entry: run %q is not a Run name: %w", e.Run, ErrInvalid)
+	}
+	if e.Principal == "" || e.CreatedBy == "" || e.Surface == "" || e.Action == "" ||
+		e.Target.APIVersion == "" || e.Target.Kind == "" || e.Target.Name == "" {
+		return AuditEntry{}, fmt.Errorf(
+			"append audit entry of run %s: principal, createdBy, surface, target and action are all needed: %w",
+			e.Run, ErrInvalid)
+	}
+	seq, err := t.next(ctx, counterAudit)
+	if err != nil {
+		return AuditEntry{}, fmt.Errorf("append audit entry of run %s: %w", e.Run, err)
+	}
+	e.Seq, e.At = seq, t.now.UTC()
+	e.Traits = e.Traits.Complete()
+	record, err := encodeJSON(e)
+	if err != nil {
+		return AuditEntry{}, fmt.Errorf("append audit entry of run %s: %w", e.Run, err)
+	}
+	if _, err := t.tx.ExecContext(ctx,
+		`INSERT INTO audit (seq, at, privileged, record) VALUES (?, ?, ?, ?)`,
+		seq, t.now.UnixNano(), e.Traits.Privilege == kinds.PrivilegeRoot, record); err != nil {
+		return AuditEntry{}, fmt.Errorf("append audit entry of run %s: %w", e.Run, err)
+	}
+	return e, nil
+}
+
+// ExportAudit writes the entries of the audit log that f selects to w as
+// JSON Lines: one entry per line, oldest first, all from one point in time.
+func (s *Store) ExportAudit(ctx context.Context, w io.Writer, f AuditFilter) error {
+	query := `SELECT record FROM audit ORDER BY seq`
+	if f.Privileged {
+		query = `SELECT record FROM audit WHERE privileged ORDER BY seq`
+	}
+	bw := bufio.NewWriter(w)
+	err := s.view(ctx, func(tx *sql.Tx) error {
+		return eachRow(ctx, tx, query, nil, func(rows *sql.Rows) error {
+			var record string
+			if err := rows.Scan(&record); err != nil {
+				return err
+			}
+			if _, err := bw.WriteString(record); err != nil {
+				return err
+			}
+			return bw.WriteByte('\n')
+		})
+	})
+	if err == nil {
+		err = bw.Flush()
+	}
+	if err != nil {
+		return fmt.Errorf("export audit log: %w", err)
+	}
+	return nil
+}
