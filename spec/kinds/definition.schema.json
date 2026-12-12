@@ -314,6 +314,17 @@
           "type": "object",
           "description": "The JSON Schema of the inputs of a Run."
         },
+        "inputsFrom": {
+          "type": "object",
+          "description": "Takes the JSON Schema of the inputs of a Run from a field of the spec of the object. An action with inputsFrom writes no inputs.",
+          "required": ["path"],
+          "properties": {
+            "path": {
+              "type": "string",
+              "description": "The field, such as spec.inputs, which holds a JSON Schema."
+            }
+          }
+        },
         "outputs": {
           "type": "object",
           "description": "The JSON Schema of the outputs of a Run or, for an action of a Composition, output names mapped to ${...} expressions."
@@ -382,6 +393,17 @@
         "logs": {
           "enum": ["stored", "ephemeral"],
           "description": "stored, the default, keeps the log and text outputs of a Run; ephemeral only streams them to clients that follow the Run."
+        },
+        "logsFrom": {
+          "type": "object",
+          "description": "Takes the logs setting from a field of the spec of the object, stored or ephemeral. The logs of the action apply when the field is empty, and a field never makes ephemeral logs stored.",
+          "required": ["path"],
+          "properties": {
+            "path": {
+              "type": "string",
+              "description": "The field, such as spec.logs."
+            }
+          }
         },
         "interactive": {
           "const": false,

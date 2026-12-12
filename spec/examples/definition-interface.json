@@ -6,12 +6,12 @@
     "abstract": true,
     "group": "notify.up1x.dev",
     "names": {"kind": "Notifier", "plural": "notifiers"},
-    "versions": [{"name": "v1", "schema": {"status": {"required": ["ready"], "properties": {"ready": {"type": "boolean"}}}}}],
+    "versions": [{"name": "v1", "served": true, "storage": true, "schema": {"status": {"required": ["ready"], "properties": {"ready": {"type": "boolean"}}}}}],
     "actions": [
       {
         "name": "send",
         "inputs": {"required": ["text"], "properties": {"text": {"type": "string"}, "level": {"enum": ["info", "warn", "error"]}}},
-        "traits": {"effect": "write", "reversibility": "irreversible"}
+        "traits": {"effect": "write", "reversibility": "irreversible", "privilege": "user"}
       }
     ]
   }

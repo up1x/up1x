@@ -2,6 +2,8 @@ package kinds
 
 import (
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 )
 
@@ -33,6 +35,9 @@ type Action struct {
 	Description string `json:"description,omitzero"`
 	// Inputs is the JSON Schema of the Run inputs.
 	Inputs map[string]any `json:"inputs,omitzero"`
+	// InputsFrom takes the JSON Schema of the Run inputs from a field of
+	// the object's spec instead.
+	InputsFrom *FieldRef `json:"inputsFrom,omitzero"`
 	// Outputs is the JSON Schema of the Run outputs, or, for an Action of a
 	// Composition, a map from output names to ${...} expressions.
 	Outputs map[string]any `json:"outputs,omitzero"`
@@ -47,9 +52,11 @@ type Action struct {
 	// Orchestrates marks an Action that runs other Actions as child Runs.
 	Orchestrates bool `json:"orchestrates,omitzero"`
 	// Agentic claims that the Action lets an AI model choose other Actions.
-	Agentic     bool `json:"agentic,omitzero"`
-	Logs        Logs `json:"logs,omitzero"`
-	Interactive bool `json:"interactive,omitzero"`
+	Agentic bool `json:"agentic,omitzero"`
+	Logs    Logs `json:"logs,omitzero"`
+	// LogsFrom takes the logs setting from a field of the object's spec.
+	LogsFrom    *FieldRef `json:"logsFrom,omitzero"`
+	Interactive bool      `json:"interactive,omitzero"`
 	// Calls maps an Action of a Composition to calls of its children or
 	// slots, run in the order written.
 	Calls []Call `json:"calls,omitzero"`
@@ -67,6 +74,47 @@ type TraitsWhen struct {
 type TimeoutFrom struct {
 	Path string `json:"path"`
 	Max  string `json:"max"`
+}
+
+// FieldRef names a field of the spec of an object, such as spec.logs.
+type FieldRef struct {
+	Path string `json:"path"`
+}
+
+// SpecPath returns the names of the members on the way from the spec of an
+// object to the field that path names, such as [logs] for spec.logs, and
+// false when path is not written spec.<name>, maybe with more names after
+// dots.
+func SpecPath(path string) ([]string, bool) {
+	rest, ok := strings.CutPrefix(path, "spec.")
+	if !ok {
+		return nil, false
+	}
+	names := strings.Split(rest, ".")
+	if slices.Contains(names, "") {
+		return nil, false
+	}
+	return names, true
+}
+
+// SpecField returns the value of the field at path in spec, and false when
+// spec does not have it or path is not written as SpecPath reads it.
+func SpecField(spec map[string]any, path string) (any, bool) {
+	names, ok := SpecPath(path)
+	if !ok {
+		return nil, false
+	}
+	var v any = spec
+	for _, n := range names {
+		m, isMap := v.(map[string]any)
+		if !isMap {
+			return nil, false
+		}
+		if v, ok = m[n]; !ok {
+			return nil, false
+		}
+	}
+	return v, true
 }
 
 // Call is one step of an Action of a Composition. Exactly one of Child and

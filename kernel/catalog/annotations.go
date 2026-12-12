@@ -1,0 +1,211 @@
+package catalog
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/up1x/up1x/kernel/kinds"
+	"github.com/up1x/up1x/kernel/schema"
+	"github.com/up1x/up1x/kernel/yamlval"
+)
+
+// schemaRole says what a schema of a Definition describes.
+type schemaRole int
+
+// The roles of the schemas of a Definition.
+const (
+	roleSpec schemaRole = iota
+	roleStatus
+	roleInputs
+	roleOutputs
+	roleEvent
+)
+
+// written is a compiled schema of a Definition and where it is written.
+type written struct {
+	ptr    string
+	schema *schema.Schema
+	role   schemaRole
+}
+
+// The keywords that up1x adds to JSON Schema.
+const (
+	// KeywordRef marks a field that refers to an object: {kind: <group>/<Kind>}
+	// for an object of a kind, or {interface: <group>/v<N>, many: <bool>}
+	// for a slot, an object of any kind that implements the Interface.
+	KeywordRef = "x-up1x-ref"
+	// KeywordSensitive marks a field whose value is a reference to a Secret
+	// in a spec, and is kept as a Secret in outputs and inputs.
+	KeywordSensitive = "x-up1x-sensitive"
+	// KeywordArgs marks the input of an action that takes the arguments
+	// after -- on the command line.
+	KeywordArgs = "x-up1x-args"
+	// KeywordPrivilegeScope marks the reference to the object where an
+	// action of the kind raises its privileges.
+	KeywordPrivilegeScope = "x-up1x-privilege-scope"
+	// KeywordPrivilegeSecret marks the reference to the Secret that holds
+	// the password to raise privileges with.
+	KeywordPrivilegeSecret = "x-up1x-privilege-secret"
+)
+
+// refShape is how x-up1x-ref is written.
+const refShape = "x-up1x-ref is {kind: <group>/<Kind>} or {interface: <group>/v<N>, many: true|false}"
+
+// annotations checks the keywords that up1x adds in the schemas of the
+// kind k: x-up1x-ref names an installed kind or Interface; the other ones
+// are true or false; x-up1x-privilege-scope marks a reference and
+// x-up1x-privilege-secret a reference to a Secret; and x-up1x-args marks at
+// most one input of an action, which is an array of strings.
+func (in *installer) annotations(k *Kind) {
+	for _, w := range k.schemas {
+		at := func(ptr string) yamlval.Position { return k.Definition.Position(w.ptr + ptr) }
+		for _, u := range w.schema.Uses(KeywordRef) {
+			if msg := in.refProblem(u.Value); msg != "" {
+				in.errs.Add(at(u.Pointer), msg)
+			}
+		}
+		for _, kw := range []string{KeywordSensitive, KeywordArgs, KeywordPrivilegeScope, KeywordPrivilegeSecret} {
+			for _, u := range w.schema.Uses(kw) {
+				on, ok := u.Value.(bool)
+				if !ok {
+					in.errs.Add(at(u.Pointer), kw+" is true or false")
+					continue
+				}
+				if !on {
+					continue
+				}
+				if msg := flagProblem(w, kw, parent(u.Pointer)); msg != "" {
+					in.errs.Add(at(u.Pointer), msg)
+				}
+			}
+		}
+		if w.role == roleInputs {
+			in.args(w, at)
+		}
+	}
+}
+
+// flagProblem returns what is wrong with the flag kw set on the schema at
+// ptr of w, or "".
+func flagProblem(w written, kw, ptr string) string {
+	refs := w.schema.At(ptr).Keyword(KeywordRef)
+	switch kw {
+	case KeywordPrivilegeScope:
+		if len(refs) == 0 {
+			return kw + " marks a field that refers to an object, which has x-up1x-ref"
+		}
+	case KeywordPrivilegeSecret:
+		if !slices.ContainsFunc(refs, isSecretRef) {
+			return kw + " marks a reference to a Secret, a field with x-up1x-ref: {kind: " + kinds.Group + "/" + kinds.Secret + "}"
+		}
+	case KeywordArgs:
+		if w.role != roleInputs {
+			return kw + " marks an input of an action, in the schema of its inputs"
+		}
+	}
+	return ""
+}
+
+// isSecretRef reports whether the value of x-up1x-ref refers to a Secret.
+func isSecretRef(ref any) bool {
+	m, _ := ref.(map[string]any)
+	return m["kind"] == kinds.Group+"/"+kinds.Secret
+}
+
+// parent returns the JSON Pointer ptr without its last token.
+func parent(ptr string) string {
+	return ptr[:strings.LastIndex(ptr, "/")]
+}
+
+// args checks x-up1x-args in the schema w of the inputs of an action: it
+// marks at most one input, at the top of the inputs, and that input is an
+// array of strings.
+func (in *installer) args(w written, at func(string) yamlval.Position) {
+	root := w.schema.Root()
+	var marked []string
+	inputs := map[string]bool{}
+	for _, name := range root.Properties() {
+		n := root.Property(name)
+		if !n.Flag(KeywordArgs) {
+			continue
+		}
+		marked = append(marked, name)
+		for _, p := range n.Pointers() {
+			inputs[p] = true
+		}
+		if !stringArray(n) {
+			in.errs.Add(at(n.Pointer()), fmt.Sprintf("input %s takes the arguments after --, so it is an array of strings: type array with items of type string", name))
+		}
+	}
+	if len(marked) > 1 {
+		in.errs.Add(at(""), fmt.Sprintf("x-up1x-args marks at most one input of an action; here it marks %s", strings.Join(marked, ", ")))
+	}
+	for _, u := range w.schema.Uses(KeywordArgs) {
+		if on, _ := u.Value.(bool); on && !inputs[parent(u.Pointer)] {
+			in.errs.Add(at(u.Pointer), "x-up1x-args marks an input at the top of the inputs of the action, not a field inside one")
+		}
+	}
+}
+
+// stringArray reports whether n describes an array of strings.
+func stringArray(n schema.Node) bool {
+	ts, typed := n.Types()
+	if !typed || !slices.Equal(ts, []string{"array"}) {
+		return false
+	}
+	items, ok := n.Items()
+	if !ok {
+		return false
+	}
+	its, typed := items.Types()
+	return typed && slices.Equal(its, []string{"string"})
+}
+
+// refProblem returns what is wrong with v, the value of x-up1x-ref, or "".
+func (in *installer) refProblem(v any) string {
+	m, ok := v.(map[string]any)
+	if !ok {
+		return refShape
+	}
+	for _, key := range sortedKeys(m) {
+		if key != "kind" && key != "interface" && key != "many" {
+			return fmt.Sprintf("%s; %q is not one of its members", refShape, key)
+		}
+	}
+	kind, hasKind := m["kind"]
+	iface, hasInterface := m["interface"]
+	if hasKind == hasInterface {
+		return refShape + "; write exactly one of kind and interface"
+	}
+	if hasKind {
+		if _, ok := m["many"]; ok {
+			return "many goes with interface only; a field that refers to several objects of a kind is an array whose items have x-up1x-ref"
+		}
+		name, ok := kind.(string)
+		if !ok || !strings.Contains(name, "/") {
+			return refShape
+		}
+		k, err := in.c.Kind(name)
+		if err != nil {
+			return "x-up1x-ref: " + err.Error()
+		}
+		if k.Abstract() {
+			return fmt.Sprintf("x-up1x-ref: %s is an Interface; refer to it as interface: %s", name, k.APIVersion())
+		}
+		return ""
+	}
+	if many, ok := m["many"]; ok {
+		if _, isBool := many.(bool); !isBool {
+			return "many is true or false"
+		}
+	}
+	name, ok := iface.(string)
+	if !ok {
+		return refShape
+	}
+	if _, err := in.c.Interface(name); err != nil {
+		return "x-up1x-ref: " + err.Error()
+	}
+	return ""
+}

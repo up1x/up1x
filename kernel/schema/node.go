@@ -14,8 +14,9 @@ import (
 // place of the document together with the schemas that always apply to the
 // same value, through $ref, $dynamicRef and allOf, to any depth. The
 // branches of anyOf, oneOf, if, then, else and dependentSchemas apply only
-// to some values, so they are not part of a Node. A Node without schemas
-// describes a value that the schema does not describe at all.
+// to some values, so they are not part of a Node. A Node without schemas,
+// such as the zero Node, describes a value that the schema does not
+// describe at all.
 type Node struct {
 	s    *Schema
 	ptrs []string
@@ -24,6 +25,13 @@ type Node struct {
 // Root returns the Node of the value the schema validates.
 func (s *Schema) Root() Node {
 	return s.node([]string{""})
+}
+
+// At returns the Node of the schema at the JSON Pointer ptr within the
+// document, such as the pointer of a Use without its last token. It has no
+// schemas when ptr points to none.
+func (s *Schema) At(ptr string) Node {
+	return s.node([]string{ptr})
 }
 
 // node returns the Node of the schemas at ptrs and of those that always
@@ -61,6 +69,12 @@ func (s *Schema) node(ptrs []string) Node {
 // describes is part of what the schema describes.
 func (n Node) Known() bool {
 	return len(n.ptrs) > 0
+}
+
+// Pointers returns the JSON Pointers of the schemas of the Node within the
+// document.
+func (n Node) Pointers() []string {
+	return slices.Clone(n.ptrs)
 }
 
 // Pointer returns the JSON Pointer of the first schema of the Node within
@@ -112,6 +126,9 @@ func (n Node) Flag(k string) bool {
 // entry in properties and by each pattern of patternProperties that
 // matches it, or by additionalProperties when neither does.
 func (n Node) Property(name string) Node {
+	if n.s == nil {
+		return Node{}
+	}
 	var ptrs []string
 	for ptr, obj := range n.objects {
 		matched := false
@@ -139,6 +156,9 @@ func (n Node) Property(name string) Node {
 // Item returns the Node of the element at index i of an array the Node
 // describes: prefixItems for the first elements, items for the rest.
 func (n Node) Item(i int) Node {
+	if n.s == nil {
+		return Node{}
+	}
 	var ptrs []string
 	for ptr, obj := range n.objects {
 		if prefix, ok := obj["prefixItems"].([]any); ok && i < len(prefix) {
@@ -156,6 +176,9 @@ func (n Node) Item(i int) Node {
 // describes, and false when the elements are described one by one through
 // prefixItems or not at all.
 func (n Node) Items() (Node, bool) {
+	if n.s == nil {
+		return Node{}, false
+	}
 	var ptrs []string
 	for ptr, obj := range n.objects {
 		if _, ok := obj["prefixItems"]; ok {
@@ -212,6 +235,9 @@ func (n Node) Closed() bool {
 // object the Node describes, when only additionalProperties describes
 // them: the Node has no properties and no patternProperties.
 func (n Node) AdditionalProperties() (Node, bool) {
+	if n.s == nil {
+		return Node{}, false
+	}
 	var ptrs []string
 	for ptr, obj := range n.objects {
 		if _, ok := obj["properties"]; ok {

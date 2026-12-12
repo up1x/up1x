@@ -5,15 +5,21 @@
   "spec": {
     "group": "telegram.example.dev",
     "names": {"kind": "TelegramChannel", "plural": "telegramchannels", "singular": "telegramchannel"},
-    "owner": {"compose": true},
+    "owner": {"plugin": "telegram"},
     "implements": [
       {
         "interface": "notify.up1x.dev/v1",
-        "map": {"status.ready": "self.status.conditions.exists(c, c.type == 'Ready' && c.status == 'True')"},
-        "actions": {"send": "sendMessage"}
+        "map": {"status.outputs.ready": "self.status.conditions.exists(c, c.type == 'Ready' && c.status == 'True')"},
+        "actions": {"send": "send-message"}
       }
     ],
-    "versions": [{"name": "v1alpha1", "served": true, "storage": true, "schema": {"spec": {"type": "object"}}}],
-    "actions": [{"name": "sendMessage", "traits": {"effect": "write", "reversibility": "irreversible", "privilege": "user"}}]
+    "versions": [{"name": "v1alpha1", "served": true, "storage": true, "schema": {"spec": {"type": "object", "properties": {"chat": {"type": "string"}}}}}],
+    "actions": [
+      {
+        "name": "send-message",
+        "inputs": {"required": ["text"], "properties": {"text": {"type": "string"}, "level": {"enum": ["info", "warn", "error", "debug"]}}},
+        "traits": {"effect": "write", "reversibility": "irreversible", "privilege": "user"}
+      }
+    ]
   }
 }

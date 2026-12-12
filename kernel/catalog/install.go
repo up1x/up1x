@@ -47,6 +47,12 @@ func Install(project *manifest.Manifest, pkgs []*packages.Package, cfg *userconf
 	for _, p := range installed {
 		in.builtIns(p)
 	}
+	for _, k := range in.c.kinds {
+		if k.Definition != nil {
+			in.annotations(k)
+			in.implements(k)
+		}
+	}
 	in.rootTraits(project)
 	in.warns.Sort()
 	if len(in.errs) > 0 {
@@ -123,6 +129,8 @@ func (in *installer) definition(p *packages.Package, m *manifest.Manifest) (k *K
 	d.references()
 	d.actions()
 	d.schemas()
+	d.traitsWhen()
+	d.fieldRefs()
 	if !ok {
 		return nil, false
 	}
@@ -289,11 +297,18 @@ func (in *installer) rootTraits(project *manifest.Manifest) {
 			in.errs.Add(at("action"), fmt.Sprintf("kind %s has no action %q", k.Name(), o.Action))
 			continue
 		}
+		ok := true
 		for _, field := range o.Set.Lighter(a.Traits.Complete()) {
 			in.errs.Add(at("set/"+field), fmt.Sprintf("traits make an action heavier, never lighter; %s of action %s of %s is lighter than its Definition says", field, o.Action, k.Name()))
+			ok = false
 		}
 		if o.Set.Agentic != nil && !*o.Set.Agentic && a.Agentic {
 			in.errs.Add(at("set/agentic"), fmt.Sprintf("action %s of %s says it is agentic; traits can add agentic, never take it away", o.Action, k.Name()))
+			ok = false
+		}
+		if ok {
+			info := k.info(o.Action)
+			info.overrides = append(info.overrides, o.Set)
 		}
 	}
 }

@@ -1,0 +1,347 @@
+package catalog_test
+
+import (
+	"os"
+	"strings"
+	"testing"
+
+	"github.com/google/go-cmp/cmp"
+
+	"github.com/up1x/up1x/kernel/catalog"
+	"github.com/up1x/up1x/kernel/kinds"
+	"github.com/up1x/up1x/kernel/userconfig"
+)
+
+// webApp returns the Definition of web.example.com/WebApp, owned by the
+// plugin of the Package web, with body added to its spec and a spec schema
+// with the properties props.
+func webApp(props, body string) string {
+	return definition("web.example.com", "WebApp", "webapps",
+		"  owner: { plugin: web }\n"+
+			"  versions: [{ name: v1, served: true, storage: true, schema: { spec: { type: object, properties: "+props+" } } }]\n"+body)
+}
+
+func TestActionFieldsFromTheSpecMustExist(t *testing.T) {
+	t.Parallel()
+	props := "{ logs: { enum: [stored, ephemeral] }, opts: { type: object, properties: { timeout: { type: string } } }, inputs: { type: object } }"
+	tests := []struct {
+		name, action, msg string
+	}{
+		{"fields that exist", "{ name: run, logsFrom: { path: spec.logs }, timeoutFrom: { path: spec.opts.timeout, max: 1h }, inputsFrom: { path: spec.inputs }, traits: " + userTraits + " }", ""},
+		{"logsFrom to a missing field", "{ name: run, logsFrom: { path: spec.log }, traits: " + userTraits + " }", `logsFrom.path "spec.log" names no field`},
+		{"timeoutFrom to a missing field", "{ name: run, timeoutFrom: { path: spec.opts.time, max: 1h }, traits: " + userTraits + " }", `timeoutFrom.path "spec.opts.time" names no field`},
+		{"inputsFrom outside the spec", "{ name: run, inputsFrom: { path: inputs }, traits: " + userTraits + " }", `inputsFrom.path "inputs" names no field`},
+		{"inputsFrom with inputs", "{ name: run, inputsFrom: { path: spec.inputs }, inputs: { properties: { a: {} } }, traits: " + userTraits + " }", "writes no inputs of its own"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			r := install(t, webWith(webApp(props, "  actions: ["+tt.action+"]\n")), nil)
+			if tt.msg == "" {
+				if r.err != nil {
+					t.Errorf("Install: %v", r.err)
+				}
+				return
+			}
+			wantProblem(t, r.err, defFile, tt.msg)
+		})
+	}
+}
+
+func TestLogsFromNeedsAFieldOfAKindWithoutSpecSchema(t *testing.T) {
+	t.Parallel()
+	def := definition("web.example.com", "WebApp", "webapps", "  owner: { plugin: web }\n  versions: [{ name: v1 }]\n  actions: [{ name: run, logsFrom: { path: spec.logs }, traits: "+userTraits+" }]\n")
+	r := install(t, webWith(def), nil)
+	wantProblem(t, r.err, defFile, `logsFrom.path "spec.logs" names no field`)
+}
+
+func TestTraitsWhen(t *testing.T) {
+	t.Parallel()
+	props := "{ privileged: { type: boolean }, scope: { enum: [user, system] } }"
+	root := "{ effect: write, reversibility: reversible, idempotent: true }"
+	tests := []struct {
+		name, action, msg string
+	}{
+		{"heavier", "{ name: run, traits: " + userTraits + ", traitsWhen: [{ if: self.spec.privileged, set: { privilege: root } }] }", "needs the permission privileged"},
+		{"lighter privilege", "{ name: run, traits: " + root + ", traitsWhen: [{ if: self.spec.privileged, set: { privilege: user } }] }", "privilege of action run is lighter than its traits"},
+		{"lighter effect", "{ name: run, traits: " + userTraits + ", traitsWhen: [{ if: \"self.spec.scope == 'user'\", set: { effect: read } }] }", "effect of action run is lighter"},
+		{"unknown field", "{ name: run, traits: " + userTraits + ", traitsWhen: [{ if: self.spec.privilegd, set: { dryRun: false } }] }", "undefined field 'privilegd'"},
+		{"not a bool", "{ name: run, traits: " + userTraits + ", traitsWhen: [{ if: self.spec.scope, set: { dryRun: false } }] }", "gives string, not a bool"},
+		{"status is not there", "{ name: run, traits: " + userTraits + ", traitsWhen: [{ if: self.status.ready, set: { dryRun: false } }] }", "undefined field 'status'"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			r := install(t, webWith(webApp(props, "  actions: ["+tt.action+"]\n")), nil)
+			wantProblem(t, r.err, defFile, tt.msg)
+		})
+	}
+}
+
+// commandFiles returns a workspace with the Package tools, whose kind
+// tools.example.com/Command has the action run: it runs as a user, unless
+// its spec says privileged. more is added to the workspace file.
+func commandFiles(more string) map[string]string {
+	return map[string]string{
+		"up1x.yaml":                    workspaceFile(more, "tools"),
+		"pkgs/tools/up1x-package.yaml": strings.Replace(pluginPackage("tools", "0.1.0", "{ kinds: [Command], actions: true }", ""), "permissions: [exec]", "permissions: [exec, privileged]", 1),
+		"pkgs/tools/bin/plugin":        "#!/bin/sh\n",
+		"pkgs/tools/defs/command.yaml": definition("tools.example.com", "Command", "commands",
+			"  owner: { plugin: tools }\n"+
+				"  versions: [{ name: v1, served: true, storage: true, schema: { spec: { type: object, properties: { argv: { type: array, items: { type: string } }, privileged: { type: boolean, default: false } } } } }]\n"+
+				"  actions:\n    - name: run\n      traits: { effect: write, reversibility: irreversible, privilege: user }\n      traitsWhen: [{ if: self.spec.privileged, set: { privilege: root } }]\n"),
+	}
+}
+
+func command(privileged bool) map[string]any {
+	return map[string]any{
+		"apiVersion": "tools.example.com/v1",
+		"kind":       "Command",
+		"metadata":   map[string]any{"name": "clean", "uid": "u", "labels": map[string]any{}, "annotations": map[string]any{}},
+		"spec":       map[string]any{"argv": []any{"rm", "-rf", "/tmp/x"}, "privileged": privileged},
+	}
+}
+
+func TestEffectiveTraitsFollowTheSpecAndTheRootFiles(t *testing.T) {
+	t.Parallel()
+	effective := func(t *testing.T, cat *catalog.Catalog, privileged bool) kinds.Traits {
+		t.Helper()
+		k, err := cat.Kind("tools.example.com/Command")
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := k.Traits("run", k.Action("run").Traits.Complete(), command(privileged))
+		if err != nil {
+			t.Fatalf("Traits: %v", err)
+		}
+		return got
+	}
+	plain := mustInstall(t, commandFiles(""))
+	if got := effective(t, plain.cat, false); got.Privilege != kinds.PrivilegeUser {
+		t.Errorf("not privileged: privilege %s, want user", got.Privilege)
+	}
+	if got := effective(t, plain.cat, true); got.Privilege != kinds.PrivilegeRoot {
+		t.Errorf("privileged: privilege %s, want root", got.Privilege)
+	}
+	heavier := mustInstall(t, commandFiles("traits: [{ kind: Command, action: run, set: { privilege: root, agentic: true } }]\n"))
+	if got := effective(t, heavier.cat, false); got.Privilege != kinds.PrivilegeRoot {
+		t.Errorf("root file traits: privilege %s, want root", got.Privilege)
+	}
+	k, _ := heavier.cat.Kind("tools.example.com/Command")
+	if !k.Agentic("run") {
+		t.Error("the root files made run agentic, but Agentic is false")
+	}
+	if k, _ := plain.cat.Kind("tools.example.com/Command"); k.Agentic("run") {
+		t.Error("run is agentic without anyone saying so")
+	}
+}
+
+func TestTraitsWhenThatFailsIsAnError(t *testing.T) {
+	t.Parallel()
+	r := mustInstall(t, commandFiles(""))
+	k, _ := r.cat.Kind("tools.example.com/Command")
+	self := command(false)
+	delete(self["spec"].(map[string]any), "privileged")
+	if _, err := k.Traits("run", k.Action("run").Traits.Complete(), self); err == nil || !strings.Contains(err.Error(), "traitsWhen 0 of action run") {
+		t.Errorf("Traits without the field the condition reads: %v, want an error", err)
+	}
+}
+
+func TestSchemaAnnotations(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name, props, inputs, msg string
+	}{
+		{"valid", "{ host: { type: string, x-up1x-ref: { kind: web.example.com/WebApp }, x-up1x-privilege-scope: true }, password: { type: object, x-up1x-ref: { kind: up1x.dev/Secret }, x-up1x-privilege-secret: true, x-up1x-sensitive: true } }", "{ properties: { args: { type: array, items: { type: string }, x-up1x-args: true } } }", ""},
+		{"args on two inputs", "{}", "{ properties: { a: { type: array, items: { type: string }, x-up1x-args: true }, b: { type: array, items: { type: string }, x-up1x-args: true } } }", "x-up1x-args marks at most one input of an action; here it marks a, b"},
+		{"args of another type", "{}", "{ properties: { a: { type: string, x-up1x-args: true } } }", "an array of strings"},
+		{"args inside an input", "{}", "{ properties: { a: { type: object, properties: { b: { type: array, items: { type: string }, x-up1x-args: true } } } } }", "not a field inside one"},
+		{"args in the spec", "{ a: { type: array, items: { type: string }, x-up1x-args: true } }", "{}", "marks an input of an action"},
+		{"flag that is not a bool", "{ a: { type: string, x-up1x-sensitive: yes } }", "{}", "x-up1x-sensitive is true or false"},
+		{"scope without a reference", "{ host: { type: string, x-up1x-privilege-scope: true } }", "{}", "marks a field that refers to an object"},
+		{"secret flag on another reference", "{ host: { type: string, x-up1x-ref: { kind: web.example.com/WebApp }, x-up1x-privilege-secret: true } }", "{}", "marks a reference to a Secret"},
+		{"reference to a missing kind", "{ org: { type: string, x-up1x-ref: { kind: web.example.com/Org } } }", "{}", `no installed kind is named "web.example.com/Org"`},
+		{"reference without a group", "{ org: { type: string, x-up1x-ref: { kind: WebApp } } }", "{}", "x-up1x-ref is {kind: <group>/<Kind>}"},
+		{"reference with both", "{ org: { x-up1x-ref: { kind: web.example.com/WebApp, interface: notify.example.com/v1 } } }", "{}", "exactly one of kind and interface"},
+		{"many with a kind", "{ org: { x-up1x-ref: { kind: web.example.com/WebApp, many: true } } }", "{}", "many goes with interface only"},
+		{"reference with another member", "{ org: { x-up1x-ref: { kind: web.example.com/WebApp, name: x } } }", "{}", `"name" is not one of its members`},
+		{"reference to a missing Interface", "{ notifier: { x-up1x-ref: { interface: notify.example.com/v1 } } }", "{}", "no installed Interface is notify.example.com/v1"},
+		{"interface written as a kind", "{ notifier: { x-up1x-ref: { interface: notify.example.com/Notifier } } }", "{}", "an Interface is written <group>/v<N>"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			def := webApp(tt.props, "  actions: [{ name: deploy, inputs: "+tt.inputs+", traits: "+userTraits+" }]\n")
+			r := install(t, webWith(def), nil)
+			if tt.msg == "" {
+				if r.err != nil {
+					t.Errorf("Install: %v", r.err)
+				}
+				return
+			}
+			wantProblem(t, r.err, defFile, tt.msg)
+		})
+	}
+}
+
+// notifyFiles returns a workspace with the Package notify, which brings the
+// Interface notify.up1x.dev/v1 of the examples, and the Package telegram,
+// whose Definition is implementor.
+func notifyFiles(t *testing.T, implementor string) map[string]string {
+	t.Helper()
+	iface, err := os.ReadFile("../../spec/examples/definition-interface.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return map[string]string{
+		"up1x.yaml":                       workspaceFile("", "notify", "telegram"),
+		"pkgs/notify/up1x-package.yaml":   "package: { name: notify, version: 1.0.0 }\ndefinitions: [\"defs/*.yaml\"]\n",
+		"pkgs/notify/defs/notifier.yaml":  string(iface),
+		"pkgs/telegram/up1x-package.yaml": pluginPackage("telegram", "1.0.0", "{ kinds: [TelegramChannel], actions: true }", ""),
+		"pkgs/telegram/bin/plugin":        "#!/bin/sh\n",
+		"pkgs/telegram/defs/channel.yaml": implementor,
+	}
+}
+
+// officialHere makes the workspace an official source, for the group
+// notify.up1x.dev.
+func officialHere(top string) *userconfig.Config {
+	return &userconfig.Config{OfficialSources: []string{top}}
+}
+
+func TestImplementorOfTheExampleInterfaceIsInstalled(t *testing.T) {
+	t.Parallel()
+	implementor, err := os.ReadFile("../../spec/examples/definition-implementor.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := install(t, notifyFiles(t, string(implementor)), officialHere)
+	if r.err != nil {
+		t.Fatalf("Install: %v", r.err)
+	}
+	k, err := r.cat.Kind("telegram.example.dev/TelegramChannel")
+	if err != nil {
+		t.Fatal(err)
+	}
+	iface, err := r.cat.Interface("notify.up1x.dev/v1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	im := k.Implementation(iface)
+	if im == nil {
+		t.Fatal("TelegramChannel does not implement notify.up1x.dev/v1")
+	}
+	if diff := cmp.Diff(map[string]string{"send": "send-message"}, im.Actions); diff != "" {
+		t.Errorf("Actions (-want +got):\n%s", diff)
+	}
+}
+
+// channel returns a Definition of telegram.example.dev/TelegramChannel that
+// implements notify.up1x.dev/v1 as implements says, with a status schema
+// status and the action send-message written as action.
+func channel(implements, status, action string) string {
+	s := "apiVersion: up1x.dev/v1alpha1\nkind: Definition\nmetadata: { name: telegramchannels.telegram.example.dev }\nspec:\n" +
+		"  group: telegram.example.dev\n  names: { kind: TelegramChannel, plural: telegramchannels }\n  owner: { plugin: telegram }\n" +
+		"  implements: [" + implements + "]\n" +
+		"  versions: [{ name: v1, served: true, storage: true, schema: { spec: { type: object }"
+	if status != "" {
+		s += ", status: " + status
+	}
+	return s + " } }]\n  actions: [" + action + "]\n"
+}
+
+func TestImplementorsMustFitTheInterface(t *testing.T) {
+	t.Parallel()
+	const (
+		mapped = "{ interface: notify.up1x.dev/v1, map: { status.outputs.ready: 'self.status.conditions.exists(c, c.type == \"Ready\")' }, actions: { send: send-message } }"
+		inputs = "{ required: [text], properties: { text: { type: string }, level: { enum: [info, warn, error] } } }"
+		traits = "{ effect: write, reversibility: irreversible, privilege: user }"
+	)
+	send := func(inputs, traits string) string {
+		return "{ name: send-message, inputs: " + inputs + ", traits: " + traits + " }"
+	}
+	tests := []struct {
+		name, implements, status, action, msg string
+	}{
+		{"fits", mapped, "", send(inputs, traits), ""},
+		{"output from the status", "{ interface: notify.up1x.dev/v1, actions: { send: send-message } }", "{ required: [ready], properties: { ready: { type: boolean } } }", send(inputs, traits), ""},
+		{"wider inputs", mapped, "", send("{ required: [text], properties: { text: { type: string }, level: { type: string }, extra: { type: integer } } }", traits), ""},
+		{"heavier traits", mapped, "", send(inputs, "{ effect: write, reversibility: irreversible, privilege: root }"), "needs the permission privileged"},
+		{"missing output", "{ interface: notify.up1x.dev/v1, actions: { send: send-message } }", "", send(inputs, traits), "requires output ready"},
+		{"optional output", "{ interface: notify.up1x.dev/v1, actions: { send: send-message } }", "{ properties: { ready: { type: boolean } } }", send(inputs, traits), "requires output ready"},
+		{"output of another type", "{ interface: notify.up1x.dev/v1, actions: { send: send-message } }", "{ required: [ready], properties: { ready: { type: string } } }", send(inputs, traits), "requires output ready"},
+		{"map of another type", "{ interface: notify.up1x.dev/v1, map: { status.outputs.ready: self.metadata.name }, actions: { send: send-message } }", "", send(inputs, traits), "the expression gives string"},
+		{"map of a missing output", "{ interface: notify.up1x.dev/v1, map: { status.outputs.url: self.metadata.name, status.outputs.ready: 'true' }, actions: { send: send-message } }", "", send(inputs, traits), "has no output url"},
+		{"map key", "{ interface: notify.up1x.dev/v1, map: { status.ready: 'true' }, actions: { send: send-message } }", "", send(inputs, traits), "a key of map is status.outputs.<output>"},
+		{"map that does not compile", "{ interface: notify.up1x.dev/v1, map: { status.outputs.ready: self.spec.x.y + }, actions: { send: send-message } }", "", send(inputs, traits), "map of output ready"},
+		{"extra required input", mapped, "", send("{ required: [text, chat], properties: { text: { type: string }, chat: { type: string }, level: { enum: [info, warn, error] } } }", traits), "requires input chat, which the Interface does not require"},
+		{"missing input", mapped, "", send("{ required: [text], properties: { text: { type: string } } }", traits), "does not take input level"},
+		{"narrower enum", mapped, "", send("{ required: [text], properties: { text: { type: string }, level: { enum: [info, warn] } } }", traits), "does not take every value of input level"},
+		{"narrower type", mapped, "", send("{ required: [text], properties: { text: { type: string, enum: [hi] }, level: { enum: [info, warn, error] } } }", traits), "does not take every value of input text"},
+		{"lighter traits", mapped, "", send(inputs, "{ effect: write, reversibility: reversible, privilege: user }"), "has a lighter reversibility than the Interface"},
+		{"inputs from the spec", mapped, "", "{ name: send-message, inputsFrom: { path: spec.x }, traits: " + traits + " }", "cannot be shown to take the inputs"},
+		{"missing action", "{ interface: notify.up1x.dev/v1, map: { status.outputs.ready: 'true' } }", "", send(inputs, traits), "has action send, which the kind does not have"},
+		{"mapped action that is missing", "{ interface: notify.up1x.dev/v1, map: { status.outputs.ready: 'true' }, actions: { send: post } }", "", send(inputs, traits), "the kind has no action post"},
+		{"mapped action of no Interface action", "{ interface: notify.up1x.dev/v1, map: { status.outputs.ready: 'true' }, actions: { send: send-message, ping: send-message } }", "", send(inputs, traits), "has no action ping"},
+		{"missing Interface", "{ interface: notify.up1x.dev/v2 }", "", send(inputs, traits), "no installed Interface is notify.up1x.dev/v2"},
+		{"implemented twice", mapped + ", " + mapped, "", send(inputs, traits), "implements notify.up1x.dev/v1 twice"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			r := install(t, notifyFiles(t, channel(tt.implements, tt.status, tt.action)), officialHere)
+			if tt.msg == "" {
+				if r.err != nil {
+					t.Errorf("Install: %v", r.err)
+				}
+				return
+			}
+			wantProblem(t, r.err, "pkgs/telegram/defs/channel.yaml", tt.msg)
+		})
+	}
+}
+
+func TestSecretSourceResolvesWithoutWriting(t *testing.T) {
+	t.Parallel()
+	files := map[string]string{
+		"up1x.yaml":                      workspaceFile("", "secrets", "vault"),
+		"pkgs/secrets/up1x-package.yaml": "package: { name: secrets, version: 1.0.0 }\ndefinitions: [\"defs/*.yaml\"]\n",
+		"pkgs/secrets/defs/source.yaml": "apiVersion: up1x.dev/v1alpha1\nkind: Definition\nmetadata: { name: secretsources.secretsource.up1x.dev }\nspec:\n" +
+			"  abstract: true\n  group: secretsource.up1x.dev\n  names: { kind: SecretSource, plural: secretsources }\n" +
+			"  versions: [{ name: v1, served: true, storage: true }]\n" +
+			"  actions: [{ name: resolve, inputs: { properties: { key: { type: string } } }, traits: { effect: read, reversibility: reversible, idempotent: true, privilege: user } }]\n",
+		"pkgs/vault/up1x-package.yaml": pluginPackage("vault", "1.0.0", "{ kinds: [Vault], actions: true }", ""),
+		"pkgs/vault/bin/plugin":        "#!/bin/sh\n",
+	}
+	vault := func(traits string) string {
+		return definition("vault.example.com", "Vault", "vaults",
+			"  owner: { plugin: vault }\n  implements: [{ interface: secretsource.up1x.dev/v1 }]\n"+
+				"  actions: [{ name: resolve, inputs: { properties: { key: { type: string } } }, traits: "+traits+" }]\n")
+	}
+	files["pkgs/vault/defs/vault.yaml"] = vault("{ effect: read, reversibility: reversible, idempotent: true, privilege: user }")
+	if r := install(t, files, officialHere); r.err != nil {
+		t.Fatalf("Install of a secretsource that reads: %v", r.err)
+	}
+	files["pkgs/vault/defs/vault.yaml"] = vault("{ effect: write, reversibility: reversible, idempotent: true, privilege: user }")
+	r := install(t, files, officialHere)
+	wantProblem(t, r.err, "pkgs/vault/defs/vault.yaml", "has effect write; a Run that resolves a Secret is not judged by Policy")
+}
+
+func TestKindWithoutSpecSchemaHasAnEmptySpec(t *testing.T) {
+	t.Parallel()
+	def := definition("web.example.com", "WebApp", "webapps", "  owner: { plugin: web }\n  versions: [{ name: v1 }]\n  actions: [{ name: deploy, traits: "+userTraits+" }]\n")
+	r := mustInstall(t, webWith(def))
+	k, err := r.cat.Kind("web.example.com/WebApp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if k.Schema == nil {
+		t.Fatal("the kind has no spec schema")
+	}
+	if err := k.Schema.Validate(map[string]any{}); err != nil {
+		t.Errorf("an empty spec: %v", err)
+	}
+	if err := k.Schema.Validate(map[string]any{"image": "x"}); err == nil || !strings.Contains(err.Error(), "image") {
+		t.Errorf("a spec with a field: %v, want an error naming the field", err)
+	}
+}
