@@ -14,6 +14,11 @@
 // walk does not follow symbolic links to folders. A symbolic link to a file
 // is read when it stays inside the workspace and rejected when it does not.
 //
+// A layer file, up1x.<layer>.yaml or .yml at the root, holds Overlays that
+// apply only while its layer is active. Load lists the layers and rejects a
+// layer file whose layer name is not a DNS-1123 label; LoadLayer reads the
+// file of the active layer.
+//
 // Manifests of kernel kinds are validated here. Objects of plugin kinds, and
 // the objects written under shorthand keys, are only checked for what makes
 // their identity; their specs are validated once the Definitions of their

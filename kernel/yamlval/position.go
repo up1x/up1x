@@ -31,8 +31,12 @@ type Error struct {
 	Msg string
 }
 
-// Error returns the position followed by the message.
+// Error returns the position followed by the message, or the message alone
+// for a problem without a position.
 func (e *Error) Error() string {
+	if e.Pos == (Position{}) {
+		return e.Msg
+	}
 	return e.Pos.String() + ": " + e.Msg
 }
 

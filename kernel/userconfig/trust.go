@@ -126,5 +126,10 @@ func (f *Folder) readTrust() (*trustFileContent, error) {
 		return nil, fmt.Errorf("%s is not a record of trusted workspaces; it is written by up1x only: %w", name, err)
 	}
 	slices.SortFunc(content.Workspaces, func(a, b trustEntry) int { return cmp.Compare(a.Path, b.Path) })
+	for i := 1; i < len(content.Workspaces); i++ {
+		if p := content.Workspaces[i].Path; p == content.Workspaces[i-1].Path {
+			return nil, fmt.Errorf("%s has two entries for workspace %s, but up1x writes one entry per workspace; remove both, and trust the workspace again", name, p)
+		}
+	}
 	return content, nil
 }

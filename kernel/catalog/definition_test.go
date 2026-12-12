@@ -82,6 +82,18 @@ func TestPluginOwnsOnlyTheKindsOfItsPackage(t *testing.T) {
 	wantProblem(t, r.err, "pkgs/web/up1x-package.yaml", `roles.controllers names "other.example.com/WebApp"`)
 	wantProblem(t, r.err, "pkgs/web/up1x-package.yaml", "roles.actions must be true")
 
+	// A kind of another Package is not the plugin's to own.
+	files = with(webWith(definition("web.example.com", "WebApp", "webapps", "  owner: { plugin: web }\n")), map[string]string{
+		"up1x.yaml":                    workspaceFile("", "web", "other"),
+		"pkgs/other/up1x-package.yaml": pluginPackage("other", "1.0.0", "{ kinds: [Site] }", ""),
+		"pkgs/other/bin/plugin":        "#!/bin/sh\n",
+		"pkgs/other/defs/site.yaml":    definition("other.example.com", "Site", "sites", "  owner: { plugin: other }\n"),
+	})
+	files["pkgs/web/up1x-package.yaml"] = pluginPackage("web", "1.2.0", "{ kinds: [WebApp, Site, other.example.com/Site] }", "")
+	r = install(t, files, nil)
+	wantProblem(t, r.err, "pkgs/web/up1x-package.yaml", `roles.kinds names "Site"`)
+	wantProblem(t, r.err, "pkgs/web/up1x-package.yaml", `roles.kinds names "other.example.com/Site"`)
+
 	files = webWith(definition("web.example.com", "WebApp", "webapps", "  owner: { plugin: web }\n"))
 	files["pkgs/web/up1x-package.yaml"] = "package: { name: web, version: 1.2.0 }\ndefinitions: [\"defs/*.yaml\"]\n"
 	r = install(t, files, nil)

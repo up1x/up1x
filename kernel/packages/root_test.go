@@ -69,3 +69,19 @@ func TestRootDoesNotTrustAMovedWorkTree(t *testing.T) {
 	gitInit(t, top, "config", "core.worktree", "/")
 	wantRoot(t, filepath.Join(top, "ws"), filepath.Join(top, "ws"))
 }
+
+func TestRootIsNotAnOuterRepositoryThatAWorkTreeSettingNames(t *testing.T) {
+	t.Parallel()
+	top := tree(t, map[string]file{"inner/ws/up1x.yaml": {content: "x"}})
+	gitInit(t, top)
+	gitInit(t, filepath.Join(top, "inner"), "config", "core.worktree", "../..")
+	wantRoot(t, filepath.Join(top, "inner", "ws"), filepath.Join(top, "inner", "ws"))
+}
+
+func TestRootOfARepositoryInsideAnother(t *testing.T) {
+	t.Parallel()
+	top := tree(t, map[string]file{"inner/ws/up1x.yaml": {content: "x"}})
+	gitInit(t, top)
+	gitInit(t, filepath.Join(top, "inner"))
+	wantRoot(t, filepath.Join(top, "inner", "ws"), filepath.Join(top, "inner"))
+}

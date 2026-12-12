@@ -18,9 +18,9 @@ import (
 // resolved.
 //
 // Git runs without the GIT_* variables of the environment, which could send
-// it to another repository. A top that does not hold dir, or has no .git
-// entry, as a core.worktree setting can make it, is not trusted, and dir is
-// used instead.
+// it to another repository. A top other than the closest folder at or above
+// dir with a .git entry, as a core.worktree setting can make it, is not
+// trusted, and dir is used instead.
 func Root(ctx context.Context, dir string) (string, error) {
 	resolved, err := filepath.EvalSymlinks(dir)
 	if err != nil {
@@ -43,13 +43,25 @@ func Root(ctx context.Context, dir string) (string, error) {
 		return "", fmt.Errorf("find the git repository of %s: %w", dir, err)
 	}
 	top, err := filepath.EvalSymlinks(strings.TrimSuffix(string(out), "\n"))
-	if err != nil || !within(top, resolved) {
-		return resolved, nil
-	}
-	if _, err := os.Lstat(filepath.Join(top, ".git")); err != nil {
+	if err != nil || top != nearestRepository(resolved) {
 		return resolved, nil
 	}
 	return top, nil
+}
+
+// nearestRepository returns the closest folder at or above dir that has a
+// .git entry, or an empty string when there is none.
+func nearestRepository(dir string) string {
+	for {
+		if _, err := os.Lstat(filepath.Join(dir, ".git")); err == nil {
+			return dir
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return ""
+		}
+		dir = parent
+	}
 }
 
 // within reports whether the clean absolute path p is base or below it,

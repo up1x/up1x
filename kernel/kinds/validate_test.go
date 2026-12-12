@@ -88,6 +88,14 @@ func TestClosedEnumsAndShapesAreChecked(t *testing.T) {
 		{"package version with v", manifest("Package", "p", `{"version": "v1.0.0"}`), "/spec/version", "v1.0.0"},
 		{"package version not semver", manifest("Package", "p", `{"version": "1.0"}`), "/spec/version", "1.0"},
 		{"quorum of zero", manifest("Policy", "p", `{"decision": "require", "require": {"input": {"type": "approval", "quorum": 0}}}`), "/spec/require/input/quorum", "minimum"},
+		{"overlay with name and selector", manifest("Overlay", "o", `{"target": {"kind": "WebApp", "name": "a", "labelSelector": {}}, "patch": {}}`), "/spec/target", "exactly one of name and labelSelector"},
+		{"overlay without name or selector", manifest("Overlay", "o", `{"target": {"kind": "WebApp"}, "patch": {}}`), "/spec/target", "exactly one of name and labelSelector"},
+		{"overlay patching the name", manifest("Overlay", "o", `{"target": {"kind": "WebApp", "name": "a"}, "patch": {"metadata": {"name": "b"}}}`), "/spec/patch/metadata/name", "unknown field"},
+		{"overlay patching the status", manifest("Overlay", "o", `{"target": {"kind": "WebApp", "name": "a"}, "patch": {"status": {}}}`), "/spec/patch/status", "unknown field"},
+		{"overlay removing a label", manifest("Overlay", "o", `{"target": {"kind": "WebApp", "name": "a"}, "patch": {"metadata": {"labels": {"env": null}}}}`), "/spec/patch/metadata/labels/env", `null would remove label "env"`},
+		{"overlay label of the kernel", manifest("Overlay", "o", `{"target": {"kind": "WebApp", "name": "a"}, "patch": {"metadata": {"labels": {"up1x.dev/parent": "x"}}}}`), "/spec/patch/metadata/labels/up1x.dev~1parent", "only the kernel writes"},
+		{"overlay annotation of the kernel", manifest("Overlay", "o", `{"target": {"kind": "WebApp", "name": "a"}, "patch": {"metadata": {"annotations": {"up1x.dev/note": null}}}}`), "/spec/patch/metadata/annotations/up1x.dev~1note", "only the kernel writes"},
+		{"overlay label that is not a string", manifest("Overlay", "o", `{"target": {"kind": "WebApp", "name": "a"}, "patch": {"metadata": {"labels": {"replicas": 3}}}}`), "/spec/patch/metadata/labels/replicas", "want"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

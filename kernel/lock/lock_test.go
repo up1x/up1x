@@ -210,6 +210,9 @@ func TestDiffListsAddedRemovedAndChangedPackages(t *testing.T) {
 	}
 }
 
+// zeroDigest is a digest of the right form.
+const zeroDigest = "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+
 func TestReadRejects(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -220,6 +223,8 @@ func TestReadRejects(t *testing.T) {
 		{"unknown field", "schemaVersion: 1\nextra: 1\n", "extra"},
 		{"bad digest", "schemaVersion: 1\npackages: [{ name: x, source: ./x, version: 1.0.0, digest: md5:1 }]\n", "pattern"},
 		{"two documents", "schemaVersion: 1\n---\nschemaVersion: 1\n", "one document"},
+		{"package twice", "schemaVersion: 1\npackages:\n  - { name: x, source: ./x, version: 1.0.0, digest: " + zeroDigest + " }\n  - { name: x, source: ./y, version: 1.0.0, digest: " + zeroDigest + " }\n", "up1x.lock:4:7: Package x is listed twice"},
+		{"definition twice", "schemaVersion: 1\npackages:\n  - name: x\n    source: ./x\n    version: 1.0.0\n    digest: " + zeroDigest + "\n    definitions: [{ name: as.x.dev, schema: " + zeroDigest + " }, { name: as.x.dev, schema: " + zeroDigest + " }]\n", "Definition as.x.dev of Package x is listed twice"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

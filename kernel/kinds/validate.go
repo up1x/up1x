@@ -4,6 +4,7 @@ import (
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -165,6 +166,9 @@ func checkSpec(kind string, m map[string]any, ps *problems) error {
 	}
 	checkDurations(typed, ps)
 	checkVersion(typed, ps)
+	if kind == Overlay {
+		checkOverlay(m, ps)
+	}
 	return nil
 }
 
@@ -245,4 +249,40 @@ func checkVersion(s any, ps *problems) {
 	if _, err := semver.Parse(p.Version); err != nil {
 		ps.add("/spec/version", err.Error())
 	}
+}
+
+// reservedPrefix starts the label and annotation keys that only the kernel
+// writes.
+const reservedPrefix = Group + "/"
+
+// checkOverlay adds the problems of the spec m of an Overlay that its
+// schema cannot express: the target names objects by exactly one of name
+// and labelSelector, the patch never removes a label, and it writes no key
+// that only the kernel writes.
+func checkOverlay(m map[string]any, ps *problems) {
+	target, _ := m["target"].(map[string]any)
+	_, byName := target["name"]
+	_, bySelector := target["labelSelector"]
+	if byName == bySelector {
+		ps.add("/spec/target", "an Overlay target names its objects by exactly one of name and labelSelector")
+	}
+	patch, _ := m["patch"].(map[string]any)
+	meta, _ := patch["metadata"].(map[string]any)
+	for _, field := range []string{"labels", "annotations"} {
+		values, _ := meta[field].(map[string]any)
+		for _, k := range slices.Sorted(maps.Keys(values)) {
+			ptr := "/spec/patch/metadata/" + field + "/" + escapeToken(k)
+			if strings.HasPrefix(k, reservedPrefix) {
+				ps.add(ptr, fmt.Sprintf("%s %q starts with %s, which only the kernel writes", strings.TrimSuffix(field, "s"), k, reservedPrefix))
+			}
+			if field == "labels" && values[k] == nil {
+				ps.add(ptr, fmt.Sprintf("an Overlay only adds labels; null would remove label %q", k))
+			}
+		}
+	}
+}
+
+// escapeToken escapes a reference token of a JSON Pointer.
+func escapeToken(tok string) string {
+	return strings.ReplaceAll(strings.ReplaceAll(tok, "~", "~0"), "/", "~1")
 }
