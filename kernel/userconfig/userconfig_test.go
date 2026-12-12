@@ -1,0 +1,271 @@
+package userconfig_test
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/go-cmp/cmp"
+
+	"github.com/up1x/up1x/kernel/userconfig"
+	"github.com/up1x/up1x/kernel/yamlval"
+)
+
+// folder returns a new configuration folder holding config.yaml with
+// content, or no config.yaml when content is empty.
+func folder(t *testing.T, content string) *userconfig.Folder {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "up1x")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if content != "" {
+		if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f, err := userconfig.Open(dir)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	return f
+}
+
+// configErrors reads config.yaml and returns its problems, which there
+// must be.
+func configErrors(t *testing.T, f *userconfig.Folder) yamlval.Errors {
+	t.Helper()
+	c, err := f.Config()
+	if err == nil {
+		t.Fatalf("Config = %+v, want an error", c)
+	}
+	list, ok := errors.AsType[yamlval.Errors](err)
+	if !ok {
+		t.Fatalf("Config error %T is not a yamlval.Errors: %v", err, err)
+	}
+	return list
+}
+
+func TestDirFollowsXDGConfigHome(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	for _, tc := range []struct {
+		name, xdg, want string
+	}{
+		{"absolute", "/etc/xdg-test", "/etc/xdg-test/up1x"},
+		{"unset", "", filepath.Join(home, ".config", "up1x")},
+		{"relative is ignored", "relative/config", filepath.Join(home, ".config", "up1x")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("XDG_CONFIG_HOME", tc.xdg)
+			got, err := userconfig.Dir()
+			if err != nil || got != tc.want {
+				t.Errorf("Dir() = %q, %v; want %q", got, err, tc.want)
+			}
+			ws, err := userconfig.WorkspaceDir()
+			if err != nil || ws != filepath.Join(tc.want, "workspace") {
+				t.Errorf("WorkspaceDir() = %q, %v; want it under %q", ws, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestOpenCreatesPrivateFolder(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "a", "up1x")
+	if _, err := userconfig.Open(dir); err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	info, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o700 {
+		t.Errorf("mode = %04o, want 0700", perm)
+	}
+}
+
+func TestOpenRejectsFolderOpenToOthersBeforeReading(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "up1x")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// A broken config.yaml shows that nothing is read once the mode is wrong.
+	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, err := userconfig.Open(dir)
+	if err == nil || !strings.Contains(err.Error(), "open to other users") {
+		t.Fatalf("Open = %v, want an error about the mode", err)
+	}
+}
+
+func TestConfig(t *testing.T) {
+	src := t.TempDir()
+	f := folder(t, "env:\n  allow: [SSH_AUTH_SOCK, http_proxy]\ndev:\n  officialSources: ["+src+"]\n")
+	c, err := f.Config()
+	if err != nil {
+		t.Fatalf("Config: %v", err)
+	}
+	resolved, _ := filepath.EvalSymlinks(src)
+	want := &userconfig.Config{EnvAllow: []string{"SSH_AUTH_SOCK", "http_proxy"}, OfficialSources: []string{resolved}}
+	if diff := cmp.Diff(want, c); diff != "" {
+		t.Errorf("Config (-want +got):\n%s", diff)
+	}
+	if !c.DevMode() {
+		t.Error("DevMode() = false with official sources")
+	}
+}
+
+func TestConfigMissingIsEmpty(t *testing.T) {
+	c, err := folder(t, "").Config()
+	if err != nil {
+		t.Fatalf("Config: %v", err)
+	}
+	if c.DevMode() || c.EnvAllow != nil {
+		t.Errorf("Config = %+v, want an empty configuration", c)
+	}
+}
+
+func TestConfigRejects(t *testing.T) {
+	for _, tc := range []struct {
+		name, content string
+		line, column  int
+		msg           string
+	}{
+		{"unknown field", "env:\n  allow: []\n  deny: [X]\n", 3, 3, "deny"},
+		{"deferred field", "contexts:\n  dev: {}\n", 1, 1, "contexts is not supported yet"},
+		{"bad env name", "env:\n  allow: [1BAD]\n", 2, 11, "1BAD"},
+		{"relative official source", "dev:\n  officialSources: [src/up1x]\n", 2, 21, "must be an absolute path"},
+		{"missing official source", "dev:\n  officialSources: [/nonexistent/up1x]\n", 2, 21, "cannot be used"},
+		{"two documents", "env: {}\n---\nenv: {}\n", 3, 1, "one document"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			list := configErrors(t, folder(t, tc.content))
+			for _, e := range list {
+				if e.Pos.Line == tc.line && e.Pos.Column == tc.column && strings.Contains(e.Msg, tc.msg) {
+					return
+				}
+			}
+			t.Errorf("errors:\n%v\nwant one at %d:%d containing %q", list, tc.line, tc.column, tc.msg)
+		})
+	}
+}
+
+func TestOfficialSourcesComeOnlyFromConfigFile(t *testing.T) {
+	src := t.TempDir()
+	t.Setenv("UP1X_DEV_OFFICIAL_SOURCES", src)
+	t.Setenv("UP1X_OFFICIAL_SOURCES", src)
+	// A workspace may carry its own settings in .up1x/config; they never
+	// reach the user configuration.
+	ws := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(ws, ".up1x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, ".up1x", "config"), []byte("dev:\n  officialSources: ["+src+"]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(ws)
+	c, err := folder(t, "").Config()
+	if err != nil {
+		t.Fatalf("Config: %v", err)
+	}
+	if c.DevMode() || c.OfficialSource(src) {
+		t.Errorf("Config = %+v, want no official source", c)
+	}
+}
+
+func TestOfficialSource(t *testing.T) {
+	base := t.TempDir()
+	src := filepath.Join(base, "up1x")
+	for _, d := range []string{"up1x/plugins/exec", "up1x-other"} {
+		if err := os.MkdirAll(filepath.Join(base, d), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link := filepath.Join(base, "link")
+	if err := os.Symlink(filepath.Join(src, "plugins"), link); err != nil {
+		t.Fatal(err)
+	}
+	c, err := folder(t, "dev:\n  officialSources: ["+src+"]\n").Config()
+	if err != nil {
+		t.Fatalf("Config: %v", err)
+	}
+	for _, tc := range []struct {
+		dir  string
+		want bool
+	}{
+		{src, true},
+		{filepath.Join(src, "plugins", "exec"), true},
+		{filepath.Join(link, "exec"), true},
+		{filepath.Join(base, "up1x-other"), false},
+		{base, false},
+	} {
+		if got := c.OfficialSource(tc.dir); got != tc.want {
+			t.Errorf("OfficialSource(%q) = %v, want %v", tc.dir, got, tc.want)
+		}
+	}
+}
+
+func TestTrust(t *testing.T) {
+	f := folder(t, "")
+	ws := t.TempDir()
+	r := userconfig.TrustRecord{Path: ws, Lock: "sha256:aa", Sources: "sha256:bb"}
+	if ok, err := f.Trusted(r); err != nil || ok {
+		t.Fatalf("Trusted before Record = %v, %v; want false", ok, err)
+	}
+	if err := f.Record(r, time.Date(2026, 12, 12, 9, 30, 0, 0, time.UTC)); err != nil {
+		t.Fatalf("Record: %v", err)
+	}
+	if ok, err := f.Trusted(r); err != nil || !ok {
+		t.Errorf("Trusted after Record = %v, %v; want true", ok, err)
+	}
+	changed := r
+	changed.Lock = "sha256:cc"
+	if ok, err := f.Trusted(changed); err != nil || ok {
+		t.Errorf("Trusted with another lock = %v, %v; want false", ok, err)
+	}
+	// The same folder through a symbolic link is the same workspace.
+	link := filepath.Join(t.TempDir(), "ws")
+	if err := os.Symlink(ws, link); err != nil {
+		t.Fatal(err)
+	}
+	viaLink := r
+	viaLink.Path = link
+	if ok, err := f.Trusted(viaLink); err != nil || !ok {
+		t.Errorf("Trusted through a link = %v, %v; want true", ok, err)
+	}
+	if err := f.Record(changed, time.Now()); err != nil {
+		t.Fatalf("Record: %v", err)
+	}
+	if ok, _ := f.Trusted(r); ok {
+		t.Error("the old record still holds after a new Record of the workspace")
+	}
+	info, err := os.Stat(filepath.Join(f.Path(), "trust.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o600 {
+		t.Errorf("trust.yaml mode = %04o, want 0600", perm)
+	}
+}
+
+func TestSourcesDigestIgnoresOrder(t *testing.T) {
+	a, err := userconfig.SourcesDigest([]string{"./plugins/exec", "../shared"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := userconfig.SourcesDigest([]string{"../shared", "./plugins/exec"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, _ := userconfig.SourcesDigest([]string{"../shared"})
+	if a != b || a == c {
+		t.Errorf("digests %s, %s, %s: want the first two equal and the third different", a, b, c)
+	}
+}

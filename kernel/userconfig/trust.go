@@ -1,0 +1,124 @@
+package userconfig
+
+import (
+	"cmp"
+	"fmt"
+	"path/filepath"
+	"slices"
+	"time"
+
+	"go.yaml.in/yaml/v4"
+
+	"github.com/up1x/up1x/kernel/internal/atomicfile"
+	"github.com/up1x/up1x/kernel/jcs"
+	"github.com/up1x/up1x/kernel/value"
+	"github.com/up1x/up1x/kernel/yamlval"
+)
+
+// trustFile is the record of trusted workspaces, which only up1x writes.
+const trustFile = "trust.yaml"
+
+// TrustRecord is what a user trusts about a workspace: the Packages its lock
+// file pins and the sources its root files list.
+type TrustRecord struct {
+	// Path is the workspace folder. Trusted and Record resolve its symbolic
+	// links.
+	Path string
+	// Lock is the digest of up1x.lock, or empty when the workspace has none.
+	Lock string
+	// Sources is the SourcesDigest of the packages of the workspace.
+	Sources string
+}
+
+// trustEntry is one entry of trust.yaml.
+type trustEntry struct {
+	Path    string `json:"path" yaml:"path"`
+	Lock    string `json:"lock" yaml:"lock"`
+	Sources string `json:"sources" yaml:"sources"`
+	At      string `json:"at" yaml:"at"`
+}
+
+// trustFileContent is the content of trust.yaml.
+type trustFileContent struct {
+	Workspaces []trustEntry `json:"workspaces" yaml:"workspaces"`
+}
+
+// SourcesDigest returns the digest of items, the Package sources of a
+// workspace as written, without regard to their order.
+func SourcesDigest(items []string) (string, error) {
+	sorted := slices.Sorted(slices.Values(items))
+	if sorted == nil {
+		sorted = []string{}
+	}
+	return jcs.Digest(sorted)
+}
+
+// Trusted reports whether the user trusts the workspace as r describes it:
+// trust.yaml has an entry for its path with the same digests.
+func (f *Folder) Trusted(r TrustRecord) (bool, error) {
+	path, err := filepath.EvalSymlinks(r.Path)
+	if err != nil {
+		return false, fmt.Errorf("resolve workspace path: %w", err)
+	}
+	content, err := f.readTrust()
+	if err != nil {
+		return false, err
+	}
+	i, ok := slices.BinarySearchFunc(content.Workspaces, path, func(e trustEntry, p string) int { return cmp.Compare(e.Path, p) })
+	return ok && content.Workspaces[i].Lock == r.Lock && content.Workspaces[i].Sources == r.Sources, nil
+}
+
+// Record writes r to trust.yaml at the time at, replacing the entry for the
+// same workspace. The file is replaced as a whole and has mode 0600.
+func (f *Folder) Record(r TrustRecord, at time.Time) error {
+	path, err := filepath.EvalSymlinks(r.Path)
+	if err != nil {
+		return fmt.Errorf("resolve workspace path: %w", err)
+	}
+	content, err := f.readTrust()
+	if err != nil {
+		return err
+	}
+	e := trustEntry{Path: path, Lock: r.Lock, Sources: r.Sources, At: at.UTC().Format(time.RFC3339)}
+	i, ok := slices.BinarySearchFunc(content.Workspaces, path, func(e trustEntry, p string) int { return cmp.Compare(e.Path, p) })
+	if ok {
+		content.Workspaces[i] = e
+	} else {
+		content.Workspaces = slices.Insert(content.Workspaces, i, e)
+	}
+	data, err := yaml.Marshal(content)
+	if err != nil {
+		return fmt.Errorf("encode %s: %w", trustFile, err)
+	}
+	return atomicfile.Write(filepath.Join(f.path, trustFile), data, 0o600)
+}
+
+// readTrust reads trust.yaml, sorted by path. A missing file has no
+// entries.
+func (f *Folder) readTrust() (*trustFileContent, error) {
+	name := filepath.Join(f.path, trustFile)
+	data, err := f.read(trustFile)
+	if isNotExist(err) {
+		return &trustFileContent{}, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read the trusted workspaces: %w", err)
+	}
+	docs, err := yamlval.Parse(name, data)
+	if err != nil {
+		return nil, err
+	}
+	content := &trustFileContent{}
+	switch len(docs) {
+	case 0:
+		return content, nil
+	case 1:
+	default:
+		return nil, fmt.Errorf("%s holds more than one document; it is written by up1x only", name)
+	}
+	if err := value.UnmarshalValue(docs[0].Value, content); err != nil {
+		return nil, fmt.Errorf("%s is not a record of trusted workspaces; it is written by up1x only: %w", name, err)
+	}
+	slices.SortFunc(content.Workspaces, func(a, b trustEntry) int { return cmp.Compare(a.Path, b.Path) })
+	return content, nil
+}
