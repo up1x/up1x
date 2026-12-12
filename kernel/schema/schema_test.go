@@ -413,3 +413,30 @@ func FuzzCompileAndValidate(f *testing.F) {
 		_ = sch.Validate(instance)
 	})
 }
+
+func TestFieldNameProblemsKeepTheirPointerAmongSiblings(t *testing.T) {
+	t.Parallel()
+	sch := compile(t, `{
+		"propertyNames": {"not": {"enum": ["zz"]}},
+		"additionalProperties": {"type": "object", "propertyNames": {"pattern": "^[a-z]+$"}}
+	}`)
+	// Many siblings make the validator reuse the storage of the location of
+	// one failure for the next member it visits.
+	instance := `{"apps": {"Bad": {}}, "a": {}, "b": {}, "c": {}, "d": {}, "e": {}, "f": {}, "g": {}, "zz": {}}`
+	want := []schema.Problem{
+		{Pointer: "/apps/Bad", Message: `field name "Bad" is not valid: 'Bad' does not match pattern '^[a-z]+$'`},
+		{Pointer: "/zz", Message: `field name "zz" is not allowed here`},
+	}
+	for range 50 {
+		if diff := cmp.Diff(want, problems(t, sch, instance)); diff != "" {
+			t.Fatalf("(-want +got):\n%s", diff)
+		}
+	}
+	// The same bad name in two objects at the same depth.
+	ps := problems(t, sch, `{"apps": {"Bad": {}}, "libs": {"Bad": {}}}`)
+	for _, p := range ps {
+		if p.Pointer != "/apps/Bad" && p.Pointer != "/libs/Bad" && p.Pointer != "/Bad" {
+			t.Errorf("problem %v points at no object that has the name", p)
+		}
+	}
+}

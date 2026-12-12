@@ -1,6 +1,8 @@
 package schema
 
 import (
+	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
@@ -31,9 +33,9 @@ type failure struct {
 // problem. A member that a schema evaluates and rejects is not also
 // reported as unknown: the validator drops what a failing schema evaluated,
 // so unevaluatedProperties: false sees such a member as unknown.
-func failuresOf(e *jsonschema.ValidationError) problems {
+func failuresOf(e *jsonschema.ValidationError, instance any) problems {
 	var fs []failure
-	collect(&fs, e)
+	collect(&fs, e, instance)
 	badNames := map[string]bool{}
 	rejected := map[string]bool{}
 	for _, f := range fs {
@@ -62,12 +64,12 @@ func failuresOf(e *jsonschema.ValidationError) problems {
 
 // collect appends the failures at the leaves of e to fs. Missing and
 // unknown members each become a failure of their own.
-func collect(fs *[]failure, e *jsonschema.ValidationError) {
+func collect(fs *[]failure, e *jsonschema.ValidationError, instance any) {
 	add := func(ptr, msg string, c check) {
 		*fs = append(*fs, failure{Problem{Pointer: ptr, Message: msg}, c})
 	}
 	if k, ok := e.ErrorKind.(*kind.PropertyNames); ok {
-		ptr := pointer(e.InstanceLocation) + "/" + escape(k.Property)
+		ptr := nameLocation(instance, e.InstanceLocation, k.Property) + "/" + escape(k.Property)
 		for _, msg := range nameMessages(k.Property, e) {
 			add(ptr, msg, checkName)
 		}
@@ -75,7 +77,7 @@ func collect(fs *[]failure, e *jsonschema.ValidationError) {
 	}
 	if len(e.Causes) > 0 {
 		for _, c := range e.Causes {
-			collect(fs, c)
+			collect(fs, c, instance)
 		}
 		return
 	}
@@ -98,6 +100,76 @@ func collect(fs *[]failure, e *jsonschema.ValidationError) {
 	default:
 		add(ptr, message(e), checkValue)
 	}
+}
+
+// nameLocation returns the pointer of the object, at the instance location
+// loc, whose member name rejected a propertyNames schema.
+//
+// The validator keeps loc of such a failure without copying it, so the
+// validation of a later sibling can overwrite its tokens; only its length
+// stays right. When the object at loc has no member name, the pointer is
+// found again in instance: the one object at the same depth with a member
+// name or, when several have one, the deepest value that holds them all.
+func nameLocation(instance any, loc []string, name string) string {
+	if obj, ok := lookup(instance, loc).(map[string]any); ok {
+		if _, ok := obj[name]; ok {
+			return pointer(loc)
+		}
+	}
+	var found [][]string
+	var walk func(v any, at []string)
+	walk = func(v any, at []string) {
+		if len(at) == len(loc) {
+			if obj, ok := v.(map[string]any); ok {
+				if _, ok := obj[name]; ok {
+					found = append(found, slices.Clone(at))
+				}
+			}
+			return
+		}
+		switch val := v.(type) {
+		case map[string]any:
+			for k, item := range val {
+				walk(item, append(at, k))
+			}
+		case []any:
+			for i, item := range val {
+				walk(item, append(at, strconv.Itoa(i)))
+			}
+		}
+	}
+	walk(instance, make([]string, 0, len(loc)))
+	if len(found) == 0 {
+		return ""
+	}
+	common := found[0]
+	for _, f := range found[1:] {
+		n := 0
+		for n < len(common) && common[n] == f[n] {
+			n++
+		}
+		common = common[:n]
+	}
+	return pointer(common)
+}
+
+// lookup returns the value at the instance location loc, or nil.
+func lookup(v any, loc []string) any {
+	for _, tok := range loc {
+		switch val := v.(type) {
+		case map[string]any:
+			v = val[tok]
+		case []any:
+			i, err := strconv.Atoi(tok)
+			if err != nil || i < 0 || i >= len(val) {
+				return nil
+			}
+			v = val[i]
+		default:
+			return nil
+		}
+	}
+	return v
 }
 
 // nameMessages returns the messages of the failures of the member name
