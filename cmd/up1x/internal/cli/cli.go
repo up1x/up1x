@@ -14,12 +14,16 @@ import (
 
 	"golang.org/x/term"
 
+	"go.yaml.in/yaml/v4"
+
 	"github.com/up1x/up1x/kernel/api"
 	"github.com/up1x/up1x/kernel/daemon"
+	"github.com/up1x/up1x/kernel/jcs"
 	"github.com/up1x/up1x/kernel/jsonrpc"
 	"github.com/up1x/up1x/kernel/principal"
 	"github.com/up1x/up1x/kernel/storeloc"
 	"github.com/up1x/up1x/kernel/userconfig"
+	"github.com/up1x/up1x/kernel/value"
 	"github.com/up1x/up1x/kernel/workspace"
 )
 
@@ -105,6 +109,19 @@ func Run(ctx context.Context, env *Env) int {
 		return ee.code
 	}
 	say(env.Stderr, "up1x: %v\n", err)
+	// What the kernel tells about the error, such as the objects that keep
+	// another in use, follows as YAML.
+	if je, ok := errors.AsType[*jsonrpc.Error](err); ok && je.Data != nil && je.Data.Details != nil {
+		if b, merr := jcs.Marshal(je.Data.Details); merr == nil {
+			if v, derr := value.Decode(b); derr == nil {
+				var n yaml.Node
+				toNode(&n, v)
+				if out, yerr := yaml.Marshal(&n); yerr == nil {
+					say(env.Stderr, "%s", out)
+				}
+			}
+		}
+	}
 	if _, ok := errors.AsType[*usageError](err); ok {
 		return ExitUsage
 	}

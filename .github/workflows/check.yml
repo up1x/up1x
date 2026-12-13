@@ -10,7 +10,13 @@ permissions:
 
 jobs:
   check:
-    runs-on: ubuntu-latest
+    # The kernel reads the user at the other end of its socket and locks
+    # its store in ways that differ between Linux and macOS.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     env:
       # Each module must build on its own, so a missing require fails here.
       GOWORK: "off"
