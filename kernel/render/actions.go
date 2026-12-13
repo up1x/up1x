@@ -16,19 +16,11 @@ func selfValue(meta map[string]any, apiVersion, kind string, spec map[string]any
 	return map[string]any{"apiVersion": apiVersion, "kind": kind, "metadata": meta, "spec": spec}
 }
 
-// metadataValue returns the name, UID, labels and annotations of the
-// object as values, with empty maps for labels and annotations it lacks.
+// metadataValue returns the metadata of the object as self has it: its name
+// and UID.
 func (p *Prepared) metadataValue() map[string]any {
 	meta := p.in.Object.Metadata
-	labels := map[string]any{}
-	for k, v := range meta.Labels {
-		labels[k] = v
-	}
-	annotations := map[string]any{}
-	for k, v := range meta.Annotations {
-		annotations[k] = v
-	}
-	return map[string]any{"name": meta.Name, "uid": meta.UID, "labels": labels, "annotations": annotations}
+	return map[string]any{"name": meta.Name, "uid": meta.UID}
 }
 
 // actions derives the effective traits, timeout, logs and inputs schema of

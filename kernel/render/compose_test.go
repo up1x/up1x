@@ -398,3 +398,21 @@ func TestCompositionLifecycleDerivesFromItsChildren(t *testing.T) {
 		t.Errorf("converge privilege = %s, want root once web is privileged", got)
 	}
 }
+
+func TestCompositionOutputsThatFailMakeItNotReady(t *testing.T) {
+	t.Parallel()
+	cat := newCatalog(t, stackFiles())
+	m := newMemory(cat)
+	r := &render.Renderer{Catalog: cat, Project: render.Project{Name: "shop"}, Objects: m}
+	m.putChild(t, "Database", "shop-db", map[string]any{"host": "db.local"}, readyTrue)
+	// web has outputs, but not the url that composeStatus.outputs reads.
+	m.putChild(t, "Service", "shop-web", map[string]any{}, readyTrue)
+	res := mustRender(t, r, site(t, cat, `{"image": "web:1"}`, nil))
+	ready := res.Status.Ready
+	if ready.Status != object.ConditionFalse || ready.Reason != render.ReasonChildrenNotReady || !strings.Contains(ready.Message, "composeStatus.outputs") {
+		t.Errorf("Ready = %+v, want False naming composeStatus.outputs", ready)
+	}
+	if res.Status.Outputs != nil {
+		t.Errorf("outputs = %v, want none", res.Status.Outputs)
+	}
+}

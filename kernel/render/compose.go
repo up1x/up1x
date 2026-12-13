@@ -34,6 +34,12 @@ type Child struct {
 	Object object.Object
 	// Result is the rendered child. What its rendering depends on counts
 	// for its parent, which renders it, so its DependsOn is empty.
+	//
+	// Its effective spec may hold values not known yet (see
+	// expr.ContainsUnknown), which it reads from other children that have
+	// not written them. A Run of the child never takes such a spec: the
+	// parent renders its children again, with the outputs of the children
+	// they read, before it runs them.
 	Result *Result
 }
 
@@ -109,7 +115,7 @@ func (p *Prepared) renderChildren(ctx context.Context, res *Result, comp *catalo
 	}
 	p.adoptChildren(res, objs)
 	res.Status = p.composeStatus(comp, objs, self)
-	stable, err := stableDigest(comp, childParent{kind: p.kind, name: parent.Metadata.Name, labels: parent.Metadata.Labels, self: self}, res.Spec)
+	stable, err := stableDigest(comp, childParent{name: parent.Metadata.Name, self: self}, res.Spec)
 	if err != nil {
 		return err
 	}
@@ -296,9 +302,18 @@ func (p *Prepared) composeStatus(comp *catalog.Composition, objs []childObject, 
 	if comp.Outputs != nil {
 		v, err := comp.Outputs.Eval(vars, unknown...)
 		m, _ := v.(map[string]any)
-		if err != nil || hasUnknown(m) {
+		switch {
+		case err != nil:
 			out.Outputs = nil
-		} else {
+			msg := fmt.Sprintf("composeStatus.outputs: %v", err)
+			if out.Ready.Status == object.ConditionTrue {
+				notReady(msg)
+			} else {
+				out.Ready.Message += "; " + msg
+			}
+		case expr.ContainsUnknown(m):
+			out.Outputs = nil
+		default:
 			out.Outputs = m
 		}
 	}
@@ -317,32 +332,10 @@ func conditionTrue(obj object.Object, typ string) bool {
 	return false
 }
 
-// hasUnknown reports whether v holds a value that is not known yet.
-func hasUnknown(v any) bool {
-	if isUnknown(v) {
-		return true
-	}
-	switch val := v.(type) {
-	case map[string]any:
-		for _, item := range val {
-			if hasUnknown(item) {
-				return true
-			}
-		}
-	case []any:
-		if slices.ContainsFunc(val, hasUnknown) {
-			return true
-		}
-	}
-	return false
-}
-
 // childParent is a parent of children, as the stable digest reads it.
 type childParent struct {
-	kind   *catalog.Kind
-	name   string
-	labels map[string]string
-	self   map[string]any
+	name string
+	self map[string]any
 }
 
 // stableDigest returns the digest of the effective spec of the Composition
@@ -367,15 +360,9 @@ func stableDigest(comp *catalog.Composition, parent childParent, spec map[string
 		}
 		if c := t.Kind.Composition(); c != nil {
 			name := childName(parent.name, t)
-			labels := maps.Clone(t.Labels)
-			if labels == nil {
-				labels = map[string]string{}
-			}
-			maps.Copy(labels, parent.labels)
-			labels[LabelParent] = singularOf(parent.kind) + "/" + parent.name
-			meta := map[string]any{"name": name, "uid": unknownUID(), "labels": stringValues(labels), "annotations": map[string]any{}}
+			meta := map[string]any{"name": name, "uid": unknownUID()}
 			cself := selfValue(meta, t.Kind.APIVersion(), t.Kind.Names.Kind, cspec)
-			if d, err = stableDigest(c, childParent{kind: t.Kind, name: name, labels: labels, self: cself}, cspec); err != nil {
+			if d, err = stableDigest(c, childParent{name: name, self: cself}, cspec); err != nil {
 				return "", fmt.Errorf("child %s: %w", t.ID, err)
 			}
 		}
@@ -392,15 +379,6 @@ func stableDigest(comp *catalog.Composition, parent childParent, spec map[string
 // stable digest, which does not depend on it.
 func unknownUID() map[string]any {
 	return map[string]any{expr.UnknownKey: []any{"metadata.uid"}}
-}
-
-// stringValues returns m as a map of values.
-func stringValues(m map[string]string) map[string]any {
-	out := make(map[string]any, len(m))
-	for k, v := range m {
-		out[k] = v
-	}
-	return out
 }
 
 // compositeDigest returns the digest of the effective spec of a Composition

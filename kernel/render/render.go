@@ -166,6 +166,11 @@ func (ps problems) err() error {
 type NotReadyError struct {
 	// Refs are the keys of refs whose objects are not ready, sorted.
 	Refs []string
+	// Contribution is how writes through the API shaped the object, as far
+	// as its declaration and the objects it reads or refers to that exist
+	// show. The caller keeps it as the APIContribution of the object, so
+	// that the objects that refer to it see it while it waits.
+	Contribution []Contribution
 }
 
 // Error implements the error interface.
@@ -358,7 +363,9 @@ func (p *Prepared) Render(ctx context.Context) (*Result, error) {
 	res := &Result{Kind: k}
 	if k.Schema == nil {
 		res.Spec, _ = p.spec.Value().(map[string]any)
-		p.describe(ctx, res, nil)
+		if err := p.describe(ctx, res, nil); err != nil {
+			return nil, err
+		}
 		return res, p.digest(res)
 	}
 	targets, notReady, err := p.refTargets(ctx)
@@ -366,7 +373,11 @@ func (p *Prepared) Render(ctx context.Context) (*Result, error) {
 		return nil, err
 	}
 	if len(notReady) > 0 {
-		return nil, &NotReadyError{Refs: notReady}
+		c, err := p.refContribution(ctx, p.ownContribution(), p.dependsOn, nil)
+		if err != nil {
+			return nil, err
+		}
+		return nil, &NotReadyError{Refs: notReady, Contribution: c}
 	}
 	vars := map[string]any{"project": p.r.Project.value()}
 	refsVar := map[string]any{}
@@ -396,7 +407,9 @@ func (p *Prepared) Render(ctx context.Context) (*Result, error) {
 		})
 	}
 	res.References = append(res.References, refs...)
-	p.describe(ctx, res, targets)
+	if err := p.describe(ctx, res, targets); err != nil {
+		return nil, err
+	}
 	comp := k.Composition()
 	if comp != nil {
 		if err := p.renderChildren(ctx, res, comp); err != nil {
@@ -426,7 +439,8 @@ func (p *Prepared) refTargets(ctx context.Context) (map[string]Target, []string,
 		if err != nil {
 			return nil, nil, fmt.Errorf("read %s: %w", refTo(kt.kind, kt.name), err)
 		}
-		if !ok || outputsOf(t.Object) == nil {
+		// Outputs that hold a value not known yet are not ready either.
+		if !ok || outputsOf(t.Object) == nil || expr.ContainsUnknown(outputsOf(t.Object)) {
 			notReady = append(notReady, key)
 			continue
 		}
@@ -514,14 +528,29 @@ func isSecretRef(v any) bool {
 // describe derives the labels and annotations of res with their origins,
 // how writes through the API shaped the object, and what it depends on,
 // from its references and the objects targets that its templates read.
-func (p *Prepared) describe(ctx context.Context, res *Result, targets map[string]Target) {
+func (p *Prepared) describe(ctx context.Context, res *Result, targets map[string]Target) error {
 	res.Labels, res.Annotations = p.origins()
-	res.APIContribution = p.contribution(ctx, res, targets)
+	known := map[ObjectRef]Target{}
+	for key, t := range targets {
+		known[refTo(p.refs[key].kind, p.refs[key].name)] = t
+	}
+	var refs []ObjectRef
+	for _, ref := range res.References {
+		if !ref.Missing {
+			refs = append(refs, ref.Object)
+		}
+	}
+	c, err := p.refContribution(ctx, p.ownContribution(), refs, known)
+	if err != nil {
+		return err
+	}
+	res.APIContribution = c
 	deps := map[ObjectRef]bool{}
 	for _, ref := range res.References {
 		deps[ref.Object] = true
 	}
 	res.DependsOn = slices.SortedFunc(maps.Keys(deps), compareRefs)
+	return nil
 }
 
 // digest derives the digest of the effective spec of res, which for a
@@ -575,39 +604,47 @@ func (p *Prepared) origins() (labels, annotations map[string]Entry) {
 	return labels, annotations
 }
 
-// contribution returns how writes through the API shaped the object: its
-// declaration, when it is written through the API, the top-level fields of
-// its declared spec that a field manager of the API owns, the Overlays written through the API that patch it, and the
-// objects it refers to that writes through the API shaped. It reads the
-// objects that fields with x-up1x-ref name again, for their contribution.
-func (p *Prepared) contribution(ctx context.Context, res *Result, targets map[string]Target) []Contribution {
-	var out []Contribution
-	if p.child != nil {
-		// A child is declared by its parent, as writes shaped the parent.
-		if len(p.child.contribution) > 0 {
-			out = append(out, Contribution{Ref: new(p.child.parent), Via: new(p.child.contribution[0])})
-		}
-	} else {
-		out = p.declaredContribution()
+// ownContribution returns how writes through the API shaped the object
+// itself: for a child of a Composition, as they shaped its parent, and for
+// another object, as they shaped its declaration.
+func (p *Prepared) ownContribution() []Contribution {
+	if p.child == nil {
+		return p.declaredContribution()
 	}
+	if len(p.child.contribution) == 0 {
+		return nil
+	}
+	// A child is declared by its parent, as writes shaped the parent.
+	return []Contribution{{Ref: new(p.child.parent), Via: new(p.child.contribution[0])}}
+}
+
+// refContribution returns own followed by, for each of the objects refs
+// that writes through the API shaped, the first way they did, each object
+// once. known holds the objects of refs that have been read already; the
+// others are read now, and one that does not exist adds nothing.
+func (p *Prepared) refContribution(ctx context.Context, own []Contribution, refs []ObjectRef, known map[ObjectRef]Target) ([]Contribution, error) {
+	out := own
 	seen := map[ObjectRef]bool{}
-	for _, ref := range res.References {
-		if seen[ref.Object] || ref.Missing {
+	for _, ref := range refs {
+		if seen[ref] {
 			continue
 		}
-		seen[ref.Object] = true
-		t, ok := targets[ref.Key]
-		if ref.Via != ViaRefs {
-			ok = false
-			if k, err := p.r.Catalog.ForObject(ref.Object.APIVersion, ref.Object.Kind); err == nil {
-				t, ok, _ = p.r.Objects.Get(ctx, k, ref.Object.Name)
+		seen[ref] = true
+		t, ok := known[ref]
+		if !ok {
+			k, err := p.r.Catalog.ForObject(ref.APIVersion, ref.Kind)
+			if err != nil {
+				return nil, fmt.Errorf("read %s: %w", ref, err)
+			}
+			if t, ok, err = p.r.Objects.Get(ctx, k, ref.Name); err != nil {
+				return nil, fmt.Errorf("read %s: %w", ref, err)
 			}
 		}
 		if ok && len(t.Contribution) > 0 {
-			out = append(out, Contribution{Ref: new(ref.Object), Via: new(t.Contribution[0])})
+			out = append(out, Contribution{Ref: new(ref), Via: new(t.Contribution[0])})
 		}
 	}
-	return out
+	return out, nil
 }
 
 // declaredContribution returns how writes through the API shaped the
