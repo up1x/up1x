@@ -144,6 +144,9 @@ type RunError struct {
 	Reason    string `json:"reason"`
 	Message   string `json:"message,omitzero"`
 	Retryable bool   `json:"retryable,omitzero"`
+	// Details are the details of the error a plugin answered with, such
+	// as the exit code of a program.
+	Details any `json:"details,omitzero"`
 }
 
 // InputPhase is the phase of an Input.

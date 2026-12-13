@@ -153,9 +153,13 @@ How an invoke ends:
 | --- | --- |
 | answers with outputs that fit | Succeeded, with `status.outputs` |
 | answers with outputs whose numbers break the number rule, or that do not fit the `outputs` schema of the action | Failed, reason `InvalidOutput`, code `-32016`, never retried: the action may already have taken effect |
-| answers with an error | Failed with its code, reason (`PluginError` when it names none), message and `retryable` |
+| answers with an error | Failed with its code, reason (`PluginError` when it names none), message, `retryable` and `details` |
 | stops after `action/cancel` with the reason `Cancelled` | Cancelled |
 | dies, times out, or is killed after `action/cancel` | Unknown |
+
+`status.error.details` keeps the `details` of the plugin's error, such as
+the `exitCode` of a program, so that a failed Run records them too. Details
+whose numbers break the number rule are left out.
 
 When an action with `keepResult: true` succeeds, the kernel writes
 `status.results.<action>` of the target: `{value, at, run}`, where

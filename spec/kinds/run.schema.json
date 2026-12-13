@@ -276,6 +276,9 @@
             },
             "retryable": {
               "type": "boolean"
+            },
+            "details": {
+              "description": "The details of the error the plugin answered with, such as the exit code of a program. Their form depends on the reason."
             }
           },
           "required": [

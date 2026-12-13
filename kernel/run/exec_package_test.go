@@ -107,8 +107,12 @@ func TestExecPackageRunsCommandsThroughTheKernel(t *testing.T) {
 	fail := e.objectSpec("Command", "three", map[string]any{"argv": []any{"sh", "-c", "exit 3"}})
 	c = e.invoke(e.start(fail, "run", nil))
 	wantPhase(t, c, kinds.PhaseFailed, "ExitCode")
-	if !strings.Contains(c.Status.Error.Message, "exit code 3") {
+	if d, _ := c.Status.Error.Details.(map[string]any); !strings.Contains(c.Status.Error.Message, "exit code 3") || d["exitCode"] != json.Number("3") {
 		t.Errorf("error = %+v", c.Status.Error)
+	}
+	// The exit code stays with the Run in the Store.
+	if d, _ := e.get(c.Record.Object.Metadata.Name).Status.Error.Details.(map[string]any); d["exitCode"] != json.Number("3") {
+		t.Errorf("stored error details = %v", d)
 	}
 
 	out2 := e.objectSpec("Command", "outside", map[string]any{"argv": []any{"true"}, "workdir": "../luar"})

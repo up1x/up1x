@@ -24,9 +24,10 @@ kernel, in the profile `local`.
 Programs never run through a shell. Their output goes to the log of the
 Run as it comes. The outputs of `exec` and `run` are `{exitCode}`. An exit
 code other than 0 fails the Run with the reason `ExitCode`; the error's
-`details` carry `exitCode`. A program that cannot start fails the Run
-with the reason `StartFailed`. When the Run is cancelled or times out,
-the process group of the program is killed. On Linux, programs run for actions with the privilege `user`
+`details` carry `exitCode`, which the Run keeps in `status.error.details`.
+A program that cannot start fails the Run with the reason `StartFailed`.
+When the Run is cancelled or times out, the process group of the program
+is killed. On Linux, programs run for actions with the privilege `user`
 cannot gain privileges, as with sudo.
 
 `make build` writes the plugin program to `bin/up1x-exec`, where
