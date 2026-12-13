@@ -3,6 +3,7 @@ package apply_test
 import (
 	"context"
 	"encoding/json/jsontext"
+	"sync"
 	"testing"
 	"time"
 
@@ -22,8 +23,19 @@ import (
 // each Run of a lifecycle as the kernel does.
 func startExecutor(t *testing.T, s *store.Store, current func() *apply.Installed, pluginName string, kindNames, actions []string) *run.Executor {
 	t.Helper()
+	x, _ := runExecutor(t, s, current, pluginName, kindNames, actions, nil)
+	return x
+}
+
+// runExecutor is startExecutor that also returns how to stop the Executor
+// before the test ends, as a kernel that stops does. Each Run whose outcome
+// it is about to write goes to settling first, unless settling is nil, with
+// halt, which stops the Executor at once, before it writes that outcome.
+func runExecutor(t *testing.T, s *store.Store, current func() *apply.Installed, pluginName string, kindNames, actions []string, settling func(c run.Created, halt func())) (*run.Executor, func()) {
+	t.Helper()
 	in := current()
 	program := kerneltest.TestPlugin(t, testPlugin, map[string]any{"kinds": kindNames, "actions": actions})
+	ctx, halt := context.WithCancel(context.Background())
 	var iv *run.Invoker
 	plugins := plugin.NewManager(plugin.ManagerOptions{
 		Launcher: plugin.NewLauncher(plugin.LauncherOptions{Wrapper: kerneltest.Self(), StateDir: t.TempDir()}),
@@ -40,6 +52,12 @@ func startExecutor(t *testing.T, s *store.Store, current func() *apply.Installed
 	iv = run.NewInvoker(run.InvokerOptions{Store: s, Catalog: in.Catalog, Plugins: plugins})
 	x := run.NewExecutor(run.ExecutorOptions{
 		Store: s, Invoker: iv, Tick: 5 * time.Millisecond, Settle: func(ctx context.Context, tx *store.Tx, c run.Created) ([]string, error) {
+			if settling != nil {
+				settling(c, halt)
+				if err := ctx.Err(); err != nil {
+					return nil, err
+				}
+			}
 			in := current()
 			s := &apply.Settler{Catalog: in.Catalog, Project: in.Project, Policies: in.Policies}
 			return s.Settle(ctx, tx, c)
@@ -53,16 +71,19 @@ func startExecutor(t *testing.T, s *store.Store, current func() *apply.Installed
 			return run.Env{Policies: in.Policies, Render: r.Render, Owner: "upik", Catalog: in.Catalog}, nil
 		},
 	})
-	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- x.Run(ctx) }()
-	t.Cleanup(func() {
-		cancel()
-		if err := <-done; err != nil {
-			t.Errorf("Run: %v", err)
-		}
-	})
-	return x
+	var once sync.Once
+	stop := func() {
+		once.Do(func() {
+			halt()
+			if err := <-done; err != nil {
+				t.Errorf("Run: %v", err)
+			}
+		})
+	}
+	t.Cleanup(stop)
+	return x, stop
 }
 
 // runner watches and answers the Runs that an Executor moves on.
@@ -75,7 +96,13 @@ type runner struct {
 // eventually waits until ok holds.
 func (e *runner) eventually(what string, ok func() bool) {
 	e.t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
+	e.within(10*time.Second, what, ok)
+}
+
+// within waits, for at most d, until ok holds.
+func (e *runner) within(d time.Duration, what string, ok func() bool) {
+	e.t.Helper()
+	deadline := time.Now().Add(d)
 	for !ok() {
 		if time.Now().After(deadline) {
 			e.t.Fatalf("timed out waiting for %s", what)

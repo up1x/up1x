@@ -313,7 +313,7 @@ func (l *loaded) row(p *packages.Package, change string) (InstallPackage, error)
 		if err != nil {
 			return InstallPackage{}, err
 		}
-		ip.Objects = append(ip.Objects, InstallObject{Kind: k.Name(), Name: m.Object.Metadata.Name, Converge: k.Spec.Lifecycle.Converge != ""})
+		ip.Objects = append(ip.Objects, InstallObject{Kind: k.Name(), Name: m.Object.Metadata.Name, Converge: k.Lifecycle().Converge != ""})
 	}
 	return ip, nil
 }

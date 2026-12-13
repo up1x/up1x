@@ -21,6 +21,7 @@ records the field manager that declared it first.
 | `package/<name>` | The kernel, for the built-in objects of a Package |
 | `cli`, `web`, `mcp`, ... | A client, named by its surface |
 | `plugin/<name>` | A plugin |
+| `composition` | The kernel, for the children of a Composition |
 
 Clients never send `up1x.yaml` or `package/<name>`: the API refuses them.
 
@@ -244,6 +245,43 @@ it declares gets them deleted first, through Runs of its kinds as the
 store has them installed: the apply still fails with `PackageInUse`, its
 `data.details.runs` naming the Runs, and an apply after them removes the
 Package.
+
+## Compositions
+
+A Composition has no `lifecycle` of its own. It converges, through the
+action `converge`, when one of its children has a converge, and is
+deleted, through the action `delete`, when one of them has a delete;
+their traits are the heaviest of those of the children (see
+[`rendered.md`](rendered.md)).
+
+- **Records of children.** An apply writes only the parent. The kernel
+  writes the record of a child in a Run of its parent, just before the
+  first child Run on it: its effective spec as the parent renders it
+  then, with no value left unknown, its labels, and `ownerReferences` to
+  its parent. The field manager `composition` owns every part of it, and
+  the origin principal of the parent's Run is its author. A child is
+  never rendered on its own, never pruned by an apply, and never gets a
+  Run of its converge from an apply: its parent renders it, and the
+  converge of its parent converges it.
+- **Order.** The converge of a parent makes one child Run per child that
+  has a converge, in the order of its graph, a child after those whose
+  outputs it reads. Each child is rendered again, with the outputs that
+  the children before it wrote, just before its child Run is made. The
+  delete of a parent deletes each child that has a delete in the reverse
+  order, and skips a child that was never written.
+- **Outcome.** A child Run that ends writes its outcome into the child as
+  any converge or delete does, and the parent then renders again, which
+  may raise its `generation`. This makes no Run of its converge while
+  that Run of its parent goes on: once the converge of the parent
+  succeeds, `status.convergedGeneration` is the generation of the parent
+  as that Run last rendered it. A delete of the parent that succeeds
+  removes it and the records of its children that are left.
+- **Drift.** A plugin that writes the status of a child outside a Run
+  makes its parent render again, and converge when its `generation`
+  rises, with the principal that last set the spec of the child and
+  `causedBy.object` naming the child.
+- A parent whose kind has no delete is forgotten with the records of its
+  children.
 
 ## Errors
 

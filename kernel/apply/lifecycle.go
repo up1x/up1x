@@ -72,7 +72,8 @@ func lifecycleOf(cat *catalog.Catalog, rec store.Record) (*catalog.Kind, *kinds.
 	if err != nil || k.Spec == nil {
 		return k, nil
 	}
-	return k, &k.Spec.Lifecycle
+	lc := k.Lifecycle()
+	return k, &lc
 }
 
 // converge makes the Run of the converge of rec when its generation is
@@ -125,7 +126,7 @@ func (a *Applier) converge(ctx context.Context, tx *store.Tx, r *Renderer, rec s
 		return nil, err
 	}
 	created, err := run.Create(ctx, tx, run.Request{
-		Target: rec, Render: res, Action: res.Kind.Spec.Lifecycle.Converge,
+		Target: rec, Render: res, Action: res.Kind.Lifecycle().Converge,
 		Internal:  fmt.Sprintf("converge/%s/%d", rec.Object.Metadata.UID, gen),
 		Principal: c.principal, CreatedBy: principal.Kernel, Surface: c.surface, CausedBy: c.causedBy,
 		PolicyDigest: a.policyDigest(), WaitForRefs: state != run.RefsDone, Now: now,
@@ -268,6 +269,9 @@ func (a *Applier) deleteOne(ctx context.Context, tx *store.Tx, r *Renderer, rec 
 		if err := tx.Delete(ctx, rec.Object.Key(), rec.Object.Metadata.ResourceVersion); err != nil {
 			return Change{}, "", fmt.Errorf("forget %s: %w", describe(rec.Object), err)
 		}
+		if err := forgetChildren(ctx, tx, rec); err != nil {
+			return Change{}, "", err
+		}
 		ch.Warnings = append(ch.Warnings, warnNoEffect)
 		return ch, "", nil
 	}
@@ -315,6 +319,38 @@ func (a *Applier) deleteOne(ctx context.Context, tx *store.Tx, r *Renderer, rec 
 	return ch, name, nil
 }
 
+// forgetChildren forgets the records of the children of rec, a Composition
+// that is gone, that are left: those whose kind has no delete, or that were
+// never deleted.
+func forgetChildren(ctx context.Context, tx *store.Tx, rec store.Record) error {
+	rendered, ok, err := render.ReadRendered(rec)
+	if err != nil || !ok {
+		return err
+	}
+	for _, c := range rendered.Composed {
+		child, err := tx.Get(ctx, c.Object.Key())
+		if errors.Is(err, store.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if !render.IsChild(child) {
+			continue
+		}
+		if _, uid := render.ParentKey(child); uid != rec.Object.Metadata.UID {
+			continue
+		}
+		if err := tx.Delete(ctx, child.Object.Key(), child.Object.Metadata.ResourceVersion); err != nil {
+			return fmt.Errorf("forget %s: %w", describe(child.Object), err)
+		}
+		if err := forgetChildren(ctx, tx, child); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func cloneStatus(st map[string]any) map[string]any {
 	if st == nil {
 		return map[string]any{}
@@ -360,6 +396,12 @@ func (s *Settler) Settle(ctx context.Context, tx *store.Tx, c run.Created) ([]st
 			if err := tx.Delete(ctx, key, rec.Object.Metadata.ResourceVersion); err != nil {
 				return nil, fmt.Errorf("delete %s: %w", describe(rec.Object), err)
 			}
+			if err := forgetChildren(ctx, tx, rec); err != nil {
+				return nil, err
+			}
+			if render.IsChild(rec) {
+				return nil, a.renderParents(ctx, tx, rec, now)
+			}
 			return nil, nil
 		}
 		settleDelete(&rec, c, now)
@@ -370,12 +412,74 @@ func (s *Settler) Settle(ctx context.Context, tx *store.Tx, c run.Created) ([]st
 	default:
 		return nil, nil
 	}
+	if render.IsChild(rec) {
+		// The parent converges its children in its own Run: it renders
+		// again with what the child wrote, and the objects that refer to it
+		// do once that Run ends.
+		return nil, a.renderParents(ctx, tx, rec, now)
+	}
 	p, err := principal.Parse(c.Spec.Principal)
 	if err != nil {
 		return nil, err
 	}
 	why := cause{principal: p, surface: principal.Controller, causedBy: &kinds.CausedBy{Run: c.Record.Object.Metadata.Name}}
 	return a.convergeDependents(ctx, tx, rec.Object.Key(), why, now)
+}
+
+// OutputsChanged renders again, within tx, the objects that depend on the
+// object of key, whose status a plugin wrote outside a Run, and makes the
+// Runs of their converge that are due, which it returns. A Composition
+// depends on its children, so a child that drifts converges its parent.
+// The origin principal of those Runs is the last one to set the spec of the
+// object of key.
+func (s *Settler) OutputsChanged(ctx context.Context, tx *store.Tx, key object.Key) ([]string, error) {
+	a := &Applier{Catalog: s.Catalog, Project: s.Project, Policies: s.Policies, Now: s.Now}
+	rec, err := tx.Get(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	revs, err := tx.Revisions(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	if len(revs) == 0 {
+		return nil, nil
+	}
+	p, err := principal.Parse(revs[len(revs)-1].Author.Principal)
+	if err != nil {
+		return nil, err
+	}
+	why := cause{principal: p, surface: principal.Controller, causedBy: &kinds.CausedBy{Object: &kinds.ObjectVersion{
+		Kind: rec.Object.Kind, Name: rec.Object.Metadata.Name, Generation: rec.Object.Metadata.Generation,
+	}}}
+	return a.convergeDependents(ctx, tx, key, why, a.now())
+}
+
+// renderParents renders again the parent of rec, the record of a child of a
+// Composition, and its parents in turn, and writes what they derive.
+func (a *Applier) renderParents(ctx context.Context, tx *store.Tx, rec store.Record, now time.Time) error {
+	r, err := NewRenderer(ctx, tx, a.Catalog, a.Project)
+	if err != nil {
+		return err
+	}
+	for render.IsChild(rec) {
+		key, uid := render.ParentKey(rec)
+		parent, err := tx.Get(ctx, key)
+		if errors.Is(err, store.ErrNotFound) || (err == nil && parent.Object.Metadata.UID != uid) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if err := r.write(ctx, &parent, now); err != nil {
+			return err
+		}
+		if parent, err = tx.Update(ctx, parent, nil); err != nil {
+			return fmt.Errorf("render %s again: %w", describe(parent.Object), err)
+		}
+		rec = parent
+	}
+	return nil
 }
 
 // settleConverge writes the outcome of the converge c into rec.

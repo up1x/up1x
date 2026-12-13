@@ -126,6 +126,35 @@ type RunStatus struct {
 	// ForwardedEnv are the names, not the values, of the variables of the
 	// user's environment that the plugin of a host-env Run received.
 	ForwardedEnv []string `json:"forwardedEnv,omitzero"`
+	// Composition reports a Run on a Composition, which runs no plugin: it
+	// makes a child Run for each call, or for each child it converges or
+	// deletes.
+	Composition bool `json:"composition,omitzero"`
+	// Contexts holds, for a Run on a Composition that is not the child of
+	// another, the context of the decision of each node of its tree, by the
+	// path of the node: the ids of its calls or children from the top,
+	// joined by /. A child Run checks it again before it is invoked.
+	Contexts map[string]RunContext `json:"contexts,omitzero"`
+	// Calls are the child Runs of a Run on a Composition, in the order they
+	// were made.
+	Calls []RunCall `json:"calls,omitzero"`
+}
+
+// RunContext is what the decision about one node of the tree of a
+// Composition depends on.
+type RunContext struct {
+	// Digest is the digest of the context, with each value at Unknown, not
+	// known yet when the Run was judged, as a marker.
+	Digest  string   `json:"digest"`
+	Unknown []string `json:"unknown,omitzero"`
+}
+
+// RunCall is a child Run of a Run on a Composition.
+type RunCall struct {
+	// ID is the id of the call, or of the child for a converge or a delete.
+	ID    string `json:"id"`
+	Run   string `json:"run"`
+	Phase Phase  `json:"phase"`
 }
 
 // Obligation is an Input that a Run waits for.

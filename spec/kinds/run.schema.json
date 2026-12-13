@@ -312,6 +312,53 @@
           "items": {
             "type": "string"
           }
+        },
+        "composition": {
+          "type": "boolean",
+          "description": "A Run on a Composition, which runs no plugin: it makes a child Run for each call, or for each child it converges or deletes."
+        },
+        "contexts": {
+          "type": "object",
+          "description": "For a Run on a Composition that is not the child of another: the context of the decision about each node of its tree, by the path of the node, the ids of its calls or children from the top joined by /. A child Run checks it again before it is invoked.",
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "digest": {
+                "type": "string",
+                "description": "The digest of the context, with each value at unknown replaced by one marker."
+              },
+              "unknown": {
+                "type": "array",
+                "description": "JSON Pointers, within the effective spec of the target, of the values not known when the Run was judged.",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": ["digest"],
+            "additionalProperties": false
+          }
+        },
+        "calls": {
+          "type": "array",
+          "description": "The child Runs of a Run on a Composition, in the order they were made.",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "description": "The id of the call, or of the child for a converge or a delete."
+              },
+              "run": {
+                "type": "string"
+              },
+              "phase": {
+                "type": "string"
+              }
+            },
+            "required": ["id", "run", "phase"],
+            "additionalProperties": false
+          }
         }
       },
       "required": [

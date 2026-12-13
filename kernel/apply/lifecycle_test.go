@@ -59,7 +59,7 @@ func svcFiles() map[string]string {
 			"  versions:\n    - name: v1\n      served: true\n      storage: true\n" +
 			"      schema:\n        spec: { type: object, properties: { email: { type: string } } }\n",
 		"pkgs/svc/defs/app.yaml": kind("App", "apps",
-			"            db: { type: string, x-up1x-ref: { kind: svc.example.com/Db } }\n"),
+			"            db: { type: string, x-up1x-ref: { kind: svc.example.com/Db } }\n            host: { type: string }\n"),
 	}
 }
 
@@ -72,17 +72,45 @@ type lcEnv struct {
 
 func newLifecycleEnv(t *testing.T) *lcEnv {
 	t.Helper()
-	ws := kerneltest.Install(t, svcFiles())
+	return newLifecycleEnvWith(t, svcFiles())
+}
+
+// newLifecycleEnvWith is newLifecycleEnv for the workspace of files.
+func newLifecycleEnvWith(t *testing.T, files map[string]string) *lcEnv {
+	t.Helper()
+	e, _ := newStoppableEnv(t, files, nil)
+	return e
+}
+
+// newStoppableEnv is newLifecycleEnvWith whose Executor runExecutor starts
+// with settling, and that returns how to stop it.
+func newStoppableEnv(t *testing.T, files map[string]string, settling func(c run.Created, halt func())) (*lcEnv, func()) {
+	t.Helper()
+	ws := kerneltest.Install(t, files)
 	set, err := policy.Load(ws.Catalog, policy.Sources{Project: ws.Project, Manifests: ws.Files.Manifests, Packages: ws.Packages}, expr.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	s := kerneltest.Store(t, store.Options{})
 	project := render.Project{Name: "shop"}
-	x := startExecutor(t, s, func() *apply.Installed { return &apply.Installed{Catalog: ws.Catalog, Policies: set, Project: project} }, "svc", []string{"Db", "App"}, []string{"up", "down"})
+	x, stop := runExecutor(t, s, func() *apply.Installed { return &apply.Installed{Catalog: ws.Catalog, Policies: set, Project: project} }, "svc", svcKinds, svcActions, settling)
 	return &lcEnv{runner: &runner{t: t, store: s, executor: x}, cat: ws.Catalog, applier: &apply.Applier{
 		Store: s, Catalog: ws.Catalog, Project: project, Policies: set,
-	}}
+	}}, stop
+}
+
+// The kinds and the actions that the plugin svc runs.
+var (
+	svcKinds   = []string{"Db", "App", "Channel"}
+	svcActions = []string{"up", "down", "notify"}
+)
+
+// restart starts another Executor of the Runs of e, as a kernel that starts
+// again does; the one before must have stopped.
+func (e *lcEnv) restart() {
+	e.t.Helper()
+	in := &apply.Installed{Catalog: e.cat, Policies: e.applier.Policies, Project: e.applier.Project}
+	e.executor = startExecutor(e.t, e.store, func() *apply.Installed { return in }, "svc", svcKinds, svcActions)
 }
 
 func (e *lcEnv) object(kind, name, spec string) object.Object {

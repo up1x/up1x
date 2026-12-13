@@ -90,6 +90,9 @@ func (r *Renderer) Prepare(ctx context.Context, rec store.Record) (*render.Prepa
 // Render renders the declared object of rec, as Prepare and
 // render.Prepared.Render do.
 func (r *Renderer) Render(ctx context.Context, rec store.Record) (*render.Result, error) {
+	if render.IsChild(rec) {
+		return r.renderChild(ctx, rec)
+	}
 	p, err := r.Prepare(ctx, rec)
 	if err != nil {
 		return nil, err
@@ -110,6 +113,18 @@ func (r *Renderer) Render(ctx context.Context, rec store.Record) (*render.Result
 // the API shaped it, so that the objects that refer to it see that while it
 // waits.
 func (r *Renderer) write(ctx context.Context, rec *store.Record, now time.Time) error {
+	if render.IsChild(*rec) {
+		res, err := r.renderChild(ctx, *rec)
+		if _, ok := errors.AsType[*render.NotReadyError](err); ok {
+			// The child keeps what it was rendered as until its parent
+			// renders.
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		return res.Write(rec, now)
+	}
 	p, err := r.Prepare(ctx, *rec)
 	if err != nil {
 		return err
@@ -146,6 +161,29 @@ func (r *Renderer) write(ctx context.Context, rec *store.Record, now time.Time) 
 		rec.Object.Status = dropNotReady(rec.Object.Status)
 	}
 	return nil
+}
+
+// renderChild renders rec, the record of a child of a Composition, as its
+// parent renders it: a child is never rendered on its own, since its labels
+// and what it depends on come from its parent.
+func (r *Renderer) renderChild(ctx context.Context, rec store.Record) (*render.Result, error) {
+	key, uid := render.ParentKey(rec)
+	parent, err := r.tx.Get(ctx, key)
+	if errors.Is(err, store.ErrNotFound) || (err == nil && parent.Object.Metadata.UID != uid) {
+		return nil, invalid("%s: its parent %s %s is gone", describe(rec.Object), key.Kind, key.Name)
+	}
+	if err != nil {
+		return nil, err
+	}
+	res, err := r.Render(ctx, parent)
+	if err != nil {
+		return nil, err
+	}
+	c := res.Child(rec.Object.APIVersion, rec.Object.Kind, rec.Object.Metadata.Name)
+	if c == nil {
+		return nil, invalid("%s: its parent %s %s no longer has it", describe(rec.Object), key.Kind, key.Name)
+	}
+	return c.Result, nil
 }
 
 // dropNotReady removes the condition Ready=False with the reason
