@@ -262,6 +262,10 @@
         "outputs": {
           "type": "object"
         },
+        "plan": {
+          "type": "object",
+          "description": "What the plugin answered to a dry run, as plan.schema.json describes it. Only a Run with spec.dryRun has it."
+        },
         "error": {
           "type": "object",
           "properties": {

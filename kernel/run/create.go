@@ -91,6 +91,12 @@ type Created struct {
 	// Existing reports a Run that was already there, which the idempotency
 	// key of the request matched.
 	Existing bool
+
+	// judged are the Policies that matched the Run when it was judged, and
+	// answer an answer to one of its Inputs, for the next entry of the
+	// audit log.
+	judged []store.PolicyDecision
+	answer *store.AuditAnswer
 }
 
 // Create returns the Run that req asks for. It writes a new Run, Pending,
@@ -185,7 +191,11 @@ func Create(ctx context.Context, tx *store.Tx, req Request) (Created, error) {
 	if err != nil {
 		return Created{}, fmt.Errorf("create run: %w", err)
 	}
-	return Created{Record: rec, Spec: spec, Status: status}, nil
+	c := Created{Record: rec, Spec: spec, Status: status}
+	if _, err := tx.AppendAudit(ctx, c.auditEntry()); err != nil {
+		return Created{}, fmt.Errorf("create run: %w", err)
+	}
+	return c, nil
 }
 
 func isNotReady(err error) bool {

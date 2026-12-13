@@ -121,6 +121,7 @@ func (set *Set) EvaluateTree(nodes []Node, req Request) (TreeDecision, error) {
 			d.Node = n.Name
 			return TreeDecision{Decision: d}, nil
 		}
+		out.Matched = append(out.Matched, d.Matched...)
 		requires = append(requires, matched...)
 		if def != nil {
 			defaults = append(defaults, def)

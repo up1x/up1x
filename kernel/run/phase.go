@@ -36,6 +36,10 @@ const (
 	ReasonLocked                  = "Locked"
 	ReasonExpired                 = "Expired"
 	ReasonCancelled               = "Cancelled"
+	// ReasonNotSupported fails a Run that the kernel cannot run yet, such
+	// as one whose action needs root. The kernel may give a more precise
+	// reason.
+	ReasonNotSupported = "NotSupported"
 )
 
 // State is where a Run stands: its phase, the condition of a Pending Run,
@@ -74,11 +78,16 @@ const (
 	// Superseded: the generation of the object of a converge Run that has
 	// not been invoked rose again.
 	Superseded Event = "Superseded"
-	// LeaseAcquired: the Run got its lease and its digest is unchanged.
+	// LeaseAcquired: the Run got its lease, or needs none, and its digest
+	// is unchanged.
 	LeaseAcquired Event = "LeaseAcquired"
-	LockTimeout   Event = "LockTimeout"
-	Succeeded     Event = "Succeeded"
-	Failed        Event = "Failed"
+	// NotSupported: the kernel cannot run the Run yet.
+	NotSupported Event = "NotSupported"
+	// PlanFailed: the plugin gave no diff for the approval of the Run.
+	PlanFailed  Event = "PlanFailed"
+	LockTimeout Event = "LockTimeout"
+	Succeeded   Event = "Succeeded"
+	Failed      Event = "Failed"
 	// InputRequested: the plugin asked for an Input.
 	InputRequested Event = "InputRequested"
 	InputAnswered  Event = "InputAnswered"
@@ -194,6 +203,14 @@ func fromPending(s State, e Event) (Outcome, bool) {
 			return awaiting(AwaitingObligations), true
 		case PolicyAllowed:
 			return pending(WaitingForLock), true
+		case DigestChanged:
+			return to(kinds.PhaseStale, ReasonDigestChanged), true
+		case NotSupported:
+			o := to(kinds.PhaseFailed, ReasonNotSupported)
+			o.Code = CodeDenied
+			return o, true
+		case PlanFailed:
+			return to(kinds.PhaseFailed, ""), true
 		default:
 		}
 	case WaitingForRefs:

@@ -1,0 +1,729 @@
+package run_test
+
+import (
+	"context"
+	"encoding/json"
+	"encoding/json/jsontext"
+	"errors"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/up1x/up1x/kernel/apply"
+	"github.com/up1x/up1x/kernel/expr"
+	"github.com/up1x/up1x/kernel/internal/kerneltest"
+	"github.com/up1x/up1x/kernel/jsonrpc"
+	"github.com/up1x/up1x/kernel/kinds"
+	"github.com/up1x/up1x/kernel/plugin"
+	"github.com/up1x/up1x/kernel/policy"
+	"github.com/up1x/up1x/kernel/principal"
+	"github.com/up1x/up1x/kernel/render"
+	"github.com/up1x/up1x/kernel/run"
+	"github.com/up1x/up1x/kernel/store"
+)
+
+// execActions are the actions of a Machine, one for each way a Run takes
+// its lease or is judged.
+var execActions = `
+  lifecycle: { converge: apply }
+  actions:
+    - name: apply
+      inputs: ` + widgetInputs + `
+      traits: { effect: write, reversibility: reversible, idempotent: true, privilege: user }
+    - name: run
+      inputs: ` + widgetInputs + `
+      traits: { effect: write, reversibility: reversible, dryRun: true, privilege: user }
+    - name: free
+      inputs: ` + widgetInputs + `
+      concurrency: none
+      traits: { effect: write, reversibility: reversible, privilege: user }
+    - name: batch
+      inputs: ` + widgetInputs + `
+      concurrency: kind
+      traits: { effect: write, reversibility: reversible, privilege: user }
+    - name: read
+      inputs: ` + widgetInputs + `
+      traits: { effect: read, reversibility: reversible, idempotent: true, privilege: user }
+    - name: root
+      inputs: ` + widgetInputs + `
+      traits: { effect: write, reversibility: reversible, privilege: root }
+    - name: risky
+      inputs: ` + widgetInputs + `
+      traits: { effect: write, reversibility: irreversible, dryRun: false, privilege: user }
+    - name: diffed
+      inputs: ` + widgetInputs + `
+      traits: { effect: write, reversibility: irreversible, dryRun: true, privilege: user }
+`
+
+var execActionNames = []string{"apply", "run", "free", "batch", "read", "root", "risky", "diffed"}
+
+func machineFiles() map[string]string {
+	return map[string]string{
+		"up1x.yaml": "up1x: 1\nproject: { name: shop }\npackages: [./pkgs/machines]\n" +
+			"---\napiVersion: up1x.dev/v1alpha1\nkind: Policy\nmetadata: { name: no-big }\nspec:\n  match: { kinds: [machines.example.com/Machine], actions: [batch], labels: { size: big } }\n  decision: deny\n  message: no batches on big machines\n",
+		"pkgs/machines/up1x-package.yaml": "package: { name: machines, version: 1.0.0 }\nplugin: { type: exec, entry: bin/plugin, protocol: \"1\", roles: { kinds: [Machine], actions: true }, permissions: [privileged] }\ndefinitions: [\"defs/*.yaml\"]\n",
+		"pkgs/machines/bin/plugin":        "#!/bin/sh\n",
+		"pkgs/machines/defs/machine.yaml": "apiVersion: up1x.dev/v1alpha1\nkind: Definition\nmetadata: { name: machines.machines.example.com }\nspec:\n" +
+			"  group: machines.example.com\n  names: { kind: Machine, plural: machines, singular: machine }\n" +
+			"  owner: { plugin: machines }\n" +
+			"  versions:\n    - name: v1\n      served: true\n      storage: true\n" +
+			"      schema:\n        spec: { type: object, properties: { size: { type: integer } } }\n        status: { type: object }\n" + execActions,
+	}
+}
+
+// clock is a time that tests move by hand.
+type clock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func (c *clock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *clock) add(d time.Duration) {
+	c.mu.Lock()
+	c.now = c.now.Add(d)
+	c.mu.Unlock()
+}
+
+// execEnv runs an Executor on the test plugin.
+type execEnv struct {
+	t        *testing.T
+	ws       *kerneltest.Workspace
+	store    *store.Store
+	set      *policy.Set
+	plugins  *plugin.Manager
+	invoker  *run.Invoker
+	executor *run.Executor
+	clock    *clock
+	stop     func()
+}
+
+func newExecEnv(t *testing.T) *execEnv {
+	t.Helper()
+	ws := kerneltest.Install(t, machineFiles())
+	set, err := policy.Load(ws.Catalog, policy.Sources{Project: ws.Project, Manifests: ws.Files.Manifests, Packages: ws.Packages}, expr.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := &execEnv{t: t, ws: ws, set: set, store: kerneltest.Store(t, store.Options{}), clock: &clock{now: time.Now()}}
+	program := kerneltest.TestPlugin(t, testPlugin, map[string]any{"kinds": []string{"Machine"}, "actions": execActionNames})
+	var iv *run.Invoker
+	e.plugins = plugin.NewManager(plugin.ManagerOptions{
+		Launcher: plugin.NewLauncher(plugin.LauncherOptions{Wrapper: kerneltest.Self(), StateDir: t.TempDir()}),
+		Store:    e.store, Kernel: "0.1.0", Project: "shop",
+		Lookup: func(name string) (plugin.Spec, bool) {
+			return plugin.Spec{Name: name, Program: program, Roles: kinds.Roles{Kinds: []string{"Machine"}, Actions: true}}, name == "machines"
+		},
+		Handler: jsonrpc.HandlerFunc(func(ctx context.Context, method string, params jsontext.Value) (any, error) {
+			return iv.Handle(ctx, method, params)
+		}),
+		Backoff: 10 * time.Millisecond,
+	})
+	t.Cleanup(func() { e.plugins.Stop(context.Background()) })
+	iv = run.NewInvoker(run.InvokerOptions{Store: e.store, Catalog: ws.Catalog, Plugins: e.plugins, Now: e.clock.Now})
+	e.invoker = iv
+	e.executor = run.NewExecutor(run.ExecutorOptions{
+		Store: e.store, Invoker: iv, Now: e.clock.Now, Tick: 5 * time.Millisecond,
+		Env: func(ctx context.Context, tx *store.Tx) (run.Env, error) {
+			r, err := apply.NewRenderer(ctx, tx, ws.Catalog, render.Project{})
+			if err != nil {
+				return run.Env{}, err
+			}
+			return run.Env{Policies: set, Render: r.Render, Owner: "budi"}, nil
+		},
+	})
+	return e
+}
+
+// start runs the Executor until the test ends.
+func (e *execEnv) start() {
+	e.t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- e.executor.Run(ctx) }()
+	e.stop = func() {
+		cancel()
+		if err := <-done; err != nil {
+			e.t.Errorf("Run: %v", err)
+		}
+	}
+	e.t.Cleanup(e.stop)
+}
+
+// machine stores a Machine named name with spec and returns its record.
+func (e *execEnv) machine(name, spec string) store.Record {
+	e.t.Helper()
+	obj := kerneltest.Object(e.t, e.ws.Catalog, "machines.example.com/Machine", name, spec)
+	ctx := e.t.Context()
+	var rec store.Record
+	err := e.store.Tx(ctx, func(tx *store.Tx) error {
+		var err error
+		rec, err = tx.Create(ctx, store.Record{Object: obj, Owners: kerneltest.RootOwned(obj)}, &store.Author{Principal: "user:budi", FieldManager: render.FieldManagerRootFiles})
+		if err != nil {
+			return err
+		}
+		return e.rerender(ctx, tx, &rec)
+	})
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return rec
+}
+
+// rerender writes the rendering of rec as the store sees it now.
+func (e *execEnv) rerender(ctx context.Context, tx *store.Tx, rec *store.Record) error {
+	return e.write(ctx, tx, rec, nil)
+}
+
+// write writes rec, rendered as the store sees it now, by author.
+func (e *execEnv) write(ctx context.Context, tx *store.Tx, rec *store.Record, author *store.Author) error {
+	r, err := apply.NewRenderer(ctx, tx, e.ws.Catalog, render.Project{})
+	if err != nil {
+		return err
+	}
+	res, err := r.Render(ctx, *rec)
+	if err != nil {
+		return err
+	}
+	if err := res.Write(rec, time.Now()); err != nil {
+		return err
+	}
+	*rec, err = tx.Update(ctx, *rec, author)
+	return err
+}
+
+// resize changes the spec of the Machine named name.
+func (e *execEnv) resize(name string, size int) {
+	e.t.Helper()
+	ctx := e.t.Context()
+	err := e.store.Tx(ctx, func(tx *store.Tx) error {
+		obj := kerneltest.Object(e.t, e.ws.Catalog, "machines.example.com/Machine", name, "")
+		rec, err := tx.Get(ctx, obj.Key())
+		if err != nil {
+			return err
+		}
+		rec.Object.Spec = map[string]any{"size": json.Number(strconv.Itoa(size))}
+		return e.write(ctx, tx, &rec, &store.Author{Principal: "user:budi", FieldManager: render.FieldManagerRootFiles})
+	})
+	if err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+type runOptions struct {
+	inputs map[string]any
+	dryRun bool
+}
+
+// submit creates a Run of action on target and hands it to the Executor.
+func (e *execEnv) submit(target store.Record, action string, o runOptions) string {
+	e.t.Helper()
+	ctx := e.t.Context()
+	var name string
+	err := e.store.Tx(ctx, func(tx *store.Tx) error {
+		r, err := apply.NewRenderer(ctx, tx, e.ws.Catalog, render.Project{})
+		if err != nil {
+			return err
+		}
+		cur, err := tx.Get(ctx, target.Object.Key())
+		if err != nil {
+			return err
+		}
+		res, err := r.Render(ctx, cur)
+		if err != nil {
+			return err
+		}
+		c, err := run.Create(ctx, tx, run.Request{
+			Target: cur, Render: res, Action: action, Inputs: o.inputs, DryRun: o.dryRun,
+			Principal: principal.User("budi"), CreatedBy: "user:budi", Surface: principal.CLI,
+			Direct: true, PolicyDigest: e.set.Digest(),
+		})
+		name = c.Record.Object.Metadata.Name
+		return err
+	})
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	e.executor.Submit(name)
+	return name
+}
+
+func (e *execEnv) get(name string) run.Created {
+	e.t.Helper()
+	var c run.Created
+	err := e.store.Tx(e.t.Context(), func(tx *store.Tx) error {
+		var err error
+		c, err = run.Get(e.t.Context(), tx, name)
+		return err
+	})
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return c
+}
+
+// await waits until the Run named name stands where ok says, and returns
+// it.
+func (e *execEnv) await(name, what string, ok func(run.State) bool) run.Created {
+	e.t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		c := e.get(name)
+		if ok(run.StateOf(c.Status)) {
+			return c
+		}
+		if time.Now().After(deadline) {
+			e.t.Fatalf("run %s is %+v, not %s", name, run.StateOf(c.Status), what)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// awaitIdle waits until no Run keeps the kernel alive.
+func (e *execEnv) awaitIdle() {
+	e.t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for e.executor.Busy() {
+		if time.Now().After(deadline) {
+			e.t.Fatal("still Busy")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func (e *execEnv) awaitPhase(name string, p kinds.Phase) run.Created {
+	e.t.Helper()
+	return e.await(name, string(p), func(s run.State) bool { return s.Phase == p })
+}
+
+func (e *execEnv) awaitLock(name string) {
+	e.t.Helper()
+	e.await(name, "waiting for its lock", func(s run.State) bool {
+		return s.Phase == kinds.PhasePending && s.Condition == run.WaitingForLock
+	})
+}
+
+// phases returns the phases the audit log records for the Run named name,
+// with the reason of each.
+func (e *execEnv) phases(name string) []string {
+	e.t.Helper()
+	var b strings.Builder
+	if err := e.store.ExportAudit(e.t.Context(), &b, store.AuditFilter{}); err != nil {
+		e.t.Fatal(err)
+	}
+	var out []string
+	for line := range strings.Lines(b.String()) {
+		var entry store.AuditEntry
+		if err := json.Unmarshal([]byte(line), &entry); err != nil {
+			e.t.Fatal(err)
+		}
+		if entry.Run != name {
+			continue
+		}
+		s := entry.Phase
+		if entry.Reason != "" {
+			s += "/" + entry.Reason
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
+func (e *execEnv) ran(name string) bool {
+	e.t.Helper()
+	for _, p := range e.phases(name) {
+		if strings.HasPrefix(p, string(kinds.PhaseRunning)) {
+			return true
+		}
+	}
+	return false
+}
+
+func hang() runOptions { return runOptions{inputs: map[string]any{"do": "hang"}} }
+
+func TestARunGoesFromPendingToSucceeded(t *testing.T) {
+	e := newExecEnv(t)
+	e.start()
+	m := e.machine("m1", "")
+	name := e.submit(m, "run", runOptions{})
+	c := e.awaitPhase(name, kinds.PhaseSucceeded)
+	if c.Status.Outputs["ok"] != true {
+		t.Errorf("outputs = %v", c.Status.Outputs)
+	}
+	if want := []string{"Pending", "Pending/WaitingForLock", "Running", "Succeeded"}; strings.Join(e.phases(name), " ") != strings.Join(want, " ") {
+		t.Errorf("audit = %v, want %v", e.phases(name), want)
+	}
+	if _, held, err := e.store.Lease(t.Context(), store.ObjectKey(m.Object.Metadata.UID)); err != nil || held {
+		t.Errorf("the lease is still held: %v", err)
+	}
+	e.awaitIdle()
+}
+
+func TestARunWhoseDigestChangesWhileWaitingForItsLockGoesStale(t *testing.T) {
+	e := newExecEnv(t)
+	m := e.machine("m1", `{"size": 1}`)
+	ctx := t.Context()
+	if err := e.store.Tx(ctx, func(tx *store.Tx) error {
+		_, err := tx.Acquire(ctx, store.ObjectKey(m.Object.Metadata.UID), "someone", 0)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	e.start()
+	name := e.submit(m, "run", runOptions{})
+	e.awaitLock(name)
+	if !e.executor.Busy() {
+		t.Error("not Busy with a Run waiting for its lock")
+	}
+	e.resize("m1", 2)
+	if err := e.store.Tx(ctx, func(tx *store.Tx) error {
+		return tx.Release(ctx, store.ObjectKey(m.Object.Metadata.UID), "someone")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	c := e.awaitPhase(name, kinds.PhaseStale)
+	if c.Status.Error.Reason != run.ReasonDigestChanged {
+		t.Errorf("reason = %s", c.Status.Error.Reason)
+	}
+	if e.ran(name) {
+		t.Error("a stale Run was invoked")
+	}
+}
+
+func TestRecheckMakesAWaitingRunStale(t *testing.T) {
+	e := newExecEnv(t)
+	e.start()
+	m := e.machine("m1", `{"size": 1}`)
+	name := e.submit(m, "risky", runOptions{})
+	e.awaitPhase(name, kinds.PhaseAwaitingInput)
+	e.resize("m1", 2)
+	if err := e.executor.Recheck(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if c := e.get(name); c.Status.Phase != kinds.PhaseStale {
+		t.Fatalf("phase = %s", c.Status.Phase)
+	}
+	assertNotAnswerable(t, e, name+"-0")
+}
+
+func assertNotAnswerable(t *testing.T, e *execEnv, input string) {
+	t.Helper()
+	ctx := t.Context()
+	err := e.store.Tx(ctx, func(tx *store.Tx) error {
+		_, err := run.Answer(ctx, tx, run.AnswerRequest{
+			Input: input, By: principal.User("budi"), Surface: principal.CLI, Value: kinds.AnswerApprove, Owner: "budi", Now: time.Now(),
+		})
+		return err
+	})
+	if re, ok := errors.AsType[*run.Error](err); !ok || re.Code != run.CodeConflict {
+		t.Errorf("answer = %v, want a conflict", err)
+	}
+}
+
+func TestRunsWithoutConcurrencyRunTogetherOnOneObject(t *testing.T) {
+	e := newExecEnv(t)
+	e.start()
+	m := e.machine("m1", "")
+	a := e.submit(m, "free", hang())
+	b := e.submit(m, "free", hang())
+	e.awaitPhase(a, kinds.PhaseRunning)
+	e.awaitPhase(b, kinds.PhaseRunning)
+	for _, name := range []string{a, b} {
+		if c := e.get(name); c.Status.Lease != nil {
+			t.Errorf("run %s holds a lease", name)
+		}
+		if _, err := e.executor.Cancel(t.Context(), name); err != nil {
+			t.Fatal(err)
+		}
+		e.awaitPhase(name, kinds.PhaseCancelled)
+	}
+}
+
+func TestRunsWithKindConcurrencyRunOneAfterAnother(t *testing.T) {
+	e := newExecEnv(t)
+	e.start()
+	m1, m2 := e.machine("m1", ""), e.machine("m2", "")
+	a := e.submit(m1, "batch", hang())
+	e.awaitPhase(a, kinds.PhaseRunning)
+	b := e.submit(m2, "batch", runOptions{})
+	e.awaitLock(b)
+	time.Sleep(50 * time.Millisecond)
+	if c := e.get(b); c.Status.Phase != kinds.PhasePending {
+		t.Fatalf("second Run is %s while the first holds the kind", c.Status.Phase)
+	}
+	if _, err := e.executor.Cancel(t.Context(), a); err != nil {
+		t.Fatal(err)
+	}
+	e.awaitPhase(a, kinds.PhaseCancelled)
+	e.awaitPhase(b, kinds.PhaseSucceeded)
+}
+
+func TestARunWithoutConcurrencyIsLockedOutByTheLifecycle(t *testing.T) {
+	e := newExecEnv(t)
+	e.start()
+	m := e.machine("m1", "")
+	converge := e.submit(m, "apply", hang())
+	e.awaitPhase(converge, kinds.PhaseRunning)
+	name := e.submit(m, "free", runOptions{})
+	c := e.awaitPhase(name, kinds.PhaseFailed)
+	if c.Status.Error.Code != run.CodeLocked || !c.Status.Error.Retryable {
+		t.Errorf("error = %+v, want a retryable Locked", c.Status.Error)
+	}
+	if _, err := e.executor.Cancel(t.Context(), converge); err != nil {
+		t.Fatal(err)
+	}
+	e.awaitPhase(converge, kinds.PhaseCancelled)
+}
+
+func TestARunThatWaitsTooLongForItsLockFails(t *testing.T) {
+	e := newExecEnv(t)
+	m := e.machine("m1", "")
+	ctx := t.Context()
+	if err := e.store.Tx(ctx, func(tx *store.Tx) error {
+		_, err := tx.Acquire(ctx, store.ObjectKey(m.Object.Metadata.UID), "someone", 0)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	e.start()
+	name := e.submit(m, "run", runOptions{})
+	e.awaitLock(name)
+	e.clock.add(4 * time.Minute)
+	time.Sleep(50 * time.Millisecond)
+	if c := e.get(name); c.Status.Phase != kinds.PhasePending {
+		t.Fatalf("phase = %s before the wait is over", c.Status.Phase)
+	}
+	e.clock.add(2 * time.Minute)
+	c := e.awaitPhase(name, kinds.PhaseFailed)
+	if c.Status.Error.Code != run.CodeLocked || !c.Status.Error.Retryable || c.Status.Error.Reason != run.ReasonLocked {
+		t.Errorf("error = %+v, want a retryable Locked", c.Status.Error)
+	}
+}
+
+func TestARunThatNeedsRootIsRefusedBeforeItsPluginIsCalled(t *testing.T) {
+	e := newExecEnv(t)
+	e.start()
+	m := e.machine("m1", "")
+	name := e.submit(m, "root", runOptions{})
+	c := e.awaitPhase(name, kinds.PhaseFailed)
+	if c.Status.Error.Code != run.CodeDenied || c.Status.Error.Reason != run.ReasonRootNotSupported || c.Status.Error.Retryable ||
+		!strings.Contains(c.Status.Error.Message, "not supported yet") {
+		t.Errorf("error = %+v", c.Status.Error)
+	}
+	if e.ran(name) {
+		t.Error("a Run that needs root was invoked")
+	}
+	procs, err := e.store.Processes(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(procs) != 0 {
+		t.Errorf("a plugin was started: %v", procs)
+	}
+}
+
+func TestCancellingARunThatAwaitsInput(t *testing.T) {
+	e := newExecEnv(t)
+	e.start()
+	m := e.machine("m1", "")
+	name := e.submit(m, "risky", runOptions{})
+	e.awaitPhase(name, kinds.PhaseAwaitingInput)
+	e.awaitIdle()
+	c, err := e.executor.Cancel(t.Context(), name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Status.Phase != kinds.PhaseCancelled {
+		t.Fatalf("phase = %s", c.Status.Phase)
+	}
+	assertNotAnswerable(t, e, name+"-0")
+	if _, err := e.executor.Cancel(t.Context(), name); err == nil {
+		t.Error("cancelling a cancelled Run again succeeded")
+	} else if re, ok := errors.AsType[*run.Error](err); !ok || re.Code != run.CodeConflict {
+		t.Errorf("cancel again = %v, want a conflict", err)
+	}
+	if e.ran(name) {
+		t.Error("a cancelled Run was invoked")
+	}
+}
+
+func TestAnApprovalWithoutADryRunIsAboutTheSummaryOfIntent(t *testing.T) {
+	e := newExecEnv(t)
+	e.start()
+	m := e.machine("m1", "")
+	name := e.submit(m, "risky", runOptions{})
+	e.awaitPhase(name, kinds.PhaseAwaitingInput)
+	in := e.input(name + "-0")
+	if in.Spec.Plan["note"] != run.NoPreview {
+		t.Errorf("plan = %v, want the summary of intent", in.Spec.Plan)
+	}
+}
+
+func (e *execEnv) input(name string) run.Input {
+	e.t.Helper()
+	var in run.Input
+	err := e.store.Tx(e.t.Context(), func(tx *store.Tx) error {
+		var err error
+		in, err = run.GetInput(e.t.Context(), tx, name)
+		return err
+	})
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return in
+}
+
+func TestAnApprovedRunRunsWithItsDiff(t *testing.T) {
+	e := newExecEnv(t)
+	e.start()
+	m := e.machine("m1", "")
+	name := e.submit(m, "diffed", runOptions{})
+	e.awaitPhase(name, kinds.PhaseAwaitingInput)
+	in := e.input(name + "-0")
+	changes, _ := in.Spec.Plan["changes"].([]any)
+	if len(changes) != 1 {
+		t.Fatalf("plan = %v, want the plan of the plugin", in.Spec.Plan)
+	}
+	ctx := t.Context()
+	if err := e.store.Tx(ctx, func(tx *store.Tx) error {
+		_, err := run.Answer(ctx, tx, run.AnswerRequest{
+			Input: in.Record.Object.Metadata.Name, By: principal.User("budi"), Surface: principal.CLI,
+			Value: kinds.AnswerApprove, Owner: "budi", Now: time.Now(),
+		})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	e.executor.Submit(name)
+	e.awaitPhase(name, kinds.PhaseSucceeded)
+}
+
+func TestADryRunKeepsThePlanAndTakesNoLease(t *testing.T) {
+	e := newExecEnv(t)
+	e.start()
+	m := e.machine("m1", "")
+	ctx := t.Context()
+	if err := e.store.Tx(ctx, func(tx *store.Tx) error {
+		_, err := tx.Acquire(ctx, store.ObjectKey(m.Object.Metadata.UID), "someone", 0)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	name := e.submit(m, "run", runOptions{dryRun: true})
+	c := e.awaitPhase(name, kinds.PhaseSucceeded)
+	if changes, _ := c.Status.Plan["changes"].([]any); len(changes) != 1 {
+		t.Errorf("plan = %v", c.Status.Plan)
+	}
+	if c.Status.Lease != nil {
+		t.Errorf("lease = %+v", c.Status.Lease)
+	}
+}
+
+func TestStartingAgainTakesUpTheRunsOfThePreviousKernel(t *testing.T) {
+	e := newExecEnv(t)
+	m := e.machine("m1", "")
+	ctx := t.Context()
+	// Two Runs the previous kernel had started: one that writes and one
+	// that reads.
+	started := map[string]string{}
+	for _, action := range []string{"risky", "read"} {
+		var name string
+		if err := e.store.Tx(ctx, func(tx *store.Tx) error {
+			r, err := apply.NewRenderer(ctx, tx, e.ws.Catalog, render.Project{})
+			if err != nil {
+				return err
+			}
+			cur, err := tx.Get(ctx, m.Object.Key())
+			if err != nil {
+				return err
+			}
+			res, err := r.Render(ctx, cur)
+			if err != nil {
+				return err
+			}
+			c, err := run.Create(ctx, tx, run.Request{
+				Target: cur, Render: res, Action: action,
+				Principal: principal.User("budi"), CreatedBy: "user:budi", Surface: principal.CLI,
+				Direct: true, PolicyDigest: e.set.Digest(),
+			})
+			if err != nil {
+				return err
+			}
+			name = c.Record.Object.Metadata.Name
+			if _, err := run.Judge(ctx, tx, &c, policy.Decision{}, nil, time.Now()); err != nil {
+				return err
+			}
+			var lease *store.Lease
+			if action == "risky" {
+				l, err := tx.Acquire(ctx, store.ObjectKey(m.Object.Metadata.UID), run.HolderPrefix+name, 0)
+				if err != nil {
+					return err
+				}
+				lease = &l
+			}
+			return run.Begin(ctx, tx, &c, lease, time.Now())
+		}); err != nil {
+			t.Fatal(err)
+		}
+		started[action] = name
+	}
+	e.start()
+	c := e.awaitPhase(started["risky"], kinds.PhaseAwaitingInput)
+	if s := run.StateOf(c.Status); s.Awaiting != run.AwaitingUnknown {
+		t.Errorf("the Run that writes awaits %s", s.Awaiting)
+	}
+	// The Run that reads is retried by itself, after a backoff.
+	e.clock.add(time.Minute)
+	c = e.awaitPhase(started["read"], kinds.PhaseSucceeded)
+	if c.Status.Attempt != 2 {
+		t.Errorf("attempt = %d, want 2", c.Status.Attempt)
+	}
+}
+
+func TestADeniedRunIsAuditedWithThePolicyThatDeniedIt(t *testing.T) {
+	e := newExecEnv(t)
+	e.start()
+	m := e.machine("m1", "")
+	ctx := t.Context()
+	if err := e.store.Tx(ctx, func(tx *store.Tx) error {
+		rec, err := tx.Get(ctx, m.Object.Key())
+		if err != nil {
+			return err
+		}
+		rec.Object.Metadata.Labels = map[string]string{"size": "big"}
+		return e.write(ctx, tx, &rec, &store.Author{Principal: "user:budi", FieldManager: render.FieldManagerRootFiles})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	name := e.submit(m, "batch", runOptions{})
+	c := e.awaitPhase(name, kinds.PhaseDenied)
+	if !strings.Contains(c.Status.Error.Message, "no-big") {
+		t.Errorf("error = %+v", c.Status.Error)
+	}
+	var b strings.Builder
+	if err := e.store.ExportAudit(ctx, &b, store.AuditFilter{}); err != nil {
+		t.Fatal(err)
+	}
+	var judged []store.PolicyDecision
+	for line := range strings.Lines(b.String()) {
+		var entry store.AuditEntry
+		if err := json.Unmarshal([]byte(line), &entry); err != nil {
+			t.Fatal(err)
+		}
+		if entry.Run == name && entry.Phase == string(kinds.PhaseDenied) {
+			judged = entry.Policies
+		}
+	}
+	if len(judged) != 1 || judged[0].Policy != "no-big" || judged[0].Decision != kinds.DecisionDeny {
+		t.Errorf("audited Policies = %+v", judged)
+	}
+	if e.ran(name) {
+		t.Error("a denied Run was invoked")
+	}
+}

@@ -49,7 +49,7 @@ func (e *env) requestDeletion(obj object.Object, started bool) string {
 			if err != nil {
 				return err
 			}
-			if err := run.Begin(ctx, tx, &c, lease, e.store.ID(), now); err != nil {
+			if err := run.Begin(ctx, tx, &c, &lease, now); err != nil {
 				return err
 			}
 		}

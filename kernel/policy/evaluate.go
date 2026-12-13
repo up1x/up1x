@@ -99,6 +99,15 @@ type Decision struct {
 	Node string
 	// Obligations are what the Run must have answered first.
 	Obligations []Obligation
+	// Matched are the Policies that matched the Run, in the order of the
+	// set, each with what it decides.
+	Matched []Match
+}
+
+// Match is a Policy that matched a Run, and what it decides.
+type Match struct {
+	Policy   string
+	Decision kinds.Decision
 }
 
 // Error reports a Policy that cannot be judged. The Run is denied.
@@ -137,11 +146,12 @@ func (set *Set) evaluate(s Subject, req Request) (Decision, []*Policy, *Obligati
 		allow := p.Spec.Decision == kinds.DecisionAllow
 		ok, err := set.matches(p, s, req, allow)
 		if err != nil {
-			return Decision{Denied: true, DeniedBy: p.Name, Message: err.Error()}, nil, nil, err
+			return Decision{Denied: true, DeniedBy: p.Name, Message: err.Error(), Matched: d.Matched}, nil, nil, err
 		}
 		if !ok {
 			continue
 		}
+		d.Matched = append(d.Matched, Match{Policy: p.Name, Decision: p.Spec.Decision})
 		switch p.Spec.Decision {
 		case kinds.DecisionDeny:
 			if !d.Denied {
@@ -159,7 +169,7 @@ func (set *Set) evaluate(s Subject, req Request) (Decision, []*Policy, *Obligati
 	}
 	def, denied := set.defaults(s, req, allows)
 	if denied != "" {
-		return Decision{Denied: true, Message: denied}, nil, nil, nil
+		return Decision{Denied: true, Message: denied, Matched: d.Matched}, nil, nil, nil
 	}
 	return d, requires, def, nil
 }
