@@ -54,6 +54,35 @@ func (k *Kind) Implementation(iface *Kind) *Implementation {
 	return nil
 }
 
+// Outputs returns the status.outputs of self, an object of the kind with
+// its status, as the Interface shapes them: each output of the Interface
+// that the map of the kind sets, from its expression over self, and each
+// other output of the Interface that self has under the same name. Outputs
+// that the Interface does not have are left out.
+func (im *Implementation) Outputs(self map[string]any) (map[string]any, error) {
+	own := map[string]any{}
+	if status, ok := self["status"].(map[string]any); ok {
+		if outputs, ok := status["outputs"].(map[string]any); ok {
+			own = outputs
+		}
+	}
+	out := map[string]any{}
+	for _, name := range root(im.Interface.StatusOutputs).Properties() {
+		if prg, ok := im.maps[name]; ok {
+			v, err := prg.Eval(map[string]any{"self": self})
+			if err != nil {
+				return nil, fmt.Errorf("output %s of Interface %s: %w", name, im.Interface.APIVersion(), err)
+			}
+			out[name] = v
+			continue
+		}
+		if v, ok := own[name]; ok {
+			out[name] = v
+		}
+	}
+	return out, nil
+}
+
 // implements checks each Interface that the kind k implements: the
 // Interface is installed and implemented once; each output that the
 // Interface requires is mapped from the kind or is a required output of

@@ -187,6 +187,9 @@ func (d *definition) actions() {
 		if a.Orchestrates {
 			d.add(at+"/orchestrates", "orchestrating actions are not supported yet")
 		}
+		if len(a.Calls) > 0 && !s.Owner.Compose && !s.Abstract {
+			d.add(at+"/calls", fmt.Sprintf("action %q has calls, which only an action of a Composition has", a.Name))
+		}
 	}
 	plugin := d.p.Spec.Plugin
 	if s.Abstract || s.Owner.Plugin != d.p.Name() || plugin == nil || slices.Contains(plugin.Permissions, permissionPrivileged) {
@@ -248,7 +251,9 @@ func (d *definition) schemas() {
 		if a.Inputs != nil {
 			info.inputs = d.compile(fmt.Sprintf("/spec/actions/%d/inputs", i), a.Inputs, roleInputs)
 		}
-		if a.Outputs != nil {
+		// The outputs of an action of a Composition map output names to
+		// templates over its calls, which install checks with the calls.
+		if a.Outputs != nil && !s.Owner.Compose {
 			info.outputs = d.compile(fmt.Sprintf("/spec/actions/%d/outputs", i), a.Outputs, roleOutputs)
 		}
 	}

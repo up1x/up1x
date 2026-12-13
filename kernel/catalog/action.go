@@ -68,7 +68,8 @@ func (k *Kind) Outputs(action string) *schema.Schema {
 // self, then by the traits that the root files set for it. base is the
 // traits of the action as its Definition writes them, or, for an action of
 // a Composition, the traits derived from its calls. A condition that fails
-// to evaluate is an error, so that traits are never guessed lighter.
+// to evaluate is an error, and one over a value not known yet counts as
+// holding, so that traits are never guessed lighter.
 func (k *Kind) Traits(action string, base kinds.Traits, self map[string]any) (kinds.Traits, error) {
 	out := base.Complete()
 	info := k.actions[action]
@@ -76,9 +77,17 @@ func (k *Kind) Traits(action string, base kinds.Traits, self map[string]any) (ki
 		return out, nil
 	}
 	for i, c := range info.when {
-		holds, err := c.program.EvalBool(map[string]any{"self": self})
+		v, err := c.program.Eval(map[string]any{"self": self})
 		if err != nil {
 			return kinds.Traits{}, fmt.Errorf("condition of traitsWhen %d of action %s of %s: %w", i, action, k.Name(), err)
+		}
+		holds, isBool := v.(bool)
+		if _, unknown := expr.Unknown(v); unknown {
+			// A condition over a value not known yet may hold.
+			holds, isBool = true, true
+		}
+		if !isBool {
+			return kinds.Traits{}, fmt.Errorf("condition of traitsWhen %d of action %s of %s gives %T, not a bool", i, action, k.Name(), v)
 		}
 		if holds {
 			out = out.Heavier(c.set)

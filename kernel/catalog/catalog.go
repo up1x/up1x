@@ -53,6 +53,9 @@ type Kind struct {
 	// implementations are the Interfaces that the kind implements, in the
 	// order its Definition lists them.
 	implementations []*Implementation
+	// composition is what install compiled for a kind whose owner is
+	// compose.
+	composition *Composition
 }
 
 // Name returns the kind as group/Kind, a form that never needs anything

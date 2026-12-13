@@ -443,7 +443,7 @@ func (p *Program) Uses() []string {
 }
 
 // ReturnsBool reports whether the expression gives a bool, or a dyn value,
-// which EvalBool checks when it runs.
+// whose type its caller checks when it runs.
 func (p *Program) ReturnsBool() bool {
 	return p.out.Kind() == types.BoolKind || p.out.Kind() == types.DynKind
 }
@@ -499,7 +499,8 @@ type Attribute []string
 
 // Eval evaluates the expression with vars, the values of its variables in
 // the value model. The values under each of the attributes unknown are not
-// known yet: an expression that needs one of them gives the value that
+// known yet, and so is each value inside vars that stands for a value not
+// known yet (see Unknown): an expression that needs one of them gives the value that
 // stands for a value not known yet (see Unknown), and one that does not
 // gives its value. An expression that goes over the cost limit gives an
 // error that wraps ErrCostLimit.
@@ -519,19 +520,6 @@ func (p *Program) Eval(vars map[string]any, unknown ...Attribute) (any, error) {
 		return unknownValue(trails(u)), nil
 	}
 	return fromCEL(out)
-}
-
-// EvalBool evaluates an expression that gives a bool.
-func (p *Program) EvalBool(vars map[string]any) (bool, error) {
-	v, err := p.Eval(vars)
-	if err != nil {
-		return false, err
-	}
-	b, ok := v.(bool)
-	if !ok {
-		return false, fmt.Errorf("expression gives %T, not a bool", v)
-	}
-	return b, nil
 }
 
 func (p *Program) activation(vars map[string]any, unknown []Attribute) (cel.Activation, error) {
@@ -558,7 +546,42 @@ func (p *Program) activation(vars map[string]any, unknown []Attribute) (cel.Acti
 		}
 		patterns = append(patterns, pat)
 	}
+	for _, name := range sortedKeys(vars) {
+		if _, ok := p.vars[name]; ok {
+			markers(vars[name], name, nil, &patterns)
+		}
+	}
 	return cel.PartialVars(native, patterns...)
+}
+
+// markers adds to patterns the attribute of each value inside v, the value
+// of the variable name at the qualifiers path, that stands for a value not
+// known yet, so that the value it stands for is not known either. A
+// qualifier is a member name or an array index.
+func markers(v any, name string, path []any, patterns *[]*cel.AttributePatternType) {
+	if _, ok := Unknown(v); ok {
+		pat := cel.AttributePattern(name)
+		for _, q := range path {
+			switch x := q.(type) {
+			case string:
+				pat = pat.QualString(x)
+			case int64:
+				pat = pat.QualInt(x)
+			}
+		}
+		*patterns = append(*patterns, pat)
+		return
+	}
+	switch val := v.(type) {
+	case map[string]any:
+		for _, k := range sortedKeys(val) {
+			markers(val[k], name, append(slices.Clip(path), k), patterns)
+		}
+	case []any:
+		for i, item := range val {
+			markers(item, name, append(slices.Clip(path), int64(i)), patterns)
+		}
+	}
 }
 
 // trails returns the attributes that the unknown value u depends on.

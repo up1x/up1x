@@ -328,7 +328,7 @@ func TestSpecsAreTypedByTheirSchema(t *testing.T) {
 		t.Error("ReturnsBool is true for an int field")
 	}
 	if !mustCompile(t, env, `self.spec.free.x`).ReturnsBool() {
-		t.Error("ReturnsBool is false for a dyn field, which EvalBool checks")
+		t.Error("ReturnsBool is false for a dyn field, whose type is checked when it runs")
 	}
 }
 
@@ -394,5 +394,35 @@ func TestCostLimitLeavesRoomForLargeObjects(t *testing.T) {
 		object.spec.items.all(i, i == null)`
 	if got := mustEval(t, mustCompile(t, env, src), map[string]any{"object": object}); got != true {
 		t.Errorf("got %v, want true", got)
+	}
+}
+
+func TestValuesNotKnownYetInsideVariables(t *testing.T) {
+	t.Parallel()
+	spec := compileSchema(t, `{"type": "object", "properties": {
+		"host": {"type": "string"},
+		"port": {"type": "integer"},
+		"hosts": {"type": "array", "items": {"type": "string"}}
+	}}`)
+	env := expr.TraitsWhen(expr.Options{}, spec)
+	marker := map[string]any{expr.UnknownKey: []any{"db.status.outputs"}}
+	self := map[string]any{
+		"apiVersion": "x.example.com/v1", "kind": "X",
+		"metadata": map[string]any{"name": "a", "uid": "u", "labels": map[string]any{}, "annotations": map[string]any{}},
+		"spec":     map[string]any{"host": marker, "port": json.Number("80"), "hosts": []any{"a", marker}},
+	}
+	vars := map[string]any{"self": self}
+	for src, known := range map[string]bool{
+		`self.spec.host == 'db'`:                       false,
+		`self.spec.port == 80`:                         true,
+		`self.spec.hosts[0] == 'a'`:                    true,
+		`self.spec.hosts[1] == 'b'`:                    false,
+		`self.spec.port == 80 || self.spec.host == ''`: true,
+		`size(self.spec.host) > 0`:                     false,
+	} {
+		got := mustEval(t, mustCompile(t, env, src), vars)
+		if _, isUnknown := expr.Unknown(got); isUnknown == known {
+			t.Errorf("%s = %v; want known %v", src, got, known)
+		}
 	}
 }

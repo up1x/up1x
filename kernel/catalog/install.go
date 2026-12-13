@@ -53,6 +53,7 @@ func Install(project *manifest.Manifest, pkgs []*packages.Package, cfg *userconf
 			in.implements(k)
 		}
 	}
+	in.compositions()
 	in.rootTraits(project)
 	in.warns.Sort()
 	if len(in.errs) > 0 {
