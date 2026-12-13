@@ -175,8 +175,9 @@ func Run(ctx context.Context, opts Options) (err error) {
 		}),
 		Logger: opts.Logger,
 	})
+	secrets := secret.New(secret.Options{Store: s, Dir: loc.Dir, Keyring: opts.Keyring, Logger: opts.Logger})
 	k.invoker = run.NewInvoker(run.InvokerOptions{
-		Store: s, Plugins: k.plugins, Workspace: loc.Workspace,
+		Store: s, Plugins: k.plugins, Workspace: loc.Workspace, Secrets: secrets,
 		OutsideRun: k.outputsChanged, Submit: func(name string) { k.executor.Submit(name) },
 	})
 	k.executor = run.NewExecutor(run.ExecutorOptions{
@@ -185,7 +186,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 	k.api = &api.Server{
 		Store: s, Workspace: k.ws, Executor: k.executor, Owner: owner,
 		Installed: k.current, Install: k.Applied,
-		Secrets: secret.New(secret.Options{Store: s, Dir: loc.Dir, Keyring: opts.Keyring, Logger: opts.Logger}),
+		Secrets: secrets,
 	}
 	if in != nil {
 		k.install(in)

@@ -56,6 +56,8 @@ feature that both sides have not announced. A plugin may leave
 | plugin → kernel | `run/log` | notification | [`run-log.params`](run-log.params.schema.json) | |
 | plugin → kernel | `run/progress` | notification | [`run-progress.params`](run-progress.params.schema.json) | |
 | plugin → kernel | `object/status` | request | [`object-status.params`](object-status.params.schema.json) | [`object-status.result`](object-status.result.schema.json) |
+| plugin → kernel | `secret/resolve` | request | [`secret-resolve.params`](secret-resolve.params.schema.json) | [`secret-resolve.result`](secret-resolve.result.schema.json) |
+| plugin → kernel | `secret/mask` | request | [`secret-mask.params`](secret-mask.params.schema.json) | [`empty`](empty.schema.json) |
 
 After answering `shutdown` the plugin exits. A plugin that has not exited
 10 seconds after `shutdown` is killed.
@@ -98,6 +100,47 @@ reason `InvalidOutput`. A `runToken`, when given, must be live on the
 calling instance. The write is a compare-and-swap on the stored object,
 retried by the kernel; the answer carries the new `resourceVersion`.
 
+### secret/resolve
+
+`secret/resolve` gives the plugin of a Run the value of the key of a
+Secret, named `{secret, key}` as a spec writes the reference. It is
+answered only with a `runToken` live on the calling instance, so only
+during an invoke, and only for a reference that one of these holds:
+
+- the effective spec of the target of the Run, in a field whose
+  `x-up1x-ref` is the kind Secret;
+- the effective spec of an object that the target refers to directly
+  through a field with `x-up1x-ref`, a slot included, in such a field of
+  that object. One hop only: what that object refers to does not count.
+
+A Secret that no such field refers to is refused, even when it exists.
+The value is added to the mask of the Run before it is given
+([`../secrets.md`](../secrets.md)), and every call, given or refused, is
+recorded in the audit log without the value ([`../store.md`](../store.md)).
+
+| Case | Code | Reason |
+| --- | --- | --- |
+| `runToken` not live on the instance | -32010 | `InvalidRunToken` |
+| reference held by none of these fields | -32010 | `SecretNotReferenced` |
+| reference held only by a field marked `x-up1x-privilege-secret` | -32010 | `PrivilegeSecret` |
+| no Secret of that name | -32019 | `SecretNotFound` |
+| key the Secret does not declare | -32019 | `SecretKeyNotDeclared` |
+| key without a value | -32019 | `SecretValueNotSet` |
+| Secret whose value lives in a secret source | -32603 | `SecretSourceNotSupported` |
+| the key of the store cannot be read | -32603 | `SecretKeyUnavailable` |
+
+A field marked `x-up1x-privilege-secret` holds the password of a
+privilege, which only the Run that needs it may resolve; no Run can yet.
+A key that a Secret no longer declares is refused even when the store
+still holds a value written for it. Values from a secret source arrive
+in a later version.
+
+### secret/mask
+
+`secret/mask` adds values derived from secrets, such as a token made
+from a resolved password, to the mask of the Run, with the same
+`runToken` rule. An empty string is ignored.
+
 `action/invoke` does not yet carry `checkpoint`, `answers`, `approvedPlan`
 or the paths of `up1x-dir` copies; they arrive with the features that need
 them.
@@ -113,7 +156,6 @@ them:
 | `source/start`, `source/stop`, `event/emit` | event sources |
 | `run/checkpoint` | orchestrators |
 | `object/get`, `object/list`, `object/watch` | reading objects from plugins |
-| `secret/resolve`, `secret/mask` | secrets |
 | `blob/get` | files and folders in specs |
 | `input/request` | questions from plugins |
 | `run/create` | Runs created by plugins |

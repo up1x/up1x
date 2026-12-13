@@ -96,8 +96,16 @@ answer is recorded without its value. It also records each value written
 to a Secret: who wrote it, through which surface, the Secret in
 `target` with its `namespace`, and in `secretValue.key` the key, never
 the value ([`secrets.md`](secrets.md)); such an entry names no Run and is
-never privileged. Traits are recorded complete: a trait the Action leaves
-out is recorded as its most dangerous value.
+never privileged. Each call of `secret/resolve` by the plugin of a Run,
+granted or refused, adds an entry of that Run with `secretResolve`: the
+Secret and key, the field of the target that holds the reference or, for
+a reference one hop away, the field of the target in `viaField`, the
+object it refers to in `via` and the field of that object in `field`,
+and `refused` with the reason when no value was given; never the value
+([`secrets.md`](secrets.md)). Traits are recorded complete: a trait the
+Action leaves out is recorded as its most dangerous value. What an entry
+holds that a plugin wrote, such as the message of an error, is masked
+first.
 
 Entries are numbered in the order they are added and cannot be changed
 or replaced. An entry is kept for 90 days. The log is exported as JSON

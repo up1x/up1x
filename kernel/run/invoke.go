@@ -21,6 +21,7 @@ import (
 	"github.com/up1x/up1x/kernel/plugin"
 	"github.com/up1x/up1x/kernel/render"
 	"github.com/up1x/up1x/kernel/schema"
+	"github.com/up1x/up1x/kernel/secret"
 	"github.com/up1x/up1x/kernel/store"
 	"github.com/up1x/up1x/kernel/value"
 )
@@ -74,7 +75,10 @@ type InvokerOptions struct {
 	// Workspace is the live workspace folder, sent to host-env plugins.
 	Workspace string
 	// Follow gets what ephemeral Runs write; nil drops it.
-	Follow      Follower
+	Follow Follower
+	// Secrets opens the values of Secrets for secret/resolve; nil refuses
+	// every resolve.
+	Secrets     SecretValues
 	Now         func() time.Time
 	CancelGrace time.Duration
 }
@@ -88,6 +92,9 @@ type Invoker struct {
 	mu     sync.Mutex
 	tokens map[string]*binding
 	byRun  map[string]*binding
+	// maskers holds the Masker of each Run that is invoked or may be
+	// invoked again.
+	maskers map[string]*secret.Masker
 }
 
 // binding ties a runToken to one Run and one instance.
@@ -97,10 +104,17 @@ type binding struct {
 	runUID   string
 	instance *plugin.Instance
 	logs     kinds.Logs
+	// target is the target of the Run as the invoke sent it.
+	target target
+	// masker masks the secrets of the Run in all it writes.
+	masker *secret.Masker
 
 	mu        sync.Mutex
 	cancelled string // the reason sent with action/cancel, if any
 	progress  plugin.ProgressParams
+	// partial holds, per stream, the end of the log after its last line
+	// end, which is masked and written once its line is complete.
+	partial map[string]string
 	// answered is closed once the plugin answered action/invoke or the
 	// call ended.
 	answered chan struct{}
@@ -117,7 +131,7 @@ func NewInvoker(opts InvokerOptions) *Invoker {
 	if opts.Follow == nil {
 		opts.Follow = func(string, string, string) {}
 	}
-	iv := &Invoker{opts: opts, tokens: map[string]*binding{}, byRun: map[string]*binding{}}
+	iv := &Invoker{opts: opts, tokens: map[string]*binding{}, byRun: map[string]*binding{}, maskers: map[string]*secret.Masker{}}
 	iv.catalog.Store(opts.Catalog)
 	return iv
 }
@@ -210,6 +224,7 @@ func (iv *Invoker) Invoke(ctx context.Context, name string) (Created, error) {
 	}
 	if c.Spec.DryRun {
 		plan, callErr := iv.callPlan(ctx, b, params, timeout)
+		iv.flushLog(ctx, b)
 		err = iv.opts.Store.Tx(ctx, func(tx *store.Tx) error {
 			var err error
 			if c, err = Get(ctx, tx, name); err != nil {
@@ -220,9 +235,11 @@ func (iv *Invoker) Invoke(ctx context.Context, name string) (Created, error) {
 			}
 			return iv.finishPlan(ctx, tx, &c, b, plan, callErr)
 		})
+		iv.forgetEnded(c, err)
 		return c, err
 	}
 	res, callErr := iv.call(ctx, b, params, timeout)
+	iv.flushLog(ctx, b)
 
 	var forwarded []string
 	if hostEnv {
@@ -239,7 +256,15 @@ func (iv *Invoker) Invoke(ctx context.Context, name string) (Created, error) {
 		c.Status.ForwardedEnv = forwarded
 		return iv.finish(ctx, tx, &c, tg, b, res, callErr)
 	})
+	iv.forgetEnded(c, err)
 	return c, err
+}
+
+// forgetEnded drops the Masker of the Run c once an invoke left it final.
+func (iv *Invoker) forgetEnded(c Created, err error) {
+	if err == nil && c.Status.Phase.Final() {
+		iv.forgetMasker(c.Record.Object.Metadata.Name)
+	}
 }
 
 // Plan asks the plugin of the Run named name, which has not ended, what its
@@ -266,7 +291,40 @@ func (iv *Invoker) Plan(ctx context.Context, name string) (map[string]any, error
 	params, timeout, _ := iv.params(c, tg, b, inst)
 	release := inst.Hold()
 	defer release()
-	return iv.callPlan(ctx, b, params, timeout)
+	plan, err := iv.callPlan(ctx, b, params, timeout)
+	iv.flushLog(ctx, b)
+	// The plan is for an approval; the invoke that may follow resolves
+	// what it needs again.
+	iv.forgetMasker(name)
+	if err != nil {
+		return nil, maskError(b.masker, err)
+	}
+	return plan, nil
+}
+
+// maskError returns err with the secrets of the Run masked in what the
+// plugin wrote into it.
+func maskError(m *secret.Masker, err error) error {
+	if e, ok := errors.AsType[*jsonrpc.Error](err); ok {
+		return maskRPC(m, e)
+	}
+	return err
+}
+
+// maskRPC returns a copy of e with the secrets masked in its message, its
+// reason and its details.
+func maskRPC(m *secret.Masker, e *jsonrpc.Error) *jsonrpc.Error {
+	out := *e
+	out.Message = m.Text(e.Message)
+	if e.Data != nil {
+		d := *e.Data
+		d.Reason = m.String(d.Reason)
+		if d.Details != nil {
+			d.Details = m.Value(d.Details)
+		}
+		out.Data = &d
+	}
+	return &out
 }
 
 // read reads the Run named name and its target, and checks the Run with
@@ -297,7 +355,7 @@ func (iv *Invoker) open(ctx context.Context, c Created, tg target, ok func(Creat
 	if err != nil {
 		return nil, nil, &StartError{Run: name, Err: err}
 	}
-	b, err := iv.bind(name, c.Record.Object.Metadata.UID, inst, tg.action.Logs)
+	b, err := iv.bind(name, c.Record.Object.Metadata.UID, inst, tg)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -366,7 +424,7 @@ func (iv *Invoker) callPlan(ctx context.Context, b *binding, params plugin.Invok
 	if err := CheckPlan(plan); err != nil {
 		return nil, err
 	}
-	return plan, nil
+	return b.masker.Map(plan), nil
 }
 
 // finishPlan writes how the dry run of c ended.
@@ -376,6 +434,9 @@ func (iv *Invoker) finishPlan(ctx context.Context, tx *store.Tx, c *Created, b *
 	cancelled := b.cancelled
 	b.mu.Unlock()
 	rpcErr, isRPC := errors.AsType[*jsonrpc.Error](callErr)
+	if isRPC {
+		rpcErr = maskRPC(b.masker, rpcErr)
+	}
 	kerr, isKernel := errors.AsType[*Error](callErr)
 	switch {
 	case callErr == nil:
@@ -392,14 +453,14 @@ func (iv *Invoker) finishPlan(ctx context.Context, tx *store.Tx, c *Created, b *
 	case isRPC:
 		return failWith(ctx, tx, c, rpcErr, now)
 	case isKernel:
-		if err := c.Advance(Failed, "", kerr.Message, now); err != nil {
+		if err := c.Advance(Failed, "", b.masker.Text(kerr.Message), now); err != nil {
 			return err
 		}
 		c.Status.Error.Code, c.Status.Error.Reason = kerr.Code, kerr.Reason
 		return c.Save(ctx, tx)
 	}
 	// A dry run changes nothing, so one that did not finish simply failed.
-	if err := c.Advance(Failed, "", "the dry run did not finish: "+callErr.Error(), now); err != nil {
+	if err := c.Advance(Failed, "", b.masker.Text("the dry run did not finish: "+callErr.Error()), now); err != nil {
 		return err
 	}
 	return c.Save(ctx, tx)
@@ -496,13 +557,16 @@ func (iv *Invoker) finish(ctx context.Context, tx *store.Tx, c *Created, tg targ
 	cancelled := b.cancelled
 	b.mu.Unlock()
 	rpcErr, isRPC := errors.AsType[*jsonrpc.Error](callErr)
+	if isRPC {
+		rpcErr = maskRPC(b.masker, rpcErr)
+	}
 	// A plugin that stopped at the deadline of the invoke, before the
 	// kernel sent action/cancel, also answers Cancelled: that is a timeout.
 	stopped := isRPC && rpcErr.Data != nil && rpcErr.Data.Reason == plugin.ReasonCancelled
 	switch {
 	case callErr == nil:
 		if err := checkOutputs(res.Outputs, tg.kind.Outputs(c.Spec.Action)); err != nil {
-			msg := fmt.Sprintf("plugin returned invalid outputs: %v; the action may already have taken effect in the tool, so the Run is not retried", err)
+			msg := b.masker.Text(fmt.Sprintf("plugin returned invalid outputs: %v; the action may already have taken effect in the tool, so the Run is not retried", err))
 			if err := c.Advance(Failed, "", msg, now); err != nil {
 				return err
 			}
@@ -510,7 +574,7 @@ func (iv *Invoker) finish(ctx context.Context, tx *store.Tx, c *Created, tg targ
 			c.Status.Error.Code = int(jsonrpc.CodeInvalidInput)
 			return c.Save(ctx, tx)
 		}
-		c.Status.Outputs = iv.storedOutputs(b, res.Outputs)
+		c.Status.Outputs = iv.storedOutputs(b, b.masker.Map(res.Outputs))
 		if err := c.Advance(Succeeded, "", "", now); err != nil {
 			return err
 		}
@@ -532,7 +596,7 @@ func (iv *Invoker) finish(ctx context.Context, tx *store.Tx, c *Created, tg targ
 	// kernel is stopping: nobody knows what the action did.
 	msg := "the outcome of the invoke is unknown"
 	if callErr != nil {
-		msg += ": " + callErr.Error()
+		msg += ": " + b.masker.Text(callErr.Error())
 	}
 	event := Lost
 	if cancelled == plugin.ReasonCancelled {
@@ -655,20 +719,24 @@ func keepResult(ctx context.Context, tx *store.Tx, key object.Key, c *Created, n
 }
 
 // bind makes a new runToken for the Run named name on inst.
-func (iv *Invoker) bind(name, uid string, inst *plugin.Instance, logs kinds.Logs) (*binding, error) {
+func (iv *Invoker) bind(name, uid string, inst *plugin.Instance, tg target) (*binding, error) {
 	raw := make([]byte, 16)
 	if _, err := rand.Read(raw); err != nil {
 		return nil, fmt.Errorf("make run token: %w", err)
 	}
 	b := &binding{
 		token: base64.RawURLEncoding.EncodeToString(raw), run: name, runUID: uid,
-		instance: inst, logs: logs, answered: make(chan struct{}),
+		instance: inst, logs: tg.action.Logs, target: tg, answered: make(chan struct{}),
 	}
 	iv.mu.Lock()
 	defer iv.mu.Unlock()
 	if iv.byRun[name] != nil {
 		return nil, fmt.Errorf("invoke run %s: it is being invoked already", name)
 	}
+	if iv.maskers[name] == nil {
+		iv.maskers[name] = secret.NewMasker()
+	}
+	b.masker = iv.maskers[name]
 	iv.tokens[b.token] = b
 	iv.byRun[name] = b
 	return b, nil

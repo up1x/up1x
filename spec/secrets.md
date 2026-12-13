@@ -27,6 +27,38 @@ agent may write values; the entry names the agent.
 
 Values go with their Secret: deleting the Secret deletes them.
 
+## Resolving a value
+
+Only the plugin of a Run gets a value, with `secret/resolve`, and only of
+a key that the target of the Run or an object it refers to directly
+refers to ([`protocol/README.md`](protocol/README.md)). Each call, given
+or refused, is recorded in the audit log without the value.
+
+## Masking
+
+Each Run has one mask: the values its plugin resolved, and the values it
+added with `secret/mask`, such as a token made from a password. The mask
+lasts as long as the Run may be invoked again. Before the kernel writes
+or passes on what the Run produced, it replaces each masked value with
+the marker `***`. That covers its log (also when the action's logs are
+`ephemeral` and only go to clients that follow the Run), its progress,
+its outputs, its plan, the statuses its plugin writes with
+`object/status`, the message, reason and details of its error, and what
+its audit entries hold of them.
+
+Masking works on strings as decoded from JSON, never on the names of
+members, which stay as they are. In each string a masked value is found
+as it is, in standard and URL base64 with and without padding,
+percent-encoded (as a query and as a path), and escaped as in a JSON
+string. Where several forms start at the same place, the longest is
+replaced. A log is masked line by line: a line is written once its line
+end arrives, or once it holds 64 KiB, so a value sent in pieces is
+masked as well.
+
+A value shorter than 6 characters is masked only where a whole string,
+or a whole line of a log, is that value, so that it does not mask pieces
+of words.
+
 ## Encryption
 
 Each value is encrypted with AES-256-GCM under the key of the store, with

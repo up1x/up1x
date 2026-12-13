@@ -62,6 +62,11 @@ type AuditEntry struct {
 	// SecretValue records a value written to the Secret that Target names,
 	// without the value.
 	SecretValue *AuditSecretValue `json:"secretValue,omitzero"`
+
+	// SecretResolve records a value of a Secret that the plugin of the Run
+	// asked for, granted or refused, with where the reference to it was
+	// found. It never holds the value.
+	SecretResolve *AuditSecretResolve `json:"secretResolve,omitzero"`
 }
 
 // AuditTarget is the object a Run acts on.
@@ -93,6 +98,25 @@ type AuditAnswer struct {
 // Secret. It never holds the value.
 type AuditSecretValue struct {
 	Key string `json:"key"`
+}
+
+// AuditSecretResolve records a call of secret/resolve by the plugin of a
+// Run: the reference it named, and the chain from the target of the Run to
+// the field that holds it. It never holds the value.
+type AuditSecretResolve struct {
+	Secret string `json:"secret"`
+	Key    string `json:"key"`
+	// Via is the object that the target refers to and whose spec holds
+	// the reference, and ViaField the field of the target that refers to
+	// it. Both are empty when the target holds the reference itself.
+	Via      *AuditTarget `json:"via,omitzero"`
+	ViaField string       `json:"viaField,omitzero"`
+	// Field is the JSON Pointer of the field that holds the reference, in
+	// the spec of Via or else of the target. It is empty when no field
+	// holds it.
+	Field string `json:"field,omitzero"`
+	// Refused is the reason the value was not given, if it was not.
+	Refused string `json:"refused,omitzero"`
 }
 
 // AuditFilter selects the entries that ExportAudit writes.

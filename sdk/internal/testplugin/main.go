@@ -29,6 +29,19 @@
 //	            {"n": 9007199254740993}
 //	stale       writes a status with the runToken of the previous Run this
 //	            program served, which is dead
+//	secret      resolves each reference of inputs.refs, failing as the
+//	            kernel refuses; then registers inputs.mask through
+//	            secret/mask, writes inputs.lines to stdout, inputs.progress
+//	            as progress and inputs.status as the status of the target,
+//	            and outputs inputs.outputs, or fails with inputs.fail as
+//	            the message. In all these strings, keys of outputs
+//	            included, {v} is the first value resolved, {b64} and
+//	            {b64raw} it in standard base64 with and without padding,
+//	            {url} and {urlraw} in URL base64, {pct} percent-encoded
+//	            {json} escaped as in a JSON string, and {auth} user:{v}
+//	            in standard base64
+//	stalesecret resolves inputs.refs with the runToken of the previous Run
+//	            this program served, which is dead
 //	env         outputs the environment as {"env": {...}}
 //	procstatus  outputs the lines of /proc/self/status as {"status": "..."}
 package main
@@ -37,11 +50,13 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -208,13 +223,10 @@ func act(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
 		return writeStatus(ctx, r)
 	case "stale":
 		return writeStale(ctx, old)
+	case "secret", "stalesecret":
+		return useSecret(ctx, old, r)
 	case "env":
-		env := map[string]any{}
-		for _, kv := range os.Environ() {
-			k, v, _ := strings.Cut(kv, "=")
-			env[k] = v
-		}
-		return &sdk.Result{Outputs: map[string]any{"env": env, "workspace": r.Workspace}}, nil
+		return environment(r), nil
 	case "procstatus":
 		data, err := os.ReadFile("/proc/self/status")
 		if err != nil {
@@ -287,4 +299,131 @@ func what(r *sdk.Request) string {
 	}
 	do, _ := r.Inputs["do"].(string)
 	return do
+}
+
+// resolveAll resolves the references of r.Inputs["refs"] and returns their
+// values.
+func resolveAll(ctx context.Context, r *sdk.Request) ([]string, error) {
+	refs, _ := r.Inputs["refs"].([]any)
+	var out []string
+	for _, item := range refs {
+		ref, ok := sdk.SecretRefOf(item)
+		if !ok {
+			return nil, &sdk.Error{Code: sdk.CodeInvalidInput, Reason: "BadRef", Message: fmt.Sprintf("not a reference: %v", item)}
+		}
+		v, err := r.ResolveSecret(ctx, ref)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	return out, nil
+}
+
+// environment outputs the environment of the plugin and the workspace it
+// was sent.
+func environment(r *sdk.Request) *sdk.Result {
+	env := map[string]any{}
+	for _, kv := range os.Environ() {
+		k, v, _ := strings.Cut(kv, "=")
+		env[k] = v
+	}
+	return &sdk.Result{Outputs: map[string]any{"env": env, "workspace": r.Workspace}}
+}
+
+// useSecret does what the behaviors secret and stalesecret say; old is the
+// previous Run this program served.
+func useSecret(ctx context.Context, old, r *sdk.Request) (*sdk.Result, error) {
+	if r.Inputs["do"] == "stalesecret" {
+		return resolveStale(ctx, old, r)
+	}
+	values, err := resolveAll(ctx, r)
+	if err != nil {
+		return nil, err
+	}
+	v := ""
+	if len(values) > 0 {
+		v = values[0]
+	}
+	quoted, _ := jsonv2.Marshal(v)
+	fill := strings.NewReplacer(
+		"{v}", v,
+		"{b64}", base64.StdEncoding.EncodeToString([]byte(v)),
+		"{b64raw}", base64.RawStdEncoding.EncodeToString([]byte(v)),
+		"{url}", base64.URLEncoding.EncodeToString([]byte(v)),
+		"{urlraw}", base64.RawURLEncoding.EncodeToString([]byte(v)),
+		"{pct}", url.QueryEscape(v),
+		"{json}", string(quoted[1:len(quoted)-1]),
+		"{auth}", base64.StdEncoding.EncodeToString([]byte("user:"+v)),
+	).Replace
+	if masks, ok := r.Inputs["mask"].([]any); ok {
+		var list []string
+		for _, m := range masks {
+			s, _ := m.(string)
+			list = append(list, fill(s))
+		}
+		if err := r.Mask(ctx, list...); err != nil {
+			return nil, err
+		}
+	}
+	lines, _ := r.Inputs["lines"].([]any)
+	for _, l := range lines {
+		s, _ := l.(string)
+		if err := r.Log("stdout", fill(s)+"\n"); err != nil {
+			return nil, err
+		}
+	}
+	if p, ok := r.Inputs["progress"].(string); ok {
+		if err := r.Progress(fill(p), 50); err != nil {
+			return nil, err
+		}
+	}
+	if st, ok := r.Inputs["status"].(map[string]any); ok {
+		if _, err := r.SetStatus(ctx, r.Object.Ref(), fillValue(st, fill).(map[string]any)); err != nil {
+			return nil, err
+		}
+	}
+	if msg, ok := r.Inputs["fail"].(string); ok {
+		return nil, &sdk.Error{Code: sdk.CodeInvalidInput, Reason: "FailedOnPurpose", Message: fill(msg), Details: map[string]any{"said": fill(msg)}}
+	}
+	out, _ := r.Inputs["outputs"].(map[string]any)
+	if out == nil {
+		return &sdk.Result{}, nil
+	}
+	return &sdk.Result{Outputs: fillValue(out, fill).(map[string]any)}, nil
+}
+
+// fillValue returns v with fill applied to every string, keys of objects
+// included.
+func fillValue(v any, fill func(string) string) any {
+	switch x := v.(type) {
+	case string:
+		return fill(x)
+	case map[string]any:
+		out := map[string]any{}
+		for k, e := range x {
+			out[fill(k)] = fillValue(e, fill)
+		}
+		return out
+	case []any:
+		out := make([]any, len(x))
+		for i, e := range x {
+			out[i] = fillValue(e, fill)
+		}
+		return out
+	}
+	return v
+}
+
+// resolveStale resolves the references of r with the runToken of old, the
+// previous Run this program served.
+func resolveStale(ctx context.Context, old, r *sdk.Request) (*sdk.Result, error) {
+	if old == nil {
+		return nil, &sdk.Error{Code: sdk.CodeInvalidInput, Reason: "NoPreviousRun", Message: "no previous run"}
+	}
+	old.Inputs = r.Inputs
+	if _, err := resolveAll(ctx, old); err != nil {
+		return nil, err
+	}
+	return &sdk.Result{}, nil
 }

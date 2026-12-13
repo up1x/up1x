@@ -182,3 +182,40 @@ func (p *Prepared) reference(ctx context.Context, via, at string, ref ObjectRef,
 	}
 	return out
 }
+
+// SecretRef is a reference to the key of a Secret in an effective spec.
+type SecretRef struct {
+	// Path is the JSON Pointer of the field within the spec.
+	Path   string
+	Secret string
+	Key    string
+	// Privilege reports a field marked x-up1x-privilege-secret: the
+	// password of a privilege, which only the Run that needs it resolves.
+	Privilege bool
+}
+
+// SecretRefs returns the references to keys of Secrets that the fields of
+// spec, an effective spec of the kind k, hold, in the order of the fields.
+// Only fields whose x-up1x-ref is the kind Secret count; a value of such a
+// field that is not {secret, key} is none.
+func SecretRefs(k *catalog.Kind, spec map[string]any) []SecretRef {
+	if k == nil || k.Schema == nil {
+		return nil
+	}
+	var out []SecretRef
+	walk(k.Schema.Root(), spec, "", func(n schema.Node, v any, ptr string) bool {
+		d, ok := refSpec(n)
+		if !ok {
+			return true
+		}
+		if d.kind == secretKind && isSecretRef(v) {
+			m := v.(map[string]any)
+			out = append(out, SecretRef{
+				Path: ptr, Secret: m["secret"].(string), Key: m["key"].(string),
+				Privilege: n.Flag(catalog.KeywordPrivilegeSecret),
+			})
+		}
+		return false
+	})
+	return out
+}

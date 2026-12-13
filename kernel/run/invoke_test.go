@@ -92,11 +92,22 @@ type invokeOptions struct {
 	config      map[string]any
 	permissions []string
 	cancelGrace time.Duration
+	// files replace invokeFiles, and actions the actions of the Widget the
+	// test plugin serves.
+	files   map[string]string
+	actions []string
+	// secrets, when set, gives what opens the values of Secrets in the
+	// store of the env.
+	secrets func(*store.Store) run.SecretValues
 }
 
 func newInvokeEnv(t *testing.T, o invokeOptions) *invokeEnv {
 	t.Helper()
-	ws := kerneltest.Install(t, invokeFiles())
+	files := o.files
+	if files == nil {
+		files = invokeFiles()
+	}
+	ws := kerneltest.Install(t, files)
 	objs := kerneltest.NewObjects(ws.Catalog)
 	e := &invokeEnv{
 		t: t, ws: ws, objects: objs,
@@ -109,8 +120,15 @@ func newInvokeEnv(t *testing.T, o invokeOptions) *invokeEnv {
 	}
 	cfg["kinds"] = []string{"Widget"}
 	cfg["actions"] = []string{"run", "read", "keep", "quiet", "slow"}
+	if o.actions != nil {
+		cfg["actions"] = o.actions
+	}
 	e.program = kerneltest.TestPlugin(t, testPlugin, cfg)
 	gadgets := kerneltest.TestPlugin(t, testPlugin, map[string]any{"kinds": []string{"Gadget"}})
+	var secrets run.SecretValues
+	if o.secrets != nil {
+		secrets = o.secrets(e.store)
+	}
 	var iv *run.Invoker
 	e.plugins = plugin.NewManager(plugin.ManagerOptions{
 		Launcher: plugin.NewLauncher(plugin.LauncherOptions{
@@ -141,6 +159,7 @@ func newInvokeEnv(t *testing.T, o invokeOptions) *invokeEnv {
 			e.mu.Unlock()
 		},
 		CancelGrace: o.cancelGrace,
+		Secrets:     secrets,
 	})
 	e.invoker = iv
 	return e
