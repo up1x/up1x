@@ -1,0 +1,366 @@
+package jsonrpc_test
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"encoding/json/jsontext"
+	"errors"
+	"io"
+	"net"
+	"os"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/up1x/up1x/kernel/jsonrpc"
+	"github.com/up1x/up1x/kernel/value"
+)
+
+// pair returns two connected Conns, both serving until the test ends.
+func pair(t *testing.T, a, b jsonrpc.Options) (left, right *jsonrpc.Conn) {
+	t.Helper()
+	l, r := net.Pipe()
+	a.Closer, b.Closer = l, r
+	left = jsonrpc.New(l, l, a)
+	right = jsonrpc.New(r, r, b)
+	serve(t, left)
+	serve(t, right)
+	return left, right
+}
+
+func serve(t *testing.T, c *jsonrpc.Conn) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = c.Serve(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+}
+
+// raw is the other end of a Conn, driven line by line by the test.
+type raw struct {
+	conn net.Conn
+	r    *bufio.Reader
+}
+
+func rawPair(t *testing.T, opts jsonrpc.Options) (*jsonrpc.Conn, *raw, chan error) {
+	t.Helper()
+	l, r := net.Pipe()
+	opts.Closer = l
+	c := jsonrpc.New(l, l, opts)
+	errs := make(chan error, 1)
+	go func() { errs <- c.Serve(context.Background()) }()
+	t.Cleanup(func() { _ = r.Close() })
+	return c, &raw{conn: r, r: bufio.NewReaderSize(r, 1<<20)}, errs
+}
+
+func (p *raw) send(t *testing.T, line string) {
+	t.Helper()
+	if _, err := io.WriteString(p.conn, line+"\n"); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+}
+
+func (p *raw) recv(t *testing.T) map[string]any {
+	t.Helper()
+	_ = p.conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	line, err := p.r.ReadString('\n')
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	v, err := value.Decode([]byte(line))
+	if err != nil {
+		t.Fatalf("decode %q: %v", line, err)
+	}
+	return v.(map[string]any)
+}
+
+func errorCode(t *testing.T, m map[string]any) string {
+	t.Helper()
+	e, ok := m["error"].(map[string]any)
+	if !ok {
+		t.Fatalf("no error in %v", m)
+	}
+	return string(e["code"].(json.Number))
+}
+
+func echo(_ context.Context, method string, params jsontext.Value) (any, error) {
+	if method == "fail" {
+		return nil, jsonrpc.NewError(jsonrpc.CodeDenied, "NotAllowed", "no")
+	}
+	return map[string]any{"method": method, "params": params}, nil
+}
+
+func TestMessageOverTheSizeLimitClosesTheConnection(t *testing.T) {
+	_, p, errs := rawPair(t, jsonrpc.Options{})
+	big := `{"jsonrpc":"2.0","method":"x","params":{"s":"` +
+		strings.Repeat("a", jsonrpc.MaxMessageSize) + `"}}`
+	go func() { _, _ = io.WriteString(p.conn, big+"\n") }()
+	resp := p.recv(t)
+	if got := errorCode(t, resp); got != "-32700" {
+		t.Errorf("code = %s, want -32700", got)
+	}
+	select {
+	case err := <-errs:
+		if !errors.Is(err, jsonrpc.ErrMessageTooLarge) {
+			t.Errorf("Serve = %v, want ErrMessageTooLarge", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("connection stayed open")
+	}
+}
+
+func TestMessageAtTheSizeLimitIsRead(t *testing.T) {
+	_, p, _ := rawPair(t, jsonrpc.Options{Handler: jsonrpc.HandlerFunc(
+		func(context.Context, string, jsontext.Value) (any, error) { return true, nil })})
+	head := `{"jsonrpc":"2.0","id":1,"method":"x","params":{"s":"`
+	tail := `"}}`
+	line := head + strings.Repeat("a", jsonrpc.MaxMessageSize-len(head)-len(tail)) + tail
+	go func() { _, _ = io.WriteString(p.conn, line+"\n") }()
+	if resp := p.recv(t); resp["result"] != true {
+		t.Errorf("response = %v", resp)
+	}
+}
+
+func TestInvalidTextIsAParseError(t *testing.T) {
+	_, p, _ := rawPair(t, jsonrpc.Options{Handler: jsonrpc.HandlerFunc(echo)})
+	for name, line := range map[string]string{
+		"duplicate name":     `{"jsonrpc":"2.0","id":1,"method":"x","method":"y"}`,
+		"invalid utf-8":      "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"\xff\"}",
+		"unpaired surrogate": `{"jsonrpc":"2.0","id":1,"method":"\ud800"}`,
+		"not json":           `{"jsonrpc":`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			p.send(t, line)
+			resp := p.recv(t)
+			if got := errorCode(t, resp); got != "-32700" {
+				t.Errorf("code = %s, want -32700", got)
+			}
+			if resp["id"] != nil {
+				t.Errorf("id = %v, want null", resp["id"])
+			}
+		})
+	}
+}
+
+func TestBatchesAndMalformedRequestsAreInvalid(t *testing.T) {
+	_, p, _ := rawPair(t, jsonrpc.Options{Handler: jsonrpc.HandlerFunc(echo)})
+	for name, line := range map[string]string{
+		"batch":          `[{"jsonrpc":"2.0","id":1,"method":"x"}]`,
+		"wrong version":  `{"jsonrpc":"1.0","id":1,"method":"x"}`,
+		"unknown member": `{"jsonrpc":"2.0","id":1,"method":"x","extra":1}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			p.send(t, line)
+			if got := errorCode(t, p.recv(t)); got != "-32600" {
+				t.Errorf("code = %s, want -32600", got)
+			}
+		})
+	}
+}
+
+func TestConcurrentCallsInBothDirectionsReachTheirCallers(t *testing.T) {
+	slowEcho := func(_ context.Context, method string, params jsontext.Value) (any, error) {
+		var p struct {
+			N int `json:"n"`
+		}
+		if err := value.Unmarshal(params, &p); err != nil {
+			return nil, err
+		}
+		// Answer out of order so that responses cross requests.
+		time.Sleep(time.Duration(10-p.N%10) * time.Millisecond)
+		return map[string]any{"n": p.N, "side": method}, nil
+	}
+	left, right := pair(t,
+		jsonrpc.Options{Handler: jsonrpc.HandlerFunc(slowEcho)},
+		jsonrpc.Options{Handler: jsonrpc.HandlerFunc(slowEcho)})
+	var wg sync.WaitGroup
+	for i := range 40 {
+		for _, c := range []*jsonrpc.Conn{left, right} {
+			wg.Go(func() {
+				var got struct {
+					N    int    `json:"n"`
+					Side string `json:"side"`
+				}
+				if err := c.Call(t.Context(), "echo", map[string]any{"n": i}, &got); err != nil {
+					t.Errorf("call %d: %v", i, err)
+					return
+				}
+				if got.N != i || got.Side != "echo" {
+					t.Errorf("call %d got %+v", i, got)
+				}
+			})
+		}
+	}
+	wg.Wait()
+}
+
+func TestNumbersAreSentInCanonicalForm(t *testing.T) {
+	c, p, _ := rawPair(t, jsonrpc.Options{})
+	go func() {
+		_ = c.Notify(t.Context(), "n", map[string]any{
+			"max": json.Number("9007199254740991"), "tenth": json.Number("0.10"),
+		})
+	}()
+	_ = p.conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	line, err := p.r.ReadString('\n')
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{"jsonrpc":"2.0","method":"n","params":{"max":9007199254740991,"tenth":0.1}}` + "\n"
+	if line != want {
+		t.Errorf("line = %s, want %s", line, want)
+	}
+}
+
+func TestNumbersWithoutCanonicalFormAreNotSent(t *testing.T) {
+	c, _, _ := rawPair(t, jsonrpc.Options{})
+	err := c.Notify(t.Context(), "n", map[string]any{"n": json.Number("9007199254740993")})
+	if err == nil {
+		t.Fatal("unsafe integer was sent")
+	}
+}
+
+func TestCallTimesOutWithoutWaitingForTheResponse(t *testing.T) {
+	c, p, _ := rawPair(t, jsonrpc.Options{Timeout: 50 * time.Millisecond})
+	go func() { _, _ = p.r.ReadString('\n') }() // read the request, never answer
+	start := time.Now()
+	err := c.Call(t.Context(), "slow", nil, nil)
+	if jsonrpc.CodeOf(err) != jsonrpc.CodeTimeout {
+		t.Fatalf("err = %v, want Timeout", err)
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Errorf("took %v", d)
+	}
+}
+
+func TestErrorsReachTheCaller(t *testing.T) {
+	left, _ := pair(t, jsonrpc.Options{}, jsonrpc.Options{Handler: jsonrpc.HandlerFunc(echo)})
+	err := left.Call(t.Context(), "fail", nil, nil)
+	e, ok := errors.AsType[*jsonrpc.Error](err)
+	if !ok || e.Code != jsonrpc.CodeDenied || e.Reason() != "NotAllowed" {
+		t.Fatalf("err = %v", err)
+	}
+	if err := left.Call(t.Context(), "x", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestHandlerErrorsDoNotLeakTheirText(t *testing.T) {
+	left, _ := pair(t, jsonrpc.Options{}, jsonrpc.Options{Handler: jsonrpc.HandlerFunc(
+		func(context.Context, string, jsontext.Value) (any, error) {
+			return nil, errors.New("open /secret/path: denied")
+		})})
+	err := left.Call(t.Context(), "x", nil, nil)
+	e, ok := errors.AsType[*jsonrpc.Error](err)
+	if !ok || e.Code != jsonrpc.CodeInternalError || strings.Contains(e.Message, "secret") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestUnknownMethodsAreNotFound(t *testing.T) {
+	left, _ := pair(t, jsonrpc.Options{}, jsonrpc.Options{})
+	if code := jsonrpc.CodeOf(left.Call(t.Context(), "nope", nil, nil)); code != jsonrpc.CodeMethodNotFound {
+		t.Errorf("code = %v", code)
+	}
+}
+
+func TestTraceparentTravelsInMetaAndLeavesTheParams(t *testing.T) {
+	type seen struct {
+		tp     string
+		params string
+	}
+	got := make(chan seen, 1)
+	left, _ := pair(t, jsonrpc.Options{}, jsonrpc.Options{Handler: jsonrpc.HandlerFunc(
+		func(ctx context.Context, _ string, params jsontext.Value) (any, error) {
+			got <- seen{jsonrpc.Traceparent(ctx), string(params)}
+			return nil, nil
+		})})
+	const tp = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+	ctx := jsonrpc.WithTraceparent(t.Context(), tp)
+	if err := left.Call(ctx, "x", map[string]any{"a": 1}, nil); err != nil {
+		t.Fatal(err)
+	}
+	s := <-got
+	if s.tp != tp || s.params != `{"a":1}` {
+		t.Errorf("seen %+v", s)
+	}
+	// A message without _meta is accepted too.
+	if err := left.Call(t.Context(), "x", map[string]any{"a": 1}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if s := <-got; s.tp != "" || s.params != `{"a":1}` {
+		t.Errorf("seen %+v", s)
+	}
+}
+
+func TestNotificationsAreHandledInOrder(t *testing.T) {
+	var mu sync.Mutex
+	var order []int
+	done := make(chan struct{})
+	left, _ := pair(t, jsonrpc.Options{}, jsonrpc.Options{Handler: jsonrpc.HandlerFunc(
+		func(_ context.Context, _ string, params jsontext.Value) (any, error) {
+			var p struct {
+				N int `json:"n"`
+			}
+			_ = value.Unmarshal(params, &p)
+			mu.Lock()
+			order = append(order, p.N)
+			if len(order) == 100 {
+				close(done)
+			}
+			mu.Unlock()
+			return nil, nil
+		})})
+	for i := range 100 {
+		if err := left.Notify(t.Context(), "log", map[string]any{"n": i}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	<-done
+	for i, n := range order {
+		if n != i {
+			t.Fatalf("order = %v", order)
+		}
+	}
+}
+
+func TestCallsFailOnceTheConnectionCloses(t *testing.T) {
+	c, p, errs := rawPair(t, jsonrpc.Options{})
+	result := make(chan error, 1)
+	go func() { result <- c.Call(t.Context(), "x", nil, nil) }()
+	if _, err := p.r.ReadString('\n'); err != nil {
+		t.Fatal(err)
+	}
+	_ = p.conn.Close()
+	if err := <-result; !errors.Is(err, jsonrpc.ErrClosed) {
+		t.Errorf("call = %v, want ErrClosed", err)
+	}
+	if err := <-errs; err != nil {
+		t.Logf("Serve: %v", err)
+	}
+	if err := c.Call(t.Context(), "x", nil, nil); !errors.Is(err, jsonrpc.ErrClosed) {
+		t.Errorf("call after close = %v", err)
+	}
+}
+
+func TestErrorDataExampleFitsErrorData(t *testing.T) {
+	data, err := os.ReadFile("../../spec/protocol/examples/error-data.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var d jsonrpc.ErrorData
+	if err := value.Unmarshal(data, &d); err != nil {
+		t.Fatal(err)
+	}
+	if d.Reason == "" || !d.Retryable || d.Details == nil {
+		t.Errorf("data = %+v", d)
+	}
+}

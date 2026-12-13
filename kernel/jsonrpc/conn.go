@@ -1,0 +1,371 @@
+package jsonrpc
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json/jsontext"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"strconv"
+	"sync"
+	"time"
+
+	"github.com/up1x/up1x/kernel/jcs"
+	"github.com/up1x/up1x/kernel/value"
+)
+
+// MaxMessageSize is the largest message, in bytes without the line end, that
+// a Conn reads or writes.
+const MaxMessageSize = 16 << 20
+
+// DefaultTimeout bounds a call whose context has no deadline.
+const DefaultTimeout = 30 * time.Second
+
+// Handler answers the requests and notifications that the other end sends.
+//
+// For a request, the result is sent back as the result member; an *Error
+// is sent as it is, and any other error as CodeInternalError without its
+// text. For a notification the result is dropped.
+//
+// Requests are handled concurrently, each in its own goroutine. Notifications
+// are handled one at a time, in the order they arrive, on the goroutine that
+// reads the connection: a notification handler must not wait for a call on
+// the same connection.
+type Handler interface {
+	Handle(ctx context.Context, method string, params jsontext.Value) (any, error)
+}
+
+// HandlerFunc adapts a function to Handler.
+type HandlerFunc func(ctx context.Context, method string, params jsontext.Value) (any, error)
+
+// Handle calls f.
+func (f HandlerFunc) Handle(ctx context.Context, method string, params jsontext.Value) (any, error) {
+	return f(ctx, method, params)
+}
+
+// Options configure a Conn.
+type Options struct {
+	// Handler answers what the other end sends. Nil answers every request
+	// with CodeMethodNotFound.
+	Handler Handler
+	// Closer, when set, is closed once Serve returns, which ends the
+	// connection for the other end too.
+	Closer io.Closer
+	// Timeout bounds a call whose context has no deadline. Zero means
+	// DefaultTimeout.
+	Timeout time.Duration
+	// Logger receives messages that cannot be answered, such as a response
+	// to no call. Nil discards them.
+	Logger *slog.Logger
+}
+
+// Conn is a JSON-RPC 2.0 connection over a reader and a writer.
+type Conn struct {
+	r    io.Reader
+	opts Options
+
+	writeMu sync.Mutex
+	w       io.Writer
+
+	mu      sync.Mutex
+	nextID  int64
+	pending map[int64]chan *message
+	closed  bool
+	done    chan struct{}
+	err     error
+}
+
+// New returns a connection that reads messages from r and writes them to w.
+// Nothing is read until Serve is called.
+func New(r io.Reader, w io.Writer, opts Options) *Conn {
+	if opts.Timeout == 0 {
+		opts.Timeout = DefaultTimeout
+	}
+	if opts.Logger == nil {
+		opts.Logger = slog.New(slog.DiscardHandler)
+	}
+	return &Conn{
+		r:       r,
+		w:       w,
+		opts:    opts,
+		pending: map[int64]chan *message{},
+		done:    make(chan struct{}),
+	}
+}
+
+// message is a request, a notification or a response.
+type message struct {
+	JSONRPC string         `json:"jsonrpc"`
+	ID      jsontext.Value `json:"id,omitzero"`
+	Method  string         `json:"method,omitzero"`
+	Params  jsontext.Value `json:"params,omitzero"`
+	Result  jsontext.Value `json:"result,omitzero"`
+	Error   *Error         `json:"error,omitzero"`
+}
+
+func (m *message) isResponse() bool { return m.Method == "" }
+
+// Serve reads and handles messages until the reader ends, ctx is done, or
+// the other end sends something the connection cannot recover from. It
+// returns nil when the reader ends cleanly. Calls still waiting fail with
+// ErrClosed.
+func (c *Conn) Serve(ctx context.Context) error {
+	ctx, cancel := context.WithCancel(ctx)
+	var handlers sync.WaitGroup
+	err := c.read(ctx, &handlers)
+	c.shutdown(err)
+	cancel()
+	handlers.Wait()
+	if c.opts.Closer != nil {
+		if cerr := c.opts.Closer.Close(); cerr != nil && err == nil {
+			err = fmt.Errorf("close connection: %w", cerr)
+		}
+	}
+	return err
+}
+
+func (c *Conn) read(ctx context.Context, handlers *sync.WaitGroup) error {
+	lines := make(chan []byte)
+	scanErr := make(chan error, 1)
+	go func() {
+		sc := bufio.NewScanner(c.r)
+		sc.Buffer(make([]byte, 64<<10), MaxMessageSize+1)
+		for sc.Scan() {
+			select {
+			case lines <- bytes.Clone(sc.Bytes()):
+			case <-ctx.Done():
+				return
+			}
+		}
+		scanErr <- sc.Err()
+	}()
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case err := <-scanErr:
+			if errors.Is(err, bufio.ErrTooLong) {
+				c.reply(ctx, nil, nil, NewError(CodeParseError, "MessageTooLarge",
+					"message is larger than "+strconv.Itoa(MaxMessageSize)+" bytes"))
+				return ErrMessageTooLarge
+			}
+			if err != nil {
+				return fmt.Errorf("read message: %w", err)
+			}
+			return nil
+		case line := <-lines:
+			c.dispatch(ctx, line, handlers)
+		}
+	}
+}
+
+// dispatch handles one line read from the connection.
+func (c *Conn) dispatch(ctx context.Context, line []byte, handlers *sync.WaitGroup) {
+	line = bytes.TrimSpace(line)
+	if len(line) == 0 {
+		return
+	}
+	if line[0] == '[' {
+		c.reply(ctx, nil, nil, NewError(CodeInvalidRequest, "", "batches are not supported"))
+		return
+	}
+	var m message
+	if err := value.Unmarshal(line, &m); err != nil {
+		if _, perr := value.Decode(line); perr != nil {
+			c.reply(ctx, nil, nil, NewError(CodeParseError, "", perr.Error()))
+		} else {
+			c.reply(ctx, nil, nil, NewError(CodeInvalidRequest, "", err.Error()))
+		}
+		return
+	}
+	if m.JSONRPC != "2.0" {
+		c.reply(ctx, m.ID, nil, NewError(CodeInvalidRequest, "", `jsonrpc must be "2.0"`))
+		return
+	}
+	if m.isResponse() {
+		c.deliver(&m)
+		return
+	}
+	params, hctx, err := takeMeta(ctx, m.Params)
+	if err != nil {
+		if len(m.ID) > 0 {
+			c.reply(ctx, m.ID, nil, NewError(CodeInvalidParams, "", err.Error()))
+		}
+		return
+	}
+	if len(m.ID) == 0 {
+		if _, err := c.handle(hctx, m.Method, params); err != nil {
+			c.opts.Logger.DebugContext(ctx, "notification failed", "method", m.Method, "error", err)
+		}
+		return
+	}
+	handlers.Go(func() {
+		result, err := c.handle(hctx, m.Method, params)
+		c.reply(ctx, m.ID, result, err)
+	})
+}
+
+func (c *Conn) handle(ctx context.Context, method string, params jsontext.Value) (any, error) {
+	if c.opts.Handler == nil {
+		return nil, NewError(CodeMethodNotFound, "", "method not found: "+method)
+	}
+	return c.opts.Handler.Handle(ctx, method, params)
+}
+
+// deliver hands a response to the call waiting for it.
+func (c *Conn) deliver(m *message) {
+	id, err := strconv.ParseInt(string(m.ID), 10, 64)
+	c.mu.Lock()
+	ch, ok := c.pending[id]
+	delete(c.pending, id)
+	c.mu.Unlock()
+	if err != nil || !ok {
+		c.opts.Logger.Debug("response to no call", "id", string(m.ID))
+		return
+	}
+	ch <- m
+}
+
+// reply sends the response to the request with the given id; a nil id is
+// sent as null.
+func (c *Conn) reply(ctx context.Context, id jsontext.Value, result any, err error) {
+	if id == nil {
+		id = jsontext.Value("null")
+	}
+	m := message{JSONRPC: "2.0", ID: id}
+	if err == nil {
+		b, merr := jcs.Marshal(result)
+		if merr != nil {
+			c.opts.Logger.ErrorContext(ctx, "encode result", "error", merr)
+			err = merr
+		} else {
+			m.Result = b
+		}
+	}
+	if err != nil {
+		e, ok := errors.AsType[*Error](err)
+		if !ok {
+			e = NewError(CodeInternalError, "", "internal error")
+		}
+		m.Error = e
+	}
+	if werr := c.write(&m); werr != nil {
+		c.opts.Logger.DebugContext(ctx, "write response", "error", werr)
+	}
+}
+
+func (c *Conn) write(m *message) error {
+	b, err := jcs.Marshal(m)
+	if err != nil {
+		return fmt.Errorf("encode message: %w", err)
+	}
+	if len(b) > MaxMessageSize {
+		return fmt.Errorf("encode message: %w", ErrMessageTooLarge)
+	}
+	b = append(b, '\n')
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	if _, err := c.w.Write(b); err != nil {
+		return fmt.Errorf("write message: %w", err)
+	}
+	return nil
+}
+
+// Call sends a request and waits for its response, which it decodes into
+// result unless result is nil. A context without a deadline gets the
+// connection's timeout. When the deadline passes first, Call returns an
+// *Error with CodeTimeout and a late response is dropped.
+func (c *Conn) Call(ctx context.Context, method string, params, result any) error {
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, c.opts.Timeout)
+		defer cancel()
+	}
+	p, err := encodeParams(ctx, params)
+	if err != nil {
+		return err
+	}
+	ch := make(chan *message, 1)
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return ErrClosed
+	}
+	c.nextID++
+	id := c.nextID
+	c.pending[id] = ch
+	c.mu.Unlock()
+	forget := func() {
+		c.mu.Lock()
+		delete(c.pending, id)
+		c.mu.Unlock()
+	}
+	m := message{JSONRPC: "2.0", ID: jsontext.Value(strconv.FormatInt(id, 10)), Method: method, Params: p}
+	if err := c.write(&m); err != nil {
+		forget()
+		return err
+	}
+	select {
+	case resp := <-ch:
+		if resp.Error != nil {
+			return resp.Error
+		}
+		if result == nil {
+			return nil
+		}
+		if err := value.Unmarshal(resp.Result, result); err != nil {
+			return fmt.Errorf("%s result: %w", method, err)
+		}
+		return nil
+	case <-c.done:
+		forget()
+		return ErrClosed
+	case <-ctx.Done():
+		forget()
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return NewError(CodeTimeout, "Timeout", method+" timed out")
+		}
+		return ctx.Err()
+	}
+}
+
+// Notify sends a notification.
+func (c *Conn) Notify(ctx context.Context, method string, params any) error {
+	p, err := encodeParams(ctx, params)
+	if err != nil {
+		return err
+	}
+	c.mu.Lock()
+	closed := c.closed
+	c.mu.Unlock()
+	if closed {
+		return ErrClosed
+	}
+	return c.write(&message{JSONRPC: "2.0", Method: method, Params: p})
+}
+
+// Done is closed once the connection has stopped serving.
+func (c *Conn) Done() <-chan struct{} { return c.done }
+
+// Err returns why the connection stopped serving: nil while it serves or
+// after the reader ended cleanly.
+func (c *Conn) Err() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.err
+}
+
+func (c *Conn) shutdown(err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return
+	}
+	c.closed = true
+	c.err = err
+	clear(c.pending)
+	close(c.done)
+}

@@ -1,0 +1,32 @@
+{
+  "runToken": "q3BvbmRlci1hLWxpdHRsZS1sb25nZXI",
+  "run": "command-clean-run-1b2c",
+  "action": "run",
+  "attempt": 1,
+  "idempotencyKey": "run/command-clean-run-1b2c",
+  "fencingToken": 7,
+  "fencingScope": "5d2c1e9a-7b44-4c1f-9e1a-0c6f3b2d8a11",
+  "deadline": "2026-12-12T10:05:00Z",
+  "object": {
+    "apiVersion": "exec.up1x.dev/v1alpha1",
+    "kind": "Command",
+    "metadata": {
+      "name": "clean"
+    },
+    "spec": {
+      "argv": [
+        "make",
+        "clean"
+      ]
+    }
+  },
+  "traits": {
+    "effect": "write",
+    "reversibility": "irreversible",
+    "idempotent": false,
+    "dryRun": false,
+    "privilege": "user"
+  },
+  "inputs": {},
+  "workspace": "/home/ana/tokoku"
+}

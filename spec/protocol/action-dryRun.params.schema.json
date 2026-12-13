@@ -1,0 +1,130 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "action/dryRun params",
+  "description": "Asks what an action would change, without changing it. The params are those of action/invoke.",
+  "type": "object",
+  "properties": {
+    "runToken": {
+      "type": "string",
+      "description": "The token of the Run, given in action/invoke. It works only on the instance it was given to and only while the Run is not final.",
+      "minLength": 22
+    },
+    "run": {
+      "type": "string",
+      "description": "The name of the Run.",
+      "minLength": 1
+    },
+    "action": {
+      "type": "string",
+      "description": "The name of the action to run.",
+      "minLength": 1
+    },
+    "attempt": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "The attempt of the Run, from 1. A Run whose outcome was unknown is retried with the next attempt."
+    },
+    "idempotencyKey": {
+      "type": "string",
+      "description": "The same for every attempt of the Run. A tool that supports idempotency keys gets this one."
+    },
+    "fencingToken": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991,
+      "description": "Grows every time a lease on the target is taken. A tool that supports fencing refuses writes with a smaller token."
+    },
+    "fencingScope": {
+      "type": "string",
+      "description": "The scope fencingToken counts in: one per Store."
+    },
+    "deadline": {
+      "type": "string",
+      "description": "When the kernel cancels the invoke, in RFC 3339.",
+      "format": "date-time"
+    },
+    "object": {
+      "type": "object",
+      "description": "The target object, with its effective spec.",
+      "properties": {
+        "apiVersion": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "metadata": {
+          "type": "object"
+        },
+        "spec": {
+          "type": "object"
+        },
+        "status": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "apiVersion",
+        "kind",
+        "metadata"
+      ],
+      "additionalProperties": false
+    },
+    "traits": {
+      "type": "object",
+      "description": "The effective traits of the action.",
+      "properties": {
+        "effect": {
+          "enum": [
+            "none",
+            "read",
+            "write"
+          ]
+        },
+        "reversibility": {
+          "enum": [
+            "reversible",
+            "compensable",
+            "irreversible"
+          ]
+        },
+        "idempotent": {
+          "type": "boolean"
+        },
+        "dryRun": {
+          "type": "boolean"
+        },
+        "privilege": {
+          "enum": [
+            "user",
+            
+            "root"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "inputs": {
+      "type": "object",
+      "description": "The inputs of the Run."
+    },
+    "workspace": {
+      "type": "string",
+      "description": "The absolute path of the live workspace folder. Sent only to plugins with the host-env permission."
+    }
+  },
+  "required": [
+    "runToken",
+    "run",
+    "action",
+    "attempt",
+    "idempotencyKey",
+    "fencingToken",
+    "fencingScope",
+    "deadline",
+    "object",
+    "traits",
+    "inputs"
+  ],
+  "additionalProperties": false
+}

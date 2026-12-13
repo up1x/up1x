@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "object/status result",
+  "description": "The object after the write.",
+  "type": "object",
+  "properties": {
+    "resourceVersion": {
+      "type": "string",
+      "description": "The resourceVersion of the object after the write.",
+      "minLength": 1
+    }
+  },
+  "required": [
+    "resourceVersion"
+  ],
+  "additionalProperties": false
+}

@@ -1,0 +1,80 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "initialize result",
+  "description": "The plugin's answer to initialize. Roles beyond the manifest of the Package or beyond the granted permissions shut the instance down.",
+  "type": "object",
+  "properties": {
+    "protocolVersion": {
+      "type": "string",
+      "description": "The protocol version the plugin chose from protocolVersions."
+    },
+    "capabilities": {
+      "type": "object",
+      "description": "Optional features the sender supports, by name. A receiver ignores names it does not know, and neither side uses a feature that both sides have not announced. No capability is defined yet."
+    },
+    "roles": {
+      "type": "object",
+      "description": "What the plugin serves.",
+      "properties": {
+        "kinds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true,
+          "description": "Kinds whose objects the plugin validates."
+        },
+        "actions": {
+          "type": "boolean",
+          "description": "Whether the plugin runs actions."
+        },
+        "controllers": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true,
+          "description": "Kinds the plugin reconciles."
+        },
+        "sources": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true,
+          "description": "Event sources the plugin runs."
+        }
+      },
+      "additionalProperties": false
+    },
+    "plugin": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "The name of the plugin.",
+          "minLength": 1
+        },
+        "version": {
+          "type": "string",
+          "description": "The version of the plugin.",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "name",
+        "version"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "protocolVersion",
+    "roles",
+    "plugin"
+  ],
+  "additionalProperties": false
+}

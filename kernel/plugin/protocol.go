@@ -1,0 +1,133 @@
+package plugin
+
+import (
+	"github.com/up1x/up1x/kernel/kinds"
+	"github.com/up1x/up1x/kernel/object"
+)
+
+// ProtocolVersion is the version of the plugin protocol the kernel speaks.
+const ProtocolVersion = "1"
+
+// The methods of the plugin protocol that the kernel uses.
+const (
+	MethodInitialize   = "initialize"
+	MethodInitialized  = "initialized"
+	MethodInvoke       = "action/invoke"
+	MethodDryRun       = "action/dryRun"
+	MethodCancel       = "action/cancel"
+	MethodHealth       = "$/health"
+	MethodShutdown     = "shutdown"
+	MethodRunLog       = "run/log"
+	MethodRunProgress  = "run/progress"
+	MethodObjectStatus = "object/status"
+)
+
+// Capabilities names the optional features one side of a connection
+// supports. Names the other side does not know are ignored. No capability
+// is defined yet.
+type Capabilities map[string]any
+
+// InitializeParams are the params of initialize.
+type InitializeParams struct {
+	ProtocolVersions   []string     `json:"protocolVersions"`
+	Kernel             string       `json:"kernel"`
+	Capabilities       Capabilities `json:"capabilities,omitzero"`
+	GrantedPermissions []string     `json:"grantedPermissions"`
+	Project            string       `json:"project"`
+}
+
+// InitializeResult is the plugin's answer to initialize.
+type InitializeResult struct {
+	ProtocolVersion string       `json:"protocolVersion"`
+	Capabilities    Capabilities `json:"capabilities,omitzero"`
+	Roles           Roles        `json:"roles"`
+	Plugin          Info         `json:"plugin"`
+}
+
+// Roles is what a plugin says it serves.
+type Roles struct {
+	Kinds       []string `json:"kinds,omitzero"`
+	Actions     bool     `json:"actions,omitzero"`
+	Controllers []string `json:"controllers,omitzero"`
+	Sources     []string `json:"sources,omitzero"`
+}
+
+// Info names a plugin and its version.
+type Info struct {
+	Name    string `json:"name"`
+	Version string `json:"version"`
+}
+
+// InvokeParams are the params of action/invoke and action/dryRun.
+type InvokeParams struct {
+	RunToken       string         `json:"runToken"`
+	Run            string         `json:"run"`
+	Action         string         `json:"action"`
+	Attempt        int            `json:"attempt"`
+	IdempotencyKey string         `json:"idempotencyKey"`
+	FencingToken   int64          `json:"fencingToken"`
+	FencingScope   string         `json:"fencingScope"`
+	Deadline       string         `json:"deadline"`
+	Object         object.Object  `json:"object"`
+	Traits         kinds.Traits   `json:"traits"`
+	Inputs         map[string]any `json:"inputs"`
+	// Workspace is the path of the live workspace folder, sent only to
+	// plugins with the host-env permission.
+	Workspace string `json:"workspace,omitzero"`
+}
+
+// InvokeResult is the outcome of an action that succeeded.
+type InvokeResult struct {
+	Outputs map[string]any `json:"outputs,omitzero"`
+}
+
+// CancelParams are the params of action/cancel.
+type CancelParams struct {
+	RunToken string `json:"runToken"`
+	// Reason is ReasonCancelled or ReasonTimeout.
+	Reason string `json:"reason"`
+}
+
+// The reasons of action/cancel.
+const (
+	ReasonCancelled = "Cancelled"
+	ReasonTimeout   = "Timeout"
+)
+
+// Empty is the params or result of a method that carries nothing.
+type Empty struct{}
+
+// LogParams are the params of run/log.
+type LogParams struct {
+	RunToken string `json:"runToken"`
+	// Stream is "stdout" or "stderr".
+	Stream string `json:"stream"`
+	Data   string `json:"data"`
+}
+
+// ProgressParams are the params of run/progress.
+type ProgressParams struct {
+	RunToken string `json:"runToken"`
+	Message  string `json:"message"`
+	Percent  *int   `json:"percent,omitzero"`
+}
+
+// ObjectRef names an object by kind and name.
+type ObjectRef struct {
+	APIVersion string `json:"apiVersion"`
+	Kind       string `json:"kind"`
+	Namespace  string `json:"namespace,omitzero"`
+	Name       string `json:"name"`
+}
+
+// StatusParams are the params of object/status.
+type StatusParams struct {
+	RunToken string         `json:"runToken,omitzero"`
+	Object   ObjectRef      `json:"object"`
+	Status   map[string]any `json:"status"`
+}
+
+// StatusResult is the answer to object/status.
+type StatusResult struct {
+	ResourceVersion string `json:"resourceVersion"`
+}

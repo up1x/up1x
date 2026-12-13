@@ -1,0 +1,12 @@
+{
+  "protocolVersions": [
+    "1"
+  ],
+  "kernel": "0.1.0",
+  "capabilities": {},
+  "grantedPermissions": [
+    "exec",
+    "net:listen"
+  ],
+  "project": "tokoku"
+}

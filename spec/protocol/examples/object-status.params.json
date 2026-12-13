@@ -1,0 +1,24 @@
+{
+  "runToken": "q3BvbmRlci1hLWxpdHRsZS1sb25nZXI",
+  "object": {
+    "apiVersion": "exec.up1x.dev/v1alpha1",
+    "kind": "Host",
+    "name": "local"
+  },
+  "status": {
+    "outputs": {
+      "os": "linux",
+      "arch": "amd64",
+      "hostname": "ana-laptop",
+      "user": "ana"
+    },
+    "conditions": [
+      {
+        "type": "Ready",
+        "status": "True",
+        "reason": "Probed",
+        "lastTransitionTime": "2026-12-12T10:00:00Z"
+      }
+    ]
+  }
+}

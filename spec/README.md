@@ -15,5 +15,6 @@ plugins.
 | [`trust.md`](trust.md) | The configuration folder of a user: `config.yaml`, described by [`config.schema.json`](config.schema.json), and the record of trusted workspaces |
 | [`store.md`](store.md) | What the kernel keeps in the store of a workspace, and for how long |
 | [`runs.md`](runs.md) | Runs, Inputs and Policies: creation, idempotency keys, digest, judging and approval; plans of dry runs in [`plan.schema.json`](plan.schema.json) |
+| [`protocol/`](protocol/) | The plugin protocol: JSON-RPC messages, methods, payload schemas, errors |
 | [`agent-markers.md`](agent-markers.md) | The environment variables that mark a caller as an agent |
 | [`rendered.md`](rendered.md) | How the kernel renders an object: its effective spec, references, and `/rendered` |

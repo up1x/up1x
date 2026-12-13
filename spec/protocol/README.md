@@ -1,0 +1,123 @@
+# Plugin protocol, version 1
+
+The kernel and a plugin talk JSON-RPC 2.0 over the plugin's standard input
+and output. Each message is one line of JSON, at most 16 MiB including the
+newline. A longer message is a parse error and closes the connection.
+
+## Messages
+
+- Text is decoded strictly: invalid UTF-8, unpaired surrogates and
+  duplicate member names are a parse error (`-32700`).
+- The kernel writes every message in the canonical form of RFC 8785
+  (JCS). Numbers therefore reach the plugin with the text the kernel hashed:
+  `0.10` arrives as `0.1`. An integer outside ±(2^53−1) is never sent as a
+  number; it travels as a string.
+- Batches are not used. A message that is a JSON array is answered with
+  `-32600`.
+- Request ids are unique per direction. Both sides may send requests at the
+  same time.
+- Every call has a time limit set by the caller: the effective timeout of
+  the action for `action/invoke`, 30 seconds for every other call.
+- The W3C trace context travels in `params._meta.traceparent`. A message
+  without it is accepted.
+- Members a schema does not list are refused with `-32602`, except inside
+  `capabilities`, `inputs`, `outputs`, `object` and `status`.
+
+## Handshake
+
+```
+kernel → initialize   params: initialize.params.schema.json
+plugin ← result:      initialize.result.schema.json
+kernel → initialized  (notification, empty params)
+```
+
+The kernel sends nothing else before `initialized`. Roles beyond the
+manifest of the Package, or beyond the granted permissions, shut the
+instance down and set the Plugin `Ready=False`.
+
+### Capabilities
+
+`capabilities` in both messages names the optional features each side
+supports. A side ignores names it does not know, and neither side uses a
+feature that both sides have not announced. A plugin may leave
+`capabilities` out. No capability is defined yet.
+
+## Methods
+
+| Direction | Method | Kind | Params | Result |
+| --- | --- | --- | --- | --- |
+| kernel → plugin | `initialize` | request | [`initialize.params`](initialize.params.schema.json) | [`initialize.result`](initialize.result.schema.json) |
+| kernel → plugin | `initialized` | notification | [`empty`](empty.schema.json) | |
+| kernel → plugin | `action/invoke` | request | [`action-invoke.params`](action-invoke.params.schema.json) | [`action-invoke.result`](action-invoke.result.schema.json) |
+| kernel → plugin | `action/dryRun` | request | [`action-dryRun.params`](action-dryRun.params.schema.json) | a plan, [`../plan.schema.json`](../plan.schema.json) |
+| kernel → plugin | `action/cancel` | request | [`action-cancel.params`](action-cancel.params.schema.json) | [`empty`](empty.schema.json) |
+| kernel → plugin | `$/health` | request | [`empty`](empty.schema.json) | [`empty`](empty.schema.json) |
+| kernel → plugin | `shutdown` | request | [`empty`](empty.schema.json) | [`empty`](empty.schema.json) |
+| plugin → kernel | `run/log` | notification | [`run-log.params`](run-log.params.schema.json) | |
+| plugin → kernel | `run/progress` | notification | [`run-progress.params`](run-progress.params.schema.json) | |
+| plugin → kernel | `object/status` | request | [`object-status.params`](object-status.params.schema.json) | [`object-status.result`](object-status.result.schema.json) |
+
+After answering `shutdown` the plugin exits. A plugin that has not exited
+10 seconds after `shutdown` is killed.
+
+A plugin stops an action it was asked to cancel and answers its
+`action/invoke` with an error whose reason is `Cancelled`. A plugin that
+does not stop is killed, and the outcome of the Run becomes unknown.
+
+`action/invoke` does not yet carry `checkpoint`, `answers`, `approvedPlan`
+or the paths of `up1x-dir` copies; they arrive with the features that need
+them.
+
+### Not supported yet
+
+The kernel answers these methods with `-32601` until the version that adds
+them:
+
+| Method | Arrives with |
+| --- | --- |
+| `object/validate`, `object/reconcile` | plugin kinds with validation and controllers |
+| `source/start`, `source/stop`, `event/emit` | event sources |
+| `run/checkpoint` | orchestrators |
+| `object/get`, `object/list`, `object/watch` | reading objects from plugins |
+| `secret/resolve`, `secret/mask` | secrets |
+| `blob/get` | files and folders in specs |
+| `input/request` | questions from plugins |
+| `run/create` | Runs created by plugins |
+
+An orchestrator ending an invoke with `-32020 Waiting` is not supported
+yet either.
+
+## Errors
+
+Every error up1x sends carries `data` as described by
+[`error-data.schema.json`](error-data.schema.json): `reason` in CamelCase,
+`retryable`, and optional `details`. An error from a plugin's
+`action/invoke` fails the Run with its code, reason and message.
+
+| Code | Name |
+| --- | --- |
+| -32700 | ParseError |
+| -32600 | InvalidRequest |
+| -32601 | MethodNotFound |
+| -32602 | InvalidParams |
+| -32603 | InternalError |
+| -32010 | Denied |
+| -32011 | AwaitingInput |
+| -32012 | Locked |
+| -32013 | Expired |
+| -32014 | Stale |
+| -32015 | Unknown |
+| -32016 | InvalidInput |
+| -32017 | Timeout |
+| -32018 | Conflict |
+| -32019 | NotFound |
+| -32020 | Waiting |
+| -32021 to -32029 | reserved |
+
+The range -32000 to -32099 belongs to up1x.
+
+## Examples
+
+[`examples/`](examples/) holds a valid payload for each schema. The file
+`<schema>.json` or `<schema>.<case>.json` is valid against
+`<schema>.schema.json`.

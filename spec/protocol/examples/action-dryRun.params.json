@@ -1,0 +1,28 @@
+{
+  "runToken": "q3BvbmRlci1hLWxpdHRsZS1sb25nZXI",
+  "run": "service-web-converge-7f3a",
+  "action": "converge",
+  "attempt": 1,
+  "idempotencyKey": "run/service-web-converge-7f3a",
+  "fencingToken": 42,
+  "fencingScope": "5d2c1e9a-7b44-4c1f-9e1a-0c6f3b2d8a11",
+  "deadline": "2026-12-12T10:05:00Z",
+  "object": {
+    "apiVersion": "runtime.up1x.dev/v1alpha1",
+    "kind": "Service",
+    "metadata": {
+      "name": "web"
+    },
+    "spec": {
+      "replicas": 2
+    }
+  },
+  "traits": {
+    "effect": "write",
+    "reversibility": "reversible",
+    "idempotent": true,
+    "dryRun": true,
+    "privilege": "user"
+  },
+  "inputs": {}
+}

@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "initialize params",
+  "description": "Sent by the kernel to a new plugin instance before anything else.",
+  "type": "object",
+  "properties": {
+    "protocolVersions": {
+      "type": "array",
+      "description": "The protocol versions the kernel speaks, newest first.",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "minItems": 1
+    },
+    "kernel": {
+      "type": "string",
+      "description": "The version of the kernel."
+    },
+    "capabilities": {
+      "type": "object",
+      "description": "Optional features the sender supports, by name. A receiver ignores names it does not know, and neither side uses a feature that both sides have not announced. No capability is defined yet."
+    },
+    "grantedPermissions": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "uniqueItems": true,
+      "description": "The permissions the plugin was granted. Roles that need more are refused."
+    },
+    "project": {
+      "type": "string",
+      "description": "The name of the Project the instance serves."
+    }
+  },
+  "required": [
+    "protocolVersions",
+    "kernel",
+    "grantedPermissions",
+    "project"
+  ],
+  "additionalProperties": false
+}
