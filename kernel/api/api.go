@@ -1,0 +1,197 @@
+// Package api answers the methods of the resource API that every client of
+// the kernel uses: the command line, the TUI, the MCP adaptor and the web.
+//
+// The principal and the surface of a call come from its connection, never
+// from its params. A client reaches the store only through these methods.
+package api
+
+import (
+	"context"
+	"encoding/json/jsontext"
+	"errors"
+	"fmt"
+	"sync"
+	"time"
+
+	"github.com/up1x/up1x/kernel/apply"
+	"github.com/up1x/up1x/kernel/jsonrpc"
+	"github.com/up1x/up1x/kernel/principal"
+	"github.com/up1x/up1x/kernel/run"
+	"github.com/up1x/up1x/kernel/store"
+	"github.com/up1x/up1x/kernel/value"
+)
+
+// Methods of the API.
+const (
+	MethodGet            = "api/get"
+	MethodList           = "api/list"
+	MethodWatch          = "api/watch"
+	MethodApply          = "api/apply"
+	MethodApplyWorkspace = "api/applyWorkspace"
+	MethodDelete         = "api/delete"
+	MethodRun            = "api/run"
+	MethodAnswer         = "api/answer"
+	MethodCancel         = "api/cancel"
+	MethodDiscover       = "api/discover"
+	MethodSchema         = "api/schema"
+
+	// MethodWatchEvent is the notification that api/watch sends for each
+	// change.
+	MethodWatchEvent = "api/watchEvent"
+)
+
+// ReasonNotLoaded refuses a call that needs what the workspace installs
+// while the kernel has nothing installed.
+const ReasonNotLoaded = run.ConditionWorkspaceNotLoaded
+
+// Caller is who calls, as the connection tells.
+type Caller struct {
+	Principal principal.Principal
+	Surface   principal.Surface
+	// Notify sends a notification to the caller, for api/watch.
+	Notify func(ctx context.Context, method string, params any) error
+}
+
+// Server answers the API for one workspace.
+type Server struct {
+	Store     *store.Store
+	Workspace *apply.Workspace
+	Executor  *run.Executor
+	// Owner is the name of the owner.
+	Owner string
+	// Installed returns what the kernel has installed, or nil and the
+	// reason when it has nothing installed.
+	Installed func() (*apply.Installed, error)
+	// Install makes in what the kernel has installed, after an apply of
+	// the workspace stored it.
+	Install func(ctx context.Context, in *apply.Installed) error
+	// Now returns the current time. Nil means time.Now.
+	Now func() time.Time
+
+	// mu serializes applies of the workspace with the install that
+	// follows each, so the next one sees what the previous one installed.
+	// Other writes hold it for reading, so none runs on what an apply of
+	// the workspace is replacing.
+	mu sync.RWMutex
+}
+
+// Handle answers method with params for caller.
+func (s *Server) Handle(ctx context.Context, caller Caller, method string, params jsontext.Value) (any, error) {
+	res, err := s.handle(ctx, caller, method, params)
+	return res, wireError(err)
+}
+
+func (s *Server) handle(ctx context.Context, caller Caller, method string, params jsontext.Value) (any, error) {
+	switch method {
+	case MethodGet:
+		return call(ctx, params, s.get)
+	case MethodList:
+		return call(ctx, params, s.list)
+	case MethodWatch:
+		var p WatchParams
+		if err := decode(params, &p); err != nil {
+			return nil, err
+		}
+		return nil, s.watch(ctx, caller, p)
+	case MethodApply:
+		return callAs(ctx, caller, params, s.apply)
+	case MethodApplyWorkspace:
+		return callAs(ctx, caller, params, s.applyWorkspace)
+	case MethodDelete:
+		return callAs(ctx, caller, params, s.delete)
+	case MethodRun:
+		return callAs(ctx, caller, params, s.run)
+	case MethodAnswer:
+		return callAs(ctx, caller, params, s.answer)
+	case MethodCancel:
+		return callAs(ctx, caller, params, s.cancel)
+	case MethodDiscover:
+		return s.discover()
+	case MethodSchema:
+		return call(ctx, params, s.schema)
+	}
+	return nil, jsonrpc.NewError(jsonrpc.CodeMethodNotFound, "", "method "+method+" not found")
+}
+
+func call[P, R any](ctx context.Context, params jsontext.Value, fn func(context.Context, P) (R, error)) (any, error) {
+	var p P
+	if err := decode(params, &p); err != nil {
+		return nil, err
+	}
+	return fn(ctx, p)
+}
+
+func callAs[P, R any](ctx context.Context, caller Caller, params jsontext.Value, fn func(context.Context, Caller, P) (R, error)) (any, error) {
+	var p P
+	if err := decode(params, &p); err != nil {
+		return nil, err
+	}
+	return fn(ctx, caller, p)
+}
+
+func decode(params jsontext.Value, dst any) error {
+	if len(params) == 0 {
+		return nil
+	}
+	if err := value.Unmarshal(params, dst); err != nil {
+		return jsonrpc.NewError(jsonrpc.CodeInvalidParams, "InvalidParams", err.Error())
+	}
+	return nil
+}
+
+func (s *Server) now() time.Time {
+	if s.Now != nil {
+		return s.Now()
+	}
+	return time.Now()
+}
+
+// installed returns what the kernel has installed, or the error a call
+// that needs it gives.
+func (s *Server) installed() (*apply.Installed, error) {
+	in, err := s.Installed()
+	if in == nil {
+		msg := "the kernel has nothing installed; run up1x apply"
+		if err != nil {
+			msg = err.Error()
+		}
+		return nil, &jsonrpc.Error{
+			Code: jsonrpc.CodeWaiting, Message: msg,
+			Data: &jsonrpc.ErrorData{Reason: ReasonNotLoaded, Retryable: true},
+		}
+	}
+	return in, nil
+}
+
+// wireError returns err as the *jsonrpc.Error that the client gets.
+func wireError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if je, ok := errors.AsType[*jsonrpc.Error](err); ok {
+		return je
+	}
+	if ae, ok := errors.AsType[*apply.Error](err); ok {
+		return &jsonrpc.Error{Code: ae.Code, Message: ae.Message, Data: &jsonrpc.ErrorData{Reason: ae.Reason, Details: ae.Details}}
+	}
+	if re, ok := errors.AsType[*run.Error](err); ok {
+		return &jsonrpc.Error{Code: jsonrpc.Code(re.Code), Message: re.Message, Data: &jsonrpc.ErrorData{Reason: re.Reason, Retryable: re.Retryable}}
+	}
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		return jsonrpc.NewError(jsonrpc.CodeNotFound, "NotFound", err.Error())
+	case errors.Is(err, store.ErrConflict), errors.Is(err, store.ErrExists):
+		return jsonrpc.NewError(jsonrpc.CodeConflict, "Conflict", err.Error())
+	case errors.Is(err, store.ErrCompacted):
+		return jsonrpc.NewError(jsonrpc.CodeExpired, "Compacted", err.Error())
+	case errors.Is(err, store.ErrInvalid):
+		return jsonrpc.NewError(jsonrpc.CodeInvalidParams, "InvalidParams", err.Error())
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		return jsonrpc.NewError(jsonrpc.CodeTimeout, "", err.Error())
+	}
+	return err
+}
+
+func invalid(format string, args ...any) error {
+	return jsonrpc.NewError(jsonrpc.CodeInvalidParams, "InvalidParams", fmt.Sprintf(format, args...))
+}

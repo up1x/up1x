@@ -1,0 +1,254 @@
+package api
+
+import (
+	"context"
+	"fmt"
+	"strings"
+
+	"github.com/up1x/up1x/kernel/apply"
+	"github.com/up1x/up1x/kernel/jsonrpc"
+	"github.com/up1x/up1x/kernel/object"
+	"github.com/up1x/up1x/kernel/principal"
+	"github.com/up1x/up1x/kernel/render"
+	"github.com/up1x/up1x/kernel/run"
+	"github.com/up1x/up1x/kernel/store"
+)
+
+// ReasonFieldManager refuses an api/apply that names a field manager the
+// kernel keeps for itself.
+const ReasonFieldManager = "FieldManagerReserved"
+
+// ApplyParams are the params of api/apply.
+type ApplyParams struct {
+	Objects []object.Object `json:"objects"`
+	// FieldManager is the field manager that writes; empty is the surface
+	// of the caller. The field managers of the kernel are refused.
+	FieldManager string `json:"fieldManager,omitzero"`
+	Force        bool   `json:"force,omitzero"`
+	DryRun       bool   `json:"dryRun,omitzero"`
+	// SaveOnly stores the specs without a converge.
+	SaveOnly bool `json:"saveOnly,omitzero"`
+}
+
+// reservedManager reports whether fm is a field manager that only the
+// kernel writes as: the root files, a Package, or a Composition.
+func reservedManager(fm string) bool {
+	return fm == render.FieldManagerRootFiles || fm == render.FieldManagerComposition ||
+		strings.HasPrefix(fm, apply.FieldManagerPackagePrefix)
+}
+
+func (s *Server) apply(ctx context.Context, c Caller, p ApplyParams) (*apply.Result, error) {
+	fm := p.FieldManager
+	if fm == "" {
+		fm = string(c.Surface)
+	}
+	if reservedManager(fm) {
+		return nil, jsonrpc.NewError(jsonrpc.CodeDenied, ReasonFieldManager, "the field manager "+fm+" is kept for the kernel")
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	in, err := s.installed()
+	if err != nil {
+		return nil, err
+	}
+	a := &apply.Applier{Store: s.Store, Catalog: in.Catalog, Project: in.Project, Policies: in.Policies, Now: s.Now}
+	res, err := a.Apply(ctx, apply.Request{
+		Objects: p.Objects, FieldManager: fm, Principal: c.Principal, Surface: c.Surface,
+		Force: p.Force, DryRun: p.DryRun, SaveOnly: p.SaveOnly,
+	})
+	if err != nil {
+		return nil, err
+	}
+	s.submit(p.DryRun, res.Runs)
+	return res, nil
+}
+
+// ApplyWorkspaceParams are the params of api/applyWorkspace. The kernel
+// reads the workspace files itself; a client never sends them.
+type ApplyWorkspaceParams struct {
+	// Layer, when set, makes it the active layer; NoLayer leaves none.
+	Layer   string `json:"layer,omitzero"`
+	NoLayer bool   `json:"noLayer,omitzero"`
+	Locked  bool   `json:"locked,omitzero"`
+	// Confirm is the digest of the install table the user confirmed.
+	Confirm    string `json:"confirm,omitzero"`
+	Force      bool   `json:"force,omitzero"`
+	DryRun     bool   `json:"dryRun,omitzero"`
+	SaveOnly   bool   `json:"saveOnly,omitzero"`
+	NoPrune    bool   `json:"noPrune,omitzero"`
+	RetryPrune bool   `json:"retryPrune,omitzero"`
+}
+
+func (s *Server) applyWorkspace(ctx context.Context, c Caller, p ApplyWorkspaceParams) (*apply.WorkspaceResult, error) {
+	if p.Layer != "" && p.NoLayer {
+		return nil, invalid("layer and noLayer cannot both be set")
+	}
+	req := apply.WorkspaceRequest{
+		Principal: c.Principal, Owner: principal.User(s.Owner), Surface: c.Surface,
+		Locked: p.Locked, Confirm: p.Confirm, Force: p.Force, DryRun: p.DryRun,
+		SaveOnly: p.SaveOnly, NoPrune: p.NoPrune, RetryPrune: p.RetryPrune,
+	}
+	if p.Layer != "" || p.NoLayer {
+		req.Layer = &apply.Layer{Name: p.Layer}
+	}
+	// Applies of the workspace go one at a time, each with what the
+	// previous one installed.
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	res, err := s.Workspace.Apply(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	// The Runs are stored, so they are taken up even when the install
+	// that follows fails.
+	s.submit(p.DryRun, res.Runs)
+	if res.Installed != nil {
+		if err := s.Install(ctx, res.Installed); err != nil {
+			return nil, fmt.Errorf("the workspace was applied, but installing what it gives failed: %w", err)
+		}
+	}
+	return res, nil
+}
+
+// DeleteParams are the params of api/delete.
+type DeleteParams struct {
+	Targets []render.ObjectRef `json:"targets"`
+	DryRun  bool               `json:"dryRun,omitzero"`
+}
+
+func (s *Server) delete(ctx context.Context, c Caller, p DeleteParams) (*apply.Result, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	in, err := s.installed()
+	if err != nil {
+		return nil, err
+	}
+	a := &apply.Applier{Store: s.Store, Catalog: in.Catalog, Project: in.Project, Policies: in.Policies, Now: s.Now}
+	res, err := a.Delete(ctx, apply.DeleteRequest{Targets: p.Targets, Principal: c.Principal, Surface: c.Surface, DryRun: p.DryRun})
+	if err != nil {
+		return nil, err
+	}
+	s.submit(p.DryRun, res.Runs)
+	return res, nil
+}
+
+// submit hands the Runs that a call made to the Executor.
+func (s *Server) submit(dryRun bool, runs []string) {
+	if dryRun {
+		return
+	}
+	for _, name := range runs {
+		s.Executor.Submit(name)
+	}
+}
+
+// RunParams are the params of api/run.
+type RunParams struct {
+	Target         Ref            `json:"target"`
+	Action         string         `json:"action"`
+	Inputs         map[string]any `json:"inputs,omitzero"`
+	DryRun         bool           `json:"dryRun,omitzero"`
+	IdempotencyKey string         `json:"idempotencyKey,omitzero"`
+}
+
+// RunResult is the result of api/run, api/cancel and, for its Run,
+// api/answer.
+type RunResult struct {
+	// Run is the Run as it stands once the call is stored.
+	Run object.Object `json:"run"`
+	// Existing reports a Run that was already there, which the
+	// idempotency key named.
+	Existing bool `json:"existing,omitzero"`
+}
+
+func (s *Server) run(ctx context.Context, c Caller, p RunParams) (RunResult, error) {
+	key, err := p.Target.key()
+	if err != nil {
+		return RunResult{}, err
+	}
+	if p.Action == "" {
+		return RunResult{}, invalid("action is needed")
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	in, err := s.installed()
+	if err != nil {
+		return RunResult{}, err
+	}
+	var created run.Created
+	err = s.Store.Tx(ctx, func(tx *store.Tx) error {
+		target, err := tx.Get(ctx, key)
+		if err != nil {
+			return err
+		}
+		r, err := apply.NewRenderer(ctx, tx, in.Catalog, in.Project)
+		if err != nil {
+			return err
+		}
+		res, renderErr := r.Render(ctx, target)
+		created, err = run.Create(ctx, tx, run.Request{
+			Target: target, Render: res, RenderErr: renderErr, Action: p.Action, Inputs: p.Inputs,
+			DryRun: p.DryRun, Key: p.IdempotencyKey,
+			Principal: c.Principal, CreatedBy: c.Principal.String(), Surface: c.Surface,
+			Direct: true, PolicyDigest: in.Policies.Digest(), Now: s.now(),
+		})
+		return err
+	})
+	if err != nil {
+		return RunResult{}, err
+	}
+	if !created.Existing {
+		s.Executor.Submit(created.Record.Object.Metadata.Name)
+	}
+	return RunResult{Run: created.Record.Object, Existing: created.Existing}, nil
+}
+
+// AnswerParams are the params of api/answer.
+type AnswerParams struct {
+	// Input is the name of the Input.
+	Input string `json:"input"`
+	// Value is the answer: approve or reject for an approval, an option for
+	// a choice.
+	Value string `json:"value"`
+	// ResourceVersion, when set, is the resource version of the Input that
+	// the answer was given to.
+	ResourceVersion string `json:"resourceVersion,omitzero"`
+}
+
+func (s *Server) answer(ctx context.Context, c Caller, p AnswerParams) (object.Object, error) {
+	if p.Input == "" || p.Value == "" {
+		return object.Object{}, invalid("input and value are both needed")
+	}
+	var in run.Input
+	err := s.Store.Tx(ctx, func(tx *store.Tx) error {
+		var err error
+		in, err = run.Answer(ctx, tx, run.AnswerRequest{
+			Input: p.Input, ResourceVersion: p.ResourceVersion, By: c.Principal, Surface: c.Surface,
+			Value: p.Value, Owner: s.Owner, Now: s.now(),
+		})
+		return err
+	})
+	if err != nil {
+		return object.Object{}, err
+	}
+	// The Run goes on with the answer.
+	s.Executor.Submit(in.Spec.RunRef)
+	return in.Record.Object, nil
+}
+
+// CancelParams are the params of api/cancel.
+type CancelParams struct {
+	// Run is the name of the Run.
+	Run string `json:"run"`
+}
+
+func (s *Server) cancel(ctx context.Context, _ Caller, p CancelParams) (RunResult, error) {
+	if p.Run == "" {
+		return RunResult{}, invalid("run is needed")
+	}
+	created, err := s.Executor.Cancel(ctx, p.Run)
+	if err != nil {
+		return RunResult{}, err
+	}
+	return RunResult{Run: created.Record.Object}, nil
+}

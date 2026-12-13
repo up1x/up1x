@@ -13,6 +13,7 @@ import (
 	"github.com/up1x/up1x/kernel/catalog"
 	"github.com/up1x/up1x/kernel/ids"
 	"github.com/up1x/up1x/kernel/jcs"
+	"github.com/up1x/up1x/kernel/jsonrpc"
 	"github.com/up1x/up1x/kernel/kinds"
 	"github.com/up1x/up1x/kernel/object"
 	"github.com/up1x/up1x/kernel/principal"
@@ -120,6 +121,23 @@ type Created struct {
 	answer *store.AuditAnswer
 }
 
+// checkDirect refuses a Run asked for through the API whose action deletes
+// or adopts its target: those go through up1x delete and up1x adopt.
+func checkDirect(direct bool, kind, action string, lc kinds.Lifecycle) error {
+	how := ""
+	switch {
+	case !direct:
+		return nil
+	case action == lc.Delete:
+		how = "up1x delete"
+	case action == lc.Adopt:
+		how = "up1x adopt"
+	default:
+		return nil
+	}
+	return errorf(CodeDenied, ReasonLifecycleAction, "%s of %s is not run directly; use %s", action, kind, how)
+}
+
 // Create returns the Run that req asks for. It writes a new Run, Pending,
 // within tx, unless the idempotency key of req matches one already there,
 // which it then returns as it is.
@@ -152,8 +170,8 @@ func Create(ctx context.Context, tx *store.Tx, req Request) (Created, error) {
 		return Created{}, err
 	}
 	lc := k.Lifecycle()
-	if req.Direct && (action == lc.Delete || action == lc.Adopt) {
-		return Created{}, errorf(CodeDenied, ReasonLifecycleAction, "%s of %s is run by deleting or adopting the object, not directly", action, k.Name())
+	if err := checkDirect(req.Direct, k.Name(), action, lc); err != nil {
+		return Created{}, err
 	}
 	info, ok := actionOf(req.Render, action)
 	if !ok {
@@ -178,6 +196,8 @@ func Create(ctx context.Context, tx *store.Tx, req Request) (Created, error) {
 		RetryOf:        req.RetryOf,
 		CausedBy:       req.CausedBy,
 		Depth:          req.Depth,
+		// The request that made the Run is traced through it.
+		Traceparent: jsonrpc.Traceparent(ctx),
 	}
 	subject, err := SubjectOf(req.Target, req.Render, action, inputs, req.PolicyDigest)
 	if err != nil {

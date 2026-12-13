@@ -5,6 +5,7 @@ import (
 	"encoding/json/jsontext"
 	"errors"
 	"fmt"
+	"regexp"
 
 	"github.com/up1x/up1x/kernel/jcs"
 	"github.com/up1x/up1x/kernel/value"
@@ -62,6 +63,9 @@ func encodeParams(ctx context.Context, params any) (jsontext.Value, error) {
 	return b, nil
 }
 
+// traceparentRE is the form of a W3C traceparent.
+var traceparentRE = regexp.MustCompile(`^[0-9a-f]{2}-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$`)
+
 // takeMeta removes _meta from params and returns the rest, with a context
 // carrying the traceparent found there. Params that are absent stay absent.
 func takeMeta(ctx context.Context, params jsontext.Value) (jsontext.Value, context.Context, error) {
@@ -82,7 +86,9 @@ func takeMeta(ctx context.Context, params jsontext.Value) (jsontext.Value, conte
 	}
 	delete(m, metaKey)
 	if mm, ok := meta.(map[string]any); ok {
-		if tp, ok := mm["traceparent"].(string); ok {
+		// A traceparent that is not in the W3C form is dropped, so nothing
+		// else ever reaches the Runs and the audit it is written to.
+		if tp, ok := mm["traceparent"].(string); ok && traceparentRE.MatchString(tp) {
 			ctx = WithTraceparent(ctx, tp)
 		}
 	}

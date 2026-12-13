@@ -126,15 +126,28 @@ func (iv *Invoker) writeStatus(ctx context.Context, inst *plugin.Instance, p plu
 	}
 	key := object.Key{APIVersion: p.Object.APIVersion, Kind: p.Object.Kind, Namespace: ns, Name: p.Object.Name}
 	var out store.Record
+	var made []string
 	err = iv.opts.Store.Tx(ctx, func(tx *store.Tx) error {
 		rec, err := tx.Get(ctx, key)
 		if err != nil {
 			return err
 		}
 		rec.Object.Status = mergeStatus(rec.Object.Status, p.Status)
-		out, err = tx.Update(ctx, rec, nil)
+		if out, err = tx.Update(ctx, rec, nil); err != nil {
+			return err
+		}
+		// Outputs that change outside a Run are drift: the objects that
+		// refer to them render again, in the same transaction.
+		if p.RunToken == "" && iv.opts.OutsideRun != nil {
+			made, err = iv.opts.OutsideRun(ctx, tx, key)
+		}
 		return err
 	})
+	if err == nil && iv.opts.Submit != nil {
+		for _, name := range made {
+			iv.opts.Submit(name)
+		}
+	}
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		return nil, jsonrpc.NewError(jsonrpc.CodeNotFound, "NotFound", fmt.Sprintf("%s/%s not found", p.Object.Kind, p.Object.Name))
