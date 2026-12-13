@@ -2,8 +2,12 @@ package apply_test
 
 import (
 	"maps"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/up1x/up1x/kernel/apply"
 	"github.com/up1x/up1x/kernel/kinds"
@@ -341,5 +345,168 @@ func TestCallThatFailsFailsItsParentWithTheCalls(t *testing.T) {
 	}
 	if len(c.Status.Calls) != 2 || c.Status.Calls[0].Phase != kinds.PhaseSucceeded || c.Status.Calls[1].Phase != kinds.PhaseFailed {
 		t.Errorf("calls = %+v", c.Status.Calls)
+	}
+}
+
+// inputsOf returns the Inputs of the Run named name.
+func (e *lcEnv) inputsOf(name string) int {
+	e.t.Helper()
+	n := 0
+	err := e.store.Tx(e.t.Context(), func(tx *store.Tx) error {
+		page, err := tx.List(e.t.Context(), store.ListOptions{APIVersion: kinds.APIVersion, Kind: kinds.Input})
+		if err != nil {
+			return err
+		}
+		for _, rec := range page.Items {
+			if rec.Object.Spec["runRef"] == name {
+				n++
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return n
+}
+
+func TestParentGoesOnAfterTheKernelStopsBetweenTwoChildren(t *testing.T) {
+	t.Parallel()
+	var halted atomic.Bool
+	e, stop := newStoppableEnv(t, siteFiles(""), func(c run.Created, halt func()) {
+		// The kernel stops once the Run of db has ended, before it writes
+		// that outcome, so before the Run of web is made.
+		if c.Spec.Target.Name == "shop-db" && halted.CompareAndSwap(false, true) {
+			halt()
+		}
+	})
+	site := e.site("{"+dbGivesHost+`, "webTest": {}}`, nil)
+	parent := e.apply(site).Runs[0]
+	e.eventually("the kernel to stop", halted.Load)
+	stop()
+	if n := len(e.childRuns(parent)); n != 1 {
+		t.Fatalf("%d child Runs before the restart, want only that of db", n)
+	}
+	e.restart()
+	c := e.settled(parent)
+	if c.Status.Phase != kinds.PhaseSucceeded {
+		t.Fatalf("converge = %s %+v, want Succeeded", c.Status.Phase, c.Status.Error)
+	}
+	db, _ := e.child("Db", "db")
+	web, _ := e.child("App", "web")
+	if e.invoked(db) != 1 || e.invoked(web) != 1 {
+		t.Errorf("invokes: db %d, web %d; want one each", e.invoked(db), e.invoked(web))
+	}
+	if n := len(e.childRuns(parent)); n != 2 {
+		t.Errorf("%d child Runs, want 2", n)
+	}
+	if n := e.inputsOf(parent); n != 0 {
+		t.Errorf("the parent asked %d Inputs, want none", n)
+	}
+}
+
+func TestParentWaitsForAChildThatWasRunningWhenTheKernelStopped(t *testing.T) {
+	t.Parallel()
+	e, stop := newStoppableEnv(t, siteFiles(""), nil)
+	file := filepath.Join(t.TempDir(), "go")
+	site := e.site(`{"dbTest": {"do": "wait", "file": "`+file+`"}, "webTest": {}}`, nil)
+	parent := e.apply(site).Runs[0]
+	e.eventually("db to run", func() bool {
+		cs := e.childRuns(parent)
+		return len(cs) == 1 && cs[0].Status.Phase == kinds.PhaseRunning
+	})
+	stop()
+	e.restart()
+	e.eventually("db to run again", func() bool {
+		cs := e.childRuns(parent)
+		return len(cs) == 1 && cs[0].Status.Phase == kinds.PhaseRunning && cs[0].Status.Attempt == 2
+	})
+	if p := e.run(parent); p.Status.Phase != kinds.PhaseRunning {
+		t.Fatalf("parent = %s, want it to wait for db", p.Status.Phase)
+	}
+	// db gives its host while it runs, as its plugin would.
+	err := e.store.Tx(e.t.Context(), func(tx *store.Tx) error {
+		rec, err := tx.Get(e.t.Context(), object.Key{APIVersion: "svc.example.com/v1", Kind: "Db", Namespace: object.DefaultNamespace, Name: "shop-db"})
+		if err != nil {
+			return err
+		}
+		rec.Object.Status = map[string]any{"outputs": map[string]any{"host": "db.local"}}
+		_, err = tx.Update(e.t.Context(), rec, nil)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// db runs again only after its own backoff.
+	e.within(run.RetryBackoff(2)+10*time.Second, "the parent to end", func() bool { return !e.run(parent).Unsettled() && e.run(parent).Status.Phase.Final() })
+	c := e.settled(parent)
+	if c.Status.Phase != kinds.PhaseSucceeded {
+		t.Fatalf("converge = %s %+v, want Succeeded", c.Status.Phase, c.Status.Error)
+	}
+	if n := len(e.childRuns(parent)); n != 2 {
+		t.Errorf("%d child Runs, want 2", n)
+	}
+	if n := e.inputsOf(parent); n != 0 {
+		t.Errorf("the parent asked %d Inputs, want none", n)
+	}
+}
+
+func TestSlotWhoseLabelsChangeAfterTheJudgementIsNeverInvoked(t *testing.T) {
+	t.Parallel()
+	e := newLifecycleEnvWith(t, siteFiles("---\napiVersion: up1x.dev/v1alpha1\nkind: Policy\nmetadata: { name: ask-to-tell }\nspec:\n"+
+		"  match: { kinds: [svc.example.com/Channel], actions: [notify] }\n  decision: require\n  require: { input: { type: approval, from: [group:owner] } }\n"))
+	ops := e.object("Channel", "ops", `{"chat": "ops"}`)
+	site := e.site(`{"dbTest": {}, "webTest": {}, "notifier": "channel/ops"}`, nil)
+	if _, err := e.try(apply.Request{Objects: []object.Object{ops, site}, SaveOnly: true}); err != nil {
+		t.Fatal(err)
+	}
+	name := e.request(site, "announce")
+	e.awaiting(name)
+	relabelled := ops
+	relabelled.Metadata.Labels = map[string]string{"team": "other"}
+	if _, err := e.try(apply.Request{Objects: []object.Object{relabelled, site}, SaveOnly: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.answer(name, "approve"); err != nil {
+		t.Fatal(err)
+	}
+	c := e.settled(name)
+	if c.Status.Phase != kinds.PhaseFailed || len(c.Status.Calls) != 1 {
+		t.Fatalf("announce = %s calls %+v, want Failed at its call", c.Status.Phase, c.Status.Calls)
+	}
+	tell := e.run(c.Status.Calls[0].Run)
+	if tell.Status.Phase != kinds.PhaseStale || tell.Status.StartedAt != "" {
+		t.Errorf("call of the slot = %s started %q, want Stale, never invoked", tell.Status.Phase, tell.Status.StartedAt)
+	}
+	rec, _ := e.lookup(ops)
+	if n := e.invoked(rec); n != 0 {
+		t.Errorf("the slot was invoked %d times, want none", n)
+	}
+}
+
+func TestDeleteOfAParentDeletesItsChildrenInReverse(t *testing.T) {
+	t.Parallel()
+	e := newLifecycleEnvWith(t, siteFiles(""))
+	site := e.site("{"+dbGivesHost+`, "webTest": {}}`, nil)
+	e.converge(site)
+	res, err := e.delete(site)
+	if err != nil || len(res.Runs) != 1 {
+		t.Fatalf("delete = %v, %v; want one Run", res, err)
+	}
+	c := e.settled(res.Runs[0])
+	if c.Status.Phase != kinds.PhaseSucceeded || len(c.Status.Calls) != 2 || c.Status.Calls[0].ID != "web" {
+		t.Fatalf("delete = %s calls %+v, want web deleted, then db", c.Status.Phase, c.Status.Calls)
+	}
+	for _, k := range []string{"Db", "App"} {
+		id := map[string]string{"Db": "db", "App": "web"}[k]
+		if _, ok := e.child(k, id); ok {
+			t.Errorf("child %s is still there", id)
+		}
+	}
+	if _, ok := e.lookup(site); ok {
+		t.Error("the Site is still there")
 	}
 }

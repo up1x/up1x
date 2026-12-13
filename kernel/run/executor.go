@@ -325,7 +325,9 @@ func (x *Executor) see(c Created, now time.Time) {
 		return
 	}
 	x.active[name] = StateOf(c.Status)
-	if c.Status.Phase == kinds.PhaseRunning && c.Status.Attempt > 1 && x.notBefore[name].IsZero() {
+	// A Run on a Composition that runs again touches no tool, as its child
+	// Runs are found again: it needs no backoff.
+	if c.Status.Phase == kinds.PhaseRunning && c.Status.Attempt > 1 && !c.Status.Composition && x.notBefore[name].IsZero() {
 		x.notBefore[name] = now.Add(RetryBackoff(c.Status.Attempt))
 	}
 }

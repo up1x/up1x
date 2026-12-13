@@ -269,3 +269,53 @@ ran it is gone:
   `UnknownUnresolved`. `retry` runs the Run again with the next attempt,
   `assume-succeeded` makes it Succeeded, and `assume-failed` makes it
   Failed. In local mode only the owner answers it.
+
+## Runs on a Composition
+
+A Run on a Composition, `status.composition: true`, invokes no plugin:
+it makes one child Run per call of its action, in the order they are
+written, or per child for its converge and delete (see
+[`apply.md`](apply.md)).
+
+- **Judged once.** The Run is judged by Policy, while Pending, for every
+  pair of target and action in its tree, its own included, with its
+  origin principal and surface: a deny of any node denies it, naming the
+  node; the obligations of all nodes merge into one set, and one
+  approval covers the tree. The approval is about a summary of intent
+  with `nodes`: each node, its target, action, traits, and `policies`,
+  the Policies that ask for it (an empty name for a default obligation).
+  A node is named by its path: the ids of its calls or children from the
+  top, joined by `/`; the Run itself is `.`.
+- **Values not known yet.** The outputs of calls that have not run, the
+  outputs of children not written yet, and the values a child reads from
+  the other children count as not known when the tree is judged. A
+  decision that depends on one fails the Run, before any child Run, with
+  the reason `PolicyNeedsRuntimeValue`, naming the node and the Policy.
+- **Frozen contexts.** `status.contexts` holds, for each node, the
+  digest of what its decision depended on: the effective spec of its
+  target, its labels and annotations with their origins, its
+  contributions through the API and the objects it refers to, with each
+  value not known yet, listed in `unknown`, replaced by one marker. A
+  value that becomes known thus changes nothing.
+- **Child Runs.** A child Run has the key `<parentRun>/<id>`, the label
+  `up1x.dev/parent-run`, `spec.parentRun`, the depth of its parent, its
+  origin principal, surface and `onBehalfOf`, and `createdBy: kernel`.
+  It is not judged again: where it would be judged, and again as it
+  takes its lease, the kernel computes the context of its target again;
+  one that changed makes it Stale, never invoked, and its parent Failed.
+- **Calls.** The inputs of a call are the inputs of the parent that its
+  action takes by the same name, and those its `with` sets, which may
+  read `inputs` and `calls.<id>.outputs` of the calls before it. The
+  `outputs` of the action map the outputs of the calls onto those of the
+  parent. `status.calls` lists each child Run, `{id, run, phase}`.
+- **Failure.** A child Run that ends other than Succeeded fails the
+  parent with the reason `CallFailed`, and `error.details` holds
+  `succeeded`, the ids of the calls that succeeded, and `failed`, the id
+  of the call that did not. The calls after it never run.
+- **Unknown.** A parent whose kernel stopped is resolved as an
+  orchestrator: it runs again by itself, up to 3 attempts and without a
+  backoff, and never asks an Input. It goes on from its first call: a
+  child Run already there is found again by its key, whatever its phase,
+  and not made twice; a child Run that was Unknown follows its own rules,
+  and its parent waits for it.
+- A dry run of a Composition fails with `NotSupported`.
