@@ -1,0 +1,177 @@
+package expr
+
+import (
+	"encoding/json/jsontext"
+	"errors"
+	"slices"
+	"strconv"
+
+	"github.com/up1x/up1x/kernel/schema"
+)
+
+// Values is a value in the value model whose strings may be templates (see
+// IsTemplate), with its templates compiled. It is safe for concurrent use.
+type Values struct {
+	value     any
+	templates map[string]*Template
+}
+
+// ValueError lists what is wrong with the templates of a value, each at the
+// JSON Pointer of its string within the value, sorted.
+type ValueError struct {
+	Problems []schema.Problem
+}
+
+// Error implements the error interface.
+func (e *ValueError) Error() string {
+	return (&schema.ValidationError{Problems: e.Problems}).Error()
+}
+
+func valueError(ps []schema.Problem) error {
+	ve, ok := errors.AsType[*schema.ValidationError](schema.NewValidationError(ps))
+	if !ok {
+		return nil
+	}
+	return &ValueError{Problems: ve.Problems}
+}
+
+// PlainValues returns v as Values without templates: each of its strings is
+// text, even one that looks like a template.
+func PlainValues(v any) *Values {
+	return &Values{value: v, templates: map[string]*Template{}}
+}
+
+// CompileValues compiles, in env, each string of v that is a template. A
+// template that does not compile gives a *ValueError. v is not changed, and
+// Values keeps it: the caller does not change it afterwards.
+func CompileValues(env *Env, v any) (*Values, error) {
+	vs := &Values{value: v, templates: map[string]*Template{}}
+	var ps []schema.Problem
+	eachString(v, "", func(ptr, s string) {
+		if !IsTemplate(s) {
+			return
+		}
+		t, err := CompileTemplate(env, s)
+		if err != nil {
+			ps = append(ps, schema.Problem{Pointer: ptr, Message: err.Error()})
+			return
+		}
+		vs.templates[ptr] = t
+	})
+	if err := valueError(ps); err != nil {
+		return nil, err
+	}
+	return vs, nil
+}
+
+// eachString calls fn for each string inside v, at the JSON Pointer ptr, in
+// a fixed order.
+func eachString(v any, ptr string, fn func(ptr, s string)) {
+	switch val := v.(type) {
+	case string:
+		fn(ptr, val)
+	case map[string]any:
+		for _, k := range sortedKeys(val) {
+			eachString(val[k], string(jsontext.Pointer(ptr).AppendToken(k)), fn)
+		}
+	case []any:
+		for i, item := range val {
+			eachString(item, string(jsontext.Pointer(ptr).AppendToken(strconv.Itoa(i))), fn)
+		}
+	}
+}
+
+// Value returns the value as it was compiled, with its templates.
+func (vs *Values) Value() any {
+	return vs.value
+}
+
+// Template reports whether the string at the JSON Pointer ptr within the
+// value is a template.
+func (vs *Values) Template(ptr string) bool {
+	_, ok := vs.templates[ptr]
+	return ok
+}
+
+// Templates returns the JSON Pointers of the templates within the value,
+// sorted.
+func (vs *Values) Templates() []string {
+	return sortedKeys(vs.templates)
+}
+
+// Uses returns the variables that the templates use, sorted.
+func (vs *Values) Uses() []string {
+	return vs.collect((*Template).Uses)
+}
+
+// Refs returns the keys of refs that the templates use, sorted.
+func (vs *Values) Refs() []string {
+	return vs.collect((*Template).Refs)
+}
+
+func (vs *Values) collect(f func(*Template) []string) []string {
+	var out []string
+	for _, t := range vs.templates {
+		out = append(out, f(t)...)
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+// JSONType returns the JSON type of the value that the template at ptr
+// gives, as Program.JSONType does: a template that is one expression has
+// the type of its expression, and any other template is a string. It is
+// false when ptr is not a template or its type is not known.
+func (vs *Values) JSONType(ptr string) (string, bool) {
+	t, ok := vs.templates[ptr]
+	if !ok {
+		return "", false
+	}
+	if len(t.parts) != 1 || t.parts[0].prg == nil {
+		return "string", true
+	}
+	return t.parts[0].prg.JSONType()
+}
+
+// Eval returns a copy of the value with each template replaced by the value
+// it gives with vars, as Template.Eval gives it, the values under unknown
+// not known yet. Templates that fail to evaluate give a *ValueError.
+func (vs *Values) Eval(vars map[string]any, unknown ...Attribute) (any, error) {
+	values := make(map[string]any, len(vs.templates))
+	var ps []schema.Problem
+	for _, ptr := range vs.Templates() {
+		v, err := vs.templates[ptr].Eval(vars, unknown...)
+		if err != nil {
+			ps = append(ps, schema.Problem{Pointer: ptr, Message: err.Error()})
+			continue
+		}
+		values[ptr] = v
+	}
+	if err := valueError(ps); err != nil {
+		return nil, err
+	}
+	return replaceAt(vs.value, "", values), nil
+}
+
+// replaceAt returns a copy of v with the value at each JSON Pointer of
+// values replaced by it.
+func replaceAt(v any, ptr string, values map[string]any) any {
+	if nv, ok := values[ptr]; ok {
+		return nv
+	}
+	switch val := v.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(val))
+		for k, item := range val {
+			out[k] = replaceAt(item, string(jsontext.Pointer(ptr).AppendToken(k)), values)
+		}
+		return out
+	case []any:
+		out := make([]any, len(val))
+		for i, item := range val {
+			out[i] = replaceAt(item, string(jsontext.Pointer(ptr).AppendToken(strconv.Itoa(i))), values)
+		}
+		return out
+	}
+	return v
+}

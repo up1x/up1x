@@ -176,11 +176,8 @@ type Prepared struct {
 	in   Input
 	kind *catalog.Kind
 	// spec is the declared spec with the defaults of the schema filled in
-	// and the nulls it does not accept dropped.
-	spec map[string]any
-	// templates holds the compiled templates of the spec, by the JSON
-	// Pointer of their values within the spec.
-	templates map[string]*expr.Template
+	// and the nulls it does not accept dropped, with its templates compiled.
+	spec *expr.Values
 	// refs maps each key of refs that the templates use to the kind and
 	// name of the object it names.
 	refs      map[string]keyTarget
@@ -217,27 +214,31 @@ func (r *Renderer) Prepare(ctx context.Context, in Input) (*Prepared, error) {
 	if k.Abstract() {
 		return nil, &Error{Problems: []schema.Problem{{Pointer: "/kind", Message: fmt.Sprintf("%s is an Interface, which has no objects of its own", k.Name())}}}
 	}
-	p := &Prepared{r: r, in: in, kind: k, templates: map[string]*expr.Template{}, refs: map[string]keyTarget{}}
+	p := &Prepared{r: r, in: in, kind: k, refs: map[string]keyTarget{}}
 	if k.Schema == nil {
 		// A kernel kind: its manifests are checked when they are loaded, and
 		// its spec is effective as it is declared.
-		p.spec, _ = value.Clone(obj.Spec).(map[string]any)
+		spec, _ := value.Clone(obj.Spec).(map[string]any)
+		if spec == nil {
+			spec = map[string]any{}
+		}
+		p.spec = expr.PlainValues(spec)
 		return p, nil
 	}
 	spec := obj.Spec
 	if spec == nil {
 		spec = map[string]any{}
 	}
-	p.spec, _ = k.Schema.Normalize(spec, nil).(map[string]any)
-	var ps problems
 	env := expr.Spec(expr.Options{}, func(key string) (*schema.Schema, error) { return p.refType(ctx, key) })
-	p.compileTemplates(env, p.spec, "/spec", &ps)
+	if p.spec, err = expr.CompileValues(env, k.Schema.Normalize(spec, nil)); err != nil {
+		return nil, specError(err)
+	}
 	deps := map[ObjectRef]bool{}
 	for _, t := range p.refs {
 		deps[refTo(t.kind, t.name)] = true
 	}
-	walk(k.Schema.Root(), p.spec, "", func(n schema.Node, v any, ptr string) bool {
-		if _, isTemplate := p.templates[ptr]; isTemplate {
+	walk(k.Schema.Root(), p.spec.Value(), "", func(n schema.Node, v any, ptr string) bool {
+		if p.spec.Template(ptr) {
 			return false
 		}
 		spec, ok := refSpec(n)
@@ -252,28 +253,21 @@ func (r *Renderer) Prepare(ctx context.Context, in Input) (*Prepared, error) {
 		return false
 	})
 	p.dependsOn = slices.SortedFunc(maps.Keys(deps), compareRefs)
-	if err := ps.err(); err != nil {
-		return nil, err
-	}
 	return p, nil
 }
 
-// compileTemplates compiles each string value of v that is a template,
-// with v at the JSON Pointer base within the object.
-func (p *Prepared) compileTemplates(env *expr.Env, v any, base string, ps *problems) {
-	walk(schema.Node{}, v, "", func(_ schema.Node, v any, ptr string) bool {
-		s, ok := v.(string)
-		if !ok || !expr.IsTemplate(s) {
-			return true
-		}
-		t, err := expr.CompileTemplate(env, s)
-		if err != nil {
-			ps.add(base+ptr, "%v", err)
-			return false
-		}
-		p.templates[ptr] = t
-		return false
-	})
+// specError returns err, an error about the templates of a spec, with its
+// problems at their JSON Pointers within the object.
+func specError(err error) error {
+	ve, ok := errors.AsType[*expr.ValueError](err)
+	if !ok {
+		return err
+	}
+	var ps problems
+	for _, prob := range ve.Problems {
+		ps.add("/spec"+prob.Pointer, "%s", prob.Message)
+	}
+	return ps.err()
 }
 
 // refType resolves the key of refs key for the type check of a template,
@@ -337,10 +331,7 @@ func (p *Prepared) Render(ctx context.Context) (*Result, error) {
 	k := p.kind
 	res := &Result{Kind: k}
 	if k.Schema == nil {
-		res.Spec = p.spec
-		if res.Spec == nil {
-			res.Spec = map[string]any{}
-		}
+		res.Spec, _ = p.spec.Value().(map[string]any)
 		return res, p.finish(ctx, res, nil)
 	}
 	targets, notReady, err := p.refTargets(ctx)
@@ -356,23 +347,15 @@ func (p *Prepared) Render(ctx context.Context) (*Result, error) {
 		refsVar[key] = refValue(t.Object)
 	}
 	vars["refs"] = refsVar
-	var ps problems
-	values := map[string]any{}
-	for _, ptr := range slices.Sorted(maps.Keys(p.templates)) {
-		v, err := p.templates[ptr].Eval(vars)
-		if err != nil {
-			ps.add("/spec"+ptr, "%v", err)
-			continue
-		}
-		values[ptr] = v
-	}
-	if err := ps.err(); err != nil {
-		return nil, err
+	spec, err := p.spec.Eval(vars)
+	if err != nil {
+		return nil, specError(err)
 	}
 	// The values of the templates are normalized as the declared spec was:
 	// a null that the schema does not accept is dropped, and the defaults
 	// inside them are filled in.
-	res.Spec, _ = k.Schema.Normalize(replace(p.spec, "", values), isUnknown).(map[string]any)
+	res.Spec, _ = k.Schema.Normalize(spec, isUnknown).(map[string]any)
+	var ps problems
 	p.validate(res.Spec, &ps)
 	refs := p.references(ctx, res.Spec, &ps)
 	if err := ps.err(); err != nil {

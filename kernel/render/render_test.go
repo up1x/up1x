@@ -396,9 +396,10 @@ func TestKernelObjectsRenderAsDeclared(t *testing.T) {
 	t.Parallel()
 	cat := newCatalog(t, testFiles)
 	r := &render.Renderer{Catalog: cat, Objects: newMemory(cat)}
+	// A kernel kind has no templates: text that looks like one stays text.
 	secret := object.Object{
 		APIVersion: kinds.APIVersion, Kind: kinds.Secret, Metadata: object.Meta{Name: "db-pass"},
-		Spec: map[string]any{"keys": []any{"value"}},
+		Spec: map[string]any{"keys": []any{"value", "${not.a.template}"}},
 	}
 	res := mustRender(t, r, secret)
 	if diff := cmp.Diff(secret.Spec, res.Spec); diff != "" || res.Digest == "" {

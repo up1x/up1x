@@ -41,26 +41,3 @@ func appendToken(ptr, k string) string {
 func appendIndex(ptr string, i int) string {
 	return string(jsontext.Pointer(ptr).AppendToken(strconv.Itoa(i)))
 }
-
-// replace returns a copy of v with the value at each JSON Pointer of
-// values replaced by it. The pointers are those walk gives for v.
-func replace(v any, ptr string, values map[string]any) any {
-	if nv, ok := values[ptr]; ok {
-		return nv
-	}
-	switch val := v.(type) {
-	case map[string]any:
-		out := make(map[string]any, len(val))
-		for k, item := range val {
-			out[k] = replace(item, appendToken(ptr, k), values)
-		}
-		return out
-	case []any:
-		out := make([]any, len(val))
-		for i, item := range val {
-			out[i] = replace(item, appendIndex(ptr, i), values)
-		}
-		return out
-	}
-	return v
-}
