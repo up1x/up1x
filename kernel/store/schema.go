@@ -145,4 +145,15 @@ CREATE TABLE processes (
 	started INTEGER NOT NULL
 );
 `,
+
+	// The values of Secrets, sealed with the key of the store, which the
+	// store itself never holds. A value goes with its Secret.
+	`
+CREATE TABLE secret_values (
+	secret TEXT NOT NULL REFERENCES objects (uid) ON DELETE CASCADE,
+	key    TEXT NOT NULL,
+	sealed BLOB NOT NULL,
+	PRIMARY KEY (secret, key)
+) STRICT;
+`,
 }

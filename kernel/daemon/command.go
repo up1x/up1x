@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 
+	"github.com/up1x/up1x/kernel/secret"
 	"github.com/up1x/up1x/kernel/storeloc"
 	"github.com/up1x/up1x/kernel/userconfig"
 	"github.com/up1x/up1x/kernel/workspace"
@@ -20,7 +21,10 @@ import (
 //	up1x kernel restart [-C dir] [-f file] [-g]  stop the kernel and start a new one
 //
 // The kernel exits without error when another kernel holds the store.
-func Command(ctx context.Context, args []string, version string, stdout, stderr io.Writer) error {
+//
+// The kernel keeps the key of its store in keyring; nil means the keyring
+// of the system.
+func Command(ctx context.Context, args []string, version string, keyring secret.Keyring, stdout, stderr io.Writer) error {
 	restart := len(args) > 0 && args[0] == "restart"
 	if restart {
 		args = args[1:]
@@ -55,7 +59,7 @@ func Command(ctx context.Context, args []string, version string, stdout, stderr 
 		return restartKernel(ctx, e, version, program, stdout)
 	}
 	logger := slog.New(slog.NewTextHandler(stderr, nil))
-	err = Run(ctx, Options{Dir: e.Dir, Entry: e.Name, Version: version, Program: program, Logger: logger})
+	err = Run(ctx, Options{Dir: e.Dir, Entry: e.Name, Version: version, Program: program, Logger: logger, Keyring: keyring})
 	if errors.Is(err, ErrRunning) {
 		logger.InfoContext(ctx, "another kernel holds the store of this workspace")
 		return nil

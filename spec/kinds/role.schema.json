@@ -23,7 +23,7 @@
             "type": "array",
             "description": "The verbs the rule grants on the kinds.",
             "items": {
-              "enum": ["get", "list", "watch", "apply", "delete", "run", "approve", "cancel", "update", "adopt", "use"]
+              "enum": ["get", "list", "watch", "apply", "delete", "run", "approve", "cancel", "adopt", "use"]
             }
           },
           "actions": {

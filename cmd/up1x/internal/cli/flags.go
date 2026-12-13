@@ -30,6 +30,9 @@ type flags struct {
 	// logs
 	follow bool
 
+	// secret set
+	key string
+
 	args []string
 }
 
@@ -89,7 +92,8 @@ var commandFlags = map[string]flagSpec{
 		bools:  map[string]func(*flags){"reject": func(f *flags) { f.reject = true }},
 		values: map[string]func(*flags, string) error{"apply": func(f *flags, v string) error { f.applyID = v; return nil }},
 	},
-	"logs": {bools: map[string]func(*flags){"follow": func(f *flags) { f.follow = true }}},
+	"logs":   {bools: map[string]func(*flags){"follow": func(f *flags) { f.follow = true }}},
+	"secret": {values: map[string]func(*flags, string) error{"key": func(f *flags, v string) error { f.key = v; return nil }}},
 }
 
 // parseFlags reads the flags of the command cmd from args.

@@ -16,21 +16,24 @@ import (
 const AuditAge = 90 * 24 * time.Hour
 
 // AuditEntry is one entry of the audit log: something that happened to a
-// Run. Each entry names the Run and repeats who asked for it and what it
-// does, so it can be read on its own.
+// Run, or a value written to a Secret. Each entry of a Run names the Run
+// and repeats who asked for it and what it does, so it can be read on its
+// own.
 type AuditEntry struct {
 	// Seq numbers the entries of the store in the order they were added,
 	// from 1; At is when. The store assigns both.
 	Seq int64     `json:"seq"`
 	At  time.Time `json:"at"`
 
-	// Run is the name of the Run.
-	Run string `json:"run"`
+	// Run is the name of the Run; it is empty for an entry that records a
+	// value written to a Secret.
+	Run string `json:"run,omitzero"`
 
 	// Principal is on whose behalf the Run runs, CreatedBy who made it, and
-	// Surface through what it was asked for.
+	// Surface through what it was asked for. For a value written to a
+	// Secret, Principal wrote it through Surface.
 	Principal string `json:"principal"`
-	CreatedBy string `json:"createdBy"`
+	CreatedBy string `json:"createdBy,omitzero"`
 	Surface   string `json:"surface"`
 	// Traceparent is the W3C traceparent of the request that made the Run.
 	Traceparent string `json:"traceparent,omitzero"`
@@ -40,8 +43,8 @@ type AuditEntry struct {
 	// empty is recorded as its most dangerous value, so a Run that does not
 	// say it needs no root counts as one that does.
 	Target AuditTarget  `json:"target"`
-	Action string       `json:"action"`
-	Traits kinds.Traits `json:"traits"`
+	Action string       `json:"action,omitzero"`
+	Traits kinds.Traits `json:"traits,omitzero"`
 
 	// Phase is the phase the Run entered and Reason why, for an entry that
 	// records a change of phase.
@@ -55,13 +58,19 @@ type AuditEntry struct {
 	// Answer is an answer to an Input of the Run, for an entry that records
 	// one.
 	Answer *AuditAnswer `json:"answer,omitzero"`
+
+	// SecretValue records a value written to the Secret that Target names,
+	// without the value.
+	SecretValue *AuditSecretValue `json:"secretValue,omitzero"`
 }
 
 // AuditTarget is the object a Run acts on.
 type AuditTarget struct {
 	APIVersion string `json:"apiVersion"`
 	Kind       string `json:"kind"`
-	Name       string `json:"name"`
+	// Namespace is the namespace of the object, when the entry names it.
+	Namespace string `json:"namespace,omitzero"`
+	Name      string `json:"name"`
 }
 
 // PolicyDecision is a Policy that matched a Run and what it decided.
@@ -80,6 +89,12 @@ type AuditAnswer struct {
 	SelfApproved bool `json:"selfApproved,omitzero"`
 }
 
+// AuditSecretValue records that a value was written to a key of a
+// Secret. It never holds the value.
+type AuditSecretValue struct {
+	Key string `json:"key"`
+}
+
 // AuditFilter selects the entries that ExportAudit writes.
 type AuditFilter struct {
 	// Privileged selects only the entries of Runs whose traits ask for
@@ -91,6 +106,9 @@ type AuditFilter struct {
 // number, time and complete traits. Entries cannot be changed afterwards;
 // the store removes them only once they are older than AuditAge.
 func (t *Tx) AppendAudit(ctx context.Context, e AuditEntry) (AuditEntry, error) {
+	if e.SecretValue != nil {
+		return t.appendSecretValueAudit(ctx, e)
+	}
 	if !ids.Valid(e.Run) {
 		return AuditEntry{}, fmt.Errorf("append audit entry: run %q is not a Run name: %w", e.Run, ErrInvalid)
 	}
@@ -114,6 +132,33 @@ func (t *Tx) AppendAudit(ctx context.Context, e AuditEntry) (AuditEntry, error) 
 		`INSERT INTO audit (seq, at, privileged, record) VALUES (?, ?, ?, ?)`,
 		seq, t.now.UnixNano(), e.Traits.Privilege == kinds.PrivilegeRoot, record); err != nil {
 		return AuditEntry{}, fmt.Errorf("append audit entry of run %s: %w", e.Run, err)
+	}
+	return e, nil
+}
+
+// appendSecretValueAudit adds e, the entry of a value written to a
+// Secret, to the audit log. Such an entry is never privileged.
+func (t *Tx) appendSecretValueAudit(ctx context.Context, e AuditEntry) (AuditEntry, error) {
+	if e.Run != "" || e.Action != "" || e.Answer != nil || e.Policies != nil || e.Traits != (kinds.Traits{}) {
+		return AuditEntry{}, fmt.Errorf("append audit entry of a secret value: only who wrote it, through what, and where are recorded: %w", ErrInvalid)
+	}
+	if e.Principal == "" || e.Surface == "" || e.SecretValue.Key == "" ||
+		e.Target.APIVersion != kinds.APIVersion || e.Target.Kind != kinds.Secret || e.Target.Name == "" {
+		return AuditEntry{}, fmt.Errorf("append audit entry of a secret value: principal, surface, Secret and key are all needed: %w", ErrInvalid)
+	}
+	seq, err := t.next(ctx, counterAudit)
+	if err != nil {
+		return AuditEntry{}, fmt.Errorf("append audit entry of a secret value: %w", err)
+	}
+	e.Seq, e.At = seq, t.now.UTC()
+	record, err := encodeJSON(e)
+	if err != nil {
+		return AuditEntry{}, fmt.Errorf("append audit entry of a secret value: %w", err)
+	}
+	if _, err := t.tx.ExecContext(ctx,
+		`INSERT INTO audit (seq, at, privileged, record) VALUES (?, ?, 0, ?)`,
+		seq, t.now.UnixNano(), record); err != nil {
+		return AuditEntry{}, fmt.Errorf("append audit entry of a secret value: %w", err)
 	}
 	return e, nil
 }

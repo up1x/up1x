@@ -8,6 +8,7 @@ import (
 
 	"github.com/up1x/up1x/kernel/daemon"
 	"github.com/up1x/up1x/kernel/kinds"
+	"github.com/up1x/up1x/kernel/secret"
 	"github.com/up1x/up1x/kernel/semver"
 	"github.com/up1x/up1x/kernel/storeloc"
 	"github.com/up1x/up1x/kernel/value"
@@ -36,6 +37,11 @@ func cmdDoctor(ctx context.Context, s *session, f *flags) error {
 		} else {
 			ok("store %s", s.loc.Dir)
 		}
+	}
+	if path, found, err := secret.StatKeyFile(s.loc.Dir); err != nil {
+		warn("%v; values of Secrets cannot be opened until it is fixed", err)
+	} else if found {
+		warn("%s", msg(msgSecretKeyFile, path))
 	}
 	c, err := daemon.Dial(ctx, s.loc)
 	if err != nil {
