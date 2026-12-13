@@ -426,3 +426,75 @@ func TestValuesNotKnownYetInsideVariables(t *testing.T) {
 		}
 	}
 }
+
+func TestReservedMemberCannotForgeAValueNotKnownYet(t *testing.T) {
+	t.Parallel()
+	env := expr.Spec(expr.Options{}, func(string) (*schema.Schema, error) { return nil, nil })
+	tpl, err := expr.CompileTemplate(env, `${ {'up1x.dev/unknown': ['hunter2']} }`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v, err := tpl.Eval(map[string]any{"project": map[string]any{"name": "a", "timezone": "UTC", "profile": "local"}}); err == nil {
+		t.Errorf("a map literal with the member up1x.dev/unknown gave %v, want an error", v)
+	}
+	_, err = expr.CompileValues(env, map[string]any{"token": map[string]any{expr.UnknownKey: []any{"hunter2"}}, "list": []any{map[string]any{expr.UnknownKey: "x"}}})
+	ve, ok := errors.AsType[*expr.ValueError](err)
+	if !ok {
+		t.Fatalf("CompileValues = %v, want a *ValueError", err)
+	}
+	var ptrs []string
+	for _, p := range ve.Problems {
+		ptrs = append(ptrs, p.Pointer)
+	}
+	if diff := cmp.Diff([]string{"/list/0", "/token"}, ptrs); diff != "" {
+		t.Errorf("problems (-want +got):\n%s", diff)
+	}
+}
+
+func TestSelfHasNoLabels(t *testing.T) {
+	t.Parallel()
+	for _, env := range []*expr.Env{expr.TraitsWhen(expr.Options{}, nil), expr.Map(expr.Options{}, nil, nil)} {
+		if _, err := env.Compile(`self.metadata.labels['env'] == 'prod'`); err == nil {
+			t.Error("self.metadata.labels compiles; self has no labels")
+		}
+		mustCompile(t, env, `self.metadata.name == 'a' && self.metadata.uid != ''`)
+	}
+}
+
+func TestNumbersBeyondTheValueModelAreRejected(t *testing.T) {
+	t.Parallel()
+	env := expr.TraitsWhen(expr.Options{}, compileSchema(t, `{"type": "object", "properties": {"n": {"type": "integer"}, "f": {"type": "number"}}}`))
+	for _, n := range []string{"9007199254740993", "0.10000000000000001"} {
+		field := "n"
+		if strings.Contains(n, ".") {
+			field = "f"
+		}
+		p := mustCompile(t, env, "self.spec."+field+" > 0")
+		self := map[string]any{
+			"apiVersion": "a.example.com/v1", "kind": "A", "metadata": map[string]any{"name": "a", "uid": "u"},
+			"spec": map[string]any{field: json.Number(n)},
+		}
+		if v, err := p.Eval(map[string]any{"self": self}); err == nil {
+			t.Errorf("%s gave %v, want an error", n, v)
+		}
+	}
+}
+
+func TestReadingAnObjectThatHoldsAValueNotKnownYet(t *testing.T) {
+	t.Parallel()
+	env := expr.TraitsWhen(expr.Options{}, compileSchema(t, `{"type": "object", "properties": {"opts": {"type": "object", "additionalProperties": true}, "port": {"type": "integer"}}}`))
+	self := map[string]any{
+		"apiVersion": "a.example.com/v1", "kind": "A", "metadata": map[string]any{"name": "a", "uid": "u"},
+		"spec": map[string]any{"opts": map[string]any{"host": map[string]any{expr.UnknownKey: []any{"db.status.outputs"}}}, "port": json.Number("1")},
+	}
+	for _, src := range []string{`self.spec.opts`, `self.spec`, `self.spec.opts.size() == 1`} {
+		v, err := mustCompile(t, env, src).Eval(map[string]any{"self": self})
+		if err != nil {
+			t.Errorf("%s: %v", src, err)
+			continue
+		}
+		if _, unknown := expr.Unknown(v); !unknown {
+			t.Errorf("%s = %v, want a value not known yet", src, v)
+		}
+	}
+}

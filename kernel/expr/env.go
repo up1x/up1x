@@ -121,23 +121,26 @@ func Project() Var {
 // status, whose spec and status.outputs spec and outputs describe.
 func Object(name string, spec, outputs *schema.Schema) Var {
 	return Var{name: name, typ: func(p *provider) *types.Type {
-		return p.object("up1x."+name, spec, outputs, true)
+		return p.object("up1x."+name, spec, outputs, true, true)
 	}}
 }
 
 // Self is the variable self: the object with its effective spec, which spec
-// describes, and without its status.
+// describes, and without its status. Its metadata has its name and UID
+// only: what self gives follows from the spec, and never from labels or
+// annotations, which writes through the API may add.
 func Self(spec *schema.Schema) Var {
 	return Var{name: "self", typ: func(p *provider) *types.Type {
-		return p.object("up1x.self", spec, nil, false)
+		return p.object("up1x.self", spec, nil, false, false)
 	}}
 }
 
 // SelfWithStatus is the variable self with the status of the object, whose
-// status.outputs outputs describes.
+// status.outputs outputs describes. Its metadata has its name and UID only,
+// as with Self.
 func SelfWithStatus(spec, outputs *schema.Schema) Var {
 	return Var{name: "self", typ: func(p *provider) *types.Type {
-		return p.object("up1x.self", spec, outputs, true)
+		return p.object("up1x.self", spec, outputs, true, false)
 	}}
 }
 
