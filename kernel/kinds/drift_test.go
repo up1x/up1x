@@ -198,6 +198,25 @@ func TestSchemasAndGoTypesHaveTheSameFields(t *testing.T) {
 	}
 }
 
+func TestRunAndInputSchemasMatchGoTypes(t *testing.T) {
+	t.Parallel()
+	types := map[string]reflect.Type{
+		kinds.Run: reflect.TypeFor[struct {
+			Spec   kinds.RunSpec   `json:"spec"`
+			Status kinds.RunStatus `json:"status"`
+		}](),
+		kinds.Input: reflect.TypeFor[struct {
+			Spec   kinds.InputSpec   `json:"spec"`
+			Status kinds.InputStatus `json:"status"`
+		}](),
+	}
+	for kind, goType := range types {
+		if d := drift(typeFields(goType), schemaFields(kindSchema(t, kind))); len(d) > 0 {
+			t.Errorf("the schema and the Go type of %s differ:\n%s", kind, strings.Join(d, "\n"))
+		}
+	}
+}
+
 func TestDriftIsFoundOnEitherSide(t *testing.T) {
 	t.Parallel()
 	goType := typeFields(reflect.TypeFor[kinds.SecretSpec]())

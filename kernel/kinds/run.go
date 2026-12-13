@@ -1,0 +1,193 @@
+package kinds
+
+// Phase is the phase of a Run.
+type Phase string
+
+// Phases of a Run. Compensating and Compensated are reserved: no Run enters
+// them yet.
+const (
+	PhasePending       Phase = "Pending"
+	PhaseDenied        Phase = "Denied"
+	PhaseAwaitingInput Phase = "AwaitingInput"
+	PhaseStale         Phase = "Stale"
+	PhaseExpired       Phase = "Expired"
+	PhaseRunning       Phase = "Running"
+	PhaseSucceeded     Phase = "Succeeded"
+	PhaseFailed        Phase = "Failed"
+	PhaseCompensating  Phase = "Compensating"
+	PhaseCompensated   Phase = "Compensated"
+	PhaseCancelled     Phase = "Cancelled"
+	PhaseUnknown       Phase = "Unknown"
+)
+
+// Final reports whether a Run in phase p never changes phase again.
+func (p Phase) Final() bool {
+	switch p {
+	case PhaseSucceeded, PhaseFailed, PhaseCancelled, PhaseDenied, PhaseExpired, PhaseStale, PhaseCompensated:
+		return true
+	default:
+	}
+	return false
+}
+
+// Retry reports whether a request with the idempotency key of a Run in
+// phase p makes a new Run rather than returning it.
+func (p Phase) Retry() bool {
+	switch p {
+	case PhaseFailed, PhaseDenied, PhaseCancelled, PhaseExpired, PhaseStale:
+		return true
+	default:
+	}
+	return false
+}
+
+// ObjectRef names the target of a Run.
+type ObjectRef struct {
+	APIVersion string `json:"apiVersion"`
+	Kind       string `json:"kind"`
+	Name       string `json:"name"`
+}
+
+// RunImplements names the action of an Interface that the action of a Run
+// implements.
+type RunImplements struct {
+	Interface string `json:"interface"`
+	Action    string `json:"action"`
+}
+
+// RunSpec is the spec of a Run. The kernel writes it once and never changes
+// it.
+type RunSpec struct {
+	Target ObjectRef `json:"target"`
+	// TargetUID is the UID of the target when the Run was created.
+	TargetUID  string         `json:"targetUID"`
+	Action     string         `json:"action"`
+	Implements *RunImplements `json:"implements,omitzero"`
+	Inputs     map[string]any `json:"inputs,omitzero"`
+	DryRun     bool           `json:"dryRun,omitzero"`
+	// IdempotencyKey is the key that the caller gave, or that the kernel
+	// chose for a Run it created.
+	IdempotencyKey string `json:"idempotencyKey,omitzero"`
+	// Principal is the origin principal.
+	Principal  string    `json:"principal"`
+	CreatedBy  string    `json:"createdBy"`
+	Surface    string    `json:"surface"`
+	OnBehalfOf string    `json:"onBehalfOf,omitzero"`
+	ParentRun  string    `json:"parentRun,omitzero"`
+	RetryOf    string    `json:"retryOf,omitzero"`
+	CausedBy   *CausedBy `json:"causedBy,omitzero"`
+	Depth      int       `json:"depth"`
+}
+
+// CausedBy records why the kernel created a Run. It is for audit only.
+type CausedBy struct {
+	Run    string         `json:"run,omitzero"`
+	Apply  *ApplyCause    `json:"apply,omitzero"`
+	Object *ObjectVersion `json:"object,omitzero"`
+}
+
+// ApplyCause is the apply that caused a Run.
+type ApplyCause struct {
+	ID        string `json:"id,omitzero"`
+	Principal string `json:"principal"`
+	Revision  int64  `json:"revision"`
+}
+
+// ObjectVersion is an object at one generation.
+type ObjectVersion struct {
+	Kind       string `json:"kind"`
+	Name       string `json:"name"`
+	Generation int64  `json:"generation"`
+}
+
+// RunStatus is the status of a Run.
+type RunStatus struct {
+	Phase       Phase        `json:"phase"`
+	Attempt     int          `json:"attempt,omitzero"`
+	Obligations []Obligation `json:"obligations,omitzero"`
+	// Digest binds the approvals of the Run to what it runs.
+	Digest     string         `json:"digest,omitzero"`
+	Lease      *RunLease      `json:"lease,omitzero"`
+	StartedAt  string         `json:"startedAt,omitzero"`
+	FinishedAt string         `json:"finishedAt,omitzero"`
+	Outputs    map[string]any `json:"outputs,omitzero"`
+	Error      *RunError      `json:"error,omitzero"`
+	Usage      map[string]any `json:"usage,omitzero"`
+	Checkpoint map[string]any `json:"checkpoint,omitzero"`
+	Conditions []any          `json:"conditions,omitzero"`
+}
+
+// Obligation is an Input that a Run waits for.
+type Obligation struct {
+	Input     string `json:"input"`
+	Satisfied bool   `json:"satisfied"`
+}
+
+// RunLease is the lease a Run holds.
+type RunLease struct {
+	Holder       string `json:"holder"`
+	Fencing      int64  `json:"fencing"`
+	FencingScope string `json:"fencingScope"`
+	Expires      string `json:"expires"`
+}
+
+// RunError is why a Run did not succeed.
+type RunError struct {
+	Code      int    `json:"code,omitzero"`
+	Reason    string `json:"reason"`
+	Message   string `json:"message,omitzero"`
+	Retryable bool   `json:"retryable,omitzero"`
+}
+
+// InputPhase is the phase of an Input.
+type InputPhase string
+
+// Phases of an Input.
+const (
+	InputPending   InputPhase = "Pending"
+	InputSatisfied InputPhase = "Satisfied"
+	InputRejected  InputPhase = "Rejected"
+	InputExpired   InputPhase = "Expired"
+	InputStale     InputPhase = "Stale"
+)
+
+// InputSpec is the spec of an Input.
+type InputSpec struct {
+	RunRef string `json:"runRef"`
+	Type   string `json:"type"`
+	// Policies are the Policies whose require made the Input, empty for a
+	// default obligation.
+	Policies    []string       `json:"policies"`
+	Prompt      string         `json:"prompt,omitzero"`
+	Schema      map[string]any `json:"schema,omitzero"`
+	From        []string       `json:"from,omitzero"`
+	Quorum      int            `json:"quorum,omitzero"`
+	SelfApprove bool           `json:"selfApprove"`
+	// Plan is what the approval is about: the plan of a dry-run, or the
+	// summary of intent that the kernel writes for an action without one.
+	Plan map[string]any `json:"plan,omitzero"`
+	// Digest binds the Input to the digest of its Run and to Plan.
+	Digest    string `json:"digest"`
+	ExpiresAt string `json:"expiresAt"`
+}
+
+// InputStatus is the status of an Input.
+type InputStatus struct {
+	Phase   InputPhase `json:"phase"`
+	Answers []Answer   `json:"answers,omitzero"`
+}
+
+// Answer is one answer to an Input.
+type Answer struct {
+	By           string `json:"by"`
+	Value        string `json:"value"`
+	At           string `json:"at"`
+	Surface      string `json:"surface"`
+	SelfApproved bool   `json:"selfApproved,omitzero"`
+}
+
+// Answers to an Input of type approval.
+const (
+	AnswerApprove = "approve"
+	AnswerReject  = "reject"
+)
