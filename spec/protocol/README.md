@@ -62,7 +62,41 @@ After answering `shutdown` the plugin exits. A plugin that has not exited
 
 A plugin stops an action it was asked to cancel and answers its
 `action/invoke` with an error whose reason is `Cancelled`. A plugin that
-does not stop is killed, and the outcome of the Run becomes unknown.
+does not stop within 10 seconds of `action/cancel` is killed, and the
+outcome of the Run becomes unknown.
+
+### Run tokens
+
+Each invoke gets a new `runToken`: 16 random bytes from a CSPRNG, written
+in base64url without padding. It is valid only on the instance it was
+sent to and only until the invoke ends; calls that carry another token
+are refused with `-32010` and the reason `InvalidRunToken`. A second
+attempt of the same Run gets a new token.
+
+### Deadlines
+
+`deadline` is when the timeout of the action ends. At that time the
+kernel sends `action/cancel` with the reason `Timeout`, and the outcome
+of the Run is unknown, whatever the plugin answers. A plugin that stops
+the action at its deadline on its own and answers `Cancelled` before the
+kernel cancels has also timed out: the outcome is unknown, not failed.
+Only an answer `Cancelled` after `action/cancel` with the reason
+`Cancelled` makes the Run Cancelled.
+
+### object/status
+
+The `status` of `object/status` is everything the plugin wants in the
+status: members it leaves out are removed. The kernel keeps what it owns
+from the stored status: `results`, `convergedGeneration`, `ownership`,
+`deletionRequested`, and the conditions `DeletionBlocked`,
+`PruneDenied` and `PruneRejected`. A status that sets any of them is
+refused with `-32010` and the reason `KernelOwnedStatus`. An object of a
+kind the plugin does not own is refused with `-32010` and the reason
+`NotOwner`. `status.outputs` whose numbers break the number rule, or that
+hold a member named `up1x.dev/unknown`, are refused with `-32016` and the
+reason `InvalidOutput`. A `runToken`, when given, must be live on the
+calling instance. The write is a compare-and-swap on the stored object,
+retried by the kernel; the answer carries the new `resourceVersion`.
 
 `action/invoke` does not yet carry `checkpoint`, `answers`, `approvedPlan`
 or the paths of `up1x-dir` copies; they arrive with the features that need

@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"encoding/json/jsontext"
-	"os"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
@@ -114,7 +114,7 @@ func newInvokeEnv(t *testing.T, o invokeOptions) *invokeEnv {
 	var iv *run.Invoker
 	e.plugins = plugin.NewManager(plugin.ManagerOptions{
 		Launcher: plugin.NewLauncher(plugin.LauncherOptions{
-			Wrapper: os.Args[0], StateDir: t.TempDir(),
+			Wrapper: kerneltest.Self(), StateDir: t.TempDir(),
 			Host: plugin.HostEnv{Home: "/home/real", User: "real", Path: "/usr/bin:/bin", Allowed: map[string]string{"FOO": "bar"}},
 		}),
 		Store: e.store, Kernel: "0.1.0", Project: "shop",
@@ -150,7 +150,17 @@ func newInvokeEnv(t *testing.T, o invokeOptions) *invokeEnv {
 // record.
 func (e *invokeEnv) object(kind, name string) store.Record {
 	e.t.Helper()
-	obj := kerneltest.Object(e.t, e.ws.Catalog, kind, name, `{}`)
+	return e.objectSpec(kind, name, map[string]any{})
+}
+
+// objectSpec stores an object of kind with spec and returns its record.
+func (e *invokeEnv) objectSpec(kind, name string, spec map[string]any) store.Record {
+	e.t.Helper()
+	b, err := json.Marshal(spec)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	obj := kerneltest.Object(e.t, e.ws.Catalog, kind, name, string(b))
 	res, err := kerneltest.Render(e.t, e.renderer, render.Input{Object: obj, Owners: kerneltest.RootOwned(obj)})
 	if err != nil {
 		e.t.Fatal(err)
@@ -207,13 +217,22 @@ func (e *invokeEnv) start(target store.Record, action string, inputs map[string]
 	return name
 }
 
+// invoke invokes the Run named name, waiting out the backoff of a plugin
+// that crashed before.
 func (e *invokeEnv) invoke(name string) run.Created {
 	e.t.Helper()
-	c, err := e.invoker.Invoke(e.t.Context(), name)
-	if err != nil {
-		e.t.Fatalf("invoke %s: %v", name, err)
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		c, err := e.invoker.Invoke(e.t.Context(), name)
+		if _, ok := errors.AsType[*plugin.BackoffError](err); ok && time.Now().Before(deadline) {
+			time.Sleep(10 * time.Millisecond)
+			continue
+		}
+		if err != nil {
+			e.t.Fatalf("invoke %s: %v", name, err)
+		}
+		return c
 	}
-	return c
 }
 
 func (e *invokeEnv) get(name string) run.Created {
@@ -303,16 +322,7 @@ func TestCrashDuringReadIsRetriedWithTheNextAttempt(t *testing.T) {
 	if c.Status.Attempt != 2 {
 		t.Fatalf("attempt = %d", c.Status.Attempt)
 	}
-	var err error
-	for range 100 {
-		if c, err = e.invoker.Invoke(t.Context(), name); err == nil {
-			break
-		}
-		time.Sleep(20 * time.Millisecond) // the plugin restarts after its backoff
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
+	c = e.invoke(name)
 	wantPhase(t, c, kinds.PhaseSucceeded, "")
 	if c.Status.Outputs["attempt"] != json.Number("2") {
 		t.Errorf("outputs = %v", c.Status.Outputs)
@@ -326,10 +336,7 @@ func TestReadThatStaysUnknownFailsAfterThreeAttempts(t *testing.T) {
 	name := e.start(w, "read", map[string]any{"do": "crash"})
 	var c run.Created
 	for c.Status.Phase != kinds.PhaseFailed {
-		var err error
-		if c, err = e.invoker.Invoke(t.Context(), name); err != nil {
-			time.Sleep(20 * time.Millisecond)
-		}
+		c = e.invoke(name)
 	}
 	wantPhase(t, c, kinds.PhaseFailed, run.ReasonUnknownRetriesExhausted)
 	if c.Status.Attempt != run.MaxAutomaticAttempts {
@@ -501,7 +508,10 @@ func TestObjectStatusWritesOnlyWhatThePluginOwns(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		rec.Object.Status = map[string]any{"results": map[string]any{"x": "y"}, "outputs": map[string]any{"old": true}}
+		rec.Object.Status = map[string]any{
+			"results": map[string]any{"x": "y"}, "convergedGeneration": json.Number("1"),
+			"outputs": map[string]any{"old": true},
+		}
 		_, err = tx.Update(ctx, rec, nil)
 		return err
 	})
@@ -516,6 +526,12 @@ func TestObjectStatusWritesOnlyWhatThePluginOwns(t *testing.T) {
 	st := e.record(w.Object.Key()).Object.Status
 	if st["results"] == nil || st["outputs"].(map[string]any)["host"] != "h" || st["outputs"].(map[string]any)["old"] != nil {
 		t.Errorf("status = %v", st)
+	}
+	// A status without outputs removes them; what the kernel owns stays.
+	wantPhase(t, e.invoke(e.start(w, "run", map[string]any{"do": "status", "status": map[string]any{}})), kinds.PhaseSucceeded, "")
+	st = e.record(w.Object.Key()).Object.Status
+	if _, ok := st["outputs"]; ok || st["convergedGeneration"] != json.Number("1") || st["results"] == nil {
+		t.Errorf("status after a write without outputs = %v", st)
 	}
 	for name, tc := range map[string]struct {
 		inputs map[string]any

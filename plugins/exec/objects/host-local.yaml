@@ -1,0 +1,5 @@
+apiVersion: exec.up1x.dev/v1alpha1
+kind: Host
+metadata:
+  name: local
+spec: {}

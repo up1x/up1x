@@ -1,0 +1,61 @@
+apiVersion: up1x.dev/v1alpha1
+kind: Definition
+metadata:
+  name: hosts.exec.up1x.dev
+spec:
+  group: exec.up1x.dev
+  names: { kind: Host, plural: hosts, singular: host }
+  shorthand: hosts
+  owner: { plugin: exec }
+  defaultAction: exec
+  lifecycle:
+    converge: probe
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      schema:
+        spec:
+          type: object
+          description: A machine programs run on. Only the machine of the kernel, host/local, exists for now.
+          properties: {}
+        status:
+          type: object
+          properties:
+            outputs:
+              type: object
+              description: Facts about the machine, written by probe.
+              properties:
+                os: { type: string, description: "The operating system, as Go names it: linux, darwin." }
+                arch: { type: string, description: "The processor architecture, as Go names it: amd64, arm64." }
+                hostname: { type: string }
+                user: { type: string, description: The user the programs run as. }
+            conditions: { type: array, items: { type: object } }
+  actions:
+    - name: exec
+      description: Run a program with arguments, without a shell.
+      inputs:
+        type: object
+        required: [args]
+        properties:
+          args:
+            type: array
+            minItems: 1
+            items: { type: string }
+            x-up1x-args: true
+            description: The program and its arguments.
+      outputs:
+        type: object
+        properties:
+          exitCode: { type: integer }
+      traits: { effect: write, reversibility: irreversible, idempotent: false, dryRun: false, privilege: user }
+    - name: probe
+      description: Read the facts of the machine into the status.
+      outputs:
+        type: object
+        properties:
+          os: { type: string }
+          arch: { type: string }
+          hostname: { type: string }
+          user: { type: string }
+      traits: { effect: read, reversibility: reversible, idempotent: true, dryRun: false, privilege: user }

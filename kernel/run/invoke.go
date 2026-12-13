@@ -304,6 +304,9 @@ func (iv *Invoker) finish(ctx context.Context, tx *store.Tx, c *Created, tg targ
 	cancelled := b.cancelled
 	b.mu.Unlock()
 	rpcErr, isRPC := errors.AsType[*jsonrpc.Error](callErr)
+	// A plugin that stopped at the deadline of the invoke, before the
+	// kernel sent action/cancel, also answers Cancelled: that is a timeout.
+	stopped := isRPC && rpcErr.Data != nil && rpcErr.Data.Reason == plugin.ReasonCancelled
 	switch {
 	case callErr == nil:
 		if err := checkOutputs(res.Outputs, tg.kind.Outputs(c.Spec.Action)); err != nil {
@@ -325,24 +328,13 @@ func (iv *Invoker) finish(ctx context.Context, tx *store.Tx, c *Created, tg targ
 			}
 		}
 		return c.save(ctx, tx)
-	case isRPC && cancelled == plugin.ReasonCancelled && rpcErr.Data != nil && rpcErr.Data.Reason == plugin.ReasonCancelled:
+	case stopped && cancelled == plugin.ReasonCancelled:
 		if err := c.Advance(Cancel, "", "cancelled", now); err != nil {
 			return err
 		}
 		return c.save(ctx, tx)
-	case isRPC && rpcErr.Code != jsonrpc.CodeTimeout && cancelled == "":
-		if err := c.Advance(Failed, "", rpcErr.Message, now); err != nil {
-			return err
-		}
-		c.Status.Error.Code = int(rpcErr.Code)
-		c.Status.Error.Reason = ReasonPluginError
-		if rpcErr.Data != nil {
-			if rpcErr.Data.Reason != "" {
-				c.Status.Error.Reason = rpcErr.Data.Reason
-			}
-			c.Status.Error.Retryable = rpcErr.Data.Retryable
-		}
-		return c.save(ctx, tx)
+	case isRPC && !stopped && rpcErr.Code != jsonrpc.CodeTimeout && cancelled == "":
+		return failWith(ctx, tx, c, rpcErr, now)
 	}
 	// The instance died, the call timed out, the action was killed, or the
 	// kernel is stopping: nobody knows what the action did.
@@ -358,6 +350,26 @@ func (iv *Invoker) finish(ctx context.Context, tx *store.Tx, c *Created, tg targ
 		return err
 	}
 	return ResolveUnknown(ctx, tx, c, now)
+}
+
+// failWith fails c with the error the plugin answered with.
+func failWith(ctx context.Context, tx *store.Tx, c *Created, e *jsonrpc.Error, now time.Time) error {
+	if err := c.Advance(Failed, "", e.Message, now); err != nil {
+		return err
+	}
+	c.Status.Error.Code = int(e.Code)
+	c.Status.Error.Reason = ReasonPluginError
+	if e.Data != nil {
+		if e.Data.Reason != "" {
+			c.Status.Error.Reason = e.Data.Reason
+		}
+		c.Status.Error.Retryable = e.Data.Retryable
+		// Details the kernel cannot store as they are are left out.
+		if d := e.Data.Details; d != nil && checkNumbers(d, "") == nil {
+			c.Status.Error.Details = value.Clone(d)
+		}
+	}
+	return c.save(ctx, tx)
 }
 
 // storedOutputs returns the outputs to store: all of them, or for an
