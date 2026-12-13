@@ -1,5 +1,9 @@
-// Package workspace loads the root files of a workspace: the entry file and
-// the files its include patterns match.
+// Package workspace finds the entry file of a workspace and loads its root
+// files: the entry file and the files its include patterns match.
+//
+// Find picks the entry file from the command line, the environment, the
+// user workspace, or a search upward from the working folder that stops at
+// the home folder, the edge of the file system, and folders of other users.
 //
 // The entry file holds the one Project of the workspace, either in the short
 // form, as its first document, or as a Project manifest, plus any other

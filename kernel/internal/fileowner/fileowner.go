@@ -31,11 +31,13 @@ func Check(p string, info fs.FileInfo) error {
 	return nil
 }
 
-// Device returns the file system that holds the file described by info.
-func Device(info fs.FileInfo) (uint64, bool) {
-	st, ok := info.Sys().(*syscall.Stat_t)
+// SameDevice reports whether the files described by a and b are on the same
+// file system.
+func SameDevice(a, b fs.FileInfo) bool {
+	sa, ok := a.Sys().(*syscall.Stat_t)
 	if !ok {
-		return 0, false
+		return false
 	}
-	return uint64(st.Dev), true //nolint:gosec // Dev is signed on some systems
+	sb, ok := b.Sys().(*syscall.Stat_t)
+	return ok && sa.Dev == sb.Dev
 }

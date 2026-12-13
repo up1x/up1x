@@ -9,6 +9,7 @@ import (
 	"os"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	// The pure Go SQLite driver registers itself as "sqlite".
@@ -68,7 +69,7 @@ type Store struct {
 	w         *sql.DB // the single writing connection
 	r         *sql.DB // read-only connections
 	id        string
-	workspace string
+	workspace atomic.Pointer[string]
 	now       func() time.Time
 
 	mu      sync.Mutex
@@ -153,8 +154,19 @@ func (s *Store) Close() error {
 func (s *Store) ID() string { return s.id }
 
 // Workspace returns the real path of the workspace recorded when the store
-// was created.
-func (s *Store) Workspace() string { return s.workspace }
+// was created, or by the latest SetWorkspace.
+func (s *Store) Workspace() string { return *s.workspace.Load() }
+
+// SetWorkspace records path as the real path of the workspace, after the
+// workspace has moved.
+func (s *Store) SetWorkspace(ctx context.Context, path string) error {
+	err := s.Tx(ctx, func(t *Tx) error { return t.setMeta(ctx, "workspace", path) })
+	if err != nil {
+		return fmt.Errorf("record the workspace path: %w", err)
+	}
+	s.workspace.Store(&path)
+	return nil
+}
 
 // notify wakes everyone waiting for a change.
 func (s *Store) notify() {
@@ -294,7 +306,8 @@ func (s *Store) migrate(ctx context.Context, workspace string) error {
 		if !ids.Valid(s.id) {
 			return fmt.Errorf("store id %q is not a version 7 UUID", s.id)
 		}
-		s.workspace, _, err = t.meta(ctx, "workspace")
+		ws, _, err := t.meta(ctx, "workspace")
+		s.workspace.Store(&ws)
 		return err
 	})
 }

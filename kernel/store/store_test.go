@@ -142,6 +142,18 @@ func TestOpenAssignsIDAndKeepsItAcrossReopen(t *testing.T) {
 	if next.Object.Metadata.ResourceVersion != "2" {
 		t.Errorf("resource version after reopen = %s, want 2", next.Object.Metadata.ResourceVersion)
 	}
+
+	// A moved workspace is recorded for the next opens.
+	if err := s.SetWorkspace(t.Context(), "/work/moved"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s = open(t, path, store.Options{Workspace: "/somewhere/else"})
+	if s.Workspace() != "/work/moved" {
+		t.Errorf("Workspace() after SetWorkspace = %q, want /work/moved", s.Workspace())
+	}
 }
 
 func TestOpenRefusesNewerSchemaVersion(t *testing.T) {
