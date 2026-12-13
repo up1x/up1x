@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/up1x/up1x/kernel/catalog"
 	"github.com/up1x/up1x/kernel/ids"
@@ -35,7 +36,16 @@ const (
 	// idempotency key is the same Run: its target, action, key and the
 	// namespace of the key.
 	LabelDedup = "up1x.dev/dedup"
+	// LabelLifecycle holds the step of the lifecycle of its target that a
+	// Run carries out: converge or delete. Other Runs do not have it.
+	LabelLifecycle = "up1x.dev/lifecycle"
+	// LabelSettle marks a Run of the lifecycle of its target that has
+	// ended, whose outcome the kernel has not written into the target yet.
+	LabelSettle = "up1x.dev/settle"
 )
+
+// SettlePending is the value of LabelSettle.
+const SettlePending = "pending"
 
 // Request asks for a Run.
 type Request struct {
@@ -71,6 +81,11 @@ type Request struct {
 	Direct bool
 	// PolicyDigest is the digest of the set of Policies.
 	PolicyDigest string
+	// WaitForRefs makes the Run wait, Pending with the condition
+	// WaitingForRefs, until CheckRefs finds the objects it waits for ready.
+	WaitForRefs bool
+	// Now is when the Run is created; it matters only with WaitForRefs.
+	Now time.Time
 }
 
 // ChildDepth returns the depth of a child of a Run at depth parent. A child
@@ -182,8 +197,11 @@ func Create(ctx context.Context, tx *store.Tx, req Request) (Created, error) {
 		// A Run without a key is its own: its key is its name.
 		spec.IdempotencyKey = name
 	}
-	status := kinds.RunStatus{Phase: kinds.PhasePending, Attempt: 1, Digest: digest, Traits: info.Traits}
-	rec, err := encodeRun(name, spec, status, dedup)
+	status, err := newStatus(req, digest, info.Traits)
+	if err != nil {
+		return Created{}, err
+	}
+	rec, err := encodeRun(name, spec, status, dedup, lifecycleStep(action, lc))
 	if err != nil {
 		return Created{}, err
 	}
@@ -377,7 +395,7 @@ func describe(rec store.Record) string {
 }
 
 // encodeRun returns the record of a new Run.
-func encodeRun(name string, spec kinds.RunSpec, status kinds.RunStatus, dedup string) (store.Record, error) {
+func encodeRun(name string, spec kinds.RunSpec, status kinds.RunStatus, dedup, lifecycle string) (store.Record, error) {
 	s, err := toMap(spec)
 	if err != nil {
 		return store.Record{}, err
@@ -389,6 +407,9 @@ func encodeRun(name string, spec kinds.RunSpec, status kinds.RunStatus, dedup st
 	labels := map[string]string{LabelTarget: spec.Target.UID}
 	if dedup != "" {
 		labels[LabelDedup] = dedup
+	}
+	if lifecycle != "" {
+		labels[LabelLifecycle] = lifecycle
 	}
 	obj := object.Object{
 		APIVersion: kinds.APIVersion, Kind: kinds.Run,
@@ -421,4 +442,33 @@ func toMap(v any) (map[string]any, error) {
 	}
 	out, _ := m.(map[string]any)
 	return out, nil
+}
+
+// newStatus returns the status of a new Run that req asks for.
+func newStatus(req Request, digest string, traits kinds.Traits) (kinds.RunStatus, error) {
+	status := kinds.RunStatus{Phase: kinds.PhasePending, Attempt: 1, Digest: digest, Traits: traits, Generation: req.Target.Object.Metadata.Generation}
+	if req.WaitForRefs {
+		cond, err := toMap(object.Condition{Type: WaitingForRefs, Status: object.ConditionTrue, LastTransitionTime: req.Now.UTC()})
+		if err != nil {
+			return kinds.RunStatus{}, err
+		}
+		status.Conditions = []any{cond}
+	}
+	return status, nil
+}
+
+// lifecycleStep returns the step of the lifecycle lc that action is,
+// LifecycleConverge or LifecycleDelete, or empty.
+func lifecycleStep(action string, lc kinds.Lifecycle) string {
+	if action == "" {
+		return ""
+	}
+	switch action {
+	case lc.Converge:
+		return LifecycleConverge
+	case lc.Delete:
+		return LifecycleDelete
+	default:
+		return ""
+	}
 }

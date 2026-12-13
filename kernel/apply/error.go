@@ -45,6 +45,11 @@ const (
 	ReasonLayerRequired = "LayerRequired"
 	// ReasonLayerNotFound refuses a layer that has no file.
 	ReasonLayerNotFound = "LayerNotFound"
+	// ReasonObjectInUse refuses to delete objects that objects left out of
+	// the delete still refer to; InUseByDetails lists them.
+	ReasonObjectInUse = "ObjectInUse"
+	// ReasonNotFound refuses to delete an object that does not exist.
+	ReasonNotFound = "NotFound"
 )
 
 // Error is an apply that is refused, with a code of the protocol, a reason
@@ -119,6 +124,22 @@ type LockDetails struct {
 type InUseDetails struct {
 	Package string             `json:"package"`
 	Objects []render.ObjectRef `json:"objects"`
+	// Runs are the Runs that delete the built-in objects of the Package
+	// that remain; the Package is removed by an apply after them.
+	Runs []string `json:"runs,omitzero"`
+}
+
+// InUseByDetails are the details of a delete refused with
+// ReasonObjectInUse.
+type InUseByDetails struct {
+	Objects []ReferrerConflict `json:"objects"`
+}
+
+// ReferrerConflict is an object to delete and the objects that are not
+// deleted and refer to it.
+type ReferrerConflict struct {
+	Target    render.ObjectRef   `json:"target"`
+	Referrers []render.ObjectRef `json:"referrers"`
 }
 
 // LayerDetails are the details of a layer that is required or not found:

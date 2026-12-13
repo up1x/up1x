@@ -116,6 +116,9 @@ func (e *env) apply(m string, p principal.Principal, objs ...object.Object) *app
 }
 
 func (e *env) try(req apply.Request) (*apply.Result, error) {
+	if req.Surface == "" {
+		req.Surface = principal.CLI
+	}
 	return e.applier.Apply(e.t.Context(), req)
 }
 

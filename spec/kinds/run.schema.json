@@ -230,6 +230,11 @@
             }
           }
         },
+        "generation": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "The generation of the target that the digest covers. A converge that succeeds records it as status.convergedGeneration of its target."
+        },
         "lease": {
           "type": "object",
           "properties": {

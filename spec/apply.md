@@ -145,7 +145,8 @@ active layer nor the built-in objects of a Package declare any more:
 An Overlay, Policy, Role or RoleBinding that is pruned is removed in the
 same transaction, since it acts on nothing outside the store. The other
 objects to prune are returned in `prune`, each with the parts that other
-field managers own, for their deletion through a Run.
+field managers own, and deleted through Runs caused by the apply (see
+"Converge, delete and prune").
 
 ### Labels and Policies
 
@@ -153,6 +154,96 @@ Each change of an object from a Package lists the labels it lost,
 `droppedLabels`, and the Policies whose `match` selected it by kind,
 name and labels before and no longer does, `unmatchedPolicies`, such as
 when the active layer changes.
+
+## Converge, delete and prune
+
+Every effect outside the store comes from a Run of the lifecycle of an
+object, made in the transaction of the apply or the delete. The names of
+the Runs made are returned in `runs`, for the kernel to hand to its
+executor; each change names its Run in `converge` or `prune`. A dry run
+makes no Run and names none.
+
+### Converge
+
+After an apply stores the spec, every object whose kind has a
+`lifecycle.converge`, that is not observed, and whose `generation` is
+past `status.convergedGeneration` gets one Run of its converge. The
+principal is the one who applied, the surface the one of the apply, and
+`causedBy.apply` holds the id of the apply, which every Run of one apply
+shares, the principal and the revision of the object. The idempotency
+key is internal, `converge/<uid>/<generation>`, so an apply again without
+a change makes no Run.
+
+A converge of an older generation that has not been invoked becomes
+`Stale` (`Superseded`); one that runs already goes on, and the new one
+waits for its lease. `saveOnly` stores the spec without making any Run:
+older converges still become `Stale`, and the next apply makes one for
+the latest generation. The status of the Run records the `generation` its
+digest covers.
+
+A converge whose target refers to objects with a converge path under way
+is made `Pending` with the condition `WaitingForRefs`. The executor moves
+it on once each object it refers to has no converge that has not ended,
+and none whose outcome is not written yet, and has converged its
+generation; an object without a converge to wait for is ready once it has
+outputs. A path that ended without converging fails it with `RefsFailed`,
+without invoke. Once ready it is judged, by Policy, with the outputs that
+its target reads then.
+
+When a converge ends, the kernel writes its outcome into the target once:
+
+| Outcome | Target |
+| --- | --- |
+| `Succeeded` | `status.convergedGeneration` = the generation of the Run; `Ready=False ConvergeFailed` goes |
+| `Failed` | `Ready=False`, reason `ConvergeFailed` |
+| Other | Nothing; an apply proposes it again |
+
+The objects that refer to the target then render again with its final
+outputs, and get their converge, caused by the Run, with the surface
+`controller`.
+
+### Delete
+
+A delete of objects makes, for each, a Run of its `lifecycle.delete`, and
+records `status.deletionRequested: <run>` on the object. Objects whose
+kind has no delete, observed objects and data are forgotten at once, with
+the warning "no effect in the tool". An object that an object left out of
+the delete refers to is not deleted: the delete fails with `ObjectInUse`.
+When objects of one delete refer to each other, the Run that deletes an
+object referred to waits, with `WaitingForRefs`, until the Runs that
+delete its referrers have ended and they are gone; one that ends without
+deleting fails it with `RefsFailed`.
+
+When the Run starts, the kernel checks that the mark still names it, or
+the Run becomes `Stale` (`Redeclared`), and sets
+`metadata.deletionTimestamp`. When it ends:
+
+| Outcome | Object |
+| --- | --- |
+| `Succeeded` | Removed from the store |
+| `Failed` | Stays, with the condition `DeletionBlocked` |
+| `Denied` by a person, for a prune | Stays, with the condition `PruneRejected` |
+| `Denied` by Policy, for a prune | Stays, with the condition `PruneDenied` |
+| Other | Stays |
+
+An object that stays loses its mark and its `deletionTimestamp`.
+
+### Prune
+
+A Run of a delete that carries `causedBy.apply` is a prune. An apply with
+`saveOnly` or `noPrune` makes no prune, and counts them in
+`prunePostponed`. An apply does not propose a prune that is held, listed
+in `held` with its condition:
+
+- `PruneRejected`: held until an apply with `retryPrune`, or a delete.
+- `PruneDenied`: judged again by Policy, without a Run; held, with the
+  Policy, while a Policy still denies it, proposed once none does.
+
+A Package that cannot be removed because of built-in objects that only
+it declares gets them deleted first, through Runs of its kinds as the
+store has them installed: the apply still fails with `PackageInUse`, its
+`data.details.runs` naming the Runs, and an apply after them removes the
+Package.
 
 ## Errors
 
@@ -167,7 +258,9 @@ when the active layer changes.
 | -32010 | `WorkspaceNotTrusted` | A workspace that the user does not trust as it is now |
 | -32010 | `AgentCannotTrust` | An agent trusts a workspace or confirms its Packages |
 | -32018 | `LockOutdated` | A locked apply whose lock would change; `data.details.changes` |
-| -32018 | `PackageInUse` | A Package removed while objects of its kinds exist; `data.details` holds `{package, objects}` |
+| -32018 | `PackageInUse` | A Package removed while objects of its kinds exist; `data.details` holds `{package, objects, runs}` |
+| -32018 | `ObjectInUse` | A delete of objects that objects not deleted refer to; `data.details.objects` lists `{target, referrers}` |
+| -32019 | `NotFound` | A delete of an object that does not exist |
 | -32016 | `LayerRequired` | No layer recorded and the workspace has layer files; `data.details.layers` |
 | -32016 | `LayerNotFound` | A layer without a file; `data.details.layers` |
 

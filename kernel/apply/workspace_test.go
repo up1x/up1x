@@ -17,7 +17,9 @@ import (
 	"github.com/up1x/up1x/kernel/kinds"
 	"github.com/up1x/up1x/kernel/lock"
 	"github.com/up1x/up1x/kernel/object"
+	"github.com/up1x/up1x/kernel/principal"
 	"github.com/up1x/up1x/kernel/render"
+	"github.com/up1x/up1x/kernel/run"
 	"github.com/up1x/up1x/kernel/store"
 	"github.com/up1x/up1x/kernel/userconfig"
 	"github.com/up1x/up1x/spec"
@@ -87,6 +89,9 @@ func (e *wsEnv) write(name, content string) {
 }
 
 func (e *wsEnv) try(req apply.WorkspaceRequest) (*apply.WorkspaceResult, error) {
+	if req.Surface == "" {
+		req.Surface = principal.CLI
+	}
 	if req.Principal.String() == "" {
 		req.Principal = owner
 	}
@@ -124,6 +129,9 @@ func (e *wsEnv) keys() []string {
 	}
 	var out []string
 	for _, rec := range page.Items {
+		if rec.Object.Kind == kinds.Run {
+			continue
+		}
 		out = append(out, rec.Object.Kind+"/"+rec.Object.Metadata.Name)
 	}
 	slices.Sort(out)
@@ -369,7 +377,7 @@ func TestChangingTheProfileToServePrunesTheLocalBuiltIns(t *testing.T) {
 	e.apply(apply.WorkspaceRequest{})
 	e.write("up1x.yaml", "up1x: 1\nproject: { name: shop, profile: serve }\npackages: [./pkgs/dev]\n")
 	res := e.apply(apply.WorkspaceRequest{})
-	want := []apply.Prune{{Target: refFor(hostAPI, "Host", "local"), Reason: apply.PruneNotBuiltIn}}
+	want := []apply.Prune{{Target: hostRef("local"), Reason: apply.PruneNotBuiltIn}}
 	if !slices.EqualFunc(res.Prune, want, samePrune) {
 		t.Errorf("prune = %+v, want %+v", res.Prune, want)
 	}
@@ -381,7 +389,7 @@ func TestAnObjectNoLongerDeclaredIsPruned(t *testing.T) {
 	e.apply(apply.WorkspaceRequest{})
 	e.write("up1x.yaml", devEntry)
 	res := e.apply(apply.WorkspaceRequest{})
-	want := []apply.Prune{{Target: refFor(hostAPI, "Host", "web"), Reason: apply.PruneNotDeclared}}
+	want := []apply.Prune{{Target: hostRef("web"), Reason: apply.PruneNotDeclared}}
 	if !slices.EqualFunc(res.Prune, want, samePrune) {
 		t.Errorf("prune = %+v, want %+v", res.Prune, want)
 	}
@@ -402,6 +410,32 @@ func TestApplyWorkspaceRefusesToRemoveAPackageInUse(t *testing.T) {
 	}
 }
 
+func TestRemovingAPackageDeletesItsBuiltInsThroughRunsFirst(t *testing.T) {
+	e := newWorkspace(t, wsFiles(devEntry))
+	e.trust()
+	installed := e.apply(apply.WorkspaceRequest{}).Installed
+	e.ws.Current = installed
+	e.write("up1x.yaml", "up1x: 1\nproject: { name: shop }\n")
+	_, err := e.try(apply.WorkspaceRequest{})
+	ae := refused(t, err, apply.ReasonPackageInUse)
+	d, ok := ae.Details.(apply.InUseDetails)
+	if !ok || len(d.Runs) != 1 {
+		t.Fatalf("details = %#v, want the Run that deletes Host local", ae.Details)
+	}
+	host, err := e.record(hostAPI, "Host", "local")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if host.Object.Status["deletionRequested"] != d.Runs[0] {
+		t.Errorf("status of Host local = %v, want deletionRequested %s", host.Object.Status, d.Runs[0])
+	}
+	// Applying again while the Run waits makes no second Run.
+	_, err = e.try(apply.WorkspaceRequest{})
+	if again, _ := refused(t, err, apply.ReasonPackageInUse).Details.(apply.InUseDetails); len(again.Runs) != 1 || again.Runs[0] != d.Runs[0] {
+		t.Errorf("runs on the second apply = %v, want %v", again.Runs, d.Runs)
+	}
+}
+
 func TestConcurrentAppliesRunOneAfterTheOther(t *testing.T) {
 	e := newWorkspace(t, wsFiles(devEntry))
 	e.trust()
@@ -417,7 +451,7 @@ func TestConcurrentAppliesRunOneAfterTheOther(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() {
-		_, err := e.ws.Apply(context.WithoutCancel(t.Context()), apply.WorkspaceRequest{Principal: owner, Owner: owner})
+		_, err := e.ws.Apply(context.WithoutCancel(t.Context()), apply.WorkspaceRequest{Principal: owner, Owner: owner, Surface: principal.CLI})
 		done <- err
 	}()
 	select {
@@ -452,8 +486,8 @@ func TestADryRunStoresNothing(t *testing.T) {
 	}
 }
 
-func refFor(apiVersion, kind, name string) render.ObjectRef {
-	return render.ObjectRef{APIVersion: apiVersion, Kind: kind, Name: name}
+func hostRef(name string) render.ObjectRef {
+	return render.ObjectRef{APIVersion: hostAPI, Kind: "Host", Name: name}
 }
 
 // samePrune compares the target and the reason of two prunes.
@@ -512,4 +546,93 @@ func TestAChangedPolicyRewritesTheLockWithoutConfirmation(t *testing.T) {
 		t.Error("the lock is unchanged after the Policy changed")
 	}
 	e.apply(apply.WorkspaceRequest{})
+}
+
+// endPrune ends the delete Run that the prune of the Host named name made
+// with events, and writes its outcome into the Host as the Executor does.
+func (e *wsEnv) endPrune(name string, events ...run.Event) {
+	e.t.Helper()
+	ctx := e.t.Context()
+	installed := e.ws.Current
+	err := e.ws.Store.Tx(ctx, func(tx *store.Tx) error {
+		host, err := tx.Get(ctx, hostRef(name).Key())
+		if err != nil {
+			return err
+		}
+		c, err := run.Get(ctx, tx, host.Object.Status["deletionRequested"].(string))
+		if err != nil {
+			return err
+		}
+		for _, ev := range events {
+			if err := c.Advance(ev, "", "on purpose", time.Now()); err != nil {
+				return err
+			}
+		}
+		if err := c.Save(ctx, tx); err != nil {
+			return err
+		}
+		if c, err = run.Get(ctx, tx, c.Record.Object.Metadata.Name); err != nil {
+			return err
+		}
+		s := &apply.Settler{Catalog: installed.Catalog, Project: installed.Project, Policies: installed.Policies}
+		_, err = s.Settle(ctx, tx, c)
+		return err
+	})
+	if err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+func TestNoPrunePutsThePruneOff(t *testing.T) {
+	e := newWorkspace(t, wsFiles(layeredEntry))
+	e.trust()
+	e.apply(apply.WorkspaceRequest{})
+	e.write("up1x.yaml", devEntry)
+	for _, req := range []apply.WorkspaceRequest{{NoPrune: true}, {SaveOnly: true}} {
+		res := e.apply(req)
+		if res.PrunePostponed != 1 || len(res.Runs) != 0 {
+			t.Errorf("%+v: postponed %d, runs %v; want 1 and none", req, res.PrunePostponed, res.Runs)
+		}
+	}
+	if res := e.apply(apply.WorkspaceRequest{}); len(res.Runs) != 1 {
+		t.Errorf("runs of the next apply = %v, want the delete of Host web", res.Runs)
+	}
+}
+
+func TestRejectedPruneWaitsForRetryPrune(t *testing.T) {
+	e := newWorkspace(t, wsFiles(layeredEntry))
+	e.trust()
+	e.ws.Current = e.apply(apply.WorkspaceRequest{}).Installed
+	e.write("up1x.yaml", devEntry)
+	e.ws.Current = e.apply(apply.WorkspaceRequest{}).Installed
+	e.endPrune("web", run.PolicyObligations, run.InputRejected)
+	res := e.apply(apply.WorkspaceRequest{})
+	want := []apply.HeldPrune{{Target: hostRef("web"), Condition: apply.ConditionPruneRejected}}
+	if !slices.Equal(res.Held, want) || len(res.Runs) != 0 {
+		t.Errorf("held %+v, runs %v; want %+v and no Run", res.Held, res.Runs, want)
+	}
+	if res := e.apply(apply.WorkspaceRequest{RetryPrune: true}); len(res.Held) != 0 || len(res.Runs) != 1 {
+		t.Errorf("with RetryPrune: held %+v, runs %v; want the delete proposed again", res.Held, res.Runs)
+	}
+}
+
+func TestDeniedPruneIsJudgedAgainOnEachApply(t *testing.T) {
+	entry := devEntry + "---\napiVersion: dev.example.com/v1\nkind: Host\nmetadata: { name: web, labels: { env: prod } }\nspec: { image: web }\n"
+	deny := "---\napiVersion: up1x.dev/v1alpha1\nkind: Policy\nmetadata: { name: keep-prod }\nspec:\n  match: { kinds: [dev.example.com/Host], actions: [remove], labels: { env: prod } }\n  decision: deny\n"
+	e := newWorkspace(t, wsFiles(entry+deny))
+	e.trust()
+	e.ws.Current = e.apply(apply.WorkspaceRequest{}).Installed
+	e.write("up1x.yaml", devEntry+deny)
+	e.ws.Current = e.apply(apply.WorkspaceRequest{}).Installed
+	e.endPrune("web", run.PolicyDenied)
+	res := e.apply(apply.WorkspaceRequest{})
+	want := []apply.HeldPrune{{Target: hostRef("web"), Condition: apply.ConditionPruneDenied, Policy: "keep-prod"}}
+	if !slices.Equal(res.Held, want) || len(res.Runs) != 0 {
+		t.Errorf("held %+v, runs %v; want %+v and no Run", res.Held, res.Runs, want)
+	}
+	// Once the Policy is gone, the prune is proposed again.
+	e.write("up1x.yaml", devEntry)
+	if res := e.apply(apply.WorkspaceRequest{}); len(res.Held) != 0 || len(res.Runs) != 1 {
+		t.Errorf("without the Policy: held %+v, runs %v; want the delete proposed", res.Held, res.Runs)
+	}
 }

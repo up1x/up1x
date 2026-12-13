@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 
 	"github.com/up1x/up1x/kernel/apply"
 	"github.com/up1x/up1x/kernel/kinds"
@@ -176,9 +177,10 @@ func TestDryRunStoresNothing(t *testing.T) {
 	}
 	want := []apply.Change{{
 		Target: render.ObjectRef{APIVersion: host.APIVersion, Kind: "Host", Name: "build"}, Op: apply.OpCreate,
-		Diff: []apply.PatchOp{{Op: "add", Path: "/image", Value: "dev:1"}},
+		Diff:     []apply.PatchOp{{Op: "add", Path: "/image", Value: "dev:1"}},
+		Converge: &apply.RunRef{Action: "deploy", Traits: res.Changes[0].Converge.Traits},
 	}}
-	if diff := cmp.Diff(want, res.Changes); diff != "" {
+	if diff := cmp.Diff(want, res.Changes, cmpopts.IgnoreUnexported(apply.RunRef{})); diff != "" {
 		t.Errorf("changes (-want +got):\n%s", diff)
 	}
 	if _, err := e.store.Get(t.Context(), host.Key()); err == nil {

@@ -10,9 +10,11 @@ import (
 	"time"
 
 	"github.com/up1x/up1x/kernel/catalog"
+	"github.com/up1x/up1x/kernel/ids"
 	"github.com/up1x/up1x/kernel/jsonrpc"
 	"github.com/up1x/up1x/kernel/kinds"
 	"github.com/up1x/up1x/kernel/object"
+	"github.com/up1x/up1x/kernel/policy"
 	"github.com/up1x/up1x/kernel/principal"
 	"github.com/up1x/up1x/kernel/render"
 	"github.com/up1x/up1x/kernel/run"
@@ -29,6 +31,8 @@ type Applier struct {
 	Store   *store.Store
 	Catalog *catalog.Catalog
 	Project render.Project
+	// Policies are the Policies that the Runs it makes are judged by.
+	Policies *policy.Set
 	// Now returns the current time. Nil means time.Now.
 	Now func() time.Time
 }
@@ -49,6 +53,15 @@ type Request struct {
 	Force bool
 	// DryRun computes the changes without storing any.
 	DryRun bool
+	// Surface is the surface of the apply, which the Runs of the converge
+	// it causes carry.
+	Surface principal.Surface
+	// SaveOnly stores the spec without making Runs: the converge, and the
+	// prune of the root files, wait for the next apply.
+	SaveOnly bool
+
+	// applyID identifies the apply for the Runs it causes; empty makes one.
+	applyID string
 
 	// release names objects, by their identity alone, from which the
 	// field manager takes back every part it owns without declaring them.
@@ -83,13 +96,23 @@ type Change struct {
 	// the apply and no longer do, because its labels changed, sorted.
 	UnmatchedPolicies []string `json:"unmatchedPolicies,omitzero"`
 	Warnings          []string `json:"warnings,omitzero"`
+	// Converge is the Run of the converge of the object that the apply
+	// made, or would make for a dry run.
+	Converge *RunRef `json:"converge,omitzero"`
+	// Prune is the Run of the delete of the object that the apply or the
+	// delete made, or would make for a dry run.
+	Prune *RunRef `json:"prune,omitzero"`
 }
 
 // Result is what an apply did, or would do for a dry run: the objects it
 // sends first, in their order, then the objects that depend on them and
 // that it rendered again.
 type Result struct {
+	// ApplyID identifies the apply, for the Runs it causes.
+	ApplyID string   `json:"applyId,omitzero"`
 	Changes []Change `json:"changes"`
+	// Runs are the Runs it made, for the kernel to hand to its Executor.
+	Runs []string `json:"runs,omitzero"`
 }
 
 var errDryRun = errors.New("dry run")
@@ -194,7 +217,36 @@ func (a *Applier) apply(ctx context.Context, tx *store.Tx, req Request) (*Result
 		return nil, err
 	}
 	res.Changes = append(res.Changes, again...)
+	if err := a.convergeChanges(ctx, tx, r, req, res, now); err != nil {
+		return nil, err
+	}
 	return res, nil
+}
+
+// convergeChanges makes the Runs of the converge that the changes of res
+// make due, all caused by the apply.
+func (a *Applier) convergeChanges(ctx context.Context, tx *store.Tx, r *Renderer, req Request, res *Result, now time.Time) error {
+	res.ApplyID = req.applyID
+	if res.ApplyID == "" {
+		res.ApplyID = ids.New()
+	}
+	c := cause{principal: req.Principal, surface: req.Surface, saveOnly: req.SaveOnly, dryRun: req.DryRun}
+	for i, ch := range res.Changes {
+		rec, err := tx.Get(ctx, ch.Target.Key())
+		if err != nil {
+			return err
+		}
+		c.causedBy = &kinds.CausedBy{Apply: &kinds.ApplyCause{ID: res.ApplyID, Principal: req.Principal.String(), Revision: rec.Revision}}
+		ref, err := a.converge(ctx, tx, r, rec, c, now)
+		if err != nil {
+			return err
+		}
+		res.Changes[i].Converge = ref
+		if ref.made() {
+			res.Runs = append(res.Runs, ref.Name)
+		}
+	}
+	return nil
 }
 
 // checkAll refuses a request with an object that its field manager may

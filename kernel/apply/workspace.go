@@ -74,6 +74,11 @@ type Workspace struct {
 	Entry string
 	// Now returns the current time. Nil means time.Now.
 	Now func() time.Time
+	// Current is what the store has installed, which the kernel sets once
+	// it loads the workspace and after every apply. With it, an apply that
+	// removes a Package deletes the built-in objects that remain of it,
+	// through Runs of the kinds of the Package.
+	Current *Installed
 }
 
 // Layer chooses the layer of an apply.
@@ -103,6 +108,16 @@ type WorkspaceRequest struct {
 	// DryRun computes what the apply would do without storing or writing
 	// anything.
 	DryRun bool
+	// Surface is the surface of the apply, which its Runs carry.
+	Surface principal.Surface
+	// SaveOnly stores the spec only: the converge and the prune wait for
+	// the next apply.
+	SaveOnly bool
+	// NoPrune keeps the objects that the root files no longer declare, for
+	// now: their prune waits for the next apply that prunes.
+	NoPrune bool
+	// RetryPrune proposes again the prunes that a person rejected.
+	RetryPrune bool
 }
 
 // WorkspaceResult is what an apply of the root files did, or would do for
@@ -116,6 +131,12 @@ type WorkspaceResult struct {
 	Changes []Change `json:"changes,omitzero"`
 	// Prune are the objects to delete through a Run, sorted.
 	Prune []Prune `json:"prune,omitzero"`
+	// PrunePostponed counts the prunes that SaveOnly or NoPrune put off.
+	PrunePostponed int `json:"prunePostponed,omitzero"`
+	// Held are the prunes that are not proposed, with why.
+	Held []HeldPrune `json:"held,omitzero"`
+	// Runs are the Runs it made, for the kernel to hand to its Executor.
+	Runs []string `json:"runs,omitzero"`
 	// LockChanges describe how the lock changes.
 	LockChanges []string    `json:"lockChanges,omitzero"`
 	Layer       LayerChange `json:"layer"`
@@ -134,6 +155,14 @@ type WorkspaceResult struct {
 type LayerChange struct {
 	From string `json:"from,omitzero"`
 	To   string `json:"to,omitzero"`
+}
+
+// HeldPrune is a prune that an apply does not propose: its condition, and
+// the Policy that denies it, if any.
+type HeldPrune struct {
+	Target    render.ObjectRef `json:"target"`
+	Condition string           `json:"condition"`
+	Policy    string           `json:"policy,omitzero"`
 }
 
 // Prune is an object that the root files or a Package no longer declare,
@@ -217,16 +246,7 @@ func (w *Workspace) Apply(ctx context.Context, req WorkspaceRequest) (*Workspace
 		}
 	}
 
-	err = w.Store.Tx(ctx, func(tx *store.Tx) error {
-		if err := w.applyTx(ctx, tx, l, req, res); err != nil {
-			return err
-		}
-		if req.DryRun {
-			return errDryRun
-		}
-		return nil
-	})
-	if err != nil && !errors.Is(err, errDryRun) {
+	if err := w.store(ctx, l, req, res); err != nil {
 		return nil, err
 	}
 	if req.DryRun {
@@ -519,29 +539,38 @@ func (w *Workspace) applyTx(ctx context.Context, tx *store.Tx, l *loaded, req Wo
 		return err
 	}
 
-	a := &Applier{Store: w.Store, Catalog: l.cat, Project: l.project, Now: w.Now}
+	a := &Applier{Store: w.Store, Catalog: l.cat, Project: l.project, Policies: l.set, Now: w.Now}
 	var touched []render.ObjectRef
 	for _, p := range l.pkgs {
 		objs := d.builtIns[p.Name()]
 		if len(objs) == 0 {
 			continue
 		}
-		r, err := a.apply(ctx, tx, Request{Objects: objs, FieldManager: FieldManagerPackagePrefix + p.Name(), Principal: req.Owner})
+		r, err := a.apply(ctx, tx, Request{
+			Objects: objs, FieldManager: FieldManagerPackagePrefix + p.Name(), Principal: req.Owner,
+			Surface: req.Surface, SaveOnly: req.SaveOnly, DryRun: req.DryRun, applyID: res.ApplyID,
+		})
 		if err != nil {
 			return err
 		}
 		touched = appendTargets(touched, r.Changes)
+		res.Runs = append(res.Runs, r.Runs...)
 	}
 	// The root files apply last, so that the objects from Packages render
 	// again once without the Overlays forgotten.
 	r, err := a.apply(ctx, tx, Request{
 		Objects: d.root, FieldManager: render.FieldManagerRootFiles, Principal: req.Principal, Force: req.Force,
 		release: release, overlaysChanged: overlaysForgotten,
+		Surface: req.Surface, SaveOnly: req.SaveOnly, DryRun: req.DryRun, applyID: res.ApplyID,
 	})
 	if err != nil {
 		return err
 	}
 	touched = appendTargets(touched, r.Changes)
+	res.Runs = append(res.Runs, r.Runs...)
+	if err := w.prune(ctx, tx, a, req, res); err != nil {
+		return err
+	}
 
 	if err := recordLayer(ctx, tx, l.files.Project.Object.Key(), layer); err != nil {
 		return err
@@ -869,4 +898,195 @@ func labelsOf(rec store.Record) (map[string]string, error) {
 		out[k] = e.Value
 	}
 	return out, nil
+}
+
+// prune deletes, through Runs caused by the apply, the objects of
+// res.Prune, except those held: a prune that a person rejected waits for
+// RetryPrune, and one that a Policy denied stays while the Policy, judged
+// again without a Run, still denies it.
+func (w *Workspace) prune(ctx context.Context, tx *store.Tx, a *Applier, req WorkspaceRequest, res *WorkspaceResult) error {
+	if len(res.Prune) == 0 {
+		return nil
+	}
+	if req.SaveOnly || req.NoPrune {
+		res.PrunePostponed = len(res.Prune)
+		return nil
+	}
+	r, err := NewRenderer(ctx, tx, a.Catalog, a.Project)
+	if err != nil {
+		return err
+	}
+	var recs []store.Record
+	for _, p := range res.Prune {
+		rec, err := tx.Get(ctx, p.Target.Key())
+		if errors.Is(err, store.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		held, err := a.held(ctx, r, rec, req)
+		if err != nil {
+			return err
+		}
+		if held != nil {
+			res.Held = append(res.Held, *held)
+			continue
+		}
+		recs = append(recs, rec)
+	}
+	if len(recs) == 0 {
+		return nil
+	}
+	c := cause{
+		principal: req.Principal, surface: req.Surface, dryRun: req.DryRun,
+		causedBy: &kinds.CausedBy{Apply: &kinds.ApplyCause{ID: res.ApplyID, Principal: req.Principal.String()}},
+	}
+	out, err := a.delete(ctx, tx, recs, c, w.now())
+	if err != nil {
+		return err
+	}
+	res.Changes = append(res.Changes, out.Changes...)
+	res.Runs = append(res.Runs, out.Runs...)
+	return nil
+}
+
+// held returns why the prune of rec is not proposed, or nil.
+func (a *Applier) held(ctx context.Context, r *Renderer, rec store.Record, req WorkspaceRequest) (*HeldPrune, error) {
+	ref := refOf(rec.Object)
+	if hasCondition(rec.Object.Status, ConditionPruneRejected) {
+		if !req.RetryPrune {
+			return &HeldPrune{Target: ref, Condition: ConditionPruneRejected}, nil
+		}
+		return nil, nil
+	}
+	if !hasCondition(rec.Object.Status, ConditionPruneDenied) {
+		return nil, nil
+	}
+	_, lc := lifecycleOf(a.Catalog, rec)
+	res, err := r.Render(ctx, rec)
+	if err != nil || lc == nil || lc.Delete == "" {
+		return nil, nil //nolint:nilerr // A prune that cannot be judged again is proposed, and its Run tells.
+	}
+	s, err := policy.SubjectOf(policy.Target{Object: rec.Object, Result: res, DeclaredBy: rec.Owners.Object}, lc.Delete, nil)
+	if err != nil {
+		return nil, err
+	}
+	d, err := a.Policies.Evaluate(s, policy.Request{Principal: req.Principal, Surface: req.Surface, Owner: req.Owner.Name, DryRun: true})
+	if err != nil {
+		if _, ok := errors.AsType[*policy.Error](err); !ok {
+			return nil, err
+		}
+	}
+	if d.Denied {
+		return &HeldPrune{Target: ref, Condition: ConditionPruneDenied, Policy: d.DeniedBy}, nil
+	}
+	return nil, nil
+}
+
+// hasCondition reports whether status has a condition of type typ.
+func hasCondition(status map[string]any, typ string) bool {
+	conds, _ := status["conditions"].([]any)
+	for _, c := range conds {
+		if m, _ := c.(map[string]any); m["type"] == typ {
+			return true
+		}
+	}
+	return false
+}
+
+// dropConditionType removes the conditions of type typ from status.
+func dropConditionType(status map[string]any, typ string) map[string]any {
+	conds, _ := status["conditions"].([]any)
+	kept := slices.DeleteFunc(slices.Clone(conds), func(c any) bool {
+		m, _ := c.(map[string]any)
+		return m["type"] == typ
+	})
+	status = maps.Clone(status)
+	if len(kept) == 0 {
+		delete(status, "conditions")
+	} else {
+		status["conditions"] = kept
+	}
+	return status
+}
+
+// store applies l in one transaction, or for a dry run computes what it
+// would do. A Package that cannot be removed for its built-in objects gets
+// them deleted first.
+func (w *Workspace) store(ctx context.Context, l *loaded, req WorkspaceRequest, res *WorkspaceResult) error {
+	err := w.Store.Tx(ctx, func(tx *store.Tx) error {
+		if err := w.applyTx(ctx, tx, l, req, res); err != nil {
+			return err
+		}
+		if req.DryRun {
+			return errDryRun
+		}
+		return nil
+	})
+	if ae, ok := errors.AsType[*Error](err); ok && ae.Reason == ReasonPackageInUse && !req.DryRun {
+		err = w.deleteBuiltIns(ctx, req, res.ApplyID, ae)
+	}
+	if errors.Is(err, errDryRun) {
+		return nil
+	}
+	return err
+}
+
+// deleteBuiltIns deletes, through Runs of the kinds that Current knows, the
+// objects that keep the Package of ae from being removed, when each is a
+// built-in object that only that Package declares. It returns ae, naming
+// the Runs: the Package goes on the apply after them.
+func (w *Workspace) deleteBuiltIns(ctx context.Context, req WorkspaceRequest, applyID string, ae *Error) error {
+	d, ok := ae.Details.(InUseDetails)
+	if !ok || w.Current == nil || req.SaveOnly || req.NoPrune {
+		return ae
+	}
+	owner := FieldManagerPackagePrefix + d.Package
+	a := &Applier{Store: w.Store, Catalog: w.Current.Catalog, Project: w.Current.Project, Policies: w.Current.Policies, Now: w.Now}
+	err := w.Store.Tx(ctx, func(tx *store.Tx) error {
+		recs := make([]store.Record, 0, len(d.Objects))
+		for _, ref := range d.Objects {
+			rec, err := tx.Get(ctx, ref.Key())
+			if err != nil {
+				return err
+			}
+			if rec.Owners.Object != owner || ownsAnyOther(rec.Owners, owner) {
+				return ae
+			}
+			recs = append(recs, rec)
+		}
+		c := cause{
+			principal: req.Owner, surface: req.Surface,
+			causedBy: &kinds.CausedBy{Apply: &kinds.ApplyCause{ID: applyID, Principal: req.Principal.String()}},
+		}
+		res, err := a.delete(ctx, tx, recs, c, w.now())
+		if err != nil {
+			return err
+		}
+		for _, ch := range res.Changes {
+			if ch.Prune != nil {
+				d.Runs = append(d.Runs, ch.Prune.Name)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	ae.Details = d
+	return ae
+}
+
+// ownsAnyOther reports whether a field manager other than m owns a part of
+// an object.
+func ownsAnyOther(o store.Owners, m string) bool {
+	for _, parts := range []map[string]string{o.Spec, o.Labels, o.Annotations} {
+		for _, owner := range parts {
+			if owner != m {
+				return true
+			}
+		}
+	}
+	return false
 }

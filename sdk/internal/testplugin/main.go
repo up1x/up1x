@@ -13,8 +13,10 @@
 //	  "ignoreCancel": true          // keeps running actions after action/cancel
 //	}
 //
-// Every action (by default only "run") does what inputs.do says:
+// Every action (by default only "run") does what inputs.do says, or, for a
+// Run without inputs.do, what spec.test of its object says:
 //
+//	wait        waits until the file inputs.file exists, then succeeds
 //	succeed     outputs inputs.outputs, or {"ok": true}
 //	fail        fails with inputs.code, inputs.reason and inputs.retryable
 //	crash       exits at once with status 2; with inputs.untilAttempt n only
@@ -43,6 +45,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/up1x/up1x/sdk"
 )
@@ -155,8 +158,11 @@ func act(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
 	old := previous.r
 	previous.r = r
 	previous.Unlock()
-	do, _ := r.Inputs["do"].(string)
+	do := what(r)
 	switch do {
+	case "wait":
+		file, _ := r.Inputs["file"].(string)
+		return waitFor(ctx, file)
 	case "", "succeed":
 		out, ok := r.Inputs["outputs"].(map[string]any)
 		if !ok {
@@ -254,4 +260,31 @@ func writeStale(ctx context.Context, old *sdk.Request) (*sdk.Result, error) {
 		return nil, err
 	}
 	return &sdk.Result{}, nil
+}
+
+// waitFor succeeds once file exists.
+func waitFor(ctx context.Context, file string) (*sdk.Result, error) {
+	for {
+		if _, err := os.Stat(file); err == nil {
+			return &sdk.Result{Outputs: map[string]any{"ok": true}}, nil
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+}
+
+// what returns what r asks to do: inputs.do, or, for a Run without it,
+// such as a converge, what spec.test of its object says, whose members
+// then stand for the inputs.
+func what(r *sdk.Request) string {
+	if _, ok := r.Inputs["do"]; !ok {
+		if t, ok := r.Object.Spec["test"].(map[string]any); ok {
+			r.Inputs = t
+		}
+	}
+	do, _ := r.Inputs["do"].(string)
+	return do
 }

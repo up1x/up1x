@@ -143,6 +143,11 @@ not supported yet and is refused.
 
 The executor of the kernel moves every Run that has not ended:
 
+0. A Run Pending with the condition `WaitingForRefs` waits for the
+   objects around its target, as `apply.md` describes for a converge and
+   a delete; it is then judged, or fails with `RefsFailed`. A converge
+   whose target changed generation while it waited goes Stale, reason
+   `Superseded`.
 1. A Pending Run is judged by Policy once, against its target as it is
    then. A Run whose digest no longer matches goes Stale, reason
    `DigestChanged`. A Run of an action whose effective traits need root
@@ -157,7 +162,8 @@ The executor of the kernel moves every Run that has not ended:
    summary of intent.
 2. A Run with nothing left to answer waits for its lease, then has its
    digest computed again right before it starts: a change makes it
-   Stale, and it is not invoked.
+   Stale, and it is not invoked. A delete whose object no longer names
+   it in `status.deletionRequested` goes Stale, reason `Redeclared`.
    - A step of the lifecycle (`converge`, `delete`, `adopt`) takes the
      lease on its object, whatever the concurrency of its action.
    - Another Run that writes takes the lease that the concurrency of its
@@ -198,6 +204,12 @@ what it decided, and every answer to one of its Inputs.
 
 A Run keeps the kernel alive while it is Pending, Running or Unknown. A
 Run that waits only for a person does not.
+
+Runs of a converge or a delete carry the label `up1x.dev/lifecycle`.
+When one that is not a dry run ends, it gets the label
+`up1x.dev/settle: pending` in the same write, and the executor then
+writes its outcome into its target, in one transaction that also removes
+the label; a kernel that restarts takes these up again.
 
 ## Invoking a Run
 

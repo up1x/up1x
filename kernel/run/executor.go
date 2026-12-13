@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -49,6 +50,10 @@ const (
 	ReasonNotCancellable = "NotCancellable"
 )
 
+// StatusDeletionRequested is the member of the status of an object that
+// names the Run that deletes it.
+const StatusDeletionRequested = "deletionRequested"
+
 // HolderPrefix starts the holder of the lease a Run takes, which is
 // followed by the name of the Run.
 const HolderPrefix = "run/"
@@ -62,7 +67,14 @@ type Env struct {
 	Render func(ctx context.Context, rec store.Record) (*render.Result, error)
 	// Owner is the name of the owner in local mode.
 	Owner string
+	// Catalog holds the kinds of the objects that Runs wait for.
+	Catalog *catalog.Catalog
 }
+
+// SettleFunc writes the outcome of the Run c, a step of the lifecycle of
+// its target that has ended, into its target within tx, and returns the
+// Runs that it made, for the Executor to take up.
+type SettleFunc func(ctx context.Context, tx *store.Tx, c Created) ([]string, error)
 
 // EnvFunc returns the Env for the store as tx sees it.
 type EnvFunc func(ctx context.Context, tx *store.Tx) (Env, error)
@@ -72,8 +84,11 @@ type ExecutorOptions struct {
 	Store   *store.Store
 	Invoker *Invoker
 	Env     EnvFunc
-	Now     func() time.Time
-	Logger  *slog.Logger
+	// Settle writes the outcome of each Run of the lifecycle of an object
+	// once it ends. Nil writes nothing.
+	Settle SettleFunc
+	Now    func() time.Time
+	Logger *slog.Logger
 	// LockWait, Tick and KillWait default to DefaultLockWait, DefaultTick
 	// and DefaultKillWait.
 	LockWait time.Duration
@@ -95,6 +110,9 @@ type Executor struct {
 	inflight map[string]bool
 	// notBefore holds when a Run that waits for a backoff may go on.
 	notBefore map[string]time.Time
+	// unsettled holds the Runs that ended and whose outcome Settle has
+	// not written yet.
+	unsettled map[string]bool
 	lastPrune time.Time
 
 	invokes sync.WaitGroup
@@ -119,7 +137,7 @@ func NewExecutor(opts ExecutorOptions) *Executor {
 	}
 	return &Executor{
 		opts: opts, wake: make(chan struct{}, 1),
-		active: map[string]State{}, inflight: map[string]bool{}, notBefore: map[string]time.Time{},
+		active: map[string]State{}, inflight: map[string]bool{}, notBefore: map[string]time.Time{}, unsettled: map[string]bool{},
 	}
 }
 
@@ -180,8 +198,14 @@ func (x *Executor) Recover(ctx context.Context) error {
 // that was Running becomes Unknown and is resolved.
 func (x *Executor) recoverRun(ctx context.Context, tx *store.Tx, rec store.Record, now time.Time) error {
 	c, err := Decode(rec)
-	if err != nil || c.Status.Phase.Final() {
+	if err != nil {
 		return err
+	}
+	if c.Status.Phase.Final() {
+		if c.Unsettled() {
+			x.see(c, now)
+		}
+		return nil
 	}
 	if c.Status.Phase == kinds.PhaseRunning {
 		if err := c.Advance(Lost, "", "the kernel stopped during the invoke", now); err != nil {
@@ -250,6 +274,14 @@ func (x *Executor) Sweep(ctx context.Context) {
 		}
 	}
 	x.mu.Lock()
+	ended := slices.Sorted(maps.Keys(x.unsettled))
+	x.mu.Unlock()
+	for _, name := range ended {
+		if err := x.settle(ctx, name); err != nil && ctx.Err() == nil {
+			x.opts.Logger.ErrorContext(ctx, "settle run", "run", name, "err", err)
+		}
+	}
+	x.mu.Lock()
 	names := make([]string, 0, len(x.active))
 	for name := range x.active {
 		names = append(names, name)
@@ -274,6 +306,9 @@ func (x *Executor) see(c Created, now time.Time) {
 	if c.Status.Phase.Final() {
 		delete(x.active, name)
 		delete(x.notBefore, name)
+		if c.Unsettled() {
+			x.unsettled[name] = true
+		}
 		return
 	}
 	x.active[name] = StateOf(c.Status)
@@ -313,6 +348,8 @@ func (x *Executor) step(ctx context.Context, name string) error {
 	s := StateOf(c.Status)
 	var err error
 	switch {
+	case s.Phase == kinds.PhasePending && s.Condition == WaitingForRefs:
+		err = x.refs(ctx, name)
 	case s.Phase == kinds.PhasePending && s.Condition == "":
 		err = x.judge(ctx, name)
 	case s.Phase == kinds.PhasePending && s.Condition == WaitingForLock:
@@ -564,9 +601,21 @@ func (x *Executor) start(ctx context.Context, name string) error {
 		if v.changed != "" {
 			return stale(ctx, tx, &c, v, now)
 		}
+		deleting := c.Lifecycle() == LifecycleDelete && !c.Spec.DryRun
+		if marked, _ := v.rec.Object.Status[StatusDeletionRequested].(string); deleting && marked != name {
+			if err := c.Advance(Redeclared, LifecycleDelete, "the object is declared again", now); err != nil {
+				return err
+			}
+			return c.Save(ctx, tx)
+		}
 		lease, ok, err := x.take(ctx, tx, &c, v.res.Kind, now)
 		if err != nil || !ok {
 			return err
+		}
+		if deleting {
+			if err := markDeleting(ctx, tx, v.rec, now); err != nil {
+				return err
+			}
 		}
 		if err := Begin(ctx, tx, &c, lease, now); err != nil {
 			return err
@@ -853,4 +902,102 @@ func (x *Executor) Recheck(ctx context.Context) error {
 func judgedNotInvoked(s State) bool {
 	return (s.Phase == kinds.PhasePending && s.Condition == WaitingForLock) ||
 		(s.Phase == kinds.PhaseAwaitingInput && s.Awaiting == AwaitingObligations)
+}
+
+// settle writes the outcome of the Run named name, which has ended, into
+// its target, once, and takes up the Runs that this made.
+func (x *Executor) settle(ctx context.Context, name string) error {
+	var made []string
+	err := x.opts.Store.Tx(ctx, func(tx *store.Tx) error {
+		c, err := Get(ctx, tx, name)
+		if err != nil || !c.Unsettled() {
+			return err
+		}
+		if x.opts.Settle != nil {
+			if made, err = x.opts.Settle(ctx, tx, c); err != nil {
+				return err
+			}
+		}
+		rec := c.Record
+		rec.Object.Metadata.Labels = maps.Clone(rec.Object.Metadata.Labels)
+		delete(rec.Object.Metadata.Labels, LabelSettle)
+		_, err = tx.Update(ctx, rec, nil)
+		return err
+	})
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return err
+	}
+	x.mu.Lock()
+	delete(x.unsettled, name)
+	x.mu.Unlock()
+	for _, m := range made {
+		x.Submit(m)
+	}
+	return nil
+}
+
+// refs moves on the Run named name, which waits for the objects around its
+// target, once they are ready, or fails it when they will not be. A
+// converge that goes on is judged with the outputs that its target reads
+// now, as it has not been judged yet.
+func (x *Executor) refs(ctx context.Context, name string) error {
+	return x.opts.Store.Tx(ctx, func(tx *store.Tx) error {
+		now := x.opts.Now()
+		c, err := Get(ctx, tx, name)
+		if err != nil {
+			return err
+		}
+		if s := StateOf(c.Status); s.Phase != kinds.PhasePending || s.Condition != WaitingForRefs {
+			return nil
+		}
+		v, err := x.look(ctx, tx, c)
+		if err != nil {
+			return err
+		}
+		if v.rec.Object.Metadata.UID != c.Spec.Target.UID {
+			if err := c.Advance(RefsFailed, "", v.changed, now); err != nil {
+				return err
+			}
+			return c.Save(ctx, tx)
+		}
+		state, why, err := CheckRefs(ctx, tx, v.rec, c.Lifecycle(), v.env.Catalog)
+		switch {
+		case err != nil:
+			return err
+		case state == RefsWait:
+			return nil
+		case state == RefsBroken:
+			if err := c.Advance(RefsFailed, "", why, now); err != nil {
+				return err
+			}
+			return c.Save(ctx, tx)
+		case v.digest == "":
+			// The target does not render yet: it waits on.
+			return nil
+		case c.Lifecycle() == LifecycleConverge && v.rec.Object.Metadata.Generation != c.Status.Generation:
+			if err := c.Advance(Superseded, LifecycleConverge, "the object changed while the Run waited", now); err != nil {
+				return err
+			}
+			return c.Save(ctx, tx)
+		default:
+		}
+		c.Status.Digest = v.digest
+		if err := c.Advance(RefsReady, "", "", now); err != nil {
+			return err
+		}
+		return c.Save(ctx, tx)
+	})
+}
+
+// markDeleting records on rec that the Run that deletes it starts.
+func markDeleting(ctx context.Context, tx *store.Tx, rec store.Record, now time.Time) error {
+	if rec.Object.Metadata.DeletionTimestamp != nil {
+		return nil
+	}
+	at := now.UTC()
+	rec.Object.Metadata.DeletionTimestamp = &at
+	if _, err := tx.Update(ctx, rec, nil); err != nil {
+		return fmt.Errorf("mark %s %s as being deleted: %w", rec.Object.Kind, rec.Object.Metadata.Name, err)
+	}
+	return nil
 }

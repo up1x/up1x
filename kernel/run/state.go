@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -106,6 +107,11 @@ func (c *Created) Save(ctx context.Context, tx *store.Tx) error {
 	}
 	rec := c.Record
 	rec.Object.Status = st
+	if c.Status.Phase.Final() && !kinds.Phase(before).Final() && !c.Spec.DryRun && c.Lifecycle() != "" {
+		// The outcome goes into the target once, through the Executor.
+		rec.Object.Metadata.Labels = maps.Clone(rec.Object.Metadata.Labels)
+		rec.Object.Metadata.Labels[LabelSettle] = SettlePending
+	}
 	out, err := tx.Update(ctx, rec, nil)
 	if err != nil {
 		return fmt.Errorf("write run %s: %w", rec.Object.Metadata.Name, err)
@@ -162,4 +168,16 @@ func Get(ctx context.Context, tx *store.Tx, name string) (Created, error) {
 // decodeInto reads the value v of the value model into dst.
 func decodeInto(v map[string]any, dst any) error {
 	return value.UnmarshalValue(value.Clone(v), dst)
+}
+
+// Lifecycle returns the step of the lifecycle of its target that c carries
+// out, LifecycleConverge or LifecycleDelete, or empty for another Run.
+func (c Created) Lifecycle() string {
+	return c.Record.Object.Metadata.Labels[LabelLifecycle]
+}
+
+// Unsettled reports whether c has ended and its outcome has not been
+// written into its target yet.
+func (c Created) Unsettled() bool {
+	return c.Record.Object.Metadata.Labels[LabelSettle] == SettlePending
 }

@@ -1,0 +1,488 @@
+package apply
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"time"
+
+	"github.com/up1x/up1x/kernel/catalog"
+	"github.com/up1x/up1x/kernel/jsonrpc"
+	"github.com/up1x/up1x/kernel/kinds"
+	"github.com/up1x/up1x/kernel/object"
+	"github.com/up1x/up1x/kernel/policy"
+	"github.com/up1x/up1x/kernel/principal"
+	"github.com/up1x/up1x/kernel/render"
+	"github.com/up1x/up1x/kernel/run"
+	"github.com/up1x/up1x/kernel/store"
+	"github.com/up1x/up1x/kernel/value"
+)
+
+// Conditions that the kernel writes on an object about its lifecycle.
+const (
+	// ReasonConvergeFailed is the reason of Ready=False on an object whose
+	// last converge failed.
+	ReasonConvergeFailed = "ConvergeFailed"
+	// ConditionDeletionBlocked is set on an object whose delete failed: it
+	// stays, and the Run can be retried.
+	ConditionDeletionBlocked = "DeletionBlocked"
+	// ConditionPruneDenied is set on an object whose prune a Policy denied.
+	ConditionPruneDenied = "PruneDenied"
+	// ConditionPruneRejected is set on an object whose prune a person
+	// rejected; it is not proposed again on its own.
+	ConditionPruneRejected = "PruneRejected"
+)
+
+// warnNoEffect is the warning on an object that a delete only forgets.
+const warnNoEffect = "no effect in the tool: the object is only forgotten"
+
+// RunRef is a Run that an apply or a delete made, or would make for a dry
+// run, in which case it has no name.
+type RunRef struct {
+	Name   string       `json:"name,omitzero"`
+	Action string       `json:"action"`
+	Traits kinds.Traits `json:"traits"`
+	// WaitingForRefs reports a Run that waits for the objects around its
+	// target.
+	WaitingForRefs bool `json:"waitingForRefs,omitzero"`
+
+	// existing reports a Run that was there already.
+	existing bool
+}
+
+// made reports whether ref names a Run that was just made.
+func (ref *RunRef) made() bool {
+	return ref != nil && ref.Name != "" && !ref.existing
+}
+
+// cause is why the kernel makes a Run of the lifecycle of an object.
+type cause struct {
+	principal principal.Principal
+	surface   principal.Surface
+	causedBy  *kinds.CausedBy
+	saveOnly  bool
+	dryRun    bool
+}
+
+// lifecycleOf returns the lifecycle of the kind of rec, or nil.
+func lifecycleOf(cat *catalog.Catalog, rec store.Record) (*catalog.Kind, *kinds.Lifecycle) {
+	k, err := cat.ForObject(rec.Object.APIVersion, rec.Object.Kind)
+	if err != nil || k.Spec == nil {
+		return k, nil
+	}
+	return k, &k.Spec.Lifecycle
+}
+
+// converge makes the Run of the converge of rec when its generation is
+// past the one converged, after making Stale every converge of an older
+// generation that has not been invoked. It returns the Run, nil when none
+// is due.
+func (a *Applier) converge(ctx context.Context, tx *store.Tx, r *Renderer, rec store.Record, c cause, now time.Time) (*RunRef, error) {
+	if !run.MustConverge(rec, a.Catalog) {
+		return nil, nil
+	}
+	gen := rec.Object.Metadata.Generation
+	if gen <= run.ConvergedGeneration(rec) {
+		return nil, nil
+	}
+	runs, err := run.ForTarget(ctx, tx, rec.Object.Metadata.UID, run.LifecycleConverge)
+	if err != nil {
+		return nil, err
+	}
+	for _, old := range runs {
+		if old.Status.Phase.Final() || old.Spec.DryRun || old.Status.Generation == gen {
+			continue
+		}
+		if err := old.Advance(run.Superseded, run.LifecycleConverge, fmt.Sprintf("generation %d supersedes it", gen), now); err != nil {
+			if _, ok := errors.AsType[*run.TransitionError](err); ok {
+				// It runs already: the new Run waits for its lease.
+				continue
+			}
+			return nil, err
+		}
+		if err := old.Save(ctx, tx); err != nil {
+			return nil, err
+		}
+	}
+	if c.saveOnly {
+		return nil, nil
+	}
+	if c.surface == "" {
+		return nil, fmt.Errorf("converge %s: no surface", describe(rec.Object))
+	}
+	res, err := r.Render(ctx, rec)
+	if _, ok := errors.AsType[*render.NotReadyError](err); ok {
+		// Its converge comes once what it refers to has outputs.
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	state, _, err := run.CheckRefs(ctx, tx, rec, run.LifecycleConverge, a.Catalog)
+	if err != nil {
+		return nil, err
+	}
+	created, err := run.Create(ctx, tx, run.Request{
+		Target: rec, Render: res, Action: res.Kind.Spec.Lifecycle.Converge,
+		Internal:  fmt.Sprintf("converge/%s/%d", rec.Object.Metadata.UID, gen),
+		Principal: c.principal, CreatedBy: principal.Kernel, Surface: c.surface, CausedBy: c.causedBy,
+		PolicyDigest: a.policyDigest(), WaitForRefs: state != run.RefsDone, Now: now,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return a.runRef(created, c.dryRun), nil
+}
+
+func (a *Applier) runRef(c run.Created, dryRun bool) *RunRef {
+	ref := &RunRef{Action: c.Spec.Action, Traits: c.Status.Traits, WaitingForRefs: run.StateOf(c.Status).Condition == run.WaitingForRefs, existing: c.Existing}
+	if !dryRun {
+		ref.Name = c.Record.Object.Metadata.Name
+	}
+	return ref
+}
+
+func (a *Applier) policyDigest() string {
+	if a.Policies == nil {
+		return ""
+	}
+	return a.Policies.Digest()
+}
+
+// DeleteRequest deletes objects.
+type DeleteRequest struct {
+	Targets   []render.ObjectRef
+	Principal principal.Principal
+	Surface   principal.Surface
+	DryRun    bool
+}
+
+// Delete deletes the objects of req: through a Run of the delete of their
+// kind, referrers first, or by forgetting them when their kind has none,
+// they are observed, or they are data. An object that an object left out
+// of req refers to is not deleted: that is a conflict.
+func (a *Applier) Delete(ctx context.Context, req DeleteRequest) (*Result, error) {
+	var res *Result
+	err := a.Store.Tx(ctx, func(tx *store.Tx) error {
+		recs := make([]store.Record, 0, len(req.Targets))
+		for _, t := range req.Targets {
+			rec, err := tx.Get(ctx, t.Key())
+			if errors.Is(err, store.ErrNotFound) {
+				return errorf(jsonrpc.CodeNotFound, ReasonNotFound, "%s %s does not exist", t.Kind, t.Name)
+			}
+			if err != nil {
+				return err
+			}
+			recs = append(recs, rec)
+		}
+		var err error
+		c := cause{principal: req.Principal, surface: req.Surface, dryRun: req.DryRun}
+		if res, err = a.delete(ctx, tx, recs, c, a.now()); err == nil && req.DryRun {
+			return errDryRun
+		}
+		return err
+	})
+	if err != nil && !errors.Is(err, errDryRun) {
+		return nil, err
+	}
+	return res, nil
+}
+
+func (a *Applier) now() time.Time {
+	if a.Now != nil {
+		return a.Now()
+	}
+	return time.Now()
+}
+
+// delete deletes recs, referrers first, within tx.
+func (a *Applier) delete(ctx context.Context, tx *store.Tx, recs []store.Record, c cause, now time.Time) (*Result, error) {
+	set := map[object.Key]bool{}
+	for _, rec := range recs {
+		set[rec.Object.Key()] = true
+	}
+	var inUse []ReferrerConflict
+	refs := make([]render.ObjectRef, len(recs))
+	deps := make([][]render.ObjectRef, len(recs))
+	for i, rec := range recs {
+		refs[i] = refOf(rec.Object)
+		ds, err := tx.Dependents(ctx, rec.Object.Key())
+		if err != nil {
+			return nil, err
+		}
+		var outside []render.ObjectRef
+		for _, d := range ds {
+			if set[d.Object.Key()] {
+				// The referrer goes first: the order puts what one depends
+				// on before it, so the referred object depends on it here.
+				deps[i] = append(deps[i], refOf(d.Object))
+			} else {
+				outside = append(outside, refOf(d.Object))
+			}
+		}
+		if len(outside) > 0 {
+			inUse = append(inUse, ReferrerConflict{Target: refs[i], Referrers: outside})
+		}
+	}
+	if len(inUse) > 0 {
+		e := errorf(jsonrpc.CodeConflict, ReasonObjectInUse, "%d objects are still referred to by objects that are not deleted", len(inUse))
+		e.Details = InUseByDetails{Objects: inUse}
+		return nil, e
+	}
+	order, err := render.Order(refs, deps)
+	if err != nil {
+		return nil, invalid("%v", err)
+	}
+	r, err := NewRenderer(ctx, tx, a.Catalog, a.Project)
+	if err != nil {
+		return nil, err
+	}
+	res := &Result{}
+	for _, i := range order {
+		ch, name, err := a.deleteOne(ctx, tx, r, recs[i], c, now)
+		if err != nil {
+			return nil, err
+		}
+		res.Changes = append(res.Changes, ch)
+		if name != "" {
+			res.Runs = append(res.Runs, name)
+		}
+	}
+	return res, nil
+}
+
+// deleteOne deletes rec through a Run, or forgets it, and returns the
+// change and the name of a Run it made.
+func (a *Applier) deleteOne(ctx context.Context, tx *store.Tx, r *Renderer, rec store.Record, c cause, now time.Time) (Change, string, error) {
+	ch := Change{Target: refOf(rec.Object), Op: OpDelete}
+	cur, err := tx.Get(ctx, rec.Object.Key())
+	if err != nil {
+		return Change{}, "", err
+	}
+	rec = cur
+	k, lc := lifecycleOf(a.Catalog, rec)
+	forget := lc == nil || lc.Delete == "" || rec.Object.Metadata.Ownership == object.Observed || (k != nil && k.Spec != nil && k.Spec.Owner.Data)
+	if forget {
+		if err := tx.Delete(ctx, rec.Object.Key(), rec.Object.Metadata.ResourceVersion); err != nil {
+			return Change{}, "", fmt.Errorf("forget %s: %w", describe(rec.Object), err)
+		}
+		ch.Warnings = append(ch.Warnings, warnNoEffect)
+		return ch, "", nil
+	}
+	if name, _ := rec.Object.Status[run.StatusDeletionRequested].(string); name != "" {
+		open, err := run.Get(ctx, tx, name)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return Change{}, "", err
+		}
+		if err == nil && !open.Status.Phase.Final() {
+			ch.Prune = a.runRef(open, c.dryRun)
+			return ch, "", nil
+		}
+	}
+	res, err := r.Render(ctx, rec)
+	if err != nil {
+		return Change{}, "", err
+	}
+	state, _, err := run.CheckRefs(ctx, tx, rec, run.LifecycleDelete, a.Catalog)
+	if err != nil {
+		return Change{}, "", err
+	}
+	created, err := run.Create(ctx, tx, run.Request{
+		Target: rec, Render: res, Action: lc.Delete,
+		Principal: c.principal, CreatedBy: principal.Kernel, Surface: c.surface, CausedBy: c.causedBy,
+		PolicyDigest: a.policyDigest(), WaitForRefs: state != run.RefsDone, Now: now,
+	})
+	if err != nil {
+		return Change{}, "", err
+	}
+	name := created.Record.Object.Metadata.Name
+	status := rec.Object.Status
+	for _, typ := range []string{ConditionDeletionBlocked, ConditionPruneDenied, ConditionPruneRejected} {
+		status = dropConditionType(status, typ)
+	}
+	status = cloneStatus(status)
+	status[run.StatusDeletionRequested] = name
+	rec.Object.Status = status
+	if _, err := tx.Update(ctx, rec, nil); err != nil {
+		return Change{}, "", fmt.Errorf("mark %s for deletion: %w", describe(rec.Object), err)
+	}
+	ch.Prune = a.runRef(created, c.dryRun)
+	return ch, name, nil
+}
+
+func cloneStatus(st map[string]any) map[string]any {
+	if st == nil {
+		return map[string]any{}
+	}
+	return value.Clone(st).(map[string]any)
+}
+
+// Settler writes the outcome of the Runs of the lifecycle of objects into
+// them, for run.ExecutorOptions.Settle.
+type Settler struct {
+	Catalog  *catalog.Catalog
+	Project  render.Project
+	Policies *policy.Set
+	Now      func() time.Time
+}
+
+// Settle writes the outcome of the Run c into its target within tx. A
+// converge that succeeded records the generation it converged; one that
+// failed sets Ready=False. A delete that succeeded removes the object;
+// otherwise the object keeps its name, with a condition that says why. The
+// objects that refer to the target render again with its final outputs,
+// and get their converge when due: Settle returns those Runs.
+func (s *Settler) Settle(ctx context.Context, tx *store.Tx, c run.Created) ([]string, error) {
+	a := &Applier{Catalog: s.Catalog, Project: s.Project, Policies: s.Policies, Now: s.Now}
+	now := a.now()
+	t := c.Spec.Target
+	key := object.Key{APIVersion: t.APIVersion, Kind: t.Kind, Namespace: object.DefaultNamespace, Name: t.Name}
+	rec, err := tx.Get(ctx, key)
+	if errors.Is(err, store.ErrNotFound) || (err == nil && rec.Object.Metadata.UID != t.UID) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	switch c.Lifecycle() {
+	case run.LifecycleConverge:
+		settleConverge(&rec, c, now)
+		if rec, err = tx.Update(ctx, rec, nil); err != nil {
+			return nil, fmt.Errorf("settle %s: %w", describe(rec.Object), err)
+		}
+	case run.LifecycleDelete:
+		if c.Status.Phase == kinds.PhaseSucceeded {
+			if err := tx.Delete(ctx, key, rec.Object.Metadata.ResourceVersion); err != nil {
+				return nil, fmt.Errorf("delete %s: %w", describe(rec.Object), err)
+			}
+			return nil, nil
+		}
+		settleDelete(&rec, c, now)
+		if _, err = tx.Update(ctx, rec, nil); err != nil {
+			return nil, fmt.Errorf("settle %s: %w", describe(rec.Object), err)
+		}
+		return nil, nil
+	default:
+		return nil, nil
+	}
+	p, err := principal.Parse(c.Spec.Principal)
+	if err != nil {
+		return nil, err
+	}
+	why := cause{principal: p, surface: principal.Controller, causedBy: &kinds.CausedBy{Run: c.Record.Object.Metadata.Name}}
+	return a.convergeDependents(ctx, tx, rec.Object.Key(), why, now)
+}
+
+// settleConverge writes the outcome of the converge c into rec.
+func settleConverge(rec *store.Record, c run.Created, now time.Time) {
+	status := cloneStatus(rec.Object.Status)
+	switch c.Status.Phase {
+	case kinds.PhaseSucceeded:
+		if c.Status.Generation > run.ConvergedGeneration(*rec) {
+			status["convergedGeneration"] = c.Status.Generation
+		}
+		status = dropCondition(status, render.ConditionReady, ReasonConvergeFailed)
+	case kinds.PhaseFailed:
+		msg := ""
+		if c.Status.Error != nil {
+			msg = c.Status.Error.Message
+		}
+		status = object.SetCondition(status, object.Condition{
+			Type: render.ConditionReady, Status: object.ConditionFalse, Reason: ReasonConvergeFailed,
+			Message: fmt.Sprintf("Run %s failed: %s", c.Record.Object.Metadata.Name, msg),
+		}, now)
+	default:
+		// Denied, Expired, Cancelled and Stale change nothing: an apply
+		// proposes the converge again.
+		return
+	}
+	rec.Object.Status = status
+}
+
+// settleDelete writes into rec the outcome of the delete c, which did not
+// succeed: the object stays and keeps its name.
+func settleDelete(rec *store.Record, c run.Created, now time.Time) {
+	status := cloneStatus(rec.Object.Status)
+	if name, _ := status[run.StatusDeletionRequested].(string); name == c.Record.Object.Metadata.Name {
+		delete(status, run.StatusDeletionRequested)
+	}
+	rec.Object.Metadata.DeletionTimestamp = nil
+	msg := ""
+	if c.Status.Error != nil {
+		msg = c.Status.Error.Message
+	}
+	prune := c.Spec.CausedBy != nil && c.Spec.CausedBy.Apply != nil
+	reason := ""
+	if c.Status.Error != nil {
+		reason = c.Status.Error.Reason
+	}
+	var cond string
+	switch {
+	case c.Status.Phase == kinds.PhaseFailed:
+		cond = ConditionDeletionBlocked
+	case prune && c.Status.Phase == kinds.PhaseDenied && reason == run.ReasonRejected:
+		cond = ConditionPruneRejected
+	case prune && c.Status.Phase == kinds.PhaseDenied:
+		cond = ConditionPruneDenied
+	default:
+	}
+	if cond != "" {
+		status = object.SetCondition(status, object.Condition{
+			Type: cond, Status: object.ConditionTrue, Reason: reason,
+			Message: fmt.Sprintf("Run %s: %s", c.Record.Object.Metadata.Name, msg),
+		}, now)
+	}
+	if len(status) == 0 {
+		status = nil
+	}
+	rec.Object.Status = status
+}
+
+// convergeDependents renders again the objects that depend on the object
+// of key, and makes the Runs of their converge that are due.
+func (a *Applier) convergeDependents(ctx context.Context, tx *store.Tx, key object.Key, c cause, now time.Time) ([]string, error) {
+	r, err := NewRenderer(ctx, tx, a.Catalog, a.Project)
+	if err != nil {
+		return nil, err
+	}
+	changes, err := a.rerender(ctx, tx, r, map[object.Key]bool{key: true}, map[object.Key]bool{key: true}, false, now)
+	if err != nil {
+		return nil, err
+	}
+	var made []string
+	for _, ch := range changes {
+		rec, err := tx.Get(ctx, ch.Target.Key())
+		if err != nil {
+			return nil, err
+		}
+		ref, err := a.converge(ctx, tx, r, rec, c, now)
+		if err != nil {
+			return nil, err
+		}
+		if ref.made() {
+			made = append(made, ref.Name)
+		}
+	}
+	return made, nil
+}
+
+// dropCondition removes the condition of type typ with reason from status.
+func dropCondition(status map[string]any, typ, reason string) map[string]any {
+	conds, _ := status["conditions"].([]any)
+	kept := slices.DeleteFunc(slices.Clone(conds), func(c any) bool {
+		m, _ := c.(map[string]any)
+		return m["type"] == typ && m["reason"] == reason
+	})
+	if len(kept) == len(conds) {
+		return status
+	}
+	status = maps.Clone(status)
+	if len(kept) == 0 {
+		delete(status, "conditions")
+	} else {
+		status["conditions"] = kept
+	}
+	return status
+}

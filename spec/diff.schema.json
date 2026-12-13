@@ -73,38 +73,12 @@
             }
           },
           "converge": {
-            "type": "object",
-            "description": "The Run of lifecycle.converge that the apply creates for the object.",
-            "required": [
-              "action",
-              "traits"
-            ],
-            "additionalProperties": false,
-            "properties": {
-              "action": {
-                "type": "string"
-              },
-              "traits": {
-                "$ref": "#/$defs/traits"
-              }
-            }
+            "$ref": "#/$defs/run",
+            "description": "The Run of lifecycle.converge that the apply makes for the object."
           },
           "prune": {
-            "type": "object",
-            "description": "The Run of lifecycle.delete that the apply creates for an object it prunes.",
-            "required": [
-              "traits",
-              "reason"
-            ],
-            "additionalProperties": false,
-            "properties": {
-              "traits": {
-                "$ref": "#/$defs/traits"
-              },
-              "reason": {
-                "type": "string"
-              }
-            }
+            "$ref": "#/$defs/run",
+            "description": "The Run of lifecycle.delete that the apply or the delete makes for the object."
           },
           "droppedLabels": {
             "type": "array",
@@ -127,6 +101,17 @@
             }
           }
         }
+      }
+    },
+    "applyId": {
+      "type": "string",
+      "description": "The id of the apply, which the Runs it causes carry in causedBy.apply.id."
+    },
+    "runs": {
+      "type": "array",
+      "description": "The names of the Runs that the apply made.",
+      "items": {
+        "type": "string"
       }
     }
   },
@@ -160,6 +145,32 @@
             "user",
             "root"
           ]
+        }
+      }
+    },
+    "run": {
+      "type": "object",
+      "description": "A Run of the lifecycle of the object that the apply makes. A dry run makes none, so it has no name.",
+      "required": [
+        "action",
+        "traits"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "The name of the Run."
+        },
+        "action": {
+          "type": "string",
+          "description": "The action of the Run."
+        },
+        "traits": {
+          "$ref": "#/$defs/traits"
+        },
+        "waitingForRefs": {
+          "type": "boolean",
+          "description": "The Run waits, Pending with the condition WaitingForRefs, for the objects around its target."
         }
       }
     }
