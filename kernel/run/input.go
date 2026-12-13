@@ -179,7 +179,9 @@ type AnswerRequest struct {
 	ResourceVersion string
 	By              principal.Principal
 	Surface         principal.Surface
-	// Value is kinds.AnswerApprove or kinds.AnswerReject.
+	// Value is kinds.AnswerApprove or kinds.AnswerReject for an approval,
+	// and kinds.AnswerRetry, kinds.AnswerAssumeSucceeded or
+	// kinds.AnswerAssumeFailed for the Input of an unknown outcome.
 	Value string
 	// Owner is the name of the owner. In local mode the owner meets every
 	// from, counts for the whole quorum, and may approve their own Run.
@@ -196,9 +198,6 @@ func Answer(ctx context.Context, tx *store.Tx, req AnswerRequest) (Input, error)
 	if req.By.IsAgent() {
 		return Input{}, errorf(CodeDenied, ReasonAgentAnswer, "an agent never answers an approval; the owner answers with up1x approve from their own terminal")
 	}
-	if req.Value != kinds.AnswerApprove && req.Value != kinds.AnswerReject {
-		return Input{}, errorf(CodeInvalidInput, ReasonInvalidAnswer, "an approval is answered %s or %s, not %q", kinds.AnswerApprove, kinds.AnswerReject, req.Value)
-	}
 	in, err := GetInput(ctx, tx, req.Input)
 	if err != nil {
 		return Input{}, err
@@ -206,8 +205,12 @@ func Answer(ctx context.Context, tx *store.Tx, req AnswerRequest) (Input, error)
 	if req.ResourceVersion != "" && req.ResourceVersion != in.Record.Object.Metadata.ResourceVersion {
 		return Input{}, errorf(CodeConflict, ReasonNotAnswerable, "input %s changed since it was read", req.Input)
 	}
-	if in.Spec.Type != kinds.InputApproval || in.Status.Phase != kinds.InputPending {
+	if in.Status.Phase != kinds.InputPending || (in.Spec.Type != kinds.InputApproval && in.Spec.Type != kinds.InputChoice) {
 		return Input{}, errorf(CodeConflict, ReasonNotAnswerable, "input %s is %s and takes no answer", req.Input, in.Status.Phase)
+	}
+	event, err := answerEvent(in, req.Value)
+	if err != nil {
+		return Input{}, err
 	}
 	if req.By.Name != req.Owner {
 		// Only the owner calls the kernel in local mode; the Listener
@@ -223,12 +226,23 @@ func Answer(ctx context.Context, tx *store.Tx, req AnswerRequest) (Input, error)
 		By: req.By.String(), Value: req.Value, At: req.Now.UTC().Format(time.RFC3339Nano),
 		Surface: string(req.Surface), SelfApproved: true,
 	})
-	if req.Value == kinds.AnswerReject {
+	switch {
+	case in.Spec.Type == kinds.InputChoice:
+		in.Status.Phase = kinds.InputSatisfied
+		c.Status.Obligations = nil
+		msg := ""
+		if event == AnswerFailed {
+			msg = "answered " + req.Value + " by " + req.By.String()
+		}
+		if err := c.Advance(event, "", msg, req.Now); err != nil {
+			return Input{}, err
+		}
+	case req.Value == kinds.AnswerReject:
 		in.Status.Phase = kinds.InputRejected
 		if err := c.Advance(InputRejected, "", "rejected by "+req.By.String(), req.Now); err != nil {
 			return Input{}, err
 		}
-	} else {
+	default:
 		in.Status.Phase = kinds.InputSatisfied
 		satisfied := true
 		for i := range c.Status.Obligations {
@@ -388,4 +402,26 @@ func decodeInput(rec store.Record) (Input, error) {
 		return Input{}, fmt.Errorf("read input %s: %w", rec.Object.Metadata.Name, err)
 	}
 	return in, nil
+}
+
+// answerEvent returns the event that the answer value to in leads to, for
+// an Input of type choice about an unknown outcome. For an approval it
+// checks the value and returns no event.
+func answerEvent(in Input, v string) (Event, error) {
+	if in.Spec.Type == kinds.InputApproval {
+		if v != kinds.AnswerApprove && v != kinds.AnswerReject {
+			return "", errorf(CodeInvalidInput, ReasonInvalidAnswer, "an approval is answered %s or %s, not %q", kinds.AnswerApprove, kinds.AnswerReject, v)
+		}
+		return "", nil
+	}
+	switch v {
+	case kinds.AnswerRetry:
+		return AnswerRetry, nil
+	case kinds.AnswerAssumeSucceeded:
+		return AnswerSucceeded, nil
+	case kinds.AnswerAssumeFailed:
+		return AnswerFailed, nil
+	}
+	return "", errorf(CodeInvalidInput, ReasonInvalidAnswer, "input %s is answered %s, %s or %s, not %q",
+		in.Record.Object.Metadata.Name, kinds.AnswerRetry, kinds.AnswerAssumeSucceeded, kinds.AnswerAssumeFailed, v)
 }

@@ -68,6 +68,9 @@ type Kernel struct {
 
 type handlerKey struct{ kind, action string }
 
+// maxEarlyCancels bounds the cancels kept for actions not seen yet.
+const maxEarlyCancels = 1024
+
 // Server serves the plugin protocol for one plugin.
 type Server struct {
 	info    Info
@@ -77,7 +80,10 @@ type Server struct {
 	mu      sync.Mutex
 	kernel  Kernel
 	running map[string]context.CancelCauseFunc
-	conn    *rpc.Conn
+	// early holds action/cancel that came before the action/invoke it
+	// cancels: requests are handled concurrently.
+	early map[string]string
+	conn  *rpc.Conn
 }
 
 // NewServer returns a server for the plugin described by info.
@@ -87,6 +93,7 @@ func NewServer(info Info) *Server {
 		actions: map[handlerKey]ActionFunc{},
 		dryRuns: map[handlerKey]DryRunFunc{},
 		running: map[string]context.CancelCauseFunc{},
+		early:   map[string]string{},
 	}
 }
 
@@ -159,6 +166,9 @@ func (s *Server) handle(ctx context.Context, method string, params jsontext.Valu
 		}
 		s.mu.Lock()
 		cancel := s.running[p.RunToken]
+		if cancel == nil && len(s.early) < maxEarlyCancels {
+			s.early[p.RunToken] = p.Reason
+		}
 		s.mu.Unlock()
 		if cancel != nil {
 			cancel(errors.New(p.Reason))
@@ -226,7 +236,12 @@ func (s *Server) invoke(ctx context.Context, params jsontext.Value, dryRun bool)
 	s.mu.Lock()
 	s.running[p.RunToken] = cancel
 	conn := s.conn
+	reason, early := s.early[p.RunToken]
+	delete(s.early, p.RunToken)
 	s.mu.Unlock()
+	if early {
+		cancel(errors.New(reason))
+	}
 	defer func() {
 		s.mu.Lock()
 		delete(s.running, p.RunToken)

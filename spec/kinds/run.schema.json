@@ -293,6 +293,13 @@
           "items": {
             "type": "object"
           }
+        },
+        "forwardedEnv": {
+          "type": "array",
+          "description": "The names, not the values, of the variables of the user's environment that the plugin of a host-env Run received.",
+          "items": {
+            "type": "string"
+          }
         }
       },
       "required": [

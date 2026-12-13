@@ -249,3 +249,21 @@ func TestCheckScope(t *testing.T) {
 		t.Errorf("ScopeShort = %s", got)
 	}
 }
+
+func TestCancelBeforeInvokeCancelsTheAction(t *testing.T) {
+	s := newTestServer()
+	s.Action("Widget", "wait", func(ctx context.Context, _ *Request) (*Result, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	})
+	k := start(t, s)
+	k.send(`{"jsonrpc":"2.0","id":1,"method":"action/cancel","params":{"runToken":"tok","reason":"Cancelled"}}`)
+	if m := k.recv(); m["result"] == nil {
+		t.Fatalf("cancel = %v", m)
+	}
+	k.send(invoke(2, "tok", "wait", "{}"))
+	e, _ := k.recv()["error"].(map[string]any)
+	if e == nil || e["data"].(map[string]any)["reason"] != ReasonCancelled {
+		t.Errorf("invoke = %v", e)
+	}
+}

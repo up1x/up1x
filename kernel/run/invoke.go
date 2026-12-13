@@ -1,0 +1,511 @@
+package run
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/up1x/up1x/kernel/catalog"
+	"github.com/up1x/up1x/kernel/jcs"
+	"github.com/up1x/up1x/kernel/jsonrpc"
+	"github.com/up1x/up1x/kernel/kinds"
+	"github.com/up1x/up1x/kernel/object"
+	"github.com/up1x/up1x/kernel/plugin"
+	"github.com/up1x/up1x/kernel/render"
+	"github.com/up1x/up1x/kernel/schema"
+	"github.com/up1x/up1x/kernel/store"
+	"github.com/up1x/up1x/kernel/value"
+)
+
+// Reasons of Runs that an invoke ends.
+const (
+	// ReasonInvalidOutput fails a Run whose plugin returned outputs that
+	// break the number rule or the outputs schema of the action.
+	ReasonInvalidOutput = "InvalidOutput"
+	// ReasonPluginError fails a Run whose plugin answered with an error
+	// that names no reason.
+	ReasonPluginError = "PluginError"
+)
+
+// MaxAutomaticAttempts is how many attempts a Run whose outcome is unknown
+// gets before the kernel stops retrying it by itself.
+const MaxAutomaticAttempts = 3
+
+// DefaultCancelGrace is how long a plugin has to stop an action after
+// action/cancel before its process group is killed.
+const DefaultCancelGrace = 10 * time.Second
+
+// UnknownExpiry is how long an Input about an unknown outcome waits for an
+// answer.
+const UnknownExpiry = 7 * 24 * time.Hour
+
+// Plugins gives the running instance of a plugin, starting it if needed.
+// *plugin.Manager is one.
+type Plugins interface {
+	Get(ctx context.Context, name string) (*plugin.Instance, error)
+}
+
+// Follower gets what an ephemeral Run writes, instead of the Store: its
+// log, its text outputs and its progress. stream is stdout, stderr,
+// outputs or progress.
+type Follower func(run, stream, data string)
+
+// InvokerOptions configure an Invoker.
+type InvokerOptions struct {
+	Store   *store.Store
+	Catalog *catalog.Catalog
+	Plugins Plugins
+	// Workspace is the live workspace folder, sent to host-env plugins.
+	Workspace string
+	// Follow gets what ephemeral Runs write; nil drops it.
+	Follow      Follower
+	Now         func() time.Time
+	CancelGrace time.Duration
+}
+
+// Invoker runs the actions of Running Runs on their plugins, and answers
+// what plugins call during a Run.
+type Invoker struct {
+	opts InvokerOptions
+
+	mu     sync.Mutex
+	tokens map[string]*binding
+	byRun  map[string]*binding
+}
+
+// binding ties a runToken to one Run and one instance.
+type binding struct {
+	token    string
+	run      string
+	runUID   string
+	instance *plugin.Instance
+	logs     kinds.Logs
+
+	mu        sync.Mutex
+	cancelled string // the reason sent with action/cancel, if any
+	progress  plugin.ProgressParams
+	// answered is closed once the plugin answered action/invoke or the
+	// call ended.
+	answered chan struct{}
+}
+
+// NewInvoker returns an Invoker.
+func NewInvoker(opts InvokerOptions) *Invoker {
+	if opts.Now == nil {
+		opts.Now = time.Now
+	}
+	if opts.CancelGrace == 0 {
+		opts.CancelGrace = DefaultCancelGrace
+	}
+	if opts.Follow == nil {
+		opts.Follow = func(string, string, string) {}
+	}
+	return &Invoker{opts: opts, tokens: map[string]*binding{}, byRun: map[string]*binding{}}
+}
+
+// target is what an invoke needs to know about the target of a Run.
+type target struct {
+	rec    store.Record
+	kind   *catalog.Kind
+	action render.Action
+	plugin string
+}
+
+func (iv *Invoker) target(ctx context.Context, tx *store.Tx, c Created) (target, error) {
+	ref := c.Spec.Target
+	rec, err := tx.Get(ctx, object.Key{APIVersion: ref.APIVersion, Kind: ref.Kind, Namespace: object.DefaultNamespace, Name: ref.Name})
+	if err != nil {
+		return target{}, fmt.Errorf("read target of run %s: %w", c.Record.Object.Metadata.Name, err)
+	}
+	if rec.Object.Metadata.UID != ref.UID {
+		return target{}, fmt.Errorf("read target of run %s: %s/%s is another object now", c.Record.Object.Metadata.Name, ref.Kind, ref.Name)
+	}
+	k, err := iv.opts.Catalog.ForObject(ref.APIVersion, ref.Kind)
+	if err != nil {
+		return target{}, err
+	}
+	if k.Spec == nil || k.Spec.Owner.Plugin == "" {
+		return target{}, fmt.Errorf("invoke run %s: kind %s has no plugin", c.Record.Object.Metadata.Name, k.Name())
+	}
+	rendered, ok, err := render.ReadRendered(rec)
+	if err != nil {
+		return target{}, err
+	}
+	a, found := rendered.Actions[c.Spec.Action]
+	if !ok || !found {
+		return target{}, fmt.Errorf("invoke run %s: %s/%s has no rendering of action %s", c.Record.Object.Metadata.Name, ref.Kind, ref.Name, c.Spec.Action)
+	}
+	return target{rec: rec, kind: k, action: a, plugin: k.Spec.Owner.Plugin}, nil
+}
+
+// Invoke runs one attempt of the Running Run named name on its plugin and
+// writes how it ended: Succeeded, Failed, Cancelled, or Unknown and then
+// what Unknown leads to (ResolveUnknown). It returns the Run as written.
+//
+// When the plugin cannot be started, nothing is invoked: Invoke returns the
+// error and leaves the Run as it is.
+func (iv *Invoker) Invoke(ctx context.Context, name string) (Created, error) {
+	var c Created
+	var tg target
+	err := iv.opts.Store.Tx(ctx, func(tx *store.Tx) error {
+		var err error
+		if c, err = Get(ctx, tx, name); err != nil {
+			return err
+		}
+		if c.Status.Phase != kinds.PhaseRunning {
+			return fmt.Errorf("invoke run %s: it is %s, not Running", name, c.Status.Phase)
+		}
+		if c.Status.Lease == nil {
+			return fmt.Errorf("invoke run %s: it holds no lease", name)
+		}
+		tg, err = iv.target(ctx, tx, c)
+		return err
+	})
+	if err != nil {
+		return Created{}, err
+	}
+	inst, err := iv.opts.Plugins.Get(ctx, tg.plugin)
+	if err != nil {
+		return c, fmt.Errorf("invoke run %s: %w", name, err)
+	}
+	b, err := iv.bind(name, c.Record.Object.Metadata.UID, inst, tg.action.Logs)
+	if err != nil {
+		return c, err
+	}
+	defer iv.unbind(b)
+
+	timeout := time.Duration(tg.action.TimeoutMs) * time.Millisecond
+	if timeout <= 0 {
+		timeout = kinds.DefaultTimeout
+	}
+	deadline := iv.opts.Now().Add(timeout)
+	params := plugin.InvokeParams{
+		RunToken: b.token, Run: name, Action: c.Spec.Action, Attempt: c.Status.Attempt,
+		IdempotencyKey: c.Spec.IdempotencyKey, FencingToken: c.Status.Lease.Fencing,
+		FencingScope: c.Status.Lease.FencingScope, Deadline: deadline.UTC().Format(time.RFC3339Nano),
+		Object: object.Object{
+			APIVersion: tg.rec.Object.APIVersion, Kind: tg.rec.Object.Kind,
+			Metadata: tg.rec.Object.Metadata, Spec: tg.rec.Effective, Status: tg.rec.Object.Status,
+		},
+		Traits: c.Status.Traits,
+		Inputs: c.Spec.Inputs,
+	}
+	if params.Inputs == nil {
+		params.Inputs = map[string]any{}
+	}
+	if params.IdempotencyKey == "" {
+		params.IdempotencyKey = "run/" + name
+	}
+	hostEnv := slices.Contains(inst.Spec().Permissions, plugin.PermissionHostEnv)
+	if hostEnv {
+		params.Workspace = iv.opts.Workspace
+	}
+	release := inst.Hold()
+	defer release()
+	res, callErr := iv.call(ctx, b, params, timeout)
+
+	var forwarded []string
+	if hostEnv {
+		forwarded = inst.Process().Forwarded
+	}
+	err = iv.opts.Store.Tx(ctx, func(tx *store.Tx) error {
+		var err error
+		if c, err = Get(ctx, tx, name); err != nil {
+			return err
+		}
+		if c.Status.Phase != kinds.PhaseRunning {
+			return fmt.Errorf("finish run %s: it is %s, not Running", name, c.Status.Phase)
+		}
+		c.Status.ForwardedEnv = forwarded
+		return iv.finish(ctx, tx, &c, tg, b, res, callErr)
+	})
+	return c, err
+}
+
+// call sends action/invoke and waits for the answer, the end of the
+// instance, or the deadline; at the deadline it cancels the action and
+// waits for the plugin to stop.
+func (iv *Invoker) call(ctx context.Context, b *binding, params plugin.InvokeParams, timeout time.Duration) (plugin.InvokeResult, error) {
+	var res plugin.InvokeResult
+	answer := make(chan error, 1)
+	// The call itself waits up to the deadline and the grace after it; the
+	// deadline is enforced here, with action/cancel.
+	callCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout+iv.opts.CancelGrace)
+	defer cancel()
+	go func() {
+		err := b.instance.Call(callCtx, plugin.MethodInvoke, params, &res)
+		close(b.answered)
+		answer <- err
+	}()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case err := <-answer:
+		return res, err
+	case <-timer.C:
+		iv.cancel(ctx, b, plugin.ReasonTimeout)
+		return res, errors.Join(errTimedOut, <-answer)
+	case <-ctx.Done():
+		// The kernel is stopping: the outcome of the action is unknown.
+		return res, errors.Join(ctx.Err(), <-answer)
+	}
+}
+
+// errTimedOut reports an invoke that ran past its deadline.
+var errTimedOut = errors.New("action ran past its timeout")
+
+// Cancel asks the plugin to stop the action of the Running Run named name,
+// and kills the plugin's process group when it does not stop within the
+// grace period. Invoke then writes the outcome: Cancelled when the plugin
+// stopped, Unknown when it was killed. It reports whether the Run was
+// being invoked.
+func (iv *Invoker) Cancel(ctx context.Context, name string) bool {
+	iv.mu.Lock()
+	b := iv.byRun[name]
+	iv.mu.Unlock()
+	if b == nil {
+		return false
+	}
+	iv.cancel(ctx, b, plugin.ReasonCancelled)
+	return true
+}
+
+// cancel sends action/cancel and kills the instance when the invoke has
+// not ended after the grace period.
+func (iv *Invoker) cancel(ctx context.Context, b *binding, reason string) {
+	b.mu.Lock()
+	if b.cancelled != "" {
+		b.mu.Unlock()
+		return
+	}
+	b.cancelled = reason
+	b.mu.Unlock()
+	cctx, stop := context.WithTimeout(context.WithoutCancel(ctx), iv.opts.CancelGrace)
+	defer stop()
+	_ = b.instance.Call(cctx, plugin.MethodCancel, plugin.CancelParams{RunToken: b.token, Reason: reason}, nil)
+	select {
+	case <-b.answered:
+	case <-cctx.Done():
+		b.instance.Kill(fmt.Sprintf("action of run %s did not stop after action/cancel", b.run))
+	}
+}
+
+// finish writes how one invoke ended.
+func (iv *Invoker) finish(ctx context.Context, tx *store.Tx, c *Created, tg target, b *binding, res plugin.InvokeResult, callErr error) error {
+	now := iv.opts.Now()
+	b.mu.Lock()
+	cancelled := b.cancelled
+	b.mu.Unlock()
+	rpcErr, isRPC := errors.AsType[*jsonrpc.Error](callErr)
+	switch {
+	case callErr == nil:
+		if err := checkOutputs(res.Outputs, tg.kind.Outputs(c.Spec.Action)); err != nil {
+			msg := fmt.Sprintf("plugin returned invalid outputs: %v; the action may already have taken effect in the tool, so the Run is not retried", err)
+			if err := c.Advance(Failed, "", msg, now); err != nil {
+				return err
+			}
+			c.Status.Error.Reason = ReasonInvalidOutput
+			c.Status.Error.Code = int(jsonrpc.CodeInvalidInput)
+			return c.save(ctx, tx)
+		}
+		c.Status.Outputs = iv.storedOutputs(b, res.Outputs)
+		if err := c.Advance(Succeeded, "", "", now); err != nil {
+			return err
+		}
+		if a := tg.kind.Action(c.Spec.Action); a != nil && a.KeepResult {
+			if err := keepResult(ctx, tx, tg.rec.Object.Key(), c, now); err != nil {
+				return err
+			}
+		}
+		return c.save(ctx, tx)
+	case isRPC && cancelled == plugin.ReasonCancelled && rpcErr.Data != nil && rpcErr.Data.Reason == plugin.ReasonCancelled:
+		if err := c.Advance(Cancel, "", "cancelled", now); err != nil {
+			return err
+		}
+		return c.save(ctx, tx)
+	case isRPC && rpcErr.Code != jsonrpc.CodeTimeout && cancelled == "":
+		if err := c.Advance(Failed, "", rpcErr.Message, now); err != nil {
+			return err
+		}
+		c.Status.Error.Code = int(rpcErr.Code)
+		c.Status.Error.Reason = ReasonPluginError
+		if rpcErr.Data != nil {
+			if rpcErr.Data.Reason != "" {
+				c.Status.Error.Reason = rpcErr.Data.Reason
+			}
+			c.Status.Error.Retryable = rpcErr.Data.Retryable
+		}
+		return c.save(ctx, tx)
+	}
+	// The instance died, the call timed out, the action was killed, or the
+	// kernel is stopping: nobody knows what the action did.
+	msg := "the outcome of the invoke is unknown"
+	if callErr != nil {
+		msg += ": " + callErr.Error()
+	}
+	event := Lost
+	if cancelled == plugin.ReasonCancelled {
+		event = CancelKilled
+	}
+	if err := c.Advance(event, "", msg, now); err != nil {
+		return err
+	}
+	return ResolveUnknown(ctx, tx, c, now)
+}
+
+// storedOutputs returns the outputs to store: all of them, or for an
+// ephemeral Run only those that are not text, the text going to followers.
+func (iv *Invoker) storedOutputs(b *binding, outputs map[string]any) map[string]any {
+	if b.logs != kinds.LogsEphemeral {
+		return outputs
+	}
+	kept := map[string]any{}
+	for k, v := range outputs {
+		if s, ok := v.(string); ok {
+			iv.opts.Follow(b.run, "outputs", k+": "+s)
+			continue
+		}
+		kept[k] = v
+	}
+	return kept
+}
+
+// checkOutputs checks the outputs of an action: every number must keep its
+// value in canonical form and be a safe integer when it is an integer,
+// and the outputs must fit the outputs schema of the action, if it has one.
+func checkOutputs(outputs map[string]any, s *schema.Schema) error {
+	if err := checkNumbers(outputs, ""); err != nil {
+		return err
+	}
+	if s == nil {
+		return nil
+	}
+	out := map[string]any{}
+	if outputs != nil {
+		out = outputs
+	}
+	return s.Validate(out)
+}
+
+// checkNumbers returns an error naming the first number under v that must
+// be written as a string.
+func checkNumbers(v any, at string) error {
+	switch x := v.(type) {
+	case map[string]any:
+		for _, k := range slices.Sorted(maps.Keys(x)) {
+			if err := checkNumbers(x[k], at+"/"+k); err != nil {
+				return err
+			}
+		}
+	case []any:
+		for i, e := range x {
+			if err := checkNumbers(e, fmt.Sprintf("%s/%d", at, i)); err != nil {
+				return err
+			}
+		}
+	case json.Number:
+		if err := jcs.CheckNumber(string(x)); err != nil {
+			return fmt.Errorf("%s: %w", at, err)
+		}
+	}
+	return nil
+}
+
+// keepResult copies the outputs of the Succeeded Run c into
+// status.results.<action> of its target.
+func keepResult(ctx context.Context, tx *store.Tx, key object.Key, c *Created, now time.Time) error {
+	rec, err := tx.Get(ctx, key)
+	if err != nil {
+		return fmt.Errorf("keep result of run %s: %w", c.Record.Object.Metadata.Name, err)
+	}
+	st := map[string]any{}
+	if rec.Object.Status != nil {
+		st = value.Clone(rec.Object.Status).(map[string]any)
+	}
+	results, _ := st["results"].(map[string]any)
+	if results == nil {
+		results = map[string]any{}
+	}
+	out := map[string]any{}
+	if c.Status.Outputs != nil {
+		out = value.Clone(c.Status.Outputs).(map[string]any)
+	}
+	results[c.Spec.Action] = map[string]any{
+		"value": out,
+		"at":    now.UTC().Format(time.RFC3339Nano),
+		"run":   c.Record.Object.Metadata.Name,
+	}
+	st["results"] = results
+	rec.Object.Status = st
+	if _, err := tx.Update(ctx, rec, nil); err != nil {
+		return fmt.Errorf("keep result of run %s: %w", c.Record.Object.Metadata.Name, err)
+	}
+	return nil
+}
+
+// bind makes a new runToken for the Run named name on inst.
+func (iv *Invoker) bind(name, uid string, inst *plugin.Instance, logs kinds.Logs) (*binding, error) {
+	raw := make([]byte, 16)
+	if _, err := rand.Read(raw); err != nil {
+		return nil, fmt.Errorf("make run token: %w", err)
+	}
+	b := &binding{
+		token: base64.RawURLEncoding.EncodeToString(raw), run: name, runUID: uid,
+		instance: inst, logs: logs, answered: make(chan struct{}),
+	}
+	iv.mu.Lock()
+	defer iv.mu.Unlock()
+	if iv.byRun[name] != nil {
+		return nil, fmt.Errorf("invoke run %s: it is being invoked already", name)
+	}
+	iv.tokens[b.token] = b
+	iv.byRun[name] = b
+	return b, nil
+}
+
+// unbind kills the runToken of b: calls that carry it are refused from
+// now on.
+func (iv *Invoker) unbind(b *binding) {
+	iv.mu.Lock()
+	delete(iv.tokens, b.token)
+	if iv.byRun[b.run] == b {
+		delete(iv.byRun, b.run)
+	}
+	iv.mu.Unlock()
+}
+
+// Progress returns the last progress the plugin reported for the Run named
+// name while it is being invoked.
+func (iv *Invoker) Progress(name string) (message string, percent *int, ok bool) {
+	iv.mu.Lock()
+	b := iv.byRun[name]
+	iv.mu.Unlock()
+	if b == nil {
+		return "", nil, false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.progress.Message, b.progress.Percent, true
+}
+
+// Begin moves the Run c, Pending and waiting for its lock, to Running
+// with lease, which the caller acquired within tx for the target of c, and
+// writes it.
+func Begin(ctx context.Context, tx *store.Tx, c *Created, lease store.Lease, scope string, now time.Time) error {
+	if err := c.Advance(LeaseAcquired, "", "", now); err != nil {
+		return err
+	}
+	c.Status.Lease = &kinds.RunLease{Holder: lease.Holder, Fencing: lease.Token, FencingScope: scope}
+	if !lease.Expires.IsZero() {
+		c.Status.Lease.Expires = lease.Expires.UTC().Format(time.RFC3339Nano)
+	}
+	c.Status.StartedAt = now.UTC().Format(time.RFC3339Nano)
+	return c.save(ctx, tx)
+}
