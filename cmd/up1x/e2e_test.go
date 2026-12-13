@@ -345,7 +345,7 @@ func TestInputsReachTheCommandWithTheirDefaults(t *testing.T) {
 	name := runName(t, w.must("run", "command/hello", "--with", "who=world").stdout)
 	if logs := w.must("logs", name).stdout; !strings.Contains(logs, "hello world from up1x") {
 		t.Errorf("logs = %q, want the input given with --with and the default of the other", logs)
-	}	// An input the command does not declare is refused before any Run.
+	} // An input the command does not declare is refused before any Run.
 	before := w.runs()
 	if r := w.up1x(nil, "run", "command/hello", "--with", "nope=1"); r.code != 2 {
 		t.Errorf("run --with nope=1 = %d %q, want 2", r.code, r.stderr)
