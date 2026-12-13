@@ -54,7 +54,7 @@ func TestExecPackageRunsCommandsThroughTheKernel(t *testing.T) {
 	var iv *run.Invoker
 	e.plugins = plugin.NewManager(plugin.ManagerOptions{
 		Launcher: plugin.NewLauncher(plugin.LauncherOptions{
-			Wrapper: os.Args[0], StateDir: t.TempDir(),
+			Wrapper: kerneltest.Self(), StateDir: t.TempDir(),
 			Host: plugin.HostEnv{Home: os.Getenv("HOME"), User: "budi", Path: os.Getenv("PATH")},
 		}),
 		Store: e.store, Kernel: "0.1.0", Project: "shop",

@@ -75,7 +75,7 @@ func newEnv(t *testing.T, o envOptions) *env {
 	e.putPlugin()
 	opts := plugin.ManagerOptions{
 		Launcher: plugin.NewLauncher(plugin.LauncherOptions{
-			Wrapper: os.Args[0], StateDir: t.TempDir(), Host: o.host,
+			Wrapper: kerneltest.Self(), StateDir: t.TempDir(), Host: o.host,
 		}),
 		Store:   e.store,
 		Kernel:  "0.1.0",
@@ -390,7 +390,7 @@ func TestRetiredInstanceIsShutDownOnceReleased(t *testing.T) {
 func TestKillLeftoversSkipsReusedPIDs(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t, envOptions{})
-	l := plugin.NewLauncher(plugin.LauncherOptions{Wrapper: os.Args[0], StateDir: t.TempDir()})
+	l := plugin.NewLauncher(plugin.LauncherOptions{Wrapper: kerneltest.Self(), StateDir: t.TempDir()})
 	proc, err := l.Start(t.Context(), plugin.Program{Plugin: "widgets", Path: e.spec.Program})
 	if err != nil {
 		t.Fatal(err)

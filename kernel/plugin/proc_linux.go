@@ -30,11 +30,11 @@ func processStart(pid int) (int64, error) {
 	}
 	// The name of the program, field 2, is in parentheses and may hold
 	// spaces; the fields after it are separated by single spaces.
-	i := bytes.LastIndexByte(b, ')')
-	if i < 0 {
+	_, rest, ok := bytes.CutLast(b, []byte(")"))
+	if !ok {
 		return 0, fmt.Errorf("read start of process %d: malformed stat", pid)
 	}
-	fields := bytes.Fields(b[i+1:])
+	fields := bytes.Fields(rest)
 	const startField = 22 - 3 // fields after the name start at field 3
 	if len(fields) <= startField {
 		return 0, fmt.Errorf("read start of process %d: malformed stat", pid)

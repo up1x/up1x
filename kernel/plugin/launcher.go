@@ -48,14 +48,12 @@ type HostEnv struct {
 
 // LauncherOptions configure a Launcher.
 type LauncherOptions struct {
-	// Wrapper is the up1x program, which starts plugin programs through
-	// its hidden command WrapperCommand to set their limits and, on Linux,
-	// no_new_privs. Without it, programs start directly; on Linux a plugin
-	// without the privileged permission is then refused.
+	// Wrapper is the absolute path of the up1x program, which starts
+	// plugin programs through its hidden command WrapperCommand to set
+	// their limits and, on Linux, no_new_privs. Without it, programs start
+	// directly; on Linux a plugin without the privileged permission is
+	// then refused.
 	Wrapper string
-	// WrapperArgs come before WrapperCommand. Tests use them to run the
-	// test binary as the wrapper.
-	WrapperArgs []string
 	// StateDir holds a folder per plugin with its HOME and TMPDIR.
 	StateDir string
 	// Host is the user's environment, for plugins with host-env.
@@ -107,7 +105,7 @@ func (l *Launcher) Start(ctx context.Context, p Program) (*Process, error) {
 	name, args := p.Path, []string(nil)
 	if l.opts.Wrapper != "" {
 		name = l.opts.Wrapper
-		args = append(slices.Clone(l.opts.WrapperArgs), WrapperCommand)
+		args = []string{WrapperCommand}
 		if noNewPrivsSupported && !privileged {
 			args = append(args, "-no-new-privs")
 		}

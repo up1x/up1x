@@ -304,6 +304,9 @@ func (iv *Invoker) finish(ctx context.Context, tx *store.Tx, c *Created, tg targ
 	cancelled := b.cancelled
 	b.mu.Unlock()
 	rpcErr, isRPC := errors.AsType[*jsonrpc.Error](callErr)
+	// A plugin that stopped at the deadline of the invoke, before the
+	// kernel sent action/cancel, also answers Cancelled: that is a timeout.
+	stopped := isRPC && rpcErr.Data != nil && rpcErr.Data.Reason == plugin.ReasonCancelled
 	switch {
 	case callErr == nil:
 		if err := checkOutputs(res.Outputs, tg.kind.Outputs(c.Spec.Action)); err != nil {
@@ -325,12 +328,12 @@ func (iv *Invoker) finish(ctx context.Context, tx *store.Tx, c *Created, tg targ
 			}
 		}
 		return c.save(ctx, tx)
-	case isRPC && cancelled == plugin.ReasonCancelled && rpcErr.Data != nil && rpcErr.Data.Reason == plugin.ReasonCancelled:
+	case stopped && cancelled == plugin.ReasonCancelled:
 		if err := c.Advance(Cancel, "", "cancelled", now); err != nil {
 			return err
 		}
 		return c.save(ctx, tx)
-	case isRPC && rpcErr.Code != jsonrpc.CodeTimeout && cancelled == "":
+	case isRPC && !stopped && rpcErr.Code != jsonrpc.CodeTimeout && cancelled == "":
 		if err := c.Advance(Failed, "", rpcErr.Message, now); err != nil {
 			return err
 		}

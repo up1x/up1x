@@ -64,3 +64,13 @@ func TestPlugin(t *testing.T, built string, cfg map[string]any) string {
 	}
 	return path
 }
+
+// Self returns the absolute path of the running test binary, which tests
+// use as the Launcher's wrapper.
+func Self() string {
+	p, err := os.Executable()
+	if err != nil {
+		panic(err)
+	}
+	return p
+}
