@@ -68,7 +68,9 @@ type AuditEntry struct {
 type AuditTarget struct {
 	APIVersion string `json:"apiVersion"`
 	Kind       string `json:"kind"`
-	Name       string `json:"name"`
+	// Namespace is the namespace of the object, when the entry names it.
+	Namespace string `json:"namespace,omitzero"`
+	Name      string `json:"name"`
 }
 
 // PolicyDecision is a Policy that matched a Run and what it decided.

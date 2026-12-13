@@ -64,6 +64,9 @@ type SetRequest struct {
 // records in the audit log who wrote it, without the value.
 func (v *Values) Set(ctx context.Context, r SetRequest) error {
 	r.Secret.APIVersion, r.Secret.Kind = kinds.APIVersion, kinds.Secret
+	if r.Secret.Namespace == "" {
+		r.Secret.Namespace = object.DefaultNamespace
+	}
 	if r.Key == "" {
 		r.Key = kinds.DefaultSecretKey
 	}
@@ -101,7 +104,7 @@ func (v *Values) Set(ctx context.Context, r SetRequest) error {
 		}
 		_, err = tx.AppendAudit(ctx, store.AuditEntry{
 			Principal: r.Principal.String(), Surface: string(r.Surface),
-			Target:      store.AuditTarget{APIVersion: kinds.APIVersion, Kind: kinds.Secret, Name: r.Secret.Name},
+			Target:      store.AuditTarget{APIVersion: kinds.APIVersion, Kind: kinds.Secret, Namespace: r.Secret.Namespace, Name: r.Secret.Name},
 			SecretValue: &store.AuditSecretValue{Key: r.Key},
 		})
 		return err

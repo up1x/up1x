@@ -93,10 +93,11 @@ asked for the Run, through which surface, its target, action and
 effective traits, the Policies that matched it and what they decided,
 the phases it entered, and who answered its Inputs and through what. An
 answer is recorded without its value. It also records each value written
-to a Secret: who wrote it, through which surface, the Secret, and in
-`secretValue.key` the key, never the value ([`secrets.md`](secrets.md));
-such an entry names no Run and is never privileged. Traits are recorded complete: a
-trait the Action leaves out is recorded as its most dangerous value.
+to a Secret: who wrote it, through which surface, the Secret in
+`target` with its `namespace`, and in `secretValue.key` the key, never
+the value ([`secrets.md`](secrets.md)); such an entry names no Run and is
+never privileged. Traits are recorded complete: a trait the Action leaves
+out is recorded as its most dangerous value.
 
 Entries are numbered in the order they are added and cannot be changed
 or replaced. An entry is kept for 90 days. The log is exported as JSON
