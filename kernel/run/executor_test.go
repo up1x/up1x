@@ -5,9 +5,12 @@ import (
 	"encoding/json"
 	"encoding/json/jsontext"
 	"errors"
+	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -102,6 +105,8 @@ type execEnv struct {
 	executor *run.Executor
 	clock    *clock
 	stop     func()
+	// unloaded makes the Env say the workspace is not loaded.
+	unloaded atomic.Bool
 }
 
 func newExecEnv(t *testing.T) *execEnv {
@@ -131,6 +136,9 @@ func newExecEnv(t *testing.T) *execEnv {
 	e.executor = run.NewExecutor(run.ExecutorOptions{
 		Store: e.store, Invoker: iv, Now: e.clock.Now, Tick: 5 * time.Millisecond,
 		Env: func(ctx context.Context, tx *store.Tx) (run.Env, error) {
+			if e.unloaded.Load() {
+				return run.Env{}, fmt.Errorf("%w: the workspace files changed since the latest apply; run up1x apply", run.ErrWorkspaceNotLoaded)
+			}
 			r, err := apply.NewRenderer(ctx, tx, ws.Catalog, render.Project{})
 			if err != nil {
 				return run.Env{}, err
@@ -363,6 +371,36 @@ func TestARunGoesFromPendingToSucceeded(t *testing.T) {
 		t.Errorf("the lease is still held: %v", err)
 	}
 	e.awaitIdle()
+}
+
+func TestARunWaitsWhileTheWorkspaceIsNotLoaded(t *testing.T) {
+	e := newExecEnv(t)
+	e.unloaded.Store(true)
+	e.start()
+	m := e.machine("m1", "")
+	name := e.submit(m, "run", runOptions{})
+	deadline := time.Now().Add(10 * time.Second)
+	for !slices.ContainsFunc(e.get(name).Status.Conditions, func(c any) bool {
+		return c.(map[string]any)["type"] == run.ConditionWorkspaceNotLoaded
+	}) {
+		if time.Now().After(deadline) {
+			t.Fatalf("run %s has no %s condition: %+v", name, run.ConditionWorkspaceNotLoaded, e.get(name).Status)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if c := e.get(name); c.Status.Phase != kinds.PhasePending {
+		t.Fatalf("phase = %s, want Pending", c.Status.Phase)
+	}
+	// The Run waits for the user, so it does not keep the kernel alive.
+	e.awaitIdle()
+
+	e.unloaded.Store(false)
+	c := e.awaitPhase(name, kinds.PhaseSucceeded)
+	if slices.ContainsFunc(c.Status.Conditions, func(c any) bool {
+		return c.(map[string]any)["type"] == run.ConditionWorkspaceNotLoaded
+	}) {
+		t.Errorf("conditions = %v, want %s gone", c.Status.Conditions, run.ConditionWorkspaceNotLoaded)
+	}
 }
 
 func TestARunWhoseDigestChangesWhileWaitingForItsLockGoesStale(t *testing.T) {

@@ -157,6 +157,19 @@ func (s *Store) ID() string { return s.id }
 // was created, or by the latest SetWorkspace.
 func (s *Store) Workspace() string { return *s.workspace.Load() }
 
+// InstalledLock returns the digest of the lock of what the latest apply
+// of the workspace installed, or "" when no apply has been stored.
+func (t *Tx) InstalledLock(ctx context.Context) (string, error) {
+	v, _, err := t.meta(ctx, "installedLock")
+	return v, err
+}
+
+// SetInstalledLock records digest as the digest of the lock of what an
+// apply of the workspace installed.
+func (t *Tx) SetInstalledLock(ctx context.Context, digest string) error {
+	return t.setMeta(ctx, "installedLock", digest)
+}
+
 // SetWorkspace records path as the real path of the workspace, after the
 // workspace has moved.
 func (s *Store) SetWorkspace(ctx context.Context, path string) error {

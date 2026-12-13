@@ -822,3 +822,43 @@ func TestAPIWritesGoWithThePruneAndAPIObjectsAreNeverPruned(t *testing.T) {
 func hasCondition(rec store.Record, typ string) bool {
 	return condition(rec, typ) != nil
 }
+
+func TestAStartingKernelGetsWhatTheLatestApplyInstalled(t *testing.T) {
+	e := newWorkspace(t, wsFiles(devEntry))
+	if _, err := e.ws.Installed(t.Context()); !isNotInstalled(err) {
+		t.Fatalf("Installed before any apply = %v, want *NotInstalledError", err)
+	}
+	e.trust()
+	res := e.apply(apply.WorkspaceRequest{})
+
+	in, err := e.ws.Installed(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if in.Project != res.Installed.Project || len(in.Packages) != 1 || in.Packages[0].Name() != "dev" {
+		t.Errorf("Installed = %+v, want what the apply installed: %+v", in, res.Installed)
+	}
+	if _, err := in.Catalog.ForObject(hostAPI, "Host"); err != nil {
+		t.Errorf("the catalog lacks Host: %v", err)
+	}
+
+	// A Policy written but not applied is never used.
+	e.write("up1x.yaml", devEntry+"policies:\n  - { name: allow-all, kind: Host, approve: none }\n")
+	if _, err := e.ws.Installed(t.Context()); !isNotInstalled(err) {
+		t.Errorf("Installed after the files changed = %v, want *NotInstalledError", err)
+	}
+	// The program of a plugin changed in its folder is never used either.
+	e.write("up1x.yaml", devEntry)
+	if _, err := e.ws.Installed(t.Context()); err != nil {
+		t.Fatalf("Installed once the files are back = %v", err)
+	}
+	e.write("pkgs/dev/bin/plugin", "#!/bin/sh\necho changed\n")
+	if _, err := e.ws.Installed(t.Context()); !isNotInstalled(err) {
+		t.Errorf("Installed after the plugin program changed = %v, want *NotInstalledError", err)
+	}
+}
+
+func isNotInstalled(err error) bool {
+	_, ok := errors.AsType[*apply.NotInstalledError](err)
+	return ok
+}
