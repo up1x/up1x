@@ -84,6 +84,9 @@ type Target struct {
 	// Contribution is how writes through the API shaped it, as its own
 	// rendering found.
 	Contribution []Contribution
+	// Actions holds what its actions are for it, as its own rendering
+	// found.
+	Actions map[string]Action
 }
 
 // Objects finds the objects that an object refers to.
@@ -182,6 +185,8 @@ type Prepared struct {
 	// name of the object it names.
 	refs      map[string]keyTarget
 	dependsOn []ObjectRef
+	// child is set for a child of a Composition.
+	child *childOf
 }
 
 // keyTarget is the object that a key of refs names.
@@ -206,6 +211,13 @@ func (p *Prepared) DependsOn() []ObjectRef {
 // reads no object but those that a key of refs written as a name alone may
 // name, to find their kind.
 func (r *Renderer) Prepare(ctx context.Context, in Input) (*Prepared, error) {
+	return r.prepare(ctx, in, nil)
+}
+
+// prepare prepares in, which is a child of a Composition when child is set.
+// The spec of a child is the value its template gives: it is data, so text
+// in it that looks like a template stays text.
+func (r *Renderer) prepare(ctx context.Context, in Input, child *childOf) (*Prepared, error) {
 	obj := in.Object
 	k, err := r.Catalog.ForObject(obj.APIVersion, obj.Kind)
 	if err != nil {
@@ -214,7 +226,7 @@ func (r *Renderer) Prepare(ctx context.Context, in Input) (*Prepared, error) {
 	if k.Abstract() {
 		return nil, &Error{Problems: []schema.Problem{{Pointer: "/kind", Message: fmt.Sprintf("%s is an Interface, which has no objects of its own", k.Name())}}}
 	}
-	p := &Prepared{r: r, in: in, kind: k, refs: map[string]keyTarget{}}
+	p := &Prepared{r: r, in: in, kind: k, refs: map[string]keyTarget{}, child: child}
 	if k.Schema == nil {
 		// A kernel kind: its manifests are checked when they are loaded, and
 		// its spec is effective as it is declared.
@@ -229,9 +241,13 @@ func (r *Renderer) Prepare(ctx context.Context, in Input) (*Prepared, error) {
 	if spec == nil {
 		spec = map[string]any{}
 	}
-	env := expr.Spec(expr.Options{}, func(key string) (*schema.Schema, error) { return p.refType(ctx, key) })
-	if p.spec, err = expr.CompileValues(env, k.Schema.Normalize(spec, nil)); err != nil {
-		return nil, specError(err)
+	if child != nil {
+		p.spec = expr.PlainValues(k.Schema.Normalize(spec, isUnknown))
+	} else {
+		env := expr.Spec(expr.Options{}, func(key string) (*schema.Schema, error) { return p.refType(ctx, key) })
+		if p.spec, err = expr.CompileValues(env, k.Schema.Normalize(spec, nil)); err != nil {
+			return nil, specError(err)
+		}
 	}
 	deps := map[ObjectRef]bool{}
 	for _, t := range p.refs {
@@ -295,22 +311,32 @@ type Result struct {
 	// whose outputs the templates read, and those that fields with
 	// x-up1x-ref name.
 	DependsOn []ObjectRef
-	// Data is the status that the kernel writes for an object of a data
-	// kind, or nil for an object of another kind.
-	Data *Data
+	// Status is the status that the kernel writes for an object of a kind
+	// that it owns, a data kind or a Composition, or nil for an object of
+	// another kind.
+	Status *Status
+	// Children are the objects that a Composition renders, in the order of
+	// its compose list.
+	Children []*Child
 	// inputs holds the compiled inputs schemas that actions take from the
 	// spec, by action.
 	inputs map[string]*schema.Schema
 }
 
-// Data is the status the kernel writes for an object of a data kind.
-type Data struct {
-	// Ready is the condition Ready: True, or False with the reason
-	// RefsNotReady when a field with x-up1x-ref names an object that does
-	// not exist. Its time of transition is left to the caller.
+// Status is the status the kernel writes for an object of a kind that it
+// owns.
+type Status struct {
+	// Ready is the condition Ready. For a data object it is True, or False
+	// with the reason RefsNotReady when a field with x-up1x-ref names an
+	// object that does not exist. For a Composition it is True when its
+	// children are ready, as composeStatus.ready says, and False with the
+	// reason ChildrenNotReady otherwise. Its time of transition is left to
+	// the caller.
 	Ready object.Condition
-	// Outputs are the status.outputs: the effective spec without the fields
-	// that the schema marks with x-up1x-sensitive.
+	// Outputs are the status.outputs. For a data object they are the
+	// effective spec without the fields that the schema marks with
+	// x-up1x-sensitive. For a Composition they are what composeStatus.outputs
+	// gives, or nil while a value it reads is not known yet.
 	Outputs map[string]any
 }
 
@@ -332,7 +358,8 @@ func (p *Prepared) Render(ctx context.Context) (*Result, error) {
 	res := &Result{Kind: k}
 	if k.Schema == nil {
 		res.Spec, _ = p.spec.Value().(map[string]any)
-		return res, p.finish(ctx, res, nil)
+		p.describe(ctx, res, nil)
+		return res, p.digest(res)
 	}
 	targets, notReady, err := p.refTargets(ctx)
 	if err != nil {
@@ -369,13 +396,23 @@ func (p *Prepared) Render(ctx context.Context) (*Result, error) {
 		})
 	}
 	res.References = append(res.References, refs...)
-	if err := p.actions(res); err != nil {
+	p.describe(ctx, res, targets)
+	comp := k.Composition()
+	if comp != nil {
+		if err := p.renderChildren(ctx, res, comp); err != nil {
+			return nil, err
+		}
+	}
+	if err := p.actions(ctx, res); err != nil {
 		return nil, err
 	}
-	if k.Spec.Owner.Data {
-		res.Data = dataStatus(k, res.Spec, refs)
+	if comp != nil {
+		res.Lifecycle = lifecycleTraits(res)
 	}
-	return res, p.finish(ctx, res, targets)
+	if k.Spec.Owner.Data {
+		res.Status = dataStatus(k, res.Spec, refs)
+	}
+	return res, p.digest(res)
 }
 
 // refTargets reads the objects that the keys of refs name. It returns the
@@ -474,15 +511,10 @@ func isSecretRef(v any) bool {
 	return ok1 && ok2 && secret != "" && key != ""
 }
 
-// finish derives the digest, the labels and annotations with their
-// origins, and how writes through the API shaped the object, from res and
-// the objects targets that its templates read.
-func (p *Prepared) finish(ctx context.Context, res *Result, targets map[string]Target) error {
-	digest, err := jcs.Digest(res.Spec)
-	if err != nil {
-		return fmt.Errorf("digest the effective spec: %w", err)
-	}
-	res.Digest = digest
+// describe derives the labels and annotations of res with their origins,
+// how writes through the API shaped the object, and what it depends on,
+// from its references and the objects targets that its templates read.
+func (p *Prepared) describe(ctx context.Context, res *Result, targets map[string]Target) {
 	res.Labels, res.Annotations = p.origins()
 	res.APIContribution = p.contribution(ctx, res, targets)
 	deps := map[ObjectRef]bool{}
@@ -490,6 +522,21 @@ func (p *Prepared) finish(ctx context.Context, res *Result, targets map[string]T
 		deps[ref.Object] = true
 	}
 	res.DependsOn = slices.SortedFunc(maps.Keys(deps), compareRefs)
+}
+
+// digest derives the digest of the effective spec of res, which for a
+// Composition covers the effective specs of its children.
+func (p *Prepared) digest(res *Result) error {
+	if p.kind.Composition() != nil {
+		d, err := compositeDigest(res.Spec, res.Children)
+		res.Digest = d
+		return err
+	}
+	d, err := jcs.Digest(res.Spec)
+	if err != nil {
+		return fmt.Errorf("digest the effective spec: %w", err)
+	}
+	res.Digest = d
 	return nil
 }
 
@@ -497,6 +544,9 @@ func (p *Prepared) finish(ctx context.Context, res *Result, targets map[string]T
 // where it comes from: the field manager that declares it, or the Overlay
 // that adds it.
 func (p *Prepared) origins() (labels, annotations map[string]Entry) {
+	if p.child != nil {
+		return maps.Clone(p.child.labels), map[string]Entry{}
+	}
 	meta := p.in.Object.Metadata
 	labels = map[string]Entry{}
 	for k, v := range meta.Labels {
@@ -532,18 +582,13 @@ func (p *Prepared) origins() (labels, annotations map[string]Entry) {
 // objects that fields with x-up1x-ref name again, for their contribution.
 func (p *Prepared) contribution(ctx context.Context, res *Result, targets map[string]Target) []Contribution {
 	var out []Contribution
-	if m := p.in.Owners.Object; fromAPI(m) {
-		out = append(out, Contribution{DeclaredBy: m})
-	}
-	for _, field := range slices.Sorted(maps.Keys(p.in.Object.Spec)) {
-		if m := p.in.Owners.Spec[field]; fromAPI(m) {
-			out = append(out, Contribution{Field: field, FieldManager: m})
+	if p.child != nil {
+		// A child is declared by its parent, as writes shaped the parent.
+		if len(p.child.contribution) > 0 {
+			out = append(out, Contribution{Ref: new(p.child.parent), Via: new(p.child.contribution[0])})
 		}
-	}
-	for _, a := range p.in.Overlays {
-		if a.Origin == overlay.OriginAPI {
-			out = append(out, Contribution{Overlay: a.Name})
-		}
+	} else {
+		out = p.declaredContribution()
 	}
 	seen := map[ObjectRef]bool{}
 	for _, ref := range res.References {
@@ -560,6 +605,27 @@ func (p *Prepared) contribution(ctx context.Context, res *Result, targets map[st
 		}
 		if ok && len(t.Contribution) > 0 {
 			out = append(out, Contribution{Ref: new(ref.Object), Via: new(t.Contribution[0])})
+		}
+	}
+	return out
+}
+
+// declaredContribution returns how writes through the API shaped the
+// declared object: its declaration, the top-level fields of its spec, and
+// the Overlays that patch it.
+func (p *Prepared) declaredContribution() []Contribution {
+	var out []Contribution
+	if m := p.in.Owners.Object; fromAPI(m) {
+		out = append(out, Contribution{DeclaredBy: m})
+	}
+	for _, field := range slices.Sorted(maps.Keys(p.in.Object.Spec)) {
+		if m := p.in.Owners.Spec[field]; fromAPI(m) {
+			out = append(out, Contribution{Field: field, FieldManager: m})
+		}
+	}
+	for _, a := range p.in.Overlays {
+		if a.Origin == overlay.OriginAPI {
+			out = append(out, Contribution{Overlay: a.Name})
 		}
 	}
 	return out

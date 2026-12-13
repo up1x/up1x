@@ -108,28 +108,28 @@ func TestDataObjectStatus(t *testing.T) {
 		`{"email": "upik@example.com", "organization": "organization/acme", "token": {"secret": "upik-token", "key": "value"}}`)
 
 	res := mustRender(t, r, upik)
-	if res.Data == nil {
+	if res.Status == nil {
 		t.Fatal("no status for an object of a data kind")
 	}
-	ready := res.Data.Ready
+	ready := res.Status.Ready
 	if ready.Status != object.ConditionFalse || ready.Reason != render.ReasonRefsNotReady {
 		t.Errorf("Ready = %+v, want False with reason RefsNotReady while acme does not exist", ready)
 	}
 	wantOutputs := map[string]any{"email": "upik@example.com", "organization": "organization/acme"}
-	if diff := cmp.Diff(wantOutputs, res.Data.Outputs); diff != "" {
+	if diff := cmp.Diff(wantOutputs, res.Status.Outputs); diff != "" {
 		t.Errorf("outputs, without the sensitive token (-want +got):\n%s", diff)
 	}
 
 	m.put(t, "Organization", "acme", nil)
-	if res := mustRender(t, r, upik); res.Data.Ready.Status != object.ConditionFalse || !strings.Contains(res.Data.Ready.Message, "upik-token") {
-		t.Errorf("Ready = %+v, want False while the Secret upik-token does not exist", res.Data.Ready)
+	if res := mustRender(t, r, upik); res.Status.Ready.Status != object.ConditionFalse || !strings.Contains(res.Status.Ready.Message, "upik-token") {
+		t.Errorf("Ready = %+v, want False while the Secret upik-token does not exist", res.Status.Ready)
 	}
 	m.put(t, "Secret", "upik-token", nil)
-	if res := mustRender(t, r, upik); res.Data.Ready.Status != object.ConditionTrue {
-		t.Errorf("Ready = %+v, want True once acme and upik-token exist", res.Data.Ready)
+	if res := mustRender(t, r, upik); res.Status.Ready.Status != object.ConditionTrue {
+		t.Errorf("Ready = %+v, want True once acme and upik-token exist", res.Status.Ready)
 	}
-	if res := mustRender(t, r, newObject(t, cat, "Service", "web", `{"image": "x"}`)); res.Data != nil {
-		t.Errorf("an object of a plugin kind got a data status: %+v", res.Data)
+	if res := mustRender(t, r, newObject(t, cat, "Service", "web", `{"image": "x"}`)); res.Status != nil {
+		t.Errorf("an object of a plugin kind got a data status: %+v", res.Status)
 	}
 }
 

@@ -109,6 +109,7 @@ func (s storeObjects) Get(ctx context.Context, k *catalog.Kind, name string) (Ta
 	if ok {
 		t.Digest = r.Digest
 		t.Contribution = r.APIContribution
+		t.Actions = r.Actions
 	}
 	return t, true, nil
 }
