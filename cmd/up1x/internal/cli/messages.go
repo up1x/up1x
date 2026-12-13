@@ -15,9 +15,12 @@ const (
 	msgTrusted          = "Trusted"
 	msgNoChanges        = "NoChanges"
 	msgPrunePostponed   = "PrunePostponed"
+	msgSecretPrompt     = "SecretPrompt"
+	msgSecretSet        = "SecretSet"
+	msgSecretKeyFile    = "SecretKeyInFile"
 )
 
-var messages = map[string]string{
+var messages = map[string]string{ //nolint:gosec // texts of messages, not credentials
 	msgDevMode:          "warning: official plugin development mode is on (dev.officialSources: %s)",
 	msgAwaitingApproval: "%s awaits approval; run: up1x approve %s",
 	msgRunEnded:         "%s %s",
@@ -28,6 +31,9 @@ var messages = map[string]string{
 	msgTrusted:          "the workspace %s is trusted",
 	msgNoChanges:        "no changes",
 	msgPrunePostponed:   "prune postponed: %d objects",
+	msgSecretPrompt:     "Value of %s key %s: ",
+	msgSecretSet:        "%s key %s set",
+	msgSecretKeyFile:    "the key of the store is in the file %s, as the keyring of the system could not hold it; whoever reads that file can open the values of Secrets",
 }
 
 // msg returns the text of the message id with args.

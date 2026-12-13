@@ -20,6 +20,7 @@ import (
 	"github.com/up1x/up1x/kernel/plugin"
 	"github.com/up1x/up1x/kernel/principal"
 	"github.com/up1x/up1x/kernel/run"
+	"github.com/up1x/up1x/kernel/secret"
 	"github.com/up1x/up1x/kernel/store"
 	"github.com/up1x/up1x/kernel/storeloc"
 	"github.com/up1x/up1x/kernel/userconfig"
@@ -64,6 +65,9 @@ type Options struct {
 	// to a second.
 	Idle, Tick time.Duration
 	Logger     *slog.Logger
+	// Keyring keeps the key of the store; nil means the keyring of the
+	// system.
+	Keyring secret.Keyring
 }
 
 // Kernel is a running kernel.
@@ -181,6 +185,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 	k.api = &api.Server{
 		Store: s, Workspace: k.ws, Executor: k.executor, Owner: owner,
 		Installed: k.current, Install: k.Applied,
+		Secrets: secret.New(secret.Options{Store: s, Dir: loc.Dir, Keyring: opts.Keyring, Logger: opts.Logger}),
 	}
 	if in != nil {
 		k.install(in)

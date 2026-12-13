@@ -49,7 +49,9 @@ func runTests(m *testing.M) int {
 		{root, built.up1x, "./cmd/up1x"},
 		{filepath.Join(root, "plugins", "exec"), built.exec, "."},
 	} {
-		cmd := exec.CommandContext(context.Background(), "go", "build", "-o", b.out, b.pkg)
+		// The kernel of these tests keeps the key of its store in a file,
+		// never in the keyring of the system.
+		cmd := exec.CommandContext(context.Background(), "go", "build", "-tags", "nokeyring", "-o", b.out, b.pkg)
 		cmd.Dir = b.dir
 		if out, err := cmd.CombinedOutput(); err != nil {
 			fmt.Fprintln(os.Stderr, string(out), err)
@@ -189,10 +191,17 @@ type result struct {
 // extra added to its environment.
 func (w *world) up1x(extra []string, args ...string) result {
 	w.t.Helper()
+	return w.up1xWithStdin(extra, "", args...)
+}
+
+// up1xWithStdin runs up1x with stdin as its standard input.
+func (w *world) up1xWithStdin(extra []string, stdin string, args ...string) result {
+	w.t.Helper()
 	ctx, cancel := context.WithTimeout(w.t.Context(), 2*time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, built.up1x, args...)
 	cmd.Dir = w.ws
+	cmd.Stdin = strings.NewReader(stdin)
 	cmd.Env = append(append([]string{}, w.env...), extra...)
 	var out, errOut bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errOut
@@ -470,5 +479,25 @@ func TestPruningAReferredHostIsAConflict(t *testing.T) {
 	r := w.up1x(nil, "apply")
 	if r.code != 2 || !strings.Contains(r.stderr, "ObjectInUse") || !strings.Contains(r.stderr, "kind: Command") || !strings.Contains(r.stderr, "name: hello") {
 		t.Errorf("apply that prunes host/local = %d %q, want a Conflict naming the Command", r.code, r.stderr)
+	}
+}
+
+func TestASecretValueIsSetButNeverShown(t *testing.T) {
+	w := newWorld(t)
+	w.write("up1x.yaml", w.entry()+"---\napiVersion: up1x.dev/v1alpha1\nkind: Secret\nmetadata: { name: x }\nspec: {}\n")
+	w.must("trust")
+	w.must("apply")
+	const plain = "e2e-secret-value"
+	r := w.up1xWithStdin(nil, plain+"\n", "secret", "set", "x")
+	if r.code != 0 || !strings.Contains(r.stdout, "secret/x key value set") {
+		t.Fatalf("secret set x = %d %q %q", r.code, r.stdout, r.stderr)
+	}
+	for _, args := range [][]string{{"get", "secret/x"}, {"get", "secret/x", "-o", "json"}, {"get", "secret/x", "-o", "yaml"}} {
+		if out := w.must(args...).stdout; strings.Contains(out, plain) {
+			t.Errorf("up1x %s prints the value: %s", strings.Join(args, " "), out)
+		}
+	}
+	if r := w.up1x(nil, "doctor"); !strings.Contains(r.stdout, "the key of the store is in the file") {
+		t.Errorf("doctor = %q, want a warning of the key file", r.stdout)
 	}
 }

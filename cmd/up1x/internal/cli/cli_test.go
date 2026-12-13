@@ -18,6 +18,7 @@ import (
 	"github.com/up1x/up1x/kernel/api"
 	"github.com/up1x/up1x/kernel/daemon"
 	"github.com/up1x/up1x/kernel/plugin"
+	"github.com/up1x/up1x/kernel/secret"
 	"github.com/up1x/up1x/kernel/storeloc"
 )
 
@@ -33,7 +34,7 @@ func TestMain(m *testing.M) {
 			os.Exit(plugin.RunWrapper(os.Args[2:]))
 		case "kernel":
 			ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM)
-			code := cli.Run(ctx, &cli.Env{Args: os.Args[1:], Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr, Version: "1.0.0"})
+			code := cli.Run(ctx, &cli.Env{Args: os.Args[1:], Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr, Version: "1.0.0", Keyring: secret.NoKeyring{}})
 			stop()
 			os.Exit(code)
 		}
@@ -170,6 +171,9 @@ type opts struct {
 	env      []string
 	stdin    string
 	terminal bool
+	// hidden, when set, is what the user types at a hidden prompt on a
+	// terminal.
+	hidden *string
 }
 
 func (w *ws) up1x(o opts, args ...string) result {
@@ -183,6 +187,10 @@ func (w *ws) up1x(o opts, args ...string) result {
 		Args: append([]string{args[0], "-C", w.dir}, args[1:]...), Stdin: strings.NewReader(o.stdin),
 		Stdout: &out, Stderr: &errOut, Environ: append(os.Environ(), o.env...),
 		Version: "1.0.0", Program: self, Terminal: func() bool { return o.terminal },
+	}
+	if o.hidden != nil {
+		env.StdinTerminal = func() bool { return true }
+		env.ReadHidden = func() ([]byte, error) { return []byte(*o.hidden), nil }
 	}
 	if args[0] == "run" {
 		// -C goes before --, which ends the flags.

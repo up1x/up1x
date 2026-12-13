@@ -17,6 +17,7 @@ import (
 	"github.com/up1x/up1x/kernel/jsonrpc"
 	"github.com/up1x/up1x/kernel/principal"
 	"github.com/up1x/up1x/kernel/run"
+	"github.com/up1x/up1x/kernel/secret"
 	"github.com/up1x/up1x/kernel/store"
 	"github.com/up1x/up1x/kernel/value"
 )
@@ -35,6 +36,7 @@ const (
 	MethodCancel         = "api/cancel"
 	MethodDiscover       = "api/discover"
 	MethodSchema         = "api/schema"
+	MethodSetSecretValue = "api/setSecretValue"
 
 	// MethodWatchEvent is the notification that api/watch sends for each
 	// change.
@@ -58,6 +60,8 @@ type Server struct {
 	Store     *store.Store
 	Workspace *apply.Workspace
 	Executor  *run.Executor
+	// Secrets writes the values of Secrets.
+	Secrets *secret.Values
 	// Owner is the name of the owner.
 	Owner string
 	// Installed returns what the kernel has installed, or nil and the
@@ -112,6 +116,8 @@ func (s *Server) handle(ctx context.Context, caller Caller, method string, param
 		return s.discover()
 	case MethodSchema:
 		return call(ctx, params, s.schema)
+	case MethodSetSecretValue:
+		return callAs(ctx, caller, params, s.setSecretValue)
 	}
 	return nil, jsonrpc.NewError(jsonrpc.CodeMethodNotFound, "", "method "+method+" not found")
 }

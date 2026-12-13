@@ -21,6 +21,7 @@ import (
 	"github.com/up1x/up1x/kernel/jcs"
 	"github.com/up1x/up1x/kernel/jsonrpc"
 	"github.com/up1x/up1x/kernel/principal"
+	"github.com/up1x/up1x/kernel/secret"
 	"github.com/up1x/up1x/kernel/storeloc"
 	"github.com/up1x/up1x/kernel/userconfig"
 	"github.com/up1x/up1x/kernel/value"
@@ -67,6 +68,15 @@ type Env struct {
 	// Terminal reports whether stdin and stdout are both a terminal. Nil
 	// asks the operating system.
 	Terminal func() bool
+	// StdinTerminal reports whether stdin is a terminal. Nil asks the
+	// operating system.
+	StdinTerminal func() bool
+	// Keyring is where a kernel started with up1x kernel keeps the key of
+	// its store. Nil means the keyring of the system.
+	Keyring secret.Keyring
+	// ReadHidden reads a line from the terminal without showing it. Nil
+	// reads stdin with echo turned off.
+	ReadHidden func() ([]byte, error)
 }
 
 func (e *Env) getenv(name string) string {
@@ -85,6 +95,25 @@ func (e *Env) terminal() bool {
 	in, ok1 := e.Stdin.(*os.File)
 	out, ok2 := e.Stdout.(*os.File)
 	return ok1 && ok2 && term.IsTerminal(int(in.Fd())) && term.IsTerminal(int(out.Fd()))
+}
+
+func (e *Env) stdinTerminal() bool {
+	if e.StdinTerminal != nil {
+		return e.StdinTerminal()
+	}
+	in, ok := e.Stdin.(*os.File)
+	return ok && term.IsTerminal(int(in.Fd()))
+}
+
+func (e *Env) readHidden() ([]byte, error) {
+	if e.ReadHidden != nil {
+		return e.ReadHidden()
+	}
+	in, ok := e.Stdin.(*os.File)
+	if !ok {
+		return nil, errors.New("standard input is not a terminal")
+	}
+	return term.ReadPassword(int(in.Fd()))
 }
 
 // usageError is a mistake in how up1x was called: exit code 2.
@@ -139,15 +168,16 @@ func Run(ctx context.Context, env *Env) int {
 
 func run(ctx context.Context, env *Env) error {
 	if len(env.Args) == 0 {
-		return usage("usage: up1x <command> [flags]; commands: apply, get, delete, run, logs, approve, cancel, trust, kernel, doctor")
+		return usage("usage: up1x <command> [flags]; commands: apply, get, delete, run, logs, approve, cancel, trust, secret, kernel, doctor")
 	}
 	cmd, args := env.Args[0], env.Args[1:]
 	if cmd == "kernel" {
-		return daemon.Command(ctx, args, env.Version, env.Stdout, env.Stderr)
+		return daemon.Command(ctx, args, env.Version, env.Keyring, env.Stdout, env.Stderr)
 	}
 	commands := map[string]func(context.Context, *session, *flags) error{
 		"apply": cmdApply, "get": cmdGet, "delete": cmdDelete, "run": cmdRun, "logs": cmdLogs,
 		"approve": cmdApprove, "cancel": cmdCancel, "trust": cmdTrust, "doctor": cmdDoctor,
+		"secret": cmdSecret,
 	}
 	fn, ok := commands[cmd]
 	if !ok {

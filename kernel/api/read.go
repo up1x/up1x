@@ -25,6 +25,10 @@ const (
 	SubRuns     = "runs"
 	SubLogs     = "logs"
 	SubInput    = "input"
+
+	// SubValue is the value of a Secret, which api/setSecretValue writes
+	// and nothing reads.
+	SubValue = "value"
 )
 
 // Ref names an object.
@@ -91,6 +95,9 @@ func (s *Server) get(ctx context.Context, p GetParams) (any, error) {
 	key, err := p.key()
 	if err != nil {
 		return nil, err
+	}
+	if p.Subresource == SubValue {
+		return nil, invalid("the value of a Secret can only be written, with %s", MethodSetSecretValue)
 	}
 	var rec store.Record
 	var related []store.Record

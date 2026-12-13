@@ -2,6 +2,7 @@ package api_test
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json/jsontext"
 	"errors"
@@ -26,6 +27,7 @@ import (
 	"github.com/up1x/up1x/kernel/plugin"
 	"github.com/up1x/up1x/kernel/principal"
 	"github.com/up1x/up1x/kernel/run"
+	"github.com/up1x/up1x/kernel/secret"
 	"github.com/up1x/up1x/kernel/store"
 	"github.com/up1x/up1x/kernel/userconfig"
 	"github.com/up1x/up1x/kernel/value"
@@ -152,6 +154,7 @@ func newEnv(t *testing.T) *env {
 	e.server = &api.Server{
 		Store: e.store, Workspace: ws, Executor: e.executor, Owner: e.owner,
 		Installed: e.current,
+		Secrets:   secret.New(secret.Options{Store: e.store, Dir: t.TempDir(), Keyring: secret.NoKeyring{}}),
 		Install: func(ctx context.Context, in *apply.Installed) error {
 			e.mu.Lock()
 			e.installed = in
@@ -769,5 +772,80 @@ func TestATraceparentReachesTheRunAndItsAudit(t *testing.T) {
 	found := strings.Contains(buf.String(), `"traceparent":"`+tp+`"`)
 	if !found {
 		t.Error("no audit entry of the Run carries the traceparent")
+	}
+}
+
+// saveSecret stores a Secret named name with keys through api/apply.
+func (c *client) saveSecret(name string, keys ...string) {
+	c.t.Helper()
+	spec := map[string]any{}
+	if len(keys) > 0 {
+		ks := make([]any, len(keys))
+		for i, k := range keys {
+			ks[i] = k
+		}
+		spec["keys"] = ks
+	}
+	obj := object.Object{APIVersion: kinds.APIVersion, Kind: kinds.Secret, Metadata: object.Meta{Name: name}, Spec: spec}
+	c.must(api.MethodApply, api.ApplyParams{Objects: []object.Object{obj}}, &apply.Result{})
+}
+
+func TestASecretValueIsWrittenButNeverReadBack(t *testing.T) {
+	e := newEnv(t)
+	e.applyWorkspace()
+	owner := e.connect("cli")
+	owner.saveSecret("tg")
+	owner.saveSecret("api", "token")
+	agent := e.connect("cli", "CLAUDECODE")
+	const plain = "hunter2-plain-value"
+
+	var res api.SetSecretValueResult
+	agent.must(api.MethodSetSecretValue, api.SetSecretValueParams{Name: "tg", Value: plain}, &res)
+	if res.Key != kinds.DefaultSecretKey || res.Secret.Name != "tg" {
+		t.Errorf("result %+v, want the key value of Secret tg", res)
+	}
+	err := owner.call(api.MethodSetSecretValue, api.SetSecretValueParams{Name: "api", Value: plain}, &res)
+	if code(err) != jsonrpc.CodeInvalidParams || !strings.Contains(err.Error(), "token") {
+		t.Errorf("a value without a key for a Secret with keys: %v, want invalid params naming token", err)
+	}
+	owner.must(api.MethodSetSecretValue, api.SetSecretValueParams{Name: "api", Key: "token", Value: plain}, &res)
+
+	ref := api.Ref{APIVersion: kinds.APIVersion, Kind: kinds.Secret, Name: "tg"}
+	var raw jsontext.Value
+	owner.must(api.MethodGet, api.GetParams{Ref: ref}, &raw)
+	if strings.Contains(string(raw), plain) {
+		t.Errorf("api/get gives the value: %s", raw)
+	}
+	err = owner.call(api.MethodGet, api.GetParams{Ref: ref, Subresource: api.SubValue}, &raw)
+	if code(err) != jsonrpc.CodeInvalidParams {
+		t.Errorf("api/get of the value: %v, want invalid params", err)
+	}
+	owner.must(api.MethodList, api.ListParams{APIVersion: kinds.APIVersion, Kind: kinds.Secret}, &raw)
+	if strings.Contains(string(raw), plain) {
+		t.Errorf("api/list gives the value: %s", raw)
+	}
+
+	var audit bytes.Buffer
+	if err := e.store.ExportAudit(t.Context(), &audit, store.AuditFilter{}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(audit.String(), plain) {
+		t.Errorf("the audit log holds the value: %s", audit.String())
+	}
+	var entries []store.AuditEntry
+	for line := range strings.Lines(audit.String()) {
+		var en store.AuditEntry
+		if err := value.Unmarshal([]byte(line), &en); err != nil {
+			t.Fatal(err)
+		}
+		if en.SecretValue != nil {
+			entries = append(entries, en)
+		}
+	}
+	if len(entries) != 2 {
+		t.Fatalf("audit entries of values %+v, want 2", entries)
+	}
+	if en := entries[0]; en.Principal != agent.hello.Principal || en.Target.Name != "tg" || en.SecretValue.Key != kinds.DefaultSecretKey || en.Surface != "cli" {
+		t.Errorf("audit entry %+v, want the agent writing key value of tg through cli", en)
 	}
 }
