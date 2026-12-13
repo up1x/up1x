@@ -135,7 +135,7 @@ func (a *Action) TimeoutOrDefault() (time.Duration, error) {
 	if a.Timeout == "" {
 		return DefaultTimeout, nil
 	}
-	return parseDuration(a.Timeout)
+	return ParseDuration(a.Timeout)
 }
 
 // ConcurrencyOrDefault returns the concurrency, object when none is written.
@@ -154,9 +154,9 @@ func (a *Action) LogsOrDefault() Logs {
 	return a.Logs
 }
 
-// parseDuration parses a duration such as 10m or 1h30m. The kind schemas
+// ParseDuration parses a duration such as 10m or 1h30m. The kind schemas
 // restrict the text to whole hours, minutes and seconds.
-func parseDuration(s string) (time.Duration, error) {
+func ParseDuration(s string) (time.Duration, error) {
 	d, err := time.ParseDuration(s)
 	if err != nil {
 		return 0, fmt.Errorf("parse duration %q: %w", s, err)

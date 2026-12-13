@@ -1,0 +1,140 @@
+# Runs, Inputs and Policies
+
+Every effect goes through a Run. The kernel writes a Run before it calls
+any plugin, judges it by the Policies of the workspace once, and asks a
+person through Inputs when a Policy or a default requires it. Run and Input
+objects are written by the kernel alone. Their specs and statuses are
+described by [`kinds/run.schema.json`](kinds/run.schema.json) and
+[`kinds/input.schema.json`](kinds/input.schema.json).
+
+## Principals and surfaces
+
+Each Run has an origin principal, `user:<name>` or `agent:<user>`, which
+Policies judge, and a `createdBy`, which records the mechanism that made it:
+the principal itself, `kernel`, or `plugin:<name>`. A caller is an agent
+when it comes through the surface `mcp`, or when its client carries one of
+the markers in [`agent-markers.md`](agent-markers.md). A Run the kernel makes is an
+agent's when any principal among its causes is an agent.
+
+The surface is one of `cli`, `tui`, `web`, `mcp`, `chat`, `event`,
+`orchestrator` and `controller`.
+
+## Creating a Run
+
+- The action is resolved through the Definition of the target; an action
+  of an Interface is resolved to the action of the implementor and recorded
+  in `spec.implements`.
+- The inputs are validated against the schema of the action, or the schema
+  that `inputsFrom` gives, and their defaults filled in. Empty inputs are
+  the same as none.
+- The converge and the delete of the lifecycle cannot be asked for
+  directly; `api/run` refuses the delete and the adopt.
+- A Run on an object whose spec does not render is refused with the reason
+  of the rendering, such as `RefsNotReady`.
+- `spec.depth` is at most 5; deeper is refused with `DepthExceeded`.
+
+### Idempotency keys
+
+A key is at most 255 characters. Within the scope of the target, the
+action and the key:
+
+- a key that a caller gives belongs to the namespace of the origin
+  principal; the kernel's own keys, such as `converge/<uid>/<generation>`
+  and `<parentRun>/<id>`, are in a namespace no caller can enter;
+- a Run that has not finished, or that succeeded, is returned as it is;
+- after a Run that failed, was denied, cancelled, expired or went stale, a
+  new Run is made;
+- the same key with other inputs is a conflict (−32018);
+- a key of a child Run from the same parent replays that Run whatever its
+  phase;
+- a dry run and a Run of an action whose effect is `read` are never matched
+  by their key, and never match another Run.
+
+### Digest
+
+`status.digest` is the SHA-256, written `sha256:<hex>`, of the JCS form of:
+the UID of the target, the action and its inputs; the effective spec of the
+target, with the digests of the children of a Composition; its labels and
+annotations with the field manager or Overlay each comes from, and whether
+anything of it was written through the API; the path, UID and digest of
+each object it refers to; the effective traits and timeout of the action;
+the version and schema digest of its kind; the digest of the Package of its
+plugin; and the digest of the set of Policies. A Run whose digest changes
+before it starts goes stale.
+
+### Target and labels
+
+`spec.target.uid` is the UID of the target when the Run was created; the
+key scope, the retention and the digest use it, so an object deleted and
+made again with the same name is another target. The kernel labels every
+Run `up1x.dev/target: <uid>`, and a Run that takes part in deduplication
+`up1x.dev/dedup: <hash>`, a hash of its key scope that never shows the key.
+`status.traits` holds the effective traits of the action, frozen when the
+Run was created; the retention reads them.
+
+## Policies
+
+Policies come from the root files alone: Policy manifests, items of the
+short form in `policies` of the Project, the files that items of the form
+`file:` name, which hold Policy manifests only, and the proposals of
+Packages that items of the form `package: <package>/<name>` refer to, which
+only deny or require. A Policy that is not valid fails the whole load.
+
+An item of the short form has exactly one of `approve`, `deny`,
+`allow: true`, `file` and `package`. `kind`, `action`, `by` and `via` take
+one value or a list; a name without a prefix in `approve` and `by` is a
+group. `when: irreversible` matches the reversibility; `when: none`, `read`
+and `write` match the effect. A condition is written `if:`.
+
+A require asks only for an `approval`, and only from `user:<name>` and
+`group:<name>`.
+
+Judging a Run:
+
+1. A Policy that matches and denies denies the Run. An expression that
+   fails denies it too.
+2. The requires that match become obligations; those with the same `from`
+   merge: the largest quorum, the shortest `expiresIn`, `selfApprove` only
+   when all allow it, and the names of all their Policies.
+3. An irreversible or root action, and an agent as the security profile
+   says, add a default obligation to the owner. Only an allow that names it
+   removes it: the action, or the reversibility or privilege, and for an
+   agent its principal.
+
+An allow sees only the labels and annotations that the root files own, and
+never frees a target whose spec or Overlays were written through the API.
+A dry run is judged as a read unless a Policy matches `dryRun: true`.
+
+The digest of a set of Policies covers each Policy and the name, timezone,
+profile and groups of the Project.
+
+## Inputs
+
+Each obligation becomes an Input of type `approval`, named
+`<run>-<index>` from 0. Its `policies` name the Policies it merges, and are
+empty for a default obligation, whose `prompt` is a message ID such as
+`approval.irreversible`, `approval.root` or `approval.agent`. It expires
+after its `expiresIn`, 24 hours unless a Policy says otherwise.
+
+An approval is about a plan: the plan of a dry run of the action, or, for
+an action without a dry run, a summary of intent that the kernel writes
+with the target, the action, its inputs, its effective traits, the objects
+it refers to, and the note that the plugin gives no preview.
+The Input holds it in `spec.plan`, and `spec.digest` binds the Input to
+the digest of its Run and to that plan.
+
+- An agent never answers an approval.
+- In local mode the owner meets every `from` and the whole quorum, may
+  approve their own Run, and each answer is recorded `selfApproved`.
+- One reject denies the Run with the reason `Rejected`.
+- An answer to an Input that no longer waits, or that lost a race with
+  another answer, is a conflict (−32018).
+- Once every Input of a Run is satisfied, the Run waits for its lease.
+- An Input that expires expires its Run. A Run that goes stale makes its
+  Inputs stale.
+
+## Plans
+
+A plan of a dry run is described by [`plan.schema.json`](plan.schema.json).
+A plan that does not fit it is refused. A plan that carries a `planRef` is
+not supported yet and is refused.

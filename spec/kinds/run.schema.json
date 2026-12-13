@@ -12,106 +12,292 @@
           "type": "object",
           "description": "The object the action runs on.",
           "properties": {
-            "apiVersion": { "type": "string" },
-            "kind": { "type": "string" },
-            "name": { "type": "string" }
+            "apiVersion": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "uid": {
+              "type": "string",
+              "description": "The UID of the target when the Run was created. An object made later with the same name is another target."
+            }
           },
-          "required": ["apiVersion", "kind", "name"]
+          "required": [
+            "apiVersion",
+            "kind",
+            "name",
+            "uid"
+          ]
         },
-        "targetUID": { "type": "string", "description": "The UID of the target when the Run was created." },
-        "action": { "type": "string" },
+        "action": {
+          "type": "string"
+        },
         "implements": {
           "type": "object",
           "description": "The action of an Interface that the action implements.",
           "properties": {
-            "interface": { "type": "string" },
-            "action": { "type": "string" }
+            "interface": {
+              "type": "string"
+            },
+            "action": {
+              "type": "string"
+            }
           },
-          "required": ["interface", "action"]
+          "required": [
+            "interface",
+            "action"
+          ]
         },
-        "inputs": { "type": "object", "description": "The inputs, with the defaults of their schema filled in." },
-        "dryRun": { "type": "boolean" },
-        "idempotencyKey": { "type": "string", "maxLength": 255 },
-        "principal": { "type": "string", "description": "The origin principal: user:<name> or agent:<user>.", "pattern": "^(user|agent):.+$" },
-        "createdBy": { "type": "string", "description": "The principal itself, kernel, or plugin:<name>." },
-        "surface": { "enum": ["cli", "tui", "web", "mcp", "chat", "event", "orchestrator", "controller"] },
-        "onBehalfOf": { "type": "string" },
-        "parentRun": { "type": "string" },
-        "retryOf": { "type": "string" },
+        "inputs": {
+          "type": "object",
+          "description": "The inputs, with the defaults of their schema filled in."
+        },
+        "dryRun": {
+          "type": "boolean"
+        },
+        "idempotencyKey": {
+          "type": "string",
+          "maxLength": 255
+        },
+        "principal": {
+          "type": "string",
+          "description": "The origin principal: user:<name> or agent:<user>.",
+          "pattern": "^(user|agent):.+$"
+        },
+        "createdBy": {
+          "type": "string",
+          "description": "The principal itself, kernel, or plugin:<name>."
+        },
+        "surface": {
+          "enum": [
+            "cli",
+            "tui",
+            "web",
+            "mcp",
+            "chat",
+            "event",
+            "orchestrator",
+            "controller"
+          ]
+        },
+        "onBehalfOf": {
+          "type": "string"
+        },
+        "parentRun": {
+          "type": "string"
+        },
+        "retryOf": {
+          "type": "string"
+        },
         "causedBy": {
           "type": "object",
           "description": "Why the kernel created the Run. For audit only.",
           "properties": {
-            "run": { "type": "string" },
+            "run": {
+              "type": "string"
+            },
             "apply": {
               "type": "object",
               "properties": {
-                "id": { "type": "string" },
-                "principal": { "type": "string" },
-                "revision": { "type": "integer" }
+                "id": {
+                  "type": "string"
+                },
+                "principal": {
+                  "type": "string"
+                },
+                "revision": {
+                  "type": "integer"
+                }
               },
-              "required": ["principal", "revision"]
+              "required": [
+                "principal",
+                "revision"
+              ]
             },
             "object": {
               "type": "object",
               "properties": {
-                "kind": { "type": "string" },
-                "name": { "type": "string" },
-                "generation": { "type": "integer" }
+                "kind": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "generation": {
+                  "type": "integer"
+                }
               },
-              "required": ["kind", "name", "generation"]
+              "required": [
+                "kind",
+                "name",
+                "generation"
+              ]
             }
           }
         },
-        "depth": { "type": "integer", "minimum": 0, "maximum": 5 }
+        "depth": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 5
+        }
       },
-      "required": ["target", "targetUID", "action", "principal", "createdBy", "surface", "depth"]
+      "required": [
+        "target",
+        "action",
+        "principal",
+        "createdBy",
+        "surface",
+        "depth"
+      ]
     },
     "status": {
       "type": "object",
       "properties": {
-        "phase": { "enum": ["Pending", "Denied", "AwaitingInput", "Stale", "Expired", "Running", "Succeeded", "Failed", "Compensating", "Compensated", "Cancelled", "Unknown"] },
-        "attempt": { "type": "integer", "minimum": 1 },
+        "phase": {
+          "enum": [
+            "Pending",
+            "Denied",
+            "AwaitingInput",
+            "Stale",
+            "Expired",
+            "Running",
+            "Succeeded",
+            "Failed",
+            "Compensating",
+            "Compensated",
+            "Cancelled",
+            "Unknown"
+          ]
+        },
+        "attempt": {
+          "type": "integer",
+          "minimum": 1
+        },
         "obligations": {
           "type": "array",
           "items": {
             "type": "object",
             "properties": {
-              "input": { "type": "string" },
-              "satisfied": { "type": "boolean" }
+              "input": {
+                "type": "string"
+              },
+              "satisfied": {
+                "type": "boolean"
+              }
             },
-            "required": ["input", "satisfied"]
+            "required": [
+              "input",
+              "satisfied"
+            ]
           }
         },
-        "digest": { "type": "string" },
+        "digest": {
+          "type": "string"
+        },
+        "traits": {
+          "type": "object",
+          "description": "The effective traits of the action, frozen when the Run was created.",
+          "properties": {
+            "effect": {
+              "enum": [
+                "none",
+                "read",
+                "write"
+              ]
+            },
+            "reversibility": {
+              "enum": [
+                "reversible",
+                "compensable",
+                "irreversible"
+              ]
+            },
+            "idempotent": {
+              "type": "boolean"
+            },
+            "dryRun": {
+              "type": "boolean"
+            },
+            "privilege": {
+              "enum": [
+                "user",
+                "root"
+              ]
+            }
+          }
+        },
         "lease": {
           "type": "object",
           "properties": {
-            "holder": { "type": "string" },
-            "fencing": { "type": "integer" },
-            "fencingScope": { "type": "string" },
-            "expires": { "type": "string" }
+            "holder": {
+              "type": "string"
+            },
+            "fencing": {
+              "type": "integer"
+            },
+            "fencingScope": {
+              "type": "string"
+            },
+            "expires": {
+              "type": "string"
+            }
           },
-          "required": ["holder", "fencing", "fencingScope", "expires"]
+          "required": [
+            "holder",
+            "fencing",
+            "fencingScope",
+            "expires"
+          ]
         },
-        "startedAt": { "type": "string" },
-        "finishedAt": { "type": "string" },
-        "outputs": { "type": "object" },
+        "startedAt": {
+          "type": "string"
+        },
+        "finishedAt": {
+          "type": "string"
+        },
+        "outputs": {
+          "type": "object"
+        },
         "error": {
           "type": "object",
           "properties": {
-            "code": { "type": "integer" },
-            "reason": { "type": "string" },
-            "message": { "type": "string" },
-            "retryable": { "type": "boolean" }
+            "code": {
+              "type": "integer"
+            },
+            "reason": {
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            },
+            "retryable": {
+              "type": "boolean"
+            }
           },
-          "required": ["reason"]
+          "required": [
+            "reason"
+          ]
         },
-        "usage": { "type": "object" },
-        "checkpoint": { "type": "object" },
-        "conditions": { "type": "array", "items": { "type": "object" } }
+        "usage": {
+          "type": "object"
+        },
+        "checkpoint": {
+          "type": "object"
+        },
+        "conditions": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        }
       },
-      "required": ["phase"]
+      "required": [
+        "phase"
+      ]
     }
   }
 }

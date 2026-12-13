@@ -22,3 +22,12 @@ var lockSchema []byte
 func LockSchema() []byte {
 	return bytes.Clone(lockSchema)
 }
+
+//go:embed plan.schema.json
+var planSchema []byte
+
+// PlanSchema returns the JSON Schema of the plan of a dry run, which a
+// plugin returns from action/dryRun.
+func PlanSchema() []byte {
+	return bytes.Clone(planSchema)
+}

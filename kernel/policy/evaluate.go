@@ -1,0 +1,444 @@
+package policy
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/up1x/up1x/kernel/catalog"
+	"github.com/up1x/up1x/kernel/expr"
+	"github.com/up1x/up1x/kernel/kinds"
+	"github.com/up1x/up1x/kernel/object"
+	"github.com/up1x/up1x/kernel/principal"
+)
+
+// Message IDs of the prompts of the default obligations.
+const (
+	PromptIrreversible = "approval.irreversible"
+	PromptRoot         = "approval.root"
+	PromptAgent        = "approval.agent"
+)
+
+// ReasonPolicyNeedsRuntimeValue is the reason of a Run whose Policy decision
+// depends on a value that is not known before the Run starts.
+const ReasonPolicyNeedsRuntimeValue = "PolicyNeedsRuntimeValue"
+
+// Subject is the target and the action of one Run, or of one node of the
+// tree of a Composition, as Policy judges them.
+type Subject struct {
+	// Kind is the kind of the target.
+	Kind *catalog.Kind
+	// Object is the target with its effective spec and its effective labels
+	// and annotations, whoever wrote them.
+	Object object.Object
+	// RootLabels and RootAnnotations are the labels and annotations of the
+	// target that the root files own. They alone count for allow.
+	RootLabels      map[string]string
+	RootAnnotations map[string]string
+	// NameFromRoot reports a target that the root files declare, or a
+	// built-in object of a Package that they name. Only then may
+	// match.names of an allow match it.
+	NameFromRoot bool
+	// APIContribution reports a target whose effective spec, or that of an
+	// object it refers to, holds anything written through the API. allow
+	// never frees such a target.
+	APIContribution bool
+	// Action is the action, Implements the action of an Interface that it
+	// implements, and Traits its effective traits.
+	Action       string
+	Implements   *kinds.RunImplements
+	Traits       kinds.Traits
+	Orchestrates bool
+	Agentic      bool
+	// Unknown are the attributes not known yet, for a child of a
+	// Composition whose spec reads the outputs of another child.
+	Unknown []expr.Attribute
+}
+
+// Request is what Policy knows of the Run besides its subject.
+type Request struct {
+	Principal principal.Principal
+	Surface   principal.Surface
+	// Owner is the name of the owner in local mode.
+	Owner      string
+	DryRun     bool
+	Inputs     map[string]any
+	Depth      int
+	CreatedBy  string
+	OnBehalfOf string
+}
+
+// Obligation is an Input that a Run must have answered before it runs.
+type Obligation struct {
+	// Policies are the Policies whose require made it, empty for a default
+	// obligation.
+	Policies    []string
+	From        []string
+	Quorum      int
+	SelfApprove bool
+	ExpiresIn   time.Duration
+	// Prompt is the message of the Policies, or the message ID of the
+	// default obligation, such as approval.irreversible.
+	Prompt string
+}
+
+// Decision is what Policy decides for a Run.
+type Decision struct {
+	// Denied reports a Run that may not run, DeniedBy the Policy that
+	// denied it, or empty for a default of the profile, and Message why.
+	Denied   bool
+	DeniedBy string
+	Message  string
+	// Node is the node of the tree of a Composition that was denied, or
+	// empty for the Run's own target.
+	Node string
+	// Obligations are what the Run must have answered first.
+	Obligations []Obligation
+}
+
+// Error reports a Policy that cannot be judged. The Run is denied.
+type Error struct {
+	Policy string
+	Reason string
+	Err    error
+}
+
+func (e *Error) Error() string {
+	return fmt.Sprintf("policy %s: %v", e.Policy, e.Err)
+}
+
+func (e *Error) Unwrap() error { return e.Err }
+
+// Evaluate judges a Run of the subject s. A Policy that fails to evaluate
+// denies the Run: the decision then has Denied and the error says why.
+func (set *Set) Evaluate(s Subject, req Request) (Decision, error) {
+	d, requires, def, err := set.evaluate(s, req)
+	if err != nil || d.Denied {
+		return d, err
+	}
+	d.Obligations = set.merge(requires)
+	if def != nil {
+		d.Obligations = append(d.Obligations, *def)
+	}
+	return d, nil
+}
+
+// evaluate judges a Run of s. Unless it denies the Run, it returns the
+// require Policies that match and the default obligation.
+func (set *Set) evaluate(s Subject, req Request) (Decision, []*Policy, *Obligation, error) {
+	var d Decision
+	var allows, requires []*Policy
+	for _, p := range set.Policies {
+		allow := p.Spec.Decision == kinds.DecisionAllow
+		ok, err := set.matches(p, s, req, allow)
+		if err != nil {
+			return Decision{Denied: true, DeniedBy: p.Name, Message: err.Error()}, nil, nil, err
+		}
+		if !ok {
+			continue
+		}
+		switch p.Spec.Decision {
+		case kinds.DecisionDeny:
+			if !d.Denied {
+				d.Denied, d.DeniedBy, d.Message = true, p.Name, p.Spec.Message
+			}
+		case kinds.DecisionRequire:
+			requires = append(requires, p)
+		case kinds.DecisionAllow:
+			allows = append(allows, p)
+		default:
+		}
+	}
+	if d.Denied {
+		return d, nil, nil, nil
+	}
+	def, denied := set.defaults(s, req, allows)
+	if denied != "" {
+		return Decision{Denied: true, Message: denied}, nil, nil, nil
+	}
+	return d, requires, def, nil
+}
+
+// judged returns the traits that a Run is matched by: a dry run reads,
+// unless the Policy matches dry runs by name.
+func judged(p *Policy, s Subject, req Request) kinds.Traits {
+	if req.DryRun && (p == nil || p.Spec.Match.DryRun == nil || !*p.Spec.Match.DryRun) {
+		return kinds.Traits{Effect: kinds.EffectRead, Reversibility: kinds.Reversible, Privilege: kinds.PrivilegeUser}
+	}
+	return s.Traits
+}
+
+// matches reports whether p matches the Run, as allow sees it when allow.
+func (set *Set) matches(p *Policy, s Subject, req Request, allow bool) (bool, error) {
+	m := &p.Spec.Match
+	if allow && s.APIContribution {
+		return false, nil
+	}
+	if m.DryRun != nil && *m.DryRun != req.DryRun {
+		return false, nil
+	}
+	if len(p.kinds) > 0 && !slices.ContainsFunc(p.kinds, func(k *catalog.Kind) bool { return kindMatches(k, s.Kind) }) {
+		return false, nil
+	}
+	if len(m.Actions) > 0 && !slices.ContainsFunc(m.Actions, func(a string) bool {
+		return a == s.Action || (s.Implements != nil && a == s.Implements.Action)
+	}) {
+		return false, nil
+	}
+	if len(p.names) > 0 {
+		if allow && !s.NameFromRoot {
+			return false, nil
+		}
+		if !slices.ContainsFunc(p.names, func(t target) bool { return t.kind == s.Kind && t.name == s.Object.Metadata.Name }) {
+			return false, nil
+		}
+	}
+	if m.Traits != nil && !traitsMatch(m.Traits, judged(p, s, req)) {
+		return false, nil
+	}
+	labels := s.Object.Metadata.Labels
+	if allow {
+		labels = s.RootLabels
+	}
+	for k, v := range m.Labels {
+		if got, ok := labels[k]; !ok || got != v {
+			return false, nil
+		}
+	}
+	if len(m.Principals) > 0 && !slices.ContainsFunc(m.Principals, func(pr string) bool { return set.isPrincipal(pr, req) }) {
+		return false, nil
+	}
+	if len(m.Surfaces) > 0 && !slices.Contains(m.Surfaces, kinds.Surface(req.Surface)) {
+		return false, nil
+	}
+	if p.when == nil {
+		return true, nil
+	}
+	return set.when(p, s, req, allow)
+}
+
+// when evaluates the when of p. A value it cannot reach is an error, and so
+// is a decision that depends on a value not known yet.
+func (set *Set) when(p *Policy, s Subject, req Request, allow bool) (bool, error) {
+	obj := s.Object
+	obj.Metadata.Labels = s.Object.Metadata.Labels
+	obj.Metadata.Annotations = s.Object.Metadata.Annotations
+	if allow {
+		obj.Metadata.Labels, obj.Metadata.Annotations = s.RootLabels, s.RootAnnotations
+	}
+	ov := objectValue(obj)
+	jt := judged(p, s, req)
+	t := jt.Complete()
+	vars := map[string]any{
+		"object":    ov,
+		"oldObject": ov,
+		"run": map[string]any{
+			"inputs": orEmpty(req.Inputs), "dryRun": req.DryRun, "depth": json.Number(strconv.Itoa(req.Depth)),
+			"onBehalfOf": nullable(req.OnBehalfOf), "createdBy": req.CreatedBy,
+		},
+		"action": map[string]any{
+			"name": s.Action, "orchestrates": s.Orchestrates, "agentic": s.Agentic,
+			"traits": map[string]any{
+				"effect": string(t.Effect), "reversibility": string(t.Reversibility), "privilege": string(t.Privilege),
+				"idempotent": *t.Idempotent, "dryRun": *t.DryRun,
+			},
+			"implements": implementsValue(s.Implements),
+		},
+		"principal": cel(principal.ForCEL(req.Principal, req.Surface, req.Owner, set.Project.Groups)),
+		"project":   map[string]any{"name": set.Project.Name, "timezone": set.Project.Timezone, "profile": string(set.Project.Profile)},
+	}
+	v, err := p.when.Eval(vars, s.Unknown...)
+	if err != nil {
+		return false, &Error{Policy: p.Name, Err: err}
+	}
+	if _, unknown := expr.Unknown(v); unknown {
+		return false, &Error{Policy: p.Name, Reason: ReasonPolicyNeedsRuntimeValue, Err: errors.New("when depends on a value that is not known before the Run starts")}
+	}
+	b, ok := v.(bool)
+	if !ok {
+		return false, &Error{Policy: p.Name, Err: fmt.Errorf("when gave %T, not a bool", v)}
+	}
+	return b, nil
+}
+
+// kindMatches reports whether the kind written in match.kinds, which may be
+// an Interface, matches the kind of a target.
+func kindMatches(matched, target *catalog.Kind) bool {
+	if matched == target {
+		return true
+	}
+	if !matched.Abstract() {
+		return false
+	}
+	return slices.ContainsFunc(target.Implementations(), func(im *catalog.Implementation) bool { return im.Interface == matched })
+}
+
+// traitsMatch reports whether t has one of the values of each field of m.
+func traitsMatch(m *kinds.TraitsMatch, t kinds.Traits) bool {
+	t = (&t).Complete()
+	return (len(m.Effect) == 0 || slices.Contains(m.Effect, t.Effect)) &&
+		(len(m.Reversibility) == 0 || slices.Contains(m.Reversibility, t.Reversibility)) &&
+		(len(m.Privilege) == 0 || slices.Contains(m.Privilege, t.Privilege))
+}
+
+// isPrincipal reports whether pr, from match.principals, names the origin
+// principal of req: itself, or a group it belongs to.
+func (set *Set) isPrincipal(pr string, req Request) bool {
+	if pr == req.Principal.String() {
+		return true
+	}
+	group, ok := strings.CutPrefix(pr, "group:")
+	if !ok {
+		return false
+	}
+	return slices.Contains(principal.ForCEL(req.Principal, req.Surface, req.Owner, set.Project.Groups).Groups, group)
+}
+
+// merge returns the obligations of the require Policies ps, merged per
+// from: the largest quorum, selfApprove only when all allow it, and the
+// shortest expiry.
+func (set *Set) merge(ps []*Policy) []Obligation {
+	var out []Obligation
+	index := map[string]int{}
+	for _, p := range ps {
+		in := p.Spec.Require.Input
+		from := slices.Sorted(slices.Values(in.From))
+		key := strings.Join(from, "\x00")
+		quorum := max(in.Quorum, 1)
+		self := set.selfApprove(in.SelfApprove)
+		i, seen := index[key]
+		if !seen {
+			index[key] = len(out)
+			out = append(out, Obligation{Policies: []string{p.Name}, From: from, Quorum: quorum, SelfApprove: self, ExpiresIn: p.expiresIn, Prompt: p.Spec.Message})
+			continue
+		}
+		o := &out[i]
+		o.Policies = append(o.Policies, p.Name)
+		o.Quorum = max(o.Quorum, quorum)
+		o.SelfApprove = o.SelfApprove && self
+		o.ExpiresIn = min(o.ExpiresIn, p.expiresIn)
+		if p.Spec.Message != "" {
+			o.Prompt = strings.TrimPrefix(o.Prompt+"\n"+p.Spec.Message, "\n")
+		}
+	}
+	return out
+}
+
+// selfApprove returns the selfApprove of an Input: as written, or what the
+// profile gives.
+func (set *Set) selfApprove(written *bool) bool {
+	if written != nil {
+		return *written
+	}
+	return set.Project.Profile != kinds.ProfileServe
+}
+
+// defaults returns the default obligation of the Run, or why the profile
+// denies it. allows are the allow Policies that matched.
+func (set *Set) defaults(s Subject, req Request, allows []*Policy) (*Obligation, string) {
+	jt := judged(nil, s, req)
+	t := jt.Complete()
+	names := func(p *Policy) bool {
+		return slices.ContainsFunc(p.Spec.Match.Actions, func(a string) bool {
+			return a == s.Action || (s.Implements != nil && a == s.Implements.Action)
+		})
+	}
+	traitNamed := func(p *Policy, rev kinds.Reversibility, priv kinds.Privilege) bool {
+		tm := p.Spec.Match.Traits
+		if tm == nil {
+			return false
+		}
+		return (rev != "" && slices.Contains(tm.Reversibility, rev)) || (priv != "" && slices.Contains(tm.Privilege, priv))
+	}
+	agentNamed := func(p *Policy) bool { return slices.Contains(p.Spec.Match.Principals, req.Principal.String()) }
+	freed := func(f func(*Policy) bool) bool { return slices.ContainsFunc(allows, f) }
+
+	irreversible := t.Reversibility == kinds.Irreversible
+	root := t.Privilege == kinds.PrivilegeRoot
+	agent := req.Principal.IsAgent()
+	serve := set.Project.Profile == kinds.ProfileServe
+
+	var prompts []string
+	if irreversible && !freed(func(p *Policy) bool { return names(p) || traitNamed(p, kinds.Irreversible, "") }) {
+		prompts = append(prompts, PromptIrreversible)
+	}
+	if root && !freed(func(p *Policy) bool { return names(p) || traitNamed(p, "", kinds.PrivilegeRoot) }) {
+		prompts = append(prompts, PromptRoot)
+	}
+	if agent {
+		agentRoot := root && !freed(func(p *Policy) bool { return agentNamed(p) && traitNamed(p, "", kinds.PrivilegeRoot) })
+		agentIrreversible := irreversible && !freed(agentNamed)
+		agentWrite := t.Effect == kinds.EffectWrite && !freed(agentNamed)
+		switch {
+		case serve && (agentRoot || agentIrreversible):
+			return nil, "the serve profile denies an agent an irreversible or root action unless an allow Policy names the agent"
+		case serve && agentWrite:
+			prompts = append(prompts, PromptAgent)
+		case !serve && (agentRoot || agentIrreversible):
+			prompts = append(prompts, PromptAgent)
+		default:
+		}
+	}
+	if len(prompts) == 0 {
+		return nil, ""
+	}
+	return &Obligation{
+		From: []string{"group:owner"}, Quorum: 1, SelfApprove: !serve,
+		ExpiresIn: DefaultExpiresIn, Prompt: prompts[0],
+	}, ""
+}
+
+// objectValue returns obj as the variable object of an expression.
+func objectValue(obj object.Object) map[string]any {
+	meta := map[string]any{
+		"name": obj.Metadata.Name, "uid": obj.Metadata.UID,
+		"labels": stringsValue(obj.Metadata.Labels), "annotations": stringsValue(obj.Metadata.Annotations),
+	}
+	out := map[string]any{
+		"apiVersion": obj.APIVersion, "kind": obj.Kind, "metadata": meta,
+		"spec": orEmpty(obj.Spec), "status": orEmpty(obj.Status),
+	}
+	return out
+}
+
+func stringsValue(m map[string]string) map[string]any {
+	out := make(map[string]any, len(m))
+	for k, v := range m {
+		out[k] = v
+	}
+	return out
+}
+
+func orEmpty(m map[string]any) map[string]any {
+	if m == nil {
+		return map[string]any{}
+	}
+	return maps.Clone(m)
+}
+
+func nullable(s string) any {
+	if s == "" {
+		return nil
+	}
+	return s
+}
+
+func implementsValue(im *kinds.RunImplements) map[string]any {
+	if im == nil {
+		return map[string]any{"interface": "", "action": ""}
+	}
+	return map[string]any{"interface": im.Interface, "action": im.Action}
+}
+
+func cel(c principal.CEL) map[string]any {
+	groups := make([]any, len(c.Groups))
+	for i, g := range c.Groups {
+		groups[i] = g
+	}
+	return map[string]any{"name": c.Name, "type": c.Type, "groups": groups, "surface": c.Surface}
+}

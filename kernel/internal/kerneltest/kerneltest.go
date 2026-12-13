@@ -24,10 +24,11 @@ import (
 
 // Workspace is a workspace written to a temporary folder, with its catalog.
 type Workspace struct {
-	Dir     string
-	Files   *workspace.Files
-	Project *manifest.Manifest
-	Catalog *catalog.Catalog
+	Dir      string
+	Files    *workspace.Files
+	Project  *manifest.Manifest
+	Packages []*packages.Package
+	Catalog  *catalog.Catalog
 }
 
 // Install writes files, keyed by path, under a new folder, loads the
@@ -69,7 +70,7 @@ func Install(t *testing.T, files map[string]string) *Workspace {
 	if err != nil {
 		t.Fatalf("Install: %v", err)
 	}
-	return &Workspace{Dir: top, Files: ws, Project: &ws.Project, Catalog: cat}
+	return &Workspace{Dir: top, Files: ws, Project: &ws.Project, Packages: pkgs, Catalog: cat}
 }
 
 // Objects holds objects in memory for a Renderer.
