@@ -12,6 +12,7 @@ The file is YAML in the subset of [`yaml.md`](yaml.md), described by
 ```yaml
 # up1x.lock is written by up1x. Do not edit it by hand.
 schemaVersion: 1
+policies: sha256:<hex>
 packages:
   - name: exec
     source: ./plugins/exec
@@ -21,11 +22,17 @@ packages:
     definitions:
       - name: tools.exec.example.com
         schema: sha256:<hex>
+    proposals:
+      - name: no-root
+        digest: sha256:<hex>
 ```
 
 - `schemaVersion` is the version of the format. A file with a version
   newer than the one an up1x reads is rejected with a message that asks
   for a newer up1x.
+- `policies` is the digest of the Policies of the workspace: those the
+  root files declare and the proposals they refer to, with what of the
+  Project they read. Any change that might change a decision changes it.
 - `packages` are the installed Packages, sorted by name. `source` is the
   item of `packages` that names the Package, as written, `version` its
   version, and `digest` the digest of its content (see
@@ -41,6 +48,11 @@ packages:
   ([RFC 8785](https://www.rfc-editor.org/rfc/rfc8785)) of its `schema`,
   the object with `spec` and `status` as written, or `{}` when the
   Definition writes none.
+- `proposals` are the policy proposals of a Package that the root files
+  refer to (`package: <package>/<name>`), sorted by name. `digest` is
+  `sha256:` followed by the lowercase hex SHA-256 of the canonical JSON of
+  the proposal as written. A proposal that the root files do not refer
+  to is not listed.
 
 up1x writes the file the same way every time: the members in the order
 above, lists sorted, two spaces of indentation, and the comment on the

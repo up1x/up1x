@@ -49,6 +49,13 @@ type Request struct {
 	Force bool
 	// DryRun computes the changes without storing any.
 	DryRun bool
+
+	// release names objects, by their identity alone, from which the
+	// field manager takes back every part it owns without declaring them.
+	release []object.Object
+	// overlaysChanged renders every object from a Package again, as when
+	// the request changes an Overlay: Overlays were removed before it.
+	overlaysChanged bool
 }
 
 // Op is what an apply does to an object.
@@ -68,8 +75,14 @@ type Change struct {
 	Target render.ObjectRef `json:"target"`
 	Op     Op               `json:"op"`
 	// Diff is the change of the effective spec, as a JSON Patch.
-	Diff     []PatchOp `json:"diff,omitzero"`
-	Warnings []string  `json:"warnings,omitzero"`
+	Diff []PatchOp `json:"diff,omitzero"`
+	// DroppedLabels are the keys of the labels that the object had before
+	// the apply and no longer has, sorted.
+	DroppedLabels []string `json:"droppedLabels,omitzero"`
+	// UnmatchedPolicies are the Policies that selected the object before
+	// the apply and no longer do, because its labels changed, sorted.
+	UnmatchedPolicies []string `json:"unmatchedPolicies,omitzero"`
+	Warnings          []string `json:"warnings,omitzero"`
 }
 
 // Result is what an apply did, or would do for a dry run: the objects it
@@ -121,20 +134,9 @@ func (a *Applier) apply(ctx context.Context, tx *store.Tx, req Request) (*Result
 	if err != nil {
 		return nil, err
 	}
-	items := make([]item, len(req.Objects))
-	var conflicts []Conflict
-	for i, obj := range req.Objects {
-		it, cs, err := a.prepare(ctx, tx, obj, req, now)
-		if err != nil {
-			return nil, err
-		}
-		items[i] = it
-		conflicts = append(conflicts, cs...)
-	}
-	if len(conflicts) > 0 {
-		e := errorf(jsonrpc.CodeConflict, ReasonFieldConflict, "%d parts are owned by other field managers", len(conflicts))
-		e.Details = ConflictDetails{Conflicts: conflicts}
-		return nil, e
+	items, err := a.prepareAll(ctx, tx, req, now)
+	if err != nil {
+		return nil, err
 	}
 
 	author := &store.Author{Principal: req.Principal.String(), FieldManager: req.FieldManager}
@@ -158,7 +160,7 @@ func (a *Applier) apply(ctx context.Context, tx *store.Tx, req Request) (*Result
 	if err != nil {
 		return nil, err
 	}
-	overlaysChanged := false
+	overlaysChanged := req.overlaysChanged
 	var fromPackages []int
 	for i, it := range items {
 		if it.rec.Object.APIVersion != kinds.APIVersion {
@@ -197,7 +199,7 @@ func (a *Applier) apply(ctx context.Context, tx *store.Tx, req Request) (*Result
 
 // checkAll refuses a request with an object that its field manager may
 // not apply, or with an object sent twice, and returns the keys of the
-// objects.
+// objects, those it only releases included.
 func (a *Applier) checkAll(req Request) (map[object.Key]bool, error) {
 	seen := map[object.Key]bool{}
 	for _, obj := range req.Objects {
@@ -207,6 +209,9 @@ func (a *Applier) checkAll(req Request) (map[object.Key]bool, error) {
 		if seen[obj.Key()] {
 			return nil, invalid("%s is sent twice", describe(obj))
 		}
+		seen[obj.Key()] = true
+	}
+	for _, obj := range req.release {
 		seen[obj.Key()] = true
 	}
 	return seen, nil
@@ -246,8 +251,33 @@ func (a *Applier) check(obj object.Object, m string) error {
 	return nil
 }
 
-// prepare reads what the store holds of obj and merges obj into it.
-func (a *Applier) prepare(ctx context.Context, tx *store.Tx, obj object.Object, req Request, now time.Time) (item, []Conflict, error) {
+// prepareAll prepares the objects that req sends, then those it only
+// releases, and refuses the request when parts that it sends are owned by
+// other field managers.
+func (a *Applier) prepareAll(ctx context.Context, tx *store.Tx, req Request, now time.Time) ([]item, error) {
+	sent := append(slices.Clip(req.Objects), req.release...)
+	items := make([]item, len(sent))
+	var conflicts []Conflict
+	for i, obj := range sent {
+		it, cs, err := a.prepare(ctx, tx, obj, req, i < len(req.Objects), now)
+		if err != nil {
+			return nil, err
+		}
+		items[i] = it
+		conflicts = append(conflicts, cs...)
+	}
+	if len(conflicts) > 0 {
+		e := errorf(jsonrpc.CodeConflict, ReasonFieldConflict, "%d parts are owned by other field managers", len(conflicts))
+		e.Details = ConflictDetails{Conflicts: conflicts}
+		return nil, e
+	}
+	return items, nil
+}
+
+// prepare reads what the store holds of obj and merges obj into it. An
+// object that is declared, rather than only released, takes back the
+// deletion it waits for.
+func (a *Applier) prepare(ctx context.Context, tx *store.Tx, obj object.Object, req Request, declares bool, now time.Time) (item, []Conflict, error) {
 	var it item
 	cur, err := tx.Get(ctx, obj.Key())
 	switch {
@@ -272,7 +302,7 @@ func (a *Applier) prepare(ctx context.Context, tx *store.Tx, obj object.Object, 
 	it.rec.Object.Spec = merged.Spec
 	it.rec.Object.Metadata = merged.Metadata
 	it.rec.Owners = owners
-	if len(conflicts) == 0 {
+	if declares && len(conflicts) == 0 {
 		if err := redeclare(ctx, tx, &it.rec, now); err != nil {
 			return item{}, nil, err
 		}

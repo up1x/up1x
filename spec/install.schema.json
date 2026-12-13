@@ -1,0 +1,181 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Install table",
+  "description": "What installing the Packages of a workspace brings, as the user confirms it before a new or changed Package is installed, and as up1x trust shows it.",
+  "type": "object",
+  "required": [
+    "packages",
+    "digest"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "packages": {
+      "type": "array",
+      "description": "The Packages in the order of packages, then the Packages that the lock file has and the root files no longer list.",
+      "items": {
+        "$ref": "#/$defs/package"
+      }
+    },
+    "digest": {
+      "$ref": "#/$defs/digest",
+      "description": "The digest of packages, which a confirmation names."
+    }
+  },
+  "$defs": {
+    "digest": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "package": {
+      "type": "object",
+      "required": [
+        "name",
+        "source",
+        "version",
+        "digest",
+        "change"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string",
+          "description": "The item of packages that names the Package, as written."
+        },
+        "version": {
+          "type": "string"
+        },
+        "digest": {
+          "$ref": "#/$defs/digest",
+          "description": "The digest of the content of the Package."
+        },
+        "change": {
+          "enum": [
+            "added",
+            "changed",
+            "unchanged",
+            "removed"
+          ],
+          "description": "How the Package differs from the lock file."
+        },
+        "officialSource": {
+          "const": true,
+          "description": "The Package uses a group reserved for the official Packages of up1x."
+        },
+        "permissions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The permissions its plugin asks for."
+        },
+        "tools": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The programs it needs on PATH."
+        },
+        "kinds": {
+          "type": "array",
+          "description": "The kinds it brings, sorted, Interfaces left out.",
+          "items": {
+            "type": "object",
+            "required": [
+              "kind"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "type": "string",
+                "description": "The kind as <group>/<Kind>."
+              },
+              "actions": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "name",
+                    "traits"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "traits": {
+                      "$ref": "#/$defs/traits",
+                      "description": "The heaviest traits the action may have for an object of the kind: its traits made heavier by every traitsWhen, whatever its condition, and by the traits of the root files."
+                    },
+                    "agentic": {
+                      "const": true
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "objects": {
+          "type": "array",
+          "description": "The built-in objects it creates under the security profile of the Project.",
+          "items": {
+            "type": "object",
+            "required": [
+              "kind",
+              "name"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "type": "string",
+                "description": "The kind as <group>/<Kind>."
+              },
+              "name": {
+                "type": "string"
+              },
+              "converge": {
+                "const": true,
+                "description": "The kind converges, so the apply converges the object once the install is confirmed."
+              }
+            }
+          }
+        }
+      }
+    },
+    "traits": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "effect": {
+          "enum": [
+            "none",
+            "read",
+            "write"
+          ]
+        },
+        "reversibility": {
+          "enum": [
+            "reversible",
+            "compensable",
+            "irreversible"
+          ]
+        },
+        "idempotent": {
+          "type": "boolean"
+        },
+        "dryRun": {
+          "type": "boolean"
+        },
+        "privilege": {
+          "enum": [
+            "user",
+            "root"
+          ]
+        }
+      }
+    }
+  }
+}

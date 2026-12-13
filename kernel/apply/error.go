@@ -25,13 +25,34 @@ const (
 	// replaces still holds: the Run that deletes it has started, or its
 	// outcome is not known.
 	ReasonDeletionInProgress = "DeletionInProgress"
-	// ReasonInvalidSpec refuses an object that is not valid.
+	// ReasonInvalidSpec refuses an object that is not valid, or root files
+	// and Packages with problems, which ProblemDetails then lists.
 	ReasonInvalidSpec = "InvalidSpec"
+	// ReasonWorkspaceNotTrusted refuses a workspace that the user does not
+	// trust as it is now.
+	ReasonWorkspaceNotTrusted = "WorkspaceNotTrusted"
+	// ReasonAgentCannotTrust refuses trust, or the confirmation of new
+	// Packages, from an agent.
+	ReasonAgentCannotTrust = "AgentCannotTrust"
+	// ReasonLockOutdated refuses a locked apply whose lock would change;
+	// LockDetails lists the changes.
+	ReasonLockOutdated = "LockOutdated"
+	// ReasonPackageInUse refuses to remove a Package, or a kind of one,
+	// while objects of its kinds exist; InUseDetails lists them.
+	ReasonPackageInUse = "PackageInUse"
+	// ReasonLayerRequired refuses an apply to a store that has no record
+	// of a layer when the workspace has layer files.
+	ReasonLayerRequired = "LayerRequired"
+	// ReasonLayerNotFound refuses a layer that has no file.
+	ReasonLayerNotFound = "LayerNotFound"
 )
 
 // Error is an apply that is refused, with a code of the protocol, a reason
-// and, for some reasons, details: ConflictDetails for FieldConflict and
-// DeletionDetails for DeletionInProgress.
+// and, for some reasons, details: ConflictDetails for FieldConflict,
+// DeletionDetails for DeletionInProgress, ProblemDetails for InvalidSpec
+// from the root files and Packages, LockDetails for LockOutdated,
+// InUseDetails for PackageInUse and LayerDetails for LayerRequired and
+// LayerNotFound.
 type Error struct {
 	Code    jsonrpc.Code
 	Reason  string
@@ -73,4 +94,35 @@ type DeletionDetails struct {
 
 func errorf(code jsonrpc.Code, reason, format string, args ...any) *Error {
 	return &Error{Code: code, Reason: reason, Message: fmt.Sprintf(format, args...)}
+}
+
+// ProblemDetails are the details of root files or Packages with problems.
+type ProblemDetails struct {
+	Problems []Problem `json:"problems"`
+}
+
+// Problem is a problem at a place in a file. Line and Column are zero when
+// the place within the file is not known.
+type Problem struct {
+	File    string `json:"file"`
+	Line    int    `json:"line,omitzero"`
+	Column  int    `json:"column,omitzero"`
+	Message string `json:"message"`
+}
+
+// LockDetails are the details of a locked apply whose lock would change.
+type LockDetails struct {
+	Changes []string `json:"changes"`
+}
+
+// InUseDetails are the details of a Package that cannot be removed.
+type InUseDetails struct {
+	Package string             `json:"package"`
+	Objects []render.ObjectRef `json:"objects"`
+}
+
+// LayerDetails are the details of a layer that is required or not found:
+// the layers that the workspace has files for.
+type LayerDetails struct {
+	Layers []string `json:"layers"`
 }

@@ -1,0 +1,872 @@
+package apply
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io/fs"
+	"maps"
+	"os"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/up1x/up1x/kernel/catalog"
+	"github.com/up1x/up1x/kernel/expr"
+	"github.com/up1x/up1x/kernel/ids"
+	"github.com/up1x/up1x/kernel/jsonrpc"
+	"github.com/up1x/up1x/kernel/kinds"
+	"github.com/up1x/up1x/kernel/lock"
+	"github.com/up1x/up1x/kernel/manifest"
+	"github.com/up1x/up1x/kernel/object"
+	"github.com/up1x/up1x/kernel/packages"
+	"github.com/up1x/up1x/kernel/policy"
+	"github.com/up1x/up1x/kernel/principal"
+	"github.com/up1x/up1x/kernel/render"
+	"github.com/up1x/up1x/kernel/store"
+	"github.com/up1x/up1x/kernel/userconfig"
+	"github.com/up1x/up1x/kernel/value"
+	"github.com/up1x/up1x/kernel/workspace"
+	"github.com/up1x/up1x/kernel/yamlval"
+)
+
+// FieldManagerPackagePrefix starts the field manager of the built-in
+// objects of a Package: package/<name>.
+const FieldManagerPackagePrefix = "package/"
+
+// Reasons of a prune.
+const (
+	// PruneNotDeclared is an object that the root files declared and no
+	// longer do.
+	PruneNotDeclared = "NotDeclared"
+	// PruneNotBuiltIn is a built-in object of a Package that the Package no
+	// longer creates under the security profile of the Project.
+	PruneNotBuiltIn = "NotBuiltIn"
+)
+
+// The lease that serializes the applies of the root files of a workspace.
+const (
+	workspaceLease store.LeaseKey = "workspace-apply"
+	leaseTTL                      = time.Minute
+	leaseRenewal                  = 20 * time.Second
+	leaseRetry                    = 100 * time.Millisecond
+)
+
+// statusLayer is the member of the status of the Project that records the
+// active layer.
+const statusLayer = "layer"
+
+// Workspace applies the root files of the workspace in a folder to a
+// store: it loads them and the Packages they list, checks that the user
+// trusts the workspace, installs the Packages, and applies the objects of
+// the root files and the built-in objects of the Packages.
+type Workspace struct {
+	Store *store.Store
+	// Config is the configuration folder of the user, which holds the
+	// configuration and the trust records.
+	Config *userconfig.Folder
+	// Dir is the workspace folder.
+	Dir string
+	// Entry is the path of the entry file relative to Dir, up1x.yaml when
+	// empty.
+	Entry string
+	// Now returns the current time. Nil means time.Now.
+	Now func() time.Time
+}
+
+// Layer chooses the layer of an apply.
+type Layer struct {
+	// Name is the layer to make active.
+	Name string
+	// None makes no layer active.
+	None bool
+}
+
+// WorkspaceRequest is an apply of the root files of a workspace.
+type WorkspaceRequest struct {
+	// Principal is the origin principal of the apply.
+	Principal principal.Principal
+	// Owner is the owner of the workspace, on whose behalf the built-in
+	// objects of the Packages are applied.
+	Owner principal.Principal
+	// Layer chooses the active layer; nil keeps the one the store records.
+	Layer *Layer
+	// Locked refuses an apply whose lock would change.
+	Locked bool
+	// Confirm is the digest of the install table that the user confirmed.
+	Confirm string
+	// Force moves to the root files the parts that another field manager
+	// owns and that they write with another value. An agent never may.
+	Force bool
+	// DryRun computes what the apply would do without storing or writing
+	// anything.
+	DryRun bool
+}
+
+// WorkspaceResult is what an apply of the root files did, or would do for
+// a dry run.
+type WorkspaceResult struct {
+	// ApplyID identifies the apply, for the Runs it causes.
+	ApplyID string `json:"applyId"`
+	// Changes are the changes of the objects: the objects it forgets, the
+	// built-in objects of each Package, then the objects of the root files,
+	// each followed by the objects it rendered again.
+	Changes []Change `json:"changes,omitzero"`
+	// Prune are the objects to delete through a Run, sorted.
+	Prune []Prune `json:"prune,omitzero"`
+	// LockChanges describe how the lock changes.
+	LockChanges []string    `json:"lockChanges,omitzero"`
+	Layer       LayerChange `json:"layer"`
+	Warnings    []string    `json:"warnings,omitzero"`
+	// NeedsConfirmation is the install table that the user must confirm,
+	// by its digest, before the Packages are installed. Nothing is stored
+	// while it is set, except for a dry run, which goes on.
+	NeedsConfirmation *InstallTable `json:"needsConfirmation,omitzero"`
+	// Installed is what the apply installed, which the kernel uses once it
+	// succeeds. It is nil when nothing was stored.
+	Installed *Installed `json:"-"`
+}
+
+// LayerChange is the active layer before and after an apply, empty for no
+// layer.
+type LayerChange struct {
+	From string `json:"from,omitzero"`
+	To   string `json:"to,omitzero"`
+}
+
+// Prune is an object that the root files or a Package no longer declare,
+// to delete through a Run.
+type Prune struct {
+	Target render.ObjectRef `json:"target"`
+	Reason string           `json:"reason"`
+	// Parts are the parts of the object that other field managers own,
+	// which go with it.
+	Parts []Part `json:"parts,omitzero"`
+}
+
+// Part is a part of an object with its owner.
+type Part struct {
+	// Field is the part as a JSON Pointer, such as /spec/env.
+	Field string `json:"field"`
+	Owner string `json:"owner"`
+}
+
+// Installed is what a workspace has installed.
+type Installed struct {
+	Catalog  *catalog.Catalog
+	Policies *policy.Set
+	Packages []*packages.Package
+	Project  render.Project
+}
+
+// TrustResult is what trusting a workspace showed and wrote.
+type TrustResult struct {
+	Table       *InstallTable `json:"table"`
+	LockChanges []string      `json:"lockChanges,omitzero"`
+}
+
+// Apply applies the root files of the workspace, one apply of the
+// workspace at a time: the next waits and then reads the files as they are.
+func (w *Workspace) Apply(ctx context.Context, req WorkspaceRequest) (*WorkspaceResult, error) {
+	id := ids.New()
+	release, err := w.serialize(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	l, err := w.load(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = l.root.Close() }()
+
+	if err := w.checkTrust(l); err != nil {
+		return nil, err
+	}
+	if l.curDigest != "" {
+		if err := l.cur.CheckOfficialSources(w.Dir, l.cfg); err != nil {
+			return nil, invalid("%v", err)
+		}
+	}
+	res := &WorkspaceResult{ApplyID: id, Warnings: l.warnings}
+	changes := lock.Diff(l.cur, l.lock)
+	for _, c := range changes {
+		res.LockChanges = append(res.LockChanges, c.String())
+	}
+	lockChanges := l.lockDigest != l.curDigest
+	if req.Locked && lockChanges {
+		e := errorf(jsonrpc.CodeConflict, ReasonLockOutdated, "%s would change, and the apply is locked; run up1x lock update to update it", lock.File)
+		e.Details = LockDetails{Changes: res.LockChanges}
+		return nil, e
+	}
+	if needsConfirmation(changes) {
+		if req.Principal.IsAgent() {
+			return nil, agentCannotTrust()
+		}
+		table, err := l.table(changes)
+		if err != nil {
+			return nil, err
+		}
+		if req.Confirm != table.Digest {
+			res.NeedsConfirmation = table
+			if !req.DryRun {
+				return res, nil
+			}
+		}
+	}
+
+	err = w.Store.Tx(ctx, func(tx *store.Tx) error {
+		if err := w.applyTx(ctx, tx, l, req, res); err != nil {
+			return err
+		}
+		if req.DryRun {
+			return errDryRun
+		}
+		return nil
+	})
+	if err != nil && !errors.Is(err, errDryRun) {
+		return nil, err
+	}
+	if req.DryRun {
+		return res, nil
+	}
+	if lockChanges {
+		if err := w.writeLock(l); err != nil {
+			return nil, err
+		}
+	}
+	res.Installed = &Installed{Catalog: l.cat, Policies: l.set, Packages: l.pkgs, Project: l.project}
+	return res, nil
+}
+
+// Trust shows the install table of the workspace, writes its lock and
+// records that the user trusts it as it is now. Running it is the consent,
+// so it asks nothing; an agent never may.
+func (w *Workspace) Trust(ctx context.Context, p principal.Principal) (*TrustResult, error) {
+	if p.IsAgent() {
+		return nil, agentCannotTrust()
+	}
+	release, err := w.serialize(ctx, ids.New())
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	l, err := w.load(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = l.root.Close() }()
+	changes := lock.Diff(l.cur, l.lock)
+	table, err := l.table(changes)
+	if err != nil {
+		return nil, err
+	}
+	res := &TrustResult{Table: table}
+	for _, c := range changes {
+		res.LockChanges = append(res.LockChanges, c.String())
+	}
+	if err := w.writeLock(l); err != nil {
+		return nil, err
+	}
+	return res, nil
+}
+
+func agentCannotTrust() *Error {
+	return errorf(jsonrpc.CodeDenied, ReasonAgentCannotTrust, "an agent cannot trust a workspace or confirm its Packages; ask the owner to run up1x trust in their own terminal")
+}
+
+// needsConfirmation reports whether the lock changes bring a Package, or
+// something of one, that the user has not confirmed: anything but a removal
+// or a change of the Policies of the root files.
+func needsConfirmation(changes []lock.Change) bool {
+	return slices.ContainsFunc(changes, func(c lock.Change) bool {
+		return c.Package != "" && c.Kind != lock.Removed
+	})
+}
+
+func (w *Workspace) now() time.Time {
+	if w.Now != nil {
+		return w.Now()
+	}
+	return time.Now()
+}
+
+func (w *Workspace) entry() string {
+	if w.Entry == "" {
+		return "up1x.yaml"
+	}
+	return w.Entry
+}
+
+// serialize takes the lease that serializes the applies of the workspace
+// for holder, waiting while another holds it, and returns the function that
+// gives it back. The lease lapses when its holder stops without giving it
+// back, and is renewed while it is held.
+func (w *Workspace) serialize(ctx context.Context, holder string) (func(), error) {
+	bg := context.WithoutCancel(ctx)
+	acquire := func(ctx context.Context) error {
+		return w.Store.Tx(ctx, func(tx *store.Tx) error {
+			_, err := tx.Acquire(ctx, workspaceLease, holder, leaseTTL)
+			return err
+		})
+	}
+	for {
+		err := acquire(ctx)
+		if err == nil {
+			break
+		}
+		if _, ok := errors.AsType[*store.LockedError](err); !ok {
+			return nil, fmt.Errorf("wait for the other apply of the workspace: %w", err)
+		}
+		select {
+		case <-ctx.Done():
+			return nil, fmt.Errorf("wait for the other apply of the workspace: %w", ctx.Err())
+		case <-time.After(leaseRetry):
+		}
+	}
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		t := time.NewTicker(leaseRenewal)
+		defer t.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-t.C:
+				// A failed renewal leaves the lease to lapse; the apply goes on.
+				_ = acquire(bg)
+			}
+		}
+	}()
+	return func() {
+		close(stop)
+		<-done
+		_ = w.Store.Tx(bg, func(tx *store.Tx) error { return tx.Release(bg, workspaceLease, holder) })
+	}, nil
+}
+
+// loaded is what loading a workspace read and computed.
+type loaded struct {
+	root     *os.Root
+	files    *workspace.Files
+	spec     kinds.ProjectSpec
+	project  render.Project
+	pkgs     []*packages.Package
+	cfg      *userconfig.Config
+	cat      *catalog.Catalog
+	resolved []manifest.Manifest
+	set      *policy.Set
+	warnings []string
+	// lock is the lock of what is loaded, lockData its bytes and
+	// lockDigest their digest.
+	lock       *lock.Lock
+	lockData   []byte
+	lockDigest string
+	// cur is the lock file as it is, empty when there is none, and
+	// curDigest the digest of its bytes, empty when there is none.
+	cur       *lock.Lock
+	curDigest string
+}
+
+// load reads the root files of the workspace and the Packages they list,
+// installs the Packages into a catalog, loads the Policies and computes the
+// lock. Problems in the files are an *Error with ProblemDetails.
+func (w *Workspace) load(ctx context.Context) (_ *loaded, err error) {
+	root, err := os.OpenRoot(w.Dir)
+	if err != nil {
+		return nil, fmt.Errorf("open the workspace: %w", err)
+	}
+	defer func() {
+		if err != nil {
+			_ = root.Close()
+		}
+	}()
+	l := &loaded{root: root}
+	if l.files, err = workspace.Load(root, w.entry()); err != nil {
+		return nil, problems(err)
+	}
+	if err := value.UnmarshalValue(l.files.Project.Object.Spec, &l.spec); err != nil {
+		return nil, fmt.Errorf("read the Project: %w", err)
+	}
+	l.project = render.Project{Name: l.files.Project.Object.Metadata.Name, Timezone: l.spec.Timezone, Profile: string(l.spec.ProfileOrDefault())}
+	top, err := packages.Root(ctx, w.Dir)
+	if err != nil {
+		return nil, err
+	}
+	if l.pkgs, err = packages.Load(ctx, &l.files.Project, w.Dir, top); err != nil {
+		return nil, problems(err)
+	}
+	if l.cfg, err = w.Config.Config(); err != nil {
+		return nil, problems(err)
+	}
+	if l.cfg.DevMode() {
+		l.warnings = append(l.warnings, "official plugin development mode: dev.officialSources is set in the user configuration")
+	}
+	cat, warnings, err := catalog.Install(&l.files.Project, l.pkgs, l.cfg)
+	for _, e := range warnings {
+		l.warnings = append(l.warnings, e.Error())
+	}
+	if err != nil {
+		return nil, problems(err)
+	}
+	l.cat = cat
+	if l.resolved, err = cat.Resolve(l.files); err != nil {
+		return nil, problems(err)
+	}
+	src := policy.Sources{Project: &l.files.Project, Manifests: l.files.Manifests, Packages: l.pkgs, Root: root}
+	if l.set, err = policy.Load(cat, src, expr.Options{Now: w.Now}); err != nil {
+		return nil, problems(err)
+	}
+
+	l.lock = lock.Compute(cat, l.pkgs, l.set)
+	if l.lockData, err = lock.Encode(l.lock); err != nil {
+		return nil, err
+	}
+	sum := sha256.Sum256(l.lockData)
+	l.lockDigest = "sha256:" + hex.EncodeToString(sum[:])
+	l.cur, err = lock.Read(root)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		l.cur = &lock.Lock{SchemaVersion: lock.SchemaVersion}
+	case err != nil:
+		return nil, problems(err)
+	}
+	if l.curDigest, err = lock.FileDigest(root); err != nil {
+		return nil, err
+	}
+	return l, nil
+}
+
+// problems returns err as an apply refused for an invalid spec, with the
+// problems it lists when it is a yamlval.Errors.
+func problems(err error) error {
+	list, ok := errors.AsType[yamlval.Errors](err)
+	if !ok {
+		return err
+	}
+	e := invalid("%v", err)
+	d := ProblemDetails{}
+	for _, p := range list {
+		d.Problems = append(d.Problems, Problem{File: p.Pos.File, Line: p.Pos.Line, Column: p.Pos.Column, Message: p.Msg})
+	}
+	e.Details = d
+	return e
+}
+
+// checkTrust refuses a workspace that the user does not trust on this
+// machine as it is now: with no trust record, or with a lock file that
+// changed outside up1x since.
+func (w *Workspace) checkTrust(l *loaded) error {
+	rec, ok, err := w.Config.Lookup(w.Dir)
+	if err != nil {
+		return err
+	}
+	if ok && rec.Lock == l.curDigest {
+		return nil
+	}
+	why := "is not trusted on this machine"
+	if ok {
+		why = "has a " + lock.File + " that changed outside up1x since it was trusted"
+	}
+	return errorf(jsonrpc.CodeDenied, ReasonWorkspaceNotTrusted, "the workspace %s %s; review it and run up1x trust", w.Dir, why)
+}
+
+// writeLock writes the lock of l when it differs from the lock file, and
+// records that the user trusts the workspace with it.
+func (w *Workspace) writeLock(l *loaded) error {
+	if l.lockDigest != l.curDigest {
+		if err := lock.Write(l.root, l.lock); err != nil {
+			return err
+		}
+	}
+	sources, err := userconfig.SourcesDigest(l.spec.Packages)
+	if err != nil {
+		return err
+	}
+	return w.Config.Record(userconfig.TrustRecord{Path: w.Dir, Lock: l.lockDigest, Sources: sources}, w.now())
+}
+
+// applyTx installs the Packages of l and applies the objects of the
+// workspace in tx.
+func (w *Workspace) applyTx(ctx context.Context, tx *store.Tx, l *loaded, req WorkspaceRequest, res *WorkspaceResult) error {
+	before, err := listAll(ctx, tx)
+	if err != nil {
+		return err
+	}
+	layer, err := w.chooseLayer(ctx, tx, l, req.Layer, res)
+	if err != nil {
+		return err
+	}
+	var overlays []manifest.Manifest
+	if layer != "" {
+		if overlays, err = workspace.LoadLayer(l.root, layer); err != nil {
+			return problems(err)
+		}
+	}
+	by := &store.Author{Principal: req.Principal.String(), FieldManager: render.FieldManagerRootFiles}
+	if err := install(ctx, tx, l, before, by, w.now()); err != nil {
+		return err
+	}
+
+	d := l.declarations(overlays)
+	forget, prune, release := classify(before, d.keys)
+	res.Prune = prune
+	overlaysForgotten, err := forgetAll(ctx, tx, forget, res)
+	if err != nil {
+		return err
+	}
+
+	a := &Applier{Store: w.Store, Catalog: l.cat, Project: l.project, Now: w.Now}
+	var touched []render.ObjectRef
+	for _, p := range l.pkgs {
+		objs := d.builtIns[p.Name()]
+		if len(objs) == 0 {
+			continue
+		}
+		r, err := a.apply(ctx, tx, Request{Objects: objs, FieldManager: FieldManagerPackagePrefix + p.Name(), Principal: req.Owner})
+		if err != nil {
+			return err
+		}
+		touched = appendTargets(touched, r.Changes)
+	}
+	// The root files apply last, so that the objects from Packages render
+	// again once without the Overlays forgotten.
+	r, err := a.apply(ctx, tx, Request{
+		Objects: d.root, FieldManager: render.FieldManagerRootFiles, Principal: req.Principal, Force: req.Force,
+		release: release, overlaysChanged: overlaysForgotten,
+	})
+	if err != nil {
+		return err
+	}
+	touched = appendTargets(touched, r.Changes)
+
+	if err := recordLayer(ctx, tx, l.files.Project.Object.Key(), layer); err != nil {
+		return err
+	}
+	changes, err := changesSince(ctx, tx, before, touched)
+	if err != nil {
+		return err
+	}
+	res.Changes = append(res.Changes, changes...)
+	return labelChanges(ctx, tx, l, before, res.Changes)
+}
+
+// declarations are the objects that the root files and the Packages of a
+// workspace declare.
+type declarations struct {
+	// root are the objects of the root files and of the active layer.
+	root []object.Object
+	// builtIns are the built-in objects of each Package for the security
+	// profile of the Project, by Package.
+	builtIns map[string][]object.Object
+	// keys are the keys of all of them.
+	keys map[object.Key]bool
+}
+
+// declarations returns what l declares, with the Overlays of the active
+// layer.
+func (l *loaded) declarations(overlays []manifest.Manifest) declarations {
+	d := declarations{root: []object.Object{l.files.Project.Object}, builtIns: map[string][]object.Object{}, keys: map[object.Key]bool{}}
+	for _, m := range l.files.Manifests {
+		if m.Object.APIVersion == kinds.APIVersion {
+			d.root = append(d.root, m.Object)
+		}
+	}
+	for _, m := range slices.Concat(l.resolved, overlays) {
+		d.root = append(d.root, m.Object)
+	}
+	for _, obj := range d.root {
+		d.keys[obj.Key()] = true
+	}
+	profile := l.spec.ProfileOrDefault()
+	for _, p := range l.pkgs {
+		for _, m := range p.Objects(profile) {
+			d.builtIns[p.Name()] = append(d.builtIns[p.Name()], m.Object)
+			d.keys[m.Object.Key()] = true
+		}
+	}
+	return d
+}
+
+// forgetAll removes the records from the store, adds a change for each to
+// res, and reports whether an Overlay was among them.
+func forgetAll(ctx context.Context, tx *store.Tx, recs []store.Record, res *WorkspaceResult) (bool, error) {
+	overlays := false
+	for _, rec := range recs {
+		if err := tx.Delete(ctx, rec.Object.Key(), rec.Object.Metadata.ResourceVersion); err != nil {
+			return false, fmt.Errorf("forget %s: %w", describe(rec.Object), err)
+		}
+		res.Changes = append(res.Changes, Change{Target: refOf(rec.Object), Op: OpDelete})
+		overlays = overlays || rec.Object.Kind == kinds.Overlay
+	}
+	return overlays, nil
+}
+
+// appendTargets appends to refs the target of each change that refs does
+// not hold yet.
+func appendTargets(refs []render.ObjectRef, changes []Change) []render.ObjectRef {
+	for _, ch := range changes {
+		if !slices.Contains(refs, ch.Target) {
+			refs = append(refs, ch.Target)
+		}
+	}
+	return refs
+}
+
+// changesSince returns the change of each object of refs, in their order,
+// from what the store held before, as before says, to what it holds now.
+func changesSince(ctx context.Context, tx *store.Tx, before map[object.Key]store.Record, refs []render.ObjectRef) ([]Change, error) {
+	out := make([]Change, 0, len(refs))
+	for _, ref := range refs {
+		key := object.Key{APIVersion: ref.APIVersion, Kind: ref.Kind, Namespace: object.DefaultNamespace, Name: ref.Name}
+		now, err := tx.Get(ctx, key)
+		if err != nil {
+			return nil, err
+		}
+		var cur *store.Record
+		if rec, ok := before[key]; ok {
+			cur = &rec
+		}
+		ch, _, err := changeOf(cur, now)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, ch)
+	}
+	return out, nil
+}
+
+// chooseLayer returns the layer the apply makes active: the one req
+// names, or the one the store records for the Project. A store with no
+// record of a layer, for a workspace with layer files, needs one named.
+func (w *Workspace) chooseLayer(ctx context.Context, tx *store.Tx, l *loaded, req *Layer, res *WorkspaceResult) (string, error) {
+	stored, recorded := "", false
+	rec, err := tx.Get(ctx, l.files.Project.Object.Key())
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+	case err != nil:
+		return "", err
+	default:
+		if m, ok := rec.Object.Status[statusLayer].(map[string]any); ok {
+			stored, _ = m["name"].(string)
+			recorded = true
+		}
+	}
+	layers := l.files.Layers
+	chosen := stored
+	switch {
+	case req == nil && !recorded && len(layers) > 0:
+		e := errorf(jsonrpc.CodeInvalidInput, ReasonLayerRequired, "the store has no record of the active layer, and the workspace has layers (%s); name one with --layer, or apply with --no-layer", strings.Join(layers, ", "))
+		e.Details = LayerDetails{Layers: layers}
+		return "", e
+	case req == nil:
+	case req.None:
+		chosen = ""
+	default:
+		chosen = req.Name
+	}
+	if chosen != "" && !slices.Contains(layers, chosen) {
+		e := errorf(jsonrpc.CodeInvalidInput, ReasonLayerNotFound, "the workspace has no file for the layer %s; its layers are %s", chosen, listOr(layers, "none"))
+		e.Details = LayerDetails{Layers: layers}
+		return "", e
+	}
+	res.Layer = LayerChange{From: stored, To: chosen}
+	return chosen, nil
+}
+
+func listOr(names []string, none string) string {
+	if len(names) == 0 {
+		return none
+	}
+	return strings.Join(names, ", ")
+}
+
+// recordLayer records layer, empty for none, as the active layer in the
+// status of the Project with key.
+func recordLayer(ctx context.Context, tx *store.Tx, key object.Key, layer string) error {
+	rec, err := tx.Get(ctx, key)
+	if err != nil {
+		return fmt.Errorf("record the layer: %w", err)
+	}
+	status := map[string]any{}
+	if rec.Object.Status != nil {
+		status = value.Clone(rec.Object.Status).(map[string]any)
+	}
+	l := map[string]any{}
+	if layer != "" {
+		l["name"] = layer
+	}
+	status[statusLayer] = l
+	rec.Object.Status = status
+	if _, err := tx.Update(ctx, rec, nil); err != nil {
+		return fmt.Errorf("record the layer: %w", err)
+	}
+	return nil
+}
+
+// listAll returns every object in the store as tx sees it, by key.
+func listAll(ctx context.Context, tx *store.Tx) (map[object.Key]store.Record, error) {
+	out := map[object.Key]store.Record{}
+	opts := store.ListOptions{}
+	for {
+		page, err := tx.List(ctx, opts)
+		if err != nil {
+			return nil, err
+		}
+		for _, rec := range page.Items {
+			out[rec.Object.Key()] = rec
+		}
+		if page.Continue == "" {
+			return out, nil
+		}
+		opts.Continue = page.Continue
+	}
+}
+
+// kernelWritten reports whether only the kernel writes objects of kind.
+func kernelWritten(apiVersion, kind string) bool {
+	if apiVersion != kinds.APIVersion {
+		return false
+	}
+	switch kind {
+	case kinds.Package, kinds.Definition, kinds.Plugin, kinds.Run, kinds.Input:
+		return true
+	}
+	return false
+}
+
+// classify sorts the stored objects that nothing declares any more: those
+// the root files or a Package declared, which are forgotten at once when
+// they are of a kernel kind that acts on nothing outside the store, and
+// otherwise pruned through a Run; and those written through the API, from
+// which the root files take back the parts they still own.
+func classify(before map[object.Key]store.Record, declared map[object.Key]bool) (forget []store.Record, prune []Prune, release []object.Object) {
+	for _, k := range slices.SortedFunc(maps.Keys(before), compareKeys) {
+		rec := before[k]
+		if declared[k] || kernelWritten(rec.Object.APIVersion, rec.Object.Kind) {
+			continue
+		}
+		owner := rec.Owners.Object
+		var reason string
+		switch {
+		case owner == render.FieldManagerRootFiles:
+			reason = PruneNotDeclared
+		case strings.HasPrefix(owner, FieldManagerPackagePrefix):
+			reason = PruneNotBuiltIn
+		default:
+			if ownsAny(rec.Owners, render.FieldManagerRootFiles) {
+				release = append(release, object.Object{
+					APIVersion: rec.Object.APIVersion, Kind: rec.Object.Kind,
+					Metadata: object.Meta{Name: rec.Object.Metadata.Name, Namespace: rec.Object.Metadata.Namespace},
+				})
+			}
+			continue
+		}
+		if rec.Object.APIVersion == kinds.APIVersion {
+			switch rec.Object.Kind {
+			case kinds.Project, kinds.Policy, kinds.Role, kinds.RoleBinding, kinds.Overlay:
+				forget = append(forget, rec)
+				continue
+			}
+		}
+		prune = append(prune, Prune{Target: refOf(rec.Object), Reason: reason, Parts: partsOf(rec.Owners, owner)})
+	}
+	return forget, prune, release
+}
+
+// ownsAny reports whether the field manager m owns a part of an object.
+func ownsAny(o store.Owners, m string) bool {
+	for _, parts := range []map[string]string{o.Spec, o.Labels, o.Annotations} {
+		for _, owner := range parts {
+			if owner == m {
+				return true
+			}
+		}
+	}
+	return o.Ownership == m
+}
+
+// partsOf returns the parts that field managers other than m own, sorted.
+func partsOf(o store.Owners, m string) []Part {
+	var out []Part
+	add := func(prefix string, parts map[string]string) {
+		for _, k := range slices.Sorted(maps.Keys(parts)) {
+			if parts[k] != m {
+				out = append(out, Part{Field: prefix + escape(k), Owner: parts[k]})
+			}
+		}
+	}
+	add("/metadata/annotations/", o.Annotations)
+	add("/metadata/labels/", o.Labels)
+	if o.Ownership != "" && o.Ownership != m {
+		out = append(out, Part{Field: "/metadata/ownership", Owner: o.Ownership})
+	}
+	add("/spec/", o.Spec)
+	return out
+}
+
+// labelChanges adds to each change of an object from a Package that
+// existed before the apply the labels it lost and the Policies that no
+// longer select it.
+func labelChanges(ctx context.Context, tx *store.Tx, l *loaded, before map[object.Key]store.Record, changes []Change) error {
+	for i := range changes {
+		ch := &changes[i]
+		if ch.Op != OpUpdate {
+			continue
+		}
+		key := object.Key{APIVersion: ch.Target.APIVersion, Kind: ch.Target.Kind, Namespace: object.DefaultNamespace, Name: ch.Target.Name}
+		old, ok := before[key]
+		if !ok {
+			continue
+		}
+		k, err := l.cat.ForObject(key.APIVersion, key.Kind)
+		if err != nil || k.Origin != kinds.OriginPackage {
+			continue
+		}
+		cur, err := tx.Get(ctx, key)
+		if err != nil {
+			return err
+		}
+		was, err := labelsOf(old)
+		if err != nil {
+			return err
+		}
+		is, err := labelsOf(cur)
+		if err != nil {
+			return err
+		}
+		for _, label := range slices.Sorted(maps.Keys(was)) {
+			if _, kept := is[label]; !kept {
+				ch.DroppedLabels = append(ch.DroppedLabels, label)
+			}
+		}
+		now := l.set.Selects(k, key.Name, is)
+		for _, p := range l.set.Selects(k, key.Name, was) {
+			if !slices.Contains(now, p) {
+				ch.UnmatchedPolicies = append(ch.UnmatchedPolicies, p)
+			}
+		}
+		slices.Sort(ch.UnmatchedPolicies)
+	}
+	return nil
+}
+
+// labelsOf returns the labels of rec with the Overlays applied, or as
+// declared when it has not been rendered.
+func labelsOf(rec store.Record) (map[string]string, error) {
+	r, ok, err := render.ReadRendered(rec)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return rec.Object.Metadata.Labels, nil
+	}
+	out := make(map[string]string, len(r.Labels))
+	for k, e := range r.Labels {
+		out[k] = e.Value
+	}
+	return out, nil
+}

@@ -3,38 +3,71 @@
   "title": "Diff of an apply",
   "description": "What an apply did, or would do for a dry run: one change for each object it sends, in their order, then one for each object that depends on them and that it rendered again.",
   "type": "object",
-  "required": ["changes"],
+  "required": [
+    "changes"
+  ],
   "additionalProperties": false,
   "properties": {
     "changes": {
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["target", "op"],
+        "required": [
+          "target",
+          "op"
+        ],
         "additionalProperties": false,
         "properties": {
           "target": {
             "type": "object",
             "description": "The object the change is about.",
-            "required": ["apiVersion", "kind", "name"],
+            "required": [
+              "apiVersion",
+              "kind",
+              "name"
+            ],
             "additionalProperties": false,
             "properties": {
-              "apiVersion": { "type": "string" },
-              "kind": { "type": "string" },
-              "name": { "type": "string" }
+              "apiVersion": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              }
             }
           },
-          "op": { "enum": ["create", "update", "delete", "none"] },
+          "op": {
+            "enum": [
+              "create",
+              "update",
+              "delete",
+              "none"
+            ]
+          },
           "diff": {
             "type": "array",
             "description": "The change of the effective spec, as a JSON Patch (RFC 6902). An array is replaced whole.",
             "items": {
               "type": "object",
-              "required": ["op", "path"],
+              "required": [
+                "op",
+                "path"
+              ],
               "additionalProperties": false,
               "properties": {
-                "op": { "enum": ["add", "remove", "replace"] },
-                "path": { "type": "string" },
+                "op": {
+                  "enum": [
+                    "add",
+                    "remove",
+                    "replace"
+                  ]
+                },
+                "path": {
+                  "type": "string"
+                },
                 "value": true
               }
             }
@@ -42,24 +75,57 @@
           "converge": {
             "type": "object",
             "description": "The Run of lifecycle.converge that the apply creates for the object.",
-            "required": ["action", "traits"],
+            "required": [
+              "action",
+              "traits"
+            ],
             "additionalProperties": false,
             "properties": {
-              "action": { "type": "string" },
-              "traits": { "$ref": "#/$defs/traits" }
+              "action": {
+                "type": "string"
+              },
+              "traits": {
+                "$ref": "#/$defs/traits"
+              }
             }
           },
           "prune": {
             "type": "object",
             "description": "The Run of lifecycle.delete that the apply creates for an object it prunes.",
-            "required": ["traits", "reason"],
+            "required": [
+              "traits",
+              "reason"
+            ],
             "additionalProperties": false,
             "properties": {
-              "traits": { "$ref": "#/$defs/traits" },
-              "reason": { "type": "string" }
+              "traits": {
+                "$ref": "#/$defs/traits"
+              },
+              "reason": {
+                "type": "string"
+              }
             }
           },
-          "warnings": { "type": "array", "items": { "type": "string" } }
+          "droppedLabels": {
+            "type": "array",
+            "description": "The keys of the labels, with the Overlays applied, that the object had before the apply and no longer has, sorted.",
+            "items": {
+              "type": "string"
+            }
+          },
+          "unmatchedPolicies": {
+            "type": "array",
+            "description": "The Policies whose match selected the object by its kind, name and labels before the apply and no longer does, sorted.",
+            "items": {
+              "type": "string"
+            }
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
         }
       }
     }
@@ -69,11 +135,32 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "effect": { "enum": ["none", "read", "write"] },
-        "reversibility": { "enum": ["reversible", "compensable", "irreversible"] },
-        "idempotent": { "type": "boolean" },
-        "dryRun": { "type": "boolean" },
-        "privilege": { "enum": ["user", "root"] }
+        "effect": {
+          "enum": [
+            "none",
+            "read",
+            "write"
+          ]
+        },
+        "reversibility": {
+          "enum": [
+            "reversible",
+            "compensable",
+            "irreversible"
+          ]
+        },
+        "idempotent": {
+          "type": "boolean"
+        },
+        "dryRun": {
+          "type": "boolean"
+        },
+        "privilege": {
+          "enum": [
+            "user",
+            "root"
+          ]
+        }
       }
     }
   }

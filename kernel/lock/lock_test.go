@@ -95,7 +95,7 @@ func compute(t *testing.T, top string, root *os.Root) *lock.Lock {
 	if err != nil {
 		t.Fatalf("Install: %v", err)
 	}
-	return lock.Compute(cat, pkgs)
+	return lock.Compute(cat, pkgs, nil)
 }
 
 func TestComputeRecordsPackagesAndDefinitions(t *testing.T) {
@@ -312,5 +312,35 @@ func TestAddingASpecSchemaChangesTheSchemaDigest(t *testing.T) {
 	want := []string{"data  digest", "data people.data.example.com schema"}
 	if diff := cmp.Diff(want, got); diff != "" {
 		t.Errorf("changes (-want +got):\n%s", diff)
+	}
+}
+
+func TestDiffListsPolicyAndProposalChanges(t *testing.T) {
+	t.Parallel()
+	old := &lock.Lock{SchemaVersion: 1, Policies: "sha256:p1", Packages: []lock.Package{
+		{Name: "a", Source: "./a", Version: "1.0.0", Digest: "sha256:1", Proposals: []lock.Proposal{{Name: "no-root", Digest: "sha256:r1"}, {Name: "gone", Digest: "sha256:g"}}},
+	}}
+	updated := &lock.Lock{SchemaVersion: 1, Policies: "sha256:p2", Packages: []lock.Package{
+		{Name: "a", Source: "./a", Version: "1.0.0", Digest: "sha256:1", Proposals: []lock.Proposal{{Name: "no-root", Digest: "sha256:r2"}, {Name: "new", Digest: "sha256:n"}}},
+	}}
+	var got []string
+	for _, c := range lock.Diff(old, updated) {
+		got = append(got, c.String())
+	}
+	want := []string{
+		`the Policies of the workspace: policies changes from "sha256:p1" to "sha256:p2"`,
+		"policy proposal gone of Package a is removed",
+		"policy proposal new of Package a is added",
+		`policy proposal no-root of Package a: digest changes from "sha256:r1" to "sha256:r2"`,
+	}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("changes (-want +got):\n%s", diff)
+	}
+	data, err := lock.Encode(updated)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "policies: sha256:p2\n") || !strings.Contains(string(data), "proposals:\n") {
+		t.Errorf("encoded lock lacks the Policies:\n%s", data)
 	}
 }

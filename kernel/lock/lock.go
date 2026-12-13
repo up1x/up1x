@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 
 	"go.yaml.in/yaml/v4"
@@ -20,6 +21,7 @@ import (
 	"github.com/up1x/up1x/kernel/internal/atomicfile"
 	"github.com/up1x/up1x/kernel/internal/rootfile"
 	"github.com/up1x/up1x/kernel/packages"
+	"github.com/up1x/up1x/kernel/policy"
 	"github.com/up1x/up1x/kernel/schema"
 	"github.com/up1x/up1x/kernel/userconfig"
 	"github.com/up1x/up1x/kernel/value"
@@ -52,6 +54,9 @@ var lockSchema = sync.OnceValues(func() (*schema.Schema, error) {
 // Lock is what a workspace has installed.
 type Lock struct {
 	SchemaVersion int `json:"schemaVersion" yaml:"schemaVersion"`
+	// Policies is the digest of the Policies of the workspace, or empty
+	// when no set of Policies was given.
+	Policies string `json:"policies,omitzero" yaml:"policies,omitempty"`
 	// Packages are sorted by name.
 	Packages []Package `json:"packages,omitzero" yaml:"packages,omitempty"`
 }
@@ -69,6 +74,17 @@ type Package struct {
 	OfficialSource bool `json:"officialSource,omitzero" yaml:"officialSource,omitempty"`
 	// Definitions are sorted by name.
 	Definitions []Definition `json:"definitions,omitzero" yaml:"definitions,omitempty"`
+	// Proposals are the policy proposals of the Package that the root files
+	// refer to, sorted by name.
+	Proposals []Proposal `json:"proposals,omitzero" yaml:"proposals,omitempty"`
+}
+
+// Proposal is a policy proposal of an installed Package that the root files
+// refer to.
+type Proposal struct {
+	Name string `json:"name" yaml:"name"`
+	// Digest is the digest of the proposal.
+	Digest string `json:"digest" yaml:"digest"`
 }
 
 // Definition is a Definition of an installed Package.
@@ -79,9 +95,18 @@ type Definition struct {
 }
 
 // Compute returns the lock of the Packages pkgs, which Install has made the
-// catalog cat of.
-func Compute(cat *catalog.Catalog, pkgs []*packages.Package) *Lock {
+// catalog cat of, and of the Policies set loaded against it. A nil set
+// leaves the Policies out.
+func Compute(cat *catalog.Catalog, pkgs []*packages.Package, set *policy.Set) *Lock {
 	l := &Lock{SchemaVersion: SchemaVersion}
+	proposals := map[string][]Proposal{}
+	if set != nil {
+		l.Policies = set.Digest()
+		for ref, digest := range set.Proposals {
+			pkg, name, _ := strings.Cut(ref, "/")
+			proposals[pkg] = append(proposals[pkg], Proposal{Name: name, Digest: digest})
+		}
+	}
 	defs := map[*packages.Package][]Definition{}
 	for _, k := range cat.Kinds() {
 		if k.Package != nil {
@@ -96,6 +121,7 @@ func Compute(cat *catalog.Catalog, pkgs []*packages.Package) *Lock {
 			Digest:         p.Digest,
 			OfficialSource: cat.OfficialSource(p),
 			Definitions:    defs[p],
+			Proposals:      proposals[p.Name()],
 		})
 	}
 	l.sort()
@@ -107,6 +133,7 @@ func (l *Lock) sort() {
 	slices.SortFunc(l.Packages, func(a, b Package) int { return cmp.Compare(a.Name, b.Name) })
 	for i := range l.Packages {
 		slices.SortFunc(l.Packages[i].Definitions, func(a, b Definition) int { return cmp.Compare(a.Name, b.Name) })
+		slices.SortFunc(l.Packages[i].Proposals, func(a, b Proposal) int { return cmp.Compare(a.Name, b.Name) })
 	}
 }
 
@@ -185,6 +212,7 @@ func Encode(l *Lock) ([]byte, error) {
 	c.Packages = slices.Clone(l.Packages)
 	for i := range c.Packages {
 		c.Packages[i].Definitions = slices.Clone(c.Packages[i].Definitions)
+		c.Packages[i].Proposals = slices.Clone(c.Packages[i].Proposals)
 	}
 	c.sort()
 	var buf bytes.Buffer

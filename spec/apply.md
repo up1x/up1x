@@ -76,6 +76,84 @@ An apply returns its changes as described by
 their order, then one for each object it rendered again. `diff` is a JSON
 Patch (RFC 6902) of the effective spec.
 
+## Applying the workspace
+
+An apply of the workspace has the kernel read the root files itself, from
+the workspace it manages; a client never sends their content. One apply
+of a workspace runs at a time: the next waits for the store lease
+`workspace-apply`, held for one minute and renewed every 20 seconds while
+the apply runs, and then reads the files as they are. `up1x trust` takes
+the same lease.
+
+1. The kernel loads the root files, the file of the active layer and the
+   local Packages, installs them into a catalog, resolves the objects
+   written under shorthand keys and loads the Policies. Problems are
+   refused with `InvalidSpec` and listed in `data.details.problems` as
+   `{file, line, column, message}`.
+2. It computes the lock (see [`lock.md`](lock.md)) and compares it with
+   `up1x.lock`.
+3. A workspace that the user does not trust as it is now, with no trust
+   record or with a `up1x.lock` whose digest is not the one recorded, is
+   refused with `WorkspaceNotTrusted`, before any plugin runs, also when
+   it has no Package (see [`trust.md`](trust.md)).
+4. A locked apply whose lock would change is refused with
+   `LockOutdated`; `data.details.changes` describes each change in one
+   line. Nothing is stored.
+5. A lock that adds a Package or changes one (its source, version,
+   content, the schema of a Definition, or a policy proposal it refers
+   to) needs the user to confirm the install table, described by
+   [`install.schema.json`](install.schema.json). The apply returns the
+   table in `needsConfirmation` and stores nothing; the client shows it
+   and applies again with `confirm` set to its `digest`. A table that no
+   longer has that digest is returned again. An agent cannot confirm:
+   `AgentCannotTrust`. Removing a Package, or a change of the Policies of
+   the root files alone, needs no confirmation.
+6. In one transaction, the kernel stores each Package, its Definitions
+   (`status.origin: Package`, owned by the Package) and its Plugin;
+   applies the built-in objects of each Package for the security profile
+   of the Project, with the field manager `package/<name>` on behalf of
+   the owner; then applies the objects of the root files and of the active
+   layer with the field manager `up1x.yaml`. It records the active layer
+   in the status of the Project, `status.layer`: `{}` for no layer,
+   `{name}` for one.
+7. Once the transaction commits, it writes `up1x.lock` when it changed
+   and records the trust of the workspace with the new lock.
+
+A Package whose kinds still have objects that the built-in objects of
+the Package do not account for cannot be removed: `PackageInUse`, with
+`{package, objects}` in `data.details`.
+
+### Layers
+
+A store with no record of the active layer, for a workspace with layer
+files, is refused with `LayerRequired` until the apply names a layer or
+no layer. An apply that names neither keeps the recorded layer. A layer
+without a file is refused with `LayerNotFound`. Both list the layers of
+the workspace in `data.details.layers`.
+
+### What is no longer declared
+
+An object that the store holds and that neither the root files, the
+active layer nor the built-in objects of a Package declare any more:
+
+| First field manager | What happens |
+| --- | --- |
+| `up1x.yaml` | Pruned, reason `NotDeclared` |
+| `package/<name>` | Pruned, reason `NotBuiltIn`, such as a built-in object of another profile |
+| Any other | Kept; the root files take back the parts they own |
+
+An Overlay, Policy, Role or RoleBinding that is pruned is removed in the
+same transaction, since it acts on nothing outside the store. The other
+objects to prune are returned in `prune`, each with the parts that other
+field managers own, for their deletion through a Run.
+
+### Labels and Policies
+
+Each change of an object from a Package lists the labels it lost,
+`droppedLabels`, and the Policies whose `match` selected it by kind,
+name and labels before and no longer does, `unmatchedPolicies`, such as
+when the active layer changes.
+
 ## Errors
 
 | Code | Reason | When |
@@ -85,6 +163,12 @@ Patch (RFC 6902) of the effective spec.
 | -32010 | `ForceByAgent` | An agent forces |
 | -32018 | `FieldConflict` | Parts owned by other field managers; `data.details.conflicts` lists `{target, field, owner}`, `field` as a JSON Pointer such as `/spec/env` |
 | -32018 | `DeletionInProgress` | The name is held by an object being deleted; `data.details` holds `{target, run}` |
-| -32016 | `InvalidSpec` | An object that is not valid, or that is sent twice |
+| -32016 | `InvalidSpec` | An object that is not valid, or that is sent twice; root files or Packages with problems, listed in `data.details.problems` |
+| -32010 | `WorkspaceNotTrusted` | A workspace that the user does not trust as it is now |
+| -32010 | `AgentCannotTrust` | An agent trusts a workspace or confirms its Packages |
+| -32018 | `LockOutdated` | A locked apply whose lock would change; `data.details.changes` |
+| -32018 | `PackageInUse` | A Package removed while objects of its kinds exist; `data.details` holds `{package, objects}` |
+| -32016 | `LayerRequired` | No layer recorded and the workspace has layer files; `data.details.layers` |
+| -32016 | `LayerNotFound` | A layer without a file; `data.details.layers` |
 
 An apply that fails stores nothing.

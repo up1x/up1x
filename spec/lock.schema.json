@@ -9,6 +9,10 @@
       "const": 1,
       "description": "The version of the format of this file."
     },
+    "policies": {
+      "$ref": "#/$defs/digest",
+      "description": "The digest of the Policies of the workspace."
+    },
     "packages": {
       "type": "array",
       "description": "The installed Packages, sorted by name.",
@@ -50,6 +54,24 @@
                 "schema": {
                   "$ref": "#/$defs/digest",
                   "description": "The digest of the schema of the version of the Definition."
+                }
+              }
+            }
+          },
+          "proposals": {
+            "type": "array",
+            "description": "The policy proposals of the Package that the root files refer to, sorted by name.",
+            "items": {
+              "type": "object",
+              "required": ["name", "digest"],
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "description": "The name of the proposal."
+                },
+                "digest": {
+                  "$ref": "#/$defs/digest",
+                  "description": "The digest of the proposal."
                 }
               }
             }

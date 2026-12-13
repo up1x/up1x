@@ -257,25 +257,7 @@ func TestDiffMatchesItsSchema(t *testing.T) {
 	e := newEnv(t)
 	e.apply(root, upik, e.object("Host", "build", `{"image": "dev:1", "env": {"A": "1"}}`), e.object("Command", "deploy", `{"host": "host/build"}`))
 	res := e.apply(root, upik, e.object("Host", "build", `{"image": "dev:2", "workdir": "/src"}`), e.object("Command", "deploy", `{"host": "host/build"}`))
-	doc, err := value.Decode(spec.DiffSchema())
-	if err != nil {
-		t.Fatal(err)
-	}
-	s, err := schema.Compile(doc)
-	if err != nil {
-		t.Fatal(err)
-	}
-	data, err := json.Marshal(res)
-	if err != nil {
-		t.Fatal(err)
-	}
-	v, err := value.Decode(data)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Validate(v); err != nil {
-		t.Errorf("diff %s: %v", data, err)
-	}
+	matchesSchema(t, spec.DiffSchema(), res)
 	want := []apply.PatchOp{
 		{Op: "remove", Path: "/env"},
 		{Op: "replace", Path: "/image", Value: "dev:2"},
@@ -283,5 +265,30 @@ func TestDiffMatchesItsSchema(t *testing.T) {
 	}
 	if diff := cmp.Diff(want, res.Changes[0].Diff); diff != "" {
 		t.Errorf("diff of the Host (-want +got):\n%s", diff)
+	}
+}
+
+// matchesSchema checks that v, encoded as JSON, is valid against the JSON
+// Schema doc.
+func matchesSchema(t *testing.T, doc []byte, v any) {
+	t.Helper()
+	d, err := value.Decode(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := schema.Compile(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	val, err := value.Decode(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Validate(val); err != nil {
+		t.Errorf("%s: %v", data, err)
 	}
 }

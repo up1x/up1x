@@ -222,6 +222,33 @@ func (set *Set) matches(p *Policy, s Subject, req Request, allow bool) (bool, er
 	return set.when(p, s, req, allow)
 }
 
+// Selects returns the names of the Policies whose match selects an object
+// of the kind k named name with the labels: match.kinds, match.names and
+// match.labels, whatever the Run. It tells which Policies stop applying to
+// an object when its labels change.
+func (set *Set) Selects(k *catalog.Kind, name string, labels map[string]string) []string {
+	var out []string
+	for _, p := range set.Policies {
+		if len(p.kinds) > 0 && !slices.ContainsFunc(p.kinds, func(pk *catalog.Kind) bool { return kindMatches(pk, k) }) {
+			continue
+		}
+		if len(p.names) > 0 && !slices.ContainsFunc(p.names, func(t target) bool { return t.kind == k && t.name == name }) {
+			continue
+		}
+		matched := true
+		for key, v := range p.Spec.Match.Labels {
+			if got, ok := labels[key]; !ok || got != v {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			out = append(out, p.Name)
+		}
+	}
+	return out
+}
+
 // when evaluates the when of p. A value it cannot reach is an error, and so
 // is a decision that depends on a value not known yet.
 func (set *Set) when(p *Policy, s Subject, req Request, allow bool) (bool, error) {

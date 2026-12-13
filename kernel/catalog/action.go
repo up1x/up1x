@@ -99,6 +99,25 @@ func (k *Kind) Traits(action string, base kinds.Traits, self map[string]any) (ki
 	return out, nil
 }
 
+// MostTraits returns the heaviest traits that the action named action may
+// have for any object of the kind: base made heavier by every traitsWhen of
+// the action, whatever its condition, then by the traits that the root files
+// set for it. base is as Traits takes it.
+func (k *Kind) MostTraits(action string, base kinds.Traits) kinds.Traits {
+	out := base.Complete()
+	info := k.actions[action]
+	if info == nil {
+		return out
+	}
+	for _, c := range info.when {
+		out = out.Heavier(c.set)
+	}
+	for _, o := range info.overrides {
+		out = out.Heavier(o.Traits)
+	}
+	return out
+}
+
 // Agentic reports whether the action named action is agentic: its
 // Definition says so, or the root files add it.
 func (k *Kind) Agentic(action string) bool {
