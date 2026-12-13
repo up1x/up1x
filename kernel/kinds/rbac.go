@@ -13,7 +13,6 @@ const (
 	VerbRun     Verb = "run"
 	VerbApprove Verb = "approve"
 	VerbCancel  Verb = "cancel"
-	VerbUpdate  Verb = "update"
 	VerbAdopt   Verb = "adopt"
 	VerbUse     Verb = "use"
 )

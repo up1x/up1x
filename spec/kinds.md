@@ -52,7 +52,7 @@ and `plugin`/`plugins`.
   | `logs` | `stored`, `ephemeral` |
   | Policy `decision` | `allow`, `deny`, `require` |
   | Policy `match.surfaces` | `cli`, `tui`, `web`, `mcp`, `chat`, `event`, `orchestrator`, `controller` |
-  | Role `rules[].verbs` | `get`, `list`, `watch`, `apply`, `delete`, `run`, `approve`, `cancel`, `update`, `adopt`, `use` |
+  | Role `rules[].verbs` | `get`, `list`, `watch`, `apply`, `delete`, `run`, `approve`, `cancel`, `adopt`, `use` |
   | Project `profile`, Package `objects[].profiles` | `local`, `serve` |
   | `metadata.ownership` | `managed`, `observed` |
 

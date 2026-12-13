@@ -68,6 +68,7 @@ func TestClosedEnumsAndShapesAreChecked(t *testing.T) {
 		{"surface", manifest("Policy", "p", `{"decision": "deny", "match": {"surfaces": ["ssh"]}}`), "/spec/match/surfaces/0", "must be one of"},
 		{"decision", manifest("Policy", "p", `{"decision": "maybe"}`), "/spec/decision", "must be one of"},
 		{"verb", manifest("Role", "r", `{"rules": [{"kinds": ["example.dev/Thing"], "verbs": ["write"]}]}`), "/spec/rules/0/verbs/0", "must be one of"},
+		{"verb update", manifest("Role", "r", `{"rules": [{"kinds": ["example.dev/Thing"], "verbs": ["get", "update"]}]}`), "/spec/rules/0/verbs/1", "must be one of"},
 		{"effect", definition(`{"name": "a", "traits": {"effect": "delete"}}`), "/spec/actions/0/traits/effect", "must be one of"},
 		{"concurrency", definition(`{"name": "a", "concurrency": "global"}`), "/spec/actions/0/concurrency", "must be one of"},
 		{"profile", manifest("Project", "p", `{"profile": "strict"}`), "/spec/profile", "must be one of"},
