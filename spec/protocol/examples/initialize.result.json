@@ -1,0 +1,22 @@
+{
+  "protocolVersion": "1",
+  "capabilities": {
+    "someday": {
+      "x": 1
+    }
+  },
+  "roles": {
+    "kinds": [
+      "Service"
+    ],
+    "actions": true,
+    "controllers": [
+      "Service"
+    ],
+    "sources": []
+  },
+  "plugin": {
+    "name": "runtime",
+    "version": "0.1.3"
+  }
+}

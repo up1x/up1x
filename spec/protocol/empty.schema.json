@@ -1,0 +1,9 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "empty params or result",
+  "description": "The params or result of a method that carries nothing: initialized, $/health, shutdown, action/cancel's result.",
+  "type": "object",
+  "properties": {},
+  "required": [],
+  "additionalProperties": false
+}

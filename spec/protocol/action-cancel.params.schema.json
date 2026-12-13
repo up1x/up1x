@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "action/cancel params",
+  "description": "Asks the plugin to stop an action that is running. The plugin answers the action/invoke of the Run with an error whose reason is Cancelled once it has stopped.",
+  "type": "object",
+  "properties": {
+    "runToken": {
+      "type": "string",
+      "description": "The token of the Run, given in action/invoke. It works only on the instance it was given to and only while the Run is not final.",
+      "minLength": 22
+    },
+    "reason": {
+      "type": "string",
+      "description": "Why the kernel cancels: Cancelled or Timeout.",
+      "enum": [
+        "Cancelled",
+        "Timeout"
+      ]
+    }
+  },
+  "required": [
+    "runToken",
+    "reason"
+  ],
+  "additionalProperties": false
+}

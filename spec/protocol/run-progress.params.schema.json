@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "run/progress params",
+  "description": "Says how far a Run has come. Each notification replaces the previous one.",
+  "type": "object",
+  "properties": {
+    "runToken": {
+      "type": "string",
+      "description": "The token of the Run, given in action/invoke. It works only on the instance it was given to and only while the Run is not final.",
+      "minLength": 22
+    },
+    "message": {
+      "type": "string",
+      "description": "One line about what the action is doing."
+    },
+    "percent": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 100
+    }
+  },
+  "required": [
+    "runToken",
+    "message"
+  ],
+  "additionalProperties": false
+}

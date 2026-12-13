@@ -1,0 +1,7 @@
+{
+  "reason": "ImagePullFailed",
+  "retryable": true,
+  "details": {
+    "image": "web:1.2"
+  }
+}

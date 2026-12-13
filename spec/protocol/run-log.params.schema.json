@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "run/log params",
+  "description": "Adds text to the log of a Run.",
+  "type": "object",
+  "properties": {
+    "runToken": {
+      "type": "string",
+      "description": "The token of the Run, given in action/invoke. It works only on the instance it was given to and only while the Run is not final.",
+      "minLength": 22
+    },
+    "stream": {
+      "type": "string",
+      "description": "The stream the text belongs to.",
+      "enum": [
+        "stdout",
+        "stderr"
+      ]
+    },
+    "data": {
+      "type": "string",
+      "description": "The text, as written. It may end in the middle of a line."
+    }
+  },
+  "required": [
+    "runToken",
+    "stream",
+    "data"
+  ],
+  "additionalProperties": false
+}

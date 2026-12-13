@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "error data",
+  "description": "The data of every error up1x sends.",
+  "type": "object",
+  "properties": {
+    "reason": {
+      "type": "string",
+      "description": "Why, in CamelCase.",
+      "pattern": "^[A-Z][A-Za-z0-9]*$"
+    },
+    "retryable": {
+      "type": "boolean",
+      "description": "Whether the same call may succeed later."
+    },
+    "details": {
+      "description": "More about the error. Its form depends on the reason."
+    }
+  },
+  "required": [
+    "reason",
+    "retryable"
+  ],
+  "additionalProperties": false
+}

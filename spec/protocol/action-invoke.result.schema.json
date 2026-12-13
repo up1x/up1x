@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "action/invoke result",
+  "description": "The outcome of an action that succeeded.",
+  "type": "object",
+  "properties": {
+    "outputs": {
+      "type": "object",
+      "description": "The outputs of the action. Numbers must be safe integers or have a canonical form, or the Run fails with InvalidOutput; write other numbers as strings."
+    }
+  },
+  "required": [],
+  "additionalProperties": false
+}

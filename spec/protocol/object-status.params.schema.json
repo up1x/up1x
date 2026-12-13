@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "object/status params",
+  "description": "Writes the status of an object whose kind the plugin owns. The status is everything the plugin wants there: members it leaves out are removed. The kernel keeps status.results, status.convergedGeneration, status.ownership, status.deletionRequested and its own conditions, and refuses a status that sets them.",
+  "type": "object",
+  "properties": {
+    "runToken": {
+      "type": "string",
+      "description": "The token of the Run the write belongs to, if any.",
+      "minLength": 22
+    },
+    "object": {
+      "type": "object",
+      "description": "The object, by kind and name.",
+      "properties": {
+        "apiVersion": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "type": "string",
+          "minLength": 1
+        },
+        "namespace": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "apiVersion",
+        "kind",
+        "name"
+      ],
+      "additionalProperties": false
+    },
+    "status": {
+      "type": "object"
+    }
+  },
+  "required": [
+    "object",
+    "status"
+  ],
+  "additionalProperties": false
+}
