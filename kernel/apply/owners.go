@@ -1,0 +1,138 @@
+package apply
+
+import (
+	"maps"
+	"slices"
+	"strings"
+
+	"github.com/up1x/up1x/kernel/jcs"
+	"github.com/up1x/up1x/kernel/object"
+	"github.com/up1x/up1x/kernel/store"
+	"github.com/up1x/up1x/kernel/value"
+)
+
+// merge returns the declared object that results when the field manager m
+// applies in over the declared object cur, which is nil for a new object,
+// with the owners of its parts. Each part that m sends becomes m's unless
+// another field manager owns it: then the same value keeps its owner, and
+// another value is a conflict, or moves the part to m with force. Each part
+// that m owns and no longer sends is removed. The conflicts name the parts
+// by their JSON Pointers, without a target.
+func merge(cur *store.Record, in object.Object, m string, force bool) (object.Object, store.Owners, []Conflict, error) {
+	out := in
+	out.Metadata = object.Meta{Name: in.Metadata.Name, Namespace: in.Metadata.Namespace}
+	var owners store.Owners
+	var curSpec map[string]any
+	var curLabels, curAnnotations map[string]string
+	var curOwnership object.Ownership
+	if cur != nil {
+		out.Metadata = cur.Object.Metadata
+		owners = cur.Owners
+		curSpec = cur.Object.Spec
+		curLabels = cur.Object.Metadata.Labels
+		curAnnotations = cur.Object.Metadata.Annotations
+		curOwnership = cur.Object.Metadata.Ownership
+	} else {
+		owners.Object = m
+	}
+	var conflicts []Conflict
+	add := func(prefix string) func(string, string) {
+		return func(key, owner string) {
+			conflicts = append(conflicts, Conflict{Field: prefix + escape(key), Owner: owner})
+		}
+	}
+	var err error
+	out.Spec, owners.Spec, err = mergeMap(curSpec, owners.Spec, in.Spec, m, force, sameValue, add("/spec/"))
+	if err != nil {
+		return object.Object{}, store.Owners{}, nil, err
+	}
+	out.Metadata.Labels, owners.Labels, _ = mergeMap(curLabels, owners.Labels, in.Metadata.Labels, m, force, sameString, add("/metadata/labels/"))
+	out.Metadata.Annotations, owners.Annotations, _ = mergeMap(curAnnotations, owners.Annotations, in.Metadata.Annotations, m, force, sameString, add("/metadata/annotations/"))
+
+	// metadata.ownership is one part, sent when it is set.
+	switch o := owners.Ownership; {
+	case in.Metadata.Ownership == "":
+		if o == m {
+			out.Metadata.Ownership, owners.Ownership = "", ""
+		}
+	case o == "" || o == m || force:
+		out.Metadata.Ownership, owners.Ownership = in.Metadata.Ownership, m
+	case effectiveOwnership(curOwnership) != effectiveOwnership(in.Metadata.Ownership):
+		conflicts = append(conflicts, Conflict{Field: "/metadata/ownership", Owner: o})
+	}
+	return out, owners, conflicts, nil
+}
+
+// mergeMap merges the entries in that the field manager m sends into cur,
+// whose entries owners owns, as merge does, and calls conflict for each
+// entry that another field manager owns with another value.
+func mergeMap[V any](cur map[string]V, owners map[string]string, in map[string]V, m string, force bool, same func(a, b V) (bool, error), conflict func(key, owner string)) (map[string]V, map[string]string, error) {
+	out := maps.Clone(cur)
+	own := maps.Clone(owners)
+	if out == nil {
+		out = map[string]V{}
+	}
+	if own == nil {
+		own = map[string]string{}
+	}
+	for _, k := range slices.Sorted(maps.Keys(in)) {
+		v := in[k]
+		o := own[k]
+		old, exists := cur[k]
+		if o != "" && o != m && exists && !force {
+			eq, err := same(old, v)
+			if err != nil {
+				return nil, nil, err
+			}
+			if !eq {
+				conflict(k, o)
+			}
+			continue
+		}
+		out[k] = v
+		own[k] = m
+	}
+	for k, o := range own {
+		if _, sent := in[k]; o == m && !sent {
+			delete(out, k)
+			delete(own, k)
+		}
+	}
+	if len(out) == 0 {
+		out = nil
+	}
+	if len(own) == 0 {
+		own = nil
+	}
+	return out, own, nil
+}
+
+func effectiveOwnership(o object.Ownership) object.Ownership {
+	if o == "" {
+		return object.Managed
+	}
+	return o
+}
+
+// sameValue reports whether a and b, values of the value model, are the
+// same value, numbers compared by value.
+func sameValue(a, b any) (bool, error) {
+	da, err := jcs.Digest(value.Clone(a))
+	if err != nil {
+		return false, err
+	}
+	db, err := jcs.Digest(value.Clone(b))
+	if err != nil {
+		return false, err
+	}
+	return da == db, nil
+}
+
+func sameString(a, b string) (bool, error) {
+	return a == b, nil
+}
+
+// escape escapes a token of a JSON Pointer, as RFC 6901 says.
+func escape(tok string) string {
+	return strings.ReplaceAll(strings.ReplaceAll(tok, "~", "~0"), "/", "~1")
+}

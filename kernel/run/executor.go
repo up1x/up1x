@@ -1,0 +1,1007 @@
+package run
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"maps"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/up1x/up1x/kernel/catalog"
+	"github.com/up1x/up1x/kernel/jsonrpc"
+	"github.com/up1x/up1x/kernel/kinds"
+	"github.com/up1x/up1x/kernel/object"
+	"github.com/up1x/up1x/kernel/plugin"
+	"github.com/up1x/up1x/kernel/policy"
+	"github.com/up1x/up1x/kernel/principal"
+	"github.com/up1x/up1x/kernel/render"
+	"github.com/up1x/up1x/kernel/store"
+)
+
+// Defaults of an Executor.
+const (
+	// DefaultLockWait is how long a Run waits for its lease before it
+	// fails.
+	DefaultLockWait = 5 * time.Minute
+	// DefaultTick is how often the Executor looks at the Runs that wait.
+	DefaultTick = time.Second
+	// DefaultKillWait is how long the Executor waits, when it starts, for
+	// the plugin processes of a previous kernel to die.
+	DefaultKillWait = 5 * time.Second
+	// PruneEvery is how often finished Runs past their retention go.
+	PruneEvery = time.Hour
+)
+
+// Reasons of Runs that the Executor ends.
+const (
+	// ReasonRootNotSupported fails a Run of an action that needs root.
+	ReasonRootNotSupported = "RootNotSupported"
+	// ReasonPluginNotStarted fails a Run whose plugin could not be
+	// started; nothing was invoked.
+	ReasonPluginNotStarted = "PluginNotStarted"
+	// ReasonFinished refuses to cancel a Run that has ended.
+	ReasonFinished = "Finished"
+	// ReasonNotCancellable refuses to cancel an Unknown Run, whose outcome
+	// the kernel has not resolved yet.
+	ReasonNotCancellable = "NotCancellable"
+)
+
+// StatusDeletionRequested is the member of the status of an object that
+// names the Run that deletes it.
+const StatusDeletionRequested = "deletionRequested"
+
+// HolderPrefix starts the holder of the lease a Run takes, which is
+// followed by the name of the Run.
+const HolderPrefix = "run/"
+
+// Env is what the Executor judges Runs by and computes their digests with,
+// as the kernel has the workspace loaded now.
+type Env struct {
+	// Policies are the Policies. Runs must be created with their digest.
+	Policies *policy.Set
+	// Render renders a stored object with the store as it is now.
+	Render func(ctx context.Context, rec store.Record) (*render.Result, error)
+	// Owner is the name of the owner in local mode.
+	Owner string
+	// Catalog holds the kinds of the objects that Runs wait for.
+	Catalog *catalog.Catalog
+}
+
+// SettleFunc writes the outcome of the Run c, a step of the lifecycle of
+// its target that has ended, into its target within tx, and returns the
+// Runs that it made, for the Executor to take up.
+type SettleFunc func(ctx context.Context, tx *store.Tx, c Created) ([]string, error)
+
+// EnvFunc returns the Env for the store as tx sees it.
+type EnvFunc func(ctx context.Context, tx *store.Tx) (Env, error)
+
+// ExecutorOptions configure an Executor.
+type ExecutorOptions struct {
+	Store   *store.Store
+	Invoker *Invoker
+	Env     EnvFunc
+	// Settle writes the outcome of each Run of the lifecycle of an object
+	// once it ends. Nil writes nothing.
+	Settle SettleFunc
+	Now    func() time.Time
+	Logger *slog.Logger
+	// LockWait, Tick and KillWait default to DefaultLockWait, DefaultTick
+	// and DefaultKillWait.
+	LockWait time.Duration
+	Tick     time.Duration
+	KillWait time.Duration
+}
+
+// Executor moves Runs from Pending to a final phase: it judges each one by
+// Policy once, waits for its Inputs, takes its lease, checks its digest
+// again, and invokes it. It also cancels Runs, recovers those that a
+// previous kernel left, and prunes finished ones.
+type Executor struct {
+	opts ExecutorOptions
+	wake chan struct{}
+
+	mu sync.Mutex
+	// active holds the Runs that have not ended, as last seen.
+	active   map[string]State
+	inflight map[string]bool
+	// notBefore holds when a Run that waits for a backoff may go on.
+	notBefore map[string]time.Time
+	// unsettled holds the Runs that ended and whose outcome Settle has
+	// not written yet.
+	unsettled map[string]bool
+	lastPrune time.Time
+
+	invokes sync.WaitGroup
+}
+
+// NewExecutor returns an Executor.
+func NewExecutor(opts ExecutorOptions) *Executor {
+	if opts.Now == nil {
+		opts.Now = time.Now
+	}
+	if opts.Logger == nil {
+		opts.Logger = slog.New(slog.DiscardHandler)
+	}
+	if opts.LockWait == 0 {
+		opts.LockWait = DefaultLockWait
+	}
+	if opts.Tick == 0 {
+		opts.Tick = DefaultTick
+	}
+	if opts.KillWait == 0 {
+		opts.KillWait = DefaultKillWait
+	}
+	return &Executor{
+		opts: opts, wake: make(chan struct{}, 1),
+		active: map[string]State{}, inflight: map[string]bool{}, notBefore: map[string]time.Time{}, unsettled: map[string]bool{},
+	}
+}
+
+// Run recovers the Runs that a previous kernel left, then moves Runs on
+// until ctx ends. It then waits for the invokes under way, whose outcome
+// becomes unknown.
+func (x *Executor) Run(ctx context.Context) error {
+	if err := x.Recover(ctx); err != nil {
+		if ctx.Err() != nil {
+			// Stopped before it began.
+			return nil
+		}
+		return err
+	}
+	defer x.invokes.Wait()
+	t := time.NewTicker(x.opts.Tick)
+	defer t.Stop()
+	for {
+		x.Sweep(ctx)
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-t.C:
+		case <-x.wake:
+		}
+	}
+}
+
+// Recover kills the plugin processes that a previous kernel left, makes
+// its Running Runs Unknown and resolves them, and takes up every Run that
+// has not ended.
+func (x *Executor) Recover(ctx context.Context) error {
+	if _, err := plugin.KillLeftovers(ctx, x.opts.Store, x.opts.KillWait); err != nil {
+		return err
+	}
+	now := x.opts.Now()
+	err := x.opts.Store.Tx(ctx, func(tx *store.Tx) error {
+		opts := store.ListOptions{APIVersion: kinds.APIVersion, Kind: kinds.Run}
+		for {
+			page, err := tx.List(ctx, opts)
+			if err != nil {
+				return fmt.Errorf("list runs: %w", err)
+			}
+			for _, rec := range page.Items {
+				if err := x.recoverRun(ctx, tx, rec, now); err != nil {
+					return err
+				}
+			}
+			if page.Continue == "" {
+				return nil
+			}
+			opts.Continue = page.Continue
+		}
+	})
+	if err != nil {
+		return fmt.Errorf("recover runs: %w", err)
+	}
+	return nil
+}
+
+// recoverRun takes up the Run of rec, left by a previous kernel: a Run
+// that was Running becomes Unknown and is resolved.
+func (x *Executor) recoverRun(ctx context.Context, tx *store.Tx, rec store.Record, now time.Time) error {
+	c, err := Decode(rec)
+	if err != nil {
+		return err
+	}
+	if c.Status.Phase.Final() {
+		if c.Unsettled() {
+			x.see(c, now)
+		}
+		return nil
+	}
+	if c.Status.Phase == kinds.PhaseRunning {
+		if err := c.Advance(Lost, "", "the kernel stopped during the invoke", now); err != nil {
+			return err
+		}
+	}
+	if c.Status.Phase == kinds.PhaseUnknown {
+		if err := ResolveUnknown(ctx, tx, &c, now); err != nil {
+			return err
+		}
+	}
+	x.see(c, now)
+	return nil
+}
+
+// Submit tells the Executor about a Run that was created, or whose Inputs
+// were answered.
+func (x *Executor) Submit(name string) {
+	x.mu.Lock()
+	if _, ok := x.active[name]; !ok {
+		x.active[name] = State{Phase: kinds.PhasePending}
+	}
+	x.mu.Unlock()
+	select {
+	case x.wake <- struct{}{}:
+	default:
+	}
+}
+
+// Busy reports whether a Run keeps the kernel alive: one that is Pending,
+// Running, or Unknown. A Run that waits only for a person does not.
+func (x *Executor) Busy() bool {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if len(x.inflight) > 0 {
+		return true
+	}
+	for _, s := range x.active {
+		switch s.Phase {
+		case kinds.PhasePending, kinds.PhaseRunning, kinds.PhaseUnknown:
+			return true
+		default:
+		}
+	}
+	return false
+}
+
+// Sweep moves every Run that has not ended as far as it can go now, lets
+// Inputs past their time expire, and prunes finished Runs once in a while.
+func (x *Executor) Sweep(ctx context.Context) {
+	now := x.opts.Now()
+	if err := x.opts.Store.Tx(ctx, func(tx *store.Tx) error {
+		_, err := ExpireInputs(ctx, tx, now)
+		return err
+	}); err != nil {
+		x.opts.Logger.ErrorContext(ctx, "expire inputs", "err", err)
+	}
+	if now.Sub(x.lastPrune) >= PruneEvery {
+		if err := x.opts.Store.Tx(ctx, func(tx *store.Tx) error {
+			_, err := PruneRuns(ctx, tx, now)
+			return err
+		}); err != nil {
+			x.opts.Logger.ErrorContext(ctx, "prune runs", "err", err)
+		} else {
+			x.lastPrune = now
+		}
+	}
+	x.mu.Lock()
+	ended := slices.Sorted(maps.Keys(x.unsettled))
+	x.mu.Unlock()
+	for _, name := range ended {
+		if err := x.settle(ctx, name); err != nil && ctx.Err() == nil {
+			x.opts.Logger.ErrorContext(ctx, "settle run", "run", name, "err", err)
+		}
+	}
+	x.mu.Lock()
+	names := make([]string, 0, len(x.active))
+	for name := range x.active {
+		names = append(names, name)
+	}
+	x.mu.Unlock()
+	slices.Sort(names)
+	for _, name := range names {
+		if ctx.Err() != nil {
+			return
+		}
+		if err := x.step(ctx, name); err != nil {
+			x.opts.Logger.ErrorContext(ctx, "move run on", "run", name, "err", err)
+		}
+	}
+}
+
+// see records where the Run c stands.
+func (x *Executor) see(c Created, now time.Time) {
+	name := c.Record.Object.Metadata.Name
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if c.Status.Phase.Final() {
+		delete(x.active, name)
+		delete(x.notBefore, name)
+		if c.Unsettled() {
+			x.unsettled[name] = true
+		}
+		return
+	}
+	x.active[name] = StateOf(c.Status)
+	if c.Status.Phase == kinds.PhaseRunning && c.Status.Attempt > 1 && x.notBefore[name].IsZero() {
+		x.notBefore[name] = now.Add(RetryBackoff(c.Status.Attempt))
+	}
+}
+
+// waits reports whether the Run named name is being invoked, or waits for
+// a backoff at now.
+func (x *Executor) waits(name string, now time.Time) bool {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	return x.inflight[name] || now.Before(x.notBefore[name])
+}
+
+func (x *Executor) step(ctx context.Context, name string) error {
+	now := x.opts.Now()
+	if x.waits(name, now) {
+		return nil
+	}
+	var c Created
+	if err := x.opts.Store.Tx(ctx, func(tx *store.Tx) error {
+		var err error
+		c, err = Get(ctx, tx, name)
+		return err
+	}); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			x.mu.Lock()
+			delete(x.active, name)
+			x.mu.Unlock()
+			return nil
+		}
+		return err
+	}
+	x.see(c, now)
+	s := StateOf(c.Status)
+	var err error
+	switch {
+	case s.Phase == kinds.PhasePending && s.Condition == WaitingForRefs:
+		err = x.refs(ctx, name)
+	case s.Phase == kinds.PhasePending && s.Condition == "":
+		err = x.judge(ctx, name)
+	case s.Phase == kinds.PhasePending && s.Condition == WaitingForLock:
+		err = x.start(ctx, name)
+	case s.Phase == kinds.PhaseRunning:
+		x.invoke(ctx, name)
+		return nil
+	default:
+		return nil
+	}
+	return errors.Join(err, x.refresh(ctx, name))
+}
+
+// refresh records where the Run named name stands in the store.
+func (x *Executor) refresh(ctx context.Context, name string) error {
+	return x.opts.Store.Tx(ctx, func(tx *store.Tx) error {
+		c, err := Get(ctx, tx, name)
+		if err != nil {
+			return err
+		}
+		x.see(c, x.opts.Now())
+		return nil
+	})
+}
+
+// view is a Run with what judging it and checking its digest need.
+type view struct {
+	env     Env
+	rec     store.Record
+	res     *render.Result
+	digest  string
+	subject Subject
+	// changed explains why the digest of the Run cannot be computed again
+	// or differs, when it does.
+	changed string
+}
+
+// look reads the target of c and computes the digest of c again.
+func (x *Executor) look(ctx context.Context, tx *store.Tx, c Created) (view, error) {
+	env, err := x.opts.Env(ctx, tx)
+	if err != nil {
+		return view{}, err
+	}
+	v := view{env: env}
+	ref := c.Spec.Target
+	rec, err := tx.Get(ctx, object.Key{APIVersion: ref.APIVersion, Kind: ref.Kind, Namespace: object.DefaultNamespace, Name: ref.Name})
+	switch {
+	case errors.Is(err, store.ErrNotFound) || (err == nil && rec.Object.Metadata.UID != ref.UID):
+		v.changed = fmt.Sprintf("%s %s is gone", ref.Kind, ref.Name)
+		return v, nil
+	case err != nil:
+		return view{}, fmt.Errorf("read target of run %s: %w", c.Record.Object.Metadata.Name, err)
+	}
+	v.rec = rec
+	res, err := env.Render(ctx, rec)
+	if err != nil {
+		v.changed = fmt.Sprintf("%s %s does not render: %v", ref.Kind, ref.Name, err)
+		return v, nil
+	}
+	v.res = res
+	if v.subject, err = SubjectOf(rec, res, c.Spec.Action, c.Spec.Inputs, env.Policies.Digest()); err != nil {
+		v.changed = err.Error()
+		return v, nil
+	}
+	if v.digest, err = v.subject.Digest(); err != nil {
+		return view{}, err
+	}
+	if v.digest != c.Status.Digest {
+		v.changed = "what the Run was judged by changed"
+	}
+	return v, nil
+}
+
+// stale makes c Stale for v.changed, with its Pending Inputs.
+func stale(ctx context.Context, tx *store.Tx, c *Created, v view, now time.Time) error {
+	if v.digest != "" {
+		_, err := CheckDigest(ctx, tx, c, v.digest, now)
+		return err
+	}
+	if err := c.Advance(DigestChanged, "", v.changed, now); err != nil {
+		return err
+	}
+	if err := staleInputs(ctx, tx, c.Record.Object.Metadata.Name); err != nil {
+		return err
+	}
+	return c.Save(ctx, tx)
+}
+
+// judge judges the Pending Run named name by Policy once. An approval of
+// an action with a dry run is about the plan the plugin gives for it;
+// asking for that plan happens outside a transaction, and the Run is then
+// judged again against what it sees then.
+func (x *Executor) judge(ctx context.Context, name string) error {
+	var needDiff bool
+	err := x.opts.Store.Tx(ctx, func(tx *store.Tx) error {
+		var err error
+		needDiff, err = x.judgeIn(ctx, tx, name, nil, false)
+		return err
+	})
+	if err != nil || !needDiff {
+		return err
+	}
+	plan, planErr := x.opts.Invoker.Plan(ctx, name)
+	if be, ok := errors.AsType[*plugin.BackoffError](planErr); ok {
+		x.mu.Lock()
+		x.notBefore[name] = be.Until
+		x.mu.Unlock()
+		return nil
+	}
+	return x.opts.Store.Tx(ctx, func(tx *store.Tx) error {
+		if planErr != nil {
+			return x.failDiff(ctx, tx, name, planErr)
+		}
+		_, err := x.judgeIn(ctx, tx, name, plan, true)
+		return err
+	})
+}
+
+// judgeIn judges the Run named name within tx. With withDiff, plan is the
+// diff of its approval; without, a Run whose approval needs one is left
+// as it is, and judgeIn reports that it does.
+func (x *Executor) judgeIn(ctx context.Context, tx *store.Tx, name string, plan map[string]any, withDiff bool) (bool, error) {
+	now := x.opts.Now()
+	c, err := Get(ctx, tx, name)
+	if err != nil {
+		return false, err
+	}
+	if s := StateOf(c.Status); s.Phase != kinds.PhasePending || s.Condition != "" {
+		return false, nil
+	}
+	v, err := x.look(ctx, tx, c)
+	if err != nil {
+		return false, err
+	}
+	if v.changed != "" {
+		return false, stale(ctx, tx, &c, v, now)
+	}
+	if msg, reason := notSupported(c, v.res.Kind); msg != "" {
+		if err := c.Advance(NotSupported, "", msg, now); err != nil {
+			return false, err
+		}
+		if reason != "" {
+			c.Status.Error.Reason = reason
+		}
+		return false, c.Save(ctx, tx)
+	}
+	pd, err := x.evaluate(c, v)
+	if err != nil {
+		if _, ok := errors.AsType[*policy.Error](err); !ok {
+			return false, err
+		}
+	}
+	needsDiff := !c.Spec.DryRun && c.Status.Traits.DryRun != nil && *c.Status.Traits.DryRun
+	switch {
+	case pd.Denied || len(pd.Obligations) == 0:
+	case needsDiff && !withDiff:
+		return true, nil
+	case !needsDiff:
+		if plan, err = Summary(c, c.Status.Traits, v.subject.Refs); err != nil {
+			return false, err
+		}
+	default:
+	}
+	_, err = Judge(ctx, tx, &c, pd, plan, now)
+	return false, err
+}
+
+// evaluate judges the Run c, whose target v holds, by Policy.
+func (x *Executor) evaluate(c Created, v view) (policy.Decision, error) {
+	s, err := policy.SubjectOf(policy.Target{Object: v.rec.Object, Result: v.res, DeclaredBy: v.rec.Owners.Object}, c.Spec.Action, c.Spec.Implements)
+	if err != nil {
+		return policy.Decision{}, err
+	}
+	p, err := principal.Parse(c.Spec.Principal)
+	if err != nil {
+		return policy.Decision{}, fmt.Errorf("judge run %s: %w", c.Record.Object.Metadata.Name, err)
+	}
+	surface, err := principal.ParseSurface(c.Spec.Surface)
+	if err != nil {
+		return policy.Decision{}, fmt.Errorf("judge run %s: %w", c.Record.Object.Metadata.Name, err)
+	}
+	return v.env.Policies.Evaluate(s, policy.Request{
+		Principal: p, Surface: surface, Owner: v.env.Owner, DryRun: c.Spec.DryRun,
+		Inputs: c.Spec.Inputs, Depth: c.Spec.Depth, CreatedBy: c.Spec.CreatedBy, OnBehalfOf: c.Spec.OnBehalfOf,
+	})
+}
+
+// notSupported returns why the kernel cannot run c on an object of kind k
+// yet, with a reason more precise than NotSupported if it has one, or an
+// empty message.
+func notSupported(c Created, k *catalog.Kind) (msg, reason string) {
+	if k.Spec == nil || k.Spec.Owner.Plugin == "" {
+		return fmt.Sprintf("running %s of %s, which no plugin runs, is not supported yet", c.Spec.Action, k.Name()), ""
+	}
+	if !c.Spec.DryRun && c.Status.Traits.Complete().Privilege == kinds.PrivilegeRoot {
+		return fmt.Sprintf("%s of %s needs root, which is not supported yet", c.Spec.Action, k.Name()), ReasonRootNotSupported
+	}
+	return "", ""
+}
+
+// failDiff fails the Run named name, Pending, whose plugin did not give the
+// diff of its approval: no Input is made.
+func (x *Executor) failDiff(ctx context.Context, tx *store.Tx, name string, planErr error) error {
+	now := x.opts.Now()
+	c, err := Get(ctx, tx, name)
+	if err != nil {
+		return err
+	}
+	if s := StateOf(c.Status); s.Phase != kinds.PhasePending || s.Condition != "" {
+		return nil
+	}
+	code, reason, msg := 0, ReasonPluginError, "the plugin gave no diff for the approval: "+planErr.Error()
+	if e, ok := errors.AsType[*jsonrpc.Error](planErr); ok {
+		code = int(e.Code)
+		if e.Data != nil && e.Data.Reason != "" {
+			reason = e.Data.Reason
+		}
+	}
+	if e, ok := errors.AsType[*Error](planErr); ok {
+		code, reason = e.Code, e.Reason
+	}
+	if _, ok := errors.AsType[*StartError](planErr); ok {
+		reason = ReasonPluginNotStarted
+	}
+	if err := c.Advance(PlanFailed, "", msg, now); err != nil {
+		return err
+	}
+	c.Status.Error.Code, c.Status.Error.Reason = code, reason
+	return c.Save(ctx, tx)
+}
+
+// start takes the lease of the Run named name, which waits for it, checks
+// its digest again, and starts it.
+func (x *Executor) start(ctx context.Context, name string) error {
+	now := x.opts.Now()
+	started := false
+	err := x.opts.Store.Tx(ctx, func(tx *store.Tx) error {
+		c, err := Get(ctx, tx, name)
+		if err != nil {
+			return err
+		}
+		if s := StateOf(c.Status); s.Phase != kinds.PhasePending || s.Condition != WaitingForLock {
+			return nil
+		}
+		v, err := x.look(ctx, tx, c)
+		if err != nil {
+			return err
+		}
+		if v.changed != "" {
+			return stale(ctx, tx, &c, v, now)
+		}
+		deleting := c.Lifecycle() == LifecycleDelete && !c.Spec.DryRun
+		if marked, _ := v.rec.Object.Status[StatusDeletionRequested].(string); deleting && marked != name {
+			if err := c.Advance(Redeclared, LifecycleDelete, "the object is declared again", now); err != nil {
+				return err
+			}
+			return c.Save(ctx, tx)
+		}
+		lease, ok, err := x.take(ctx, tx, &c, v.res.Kind, now)
+		if err != nil || !ok {
+			return err
+		}
+		if deleting {
+			if err := markDeleting(ctx, tx, v.rec, now); err != nil {
+				return err
+			}
+		}
+		if err := Begin(ctx, tx, &c, lease, now); err != nil {
+			return err
+		}
+		started = true
+		x.see(c, now)
+		return nil
+	})
+	if err == nil && started {
+		x.invoke(ctx, name)
+	}
+	return err
+}
+
+// take takes the lease that c needs on its target, of kind k, if any, and
+// reports whether c may start. A Run that may not start yet, or never, is
+// written as it is then.
+func (x *Executor) take(ctx context.Context, tx *store.Tx, c *Created, k *catalog.Kind, now time.Time) (*store.Lease, bool, error) {
+	key, check := leaseOf(*c, k)
+	switch {
+	case key != "":
+		l, err := tx.Acquire(ctx, key, HolderPrefix+c.Record.Object.Metadata.Name, 0)
+		if le, ok := errors.AsType[*store.LockedError](err); ok {
+			return nil, false, x.locked(ctx, tx, c, le.Holder, now)
+		}
+		if err != nil {
+			return nil, false, err
+		}
+		return &l, true, nil
+	case check:
+		busy, by, err := lifecycleHeld(ctx, tx, *c, k)
+		if err != nil || !busy {
+			return nil, err == nil, err
+		}
+		msg := fmt.Sprintf("%s %s is held by the %s Run %s", c.Spec.Target.Kind, c.Spec.Target.Name, by.Spec.Action, by.Record.Object.Metadata.Name)
+		if err := c.Advance(LockTimeout, "", msg, now); err != nil {
+			return nil, false, err
+		}
+		return nil, false, c.Save(ctx, tx)
+	default:
+		return nil, true, nil
+	}
+}
+
+// locked fails c once it has waited for its lease, held by holder, for
+// longer than the Executor waits.
+func (x *Executor) locked(ctx context.Context, tx *store.Tx, c *Created, holder string, now time.Time) error {
+	since := conditionTime(c.Status, WaitingForLock)
+	if since.IsZero() || now.Sub(since) < x.opts.LockWait {
+		return nil
+	}
+	msg := fmt.Sprintf("waited %s for the lease on %s %s, held by %s", x.opts.LockWait, c.Spec.Target.Kind, c.Spec.Target.Name, holder)
+	if err := c.Advance(LockTimeout, "", msg, now); err != nil {
+		return err
+	}
+	return c.Save(ctx, tx)
+}
+
+// leaseOf returns the key of the lease that c takes on an object of kind
+// k, or an empty key for a Run that takes none, and then whether it must
+// not run while a Run of the lifecycle of the object holds it.
+//
+// A step of the lifecycle always takes the lease on its object. Another
+// Run that writes takes the one its concurrency names: on the object, on
+// the kind, or none. A dry run and a Run that only reads take none.
+func leaseOf(c Created, k *catalog.Kind) (store.LeaseKey, bool) {
+	if c.Spec.DryRun {
+		return "", false
+	}
+	if isLifecycle(c.Spec.Action, k) {
+		return store.ObjectKey(c.Spec.Target.UID), false
+	}
+	if c.Status.Traits.Complete().Effect != kinds.EffectWrite {
+		return "", false
+	}
+	conc := kinds.ConcurrencyObject
+	if a := k.Action(c.Spec.Action); a != nil {
+		conc = a.ConcurrencyOrDefault()
+	}
+	switch conc {
+	case kinds.ConcurrencyKind:
+		return store.KindKey(k.Group, k.Names.Kind), false
+	case kinds.ConcurrencyNone:
+		return "", true
+	default:
+		return store.ObjectKey(c.Spec.Target.UID), false
+	}
+}
+
+func isLifecycle(action string, k *catalog.Kind) bool {
+	if k.Spec == nil {
+		return false
+	}
+	lc := k.Spec.Lifecycle
+	return action != "" && (action == lc.Converge || action == lc.Delete || action == lc.Adopt)
+}
+
+// lifecycleHeld reports whether a Run of the lifecycle of the target of c,
+// of kind k, holds the lease on it, and which.
+func lifecycleHeld(ctx context.Context, tx *store.Tx, c Created, k *catalog.Kind) (bool, Created, error) {
+	l, ok, err := tx.Lease(ctx, store.ObjectKey(c.Spec.Target.UID))
+	if err != nil || !ok {
+		return false, Created{}, err
+	}
+	name, isRun := strings.CutPrefix(l.Holder, HolderPrefix)
+	if !isRun {
+		return false, Created{}, nil
+	}
+	by, err := Get(ctx, tx, name)
+	if errors.Is(err, store.ErrNotFound) {
+		return false, Created{}, nil
+	}
+	if err != nil {
+		return false, Created{}, err
+	}
+	return isLifecycle(by.Spec.Action, k), by, nil
+}
+
+// conditionTime returns when the condition typ of st was set, or zero.
+func conditionTime(st kinds.RunStatus, typ string) time.Time {
+	for _, c := range st.Conditions {
+		m, _ := c.(map[string]any)
+		if m["type"] != typ {
+			continue
+		}
+		s, _ := m["lastTransitionTime"].(string)
+		t, err := time.Parse(time.RFC3339Nano, s)
+		if err == nil {
+			return t
+		}
+	}
+	return time.Time{}
+}
+
+// invoke invokes the Running Run named name in the background, unless it
+// is being invoked already.
+func (x *Executor) invoke(ctx context.Context, name string) {
+	x.mu.Lock()
+	if x.inflight[name] {
+		x.mu.Unlock()
+		return
+	}
+	x.inflight[name] = true
+	delete(x.notBefore, name)
+	x.mu.Unlock()
+	x.invokes.Go(func() {
+		defer func() {
+			x.mu.Lock()
+			delete(x.inflight, name)
+			x.mu.Unlock()
+			x.Submit(name)
+		}()
+		c, err := x.opts.Invoker.Invoke(ctx, name)
+		now := x.opts.Now()
+		if se, ok := errors.AsType[*StartError](err); ok {
+			if be, ok := errors.AsType[*plugin.BackoffError](se); ok {
+				x.mu.Lock()
+				x.notBefore[name] = be.Until
+				x.mu.Unlock()
+				return
+			}
+			err = x.failStart(ctx, name, se)
+		}
+		if err != nil {
+			if ctx.Err() == nil {
+				x.opts.Logger.ErrorContext(ctx, "invoke run", "run", name, "err", err)
+				x.mu.Lock()
+				x.notBefore[name] = now.Add(x.opts.Tick)
+				x.mu.Unlock()
+			}
+			return
+		}
+		x.see(c, now)
+	})
+}
+
+// failStart fails the Running Run named name, whose plugin could not be
+// started.
+func (x *Executor) failStart(ctx context.Context, name string, se *StartError) error {
+	return x.opts.Store.Tx(ctx, func(tx *store.Tx) error {
+		c, err := Get(ctx, tx, name)
+		if err != nil || c.Status.Phase != kinds.PhaseRunning {
+			return err
+		}
+		if err := c.Advance(Failed, "", "the plugin could not be started: "+se.Err.Error(), x.opts.Now()); err != nil {
+			return err
+		}
+		c.Status.Error.Reason = ReasonPluginNotStarted
+		return c.Save(ctx, tx)
+	})
+}
+
+// Cancel cancels the Run named name. A Run that is Pending, AwaitingInput,
+// or Running between attempts becomes Cancelled, and its Inputs can no
+// longer be answered. A Run being invoked is asked to stop, and ends
+// Cancelled, or Unknown when its plugin had to be killed. A Run that has
+// ended is not changed: that is a conflict. Cancel returns the Run as it
+// stands afterwards.
+func (x *Executor) Cancel(ctx context.Context, name string) (Created, error) {
+	var c Created
+	err := x.opts.Store.Tx(ctx, func(tx *store.Tx) error {
+		var err error
+		c, err = Get(ctx, tx, name)
+		return err
+	})
+	if err != nil {
+		return Created{}, err
+	}
+	if c.Status.Phase.Final() {
+		return c, errorf(CodeConflict, ReasonFinished, "run %s is %s already", name, c.Status.Phase)
+	}
+	_, err = x.opts.Invoker.Stop(ctx, name, func() error {
+		return x.opts.Store.Tx(ctx, func(tx *store.Tx) error {
+			var err error
+			if c, err = Get(ctx, tx, name); err != nil {
+				return err
+			}
+			if c.Status.Phase.Final() {
+				return errorf(CodeConflict, ReasonFinished, "run %s is %s already", name, c.Status.Phase)
+			}
+			if err := c.Advance(Cancel, "", "cancelled", x.opts.Now()); err != nil {
+				if _, ok := errors.AsType[*TransitionError](err); ok {
+					return errorf(CodeConflict, ReasonNotCancellable, "run %s is %s; cancel it once its outcome is resolved", name, c.Status.Phase)
+				}
+				return err
+			}
+			if err := staleInputs(ctx, tx, name); err != nil {
+				return err
+			}
+			return c.Save(ctx, tx)
+		})
+	})
+	if err != nil {
+		return c, err
+	}
+	x.see(c, x.opts.Now())
+	return c, nil
+}
+
+// Recheck computes again the digest of every Run that has been judged but
+// not invoked yet, and makes those whose digest changed Stale. The kernel
+// calls it after anything that may change digests: an apply, a render, a
+// change of the Policies, an upgrade of a plugin.
+func (x *Executor) Recheck(ctx context.Context) error {
+	x.mu.Lock()
+	var names []string
+	for name := range x.active {
+		if !x.inflight[name] {
+			names = append(names, name)
+		}
+	}
+	x.mu.Unlock()
+	slices.Sort(names)
+	var errs []error
+	for _, name := range names {
+		err := x.opts.Store.Tx(ctx, func(tx *store.Tx) error {
+			now := x.opts.Now()
+			c, err := Get(ctx, tx, name)
+			if err != nil {
+				return err
+			}
+			if !judgedNotInvoked(StateOf(c.Status)) {
+				return nil
+			}
+			v, err := x.look(ctx, tx, c)
+			if err != nil || v.changed == "" {
+				return err
+			}
+			if err := stale(ctx, tx, &c, v, now); err != nil {
+				return err
+			}
+			x.see(c, now)
+			return nil
+		})
+		if err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// judgedNotInvoked reports whether a Run in state s has been judged and
+// waits for its Inputs or its lease.
+func judgedNotInvoked(s State) bool {
+	return (s.Phase == kinds.PhasePending && s.Condition == WaitingForLock) ||
+		(s.Phase == kinds.PhaseAwaitingInput && s.Awaiting == AwaitingObligations)
+}
+
+// settle writes the outcome of the Run named name, which has ended, into
+// its target, once, and takes up the Runs that this made.
+func (x *Executor) settle(ctx context.Context, name string) error {
+	var made []string
+	err := x.opts.Store.Tx(ctx, func(tx *store.Tx) error {
+		c, err := Get(ctx, tx, name)
+		if err != nil || !c.Unsettled() {
+			return err
+		}
+		if x.opts.Settle != nil {
+			if made, err = x.opts.Settle(ctx, tx, c); err != nil {
+				return err
+			}
+		}
+		rec := c.Record
+		rec.Object.Metadata.Labels = maps.Clone(rec.Object.Metadata.Labels)
+		delete(rec.Object.Metadata.Labels, LabelSettle)
+		_, err = tx.Update(ctx, rec, nil)
+		return err
+	})
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return err
+	}
+	x.mu.Lock()
+	delete(x.unsettled, name)
+	x.mu.Unlock()
+	for _, m := range made {
+		x.Submit(m)
+	}
+	return nil
+}
+
+// refs moves on the Run named name, which waits for the objects around its
+// target, once they are ready, or fails it when they will not be. A
+// converge that goes on is judged with the outputs that its target reads
+// now, as it has not been judged yet.
+func (x *Executor) refs(ctx context.Context, name string) error {
+	return x.opts.Store.Tx(ctx, func(tx *store.Tx) error {
+		now := x.opts.Now()
+		c, err := Get(ctx, tx, name)
+		if err != nil {
+			return err
+		}
+		if s := StateOf(c.Status); s.Phase != kinds.PhasePending || s.Condition != WaitingForRefs {
+			return nil
+		}
+		v, err := x.look(ctx, tx, c)
+		if err != nil {
+			return err
+		}
+		if v.rec.Object.Metadata.UID != c.Spec.Target.UID {
+			if err := c.Advance(RefsFailed, "", v.changed, now); err != nil {
+				return err
+			}
+			return c.Save(ctx, tx)
+		}
+		state, why, err := CheckRefs(ctx, tx, v.rec, c.Lifecycle(), v.env.Catalog)
+		switch {
+		case err != nil:
+			return err
+		case state == RefsWait:
+			return nil
+		case state == RefsBroken:
+			if err := c.Advance(RefsFailed, "", why, now); err != nil {
+				return err
+			}
+			return c.Save(ctx, tx)
+		case v.digest == "":
+			// The target does not render yet: it waits on.
+			return nil
+		case c.Lifecycle() == LifecycleConverge && v.rec.Object.Metadata.Generation != c.Status.Generation:
+			if err := c.Advance(Superseded, LifecycleConverge, "the object changed while the Run waited", now); err != nil {
+				return err
+			}
+			return c.Save(ctx, tx)
+		default:
+		}
+		c.Status.Digest = v.digest
+		if err := c.Advance(RefsReady, "", "", now); err != nil {
+			return err
+		}
+		return c.Save(ctx, tx)
+	})
+}
+
+// markDeleting records on rec that the Run that deletes it starts.
+func markDeleting(ctx context.Context, tx *store.Tx, rec store.Record, now time.Time) error {
+	if rec.Object.Metadata.DeletionTimestamp != nil {
+		return nil
+	}
+	at := now.UTC()
+	rec.Object.Metadata.DeletionTimestamp = &at
+	if _, err := tx.Update(ctx, rec, nil); err != nil {
+		return fmt.Errorf("mark %s %s as being deleted: %w", rec.Object.Kind, rec.Object.Metadata.Name, err)
+	}
+	return nil
+}

@@ -33,12 +33,14 @@ type Request struct {
 	Action         string
 	Attempt        int
 	IdempotencyKey string
-	FencingToken   int64
-	FencingScope   string
-	Deadline       time.Time
-	Object         Object
-	Traits         Traits
-	Inputs         map[string]any
+	// FencingToken and FencingScope are zero for a Run that holds no
+	// lease on its target.
+	FencingToken int64
+	FencingScope string
+	Deadline     time.Time
+	Object       Object
+	Traits       Traits
+	Inputs       map[string]any
 	// Workspace is the live workspace folder, sent only to plugins with the
 	// host-env permission.
 	Workspace string

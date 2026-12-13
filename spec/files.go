@@ -31,3 +31,21 @@ var planSchema []byte
 func PlanSchema() []byte {
 	return bytes.Clone(planSchema)
 }
+
+//go:embed diff.schema.json
+var diffSchema []byte
+
+// DiffSchema returns diff.schema.json, the JSON Schema of the diff that an
+// apply returns.
+func DiffSchema() []byte {
+	return bytes.Clone(diffSchema)
+}
+
+//go:embed install.schema.json
+var installSchema []byte
+
+// InstallSchema returns install.schema.json, the JSON Schema of the table
+// of what installing the Packages of a workspace brings.
+func InstallSchema() []byte {
+	return bytes.Clone(installSchema)
+}

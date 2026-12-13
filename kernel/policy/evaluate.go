@@ -99,6 +99,15 @@ type Decision struct {
 	Node string
 	// Obligations are what the Run must have answered first.
 	Obligations []Obligation
+	// Matched are the Policies that matched the Run, in the order of the
+	// set, each with what it decides.
+	Matched []Match
+}
+
+// Match is a Policy that matched a Run, and what it decides.
+type Match struct {
+	Policy   string
+	Decision kinds.Decision
 }
 
 // Error reports a Policy that cannot be judged. The Run is denied.
@@ -137,11 +146,12 @@ func (set *Set) evaluate(s Subject, req Request) (Decision, []*Policy, *Obligati
 		allow := p.Spec.Decision == kinds.DecisionAllow
 		ok, err := set.matches(p, s, req, allow)
 		if err != nil {
-			return Decision{Denied: true, DeniedBy: p.Name, Message: err.Error()}, nil, nil, err
+			return Decision{Denied: true, DeniedBy: p.Name, Message: err.Error(), Matched: d.Matched}, nil, nil, err
 		}
 		if !ok {
 			continue
 		}
+		d.Matched = append(d.Matched, Match{Policy: p.Name, Decision: p.Spec.Decision})
 		switch p.Spec.Decision {
 		case kinds.DecisionDeny:
 			if !d.Denied {
@@ -159,7 +169,7 @@ func (set *Set) evaluate(s Subject, req Request) (Decision, []*Policy, *Obligati
 	}
 	def, denied := set.defaults(s, req, allows)
 	if denied != "" {
-		return Decision{Denied: true, Message: denied}, nil, nil, nil
+		return Decision{Denied: true, Message: denied, Matched: d.Matched}, nil, nil, nil
 	}
 	return d, requires, def, nil
 }
@@ -220,6 +230,33 @@ func (set *Set) matches(p *Policy, s Subject, req Request, allow bool) (bool, er
 		return true, nil
 	}
 	return set.when(p, s, req, allow)
+}
+
+// Selects returns the names of the Policies whose match selects an object
+// of the kind k named name with the labels: match.kinds, match.names and
+// match.labels, whatever the Run. It tells which Policies stop applying to
+// an object when its labels change.
+func (set *Set) Selects(k *catalog.Kind, name string, labels map[string]string) []string {
+	var out []string
+	for _, p := range set.Policies {
+		if len(p.kinds) > 0 && !slices.ContainsFunc(p.kinds, func(pk *catalog.Kind) bool { return kindMatches(pk, k) }) {
+			continue
+		}
+		if len(p.names) > 0 && !slices.ContainsFunc(p.names, func(t target) bool { return t.kind == k && t.name == name }) {
+			continue
+		}
+		matched := true
+		for key, v := range p.Spec.Match.Labels {
+			if got, ok := labels[key]; !ok || got != v {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			out = append(out, p.Name)
+		}
+	}
+	return out
 }
 
 // when evaluates the when of p. A value it cannot reach is an error, and so

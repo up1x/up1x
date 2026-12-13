@@ -12,6 +12,7 @@ import (
 	"github.com/up1x/up1x/kernel/policy"
 	"github.com/up1x/up1x/kernel/principal"
 	"github.com/up1x/up1x/kernel/render"
+	"github.com/up1x/up1x/kernel/store"
 )
 
 // base holds the Packages of the tests: web with Service and Database,
@@ -168,7 +169,7 @@ func wantLoadError(t *testing.T, root string, more map[string]string, want strin
 
 // subject renders obj, owned by owners or by the root files, and returns
 // the subject of action on it.
-func (e *env) subject(t *testing.T, obj object.Object, owners *render.Owners, action string) policy.Subject {
+func (e *env) subject(t *testing.T, obj object.Object, owners *store.Owners, action string) policy.Subject {
 	t.Helper()
 	o := kerneltest.RootOwned(obj)
 	if owners != nil {

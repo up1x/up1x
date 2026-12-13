@@ -1,0 +1,586 @@
+package apply
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/up1x/up1x/kernel/catalog"
+	"github.com/up1x/up1x/kernel/ids"
+	"github.com/up1x/up1x/kernel/jsonrpc"
+	"github.com/up1x/up1x/kernel/kinds"
+	"github.com/up1x/up1x/kernel/object"
+	"github.com/up1x/up1x/kernel/policy"
+	"github.com/up1x/up1x/kernel/principal"
+	"github.com/up1x/up1x/kernel/render"
+	"github.com/up1x/up1x/kernel/run"
+	"github.com/up1x/up1x/kernel/store"
+	"github.com/up1x/up1x/kernel/value"
+)
+
+// statusDeletionRequested is the member of the status of an object that
+// names the Run that deletes it.
+const statusDeletionRequested = "deletionRequested"
+
+// Applier applies objects to a store.
+type Applier struct {
+	Store   *store.Store
+	Catalog *catalog.Catalog
+	Project render.Project
+	// Policies are the Policies that the Runs it makes are judged by.
+	Policies *policy.Set
+	// Now returns the current time. Nil means time.Now.
+	Now func() time.Time
+}
+
+// Request is an apply: the whole intent of one field manager for the
+// objects it sends.
+type Request struct {
+	Objects []object.Object
+	// FieldManager is the field manager that writes: up1x.yaml for the
+	// root files, a surface such as cli, web or mcp, plugin/<name>, or
+	// package/<name> for the built-in objects of a Package. The caller
+	// vouches for it.
+	FieldManager string
+	// Principal is the origin principal on whose behalf it writes.
+	Principal principal.Principal
+	// Force moves to FieldManager the parts that another field manager owns
+	// and that it writes with another value. An agent never may.
+	Force bool
+	// DryRun computes the changes without storing any.
+	DryRun bool
+	// Surface is the surface of the apply, which the Runs of the converge
+	// it causes carry.
+	Surface principal.Surface
+	// SaveOnly stores the spec without making Runs: the converge, and the
+	// prune of the root files, wait for the next apply.
+	SaveOnly bool
+
+	// applyID identifies the apply for the Runs it causes; empty makes one.
+	applyID string
+
+	// release names objects, by their identity alone, from which the
+	// field manager takes back every part it owns without declaring them.
+	release []object.Object
+	// overlaysChanged renders every object from a Package again, as when
+	// the request changes an Overlay: Overlays were removed before it.
+	overlaysChanged bool
+}
+
+// Op is what an apply does to an object.
+type Op string
+
+// Ops.
+const (
+	OpCreate Op = "create"
+	OpUpdate Op = "update"
+	OpDelete Op = "delete"
+	OpNone   Op = "none"
+)
+
+// Change is what an apply does to one object, as spec/diff.schema.json
+// describes it.
+type Change struct {
+	Target render.ObjectRef `json:"target"`
+	Op     Op               `json:"op"`
+	// Diff is the change of the effective spec, as a JSON Patch.
+	Diff []PatchOp `json:"diff,omitzero"`
+	// DroppedLabels are the keys of the labels that the object had before
+	// the apply and no longer has, sorted.
+	DroppedLabels []string `json:"droppedLabels,omitzero"`
+	// UnmatchedPolicies are the Policies that selected the object before
+	// the apply and no longer do, because its labels changed, sorted.
+	UnmatchedPolicies []string `json:"unmatchedPolicies,omitzero"`
+	Warnings          []string `json:"warnings,omitzero"`
+	// Converge is the Run of the converge of the object that the apply
+	// made, or would make for a dry run.
+	Converge *RunRef `json:"converge,omitzero"`
+	// Prune is the Run of the delete of the object that the apply or the
+	// delete made, or would make for a dry run.
+	Prune *RunRef `json:"prune,omitzero"`
+}
+
+// Result is what an apply did, or would do for a dry run: the objects it
+// sends first, in their order, then the objects that depend on them and
+// that it rendered again.
+type Result struct {
+	// ApplyID identifies the apply, for the Runs it causes.
+	ApplyID string   `json:"applyId,omitzero"`
+	Changes []Change `json:"changes"`
+	// Runs are the Runs it made, for the kernel to hand to its Executor.
+	Runs []string `json:"runs,omitzero"`
+}
+
+var errDryRun = errors.New("dry run")
+
+// Apply stores the objects of req in one transaction, renders them and the
+// objects that depend on them, and returns what changed. Nothing is stored
+// when it fails, or for a dry run.
+func (a *Applier) Apply(ctx context.Context, req Request) (*Result, error) {
+	var res *Result
+	err := a.Store.Tx(ctx, func(tx *store.Tx) error {
+		var err error
+		if res, err = a.apply(ctx, tx, req); err == nil && req.DryRun {
+			return errDryRun
+		}
+		return err
+	})
+	if err != nil && !errors.Is(err, errDryRun) {
+		return nil, err
+	}
+	return res, nil
+}
+
+// item is an object of a request: what the store holds of it, and the
+// record to write.
+type item struct {
+	cur *store.Record
+	rec store.Record
+}
+
+func (a *Applier) apply(ctx context.Context, tx *store.Tx, req Request) (*Result, error) {
+	now := time.Now()
+	if a.Now != nil {
+		now = a.Now()
+	}
+	if req.FieldManager == "" {
+		return nil, errors.New("apply without a field manager")
+	}
+	if req.Force && req.Principal.IsAgent() {
+		return nil, errorf(jsonrpc.CodeDenied, ReasonForceByAgent, "an agent cannot force the parts that another field manager owns")
+	}
+	seen, err := a.checkAll(req)
+	if err != nil {
+		return nil, err
+	}
+	items, err := a.prepareAll(ctx, tx, req, now)
+	if err != nil {
+		return nil, err
+	}
+
+	author := &store.Author{Principal: req.Principal.String(), FieldManager: req.FieldManager}
+	res := &Result{Changes: make([]Change, len(items))}
+	changed := map[object.Key]bool{}
+	write := func(r *Renderer, i int) error {
+		ch, visible, err := a.store(ctx, tx, r, &items[i], author, now)
+		if err != nil {
+			return err
+		}
+		res.Changes[i] = ch
+		if visible {
+			changed[items[i].rec.Object.Key()] = true
+		}
+		return nil
+	}
+
+	// The objects of kernel kinds first, so that the objects of Packages
+	// render with the Overlays and Secrets that the request writes.
+	r, err := NewRenderer(ctx, tx, a.Catalog, a.Project)
+	if err != nil {
+		return nil, err
+	}
+	overlaysChanged := req.overlaysChanged
+	var fromPackages []int
+	for i, it := range items {
+		if it.rec.Object.APIVersion != kinds.APIVersion {
+			fromPackages = append(fromPackages, i)
+			continue
+		}
+		if err := write(r, i); err != nil {
+			return nil, err
+		}
+		if it.rec.Object.Kind == kinds.Overlay && res.Changes[i].Op != OpNone {
+			overlaysChanged = true
+		}
+	}
+	if overlaysChanged {
+		if r, err = NewRenderer(ctx, tx, a.Catalog, a.Project); err != nil {
+			return nil, err
+		}
+	}
+	order, err := a.order(ctx, r, items, fromPackages)
+	if err != nil {
+		return nil, err
+	}
+	for _, i := range order {
+		if err := write(r, i); err != nil {
+			return nil, err
+		}
+	}
+
+	again, err := a.rerender(ctx, tx, r, seen, changed, overlaysChanged, now)
+	if err != nil {
+		return nil, err
+	}
+	res.Changes = append(res.Changes, again...)
+	if err := a.convergeChanges(ctx, tx, r, req, res, now); err != nil {
+		return nil, err
+	}
+	return res, nil
+}
+
+// convergeChanges makes the Runs of the converge that the changes of res
+// make due, all caused by the apply.
+func (a *Applier) convergeChanges(ctx context.Context, tx *store.Tx, r *Renderer, req Request, res *Result, now time.Time) error {
+	res.ApplyID = req.applyID
+	if res.ApplyID == "" {
+		res.ApplyID = ids.New()
+	}
+	c := cause{principal: req.Principal, surface: req.Surface, saveOnly: req.SaveOnly, dryRun: req.DryRun}
+	for i, ch := range res.Changes {
+		rec, err := tx.Get(ctx, ch.Target.Key())
+		if err != nil {
+			return err
+		}
+		c.causedBy = &kinds.CausedBy{Apply: &kinds.ApplyCause{ID: res.ApplyID, Principal: req.Principal.String(), Revision: rec.Revision}}
+		ref, err := a.converge(ctx, tx, r, rec, c, now)
+		if err != nil {
+			return err
+		}
+		res.Changes[i].Converge = ref
+		if ref.made() {
+			res.Runs = append(res.Runs, ref.Name)
+		}
+	}
+	return nil
+}
+
+// checkAll refuses a request with an object that its field manager may
+// not apply, or with an object sent twice, and returns the keys of the
+// objects, those it only releases included.
+func (a *Applier) checkAll(req Request) (map[object.Key]bool, error) {
+	seen := map[object.Key]bool{}
+	for _, obj := range req.Objects {
+		if err := a.check(obj, req.FieldManager); err != nil {
+			return nil, err
+		}
+		if seen[obj.Key()] {
+			return nil, invalid("%s is sent twice", describe(obj))
+		}
+		seen[obj.Key()] = true
+	}
+	for _, obj := range req.release {
+		seen[obj.Key()] = true
+	}
+	return seen, nil
+}
+
+// check refuses an object that the field manager m may not apply.
+func (a *Applier) check(obj object.Object, m string) error {
+	k, err := a.Catalog.ForObject(obj.APIVersion, obj.Kind)
+	if err != nil {
+		return invalid("%s: %v", describe(obj), err)
+	}
+	if k.Origin == kinds.OriginKernel {
+		switch obj.Kind {
+		case kinds.Package, kinds.Definition, kinds.Plugin, kinds.Run, kinds.Input:
+			return errorf(jsonrpc.CodeDenied, ReasonKindNotApplicable, "%s objects are written by the kernel only", obj.Kind)
+		case kinds.Project, kinds.Policy, kinds.Role, kinds.RoleBinding:
+			if m != render.FieldManagerRootFiles {
+				return errorf(jsonrpc.CodeDenied, ReasonKindNotApplicable, "%s objects are declared by the root files only", obj.Kind)
+			}
+		}
+	}
+	for field, keys := range map[string]map[string]string{"label": obj.Metadata.Labels, "annotation": obj.Metadata.Annotations} {
+		for key := range keys {
+			if strings.HasPrefix(key, kinds.Group+"/") {
+				return errorf(jsonrpc.CodeDenied, ReasonReservedLabel, "%s: the %s %q starts with %s/, which only the kernel writes", describe(obj), field, key, kinds.Group)
+			}
+		}
+	}
+	if k.Origin == kinds.OriginKernel {
+		err = kinds.Validate(obj)
+	} else if err = kinds.ValidateMeta(obj.Kind, obj.Metadata); err == nil && obj.Status != nil {
+		err = errors.New("status is written by the owner of the kind, never in an apply")
+	}
+	if err != nil {
+		return invalid("%s: %v", describe(obj), err)
+	}
+	return nil
+}
+
+// prepareAll prepares the objects that req sends, then those it only
+// releases, and refuses the request when parts that it sends are owned by
+// other field managers.
+func (a *Applier) prepareAll(ctx context.Context, tx *store.Tx, req Request, now time.Time) ([]item, error) {
+	sent := append(slices.Clip(req.Objects), req.release...)
+	items := make([]item, len(sent))
+	var conflicts []Conflict
+	for i, obj := range sent {
+		it, cs, err := a.prepare(ctx, tx, obj, req, i < len(req.Objects), now)
+		if err != nil {
+			return nil, err
+		}
+		items[i] = it
+		conflicts = append(conflicts, cs...)
+	}
+	if len(conflicts) > 0 {
+		e := errorf(jsonrpc.CodeConflict, ReasonFieldConflict, "%d parts are owned by other field managers", len(conflicts))
+		e.Details = ConflictDetails{Conflicts: conflicts}
+		return nil, e
+	}
+	return items, nil
+}
+
+// prepare reads what the store holds of obj and merges obj into it. An
+// object that is declared, rather than only released, takes back the
+// deletion it waits for.
+func (a *Applier) prepare(ctx context.Context, tx *store.Tx, obj object.Object, req Request, declares bool, now time.Time) (item, []Conflict, error) {
+	var it item
+	cur, err := tx.Get(ctx, obj.Key())
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+	case err != nil:
+		return item{}, nil, err
+	default:
+		it.cur = &cur
+	}
+	merged, owners, conflicts, err := merge(it.cur, obj, req.FieldManager, req.Force)
+	if err != nil {
+		return item{}, nil, fmt.Errorf("apply %s: %w", describe(obj), err)
+	}
+	for i := range conflicts {
+		conflicts[i].Target = refOf(obj)
+	}
+	if it.cur == nil {
+		it.rec = store.Record{Object: merged, Owners: owners}
+		return it, conflicts, nil
+	}
+	it.rec = cur
+	it.rec.Object.Spec = merged.Spec
+	it.rec.Object.Metadata = merged.Metadata
+	it.rec.Owners = owners
+	if declares && len(conflicts) == 0 {
+		if err := redeclare(ctx, tx, &it.rec, now); err != nil {
+			return item{}, nil, err
+		}
+	}
+	return it, conflicts, nil
+}
+
+// redeclare takes back the deletion that rec waits for: the Run that
+// deletes it becomes Stale while it has not been invoked, and the object
+// no longer names it. An object whose deletion has started, or whose
+// outcome is not known, keeps its name until the Run ends: declaring it
+// again is a conflict.
+func redeclare(ctx context.Context, tx *store.Tx, rec *store.Record, now time.Time) error {
+	name, _ := rec.Object.Status[statusDeletionRequested].(string)
+	inProgress := func() error {
+		e := errorf(jsonrpc.CodeConflict, ReasonDeletionInProgress, "%s is being deleted by Run %s; declare it again after the Run ends", describe(rec.Object), name)
+		e.Details = DeletionDetails{Target: refOf(rec.Object), Run: name}
+		return e
+	}
+	if rec.Object.Metadata.DeletionTimestamp != nil {
+		return inProgress()
+	}
+	if name == "" {
+		return nil
+	}
+	c, err := run.Get(ctx, tx, name)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+	case err != nil:
+		return err
+	case !c.Status.Phase.Final():
+		if err := c.Advance(run.Redeclared, run.LifecycleDelete, "the object is declared again", now); err != nil {
+			if _, ok := errors.AsType[*run.TransitionError](err); ok {
+				return inProgress()
+			}
+			return err
+		}
+		if err := c.Save(ctx, tx); err != nil {
+			return err
+		}
+	}
+	status := value.Clone(rec.Object.Status).(map[string]any)
+	delete(status, statusDeletionRequested)
+	if len(status) == 0 {
+		status = nil
+	}
+	rec.Object.Status = status
+	return nil
+}
+
+// store renders the record of it and writes it, and returns the change and
+// whether what the objects that depend on it read of it changed.
+func (a *Applier) store(ctx context.Context, tx *store.Tx, r *Renderer, it *item, by *store.Author, now time.Time) (Change, bool, error) {
+	rec := it.rec
+	if err := r.write(ctx, &rec, now); err != nil {
+		return Change{}, false, err
+	}
+	var out store.Record
+	var err error
+	if it.cur == nil {
+		out, err = tx.Create(ctx, rec, by)
+	} else {
+		out, err = tx.Update(ctx, rec, by)
+	}
+	if err != nil {
+		return Change{}, false, fmt.Errorf("apply %s: %w", describe(rec.Object), err)
+	}
+	it.rec = out
+	return changeOf(it.cur, out)
+}
+
+// changeOf returns the change from cur, nil for a new object, to out, and
+// whether what the objects that depend on it read of it changed.
+func changeOf(cur *store.Record, out store.Record) (Change, bool, error) {
+	ch := Change{Target: refOf(out.Object), Op: OpCreate}
+	var before map[string]any
+	if cur != nil {
+		before = cur.Effective
+		ch.Op = OpUpdate
+		if cur.Object.Metadata.ResourceVersion == out.Object.Metadata.ResourceVersion {
+			ch.Op = OpNone
+		}
+	}
+	d, err := diff(before, out.Effective)
+	if err != nil {
+		return Change{}, false, fmt.Errorf("diff %s: %w", describe(out.Object), err)
+	}
+	ch.Diff = d
+	if cur == nil {
+		return ch, true, nil
+	}
+	same, err := sameValue(seen(*cur), seen(out))
+	return ch, !same, err
+}
+
+// seen returns what the objects that refer to rec read of it: the digest
+// of its effective spec, how writes through the API shaped it, its actions
+// and its outputs.
+func seen(rec store.Record) any {
+	out := map[string]any{"outputs": rec.Object.Status["outputs"]}
+	for _, k := range []string{"digest", "apiContribution", "actions"} {
+		out[k] = rec.Rendered[k]
+	}
+	return out
+}
+
+// order returns the indexes of the objects from Packages among items, in
+// the order of their dependencies.
+func (a *Applier) order(ctx context.Context, r *Renderer, items []item, idx []int) ([]int, error) {
+	refs := make([]render.ObjectRef, len(idx))
+	deps := make([][]render.ObjectRef, len(idx))
+	for j, i := range idx {
+		p, err := r.Prepare(ctx, items[i].rec)
+		if err != nil {
+			return nil, err
+		}
+		refs[j] = refOf(items[i].rec.Object)
+		deps[j] = p.DependsOn()
+	}
+	o, err := render.Order(refs, deps)
+	if err != nil {
+		return nil, invalid("%v", err)
+	}
+	out := make([]int, len(o))
+	for j, k := range o {
+		out[j] = idx[k]
+	}
+	return out, nil
+}
+
+// rerender renders again the objects that depend on those whose keys
+// changed, directly or through others, and when the Overlays changed every
+// object from a Package, in the order of their dependencies. The objects of
+// the request, whose keys sent holds, are left out: they rendered already.
+func (a *Applier) rerender(ctx context.Context, tx *store.Tx, r *Renderer, sent, changed map[object.Key]bool, overlaysChanged bool, now time.Time) ([]Change, error) {
+	affected, err := dependents(ctx, tx, sent, changed, overlaysChanged)
+	if err != nil {
+		return nil, err
+	}
+	keys := slices.SortedFunc(maps.Keys(affected), compareKeys)
+	refs := make([]render.ObjectRef, len(keys))
+	deps := make([][]render.ObjectRef, len(keys))
+	for i, k := range keys {
+		rec := affected[k]
+		refs[i] = refOf(rec.Object)
+		for _, d := range rec.DependsOn {
+			deps[i] = append(deps[i], render.ObjectRef{APIVersion: d.APIVersion, Kind: d.Kind, Name: d.Name})
+		}
+	}
+	o, err := render.Order(refs, deps)
+	if err != nil {
+		return nil, invalid("%v", err)
+	}
+	var changes []Change
+	for _, i := range o {
+		cur, err := tx.Get(ctx, keys[i])
+		if err != nil {
+			return nil, err
+		}
+		rec := cur
+		if err := r.write(ctx, &rec, now); err != nil {
+			return nil, err
+		}
+		out, err := tx.Update(ctx, rec, nil)
+		if err != nil {
+			return nil, fmt.Errorf("render %s again: %w", describe(rec.Object), err)
+		}
+		ch, _, err := changeOf(&cur, out)
+		if err != nil {
+			return nil, err
+		}
+		if ch.Op != OpNone {
+			changes = append(changes, ch)
+		}
+	}
+	return changes, nil
+}
+
+// dependents returns the records of the objects that depend on those whose
+// keys changed holds, directly or through others, and when the Overlays
+// changed every object from a Package, leaving out those whose keys sent
+// holds.
+func dependents(ctx context.Context, tx *store.Tx, sent, changed map[object.Key]bool, overlaysChanged bool) (map[object.Key]store.Record, error) {
+	affected := map[object.Key]store.Record{}
+	var queue []object.Key
+	visit := func(rec store.Record) {
+		k := rec.Object.Key()
+		if _, ok := affected[k]; ok || sent[k] {
+			return
+		}
+		affected[k] = rec
+		queue = append(queue, k)
+	}
+	if overlaysChanged {
+		opts := store.ListOptions{}
+		for {
+			page, err := tx.List(ctx, opts)
+			if err != nil {
+				return nil, err
+			}
+			for _, rec := range page.Items {
+				if rec.Object.APIVersion != kinds.APIVersion {
+					visit(rec)
+				}
+			}
+			if page.Continue == "" {
+				break
+			}
+			opts.Continue = page.Continue
+		}
+	}
+	queue = append(queue, slices.SortedFunc(maps.Keys(changed), compareKeys)...)
+	for len(queue) > 0 {
+		k := queue[0]
+		queue = queue[1:]
+		deps, err := tx.Dependents(ctx, k)
+		if err != nil {
+			return nil, err
+		}
+		for _, d := range deps {
+			visit(d)
+		}
+	}
+	return affected, nil
+}
+
+func compareKeys(a, b object.Key) int {
+	return strings.Compare(a.APIVersion+"/"+a.Kind+"/"+a.Name, b.APIVersion+"/"+b.Kind+"/"+b.Name)
+}

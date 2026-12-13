@@ -230,6 +230,11 @@
             }
           }
         },
+        "generation": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "The generation of the target that the digest covers. A converge that succeeds records it as status.convergedGeneration of its target."
+        },
         "lease": {
           "type": "object",
           "properties": {
@@ -261,6 +266,10 @@
         },
         "outputs": {
           "type": "object"
+        },
+        "plan": {
+          "type": "object",
+          "description": "What the plugin answered to a dry run, as plan.schema.json describes it. Only a Run with spec.dryRun has it."
         },
         "error": {
           "type": "object",

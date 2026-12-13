@@ -1,0 +1,168 @@
+package run
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/up1x/up1x/kernel/catalog"
+	"github.com/up1x/up1x/kernel/kinds"
+	"github.com/up1x/up1x/kernel/object"
+	"github.com/up1x/up1x/kernel/store"
+)
+
+// Refs is how the objects that a Run of the lifecycle of its target waits
+// for stand.
+type Refs int
+
+// How the objects that a Run waits for stand.
+const (
+	// RefsDone: the Run waits for nothing.
+	RefsDone Refs = iota
+	// RefsWait: the Run waits.
+	RefsWait
+	// RefsBroken: what the Run waited for will not come; it fails.
+	RefsBroken
+)
+
+// CheckRefs returns how the objects that a Run of the step lifecycle on
+// target waits for stand, with why when it fails, cat giving their kinds.
+//
+// A converge waits for the objects that its target refers to: each until
+// its own converge path ends, with its generation converged, and one whose
+// kind has no converge, or which is observed, until it has outputs. A path
+// that ended without converging breaks the wait.
+//
+// A delete waits for the objects that refer to its target and that are
+// deleted too, until they are gone. One that is still there, with no
+// delete under way, breaks the wait.
+func CheckRefs(ctx context.Context, tx *store.Tx, target store.Record, lifecycle string, cat *catalog.Catalog) (Refs, string, error) {
+	switch lifecycle {
+	case LifecycleConverge:
+		return checkUpstream(ctx, tx, target, cat)
+	case LifecycleDelete:
+		return checkReferrers(ctx, tx, target)
+	default:
+		return RefsDone, "", nil
+	}
+}
+
+func checkUpstream(ctx context.Context, tx *store.Tx, target store.Record, cat *catalog.Catalog) (Refs, string, error) {
+	out := RefsDone
+	for _, key := range target.DependsOn {
+		rec, err := tx.Get(ctx, key)
+		if errors.Is(err, store.ErrNotFound) {
+			return RefsBroken, fmt.Sprintf("%s %s that it refers to is gone", key.Kind, key.Name), nil
+		}
+		if err != nil {
+			return 0, "", err
+		}
+		runs, err := ForTarget(ctx, tx, rec.Object.Metadata.UID, LifecycleConverge)
+		if err != nil {
+			return 0, "", err
+		}
+		if anyOpen(runs) {
+			out = RefsWait
+			continue
+		}
+		if !MustConverge(rec, cat) {
+			if rec.Object.Status["outputs"] == nil {
+				out = RefsWait
+			}
+			continue
+		}
+		if ConvergedGeneration(rec) >= rec.Object.Metadata.Generation {
+			continue
+		}
+		why := fmt.Sprintf("%s %s that it refers to is not converged", key.Kind, key.Name)
+		if len(runs) > 0 {
+			last := runs[len(runs)-1]
+			why = fmt.Sprintf("the converge of %s %s, which it refers to, ended %s (Run %s)", key.Kind, key.Name, last.Status.Phase, last.Record.Object.Metadata.Name)
+		}
+		return RefsBroken, why, nil
+	}
+	return out, "", nil
+}
+
+func checkReferrers(ctx context.Context, tx *store.Tx, target store.Record) (Refs, string, error) {
+	deps, err := tx.Dependents(ctx, target.Object.Key())
+	if err != nil {
+		return 0, "", err
+	}
+	out := RefsDone
+	for _, d := range deps {
+		runs, err := ForTarget(ctx, tx, d.Object.Metadata.UID, LifecycleDelete)
+		if err != nil {
+			return 0, "", err
+		}
+		if anyOpen(runs) {
+			out = RefsWait
+			continue
+		}
+		return RefsBroken, fmt.Sprintf("%s %s still refers to it", d.Object.Kind, d.Object.Metadata.Name), nil
+	}
+	return out, "", nil
+}
+
+func anyOpen(runs []Created) bool {
+	for _, c := range runs {
+		// A Run whose outcome is not in its target yet is still open.
+		if (!c.Status.Phase.Final() || c.Unsettled()) && !c.Spec.DryRun {
+			return true
+		}
+	}
+	return false
+}
+
+// MustConverge reports whether the object of rec, of a kind that cat
+// holds, gets Runs of its converge: its kind has one, and it is not
+// observed.
+func MustConverge(rec store.Record, cat *catalog.Catalog) bool {
+	if rec.Object.Metadata.Ownership == object.Observed {
+		return false
+	}
+	k, err := cat.ForObject(rec.Object.APIVersion, rec.Object.Kind)
+	if err != nil || k.Spec == nil {
+		return false
+	}
+	return k.Spec.Lifecycle.Converge != ""
+}
+
+// ConvergedGeneration returns status.convergedGeneration of rec, or zero.
+func ConvergedGeneration(rec store.Record) int64 {
+	switch n := rec.Object.Status["convergedGeneration"].(type) {
+	case int64:
+		return n
+	case float64:
+		return int64(n)
+	case interface{ Int64() (int64, error) }:
+		v, _ := n.Int64()
+		return v
+	default:
+		return 0
+	}
+}
+
+// ForTarget returns the Runs, dry runs included, of the step lifecycle on
+// the object with the UID uid, oldest first.
+func ForTarget(ctx context.Context, tx *store.Tx, uid, lifecycle string) ([]Created, error) {
+	opts := store.ListOptions{APIVersion: kinds.APIVersion, Kind: kinds.Run, Labels: map[string]string{LabelTarget: uid, LabelLifecycle: lifecycle}}
+	var out []Created
+	for {
+		page, err := tx.List(ctx, opts)
+		if err != nil {
+			return nil, fmt.Errorf("list runs: %w", err)
+		}
+		for _, rec := range page.Items {
+			c, err := Decode(rec)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, c)
+		}
+		if page.Continue == "" {
+			return out, nil
+		}
+		opts.Continue = page.Continue
+	}
+}

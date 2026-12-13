@@ -100,8 +100,14 @@ func InputDigest(runDigest string, plan map[string]any) (string, error) {
 // Judge applies the decision d of Policy to the Pending Run c within tx. A
 // deny makes it Denied. Each obligation becomes an approval Input, named
 // <run>-<index>, about plan, and the Run waits for them. Without
-// obligations the Run waits for its lease. It returns the Inputs it wrote.
+// obligations the Run waits for its lease. The decision and the Policies
+// that matched go to the audit log. It returns the Inputs it wrote.
 func Judge(ctx context.Context, tx *store.Tx, c *Created, d policy.Decision, plan map[string]any, now time.Time) ([]store.Record, error) {
+	// The decision is audited, also when no Policy matched.
+	c.judged = make([]store.PolicyDecision, 0, len(d.Matched))
+	for _, m := range d.Matched {
+		c.judged = append(c.judged, store.PolicyDecision{Policy: m.Policy, Decision: m.Decision})
+	}
 	switch {
 	case d.Denied:
 		msg := d.Message
@@ -111,12 +117,12 @@ func Judge(ctx context.Context, tx *store.Tx, c *Created, d policy.Decision, pla
 		if err := c.Advance(PolicyDenied, "", msg, now); err != nil {
 			return nil, err
 		}
-		return nil, c.save(ctx, tx)
+		return nil, c.Save(ctx, tx)
 	case len(d.Obligations) == 0:
 		if err := c.Advance(PolicyAllowed, "", "", now); err != nil {
 			return nil, err
 		}
-		return nil, c.save(ctx, tx)
+		return nil, c.Save(ctx, tx)
 	}
 	if err := c.Advance(PolicyObligations, "", "", now); err != nil {
 		return nil, err
@@ -148,7 +154,7 @@ func Judge(ctx context.Context, tx *store.Tx, c *Created, d policy.Decision, pla
 		out = append(out, rec)
 		c.Status.Obligations = append(c.Status.Obligations, kinds.Obligation{Input: rec.Object.Metadata.Name})
 	}
-	return out, c.save(ctx, tx)
+	return out, c.Save(ctx, tx)
 }
 
 // Input is an Input as read from the store.
@@ -226,6 +232,7 @@ func Answer(ctx context.Context, tx *store.Tx, req AnswerRequest) (Input, error)
 		By: req.By.String(), Value: req.Value, At: req.Now.UTC().Format(time.RFC3339Nano),
 		Surface: string(req.Surface), SelfApproved: true,
 	})
+	c.answer = &store.AuditAnswer{Input: req.Input, By: req.By.String(), Surface: string(req.Surface), SelfApproved: true}
 	switch {
 	case in.Spec.Type == kinds.InputChoice:
 		in.Status.Phase = kinds.InputSatisfied
@@ -261,7 +268,7 @@ func Answer(ctx context.Context, tx *store.Tx, req AnswerRequest) (Input, error)
 	if err := in.save(ctx, tx); err != nil {
 		return Input{}, err
 	}
-	if err := c.save(ctx, tx); err != nil {
+	if err := c.Save(ctx, tx); err != nil {
 		return Input{}, err
 	}
 	return in, nil
@@ -296,7 +303,7 @@ func ExpireInputs(ctx context.Context, tx *store.Tx, now time.Time) (int, error)
 		if err := c.Advance(InputExpired, "", "input "+in.Record.Object.Metadata.Name+" expired", now); err != nil {
 			return n, err
 		}
-		if err := c.save(ctx, tx); err != nil {
+		if err := c.Save(ctx, tx); err != nil {
 			return n, err
 		}
 	}
@@ -313,17 +320,26 @@ func CheckDigest(ctx context.Context, tx *store.Tx, c *Created, digest string, n
 	if err := c.Advance(DigestChanged, "", "what the Run was judged by changed", now); err != nil {
 		return false, err
 	}
-	pending, err := pendingInputs(ctx, tx, c.Record.Object.Metadata.Name)
-	if err != nil {
+	if err := staleInputs(ctx, tx, c.Record.Object.Metadata.Name); err != nil {
 		return false, err
+	}
+	return true, c.Save(ctx, tx)
+}
+
+// staleInputs makes the Pending Inputs of the Run named run Stale, so that
+// they can no longer be answered.
+func staleInputs(ctx context.Context, tx *store.Tx, run string) error {
+	pending, err := pendingInputs(ctx, tx, run)
+	if err != nil {
+		return err
 	}
 	for _, in := range pending {
 		in.Status.Phase = kinds.InputStale
 		if err := in.save(ctx, tx); err != nil {
-			return false, err
+			return err
 		}
 	}
-	return true, c.save(ctx, tx)
+	return nil
 }
 
 // pendingInputs returns the Pending Inputs, of the Run named run when it

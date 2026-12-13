@@ -64,6 +64,25 @@ type Record struct {
 	// by the id of the child. Its effective spec includes those of its
 	// children, so the generation counts changes of Composed as well.
 	Composed map[string]string `json:"composed,omitzero"`
+
+	// Owners are the field managers that own the parts of the declared
+	// object. Writes through apply keep them.
+	Owners Owners `json:"owners,omitzero"`
+}
+
+// Owners says which field manager owns each part of a declared object:
+// the object itself, each top-level field of its spec, each key of its
+// labels and annotations, and metadata.ownership. A part without an owner
+// counts as written through the API.
+type Owners struct {
+	// Object is the field manager that declared the object: the root files,
+	// a Package for its built-in objects, or one that writes through the
+	// API.
+	Object      string            `json:"object,omitzero"`
+	Spec        map[string]string `json:"spec,omitzero"`
+	Labels      map[string]string `json:"labels,omitzero"`
+	Annotations map[string]string `json:"annotations,omitzero"`
+	Ownership   string            `json:"ownership,omitzero"`
 }
 
 // Author is who sets the declared spec of an object in a write: the

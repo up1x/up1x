@@ -139,9 +139,83 @@ A plan of a dry run is described by [`plan.schema.json`](plan.schema.json).
 A plan that does not fit it is refused. A plan that carries a `planRef` is
 not supported yet and is refused.
 
+## Moving a Run on
+
+The executor of the kernel moves every Run that has not ended:
+
+0. A Run Pending with the condition `WaitingForRefs` waits for the
+   objects around its target, as `apply.md` describes for a converge and
+   a delete; it is then judged, or fails with `RefsFailed`. A converge
+   whose target changed generation while it waited goes Stale, reason
+   `Superseded`.
+1. A Pending Run is judged by Policy once, against its target as it is
+   then. A Run whose digest no longer matches goes Stale, reason
+   `DigestChanged`. A Run of an action whose effective traits need root
+   fails with code `-32010`, reason `RootNotSupported`, before Policy and
+   before any plugin is called: root is not supported yet. A deny makes
+   it Denied. With obligations, the Run waits on its approvals. An
+   approval of an action whose effective traits have `dryRun: true` is
+   about the plan the plugin answers to `action/dryRun`, within the
+   timeout of the action and without a lease; a plugin that answers with
+   an error, or with a plan that does not fit its schema, fails the Run
+   and no Input is made. An approval of any other action is about the
+   summary of intent.
+2. A Run with nothing left to answer waits for its lease, then has its
+   digest computed again right before it starts: a change makes it
+   Stale, and it is not invoked. A delete whose object no longer names
+   it in `status.deletionRequested` goes Stale, reason `Redeclared`.
+   - A step of the lifecycle (`converge`, `delete`, `adopt`) takes the
+     lease on its object, whatever the concurrency of its action.
+   - Another Run that writes takes the lease that the concurrency of its
+     action names: `object` (the default) on its object, `kind` on every
+     object of the kind. With `none` it takes no lease, but fails with
+     code `-32012`, reason `Locked`, `retryable: true`, while a Run of
+     the lifecycle of the object holds the lease on it.
+   - A dry run, and a Run of an action that only reads, take no lease.
+   - A Run that has waited 5m for its lease fails with code `-32012`,
+     reason `Locked`, `retryable: true`.
+3. A Running Run is invoked. A dry run is answered by `action/dryRun`
+   instead: the plan goes to `status.plan` and the Run Succeeded, or the
+   Run fails with what the plugin answered. A plugin that cannot be
+   started fails the Run with the reason `PluginNotStarted`, before
+   anything is invoked; one that is waiting out the backoff after a crash
+   is tried again once it may start.
+
+Anything that may change the digest of a Run (an apply, a render, a
+change of the Policies, an upgrade of a plugin) has every Run that has
+been judged but not invoked checked again: one whose digest changed goes
+Stale, with its Pending Inputs.
+
+A cancel makes a Pending or AwaitingInput Run Cancelled, and its Inputs
+Stale, so that they can no longer be answered. A Running Run that is
+being invoked is sent `action/cancel`, and one waiting for its next
+attempt is Cancelled. A Run in the phase Unknown, until the kernel has
+resolved it, is not cancelled (code `-32018`, reason `NotCancellable`).
+A Run that has ended is not changed (code `-32018`, reason `Finished`).
+
+When the kernel starts, it kills the plugin processes that a previous
+kernel left, makes the Runs that were Running Unknown and resolves them
+as below, and takes up every Run that has not ended. Finished Runs past
+their retention are removed every hour.
+
+Every change of the phase of a Run writes an entry to the audit log, and
+so does every evaluation by Policy, with each Policy that matched and
+what it decided, and every answer to one of its Inputs.
+
+A Run keeps the kernel alive while it is Pending, Running or Unknown. A
+Run that waits only for a person does not.
+
+Runs of a converge or a delete carry the label `up1x.dev/lifecycle`.
+When one that is not a dry run ends, it gets the label
+`up1x.dev/settle: pending` in the same write, and the executor then
+writes its outcome into its target, in one transaction that also removes
+the label; a kernel that restarts takes these up again.
+
 ## Invoking a Run
 
-A Running Run holds the lease on its target. Each attempt is one
+A Running Run holds the lease on its target, or on its kind, unless it
+takes none; `fencingToken` and `fencingScope` are sent only with a lease.
+Each attempt is one
 `action/invoke` to the plugin that owns the kind of the target (see
 [`protocol/`](protocol/)), with the effective spec and traits of the
 target and the inputs of the Run. The timeout of one invoke is the

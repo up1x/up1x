@@ -32,11 +32,11 @@
       "type": "integer",
       "minimum": 1,
       "maximum": 9007199254740991,
-      "description": "Grows every time a lease on the target is taken. A tool that supports fencing refuses writes with a smaller token."
+      "description": "Grows every time a lease on the target is taken. A tool that supports fencing refuses writes with a smaller token. Left out while the Run holds no lease, as when the kernel asks for the diff of an approval or runs a dry run."
     },
     "fencingScope": {
       "type": "string",
-      "description": "The scope fencingToken counts in: one per Store."
+      "description": "The scope fencingToken counts in: one per Store. Sent with fencingToken."
     },
     "deadline": {
       "type": "string",
@@ -119,8 +119,6 @@
     "action",
     "attempt",
     "idempotencyKey",
-    "fencingToken",
-    "fencingScope",
     "deadline",
     "object",
     "traits",

@@ -139,14 +139,14 @@ func Map(t *testing.T, s string) map[string]any {
 
 // RootOwned returns the owners of obj when the root files declare all of
 // it.
-func RootOwned(obj object.Object) render.Owners {
+func RootOwned(obj object.Object) store.Owners {
 	return OwnedBy(obj, render.FieldManagerRootFiles)
 }
 
 // OwnedBy returns the owners of obj when the field manager manager wrote
 // all of it.
-func OwnedBy(obj object.Object, manager string) render.Owners {
-	o := render.Owners{Object: manager, Spec: map[string]string{}, Labels: map[string]string{}, Annotations: map[string]string{}}
+func OwnedBy(obj object.Object, manager string) store.Owners {
+	o := store.Owners{Object: manager, Spec: map[string]string{}, Labels: map[string]string{}, Annotations: map[string]string{}}
 	for k := range obj.Spec {
 		o.Spec[k] = manager
 	}

@@ -70,6 +70,25 @@ func (f *Folder) Trusted(r TrustRecord) (bool, error) {
 	return ok && content.Workspaces[i].Lock == r.Lock && content.Workspaces[i].Sources == r.Sources, nil
 }
 
+// Lookup returns what the user trusts about the workspace at path, and
+// false when trust.yaml has no entry for it.
+func (f *Folder) Lookup(path string) (TrustRecord, bool, error) {
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return TrustRecord{}, false, fmt.Errorf("resolve workspace path: %w", err)
+	}
+	content, err := f.readTrust()
+	if err != nil {
+		return TrustRecord{}, false, err
+	}
+	i, ok := slices.BinarySearchFunc(content.Workspaces, resolved, func(e trustEntry, p string) int { return cmp.Compare(e.Path, p) })
+	if !ok {
+		return TrustRecord{}, false, nil
+	}
+	e := content.Workspaces[i]
+	return TrustRecord{Path: e.Path, Lock: e.Lock, Sources: e.Sources}, true, nil
+}
+
 // Record writes r to trust.yaml at the time at, replacing the entry for the
 // same workspace. The file is replaced as a whole and has mode 0600.
 func (f *Folder) Record(r TrustRecord, at time.Time) error {

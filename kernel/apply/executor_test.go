@@ -1,0 +1,157 @@
+package apply_test
+
+import (
+	"context"
+	"encoding/json/jsontext"
+	"testing"
+	"time"
+
+	"github.com/up1x/up1x/kernel/apply"
+	"github.com/up1x/up1x/kernel/internal/kerneltest"
+	"github.com/up1x/up1x/kernel/jsonrpc"
+	"github.com/up1x/up1x/kernel/kinds"
+	"github.com/up1x/up1x/kernel/plugin"
+	"github.com/up1x/up1x/kernel/principal"
+	"github.com/up1x/up1x/kernel/run"
+	"github.com/up1x/up1x/kernel/store"
+)
+
+// startExecutor runs, until the test ends, an Executor of the Runs in s
+// for what current returns as installed, whose plugin pluginName is the test plugin and owns
+// the kinds kindNames with the actions actions. It writes the outcome of
+// each Run of a lifecycle as the kernel does.
+func startExecutor(t *testing.T, s *store.Store, current func() *apply.Installed, pluginName string, kindNames, actions []string) *run.Executor {
+	t.Helper()
+	in := current()
+	program := kerneltest.TestPlugin(t, testPlugin, map[string]any{"kinds": kindNames, "actions": actions})
+	var iv *run.Invoker
+	plugins := plugin.NewManager(plugin.ManagerOptions{
+		Launcher: plugin.NewLauncher(plugin.LauncherOptions{Wrapper: kerneltest.Self(), StateDir: t.TempDir()}),
+		Store:    s, Kernel: "0.1.0", Project: in.Project.Name,
+		Lookup: func(name string) (plugin.Spec, bool) {
+			return plugin.Spec{Name: name, Program: program, Roles: kinds.Roles{Kinds: kindNames, Actions: true}}, name == pluginName
+		},
+		Handler: jsonrpc.HandlerFunc(func(ctx context.Context, method string, params jsontext.Value) (any, error) {
+			return iv.Handle(ctx, method, params)
+		}),
+		Backoff: 10 * time.Millisecond,
+	})
+	t.Cleanup(func() { plugins.Stop(context.Background()) })
+	iv = run.NewInvoker(run.InvokerOptions{Store: s, Catalog: in.Catalog, Plugins: plugins})
+	x := run.NewExecutor(run.ExecutorOptions{
+		Store: s, Invoker: iv, Tick: 5 * time.Millisecond, Settle: func(ctx context.Context, tx *store.Tx, c run.Created) ([]string, error) {
+			in := current()
+			s := &apply.Settler{Catalog: in.Catalog, Project: in.Project, Policies: in.Policies}
+			return s.Settle(ctx, tx, c)
+		},
+		Env: func(ctx context.Context, tx *store.Tx) (run.Env, error) {
+			in := current()
+			r, err := apply.NewRenderer(ctx, tx, in.Catalog, in.Project)
+			if err != nil {
+				return run.Env{}, err
+			}
+			return run.Env{Policies: in.Policies, Render: r.Render, Owner: "upik", Catalog: in.Catalog}, nil
+		},
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- x.Run(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Errorf("Run: %v", err)
+		}
+	})
+	return x
+}
+
+// runner watches and answers the Runs that an Executor moves on.
+type runner struct {
+	t        *testing.T
+	store    *store.Store
+	executor *run.Executor
+}
+
+// eventually waits until ok holds.
+func (e *runner) eventually(what string, ok func() bool) {
+	e.t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for !ok() {
+		if time.Now().After(deadline) {
+			e.t.Fatalf("timed out waiting for %s", what)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func (e *runner) run(name string) run.Created {
+	e.t.Helper()
+	var c run.Created
+	err := e.store.Tx(e.t.Context(), func(tx *store.Tx) error {
+		var err error
+		c, err = run.Get(e.t.Context(), tx, name)
+		return err
+	})
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return c
+}
+
+// settled waits until the Run named name has ended and its outcome is in
+// its target.
+func (e *runner) settled(name string) run.Created {
+	e.t.Helper()
+	var c run.Created
+	defer func() {
+		if e.t.Failed() {
+			e.t.Logf("run %s: %+v labels %v", name, c.Status, c.Record.Object.Metadata.Labels)
+		}
+	}()
+	e.eventually("run "+name+" to settle", func() bool {
+		c = e.run(name)
+		return c.Status.Phase.Final() && !c.Unsettled()
+	})
+	return c
+}
+
+// awaiting waits until the Run named name waits for its approvals.
+func (e *runner) awaiting(name string) {
+	e.t.Helper()
+	e.eventually("run "+name+" to wait for its approvals", func() bool {
+		c := e.run(name)
+		if c.Status.Phase.Final() {
+			e.t.Fatalf("run %s ended %s %+v, want it to wait for its approvals", name, c.Status.Phase, c.Status.Error)
+		}
+		return run.StateOf(c.Status).Awaiting == run.AwaitingObligations
+	})
+}
+
+// answer answers every approval of the Run named name with value, as the
+// owner, and returns the first error.
+func (e *runner) answer(name, value string) error {
+	e.t.Helper()
+	c := e.run(name)
+	for _, ob := range c.Status.Obligations {
+		err := e.store.Tx(e.t.Context(), func(tx *store.Tx) error {
+			_, err := run.Answer(e.t.Context(), tx, run.AnswerRequest{
+				Input: ob.Input, By: upik, Surface: principal.CLI, Value: value, Owner: "upik", Now: time.Now(),
+			})
+			return err
+		})
+		if err != nil {
+			return err
+		}
+	}
+	e.executor.Submit(name)
+	return nil
+}
+
+// approve approves every approval of the Run named name.
+func (e *runner) approve(name string) {
+	e.t.Helper()
+	e.awaiting(name)
+	if err := e.answer(name, kinds.AnswerApprove); err != nil {
+		e.t.Fatalf("approve run %s: %v", name, err)
+	}
+}

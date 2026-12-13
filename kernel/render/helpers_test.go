@@ -14,6 +14,7 @@ import (
 	"github.com/up1x/up1x/kernel/object"
 	"github.com/up1x/up1x/kernel/packages"
 	"github.com/up1x/up1x/kernel/render"
+	"github.com/up1x/up1x/kernel/store"
 	"github.com/up1x/up1x/kernel/workspace"
 )
 
@@ -262,8 +263,8 @@ func (m *memory) Kinds(_ context.Context, name string) ([]*catalog.Kind, error) 
 
 // rootOwned returns the owners of obj when the root files declare all of
 // it.
-func rootOwned(obj object.Object) render.Owners {
-	o := render.Owners{Object: render.FieldManagerRootFiles, Spec: map[string]string{}, Labels: map[string]string{}, Annotations: map[string]string{}}
+func rootOwned(obj object.Object) store.Owners {
+	o := store.Owners{Object: render.FieldManagerRootFiles, Spec: map[string]string{}, Labels: map[string]string{}, Annotations: map[string]string{}}
 	for k := range obj.Spec {
 		o.Spec[k] = render.FieldManagerRootFiles
 	}

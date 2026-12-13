@@ -15,6 +15,7 @@ import (
 	"github.com/up1x/up1x/kernel/object"
 	"github.com/up1x/up1x/kernel/overlay"
 	"github.com/up1x/up1x/kernel/schema"
+	"github.com/up1x/up1x/kernel/store"
 	"github.com/up1x/up1x/kernel/value"
 )
 
@@ -38,20 +39,6 @@ func fromAPI(m string) bool {
 // that refers to objects that do not exist.
 const ReasonRefsNotReady = "RefsNotReady"
 
-// Owners says which field manager owns each part of a declared object:
-// the object itself, and each top-level field of its spec and each key of
-// its labels and annotations. A part without an owner counts as written
-// through the API.
-type Owners struct {
-	// Object is the field manager that declared the object: the root files,
-	// a Package for its built-in objects, or one that writes through the
-	// API.
-	Object      string
-	Spec        map[string]string
-	Labels      map[string]string
-	Annotations map[string]string
-}
-
 // Project is what expressions read of the Project of the workspace.
 type Project struct {
 	Name     string
@@ -71,7 +58,7 @@ type Input struct {
 	// Overlays are the Overlays that patched it, in the order they applied.
 	Overlays []overlay.Applied
 	// Owners are the field managers of the declared object.
-	Owners Owners
+	Owners store.Owners
 }
 
 // Target is an object that another one refers to, as render reads it.

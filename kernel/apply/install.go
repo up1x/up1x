@@ -1,0 +1,332 @@
+package apply
+
+import (
+	"cmp"
+	"context"
+	"encoding/json/v2"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/up1x/up1x/kernel/catalog"
+	"github.com/up1x/up1x/kernel/jcs"
+	"github.com/up1x/up1x/kernel/jsonrpc"
+	"github.com/up1x/up1x/kernel/kinds"
+	"github.com/up1x/up1x/kernel/lock"
+	"github.com/up1x/up1x/kernel/object"
+	"github.com/up1x/up1x/kernel/packages"
+	"github.com/up1x/up1x/kernel/plugin"
+	"github.com/up1x/up1x/kernel/render"
+	"github.com/up1x/up1x/kernel/store"
+	"github.com/up1x/up1x/kernel/value"
+)
+
+// install writes the Packages of l, their Definitions and their Plugins to
+// the store, and removes those that l no longer has. A Definition is not
+// removed while objects of its kind exist. before is what the store holds.
+func install(ctx context.Context, tx *store.Tx, l *loaded, before map[object.Key]store.Record, by *store.Author, now time.Time) error {
+	if err := uninstall(ctx, tx, l, before); err != nil {
+		return err
+	}
+	for _, p := range l.pkgs {
+		pkg, err := put(ctx, tx, packageObject(p), by)
+		if err != nil {
+			return err
+		}
+		for _, k := range l.cat.Kinds() {
+			if k.Package != p {
+				continue
+			}
+			if _, err := put(ctx, tx, definitionObject(k, pkg.Object), by); err != nil {
+				return err
+			}
+		}
+		if pl := p.Spec.Plugin; pl != nil {
+			spec := kinds.PluginSpec{Package: p.Name(), Version: p.Version.String(), Entry: pl.Entry, Permissions: pl.Permissions}
+			if _, err := plugin.Put(ctx, tx, pkg.Object, spec, by, now); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// uninstall removes the Packages, Definitions and Plugins that the store
+// holds, as before says, and that l no longer has.
+func uninstall(ctx context.Context, tx *store.Tx, l *loaded, before map[object.Key]store.Record) error {
+	keep := map[object.Key]bool{}
+	for _, k := range l.cat.Kinds() {
+		if k.Package != nil {
+			keep[definitionKey(k.Definition.Object.Metadata.Name)] = true
+		}
+	}
+	for _, p := range l.pkgs {
+		keep[packageKey(p.Name())] = true
+		if p.Spec.Plugin != nil {
+			keep[plugin.Key(p.Name())] = true
+		}
+	}
+	var gone []store.Record
+	for _, key := range slices.SortedFunc(maps.Keys(before), compareKeys) {
+		rec := before[key]
+		if keep[key] || rec.Object.APIVersion != kinds.APIVersion {
+			continue
+		}
+		switch rec.Object.Kind {
+		case kinds.Definition:
+			if err := checkUnused(rec, before); err != nil {
+				return err
+			}
+			gone = append(gone, rec)
+		case kinds.Package, kinds.Plugin:
+			gone = append(gone, rec)
+		}
+	}
+	for _, rec := range gone {
+		if err := tx.Delete(ctx, rec.Object.Key(), rec.Object.Metadata.ResourceVersion); err != nil {
+			return fmt.Errorf("remove %s: %w", describe(rec.Object), err)
+		}
+	}
+	return nil
+}
+
+// checkUnused refuses to remove the Definition rec while objects of its
+// kind exist among before.
+func checkUnused(rec store.Record, before map[object.Key]store.Record) error {
+	var spec kinds.DefinitionSpec
+	if err := value.UnmarshalValue(rec.Object.Spec, &spec); err != nil {
+		return fmt.Errorf("read %s: %w", describe(rec.Object), err)
+	}
+	var used []render.ObjectRef
+	for _, key := range slices.SortedFunc(maps.Keys(before), compareKeys) {
+		group, _, _ := strings.Cut(key.APIVersion, "/")
+		if group == spec.Group && key.Kind == spec.Names.Kind {
+			used = append(used, refOf(before[key].Object))
+		}
+	}
+	if len(used) == 0 {
+		return nil
+	}
+	pkg := ""
+	for _, o := range rec.Object.Metadata.OwnerReferences {
+		if o.Kind == kinds.Package {
+			pkg = o.Name
+		}
+	}
+	e := errorf(jsonrpc.CodeConflict, ReasonPackageInUse, "the kind %s/%s of Package %s cannot be removed while %d objects of it exist; delete them first", spec.Group, spec.Names.Kind, pkg, len(used))
+	e.Details = InUseDetails{Package: pkg, Objects: used}
+	return e
+}
+
+func packageKey(name string) object.Key {
+	return object.Key{APIVersion: kinds.APIVersion, Kind: kinds.Package, Namespace: object.DefaultNamespace, Name: name}
+}
+
+func definitionKey(name string) object.Key {
+	return object.Key{APIVersion: kinds.APIVersion, Kind: kinds.Definition, Namespace: object.DefaultNamespace, Name: name}
+}
+
+// packageObject returns the Package object of p: its manifest, with where
+// it comes from and the digest of its content in its status.
+func packageObject(p *packages.Package) object.Object {
+	m := p.Manifest.Object
+	return object.Object{
+		APIVersion: kinds.APIVersion, Kind: kinds.Package,
+		Metadata: object.Meta{Name: p.Name(), Labels: m.Metadata.Labels, Annotations: m.Metadata.Annotations},
+		Spec:     m.Spec,
+		Status:   map[string]any{"source": p.Source.Item, "digest": p.Digest},
+	}
+}
+
+// definitionObject returns the Definition object of the kind k, owned by
+// the Package object pkg.
+func definitionObject(k *catalog.Kind, pkg object.Object) object.Object {
+	m := k.Definition.Object
+	return object.Object{
+		APIVersion: kinds.APIVersion, Kind: kinds.Definition,
+		Metadata: object.Meta{
+			Name: m.Metadata.Name, Labels: m.Metadata.Labels, Annotations: m.Metadata.Annotations,
+			OwnerReferences: []object.OwnerReference{{APIVersion: pkg.APIVersion, Kind: pkg.Kind, Name: pkg.Metadata.Name, UID: pkg.Metadata.UID}},
+		},
+		Spec:   m.Spec,
+		Status: map[string]any{"origin": string(kinds.OriginPackage)},
+	}
+}
+
+// put creates obj, an object that only the kernel writes, or replaces the
+// spec, status, labels, annotations and owner references of the stored one.
+func put(ctx context.Context, tx *store.Tx, obj object.Object, by *store.Author) (store.Record, error) {
+	effective := map[string]any{}
+	if obj.Spec != nil {
+		effective = value.Clone(obj.Spec).(map[string]any)
+	}
+	cur, err := tx.Get(ctx, obj.Key())
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		rec, err := tx.Create(ctx, store.Record{Object: obj, Effective: effective}, by)
+		if err != nil {
+			return store.Record{}, fmt.Errorf("install %s: %w", describe(obj), err)
+		}
+		return rec, nil
+	case err != nil:
+		return store.Record{}, err
+	}
+	cur.Object.Spec, cur.Object.Status, cur.Effective = obj.Spec, obj.Status, effective
+	cur.Object.Metadata.Labels, cur.Object.Metadata.Annotations = obj.Metadata.Labels, obj.Metadata.Annotations
+	cur.Object.Metadata.OwnerReferences = obj.Metadata.OwnerReferences
+	rec, err := tx.Update(ctx, cur, by)
+	if err != nil {
+		return store.Record{}, fmt.Errorf("install %s: %w", describe(obj), err)
+	}
+	return rec, nil
+}
+
+// InstallTable is what installing the Packages of a workspace brings, as
+// the user confirms it: spec/install.schema.json describes it.
+type InstallTable struct {
+	Packages []InstallPackage `json:"packages"`
+	// Digest is the digest of Packages, which a confirmation names.
+	Digest string `json:"digest"`
+}
+
+// Changes of a Package in an install table.
+const (
+	InstallAdded     = "added"
+	InstallChanged   = "changed"
+	InstallUnchanged = "unchanged"
+	InstallRemoved   = "removed"
+)
+
+// InstallPackage is a Package in an install table.
+type InstallPackage struct {
+	Name    string `json:"name"`
+	Source  string `json:"source"`
+	Version string `json:"version"`
+	Digest  string `json:"digest"`
+	// Change is how the Package differs from the lock file.
+	Change         string   `json:"change"`
+	OfficialSource bool     `json:"officialSource,omitzero"`
+	Permissions    []string `json:"permissions,omitzero"`
+	Tools          []string `json:"tools,omitzero"`
+	// Kinds are the kinds the Package brings, sorted.
+	Kinds []InstallKind `json:"kinds,omitzero"`
+	// Objects are the built-in objects that the Package creates under the
+	// security profile of the Project.
+	Objects []InstallObject `json:"objects,omitzero"`
+}
+
+// InstallKind is a kind in an install table.
+type InstallKind struct {
+	// Kind is the kind as group/Kind.
+	Kind    string          `json:"kind"`
+	Actions []InstallAction `json:"actions,omitzero"`
+}
+
+// InstallAction is an action of a kind in an install table.
+type InstallAction struct {
+	Name string `json:"name"`
+	// Traits are the heaviest traits the action may have for an object of
+	// the kind: every traitsWhen and the traits of the root files applied.
+	Traits  kinds.Traits `json:"traits"`
+	Agentic bool         `json:"agentic,omitzero"`
+}
+
+// InstallObject is a built-in object in an install table.
+type InstallObject struct {
+	// Kind is the kind as group/Kind.
+	Kind string `json:"kind"`
+	Name string `json:"name"`
+	// Converge marks an object whose kind converges, which the apply
+	// converges once the install is confirmed.
+	Converge bool `json:"converge,omitzero"`
+}
+
+// table returns the install table of l, with how each Package differs
+// from the lock file as changes say.
+func (l *loaded) table(changes []lock.Change) (*InstallTable, error) {
+	change := packageChanges(changes)
+	t := &InstallTable{Packages: []InstallPackage{}}
+	for _, p := range l.pkgs {
+		row, err := l.row(p, cmp.Or(change[p.Name()], InstallUnchanged))
+		if err != nil {
+			return nil, err
+		}
+		t.Packages = append(t.Packages, row)
+	}
+	for _, p := range l.cur.Packages {
+		if change[p.Name] == InstallRemoved {
+			t.Packages = append(t.Packages, InstallPackage{Name: p.Name, Source: p.Source, Version: p.Version, Digest: p.Digest, Change: InstallRemoved})
+		}
+	}
+	data, err := json.Marshal(t.Packages)
+	if err != nil {
+		return nil, fmt.Errorf("encode the install table: %w", err)
+	}
+	v, err := value.Decode(data)
+	if err != nil {
+		return nil, fmt.Errorf("encode the install table: %w", err)
+	}
+	if t.Digest, err = jcs.Digest(v); err != nil {
+		return nil, fmt.Errorf("digest the install table: %w", err)
+	}
+	return t, nil
+}
+
+// packageChanges returns how each Package that changes says differs from
+// the lock file, by name.
+func packageChanges(changes []lock.Change) map[string]string {
+	out := map[string]string{}
+	for _, c := range changes {
+		whole := c.Definition == "" && c.Proposal == ""
+		switch {
+		case c.Package == "":
+		case whole && c.Kind == lock.Added:
+			out[c.Package] = InstallAdded
+		case whole && c.Kind == lock.Removed:
+			out[c.Package] = InstallRemoved
+		case out[c.Package] == "":
+			out[c.Package] = InstallChanged
+		}
+	}
+	return out
+}
+
+// row returns the row of the install table for the Package p.
+func (l *loaded) row(p *packages.Package, change string) (InstallPackage, error) {
+	ip := InstallPackage{
+		Name: p.Name(), Source: p.Source.Item, Version: p.Version.String(), Digest: p.Digest,
+		Change: change, OfficialSource: l.cat.OfficialSource(p), Tools: p.Spec.Tools,
+	}
+	if p.Spec.Plugin != nil {
+		ip.Permissions = p.Spec.Plugin.Permissions
+	}
+	for _, k := range l.cat.Kinds() {
+		if k.Package == p && !k.Abstract() {
+			ip.Kinds = append(ip.Kinds, kindRow(k))
+		}
+	}
+	for _, m := range p.Objects(l.spec.ProfileOrDefault()) {
+		k, err := l.cat.ForObject(m.Object.APIVersion, m.Object.Kind)
+		if err != nil {
+			return InstallPackage{}, err
+		}
+		ip.Objects = append(ip.Objects, InstallObject{Kind: k.Name(), Name: m.Object.Metadata.Name, Converge: k.Spec.Lifecycle.Converge != ""})
+	}
+	return ip, nil
+}
+
+// kindRow returns the kind k as the install table lists it.
+func kindRow(k *catalog.Kind) InstallKind {
+	ik := InstallKind{Kind: k.Name()}
+	for _, a := range k.Spec.Actions {
+		var base kinds.Traits
+		if a.Traits != nil {
+			base = *a.Traits
+		}
+		ik.Actions = append(ik.Actions, InstallAction{Name: a.Name, Traits: k.MostTraits(a.Name, base), Agentic: k.Agentic(a.Name)})
+	}
+	return ik
+}

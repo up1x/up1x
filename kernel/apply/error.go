@@ -1,0 +1,149 @@
+package apply
+
+import (
+	"fmt"
+
+	"github.com/up1x/up1x/kernel/jsonrpc"
+	"github.com/up1x/up1x/kernel/render"
+)
+
+// Reasons of an apply that is refused.
+const (
+	// ReasonKindNotApplicable refuses an object of a kind that only the
+	// kernel writes, or of a kind that only the root files declare, sent by
+	// another field manager.
+	ReasonKindNotApplicable = "KindNotApplicable"
+	// ReasonReservedLabel refuses a label or an annotation whose key starts
+	// with up1x.dev/, which only the kernel writes.
+	ReasonReservedLabel = "ReservedLabel"
+	// ReasonForceByAgent refuses force from an agent.
+	ReasonForceByAgent = "ForceByAgent"
+	// ReasonFieldConflict refuses a write of another value to a part that
+	// another field manager owns.
+	ReasonFieldConflict = "FieldConflict"
+	// ReasonDeletionInProgress refuses an object whose name the object it
+	// replaces still holds: the Run that deletes it has started, or its
+	// outcome is not known.
+	ReasonDeletionInProgress = "DeletionInProgress"
+	// ReasonInvalidSpec refuses an object that is not valid, or root files
+	// and Packages with problems, which ProblemDetails then lists.
+	ReasonInvalidSpec = "InvalidSpec"
+	// ReasonWorkspaceNotTrusted refuses a workspace that the user does not
+	// trust as it is now.
+	ReasonWorkspaceNotTrusted = "WorkspaceNotTrusted"
+	// ReasonAgentCannotTrust refuses trust, or the confirmation of new
+	// Packages, from an agent.
+	ReasonAgentCannotTrust = "AgentCannotTrust"
+	// ReasonLockOutdated refuses a locked apply whose lock would change;
+	// LockDetails lists the changes.
+	ReasonLockOutdated = "LockOutdated"
+	// ReasonPackageInUse refuses to remove a Package, or a kind of one,
+	// while objects of its kinds exist; InUseDetails lists them.
+	ReasonPackageInUse = "PackageInUse"
+	// ReasonLayerRequired refuses an apply to a store that has no record
+	// of a layer when the workspace has layer files.
+	ReasonLayerRequired = "LayerRequired"
+	// ReasonLayerNotFound refuses a layer that has no file.
+	ReasonLayerNotFound = "LayerNotFound"
+	// ReasonObjectInUse refuses to delete objects that objects left out of
+	// the delete still refer to; InUseByDetails lists them.
+	ReasonObjectInUse = "ObjectInUse"
+	// ReasonNotFound refuses to delete an object that does not exist.
+	ReasonNotFound = "NotFound"
+)
+
+// Error is an apply that is refused, with a code of the protocol, a reason
+// and, for some reasons, details: ConflictDetails for FieldConflict,
+// DeletionDetails for DeletionInProgress, ProblemDetails for InvalidSpec
+// from the root files and Packages, LockDetails for LockOutdated,
+// InUseDetails for PackageInUse and LayerDetails for LayerRequired and
+// LayerNotFound.
+type Error struct {
+	Code    jsonrpc.Code
+	Reason  string
+	Message string
+	Details any
+}
+
+func (e *Error) Error() string {
+	return fmt.Sprintf("%s: %s", e.Reason, e.Message)
+}
+
+// Is reports whether target is an *Error with the same code and reason, or
+// with the same code and no reason.
+func (e *Error) Is(target error) bool {
+	t, ok := target.(*Error)
+	return ok && t.Code == e.Code && (t.Reason == "" || t.Reason == e.Reason)
+}
+
+// Conflict is a part of an object that another field manager owns.
+type Conflict struct {
+	Target render.ObjectRef `json:"target"`
+	// Field is the JSON Pointer of the part within the object, such as
+	// /spec/env or /metadata/labels/tier.
+	Field string `json:"field"`
+	Owner string `json:"owner"`
+}
+
+// ConflictDetails are the details of a FieldConflict.
+type ConflictDetails struct {
+	Conflicts []Conflict `json:"conflicts"`
+}
+
+// DeletionDetails are the details of a DeletionInProgress: the object and
+// the Run that deletes it.
+type DeletionDetails struct {
+	Target render.ObjectRef `json:"target"`
+	Run    string           `json:"run"`
+}
+
+func errorf(code jsonrpc.Code, reason, format string, args ...any) *Error {
+	return &Error{Code: code, Reason: reason, Message: fmt.Sprintf(format, args...)}
+}
+
+// ProblemDetails are the details of root files or Packages with problems.
+type ProblemDetails struct {
+	Problems []Problem `json:"problems"`
+}
+
+// Problem is a problem at a place in a file. Line and Column are zero when
+// the place within the file is not known.
+type Problem struct {
+	File    string `json:"file"`
+	Line    int    `json:"line,omitzero"`
+	Column  int    `json:"column,omitzero"`
+	Message string `json:"message"`
+}
+
+// LockDetails are the details of a locked apply whose lock would change.
+type LockDetails struct {
+	Changes []string `json:"changes"`
+}
+
+// InUseDetails are the details of a Package that cannot be removed.
+type InUseDetails struct {
+	Package string             `json:"package"`
+	Objects []render.ObjectRef `json:"objects"`
+	// Runs are the Runs that delete the built-in objects of the Package
+	// that remain; the Package is removed by an apply after them.
+	Runs []string `json:"runs,omitzero"`
+}
+
+// InUseByDetails are the details of a delete refused with
+// ReasonObjectInUse.
+type InUseByDetails struct {
+	Objects []ReferrerConflict `json:"objects"`
+}
+
+// ReferrerConflict is an object to delete and the objects that are not
+// deleted and refer to it.
+type ReferrerConflict struct {
+	Target    render.ObjectRef   `json:"target"`
+	Referrers []render.ObjectRef `json:"referrers"`
+}
+
+// LayerDetails are the details of a layer that is required or not found:
+// the layers that the workspace has files for.
+type LayerDetails struct {
+	Layers []string `json:"layers"`
+}

@@ -110,11 +110,15 @@ type RunStatus struct {
 	Digest string `json:"digest,omitzero"`
 	// Traits are the effective traits of the action, frozen when the Run
 	// was created.
-	Traits     Traits         `json:"traits,omitzero"`
+	Traits Traits `json:"traits,omitzero"`
+	// Generation is the generation of the target that the digest covers.
+	Generation int64          `json:"generation,omitzero"`
 	Lease      *RunLease      `json:"lease,omitzero"`
 	StartedAt  string         `json:"startedAt,omitzero"`
 	FinishedAt string         `json:"finishedAt,omitzero"`
 	Outputs    map[string]any `json:"outputs,omitzero"`
+	// Plan is what the plugin answered to a dry run.
+	Plan       map[string]any `json:"plan,omitzero"`
 	Error      *RunError      `json:"error,omitzero"`
 	Usage      map[string]any `json:"usage,omitzero"`
 	Checkpoint map[string]any `json:"checkpoint,omitzero"`

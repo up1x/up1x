@@ -22,6 +22,8 @@ number as written, and the effective spec beside it, with what the
 kernel derives when it renders the object (see [`rendered.md`](rendered.md)).
 For each object it also keeps the objects its rendering depends on, so
 that the objects that depend on one can be found when its outputs change.
+It also keeps the owner of each part of the declared object (see
+[`apply.md`](apply.md)).
 
 ## Revisions
 

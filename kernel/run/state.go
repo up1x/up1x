@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/up1x/up1x/kernel/kinds"
@@ -84,28 +86,74 @@ func (c *Created) Advance(e Event, lifecycle, message string, now time.Time) err
 	return nil
 }
 
-// save writes the status of c within tx. It fails with a conflict when the
-// Run changed since c was read.
-func (c *Created) save(ctx context.Context, tx *store.Tx) error {
+// Save writes the status of c within tx, and an entry of the audit log
+// when its phase changed, Policy judged it, or one of its Inputs was
+// answered. It fails with a conflict when
+// the Run changed since c was read.
+func (c *Created) Save(ctx context.Context, tx *store.Tx) error {
 	// A final Run lets go of its lease; the record of it stays. A lease
 	// that expired and went to another holder is not this Run's anymore.
 	if l := c.Status.Lease; l != nil && c.Status.Phase.Final() {
-		if err := tx.Release(ctx, store.ObjectKey(c.Spec.Target.UID), l.Holder); err != nil && !errors.Is(err, store.ErrInvalid) {
-			return fmt.Errorf("write run %s: %w", c.Record.Object.Metadata.Name, err)
+		for _, key := range leaseKeys(c.Spec.Target) {
+			if err := tx.Release(ctx, key, l.Holder); err != nil && !errors.Is(err, store.ErrInvalid) {
+				return fmt.Errorf("write run %s: %w", c.Record.Object.Metadata.Name, err)
+			}
 		}
 	}
+	before, _ := c.Record.Object.Status["phase"].(string)
 	st, err := toMap(c.Status)
 	if err != nil {
 		return err
 	}
 	rec := c.Record
 	rec.Object.Status = st
+	if c.Status.Phase.Final() && !kinds.Phase(before).Final() && !c.Spec.DryRun && c.Lifecycle() != "" {
+		// The outcome goes into the target once, through the Executor.
+		rec.Object.Metadata.Labels = maps.Clone(rec.Object.Metadata.Labels)
+		rec.Object.Metadata.Labels[LabelSettle] = SettlePending
+	}
 	out, err := tx.Update(ctx, rec, nil)
 	if err != nil {
 		return fmt.Errorf("write run %s: %w", rec.Object.Metadata.Name, err)
 	}
 	c.Record = out
+	if before != string(c.Status.Phase) || c.judged != nil || c.answer != nil {
+		e := c.auditEntry()
+		e.Policies, e.Answer = c.judged, c.answer
+		c.judged, c.answer = nil, nil
+		if _, err := tx.AppendAudit(ctx, e); err != nil {
+			return fmt.Errorf("write run %s: %w", rec.Object.Metadata.Name, err)
+		}
+	}
 	return nil
+}
+
+// auditEntry returns the entry of the audit log about the Run c as it
+// stands.
+func (c *Created) auditEntry() store.AuditEntry {
+	e := store.AuditEntry{
+		Run:       c.Record.Object.Metadata.Name,
+		Principal: c.Spec.Principal, CreatedBy: c.Spec.CreatedBy, Surface: c.Spec.Surface,
+		Target: store.AuditTarget{APIVersion: c.Spec.Target.APIVersion, Kind: c.Spec.Target.Kind, Name: c.Spec.Target.Name},
+		Action: c.Spec.Action, Traits: c.Status.Traits,
+		Phase: string(c.Status.Phase),
+	}
+	switch s := StateOf(c.Status); {
+	case c.Status.Error != nil:
+		e.Reason = c.Status.Error.Reason
+	case s.Condition != "":
+		e.Reason = s.Condition
+	case s.Awaiting != "":
+		e.Reason = s.Awaiting
+	}
+	return e
+}
+
+// leaseKeys returns the keys of the leases that a Run on target may hold:
+// the one on the object, and the one on its kind.
+func leaseKeys(target kinds.ObjectRef) []store.LeaseKey {
+	group, _, _ := strings.Cut(target.APIVersion, "/")
+	return []store.LeaseKey{store.ObjectKey(target.UID), store.KindKey(group, target.Kind)}
 }
 
 // Get reads the Run named name within tx.
@@ -120,4 +168,16 @@ func Get(ctx context.Context, tx *store.Tx, name string) (Created, error) {
 // decodeInto reads the value v of the value model into dst.
 func decodeInto(v map[string]any, dst any) error {
 	return value.UnmarshalValue(value.Clone(v), dst)
+}
+
+// Lifecycle returns the step of the lifecycle of its target that c carries
+// out, LifecycleConverge or LifecycleDelete, or empty for another Run.
+func (c Created) Lifecycle() string {
+	return c.Record.Object.Metadata.Labels[LabelLifecycle]
+}
+
+// Unsettled reports whether c has ended and its outcome has not been
+// written into its target yet.
+func (c Created) Unsettled() bool {
+	return c.Record.Object.Metadata.Labels[LabelSettle] == SettlePending
 }

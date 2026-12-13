@@ -1,0 +1,178 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Diff of an apply",
+  "description": "What an apply did, or would do for a dry run: one change for each object it sends, in their order, then one for each object that depends on them and that it rendered again.",
+  "type": "object",
+  "required": [
+    "changes"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "changes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "target",
+          "op"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "target": {
+            "type": "object",
+            "description": "The object the change is about.",
+            "required": [
+              "apiVersion",
+              "kind",
+              "name"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "apiVersion": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              }
+            }
+          },
+          "op": {
+            "enum": [
+              "create",
+              "update",
+              "delete",
+              "none"
+            ]
+          },
+          "diff": {
+            "type": "array",
+            "description": "The change of the effective spec, as a JSON Patch (RFC 6902). An array is replaced whole.",
+            "items": {
+              "type": "object",
+              "required": [
+                "op",
+                "path"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "op": {
+                  "enum": [
+                    "add",
+                    "remove",
+                    "replace"
+                  ]
+                },
+                "path": {
+                  "type": "string"
+                },
+                "value": true
+              }
+            }
+          },
+          "converge": {
+            "$ref": "#/$defs/run",
+            "description": "The Run of lifecycle.converge that the apply makes for the object."
+          },
+          "prune": {
+            "$ref": "#/$defs/run",
+            "description": "The Run of lifecycle.delete that the apply or the delete makes for the object."
+          },
+          "droppedLabels": {
+            "type": "array",
+            "description": "The keys of the labels, with the Overlays applied, that the object had before the apply and no longer has, sorted.",
+            "items": {
+              "type": "string"
+            }
+          },
+          "unmatchedPolicies": {
+            "type": "array",
+            "description": "The Policies whose match selected the object by its kind, name and labels before the apply and no longer does, sorted.",
+            "items": {
+              "type": "string"
+            }
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "applyId": {
+      "type": "string",
+      "description": "The id of the apply, which the Runs it causes carry in causedBy.apply.id."
+    },
+    "runs": {
+      "type": "array",
+      "description": "The names of the Runs that the apply made.",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "$defs": {
+    "traits": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "effect": {
+          "enum": [
+            "none",
+            "read",
+            "write"
+          ]
+        },
+        "reversibility": {
+          "enum": [
+            "reversible",
+            "compensable",
+            "irreversible"
+          ]
+        },
+        "idempotent": {
+          "type": "boolean"
+        },
+        "dryRun": {
+          "type": "boolean"
+        },
+        "privilege": {
+          "enum": [
+            "user",
+            "root"
+          ]
+        }
+      }
+    },
+    "run": {
+      "type": "object",
+      "description": "A Run of the lifecycle of the object that the apply makes. A dry run makes none, so it has no name.",
+      "required": [
+        "action",
+        "traits"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "The name of the Run."
+        },
+        "action": {
+          "type": "string",
+          "description": "The action of the Run."
+        },
+        "traits": {
+          "$ref": "#/$defs/traits"
+        },
+        "waitingForRefs": {
+          "type": "boolean",
+          "description": "The Run waits, Pending with the condition WaitingForRefs, for the objects around its target."
+        }
+      }
+    }
+  }
+}

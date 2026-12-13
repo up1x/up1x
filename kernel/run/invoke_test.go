@@ -209,7 +209,7 @@ func (e *invokeEnv) start(target store.Record, action string, inputs map[string]
 		if err != nil {
 			return err
 		}
-		return run.Begin(ctx, tx, &c, lease, e.store.ID(), time.Now())
+		return run.Begin(ctx, tx, &c, &lease, time.Now())
 	})
 	if err != nil {
 		e.t.Fatal(err)

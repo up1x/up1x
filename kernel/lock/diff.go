@@ -24,11 +24,14 @@ const (
 // Change is one difference between two locks.
 type Change struct {
 	Kind ChangeKind
-	// Package is the name of the Package the change is about.
+	// Package is the name of the Package the change is about, or empty
+	// for a change of the Policies of the workspace.
 	Package string
 	// Definition is the name of the Definition the change is about, or
 	// empty for a change of the Package itself.
 	Definition string
+	// Proposal is the name of the policy proposal the change is about.
+	Proposal string
 	// Field is the field that changed, such as version or schema, and Old
 	// and New are its values. They are set for a change of kind Changed
 	// only.
@@ -39,8 +42,13 @@ type Change struct {
 // String describes the change in one line.
 func (c Change) String() string {
 	what := "Package " + c.Package
-	if c.Definition != "" {
+	switch {
+	case c.Package == "":
+		what = "the Policies of the workspace"
+	case c.Definition != "":
 		what = "Definition " + c.Definition + " of Package " + c.Package
+	case c.Proposal != "":
+		what = "policy proposal " + c.Proposal + " of Package " + c.Package
 	}
 	switch c.Kind {
 	case Added:
@@ -59,11 +67,15 @@ func quoted(s string) string {
 	return strconv.Quote(s)
 }
 
-// Diff returns the changes from the lock from to the lock to, sorted by
-// Package, then by Definition after the changes of the Package itself. The
-// order of the Packages in either lock does not matter.
+// Diff returns the changes from the lock from to the lock to: first the
+// change of the Policies of the workspace, then the changes sorted by
+// Package, then by Definition and by proposal after the changes of the
+// Package itself. The order of the Packages in either lock does not matter.
 func Diff(from, to *Lock) []Change {
 	var out []Change
+	if from.Policies != to.Policies {
+		out = append(out, Change{Kind: Changed, Field: "policies", Old: from.Policies, New: to.Policies})
+	}
 	before := byName(from.Packages, func(p Package) string { return p.Name })
 	after := byName(to.Packages, func(p Package) string { return p.Name })
 	for _, name := range union(before, after) {
@@ -106,6 +118,20 @@ func packageChanges(o, n Package) []Change {
 			out = append(out, Change{Kind: Removed, Package: o.Name, Definition: name})
 		case a.Schema != b.Schema:
 			out = append(out, Change{Kind: Changed, Package: o.Name, Definition: name, Field: "schema", Old: a.Schema, New: b.Schema})
+		}
+	}
+	oldProps := byName(o.Proposals, func(p Proposal) string { return p.Name })
+	newProps := byName(n.Proposals, func(p Proposal) string { return p.Name })
+	for _, name := range union(oldProps, newProps) {
+		a, inOld := oldProps[name]
+		b, inNew := newProps[name]
+		switch {
+		case !inOld:
+			out = append(out, Change{Kind: Added, Package: o.Name, Proposal: name})
+		case !inNew:
+			out = append(out, Change{Kind: Removed, Package: o.Name, Proposal: name})
+		case a.Digest != b.Digest:
+			out = append(out, Change{Kind: Changed, Package: o.Name, Proposal: name, Field: "digest", Old: a.Digest, New: b.Digest})
 		}
 	}
 	return out
