@@ -1,0 +1,57 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Plan",
+  "description": "What a dry run of an action would do. A plugin returns it from action/dryRun; the kernel shows it to whoever approves the Run.",
+  "type": "object",
+  "properties": {
+    "changes": {
+      "type": "array",
+      "description": "The changes, in the order the action would make them.",
+      "items": {
+        "type": "object",
+        "properties": {
+          "target": { "type": "string", "description": "The object the change is about, written <kind>/<name>." },
+          "op": { "enum": ["create", "update", "delete", "call", "none"] },
+          "summary": { "type": "string", "description": "One line that says what changes." },
+          "diff": {
+            "type": "array",
+            "description": "For an update, the change as a JSON Patch (RFC 6902).",
+            "items": {
+              "type": "object",
+              "properties": {
+                "op": { "enum": ["add", "remove", "replace", "move", "copy", "test"] },
+                "path": { "type": "string" },
+                "from": { "type": "string" },
+                "value": true
+              },
+              "required": ["op", "path"],
+              "additionalProperties": false
+            }
+          },
+          "traits": {
+            "type": "object",
+            "properties": {
+              "effect": { "enum": ["none", "read", "write"] },
+              "reversibility": { "enum": ["reversible", "compensable", "irreversible"] },
+              "idempotent": { "type": "boolean" },
+              "dryRun": { "type": "boolean" },
+              "privilege": { "enum": ["user", "root"] }
+            },
+            "additionalProperties": false
+          }
+        },
+        "required": ["target", "op"],
+        "additionalProperties": false
+      }
+    },
+    "outputsUnknown": {
+      "type": "array",
+      "description": "The outputs that are known only once the action runs.",
+      "items": { "type": "string" }
+    },
+    "warnings": { "type": "array", "items": { "type": "string" } },
+    "planRef": { "description": "What the plugin can run exactly as planned. Not supported yet: a plan that carries one is refused." }
+  },
+  "required": ["changes"],
+  "additionalProperties": false
+}

@@ -1,0 +1,391 @@
+package run
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strconv"
+	"sync"
+	"time"
+
+	"github.com/up1x/up1x/kernel/jcs"
+	"github.com/up1x/up1x/kernel/kinds"
+	"github.com/up1x/up1x/kernel/object"
+	"github.com/up1x/up1x/kernel/policy"
+	"github.com/up1x/up1x/kernel/principal"
+	"github.com/up1x/up1x/kernel/schema"
+	"github.com/up1x/up1x/kernel/store"
+	"github.com/up1x/up1x/kernel/value"
+	"github.com/up1x/up1x/spec"
+)
+
+// Reasons of an answer or a plan that is refused.
+const (
+	// ReasonAgentAnswer refuses an answer from an agent: an agent never
+	// answers an approval.
+	ReasonAgentAnswer = "AgentAnswer"
+	// ReasonNotAnswerable refuses an answer to an Input that no longer
+	// waits for one.
+	ReasonNotAnswerable = "NotAnswerable"
+	// ReasonInvalidAnswer refuses an answer that is neither approve nor
+	// reject.
+	ReasonInvalidAnswer = "InvalidAnswer"
+	// ReasonNotFound reports an Input that does not exist.
+	ReasonNotFound = "NotFound"
+	// ReasonNotOwner refuses an answer from anyone but the owner.
+	ReasonNotOwner = "NotOwner"
+	// ReasonInvalidPlan refuses a plan that does not fit its schema.
+	ReasonInvalidPlan = "InvalidPlan"
+	// ReasonPlanRefUnsupported refuses a plan that carries a planRef.
+	ReasonPlanRefUnsupported = "PlanRefUnsupported"
+)
+
+// NoPreview is the note of a summary of intent: the plugin cannot show what
+// the action would do before it runs.
+const NoPreview = "the plugin gives no preview of this action"
+
+// LabelRun is the label of an Input that holds the name of its Run.
+const LabelRun = "up1x.dev/run"
+
+var planSchema = sync.OnceValues(func() (*schema.Schema, error) {
+	doc, err := value.Decode(spec.PlanSchema())
+	if err != nil {
+		return nil, fmt.Errorf("schema of plans: %w", err)
+	}
+	return schema.Compile(doc)
+})
+
+// CheckPlan checks the plan of a dry run that a plugin returned against its
+// schema. A plan that carries a planRef is refused: the kernel does not keep
+// plans to run yet.
+func CheckPlan(plan map[string]any) error {
+	s, err := planSchema()
+	if err != nil {
+		return err
+	}
+	if err := s.Validate(plan); err != nil {
+		return errorf(CodeInvalidInput, ReasonInvalidPlan, "the plan of the dry run does not fit its schema: %v", err)
+	}
+	if ref, ok := plan["planRef"]; ok && ref != nil {
+		return errorf(CodeInvalidInput, ReasonPlanRefUnsupported, "a plan that carries a planRef is not supported yet")
+	}
+	return nil
+}
+
+// Summary returns the summary of intent of the Run c, which an approval of
+// an action without a dry run is about: its target, its action and inputs,
+// the effective traits of its action, the objects its target refers to, and
+// the note that the plugin gives no preview.
+func Summary(c Created, traits kinds.Traits, refs []SubjectRef) (map[string]any, error) {
+	type summary struct {
+		Target kinds.ObjectRef `json:"target"`
+		Action string          `json:"action"`
+		Inputs map[string]any  `json:"inputs,omitzero"`
+		Traits kinds.Traits    `json:"traits"`
+		Refs   []SubjectRef    `json:"refs,omitzero"`
+		Note   string          `json:"note"`
+	}
+	return toMap(summary{
+		Target: c.Spec.Target, Action: c.Spec.Action, Inputs: c.Spec.Inputs,
+		Traits: traits.Complete(), Refs: refs, Note: NoPreview,
+	})
+}
+
+// InputDigest returns the digest that binds an Input to the digest of its
+// Run and to the plan or the summary of intent it is about.
+func InputDigest(runDigest string, plan map[string]any) (string, error) {
+	return jcs.Digest(map[string]any{"run": runDigest, "plan": plan})
+}
+
+// Judge applies the decision d of Policy to the Pending Run c within tx. A
+// deny makes it Denied. Each obligation becomes an approval Input, named
+// <run>-<index>, about plan, and the Run waits for them. Without
+// obligations the Run waits for its lease. It returns the Inputs it wrote.
+func Judge(ctx context.Context, tx *store.Tx, c *Created, d policy.Decision, plan map[string]any, now time.Time) ([]store.Record, error) {
+	switch {
+	case d.Denied:
+		msg := d.Message
+		if d.DeniedBy != "" {
+			msg = "denied by Policy " + d.DeniedBy + ": " + msg
+		}
+		if err := c.Advance(PolicyDenied, "", msg, now); err != nil {
+			return nil, err
+		}
+		return nil, c.save(ctx, tx)
+	case len(d.Obligations) == 0:
+		if err := c.Advance(PolicyAllowed, "", "", now); err != nil {
+			return nil, err
+		}
+		return nil, c.save(ctx, tx)
+	}
+	if err := c.Advance(PolicyObligations, "", "", now); err != nil {
+		return nil, err
+	}
+	digest, err := InputDigest(c.Status.Digest, plan)
+	if err != nil {
+		return nil, err
+	}
+	name := c.Record.Object.Metadata.Name
+	var out []store.Record
+	c.Status.Obligations = nil
+	for i, o := range d.Obligations {
+		in := kinds.InputSpec{
+			RunRef: name, Type: kinds.InputApproval, Policies: o.Policies, Prompt: o.Prompt,
+			From: o.From, Quorum: max(o.Quorum, 1), SelfApprove: o.SelfApprove, Plan: plan,
+			Digest: digest, ExpiresAt: now.Add(o.ExpiresIn).UTC().Format(time.RFC3339Nano),
+		}
+		if in.Policies == nil {
+			in.Policies = []string{}
+		}
+		rec, err := encodeInput(name+"-"+strconv.Itoa(i), in, kinds.InputStatus{Phase: kinds.InputPending})
+		if err != nil {
+			return nil, err
+		}
+		rec, err = tx.Create(ctx, rec, nil)
+		if err != nil {
+			return nil, fmt.Errorf("write input: %w", err)
+		}
+		out = append(out, rec)
+		c.Status.Obligations = append(c.Status.Obligations, kinds.Obligation{Input: rec.Object.Metadata.Name})
+	}
+	return out, c.save(ctx, tx)
+}
+
+// Input is an Input as read from the store.
+type Input struct {
+	Record store.Record
+	Spec   kinds.InputSpec
+	Status kinds.InputStatus
+}
+
+// GetInput reads the Input named name within tx.
+func GetInput(ctx context.Context, tx *store.Tx, name string) (Input, error) {
+	rec, err := tx.Get(ctx, inputKey(name))
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return Input{}, errorf(CodeNotFound, ReasonNotFound, "no Input is named %s", name)
+		}
+		return Input{}, fmt.Errorf("read input %s: %w", name, err)
+	}
+	return decodeInput(rec)
+}
+
+// AnswerRequest is an answer to an approval Input.
+type AnswerRequest struct {
+	// Input is the name of the Input.
+	Input string
+	// ResourceVersion, when not empty, is the version of the Input the
+	// caller saw. An answer to another version is a conflict.
+	ResourceVersion string
+	By              principal.Principal
+	Surface         principal.Surface
+	// Value is kinds.AnswerApprove or kinds.AnswerReject.
+	Value string
+	// Owner is the name of the owner. In local mode the owner meets every
+	// from, counts for the whole quorum, and may approve their own Run.
+	Owner string
+	Now   time.Time
+}
+
+// Answer records an answer to an approval Input within tx. An agent never
+// answers. One reject denies the Run. Once every Input of the Run is
+// satisfied the Run waits for its lease. An answer to an Input that no
+// longer waits for one, or that lost a race with another answer, is a
+// conflict.
+func Answer(ctx context.Context, tx *store.Tx, req AnswerRequest) (Input, error) {
+	if req.By.IsAgent() {
+		return Input{}, errorf(CodeDenied, ReasonAgentAnswer, "an agent never answers an approval; the owner answers with up1x approve from their own terminal")
+	}
+	if req.Value != kinds.AnswerApprove && req.Value != kinds.AnswerReject {
+		return Input{}, errorf(CodeInvalidInput, ReasonInvalidAnswer, "an approval is answered %s or %s, not %q", kinds.AnswerApprove, kinds.AnswerReject, req.Value)
+	}
+	in, err := GetInput(ctx, tx, req.Input)
+	if err != nil {
+		return Input{}, err
+	}
+	if req.ResourceVersion != "" && req.ResourceVersion != in.Record.Object.Metadata.ResourceVersion {
+		return Input{}, errorf(CodeConflict, ReasonNotAnswerable, "input %s changed since it was read", req.Input)
+	}
+	if in.Spec.Type != kinds.InputApproval || in.Status.Phase != kinds.InputPending {
+		return Input{}, errorf(CodeConflict, ReasonNotAnswerable, "input %s is %s and takes no answer", req.Input, in.Status.Phase)
+	}
+	if req.By.Name != req.Owner {
+		// Only the owner calls the kernel in local mode; the Listener
+		// refuses everyone else before this. The owner meets every from
+		// and the whole quorum, and so approves for everyone.
+		return Input{}, errorf(CodeDenied, ReasonNotOwner, "only the owner answers in local mode")
+	}
+	c, err := Get(ctx, tx, in.Spec.RunRef)
+	if err != nil {
+		return Input{}, err
+	}
+	in.Status.Answers = append(in.Status.Answers, kinds.Answer{
+		By: req.By.String(), Value: req.Value, At: req.Now.UTC().Format(time.RFC3339Nano),
+		Surface: string(req.Surface), SelfApproved: true,
+	})
+	if req.Value == kinds.AnswerReject {
+		in.Status.Phase = kinds.InputRejected
+		if err := c.Advance(InputRejected, "", "rejected by "+req.By.String(), req.Now); err != nil {
+			return Input{}, err
+		}
+	} else {
+		in.Status.Phase = kinds.InputSatisfied
+		satisfied := true
+		for i := range c.Status.Obligations {
+			o := &c.Status.Obligations[i]
+			if o.Input == req.Input {
+				o.Satisfied = true
+			}
+			satisfied = satisfied && o.Satisfied
+		}
+		if satisfied {
+			if err := c.Advance(InputsSatisfied, "", "", req.Now); err != nil {
+				return Input{}, err
+			}
+		}
+	}
+	if err := in.save(ctx, tx); err != nil {
+		return Input{}, err
+	}
+	if err := c.save(ctx, tx); err != nil {
+		return Input{}, err
+	}
+	return in, nil
+}
+
+// ExpireInputs makes every Pending approval Input past its expiresAt at now
+// Expired, and its Run, still waiting for it, Expired too. It returns how
+// many Inputs expired.
+func ExpireInputs(ctx context.Context, tx *store.Tx, now time.Time) (int, error) {
+	pending, err := pendingInputs(ctx, tx, "")
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, in := range pending {
+		at, err := time.Parse(time.RFC3339Nano, in.Spec.ExpiresAt)
+		if err != nil || !now.After(at) {
+			continue
+		}
+		in.Status.Phase = kinds.InputExpired
+		if err := in.save(ctx, tx); err != nil {
+			return n, err
+		}
+		n++
+		c, err := Get(ctx, tx, in.Spec.RunRef)
+		if err != nil {
+			return n, err
+		}
+		if c.Status.Phase != kinds.PhaseAwaitingInput {
+			continue
+		}
+		if err := c.Advance(InputExpired, "", "input "+in.Record.Object.Metadata.Name+" expired", now); err != nil {
+			return n, err
+		}
+		if err := c.save(ctx, tx); err != nil {
+			return n, err
+		}
+	}
+	return n, nil
+}
+
+// CheckDigest compares digest, the digest of the Run c computed again, with
+// the one it was judged by. When they differ, the Run becomes Stale and so
+// do its Pending Inputs, within tx. It reports whether the Run is stale.
+func CheckDigest(ctx context.Context, tx *store.Tx, c *Created, digest string, now time.Time) (bool, error) {
+	if digest == c.Status.Digest {
+		return false, nil
+	}
+	if err := c.Advance(DigestChanged, "", "what the Run was judged by changed", now); err != nil {
+		return false, err
+	}
+	pending, err := pendingInputs(ctx, tx, c.Record.Object.Metadata.Name)
+	if err != nil {
+		return false, err
+	}
+	for _, in := range pending {
+		in.Status.Phase = kinds.InputStale
+		if err := in.save(ctx, tx); err != nil {
+			return false, err
+		}
+	}
+	return true, c.save(ctx, tx)
+}
+
+// pendingInputs returns the Pending Inputs, of the Run named run when it
+// is not empty.
+func pendingInputs(ctx context.Context, tx *store.Tx, run string) ([]Input, error) {
+	opts := store.ListOptions{APIVersion: kinds.APIVersion, Kind: kinds.Input}
+	if run != "" {
+		opts.Labels = map[string]string{LabelRun: run}
+	}
+	var out []Input
+	for {
+		page, err := tx.List(ctx, opts)
+		if err != nil {
+			return nil, fmt.Errorf("list inputs: %w", err)
+		}
+		for _, rec := range page.Items {
+			in, err := decodeInput(rec)
+			if err != nil {
+				return nil, err
+			}
+			if in.Status.Phase == kinds.InputPending {
+				out = append(out, in)
+			}
+		}
+		if page.Continue == "" {
+			return out, nil
+		}
+		opts.Continue = page.Continue
+	}
+}
+
+func (in *Input) save(ctx context.Context, tx *store.Tx) error {
+	st, err := toMap(in.Status)
+	if err != nil {
+		return err
+	}
+	rec := in.Record
+	rec.Object.Status = st
+	out, err := tx.Update(ctx, rec, nil)
+	if err != nil {
+		if errors.Is(err, store.ErrConflict) {
+			return errorf(CodeConflict, ReasonNotAnswerable, "input %s changed since it was read", rec.Object.Metadata.Name)
+		}
+		return fmt.Errorf("write input %s: %w", rec.Object.Metadata.Name, err)
+	}
+	in.Record = out
+	return nil
+}
+
+func inputKey(name string) object.Key {
+	return object.Key{APIVersion: kinds.APIVersion, Kind: kinds.Input, Namespace: object.DefaultNamespace, Name: name}
+}
+
+func encodeInput(name string, sp kinds.InputSpec, st kinds.InputStatus) (store.Record, error) {
+	s, err := toMap(sp)
+	if err != nil {
+		return store.Record{}, err
+	}
+	stm, err := toMap(st)
+	if err != nil {
+		return store.Record{}, err
+	}
+	return store.Record{Object: object.Object{
+		APIVersion: kinds.APIVersion, Kind: kinds.Input,
+		Metadata: object.Meta{Name: name, Labels: map[string]string{LabelRun: sp.RunRef}},
+		Spec:     s, Status: stm,
+	}}, nil
+}
+
+func decodeInput(rec store.Record) (Input, error) {
+	in := Input{Record: rec}
+	if err := decodeInto(rec.Object.Spec, &in.Spec); err != nil {
+		return Input{}, fmt.Errorf("read input %s: %w", rec.Object.Metadata.Name, err)
+	}
+	if err := decodeInto(rec.Object.Status, &in.Status); err != nil {
+		return Input{}, fmt.Errorf("read input %s: %w", rec.Object.Metadata.Name, err)
+	}
+	return in, nil
+}
