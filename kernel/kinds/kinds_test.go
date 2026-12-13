@@ -294,3 +294,33 @@ func TestDecodeDoesNotFillDefaults(t *testing.T) {
 		}
 	}
 }
+
+func TestSpecPathAndField(t *testing.T) {
+	t.Parallel()
+	spec := map[string]any{"logs": "ephemeral", "opts": map[string]any{"timeout": "1m"}, "nil": nil}
+	tests := []struct {
+		path  string
+		names []string
+		value any
+		found bool
+	}{
+		{"spec.logs", []string{"logs"}, "ephemeral", true},
+		{"spec.opts.timeout", []string{"opts", "timeout"}, "1m", true},
+		{"spec.nil", []string{"nil"}, nil, true},
+		{"spec.missing", []string{"missing"}, nil, false},
+		{"spec.logs.x", []string{"logs", "x"}, nil, false},
+		{"logs", nil, nil, false},
+		{"spec.", nil, nil, false},
+		{"spec..x", nil, nil, false},
+	}
+	for _, tt := range tests {
+		names, ok := kinds.SpecPath(tt.path)
+		if !cmp.Equal(names, tt.names) || ok != (tt.names != nil) {
+			t.Errorf("SpecPath(%q) = %v, %v", tt.path, names, ok)
+		}
+		v, found := kinds.SpecField(spec, tt.path)
+		if found != tt.found || !cmp.Equal(v, tt.value) {
+			t.Errorf("SpecField(%q) = %v, %v; want %v, %v", tt.path, v, found, tt.value, tt.found)
+		}
+	}
+}

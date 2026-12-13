@@ -169,6 +169,58 @@ func TestGenerationCountsEffectiveSpecChanges(t *testing.T) {
 		r.Object.Metadata.Generation = 40
 		r.Object.Status = map[string]any{"ready": true}
 	}, nil, 2)
+	step("rendered only", func(r *store.Record) { r.Rendered = map[string]any{"digest": "sha256:1"} }, nil, 2)
+	// The effective spec of a Composition includes those of its children.
+	step("composed", func(r *store.Record) { r.Composed = map[string]string{"db": "sha256:a"} }, nil, 3)
+	step("composed child changes", func(r *store.Record) { r.Composed = map[string]string{"db": "sha256:b"} }, nil, 4)
+	step("composed unchanged", func(r *store.Record) { r.Composed = map[string]string{"db": "sha256:b"} }, nil, 4)
+}
+
+func TestDependentsFindsWhatDependsOnAnObject(t *testing.T) {
+	t.Parallel()
+	s := newStore(t, nil)
+	key := func(name string) object.Key {
+		rec := service(name, nil)
+		return rec.Object.Key()
+	}
+	db, other := key("db"), key("other")
+	web := service("web", nil)
+	web.DependsOn = []object.Key{db}
+	create(t, s, web, alice)
+	api := service("api", nil)
+	api.DependsOn = []object.Key{other, db}
+	create(t, s, api, alice)
+	create(t, s, service("lone", nil), alice)
+
+	names := func(key object.Key) []string {
+		t.Helper()
+		var out []string
+		err := s.Tx(t.Context(), func(tx *store.Tx) error {
+			recs, err := tx.Dependents(t.Context(), key)
+			for _, r := range recs {
+				out = append(out, r.Object.Metadata.Name)
+			}
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	if diff := cmp.Diff([]string{"api", "web"}, names(db)); diff != "" {
+		t.Errorf("Dependents(db) (-want +got):\n%s", diff)
+	}
+	if diff := cmp.Diff([]string{"api"}, names(other)); diff != "" {
+		t.Errorf("Dependents(other) (-want +got):\n%s", diff)
+	}
+	noNamespace := db
+	noNamespace.Namespace = ""
+	if diff := cmp.Diff([]string{"api", "web"}, names(noNamespace)); diff != "" {
+		t.Errorf("Dependents without a namespace (-want +got):\n%s", diff)
+	}
+	if got := names(key("lone")); len(got) != 0 {
+		t.Errorf("Dependents(lone) = %v, want none", got)
+	}
 }
 
 func TestUpdateThatChangesNothingWritesNothing(t *testing.T) {

@@ -209,7 +209,8 @@ func (d *definition) actions() {
 }
 
 // schemas compiles the schemas of the Definition, keeps those of the spec
-// and the status of its objects, and takes the digest of its schema.
+// and the status of its objects and of the inputs and outputs of its
+// actions, and takes the digest of its schema.
 func (d *definition) schemas() {
 	s := d.spec
 	written := map[string]any{}
@@ -228,7 +229,10 @@ func (d *definition) schemas() {
 	if len(s.Versions) > 0 {
 		v := s.Versions[0].Schema
 		if v.Spec != nil {
-			d.kind.Schema = d.compile("/spec/versions/0/schema/spec", v.Spec)
+			d.kind.Schema = d.compile("/spec/versions/0/schema/spec", v.Spec, roleSpec)
+		} else {
+			// Without a spec schema, the objects of the kind have no fields.
+			d.kind.Schema = d.compile("/spec/versions/0/schema", map[string]any{"type": "object", "properties": map[string]any{}}, roleSpec)
 		}
 		if d.kind.Schema != nil {
 			if ptr, ok := d.kind.Schema.RootProperties()["metadata"]; ok {
@@ -236,28 +240,29 @@ func (d *definition) schemas() {
 			}
 		}
 		if v.Status != nil {
-			d.kind.StatusOutputs = d.compile("/spec/versions/0/schema/status", v.Status)
+			d.kind.StatusOutputs = d.compile("/spec/versions/0/schema/status", v.Status, roleStatus)
 		}
 	}
 	for i, a := range s.Actions {
+		info := d.kind.info(a.Name)
 		if a.Inputs != nil {
-			d.compile(fmt.Sprintf("/spec/actions/%d/inputs", i), a.Inputs)
+			info.inputs = d.compile(fmt.Sprintf("/spec/actions/%d/inputs", i), a.Inputs, roleInputs)
 		}
 		if a.Outputs != nil {
-			d.compile(fmt.Sprintf("/spec/actions/%d/outputs", i), a.Outputs)
+			info.outputs = d.compile(fmt.Sprintf("/spec/actions/%d/outputs", i), a.Outputs, roleOutputs)
 		}
 	}
 	for i, e := range s.Events {
 		if e.Schema != nil {
-			d.compile(fmt.Sprintf("/spec/events/%d/schema", i), e.Schema)
+			d.compile(fmt.Sprintf("/spec/events/%d/schema", i), e.Schema, roleEvent)
 		}
 	}
 }
 
-// compile compiles the schema doc written at ptr, and adds its problems
-// and each format that is not supported yet. It returns nil when the schema
-// does not compile.
-func (d *definition) compile(ptr string, doc map[string]any) *schema.Schema {
+// compile compiles the schema doc written at ptr, which plays role, and
+// adds its problems and each format that is not supported yet. It returns
+// nil when the schema does not compile.
+func (d *definition) compile(ptr string, doc map[string]any, role schemaRole) *schema.Schema {
 	s, err := schema.Compile(doc)
 	if err != nil {
 		if se, ok := errors.AsType[*schema.Error](err); ok {
@@ -274,5 +279,6 @@ func (d *definition) compile(ptr string, doc map[string]any) *schema.Schema {
 			d.add(ptr+u.Pointer, fmt.Sprintf("format %s is not supported yet", f))
 		}
 	}
+	d.kind.schemas = append(d.kind.schemas, written{ptr: ptr, schema: s, role: role})
 	return s
 }

@@ -48,6 +48,22 @@ type Record struct {
 	// Revision is the number of the latest revision of the declared spec,
 	// or zero when no write with an author has set the spec.
 	Revision int64 `json:"revision,omitzero"`
+
+	// Rendered is what the kernel derives when it renders the object,
+	// besides the effective spec, in the value model. The store keeps it as
+	// it is given. It is nil until the object is rendered.
+	Rendered map[string]any `json:"rendered,omitzero"`
+
+	// DependsOn are the keys of the objects that the rendering of the object
+	// depends on: those whose outputs its effective spec reads, and those it
+	// refers to. Dependents finds the objects that depend on one.
+	DependsOn []object.Key `json:"dependsOn,omitzero"`
+
+	// Composed holds, for an object whose kind is a Composition, the digest
+	// of the effective spec of each object the Composition renders for it,
+	// by the id of the child. Its effective spec includes those of its
+	// children, so the generation counts changes of Composed as well.
+	Composed map[string]string `json:"composed,omitzero"`
 }
 
 // Author is who sets the declared spec of an object in a write: the
@@ -138,6 +154,36 @@ func (t *Tx) List(ctx context.Context, opts ListOptions) (Page, error) {
 	return list(ctx, t.tx, opts)
 }
 
+// Dependents returns the objects whose DependsOn holds key, in the order
+// of their keys, as this transaction sees them.
+func (t *Tx) Dependents(ctx context.Context, key object.Key) ([]Record, error) {
+	if key.Namespace == "" {
+		key.Namespace = object.DefaultNamespace
+	}
+	var out []Record
+	err := eachRow(ctx, t.tx, `SELECT record FROM objects WHERE EXISTS (
+		SELECT 1 FROM json_each(record, '$.dependsOn')
+		WHERE json_extract(value, '$.apiVersion') = ? AND json_extract(value, '$.kind') = ?
+		AND json_extract(value, '$.namespace') = ? AND json_extract(value, '$.name') = ?)
+		ORDER BY api_version, kind, namespace, name`,
+		[]any{key.APIVersion, key.Kind, key.Namespace, key.Name}, func(rows *sql.Rows) error {
+			var data []byte
+			if err := rows.Scan(&data); err != nil {
+				return err
+			}
+			rec, err := decode(data)
+			if err != nil {
+				return err
+			}
+			out = append(out, rec)
+			return nil
+		})
+	if err != nil {
+		return nil, fmt.Errorf("dependents of %s: %w", describe(key), err)
+	}
+	return out, nil
+}
+
 // Revisions returns the revisions of the object with key as this
 // transaction sees them, oldest first.
 func (t *Tx) Revisions(ctx context.Context, key object.Key) ([]Revision, error) {
@@ -204,7 +250,7 @@ func (t *Tx) Create(ctx context.Context, rec Record, by *Author) (Record, error)
 // fails with ErrConflict and changes nothing.
 //
 // The store keeps the UID, raises the generation when the value of the
-// effective spec changes, and assigns a new resource version. A change of
+// effective spec or Composed changes, and assigns a new resource version. A change of
 // the declared spec needs an author and becomes a new revision. An update
 // that changes nothing writes nothing and returns the object as it is.
 func (t *Tx) Update(ctx context.Context, rec Record, by *Author) (Record, error) {
@@ -235,7 +281,7 @@ func (t *Tx) Update(ctx context.Context, rec Record, by *Author) (Record, error)
 	if err != nil {
 		return Record{}, fmt.Errorf("update %s: effective spec: %w", describe(key), err)
 	}
-	if !same {
+	if !same || !maps.Equal(cur.Composed, rec.Composed) {
 		meta.Generation++
 	}
 	specChanged, err := changedText(cur.Object.Spec, rec.Object.Spec)

@@ -27,9 +27,11 @@ type Kind struct {
 	// spec. Both are nil for a kernel kind.
 	Definition *manifest.Manifest
 	Spec       *kinds.DefinitionSpec
-	// Schema validates the spec of the objects of a kind from a Package. It
-	// is nil for a kind whose Definition writes no spec schema, and for a
-	// kernel kind, whose manifests kinds.Validate checks.
+	// Schema validates the spec of the objects of a kind from a Package. A
+	// Definition that writes no spec schema gives the schema of an empty
+	// spec, {"type": "object", "properties": {}}, so that the objects of its
+	// kind have no fields. It is nil for a kernel kind, whose manifests
+	// kinds.Validate checks.
 	Schema *schema.Schema
 	// StatusOutputs validates the status.outputs of the objects of a kind
 	// from a Package, or is nil when its Definition types none.
@@ -41,6 +43,16 @@ type Kind struct {
 	// Shorthand is the shorthand key registered for the kind. It is empty
 	// when the kind claims none or when another kind claims the same key.
 	Shorthand string
+
+	// actions holds what install compiled for each action of a kind from a
+	// Package, by name.
+	actions map[string]*actionInfo
+	// schemas are the compiled schemas of the Definition, whose annotations
+	// install checks once every kind is known.
+	schemas []written
+	// implementations are the Interfaces that the kind implements, in the
+	// order its Definition lists them.
+	implementations []*Implementation
 }
 
 // Name returns the kind as group/Kind, a form that never needs anything
@@ -70,6 +82,11 @@ func (k *Kind) Action(name string) *kinds.Action {
 		return nil
 	}
 	return &k.Spec.Actions[i]
+}
+
+// sortedKeys returns the keys of m, sorted.
+func sortedKeys[V any](m map[string]V) []string {
+	return slices.Sorted(maps.Keys(m))
 }
 
 // answersTo reports whether the kind answers to name as its Kind, singular,
@@ -203,6 +220,32 @@ func (c *Catalog) only(name string, match func(*Kind) bool) (*Kind, error) {
 	}
 	slices.Sort(names)
 	return nil, &AmbiguousError{Name: name, Candidates: names}
+}
+
+// Interface returns the Interface written name, as <group>/v<N>.
+func (c *Catalog) Interface(name string) (*Kind, error) {
+	group, version, ok := strings.Cut(name, "/")
+	if !ok || !majorVersion.MatchString(version) {
+		return nil, fmt.Errorf("an Interface is written <group>/v<N>, such as notify.example.com/v1, not %q", name)
+	}
+	var found []*Kind
+	for _, k := range c.kinds {
+		if k.Abstract() && k.Group == group && k.Version == version {
+			found = append(found, k)
+		}
+	}
+	switch len(found) {
+	case 0:
+		return nil, fmt.Errorf("no installed Interface is %s", name)
+	case 1:
+		return found[0], nil
+	}
+	names := make([]string, len(found))
+	for i, k := range found {
+		names[i] = k.Name()
+	}
+	slices.Sort(names)
+	return nil, fmt.Errorf("%s may be any of the Interfaces %s; a group holds one Interface", name, strings.Join(names, ", "))
 }
 
 // ForObject returns the kind of an object written with apiVersion and

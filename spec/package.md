@@ -117,7 +117,33 @@ its line and column, all at once.
 - **Schemas.** Every schema of a Definition compiles under the rules of
   [`schema.md`](schema.md): the spec and status schemas of its version,
   the `inputs` and `outputs` of its actions and the schema of its events.
-  The spec schema declares no top-level property `metadata`.
+  The spec schema declares no top-level property `metadata`. A version
+  without a spec schema has the schema of an empty spec,
+  `{"type": "object", "properties": {}}`: the objects of its kind have no
+  fields.
+- **Annotations.** The keywords that up1x adds to the schemas of a
+  Definition:
+  - `x-up1x-ref` is `{"kind": "<group>/<Kind>"}`, naming an installed kind
+    that is not an Interface, or `{"interface": "<group>/v<N>", "many":
+    <bool>}`, naming an installed Interface, with `many` optional. A field
+    that refers to several objects of a kind is an array whose `items`
+    have `x-up1x-ref`.
+  - `x-up1x-sensitive`, `x-up1x-args`, `x-up1x-privilege-scope` and
+    `x-up1x-privilege-secret` are `true` or `false`.
+  - `x-up1x-privilege-scope` marks a schema that has `x-up1x-ref`, and
+    `x-up1x-privilege-secret` one whose `x-up1x-ref` is
+    `{"kind": "up1x.dev/Secret"}`.
+  - `x-up1x-args` marks at most one input of an action, at the top of the
+    schema of its `inputs`, and that input is an array of strings (`type`
+    `array` with `items` of `type` `string`).
+- **Fields of the spec that actions read.** `timeoutFrom.path`,
+  `logsFrom.path` and `inputsFrom.path` are written `spec.<field>`, with
+  more fields after dots, and name a field of the spec schema. An action
+  with `inputsFrom` has no `inputs`.
+- **traitsWhen.** Each `if` is a CEL expression over `self`, the object
+  with its effective spec (see [`expressions.md`](expressions.md)), that
+  gives a bool, and each `set` only makes the traits of the action
+  heavier.
 - **Plugins.** `plugin.roles.kinds` and `plugin.roles.controllers` name
   only kinds that the plugin owns, as `Kind` when no other kind the plugin
   owns has that Kind, or as `<group>/<Kind>`. A plugin that owns a kind
@@ -136,6 +162,25 @@ its line and column, all at once.
 - **Built-in objects** are of the kinds of the Package itself or of the
   Packages it depends on, in their installed version, never of a kernel
   kind or an Interface.
+- **Interfaces that a kind implements.** Each item of `implements` names
+  an installed Interface, written `<group>/v<N>`, once. Each key of its
+  `map` is `status.outputs.<output>`, an output of the Interface, and its
+  value a CEL expression over `self`, the object with its status, whose
+  JSON type the output takes. Each output that the status schema of the
+  Interface requires is mapped, or is a required output of the kind of a
+  type the Interface takes. Each action of the Interface is implemented by
+  the action that `actions` maps it to, or by the action of the same name.
+  That action:
+  - takes each input of the Interface, with a schema that allows every
+    value the Interface allows, as far as `type`, `enum` and `const` say;
+  - requires no input that the Interface does not require;
+  - takes its inputs schema from its Definition, not from `inputsFrom`;
+  - gives each output that the Interface requires, as a required output
+    of a type the Interface takes;
+  - has traits no lighter than those of the Interface.
+
+  The action `resolve` of an implementation of an Interface of the group
+  `secretsource.up1x.dev` has effect `read` or `none`.
 - **Traits of the root files** name a kind, as `Kind` or
   `<group>/<Kind>`, and one of its actions, and only make the action
   heavier: write over read over none, irreversible over compensable over

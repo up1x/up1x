@@ -1,0 +1,189 @@
+package catalog
+
+import (
+	"fmt"
+
+	"github.com/up1x/up1x/kernel/expr"
+	"github.com/up1x/up1x/kernel/kinds"
+	"github.com/up1x/up1x/kernel/schema"
+)
+
+// actionInfo is what install compiles for an action of a kind from a
+// Package.
+type actionInfo struct {
+	// inputs and outputs are the schemas of the inputs and the outputs of a
+	// Run of the action, or nil when the Definition writes none.
+	inputs, outputs *schema.Schema
+	// when holds the traitsWhen of the action with their conditions, in the
+	// order they are written.
+	when []condition
+	// overrides are the traits that the root files set for the action, in
+	// the order they are written.
+	overrides []kinds.OverrideSet
+}
+
+// condition is a traitsWhen with its condition compiled.
+type condition struct {
+	program *expr.Program
+	set     kinds.Traits
+}
+
+// info returns what install compiled for the action named name, adding an
+// empty one when there is none yet.
+func (k *Kind) info(name string) *actionInfo {
+	if k.actions == nil {
+		k.actions = map[string]*actionInfo{}
+	}
+	info, ok := k.actions[name]
+	if !ok {
+		info = &actionInfo{}
+		k.actions[name] = info
+	}
+	return info
+}
+
+// Inputs returns the schema of the inputs of a Run of the action named
+// action, or nil when its Definition writes none. An action whose inputs
+// come from the spec of the object through inputsFrom has none here.
+func (k *Kind) Inputs(action string) *schema.Schema {
+	if info := k.actions[action]; info != nil {
+		return info.inputs
+	}
+	return nil
+}
+
+// Outputs returns the schema of the outputs of a Run of the action named
+// action, or nil when its Definition writes none.
+func (k *Kind) Outputs(action string) *schema.Schema {
+	if info := k.actions[action]; info != nil {
+		return info.outputs
+	}
+	return nil
+}
+
+// Traits returns the effective traits of the action named action for the
+// object self, with its effective spec, in the shape the conditions of
+// traitsWhen read it: apiVersion, kind, metadata and spec. They are base
+// made heavier by each traitsWhen of the action whose condition holds for
+// self, then by the traits that the root files set for it. base is the
+// traits of the action as its Definition writes them, or, for an action of
+// a Composition, the traits derived from its calls. A condition that fails
+// to evaluate is an error, so that traits are never guessed lighter.
+func (k *Kind) Traits(action string, base kinds.Traits, self map[string]any) (kinds.Traits, error) {
+	out := base.Complete()
+	info := k.actions[action]
+	if info == nil {
+		return out, nil
+	}
+	for i, c := range info.when {
+		holds, err := c.program.EvalBool(map[string]any{"self": self})
+		if err != nil {
+			return kinds.Traits{}, fmt.Errorf("condition of traitsWhen %d of action %s of %s: %w", i, action, k.Name(), err)
+		}
+		if holds {
+			out = out.Heavier(c.set)
+		}
+	}
+	for _, o := range info.overrides {
+		out = out.Heavier(o.Traits)
+	}
+	return out, nil
+}
+
+// Agentic reports whether the action named action is agentic: its
+// Definition says so, or the root files add it.
+func (k *Kind) Agentic(action string) bool {
+	if a := k.Action(action); a != nil && a.Agentic {
+		return true
+	}
+	if info := k.actions[action]; info != nil {
+		for _, o := range info.overrides {
+			if o.Agentic != nil && *o.Agentic {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// traitsWhen compiles the condition of each traitsWhen of each action over
+// self, the object with its effective spec, and checks that its traits only
+// make the action heavier.
+func (d *definition) traitsWhen() {
+	if d.kind.Schema == nil {
+		// The spec schema does not compile, which is reported already.
+		return
+	}
+	env := expr.TraitsWhen(expr.Options{}, d.kind.Schema)
+	for i, a := range d.spec.Actions {
+		base := a.Traits.Complete()
+		for j, w := range a.TraitsWhen {
+			at := fmt.Sprintf("/spec/actions/%d/traitsWhen/%d", i, j)
+			ok := true
+			for _, f := range w.Set.Lighter(base) {
+				d.add(at+"/set/"+f, fmt.Sprintf("traitsWhen makes an action heavier, never lighter; %s of action %s is lighter than its traits", f, a.Name))
+				ok = false
+			}
+			p, err := env.Compile(w.If)
+			switch {
+			case err != nil:
+				d.add(at+"/if", fmt.Sprintf("condition of traitsWhen: %v", err))
+				continue
+			case !p.ReturnsBool():
+				d.add(at+"/if", fmt.Sprintf("the condition of traitsWhen gives %s, not a bool", p.OutputType()))
+				continue
+			case !ok:
+				continue
+			}
+			info := d.kind.info(a.Name)
+			info.when = append(info.when, condition{program: p, set: w.Set})
+		}
+	}
+}
+
+// fieldRefs checks the fields of the spec that the actions take their
+// timeout, logs and inputs schema from: each must be a field of the spec
+// schema. An action that takes its inputs schema from the spec writes none
+// of its own.
+func (d *definition) fieldRefs() {
+	if d.kind.Schema == nil {
+		// The spec schema does not compile, which is reported already.
+		return
+	}
+	for i, a := range d.spec.Actions {
+		at := fmt.Sprintf("/spec/actions/%d", i)
+		check := func(field, path string) {
+			if _, ok := d.specField(path); !ok {
+				d.add(at+"/"+field+"/path", fmt.Sprintf("%s.path %q names no field of the spec schema of the kind; write it spec.<field>", field, path))
+			}
+		}
+		if a.TimeoutFrom != nil {
+			check("timeoutFrom", a.TimeoutFrom.Path)
+		}
+		if a.LogsFrom != nil {
+			check("logsFrom", a.LogsFrom.Path)
+		}
+		if a.InputsFrom != nil {
+			check("inputsFrom", a.InputsFrom.Path)
+			if a.Inputs != nil {
+				d.add(at+"/inputs", fmt.Sprintf("action %s takes the schema of its inputs from the spec through inputsFrom, so it writes no inputs of its own", a.Name))
+			}
+		}
+	}
+}
+
+// specField returns the Node of the field at path in the spec schema of
+// the kind.
+func (d *definition) specField(path string) (schema.Node, bool) {
+	names, ok := kinds.SpecPath(path)
+	if !ok {
+		return schema.Node{}, false
+	}
+	n := d.kind.Schema.Root()
+	for _, name := range names {
+		if n = n.Property(name); !n.Known() {
+			return schema.Node{}, false
+		}
+	}
+	return n, true
+}

@@ -1,0 +1,139 @@
+# Render
+
+The kernel renders every object it keeps, from what is in the store,
+never in a client. Plugins, Policies and the digest of a Run always use
+the effective spec that render gives, and `/rendered` shows it with what
+the kernel derives from it.
+
+## Effective spec
+
+The effective spec of an object of a kind from a Package is its declared
+spec after these steps, in this order:
+
+1. The Overlays that target the object are applied.
+2. The defaults of the spec schema are filled in, and each member whose
+   value is `null` where the schema does not accept `null` is dropped. A
+   `null` in an array is kept. Only the schemas that always apply to a
+   value count: those at its place and those that `$ref`, `$dynamicRef`
+   and `allOf` add; a default inside `anyOf`, `oneOf`, `not`, `if`,
+   `then`, `else` or `dependentSchemas` is never filled in.
+3. Each string value that is a `${...}` template is replaced by its value,
+   with the variables `refs` and `project` (see
+   [`expressions.md`](expressions.md)). Step 2 is then applied to the
+   values the templates give.
+4. The result is validated against the spec schema of the kind. A kind
+   whose Definition writes no spec schema has the schema
+   `{"type": "object", "properties": {}}`: its objects have no fields.
+5. Each value that the schema marks `x-up1x-sensitive` is a reference to
+   the key of a Secret, `{"secret": "<name>", "key": "<key>"}`. A value
+   written as it is fails render.
+
+The spec of an object of a kernel kind is effective as it is declared.
+
+Render fails, with every problem at the JSON Pointer of the value it is
+about within the object, when a template does not compile or evaluate,
+when the result does not match the schema, and in the cases below.
+
+## refs
+
+A template reads another object through `refs["<key>"]`:
+
+- `<singular>/<name>`, such as `service/db`, with the singular name of a
+  kind from a Package: `names.singular`, or its Kind in lowercase when the
+  Definition writes none;
+- `<singular>.<group>/<name>` when two groups have kinds with the same
+  singular name;
+- `<name>` alone when exactly one kind from a Package has an object with
+  that name.
+
+A key that names no kind, or that may name several, fails render.
+
+`refs["<key>"]` gives `{apiVersion, kind, metadata: {name, uid}, status:
+{outputs}}` and nothing else of the object. While the object does not
+exist or has no `status.outputs`, the object that reads it is not ready:
+its condition `Ready` is `False` with the reason `RefsNotReady`, and it is
+rendered again once the outputs are written.
+
+## References
+
+A field whose schema has `x-up1x-ref` refers to another object:
+
+| `x-up1x-ref` | The value |
+| --- | --- |
+| `{"kind": "up1x.dev/Secret"}` | `{"secret": "<name>", "key": "<key>"}` |
+| `{"kind": "<group>/<Kind>"}` | `<singular>/<name>` or `<singular>.<group>/<name>` of that kind |
+| `{"interface": "<group>/v<N>"}` (a slot) | `<singular>/<name>` or `<singular>.<group>/<name>` of a kind that implements the Interface |
+| `{"interface": "<group>/v<N>", "many": true}` | an array of such values |
+
+A value of another form fails render. A reference to an object that does
+not exist is recorded as missing; it does not fail render.
+
+The objects that an object reads through `refs` and those it refers to
+are the objects its rendering depends on. They must not depend on it in
+turn: objects that depend on each other in a cycle are rejected when they
+are applied. When the outputs of an object change, the objects that
+depend on it are rendered again.
+
+## Objects of data kinds
+
+The kernel writes the status of each object of a data kind when it
+renders it:
+
+- the condition `Ready`: `True`, or `False` with the reason `RefsNotReady`
+  when an object that one of its fields with `x-up1x-ref` refers to does
+  not exist;
+- `status.outputs`: the effective spec without the values that the schema
+  marks `x-up1x-sensitive`.
+
+The `lastTransitionTime` of the condition changes only when its status
+changes.
+
+## Actions
+
+For each action of the kind, render derives from the effective spec:
+
+- **Traits:** the traits of the Definition, each unwritten one as its most
+  dangerous value, made heavier by each `traitsWhen` whose `if` holds for
+  `self` and then by the `traits` of the root files. They are written
+  complete.
+- **Timeout:** the value of the field that `timeoutFrom.path` names, when
+  it is not empty, or else the `timeout` of the action, or 5m. A value
+  that is not a duration such as `10m` or `1h30m`, or that is longer than
+  `timeoutFrom.max`, fails render.
+- **Logs:** the value of the field that `logsFrom.path` names, `stored` or
+  `ephemeral`, when it is not empty, or else the `logs` of the action, or
+  `stored`. An action whose `logs` is `ephemeral` stays ephemeral. Another
+  value fails render.
+- **Inputs:** for an action with `inputsFrom`, the JSON Schema that the
+  field names, compiled under the rules of [`schema.md`](schema.md). A
+  schema that does not compile fails render, with the field named. The
+  inputs of a Run are validated and their defaults filled in with it.
+
+A field is empty when the spec does not have it or its value is `null`.
+
+## `/rendered`
+
+`/rendered` is a JSON object:
+
+| Member | Value |
+| --- | --- |
+| `spec` | The effective spec. |
+| `digest` | `sha256:` and the hex SHA-256 of the canonical JSON (RFC 8785) of the effective spec. |
+| `labels`, `annotations` | Each key of the labels and annotations of the object, with the Overlays applied, mapped to `{value, origin}`. `origin` is `{fieldManager}` for a key that is declared, `{overlay, overlayOrigin}` for a key that an Overlay writes (`overlayOrigin` is `RootFile` or `API`), or `{kernel: true}` for a key that the kernel adds. An Overlay only adds labels, so a label comes from the first Overlay that writes it; an annotation comes from the last. |
+| `apiContribution` | How writes through the API shaped the object; see below. Left out when none did. |
+| `actions` | Each action of the kind mapped to `{traits, agentic, timeoutMs, logs, inputs}`: its effective traits, whether it is agentic, its timeout in milliseconds, its logs, and the JSON Schema of its inputs for an action with `inputsFrom`. |
+| `refs` | The objects that the object refers to, each `{via, key, path, object, uid, digest, missing}`: first those it reads through `refs`, by key (`via` is `refs`), then those that its fields with `x-up1x-ref` name, in the order of the fields (`via` is `ref`, or `slot` for a slot, and `path` the JSON Pointer of the field within the spec). `object` is `{apiVersion, kind, name}`; `uid` and `digest` are the UID of the object and the digest of its effective spec, or `missing` is `true` when it does not exist. |
+
+Each item of `apiContribution` has one of:
+
+- `declaredBy`: the field manager that declared the object through the
+  API;
+- `field` and `fieldManager`: a top-level field of the declared spec that
+  a field manager of the API owns;
+- `overlay`: an Overlay written through the API that patches the object;
+- `ref` and `via`: an object that the object reads or refers to, and the
+  first item of its own `apiContribution`, so that the chain of objects
+  that leads to the write shows.
+
+A field manager writes through the API unless it is `up1x.yaml`, for the
+root files, or `package/<name>`, for the built-in objects of a Package.

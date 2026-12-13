@@ -44,6 +44,7 @@ type Traits struct {
 // Complete returns base traits with every unwritten field set to its most
 // dangerous value: write, irreversible, not idempotent, no dry run, and
 // root. A nil receiver stands for traits that are not written at all.
+// Complete traits are complete again unchanged.
 func (t *Traits) Complete() Traits {
 	out := Traits{
 		Effect:        EffectWrite,
@@ -94,6 +95,44 @@ func (t *Traits) Lighter(base Traits) []string {
 	}
 	if t.Privilege != "" && privilegeRank[t.Privilege] < privilegeRank[base.Privilege] {
 		out = append(out, "privilege")
+	}
+	return out
+}
+
+// Heavier returns the complete traits t made heavier by the partial traits
+// set: each field that set writes with a heavier value than t takes it. A
+// lighter value in set never makes t lighter.
+func (t Traits) Heavier(set Traits) Traits {
+	out := t.Complete()
+	if set.Effect != "" && effectRank[set.Effect] > effectRank[out.Effect] {
+		out.Effect = set.Effect
+	}
+	if set.Reversibility != "" && reversibilityRank[set.Reversibility] > reversibilityRank[out.Reversibility] {
+		out.Reversibility = set.Reversibility
+	}
+	if set.Idempotent != nil && !*set.Idempotent {
+		out.Idempotent = new(false)
+	}
+	if set.DryRun != nil && !*set.DryRun {
+		out.DryRun = new(false)
+	}
+	if set.Privilege != "" && privilegeRank[set.Privilege] > privilegeRank[out.Privilege] {
+		out.Privilege = set.Privilege
+	}
+	return out
+}
+
+// Worst returns the complete traits that are the heaviest of each of
+// traits, field by field: the heaviest effect, reversibility and privilege,
+// and idempotent and dryRun only when every one of them is. Without traits
+// it returns the heaviest traits of all, as for traits not written.
+func Worst(traits ...Traits) Traits {
+	if len(traits) == 0 {
+		return (*Traits)(nil).Complete()
+	}
+	out := traits[0].Complete()
+	for _, t := range traits[1:] {
+		out = out.Heavier(t.Complete())
 	}
 	return out
 }

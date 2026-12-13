@@ -91,10 +91,10 @@ type Result struct {
 // Key identifies an object: apiVersion, kind, namespace and name. Deleting
 // an object and creating it again gives the same key but a new UID.
 type Key struct {
-	APIVersion string
-	Kind       string
-	Namespace  string
-	Name       string
+	APIVersion string `json:"apiVersion"`
+	Kind       string `json:"kind"`
+	Namespace  string `json:"namespace"`
+	Name       string `json:"name"`
 }
 
 // Key returns the key of o, with an empty namespace read as

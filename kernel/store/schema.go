@@ -131,4 +131,7 @@ CREATE TABLE logs (
 
 CREATE INDEX logs_blob ON logs (blob);
 `,
+
+	// Records keep what render derives: rendered, dependsOn and composed.
+	``,
 }

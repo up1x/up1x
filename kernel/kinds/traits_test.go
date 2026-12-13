@@ -60,3 +60,47 @@ func TestKernelNames(t *testing.T) {
 		}
 	}
 }
+
+func TestHeavierNeverMakesTraitsLighter(t *testing.T) {
+	t.Parallel()
+	base := kinds.Traits{
+		Effect:        kinds.EffectRead,
+		Reversibility: kinds.Compensable,
+		Idempotent:    new(true),
+		DryRun:        new(true),
+		Privilege:     kinds.PrivilegeUser,
+	}
+	tests := []struct {
+		name string
+		set  kinds.Traits
+		want kinds.Traits
+	}{
+		{"nothing written", kinds.Traits{}, base},
+		{"lighter values", kinds.Traits{Effect: kinds.EffectNone, Reversibility: kinds.Reversible, Idempotent: new(true)}, base},
+		{"heavier values", kinds.Traits{Effect: kinds.EffectWrite, Idempotent: new(false), DryRun: new(false), Privilege: kinds.PrivilegeRoot}, kinds.Traits{
+			Effect: kinds.EffectWrite, Reversibility: kinds.Compensable, Idempotent: new(false), DryRun: new(false), Privilege: kinds.PrivilegeRoot,
+		}},
+	}
+	for _, tt := range tests {
+		if diff := cmp.Diff(tt.want, base.Heavier(tt.set)); diff != "" {
+			t.Errorf("%s: Heavier (-want +got):\n%s", tt.name, diff)
+		}
+	}
+}
+
+func TestWorstTakesTheHeaviestOfEachField(t *testing.T) {
+	t.Parallel()
+	a := kinds.Traits{Effect: kinds.EffectRead, Reversibility: kinds.Reversible, Idempotent: new(true), DryRun: new(true), Privilege: kinds.PrivilegeUser}
+	b := kinds.Traits{Effect: kinds.EffectNone, Reversibility: kinds.Irreversible, Idempotent: new(true), DryRun: new(false), Privilege: kinds.PrivilegeUser}
+	want := kinds.Traits{Effect: kinds.EffectRead, Reversibility: kinds.Irreversible, Idempotent: new(true), DryRun: new(false), Privilege: kinds.PrivilegeUser}
+	if diff := cmp.Diff(want, kinds.Worst(a, b)); diff != "" {
+		t.Errorf("Worst (-want +got):\n%s", diff)
+	}
+	if diff := cmp.Diff((*kinds.Traits)(nil).Complete(), kinds.Worst()); diff != "" {
+		t.Errorf("Worst of nothing is not the heaviest traits:\n%s", diff)
+	}
+	// An unwritten field of one counts as its heaviest value.
+	if got := kinds.Worst(a, kinds.Traits{Effect: kinds.EffectNone}); got.Privilege != kinds.PrivilegeRoot || *got.Idempotent {
+		t.Errorf("Worst with partly written traits = %+v", got)
+	}
+}

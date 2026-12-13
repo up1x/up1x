@@ -454,6 +454,34 @@ func (p *Program) OutputType() string {
 	return p.out.String()
 }
 
+// JSONType returns the JSON type of the values that the expression gives:
+// boolean, string, integer, number, array, object or null. It is false for
+// an expression that may give values of more than one JSON type, such as a
+// dyn expression or one whose value may be null besides.
+func (p *Program) JSONType() (string, bool) {
+	if p.out.Kind() != types.NullTypeKind && p.out.IsAssignableType(types.NullType) {
+		return "", false
+	}
+	switch p.out.Kind() {
+	case types.BoolKind:
+		return "boolean", true
+	case types.StringKind:
+		return "string", true
+	case types.IntKind, types.UintKind:
+		return "integer", true
+	case types.DoubleKind:
+		return "number", true
+	case types.ListKind:
+		return "array", true
+	case types.MapKind, types.StructKind:
+		return "object", true
+	case types.NullTypeKind:
+		return "null", true
+	default:
+		return "", false
+	}
+}
+
 // scalar reports whether the expression may give a string, a number or a
 // bool, which text can hold.
 func (p *Program) scalar() bool {
