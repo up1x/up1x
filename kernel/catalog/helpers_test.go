@@ -95,6 +95,17 @@ func wantProblem(t *testing.T, err error, file, msg string) {
 	}
 }
 
+// asErrors returns err as a yamlval.Errors, and fails the test when it is
+// none.
+func asErrors(t *testing.T, err error) yamlval.Errors {
+	t.Helper()
+	list, ok := errors.AsType[yamlval.Errors](err)
+	if !ok {
+		t.Fatalf("error %T is not a yamlval.Errors: %v", err, err)
+	}
+	return list
+}
+
 func has(list yamlval.Errors, file, msg string) bool {
 	for _, e := range list {
 		if e.Pos.File == file && strings.Contains(e.Msg, msg) {

@@ -174,6 +174,18 @@ its line and column, all at once.
 - **Built-in objects** are of the kinds of the Package itself or of the
   Packages it depends on, in their installed version, never of a kernel
   kind or an Interface.
+- **Compositions.** A kind whose owner is `compose`:
+  - writes the `apiVersion` and `kind` of each template of `compose`
+    literally, naming an installed kind that is not an Interface, and an
+    `id` that no other child has;
+  - has calls, in each action, with an `id` that no other call of the
+    action has, and exactly one of `child`, naming a child, and `slot`,
+    naming a field of the spec that refers to one object through an
+    Interface; the `action` of a call is an action of that child or of that
+    Interface;
+  - nests at most 10 Compositions deep, its own included, in no cycle;
+  - renders at most 1000 objects with its children, to any depth, its own
+    object included.
 - **Interfaces that a kind implements.** Each item of `implements` names
   an installed Interface, written `<group>/v<N>`, once. Each key of its
   `map` is `status.outputs.<output>`, an output of the Interface, and its

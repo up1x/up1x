@@ -18,6 +18,10 @@ import (
 // whose child is a Composition, and so on.
 const maxComposeDepth = 10
 
+// maxComposeSize is the most objects that one Composition renders with its
+// children, its own object included, to any depth.
+const maxComposeSize = 1000
+
 // Composition is what install compiled for a kind whose owner is compose:
 // the templates of its children, its status and the calls of its actions.
 type Composition struct {
@@ -97,10 +101,10 @@ func (in *installer) compositions() {
 	for _, k := range composed {
 		in.composition(k)
 	}
-	depths := map[*Kind]int{}
+	shapes := map[*Kind]composeShape{}
 	for _, k := range composed {
 		if k.composition != nil {
-			in.composeDepth(k, depths)
+			in.composeDepth(k, shapes)
 		}
 	}
 }
@@ -515,16 +519,22 @@ func (cc *ComposedCall) leastTraits(seen map[*Kind]bool) kinds.Traits {
 	return comp.leastTraits(a, seen)
 }
 
+// composeShape is how deep a Composition nests and how many objects it
+// renders, its own object included.
+type composeShape struct {
+	depth, size int
+}
+
 // composeDepth checks that the Composition k nests at most maxComposeDepth
-// Compositions deep, and in no cycle. depths holds the depth of each
-// Composition found so far, so that a Composition that several others
-// contain is walked once.
-func (in *installer) composeDepth(k *Kind, depths map[*Kind]int) {
+// Compositions deep, in no cycle, and renders at most maxComposeSize
+// objects. shapes holds the shape of each Composition found so far, so
+// that a Composition that several others contain is walked once.
+func (in *installer) composeDepth(k *Kind, shapes map[*Kind]composeShape) {
 	var path []*Kind
-	var depth func(c *Kind) (int, bool)
-	depth = func(c *Kind) (int, bool) {
-		if d, ok := depths[c]; ok {
-			return d, true
+	var shape func(c *Kind) (composeShape, bool)
+	shape = func(c *Kind) (composeShape, bool) {
+		if sh, ok := shapes[c]; ok {
+			return sh, true
 		}
 		if slices.Contains(path, c) {
 			names := make([]string, 0, len(path)+1)
@@ -533,29 +543,40 @@ func (in *installer) composeDepth(k *Kind, depths map[*Kind]int) {
 			}
 			names = append(names, c.Name())
 			in.errs.Add(k.Definition.Position("/spec/compose"), fmt.Sprintf("Compositions contain each other in a cycle: %s", strings.Join(names, " contains ")))
-			return 0, false
+			return composeShape{}, false
 		}
 		path = append(path, c)
 		defer func() { path = path[:len(path)-1] }()
-		d := 1
+		sh := composeShape{depth: 1, size: 1}
 		if comp := c.composition; comp != nil {
 			for _, t := range comp.Children {
 				if t.Kind.Spec == nil || !t.Kind.Spec.Owner.Compose {
+					sh.size++
 					continue
 				}
-				cd, ok := depth(t.Kind)
+				child, ok := shape(t.Kind)
 				if !ok {
 					// A cycle is not remembered, so that each Composition in it
 					// finds it.
-					return 0, false
+					return composeShape{}, false
 				}
-				d = max(d, cd+1)
+				sh.depth = max(sh.depth, child.depth+1)
+				// Past the limit the exact size does not matter, and it stays
+				// far from overflowing.
+				sh.size = min(sh.size+child.size, maxComposeSize+1)
 			}
 		}
-		depths[c] = d
-		return d, true
+		shapes[c] = sh
+		return sh, true
 	}
-	if d, ok := depth(k); ok && d > maxComposeDepth {
+	sh, ok := shape(k)
+	if !ok {
+		return
+	}
+	if sh.depth > maxComposeDepth {
 		in.errs.Add(k.Definition.Position("/spec/compose"), fmt.Sprintf("Compositions nest more than %d deep: %s", maxComposeDepth, k.Name()))
+	}
+	if sh.size > maxComposeSize {
+		in.errs.Add(k.Definition.Position("/spec/compose"), fmt.Sprintf("an object of %s renders more than %d objects with its children; split it, or let a plugin create them", k.Name(), maxComposeSize))
 	}
 }

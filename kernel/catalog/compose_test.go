@@ -234,4 +234,35 @@ func TestWideCompositionsInstallQuickly(t *testing.T) {
 	r := install(t, files, nil)
 	// Site holds Level1, so it nests eleven deep.
 	wantProblem(t, r.err, siteFile, "Compositions nest more than 10 deep")
+	// Level1 nests ten deep, but renders about 4^9 objects.
+	wantProblem(t, r.err, "pkgs/stack/defs/level1.yaml", "renders more than 1000 objects with its children")
+	if has(asErrors(t, r.err), "pkgs/stack/defs/level6.yaml", "renders more than") {
+		t.Error("Level6, which renders 597 objects, is rejected")
+	}
+}
+
+func TestCompositionsRenderAtMostAThousandObjects(t *testing.T) {
+	t.Parallel()
+	level := func(kind, child string, n int) string {
+		compose := ""
+		for j := range n {
+			compose += "    - { id: c" + strconv.Itoa(j) + ", template: { apiVersion: " + child + " } }\n"
+		}
+		return definition("stack.example.com", kind, strings.ToLower(kind)+"s", "  owner: { compose: true }\n  compose:\n"+compose)
+	}
+	files := stackFiles("  compose:\n    - { id: top, template: { apiVersion: stack.example.com/v1, kind: Outer } }\n")
+	// Outer holds ten Inner, each of which holds ten Service: 1+10+100 = 111
+	// objects, and Site holds Outer: 112.
+	files["pkgs/stack/defs/outer.yaml"] = level("Outer", "stack.example.com/v1, kind: Inner", 10)
+	files["pkgs/stack/defs/inner.yaml"] = level("Inner", "web.example.com/v1, kind: Service", 10)
+	if r := install(t, files, nil); r.err != nil {
+		t.Fatalf("Install: %v", r.err)
+	}
+	// With a hundred Service each, Outer renders 1+10+1000 objects.
+	files["pkgs/stack/defs/inner.yaml"] = level("Inner", "web.example.com/v1, kind: Service", 100)
+	r := install(t, files, nil)
+	wantProblem(t, r.err, "pkgs/stack/defs/outer.yaml", "renders more than 1000 objects")
+	if has(asErrors(t, r.err), "pkgs/stack/defs/inner.yaml", "renders more than") {
+		t.Error("Inner, which renders 101 objects, is rejected")
+	}
 }
