@@ -3,6 +3,7 @@ package secret
 import (
 	"context"
 	"crypto/cipher"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -113,8 +114,17 @@ func (v *Values) Set(ctx context.Context, r SetRequest) error {
 
 // Read returns the value of key of the Secret named by secret. Only the
 // kernel reads values; no client ever gets one.
+//
+// Only a key the Secret declares is read: a value kept for a key that was
+// removed from its keys is never given back. A Secret without a value for
+// key fails with ErrNoValue, a key it does not declare with
+// ErrUndeclaredKey, and a Secret whose value lives in a secret source with
+// a *SourceError.
 func (v *Values) Read(ctx context.Context, secret object.Key, key string) (Value, error) {
 	secret.APIVersion, secret.Kind = kinds.APIVersion, kinds.Secret
+	if secret.Namespace == "" {
+		secret.Namespace = object.DefaultNamespace
+	}
 	if key == "" {
 		key = kinds.DefaultSecretKey
 	}
@@ -122,8 +132,23 @@ func (v *Values) Read(ctx context.Context, secret object.Key, key string) (Value
 	if err != nil {
 		return Value{}, err
 	}
+	var spec kinds.SecretSpec
+	if err := value.UnmarshalValue(rec.Object.Spec, &spec); err != nil {
+		return Value{}, fmt.Errorf("read the spec of Secret %s: %w", secret.Name, err)
+	}
+	if !spec.FromStore() {
+		return Value{}, &SourceError{Secret: secret.Name, Source: spec.Source.Ref}
+	}
+	if keys := spec.ValueKeys(); !slices.Contains(keys, key) {
+		return Value{}, fmt.Errorf("the Secret %s has no key %q; its keys are: %s: %w",
+			secret.Name, key, strings.Join(keys, ", "), ErrUndeclaredKey)
+	}
 	uid := rec.Object.Metadata.UID
 	sealed, err := v.opts.Store.SealedSecretValue(ctx, uid, key)
+	if errors.Is(err, store.ErrNotFound) {
+		return Value{}, fmt.Errorf("the Secret %s has no value for key %s yet; write one with up1x secret set: %w",
+			secret.Name, key, ErrNoValue)
+	}
 	if err != nil {
 		return Value{}, err
 	}
@@ -136,6 +161,24 @@ func (v *Values) Read(ctx context.Context, secret object.Key, key string) (Value
 		return Value{}, fmt.Errorf("open key %s of Secret %s: %w", key, secret.Name, err)
 	}
 	return Value{b: b}, nil
+}
+
+// ErrNoValue reports a Secret that has no value for a key yet.
+var ErrNoValue = errors.New("the Secret has no value")
+
+// ErrUndeclaredKey reports a key that a Secret does not declare.
+var ErrUndeclaredKey = errors.New("the Secret does not declare the key")
+
+// SourceError reports a Secret whose value lives in a secret source, which
+// the kernel does not read from yet.
+type SourceError struct {
+	Secret string
+	// Source is the <kind>/<name> of the source.
+	Source string
+}
+
+func (e *SourceError) Error() string {
+	return fmt.Sprintf("the Secret %s takes its value from %s; values from a secret source cannot be resolved yet", e.Secret, e.Source)
 }
 
 // key returns the cipher of the key of the store, reading or making the
