@@ -17,6 +17,21 @@ type SecretSpec struct {
 	Keys   []string      `json:"keys,omitzero"`
 }
 
+// DefaultSecretKey is the one key of a Secret that declares no keys.
+const DefaultSecretKey = "value"
+
+// ValueKeys returns the keys the Secret has a value for: its keys, or
+// DefaultSecretKey alone when it declares none.
+func (s SecretSpec) ValueKeys() []string {
+	if len(s.Keys) == 0 {
+		return []string{DefaultSecretKey}
+	}
+	return s.Keys
+}
+
+// FromStore reports whether the store keeps the values of the Secret.
+func (s SecretSpec) FromStore() bool { return s.Source == nil || s.Source.Ref == "" }
+
 // SecretSource says where a Secret's value lives: in the store, written
 // "store", or in an object implementing a secret source Interface, written
 // {ref: <kind>/<name>}.
