@@ -8,6 +8,7 @@ import (
 	"github.com/up1x/up1x/kernel/catalog"
 	"github.com/up1x/up1x/kernel/kinds"
 	"github.com/up1x/up1x/kernel/object"
+	"github.com/up1x/up1x/kernel/render"
 	"github.com/up1x/up1x/kernel/store"
 )
 
@@ -49,7 +50,15 @@ func CheckRefs(ctx context.Context, tx *store.Tx, target store.Record, lifecycle
 
 func checkUpstream(ctx context.Context, tx *store.Tx, target store.Record, cat *catalog.Catalog) (Refs, string, error) {
 	out := RefsDone
+	own, err := childKeys(target)
+	if err != nil {
+		return 0, "", err
+	}
 	for _, key := range target.DependsOn {
+		if own[key] {
+			// A Composition converges its own children in its Run.
+			continue
+		}
 		rec, err := tx.Get(ctx, key)
 		if errors.Is(err, store.ErrNotFound) {
 			return RefsBroken, fmt.Sprintf("%s %s that it refers to is gone", key.Kind, key.Name), nil
@@ -115,8 +124,8 @@ func anyOpen(runs []Created) bool {
 }
 
 // MustConverge reports whether the object of rec, of a kind that cat
-// holds, gets Runs of its converge: its kind has one, and it is not
-// observed.
+// holds, gets Runs of its converge: its kind has one, it is not observed,
+// and it is not a child of a Composition, which converges its children.
 func MustConverge(rec store.Record, cat *catalog.Catalog) bool {
 	if rec.Object.Metadata.Ownership == object.Observed {
 		return false
@@ -125,7 +134,7 @@ func MustConverge(rec store.Record, cat *catalog.Catalog) bool {
 	if err != nil || k.Spec == nil {
 		return false
 	}
-	return k.Spec.Lifecycle.Converge != ""
+	return k.Lifecycle().Converge != "" && !render.IsChild(rec)
 }
 
 // ConvergedGeneration returns status.convergedGeneration of rec, or zero.
@@ -165,4 +174,17 @@ func ForTarget(ctx context.Context, tx *store.Tx, uid, lifecycle string) ([]Crea
 		}
 		opts.Continue = page.Continue
 	}
+}
+
+// childKeys returns the keys of the children of target, a Composition.
+func childKeys(target store.Record) (map[object.Key]bool, error) {
+	rendered, ok, err := render.ReadRendered(target)
+	if err != nil || !ok {
+		return nil, err
+	}
+	out := map[object.Key]bool{}
+	for _, c := range rendered.Composed {
+		out[c.Object.Key()] = true
+	}
+	return out, nil
 }

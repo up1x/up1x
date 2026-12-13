@@ -580,3 +580,35 @@ func (in *installer) composeDepth(k *Kind, shapes map[*Kind]composeShape) {
 		in.errs.Add(k.Definition.Position("/spec/compose"), fmt.Sprintf("an object of %s renders more than %d objects with its children; split it, or let a plugin create them", k.Name(), maxComposeSize))
 	}
 }
+
+// Lifecycle returns the actions that converge, delete and adopt the objects
+// of the kind. A Composition has none of its own: it converges when one of
+// its children has a converge, through the action LifecycleConverge, and
+// deletes when one of them has a delete, through LifecycleDelete.
+func (k *Kind) Lifecycle() kinds.Lifecycle {
+	if k.Spec == nil {
+		return kinds.Lifecycle{}
+	}
+	c := k.composition
+	if c == nil {
+		return k.Spec.Lifecycle
+	}
+	var lc kinds.Lifecycle
+	for _, t := range c.Children {
+		child := t.Kind.Lifecycle()
+		if child.Converge != "" {
+			lc.Converge = LifecycleConverge
+		}
+		if child.Delete != "" {
+			lc.Delete = LifecycleDelete
+		}
+	}
+	return lc
+}
+
+// The actions that converge and delete a Composition, derived from those of
+// its children.
+const (
+	LifecycleConverge = "converge"
+	LifecycleDelete   = "delete"
+)

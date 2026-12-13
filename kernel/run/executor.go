@@ -313,6 +313,15 @@ func (x *Executor) see(c Created, now time.Time) {
 		if c.Unsettled() {
 			x.unsettled[name] = true
 		}
+		if parent := c.Record.Object.Metadata.Labels[LabelParentRun]; parent != "" {
+			// The parent goes on once its child has ended.
+			if _, ok := x.active[parent]; ok {
+				select {
+				case x.wake <- struct{}{}:
+				default:
+				}
+			}
+		}
 		return
 	}
 	x.active[name] = StateOf(c.Status)
@@ -358,6 +367,8 @@ func (x *Executor) step(ctx context.Context, name string) error {
 		err = x.judge(ctx, name)
 	case s.Phase == kinds.PhasePending && s.Condition == WaitingForLock:
 		err = x.start(ctx, name)
+	case s.Phase == kinds.PhaseRunning && c.Status.Composition:
+		err = x.compose(ctx, name)
 	case s.Phase == kinds.PhaseRunning:
 		x.invoke(ctx, name)
 		return nil
@@ -500,6 +511,13 @@ func (x *Executor) judgeIn(ctx context.Context, tx *store.Tx, name string, plan 
 		}
 		return false, c.Save(ctx, tx)
 	}
+	switch {
+	case isComposedChild(c):
+		return false, x.inherit(ctx, tx, &c, v, now)
+	case c.Status.Composition:
+		return false, x.judgeTree(ctx, tx, &c, v, now)
+	default:
+	}
 	pd, err := x.evaluate(c, v)
 	if err != nil {
 		if _, ok := errors.AsType[*policy.Error](err); !ok {
@@ -545,7 +563,11 @@ func (x *Executor) evaluate(c Created, v view) (policy.Decision, error) {
 // yet, with a reason more precise than NotSupported if it has one, or an
 // empty message.
 func notSupported(c Created, k *catalog.Kind) (msg, reason string) {
-	if k.Spec == nil || k.Spec.Owner.Plugin == "" {
+	composed := k.Composition() != nil
+	if composed && c.Spec.DryRun {
+		return fmt.Sprintf("a dry run of %s of %s, a Composition, is not supported yet", c.Spec.Action, k.Name()), ""
+	}
+	if k.Spec == nil || (k.Spec.Owner.Plugin == "" && !composed) {
 		return fmt.Sprintf("running %s of %s, which no plugin runs, is not supported yet", c.Spec.Action, k.Name()), ""
 	}
 	if !c.Spec.DryRun && c.Status.Traits.Complete().Privilege == kinds.PrivilegeRoot {
@@ -605,12 +627,12 @@ func (x *Executor) start(ctx context.Context, name string) error {
 		if v.changed != "" {
 			return stale(ctx, tx, &c, v, now)
 		}
+		if stop, err := inheritedChanged(ctx, tx, &c, v, now); err != nil || stop {
+			return err
+		}
 		deleting := c.Lifecycle() == LifecycleDelete && !c.Spec.DryRun
-		if marked, _ := v.rec.Object.Status[StatusDeletionRequested].(string); deleting && marked != name {
-			if err := c.Advance(Redeclared, LifecycleDelete, "the object is declared again", now); err != nil {
-				return err
-			}
-			return c.Save(ctx, tx)
+		if marked, _ := v.rec.Object.Status[StatusDeletionRequested].(string); deleting && marked != name && !isComposedChild(c) {
+			return redeclared(ctx, tx, &c, now)
 		}
 		lease, ok, err := x.take(ctx, tx, &c, v.res.Kind, now)
 		if err != nil || !ok {
@@ -632,6 +654,14 @@ func (x *Executor) start(ctx context.Context, name string) error {
 		x.invoke(ctx, name)
 	}
 	return err
+}
+
+// redeclared makes the delete c Stale: its object is declared again.
+func redeclared(ctx context.Context, tx *store.Tx, c *Created, now time.Time) error {
+	if err := c.Advance(Redeclared, LifecycleDelete, "the object is declared again", now); err != nil {
+		return err
+	}
+	return c.Save(ctx, tx)
 }
 
 // take takes the lease that c needs on its target, of kind k, if any, and
@@ -710,10 +740,7 @@ func leaseOf(c Created, k *catalog.Kind) (store.LeaseKey, bool) {
 }
 
 func isLifecycle(action string, k *catalog.Kind) bool {
-	if k.Spec == nil {
-		return false
-	}
-	lc := k.Spec.Lifecycle
+	lc := k.Lifecycle()
 	return action != "" && (action == lc.Converge || action == lc.Delete || action == lc.Adopt)
 }
 

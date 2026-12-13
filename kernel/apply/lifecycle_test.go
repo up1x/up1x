@@ -59,7 +59,7 @@ func svcFiles() map[string]string {
 			"  versions:\n    - name: v1\n      served: true\n      storage: true\n" +
 			"      schema:\n        spec: { type: object, properties: { email: { type: string } } }\n",
 		"pkgs/svc/defs/app.yaml": kind("App", "apps",
-			"            db: { type: string, x-up1x-ref: { kind: svc.example.com/Db } }\n"),
+			"            db: { type: string, x-up1x-ref: { kind: svc.example.com/Db } }\n            host: { type: string }\n"),
 	}
 }
 
@@ -72,14 +72,20 @@ type lcEnv struct {
 
 func newLifecycleEnv(t *testing.T) *lcEnv {
 	t.Helper()
-	ws := kerneltest.Install(t, svcFiles())
+	return newLifecycleEnvWith(t, svcFiles())
+}
+
+// newLifecycleEnvWith is newLifecycleEnv for the workspace of files.
+func newLifecycleEnvWith(t *testing.T, files map[string]string) *lcEnv {
+	t.Helper()
+	ws := kerneltest.Install(t, files)
 	set, err := policy.Load(ws.Catalog, policy.Sources{Project: ws.Project, Manifests: ws.Files.Manifests, Packages: ws.Packages}, expr.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	s := kerneltest.Store(t, store.Options{})
 	project := render.Project{Name: "shop"}
-	x := startExecutor(t, s, func() *apply.Installed { return &apply.Installed{Catalog: ws.Catalog, Policies: set, Project: project} }, "svc", []string{"Db", "App"}, []string{"up", "down"})
+	x := startExecutor(t, s, func() *apply.Installed { return &apply.Installed{Catalog: ws.Catalog, Policies: set, Project: project} }, "svc", []string{"Db", "App", "Channel"}, []string{"up", "down", "notify"})
 	return &lcEnv{runner: &runner{t: t, store: s, executor: x}, cat: ws.Catalog, applier: &apply.Applier{
 		Store: s, Catalog: ws.Catalog, Project: project, Policies: set,
 	}}

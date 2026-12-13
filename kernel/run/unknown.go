@@ -35,7 +35,9 @@ func mayRetry(t kinds.Traits) bool {
 // attempt (Running, with the next attempt number) of an action that may run
 // again while it has attempts left; Failed UnknownRetriesExhausted for an
 // action with the effect none or read whose attempts ran out; or else an
-// Input of type choice that asks what happened. The kernel calls it when it
+// Input of type choice that asks what happened. A Run on a Composition runs
+// again by itself, as an orchestrator does: its child Runs are found again
+// by their keys, and each follows its own outcome. The kernel calls it when it
 // starts too, for the Runs it finds Unknown, once the processes left over
 // are killed.
 func ResolveUnknown(ctx context.Context, tx *store.Tx, c *Created, now time.Time) error {
@@ -44,12 +46,12 @@ func ResolveUnknown(ctx context.Context, tx *store.Tx, c *Created, now time.Time
 	}
 	t := c.Status.Traits
 	switch {
-	case mayRetry(t) && c.Status.Attempt < MaxAutomaticAttempts:
+	case (mayRetry(t) || c.Status.Composition) && c.Status.Attempt < MaxAutomaticAttempts:
 		if err := c.Advance(RetryAutomatically, "", "", now); err != nil {
 			return err
 		}
 		return c.Save(ctx, tx)
-	case mayRetry(t) && t.Effect != kinds.EffectWrite:
+	case mayRetry(t) && t.Effect != kinds.EffectWrite && !c.Status.Composition:
 		msg := fmt.Sprintf("the outcome of %d attempts is unknown", c.Status.Attempt)
 		if err := c.Advance(RetriesExhausted, "", msg, now); err != nil {
 			return err

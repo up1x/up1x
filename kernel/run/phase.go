@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/up1x/up1x/kernel/kinds"
+	"github.com/up1x/up1x/kernel/policy"
 )
 
 // Conditions of a Pending Run, and what an AwaitingInput Run waits for.
@@ -33,9 +34,15 @@ const (
 	ReasonUnknownRetriesExhausted = "UnknownRetriesExhausted"
 	ReasonUnknownUnresolved       = "UnknownUnresolved"
 	ReasonDigestChanged           = "DigestChanged"
-	ReasonLocked                  = "Locked"
-	ReasonExpired                 = "Expired"
-	ReasonCancelled               = "Cancelled"
+	// ReasonPolicyNeedsRuntimeValue fails a Run on a Composition whose
+	// decision depends on a value not known before it starts.
+	ReasonPolicyNeedsRuntimeValue = policy.ReasonPolicyNeedsRuntimeValue
+	// ReasonCallFailed fails a Run on a Composition one of whose child Runs
+	// did not succeed.
+	ReasonCallFailed = "CallFailed"
+	ReasonLocked     = "Locked"
+	ReasonExpired    = "Expired"
+	ReasonCancelled  = "Cancelled"
 	// ReasonNotSupported fails a Run that the kernel cannot run yet, such
 	// as one whose action needs root. The kernel may give a more precise
 	// reason.
@@ -84,10 +91,13 @@ const (
 	// NotSupported: the kernel cannot run the Run yet.
 	NotSupported Event = "NotSupported"
 	// PlanFailed: the plugin gave no diff for the approval of the Run.
-	PlanFailed  Event = "PlanFailed"
-	LockTimeout Event = "LockTimeout"
-	Succeeded   Event = "Succeeded"
-	Failed      Event = "Failed"
+	PlanFailed Event = "PlanFailed"
+	// NeedsRuntimeValue: a decision about the tree of a Composition depends
+	// on a value not known before the Run starts.
+	NeedsRuntimeValue Event = "NeedsRuntimeValue"
+	LockTimeout       Event = "LockTimeout"
+	Succeeded         Event = "Succeeded"
+	Failed            Event = "Failed"
 	// InputRequested: the plugin asked for an Input.
 	InputRequested Event = "InputRequested"
 	InputAnswered  Event = "InputAnswered"
@@ -211,6 +221,10 @@ func fromPending(s State, e Event) (Outcome, bool) {
 			return o, true
 		case PlanFailed:
 			return to(kinds.PhaseFailed, ""), true
+		case NeedsRuntimeValue:
+			o := to(kinds.PhaseFailed, ReasonPolicyNeedsRuntimeValue)
+			o.Code = CodeDenied
+			return o, true
 		default:
 		}
 	case WaitingForRefs:

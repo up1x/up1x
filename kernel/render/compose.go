@@ -13,12 +13,30 @@ import (
 	"github.com/up1x/up1x/kernel/jcs"
 	"github.com/up1x/up1x/kernel/kinds"
 	"github.com/up1x/up1x/kernel/object"
+	"github.com/up1x/up1x/kernel/store"
 )
 
 // LabelParent is the label that the kernel gives each child of a
 // Composition: <kind>/<name> of its parent, with the kind as refs writes
 // it.
 const LabelParent = kinds.Group + "/parent"
+
+// FieldManagerComposition is the field manager of the records of the
+// children of a Composition, which the kernel writes in the Runs of their
+// parent.
+const FieldManagerComposition = "composition"
+
+// IsChild reports whether rec is the record of a child of a Composition.
+func IsChild(rec store.Record) bool {
+	return rec.Owners.Object == FieldManagerComposition && len(rec.Object.Metadata.OwnerReferences) == 1
+}
+
+// ParentKey returns the key of the parent of rec, the record of a child of
+// a Composition, and its UID.
+func ParentKey(rec store.Record) (object.Key, string) {
+	o := rec.Object.Metadata.OwnerReferences[0]
+	return object.Key{APIVersion: o.APIVersion, Kind: o.Kind, Namespace: object.DefaultNamespace, Name: o.Name}, o.UID
+}
 
 // ReasonChildrenNotReady is the reason of the condition Ready=False of a
 // Composition whose children are not ready.
@@ -57,6 +75,39 @@ type childOf struct {
 	contribution []Contribution
 	// labels are the labels of the child with their origins.
 	labels map[string]Entry
+}
+
+// Child returns the child of the Composition res that is the object of
+// apiVersion, kind and name, or nil.
+func (res *Result) Child(apiVersion, kind, name string) *Child {
+	for _, c := range res.Children {
+		m := c.Object
+		if m.APIVersion == apiVersion && m.Kind == kind && m.Metadata.Name == name {
+			return c
+		}
+	}
+	return nil
+}
+
+// Slot returns the object in the slot field of the spec of res, and false
+// when the slot is empty or names no object.
+func (res *Result) Slot(field string) (ObjectRef, bool) {
+	at := appendToken("", field)
+	i := slices.IndexFunc(res.References, func(r Reference) bool { return r.Via == ViaSlot && r.Path == at })
+	if i < 0 || res.References[i].Missing {
+		return ObjectRef{}, false
+	}
+	return res.References[i].Object, true
+}
+
+// ChildByID returns the child id of the Composition res, or nil.
+func (res *Result) ChildByID(id string) *Child {
+	for _, c := range res.Children {
+		if c.ID == id {
+			return c
+		}
+	}
+	return nil
 }
 
 // childObject is the object that a child of a Composition is, as the store
@@ -430,12 +481,10 @@ func (p *Prepared) callTraits(ctx context.Context, res *Result, c *catalog.Compo
 		}
 		return worstTraits
 	}
-	at := appendToken("", c.Slot)
-	i := slices.IndexFunc(res.References, func(r Reference) bool { return r.Via == ViaSlot && r.Path == at })
-	if i < 0 || res.References[i].Missing {
+	ref, ok := res.Slot(c.Slot)
+	if !ok {
 		return worstTraits
 	}
-	ref := res.References[i].Object
 	k, err := p.r.Catalog.ForObject(ref.APIVersion, ref.Kind)
 	if err != nil {
 		return worstTraits
@@ -479,8 +528,8 @@ func lifecycleTraits(res *Result) map[string]kinds.Traits {
 
 // The steps of the lifecycle of a Composition that its children derive.
 const (
-	LifecycleConverge = "converge"
-	LifecycleDelete   = "delete"
+	LifecycleConverge = catalog.LifecycleConverge
+	LifecycleDelete   = catalog.LifecycleDelete
 )
 
 // childLifecycle returns the traits of the step of the lifecycle of the

@@ -39,6 +39,9 @@ const (
 	// LabelLifecycle holds the step of the lifecycle of its target that a
 	// Run carries out: converge or delete. Other Runs do not have it.
 	LabelLifecycle = "up1x.dev/lifecycle"
+	// LabelParentRun holds the name of the parent of a child Run of a Run
+	// on a Composition.
+	LabelParentRun = "up1x.dev/parent-run"
 	// LabelSettle marks a Run of the lifecycle of its target that has
 	// ended, whose outcome the kernel has not written into the target yet.
 	LabelSettle = "up1x.dev/settle"
@@ -76,6 +79,9 @@ type Request struct {
 	CausedBy   *kinds.CausedBy
 	// Depth is the depth of the Run; ChildDepth gives that of a child.
 	Depth int
+	// Composed reports a child Run of a Run on a Composition, whose key is
+	// <parentRun>/<id>: it inherits the decision of its parent.
+	Composed bool
 	// Direct reports a Run that a caller asks for through the API, which
 	// may not run the delete or the adopt of the lifecycle.
 	Direct bool
@@ -145,14 +151,11 @@ func Create(ctx context.Context, tx *store.Tx, req Request) (Created, error) {
 	if err != nil {
 		return Created{}, err
 	}
-	var lc kinds.Lifecycle
-	if k.Spec != nil {
-		lc = k.Spec.Lifecycle
-	}
+	lc := k.Lifecycle()
 	if req.Direct && (action == lc.Delete || action == lc.Adopt) {
 		return Created{}, errorf(CodeDenied, ReasonLifecycleAction, "%s of %s is run by deleting or adopting the object, not directly", action, k.Name())
 	}
-	info, ok := req.Render.Actions[action]
+	info, ok := actionOf(req.Render, action)
 	if !ok {
 		return Created{}, errorf(CodeInvalidInput, ReasonUnknownAction, "%s has no action %s", k.Name(), action)
 	}
@@ -201,8 +204,12 @@ func Create(ctx context.Context, tx *store.Tx, req Request) (Created, error) {
 	if err != nil {
 		return Created{}, err
 	}
+	status.Composition = k.Composition() != nil
 	rec, err := encodeRun(name, spec, status, dedup, lifecycleStep(action, lc))
 	if err != nil {
+		return Created{}, err
+	}
+	if err := markParent(&rec, req, key); err != nil {
 		return Created{}, err
 	}
 	rec, err = tx.Create(ctx, rec, nil)
@@ -225,7 +232,7 @@ func isNotReady(err error) bool {
 // an Interface it implements when name is that of the Interface.
 func resolveAction(k *catalog.Kind, name string) (string, *kinds.RunImplements, error) {
 	var own string
-	if k.Action(name) != nil {
+	if k.Action(name) != nil || composedStep(k, name) {
 		own = name
 	}
 	var impl *kinds.RunImplements
@@ -359,7 +366,7 @@ func nilIfEmpty(m map[string]any) any {
 // SubjectOf returns what the digest of a Run of action with inputs on the
 // target rec, rendered as res, covers.
 func SubjectOf(rec store.Record, res *render.Result, action string, inputs map[string]any, policyDigest string) (Subject, error) {
-	info, ok := res.Actions[action]
+	info, ok := actionOf(res, action)
 	if !ok {
 		return Subject{}, errorf(CodeInvalidInput, ReasonUnknownAction, "%s has no action %s", res.Kind.Name(), action)
 	}
@@ -388,6 +395,43 @@ func SubjectOf(rec store.Record, res *render.Result, action string, inputs map[s
 		s.PluginDigest = res.Kind.Package.Digest
 	}
 	return s, nil
+}
+
+// markParent labels rec, a child Run of a Run on a Composition that req
+// asks for, with its parent.
+func markParent(rec *store.Record, req Request, key string) error {
+	if !req.Composed {
+		return nil
+	}
+	if req.ParentRun == "" || !strings.HasPrefix(key, req.ParentRun+"/") {
+		return errors.New("create run: a child of a Composition needs its parent and the key <parentRun>/<id>")
+	}
+	rec.Object.Metadata.Labels[LabelParentRun] = req.ParentRun
+	return nil
+}
+
+// composedStep reports whether name is the converge or the delete of the
+// Composition k, which its children derive and which is no action of its
+// own.
+func composedStep(k *catalog.Kind, name string) bool {
+	if k.Composition() == nil || k.Action(name) != nil {
+		return false
+	}
+	lc := k.Lifecycle()
+	return name != "" && (name == lc.Converge || name == lc.Delete)
+}
+
+// actionOf returns the rendering of action of the object rendered as res:
+// one of its actions, or the converge or the delete of a Composition.
+func actionOf(res *render.Result, action string) (render.Action, bool) {
+	if a, ok := res.Actions[action]; ok {
+		return a, true
+	}
+	if !composedStep(res.Kind, action) {
+		return render.Action{}, false
+	}
+	t, ok := res.Lifecycle[action]
+	return render.Action{Traits: t}, ok
 }
 
 func describe(rec store.Record) string {
