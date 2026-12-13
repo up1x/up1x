@@ -167,6 +167,14 @@ func TestSchemaAnnotations(t *testing.T) {
 		{"reference with another member", "{ org: { x-up1x-ref: { kind: web.example.com/WebApp, name: x } } }", "{}", `"name" is not one of its members`},
 		{"reference to a missing Interface", "{ notifier: { x-up1x-ref: { interface: notify.example.com/v1 } } }", "{}", "no installed Interface is notify.example.com/v1"},
 		{"interface written as a kind", "{ notifier: { x-up1x-ref: { interface: notify.example.com/Notifier } } }", "{}", "an Interface is written <group>/v<N>"},
+		{"sensitive without a reference", "{ token: { type: string, x-up1x-sensitive: true } }", "{}", "has x-up1x-ref: {kind: up1x.dev/Secret} as well"},
+		{"sensitive through allOf", "{ token: { allOf: [{ $ref: '#/properties/key' }], x-up1x-sensitive: true }, key: { type: object, x-up1x-ref: { kind: up1x.dev/Secret } } }", "{}", ""},
+		{"sensitive input", "{}", "{ properties: { pin: { type: string, x-up1x-sensitive: true } } }", ""},
+		{"sensitive in a branch", "{ token: { anyOf: [{ type: object, x-up1x-ref: { kind: up1x.dev/Secret }, x-up1x-sensitive: true }, { type: 'null' }] } }", "{}", "x-up1x-sensitive applies to every value of a field"},
+		{"reference in a branch", "{ host: { oneOf: [{ type: string, x-up1x-ref: { kind: web.example.com/WebApp } }, { type: integer }] } }", "{}", "x-up1x-ref applies to every value of a field"},
+		{"reference reached from a branch", "{ host: { $ref: '#/properties/target' }, other: { anyOf: [{ $ref: '#/properties/target' }] }, target: { type: string, x-up1x-ref: { kind: web.example.com/WebApp } } }", "{}", "x-up1x-ref applies to every value of a field"},
+		{"scope under if", "{ host: { if: { type: string }, then: { x-up1x-ref: { kind: web.example.com/WebApp }, x-up1x-privilege-scope: true } } }", "{}", "applies to every value of a field"},
+		{"default with the reserved member", "{ opts: { type: object, default: { up1x.dev/unknown: [x] } } }", "{}", "a default never has a member named up1x.dev/unknown"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

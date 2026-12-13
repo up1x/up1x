@@ -220,6 +220,9 @@ func fits(k *Kind, a *kinds.Action, iface *Kind, ia *kinds.Action) []string {
 		}
 	}
 	traits := a.Traits.Complete()
+	if comp := k.Composition(); comp != nil {
+		traits = comp.leastTraits(a, map[*Kind]bool{})
+	}
 	for _, f := range traits.Lighter(ia.Traits.Complete()) {
 		out = append(out, "has a lighter "+f+" than the Interface, whose traits are the least an implementation has")
 	}

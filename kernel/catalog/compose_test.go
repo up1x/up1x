@@ -195,3 +195,43 @@ func TestCallInputsAreNotKnownUntilEarlierCallsGiveThem(t *testing.T) {
 		t.Errorf("outputs = %v, %v", out, err)
 	}
 }
+
+func TestCompositionImplementsAnInterfaceWithTheTraitsOfItsCalls(t *testing.T) {
+	t.Parallel()
+	site := func(traits string) map[string]string {
+		files := stackFiles(siteChildren + "  implements: [{ interface: notify.example.com/v1 }]\n" +
+			"  actions:\n    - { name: send, inputs: { properties: { text: { type: string } } }, calls: [{ id: up, child: web, action: deploy }]" + traits + " }\n")
+		files["pkgs/notify/defs/notifier.yaml"] = strings.Replace(files["pkgs/notify/defs/notifier.yaml"], "reversibility: reversible", "reversibility: irreversible", 1)
+		return files
+	}
+	// send calls deploy of web, which is reversible, and the Interface
+	// says irreversible at least.
+	r := install(t, site(""), nil)
+	wantProblem(t, r.err, siteFile, "has a lighter reversibility than the Interface")
+	if r := install(t, site(", traits: { reversibility: irreversible }"), nil); r.err != nil {
+		t.Errorf("Install with traits that make send irreversible: %v", r.err)
+	}
+}
+
+func TestWideCompositionsInstallQuickly(t *testing.T) {
+	t.Parallel()
+	files := stackFiles("  compose:\n    - { id: top, template: { apiVersion: stack.example.com/v1, kind: Level1 } }\n")
+	// Level1 to Level9 each hold four of the next, and Level10 holds web: a
+	// tree of 4^9 objects whose depth install checks without walking it.
+	for i := 1; i <= 10; i++ {
+		var compose string
+		if i < 10 {
+			for j := range 4 {
+				compose += "    - { id: c" + strconv.Itoa(j) + ", template: { apiVersion: stack.example.com/v1, kind: Level" + strconv.Itoa(i+1) + " } }\n"
+			}
+		} else {
+			compose = "    - { id: web, template: { apiVersion: web.example.com/v1, kind: Service } }\n"
+		}
+		name := "Level" + strconv.Itoa(i)
+		files["pkgs/stack/defs/level"+strconv.Itoa(i)+".yaml"] = definition("stack.example.com", name, "level"+strconv.Itoa(i)+"s",
+			"  owner: { compose: true }\n  compose:\n"+compose)
+	}
+	r := install(t, files, nil)
+	// Site holds Level1, so it nests eleven deep.
+	wantProblem(t, r.err, siteFile, "Compositions nest more than 10 deep")
+}

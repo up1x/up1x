@@ -97,9 +97,10 @@ func (in *installer) compositions() {
 	for _, k := range composed {
 		in.composition(k)
 	}
+	depths := map[*Kind]int{}
 	for _, k := range composed {
 		if k.composition != nil {
-			in.composeDepth(k)
+			in.composeDepth(k, depths)
 		}
 	}
 }
@@ -463,12 +464,68 @@ func slotOf(n schema.Node) (slotDecl, bool) {
 	return slotDecl{}, false
 }
 
+// leastTraits returns the lightest traits that the action a of the
+// Composition may have once rendered: the heaviest of the least traits of
+// the actions that its calls call, made heavier by the traits that a
+// writes. A call of a child has at least the traits that the Definition of
+// the child writes for the action, or that a Composition derives for it in
+// turn; a call of a slot has at least the traits of the action of its
+// Interface, which implementations never make lighter. seen holds the
+// Compositions on the way, so that a cycle, which install rejects, counts
+// as the heaviest traits.
+func (c *Composition) leastTraits(a *kinds.Action, seen map[*Kind]bool) kinds.Traits {
+	var ts []kinds.Traits
+	if ca := c.Actions[a.Name]; ca != nil {
+		for _, call := range ca.Calls {
+			ts = append(ts, call.leastTraits(seen))
+		}
+	}
+	out := kinds.Worst(ts...)
+	if a.Traits != nil {
+		out = out.Heavier(*a.Traits)
+	}
+	return out
+}
+
+func (cc *ComposedCall) leastTraits(seen map[*Kind]bool) kinds.Traits {
+	worst := kinds.Worst()
+	if cc.Child == nil {
+		if cc.Interface == nil {
+			return worst
+		}
+		if ia := cc.Interface.Action(cc.Action); ia != nil {
+			return ia.Traits.Complete()
+		}
+		return worst
+	}
+	k := cc.Child.Kind
+	a := k.Action(cc.Action)
+	if a == nil {
+		return worst
+	}
+	comp := k.Composition()
+	if comp == nil {
+		return a.Traits.Complete()
+	}
+	if seen[k] {
+		return worst
+	}
+	seen[k] = true
+	defer delete(seen, k)
+	return comp.leastTraits(a, seen)
+}
+
 // composeDepth checks that the Composition k nests at most maxComposeDepth
-// Compositions deep, and in no cycle.
-func (in *installer) composeDepth(k *Kind) {
+// Compositions deep, and in no cycle. depths holds the depth of each
+// Composition found so far, so that a Composition that several others
+// contain is walked once.
+func (in *installer) composeDepth(k *Kind, depths map[*Kind]int) {
 	var path []*Kind
-	var visit func(c *Kind) bool
-	visit = func(c *Kind) bool {
+	var depth func(c *Kind) (int, bool)
+	depth = func(c *Kind) (int, bool) {
+		if d, ok := depths[c]; ok {
+			return d, true
+		}
 		if slices.Contains(path, c) {
 			names := make([]string, 0, len(path)+1)
 			for _, p := range path[slices.Index(path, c):] {
@@ -476,24 +533,29 @@ func (in *installer) composeDepth(k *Kind) {
 			}
 			names = append(names, c.Name())
 			in.errs.Add(k.Definition.Position("/spec/compose"), fmt.Sprintf("Compositions contain each other in a cycle: %s", strings.Join(names, " contains ")))
-			return false
+			return 0, false
 		}
 		path = append(path, c)
 		defer func() { path = path[:len(path)-1] }()
-		if len(path) > maxComposeDepth {
-			in.errs.Add(k.Definition.Position("/spec/compose"), fmt.Sprintf("Compositions nest more than %d deep: %s", maxComposeDepth, k.Name()))
-			return false
-		}
-		comp := c.composition
-		if comp == nil {
-			return true
-		}
-		for _, t := range comp.Children {
-			if t.Kind.Spec != nil && t.Kind.Spec.Owner.Compose && !visit(t.Kind) {
-				return false
+		d := 1
+		if comp := c.composition; comp != nil {
+			for _, t := range comp.Children {
+				if t.Kind.Spec == nil || !t.Kind.Spec.Owner.Compose {
+					continue
+				}
+				cd, ok := depth(t.Kind)
+				if !ok {
+					// A cycle is not remembered, so that each Composition in it
+					// finds it.
+					return 0, false
+				}
+				d = max(d, cd+1)
 			}
 		}
-		return true
+		depths[c] = d
+		return d, true
 	}
-	visit(k)
+	if d, ok := depth(k); ok && d > maxComposeDepth {
+		in.errs.Add(k.Definition.Position("/spec/compose"), fmt.Sprintf("Compositions nest more than %d deep: %s", maxComposeDepth, k.Name()))
+	}
 }
