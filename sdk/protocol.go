@@ -4,16 +4,18 @@ package sdk
 const ProtocolVersion = "1"
 
 const (
-	methodInitialize   = "initialize"
-	methodInitialized  = "initialized"
-	methodInvoke       = "action/invoke"
-	methodDryRun       = "action/dryRun"
-	methodCancel       = "action/cancel"
-	methodHealth       = "$/health"
-	methodShutdown     = "shutdown"
-	methodRunLog       = "run/log"
-	methodRunProgress  = "run/progress"
-	methodObjectStatus = "object/status"
+	methodInitialize    = "initialize"
+	methodInitialized   = "initialized"
+	methodInvoke        = "action/invoke"
+	methodDryRun        = "action/dryRun"
+	methodCancel        = "action/cancel"
+	methodHealth        = "$/health"
+	methodShutdown      = "shutdown"
+	methodRunLog        = "run/log"
+	methodRunProgress   = "run/progress"
+	methodObjectStatus  = "object/status"
+	methodSecretResolve = "secret/resolve"
+	methodSecretMask    = "secret/mask"
 )
 
 type initializeParams struct {
@@ -89,6 +91,21 @@ type statusParams struct {
 
 type statusResult struct {
 	ResourceVersion string `json:"resourceVersion"`
+}
+
+type secretResolveParams struct {
+	RunToken string `json:"runToken"`
+	Secret   string `json:"secret"`
+	Key      string `json:"key"`
+}
+
+type secretResolveResult struct {
+	Value string `json:"value"`
+}
+
+type secretMaskParams struct {
+	RunToken string   `json:"runToken"`
+	Values   []string `json:"values"`
 }
 
 // Object is an object the kernel sends: the target of an action, with its

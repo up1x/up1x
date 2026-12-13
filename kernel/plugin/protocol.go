@@ -10,16 +10,18 @@ const ProtocolVersion = "1"
 
 // The methods of the plugin protocol that the kernel uses.
 const (
-	MethodInitialize   = "initialize"
-	MethodInitialized  = "initialized"
-	MethodInvoke       = "action/invoke"
-	MethodDryRun       = "action/dryRun"
-	MethodCancel       = "action/cancel"
-	MethodHealth       = "$/health"
-	MethodShutdown     = "shutdown"
-	MethodRunLog       = "run/log"
-	MethodRunProgress  = "run/progress"
-	MethodObjectStatus = "object/status"
+	MethodInitialize    = "initialize"
+	MethodInitialized   = "initialized"
+	MethodInvoke        = "action/invoke"
+	MethodDryRun        = "action/dryRun"
+	MethodCancel        = "action/cancel"
+	MethodHealth        = "$/health"
+	MethodShutdown      = "shutdown"
+	MethodRunLog        = "run/log"
+	MethodRunProgress   = "run/progress"
+	MethodObjectStatus  = "object/status"
+	MethodSecretResolve = "secret/resolve"
+	MethodSecretMask    = "secret/mask"
 )
 
 // Capabilities names the optional features one side of a connection
@@ -122,4 +124,24 @@ type StatusParams struct {
 // StatusResult is the answer to object/status.
 type StatusResult struct {
 	ResourceVersion string `json:"resourceVersion"`
+}
+
+// SecretResolveParams are the params of secret/resolve: the reference
+// {secret, key} whose value the plugin wants.
+type SecretResolveParams struct {
+	RunToken string `json:"runToken"`
+	Secret   string `json:"secret"`
+	Key      string `json:"key"`
+}
+
+// SecretResolveResult is the answer to secret/resolve.
+type SecretResolveResult struct {
+	Value string `json:"value"`
+}
+
+// SecretMaskParams are the params of secret/mask: values derived from
+// secrets that the Run must mask as well.
+type SecretMaskParams struct {
+	RunToken string   `json:"runToken"`
+	Values   []string `json:"values"`
 }

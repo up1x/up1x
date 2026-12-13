@@ -18,18 +18,21 @@ import (
 const protocolDir = "../spec/protocol"
 
 var sdkPayloads = map[string]reflect.Type{
-	"initialize.params":    reflect.TypeFor[initializeParams](),
-	"initialize.result":    reflect.TypeFor[initializeResult](),
-	"action-invoke.params": reflect.TypeFor[invokeParams](),
-	"action-invoke.result": reflect.TypeFor[invokeResult](),
-	"action-dryRun.params": reflect.TypeFor[invokeParams](),
-	"action-cancel.params": reflect.TypeFor[cancelParams](),
-	"empty":                reflect.TypeFor[empty](),
-	"run-log.params":       reflect.TypeFor[logParams](),
-	"run-progress.params":  reflect.TypeFor[progressParams](),
-	"object-status.params": reflect.TypeFor[statusParams](),
-	"object-status.result": reflect.TypeFor[statusResult](),
-	"error-data":           reflect.TypeFor[rpc.ErrorData](),
+	"initialize.params":     reflect.TypeFor[initializeParams](),
+	"initialize.result":     reflect.TypeFor[initializeResult](),
+	"action-invoke.params":  reflect.TypeFor[invokeParams](),
+	"action-invoke.result":  reflect.TypeFor[invokeResult](),
+	"action-dryRun.params":  reflect.TypeFor[invokeParams](),
+	"action-cancel.params":  reflect.TypeFor[cancelParams](),
+	"empty":                 reflect.TypeFor[empty](),
+	"run-log.params":        reflect.TypeFor[logParams](),
+	"run-progress.params":   reflect.TypeFor[progressParams](),
+	"object-status.params":  reflect.TypeFor[statusParams](),
+	"object-status.result":  reflect.TypeFor[statusResult](),
+	"secret-resolve.params": reflect.TypeFor[secretResolveParams](),
+	"secret-resolve.result": reflect.TypeFor[secretResolveResult](),
+	"secret-mask.params":    reflect.TypeFor[secretMaskParams](),
+	"error-data":            reflect.TypeFor[rpc.ErrorData](),
 }
 
 type schemaDoc struct {
