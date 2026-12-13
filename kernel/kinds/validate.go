@@ -218,7 +218,7 @@ func checkDurations(s any, ps *problems) {
 		if d == "" {
 			return
 		}
-		if _, err := parseDuration(d); err != nil {
+		if _, err := ParseDuration(d); err != nil {
 			ps.add(ptr, err.Error())
 		}
 	}

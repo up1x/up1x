@@ -103,14 +103,15 @@
           "required": ["type"],
           "properties": {
             "type": {
-              "type": "string",
-              "description": "The type of the Input, such as approval."
+              "enum": ["approval"],
+              "description": "The type of the Input. A Policy only ever asks for an approval."
             },
             "from": {
               "type": "array",
-              "description": "The principals who may answer, each written user:<name>, group:<name> or agent:<name>.",
+              "description": "The principals who may answer, each written user:<name> or group:<name>. An agent never answers an approval.",
               "items": {
-                "type": "string"
+                "type": "string",
+                "pattern": "^(user|group):[^:]+$"
               }
             },
             "quorum": {
