@@ -68,6 +68,9 @@ func TestTraitsWhen(t *testing.T) {
 		{"unknown field", "{ name: run, traits: " + userTraits + ", traitsWhen: [{ if: self.spec.privilegd, set: { dryRun: false } }] }", "undefined field 'privilegd'"},
 		{"not a bool", "{ name: run, traits: " + userTraits + ", traitsWhen: [{ if: self.spec.scope, set: { dryRun: false } }] }", "gives string, not a bool"},
 		{"status is not there", "{ name: run, traits: " + userTraits + ", traitsWhen: [{ if: self.status.ready, set: { dryRun: false } }] }", "undefined field 'status'"},
+		// What traitsWhen gives follows from the spec, never from labels that
+		// writes through the API may add.
+		{"labels are not there", "{ name: run, traits: " + userTraits + ", traitsWhen: [{ if: \"!('safe' in self.metadata.labels)\", set: { privilege: root } }] }", "undefined field 'labels'"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
