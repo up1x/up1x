@@ -1,0 +1,152 @@
+package sdk
+
+import (
+	jsonv2 "encoding/json/v2"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/up1x/up1x/sdk/internal/rpc"
+)
+
+// The SDK writes the protocol types by hand. These tests keep them in step
+// with the schemas of spec/protocol.
+
+const protocolDir = "../spec/protocol"
+
+var sdkPayloads = map[string]reflect.Type{
+	"initialize.params":    reflect.TypeFor[initializeParams](),
+	"initialize.result":    reflect.TypeFor[initializeResult](),
+	"action-invoke.params": reflect.TypeFor[invokeParams](),
+	"action-invoke.result": reflect.TypeFor[invokeResult](),
+	"action-dryRun.params": reflect.TypeFor[invokeParams](),
+	"action-cancel.params": reflect.TypeFor[cancelParams](),
+	"empty":                reflect.TypeFor[empty](),
+	"run-log.params":       reflect.TypeFor[logParams](),
+	"run-progress.params":  reflect.TypeFor[progressParams](),
+	"object-status.params": reflect.TypeFor[statusParams](),
+	"object-status.result": reflect.TypeFor[statusResult](),
+	"error-data":           reflect.TypeFor[rpc.ErrorData](),
+}
+
+type schemaDoc struct {
+	Properties map[string]schemaDoc `json:"properties"`
+	Required   []string             `json:"required"`
+	Type       any                  `json:"type"`
+}
+
+func readSchema(t *testing.T, name string) schemaDoc {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(protocolDir, name+".schema.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var d schemaDoc
+	if err := jsonv2.Unmarshal(data, &d); err != nil {
+		t.Fatalf("%s: %v", name, err)
+	}
+	return d
+}
+
+// fields returns the JSON members of struct type typ and whether each may
+// be left out.
+func fields(typ reflect.Type) map[string]bool {
+	out := map[string]bool{}
+	for f := range typ.Fields() {
+		tag := f.Tag.Get("json")
+		name, opts, _ := strings.Cut(tag, ",")
+		if name == "" || name == "-" {
+			continue
+		}
+		out[name] = strings.Contains(opts, "omitzero") || strings.Contains(opts, "omitempty")
+	}
+	return out
+}
+
+// compareStruct checks that typ has exactly the members of d, that every
+// required member is always written, and recurses into nested objects that
+// have a struct type.
+func compareStruct(t *testing.T, path string, d schemaDoc, typ reflect.Type) {
+	t.Helper()
+	got := fields(typ)
+	for name := range d.Properties {
+		if _, ok := got[name]; !ok {
+			t.Errorf("%s: schema member %s missing from %v", path, name, typ)
+		}
+	}
+	for name, omit := range got {
+		if _, ok := d.Properties[name]; !ok {
+			t.Errorf("%s: %v member %s missing from schema", path, typ, name)
+		}
+		if omit && slices.Contains(d.Required, name) {
+			t.Errorf("%s: required member %s is omitted when zero in %v", path, name, typ)
+		}
+	}
+	for f := range typ.Fields() {
+		name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+		sub, ok := d.Properties[name]
+		ft := f.Type
+		for ft.Kind() == reflect.Pointer {
+			ft = ft.Elem()
+		}
+		if ok && sub.Properties != nil && ft.Kind() == reflect.Struct {
+			compareStruct(t, path+"."+name, sub, ft)
+		}
+	}
+}
+
+func TestSDKTypesMatchTheProtocolSchemas(t *testing.T) {
+	files, err := filepath.Glob(filepath.Join(protocolDir, "*.schema.json"))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no schemas: %v", err)
+	}
+	for _, f := range files {
+		name := strings.TrimSuffix(filepath.Base(f), ".schema.json")
+		typ, ok := sdkPayloads[name]
+		if !ok {
+			t.Errorf("schema %s has no SDK type", name)
+			continue
+		}
+		compareStruct(t, name, readSchema(t, name), typ)
+	}
+}
+
+func TestProtocolExamplesDecodeIntoSDKTypes(t *testing.T) {
+	files, err := filepath.Glob(filepath.Join(protocolDir, "examples", "*.json"))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no examples: %v", err)
+	}
+	for _, file := range files {
+		base := strings.TrimSuffix(filepath.Base(file), ".json")
+		name := base
+		if _, ok := sdkPayloads[name]; !ok {
+			name = base[:strings.LastIndex(base, ".")]
+		}
+		data, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dst := reflect.New(sdkPayloads[name])
+		if err := rpc.Unmarshal(data, dst.Interface()); err != nil {
+			t.Errorf("%s: %v", base, err)
+			continue
+		}
+		back, err := jsonv2.Marshal(dst.Interface())
+		if err != nil {
+			t.Fatal(err)
+		}
+		var want, got any
+		if err := rpc.Unmarshal(data, &want); err != nil {
+			t.Fatal(err)
+		}
+		if err := rpc.Unmarshal(back, &got); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(want, got) {
+			t.Errorf("%s round trip:\nwant %v\ngot  %v", base, want, got)
+		}
+	}
+}

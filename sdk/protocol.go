@@ -1,0 +1,133 @@
+package sdk
+
+// ProtocolVersion is the version of the plugin protocol this SDK speaks.
+const ProtocolVersion = "1"
+
+const (
+	methodInitialize   = "initialize"
+	methodInitialized  = "initialized"
+	methodInvoke       = "action/invoke"
+	methodDryRun       = "action/dryRun"
+	methodCancel       = "action/cancel"
+	methodHealth       = "$/health"
+	methodShutdown     = "shutdown"
+	methodRunLog       = "run/log"
+	methodRunProgress  = "run/progress"
+	methodObjectStatus = "object/status"
+)
+
+type initializeParams struct {
+	ProtocolVersions   []string       `json:"protocolVersions"`
+	Kernel             string         `json:"kernel"`
+	Capabilities       map[string]any `json:"capabilities,omitzero"`
+	GrantedPermissions []string       `json:"grantedPermissions"`
+	Project            string         `json:"project"`
+}
+
+type initializeResult struct {
+	ProtocolVersion string         `json:"protocolVersion"`
+	Capabilities    map[string]any `json:"capabilities,omitzero"`
+	Roles           roles          `json:"roles"`
+	Plugin          pluginInfo     `json:"plugin"`
+}
+
+type roles struct {
+	Kinds       []string `json:"kinds,omitzero"`
+	Actions     bool     `json:"actions,omitzero"`
+	Controllers []string `json:"controllers,omitzero"`
+	Sources     []string `json:"sources,omitzero"`
+}
+
+type pluginInfo struct {
+	Name    string `json:"name"`
+	Version string `json:"version"`
+}
+
+type invokeParams struct {
+	RunToken       string         `json:"runToken"`
+	Run            string         `json:"run"`
+	Action         string         `json:"action"`
+	Attempt        int            `json:"attempt"`
+	IdempotencyKey string         `json:"idempotencyKey"`
+	FencingToken   int64          `json:"fencingToken"`
+	FencingScope   string         `json:"fencingScope"`
+	Deadline       string         `json:"deadline"`
+	Object         Object         `json:"object"`
+	Traits         Traits         `json:"traits"`
+	Inputs         map[string]any `json:"inputs"`
+	Workspace      string         `json:"workspace,omitzero"`
+}
+
+type invokeResult struct {
+	Outputs map[string]any `json:"outputs,omitzero"`
+}
+
+type cancelParams struct {
+	RunToken string `json:"runToken"`
+	Reason   string `json:"reason"`
+}
+
+type empty struct{}
+
+type logParams struct {
+	RunToken string `json:"runToken"`
+	Stream   string `json:"stream"`
+	Data     string `json:"data"`
+}
+
+type progressParams struct {
+	RunToken string `json:"runToken"`
+	Message  string `json:"message"`
+	Percent  *int   `json:"percent,omitzero"`
+}
+
+type statusParams struct {
+	RunToken string         `json:"runToken,omitzero"`
+	Object   ObjectRef      `json:"object"`
+	Status   map[string]any `json:"status"`
+}
+
+type statusResult struct {
+	ResourceVersion string `json:"resourceVersion"`
+}
+
+// Object is an object the kernel sends: the target of an action, with its
+// effective spec.
+type Object struct {
+	APIVersion string         `json:"apiVersion"`
+	Kind       string         `json:"kind"`
+	Metadata   map[string]any `json:"metadata"`
+	Spec       map[string]any `json:"spec,omitzero"`
+	Status     map[string]any `json:"status,omitzero"`
+}
+
+// Name returns metadata.name.
+func (o *Object) Name() string { s, _ := o.Metadata["name"].(string); return s }
+
+// Namespace returns metadata.namespace.
+func (o *Object) Namespace() string { s, _ := o.Metadata["namespace"].(string); return s }
+
+// Ref returns the reference to o used by SetStatus.
+func (o *Object) Ref() ObjectRef {
+	return ObjectRef{APIVersion: o.APIVersion, Kind: o.Kind, Namespace: o.Namespace(), Name: o.Name()}
+}
+
+// ObjectRef names an object by kind and name.
+type ObjectRef struct {
+	APIVersion string `json:"apiVersion"`
+	Kind       string `json:"kind"`
+	Namespace  string `json:"namespace,omitzero"`
+	Name       string `json:"name"`
+}
+
+// Traits are the effective traits of an action.
+type Traits struct {
+	Effect        string `json:"effect"`
+	Reversibility string `json:"reversibility"`
+	Idempotent    bool   `json:"idempotent"`
+	DryRun        bool   `json:"dryRun"`
+	Privilege     string `json:"privilege"`
+}
+
+// Plan is what a dry run would do, in the form of spec/plan.schema.json.
+type Plan map[string]any

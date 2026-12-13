@@ -1,0 +1,282 @@
+package sdk
+
+import (
+	"context"
+	"encoding/json/jsontext"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"slices"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/up1x/up1x/sdk/internal/rpc"
+)
+
+// Info describes a plugin to the kernel.
+type Info struct {
+	Name    string
+	Version string
+	// Kinds are the kinds the plugin owns. Each must be in the plugin's
+	// Package manifest, or the kernel stops the plugin.
+	Kinds []string
+	// Capabilities are the optional protocol features the plugin supports.
+	Capabilities map[string]any
+}
+
+// Request is one action/invoke or action/dryRun.
+type Request struct {
+	Run            string
+	Action         string
+	Attempt        int
+	IdempotencyKey string
+	FencingToken   int64
+	FencingScope   string
+	Deadline       time.Time
+	Object         Object
+	Traits         Traits
+	Inputs         map[string]any
+	// Workspace is the live workspace folder, sent only to plugins with the
+	// host-env permission.
+	Workspace string
+
+	token string
+	conn  *rpc.Conn
+}
+
+// ActionFunc runs an action.
+type ActionFunc func(ctx context.Context, r *Request) (*Result, error)
+
+// DryRunFunc says what an action would do without doing it.
+type DryRunFunc func(ctx context.Context, r *Request) (Plan, error)
+
+// Result is the outcome of an action that succeeded.
+type Result struct {
+	Outputs map[string]any
+}
+
+// Kernel is what the kernel told a plugin in initialize.
+type Kernel struct {
+	Version            string
+	Project            string
+	GrantedPermissions []string
+	Capabilities       map[string]any
+}
+
+type handlerKey struct{ kind, action string }
+
+// Server serves the plugin protocol for one plugin.
+type Server struct {
+	info    Info
+	actions map[handlerKey]ActionFunc
+	dryRuns map[handlerKey]DryRunFunc
+
+	mu      sync.Mutex
+	kernel  Kernel
+	running map[string]context.CancelCauseFunc
+	conn    *rpc.Conn
+}
+
+// NewServer returns a server for the plugin described by info.
+func NewServer(info Info) *Server {
+	return &Server{
+		info:    info,
+		actions: map[handlerKey]ActionFunc{},
+		dryRuns: map[handlerKey]DryRunFunc{},
+		running: map[string]context.CancelCauseFunc{},
+	}
+}
+
+// Action registers the handler of an action of kind. The kind must be one
+// of Info.Kinds, and the action must have a Definition in the Package.
+func (s *Server) Action(kind, action string, h ActionFunc) {
+	s.checkKind(kind)
+	s.actions[handlerKey{kind, action}] = h
+}
+
+// DryRun registers the dry-run handler of an action of kind.
+func (s *Server) DryRun(kind, action string, h DryRunFunc) {
+	s.checkKind(kind)
+	s.dryRuns[handlerKey{kind, action}] = h
+}
+
+func (s *Server) checkKind(kind string) {
+	if !slices.Contains(s.info.Kinds, kind) {
+		panic(fmt.Sprintf("sdk: kind %q is not in Info.Kinds", kind))
+	}
+}
+
+// Kernel returns what the kernel said in initialize.
+func (s *Server) Kernel() Kernel {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.kernel
+}
+
+// Main serves on stdin and stdout until shutdown or until stdin ends, and
+// returns the exit code for os.Exit. SIGTERM and SIGINT stop it too.
+func (s *Server) Main() int {
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
+	defer stop()
+	if err := s.Serve(ctx, os.Stdin, os.Stdout); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	return 0
+}
+
+// Serve serves the protocol on r and w until shutdown, until r ends, or
+// until ctx is done.
+func (s *Server) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
+	conn := rpc.New(r, w, s.handle)
+	s.mu.Lock()
+	s.conn = conn
+	s.mu.Unlock()
+	return conn.Serve(ctx)
+}
+
+func (s *Server) handle(ctx context.Context, method string, params jsontext.Value) (any, error) {
+	switch method {
+	case methodInitialize:
+		return s.initialize(params)
+	case methodInitialized:
+		return nil, nil
+	case methodHealth:
+		return empty{}, nil
+	case methodShutdown:
+		return rpc.Last{Result: empty{}}, nil
+	case methodInvoke:
+		return s.invoke(ctx, params, false)
+	case methodDryRun:
+		return s.invoke(ctx, params, true)
+	case methodCancel:
+		var p cancelParams
+		if err := rpc.Unmarshal(params, &p); err != nil {
+			return nil, invalidParams(err)
+		}
+		s.mu.Lock()
+		cancel := s.running[p.RunToken]
+		s.mu.Unlock()
+		if cancel != nil {
+			cancel(errors.New(p.Reason))
+		}
+		return empty{}, nil
+	}
+	return nil, &rpc.Error{Code: rpc.CodeMethodNotFound, Message: "method not found: " + method}
+}
+
+func invalidParams(err error) error {
+	return &rpc.Error{
+		Code: rpc.CodeInvalidParams, Message: err.Error(),
+		Data: &rpc.ErrorData{Reason: "InvalidParams"},
+	}
+}
+
+func (s *Server) initialize(params jsontext.Value) (any, error) {
+	var p initializeParams
+	if err := rpc.Unmarshal(params, &p); err != nil {
+		return nil, invalidParams(err)
+	}
+	if !slices.Contains(p.ProtocolVersions, ProtocolVersion) {
+		return nil, &rpc.Error{
+			Code:    rpc.CodeInvalidParams,
+			Message: "no common protocol version, plugin speaks " + ProtocolVersion,
+			Data:    &rpc.ErrorData{Reason: "UnsupportedProtocol"},
+		}
+	}
+	s.mu.Lock()
+	s.kernel = Kernel{
+		Version: p.Kernel, Project: p.Project,
+		GrantedPermissions: p.GrantedPermissions, Capabilities: p.Capabilities,
+	}
+	s.mu.Unlock()
+	return initializeResult{
+		ProtocolVersion: ProtocolVersion,
+		Capabilities:    s.info.Capabilities,
+		Roles:           roles{Kinds: s.info.Kinds, Actions: len(s.actions) > 0},
+		Plugin:          pluginInfo{Name: s.info.Name, Version: s.info.Version},
+	}, nil
+}
+
+func (s *Server) invoke(ctx context.Context, params jsontext.Value, dryRun bool) (any, error) {
+	var p invokeParams
+	if err := rpc.Unmarshal(params, &p); err != nil {
+		return nil, invalidParams(err)
+	}
+	deadline, err := time.Parse(time.RFC3339Nano, p.Deadline)
+	if err != nil {
+		return nil, invalidParams(fmt.Errorf("deadline: %w", err))
+	}
+	key := handlerKey{p.Object.Kind, p.Action}
+	action, dry := s.actions[key], s.dryRuns[key]
+	if (!dryRun && action == nil) || (dryRun && dry == nil) {
+		return nil, &rpc.Error{
+			Code:    CodeNotFound,
+			Message: fmt.Sprintf("no handler for action %s of kind %s", p.Action, p.Object.Kind),
+			Data:    &rpc.ErrorData{Reason: "NoHandler"},
+		}
+	}
+	ctx, cancelDeadline := context.WithDeadline(ctx, deadline)
+	defer cancelDeadline()
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	s.mu.Lock()
+	s.running[p.RunToken] = cancel
+	conn := s.conn
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		delete(s.running, p.RunToken)
+		s.mu.Unlock()
+	}()
+	r := &Request{
+		Run: p.Run, Action: p.Action, Attempt: p.Attempt, IdempotencyKey: p.IdempotencyKey,
+		FencingToken: p.FencingToken, FencingScope: p.FencingScope, Deadline: deadline,
+		Object: p.Object, Traits: p.Traits, Inputs: p.Inputs, Workspace: p.Workspace,
+		token: p.RunToken, conn: conn,
+	}
+	if dryRun {
+		plan, err := dry(ctx, r)
+		if err != nil {
+			return nil, wireError(ctx, err)
+		}
+		return plan, nil
+	}
+	res, err := action(ctx, r)
+	if err != nil {
+		return nil, wireError(ctx, err)
+	}
+	if res == nil {
+		res = &Result{}
+	}
+	return invokeResult{Outputs: res.Outputs}, nil
+}
+
+// Log adds text to the log of the Run. stream is "stdout" or "stderr".
+func (r *Request) Log(stream, text string) error {
+	return r.conn.Notify(methodRunLog, logParams{RunToken: r.token, Stream: stream, Data: text})
+}
+
+// Progress says how far the Run has come. A negative percent is left out.
+func (r *Request) Progress(message string, percent int) error {
+	p := progressParams{RunToken: r.token, Message: message}
+	if percent >= 0 {
+		p.Percent = &percent
+	}
+	return r.conn.Notify(methodRunProgress, p)
+}
+
+// SetStatus writes the status of an object whose kind the plugin owns. The
+// status is the whole of what the plugin wants there; members left out are
+// removed. It returns the resourceVersion after the write.
+func (r *Request) SetStatus(ctx context.Context, ref ObjectRef, status map[string]any) (string, error) {
+	var res statusResult
+	err := r.conn.Call(ctx, methodObjectStatus, statusParams{RunToken: r.token, Object: ref, Status: status}, &res)
+	if err != nil {
+		return "", err
+	}
+	return res.ResourceVersion, nil
+}

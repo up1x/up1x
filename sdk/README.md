@@ -1,0 +1,19 @@
+# sdk
+
+The Go SDK for up1x plugins: `github.com/up1x/up1x/sdk`.
+
+A plugin is a program the kernel starts and talks to over stdin and stdout
+with the plugin protocol described in [`../spec/protocol`](../spec/protocol).
+The SDK answers the handshake, health checks and shutdown, routes each
+action to its handler, and gives handlers the calls a plugin makes to the
+kernel: `run/log`, `run/progress` and `object/status`.
+
+The module has no dependencies. Its protocol types are written by hand and
+tested against the schemas in `spec/protocol`.
+
+Until the tag `sdk/v0.1.0` exists, a plugin module in `plugins/<name>`
+uses it through
+
+    replace github.com/up1x/up1x/sdk => ../../sdk
+
+`internal/testplugin` is the plugin the kernel's tests run.
