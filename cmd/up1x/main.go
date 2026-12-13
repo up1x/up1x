@@ -4,13 +4,11 @@ package main
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"os"
 	"os/signal"
 	"syscall"
 
-	"github.com/up1x/up1x/kernel/daemon"
+	"github.com/up1x/up1x/cmd/up1x/internal/cli"
 	"github.com/up1x/up1x/kernel/plugin"
 )
 
@@ -24,17 +22,18 @@ func main() {
 		os.Exit(plugin.RunWrapper(os.Args[2:]))
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	err := run(ctx, os.Args[1:])
+	code := run(ctx)
 	stop()
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "up1x:", err)
-		os.Exit(1)
-	}
+	os.Exit(code)
 }
 
-func run(ctx context.Context, args []string) error {
-	if len(args) == 0 || args[0] != "kernel" {
-		return errors.New("usage: up1x kernel [restart] [-C dir] [-f file] [-g]")
+func run(ctx context.Context) int {
+	program, err := os.Executable()
+	if err != nil {
+		program = os.Args[0]
 	}
-	return daemon.Command(ctx, args[1:], version, os.Stdout, os.Stderr)
+	return cli.Run(ctx, &cli.Env{
+		Args: os.Args[1:], Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr,
+		Environ: os.Environ(), Version: version, Program: program,
+	})
 }

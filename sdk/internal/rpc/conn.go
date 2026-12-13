@@ -210,6 +210,45 @@ func (c *Conn) read(ctx context.Context, handlers *sync.WaitGroup) error {
 	}
 }
 
+// traceparentKey is the context key of the W3C traceparent of a request.
+type traceparentKey struct{}
+
+// Traceparent returns the W3C traceparent of the request whose handler got
+// ctx, or "" when it carried none.
+func Traceparent(ctx context.Context) string {
+	tp, _ := ctx.Value(traceparentKey{}).(string)
+	return tp
+}
+
+// takeMeta removes _meta from params, whose traceparent then travels in
+// the returned context, so handlers that refuse unknown members never see
+// it.
+func takeMeta(ctx context.Context, params jsontext.Value) (jsontext.Value, context.Context, error) {
+	if len(params) == 0 || params.Kind() != '{' {
+		return params, ctx, nil
+	}
+	var m map[string]jsontext.Value
+	if err := jsonv2.Unmarshal(params, &m); err != nil {
+		return nil, ctx, err
+	}
+	meta, ok := m["_meta"]
+	if !ok {
+		return params, ctx, nil
+	}
+	delete(m, "_meta")
+	var mm struct {
+		Traceparent string `json:"traceparent"`
+	}
+	if err := jsonv2.Unmarshal(meta, &mm); err == nil && mm.Traceparent != "" {
+		ctx = context.WithValue(ctx, traceparentKey{}, mm.Traceparent)
+	}
+	b, err := jsonv2.Marshal(m, jsonv2.Deterministic(true))
+	if err != nil {
+		return nil, ctx, err
+	}
+	return b, ctx, nil
+}
+
 func (c *Conn) dispatch(ctx context.Context, line []byte, handlers *sync.WaitGroup) {
 	line = bytes.TrimSpace(line)
 	if len(line) == 0 {
@@ -224,7 +263,13 @@ func (c *Conn) dispatch(ctx context.Context, line []byte, handlers *sync.WaitGro
 		c.deliver(&m)
 		return
 	}
-	params := m.Params
+	params, ctx, err := takeMeta(ctx, m.Params)
+	if err != nil {
+		if len(m.ID) > 0 {
+			c.reply(m.ID, nil, &Error{Code: CodeInvalidParams, Message: err.Error()})
+		}
+		return
+	}
 	if len(m.ID) == 0 {
 		_, _ = c.handler(ctx, m.Method, params)
 		return

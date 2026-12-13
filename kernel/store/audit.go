@@ -32,6 +32,8 @@ type AuditEntry struct {
 	Principal string `json:"principal"`
 	CreatedBy string `json:"createdBy"`
 	Surface   string `json:"surface"`
+	// Traceparent is the W3C traceparent of the request that made the Run.
+	Traceparent string `json:"traceparent,omitzero"`
 
 	// Target and Action are what the Run does, and Traits the effective
 	// traits of the action. Traits are recorded complete: a field left

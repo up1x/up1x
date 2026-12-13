@@ -61,7 +61,7 @@ func (c *Client) Close() error {
 func Connect(ctx context.Context, loc *storeloc.Location, opts ConnectOptions) (*Client, error) {
 	ctx, cancel := context.WithTimeout(ctx, StartTimeout)
 	defer cancel()
-	c, err := dialKernel(ctx, loc)
+	c, err := Dial(ctx, loc)
 	if err == nil {
 		if c.Status.Version == opts.Version && !opts.Restart {
 			return c, nil
@@ -80,7 +80,7 @@ func Connect(ctx context.Context, loc *storeloc.Location, opts ConnectOptions) (
 		return nil, err
 	}
 	for {
-		c, err := dialKernel(ctx, loc)
+		c, err := Dial(ctx, loc)
 		if err == nil {
 			return c, nil
 		}
@@ -108,9 +108,9 @@ func Connect(ctx context.Context, loc *storeloc.Location, opts ConnectOptions) (
 	}
 }
 
-// dialKernel connects to the kernel that the discovery file names and asks
+// Dial connects to the kernel that the discovery file names and asks
 // for its status.
-func dialKernel(ctx context.Context, loc *storeloc.Location) (*Client, error) {
+func Dial(ctx context.Context, loc *storeloc.Location) (*Client, error) {
 	in, ok, err := ReadInfo(loc.Dir)
 	if err != nil {
 		return nil, err

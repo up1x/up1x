@@ -13,8 +13,10 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/up1x/up1x/kernel/api"
 	"github.com/up1x/up1x/kernel/apply"
 	"github.com/up1x/up1x/kernel/jsonrpc"
+	"github.com/up1x/up1x/kernel/object"
 	"github.com/up1x/up1x/kernel/plugin"
 	"github.com/up1x/up1x/kernel/principal"
 	"github.com/up1x/up1x/kernel/run"
@@ -76,6 +78,7 @@ type Kernel struct {
 	owner     string
 	host      bool
 	installed atomic.Pointer[apply.Installed]
+	api       *api.Server
 
 	mu        sync.Mutex
 	notLoaded string
@@ -147,6 +150,11 @@ func Run(ctx context.Context, opts Options) (err error) {
 	project := ""
 	if nie, ok := errors.AsType[*apply.NotInstalledError](err); ok {
 		k.notLoaded = nie.Message
+		if nie.Cause != nil {
+			// The status says what failed, such as a Policy that does not
+			// load, for up1x doctor.
+			k.notLoaded += ": " + nie.Cause.Error()
+		}
 		opts.Logger.WarnContext(ctx, "nothing installed", "reason", nie.Message, "err", nie.Cause)
 	} else if err != nil {
 		return err
@@ -163,10 +171,17 @@ func Run(ctx context.Context, opts Options) (err error) {
 		}),
 		Logger: opts.Logger,
 	})
-	k.invoker = run.NewInvoker(run.InvokerOptions{Store: s, Plugins: k.plugins, Workspace: loc.Workspace})
+	k.invoker = run.NewInvoker(run.InvokerOptions{
+		Store: s, Plugins: k.plugins, Workspace: loc.Workspace,
+		OutsideRun: k.outputsChanged, Submit: func(name string) { k.executor.Submit(name) },
+	})
 	k.executor = run.NewExecutor(run.ExecutorOptions{
 		Store: s, Invoker: k.invoker, Env: k.env, Settle: k.settle, Logger: opts.Logger,
 	})
+	k.api = &api.Server{
+		Store: s, Workspace: k.ws, Executor: k.executor, Owner: owner,
+		Installed: k.current, Install: k.Applied,
+	}
 	if in != nil {
 		k.install(in)
 	}
@@ -279,7 +294,12 @@ func (k *Kernel) serveConn(ctx context.Context, c net.Conn) {
 		k.lastSeen = time.Now()
 		k.mu.Unlock()
 	}()
-	conn := jsonrpc.New(c, c, jsonrpc.Options{Handler: jsonrpc.HandlerFunc(k.handle), Closer: c, Logger: k.opts.Logger})
+	conn, err := k.api.Accept(c, k.owner, jsonrpc.HandlerFunc(k.handle), jsonrpc.Options{Logger: k.opts.Logger})
+	if err != nil {
+		k.opts.Logger.WarnContext(ctx, "connection refused", "err", err)
+		_ = c.Close()
+		return
+	}
 	if err := conn.Serve(ctx); err != nil {
 		k.opts.Logger.DebugContext(ctx, "client connection ended", "err", err)
 	}
@@ -341,6 +361,26 @@ func (k *Kernel) env(ctx context.Context, tx *store.Tx) (run.Env, error) {
 		return run.Env{}, err
 	}
 	return run.Env{Policies: in.Policies, Render: r.Render, Owner: k.owner, Catalog: in.Catalog}, nil
+}
+
+// current returns what the kernel has installed, or nil and why not.
+func (k *Kernel) current() (*apply.Installed, error) {
+	if in := k.installed.Load(); in != nil {
+		return in, nil
+	}
+	return nil, k.notLoadedError()
+}
+
+// outputsChanged makes the Runs that the outputs of key, written by a
+// plugin outside a Run, call for: the objects that refer to them render
+// again.
+func (k *Kernel) outputsChanged(ctx context.Context, tx *store.Tx, key object.Key) ([]string, error) {
+	in := k.installed.Load()
+	if in == nil {
+		return nil, nil
+	}
+	s := &apply.Settler{Catalog: in.Catalog, Project: in.Project, Policies: in.Policies}
+	return s.OutputsChanged(ctx, tx, key)
 }
 
 func (k *Kernel) settle(ctx context.Context, tx *store.Tx, c run.Created) ([]string, error) {

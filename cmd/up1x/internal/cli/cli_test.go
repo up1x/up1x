@@ -1,0 +1,330 @@
+package cli_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/up1x/up1x/cmd/up1x/internal/cli"
+	"github.com/up1x/up1x/kernel/api"
+	"github.com/up1x/up1x/kernel/daemon"
+	"github.com/up1x/up1x/kernel/plugin"
+	"github.com/up1x/up1x/kernel/storeloc"
+)
+
+// testPlugin is the program of the test plugin, built once.
+var testPlugin string
+
+func TestMain(m *testing.M) {
+	// The test binary is also the up1x program the CLI starts kernels with,
+	// and the wrapper of their plugins.
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case plugin.WrapperCommand:
+			os.Exit(plugin.RunWrapper(os.Args[2:]))
+		case "kernel":
+			ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM)
+			code := cli.Run(ctx, &cli.Env{Args: os.Args[1:], Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr, Version: "1.0.0"})
+			stop()
+			os.Exit(code)
+		}
+	}
+	os.Exit(runTests(m))
+}
+
+func runTests(m *testing.M) int {
+	dir, err := os.MkdirTemp("", "up1x-cli-test-")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	// The test plugin lives in the sdk module, built from its folder.
+	testPlugin = filepath.Join(dir, "testplugin")
+	build := exec.CommandContext(context.Background(), "go", "build", "-o", testPlugin, "./internal/testplugin")
+	build.Dir = filepath.Join("..", "..", "..", "..", "sdk")
+	if out, err := build.CombinedOutput(); err != nil {
+		fmt.Fprintln(os.Stderr, string(out), err)
+		return 1
+	}
+	return m.Run()
+}
+
+const inputs = "{ type: object, properties: { do: { type: string } } }"
+
+const argsInputs = "{ type: object, properties: { argv: { type: array, items: { type: string }, x-up1x-args: true } } }"
+
+func files() map[string]string {
+	traits := "traits: { effect: write, reversibility: reversible, idempotent: true, privilege: user }"
+	return map[string]string{
+		"up1x.yaml": "up1x: 1\nproject: { name: shop }\npackages: [./pkgs/machines]\n" +
+			"---\napiVersion: machines.example.com/v1\nkind: Machine\nmetadata: { name: m1 }\nspec: { size: 1 }\n",
+		"pkgs/machines/up1x-package.yaml": "package: { name: machines, version: 1.0.0 }\n" +
+			"plugin: { type: exec, entry: bin/plugin, protocol: \"1\", roles: { kinds: [Machine], actions: true } }\n" +
+			"definitions: [\"defs/*.yaml\"]\n",
+		"pkgs/machines/defs/machine.yaml": "apiVersion: up1x.dev/v1alpha1\nkind: Definition\nmetadata: { name: machines.machines.example.com }\nspec:\n" +
+			"  group: machines.example.com\n  names: { kind: Machine, plural: machines, singular: machine, shortNames: [m] }\n" +
+			"  owner: { plugin: machines }\n  defaultAction: run\n" +
+			"  versions:\n    - name: v1\n      served: true\n      storage: true\n" +
+			"      columns: [{ name: Size, path: .spec.size }]\n" +
+			"      schema:\n        spec: { type: object, properties: { size: { type: integer } } }\n        status: { type: object }\n" +
+			"  lifecycle: { converge: apply, delete: remove }\n" +
+			"  actions:\n" +
+			"    - { name: apply, inputs: " + inputs + ", " + traits + " }\n" +
+			"    - { name: remove, inputs: " + inputs + ", " + traits + " }\n" +
+			"    - { name: run, inputs: " + inputs + ", " + traits + " }\n" +
+			"    - { name: exec, inputs: " + argsInputs + ", " + traits + " }\n" +
+			"    - { name: risky, inputs: " + inputs + ", traits: { effect: write, reversibility: irreversible, privilege: user } }\n",
+	}
+}
+
+// ws is a workspace with its own home, configuration and state folders.
+type ws struct {
+	t   *testing.T
+	dir string
+}
+
+func newWS(t *testing.T) *ws {
+	t.Helper()
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", base)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(base, "cfg"))
+	t.Setenv("XDG_STATE_HOME", filepath.Join(base, "state"))
+	// The socket path stays short.
+	run, err := os.MkdirTemp("/tmp", "u")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(run) })
+	t.Setenv("XDG_RUNTIME_DIR", run)
+	t.Setenv("UP1X_FILE", "")
+	for _, m := range []string{"UP1X_AGENT", "AI_AGENT", "CLAUDECODE", "GEMINI_CLI", "CURSOR_AGENT", "UP1X_LAYER"} {
+		t.Setenv(m, "")
+	}
+	w := &ws{t: t, dir: filepath.Join(base, "shop")}
+	for name, content := range files() {
+		w.write(name, content, 0o600)
+	}
+	data, err := os.ReadFile(testPlugin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.write("pkgs/machines/bin/plugin", string(data), 0o700)
+	cfg, _ := json.Marshal(map[string]any{"kinds": []string{"Machine"}, "actions": []string{"apply", "remove", "run", "exec", "risky"}})
+	w.write("pkgs/machines/bin/plugin.json", string(cfg), 0o600)
+	t.Cleanup(w.stopKernel)
+	return w
+}
+
+func (w *ws) write(name, content string, mode os.FileMode) {
+	w.t.Helper()
+	p := filepath.Join(w.dir, name)
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		w.t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(content), mode); err != nil {
+		w.t.Fatal(err)
+	}
+}
+
+// stopKernel stops the kernel the commands started, if any.
+func (w *ws) stopKernel() {
+	loc, err := storeloc.Find(w.dir)
+	if err != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	c, err := daemon.Dial(ctx, loc)
+	if err != nil {
+		return
+	}
+	_ = c.Call(ctx, daemon.MethodShutdown, nil, nil)
+	_ = c.Close()
+	for {
+		if _, ok, _ := daemon.ReadInfo(loc.Dir); !ok || ctx.Err() != nil {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+type result struct {
+	code           int
+	stdout, stderr string
+}
+
+type opts struct {
+	env      []string
+	stdin    string
+	terminal bool
+}
+
+func (w *ws) up1x(o opts, args ...string) result {
+	w.t.Helper()
+	self, err := os.Executable()
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	var out, errOut bytes.Buffer
+	env := &cli.Env{
+		Args: append([]string{args[0], "-C", w.dir}, args[1:]...), Stdin: strings.NewReader(o.stdin),
+		Stdout: &out, Stderr: &errOut, Environ: append(os.Environ(), o.env...),
+		Version: "1.0.0", Program: self, Terminal: func() bool { return o.terminal },
+	}
+	if args[0] == "run" {
+		// -C goes before --, which ends the flags.
+		env.Args = append([]string{"run", "-C", w.dir}, args[1:]...)
+	}
+	ctx, cancel := context.WithTimeout(w.t.Context(), time.Minute)
+	defer cancel()
+	code := cli.Run(ctx, env)
+	return result{code: code, stdout: out.String(), stderr: errOut.String()}
+}
+
+func (w *ws) must(args ...string) result {
+	w.t.Helper()
+	r := w.up1x(opts{}, args...)
+	if r.code != 0 {
+		w.t.Fatalf("up1x %s = %d\nstdout: %s\nstderr: %s", strings.Join(args, " "), r.code, r.stdout, r.stderr)
+	}
+	return r
+}
+
+// applied is a workspace that has been trusted and applied.
+func applied(t *testing.T) *ws {
+	t.Helper()
+	w := newWS(t)
+	w.must("trust")
+	r := w.must("apply")
+	if !strings.Contains(r.stdout, "Succeeded") {
+		t.Fatalf("apply printed %q, want the converge Succeeded", r.stdout)
+	}
+	return w
+}
+
+func TestTrustApplyAndGet(t *testing.T) {
+	w := applied(t)
+	table := w.must("get", "machines")
+	if !strings.Contains(table.stdout, "NAME") || !strings.Contains(table.stdout, "SIZE") || !strings.Contains(table.stdout, "m1") {
+		t.Errorf("get machines printed %q, want a table with its columns", table.stdout)
+	}
+	// -o json is what api/get answers, exactly.
+	got := w.must("get", "m/m1", "-o", "json").stdout
+	loc, err := storeloc.Find(w.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := daemon.Dial(t.Context(), loc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	if err := c.Call(t.Context(), api.MethodHello, api.HelloParams{Surface: "cli"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	var raw json.RawMessage
+	if err := c.Call(t.Context(), api.MethodGet, api.GetParams{APIVersion: "machines.example.com/v1", Kind: "Machine", Name: "m1"}, &raw); err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(got) != string(raw) {
+		t.Errorf("get -o json = %s, want %s", got, raw)
+	}
+	if y := w.must("get", "machine/m1", "-o", "yaml").stdout; !strings.Contains(y, "size: 1") {
+		t.Errorf("get -o yaml = %q, want size: 1", y)
+	}
+}
+
+func TestRunPassesTheArgumentsAfterTheDashes(t *testing.T) {
+	w := applied(t)
+	w.must("run", "machine/m1", "exec", "--", "df", "-h")
+	// The default action runs without one named.
+	w.must("run", "machine/m1")
+	r := w.up1x(opts{}, "run", "machine/m1", "run", "--", "df")
+	if r.code != cli.ExitUsage {
+		t.Errorf("-- to an action without x-up1x-args = %d, want 2: %s", r.code, r.stderr)
+	}
+}
+
+func TestARunAwaitingApprovalWithoutATerminal(t *testing.T) {
+	w := applied(t)
+	r := w.up1x(opts{}, "run", "machine/m1", "risky")
+	if r.code != cli.ExitAwaiting || !strings.Contains(r.stdout, "up1x approve") {
+		t.Fatalf("run risky = %d %q, want 4 and the approve command", r.code, r.stdout)
+	}
+	name := r.stdout[strings.LastIndex(r.stdout, "up1x approve ")+len("up1x approve "):]
+	name = strings.TrimSpace(name)
+	// A short id is enough.
+	if a := w.up1x(opts{}, "approve", name[len(name)-8:]); a.code != 0 {
+		t.Errorf("approve = %d %s %s", a.code, a.stdout, a.stderr)
+	}
+}
+
+func TestAnAgentIsNeverAskedOnATerminal(t *testing.T) {
+	w := applied(t)
+	r := w.up1x(opts{terminal: true, stdin: "y\n", env: []string{"CLAUDECODE=1"}}, "run", "machine/m1", "risky")
+	if r.code != cli.ExitAwaiting || strings.Contains(r.stdout, "[y/N]") {
+		t.Errorf("an agent on a terminal = %d %q, want 4 without a question", r.code, r.stdout)
+	}
+	// A person on a terminal is asked, and approves.
+	p := w.up1x(opts{terminal: true, stdin: "y\n"}, "run", "machine/m1", "risky")
+	if p.code != 0 || !strings.Contains(p.stdout, "[y/N]") {
+		t.Errorf("a person on a terminal = %d %q, want the question and 0", p.code, p.stdout)
+	}
+}
+
+func TestTwoLayersAreAUsageError(t *testing.T) {
+	w := newWS(t)
+	if r := w.up1x(opts{}, "apply", "--layer", "a", "--layer", "b"); r.code != cli.ExitUsage {
+		t.Errorf("--layer twice = %d, want 2", r.code)
+	}
+}
+
+func TestDevelopmentModeIsWarnedEverywhere(t *testing.T) {
+	w := newWS(t)
+	cfg := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "up1x")
+	if err := os.MkdirAll(cfg, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfg, "config.yaml"), []byte("dev: { officialSources: ["+w.dir+"] }\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if r := w.up1x(opts{}, "doctor"); !strings.Contains(r.stdout, "development mode") || !strings.Contains(r.stderr, "development mode") {
+		t.Errorf("doctor = %q %q, want the warning in both", r.stdout, r.stderr)
+	}
+	if r := w.up1x(opts{}, "trust"); !strings.Contains(r.stderr, "development mode") {
+		t.Errorf("trust stderr = %q, want the warning", r.stderr)
+	}
+}
+
+func TestApplyNeedsTrustWithoutATerminal(t *testing.T) {
+	w := newWS(t)
+	r := w.up1x(opts{}, "apply")
+	if r.code != cli.ExitDenied || !strings.Contains(r.stderr, "up1x trust") {
+		t.Errorf("apply of an untrusted workspace = %d %q, want 3 naming up1x trust", r.code, r.stderr)
+	}
+	a := w.up1x(opts{env: []string{"UP1X_AGENT=1"}}, "trust")
+	if a.code != cli.ExitDenied {
+		t.Errorf("trust by an agent = %d %q, want 3", a.code, a.stderr)
+	}
+}
+
+func TestDoctorSeesTheKernel(t *testing.T) {
+	w := applied(t)
+	r := w.up1x(opts{}, "doctor")
+	if !strings.Contains(r.stdout, "kernel 1.0.0 runs") {
+		t.Errorf("doctor = %q, want the running kernel", r.stdout)
+	}
+}

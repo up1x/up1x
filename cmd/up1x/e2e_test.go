@@ -1,0 +1,474 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/up1x/up1x/kernel/daemon"
+	"github.com/up1x/up1x/kernel/storeloc"
+)
+
+// The tests here build the up1x program and the plugin of the exec
+// Package, and run them as a user would, on a copy of the hello example.
+
+// built holds the programs the tests build once.
+var built struct {
+	up1x, exec string
+	err        error
+}
+
+func TestMain(m *testing.M) {
+	os.Exit(runTests(m))
+}
+
+func runTests(m *testing.M) int {
+	dir, err := os.MkdirTemp("", "up1x-e2e-")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	root, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	built.up1x = filepath.Join(dir, "up1x")
+	built.exec = filepath.Join(dir, "up1x-exec")
+	for _, b := range []struct{ dir, out, pkg string }{
+		{root, built.up1x, "./cmd/up1x"},
+		{filepath.Join(root, "plugins", "exec"), built.exec, "."},
+	} {
+		cmd := exec.CommandContext(context.Background(), "go", "build", "-o", b.out, b.pkg)
+		cmd.Dir = b.dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			fmt.Fprintln(os.Stderr, string(out), err)
+			return 1
+		}
+	}
+	return m.Run()
+}
+
+// world is a home folder with a copy of the parts of the working copy the
+// example needs, and the environment of its commands.
+type world struct {
+	t    *testing.T
+	repo string // the copy of the working copy
+	ws   string // examples/hello in it
+	env  []string
+	cfg  string // config.yaml
+}
+
+func newWorld(t *testing.T) *world {
+	t.Helper()
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	src, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := &world{t: t, repo: filepath.Join(home, "up1x")}
+	w.ws = filepath.Join(w.repo, "examples", "hello")
+	copyTree(t, filepath.Join(src, "examples", "hello"), w.ws)
+	copyTree(t, filepath.Join(src, "plugins", "exec", "defs"), filepath.Join(w.repo, "plugins", "exec", "defs"))
+	copyTree(t, filepath.Join(src, "plugins", "exec", "objects"), filepath.Join(w.repo, "plugins", "exec", "objects"))
+	copyFile(t, filepath.Join(src, "plugins", "exec", "up1x-package.yaml"), filepath.Join(w.repo, "plugins", "exec", "up1x-package.yaml"), 0o600)
+	copyFile(t, built.exec, filepath.Join(w.repo, "plugins", "exec", "bin", "up1x-exec"), 0o700)
+	// Local Packages outside the workspace are found within its git
+	// repository, as in the working copy.
+	if out, err := exec.CommandContext(t.Context(), "git", "init", "-q", w.repo).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v: %s", err, out)
+	}
+	// The socket path stays short.
+	run, err := os.MkdirTemp("/tmp", "e")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(run) })
+	cfgHome := filepath.Join(home, "cfg")
+	w.cfg = filepath.Join(cfgHome, "up1x", "config.yaml")
+	w.env = []string{
+		"HOME=" + home, "USER=" + os.Getenv("USER"), "LOGNAME=" + os.Getenv("USER"),
+		"PATH=" + os.Getenv("PATH"), "SHELL=/bin/sh", "LANG=C",
+		"XDG_CONFIG_HOME=" + cfgHome, "XDG_STATE_HOME=" + filepath.Join(home, "state"),
+		"XDG_RUNTIME_DIR=" + run, "TMPDIR=" + os.TempDir(),
+	}
+	w.config("dev: { officialSources: [" + w.repo + "] }\n")
+	t.Cleanup(w.stopKernel)
+	return w
+}
+
+func copyTree(t *testing.T, from, to string) {
+	t.Helper()
+	err := filepath.WalkDir(from, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(from, p)
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if d.Name() == ".up1x" {
+				return filepath.SkipDir
+			}
+			return os.MkdirAll(filepath.Join(to, rel), 0o700)
+		}
+		copyFile(t, p, filepath.Join(to, rel), 0o600)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func copyFile(t *testing.T, from, to string, mode os.FileMode) {
+	t.Helper()
+	data, err := os.ReadFile(from)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(to), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(to, data, mode); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (w *world) config(content string) {
+	w.t.Helper()
+	if err := os.MkdirAll(filepath.Dir(w.cfg), 0o700); err != nil {
+		w.t.Fatal(err)
+	}
+	if err := os.WriteFile(w.cfg, []byte(content), 0o600); err != nil {
+		w.t.Fatal(err)
+	}
+}
+
+// write writes a file of the workspace.
+func (w *world) write(name, content string) {
+	w.t.Helper()
+	p := filepath.Join(w.ws, name)
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		w.t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+		w.t.Fatal(err)
+	}
+}
+
+func (w *world) entry() string {
+	name := "up1x.yaml"
+	w.t.Helper()
+	data, err := os.ReadFile(filepath.Join(w.ws, name))
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	return string(data)
+}
+
+type result struct {
+	code           int
+	stdout, stderr string
+}
+
+// up1x runs the up1x program in the workspace, without a terminal, with
+// extra added to its environment.
+func (w *world) up1x(extra []string, args ...string) result {
+	w.t.Helper()
+	ctx, cancel := context.WithTimeout(w.t.Context(), 2*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, built.up1x, args...)
+	cmd.Dir = w.ws
+	cmd.Env = append(append([]string{}, w.env...), extra...)
+	var out, errOut bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errOut
+	err := cmd.Run()
+	code := 0
+	if ee, ok := errors.AsType[*exec.ExitError](err); ok {
+		code = ee.ExitCode()
+	} else if err != nil {
+		w.t.Fatal(err)
+	}
+	return result{code: code, stdout: out.String(), stderr: errOut.String()}
+}
+
+func (w *world) must(args ...string) result {
+	w.t.Helper()
+	r := w.up1x(nil, args...)
+	if r.code != 0 {
+		w.t.Fatalf("up1x %s = %d\nstdout: %s\nstderr: %s", strings.Join(args, " "), r.code, r.stdout, r.stderr)
+	}
+	return r
+}
+
+// object returns the object at ref, as up1x get -o json prints it.
+func (w *world) object(ref string) map[string]any {
+	w.t.Helper()
+	var m map[string]any
+	if err := json.Unmarshal([]byte(w.must("get", ref, "-o", "json").stdout), &m); err != nil {
+		w.t.Fatal(err)
+	}
+	return m
+}
+
+// runs returns how many Runs the store holds.
+func (w *world) runs() int {
+	w.t.Helper()
+	var list struct{ Items []any }
+	if err := json.Unmarshal([]byte(w.must("get", "runs", "-o", "json").stdout), &list); err != nil {
+		w.t.Fatal(err)
+	}
+	return len(list.Items)
+}
+
+// stopKernel stops the kernel of the workspace, if one runs.
+func (w *world) stopKernel() {
+	for _, kv := range w.env {
+		if k, v, _ := strings.Cut(kv, "="); strings.HasPrefix(k, "XDG_") || k == "HOME" {
+			_ = os.Setenv(k, v) //nolint:usetesting // read by storeloc, after the test
+		}
+	}
+	loc, err := storeloc.Find(w.ws)
+	if err != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	c, err := daemon.Dial(ctx, loc)
+	if err != nil {
+		return
+	}
+	_ = c.Call(ctx, daemon.MethodShutdown, nil, nil)
+	_ = c.Close()
+	for {
+		if _, ok, _ := daemon.ReadInfo(loc.Dir); !ok || ctx.Err() != nil {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// started is a world whose workspace is trusted and applied.
+func started(t *testing.T) *world {
+	t.Helper()
+	w := newWorld(t)
+	w.must("trust")
+	w.must("apply")
+	return w
+}
+
+func TestTheFoundation(t *testing.T) {
+	w := newWorld(t)
+
+	// 1. Without a terminal, an untrusted workspace is not applied.
+	if r := w.up1x(nil, "apply"); r.code == 0 || !strings.Contains(r.stderr, "up1x trust") {
+		t.Fatalf("apply before trust = %d %q, want a failure naming up1x trust", r.code, r.stderr)
+	}
+
+	// 2. trust, then apply: the kernel starts, host/local is made, and its
+	// converge probe succeeds without an Input.
+	if r := w.must("trust"); !strings.Contains(r.stdout, "exec") {
+		t.Errorf("trust printed %q, want the table with the exec Package", r.stdout)
+	}
+	if r := w.must("apply"); !strings.Contains(r.stdout, "Succeeded") {
+		t.Errorf("apply printed %q, want the converge Succeeded", r.stdout)
+	}
+	// The install makes one Run, the probe of host/local; the Command makes
+	// none.
+	if n := w.runs(); n != 1 {
+		t.Errorf("Runs after the first apply = %d, want only the probe", n)
+	}
+	host := w.object("host/local")
+	outputs, _ := host["status"].(map[string]any)["outputs"].(map[string]any)
+	for _, k := range []string{"os", "arch", "hostname", "user"} {
+		if s, _ := outputs[k].(string); s == "" {
+			t.Errorf("outputs of host/local = %v, want %s", outputs, k)
+		}
+	}
+
+	// 3. The command runs without approval, and its log shows its output.
+	r := w.must("run", "command/hello")
+	name := runName(t, r.stdout)
+	if logs := w.must("logs", name); !strings.Contains(logs.stdout, "hello from up1x") {
+		t.Errorf("logs = %q, want the output of the command", logs.stdout)
+	}
+
+	// 4. An apply without changes makes no Run.
+	before := w.runs()
+	w.must("apply")
+	if after := w.runs(); after != before {
+		t.Errorf("Runs after an apply without changes = %d, want %d", after, before)
+	}
+}
+
+// runLog runs the default action of ref and returns the log of its Run.
+func (w *world) runLog(ref string) string {
+	w.t.Helper()
+	return w.must("logs", runName(w.t, w.must("run", ref).stdout)).stdout
+}
+
+// runName returns the name of the Run that a command printed, as the first
+// word of it that is an id.
+func runName(t *testing.T, out string) string {
+	t.Helper()
+	for f := range strings.FieldsSeq(out) {
+		f = strings.TrimPrefix(strings.Trim(f, ".,:()"), "run/")
+		if len(f) >= 8 && strings.Trim(f, "0123456789abcdef-…") == "" {
+			return strings.TrimPrefix(f, "…")
+		}
+	}
+	t.Fatalf("no Run name in %q", out)
+	return ""
+}
+
+func TestInputsReachTheCommandWithTheirDefaults(t *testing.T) {
+	w := started(t)
+	w.write("up1x.yaml", strings.Replace(w.entry(), "    argv: [echo, hello from up1x]\n",
+		"    argv: [sh, -c, 'echo \"hello $UP1X_INPUT_WHO from $UP1X_INPUT_PLACE\"']\n"+
+			"    inputs:\n      type: object\n      properties:\n"+
+			"        who: { type: string }\n        place: { type: string, default: up1x }\n", 1))
+	w.must("apply")
+	name := runName(t, w.must("run", "command/hello", "--with", "who=world").stdout)
+	if logs := w.must("logs", name).stdout; !strings.Contains(logs, "hello world from up1x") {
+		t.Errorf("logs = %q, want the input given with --with and the default of the other", logs)
+	} // An input the command does not declare is refused before any Run.
+	before := w.runs()
+	if r := w.up1x(nil, "run", "command/hello", "--with", "nope=1"); r.code != 2 {
+		t.Errorf("run --with nope=1 = %d %q, want 2", r.code, r.stderr)
+	}
+	if after := w.runs(); after != before {
+		t.Errorf("Runs after a refused input = %d, want %d", after, before)
+	}
+}
+
+func TestARunWithoutAllowAwaitsApproval(t *testing.T) {
+	w := started(t)
+	r := w.up1x(nil, "run", "host/local", "--", "true")
+	if r.code != 4 || !strings.Contains(r.stdout, "up1x approve") {
+		t.Fatalf("run host/local -- true = %d %q, want 4 and the approve command", r.code, r.stdout)
+	}
+	name := strings.TrimSpace(r.stdout[strings.LastIndex(r.stdout, "up1x approve ")+len("up1x approve "):])
+	if a := w.up1x(nil, "approve", name); a.code != 0 {
+		t.Errorf("approve = %d %s %s", a.code, a.stdout, a.stderr)
+	}
+}
+
+func TestAnOfficialSourceNeedsDevelopmentMode(t *testing.T) {
+	w := started(t)
+	w.config("")
+	r := w.up1x(nil, "apply", "--locked")
+	if r.code == 0 || !strings.Contains(r.stderr, "dev.officialSources") {
+		t.Errorf("apply --locked without dev.officialSources = %d %q, want a failure naming it", r.code, r.stderr)
+	}
+}
+
+// notes is a local Package with a data kind.
+var notes = map[string]string{
+	"pkgs/notes/up1x-package.yaml": "package: { name: notes, version: 1.0.0 }\ndefinitions: [\"defs/*.yaml\"]\n",
+	"pkgs/notes/defs/note.yaml": "apiVersion: up1x.dev/v1alpha1\nkind: Definition\nmetadata: { name: notes.notes.example.com }\nspec:\n" +
+		"  group: notes.example.com\n  names: { kind: Note, plural: notes, singular: note }\n  owner: { data: true }\n" +
+		"  versions:\n    - name: v1\n      served: true\n      storage: true\n" +
+		"      schema:\n        spec: { type: object, properties: { text: { type: string } } }\n",
+}
+
+func TestTrust(t *testing.T) {
+	w := newWorld(t)
+	agent := []string{"UP1X_AGENT=1"}
+	trustFile := filepath.Join(filepath.Dir(w.cfg), "trust.yaml")
+
+	if r := w.up1x(agent, "trust"); r.code != 3 {
+		t.Errorf("trust by an agent = %d %q, want 3", r.code, r.stderr)
+	}
+	if _, err := os.Stat(trustFile); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("trust by an agent wrote %s: %v", trustFile, err)
+	}
+	// Without a terminal, trust records the trust and prints the table.
+	if r := w.must("trust"); !strings.Contains(r.stdout, "exec") {
+		t.Errorf("trust printed %q, want the table", r.stdout)
+	}
+	w.must("apply")
+
+	// A new Package needs the owner, never an agent.
+	for name, content := range notes {
+		w.write(name, content)
+	}
+	entry := w.entry()
+	w.write("up1x.yaml", strings.Replace(entry, "packages: [../../plugins/exec]", "packages: [../../plugins/exec, ./pkgs/notes]", 1))
+	if r := w.up1x(agent, "apply"); r.code == 0 || !strings.Contains(r.stderr, "up1x trust") {
+		t.Errorf("apply of a new Package by an agent = %d %q, want a failure naming up1x trust", r.code, r.stderr)
+	}
+	w.must("trust")
+	w.must("apply")
+
+	// Another order of the same Packages needs no trust again.
+	w.write("up1x.yaml", strings.Replace(entry, "packages: [../../plugins/exec]", "packages: [./pkgs/notes, ../../plugins/exec]", 1))
+	w.must("apply")
+}
+
+func TestADataObjectMakesNoRun(t *testing.T) {
+	w := newWorld(t)
+	for name, content := range notes {
+		w.write(name, content)
+	}
+	w.write("up1x.yaml", strings.Replace(w.entry(), "packages: [../../plugins/exec]", "packages: [../../plugins/exec, ./pkgs/notes]", 1))
+	w.must("trust")
+	w.must("apply")
+	before := w.runs()
+	w.write("up1x.yaml", w.entry()+"---\napiVersion: notes.example.com/v1\nkind: Note\nmetadata: { name: todo }\nspec: { text: buy milk }\n")
+	w.must("apply")
+	if after := w.runs(); after != before {
+		t.Errorf("Runs after applying a data object = %d, want %d", after, before)
+	}
+	note := w.object("note/todo")
+	if text := note["spec"].(map[string]any)["text"]; text != "buy milk" {
+		t.Errorf("spec of note/todo = %v, want its text", note["spec"])
+	}
+}
+
+func TestLayers(t *testing.T) {
+	w := newWorld(t)
+	w.write("up1x.prod.yaml", "apiVersion: up1x.dev/v1alpha1\nkind: Overlay\nmetadata: { name: prod }\n"+
+		"spec:\n  target: { kind: Command, name: hello }\n  patch: { spec: { argv: [echo, hello from prod] } }\n")
+	w.must("trust")
+	// A new store with a layer file needs a choice.
+	if r := w.up1x(nil, "apply"); r.code == 0 || !strings.Contains(r.stderr, "--layer") {
+		t.Fatalf("apply without a layer = %d %q, want a refusal naming --layer", r.code, r.stderr)
+	}
+	w.must("apply", "--no-layer")
+	if out := w.runLog("command/hello"); strings.Contains(out, "prod") {
+		t.Errorf("without the layer the command printed %q", out)
+	}
+	w.must("apply", "--layer", "prod")
+	// The active layer stays.
+	w.must("apply")
+	if out := w.runLog("command/hello"); !strings.Contains(out, "hello from prod") {
+		t.Errorf("with the layer the command printed %q, want hello from prod", out)
+	}
+	// Two layers at once are a usage error.
+	if r := w.up1x(nil, "apply", "--layer", "a", "--layer", "b"); r.code != 2 {
+		t.Errorf("apply --layer a --layer b = %d, want 2", r.code)
+	}
+}
+
+func TestPruningAReferredHostIsAConflict(t *testing.T) {
+	w := started(t)
+	w.write("up1x.yaml", strings.Replace(w.entry(), "project: { name: hello }", "project: { name: hello, profile: serve }", 1))
+	r := w.up1x(nil, "apply")
+	if r.code != 2 || !strings.Contains(r.stderr, "ObjectInUse") || !strings.Contains(r.stderr, "kind: Command") || !strings.Contains(r.stderr, "name: hello") {
+		t.Errorf("apply that prunes host/local = %d %q, want a Conflict naming the Command", r.code, r.stderr)
+	}
+}

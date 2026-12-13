@@ -64,7 +64,13 @@ type InvokerOptions struct {
 	// Catalog is the catalog the Invoker starts with; SetCatalog replaces
 	// it after an apply. Nil means none: no Run can be invoked.
 	Catalog *catalog.Catalog
-	Plugins Plugins
+	// OutsideRun, when not nil, is called within the transaction in which
+	// a plugin writes the status of key outside a Run, and returns the Runs
+	// that the change of its outputs makes; Submit is then given each once
+	// the write is stored.
+	OutsideRun func(ctx context.Context, tx *store.Tx, key object.Key) ([]string, error)
+	Submit     func(name string)
+	Plugins    Plugins
 	// Workspace is the live workspace folder, sent to host-env plugins.
 	Workspace string
 	// Follow gets what ephemeral Runs write; nil drops it.
@@ -197,6 +203,11 @@ func (iv *Invoker) Invoke(ctx context.Context, name string) (Created, error) {
 	params, timeout, hostEnv := iv.params(c, tg, b, inst)
 	release := inst.Hold()
 	defer release()
+	// The messages of the invoke carry the trace of the request that made
+	// the Run.
+	if c.Spec.Traceparent != "" {
+		ctx = jsonrpc.WithTraceparent(ctx, c.Spec.Traceparent)
+	}
 	if c.Spec.DryRun {
 		plan, callErr := iv.callPlan(ctx, b, params, timeout)
 		err = iv.opts.Store.Tx(ctx, func(tx *store.Tx) error {

@@ -1,0 +1,36 @@
+package cli
+
+import "fmt"
+
+// Message ids. Each message has an id, which a surface that translates
+// keys on, and a default text in English.
+const (
+	msgDevMode          = "DevMode"
+	msgAwaitingApproval = "AwaitingApproval"
+	msgRunEnded         = "RunEnded"
+	msgNeedsConfirm     = "NeedsConfirmation"
+	msgAgentNoConfirm   = "AgentCannotConfirm"
+	msgConfirmQuestion  = "ConfirmQuestion"
+	msgApproveQuestion  = "ApproveQuestion"
+	msgTrusted          = "Trusted"
+	msgNoChanges        = "NoChanges"
+	msgPrunePostponed   = "PrunePostponed"
+)
+
+var messages = map[string]string{
+	msgDevMode:          "warning: official plugin development mode is on (dev.officialSources: %s)",
+	msgAwaitingApproval: "%s awaits approval; run: up1x approve %s",
+	msgRunEnded:         "%s %s",
+	msgNeedsConfirm:     "the workspace installs Packages that need a confirmation; run up1x apply in a terminal, or up1x trust",
+	msgAgentNoConfirm:   "an agent cannot confirm Packages; ask the owner to run up1x trust in their own terminal",
+	msgConfirmQuestion:  "Install these Packages? [y/N] ",
+	msgApproveQuestion:  "Approve %s? [y/N] ",
+	msgTrusted:          "the workspace %s is trusted",
+	msgNoChanges:        "no changes",
+	msgPrunePostponed:   "prune postponed: %d objects",
+}
+
+// msg returns the text of the message id with args.
+func msg(id string, args ...any) string {
+	return fmt.Sprintf(messages[id], args...)
+}

@@ -1,0 +1,97 @@
+package cli
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/up1x/up1x/kernel/daemon"
+	"github.com/up1x/up1x/kernel/kinds"
+	"github.com/up1x/up1x/kernel/semver"
+	"github.com/up1x/up1x/kernel/storeloc"
+	"github.com/up1x/up1x/kernel/value"
+	"github.com/up1x/up1x/kernel/workspace"
+)
+
+// cmdDoctor reports what may be wrong with the workspace, its store and
+// its kernel. It never starts a kernel. It exits with 1 when it warns.
+func cmdDoctor(ctx context.Context, s *session, f *flags) error {
+	if len(f.args) > 0 {
+		return usage("doctor takes no arguments")
+	}
+	var warnings []string
+	warn := func(format string, args ...any) {
+		warnings = append(warnings, sprintf(format, args...))
+	}
+	ok := func(format string, args ...any) { say(s.env.Stdout, "ok: %s\n", sprintf(format, args...)) }
+
+	ok("workspace %s, entry %s", s.entry.Dir, s.entry.Name)
+	if len(s.cfg.OfficialSources) > 0 {
+		warn("%s", msg(msgDevMode, strings.Join(s.cfg.OfficialSources, ", ")))
+	}
+	if state, err := storeloc.StateDir(); err == nil {
+		if env := filepath.Join(state, "stores", s.loc.ID); env != s.loc.Dir {
+			warn("the store is at %s, as store-path says, but the environment points at %s", s.loc.Dir, env)
+		} else {
+			ok("store %s", s.loc.Dir)
+		}
+	}
+	c, err := daemon.Dial(ctx, s.loc)
+	if err != nil {
+		ok("no kernel runs; the next command starts one")
+	} else {
+		st := c.Status
+		_ = c.Close()
+		ok("kernel %s runs (pid %d)", st.Version, st.PID)
+		if st.Version != s.env.Version {
+			warn("the kernel is version %s and this up1x %s; the next command replaces it", st.Version, s.env.Version)
+		}
+		if st.NotLoaded != "" {
+			warn("the kernel has nothing installed: %s", st.NotLoaded)
+		}
+		if !st.LoginShell {
+			warn("the kernel could not read the PATH of your login shell; plugins get its own PATH")
+		}
+	}
+	for _, w := range caretZero(s.entry) {
+		warn("%s", w)
+	}
+	for _, w := range warnings {
+		say(s.env.Stdout, "warning: %s\n", w)
+	}
+	if len(warnings) > 0 {
+		return &exitError{code: ExitFailed}
+	}
+	return nil
+}
+
+// caretZero warns of each Package of the workspace required with ^ at a
+// 0.0.x version, which matches that version only.
+func caretZero(e workspace.Entry) []string {
+	root, err := os.OpenRoot(e.Dir)
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = root.Close() }()
+	files, err := workspace.Load(root, e.Name)
+	if err != nil {
+		return []string{"the workspace files do not load: " + err.Error()}
+	}
+	var spec kinds.ProjectSpec
+	if err := value.UnmarshalValue(files.Project.Object.Spec, &spec); err != nil {
+		return nil
+	}
+	var out []string
+	for _, item := range spec.Packages {
+		at := strings.LastIndexByte(item, '@')
+		if at < 0 || !strings.HasPrefix(item[at+1:], "^") {
+			continue
+		}
+		v, err := semver.Parse(item[at+2:])
+		if err == nil && v.Major == 0 && v.Minor == 0 {
+			out = append(out, sprintf("%s: ^ at 0.0.x matches that one version only; write =%s or ~%s to say so", item, item[at+2:], item[at+2:]))
+		}
+	}
+	return out
+}

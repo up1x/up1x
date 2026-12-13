@@ -78,6 +78,9 @@ type RunSpec struct {
 	RetryOf    string    `json:"retryOf,omitzero"`
 	CausedBy   *CausedBy `json:"causedBy,omitzero"`
 	Depth      int       `json:"depth"`
+	// Traceparent is the W3C traceparent of the request that made the Run,
+	// which its audit entries and the messages of its invoke carry.
+	Traceparent string `json:"traceparent,omitzero"`
 }
 
 // CausedBy records why the kernel created a Run. It is for audit only.

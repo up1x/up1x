@@ -297,3 +297,7 @@ func (r *Request) SetStatus(ctx context.Context, ref ObjectRef, status map[strin
 	}
 	return res.ResourceVersion, nil
 }
+
+// Traceparent returns the W3C traceparent that the kernel sent with the
+// request whose handler got ctx, or "" when it sent none.
+func Traceparent(ctx context.Context) string { return rpc.Traceparent(ctx) }

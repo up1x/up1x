@@ -215,3 +215,33 @@ func (d *definition) specField(path string) (schema.Node, bool) {
 	}
 	return n, true
 }
+
+// ArgsInput returns the input of the action of the kind that takes the
+// arguments after -- on the command line, the one that x-up1x-args marks,
+// or "" when none does. It reads the inputs of the Definition; an action
+// whose inputs come from the spec is looked up with ArgsInputOf.
+func (k *Kind) ArgsInput(action string) string {
+	info := k.actions[action]
+	if info == nil || info.inputs == nil {
+		return ""
+	}
+	root := info.inputs.Root()
+	for _, name := range root.Properties() {
+		if root.Property(name).Flag(KeywordArgs) {
+			return name
+		}
+	}
+	return ""
+}
+
+// ArgsInputOf returns the input that x-up1x-args marks at the top of the
+// inputs schema s, as written, or "".
+func ArgsInputOf(s map[string]any) string {
+	props, _ := s["properties"].(map[string]any)
+	for name, p := range props {
+		if m, ok := p.(map[string]any); ok && m[KeywordArgs] == true {
+			return name
+		}
+	}
+	return ""
+}

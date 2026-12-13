@@ -67,6 +67,26 @@ func invoke(id int, token, action, inputs string) string {
 
 func itoa(i int) string { b, _ := jsonv2.Marshal(i); return string(b) }
 
+func TestATraceparentReachesTheHandlerAndLeavesTheParams(t *testing.T) {
+	const tp = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
+	s := newTestServer()
+	s.Action("Widget", "go", func(ctx context.Context, _ *Request) (*Result, error) {
+		return &Result{Outputs: map[string]any{"traceparent": Traceparent(ctx)}}, nil
+	})
+	k := start(t, s)
+	line := invoke(1, "tok", "go", `{}`)
+	line = line[:len(line)-2] + `,"_meta":{"traceparent":"` + tp + `"}}}`
+	k.send(line)
+	m := k.recv()
+	res, ok := m["result"].(map[string]any)
+	if !ok {
+		t.Fatalf("answer = %v, want a result", m)
+	}
+	if got := res["outputs"].(map[string]any)["traceparent"]; got != tp {
+		t.Errorf("traceparent = %v, want %s", got, tp)
+	}
+}
+
 func newTestServer() *Server {
 	return NewServer(Info{Name: "t", Version: "1.0.0", Kinds: []string{"Widget"}})
 }

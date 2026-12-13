@@ -135,8 +135,9 @@ func (c *Created) auditEntry() store.AuditEntry {
 	e := store.AuditEntry{
 		Run:       c.Record.Object.Metadata.Name,
 		Principal: c.Spec.Principal, CreatedBy: c.Spec.CreatedBy, Surface: c.Spec.Surface,
-		Target: store.AuditTarget{APIVersion: c.Spec.Target.APIVersion, Kind: c.Spec.Target.Kind, Name: c.Spec.Target.Name},
-		Action: c.Spec.Action, Traits: c.Status.Traits,
+		Traceparent: c.Spec.Traceparent,
+		Target:      store.AuditTarget{APIVersion: c.Spec.Target.APIVersion, Kind: c.Spec.Target.Kind, Name: c.Spec.Target.Name},
+		Action:      c.Spec.Action, Traits: c.Status.Traits,
 		Phase: string(c.Status.Phase),
 	}
 	switch s := StateOf(c.Status); {

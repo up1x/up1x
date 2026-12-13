@@ -1,0 +1,266 @@
+// Package cli is the command line client of up1x: a thin client of the
+// API of the kernel of a workspace, which it starts when it does not run.
+package cli
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"slices"
+	"strings"
+	"time"
+
+	"golang.org/x/term"
+
+	"go.yaml.in/yaml/v4"
+
+	"github.com/up1x/up1x/kernel/api"
+	"github.com/up1x/up1x/kernel/daemon"
+	"github.com/up1x/up1x/kernel/jcs"
+	"github.com/up1x/up1x/kernel/jsonrpc"
+	"github.com/up1x/up1x/kernel/principal"
+	"github.com/up1x/up1x/kernel/storeloc"
+	"github.com/up1x/up1x/kernel/userconfig"
+	"github.com/up1x/up1x/kernel/value"
+	"github.com/up1x/up1x/kernel/workspace"
+)
+
+// Exit codes of up1x.
+const (
+	ExitSucceeded = 0
+	ExitFailed    = 1
+	ExitUsage     = 2
+	ExitDenied    = 3
+	ExitAwaiting  = 4
+	ExitUnknown   = 5
+	ExitEnded     = 6 // Stale, Expired or Cancelled
+)
+
+// exitPriority orders the exit codes of a command that makes many Runs:
+// the first that one of them gives is the code of the command.
+var exitPriority = []int{ExitUsage, ExitFailed, ExitUnknown, ExitDenied, ExitEnded, ExitAwaiting, ExitSucceeded}
+
+// worst returns the code of a command whose Runs gave codes.
+func worst(codes []int) int {
+	best := len(exitPriority) - 1
+	for _, c := range codes {
+		if i := slices.Index(exitPriority, c); i >= 0 && i < best {
+			best = i
+		}
+	}
+	return exitPriority[best]
+}
+
+// Env is what a command runs with.
+type Env struct {
+	Args    []string
+	Stdin   io.Reader
+	Stdout  io.Writer
+	Stderr  io.Writer
+	Environ []string
+	// Version is the version of up1x.
+	Version string
+	// Program is the path of the up1x program, which starts kernels.
+	Program string
+	// Terminal reports whether stdin and stdout are both a terminal. Nil
+	// asks the operating system.
+	Terminal func() bool
+}
+
+func (e *Env) getenv(name string) string {
+	for _, kv := range slices.Backward(e.Environ) {
+		if k, v, ok := strings.Cut(kv, "="); ok && k == name {
+			return v
+		}
+	}
+	return ""
+}
+
+func (e *Env) terminal() bool {
+	if e.Terminal != nil {
+		return e.Terminal()
+	}
+	in, ok1 := e.Stdin.(*os.File)
+	out, ok2 := e.Stdout.(*os.File)
+	return ok1 && ok2 && term.IsTerminal(int(in.Fd())) && term.IsTerminal(int(out.Fd()))
+}
+
+// usageError is a mistake in how up1x was called: exit code 2.
+type usageError struct{ msg string }
+
+func (e *usageError) Error() string { return e.msg }
+
+func usage(format string, args ...any) error { return &usageError{msg: fmt.Sprintf(format, args...)} }
+
+// exitError ends a command with a code, after the command has said why.
+type exitError struct{ code int }
+
+func (e *exitError) Error() string { return fmt.Sprintf("exit %d", e.code) }
+
+// Run runs up1x with env and returns its exit code.
+func Run(ctx context.Context, env *Env) int {
+	err := run(ctx, env)
+	if err == nil {
+		return ExitSucceeded
+	}
+	if ee, ok := errors.AsType[*exitError](err); ok {
+		return ee.code
+	}
+	say(env.Stderr, "up1x: %v\n", err)
+	// What the kernel tells about the error, such as the objects that keep
+	// another in use, follows as YAML.
+	if je, ok := errors.AsType[*jsonrpc.Error](err); ok && je.Data != nil && je.Data.Details != nil {
+		if b, merr := jcs.Marshal(je.Data.Details); merr == nil {
+			if v, derr := value.Decode(b); derr == nil {
+				var n yaml.Node
+				toNode(&n, v)
+				if out, yerr := yaml.Marshal(&n); yerr == nil {
+					say(env.Stderr, "%s", out)
+				}
+			}
+		}
+	}
+	if _, ok := errors.AsType[*usageError](err); ok {
+		return ExitUsage
+	}
+	if je, ok := errors.AsType[*jsonrpc.Error](err); ok {
+		switch je.Code {
+		case jsonrpc.CodeDenied:
+			return ExitDenied
+		case jsonrpc.CodeInvalidParams, jsonrpc.CodeInvalidInput, jsonrpc.CodeNotFound, jsonrpc.CodeConflict:
+			return ExitUsage
+		default:
+		}
+	}
+	return ExitFailed
+}
+
+func run(ctx context.Context, env *Env) error {
+	if len(env.Args) == 0 {
+		return usage("usage: up1x <command> [flags]; commands: apply, get, delete, run, logs, approve, cancel, trust, kernel, doctor")
+	}
+	cmd, args := env.Args[0], env.Args[1:]
+	if cmd == "kernel" {
+		return daemon.Command(ctx, args, env.Version, env.Stdout, env.Stderr)
+	}
+	commands := map[string]func(context.Context, *session, *flags) error{
+		"apply": cmdApply, "get": cmdGet, "delete": cmdDelete, "run": cmdRun, "logs": cmdLogs,
+		"approve": cmdApprove, "cancel": cmdCancel, "trust": cmdTrust, "doctor": cmdDoctor,
+	}
+	fn, ok := commands[cmd]
+	if !ok {
+		return usage("unknown command %q", cmd)
+	}
+	f, err := parseFlags(cmd, args)
+	if err != nil {
+		return err
+	}
+	s, err := open(env, f)
+	if err != nil {
+		return err
+	}
+	defer s.close()
+	return fn(ctx, s, f)
+}
+
+// session is a command bound to its workspace.
+type session struct {
+	env   *Env
+	entry workspace.Entry
+	loc   *storeloc.Location
+	cfg   *userconfig.Config
+	agent bool
+	// markers are the agent markers in the environment.
+	markers []string
+
+	client *daemon.Client
+}
+
+func open(env *Env, f *flags) (*session, error) {
+	dir := f.dir
+	if dir == "" {
+		wd, err := os.Getwd()
+		if err != nil {
+			return nil, err
+		}
+		dir = wd
+	}
+	file := f.file
+	if file == "" {
+		file = env.getenv(workspace.EnvFile)
+	}
+	e, err := workspace.Find(workspace.Query{Dir: dir, File: file, Global: f.global})
+	if err != nil {
+		return nil, usage("%v", err)
+	}
+	loc, err := storeloc.Find(e.Dir)
+	if err != nil {
+		return nil, err
+	}
+	cfgDir, err := userconfig.Dir()
+	if err != nil {
+		return nil, err
+	}
+	folder, err := userconfig.Open(cfgDir)
+	if err != nil {
+		return nil, err
+	}
+	cfg, err := folder.Config()
+	if err != nil {
+		return nil, err
+	}
+	s := &session{env: env, entry: e, loc: loc, cfg: cfg, markers: principal.Markers(env.Environ)}
+	s.agent = len(s.markers) > 0
+	if len(cfg.OfficialSources) > 0 {
+		say(env.Stderr, "%s\n", msg(msgDevMode, strings.Join(cfg.OfficialSources, ", ")))
+	}
+	return s, nil
+}
+
+func (s *session) close() {
+	if s.client != nil {
+		_ = s.client.Close()
+	}
+}
+
+// connect returns the connection to the kernel, starting it when it does
+// not run, and says hello.
+func (s *session) connect(ctx context.Context) (*daemon.Client, error) {
+	if s.client != nil {
+		return s.client, nil
+	}
+	c, err := daemon.Connect(ctx, s.loc, daemon.ConnectOptions{
+		Version: s.env.Version, Program: s.env.Program, Entry: s.entry.Name, Allow: s.cfg.EnvAllow,
+	})
+	if err != nil {
+		return nil, err
+	}
+	var h api.Hello
+	if err := c.Call(ctx, api.MethodHello, api.HelloParams{Surface: string(principal.CLI), Markers: s.markers}, &h); err != nil {
+		_ = c.Close()
+		return nil, err
+	}
+	s.client = c
+	return c, nil
+}
+
+// call calls method of the API.
+func (s *session) call(ctx context.Context, method string, params, result any) error {
+	c, err := s.connect(ctx)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	defer cancel()
+	return c.Call(ctx, method, params, result)
+}
+
+// interactive reports whether the command may ask the user: on a terminal,
+// and never for an agent.
+func (s *session) interactive() bool { return !s.agent && s.env.terminal() }
+
+func say(w io.Writer, format string, args ...any) { _, _ = fmt.Fprintf(w, format, args...) }
+
+func sprintf(format string, args ...any) string { return fmt.Sprintf(format, args...) }

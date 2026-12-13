@@ -1,0 +1,455 @@
+package api
+
+import (
+	"context"
+	"encoding/json/jsontext"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/up1x/up1x/kernel/jsonrpc"
+	"github.com/up1x/up1x/kernel/kinds"
+	"github.com/up1x/up1x/kernel/object"
+	"github.com/up1x/up1x/kernel/run"
+	"github.com/up1x/up1x/kernel/store"
+	"github.com/up1x/up1x/kernel/value"
+	"github.com/up1x/up1x/spec"
+)
+
+// Subresources that api/get reads.
+const (
+	SubStatus   = "status"
+	SubRendered = "rendered"
+	SubRuns     = "runs"
+	SubLogs     = "logs"
+	SubInput    = "input"
+)
+
+// Ref names an object.
+type Ref struct {
+	APIVersion string `json:"apiVersion"`
+	Kind       string `json:"kind"`
+	Namespace  string `json:"namespace,omitzero"`
+	Name       string `json:"name"`
+}
+
+func (r Ref) key() (object.Key, error) {
+	if r.APIVersion == "" || r.Kind == "" || r.Name == "" {
+		return object.Key{}, invalid("apiVersion, kind and name are all needed")
+	}
+	ns := r.Namespace
+	if ns == "" {
+		ns = object.DefaultNamespace
+	}
+	return object.Key{APIVersion: r.APIVersion, Kind: r.Kind, Namespace: ns, Name: r.Name}, nil
+}
+
+// GetParams are the params of api/get.
+type GetParams struct {
+	Ref
+	// Subresource is empty for the object itself, or status, rendered,
+	// runs, logs or input.
+	Subresource string `json:"subresource,omitzero"`
+	// After is, for logs, the sequence number of the last entry already
+	// read; zero reads from the start.
+	After int64 `json:"after,omitzero"`
+}
+
+// Rendered is the result of api/get of rendered.
+type Rendered struct {
+	Spec      map[string]any `json:"spec"`
+	Generated map[string]any `json:"rendered,omitzero"`
+	DependsOn []object.Key   `json:"dependsOn,omitzero"`
+}
+
+// Logs is the result of api/get of logs: the entries after After, and
+// whether the Run has ended, so no entry follows those read.
+type Logs struct {
+	Entries []LogEntry `json:"entries"`
+	// Next is the After of the next read.
+	Next  int64 `json:"next"`
+	Ended bool  `json:"ended"`
+}
+
+// LogEntry is a chunk of the output of a Run.
+type LogEntry struct {
+	Seq    int64  `json:"seq"`
+	Stream string `json:"stream"`
+	At     string `json:"at"`
+	Data   string `json:"data"`
+}
+
+// timeFormat is how the time of a log entry is written.
+const timeFormat = time.RFC3339Nano
+
+// logPage is the most entries api/get of logs returns at once.
+const logPage = 1000
+
+func (s *Server) get(ctx context.Context, p GetParams) (any, error) {
+	key, err := p.key()
+	if err != nil {
+		return nil, err
+	}
+	var rec store.Record
+	var related []store.Record
+	err = s.Store.Tx(ctx, func(tx *store.Tx) error {
+		var err error
+		if rec, err = tx.Get(ctx, key); err != nil {
+			return err
+		}
+		switch p.Subresource {
+		case SubRuns:
+			related, err = listAll(ctx, tx, store.ListOptions{
+				APIVersion: kinds.APIVersion, Kind: kinds.Run,
+				Labels: map[string]string{run.LabelTarget: rec.Object.Metadata.UID},
+			})
+		case SubInput:
+			if !isRun(key) {
+				return invalid("only a Run has the subresource input")
+			}
+			related, err = listAll(ctx, tx, store.ListOptions{
+				APIVersion: kinds.APIVersion, Kind: kinds.Input,
+				Labels: map[string]string{run.LabelRun: key.Name},
+			})
+		}
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	switch p.Subresource {
+	case "":
+		return rec.Object, nil
+	case SubStatus:
+		return rec.Object.Status, nil
+	case SubRendered:
+		return Rendered{Spec: rec.Effective, Generated: rec.Rendered, DependsOn: rec.DependsOn}, nil
+	case SubRuns, SubInput:
+		return objects(related), nil
+	case SubLogs:
+		if !isRun(key) {
+			return nil, invalid("only a Run has the subresource logs")
+		}
+		return s.logs(ctx, rec, p.After)
+	}
+	return nil, invalid("unknown subresource %q", p.Subresource)
+}
+
+func isRun(k object.Key) bool { return k.APIVersion == kinds.APIVersion && k.Kind == kinds.Run }
+
+func (s *Server) logs(ctx context.Context, rec store.Record, after int64) (Logs, error) {
+	var st kinds.RunStatus
+	if err := value.UnmarshalValue(rec.Object.Status, &st); err != nil {
+		return Logs{}, fmt.Errorf("read the status of run %s: %w", rec.Object.Metadata.Name, err)
+	}
+	// The phase is read before the entries, so a Run that has ended has
+	// written them all.
+	entries, err := s.Store.ReadLog(ctx, rec.Object.Metadata.UID, after, logPage)
+	if err != nil {
+		return Logs{}, err
+	}
+	out := Logs{Entries: []LogEntry{}, Next: after}
+	for _, e := range entries {
+		out.Entries = append(out.Entries, LogEntry{Seq: e.Seq, Stream: e.Stream, At: e.At.UTC().Format(timeFormat), Data: string(e.Data)})
+		out.Next = e.Seq
+	}
+	out.Ended = st.Phase.Final() && len(entries) < logPage
+	return out, nil
+}
+
+// ListParams are the params of api/list.
+type ListParams struct {
+	APIVersion string `json:"apiVersion"`
+	Kind       string `json:"kind"`
+	// LabelSelector is a comma separated list of key=value.
+	LabelSelector string `json:"labelSelector,omitzero"`
+	// FieldSelector is a comma separated list of field=value or
+	// field!=value, over metadata.name, metadata.namespace and
+	// status.phase.
+	FieldSelector string `json:"fieldSelector,omitzero"`
+	Limit         int    `json:"limit,omitzero"`
+	Continue      string `json:"continue,omitzero"`
+}
+
+// List is the result of api/list.
+type List struct {
+	Items           []object.Object `json:"items"`
+	ResourceVersion string          `json:"resourceVersion"`
+	Continue        string          `json:"continue,omitzero"`
+}
+
+func (s *Server) list(ctx context.Context, p ListParams) (List, error) {
+	if p.APIVersion == "" || p.Kind == "" {
+		return List{}, invalid("apiVersion and kind are both needed")
+	}
+	if p.Limit < 0 {
+		return List{}, invalid("limit must not be negative")
+	}
+	labels, err := parseLabels(p.LabelSelector)
+	if err != nil {
+		return List{}, err
+	}
+	fields, err := parseFields(p.FieldSelector)
+	if err != nil {
+		return List{}, err
+	}
+	var page store.Page
+	err = s.Store.Tx(ctx, func(tx *store.Tx) error {
+		var err error
+		page, err = tx.List(ctx, store.ListOptions{
+			APIVersion: p.APIVersion, Kind: p.Kind, Labels: labels, Limit: p.Limit, Continue: p.Continue,
+		})
+		return err
+	})
+	if err != nil {
+		return List{}, err
+	}
+	// The fields are matched within the page, so a page may hold fewer
+	// objects than the limit; the next one still follows from the last
+	// object read.
+	out := List{Items: []object.Object{}, ResourceVersion: page.ResourceVersion, Continue: page.Continue}
+	for _, rec := range page.Items {
+		if fields.match(rec.Object) {
+			out.Items = append(out.Items, rec.Object)
+		}
+	}
+	return out, nil
+}
+
+func parseLabels(sel string) (map[string]string, error) {
+	if sel == "" {
+		return nil, nil
+	}
+	out := map[string]string{}
+	for term := range strings.SplitSeq(sel, ",") {
+		k, v, ok := strings.Cut(strings.TrimSpace(term), "=")
+		v = strings.TrimPrefix(v, "=")
+		if !ok || k == "" || strings.HasSuffix(k, "!") {
+			return nil, invalid("labelSelector term %q is not key=value", term)
+		}
+		out[k] = v
+	}
+	return out, nil
+}
+
+type fieldTerm struct {
+	field, value string
+	not          bool
+}
+
+type fieldTerms []fieldTerm
+
+var selectableFields = []string{"metadata.name", "metadata.namespace", "status.phase"}
+
+func parseFields(sel string) (fieldTerms, error) {
+	if sel == "" {
+		return nil, nil
+	}
+	var out fieldTerms
+	for term := range strings.SplitSeq(sel, ",") {
+		term = strings.TrimSpace(term)
+		var t fieldTerm
+		var ok bool
+		if t.field, t.value, ok = strings.Cut(term, "!="); ok {
+			t.not = true
+		} else if t.field, t.value, ok = strings.Cut(term, "=="); !ok {
+			t.field, t.value, ok = strings.Cut(term, "=")
+		}
+		if !ok {
+			return nil, invalid("fieldSelector term %q is not field=value or field!=value", term)
+		}
+		if !slices.Contains(selectableFields, t.field) {
+			return nil, invalid("fieldSelector cannot select %q; it selects %s", t.field, strings.Join(selectableFields, ", "))
+		}
+		out = append(out, t)
+	}
+	return out, nil
+}
+
+func (ts fieldTerms) match(o object.Object) bool {
+	for _, t := range ts {
+		var v string
+		switch t.field {
+		case "metadata.name":
+			v = o.Metadata.Name
+		case "metadata.namespace":
+			v = o.Metadata.Namespace
+		case "status.phase":
+			v, _ = o.Status["phase"].(string)
+		}
+		if (v == t.value) == t.not {
+			return false
+		}
+	}
+	return true
+}
+
+// WatchParams are the params of api/watch.
+type WatchParams struct {
+	// APIVersion and Kind, when set, keep only the changes of that kind.
+	APIVersion string `json:"apiVersion,omitzero"`
+	Kind       string `json:"kind,omitzero"`
+	// ResourceVersion is the resource version after which the changes
+	// follow; empty follows the changes made from now on.
+	ResourceVersion string `json:"resourceVersion,omitzero"`
+}
+
+// WatchEvent is the params of an api/watchEvent notification.
+type WatchEvent struct {
+	Type string `json:"type"`
+	// ResourceVersion is that of the change.
+	ResourceVersion string     `json:"resourceVersion"`
+	Key             object.Key `json:"key"`
+	// Object is the object as it stands when the event is sent, absent for
+	// a deletion or when it was deleted since.
+	Object *object.Object `json:"object,omitzero"`
+}
+
+// watch sends an api/watchEvent for each change after p.ResourceVersion
+// until the caller goes away. It answers only with an error: Compacted
+// when the changes after p.ResourceVersion are no longer kept, after which
+// the client lists again.
+func (s *Server) watch(ctx context.Context, caller Caller, p WatchParams) error {
+	if caller.Notify == nil {
+		return invalid("this connection cannot watch")
+	}
+	for ch, err := range s.Store.Watch(ctx, p.ResourceVersion) {
+		if err != nil {
+			return err
+		}
+		if (p.APIVersion != "" && ch.Key.APIVersion != p.APIVersion) || (p.Kind != "" && ch.Key.Kind != p.Kind) {
+			continue
+		}
+		ev := WatchEvent{Type: string(ch.Type), ResourceVersion: ch.ResourceVersion, Key: ch.Key}
+		if ch.Type != store.Deleted {
+			err := s.Store.Tx(ctx, func(tx *store.Tx) error {
+				rec, err := tx.Get(ctx, ch.Key)
+				if err == nil && rec.Object.Metadata.UID == ch.UID {
+					ev.Object = &rec.Object
+				}
+				if errors.Is(err, store.ErrNotFound) {
+					return nil
+				}
+				return err
+			})
+			if err != nil {
+				return err
+			}
+		}
+		if err := caller.Notify(ctx, MethodWatchEvent, ev); err != nil {
+			return err
+		}
+	}
+	return ctx.Err()
+}
+
+// Discovery is the result of api/discover.
+type Discovery struct {
+	Kinds []KindInfo `json:"kinds"`
+}
+
+// KindInfo describes a kind.
+type KindInfo struct {
+	APIVersion string      `json:"apiVersion"`
+	Names      kinds.Names `json:"names"`
+	Origin     string      `json:"origin"`
+	Abstract   bool        `json:"abstract,omitzero"`
+	Shorthand  string      `json:"shorthand,omitzero"`
+	Actions    []string    `json:"actions,omitzero"`
+	// DefaultAction is the action of up1x run without one.
+	DefaultAction string `json:"defaultAction,omitzero"`
+	// Columns are the columns of a table of objects of the kind.
+	Columns []kinds.Column `json:"columns,omitzero"`
+}
+
+func (s *Server) discover() (Discovery, error) {
+	in, err := s.installed()
+	if err != nil {
+		return Discovery{}, err
+	}
+	out := Discovery{Kinds: []KindInfo{}}
+	for _, k := range in.Catalog.Kinds() {
+		info := KindInfo{APIVersion: k.APIVersion(), Names: k.Names, Origin: string(k.Origin), Abstract: k.Abstract(), Shorthand: k.Shorthand}
+		if k.Spec != nil {
+			for _, a := range k.Spec.Actions {
+				info.Actions = append(info.Actions, a.Name)
+			}
+			info.DefaultAction = k.Spec.DefaultAction
+			for _, v := range k.Spec.Versions {
+				if v.Name == k.Version {
+					info.Columns = v.Columns
+				}
+			}
+		}
+		out.Kinds = append(out.Kinds, info)
+	}
+	return out, nil
+}
+
+// SchemaParams are the params of api/schema.
+type SchemaParams struct {
+	APIVersion string `json:"apiVersion"`
+	Kind       string `json:"kind"`
+}
+
+// Schema is the result of api/schema: the JSON Schema of the objects of a
+// kernel kind, or the schemas of the spec and status of a kind from a
+// Package.
+type Schema struct {
+	APIVersion string         `json:"apiVersion"`
+	Kind       string         `json:"kind"`
+	Object     jsontext.Value `json:"object,omitzero"`
+	Spec       map[string]any `json:"spec,omitzero"`
+	Status     map[string]any `json:"status,omitzero"`
+}
+
+func (s *Server) schema(_ context.Context, p SchemaParams) (Schema, error) {
+	in, err := s.installed()
+	if err != nil {
+		return Schema{}, err
+	}
+	k, err := in.Catalog.ForObject(p.APIVersion, p.Kind)
+	if err != nil {
+		return Schema{}, jsonrpc.NewError(jsonrpc.CodeNotFound, "NotFound", err.Error())
+	}
+	out := Schema{APIVersion: k.APIVersion(), Kind: k.Names.Kind}
+	if k.Spec == nil {
+		b, err := spec.KindSchema(k.Names.Kind)
+		if err != nil {
+			return Schema{}, err
+		}
+		out.Object = b
+		return out, nil
+	}
+	for _, v := range k.Spec.Versions {
+		if v.Name == k.Version {
+			out.Spec, out.Status = v.Schema.Spec, v.Schema.Status
+		}
+	}
+	return out, nil
+}
+
+func listAll(ctx context.Context, tx *store.Tx, opts store.ListOptions) ([]store.Record, error) {
+	var out []store.Record
+	for {
+		page, err := tx.List(ctx, opts)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, page.Items...)
+		if page.Continue == "" {
+			return out, nil
+		}
+		opts.Continue = page.Continue
+	}
+}
+
+func objects(recs []store.Record) []object.Object {
+	out := make([]object.Object, 0, len(recs))
+	for _, r := range recs {
+		out = append(out, r.Object)
+	}
+	return out
+}
