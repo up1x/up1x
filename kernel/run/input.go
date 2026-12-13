@@ -111,12 +111,12 @@ func Judge(ctx context.Context, tx *store.Tx, c *Created, d policy.Decision, pla
 		if err := c.Advance(PolicyDenied, "", msg, now); err != nil {
 			return nil, err
 		}
-		return nil, c.save(ctx, tx)
+		return nil, c.Save(ctx, tx)
 	case len(d.Obligations) == 0:
 		if err := c.Advance(PolicyAllowed, "", "", now); err != nil {
 			return nil, err
 		}
-		return nil, c.save(ctx, tx)
+		return nil, c.Save(ctx, tx)
 	}
 	if err := c.Advance(PolicyObligations, "", "", now); err != nil {
 		return nil, err
@@ -148,7 +148,7 @@ func Judge(ctx context.Context, tx *store.Tx, c *Created, d policy.Decision, pla
 		out = append(out, rec)
 		c.Status.Obligations = append(c.Status.Obligations, kinds.Obligation{Input: rec.Object.Metadata.Name})
 	}
-	return out, c.save(ctx, tx)
+	return out, c.Save(ctx, tx)
 }
 
 // Input is an Input as read from the store.
@@ -261,7 +261,7 @@ func Answer(ctx context.Context, tx *store.Tx, req AnswerRequest) (Input, error)
 	if err := in.save(ctx, tx); err != nil {
 		return Input{}, err
 	}
-	if err := c.save(ctx, tx); err != nil {
+	if err := c.Save(ctx, tx); err != nil {
 		return Input{}, err
 	}
 	return in, nil
@@ -296,7 +296,7 @@ func ExpireInputs(ctx context.Context, tx *store.Tx, now time.Time) (int, error)
 		if err := c.Advance(InputExpired, "", "input "+in.Record.Object.Metadata.Name+" expired", now); err != nil {
 			return n, err
 		}
-		if err := c.save(ctx, tx); err != nil {
+		if err := c.Save(ctx, tx); err != nil {
 			return n, err
 		}
 	}
@@ -323,7 +323,7 @@ func CheckDigest(ctx context.Context, tx *store.Tx, c *Created, digest string, n
 			return false, err
 		}
 	}
-	return true, c.save(ctx, tx)
+	return true, c.Save(ctx, tx)
 }
 
 // pendingInputs returns the Pending Inputs, of the Run named run when it

@@ -297,7 +297,7 @@ func TestAPIContributionSpreadsThroughReferences(t *testing.T) {
 	cat := newCatalog(t, testFiles)
 	m := newMemory(cat)
 	r := &render.Renderer{Catalog: cat, Objects: m}
-	rendered := func(obj object.Object, owners render.Owners, overlays ...overlay.Applied) *render.Result {
+	rendered := func(obj object.Object, owners store.Owners, overlays ...overlay.Applied) *render.Result {
 		t.Helper()
 		p, err := r.Prepare(t.Context(), render.Input{Object: obj, Owners: owners, Overlays: overlays})
 		if err != nil {

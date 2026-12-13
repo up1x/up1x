@@ -86,6 +86,16 @@ func checkKind(obj object.Object, ps *problems) bool {
 	return ok
 }
 
+// ValidateMeta checks the metadata m of a declared object of kind, of a
+// kernel kind or a kind from a Package: its name and namespace, and that it
+// writes none of the fields that only the kernel writes. Problems are
+// returned together as a *schema.ValidationError.
+func ValidateMeta(kind string, m object.Meta) error {
+	var ps problems
+	checkMeta(kind, m, &ps)
+	return schema.NewValidationError(ps)
+}
+
 // checkMeta adds a problem for each field of m that a manifest of kind may
 // not write as it is.
 func checkMeta(kind string, m object.Meta, ps *problems) {

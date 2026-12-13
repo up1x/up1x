@@ -97,7 +97,7 @@ func newEnv(t *testing.T) *env {
 
 // target renders obj, owned by the root files unless owners says otherwise,
 // and returns its record with the rendering.
-func (e *env) target(t *testing.T, obj object.Object, owners *render.Owners) (store.Record, *render.Result) {
+func (e *env) target(t *testing.T, obj object.Object, owners *store.Owners) (store.Record, *render.Result) {
 	t.Helper()
 	o := kerneltest.RootOwned(obj)
 	if owners != nil {

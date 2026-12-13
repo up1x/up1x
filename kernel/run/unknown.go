@@ -48,13 +48,13 @@ func ResolveUnknown(ctx context.Context, tx *store.Tx, c *Created, now time.Time
 		if err := c.Advance(RetryAutomatically, "", "", now); err != nil {
 			return err
 		}
-		return c.save(ctx, tx)
+		return c.Save(ctx, tx)
 	case mayRetry(t) && t.Effect != kinds.EffectWrite:
 		msg := fmt.Sprintf("the outcome of %d attempts is unknown", c.Status.Attempt)
 		if err := c.Advance(RetriesExhausted, "", msg, now); err != nil {
 			return err
 		}
-		return c.save(ctx, tx)
+		return c.Save(ctx, tx)
 	}
 	if err := c.Advance(AskUnknown, "", "", now); err != nil {
 		return err
@@ -82,5 +82,5 @@ func ResolveUnknown(ctx context.Context, tx *store.Tx, c *Created, now time.Time
 		return fmt.Errorf("write input: %w", err)
 	}
 	c.Status.Obligations = []kinds.Obligation{{Input: rec.Object.Metadata.Name}}
-	return c.save(ctx, tx)
+	return c.Save(ctx, tx)
 }

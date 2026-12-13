@@ -13,6 +13,7 @@ plugins.
 | [`lock.md`](lock.md) | `up1x.lock`, described by [`lock.schema.json`](lock.schema.json) |
 | [`package.md`](package.md) | Package sources, local Package folders and the digest of their content |
 | [`trust.md`](trust.md) | The configuration folder of a user: `config.yaml`, described by [`config.schema.json`](config.schema.json), and the record of trusted workspaces |
+| [`apply.md`](apply.md) | How an apply stores declared objects: owners of fields, what it may write, its diff in [`diff.schema.json`](diff.schema.json) |
 | [`store.md`](store.md) | What the kernel keeps in the store of a workspace, and for how long |
 | [`runs.md`](runs.md) | Runs, Inputs and Policies: creation, idempotency keys, digest, judging and approval; plans of dry runs in [`plan.schema.json`](plan.schema.json) |
 | [`plugins.md`](plugins.md) | How the kernel starts plugin programs and keeps their instances, and the Plugin kind |

@@ -316,7 +316,7 @@ func (iv *Invoker) finish(ctx context.Context, tx *store.Tx, c *Created, tg targ
 			}
 			c.Status.Error.Reason = ReasonInvalidOutput
 			c.Status.Error.Code = int(jsonrpc.CodeInvalidInput)
-			return c.save(ctx, tx)
+			return c.Save(ctx, tx)
 		}
 		c.Status.Outputs = iv.storedOutputs(b, res.Outputs)
 		if err := c.Advance(Succeeded, "", "", now); err != nil {
@@ -327,12 +327,12 @@ func (iv *Invoker) finish(ctx context.Context, tx *store.Tx, c *Created, tg targ
 				return err
 			}
 		}
-		return c.save(ctx, tx)
+		return c.Save(ctx, tx)
 	case stopped && cancelled == plugin.ReasonCancelled:
 		if err := c.Advance(Cancel, "", "cancelled", now); err != nil {
 			return err
 		}
-		return c.save(ctx, tx)
+		return c.Save(ctx, tx)
 	case isRPC && !stopped && rpcErr.Code != jsonrpc.CodeTimeout && cancelled == "":
 		return failWith(ctx, tx, c, rpcErr, now)
 	}
@@ -369,7 +369,7 @@ func failWith(ctx context.Context, tx *store.Tx, c *Created, e *jsonrpc.Error, n
 			c.Status.Error.Details = value.Clone(d)
 		}
 	}
-	return c.save(ctx, tx)
+	return c.Save(ctx, tx)
 }
 
 // storedOutputs returns the outputs to store: all of them, or for an
@@ -519,5 +519,5 @@ func Begin(ctx context.Context, tx *store.Tx, c *Created, lease store.Lease, sco
 		c.Status.Lease.Expires = lease.Expires.UTC().Format(time.RFC3339Nano)
 	}
 	c.Status.StartedAt = now.UTC().Format(time.RFC3339Nano)
-	return c.save(ctx, tx)
+	return c.Save(ctx, tx)
 }

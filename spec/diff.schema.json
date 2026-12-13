@@ -1,0 +1,80 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Diff of an apply",
+  "description": "What an apply did, or would do for a dry run: one change for each object it sends, in their order, then one for each object that depends on them and that it rendered again.",
+  "type": "object",
+  "required": ["changes"],
+  "additionalProperties": false,
+  "properties": {
+    "changes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["target", "op"],
+        "additionalProperties": false,
+        "properties": {
+          "target": {
+            "type": "object",
+            "description": "The object the change is about.",
+            "required": ["apiVersion", "kind", "name"],
+            "additionalProperties": false,
+            "properties": {
+              "apiVersion": { "type": "string" },
+              "kind": { "type": "string" },
+              "name": { "type": "string" }
+            }
+          },
+          "op": { "enum": ["create", "update", "delete", "none"] },
+          "diff": {
+            "type": "array",
+            "description": "The change of the effective spec, as a JSON Patch (RFC 6902). An array is replaced whole.",
+            "items": {
+              "type": "object",
+              "required": ["op", "path"],
+              "additionalProperties": false,
+              "properties": {
+                "op": { "enum": ["add", "remove", "replace"] },
+                "path": { "type": "string" },
+                "value": true
+              }
+            }
+          },
+          "converge": {
+            "type": "object",
+            "description": "The Run of lifecycle.converge that the apply creates for the object.",
+            "required": ["action", "traits"],
+            "additionalProperties": false,
+            "properties": {
+              "action": { "type": "string" },
+              "traits": { "$ref": "#/$defs/traits" }
+            }
+          },
+          "prune": {
+            "type": "object",
+            "description": "The Run of lifecycle.delete that the apply creates for an object it prunes.",
+            "required": ["traits", "reason"],
+            "additionalProperties": false,
+            "properties": {
+              "traits": { "$ref": "#/$defs/traits" },
+              "reason": { "type": "string" }
+            }
+          },
+          "warnings": { "type": "array", "items": { "type": "string" } }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "traits": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "effect": { "enum": ["none", "read", "write"] },
+        "reversibility": { "enum": ["reversible", "compensable", "irreversible"] },
+        "idempotent": { "type": "boolean" },
+        "dryRun": { "type": "boolean" },
+        "privilege": { "enum": ["user", "root"] }
+      }
+    }
+  }
+}

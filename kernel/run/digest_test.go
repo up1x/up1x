@@ -5,13 +5,13 @@ import (
 
 	"github.com/up1x/up1x/kernel/internal/kerneltest"
 	"github.com/up1x/up1x/kernel/object"
-	"github.com/up1x/up1x/kernel/render"
 	"github.com/up1x/up1x/kernel/run"
+	"github.com/up1x/up1x/kernel/store"
 )
 
 // digestOf returns the digest of a Run of deploy on obj, rendered with
 // owners.
-func digestOf(t *testing.T, e *env, obj object.Object, owners render.Owners) string {
+func digestOf(t *testing.T, e *env, obj object.Object, owners store.Owners) string {
 	t.Helper()
 	rec, res := e.target(t, obj, &owners)
 	s, err := run.SubjectOf(rec, res, "deploy", nil, "sha256:policies")

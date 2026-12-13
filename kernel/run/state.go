@@ -84,9 +84,9 @@ func (c *Created) Advance(e Event, lifecycle, message string, now time.Time) err
 	return nil
 }
 
-// save writes the status of c within tx. It fails with a conflict when the
+// Save writes the status of c within tx. It fails with a conflict when the
 // Run changed since c was read.
-func (c *Created) save(ctx context.Context, tx *store.Tx) error {
+func (c *Created) Save(ctx context.Context, tx *store.Tx) error {
 	// A final Run lets go of its lease; the record of it stays. A lease
 	// that expired and went to another holder is not this Run's anymore.
 	if l := c.Status.Lease; l != nil && c.Status.Phase.Final() {
