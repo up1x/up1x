@@ -146,6 +146,10 @@ func NewExecutor(opts ExecutorOptions) *Executor {
 // becomes unknown.
 func (x *Executor) Run(ctx context.Context) error {
 	if err := x.Recover(ctx); err != nil {
+		if ctx.Err() != nil {
+			// Stopped before it began.
+			return nil
+		}
 		return err
 	}
 	defer x.invokes.Wait()

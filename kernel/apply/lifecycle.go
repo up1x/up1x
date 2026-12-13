@@ -309,6 +309,9 @@ func (a *Applier) deleteOne(ctx context.Context, tx *store.Tx, r *Renderer, rec 
 		return Change{}, "", fmt.Errorf("mark %s for deletion: %w", describe(rec.Object), err)
 	}
 	ch.Prune = a.runRef(created, c.dryRun)
+	if !ch.Prune.made() {
+		return ch, "", nil
+	}
 	return ch, name, nil
 }
 

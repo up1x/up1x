@@ -137,7 +137,7 @@ func Create(ctx context.Context, tx *store.Tx, req Request) (Created, error) {
 	if n := len([]rune(key)); n > MaxKeyLen {
 		return Created{}, errorf(CodeInvalidInput, ReasonInvalidKey, "an idempotency key is at most %d characters; this one has %d", MaxKeyLen, n)
 	}
-	if err := principal.CheckCreatedBy(req.CreatedBy); err != nil {
+	if err := checkWho(req); err != nil {
 		return Created{}, fmt.Errorf("create run: %w", err)
 	}
 	k := req.Render.Kind
@@ -471,4 +471,13 @@ func lifecycleStep(action string, lc kinds.Lifecycle) string {
 	default:
 		return ""
 	}
+}
+
+// checkWho checks who req says creates the Run and on whose behalf.
+func checkWho(req Request) error {
+	if err := principal.CheckCreatedBy(req.CreatedBy); err != nil {
+		return err
+	}
+	_, err := principal.Parse(req.Principal.String())
+	return err
 }

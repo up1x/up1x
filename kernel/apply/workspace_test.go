@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -53,6 +54,8 @@ type wsEnv struct {
 	store *store.Store
 	cfg   *userconfig.Folder
 	ws    *apply.Workspace
+	// current is what the workspace installed, for the Executor.
+	current atomic.Pointer[apply.Installed]
 }
 
 func newWorkspace(t *testing.T, files map[string]string) *wsEnv {
@@ -92,7 +95,7 @@ func (e *wsEnv) try(req apply.WorkspaceRequest) (*apply.WorkspaceResult, error) 
 	if req.Surface == "" {
 		req.Surface = principal.CLI
 	}
-	if req.Principal.String() == "" {
+	if req.Principal == (principal.Principal{}) {
 		req.Principal = owner
 	}
 	req.Owner = owner
@@ -635,4 +638,187 @@ func TestDeniedPruneIsJudgedAgainOnEachApply(t *testing.T) {
 	if res := e.apply(apply.WorkspaceRequest{}); len(res.Held) != 0 || len(res.Runs) != 1 {
 		t.Errorf("without the Policy: held %+v, runs %v; want the delete proposed", res.Held, res.Runs)
 	}
+}
+
+// testedFiles are wsFiles of entry with a field test on a Host, which the
+// test plugin follows.
+func testedFiles(entry string) map[string]string {
+	f := wsFiles(entry)
+	f["pkgs/dev/defs/host.yaml"] = strings.Replace(f["pkgs/dev/defs/host.yaml"], "            workdir: { type: string }\n",
+		"            workdir: { type: string }\n            test: { type: object, additionalProperties: true }\n", 1)
+	return f
+}
+
+// execute runs the Runs of the store with what the workspace installed,
+// until the test ends, and hands it the Runs named runs.
+func (e *wsEnv) execute(runs []string) *runner {
+	e.t.Helper()
+	x := startExecutor(e.t, e.store, e.current.Load, "dev", []string{"Host", "Command"}, []string{"deploy", "remove"})
+	for _, n := range runs {
+		x.Submit(n)
+	}
+	return &runner{t: e.t, store: e.store, executor: x}
+}
+
+// applied applies the workspace, records what it installed as current, and
+// hands its Runs to x when there is one.
+func (e *wsEnv) applied(x *runner) *apply.WorkspaceResult {
+	e.t.Helper()
+	res := e.apply(apply.WorkspaceRequest{})
+	e.ws.Current = res.Installed
+	e.current.Store(res.Installed)
+	if x != nil {
+		for _, n := range res.Runs {
+			x.executor.Submit(n)
+		}
+	}
+	return res
+}
+
+func (e *wsEnv) host(name string) (store.Record, bool) {
+	e.t.Helper()
+	rec, err := e.record(hostAPI, "Host", name)
+	if errors.Is(err, store.ErrNotFound) {
+		return store.Record{}, false
+	}
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return rec, true
+}
+
+func TestPruneWaitingForApprovalTakenBackByDeclaringAgain(t *testing.T) {
+	e := newWorkspace(t, wsFiles(layeredEntry))
+	e.trust()
+	first := e.applied(nil)
+	x := e.execute(first.Runs)
+	for _, n := range first.Runs {
+		x.settled(n)
+	}
+	e.write("up1x.yaml", devEntry)
+	res := e.applied(x)
+	if len(res.Runs) != 1 {
+		t.Fatalf("prune made Runs %v, want the delete of Host web", res.Runs)
+	}
+	prune := res.Runs[0]
+	x.awaiting(prune)
+	if web, _ := e.host("web"); web.Object.Status["deletionRequested"] != prune {
+		t.Fatalf("status of Host web = %v, want deletionRequested %s while it waits", web.Object.Status, prune)
+	}
+	e.write("up1x.yaml", layeredEntry)
+	e.applied(x)
+	web, ok := e.host("web")
+	if !ok || web.Object.Status["deletionRequested"] != nil {
+		t.Fatalf("Host web kept %v with status %v, want it kept without the mark", ok, web.Object.Status)
+	}
+	c := x.run(prune)
+	if c.Status.Phase != kinds.PhaseStale || c.Status.Error.Reason != run.ReasonRedeclared {
+		t.Fatalf("delete = %s %+v, want Stale Redeclared", c.Status.Phase, c.Status.Error)
+	}
+	if err := x.answer(prune, kinds.AnswerApprove); err == nil {
+		t.Error("approving the Stale delete worked")
+	}
+	if c := x.settled(prune); c.Status.Phase != kinds.PhaseStale || c.Status.StartedAt != "" {
+		t.Errorf("delete = %s started %q, want Stale and never invoked", c.Status.Phase, c.Status.StartedAt)
+	}
+}
+
+func TestPruneOfAProdObjectIsJudgedByPolicy(t *testing.T) {
+	entry := devEntry + "---\napiVersion: dev.example.com/v1\nkind: Host\nmetadata: { name: web, labels: { env: prod } }\nspec: { image: web }\n"
+	deny := "---\napiVersion: up1x.dev/v1alpha1\nkind: Policy\nmetadata: { name: keep-prod }\nspec:\n  match: { kinds: [dev.example.com/Host], actions: [remove], labels: { env: prod } }\n  decision: deny\n"
+	e := newWorkspace(t, wsFiles(entry+deny))
+	e.trust()
+	first := e.applied(nil)
+	x := e.execute(first.Runs)
+	for _, n := range first.Runs {
+		x.settled(n)
+	}
+	e.write("up1x.yaml", devEntry+deny)
+	res := e.applied(x)
+	if len(res.Runs) != 1 {
+		t.Fatalf("prune made Runs %v, want the delete of Host web", res.Runs)
+	}
+	c := x.settled(res.Runs[0])
+	if c.Status.Phase != kinds.PhaseDenied || c.Spec.CausedBy == nil || c.Spec.CausedBy.Apply == nil {
+		t.Fatalf("prune = %s caused by %+v, want Denied, caused by the apply", c.Status.Phase, c.Spec.CausedBy)
+	}
+	web, ok := e.host("web")
+	if !ok || !hasCondition(web, apply.ConditionPruneDenied) {
+		t.Errorf("Host web kept %v with status %v, want PruneDenied", ok, web.Object.Status)
+	}
+}
+
+func TestRejectedPruneKeepsItsConditionWhenThePluginWritesTheStatus(t *testing.T) {
+	e := newWorkspace(t, testedFiles(layeredEntry))
+	e.trust()
+	first := e.applied(nil)
+	x := e.execute(first.Runs)
+	for _, n := range first.Runs {
+		x.settled(n)
+	}
+	e.write("up1x.yaml", devEntry)
+	prune := e.applied(x).Runs[0]
+	x.awaiting(prune)
+	if err := x.answer(prune, kinds.AnswerReject); err != nil {
+		t.Fatal(err)
+	}
+	x.settled(prune)
+	// The converge of Host local writes the status of Host web.
+	local := "{ image: local, test: { do: status, object: { apiVersion: " + hostAPI + ", kind: Host, name: web }, status: { note: written } } }"
+	e.write("up1x.yaml", devEntry+"---\napiVersion: dev.example.com/v1\nkind: Host\nmetadata: { name: local }\nspec: "+local+"\n")
+	res := e.applied(x)
+	for _, n := range res.Runs {
+		if c := x.settled(n); c.Status.Phase != kinds.PhaseSucceeded {
+			t.Fatalf("run %s = %s %+v, want Succeeded", n, c.Status.Phase, c.Status.Error)
+		}
+	}
+	web, _ := e.host("web")
+	if web.Object.Status["note"] != "written" || !hasCondition(web, apply.ConditionPruneRejected) {
+		t.Fatalf("status of Host web = %v, want the plugin's and PruneRejected", web.Object.Status)
+	}
+	if again := e.applied(x); len(again.Runs) != 0 || len(again.Held) != 1 {
+		t.Errorf("apply after the plugin wrote: runs %v, held %+v; want the prune held", again.Runs, again.Held)
+	}
+}
+
+func TestAPIWritesGoWithThePruneAndAPIObjectsAreNeverPruned(t *testing.T) {
+	e := newWorkspace(t, wsFiles(layeredEntry))
+	e.trust()
+	installed := e.applied(nil).Installed
+	a := &apply.Applier{Store: e.store, Catalog: installed.Catalog, Project: installed.Project, Policies: installed.Policies}
+	web := kerneltest.Object(t, installed.Catalog, "dev.example.com/Host", "web", `{"env": {"A": "1"}}`)
+	scratch := kerneltest.Object(t, installed.Catalog, "dev.example.com/Host", "scratch", `{"image": "scratch"}`)
+	web.Metadata.UID, scratch.Metadata.UID = "", ""
+	if _, err := a.Apply(t.Context(), apply.Request{Objects: []object.Object{web, scratch}, FieldManager: "mcp", Principal: agent, Surface: principal.MCP}); err != nil {
+		t.Fatalf("agent write: %v", err)
+	}
+	e.write("up1x.yaml", devEntry)
+	res := e.applied(nil)
+	if len(res.Prune) != 1 || res.Prune[0].Target.Name != "web" || !slices.Contains(res.Prune[0].Parts, apply.Part{Field: "/spec/env", Owner: "mcp"}) {
+		t.Fatalf("prune = %+v, want Host web with /spec/env of mcp", res.Prune)
+	}
+	deletes := 0
+	for _, n := range res.Runs {
+		err := e.store.Tx(t.Context(), func(tx *store.Tx) error {
+			c, err := run.Get(t.Context(), tx, n)
+			if err == nil && c.Lifecycle() == run.LifecycleDelete {
+				deletes++
+			}
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if deletes != 1 {
+		t.Errorf("%d delete Runs, want one for the whole of Host web", deletes)
+	}
+	if _, ok := e.host("scratch"); !ok {
+		t.Error("Host scratch, written through the API only, was pruned")
+	}
+}
+
+// hasCondition reports whether rec has a condition of type typ.
+func hasCondition(rec store.Record, typ string) bool {
+	return condition(rec, typ) != nil
 }

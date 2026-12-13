@@ -1,11 +1,11 @@
 package apply_test
 
 import (
-	"context"
-	"encoding/json/jsontext"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -16,7 +16,6 @@ import (
 	"github.com/up1x/up1x/kernel/jsonrpc"
 	"github.com/up1x/up1x/kernel/kinds"
 	"github.com/up1x/up1x/kernel/object"
-	"github.com/up1x/up1x/kernel/plugin"
 	"github.com/up1x/up1x/kernel/policy"
 	"github.com/up1x/up1x/kernel/principal"
 	"github.com/up1x/up1x/kernel/render"
@@ -27,7 +26,9 @@ import (
 // svcFiles are a workspace with a Package svc whose plugin owns Db and
 // App: an App refers to the Db its field db names. Both converge with up
 // and are deleted with down; each does what its field test says. A
-// Policy denies deleting a Db labelled keep.
+// Policy denies deleting a Db labelled keep, and another asks for an
+// approval of the converge of a Db or an App labelled ask. A Person is
+// data.
 func svcFiles() map[string]string {
 	kind := func(k, plural, extra string) string {
 		return "apiVersion: up1x.dev/v1alpha1\nkind: Definition\nmetadata: { name: " + plural + ".svc.example.com }\nspec:\n" +
@@ -44,12 +45,19 @@ func svcFiles() map[string]string {
 	return map[string]string{
 		"up1x.yaml": "up1x: 1\nproject: { name: shop }\npackages: [./pkgs/svc]\n" +
 			"---\napiVersion: up1x.dev/v1alpha1\nkind: Policy\nmetadata: { name: keep-dbs }\nspec:\n" +
-			"  match: { kinds: [svc.example.com/Db], actions: [down], labels: { keep: \"yes\" } }\n  decision: deny\n  message: this Db is kept\n",
+			"  match: { kinds: [svc.example.com/Db], actions: [down], labels: { keep: \"yes\" } }\n  decision: deny\n  message: this Db is kept\n" +
+			"---\napiVersion: up1x.dev/v1alpha1\nkind: Policy\nmetadata: { name: ask }\nspec:\n" +
+			"  match: { kinds: [svc.example.com/Db, svc.example.com/App], actions: [up], labels: { ask: \"yes\" } }\n" +
+			"  decision: require\n  require: { input: { type: approval, from: [group:owner] } }\n",
 		"pkgs/svc/up1x-package.yaml": "package: { name: svc, version: 1.0.0 }\n" +
 			"plugin: { type: exec, entry: bin/plugin, protocol: \"1\", roles: { kinds: [Db, App], actions: true } }\n" +
 			"definitions: [\"defs/*.yaml\"]\n",
 		"pkgs/svc/bin/plugin":   "#!/bin/sh\n",
 		"pkgs/svc/defs/db.yaml": kind("Db", "dbs", ""),
+		"pkgs/svc/defs/person.yaml": "apiVersion: up1x.dev/v1alpha1\nkind: Definition\nmetadata: { name: people.svc.example.com }\nspec:\n" +
+			"  group: svc.example.com\n  names: { kind: Person, plural: people, singular: person }\n  owner: { data: true }\n" +
+			"  versions:\n    - name: v1\n      served: true\n      storage: true\n" +
+			"      schema:\n        spec: { type: object, properties: { email: { type: string } } }\n",
 		"pkgs/svc/defs/app.yaml": kind("App", "apps",
 			"            db: { type: string, x-up1x-ref: { kind: svc.example.com/Db } }\n"),
 	}
@@ -57,11 +65,9 @@ func svcFiles() map[string]string {
 
 // lcEnv applies objects and runs the Runs it makes, with a test plugin.
 type lcEnv struct {
-	t        *testing.T
-	cat      *catalog.Catalog
-	store    *store.Store
-	applier  *apply.Applier
-	executor *run.Executor
+	*runner
+	cat     *catalog.Catalog
+	applier *apply.Applier
 }
 
 func newLifecycleEnv(t *testing.T) *lcEnv {
@@ -73,42 +79,8 @@ func newLifecycleEnv(t *testing.T) *lcEnv {
 	}
 	s := kerneltest.Store(t, store.Options{})
 	project := render.Project{Name: "shop"}
-	program := kerneltest.TestPlugin(t, testPlugin, map[string]any{"kinds": []string{"Db", "App"}, "actions": []string{"up", "down"}})
-	var iv *run.Invoker
-	plugins := plugin.NewManager(plugin.ManagerOptions{
-		Launcher: plugin.NewLauncher(plugin.LauncherOptions{Wrapper: kerneltest.Self(), StateDir: t.TempDir()}),
-		Store:    s, Kernel: "0.1.0", Project: "shop",
-		Lookup: func(name string) (plugin.Spec, bool) {
-			return plugin.Spec{Name: name, Program: program, Roles: kinds.Roles{Kinds: []string{"Db", "App"}, Actions: true}}, name == "svc"
-		},
-		Handler: jsonrpc.HandlerFunc(func(ctx context.Context, method string, params jsontext.Value) (any, error) {
-			return iv.Handle(ctx, method, params)
-		}),
-		Backoff: 10 * time.Millisecond,
-	})
-	t.Cleanup(func() { plugins.Stop(context.Background()) })
-	iv = run.NewInvoker(run.InvokerOptions{Store: s, Catalog: ws.Catalog, Plugins: plugins})
-	settler := &apply.Settler{Catalog: ws.Catalog, Project: project, Policies: set}
-	x := run.NewExecutor(run.ExecutorOptions{
-		Store: s, Invoker: iv, Tick: 5 * time.Millisecond, Settle: settler.Settle,
-		Env: func(ctx context.Context, tx *store.Tx) (run.Env, error) {
-			r, err := apply.NewRenderer(ctx, tx, ws.Catalog, project)
-			if err != nil {
-				return run.Env{}, err
-			}
-			return run.Env{Policies: set, Render: r.Render, Owner: "upik", Catalog: ws.Catalog}, nil
-		},
-	})
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
-	go func() { done <- x.Run(ctx) }()
-	t.Cleanup(func() {
-		cancel()
-		if err := <-done; err != nil {
-			t.Errorf("Run: %v", err)
-		}
-	})
-	return &lcEnv{t: t, cat: ws.Catalog, store: s, executor: x, applier: &apply.Applier{
+	x := startExecutor(t, s, func() *apply.Installed { return &apply.Installed{Catalog: ws.Catalog, Policies: set, Project: project} }, "svc", []string{"Db", "App"}, []string{"up", "down"})
+	return &lcEnv{runner: &runner{t: t, store: s, executor: x}, cat: ws.Catalog, applier: &apply.Applier{
 		Store: s, Catalog: ws.Catalog, Project: project, Policies: set,
 	}}
 }
@@ -126,7 +98,7 @@ func (e *lcEnv) try(req apply.Request) (*apply.Result, error) {
 	if req.FieldManager == "" {
 		req.FieldManager = render.FieldManagerRootFiles
 	}
-	if req.Principal.String() == ":" {
+	if req.Principal == (principal.Principal{}) {
 		req.Principal = upik
 	}
 	if req.Surface == "" {
@@ -179,18 +151,6 @@ func (e *lcEnv) lookup(obj object.Object) (store.Record, bool) {
 	return rec, true
 }
 
-// eventually waits until ok holds.
-func (e *lcEnv) eventually(what string, ok func() bool) {
-	e.t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for !ok() {
-		if time.Now().After(deadline) {
-			e.t.Fatalf("timed out waiting for %s", what)
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-}
-
 // runs returns the Runs of the step lifecycle of obj, oldest first.
 func (e *lcEnv) runs(obj object.Object, lifecycle string) []run.Created {
 	e.t.Helper()
@@ -213,37 +173,6 @@ func (e *lcEnv) runsOf(uid, lifecycle string) []run.Created {
 		e.t.Fatal(err)
 	}
 	return out
-}
-
-func (e *lcEnv) run(name string) run.Created {
-	e.t.Helper()
-	var c run.Created
-	err := e.store.Tx(e.t.Context(), func(tx *store.Tx) error {
-		var err error
-		c, err = run.Get(e.t.Context(), tx, name)
-		return err
-	})
-	if err != nil {
-		e.t.Fatal(err)
-	}
-	return c
-}
-
-// settled waits until the Run named name has ended and its outcome is in
-// its target.
-func (e *lcEnv) settled(name string) run.Created {
-	e.t.Helper()
-	var c run.Created
-	defer func() {
-		if e.t.Failed() {
-			e.t.Logf("run %s: %+v labels %v", name, e.run(name).Status, e.run(name).Record.Object.Metadata.Labels)
-		}
-	}()
-	e.eventually("run "+name+" to settle", func() bool {
-		c = e.run(name)
-		return c.Status.Phase.Final() && !c.Unsettled()
-	})
-	return c
 }
 
 func at(t *testing.T, s string) time.Time {
@@ -479,5 +408,158 @@ func TestDeniedDeleteLeavesTheObject(t *testing.T) {
 	// A delete that is not a prune gets no prune condition.
 	if condition(rec, apply.ConditionPruneDenied) != nil {
 		t.Error("a delete through the API is marked PruneDenied")
+	}
+}
+
+// asking returns obj with the label that makes its converge ask for an
+// approval.
+func asking(obj object.Object) object.Object {
+	obj.Metadata.Labels = map[string]string{"ask": "yes"}
+	return obj
+}
+
+func TestReplacedUpstreamConvergeLetsTheDownstreamGoOnOnce(t *testing.T) {
+	t.Parallel()
+	e := newLifecycleEnv(t)
+	db := asking(e.object("Db", "main", `{"size": 1}`))
+	app := e.object("App", "web", `{"db": "db/main"}`)
+	res := e.apply(db, app)
+	first, down := res.Runs[0], res.Runs[1]
+	e.awaiting(first)
+	more := e.apply(asking(e.object("Db", "main", `{"size": 2}`)))
+	if c := e.run(first); c.Status.Phase != kinds.PhaseStale || c.Status.Error.Reason != run.ReasonSuperseded {
+		t.Fatalf("first converge of the Db = %s %+v, want Stale Superseded", c.Status.Phase, c.Status.Error)
+	}
+	if len(more.Runs) != 1 {
+		t.Fatalf("apply of the new Db made Runs %v, want its replacement", more.Runs)
+	}
+	e.awaiting(more.Runs[0])
+	if s := run.StateOf(e.run(down).Status); s.Phase != kinds.PhasePending || s.Condition != run.WaitingForRefs {
+		t.Fatalf("the App's converge is %+v while the replacement waits, want Pending WaitingForRefs", s)
+	}
+	e.approve(more.Runs[0])
+	if c := e.settled(more.Runs[0]); c.Status.Phase != kinds.PhaseSucceeded {
+		t.Fatalf("replacement = %s, want Succeeded", c.Status.Phase)
+	}
+	if c := e.settled(down); c.Status.Phase != kinds.PhaseSucceeded {
+		t.Fatalf("the App's converge = %s %+v, want Succeeded", c.Status.Phase, c.Status.Error)
+	}
+	if n := len(e.runs(app, run.LifecycleConverge)); n != 1 {
+		t.Errorf("%d converges of the App, want exactly one", n)
+	}
+}
+
+func TestApprovedRunGoesStaleWhenAnAgentWritesWhatItRefersTo(t *testing.T) {
+	t.Parallel()
+	e := newLifecycleEnv(t)
+	release := filepath.Join(t.TempDir(), "release")
+	db := e.object("Db", "main", "{}")
+	spec := func(size int) string {
+		return fmt.Sprintf(`{"db": "db/main", "size": %d, "test": {"do": "wait", "file": %q}}`, size, release)
+	}
+	res := e.apply(db, asking(e.object("App", "web", spec(1))))
+	e.settled(res.Runs[0])
+	holding := res.Runs[1]
+	e.approve(holding)
+	e.eventually("the first converge of the App to run", func() bool { return e.run(holding).Status.Phase == kinds.PhaseRunning })
+	next := e.apply(asking(e.object("App", "web", spec(2)))).Runs[0]
+	e.approve(next)
+	e.eventually("the approved converge to wait for its lease", func() bool {
+		return run.StateOf(e.run(next).Status).Condition == run.WaitingForLock
+	})
+	_, err := e.try(apply.Request{
+		Objects: []object.Object{e.object("Db", "main", `{"size": 5}`)}, FieldManager: "mcp", Principal: agent, Surface: principal.MCP,
+	})
+	if err != nil {
+		t.Fatalf("agent write: %v", err)
+	}
+	if err := e.executor.Recheck(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(release, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e.settled(holding)
+	if c := e.settled(next); c.Status.Phase != kinds.PhaseStale || c.Status.StartedAt != "" {
+		t.Errorf("approved converge = %s started %q, want Stale, never invoked", c.Status.Phase, c.Status.StartedAt)
+	}
+}
+
+func TestPreviewsChangeNothing(t *testing.T) {
+	t.Parallel()
+	e := newLifecycleEnv(t)
+	db := e.object("Db", "main", "{}")
+	res, err := e.try(apply.Request{Objects: []object.Object{db}, DryRun: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ref := res.Changes[0].Converge; ref == nil || ref.Name != "" || len(res.Runs) != 0 {
+		t.Fatalf("preview of the converge = %+v, runs %v; want a Run to make, none made", ref, res.Runs)
+	}
+	applied := e.apply(db)
+	e.settled(applied.Runs[0])
+	if n := len(e.runs(db, run.LifecycleConverge)); n != 1 {
+		t.Errorf("%d converges after a preview and an apply, want one", n)
+	}
+	before, _ := e.lookup(db)
+	preview, err := e.applier.Delete(t.Context(), apply.DeleteRequest{
+		Targets:   []render.ObjectRef{{APIVersion: db.APIVersion, Kind: db.Kind, Name: db.Metadata.Name}},
+		Principal: upik, Surface: principal.CLI, DryRun: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ref := preview.Changes[0].Prune; ref == nil || ref.Name != "" || len(preview.Runs) != 0 {
+		t.Errorf("preview of the delete = %+v, runs %v; want a Run to make, none made", ref, preview.Runs)
+	}
+	after, ok := e.lookup(db)
+	if !ok || after.Object.Metadata.ResourceVersion != before.Object.Metadata.ResourceVersion || after.Object.Status["deletionRequested"] != nil {
+		t.Errorf("after the preview of the delete: kept %v, status %v; want the object as it was", ok, after.Object.Status)
+	}
+	if n := len(e.runs(db, run.LifecycleDelete)); n != 0 {
+		t.Errorf("%d delete Runs after a preview, want none", n)
+	}
+}
+
+func TestDataIsStoredAndForgottenWithoutRuns(t *testing.T) {
+	t.Parallel()
+	e := newLifecycleEnv(t)
+	person := e.object("Person", "upik", `{"email": "upik@example.com"}`)
+	res := e.apply(person)
+	if len(res.Runs) != 0 || res.Changes[0].Converge != nil {
+		t.Fatalf("apply of data = %+v, runs %v; want no Run", res.Changes, res.Runs)
+	}
+	del, err := e.delete(person)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(del.Runs) != 0 || !slices.Contains(del.Changes[0].Warnings, "no effect in the tool: the object is only forgotten") {
+		t.Errorf("delete of data = %+v, runs %v; want it forgotten without a Run", del.Changes, del.Runs)
+	}
+	if _, ok := e.lookup(person); ok {
+		t.Error("the Person is still there")
+	}
+}
+
+func TestConvergeFailedGivesWayToTheReadyThatThePluginWrites(t *testing.T) {
+	t.Parallel()
+	e := newLifecycleEnv(t)
+	db := e.object("Db", "main", "{}")
+	e.settled(e.apply(db).Runs[0])
+	e.settled(e.apply(e.object("Db", "main", `{"test": {"do": "fail"}}`)).Runs[0])
+	rec, _ := e.lookup(db)
+	if converged(rec) != 1 {
+		t.Errorf("convergedGeneration after a failed converge = %d, want 1", converged(rec))
+	}
+	ok := e.apply(e.object("Db", "main", `{"test": {"do": "status", "status": {"conditions": [{"type": "Ready", "status": "True", "reason": "Up"}]}}}`))
+	if c := e.settled(ok.Runs[0]); c.Status.Phase != kinds.PhaseSucceeded {
+		t.Fatalf("converge = %s %+v, want Succeeded", c.Status.Phase, c.Status.Error)
+	}
+	rec, _ = e.lookup(db)
+	if c := condition(rec, render.ConditionReady); c == nil || c["status"] != "True" || c["reason"] != "Up" {
+		t.Errorf("Ready = %v, want the one the plugin wrote", c)
+	}
+	if converged(rec) != rec.Object.Metadata.Generation || rec.Object.Status["outputs"] != nil {
+		t.Errorf("status = %v, want convergedGeneration %d and no outputs", rec.Object.Status, rec.Object.Metadata.Generation)
 	}
 }
