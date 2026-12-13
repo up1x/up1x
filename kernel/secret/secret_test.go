@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -17,14 +18,17 @@ import (
 	"github.com/up1x/up1x/kernel/principal"
 	"github.com/up1x/up1x/kernel/secret"
 	"github.com/up1x/up1x/kernel/store"
+	"github.com/up1x/up1x/kernel/value"
 )
 
-// keyring is a Keyring in memory. Unusable makes it refuse every call, as
-// a system without a keyring does.
+// keyring is a Keyring in memory. getErr, when set, is what every Get
+// fails with, as a locked keychain or a Secret Service that does not
+// answer does. sets counts the calls of Set.
 type keyring struct {
-	mu       sync.Mutex
-	items    map[string]string
-	unusable bool
+	mu     sync.Mutex
+	items  map[string]string
+	getErr error
+	sets   int
 }
 
 func newKeyring() *keyring { return &keyring{items: map[string]string{}} }
@@ -32,8 +36,8 @@ func newKeyring() *keyring { return &keyring{items: map[string]string{}} }
 func (k *keyring) Get(service, account string) (string, error) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	if k.unusable {
-		return "", secret.ErrNoKeyring
+	if k.getErr != nil {
+		return "", k.getErr
 	}
 	s, ok := k.items[service+"\x00"+account]
 	if !ok {
@@ -45,9 +49,7 @@ func (k *keyring) Get(service, account string) (string, error) {
 func (k *keyring) Set(service, account, s string) error {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	if k.unusable {
-		return secret.ErrNoKeyring
-	}
+	k.sets++
 	k.items[service+"\x00"+account] = s
 	return nil
 }
@@ -118,10 +120,16 @@ func secretKey(name string) object.Key {
 
 func set(t *testing.T, v *secret.Values, name, key, val string) error {
 	t.Helper()
-	return v.Set(t.Context(), secret.SetRequest{
+	return v.Set(t.Context(), setRequest(name, key, val))
+}
+
+// setRequest returns the request of the agent of alice to write val to key
+// of the Secret name.
+func setRequest(name, key, val string) secret.SetRequest {
+	return secret.SetRequest{
 		Secret: secretKey(name), Key: key, Value: secret.NewValue([]byte(val)),
 		Principal: principal.Agent("alice"), Surface: principal.CLI,
-	})
+	}
 }
 
 func mustSet(t *testing.T, v *secret.Values, name, key, val string) {
@@ -452,5 +460,74 @@ func TestAValuePrintsAndLogsRedacted(t *testing.T) {
 	}
 	if !strings.Contains(b.String(), "[REDACTED]") {
 		t.Errorf("no [REDACTED] in %s", b.String())
+	}
+}
+
+func TestAKeyringThatCannotBeReadIsNeverWritten(t *testing.T) {
+	t.Parallel()
+	kr := newKeyring()
+	kr.getErr = errors.New("the keychain is locked")
+	e := newEnv(t, kr)
+	e.secret("tg", map[string]any{})
+	if err := e.values().Set(t.Context(), setRequest("tg", "", "v")); err != nil {
+		t.Fatalf("Set: %v", err)
+	}
+	if kr.sets != 0 {
+		t.Errorf("the keyring was written %d times after it could not be read", kr.sets)
+	}
+	if _, err := os.Stat(filepath.Join(e.dir, secret.KeyFile)); err != nil {
+		t.Errorf("the key is not in the key file: %v", err)
+	}
+}
+
+func TestNoKeyIsMadeForValuesWhoseKeyIsUnknown(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, newKeyring())
+	e.secret("tg", map[string]any{})
+	rec, err := e.store.Get(t.Context(), object.Key{APIVersion: kinds.APIVersion, Kind: kinds.Secret, Name: "tg"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Values the store holds without saying where their key is.
+	err = e.store.Tx(t.Context(), func(tx *store.Tx) error {
+		return tx.SetSealedSecretValue(t.Context(), rec.Object.Metadata.UID, "value", []byte("sealed elsewhere"))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = e.values().Set(t.Context(), setRequest("tg", "", "v"))
+	if _, ok := errors.AsType[*secret.KeyError](err); !ok || !strings.Contains(err.Error(), "no new key is made") {
+		t.Errorf("Set = %v, want a KeyError that makes no new key", err)
+	}
+	if place, _ := e.store.SecretKeyPlace(t.Context()); place != "" {
+		t.Errorf("the store records a key at %q", place)
+	}
+}
+
+func TestTheAuditEntryOfAValueNamesTheNamespaceOfItsSecret(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, newKeyring())
+	e.secret("tg", map[string]any{})
+	// A request without a namespace is in the default one.
+	mustSet(t, e.values(), "tg", "", "v")
+	r := setRequest("tg", "", "w")
+	r.Secret.Namespace = object.DefaultNamespace
+	if err := e.values().Set(t.Context(), r); err != nil {
+		t.Fatalf("Set: %v", err)
+	}
+	var b bytes.Buffer
+	if err := e.store.ExportAudit(t.Context(), &b, store.AuditFilter{}); err != nil {
+		t.Fatal(err)
+	}
+	var namespaces []string
+	for line := range strings.Lines(b.String()) {
+		var en store.AuditEntry
+		if err := value.Unmarshal([]byte(line), &en); err != nil {
+			t.Fatal(err)
+		}
+		namespaces = append(namespaces, en.Target.Namespace)
+	}
+	if !slices.Equal(namespaces, []string{object.DefaultNamespace, object.DefaultNamespace}) {
+		t.Errorf("audit targets in namespaces %q, want both in %s", namespaces, object.DefaultNamespace)
 	}
 }

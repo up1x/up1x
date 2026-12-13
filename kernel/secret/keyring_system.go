@@ -21,6 +21,9 @@ func (systemKeyring) Get(service, account string) (string, error) {
 	if errors.Is(err, keyring.ErrNotFound) {
 		return "", ErrNotInKeyring
 	}
+	if errors.Is(err, keyring.ErrUnsupportedPlatform) {
+		return "", ErrNoKeyring
+	}
 	if err != nil {
 		return "", fmt.Errorf("read the keyring: %w", err)
 	}

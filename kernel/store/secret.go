@@ -83,3 +83,15 @@ func (s *Store) SealedSecretValue(ctx context.Context, uid, key string) ([]byte,
 	}
 	return sealed, nil
 }
+
+// HasSecretValues reports whether the store holds a value of any Secret.
+func (s *Store) HasSecretValues(ctx context.Context) (bool, error) {
+	var has bool
+	err := s.view(ctx, func(tx *sql.Tx) error {
+		return tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM secret_values)`).Scan(&has)
+	})
+	if err != nil {
+		return false, fmt.Errorf("look for values of secrets: %w", err)
+	}
+	return has, nil
+}

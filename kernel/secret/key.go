@@ -72,8 +72,11 @@ type KeyError struct {
 
 func (e *KeyError) Error() string {
 	where := "keyring item " + KeyringService(e.Store)
-	if e.Place == PlaceFile {
+	switch e.Place {
+	case PlaceFile:
 		where = "key file " + e.Path
+	case "":
+		where = "keyring or the key file"
 	}
 	return fmt.Sprintf("the key of store %s cannot be read from the %s: %v; values of Secrets cannot be opened without it, and no new key is made in its place",
 		e.Store, where, e.Err)
@@ -172,23 +175,23 @@ func (v *Values) keyFromFile() ([]byte, error) {
 // there when the store was not told, is taken instead.
 func (v *Values) makeKey(ctx context.Context) ([]byte, error) {
 	id := v.opts.Store.ID()
-	key, place, err := v.leftKey()
+	left, err := v.leftKey()
 	if err != nil {
 		return nil, err
 	}
+	key, place := left.key, left.place
 	if key == nil {
-		key = make([]byte, keySize)
-		if _, err := rand.Read(key); err != nil {
+		// Values sealed with a key the store lost track of cannot be
+		// opened with a new one, so none is made.
+		has, err := v.opts.Store.HasSecretValues(ctx)
+		if err != nil {
 			return nil, fmt.Errorf("make the key of store %s: %w", id, err)
 		}
-		place = PlaceKeyring
-		if kerr := v.opts.Keyring.Set(KeyringService(id), keyringAccount, encodeKey(key)); kerr != nil {
-			place = PlaceFile
-			if err := writeKeyFile(v.opts.Dir, key); err != nil {
-				return nil, fmt.Errorf("make the key of store %s: the keyring cannot hold it (%w), nor the key file: %w", id, kerr, err)
-			}
-			v.opts.Logger.WarnContext(ctx, "the keyring cannot hold the key of the store; it is in the key file",
-				"path", filepath.Join(v.opts.Dir, KeyFile), "error", kerr)
+		if has {
+			return nil, &KeyError{Store: id, Err: errors.New("the store holds values of Secrets but does not say where their key is")}
+		}
+		if key, place, err = v.newKey(ctx, left.keyringErr); err != nil {
+			return nil, fmt.Errorf("make the key of store %s: %w", id, err)
 		}
 	}
 	if err := v.opts.Store.SetSecretKeyPlace(ctx, place); err != nil {
@@ -197,19 +200,63 @@ func (v *Values) makeKey(ctx context.Context) ([]byte, error) {
 	return key, nil
 }
 
+// newKey makes a new key and puts it in the keyring or, when the keyring
+// cannot hold it, in the key file. keyringErr is why the keyring could not
+// be read, if it could not: then the keyring is not written, so a key
+// that may be in it is never overwritten.
+func (v *Values) newKey(ctx context.Context, keyringErr error) ([]byte, string, error) {
+	key := make([]byte, keySize)
+	if _, err := rand.Read(key); err != nil {
+		return nil, "", err
+	}
+	if keyringErr == nil {
+		keyringErr = v.opts.Keyring.Set(KeyringService(v.opts.Store.ID()), keyringAccount, encodeKey(key))
+		if keyringErr == nil {
+			return key, PlaceKeyring, nil
+		}
+	}
+	if err := writeKeyFile(v.opts.Dir, key); err != nil {
+		return nil, "", fmt.Errorf("the keyring cannot hold it (%w), nor the key file: %w", keyringErr, err)
+	}
+	v.opts.Logger.WarnContext(ctx, "the keyring cannot hold the key of the store; it is in the key file",
+		"path", filepath.Join(v.opts.Dir, KeyFile), "error", keyringErr)
+	return key, PlaceFile, nil
+}
+
+// leftover is what leftKey finds.
+type leftover struct {
+	// key is a key of this store already in place, or nil, and place
+	// where it is.
+	key   []byte
+	place string
+	// keyringErr is why the keyring could not be read, other than that it
+	// holds no such item.
+	keyringErr error
+}
+
 // leftKey returns a key of this store that is already in the keyring or
-// the key file, and where it is, or nil when there is none.
-func (v *Values) leftKey() ([]byte, string, error) {
-	if _, err := v.opts.Keyring.Get(KeyringService(v.opts.Store.ID()), keyringAccount); err == nil {
+// the key file, and where it is.
+//
+// A keyring that fails for another reason than holding no such item, such
+// as a locked keychain or a Secret Service that does not answer, may still
+// hold a key, so it is never written afterwards: keyringErr says why.
+func (v *Values) leftKey() (leftover, error) {
+	var left leftover
+	_, err := v.opts.Keyring.Get(KeyringService(v.opts.Store.ID()), keyringAccount)
+	switch {
+	case err == nil:
 		key, err := v.keyFromKeyring()
-		return key, PlaceKeyring, err
+		return leftover{key: key, place: PlaceKeyring}, err
+	case errors.Is(err, ErrNotInKeyring):
+	default:
+		left.keyringErr = err
 	}
 	_, found, err := StatKeyFile(v.opts.Dir)
 	if err != nil || found {
 		key, err := v.keyFromFile()
-		return key, PlaceFile, err
+		return leftover{key: key, place: PlaceFile}, err
 	}
-	return nil, "", nil
+	return left, nil
 }
 
 // writeKeyFile writes key to a new key file in dir that only the user can

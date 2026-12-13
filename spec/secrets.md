@@ -65,7 +65,13 @@ Go build tag `nokeyring` never uses the keyring.
 The store records where the key went, `keyring` or `file`, and the
 kernel reads it from there only. A key already in the keyring item or the
 key file of the store when the first key would be made, left there by an
-earlier run, is taken instead of a new one.
+earlier run, is taken instead of a new one. A keyring that fails to read
+for another reason than holding no such item, such as a locked keychain
+or a Secret Service that does not answer, is never written: the new key
+goes to the key file, so a key that may be in the keyring is never
+overwritten. No key is made for a store that already holds values but
+does not record where their key is; that fails with
+`SecretKeyUnavailable`.
 
 A key file that is not a regular file, or whose mode lets the group or
 others read or write it, is refused. A key that cannot be read, from a
