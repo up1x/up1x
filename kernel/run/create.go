@@ -1,0 +1,424 @@
+package run
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	jsonv2 "encoding/json/v2"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/up1x/up1x/kernel/catalog"
+	"github.com/up1x/up1x/kernel/ids"
+	"github.com/up1x/up1x/kernel/jcs"
+	"github.com/up1x/up1x/kernel/kinds"
+	"github.com/up1x/up1x/kernel/object"
+	"github.com/up1x/up1x/kernel/principal"
+	"github.com/up1x/up1x/kernel/render"
+	"github.com/up1x/up1x/kernel/schema"
+	"github.com/up1x/up1x/kernel/store"
+	"github.com/up1x/up1x/kernel/value"
+)
+
+// MaxDepth is the deepest a Run may be.
+const MaxDepth = 5
+
+// MaxKeyLen is the longest an idempotency key may be, in characters.
+const MaxKeyLen = 255
+
+// Labels that index Runs in the store.
+const (
+	// LabelTarget holds the UID of the target of a Run.
+	LabelTarget = "up1x.dev/target"
+	// LabelDedup holds the hash of the scope within which a Run with an
+	// idempotency key is the same Run: its target, action, key and the
+	// namespace of the key.
+	LabelDedup = "up1x.dev/dedup"
+	// LabelRetention is RetentionShort on a Run of an action whose effect
+	// is none or read.
+	LabelRetention = "up1x.dev/retention"
+	// RetentionShort marks a Run that is kept only for a short time once it
+	// succeeds.
+	RetentionShort = "short"
+)
+
+// Request asks for a Run.
+type Request struct {
+	// Target is the record of the target, and Render its rendering as of
+	// now. RenderErr is the error of a rendering that failed, with Render
+	// nil.
+	Target    store.Record
+	Render    *render.Result
+	RenderErr error
+	// Action is the name of an action of the kind of the target, or of an
+	// action of an Interface that the kind implements.
+	Action string
+	Inputs map[string]any
+	DryRun bool
+	// Key is an idempotency key that the caller gave. Internal is one that
+	// the kernel chose: converge/<uid>/<generation>, or <parentRun>/<id> for
+	// a child. At most one of them is set.
+	Key      string
+	Internal string
+	// Principal is the origin principal, CreatedBy who creates the Run, and
+	// Surface the surface.
+	Principal  principal.Principal
+	CreatedBy  string
+	Surface    principal.Surface
+	OnBehalfOf string
+	ParentRun  string
+	RetryOf    string
+	CausedBy   *kinds.CausedBy
+	// Depth is the depth of the Run; ChildDepth gives that of a child.
+	Depth int
+	// Direct reports a Run that a caller asks for through the API, which
+	// may not run the delete or the adopt of the lifecycle.
+	Direct bool
+	// PolicyDigest is the digest of the set of Policies.
+	PolicyDigest string
+}
+
+// ChildDepth returns the depth of a child of a Run at depth parent. A child
+// that maps an action of a Composition onto its children is as deep as its
+// parent.
+func ChildDepth(parent int, composition bool) int {
+	if composition {
+		return parent
+	}
+	return parent + 1
+}
+
+// Created is the Run that Create returns.
+type Created struct {
+	Record store.Record
+	Spec   kinds.RunSpec
+	Status kinds.RunStatus
+	// Existing reports a Run that was already there, which the idempotency
+	// key of the request matched.
+	Existing bool
+}
+
+// Create returns the Run that req asks for. It writes a new Run, Pending,
+// within tx, unless the idempotency key of req matches one already there,
+// which it then returns as it is.
+func Create(ctx context.Context, tx *store.Tx, req Request) (Created, error) {
+	if req.RenderErr != nil {
+		if isNotReady(req.RenderErr) {
+			return Created{}, errorf(CodeInvalidInput, render.ReasonRefsNotReady, "%s cannot run yet: %v", describe(req.Target), req.RenderErr)
+		}
+		return Created{}, errorf(CodeInvalidInput, ReasonInvalidSpec, "%s does not render: %v", describe(req.Target), req.RenderErr)
+	}
+	if req.Render == nil {
+		return Created{}, errors.New("create run: the target has no rendering")
+	}
+	if req.Depth > MaxDepth {
+		return Created{}, errorf(CodeDenied, ReasonDepthExceeded, "a Run may be at most %d deep; this one would be %d", MaxDepth, req.Depth)
+	}
+	if req.Key != "" && req.Internal != "" {
+		return Created{}, errors.New("create run: both a key of the caller and an internal key")
+	}
+	key := req.Key + req.Internal
+	if n := len([]rune(key)); n > MaxKeyLen {
+		return Created{}, errorf(CodeInvalidInput, ReasonInvalidKey, "an idempotency key is at most %d characters; this one has %d", MaxKeyLen, n)
+	}
+	if err := principal.CheckCreatedBy(req.CreatedBy); err != nil {
+		return Created{}, fmt.Errorf("create run: %w", err)
+	}
+	k := req.Render.Kind
+	action, impl, err := resolveAction(k, req.Action)
+	if err != nil {
+		return Created{}, err
+	}
+	var lc kinds.Lifecycle
+	if k.Spec != nil {
+		lc = k.Spec.Lifecycle
+	}
+	if req.Direct && (action == lc.Delete || action == lc.Adopt) {
+		return Created{}, errorf(CodeDenied, ReasonLifecycleAction, "%s of %s is run by deleting or adopting the object, not directly", action, k.Name())
+	}
+	info, ok := req.Render.Actions[action]
+	if !ok {
+		return Created{}, errorf(CodeInvalidInput, ReasonUnknownAction, "%s has no action %s", k.Name(), action)
+	}
+	inputs, err := checkInputs(req.Render.Inputs(action), req.Inputs)
+	if err != nil {
+		return Created{}, err
+	}
+	spec := kinds.RunSpec{
+		Target:         kinds.ObjectRef{APIVersion: req.Target.Object.APIVersion, Kind: req.Target.Object.Kind, Name: req.Target.Object.Metadata.Name},
+		TargetUID:      req.Target.Object.Metadata.UID,
+		Action:         action,
+		Implements:     impl,
+		Inputs:         inputs,
+		DryRun:         req.DryRun,
+		IdempotencyKey: key,
+		Principal:      req.Principal.String(),
+		CreatedBy:      req.CreatedBy,
+		Surface:        string(req.Surface),
+		OnBehalfOf:     req.OnBehalfOf,
+		ParentRun:      req.ParentRun,
+		RetryOf:        req.RetryOf,
+		CausedBy:       req.CausedBy,
+		Depth:          req.Depth,
+	}
+	subject, err := SubjectOf(req.Target, req.Render, action, inputs, req.PolicyDigest)
+	if err != nil {
+		return Created{}, err
+	}
+	digest, err := subject.Digest()
+	if err != nil {
+		return Created{}, err
+	}
+	var dedup string
+	if key != "" && !req.DryRun && !readOnly(info.Traits) {
+		dedup = dedupHash(req, spec)
+		found, ok, err := existing(ctx, tx, req, spec, dedup)
+		if err != nil || ok {
+			return found, err
+		}
+	}
+	name := ids.New()
+	if spec.IdempotencyKey == "" {
+		// A Run without a key is its own: its key is its name.
+		spec.IdempotencyKey = name
+	}
+	status := kinds.RunStatus{Phase: kinds.PhasePending, Attempt: 1, Digest: digest}
+	rec, err := encodeRun(name, spec, status, dedup, readOnly(info.Traits))
+	if err != nil {
+		return Created{}, err
+	}
+	rec, err = tx.Create(ctx, rec, nil)
+	if err != nil {
+		return Created{}, fmt.Errorf("create run: %w", err)
+	}
+	return Created{Record: rec, Spec: spec, Status: status}, nil
+}
+
+func isNotReady(err error) bool {
+	_, ok := errors.AsType[*render.NotReadyError](err)
+	return ok
+}
+
+// resolveAction returns the action of k that name names, and the action of
+// an Interface it implements when name is that of the Interface.
+func resolveAction(k *catalog.Kind, name string) (string, *kinds.RunImplements, error) {
+	var own string
+	if k.Action(name) != nil {
+		own = name
+	}
+	var impl *kinds.RunImplements
+	for _, im := range k.Implementations() {
+		for ia, a := range im.Actions {
+			if own != "" && a == own && impl == nil {
+				impl = &kinds.RunImplements{Interface: interfaceName(im.Interface), Action: ia}
+			}
+			if own == "" && ia == name {
+				if impl != nil {
+					return "", nil, errorf(CodeInvalidInput, ReasonUnknownAction, "%s implements action %s of more than one Interface; name the action of the kind", k.Name(), name)
+				}
+				impl = &kinds.RunImplements{Interface: interfaceName(im.Interface), Action: ia}
+				own = a
+			}
+		}
+	}
+	if own == "" {
+		return "", nil, errorf(CodeInvalidInput, ReasonUnknownAction, "%s has no action %s", k.Name(), name)
+	}
+	return own, impl, nil
+}
+
+func interfaceName(k *catalog.Kind) string {
+	return k.Group + "/" + k.Version
+}
+
+// checkInputs checks inputs against s and fills in the defaults of s. An
+// empty map is the same as none.
+func checkInputs(s *schema.Schema, inputs map[string]any) (map[string]any, error) {
+	if len(inputs) == 0 {
+		inputs = nil
+	}
+	if s == nil {
+		if inputs != nil {
+			return nil, errorf(CodeInvalidInput, ReasonInvalidInputs, "the action takes no inputs")
+		}
+		return nil, nil
+	}
+	var v any = map[string]any{}
+	if inputs != nil {
+		v = inputs
+	}
+	if err := s.Validate(v); err != nil {
+		return nil, errorf(CodeInvalidInput, ReasonInvalidInputs, "%v", err)
+	}
+	out, _ := s.Normalize(v, nil).(map[string]any)
+	if len(out) == 0 {
+		return nil, nil
+	}
+	return out, nil
+}
+
+// readOnly reports whether a Run of an action with traits t is never
+// matched by its idempotency key.
+func readOnly(t kinds.Traits) bool {
+	return t.Effect == kinds.EffectRead || t.Effect == kinds.EffectNone
+}
+
+// dedupHash returns the hash of the scope of the idempotency key of req. A
+// key of a caller lives in the namespace of the origin principal; an
+// internal key in a namespace that no key of a caller can enter.
+func dedupHash(req Request, spec kinds.RunSpec) string {
+	ns := "caller\x00" + spec.Principal
+	if req.Internal != "" {
+		ns = "internal"
+	}
+	h := sha256.Sum256([]byte(strings.Join([]string{ns, spec.TargetUID, spec.Action, spec.IdempotencyKey}, "\x00")))
+	return hex.EncodeToString(h[:])[:40]
+}
+
+// existing returns the Run that the idempotency key of req matches, if any.
+// A child of the same parent is replayed whatever its phase; another Run is
+// returned unless it ended other than Succeeded. A Run with other inputs is
+// a conflict.
+func existing(ctx context.Context, tx *store.Tx, req Request, spec kinds.RunSpec, dedup string) (Created, bool, error) {
+	page, err := tx.List(ctx, store.ListOptions{APIVersion: kinds.APIVersion, Kind: kinds.Run, Labels: map[string]string{LabelDedup: dedup}})
+	if err != nil {
+		return Created{}, false, fmt.Errorf("find run by idempotency key: %w", err)
+	}
+	replay := req.ParentRun != "" && strings.HasPrefix(req.Internal, req.ParentRun+"/")
+	var best *Created
+	for _, rec := range page.Items {
+		c, err := Decode(rec)
+		if err != nil {
+			return Created{}, false, err
+		}
+		if c.Spec.DryRun {
+			continue
+		}
+		if !replay && c.Status.Phase.Final() && c.Status.Phase != kinds.PhaseSucceeded {
+			continue
+		}
+		if best == nil || c.Record.Object.Metadata.Name > best.Record.Object.Metadata.Name {
+			best = &c
+		}
+	}
+	if best == nil {
+		return Created{}, false, nil
+	}
+	same, err := sameInputs(best.Spec.Inputs, spec.Inputs)
+	if err != nil {
+		return Created{}, false, err
+	}
+	if !same {
+		return Created{}, false, errorf(CodeConflict, ReasonInputsChanged, "idempotency key %q belongs to Run %s, which has other inputs", spec.IdempotencyKey, best.Record.Object.Metadata.Name)
+	}
+	best.Existing = true
+	return *best, true, nil
+}
+
+func sameInputs(a, b map[string]any) (bool, error) {
+	da, err := jcs.Digest(nilIfEmpty(a))
+	if err != nil {
+		return false, fmt.Errorf("digest inputs: %w", err)
+	}
+	db, err := jcs.Digest(nilIfEmpty(b))
+	if err != nil {
+		return false, fmt.Errorf("digest inputs: %w", err)
+	}
+	return da == db, nil
+}
+
+func nilIfEmpty(m map[string]any) any {
+	if len(m) == 0 {
+		return nil
+	}
+	return m
+}
+
+// SubjectOf returns what the digest of a Run of action with inputs on the
+// target rec, rendered as res, covers.
+func SubjectOf(rec store.Record, res *render.Result, action string, inputs map[string]any, policyDigest string) (Subject, error) {
+	info, ok := res.Actions[action]
+	if !ok {
+		return Subject{}, errorf(CodeInvalidInput, ReasonUnknownAction, "%s has no action %s", res.Kind.Name(), action)
+	}
+	s := Subject{
+		TargetUID:       rec.Object.Metadata.UID,
+		Action:          action,
+		Inputs:          inputs,
+		Effective:       res.Spec,
+		Labels:          res.Labels,
+		Annotations:     res.Annotations,
+		APIContribution: res.APIContribution,
+		Refs:            refsOf(res.Rendered),
+		Traits:          info.Traits,
+		TimeoutMs:       info.TimeoutMs,
+		SchemaVersion:   res.Kind.APIVersion(),
+		SchemaDigest:    res.Kind.SchemaDigest,
+		PolicyDigest:    policyDigest,
+	}
+	for _, c := range res.Children {
+		if s.Composed == nil {
+			s.Composed = map[string]string{}
+		}
+		s.Composed[c.ID] = c.Result.Digest
+	}
+	if res.Kind.Package != nil {
+		s.PluginDigest = res.Kind.Package.Digest
+	}
+	return s, nil
+}
+
+func describe(rec store.Record) string {
+	return rec.Object.Kind + " " + rec.Object.Metadata.Name
+}
+
+// encodeRun returns the record of a new Run.
+func encodeRun(name string, spec kinds.RunSpec, status kinds.RunStatus, dedup string, short bool) (store.Record, error) {
+	s, err := toMap(spec)
+	if err != nil {
+		return store.Record{}, err
+	}
+	st, err := toMap(status)
+	if err != nil {
+		return store.Record{}, err
+	}
+	labels := map[string]string{LabelTarget: spec.TargetUID}
+	if dedup != "" {
+		labels[LabelDedup] = dedup
+	}
+	if short {
+		labels[LabelRetention] = RetentionShort
+	}
+	obj := object.Object{
+		APIVersion: kinds.APIVersion, Kind: kinds.Run,
+		Metadata: object.Meta{Name: name, Labels: labels},
+		Spec:     s, Status: st,
+	}
+	return store.Record{Object: obj, Effective: s}, nil
+}
+
+// Decode returns the Run that rec holds.
+func Decode(rec store.Record) (Created, error) {
+	c := Created{Record: rec}
+	if err := value.UnmarshalValue(value.Clone(rec.Object.Spec), &c.Spec); err != nil {
+		return Created{}, fmt.Errorf("read run %s: %w", rec.Object.Metadata.Name, err)
+	}
+	if err := value.UnmarshalValue(value.Clone(rec.Object.Status), &c.Status); err != nil {
+		return Created{}, fmt.Errorf("read run %s: %w", rec.Object.Metadata.Name, err)
+	}
+	return c, nil
+}
+
+func toMap(v any) (map[string]any, error) {
+	data, err := jsonv2.Marshal(v)
+	if err != nil {
+		return nil, fmt.Errorf("encode: %w", err)
+	}
+	m, err := value.Decode(data)
+	if err != nil {
+		return nil, fmt.Errorf("encode: %w", err)
+	}
+	out, _ := m.(map[string]any)
+	return out, nil
+}

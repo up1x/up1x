@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Input",
+  "description": "The spec and status of an Input, as the kernel writes them. An Input asks a person for an answer that a Run waits for, such as an approval. It is never declared in a file.",
+  "type": "object",
+  "properties": {
+    "spec": {
+      "type": "object",
+      "properties": {
+        "runRef": { "type": "string", "description": "The name of the Run that waits for the Input." },
+        "type": { "enum": ["approval", "text", "choice", "secret"] },
+        "policies": { "type": "array", "items": { "type": "string" }, "description": "The Policies whose require made the Input; empty for a default obligation." },
+        "prompt": { "type": "string" },
+        "schema": { "type": "object", "description": "The JSON Schema of the answer, for text and choice." },
+        "from": { "type": "array", "items": { "type": "string", "pattern": "^(user|group):.+$" } },
+        "quorum": { "type": "integer", "minimum": 1 },
+        "selfApprove": { "type": "boolean" },
+        "plan": { "type": "object", "description": "What an approval is about: the plan of a dry-run, as plan.schema.json describes it, or the summary of intent the kernel writes for an action that has no dry-run." },
+        "digest": { "type": "string", "description": "Binds the Input to the digest of its Run and to its plan." },
+        "expiresAt": { "type": "string" }
+      },
+      "required": ["runRef", "type", "policies", "selfApprove", "digest", "expiresAt"]
+    },
+    "status": {
+      "type": "object",
+      "properties": {
+        "phase": { "enum": ["Pending", "Satisfied", "Rejected", "Expired", "Stale"] },
+        "answers": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "by": { "type": "string" },
+              "value": { "type": "string" },
+              "at": { "type": "string" },
+              "surface": { "type": "string" },
+              "selfApproved": { "type": "boolean" }
+            },
+            "required": ["by", "value", "at", "surface"]
+          }
+        }
+      },
+      "required": ["phase"]
+    }
+  }
+}
