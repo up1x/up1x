@@ -40,16 +40,8 @@ type InitializeParams struct {
 type InitializeResult struct {
 	ProtocolVersion string       `json:"protocolVersion"`
 	Capabilities    Capabilities `json:"capabilities,omitzero"`
-	Roles           Roles        `json:"roles"`
+	Roles           kinds.Roles  `json:"roles"`
 	Plugin          Info         `json:"plugin"`
-}
-
-// Roles is what a plugin says it serves.
-type Roles struct {
-	Kinds       []string `json:"kinds,omitzero"`
-	Actions     bool     `json:"actions,omitzero"`
-	Controllers []string `json:"controllers,omitzero"`
-	Sources     []string `json:"sources,omitzero"`
 }
 
 // Info names a plugin and its version.
