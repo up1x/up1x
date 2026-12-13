@@ -295,3 +295,22 @@ func TestLockedOfficialSourceNeedsTheSameConfiguration(t *testing.T) {
 		}
 	}
 }
+
+func TestAddingASpecSchemaChangesTheSchemaDigest(t *testing.T) {
+	t.Parallel()
+	top, root := newWorkspace(t)
+	// Person is a data kind whose Definition writes no schema.
+	before := compute(t, top, root)
+	def := workspaceFiles(defaultOrder)["pkgs/data/defs/person.yaml"]
+	writeTree(t, top, map[string]string{"pkgs/data/defs/person.yaml": strings.Replace(def, "versions: [{ name: v1 }]",
+		"versions: [{ name: v1, schema: { spec: { type: object, properties: { email: { type: string } } } } }]", 1)})
+	after := compute(t, top, root)
+	var got []string
+	for _, c := range lock.Diff(before, after) {
+		got = append(got, c.Package+" "+c.Definition+" "+c.Field)
+	}
+	want := []string{"data  digest", "data people.data.example.com schema"}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("changes (-want +got):\n%s", diff)
+	}
+}

@@ -193,6 +193,49 @@ func (m *memory) put(t *testing.T, kind, name string, outputs map[string]any) {
 	m.objects[ref(k, name)] = render.Target{Object: obj, Digest: "sha256:" + name}
 }
 
+// readyTrue is a status condition Ready=True.
+var readyTrue = map[string]any{"type": "Ready", "status": "True"}
+
+// putChild adds an object of the kind written group/Kind named name, a
+// child of the object with the UID uid-shop, with the outputs, which may be
+// nil, and the conditions.
+func (m *memory) putChild(t *testing.T, kind, name string, outputs map[string]any, conditions ...map[string]any) {
+	t.Helper()
+	k, err := m.cat.Kind(kind)
+	if err != nil {
+		t.Fatal(err)
+	}
+	obj := object.Object{APIVersion: k.APIVersion(), Kind: k.Names.Kind, Metadata: object.Meta{
+		Name: name, UID: "uid-" + name,
+		OwnerReferences: []object.OwnerReference{{UID: "uid-shop"}},
+	}}
+	status := map[string]any{}
+	if outputs != nil {
+		status["outputs"] = outputs
+	}
+	if len(conditions) > 0 {
+		list := make([]any, len(conditions))
+		for i, c := range conditions {
+			list[i] = c
+		}
+		status["conditions"] = list
+	}
+	obj.Status = status
+	m.objects[ref(k, name)] = render.Target{Object: obj, Digest: "sha256:" + name}
+}
+
+// putRendered adds an object of the kind written group/Kind named name
+// that has been rendered with what its actions are.
+func (m *memory) putRendered(t *testing.T, kind, name string, actions map[string]render.Action) {
+	t.Helper()
+	k, err := m.cat.Kind(kind)
+	if err != nil {
+		t.Fatal(err)
+	}
+	obj := object.Object{APIVersion: k.APIVersion(), Kind: k.Names.Kind, Metadata: object.Meta{Name: name, UID: "uid-" + name}}
+	m.objects[ref(k, name)] = render.Target{Object: obj, Digest: "sha256:" + name, Actions: actions}
+}
+
 func ref(k *catalog.Kind, name string) render.ObjectRef {
 	return render.ObjectRef{APIVersion: k.APIVersion(), Kind: k.Names.Kind, Name: name}
 }

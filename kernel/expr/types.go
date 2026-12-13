@@ -297,12 +297,17 @@ func (p *provider) project() *types.Type {
 
 // object returns the type of an object whose spec spec and status.outputs
 // outputs describe, named after prefix. Without status it is the type of an
-// object with its effective spec only.
-func (p *provider) object(prefix string, spec, outputs *schema.Schema, status bool) *types.Type {
+// object with its effective spec only. Without labels its metadata has its
+// name and UID only, and not its labels and annotations.
+func (p *provider) object(prefix string, spec, outputs *schema.Schema, status, labels bool) *types.Type {
+	meta := p.refMetadata()
+	if labels {
+		meta = p.metadata()
+	}
 	fields := map[string]*types.Type{
 		"apiVersion": types.StringType,
 		"kind":       types.StringType,
-		"metadata":   p.metadata(),
+		"metadata":   meta,
 		"spec":       p.schemaType(prefix+".spec", spec),
 	}
 	if status {

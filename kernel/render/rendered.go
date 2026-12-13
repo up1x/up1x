@@ -33,6 +33,19 @@ type Rendered struct {
 	// in its templates first, sorted by key, then through its fields with
 	// x-up1x-ref, in the order of the fields.
 	References []Reference `json:"refs,omitzero"`
+
+	// For a Composition:
+
+	// StableDigest is the digest of the effective spec with each value
+	// that a child reads from another child not known yet: outputs that
+	// children write later do not change it.
+	StableDigest string `json:"stableDigest,omitzero"`
+	// Lifecycle holds the traits of the converge and the delete of the
+	// Composition, which its children derive, by step: converge, delete.
+	Lifecycle map[string]kinds.Traits `json:"lifecycle,omitzero"`
+	// Composed lists the objects that the Composition renders for its
+	// children, in the order of its compose list.
+	Composed []ChildEntry `json:"composed,omitzero"`
 }
 
 // Entry is a label or an annotation with its origin.
@@ -104,9 +117,11 @@ type Reference struct {
 }
 
 // Write sets the effective spec of rec, what the kernel derives from it,
-// and what its rendering depends on, from res. For an object of a data
-// kind it sets the status as well, with now as the time of a change of its
-// condition Ready.
+// and what its rendering depends on, from res, and for a Composition the
+// digests of the effective specs of its children. For an object of a kind
+// that the kernel owns it sets the status as well, with now as the time of
+// a change of its condition Ready. The records of the children are written
+// with the Results of the children.
 func (res *Result) Write(rec *store.Record, now time.Time) error {
 	data, err := jsonv2.Marshal(res.Rendered)
 	if err != nil {
@@ -122,8 +137,15 @@ func (res *Result) Write(rec *store.Record, now time.Time) error {
 	for _, d := range res.DependsOn {
 		rec.DependsOn = append(rec.DependsOn, d.Key())
 	}
-	if res.Data != nil {
-		rec.Object.Status = res.Data.Status(rec.Object.Status, now)
+	if res.Status != nil {
+		rec.Object.Status = res.Status.Apply(rec.Object.Status, now)
+	}
+	rec.Composed = nil
+	for _, c := range res.Children {
+		if rec.Composed == nil {
+			rec.Composed = map[string]string{}
+		}
+		rec.Composed[c.ID] = c.Result.Digest
 	}
 	return nil
 }

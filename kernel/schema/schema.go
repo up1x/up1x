@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
 
@@ -18,6 +19,9 @@ type Schema struct {
 	compiled *jsonschema.Schema
 	// doc indexes the schema as written.
 	doc *document
+	// place says which schemas Nodes see, found when it is first needed.
+	placeOnce sync.Once
+	place     *placement
 }
 
 // Problem is one thing wrong with a schema or with a value.

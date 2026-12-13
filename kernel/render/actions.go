@@ -1,6 +1,7 @@
 package render
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"time"
@@ -15,24 +16,16 @@ func selfValue(meta map[string]any, apiVersion, kind string, spec map[string]any
 	return map[string]any{"apiVersion": apiVersion, "kind": kind, "metadata": meta, "spec": spec}
 }
 
-// metadataValue returns the name, UID, labels and annotations of the
-// object as values, with empty maps for labels and annotations it lacks.
+// metadataValue returns the metadata of the object as self has it: its name
+// and UID.
 func (p *Prepared) metadataValue() map[string]any {
 	meta := p.in.Object.Metadata
-	labels := map[string]any{}
-	for k, v := range meta.Labels {
-		labels[k] = v
-	}
-	annotations := map[string]any{}
-	for k, v := range meta.Annotations {
-		annotations[k] = v
-	}
-	return map[string]any{"name": meta.Name, "uid": meta.UID, "labels": labels, "annotations": annotations}
+	return map[string]any{"name": meta.Name, "uid": meta.UID}
 }
 
 // actions derives the effective traits, timeout, logs and inputs schema of
 // each action of the kind for the effective spec of res.
-func (p *Prepared) actions(res *Result) error {
+func (p *Prepared) actions(ctx context.Context, res *Result) error {
 	k := p.kind
 	if len(k.Spec.Actions) == 0 {
 		return nil
@@ -43,7 +36,7 @@ func (p *Prepared) actions(res *Result) error {
 	var ps problems
 	for i := range k.Spec.Actions {
 		a := &k.Spec.Actions[i]
-		traits, err := k.Traits(a.Name, p.baseTraits(a), self)
+		traits, err := k.Traits(a.Name, p.baseTraits(ctx, res, a), self)
 		if err != nil {
 			ps.add("/spec", "%v", err)
 			continue
@@ -79,8 +72,11 @@ func (p *Prepared) actions(res *Result) error {
 }
 
 // baseTraits returns the traits of the action a as its Definition writes
-// them.
-func (p *Prepared) baseTraits(a *kinds.Action) kinds.Traits {
+// them, or, for an action of a Composition, as its calls derive them.
+func (p *Prepared) baseTraits(ctx context.Context, res *Result, a *kinds.Action) kinds.Traits {
+	if comp := p.kind.Composition(); comp != nil {
+		return p.composedTraits(ctx, res, comp, a)
+	}
 	return a.Traits.Complete()
 }
 

@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/up1x/up1x/kernel/expr"
 	"github.com/up1x/up1x/kernel/kinds"
 	"github.com/up1x/up1x/kernel/schema"
 	"github.com/up1x/up1x/kernel/yamlval"
@@ -49,6 +50,11 @@ const (
 	KeywordPrivilegeSecret = "x-up1x-privilege-secret"
 )
 
+// unplaced is the problem of a keyword of up1x, named by its %s, that is
+// written where it would not apply to every value of a field, so that the
+// kernel would not see it.
+const unplaced = "%s applies to every value of a field, so it is written in the schema of the field or in one that the field reaches through $ref or allOf; never under anyOf, oneOf, not, if, then, else, dependentSchemas, contains, propertyNames, unevaluatedItems or unevaluatedProperties, or in a $defs entry that only those reach"
+
 // refShape is how x-up1x-ref is written.
 const refShape = "x-up1x-ref is {kind: <group>/<Kind>} or {interface: <group>/v<N>, many: true|false}"
 
@@ -61,27 +67,44 @@ func (in *installer) annotations(k *Kind) {
 	for _, w := range k.schemas {
 		at := func(ptr string) yamlval.Position { return k.Definition.Position(w.ptr + ptr) }
 		for _, u := range w.schema.Uses(KeywordRef) {
+			if !w.schema.Placed(parent(u.Pointer)) {
+				in.errs.Add(at(u.Pointer), fmt.Sprintf(unplaced, KeywordRef))
+				continue
+			}
 			if msg := in.refProblem(u.Value); msg != "" {
 				in.errs.Add(at(u.Pointer), msg)
 			}
 		}
-		for _, kw := range []string{KeywordSensitive, KeywordArgs, KeywordPrivilegeScope, KeywordPrivilegeSecret} {
-			for _, u := range w.schema.Uses(kw) {
-				on, ok := u.Value.(bool)
-				if !ok {
-					in.errs.Add(at(u.Pointer), kw+" is true or false")
-					continue
-				}
-				if !on {
-					continue
-				}
-				if msg := flagProblem(w, kw, parent(u.Pointer)); msg != "" {
-					in.errs.Add(at(u.Pointer), msg)
-				}
+		for _, u := range w.schema.Uses("default") {
+			if len(expr.ReservedKeys(u.Value, "")) > 0 {
+				in.errs.Add(at(u.Pointer), fmt.Sprintf("a default never has a member named %s, which the kernel keeps for values not known yet", expr.UnknownKey))
 			}
+		}
+		for _, kw := range []string{KeywordSensitive, KeywordArgs, KeywordPrivilegeScope, KeywordPrivilegeSecret} {
+			in.flags(w, kw, at)
 		}
 		if w.role == roleInputs {
 			in.args(w, at)
+		}
+	}
+}
+
+// flags checks each use of the flag kw in the schema w: it is true or
+// false, and where it is true it is placed where the kernel sees it and
+// marks what it is meant for.
+func (in *installer) flags(w written, kw string, at func(string) yamlval.Position) {
+	for _, u := range w.schema.Uses(kw) {
+		on, ok := u.Value.(bool)
+		switch {
+		case !ok:
+			in.errs.Add(at(u.Pointer), kw+" is true or false")
+		case !on:
+		case kw != KeywordArgs && !w.schema.Placed(parent(u.Pointer)):
+			in.errs.Add(at(u.Pointer), fmt.Sprintf(unplaced, kw))
+		default:
+			if msg := flagProblem(w, kw, parent(u.Pointer)); msg != "" {
+				in.errs.Add(at(u.Pointer), msg)
+			}
 		}
 	}
 }
@@ -91,6 +114,10 @@ func (in *installer) annotations(k *Kind) {
 func flagProblem(w written, kw, ptr string) string {
 	refs := w.schema.At(ptr).Keyword(KeywordRef)
 	switch kw {
+	case KeywordSensitive:
+		if w.role == roleSpec && !slices.ContainsFunc(refs, isSecretRef) {
+			return kw + " marks a field of the spec whose value refers to the key of a Secret, so the field has x-up1x-ref: {kind: " + kinds.Group + "/" + kinds.Secret + "} as well"
+		}
 	case KeywordPrivilegeScope:
 		if len(refs) == 0 {
 			return kw + " marks a field that refers to an object, which has x-up1x-ref"

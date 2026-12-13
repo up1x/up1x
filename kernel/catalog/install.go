@@ -50,6 +50,13 @@ func Install(project *manifest.Manifest, pkgs []*packages.Package, cfg *userconf
 	for _, k := range in.c.kinds {
 		if k.Definition != nil {
 			in.annotations(k)
+		}
+	}
+	// The traits of the actions of a Composition follow from its calls,
+	// which the Interfaces it implements check.
+	in.compositions()
+	for _, k := range in.c.kinds {
+		if k.Definition != nil {
 			in.implements(k)
 		}
 	}

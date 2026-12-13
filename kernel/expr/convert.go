@@ -2,6 +2,7 @@ package expr
 
 import (
 	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"maps"
@@ -104,6 +105,11 @@ func (p *provider) native(v any, t *types.Type) (any, error) {
 }
 
 func nativeNumber(n json.Number, t *types.Type) (any, error) {
+	// Every number of the value model is exact in a 64-bit float, and an
+	// integer within ±(2^53−1).
+	if err := jcs.CheckNumber(string(n)); err != nil {
+		return nil, err
+	}
 	kind := types.DynKind
 	if t != nil {
 		// A nullable type has the kind of the type it wraps.
@@ -129,6 +135,55 @@ func nativeNumber(n json.Number, t *types.Type) (any, error) {
 		}
 		return strconv.ParseFloat(string(n), 64)
 	}
+}
+
+// errReservedKey reports a member named UnknownKey in a value that the
+// kernel did not make, which would pass for a value not known yet.
+var errReservedKey = fmt.Errorf("the member name %s is kept for values not known yet", UnknownKey)
+
+// ReservedKeys returns the JSON Pointers, within v at ptr, of the objects
+// inside v that have a member named UnknownKey. Only the kernel writes that
+// member, for values not known yet, so a value from elsewhere that has it
+// is rejected.
+func ReservedKeys(v any, ptr string) []string {
+	var out []string
+	switch val := v.(type) {
+	case map[string]any:
+		if _, ok := val[UnknownKey]; ok {
+			out = append(out, ptr)
+		}
+		for _, k := range sortedKeys(val) {
+			if k != UnknownKey {
+				out = append(out, ReservedKeys(val[k], string(jsontext.Pointer(ptr).AppendToken(k)))...)
+			}
+		}
+	case []any:
+		for i, item := range val {
+			out = append(out, ReservedKeys(item, string(jsontext.Pointer(ptr).AppendToken(strconv.Itoa(i))))...)
+		}
+	}
+	return out
+}
+
+// ContainsUnknown reports whether v, a value in the value model, is or holds
+// a value not known yet.
+func ContainsUnknown(v any) bool {
+	if _, ok := Unknown(v); ok {
+		return true
+	}
+	switch val := v.(type) {
+	case map[string]any:
+		for _, item := range val {
+			if ContainsUnknown(item) {
+				return true
+			}
+		}
+	case []any:
+		if slices.ContainsFunc(val, ContainsUnknown) {
+			return true
+		}
+	}
+	return false
 }
 
 // errUnknown is returned by fromCEL for a value that is not known yet.
@@ -204,6 +259,9 @@ func mapFromCEL(m traits.Mapper) (any, error) {
 		key, ok := k.(types.String)
 		if !ok {
 			return nil, fmt.Errorf("map key %v is not a string, as the keys of JSON objects are", k)
+		}
+		if string(key) == UnknownKey {
+			return nil, errReservedKey
 		}
 		v, err := fromCEL(m.Get(k))
 		if err != nil {

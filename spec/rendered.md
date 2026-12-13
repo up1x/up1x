@@ -50,9 +50,13 @@ A key that names no kind, or that may name several, fails render.
 
 `refs["<key>"]` gives `{apiVersion, kind, metadata: {name, uid}, status:
 {outputs}}` and nothing else of the object. While the object does not
-exist or has no `status.outputs`, the object that reads it is not ready:
+exist, has no `status.outputs`, or has outputs that hold a value not known
+yet, the object that reads it is not ready:
 its condition `Ready` is `False` with the reason `RefsNotReady`, and it is
-rendered again once the outputs are written.
+rendered again once the outputs are written. An object that is not ready
+still shows how writes through the API shaped it, as far as its
+declaration and the objects it reads or refers to show, in its
+`apiContribution`.
 
 ## References
 
@@ -88,6 +92,52 @@ renders it:
 The `lastTransitionTime` of the condition changes only when its status
 changes.
 
+## Compositions
+
+The kernel renders an object whose kind is a Composition (`owner:
+{compose: true}`) into its children, one object for each item of
+`compose`:
+
+- **Spec.** The spec of a child is the `spec` of its template, with each
+  `${...}` evaluated with the variables `self`, the parent with its
+  effective spec, and the id of each other child, which gives `{apiVersion,
+  kind, metadata: {name, uid}, status: {outputs}}` of that child. A value
+  that reads a child that does not exist yet, or the outputs of one that
+  has written none, is not known yet: it is kept as
+  `{"up1x.dev/unknown": [<attributes>]}`, render does not fail, and it is
+  not validated. The spec is then rendered as the spec of a declared
+  object is, from step 2 on, and its text is never read as a template
+  again.
+- **Name.** `metadata.name` of the template, or `<parent>-<id>`. Two
+  children with the same kind and name, or a child whose name an object
+  that is not a child of this parent already has, fail render.
+- **Labels.** The labels of the template, then those of the parent, which
+  win, then `up1x.dev/parent: <singular>/<parent>`, which the kernel adds.
+  The child has no annotations and is owned by the parent through
+  `ownerReferences`. Overlays do not target children.
+- **Writes through the API.** A parent that writes through the API shaped
+  shapes its children, and a child shapes its parent in turn.
+
+The effective spec of the parent covers those of its children: its
+`digest` is taken over `{"spec": <effective spec>, "children": {<id>:
+<digest of the child>}}`, so a change in a child alone changes the
+digest and the generation of the parent. Its `stableDigest` is the same
+with every value that a child reads from another child not known yet, so
+that outputs that children write later do not change it.
+
+The objects that the children depend on, and the children themselves,
+count as what the parent depends on.
+
+The kernel writes the status of the parent:
+
+- the condition `Ready`: `True` when `composeStatus.ready` gives `true`,
+  or, without it, when each child exists and its condition `Ready` is
+  `True`; otherwise `False` with the reason `ChildrenNotReady`.
+  `composeStatus.ready` reads each child with `status.conditions`
+  besides; a value it reads that is not known yet counts as not ready.
+- `status.outputs`: what `composeStatus.outputs` gives, an object, or no
+  outputs while a value it reads is not known yet.
+
 ## Actions
 
 For each action of the kind, render derives from the effective spec:
@@ -95,7 +145,16 @@ For each action of the kind, render derives from the effective spec:
 - **Traits:** the traits of the Definition, each unwritten one as its most
   dangerous value, made heavier by each `traitsWhen` whose `if` holds for
   `self` and then by the `traits` of the root files. They are written
-  complete.
+  complete. A `traitsWhen` whose `if` reads a value not known yet counts
+  as holding. For an action of a Composition, the traits of the
+  Definition are the heaviest of those of the actions its `calls` call,
+  each field as the heaviest, with `idempotent` and `dryRun` true only
+  when they are true for every call, made heavier by the traits it
+  writes: a call of a child has the effective traits of the action of
+  that child, and a call of a slot those of the action of the object in
+  the slot that implements the action of the Interface, or the most
+  dangerous traits when the slot is empty or that object has not been
+  rendered.
 - **Timeout:** the value of the field that `timeoutFrom.path` names, when
   it is not empty, or else the `timeout` of the action, or 5m. A value
   that is not a duration such as `10m` or `1h30m`, or that is longer than
@@ -118,10 +177,13 @@ A field is empty when the spec does not have it or its value is `null`.
 | Member | Value |
 | --- | --- |
 | `spec` | The effective spec. |
-| `digest` | `sha256:` and the hex SHA-256 of the canonical JSON (RFC 8785) of the effective spec. |
+| `digest` | `sha256:` and the hex SHA-256 of the canonical JSON (RFC 8785) of the effective spec, or, for a Composition, of the effective spec with the digests of its children. |
 | `labels`, `annotations` | Each key of the labels and annotations of the object, with the Overlays applied, mapped to `{value, origin}`. `origin` is `{fieldManager}` for a key that is declared, `{overlay, overlayOrigin}` for a key that an Overlay writes (`overlayOrigin` is `RootFile` or `API`), or `{kernel: true}` for a key that the kernel adds. An Overlay only adds labels, so a label comes from the first Overlay that writes it; an annotation comes from the last. |
 | `apiContribution` | How writes through the API shaped the object; see below. Left out when none did. |
 | `actions` | Each action of the kind mapped to `{traits, agentic, timeoutMs, logs, inputs}`: its effective traits, whether it is agentic, its timeout in milliseconds, its logs, and the JSON Schema of its inputs for an action with `inputsFrom`. |
+| `stableDigest` | For a Composition, the digest of its effective spec with the values that children read from other children not known yet. |
+| `lifecycle` | For a Composition, the traits of its `converge` and its `delete`, each the heaviest of the traits of the actions that converge and delete its children. A step that none of its children has is left out. |
+| `composed` | For a Composition, its children in the order of `compose`, each `{id, object, digest}`. |
 | `refs` | The objects that the object refers to, each `{via, key, path, object, uid, digest, missing}`: first those it reads through `refs`, by key (`via` is `refs`), then those that its fields with `x-up1x-ref` name, in the order of the fields (`via` is `ref`, or `slot` for a slot, and `path` the JSON Pointer of the field within the spec). `object` is `{apiVersion, kind, name}`; `uid` and `digest` are the UID of the object and the digest of its effective spec, or `missing` is `true` when it does not exist. |
 
 Each item of `apiContribution` has one of:

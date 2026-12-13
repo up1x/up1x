@@ -132,7 +132,19 @@ its line and column, all at once.
     `x-up1x-privilege-secret` are `true` or `false`.
   - `x-up1x-privilege-scope` marks a schema that has `x-up1x-ref`, and
     `x-up1x-privilege-secret` one whose `x-up1x-ref` is
-    `{"kind": "up1x.dev/Secret"}`.
+    `{"kind": "up1x.dev/Secret"}`. In the spec schema, so does
+    `x-up1x-sensitive`. "Has" counts the schema itself and those it
+    reaches through `$ref` and `allOf`.
+  - `x-up1x-ref`, `x-up1x-sensitive`, `x-up1x-privilege-scope` and
+    `x-up1x-privilege-secret` apply to every value of a field, so they are
+    written in the schema of a field or in one that it reaches through
+    `properties`, `patternProperties`, `additionalProperties`, `items`,
+    `prefixItems`, `$ref` or `allOf`: never under `anyOf`, `oneOf`, `not`,
+    `if`, `then`, `else`, `dependentSchemas`, `contains`, `propertyNames`,
+    `unevaluatedItems` or `unevaluatedProperties`, nor in a `$defs` entry
+    that only those reach.
+  - A `default` has no member named `up1x.dev/unknown`, which the kernel
+    keeps for values not known yet.
   - `x-up1x-args` marks at most one input of an action, at the top of the
     schema of its `inputs`, and that input is an array of strings (`type`
     `array` with `items` of `type` `string`).
@@ -162,6 +174,18 @@ its line and column, all at once.
 - **Built-in objects** are of the kinds of the Package itself or of the
   Packages it depends on, in their installed version, never of a kernel
   kind or an Interface.
+- **Compositions.** A kind whose owner is `compose`:
+  - writes the `apiVersion` and `kind` of each template of `compose`
+    literally, naming an installed kind that is not an Interface, and an
+    `id` that no other child has;
+  - has calls, in each action, with an `id` that no other call of the
+    action has, and exactly one of `child`, naming a child, and `slot`,
+    naming a field of the spec that refers to one object through an
+    Interface; the `action` of a call is an action of that child or of that
+    Interface;
+  - nests at most 10 Compositions deep, its own included, in no cycle;
+  - renders at most 1000 objects with its children, to any depth, its own
+    object included.
 - **Interfaces that a kind implements.** Each item of `implements` names
   an installed Interface, written `<group>/v<N>`, once. Each key of its
   `map` is `status.outputs.<output>`, an output of the Interface, and its
@@ -178,6 +202,13 @@ its line and column, all at once.
   - gives each output that the Interface requires, as a required output
     of a type the Interface takes;
   - has traits no lighter than those of the Interface.
+
+  The traits of an action of a Composition that implements an action of
+  an Interface are the least that its calls give: the traits that the
+  Definition of each child writes for the action it calls, or that a
+  Composition derives in turn, and those of the Interface action of each
+  slot it calls, the heaviest of each, made heavier by the traits that the
+  action writes.
 
   The action `resolve` of an implementation of an Interface of the group
   `secretsource.up1x.dev` has effect `read` or `none`.

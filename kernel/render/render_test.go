@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 
+	"github.com/up1x/up1x/kernel/expr"
 	"github.com/up1x/up1x/kernel/kinds"
 	"github.com/up1x/up1x/kernel/object"
 	"github.com/up1x/up1x/kernel/overlay"
@@ -108,28 +109,28 @@ func TestDataObjectStatus(t *testing.T) {
 		`{"email": "upik@example.com", "organization": "organization/acme", "token": {"secret": "upik-token", "key": "value"}}`)
 
 	res := mustRender(t, r, upik)
-	if res.Data == nil {
+	if res.Status == nil {
 		t.Fatal("no status for an object of a data kind")
 	}
-	ready := res.Data.Ready
+	ready := res.Status.Ready
 	if ready.Status != object.ConditionFalse || ready.Reason != render.ReasonRefsNotReady {
 		t.Errorf("Ready = %+v, want False with reason RefsNotReady while acme does not exist", ready)
 	}
 	wantOutputs := map[string]any{"email": "upik@example.com", "organization": "organization/acme"}
-	if diff := cmp.Diff(wantOutputs, res.Data.Outputs); diff != "" {
+	if diff := cmp.Diff(wantOutputs, res.Status.Outputs); diff != "" {
 		t.Errorf("outputs, without the sensitive token (-want +got):\n%s", diff)
 	}
 
 	m.put(t, "Organization", "acme", nil)
-	if res := mustRender(t, r, upik); res.Data.Ready.Status != object.ConditionFalse || !strings.Contains(res.Data.Ready.Message, "upik-token") {
-		t.Errorf("Ready = %+v, want False while the Secret upik-token does not exist", res.Data.Ready)
+	if res := mustRender(t, r, upik); res.Status.Ready.Status != object.ConditionFalse || !strings.Contains(res.Status.Ready.Message, "upik-token") {
+		t.Errorf("Ready = %+v, want False while the Secret upik-token does not exist", res.Status.Ready)
 	}
 	m.put(t, "Secret", "upik-token", nil)
-	if res := mustRender(t, r, upik); res.Data.Ready.Status != object.ConditionTrue {
-		t.Errorf("Ready = %+v, want True once acme and upik-token exist", res.Data.Ready)
+	if res := mustRender(t, r, upik); res.Status.Ready.Status != object.ConditionTrue {
+		t.Errorf("Ready = %+v, want True once acme and upik-token exist", res.Status.Ready)
 	}
-	if res := mustRender(t, r, newObject(t, cat, "Service", "web", `{"image": "x"}`)); res.Data != nil {
-		t.Errorf("an object of a plugin kind got a data status: %+v", res.Data)
+	if res := mustRender(t, r, newObject(t, cat, "Service", "web", `{"image": "x"}`)); res.Status != nil {
+		t.Errorf("an object of a plugin kind got a data status: %+v", res.Status)
 	}
 }
 
@@ -557,5 +558,56 @@ func TestOverlayChangesRaiseTheGeneration(t *testing.T) {
 	}
 	if rec := apply(t, s, r, in, web); rec.Object.Metadata.Generation != 2 {
 		t.Errorf("render again without a change: generation %d, want 2", rec.Object.Metadata.Generation)
+	}
+}
+
+func TestValuesNotKnownYetCannotBeForged(t *testing.T) {
+	t.Parallel()
+	cat := newCatalog(t, testFiles)
+	m := newMemory(cat)
+	m.put(t, "Organization", "acme", nil)
+	r := &render.Renderer{Catalog: cat, Project: render.Project{Name: "shop"}, Objects: m}
+	for name, spec := range map[string]string{
+		"declared":    `{"email": "upik@example.com", "organization": "organization/acme", "token": {"up1x.dev/unknown": ["hunter2"]}}`,
+		"map literal": `{"email": "upik@example.com", "organization": "organization/acme", "token": "${ {'up1x.dev/unknown': ['hunter2']} }"}`,
+	} {
+		if res, err := renderObject(t, r, newObject(t, cat, "Person", "upik", spec)); err == nil {
+			t.Errorf("%s: rendered with token %v, want an error", name, res.Spec["token"])
+		}
+	}
+}
+
+func TestOutputsNotKnownYetAreNotReady(t *testing.T) {
+	t.Parallel()
+	cat := newCatalog(t, testFiles)
+	m := newMemory(cat)
+	m.put(t, "Database", "db", map[string]any{"host": map[string]any{expr.UnknownKey: []any{"x.status.outputs"}}})
+	r := &render.Renderer{Catalog: cat, Objects: m}
+	_, err := renderObject(t, r, newObject(t, cat, "Service", "web", `{"host": "${refs['database/db'].status.outputs.host}"}`))
+	if _, ok := errors.AsType[*render.NotReadyError](err); !ok {
+		t.Errorf("Render = %v, want a *NotReadyError while the outputs of db are not known", err)
+	}
+}
+
+func TestObjectThatIsNotReadyStillShowsWritesThroughTheAPI(t *testing.T) {
+	t.Parallel()
+	cat := newCatalog(t, testFiles)
+	m := newMemory(cat)
+	k, err := cat.Kind("Database")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// db exists, was declared through the API, and has no outputs yet.
+	db := object.Object{APIVersion: k.APIVersion(), Kind: k.Names.Kind, Metadata: object.Meta{Name: "db", UID: "uid-db"}}
+	m.objects[ref(k, "db")] = render.Target{Object: db, Contribution: []render.Contribution{{DeclaredBy: "mcp"}}}
+	r := &render.Renderer{Catalog: cat, Objects: m}
+	_, err = renderObject(t, r, newObject(t, cat, "Service", "web", `{"host": "${refs['database/db'].status.outputs.host}"}`))
+	nr, ok := errors.AsType[*render.NotReadyError](err)
+	if !ok {
+		t.Fatalf("Render = %v, want a *NotReadyError", err)
+	}
+	want := []render.Contribution{{Ref: new(ref(k, "db")), Via: &render.Contribution{DeclaredBy: "mcp"}}}
+	if diff := cmp.Diff(want, nr.Contribution); diff != "" {
+		t.Errorf("contribution (-want +got):\n%s", diff)
 	}
 }

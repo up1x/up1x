@@ -16,8 +16,8 @@ const ConditionReady = "Ready"
 
 // dataStatus returns the status of an object of the data kind k whose
 // effective spec is spec and whose fields with x-up1x-ref refer to refs.
-func dataStatus(k *catalog.Kind, spec map[string]any, refs []Reference) *Data {
-	out := &Data{Ready: object.Condition{Type: ConditionReady, Status: object.ConditionTrue}}
+func dataStatus(k *catalog.Kind, spec map[string]any, refs []Reference) *Status {
+	out := &Status{Ready: object.Condition{Type: ConditionReady, Status: object.ConditionTrue}}
 	var missing []string
 	for _, r := range refs {
 		if r.Missing {
@@ -34,12 +34,17 @@ func dataStatus(k *catalog.Kind, spec map[string]any, refs []Reference) *Data {
 	return out
 }
 
-// Status returns the status of the data object whose status is prev: prev
-// with the condition Ready and the outputs of d. The condition keeps its
-// lastTransitionTime while its status stays the same.
-func (d *Data) Status(prev map[string]any, now time.Time) map[string]any {
-	status := object.SetCondition(prev, d.Ready, now)
-	status["outputs"] = value.Clone(d.Outputs)
+// Apply returns the status of an object whose status is prev: prev with the
+// condition Ready and the outputs of s, or without outputs when s has none.
+// The condition keeps its lastTransitionTime while its status stays the
+// same.
+func (s *Status) Apply(prev map[string]any, now time.Time) map[string]any {
+	status := object.SetCondition(prev, s.Ready, now)
+	if s.Outputs == nil {
+		delete(status, "outputs")
+	} else {
+		status["outputs"] = value.Clone(s.Outputs)
+	}
 	return status
 }
 
