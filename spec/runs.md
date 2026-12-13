@@ -138,3 +138,56 @@ the digest of its Run and to that plan.
 A plan of a dry run is described by [`plan.schema.json`](plan.schema.json).
 A plan that does not fit it is refused. A plan that carries a `planRef` is
 not supported yet and is refused.
+
+## Invoking a Run
+
+A Running Run holds the lease on its target. Each attempt is one
+`action/invoke` to the plugin that owns the kind of the target (see
+[`protocol/`](protocol/)), with the effective spec and traits of the
+target and the inputs of the Run. The timeout of one invoke is the
+effective timeout of the action, 5m when none is written.
+
+How an invoke ends:
+
+| The plugin | The Run |
+| --- | --- |
+| answers with outputs that fit | Succeeded, with `status.outputs` |
+| answers with outputs whose numbers break the number rule, or that do not fit the `outputs` schema of the action | Failed, reason `InvalidOutput`, code `-32016`, never retried: the action may already have taken effect |
+| answers with an error | Failed with its code, reason (`PluginError` when it names none), message and `retryable` |
+| stops after `action/cancel` with the reason `Cancelled` | Cancelled |
+| dies, times out, or is killed after `action/cancel` | Unknown |
+
+When an action with `keepResult: true` succeeds, the kernel writes
+`status.results.<action>` of the target: `{value, at, run}`, where
+`value` is `status.outputs` of the Run, `at` the time in RFC 3339 and
+`run` the name of the Run.
+
+A Run whose logs are `ephemeral` writes no log to the Store: what the
+plugin sends with `run/log` goes only to the clients that follow the
+Run. Of its outputs, the strings go to those clients too; the other
+outputs are stored.
+
+A Run on a plugin with the permission `host-env` records in
+`status.forwardedEnv` the names, never the values, of the variables of
+the user's environment that the plugin received.
+
+A Run that reaches a final phase lets go of its lease. A lease that
+expired and was taken by another holder is left alone.
+
+### Unknown outcomes
+
+An Unknown Run keeps its lease, and is resolved once the instance that
+ran it is gone:
+
+- An action with the effect `none` or `read`, or a `write` that is
+  idempotent, runs again with the next attempt, up to 3 attempts. The
+  executor waits 10s before attempt 2 and 20s before attempt 3.
+- When the attempts of an action with the effect `none` or `read` run
+  out, the Run fails with the reason `UnknownRetriesExhausted`.
+- Any other Run, and an idempotent `write` whose attempts ran out, waits
+  on an Input named `<run>-unknown-<attempt>` of type `choice`, whose
+  schema is the enum `retry`, `assume-succeeded` and `assume-failed`.
+  It expires after 7 days, failing the Run with the reason
+  `UnknownUnresolved`. `retry` runs the Run again with the next attempt,
+  `assume-succeeded` makes it Succeeded, and `assume-failed` makes it
+  Failed. In local mode only the owner answers it.
