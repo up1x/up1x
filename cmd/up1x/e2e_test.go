@@ -287,6 +287,11 @@ func TestTheFoundation(t *testing.T) {
 	if r := w.must("apply"); !strings.Contains(r.stdout, "Succeeded") {
 		t.Errorf("apply printed %q, want the converge Succeeded", r.stdout)
 	}
+	// The install makes one Run, the probe of host/local; the Command makes
+	// none.
+	if n := w.runs(); n != 1 {
+		t.Errorf("Runs after the first apply = %d, want only the probe", n)
+	}
 	host := w.object("host/local")
 	outputs, _ := host["status"].(map[string]any)["outputs"].(map[string]any)
 	for _, k := range []string{"os", "arch", "hostname", "user"} {
@@ -310,14 +315,14 @@ func TestTheFoundation(t *testing.T) {
 	}
 }
 
-// runName returns the name of the Run that a command printed, as the last
-// word of its first line that is an id.
 // runLog runs the default action of ref and returns the log of its Run.
 func (w *world) runLog(ref string) string {
 	w.t.Helper()
 	return w.must("logs", runName(w.t, w.must("run", ref).stdout)).stdout
 }
 
+// runName returns the name of the Run that a command printed, as the first
+// word of it that is an id.
 func runName(t *testing.T, out string) string {
 	t.Helper()
 	for f := range strings.FieldsSeq(out) {
@@ -328,6 +333,19 @@ func runName(t *testing.T, out string) string {
 	}
 	t.Fatalf("no Run name in %q", out)
 	return ""
+}
+
+func TestInputsReachTheCommandWithTheirDefaults(t *testing.T) {
+	w := started(t)
+	w.write("up1x.yaml", strings.Replace(w.entry(), "    argv: [echo, hello from up1x]\n",
+		"    argv: [sh, -c, 'echo \"hello $UP1X_INPUT_WHO from $UP1X_INPUT_PLACE\"']\n"+
+			"    inputs:\n      type: object\n      properties:\n"+
+			"        who: { type: string }\n        place: { type: string, default: up1x }\n", 1))
+	w.must("apply")
+	name := runName(t, w.must("run", "command/hello", "--with", "who=world").stdout)
+	if logs := w.must("logs", name).stdout; !strings.Contains(logs, "hello world from up1x") {
+		t.Errorf("logs = %q, want the input given with --with and the default of the other", logs)
+	}
 }
 
 func TestARunWithoutAllowAwaitsApproval(t *testing.T) {
