@@ -69,5 +69,6 @@ English text. While `dev.officialSources` is set, every command warns
 | `up1x logs <run>` | Prints the log of the Run, following it until it ends. |
 | `up1x approve <run> [--reject]`, `up1x approve --apply <id>` | Answers the pending approvals of a Run, or of every Run of an apply. |
 | `up1x cancel <run>` | `api/cancel`. |
+| `up1x secret set <name> [--key K]` | `api/setSecretValue` ([`secrets.md`](secrets.md)). Without `--key`, the key `value`. The value never comes from an argument: when standard input is a terminal, the command prompts for it on standard error without echo; otherwise it reads standard input to its end and drops one line end (`\n` or `\r\n`) at the end. An agent is never prompted and gives the value on standard input. An empty value, or one that is not UTF-8, is refused. |
 | `up1x kernel`, `up1x kernel restart` | Runs the kernel, or replaces it. |
-| `up1x doctor` | Reports the development mode, a store path that the environment no longer gives, the kernel and its version, why it has nothing installed, a login shell it could not read, and Packages required with `^` at `0.0.x`. It never starts a kernel. |
+| `up1x doctor` | Reports the development mode, a store path that the environment no longer gives, the kernel and its version, why it has nothing installed, a login shell it could not read, Packages required with `^` at `0.0.x`, and a key of the store in its key file rather than the keyring, or a key file others may read ([`secrets.md`](secrets.md)). It never starts a kernel. |

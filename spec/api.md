@@ -78,10 +78,18 @@ list. The watch ends when the connection does.
 | `api/run` | `target`, `action`, `inputs`, `dryRun`, `idempotencyKey` | `run`, and `existing` when the key named a Run already there |
 | `api/answer` | `input`, `value`, `resourceVersion` | the Input |
 | `api/cancel` | `run` | the Run |
+| `api/setSecretValue` | `name`, `namespace`, `key`, `value` | `secret` and `key`, never the value |
 
 `api/apply` writes as `fieldManager`, or as the surface of the caller
 when it is empty. `up1x.yaml`, `composition` and `package/<name>` are kept
 for the kernel and refused with `-32010`, reason `FieldManagerReserved`.
+
+`api/setSecretValue` writes `value` to `key` of the Secret `name`; an
+empty `key` is `value`, the one key of a Secret without `keys`. A key the
+Secret does not have is refused with `-32602`, naming its keys. The value
+is only written: `api/get` of the subresource `value` is refused, and no
+method gives it back ([`secrets.md`](secrets.md)). A key of the store that
+cannot be read fails it with `-32603`, reason `SecretKeyUnavailable`.
 
 `api/run` refuses the delete and the adopt of a target, with a hint to
 `up1x delete` or `up1x adopt` ([`runs.md`](runs.md)). An agent answering
@@ -93,7 +101,7 @@ Every Run that a write makes is taken up at once. After
 every Run that waits.
 
 Calls that need what the workspace installs, every write but
-`api/answer` and `api/cancel`, and `api/discover` and `api/schema`, fail
+`api/answer`, `api/cancel` and `api/setSecretValue`, and `api/discover` and `api/schema`, fail
 with `-32020`, reason `WorkspaceNotLoaded`, `retryable: true`, while the
 kernel has nothing installed, except `api/applyWorkspace`, which installs
 it.

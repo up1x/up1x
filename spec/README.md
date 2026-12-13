@@ -19,6 +19,7 @@ plugins.
 | [`workspace.md`](workspace.md) | How a command finds the entry file of a workspace, the folder `.up1x`, and the store folder |
 | [`apply.md`](apply.md) | How an apply stores declared objects: owners of fields, what it may write, applying the workspace, its diff in [`diff.schema.json`](diff.schema.json) |
 | [`store.md`](store.md) | What the kernel keeps in the store of a workspace, and for how long |
+| [`secrets.md`](secrets.md) | The values of Secrets: their keys, how they are written and encrypted, and the key of the store in the keyring or its key file |
 | [`runs.md`](runs.md) | Runs, Inputs and Policies: creation, idempotency keys, digest, judging and approval; plans of dry runs in [`plan.schema.json`](plan.schema.json) |
 | [`plugins.md`](plugins.md) | How the kernel starts plugin programs and keeps their instances, and the Plugin kind |
 | [`protocol/`](protocol/) | The plugin protocol: JSON-RPC messages, methods, payload schemas, errors |

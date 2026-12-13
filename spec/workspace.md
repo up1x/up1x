@@ -56,7 +56,9 @@ A new store folder is `$XDG_STATE_HOME/up1x/stores/<id>`, or
 `~/.local/state/up1x/stores/<id>` when `XDG_STATE_HOME` is not set or is
 not an absolute path, on macOS too, where `<id>` is the id of the
 workspace. It is created with mode `0700`, and the database of the store
-is the file `store.db` in it ([`store.md`](store.md)).
+is the file `store.db` in it ([`store.md`](store.md)). Where the keyring
+of the system cannot hold the key of the store, it is the file `key` in
+it ([`secrets.md`](secrets.md)).
 
 | The workspace has | up1x |
 | --- | --- |
