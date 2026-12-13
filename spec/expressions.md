@@ -33,6 +33,14 @@ Only the schemas that always apply to a value count: the schema at its
 place and those that `$ref`, `$dynamicRef` and `allOf` add. A kind whose
 Definition types no `status.outputs` gives a map from `string` to `dyn`.
 
+`self` is an object with its effective spec, as `{apiVersion, kind,
+metadata: {name, uid}, spec}`, and with its `status` in the `map` of a kind
+that implements an Interface. It has no labels and no annotations, so what
+`traitsWhen`, the templates of a Composition and `map` give follows from
+the spec alone, never from labels that writes through the API may add.
+`object` and `oldObject` of a Policy or a Role have their labels and
+annotations.
+
 `refs` is indexed with a string literal only, `refs["service/db"]`, so the
 objects an expression refers to are known before it runs. `refs.name` is
 the same as `refs["name"]`, also for a name with dashes: `refs.toko-web`
@@ -75,6 +83,10 @@ expression that needs such a value gives, in its place:
 ```json
 {"up1x.dev/unknown": ["db.status.outputs"]}
 ```
+
+Only the kernel writes the member `up1x.dev/unknown`. A spec, the template
+of a child, the default of a schema and the value of an expression never
+have a member with that name, so no value can pass for one not known yet.
 
 The list names the values it depends on, sorted. An expression that does
 not need them gives its value. A string with an expression that gives a

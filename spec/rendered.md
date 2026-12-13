@@ -50,9 +50,13 @@ A key that names no kind, or that may name several, fails render.
 
 `refs["<key>"]` gives `{apiVersion, kind, metadata: {name, uid}, status:
 {outputs}}` and nothing else of the object. While the object does not
-exist or has no `status.outputs`, the object that reads it is not ready:
+exist, has no `status.outputs`, or has outputs that hold a value not known
+yet, the object that reads it is not ready:
 its condition `Ready` is `False` with the reason `RefsNotReady`, and it is
-rendered again once the outputs are written.
+rendered again once the outputs are written. An object that is not ready
+still shows how writes through the API shaped it, as far as its
+declaration and the objects it reads or refers to show, in its
+`apiContribution`.
 
 ## References
 
