@@ -190,6 +190,75 @@ type Installed struct {
 	Project  render.Project
 }
 
+// NotInstalledError explains why the files of the workspace are not what
+// the store has installed, so the kernel has nothing installed until the
+// next apply.
+type NotInstalledError struct {
+	// Message says what to do, for the condition of the Runs that wait.
+	Message string
+	// Cause is what loading the files gave, if it failed.
+	Cause error
+}
+
+func (e *NotInstalledError) Error() string { return e.Message }
+
+func (e *NotInstalledError) Unwrap() error { return e.Cause }
+
+// Installed returns what the store has installed, for a kernel that starts:
+// it loads the files of the workspace as an apply does, without writing
+// anything, and returns what they install only when the digest of their
+// lock is the one the latest stored apply recorded. The Project is the one
+// in the store. Otherwise the error is a *NotInstalledError.
+func (w *Workspace) Installed(ctx context.Context) (*Installed, error) {
+	var recorded string
+	var project *store.Record
+	err := w.Store.Tx(ctx, func(tx *store.Tx) error {
+		var err error
+		if recorded, err = tx.InstalledLock(ctx); err != nil {
+			return err
+		}
+		page, err := tx.List(ctx, store.ListOptions{APIVersion: kinds.APIVersion, Kind: kinds.Project})
+		if err != nil {
+			return err
+		}
+		if len(page.Items) == 1 {
+			project = &page.Items[0]
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if recorded == "" || project == nil {
+		return nil, &NotInstalledError{Message: "the workspace has not been applied yet; run up1x apply"}
+	}
+	changed := func(cause error) error {
+		return &NotInstalledError{Message: "the workspace files changed since the latest apply; run up1x apply", Cause: cause}
+	}
+	l, err := w.load(ctx)
+	if err != nil {
+		return nil, changed(err)
+	}
+	defer func() { _ = l.root.Close() }()
+	if err := w.checkTrust(l); err != nil {
+		return nil, changed(err)
+	}
+	if l.curDigest != "" {
+		if err := l.cur.CheckOfficialSources(w.Dir, l.cfg); err != nil {
+			return nil, changed(err)
+		}
+	}
+	if l.lockDigest != recorded {
+		return nil, changed(nil)
+	}
+	var spec kinds.ProjectSpec
+	if err := value.UnmarshalValue(project.Object.Spec, &spec); err != nil {
+		return nil, fmt.Errorf("read the stored Project: %w", err)
+	}
+	p := render.Project{Name: project.Object.Metadata.Name, Timezone: spec.Timezone, Profile: string(spec.ProfileOrDefault())}
+	return &Installed{Catalog: l.cat, Policies: l.set, Packages: l.pkgs, Project: p}, nil
+}
+
 // TrustResult is what trusting a workspace showed and wrote.
 type TrustResult struct {
 	Table       *InstallTable `json:"table"`
@@ -528,6 +597,9 @@ func (w *Workspace) applyTx(ctx context.Context, tx *store.Tx, l *loaded, req Wo
 	}
 	by := &store.Author{Principal: req.Principal.String(), FieldManager: render.FieldManagerRootFiles}
 	if err := install(ctx, tx, l, before, by, w.now()); err != nil {
+		return err
+	}
+	if err := tx.SetInstalledLock(ctx, l.lockDigest); err != nil {
 		return err
 	}
 

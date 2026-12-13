@@ -198,6 +198,12 @@ kernel left, makes the Runs that were Running Unknown and resolves them
 as below, and takes up every Run that has not ended. Finished Runs past
 their retention are removed every hour.
 
+A kernel that starts uses what the latest stored apply installed only
+when the workspace files still give it ([`kernel.md`](kernel.md)). Until
+then, a Pending Run that needs judging or invoking waits with the
+condition `WorkspaceNotLoaded`, which says to run `up1x apply`; its next
+transition removes it.
+
 Every change of the phase of a Run writes an entry to the audit log, and
 so does every evaluation by Policy, with each Policy that matched and
 what it decided, and every answer to one of its Inputs.

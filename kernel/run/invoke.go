@@ -10,6 +10,7 @@ import (
 	"maps"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/up1x/up1x/kernel/catalog"
@@ -59,7 +60,9 @@ type Follower func(run, stream, data string)
 
 // InvokerOptions configure an Invoker.
 type InvokerOptions struct {
-	Store   *store.Store
+	Store *store.Store
+	// Catalog is the catalog the Invoker starts with; SetCatalog replaces
+	// it after an apply. Nil means none: no Run can be invoked.
 	Catalog *catalog.Catalog
 	Plugins Plugins
 	// Workspace is the live workspace folder, sent to host-env plugins.
@@ -73,7 +76,8 @@ type InvokerOptions struct {
 // Invoker runs the actions of Running Runs on their plugins, and answers
 // what plugins call during a Run.
 type Invoker struct {
-	opts InvokerOptions
+	opts    InvokerOptions
+	catalog atomic.Pointer[catalog.Catalog]
 
 	mu     sync.Mutex
 	tokens map[string]*binding
@@ -107,8 +111,14 @@ func NewInvoker(opts InvokerOptions) *Invoker {
 	if opts.Follow == nil {
 		opts.Follow = func(string, string, string) {}
 	}
-	return &Invoker{opts: opts, tokens: map[string]*binding{}, byRun: map[string]*binding{}}
+	iv := &Invoker{opts: opts, tokens: map[string]*binding{}, byRun: map[string]*binding{}}
+	iv.catalog.Store(opts.Catalog)
+	return iv
 }
+
+// SetCatalog makes cat the catalog of the kinds of the targets, after an
+// apply installed it.
+func (iv *Invoker) SetCatalog(cat *catalog.Catalog) { iv.catalog.Store(cat) }
 
 // target is what an invoke needs to know about the target of a Run.
 type target struct {
@@ -127,7 +137,11 @@ func (iv *Invoker) target(ctx context.Context, tx *store.Tx, c Created) (target,
 	if rec.Object.Metadata.UID != ref.UID {
 		return target{}, fmt.Errorf("read target of run %s: %s/%s is another object now", c.Record.Object.Metadata.Name, ref.Kind, ref.Name)
 	}
-	k, err := iv.opts.Catalog.ForObject(ref.APIVersion, ref.Kind)
+	cat := iv.catalog.Load()
+	if cat == nil {
+		return target{}, ErrWorkspaceNotLoaded
+	}
+	k, err := cat.ForObject(ref.APIVersion, ref.Kind)
 	if err != nil {
 		return target{}, err
 	}

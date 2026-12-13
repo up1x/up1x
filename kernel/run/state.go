@@ -20,8 +20,9 @@ import (
 // AwaitingUnknown.
 const ConditionAwaitingInput = "AwaitingInput"
 
-// stateConditions are the conditions that State keeps in the status.
-var stateConditions = []string{WaitingForLock, WaitingForRefs, ConditionAwaitingInput}
+// stateConditions are the conditions that State keeps in the status, and
+// the ones that a transition removes.
+var stateConditions = []string{WaitingForLock, WaitingForRefs, ConditionAwaitingInput, ConditionWorkspaceNotLoaded}
 
 // StateOf returns where the Run whose status is st stands.
 func StateOf(st kinds.RunStatus) State {
@@ -180,4 +181,12 @@ func (c Created) Lifecycle() string {
 // written into its target yet.
 func (c Created) Unsettled() bool {
 	return c.Record.Object.Metadata.Labels[LabelSettle] == SettlePending
+}
+
+// hasCondition reports whether st has a condition of type typ.
+func hasCondition(st kinds.RunStatus, typ string) bool {
+	return slices.ContainsFunc(st.Conditions, func(c any) bool {
+		m, _ := c.(map[string]any)
+		return m["type"] == typ
+	})
 }

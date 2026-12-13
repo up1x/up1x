@@ -108,7 +108,11 @@ func (iv *Invoker) writeStatus(ctx context.Context, inst *plugin.Instance, p plu
 			return nil, err
 		}
 	}
-	k, err := iv.opts.Catalog.ForObject(p.Object.APIVersion, p.Object.Kind)
+	cat := iv.catalog.Load()
+	if cat == nil {
+		return nil, jsonrpc.NewError(jsonrpc.CodeWaiting, ConditionWorkspaceNotLoaded, ErrWorkspaceNotLoaded.Error())
+	}
+	k, err := cat.ForObject(p.Object.APIVersion, p.Object.Kind)
 	if err != nil || k.Spec == nil || k.Spec.Owner.Plugin != inst.Plugin() {
 		return nil, jsonrpc.NewError(jsonrpc.CodeDenied, "NotOwner",
 			fmt.Sprintf("plugin %s does not own kind %s", inst.Plugin(), p.Object.Kind))

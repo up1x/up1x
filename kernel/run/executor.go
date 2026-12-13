@@ -50,6 +50,17 @@ const (
 	ReasonNotCancellable = "NotCancellable"
 )
 
+// ErrWorkspaceNotLoaded is wrapped by the error an EnvFunc returns while
+// the kernel has nothing installed, because the workspace files differ
+// from what the latest apply installed. The Runs that need judging or
+// invoking wait, with the condition ConditionWorkspaceNotLoaded, and do not
+// keep the kernel alive.
+var ErrWorkspaceNotLoaded = errors.New("the workspace is not loaded")
+
+// ConditionWorkspaceNotLoaded is the condition of a Pending Run that waits
+// for the workspace to be applied.
+const ConditionWorkspaceNotLoaded = "WorkspaceNotLoaded"
+
 // StatusDeletionRequested is the member of the status of an object that
 // names the Run that deletes it.
 const StatusDeletionRequested = "deletionRequested"
@@ -114,6 +125,8 @@ type Executor struct {
 	// not written yet.
 	unsettled map[string]bool
 	lastPrune time.Time
+	// notLoaded is set while the Env says the workspace is not loaded.
+	notLoaded bool
 
 	invokes sync.WaitGroup
 }
@@ -249,9 +262,31 @@ func (x *Executor) Busy() bool {
 	}
 	for _, s := range x.active {
 		switch s.Phase {
-		case kinds.PhasePending, kinds.PhaseRunning, kinds.PhaseUnknown:
+		case kinds.PhasePending:
+			// A Pending Run cannot go on while the workspace is not
+			// loaded: it waits for the user, as an Input does.
+			if !x.notLoaded {
+				return true
+			}
+		case kinds.PhaseRunning, kinds.PhaseUnknown:
 			return true
 		default:
+		}
+	}
+	return false
+}
+
+// Running reports whether a Run is being invoked or is Running, so that a
+// kernel asked to stop waits for it.
+func (x *Executor) Running() bool {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if len(x.inflight) > 0 {
+		return true
+	}
+	for _, s := range x.active {
+		if s.Phase == kinds.PhaseRunning {
+			return true
 		}
 	}
 	return false
@@ -377,7 +412,34 @@ func (x *Executor) step(ctx context.Context, name string) error {
 	default:
 		return nil
 	}
+	if errors.Is(err, ErrWorkspaceNotLoaded) {
+		err = x.markNotLoaded(ctx, name, err)
+	}
 	return errors.Join(err, x.refresh(ctx, name))
+}
+
+// markNotLoaded gives the Pending Run named name the condition
+// ConditionWorkspaceNotLoaded, which says why it waits, unless it has it.
+// Its next transition removes it.
+func (x *Executor) markNotLoaded(ctx context.Context, name string, why error) error {
+	return x.opts.Store.Tx(ctx, func(tx *store.Tx) error {
+		c, err := Get(ctx, tx, name)
+		if err != nil {
+			return err
+		}
+		if c.Status.Phase != kinds.PhasePending || hasCondition(c.Status, ConditionWorkspaceNotLoaded) {
+			return nil
+		}
+		m, err := toMap(object.Condition{
+			Type: ConditionWorkspaceNotLoaded, Status: object.ConditionTrue, Reason: ConditionWorkspaceNotLoaded,
+			Message: why.Error(), LastTransitionTime: x.opts.Now().UTC(),
+		})
+		if err != nil {
+			return err
+		}
+		c.Status.Conditions = append(slices.Clone(c.Status.Conditions), m)
+		return c.Save(ctx, tx)
+	})
 }
 
 // refresh records where the Run named name stands in the store.
@@ -407,6 +469,9 @@ type view struct {
 // look reads the target of c and computes the digest of c again.
 func (x *Executor) look(ctx context.Context, tx *store.Tx, c Created) (view, error) {
 	env, err := x.opts.Env(ctx, tx)
+	x.mu.Lock()
+	x.notLoaded = errors.Is(err, ErrWorkspaceNotLoaded)
+	x.mu.Unlock()
 	if err != nil {
 		return view{}, err
 	}

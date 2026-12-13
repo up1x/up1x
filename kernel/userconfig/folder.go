@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"syscall"
+
+	"github.com/up1x/up1x/kernel/internal/fileowner"
 )
 
 // Dir returns the configuration folder of the user: up1x under
@@ -59,7 +61,7 @@ func Open(dir string) (*Folder, error) {
 	if !info.IsDir() {
 		return nil, fmt.Errorf("configuration folder %s is not a folder", dir)
 	}
-	if err := checkOwner(dir, info); err != nil {
+	if err := fileowner.Check(dir, info); err != nil {
 		return nil, err
 	}
 	if perm := info.Mode().Perm(); perm&0o077 != 0 {
@@ -92,23 +94,10 @@ func (f *Folder) read(name string) ([]byte, error) {
 	if !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("%s is not a regular file", p)
 	}
-	if err := checkOwner(p, info); err != nil {
+	if err := fileowner.Check(p, info); err != nil {
 		return nil, err
 	}
 	return io.ReadAll(file)
-}
-
-// checkOwner returns an error when the file at p, described by info, does
-// not belong to the user who runs up1x.
-func checkOwner(p string, info fs.FileInfo) error {
-	st, ok := info.Sys().(*syscall.Stat_t)
-	if !ok {
-		return fmt.Errorf("%s: cannot tell who owns it", p)
-	}
-	if uid := os.Getuid(); int64(st.Uid) != int64(uid) {
-		return fmt.Errorf("%s belongs to user %d, not to user %d who runs up1x", p, st.Uid, uid)
-	}
-	return nil
 }
 
 // isNotExist reports whether err says a file does not exist.

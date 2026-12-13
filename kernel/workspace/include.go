@@ -123,7 +123,7 @@ func (l *loader) enter(dir string, patterns []pattern) bool {
 	if dir == metaFolder {
 		return false
 	}
-	for _, name := range []string{"up1x.yaml", "up1x.yml"} {
+	for _, name := range entryNames {
 		if _, err := l.root.Lstat(path.Join(dir, name)); err == nil {
 			return false
 		}
