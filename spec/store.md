@@ -15,10 +15,13 @@ know, is not opened.
 | --- | --- |
 | `metadata.uid` | A version 7 UUID chosen when the object is created. Deleting an object and creating it again with the same name gives a new UID. |
 | `metadata.resourceVersion` | A decimal integer, written as a string. Every write of an object in a store takes the next one, whatever its kind. A write that carries a resource version fails with a conflict when the object has another one by then. |
-| `metadata.generation` | 1 when the object is created. It rises by one when the value of the effective spec changes. A number written another way, such as `0.10` for `0.1`, is the same value. |
+| `metadata.generation` | 1 when the object is created. It rises by one when the value of the effective spec changes. A number written another way, such as `0.10` for `0.1`, is the same value. The effective spec of an object whose kind is a Composition includes those of its children, so the generation also rises when one of them changes. |
 
 The store keeps the spec as it was declared, with the text of every
-number as written, and the effective spec beside it.
+number as written, and the effective spec beside it, with what the
+kernel derives when it renders the object (see [`rendered.md`](rendered.md)).
+For each object it also keeps the objects its rendering depends on, so
+that the objects that depend on one can be found when its outputs change.
 
 ## Revisions
 
