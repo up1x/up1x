@@ -13,6 +13,7 @@ plugins.
 | [`lock.md`](lock.md) | `up1x.lock`, described by [`lock.schema.json`](lock.schema.json) |
 | [`package.md`](package.md) | Package sources, local Package folders and the digest of their content |
 | [`trust.md`](trust.md) | The configuration folder of a user: `config.yaml`, described by [`config.schema.json`](config.schema.json), the record of trusted workspaces, and the install table in [`install.schema.json`](install.schema.json) |
+| [`kernel.md`](kernel.md) | The local kernel: its files, socket, start, what it installs, its methods, and when it stops |
 | [`workspace.md`](workspace.md) | How a command finds the entry file of a workspace, the folder `.up1x`, and the store folder |
 | [`apply.md`](apply.md) | How an apply stores declared objects: owners of fields, what it may write, applying the workspace, its diff in [`diff.schema.json`](diff.schema.json) |
 | [`store.md`](store.md) | What the kernel keeps in the store of a workspace, and for how long |

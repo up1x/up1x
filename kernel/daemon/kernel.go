@@ -1,0 +1,370 @@
+package daemon
+
+import (
+	"context"
+	"encoding/json/jsontext"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"os"
+	"path/filepath"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/up1x/up1x/kernel/apply"
+	"github.com/up1x/up1x/kernel/jsonrpc"
+	"github.com/up1x/up1x/kernel/plugin"
+	"github.com/up1x/up1x/kernel/principal"
+	"github.com/up1x/up1x/kernel/run"
+	"github.com/up1x/up1x/kernel/store"
+	"github.com/up1x/up1x/kernel/storeloc"
+	"github.com/up1x/up1x/kernel/userconfig"
+)
+
+// DefaultIdle is how long a kernel with no client and no Run that keeps it
+// alive waits before it stops.
+const DefaultIdle = 10 * time.Minute
+
+// Methods of the kernel itself, apart from the API.
+const (
+	// MethodStatus returns a Status.
+	MethodStatus = "kernel/status"
+	// MethodShutdown asks the kernel to stop once no Run is Running.
+	MethodShutdown = "kernel/shutdown"
+)
+
+// Status is the result of MethodStatus.
+type Status struct {
+	Version string `json:"version"`
+	PID     int    `json:"pid"`
+	// Workspace is the real path of the workspace.
+	Workspace string `json:"workspace"`
+	// NotLoaded says why the kernel has nothing installed, when it has not.
+	NotLoaded string `json:"notLoaded,omitzero"`
+	// LoginShell is false when the PATH of the user's login shell could not
+	// be read and the kernel's own PATH stands in for it.
+	LoginShell bool `json:"loginShell"`
+}
+
+// Options configure Run.
+type Options struct {
+	// Dir is the root of the workspace and Entry its entry file, relative
+	// to Dir.
+	Dir, Entry string
+	// Version is the version of this kernel.
+	Version string
+	// Program is the absolute path of the up1x program, which plugin
+	// programs start through.
+	Program string
+	// Idle defaults to DefaultIdle; Tick, how often the kernel checks it,
+	// to a second.
+	Idle, Tick time.Duration
+	Logger     *slog.Logger
+}
+
+// Kernel is a running kernel.
+type Kernel struct {
+	opts      Options
+	loc       *storeloc.Location
+	store     *store.Store
+	ws        *apply.Workspace
+	plugins   *plugin.Manager
+	invoker   *run.Invoker
+	executor  *run.Executor
+	owner     string
+	host      bool
+	installed atomic.Pointer[apply.Installed]
+
+	mu        sync.Mutex
+	notLoaded string
+	clients   int
+	lastSeen  time.Time
+	draining  bool
+	stop      chan struct{}
+	stopOnce  sync.Once
+}
+
+// Run runs the kernel of the workspace until ctx ends, it has been idle for
+// opts.Idle, or a client asks it to stop. It returns ErrRunning, having
+// touched nothing in the store, when another kernel holds the store.
+func Run(ctx context.Context, opts Options) (err error) {
+	if opts.Idle == 0 {
+		opts.Idle = DefaultIdle
+	}
+	if opts.Tick == 0 {
+		opts.Tick = time.Second
+	}
+	if opts.Logger == nil {
+		opts.Logger = slog.New(slog.DiscardHandler)
+	}
+	owner, err := principal.Owner()
+	if err != nil {
+		return err
+	}
+	loc, err := storeloc.Find(opts.Dir)
+	if err != nil {
+		return err
+	}
+	lock, err := lockStore(loc.Dir)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, lock.Close()) }()
+
+	s, err := store.Open(ctx, loc.Database(), store.Options{Workspace: loc.Workspace})
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, s.Close()) }()
+	// The store is bound before anything else reads or writes it, so a
+	// copied workspace never runs on the store of the original.
+	if err := loc.Bind(ctx, s); err != nil {
+		return err
+	}
+	cfgDir, err := userconfig.Dir()
+	if err != nil {
+		return err
+	}
+	folder, err := userconfig.Open(cfgDir)
+	if err != nil {
+		return err
+	}
+	cfg, err := folder.Config()
+	if err != nil {
+		return err
+	}
+
+	k := &Kernel{opts: opts, loc: loc, store: s, owner: owner, stop: make(chan struct{}), lastSeen: time.Now()}
+	host, loginShell := hostEnv(ctx, cfg.EnvAllow)
+	k.host = loginShell
+	if !loginShell {
+		opts.Logger.WarnContext(ctx, "the PATH of the login shell could not be read; plugins get the PATH of the kernel")
+	}
+	k.ws = &apply.Workspace{Store: s, Config: folder, Dir: loc.Workspace, Entry: opts.Entry}
+	in, err := k.ws.Installed(ctx)
+	project := ""
+	if nie, ok := errors.AsType[*apply.NotInstalledError](err); ok {
+		k.notLoaded = nie.Message
+		opts.Logger.WarnContext(ctx, "nothing installed", "reason", nie.Message, "err", nie.Cause)
+	} else if err != nil {
+		return err
+	} else {
+		project = in.Project.Name
+	}
+	k.plugins = plugin.NewManager(plugin.ManagerOptions{
+		Launcher: plugin.NewLauncher(plugin.LauncherOptions{
+			Wrapper: opts.Program, StateDir: filepath.Join(loc.Dir, "plugins"), Host: host,
+		}),
+		Store: s, Kernel: opts.Version, Project: project, Lookup: k.lookup,
+		Handler: jsonrpc.HandlerFunc(func(ctx context.Context, method string, params jsontext.Value) (any, error) {
+			return k.invoker.Handle(ctx, method, params)
+		}),
+		Logger: opts.Logger,
+	})
+	k.invoker = run.NewInvoker(run.InvokerOptions{Store: s, Plugins: k.plugins, Workspace: loc.Workspace})
+	k.executor = run.NewExecutor(run.ExecutorOptions{
+		Store: s, Invoker: k.invoker, Env: k.env, Settle: k.settle, Logger: opts.Logger,
+	})
+	if in != nil {
+		k.install(in)
+	}
+	return k.serve(ctx)
+}
+
+// serve runs the Executor and the socket until the kernel stops.
+func (k *Kernel) serve(ctx context.Context) error {
+	sock, err := SocketPath(k.loc.ID)
+	if err != nil {
+		return err
+	}
+	// The lock is held, so a socket left there is from a kernel of this
+	// store that did not stop cleanly.
+	if err := os.Remove(sock); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("remove the old socket: %w", err)
+	}
+	ln, err := (&net.ListenConfig{}).Listen(ctx, "unix", sock)
+	if err != nil {
+		return fmt.Errorf("listen on %s: %w", sock, err)
+	}
+	defer func() { _ = os.Remove(sock) }()
+
+	runCtx, cancelRun := context.WithCancel(context.WithoutCancel(ctx))
+	executorDone := make(chan error, 1)
+	go func() {
+		err := k.executor.Run(runCtx)
+		executorDone <- err
+		if err != nil {
+			// Without its Executor the kernel can do nothing; it stops.
+			k.halt()
+		}
+	}()
+
+	if err := writeInfo(k.loc.Dir, Info{Socket: sock, PID: os.Getpid(), Version: k.opts.Version}); err != nil {
+		_ = ln.Close()
+		cancelRun()
+		return errors.Join(err, <-executorDone)
+	}
+	defer func() { _ = os.Remove(filepath.Join(k.loc.Dir, InfoFile)) }()
+	// The idle time counts from when clients can reach the kernel.
+	k.mu.Lock()
+	k.lastSeen = time.Now()
+	k.mu.Unlock()
+
+	var conns sync.WaitGroup
+	connCtx, cancelConns := context.WithCancel(context.WithoutCancel(ctx))
+	accepting := make(chan struct{})
+	go func() {
+		defer close(accepting)
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			conns.Go(func() { k.serveConn(connCtx, c) })
+		}
+	}()
+
+	k.watch(ctx)
+	_ = ln.Close()
+	// No connection is added once the accept loop has returned.
+	<-accepting
+	cancelConns()
+	conns.Wait()
+	cancelRun()
+	err = <-executorDone
+	k.plugins.Stop(context.WithoutCancel(ctx))
+	return err
+}
+
+// watch returns once ctx ends, the kernel has been idle for its limit, or a
+// client asked it to stop and no Run is Running any more.
+func (k *Kernel) watch(ctx context.Context) {
+	t := time.NewTicker(k.opts.Tick)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-k.stop:
+			return
+		case <-t.C:
+		}
+		now := time.Now()
+		k.mu.Lock()
+		draining, clients := k.draining, k.clients
+		if clients > 0 || k.executor.Busy() {
+			k.lastSeen = now
+		}
+		idle := now.Sub(k.lastSeen)
+		k.mu.Unlock()
+		if draining && !k.executor.Running() {
+			return
+		}
+		if !draining && idle >= k.opts.Idle {
+			k.opts.Logger.InfoContext(ctx, "stopping after idle", "idle", idle)
+			return
+		}
+	}
+}
+
+func (k *Kernel) serveConn(ctx context.Context, c net.Conn) {
+	k.mu.Lock()
+	k.clients++
+	k.mu.Unlock()
+	defer func() {
+		k.mu.Lock()
+		k.clients--
+		k.lastSeen = time.Now()
+		k.mu.Unlock()
+	}()
+	conn := jsonrpc.New(c, c, jsonrpc.Options{Handler: jsonrpc.HandlerFunc(k.handle), Closer: c, Logger: k.opts.Logger})
+	if err := conn.Serve(ctx); err != nil {
+		k.opts.Logger.DebugContext(ctx, "client connection ended", "err", err)
+	}
+}
+
+func (k *Kernel) handle(_ context.Context, method string, _ jsontext.Value) (any, error) {
+	switch method {
+	case MethodStatus:
+		k.mu.Lock()
+		defer k.mu.Unlock()
+		return Status{
+			Version: k.opts.Version, PID: os.Getpid(), Workspace: k.loc.Workspace,
+			NotLoaded: k.notLoaded, LoginShell: k.host,
+		}, nil
+	case MethodShutdown:
+		k.mu.Lock()
+		k.draining = true
+		k.mu.Unlock()
+		return struct{}{}, nil
+	default:
+		return nil, jsonrpc.NewError(jsonrpc.CodeMethodNotFound, "", "method "+method+" not found")
+	}
+}
+
+// halt makes the kernel stop at once.
+func (k *Kernel) halt() { k.stopOnce.Do(func() { close(k.stop) }) }
+
+// Applied makes in what the kernel has installed, after an apply stored
+// it, and checks the Runs that waited.
+func (k *Kernel) Applied(ctx context.Context, in *apply.Installed) error {
+	k.install(in)
+	return k.executor.Recheck(ctx)
+}
+
+func (k *Kernel) install(in *apply.Installed) {
+	k.installed.Store(in)
+	k.ws.Current = in
+	k.invoker.SetCatalog(in.Catalog)
+	k.mu.Lock()
+	k.notLoaded = ""
+	k.mu.Unlock()
+}
+
+// notLoadedError returns the error the Env gives while nothing is
+// installed.
+func (k *Kernel) notLoadedError() error {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return fmt.Errorf("%w: %s", run.ErrWorkspaceNotLoaded, k.notLoaded)
+}
+
+func (k *Kernel) env(ctx context.Context, tx *store.Tx) (run.Env, error) {
+	in := k.installed.Load()
+	if in == nil {
+		return run.Env{}, k.notLoadedError()
+	}
+	r, err := apply.NewRenderer(ctx, tx, in.Catalog, in.Project)
+	if err != nil {
+		return run.Env{}, err
+	}
+	return run.Env{Policies: in.Policies, Render: r.Render, Owner: k.owner, Catalog: in.Catalog}, nil
+}
+
+func (k *Kernel) settle(ctx context.Context, tx *store.Tx, c run.Created) ([]string, error) {
+	in := k.installed.Load()
+	if in == nil {
+		return nil, k.notLoadedError()
+	}
+	s := &apply.Settler{Catalog: in.Catalog, Project: in.Project, Policies: in.Policies}
+	return s.Settle(ctx, tx, c)
+}
+
+// lookup returns the plugin named name of what is installed.
+func (k *Kernel) lookup(name string) (plugin.Spec, bool) {
+	in := k.installed.Load()
+	if in == nil {
+		return plugin.Spec{}, false
+	}
+	for _, p := range in.Packages {
+		if pl := p.Spec.Plugin; pl != nil && p.Name() == name {
+			return plugin.Spec{
+				Name: name, Program: filepath.Join(p.Dir, filepath.FromSlash(pl.Entry)),
+				Roles: pl.Roles, Permissions: pl.Permissions,
+			}, true
+		}
+	}
+	return plugin.Spec{}, false
+}
