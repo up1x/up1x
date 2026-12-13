@@ -1,0 +1,18 @@
+package:
+  name: exec
+  version: 0.1.0-alpha.1
+  description: Run programs on this machine
+  license: Apache-2.0
+  repository: https://github.com/up1x/up1x
+plugin:
+  type: exec
+  entry: bin/up1x-exec
+  protocol: "1"
+  roles:
+    kinds: [Host, Command]
+    actions: true
+  permissions: [exec, host-env, privileged]
+definitions: ["defs/*.yaml"]
+objects:
+  - path: objects/host-local.yaml
+    profiles: [local]

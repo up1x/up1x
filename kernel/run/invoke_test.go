@@ -150,7 +150,17 @@ func newInvokeEnv(t *testing.T, o invokeOptions) *invokeEnv {
 // record.
 func (e *invokeEnv) object(kind, name string) store.Record {
 	e.t.Helper()
-	obj := kerneltest.Object(e.t, e.ws.Catalog, kind, name, `{}`)
+	return e.objectSpec(kind, name, map[string]any{})
+}
+
+// objectSpec stores an object of kind with spec and returns its record.
+func (e *invokeEnv) objectSpec(kind, name string, spec map[string]any) store.Record {
+	e.t.Helper()
+	b, err := json.Marshal(spec)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	obj := kerneltest.Object(e.t, e.ws.Catalog, kind, name, string(b))
 	res, err := kerneltest.Render(e.t, e.renderer, render.Input{Object: obj, Owners: kerneltest.RootOwned(obj)})
 	if err != nil {
 		e.t.Fatal(err)

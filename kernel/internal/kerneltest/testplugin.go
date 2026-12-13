@@ -15,17 +15,28 @@ import (
 // returns the path of the program. It is meant for TestMain, so that the
 // tests of a package build it once.
 func BuildTestPlugin(ctx context.Context, dir string) (string, error) {
+	return BuildProgram(ctx, "sdk", "./internal/testplugin", filepath.Join(dir, "testplugin"))
+}
+
+// BuildProgram builds the package pkg of the module in the folder module,
+// relative to the root of the repository, into out.
+func BuildProgram(ctx context.Context, module, pkg, out string) (string, error) {
 	_, file, _, ok := runtime.Caller(0)
 	if !ok {
-		return "", fmt.Errorf("build test plugin: no caller")
+		return "", fmt.Errorf("build %s: no caller", pkg)
 	}
-	path := filepath.Join(dir, "testplugin")
-	cmd := exec.CommandContext(ctx, "go", "build", "-o", path, "./internal/testplugin") //nolint:gosec // path is under the folder of the test
-	cmd.Dir = filepath.Join(filepath.Dir(file), "..", "..", "..", "sdk")
+	cmd := exec.CommandContext(ctx, "go", "build", "-o", out, pkg) //nolint:gosec // a program of this repository
+	cmd.Dir = filepath.Join(filepath.Dir(file), "..", "..", "..", module)
 	if b, err := cmd.CombinedOutput(); err != nil {
-		return "", fmt.Errorf("build test plugin: %w\n%s", err, b)
+		return "", fmt.Errorf("build %s: %w\n%s", pkg, err, b)
 	}
-	return path, nil
+	return out, nil
+}
+
+// RepoFile returns the path of a file of the repository, from its root.
+func RepoFile(path string) string {
+	_, file, _, _ := runtime.Caller(0)
+	return filepath.Join(filepath.Dir(file), "..", "..", "..", path)
 }
 
 // TestPlugin copies the program built by BuildTestPlugin into a new
