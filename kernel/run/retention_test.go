@@ -56,15 +56,24 @@ func TestRetentionKeepsTheLastHundredReadRuns(t *testing.T) {
 	finishAt(t, e, recent, kinds.PhaseSucceeded, now.Add(-time.Hour))
 	write := e.mustCreate(t, e.request(t, web, "deploy"))
 	finishAt(t, e, write, kinds.PhaseSucceeded, old)
+	failedRead := e.mustCreate(t, e.request(t, web, "status"))
+	finishAt(t, e, failedRead, kinds.PhaseFailed, old)
 	pending := e.mustCreate(t, e.request(t, web, "status"))
+	// The same name made again is another target, counted on its own.
+	again := web
+	again.Metadata.UID = "uid-web-2"
+	for range 2 {
+		c := e.mustCreate(t, e.request(t, again, "status"))
+		finishAt(t, e, c, kinds.PhaseSucceeded, old)
+	}
 
 	// 104 read Runs: the 100 newest stay, though most are older than 7
-	// days. The write Run is younger than 90 days.
+	// days. The write Run and the failed read Run are younger than 90 days.
 	if n := prune(t, e, now); n != 4 {
 		t.Errorf("pruned %d, want 4", n)
 	}
-	if n := prune(t, e, now.Add(61*24*time.Hour)); n != 1 {
-		t.Errorf("pruned %d after 90 days, want the write Run alone", n)
+	if n := prune(t, e, now.Add(61*24*time.Hour)); n != 2 {
+		t.Errorf("pruned %d after 90 days, want the write Run and the failed read Run", n)
 	}
 	if _, err := e.store.Get(t.Context(), pending.Record.Object.Key()); err != nil {
 		t.Errorf("a pending Run was pruned: %v", err)

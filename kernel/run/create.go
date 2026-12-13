@@ -35,12 +35,6 @@ const (
 	// idempotency key is the same Run: its target, action, key and the
 	// namespace of the key.
 	LabelDedup = "up1x.dev/dedup"
-	// LabelRetention is RetentionShort on a Run of an action whose effect
-	// is none or read.
-	LabelRetention = "up1x.dev/retention"
-	// RetentionShort marks a Run that is kept only for a short time once it
-	// succeeds.
-	RetentionShort = "short"
 )
 
 // Request asks for a Run.
@@ -146,8 +140,7 @@ func Create(ctx context.Context, tx *store.Tx, req Request) (Created, error) {
 		return Created{}, err
 	}
 	spec := kinds.RunSpec{
-		Target:         kinds.ObjectRef{APIVersion: req.Target.Object.APIVersion, Kind: req.Target.Object.Kind, Name: req.Target.Object.Metadata.Name},
-		TargetUID:      req.Target.Object.Metadata.UID,
+		Target:         kinds.ObjectRef{APIVersion: req.Target.Object.APIVersion, Kind: req.Target.Object.Kind, Name: req.Target.Object.Metadata.Name, UID: req.Target.Object.Metadata.UID},
 		Action:         action,
 		Implements:     impl,
 		Inputs:         inputs,
@@ -183,8 +176,8 @@ func Create(ctx context.Context, tx *store.Tx, req Request) (Created, error) {
 		// A Run without a key is its own: its key is its name.
 		spec.IdempotencyKey = name
 	}
-	status := kinds.RunStatus{Phase: kinds.PhasePending, Attempt: 1, Digest: digest}
-	rec, err := encodeRun(name, spec, status, dedup, readOnly(info.Traits))
+	status := kinds.RunStatus{Phase: kinds.PhasePending, Attempt: 1, Digest: digest, Traits: info.Traits}
+	rec, err := encodeRun(name, spec, status, dedup)
 	if err != nil {
 		return Created{}, err
 	}
@@ -272,7 +265,7 @@ func dedupHash(req Request, spec kinds.RunSpec) string {
 	if req.Internal != "" {
 		ns = "internal"
 	}
-	h := sha256.Sum256([]byte(strings.Join([]string{ns, spec.TargetUID, spec.Action, spec.IdempotencyKey}, "\x00")))
+	h := sha256.Sum256([]byte(strings.Join([]string{ns, spec.Target.UID, spec.Action, spec.IdempotencyKey}, "\x00")))
 	return hex.EncodeToString(h[:])[:40]
 }
 
@@ -374,7 +367,7 @@ func describe(rec store.Record) string {
 }
 
 // encodeRun returns the record of a new Run.
-func encodeRun(name string, spec kinds.RunSpec, status kinds.RunStatus, dedup string, short bool) (store.Record, error) {
+func encodeRun(name string, spec kinds.RunSpec, status kinds.RunStatus, dedup string) (store.Record, error) {
 	s, err := toMap(spec)
 	if err != nil {
 		return store.Record{}, err
@@ -383,12 +376,9 @@ func encodeRun(name string, spec kinds.RunSpec, status kinds.RunStatus, dedup st
 	if err != nil {
 		return store.Record{}, err
 	}
-	labels := map[string]string{LabelTarget: spec.TargetUID}
+	labels := map[string]string{LabelTarget: spec.Target.UID}
 	if dedup != "" {
 		labels[LabelDedup] = dedup
-	}
-	if short {
-		labels[LabelRetention] = RetentionShort
 	}
 	obj := object.Object{
 		APIVersion: kinds.APIVersion, Kind: kinds.Run,

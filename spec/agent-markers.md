@@ -19,4 +19,10 @@ that a user sets in their own shell would mark their own terminal as an
 agent, and they could no longer approve anything from it.
 
 A tool enters this list only once its own documentation names the variable
-it sets for the commands it runs.
+it sets for the commands it runs. For a tool that sets none, set
+`UP1X_AGENT=1` in its own configuration. For Codex, in `config.toml`:
+
+```toml
+[shell_environment_policy]
+set = { UP1X_AGENT = "1" }
+```

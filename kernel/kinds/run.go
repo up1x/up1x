@@ -46,6 +46,9 @@ type ObjectRef struct {
 	APIVersion string `json:"apiVersion"`
 	Kind       string `json:"kind"`
 	Name       string `json:"name"`
+	// UID is the UID of the target when the Run was created. Another object
+	// made later with the same name is another target.
+	UID string `json:"uid"`
 }
 
 // RunImplements names the action of an Interface that the action of a Run
@@ -58,9 +61,7 @@ type RunImplements struct {
 // RunSpec is the spec of a Run. The kernel writes it once and never changes
 // it.
 type RunSpec struct {
-	Target ObjectRef `json:"target"`
-	// TargetUID is the UID of the target when the Run was created.
-	TargetUID  string         `json:"targetUID"`
+	Target     ObjectRef      `json:"target"`
 	Action     string         `json:"action"`
 	Implements *RunImplements `json:"implements,omitzero"`
 	Inputs     map[string]any `json:"inputs,omitzero"`
@@ -106,7 +107,10 @@ type RunStatus struct {
 	Attempt     int          `json:"attempt,omitzero"`
 	Obligations []Obligation `json:"obligations,omitzero"`
 	// Digest binds the approvals of the Run to what it runs.
-	Digest     string         `json:"digest,omitzero"`
+	Digest string `json:"digest,omitzero"`
+	// Traits are the effective traits of the action, frozen when the Run
+	// was created.
+	Traits     Traits         `json:"traits,omitzero"`
 	Lease      *RunLease      `json:"lease,omitzero"`
 	StartedAt  string         `json:"startedAt,omitzero"`
 	FinishedAt string         `json:"finishedAt,omitzero"`

@@ -62,6 +62,16 @@ the version and schema digest of its kind; the digest of the Package of its
 plugin; and the digest of the set of Policies. A Run whose digest changes
 before it starts goes stale.
 
+### Target and labels
+
+`spec.target.uid` is the UID of the target when the Run was created; the
+key scope, the retention and the digest use it, so an object deleted and
+made again with the same name is another target. The kernel labels every
+Run `up1x.dev/target: <uid>`, and a Run that takes part in deduplication
+`up1x.dev/dedup: <hash>`, a hash of its key scope that never shows the key.
+`status.traits` holds the effective traits of the action, frozen when the
+Run was created; the retention reads them.
+
 ## Policies
 
 Policies come from the root files alone: Policy manifests, items of the
@@ -110,7 +120,8 @@ An approval is about a plan: the plan of a dry run of the action, or, for
 an action without a dry run, a summary of intent that the kernel writes
 with the target, the action, its inputs, its effective traits, the objects
 it refers to, and the note that the plugin gives no preview.
-`spec.digest` binds the Input to the digest of its Run and to that plan.
+The Input holds it in `spec.plan`, and `spec.digest` binds the Input to
+the digest of its Run and to that plan.
 
 - An agent never answers an approval.
 - In local mode the owner meets every `from` and the whole quorum, may

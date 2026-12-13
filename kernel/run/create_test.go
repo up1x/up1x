@@ -248,3 +248,36 @@ func TestRunOnAnObjectThatDoesNotRenderIsRefused(t *testing.T) {
 	_, err = e.create(t, req)
 	wantCode(t, err, run.CodeInvalidInput, render.ReasonRefsNotReady)
 }
+
+func TestObjectMadeAgainWithTheSameNameIsAnotherTarget(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	old := kerneltest.Object(t, e.ws.Catalog, "web.example.com/Service", "web", `{"image": "nginx"}`)
+	req := e.request(t, old, "deploy")
+	req.Key = "release-7"
+	first := e.mustCreate(t, req)
+	again := old
+	again.Metadata.UID = "uid-web-2"
+	req2 := e.request(t, again, "deploy")
+	req2.Key = "release-7"
+	second := e.mustCreate(t, req2)
+	if second.Existing || second.Spec.Target.UID != "uid-web-2" || first.Spec.Target.UID != "uid-web" {
+		t.Errorf("first %+v, second %+v", first.Spec.Target, second.Spec.Target)
+	}
+}
+
+func TestDedupLabelHidesTheKey(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	web := kerneltest.Object(t, e.ws.Catalog, "web.example.com/Service", "web", `{"image": "nginx"}`)
+	req := e.request(t, web, "deploy")
+	req.Key = "secret-release-name"
+	c := e.mustCreate(t, req)
+	l := c.Record.Object.Metadata.Labels
+	if l[run.LabelTarget] != "uid-web" || l[run.LabelDedup] == "" || strings.Contains(l[run.LabelDedup], "secret") || len(l[run.LabelDedup]) > 63 {
+		t.Errorf("labels = %v", l)
+	}
+	if c.Status.Traits.Effect != kinds.EffectWrite {
+		t.Errorf("frozen traits = %+v", c.Status.Traits)
+	}
+}

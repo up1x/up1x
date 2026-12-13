@@ -78,8 +78,8 @@ func finishedRuns(ctx context.Context, tx *store.Tx, now time.Time) (short map[[
 				continue
 			}
 			e := entry{rec: rec, finished: finishedAt(c, now)}
-			if rec.Object.Metadata.Labels[LabelRetention] == RetentionShort && c.Status.Phase == kinds.PhaseSucceeded {
-				k := [2]string{c.Spec.TargetUID, c.Spec.Action}
+			if readOnly(c.Status.Traits) && c.Status.Phase == kinds.PhaseSucceeded {
+				k := [2]string{c.Spec.Target.UID, c.Spec.Action}
 				short[k] = append(short[k], e)
 			} else {
 				long = append(long, e)

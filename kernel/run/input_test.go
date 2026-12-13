@@ -331,3 +331,21 @@ func TestJudgeDeniesOrLetsTheRunWaitForItsLease(t *testing.T) {
 		t.Errorf("allowed run = %+v", s)
 	}
 }
+
+func TestInputCarriesThePlanItBindsTo(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	c, ins := judge(t, e, "deploy", policy.Decision{Obligations: []policy.Obligation{ownerObligation("a")}}, plan)
+	in := e.input(t, ins[0].Object.Metadata.Name)
+	if in.Spec.Plan["changes"] == nil {
+		t.Fatalf("plan = %v", in.Spec.Plan)
+	}
+	want, err := run.InputDigest(c.Status.Digest, in.Spec.Plan)
+	if err != nil || in.Spec.Digest != want {
+		t.Errorf("digest = %s, want %s (%v)", in.Spec.Digest, want, err)
+	}
+	other := map[string]any{"changes": []any{}}
+	if d, _ := run.InputDigest(c.Status.Digest, other); d == in.Spec.Digest {
+		t.Error("another plan kept the digest of the Input")
+	}
+}
