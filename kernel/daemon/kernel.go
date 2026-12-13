@@ -150,6 +150,11 @@ func Run(ctx context.Context, opts Options) (err error) {
 	project := ""
 	if nie, ok := errors.AsType[*apply.NotInstalledError](err); ok {
 		k.notLoaded = nie.Message
+		if nie.Cause != nil {
+			// The status says what failed, such as a Policy that does not
+			// load, for up1x doctor.
+			k.notLoaded += ": " + nie.Cause.Error()
+		}
 		opts.Logger.WarnContext(ctx, "nothing installed", "reason", nie.Message, "err", nie.Cause)
 	} else if err != nil {
 		return err

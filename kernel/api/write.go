@@ -3,9 +3,11 @@ package api
 import (
 	"context"
 	"fmt"
+	"maps"
 	"strings"
 
 	"github.com/up1x/up1x/kernel/apply"
+	"github.com/up1x/up1x/kernel/catalog"
 	"github.com/up1x/up1x/kernel/jsonrpc"
 	"github.com/up1x/up1x/kernel/object"
 	"github.com/up1x/up1x/kernel/principal"
@@ -110,6 +112,15 @@ func (s *Server) applyWorkspace(ctx context.Context, c Caller, p ApplyWorkspaceP
 	return res, nil
 }
 
+// trust reads the workspace files, writes up1x.lock, and records in the
+// configuration of the user that the user trusts what the files install.
+// It shows the install table of what it trusted. An agent cannot trust.
+func (s *Server) trust(ctx context.Context, c Caller) (*apply.TrustResult, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.Workspace.Trust(ctx, c.Principal)
+}
+
 // DeleteParams are the params of api/delete.
 type DeleteParams struct {
 	Targets []render.ObjectRef `json:"targets"`
@@ -149,6 +160,10 @@ type RunParams struct {
 	Inputs         map[string]any `json:"inputs,omitzero"`
 	DryRun         bool           `json:"dryRun,omitzero"`
 	IdempotencyKey string         `json:"idempotencyKey,omitzero"`
+	// Args are the arguments after -- on the command line. They go to the
+	// input that x-up1x-args marks; an action without one refuses them.
+	// Absent means none were given, and empty means -- alone.
+	Args []string `json:"args,omitzero"`
 }
 
 // RunResult is the result of api/run, api/cancel and, for its Run,
@@ -166,14 +181,21 @@ func (s *Server) run(ctx context.Context, c Caller, p RunParams) (RunResult, err
 	if err != nil {
 		return RunResult{}, err
 	}
-	if p.Action == "" {
-		return RunResult{}, invalid("action is needed")
-	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	in, err := s.installed()
 	if err != nil {
 		return RunResult{}, err
+	}
+	k, err := in.Catalog.ForObject(key.APIVersion, key.Kind)
+	if err != nil {
+		return RunResult{}, invalid("%v", err)
+	}
+	if p.Action == "" {
+		if k.Spec == nil || k.Spec.DefaultAction == "" {
+			return RunResult{}, invalid("%s has no default action; name the action", k.Name())
+		}
+		p.Action = k.Spec.DefaultAction
 	}
 	var created run.Created
 	err = s.Store.Tx(ctx, func(tx *store.Tx) error {
@@ -186,6 +208,9 @@ func (s *Server) run(ctx context.Context, c Caller, p RunParams) (RunResult, err
 			return err
 		}
 		res, renderErr := r.Render(ctx, target)
+		if p.Inputs, err = withArgs(k, res, p); err != nil {
+			return err
+		}
 		created, err = run.Create(ctx, tx, run.Request{
 			Target: target, Render: res, RenderErr: renderErr, Action: p.Action, Inputs: p.Inputs,
 			DryRun: p.DryRun, Key: p.IdempotencyKey,
@@ -234,6 +259,36 @@ func (s *Server) answer(ctx context.Context, c Caller, p AnswerParams) (object.O
 	// The Run goes on with the answer.
 	s.Executor.Submit(in.Spec.RunRef)
 	return in.Record.Object, nil
+}
+
+// withArgs returns the inputs of p with its arguments in the input that
+// x-up1x-args marks.
+func withArgs(k *catalog.Kind, res *render.Result, p RunParams) (map[string]any, error) {
+	if p.Args == nil {
+		return p.Inputs, nil
+	}
+	name := k.ArgsInput(p.Action)
+	if res != nil {
+		if a, ok := res.Actions[p.Action]; ok && len(a.Inputs) > 0 {
+			name = catalog.ArgsInputOf(a.Inputs)
+		}
+	}
+	if name == "" {
+		return nil, invalid("action %s of %s takes no arguments after --", p.Action, k.Name())
+	}
+	if _, ok := p.Inputs[name]; ok {
+		return nil, invalid("input %s is given both with the inputs and after --", name)
+	}
+	out := maps.Clone(p.Inputs)
+	if out == nil {
+		out = map[string]any{}
+	}
+	args := make([]any, len(p.Args))
+	for i, a := range p.Args {
+		args[i] = a
+	}
+	out[name] = args
+	return out, nil
 }
 
 // CancelParams are the params of api/cancel.

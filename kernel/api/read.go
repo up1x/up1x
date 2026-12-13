@@ -358,6 +358,10 @@ type KindInfo struct {
 	Abstract   bool        `json:"abstract,omitzero"`
 	Shorthand  string      `json:"shorthand,omitzero"`
 	Actions    []string    `json:"actions,omitzero"`
+	// DefaultAction is the action of up1x run without one.
+	DefaultAction string `json:"defaultAction,omitzero"`
+	// Columns are the columns of a table of objects of the kind.
+	Columns []kinds.Column `json:"columns,omitzero"`
 }
 
 func (s *Server) discover() (Discovery, error) {
@@ -371,6 +375,12 @@ func (s *Server) discover() (Discovery, error) {
 		if k.Spec != nil {
 			for _, a := range k.Spec.Actions {
 				info.Actions = append(info.Actions, a.Name)
+			}
+			info.DefaultAction = k.Spec.DefaultAction
+			for _, v := range k.Spec.Versions {
+				if v.Name == k.Version {
+					info.Columns = v.Columns
+				}
 			}
 		}
 		out.Kinds = append(out.Kinds, info)

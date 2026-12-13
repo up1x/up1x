@@ -109,7 +109,7 @@ func (c *Conn) handle(ctx context.Context, method string, params jsontext.Value)
 		return nil, jsonrpc.NewError(jsonrpc.CodeInvalidRequest, "HelloFirst", "call "+MethodHello+" first")
 	}
 	switch method {
-	case MethodGet, MethodList, MethodWatch, MethodApply, MethodApplyWorkspace, MethodDelete,
+	case MethodGet, MethodList, MethodWatch, MethodApply, MethodApplyWorkspace, MethodTrust, MethodDelete,
 		MethodRun, MethodAnswer, MethodCancel, MethodDiscover, MethodSchema:
 		return c.server.Handle(ctx, *caller, method, params)
 	}
