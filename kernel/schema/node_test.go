@@ -136,3 +136,42 @@ func TestNormalizeKeepsOpaqueValues(t *testing.T) {
 		t.Errorf("Normalize (-want +got):\n%s", diff)
 	}
 }
+
+func TestPlacedFollowsWhatNodesSee(t *testing.T) {
+	t.Parallel()
+	sch := compile(t, `{
+		"$defs": {
+			"seen": {"type": "string"},
+			"unused": {"type": "string"},
+			"shared": {"type": "string"}
+		},
+		"properties": {
+			"a": {"$ref": "#/$defs/seen"},
+			"b": {"allOf": [{"type": "string"}]},
+			"c": {"anyOf": [{"type": "string"}, {"$ref": "#/$defs/shared"}]},
+			"d": {"$ref": "#/$defs/shared"},
+			"e": {"type": "array", "items": {"type": "string"}, "contains": {"type": "string"}},
+			"f": {"if": {"type": "string"}, "then": {"properties": {"x": {}}}}
+		},
+		"patternProperties": {"^x-": {"type": "boolean"}}
+	}`)
+	for ptr, want := range map[string]bool{
+		"":                                true,
+		"/properties/a":                   true,
+		"/$defs/seen":                     true,
+		"/properties/b/allOf/0":           true,
+		"/patternProperties/^x-":          true,
+		"/properties/e/items":             true,
+		"/$defs/unused":                   false,
+		"/properties/c/anyOf/0":           false,
+		"/properties/c/anyOf/1":           false,
+		"/$defs/shared":                   false,
+		"/properties/e/contains":          false,
+		"/properties/f/if":                false,
+		"/properties/f/then/properties/x": false,
+	} {
+		if got := sch.Placed(ptr); got != want {
+			t.Errorf("Placed(%q) = %v, want %v", ptr, got, want)
+		}
+	}
+}
