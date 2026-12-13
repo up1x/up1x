@@ -6,13 +6,14 @@
 //
 //	{
 //	  "kinds": ["Widget"],          // the kinds it announces
+//	  "actions": ["run", "read"],   // the actions of every kind, all alike
 //	  "capabilities": {"x": {}},    // the capabilities it announces
 //	  "ignoreShutdown": true,       // never answers shutdown and keeps running
 //	  "ignoreHealth": true,         // never answers $/health
 //	  "ignoreCancel": true          // keeps running actions after action/cancel
 //	}
 //
-// The action "run" of every kind does what inputs.do says:
+// Every action (by default only "run") does what inputs.do says:
 //
 //	succeed     outputs inputs.outputs, or {"ok": true}
 //	fail        fails with inputs.code, inputs.reason and inputs.retryable
@@ -21,7 +22,11 @@
 //	hang        waits until cancelled
 //	bignumber   outputs {"n": 9007199254740993}
 //	log         writes inputs.lines to stdout and stderr through run/log
-//	status      writes inputs.status as the status of the target object
+//	status      writes inputs.status as the status of inputs.object, or of
+//	            the target object; with inputs.bigOutput, with the output
+//	            {"n": 9007199254740993}
+//	stale       writes a status with the runToken of the previous Run this
+//	            program served, which is dead
 //	env         outputs the environment as {"env": {...}}
 //	procstatus  outputs the lines of /proc/self/status as {"status": "..."}
 package main
@@ -37,12 +42,14 @@ import (
 	"io"
 	"os"
 	"strings"
+	"sync"
 
 	"github.com/up1x/up1x/sdk"
 )
 
 type config struct {
 	Kinds          []string       `json:"kinds"`
+	Actions        []string       `json:"actions"`
 	Capabilities   map[string]any `json:"capabilities"`
 	IgnoreShutdown bool           `json:"ignoreShutdown"`
 	IgnoreHealth   bool           `json:"ignoreHealth"`
@@ -59,10 +66,12 @@ func run() int {
 	}
 	s := sdk.NewServer(sdk.Info{Name: "testplugin", Version: "0.1.0", Kinds: cfg.Kinds, Capabilities: cfg.Capabilities})
 	for _, k := range cfg.Kinds {
-		s.Action(k, "run", act)
-		s.DryRun(k, "run", func(context.Context, *sdk.Request) (sdk.Plan, error) {
-			return sdk.Plan{"changes": []any{map[string]any{"target": "widgets/w", "op": "update", "summary": "change w"}}}, nil
-		})
+		for _, a := range cfg.Actions {
+			s.Action(k, a, act)
+			s.DryRun(k, a, func(context.Context, *sdk.Request) (sdk.Plan, error) {
+				return sdk.Plan{"changes": []any{map[string]any{"target": "widgets/w", "op": "update", "summary": "change w"}}}, nil
+			})
+		}
 	}
 	var drop []string
 	if cfg.IgnoreShutdown {
@@ -89,7 +98,7 @@ func run() int {
 }
 
 func readConfig() (config, error) {
-	cfg := config{Kinds: []string{"Widget"}}
+	cfg := config{Kinds: []string{"Widget"}, Actions: []string{"run"}}
 	exe, err := os.Executable()
 	if err != nil {
 		return cfg, err
@@ -135,7 +144,17 @@ func containsAny(line []byte, markers []string) bool {
 	return false
 }
 
+// previous is the last Request this program served.
+var previous struct {
+	sync.Mutex
+	r *sdk.Request
+}
+
 func act(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
+	previous.Lock()
+	old := previous.r
+	previous.r = r
+	previous.Unlock()
 	do, _ := r.Inputs["do"].(string)
 	switch do {
 	case "", "succeed":
@@ -180,12 +199,9 @@ func act(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
 		}
 		return &sdk.Result{Outputs: map[string]any{"text": strings.Join(toStrings(lines), "\n")}}, nil
 	case "status":
-		st, _ := r.Inputs["status"].(map[string]any)
-		rv, err := r.SetStatus(ctx, r.Object.Ref(), st)
-		if err != nil {
-			return nil, err
-		}
-		return &sdk.Result{Outputs: map[string]any{"resourceVersion": rv}}, nil
+		return writeStatus(ctx, r)
+	case "stale":
+		return writeStale(ctx, old)
 	case "env":
 		env := map[string]any{}
 		for _, kv := range os.Environ() {
@@ -210,4 +226,32 @@ func toStrings(xs []any) []string {
 		out = append(out, s)
 	}
 	return out
+}
+
+func writeStatus(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
+	st, _ := r.Inputs["status"].(map[string]any)
+	if r.Inputs["bigOutput"] == true {
+		st["outputs"] = map[string]any{"n": json.Number("9007199254740993")}
+	}
+	ref := r.Object.Ref()
+	if o, ok := r.Inputs["object"].(map[string]any); ok {
+		ref.APIVersion, _ = o["apiVersion"].(string)
+		ref.Kind, _ = o["kind"].(string)
+		ref.Name, _ = o["name"].(string)
+	}
+	rv, err := r.SetStatus(ctx, ref, st)
+	if err != nil {
+		return nil, err
+	}
+	return &sdk.Result{Outputs: map[string]any{"resourceVersion": rv}}, nil
+}
+
+func writeStale(ctx context.Context, old *sdk.Request) (*sdk.Result, error) {
+	if old == nil {
+		return nil, &sdk.Error{Code: sdk.CodeInvalidInput, Reason: "NoPreviousRun", Message: "no previous run"}
+	}
+	if _, err := old.SetStatus(ctx, old.Object.Ref(), map[string]any{}); err != nil {
+		return nil, err
+	}
+	return &sdk.Result{}, nil
 }

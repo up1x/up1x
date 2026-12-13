@@ -42,10 +42,15 @@ func Errorf(reason, message string) *Error {
 }
 
 // wireError turns what a handler returned into the error sent to the
-// kernel. A context error, or an error after the context was cancelled,
+// kernel. An error from a call to the kernel is passed on. A context error, or an error after the context was cancelled,
 // answers with ReasonCancelled; any other error that is not an *Error
 // answers with CodeInternalError and the reason PluginError.
 func wireError(ctx context.Context, err error) *rpc.Error {
+	// An error the kernel answered a call of the handler with goes back
+	// as it came.
+	if e, ok := errors.AsType[*rpc.Error](err); ok {
+		return e
+	}
 	if e, ok := errors.AsType[*Error](err); ok {
 		code := e.Code
 		if code == 0 {

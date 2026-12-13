@@ -1,0 +1,125 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Plugin",
+  "description": "The plugin of a Package. The kernel writes one Plugin, named like the Package and owned by it, for every Package that has a plugin. Clients only read it.",
+  "type": "object",
+  "properties": {
+    "spec": {
+      "type": "object",
+      "properties": {
+        "package": {
+          "type": "string",
+          "description": "The name of the Package that brings the plugin."
+        },
+        "version": {
+          "type": "string",
+          "description": "The version of that Package."
+        },
+        "entry": {
+          "type": "string",
+          "description": "The program of the plugin, relative to the Package."
+        },
+        "permissions": {
+          "type": "array",
+          "description": "The permissions the manifest of the Package asks for.",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "package",
+        "entry"
+      ],
+      "additionalProperties": false
+    },
+    "status": {
+      "type": "object",
+      "properties": {
+        "conditions": {
+          "type": "array",
+          "description": "Installed: the Package is installed. Ready: an instance runs and answers; False once one was stopped for a fault.",
+          "items": {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string"
+              },
+              "status": {
+                "enum": [
+                  "True",
+                  "False",
+                  "Unknown"
+                ]
+              },
+              "reason": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              },
+              "lastTransitionTime": {
+                "type": "string",
+                "format": "date-time"
+              }
+            },
+            "required": [
+              "type",
+              "status"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "restartCount": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "How many times an instance stopped for a fault: a crash, failed health checks, or a handshake the kernel refused."
+        },
+        "lastError": {
+          "type": "string",
+          "description": "Why the last instance stopped for a fault."
+        },
+        "protocolVersion": {
+          "type": "string",
+          "description": "The protocol version the last instance chose."
+        },
+        "grantedPermissions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The permissions the plugin was granted."
+        },
+        "roles": {
+          "type": "object",
+          "description": "What the last instance said it serves.",
+          "properties": {
+            "kinds": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "actions": {
+              "type": "boolean"
+            },
+            "controllers": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "sources": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

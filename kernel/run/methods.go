@@ -1,0 +1,219 @@
+package run
+
+import (
+	"context"
+	"encoding/json/jsontext"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+
+	"github.com/up1x/up1x/kernel/jsonrpc"
+	"github.com/up1x/up1x/kernel/object"
+	"github.com/up1x/up1x/kernel/plugin"
+	"github.com/up1x/up1x/kernel/store"
+	"github.com/up1x/up1x/kernel/value"
+)
+
+// kernelStatus are the members of a status that only the kernel writes.
+var kernelStatus = []string{"results", "convergedGeneration", "ownership", "deletionRequested"}
+
+// kernelConditions are the conditions that only the kernel writes.
+var kernelConditions = []string{"DeletionBlocked", "PruneDenied", "PruneRejected"}
+
+// unknownMember marks a value the kernel does not know yet; only the kernel
+// writes it.
+const unknownMember = "up1x.dev/unknown"
+
+// Handle answers a call of a plugin instance to the kernel. It is the
+// Handler of a plugin.Manager. Methods the kernel does not support yet are
+// answered with CodeMethodNotFound.
+func (iv *Invoker) Handle(ctx context.Context, method string, params jsontext.Value) (any, error) {
+	inst := plugin.InstanceFrom(ctx)
+	if inst == nil {
+		return nil, jsonrpc.NewError(jsonrpc.CodeInternalError, "", "call from no plugin instance")
+	}
+	switch method {
+	case plugin.MethodRunLog:
+		var p plugin.LogParams
+		if err := decodeParams(params, &p); err != nil {
+			return nil, err
+		}
+		return nil, iv.log(ctx, inst, p)
+	case plugin.MethodRunProgress:
+		var p plugin.ProgressParams
+		if err := decodeParams(params, &p); err != nil {
+			return nil, err
+		}
+		b, err := iv.binding(inst, p.RunToken)
+		if err != nil {
+			return nil, err
+		}
+		b.mu.Lock()
+		b.progress = p
+		b.mu.Unlock()
+		iv.opts.Follow(b.run, "progress", p.Message)
+		return nil, nil
+	case plugin.MethodObjectStatus:
+		var p plugin.StatusParams
+		if err := decodeParams(params, &p); err != nil {
+			return nil, err
+		}
+		return iv.writeStatus(ctx, inst, p)
+	}
+	return nil, jsonrpc.NewError(jsonrpc.CodeMethodNotFound, "NotSupported", "method "+method+" is not supported yet")
+}
+
+func decodeParams(params jsontext.Value, dst any) error {
+	if err := value.Unmarshal(params, dst); err != nil {
+		return jsonrpc.NewError(jsonrpc.CodeInvalidParams, "InvalidParams", err.Error())
+	}
+	return nil
+}
+
+// binding returns the live binding of token, which must belong to inst.
+func (iv *Invoker) binding(inst *plugin.Instance, token string) (*binding, error) {
+	iv.mu.Lock()
+	b := iv.tokens[token]
+	iv.mu.Unlock()
+	if b == nil || b.instance != inst {
+		return nil, jsonrpc.NewError(jsonrpc.CodeDenied, "InvalidRunToken", "the runToken is not live on this instance")
+	}
+	return b, nil
+}
+
+func (iv *Invoker) log(ctx context.Context, inst *plugin.Instance, p plugin.LogParams) error {
+	b, err := iv.binding(inst, p.RunToken)
+	if err != nil {
+		return err
+	}
+	if p.Stream != "stdout" && p.Stream != "stderr" {
+		return jsonrpc.NewError(jsonrpc.CodeInvalidParams, "InvalidParams", "stream is stdout or stderr, not "+p.Stream)
+	}
+	if b.logs == "ephemeral" {
+		iv.opts.Follow(b.run, p.Stream, p.Data)
+		return nil
+	}
+	return iv.opts.Store.Tx(ctx, func(tx *store.Tx) error {
+		_, err := tx.AppendLog(ctx, b.runUID, p.Stream, []byte(p.Data))
+		return err
+	})
+}
+
+// writeStatus writes the status a plugin wants for an object of a kind it
+// owns, keeping what the kernel owns.
+func (iv *Invoker) writeStatus(ctx context.Context, inst *plugin.Instance, p plugin.StatusParams) (any, error) {
+	if p.RunToken != "" {
+		if _, err := iv.binding(inst, p.RunToken); err != nil {
+			return nil, err
+		}
+	}
+	k, err := iv.opts.Catalog.ForObject(p.Object.APIVersion, p.Object.Kind)
+	if err != nil || k.Spec == nil || k.Spec.Owner.Plugin != inst.Plugin() {
+		return nil, jsonrpc.NewError(jsonrpc.CodeDenied, "NotOwner",
+			fmt.Sprintf("plugin %s does not own kind %s", inst.Plugin(), p.Object.Kind))
+	}
+	if err := checkPluginStatus(p.Status); err != nil {
+		return nil, err
+	}
+	ns := p.Object.Namespace
+	if ns == "" {
+		ns = object.DefaultNamespace
+	}
+	key := object.Key{APIVersion: p.Object.APIVersion, Kind: p.Object.Kind, Namespace: ns, Name: p.Object.Name}
+	var out store.Record
+	err = iv.opts.Store.Tx(ctx, func(tx *store.Tx) error {
+		rec, err := tx.Get(ctx, key)
+		if err != nil {
+			return err
+		}
+		rec.Object.Status = mergeStatus(rec.Object.Status, p.Status)
+		out, err = tx.Update(ctx, rec, nil)
+		return err
+	})
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		return nil, jsonrpc.NewError(jsonrpc.CodeNotFound, "NotFound", fmt.Sprintf("%s/%s not found", p.Object.Kind, p.Object.Name))
+	case errors.Is(err, store.ErrConflict):
+		return nil, jsonrpc.NewError(jsonrpc.CodeConflict, "Conflict", err.Error())
+	case err != nil:
+		return nil, err
+	}
+	return plugin.StatusResult{ResourceVersion: out.Object.Metadata.ResourceVersion}, nil
+}
+
+// checkPluginStatus refuses a status that writes what the kernel owns, or
+// whose outputs break the number rule or carry the kernel's unknown
+// marker.
+func checkPluginStatus(st map[string]any) error {
+	for _, k := range kernelStatus {
+		if _, ok := st[k]; ok {
+			return jsonrpc.NewError(jsonrpc.CodeDenied, "KernelOwnedStatus", "status."+k+" is written by the kernel only")
+		}
+	}
+	if conds, ok := st["conditions"].([]any); ok {
+		for _, c := range conds {
+			m, _ := c.(map[string]any)
+			if t, _ := m["type"].(string); slices.Contains(kernelConditions, t) {
+				return jsonrpc.NewError(jsonrpc.CodeDenied, "KernelOwnedStatus", "condition "+t+" is written by the kernel only")
+			}
+		}
+	}
+	if out, ok := st["outputs"]; ok {
+		if err := checkNumbers(out, "/status/outputs"); err != nil {
+			return jsonrpc.NewError(jsonrpc.CodeInvalidInput, "InvalidOutput", err.Error())
+		}
+		if hasMember(out, unknownMember) {
+			return jsonrpc.NewError(jsonrpc.CodeInvalidInput, "InvalidOutput", "status.outputs may not hold "+unknownMember+", which only the kernel writes")
+		}
+	}
+	return nil
+}
+
+func hasMember(v any, name string) bool {
+	switch x := v.(type) {
+	case map[string]any:
+		if _, ok := x[name]; ok {
+			return true
+		}
+		for _, e := range x {
+			if hasMember(e, name) {
+				return true
+			}
+		}
+	case []any:
+		for _, e := range x {
+			if hasMember(e, name) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// mergeStatus returns the status a plugin wants, with what the kernel owns
+// in old kept: its members and its conditions.
+func mergeStatus(old, want map[string]any) map[string]any {
+	out := maps.Clone(want)
+	if out == nil {
+		out = map[string]any{}
+	}
+	for _, k := range kernelStatus {
+		if v, ok := old[k]; ok {
+			out[k] = v
+		}
+	}
+	oldConds, _ := old["conditions"].([]any)
+	var kept []any
+	for _, c := range oldConds {
+		m, _ := c.(map[string]any)
+		if t, _ := m["type"].(string); slices.Contains(kernelConditions, t) {
+			kept = append(kept, c)
+		}
+	}
+	if len(kept) > 0 {
+		conds, _ := out["conditions"].([]any)
+		out["conditions"] = append(slices.Clone(conds), kept...)
+	}
+	return out
+}

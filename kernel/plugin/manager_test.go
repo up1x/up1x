@@ -1,0 +1,487 @@
+package plugin_test
+
+import (
+	"context"
+	"errors"
+	"os"
+	"runtime"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/up1x/up1x/kernel/internal/kerneltest"
+	"github.com/up1x/up1x/kernel/kinds"
+	"github.com/up1x/up1x/kernel/object"
+	"github.com/up1x/up1x/kernel/plugin"
+	"github.com/up1x/up1x/kernel/store"
+	"github.com/up1x/up1x/kernel/value"
+)
+
+// clock is a clock the test moves.
+type clock struct {
+	mu sync.Mutex
+	t  time.Time
+}
+
+func newClock() *clock { return &clock{t: time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)} }
+
+func (c *clock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.t
+}
+
+func (c *clock) Add(d time.Duration) {
+	c.mu.Lock()
+	c.t = c.t.Add(d)
+	c.mu.Unlock()
+}
+
+// env is a Manager for one test plugin named "widgets", with a Store that
+// holds its Package and Plugin.
+type env struct {
+	t     *testing.T
+	clock *clock
+	store *store.Store
+	m     *plugin.Manager
+	spec  plugin.Spec
+
+	mu   sync.Mutex
+	lost []*plugin.Instance
+}
+
+type envOptions struct {
+	config  map[string]any
+	roles   kinds.Roles
+	perms   []string
+	host    plugin.HostEnv
+	manager func(*plugin.ManagerOptions)
+}
+
+func newEnv(t *testing.T, o envOptions) *env {
+	t.Helper()
+	if o.roles.Kinds == nil {
+		o.roles = kinds.Roles{Kinds: []string{"Widget"}, Actions: true}
+	}
+	e := &env{t: t, clock: newClock(), store: kerneltest.Store(t, store.Options{})}
+	e.spec = plugin.Spec{
+		Name:        "widgets",
+		Program:     kerneltest.TestPlugin(t, testPlugin, o.config),
+		Roles:       o.roles,
+		Permissions: o.perms,
+	}
+	e.putPlugin()
+	opts := plugin.ManagerOptions{
+		Launcher: plugin.NewLauncher(plugin.LauncherOptions{
+			Wrapper: os.Args[0], StateDir: t.TempDir(), Host: o.host,
+		}),
+		Store:   e.store,
+		Kernel:  "0.1.0",
+		Project: "p",
+		Lookup: func(name string) (plugin.Spec, bool) {
+			return e.spec, name == e.spec.Name
+		},
+		Lost: func(i *plugin.Instance) {
+			e.mu.Lock()
+			e.lost = append(e.lost, i)
+			e.mu.Unlock()
+		},
+		Now:           e.clock.Now,
+		ShutdownGrace: 2 * time.Second,
+		HealthTimeout: 200 * time.Millisecond,
+	}
+	if o.manager != nil {
+		o.manager(&opts)
+	}
+	e.m = plugin.NewManager(opts)
+	t.Cleanup(func() { e.m.Stop(context.Background()) })
+	return e
+}
+
+func (e *env) putPlugin() {
+	ctx := e.t.Context()
+	by := &store.Author{Principal: "user:test", FieldManager: "test"}
+	err := e.store.Tx(ctx, func(tx *store.Tx) error {
+		pkg, err := tx.Create(ctx, store.Record{Object: object.Object{
+			APIVersion: kinds.APIVersion, Kind: kinds.Package,
+			Metadata: object.Meta{Name: "widgets"},
+			Spec:     map[string]any{"version": "0.1.0"},
+		}}, by)
+		if err != nil {
+			return err
+		}
+		_, err = plugin.Put(ctx, tx, pkg.Object, kinds.PluginSpec{Package: "widgets", Version: "0.1.0", Entry: "testplugin"}, by, e.clock.Now())
+		return err
+	})
+	if err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+func (e *env) status() kinds.PluginStatus {
+	e.t.Helper()
+	rec, err := e.store.Get(e.t.Context(), plugin.Key("widgets"))
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	var st kinds.PluginStatus
+	if err := value.UnmarshalValue(value.Clone(rec.Object.Status), &st); err != nil {
+		e.t.Fatal(err)
+	}
+	return st
+}
+
+func (e *env) get() *plugin.Instance {
+	e.t.Helper()
+	i, err := e.m.Get(e.t.Context(), "widgets")
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return i
+}
+
+func (e *env) lostCount() int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return len(e.lost)
+}
+
+func condition(st kinds.PluginStatus, typ string) object.ConditionStatus {
+	for _, c := range st.Conditions {
+		if c.Type == typ {
+			return c.Status
+		}
+	}
+	return ""
+}
+
+// invoke runs the action "run" of the test plugin with inputs.
+func invoke(ctx context.Context, i *plugin.Instance, inputs map[string]any) (plugin.InvokeResult, error) {
+	var res plugin.InvokeResult
+	err := i.Call(ctx, plugin.MethodInvoke, plugin.InvokeParams{
+		RunToken: "token-of-the-run-under-test", Run: "r1", Action: "run", Attempt: 1,
+		IdempotencyKey: "run/r1", FencingToken: 1, FencingScope: "scope",
+		Deadline: time.Now().Add(time.Minute).UTC().Format(time.RFC3339),
+		Object:   object.Object{APIVersion: "test.up1x.dev/v1alpha1", Kind: "Widget", Metadata: object.Meta{Name: "w"}},
+		Traits:   kinds.Traits{Effect: kinds.EffectWrite},
+		Inputs:   inputs,
+	}, &res)
+	return res, err
+}
+
+func waitGone(t *testing.T, i *plugin.Instance) {
+	t.Helper()
+	select {
+	case <-i.Gone():
+	case <-time.After(10 * time.Second):
+		t.Fatal("instance did not stop")
+	}
+}
+
+func TestInstanceStartsAndIsReady(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, envOptions{})
+	i := e.get()
+	if again := e.get(); again != i {
+		t.Error("a second Get started another instance")
+	}
+	st := e.status()
+	if condition(st, kinds.ConditionReady) != object.ConditionTrue || condition(st, kinds.ConditionInstalled) != object.ConditionTrue {
+		t.Errorf("conditions = %+v", st.Conditions)
+	}
+	if st.ProtocolVersion != "1" || st.Roles == nil || st.Roles.Kinds[0] != "Widget" {
+		t.Errorf("status = %+v", st)
+	}
+	ps, err := e.store.Processes(t.Context())
+	if err != nil || len(ps) != 1 || ps[0].PID != i.Process().PID || ps[0].Plugin != "widgets" {
+		t.Errorf("processes = %v, %v", ps, err)
+	}
+}
+
+func TestInstanceServesConcurrentCalls(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, envOptions{})
+	i := e.get()
+	var wg sync.WaitGroup
+	for n := range 8 {
+		wg.Go(func() {
+			res, err := invoke(t.Context(), i, map[string]any{"do": "succeed", "outputs": map[string]any{"n": n}})
+			if err != nil || res.Outputs["n"] == nil {
+				t.Errorf("invoke %d = %v, %v", n, res, err)
+			}
+		})
+	}
+	wg.Wait()
+}
+
+func TestRolesBeyondTheManifestStopThePlugin(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, envOptions{config: map[string]any{"kinds": []string{"Widget", "Gadget"}}})
+	_, err := e.m.Get(t.Context(), "widgets")
+	if err == nil || !strings.Contains(err.Error(), "kind Gadget") {
+		t.Fatalf("Get = %v, want roles refused", err)
+	}
+	st := e.status()
+	if condition(st, kinds.ConditionReady) != object.ConditionFalse || st.RestartCount != 1 || !strings.Contains(st.LastError, "Gadget") {
+		t.Errorf("status = %+v", st)
+	}
+	if ps, _ := e.store.Processes(t.Context()); len(ps) != 0 {
+		t.Errorf("processes = %v", ps)
+	}
+}
+
+func TestHandshakeWithoutOrWithUnknownCapabilities(t *testing.T) {
+	t.Parallel()
+	for name, cfg := range map[string]map[string]any{
+		"without capabilities": nil,
+		"unknown capability":   {"kinds": []string{"Widget"}, "capabilities": map[string]any{"teleport": map[string]any{"v": 2}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := newEnv(t, envOptions{config: cfg})
+			i := e.get()
+			if _, err := invoke(t.Context(), i, map[string]any{"do": "succeed"}); err != nil {
+				t.Errorf("invoke: %v", err)
+			}
+		})
+	}
+}
+
+func TestIdleInstanceIsShutDown(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, envOptions{})
+	i := e.get()
+	e.clock.Add(plugin.DefaultIdleTimeout - time.Second)
+	e.m.Check(t.Context())
+	select {
+	case <-i.Gone():
+		t.Fatal("instance stopped before the idle timeout")
+	default:
+	}
+	e.clock.Add(time.Second)
+	e.m.Check(t.Context())
+	waitGone(t, i)
+	if st := e.status(); st.RestartCount != 0 || e.lostCount() != 0 {
+		t.Errorf("an idle shutdown counted as a fault: %+v, lost %d", st, e.lostCount())
+	}
+	if again := e.get(); again == i {
+		t.Error("Get returned the instance that was shut down")
+	}
+}
+
+func TestHeldInstanceIsNotIdle(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, envOptions{})
+	i := e.get()
+	release := i.Hold()
+	e.clock.Add(time.Hour)
+	e.m.Check(t.Context())
+	select {
+	case <-i.Gone():
+		t.Fatal("a held instance was shut down")
+	default:
+	}
+	release()
+	e.clock.Add(plugin.DefaultIdleTimeout)
+	e.m.Check(t.Context())
+	waitGone(t, i)
+}
+
+func TestPluginThatIgnoresShutdownIsKilled(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, envOptions{
+		config:  map[string]any{"kinds": []string{"Widget"}, "ignoreShutdown": true},
+		manager: func(o *plugin.ManagerOptions) { o.ShutdownGrace = 300 * time.Millisecond },
+	})
+	i := e.get()
+	e.clock.Add(plugin.DefaultIdleTimeout)
+	e.m.Check(t.Context())
+	waitGone(t, i)
+	if err := syscall.Kill(i.Process().PID, 0); !errors.Is(err, syscall.ESRCH) {
+		t.Errorf("process %d still there: %v", i.Process().PID, err)
+	}
+}
+
+func TestFailedHealthChecksStopThePlugin(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, envOptions{config: map[string]any{"kinds": []string{"Widget"}, "ignoreHealth": true}})
+	i := e.get()
+	for n := range 3 {
+		e.clock.Add(plugin.DefaultHealthInterval)
+		e.m.Check(t.Context())
+		if n < 2 {
+			select {
+			case <-i.Gone():
+				t.Fatalf("instance stopped after %d failed checks", n+1)
+			default:
+			}
+		}
+	}
+	waitGone(t, i)
+	st := e.status()
+	if st.RestartCount != 1 || condition(st, kinds.ConditionReady) != object.ConditionFalse || !strings.Contains(st.LastError, "health") {
+		t.Errorf("status = %+v", st)
+	}
+	if e.lostCount() != 1 {
+		t.Errorf("lost = %d, want 1", e.lostCount())
+	}
+}
+
+func TestCrashedPluginRestartsWithBackoff(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, envOptions{})
+	for n, want := range []time.Duration{10 * time.Second, 20 * time.Second, 40 * time.Second} {
+		i := e.get()
+		if _, err := invoke(t.Context(), i, map[string]any{"do": "crash"}); err == nil {
+			t.Fatal("invoke of a crash succeeded")
+		}
+		waitGone(t, i)
+		_, err := e.m.Get(t.Context(), "widgets")
+		be, ok := errors.AsType[*plugin.BackoffError](err)
+		if !ok {
+			t.Fatalf("Get after crash %d = %v, want BackoffError", n+1, err)
+		}
+		if got := be.Until.Sub(e.clock.Now()); got != want {
+			t.Errorf("backoff after crash %d = %s, want %s", n+1, got, want)
+		}
+		e.clock.Add(want)
+	}
+	if st := e.status(); st.RestartCount != 3 {
+		t.Errorf("restartCount = %d", st.RestartCount)
+	}
+	if e.lostCount() != 3 {
+		t.Errorf("lost = %d", e.lostCount())
+	}
+	// After 10 minutes of a stable instance the backoff starts again at 10s.
+	i := e.get()
+	e.clock.Add(plugin.DefaultStableAfter)
+	_, _ = invoke(t.Context(), i, map[string]any{"do": "crash"})
+	waitGone(t, i)
+	_, err := e.m.Get(t.Context(), "widgets")
+	if be, ok := errors.AsType[*plugin.BackoffError](err); !ok || be.Until.Sub(e.clock.Now()) != 10*time.Second {
+		t.Errorf("backoff after a stable instance = %v", err)
+	}
+}
+
+func TestRetiredInstanceIsShutDownOnceReleased(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, envOptions{})
+	old := e.get()
+	release := old.Hold()
+	e.m.Retire("widgets")
+	fresh := e.get()
+	if fresh == old {
+		t.Fatal("Get after Retire returned the old instance")
+	}
+	select {
+	case <-old.Gone():
+		t.Fatal("retired instance stopped while held")
+	default:
+	}
+	release()
+	waitGone(t, old)
+	if _, err := invoke(t.Context(), fresh, map[string]any{"do": "succeed"}); err != nil {
+		t.Errorf("new instance: %v", err)
+	}
+}
+
+func TestKillLeftoversSkipsReusedPIDs(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, envOptions{})
+	l := plugin.NewLauncher(plugin.LauncherOptions{Wrapper: os.Args[0], StateDir: t.TempDir()})
+	proc, err := l.Start(t.Context(), plugin.Program{Plugin: "widgets", Path: e.spec.Program})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	err = e.store.Tx(ctx, func(tx *store.Tx) error {
+		if err := tx.RecordProcess(ctx, store.Process{PID: proc.PID, Start: proc.Start, Plugin: "widgets", Started: time.Now()}); err != nil {
+			return err
+		}
+		// The PID of this test now names another process than the one
+		// recorded.
+		return tx.RecordProcess(ctx, store.Process{PID: os.Getpid(), Start: 1, Plugin: "old", Started: time.Now()})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	killed, err := plugin.KillLeftovers(ctx, e.store, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(killed) != 1 || killed[0].PID != proc.PID {
+		t.Errorf("killed = %v", killed)
+	}
+	select {
+	case <-proc.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("leftover still runs")
+	}
+	if ps, _ := e.store.Processes(ctx); len(ps) != 0 {
+		t.Errorf("processes after = %v", ps)
+	}
+}
+
+func TestEnvironmentOfPlugins(t *testing.T) {
+	t.Parallel()
+	t.Run("minimal", func(t *testing.T) {
+		t.Parallel()
+		e := newEnv(t, envOptions{host: plugin.HostEnv{Home: "/home/real", User: "real", Path: "/opt/bin:/usr/bin", Allowed: map[string]string{"FOO": "bar"}}})
+		got := envOf(t, e.get())
+		if got["HOME"] == "/home/real" || got["HOME"] == os.Getenv("HOME") || got["FOO"] != nil || got["USER"] != nil {
+			t.Errorf("env = %v", got)
+		}
+		for k, v := range got {
+			if s, _ := v.(string); strings.Contains(s, e.store.Workspace()) && k != "PWD" {
+				t.Errorf("env %s holds the workspace path: %s", k, s)
+			}
+		}
+		for _, k := range []string{"PATH", "HOME", "TMPDIR", "LANG"} {
+			if got[k] == nil {
+				t.Errorf("env has no %s: %v", k, got)
+			}
+		}
+	})
+	t.Run("host-env", func(t *testing.T) {
+		t.Parallel()
+		e := newEnv(t, envOptions{
+			perms: []string{plugin.PermissionHostEnv},
+			host:  plugin.HostEnv{Home: "/home/real", User: "real", Path: "/opt/bin:/usr/bin", Allowed: map[string]string{"FOO": "bar"}},
+		})
+		i := e.get()
+		got := envOf(t, i)
+		if got["HOME"] != "/home/real" || got["USER"] != "real" || got["PATH"] != "/opt/bin:/usr/bin" || got["FOO"] != "bar" {
+			t.Errorf("env = %v", got)
+		}
+		if f := i.Process().Forwarded; strings.Join(f, ",") != "FOO,HOME,PATH,USER" {
+			t.Errorf("forwarded = %v", f)
+		}
+	})
+}
+
+func envOf(t *testing.T, i *plugin.Instance) map[string]any {
+	t.Helper()
+	res, err := invoke(t.Context(), i, map[string]any{"do": "env"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, _ := res.Outputs["env"].(map[string]any)
+	return m
+}
+
+func TestPluginWithoutPrivilegedHasNoNewPrivs(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS != "linux" {
+		t.Skip("no_new_privs exists only on Linux")
+	}
+	e := newEnv(t, envOptions{})
+	res, err := invoke(t.Context(), e.get(), map[string]any{"do": "procstatus"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s, _ := res.Outputs["status"].(string); !strings.Contains(s, "NoNewPrivs:\t1") {
+		t.Errorf("/proc/self/status = %s", s)
+	}
+}

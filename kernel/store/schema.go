@@ -134,4 +134,15 @@ CREATE INDEX logs_blob ON logs (blob);
 
 	// Records keep what render derives: rendered, dependsOn and composed.
 	``,
+
+	// The plugin processes the kernel started, so that the next kernel can
+	// stop those left over.
+	`
+CREATE TABLE processes (
+	pid     INTEGER PRIMARY KEY,
+	start   INTEGER NOT NULL,
+	plugin  TEXT NOT NULL,
+	started INTEGER NOT NULL
+);
+`,
 }

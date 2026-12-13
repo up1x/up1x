@@ -1,0 +1,648 @@
+package plugin
+
+import (
+	"bufio"
+	"context"
+	"encoding/json/jsontext"
+	"errors"
+	"fmt"
+	"log/slog"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/up1x/up1x/kernel/jsonrpc"
+	"github.com/up1x/up1x/kernel/kinds"
+	"github.com/up1x/up1x/kernel/object"
+	"github.com/up1x/up1x/kernel/store"
+)
+
+// Defaults of the life of an instance.
+const (
+	DefaultIdleTimeout    = 5 * time.Minute
+	DefaultHealthInterval = 30 * time.Second
+	DefaultShutdownGrace  = 10 * time.Second
+	DefaultBackoff        = 10 * time.Second
+	DefaultMaxBackoff     = 5 * time.Minute
+	DefaultStableAfter    = 10 * time.Minute
+	// healthFailures failed health checks in a row stop an instance.
+	healthFailures = 3
+)
+
+// Spec is what the kernel knows of a plugin before it starts it.
+type Spec struct {
+	// Name is the name of the plugin, which is the name of its Package.
+	Name string
+	// Program is the absolute path of the program.
+	Program string
+	// Roles are the roles the manifest of the Package declares.
+	Roles kinds.Roles
+	// Permissions are the permissions the plugin was granted.
+	Permissions []string
+}
+
+// ManagerOptions configure a Manager.
+type ManagerOptions struct {
+	Launcher *Launcher
+	// Store records the processes and the status of each Plugin.
+	Store *store.Store
+	// Kernel is the version of the kernel, sent in initialize.
+	Kernel string
+	// Project is the name of the Project, sent in initialize.
+	Project string
+	// Lookup returns the Spec of the plugin named name.
+	Lookup func(name string) (Spec, bool)
+	// Handler answers the calls of plugins to the kernel. InstanceFrom
+	// returns the instance a call comes from.
+	Handler jsonrpc.Handler
+	// Lost is told about an instance that stopped while it may have been
+	// running actions: a crash, failed health checks or a kill. It is not
+	// told about an instance that was shut down.
+	Lost func(*Instance)
+	Now  func() time.Time
+	// Logger gets what plugins write to stderr and why instances stop.
+	Logger *slog.Logger
+
+	IdleTimeout    time.Duration
+	HealthInterval time.Duration
+	// HealthTimeout bounds one health check; RPC timeout by default.
+	HealthTimeout time.Duration
+	ShutdownGrace time.Duration
+	Backoff       time.Duration
+	MaxBackoff    time.Duration
+	StableAfter   time.Duration
+	// StartTimeout bounds initialize; RPC timeout by default.
+	StartTimeout time.Duration
+}
+
+// Manager keeps one instance per plugin and starts each when it is first
+// needed.
+type Manager struct {
+	opts ManagerOptions
+
+	mu        sync.Mutex
+	live      map[string]*Instance
+	retired   map[*Instance]bool
+	starting  map[string]chan struct{}
+	restarts  map[string]*restart
+	stopped   bool
+	instances sync.WaitGroup
+}
+
+// restart is when a plugin that stopped for a fault may start again.
+type restart struct {
+	delay time.Duration
+	at    time.Time
+}
+
+// BackoffError reports a plugin that stopped for a fault and may not start
+// again before Until.
+type BackoffError struct {
+	Plugin string
+	Until  time.Time
+	// Cause is why the last instance stopped.
+	Cause string
+}
+
+func (e *BackoffError) Error() string {
+	return fmt.Sprintf("plugin %s stopped (%s); it starts again after %s", e.Plugin, e.Cause, e.Until.Format(time.RFC3339))
+}
+
+// ErrStopped is returned once the Manager has been stopped.
+var ErrStopped = errors.New("plugin manager stopped")
+
+// NewManager returns a Manager.
+func NewManager(opts ManagerOptions) *Manager {
+	def := func(d *time.Duration, v time.Duration) {
+		if *d == 0 {
+			*d = v
+		}
+	}
+	def(&opts.IdleTimeout, DefaultIdleTimeout)
+	def(&opts.HealthInterval, DefaultHealthInterval)
+	def(&opts.HealthTimeout, jsonrpc.DefaultTimeout)
+	def(&opts.ShutdownGrace, DefaultShutdownGrace)
+	def(&opts.Backoff, DefaultBackoff)
+	def(&opts.MaxBackoff, DefaultMaxBackoff)
+	def(&opts.StableAfter, DefaultStableAfter)
+	def(&opts.StartTimeout, jsonrpc.DefaultTimeout)
+	if opts.Now == nil {
+		opts.Now = time.Now
+	}
+	if opts.Logger == nil {
+		opts.Logger = slog.New(slog.DiscardHandler)
+	}
+	return &Manager{
+		opts:     opts,
+		live:     map[string]*Instance{},
+		retired:  map[*Instance]bool{},
+		starting: map[string]chan struct{}{},
+		restarts: map[string]*restart{},
+	}
+}
+
+// Instance is a running plugin program and the connection to it.
+type Instance struct {
+	m       *Manager
+	spec    Spec
+	proc    *Process
+	conn    *jsonrpc.Conn
+	result  InitializeResult
+	started time.Time
+
+	mu          sync.Mutex
+	active      int
+	lastUsed    time.Time
+	lastHealth  time.Time
+	healthFails int
+	checking    bool
+	ending      bool   // shutdown was sent or the instance was killed
+	fault       string // why the instance was killed for a fault
+	gone        chan struct{}
+}
+
+type instanceKey struct{}
+
+// InstanceFrom returns the instance a call of a plugin to the kernel comes
+// from, in the context its handler gets.
+func InstanceFrom(ctx context.Context) *Instance {
+	i, _ := ctx.Value(instanceKey{}).(*Instance)
+	return i
+}
+
+// Plugin returns the name of the plugin.
+func (i *Instance) Plugin() string { return i.spec.Name }
+
+// Spec returns the Spec the instance was started with.
+func (i *Instance) Spec() Spec { return i.spec }
+
+// Process returns the program of the instance.
+func (i *Instance) Process() *Process { return i.proc }
+
+// Initialized returns the answer of the plugin to initialize.
+func (i *Instance) Initialized() InitializeResult { return i.result }
+
+// Gone is closed once the program has exited.
+func (i *Instance) Gone() <-chan struct{} { return i.gone }
+
+// Hold marks the instance as busy, as for a Run that is running on it,
+// until the returned function is called. A busy instance is not idle, and
+// a retired one is not shut down.
+func (i *Instance) Hold() (release func()) {
+	i.mu.Lock()
+	i.active++
+	i.mu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			i.mu.Lock()
+			i.active--
+			i.lastUsed = i.m.opts.Now()
+			i.mu.Unlock()
+			i.m.reapRetired(i)
+		})
+	}
+}
+
+// Call calls method on the plugin. The instance is busy during the call.
+func (i *Instance) Call(ctx context.Context, method string, params, result any) error {
+	release := i.Hold()
+	defer release()
+	return i.conn.Call(ctx, method, params, result)
+}
+
+// Notify sends a notification to the plugin.
+func (i *Instance) Notify(ctx context.Context, method string, params any) error {
+	return i.conn.Notify(ctx, method, params)
+}
+
+// Kill kills the process group of the instance for a fault: the plugin
+// is then told Lost, restarts with a backoff and its Plugin is not Ready.
+func (i *Instance) Kill(reason string) {
+	i.mu.Lock()
+	if i.fault == "" {
+		i.fault = reason
+	}
+	i.ending = true
+	i.mu.Unlock()
+	_ = i.proc.Kill()
+}
+
+// Get returns the instance of the plugin named name, and starts it when
+// none runs.
+func (m *Manager) Get(ctx context.Context, name string) (*Instance, error) {
+	for {
+		m.mu.Lock()
+		if m.stopped {
+			m.mu.Unlock()
+			return nil, ErrStopped
+		}
+		if i := m.live[name]; i != nil {
+			m.mu.Unlock()
+			return i, nil
+		}
+		if wait, ok := m.starting[name]; ok {
+			m.mu.Unlock()
+			select {
+			case <-wait:
+				continue
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		if r := m.restarts[name]; r != nil && m.opts.Now().Before(r.at) {
+			m.mu.Unlock()
+			return nil, &BackoffError{Plugin: name, Until: r.at, Cause: m.lastError(ctx, name)}
+		}
+		done := make(chan struct{})
+		m.starting[name] = done
+		m.mu.Unlock()
+
+		i, err := m.start(ctx, name)
+		m.mu.Lock()
+		delete(m.starting, name)
+		if err == nil {
+			m.live[name] = i
+		}
+		m.mu.Unlock()
+		close(done)
+		return i, err
+	}
+}
+
+func (m *Manager) lastError(ctx context.Context, name string) string {
+	rec, err := m.opts.Store.Get(ctx, Key(name))
+	if err != nil {
+		return "fault"
+	}
+	if s, _ := rec.Object.Status["lastError"].(string); s != "" {
+		return s
+	}
+	return "fault"
+}
+
+// start starts an instance of the plugin named name and makes the
+// handshake.
+func (m *Manager) start(ctx context.Context, name string) (*Instance, error) {
+	spec, ok := m.opts.Lookup(name)
+	if !ok {
+		return nil, fmt.Errorf("start plugin %s: no such plugin", name)
+	}
+	proc, err := m.opts.Launcher.Start(ctx, Program{Plugin: name, Path: spec.Program, Permissions: spec.Permissions})
+	if err != nil {
+		m.fault(ctx, name, err.Error(), time.Time{})
+		return nil, err
+	}
+	now := m.opts.Now()
+	if err := m.opts.Store.Tx(ctx, func(tx *store.Tx) error {
+		return tx.RecordProcess(ctx, store.Process{PID: proc.PID, Start: proc.Start, Plugin: name, Started: now})
+	}); err != nil {
+		_ = proc.Kill()
+		<-proc.Done()
+		return nil, fmt.Errorf("start plugin %s: %w", name, err)
+	}
+	i := &Instance{m: m, spec: spec, proc: proc, started: now, lastUsed: now, lastHealth: now, gone: make(chan struct{})}
+	i.conn = jsonrpc.New(proc.Stdout, proc.Stdin, jsonrpc.Options{
+		Handler: jsonrpc.HandlerFunc(func(ctx context.Context, method string, params jsontext.Value) (any, error) {
+			if m.opts.Handler == nil {
+				return nil, jsonrpc.NewError(jsonrpc.CodeMethodNotFound, "", "method not found: "+method)
+			}
+			return m.opts.Handler.Handle(context.WithValue(ctx, instanceKey{}, i), method, params)
+		}),
+		Closer: proc.Stdin,
+		Logger: m.opts.Logger,
+	})
+	m.instances.Add(2)
+	go func() {
+		defer m.instances.Done()
+		_ = i.conn.Serve(context.WithoutCancel(ctx))
+	}()
+	go func() {
+		defer m.instances.Done()
+		m.logStderr(i)
+	}()
+	go m.watch(context.WithoutCancel(ctx), i)
+
+	if err := m.handshake(ctx, i); err != nil {
+		i.Kill(err.Error())
+		<-i.gone
+		return nil, fmt.Errorf("start plugin %s: %w", name, err)
+	}
+	if err := updateStatus(ctx, m.opts.Store, name, func(st *kinds.PluginStatus) {
+		st.Conditions = setCondition(st.Conditions, object.Condition{Type: kinds.ConditionReady, Status: object.ConditionTrue, Reason: "Started"}, now)
+		st.ProtocolVersion = i.result.ProtocolVersion
+		st.GrantedPermissions = slices.Clone(spec.Permissions)
+		roles := i.result.Roles
+		st.Roles = &roles
+	}); err != nil {
+		m.opts.Logger.WarnContext(ctx, "write plugin status", "plugin", name, "error", err)
+	}
+	return i, nil
+}
+
+// handshake sends initialize and initialized and checks the answer.
+func (m *Manager) handshake(ctx context.Context, i *Instance) error {
+	ctx, cancel := context.WithTimeout(ctx, m.opts.StartTimeout)
+	defer cancel()
+	params := InitializeParams{
+		ProtocolVersions:   []string{ProtocolVersion},
+		Kernel:             m.opts.Kernel,
+		Capabilities:       Capabilities{},
+		GrantedPermissions: slices.Clone(i.spec.Permissions),
+		Project:            m.opts.Project,
+	}
+	if params.GrantedPermissions == nil {
+		params.GrantedPermissions = []string{}
+	}
+	if err := i.conn.Call(ctx, MethodInitialize, params, &i.result); err != nil {
+		return fmt.Errorf("initialize: %w", err)
+	}
+	if i.result.ProtocolVersion != ProtocolVersion {
+		return fmt.Errorf("initialize: plugin chose protocol version %q, the kernel speaks %q", i.result.ProtocolVersion, ProtocolVersion)
+	}
+	if err := checkRoles(i.result.Roles, i.spec.Roles); err != nil {
+		return err
+	}
+	if err := i.conn.Notify(ctx, MethodInitialized, Empty{}); err != nil {
+		return fmt.Errorf("initialized: %w", err)
+	}
+	return nil
+}
+
+// checkRoles refuses roles that go beyond those of the manifest.
+func checkRoles(got, manifest kinds.Roles) error {
+	var extra []string
+	for _, k := range got.Kinds {
+		if !hasKind(manifest.Kinds, k) {
+			extra = append(extra, "kind "+k)
+		}
+	}
+	for _, k := range got.Controllers {
+		if !hasKind(manifest.Controllers, k) {
+			extra = append(extra, "controller of "+k)
+		}
+	}
+	for _, s := range got.Sources {
+		if !slices.Contains(manifest.Sources, s) {
+			extra = append(extra, "source "+s)
+		}
+	}
+	if got.Actions && !manifest.Actions {
+		extra = append(extra, "actions")
+	}
+	if len(extra) > 0 {
+		return fmt.Errorf("plugin announces roles its Package does not declare: %s", strings.Join(extra, ", "))
+	}
+	return nil
+}
+
+// hasKind reports whether names holds kind, written as Kind or group/Kind
+// on either side.
+func hasKind(names []string, kind string) bool {
+	return slices.ContainsFunc(names, func(n string) bool {
+		return n == kind || strings.HasSuffix(kind, "/"+n) || strings.HasSuffix(n, "/"+kind)
+	})
+}
+
+func (m *Manager) logStderr(i *Instance) {
+	sc := bufio.NewScanner(i.proc.Stderr)
+	sc.Buffer(make([]byte, 4096), 64<<10)
+	for sc.Scan() {
+		m.opts.Logger.InfoContext(context.Background(), "plugin stderr", "plugin", i.spec.Name, "pid", i.proc.PID, "line", sc.Text())
+	}
+}
+
+// watch waits for the program of i to exit and forgets the instance.
+func (m *Manager) watch(ctx context.Context, i *Instance) {
+	<-i.proc.Done()
+	// The program may leave children in its group; they go with it.
+	_ = i.proc.Kill()
+	if err := m.opts.Store.Tx(ctx, func(tx *store.Tx) error {
+		return tx.ForgetProcess(ctx, i.proc.PID, i.proc.Start)
+	}); err != nil {
+		m.opts.Logger.WarnContext(ctx, "forget plugin process", "plugin", i.spec.Name, "pid", i.proc.PID, "error", err)
+	}
+	m.mu.Lock()
+	if m.live[i.spec.Name] == i {
+		delete(m.live, i.spec.Name)
+	}
+	delete(m.retired, i)
+	m.mu.Unlock()
+
+	i.mu.Lock()
+	fault, ending := i.fault, i.ending
+	i.mu.Unlock()
+	if !ending {
+		fault = "plugin exited"
+		if err := i.proc.Err(); err != nil {
+			fault = "plugin exited: " + err.Error()
+		}
+	}
+	if fault != "" {
+		m.opts.Logger.WarnContext(ctx, "plugin stopped", "plugin", i.spec.Name, "pid", i.proc.PID, "reason", fault)
+		m.fault(ctx, i.spec.Name, fault, i.started)
+	}
+	close(i.gone)
+	if fault != "" && m.opts.Lost != nil {
+		m.opts.Lost(i)
+	}
+}
+
+// fault records that an instance of name stopped for a fault, and when the
+// plugin may start again. started is when the instance started, if it
+// did.
+func (m *Manager) fault(ctx context.Context, name, reason string, started time.Time) {
+	now := m.opts.Now()
+	m.mu.Lock()
+	r := m.restarts[name]
+	switch {
+	case r == nil || (!started.IsZero() && now.Sub(started) >= m.opts.StableAfter):
+		r = &restart{delay: m.opts.Backoff}
+	default:
+		r.delay = min(r.delay*2, m.opts.MaxBackoff)
+	}
+	r.at = now.Add(r.delay)
+	m.restarts[name] = r
+	m.mu.Unlock()
+	if err := updateStatus(ctx, m.opts.Store, name, func(st *kinds.PluginStatus) {
+		st.Conditions = setCondition(st.Conditions, object.Condition{Type: kinds.ConditionReady, Status: object.ConditionFalse, Reason: "Stopped", Message: reason}, now)
+		st.RestartCount++
+		st.LastError = reason
+	}); err != nil {
+		m.opts.Logger.WarnContext(ctx, "write plugin status", "plugin", name, "error", err)
+	}
+}
+
+// Check shuts down instances that are idle and checks the health of the
+// others, as due at the Manager's clock. Run calls it on a timer.
+func (m *Manager) Check(ctx context.Context) {
+	now := m.opts.Now()
+	m.mu.Lock()
+	live := make([]*Instance, 0, len(m.live))
+	for _, i := range m.live {
+		live = append(live, i)
+	}
+	m.mu.Unlock()
+	var wg sync.WaitGroup
+	for _, i := range live {
+		i.mu.Lock()
+		idle := i.active == 0 && now.Sub(i.lastUsed) >= m.opts.IdleTimeout
+		health := !i.checking && !i.ending && now.Sub(i.lastHealth) >= m.opts.HealthInterval
+		if health {
+			i.checking = true
+		}
+		i.mu.Unlock()
+		switch {
+		case idle:
+			m.retire(i)
+			wg.Go(func() { m.shutdown(ctx, i) })
+		case health:
+			wg.Go(func() { m.checkHealth(ctx, i) })
+		}
+	}
+	wg.Wait()
+}
+
+func (m *Manager) checkHealth(ctx context.Context, i *Instance) {
+	hctx, cancel := context.WithTimeout(ctx, m.opts.HealthTimeout)
+	err := i.conn.Call(hctx, MethodHealth, Empty{}, nil)
+	cancel()
+	i.mu.Lock()
+	i.checking = false
+	i.lastHealth = m.opts.Now()
+	if err == nil {
+		i.healthFails = 0
+		i.mu.Unlock()
+		return
+	}
+	i.healthFails++
+	fails := i.healthFails
+	i.mu.Unlock()
+	m.opts.Logger.WarnContext(ctx, "plugin health check failed", "plugin", i.spec.Name, "failures", fails, "error", err)
+	if fails >= healthFailures {
+		i.Kill(fmt.Sprintf("%d health checks failed in a row: %v", fails, err))
+	}
+}
+
+// retire takes i out of use: the next Get starts a new instance.
+func (m *Manager) retire(i *Instance) {
+	m.mu.Lock()
+	if m.live[i.spec.Name] == i {
+		delete(m.live, i.spec.Name)
+	}
+	m.retired[i] = true
+	m.mu.Unlock()
+}
+
+// Retire takes the instance of the plugin named name out of use, as after
+// an upgrade of its Package: the next Get starts the new version, and the
+// old instance is shut down once nothing holds it.
+func (m *Manager) Retire(name string) {
+	m.mu.Lock()
+	i := m.live[name]
+	m.mu.Unlock()
+	if i == nil {
+		return
+	}
+	m.retire(i)
+	m.reapRetired(i)
+}
+
+// reapRetired shuts i down if it is retired and nothing holds it.
+func (m *Manager) reapRetired(i *Instance) {
+	m.mu.Lock()
+	retired := m.retired[i]
+	m.mu.Unlock()
+	i.mu.Lock()
+	idle := i.active == 0
+	i.mu.Unlock()
+	if retired && idle {
+		go m.shutdown(context.Background(), i)
+	}
+}
+
+// shutdown asks i to stop, and kills it if it is still there after the
+// grace period.
+func (m *Manager) shutdown(ctx context.Context, i *Instance) {
+	i.mu.Lock()
+	if i.ending {
+		i.mu.Unlock()
+		<-i.gone
+		return
+	}
+	i.ending = true
+	i.mu.Unlock()
+	cctx, cancel := context.WithTimeout(ctx, m.opts.ShutdownGrace)
+	defer cancel()
+	_ = i.conn.Call(cctx, MethodShutdown, Empty{}, nil)
+	select {
+	case <-i.gone:
+		return
+	case <-cctx.Done():
+	}
+	m.opts.Logger.WarnContext(ctx, "plugin ignored shutdown", "plugin", i.spec.Name, "pid", i.proc.PID)
+	_ = i.proc.Kill()
+	<-i.gone
+}
+
+// Run calls Check every interval until ctx is done, then stops every
+// instance.
+func (m *Manager) Run(ctx context.Context, interval time.Duration) {
+	t := time.NewTicker(interval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			m.Stop(context.WithoutCancel(ctx))
+			return
+		case <-t.C:
+			m.Check(ctx)
+		}
+	}
+}
+
+// Stop shuts down every instance, as when the kernel stops. Get fails
+// afterwards.
+func (m *Manager) Stop(ctx context.Context) {
+	m.mu.Lock()
+	m.stopped = true
+	all := make([]*Instance, 0, len(m.live)+len(m.retired))
+	for _, i := range m.live {
+		all = append(all, i)
+	}
+	for i := range m.retired {
+		all = append(all, i)
+	}
+	m.live = map[string]*Instance{}
+	m.mu.Unlock()
+	var wg sync.WaitGroup
+	for _, i := range all {
+		wg.Go(func() { m.shutdown(ctx, i) })
+	}
+	wg.Wait()
+	m.instances.Wait()
+}
+
+// KillLeftovers kills the plugin processes that a previous kernel of the
+// Store recorded and that still run, and forgets them all. The kernel calls
+// it when it starts, before it looks at Runs whose outcome is unknown.
+func KillLeftovers(ctx context.Context, s *store.Store, wait time.Duration) (killed []store.Process, err error) {
+	ps, err := s.Processes(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, p := range ps {
+		ok, err := KillLeftover(Leftover{PID: p.PID, Start: p.Start}, wait)
+		if err != nil {
+			return killed, err
+		}
+		if ok {
+			killed = append(killed, p)
+		}
+		if err := s.Tx(ctx, func(tx *store.Tx) error { return tx.ForgetProcess(ctx, p.PID, p.Start) }); err != nil {
+			return killed, err
+		}
+	}
+	return killed, nil
+}

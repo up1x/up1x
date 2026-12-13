@@ -119,6 +119,9 @@ type RunStatus struct {
 	Usage      map[string]any `json:"usage,omitzero"`
 	Checkpoint map[string]any `json:"checkpoint,omitzero"`
 	Conditions []any          `json:"conditions,omitzero"`
+	// ForwardedEnv are the names, not the values, of the variables of the
+	// user's environment that the plugin of a host-env Run received.
+	ForwardedEnv []string `json:"forwardedEnv,omitzero"`
 }
 
 // Obligation is an Input that a Run waits for.
@@ -189,6 +192,14 @@ type Answer struct {
 	Surface      string `json:"surface"`
 	SelfApproved bool   `json:"selfApproved,omitzero"`
 }
+
+// Answers to an Input of type choice that asks what happened to a Run
+// whose outcome is unknown.
+const (
+	AnswerRetry           = "retry"
+	AnswerAssumeSucceeded = "assume-succeeded"
+	AnswerAssumeFailed    = "assume-failed"
+)
 
 // Answers to an Input of type approval.
 const (

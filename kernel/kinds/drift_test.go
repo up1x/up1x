@@ -198,7 +198,7 @@ func TestSchemasAndGoTypesHaveTheSameFields(t *testing.T) {
 	}
 }
 
-func TestRunAndInputSchemasMatchGoTypes(t *testing.T) {
+func TestKernelWrittenSchemasMatchGoTypes(t *testing.T) {
 	t.Parallel()
 	types := map[string]reflect.Type{
 		kinds.Run: reflect.TypeFor[struct {
@@ -208,6 +208,10 @@ func TestRunAndInputSchemasMatchGoTypes(t *testing.T) {
 		kinds.Input: reflect.TypeFor[struct {
 			Spec   kinds.InputSpec   `json:"spec"`
 			Status kinds.InputStatus `json:"status"`
+		}](),
+		kinds.Plugin: reflect.TypeFor[struct {
+			Spec   kinds.PluginSpec   `json:"spec"`
+			Status kinds.PluginStatus `json:"status"`
 		}](),
 	}
 	for kind, goType := range types {
