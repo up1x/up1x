@@ -422,3 +422,54 @@ func TestEveryWayOutOfARunIsMasked(t *testing.T) {
 		t.Errorf("error details = %v", failed.Status.Error.Details)
 	}
 }
+
+// logOf returns the stored log of the Run c, its streams together.
+func (e *secretEnv) logOf(c run.Created) string {
+	e.t.Helper()
+	entries, err := e.store.ReadLog(e.t.Context(), c.Record.Object.Metadata.UID, 0, 1000)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	var log strings.Builder
+	for _, en := range entries {
+		log.Write(en.Data)
+	}
+	return log.String()
+}
+
+// A plugin may send a secret in pieces: a key of many lines over several
+// run/log calls, a token cut in two without a line end, or a secret where
+// a line grows too long to be held back whole.
+func TestASecretSentInPiecesIsMaskedInTheLog(t *testing.T) {
+	t.Parallel()
+	e := newSecretEnv(t)
+	const pem = "-----BEGIN KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n-----END KEY-----"
+	const token = "tok-0123456789"
+	e.secret("pem", map[string]any{}, "value", pem)
+	e.secret("api-token", map[string]any{}, "value", token)
+	long := strings.Repeat("x", 64<<10+10)
+	for _, tc := range []struct {
+		name   string
+		secret string
+		chunks []any
+		want   string
+	}{
+		{"a key of many lines", "pem", []any{"key: " + pem[:25], pem[25:40], pem[40:] + "\n", "done\n"}, "key: ***\ndone\n"},
+		{"a token without a line end", "api-token", []any{"token=" + token[:6], token[6:] + " done"}, "token=*** done"},
+		{"a token where a long line is cut", "api-token", []any{long + token[:5], token[5:] + "\n"}, long + "***\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := e.objectSpec("Widget", "w-"+tc.secret+"-"+strings.ReplaceAll(tc.name, " ", "-"), map[string]any{"token": ref(tc.secret, "value")})
+			c := e.invoke(e.start(w, "run", map[string]any{
+				"do": "secret", "refs": []any{ref(tc.secret, "value")}, "chunks": tc.chunks,
+			}))
+			wantPhase(t, c, kinds.PhaseSucceeded, "")
+			if got := e.logOf(c); got != tc.want {
+				if len(got) > 200 {
+					got = got[len(got)-200:]
+				}
+				t.Errorf("log ends %q, want %q", got, tc.want[max(len(tc.want)-200, 0):])
+			}
+		})
+	}
+}

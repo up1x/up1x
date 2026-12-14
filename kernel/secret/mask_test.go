@@ -139,3 +139,25 @@ func TestASecretBeyondASCIIIsMaskedInItsEscapedForms(t *testing.T) {
 		}
 	}
 }
+
+func TestACutNeverFallsInsideASecret(t *testing.T) {
+	t.Parallel()
+	const v = "tok-0123456789"
+	m := masker(v)
+	text := "before " + v + " after"
+	start := len("before ")
+	for limit := start + 1; limit < start+len(v); limit++ {
+		if got := m.Cut(text, limit); got != start {
+			t.Errorf("Cut at %d = %d, want %d", limit, got, start)
+		}
+	}
+	if got := m.Cut(text, start+len(v)); got != start+len(v) {
+		t.Errorf("Cut right after the secret = %d", got)
+	}
+	if m.Hold() < len(v)-1 {
+		t.Errorf("Hold = %d, want at least %d", m.Hold(), len(v)-1)
+	}
+	if (*secret.Masker)(nil).Hold() != 0 {
+		t.Error("a nil Masker holds bytes back")
+	}
+}

@@ -39,6 +39,8 @@ type Masker struct {
 	// is a whole string.
 	whole    map[string]struct{}
 	replacer *strings.Replacer
+	// longest is the length in bytes of the longest form.
+	longest int
 }
 
 // NewMasker returns a Masker that masks nothing yet.
@@ -62,6 +64,7 @@ func (m *Masker) Add(secret string) {
 		if _, ok := into[f]; !ok {
 			into[f] = struct{}{}
 			added = true
+			m.longest = max(m.longest, len(f))
 		}
 	}
 	if added && len(m.forms) > 0 {
@@ -246,4 +249,55 @@ func (m *Masker) value(v any) any {
 		return out
 	}
 	return v
+}
+
+// Hold returns how many bytes at the end of a stream must wait for more
+// text before they are masked and written: one less than the longest form
+// of a secret, so that no secret is cut in two.
+func (m *Masker) Hold() int {
+	if m == nil {
+		return 0
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return max(m.longest-1, 0)
+}
+
+// Cut returns where text may be cut so that the part before is masked and
+// written apart from the rest: at or before limit, and never inside a
+// secret, in any of its forms, that begins before it.
+func (m *Masker) Cut(text string, limit int) int {
+	limit = min(max(limit, 0), len(text))
+	if m == nil {
+		return limit
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for moved := true; moved; {
+		moved = false
+		for _, set := range []map[string]struct{}{m.forms, m.whole} {
+			for f := range set {
+				if c := cutBefore(text, f, limit); c < limit {
+					limit, moved = c, true
+				}
+			}
+		}
+	}
+	return limit
+}
+
+// cutBefore returns the start of the first occurrence of f in text that
+// begins before limit and ends after it, or limit when there is none.
+func cutBefore(text, f string, limit int) int {
+	from := max(limit-len(f)+1, 0)
+	for {
+		i := strings.Index(text[from:], f)
+		if i < 0 || from+i >= limit {
+			return limit
+		}
+		if from+i+len(f) > limit {
+			return from + i
+		}
+		from += i + 1
+	}
 }

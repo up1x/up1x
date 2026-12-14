@@ -49,11 +49,18 @@ its audit entries hold of them.
 Masking works on strings as decoded from JSON, never on the names of
 members, which stay as they are. In each string a masked value is found
 as it is, in standard and URL base64 with and without padding,
-percent-encoded (as a query and as a path), and escaped as in a JSON
-string. Where several forms start at the same place, the longest is
-replaced. A log is masked line by line: a line is written once its line
-end arrives, or once it holds 64 KiB, so a value sent in pieces is
-masked as well.
+percent-encoded (as a query and as a path, with upper or lower case hex
+digits), and escaped as in a JSON string, also with every character
+beyond ASCII written `\uXXXX` in upper or lower case hex digits. Where
+several forms start at the same place, the longest is replaced.
+
+A log is masked line by line as it arrives, so a value sent in pieces,
+over several lines or not, is masked as well. The kernel writes a line
+once its line end has arrived and the end of the log after it is at
+least as long as the longest masked form, and never cuts the log inside
+a masked value. A line that grows past 64 KiB is written without waiting
+for its end, cut where no masked value spans the cut. What is left is
+written when the invoke ends.
 
 A value shorter than 6 characters is masked only where a whole string,
 or a whole line of a log, is that value, so that it does not mask pieces

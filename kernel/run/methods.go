@@ -113,22 +113,43 @@ func (iv *Invoker) log(ctx context.Context, inst *plugin.Instance, p plugin.LogP
 // back before it masks and writes it all the same.
 const maxPartialLine = 64 << 10
 
-// complete returns the complete lines that data, with what came before it
-// on stream, holds; the rest waits for its line end, so that a secret is
-// masked even when the plugin sends it in pieces.
+// complete returns the part of the log of stream, data with what came
+// before it, that may be masked and written now: whole lines that end
+// before the last bytes a secret could still be cut in, as long as no
+// secret spans the cut. The rest waits for more, so that a secret is
+// masked even when the plugin sends it in pieces, across lines or not.
+// A line that grows past maxPartialLine is cut anyway, never inside a
+// secret.
 func (b *binding) complete(stream, data string) string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	text := b.partial[stream] + data
-	end := strings.LastIndexByte(text, '\n') + 1
+	limit := len(text) - b.masker.Hold()
+	end := lineEnd(text, limit)
+	for end > 0 {
+		c := b.masker.Cut(text, end)
+		if c == end {
+			break
+		}
+		end = lineEnd(text, c)
+	}
 	if len(text)-end > maxPartialLine {
-		end = len(text)
+		end = b.masker.Cut(text, limit)
 	}
 	if b.partial == nil {
 		b.partial = map[string]string{}
 	}
 	b.partial[stream] = text[end:]
 	return text[:end]
+}
+
+// lineEnd returns where the last line of text that ends before limit
+// ends, or 0.
+func lineEnd(text string, limit int) int {
+	if limit <= 0 {
+		return 0
+	}
+	return strings.LastIndexByte(text[:min(limit, len(text))], '\n') + 1
 }
 
 // flushLog writes what the log of b holds back without a line end, once

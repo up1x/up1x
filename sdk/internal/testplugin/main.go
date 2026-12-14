@@ -31,10 +31,12 @@
 //	            program served, which is dead
 //	secret      resolves each reference of inputs.refs, failing as the
 //	            kernel refuses; then registers inputs.mask through
-//	            secret/mask, writes inputs.lines to stdout, inputs.progress
-//	            as progress and inputs.status as the status of the target,
-//	            and outputs inputs.outputs, or fails with inputs.fail as
-//	            the message. In all these strings, keys of outputs
+//	            secret/mask, writes inputs.lines to stdout and then
+//	            inputs.chunks as they are, inputs.progress as progress and
+//	            inputs.status as the status of the target, and outputs
+//	            inputs.outputs,
+//	            or fails with inputs.fail as the message. Its dry run
+//	            returns inputs.plan or fails with inputs.fail. In all these strings, keys of outputs
 //	            included, {v} is the first value resolved, {b64} and
 //	            {b64raw} it in standard base64 with and without padding,
 //	            {url} and {urlraw} in URL base64, {pct} percent-encoded
@@ -86,7 +88,10 @@ func run() int {
 	for _, k := range cfg.Kinds {
 		for _, a := range cfg.Actions {
 			s.Action(k, a, act)
-			s.DryRun(k, a, func(context.Context, *sdk.Request) (sdk.Plan, error) {
+			s.DryRun(k, a, func(ctx context.Context, r *sdk.Request) (sdk.Plan, error) {
+				if what(r) == "secret" {
+					return planSecret(ctx, r)
+				}
 				return sdk.Plan{"changes": []any{map[string]any{"target": "widgets/w", "op": "update", "summary": "change w"}}}, nil
 			})
 		}
@@ -337,25 +342,10 @@ func useSecret(ctx context.Context, old, r *sdk.Request) (*sdk.Result, error) {
 	if r.Inputs["do"] == "stalesecret" {
 		return resolveStale(ctx, old, r)
 	}
-	values, err := resolveAll(ctx, r)
+	fill, err := resolveFill(ctx, r)
 	if err != nil {
 		return nil, err
 	}
-	v := ""
-	if len(values) > 0 {
-		v = values[0]
-	}
-	quoted, _ := jsonv2.Marshal(v)
-	fill := strings.NewReplacer(
-		"{v}", v,
-		"{b64}", base64.StdEncoding.EncodeToString([]byte(v)),
-		"{b64raw}", base64.RawStdEncoding.EncodeToString([]byte(v)),
-		"{url}", base64.URLEncoding.EncodeToString([]byte(v)),
-		"{urlraw}", base64.RawURLEncoding.EncodeToString([]byte(v)),
-		"{pct}", url.QueryEscape(v),
-		"{json}", string(quoted[1:len(quoted)-1]),
-		"{auth}", base64.StdEncoding.EncodeToString([]byte("user:"+v)),
-	).Replace
 	if masks, ok := r.Inputs["mask"].([]any); ok {
 		var list []string
 		for _, m := range masks {
@@ -366,12 +356,8 @@ func useSecret(ctx context.Context, old, r *sdk.Request) (*sdk.Result, error) {
 			return nil, err
 		}
 	}
-	lines, _ := r.Inputs["lines"].([]any)
-	for _, l := range lines {
-		s, _ := l.(string)
-		if err := r.Log("stdout", fill(s)+"\n"); err != nil {
-			return nil, err
-		}
+	if err := writeLog(r, fill); err != nil {
+		return nil, err
 	}
 	if p, ok := r.Inputs["progress"].(string); ok {
 		if err := r.Progress(fill(p), 50); err != nil {
@@ -391,6 +377,65 @@ func useSecret(ctx context.Context, old, r *sdk.Request) (*sdk.Result, error) {
 		return &sdk.Result{}, nil
 	}
 	return &sdk.Result{Outputs: fillValue(out, fill).(map[string]any)}, nil
+}
+
+// writeLog writes inputs.lines to stdout, each with a line end, and then
+// inputs.chunks as they are.
+func writeLog(r *sdk.Request, fill func(string) string) error {
+	lines, _ := r.Inputs["lines"].([]any)
+	for _, l := range lines {
+		s, _ := l.(string)
+		if err := r.Log("stdout", fill(s)+"\n"); err != nil {
+			return err
+		}
+	}
+	chunks, _ := r.Inputs["chunks"].([]any)
+	for _, c := range chunks {
+		s, _ := c.(string)
+		if err := r.Log("stdout", fill(s)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// planSecret is the dry run of the behavior secret: it resolves
+// inputs.refs and returns inputs.plan, or fails with inputs.fail as the
+// message, filled as useSecret fills them.
+func planSecret(ctx context.Context, r *sdk.Request) (sdk.Plan, error) {
+	fill, err := resolveFill(ctx, r)
+	if err != nil {
+		return nil, err
+	}
+	if msg, ok := r.Inputs["fail"].(string); ok {
+		return nil, &sdk.Error{Code: sdk.CodeInvalidInput, Reason: "FailedOnPurpose", Message: fill(msg), Details: map[string]any{"said": fill(msg)}}
+	}
+	plan, _ := r.Inputs["plan"].(map[string]any)
+	return sdk.Plan(fillValue(plan, fill).(map[string]any)), nil
+}
+
+// resolveFill resolves inputs.refs and returns what fills the strings of
+// the behavior secret with the first value.
+func resolveFill(ctx context.Context, r *sdk.Request) (func(string) string, error) {
+	values, err := resolveAll(ctx, r)
+	if err != nil {
+		return nil, err
+	}
+	v := ""
+	if len(values) > 0 {
+		v = values[0]
+	}
+	quoted, _ := jsonv2.Marshal(v)
+	return strings.NewReplacer(
+		"{v}", v,
+		"{b64}", base64.StdEncoding.EncodeToString([]byte(v)),
+		"{b64raw}", base64.RawStdEncoding.EncodeToString([]byte(v)),
+		"{url}", base64.URLEncoding.EncodeToString([]byte(v)),
+		"{urlraw}", base64.RawURLEncoding.EncodeToString([]byte(v)),
+		"{pct}", url.QueryEscape(v),
+		"{json}", string(quoted[1:len(quoted)-1]),
+		"{auth}", base64.StdEncoding.EncodeToString([]byte("user:"+v)),
+	).Replace, nil
 }
 
 // fillValue returns v with fill applied to every string, keys of objects
