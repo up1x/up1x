@@ -329,9 +329,9 @@ func (m *Manager) start(ctx context.Context, key instanceKey) (*Instance, error)
 	}
 	proc, err := m.opts.Launcher.Start(ctx, Program{Plugin: name, Path: spec.Program, Permissions: spec.Permissions, Root: key.root})
 	if notStartable(err) {
-		// The runAs user and the program are the kernel's and the user's
-		// to fix, not a fault of the plugin: the next call tries again at
-		// once.
+		// The runAs user, the program and the permissions are the kernel's
+		// and the user's to fix, not a fault of the plugin: the next call
+		// tries again at once.
 		return nil, err
 	}
 	if err != nil {
@@ -732,10 +732,10 @@ func KillLeftovers(ctx context.Context, s *store.Store, wait time.Duration) (kil
 }
 
 // notStartable reports whether err, from Launcher.Start, says that the
-// plugin cannot be started as the kernel is set up, which is no fault of
-// the plugin.
+// plugin cannot be started as the kernel is set up, or not as root, which
+// is no fault of the plugin.
 func notStartable(err error) bool {
 	_, drop := errors.AsType[*DropError](err)
 	_, unsafe := errors.AsType[*UnsafeProgramError](err)
-	return drop || unsafe
+	return drop || unsafe || errors.Is(err, ErrNotPrivileged)
 }

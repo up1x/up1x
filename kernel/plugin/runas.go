@@ -90,6 +90,10 @@ func (e *DropError) Error() string {
 
 func (e *DropError) Unwrap() error { return e.Err }
 
+// ErrNotPrivileged refuses the instance that keeps root to a plugin without
+// the privileged permission. Nothing was started.
+var ErrNotPrivileged = errors.New("it does not have the permission " + PermissionPrivileged)
+
 // UnsafeProgramError reports a plugin program that a kernel running as
 // root does not start, as someone other than root could change it, or the
 // folders it lies in, between the check and the start. Nothing was

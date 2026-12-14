@@ -113,7 +113,8 @@ func (l *Launcher) DropsPrivileges() bool { return l.opts.RunAs != "" }
 // bounds the start. In a kernel that runs as root, a program that someone
 // other than root could change returns an *UnsafeProgramError, and one
 // that should run as the runAs user and cannot a *DropError, having
-// started nothing.
+// started nothing; asking for the instance that keeps root of a plugin
+// without the privileged permission returns ErrNotPrivileged.
 func (l *Launcher) Start(ctx context.Context, p Program) (*Process, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -171,7 +172,7 @@ func (l *Launcher) checkRoot(p *Program, privileged bool) (*Credential, error) {
 		return nil, nil
 	}
 	if p.Root && !privileged {
-		return nil, fmt.Errorf("start plugin %s as root: it does not have the permission %s", p.Plugin, PermissionPrivileged)
+		return nil, fmt.Errorf("start plugin %s as root: %w", p.Plugin, ErrNotPrivileged)
 	}
 	resolved, err := safeProgram(p.Path)
 	if err != nil {

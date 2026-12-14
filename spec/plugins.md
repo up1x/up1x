@@ -154,7 +154,8 @@ the dry runs of an action with `privilege: root` and the plan that its
 approval is about, so that no code of the plugin runs as root before the
 Run is let through. Each instance lives and stops as the table says; a
 fault of either delays both. A plugin without `privileged` has no instance
-that keeps root.
+that keeps root: a Run that needs one fails with `PluginNotStarted`, which
+is no fault of the plugin.
 
 | What | When |
 | --- | --- |

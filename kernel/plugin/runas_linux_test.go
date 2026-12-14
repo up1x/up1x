@@ -115,11 +115,15 @@ func TestRootKernelRunsPluginsAsRunAs(t *testing.T) {
 func TestRootKernelDropsRootEvenWithoutPrivileged(t *testing.T) {
 	t.Parallel()
 	e := rootEnv(t, envOptions{runAs: "65534"})
+	if _, err := e.m.GetRoot(t.Context(), "widgets"); !errors.Is(err, plugin.ErrNotPrivileged) {
+		t.Errorf("GetRoot of a plugin without privileged = %v, want it refused", err)
+	}
+	// The refusal is no fault: the plugin serves other calls at once.
 	if st := status(t, e.get()); st["Uid"] != "65534 65534 65534 65534" || st["NoNewPrivs"] != "1" {
 		t.Errorf("Uid %q, NoNewPrivs %q", st["Uid"], st["NoNewPrivs"])
 	}
-	if _, err := e.m.GetRoot(t.Context(), "widgets"); err == nil || !strings.Contains(err.Error(), plugin.PermissionPrivileged) {
-		t.Errorf("GetRoot of a plugin without privileged = %v, want it refused", err)
+	if st := e.status(); st.RestartCount != 0 || st.LastError != "" {
+		t.Errorf("status = %+v, want no fault", st)
 	}
 }
 
