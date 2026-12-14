@@ -120,3 +120,22 @@ func TestANilMaskerMasksNothing(t *testing.T) {
 		t.Error("a nil Masker masked")
 	}
 }
+
+// A plugin may write a secret with every character beyond ASCII escaped,
+// in upper or lower case hex digits, or percent-encoded in lower case.
+func TestASecretBeyondASCIIIsMaskedInItsEscapedForms(t *testing.T) {
+	t.Parallel()
+	const v = "pässwörd-😀"
+	m := masker(v)
+	for _, in := range []string{
+		`pässwörd-😀`,
+		`pässwörd-😀`,
+		url.QueryEscape(v),
+		"p%c3%a4ssw%c3%b6rd-%f0%9f%98%80",
+		url.PathEscape(v),
+	} {
+		if got := m.Text("say " + in + " now"); got != "say *** now" {
+			t.Errorf("Text(%q) = %q", in, got)
+		}
+	}
+}

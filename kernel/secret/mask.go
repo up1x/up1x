@@ -5,10 +5,12 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	jsonv2 "encoding/json/v2"
+	"fmt"
 	"net/url"
 	"slices"
 	"strings"
 	"sync"
+	"unicode/utf16"
 	"unicode/utf8"
 )
 
@@ -23,7 +25,9 @@ const MinMaskLength = 6
 // Masker masks the secrets of one Run in what the Run writes: the values
 // it resolved and the values derived from them that its plugin registered.
 // It masks each secret as it is, in standard and URL base64 with and
-// without padding, percent-encoded, and escaped as in a JSON string.
+// without padding, percent-encoded with upper or lower case hex digits,
+// and escaped as in a JSON string, also with every character beyond ASCII
+// escaped as \uXXXX in upper or lower case hex digits.
 //
 // A nil *Masker masks nothing. A Masker is safe for concurrent use.
 type Masker struct {
@@ -74,8 +78,9 @@ func forms(secret string) []string {
 		base64.RawStdEncoding.EncodeToString(b),
 		base64.URLEncoding.EncodeToString(b),
 		base64.RawURLEncoding.EncodeToString(b),
-		url.QueryEscape(secret),
-		url.PathEscape(secret),
+	}
+	for _, p := range []string{url.QueryEscape(secret), url.PathEscape(secret)} {
+		out = append(out, p, lowerPercent(p))
 	}
 	// Escaped as in a JSON string, without the quotes: as encoding/json/v2
 	// writes it, and with <, > and & escaped as encoding/json writes it.
@@ -84,11 +89,51 @@ func forms(secret string) []string {
 		json.Marshal,
 	} {
 		if q, err := marshal(secret); err == nil && len(q) >= 2 {
-			out = append(out, string(q[1:len(q)-1]))
+			esc := string(q[1 : len(q)-1])
+			out = append(out, esc, asciiEscape(esc, "\\u%04X"), asciiEscape(esc, "\\u%04x"))
 		}
 	}
 	slices.Sort(out)
 	return slices.Compact(out)
+}
+
+// lowerPercent returns the percent-encoded s with its hex digits in lower
+// case.
+func lowerPercent(s string) string {
+	b := []byte(s)
+	for i := 0; i+2 < len(b); i++ {
+		if b[i] == '%' {
+			b[i+1], b[i+2] = lowerHex(b[i+1]), lowerHex(b[i+2])
+			i += 2
+		}
+	}
+	return string(b)
+}
+
+func lowerHex(c byte) byte {
+	if c >= 'A' && c <= 'F' {
+		return c + 'a' - 'A'
+	}
+	return c
+}
+
+// asciiEscape returns s, the inside of a JSON string, with each character
+// beyond ASCII escaped with format: a character beyond the Basic
+// Multilingual Plane as its UTF-16 surrogate pair.
+func asciiEscape(s, format string) string {
+	var b strings.Builder
+	for _, r := range s {
+		switch {
+		case r < utf8.RuneSelf:
+			b.WriteRune(r)
+		case r > 0xFFFF:
+			hi, lo := utf16.EncodeRune(r)
+			fmt.Fprintf(&b, format+format, hi, lo)
+		default:
+			fmt.Fprintf(&b, format, r)
+		}
+	}
+	return b.String()
 }
 
 // newReplacer returns a Replacer of forms with Marker that prefers the
