@@ -36,6 +36,52 @@ started. The names of these variables, not their values, are recorded in
 each Run the plugin serves (`status.forwardedEnv`, see
 [`runs.md`](runs.md)).
 
+## Running a program as root
+
+A plugin raises its privileges only for an action whose effective traits
+have `privilege: root`, whose `action/invoke` carries `privilege`
+([`protocol/`](protocol/README.md#privilege)). The Go SDK does it with
+`sdk.Sudo`, and a plugin in another language does the same:
+
+1. It runs `sudo -k -S -p <prompt> [--preserve-env=<names>] -- <program>
+   <args>` once, with a random prompt. `-k` keeps sudo from using or
+   filling its own cache of credentials, so that the cache of the kernel
+   is the only one ([`runs.md`](runs.md#privilege)). A rule with
+   `NOPASSWD` works as ever.
+2. Only when the prompt comes on the standard error of sudo does it ask
+   the kernel for the password and write it to the standard input of sudo.
+   The password is never in arguments or the environment.
+3. The standard input of the program follows once the program runs, so
+   that neither is read as the other. The plugin sees that in the
+   processes under sudo: a program that has started, not a helper that
+   checks the password.
+4. Then it reports `privilege/accepted`.
+5. Variables for the program go through the environment of sudo, and only
+   their names are arguments. `HOME`, `USER` and `PATH` of the program are
+   as the policy of sudo sets them.
+
+A plugin that runs as root itself runs the program without sudo.
+
+| Case | Code | Reason |
+| --- | --- | --- |
+| sudo asks for a password, and `privilege.password` is `false` | -32010 | `SudoPasswordRequired` |
+| sudo refuses the password, or it holds a line break | -32010 | `SudoPasswordWrong` |
+| no rule of sudoers lets the user run the program as root | -32010 | `SudoNotAllowed` |
+| the rule of sudoers has no tag `SETENV`, and variables are passed | -32010 | `SudoEnvDenied` |
+| a variable has a name that is empty or holds `,` or `=` | -32016 | `InvalidEnvName` |
+| sudo is not in `PATH` | -32019 | `SudoNotFound` |
+| sudo cannot start the program | -32016 | `StartFailed` |
+| sudo stops for another reason, which the message quotes | -32603 | `SudoFailed` |
+
+In none of these cases does the program run. A password sudo refused is
+tried once, not again.
+
+Only root can kill a program that runs as root. When the Run is cancelled
+or times out, the plugin sends SIGTERM to sudo, which passes it on; after
+2s it kills what is left of the process group through sudo, when the Run
+was given a password. Without one, a program that ignores SIGTERM goes on,
+and the log of the Run says so.
+
 ## Processes
 
 The kernel records each program it starts in the Store: PID, start time
