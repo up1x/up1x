@@ -66,7 +66,7 @@
         "type": "object",
         "properties": {
           "data": { "type": "string", "contentEncoding": "base64", "description": "The content, in standard base64." },
-          "sensitive": { "type": "boolean", "description": "Kept sealed with the key of the store, never sent to a surface, and deleted when the Run ends. False when left out." }
+          "sensitive": { "type": "boolean", "description": "Kept sealed with the key of the store, never sent to a surface, and deleted when the Run ends. False when left out; the kernel also keeps sealed a blob whose content holds a secret of the Run." }
         },
         "required": ["data"],
         "additionalProperties": false

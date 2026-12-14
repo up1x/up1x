@@ -177,7 +177,10 @@ masked `changes`; no surface ever gets the content.
   data, and belongs to the Run. It is deleted once the Run is final,
   however it ends, and with the Run. A store backup without the key cannot
   read it.
-- Other blobs are kept as ordinary blobs the Run refers to.
+- Other blobs are kept as ordinary blobs the Run refers to, unless their
+  content holds a secret the Run resolved or masked: such a blob is kept
+  as a sensitive one, with its content and digest unchanged, and is shown
+  with `sensitive: true`.
 - For an approval, the plan with these addresses is the plan of the Input,
   so the digest of the `planRef` is part of the digest of the Input.
 - A Run with `spec.dryRun` ends with its plan, so the sensitive content is
