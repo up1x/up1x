@@ -38,11 +38,12 @@ A kernel that runs as root checks, before it starts a program:
   with `PrivilegeDropFailed`.
 
 When the hidden command cannot drop root, set `no_new_privs` for `runAs`,
-or let `runAs` use its `HOME` and `TMPDIR`, it exits with the code 121
-before the program runs, and its last line on standard error says why. The
-kernel takes that, too, as `PrivilegeDropFailed`. Neither case is a fault
-of the plugin: a later call tries again at once, without the wait after a
-fault.
+or let `runAs` use its `HOME` and `TMPDIR`, the program never runs. The
+hidden command says why on its standard error and on a pipe of its own,
+which closes when the program starts, so that no exit code or output of
+the program is taken for such a failure. The kernel takes that, too, as
+`PrivilegeDropFailed`. Neither case is a fault of the plugin: a later call
+tries again at once, without the wait after a fault.
 
 The working folder of the program is the folder of its `plugin.entry`.
 

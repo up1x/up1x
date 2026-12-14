@@ -1,9 +1,12 @@
 package plugin_test
 
 import (
+	"bufio"
 	"context"
 	"errors"
+	"io"
 	"os"
+	"os/exec"
 	"runtime"
 	"runtime/debug"
 	"strings"
@@ -453,6 +456,64 @@ func TestKillLeftoversSkipsReusedPIDs(t *testing.T) {
 	}
 	if ps, _ := e.store.Processes(ctx); len(ps) != 0 {
 		t.Errorf("processes after = %v", ps)
+	}
+}
+
+func TestWrapperSaysOnADescriptorOfItsOwnThatItCannotDropRoot(t *testing.T) {
+	t.Parallel()
+	if os.Getuid() == 0 {
+		t.Skip("root can drop root")
+	}
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = r.Close() }()
+	cmd := exec.CommandContext(t.Context(), kerneltest.Self(), plugin.WrapperCommand, "-run-as", "65534:65534", "--", "/bin/sh")
+	cmd.ExtraFiles = []*os.File{w}
+	out, err := cmd.CombinedOutput()
+	_ = w.Close()
+	if err == nil {
+		t.Error("the wrapper exited with 0")
+	}
+	said, err := io.ReadAll(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(string(said), "drop root: ") || string(out) != string(said)+"\n" {
+		t.Errorf("the wrapper reported %q and wrote %q to stderr, want the same reason on both", said, out)
+	}
+}
+
+func TestProgramsInheritNoDescriptorOfTheWrapper(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, envOptions{})
+	l := plugin.NewLauncher(plugin.LauncherOptions{Wrapper: kerneltest.Self(), StateDir: t.TempDir()})
+	wantNoExtraDescriptor(t, l, e.spec.Program)
+}
+
+// wantNoExtraDescriptor makes a script of the program at path, starts it
+// with l, and checks that it has no descriptor 3.
+func wantNoExtraDescriptor(t *testing.T, l *plugin.Launcher, path string) {
+	t.Helper()
+	script(t, path, "if [ -e /dev/fd/3 ]; then echo open; else echo closed; fi; read -r _")
+	proc, err := l.Start(t.Context(), plugin.Program{Plugin: "widgets", Path: path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = proc.Stderr.Close() }()
+	if line, err := bufio.NewReader(proc.Stdout).ReadString('\n'); line != "closed\n" {
+		t.Errorf("descriptor 3 of the program is %q (%v), want it closed", line, err)
+	}
+	_ = proc.Stdin.Close()
+	<-proc.Done()
+}
+
+// script makes the program at path, which keeps its mode, a shell script.
+func script(t *testing.T, path, body string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+body+"\n"), 0o700); err != nil {
+		t.Fatal(err)
 	}
 }
 

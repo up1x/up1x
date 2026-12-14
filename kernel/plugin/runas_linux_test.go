@@ -5,11 +5,11 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"syscall"
 	"testing"
 
+	"github.com/up1x/up1x/kernel/internal/kerneltest"
 	"github.com/up1x/up1x/kernel/plugin"
 )
 
@@ -255,18 +255,15 @@ func TestRootKernelStartsOnlyProgramsThatOnlyRootChanges(t *testing.T) {
 
 func TestRootKernelTellsAFailedDropFromAFaultOfThePlugin(t *testing.T) {
 	t.Parallel()
-	// A wrapper that cannot drop root says why and exits with its code.
+	// The wrapper finds, as nobody, that the program cannot use its TMPDIR.
 	wrapper := filepath.Join(t.TempDir(), "wrapper")
-	script := "#!/bin/sh\necho 'drop root: set user 65534: not permitted' >&2\nexit " + strconv.Itoa(plugin.ExitDropFailed) + "\n"
-	if err := os.WriteFile(wrapper, []byte(script), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	script(t, wrapper, "TMPDIR=/root exec '"+kerneltest.Self()+"' \"$@\"")
 	e := rootEnv(t, envOptions{runAs: "nobody", manager: func(o *plugin.ManagerOptions) {
 		o.Launcher = plugin.NewLauncher(plugin.LauncherOptions{Wrapper: wrapper, StateDir: t.TempDir(), RunAs: "nobody"})
 	}})
 	for range 2 {
 		_, err := e.m.Get(t.Context(), "widgets")
-		if de, ok := errors.AsType[*plugin.DropError](err); !ok || de.RunAs != "nobody" || !strings.Contains(err.Error(), "set user 65534: not permitted") {
+		if de, ok := errors.AsType[*plugin.DropError](err); !ok || de.RunAs != "nobody" || !strings.Contains(err.Error(), "the plugin cannot use its TMPDIR /root: permission denied") {
 			t.Fatalf("Get = %v, want a DropError with what the wrapper said", err)
 		}
 	}
@@ -276,6 +273,39 @@ func TestRootKernelTellsAFailedDropFromAFaultOfThePlugin(t *testing.T) {
 	if n := e.lostCount(); n != 0 {
 		t.Errorf("lost = %d", n)
 	}
+}
+
+func TestRootKernelTakesNoExitOfAProgramForAFailedDrop(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, body string }{
+		{"exit 1, as the wrapper", "echo 'drop root: not permitted' >&2\nexit 1"},
+		{"exit 121", "exit 121"},
+		{"writes to the descriptor of the wrapper", "echo 'drop root: not permitted' >&3\nexit 1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := rootEnv(t, envOptions{runAs: "nobody"})
+			script(t, e.spec.Program, tc.body)
+			_, err := e.m.Get(t.Context(), "widgets")
+			if _, ok := errors.AsType[*plugin.DropError](err); ok || err == nil {
+				t.Errorf("Get = %v, want a fault of the plugin", err)
+			}
+			if _, err := e.m.Get(t.Context(), "widgets"); err == nil {
+				t.Error("the plugin started again at once")
+			} else if _, ok := errors.AsType[*plugin.BackoffError](err); !ok {
+				t.Errorf("Get after the fault = %v, want a BackoffError", err)
+			}
+			if st := e.status(); st.RestartCount != 1 {
+				t.Errorf("restartCount = %d, want 1", st.RestartCount)
+			}
+		})
+	}
+}
+
+func TestRootKernelGivesProgramsNoDescriptorOfTheWrapper(t *testing.T) {
+	t.Parallel()
+	e := rootEnv(t, envOptions{runAs: "nobody"})
+	wantNoExtraDescriptor(t, plugin.NewLauncher(plugin.LauncherOptions{Wrapper: kerneltest.Self(), StateDir: t.TempDir(), RunAs: "nobody"}), e.spec.Program)
 }
 
 func chmod(t *testing.T, p string, mode os.FileMode) {

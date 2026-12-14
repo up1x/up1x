@@ -19,16 +19,18 @@ var errNoProcess = errors.New("no such process")
 // [-no-new-privs] [-run-as uid:gid] -- program. See RunWrapper.
 const WrapperCommand = "__plugin-exec"
 
-// ExitDropFailed is the exit code of the wrapper when it could not drop
-// root for the program, or the program could not use its HOME or TMPDIR as
-// the user it runs as. The program never ran.
-const ExitDropFailed = 121
+// reportFD is the descriptor on which the wrapper, with -run-as, says why
+// it could not drop root for the program, or why the program could not use
+// its HOME or TMPDIR as the user it runs as. It closes when the program
+// starts, so that nothing the program does can pass for such a failure.
+const reportFD = 3
 
 const wrapperUsage = "usage: up1x " + WrapperCommand + " [-no-new-privs] [-run-as uid:gid] -- program"
 
 // RunWrapper is the hidden command that starts a plugin program. It sets the
 // resource limits of plugins; with -run-as, which a kernel running as root
-// gives, it clears the supplementary groups and sets the group and user;
+// gives, it clears the supplementary groups and sets the group and user,
+// and writes to reportFD why when it cannot;
 // it sets no_new_privs on Linux when asked; and it replaces itself with the
 // program, which keeps its PID, start time and process group. args are the
 // arguments after WrapperCommand. It returns only when it fails.
@@ -56,6 +58,9 @@ func RunWrapper(args []string) int {
 		return 2
 	}
 	program := args[1]
+	if uid != 0 {
+		unix.CloseOnExec(reportFD)
+	}
 	// no_new_privs and the user belong to the thread that sets them; the
 	// same thread must exec the program.
 	runtime.LockOSThread()
@@ -66,30 +71,36 @@ func RunWrapper(args []string) int {
 	}
 	if uid != 0 {
 		if err := dropRoot(uid, gid); err != nil {
-			fmt.Fprintln(os.Stderr, "drop root:", err)
-			return ExitDropFailed
+			return reportDrop("drop root: " + err.Error())
 		}
 	}
 	if noNewPrivs {
 		if err := setNoNewPrivs(); err != nil {
-			fmt.Fprintln(os.Stderr, "set no_new_privs:", err)
 			if uid != 0 {
 				// no_new_privs is part of dropping root.
-				return ExitDropFailed
+				return reportDrop("set no_new_privs: " + err.Error())
 			}
+			fmt.Fprintln(os.Stderr, "set no_new_privs:", err)
 			return 1
 		}
 	}
 	if uid != 0 {
 		for _, name := range []string{"HOME", "TMPDIR"} {
 			if err := unix.Access(os.Getenv(name), unix.W_OK|unix.X_OK); err != nil {
-				fmt.Fprintf(os.Stderr, "the plugin cannot use its %s %s: %v\n", name, os.Getenv(name), err)
-				return ExitDropFailed
+				return reportDrop(fmt.Sprintf("the plugin cannot use its %s %s: %v", name, os.Getenv(name), err))
 			}
 		}
 	}
 	err := syscall.Exec(program, []string{program}, os.Environ()) //nolint:gosec // the program of an installed plugin
 	fmt.Fprintln(os.Stderr, "start plugin:", err)
+	return 1
+}
+
+// reportDrop tells the kernel, on reportFD, why the wrapper could not drop
+// root, and returns the exit code of the wrapper.
+func reportDrop(why string) int {
+	fmt.Fprintln(os.Stderr, why)
+	_, _ = unix.Write(reportFD, []byte(why))
 	return 1
 }
 

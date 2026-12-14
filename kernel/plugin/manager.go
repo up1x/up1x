@@ -173,13 +173,8 @@ type Instance struct {
 	checking    bool
 	ending      bool   // shutdown was sent or the instance was killed
 	fault       string // why the instance was killed for a fault
-	ready       bool   // the handshake succeeded
-	lastStderr  string // the last line the program wrote to stderr
 	gone        chan struct{}
 	stderrDone  chan struct{}
-	// dropFailed is set, before gone is closed, when the wrapper could not
-	// drop root for the program.
-	dropFailed bool
 }
 
 type instanceCtxKey struct{}
@@ -375,21 +370,11 @@ func (m *Manager) start(ctx context.Context, key instanceKey) (*Instance, error)
 	if err := m.handshake(ctx, i); err != nil {
 		i.Kill(err.Error())
 		<-i.gone
-		if i.dropFailed {
-			<-i.stderrDone
-			i.mu.Lock()
-			why := i.lastStderr
-			i.mu.Unlock()
-			if why == "" {
-				why = "the wrapper could not drop root"
-			}
+		if why := proc.dropFailed(); why != "" {
 			return nil, &DropError{Plugin: name, RunAs: m.opts.Launcher.opts.RunAs, Err: errors.New(why)}
 		}
 		return nil, fmt.Errorf("start plugin %s: %w", name, err)
 	}
-	i.mu.Lock()
-	i.ready = true
-	i.mu.Unlock()
 	if err := updateStatus(ctx, m.opts.Store, name, func(st *kinds.PluginStatus) {
 		st.Conditions = setCondition(st.Conditions, object.Condition{Type: kinds.ConditionReady, Status: object.ConditionTrue, Reason: "Started"}, now)
 		st.ProtocolVersion = i.result.ProtocolVersion
@@ -471,9 +456,6 @@ func (m *Manager) logStderr(i *Instance) {
 	sc := bufio.NewScanner(i.proc.Stderr)
 	sc.Buffer(make([]byte, 4096), 64<<10)
 	for sc.Scan() {
-		i.mu.Lock()
-		i.lastStderr = sc.Text()
-		i.mu.Unlock()
 		m.opts.Logger.InfoContext(context.Background(), "plugin stderr", "plugin", i.spec.Name, "pid", i.proc.PID, "line", sc.Text())
 	}
 	// A line too long to log still must not stop the program, which would
@@ -507,7 +489,7 @@ func (m *Manager) watch(ctx context.Context, i *Instance) {
 	m.mu.Unlock()
 
 	i.mu.Lock()
-	fault, ending, ready := i.fault, i.ending, i.ready
+	fault, ending := i.fault, i.ending
 	i.mu.Unlock()
 	if !ending {
 		fault = "plugin exited"
@@ -515,12 +497,11 @@ func (m *Manager) watch(ctx context.Context, i *Instance) {
 			fault = "plugin exited: " + err.Error()
 		}
 	}
-	if !ready && i.proc.dropFailed() {
-		// The wrapper could not drop root before the program ran: the
+	if why := i.proc.dropFailed(); why != "" {
+		// The wrapper could not drop root, so the program never ran: the
 		// kernel's to fix, not a fault of the plugin.
-		m.opts.Logger.WarnContext(ctx, "plugin not started: root could not be dropped", "plugin", i.spec.Name, "pid", i.proc.PID)
+		m.opts.Logger.WarnContext(ctx, "plugin not started: root could not be dropped", "plugin", i.spec.Name, "pid", i.proc.PID, "reason", why)
 		fault = ""
-		i.dropFailed = true
 	}
 	if fault != "" {
 		m.opts.Logger.WarnContext(ctx, "plugin stopped", "plugin", i.spec.Name, "pid", i.proc.PID, "reason", fault)

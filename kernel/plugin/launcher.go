@@ -97,12 +97,11 @@ type Process struct {
 	// Stderr is open until whoever reads it closes it, after its end.
 	Stderr io.ReadCloser
 
-	// dropped reports that the wrapper drops root for the program.
-	dropped bool
-
 	cmd  *exec.Cmd
 	done chan struct{}
 	err  error
+	// dropFailure is what the wrapper wrote to reportFD.
+	dropFailure string
 }
 
 // DropsPrivileges reports whether the Launcher runs programs as the
@@ -152,7 +151,7 @@ func (l *Launcher) Start(ctx context.Context, p Program) (*Process, error) {
 		}
 		args = append(args, "--", p.Path)
 	}
-	proc, err := l.exec(ctx, p, name, args, env, cleanup)
+	proc, err := l.exec(ctx, p, name, args, env, cred != nil, cleanup)
 	if err != nil {
 		if cleanup != "" {
 			err = errors.Join(err, os.RemoveAll(cleanup))
@@ -160,7 +159,6 @@ func (l *Launcher) Start(ctx context.Context, p Program) (*Process, error) {
 		return nil, err
 	}
 	proc.Forwarded = forwarded
-	proc.dropped = cred != nil
 	return proc, nil
 }
 
@@ -192,9 +190,10 @@ func (l *Launcher) checkRoot(p *Program, privileged bool) (*Credential, error) {
 	return &c, nil
 }
 
-// exec starts the program name with args and env for p. cleanup, when not
-// empty, is a folder removed once the program exits.
-func (l *Launcher) exec(ctx context.Context, p Program, name string, args, env []string, cleanup string) (*Process, error) {
+// exec starts the program name with args and env for p. drops says that it
+// is the wrapper, which drops root and reports on reportFD when it cannot.
+// cleanup, when not empty, is a folder removed once the program exits.
+func (l *Launcher) exec(ctx context.Context, p Program, name string, args, env []string, drops bool, cleanup string) (*Process, error) {
 	// The process outlives ctx: it is stopped by Kill or shutdown.
 	cmd := exec.CommandContext(context.WithoutCancel(ctx), name, args...) //nolint:gosec // the program of an installed plugin
 	cmd.Env = env
@@ -216,11 +215,20 @@ func (l *Launcher) exec(ctx context.Context, p Program, name string, args, env [
 		return nil, fmt.Errorf("start plugin %s: %w", p.Plugin, err)
 	}
 	cmd.Stderr = stderrW
+	var report, reportW *os.File
+	if drops {
+		if report, reportW, err = os.Pipe(); err != nil {
+			_, _ = stderr.Close(), stderrW.Close()
+			return nil, fmt.Errorf("start plugin %s: %w", p.Plugin, err)
+		}
+		cmd.ExtraFiles = []*os.File{reportW} // the first is descriptor 3, reportFD
+	}
 	err = cmd.Start()
-	// An error here must not leave behind a program that did start.
-	_ = stderrW.Close()
+	// An error here must not leave behind a program that did start. Closing
+	// a file that is nil only returns an error.
+	_, _ = stderrW.Close(), reportW.Close()
 	if err != nil {
-		_ = stderr.Close()
+		_, _ = stderr.Close(), report.Close()
 		return nil, fmt.Errorf("start plugin %s: %w", p.Plugin, err)
 	}
 	proc.Stderr = stderr
@@ -229,11 +237,17 @@ func (l *Launcher) exec(ctx context.Context, p Program, name string, args, env [
 	if err != nil {
 		_ = proc.Kill()
 		_ = cmd.Wait()
-		_ = stderr.Close()
+		_, _ = stderr.Close(), report.Close()
 		return nil, fmt.Errorf("start plugin %s: %w", p.Plugin, err)
 	}
 	go func() {
 		proc.err = cmd.Wait()
+		if report != nil {
+			// Only the wrapper ever holds the other end: this does not wait.
+			why, _ := io.ReadAll(report)
+			proc.dropFailure = string(why)
+			_ = report.Close()
+		}
 		if cleanup != "" {
 			// What the program left in its group would use the folder.
 			_ = proc.Kill()
@@ -322,14 +336,11 @@ func (p *Process) Kill() error {
 	return nil
 }
 
-// dropFailed reports, once the program has exited, whether the wrapper
-// could not drop root for it.
-func (p *Process) dropFailed() bool {
-	if !p.dropped {
-		return false
-	}
-	ee, ok := errors.AsType[*exec.ExitError](p.Err())
-	return ok && ee.ExitCode() == ExitDropFailed
+// dropFailed returns, once the program has exited, why the wrapper could
+// not drop root for it, or "" when it did or the program keeps its user.
+func (p *Process) dropFailed() string {
+	<-p.done
+	return p.dropFailure
 }
 
 // Done is closed once the program has exited and been reaped.
