@@ -65,7 +65,9 @@ written when the invoke ends.
 
 A value shorter than 6 characters is masked only where a whole string,
 or a whole line of a log, is that value, so that it does not mask pieces
-of words.
+of words. When a value is written the store records whether it is that
+short, and nothing else about it; `up1x doctor` warns of each such
+Secret and key, never showing the value.
 
 ## Encryption
 

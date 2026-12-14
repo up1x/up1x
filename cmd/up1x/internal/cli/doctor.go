@@ -59,6 +59,10 @@ func cmdDoctor(ctx context.Context, s *session, f *flags) error {
 		if !st.LoginShell {
 			warn("the kernel could not read the PATH of your login shell; plugins get its own PATH")
 		}
+		if len(st.ShortSecrets) > 0 {
+			warn("these values of Secrets are shorter than %d characters, so they are masked only where a whole string or line is the value: %s",
+				secret.MinMaskLength, strings.Join(st.ShortSecrets, ", "))
+		}
 	}
 	for _, w := range caretZero(s.entry) {
 		warn("%s", w)

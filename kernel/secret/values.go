@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/up1x/up1x/kernel/kinds"
 	"github.com/up1x/up1x/kernel/object"
@@ -100,7 +101,8 @@ func (v *Values) Set(ctx context.Context, r SetRequest) error {
 		if err != nil {
 			return fmt.Errorf("seal the value of Secret %s: %w", r.Secret.Name, err)
 		}
-		if err := tx.SetSealedSecretValue(ctx, uid, r.Key, sealed); err != nil {
+		short := utf8.RuneCount(r.Value.Bytes()) < MinMaskLength
+		if err := tx.SetSealedSecretValue(ctx, uid, r.Key, sealed, short); err != nil {
 			return err
 		}
 		_, err = tx.AppendAudit(ctx, store.AuditEntry{
@@ -218,4 +220,36 @@ func checkKey(obj object.Object, key string) error {
 			obj.Metadata.Name, key, strings.Join(keys, ", "), store.ErrInvalid)
 	}
 	return nil
+}
+
+// ShortValues returns the values of Secrets that are shorter than
+// MinMaskLength characters, which are masked only where a whole string is
+// that value, as <secret>/<key>, prefixed with <namespace>/ outside the
+// default namespace. Only keys the Secrets declare count. No value or
+// length is read.
+func (v *Values) ShortValues(ctx context.Context) ([]string, error) {
+	rows, err := v.opts.Store.ShortSecretValues(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, r := range rows {
+		rec, err := v.opts.Store.Get(ctx, object.Key{APIVersion: kinds.APIVersion, Kind: kinds.Secret, Namespace: r.Namespace, Name: r.Secret})
+		if errors.Is(err, store.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		var spec kinds.SecretSpec
+		if value.UnmarshalValue(rec.Object.Spec, &spec) != nil || !slices.Contains(spec.ValueKeys(), r.Key) {
+			continue
+		}
+		name := r.Secret + "/" + r.Key
+		if r.Namespace != object.DefaultNamespace {
+			name = r.Namespace + "/" + name
+		}
+		out = append(out, name)
+	}
+	return out, nil
 }

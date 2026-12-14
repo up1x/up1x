@@ -75,7 +75,8 @@ long to refer to it.
 
 The store keeps the values of Secrets only encrypted, with a key it does
 not hold ([`secrets.md`](secrets.md)). It records where that key is, not
-the key. Deleting a Secret deletes its values.
+the key, and of each value only whether it is shorter than 6 characters,
+never the value or its length. Deleting a Secret deletes its values.
 
 ## Run logs
 

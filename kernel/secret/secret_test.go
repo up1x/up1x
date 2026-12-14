@@ -230,7 +230,7 @@ func TestASealedValueMovedToAnotherRowDoesNotOpen(t *testing.T) {
 			t.Fatalf("SealedSecretValue: %v", err)
 		}
 		err = e.store.Tx(t.Context(), func(tx *store.Tx) error {
-			return tx.SetSealedSecretValue(t.Context(), toUID, toKey, sealed)
+			return tx.SetSealedSecretValue(t.Context(), toUID, toKey, sealed, false)
 		})
 		if err != nil {
 			t.Fatalf("SetSealedSecretValue: %v", err)
@@ -490,7 +490,7 @@ func TestNoKeyIsMadeForValuesWhoseKeyIsUnknown(t *testing.T) {
 	}
 	// Values the store holds without saying where their key is.
 	err = e.store.Tx(t.Context(), func(tx *store.Tx) error {
-		return tx.SetSealedSecretValue(t.Context(), rec.Object.Metadata.UID, "value", []byte("sealed elsewhere"))
+		return tx.SetSealedSecretValue(t.Context(), rec.Object.Metadata.UID, "value", []byte("sealed elsewhere"), false)
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -529,5 +529,42 @@ func TestTheAuditEntryOfAValueNamesTheNamespaceOfItsSecret(t *testing.T) {
 	}
 	if !slices.Equal(namespaces, []string{object.DefaultNamespace, object.DefaultNamespace}) {
 		t.Errorf("audit targets in namespaces %q, want both in %s", namespaces, object.DefaultNamespace)
+	}
+}
+
+// A value too short to be masked inside other text is recorded as short,
+// never its length, and only while its key is declared.
+func TestShortValuesAreNamedWithoutTheirValue(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, newKeyring())
+	v := e.values()
+	e.secret("pin", map[string]any{})
+	e.secret("bot", map[string]any{"keys": []any{"token", "chat"}})
+	mustSet(t, v, "pin", "", "1234")
+	mustSet(t, v, "bot", "token", "long-enough-token")
+	mustSet(t, v, "bot", "chat", "ab")
+	got, err := v.ShortValues(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"bot/chat", "pin/value"}; !slices.Equal(got, want) {
+		t.Errorf("ShortValues = %v, want %v", got, want)
+	}
+	// Writing a longer value clears it; dropping a key from keys hides it.
+	mustSet(t, v, "pin", "", "123456")
+	err = e.store.Tx(t.Context(), func(tx *store.Tx) error {
+		rec, err := tx.Get(t.Context(), secretKey("bot"))
+		if err != nil {
+			return err
+		}
+		rec.Object.Spec = map[string]any{"keys": []any{"token"}}
+		_, err = tx.Update(t.Context(), rec, &store.Author{Principal: "user:alice", FieldManager: "up1x.yaml"})
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := v.ShortValues(t.Context()); err != nil || len(got) != 0 {
+		t.Errorf("ShortValues = %v, %v, want none", got, err)
 	}
 }

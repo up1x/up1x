@@ -132,6 +132,30 @@ func TestDoctorWarnsOfAKeyFile(t *testing.T) {
 	}
 }
 
+func TestDoctorWarnsOfShortSecretValuesWithoutShowingThem(t *testing.T) {
+	w := secrets(t)
+	set := func(stdin string, args ...string) {
+		t.Helper()
+		if r := w.up1x(opts{stdin: stdin}, append([]string{"secret", "set"}, args...)...); r.code != cli.ExitSucceeded {
+			t.Fatalf("secret set %v = %d %q", args, r.code, r.stderr)
+		}
+	}
+	set("pin1", "plain")
+	set("a-long-enough-token", "api", "--key", "token")
+	r := w.up1x(opts{}, "doctor")
+	if r.code != cli.ExitFailed || !strings.Contains(r.stdout, "shorter than 6 characters") ||
+		!strings.Contains(r.stdout, "plain/value") || strings.Contains(r.stdout, "api/token") {
+		t.Errorf("doctor = %d %q, want a warning that names plain/value only", r.code, r.stdout)
+	}
+	if strings.Contains(r.stdout, "pin1") {
+		t.Errorf("doctor shows the value: %q", r.stdout)
+	}
+	set("a-longer-value", "plain")
+	if r := w.up1x(opts{}, "doctor"); strings.Contains(r.stdout, "shorter than") {
+		t.Errorf("doctor after a long value = %q", r.stdout)
+	}
+}
+
 func TestALostKeyFailsSecretSetAndNoNewKeyIsMade(t *testing.T) {
 	w := secrets(t)
 	if r := w.up1x(opts{stdin: "v"}, "secret", "set", "plain"); r.code != cli.ExitSucceeded {

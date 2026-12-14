@@ -156,4 +156,11 @@ CREATE TABLE secret_values (
 	PRIMARY KEY (secret, key)
 ) STRICT;
 `,
+
+	// Whether a value of a Secret is short: fewer characters than a
+	// secret needs to be masked inside other text. Neither the value nor
+	// its length is kept.
+	`
+ALTER TABLE secret_values ADD COLUMN short INTEGER NOT NULL DEFAULT 0;
+`,
 }
