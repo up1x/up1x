@@ -24,10 +24,13 @@ import (
 // a stand-in for ssh that runs its command with /bin/sh, as sshd runs it
 // with a POSIX login shell. test/ssh.sh runs them with the real ssh.
 
-// fakeSSH starts the plugin with a stand-in for ssh, and for sudo, in PATH.
-// The stand-in for ssh writes its arguments, one a line, to the file args
-// of the folder it returns. The stand-in for sudo asks for a password when
-// the file ask is in that folder, and wants the password in it.
+// fakeSSH starts the plugin with a stand-in for ssh, and for sudo. The
+// stand-in for ssh writes its arguments, one a line, to the file args of
+// the folder it returns, and has /bin/sh read the script on its standard
+// input, with that folder as the only one where sudo is looked for. The
+// stand-in for sudo asks for a password when the file ask is in that
+// folder, and wants the password in it. What the file noise holds comes
+// on standard error first, as from a file that the login shell reads.
 func fakeSSH(t *testing.T) (*kernel, string) {
 	t.Helper()
 	if os.Geteuid() == 0 {
@@ -39,7 +42,30 @@ func fakeSSH(t *testing.T) (*kernel, string) {
 			t.Fatal(err)
 		}
 	}
-	write("ssh", "#!/bin/sh\nprintf '%s\\n' \"$@\" >\"${0%/*}/args\"\nfor c; do :; done\nexec /bin/sh -c \"$c\"\n")
+	write("ssh", `#!/bin/sh
+d=${0%/*}
+printf '%s\n' "$@" >"$d/args"
+for c; do :; done
+[ "$c" = "exec /bin/sh" ] || exit 99
+[ -e "$d/noise" ] && cat "$d/noise" >&2
+s=
+while IFS= read -r l; do
+	case $l in "for d in "*) l="for d in $d; do" ;; esac
+	s=$s$l'
+'
+	[ "$l" = "}" ] && break
+done
+f=$d/in.$$
+mkfifo "$f"
+exec 3<&0
+{ printf '%s' "$s"; exec cat <&3; } >"$f" &
+p=$!
+SHELL=/bin/sh /bin/sh <"$f"
+r=$?
+kill "$p" 2>/dev/null
+rm -f "$f"
+exit "$r"
+`)
 	write("sudo", `#!/bin/sh
 d=${0%/*}
 m=$4
@@ -86,6 +112,9 @@ func TestRemoteArgumentsArriveAsTheyAre(t *testing.T) {
 		t.Errorf("the program got %q, want %q", got, awkward)
 	}
 	args := argsOf(t, dir)
+	if args[len(args)-1] != remoteCommand || slices.Contains(args, "it's") {
+		t.Errorf("ssh %q: want the fixed command %q alone, after the address", args, remoteCommand)
+	}
 	for _, want := range []string{"BatchMode=yes", "StrictHostKeyChecking=yes", "UpdateHostKeys=no", "ForwardAgent=no"} {
 		if !slices.Contains(args, want) {
 			t.Errorf("ssh %q lacks -o %s", args, want)
@@ -162,6 +191,65 @@ func TestRemoteSudoGetsThePasswordOnlyWhenItAsks(t *testing.T) {
 				t.Error("the arguments of ssh hold the password")
 			}
 		})
+	}
+}
+
+func TestRemoteProgramIsLookedForWithTheVariablesOfTheRun(t *testing.T) {
+	k, _ := fakeSSH(t)
+	k.hosts = map[string]map[string]any{"server": server}
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "only-here"), []byte("#!/bin/sh\necho ran\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		argv   []string
+		env    map[string]any
+		reason string
+		stdout string
+	}{
+		"a program in the PATH of the Command":   {[]string{"only-here"}, map[string]any{"PATH": bin + ":/usr/bin:/bin"}, "", "ran\n"},
+		"a program only in the PATH of the user": {[]string{"id"}, map[string]any{"PATH": "/nonexistent"}, "StartFailed", ""},
+		// The script keeps its own words where variables cannot change them.
+		"variables named as those of the script": {[]string{"printf", "ok"}, map[string]any{"s": "/bin/echo", "n": "x", "l": "y", "v": "z"}, "", "ok"},
+	} {
+		o := k.invoke("Command", "c", "run", map[string]any{"host": "host/server", "argv": tc.argv, "env": tc.env}, nil, t.TempDir())
+		if reason(o) != tc.reason || o.logs["stdout"] != tc.stdout {
+			t.Errorf("%s: run = %v, stdout %q", name, o.err, o.logs["stdout"])
+		}
+	}
+}
+
+func TestRemoteDoasTakesNoVariables(t *testing.T) {
+	k, dir := fakeSSH(t)
+	k.hosts = map[string]map[string]any{"server": {"ssh": server["ssh"], "become": map[string]any{"method": "doas", "nopasswd": true}}}
+	o := k.invokeRoot("Command", "c", "run", map[string]any{"host": "host/server", "argv": []string{"true"}, "privileged": true}, map[string]any{"v": "x"}, t.TempDir())
+	if reason(o) != "SudoEnvDenied" || !strings.Contains(o.err["message"].(string), "UP1X_INPUT_V") {
+		t.Errorf("doas with a variable = %v", o.err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "args")); err == nil {
+		t.Error("ssh ran")
+	}
+}
+
+func TestRemoteNoiseBeforeTheScriptSendsNothing(t *testing.T) {
+	const password = "pw-5521"
+	k, dir := fakeSSH(t)
+	// What a profile might print: a prompt of sudo, and reports, with
+	// nonces of their own.
+	noise := "[sudo] password for deploy: up1x-AAAAAAAAAAAAAAAAAAAAAAAAAA:\nup1x-AAAAAAAAAAAAAAAAAAAAAAAAAA env\nup1x-AAAAAAAAAAAAAAAAAAAAAAAAAA run\n"
+	for name, content := range map[string]string{"noise": noise, "ask": password} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	k.password, k.hosts = password, map[string]map[string]any{"server": server}
+	script := "first line\nsecond line\n"
+	o := k.invokeRoot("Command", "c", "run", map[string]any{"host": "host/server", "script": script, "interpreter": []string{"cat"}, "privileged": true}, nil, t.TempDir())
+	if o.err != nil || o.asked != 1 || o.logs["stdout"] != script {
+		t.Errorf("run = %v, asked %d, stdout %q", o.err, o.asked, o.logs["stdout"])
+	}
+	if !strings.Contains(o.logs["stderr"], "up1x-AAAAAAAAAAAAAAAAAAAAAAAAAA run") {
+		t.Errorf("the noise is not in the log as it is: %q", o.logs["stderr"])
 	}
 }
 

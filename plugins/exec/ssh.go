@@ -59,19 +59,25 @@ func executeRemote(ctx context.Context, r *sdk.Request, h *remote, p program) (*
 	}
 	s := newSSHRun(r, h, p.argv[0])
 	s.payload = block + p.stdin
-	var cmd string
+	var script string
 	if r.Traits.Privilege == "root" {
 		if r.Privilege == nil {
 			return nil, &sdk.Error{Code: sdk.CodeDenied, Reason: "PrivilegeNotGiven", Message: "the Run does not run with privilege root, so it may not raise its privileges"}
 		}
+		if h.method == "doas" && len(env) > 0 {
+			return nil, &sdk.Error{
+				Code: sdk.CodeDenied, Reason: sdk.ReasonSudoEnvDenied,
+				Message: "doas on " + h.name + " passes no variables by name, so a program that runs as root there cannot have " + strings.Join(slices.Sorted(maps.Keys(env)), ", ") + "; nothing ran",
+			}
+		}
 		if h.method == "sudo" {
 			s.prompt = "up1x-" + rand.Text() + ":"
 		}
-		cmd = command(scriptBecome, append([]string{shellCheck, s.nonce, s.prompt, h.becomeUser, h.method, scriptBecomeRun}, p.argv...)...)
+		script = remoteScript(scriptBecome, append([]string{s.nonce, s.prompt, h.becomeUser, h.method, scriptBecomeRun}, p.argv...)...)
 	} else {
-		cmd = command(scriptUser, append([]string{shellCheck, s.nonce}, p.argv...)...)
+		script = remoteScript(scriptUser, append([]string{s.nonce}, p.argv...)...)
 	}
-	code, err := s.run(ctx, cmd)
+	code, err := s.run(ctx, script)
 	if err != nil {
 		return nil, err
 	}
@@ -83,7 +89,7 @@ func probeRemote(ctx context.Context, r *sdk.Request, h *remote) (map[string]any
 	s := newSSHRun(r, h, "the probe")
 	var out bytes.Buffer
 	s.stdout = &out
-	code, err := s.run(ctx, command(scriptProbe, shellCheck, s.nonce))
+	code, err := s.run(ctx, remoteScript(scriptProbe, s.nonce))
 	if err != nil {
 		return nil, err
 	}
@@ -129,8 +135,8 @@ type sshRun struct {
 	nonce   string
 	// prompt is the prompt of sudo, or empty when sudo does not run.
 	prompt string
-	// payload is what the program and the reader before it get on
-	// standard input once it runs.
+	// payload is what the script reads, the variables, and the program
+	// gets on standard input once the script asks for the variables.
 	payload string
 	// stdout takes the standard output instead of the log, if set.
 	stdout io.Writer
@@ -140,6 +146,9 @@ type sshRun struct {
 	events chan sshEvent
 	gone   chan struct{}
 
+	// ready is set once the script asked for the variables, running once
+	// the program is about to start.
+	ready    bool
 	running  bool
 	held     []byte
 	sent     bool
@@ -159,9 +168,9 @@ func newSSHRun(r *sdk.Request, h *remote, program string) *sshRun {
 	return &sshRun{r: r, h: h, program: program, nonce: "up1x-" + rand.Text(), events: make(chan sshEvent), gone: make(chan struct{})}
 }
 
-// run runs command on the Host and returns the exit code of the program,
+// run runs script on the Host and returns the exit code of the program,
 // once it ran.
-func (s *sshRun) run(ctx context.Context, command string) (int, error) {
+func (s *sshRun) run(ctx context.Context, script string) (int, error) {
 	defer close(s.gone)
 	path, err := exec.LookPath("ssh")
 	if err != nil {
@@ -179,7 +188,7 @@ func (s *sshRun) run(ctx context.Context, command string) (int, error) {
 		defer agent.Stop()
 	}
 	// The connection is closed by stop, so that ssh can be told first.
-	cmd := exec.CommandContext(context.WithoutCancel(ctx), path, s.h.sshArgs(agent, command)...) //nolint:gosec // ssh, with options of the plugin and a checked address
+	cmd := exec.CommandContext(context.WithoutCancel(ctx), path, s.h.sshArgs(agent, remoteCommand)...) //nolint:gosec // ssh, with options of the plugin and a checked address
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if s.stdin, err = cmd.StdinPipe(); err != nil {
 		return 0, err
@@ -196,6 +205,9 @@ func (s *sshRun) run(ctx context.Context, command string) (int, error) {
 		return 0, &sdk.Error{Code: sdk.CodeInvalidInput, Reason: sdk.ReasonStartFailed, Message: "start ssh: " + err.Error()}
 	}
 	s.cmd = cmd
+	stdin := s.stdin
+	// It ends once sh has read it, or ssh has ended.
+	go func() { _, _ = io.WriteString(stdin, script) }()
 	var readers sync.WaitGroup
 	readers.Go(func() { s.read("stdout", stdout) })
 	readers.Go(func() { s.read("stderr", stderr) })
@@ -253,15 +265,16 @@ func (s *sshRun) wait(ctx context.Context) (int, error) {
 
 // stderr takes what came on standard error: what ssh, the login shell,
 // the script and sudo say until the program runs, and the output of the
-// program from then on. The prompt of sudo and the reports of the script
-// are looked for only before.
+// program from then on. The prompt of sudo is looked for only until the
+// script asks for the variables, and the reports of the script only until
+// the program runs.
 func (s *sshRun) stderr(ctx context.Context, data []byte) {
 	if s.running {
 		_ = s.r.Log("stderr", string(data))
 		return
 	}
 	s.held = append(s.held, data...)
-	for s.prompt != "" && s.fail == nil {
+	for s.prompt != "" && s.fail == nil && !s.ready {
 		before, after, ok := bytes.Cut(s.held, []byte(s.prompt))
 		if !ok {
 			break
@@ -286,29 +299,31 @@ func (s *sshRun) stderr(ctx context.Context, data []byte) {
 		}
 		word := string(s.held[i+len(tag) : i+j])
 		before, rest := bytes.Clone(s.held[:i]), bytes.Clone(s.held[i+j+1:])
-		if word == reportRun {
-			s.started(ctx, before, rest)
+		switch {
+		case word == reportRun:
+			s.started(before, rest)
 			return
-		}
-		if s.fail == nil {
+		case word == reportEnv && !s.ready:
+			s.variables(ctx)
+		case s.fail == nil:
 			s.fail = s.report(word)
+		}
+		if s.abort {
+			return
 		}
 		s.held = slices.Concat(before, rest)
 	}
 	s.held = s.held[max(0, len(s.held)-maxHeld):]
 }
 
-// started notes that the program is about to run: before is what came on
-// standard error until then, rest what came after.
-func (s *sshRun) started(ctx context.Context, before, rest []byte) {
-	s.running, s.held = true, nil
+// variables sends the variables and the input of the program, which the
+// script asked for: sudo, if it ran, took the password.
+func (s *sshRun) variables(ctx context.Context) {
+	s.ready = true
 	if s.fail != nil {
 		// Its input was closed already, so it would run without it.
 		s.abort = true
 		return
-	}
-	if text := bytes.TrimLeft(before, "\n"); len(text) > 0 {
-		_ = s.r.Log("stderr", string(text))
 	}
 	if s.sent && !s.accepted {
 		s.accepted = true
@@ -321,6 +336,23 @@ func (s *sshRun) started(ctx context.Context, before, rest []byte) {
 		_, _ = io.WriteString(stdin, payload)
 		_ = stdin.Close()
 	}()
+}
+
+// started notes that the program is about to run: before is what came on
+// standard error until then, rest what came after.
+func (s *sshRun) started(before, rest []byte) {
+	s.running, s.held = true, nil
+	if s.fail != nil {
+		s.abort = true
+		return
+	}
+	if !s.ready {
+		// The probe reads nothing.
+		_ = s.stdin.Close()
+	}
+	if text := bytes.TrimLeft(before, "\n"); len(text) > 0 {
+		_ = s.r.Log("stderr", string(text))
+	}
 	if len(rest) > 0 {
 		_ = s.r.Log("stderr", string(rest))
 	}
@@ -355,7 +387,7 @@ func (s *sshRun) report(word string) error {
 	at := s.h.at()
 	switch word {
 	case reportShell:
-		return invalid(ReasonLoginShellNotPOSIX, "the login shell of "+at+" is not a POSIX shell, so arguments would not reach the program as they are; make it sh, bash, dash or another POSIX shell")
+		return invalid(ReasonLoginShellNotPOSIX, "the login shell of "+at+" is not a POSIX shell, so arguments would not reach the program as they are; make it sh, bash, dash, ksh, zsh or another POSIX shell")
 	case reportRoot:
 		return &sdk.Error{Code: sdk.CodeDenied, Reason: ReasonRemoteRoot, Message: at + " is root (user id 0), and the action runs with privilege user, so nothing ran; log in as another user, or use exec-root"}
 	case reportNoID:
@@ -365,7 +397,7 @@ func (s *sshRun) report(word string) error {
 	case reportNotFound:
 		return invalid(sdk.ReasonStartFailed, "start "+s.program+" on "+s.h.name+": not found")
 	case reportNoBecome:
-		return &sdk.Error{Code: sdk.CodeNotFound, Reason: sdk.ReasonSudoNotFound, Message: s.h.method + " is not in the PATH of " + at}
+		return &sdk.Error{Code: sdk.CodeNotFound, Reason: sdk.ReasonSudoNotFound, Message: s.h.method + " is in no folder of " + at + " where up1x looks for it: " + becomeDirs}
 	}
 	return sdk.Errorf(ReasonSSHFailed, "the command of up1x on "+at+" reported "+word)
 }

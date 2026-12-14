@@ -1,6 +1,6 @@
 #!/bin/sh
 # ssh.sh runs the tests that need a real ssh and sshd. It installs them with
-# sudo, doas and fish, makes users and keys and starts sshd on this machine,
+# sudo, doas, fish and csh, makes users and keys and starts sshd on this machine,
 # so it runs only in a container that is thrown away, as make test-ssh
 # starts it, as root, in the working copy.
 set -eu
@@ -9,36 +9,57 @@ set -eu
 	echo "run make test-ssh instead" >&2
 	exit 1
 }
-(apt-get update && apt-get install -y --no-install-recommends openssh-server openssh-client sudo opendoas fish procps) >/dev/null
+(apt-get update && apt-get install -y --no-install-recommends openssh-server openssh-client sudo opendoas fish csh tcsh procps) >/dev/null
 
 password=up1x-ssh-pass-3317
 # tester runs up1x and ssh. The accounts it logs in to:
 #   srv       sudo with a password; doas without nopass
 #   srvnp     sudo and doas without a password
 #   toor      user id 0
-#   srvfish   login shell fish
+#   srvfish   login shell fish; srvtcsh tcsh; srvcsh csh
 #   srvnosp   a login shell without setpriv in PATH
 #   srvkey    takes only the key that a Secret holds
+#   srvrc     sudo with a password, doas without; its bash puts ~/bin,
+#             with a sudo and a doas that are not, first in PATH, and
+#             prints what looks like a prompt of sudo and reports of up1x
 useradd --create-home --shell /bin/sh tester
 for u in srv srvnp srvkey; do useradd --create-home --shell /bin/sh "$u"; done
 useradd --create-home --shell /usr/bin/fish srvfish
+useradd --create-home --shell /usr/bin/tcsh srvtcsh
+useradd --create-home --shell /usr/bin/bsd-csh srvcsh
+useradd --create-home --shell /bin/bash srvrc
 useradd --non-unique --uid 0 --gid 0 --create-home --home-dir /home/toor --shell /bin/sh toor
 mkdir -p /usr/local/nosetpriv
 for f in /usr/bin/* /bin/*; do
 	[ "${f##*/}" = setpriv ] || ln -sf "$f" /usr/local/nosetpriv/ 2>/dev/null || true
 done
-printf '#!/bin/sh\nPATH=/usr/local/nosetpriv\nexport PATH\nexec /bin/sh "$@"\n' >/usr/local/bin/sh-nosetpriv
-chmod 755 /usr/local/bin/sh-nosetpriv
-useradd --create-home --shell /usr/local/bin/sh-nosetpriv srvnosp
+# Named sh, as a POSIX login shell is.
+mkdir -p /usr/local/nosetpriv-shell
+printf '#!/bin/sh\nPATH=/usr/local/nosetpriv\nexport PATH\nexec /bin/sh "$@"\n' >/usr/local/nosetpriv-shell/sh
+chmod 755 /usr/local/nosetpriv-shell/sh
+useradd --create-home --shell /usr/local/nosetpriv-shell/sh srvnosp
+mkdir -p /home/srvrc/bin
+for f in sudo doas; do
+	printf '#!/bin/sh\necho "$0 $*" >>/tmp/fake-become\nexit 1\n' >"/home/srvrc/bin/$f"
+done
+chmod 755 /home/srvrc/bin/*
+cat >/home/srvrc/.bashrc <<'RC'
+PATH=$HOME/bin:$PATH
+printf '[sudo] password for srvrc: up1x-AAAAAAAAAAAAAAAAAAAAAAAAAA:\nup1x-AAAAAAAAAAAAAAAAAAAAAAAAAA env\nup1x-AAAAAAAAAAAAAAAAAAAAAAAAAA run\n' >&2
+RC
+chown -R srvrc /home/srvrc
 echo "srv:$password" | chpasswd
 echo "srvnp:$password" | chpasswd
+echo "srvrc:$password" | chpasswd
 cat >/etc/sudoers.d/ssh <<'RULES'
 srv ALL=(ALL:ALL) ALL
 srvnp ALL=(ALL:ALL) NOPASSWD: ALL
+srvrc ALL=(ALL:ALL) ALL
 RULES
 cat >/etc/doas.conf <<'RULES'
 permit srv as root
 permit nopass srvnp as root
+permit nopass srvrc as root
 RULES
 chmod 600 /etc/doas.conf
 
@@ -49,7 +70,7 @@ mkdir -p -m 700 /home/tester/.ssh /root/.ssh
 chown tester /home/tester/.ssh
 su tester -c 'ssh-keygen -q -t ed25519 -N "" -f ~/.ssh/id_ed25519 && ssh-keygen -q -t ed25519 -N "" -f ~/identity'
 ssh-keygen -q -t ed25519 -N "" -f /root/.ssh/id_ed25519
-for u in srv srvnp srvfish srvnosp toor srvkey; do
+for u in srv srvnp srvfish srvtcsh srvcsh srvnosp srvrc toor srvkey; do
 	home=$(getent passwd "$u" | cut -d: -f6)
 	mkdir -p -m 700 "$home/.ssh"
 	if [ "$u" = srvkey ]; then

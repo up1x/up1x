@@ -140,20 +140,31 @@ A plugin that raises privileges on another machine, as the exec Package
 does for a Host with `ssh`, keeps the same rules, over the standard input
 of the connection:
 
-1. The command it sends is fixed code of the plugin with the program and
-   its arguments as words, each in single quotes with `'` written
-   `'\''`; values are never in it. The login shell of the account there
-   must be a POSIX shell.
+1. The command it sends is `exec /bin/sh`, the same for every Run, with
+   no character that a shell such as fish or csh reads otherwise than sh.
+   That `sh` reads fixed code of the plugin from the standard input of the
+   connection, with the nonce of the Run and the program and its
+   arguments as words, each in single quotes with `'` written `'\''`, all
+   in one compound command, so that it reads nothing after it. Values are
+   never in it. The code refuses a login shell that is not a POSIX shell,
+   as `SHELL` names it, before anything else runs.
 2. Remotely it runs `sudo -k -S -p <prompt> -u <user> -- ...` with a
-   random prompt. Only once the prompt comes on the standard error of the
-   connection, before the program runs, does it ask the kernel for the
-   password and write it to the standard input. `doas` cannot read a
-   password there, so it is used only as `doas -n`, for a rule `nopass`.
-3. What sudo runs is fixed code that says, on standard error, that the
-   program is about to start; only then do variables and the input of the
-   program follow, and only then does the plugin report
-   `privilege/accepted`. From then on standard error is the program's,
-   and the prompt is no longer looked for in it.
+   random prompt, and looks for `sudo` and `doas` only in
+   `/usr/local/sbin`, `/usr/local/bin`, `/usr/sbin`, `/usr/bin`, `/sbin`
+   and `/bin`, never in the `PATH` of the account. Only once the prompt
+   comes on the standard error of the connection, before the code asks for
+   the variables, does it ask the kernel for the password and write it to
+   the standard input. `doas` cannot read a password there, so it is used
+   only as `doas -n`, for a rule `nopass`; it passes no variables by name,
+   so a Run that has any fails with `SudoEnvDenied` before anything runs.
+3. What sudo runs is fixed code that says on standard error, with the
+   nonce, when it reads the variables; only then do the variables and the
+   input of the program follow, and only then does the plugin report
+   `privilege/accepted`. The code looks for the program with the
+   variables in place, as `exec` does, and says when it is about to start
+   it. From then on standard error is the program's. What comes on
+   standard error without the nonce, as from a file the login shell reads,
+   counts for nothing.
 4. Variables pass on standard input, never as arguments, so sudo needs no
    tag `SETENV` for them.
 

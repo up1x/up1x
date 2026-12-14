@@ -105,15 +105,20 @@ in the home of the user; it may not have `workdir`.
   touches the disk. Without `identity`, `ssh` uses the keys and the
   configuration of the user, and the agent of the user when `env.allow`
   names `SSH_AUTH_SOCK`. A Command may use the `identity` of its Host.
-- **Arguments.** The program and its arguments reach the Host each in
-  single quotes, never joined with spaces, and the login shell of the
-  account must be a POSIX shell. `probe` checks it: another, such as fish,
-  fails the Run, and every action, with `LoginShellNotPOSIX`, and makes
-  the Host not `Ready`, which `up1x doctor` reports.
+- **Arguments.** ssh carries the same command for every Run,
+  `exec /bin/sh`. The program and its arguments follow on standard input,
+  each in single quotes, never joined with spaces, read by fixed code of
+  the plugin, so the login shell of the account never reads them. That
+  login shell must still be a POSIX shell (sh, bash, dash, ksh, zsh and
+  the like), as `SHELL` there names it: another, such as fish or csh,
+  fails `probe`, and every action, with `LoginShellNotPOSIX` before
+  anything runs, and makes the Host not `Ready`, which `up1x doctor`
+  reports.
 - **Values.** Inputs, `spec.env` and what `env.allow` names go to the Host
   on standard input, read by fixed code of the plugin, never in an
   argument; the input of a script follows them. `ps` there shows none of
-  them.
+  them. The program is looked for with these variables in place, so a
+  `PATH` among them counts as it does when the program starts.
 - **Privilege user.** `exec`, and a Command that is not privileged, never
   run as root there: an account with the user id 0 fails the Run with
   `RemoteRoot`. On Linux they run under `setpriv --no-new-privs`, so they
@@ -125,14 +130,22 @@ in the home of the user; it may not have `workdir`.
   for a while; changing the spec of the Host, such as its address, asks
   again. `become.nopasswd: true` says that sudo there takes none, as on
   many cloud machines; a sudo that asks anyway fails the Run with
-  `SudoPasswordRequired`, and no password is sent. The variables of the
-  program need no tag `SETENV`.
+  `SudoPasswordRequired`, and no password is sent. `sudo` and `doas` are
+  looked for only in `/usr/local/sbin`, `/usr/local/bin`, `/usr/sbin`,
+  `/usr/bin`, `/sbin` and `/bin`, never in the `PATH` of the account. The
+  password goes only to the prompt that sudo prints for this Run, never to
+  one that a file of the login shell prints. The variables of the program
+  need no tag `SETENV`.
 - **doas.** `become.method: doas` runs `doas -n`, which cannot read a
   password, so it needs `become.nopasswd: true`, no `become.password` and
   a rule `permit nopass` in `doas.conf`. Another Host with doas fails
   every Run with `InvalidHost`, before anything runs; a doas that asks for
-  a password fails it with `SudoPasswordRequired`.
-- **Cancel.** A cancelled Run closes the connection. A program there that
+  a password fails it with `SudoPasswordRequired`. doas passes no
+  variables by name, so a Run as root through doas that has any, from
+  inputs, `spec.env` or `env.allow`, fails with `SudoEnvDenied` before
+  anything runs.
+- **Cancel.** A cancelled Run, or one that times out, closes the
+  connection, and leaves no `ssh` and no agent here. A program there that
   ignores the end of its connection may go on, which the log says.
 - `up1x doctor --sudoers` suggests no rules for Hosts with `ssh`: sudoers
   of another machine is its own.
@@ -151,7 +164,8 @@ in the home of the user; it may not have `workdir`.
 | an address or user that is not one, or doas without `nopasswd`, or with `password` | -32016 | `InvalidHost` |
 | a Command with `workdir` | -32016 | `WorkdirOnRemoteHost` |
 | a variable name a shell cannot export | -32016 | `InvalidEnvName` |
-| no `sudo` or `doas` on the Host | -32019 | `SudoNotFound` |
+| no `sudo` or `doas` in the folders above on the Host | -32019 | `SudoNotFound` |
+| a Run as root through doas with variables | -32010 | `SudoEnvDenied` |
 
 The reasons of sudo are those of
 [`plugins.md`](../../spec/plugins.md#running-a-program-as-root).

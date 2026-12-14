@@ -123,8 +123,76 @@ func TestSSHProbeReadsTheHostAndRefusesFish(t *testing.T) {
 	if cond := o.status["conditions"].([]any)[0].(map[string]any); cond["status"] != "False" || cond["reason"] != ReasonLoginShellNotPOSIX {
 		t.Errorf("conditions = %v", o.status["conditions"])
 	}
-	if o := k.sshExec(on("srvfish", "localhost", nil), "echo", `a\\b`); reason(o) != ReasonLoginShellNotPOSIX || o.logs["stdout"] != "" {
-		t.Errorf("exec on fish = %v, logs %v", o.err, o.logs)
+}
+
+func TestSSHLoginShellThatIsNotPOSIXRunsNothing(t *testing.T) {
+	k := sshPlugin(t, sshPassword())
+	pwned := filepath.Join(shared(t), "pwned")
+	// fish reads \' in single quotes as a quote: these two arguments, quoted
+	// for sh in the command of ssh, once ran touch there.
+	args := []string{"echo", `x\'$(touch ` + pwned + `)`, `\'`, "it's", "$(touch " + pwned + ")", "`touch " + pwned + "`", "!!"}
+	for _, account := range []string{"srvfish", "srvtcsh", "srvcsh"} {
+		if o := k.sshExec(on(account, "localhost", nil), args...); reason(o) != ReasonLoginShellNotPOSIX || o.logs["stdout"] != "" {
+			t.Errorf("%s: exec = %v, logs %v", account, o.err, o.logs)
+		}
+		become := on(account, "localhost", map[string]any{"password": map[string]any{"secret": "s", "key": "value"}})
+		if o := k.sshRoot(become, args...); reason(o) != ReasonLoginShellNotPOSIX || o.asked != 0 {
+			t.Errorf("%s: exec-root = %v, asked %d", account, o.err, o.asked)
+		}
+		if o := k.invoke("Host", "server", "probe", on(account, "localhost", nil), nil, ""); reason(o) != ReasonLoginShellNotPOSIX {
+			t.Errorf("%s: probe = %v", account, o.err)
+		}
+	}
+	if _, err := os.Stat(pwned); err == nil {
+		t.Error("an argument ran a command")
+	}
+}
+
+func TestSSHBecomeIsNotLookedForInThePATHOfTheAccount(t *testing.T) {
+	k := sshPlugin(t, sshPassword())
+	_ = os.Remove("/tmp/fake-become")
+	if o := k.sshExec(on("srvrc", "localhost", nil), "sh", "-c", "command -v sudo"); o.err != nil || o.logs["stdout"] != "/home/srvrc/bin/sudo\n" {
+		t.Fatalf("the sudo in the PATH of srvrc = %v %q", o.err, o.logs["stdout"])
+	}
+	sudo := on("srvrc", "localhost", map[string]any{"password": map[string]any{"secret": "s", "key": "value"}})
+	if o := k.sshRoot(sudo, "id", "-u"); o.err != nil || o.logs["stdout"] != "0\n" || o.asked != 1 || o.accepted != 1 {
+		t.Errorf("exec-root with sudo = %v, logs %v, asked %d", o.err, o.logs, o.asked)
+	}
+	if o := k.sshRoot(on("srvrc", "localhost", map[string]any{"method": "doas", "nopasswd": true}), "id", "-u"); o.err != nil || o.logs["stdout"] != "0\n" {
+		t.Errorf("exec-root with doas = %v, logs %v", o.err, o.logs)
+	}
+	if b, err := os.ReadFile("/tmp/fake-become"); err == nil {
+		t.Errorf("a sudo or doas of the PATH of the account ran: %q", b)
+	}
+}
+
+func TestSSHNoiseOfTheLoginShellSendsNothing(t *testing.T) {
+	k := sshPlugin(t, sshPassword())
+	// The bash of srvrc prints a prompt like that of sudo and reports like
+	// those of up1x, with a nonce of its own, before the script runs: the
+	// password goes to sudo once, when it asks, and the input of the
+	// program to the program.
+	sudo := on("srvrc", "localhost", map[string]any{"password": map[string]any{"secret": "s", "key": "value"}})
+	k.hosts = map[string]map[string]any{"server": sudo}
+	script := "first line\nsecond line\n"
+	for _, root := range []bool{false, true} {
+		spec := map[string]any{"host": "host/server", "script": script, "interpreter": []string{"cat"}, "privileged": root}
+		var o outcome
+		if root {
+			o = k.invokeRoot("Command", "c", "run", spec, nil, t.TempDir())
+		} else {
+			o = k.invoke("Command", "c", "run", spec, nil, t.TempDir())
+		}
+		want := 0
+		if root {
+			want = 1
+		}
+		if o.err != nil || o.logs["stdout"] != script || o.asked != want {
+			t.Errorf("root %t: run = %v, stdout %q, asked %d", root, o.err, o.logs["stdout"], o.asked)
+		}
+		if !strings.Contains(o.logs["stderr"], "up1x-AAAAAAAAAAAAAAAAAAAAAAAAAA run") {
+			t.Errorf("root %t: the noise is not in the log: %q", root, o.logs["stderr"])
+		}
 	}
 }
 
