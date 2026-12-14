@@ -130,7 +130,8 @@ func TestSSHDoctorNamesAHostWhoseLoginShellIsNotPOSIX(t *testing.T) {
 	if r := w.up1x(nil, "apply"); r.code == 0 {
 		t.Errorf("apply of a Host whose login shell is fish = 0 %q", r.stdout)
 	}
-	if r := w.up1x(nil, "doctor"); r.code != 1 || !strings.Contains(r.stdout, "host/fish is not Ready (LoginShellNotPOSIX)") {
+	// The failed converge says why.
+	if r := w.up1x(nil, "doctor"); r.code != 1 || !strings.Contains(r.stdout, "host/fish is not Ready") || !strings.Contains(r.stdout, "not a POSIX shell") {
 		t.Errorf("doctor = %d %q", r.code, r.stdout)
 	}
 }
