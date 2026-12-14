@@ -331,7 +331,7 @@ func (p *Prepared) composeStatus(comp *catalog.Composition, objs []childObject, 
 	if comp.Ready == nil {
 		var waiting []string
 		for i, t := range comp.Children {
-			if !objs[i].exists || !conditionTrue(objs[i].target.Object, ConditionReady) {
+			if !objs[i].exists || !ConditionTrue(objs[i].target.Object, ConditionReady) {
 				waiting = append(waiting, t.ID)
 			}
 		}
@@ -371,9 +371,9 @@ func (p *Prepared) composeStatus(comp *catalog.Composition, objs []childObject, 
 	return out
 }
 
-// conditionTrue reports whether obj has the condition of type typ with the
+// ConditionTrue reports whether obj has the condition of type typ with the
 // status True.
-func conditionTrue(obj object.Object, typ string) bool {
+func ConditionTrue(obj object.Object, typ string) bool {
 	list, _ := obj.Status["conditions"].([]any)
 	for _, item := range list {
 		if c, ok := item.(map[string]any); ok && c["type"] == typ {

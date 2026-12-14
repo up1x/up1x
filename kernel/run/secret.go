@@ -35,9 +35,6 @@ const (
 	ReasonSecretKeyNotDeclared = "SecretKeyNotDeclared"
 	// ReasonSecretValueNotSet: the Secret has no value for the key yet.
 	ReasonSecretValueNotSet = "SecretValueNotSet"
-	// ReasonSecretSourceNotSupported: the Secret takes its value from a
-	// secret source, which cannot be resolved yet.
-	ReasonSecretSourceNotSupported = "SecretSourceNotSupported"
 	// ReasonSecretKeyUnavailable: the key of the store cannot be read.
 	ReasonSecretKeyUnavailable = "SecretKeyUnavailable"
 )
@@ -54,8 +51,9 @@ type secretFound struct {
 
 // resolveSecret answers secret/resolve: the value of a key of a Secret that
 // the target of the Run, or an object the target refers to directly,
-// refers to. Every call is recorded in the audit log, without the value.
-// The Run masks the value from then on.
+// refers to. A value that a secret source keeps is resolved by a child Run
+// on the source (fromSource). Every call is recorded in the audit log,
+// without the value. The Run masks the value from then on.
 func (iv *Invoker) resolveSecret(ctx context.Context, inst *plugin.Instance, p plugin.SecretResolveParams) (any, error) {
 	b, err := iv.binding(inst, p.RunToken)
 	if err != nil {
@@ -69,8 +67,15 @@ func (iv *Invoker) resolveSecret(ctx context.Context, inst *plugin.Instance, p p
 		return nil, err
 	}
 	var val secret.Value
+	var se *secret.SourceError
+	var child string
 	if refused == nil {
-		val, refused = iv.readSecret(ctx, p.Secret, p.Key)
+		val, se, refused = iv.readSecret(ctx, p.Secret, p.Key)
+	}
+	if se != nil {
+		if val, child, refused, err = iv.fromSource(ctx, b, c, se); err != nil {
+			return nil, err
+		}
 	}
 	entry := c.auditEntry()
 	entry.Phase, entry.Reason = "", ""
@@ -78,10 +83,15 @@ func (iv *Invoker) resolveSecret(ctx context.Context, inst *plugin.Instance, p p
 		Secret: p.Secret, Key: p.Key,
 		Via: found.via, ViaField: found.viaField, Field: found.field,
 	}
+	if se != nil {
+		entry.SecretResolve.Source, entry.SecretResolve.SourceRun = se.Source, child
+	}
 	if refused != nil {
 		entry.SecretResolve.Refused = refused.Data.Reason
 	}
-	err = iv.opts.Store.Tx(ctx, func(tx *store.Tx) error {
+	// The call may have waited for a child Run: what it did is recorded
+	// even when the kernel stops meanwhile.
+	err = iv.opts.Store.Tx(context.WithoutCancel(ctx), func(tx *store.Tx) error {
 		_, err := tx.AppendAudit(ctx, entry)
 		return err
 	})
@@ -215,31 +225,32 @@ func oneHop(ctx context.Context, tx *store.Tx, cat *catalog.Catalog, target stor
 	return secretFound{}, false, nil
 }
 
-// readSecret opens the value of key of the Secret named name, or returns
-// the error to refuse with.
-func (iv *Invoker) readSecret(ctx context.Context, name, key string) (secret.Value, *jsonrpc.Error) {
+// readSecret opens the value of key of the Secret named name. It returns
+// the *secret.SourceError of a declared key whose value a secret source
+// keeps, or the error to refuse with.
+func (iv *Invoker) readSecret(ctx context.Context, name, key string) (secret.Value, *secret.SourceError, *jsonrpc.Error) {
 	if iv.opts.Secrets == nil {
-		return secret.Value{}, jsonrpc.NewError(jsonrpc.CodeInternalError, ReasonSecretKeyUnavailable, "this kernel keeps no values of Secrets")
+		return secret.Value{}, nil, jsonrpc.NewError(jsonrpc.CodeInternalError, ReasonSecretKeyUnavailable, "this kernel keeps no values of Secrets")
 	}
 	val, err := iv.opts.Secrets.Read(ctx, object.Key{Namespace: object.DefaultNamespace, Name: name}, key)
 	if err == nil {
-		return val, nil
+		return val, nil, nil
 	}
 	_, isKey := errors.AsType[*secret.KeyError](err)
-	_, isSource := errors.AsType[*secret.SourceError](err)
+	if se, ok := errors.AsType[*secret.SourceError](err); ok {
+		return val, se, nil
+	}
 	switch {
 	case errors.Is(err, store.ErrNotFound):
-		return val, jsonrpc.NewError(jsonrpc.CodeNotFound, ReasonSecretNotFound, fmt.Sprintf("Secret %s not found", name))
+		return val, nil, jsonrpc.NewError(jsonrpc.CodeNotFound, ReasonSecretNotFound, fmt.Sprintf("Secret %s not found", name))
 	case errors.Is(err, secret.ErrUndeclaredKey):
-		return val, jsonrpc.NewError(jsonrpc.CodeNotFound, ReasonSecretKeyNotDeclared, err.Error())
+		return val, nil, jsonrpc.NewError(jsonrpc.CodeNotFound, ReasonSecretKeyNotDeclared, err.Error())
 	case errors.Is(err, secret.ErrNoValue):
-		return val, jsonrpc.NewError(jsonrpc.CodeNotFound, ReasonSecretValueNotSet, err.Error())
-	case isSource:
-		return val, jsonrpc.NewError(jsonrpc.CodeInternalError, ReasonSecretSourceNotSupported, err.Error())
+		return val, nil, jsonrpc.NewError(jsonrpc.CodeNotFound, ReasonSecretValueNotSet, err.Error())
 	case isKey:
-		return val, jsonrpc.NewError(jsonrpc.CodeInternalError, ReasonSecretKeyUnavailable, err.Error())
+		return val, nil, jsonrpc.NewError(jsonrpc.CodeInternalError, ReasonSecretKeyUnavailable, err.Error())
 	}
-	return val, jsonrpc.NewError(jsonrpc.CodeInternalError, "", fmt.Sprintf("open key %s of Secret %s", key, name))
+	return val, nil, jsonrpc.NewError(jsonrpc.CodeInternalError, "", fmt.Sprintf("open key %s of Secret %s", key, name))
 }
 
 // maskSecrets answers secret/mask: the Run masks the values from now on.

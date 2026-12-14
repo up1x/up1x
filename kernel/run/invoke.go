@@ -78,7 +78,10 @@ type InvokerOptions struct {
 	Follow Follower
 	// Secrets opens the values of Secrets for secret/resolve; nil refuses
 	// every resolve.
-	Secrets     SecretValues
+	Secrets SecretValues
+	// Env gives what a child Run needs that resolves the value of a Secret
+	// from a secret source; nil refuses every such resolve.
+	Env         EnvFunc
 	Now         func() time.Time
 	CancelGrace time.Duration
 }
@@ -95,6 +98,10 @@ type Invoker struct {
 	// maskers holds the Masker of each Run that is invoked or may be
 	// invoked again.
 	maskers map[string]*secret.Masker
+	// sourced holds, by the name of each child Run that resolves a value
+	// from a secret source while a secret/resolve waits for it, the value
+	// it gave.
+	sourced map[string]*sourced
 }
 
 // binding ties a runToken to one Run and one instance.
@@ -108,6 +115,10 @@ type binding struct {
 	target target
 	// masker masks the secrets of the Run in all it writes.
 	masker *secret.Masker
+	// resolves is set for a child Run that resolves the value of a Secret
+	// from a secret source: its log is held until the invoke ends, its
+	// progress dropped, and the value is never written.
+	resolves bool
 
 	mu        sync.Mutex
 	cancelled string // the reason sent with action/cancel, if any
@@ -131,7 +142,7 @@ func NewInvoker(opts InvokerOptions) *Invoker {
 	if opts.Follow == nil {
 		opts.Follow = func(string, string, string) {}
 	}
-	iv := &Invoker{opts: opts, tokens: map[string]*binding{}, byRun: map[string]*binding{}, maskers: map[string]*secret.Masker{}}
+	iv := &Invoker{opts: opts, tokens: map[string]*binding{}, byRun: map[string]*binding{}, maskers: map[string]*secret.Masker{}, sourced: map[string]*sourced{}}
 	iv.catalog.Store(opts.Catalog)
 	return iv
 }
@@ -239,6 +250,7 @@ func (iv *Invoker) Invoke(ctx context.Context, name string) (Created, error) {
 		return c, err
 	}
 	res, callErr := iv.call(ctx, b, params, timeout)
+	iv.learnValue(b, res, callErr)
 	iv.flushLog(ctx, b)
 
 	var forwarded []string
@@ -371,7 +383,7 @@ func (iv *Invoker) open(ctx context.Context, c Created, tg target, ok func(Creat
 	if err != nil {
 		return nil, nil, &StartError{Run: name, Err: err}
 	}
-	b, err := iv.bind(name, c.Record.Object.Metadata.UID, inst, tg)
+	b, err := iv.bind(name, c.Record.Object.Metadata.UID, inst, tg, isResolveChild(c))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -595,7 +607,11 @@ func (iv *Invoker) finish(ctx context.Context, tx *store.Tx, c *Created, tg targ
 			c.Status.Error.Code = int(jsonrpc.CodeInvalidInput)
 			return c.Save(ctx, tx)
 		}
-		c.Status.Outputs = iv.storedOutputs(b, b.masker.Map(res.Outputs))
+		outputs := res.Outputs
+		if b.resolves {
+			outputs = iv.keepValue(b, outputs)
+		}
+		c.Status.Outputs = iv.storedOutputs(b, b.masker.Map(outputs))
 		if err := c.Advance(Succeeded, "", "", now); err != nil {
 			return err
 		}
@@ -740,7 +756,7 @@ func keepResult(ctx context.Context, tx *store.Tx, key object.Key, c *Created, n
 }
 
 // bind makes a new runToken for the Run named name on inst.
-func (iv *Invoker) bind(name, uid string, inst *plugin.Instance, tg target) (*binding, error) {
+func (iv *Invoker) bind(name, uid string, inst *plugin.Instance, tg target, resolves bool) (*binding, error) {
 	raw := make([]byte, 16)
 	if _, err := rand.Read(raw); err != nil {
 		return nil, fmt.Errorf("make run token: %w", err)
@@ -748,6 +764,7 @@ func (iv *Invoker) bind(name, uid string, inst *plugin.Instance, tg target) (*bi
 	b := &binding{
 		token: base64.RawURLEncoding.EncodeToString(raw), run: name, runUID: uid,
 		instance: inst, logs: tg.action.Logs, target: tg, answered: make(chan struct{}),
+		resolves: resolves,
 	}
 	iv.mu.Lock()
 	defer iv.mu.Unlock()

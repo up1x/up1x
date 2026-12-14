@@ -52,6 +52,11 @@ func (iv *Invoker) Handle(ctx context.Context, method string, params jsontext.Va
 		if err != nil {
 			return nil, err
 		}
+		if b.resolves {
+			// What it reports may hold the value before the kernel
+			// knows it.
+			return nil, nil
+		}
 		p.Message = b.masker.String(p.Message)
 		b.mu.Lock()
 		b.progress = p
@@ -113,6 +118,10 @@ func (iv *Invoker) log(ctx context.Context, inst *plugin.Instance, p plugin.LogP
 // back before it masks and writes it all the same.
 const maxPartialLine = 64 << 10
 
+// maxHeldLog is how much of each stream of its log a child Run that
+// resolves a value holds until its invoke ends; the rest is dropped.
+const maxHeldLog = 1 << 20
+
 // complete returns the part of the log of stream, data with what came
 // before it, that may be masked and written now: whole lines that end
 // before the last bytes a secret could still be cut in, as long as no
@@ -124,6 +133,15 @@ func (b *binding) complete(stream, data string) string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	text := b.partial[stream] + data
+	if b.partial == nil {
+		b.partial = map[string]string{}
+	}
+	if b.resolves {
+		// The log may hold the value before the kernel knows it: it is
+		// written once the invoke ended, masked, up to maxHeldLog.
+		b.partial[stream] = text[:min(len(text), maxHeldLog)]
+		return ""
+	}
 	limit := len(text) - b.masker.Hold()
 	end := lineEnd(text, limit)
 	for end > 0 {
@@ -135,9 +153,6 @@ func (b *binding) complete(stream, data string) string {
 	}
 	if len(text)-end > maxPartialLine {
 		end = b.masker.Cut(text, limit)
-	}
-	if b.partial == nil {
-		b.partial = map[string]string{}
 	}
 	b.partial[stream] = text[end:]
 	return text[:end]

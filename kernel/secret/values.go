@@ -120,8 +120,8 @@ func (v *Values) Set(ctx context.Context, r SetRequest) error {
 // Only a key the Secret declares is read: a value kept for a key that was
 // removed from its keys is never given back. A Secret without a value for
 // key fails with ErrNoValue, a key it does not declare with
-// ErrUndeclaredKey, and a Secret whose value lives in a secret source with
-// a *SourceError.
+// ErrUndeclaredKey, and a declared key of a Secret whose value lives in a
+// secret source with a *SourceError.
 func (v *Values) Read(ctx context.Context, secret object.Key, key string) (Value, error) {
 	secret.APIVersion, secret.Kind = kinds.APIVersion, kinds.Secret
 	if secret.Namespace == "" {
@@ -138,12 +138,12 @@ func (v *Values) Read(ctx context.Context, secret object.Key, key string) (Value
 	if err := value.UnmarshalValue(rec.Object.Spec, &spec); err != nil {
 		return Value{}, fmt.Errorf("read the spec of Secret %s: %w", secret.Name, err)
 	}
-	if !spec.FromStore() {
-		return Value{}, &SourceError{Secret: secret.Name, Source: spec.Source.Ref}
-	}
 	if keys := spec.ValueKeys(); !slices.Contains(keys, key) {
 		return Value{}, fmt.Errorf("the Secret %s has no key %q; its keys are: %s: %w",
 			secret.Name, key, strings.Join(keys, ", "), ErrUndeclaredKey)
+	}
+	if !spec.FromStore() {
+		return Value{}, &SourceError{Secret: secret.Name, Key: key, Source: spec.Source.Ref}
 	}
 	uid := rec.Object.Metadata.UID
 	sealed, err := v.opts.Store.SealedSecretValue(ctx, uid, key)
@@ -171,16 +171,18 @@ var ErrNoValue = errors.New("the Secret has no value")
 // ErrUndeclaredKey reports a key that a Secret does not declare.
 var ErrUndeclaredKey = errors.New("the Secret does not declare the key")
 
-// SourceError reports a Secret whose value lives in a secret source, which
-// the kernel does not read from yet.
+// SourceError reports a key of a Secret whose value lives in a secret
+// source, which the store does not keep: a child Run of the Run that needs
+// it resolves it there.
 type SourceError struct {
 	Secret string
+	Key    string
 	// Source is the <kind>/<name> of the source.
 	Source string
 }
 
 func (e *SourceError) Error() string {
-	return fmt.Sprintf("the Secret %s takes its value from %s; values from a secret source cannot be resolved yet", e.Secret, e.Source)
+	return fmt.Sprintf("the Secret %s takes its value from %s, not from the store", e.Secret, e.Source)
 }
 
 // key returns the cipher of the key of the store, reading or making the

@@ -14,7 +14,8 @@
 //	}
 //
 // Every action (by default only "run") does what inputs.do says, or, for a
-// Run without inputs.do, what spec.test of its object says:
+// Run without inputs.do, what spec.test of its object says, whose members
+// then stand for the inputs of the same names:
 //
 //	wait        waits until the file inputs.file exists, then succeeds
 //	succeed     outputs inputs.outputs, or {"ok": true}
@@ -44,6 +45,9 @@
 //	            in standard base64
 //	stalesecret resolves inputs.refs with the runToken of the previous Run
 //	            this program served, which is dead
+//	source      resolves a value as a secret source does: reads it from
+//	            the file inputs.file, writes "giving <inputs.secret>/
+//	            <inputs.key>: <value>" to stdout and outputs {"value": value}
 //	env         outputs the environment as {"env": {...}}
 //	procstatus  outputs the lines of /proc/self/status as {"status": "..."}
 package main
@@ -58,6 +62,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/url"
 	"os"
 	"strings"
@@ -230,6 +235,8 @@ func act(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
 		return writeStale(ctx, old)
 	case "secret", "stalesecret":
 		return useSecret(ctx, old, r)
+	case "source":
+		return giveValue(r)
 	case "env":
 		return environment(r), nil
 	case "procstatus":
@@ -240,6 +247,21 @@ func act(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
 		return &sdk.Result{Outputs: map[string]any{"status": string(data)}}, nil
 	}
 	return nil, &sdk.Error{Code: sdk.CodeInvalidInput, Reason: "UnknownBehavior", Message: "unknown do: " + do}
+}
+
+// giveValue does what the behavior source says.
+func giveValue(r *sdk.Request) (*sdk.Result, error) {
+	secret, _ := r.Inputs["secret"].(string)
+	key, _ := r.Inputs["key"].(string)
+	file, _ := r.Inputs["file"].(string)
+	v, err := os.ReadFile(file) //nolint:gosec // the file the test names
+	if err != nil {
+		return nil, &sdk.Error{Code: sdk.CodeNotFound, Reason: "NoValue", Message: err.Error()}
+	}
+	if err := r.Log("stdout", "giving "+secret+"/"+key+": "+string(v)+"\n"); err != nil {
+		return nil, err
+	}
+	return &sdk.Result{Outputs: map[string]any{"value": string(v)}}, nil
 }
 
 func toStrings(xs []any) []string {
@@ -295,11 +317,17 @@ func waitFor(ctx context.Context, file string) (*sdk.Result, error) {
 
 // what returns what r asks to do: inputs.do, or, for a Run without it,
 // such as a converge, what spec.test of its object says, whose members
-// then stand for the inputs.
+// then stand for the inputs of the same names.
 func what(r *sdk.Request) string {
 	if _, ok := r.Inputs["do"]; !ok {
 		if t, ok := r.Object.Spec["test"].(map[string]any); ok {
-			r.Inputs = t
+			in := maps.Clone(t)
+			for k, v := range r.Inputs {
+				if _, set := in[k]; !set {
+					in[k] = v
+				}
+			}
+			r.Inputs = in
 		}
 	}
 	do, _ := r.Inputs["do"].(string)

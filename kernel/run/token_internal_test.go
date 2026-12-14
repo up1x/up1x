@@ -14,7 +14,7 @@ func TestSecretCallsRefuseTheTokenOfAnotherInstance(t *testing.T) {
 	t.Parallel()
 	iv := NewInvoker(InvokerOptions{})
 	mine, other := new(plugin.Instance), new(plugin.Instance)
-	b, err := iv.bind("run-a", "uid-a", mine, target{})
+	b, err := iv.bind("run-a", "uid-a", mine, target{}, false)
 	if err != nil {
 		t.Fatal(err)
 	}

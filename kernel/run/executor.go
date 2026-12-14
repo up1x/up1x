@@ -212,7 +212,9 @@ func (x *Executor) Recover(ctx context.Context) error {
 }
 
 // recoverRun takes up the Run of rec, left by a previous kernel: a Run
-// that was Running becomes Unknown and is resolved.
+// that was Running becomes Unknown and is resolved. A child Run that
+// resolves a value for another Run is cancelled: the secret/resolve that
+// waited for it ended with that kernel.
 func (x *Executor) recoverRun(ctx context.Context, tx *store.Tx, rec store.Record, now time.Time) error {
 	c, err := Decode(rec)
 	if err != nil {
@@ -223,6 +225,9 @@ func (x *Executor) recoverRun(ctx context.Context, tx *store.Tx, rec store.Recor
 			x.see(c, now)
 		}
 		return nil
+	}
+	if isResolveChild(c) {
+		return endResolveChild(ctx, tx, &c, Cancel, "", "the kernel stopped while the Run resolved a value", now)
 	}
 	if c.Status.Phase == kinds.PhaseRunning {
 		if err := c.Advance(Lost, "", "the kernel stopped during the invoke", now); err != nil {

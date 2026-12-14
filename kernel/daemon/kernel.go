@@ -182,7 +182,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 	secrets := secret.New(secret.Options{Store: s, Dir: loc.Dir, Keyring: opts.Keyring, Logger: opts.Logger})
 	k.secrets = secrets
 	k.invoker = run.NewInvoker(run.InvokerOptions{
-		Store: s, Plugins: k.plugins, Workspace: loc.Workspace, Secrets: secrets,
+		Store: s, Plugins: k.plugins, Workspace: loc.Workspace, Secrets: secrets, Env: k.env,
 		OutsideRun: k.outputsChanged, Submit: func(name string) { k.executor.Submit(name) },
 	})
 	k.executor = run.NewExecutor(run.ExecutorOptions{
