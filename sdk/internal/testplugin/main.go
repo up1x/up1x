@@ -50,13 +50,27 @@
 //	            <inputs.key>: <value>" to stdout and outputs {"value": value}
 //	env         outputs the environment as {"env": {...}}
 //	procstatus  outputs the lines of /proc/self/status as {"status": "..."}
+//	savedplan   runs a saved plan: its dry run returns the content of the
+//	            file inputs.file as the planRef, and the content of the
+//	            file inputs.blob, when set, as a sensitive blob of the
+//	            plan, and inputs.plain as a blob not marked sensitive. It
+//	            first writes the file inputs.wait plus ".started" and waits
+//	            for the file inputs.wait, even when cancelled, and masks inputs.mask,
+//	            when set, and warns when it got approvedPlan. The action
+//	            reads approvedPlan with blob/get and fails
+//	            with CodeStale, reason PlanChanged, when the file no longer
+//	            holds it; otherwise it outputs {"sha256": hex of what it
+//	            read, "digest": approvedPlan}, and {"read": code} for
+//	            blob/get of inputs.digest
 package main
 
 import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	jsonv2 "encoding/json/v2"
 	"errors"
@@ -94,8 +108,11 @@ func run() int {
 		for _, a := range cfg.Actions {
 			s.Action(k, a, act)
 			s.DryRun(k, a, func(ctx context.Context, r *sdk.Request) (sdk.Plan, error) {
-				if what(r) == "secret" {
+				switch what(r) {
+				case "secret":
 					return planSecret(ctx, r)
+				case "savedplan":
+					return planSaved(ctx, r)
 				}
 				return sdk.Plan{"changes": []any{map[string]any{"target": "widgets/w", "op": "update", "summary": "change w"}}}, nil
 			})
@@ -237,6 +254,8 @@ func act(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
 		return ask(ctx, r)
 	case "env":
 		return environment(r), nil
+	case "savedplan":
+		return runSaved(ctx, r)
 	case "procstatus":
 		data, err := os.ReadFile("/proc/self/status")
 		if err != nil {
@@ -518,6 +537,11 @@ func ask(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
 		typ, _ := spec["type"].(string)
 		prompt, _ := spec["prompt"].(string)
 		sch, _ := spec["schema"].(map[string]any)
+		if m, ok := spec["mask"].(string); ok {
+			if err := r.Mask(ctx, m); err != nil {
+				return nil, err
+			}
+		}
 		name, err := r.RequestInput(ctx, sdk.InputRequest{Type: typ, Prompt: prompt, Schema: sch})
 		if err != nil {
 			return nil, err
@@ -535,6 +559,82 @@ func ask(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
 			}
 			out["resolvedLength"] = json.Number(fmt.Sprint(len(val)))
 		}
+	}
+	return &sdk.Result{Outputs: out}, nil
+}
+
+// planSaved returns the plan of savedplan: the content of inputs.file as
+// its planRef, and the content of inputs.blob as a sensitive blob.
+func planSaved(ctx context.Context, r *sdk.Request) (sdk.Plan, error) {
+	if wait, ok := r.Inputs["wait"].(string); ok {
+		if err := os.WriteFile(wait+".started", nil, 0o600); err != nil {
+			return nil, err
+		}
+		// It plans on even when cancelled.
+		if _, err := waitFor(context.WithoutCancel(ctx), wait); err != nil {
+			return nil, err
+		}
+	}
+	if mask, ok := r.Inputs["mask"].(string); ok {
+		if err := r.Mask(ctx, mask); err != nil {
+			return nil, err
+		}
+	}
+	file, _ := r.Inputs["file"].(string)
+	content, err := os.ReadFile(file) //nolint:gosec // the file the test names
+	if err != nil {
+		return nil, err
+	}
+	plan := sdk.Plan{
+		"changes": []any{map[string]any{"target": "widgets/w", "op": "update", "summary": "run the saved plan"}},
+		"planRef": sdk.PlanRef(content),
+	}
+	if blob, ok := r.Inputs["blob"].(string); ok {
+		b, err := os.ReadFile(blob) //nolint:gosec // the file the test names
+		if err != nil {
+			return nil, err
+		}
+		plan["blobs"] = []any{sdk.PlanBlob(b, true)}
+	}
+	if plain, ok := r.Inputs["plain"].(string); ok {
+		blobs, _ := plan["blobs"].([]any)
+		plan["blobs"] = append(blobs, sdk.PlanBlob([]byte(plain), false))
+	}
+	if r.ApprovedPlan != "" {
+		plan["warnings"] = []any{"got approvedPlan " + r.ApprovedPlan}
+	}
+	return plan, nil
+}
+
+// runSaved runs the plan approved for r, as savedplan says.
+func runSaved(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
+	if r.ApprovedPlan == "" {
+		return nil, &sdk.Error{Code: sdk.CodeInvalidInput, Reason: "NoApprovedPlan", Message: "no approved plan"}
+	}
+	approved, err := r.ReadBlob(ctx, r.ApprovedPlan)
+	if err != nil {
+		return nil, err
+	}
+	file, _ := r.Inputs["file"].(string)
+	now, err := os.ReadFile(file) //nolint:gosec // the file the test names
+	if err != nil {
+		return nil, err
+	}
+	if !bytes.Equal(now, approved) {
+		return nil, &sdk.Error{Code: sdk.CodeStale, Reason: "PlanChanged", Message: "the plan changed since it was approved"}
+	}
+	sum := sha256.Sum256(approved)
+	out := map[string]any{"sha256": hex.EncodeToString(sum[:]), "digest": r.ApprovedPlan}
+	if d, ok := r.Inputs["digest"].(string); ok {
+		code := 0
+		if _, err := r.ReadBlob(ctx, d); err != nil {
+			e, ok := errors.AsType[*sdk.Error](err)
+			if !ok {
+				return nil, err
+			}
+			code = e.Code
+		}
+		out["read"] = json.Number(fmt.Sprint(code))
 	}
 	return &sdk.Result{Outputs: out}, nil
 }

@@ -163,8 +163,35 @@ when the Run becomes final, however it ends, and with the Run.
 ## Plans
 
 A plan of a dry run is described by [`plan.schema.json`](plan.schema.json).
-A plan that does not fit it is refused. A plan that carries a `planRef` is
-not supported yet and is refused.
+A plan that does not fit it is refused.
+
+A plan may carry content as base64: a `planRef`, what the plugin can run
+exactly as planned (a saved plan file), and `blobs`, each marked
+`sensitive` or not. The kernel takes the content out before it masks the
+plan, and keeps in its place only `{digest, size}`, the SHA-256 of the
+content as it was. So the diff that a surface shows comes only from the
+masked `changes`; no surface ever gets the content.
+
+- The content of a `planRef` and of a sensitive blob is sealed with
+  AES-256-GCM under the key of the store, with its digest as additional
+  data, and belongs to the Run. It is deleted once the Run is final,
+  however it ends, and with the Run. A store backup without the key cannot
+  read it.
+- Other blobs are kept as ordinary blobs the Run refers to, unless their
+  content holds a secret the Run resolved or masked: such a blob is kept
+  as a sensitive one, with its content and digest unchanged, and is shown
+  with `sensitive: true`.
+- For an approval, the plan with these addresses is the plan of the Input,
+  so the digest of the `planRef` is part of the digest of the Input.
+- A Run with `spec.dryRun` ends with its plan, so the sensitive content is
+  not kept at all; only its address stays in `status.plan`.
+
+`action/invoke` of a Run approved with a plan that has a `planRef` carries
+`approvedPlan`, the digest of that `planRef`. The action reads it with
+`blob/get` and runs exactly that plan, or fails with `-32014` (Stale) when
+the tool can no longer run it, for example because it planned differently
+since; the Run then fails with that code. A plugin that does not support
+saved plans ignores `approvedPlan`.
 
 ## Moving a Run on
 

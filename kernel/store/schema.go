@@ -171,4 +171,17 @@ ALTER TABLE secret_values ADD COLUMN short INTEGER NOT NULL DEFAULT 0;
 CREATE INDEX objects_delete_with ON objects (json_extract(record, '$.deleteWith'))
 	WHERE json_extract(record, '$.deleteWith') IS NOT NULL;
 `,
+
+	// Sensitive blobs, such as a plan a plugin can run exactly, sealed with
+	// the key of the store. Each belongs to the object that wrote it, which
+	// is a Run, and goes when the Run ends or is deleted.
+	`
+CREATE TABLE sensitive_blobs (
+	owner  TEXT NOT NULL REFERENCES objects (uid) ON DELETE CASCADE,
+	digest TEXT NOT NULL,
+	size   INTEGER NOT NULL,
+	sealed BLOB NOT NULL,
+	PRIMARY KEY (owner, digest)
+) STRICT;
+`,
 }

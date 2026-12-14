@@ -23,6 +23,7 @@ const (
 	MethodSecretResolve = "secret/resolve"
 	MethodSecretMask    = "secret/mask"
 	MethodInputRequest  = "input/request"
+	MethodBlobGet       = "blob/get"
 )
 
 // Capabilities names the optional features one side of a connection
@@ -70,6 +71,10 @@ type InvokeParams struct {
 	// input/request, by Input name: the text, the option chosen, or for a
 	// secret Input a reference {secret, key} to resolve.
 	Answers map[string]any `json:"answers,omitzero"`
+	// ApprovedPlan is the digest of the planRef of the plan the Run was
+	// approved with, which the action reads with blob/get to run exactly
+	// that plan. It is empty when the approved plan had no planRef.
+	ApprovedPlan string `json:"approvedPlan,omitzero"`
 	// Workspace is the path of the live workspace folder, sent only to
 	// plugins with the host-env permission.
 	Workspace string `json:"workspace,omitzero"`
@@ -167,4 +172,22 @@ type InputRequestParams struct {
 // InputRequestResult is the answer to input/request: the name of the Input.
 type InputRequestResult struct {
 	Input string `json:"input"`
+}
+
+// BlobGetParams are the params of blob/get: a part of the content of the
+// blob with Digest, Length bytes from Offset on. Length zero means as many
+// as one call returns.
+type BlobGetParams struct {
+	RunToken string `json:"runToken"`
+	Digest   string `json:"digest"`
+	Offset   int64  `json:"offset,omitzero"`
+	Length   int64  `json:"length,omitzero"`
+}
+
+// BlobGetResult is the answer to blob/get: the bytes read, in base64, and
+// the size of the whole blob. Fewer bytes than asked for come only at its
+// end.
+type BlobGetResult struct {
+	Data string `json:"data"`
+	Size int64  `json:"size"`
 }

@@ -73,6 +73,11 @@ while it does. A blob that nothing refers to is removed one hour after
 it was stored or after its last reference went, so its writer has that
 long to refer to it.
 
+A sensitive blob, such as the `planRef` of a plan ([`runs.md`](runs.md)),
+is kept apart: encrypted with the key of the store, with the digest of its
+content as additional data, and owned by one Run. It is deleted when that
+Run is final, and with it.
+
 ## Values of Secrets
 
 The store keeps the values of Secrets only encrypted, with a key it does

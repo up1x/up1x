@@ -6,6 +6,7 @@ import (
 	"encoding/json/jsontext"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -24,6 +25,7 @@ import (
 	"github.com/up1x/up1x/kernel/principal"
 	"github.com/up1x/up1x/kernel/render"
 	"github.com/up1x/up1x/kernel/run"
+	"github.com/up1x/up1x/kernel/secret"
 	"github.com/up1x/up1x/kernel/store"
 )
 
@@ -99,6 +101,8 @@ type execEnv struct {
 	t        *testing.T
 	ws       *kerneltest.Workspace
 	store    *store.Store
+	storeDir string
+	secrets  *secret.Values
 	set      *policy.Set
 	plugins  *plugin.Manager
 	invoker  *run.Invoker
@@ -116,7 +120,13 @@ func newExecEnv(t *testing.T) *execEnv {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e := &execEnv{t: t, ws: ws, set: set, store: kerneltest.Store(t, store.Options{}), clock: &clock{now: time.Now()}}
+	storeDir := t.TempDir()
+	st, err := store.Open(t.Context(), filepath.Join(storeDir, "store.db"), store.Options{Workspace: storeDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	e := &execEnv{t: t, ws: ws, set: set, store: st, storeDir: storeDir, clock: &clock{now: time.Now()}}
 	program := kerneltest.TestPlugin(t, testPlugin, map[string]any{"kinds": []string{"Machine"}, "actions": execActionNames})
 	var iv *run.Invoker
 	e.plugins = plugin.NewManager(plugin.ManagerOptions{
@@ -131,7 +141,8 @@ func newExecEnv(t *testing.T) *execEnv {
 		Backoff: 10 * time.Millisecond,
 	})
 	t.Cleanup(func() { e.plugins.Stop(context.Background()) })
-	iv = run.NewInvoker(run.InvokerOptions{Store: e.store, Catalog: ws.Catalog, Plugins: e.plugins, Now: e.clock.Now})
+	e.secrets = secret.New(secret.Options{Store: e.store, Dir: t.TempDir(), Keyring: secret.NoKeyring{}})
+	iv = run.NewInvoker(run.InvokerOptions{Store: e.store, Catalog: ws.Catalog, Plugins: e.plugins, Secrets: e.secrets, Now: e.clock.Now})
 	e.invoker = iv
 	e.executor = run.NewExecutor(run.ExecutorOptions{
 		Store: e.store, Invoker: iv, Now: e.clock.Now, Tick: 5 * time.Millisecond,
@@ -287,7 +298,7 @@ func (e *execEnv) await(name, what string, ok func(run.State) bool) run.Created 
 			return c
 		}
 		if time.Now().After(deadline) {
-			e.t.Fatalf("run %s is %+v, not %s", name, run.StateOf(c.Status), what)
+			e.t.Fatalf("run %s is %+v, not %s (error %+v)", name, run.StateOf(c.Status), what, c.Status.Error)
 		}
 		time.Sleep(5 * time.Millisecond)
 	}

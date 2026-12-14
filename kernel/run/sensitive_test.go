@@ -490,6 +490,24 @@ func TestAPluginAsksForATextAndAChoice(t *testing.T) {
 	}
 }
 
+func TestTheSchemaOfARequestedInputIsMasked(t *testing.T) {
+	t.Parallel()
+	e := newSensitiveEnv(t)
+	w := e.object("Widget", "w")
+	const secretValue = "s3cret-region-name"
+	_, in := e.ask(w, "run", map[string]any{
+		"type": "choice", "prompt": "Region?", "mask": secretValue,
+		"schema": map[string]any{"enum": []any{"eu", secretValue}, "description": "not " + secretValue},
+	})
+	data, err := json.Marshal(in.Spec.Schema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), secretValue) {
+		t.Errorf("schema of the Input = %s, want the value of the Run masked", data)
+	}
+}
+
 func TestAnActionThatIsNotIdempotentMayNotAskForAnInput(t *testing.T) {
 	t.Parallel()
 	e := newSensitiveEnv(t)

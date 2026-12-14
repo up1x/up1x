@@ -16,6 +16,7 @@ const (
 	methodObjectStatus  = "object/status"
 	methodSecretResolve = "secret/resolve"
 	methodSecretMask    = "secret/mask"
+	methodBlobGet       = "blob/get"
 	methodInputRequest  = "input/request"
 )
 
@@ -59,6 +60,7 @@ type invokeParams struct {
 	Traits         Traits         `json:"traits"`
 	Inputs         map[string]any `json:"inputs"`
 	Answers        map[string]any `json:"answers,omitzero"`
+	ApprovedPlan   string         `json:"approvedPlan,omitzero"`
 	Workspace      string         `json:"workspace,omitzero"`
 }
 
@@ -108,6 +110,18 @@ type secretResolveResult struct {
 type secretMaskParams struct {
 	RunToken string   `json:"runToken"`
 	Values   []string `json:"values"`
+}
+
+type blobGetParams struct {
+	RunToken string `json:"runToken"`
+	Digest   string `json:"digest"`
+	Offset   int64  `json:"offset,omitzero"`
+	Length   int64  `json:"length,omitzero"`
+}
+
+type blobGetResult struct {
+	Data []byte `json:"data"`
+	Size int64  `json:"size"`
 }
 
 // Object is an object the kernel sends: the target of an action, with its

@@ -37,8 +37,6 @@ const (
 	ReasonNotOwner = "NotOwner"
 	// ReasonInvalidPlan refuses a plan that does not fit its schema.
 	ReasonInvalidPlan = "InvalidPlan"
-	// ReasonPlanRefUnsupported refuses a plan that carries a planRef.
-	ReasonPlanRefUnsupported = "PlanRefUnsupported"
 )
 
 // NoPreview is the note of a summary of intent: the plugin cannot show what
@@ -57,8 +55,7 @@ var planSchema = sync.OnceValues(func() (*schema.Schema, error) {
 })
 
 // CheckPlan checks the plan of a dry run that a plugin returned against its
-// schema. A plan that carries a planRef is refused: the kernel does not keep
-// plans to run yet.
+// schema.
 func CheckPlan(plan map[string]any) error {
 	s, err := planSchema()
 	if err != nil {
@@ -66,9 +63,6 @@ func CheckPlan(plan map[string]any) error {
 	}
 	if err := s.Validate(plan); err != nil {
 		return errorf(CodeInvalidInput, ReasonInvalidPlan, "the plan of the dry run does not fit its schema: %v", err)
-	}
-	if ref, ok := plan["planRef"]; ok && ref != nil {
-		return errorf(CodeInvalidInput, ReasonPlanRefUnsupported, "a plan that carries a planRef is not supported yet")
 	}
 	return nil
 }

@@ -58,6 +58,7 @@ feature that both sides have not announced. A plugin may leave
 | plugin → kernel | `object/status` | request | [`object-status.params`](object-status.params.schema.json) | [`object-status.result`](object-status.result.schema.json) |
 | plugin → kernel | `secret/resolve` | request | [`secret-resolve.params`](secret-resolve.params.schema.json) | [`secret-resolve.result`](secret-resolve.result.schema.json) |
 | plugin → kernel | `secret/mask` | request | [`secret-mask.params`](secret-mask.params.schema.json) | [`empty`](empty.schema.json) |
+| plugin → kernel | `blob/get` | request | [`blob-get.params`](blob-get.params.schema.json) | [`blob-get.result`](blob-get.result.schema.json) |
 | plugin → kernel | `input/request` | request | [`input-request.params`](input-request.params.schema.json) | [`input-request.result`](input-request.result.schema.json) |
 
 After answering `shutdown` the plugin exits. A plugin that has not exited
@@ -152,9 +153,8 @@ in a later version.
 from a resolved password, to the mask of the Run, with the same
 `runToken` rule. An empty string is ignored.
 
-`action/invoke` does not yet carry `checkpoint`, `answers`, `approvedPlan`
-or the paths of `up1x-dir` copies; they arrive with the features that need
-them.
+`action/invoke` does not yet carry `checkpoint` or the paths of `up1x-dir`
+copies; they arrive with the features that need them.
 
 ### input/request
 
@@ -183,6 +183,22 @@ without a pending Input it asked for fails the Run with the reason
 `NoInputRequested`. Inputs an attempt asked for that are still pending
 when it ends any other way become Stale.
 
+### blob/get
+
+`blob/get` reads a part of a blob that the Run was given, with the same
+`runToken` rule: `length` bytes (at most 8 MiB, the most when left out)
+from `offset` on, as base64, with the size of the whole blob. Fewer bytes
+come only at the end, and none when `offset` is the size. A Run is given
+the `planRef` it was approved with (`approvedPlan`) and the blobs it wrote
+itself, such as the blobs of its plan; files and folders of specs arrive
+in a later version. Any other digest, a blob of another Run included, is
+refused before a byte of it is read.
+
+| Refusal | Code | Reason |
+| --- | --- | --- |
+| a digest the Run was not given, or one gone since | -32010 | `BlobNotGiven` |
+| a negative offset, a length above 8 MiB, an offset past the end | -32602 | `InvalidParams` |
+
 ### Not supported yet
 
 The kernel answers these methods with `-32601` until the version that adds
@@ -194,7 +210,6 @@ them:
 | `source/start`, `source/stop`, `event/emit` | event sources |
 | `run/checkpoint` | orchestrators |
 | `object/get`, `object/list`, `object/watch` | reading objects from plugins |
-| `blob/get` | files and folders in specs |
 | `run/create` | Runs created by plugins |
 
 An orchestrator ending an invoke with `-32020 Waiting` is not supported

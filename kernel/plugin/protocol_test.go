@@ -34,6 +34,8 @@ var payloads = map[string]func() any{
 	"secret-mask.params":    func() any { return new(plugin.SecretMaskParams) },
 	"input-request.params":  func() any { return new(plugin.InputRequestParams) },
 	"input-request.result":  func() any { return new(plugin.InputRequestResult) },
+	"blob-get.params":       func() any { return new(plugin.BlobGetParams) },
+	"blob-get.result":       func() any { return new(plugin.BlobGetResult) },
 	"error-data":            nil, // jsonrpc.ErrorData, checked by its package
 }
 
