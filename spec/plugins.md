@@ -11,10 +11,21 @@ through a hidden command of the `up1x` program itself, which:
 
 - sets the core dump limit to 0, since a plugin may hold secrets in
   memory;
+- in a kernel that runs as root ([`kernel.md`](kernel.md#root)), unless
+  it starts the instance that keeps root: clears the supplementary
+  groups, then sets the group and the user to the primary group and the
+  id of `runAs`, which leaves no capability, and checks that it cannot
+  become root again;
 - on Linux, sets `no_new_privs` unless the plugin has the permission
-  `privileged`;
+  `privileged` and keeps the user it starts as: a plugin that runs as
+  `runAs` always gets it;
 - then replaces itself with the program, which keeps its PID, start time
   and process group.
+
+The kernel checks, before it starts the program as `runAs`, that `runAs`
+is a user other than root, and that the program and every folder above it
+let `runAs` execute or pass through them by their modes, since a plugin
+may run its own program again.
 
 The working folder of the program is the folder of its `plugin.entry`.
 
@@ -35,6 +46,12 @@ the `PATH` of the user's login shell, as the kernel recorded them when it
 started. The names of these variables, not their values, are recorded in
 each Run the plugin serves (`status.forwardedEnv`, see
 [`runs.md`](runs.md)).
+
+A plugin that runs as `runAs` cannot reach the folders of the kernel. Its
+`HOME` and `TMPDIR` are in a folder of its own, which `runAs` owns, made
+in the temporary folder of the kernel when the program starts and removed
+when it exits. With `host-env` it keeps that `HOME`, and its `USER` is the
+name of `runAs`; neither is recorded as forwarded.
 
 ## Running a program as root
 
@@ -65,7 +82,8 @@ have `privilege: root`, whose `action/invoke` carries `privilege`
    their names are arguments. `HOME`, `USER` and `PATH` of the program are
    as the policy of sudo sets them.
 
-A plugin that runs as root itself runs the program without sudo.
+A plugin that runs as root itself, as the instance that keeps root in a
+kernel that runs as root does, runs the program without sudo.
 
 | Case | Code | Reason |
 | --- | --- | --- |
@@ -108,6 +126,14 @@ now names another process, with another start time, is left alone.
 The kernel keeps at most one instance of a plugin, started when it is
 first needed: the program, then `initialize` and `initialized`. One
 instance serves many calls at once.
+
+In a kernel that runs as root, a plugin with the permission `privileged`
+may have a second instance, which keeps root and serves only executing
+Runs with `privilege: root` ([`runs.md`](runs.md#privilege)). The instance
+that runs as `runAs` serves every other call, calls outside a Run and the
+plans of Runs with `privilege: root` among them. Each instance lives and
+stops as the table says; a fault of either delays both. A plugin without
+`privileged` has no instance that keeps root.
 
 | What | When |
 | --- | --- |

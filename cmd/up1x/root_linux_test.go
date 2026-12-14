@@ -1,0 +1,187 @@
+package main
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/up1x/up1x/kernel/daemon"
+	"github.com/up1x/up1x/kernel/storeloc"
+)
+
+// The tests here run up1x as root, as in a container that has only root,
+// so they run only in the container of make test-root.
+
+// rootWorld is a world of root whose workspace and plugin program other
+// users may reach, as plugins and actions with privilege user run as
+// nobody.
+func rootWorld(t *testing.T) *world {
+	t.Helper()
+	if os.Getuid() != 0 || os.Getenv("UP1X_TEST_ROOT") == "" {
+		t.Skip("needs root in the container of make test-root")
+	}
+	w := newWorld(t)
+	for _, from := range []string{w.ws, filepath.Join(w.repo, "plugins", "exec", "bin")} {
+		for d := from; d != filepath.Dir(d) && d != os.TempDir(); d = filepath.Dir(d) {
+			if err := os.Chmod(d, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	return w
+}
+
+// allowRoot gives every command of w the leave to run the kernel as root.
+func (w *world) allowRoot() { w.env = append(w.env, "UP1X_ALLOW_ROOT=1") }
+
+// kernelRuns reports whether a kernel of the workspace wrote its discovery
+// file.
+func (w *world) kernelRuns() bool {
+	w.t.Helper()
+	for _, kv := range w.env {
+		if k, v, _ := strings.Cut(kv, "="); strings.HasPrefix(k, "XDG_") || k == "HOME" {
+			w.t.Setenv(k, v)
+		}
+	}
+	loc, err := storeloc.Find(w.ws)
+	if err != nil {
+		return false
+	}
+	_, ok, _ := daemon.ReadInfo(loc.Dir)
+	return ok
+}
+
+// procStatus returns the lines of a /proc/<pid>/status that a log holds,
+// by name, with their fields separated by single spaces.
+func procStatus(log string) map[string]string {
+	out := map[string]string{}
+	for line := range strings.Lines(log) {
+		k, v, _ := strings.Cut(strings.TrimSpace(line), ":")
+		out[k] = strings.Join(strings.Fields(v), " ")
+	}
+	return out
+}
+
+func TestRootKernelNeedsLeaveFromTheUser(t *testing.T) {
+	w := rootWorld(t)
+	// What a workspace says never lets the kernel run as root.
+	w.write(".env", "UP1X_ALLOW_ROOT=1\n")
+	w.write(".up1x/config.yaml", "allowRoot: true\n")
+	for _, extra := range [][]string{nil, {"UP1X_ALLOW_ROOT=true"}, {"UP1X_ALLOW_ROOT=yes"}} {
+		for _, args := range [][]string{{"trust"}, {"kernel"}} {
+			r := w.up1x(extra, args...)
+			if r.code == 0 || !strings.Contains(r.stderr, "run up1x without sudo") {
+				t.Errorf("up1x %v with %v = %d %q, want the kernel to refuse root", args, extra, r.code, r.stderr)
+			}
+		}
+	}
+	if w.kernelRuns() {
+		t.Error("a kernel runs")
+	}
+	// The configuration of the user does.
+	w.config("dev: { officialSources: [" + w.repo + "] }\nallowRoot: true\n")
+	w.must("trust")
+	if r := w.must("apply"); !strings.Contains(r.stdout, "Succeeded") {
+		t.Errorf("apply printed %q, want the converge Succeeded", r.stdout)
+	}
+}
+
+func TestRootKernelRunsActionsWithPrivilegeUserAsRunAs(t *testing.T) {
+	w := rootWorld(t)
+	w.allowRoot()
+	// Even when env.allow names it, the leave to run as root never reaches
+	// a plugin.
+	w.config("dev: { officialSources: [" + w.repo + "] }\nenv: { allow: [UP1X_ALLOW_ROOT] }\n")
+	w.must("trust")
+	if r := w.must("apply"); !strings.Contains(r.stdout, "Succeeded") {
+		t.Errorf("apply printed %q, want the converge Succeeded", r.stdout)
+	}
+	if log := w.runLog("command/hello"); !strings.Contains(log, "hello from up1x") {
+		t.Errorf("hello: log %q", log)
+	}
+
+	// The program of an action with privilege user, and the plugin that
+	// runs it, run as nobody, with no supplementary group, no capability
+	// and no_new_privs.
+	run, asked, log := w.approved("exec", "", "sh", "-c", "cat /proc/self/status; echo; echo parent; cat /proc/$PPID/status")
+	if failure(run) != "" || asked {
+		t.Fatalf("exec: failure %q, asked %t, log %q", failure(run), asked, log)
+	}
+	self, parent, _ := strings.Cut(log, "\nparent\n")
+	for who, st := range map[string]map[string]string{"program": procStatus(self), "plugin": procStatus(parent)} {
+		want := map[string]string{
+			"Uid": "65534 65534 65534 65534", "Gid": "65534 65534 65534 65534", "Groups": "",
+			"CapPrm": "0000000000000000", "CapEff": "0000000000000000", "CapAmb": "0000000000000000", "NoNewPrivs": "1",
+		}
+		for k, v := range want {
+			if st[k] != v {
+				t.Errorf("%s: %s = %q, want %q", who, k, st[k], v)
+			}
+		}
+	}
+	if _, _, log := w.approved("exec", "", "env"); strings.Contains(log, "UP1X_ALLOW_ROOT") || !strings.Contains(log, "PATH=") {
+		t.Errorf("env of an action = %q, want no UP1X_ALLOW_ROOT", log)
+	}
+
+	// An action with privilege root still asks for the approval of the
+	// owner, but for no password, and runs as root without sudo, which
+	// the container does not have.
+	run, asked, log = w.approved("exec-root", "", "sh", "-c", "id -u; cat /proc/self/status")
+	if failure(run) != "" || asked {
+		t.Fatalf("exec-root: failure %q, asked %t, log %q", failure(run), asked, log)
+	}
+	if id, _, _ := strings.Cut(log, "\n"); id != "0" || procStatus(log)["NoNewPrivs"] != "0" {
+		t.Errorf("exec-root log = %q, want root without no_new_privs", log)
+	}
+
+	r := w.up1x(nil, "doctor")
+	if r.code != 1 || !strings.Contains(r.stdout, "up1x runs as root") || !strings.Contains(r.stdout, "nobody (uid 65534, gid 65534)") {
+		t.Errorf("doctor = %d %q, want a warning that names runAs", r.code, r.stdout)
+	}
+}
+
+func TestRootKernelRefusesAnActionWhenRunAsCannotBeUsed(t *testing.T) {
+	w := rootWorld(t)
+	w.allowRoot()
+	w.must("trust")
+	w.must("apply")
+	w.stopKernel()
+	w.config("dev: { officialSources: [" + w.repo + "] }\nrunAs: up1x-no-such-user\n")
+	ran := filepath.Join(t.TempDir(), "ran")
+	run, _, log := w.approved("exec", "", "touch", ran)
+	if failure(run) != "PrivilegeDropFailed" || !strings.Contains(fmt.Sprint(run["status"]), "privilege: root with traits in the root file") {
+		t.Errorf("exec with a missing runAs: run %v, log %q", run, log)
+	}
+	if _, err := os.Stat(ran); err == nil {
+		t.Error("the program ran")
+	}
+	r := w.up1x(nil, "doctor")
+	if r.code != 1 || !strings.Contains(r.stdout, "up1x-no-such-user") {
+		t.Errorf("doctor = %d %q, want a warning that runAs cannot be used", r.code, r.stdout)
+	}
+}
+
+func TestRootIsRefusedInTheWorkspaceOfAnotherUser(t *testing.T) {
+	w := rootWorld(t)
+	// The configuration and the store of root stay root's.
+	err := filepath.WalkDir(w.repo, func(p string, _ os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		return os.Lchown(p, 65534, 65534)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := w.up1x(nil, "apply"); r.code == 0 || !strings.Contains(r.stderr, "run up1x without sudo") {
+		t.Errorf("apply = %d %q, want root refused", r.code, r.stderr)
+	}
+	if r := w.up1x([]string{"UP1X_ALLOW_ROOT=1"}, "apply"); r.code == 0 || !strings.Contains(r.stderr, "another user") {
+		t.Errorf("apply with UP1X_ALLOW_ROOT = %d %q, want the workspace of another user refused", r.code, r.stderr)
+	}
+	if w.kernelRuns() {
+		t.Error("a kernel runs")
+	}
+}

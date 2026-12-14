@@ -129,7 +129,7 @@ func (w *ws) apply() []string {
 	if err != nil {
 		w.t.Fatal(err)
 	}
-	name, err := principal.Owner()
+	name, err := principal.Owner(false)
 	if err != nil {
 		w.t.Fatal(err)
 	}

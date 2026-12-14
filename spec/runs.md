@@ -231,7 +231,11 @@ The executor of the kernel moves every Run that has not ended:
    Run fails with what the plugin answered. A plugin that cannot be
    started fails the Run with the reason `PluginNotStarted`, before
    anything is invoked; one that is waiting out the backoff after a crash
-   is tried again once it may start.
+   is tried again once it may start. In a kernel that runs as root, a
+   plugin that cannot run as `runAs` ([`kernel.md`](kernel.md#root))
+   fails the Run with `PrivilegeDropFailed` instead, with a message that
+   says to fix `runAs` or to give the action `privilege: root` with
+   `traits` in the root file.
 
 Anything that may change the digest of a Run (an apply, a render, a
 change of the Policies, an upgrade of a plugin) has every Run that has
@@ -419,7 +423,7 @@ a child Run, while the call waits:
   with the timeout of its action, on the instance of the plugin of the
   source, which may be the instance that waits. It cancels the child
   once the invoke that waits for the value has ended. A child that cannot
-  start its plugin fails with `PluginNotStarted`; one that has not ended
+  start its plugin fails with `PluginNotStarted` or `PrivilegeDropFailed`; one that has not ended
   when the call returns is cancelled, and so is one that a stopped kernel
   left: it never runs again.
 - **The value.** The output `value` goes only to the `secret/resolve` of
@@ -459,8 +463,10 @@ that runs actions in both asks for the password twice.
 the place holds a reference in a field marked `x-up1x-privilege-secret`
 (the kernel gives that Secret), holds `true` in a field marked
 `x-up1x-privilege-nopasswd`, when `sudo.nopasswd` in the configuration of
-the user lists the place ([`config.schema.json`](config.schema.json)), or
-when the cache holds a password for it. A place that claims no password
+the user lists the place ([`config.schema.json`](config.schema.json)),
+when the kernel runs as root and the place is `local` or `host/local`
+([`kernel.md`](kernel.md#root)), or when the cache holds a password for
+it. A place that claims no password
 falsely only makes sudo ask for one, and the Run fails with
 `SudoPasswordRequired`: no password is sent.
 

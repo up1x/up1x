@@ -22,13 +22,21 @@ const configFile = "config.yaml"
 // deferredFields are fields of config.yaml that up1x will read once the
 // features they configure exist. Until then they are rejected rather than
 // ignored, so a setting never looks applied when it is not.
-var deferredFields = []string{"allowRoot", "contexts", "runAs", "workspaces"}
+var deferredFields = []string{"contexts", "workspaces"}
 
 // localPlaces are the places of this machine that sudo.nopasswd is meant
 // for: the machine itself, and the Host that the exec plugin brings for it.
 // A remote Host says so in its own spec, as its name may stand for another
 // machine in each workspace.
 var localPlaces = []string{"local", "host/local"}
+
+// LocalPlaces returns the places that stand for this machine: local, for an
+// action that names no place, and host/local.
+func LocalPlaces() []string { return slices.Clone(localPlaces) }
+
+// DefaultRunAs is the user that a kernel running as root runs plugins as,
+// unless runAs names another.
+const DefaultRunAs = "nobody"
 
 var configSchema = sync.OnceValues(func() (*schema.Schema, error) {
 	doc, err := value.Decode(spec.ConfigSchema())
@@ -54,6 +62,12 @@ type Config struct {
 	// SudoNopasswd are the places, such as local or host/local, where
 	// raising privileges takes no password, in every workspace.
 	SudoNopasswd []string
+	// AllowRoot lets the kernel run as root.
+	AllowRoot bool
+	// RunAs is the user, by name or numeric id, that a kernel running as
+	// root runs plugins and actions with privilege user as; empty means
+	// DefaultRunAs. See RunAsUser.
+	RunAs string
 	// Warnings are what the configuration holds that up1x accepts but
 	// doubts, one sentence each.
 	Warnings []string
@@ -121,11 +135,13 @@ func parseConfig(name string, data []byte) (*Config, error) {
 		Sudo struct {
 			Nopasswd []string `json:"nopasswd"`
 		} `json:"sudo"`
+		AllowRoot bool   `json:"allowRoot"`
+		RunAs     string `json:"runAs"`
 	}
 	if err := value.UnmarshalValue(m, &raw); err != nil {
 		return nil, fmt.Errorf("%s: %w", name, err)
 	}
-	c := &Config{EnvAllow: raw.Env.Allow, SudoNopasswd: raw.Sudo.Nopasswd}
+	c := &Config{EnvAllow: raw.Env.Allow, SudoNopasswd: raw.Sudo.Nopasswd, AllowRoot: raw.AllowRoot, RunAs: raw.RunAs}
 	for _, p := range raw.Sudo.Nopasswd {
 		if !slices.Contains(localPlaces, p) {
 			c.Warnings = append(c.Warnings, fmt.Sprintf(
@@ -165,6 +181,15 @@ func officialSource(p string) (resolved, problem string) {
 		return "", fmt.Sprintf("official source %q is not a folder", p)
 	}
 	return resolved, ""
+}
+
+// RunAsUser returns the user that a kernel running as root runs plugins
+// and actions with privilege user as: runAs, or DefaultRunAs.
+func (c *Config) RunAsUser() string {
+	if c.RunAs == "" {
+		return DefaultRunAs
+	}
+	return c.RunAs
 }
 
 // DevMode reports whether official sources are configured, the mode for

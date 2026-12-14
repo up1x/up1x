@@ -64,5 +64,12 @@ user.
 `make test-sudo` in the root of the repository tests this with the real
 sudo, in a container.
 
+In a container that has only root, where up1x runs as root because the
+user allows it ([`kernel.md`](../../spec/kernel.md#root)), `exec-root` and
+privileged Commands run without sudo, after the same approval, and `exec`
+and the other Commands run as the user `runAs`, `nobody` by default, so
+the workspace and this program must be open to that user. `make
+test-root` tests this, in a container.
+
 `make build` writes the plugin program to `bin/up1x-exec`, where
 `up1x-package.yaml` names it.

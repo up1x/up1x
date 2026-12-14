@@ -144,6 +144,23 @@ func TestSudoNopasswdWarnsOfAnotherPlace(t *testing.T) {
 	}
 }
 
+func TestRootSettings(t *testing.T) {
+	c, err := folder(t, "allowRoot: true\nrunAs: up1x-plugins\n").Config()
+	if err != nil {
+		t.Fatalf("Config: %v", err)
+	}
+	if !c.AllowRoot || c.RunAsUser() != "up1x-plugins" {
+		t.Errorf("Config = %+v, want allowRoot and runAs up1x-plugins", c)
+	}
+	c, err = folder(t, "").Config()
+	if err != nil {
+		t.Fatalf("Config: %v", err)
+	}
+	if c.AllowRoot || c.RunAsUser() != userconfig.DefaultRunAs {
+		t.Errorf("Config = %+v, want no allowRoot and runAs %s", c, userconfig.DefaultRunAs)
+	}
+}
+
 func TestConfigMissingIsEmpty(t *testing.T) {
 	c, err := folder(t, "").Config()
 	if err != nil {
@@ -166,6 +183,8 @@ func TestConfigRejects(t *testing.T) {
 		{"relative official source", "dev:\n  officialSources: [src/up1x]\n", 2, 21, "must be an absolute path"},
 		{"missing official source", "dev:\n  officialSources: [/nonexistent/up1x]\n", 2, 21, "cannot be used"},
 		{"unknown sudo field", "sudo:\n  askpass: x\n", 2, 3, "askpass"},
+		{"allowRoot not a boolean", "allowRoot: \"yes\"\n", 1, 1, "want boolean"},
+		{"empty runAs", "runAs: \"\"\n", 1, 1, "minLength"},
 		{"two documents", "env: {}\n---\nenv: {}\n", 3, 1, "one document"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

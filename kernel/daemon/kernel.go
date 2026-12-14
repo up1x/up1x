@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -111,7 +112,21 @@ func Run(ctx context.Context, opts Options) (err error) {
 	if opts.Logger == nil {
 		opts.Logger = slog.New(slog.DiscardHandler)
 	}
-	owner, err := principal.Owner()
+	// Whether the kernel may run as root is the user's to say, through
+	// the configuration or the environment, never the workspace's.
+	cfgDir, err := userconfig.Dir()
+	if err != nil {
+		return err
+	}
+	folder, err := userconfig.Open(cfgDir)
+	if err != nil {
+		return err
+	}
+	cfg, err := folder.Config()
+	if err != nil {
+		return err
+	}
+	owner, err := principal.Owner(cfg.AllowRoot || principal.AllowRoot(os.Getenv(principal.EnvAllowRoot)))
 	if err != nil {
 		return err
 	}
@@ -135,17 +150,10 @@ func Run(ctx context.Context, opts Options) (err error) {
 	if err := loc.Bind(ctx, s); err != nil {
 		return err
 	}
-	cfgDir, err := userconfig.Dir()
-	if err != nil {
-		return err
-	}
-	folder, err := userconfig.Open(cfgDir)
-	if err != nil {
-		return err
-	}
-	cfg, err := folder.Config()
-	if err != nil {
-		return err
+	runAs := ""
+	if os.Getuid() == 0 {
+		runAs = cfg.RunAsUser()
+		opts.Logger.WarnContext(ctx, "the kernel runs as root; plugins and actions with privilege user run as runAs", "runAs", runAs)
 	}
 
 	k := &Kernel{opts: opts, loc: loc, store: s, owner: owner, stop: make(chan struct{}), lastSeen: time.Now()}
@@ -172,7 +180,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 	}
 	k.plugins = plugin.NewManager(plugin.ManagerOptions{
 		Launcher: plugin.NewLauncher(plugin.LauncherOptions{
-			Wrapper: opts.Program, StateDir: filepath.Join(loc.Dir, "plugins"), Host: host,
+			Wrapper: opts.Program, StateDir: filepath.Join(loc.Dir, "plugins"), Host: host, RunAs: runAs,
 		}),
 		Store: s, Kernel: opts.Version, Project: project, Lookup: k.lookup,
 		Handler: jsonrpc.HandlerFunc(func(ctx context.Context, method string, params jsontext.Value) (any, error) {
@@ -201,7 +209,6 @@ func Run(ctx context.Context, opts Options) (err error) {
 	return k.serve(ctx)
 }
 
-// serve runs the Executor and the socket until the kernel stops.
 // privilege returns the settings the kernel handles the passwords of
 // privileges with: the Project installed now, and nopasswd from the
 // configuration of the user.
@@ -210,6 +217,11 @@ func (k *Kernel) privilege(cfg *userconfig.Config) func() run.PrivilegeSettings 
 		k.opts.Logger.Warn("user configuration", "warning", w)
 	}
 	nopasswd := cfg.SudoNopasswd
+	if os.Getuid() == 0 {
+		// A kernel that runs as root raises privileges on this machine
+		// without sudo, so no password is ever asked for here.
+		nopasswd = append(slices.Clone(nopasswd), userconfig.LocalPlaces()...)
+	}
 	return func() run.PrivilegeSettings {
 		ps := run.PrivilegeSettings{Owner: k.owner, Cache: kinds.DefaultPrivilegeCache, Nopasswd: nopasswd}
 		if in := k.installed.Load(); in != nil {
@@ -219,6 +231,7 @@ func (k *Kernel) privilege(cfg *userconfig.Config) func() run.PrivilegeSettings 
 	}
 }
 
+// serve runs the Executor and the socket until the kernel stops.
 func (k *Kernel) serve(ctx context.Context) error {
 	sock, err := SocketPath(k.loc.ID)
 	if err != nil {
