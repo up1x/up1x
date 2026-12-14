@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "blob/get result",
+  "description": "A part of a blob. Fewer bytes than asked for come only at its end, and none when offset is its size.",
+  "type": "object",
+  "properties": {
+    "data": {
+      "type": "string",
+      "contentEncoding": "base64",
+      "description": "The bytes read, in standard base64."
+    },
+    "size": {
+      "type": "integer",
+      "description": "The size of the whole blob in bytes.",
+      "minimum": 0
+    }
+  },
+  "required": [
+    "data",
+    "size"
+  ],
+  "additionalProperties": false
+}

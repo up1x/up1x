@@ -1,0 +1,34 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "blob/get params",
+  "description": "Reads a part of a blob that the Run was given: the planRef it was approved with (approvedPlan), or a blob the Run itself wrote, such as the blobs of its plan. Any other digest is refused with -32010 BlobNotGiven before a byte is read.",
+  "type": "object",
+  "properties": {
+    "runToken": {
+      "type": "string",
+      "description": "The token of the Run, given in action/invoke. It works only on the instance it was given to and only while the Run is not final.",
+      "minLength": 22
+    },
+    "digest": {
+      "type": "string",
+      "description": "The digest of the blob.",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "offset": {
+      "type": "integer",
+      "description": "The first byte to read. 0 when left out.",
+      "minimum": 0
+    },
+    "length": {
+      "type": "integer",
+      "description": "How many bytes to read, at most 8388608 (8 MiB). The most when left out or 0.",
+      "minimum": 0,
+      "maximum": 8388608
+    }
+  },
+  "required": [
+    "runToken",
+    "digest"
+  ],
+  "additionalProperties": false
+}

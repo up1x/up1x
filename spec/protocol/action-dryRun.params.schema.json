@@ -111,6 +111,11 @@
       "type": "object",
       "description": "Never sent with action/dryRun: answers to Inputs go only to action/invoke. It is here because both methods share their params."
     },
+    "approvedPlan": {
+      "type": "string",
+      "description": "Never sent with action/dryRun: only action/invoke of an approved Run carries it. It is here because both methods share their params.",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
     "workspace": {
       "type": "string",
       "description": "The absolute path of the live workspace folder. Sent only to plugins with the host-env permission."
