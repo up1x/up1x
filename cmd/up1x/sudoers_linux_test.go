@@ -51,7 +51,8 @@ func runsWithoutPassword(t *testing.T, argv ...string) bool {
 
 func TestSudoRunsTheSuggestedRulesWithoutAPassword(t *testing.T) {
 	const echo = "/usr/bin/echo"
-	// Each argument of a command, and what its rule must not hold for.
+	// Each argument of a command, and what its rule must not hold for: none
+	// of these is the argument of another command, whose rule holds for it.
 	special := map[string]struct {
 		arg    string
 		others []string
@@ -67,6 +68,13 @@ func TestSudoRunsTheSuggestedRulesWithoutAPassword(t *testing.T) {
 		"quotes":    {`"a"`, []string{"a"}},
 		"tag":       {"SETENV:ALL", []string{"SETENV:"}},
 		"accent":    {"é", []string{"e"}},
+		// sudoers reads ! and " in arguments as they are.
+		"bang":          {"!a", []string{"a", "!b", `\!a`}},
+		"bangonly":      {"!", []string{"!!", "x"}},
+		"bangstar":      {"!*", []string{"!b", "!**"}},
+		"backslashbang": {`\!`, []string{`\`, `\\!`}},
+		"quote":         {`"`, []string{`""`, "'"}},
+		"quoteinside":   {`a"b`, []string{"ab", `a""b`, `a\"b`}},
 	}
 	w := sudoWorld(t)
 	entry := strings.TrimRight(w.entry(), "\n")
@@ -77,6 +85,7 @@ func TestSudoRunsTheSuggestedRulesWithoutAPassword(t *testing.T) {
 		"\n  two: { argv: [id, -u, root], privileged: true }" +
 		"\n  several: { argv: [echo, a b], privileged: true }" +
 		"\n  linked: { argv: [/usr/local/bin/up1x-linked], privileged: true }" +
+		"\n  quoteslater: { argv: [echo, x, '\"\"'], privileged: true }" +
 		"\n  scripted: { argv: [/usr/local/bin/up1x-script], privileged: true }" +
 		"\n  interpreted: { argv: [/usr/local/bin/up1x-interpreted], privileged: true }" +
 		"\n  found: { argv: [/usr/local/bin/up1x-found], privileged: true }\n"
@@ -157,6 +166,13 @@ func TestSudoRunsTheSuggestedRulesWithoutAPassword(t *testing.T) {
 	}
 	if runsWithoutPassword(t, "id", "-g") || runsWithoutPassword(t, "id", "-u", "tester") || !runsWithoutPassword(t, "id", "-u", "root") {
 		t.Error("the rules for id and id -u root do not hold for these alone")
+	}
+	run, asked, log = w.approvedRun("", "command/quoteslater")
+	if failure(run) != "" || asked || log != "x \"\"\n" {
+		t.Errorf("command/quoteslater: failure %q, asked %t, log %q, want it without a password", failure(run), asked, log)
+	}
+	if runsWithoutPassword(t, echo, "x") || runsWithoutPassword(t, echo, "x", "") || runsWithoutPassword(t, echo, "x", `"`) {
+		t.Error(`the rule for x "" holds for other arguments`)
 	}
 	run, asked, log = w.approvedRun("", "command/scripted")
 	if failure(run) != "" || asked || log != "script\n" {

@@ -107,7 +107,8 @@ It never has `SETENV`. Actions with the same program and arguments share one.
   for any.
 - `,`, `:`, `=`, `#`, `*`, `?`, `[` and `]` are written with a backslash
   before them, and a backslash as four: sudo takes one away when it reads
-  the rule, and reads a pattern in what is left.
+  the rule, and reads a pattern in what is left. `!` and `"` stay as they
+  are: in arguments sudo reads them as themselves.
 - An owner whose name is more than lowercase letters, digits, `.`, `_` and
   `-` is written as `#<uid>`.
 
