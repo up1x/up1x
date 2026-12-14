@@ -21,10 +21,11 @@ type Kind struct {
 	Names   kinds.Names
 	Origin  kinds.Origin
 	// Package is the Package that brings the kind, or nil for a kernel
-	// kind.
+	// kind and an Interface that the kernel brings.
 	Package *packages.Package
-	// Definition is the Definition of a kind from a Package, and Spec its
-	// spec. Both are nil for a kernel kind.
+	// Definition is the Definition of a kind from a Package or of an
+	// Interface that the kernel brings, and Spec its spec. Both are nil for
+	// a kernel kind.
 	Definition *manifest.Manifest
 	Spec       *kinds.DefinitionSpec
 	// Schema validates the spec of the objects of a kind from a Package. A
@@ -37,8 +38,9 @@ type Kind struct {
 	// from a Package, or is nil when its Definition types none.
 	StatusOutputs *schema.Schema
 	// SchemaDigest is the digest of the schema of the version of a kind
-	// from a Package: its spec and status schemas, as written. It is empty
-	// for a kernel kind.
+	// from a Package: its spec and status schemas, as written. For an
+	// Interface that the kernel brings it is the digest of its whole spec,
+	// actions included. It is empty for a kernel kind.
 	SchemaDigest string
 	// Shorthand is the shorthand key registered for the kind. It is empty
 	// when the kind claims none or when another kind claims the same key.
@@ -111,6 +113,8 @@ type Catalog struct {
 	contested map[string][]*Kind
 	// official holds the Packages accepted through an official source.
 	official map[*packages.Package]bool
+	// builtIn holds the groups of the Interfaces that the kernel brings.
+	builtIn map[string]bool
 }
 
 // newCatalog returns a catalog of the kernel kinds.
@@ -120,6 +124,7 @@ func newCatalog() *Catalog {
 		shorthands: map[string]*Kind{},
 		contested:  map[string][]*Kind{},
 		official:   map[*packages.Package]bool{},
+		builtIn:    map[string]bool{},
 	}
 	for _, n := range kinds.KernelNames() {
 		c.add(&Kind{Group: kinds.Group, Version: kinds.KernelVersion, Names: n, Origin: kinds.OriginKernel})

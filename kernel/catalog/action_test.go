@@ -316,28 +316,29 @@ func TestImplementorsMustFitTheInterface(t *testing.T) {
 
 func TestSecretSourceResolvesWithoutWriting(t *testing.T) {
 	t.Parallel()
-	files := map[string]string{
-		"up1x.yaml":                      workspaceFile("", "secrets", "vault"),
-		"pkgs/secrets/up1x-package.yaml": "package: { name: secrets, version: 1.0.0 }\ndefinitions: [\"defs/*.yaml\"]\n",
-		"pkgs/secrets/defs/source.yaml": "apiVersion: up1x.dev/v1alpha1\nkind: Definition\nmetadata: { name: secretsources.secretsource.up1x.dev }\nspec:\n" +
-			"  abstract: true\n  group: secretsource.up1x.dev\n  names: { kind: SecretSource, plural: secretsources }\n" +
-			"  versions: [{ name: v1, served: true, storage: true }]\n" +
-			"  actions: [{ name: resolve, inputs: { properties: { key: { type: string } } }, traits: { effect: read, reversibility: reversible, idempotent: true, privilege: user } }]\n",
-		"pkgs/vault/up1x-package.yaml": pluginPackage("vault", "1.0.0", "{ kinds: [Vault], actions: true }", ""),
-		"pkgs/vault/bin/plugin":        "#!/bin/sh\n",
+	vault := func(traits string) map[string]string {
+		return map[string]string{
+			"up1x.yaml":                    workspaceFile("", "vault"),
+			"pkgs/vault/up1x-package.yaml": pluginPackage("vault", "1.0.0", "{ kinds: [Vault], actions: true }", ""),
+			"pkgs/vault/bin/plugin":        "#!/bin/sh\n",
+			"pkgs/vault/defs/vault.yaml": definition("vault.example.com", "Vault", "vaults",
+				"  owner: { plugin: vault }\n  implements: [{ interface: secretsource.up1x.dev/v1 }]\n"+
+					"  actions:\n    - name: resolve\n"+
+					"      inputs: { type: object, required: [secret, key], properties: { secret: { type: string }, key: { type: string } } }\n"+
+					"      outputs: { type: object, required: [value], properties: { value: { type: string } } }\n"+
+					"      traits: "+traits+"\n"),
+		}
 	}
-	vault := func(traits string) string {
-		return definition("vault.example.com", "Vault", "vaults",
-			"  owner: { plugin: vault }\n  implements: [{ interface: secretsource.up1x.dev/v1 }]\n"+
-				"  actions: [{ name: resolve, inputs: { properties: { key: { type: string } } }, traits: "+traits+" }]\n")
+	// The implementor needs no Package that declares the Interface: the
+	// kernel brings it.
+	if r := install(t, vault("{ effect: read, reversibility: reversible, idempotent: true, dryRun: true, privilege: user }"), nil); r.err != nil {
+		t.Fatalf("Install of a secret source that reads: %v", r.err)
 	}
-	files["pkgs/vault/defs/vault.yaml"] = vault("{ effect: read, reversibility: reversible, idempotent: true, privilege: user }")
-	if r := install(t, files, officialHere); r.err != nil {
-		t.Fatalf("Install of a secretsource that reads: %v", r.err)
-	}
-	files["pkgs/vault/defs/vault.yaml"] = vault("{ effect: write, reversibility: reversible, idempotent: true, privilege: user }")
-	r := install(t, files, officialHere)
+	r := install(t, vault("{ effect: write, reversibility: reversible, idempotent: true, dryRun: true, privilege: user }"), nil)
 	wantProblem(t, r.err, "pkgs/vault/defs/vault.yaml", "has effect write; a Run that resolves a Secret is not judged by Policy")
+	// The traits of the Interface are the least an implementation has.
+	r = install(t, vault("{ effect: none, reversibility: reversible, idempotent: true, dryRun: true, privilege: user }"), nil)
+	wantProblem(t, r.err, "pkgs/vault/defs/vault.yaml", "has a lighter effect than the Interface")
 }
 
 func TestKindWithoutSpecSchemaHasAnEmptySpec(t *testing.T) {
