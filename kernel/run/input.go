@@ -14,6 +14,7 @@ import (
 	"github.com/up1x/up1x/kernel/policy"
 	"github.com/up1x/up1x/kernel/principal"
 	"github.com/up1x/up1x/kernel/schema"
+	"github.com/up1x/up1x/kernel/secret"
 	"github.com/up1x/up1x/kernel/store"
 	"github.com/up1x/up1x/kernel/value"
 	"github.com/up1x/up1x/spec"
@@ -188,28 +189,48 @@ type AnswerRequest struct {
 	// Value is kinds.AnswerApprove or kinds.AnswerReject for an approval,
 	// and kinds.AnswerRetry, kinds.AnswerAssumeSucceeded or
 	// kinds.AnswerAssumeFailed for the Input of an unknown outcome.
+	//
+	// For an Input that a plugin asked for it is the text, the option
+	// chosen, or the secret, which is kept in a temporary Secret of the
+	// Run and never in the Input.
 	Value string
+	// Reject rejects an Input that a plugin asked for, which denies the
+	// Run.
+	Reject bool
+	// Sealer writes the answer to a secret Input. Without one such an
+	// answer is not recorded: Answer returns ErrNeedsSealer.
+	Sealer *secret.Sealer
 	// Owner is the name of the owner. In local mode the owner meets every
 	// from, counts for the whole quorum, and may approve their own Run.
 	Owner string
 	Now   time.Time
 }
 
-// Answer records an answer to an approval Input within tx. An agent never
-// answers. One reject denies the Run. Once every Input of the Run is
+// Answer records an answer to an Input within tx. An agent never answers
+// an approval or the Input of an unknown outcome; an Input that a plugin
+// asked for is answered as answerRequested says. One reject denies the Run. Once every Input of the Run is
 // satisfied the Run waits for its lease. An answer to an Input that no
 // longer waits for one, or that lost a race with another answer, is a
 // conflict.
 func Answer(ctx context.Context, tx *store.Tx, req AnswerRequest) (Input, error) {
-	if req.By.IsAgent() {
-		return Input{}, errorf(CodeDenied, ReasonAgentAnswer, "an agent never answers an approval; the owner answers with up1x approve from their own terminal")
-	}
 	in, err := GetInput(ctx, tx, req.Input)
 	if err != nil {
 		return Input{}, err
 	}
 	if req.ResourceVersion != "" && req.ResourceVersion != in.Record.Object.Metadata.ResourceVersion {
 		return Input{}, errorf(CodeConflict, ReasonNotAnswerable, "input %s changed since it was read", req.Input)
+	}
+	if requested(in) {
+		return answerRequested(ctx, tx, in, req)
+	}
+	return answerKernel(ctx, tx, in, req)
+}
+
+// answerKernel records the answer to an Input the kernel asked for: an
+// approval, or the Input of an unknown outcome.
+func answerKernel(ctx context.Context, tx *store.Tx, in Input, req AnswerRequest) (Input, error) {
+	if req.By.IsAgent() {
+		return Input{}, errorf(CodeDenied, ReasonAgentAnswer, "an agent never answers an approval; the owner answers with up1x approve from their own terminal")
 	}
 	if in.Status.Phase != kinds.InputPending || (in.Spec.Type != kinds.InputApproval && in.Spec.Type != kinds.InputChoice) {
 		return Input{}, errorf(CodeConflict, ReasonNotAnswerable, "input %s is %s and takes no answer", req.Input, in.Status.Phase)
@@ -274,7 +295,7 @@ func Answer(ctx context.Context, tx *store.Tx, req AnswerRequest) (Input, error)
 	return in, nil
 }
 
-// ExpireInputs makes every Pending approval Input past its expiresAt at now
+// ExpireInputs makes every Pending Input past its expiresAt at now
 // Expired, and its Run, still waiting for it, Expired too. It returns how
 // many Inputs expired.
 func ExpireInputs(ctx context.Context, tx *store.Tx, now time.Time) (int, error) {

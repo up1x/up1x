@@ -189,11 +189,7 @@ func act(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
 		file, _ := r.Inputs["file"].(string)
 		return waitFor(ctx, file)
 	case "", "succeed":
-		out, ok := r.Inputs["outputs"].(map[string]any)
-		if !ok {
-			out = map[string]any{"ok": true}
-		}
-		return &sdk.Result{Outputs: out}, nil
+		return succeed(r), nil
 	case "fail":
 		code := sdk.CodeInternalError
 		if n, ok := r.Inputs["code"].(json.Number); ok {
@@ -237,6 +233,8 @@ func act(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
 		return useSecret(ctx, old, r)
 	case "source":
 		return giveValue(r)
+	case "ask":
+		return ask(ctx, r)
 	case "env":
 		return environment(r), nil
 	case "procstatus":
@@ -499,4 +497,44 @@ func resolveStale(ctx context.Context, old, r *sdk.Request) (*sdk.Result, error)
 		return nil, err
 	}
 	return &sdk.Result{}, nil
+}
+
+// succeed gives back inputs.outputs, or {ok: true}.
+func succeed(r *sdk.Request) *sdk.Result {
+	out, ok := r.Inputs["outputs"].(map[string]any)
+	if !ok {
+		out = map[string]any{"ok": true}
+	}
+	return &sdk.Result{Outputs: out}
+}
+
+// ask asks for the Input that inputs.input describes ({type, prompt,
+// schema}) on the first attempt, and waits for it. On a later attempt it
+// gives back what it got: the attempt, the idempotency key, the answers,
+// and the value of a secret answer it resolves.
+func ask(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
+	if len(r.Answers) == 0 {
+		spec, _ := r.Inputs["input"].(map[string]any)
+		typ, _ := spec["type"].(string)
+		prompt, _ := spec["prompt"].(string)
+		sch, _ := spec["schema"].(map[string]any)
+		name, err := r.RequestInput(ctx, sdk.InputRequest{Type: typ, Prompt: prompt, Schema: sch})
+		if err != nil {
+			return nil, err
+		}
+		return nil, sdk.AwaitingInput(name)
+	}
+	out := map[string]any{
+		"attempt": json.Number(fmt.Sprint(r.Attempt)), "key": r.IdempotencyKey, "answers": r.Answers,
+	}
+	for _, v := range r.Answers {
+		if ref, ok := sdk.SecretRefOf(v); ok {
+			val, err := r.ResolveSecret(ctx, ref)
+			if err != nil {
+				return nil, err
+			}
+			out["resolvedLength"] = json.Number(fmt.Sprint(len(val)))
+		}
+	}
+	return &sdk.Result{Outputs: out}, nil
 }

@@ -1,0 +1,11 @@
+{
+  "runToken": "q3BvbmRlci1hLWxpdHRsZS1sb25nZXI",
+  "type": "choice",
+  "prompt": "Which region?",
+  "schema": {
+    "enum": [
+      "eu",
+      "us"
+    ]
+  }
+}

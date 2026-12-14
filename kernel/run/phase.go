@@ -266,8 +266,16 @@ func fromAwaiting(s State, e Event) (Outcome, bool) {
 		default:
 		}
 	case AwaitingRequest:
-		if e == InputAnswered {
+		switch e {
+		case InputAnswered:
 			return Outcome{Phase: kinds.PhaseRunning, NextAttempt: true}, true
+		case InputRejected:
+			return to(kinds.PhaseDenied, ReasonRejected), true
+		case InputExpired:
+			return to(kinds.PhaseExpired, ReasonExpired), true
+		case DigestChanged:
+			return to(kinds.PhaseStale, ReasonDigestChanged), true
+		default:
 		}
 	case AwaitingUnknown:
 		switch e {

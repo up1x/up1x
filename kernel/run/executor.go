@@ -368,10 +368,13 @@ func (x *Executor) see(c Created, now time.Time) {
 		}
 		return
 	}
+	prev := x.active[name]
 	x.active[name] = StateOf(c.Status)
 	// A Run on a Composition that runs again touches no tool, as its child
-	// Runs are found again: it needs no backoff.
-	if c.Status.Phase == kinds.PhaseRunning && c.Status.Attempt > 1 && !c.Status.Composition && x.notBefore[name].IsZero() {
+	// Runs are found again: it needs no backoff. Nor does a Run whose
+	// plugin asked for an Input that was just answered.
+	answered := prev.Phase == kinds.PhaseAwaitingInput && prev.Awaiting == AwaitingRequest
+	if c.Status.Phase == kinds.PhaseRunning && c.Status.Attempt > 1 && !c.Status.Composition && !answered && x.notBefore[name].IsZero() {
 		x.notBefore[name] = now.Add(RetryBackoff(c.Status.Attempt))
 	}
 }
@@ -987,7 +990,11 @@ func (x *Executor) Recheck(ctx context.Context) error {
 			if err != nil {
 				return err
 			}
-			if !judgedNotInvoked(StateOf(c.Status)) {
+			// A Run whose plugin asked for an Input is invoked again once
+			// it is answered: what it was judged by must not change
+			// meanwhile either.
+			st := StateOf(c.Status)
+			if !judgedNotInvoked(st) && (st.Phase != kinds.PhaseAwaitingInput || st.Awaiting != AwaitingRequest) {
 				return nil
 			}
 			v, err := x.look(ctx, tx, c)

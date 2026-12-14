@@ -11,6 +11,7 @@ import (
 const (
 	CodeInternalError = rpc.CodeInternalError
 	CodeDenied        = -32010
+	CodeAwaitingInput = -32011
 	CodeLocked        = -32012
 	CodeStale         = -32014
 	CodeInvalidInput  = -32016

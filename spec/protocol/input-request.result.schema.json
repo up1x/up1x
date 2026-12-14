@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "input/request result",
+  "description": "The Input made for the request. The answer comes in answers.<input> of the next action/invoke.",
+  "type": "object",
+  "properties": {
+    "input": {
+      "type": "string",
+      "description": "The name of the Input.",
+      "minLength": 1
+    }
+  },
+  "required": [
+    "input"
+  ],
+  "additionalProperties": false
+}

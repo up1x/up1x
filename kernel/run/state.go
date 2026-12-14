@@ -118,6 +118,13 @@ func (c *Created) Save(ctx context.Context, tx *store.Tx) error {
 		return fmt.Errorf("write run %s: %w", rec.Object.Metadata.Name, err)
 	}
 	c.Record = out
+	if c.Status.Phase.Final() && !kinds.Phase(before).Final() {
+		// The temporary Secrets of a Run go once it has ended, however it
+		// ended.
+		if err := dropTemporarySecrets(ctx, tx, rec.Object.Metadata.Name); err != nil {
+			return fmt.Errorf("write run %s: %w", rec.Object.Metadata.Name, err)
+		}
+	}
 	if before != string(c.Status.Phase) || c.judged != nil || c.answer != nil {
 		e := c.auditEntry()
 		e.Policies, e.Answer = c.judged, c.answer

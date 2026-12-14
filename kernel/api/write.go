@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"github.com/up1x/up1x/kernel/principal"
 	"github.com/up1x/up1x/kernel/render"
 	"github.com/up1x/up1x/kernel/run"
+	"github.com/up1x/up1x/kernel/secret"
 	"github.com/up1x/up1x/kernel/store"
 )
 
@@ -35,7 +37,7 @@ type ApplyParams struct {
 // reservedManager reports whether fm is a field manager that only the
 // kernel writes as: the root files, a Package, or a Composition.
 func reservedManager(fm string) bool {
-	return fm == render.FieldManagerRootFiles || fm == render.FieldManagerComposition ||
+	return fm == render.FieldManagerRootFiles || fm == render.FieldManagerComposition || fm == render.FieldManagerKernel ||
 		strings.HasPrefix(fm, apply.FieldManagerPackagePrefix)
 }
 
@@ -198,27 +200,20 @@ func (s *Server) run(ctx context.Context, c Caller, p RunParams) (RunResult, err
 		p.Action = k.Spec.DefaultAction
 	}
 	var created run.Created
-	err = s.Store.Tx(ctx, func(tx *store.Tx) error {
-		target, err := tx.Get(ctx, key)
-		if err != nil {
-			return err
-		}
-		r, err := apply.NewRenderer(ctx, tx, in.Catalog, in.Project)
-		if err != nil {
-			return err
-		}
-		res, renderErr := r.Render(ctx, target)
-		if p.Inputs, err = withArgs(k, res, p); err != nil {
-			return err
-		}
-		created, err = run.Create(ctx, tx, run.Request{
-			Target: target, Render: res, RenderErr: renderErr, Action: p.Action, Inputs: p.Inputs,
-			DryRun: p.DryRun, Key: p.IdempotencyKey,
-			Principal: c.Principal, CreatedBy: c.Principal.String(), Surface: c.Surface,
-			Direct: true, PolicyDigest: in.Policies.Digest(), Now: s.now(),
+	var sealer *secret.Sealer
+	for {
+		err = s.Store.Tx(ctx, func(tx *store.Tx) error {
+			return s.createRun(ctx, tx, c, in, key, k, p, sealer, &created)
 		})
-		return err
-	})
+		// A sensitive input needs the key of the store, which is read, or
+		// made, outside the transaction.
+		if !errors.Is(err, run.ErrNeedsSealer) || sealer != nil {
+			break
+		}
+		if sealer, err = s.sealer(ctx); err != nil {
+			return RunResult{}, err
+		}
+	}
 	if err != nil {
 		return RunResult{}, err
 	}
@@ -228,31 +223,69 @@ func (s *Server) run(ctx context.Context, c Caller, p RunParams) (RunResult, err
 	return RunResult{Run: created.Record.Object, Existing: created.Existing}, nil
 }
 
+// createRun makes the Run that p asks for, within tx.
+func (s *Server) createRun(ctx context.Context, tx *store.Tx, c Caller, in *apply.Installed, key object.Key, k *catalog.Kind, p RunParams, sealer *secret.Sealer, created *run.Created) error {
+	target, err := tx.Get(ctx, key)
+	if err != nil {
+		return err
+	}
+	r, err := apply.NewRenderer(ctx, tx, in.Catalog, in.Project)
+	if err != nil {
+		return err
+	}
+	res, renderErr := r.Render(ctx, target)
+	if p.Inputs, err = withArgs(k, res, p); err != nil {
+		return err
+	}
+	*created, err = run.Create(ctx, tx, run.Request{
+		Target: target, Render: res, RenderErr: renderErr, Action: p.Action, Inputs: p.Inputs,
+		DryRun: p.DryRun, Key: p.IdempotencyKey,
+		Principal: c.Principal, CreatedBy: c.Principal.String(), Surface: c.Surface,
+		Direct: true, PolicyDigest: in.Policies.Digest(), Now: s.now(), Sealer: sealer,
+	})
+	return err
+}
+
 // AnswerParams are the params of api/answer.
 type AnswerParams struct {
 	// Input is the name of the Input.
 	Input string `json:"input"`
 	// Value is the answer: approve or reject for an approval, an option for
-	// a choice.
-	Value string `json:"value"`
+	// a choice, the text of a text Input, or the secret of a secret Input.
+	Value string `json:"value,omitzero"`
+	// Reject rejects an Input that a plugin asked for, which denies its
+	// Run.
+	Reject bool `json:"reject,omitzero"`
 	// ResourceVersion, when set, is the resource version of the Input that
 	// the answer was given to.
 	ResourceVersion string `json:"resourceVersion,omitzero"`
 }
 
 func (s *Server) answer(ctx context.Context, c Caller, p AnswerParams) (object.Object, error) {
-	if p.Input == "" || p.Value == "" {
+	if p.Input == "" || (p.Value == "" && !p.Reject) {
 		return object.Object{}, invalid("input and value are both needed")
 	}
 	var in run.Input
-	err := s.Store.Tx(ctx, func(tx *store.Tx) error {
-		var err error
-		in, err = run.Answer(ctx, tx, run.AnswerRequest{
-			Input: p.Input, ResourceVersion: p.ResourceVersion, By: c.Principal, Surface: c.Surface,
-			Value: p.Value, Owner: s.Owner, Now: s.now(),
+	var sealer *secret.Sealer
+	var err error
+	for {
+		err = s.Store.Tx(ctx, func(tx *store.Tx) error {
+			var err error
+			in, err = run.Answer(ctx, tx, run.AnswerRequest{
+				Input: p.Input, ResourceVersion: p.ResourceVersion, By: c.Principal, Surface: c.Surface,
+				Value: p.Value, Reject: p.Reject, Sealer: sealer, Owner: s.Owner, Now: s.now(),
+			})
+			return err
 		})
-		return err
-	})
+		// A secret answer needs the key of the store, which is read, or
+		// made, outside the transaction.
+		if !errors.Is(err, run.ErrNeedsSealer) || sealer != nil {
+			break
+		}
+		if sealer, err = s.sealer(ctx); err != nil {
+			return object.Object{}, err
+		}
+	}
 	if err != nil {
 		return object.Object{}, err
 	}

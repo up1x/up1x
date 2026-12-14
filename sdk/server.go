@@ -41,6 +41,11 @@ type Request struct {
 	Object       Object
 	Traits       Traits
 	Inputs       map[string]any
+	// Answers are the answers to the Inputs the action asked for with
+	// RequestInput, by Input name: the text, the option chosen, or for a
+	// secret Input a reference {secret, key} to resolve with
+	// ResolveSecret. It is empty until an Input was answered.
+	Answers map[string]any
 	// Workspace is the live workspace folder, sent only to plugins with the
 	// host-env permission.
 	Workspace string
@@ -252,7 +257,7 @@ func (s *Server) invoke(ctx context.Context, params jsontext.Value, dryRun bool)
 	r := &Request{
 		Run: p.Run, Action: p.Action, Attempt: p.Attempt, IdempotencyKey: p.IdempotencyKey,
 		FencingToken: p.FencingToken, FencingScope: p.FencingScope, Deadline: deadline,
-		Object: p.Object, Traits: p.Traits, Inputs: p.Inputs, Workspace: p.Workspace,
+		Object: p.Object, Traits: p.Traits, Inputs: p.Inputs, Answers: p.Answers, Workspace: p.Workspace,
 		token: p.RunToken, conn: conn,
 	}
 	if dryRun {

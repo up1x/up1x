@@ -59,3 +59,16 @@ func (s *Server) setSecretValue(ctx context.Context, c Caller, p SetSecretValueP
 	}
 	return SetSecretValueResult{Secret: key, Key: p.Key}, nil
 }
+
+// sealer returns a Sealer for the values the kernel keeps in Secrets of
+// its own: sensitive inputs and the answers to secret Inputs.
+func (s *Server) sealer(ctx context.Context) (*secret.Sealer, error) {
+	if s.Secrets == nil {
+		return nil, jsonrpc.NewError(jsonrpc.CodeInternalError, ReasonSecretKey, "this kernel keeps no values of Secrets")
+	}
+	sealer, err := s.Secrets.Sealer(ctx)
+	if ke, ok := errors.AsType[*secret.KeyError](err); ok {
+		return nil, jsonrpc.NewError(jsonrpc.CodeInternalError, ReasonSecretKey, ke.Error())
+	}
+	return sealer, err
+}

@@ -97,7 +97,6 @@
         "privilege": {
           "enum": [
             "user",
-            
             "root"
           ]
         }
@@ -107,6 +106,10 @@
     "inputs": {
       "type": "object",
       "description": "The inputs of the Run."
+    },
+    "answers": {
+      "type": "object",
+      "description": "The answers to the Inputs the action asked for with input/request, by Input name: the text, the option chosen, or for a secret Input a reference {secret, key} to resolve with secret/resolve. Sent once an Input was answered."
     },
     "workspace": {
       "type": "string",
