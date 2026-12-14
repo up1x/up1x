@@ -34,6 +34,8 @@ var sdkPayloads = map[string]reflect.Type{
 	"input-request.result":  reflect.TypeFor[inputRequestResult](),
 	"secret-resolve.result": reflect.TypeFor[secretResolveResult](),
 	"secret-mask.params":    reflect.TypeFor[secretMaskParams](),
+	"blob-get.params":       reflect.TypeFor[blobGetParams](),
+	"blob-get.result":       reflect.TypeFor[blobGetResult](),
 	"error-data":            reflect.TypeFor[rpc.ErrorData](),
 }
 
