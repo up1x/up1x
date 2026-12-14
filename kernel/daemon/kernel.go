@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -54,6 +55,17 @@ type Status struct {
 	// ShortSecrets names the values of Secrets, as <secret>/<key>, that
 	// are too short to be masked inside other text.
 	ShortSecrets []string `json:"shortSecrets,omitzero"`
+	// NotReady are the objects whose condition Ready is False.
+	NotReady []NotReady `json:"notReady,omitzero"`
+}
+
+// NotReady is an object whose condition Ready is False, such as a Host
+// whose probe failed: as <kind>/<name>, with the reason and message of the
+// condition.
+type NotReady struct {
+	Object  string `json:"object"`
+	Reason  string `json:"reason,omitzero"`
+	Message string `json:"message,omitzero"`
 }
 
 // Options configure Run.
@@ -233,6 +245,40 @@ func (k *Kernel) privilege(cfg *userconfig.Config) func() run.PrivilegeSettings 
 	}
 }
 
+// notReady names the objects whose condition Ready is False, such as a
+// Host whose probe failed, with why.
+func (k *Kernel) notReady(ctx context.Context) ([]NotReady, error) {
+	var out []NotReady
+	err := k.store.Tx(ctx, func(tx *store.Tx) error {
+		opts := store.ListOptions{}
+		for {
+			page, err := tx.List(ctx, opts)
+			if err != nil {
+				return err
+			}
+			for _, rec := range page.Items {
+				conds, _ := rec.Object.Status["conditions"].([]any)
+				for _, c := range conds {
+					m, _ := c.(map[string]any)
+					if m["type"] == "Ready" && m["status"] == "False" {
+						reason, _ := m["reason"].(string)
+						msg, _ := m["message"].(string)
+						out = append(out, NotReady{Object: strings.ToLower(rec.Object.Kind) + "/" + rec.Object.Metadata.Name, Reason: reason, Message: msg})
+					}
+				}
+			}
+			if page.Continue == "" {
+				return nil
+			}
+			opts.Continue = page.Continue
+		}
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list objects that are not ready: %w", err)
+	}
+	return out, nil
+}
+
 // serve runs the Executor and the socket until the kernel stops.
 func (k *Kernel) serve(ctx context.Context) error {
 	sock, err := SocketPath(k.loc.ID)
@@ -357,11 +403,15 @@ func (k *Kernel) handle(ctx context.Context, method string, _ jsontext.Value) (a
 		if err != nil {
 			return nil, err
 		}
+		notReady, err := k.notReady(ctx)
+		if err != nil {
+			return nil, err
+		}
 		k.mu.Lock()
 		defer k.mu.Unlock()
 		return Status{
 			Version: k.opts.Version, PID: os.Getpid(), Workspace: k.loc.Workspace,
-			NotLoaded: k.notLoaded, LoginShell: k.host, ShortSecrets: short,
+			NotLoaded: k.notLoaded, LoginShell: k.host, ShortSecrets: short, NotReady: notReady,
 		}, nil
 	case MethodShutdown:
 		k.mu.Lock()

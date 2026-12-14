@@ -13,6 +13,7 @@ import (
 	"github.com/up1x/up1x/kernel/secret"
 	"github.com/up1x/up1x/kernel/semver"
 	"github.com/up1x/up1x/kernel/storeloc"
+	"github.com/up1x/up1x/kernel/sudoers"
 	"github.com/up1x/up1x/kernel/value"
 	"github.com/up1x/up1x/kernel/workspace"
 )
@@ -69,6 +70,9 @@ func cmdDoctor(ctx context.Context, s *session, f *flags) error {
 		}
 		if !st.LoginShell {
 			warn("the kernel could not read the PATH of your login shell; plugins get its own PATH")
+		}
+		for _, o := range st.NotReady {
+			warn("%s is not Ready (%s): %s", sudoers.Printable(o.Object), sudoers.Printable(o.Reason), sudoers.Printable(o.Message))
 		}
 		if len(st.ShortSecrets) > 0 {
 			warn("these values of Secrets are shorter than %d characters, so they are masked only where a whole string or line is the value: %s",

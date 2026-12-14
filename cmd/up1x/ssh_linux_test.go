@@ -122,3 +122,15 @@ func TestSSHRootKernelReachesAHostOnlyAsRoot(t *testing.T) {
 		t.Errorf("exec-root: %q, want 0", got)
 	}
 }
+
+func TestSSHDoctorNamesAHostWhoseLoginShellIsNotPOSIX(t *testing.T) {
+	w := sshWorld(t)
+	w.write("up1x.yaml", w.entry()+host("fish", "{ ssh: { address: localhost, user: srvfish } }"))
+	w.must("trust")
+	if r := w.up1x(nil, "apply"); r.code == 0 {
+		t.Errorf("apply of a Host whose login shell is fish = 0 %q", r.stdout)
+	}
+	if r := w.up1x(nil, "doctor"); r.code != 1 || !strings.Contains(r.stdout, "host/fish is not Ready (LoginShellNotPOSIX)") {
+		t.Errorf("doctor = %d %q", r.code, r.stdout)
+	}
+}
