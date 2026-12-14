@@ -308,8 +308,24 @@ func maskError(m *secret.Masker, err error) error {
 	if e, ok := errors.AsType[*jsonrpc.Error](err); ok {
 		return maskRPC(m, e)
 	}
-	return err
+	if e, ok := errors.AsType[*Error](err); ok {
+		out := *e
+		out.Reason, out.Message = m.String(e.Reason), m.Text(e.Message)
+		return &out
+	}
+	return &maskedError{msg: m.Text(err.Error()), err: err}
 }
+
+// maskedError is an error whose text had secrets masked. It is still the
+// error it was for errors.Is, but its text is never given out.
+type maskedError struct {
+	msg string
+	err error
+}
+
+func (e *maskedError) Error() string { return e.msg }
+
+func (e *maskedError) Is(target error) bool { return errors.Is(e.err, target) }
 
 // maskRPC returns a copy of e with the secrets masked in its message, its
 // reason and its details.

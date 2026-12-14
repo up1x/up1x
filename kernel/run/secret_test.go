@@ -3,6 +3,7 @@ package run_test
 import (
 	"bytes"
 	"encoding/base64"
+	"errors"
 	"net/url"
 	"strings"
 	"testing"
@@ -471,5 +472,31 @@ func TestASecretSentInPiecesIsMaskedInTheLog(t *testing.T) {
 				t.Errorf("log ends %q, want %q", got, tc.want[max(len(tc.want)-200, 0):])
 			}
 		})
+	}
+}
+
+// What the plugin writes into the error of a dry run, and the plan itself,
+// are masked before an approval shows them.
+func TestThePlanOfADryRunAndItsErrorAreMasked(t *testing.T) {
+	t.Parallel()
+	e := newSecretEnv(t)
+	w := e.world()
+	plan, err := e.invoker.Plan(t.Context(), e.start(w, "run", map[string]any{
+		"do": "secret", "refs": []any{ref("api-token", "value")},
+		"plan": map[string]any{"changes": []any{map[string]any{"target": "widget/w", "op": "update", "summary": "log in with {v}"}}},
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if changes, _ := plan["changes"].([]any); len(changes) != 1 || changes[0].(map[string]any)["summary"] != "log in with ***" {
+		t.Errorf("plan = %v", plan)
+	}
+	w2 := e.objectSpec("Widget", "w2", map[string]any{"token": ref("api-token", "value")})
+	_, err = e.invoker.Plan(t.Context(), e.start(w2, "run", map[string]any{
+		"do": "secret", "refs": []any{ref("api-token", "value")}, "fail": "no {v} here",
+	}))
+	rpcErr, ok := errors.AsType[*jsonrpc.Error](err)
+	if !ok || rpcErr.Message != "no *** here" || rpcErr.Data == nil || rpcErr.Data.Details.(map[string]any)["said"] != "no *** here" {
+		t.Errorf("Plan = %v, want the error masked", err)
 	}
 }

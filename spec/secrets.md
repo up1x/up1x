@@ -42,9 +42,9 @@ lasts as long as the Run may be invoked again. Before the kernel writes
 or passes on what the Run produced, it replaces each masked value with
 the marker `***`. That covers its log (also when the action's logs are
 `ephemeral` and only go to clients that follow the Run), its progress,
-its outputs, its plan, the statuses its plugin writes with
-`object/status`, the message, reason and details of its error, and what
-its audit entries hold of them.
+its outputs, its plan and any error of its dry run, the statuses its
+plugin writes with `object/status`, the message, reason and details of
+its error, and what its audit entries hold of them.
 
 Masking works on strings as decoded from JSON, never on the names of
 members, which stay as they are. In each string a masked value is found
