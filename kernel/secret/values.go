@@ -81,7 +81,7 @@ func (v *Values) Set(ctx context.Context, r SetRequest) error {
 	if err != nil {
 		return err
 	}
-	if err := checkKey(rec.Object, r.Key); err != nil {
+	if err := checkWritable(rec, r.Key); err != nil {
 		return err
 	}
 	aead, err := v.key(ctx)
@@ -93,7 +93,7 @@ func (v *Values) Set(ctx context.Context, r SetRequest) error {
 		if err != nil {
 			return err
 		}
-		if err := checkKey(rec.Object, r.Key); err != nil {
+		if err := checkWritable(rec, r.Key); err != nil {
 			return err
 		}
 		uid := rec.Object.Metadata.UID
@@ -203,6 +203,20 @@ func (v *Values) key(ctx context.Context) (cipher.AEAD, error) {
 	}
 	v.aead = aead
 	return aead, nil
+}
+
+// ErrKeptByKernel reports a Secret that the kernel keeps for a sensitive
+// value of another object: only the kernel writes its value.
+var ErrKeptByKernel = errors.New("the kernel keeps the value of this Secret")
+
+// checkWritable checks that a value can be written for key of the Secret
+// rec by a person: the kernel does not keep it, and checkKey holds.
+func checkWritable(rec store.Record, key string) error {
+	if rec.DeleteWith != "" {
+		return fmt.Errorf("Secret %s keeps a sensitive value of another object, which only the kernel writes: %w",
+			rec.Object.Metadata.Name, ErrKeptByKernel)
+	}
+	return checkKey(rec.Object, key)
 }
 
 // checkKey checks that a value can be written for key of the Secret obj:

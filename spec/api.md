@@ -89,7 +89,10 @@ empty `key` is `value`, the one key of a Secret without `keys`. A key the
 Secret does not have is refused with `-32602`, naming its keys. The value
 is only written: `api/get` of the subresource `value` is refused, and no
 method gives it back ([`secrets.md`](secrets.md)). A key of the store that
-cannot be read fails it with `-32603`, reason `SecretKeyUnavailable`.
+cannot be read fails it with `-32603`, reason `SecretKeyUnavailable`. A
+Secret that the kernel keeps for a sensitive value of another object
+([`secrets.md`](secrets.md)) takes no value from it: `-32010`, reason
+`SecretKeptByKernel`.
 
 `api/run` refuses the delete and the adopt of a target, with a hint to
 `up1x delete` or `up1x adopt` ([`runs.md`](runs.md)). An agent answering

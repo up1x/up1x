@@ -14,6 +14,10 @@ import (
 // cannot be read.
 const ReasonSecretKey = "SecretKeyUnavailable"
 
+// ReasonSecretKeptByKernel refuses to write the value of a Secret that the
+// kernel keeps for a sensitive value of another object.
+const ReasonSecretKeptByKernel = "SecretKeptByKernel"
+
 // SetSecretValueParams are the params of api/setSecretValue.
 type SetSecretValueParams struct {
 	// Name and Namespace name the Secret.
@@ -53,6 +57,9 @@ func (s *Server) setSecretValue(ctx context.Context, c Caller, p SetSecretValueP
 	})
 	if ke, ok := errors.AsType[*secret.KeyError](err); ok {
 		return SetSecretValueResult{}, jsonrpc.NewError(jsonrpc.CodeInternalError, ReasonSecretKey, ke.Error())
+	}
+	if errors.Is(err, secret.ErrKeptByKernel) {
+		return SetSecretValueResult{}, jsonrpc.NewError(jsonrpc.CodeDenied, ReasonSecretKeptByKernel, err.Error())
 	}
 	if err != nil {
 		return SetSecretValueResult{}, err

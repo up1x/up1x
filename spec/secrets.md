@@ -56,7 +56,8 @@ Such a Secret refers to the object it goes with in
 `metadata.ownerReferences`, records in the annotation `up1x.dev/field` the
 JSON Pointer of the field that refers to it, and is deleted with that
 object, whatever deletes it. Its value is masked from then on in the Run
-that gave it.
+that gave it. Only the kernel writes its value: `api/setSecretValue` and
+`up1x secret set` are refused with `-32010`, reason `SecretKeptByKernel`.
 
 - **Sensitive outputs.** An output that the schema of an action, or of
   `status.outputs` of a kind, marks `x-up1x-sensitive` and that a plugin
