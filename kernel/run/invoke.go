@@ -290,8 +290,67 @@ func (iv *Invoker) Invoke(ctx context.Context, name string) (Created, error) {
 		c.Status.ForwardedEnv = forwarded
 		return iv.finish(ctx, tx, &c, tg, b, res, held, callErr)
 	})
+	if err != nil && ctx.Err() == nil {
+		// The outcome could not be written. The Run must not stay Running,
+		// or it would be invoked again as though it never was.
+		c, err = iv.unrecorded(ctx, name, c, b, err)
+	}
 	iv.forgetEnded(c, err)
 	return c, err
+}
+
+// unrecorded makes the Run named name Unknown when the outcome of its
+// invoke could not be written because of err, and it is still Running. It
+// returns the Run as written, or c and err when it was not.
+func (iv *Invoker) unrecorded(ctx context.Context, name string, c Created, b *binding, err error) (Created, error) {
+	var out Created
+	var marked bool
+	ferr := iv.opts.Store.Tx(ctx, func(tx *store.Tx) error {
+		cur, gerr := Get(ctx, tx, name)
+		if gerr != nil || cur.Status.Phase != kinds.PhaseRunning {
+			return gerr
+		}
+		msg := b.masker.Text("the outcome of the invoke could not be recorded: " + err.Error())
+		if uerr := unkept(ctx, tx, &cur, ReasonOutcomeNotRecorded, msg, iv.opts.Now()); uerr != nil {
+			return uerr
+		}
+		out, marked = cur, true
+		return nil
+	})
+	if ferr != nil || !marked {
+		return c, errors.Join(err, ferr)
+	}
+	return out, nil
+}
+
+// ConditionOutcomeNotKept is the condition of a Run whose plugin ended an
+// action, but whose outcome the kernel could not keep: the Run went
+// Unknown. Its reason says why: ReasonSecretKeyUnavailable or
+// ReasonOutcomeNotRecorded.
+const ConditionOutcomeNotKept = "OutcomeNotKept"
+
+// ReasonOutcomeNotRecorded is the reason of ConditionOutcomeNotKept when
+// the store failed to write the outcome of an invoke.
+const ReasonOutcomeNotRecorded = "OutcomeNotRecorded"
+
+// unkept makes the Running Run c Unknown, as the kernel could not keep the
+// outcome of its invoke for reason, and resolves what Unknown leads to. The
+// condition ConditionOutcomeNotKept says why.
+func unkept(ctx context.Context, tx *store.Tx, c *Created, reason, msg string, now time.Time) error {
+	m, err := toMap(object.Condition{
+		Type: ConditionOutcomeNotKept, Status: object.ConditionTrue, Reason: reason, Message: msg, LastTransitionTime: now.UTC(),
+	})
+	if err != nil {
+		return err
+	}
+	c.Status.Conditions = append(slices.DeleteFunc(slices.Clone(c.Status.Conditions), func(v any) bool {
+		cm, _ := v.(map[string]any)
+		return cm["type"] == ConditionOutcomeNotKept
+	}), m)
+	if err := c.Advance(Lost, "", msg, now); err != nil {
+		return err
+	}
+	return ResolveUnknown(ctx, tx, c, now)
 }
 
 // forgetEnded drops the Masker of the Run c once an invoke left it final.
@@ -658,13 +717,18 @@ func (iv *Invoker) finish(ctx context.Context, tx *store.Tx, c *Created, tg targ
 // succeed writes the outputs of the action of c, which ended without an
 // error: c Succeeded, or Failed when its outputs are not valid.
 func (iv *Invoker) succeed(ctx context.Context, tx *store.Tx, c *Created, tg target, b *binding, res plugin.InvokeResult, held heldOutputs, now time.Time) error {
-	err := held.err
-	if err == nil {
-		err = checkOutputs(res.Outputs, tg.kind.Outputs(c.Spec.Action), held.refs)
+	if held.err != nil {
+		// The action took effect, but its sensitive outputs cannot be
+		// kept: the plugin is not to blame.
+		return unkept(ctx, tx, c, ReasonSecretKeyUnavailable,
+			b.masker.Text("the sensitive outputs cannot be kept: "+held.err.Error()), now)
 	}
+	err := checkOutputs(res.Outputs, tg.kind.Outputs(c.Spec.Action), held.refs)
 	if err == nil {
 		err = keepSecrets(ctx, tx, held.sealer, tg.rec.Object, "/outputs", "", held.held)
 		if _, ok := errors.AsType[*Error](err); !ok && err != nil {
+			// Invoke records the outcome as unknown in a transaction of
+			// its own.
 			return err
 		}
 	}

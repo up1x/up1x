@@ -2,8 +2,11 @@ package run_test
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -18,6 +21,8 @@ import (
 	"github.com/up1x/up1x/kernel/run"
 	"github.com/up1x/up1x/kernel/secret"
 	"github.com/up1x/up1x/kernel/store"
+
+	_ "modernc.org/sqlite"
 )
 
 // sensitiveFiles are a Widget whose actions take and give sensitive
@@ -507,4 +512,70 @@ func jsonEqual(a, b any) bool {
 	ja, err1 := json.Marshal(a)
 	jb, err2 := json.Marshal(b)
 	return err1 == nil && err2 == nil && bytes.Equal(ja, jb)
+}
+
+// wantOutcomeNotKept checks that the Run c, whose plugin ended its action,
+// went Unknown and is retried, saying why with reason.
+func wantOutcomeNotKept(t *testing.T, c run.Created, reason string) {
+	t.Helper()
+	if c.Status.Phase != kinds.PhaseRunning || c.Status.Attempt != 2 {
+		t.Errorf("phase %s attempt %d, want Running at attempt 2: the outcome is unknown, not the plugin's fault", c.Status.Phase, c.Status.Attempt)
+	}
+	for _, v := range c.Status.Conditions {
+		m, _ := v.(map[string]any)
+		if m["type"] == run.ConditionOutcomeNotKept {
+			if m["reason"] != reason {
+				t.Errorf("condition %s has reason %v, want %s", run.ConditionOutcomeNotKept, m["reason"], reason)
+			}
+			return
+		}
+	}
+	t.Errorf("conditions %v, want %s", c.Status.Conditions, run.ConditionOutcomeNotKept)
+}
+
+func TestSensitiveOutputsWithoutTheKeyOfTheStoreLeaveTheOutcomeUnknown(t *testing.T) {
+	t.Parallel()
+	// The key file cannot be made inside a file.
+	notDir := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(notDir, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e := newInvokeEnv(t, invokeOptions{
+		files: sensitiveFiles(), actions: []string{"run", "once"},
+		secrets: func(s *store.Store) run.SecretValues {
+			return secret.New(secret.Options{Store: s, Dir: notDir, Keyring: secret.NoKeyring{}})
+		},
+	})
+	w := e.object("Widget", "w")
+	const val = "unkept-output-value-1"
+	c := e.invoke(e.start(w, "run", map[string]any{"outputs": map[string]any{"token": val}}))
+	wantOutcomeNotKept(t, c, run.ReasonSecretKeyUnavailable)
+	if c.Status.Outputs != nil {
+		t.Errorf("outputs = %v, want none kept", c.Status.Outputs)
+	}
+	if _, err := e.store.Get(t.Context(), secretKey(run.SensitiveSecretName("Widget", "w", "/token"))); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("Secret of the output: %v, want none", err)
+	}
+}
+
+func TestAStoreThatFailsToKeepTheOutputsLeavesTheOutcomeUnknown(t *testing.T) {
+	t.Parallel()
+	e := newSensitiveEnv(t)
+	w := e.object("Widget", "w")
+	name := e.start(w, "run", map[string]any{"outputs": map[string]any{"token": "failed-output-value-1"}})
+	// The store refuses every value of a Secret from now on.
+	db, err := sql.Open("sqlite", filepath.Join(e.store.Workspace(), "store.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	if _, err := db.ExecContext(t.Context(), `CREATE TRIGGER refuse_values BEFORE INSERT ON secret_values
+		BEGIN SELECT RAISE(ABORT, 'injected failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	c := e.invoke(name)
+	wantOutcomeNotKept(t, c, run.ReasonOutcomeNotRecorded)
+	if _, err := e.store.Get(t.Context(), secretKey(run.SensitiveSecretName("Widget", "w", "/token"))); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("Secret of the output: %v, want none: the failed write is undone", err)
+	}
 }
