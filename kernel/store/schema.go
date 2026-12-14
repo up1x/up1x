@@ -163,4 +163,12 @@ CREATE TABLE secret_values (
 	`
 ALTER TABLE secret_values ADD COLUMN short INTEGER NOT NULL DEFAULT 0;
 `,
+
+	// The objects that go with another one and are deleted with it, such
+	// as the Secrets the kernel keeps for the sensitive values of an
+	// object.
+	`
+CREATE INDEX objects_delete_with ON objects (json_extract(record, '$.deleteWith'))
+	WHERE json_extract(record, '$.deleteWith') IS NOT NULL;
+`,
 }

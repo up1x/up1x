@@ -68,6 +68,11 @@ type Record struct {
 	// Owners are the field managers that own the parts of the declared
 	// object. Writes through apply keep them.
 	Owners Owners `json:"owners,omitzero"`
+
+	// DeleteWith is the UID of the object whose deletion deletes this one
+	// too, or empty. Delete removes such objects with the one they go with,
+	// whatever deletes it.
+	DeleteWith string `json:"deleteWith,omitzero"`
 }
 
 // Owners says which field manager owns each part of a declared object:
@@ -349,7 +354,8 @@ func (t *Tx) Update(ctx context.Context, rec Record, by *Author) (Record, error)
 }
 
 // Delete removes the object with key, its revisions, and its log if it is a
-// Run, and lets go of the blobs it refers to. The resource version must be
+// Run, and lets go of the blobs it refers to. The objects that go with it
+// (Record.DeleteWith) are deleted too. The resource version must be
 // the current one; otherwise Delete fails with ErrConflict and changes
 // nothing.
 func (t *Tx) Delete(ctx context.Context, key object.Key, resourceVersion string) error {
@@ -377,6 +383,33 @@ func (t *Tx) Delete(ctx context.Context, key object.Key, resourceVersion string)
 	}
 	if err := t.logChange(ctx, Deleted, rv, uid, key); err != nil {
 		return fmt.Errorf("delete %s: %w", describe(key), err)
+	}
+	return t.deleteWith(ctx, uid)
+}
+
+// deleteWith deletes the objects whose DeleteWith is uid.
+func (t *Tx) deleteWith(ctx context.Context, uid string) error {
+	var with []Record
+	err := eachRow(ctx, t.tx, `SELECT record FROM objects WHERE json_extract(record, '$.deleteWith') = ?
+		ORDER BY api_version, kind, namespace, name`, []any{uid}, func(rows *sql.Rows) error {
+		var data []byte
+		if err := rows.Scan(&data); err != nil {
+			return err
+		}
+		rec, err := decode(data)
+		if err != nil {
+			return err
+		}
+		with = append(with, rec)
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("find the objects that go with %s: %w", uid, err)
+	}
+	for _, rec := range with {
+		if err := t.Delete(ctx, rec.Object.Key(), rec.Object.Metadata.ResourceVersion); err != nil {
+			return err
+		}
 	}
 	return nil
 }
