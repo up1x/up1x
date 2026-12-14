@@ -509,14 +509,11 @@ func TestDoctorSuggestsRulesForCommandsWithFixedArguments(t *testing.T) {
 		t.Skip("root needs no rules")
 	}
 	w := newWorld(t)
-	// A program of the user hides nothing that is in their PATH: theirs comes
-	// last, under a name of its own.
-	bin := filepath.Join(filepath.Dir(w.repo), "bin")
-	copyFile(t, built.exec, filepath.Join(bin, "up1x-my-tool"), 0o700)
-	for i, kv := range w.env {
-		if strings.HasPrefix(kv, "PATH=") {
-			w.env[i] = "PATH=/usr/bin:/bin:" + bin
-		}
+	// The login shell of the user puts a folder of theirs into PATH.
+	home := filepath.Dir(w.repo)
+	copyFile(t, built.exec, filepath.Join(home, "bin", "up1x-my-tool"), 0o700)
+	if err := os.WriteFile(filepath.Join(home, ".profile"), []byte("PATH=/usr/bin:/bin:$HOME/bin\n"), 0o600); err != nil {
+		t.Fatal(err)
 	}
 	command := func(name, spec string) string {
 		return "\n  " + name + ": { " + spec + ", privileged: true }"
