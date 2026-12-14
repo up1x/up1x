@@ -213,7 +213,7 @@ var ErrKeptByKernel = errors.New("the kernel keeps the value of this Secret")
 // rec by a person: the kernel does not keep it, and checkKey holds.
 func checkWritable(rec store.Record, key string) error {
 	if rec.DeleteWith != "" {
-		return fmt.Errorf("Secret %s keeps a sensitive value of another object, which only the kernel writes: %w",
+		return fmt.Errorf("the Secret %s keeps a sensitive value of another object, which only the kernel writes: %w",
 			rec.Object.Metadata.Name, ErrKeptByKernel)
 	}
 	return checkKey(rec.Object, key)
