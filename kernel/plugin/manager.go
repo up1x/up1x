@@ -202,7 +202,8 @@ func (i *Instance) Process() *Process { return i.proc }
 // Initialized returns the answer of the plugin to initialize.
 func (i *Instance) Initialized() InitializeResult { return i.result }
 
-// Gone is closed once the program has exited.
+// Gone is closed once the program has exited and the Manager has recorded
+// why.
 func (i *Instance) Gone() <-chan struct{} { return i.gone }
 
 // Hold marks the instance as busy, as for a Run that is running on it,
@@ -273,7 +274,20 @@ func (m *Manager) get(ctx context.Context, key instanceKey) (*Instance, error) {
 		}
 		if i := m.live[key]; i != nil {
 			m.mu.Unlock()
-			return i, nil
+			select {
+			case <-i.proc.Done():
+			default:
+				return i, nil
+			}
+			// The program has exited: once watch has recorded why, the
+			// plugin starts again or waits out its backoff.
+			select {
+			case <-i.gone:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+			m.forget(i)
+			continue
 		}
 		if wait, ok := m.starting[key]; ok {
 			m.mu.Unlock()
@@ -469,25 +483,11 @@ func (m *Manager) watch(ctx context.Context, i *Instance) {
 	<-i.proc.Done()
 	// The program may leave children in its group; they go with it.
 	_ = i.proc.Kill()
-	// What the program wrote last is read to its end, unless something
-	// that left its group still holds its standard error.
-	select {
-	case <-i.stderrDone:
-	case <-time.After(stderrDrain):
-		_ = i.proc.Stderr.Close()
-	}
 	if err := m.opts.Store.Tx(ctx, func(tx *store.Tx) error {
 		return tx.ForgetProcess(ctx, i.proc.PID, i.proc.Start)
 	}); err != nil {
 		m.opts.Logger.WarnContext(ctx, "forget plugin process", "plugin", i.spec.Name, "pid", i.proc.PID, "error", err)
 	}
-	m.mu.Lock()
-	if m.live[i.key] == i {
-		delete(m.live, i.key)
-	}
-	delete(m.retired, i)
-	m.mu.Unlock()
-
 	i.mu.Lock()
 	fault, ending := i.fault, i.ending
 	i.mu.Unlock()
@@ -507,10 +507,30 @@ func (m *Manager) watch(ctx context.Context, i *Instance) {
 		m.opts.Logger.WarnContext(ctx, "plugin stopped", "plugin", i.spec.Name, "pid", i.proc.PID, "reason", fault)
 		m.fault(ctx, i.spec.Name, fault, i.started)
 	}
+	// Only now may another instance start: the backoff is known.
+	m.forget(i)
 	close(i.gone)
 	if fault != "" && m.opts.Lost != nil {
 		m.opts.Lost(i)
 	}
+	// What the program wrote last is read to its end, unless something
+	// that left its group still holds its standard error. Nothing but the
+	// log waits for it.
+	select {
+	case <-i.stderrDone:
+	case <-time.After(stderrDrain):
+		_ = i.proc.Stderr.Close()
+	}
+}
+
+// forget drops i, whose program has exited.
+func (m *Manager) forget(i *Instance) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.live[i.key] == i {
+		delete(m.live, i.key)
+	}
+	delete(m.retired, i)
 }
 
 // fault records that an instance of name stopped for a fault, and when the

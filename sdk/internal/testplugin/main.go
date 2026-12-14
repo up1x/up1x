@@ -21,7 +21,9 @@
 //	succeed     outputs inputs.outputs, or {"ok": true}
 //	fail        fails with inputs.code, inputs.reason and inputs.retryable
 //	crash       exits at once with status 2; with inputs.untilAttempt n only
-//	            while the attempt is below n, and succeeds after
+//	            while the attempt is below n, and succeeds after; with
+//	            inputs.orphan it first starts a process that leaves its group
+//	            and holds its stderr for 5s
 //	hang        waits until cancelled
 //	bignumber   outputs {"n": 9007199254740993}
 //	log         writes inputs.lines to stdout and stderr through run/log
@@ -89,8 +91,10 @@ import (
 	"maps"
 	"net/url"
 	"os"
+	"os/exec"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/up1x/up1x/sdk"
@@ -279,6 +283,14 @@ func crash(r *sdk.Request) *sdk.Result {
 		until, _ = n.Int64()
 	}
 	if until == 0 || int64(r.Attempt) < until {
+		if r.Inputs["orphan"] == true {
+			c := exec.CommandContext(context.Background(), "sleep", "5")
+			c.Stderr = os.Stderr
+			c.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+			if err := c.Start(); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+			}
+		}
 		os.Exit(2)
 	}
 	return &sdk.Result{Outputs: map[string]any{"attempt": json.Number(fmt.Sprint(r.Attempt))}}

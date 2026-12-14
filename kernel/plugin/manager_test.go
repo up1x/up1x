@@ -370,6 +370,24 @@ func TestCrashedPluginRestartsWithBackoff(t *testing.T) {
 	}
 }
 
+func TestACrashedInstanceWhoseChildHoldsItsStderrIsNotGivenOut(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, envOptions{})
+	i := e.get()
+	if _, err := invoke(t.Context(), i, map[string]any{"do": "crash", "orphan": true}); err == nil {
+		t.Fatal("invoke of a crash succeeded")
+	}
+	<-i.Process().Done()
+	again, err := e.m.Get(t.Context(), "widgets")
+	if _, ok := errors.AsType[*plugin.BackoffError](err); !ok {
+		t.Fatalf("Get after the crash = %p, %v, want a BackoffError, not the instance %p that exited", again, err, i)
+	}
+	e.clock.Add(plugin.DefaultBackoff)
+	if _, err := invoke(t.Context(), e.get(), map[string]any{"do": "succeed"}); err != nil {
+		t.Errorf("new instance: %v", err)
+	}
+}
+
 // Not parallel: it counts the open files of the whole process.
 func TestAnInstanceThatCannotBeRecordedLeavesNoOpenFile(t *testing.T) {
 	// The garbage collector closes files that nothing refers to.
