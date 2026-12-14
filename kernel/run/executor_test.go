@@ -809,6 +809,19 @@ type routes struct {
 	*plugin.Manager
 	mu   sync.Mutex
 	root int
+	// refuse, when set, is why no instance but the one that keeps root
+	// starts.
+	refuse error
+}
+
+func (r *routes) Get(ctx context.Context, name string) (*plugin.Instance, error) {
+	r.mu.Lock()
+	err := r.refuse
+	r.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	return r.Manager.Get(ctx, name)
 }
 
 func (r *routes) GetRoot(ctx context.Context, name string) (*plugin.Instance, error) {
