@@ -53,7 +53,11 @@
 //	savedplan   runs a saved plan: its dry run returns the content of the
 //	            file inputs.file as the planRef, and the content of the
 //	            file inputs.blob, when set, as a sensitive blob of the
-//	            plan. The action reads approvedPlan with blob/get and fails
+//	            plan, and inputs.plain as a blob not marked sensitive. It
+//	            first writes the file inputs.wait plus ".started" and waits
+//	            for the file inputs.wait, even when cancelled, and masks inputs.mask,
+//	            when set, and warns when it got approvedPlan. The action
+//	            reads approvedPlan with blob/get and fails
 //	            with CodeStale, reason PlanChanged, when the file no longer
 //	            holds it; otherwise it outputs {"sha256": hex of what it
 //	            read, "digest": approvedPlan}, and {"read": code} for
@@ -108,7 +112,7 @@ func run() int {
 				case "secret":
 					return planSecret(ctx, r)
 				case "savedplan":
-					return planSaved(r)
+					return planSaved(ctx, r)
 				}
 				return sdk.Plan{"changes": []any{map[string]any{"target": "widgets/w", "op": "update", "summary": "change w"}}}, nil
 			})
@@ -556,7 +560,21 @@ func ask(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
 
 // planSaved returns the plan of savedplan: the content of inputs.file as
 // its planRef, and the content of inputs.blob as a sensitive blob.
-func planSaved(r *sdk.Request) (sdk.Plan, error) {
+func planSaved(ctx context.Context, r *sdk.Request) (sdk.Plan, error) {
+	if wait, ok := r.Inputs["wait"].(string); ok {
+		if err := os.WriteFile(wait+".started", nil, 0o600); err != nil {
+			return nil, err
+		}
+		// It plans on even when cancelled.
+		if _, err := waitFor(context.WithoutCancel(ctx), wait); err != nil {
+			return nil, err
+		}
+	}
+	if mask, ok := r.Inputs["mask"].(string); ok {
+		if err := r.Mask(ctx, mask); err != nil {
+			return nil, err
+		}
+	}
 	file, _ := r.Inputs["file"].(string)
 	content, err := os.ReadFile(file) //nolint:gosec // the file the test names
 	if err != nil {
@@ -572,6 +590,13 @@ func planSaved(r *sdk.Request) (sdk.Plan, error) {
 			return nil, err
 		}
 		plan["blobs"] = []any{sdk.PlanBlob(b, true)}
+	}
+	if plain, ok := r.Inputs["plain"].(string); ok {
+		blobs, _ := plan["blobs"].([]any)
+		plan["blobs"] = append(blobs, sdk.PlanBlob([]byte(plain), false))
+	}
+	if r.ApprovedPlan != "" {
+		plan["warnings"] = []any{"got approvedPlan " + r.ApprovedPlan}
 	}
 	return plan, nil
 }

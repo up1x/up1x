@@ -18,6 +18,7 @@ import (
 	"github.com/up1x/up1x/kernel/kinds"
 	"github.com/up1x/up1x/kernel/principal"
 	"github.com/up1x/up1x/kernel/run"
+	"github.com/up1x/up1x/kernel/secret"
 	"github.com/up1x/up1x/kernel/store"
 )
 
@@ -96,8 +97,9 @@ func TestAPlanRefIsKeptSealedAndOnlyItsDigestIsShown(t *testing.T) {
 	if len(blobs) != 1 || blobs[0].(map[string]any)["data"] != nil || blobs[0].(map[string]any)["sensitive"] != true {
 		t.Errorf("blobs = %v, want one sensitive blob without its content", blobs)
 	}
-	// What a surface reads of the Input holds no content of the blobs.
-	shown, err := json.Marshal(in.Record.Object)
+	// What a surface reads of the Input and the Run holds no content of
+	// the blobs.
+	shown, err := json.Marshal([]any{in.Record.Object, e.get(name).Record.Object})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -192,5 +194,151 @@ func TestADryRunKeepsOnlyTheAddressOfItsPlanRef(t *testing.T) {
 	}
 	if bytes.Contains(e.storeBytes(), []byte("hunter2")) {
 		t.Error("the store holds the plan of a dry run in the clear")
+	}
+	shown, err := json.Marshal(c.Record.Object)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(shown, []byte("hunter2")) || bytes.Contains(shown, []byte(base64.StdEncoding.EncodeToString([]byte(savedPlan)))) {
+		t.Error("the Run shows the content of its planRef")
+	}
+}
+
+// planFile writes content to a file of its own and returns its path.
+func planFile(t *testing.T, content string) string {
+	t.Helper()
+	file := filepath.Join(t.TempDir(), "plan")
+	if err := os.WriteFile(file, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return file
+}
+
+// wantNoSensitiveBlob fails unless the Run named name keeps no sensitive
+// blob with the digest of content.
+func (e *execEnv) wantNoSensitiveBlob(name, content string) {
+	e.t.Helper()
+	uid := e.get(name).Record.Object.Metadata.UID
+	d := secret.BlobDigest([]byte(content)).Digest
+	if _, _, err := e.store.SensitiveBlob(e.t.Context(), uid, d); !errors.Is(err, store.ErrNotFound) {
+		e.t.Errorf("run %s keeps the sensitive blob %s: %v", name, d, err)
+	}
+}
+
+func TestARunThatEndsWhileItsPluginPlansKeepsNothingOfThePlan(t *testing.T) {
+	e := newExecEnv(t)
+	e.start()
+	wait := filepath.Join(t.TempDir(), "go")
+	name := e.submit(e.machine("m1", ""), "diffed", runOptions{inputs: map[string]any{
+		"do": "savedplan", "file": planFile(t, savedPlan), "wait": wait,
+	}})
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if _, err := os.Stat(wait + ".started"); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the plugin was never asked for a plan")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	// The Run ends while the plugin plans; the plugin plans on.
+	if err := e.store.Tx(t.Context(), func(tx *store.Tx) error {
+		c, err := run.Get(t.Context(), tx, name)
+		if err != nil {
+			return err
+		}
+		if err := c.Advance(run.Cancel, "", "cancelled", time.Now()); err != nil {
+			return err
+		}
+		return c.Save(t.Context(), tx)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(wait, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e.awaitIdle()
+	e.awaitPhase(name, kinds.PhaseCancelled)
+	e.wantNoSensitiveBlob(name, savedPlan)
+}
+
+func TestTheSensitiveBlobsOfARunGoWhenItIsCancelled(t *testing.T) {
+	e := newExecEnv(t)
+	e.start()
+	name, _ := savedPlanRun(t, e, "m1", savedPlan, nil)
+	uid := e.get(name).Record.Object.Metadata.UID
+	digest := run.ApprovedPlanDigest(e.input(name + "-0").Spec.Plan)
+	if _, _, err := e.store.SensitiveBlob(t.Context(), uid, digest); err != nil {
+		t.Fatalf("the planRef of a Run awaiting approval: %v", err)
+	}
+	if _, err := e.executor.Cancel(t.Context(), name); err != nil {
+		t.Fatal(err)
+	}
+	e.awaitPhase(name, kinds.PhaseCancelled)
+	e.wantNoSensitiveBlob(name, savedPlan)
+}
+
+func TestABlobNotMarkedSensitiveThatHoldsASecretIsKeptSealed(t *testing.T) {
+	e := newExecEnv(t)
+	e.start()
+	const token = "tok-plan-0123456789"
+	holding := "user=budi token=" + token
+	name, _ := savedPlanRun(t, e, "m1", savedPlan, map[string]any{"mask": token, "plain": holding})
+	uid := e.get(name).Record.Object.Metadata.UID
+	blobs, _ := e.input(name + "-0").Spec.Plan["blobs"].([]any)
+	if len(blobs) != 1 {
+		t.Fatalf("blobs = %v", blobs)
+	}
+	b := blobs[0].(map[string]any)
+	want := secret.BlobDigest([]byte(holding))
+	if b["digest"] != want.Digest || b["sensitive"] != true {
+		t.Errorf("blob = %v, want %s kept sensitive, with the digest of what the plugin gave", b, want.Digest)
+	}
+	if _, _, err := e.store.SensitiveBlob(t.Context(), uid, want.Digest); err != nil {
+		t.Errorf("the blob is not sealed: %v", err)
+	}
+	if _, ok, err := e.store.HasBlobRef(t.Context(), uid, want.Digest); err != nil || ok {
+		t.Errorf("the blob is also a plain blob: %v, %v", ok, err)
+	}
+	if _, err := e.store.GetBlob(t.Context(), want.Digest, 0, 0); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("the store keeps the blob in the clear: %v", err)
+	}
+}
+
+func TestABlobWithoutSecretsIsAPlainBlobOfTheRun(t *testing.T) {
+	e := newExecEnv(t)
+	e.start()
+	name, _ := savedPlanRun(t, e, "m1", savedPlan, map[string]any{"plain": "just a note"})
+	uid := e.get(name).Record.Object.Metadata.UID
+	d := secret.BlobDigest([]byte("just a note")).Digest
+	if _, ok, err := e.store.HasBlobRef(t.Context(), uid, d); err != nil || !ok {
+		t.Errorf("the plain blob is not a blob of the Run: %v, %v", ok, err)
+	}
+}
+
+func TestAnEmptyPlanRefIsReadAsEmpty(t *testing.T) {
+	e := newExecEnv(t)
+	e.start()
+	name, _ := savedPlanRun(t, e, "m1", "", nil)
+	e.approve(name)
+	c := e.awaitPhase(name, kinds.PhaseSucceeded)
+	if sum := sha256.Sum256(nil); c.Status.Outputs["sha256"] != hex.EncodeToString(sum[:]) {
+		t.Errorf("outputs = %v, want the empty plan", c.Status.Outputs)
+	}
+}
+
+func TestADryRunNeverCarriesAnApprovedPlan(t *testing.T) {
+	e := newExecEnv(t)
+	e.start()
+	name, _ := savedPlanRun(t, e, "m1", savedPlan, nil)
+	if w := e.input(name + "-0").Spec.Plan["warnings"]; w != nil {
+		t.Errorf("the dry run for the approval got %v", w)
+	}
+	e.approve(name)
+	e.awaitPhase(name, kinds.PhaseSucceeded)
+	dry := e.submit(e.machine("m2", ""), "diffed", runOptions{dryRun: true, inputs: map[string]any{"do": "savedplan", "file": planFile(t, savedPlan)}})
+	if w := e.awaitPhase(dry, kinds.PhaseSucceeded).Status.Plan["warnings"]; w != nil {
+		t.Errorf("the dry run got %v", w)
 	}
 }
