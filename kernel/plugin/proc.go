@@ -19,6 +19,11 @@ var errNoProcess = errors.New("no such process")
 // [-no-new-privs] [-run-as uid:gid] -- program. See RunWrapper.
 const WrapperCommand = "__plugin-exec"
 
+// ExitDropFailed is the exit code of the wrapper when it could not drop
+// root for the program, or the program could not use its HOME or TMPDIR as
+// the user it runs as. The program never ran.
+const ExitDropFailed = 121
+
 const wrapperUsage = "usage: up1x " + WrapperCommand + " [-no-new-privs] [-run-as uid:gid] -- program"
 
 // RunWrapper is the hidden command that starts a plugin program. It sets the
@@ -62,12 +67,16 @@ func RunWrapper(args []string) int {
 	if uid != 0 {
 		if err := dropRoot(uid, gid); err != nil {
 			fmt.Fprintln(os.Stderr, "drop root:", err)
-			return 1
+			return ExitDropFailed
 		}
 	}
 	if noNewPrivs {
 		if err := setNoNewPrivs(); err != nil {
 			fmt.Fprintln(os.Stderr, "set no_new_privs:", err)
+			if uid != 0 {
+				// no_new_privs is part of dropping root.
+				return ExitDropFailed
+			}
 			return 1
 		}
 	}
@@ -75,7 +84,7 @@ func RunWrapper(args []string) int {
 		for _, name := range []string{"HOME", "TMPDIR"} {
 			if err := unix.Access(os.Getenv(name), unix.W_OK|unix.X_OK); err != nil {
 				fmt.Fprintf(os.Stderr, "the plugin cannot use its %s %s: %v\n", name, os.Getenv(name), err)
-				return 1
+				return ExitDropFailed
 			}
 		}
 	}

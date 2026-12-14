@@ -17,6 +17,10 @@ import (
 // minimalPath is the PATH of a plugin without the host-env permission.
 const minimalPath = "/usr/bin:/bin:/usr/sbin:/sbin"
 
+// ownVars are the variables that a program that runs as the runAs user
+// gets from the kernel alone, whatever env.allow names.
+var ownVars = []string{"HOME", "TMPDIR", "USER"}
+
 // The permissions the Launcher reads.
 const (
 	PermissionHostEnv    = "host-env"
@@ -90,7 +94,11 @@ type Process struct {
 
 	Stdin  io.WriteCloser
 	Stdout io.ReadCloser
+	// Stderr is open until whoever reads it closes it, after its end.
 	Stderr io.ReadCloser
+
+	// dropped reports that the wrapper drops root for the program.
+	dropped bool
 
 	cmd  *exec.Cmd
 	done chan struct{}
@@ -102,28 +110,18 @@ type Process struct {
 func (l *Launcher) DropsPrivileges() bool { return l.opts.RunAs != "" }
 
 // Start starts p. The program runs until it exits or is killed; ctx only
-// bounds the start. A program that should run as the runAs user and
-// cannot returns a *DropError, having started nothing.
+// bounds the start. In a kernel that runs as root, a program that someone
+// other than root could change returns an *UnsafeProgramError, and one
+// that should run as the runAs user and cannot a *DropError, having
+// started nothing.
 func (l *Launcher) Start(ctx context.Context, p Program) (*Process, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	privileged := slices.Contains(p.Permissions, PermissionPrivileged)
-	var cred *Credential
-	switch {
-	case l.opts.RunAs != "" && p.Root:
-		if !privileged {
-			return nil, fmt.Errorf("start plugin %s as root: it does not have the permission %s", p.Plugin, PermissionPrivileged)
-		}
-	case l.opts.RunAs != "":
-		c, err := LookupRunAs(l.opts.RunAs)
-		if err == nil {
-			err = checkExecutable(p.Path, c)
-		}
-		if err != nil {
-			return nil, &DropError{Plugin: p.Plugin, RunAs: l.opts.RunAs, Err: err}
-		}
-		cred = &c
+	cred, err := l.checkRoot(&p, privileged)
+	if err != nil {
+		return nil, err
 	}
 	noNewPrivs := noNewPrivsSupported && (!privileged || cred != nil)
 	if (noNewPrivs || cred != nil) && l.opts.Wrapper == "" {
@@ -132,6 +130,13 @@ func (l *Launcher) Start(ctx context.Context, p Program) (*Process, error) {
 	home, tmp, cleanup, err := l.stateDirs(p, cred)
 	if err != nil {
 		return nil, fmt.Errorf("start plugin %s: %w", p.Plugin, err)
+	}
+	if cred != nil {
+		for _, d := range []struct{ name, path string }{{"HOME", home}, {"TMPDIR", tmp}} {
+			if err := checkReachable(d.path, d.name, *cred); err != nil {
+				return nil, errors.Join(&DropError{Plugin: p.Plugin, RunAs: l.opts.RunAs, Err: err}, os.RemoveAll(cleanup))
+			}
+		}
 	}
 	env, forwarded := l.env(p, home, tmp, cred)
 	name, args := p.Path, []string(nil)
@@ -154,7 +159,36 @@ func (l *Launcher) Start(ctx context.Context, p Program) (*Process, error) {
 		return nil, err
 	}
 	proc.Forwarded = forwarded
+	proc.dropped = cred != nil
 	return proc, nil
+}
+
+// checkRoot checks, in a kernel that runs as root, that p may be started,
+// replaces its path with its real path, and returns the user it runs as,
+// or nil for the instance that keeps root. Elsewhere it does nothing.
+func (l *Launcher) checkRoot(p *Program, privileged bool) (*Credential, error) {
+	if l.opts.RunAs == "" {
+		return nil, nil
+	}
+	if p.Root && !privileged {
+		return nil, fmt.Errorf("start plugin %s as root: it does not have the permission %s", p.Plugin, PermissionPrivileged)
+	}
+	resolved, err := safeProgram(p.Path)
+	if err != nil {
+		return nil, &UnsafeProgramError{Plugin: p.Plugin, Err: err}
+	}
+	p.Path = resolved
+	if p.Root {
+		return nil, nil
+	}
+	c, err := LookupRunAs(l.opts.RunAs)
+	if err == nil {
+		err = checkReachable(p.Path, "program", c)
+	}
+	if err != nil {
+		return nil, &DropError{Plugin: p.Plugin, RunAs: l.opts.RunAs, Err: err}
+	}
+	return &c, nil
 }
 
 // exec starts the program name with args and env for p. cleanup, when not
@@ -173,17 +207,29 @@ func (l *Launcher) exec(ctx context.Context, p Program, name string, args, env [
 	if proc.Stdout, err = cmd.StdoutPipe(); err != nil {
 		return nil, fmt.Errorf("start plugin %s: %w", p.Plugin, err)
 	}
-	if proc.Stderr, err = cmd.StderrPipe(); err != nil {
+	// Unlike the pipe of StderrPipe, which Wait closes as soon as the
+	// program exits, this one is read to its end: the last words of a
+	// program that fails as it starts are not lost.
+	stderr, stderrW, err := os.Pipe()
+	if err != nil {
 		return nil, fmt.Errorf("start plugin %s: %w", p.Plugin, err)
 	}
-	if err := cmd.Start(); err != nil {
+	cmd.Stderr = stderrW
+	err = cmd.Start()
+	if cerr := stderrW.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		_ = stderr.Close()
 		return nil, fmt.Errorf("start plugin %s: %w", p.Plugin, err)
 	}
+	proc.Stderr = stderr
 	proc.PID = cmd.Process.Pid
 	proc.Start, err = processStart(proc.PID)
 	if err != nil {
 		_ = proc.Kill()
 		_ = cmd.Wait()
+		_ = stderr.Close()
 		return nil, fmt.Errorf("start plugin %s: %w", p.Plugin, err)
 	}
 	go func() {
@@ -236,6 +282,11 @@ func (l *Launcher) env(p Program, home, tmp string, cred *Credential) (env, forw
 	if slices.Contains(p.Permissions, PermissionHostEnv) {
 		h := l.opts.Host
 		for _, name := range slices.Sorted(maps.Keys(h.Allowed)) {
+			// A program that runs as cred keeps the folders and the name
+			// that are its own: those of the user are of no use to it.
+			if cred != nil && slices.Contains(ownVars, name) {
+				continue
+			}
 			vars[name] = h.Allowed[name]
 			forwarded = append(forwarded, name)
 		}
@@ -269,6 +320,16 @@ func (p *Process) Kill() error {
 		return fmt.Errorf("kill plugin process %d: %w", p.PID, err)
 	}
 	return nil
+}
+
+// dropFailed reports, once the program has exited, whether the wrapper
+// could not drop root for it.
+func (p *Process) dropFailed() bool {
+	if !p.dropped {
+		return false
+	}
+	ee, ok := errors.AsType[*exec.ExitError](p.Err())
+	return ok && ee.ExitCode() == ExitDropFailed
 }
 
 // Done is closed once the program has exited and been reaped.

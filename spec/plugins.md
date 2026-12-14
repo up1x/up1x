@@ -22,10 +22,27 @@ through a hidden command of the `up1x` program itself, which:
 - then replaces itself with the program, which keeps its PID, start time
   and process group.
 
-The kernel checks, before it starts the program as `runAs`, that `runAs`
-is a user other than root, and that the program and every folder above it
-let `runAs` execute or pass through them by their modes, since a plugin
-may run its own program again.
+A kernel that runs as root checks, before it starts a program:
+
+- that only root may change it: the real path of the program, with every
+  symbolic link resolved, and every folder from it up to `/`, belong to
+  root, and none may be written by group or others, except a folder with
+  the sticky bit, such as `/tmp`. The program then starts by that real
+  path. Otherwise nothing starts, and a Run that needs the plugin fails
+  with `PluginNotStarted`;
+- for a program that runs as `runAs`, that `runAs` is a user other than
+  root whose primary group is not root, and that the program, its `HOME`
+  and its `TMPDIR`, and every folder above them, let `runAs` execute or
+  pass through them by their modes, since a plugin may run its own program
+  again. Otherwise nothing starts, and a Run that needs the plugin fails
+  with `PrivilegeDropFailed`.
+
+When the hidden command cannot drop root, set `no_new_privs` for `runAs`,
+or let `runAs` use its `HOME` and `TMPDIR`, it exits with the code 121
+before the program runs, and its last line on standard error says why. The
+kernel takes that, too, as `PrivilegeDropFailed`. Neither case is a fault
+of the plugin: a later call tries again at once, without the wait after a
+fault.
 
 The working folder of the program is the folder of its `plugin.entry`.
 
@@ -48,10 +65,12 @@ each Run the plugin serves (`status.forwardedEnv`, see
 [`runs.md`](runs.md)).
 
 A plugin that runs as `runAs` cannot reach the folders of the kernel. Its
-`HOME` and `TMPDIR` are in a folder of its own, which `runAs` owns, made
-in the temporary folder of the kernel when the program starts and removed
-when it exits. With `host-env` it keeps that `HOME`, and its `USER` is the
-name of `runAs`; neither is recorded as forwarded.
+`HOME` and `TMPDIR` are `home` and `tmp`, which `runAs` owns, in a folder
+of its own that root keeps with mode `0711`, made in the temporary folder
+of the kernel when the program starts and removed with all it holds when
+the program exits. With `host-env` it keeps that `HOME` and `TMPDIR`, and
+its `USER` is the name of `runAs`, even when `env.allow` names `HOME`,
+`TMPDIR` or `USER`; none of them is recorded as forwarded.
 
 ## Running a program as root
 
@@ -129,9 +148,11 @@ instance serves many calls at once.
 
 In a kernel that runs as root, a plugin with the permission `privileged`
 may have a second instance, which keeps root and serves only executing
-Runs with `privilege: root` ([`runs.md`](runs.md#privilege)). The instance
-that runs as `runAs` serves every other call, calls outside a Run and the
-plans of Runs with `privilege: root` among them. Each instance lives and
+Runs with `privilege: root` ([`runs.md`](runs.md#privilege)), their dry
+runs, and the plans that their approvals bind, so that the plan an
+approval binds comes from the instance that runs the action. The instance
+that runs as `runAs` serves every other call, calls outside a Run among
+them. Each instance lives and
 stops as the table says; a fault of either delays both. A plugin without
 `privileged` has no instance that keeps root.
 

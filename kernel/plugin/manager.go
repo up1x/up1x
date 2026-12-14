@@ -6,6 +6,7 @@ import (
 	"encoding/json/jsontext"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"slices"
 	"strings"
@@ -28,6 +29,9 @@ const (
 	DefaultStableAfter    = 10 * time.Minute
 	// healthFailures failed health checks in a row stop an instance.
 	healthFailures = 3
+	// stderrDrain is how long the standard error of a program that exited
+	// is read before it is closed.
+	stderrDrain = time.Second
 )
 
 // Spec is what the kernel knows of a plugin before it starts it.
@@ -169,7 +173,13 @@ type Instance struct {
 	checking    bool
 	ending      bool   // shutdown was sent or the instance was killed
 	fault       string // why the instance was killed for a fault
+	ready       bool   // the handshake succeeded
+	lastStderr  string // the last line the program wrote to stderr
 	gone        chan struct{}
+	stderrDone  chan struct{}
+	// dropFailed is set, before gone is closed, when the wrapper could not
+	// drop root for the program.
+	dropFailed bool
 }
 
 type instanceCtxKey struct{}
@@ -318,9 +328,10 @@ func (m *Manager) start(ctx context.Context, key instanceKey) (*Instance, error)
 		return nil, fmt.Errorf("start plugin %s: no such plugin", name)
 	}
 	proc, err := m.opts.Launcher.Start(ctx, Program{Plugin: name, Path: spec.Program, Permissions: spec.Permissions, Root: key.root})
-	if _, ok := errors.AsType[*DropError](err); ok {
-		// The runAs user is the kernel's to fix, not a fault of the
-		// plugin: the next call tries again at once.
+	if notStartable(err) {
+		// The runAs user and the program are the kernel's and the user's
+		// to fix, not a fault of the plugin: the next call tries again at
+		// once.
 		return nil, err
 	}
 	if err != nil {
@@ -335,7 +346,10 @@ func (m *Manager) start(ctx context.Context, key instanceKey) (*Instance, error)
 		<-proc.Done()
 		return nil, fmt.Errorf("start plugin %s: %w", name, err)
 	}
-	i := &Instance{m: m, spec: spec, key: key, proc: proc, started: now, lastUsed: now, lastHealth: now, gone: make(chan struct{})}
+	i := &Instance{
+		m: m, spec: spec, key: key, proc: proc, started: now, lastUsed: now, lastHealth: now,
+		gone: make(chan struct{}), stderrDone: make(chan struct{}),
+	}
 	i.conn = jsonrpc.New(proc.Stdout, proc.Stdin, jsonrpc.Options{
 		Handler: jsonrpc.HandlerFunc(func(ctx context.Context, method string, params jsontext.Value) (any, error) {
 			if m.opts.Handler == nil {
@@ -360,8 +374,21 @@ func (m *Manager) start(ctx context.Context, key instanceKey) (*Instance, error)
 	if err := m.handshake(ctx, i); err != nil {
 		i.Kill(err.Error())
 		<-i.gone
+		if i.dropFailed {
+			<-i.stderrDone
+			i.mu.Lock()
+			why := i.lastStderr
+			i.mu.Unlock()
+			if why == "" {
+				why = "the wrapper could not drop root"
+			}
+			return nil, &DropError{Plugin: name, RunAs: m.opts.Launcher.opts.RunAs, Err: errors.New(why)}
+		}
 		return nil, fmt.Errorf("start plugin %s: %w", name, err)
 	}
+	i.mu.Lock()
+	i.ready = true
+	i.mu.Unlock()
 	if err := updateStatus(ctx, m.opts.Store, name, func(st *kinds.PluginStatus) {
 		st.Conditions = setCondition(st.Conditions, object.Condition{Type: kinds.ConditionReady, Status: object.ConditionTrue, Reason: "Started"}, now)
 		st.ProtocolVersion = i.result.ProtocolVersion
@@ -439,11 +466,19 @@ func hasKind(names []string, kind string) bool {
 }
 
 func (m *Manager) logStderr(i *Instance) {
+	defer close(i.stderrDone)
 	sc := bufio.NewScanner(i.proc.Stderr)
 	sc.Buffer(make([]byte, 4096), 64<<10)
 	for sc.Scan() {
+		i.mu.Lock()
+		i.lastStderr = sc.Text()
+		i.mu.Unlock()
 		m.opts.Logger.InfoContext(context.Background(), "plugin stderr", "plugin", i.spec.Name, "pid", i.proc.PID, "line", sc.Text())
 	}
+	// A line too long to log still must not stop the program, which would
+	// block once the pipe is full.
+	_, _ = io.Copy(io.Discard, i.proc.Stderr)
+	_ = i.proc.Stderr.Close()
 }
 
 // watch waits for the program of i to exit and forgets the instance.
@@ -451,6 +486,13 @@ func (m *Manager) watch(ctx context.Context, i *Instance) {
 	<-i.proc.Done()
 	// The program may leave children in its group; they go with it.
 	_ = i.proc.Kill()
+	// What the program wrote last is read to its end, unless something
+	// that left its group still holds its standard error.
+	select {
+	case <-i.stderrDone:
+	case <-time.After(stderrDrain):
+		_ = i.proc.Stderr.Close()
+	}
 	if err := m.opts.Store.Tx(ctx, func(tx *store.Tx) error {
 		return tx.ForgetProcess(ctx, i.proc.PID, i.proc.Start)
 	}); err != nil {
@@ -464,13 +506,20 @@ func (m *Manager) watch(ctx context.Context, i *Instance) {
 	m.mu.Unlock()
 
 	i.mu.Lock()
-	fault, ending := i.fault, i.ending
+	fault, ending, ready := i.fault, i.ending, i.ready
 	i.mu.Unlock()
 	if !ending {
 		fault = "plugin exited"
 		if err := i.proc.Err(); err != nil {
 			fault = "plugin exited: " + err.Error()
 		}
+	}
+	if !ready && i.proc.dropFailed() {
+		// The wrapper could not drop root before the program ran: the
+		// kernel's to fix, not a fault of the plugin.
+		m.opts.Logger.WarnContext(ctx, "plugin not started: root could not be dropped", "plugin", i.spec.Name, "pid", i.proc.PID)
+		fault = ""
+		i.dropFailed = true
 	}
 	if fault != "" {
 		m.opts.Logger.WarnContext(ctx, "plugin stopped", "plugin", i.spec.Name, "pid", i.proc.PID, "reason", fault)
@@ -680,4 +729,13 @@ func KillLeftovers(ctx context.Context, s *store.Store, wait time.Duration) (kil
 		}
 	}
 	return killed, nil
+}
+
+// notStartable reports whether err, from Launcher.Start, says that the
+// plugin cannot be started as the kernel is set up, which is no fault of
+// the plugin.
+func notStartable(err error) bool {
+	_, drop := errors.AsType[*DropError](err)
+	_, unsafe := errors.AsType[*UnsafeProgramError](err)
+	return drop || unsafe
 }

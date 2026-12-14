@@ -1,9 +1,11 @@
 package plugin_test
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -50,7 +52,12 @@ func status(t *testing.T, i *plugin.Instance) map[string]string {
 
 func TestRootKernelRunsPluginsAsRunAs(t *testing.T) {
 	t.Parallel()
-	e := rootEnv(t, envOptions{runAs: "nobody", perms: []string{plugin.PermissionPrivileged, plugin.PermissionHostEnv}, host: plugin.HostEnv{Home: "/root", User: "root", Path: "/usr/bin:/bin"}})
+	// env.allow may name variables that the kernel sets itself for an
+	// instance that runs as runAs; they do not reach it.
+	host := plugin.HostEnv{Home: "/root", User: "root", Path: "/usr/bin:/bin", Allowed: map[string]string{
+		"HOME": "/root", "TMPDIR": "/root/tmp", "USER": "root", "FOO": "bar",
+	}}
+	e := rootEnv(t, envOptions{runAs: "nobody", perms: []string{plugin.PermissionPrivileged, plugin.PermissionHostEnv}, host: host})
 	i := e.get()
 	st := status(t, i)
 	want := map[string]string{"Uid": "65534 65534 65534 65534", "Gid": "65534 65534 65534 65534", "Groups": "", "CapPrm": "0000000000000000", "CapEff": "0000000000000000", "CapAmb": "0000000000000000", "NoNewPrivs": "1"}
@@ -61,14 +68,27 @@ func TestRootKernelRunsPluginsAsRunAs(t *testing.T) {
 	}
 	env := envOf(t, i)
 	home, _ := env["HOME"].(string)
-	if env["USER"] != "nobody" || home == "/root" || env["PATH"] != "/usr/bin:/bin" {
-		t.Errorf("env = %v, want the PATH of the user, USER nobody and a HOME of its own", env)
+	tmp, _ := env["TMPDIR"].(string)
+	if env["USER"] != "nobody" || env["PATH"] != "/usr/bin:/bin" || env["FOO"] != "bar" ||
+		filepath.Dir(home) != filepath.Dir(tmp) || filepath.Base(home) != "home" || filepath.Base(tmp) != "tmp" {
+		t.Errorf("env = %v, want the PATH and FOO of the user, USER nobody and a HOME and TMPDIR of its own", env)
 	}
-	if err := os.WriteFile(filepath.Join(home, "probe"), nil, 0o600); err != nil {
-		t.Fatal(err)
+	if f := i.Process().Forwarded; strings.Join(f, ",") != "FOO,PATH" {
+		t.Errorf("forwarded = %v, want FOO and PATH only", f)
 	}
-	if info, err := os.Stat(home); err != nil || info.Sys().(*syscall.Stat_t).Uid != 65534 {
-		t.Errorf("HOME %s is not nobody's: %v", home, err)
+	// Root keeps the folder of the instance, which nobody may only pass
+	// through, and nobody owns its HOME and TMPDIR.
+	for p, want := range map[string]struct {
+		uid  uint32
+		mode os.FileMode
+	}{filepath.Dir(home): {0, 0o711}, home: {65534, 0o700}, tmp: {65534, 0o700}} {
+		info, err := os.Stat(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if uid := info.Sys().(*syscall.Stat_t).Uid; uid != want.uid || info.Mode().Perm() != want.mode {
+			t.Errorf("%s: owner %d, mode %04o, want %d and %04o", p, uid, info.Mode().Perm(), want.uid, want.mode)
+		}
 	}
 
 	root, err := e.m.GetRoot(t.Context(), "widgets")
@@ -144,5 +164,119 @@ func TestRootKernelRefusesARunAsThatCannotBeUsed(t *testing.T) {
 				t.Errorf("Get = %v", err)
 			}
 		})
+	}
+}
+
+func TestRootKernelStartsOnlyProgramsThatOnlyRootChanges(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		// change makes the program of e unsafe, or not, and returns the
+		// path the plugin names, and what the error says, if any.
+		change func(t *testing.T, program string) (path, want string)
+	}{
+		{"program written by its group", func(t *testing.T, p string) (string, string) {
+			chmod(t, p, 0o775)
+			return p, p + ", mode 0775, may be written by group or others"
+		}},
+		{"program written by others", func(t *testing.T, p string) (string, string) {
+			chmod(t, p, 0o757)
+			return p, "may be written by group or others"
+		}},
+		{"program of another user", func(t *testing.T, p string) (string, string) {
+			if err := os.Chown(p, 65534, 65534); err != nil {
+				t.Fatal(err)
+			}
+			return p, p + " belongs to user 65534, not root"
+		}},
+		{"folder written by others", func(t *testing.T, p string) (string, string) {
+			chmod(t, filepath.Dir(p), 0o777)
+			return p, filepath.Dir(p) + ", mode 0777, may be written by group or others"
+		}},
+		{"sticky folder written by others", func(t *testing.T, p string) (string, string) {
+			chmod(t, filepath.Dir(p), 0o777|os.ModeSticky)
+			return p, ""
+		}},
+		{"link to a safe program", func(t *testing.T, p string) (string, string) {
+			// The link may be in a folder that others write: the program
+			// starts by its real path.
+			dir := t.TempDir()
+			chmod(t, dir, 0o777)
+			link := filepath.Join(dir, "plugin")
+			if err := os.Symlink(p, link); err != nil {
+				t.Fatal(err)
+			}
+			return link, ""
+		}},
+		{"link to a program in a folder others write", func(t *testing.T, p string) (string, string) {
+			chmod(t, filepath.Dir(p), 0o777)
+			dir := t.TempDir()
+			chmod(t, dir, 0o711)
+			link := filepath.Join(dir, "plugin")
+			if err := os.Symlink(p, link); err != nil {
+				t.Fatal(err)
+			}
+			return link, "may be written by group or others"
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := rootEnv(t, envOptions{runAs: "nobody", perms: []string{plugin.PermissionPrivileged}})
+			var want string
+			e.spec.Program, want = tc.change(t, e.spec.Program)
+			for _, get := range []func(context.Context, string) (*plugin.Instance, error){e.m.Get, e.m.GetRoot} {
+				_, err := get(t.Context(), "widgets")
+				if want == "" {
+					if err != nil {
+						t.Errorf("start = %v, want it started", err)
+					}
+					continue
+				}
+				if _, ok := errors.AsType[*plugin.UnsafeProgramError](err); !ok || !strings.Contains(err.Error(), want) {
+					t.Errorf("start = %v, want an UnsafeProgramError saying %q", err, want)
+				}
+			}
+			if want == "" {
+				return
+			}
+			if ps, _ := e.store.Processes(t.Context()); len(ps) != 0 {
+				t.Errorf("processes = %v, want none started", ps)
+			}
+			if st := e.status(); st.RestartCount != 0 {
+				t.Errorf("status = %+v, want no fault", st)
+			}
+		})
+	}
+}
+
+func TestRootKernelTellsAFailedDropFromAFaultOfThePlugin(t *testing.T) {
+	t.Parallel()
+	// A wrapper that cannot drop root says why and exits with its code.
+	wrapper := filepath.Join(t.TempDir(), "wrapper")
+	script := "#!/bin/sh\necho 'drop root: set user 65534: not permitted' >&2\nexit " + strconv.Itoa(plugin.ExitDropFailed) + "\n"
+	if err := os.WriteFile(wrapper, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	e := rootEnv(t, envOptions{runAs: "nobody", manager: func(o *plugin.ManagerOptions) {
+		o.Launcher = plugin.NewLauncher(plugin.LauncherOptions{Wrapper: wrapper, StateDir: t.TempDir(), RunAs: "nobody"})
+	}})
+	for range 2 {
+		_, err := e.m.Get(t.Context(), "widgets")
+		if de, ok := errors.AsType[*plugin.DropError](err); !ok || de.RunAs != "nobody" || !strings.Contains(err.Error(), "set user 65534: not permitted") {
+			t.Fatalf("Get = %v, want a DropError with what the wrapper said", err)
+		}
+	}
+	if st := e.status(); st.RestartCount != 0 || st.LastError != "" {
+		t.Errorf("status = %+v, want no fault", st)
+	}
+	if n := e.lostCount(); n != 0 {
+		t.Errorf("lost = %d", n)
+	}
+}
+
+func chmod(t *testing.T, p string, mode os.FileMode) {
+	t.Helper()
+	if err := os.Chmod(p, mode); err != nil {
+		t.Fatal(err)
 	}
 }

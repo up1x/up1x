@@ -90,12 +90,89 @@ func (e *DropError) Error() string {
 
 func (e *DropError) Unwrap() error { return e.Err }
 
-// checkExecutable returns an error unless the user c may execute the
-// program at p by the modes of the file and of every folder above it, as c
-// alone, without supplementary groups. A plugin program that runs as c
-// must be reachable by its path, as it may run itself again, such as to
-// start the programs of its actions.
-func checkExecutable(p string, c Credential) error {
+// UnsafeProgramError reports a plugin program that a kernel running as
+// root does not start, as someone other than root could change it, or the
+// folders it lies in, between the check and the start. Nothing was
+// started.
+type UnsafeProgramError struct {
+	Plugin string
+	Err    error
+}
+
+func (e *UnsafeProgramError) Error() string {
+	return fmt.Sprintf("plugin %s is not started by a kernel that runs as root: %v", e.Plugin, e.Err)
+}
+
+func (e *UnsafeProgramError) Unwrap() error { return e.Err }
+
+// safeProgram returns the real path of the program at p, with every
+// symbolic link resolved, once it has checked that only root may change
+// it: root owns the program and every folder from it up to the root of the
+// file system, and none of them may be written by group or others, except
+// a folder with the sticky bit, such as /tmp, where no one but root may
+// rename or remove what root owns. The program is then started by that
+// path, which nothing but root can make point elsewhere.
+func safeProgram(p string) (string, error) {
+	resolved, err := filepath.EvalSymlinks(p)
+	if err != nil {
+		return "", err
+	}
+	if !filepath.IsAbs(resolved) {
+		return "", fmt.Errorf("the program %s is not an absolute path", p)
+	}
+	info, err := os.Lstat(resolved)
+	if err != nil {
+		return "", err
+	}
+	if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("the program %s is not a regular file", resolved)
+	}
+	if err := onlyRootChanges(resolved, "program", info); err != nil {
+		return "", err
+	}
+	for d := filepath.Dir(resolved); ; d = filepath.Dir(d) {
+		info, err := os.Lstat(d)
+		if err != nil {
+			return "", err
+		}
+		if !info.IsDir() {
+			return "", fmt.Errorf("%s, above the program %s, is not a folder", d, resolved)
+		}
+		if err := onlyRootChanges(d, "folder", info); err != nil {
+			return "", err
+		}
+		if d == filepath.Dir(d) {
+			break
+		}
+	}
+	return resolved, nil
+}
+
+// onlyRootChanges returns an error unless only root may change the file at
+// p, a what, that info describes.
+func onlyRootChanges(p, what string, info fs.FileInfo) error {
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return fmt.Errorf("%s: cannot tell who owns it", p)
+	}
+	if st.Uid != 0 {
+		return fmt.Errorf("the %s %s belongs to user %d, not root", what, p, st.Uid)
+	}
+	perm := info.Mode().Perm()
+	sticky := info.IsDir() && info.Mode()&fs.ModeSticky != 0
+	if perm&0o022 != 0 && !sticky {
+		return fmt.Errorf("the %s %s, mode %04o, may be written by group or others", what, p, perm)
+	}
+	return nil
+}
+
+// checkReachable returns an error unless the user c may pass through every
+// folder from p up to the root of the file system, and execute p itself,
+// or pass through it when it is a folder, by their modes, as c alone,
+// without supplementary groups. A plugin program that runs as c must be
+// reachable by its path, as it may run itself again, such as to start the
+// programs of its actions, and so must its HOME and TMPDIR.
+func checkReachable(p, what string, c Credential) error {
 	for d := filepath.Dir(p); ; d = filepath.Dir(d) {
 		if err := mayExecute(d, "folder", c); err != nil {
 			return err
@@ -104,7 +181,7 @@ func checkExecutable(p string, c Credential) error {
 			break
 		}
 	}
-	return mayExecute(p, "program", c)
+	return mayExecute(p, what, c)
 }
 
 // mayExecute returns an error unless the mode of the file at p, a what,
@@ -134,9 +211,10 @@ func mayExecute(p, what string, c Credential) error {
 	return nil
 }
 
-// dropDir makes a folder of state that the user c owns, for an instance
-// that runs as c: the folders of the kernel are closed to c. It holds home
-// and tmp, and goes once the program exits.
+// dropDir makes a folder of state for an instance that runs as c, as the
+// folders of the kernel are closed to c. Root keeps the folder itself,
+// which c may only pass through; it holds home and tmp, which c owns. The
+// whole folder goes once the program exits.
 func dropDir(c Credential) (dir string, err error) {
 	dir, err = os.MkdirTemp("", "up1x-plugin-")
 	if err != nil {
@@ -147,11 +225,13 @@ func dropDir(c Credential) (dir string, err error) {
 			err = errors.Join(err, os.RemoveAll(dir))
 		}
 	}()
-	for _, d := range []string{dir, filepath.Join(dir, "home"), filepath.Join(dir, "tmp")} {
-		if d != dir {
-			if err := os.Mkdir(d, 0o700); err != nil {
-				return "", err
-			}
+	if err := os.Chmod(dir, 0o711); err != nil { //nolint:gosec // others pass through to the folders that c owns, and list nothing
+		return "", err
+	}
+	for _, name := range []string{"home", "tmp"} {
+		d := filepath.Join(dir, name)
+		if err := os.Mkdir(d, 0o700); err != nil {
+			return "", err
 		}
 		if err := os.Lchown(d, c.UID, c.GID); err != nil {
 			return "", err

@@ -84,9 +84,11 @@ A kernel that runs as root:
   `runAs`.
 
 `runAs` cannot be used when it names no user, names root or a user whose
-primary group is root, or when the program of the plugin or a folder above
-it is closed to it by its mode. Nothing then starts, and a Run that needs
-the plugin fails with `PrivilegeDropFailed`.
+primary group is root, or when the program of the plugin, its `HOME` or
+`TMPDIR`, or a folder above them, is closed to it by its mode. Nothing then
+starts, and a Run that needs the plugin fails with `PrivilegeDropFailed`.
+A kernel that runs as root also starts only plugin programs that only root
+may change ([`plugins.md`](plugins.md#starting-a-program)).
 
 ## What is installed
 
