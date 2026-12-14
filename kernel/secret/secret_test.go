@@ -568,3 +568,32 @@ func TestShortValuesAreNamedWithoutTheirValue(t *testing.T) {
 		t.Errorf("ShortValues = %v, %v, want none", got, err)
 	}
 }
+
+func TestASealerWritesAValueWithinATransaction(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, newKeyring())
+	e.secret("web-token", map[string]any{})
+	v := e.values()
+	sealer, err := v.Sealer(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = e.store.Tx(t.Context(), func(tx *store.Tx) error {
+		rec, err := tx.Get(t.Context(), object.Key{APIVersion: kinds.APIVersion, Kind: kinds.Secret, Namespace: object.DefaultNamespace, Name: "web-token"})
+		if err != nil {
+			return err
+		}
+		return sealer.Put(t.Context(), tx, rec.Object.Metadata.UID, kinds.DefaultSecretKey, secret.NewValue([]byte("abc")))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantRead(t, e.values(), "web-token", "", "abc")
+	short, err := v.ShortValues(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(short, []string{"web-token/value"}) {
+		t.Errorf("short values = %v, want web-token/value", short)
+	}
+}

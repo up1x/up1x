@@ -255,3 +255,30 @@ func (v *Values) ShortValues(ctx context.Context) ([]string, error) {
 	}
 	return out, nil
 }
+
+// Sealer writes values of the Secrets that the kernel keeps itself, within
+// a transaction of the store, with the key of the store read beforehand.
+type Sealer struct {
+	aead cipher.AEAD
+}
+
+// Sealer returns a Sealer, reading or making the key of the store the
+// first time. Call it outside a transaction: making the key writes to the
+// store.
+func (v *Values) Sealer(ctx context.Context) (*Sealer, error) {
+	aead, err := v.key(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &Sealer{aead: aead}, nil
+}
+
+// Put seals value and writes it within tx as the value of key of the
+// Secret with the UID uid, replacing the one there.
+func (s *Sealer) Put(ctx context.Context, tx *store.Tx, uid, key string, value Value) error {
+	sealed, err := seal(s.aead, uid, key, value.Bytes())
+	if err != nil {
+		return fmt.Errorf("seal a value of secret %s: %w", uid, err)
+	}
+	return tx.SetSealedSecretValue(ctx, uid, key, sealed, utf8.RuneCount(value.Bytes()) < MinMaskLength)
+}
