@@ -131,15 +131,21 @@ its line and column, all at once.
     <bool>}`, naming an installed Interface, with `many` optional. A field
     that refers to several objects of a kind is an array whose `items`
     have `x-up1x-ref`.
-  - `x-up1x-sensitive`, `x-up1x-args`, `x-up1x-privilege-scope` and
-    `x-up1x-privilege-secret` are `true` or `false`.
+  - `x-up1x-sensitive`, `x-up1x-args`, `x-up1x-privilege-scope`,
+    `x-up1x-privilege-secret` and `x-up1x-privilege-nopasswd` are `true`
+    or `false`.
   - `x-up1x-privilege-scope` marks a schema that has `x-up1x-ref`, and
     `x-up1x-privilege-secret` one whose `x-up1x-ref` is
     `{"kind": "up1x.dev/Secret"}`. In the spec schema, so does
     `x-up1x-sensitive`. "Has" counts the schema itself and those it
     reaches through `$ref` and `allOf`.
-  - `x-up1x-ref`, `x-up1x-sensitive`, `x-up1x-privilege-scope` and
-    `x-up1x-privilege-secret` apply to every value of a field, so they are
+  - `x-up1x-privilege-nopasswd` marks a field of the spec whose `type` is
+    `boolean` and only that. The value `true` in the object where an action
+    raises its privileges says that raising them there takes no password
+    ([`runs.md`](runs.md)).
+  - `x-up1x-ref`, `x-up1x-sensitive`, `x-up1x-privilege-scope`,
+    `x-up1x-privilege-secret` and `x-up1x-privilege-nopasswd` apply to
+    every value of a field, so they are
     written in the schema of a field or in one that it reaches through
     `properties`, `patternProperties`, `additionalProperties`, `items`,
     `prefixItems`, `$ref` or `allOf`: never under `anyOf`, `oneOf`, `not`,

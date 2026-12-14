@@ -510,3 +510,51 @@ func TestDeleteOfAParentDeletesItsChildrenInReverse(t *testing.T) {
 		t.Error("the Site is still there")
 	}
 }
+
+// passwordInputs returns how many Inputs of the Run named name ask for the
+// password of a privilege.
+func (e *lcEnv) passwordInputs(name string) int {
+	e.t.Helper()
+	n := 0
+	err := e.store.Tx(e.t.Context(), func(tx *store.Tx) error {
+		page, err := tx.List(e.t.Context(), store.ListOptions{APIVersion: kinds.APIVersion, Kind: kinds.Input})
+		if err != nil {
+			return err
+		}
+		for _, rec := range page.Items {
+			if rec.Object.Spec["runRef"] == name && rec.Object.Spec["purpose"] == kinds.PurposePrivilege {
+				n++
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return n
+}
+
+func TestTheChildThatNeedsRootAsksForThePasswordNotItsComposition(t *testing.T) {
+	t.Parallel()
+	files := siteFiles("")
+	files["up1x.yaml"] = strings.Replace(files["up1x.yaml"], "packages: [", "traits: [{ kind: svc.example.com/Db, action: up, set: { privilege: root } }]\npackages: [", 1)
+	e := newLifecycleEnvWith(t, files)
+	site := e.site("{"+dbGivesHost+`, "webTest": {}}`, nil)
+	res := e.apply(site)
+	parent := res.Runs[0]
+	e.awaiting(parent)
+	if n := e.passwordInputs(parent); n != 0 {
+		t.Fatalf("the converge of the Site asks for %d passwords, want none", n)
+	}
+	if err := e.answer(parent, "approve"); err != nil {
+		t.Fatal(err)
+	}
+	e.eventually("the child Db asks for the password", func() bool {
+		for _, c := range e.childRuns(parent) {
+			if c.Spec.Target.Kind == "Db" && e.passwordInputs(c.Record.Object.Metadata.Name) == 1 {
+				return true
+			}
+		}
+		return false
+	})
+}

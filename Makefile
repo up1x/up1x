@@ -14,7 +14,7 @@ MODULES := . sdk plugins/exec
 # failure.
 each = for m in $(MODULES); do (cd $$m && $(1)) || exit 1; done
 
-.PHONY: check tidy lint vet test vulncheck fmt
+.PHONY: check tidy lint vet test test-sudo vulncheck fmt
 
 # check is the gate for every change: tidy modules, lint (including
 # formatting), vet, race-enabled tests, and known vulnerabilities.
@@ -31,6 +31,10 @@ vet:
 
 test:
 	@$(call each,go test -race ./...)
+
+# test-sudo runs the tests that need the real sudo, in a container.
+test-sudo:
+	docker run --rm --init --volume "$(CURDIR)":/src:ro --workdir /src golang:1.27-bookworm sh test/sudo.sh
 
 vulncheck:
 	@$(call each,$(GOVULNCHECK) ./...)

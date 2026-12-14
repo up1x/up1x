@@ -35,6 +35,9 @@ const (
 	// ReasonSecretSourceNotReadOnly: the root files make the action that
 	// resolves the value write, and that Run is not judged by Policy.
 	ReasonSecretSourceNotReadOnly = "SecretSourceNotReadOnly"
+	// ReasonSecretSourceNeedsRoot: the root files make the action that
+	// resolves the value need root, and that Run is not judged by Policy.
+	ReasonSecretSourceNeedsRoot = "SecretSourceNeedsRoot"
 	// ReasonSecretSourceCycle: the source would resolve a value for a Run
 	// that already resolves one from it.
 	ReasonSecretSourceCycle = "SecretSourceCycle"
@@ -305,8 +308,8 @@ func heavierThanRead(se *secret.SourceError, traits kinds.Traits, src source) *j
 		return sourceError(jsonrpc.CodeDenied, ReasonSecretSourceNotReadOnly, se,
 			"the root files make action %s of %s write, and a Run that resolves a Secret is not judged by Policy", src.action, src.kind.Name())
 	case traits.Privilege == kinds.PrivilegeRoot:
-		return sourceError(jsonrpc.CodeDenied, ReasonRootNotSupported, se,
-			"action %s of %s needs root, which is not supported yet", src.action, src.kind.Name())
+		return sourceError(jsonrpc.CodeDenied, ReasonSecretSourceNeedsRoot, se,
+			"the root files make action %s of %s need root, and a Run that resolves a Secret is not judged by Policy", src.action, src.kind.Name())
 	}
 	return nil
 }

@@ -14,8 +14,8 @@ type flags struct {
 	wait      time.Duration
 
 	// apply
-	dryRun, saveOnly, noPrune, retryPrune, noLayer, locked, force bool
-	layers                                                        []string
+	dryRun, saveOnly, noPrune, retryPrune, noLayer, locked, force, noSudoCache bool
+	layers                                                                     []string
 
 	// run
 	with      []string
@@ -74,7 +74,7 @@ var commandFlags = map[string]flagSpec{
 			"dry-run": func(f *flags) { f.dryRun = true }, "save-only": func(f *flags) { f.saveOnly = true },
 			"prune=false": func(f *flags) { f.noPrune = true }, "retry-prune": func(f *flags) { f.retryPrune = true },
 			"no-layer": func(f *flags) { f.noLayer = true }, "locked": func(f *flags) { f.locked = true },
-			"force": func(f *flags) { f.force = true },
+			"force": func(f *flags) { f.force = true }, "no-sudo-cache": func(f *flags) { f.noSudoCache = true },
 		},
 		values: map[string]func(*flags, string) error{
 			"layer": func(f *flags, v string) error { f.layers = append(f.layers, v); return nil },
@@ -82,7 +82,9 @@ var commandFlags = map[string]flagSpec{
 	},
 	"delete": {bools: map[string]func(*flags){"dry-run": func(f *flags) { f.dryRun = true }}},
 	"run": {
-		bools: map[string]func(*flags){"dry-run": func(f *flags) { f.dryRun = true }},
+		bools: map[string]func(*flags){
+			"dry-run": func(f *flags) { f.dryRun = true }, "no-sudo-cache": func(f *flags) { f.noSudoCache = true },
+		},
 		values: map[string]func(*flags, string) error{
 			"with":   func(f *flags, v string) error { f.with = append(f.with, v); return nil },
 			"inputs": func(f *flags, v string) error { f.inputs = v; return nil },

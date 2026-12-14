@@ -204,10 +204,8 @@ The executor of the kernel moves every Run that has not ended:
    `Superseded`.
 1. A Pending Run is judged by Policy once, against its target as it is
    then. A Run whose digest no longer matches goes Stale, reason
-   `DigestChanged`. A Run of an action whose effective traits need root
-   fails with code `-32010`, reason `RootNotSupported`, before Policy and
-   before any plugin is called: root is not supported yet. A deny makes
-   it Denied. With obligations, the Run waits on its approvals. An
+   `DigestChanged`. A Run that needs root asks for its password with its
+   approvals, as [Privilege](#privilege) says. A deny makes it Denied. With obligations, the Run waits on its approvals. An
    approval of an action whose effective traits have `dryRun: true` is
    about the plan the plugin answers to `action/dryRun`, within the
    timeout of the action and without a lease; a plugin that answers with
@@ -409,7 +407,8 @@ a child Run, while the call waits:
   its action may not write: the kernel refuses the call with −32010
   `SecretSourceNotReadOnly`, and makes no child, when the effective traits
   of the action, made heavier by the root files, have the effect `write`,
-  and with −32010 `RootNotSupported` when they need root.
+  and with −32010 `SecretSourceNeedsRoot` when they need root. Both are
+  permanent.
 - **Before it is made.** The source must exist, be of a kind that
   implements the Interface, and have its condition `Ready` `True`; the
   Secret must declare the key. A source that would resolve a value for a
@@ -434,3 +433,79 @@ a child Run, while the call waits:
   `SecretSourceFailed`, the code of the error of the child (−32603 when it
   has none), and `details` with the `run`, its `phase` and the `reason`
   of its error.
+
+## Privilege
+
+A Run raises its privileges only when it is an executing Run whose
+effective traits have `privilege: root`: not a dry run, not a Run on a
+Composition, not a Run of an orchestrator, and not a Run that resolves a
+Secret. Their privilege is derived, for display, Policies and `deny`
+only; the child Run that executes asks for the password.
+
+**Place.** The kernel finds where the Run raises its privileges without
+reading what its kind is:
+
+1. the object that the field of the spec of the target marked
+   `x-up1x-privilege-scope` refers to, such as `host` of a Command;
+2. else the target itself, when the spec schema of its kind marks a field
+   `x-up1x-privilege-secret`, such as a Host;
+3. else `local`, this machine.
+
+A place is named `<kind>/<name>`, as a reference writes it, or `local`.
+`local` and `host/local` are two places for the same machine: one apply
+that runs actions in both asks for the password twice.
+
+**No password asked.** The kernel asks for no password when the object of
+the place holds a reference in a field marked `x-up1x-privilege-secret`
+(the kernel gives that Secret), holds `true` in a field marked
+`x-up1x-privilege-nopasswd`, when `sudo.nopasswd` in the configuration of
+the user lists the place ([`config.schema.json`](config.schema.json)), or
+when the cache holds a password for it. A place that claims no password
+falsely only makes sudo ask for one, and the Run fails with
+`SudoPasswordRequired`: no password is sent.
+
+**Input.** Otherwise the kernel makes an Input of type `secret` with
+`purpose: privilege`, in the same judgement as the approvals of the Run,
+named after them, so that one screen asks for both: the approvals, then
+the password. The Run is invoked once every Input is Satisfied. Only the
+owner answers it, only from the CLI, at a hidden prompt (`-32010`
+`SecretAnswerSurface` from any other surface); an agent never does
+(`AgentAnswer`). The answer is kept only in the memory of the kernel:
+the Input records the answer with no value, and no Secret, blob, log line
+or audit entry holds it. A rejected or expired approval, or a rejected
+password, makes the password Input Stale and drops what was typed.
+`up1x approve` answers the approvals first and asks for the password only
+when the Run still waits for it.
+
+A Run that is Running and finds, before its invoke, no password the
+kernel holds for it any more (the kernel restarted, or the cache expired
+after it was judged) asks again: it goes to `AwaitingInput` with
+`awaiting: Password` and a new Input. A kernel that starts makes each
+Pending password Input of a Run that waits Stale and asks with a new one,
+since it holds none of the answers of its predecessor.
+
+**Cache.** Once sudo accepted a password, the plugin calls
+`privilege/accepted` and the kernel keeps the password in memory for the
+cache time of the Project, `spec.privilege.cache` (`5m` when not
+written, `0` for none), keyed by the Project, the place, the UID and
+digest of the effective spec of the object of the place, and the owner.
+Changing the spec of the object, such as the address of a Host with the
+same UID, asks for a new password; another Run on an identical object uses
+the cache. A password sudo refused is never cached. `--no-sudo-cache` on
+`up1x run` and `up1x apply` (`noSudoCache` of `api/run` and
+`api/applyWorkspace`, and of the Run) keeps the Run out of the cache: it
+neither takes a password from it nor puts one in it. The cache dies with
+the kernel.
+
+**Agents.** A Run of an agent that a Policy `allow` let through without
+an approval never takes the password from the cache: it asks for the
+password, which only the owner answers, and that answer is the owner's
+confirmation. A Run of an agent the owner approved may use the cache.
+A password from `x-up1x-privilege-secret`, `x-up1x-privilege-nopasswd`
+and `sudo.nopasswd` apply to agents too: the `allow` already names the
+agent and `privilege: root`.
+
+**Invoke.** `action/invoke` of such a Run carries `privilege: {password}`:
+`true` when the kernel gives a password through `secret/resolve` with
+`privilege: true`, `false` when the place takes none. Every Run that
+raises its privileges is marked privileged in the audit log.

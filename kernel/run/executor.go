@@ -38,8 +38,6 @@ const (
 
 // Reasons of Runs that the Executor ends.
 const (
-	// ReasonRootNotSupported fails a Run of an action that needs root.
-	ReasonRootNotSupported = "RootNotSupported"
 	// ReasonPluginNotStarted fails a Run whose plugin could not be
 	// started; nothing was invoked.
 	ReasonPluginNotStarted = "PluginNotStarted"
@@ -239,6 +237,12 @@ func (x *Executor) recoverRun(ctx context.Context, tx *store.Tx, rec store.Recor
 			return err
 		}
 	}
+	if c.Status.Phase == kinds.PhaseAwaitingInput {
+		// The passwords the previous kernel held are gone with it.
+		if err := renewPasswords(ctx, tx, &c, now); err != nil {
+			return err
+		}
+	}
 	x.see(c, now)
 	return nil
 }
@@ -320,6 +324,9 @@ func (x *Executor) Sweep(ctx context.Context) {
 	if err := x.opts.Invoker.SweepMaskers(ctx); err != nil && ctx.Err() == nil {
 		x.opts.Logger.ErrorContext(ctx, "sweep masks", "err", err)
 	}
+	if err := x.opts.Invoker.SweepPasswords(ctx); err != nil && ctx.Err() == nil {
+		x.opts.Logger.ErrorContext(ctx, "sweep passwords", "err", err)
+	}
 	x.mu.Lock()
 	ended := slices.Sorted(maps.Keys(x.unsettled))
 	x.mu.Unlock()
@@ -354,6 +361,7 @@ func (x *Executor) see(c Created, now time.Time) {
 		delete(x.active, name)
 		delete(x.notBefore, name)
 		x.opts.Invoker.forgetMasker(name)
+		x.opts.Invoker.passwords.forget(name)
 		if c.Unsettled() {
 			x.unsettled[name] = true
 		}
@@ -598,14 +606,16 @@ func (x *Executor) judgeIn(ctx context.Context, tx *store.Tx, name string, plan 
 	if v.changed != "" {
 		return false, stale(ctx, tx, &c, v, now)
 	}
-	if msg, reason := notSupported(c, v.res.Kind); msg != "" {
+	if msg := notSupported(c, v.res.Kind); msg != "" {
 		if err := c.Advance(NotSupported, "", msg, now); err != nil {
 			return false, err
 		}
-		if reason != "" {
-			c.Status.Error.Reason = reason
-		}
 		return false, c.Save(ctx, tx)
+	}
+	// A Run that raises its privileges asks for the password with its
+	// approvals, unless the kernel has one for it.
+	if c.password, err = x.opts.Invoker.needPassword(ctx, tx, c, v); err != nil {
+		return false, err
 	}
 	switch {
 	case isComposedChild(c):
@@ -656,20 +666,16 @@ func (x *Executor) evaluate(c Created, v view) (policy.Decision, error) {
 }
 
 // notSupported returns why the kernel cannot run c on an object of kind k
-// yet, with a reason more precise than NotSupported if it has one, or an
-// empty message.
-func notSupported(c Created, k *catalog.Kind) (msg, reason string) {
+// yet, or an empty message.
+func notSupported(c Created, k *catalog.Kind) string {
 	composed := k.Composition() != nil
 	if composed && c.Spec.DryRun {
-		return fmt.Sprintf("a dry run of %s of %s, a Composition, is not supported yet", c.Spec.Action, k.Name()), ""
+		return fmt.Sprintf("a dry run of %s of %s, a Composition, is not supported yet", c.Spec.Action, k.Name())
 	}
 	if k.Spec == nil || (k.Spec.Owner.Plugin == "" && !composed) {
-		return fmt.Sprintf("running %s of %s, which no plugin runs, is not supported yet", c.Spec.Action, k.Name()), ""
+		return fmt.Sprintf("running %s of %s, which no plugin runs, is not supported yet", c.Spec.Action, k.Name())
 	}
-	if !c.Spec.DryRun && c.Status.Traits.Complete().Privilege == kinds.PrivilegeRoot {
-		return fmt.Sprintf("%s of %s needs root, which is not supported yet", c.Spec.Action, k.Name()), ReasonRootNotSupported
-	}
-	return "", ""
+	return ""
 }
 
 // failDiff fails the Run named name, Pending, whose plugin did not give the
@@ -1008,7 +1014,7 @@ func (x *Executor) Recheck(ctx context.Context) error {
 			// it is answered: what it was judged by must not change
 			// meanwhile either.
 			st := StateOf(c.Status)
-			if !judgedNotInvoked(st) && (st.Phase != kinds.PhaseAwaitingInput || st.Awaiting != AwaitingRequest) {
+			if !judgedNotInvoked(st) && (st.Phase != kinds.PhaseAwaitingInput || (st.Awaiting != AwaitingRequest && st.Awaiting != AwaitingPassword)) {
 				return nil
 			}
 			v, err := x.look(ctx, tx, c)

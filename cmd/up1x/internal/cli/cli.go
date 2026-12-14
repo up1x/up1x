@@ -246,6 +246,9 @@ func open(env *Env, f *flags) (*session, error) {
 	if len(cfg.OfficialSources) > 0 {
 		say(env.Stderr, "%s\n", msg(msgDevMode, strings.Join(cfg.OfficialSources, ", ")))
 	}
+	for _, w := range cfg.Warnings {
+		say(env.Stderr, "warning: %s\n", w)
+	}
 	return s, nil
 }
 

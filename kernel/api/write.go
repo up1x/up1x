@@ -81,6 +81,9 @@ type ApplyWorkspaceParams struct {
 	SaveOnly   bool   `json:"saveOnly,omitzero"`
 	NoPrune    bool   `json:"noPrune,omitzero"`
 	RetryPrune bool   `json:"retryPrune,omitzero"`
+	// NoSudoCache keeps the passwords of the privileges of the Runs the
+	// apply causes out of the cache of the kernel.
+	NoSudoCache bool `json:"noSudoCache,omitzero"`
 }
 
 func (s *Server) applyWorkspace(ctx context.Context, c Caller, p ApplyWorkspaceParams) (*apply.WorkspaceResult, error) {
@@ -90,7 +93,7 @@ func (s *Server) applyWorkspace(ctx context.Context, c Caller, p ApplyWorkspaceP
 	req := apply.WorkspaceRequest{
 		Principal: c.Principal, Owner: principal.User(s.Owner), Surface: c.Surface,
 		Locked: p.Locked, Confirm: p.Confirm, Force: p.Force, DryRun: p.DryRun,
-		SaveOnly: p.SaveOnly, NoPrune: p.NoPrune, RetryPrune: p.RetryPrune,
+		SaveOnly: p.SaveOnly, NoPrune: p.NoPrune, RetryPrune: p.RetryPrune, NoSudoCache: p.NoSudoCache,
 	}
 	if p.Layer != "" || p.NoLayer {
 		req.Layer = &apply.Layer{Name: p.Layer}
@@ -162,6 +165,9 @@ type RunParams struct {
 	Inputs         map[string]any `json:"inputs,omitzero"`
 	DryRun         bool           `json:"dryRun,omitzero"`
 	IdempotencyKey string         `json:"idempotencyKey,omitzero"`
+	// NoSudoCache keeps the password of the privilege of the Run out of
+	// the cache of the kernel.
+	NoSudoCache bool `json:"noSudoCache,omitzero"`
 	// Args are the arguments after -- on the command line. They go to the
 	// input that x-up1x-args marks; an action without one refuses them.
 	// Absent means none were given, and empty means -- alone.
@@ -239,7 +245,7 @@ func (s *Server) createRun(ctx context.Context, tx *store.Tx, c Caller, in *appl
 	}
 	*created, err = run.Create(ctx, tx, run.Request{
 		Target: target, Render: res, RenderErr: renderErr, Action: p.Action, Inputs: p.Inputs,
-		DryRun: p.DryRun, Key: p.IdempotencyKey,
+		DryRun: p.DryRun, Key: p.IdempotencyKey, NoSudoCache: p.NoSudoCache,
 		Principal: c.Principal, CreatedBy: c.Principal.String(), Surface: c.Surface,
 		Direct: true, PolicyDigest: in.Policies.Digest(), Now: s.now(), Sealer: sealer,
 	})
@@ -273,7 +279,7 @@ func (s *Server) answer(ctx context.Context, c Caller, p AnswerParams) (object.O
 			var err error
 			in, err = run.Answer(ctx, tx, run.AnswerRequest{
 				Input: p.Input, ResourceVersion: p.ResourceVersion, By: c.Principal, Surface: c.Surface,
-				Value: p.Value, Reject: p.Reject, Sealer: sealer, Owner: s.Owner, Now: s.now(),
+				Value: p.Value, Reject: p.Reject, Sealer: sealer, Owner: s.Owner, Passwords: s.Passwords, Now: s.now(),
 			})
 			return err
 		})

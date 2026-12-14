@@ -54,6 +54,42 @@ func (r *Request) Mask(ctx context.Context, values ...string) error {
 	return kernelError(r.conn.Call(ctx, methodSecretMask, secretMaskParams{RunToken: r.token, Values: values}, nil))
 }
 
+// Privilege says how an action that runs with privilege root raises its
+// privileges.
+type Privilege struct {
+	// Password is true when the kernel gives a password through
+	// ResolvePrivilege, and false when the place where the action raises
+	// its privileges takes none: sudo that asks for one then fails the Run
+	// with ReasonSudoPasswordRequired.
+	Password bool `json:"password"`
+}
+
+// ReasonSudoPasswordRequired fails a Run whose sudo asked for a password
+// that the Run was not given.
+const ReasonSudoPasswordRequired = "SudoPasswordRequired"
+
+// ResolvePrivilege returns the password of the privilege of the Run, which
+// the kernel picks from wherever it holds it. Call it only once sudo asks
+// for the password, and write it to the standard input of sudo, never to
+// argv or the environment. From then on the kernel masks the value in all
+// the Run writes.
+func (r *Request) ResolvePrivilege(ctx context.Context) (string, error) {
+	var res secretResolveResult
+	err := r.conn.Call(ctx, methodSecretResolve, secretResolveParams{RunToken: r.token, Privilege: true}, &res)
+	if err != nil {
+		return "", kernelError(err)
+	}
+	return res.Value, nil
+}
+
+// PrivilegeAccepted tells the kernel that sudo accepted the password that
+// ResolvePrivilege gave, so that the kernel may keep it for the next Runs.
+// Call it only once sudo has accepted it: a password sudo refused is never
+// kept.
+func (r *Request) PrivilegeAccepted(ctx context.Context) error {
+	return kernelError(r.conn.Call(ctx, methodPrivilegeAccepted, privilegeAcceptedParams{RunToken: r.token}, nil))
+}
+
 // kernelError returns an error the kernel answered a call with as an
 // *Error, so that a handler can read its code and reason. Returned from the
 // handler, it fails the Run as the kernel answered.

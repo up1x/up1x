@@ -13,11 +13,17 @@ import (
 	"time"
 )
 
+// serveCommand makes the test binary serve as the plugin.
+const serveCommand = "__serve"
+
 func TestMain(m *testing.M) {
 	// Programs of user actions run through the test binary on Linux, as
 	// they do through up1x-exec.
 	if len(os.Args) > 1 && os.Args[1] == noNewPrivsCommand {
 		os.Exit(runNoNewPrivs(os.Args[2:]))
+	}
+	if len(os.Args) > 1 && os.Args[1] == serveCommand {
+		os.Exit(newServer().Main())
 	}
 	os.Exit(m.Run())
 }
@@ -25,9 +31,14 @@ func TestMain(m *testing.M) {
 // kernel is the kernel end of a connection to the plugin under test.
 type kernel struct {
 	t   *testing.T
-	in  *io.PipeWriter
+	in  io.WriteCloser
 	out *bufio.Scanner
 	id  int
+	// password is what the kernel gives an action with privilege root, if
+	// anything.
+	password string
+	// onLog, when set, sees each piece of the log as it comes.
+	onLog func(stream, data string)
 }
 
 func start(t *testing.T) *kernel {
@@ -38,10 +49,40 @@ func start(t *testing.T) *kernel {
 		_ = newServer().Serve(t.Context(), inR, outW)
 		_ = outW.Close()
 	}()
-	t.Cleanup(func() { _ = inW.Close() })
-	sc := bufio.NewScanner(outR)
+	return handshake(t, inW, outR)
+}
+
+// startProgram starts the plugin as a program of its own, with only env as
+// its environment.
+func startProgram(t *testing.T, env ...string) *kernel {
+	t.Helper()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(t.Context(), self, serveCommand)
+	cmd.Env, cmd.Stderr = env, os.Stderr
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cmd.Wait() })
+	return handshake(t, in, out)
+}
+
+func handshake(t *testing.T, in io.WriteCloser, out io.Reader) *kernel {
+	t.Helper()
+	t.Cleanup(func() { _ = in.Close() })
+	sc := bufio.NewScanner(out)
 	sc.Buffer(make([]byte, 64<<10), 16<<20)
-	k := &kernel{t: t, in: inW, out: sc}
+	k := &kernel{t: t, in: in, out: sc}
 	res, _ := k.call("initialize", map[string]any{
 		"protocolVersions": []string{"1"}, "kernel": "0.1.0",
 		"grantedPermissions": []string{"exec", "host-env", "privileged"}, "project": "p",
@@ -83,6 +124,8 @@ type outcome struct {
 	err    map[string]any
 	logs   map[string]string
 	status map[string]any
+	// asked and accepted count the calls for the password of a privilege.
+	asked, accepted int
 }
 
 // call sends a request and answers what the plugin asks until its answer.
@@ -97,6 +140,17 @@ func (k *kernel) call(method string, params map[string]any) (map[string]any, out
 		case "run/log":
 			p := m["params"].(map[string]any)
 			o.logs[p["stream"].(string)] += p["data"].(string)
+			if k.onLog != nil {
+				k.onLog(p["stream"].(string), p["data"].(string))
+			}
+			continue
+		case "secret/resolve":
+			o.asked++
+			k.send(map[string]any{"jsonrpc": "2.0", "id": m["id"], "result": map[string]any{"value": k.password}})
+			continue
+		case "privilege/accepted":
+			o.accepted++
+			k.send(map[string]any{"jsonrpc": "2.0", "id": m["id"], "result": map[string]any{}})
 			continue
 		case "object/status":
 			o.status = m["params"].(map[string]any)["status"].(map[string]any)
@@ -122,7 +176,29 @@ func (k *kernel) invoke(kind, name, action string, spec, inputs map[string]any, 
 	if inputs == nil {
 		inputs = map[string]any{}
 	}
-	_, o := k.call("action/invoke", map[string]any{
+	_, o := k.call("action/invoke", invokeParams(kind, name, action, spec, inputs, workspace))
+	return o
+}
+
+// invokeRoot invokes an action whose effective traits have the privilege
+// root.
+func (k *kernel) invokeRoot(kind, name, action string, spec, inputs map[string]any, workspace string) outcome {
+	k.t.Helper()
+	if spec == nil {
+		spec = map[string]any{}
+	}
+	if inputs == nil {
+		inputs = map[string]any{}
+	}
+	p := invokeParams(kind, name, action, spec, inputs, workspace)
+	p["traits"].(map[string]any)["privilege"] = "root"
+	p["privilege"] = map[string]any{"password": k.password != ""}
+	_, o := k.call("action/invoke", p)
+	return o
+}
+
+func invokeParams(kind, name, action string, spec, inputs map[string]any, workspace string) map[string]any {
+	return map[string]any{
 		"runToken": "token-under-test", "run": "r1", "action": action, "attempt": 1,
 		"idempotencyKey": "run/r1", "fencingToken": 1, "fencingScope": "scope",
 		"deadline": time.Now().Add(time.Minute).UTC().Format(time.RFC3339),
@@ -133,8 +209,7 @@ func (k *kernel) invoke(kind, name, action string, spec, inputs map[string]any, 
 		"traits":    map[string]any{"effect": "write", "reversibility": "irreversible", "idempotent": false, "dryRun": false, "privilege": "user"},
 		"inputs":    inputs,
 		"workspace": workspace,
-	})
-	return o
+	}
 }
 
 func reason(o outcome) string {
@@ -277,5 +352,60 @@ func TestInputEnvNames(t *testing.T) {
 		if got := InputEnv(in); got != want {
 			t.Errorf("InputEnv(%s) = %s", in, got)
 		}
+	}
+}
+
+func TestRootProgramsKeepTheirPathAndTheVariablesOfTheUser(t *testing.T) {
+	dir := t.TempDir()
+	tool := filepath.Join(dir, "tool")
+	if err := os.WriteFile(tool, []byte("#!/bin/sh\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	for in, want := range map[string]string{"tool": tool, "./x": "/ws/x", "/bin/y": "/bin/y", "absent": "absent"} {
+		if got := programPath(in, "/ws"); got != want {
+			t.Errorf("programPath(%s) = %s, want %s", in, got, want)
+		}
+	}
+	got := forwarded([]string{"HOME=/h", "USER=u", "PATH=/p", "TMPDIR=/t", "LANG=C", "EDITOR=vi", "X=a=b"})
+	if len(got) != 2 || got["EDITOR"] != "vi" || got["X"] != "a=b" {
+		t.Errorf("forwarded = %v, want only what env.allow names", got)
+	}
+}
+
+// TestRootProgramsRunThroughSudo checks the way to sudo, with a stand-in
+// that records its arguments; test/sudo.sh checks the real one.
+func TestRootProgramsRunThroughSudo(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root runs programs without sudo")
+	}
+	dir := t.TempDir()
+	fake := "#!/bin/sh\nprintf '%s\\n' \"$@\" >>\"${0%/*}/args\"\nwhile [ \"$1\" != -- ]; do shift; done\nshift\nexec \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(dir, "sudo"), []byte(fake), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	k := startProgram(t, "PATH="+dir+":/usr/bin:/bin", "HOME="+dir, "EDITOR=vi")
+	ws := t.TempDir()
+	if o := k.invokeRoot("Host", "local", "exec-root", nil, map[string]any{"args": []string{"printf", "%s", "a b"}}, ws); o.err != nil || o.logs["stdout"] != "a b" {
+		t.Errorf("exec-root = %v, logs %v", o.err, o.logs)
+	}
+	o := k.invokeRoot("Command", "c", "run", map[string]any{
+		"script": "read x <<E\nin\nE\necho $x $UP1X_INPUT_WHO $A", "interpreter": []string{"sh"}, "privileged": true,
+		"env": map[string]any{"A": "a"},
+	}, map[string]any{"who": "budi"}, ws)
+	if o.err != nil || o.logs["stdout"] != "in budi a\n" {
+		t.Errorf("privileged script = %v, logs %v", o.err, o.logs)
+	}
+	args, err := os.ReadFile(filepath.Join(dir, "args"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"-k\n-S\n-p\n", "--preserve-env=EDITOR\n--\n/usr/bin/printf\n%s\na b\n", "--preserve-env=A,EDITOR,UP1X_INPUT_WHO\n--\n"} {
+		if !strings.Contains(string(args), want) {
+			t.Errorf("arguments of sudo = %q, want %q in them", args, want)
+		}
+	}
+	if o := k.invokeRoot("Command", "c", "run", map[string]any{"argv": []string{"sh", "-c", "exit 3"}}, nil, ws); reason(o) != "ExitCode" {
+		t.Errorf("exit code 3 = %v", o.err)
 	}
 }

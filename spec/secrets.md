@@ -44,6 +44,15 @@ value goes only to the plugin that asked for it, and is never stored:
 neither in the outputs, the log or the status of the child, nor in the
 audit log.
 
+A Run that raises its privileges resolves the password of its privilege
+with `secret/resolve` and `privilege: true` instead of a reference: the
+kernel gives the answer to its Input, the cache, or the Secret the object
+of its place refers to in a field marked `x-up1x-privilege-secret`
+([`runs.md`](runs.md#privilege)). That field is resolved by reference only
+by such a Run whose place is that object; any other Run is refused with
+`PrivilegeSecret`. The answer to an Input with `purpose: privilege` is
+never a Secret: it lives only in the memory of the kernel.
+
 A plugin also resolves the temporary Secrets of its own Run: those of its
 sensitive inputs and of the answers to its `secret` Inputs
 ([`runs.md`](runs.md)).

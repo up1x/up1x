@@ -219,3 +219,65 @@ func SecretRefs(k *catalog.Kind, spec map[string]any) []SecretRef {
 	})
 	return out
 }
+
+// PrivilegeScope returns the JSON Pointer of the field of spec, an
+// effective spec of the kind k, that is marked x-up1x-privilege-scope and
+// holds a reference: the object where an action of the target raises its
+// privileges. It returns false when no such field holds one.
+func PrivilegeScope(k *catalog.Kind, spec map[string]any) (string, bool) {
+	if k == nil || k.Schema == nil {
+		return "", false
+	}
+	path, found := "", false
+	walk(k.Schema.Root(), spec, "", func(n schema.Node, v any, ptr string) bool {
+		if found {
+			return false
+		}
+		if _, ok := refSpec(n); !ok {
+			return true
+		}
+		if n.Flag(catalog.KeywordPrivilegeScope) && v != nil {
+			if _, unknown := expr.Unknown(v); !unknown {
+				path, found = ptr, true
+			}
+		}
+		return false
+	})
+	return path, found
+}
+
+// HasPrivilegeSecret reports whether the spec schema of the kind k marks a
+// field x-up1x-privilege-secret, so that an object of the kind is itself
+// the place where its actions raise their privileges.
+func HasPrivilegeSecret(k *catalog.Kind) bool {
+	if k == nil || k.Schema == nil {
+		return false
+	}
+	for _, u := range k.Schema.Uses(catalog.KeywordPrivilegeSecret) {
+		if on, _ := u.Value.(bool); on {
+			return true
+		}
+	}
+	return false
+}
+
+// PrivilegeNopasswd reports whether spec, an effective spec of the kind k,
+// holds true in a field marked x-up1x-privilege-nopasswd: raising
+// privileges in the object takes no password.
+func PrivilegeNopasswd(k *catalog.Kind, spec map[string]any) bool {
+	if k == nil || k.Schema == nil {
+		return false
+	}
+	found := false
+	walk(k.Schema.Root(), spec, "", func(n schema.Node, v any, _ string) bool {
+		if found {
+			return false
+		}
+		if n.Flag(catalog.KeywordPrivilegeNopasswd) {
+			found = v == true
+			return false
+		}
+		return true
+	})
+	return found
+}

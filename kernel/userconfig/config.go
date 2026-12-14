@@ -22,7 +22,13 @@ const configFile = "config.yaml"
 // deferredFields are fields of config.yaml that up1x will read once the
 // features they configure exist. Until then they are rejected rather than
 // ignored, so a setting never looks applied when it is not.
-var deferredFields = []string{"allowRoot", "contexts", "runAs", "sudo", "workspaces"}
+var deferredFields = []string{"allowRoot", "contexts", "runAs", "workspaces"}
+
+// localPlaces are the places of this machine that sudo.nopasswd is meant
+// for: the machine itself, and the Host that the exec plugin brings for it.
+// A remote Host says so in its own spec, as its name may stand for another
+// machine in each workspace.
+var localPlaces = []string{"local", "host/local"}
 
 var configSchema = sync.OnceValues(func() (*schema.Schema, error) {
 	doc, err := value.Decode(spec.ConfigSchema())
@@ -45,6 +51,12 @@ type Config struct {
 	// working copies of the up1x repository, inside which a local Package
 	// may use a group under up1x.dev.
 	OfficialSources []string
+	// SudoNopasswd are the places, such as local or host/local, where
+	// raising privileges takes no password, in every workspace.
+	SudoNopasswd []string
+	// Warnings are what the configuration holds that up1x accepts but
+	// doubts, one sentence each.
+	Warnings []string
 }
 
 // Config reads config.yaml in the folder. A missing file is an empty
@@ -106,11 +118,20 @@ func parseConfig(name string, data []byte) (*Config, error) {
 		Dev struct {
 			OfficialSources []string `json:"officialSources"`
 		} `json:"dev"`
+		Sudo struct {
+			Nopasswd []string `json:"nopasswd"`
+		} `json:"sudo"`
 	}
 	if err := value.UnmarshalValue(m, &raw); err != nil {
 		return nil, fmt.Errorf("%s: %w", name, err)
 	}
-	c := &Config{EnvAllow: raw.Env.Allow}
+	c := &Config{EnvAllow: raw.Env.Allow, SudoNopasswd: raw.Sudo.Nopasswd}
+	for _, p := range raw.Sudo.Nopasswd {
+		if !slices.Contains(localPlaces, p) {
+			c.Warnings = append(c.Warnings, fmt.Sprintf(
+				"sudo.nopasswd lists %s, which may stand for another machine in each workspace; it is meant for local and host/local, and a remote Host says nopasswd in its own spec", p))
+		}
+	}
 	for i, p := range raw.Dev.OfficialSources {
 		resolved, msg := officialSource(p)
 		if msg != "" {

@@ -59,6 +59,9 @@ type Request struct {
 	// SaveOnly stores the spec without making Runs: the converge, and the
 	// prune of the root files, wait for the next apply.
 	SaveOnly bool
+	// NoSudoCache keeps the passwords of the privileges of the Runs it
+	// causes out of the cache of the kernel.
+	NoSudoCache bool
 
 	// applyID identifies the apply for the Runs it causes; empty makes one.
 	applyID string
@@ -230,7 +233,7 @@ func (a *Applier) convergeChanges(ctx context.Context, tx *store.Tx, r *Renderer
 	if res.ApplyID == "" {
 		res.ApplyID = ids.New()
 	}
-	c := cause{principal: req.Principal, surface: req.Surface, saveOnly: req.SaveOnly, dryRun: req.DryRun}
+	c := cause{principal: req.Principal, surface: req.Surface, saveOnly: req.SaveOnly, dryRun: req.DryRun, noSudoCache: req.NoSudoCache}
 	for i, ch := range res.Changes {
 		rec, err := tx.Get(ctx, ch.Target.Key())
 		if err != nil {

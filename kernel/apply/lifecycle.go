@@ -64,6 +64,8 @@ type cause struct {
 	causedBy  *kinds.CausedBy
 	saveOnly  bool
 	dryRun    bool
+	// noSudoCache keeps the passwords of the Runs out of the cache.
+	noSudoCache bool
 }
 
 // lifecycleOf returns the lifecycle of the kind of rec, or nil.
@@ -129,7 +131,7 @@ func (a *Applier) converge(ctx context.Context, tx *store.Tx, r *Renderer, rec s
 		Target: rec, Render: res, Action: res.Kind.Lifecycle().Converge,
 		Internal:  fmt.Sprintf("converge/%s/%d", rec.Object.Metadata.UID, gen),
 		Principal: c.principal, CreatedBy: principal.Kernel, Surface: c.surface, CausedBy: c.causedBy,
-		PolicyDigest: a.policyDigest(), WaitForRefs: state != run.RefsDone, Now: now,
+		PolicyDigest: a.policyDigest(), WaitForRefs: state != run.RefsDone, NoSudoCache: c.noSudoCache, Now: now,
 	})
 	if err != nil {
 		return nil, err
@@ -158,6 +160,9 @@ type DeleteRequest struct {
 	Principal principal.Principal
 	Surface   principal.Surface
 	DryRun    bool
+	// NoSudoCache keeps the passwords of the privileges of the Runs out
+	// of the cache of the kernel.
+	NoSudoCache bool
 }
 
 // Delete deletes the objects of req: through a Run of the delete of their
@@ -179,7 +184,7 @@ func (a *Applier) Delete(ctx context.Context, req DeleteRequest) (*Result, error
 			recs = append(recs, rec)
 		}
 		var err error
-		c := cause{principal: req.Principal, surface: req.Surface, dryRun: req.DryRun}
+		c := cause{principal: req.Principal, surface: req.Surface, dryRun: req.DryRun, noSudoCache: req.NoSudoCache}
 		if res, err = a.delete(ctx, tx, recs, c, a.now()); err == nil && req.DryRun {
 			return errDryRun
 		}
@@ -296,7 +301,7 @@ func (a *Applier) deleteOne(ctx context.Context, tx *store.Tx, r *Renderer, rec 
 	created, err := run.Create(ctx, tx, run.Request{
 		Target: rec, Render: res, Action: lc.Delete,
 		Principal: c.principal, CreatedBy: principal.Kernel, Surface: c.surface, CausedBy: c.causedBy,
-		PolicyDigest: a.policyDigest(), WaitForRefs: state != run.RefsDone, Now: now,
+		PolicyDigest: a.policyDigest(), WaitForRefs: state != run.RefsDone, NoSudoCache: c.noSudoCache, Now: now,
 	})
 	if err != nil {
 		return Change{}, "", err

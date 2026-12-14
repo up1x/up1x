@@ -72,6 +72,9 @@ type Request struct {
 	Action string
 	Inputs map[string]any
 	DryRun bool
+	// NoSudoCache keeps the password of the privilege of the Run out of
+	// the cache of the kernel.
+	NoSudoCache bool
 	// Key is an idempotency key that the caller gave. Internal is one that
 	// the kernel chose: converge/<uid>/<generation>, or <parentRun>/<id> for
 	// a child. At most one of them is set.
@@ -131,6 +134,9 @@ type Created struct {
 	// audit log.
 	judged []store.PolicyDecision
 	answer *store.AuditAnswer
+	// password, set while the Run is judged, says that it needs the
+	// password of a privilege from a person unless the cache holds one.
+	password *passwordNeed
 }
 
 // checkDirect refuses a Run asked for through the API whose action deletes
@@ -213,6 +219,7 @@ func Create(ctx context.Context, tx *store.Tx, req Request) (Created, error) {
 		Depth:          req.Depth,
 		// The request that made the Run is traced through it.
 		Traceparent: jsonrpc.Traceparent(ctx),
+		NoSudoCache: req.NoSudoCache,
 	}
 	digest, err := runDigest(req, action, inputs)
 	if err != nil {

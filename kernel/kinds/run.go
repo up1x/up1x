@@ -81,6 +81,10 @@ type RunSpec struct {
 	// Traceparent is the W3C traceparent of the request that made the Run,
 	// which its audit entries and the messages of its invoke carry.
 	Traceparent string `json:"traceparent,omitzero"`
+	// NoSudoCache keeps the password of a privilege that the Run needs out
+	// of the cache of the kernel: the Run neither takes one from it nor
+	// puts one in it.
+	NoSudoCache bool `json:"noSudoCache,omitzero"`
 }
 
 // CausedBy records why the kernel created a Run. It is for audit only.
@@ -201,6 +205,10 @@ const (
 type InputSpec struct {
 	RunRef string `json:"runRef"`
 	Type   string `json:"type"`
+	// Purpose is PurposePrivilege for the password of a privilege that the
+	// kernel asks for before an action that needs root, and empty
+	// otherwise.
+	Purpose string `json:"purpose,omitzero"`
 	// Policies are the Policies whose require made the Input, empty for a
 	// default obligation.
 	Policies    []string       `json:"policies"`

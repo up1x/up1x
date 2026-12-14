@@ -36,7 +36,7 @@ func cmdApply(ctx context.Context, s *session, f *flags) error {
 	}
 	p := api.ApplyWorkspaceParams{
 		NoLayer: f.noLayer, Locked: f.locked, Force: f.force, DryRun: f.dryRun,
-		SaveOnly: f.saveOnly, NoPrune: f.noPrune, RetryPrune: f.retryPrune,
+		SaveOnly: f.saveOnly, NoPrune: f.noPrune, RetryPrune: f.retryPrune, NoSudoCache: f.noSudoCache,
 	}
 	switch {
 	case len(f.layers) == 1:
@@ -282,13 +282,13 @@ func cmdDelete(ctx context.Context, s *session, f *flags) error {
 
 func cmdRun(ctx context.Context, s *session, f *flags) error {
 	if len(f.args) < 1 || len(f.args) > 2 {
-		return usage("usage: up1x run <kind>/<name> [<action>] [--with k=v] [--inputs file] [--dry-run] [-- arguments]")
+		return usage("usage: up1x run <kind>/<name> [<action>] [--with k=v] [--inputs file] [--dry-run] [--no-sudo-cache] [-- arguments]")
 	}
 	ref, err := s.target(ctx, f.args[0])
 	if err != nil {
 		return err
 	}
-	p := api.RunParams{Target: ref, DryRun: f.dryRun}
+	p := api.RunParams{Target: ref, DryRun: f.dryRun, NoSudoCache: f.noSudoCache}
 	if len(f.args) == 2 {
 		p.Action = f.args[1]
 	}
@@ -404,24 +404,12 @@ func cmdApprove(ctx context.Context, s *session, f *flags) error {
 	}
 	answered, awaiting := 0, false
 	for _, name := range runs {
-		pending, err := s.pendingInputs(ctx, name)
+		n, waits, err := s.answerRun(ctx, name, value, f.reject)
 		if err != nil {
 			return err
 		}
-		for _, in := range pending {
-			p, ok, err := s.answerOf(name, in, value, f.reject)
-			if err != nil {
-				return err
-			}
-			if !ok {
-				awaiting = true
-				continue
-			}
-			if err := s.call(ctx, api.MethodAnswer, p, nil); err != nil {
-				return err
-			}
-			answered++
-		}
+		answered += n
+		awaiting = awaiting || waits
 	}
 	if awaiting {
 		return &exitError{code: ExitAwaiting}
@@ -518,11 +506,21 @@ func (s *session) askInputs(ctx context.Context, name string, asked map[string]b
 		}
 		asked[in.Metadata.Name] = true
 		p := api.AnswerParams{Input: in.Metadata.Name, ResourceVersion: in.Metadata.ResourceVersion}
-		if requested(in) {
+		switch {
+		case password(in):
+			// Asked after the approvals of the same screen; a rejected
+			// approval denies the Run, and its password is not asked.
+			if done, err := s.runEnded(ctx, name); err != nil || done {
+				return err
+			}
 			if p.Value, err = s.readAnswer(in); err != nil {
 				return err
 			}
-		} else {
+		case requested(in):
+			if p.Value, err = s.readAnswer(in); err != nil {
+				return err
+			}
+		default:
 			if in.Spec.Prompt != "" {
 				say(s.env.Stdout, "%s\n", in.Spec.Prompt)
 			}
@@ -544,9 +542,68 @@ func (s *session) pendingInputs(ctx context.Context, run string) ([]inputObject,
 	if err := s.call(ctx, api.MethodGet, p, &all); err != nil {
 		return nil, err
 	}
-	return slices.DeleteFunc(all, func(in inputObject) bool {
-		return in.Status.Phase != kinds.InputPending || (in.Spec.Type != kinds.InputApproval && !requested(in))
-	}), nil
+	pending := slices.DeleteFunc(all, func(in inputObject) bool {
+		return in.Status.Phase != kinds.InputPending || (in.Spec.Type != kinds.InputApproval && !requested(in) && !password(in))
+	})
+	// The approvals come first and the password last, on one screen.
+	slices.SortStableFunc(pending, func(a, b inputObject) int {
+		switch {
+		case password(a) == password(b):
+			return 0
+		case password(a):
+			return 1
+		}
+		return -1
+	})
+	return pending, nil
+}
+
+// password reports whether the Input in asks for the password of a
+// privilege.
+func password(in inputObject) bool {
+	return in.Spec.Type == kinds.InputSecret && in.Spec.Purpose == kinds.PurposePrivilege
+}
+
+// runEnded reports whether the Run named name has ended.
+func (s *session) runEnded(ctx context.Context, name string) (bool, error) {
+	var r runObject
+	if err := s.call(ctx, api.MethodGet, api.GetParams{APIVersion: kinds.APIVersion, Kind: kinds.Run, Name: name}, &r); err != nil {
+		return false, err
+	}
+	return r.Status.Phase.Final(), nil
+}
+
+// answerRun answers the pending Inputs of the Run named name as up1x
+// approve does: its approvals first, then its password, which is read
+// again once they are answered, as a rejected approval denies the Run and
+// takes its password with it. It returns how many it answered, and whether
+// one still waits for an answer typed at a terminal.
+func (s *session) answerRun(ctx context.Context, name, value string, reject bool) (int, bool, error) {
+	answered, awaiting := 0, false
+	for _, passwords := range []bool{false, true} {
+		pending, err := s.pendingInputs(ctx, name)
+		if err != nil {
+			return answered, awaiting, err
+		}
+		for _, in := range pending {
+			if password(in) != passwords {
+				continue
+			}
+			p, ok, err := s.answerOf(name, in, value, reject)
+			if err != nil {
+				return answered, awaiting, err
+			}
+			if !ok {
+				awaiting = true
+				continue
+			}
+			if err := s.call(ctx, api.MethodAnswer, p, nil); err != nil {
+				return answered, awaiting, err
+			}
+			answered++
+		}
+	}
+	return answered, awaiting, nil
 }
 
 // answerOf returns the answer that up1x approve gives the Input in of the
@@ -555,7 +612,7 @@ func (s *session) pendingInputs(ctx context.Context, run string) ([]inputObject,
 // line; without a terminal there is none, and ok is false.
 func (s *session) answerOf(name string, in inputObject, value string, reject bool) (p api.AnswerParams, ok bool, err error) {
 	p = api.AnswerParams{Input: in.Metadata.Name, Value: value, ResourceVersion: in.Metadata.ResourceVersion}
-	if !requested(in) {
+	if !requested(in) && !password(in) {
 		return p, true, nil
 	}
 	p.Value, p.Reject = "", reject

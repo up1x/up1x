@@ -24,6 +24,9 @@ const (
 	MethodSecretMask    = "secret/mask"
 	MethodInputRequest  = "input/request"
 	MethodBlobGet       = "blob/get"
+	// MethodPrivilegeAccepted tells the kernel that sudo accepted the
+	// password of the privilege of the Run.
+	MethodPrivilegeAccepted = "privilege/accepted"
 )
 
 // Capabilities names the optional features one side of a connection
@@ -78,6 +81,24 @@ type InvokeParams struct {
 	// Workspace is the path of the live workspace folder, sent only to
 	// plugins with the host-env permission.
 	Workspace string `json:"workspace,omitzero"`
+	// Privilege is sent to an action that runs with privilege root, and
+	// only to it: whether the kernel holds a password for it.
+	Privilege *PrivilegeParams `json:"privilege,omitzero"`
+}
+
+// PrivilegeParams say how an action that runs with privilege root raises
+// its privileges.
+type PrivilegeParams struct {
+	// Password is true when the kernel gives a password through
+	// secret/resolve with privilege, and false when the place where the
+	// action raises its privileges takes none.
+	Password bool `json:"password"`
+}
+
+// PrivilegeAcceptedParams are the params of privilege/accepted: sudo took
+// the password the Run resolved.
+type PrivilegeAcceptedParams struct {
+	RunToken string `json:"runToken"`
 }
 
 // InvokeResult is the outcome of an action that succeeded.
@@ -140,8 +161,11 @@ type StatusResult struct {
 // {secret, key} whose value the plugin wants.
 type SecretResolveParams struct {
 	RunToken string `json:"runToken"`
-	Secret   string `json:"secret"`
-	Key      string `json:"key"`
+	Secret   string `json:"secret,omitzero"`
+	Key      string `json:"key,omitzero"`
+	// Privilege asks for the password of the privilege of the Run instead
+	// of a reference: the kernel picks where it comes from.
+	Privilege bool `json:"privilege,omitzero"`
 }
 
 // SecretResolveResult is the answer to secret/resolve.

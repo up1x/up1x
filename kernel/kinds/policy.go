@@ -39,6 +39,11 @@ const InputText = "text"
 // kernel keeps in a temporary Secret of the Run that asked for it.
 const InputSecret = "secret"
 
+// PurposePrivilege is the purpose of a secret Input that asks for the
+// password of a privilege before an action that needs root. Its answer is
+// kept only in the memory of the kernel, never in a Secret.
+const PurposePrivilege = "privilege"
+
 // PolicySpec decides whether a Run may go ahead. Match and When select the
 // Runs; Decision says what happens to them.
 type PolicySpec struct {

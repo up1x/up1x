@@ -655,6 +655,10 @@ func (p *Prepared) declaredContribution() []Contribution {
 	return out
 }
 
+// SingularOf returns the singular name of the kind k, as a reference
+// <kind>/<name> writes it, such as host in host/local.
+func SingularOf(k *catalog.Kind) string { return singularOf(k) }
+
 // singularOf returns the singular name of the kind k, as keys of refs and
 // fields with x-up1x-ref write it: names.singular, or the Kind in lowercase
 // when the Definition writes no singular.

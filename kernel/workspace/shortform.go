@@ -18,7 +18,7 @@ const formatVersion = 1
 
 // projectFields are the fields of a Project that the short form writes under
 // project, besides its name.
-var projectFields = []string{"description", "repository", "homepage", "license", "authors", "timezone", "profile"}
+var projectFields = []string{"description", "repository", "homepage", "license", "authors", "timezone", "profile", "privilege"}
 
 // rootFields are the fields of a Project that the short form writes at its
 // root.

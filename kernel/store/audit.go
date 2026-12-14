@@ -104,8 +104,12 @@ type AuditSecretValue struct {
 // Run: the reference it named, and the chain from the target of the Run to
 // the field that holds it. It never holds the value.
 type AuditSecretResolve struct {
-	Secret string `json:"secret"`
-	Key    string `json:"key"`
+	Secret string `json:"secret,omitzero"`
+	Key    string `json:"key,omitzero"`
+	// Privilege is where the password of the privilege of the Run came
+	// from, for a call that asked for it: input, cache or secret, with
+	// Secret and Key for a secret. It is empty for any other call.
+	Privilege string `json:"privilege,omitzero"`
 	// Via is the object that the target refers to and whose spec holds
 	// the reference, and ViaField the field of the target that refers to
 	// it. Both are empty when the target holds the reference itself.

@@ -4,7 +4,8 @@
 // Programs run from an argv, never through a shell; a script reaches its
 // interpreter on standard input. Their standard output and error go to the
 // log of the Run. On Linux, a program run for an action with the privilege
-// user cannot gain privileges (no_new_privs).
+// user cannot gain privileges (no_new_privs); one run for an action with the
+// privilege root runs as root, through sudo.
 package main
 
 import (
@@ -26,6 +27,7 @@ func main() {
 func newServer() *sdk.Server {
 	s := sdk.NewServer(sdk.Info{Name: "exec", Version: version, Kinds: []string{kindHost, kindCommand}})
 	s.Action(kindHost, "exec", hostExec)
+	s.Action(kindHost, "exec-root", hostExec)
 	s.Action(kindHost, "probe", hostProbe)
 	s.Action(kindCommand, "run", commandRun)
 	return s

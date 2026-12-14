@@ -5,6 +5,7 @@ import (
 	jsonv2 "encoding/json/v2"
 	"fmt"
 	"slices"
+	"time"
 )
 
 // Profile is a security profile.
@@ -31,6 +32,8 @@ type ProjectSpec struct {
 	// Timezone is an IANA time zone name.
 	Timezone string  `json:"timezone,omitzero"`
 	Profile  Profile `json:"profile,omitzero"`
+	// Privilege sets how the kernel handles the password of a privilege.
+	Privilege *PrivilegeSettings `json:"privilege,omitzero"`
 	// Groups maps a group name to its principals.
 	Groups   map[string][]string `json:"groups,omitzero"`
 	Packages []string            `json:"packages,omitzero"`
@@ -42,6 +45,66 @@ type ProjectSpec struct {
 	// Shorthands holds every other member: the objects written under a root
 	// key that a Definition claims as its shorthand.
 	Shorthands map[string]any `json:",embed"`
+}
+
+// DefaultPrivilegeCache is how long the kernel keeps the password of a
+// privilege in memory when the Project says nothing.
+const DefaultPrivilegeCache = 5 * time.Minute
+
+// PrivilegeSettings set how the kernel handles the password of a privilege.
+type PrivilegeSettings struct {
+	// Cache is how long the kernel keeps a password in memory; 0 keeps
+	// none.
+	Cache *CacheDuration `json:"cache,omitzero"`
+}
+
+// PrivilegeCache returns how long the kernel keeps the password of a
+// privilege in memory: DefaultPrivilegeCache when the Project says
+// nothing, and 0 when it keeps none.
+func (p *ProjectSpec) PrivilegeCache() time.Duration {
+	if p.Privilege == nil || p.Privilege.Cache == nil {
+		return DefaultPrivilegeCache
+	}
+	return p.Privilege.Cache.D
+}
+
+// CacheDuration is a duration written as text, such as 10m, or the number
+// 0 for none.
+type CacheDuration struct {
+	D time.Duration
+}
+
+// UnmarshalJSONFrom reads 0 or a duration such as 10m.
+func (c *CacheDuration) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
+	tok, err := dec.ReadToken()
+	if err != nil {
+		return err
+	}
+	switch tok.Kind() {
+	case '0':
+		if tok.String() != "0" {
+			return fmt.Errorf("a cache of %s: write 0 for none, or a duration such as 10m", tok.String())
+		}
+		c.D = 0
+		return nil
+	case '"':
+		d, err := ParseDuration(tok.String())
+		if err != nil {
+			return err
+		}
+		c.D = d
+		return nil
+	default:
+	}
+	return fmt.Errorf("a cache is 0 or a duration such as 10m, not %s", tok.Kind())
+}
+
+// MarshalJSONTo writes 0, or the duration as text.
+func (c CacheDuration) MarshalJSONTo(enc *jsontext.Encoder) error {
+	if c.D == 0 {
+		return enc.WriteToken(jsontext.Int(0))
+	}
+	return enc.WriteToken(jsontext.String(c.D.String()))
 }
 
 // Author is an author of a Project.
@@ -70,7 +133,7 @@ type OverrideSet struct {
 var reservedKeys = []string{
 	"up1x", "project", "groups", "packages", "include", "policies", "traits",
 	"name", "description", "repository", "homepage", "license", "authors", "timezone", "profile",
-	"apiVersion", "kind", "metadata", "spec", "status",
+	"privilege", "apiVersion", "kind", "metadata", "spec", "status",
 }
 
 // IsReservedKey reports whether k cannot be a shorthand, because the short
