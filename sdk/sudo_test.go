@@ -452,11 +452,11 @@ func TestSudoErrors(t *testing.T) {
 		{"", ""},
 	} {
 		got := ""
-		if e := sudoError(tt.text, "p"); e != nil {
+		if e := SudoError(tt.text, "p"); e != nil {
 			got = e.Reason
 		}
 		if got != tt.want {
-			t.Errorf("sudoError(%q) = %q, want %q", tt.text, got, tt.want)
+			t.Errorf("SudoError(%q) = %q, want %q", tt.text, got, tt.want)
 		}
 	}
 }

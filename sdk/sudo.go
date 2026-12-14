@@ -200,7 +200,7 @@ func (s *sudoRun) start(ctx context.Context, c SudoCommand) error {
 		s.marker = "up1x-" + rand.Text() + ":"
 		argv = sudoArgv(path, s.marker, slices.Sorted(maps.Keys(c.Env)), c.Argv)
 		if _, ok := env["LANGUAGE"]; !ok {
-			// sudo then says in English why it fails, which sudoError reads.
+			// sudo then says in English why it fails, which SudoError reads.
 			env["LANGUAGE"] = "en"
 		}
 	}
@@ -492,7 +492,7 @@ func (s *sudoRun) finish(ctx context.Context, err error) (int, error) {
 	if unseen && code == 1 {
 		// It ended before the program was seen to run: sudo refused, or the
 		// program was quick.
-		if e := sudoError(string(s.text), s.argv[0]); e != nil {
+		if e := SudoError(string(s.text), s.argv[0]); e != nil {
 			return 0, e
 		}
 	}
@@ -504,9 +504,11 @@ func (s *sudoRun) finish(ctx context.Context, err error) (int, error) {
 	return code, nil
 }
 
-// sudoError returns why sudo ended without running the program, as text,
-// what it wrote, says, or nil when text is not from sudo.
-func sudoError(text, program string) *Error {
+// SudoError returns why sudo ended without running program, as text, what
+// it wrote on its standard error in English, says, or nil when text is not
+// from sudo. A plugin that runs sudo itself, such as on another machine,
+// reads its failures with it.
+func SudoError(text, program string) *Error {
 	has := func(parts ...string) bool {
 		return slices.ContainsFunc(parts, func(p string) bool { return strings.Contains(text, p) })
 	}
