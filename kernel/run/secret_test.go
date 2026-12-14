@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -110,6 +112,8 @@ spec:
 type secretEnv struct {
 	*invokeEnv
 	values *secret.Values
+	// dir is where the key file of the store is.
+	dir string
 }
 
 func newSecretEnv(t *testing.T) *secretEnv {
@@ -123,7 +127,7 @@ func newSecretEnv(t *testing.T) *secretEnv {
 			return values
 		},
 	})
-	return &secretEnv{invokeEnv: e, values: values}
+	return &secretEnv{invokeEnv: e, values: values, dir: dir}
 }
 
 // secret stores the Secret name, with spec, and a value for each of vals,
@@ -556,4 +560,25 @@ func TestTheMaskOfARunGoesOnceItEnds(t *testing.T) {
 	if e.invoker.HasMask(other) {
 		t.Error("the sweep kept the mask of an ended Run")
 	}
+}
+
+func TestResolveFailsWhenTheKeyOfTheStoreCannotBeRead(t *testing.T) {
+	t.Parallel()
+	e := newSecretEnv(t)
+	e.objectSpec("Secret", "api-token", map[string]any{})
+	// Another opener writes the value, so the one of the kernel has not
+	// read the key yet when the key file goes.
+	writer := secret.New(secret.Options{Store: e.store, Dir: e.dir, Keyring: secret.NoKeyring{}})
+	err := writer.Set(t.Context(), secret.SetRequest{
+		Secret: object.Key{Name: "api-token"}, Value: secret.NewValue([]byte("tok-0123456789")),
+		Principal: principal.User("budi"), Surface: principal.CLI,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(e.dir, "key")); err != nil {
+		t.Fatal(err)
+	}
+	w := e.objectSpec("Widget", "w", map[string]any{"token": ref("api-token", "value")})
+	wantRefused(t, e.resolve(w, ref("api-token", "value")), jsonrpc.CodeInternalError, run.ReasonSecretKeyUnavailable)
 }
