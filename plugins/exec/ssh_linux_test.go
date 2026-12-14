@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // The tests here use the real ssh and sshd, with the users, keys and rules
@@ -192,6 +193,87 @@ func TestSSHNoiseOfTheLoginShellSendsNothing(t *testing.T) {
 		}
 		if !strings.Contains(o.logs["stderr"], "up1x-AAAAAAAAAAAAAAAAAAAAAAAAAA run") {
 			t.Errorf("root %t: the noise is not in the log: %q", root, o.logs["stderr"])
+		}
+	}
+}
+
+func TestSSHConfigOfTheUserCannotWeakenHostKeys(t *testing.T) {
+	k := sshPlugin(t, "")
+	config := filepath.Join(os.Getenv("HOME"), ".ssh", "config")
+	t.Cleanup(func() { _ = os.Remove(config) })
+	before := knownHosts(t)
+	changed := on("srv", "localhost", nil)
+	changed["ssh"].(map[string]any)["port"] = 2222
+	for name, tc := range map[string]struct {
+		config  string
+		unknown string
+		changed string
+	}{
+		"no checking":                 {"Host *\n  StrictHostKeyChecking no\n", ReasonHostKeyUnknown, ReasonHostKeyChanged},
+		"no checking, no known_hosts": {"Host *\n  StrictHostKeyChecking no\n  UserKnownHostsFile /dev/null\n", ReasonHostKeyUnknown, ReasonHostKeyUnknown},
+		"accept new":                  {"Host *\n  StrictHostKeyChecking accept-new\n", ReasonHostKeyUnknown, ReasonHostKeyChanged},
+	} {
+		if err := os.WriteFile(config, []byte(tc.config), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if o := k.sshExec(on("srv", "127.0.0.2", nil), "echo", "ran"); reason(o) != tc.unknown || o.logs["stdout"] != "" {
+			t.Errorf("%s: an unknown key = %v, logs %v", name, o.err, o.logs)
+		}
+		if o := k.sshExec(changed, "echo", "ran"); reason(o) != tc.changed || o.logs["stdout"] != "" {
+			t.Errorf("%s: a changed key = %v, logs %v", name, o.err, o.logs)
+		}
+	}
+	if knownHosts(t) != before {
+		t.Error("known_hosts changed")
+	}
+}
+
+// leftovers returns the processes of ssh and the folders of agents that
+// are left.
+func leftovers(t *testing.T, tmp string) []string {
+	t.Helper()
+	var out []string
+	files, _ := filepath.Glob("/proc/[0-9]*/cmdline")
+	for _, f := range files {
+		if args, _ := os.ReadFile(f); bytes.HasPrefix(args, []byte("ssh\x00")) || bytes.Contains(args, []byte("/ssh\x00")) {
+			out = append(out, string(args))
+		}
+	}
+	dirs, _ := filepath.Glob(filepath.Join(tmp, "up1x-ssh-*"))
+	more, _ := filepath.Glob("/tmp/up1x-ssh-*")
+	return append(append(out, dirs...), more...)
+}
+
+func TestSSHCancelAndTimeoutLeaveNothing(t *testing.T) {
+	sshPlugin(t, "")
+	key, err := os.ReadFile(filepath.Join(os.Getenv("HOME"), "identity"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := on("srvkey", "localhost", nil)
+	spec["ssh"].(map[string]any)["identity"] = map[string]any{"secret": "deploy-key", "key": "private"}
+	args := map[string]any{"args": []string{"sh", "-c", "echo started; exec sleep 600"}}
+	for _, how := range []string{"cancel", "timeout"} {
+		tmp := t.TempDir()
+		k := startProgram(t, "PATH=/usr/bin:/bin", "HOME="+os.Getenv("HOME"), "USER="+os.Getenv("USER"), "LANG=C.UTF-8", "TMPDIR="+tmp)
+		k.secrets = map[string]string{"deploy-key/private": string(key)}
+		p := invokeParams("Host", "server", "exec", spec, args, t.TempDir())
+		if how == "cancel" {
+			k.onLog = func(stream, _ string) {
+				if stream == "stdout" {
+					k.send(map[string]any{"jsonrpc": "2.0", "method": "action/cancel", "params": map[string]any{"runToken": "token-under-test", "reason": "stop"}})
+				}
+			}
+		} else {
+			p["deadline"] = time.Now().Add(5 * time.Second).UTC().Format(time.RFC3339)
+		}
+		begin := time.Now()
+		_, o := k.call("action/invoke", p)
+		if reason(o) != "Cancelled" || o.logs["stdout"] != "started\n" || time.Since(begin) > 30*time.Second {
+			t.Errorf("%s: exec = %v, logs %v, after %s", how, o.err, o.logs, time.Since(begin))
+		}
+		if left := leftovers(t, tmp); len(left) > 0 {
+			t.Errorf("%s: left %q", how, left)
 		}
 	}
 }
