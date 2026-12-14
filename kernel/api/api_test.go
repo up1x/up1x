@@ -26,6 +26,7 @@ import (
 	"github.com/up1x/up1x/kernel/object"
 	"github.com/up1x/up1x/kernel/plugin"
 	"github.com/up1x/up1x/kernel/principal"
+	"github.com/up1x/up1x/kernel/render"
 	"github.com/up1x/up1x/kernel/run"
 	"github.com/up1x/up1x/kernel/secret"
 	"github.com/up1x/up1x/kernel/store"
@@ -847,5 +848,33 @@ func TestASecretValueIsWrittenButNeverReadBack(t *testing.T) {
 	}
 	if en := entries[0]; en.Principal != agent.hello.Principal || en.Target.Name != "tg" || en.SecretValue.Key != kinds.DefaultSecretKey || en.Surface != "cli" {
 		t.Errorf("audit entry %+v, want the agent writing key value of tg through cli", en)
+	}
+}
+
+func TestNoOneWritesTheValueOfASecretTheKernelKeeps(t *testing.T) {
+	e := newEnv(t)
+	e.applyWorkspace()
+	owner := e.connect("cli")
+	err := e.store.Tx(t.Context(), func(tx *store.Tx) error {
+		_, err := tx.Create(t.Context(), store.Record{
+			Object: object.Object{
+				APIVersion: kinds.APIVersion, Kind: kinds.Secret, Metadata: object.Meta{Name: "widget-w-token"},
+				Spec: map[string]any{},
+			},
+			Owners:     store.Owners{Object: render.FieldManagerKernel},
+			DeleteWith: "0193a6f0-7c1e-7a4b-9d2e-5f6a7b8c9d0e",
+		}, &store.Author{Principal: "kernel", FieldManager: render.FieldManagerKernel})
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var res api.SetSecretValueResult
+	err = owner.call(api.MethodSetSecretValue, api.SetSecretValueParams{Name: "widget-w-token", Value: "forged-value-1"}, &res)
+	if code(err) != jsonrpc.CodeDenied || !strings.Contains(err.Error(), "only the kernel writes") {
+		t.Errorf("api/setSecretValue of a Secret the kernel keeps: %v, want denied", err)
+	}
+	if r := reason(err); r != api.ReasonSecretKeptByKernel {
+		t.Errorf("reason = %s, want %s", r, api.ReasonSecretKeptByKernel)
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -229,6 +230,17 @@ func (iv *Invoker) Invoke(ctx context.Context, name string) (Created, error) {
 	}
 	defer iv.unbind(b)
 	params, timeout, hostEnv := iv.params(c, tg, b, inst)
+	if c.Status.Attempt > 1 && !c.Spec.DryRun {
+		// An attempt after the plugin asked for Inputs carries their
+		// answers.
+		if err := iv.opts.Store.Tx(ctx, func(tx *store.Tx) error {
+			var err error
+			params.Answers, err = answers(ctx, tx, name)
+			return err
+		}); err != nil {
+			return c, err
+		}
+	}
 	release := inst.Hold()
 	defer release()
 	// The messages of the invoke carry the trace of the request that made
@@ -254,6 +266,12 @@ func (iv *Invoker) Invoke(ctx context.Context, name string) (Created, error) {
 	}
 	res, callErr := iv.call(ctx, b, params, timeout)
 	iv.learnValue(b, res, callErr)
+	// Sensitive outputs are kept in Secrets, and masked in the log that
+	// is written next.
+	var held heldOutputs
+	if callErr == nil && !b.resolves {
+		res.Outputs, held = iv.holdOutputs(ctx, tg.kind.Outputs(c.Spec.Action), tg.rec.Object.Kind, tg.rec.Object.Metadata.Name, res.Outputs, b.masker)
+	}
 	withholdLog(b)
 	iv.flushLog(ctx, b)
 
@@ -270,10 +288,69 @@ func (iv *Invoker) Invoke(ctx context.Context, name string) (Created, error) {
 			return fmt.Errorf("finish run %s: it is %s, not Running", name, c.Status.Phase)
 		}
 		c.Status.ForwardedEnv = forwarded
-		return iv.finish(ctx, tx, &c, tg, b, res, callErr)
+		return iv.finish(ctx, tx, &c, tg, b, res, held, callErr)
 	})
+	if err != nil && ctx.Err() == nil {
+		// The outcome could not be written. The Run must not stay Running,
+		// or it would be invoked again as though it never was.
+		c, err = iv.unrecorded(ctx, name, c, b, err)
+	}
 	iv.forgetEnded(c, err)
 	return c, err
+}
+
+// unrecorded makes the Run named name Unknown when the outcome of its
+// invoke could not be written because of err, and it is still Running. It
+// returns the Run as written, or c and err when it was not.
+func (iv *Invoker) unrecorded(ctx context.Context, name string, c Created, b *binding, err error) (Created, error) {
+	var out Created
+	var marked bool
+	ferr := iv.opts.Store.Tx(ctx, func(tx *store.Tx) error {
+		cur, gerr := Get(ctx, tx, name)
+		if gerr != nil || cur.Status.Phase != kinds.PhaseRunning {
+			return gerr
+		}
+		msg := b.masker.Text("the outcome of the invoke could not be recorded: " + err.Error())
+		if uerr := unkept(ctx, tx, &cur, ReasonOutcomeNotRecorded, msg, iv.opts.Now()); uerr != nil {
+			return uerr
+		}
+		out, marked = cur, true
+		return nil
+	})
+	if ferr != nil || !marked {
+		return c, errors.Join(err, ferr)
+	}
+	return out, nil
+}
+
+// ConditionOutcomeNotKept is the condition of a Run whose plugin ended an
+// action, but whose outcome the kernel could not keep: the Run went
+// Unknown. Its reason says why: ReasonSecretKeyUnavailable or
+// ReasonOutcomeNotRecorded.
+const ConditionOutcomeNotKept = "OutcomeNotKept"
+
+// ReasonOutcomeNotRecorded is the reason of ConditionOutcomeNotKept when
+// the store failed to write the outcome of an invoke.
+const ReasonOutcomeNotRecorded = "OutcomeNotRecorded"
+
+// unkept makes the Running Run c Unknown, as the kernel could not keep the
+// outcome of its invoke for reason, and resolves what Unknown leads to. The
+// condition ConditionOutcomeNotKept says why.
+func unkept(ctx context.Context, tx *store.Tx, c *Created, reason, msg string, now time.Time) error {
+	m, err := toMap(object.Condition{
+		Type: ConditionOutcomeNotKept, Status: object.ConditionTrue, Reason: reason, Message: msg, LastTransitionTime: now.UTC(),
+	})
+	if err != nil {
+		return err
+	}
+	c.Status.Conditions = append(slices.DeleteFunc(slices.Clone(c.Status.Conditions), func(v any) bool {
+		cm, _ := v.(map[string]any)
+		return cm["type"] == ConditionOutcomeNotKept
+	}), m)
+	if err := c.Advance(Lost, "", msg, now); err != nil {
+		return err
+	}
+	return ResolveUnknown(ctx, tx, c, now)
 }
 
 // forgetEnded drops the Masker of the Run c once an invoke left it final.
@@ -588,7 +665,7 @@ func (iv *Invoker) cancel(ctx context.Context, b *binding, reason string) {
 }
 
 // finish writes how one invoke ended.
-func (iv *Invoker) finish(ctx context.Context, tx *store.Tx, c *Created, tg target, b *binding, res plugin.InvokeResult, callErr error) error {
+func (iv *Invoker) finish(ctx context.Context, tx *store.Tx, c *Created, tg target, b *binding, res plugin.InvokeResult, held heldOutputs, callErr error) error {
 	now := iv.opts.Now()
 	b.mu.Lock()
 	cancelled := b.cancelled
@@ -600,31 +677,19 @@ func (iv *Invoker) finish(ctx context.Context, tx *store.Tx, c *Created, tg targ
 	// A plugin that stopped at the deadline of the invoke, before the
 	// kernel sent action/cancel, also answers Cancelled: that is a timeout.
 	stopped := isRPC && rpcErr.Data != nil && rpcErr.Data.Reason == plugin.ReasonCancelled
-	switch {
-	case callErr == nil:
-		if err := checkOutputs(res.Outputs, tg.kind.Outputs(c.Spec.Action)); err != nil {
-			msg := b.masker.Text(fmt.Sprintf("plugin returned invalid outputs: %v; the action may already have taken effect in the tool, so the Run is not retried", err))
-			if err := c.Advance(Failed, "", msg, now); err != nil {
-				return err
-			}
-			c.Status.Error.Reason = ReasonInvalidOutput
-			c.Status.Error.Code = int(jsonrpc.CodeInvalidInput)
-			return c.Save(ctx, tx)
-		}
-		outputs := res.Outputs
-		if b.resolves {
-			outputs = iv.keepValue(b, outputs)
-		}
-		c.Status.Outputs = iv.storedOutputs(b, b.masker.Map(outputs))
-		if err := c.Advance(Succeeded, "", "", now); err != nil {
+	awaits := isRPC && rpcErr.Code == jsonrpc.CodeAwaitingInput && cancelled == "" && !c.Spec.DryRun
+	if !awaits {
+		// The Inputs the plugin asked for go stale unless it waits for
+		// them.
+		if err := staleInputs(ctx, tx, c.Record.Object.Metadata.Name); err != nil {
 			return err
 		}
-		if a := tg.kind.Action(c.Spec.Action); a != nil && a.KeepResult {
-			if err := keepResult(ctx, tx, tg.rec.Object.Key(), c, now); err != nil {
-				return err
-			}
-		}
-		return c.Save(ctx, tx)
+	}
+	switch {
+	case awaits:
+		return awaitRequest(ctx, tx, c, rpcErr, now)
+	case callErr == nil:
+		return iv.succeed(ctx, tx, c, tg, b, res, held, now)
 	case stopped && cancelled == plugin.ReasonCancelled:
 		if err := c.Advance(Cancel, "", "cancelled", now); err != nil {
 			return err
@@ -647,6 +712,52 @@ func (iv *Invoker) finish(ctx context.Context, tx *store.Tx, c *Created, tg targ
 		return err
 	}
 	return ResolveUnknown(ctx, tx, c, now)
+}
+
+// succeed writes the outputs of the action of c, which ended without an
+// error: c Succeeded, or Failed when its outputs are not valid.
+func (iv *Invoker) succeed(ctx context.Context, tx *store.Tx, c *Created, tg target, b *binding, res plugin.InvokeResult, held heldOutputs, now time.Time) error {
+	if held.err != nil {
+		// The action took effect, but its sensitive outputs cannot be
+		// kept: the plugin is not to blame.
+		return unkept(ctx, tx, c, ReasonSecretKeyUnavailable,
+			b.masker.Text("the sensitive outputs cannot be kept: "+held.err.Error()), now)
+	}
+	err := checkOutputs(res.Outputs, tg.kind.Outputs(c.Spec.Action), held.refs)
+	if err == nil {
+		err = checkGivenRefs(tg.kind, tg.rec, held.given)
+	}
+	if err == nil {
+		err = keepSecrets(ctx, tx, held.sealer, tg.rec.Object, "/outputs", "", held.held)
+		if _, ok := errors.AsType[*Error](err); !ok && err != nil {
+			// Invoke records the outcome as unknown in a transaction of
+			// its own.
+			return err
+		}
+	}
+	if err != nil {
+		msg := b.masker.Text(fmt.Sprintf("plugin returned invalid outputs: %v; the action may already have taken effect in the tool, so the Run is not retried", err))
+		if err := c.Advance(Failed, "", msg, now); err != nil {
+			return err
+		}
+		c.Status.Error.Reason = ReasonInvalidOutput
+		c.Status.Error.Code = int(jsonrpc.CodeInvalidInput)
+		return c.Save(ctx, tx)
+	}
+	outputs := res.Outputs
+	if b.resolves {
+		outputs = iv.keepValue(b, outputs)
+	}
+	c.Status.Outputs = iv.storedOutputs(b, b.masker.Map(outputs))
+	if err := c.Advance(Succeeded, "", "", now); err != nil {
+		return err
+	}
+	if a := tg.kind.Action(c.Spec.Action); a != nil && a.KeepResult {
+		if err := keepResult(ctx, tx, tg.rec.Object.Key(), c, now); err != nil {
+			return err
+		}
+	}
+	return c.Save(ctx, tx)
 }
 
 // failWith fails c with the error the plugin answered with.
@@ -689,7 +800,7 @@ func (iv *Invoker) storedOutputs(b *binding, outputs map[string]any) map[string]
 // checkOutputs checks the outputs of an action: every number must keep its
 // value in canonical form and be a safe integer when it is an integer,
 // and the outputs must fit the outputs schema of the action, if it has one.
-func checkOutputs(outputs map[string]any, s *schema.Schema) error {
+func checkOutputs(outputs map[string]any, s *schema.Schema, refs []string) error {
 	if err := checkNumbers(outputs, ""); err != nil {
 		return err
 	}
@@ -700,7 +811,27 @@ func checkOutputs(outputs map[string]any, s *schema.Schema) error {
 	if outputs != nil {
 		out = outputs
 	}
-	return s.Validate(out)
+	return withoutRefProblems(s.Validate(out), refs)
+}
+
+// withoutRefProblems returns err without the problems at the pointers refs
+// and below them: a sensitive output holds a reference to a Secret, which
+// the schema may type as the value itself.
+func withoutRefProblems(err error, refs []string) error {
+	ve, ok := errors.AsType[*schema.ValidationError](err)
+	if !ok || len(refs) == 0 {
+		return err
+	}
+	var kept []schema.Problem
+	for _, p := range ve.Problems {
+		if !slices.ContainsFunc(refs, func(r string) bool { return p.Pointer == r || strings.HasPrefix(p.Pointer, r+"/") }) {
+			kept = append(kept, p)
+		}
+	}
+	if len(kept) == 0 {
+		return nil
+	}
+	return schema.NewValidationError(kept)
 }
 
 // checkNumbers returns an error naming the first number under v that must

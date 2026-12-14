@@ -5,6 +5,7 @@ import (
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -386,6 +387,51 @@ func TestDelete(t *testing.T) {
 	}
 	if len(revs) != 1 || revs[0].Spec["image"] != "httpd" {
 		t.Errorf("Revisions = %v, want only the new object's", revs)
+	}
+}
+
+func TestDeletingAnObjectDeletesWhatGoesWithIt(t *testing.T) {
+	t.Parallel()
+	s := newStore(t, nil)
+	owner := create(t, s, service("web", nil), alice)
+	with := service("web-token", nil)
+	other := service("db", nil)
+	err := s.Tx(t.Context(), func(tx *store.Tx) error {
+		if _, err := tx.Create(t.Context(), store.Record{Object: with.Object, DeleteWith: owner.Object.Metadata.UID}, alice); err != nil {
+			return err
+		}
+		_, err := tx.Create(t.Context(), other, alice)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	changes := s.Watch(t.Context(), owner.Object.Metadata.ResourceVersion)
+	if err := s.Tx(t.Context(), func(tx *store.Tx) error {
+		return tx.Delete(t.Context(), key("web"), owner.Object.Metadata.ResourceVersion)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Get(t.Context(), key("web-token")); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("Get of the object that goes with the deleted one = %v, want ErrNotFound", err)
+	}
+	if _, err := s.Get(t.Context(), key("db")); err != nil {
+		t.Errorf("an object that goes with nothing was deleted: %v", err)
+	}
+	var deleted []string
+	for ch, err := range changes {
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ch.Type == store.Deleted {
+			deleted = append(deleted, ch.Key.Name)
+		}
+		if len(deleted) == 2 {
+			break
+		}
+	}
+	if !slices.Equal(deleted, []string{"web", "web-token"}) {
+		t.Errorf("deletions watched = %v, want web and then web-token", deleted)
 	}
 }
 

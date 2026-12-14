@@ -14,6 +14,10 @@ import (
 // cannot be read.
 const ReasonSecretKey = "SecretKeyUnavailable"
 
+// ReasonSecretKeptByKernel refuses to write the value of a Secret that the
+// kernel keeps for a sensitive value of another object.
+const ReasonSecretKeptByKernel = "SecretKeptByKernel"
+
 // SetSecretValueParams are the params of api/setSecretValue.
 type SetSecretValueParams struct {
 	// Name and Namespace name the Secret.
@@ -54,8 +58,24 @@ func (s *Server) setSecretValue(ctx context.Context, c Caller, p SetSecretValueP
 	if ke, ok := errors.AsType[*secret.KeyError](err); ok {
 		return SetSecretValueResult{}, jsonrpc.NewError(jsonrpc.CodeInternalError, ReasonSecretKey, ke.Error())
 	}
+	if errors.Is(err, secret.ErrKeptByKernel) {
+		return SetSecretValueResult{}, jsonrpc.NewError(jsonrpc.CodeDenied, ReasonSecretKeptByKernel, err.Error())
+	}
 	if err != nil {
 		return SetSecretValueResult{}, err
 	}
 	return SetSecretValueResult{Secret: key, Key: p.Key}, nil
+}
+
+// sealer returns a Sealer for the values the kernel keeps in Secrets of
+// its own: sensitive inputs and the answers to secret Inputs.
+func (s *Server) sealer(ctx context.Context) (*secret.Sealer, error) {
+	if s.Secrets == nil {
+		return nil, jsonrpc.NewError(jsonrpc.CodeInternalError, ReasonSecretKey, "this kernel keeps no values of Secrets")
+	}
+	sealer, err := s.Secrets.Sealer(ctx)
+	if ke, ok := errors.AsType[*secret.KeyError](err); ok {
+		return nil, jsonrpc.NewError(jsonrpc.CodeInternalError, ReasonSecretKey, ke.Error())
+	}
+	return sealer, err
 }

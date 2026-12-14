@@ -16,6 +16,7 @@ const (
 	methodObjectStatus  = "object/status"
 	methodSecretResolve = "secret/resolve"
 	methodSecretMask    = "secret/mask"
+	methodInputRequest  = "input/request"
 )
 
 type initializeParams struct {
@@ -57,6 +58,7 @@ type invokeParams struct {
 	Object         Object         `json:"object"`
 	Traits         Traits         `json:"traits"`
 	Inputs         map[string]any `json:"inputs"`
+	Answers        map[string]any `json:"answers,omitzero"`
 	Workspace      string         `json:"workspace,omitzero"`
 }
 
@@ -148,3 +150,14 @@ type Traits struct {
 
 // Plan is what a dry run would do, in the form of spec/plan.schema.json.
 type Plan map[string]any
+
+type inputRequestParams struct {
+	RunToken string         `json:"runToken"`
+	Type     string         `json:"type"`
+	Prompt   string         `json:"prompt"`
+	Schema   map[string]any `json:"schema,omitzero"`
+}
+
+type inputRequestResult struct {
+	Input string `json:"input"`
+}

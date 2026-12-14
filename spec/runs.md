@@ -133,6 +133,33 @@ the digest of its Run and to that plan.
 - An Input that expires expires its Run. A Run that goes stale makes its
   Inputs stale.
 
+### Inputs a plugin asks for
+
+An idempotent action asks for an Input of type `text`, `choice` or
+`secret` with `input/request` ([`protocol/`](protocol/README.md)). The
+Input is named `<run>-<index>` like the others, carries the label
+`up1x.dev/requested: "true"`, has no Policies, and expires after 24 hours.
+It is answered with `api/answer`: `value` holds the text, the option, or
+the secret, and `reject: true` rejects it, which denies the Run. A `text`
+or `choice` answer must fit the schema of the Input. Unlike an approval,
+an agent may answer a `text` or `choice`. The answer to a `secret` comes
+only from the `cli` surface (`up1x approve` at a hidden prompt; any other
+surface is refused −32010, reason `SecretAnswerSurface`); the kernel keeps
+it in a temporary Secret named after the Input, and the Input records only
+who answered. The Run resolves that Secret; it is deleted once the Run is
+final.
+
+### Sensitive inputs
+
+The literal value of an input that the schema of the action marks
+`x-up1x-sensitive` is kept in a temporary Secret of the Run, and
+`spec.inputs` holds only a reference `{secret, key}` to it, so neither the
+digest nor the Store holds the value ([`secrets.md`](secrets.md)). A
+reference given for such an input is kept as it is. A Run reached through
+its idempotency key compares its inputs without the sensitive ones. The
+Run resolves its temporary Secrets with `secret/resolve`; they are deleted
+when the Run becomes final, however it ends, and with the Run.
+
 ## Plans
 
 A plan of a dry run is described by [`plan.schema.json`](plan.schema.json).
@@ -231,7 +258,9 @@ How an invoke ends:
 
 | The plugin | The Run |
 | --- | --- |
-| answers with outputs that fit | Succeeded, with `status.outputs` |
+| answers with outputs that fit | Succeeded, with `status.outputs`; sensitive outputs are references to Secrets ([`secrets.md`](secrets.md)) |
+| answers with outputs the kernel cannot keep: the key of the store cannot be read for a sensitive output, or the store fails to write the outcome | Unknown, with the condition `OutcomeNotKept` whose reason is `SecretKeyUnavailable` or `OutcomeNotRecorded`; the action took effect, so the plugin is not blamed |
+| ends with `-32011 AwaitingInput` after `input/request` | AwaitingInput, until the Inputs it asked for are answered; then Running with `attempt` one higher ([`protocol/`](protocol/README.md)) |
 | answers with outputs whose numbers break the number rule, or that do not fit the `outputs` schema of the action | Failed, reason `InvalidOutput`, code `-32016`, never retried: the action may already have taken effect |
 | answers with an error | Failed with its code, reason (`PluginError` when it names none), message, `retryable` and `details` |
 | stops after `action/cancel` with the reason `Cancelled` | Cancelled |

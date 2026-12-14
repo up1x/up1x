@@ -81,6 +81,12 @@ func (iv *Invoker) Handle(ctx context.Context, method string, params jsontext.Va
 			return nil, err
 		}
 		return iv.maskSecrets(inst, p)
+	case plugin.MethodInputRequest:
+		var p plugin.InputRequestParams
+		if err := decodeParams(params, &p); err != nil {
+			return nil, err
+		}
+		return iv.requestInput(ctx, inst, p)
 	}
 	return nil, jsonrpc.NewError(jsonrpc.CodeMethodNotFound, "NotSupported", "method "+method+" is not supported yet")
 }
@@ -221,6 +227,16 @@ func (iv *Invoker) writeStatus(ctx context.Context, inst *plugin.Instance, p plu
 	if err := checkPluginStatus(p.Status); err != nil {
 		return nil, err
 	}
+	// Sensitive outputs are kept in Secrets that go with the object.
+	var held heldOutputs
+	if outputs, ok := p.Status["outputs"].(map[string]any); ok {
+		outputs, held = iv.holdOutputs(ctx, k.StatusOutputs, p.Object.Kind, p.Object.Name, outputs, masker)
+		if held.err != nil {
+			return nil, jsonrpc.NewError(jsonrpc.CodeInternalError, ReasonSecretKeyUnavailable, held.err.Error())
+		}
+		p.Status = maps.Clone(p.Status)
+		p.Status["outputs"] = outputs
+	}
 	ns := p.Object.Namespace
 	if ns == "" {
 		ns = object.DefaultNamespace
@@ -231,6 +247,12 @@ func (iv *Invoker) writeStatus(ctx context.Context, inst *plugin.Instance, p plu
 	err = iv.opts.Store.Tx(ctx, func(tx *store.Tx) error {
 		rec, err := tx.Get(ctx, key)
 		if err != nil {
+			return err
+		}
+		if err := checkGivenRefs(k, rec, held.given); err != nil {
+			return err
+		}
+		if err := keepSecrets(ctx, tx, held.sealer, rec.Object, "/status/outputs", "", held.held); err != nil {
 			return err
 		}
 		rec.Object.Status = mergeStatus(rec.Object.Status, masker.Map(p.Status))
@@ -248,6 +270,9 @@ func (iv *Invoker) writeStatus(ctx context.Context, inst *plugin.Instance, p plu
 		for _, name := range made {
 			iv.opts.Submit(name)
 		}
+	}
+	if e, ok := errors.AsType[*Error](err); ok {
+		return nil, jsonrpc.NewError(jsonrpc.Code(e.Code), e.Reason, e.Message)
 	}
 	switch {
 	case errors.Is(err, store.ErrNotFound):

@@ -638,7 +638,7 @@ func (x *Executor) finishCompose(ctx context.Context, tx *store.Tx, c *Created, 
 			return failCompose(ctx, tx, c, "", "outputs: "+err.Error(), now)
 		}
 		m, _ := out.(map[string]any)
-		if err := checkOutputs(m, v.res.Kind.Outputs(c.Spec.Action)); err != nil {
+		if err := checkOutputs(m, v.res.Kind.Outputs(c.Spec.Action), nil); err != nil {
 			return failCompose(ctx, tx, c, "", "outputs: "+err.Error(), now)
 		}
 		c.Status.Outputs = m

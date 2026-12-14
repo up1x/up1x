@@ -44,6 +44,51 @@ value goes only to the plugin that asked for it, and is never stored:
 neither in the outputs, the log or the status of the child, nor in the
 audit log.
 
+A plugin also resolves the temporary Secrets of its own Run: those of its
+sensitive inputs and of the answers to its `secret` Inputs
+([`runs.md`](runs.md)).
+
+## Secrets the kernel keeps
+
+The kernel keeps sensitive values in Secrets of its own, written by the
+field manager `kernel` (which `api/apply` refuses), with one key `value`.
+Such a Secret refers to the object it goes with in
+`metadata.ownerReferences`, records in the annotation `up1x.dev/field` the
+JSON Pointer of the field that refers to it, and is deleted with that
+object, whatever deletes it. Its value is masked from then on in the Run
+that gave it. Only the kernel writes its value: `api/setSecretValue` and
+`up1x secret set` are refused with `-32010`, reason `SecretKeptByKernel`.
+
+- **Sensitive outputs.** An output that the schema of an action, or of
+  `status.outputs` of a kind, marks `x-up1x-sensitive` and that a plugin
+  gives as a literal (in the outputs of `action/invoke`, or in
+  `object/status`) is kept in the Secret `<kind>-<name>-<field>` of the
+  object: the kind in lower case, the name of the object, and the tokens
+  of the JSON Pointer of the output within the outputs joined by `-`. The
+  output then holds the reference `{secret, key: value}`, whatever type
+  the schema gives it, and later writes replace the value. A plugin may
+  give a reference for the output instead, but only to that Secret or to
+  a key of a Secret that the effective spec of the object refers to (not
+  through a field marked `x-up1x-privilege-secret`); any other reference
+  is refused as `InvalidOutput`, so that nothing that renders from the
+  output resolves a Secret nobody gave it. Null and the empty string stay
+  as they are. A literal that is not a string is kept
+  as its canonical JSON (RFC 8785). When a Secret of that name exists
+  and does not go with the same object, the outputs are refused
+  (`SecretNameTaken`, a Run fails with `InvalidOutput`).
+- **Sensitive inputs** are kept in the temporary Secret
+  `<run>-input-<field>`, and the answer to a `secret` Input in the
+  temporary Secret named after the Input. A temporary Secret also carries
+  the label `up1x.dev/run` with the name of its Run, and goes once the Run
+  is final, however it ends.
+
+A name that is not a valid object name, or is longer than 63 characters,
+is shortened, the same way each time: in lower case, each character other
+than a letter, a digit or `-` turned into `-`, cut to its first 52
+characters without `-` at either end, then `-` and the first 10 hex
+characters of the SHA-256 of the whole name. A name that is all cut away
+is the 10 hex characters alone.
+
 ## Masking
 
 Each Run has one mask: the values its plugin resolved, and the values it

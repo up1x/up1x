@@ -22,6 +22,7 @@ const (
 	MethodObjectStatus  = "object/status"
 	MethodSecretResolve = "secret/resolve"
 	MethodSecretMask    = "secret/mask"
+	MethodInputRequest  = "input/request"
 )
 
 // Capabilities names the optional features one side of a connection
@@ -65,6 +66,10 @@ type InvokeParams struct {
 	Object         object.Object  `json:"object"`
 	Traits         kinds.Traits   `json:"traits"`
 	Inputs         map[string]any `json:"inputs"`
+	// Answers are the answers to the Inputs the action asked for with
+	// input/request, by Input name: the text, the option chosen, or for a
+	// secret Input a reference {secret, key} to resolve.
+	Answers map[string]any `json:"answers,omitzero"`
 	// Workspace is the path of the live workspace folder, sent only to
 	// plugins with the host-env permission.
 	Workspace string `json:"workspace,omitzero"`
@@ -144,4 +149,22 @@ type SecretResolveResult struct {
 type SecretMaskParams struct {
 	RunToken string   `json:"runToken"`
 	Values   []string `json:"values"`
+}
+
+// InputRequestParams are the params of input/request: the action asks a
+// person for an Input of type text, choice or secret. It then ends
+// action/invoke with -32011 AwaitingInput, and is invoked again with the
+// answer.
+type InputRequestParams struct {
+	RunToken string `json:"runToken"`
+	Type     string `json:"type"`
+	Prompt   string `json:"prompt"`
+	// Schema is the JSON Schema of the answer of a text or choice Input;
+	// a choice gives its options as enum.
+	Schema map[string]any `json:"schema,omitzero"`
+}
+
+// InputRequestResult is the answer to input/request: the name of the Input.
+type InputRequestResult struct {
+	Input string `json:"input"`
 }

@@ -34,7 +34,9 @@ Revisions are numbered from 1 for each object.
 
 A revision is kept while it is one of the 50 latest of its object or is
 younger than 90 days, whichever keeps more. Deleting an object deletes
-its revisions.
+its revisions, and the objects that go with it (the record field
+`deleteWith` holds the UID of the object they go with), such as the
+Secrets that keep its sensitive values ([`secrets.md`](secrets.md)).
 
 ## Changes
 

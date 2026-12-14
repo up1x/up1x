@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "input/request params",
+  "description": "Asks a person for an Input. Only an idempotent action may ask; the action then ends action/invoke with -32011 AwaitingInput and is invoked again, with the same idempotency key and the next attempt, once the Input is answered.",
+  "type": "object",
+  "properties": {
+    "runToken": {
+      "type": "string",
+      "description": "The token of the Run, given in action/invoke.",
+      "minLength": 22
+    },
+    "type": {
+      "enum": [
+        "text",
+        "choice",
+        "secret"
+      ],
+      "description": "What the person answers: a text, one of the options of a choice, or a secret, which the kernel keeps in a temporary Secret of the Run. An approval is never asked for by a plugin."
+    },
+    "prompt": {
+      "type": "string",
+      "description": "The question shown to the person.",
+      "minLength": 1
+    },
+    "schema": {
+      "type": "object",
+      "description": "The JSON Schema of the answer of a text or choice Input. A choice gives its options as enum, every one of them a string."
+    }
+  },
+  "required": [
+    "runToken",
+    "type",
+    "prompt"
+  ],
+  "additionalProperties": false
+}

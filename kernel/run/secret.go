@@ -110,7 +110,9 @@ func (iv *Invoker) resolveSecret(ctx context.Context, inst *plugin.Instance, p p
 // of the target of the Run of b, as the invoke sent it, and then in the
 // effective specs of the objects the target refers to directly through
 // fields with x-up1x-ref, slots included. The references these objects
-// hold to further objects are not followed. It returns the Run, where the
+// hold to further objects are not followed. The temporary Secrets of the
+// Run itself, which its sensitive inputs and secret Inputs made, are found
+// too. It returns the Run, where the
 // reference was found, and the error to refuse with when it may not be
 // resolved.
 func (iv *Invoker) findSecretRef(ctx context.Context, b *binding, name, key string) (Created, secretFound, *jsonrpc.Error, error) {
@@ -137,8 +139,15 @@ func (iv *Invoker) findSecretRef(ctx context.Context, b *binding, name, key stri
 		if err != nil || ok {
 			return err
 		}
-		// The temporary Secrets of the Inputs of the Run are looked up
-		// here once Inputs can carry secrets.
+		// The temporary Secrets of the Run: those of its sensitive inputs
+		// and of the answers to its secret Inputs.
+		if key == kinds.DefaultSecretKey {
+			field, own, err := temporarySecret(ctx, tx, b, name)
+			if err != nil || own {
+				found = secretFound{field: field}
+				return err
+			}
+		}
 		refused = m.refusal(tg)
 		return nil
 	})

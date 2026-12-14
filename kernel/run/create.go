@@ -19,6 +19,7 @@ import (
 	"github.com/up1x/up1x/kernel/principal"
 	"github.com/up1x/up1x/kernel/render"
 	"github.com/up1x/up1x/kernel/schema"
+	"github.com/up1x/up1x/kernel/secret"
 	"github.com/up1x/up1x/kernel/store"
 	"github.com/up1x/up1x/kernel/value"
 )
@@ -56,6 +57,10 @@ const SettlePending = "pending"
 
 // Request asks for a Run.
 type Request struct {
+	// Sealer writes the values of the sensitive inputs into temporary
+	// Secrets of the Run. Without one, a Run with such a value is not
+	// made: Create returns ErrNeedsSealer.
+	Sealer *secret.Sealer
 	// Target is the record of the target, and Render its rendering as of
 	// now. RenderErr is the error of a rendering that failed, with Render
 	// nil.
@@ -161,12 +166,9 @@ func Create(ctx context.Context, tx *store.Tx, req Request) (Created, error) {
 	if req.Depth > MaxDepth {
 		return Created{}, errorf(CodeDenied, ReasonDepthExceeded, "a Run may be at most %d deep; this one would be %d", MaxDepth, req.Depth)
 	}
-	if req.Key != "" && req.Internal != "" {
-		return Created{}, errors.New("create run: both a key of the caller and an internal key")
-	}
-	key := req.Key + req.Internal
-	if n := len([]rune(key)); n > MaxKeyLen {
-		return Created{}, errorf(CodeInvalidInput, ReasonInvalidKey, "an idempotency key is at most %d characters; this one has %d", MaxKeyLen, n)
+	key, err := runKey(req)
+	if err != nil {
+		return Created{}, err
 	}
 	if err := checkWho(req); err != nil {
 		return Created{}, fmt.Errorf("create run: %w", err)
@@ -184,7 +186,13 @@ func Create(ctx context.Context, tx *store.Tx, req Request) (Created, error) {
 	if !ok {
 		return Created{}, errorf(CodeInvalidInput, ReasonUnknownAction, "%s has no action %s", k.Name(), action)
 	}
-	inputs, err := checkInputs(req.Render.Inputs(action), req.Inputs)
+	inSchema := req.Render.Inputs(action)
+	inputs, err := checkInputs(inSchema, req.Inputs)
+	if err != nil {
+		return Created{}, err
+	}
+	name := ids.New()
+	inputs, held, err := holdInputs(inSchema, inputs, name, req.Sealer)
 	if err != nil {
 		return Created{}, err
 	}
@@ -206,11 +214,7 @@ func Create(ctx context.Context, tx *store.Tx, req Request) (Created, error) {
 		// The request that made the Run is traced through it.
 		Traceparent: jsonrpc.Traceparent(ctx),
 	}
-	subject, err := SubjectOf(req.Target, req.Render, action, inputs, req.PolicyDigest)
-	if err != nil {
-		return Created{}, err
-	}
-	digest, err := subject.Digest()
+	digest, err := runDigest(req, action, inputs)
 	if err != nil {
 		return Created{}, err
 	}
@@ -222,7 +226,6 @@ func Create(ctx context.Context, tx *store.Tx, req Request) (Created, error) {
 			return found, err
 		}
 	}
-	name := ids.New()
 	if spec.IdempotencyKey == "" {
 		// A Run without a key is its own: its key is its name.
 		spec.IdempotencyKey = name
@@ -244,10 +247,22 @@ func Create(ctx context.Context, tx *store.Tx, req Request) (Created, error) {
 		return Created{}, fmt.Errorf("create run: %w", err)
 	}
 	c := Created{Record: rec, Spec: spec, Status: status}
-	if _, err := tx.AppendAudit(ctx, c.auditEntry()); err != nil {
-		return Created{}, fmt.Errorf("create run: %w", err)
+	if err := afterCreate(ctx, tx, c, req.Sealer, held); err != nil {
+		return Created{}, err
 	}
 	return c, nil
+}
+
+// afterCreate keeps the sensitive inputs held for the new Run c in its
+// temporary Secrets, and audits it.
+func afterCreate(ctx context.Context, tx *store.Tx, c Created, sealer *secret.Sealer, held []heldValue) error {
+	if err := keepSecrets(ctx, tx, sealer, c.Record.Object, "/spec/inputs", c.Record.Object.Metadata.Name, held); err != nil {
+		return err
+	}
+	if _, err := tx.AppendAudit(ctx, c.auditEntry()); err != nil {
+		return fmt.Errorf("create run: %w", err)
+	}
+	return nil
 }
 
 func isNotReady(err error) bool {
@@ -287,6 +302,49 @@ func interfaceName(k *catalog.Kind) string {
 	return k.Group + "/" + k.Version
 }
 
+// runDigest returns the digest of a Run of action with inputs that req
+// asks for.
+func runDigest(req Request, action string, inputs map[string]any) (string, error) {
+	subject, err := SubjectOf(req.Target, req.Render, action, inputs, req.PolicyDigest)
+	if err != nil {
+		return "", err
+	}
+	return subject.Digest()
+}
+
+// runKey returns the idempotency key of req: the key of the caller, or
+// the internal key the kernel chose.
+func runKey(req Request) (string, error) {
+	if req.Key != "" && req.Internal != "" {
+		return "", errors.New("create run: both a key of the caller and an internal key")
+	}
+	key := req.Key + req.Internal
+	if n := len([]rune(key)); n > MaxKeyLen {
+		return "", errorf(CodeInvalidInput, ReasonInvalidKey, "an idempotency key is at most %d characters; this one has %d", MaxKeyLen, n)
+	}
+	return key, nil
+}
+
+// holdInputs returns the inputs of the Run named name, which s describes,
+// with the literal values of sensitive inputs replaced by references to
+// temporary Secrets of the Run, and those values: the spec of the Run, and
+// so its digest, holds only references. A value to keep needs sealer.
+func holdInputs(s *schema.Schema, inputs map[string]any, name string, sealer *secret.Sealer) (map[string]any, []heldValue, error) {
+	if s == nil || inputs == nil {
+		return inputs, nil, nil
+	}
+	out, held, _, err := holdSensitive(s.Root(), inputs, func(ptr string) string {
+		return TemporarySecretName(name, ptr)
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(held) > 0 && sealer == nil {
+		return nil, nil, ErrNeedsSealer
+	}
+	return out, held, nil
+}
+
 // checkInputs checks inputs against s and fills in the defaults of s. An
 // empty map is the same as none.
 func checkInputs(s *schema.Schema, inputs map[string]any) (map[string]any, error) {
@@ -303,7 +361,7 @@ func checkInputs(s *schema.Schema, inputs map[string]any) (map[string]any, error
 	if inputs != nil {
 		v = inputs
 	}
-	if err := s.Validate(v); err != nil {
+	if err := withoutRefProblems(s.Validate(v), sensitiveRefs(s.Root(), v)); err != nil {
 		return nil, errorf(CodeInvalidInput, ReasonInvalidInputs, "%v", err)
 	}
 	out, _ := s.Normalize(v, nil).(map[string]any)
@@ -360,7 +418,13 @@ func existing(ctx context.Context, tx *store.Tx, req Request, spec kinds.RunSpec
 	if best == nil {
 		return Created{}, false, nil
 	}
-	same, err := sameInputs(best.Spec.Inputs, spec.Inputs)
+	// Sensitive inputs are not compared: the kernel keeps no value of them
+	// to compare with.
+	var n schema.Node
+	if s := req.Render.Inputs(spec.Action); s != nil {
+		n = s.Root()
+	}
+	same, err := sameInputs(blankSensitive(n, best.Spec.Inputs), blankSensitive(n, spec.Inputs))
 	if err != nil {
 		return Created{}, false, err
 	}

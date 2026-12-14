@@ -97,7 +97,6 @@
         "privilege": {
           "enum": [
             "user",
-            
             "root"
           ]
         }
@@ -107,6 +106,10 @@
     "inputs": {
       "type": "object",
       "description": "The inputs of the Run."
+    },
+    "answers": {
+      "type": "object",
+      "description": "Never sent with action/dryRun: answers to Inputs go only to action/invoke. It is here because both methods share their params."
     },
     "workspace": {
       "type": "string",

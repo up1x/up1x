@@ -32,6 +32,13 @@ const InputApproval = "approval"
 // its schema's enum.
 const InputChoice = "choice"
 
+// InputText is the type of an Input whose answer is a text.
+const InputText = "text"
+
+// InputSecret is the type of an Input whose answer is a secret, which the
+// kernel keeps in a temporary Secret of the Run that asked for it.
+const InputSecret = "secret"
+
 // PolicySpec decides whether a Run may go ahead. Match and When select the
 // Runs; Decision says what happens to them.
 type PolicySpec struct {

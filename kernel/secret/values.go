@@ -81,7 +81,7 @@ func (v *Values) Set(ctx context.Context, r SetRequest) error {
 	if err != nil {
 		return err
 	}
-	if err := checkKey(rec.Object, r.Key); err != nil {
+	if err := checkWritable(rec, r.Key); err != nil {
 		return err
 	}
 	aead, err := v.key(ctx)
@@ -93,7 +93,7 @@ func (v *Values) Set(ctx context.Context, r SetRequest) error {
 		if err != nil {
 			return err
 		}
-		if err := checkKey(rec.Object, r.Key); err != nil {
+		if err := checkWritable(rec, r.Key); err != nil {
 			return err
 		}
 		uid := rec.Object.Metadata.UID
@@ -205,6 +205,20 @@ func (v *Values) key(ctx context.Context) (cipher.AEAD, error) {
 	return aead, nil
 }
 
+// ErrKeptByKernel reports a Secret that the kernel keeps for a sensitive
+// value of another object: only the kernel writes its value.
+var ErrKeptByKernel = errors.New("the kernel keeps the value of this Secret")
+
+// checkWritable checks that a value can be written for key of the Secret
+// rec by a person: the kernel does not keep it, and checkKey holds.
+func checkWritable(rec store.Record, key string) error {
+	if rec.DeleteWith != "" {
+		return fmt.Errorf("the Secret %s keeps a sensitive value of another object, which only the kernel writes: %w",
+			rec.Object.Metadata.Name, ErrKeptByKernel)
+	}
+	return checkKey(rec.Object, key)
+}
+
 // checkKey checks that a value can be written for key of the Secret obj:
 // the store keeps its values, and key is one of its keys.
 func checkKey(obj object.Object, key string) error {
@@ -254,4 +268,31 @@ func (v *Values) ShortValues(ctx context.Context) ([]string, error) {
 		out = append(out, name)
 	}
 	return out, nil
+}
+
+// Sealer writes values of the Secrets that the kernel keeps itself, within
+// a transaction of the store, with the key of the store read beforehand.
+type Sealer struct {
+	aead cipher.AEAD
+}
+
+// Sealer returns a Sealer, reading or making the key of the store the
+// first time. Call it outside a transaction: making the key writes to the
+// store.
+func (v *Values) Sealer(ctx context.Context) (*Sealer, error) {
+	aead, err := v.key(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &Sealer{aead: aead}, nil
+}
+
+// Put seals value and writes it within tx as the value of key of the
+// Secret with the UID uid, replacing the one there.
+func (s *Sealer) Put(ctx context.Context, tx *store.Tx, uid, key string, value Value) error {
+	sealed, err := seal(s.aead, uid, key, value.Bytes())
+	if err != nil {
+		return fmt.Errorf("seal a value of secret %s: %w", uid, err)
+	}
+	return tx.SetSealedSecretValue(ctx, uid, key, sealed, utf8.RuneCount(value.Bytes()) < MinMaskLength)
 }

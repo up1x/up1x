@@ -18,11 +18,17 @@ const (
 	msgSecretPrompt     = "SecretPrompt"
 	msgSecretSet        = "SecretSet"
 	msgSecretKeyFile    = "SecretKeyInFile"
+	msgAwaitingInput    = "AwaitingInput"
+	msgInputPrompt      = "InputPrompt"
+	msgChoicePrompt     = "ChoicePrompt"
 )
 
 var messages = map[string]string{ //nolint:gosec // texts of messages, not credentials
 	msgDevMode:          "warning: official plugin development mode is on (dev.officialSources: %s)",
 	msgAwaitingApproval: "%s awaits approval; run: up1x approve %s",
+	msgAwaitingInput:    "%s awaits an answer; run in a terminal: up1x approve %s",
+	msgInputPrompt:      "%s: ",
+	msgChoicePrompt:     "%s [%s]: ",
 	msgRunEnded:         "%s %s",
 	msgNeedsConfirm:     "the workspace installs Packages that need a confirmation; run up1x apply in a terminal, or up1x trust",
 	msgAgentNoConfirm:   "an agent cannot confirm Packages; ask the owner to run up1x trust in their own terminal",
