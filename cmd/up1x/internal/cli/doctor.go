@@ -8,6 +8,8 @@ import (
 
 	"github.com/up1x/up1x/kernel/daemon"
 	"github.com/up1x/up1x/kernel/kinds"
+	"github.com/up1x/up1x/kernel/plugin"
+	"github.com/up1x/up1x/kernel/principal"
 	"github.com/up1x/up1x/kernel/secret"
 	"github.com/up1x/up1x/kernel/semver"
 	"github.com/up1x/up1x/kernel/storeloc"
@@ -28,6 +30,9 @@ func cmdDoctor(ctx context.Context, s *session, f *flags) error {
 	ok := func(format string, args ...any) { say(s.env.Stdout, "ok: %s\n", sprintf(format, args...)) }
 
 	ok("workspace %s, entry %s", s.entry.Dir, s.entry.Name)
+	if os.Getuid() == 0 {
+		rootWarning(s, warn)
+	}
 	if len(s.cfg.OfficialSources) > 0 {
 		warn("%s", msg(msgDevMode, strings.Join(s.cfg.OfficialSources, ", ")))
 	}
@@ -74,6 +79,20 @@ func cmdDoctor(ctx context.Context, s *session, f *flags) error {
 		return &exitError{code: ExitFailed}
 	}
 	return nil
+}
+
+// rootWarning warns that up1x runs as root, and names the user that
+// plugins and actions with privilege user run as, or why they cannot.
+func rootWarning(s *session, warn func(string, ...any)) {
+	runAs := s.cfg.RunAsUser()
+	c, err := plugin.LookupRunAs(runAs)
+	if err != nil {
+		warn("up1x runs as root, as allowRoot or %s allows: actions with privilege root run without sudo, and plugins cannot run as runAs: %v; actions with privilege user fail until runAs names a user that is not root",
+			principal.EnvAllowRoot, err)
+		return
+	}
+	warn("up1x runs as root, as allowRoot or %s allows: actions with privilege root run without sudo, and plugins and actions with privilege user run as runAs %s",
+		principal.EnvAllowRoot, c)
 }
 
 // caretZero warns of each Package of the workspace required with ^ at a

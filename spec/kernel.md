@@ -45,15 +45,50 @@ it, at most 30s.
 
 The environment of a kernel a client starts holds only `HOME`, `USER`,
 `LOGNAME`, `SHELL`, `LANG`, `PATH`, `TMPDIR`, `XDG_CONFIG_HOME`,
-`XDG_STATE_HOME`, `XDG_RUNTIME_DIR`, and the variables `env.allow` in the
-user's configuration names ([`trust.md`](trust.md)). The kernel then
+`XDG_STATE_HOME`, `XDG_RUNTIME_DIR`, `UP1X_ALLOW_ROOT`, and the variables
+`env.allow` in the user's configuration names ([`trust.md`](trust.md)). The kernel then
 records, for plugins with the `host-env` permission
 ([`plugins.md`](plugins.md)), the `PATH` of the user's login shell:
 `$SHELL -l -c 'printf %s "$PATH"'`, within 5s, keeping only the text after
 the last line end. When that fails, its own `PATH` stands in, and the
 kernel says so in its status.
 
-The kernel refuses to run as root.
+## Root
+
+The kernel refuses to run as root, and so does every command but `up1x
+kernel` before it looks for the workspace, with the message `the kernel
+does not run as root: run up1x without sudo; actions that need root ask
+for it themselves`.
+
+Only the user may let it, for a container or CI that has only root:
+`UP1X_ALLOW_ROOT=1` in the environment of the command (no other value
+counts), or `allowRoot: true` in the user's configuration
+([`config.schema.json`](config.schema.json)). Nothing in a workspace
+counts, and no plugin ever gets `UP1X_ALLOW_ROOT`, even when `env.allow`
+names it. A workspace whose entry file belongs to another user is still
+refused ([`workspace.md`](workspace.md)), so `sudo up1x` in the workspace
+of a user fails either way.
+
+A kernel that runs as root:
+
+- takes root as the owner;
+- runs actions with `privilege: root` without sudo, and asks for no
+  password at `local` and `host/local` ([`runs.md`](runs.md#privilege)),
+  yet they still need the approval that `privilege: root` asks for;
+- runs every plugin as the user `runAs` of the configuration, `nobody`
+  by default, by name or numeric id, except the instance of a plugin with
+  the permission `privileged` that serves Runs with `privilege: root`
+  ([`plugins.md`](plugins.md#instances)), which keeps root. The programs
+  of actions with `privilege: user` run as `runAs` with it;
+- logs a warning when it starts, and `up1x doctor` warns of it and names
+  `runAs`.
+
+`runAs` cannot be used when it names no user, names root or a user whose
+primary group is root, or when the program of the plugin, its `HOME` or
+`TMPDIR`, or a folder above them, is closed to it by its mode. Nothing then
+starts, and a Run that needs the plugin fails with `PrivilegeDropFailed`.
+A kernel that runs as root also starts only plugin programs that only root
+may change ([`plugins.md`](plugins.md#starting-a-program)).
 
 ## What is installed
 

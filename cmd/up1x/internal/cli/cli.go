@@ -221,14 +221,6 @@ func open(env *Env, f *flags) (*session, error) {
 	if file == "" {
 		file = env.getenv(workspace.EnvFile)
 	}
-	e, err := workspace.Find(workspace.Query{Dir: dir, File: file, Global: f.global})
-	if err != nil {
-		return nil, usage("%v", err)
-	}
-	loc, err := storeloc.Find(e.Dir)
-	if err != nil {
-		return nil, err
-	}
 	cfgDir, err := userconfig.Dir()
 	if err != nil {
 		return nil, err
@@ -238,6 +230,19 @@ func open(env *Env, f *flags) (*session, error) {
 		return nil, err
 	}
 	cfg, err := folder.Config()
+	if err != nil {
+		return nil, err
+	}
+	// Root is refused before the workspace is looked for, so that sudo up1x
+	// says what to do rather than that the workspace is another user's.
+	if os.Getuid() == 0 && !cfg.AllowRoot && !principal.AllowRoot(env.getenv(principal.EnvAllowRoot)) {
+		return nil, principal.ErrRoot
+	}
+	e, err := workspace.Find(workspace.Query{Dir: dir, File: file, Global: f.global})
+	if err != nil {
+		return nil, usage("%v", err)
+	}
+	loc, err := storeloc.Find(e.Dir)
 	if err != nil {
 		return nil, err
 	}

@@ -87,7 +87,9 @@ func newWorld(t *testing.T) *world {
 	copyTree(t, filepath.Join(src, "plugins", "exec", "defs"), filepath.Join(w.repo, "plugins", "exec", "defs"))
 	copyTree(t, filepath.Join(src, "plugins", "exec", "objects"), filepath.Join(w.repo, "plugins", "exec", "objects"))
 	copyFile(t, filepath.Join(src, "plugins", "exec", "up1x-package.yaml"), filepath.Join(w.repo, "plugins", "exec", "up1x-package.yaml"), 0o600)
-	copyFile(t, built.exec, filepath.Join(w.repo, "plugins", "exec", "bin", "up1x-exec"), 0o700)
+	// Other users may execute the plugin, as a program that go build makes,
+	// though its folder is closed to them.
+	copyFile(t, built.exec, filepath.Join(w.repo, "plugins", "exec", "bin", "up1x-exec"), 0o755)
 	// Local Packages outside the workspace are found within its git
 	// repository, as in the working copy.
 	if out, err := exec.CommandContext(t.Context(), "git", "init", "-q", w.repo).CombinedOutput(); err != nil {

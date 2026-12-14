@@ -22,7 +22,8 @@ import (
 // privileges on the Box itself, as its become.password is marked
 // x-up1x-privilege-secret; a Job, whose host names the Box where its root
 // action raises them; and a Tool, which names no place, so its root action
-// raises them on this machine. Each kind has a user action peek too.
+// raises them on this machine. Each kind has a user action peek too, and
+// a root action rehearse that has a dry run.
 func rootFiles(policies string) map[string]string {
 	actions := `
   actions:
@@ -32,6 +33,9 @@ func rootFiles(policies string) map[string]string {
     - name: peek
       inputs: { type: object, additionalProperties: true }
       traits: { effect: read, reversibility: reversible, idempotent: true, privilege: user }
+    - name: rehearse
+      inputs: { type: object, additionalProperties: true }
+      traits: { effect: write, reversibility: reversible, idempotent: true, dryRun: true, privilege: root }
 `
 	def := func(kind, plural, props string) string {
 		return "apiVersion: up1x.dev/v1alpha1\nkind: Definition\nmetadata: { name: " + plural + ".boxes.example.com }\nspec:\n" +
@@ -68,7 +72,7 @@ func newRootEnv(t *testing.T, policies string) *rootEnv {
 	t.Helper()
 	r := &rootEnv{settings: run.PrivilegeSettings{Project: "shop", Owner: "budi", Cache: kinds.DefaultPrivilegeCache}}
 	r.execEnv = newExecEnvWith(t, execSetup{
-		files: rootFiles(policies), kinds: []string{"Box", "Job", "Tool"}, actions: []string{"sudo", "peek"},
+		files: rootFiles(policies), kinds: []string{"Box", "Job", "Tool"}, actions: []string{"sudo", "peek", "rehearse"},
 		privilege: func() run.PrivilegeSettings { return r.settings },
 	})
 	r.start()
@@ -706,4 +710,32 @@ func (e *rootEnv) logText(name string) string {
 		b.Write(en.Data)
 	}
 	return b.String()
+}
+
+func TestOnlyAnApprovedRootRunAsksForTheInstanceThatKeepsRoot(t *testing.T) {
+	e := newRootEnv(t, "")
+	tool := e.object("Tool", "t", `{}`)
+	succeed := map[string]any{"do": "succeed"}
+	wantRoots := func(what string, want int) {
+		t.Helper()
+		if got := e.routes.roots(); got != want {
+			t.Fatalf("after %s, the instance that keeps root was asked for %d times, want %d", what, got, want)
+		}
+	}
+	e.awaitPhase(e.submit(tool, "peek", runOptions{inputs: succeed}), kinds.PhaseSucceeded)
+	wantRoots("a Run with privilege user", 0)
+	// Nobody approves a dry run, nor the plan an approval is about, so
+	// neither runs code of the plugin as root.
+	e.awaitPhase(e.submit(tool, "rehearse", runOptions{dryRun: true, inputs: succeed}), kinds.PhaseSucceeded)
+	wantRoots("the dry run of a root action", 0)
+	name := e.submit(tool, "rehearse", runOptions{inputs: succeed})
+	e.awaitPhase(name, kinds.PhaseAwaitingInput)
+	ins := e.inputs(name)
+	if len(ins) == 0 || ins[0].Spec.Type != kinds.InputApproval || ins[0].Spec.Plan["changes"] == nil {
+		t.Fatalf("inputs = %+v, want an approval with the plan of the plugin", ins)
+	}
+	wantRoots("the plan of an approval", 0)
+	e.give(name, "pw")
+	e.awaitPhase(name, kinds.PhaseSucceeded)
+	wantRoots("the approved Run", 1)
 }

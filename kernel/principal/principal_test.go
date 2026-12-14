@@ -92,12 +92,26 @@ func TestParseAndCreatedBy(t *testing.T) {
 }
 
 func TestOwnerRefusesRoot(t *testing.T) {
-	if _, err := ownerOf(0); !errors.Is(err, ErrRoot) {
+	if _, err := ownerOf(0, false); !errors.Is(err, ErrRoot) {
 		t.Fatalf("got %v", err)
 	}
 	if os.Getuid() != 0 {
-		if name, err := Owner(); err != nil || name == "" {
+		if name, err := Owner(false); err != nil || name == "" {
 			t.Fatalf("Owner: %q, %v", name, err)
 		}
+	}
+}
+
+func TestOwnerIsRootOnlyWithLeave(t *testing.T) {
+	if name, err := ownerOf(0, true); err != nil || name != "root" {
+		t.Fatalf("ownerOf(0, true) = %q, %v, want root", name, err)
+	}
+	for _, v := range []string{"", "0", "true", "yes", " 1"} {
+		if AllowRoot(v) {
+			t.Errorf("AllowRoot(%q) = true", v)
+		}
+	}
+	if !AllowRoot("1") {
+		t.Error("AllowRoot(1) = false")
 	}
 }

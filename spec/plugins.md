@@ -11,10 +11,39 @@ through a hidden command of the `up1x` program itself, which:
 
 - sets the core dump limit to 0, since a plugin may hold secrets in
   memory;
+- in a kernel that runs as root ([`kernel.md`](kernel.md#root)), unless
+  it starts the instance that keeps root: clears the supplementary
+  groups, then sets the group and the user to the primary group and the
+  id of `runAs`, which leaves no capability, and checks that it cannot
+  become root again;
 - on Linux, sets `no_new_privs` unless the plugin has the permission
-  `privileged`;
+  `privileged` and keeps the user it starts as: a plugin that runs as
+  `runAs` always gets it;
 - then replaces itself with the program, which keeps its PID, start time
   and process group.
+
+A kernel that runs as root checks, before it starts a program:
+
+- that only root may change it: the real path of the program, with every
+  symbolic link resolved, and every folder from it up to `/`, belong to
+  root, and none may be written by group or others, except a folder with
+  the sticky bit, such as `/tmp`. The program then starts by that real
+  path. Otherwise nothing starts, and a Run that needs the plugin fails
+  with `PluginNotStarted`;
+- for a program that runs as `runAs`, that `runAs` is a user other than
+  root whose primary group is not root, and that the program, its `HOME`
+  and its `TMPDIR`, and every folder above them, let `runAs` execute or
+  pass through them by their modes, since a plugin may run its own program
+  again. Otherwise nothing starts, and a Run that needs the plugin fails
+  with `PrivilegeDropFailed`.
+
+When the hidden command cannot drop root, set `no_new_privs` for `runAs`,
+or let `runAs` use its `HOME` and `TMPDIR`, the program never runs. The
+hidden command says why on its standard error and on a pipe of its own,
+which closes when the program starts, so that no exit code or output of
+the program is taken for such a failure. The kernel takes that, too, as
+`PrivilegeDropFailed`. Neither case is a fault of the plugin: a later call
+tries again at once, without the wait after a fault.
 
 The working folder of the program is the folder of its `plugin.entry`.
 
@@ -35,6 +64,14 @@ the `PATH` of the user's login shell, as the kernel recorded them when it
 started. The names of these variables, not their values, are recorded in
 each Run the plugin serves (`status.forwardedEnv`, see
 [`runs.md`](runs.md)).
+
+A plugin that runs as `runAs` cannot reach the folders of the kernel. Its
+`HOME` and `TMPDIR` are `home` and `tmp`, which `runAs` owns, in a folder
+of its own that root keeps with mode `0711`, made in the temporary folder
+of the kernel when the program starts and removed with all it holds when
+the program exits. With `host-env` it keeps that `HOME` and `TMPDIR`, and
+its `USER` is the name of `runAs`, even when `env.allow` names `HOME`,
+`TMPDIR` or `USER`; none of them is recorded as forwarded.
 
 ## Running a program as root
 
@@ -65,7 +102,8 @@ have `privilege: root`, whose `action/invoke` carries `privilege`
    their names are arguments. `HOME`, `USER` and `PATH` of the program are
    as the policy of sudo sets them.
 
-A plugin that runs as root itself runs the program without sudo.
+A plugin that runs as root itself, as the instance that keeps root in a
+kernel that runs as root does, runs the program without sudo.
 
 | Case | Code | Reason |
 | --- | --- | --- |
@@ -108,6 +146,17 @@ now names another process, with another start time, is left alone.
 The kernel keeps at most one instance of a plugin, started when it is
 first needed: the program, then `initialize` and `initialized`. One
 instance serves many calls at once.
+
+In a kernel that runs as root, a plugin with the permission `privileged`
+may have a second instance, which keeps root and serves only executing
+Runs with `privilege: root` ([`runs.md`](runs.md#privilege)). The instance
+that runs as `runAs` serves every other call: calls outside a Run, and also
+the dry runs of an action with `privilege: root` and the plan that its
+approval is about, so that no code of the plugin runs as root before the
+Run is let through. Each instance lives and stops as the table says; a
+fault of either delays both. A plugin without `privileged` has no instance
+that keeps root: a Run that needs one fails with `PluginNotStarted`, which
+is no fault of the plugin.
 
 | What | When |
 | --- | --- |

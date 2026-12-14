@@ -80,9 +80,17 @@ func (w *world) answer(in, value string) {
 // asked, and the log.
 func (w *world) root(password string, argv ...string) (run map[string]any, asked bool, log string) {
 	w.t.Helper()
-	r := w.up1x(nil, append([]string{"run", "host/local", "exec-root", "--"}, argv...)...)
+	return w.approved("exec-root", password, argv...)
+}
+
+// approved runs argv with the action of host/local, which waits for
+// approval, approves the Run and types password when the kernel asks for
+// one. It returns the ended Run, whether the kernel asked, and the log.
+func (w *world) approved(action, password string, argv ...string) (run map[string]any, asked bool, log string) {
+	w.t.Helper()
+	r := w.up1x(nil, append([]string{"run", "host/local", action, "--"}, argv...)...)
 	if r.code != 4 {
-		w.t.Fatalf("exec-root = %d %q %q, want it to wait for approval", r.code, r.stdout, r.stderr)
+		w.t.Fatalf("%s = %d %q %q, want it to wait for approval", action, r.code, r.stdout, r.stderr)
 	}
 	name := strings.TrimSpace(r.stdout[strings.LastIndex(r.stdout, "up1x approve ")+len("up1x approve "):])
 	for _, in := range w.inputs(name) {

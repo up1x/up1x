@@ -1,10 +1,14 @@
 package plugin_test
 
 import (
+	"bufio"
 	"context"
 	"errors"
+	"io"
 	"os"
+	"os/exec"
 	"runtime"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"syscall"
@@ -57,6 +61,7 @@ type envOptions struct {
 	roles   kinds.Roles
 	perms   []string
 	host    plugin.HostEnv
+	runAs   string
 	manager func(*plugin.ManagerOptions)
 }
 
@@ -75,7 +80,7 @@ func newEnv(t *testing.T, o envOptions) *env {
 	e.putPlugin()
 	opts := plugin.ManagerOptions{
 		Launcher: plugin.NewLauncher(plugin.LauncherOptions{
-			Wrapper: kerneltest.Self(), StateDir: t.TempDir(), Host: o.host,
+			Wrapper: kerneltest.Self(), StateDir: t.TempDir(), Host: o.host, RunAs: o.runAs,
 		}),
 		Store:   e.store,
 		Kernel:  "0.1.0",
@@ -365,6 +370,54 @@ func TestCrashedPluginRestartsWithBackoff(t *testing.T) {
 	}
 }
 
+func TestACrashedInstanceWhoseChildHoldsItsStderrIsNotGivenOut(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, envOptions{})
+	i := e.get()
+	if _, err := invoke(t.Context(), i, map[string]any{"do": "crash", "orphan": true}); err == nil {
+		t.Fatal("invoke of a crash succeeded")
+	}
+	<-i.Process().Done()
+	again, err := e.m.Get(t.Context(), "widgets")
+	if _, ok := errors.AsType[*plugin.BackoffError](err); !ok {
+		t.Fatalf("Get after the crash = %p, %v, want a BackoffError, not the instance %p that exited", again, err, i)
+	}
+	e.clock.Add(plugin.DefaultBackoff)
+	if _, err := invoke(t.Context(), e.get(), map[string]any{"do": "succeed"}); err != nil {
+		t.Errorf("new instance: %v", err)
+	}
+}
+
+// Not parallel: it counts the open files of the whole process.
+func TestAnInstanceThatCannotBeRecordedLeavesNoOpenFile(t *testing.T) {
+	// The garbage collector closes files that nothing refers to.
+	defer debug.SetGCPercent(debug.SetGCPercent(-1))
+	e := newEnv(t, envOptions{})
+	if err := e.store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	before := openFiles(t)
+	const tries = 10
+	for range tries {
+		if _, err := e.m.Get(t.Context(), "widgets"); err == nil {
+			t.Fatal("an instance started that the store does not record")
+		}
+	}
+	if after := openFiles(t); after-before >= tries {
+		t.Errorf("%d files open, %d before %d failed starts", after, before, tries)
+	}
+}
+
+// openFiles returns how many files this process has open.
+func openFiles(t *testing.T) int {
+	t.Helper()
+	fds, err := os.ReadDir("/dev/fd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(fds)
+}
+
 func TestRetiredInstanceIsShutDownOnceReleased(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t, envOptions{})
@@ -421,6 +474,64 @@ func TestKillLeftoversSkipsReusedPIDs(t *testing.T) {
 	}
 	if ps, _ := e.store.Processes(ctx); len(ps) != 0 {
 		t.Errorf("processes after = %v", ps)
+	}
+}
+
+func TestWrapperSaysOnADescriptorOfItsOwnThatItCannotDropRoot(t *testing.T) {
+	t.Parallel()
+	if os.Getuid() == 0 {
+		t.Skip("root can drop root")
+	}
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = r.Close() }()
+	cmd := exec.CommandContext(t.Context(), kerneltest.Self(), plugin.WrapperCommand, "-run-as", "65534:65534", "--", "/bin/sh")
+	cmd.ExtraFiles = []*os.File{w}
+	out, err := cmd.CombinedOutput()
+	_ = w.Close()
+	if err == nil {
+		t.Error("the wrapper exited with 0")
+	}
+	said, err := io.ReadAll(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(string(said), "drop root: ") || string(out) != string(said)+"\n" {
+		t.Errorf("the wrapper reported %q and wrote %q to stderr, want the same reason on both", said, out)
+	}
+}
+
+func TestProgramsInheritNoDescriptorOfTheWrapper(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, envOptions{})
+	l := plugin.NewLauncher(plugin.LauncherOptions{Wrapper: kerneltest.Self(), StateDir: t.TempDir()})
+	wantNoExtraDescriptor(t, l, e.spec.Program)
+}
+
+// wantNoExtraDescriptor makes a script of the program at path, starts it
+// with l, and checks that it has no descriptor 3.
+func wantNoExtraDescriptor(t *testing.T, l *plugin.Launcher, path string) {
+	t.Helper()
+	script(t, path, "if [ -e /dev/fd/3 ]; then echo open; else echo closed; fi; read -r _")
+	proc, err := l.Start(t.Context(), plugin.Program{Plugin: "widgets", Path: path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = proc.Stderr.Close() }()
+	if line, err := bufio.NewReader(proc.Stdout).ReadString('\n'); line != "closed\n" {
+		t.Errorf("descriptor 3 of the program is %q (%v), want it closed", line, err)
+	}
+	_ = proc.Stdin.Close()
+	<-proc.Done()
+}
+
+// script makes the program at path, which keeps its mode, a shell script.
+func script(t *testing.T, path, body string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+body+"\n"), 0o700); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -483,5 +594,18 @@ func TestPluginWithoutPrivilegedHasNoNewPrivs(t *testing.T) {
 	}
 	if s, _ := res.Outputs["status"].(string); !strings.Contains(s, "NoNewPrivs:\t1") {
 		t.Errorf("/proc/self/status = %s", s)
+	}
+}
+
+func TestOneInstanceServesRootRunsOutsideARootKernel(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, envOptions{perms: []string{plugin.PermissionPrivileged}})
+	i := e.get()
+	root, err := e.m.GetRoot(t.Context(), "widgets")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if root != i || i.Root() {
+		t.Errorf("GetRoot = %p (root %t), want the one instance %p", root, root.Root(), i)
 	}
 }

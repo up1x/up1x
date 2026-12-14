@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/up1x/up1x/kernel/plugin"
+	"github.com/up1x/up1x/kernel/principal"
 )
 
 // LoginShellTimeout bounds reading the PATH of the user's login shell.
@@ -18,11 +19,12 @@ const LoginShellTimeout = 5 * time.Second
 
 // baseEnv are the variables that a command passes on to the kernel it
 // starts, whatever env.allow says: those that locate the user and the
-// user's folders, and PATH, which the kernel uses only when the login shell
-// cannot give one.
+// user's folders, PATH, which the kernel uses only when the login shell
+// cannot give one, and the leave to run as root.
 var baseEnv = []string{
 	"HOME", "USER", "LOGNAME", "SHELL", "LANG", "PATH", "TMPDIR",
 	"XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR",
+	principal.EnvAllowRoot,
 }
 
 // KernelEnv returns the environment a command starts the kernel with:
@@ -65,7 +67,9 @@ func LoginPath(ctx context.Context) (path string, ok bool) {
 
 // hostEnv returns the environment of the user that the kernel records for
 // plugins with the host-env permission: from its own environment, and the
-// PATH of the login shell, or its own PATH when that fails.
+// PATH of the login shell, or its own PATH when that fails. The leave to
+// run as root is never passed on, even when env.allow names it, so that
+// no program a plugin runs inherits it.
 func hostEnv(ctx context.Context, allow []string) (env plugin.HostEnv, loginShell bool) {
 	env = plugin.HostEnv{Home: os.Getenv("HOME"), User: os.Getenv("USER"), Lang: os.Getenv("LANG")}
 	env.Path, loginShell = LoginPath(ctx)
@@ -73,6 +77,9 @@ func hostEnv(ctx context.Context, allow []string) (env plugin.HostEnv, loginShel
 		env.Path = os.Getenv("PATH")
 	}
 	for _, name := range allow {
+		if name == principal.EnvAllowRoot {
+			continue
+		}
 		if v, ok := os.LookupEnv(name); ok {
 			if env.Allowed == nil {
 				env.Allowed = map[string]string{}

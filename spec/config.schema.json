@@ -34,6 +34,15 @@
       },
       "additionalProperties": false
     },
+    "allowRoot": {
+      "type": "boolean",
+      "description": "Lets the kernel run as root, as UP1X_ALLOW_ROOT=1 in its environment does, for a container or CI that has only root. Root is then the owner, actions with privilege root run without sudo yet still ask for confirmation, and plugins and actions with privilege user run as runAs. Never read from a workspace."
+    },
+    "runAs": {
+      "type": "string",
+      "description": "The user, by name or numeric id, that a kernel running as root runs plugins and actions with privilege user as, with no supplementary groups, its primary group and no_new_privs on Linux. It must exist and must not be root. Defaults to nobody.",
+      "minLength": 1
+    },
     "dev": {
       "type": "object",
       "description": "Settings for developing up1x itself.",

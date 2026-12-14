@@ -6,6 +6,7 @@ import (
 	"encoding/json/jsontext"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"slices"
 	"strings"
@@ -28,6 +29,9 @@ const (
 	DefaultStableAfter    = 10 * time.Minute
 	// healthFailures failed health checks in a row stop an instance.
 	healthFailures = 3
+	// stderrDrain is how long the standard error of a program that exited
+	// is read before it is closed.
+	stderrDrain = time.Second
 )
 
 // Spec is what the kernel knows of a plugin before it starts it.
@@ -77,14 +81,16 @@ type ManagerOptions struct {
 }
 
 // Manager keeps one instance per plugin and starts each when it is first
-// needed.
+// needed. In a kernel that runs as root, whose Launcher drops privileges,
+// a plugin may have a second instance that keeps root, for Runs with
+// privilege root alone.
 type Manager struct {
 	opts ManagerOptions
 
 	mu        sync.Mutex
-	live      map[string]*Instance
+	live      map[instanceKey]*Instance
 	retired   map[*Instance]bool
-	starting  map[string]chan struct{}
+	starting  map[instanceKey]chan struct{}
 	restarts  map[string]*restart
 	stopped   bool
 	instances sync.WaitGroup
@@ -135,17 +141,25 @@ func NewManager(opts ManagerOptions) *Manager {
 	}
 	return &Manager{
 		opts:     opts,
-		live:     map[string]*Instance{},
+		live:     map[instanceKey]*Instance{},
 		retired:  map[*Instance]bool{},
-		starting: map[string]chan struct{}{},
+		starting: map[instanceKey]chan struct{}{},
 		restarts: map[string]*restart{},
 	}
+}
+
+// instanceKey names an instance: the plugin, and whether it is the
+// instance that keeps root.
+type instanceKey struct {
+	name string
+	root bool
 }
 
 // Instance is a running plugin program and the connection to it.
 type Instance struct {
 	m       *Manager
 	spec    Spec
+	key     instanceKey
 	proc    *Process
 	conn    *jsonrpc.Conn
 	result  InitializeResult
@@ -160,19 +174,24 @@ type Instance struct {
 	ending      bool   // shutdown was sent or the instance was killed
 	fault       string // why the instance was killed for a fault
 	gone        chan struct{}
+	stderrDone  chan struct{}
 }
 
-type instanceKey struct{}
+type instanceCtxKey struct{}
 
 // InstanceFrom returns the instance a call of a plugin to the kernel comes
 // from, in the context its handler gets.
 func InstanceFrom(ctx context.Context) *Instance {
-	i, _ := ctx.Value(instanceKey{}).(*Instance)
+	i, _ := ctx.Value(instanceCtxKey{}).(*Instance)
 	return i
 }
 
 // Plugin returns the name of the plugin.
 func (i *Instance) Plugin() string { return i.spec.Name }
+
+// Root reports whether the instance is the one that keeps root in a kernel
+// that runs as root.
+func (i *Instance) Root() bool { return i.key.root }
 
 // Spec returns the Spec the instance was started with.
 func (i *Instance) Spec() Spec { return i.spec }
@@ -183,7 +202,8 @@ func (i *Instance) Process() *Process { return i.proc }
 // Initialized returns the answer of the plugin to initialize.
 func (i *Instance) Initialized() InitializeResult { return i.result }
 
-// Gone is closed once the program has exited.
+// Gone is closed once the program has exited and the Manager has recorded
+// why.
 func (i *Instance) Gone() <-chan struct{} { return i.gone }
 
 // Hold marks the instance as busy, as for a Run that is running on it,
@@ -230,19 +250,46 @@ func (i *Instance) Kill(reason string) {
 }
 
 // Get returns the instance of the plugin named name, and starts it when
-// none runs.
+// none runs. It serves every call but a Run with privilege root: in a
+// kernel that runs as root, it runs as the runAs user.
 func (m *Manager) Get(ctx context.Context, name string) (*Instance, error) {
+	return m.get(ctx, instanceKey{name: name})
+}
+
+// GetRoot returns the instance of the plugin named name that serves a Run
+// with privilege root, and starts it when none runs. In a kernel that runs
+// as root it is an instance of its own that keeps root; elsewhere it is
+// the one instance of the plugin, which raises its privileges per Run.
+func (m *Manager) GetRoot(ctx context.Context, name string) (*Instance, error) {
+	return m.get(ctx, instanceKey{name: name, root: m.opts.Launcher.DropsPrivileges()})
+}
+
+func (m *Manager) get(ctx context.Context, key instanceKey) (*Instance, error) {
+	name := key.name
 	for {
 		m.mu.Lock()
 		if m.stopped {
 			m.mu.Unlock()
 			return nil, ErrStopped
 		}
-		if i := m.live[name]; i != nil {
+		if i := m.live[key]; i != nil {
 			m.mu.Unlock()
-			return i, nil
+			select {
+			case <-i.proc.Done():
+			default:
+				return i, nil
+			}
+			// The program has exited: once watch has recorded why, the
+			// plugin starts again or waits out its backoff.
+			select {
+			case <-i.gone:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+			m.forget(i)
+			continue
 		}
-		if wait, ok := m.starting[name]; ok {
+		if wait, ok := m.starting[key]; ok {
 			m.mu.Unlock()
 			select {
 			case <-wait:
@@ -256,14 +303,14 @@ func (m *Manager) Get(ctx context.Context, name string) (*Instance, error) {
 			return nil, &BackoffError{Plugin: name, Until: r.at, Cause: m.lastError(ctx, name)}
 		}
 		done := make(chan struct{})
-		m.starting[name] = done
+		m.starting[key] = done
 		m.mu.Unlock()
 
-		i, err := m.start(ctx, name)
+		i, err := m.start(ctx, key)
 		m.mu.Lock()
-		delete(m.starting, name)
+		delete(m.starting, key)
 		if err == nil {
-			m.live[name] = i
+			m.live[key] = i
 		}
 		m.mu.Unlock()
 		close(done)
@@ -282,14 +329,20 @@ func (m *Manager) lastError(ctx context.Context, name string) string {
 	return "fault"
 }
 
-// start starts an instance of the plugin named name and makes the
-// handshake.
-func (m *Manager) start(ctx context.Context, name string) (*Instance, error) {
+// start starts the instance key of a plugin and makes the handshake.
+func (m *Manager) start(ctx context.Context, key instanceKey) (*Instance, error) {
+	name := key.name
 	spec, ok := m.opts.Lookup(name)
 	if !ok {
 		return nil, fmt.Errorf("start plugin %s: no such plugin", name)
 	}
-	proc, err := m.opts.Launcher.Start(ctx, Program{Plugin: name, Path: spec.Program, Permissions: spec.Permissions})
+	proc, err := m.opts.Launcher.Start(ctx, Program{Plugin: name, Path: spec.Program, Permissions: spec.Permissions, Root: key.root})
+	if notStartable(err) {
+		// The runAs user, the program and the permissions are the kernel's
+		// and the user's to fix, not a fault of the plugin: the next call
+		// tries again at once.
+		return nil, err
+	}
 	if err != nil {
 		m.fault(ctx, name, err.Error(), time.Time{})
 		return nil, err
@@ -300,15 +353,19 @@ func (m *Manager) start(ctx context.Context, name string) (*Instance, error) {
 	}); err != nil {
 		_ = proc.Kill()
 		<-proc.Done()
+		_ = proc.Stderr.Close()
 		return nil, fmt.Errorf("start plugin %s: %w", name, err)
 	}
-	i := &Instance{m: m, spec: spec, proc: proc, started: now, lastUsed: now, lastHealth: now, gone: make(chan struct{})}
+	i := &Instance{
+		m: m, spec: spec, key: key, proc: proc, started: now, lastUsed: now, lastHealth: now,
+		gone: make(chan struct{}), stderrDone: make(chan struct{}),
+	}
 	i.conn = jsonrpc.New(proc.Stdout, proc.Stdin, jsonrpc.Options{
 		Handler: jsonrpc.HandlerFunc(func(ctx context.Context, method string, params jsontext.Value) (any, error) {
 			if m.opts.Handler == nil {
 				return nil, jsonrpc.NewError(jsonrpc.CodeMethodNotFound, "", "method not found: "+method)
 			}
-			return m.opts.Handler.Handle(context.WithValue(ctx, instanceKey{}, i), method, params)
+			return m.opts.Handler.Handle(context.WithValue(ctx, instanceCtxKey{}, i), method, params)
 		}),
 		Closer: proc.Stdin,
 		Logger: m.opts.Logger,
@@ -327,6 +384,9 @@ func (m *Manager) start(ctx context.Context, name string) (*Instance, error) {
 	if err := m.handshake(ctx, i); err != nil {
 		i.Kill(err.Error())
 		<-i.gone
+		if why := proc.dropFailed(); why != "" {
+			return nil, &DropError{Plugin: name, RunAs: m.opts.Launcher.opts.RunAs, Err: errors.New(why)}
+		}
 		return nil, fmt.Errorf("start plugin %s: %w", name, err)
 	}
 	if err := updateStatus(ctx, m.opts.Store, name, func(st *kinds.PluginStatus) {
@@ -406,11 +466,16 @@ func hasKind(names []string, kind string) bool {
 }
 
 func (m *Manager) logStderr(i *Instance) {
+	defer close(i.stderrDone)
 	sc := bufio.NewScanner(i.proc.Stderr)
 	sc.Buffer(make([]byte, 4096), 64<<10)
 	for sc.Scan() {
 		m.opts.Logger.InfoContext(context.Background(), "plugin stderr", "plugin", i.spec.Name, "pid", i.proc.PID, "line", sc.Text())
 	}
+	// A line too long to log still must not stop the program, which would
+	// block once the pipe is full.
+	_, _ = io.Copy(io.Discard, i.proc.Stderr)
+	_ = i.proc.Stderr.Close()
 }
 
 // watch waits for the program of i to exit and forgets the instance.
@@ -423,13 +488,6 @@ func (m *Manager) watch(ctx context.Context, i *Instance) {
 	}); err != nil {
 		m.opts.Logger.WarnContext(ctx, "forget plugin process", "plugin", i.spec.Name, "pid", i.proc.PID, "error", err)
 	}
-	m.mu.Lock()
-	if m.live[i.spec.Name] == i {
-		delete(m.live, i.spec.Name)
-	}
-	delete(m.retired, i)
-	m.mu.Unlock()
-
 	i.mu.Lock()
 	fault, ending := i.fault, i.ending
 	i.mu.Unlock()
@@ -439,14 +497,40 @@ func (m *Manager) watch(ctx context.Context, i *Instance) {
 			fault = "plugin exited: " + err.Error()
 		}
 	}
+	if why := i.proc.dropFailed(); why != "" {
+		// The wrapper could not drop root, so the program never ran: the
+		// kernel's to fix, not a fault of the plugin.
+		m.opts.Logger.WarnContext(ctx, "plugin not started: root could not be dropped", "plugin", i.spec.Name, "pid", i.proc.PID, "reason", why)
+		fault = ""
+	}
 	if fault != "" {
 		m.opts.Logger.WarnContext(ctx, "plugin stopped", "plugin", i.spec.Name, "pid", i.proc.PID, "reason", fault)
 		m.fault(ctx, i.spec.Name, fault, i.started)
 	}
+	// Only now may another instance start: the backoff is known.
+	m.forget(i)
 	close(i.gone)
 	if fault != "" && m.opts.Lost != nil {
 		m.opts.Lost(i)
 	}
+	// What the program wrote last is read to its end, unless something
+	// that left its group still holds its standard error. Nothing but the
+	// log waits for it.
+	select {
+	case <-i.stderrDone:
+	case <-time.After(stderrDrain):
+		_ = i.proc.Stderr.Close()
+	}
+}
+
+// forget drops i, whose program has exited.
+func (m *Manager) forget(i *Instance) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.live[i.key] == i {
+		delete(m.live, i.key)
+	}
+	delete(m.retired, i)
 }
 
 // fault records that an instance of name stopped for a fault, and when the
@@ -528,25 +612,27 @@ func (m *Manager) checkHealth(ctx context.Context, i *Instance) {
 // retire takes i out of use: the next Get starts a new instance.
 func (m *Manager) retire(i *Instance) {
 	m.mu.Lock()
-	if m.live[i.spec.Name] == i {
-		delete(m.live, i.spec.Name)
+	if m.live[i.key] == i {
+		delete(m.live, i.key)
 	}
 	m.retired[i] = true
 	m.mu.Unlock()
 }
 
-// Retire takes the instance of the plugin named name out of use, as after
+// Retire takes the instances of the plugin named name out of use, as after
 // an upgrade of its Package: the next Get starts the new version, and the
-// old instance is shut down once nothing holds it.
+// old instances are shut down once nothing holds them.
 func (m *Manager) Retire(name string) {
-	m.mu.Lock()
-	i := m.live[name]
-	m.mu.Unlock()
-	if i == nil {
-		return
+	for _, root := range []bool{false, true} {
+		m.mu.Lock()
+		i := m.live[instanceKey{name: name, root: root}]
+		m.mu.Unlock()
+		if i == nil {
+			continue
+		}
+		m.retire(i)
+		m.reapRetired(i)
 	}
-	m.retire(i)
-	m.reapRetired(i)
 }
 
 // reapRetired shuts i down if it is retired and nothing holds it.
@@ -614,7 +700,7 @@ func (m *Manager) Stop(ctx context.Context) {
 	for i := range m.retired {
 		all = append(all, i)
 	}
-	m.live = map[string]*Instance{}
+	m.live = map[instanceKey]*Instance{}
 	m.mu.Unlock()
 	var wg sync.WaitGroup
 	for _, i := range all {
@@ -645,4 +731,13 @@ func KillLeftovers(ctx context.Context, s *store.Store, wait time.Duration) (kil
 		}
 	}
 	return killed, nil
+}
+
+// notStartable reports whether err, from Launcher.Start, says that the
+// plugin cannot be started as the kernel is set up, or not as root, which
+// is no fault of the plugin.
+func notStartable(err error) bool {
+	_, drop := errors.AsType[*DropError](err)
+	_, unsafe := errors.AsType[*UnsafeProgramError](err)
+	return drop || unsafe || errors.Is(err, ErrNotPrivileged)
 }

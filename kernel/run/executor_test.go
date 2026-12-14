@@ -105,6 +105,8 @@ type execEnv struct {
 	secrets  *secret.Values
 	set      *policy.Set
 	plugins  *plugin.Manager
+	// routes counts the instances the Invoker asks for.
+	routes   *routes
 	invoker  *run.Invoker
 	executor *run.Executor
 	clock    *clock
@@ -169,7 +171,8 @@ func newExecEnvWith(t *testing.T, o execSetup) *execEnv {
 // build makes the Invoker and the Executor, as a kernel that starts does.
 func (e *execEnv) build() {
 	ws, set := e.ws, e.set
-	iv := run.NewInvoker(run.InvokerOptions{Store: e.store, Catalog: ws.Catalog, Plugins: e.plugins, Secrets: e.secrets, Now: e.clock.Now, Privilege: e.privilege})
+	e.routes = &routes{Manager: e.plugins}
+	iv := run.NewInvoker(run.InvokerOptions{Store: e.store, Catalog: ws.Catalog, Plugins: e.routes, Secrets: e.secrets, Now: e.clock.Now, Privilege: e.privilege})
 	e.invoker = iv
 	e.live.Store(iv)
 	e.executor = run.NewExecutor(run.ExecutorOptions{
@@ -798,4 +801,27 @@ func TestADeniedRunIsAuditedWithThePolicyThatDeniedIt(t *testing.T) {
 	if e.ran(name) {
 		t.Error("a denied Run was invoked")
 	}
+}
+
+// routes is the Manager of the plugins, counting how often the Invoker
+// asks for the instance that serves Runs with privilege root.
+type routes struct {
+	*plugin.Manager
+	mu   sync.Mutex
+	root int
+}
+
+func (r *routes) GetRoot(ctx context.Context, name string) (*plugin.Instance, error) {
+	r.mu.Lock()
+	r.root++
+	r.mu.Unlock()
+	return r.Manager.GetRoot(ctx, name)
+}
+
+// roots returns how often the instance for Runs with privilege root was
+// asked for.
+func (r *routes) roots() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.root
 }

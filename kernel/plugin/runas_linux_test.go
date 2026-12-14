@@ -1,0 +1,316 @@
+package plugin_test
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+
+	"github.com/up1x/up1x/kernel/internal/kerneltest"
+	"github.com/up1x/up1x/kernel/plugin"
+)
+
+// The tests here need a kernel that runs as root, so they run only in the
+// container of make test-root.
+
+func rootEnv(t *testing.T, o envOptions) *env {
+	t.Helper()
+	if os.Getuid() != 0 || os.Getenv("UP1X_TEST_ROOT") == "" {
+		t.Skip("needs root in the container of make test-root")
+	}
+	e := newEnv(t, o)
+	// Others may reach and execute the program, but not list its folders.
+	if err := os.Chmod(e.spec.Program, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []string{filepath.Dir(e.spec.Program), filepath.Dir(filepath.Dir(e.spec.Program))} {
+		if err := os.Chmod(d, 0o711); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return e
+}
+
+// status returns the lines of /proc/self/status of the instance, by name.
+func status(t *testing.T, i *plugin.Instance) map[string]string {
+	t.Helper()
+	res, err := invoke(t.Context(), i, map[string]any{"do": "procstatus"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, _ := res.Outputs["status"].(string)
+	out := map[string]string{}
+	for line := range strings.Lines(s) {
+		k, v, _ := strings.Cut(strings.TrimSpace(line), ":")
+		out[k] = strings.Join(strings.Fields(v), " ")
+	}
+	return out
+}
+
+func TestRootKernelRunsPluginsAsRunAs(t *testing.T) {
+	t.Parallel()
+	// env.allow may name variables that the kernel sets itself for an
+	// instance that runs as runAs; they do not reach it.
+	host := plugin.HostEnv{Home: "/root", User: "root", Path: "/usr/bin:/bin", Allowed: map[string]string{
+		"HOME": "/root", "TMPDIR": "/root/tmp", "USER": "root", "FOO": "bar",
+	}}
+	e := rootEnv(t, envOptions{runAs: "nobody", perms: []string{plugin.PermissionPrivileged, plugin.PermissionHostEnv}, host: host})
+	i := e.get()
+	st := status(t, i)
+	want := map[string]string{"Uid": "65534 65534 65534 65534", "Gid": "65534 65534 65534 65534", "Groups": "", "CapPrm": "0000000000000000", "CapEff": "0000000000000000", "CapAmb": "0000000000000000", "NoNewPrivs": "1"}
+	for k, v := range want {
+		if st[k] != v {
+			t.Errorf("%s = %q, want %q", k, st[k], v)
+		}
+	}
+	env := envOf(t, i)
+	home, _ := env["HOME"].(string)
+	tmp, _ := env["TMPDIR"].(string)
+	if env["USER"] != "nobody" || env["PATH"] != "/usr/bin:/bin" || env["FOO"] != "bar" ||
+		filepath.Dir(home) != filepath.Dir(tmp) || filepath.Base(home) != "home" || filepath.Base(tmp) != "tmp" {
+		t.Errorf("env = %v, want the PATH and FOO of the user, USER nobody and a HOME and TMPDIR of its own", env)
+	}
+	if f := i.Process().Forwarded; strings.Join(f, ",") != "FOO,PATH" {
+		t.Errorf("forwarded = %v, want FOO and PATH only", f)
+	}
+	// Root keeps the folder of the instance, which nobody may only pass
+	// through, and nobody owns its HOME and TMPDIR.
+	for p, want := range map[string]struct {
+		uid  uint32
+		mode os.FileMode
+	}{filepath.Dir(home): {0, 0o711}, home: {65534, 0o700}, tmp: {65534, 0o700}} {
+		info, err := os.Stat(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if uid := info.Sys().(*syscall.Stat_t).Uid; uid != want.uid || info.Mode().Perm() != want.mode {
+			t.Errorf("%s: owner %d, mode %04o, want %d and %04o", p, uid, info.Mode().Perm(), want.uid, want.mode)
+		}
+	}
+
+	root, err := e.m.GetRoot(t.Context(), "widgets")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if root == i || !root.Root() || i.Root() {
+		t.Fatalf("GetRoot = %p (root %t), Get = %p (root %t): want two instances", root, root.Root(), i, i.Root())
+	}
+	if st := status(t, root); !strings.HasPrefix(st["Uid"], "0 ") || st["NoNewPrivs"] != "0" {
+		t.Errorf("root instance: Uid %q, NoNewPrivs %q", st["Uid"], st["NoNewPrivs"])
+	}
+	if env := envOf(t, root); env["HOME"] != "/root" || env["USER"] != "root" {
+		t.Errorf("root instance env = %v, want the HOME and USER of the user", env)
+	}
+
+	// The folder of the instance that ran as nobody goes with it.
+	e.m.Stop(t.Context())
+	if _, err := os.Stat(filepath.Dir(home)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the folder of the instance is still there: %v", err)
+	}
+}
+
+func TestRootKernelDropsRootEvenWithoutPrivileged(t *testing.T) {
+	t.Parallel()
+	e := rootEnv(t, envOptions{runAs: "65534"})
+	if _, err := e.m.GetRoot(t.Context(), "widgets"); !errors.Is(err, plugin.ErrNotPrivileged) {
+		t.Errorf("GetRoot of a plugin without privileged = %v, want it refused", err)
+	}
+	// The refusal is no fault: the plugin serves other calls at once.
+	if st := status(t, e.get()); st["Uid"] != "65534 65534 65534 65534" || st["NoNewPrivs"] != "1" {
+		t.Errorf("Uid %q, NoNewPrivs %q", st["Uid"], st["NoNewPrivs"])
+	}
+	if st := e.status(); st.RestartCount != 0 || st.LastError != "" {
+		t.Errorf("status = %+v, want no fault", st)
+	}
+}
+
+func TestRootKernelRefusesARunAsThatCannotBeUsed(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, runAs string }{
+		{"missing user", "up1x-no-such-user"},
+		{"root", "root"},
+		{"root by id", "0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := rootEnv(t, envOptions{runAs: tc.runAs})
+			_, err := e.m.Get(t.Context(), "widgets")
+			if de, ok := errors.AsType[*plugin.DropError](err); !ok || de.RunAs != tc.runAs {
+				t.Fatalf("Get = %v, want a DropError", err)
+			}
+			if ps, _ := e.store.Processes(t.Context()); len(ps) != 0 {
+				t.Errorf("processes = %v, want none started", ps)
+			}
+			// Not a fault of the plugin: it is neither stopped nor waiting.
+			if st := e.status(); st.RestartCount != 0 || st.LastError != "" {
+				t.Errorf("status = %+v", st)
+			}
+		})
+	}
+	for _, tc := range []struct {
+		name string
+		path func(program string) string
+	}{
+		{"program closed to the user", func(p string) string { return p }},
+		{"folder closed to the user", filepath.Dir},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := rootEnv(t, envOptions{runAs: "nobody"})
+			if err := os.Chmod(tc.path(e.spec.Program), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			_, err := e.m.Get(t.Context(), "widgets")
+			if _, ok := errors.AsType[*plugin.DropError](err); !ok || !strings.Contains(err.Error(), tc.path(e.spec.Program)+", mode 0700, is closed to user nobody") {
+				t.Errorf("Get = %v", err)
+			}
+		})
+	}
+}
+
+func TestRootKernelStartsOnlyProgramsThatOnlyRootChanges(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		// change makes the program of e unsafe, or not, and returns the
+		// path the plugin names, and what the error says, if any.
+		change func(t *testing.T, program string) (path, want string)
+	}{
+		{"program written by its group", func(t *testing.T, p string) (string, string) {
+			chmod(t, p, 0o775)
+			return p, p + ", mode 0775, may be written by group or others"
+		}},
+		{"program written by others", func(t *testing.T, p string) (string, string) {
+			chmod(t, p, 0o757)
+			return p, "may be written by group or others"
+		}},
+		{"program of another user", func(t *testing.T, p string) (string, string) {
+			if err := os.Chown(p, 65534, 65534); err != nil {
+				t.Fatal(err)
+			}
+			return p, p + " belongs to user 65534, not root"
+		}},
+		{"folder written by others", func(t *testing.T, p string) (string, string) {
+			chmod(t, filepath.Dir(p), 0o777)
+			return p, filepath.Dir(p) + ", mode 0777, may be written by group or others"
+		}},
+		{"sticky folder written by others", func(t *testing.T, p string) (string, string) {
+			chmod(t, filepath.Dir(p), 0o777|os.ModeSticky)
+			return p, ""
+		}},
+		{"link to a safe program", func(t *testing.T, p string) (string, string) {
+			// The link may be in a folder that others write: the program
+			// starts by its real path.
+			dir := t.TempDir()
+			chmod(t, dir, 0o777)
+			link := filepath.Join(dir, "plugin")
+			if err := os.Symlink(p, link); err != nil {
+				t.Fatal(err)
+			}
+			return link, ""
+		}},
+		{"link to a program in a folder others write", func(t *testing.T, p string) (string, string) {
+			chmod(t, filepath.Dir(p), 0o777)
+			dir := t.TempDir()
+			chmod(t, dir, 0o711)
+			link := filepath.Join(dir, "plugin")
+			if err := os.Symlink(p, link); err != nil {
+				t.Fatal(err)
+			}
+			return link, "may be written by group or others"
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := rootEnv(t, envOptions{runAs: "nobody", perms: []string{plugin.PermissionPrivileged}})
+			var want string
+			e.spec.Program, want = tc.change(t, e.spec.Program)
+			for _, get := range []func(context.Context, string) (*plugin.Instance, error){e.m.Get, e.m.GetRoot} {
+				_, err := get(t.Context(), "widgets")
+				if want == "" {
+					if err != nil {
+						t.Errorf("start = %v, want it started", err)
+					}
+					continue
+				}
+				if _, ok := errors.AsType[*plugin.UnsafeProgramError](err); !ok || !strings.Contains(err.Error(), want) {
+					t.Errorf("start = %v, want an UnsafeProgramError saying %q", err, want)
+				}
+			}
+			if want == "" {
+				return
+			}
+			if ps, _ := e.store.Processes(t.Context()); len(ps) != 0 {
+				t.Errorf("processes = %v, want none started", ps)
+			}
+			if st := e.status(); st.RestartCount != 0 {
+				t.Errorf("status = %+v, want no fault", st)
+			}
+		})
+	}
+}
+
+func TestRootKernelTellsAFailedDropFromAFaultOfThePlugin(t *testing.T) {
+	t.Parallel()
+	// The wrapper finds, as nobody, that the program cannot use its TMPDIR.
+	wrapper := filepath.Join(t.TempDir(), "wrapper")
+	script(t, wrapper, "TMPDIR=/root exec '"+kerneltest.Self()+"' \"$@\"")
+	e := rootEnv(t, envOptions{runAs: "nobody", manager: func(o *plugin.ManagerOptions) {
+		o.Launcher = plugin.NewLauncher(plugin.LauncherOptions{Wrapper: wrapper, StateDir: t.TempDir(), RunAs: "nobody"})
+	}})
+	for range 2 {
+		_, err := e.m.Get(t.Context(), "widgets")
+		if de, ok := errors.AsType[*plugin.DropError](err); !ok || de.RunAs != "nobody" || !strings.Contains(err.Error(), "the plugin cannot use its TMPDIR /root: permission denied") {
+			t.Fatalf("Get = %v, want a DropError with what the wrapper said", err)
+		}
+	}
+	if st := e.status(); st.RestartCount != 0 || st.LastError != "" {
+		t.Errorf("status = %+v, want no fault", st)
+	}
+	if n := e.lostCount(); n != 0 {
+		t.Errorf("lost = %d", n)
+	}
+}
+
+func TestRootKernelTakesNoExitOfAProgramForAFailedDrop(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, body string }{
+		{"exit 1, as the wrapper", "echo 'drop root: not permitted' >&2\nexit 1"},
+		{"exit 121", "exit 121"},
+		{"writes to the descriptor of the wrapper", "echo 'drop root: not permitted' >&3\nexit 1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := rootEnv(t, envOptions{runAs: "nobody"})
+			script(t, e.spec.Program, tc.body)
+			_, err := e.m.Get(t.Context(), "widgets")
+			if _, ok := errors.AsType[*plugin.DropError](err); ok || err == nil {
+				t.Errorf("Get = %v, want a fault of the plugin", err)
+			}
+			if _, err := e.m.Get(t.Context(), "widgets"); err == nil {
+				t.Error("the plugin started again at once")
+			} else if _, ok := errors.AsType[*plugin.BackoffError](err); !ok {
+				t.Errorf("Get after the fault = %v, want a BackoffError", err)
+			}
+			if st := e.status(); st.RestartCount != 1 {
+				t.Errorf("restartCount = %d, want 1", st.RestartCount)
+			}
+		})
+	}
+}
+
+func TestRootKernelGivesProgramsNoDescriptorOfTheWrapper(t *testing.T) {
+	t.Parallel()
+	e := rootEnv(t, envOptions{runAs: "nobody"})
+	wantNoExtraDescriptor(t, plugin.NewLauncher(plugin.LauncherOptions{Wrapper: kerneltest.Self(), StateDir: t.TempDir(), RunAs: "nobody"}), e.spec.Program)
+}
+
+func chmod(t *testing.T, p string, mode os.FileMode) {
+	t.Helper()
+	if err := os.Chmod(p, mode); err != nil {
+		t.Fatal(err)
+	}
+}
