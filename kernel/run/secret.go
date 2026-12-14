@@ -262,3 +262,38 @@ func (iv *Invoker) forgetMasker(name string) {
 	delete(iv.maskers, name)
 	iv.mu.Unlock()
 }
+
+// SweepMaskers drops the Masker of each Run that is not being invoked and
+// has ended or is gone, however it ended: cancelled, its unknown outcome
+// answered or expired, or deleted.
+func (iv *Invoker) SweepMaskers(ctx context.Context) error {
+	iv.mu.Lock()
+	var idle []string
+	for name := range iv.maskers {
+		if iv.byRun[name] == nil {
+			idle = append(idle, name)
+		}
+	}
+	iv.mu.Unlock()
+	for _, name := range idle {
+		var c Created
+		err := iv.opts.Store.Tx(ctx, func(tx *store.Tx) error {
+			var err error
+			c, err = Get(ctx, tx, name)
+			return err
+		})
+		switch {
+		case errors.Is(err, store.ErrNotFound):
+		case err != nil:
+			return fmt.Errorf("sweep masks: %w", err)
+		case !c.Status.Phase.Final():
+			continue
+		}
+		iv.mu.Lock()
+		if iv.byRun[name] == nil {
+			delete(iv.maskers, name)
+		}
+		iv.mu.Unlock()
+	}
+	return nil
+}

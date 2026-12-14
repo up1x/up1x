@@ -3,10 +3,12 @@ package run_test
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/up1x/up1x/kernel/jsonrpc"
 	"github.com/up1x/up1x/kernel/kinds"
@@ -498,5 +500,60 @@ func TestThePlanOfADryRunAndItsErrorAreMasked(t *testing.T) {
 	rpcErr, ok := errors.AsType[*jsonrpc.Error](err)
 	if !ok || rpcErr.Message != "no *** here" || rpcErr.Data == nil || rpcErr.Data.Details.(map[string]any)["said"] != "no *** here" {
 		t.Errorf("Plan = %v, want the error masked", err)
+	}
+}
+
+// The mask of a Run goes once the Run has ended, however it ended.
+func TestTheMaskOfARunGoesOnceItEnds(t *testing.T) {
+	t.Parallel()
+	e := newSecretEnv(t)
+	w := e.world()
+	start := func() string {
+		name := e.start(w, "run", map[string]any{"do": "crash", "untilAttempt": json.Number("2")})
+		// The first attempt crashes; the Run waits for its second.
+		wantPhase(t, e.invoke(name), kinds.PhaseRunning, "")
+		if !e.invoker.HasMask(name) {
+			t.Fatal("a Run that runs again has lost its mask")
+		}
+		return name
+	}
+	cancelled := start()
+	if _, err := e.invoker.Stop(t.Context(), cancelled, func() error {
+		return e.store.Tx(t.Context(), func(tx *store.Tx) error {
+			c, err := run.Get(t.Context(), tx, cancelled)
+			if err != nil {
+				return err
+			}
+			if err := c.Advance(run.Cancel, "", "cancelled", time.Now()); err != nil {
+				return err
+			}
+			return c.Save(t.Context(), tx)
+		})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if e.invoker.HasMask(cancelled) {
+		t.Error("a Run cancelled while idle kept its mask")
+	}
+	// A Run that ends some other way loses its mask at the next sweep.
+	other := start()
+	err := e.store.Tx(t.Context(), func(tx *store.Tx) error {
+		c, err := run.Get(t.Context(), tx, other)
+		if err != nil {
+			return err
+		}
+		if err := c.Advance(run.Cancel, "", "cancelled", time.Now()); err != nil {
+			return err
+		}
+		return c.Save(t.Context(), tx)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.invoker.SweepMaskers(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if e.invoker.HasMask(other) {
+		t.Error("the sweep kept the mask of an ended Run")
 	}
 }

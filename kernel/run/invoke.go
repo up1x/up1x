@@ -539,7 +539,12 @@ func (iv *Invoker) Stop(ctx context.Context, name string, idle func() error) (bo
 	b := iv.byRun[name]
 	if b == nil {
 		defer iv.mu.Unlock()
-		return false, idle()
+		if err := idle(); err != nil {
+			return false, err
+		}
+		// The Run is cancelled: it is never invoked again.
+		delete(iv.maskers, name)
+		return false, nil
 	}
 	iv.mu.Unlock()
 	go iv.cancel(context.WithoutCancel(ctx), b, plugin.ReasonCancelled)
