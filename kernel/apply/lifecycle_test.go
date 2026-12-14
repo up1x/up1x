@@ -59,7 +59,8 @@ func svcFiles() map[string]string {
 			"  versions:\n    - name: v1\n      served: true\n      storage: true\n" +
 			"      schema:\n        spec: { type: object, properties: { email: { type: string } } }\n",
 		"pkgs/svc/defs/app.yaml": kind("App", "apps",
-			"            db: { type: string, x-up1x-ref: { kind: svc.example.com/Db } }\n            host: { type: string }\n"),
+			"            db: { type: string, x-up1x-ref: { kind: svc.example.com/Db } }\n            host: { type: string }\n"+
+				"            token: { type: object, x-up1x-ref: { kind: up1x.dev/Secret } }\n"),
 	}
 }
 
@@ -287,6 +288,21 @@ func TestUpstreamAndDownstreamInOneApplyConvergeInOrder(t *testing.T) {
 	}
 	if n := len(e.runs(app, run.LifecycleConverge)); n != 1 {
 		t.Errorf("%d converges of the App, want exactly one", n)
+	}
+}
+
+func TestAConvergeDoesNotWaitForTheSecretsItRefersTo(t *testing.T) {
+	t.Parallel()
+	e := newLifecycleEnv(t)
+	token := kerneltest.Object(t, e.cat, "up1x.dev/Secret", "token", `{}`)
+	token.Metadata.UID = ""
+	app := e.object("App", "web", `{"token": {"secret": "token", "key": "value"}}`)
+	res := e.apply(token, app)
+	if len(res.Runs) != 1 {
+		t.Fatalf("result = %+v, want the converge of the App", res.Changes)
+	}
+	if c := e.settled(res.Runs[0]); c.Status.Phase != kinds.PhaseSucceeded {
+		t.Errorf("converge = %s, %+v", c.Status.Phase, c.Status.Error)
 	}
 }
 
