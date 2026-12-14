@@ -115,6 +115,11 @@ type AuditSecretResolve struct {
 	// the spec of Via or else of the target. It is empty when no field
 	// holds it.
 	Field string `json:"field,omitzero"`
+	// Source is the <kind>/<name> of the secret source that keeps the
+	// value, and SourceRun the child Run that resolved it there, for a
+	// Secret whose value the store does not keep.
+	Source    string `json:"source,omitzero"`
+	SourceRun string `json:"sourceRun,omitzero"`
 	// Refused is the reason the value was not given, if it was not.
 	Refused string `json:"refused,omitzero"`
 }

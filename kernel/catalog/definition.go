@@ -101,6 +101,10 @@ func (d *definition) owner() {
 		}
 		return
 	}
+	if d.p == nil {
+		d.add("/spec/abstract", "the kernel brings Interfaces only: abstract Definitions")
+		return
+	}
 	o := s.Owner
 	n := 0
 	for _, set := range []bool{o.Plugin != "", o.Compose, o.Data} {
@@ -191,8 +195,11 @@ func (d *definition) actions() {
 			d.add(at+"/calls", fmt.Sprintf("action %q has calls, which only an action of a Composition has", a.Name))
 		}
 	}
+	if s.Abstract || d.p == nil {
+		return
+	}
 	plugin := d.p.Spec.Plugin
-	if s.Abstract || s.Owner.Plugin != d.p.Name() || plugin == nil || slices.Contains(plugin.Permissions, permissionPrivileged) {
+	if s.Owner.Plugin != d.p.Name() || plugin == nil || slices.Contains(plugin.Permissions, permissionPrivileged) {
 		return
 	}
 	for i, a := range s.Actions {

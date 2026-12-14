@@ -669,9 +669,16 @@ func singularOf(k *catalog.Kind) string {
 // kind part of a key or a reference names: <singular> or
 // <singular>.<group>.
 func (r *Renderer) kindByName(name string) (*catalog.Kind, error) {
+	return KindNamed(r.Catalog, name)
+}
+
+// KindNamed returns the kind from a Package of cat, not an Interface, that
+// the kind part of a reference <kind>/<name> names: <singular> or
+// <singular>.<group>.
+func KindNamed(cat *catalog.Catalog, name string) (*catalog.Kind, error) {
 	singular, group, qualified := strings.Cut(name, ".")
 	var found []*catalog.Kind
-	for _, k := range r.Catalog.Kinds() {
+	for _, k := range cat.Kinds() {
 		if k.Origin != kinds.OriginPackage || k.Abstract() || singularOf(k) != singular {
 			continue
 		}

@@ -17,6 +17,9 @@ func TestKernelKindsAreAlwaysInstalled(t *testing.T) {
 	r := mustInstall(t, map[string]string{"up1x.yaml": workspaceFile("")})
 	var names []string
 	for _, k := range r.cat.Kinds() {
+		if k.BuiltIn() {
+			continue
+		}
 		if k.Origin != kinds.OriginKernel || k.APIVersion() != kinds.APIVersion {
 			t.Errorf("kind %s: origin %s, apiVersion %s", k.Name(), k.Origin, k.APIVersion())
 		}

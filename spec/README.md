@@ -9,6 +9,7 @@ plugins.
 | [`schema.md`](schema.md) | The rules for JSON Schemas and how values are validated against them |
 | [`expressions.md`](expressions.md) | CEL expressions and `${...}` templates: their types, values and cost |
 | [`kinds.md`](kinds.md) | Manifests of the kernel kinds; the schemas of their specs are in [`kinds/`](kinds/) |
+| [`interfaces/`](interfaces/) | The Interfaces the kernel brings to every Project, as abstract Definitions, and their contracts |
 | [`examples/`](examples/) | Valid manifests of the kernel kinds |
 | [`lock.md`](lock.md) | `up1x.lock`, described by [`lock.schema.json`](lock.schema.json) |
 | [`package.md`](package.md) | Package sources, local Package folders and the digest of their content |

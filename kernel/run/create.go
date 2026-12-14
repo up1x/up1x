@@ -43,6 +43,9 @@ const (
 	// LabelParentRun holds the name of the parent of a child Run of a Run
 	// on a Composition.
 	LabelParentRun = "up1x.dev/parent-run"
+	// LabelResolvesFor holds the name of the Run for which a child Run
+	// resolves the value of a Secret from a secret source.
+	LabelResolvesFor = "up1x.dev/resolves-for"
 	// LabelSettle marks a Run of the lifecycle of its target that has
 	// ended, whose outcome the kernel has not written into the target yet.
 	LabelSettle = "up1x.dev/settle"
@@ -83,6 +86,10 @@ type Request struct {
 	// Composed reports a child Run of a Run on a Composition, whose key is
 	// <parentRun>/<id>: it inherits the decision of its parent.
 	Composed bool
+	// Resolves reports a child Run that resolves the value of a Secret
+	// from a secret source for its parent, whose key is <parentRun>/<id>:
+	// it inherits the decision of its parent.
+	Resolves bool
 	// Direct reports a Run that a caller asks for through the API, which
 	// may not run the delete or the adopt of the lifecycle.
 	Direct bool
@@ -417,16 +424,23 @@ func SubjectOf(rec store.Record, res *render.Result, action string, inputs map[s
 	return s, nil
 }
 
-// markParent labels rec, a child Run of a Run on a Composition that req
-// asks for, with its parent.
+// markParent labels rec, a child Run of a Run on a Composition or a child
+// Run that resolves a Secret, that req asks for, with its parent.
 func markParent(rec *store.Record, req Request, key string) error {
-	if !req.Composed {
+	if !req.Composed && !req.Resolves {
 		return nil
 	}
-	if req.ParentRun == "" || !strings.HasPrefix(key, req.ParentRun+"/") {
-		return errors.New("create run: a child of a Composition needs its parent and the key <parentRun>/<id>")
+	if req.Composed && req.Resolves {
+		return errors.New("create run: a child either resolves a Secret or runs a call of a Composition")
 	}
-	rec.Object.Metadata.Labels[LabelParentRun] = req.ParentRun
+	if req.ParentRun == "" || !strings.HasPrefix(key, req.ParentRun+"/") {
+		return errors.New("create run: a child Run needs its parent and the key <parentRun>/<id>")
+	}
+	label := LabelParentRun
+	if req.Resolves {
+		label = LabelResolvesFor
+	}
+	rec.Object.Metadata.Labels[label] = req.ParentRun
 	return nil
 }
 

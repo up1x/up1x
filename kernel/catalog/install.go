@@ -24,6 +24,16 @@ import (
 // case: a Package that uses a reserved group of up1x from an official
 // source, and a shorthand key that several kinds claim.
 func Install(project *manifest.Manifest, pkgs []*packages.Package, cfg *userconfig.Config) (*Catalog, yamlval.Errors, error) {
+	ifaces, err := builtInInterfaces()
+	if err != nil {
+		return nil, nil, err
+	}
+	return install(project, pkgs, cfg, ifaces)
+}
+
+// install is Install with ifaces, the Definitions of the Interfaces that
+// the kernel brings.
+func install(project *manifest.Manifest, pkgs []*packages.Package, cfg *userconfig.Config, ifaces []manifest.Manifest) (*Catalog, yamlval.Errors, error) {
 	if cfg == nil {
 		cfg = &userconfig.Config{}
 	}
@@ -34,6 +44,7 @@ func Install(project *manifest.Manifest, pkgs []*packages.Package, cfg *userconf
 		groups: map[string]*packages.Package{},
 		deps:   map[*packages.Package][]string{},
 	}
+	in.interfaces(ifaces)
 	var installed []*packages.Package
 	for _, p := range pkgs {
 		if in.pkg(p) {
@@ -123,21 +134,7 @@ func (in *installer) pkg(p *packages.Package) bool {
 // the catalog, which it does not when the Package may not use its group or
 // when the kind is declared twice.
 func (in *installer) definition(p *packages.Package, m *manifest.Manifest) (k *Kind, added bool) {
-	spec := new(kinds.DefinitionSpec)
-	if err := value.UnmarshalValue(m.Object.Spec, spec); err != nil {
-		// The Package loader has validated the Definition already.
-		in.errs.Add(m.Position("/spec"), err.Error())
-		return nil, false
-	}
-	k = &Kind{Group: spec.Group, Names: spec.Names, Origin: kinds.OriginPackage, Package: p, Definition: m, Spec: spec}
-	d := &definition{in: in, p: p, m: m, spec: spec, kind: k}
-	ok := d.identity()
-	d.owner()
-	d.references()
-	d.actions()
-	d.schemas()
-	d.traitsWhen()
-	d.fieldRefs()
+	k, ok := in.check(p, m)
 	if !ok {
 		return nil, false
 	}
@@ -152,6 +149,28 @@ func (in *installer) definition(p *packages.Package, m *manifest.Manifest) (k *K
 	return k, true
 }
 
+// check checks the Definition m of the Package p, or of the kernel when p
+// is nil. It returns its kind, nil when its spec does not decode, and
+// whether the kind has a valid identity, so that it can join the catalog.
+func (in *installer) check(p *packages.Package, m *manifest.Manifest) (*Kind, bool) {
+	spec, err := decodeSpec(m)
+	if err != nil {
+		// The loader has validated the Definition already.
+		in.errs.Add(m.Position("/spec"), err.Error())
+		return nil, false
+	}
+	k := &Kind{Group: spec.Group, Names: spec.Names, Origin: kinds.OriginPackage, Package: p, Definition: m, Spec: spec}
+	d := &definition{in: in, p: p, m: m, spec: spec, kind: k}
+	ok := d.identity()
+	d.owner()
+	d.references()
+	d.actions()
+	d.schemas()
+	d.traitsWhen()
+	d.fieldRefs()
+	return k, ok
+}
+
 // group checks the group of the Definition m of the Package p and records
 // p as its owner. It reports whether the Package may use the group.
 func (in *installer) group(p *packages.Package, m *manifest.Manifest) bool {
@@ -160,6 +179,9 @@ func (in *installer) group(p *packages.Package, m *manifest.Manifest) bool {
 	switch {
 	case group == kinds.Group:
 		in.errs.Add(at, fmt.Sprintf("group %s belongs to the kernel; a Package uses a group of its own, such as a domain it owns", group))
+		return false
+	case in.c.builtIn[group]:
+		in.errs.Add(at, fmt.Sprintf("group %s is that of an Interface the kernel brings to every Project; a Package implements it, never declares it", group))
 		return false
 	case strings.HasSuffix(group, "."+kinds.Group) && !in.cfg.OfficialSource(p.Dir):
 		in.errs.Add(at, fmt.Sprintf("group %s is reserved for the official Packages of up1x; to develop one from a working copy of up1x, list the working copy under dev.officialSources in the user configuration", group))

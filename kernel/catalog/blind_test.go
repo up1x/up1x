@@ -23,7 +23,18 @@ var (
 	officialKinds  = []string{"Service", "Network", "Volume", "Source", "Trigger", "Workflow", "Host", "Command", "HttpApi", "Artifact"}
 	domainWords    = []string{"lampu", "invoice"}
 	pluginModules  = "github.com/up1x/up1x/plugins"
+	// officialInterfaces are the Interfaces the kernel brings as data from
+	// spec, whose groups its code never names. Only the secret source is
+	// named, since the kernel resolves Secrets through it.
+	officialInterfaces = []string{"connection", "notify", "statestore"}
 )
+
+// namesInterface reports whether the string literal s names the group of
+// the official Interface name: in full, or as the start of a group the
+// code completes with the group of the kernel.
+func namesInterface(s, name string) bool {
+	return s == name || strings.HasSuffix(s, name+".") || strings.Contains(s, name+".up1x.dev")
+}
 
 // knowledge returns what the Go files under dir, other than tests, know of
 // the official plugins and of a domain, one line per finding.
@@ -91,6 +102,11 @@ func fileKnowledge(t *testing.T, p, rel string) []string {
 		if slices.Contains(officialKinds, s) {
 			at(lit.Pos(), "names kind "+s)
 		}
+		for _, name := range officialInterfaces {
+			if namesInterface(s, name) {
+				at(lit.Pos(), "names Interface "+name)
+			}
+		}
 		return true
 	})
 	data, err := os.ReadFile(p)
@@ -120,6 +136,8 @@ func TestBlindnessCheckFindsKnowledge(t *testing.T) {
 		"knows.go:4: imports github.com/up1x/up1x/plugins/exec",
 		"knows.go:8: names group exec.up1x.dev",
 		"knows.go:11: names kind Host",
+		"knows.go:19: names Interface statestore",
+		"knows.go:20: names Interface notify",
 		"knows.go:14: speaks of invoice",
 	}
 	if diff := cmp.Diff(want, knowledge(t, filepath.Join("testdata", "blind", "knows"))); diff != "" {

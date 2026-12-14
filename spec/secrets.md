@@ -3,7 +3,9 @@
 A Secret ([`kinds.md`](kinds.md)) declares where its value lives. With
 `source: store`, the default, the kernel keeps its values in the store,
 encrypted with the key of the store. A Secret whose source is
-`{ref: <kind>/<name>}` takes no value.
+`{ref: <kind>/<name>}` takes no value: an object of a kind that
+implements `secretsource.up1x.dev/v1` ([`interfaces/`](interfaces/))
+keeps them, and the kernel resolves them there.
 
 ## Keys
 
@@ -33,6 +35,14 @@ Only the plugin of a Run gets a value, with `secret/resolve`, and only of
 a key that the target of the Run or an object it refers to directly
 refers to ([`protocol/README.md`](protocol/README.md)). Each call, given
 or refused, is recorded in the audit log without the value.
+
+A key of a Secret whose value a secret source keeps is resolved, once the
+Secret declares it, by a child Run of the action `resolve` of the
+Interface on the source, which inherits the decision about the Run that
+needs the value and is never judged again ([`runs.md`](runs.md)). The
+value goes only to the plugin that asked for it, and is never stored:
+neither in the outputs, the log or the status of the child, nor in the
+audit log.
 
 ## Masking
 

@@ -25,8 +25,12 @@ const (
 type Change struct {
 	Kind ChangeKind
 	// Package is the name of the Package the change is about, or empty
-	// for a change of the Policies of the workspace.
+	// for a change of the Policies of the workspace or of an Interface that
+	// the kernel brings.
 	Package string
+	// Interface is the name of the Definition of the Interface that the
+	// kernel brings that the change is about.
+	Interface string
 	// Definition is the name of the Definition the change is about, or
 	// empty for a change of the Package itself.
 	Definition string
@@ -43,6 +47,8 @@ type Change struct {
 func (c Change) String() string {
 	what := "Package " + c.Package
 	switch {
+	case c.Interface != "":
+		what = "Interface " + c.Interface + " of the kernel"
 	case c.Package == "":
 		what = "the Policies of the workspace"
 	case c.Definition != "":
@@ -68,13 +74,28 @@ func quoted(s string) string {
 }
 
 // Diff returns the changes from the lock from to the lock to: first the
-// change of the Policies of the workspace, then the changes sorted by
+// change of the Policies of the workspace, then the changes of the
+// Interfaces of the kernel sorted by name, then the changes sorted by
 // Package, then by Definition and by proposal after the changes of the
 // Package itself. The order of the Packages in either lock does not matter.
 func Diff(from, to *Lock) []Change {
 	var out []Change
 	if from.Policies != to.Policies {
 		out = append(out, Change{Kind: Changed, Field: "policies", Old: from.Policies, New: to.Policies})
+	}
+	oldIfaces := byName(from.Interfaces, func(d Definition) string { return d.Name })
+	newIfaces := byName(to.Interfaces, func(d Definition) string { return d.Name })
+	for _, name := range union(oldIfaces, newIfaces) {
+		a, inOld := oldIfaces[name]
+		b, inNew := newIfaces[name]
+		switch {
+		case !inOld:
+			out = append(out, Change{Kind: Added, Interface: name})
+		case !inNew:
+			out = append(out, Change{Kind: Removed, Interface: name})
+		case a.Schema != b.Schema:
+			out = append(out, Change{Kind: Changed, Interface: name, Field: "schema", Old: a.Schema, New: b.Schema})
+		}
 	}
 	before := byName(from.Packages, func(p Package) string { return p.Name })
 	after := byName(to.Packages, func(p Package) string { return p.Name })

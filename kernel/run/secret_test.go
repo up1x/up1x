@@ -260,7 +260,7 @@ func TestResolveFailsForAReferenceWithoutAValue(t *testing.T) {
 		{"w-missing", "missing", "value", run.ReasonSecretNotFound, jsonrpc.CodeNotFound},
 		{"w-empty", "empty", "value", run.ReasonSecretValueNotSet, jsonrpc.CodeNotFound},
 		{"w-dropped", "bot", "chat", run.ReasonSecretKeyNotDeclared, jsonrpc.CodeNotFound},
-		{"w-vaulted", "vaulted", "value", run.ReasonSecretSourceNotSupported, jsonrpc.CodeInternalError},
+		{"w-vaulted", "vaulted", "value", run.ReasonSecretSourceNotFound, jsonrpc.CodeNotFound},
 	} {
 		target := e.objectSpec("Widget", tc.target, map[string]any{"token": ref(tc.name, tc.key)})
 		wantRefused(t, e.resolve(target, ref(tc.name, tc.key)), tc.code, tc.reason)

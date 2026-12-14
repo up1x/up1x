@@ -325,3 +325,56 @@ written, or per child for its converge and delete (see
   and not made twice; a child Run that was Unknown follows its own rules,
   and its parent waits for it.
 - A dry run of a Composition fails with `NotSupported`.
+
+## Runs that resolve a Secret
+
+A Secret whose `source` is `{ref: <kind>/<name>}` keeps its values in
+that object, of a kind that implements `secretsource.up1x.dev/v1`
+([`interfaces/`](interfaces/)). When the plugin of a Run calls
+`secret/resolve` for a key of such a Secret, and the reference is one it
+may resolve ([`secrets.md`](secrets.md)), the kernel resolves the key with
+a child Run, while the call waits:
+
+- **What it runs.** The action of the kind that implements `resolve`, on
+  the source, with the inputs `secret` and `key`. Each call makes one
+  child Run, for one key of one Secret; a call for the same key again
+  makes another.
+- **Who it is.** The child has the key
+  `<parentRun>/secret/<secret>/<key>/<n>`, where `<n>` counts the child
+  Runs that resolved values for the parent, this one included, so that no
+  key ever replays an earlier child. It has the label
+  `up1x.dev/resolves-for` with the name of its parent, `spec.parentRun`,
+  the depth of its parent, its origin principal, surface and
+  `onBehalfOf`, and `createdBy: kernel`. Its effect is `read`,
+  so its key matches no other Run, and it takes no lease. It is recorded
+  in the audit log as any Run is.
+- **Not judged again.** It inherits the decision about its parent: no
+  Policy judges it, and it asks for no approval. Since it is not judged,
+  its action may not write: the kernel refuses the call with −32010
+  `SecretSourceNotReadOnly`, and makes no child, when the effective traits
+  of the action, made heavier by the root files, have the effect `write`,
+  and with −32010 `RootNotSupported` when they need root.
+- **Before it is made.** The source must exist, be of a kind that
+  implements the Interface, and have its condition `Ready` `True`; the
+  Secret must declare the key. A source that would resolve a value for a
+  Run that already resolves one from it, through the chain of Runs that
+  resolve values one for another, is refused with −32010
+  `SecretSourceCycle`, and so is a chain longer than 5.
+- **Invoked at once.** The kernel invokes the child as soon as it is made,
+  with the timeout of its action, on the instance of the plugin of the
+  source, which may be the instance that waits. It cancels the child
+  once the invoke that waits for the value has ended. A child that cannot
+  start its plugin fails with `PluginNotStarted`; one that has not ended
+  when the call returns is cancelled, and so is one that a stopped kernel
+  left: it never runs again.
+- **The value.** The output `value` goes only to the `secret/resolve` of
+  the parent, whose mask takes it. The child never stores it: its
+  `status.outputs` leave it out, its mask takes it before anything of the
+  child is written, and its log is held until its invoke ends and then
+  written masked, up to 1 MiB per stream. A child that gave no value
+  writes no log of its own, only a line that says it was withheld, since
+  what it held may hold a value the kernel never learned. Its progress is dropped.
+- **Failure.** A child that does not succeed fails the call with
+  `SecretSourceFailed`, the code of the error of the child (−32603 when it
+  has none), and `details` with the `run`, its `phase` and the `reason`
+  of its error.

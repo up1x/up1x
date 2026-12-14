@@ -102,7 +102,9 @@ granted or refused, adds an entry of that Run with `secretResolve`: the
 Secret and key, the field of the target that holds the reference or, for
 a reference one hop away, the field of the target in `viaField`, the
 object it refers to in `via` and the field of that object in `field`,
-and `refused` with the reason when no value was given; never the value
+for a Secret whose value a secret source keeps the source in `source`
+and the child Run that resolved it there in `sourceRun`, and `refused`
+with the reason when no value was given; never the value
 ([`secrets.md`](secrets.md)). Traits are recorded complete: a trait the
 Action leaves out is recorded as its most dangerous value. What an entry
 holds that a plugin wrote, such as the message of an error, is masked

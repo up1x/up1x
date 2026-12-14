@@ -92,10 +92,13 @@ its line and column, all at once.
 
 - **Names and groups.** A workspace uses one Package of each name. A
   group belongs to one Package, and a kind is declared once in it. The
-  group `up1x.dev` belongs to the kernel. Groups that end in `.up1x.dev`
-  are reserved for the official Packages; a local Package under one of
-  the official sources of the user configuration may use them, and every
-  command then warns of the development mode.
+  group `up1x.dev` belongs to the kernel, and so does the group of each
+  Interface the kernel brings ([`interfaces/`](interfaces/)): a Package
+  implements one of them and never declares it, not even from an
+  official source. Other groups that end in `.up1x.dev` are reserved for
+  the official Packages; a local Package under one of the official
+  sources of the user configuration may use them, and every command then
+  warns of the development mode.
 - **Definitions.** `group` is a DNS-1123 subdomain, `names.kind` is
   PascalCase, and `names.plural`, `names.singular` and each of
   `names.shortNames` are DNS-1123 labels. The name of a Definition is
@@ -210,8 +213,10 @@ its line and column, all at once.
   slot it calls, the heaviest of each, made heavier by the traits that the
   action writes.
 
-  The action `resolve` of an implementation of an Interface of the group
-  `secretsource.up1x.dev` has effect `read` or `none`.
+  The action `resolve` of an implementation of the Interface
+  `secretsource.up1x.dev/v1` has effect `read`: its traits are no lighter
+  than those of the Interface, and a Run that resolves a Secret is not
+  judged by Policy, so it may not write either.
 - **Traits of the root files** name a kind, as `Kind` or
   `<group>/<Kind>`, and one of its actions, and only make the action
   heavier: write over read over none, irreversible over compensable over

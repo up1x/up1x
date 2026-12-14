@@ -275,6 +275,9 @@ func (a *Applier) check(obj object.Object, m string) error {
 	if err != nil {
 		return invalid("%s: %v", describe(obj), err)
 	}
+	if k.Abstract() {
+		return invalid("%s: %s is an Interface, which has no objects of its own; declare an object of a kind that implements it", describe(obj), k.Name())
+	}
 	if k.Origin == kinds.OriginKernel {
 		switch obj.Kind {
 		case kinds.Package, kinds.Definition, kinds.Plugin, kinds.Run, kinds.Input:

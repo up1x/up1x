@@ -30,23 +30,7 @@ type result struct {
 // is executable.
 func install(t *testing.T, files map[string]string, cfg func(top string) *userconfig.Config) result {
 	t.Helper()
-	top, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	for name, content := range files {
-		p := filepath.Join(top, name)
-		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		mode := os.FileMode(0o600)
-		if strings.Contains(name, "/bin/") {
-			mode = 0o700
-		}
-		if err := os.WriteFile(p, []byte(content), mode); err != nil {
-			t.Fatal(err)
-		}
-	}
+	top := writeFiles(t, files)
 	root, err := os.OpenRoot(top)
 	if err != nil {
 		t.Fatal(err)
@@ -66,6 +50,30 @@ func install(t *testing.T, files map[string]string, cfg func(top string) *userco
 	}
 	cat, warns, err := catalog.Install(&ws.Project, pkgs, c)
 	return result{cat: cat, files: ws, warns: warns, err: err, top: top}
+}
+
+// writeFiles writes files under a new folder and returns it. A file under
+// a bin folder is executable.
+func writeFiles(t *testing.T, files map[string]string) string {
+	t.Helper()
+	top, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range files {
+		p := filepath.Join(top, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		mode := os.FileMode(0o600)
+		if strings.Contains(name, "/bin/") {
+			mode = 0o700
+		}
+		if err := os.WriteFile(p, []byte(content), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return top
 }
 
 // mustInstall installs files and fails the test on a problem.

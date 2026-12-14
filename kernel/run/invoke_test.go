@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/up1x/up1x/kernel/expr"
 	"github.com/up1x/up1x/kernel/internal/kerneltest"
 	"github.com/up1x/up1x/kernel/jsonrpc"
 	"github.com/up1x/up1x/kernel/kinds"
@@ -99,6 +100,9 @@ type invokeOptions struct {
 	// secrets, when set, gives what opens the values of Secrets in the
 	// store of the env.
 	secrets func(*store.Store) run.SecretValues
+	// gadgetKinds are the kinds of the plugin gadgets, Gadget by default;
+	// it serves the actions run and resolve.
+	gadgetKinds []string
 }
 
 func newInvokeEnv(t *testing.T, o invokeOptions) *invokeEnv {
@@ -124,7 +128,15 @@ func newInvokeEnv(t *testing.T, o invokeOptions) *invokeEnv {
 		cfg["actions"] = o.actions
 	}
 	e.program = kerneltest.TestPlugin(t, testPlugin, cfg)
-	gadgets := kerneltest.TestPlugin(t, testPlugin, map[string]any{"kinds": []string{"Gadget"}})
+	gadgetKinds := o.gadgetKinds
+	if gadgetKinds == nil {
+		gadgetKinds = []string{"Gadget"}
+	}
+	gadgets := kerneltest.TestPlugin(t, testPlugin, map[string]any{"kinds": gadgetKinds, "actions": []string{"run", "resolve"}})
+	set, err := policy.Load(ws.Catalog, policy.Sources{Project: ws.Project, Manifests: ws.Files.Manifests, Packages: ws.Packages}, expr.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
 	var secrets run.SecretValues
 	if o.secrets != nil {
 		secrets = o.secrets(e.store)
@@ -141,7 +153,7 @@ func newInvokeEnv(t *testing.T, o invokeOptions) *invokeEnv {
 			case "widgets":
 				return plugin.Spec{Name: name, Program: e.program, Roles: kinds.Roles{Kinds: []string{"Widget"}, Actions: true}, Permissions: o.permissions}, true
 			case "gadgets":
-				return plugin.Spec{Name: name, Program: gadgets, Roles: kinds.Roles{Kinds: []string{"Gadget"}, Actions: true}}, true
+				return plugin.Spec{Name: name, Program: gadgets, Roles: kinds.Roles{Kinds: gadgetKinds, Actions: true}}, true
 			}
 			return plugin.Spec{}, false
 		},
@@ -160,6 +172,16 @@ func newInvokeEnv(t *testing.T, o invokeOptions) *invokeEnv {
 		},
 		CancelGrace: o.cancelGrace,
 		Secrets:     secrets,
+		Env: func(context.Context, *store.Tx) (run.Env, error) {
+			renderRecord := func(ctx context.Context, rec store.Record) (*render.Result, error) {
+				p, err := e.renderer.Prepare(ctx, render.Input{Object: rec.Object, Owners: kerneltest.RootOwned(rec.Object)})
+				if err != nil {
+					return nil, err
+				}
+				return p.Render(ctx)
+			}
+			return run.Env{Policies: set, Render: renderRecord, Owner: "budi", Catalog: ws.Catalog}, nil
+		},
 	})
 	e.invoker = iv
 	return e

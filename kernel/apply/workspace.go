@@ -367,8 +367,9 @@ func agentCannotTrust() *Error {
 }
 
 // needsConfirmation reports whether the lock changes bring a Package, or
-// something of one, that the user has not confirmed: anything but a removal
-// or a change of the Policies of the root files.
+// something of one, that the user has not confirmed: anything but a removal,
+// a change of the Policies of the root files, or a change of an Interface
+// that the kernel brings.
 func needsConfirmation(changes []lock.Change) bool {
 	return slices.ContainsFunc(changes, func(c lock.Change) bool {
 		return c.Package != "" && c.Kind != lock.Removed

@@ -120,6 +120,10 @@ func TestKindsThatAnApplyCannotWrite(t *testing.T) {
 		_, err := e.try(apply.Request{FieldManager: root, Principal: upik, Objects: []object.Object{obj}})
 		refused(t, err, apply.ReasonKindNotApplicable)
 	}
+	// An Interface the kernel brings has no objects of its own.
+	source := object.Object{APIVersion: "secretsource.up1x.dev/v1", Kind: "SecretSource", Metadata: object.Meta{Name: "x"}, Spec: map[string]any{}}
+	_, err := e.try(apply.Request{FieldManager: root, Principal: upik, Objects: []object.Object{source}})
+	refused(t, err, apply.ReasonInvalidSpec)
 	secret := object.Object{
 		APIVersion: kinds.APIVersion, Kind: kinds.Secret, Metadata: object.Meta{Name: "token"},
 		Spec: map[string]any{"keys": []any{"value"}},

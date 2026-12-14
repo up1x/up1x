@@ -114,6 +114,10 @@ during an invoke, and only for a reference that one of these holds:
   that object. One hop only: what that object refers to does not count.
 
 A Secret that no such field refers to is refused, even when it exists.
+A key of a Secret whose value a secret source keeps is resolved by a
+child Run on the source, which the call waits for
+([`../runs.md`](../runs.md)); the errors that name the source say which
+Secret and key, and which source, they are about.
 The value is added to the mask of the Run before it is given
 ([`../secrets.md`](../secrets.md)), and every call, given or refused, is
 recorded in the audit log without the value ([`../store.md`](../store.md)).
@@ -126,7 +130,13 @@ recorded in the audit log without the value ([`../store.md`](../store.md)).
 | no Secret of that name | -32019 | `SecretNotFound` |
 | key the Secret does not declare | -32019 | `SecretKeyNotDeclared` |
 | key without a value | -32019 | `SecretValueNotSet` |
-| Secret whose value lives in a secret source | -32603 | `SecretSourceNotSupported` |
+| secret source not found: no installed kind, or no object, of the name the Secret gives | -32019 | `SecretSourceNotFound` |
+| kind of the secret source does not implement `secretsource.up1x.dev/v1` | -32016 | `SecretSourceNotImplemented` |
+| secret source not `Ready`, or what it refers to not ready, retryable | -32020 | `SecretSourceNotReady` |
+| root files make `resolve` of the secret source write | -32010 | `SecretSourceNotReadOnly` |
+| `resolve` of the secret source needs root | -32010 | `RootNotSupported` |
+| secret source that already resolves a value for the Run, or a chain longer than 5 | -32010 | `SecretSourceCycle` |
+| the child Run that resolves the value did not succeed | its code, or -32603 | `SecretSourceFailed` |
 | the key of the store cannot be read | -32603 | `SecretKeyUnavailable` |
 
 A field marked `x-up1x-privilege-secret` holds the password of a
