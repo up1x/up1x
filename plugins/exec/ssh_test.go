@@ -27,10 +27,12 @@ import (
 // fakeSSH starts the plugin with a stand-in for ssh, and for sudo. The
 // stand-in for ssh writes its arguments, one a line, to the file args of
 // the folder it returns, and has /bin/sh read the script on its standard
-// input, with that folder as the only one where sudo is looked for. The
-// stand-in for sudo asks for a password when the file ask is in that
-// folder, and wants the password in it. What the file noise holds comes
-// on standard error first, as from a file that the login shell reads.
+// input, with that folder first among those where the script looks for
+// sudo, id and the like, or, when the file dirs is in it, with the folders
+// that file names instead. The stand-in for sudo asks for a password when
+// the file ask is in that folder, and wants the password in it. What the
+// file noise holds comes on standard error first, as from a file that the
+// login shell reads.
 func fakeSSH(t *testing.T) (*kernel, string) {
 	t.Helper()
 	if os.Geteuid() == 0 {
@@ -50,7 +52,9 @@ for c; do :; done
 [ -e "$d/noise" ] && cat "$d/noise" >&2
 s=
 while IFS= read -r l; do
-	case $l in "for d in "*) l="for d in $d; do" ;; esac
+	case $l in "for d in "*)
+		if [ -e "$d/dirs" ]; then l="for d in $(cat "$d/dirs"); do"; else l="for d in $d ${l#for d in }"; fi ;;
+	esac
 	s=$s$l'
 '
 	[ "$l" = "}" ] && break
@@ -216,6 +220,53 @@ func TestRemoteProgramIsLookedForWithTheVariablesOfTheRun(t *testing.T) {
 		if reason(o) != tc.reason || o.logs["stdout"] != tc.stdout {
 			t.Errorf("%s: run = %v, stdout %q", name, o.err, o.logs["stdout"])
 		}
+	}
+}
+
+func TestRemoteToolsComeFromFixedFoldersOnly(t *testing.T) {
+	k, dir := fakeSSH(t)
+	// The PATH of the account, which a Run may have changed, comes first
+	// with tools that note that they ran; the fixed folders have an id,
+	// a uname that says Linux and a setpriv that marks what it runs.
+	for _, name := range []string{"id", "uname", "setpriv"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\necho \"$0\" >>\"${0%/*}/planted\"\necho 0\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tools := map[string]string{
+		"id":      "#!/bin/sh\nexec /usr/bin/id \"$@\"\n",
+		"uname":   "#!/bin/sh\necho Linux\n",
+		"setpriv": "#!/bin/sh\n[ \"$1 $2\" = \"--no-new-privs --\" ] || exit 97\nshift 2\nNNP=fixed exec \"$@\"\n",
+	}
+	for name, tc := range map[string]struct {
+		missing, reason, stdout string
+	}{
+		"all there":  {"", "", "fixed"},
+		"no setpriv": {"setpriv", ReasonSetprivNotFound, ""},
+		"no id":      {"id", ReasonRemoteToolNotFound, ""},
+		"no uname":   {"uname", ReasonRemoteToolNotFound, ""},
+	} {
+		fixed := t.TempDir()
+		for tool, content := range tools {
+			if tool != tc.missing {
+				if err := os.WriteFile(filepath.Join(fixed, tool), []byte(content), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		if err := os.WriteFile(filepath.Join(dir, "dirs"), []byte(fixed), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		o := k.invoke("Host", "server", "exec", server, map[string]any{"args": []string{"sh", "-c", `printf %s "$NNP"`}}, t.TempDir())
+		if reason(o) != tc.reason || o.logs["stdout"] != tc.stdout {
+			t.Errorf("%s: exec = %v, stdout %q", name, o.err, o.logs["stdout"])
+		}
+		if tc.missing != "" && !strings.Contains(o.err["message"].(string), tc.missing) {
+			t.Errorf("%s: the message does not name %s: %v", name, tc.missing, o.err)
+		}
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, "planted")); err == nil {
+		t.Errorf("a tool in the PATH of the account ran: %q", b)
 	}
 }
 

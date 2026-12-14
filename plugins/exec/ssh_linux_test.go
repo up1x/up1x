@@ -88,12 +88,59 @@ func TestSSHAccountOfRootRunsNothingWithPrivilegeUser(t *testing.T) {
 
 func TestSSHLinuxHostWithoutSetprivRunsNothing(t *testing.T) {
 	k := sshPlugin(t, "")
+	for dir := range strings.FieldsSeq(toolDirs) {
+		if _, err := os.Stat(filepath.Join(dir, "setpriv")); err == nil {
+			t.Skip("needs setpriv out of " + dir + ", as test/ssh.sh does at its end")
+		}
+	}
 	ran := filepath.Join(shared(t), "ran")
-	if o := k.sshExec(on("srvnosp", "localhost", nil), "touch", ran); reason(o) != ReasonSetprivNotFound {
+	if o := k.sshExec(on("srv", "localhost", nil), "touch", ran); reason(o) != ReasonSetprivNotFound {
 		t.Errorf("exec without setpriv = %v, logs %v", o.err, o.logs)
 	}
 	if _, err := os.Stat(ran); err == nil {
 		t.Error("the program ran")
+	}
+}
+
+func TestSSHToolsPlantedByTheAccountNeverRun(t *testing.T) {
+	k := sshPlugin(t, "")
+	// What a Run with privilege user could have written to the files of
+	// srvpath and toorpath reaches the program: a PATH with a setpriv, an
+	// id and a uname of its own first, ENV and BASH_ENV, and functions.
+	account := on("srvpath", "localhost", nil)
+	o := k.sshExec(account, "printenv", "PATH", "ENV", "BASH_ENV")
+	if want := "/home/srvpath/bin:"; o.err != nil || !strings.HasPrefix(o.logs["stdout"], want) || strings.Count(o.logs["stdout"], "/home/srvpath/rc\n") != 2 {
+		t.Fatalf("the variables of srvpath = %v %q", o.err, o.logs["stdout"])
+	}
+	// dash drops the functions, and a bash as /bin/sh keeps them.
+	if sh, _ := filepath.EvalSymlinks("/bin/sh"); filepath.Base(sh) == "bash" {
+		if o := k.sshExec(account, "printenv", "BASH_FUNC_setpriv%%"); o.err != nil || o.logs["stdout"] == "" {
+			t.Fatalf("the functions of srvpath = %v %q", o.err, o.logs)
+		}
+	}
+	if o := k.sshExec(account, "grep", "NoNewPrivs", "/proc/self/status"); o.err != nil || !strings.Contains(o.logs["stdout"], "\t1") {
+		t.Errorf("exec status = %v %q", o.err, o.logs)
+	}
+	nopasswd := map[string]any{"nopasswd": true}
+	if o := k.sshRoot(on("srvpath", "localhost", nopasswd), "id", "-u"); o.err != nil || o.logs["stdout"] != "0\n" {
+		t.Errorf("exec-root with sudo = %v, logs %v", o.err, o.logs)
+	}
+	if o := k.sshRoot(on("srvpath", "localhost", map[string]any{"method": "doas", "nopasswd": true}), "id", "-u"); o.err != nil || o.logs["stdout"] != "0\n" {
+		t.Errorf("exec-root with doas = %v, logs %v", o.err, o.logs)
+	}
+	o = k.invoke("Host", "server", "probe", account, nil, "")
+	if out, _ := o.status["outputs"].(map[string]any); o.err != nil || out["os"] != "linux" || out["user"] != "srvpath" {
+		t.Errorf("probe = %v, outputs %v", o.err, out)
+	}
+	ran := filepath.Join(shared(t), "ran")
+	if o := k.sshExec(on("toorpath", "localhost", nil), "touch", ran); reason(o) != ReasonRemoteRoot {
+		t.Errorf("exec as toorpath = %v, logs %v", o.err, o.logs)
+	}
+	if _, err := os.Stat(ran); err == nil {
+		t.Error("the program ran as root")
+	}
+	if b, err := os.ReadFile("/tmp/fake-tools"); err == nil {
+		t.Errorf("what the account planted ran: %q", b)
 	}
 }
 

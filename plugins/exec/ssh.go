@@ -31,6 +31,7 @@ const (
 	ReasonLoginShellNotPOSIX  = "LoginShellNotPOSIX"
 	ReasonRemoteRoot          = "RemoteRoot"
 	ReasonSetprivNotFound     = "SetprivNotFound"
+	ReasonRemoteToolNotFound  = "RemoteToolNotFound"
 	ReasonInvalidIdentity     = "InvalidIdentity"
 	ReasonWorkdirOnRemoteHost = "WorkdirOnRemoteHost"
 )
@@ -393,11 +394,14 @@ func (s *sshRun) report(word string) error {
 	case reportNoID:
 		return sdk.Errorf(ReasonSSHFailed, "id -u did not tell the user id of "+at+", so nothing ran")
 	case reportNoSetpriv:
-		return &sdk.Error{Code: sdk.CodeDenied, Reason: ReasonSetprivNotFound, Message: "setpriv (util-linux) is not in the PATH of " + at + ", and without it a program could gain privileges there, so nothing ran; install util-linux, use exec-root, or give the action privilege root"}
+		return &sdk.Error{Code: sdk.CodeDenied, Reason: ReasonSetprivNotFound, Message: "setpriv (util-linux) is in no folder of " + at + " where up1x looks for it (" + toolDirs + "), and without it a program could gain privileges there, so nothing ran; install util-linux, use exec-root, or give the action privilege root"}
 	case reportNotFound:
 		return invalid(sdk.ReasonStartFailed, "start "+s.program+" on "+s.h.name+": not found")
 	case reportNoBecome:
-		return &sdk.Error{Code: sdk.CodeNotFound, Reason: sdk.ReasonSudoNotFound, Message: s.h.method + " is in no folder of " + at + " where up1x looks for it: " + becomeDirs}
+		return &sdk.Error{Code: sdk.CodeNotFound, Reason: sdk.ReasonSudoNotFound, Message: s.h.method + " is in no folder of " + at + " where up1x looks for it: " + toolDirs}
+	}
+	if tool, ok := strings.CutPrefix(word, reportNoTool); ok {
+		return &sdk.Error{Code: sdk.CodeNotFound, Reason: ReasonRemoteToolNotFound, Message: tool + " is in no folder of " + at + " where up1x looks for it (" + toolDirs + "), so nothing ran"}
 	}
 	return sdk.Errorf(ReasonSSHFailed, "the command of up1x on "+at+" reported "+word)
 }

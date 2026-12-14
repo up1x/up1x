@@ -29,18 +29,32 @@ const (
 	reportShell     = "shell"
 	reportRoot      = "root"
 	reportNoID      = "noid"
+	reportNoTool    = "notool "
 	reportNoSetpriv = "nosetpriv"
 	reportNotFound  = "notfound"
 	reportNoBecome  = "nobecome"
 )
 
-// becomeDirs are the folders in which sudo and doas are looked for, never
-// the PATH of the account, which the account can change.
-const becomeDirs = "/usr/local/sbin /usr/local/bin /usr/sbin /usr/bin /sbin /bin"
+// toolDirs are the folders in which the script looks for the programs it
+// runs itself, such as id, setpriv and sudo: never the PATH of the account,
+// which the account, and so a Run with privilege user, can change.
+const toolDirs = "/usr/local/sbin /usr/local/bin /usr/sbin /usr/bin /sbin /bin"
 
-// scriptCheck sets n to the nonce, and refuses a login shell that is not
-// a POSIX shell, as sshd names it in SHELL.
-const scriptCheck = `n=$1; shift
+// scriptClean drops the functions that a bash, as /bin/sh, takes from the
+// variables of the account in place of the builtins the script uses; the
+// special builtins, such as unset and exec, come before functions there.
+const scriptClean = "unset -f printf command read [\n"
+
+// scriptCheck sets n to the nonce, defines tool, which prints the path of
+// a program in toolDirs, and refuses a login shell that is not a POSIX
+// shell, as sshd names it in SHELL.
+const scriptCheck = scriptClean + `n=$1; shift
+tool() {
+for d in ` + toolDirs + `; do
+if [ -f "$d/$1" ] && [ -x "$d/$1" ]; then printf '%s' "$d/$1"; return 0; fi
+done
+return 1
+}
 case ${SHELL##*/} in
 sh|ash|bash|dash|ksh|ksh93|lksh|mksh|oksh|pdksh|posh|yash|zsh) ;;
 *) printf '%s shell\n' "$n" >&2; exit 1;;
@@ -60,14 +74,20 @@ if [ -n "$s" ]; then exec "$s" --no-new-privs -- "$@"; fi
 exec "$@"
 `
 
+// scriptTools sets i to the path of id and k to that of uname, or reports
+// the one that is in no folder of toolDirs.
+const scriptTools = `i=$(tool id) || { printf '%s notool id\n' "$n" >&2; exit 1; }
+k=$(tool uname) || { printf '%s notool uname\n' "$n" >&2; exit 1; }
+`
+
 // scriptUser runs a program with privilege user: never as root, and on
 // Linux with no_new_privs, so that it cannot use sudo. Its words are the
 // nonce and the program.
-const scriptUser = scriptCheck + `u=$(id -u) || u=
+const scriptUser = scriptCheck + scriptTools + `u=$("$i" -u) || u=
 case $u in 0) printf '%s root\n' "$n" >&2; exit 1;; ''|*[!0-9]*) printf '%s noid\n' "$n" >&2; exit 1;; esac
 s=
-if [ "$(uname -s)" = Linux ]; then
-s=$(command -v setpriv) || { printf '%s nosetpriv\n' "$n" >&2; exit 1; }
+if [ "$("$k" -s)" = Linux ]; then
+s=$(tool setpriv) || { printf '%s nosetpriv\n' "$n" >&2; exit 1; }
 fi
 set -- "$n" "$s" "$@"
 ` + scriptRun
@@ -76,11 +96,7 @@ set -- "$n" "$s" "$@"
 // words are the nonce, the prompt of sudo, the user, the method,
 // scriptBecomeRun and the program.
 const scriptBecome = scriptCheck + `m=$1 b=$2 how=$3 r=$4; shift 4
-w=
-for d in ` + becomeDirs + `; do
-if [ -f "$d/$how" ] && [ -x "$d/$how" ]; then w=$d/$how; break; fi
-done
-[ -n "$w" ] || { printf '%s nobecome\n' "$n" >&2; exit 1; }
+w=$(tool "$how") || { printf '%s nobecome\n' "$n" >&2; exit 1; }
 if [ "$how" = doas ]; then exec "$w" -n -u "$b" -- /bin/sh -c "$r" up1x "$n" "$@"; fi
 LANGUAGE=en
 export LANGUAGE
@@ -89,14 +105,14 @@ exec "$w" -k -S -p "$m" -u "$b" -- /bin/sh -c "$r" up1x "$n" "$@"
 
 // scriptBecomeRun is what sudo or doas runs: its words are the nonce and
 // the program.
-const scriptBecomeRun = `n=$1; shift
+const scriptBecomeRun = scriptClean + `n=$1; shift
 set -- "$n" "" "$@"
 ` + scriptRun
 
 // scriptProbe prints the system, the machine, the host name and the user,
 // one a line.
-const scriptProbe = scriptCheck + `printf '%s run\n' "$n" >&2
-uname -s && uname -m && uname -n && id -un
+const scriptProbe = scriptCheck + scriptTools + `printf '%s run\n' "$n" >&2
+"$k" -s && "$k" -m && "$k" -n && "$i" -un
 `
 
 // remoteScript returns what /bin/sh on the remote Host reads first: script

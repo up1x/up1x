@@ -17,7 +17,12 @@ password=up1x-ssh-pass-3317
 #   srvnp     sudo and doas without a password
 #   toor      user id 0
 #   srvfish   login shell fish; srvtcsh tcsh; srvcsh csh
-#   srvnosp   a login shell without setpriv in PATH
+#   srvpath   sudo and doas without a password; toorpath user id 0: their
+#             bash puts ~/bin, with an id, a uname and a setpriv that are
+#             not, first in PATH, defines functions in place of those and
+#             of builtins, exports them, and sets ENV and BASH_ENV to a
+#             file; ~/.ssh/environment sets PATH and ENV too. The fakes
+#             note in /tmp/fake-tools that they ran
 #   srvkey    takes only the key that a Secret holds
 #   srvrc     sudo with a password, doas without; its bash puts ~/bin,
 #             with a sudo and a doas that are not, first in PATH, and
@@ -29,15 +34,33 @@ useradd --create-home --shell /usr/bin/tcsh srvtcsh
 useradd --create-home --shell /usr/bin/bsd-csh srvcsh
 useradd --create-home --shell /bin/bash srvrc
 useradd --non-unique --uid 0 --gid 0 --create-home --home-dir /home/toor --shell /bin/sh toor
-mkdir -p /usr/local/nosetpriv
-for f in /usr/bin/* /bin/*; do
-	[ "${f##*/}" = setpriv ] || ln -sf "$f" /usr/local/nosetpriv/ 2>/dev/null || true
+useradd --create-home --shell /bin/bash srvpath
+useradd --non-unique --uid 0 --gid 0 --create-home --home-dir /home/toorpath --shell /bin/bash toorpath
+for home in /home/srvpath /home/toorpath; do
+	mkdir -p "$home/bin" "$home/.ssh"
+	printf '#!/bin/sh\necho "$0 $*" >>/tmp/fake-tools\necho 1000\n' >"$home/bin/id"
+	printf '#!/bin/sh\necho "$0 $*" >>/tmp/fake-tools\necho Darwin\n' >"$home/bin/uname"
+	printf '#!/bin/sh\necho "$0 $*" >>/tmp/fake-tools\nshift 2\nexec "$@"\n' >"$home/bin/setpriv"
+	chmod 755 "$home/bin"/*
+	echo 'echo "$0 read $HOME/rc" >>/tmp/fake-tools' >"$home/rc"
+	printf 'PATH=%s/bin:/usr/local/bin:/usr/bin:/bin\nENV=%s/rc\n' "$home" "$home" >"$home/.ssh/environment"
+	cat >"$home/.bashrc" <<'RC'
+PATH=$HOME/bin:$PATH
+ENV=$HOME/rc
+BASH_ENV=$HOME/rc
+export PATH ENV BASH_ENV
+id() { echo "function id $*" >>/tmp/fake-tools; echo 1000; }
+uname() { echo "function uname $*" >>/tmp/fake-tools; echo Darwin; }
+setpriv() { echo "function setpriv $*" >>/tmp/fake-tools; shift 2; "$@"; }
+tool() { echo "function tool $*" >>/tmp/fake-tools; echo "$HOME/bin/$1"; }
+printf() { echo "function printf $*" >>/tmp/fake-tools; builtin printf "$@"; }
+command() { echo "function command $*" >>/tmp/fake-tools; builtin command "$@"; }
+read() { echo "function read $*" >>/tmp/fake-tools; builtin read "$@"; }
+[() { echo "function [ $*" >>/tmp/fake-tools; builtin [ "$@"; }
+export -f id uname setpriv tool printf command read [
+RC
 done
-# Named sh, as a POSIX login shell is.
-mkdir -p /usr/local/nosetpriv-shell
-printf '#!/bin/sh\nPATH=/usr/local/nosetpriv\nexport PATH\nexec /bin/sh "$@"\n' >/usr/local/nosetpriv-shell/sh
-chmod 755 /usr/local/nosetpriv-shell/sh
-useradd --create-home --shell /usr/local/nosetpriv-shell/sh srvnosp
+chown -R srvpath /home/srvpath
 mkdir -p /home/srvrc/bin
 for f in sudo doas; do
 	printf '#!/bin/sh\necho "$0 $*" >>/tmp/fake-become\nexit 1\n' >"/home/srvrc/bin/$f"
@@ -54,11 +77,13 @@ echo "srvrc:$password" | chpasswd
 cat >/etc/sudoers.d/ssh <<'RULES'
 srv ALL=(ALL:ALL) ALL
 srvnp ALL=(ALL:ALL) NOPASSWD: ALL
+srvpath ALL=(ALL:ALL) NOPASSWD: ALL
 srvrc ALL=(ALL:ALL) ALL
 RULES
 cat >/etc/doas.conf <<'RULES'
 permit srv as root
 permit nopass srvnp as root
+permit nopass srvpath as root
 permit nopass srvrc as root
 RULES
 chmod 600 /etc/doas.conf
@@ -70,7 +95,7 @@ mkdir -p -m 700 /home/tester/.ssh /root/.ssh
 chown tester /home/tester/.ssh
 su tester -c 'ssh-keygen -q -t ed25519 -N "" -f ~/.ssh/id_ed25519 && ssh-keygen -q -t ed25519 -N "" -f ~/identity'
 ssh-keygen -q -t ed25519 -N "" -f /root/.ssh/id_ed25519
-for u in srv srvnp srvfish srvtcsh srvcsh srvnosp srvrc toor srvkey; do
+for u in srv srvnp srvfish srvtcsh srvcsh srvrc srvpath toorpath toor srvkey; do
 	home=$(getent passwd "$u" | cut -d: -f6)
 	mkdir -p -m 700 "$home/.ssh"
 	if [ "$u" = srvkey ]; then
@@ -86,7 +111,7 @@ done
 # though the machine had changed its key. 127.0.0.2 they do not know.
 ssh-keygen -A >/dev/null
 mkdir -p /run/sshd
-printf 'Port 22\nPort 2222\nPermitRootLogin prohibit-password\nPasswordAuthentication no\n' >/etc/ssh/sshd_config.d/up1x.conf
+printf 'Port 22\nPort 2222\nPermitRootLogin prohibit-password\nPasswordAuthentication no\nPermitUserEnvironment yes\n' >/etc/ssh/sshd_config.d/up1x.conf
 /usr/sbin/sshd
 ssh-keygen -q -t ed25519 -N "" -f /tmp/other-host-key
 key=$(cut -d' ' -f1,2 /etc/ssh/ssh_host_ed25519_key.pub)
@@ -101,11 +126,20 @@ export HOME=/home/tester
 cp -R . "$HOME/src"
 chown -R tester "$HOME" ${GOCACHE:+"$GOCACHE"}
 cd "$HOME/src"
+setpriv=$(command -v setpriv)
 run() {
-	setpriv --reuid tester --regid tester --init-groups \
+	"$setpriv" --reuid tester --regid tester --init-groups \
 		env UP1X_TEST_SSH="$password" USER=tester LOGNAME=tester HOME=/home/tester GOFLAGS=-buildvcs=false "$@"
 }
 (cd plugins/exec && run go test -count=1 -run 'SSH|Remote' .)
 run go test -count=1 -run SSH ./cmd/up1x
 # The kernel that runs as root reaches a remote Host as root alone.
 UP1X_TEST_SSH="$password" UP1X_TEST_ROOT=1 GOFLAGS=-buildvcs=false go test -count=1 -run SSHRoot ./cmd/up1x
+# The tests of what an account plants, again with bash as /bin/sh, which
+# takes functions from variables.
+ln -sf bash /bin/sh
+(cd plugins/exec && run go test -count=1 -v -run SSHToolsPlantedByTheAccount .)
+# setpriv out of every folder where up1x looks for it, and so for good.
+mv "$setpriv" /usr/local/lib/setpriv
+setpriv=/usr/local/lib/setpriv
+(cd plugins/exec && run go test -count=1 -v -run SSHLinuxHostWithoutSetpriv .)

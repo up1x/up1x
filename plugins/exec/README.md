@@ -124,6 +124,15 @@ in the home of the user; it may not have `workdir`.
   `RemoteRoot`. On Linux they run under `setpriv --no-new-privs`, so they
   cannot use sudo; without `setpriv` (util-linux) the Run fails with
   `SetprivNotFound`. Nothing runs in either case.
+- **Tools.** What the plugin runs there before the program, `id`, `uname`,
+  `setpriv`, `sudo` and `doas`, it looks for only in `/usr/local/sbin`,
+  `/usr/local/bin`, `/usr/sbin`, `/usr/bin`, `/sbin` and `/bin`, never in
+  the `PATH` of the account, which an earlier Run with privilege user may
+  have changed, for example in `.bashrc`. Its code drops the functions
+  that a bash as `/bin/sh` takes from the variables in place of the
+  builtins it uses; `/bin/sh` reads no file such as `ENV` or `BASH_ENV`.
+  No `id` or `uname` in those folders fails the Run with
+  `RemoteToolNotFound`, before anything runs.
 - **Root.** `exec-root` and privileged Commands run through
   `sudo -k -S` there, as `become` says, `root` by default. The password is
   `become.password`, or else up1x asks for it and keeps it for the Host
@@ -160,7 +169,8 @@ in the home of the user; it may not have `workdir`.
 | `ssh.identity` is no private key, or has a passphrase | -32016 | `InvalidIdentity` |
 | the login shell is not a POSIX shell | -32016 | `LoginShellNotPOSIX` |
 | privilege user, and the account is root | -32010 | `RemoteRoot` |
-| privilege user on Linux without `setpriv` | -32010 | `SetprivNotFound` |
+| privilege user on Linux without `setpriv` in the folders above | -32010 | `SetprivNotFound` |
+| no `id` or `uname` in the folders above | -32019 | `RemoteToolNotFound` |
 | an address or user that is not one, or doas without `nopasswd`, or with `password` | -32016 | `InvalidHost` |
 | a Command with `workdir` | -32016 | `WorkdirOnRemoteHost` |
 | a variable name a shell cannot export | -32016 | `InvalidEnvName` |

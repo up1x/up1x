@@ -173,6 +173,16 @@ account must not be root, and on Linux the program runs under
 `setpriv --no-new-privs`; `runAs` and `no_new_privs` of the local `ssh`
 process count for nothing there.
 
+The account may change its own `PATH` and its own files, and a Run with
+privilege user may have done so. So the code looks for every program it
+runs itself before the program of the Run, `id`, `uname` and `setpriv` as
+`sudo` and `doas`, only in the folders of rule 2, and keeps their paths
+where the variables of the Run cannot change them. It first drops the
+functions named as the builtins it uses, which a bash as `/bin/sh` takes
+from the variables it gets. `sh` reads its code from standard input and
+no file: neither `ENV` nor `BASH_ENV` counts. No `id` or `uname` in those
+folders fails the Run before anything runs.
+
 `ssh` reads the configuration and `known_hosts` of the user the plugin
 runs as. The instance that runs as `runAs` in a kernel that runs as root
 has a `HOME` of its own, and `ssh` the home of `runAs`, so the
