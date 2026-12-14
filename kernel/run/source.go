@@ -243,10 +243,16 @@ func (iv *Invoker) resolveChildIn(ctx context.Context, tx *store.Tx, c Created, 
 		return Created{}, nil, err
 	}
 	parent := c.Record.Object.Metadata.Name
+	// Each call has a key of its own, so that no key ever replays a child
+	// that resolved a value before.
+	n, err := countResolveChildren(ctx, tx, parent)
+	if err != nil {
+		return Created{}, nil, err
+	}
 	child, err := Create(ctx, tx, Request{
 		Target: rec, Render: res, Action: src.action,
 		Inputs:   map[string]any{"secret": se.Secret, "key": se.Key},
-		Internal: parent + "/secret/" + se.Secret + "/" + se.Key, ParentRun: parent, Resolves: true,
+		Internal: fmt.Sprintf("%s/secret/%s/%s/%d", parent, se.Secret, se.Key, n+1), ParentRun: parent, Resolves: true,
 		Principal: p, CreatedBy: principal.Kernel, Surface: principal.Surface(c.Spec.Surface), OnBehalfOf: c.Spec.OnBehalfOf,
 		Depth: ChildDepth(c.Spec.Depth, true), PolicyDigest: env.Policies.Digest(), Now: now,
 	})
@@ -263,6 +269,24 @@ func (iv *Invoker) resolveChildIn(ctx context.Context, tx *store.Tx, c Created, 
 	}
 	// It only reads, so it takes no lease.
 	return child, nil, Begin(ctx, tx, &child, nil, now)
+}
+
+// countResolveChildren returns how many child Runs resolved values for the
+// Run named parent so far.
+func countResolveChildren(ctx context.Context, tx *store.Tx, parent string) (int, error) {
+	opts := store.ListOptions{APIVersion: kinds.APIVersion, Kind: kinds.Run, Labels: map[string]string{LabelResolvesFor: parent}}
+	n := 0
+	for {
+		page, err := tx.List(ctx, opts)
+		if err != nil {
+			return 0, fmt.Errorf("list the child Runs of %s: %w", parent, err)
+		}
+		n += len(page.Items)
+		if page.Continue == "" {
+			return n, nil
+		}
+		opts.Continue = page.Continue
+	}
 }
 
 // notReady returns the refusal of a source of se that is not ready yet.

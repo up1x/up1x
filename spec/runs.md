@@ -339,9 +339,11 @@ a child Run, while the call waits:
   the source, with the inputs `secret` and `key`. Each call makes one
   child Run, for one key of one Secret; a call for the same key again
   makes another.
-- **Who it is.** The child has the key `<parentRun>/secret/<secret>/<key>`,
-  the label `up1x.dev/resolves-for` with the name of its parent,
-  `spec.parentRun`, the depth of its parent, its origin principal,
+- **Who it is.** The child has the key
+  `<parentRun>/secret/<secret>/<key>/<n>`, where `<n>` counts the child
+  Runs that resolved values for the parent, this one included, so that no
+  key ever replays an earlier child. It has the label
+  `up1x.dev/resolves-for` with the name of its parent, `spec.parentRun`, the depth of its parent, its origin principal,
   surface and `onBehalfOf`, and `createdBy: kernel`. Its effect is `read`,
   so its key matches no other Run, and it takes no lease. It is recorded
   in the audit log as any Run is.

@@ -235,8 +235,8 @@ func TestAValueFromASecretSourceIsResolvedByAChildRunAndMasked(t *testing.T) {
 		t.Errorf("inputs = %v, want %v", child.Spec.Inputs, wantInputs)
 	}
 	parentName := parent.Record.Object.Metadata.Name
-	if child.Spec.ParentRun != parentName || child.Spec.IdempotencyKey != parentName+"/secret/vaulted/value" || child.Spec.CreatedBy != principal.Kernel {
-		t.Errorf("parentRun %q, key %q, createdBy %q; want %s, %s/secret/vaulted/value and kernel",
+	if child.Spec.ParentRun != parentName || child.Spec.IdempotencyKey != parentName+"/secret/vaulted/value/1" || child.Spec.CreatedBy != principal.Kernel {
+		t.Errorf("parentRun %q, key %q, createdBy %q; want %s, %s/secret/vaulted/value/1 and kernel",
 			child.Spec.ParentRun, child.Spec.IdempotencyKey, child.Spec.CreatedBy, parentName, parentName)
 	}
 	// Nothing of the store holds the value: not the outputs, the logs or
@@ -477,5 +477,28 @@ func TestAChildRunThatResolvedAValueForAStoppedKernelIsCancelled(t *testing.T) {
 		if c.Record.Object.Metadata.Name == name && c.Status.Phase != kinds.PhaseCancelled {
 			t.Errorf("the child Run is %s, want Cancelled", c.Status.Phase)
 		}
+	}
+}
+
+func TestTheSameKeyResolvedTwiceInOneInvokeGivesTheValueTwice(t *testing.T) {
+	t.Parallel()
+	e := newSourceEnv(t, "")
+	w := e.sourceWorld()
+	parent := e.invoke(e.start(w, "run", map[string]any{
+		"do": "secret", "refs": []any{ref("vaulted", "value"), ref("vaulted", "value")},
+		"outputs": map[string]any{"got": "{v}"},
+	}))
+	wantPhase(t, parent, kinds.PhaseSucceeded, "")
+	children := e.children(parent)
+	if len(children) != 2 {
+		t.Fatalf("%d child Runs, want two", len(children))
+	}
+	keys := map[string]bool{}
+	for _, c := range children {
+		wantPhase(t, c, kinds.PhaseSucceeded, "")
+		keys[c.Spec.IdempotencyKey] = true
+	}
+	if len(keys) != 2 {
+		t.Errorf("the child Runs share their key: %v", keys)
 	}
 }
