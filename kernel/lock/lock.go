@@ -57,6 +57,9 @@ type Lock struct {
 	// Policies is the digest of the Policies of the workspace, or empty
 	// when no set of Policies was given.
 	Policies string `json:"policies,omitzero" yaml:"policies,omitempty"`
+	// Interfaces are the Interfaces that the kernel brings to every
+	// Project, sorted by name.
+	Interfaces []Definition `json:"interfaces,omitzero" yaml:"interfaces,omitempty"`
 	// Packages are sorted by name.
 	Packages []Package `json:"packages,omitzero" yaml:"packages,omitempty"`
 }
@@ -87,10 +90,12 @@ type Proposal struct {
 	Digest string `json:"digest" yaml:"digest"`
 }
 
-// Definition is a Definition of an installed Package.
+// Definition is a Definition of an installed Package, or of an Interface
+// that the kernel brings.
 type Definition struct {
 	Name string `json:"name" yaml:"name"`
-	// Schema is the digest of the schema of its version.
+	// Schema is the digest of the schema of its version; for an Interface
+	// that the kernel brings, of its whole spec.
 	Schema string `json:"schema" yaml:"schema"`
 }
 
@@ -109,8 +114,14 @@ func Compute(cat *catalog.Catalog, pkgs []*packages.Package, set *policy.Set) *L
 	}
 	defs := map[*packages.Package][]Definition{}
 	for _, k := range cat.Kinds() {
-		if k.Package != nil {
-			defs[k.Package] = append(defs[k.Package], Definition{Name: k.Definition.Object.Metadata.Name, Schema: k.SchemaDigest})
+		def := func() Definition {
+			return Definition{Name: k.Definition.Object.Metadata.Name, Schema: k.SchemaDigest}
+		}
+		switch {
+		case k.Package != nil:
+			defs[k.Package] = append(defs[k.Package], def())
+		case k.BuiltIn():
+			l.Interfaces = append(l.Interfaces, def())
 		}
 	}
 	for _, p := range pkgs {
@@ -128,8 +139,10 @@ func Compute(cat *catalog.Catalog, pkgs []*packages.Package, set *policy.Set) *L
 	return l
 }
 
-// sort puts the Packages and their Definitions in name order.
+// sort puts the Interfaces, the Packages and their Definitions in name
+// order.
 func (l *Lock) sort() {
+	slices.SortFunc(l.Interfaces, func(a, b Definition) int { return cmp.Compare(a.Name, b.Name) })
 	slices.SortFunc(l.Packages, func(a, b Package) int { return cmp.Compare(a.Name, b.Name) })
 	for i := range l.Packages {
 		slices.SortFunc(l.Packages[i].Definitions, func(a, b Definition) int { return cmp.Compare(a.Name, b.Name) })

@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "up1x.lock",
-  "description": "What a workspace has installed: each Package with its source, version and the digest of its content, and each of its Definitions with the digest of its schema. up1x writes this file; it is committed with the workspace and never edited by hand.",
+  "description": "What a workspace has installed: each Interface the kernel brings with the digest of its spec, each Package with its source, version and the digest of its content, and each of its Definitions with the digest of its schema. up1x writes this file; it is committed with the workspace and never edited by hand.",
   "type": "object",
   "required": ["schemaVersion"],
   "properties": {
@@ -12,6 +12,24 @@
     "policies": {
       "$ref": "#/$defs/digest",
       "description": "The digest of the Policies of the workspace."
+    },
+    "interfaces": {
+      "type": "array",
+      "description": "The Interfaces that the kernel brings to every Project, sorted by name.",
+      "items": {
+        "type": "object",
+        "required": ["name", "schema"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The name of the Definition of the Interface, <plural>.<group>."
+          },
+          "schema": {
+            "$ref": "#/$defs/digest",
+            "description": "The digest of the spec of the Definition of the Interface."
+          }
+        }
+      }
     },
     "packages": {
       "type": "array",

@@ -13,6 +13,9 @@ The file is YAML in the subset of [`yaml.md`](yaml.md), described by
 # up1x.lock is written by up1x. Do not edit it by hand.
 schemaVersion: 1
 policies: sha256:<hex>
+interfaces:
+  - name: secretsources.secretsource.up1x.dev
+    schema: sha256:<hex>
 packages:
   - name: exec
     source: ./plugins/exec
@@ -33,6 +36,13 @@ packages:
 - `policies` is the digest of the Policies of the workspace: those the
   root files declare and the proposals they refer to, with what of the
   Project they read. Any change that might change a decision changes it.
+- `interfaces` are the Interfaces that the kernel brings to every
+  Project ([`interfaces/`](interfaces/)), sorted by name. `schema` is
+  `sha256:` followed by the lowercase hex SHA-256 of the canonical JSON of
+  the `spec` of the Definition of the Interface, as written: its status
+  schema and the inputs, outputs and traits of its actions. They come
+  with up1x: a new up1x that changes one changes the lock, and `--locked`
+  fails, but the install table asks no confirmation for it.
 - `packages` are the installed Packages, sorted by name. `source` is the
   item of `packages` that names the Package, as written, `version` its
   version, and `digest` the digest of its content (see

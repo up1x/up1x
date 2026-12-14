@@ -115,6 +115,36 @@ func TestComputeRecordsPackagesAndDefinitions(t *testing.T) {
 	if len(exec.Definitions) != 1 || exec.Definitions[0].Name != "tools.exec.up1x.dev" || !strings.HasPrefix(exec.Definitions[0].Schema, "sha256:") {
 		t.Errorf("Definitions of exec = %+v", exec.Definitions)
 	}
+	// The Interfaces of the kernel are locked too, by the digest of their
+	// spec, without a Package.
+	if len(l.Interfaces) != 1 || l.Interfaces[0].Name != "secretsources.secretsource.up1x.dev" || !strings.HasPrefix(l.Interfaces[0].Schema, "sha256:") {
+		t.Errorf("Interfaces = %+v", l.Interfaces)
+	}
+}
+
+func TestDiffListsChangedInterfacesOfTheKernel(t *testing.T) {
+	t.Parallel()
+	old := &lock.Lock{SchemaVersion: 1, Interfaces: []lock.Definition{{Name: "a.up1x.dev", Schema: "sha256:1"}, {Name: "gone.up1x.dev", Schema: "sha256:g"}}}
+	updated := &lock.Lock{SchemaVersion: 1, Interfaces: []lock.Definition{{Name: "a.up1x.dev", Schema: "sha256:2"}, {Name: "new.up1x.dev", Schema: "sha256:n"}}}
+	var got []string
+	for _, c := range lock.Diff(old, updated) {
+		got = append(got, c.String())
+	}
+	want := []string{
+		`Interface a.up1x.dev of the kernel: schema changes from "sha256:1" to "sha256:2"`,
+		"Interface gone.up1x.dev of the kernel is removed",
+		"Interface new.up1x.dev of the kernel is added",
+	}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("changes (-want +got):\n%s", diff)
+	}
+	data, err := lock.Encode(updated)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "interfaces:\n  - name: a.up1x.dev\n    schema: sha256:2\n") {
+		t.Errorf("encoded lock lacks the Interfaces:\n%s", data)
+	}
 }
 
 func TestWriteIsDeterministicAndReadsBack(t *testing.T) {
