@@ -26,6 +26,12 @@ both terminals and it carries no agent marker. Otherwise:
 - a Run that awaits approval prints its name and the `up1x approve`
   command, and exits with 4. `--wait <duration>` waits that long for an
   answer from elsewhere first.
+- an Input that a plugin asked for is answered only at a terminal: a
+  `text` or `choice` at a prompt on standard output, read from standard
+  input, and a `secret` at a hidden prompt on standard error. Without a
+  terminal, `up1x approve` prints the command to run in one and exits with
+  4, without reading standard input; `up1x approve --reject` rejects it
+  anywhere.
 
 ## Exit codes
 
@@ -67,7 +73,7 @@ English text. While `dev.officialSources` is set, every command warns
 | `up1x delete <kind>/<name> [--dry-run]` | `api/delete`. |
 | `up1x run <kind>/<name> [<action>] [--with k=v]... [--inputs file] [--dry-run] [-- args...]` | `api/run`. Without an action, the `defaultAction` of the kind. The arguments after `--` go to the input that `x-up1x-args` marks. |
 | `up1x logs <run>` | Prints the log of the Run, following it until it ends. |
-| `up1x approve <run> [--reject]`, `up1x approve --apply <id>` | Answers the pending approvals of a Run, or of every Run of an apply. |
+| `up1x approve <run> [--reject]`, `up1x approve --apply <id>` | Answers the pending approvals of a Run, or of every Run of an apply, and the Inputs its plugin asked for (`text`, `choice`, `secret`). |
 | `up1x cancel <run>` | `api/cancel`. |
 | `up1x secret set <name> [--key K]` | `api/setSecretValue` ([`secrets.md`](secrets.md)). Without `--key`, the key `value`. The value never comes from an argument: when standard input is a terminal, the command prompts for it on standard error without echo; otherwise it reads standard input to its end and drops one line end (`\n` or `\r\n`) at the end. An agent is never prompted and gives the value on standard input. An empty value, or one that is not UTF-8, is refused. |
 | `up1x kernel`, `up1x kernel restart` | Runs the kernel, or replaces it. |

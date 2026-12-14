@@ -58,6 +58,7 @@ feature that both sides have not announced. A plugin may leave
 | plugin → kernel | `object/status` | request | [`object-status.params`](object-status.params.schema.json) | [`object-status.result`](object-status.result.schema.json) |
 | plugin → kernel | `secret/resolve` | request | [`secret-resolve.params`](secret-resolve.params.schema.json) | [`secret-resolve.result`](secret-resolve.result.schema.json) |
 | plugin → kernel | `secret/mask` | request | [`secret-mask.params`](secret-mask.params.schema.json) | [`empty`](empty.schema.json) |
+| plugin → kernel | `input/request` | request | [`input-request.params`](input-request.params.schema.json) | [`input-request.result`](input-request.result.schema.json) |
 
 After answering `shutdown` the plugin exits. A plugin that has not exited
 10 seconds after `shutdown` is killed.
@@ -155,6 +156,33 @@ from a resolved password, to the mask of the Run, with the same
 or the paths of `up1x-dir` copies; they arrive with the features that need
 them.
 
+### input/request
+
+An action asks a person for an Input with `input/request`: a `text`, one
+of the options of a `choice` (listed as `schema.enum`), or a `secret`. It
+gets the name of the Input and then ends `action/invoke` with `-32011`
+`AwaitingInput`. The Run waits in `AwaitingInput`. Once every Input it
+asked for is answered, the kernel invokes the action again with the same
+`idempotencyKey`, `attempt` one higher, and `answers`: by Input name, the
+text, the option chosen, or for a `secret` a reference `{secret, key}` to a
+temporary Secret of the Run, which the action resolves with
+`secret/resolve`. An attempt after a retry carries the same answers.
+
+| Refusal | Code | Reason |
+| --- | --- | --- |
+| the effective traits of the action are not idempotent (`effect` `none` or `read`, or `write` with `idempotent: true`) | -32010 | `InputRequestNotAllowed` |
+| a dry run, or a Run that resolves a value for another Run | -32010 | `InputRequestNotAllowed` |
+| `type: approval`: approval is asked for by the kernel before the action, through a Policy | -32010 | `InputTypeNotRequestable` |
+| another type, no prompt, a `secret` with a schema, a `choice` without `schema.enum`, a schema that does not compile | -32602 | `InvalidParams` |
+| the Run is not Running | -32018 | `NotAnswerable` |
+
+The Input expires after 24 hours. A rejected Input denies the Run
+(`Rejected`), an expired one expires it (`Expired`), and a changed digest
+makes it Stale, as for an approval. An invoke that ends with `-32011`
+without a pending Input it asked for fails the Run with the reason
+`NoInputRequested`. Inputs an attempt asked for that are still pending
+when it ends any other way become Stale.
+
 ### Not supported yet
 
 The kernel answers these methods with `-32601` until the version that adds
@@ -167,7 +195,6 @@ them:
 | `run/checkpoint` | orchestrators |
 | `object/get`, `object/list`, `object/watch` | reading objects from plugins |
 | `blob/get` | files and folders in specs |
-| `input/request` | questions from plugins |
 | `run/create` | Runs created by plugins |
 
 An orchestrator ending an invoke with `-32020 Waiting` is not supported

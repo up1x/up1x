@@ -76,12 +76,12 @@ list. The watch ends when the connection does.
 | `api/applyWorkspace` | `layer`, `noLayer`, `locked`, `confirm`, `force`, `dryRun`, `saveOnly`, `noPrune`, `retryPrune` | the result of applying the workspace files, which the kernel reads itself |
 | `api/delete` | `targets`, `dryRun` | the diff, with the Runs that delete |
 | `api/run` | `target`, `action`, `inputs`, `dryRun`, `idempotencyKey` | `run`, and `existing` when the key named a Run already there |
-| `api/answer` | `input`, `value`, `resourceVersion` | the Input |
+| `api/answer` | `input`, `value` or `reject`, `resourceVersion` | the Input |
 | `api/cancel` | `run` | the Run |
 | `api/setSecretValue` | `name`, `namespace`, `key`, `value` | `secret` and `key`, never the value |
 
 `api/apply` writes as `fieldManager`, or as the surface of the caller
-when it is empty. `up1x.yaml`, `composition` and `package/<name>` are kept
+when it is empty. `up1x.yaml`, `composition`, `kernel` and `package/<name>` are kept
 for the kernel and refused with `-32010`, reason `FieldManagerReserved`.
 
 `api/setSecretValue` writes `value` to `key` of the Secret `name`; an
@@ -93,7 +93,12 @@ cannot be read fails it with `-32603`, reason `SecretKeyUnavailable`.
 
 `api/run` refuses the delete and the adopt of a target, with a hint to
 `up1x delete` or `up1x adopt` ([`runs.md`](runs.md)). An agent answering
-an approval is denied ([`runs.md`](runs.md)). `api/cancel` of a Run that
+an approval is denied ([`runs.md`](runs.md)). `reject: true` rejects an
+Input that a plugin asked for; the answer to its `secret` Input is taken
+only from the surface `cli` and kept in a temporary Secret, never in the
+Input. `api/run` and `api/answer` read, or make, the key of the store when
+they keep a sensitive value, and fail with `-32603`, reason
+`SecretKeyUnavailable`, when it cannot be read. `api/cancel` of a Run that
 has ended fails, and the Run stays as it was.
 
 Every Run that a write makes is taken up at once. After
