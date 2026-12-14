@@ -103,7 +103,7 @@ func (iv *Invoker) requestInput(ctx context.Context, inst *plugin.Instance, p pl
 		}
 		now := iv.opts.Now()
 		in := kinds.InputSpec{
-			RunRef: b.run, Type: p.Type, Policies: []string{}, Prompt: b.masker.String(p.Prompt), Schema: p.Schema,
+			RunRef: b.run, Type: p.Type, Policies: []string{}, Prompt: b.masker.String(p.Prompt), Schema: b.masker.Map(p.Schema),
 			Quorum: 1, SelfApprove: true, Digest: c.Status.Digest,
 			ExpiresAt: now.Add(RequestExpiry).UTC().Format(time.RFC3339Nano),
 		}

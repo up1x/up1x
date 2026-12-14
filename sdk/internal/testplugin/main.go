@@ -537,6 +537,11 @@ func ask(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
 		typ, _ := spec["type"].(string)
 		prompt, _ := spec["prompt"].(string)
 		sch, _ := spec["schema"].(map[string]any)
+		if m, ok := spec["mask"].(string); ok {
+			if err := r.Mask(ctx, m); err != nil {
+				return nil, err
+			}
+		}
 		name, err := r.RequestInput(ctx, sdk.InputRequest{Type: typ, Prompt: prompt, Schema: sch})
 		if err != nil {
 			return nil, err
