@@ -415,6 +415,9 @@ func (x *Executor) step(ctx context.Context, name string) error {
 		err = x.start(ctx, name)
 	case s.Phase == kinds.PhaseRunning && c.Status.Composition:
 		err = x.compose(ctx, name)
+	case isResolveChild(c):
+		// The secret/resolve that made it invokes it; nothing else does.
+		return nil
 	case s.Phase == kinds.PhaseRunning:
 		x.invoke(ctx, name)
 		return nil
