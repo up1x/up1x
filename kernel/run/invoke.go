@@ -52,7 +52,11 @@ const UnknownExpiry = 7 * 24 * time.Hour
 // Plugins gives the running instance of a plugin, starting it if needed.
 // *plugin.Manager is one.
 type Plugins interface {
+	// Get returns the instance that serves every call but a Run with
+	// privilege root.
 	Get(ctx context.Context, name string) (*plugin.Instance, error)
+	// GetRoot returns the instance that serves a Run with privilege root.
+	GetRoot(ctx context.Context, name string) (*plugin.Instance, error)
 }
 
 // Follower gets what an ephemeral Run writes, instead of the Store: its
@@ -214,6 +218,20 @@ func (e *StartError) Error() string { return fmt.Sprintf("invoke run %s: %v", e.
 
 func (e *StartError) Unwrap() error { return e.Err }
 
+// ReasonPrivilegeDropFailed fails a Run whose plugin a kernel running as
+// root could not run as its runAs user; nothing was invoked.
+const ReasonPrivilegeDropFailed = "PrivilegeDropFailed"
+
+// failure returns the reason and the message a Run fails with when its
+// plugin could not be started.
+func (e *StartError) failure() (reason, msg string) {
+	if _, ok := errors.AsType[*plugin.DropError](e.Err); ok {
+		return ReasonPrivilegeDropFailed, "the kernel runs as root and could not drop root for the plugin: " + e.Err.Error() +
+			"; fix runAs in the user configuration, or give the action privilege: root with traits in the root file to run it as root"
+	}
+	return ReasonPluginNotStarted, "the plugin could not be started: " + e.Err.Error()
+}
+
 // Invoke runs one attempt of the Running Run named name on its plugin and
 // writes how it ended: Succeeded, Failed, Cancelled, or Unknown and then
 // what Unknown leads to (ResolveUnknown). A Run with spec.dryRun asks the
@@ -241,7 +259,7 @@ func (iv *Invoker) Invoke(ctx context.Context, name string) (Created, error) {
 		}
 		return c, err
 	}
-	inst, b, err := iv.open(ctx, c, tg, running)
+	inst, b, err := iv.open(ctx, c, tg, raisesPrivilege(c, tg.kind), running)
 	if err != nil {
 		return c, err
 	}
@@ -404,7 +422,9 @@ func (iv *Invoker) Plan(ctx context.Context, name string) (*Plan, error) {
 	if err != nil {
 		return nil, err
 	}
-	inst, b, err := iv.open(ctx, c, tg, open)
+	// The plan of a Run with privilege root comes from the instance that
+	// serves every other call: a plan changes nothing and needs no root.
+	inst, b, err := iv.open(ctx, c, tg, false, open)
 	if err != nil {
 		return nil, err
 	}
@@ -488,12 +508,17 @@ func (iv *Invoker) read(ctx context.Context, name string, ok func(Created) error
 	return c, tg, err
 }
 
-// open starts the plugin of the target tg of c and gives the Run its
-// runToken. It reads the Run again once it holds the token, so that a Run
-// cancelled meanwhile is not invoked: after that, Stop finds the token.
-func (iv *Invoker) open(ctx context.Context, c Created, tg target, ok func(Created) error) (*plugin.Instance, *binding, error) {
+// open starts the plugin of the target tg of c, its instance for Runs with
+// privilege root when root is set, and gives the Run its runToken. It
+// reads the Run again once it holds the token, so that a Run cancelled
+// meanwhile is not invoked: after that, Stop finds the token.
+func (iv *Invoker) open(ctx context.Context, c Created, tg target, root bool, ok func(Created) error) (*plugin.Instance, *binding, error) {
 	name := c.Record.Object.Metadata.Name
-	inst, err := iv.opts.Plugins.Get(ctx, tg.plugin)
+	get := iv.opts.Plugins.Get
+	if root {
+		get = iv.opts.Plugins.GetRoot
+	}
+	inst, err := get(ctx, tg.plugin)
 	if err != nil {
 		return nil, nil, &StartError{Run: name, Err: err}
 	}

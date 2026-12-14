@@ -31,6 +31,10 @@ type Program struct {
 	Path string
 	// Permissions are the permissions the plugin was granted.
 	Permissions []string
+	// Root asks for the instance that keeps root in a kernel that runs as
+	// root, for Runs with privilege root; the plugin must have the
+	// privileged permission. Elsewhere it changes nothing.
+	Root bool
 }
 
 // HostEnv is the environment of the user that the kernel recorded when it
@@ -58,6 +62,11 @@ type LauncherOptions struct {
 	StateDir string
 	// Host is the user's environment, for plugins with host-env.
 	Host HostEnv
+	// RunAs, set only in a kernel that runs as root, names the user, by
+	// name or numeric id, that programs run as unless started for root:
+	// with no supplementary groups, the primary group of the user, and
+	// no_new_privs on Linux, whatever their permissions.
+	RunAs string
 }
 
 // Launcher starts plugin programs as local processes, each in its own
@@ -88,35 +97,76 @@ type Process struct {
 	err  error
 }
 
+// DropsPrivileges reports whether the Launcher runs programs as the
+// runAs user, as in a kernel that runs as root.
+func (l *Launcher) DropsPrivileges() bool { return l.opts.RunAs != "" }
+
 // Start starts p. The program runs until it exits or is killed; ctx only
-// bounds the start.
+// bounds the start. A program that should run as the runAs user and
+// cannot returns a *DropError, having started nothing.
 func (l *Launcher) Start(ctx context.Context, p Program) (*Process, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	privileged := slices.Contains(p.Permissions, PermissionPrivileged)
-	if noNewPrivsSupported && !privileged && l.opts.Wrapper == "" {
-		return nil, fmt.Errorf("start plugin %s: no wrapper to set no_new_privs", p.Plugin)
+	var cred *Credential
+	switch {
+	case l.opts.RunAs != "" && p.Root:
+		if !privileged {
+			return nil, fmt.Errorf("start plugin %s as root: it does not have the permission %s", p.Plugin, PermissionPrivileged)
+		}
+	case l.opts.RunAs != "":
+		c, err := LookupRunAs(l.opts.RunAs)
+		if err == nil {
+			err = checkExecutable(p.Path, c)
+		}
+		if err != nil {
+			return nil, &DropError{Plugin: p.Plugin, RunAs: l.opts.RunAs, Err: err}
+		}
+		cred = &c
 	}
-	env, forwarded, err := l.env(p)
+	noNewPrivs := noNewPrivsSupported && (!privileged || cred != nil)
+	if (noNewPrivs || cred != nil) && l.opts.Wrapper == "" {
+		return nil, fmt.Errorf("start plugin %s: no wrapper to set no_new_privs or drop root", p.Plugin)
+	}
+	home, tmp, cleanup, err := l.stateDirs(p, cred)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("start plugin %s: %w", p.Plugin, err)
 	}
+	env, forwarded := l.env(p, home, tmp, cred)
 	name, args := p.Path, []string(nil)
 	if l.opts.Wrapper != "" {
 		name = l.opts.Wrapper
 		args = []string{WrapperCommand}
-		if noNewPrivsSupported && !privileged {
+		if noNewPrivs {
 			args = append(args, "-no-new-privs")
+		}
+		if cred != nil {
+			args = append(args, "-run-as", cred.arg())
 		}
 		args = append(args, "--", p.Path)
 	}
+	proc, err := l.exec(ctx, p, name, args, env, cleanup)
+	if err != nil {
+		if cleanup != "" {
+			err = errors.Join(err, os.RemoveAll(cleanup))
+		}
+		return nil, err
+	}
+	proc.Forwarded = forwarded
+	return proc, nil
+}
+
+// exec starts the program name with args and env for p. cleanup, when not
+// empty, is a folder removed once the program exits.
+func (l *Launcher) exec(ctx context.Context, p Program, name string, args, env []string, cleanup string) (*Process, error) {
 	// The process outlives ctx: it is stopped by Kill or shutdown.
 	cmd := exec.CommandContext(context.WithoutCancel(ctx), name, args...) //nolint:gosec // the program of an installed plugin
 	cmd.Env = env
 	cmd.Dir = filepath.Dir(p.Path)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	proc := &Process{Forwarded: forwarded, cmd: cmd, done: make(chan struct{})}
+	proc := &Process{cmd: cmd, done: make(chan struct{})}
+	var err error
 	if proc.Stdin, err = cmd.StdinPipe(); err != nil {
 		return nil, fmt.Errorf("start plugin %s: %w", p.Plugin, err)
 	}
@@ -138,21 +188,46 @@ func (l *Launcher) Start(ctx context.Context, p Program) (*Process, error) {
 	}
 	go func() {
 		proc.err = cmd.Wait()
+		if cleanup != "" {
+			// What the program left in its group would use the folder.
+			_ = proc.Kill()
+			_ = os.RemoveAll(cleanup)
+		}
 		close(proc.done)
 	}()
 	return proc, nil
 }
 
-// env returns the environment of p and the names of the variables of the
-// user it forwards.
-func (l *Launcher) env(p Program) (env, forwarded []string, err error) {
+// stateDirs returns the HOME and TMPDIR of p, and a folder to remove once
+// the program exits, if any. A program that runs as cred gets a folder of
+// its own outside those of the kernel, which cred cannot reach.
+func (l *Launcher) stateDirs(p Program, cred *Credential) (home, tmp, cleanup string, err error) {
+	if cred != nil {
+		dir, err := dropDir(*cred)
+		if err != nil {
+			return "", "", "", err
+		}
+		return filepath.Join(dir, "home"), filepath.Join(dir, "tmp"), dir, nil
+	}
 	dir := filepath.Join(l.opts.StateDir, p.Plugin)
-	home, tmp := filepath.Join(dir, "home"), filepath.Join(dir, "tmp")
+	if p.Root && l.opts.RunAs != "" {
+		// The instance that keeps root has a folder of its own.
+		dir = filepath.Join(dir, "root")
+	}
+	home, tmp = filepath.Join(dir, "home"), filepath.Join(dir, "tmp")
 	for _, d := range []string{home, tmp} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
-			return nil, nil, fmt.Errorf("start plugin %s: %w", p.Plugin, err)
+			return "", "", "", err
 		}
 	}
+	return home, tmp, "", nil
+}
+
+// env returns the environment of p, with home and tmp as HOME and
+// TMPDIR, and the names of the variables of the user it forwards. A
+// program that runs as cred keeps its own HOME, which it can use, and gets
+// the name of cred as USER.
+func (l *Launcher) env(p Program, home, tmp string, cred *Credential) (env, forwarded []string) {
 	lang := l.opts.Host.Lang
 	if lang == "" {
 		lang = "C.UTF-8"
@@ -164,7 +239,12 @@ func (l *Launcher) env(p Program) (env, forwarded []string, err error) {
 			vars[name] = h.Allowed[name]
 			forwarded = append(forwarded, name)
 		}
-		for name, v := range map[string]string{"HOME": h.Home, "USER": h.User, "PATH": h.Path} {
+		user := map[string]string{"HOME": h.Home, "USER": h.User, "PATH": h.Path}
+		if cred != nil {
+			user = map[string]string{"PATH": h.Path}
+			vars["USER"] = cred.Name
+		}
+		for name, v := range user {
 			if v != "" {
 				vars[name] = v
 				forwarded = append(forwarded, name)
@@ -176,7 +256,7 @@ func (l *Launcher) env(p Program) (env, forwarded []string, err error) {
 	for _, name := range slices.Sorted(maps.Keys(vars)) {
 		env = append(env, name+"="+vars[name])
 	}
-	return env, forwarded, nil
+	return env, forwarded
 }
 
 // Kill kills the process group of the program.

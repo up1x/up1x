@@ -699,8 +699,11 @@ func (x *Executor) failDiff(ctx context.Context, tx *store.Tx, name string, plan
 	if e, ok := errors.AsType[*Error](planErr); ok {
 		code, reason = e.Code, e.Reason
 	}
-	if _, ok := errors.AsType[*StartError](planErr); ok {
-		reason = ReasonPluginNotStarted
+	if se, ok := errors.AsType[*StartError](planErr); ok {
+		var why string
+		if reason, why = se.failure(); reason == ReasonPrivilegeDropFailed {
+			msg = why
+		}
 	}
 	if err := c.Advance(PlanFailed, "", msg, now); err != nil {
 		return err
@@ -933,10 +936,11 @@ func (x *Executor) failStart(ctx context.Context, name string, se *StartError) e
 		if err != nil || c.Status.Phase != kinds.PhaseRunning {
 			return err
 		}
-		if err := c.Advance(Failed, "", "the plugin could not be started: "+se.Err.Error(), x.opts.Now()); err != nil {
+		reason, msg := se.failure()
+		if err := c.Advance(Failed, "", msg, x.opts.Now()); err != nil {
 			return err
 		}
-		c.Status.Error.Reason = ReasonPluginNotStarted
+		c.Status.Error.Reason = reason
 		return c.Save(ctx, tx)
 	})
 }

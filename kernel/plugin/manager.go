@@ -77,14 +77,16 @@ type ManagerOptions struct {
 }
 
 // Manager keeps one instance per plugin and starts each when it is first
-// needed.
+// needed. In a kernel that runs as root, whose Launcher drops privileges,
+// a plugin may have a second instance that keeps root, for Runs with
+// privilege root alone.
 type Manager struct {
 	opts ManagerOptions
 
 	mu        sync.Mutex
-	live      map[string]*Instance
+	live      map[instanceKey]*Instance
 	retired   map[*Instance]bool
-	starting  map[string]chan struct{}
+	starting  map[instanceKey]chan struct{}
 	restarts  map[string]*restart
 	stopped   bool
 	instances sync.WaitGroup
@@ -135,17 +137,25 @@ func NewManager(opts ManagerOptions) *Manager {
 	}
 	return &Manager{
 		opts:     opts,
-		live:     map[string]*Instance{},
+		live:     map[instanceKey]*Instance{},
 		retired:  map[*Instance]bool{},
-		starting: map[string]chan struct{}{},
+		starting: map[instanceKey]chan struct{}{},
 		restarts: map[string]*restart{},
 	}
+}
+
+// instanceKey names an instance: the plugin, and whether it is the
+// instance that keeps root.
+type instanceKey struct {
+	name string
+	root bool
 }
 
 // Instance is a running plugin program and the connection to it.
 type Instance struct {
 	m       *Manager
 	spec    Spec
+	key     instanceKey
 	proc    *Process
 	conn    *jsonrpc.Conn
 	result  InitializeResult
@@ -162,17 +172,21 @@ type Instance struct {
 	gone        chan struct{}
 }
 
-type instanceKey struct{}
+type instanceCtxKey struct{}
 
 // InstanceFrom returns the instance a call of a plugin to the kernel comes
 // from, in the context its handler gets.
 func InstanceFrom(ctx context.Context) *Instance {
-	i, _ := ctx.Value(instanceKey{}).(*Instance)
+	i, _ := ctx.Value(instanceCtxKey{}).(*Instance)
 	return i
 }
 
 // Plugin returns the name of the plugin.
 func (i *Instance) Plugin() string { return i.spec.Name }
+
+// Root reports whether the instance is the one that keeps root in a kernel
+// that runs as root.
+func (i *Instance) Root() bool { return i.key.root }
 
 // Spec returns the Spec the instance was started with.
 func (i *Instance) Spec() Spec { return i.spec }
@@ -230,19 +244,33 @@ func (i *Instance) Kill(reason string) {
 }
 
 // Get returns the instance of the plugin named name, and starts it when
-// none runs.
+// none runs. It serves every call but a Run with privilege root: in a
+// kernel that runs as root, it runs as the runAs user.
 func (m *Manager) Get(ctx context.Context, name string) (*Instance, error) {
+	return m.get(ctx, instanceKey{name: name})
+}
+
+// GetRoot returns the instance of the plugin named name that serves a Run
+// with privilege root, and starts it when none runs. In a kernel that runs
+// as root it is an instance of its own that keeps root; elsewhere it is
+// the one instance of the plugin, which raises its privileges per Run.
+func (m *Manager) GetRoot(ctx context.Context, name string) (*Instance, error) {
+	return m.get(ctx, instanceKey{name: name, root: m.opts.Launcher.DropsPrivileges()})
+}
+
+func (m *Manager) get(ctx context.Context, key instanceKey) (*Instance, error) {
+	name := key.name
 	for {
 		m.mu.Lock()
 		if m.stopped {
 			m.mu.Unlock()
 			return nil, ErrStopped
 		}
-		if i := m.live[name]; i != nil {
+		if i := m.live[key]; i != nil {
 			m.mu.Unlock()
 			return i, nil
 		}
-		if wait, ok := m.starting[name]; ok {
+		if wait, ok := m.starting[key]; ok {
 			m.mu.Unlock()
 			select {
 			case <-wait:
@@ -256,14 +284,14 @@ func (m *Manager) Get(ctx context.Context, name string) (*Instance, error) {
 			return nil, &BackoffError{Plugin: name, Until: r.at, Cause: m.lastError(ctx, name)}
 		}
 		done := make(chan struct{})
-		m.starting[name] = done
+		m.starting[key] = done
 		m.mu.Unlock()
 
-		i, err := m.start(ctx, name)
+		i, err := m.start(ctx, key)
 		m.mu.Lock()
-		delete(m.starting, name)
+		delete(m.starting, key)
 		if err == nil {
-			m.live[name] = i
+			m.live[key] = i
 		}
 		m.mu.Unlock()
 		close(done)
@@ -282,14 +310,19 @@ func (m *Manager) lastError(ctx context.Context, name string) string {
 	return "fault"
 }
 
-// start starts an instance of the plugin named name and makes the
-// handshake.
-func (m *Manager) start(ctx context.Context, name string) (*Instance, error) {
+// start starts the instance key of a plugin and makes the handshake.
+func (m *Manager) start(ctx context.Context, key instanceKey) (*Instance, error) {
+	name := key.name
 	spec, ok := m.opts.Lookup(name)
 	if !ok {
 		return nil, fmt.Errorf("start plugin %s: no such plugin", name)
 	}
-	proc, err := m.opts.Launcher.Start(ctx, Program{Plugin: name, Path: spec.Program, Permissions: spec.Permissions})
+	proc, err := m.opts.Launcher.Start(ctx, Program{Plugin: name, Path: spec.Program, Permissions: spec.Permissions, Root: key.root})
+	if _, ok := errors.AsType[*DropError](err); ok {
+		// The runAs user is the kernel's to fix, not a fault of the
+		// plugin: the next call tries again at once.
+		return nil, err
+	}
 	if err != nil {
 		m.fault(ctx, name, err.Error(), time.Time{})
 		return nil, err
@@ -302,13 +335,13 @@ func (m *Manager) start(ctx context.Context, name string) (*Instance, error) {
 		<-proc.Done()
 		return nil, fmt.Errorf("start plugin %s: %w", name, err)
 	}
-	i := &Instance{m: m, spec: spec, proc: proc, started: now, lastUsed: now, lastHealth: now, gone: make(chan struct{})}
+	i := &Instance{m: m, spec: spec, key: key, proc: proc, started: now, lastUsed: now, lastHealth: now, gone: make(chan struct{})}
 	i.conn = jsonrpc.New(proc.Stdout, proc.Stdin, jsonrpc.Options{
 		Handler: jsonrpc.HandlerFunc(func(ctx context.Context, method string, params jsontext.Value) (any, error) {
 			if m.opts.Handler == nil {
 				return nil, jsonrpc.NewError(jsonrpc.CodeMethodNotFound, "", "method not found: "+method)
 			}
-			return m.opts.Handler.Handle(context.WithValue(ctx, instanceKey{}, i), method, params)
+			return m.opts.Handler.Handle(context.WithValue(ctx, instanceCtxKey{}, i), method, params)
 		}),
 		Closer: proc.Stdin,
 		Logger: m.opts.Logger,
@@ -424,8 +457,8 @@ func (m *Manager) watch(ctx context.Context, i *Instance) {
 		m.opts.Logger.WarnContext(ctx, "forget plugin process", "plugin", i.spec.Name, "pid", i.proc.PID, "error", err)
 	}
 	m.mu.Lock()
-	if m.live[i.spec.Name] == i {
-		delete(m.live, i.spec.Name)
+	if m.live[i.key] == i {
+		delete(m.live, i.key)
 	}
 	delete(m.retired, i)
 	m.mu.Unlock()
@@ -528,25 +561,27 @@ func (m *Manager) checkHealth(ctx context.Context, i *Instance) {
 // retire takes i out of use: the next Get starts a new instance.
 func (m *Manager) retire(i *Instance) {
 	m.mu.Lock()
-	if m.live[i.spec.Name] == i {
-		delete(m.live, i.spec.Name)
+	if m.live[i.key] == i {
+		delete(m.live, i.key)
 	}
 	m.retired[i] = true
 	m.mu.Unlock()
 }
 
-// Retire takes the instance of the plugin named name out of use, as after
+// Retire takes the instances of the plugin named name out of use, as after
 // an upgrade of its Package: the next Get starts the new version, and the
-// old instance is shut down once nothing holds it.
+// old instances are shut down once nothing holds them.
 func (m *Manager) Retire(name string) {
-	m.mu.Lock()
-	i := m.live[name]
-	m.mu.Unlock()
-	if i == nil {
-		return
+	for _, root := range []bool{false, true} {
+		m.mu.Lock()
+		i := m.live[instanceKey{name: name, root: root}]
+		m.mu.Unlock()
+		if i == nil {
+			continue
+		}
+		m.retire(i)
+		m.reapRetired(i)
 	}
-	m.retire(i)
-	m.reapRetired(i)
 }
 
 // reapRetired shuts i down if it is retired and nothing holds it.
@@ -614,7 +649,7 @@ func (m *Manager) Stop(ctx context.Context) {
 	for i := range m.retired {
 		all = append(all, i)
 	}
-	m.live = map[string]*Instance{}
+	m.live = map[instanceKey]*Instance{}
 	m.mu.Unlock()
 	var wg sync.WaitGroup
 	for _, i := range all {

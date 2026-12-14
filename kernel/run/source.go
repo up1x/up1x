@@ -98,7 +98,8 @@ func (iv *Invoker) fromSource(ctx context.Context, b *binding, c Created, se *se
 	go iv.cancelWith(context.WithoutCancel(ctx), name, b.answered, waiting)
 	ended, err := iv.Invoke(ctx, name)
 	if se2, ok := errors.AsType[*StartError](err); ok {
-		ended, err = iv.endChild(ctx, name, Failed, ReasonPluginNotStarted, "the plugin could not be started: "+se2.Err.Error())
+		reason, msg := se2.failure()
+		ended, err = iv.endChild(ctx, name, Failed, reason, msg)
 	} else if err != nil || !ended.Status.Phase.Final() {
 		var endErr error
 		ended, endErr = iv.endChild(ctx, name, Cancel, "", "the Run that needed the value no longer waits for it")

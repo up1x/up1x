@@ -57,6 +57,7 @@ type envOptions struct {
 	roles   kinds.Roles
 	perms   []string
 	host    plugin.HostEnv
+	runAs   string
 	manager func(*plugin.ManagerOptions)
 }
 
@@ -75,7 +76,7 @@ func newEnv(t *testing.T, o envOptions) *env {
 	e.putPlugin()
 	opts := plugin.ManagerOptions{
 		Launcher: plugin.NewLauncher(plugin.LauncherOptions{
-			Wrapper: kerneltest.Self(), StateDir: t.TempDir(), Host: o.host,
+			Wrapper: kerneltest.Self(), StateDir: t.TempDir(), Host: o.host, RunAs: o.runAs,
 		}),
 		Store:   e.store,
 		Kernel:  "0.1.0",
@@ -483,5 +484,18 @@ func TestPluginWithoutPrivilegedHasNoNewPrivs(t *testing.T) {
 	}
 	if s, _ := res.Outputs["status"].(string); !strings.Contains(s, "NoNewPrivs:\t1") {
 		t.Errorf("/proc/self/status = %s", s)
+	}
+}
+
+func TestOneInstanceServesRootRunsOutsideARootKernel(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, envOptions{perms: []string{plugin.PermissionPrivileged}})
+	i := e.get()
+	root, err := e.m.GetRoot(t.Context(), "widgets")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if root != i || i.Root() {
+		t.Errorf("GetRoot = %p (root %t), want the one instance %p", root, root.Root(), i)
 	}
 }
