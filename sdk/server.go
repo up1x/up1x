@@ -68,6 +68,12 @@ type ActionFunc func(ctx context.Context, r *Request) (*Result, error)
 // DryRunFunc says what an action would do without doing it.
 type DryRunFunc func(ctx context.Context, r *Request) (Plan, error)
 
+// PrivilegedArgvFunc says which program an action with privilege root gives
+// to Sudo when it runs on o: argv, the program by its absolute path, when that
+// is the same for every Run, or else why it is not. It is called outside a
+// Run, so it only reads o, and nothing is resolved or changed for it.
+type PrivilegedArgvFunc func(ctx context.Context, o Object) (argv []string, why string)
+
 // Result is the outcome of an action that succeeded.
 type Result struct {
 	Outputs map[string]any
@@ -91,6 +97,7 @@ type Server struct {
 	info    Info
 	actions map[handlerKey]ActionFunc
 	dryRuns map[handlerKey]DryRunFunc
+	argvs   map[handlerKey]PrivilegedArgvFunc
 
 	mu      sync.Mutex
 	kernel  Kernel
@@ -107,6 +114,7 @@ func NewServer(info Info) *Server {
 		info:    info,
 		actions: map[handlerKey]ActionFunc{},
 		dryRuns: map[handlerKey]DryRunFunc{},
+		argvs:   map[handlerKey]PrivilegedArgvFunc{},
 		running: map[string]context.CancelCauseFunc{},
 		early:   map[string]string{},
 	}
@@ -123,6 +131,13 @@ func (s *Server) Action(kind, action string, h ActionFunc) {
 func (s *Server) DryRun(kind, action string, h DryRunFunc) {
 	s.checkKind(kind)
 	s.dryRuns[handlerKey{kind, action}] = h
+}
+
+// PrivilegedArgv registers what says which program an action of kind runs as
+// root, from which the user may write a rule of sudoers.
+func (s *Server) PrivilegedArgv(kind, action string, h PrivilegedArgvFunc) {
+	s.checkKind(kind)
+	s.argvs[handlerKey{kind, action}] = h
 }
 
 func (s *Server) checkKind(kind string) {
@@ -174,6 +189,8 @@ func (s *Server) handle(ctx context.Context, method string, params jsontext.Valu
 		return s.invoke(ctx, params, false)
 	case methodDryRun:
 		return s.invoke(ctx, params, true)
+	case methodPrivilegedArgv:
+		return s.privilegedArgv(ctx, params)
 	case methodCancel:
 		var p cancelParams
 		if err := rpc.Unmarshal(params, &p); err != nil {
@@ -190,7 +207,11 @@ func (s *Server) handle(ctx context.Context, method string, params jsontext.Valu
 		}
 		return empty{}, nil
 	}
-	return nil, &rpc.Error{Code: rpc.CodeMethodNotFound, Message: "method not found: " + method}
+	return nil, methodNotFound(method)
+}
+
+func methodNotFound(method string) error {
+	return &rpc.Error{Code: rpc.CodeMethodNotFound, Message: "method not found: " + method}
 }
 
 func invalidParams(err error) error {
@@ -283,6 +304,27 @@ func (s *Server) invoke(ctx context.Context, params jsontext.Value, dryRun bool)
 		res = &Result{}
 	}
 	return invokeResult{Outputs: res.Outputs}, nil
+}
+
+// privilegedArgv answers action/privilegedArgv. For an action without a
+// handler it answers as a plugin without the method does.
+func (s *Server) privilegedArgv(ctx context.Context, params jsontext.Value) (any, error) {
+	var p privilegedArgvParams
+	if err := rpc.Unmarshal(params, &p); err != nil {
+		return nil, invalidParams(err)
+	}
+	h := s.argvs[handlerKey{p.Object.Kind, p.Action}]
+	if h == nil {
+		return nil, methodNotFound(methodPrivilegedArgv)
+	}
+	argv, why := h(ctx, p.Object)
+	if why != "" || len(argv) == 0 {
+		if why == "" {
+			why = "the action names no program"
+		}
+		return privilegedArgvResult{Message: why}, nil
+	}
+	return privilegedArgvResult{Argv: argv}, nil
 }
 
 // Log adds text to the log of the Run. stream is "stdout" or "stderr".

@@ -18,10 +18,14 @@ import (
 )
 
 // cmdDoctor reports what may be wrong with the workspace, its store and
-// its kernel. It never starts a kernel. It exits with 1 when it warns.
+// its kernel. It never starts a kernel. It exits with 1 when it warns. With
+// --sudoers it suggests rules of sudoers instead.
 func cmdDoctor(ctx context.Context, s *session, f *flags) error {
 	if len(f.args) > 0 {
 		return usage("doctor takes no arguments")
+	}
+	if f.sudoers {
+		return suggestSudoers(ctx, s, f.output)
 	}
 	var warnings []string
 	warn := func(format string, args ...any) {
@@ -32,6 +36,8 @@ func cmdDoctor(ctx context.Context, s *session, f *flags) error {
 	ok("workspace %s, entry %s", s.entry.Dir, s.entry.Name)
 	if os.Getuid() == 0 {
 		rootWarning(s, warn)
+	} else {
+		sudoWarning(ctx, s, warn)
 	}
 	if len(s.cfg.OfficialSources) > 0 {
 		warn("%s", msg(msgDevMode, strings.Join(s.cfg.OfficialSources, ", ")))

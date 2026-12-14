@@ -211,7 +211,10 @@ func (iv *Invoker) target(ctx context.Context, tx *store.Tx, c Created) (target,
 // that nothing was invoked.
 type StartError struct {
 	Run string
-	Err error
+	// Root reports that the action runs with privilege root already: it is
+	// its plan or its dry run that the plugin could not be started for.
+	Root bool
+	Err  error
 }
 
 func (e *StartError) Error() string { return fmt.Sprintf("invoke run %s: %v", e.Run, e.Err) }
@@ -226,8 +229,11 @@ const ReasonPrivilegeDropFailed = "PrivilegeDropFailed"
 // plugin could not be started.
 func (e *StartError) failure() (reason, msg string) {
 	if _, ok := errors.AsType[*plugin.DropError](e.Err); ok {
-		return ReasonPrivilegeDropFailed, "the kernel runs as root and could not drop root for the plugin: " + e.Err.Error() +
-			"; fix runAs in the user configuration, or give the action privilege: root with traits in the root file to run it as root"
+		msg = "the kernel runs as root and could not drop root for the plugin: " + e.Err.Error() + "; fix runAs in the user configuration"
+		if !e.Root {
+			msg += ", or give the action privilege: root with traits in the root file to run it as root"
+		}
+		return ReasonPrivilegeDropFailed, msg
 	}
 	return ReasonPluginNotStarted, "the plugin could not be started: " + e.Err.Error()
 }
@@ -521,7 +527,7 @@ func (iv *Invoker) open(ctx context.Context, c Created, tg target, root bool, ok
 	}
 	inst, err := get(ctx, tg.plugin)
 	if err != nil {
-		return nil, nil, &StartError{Run: name, Err: err}
+		return nil, nil, &StartError{Run: name, Root: c.Status.Traits.Complete().Privilege == kinds.PrivilegeRoot, Err: err}
 	}
 	b, err := iv.bind(name, c.Record.Object.Metadata.UID, inst, tg, isResolveChild(c))
 	if err != nil {
@@ -552,10 +558,7 @@ func (iv *Invoker) params(c Created, tg target, b *binding, inst *plugin.Instanc
 	params := plugin.InvokeParams{
 		RunToken: b.token, Run: b.run, Action: c.Spec.Action, Attempt: c.Status.Attempt,
 		IdempotencyKey: c.Spec.IdempotencyKey, Deadline: deadline.UTC().Format(time.RFC3339Nano),
-		Object: object.Object{
-			APIVersion: tg.rec.Object.APIVersion, Kind: tg.rec.Object.Kind,
-			Metadata: tg.rec.Object.Metadata, Spec: tg.rec.Effective, Status: tg.rec.Object.Status,
-		},
+		Object: effective(tg.rec),
 		Traits: c.Status.Traits,
 		Inputs: c.Spec.Inputs,
 	}

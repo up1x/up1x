@@ -10,8 +10,11 @@
 //	  "capabilities": {"x": {}},    // the capabilities it announces
 //	  "ignoreShutdown": true,       // never answers shutdown and keeps running
 //	  "ignoreHealth": true,         // never answers $/health
-//	  "ignoreCancel": true          // keeps running actions after action/cancel
-//	}
+//	  "ignoreCancel": true,         // keeps running actions after action/cancel
+//	  "privilegedArgv": {           // by action, how it answers
+//	    "sudo": {"argv": ["/bin/ls"], "message": "why not"} // action/privilegedArgv;
+//	  }                             // "$spec" in the message is the spec of the object;
+//	}                               // with "stall": true it never answers
 //
 // Every action (by default only "run") does what inputs.do says, or, for a
 // Run without inputs.do, what spec.test of its object says, whose members
@@ -107,6 +110,12 @@ type config struct {
 	IgnoreShutdown bool           `json:"ignoreShutdown"`
 	IgnoreHealth   bool           `json:"ignoreHealth"`
 	IgnoreCancel   bool           `json:"ignoreCancel"`
+
+	PrivilegedArgv map[string]struct {
+		Argv    []string `json:"argv"`
+		Message string   `json:"message"`
+		Stall   bool     `json:"stall"`
+	} `json:"privilegedArgv"`
 }
 
 func main() { os.Exit(run()) }
@@ -129,6 +138,17 @@ func run() int {
 					return planSaved(ctx, r)
 				}
 				return sdk.Plan{"changes": []any{map[string]any{"target": "widgets/w", "op": "update", "summary": "change w"}}}, nil
+			})
+		}
+	}
+	for _, k := range cfg.Kinds {
+		for a, answer := range cfg.PrivilegedArgv {
+			s.PrivilegedArgv(k, a, func(ctx context.Context, o sdk.Object) ([]string, string) {
+				if answer.Stall {
+					<-ctx.Done()
+				}
+				spec, _ := jsonv2.Marshal(o.Spec)
+				return answer.Argv, strings.ReplaceAll(answer.Message, "$spec", string(spec))
 			})
 		}
 	}

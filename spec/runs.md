@@ -237,7 +237,9 @@ The executor of the kernel moves every Run that has not ended:
    plugin that cannot run as `runAs` ([`kernel.md`](kernel.md#root))
    fails the Run with `PrivilegeDropFailed` instead, with a message that
    says to fix `runAs` or to give the action `privilege: root` with
-   `traits` in the root file.
+   `traits` in the root file. The dry run and the plan of an action that
+   has it already run as `runAs` too, and their message says only to fix
+   `runAs`.
 
 Anything that may change the digest of a Run (an apply, a render, a
 change of the Policies, an upgrade of a plugin) has every Run that has

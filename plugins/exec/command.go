@@ -16,8 +16,8 @@ import (
 // commandRun runs a Command in the live workspace folder.
 func commandRun(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
 	spec := r.Object.Spec
-	if host, _ := spec["host"].(string); host != "" && host != "host/local" && host != "host.exec.up1x.dev/local" {
-		return nil, invalid("UnsupportedHost", "only host/local can run programs for now, not "+host)
+	if err := checkCommandHost(spec); err != nil {
+		return nil, err
 	}
 	p := program{env: map[string]string{}}
 	var err error
@@ -51,6 +51,15 @@ func commandRun(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
 		p.env[InputEnv(name)] = s
 	}
 	return execute(ctx, r, p)
+}
+
+// checkCommandHost refuses a Command whose host is not the machine of the
+// kernel, the only one that can be reached for now.
+func checkCommandHost(spec map[string]any) error {
+	if host, _ := spec["host"].(string); host != "" && host != "host/local" && host != "host.exec.up1x.dev/local" {
+		return invalid("UnsupportedHost", "only host/local can run programs for now, not "+host)
+	}
+	return nil
 }
 
 // InputEnv is the environment variable that carries the input named name:

@@ -45,6 +45,12 @@ user.
   absolute path, so a rule of sudoers may name it with its exact
   arguments. One that is not there, such as a program of `/usr/sbin`, sudo
   looks for itself.
+- `up1x doctor --sudoers` suggests a rule without a password for each
+  privileged `Command` whose `argv` is all that sudo is given
+  ([`cli.md`](../../spec/cli.md#sudoers)). `exec-root`, a `script`, a
+  Command with `inputs` or `env`, and, while `env.allow` names a variable
+  that is set, every Command get none, nor does a program that is not in the
+  `PATH` of the user or whose path is relative.
 - `UP1X_INPUT_<NAME>`, `spec.env` and the variables that `env.allow` names
   pass through `--preserve-env`, never in arguments. sudo takes them when
   the rule is for `ALL` or has the tag `SETENV`; else the Run fails with

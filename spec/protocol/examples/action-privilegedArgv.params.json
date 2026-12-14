@@ -1,0 +1,20 @@
+{
+  "action": "run",
+  "object": {
+    "apiVersion": "exec.up1x.dev/v1alpha1",
+    "kind": "Command",
+    "metadata": {
+      "name": "update",
+      "namespace": "default",
+      "uid": "0199c0de-0000-7000-8000-000000000001"
+    },
+    "spec": {
+      "argv": [
+        "apt",
+        "update"
+      ],
+      "host": "host/local",
+      "privileged": true
+    }
+  }
+}

@@ -11,6 +11,7 @@ import (
 	"github.com/up1x/up1x/kernel/jsonrpc"
 	"github.com/up1x/up1x/kernel/kinds"
 	"github.com/up1x/up1x/kernel/object"
+	"github.com/up1x/up1x/kernel/plugin"
 	"github.com/up1x/up1x/kernel/principal"
 	"github.com/up1x/up1x/kernel/render"
 	"github.com/up1x/up1x/kernel/run"
@@ -738,4 +739,31 @@ func TestOnlyAnApprovedRootRunAsksForTheInstanceThatKeepsRoot(t *testing.T) {
 	e.give(name, "pw")
 	e.awaitPhase(name, kinds.PhaseSucceeded)
 	wantRoots("the approved Run", 1)
+}
+
+func TestAPrivilegeDropThatFailsAdvisesOnlyWhatHelps(t *testing.T) {
+	e := newRootEnv(t, "")
+	tool := e.object("Tool", "t", `{}`)
+	e.routes.mu.Lock()
+	e.routes.refuse = &plugin.DropError{Plugin: "machines", RunAs: "gone", Err: errors.New("no such user")}
+	e.routes.mu.Unlock()
+	const raise = "give the action privilege: root"
+	for _, tc := range []struct {
+		name, action string
+		dryRun       bool
+		raises       bool
+	}{
+		{name: "an action with privilege user", action: "peek", raises: true},
+		{name: "the dry run of a root action", action: "rehearse", dryRun: true},
+		{name: "the plan of a root action", action: "rehearse"},
+	} {
+		c := e.awaitPhase(e.submit(tool, tc.action, runOptions{dryRun: tc.dryRun, inputs: map[string]any{"do": "succeed"}}), kinds.PhaseFailed)
+		msg := c.Status.Error.Message
+		if c.Status.Error.Reason != run.ReasonPrivilegeDropFailed || !strings.Contains(msg, "fix runAs in the user configuration") {
+			t.Errorf("%s: error = %+v, want it to say to fix runAs", tc.name, c.Status.Error)
+		}
+		if strings.Contains(msg, raise) != tc.raises {
+			t.Errorf("%s: message %q; it says to %s: %t, want %t", tc.name, msg, raise, !tc.raises, tc.raises)
+		}
+	}
 }

@@ -37,6 +37,7 @@ const (
 	MethodDiscover       = "api/discover"
 	MethodSchema         = "api/schema"
 	MethodSetSecretValue = "api/setSecretValue"
+	MethodSudoRules      = "api/sudoRules"
 
 	// MethodWatchEvent is the notification that api/watch sends for each
 	// change.
@@ -121,6 +122,8 @@ func (s *Server) handle(ctx context.Context, caller Caller, method string, param
 		return call(ctx, params, s.schema)
 	case MethodSetSecretValue:
 		return callAs(ctx, caller, params, s.setSecretValue)
+	case MethodSudoRules:
+		return s.sudoRules(ctx)
 	}
 	return nil, jsonrpc.NewError(jsonrpc.CodeMethodNotFound, "", "method "+method+" not found")
 }

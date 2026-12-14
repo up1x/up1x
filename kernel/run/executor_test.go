@@ -116,6 +116,8 @@ type execEnv struct {
 	// live is the Invoker that plugins call, which restart replaces.
 	live      atomic.Pointer[run.Invoker]
 	privilege func() run.PrivilegeSettings
+	// argvTimeout and argvTotal bound the questions of RootActions.
+	argvTimeout, argvTotal time.Duration
 }
 
 func newExecEnv(t *testing.T) *execEnv {
@@ -130,6 +132,10 @@ type execSetup struct {
 	kinds     []string
 	actions   []string
 	privilege func() run.PrivilegeSettings
+	// argvs is how the plugin answers action/privilegedArgv, by action.
+	argvs map[string]any
+	// argvTimeout and argvTotal bound the questions of RootActions.
+	argvTimeout, argvTotal time.Duration
 }
 
 func newExecEnvWith(t *testing.T, o execSetup) *execEnv {
@@ -149,7 +155,7 @@ func newExecEnvWith(t *testing.T, o execSetup) *execEnv {
 	}
 	t.Cleanup(func() { _ = st.Close() })
 	e := &execEnv{t: t, ws: ws, set: set, store: st, storeDir: storeDir, clock: &clock{now: time.Now()}}
-	program := kerneltest.TestPlugin(t, testPlugin, map[string]any{"kinds": o.kinds, "actions": o.actions})
+	program := kerneltest.TestPlugin(t, testPlugin, map[string]any{"kinds": o.kinds, "actions": o.actions, "privilegedArgv": o.argvs})
 	e.plugins = plugin.NewManager(plugin.ManagerOptions{
 		Launcher: plugin.NewLauncher(plugin.LauncherOptions{Wrapper: kerneltest.Self(), StateDir: t.TempDir()}),
 		Store:    e.store, Kernel: "0.1.0", Project: "shop",
@@ -163,7 +169,7 @@ func newExecEnvWith(t *testing.T, o execSetup) *execEnv {
 	})
 	t.Cleanup(func() { e.plugins.Stop(context.Background()) })
 	e.secrets = secret.New(secret.Options{Store: e.store, Dir: t.TempDir(), Keyring: secret.NoKeyring{}})
-	e.privilege = o.privilege
+	e.privilege, e.argvTimeout, e.argvTotal = o.privilege, o.argvTimeout, o.argvTotal
 	e.build()
 	return e
 }
@@ -177,6 +183,7 @@ func (e *execEnv) build() {
 	e.live.Store(iv)
 	e.executor = run.NewExecutor(run.ExecutorOptions{
 		Store: e.store, Invoker: iv, Now: e.clock.Now, Tick: 5 * time.Millisecond,
+		ArgvTimeout: e.argvTimeout, ArgvTotal: e.argvTotal,
 		Env: func(ctx context.Context, tx *store.Tx) (run.Env, error) {
 			if e.unloaded.Load() {
 				return run.Env{}, fmt.Errorf("%w: the workspace files changed since the latest apply; run up1x apply", run.ErrWorkspaceNotLoaded)
@@ -809,6 +816,19 @@ type routes struct {
 	*plugin.Manager
 	mu   sync.Mutex
 	root int
+	// refuse, when set, is why no instance but the one that keeps root
+	// starts.
+	refuse error
+}
+
+func (r *routes) Get(ctx context.Context, name string) (*plugin.Instance, error) {
+	r.mu.Lock()
+	err := r.refuse
+	r.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	return r.Manager.Get(ctx, name)
 }
 
 func (r *routes) GetRoot(ctx context.Context, name string) (*plugin.Instance, error) {

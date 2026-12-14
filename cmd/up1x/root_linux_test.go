@@ -140,6 +140,10 @@ func TestRootKernelRunsActionsWithPrivilegeUserAsRunAs(t *testing.T) {
 	if r.code != 1 || !strings.Contains(r.stdout, "up1x runs as root") || !strings.Contains(r.stdout, "nobody (uid 65534, gid 65534)") {
 		t.Errorf("doctor = %d %q, want a warning that names runAs", r.code, r.stdout)
 	}
+	// Without sudo there are no rules to suggest.
+	if r := w.must("doctor", "--sudoers"); !strings.HasPrefix(r.stdout, "# up1x runs as root") || strings.Contains(r.stdout, "NOPASSWD") {
+		t.Errorf("doctor --sudoers printed %q, want it to say that up1x runs as root", r.stdout)
+	}
 }
 
 func TestRootKernelRefusesAnActionWhenRunAsCannotBeUsed(t *testing.T) {

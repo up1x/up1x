@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "action/privilegedArgv params",
+  "description": "Asks which program an action with privilege root runs as root, so that the user can write a rule of sudoers for it. It is sent outside a Run and carries no runToken: the plugin only reads the object, and neither runs a tool nor calls the kernel.",
+  "type": "object",
+  "properties": {
+    "action": {
+      "type": "string",
+      "description": "The name of the action.",
+      "minLength": 1
+    },
+    "object": {
+      "type": "object",
+      "description": "The object the action would run on, with its effective spec.",
+      "properties": {
+        "apiVersion": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "metadata": {
+          "type": "object"
+        },
+        "spec": {
+          "type": "object"
+        },
+        "status": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "apiVersion",
+        "kind",
+        "metadata"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "action",
+    "object"
+  ],
+  "additionalProperties": false
+}
