@@ -49,12 +49,17 @@ user.
   pass through `--preserve-env`, never in arguments. sudo takes them when
   the rule is for `ALL` or has the tag `SETENV`; else the Run fails with
   `SudoEnvDenied`. `HOME`, `USER`, `LANG` and `PATH` are as the policy of
-  sudo sets them. `LANGUAGE` is `en` unless it is among the variables
-  passed, so that sudo says in a known language why it fails.
+  sudo sets them. The environment of sudo has `LANGUAGE=en`, unless
+  `LANGUAGE` is among the variables passed, so that sudo says in a known
+  language why it fails. It is not named in `--preserve-env`, but the
+  default policy of sudo passes it on, so the program gets it too.
+- The approval of a Run holds for its arguments, not for what is in the
+  files they name. Whoever can write a script or a program that runs as
+  root, in the workspace or elsewhere, decides what runs.
 - The reasons with which sudo fails a Run are in
   [`plugins.md`](../../spec/plugins.md#running-a-program-as-root).
-- A cancelled program gets SIGTERM, and 2s later it is killed when the Run
-  had a password.
+- A cancelled program gets SIGTERM, and 2s to 4s later it is killed when the Run
+  had a password and the process is surely still its own.
 
 `make test-sudo` in the root of the repository tests this with the real
 sudo, in a container.

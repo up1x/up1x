@@ -27,15 +27,16 @@ func processes(context.Context) ([]process, error) {
 		if err != nil {
 			continue
 		}
-		// The name, in parentheses, may hold any character; the state and
-		// the parent follow it.
+		// The name, in parentheses, may hold any character; the state, the
+		// parent, the group and, as the 20th, the start time follow it.
 		_, rest, _ := strings.Cut(string(stat[max(0, bytes.LastIndexByte(stat, ')')):]), " ")
 		fields := strings.Fields(rest)
-		if len(fields) < 2 {
+		if len(fields) < 20 {
 			continue
 		}
 		ppid, err := strconv.Atoi(fields[1])
-		if err != nil {
+		pgid, err2 := strconv.Atoi(fields[2])
+		if err != nil || err2 != nil {
 			continue
 		}
 		cmdline, err := os.ReadFile(filepath.Join(dir, "cmdline")) //nolint:gosec // a process of this machine
@@ -46,7 +47,7 @@ func processes(context.Context) ([]process, error) {
 		if len(cmdline) > 0 {
 			args = strings.Split(strings.TrimSuffix(string(cmdline), "\x00"), "\x00")
 		}
-		out = append(out, process{pid: pid, ppid: ppid, args: args})
+		out = append(out, process{pid: pid, ppid: ppid, pgid: pgid, start: fields[19], args: args})
 	}
 	return out, nil
 }

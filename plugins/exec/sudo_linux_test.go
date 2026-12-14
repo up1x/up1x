@@ -34,14 +34,18 @@ func (k *kernel) execRoot(args ...string) outcome {
 	return k.invokeRoot("Host", "local", "exec-root", nil, map[string]any{"args": args}, k.t.TempDir())
 }
 
-func TestSudoRunsAsRootAndLeavesNoCredentialsBehind(t *testing.T) {
+func TestSudoRunsAsRootAndUserProgramsCannot(t *testing.T) {
 	k := sudoPlugin(t, rightPassword())
 	o := k.execRoot("id", "-u")
 	if o.err != nil || o.logs["stdout"] != "0\n" || o.asked != 1 || o.accepted != 1 {
 		t.Fatalf("exec-root id -u = %v, logs %v, asked %d, accepted %d", o.err, o.logs, o.asked, o.accepted)
 	}
-	// A user program of the same plugin cannot use what the password
-	// opened, with no_new_privs and without.
+	if b, _ := json.Marshal(o.logs); bytes.Contains(b, []byte(rightPassword())) {
+		t.Errorf("the password is in the log: %s", b)
+	}
+	// A user program of the same plugin cannot use sudo at all: what stops
+	// it here is no_new_privs. That sudo kept no credentials either, which
+	// is what counts where there is no no_new_privs, is checked below.
 	if o := k.invoke("Host", "local", "exec", nil, map[string]any{"args": []string{"sudo", "-n", "id", "-u"}}, t.TempDir()); reason(o) != "ExitCode" || o.logs["stdout"] != "" {
 		t.Errorf("exec sudo -n id -u = %v, logs %v, want a failure", o.err, o.logs)
 	}

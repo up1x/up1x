@@ -34,7 +34,7 @@ run() {
 for pty in '!use_pty' use_pty; do
 	echo "== Defaults $pty"
 	echo "Defaults $pty" >/etc/sudoers.d/pty
-	(cd sdk && run go test -count=1 -run 'Sudo|Password|Cancelled|Processes' .)
+	(cd sdk && run go test -count=1 .)
 	(cd plugins/exec && run go test -count=1 -run Sudo .)
 	run go test -count=1 -run Sudo ./cmd/up1x
 done

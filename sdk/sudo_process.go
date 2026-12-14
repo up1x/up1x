@@ -2,6 +2,7 @@ package sdk
 
 import (
 	"errors"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -9,7 +10,10 @@ import (
 
 // process is a process of the machine.
 type process struct {
-	pid, ppid int
+	// pgid is the id of its process group.
+	pid, ppid, pgid int
+	// start is when it started, in a form only the system knows.
+	start string
 	// args are the program and its arguments, or one string of all of them
 	// joined by spaces where the system gives no more.
 	args []string
@@ -55,26 +59,83 @@ func underSudo(procs []process, pid int, marker string, argv []string) (runs boo
 	return false, others, nil
 }
 
-// isProgram reports whether a process with args runs argv. A script has
-// its interpreter before the path of the script, and a program such as env
-// or nice is replaced by the one its arguments name.
+// isProgram reports whether a process with args runs argv: it has the very
+// arguments, or it is the interpreter of the script that argv[0] names,
+// whose path and arguments then end its own. For env, the program that env
+// runs counts too, as it takes the place of env.
 func isProgram(args, argv []string) bool {
-	if len(args) == 1 {
-		// Perhaps joined, on a system that splits no arguments.
-		joined := strings.Join(argv, " ")
-		if args[0] == joined || strings.HasSuffix(args[0], " "+joined) || strings.HasSuffix(joined, " "+args[0]) {
-			return true
-		}
+	// One argument may be all of them, on a system that splits none.
+	if runsArgv(args, argv) || len(args) == 1 && runsJoined(args[0], argv) {
+		return true
 	}
-	return endsWith(args, argv) || endsWith(argv, args)
+	if rest := afterEnv(argv); len(rest) > 0 {
+		return isProgram(args, rest)
+	}
+	return false
 }
 
-// endsWith reports whether the last of xs are ys, whose first names a
-// program, perhaps by another path.
-func endsWith(xs, ys []string) bool {
-	if len(ys) == 0 || len(xs) < len(ys) {
+// runsArgv compares args with argv. Before the path of a script stand its
+// interpreter and at most one argument.
+func runsArgv(args, argv []string) bool {
+	if slices.Equal(args, argv) {
+		return true
+	}
+	before := len(args) - len(argv)
+	if before < 0 || before > 2 || !slices.Equal(args[before+1:], argv[1:]) {
 		return false
 	}
-	tail := xs[len(xs)-len(ys):]
-	return slices.Equal(tail[1:], ys[1:]) && filepath.Base(tail[0]) == filepath.Base(ys[0])
+	return samePath(args[before], argv[0])
+}
+
+// samePath reports whether path is where sudo found name: name itself, or
+// a file of that name when name has no path.
+func samePath(path, name string) bool {
+	return path == name && filepath.IsAbs(name) ||
+		filepath.IsAbs(path) && !strings.Contains(name, "/") && filepath.Base(path) == name
+}
+
+// runsJoined is runsArgv for arguments as ps shows them: joined by spaces,
+// with control characters as octal escapes.
+func runsJoined(args string, argv []string) bool {
+	var shown strings.Builder
+	for _, c := range []byte(strings.Join(argv, " ")) {
+		if c < ' ' || c == 0x7f {
+			fmt.Fprintf(&shown, "\\%03o", c)
+		} else {
+			shown.WriteByte(c)
+		}
+	}
+	joined := strings.TrimRight(shown.String(), " ")
+	if args == joined {
+		return true
+	}
+	before, ok := strings.CutSuffix(args, joined)
+	if !ok {
+		return false
+	}
+	if i := strings.LastIndexByte(before, ' '); !strings.Contains(argv[0], "/") {
+		// The rest of the path is before the name.
+		if dir := before[i+1:]; !strings.HasPrefix(dir, "/") || !strings.HasSuffix(dir, "/") {
+			return false
+		}
+		before = before[:i+1]
+	} else if !filepath.IsAbs(argv[0]) || !strings.HasSuffix(before, " ") {
+		return false
+	}
+	return len(strings.Fields(before)) <= 2
+}
+
+// afterEnv returns the program and arguments that argv, when it runs env,
+// makes env run, or nil. Options of env that take a value are not read:
+// such a program is then not recognized.
+func afterEnv(argv []string) []string {
+	if filepath.Base(argv[0]) != "env" {
+		return nil
+	}
+	for i, a := range argv[1:] {
+		if !strings.HasPrefix(a, "-") && !strings.Contains(a, "=") {
+			return argv[i+1:]
+		}
+	}
+	return nil
 }

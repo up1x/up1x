@@ -53,9 +53,14 @@ have `privilege: root`, whose `action/invoke` carries `privilege`
    The password is never in arguments or the environment.
 3. The standard input of the program follows once the program runs, so
    that neither is read as the other. The plugin sees that in the
-   processes under sudo: a program that has started, not a helper that
-   checks the password.
-4. Then it reports `privilege/accepted`.
+   processes under sudo: one with the arguments of the program, or the
+   interpreter of the script it is. Any other process may be a helper that
+   checks the password. When the plugin cannot tell for 15s, because the
+   processes are hidden (`hidepid`) or the program is not recognized, it
+   does not guess: a program with input is stopped with `SudoFailed`, and
+   the standard input of one without is closed.
+4. Then it reports `privilege/accepted`. When it never saw the program
+   run, it does so only if sudo ends with the exit code 0.
 5. Variables for the program go through the environment of sudo, and only
    their names are arguments. `HOME`, `USER` and `PATH` of the program are
    as the policy of sudo sets them.
@@ -73,14 +78,18 @@ A plugin that runs as root itself runs the program without sudo.
 | sudo cannot start the program | -32016 | `StartFailed` |
 | sudo stops for another reason, which the message quotes | -32603 | `SudoFailed` |
 
-In none of these cases does the program run. A password sudo refused is
+In none of these cases does the program run, except that a program with
+input that the plugin could not tell from a helper is stopped after 15s
+without its input. A password sudo refused is
 tried once, not again.
 
 Only root can kill a program that runs as root. When the Run is cancelled
 or times out, the plugin sends SIGTERM to sudo, which passes it on; after
-2s it kills what is left of the process group through sudo, when the Run
-was given a password. Without one, a program that ignores SIGTERM goes on,
-and the log of the Run says so.
+2s to 4s it kills what is left of the process group through sudo, when the Run
+was given a password. It does so only when a process that it saw in the
+group before, by PID and start time, is still there, so that the group is
+surely that of the Run. Otherwise, and without a password, a program that
+ignores SIGTERM goes on, and the log of the Run says so.
 
 ## Processes
 

@@ -121,7 +121,7 @@ func failure(run map[string]any) string {
 func (w *world) wantRoot(password string, wantAsked bool) {
 	w.t.Helper()
 	run, asked, log := w.root(password, "id", "-u")
-	if failure(run) != "" || strings.TrimSpace(log) != "0" || asked != wantAsked {
+	if failure(run) != "" || strings.TrimSpace(log) != "0" || asked != wantAsked || password != "" && strings.Contains(fmt.Sprint(run, log), password) {
 		w.t.Errorf("exec-root id -u: failure %q, log %q, asked %t, want 0 and asked %t", failure(run), log, asked, wantAsked)
 	}
 }
@@ -136,19 +136,34 @@ func TestSudoAsksForThePasswordOnce(t *testing.T) {
 	}
 	w.wantRoot(password, true)
 	w.wantRoot("", false)
-	// The store holds neither password.
-	err := filepath.WalkDir(filepath.Dir(w.repo), func(p string, d os.DirEntry, err error) error {
+	if out := w.must("get", "runs", "-o", "json").stdout; strings.Contains(out, password) {
+		t.Errorf("the Runs hold the password: %s", out)
+	}
+	// No file of the home of the test, the store among them, holds either
+	// password.
+	home := filepath.Dir(w.repo)
+	var databases []string
+	err := filepath.WalkDir(home, func(p string, d os.DirEntry, err error) error {
 		if err != nil || !d.Type().IsRegular() {
 			return err
 		}
 		data, err := os.ReadFile(p)
-		if err == nil && (strings.Contains(string(data), password) || strings.Contains(string(data), wrong)) {
-			t.Errorf("%s holds the password", p)
+		if err != nil {
+			return err
 		}
-		return err
+		if d.Name() == storeloc.DatabaseFile && strings.HasPrefix(string(data), "SQLite format 3") {
+			databases = append(databases, p)
+		}
+		if strings.Contains(string(data), password) || strings.Contains(string(data), wrong) {
+			t.Errorf("%s holds a password", p)
+		}
+		return nil
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if len(databases) != 1 {
+		t.Errorf("stores under %s = %q, want the one of the workspace", home, databases)
 	}
 }
 
