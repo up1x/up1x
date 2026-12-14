@@ -38,24 +38,24 @@ func additionalData(uid, key string) []byte {
 	return []byte(uid + "\x00" + key)
 }
 
-// seal encrypts value for key of the Secret with the UID uid.
-func seal(aead cipher.AEAD, uid, key string, value []byte) ([]byte, error) {
+// seal encrypts value, bound to the additional data aad.
+func seal(aead cipher.AEAD, aad, value []byte) ([]byte, error) {
 	nonce := make([]byte, aead.NonceSize())
 	if _, err := rand.Read(nonce); err != nil {
 		return nil, fmt.Errorf("make a nonce: %w", err)
 	}
 	out := make([]byte, 0, 1+len(nonce)+len(value)+aead.Overhead())
 	out = append(append(out, sealVersion), nonce...)
-	return aead.Seal(out, nonce, value, additionalData(uid, key)), nil
+	return aead.Seal(out, nonce, value, aad), nil
 }
 
-// open decrypts sealed, the value of key of the Secret with the UID uid.
-func open(aead cipher.AEAD, uid, key string, sealed []byte) ([]byte, error) {
+// open decrypts sealed, which was sealed bound to aad.
+func open(aead cipher.AEAD, aad, sealed []byte) ([]byte, error) {
 	n := aead.NonceSize()
 	if len(sealed) < 1+n+aead.Overhead() || sealed[0] != sealVersion {
 		return nil, errOpen
 	}
-	value, err := aead.Open(nil, sealed[1:1+n], sealed[1+n:], additionalData(uid, key))
+	value, err := aead.Open(nil, sealed[1:1+n], sealed[1+n:], aad)
 	if err != nil {
 		return nil, errOpen
 	}

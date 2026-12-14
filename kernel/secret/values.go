@@ -97,7 +97,7 @@ func (v *Values) Set(ctx context.Context, r SetRequest) error {
 			return err
 		}
 		uid := rec.Object.Metadata.UID
-		sealed, err := seal(aead, uid, r.Key, r.Value.Bytes())
+		sealed, err := seal(aead, additionalData(uid, r.Key), r.Value.Bytes())
 		if err != nil {
 			return fmt.Errorf("seal the value of Secret %s: %w", r.Secret.Name, err)
 		}
@@ -158,7 +158,7 @@ func (v *Values) Read(ctx context.Context, secret object.Key, key string) (Value
 	if err != nil {
 		return Value{}, err
 	}
-	b, err := open(aead, uid, key, sealed)
+	b, err := open(aead, additionalData(uid, key), sealed)
 	if err != nil {
 		return Value{}, fmt.Errorf("open key %s of Secret %s: %w", key, secret.Name, err)
 	}
@@ -290,7 +290,7 @@ func (v *Values) Sealer(ctx context.Context) (*Sealer, error) {
 // Put seals value and writes it within tx as the value of key of the
 // Secret with the UID uid, replacing the one there.
 func (s *Sealer) Put(ctx context.Context, tx *store.Tx, uid, key string, value Value) error {
-	sealed, err := seal(s.aead, uid, key, value.Bytes())
+	sealed, err := seal(s.aead, additionalData(uid, key), value.Bytes())
 	if err != nil {
 		return fmt.Errorf("seal a value of secret %s: %w", uid, err)
 	}
