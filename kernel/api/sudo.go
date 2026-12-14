@@ -43,6 +43,7 @@ func (s *Server) sudoRules(ctx context.Context) (SudoRules, error) {
 	for _, a := range found {
 		sa := SudoAction{Target: a.Target, Action: a.Action, Place: a.Place, Reason: a.Why}
 		if a.Why == "" {
+			// A local kernel runs as its one user, the owner, whose id this is.
 			rule, err := sudoers.Rule(s.Owner, os.Getuid(), a.Argv)
 			if err == nil {
 				err = sudoers.CheckProgram(a.Argv[0])
