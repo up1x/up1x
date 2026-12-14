@@ -249,6 +249,9 @@ func (iv *Invoker) writeStatus(ctx context.Context, inst *plugin.Instance, p plu
 		if err != nil {
 			return err
 		}
+		if err := checkGivenRefs(k, rec, held.given); err != nil {
+			return err
+		}
 		if err := keepSecrets(ctx, tx, held.sealer, rec.Object, "/status/outputs", "", held.held); err != nil {
 			return err
 		}

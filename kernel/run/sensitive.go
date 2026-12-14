@@ -7,8 +7,10 @@ import (
 	"encoding/json/jsontext"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
+	"github.com/up1x/up1x/kernel/catalog"
 	"github.com/up1x/up1x/kernel/jcs"
 	"github.com/up1x/up1x/kernel/kinds"
 	"github.com/up1x/up1x/kernel/object"
@@ -134,6 +136,8 @@ type heldOutputs struct {
 	// refs are the pointers of the sensitive outputs, which hold
 	// references to Secrets whatever the schema types them as.
 	refs []string
+	// given are the references the plugin gave itself.
+	given []givenRef
 	// sealer writes the held values; err is why there is none.
 	sealer *secret.Sealer
 	err    error
@@ -153,7 +157,7 @@ func (iv *Invoker) holdOutputs(ctx context.Context, s *schema.Schema, kind, name
 	if err != nil {
 		return outputs, heldOutputs{err: err}
 	}
-	h := heldOutputs{held: held, refs: refs}
+	h := heldOutputs{held: held, refs: refs, given: givenRefs(s.Root(), outputs)}
 	for _, v := range held {
 		masker.Add(string(v.value.Bytes()))
 	}
@@ -342,4 +346,54 @@ func blankSensitive(n schema.Node, m map[string]any) map[string]any {
 	}
 	o, _ := out.(map[string]any)
 	return o
+}
+
+// givenRef is a reference to a Secret that a plugin gave for the sensitive
+// output at ptr.
+type givenRef struct {
+	ptr, secret, key string
+}
+
+// givenRefs returns the references to Secrets among the sensitive values
+// of v, which the schema node n describes.
+func givenRefs(n schema.Node, v map[string]any) []givenRef {
+	var out []givenRef
+	_, _ = render.ReplaceSensitive(n, v, func(ptr string, v any) (any, error) {
+		if render.IsSecretRef(v) {
+			m, _ := v.(map[string]any)
+			s, _ := m["secret"].(string)
+			k, _ := m["key"].(string)
+			out = append(out, givenRef{ptr: ptr, secret: s, key: k})
+		}
+		return v, nil
+	})
+	return out
+}
+
+// checkGivenRefs refuses a reference a plugin gave for a sensitive output
+// of the object rec, of the kind k, unless it names the Secret the kernel
+// keeps for that output, or a key of a Secret that the effective spec of
+// the object refers to already (not as the password of a privilege). Any
+// other reference would let whatever renders from the output, and the
+// Runs of the objects that refer to it, resolve a Secret that nobody gave
+// them.
+func checkGivenRefs(k *catalog.Kind, rec store.Record, given []givenRef) error {
+	if len(given) == 0 {
+		return nil
+	}
+	held := render.SecretRefs(k, rec.Effective)
+	for _, g := range given {
+		if g.key == kinds.DefaultSecretKey && g.secret == SensitiveSecretName(rec.Object.Kind, rec.Object.Metadata.Name, g.ptr) {
+			continue
+		}
+		if slices.ContainsFunc(held, func(r render.SecretRef) bool {
+			return !r.Privilege && r.Secret == g.secret && r.Key == g.key
+		}) {
+			continue
+		}
+		return errorf(CodeInvalidInput, ReasonInvalidOutput,
+			"output %s refers to key %s of Secret %s, which %s %s does not refer to and the kernel does not keep for it",
+			g.ptr, g.key, g.secret, rec.Object.Kind, rec.Object.Metadata.Name)
+	}
+	return nil
 }

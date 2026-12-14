@@ -725,6 +725,9 @@ func (iv *Invoker) succeed(ctx context.Context, tx *store.Tx, c *Created, tg tar
 	}
 	err := checkOutputs(res.Outputs, tg.kind.Outputs(c.Spec.Action), held.refs)
 	if err == nil {
+		err = checkGivenRefs(tg.kind, tg.rec, held.given)
+	}
+	if err == nil {
 		err = keepSecrets(ctx, tx, held.sealer, tg.rec.Object, "/outputs", "", held.held)
 		if _, ok := errors.AsType[*Error](err); !ok && err != nil {
 			// Invoke records the outcome as unknown in a transaction of

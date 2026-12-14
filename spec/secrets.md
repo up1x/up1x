@@ -66,9 +66,13 @@ that gave it. Only the kernel writes its value: `api/setSecretValue` and
   object: the kind in lower case, the name of the object, and the tokens
   of the JSON Pointer of the output within the outputs joined by `-`. The
   output then holds the reference `{secret, key: value}`, whatever type
-  the schema gives it, and later writes replace the value. A plugin that
-  gives a reference for the output is taken at its word; null and the
-  empty string stay as they are. A literal that is not a string is kept
+  the schema gives it, and later writes replace the value. A plugin may
+  give a reference for the output instead, but only to that Secret or to
+  a key of a Secret that the effective spec of the object refers to (not
+  through a field marked `x-up1x-privilege-secret`); any other reference
+  is refused as `InvalidOutput`, so that nothing that renders from the
+  output resolves a Secret nobody gave it. Null and the empty string stay
+  as they are. A literal that is not a string is kept
   as its canonical JSON (RFC 8785). When a Secret of that name exists
   and does not go with the same object, the outputs are refused
   (`SecretNameTaken`, a Run fails with `InvalidOutput`).

@@ -44,7 +44,10 @@ spec:
       served: true
       storage: true
       schema:
-        spec: { type: object }
+        spec:
+          type: object
+          properties:
+            key: { type: object, x-up1x-ref: { kind: up1x.dev/Secret } }
         status:
           type: object
           properties:
@@ -72,8 +75,7 @@ spec:
 
 // sensitiveEnv runs Widgets with the Secrets the kernel keeps.
 type sensitiveEnv struct {
-	*invokeEnv
-	values *secret.Values
+	*secretEnv
 }
 
 func newSensitiveEnv(t *testing.T) *sensitiveEnv {
@@ -87,7 +89,7 @@ func newSensitiveEnv(t *testing.T) *sensitiveEnv {
 			return values
 		},
 	})
-	return &sensitiveEnv{invokeEnv: e, values: values}
+	return &sensitiveEnv{secretEnv: &secretEnv{invokeEnv: e, values: values, dir: dir}}
 }
 
 func (e *sensitiveEnv) sealer() *secret.Sealer {
@@ -250,16 +252,51 @@ func TestASensitiveOutputIsKeptInASecretOfItsObject(t *testing.T) {
 	e.wantNoSecret(want)
 }
 
-func TestASensitiveOutputAlreadyAReferenceIsKeptAsItIs(t *testing.T) {
+func TestAReferenceAPluginGivesForASensitiveOutputMustBeOneTheObjectHolds(t *testing.T) {
 	t.Parallel()
 	e := newSensitiveEnv(t)
-	w := e.object("Widget", "w")
-	c := e.invoke(e.start(w, "run", map[string]any{"outputs": map[string]any{"token": ref("mine", "value")}}))
-	wantPhase(t, c, kinds.PhaseSucceeded, "")
-	if got := c.Status.Outputs["token"]; !jsonEqual(got, ref("mine", "value")) {
-		t.Errorf("outputs.token = %v, want the reference the plugin gave", got)
+	e.secret("deploy-key", map[string]any{}, "value", "deploy-key-value-1")
+	w := e.objectSpec("Widget", "w", map[string]any{"key": ref("deploy-key", "value")})
+	own := run.SensitiveSecretName("Widget", "w", "/token")
+	for _, given := range []map[string]any{ref("deploy-key", "value"), ref(own, "value")} {
+		c := e.invoke(e.start(w, "run", map[string]any{"outputs": map[string]any{"token": given}}))
+		wantPhase(t, c, kinds.PhaseSucceeded, "")
+		if got := c.Status.Outputs["token"]; !jsonEqual(got, given) {
+			t.Errorf("outputs.token = %v, want the reference the plugin gave", got)
+		}
 	}
-	e.wantNoSecret(run.SensitiveSecretName("Widget", "w", "/token"))
+	e.wantNoSecret(own)
+	// A reference to a Secret the Widget does not hold is refused: what
+	// renders from the output would resolve a Secret nobody gave it.
+	c := e.invoke(e.start(w, "run", map[string]any{"outputs": map[string]any{"token": ref("prod-root", "value")}}))
+	wantPhase(t, c, kinds.PhaseFailed, run.ReasonInvalidOutput)
+	c = e.invoke(e.start(w, "run", map[string]any{"do": "status", "status": map[string]any{"outputs": map[string]any{"password": ref("prod-root", "value")}}}))
+	wantPhase(t, c, kinds.PhaseFailed, run.ReasonInvalidOutput)
+	if outputs, _ := e.record(w.Object.Key()).Object.Status["outputs"].(map[string]any); outputs["password"] != nil {
+		t.Errorf("status.outputs.password = %v, want nothing written", outputs["password"])
+	}
+}
+
+func TestAReferenceInTheStatusOfAnObjectResolvesNothing(t *testing.T) {
+	t.Parallel()
+	e := newSensitiveEnv(t)
+	e.secret("prod-root", map[string]any{}, "value", "prod-root-value-1")
+	w := e.object("Widget", "w")
+	// Whatever reaches the status, a Run resolves only what the effective
+	// specs hold.
+	err := e.store.Tx(t.Context(), func(tx *store.Tx) error {
+		rec, err := tx.Get(t.Context(), w.Object.Key())
+		if err != nil {
+			return err
+		}
+		rec.Object.Status = map[string]any{"outputs": map[string]any{"password": ref("prod-root", "value")}}
+		_, err = tx.Update(t.Context(), rec, nil)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantRefused(t, e.resolve(e.record(w.Object.Key()), ref("prod-root", "value")), jsonrpc.CodeDenied, run.ReasonSecretNotReferenced)
 }
 
 func TestASensitiveStatusOutputIsKeptInASecret(t *testing.T) {
