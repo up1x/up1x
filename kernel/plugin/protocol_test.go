@@ -18,18 +18,21 @@ const protocolDir = "../../spec/protocol"
 
 // payloads maps each schema of spec/protocol to the Go type of its payload.
 var payloads = map[string]func() any{
-	"initialize.params":    func() any { return new(plugin.InitializeParams) },
-	"initialize.result":    func() any { return new(plugin.InitializeResult) },
-	"action-invoke.params": func() any { return new(plugin.InvokeParams) },
-	"action-invoke.result": func() any { return new(plugin.InvokeResult) },
-	"action-dryRun.params": func() any { return new(plugin.InvokeParams) },
-	"action-cancel.params": func() any { return new(plugin.CancelParams) },
-	"empty":                func() any { return new(plugin.Empty) },
-	"run-log.params":       func() any { return new(plugin.LogParams) },
-	"run-progress.params":  func() any { return new(plugin.ProgressParams) },
-	"object-status.params": func() any { return new(plugin.StatusParams) },
-	"object-status.result": func() any { return new(plugin.StatusResult) },
-	"error-data":           nil, // jsonrpc.ErrorData, checked by its package
+	"initialize.params":     func() any { return new(plugin.InitializeParams) },
+	"initialize.result":     func() any { return new(plugin.InitializeResult) },
+	"action-invoke.params":  func() any { return new(plugin.InvokeParams) },
+	"action-invoke.result":  func() any { return new(plugin.InvokeResult) },
+	"action-dryRun.params":  func() any { return new(plugin.InvokeParams) },
+	"action-cancel.params":  func() any { return new(plugin.CancelParams) },
+	"empty":                 func() any { return new(plugin.Empty) },
+	"run-log.params":        func() any { return new(plugin.LogParams) },
+	"run-progress.params":   func() any { return new(plugin.ProgressParams) },
+	"object-status.params":  func() any { return new(plugin.StatusParams) },
+	"object-status.result":  func() any { return new(plugin.StatusResult) },
+	"secret-resolve.params": func() any { return new(plugin.SecretResolveParams) },
+	"secret-resolve.result": func() any { return new(plugin.SecretResolveResult) },
+	"secret-mask.params":    func() any { return new(plugin.SecretMaskParams) },
+	"error-data":            nil, // jsonrpc.ErrorData, checked by its package
 }
 
 func compile(t *testing.T, name string) *schema.Schema {

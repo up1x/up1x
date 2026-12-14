@@ -7,10 +7,13 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/up1x/up1x/kernel/jsonrpc"
+	"github.com/up1x/up1x/kernel/kinds"
 	"github.com/up1x/up1x/kernel/object"
 	"github.com/up1x/up1x/kernel/plugin"
+	"github.com/up1x/up1x/kernel/secret"
 	"github.com/up1x/up1x/kernel/store"
 	"github.com/up1x/up1x/kernel/value"
 )
@@ -49,6 +52,7 @@ func (iv *Invoker) Handle(ctx context.Context, method string, params jsontext.Va
 		if err != nil {
 			return nil, err
 		}
+		p.Message = b.masker.String(p.Message)
 		b.mu.Lock()
 		b.progress = p
 		b.mu.Unlock()
@@ -60,6 +64,18 @@ func (iv *Invoker) Handle(ctx context.Context, method string, params jsontext.Va
 			return nil, err
 		}
 		return iv.writeStatus(ctx, inst, p)
+	case plugin.MethodSecretResolve:
+		var p plugin.SecretResolveParams
+		if err := decodeParams(params, &p); err != nil {
+			return nil, err
+		}
+		return iv.resolveSecret(ctx, inst, p)
+	case plugin.MethodSecretMask:
+		var p plugin.SecretMaskParams
+		if err := decodeParams(params, &p); err != nil {
+			return nil, err
+		}
+		return iv.maskSecrets(inst, p)
 	}
 	return nil, jsonrpc.NewError(jsonrpc.CodeMethodNotFound, "NotSupported", "method "+method+" is not supported yet")
 }
@@ -90,12 +106,79 @@ func (iv *Invoker) log(ctx context.Context, inst *plugin.Instance, p plugin.LogP
 	if p.Stream != "stdout" && p.Stream != "stderr" {
 		return jsonrpc.NewError(jsonrpc.CodeInvalidParams, "InvalidParams", "stream is stdout or stderr, not "+p.Stream)
 	}
-	if b.logs == "ephemeral" {
-		iv.opts.Follow(b.run, p.Stream, p.Data)
+	return iv.writeLog(ctx, b, p.Stream, b.complete(p.Stream, p.Data))
+}
+
+// maxPartialLine is how much of a line without its end the kernel holds
+// back before it masks and writes it all the same.
+const maxPartialLine = 64 << 10
+
+// complete returns the part of the log of stream, data with what came
+// before it, that may be masked and written now: whole lines that end
+// before the last bytes a secret could still be cut in, as long as no
+// secret spans the cut. The rest waits for more, so that a secret is
+// masked even when the plugin sends it in pieces, across lines or not.
+// A line that grows past maxPartialLine is cut anyway, never inside a
+// secret.
+func (b *binding) complete(stream, data string) string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	text := b.partial[stream] + data
+	limit := len(text) - b.masker.Hold()
+	end := lineEnd(text, limit)
+	for end > 0 {
+		c := b.masker.Cut(text, end)
+		if c == end {
+			break
+		}
+		end = lineEnd(text, c)
+	}
+	if len(text)-end > maxPartialLine {
+		end = b.masker.Cut(text, limit)
+	}
+	if b.partial == nil {
+		b.partial = map[string]string{}
+	}
+	b.partial[stream] = text[end:]
+	return text[:end]
+}
+
+// lineEnd returns where the last line of text that ends before limit
+// ends, or 0.
+func lineEnd(text string, limit int) int {
+	if limit <= 0 {
+		return 0
+	}
+	return strings.LastIndexByte(text[:min(limit, len(text))], '\n') + 1
+}
+
+// flushLog writes what the log of b holds back without a line end, once
+// the invoke ended.
+func (iv *Invoker) flushLog(ctx context.Context, b *binding) {
+	b.mu.Lock()
+	partial := b.partial
+	b.partial = nil
+	b.mu.Unlock()
+	for _, stream := range []string{"stdout", "stderr"} {
+		// The invoke ended: a log that cannot be written now is lost, as
+		// a run/log notification that fails is.
+		_ = iv.writeLog(ctx, b, stream, partial[stream])
+	}
+}
+
+// writeLog masks text and adds it to the log of b, or gives it to the
+// followers of an ephemeral Run.
+func (iv *Invoker) writeLog(ctx context.Context, b *binding, stream, text string) error {
+	if text == "" {
+		return nil
+	}
+	text = b.masker.Text(text)
+	if b.logs == kinds.LogsEphemeral {
+		iv.opts.Follow(b.run, stream, text)
 		return nil
 	}
 	return iv.opts.Store.Tx(ctx, func(tx *store.Tx) error {
-		_, err := tx.AppendLog(ctx, b.runUID, p.Stream, []byte(p.Data))
+		_, err := tx.AppendLog(ctx, b.runUID, stream, []byte(text))
 		return err
 	})
 }
@@ -103,10 +186,13 @@ func (iv *Invoker) log(ctx context.Context, inst *plugin.Instance, p plugin.LogP
 // writeStatus writes the status a plugin wants for an object of a kind it
 // owns, keeping what the kernel owns.
 func (iv *Invoker) writeStatus(ctx context.Context, inst *plugin.Instance, p plugin.StatusParams) (any, error) {
+	var masker *secret.Masker
 	if p.RunToken != "" {
-		if _, err := iv.binding(inst, p.RunToken); err != nil {
+		b, err := iv.binding(inst, p.RunToken)
+		if err != nil {
 			return nil, err
 		}
+		masker = b.masker
 	}
 	cat := iv.catalog.Load()
 	if cat == nil {
@@ -132,7 +218,7 @@ func (iv *Invoker) writeStatus(ctx context.Context, inst *plugin.Instance, p plu
 		if err != nil {
 			return err
 		}
-		rec.Object.Status = mergeStatus(rec.Object.Status, p.Status)
+		rec.Object.Status = mergeStatus(rec.Object.Status, masker.Map(p.Status))
 		if out, err = tx.Update(ctx, rec, nil); err != nil {
 			return err
 		}

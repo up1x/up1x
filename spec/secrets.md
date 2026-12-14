@@ -27,6 +27,48 @@ agent may write values; the entry names the agent.
 
 Values go with their Secret: deleting the Secret deletes them.
 
+## Resolving a value
+
+Only the plugin of a Run gets a value, with `secret/resolve`, and only of
+a key that the target of the Run or an object it refers to directly
+refers to ([`protocol/README.md`](protocol/README.md)). Each call, given
+or refused, is recorded in the audit log without the value.
+
+## Masking
+
+Each Run has one mask: the values its plugin resolved, and the values it
+added with `secret/mask`, such as a token made from a password. The mask
+lasts as long as the Run may be invoked again. Before the kernel writes
+or passes on what the Run produced, it replaces each masked value with
+the marker `***`. The mask goes once the Run has ended, however it
+ended. That covers its log (also when the action's logs are
+`ephemeral` and only go to clients that follow the Run), its progress,
+its outputs, its plan and any error of its dry run, the statuses its
+plugin writes with `object/status`, the message, reason and details of
+its error, and what its audit entries hold of them.
+
+Masking works on strings as decoded from JSON, never on the names of
+members, which stay as they are. In each string a masked value is found
+as it is, in standard and URL base64 with and without padding,
+percent-encoded (as a query and as a path, with upper or lower case hex
+digits), and escaped as in a JSON string, also with every character
+beyond ASCII written `\uXXXX` in upper or lower case hex digits. Where
+several forms start at the same place, the longest is replaced.
+
+A log is masked line by line as it arrives, so a value sent in pieces,
+over several lines or not, is masked as well. The kernel writes a line
+once its line end has arrived and the end of the log after it is at
+least as long as the longest masked form, and never cuts the log inside
+a masked value. A line that grows past 64 KiB is written without waiting
+for its end, cut where no masked value spans the cut. What is left is
+written when the invoke ends.
+
+A value shorter than 6 characters is masked only where a whole string,
+or a whole line of a log, is that value, so that it does not mask pieces
+of words. When a value is written the store records whether it is that
+short, and nothing else about it; `up1x doctor` warns of each such
+Secret and key, never showing the value.
+
 ## Encryption
 
 Each value is encrypted with AES-256-GCM under the key of the store, with

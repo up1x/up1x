@@ -22,7 +22,7 @@ func secretRecord(name string) store.Record {
 func setSealed(t *testing.T, s *store.Store, uid, key string, sealed []byte) error {
 	t.Helper()
 	return s.Tx(t.Context(), func(tx *store.Tx) error {
-		return tx.SetSealedSecretValue(t.Context(), uid, key, sealed)
+		return tx.SetSealedSecretValue(t.Context(), uid, key, sealed, false)
 	})
 }
 
@@ -95,5 +95,35 @@ func TestSecretKeyPlaceIsRecorded(t *testing.T) {
 	}
 	if place, err := s.SecretKeyPlace(t.Context()); err != nil || place != "keyring" {
 		t.Errorf("SecretKeyPlace = %q, %v; want keyring", place, err)
+	}
+}
+
+func TestTheStoreKnowsOnlyWhetherAValueIsShort(t *testing.T) {
+	t.Parallel()
+	s := newStore(t, nil)
+	pin := create(t, s, secretRecord("pin"), alice).Object.Metadata.UID
+	token := create(t, s, secretRecord("token"), alice).Object.Metadata.UID
+	write := func(uid string, short bool) {
+		t.Helper()
+		err := s.Tx(t.Context(), func(tx *store.Tx) error {
+			return tx.SetSealedSecretValue(t.Context(), uid, "value", []byte("sealed"), short)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(pin, true)
+	write(token, false)
+	got, err := s.ShortSecretValues(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []store.ShortSecretValue{{Namespace: object.DefaultNamespace, Secret: "pin", Key: "value"}}
+	if len(got) != 1 || got[0] != want[0] {
+		t.Errorf("ShortSecretValues = %v, want %v", got, want)
+	}
+	write(pin, false)
+	if got, err := s.ShortSecretValues(t.Context()); err != nil || len(got) != 0 {
+		t.Errorf("ShortSecretValues after a long value = %v, %v", got, err)
 	}
 }

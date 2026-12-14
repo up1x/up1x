@@ -42,8 +42,9 @@ func (s *Store) SetSecretKeyPlace(ctx context.Context, place string) error {
 // SetSealedSecretValue writes sealed as the value of key of the Secret
 // with the UID uid, replacing the one there. The value must already be
 // sealed with a key the store does not hold; the store never sees a value
-// in the clear.
-func (t *Tx) SetSealedSecretValue(ctx context.Context, uid, key string, sealed []byte) error {
+// in the clear. short records whether the value is too short to be masked
+// inside other text, the only thing the store knows about it.
+func (t *Tx) SetSealedSecretValue(ctx context.Context, uid, key string, sealed []byte, short bool) error {
 	if key == "" || len(sealed) == 0 {
 		return fmt.Errorf("set a value of secret %s: key and sealed value are both needed: %w", uid, ErrInvalid)
 	}
@@ -59,9 +60,9 @@ func (t *Tx) SetSealedSecretValue(ctx context.Context, uid, key string, sealed [
 		return fmt.Errorf("set a value of %s %s: only a Secret has values: %w", kind, uid, ErrInvalid)
 	}
 	if _, err := t.tx.ExecContext(ctx,
-		`INSERT INTO secret_values (secret, key, sealed) VALUES (?, ?, ?)
-		ON CONFLICT (secret, key) DO UPDATE SET sealed = excluded.sealed`,
-		uid, key, sealed); err != nil {
+		`INSERT INTO secret_values (secret, key, sealed, short) VALUES (?, ?, ?, ?)
+		ON CONFLICT (secret, key) DO UPDATE SET sealed = excluded.sealed, short = excluded.short`,
+		uid, key, sealed, short); err != nil {
 		return fmt.Errorf("set a value of secret %s: %w", uid, err)
 	}
 	return nil
@@ -94,4 +95,35 @@ func (s *Store) HasSecretValues(ctx context.Context) (bool, error) {
 		return false, fmt.Errorf("look for values of secrets: %w", err)
 	}
 	return has, nil
+}
+
+// ShortSecretValue names a value of a Secret that is too short to be
+// masked inside other text.
+type ShortSecretValue struct {
+	Namespace string
+	Secret    string
+	Key       string
+}
+
+// ShortSecretValues returns the values of Secrets written as short, in the
+// order of their Secrets and keys.
+func (s *Store) ShortSecretValues(ctx context.Context) ([]ShortSecretValue, error) {
+	var out []ShortSecretValue
+	err := s.view(ctx, func(tx *sql.Tx) error {
+		return eachRow(ctx, tx,
+			`SELECT o.namespace, o.name, v.key FROM secret_values v JOIN objects o ON o.uid = v.secret
+			WHERE v.short ORDER BY o.namespace, o.name, v.key`, nil,
+			func(rows *sql.Rows) error {
+				var v ShortSecretValue
+				if err := rows.Scan(&v.Namespace, &v.Secret, &v.Key); err != nil {
+					return err
+				}
+				out = append(out, v)
+				return nil
+			})
+	})
+	if err != nil {
+		return nil, fmt.Errorf("look for short values of secrets: %w", err)
+	}
+	return out, nil
 }

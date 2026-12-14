@@ -163,6 +163,8 @@ func TestSchemaAnnotations(t *testing.T) {
 		{"flag that is not a bool", "{ a: { type: string, x-up1x-sensitive: yes } }", "{}", "x-up1x-sensitive is true or false"},
 		{"scope without a reference", "{ host: { type: string, x-up1x-privilege-scope: true } }", "{}", "marks a field that refers to an object"},
 		{"secret flag on another reference", "{ host: { type: string, x-up1x-ref: { kind: web.example.com/WebApp }, x-up1x-privilege-secret: true } }", "{}", "marks a reference to a Secret"},
+		{"secret flag on the object around the reference", "{ become: { type: object, x-up1x-privilege-secret: true, properties: { password: { type: object, x-up1x-ref: { kind: up1x.dev/Secret } } } } }", "{}", "marks a reference to a Secret"},
+		{"secret flag through allOf", "{ password: { allOf: [{ $ref: '#/properties/key' }], x-up1x-privilege-secret: true }, key: { type: object, x-up1x-ref: { kind: up1x.dev/Secret } } }", "{}", ""},
 		{"reference to a missing kind", "{ org: { type: string, x-up1x-ref: { kind: web.example.com/Org } } }", "{}", `no installed kind is named "web.example.com/Org"`},
 		{"reference without a group", "{ org: { type: string, x-up1x-ref: { kind: WebApp } } }", "{}", "x-up1x-ref is {kind: <group>/<Kind>}"},
 		{"reference with both", "{ org: { x-up1x-ref: { kind: web.example.com/WebApp, interface: notify.example.com/v1 } } }", "{}", "exactly one of kind and interface"},

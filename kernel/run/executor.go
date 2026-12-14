@@ -312,6 +312,9 @@ func (x *Executor) Sweep(ctx context.Context) {
 			x.lastPrune = now
 		}
 	}
+	if err := x.opts.Invoker.SweepMaskers(ctx); err != nil && ctx.Err() == nil {
+		x.opts.Logger.ErrorContext(ctx, "sweep masks", "err", err)
+	}
 	x.mu.Lock()
 	ended := slices.Sorted(maps.Keys(x.unsettled))
 	x.mu.Unlock()
@@ -345,6 +348,7 @@ func (x *Executor) see(c Created, now time.Time) {
 	if c.Status.Phase.Final() {
 		delete(x.active, name)
 		delete(x.notBefore, name)
+		x.opts.Invoker.forgetMasker(name)
 		if c.Unsettled() {
 			x.unsettled[name] = true
 		}

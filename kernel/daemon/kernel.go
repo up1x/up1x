@@ -49,6 +49,9 @@ type Status struct {
 	// LoginShell is false when the PATH of the user's login shell could not
 	// be read and the kernel's own PATH stands in for it.
 	LoginShell bool `json:"loginShell"`
+	// ShortSecrets names the values of Secrets, as <secret>/<key>, that
+	// are too short to be masked inside other text.
+	ShortSecrets []string `json:"shortSecrets,omitzero"`
 }
 
 // Options configure Run.
@@ -79,6 +82,7 @@ type Kernel struct {
 	plugins   *plugin.Manager
 	invoker   *run.Invoker
 	executor  *run.Executor
+	secrets   *secret.Values
 	owner     string
 	host      bool
 	installed atomic.Pointer[apply.Installed]
@@ -175,8 +179,10 @@ func Run(ctx context.Context, opts Options) (err error) {
 		}),
 		Logger: opts.Logger,
 	})
+	secrets := secret.New(secret.Options{Store: s, Dir: loc.Dir, Keyring: opts.Keyring, Logger: opts.Logger})
+	k.secrets = secrets
 	k.invoker = run.NewInvoker(run.InvokerOptions{
-		Store: s, Plugins: k.plugins, Workspace: loc.Workspace,
+		Store: s, Plugins: k.plugins, Workspace: loc.Workspace, Secrets: secrets,
 		OutsideRun: k.outputsChanged, Submit: func(name string) { k.executor.Submit(name) },
 	})
 	k.executor = run.NewExecutor(run.ExecutorOptions{
@@ -185,7 +191,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 	k.api = &api.Server{
 		Store: s, Workspace: k.ws, Executor: k.executor, Owner: owner,
 		Installed: k.current, Install: k.Applied,
-		Secrets: secret.New(secret.Options{Store: s, Dir: loc.Dir, Keyring: opts.Keyring, Logger: opts.Logger}),
+		Secrets: secrets,
 	}
 	if in != nil {
 		k.install(in)
@@ -310,14 +316,18 @@ func (k *Kernel) serveConn(ctx context.Context, c net.Conn) {
 	}
 }
 
-func (k *Kernel) handle(_ context.Context, method string, _ jsontext.Value) (any, error) {
+func (k *Kernel) handle(ctx context.Context, method string, _ jsontext.Value) (any, error) {
 	switch method {
 	case MethodStatus:
+		short, err := k.secrets.ShortValues(ctx)
+		if err != nil {
+			return nil, err
+		}
 		k.mu.Lock()
 		defer k.mu.Unlock()
 		return Status{
 			Version: k.opts.Version, PID: os.Getpid(), Workspace: k.loc.Workspace,
-			NotLoaded: k.notLoaded, LoginShell: k.host,
+			NotLoaded: k.notLoaded, LoginShell: k.host, ShortSecrets: short,
 		}, nil
 	case MethodShutdown:
 		k.mu.Lock()

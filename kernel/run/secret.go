@@ -1,0 +1,299 @@
+package run
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/up1x/up1x/kernel/catalog"
+	"github.com/up1x/up1x/kernel/jsonrpc"
+	"github.com/up1x/up1x/kernel/kinds"
+	"github.com/up1x/up1x/kernel/object"
+	"github.com/up1x/up1x/kernel/plugin"
+	"github.com/up1x/up1x/kernel/render"
+	"github.com/up1x/up1x/kernel/secret"
+	"github.com/up1x/up1x/kernel/store"
+)
+
+// SecretValues opens the values of Secrets. *secret.Values is one.
+type SecretValues interface {
+	Read(ctx context.Context, secret object.Key, key string) (secret.Value, error)
+}
+
+// The reasons with which secret/resolve refuses.
+const (
+	// ReasonSecretNotReferenced: neither the target of the Run nor an
+	// object it refers to directly holds the reference.
+	ReasonSecretNotReferenced = "SecretNotReferenced"
+	// ReasonPrivilegeSecret: the reference is held only by a field marked
+	// x-up1x-privilege-secret, which no Run can resolve yet.
+	ReasonPrivilegeSecret = "PrivilegeSecret"
+	// ReasonSecretNotFound: no Secret has the name of the reference.
+	ReasonSecretNotFound = "SecretNotFound"
+	// ReasonSecretKeyNotDeclared: the Secret does not declare the key.
+	ReasonSecretKeyNotDeclared = "SecretKeyNotDeclared"
+	// ReasonSecretValueNotSet: the Secret has no value for the key yet.
+	ReasonSecretValueNotSet = "SecretValueNotSet"
+	// ReasonSecretSourceNotSupported: the Secret takes its value from a
+	// secret source, which cannot be resolved yet.
+	ReasonSecretSourceNotSupported = "SecretSourceNotSupported"
+	// ReasonSecretKeyUnavailable: the key of the store cannot be read.
+	ReasonSecretKeyUnavailable = "SecretKeyUnavailable"
+)
+
+// secretFound is where a reference to the key of a Secret was found.
+type secretFound struct {
+	// via and viaField are the object that the target refers to and holds
+	// the reference, and the field of the target that refers to it; via is
+	// nil when the target holds the reference itself.
+	via      *store.AuditTarget
+	viaField string
+	field    string
+}
+
+// resolveSecret answers secret/resolve: the value of a key of a Secret that
+// the target of the Run, or an object the target refers to directly,
+// refers to. Every call is recorded in the audit log, without the value.
+// The Run masks the value from then on.
+func (iv *Invoker) resolveSecret(ctx context.Context, inst *plugin.Instance, p plugin.SecretResolveParams) (any, error) {
+	b, err := iv.binding(inst, p.RunToken)
+	if err != nil {
+		return nil, err
+	}
+	if p.Secret == "" || p.Key == "" {
+		return nil, jsonrpc.NewError(jsonrpc.CodeInvalidParams, "InvalidParams", "secret/resolve names a reference {secret, key}")
+	}
+	c, found, refused, err := iv.findSecretRef(ctx, b, p.Secret, p.Key)
+	if err != nil {
+		return nil, err
+	}
+	var val secret.Value
+	if refused == nil {
+		val, refused = iv.readSecret(ctx, p.Secret, p.Key)
+	}
+	entry := c.auditEntry()
+	entry.Phase, entry.Reason = "", ""
+	entry.SecretResolve = &store.AuditSecretResolve{
+		Secret: p.Secret, Key: p.Key,
+		Via: found.via, ViaField: found.viaField, Field: found.field,
+	}
+	if refused != nil {
+		entry.SecretResolve.Refused = refused.Data.Reason
+	}
+	err = iv.opts.Store.Tx(ctx, func(tx *store.Tx) error {
+		_, err := tx.AppendAudit(ctx, entry)
+		return err
+	})
+	if err != nil {
+		// A value whose use cannot be recorded is not given.
+		return nil, fmt.Errorf("record secret/resolve of run %s: %w", b.run, err)
+	}
+	if refused != nil {
+		return nil, refused
+	}
+	b.masker.Add(string(val.Bytes()))
+	return plugin.SecretResolveResult{Value: string(val.Bytes())}, nil
+}
+
+// findSecretRef looks for the reference {name, key} in the effective spec
+// of the target of the Run of b, as the invoke sent it, and then in the
+// effective specs of the objects the target refers to directly through
+// fields with x-up1x-ref, slots included. The references these objects
+// hold to further objects are not followed. It returns the Run, where the
+// reference was found, and the error to refuse with when it may not be
+// resolved.
+func (iv *Invoker) findSecretRef(ctx context.Context, b *binding, name, key string) (Created, secretFound, *jsonrpc.Error, error) {
+	cat := iv.catalog.Load()
+	if cat == nil {
+		return Created{}, secretFound{}, nil, jsonrpc.NewError(jsonrpc.CodeWaiting, ConditionWorkspaceNotLoaded, ErrWorkspaceNotLoaded.Error())
+	}
+	var c Created
+	var found secretFound
+	var refused *jsonrpc.Error
+	err := iv.opts.Store.Tx(ctx, func(tx *store.Tx) error {
+		var err error
+		if c, err = Get(ctx, tx, b.run); err != nil {
+			return err
+		}
+		m := refMatcher{name: name, key: key}
+		tg := b.target
+		if field, ok := m.match(tg.kind, tg.rec.Effective); ok {
+			found = secretFound{field: field}
+			return nil
+		}
+		var ok bool
+		found, ok, err = oneHop(ctx, tx, cat, tg.rec, &m)
+		if err != nil || ok {
+			return err
+		}
+		// The temporary Secrets of the Inputs of the Run are looked up
+		// here once Inputs can carry secrets.
+		refused = m.refusal(tg)
+		return nil
+	})
+	if err != nil {
+		return Created{}, secretFound{}, nil, fmt.Errorf("secret/resolve of run %s: %w", b.run, err)
+	}
+	return c, found, refused, nil
+}
+
+// refMatcher finds the reference {name, key} in effective specs.
+type refMatcher struct {
+	name, key string
+	// privileged is set once the reference was seen in a field marked
+	// x-up1x-privilege-secret.
+	privileged bool
+}
+
+// match returns the field of spec, of the kind k, that holds the reference
+// and is not marked x-up1x-privilege-secret.
+func (m *refMatcher) match(k *catalog.Kind, spec map[string]any) (string, bool) {
+	for _, r := range render.SecretRefs(k, spec) {
+		if r.Secret != m.name || r.Key != m.key {
+			continue
+		}
+		if !r.Privilege {
+			return r.Path, true
+		}
+		m.privileged = true
+	}
+	return "", false
+}
+
+// refusal returns the error with which a reference that was not found is
+// refused.
+func (m *refMatcher) refusal(tg target) *jsonrpc.Error {
+	if m.privileged {
+		// Only an executing Run with privilege root, whose obligations are
+		// met and whose place is the object that owns the field, may
+		// resolve it; no such Run is invoked yet.
+		return jsonrpc.NewError(jsonrpc.CodeDenied, ReasonPrivilegeSecret,
+			fmt.Sprintf("the reference to key %s of Secret %s is the password of a privilege, which only the Run that needs it may resolve", m.key, m.name))
+	}
+	return jsonrpc.NewError(jsonrpc.CodeDenied, ReasonSecretNotReferenced,
+		fmt.Sprintf("neither %s/%s nor an object it refers to directly holds a reference to key %s of Secret %s",
+			strings.ToLower(tg.kind.Names.Kind), tg.rec.Object.Metadata.Name, m.key, m.name))
+}
+
+// oneHop looks for the reference of m in the effective specs of the
+// objects that target refers to through fields with x-up1x-ref, as its
+// last rendering found them.
+func oneHop(ctx context.Context, tx *store.Tx, cat *catalog.Catalog, target store.Record, m *refMatcher) (secretFound, bool, error) {
+	rendered, _, err := render.ReadRendered(target)
+	if err != nil {
+		return secretFound{}, false, err
+	}
+	for _, ref := range rendered.References {
+		if (ref.Via != render.ViaRef && ref.Via != render.ViaSlot) || ref.Missing ||
+			(ref.Object.APIVersion == kinds.APIVersion && ref.Object.Kind == kinds.Secret) {
+			continue
+		}
+		rec, err := tx.Get(ctx, ref.Object.Key())
+		if errors.Is(err, store.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return secretFound{}, false, err
+		}
+		if ref.UID != "" && rec.Object.Metadata.UID != ref.UID {
+			// Another object of that name now: not the one the target
+			// refers to.
+			continue
+		}
+		k, err := cat.ForObject(ref.Object.APIVersion, ref.Object.Kind)
+		if err != nil {
+			continue
+		}
+		if field, ok := m.match(k, rec.Effective); ok {
+			return secretFound{
+				via:      &store.AuditTarget{APIVersion: ref.Object.APIVersion, Kind: ref.Object.Kind, Name: ref.Object.Name},
+				viaField: ref.Path, field: field,
+			}, true, nil
+		}
+	}
+	return secretFound{}, false, nil
+}
+
+// readSecret opens the value of key of the Secret named name, or returns
+// the error to refuse with.
+func (iv *Invoker) readSecret(ctx context.Context, name, key string) (secret.Value, *jsonrpc.Error) {
+	if iv.opts.Secrets == nil {
+		return secret.Value{}, jsonrpc.NewError(jsonrpc.CodeInternalError, ReasonSecretKeyUnavailable, "this kernel keeps no values of Secrets")
+	}
+	val, err := iv.opts.Secrets.Read(ctx, object.Key{Namespace: object.DefaultNamespace, Name: name}, key)
+	if err == nil {
+		return val, nil
+	}
+	_, isKey := errors.AsType[*secret.KeyError](err)
+	_, isSource := errors.AsType[*secret.SourceError](err)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		return val, jsonrpc.NewError(jsonrpc.CodeNotFound, ReasonSecretNotFound, fmt.Sprintf("Secret %s not found", name))
+	case errors.Is(err, secret.ErrUndeclaredKey):
+		return val, jsonrpc.NewError(jsonrpc.CodeNotFound, ReasonSecretKeyNotDeclared, err.Error())
+	case errors.Is(err, secret.ErrNoValue):
+		return val, jsonrpc.NewError(jsonrpc.CodeNotFound, ReasonSecretValueNotSet, err.Error())
+	case isSource:
+		return val, jsonrpc.NewError(jsonrpc.CodeInternalError, ReasonSecretSourceNotSupported, err.Error())
+	case isKey:
+		return val, jsonrpc.NewError(jsonrpc.CodeInternalError, ReasonSecretKeyUnavailable, err.Error())
+	}
+	return val, jsonrpc.NewError(jsonrpc.CodeInternalError, "", fmt.Sprintf("open key %s of Secret %s", key, name))
+}
+
+// maskSecrets answers secret/mask: the Run masks the values from now on.
+func (iv *Invoker) maskSecrets(inst *plugin.Instance, p plugin.SecretMaskParams) (any, error) {
+	b, err := iv.binding(inst, p.RunToken)
+	if err != nil {
+		return nil, err
+	}
+	for _, v := range p.Values {
+		b.masker.Add(v)
+	}
+	return plugin.Empty{}, nil
+}
+
+// forgetMasker drops the Masker of the Run named name. The Masker of a Run
+// lives as long as the Run is invoked or may be invoked again, so that
+// what an earlier attempt resolved stays masked.
+func (iv *Invoker) forgetMasker(name string) {
+	iv.mu.Lock()
+	delete(iv.maskers, name)
+	iv.mu.Unlock()
+}
+
+// SweepMaskers drops the Masker of each Run that is not being invoked and
+// has ended or is gone, however it ended: cancelled, its unknown outcome
+// answered or expired, or deleted.
+func (iv *Invoker) SweepMaskers(ctx context.Context) error {
+	iv.mu.Lock()
+	var idle []string
+	for name := range iv.maskers {
+		if iv.byRun[name] == nil {
+			idle = append(idle, name)
+		}
+	}
+	iv.mu.Unlock()
+	for _, name := range idle {
+		var c Created
+		err := iv.opts.Store.Tx(ctx, func(tx *store.Tx) error {
+			var err error
+			c, err = Get(ctx, tx, name)
+			return err
+		})
+		switch {
+		case errors.Is(err, store.ErrNotFound):
+		case err != nil:
+			return fmt.Errorf("sweep masks: %w", err)
+		case !c.Status.Phase.Final():
+			continue
+		}
+		iv.mu.Lock()
+		if iv.byRun[name] == nil {
+			delete(iv.maskers, name)
+		}
+		iv.mu.Unlock()
+	}
+	return nil
+}

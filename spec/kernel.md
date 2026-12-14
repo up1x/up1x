@@ -76,7 +76,7 @@ Besides the API, a kernel answers on its socket:
 
 | Method | Result |
 | --- | --- |
-| `kernel/status` | `version`, `pid`, `workspace` (the real path of the workspace), `notLoaded` (why nothing is installed, when nothing is), `loginShell` (false when the `PATH` of the login shell could not be read) |
+| `kernel/status` | `version`, `pid`, `workspace` (the real path of the workspace), `notLoaded` (why nothing is installed, when nothing is), `loginShell` (false when the `PATH` of the login shell could not be read), `shortSecrets` (the values of Secrets shorter than 6 characters, as `<secret>/<key>`, prefixed with `<namespace>/` outside the default namespace; never a value) |
 | `kernel/shutdown` | `{}`. The kernel stops once no Run is Running. |
 
 A client of another version than the kernel calls `kernel/shutdown`,
