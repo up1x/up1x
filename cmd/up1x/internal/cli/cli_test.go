@@ -60,7 +60,7 @@ func runTests(m *testing.M) int {
 	return m.Run()
 }
 
-const inputs = "{ type: object, properties: { do: { type: string } } }"
+const inputs = "{ type: object, properties: { do: { type: string }, input: { type: object }, token: { type: string, x-up1x-sensitive: true } } }"
 
 const argsInputs = "{ type: object, properties: { argv: { type: array, items: { type: string }, x-up1x-args: true } } }"
 

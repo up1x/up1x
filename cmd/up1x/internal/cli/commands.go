@@ -20,6 +20,7 @@ import (
 	"github.com/up1x/up1x/kernel/kinds"
 	"github.com/up1x/up1x/kernel/object"
 	"github.com/up1x/up1x/kernel/render"
+	kernelrun "github.com/up1x/up1x/kernel/run"
 	"github.com/up1x/up1x/kernel/value"
 )
 
@@ -401,19 +402,29 @@ func cmdApprove(ctx context.Context, s *session, f *flags) error {
 	default:
 		return usage("usage: up1x approve <run> [--reject] or up1x approve --apply <id>")
 	}
-	answered := 0
+	answered, awaiting := 0, false
 	for _, name := range runs {
 		pending, err := s.pendingInputs(ctx, name)
 		if err != nil {
 			return err
 		}
 		for _, in := range pending {
-			p := api.AnswerParams{Input: in.Metadata.Name, Value: value, ResourceVersion: in.Metadata.ResourceVersion}
+			p, ok, err := s.answerOf(name, in, value, f.reject)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				awaiting = true
+				continue
+			}
 			if err := s.call(ctx, api.MethodAnswer, p, nil); err != nil {
 				return err
 			}
 			answered++
 		}
+	}
+	if awaiting {
+		return &exitError{code: ExitAwaiting}
 	}
 	if answered == 0 {
 		return usage("no Input awaits an answer")
@@ -506,14 +517,20 @@ func (s *session) askInputs(ctx context.Context, name string, asked map[string]b
 			continue
 		}
 		asked[in.Metadata.Name] = true
-		if in.Spec.Prompt != "" {
-			say(s.env.Stdout, "%s\n", in.Spec.Prompt)
+		p := api.AnswerParams{Input: in.Metadata.Name, ResourceVersion: in.Metadata.ResourceVersion}
+		if requested(in) {
+			if p.Value, err = s.readAnswer(in); err != nil {
+				return err
+			}
+		} else {
+			if in.Spec.Prompt != "" {
+				say(s.env.Stdout, "%s\n", in.Spec.Prompt)
+			}
+			p.Value = kinds.AnswerReject
+			if s.ask(msg(msgApproveQuestion, shortID(name))) {
+				p.Value = kinds.AnswerApprove
+			}
 		}
-		v := kinds.AnswerReject
-		if s.ask(msg(msgApproveQuestion, shortID(name))) {
-			v = kinds.AnswerApprove
-		}
-		p := api.AnswerParams{Input: in.Metadata.Name, Value: v, ResourceVersion: in.Metadata.ResourceVersion}
 		if err := s.call(ctx, api.MethodAnswer, p, nil); err != nil {
 			return err
 		}
@@ -528,8 +545,66 @@ func (s *session) pendingInputs(ctx context.Context, run string) ([]inputObject,
 		return nil, err
 	}
 	return slices.DeleteFunc(all, func(in inputObject) bool {
-		return in.Status.Phase != kinds.InputPending || in.Spec.Type != kinds.InputApproval
+		return in.Status.Phase != kinds.InputPending || (in.Spec.Type != kinds.InputApproval && !requested(in))
 	}), nil
+}
+
+// answerOf returns the answer that up1x approve gives the Input in of the
+// Run named name: value for an approval. The answer to an Input a plugin
+// asked for is typed by a person at a terminal, never given on the command
+// line; without a terminal there is none, and ok is false.
+func (s *session) answerOf(name string, in inputObject, value string, reject bool) (p api.AnswerParams, ok bool, err error) {
+	p = api.AnswerParams{Input: in.Metadata.Name, Value: value, ResourceVersion: in.Metadata.ResourceVersion}
+	if !requested(in) {
+		return p, true, nil
+	}
+	p.Value, p.Reject = "", reject
+	if reject {
+		return p, true, nil
+	}
+	if !s.interactive() {
+		say(s.env.Stdout, "%s\n", msg(msgAwaitingInput, shortID(name), name))
+		return p, false, nil
+	}
+	p.Value, err = s.readAnswer(in)
+	return p, err == nil, err
+}
+
+// requested reports whether a plugin asked for the Input in.
+func requested(in inputObject) bool {
+	return in.Metadata.Labels[kernelrun.LabelRequested] == "true"
+}
+
+// readAnswer asks the person at the terminal for the answer to the Input
+// in that a plugin asked for: a line of text, one of the options of a
+// choice, or a secret at a hidden prompt.
+func (s *session) readAnswer(in inputObject) (string, error) {
+	if in.Spec.Type == kinds.InputSecret {
+		if !s.env.stdinTerminal() {
+			return "", usage("a secret is answered at a hidden prompt; run up1x approve in a terminal")
+		}
+		say(s.env.Stderr, "%s", msg(msgInputPrompt, in.Spec.Prompt))
+		b, err := s.env.readHidden()
+		say(s.env.Stderr, "\n")
+		if err != nil {
+			return "", err
+		}
+		return string(b), nil
+	}
+	if enum, _ := in.Spec.Schema["enum"].([]any); in.Spec.Type == kinds.InputChoice && len(enum) > 0 {
+		opts := make([]string, len(enum))
+		for i, o := range enum {
+			opts[i] = fmt.Sprint(o)
+		}
+		say(s.env.Stdout, "%s", msg(msgChoicePrompt, in.Spec.Prompt, strings.Join(opts, "/")))
+	} else {
+		say(s.env.Stdout, "%s", msg(msgInputPrompt, in.Spec.Prompt))
+	}
+	line, err := bufio.NewReader(s.env.Stdin).ReadString('\n')
+	if err != nil && line == "" {
+		return "", fmt.Errorf("read the answer: %w", err)
+	}
+	return strings.TrimRight(line, "\r\n"), nil
 }
 
 // ask asks a yes or no question at the terminal.
