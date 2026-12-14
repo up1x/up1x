@@ -862,3 +862,45 @@ func isNotInstalled(err error) bool {
 	_, ok := errors.AsType[*apply.NotInstalledError](err)
 	return ok
 }
+
+// A lock written by an up1x whose Interface of the kernel had another
+// contract: a locked apply refuses it, and an apply writes it again
+// without asking to confirm the Packages.
+func TestALockedApplyRefusesAChangedInterfaceOfTheKernel(t *testing.T) {
+	e := newWorkspace(t, wsFiles(devEntry))
+	e.trust()
+	e.apply(apply.WorkspaceRequest{})
+	old := e.lockFile()
+	i := strings.Index(old, "interfaces:\n  - name: secretsources.secretsource.up1x.dev\n    schema: sha256:")
+	if i < 0 {
+		t.Fatalf("the lock lacks the Interface of the kernel:\n%s", old)
+	}
+	at := i + len("interfaces:\n  - name: secretsources.secretsource.up1x.dev\n    schema: sha256:")
+	e.write(lock.File, old[:at]+strings.Repeat("0", 64)+old[at+64:])
+	// The owner trusted that lock, as the older up1x wrote it.
+	rec, ok, err := e.cfg.Lookup(e.ws.Dir)
+	if err != nil || !ok {
+		t.Fatalf("trust record = %v, %v", ok, err)
+	}
+	root, err := os.OpenRoot(e.ws.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	if rec.Lock, err = lock.FileDigest(root); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.cfg.Record(rec, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	_, err = e.try(apply.WorkspaceRequest{Locked: true})
+	ae := refused(t, err, apply.ReasonLockOutdated)
+	d, ok := ae.Details.(apply.LockDetails)
+	if !ok || len(d.Changes) != 1 || !strings.Contains(d.Changes[0], "Interface secretsources.secretsource.up1x.dev of the kernel") {
+		t.Errorf("details = %#v, want the change of the Interface", ae.Details)
+	}
+	e.apply(apply.WorkspaceRequest{})
+	if e.lockFile() != old {
+		t.Errorf("lock = %s, want it written as before", e.lockFile())
+	}
+}

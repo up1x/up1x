@@ -531,3 +531,14 @@ func TestAChildThatGivesNoValueWritesNoLogOfItsOwn(t *testing.T) {
 		})
 	}
 }
+
+func TestRootFilesThatMakeResolveNeedRootDenyIt(t *testing.T) {
+	t.Parallel()
+	e := newSourceEnv(t, "traits: [{ kind: Vault, action: resolve, set: { privilege: root } }]\n")
+	w := e.sourceWorld()
+	parent := e.useVaulted(w)
+	wantRefused(t, parent, jsonrpc.CodeDenied, run.ReasonRootNotSupported)
+	if n := len(e.children(parent)); n != 0 {
+		t.Errorf("%d child Runs, want none", n)
+	}
+}
