@@ -29,6 +29,8 @@ var payloads = map[string]func() any{
 	"run-progress.params":          func() any { return new(plugin.ProgressParams) },
 	"object-status.params":         func() any { return new(plugin.StatusParams) },
 	"object-status.result":         func() any { return new(plugin.StatusResult) },
+	"object-get.params":            func() any { return new(plugin.ObjectGetParams) },
+	"object-get.result":            func() any { return new(plugin.ObjectGetResult) },
 	"secret-resolve.params":        func() any { return new(plugin.SecretResolveParams) },
 	"secret-resolve.result":        func() any { return new(plugin.SecretResolveResult) },
 	"secret-mask.params":           func() any { return new(plugin.SecretMaskParams) },

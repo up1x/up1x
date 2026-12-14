@@ -149,6 +149,21 @@ privilege, which only the Run that needs it may resolve: an executing Run
 with privilege root whose obligations are met and whose place is the
 object holding the field.
 
+### object/get
+
+`object/get` gives the plugin of a Run an object, by `apiVersion`, `kind`
+and `name`, with its effective spec and its status: the target of the
+Run, or an object that the target refers to directly through a field with
+`x-up1x-ref`, a slot included, as the last rendering of the target found
+it. One hop only, as with `secret/resolve`. It is answered only with a
+`runToken` live on the calling instance. A Command reads the Host it runs
+on this way.
+
+| Case | Code | Reason |
+| --- | --- | --- |
+| `runToken` not live on the instance | -32010 | `InvalidRunToken` |
+| neither the target nor an object it refers to directly | -32010 | `ObjectNotReferenced` |
+
 ### Privilege
 
 `action/invoke` of an action that runs with privilege root carries
@@ -249,7 +264,7 @@ them:
 | `object/validate`, `object/reconcile` | plugin kinds with validation and controllers |
 | `source/start`, `source/stop`, `event/emit` | event sources |
 | `run/checkpoint` | orchestrators |
-| `object/get`, `object/list`, `object/watch` | reading objects from plugins |
+| `object/get` outside a Run, `object/list`, `object/watch` | reading objects from plugins |
 | `run/create` | Runs created by plugins |
 
 An orchestrator ending an invoke with `-32020 Waiting` is not supported

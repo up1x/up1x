@@ -283,6 +283,8 @@ func act(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
 		return sudo(ctx, r)
 	case "env":
 		return environment(r), nil
+	case "get":
+		return getObject(ctx, r)
 	case "savedplan":
 		return runSaved(ctx, r)
 	case "procstatus":
@@ -349,6 +351,20 @@ func sudo(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
 		return nil, err
 	}
 	return &sdk.Result{Outputs: map[string]any{"asked": true, "privilege": given}}, nil
+}
+
+// getObject reads the object inputs.object names and outputs its spec.
+func getObject(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
+	o, _ := r.Inputs["object"].(map[string]any)
+	ref := sdk.ObjectRef{}
+	ref.APIVersion, _ = o["apiVersion"].(string)
+	ref.Kind, _ = o["kind"].(string)
+	ref.Name, _ = o["name"].(string)
+	got, err := r.GetObject(ctx, ref)
+	if err != nil {
+		return nil, err
+	}
+	return &sdk.Result{Outputs: map[string]any{"name": got.Name(), "spec": got.Spec}}, nil
 }
 
 // giveValue does what the behavior source says.

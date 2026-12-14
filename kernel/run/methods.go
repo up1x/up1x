@@ -93,6 +93,12 @@ func (iv *Invoker) Handle(ctx context.Context, method string, params jsontext.Va
 			return nil, err
 		}
 		return iv.requestInput(ctx, inst, p)
+	case plugin.MethodObjectGet:
+		var p plugin.ObjectGetParams
+		if err := decodeParams(params, &p); err != nil {
+			return nil, err
+		}
+		return iv.getObject(ctx, inst, p)
 	case plugin.MethodBlobGet:
 		var p plugin.BlobGetParams
 		if err := decodeParams(params, &p); err != nil {

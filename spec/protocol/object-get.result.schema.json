@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "object/get result",
+  "description": "The object, with its effective spec, as the kernel holds it now.",
+  "type": "object",
+  "properties": {
+    "object": {
+      "type": "object",
+      "description": "The object, with its effective spec.",
+      "properties": {
+        "apiVersion": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "metadata": {
+          "type": "object"
+        },
+        "spec": {
+          "type": "object"
+        },
+        "status": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "apiVersion",
+        "kind",
+        "metadata"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "object"
+  ],
+  "additionalProperties": false
+}
