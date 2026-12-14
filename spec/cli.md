@@ -131,7 +131,11 @@ An action gets no rule, and needs the password, when:
   character that cannot be printed; the first argument starts with `^` or is
   `""`; or the path of the program holds `*`, `?`, `[`, `]` or a backslash;
 - it raises its privileges at a place that is not this machine;
-- its plugin does not answer `action/privilegedArgv`.
+- its plugin does not answer `action/privilegedArgv`, or not in time: each
+  answer within 5 seconds, and all answers, with the starts of their
+  plugins, within 30 seconds;
+- its object has not been rendered yet, so which of its actions run as
+  root is not known. The object is listed once, without an action.
 
 As sudo compares the arguments as one text, a rule for `a` and `b` holds
 for the one argument `a b` too; no rule of sudoers can keep them apart.

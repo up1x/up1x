@@ -183,7 +183,9 @@ passes no variables; otherwise `message` says why not. The kernel decides
 by itself whether a rule may name that argv, and shows the message as one
 line, without control characters. The message never holds the value of a
 variable or a secret. A plugin that answers `-32601`, as the SDK does for
-an action without a handler, gets no rule.
+an action without a handler, gets no rule. The kernel waits 5 seconds for
+an answer, and 30 seconds for all the answers of one `api/sudoRules`; an
+action without an answer in time gets no rule.
 
 ### secret/mask
 

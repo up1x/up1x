@@ -4,11 +4,14 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/go-cmp/cmp"
 
+	"github.com/up1x/up1x/kernel/internal/kerneltest"
 	"github.com/up1x/up1x/kernel/kinds"
 	"github.com/up1x/up1x/kernel/plugin"
+	"github.com/up1x/up1x/kernel/render"
 	"github.com/up1x/up1x/kernel/run"
 	"github.com/up1x/up1x/kernel/store"
 )
@@ -17,9 +20,14 @@ import (
 // action/privilegedArgv as argvs says.
 func argvEnv(t *testing.T, argvs map[string]any) *rootEnv {
 	t.Helper()
-	return &rootEnv{execEnv: newExecEnvWith(t, execSetup{
-		files: rootFiles(""), kinds: []string{"Box", "Job", "Tool"}, actions: []string{"sudo", "peek", "rehearse"}, argvs: argvs,
-	})}
+	return argvEnvWith(t, execSetup{argvs: argvs})
+}
+
+// argvEnvWith is argvEnv with the answers and bounds of o.
+func argvEnvWith(t *testing.T, o execSetup) *rootEnv {
+	t.Helper()
+	o.files, o.kinds, o.actions = rootFiles(""), []string{"Box", "Job", "Tool"}, []string{"sudo", "peek", "rehearse"}
+	return &rootEnv{execEnv: newExecEnvWith(t, o)}
 }
 
 func (e *rootEnv) rootActions(here ...string) []run.RootAction {
@@ -79,5 +87,53 @@ func TestRootActionsGiveThePluginTheEffectiveSpecAndKeepItsReason(t *testing.T) 
 	e.routes.refuse = &plugin.DropError{Plugin: "machines", RunAs: "gone", Err: errors.New("no such user")}
 	if got := e.rootActions(run.LocalPlace)[1]; !strings.Contains(got.Why, "the plugin could not be started: ") {
 		t.Errorf("root action of a plugin that does not start = %+v", got)
+	}
+}
+
+func TestRootActionsListObjectsNotRenderedYet(t *testing.T) {
+	e := argvEnv(t, map[string]any{"sudo": map[string]any{"argv": []string{"/usr/bin/apt", "update"}}})
+	e.object("Tool", "t", `{}`)
+	obj := kerneltest.Object(t, e.ws.Catalog, "boxes.example.com/Tool", "u", `{}`)
+	err := e.store.Tx(t.Context(), func(tx *store.Tx) error {
+		_, err := tx.Create(t.Context(), store.Record{Object: obj, Owners: kerneltest.RootOwned(obj)}, &store.Author{Principal: "user:budi", FieldManager: render.FieldManagerRootFiles})
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := e.rootActions(run.LocalPlace)
+	want := run.RootAction{Target: "tool/u", Why: "it has not been rendered yet, so which of its actions run as root is not known"}
+	if len(got) != 3 || !cmp.Equal(got[2], want) {
+		t.Errorf("root actions = %+v, want the last %+v", got, want)
+	}
+}
+
+func TestRootActionsDoNotWaitLongForPlugins(t *testing.T) {
+	stall := map[string]any{"sudo": map[string]any{"stall": true}, "rehearse": map[string]any{"stall": true}}
+	for _, tc := range []struct {
+		name        string
+		each, total time.Duration
+		want        string
+	}{
+		{"each question", 200 * time.Millisecond, time.Minute, "its plugin did not say within 200ms which program it runs as root"},
+		{"all of them", time.Minute, 500 * time.Millisecond, "plugins get 500ms in all to say which programs they run as root, and that time ran out before its plugin answered"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := argvEnvWith(t, execSetup{argvs: stall, argvTimeout: tc.each, argvTotal: tc.total})
+			e.object("Tool", "t", `{}`)
+			start := time.Now()
+			got := e.rootActions(run.LocalPlace)
+			if took := time.Since(start); took > 10*time.Second {
+				t.Errorf("RootActions took %s", took)
+			}
+			for _, a := range got {
+				if a.Argv != nil || a.Why != tc.want {
+					t.Errorf("root action = %+v, want the reason %q", a, tc.want)
+				}
+			}
+			if len(got) != 2 {
+				t.Errorf("root actions = %+v, want both", got)
+			}
+		})
 	}
 }

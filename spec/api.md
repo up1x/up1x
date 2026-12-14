@@ -45,7 +45,7 @@ An object is named by `apiVersion`, `kind`, `namespace` (default
 | `api/watch` | `apiVersion`, `kind` (both optional), `resourceVersion` | nothing until it ends; changes come as `api/watchEvent` notifications |
 | `api/discover` | | `kinds`: `apiVersion`, `names`, `origin`, `abstract`, `shorthand`, `actions` |
 | `api/schema` | `apiVersion`, `kind` | the schema of the object of a kernel kind, or of the spec and status of a plugin kind |
-| `api/sudoRules` | | `user`, the owner, and `actions`: for every action with `privilege: root` of an object that has been rendered, `target` (`<kind>/<name>`), `action`, `place`, and either `rule`, a rule of sudoers, or `reason`, why there is none ([`cli.md`](cli.md#sudoers)) |
+| `api/sudoRules` | | `user`, the owner, and `actions`: for every action with `privilege: root` of an object, `target` (`<kind>/<name>`), `action`, `place`, and either `rule`, a rule of sudoers, or `reason`, why there is none; an object that has not been rendered yet has one entry with empty `action` and `place` and a `reason` ([`cli.md`](cli.md#sudoers)) |
 
 Subresources of `api/get`:
 

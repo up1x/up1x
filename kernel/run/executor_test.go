@@ -116,6 +116,8 @@ type execEnv struct {
 	// live is the Invoker that plugins call, which restart replaces.
 	live      atomic.Pointer[run.Invoker]
 	privilege func() run.PrivilegeSettings
+	// argvTimeout and argvTotal bound the questions of RootActions.
+	argvTimeout, argvTotal time.Duration
 }
 
 func newExecEnv(t *testing.T) *execEnv {
@@ -132,6 +134,8 @@ type execSetup struct {
 	privilege func() run.PrivilegeSettings
 	// argvs is how the plugin answers action/privilegedArgv, by action.
 	argvs map[string]any
+	// argvTimeout and argvTotal bound the questions of RootActions.
+	argvTimeout, argvTotal time.Duration
 }
 
 func newExecEnvWith(t *testing.T, o execSetup) *execEnv {
@@ -165,7 +169,7 @@ func newExecEnvWith(t *testing.T, o execSetup) *execEnv {
 	})
 	t.Cleanup(func() { e.plugins.Stop(context.Background()) })
 	e.secrets = secret.New(secret.Options{Store: e.store, Dir: t.TempDir(), Keyring: secret.NoKeyring{}})
-	e.privilege = o.privilege
+	e.privilege, e.argvTimeout, e.argvTotal = o.privilege, o.argvTimeout, o.argvTotal
 	e.build()
 	return e
 }
@@ -179,6 +183,7 @@ func (e *execEnv) build() {
 	e.live.Store(iv)
 	e.executor = run.NewExecutor(run.ExecutorOptions{
 		Store: e.store, Invoker: iv, Now: e.clock.Now, Tick: 5 * time.Millisecond,
+		ArgvTimeout: e.argvTimeout, ArgvTotal: e.argvTotal,
 		Env: func(ctx context.Context, tx *store.Tx) (run.Env, error) {
 			if e.unloaded.Load() {
 				return run.Env{}, fmt.Errorf("%w: the workspace files changed since the latest apply; run up1x apply", run.ErrWorkspaceNotLoaded)

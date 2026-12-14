@@ -97,7 +97,7 @@ func suggestSudoers(ctx context.Context, s *session, output string) error {
 		comment("These need the password:")
 	}
 	for _, a := range rest {
-		comment("%s %s: %s", a.Target, a.Action, a.Reason)
+		comment("%s: %s", strings.TrimSpace(a.Target+" "+a.Action), a.Reason)
 	}
 	return nil
 }

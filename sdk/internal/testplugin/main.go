@@ -13,8 +13,8 @@
 //	  "ignoreCancel": true,         // keeps running actions after action/cancel
 //	  "privilegedArgv": {           // by action, how it answers
 //	    "sudo": {"argv": ["/bin/ls"], "message": "why not"} // action/privilegedArgv;
-//	  }                             // "$spec" in the message is the spec of the object
-//	}
+//	  }                             // "$spec" in the message is the spec of the object;
+//	}                               // with "stall": true it never answers
 //
 // Every action (by default only "run") does what inputs.do says, or, for a
 // Run without inputs.do, what spec.test of its object says, whose members
@@ -114,6 +114,7 @@ type config struct {
 	PrivilegedArgv map[string]struct {
 		Argv    []string `json:"argv"`
 		Message string   `json:"message"`
+		Stall   bool     `json:"stall"`
 	} `json:"privilegedArgv"`
 }
 
@@ -142,7 +143,10 @@ func run() int {
 	}
 	for _, k := range cfg.Kinds {
 		for a, answer := range cfg.PrivilegedArgv {
-			s.PrivilegedArgv(k, a, func(_ context.Context, o sdk.Object) ([]string, string) {
+			s.PrivilegedArgv(k, a, func(ctx context.Context, o sdk.Object) ([]string, string) {
+				if answer.Stall {
+					<-ctx.Done()
+				}
 				spec, _ := jsonv2.Marshal(o.Spec)
 				return answer.Argv, strings.ReplaceAll(answer.Message, "$spec", string(spec))
 			})

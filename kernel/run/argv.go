@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"time"
 
 	"github.com/up1x/up1x/kernel/catalog"
 	"github.com/up1x/up1x/kernel/jsonrpc"
@@ -20,7 +21,8 @@ import (
 // the program it runs as root.
 type RootAction struct {
 	// Target is the object, as <kind>/<name>, Action the name of the action,
-	// and Place where it raises its privileges.
+	// and Place where it raises its privileges. An object that has not been
+	// rendered yet, whose actions are not known, has neither Action nor Place.
 	Target string
 	Action string
 	Place  string
@@ -30,16 +32,25 @@ type RootAction struct {
 	Why  string
 }
 
+// notRendered is the Why of an object that has not been rendered yet.
+const notRendered = "it has not been rendered yet, so which of its actions run as root is not known"
+
 // RootActions returns every action that runs with privilege root, of every
-// object that has been rendered, sorted by kind and name. It asks their
+// object of an installed kind, sorted by kind and name. It asks their
 // plugins, outside any Run, for the programs of those that raise their
-// privileges at one of the places here.
+// privileges at one of the places here. A plugin has ArgvTimeout for each
+// answer, and all of them, with their starts, have ArgvTotal together, so
+// that plugins that do not answer hold the caller up for no longer.
 func (x *Executor) RootActions(ctx context.Context, here []string) ([]RootAction, error) {
 	iv := x.opts.Invoker
 	cat := iv.catalog.Load()
 	if cat == nil {
 		return nil, ErrWorkspaceNotLoaded
 	}
+	// ctx alone bounds reading the store, so that every action is listed.
+	ask, cancel := context.WithTimeout(ctx, x.opts.ArgvTotal)
+	defer cancel()
+	spent := fmt.Sprintf("plugins get %s in all to say which programs they run as root, and that time ran out before its plugin answered", x.opts.ArgvTotal)
 	var out []RootAction
 	for _, k := range cat.Kinds() {
 		if k.Spec == nil || k.Abstract() || k.Composition() != nil || k.Spec.Owner.Plugin == "" {
@@ -50,10 +61,17 @@ func (x *Executor) RootActions(ctx context.Context, here []string) ([]RootAction
 			return nil, err
 		}
 		for _, f := range found {
-			if slices.Contains(here, f.Place) {
-				f.Argv, f.Why = iv.privilegedArgv(ctx, k.Spec.Owner.Plugin, f.Action, f.object)
-			} else {
+			switch {
+			case f.Why != "":
+			case !slices.Contains(here, f.Place):
 				f.Why = "it raises its privileges at " + f.Place + ", not on this machine"
+			case ask.Err() != nil:
+				f.Why = spent
+			default:
+				f.Argv, f.Why = iv.privilegedArgv(ask, x.opts.ArgvTimeout, k.Spec.Owner.Plugin, f.Action, f.object)
+				if f.Argv == nil && ask.Err() != nil {
+					f.Why = spent
+				}
 			}
 			out = append(out, f.RootAction)
 		}
@@ -78,23 +96,11 @@ func (iv *Invoker) rootActionsOf(ctx context.Context, cat *catalog.Catalog, k *c
 				return fmt.Errorf("list objects of kind %s: %w", k.Name(), err)
 			}
 			for _, rec := range page.Items {
-				rendered, _, err := render.ReadRendered(rec)
+				found, err := rootActionsOfObject(ctx, tx, cat, k, rec)
 				if err != nil {
 					return err
 				}
-				for _, name := range slices.Sorted(maps.Keys(rendered.Actions)) {
-					if a := k.Action(name); a == nil || a.Orchestrates || rendered.Actions[name].Traits.Privilege != kinds.PrivilegeRoot {
-						continue
-					}
-					p, err := placeOf(ctx, tx, cat, rec, k)
-					if err != nil {
-						return err
-					}
-					out = append(out, rootAction{
-						Target: render.SingularOf(k) + "/" + rec.Object.Metadata.Name, Action: name, Place: p.key,
-						object: effective(rec),
-					})
-				}
+				out = append(out, found...)
 			}
 			if page.Continue == "" {
 				return nil
@@ -103,6 +109,32 @@ func (iv *Invoker) rootActionsOf(ctx context.Context, cat *catalog.Catalog, k *c
 		}
 	})
 	return out, err
+}
+
+// rootActionsOfObject returns the actions with privilege root of rec, an
+// object of kind k, or, when it has not been rendered yet and k has actions,
+// one entry that says so.
+func rootActionsOfObject(ctx context.Context, tx *store.Tx, cat *catalog.Catalog, k *catalog.Kind, rec store.Record) ([]rootAction, error) {
+	target := render.SingularOf(k) + "/" + rec.Object.Metadata.Name
+	rendered, ok, err := render.ReadRendered(rec)
+	switch {
+	case err != nil:
+		return nil, err
+	case !ok && slices.ContainsFunc(k.Spec.Actions, func(a kinds.Action) bool { return !a.Orchestrates }):
+		return []rootAction{{Target: target, Why: notRendered}}, nil
+	}
+	var out []rootAction
+	for _, name := range slices.Sorted(maps.Keys(rendered.Actions)) {
+		if a := k.Action(name); a == nil || a.Orchestrates || rendered.Actions[name].Traits.Privilege != kinds.PrivilegeRoot {
+			continue
+		}
+		p, err := placeOf(ctx, tx, cat, rec, k)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, rootAction{Target: target, Action: name, Place: p.key, object: effective(rec)})
+	}
+	return out, nil
 }
 
 // effective returns the object of rec as plugins get it, with its effective
@@ -115,19 +147,24 @@ func effective(rec store.Record) object.Object {
 }
 
 // privilegedArgv asks the plugin named name what action gives to sudo when it
-// runs on o, and returns that or why there is no answer. The instance asked is
-// never the one that keeps root.
-func (iv *Invoker) privilegedArgv(ctx context.Context, name, action string, o object.Object) (argv []string, why string) {
+// runs on o, and returns that or why there is no answer. The answer takes at
+// most timeout; starting the plugin is bounded by ctx alone. The instance
+// asked is never the one that keeps root.
+func (iv *Invoker) privilegedArgv(ctx context.Context, timeout time.Duration, name, action string, o object.Object) (argv []string, why string) {
 	inst, err := iv.opts.Plugins.Get(ctx, name)
 	if err != nil {
 		return nil, "the plugin could not be started: " + err.Error()
 	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
 	var res plugin.PrivilegedArgvResult
 	err = inst.Call(ctx, plugin.MethodPrivilegedArgv, plugin.PrivilegedArgvParams{Action: action, Object: o}, &res)
 	if e, ok := errors.AsType[*jsonrpc.Error](err); ok && e.Code == jsonrpc.CodeMethodNotFound {
 		return nil, "its plugin does not say which program it runs as root"
 	}
 	switch {
+	case err != nil && ctx.Err() != nil:
+		return nil, fmt.Sprintf("its plugin did not say within %s which program it runs as root", timeout)
 	case err != nil:
 		return nil, "its plugin could not say which program it runs as root: " + err.Error()
 	case res.Message != "":

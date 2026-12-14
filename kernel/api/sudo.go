@@ -19,7 +19,8 @@ type SudoRules struct {
 // SudoAction is an action with privilege root, with the rule of sudoers that
 // lets it run without a password, or the reason there is none.
 type SudoAction struct {
-	// Target is the object, as <kind>/<name>.
+	// Target is the object, as <kind>/<name>. An object that has not been
+	// rendered yet has neither Action nor Place, and a Reason.
 	Target string `json:"target"`
 	Action string `json:"action"`
 	// Place is where the action raises its privileges.

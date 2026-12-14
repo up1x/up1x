@@ -32,6 +32,11 @@ const (
 	// DefaultKillWait is how long the Executor waits, when it starts, for
 	// the plugin processes of a previous kernel to die.
 	DefaultKillWait = 5 * time.Second
+	// DefaultArgvTimeout is how long RootActions waits for a plugin to say
+	// which program an action runs as root, and DefaultArgvTotal how long
+	// for all the answers and the starts of their plugins.
+	DefaultArgvTimeout = 5 * time.Second
+	DefaultArgvTotal   = 30 * time.Second
 	// PruneEvery is how often finished Runs past their retention go.
 	PruneEvery = time.Hour
 )
@@ -103,6 +108,11 @@ type ExecutorOptions struct {
 	LockWait time.Duration
 	Tick     time.Duration
 	KillWait time.Duration
+	// ArgvTimeout and ArgvTotal bound the questions of RootActions to
+	// plugins, one and all of them; they default to DefaultArgvTimeout and
+	// DefaultArgvTotal.
+	ArgvTimeout time.Duration
+	ArgvTotal   time.Duration
 }
 
 // Executor moves Runs from Pending to a final phase: it judges each one by
@@ -145,6 +155,12 @@ func NewExecutor(opts ExecutorOptions) *Executor {
 	}
 	if opts.KillWait == 0 {
 		opts.KillWait = DefaultKillWait
+	}
+	if opts.ArgvTimeout == 0 {
+		opts.ArgvTimeout = DefaultArgvTimeout
+	}
+	if opts.ArgvTotal == 0 {
+		opts.ArgvTotal = DefaultArgvTotal
 	}
 	return &Executor{
 		opts: opts, wake: make(chan struct{}, 1),
