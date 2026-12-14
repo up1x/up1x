@@ -17,7 +17,9 @@ const (
 	kindCommand = "Command"
 )
 
-// hostExec runs the program of inputs.args in the workspace.
+// hostExec runs the program of inputs.args in the workspace, for the
+// actions exec and exec-root: the traits of the Run say whether it runs as
+// root.
 func hostExec(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
 	if err := checkLocal(r.Object); err != nil {
 		return nil, err
@@ -29,7 +31,7 @@ func hostExec(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
 	if len(args) == 0 {
 		return nil, invalid("NoProgram", "args names no program")
 	}
-	return execute(ctx, r, program{argv: args, dir: r.Workspace, env: os.Environ()})
+	return execute(ctx, r, program{argv: args, dir: r.Workspace})
 }
 
 // hostProbe writes the facts of the machine into the status of the Host.

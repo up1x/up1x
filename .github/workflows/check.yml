@@ -35,3 +35,12 @@ jobs:
             **/go.sum
             Makefile
       - run: make check
+
+  sudo:
+    # The way to root is tested with the real sudo, in a container.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: make test-sudo

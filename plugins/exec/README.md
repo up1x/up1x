@@ -4,16 +4,18 @@ The Package `exec`: kinds `Host` and `Command` in the group
 `exec.up1x.dev`, and the built-in object `host/local`, the machine of the
 kernel, in the profile `local`.
 
-- `Host` has the actions `exec`, which runs a program from `args`, and
-  `probe`, its converge, which writes `os`, `arch`, `hostname` and `user`
-  into `status.outputs`. Only `host/local` runs programs for now.
+- `Host` has the actions `exec`, which runs a program from `args`,
+  `exec-root`, which runs it as root, and `probe`, its converge, which
+  writes `os`, `arch`, `hostname` and `user` into `status.outputs`. Only
+  `host/local` runs programs for now.
 - `Command` names a program (`argv`) or a script with its `interpreter`,
   run in the live workspace folder, or in `workdir` under it. Its inputs
   reach the program as `UP1X_INPUT_<NAME>` (the name in capitals, `-` as
   `_`) and are never put into the command line: a string as it is, any
   other value as JSON. `spec.env` is added to the environment of the user
   and replaces variables of the same name. Exactly one of `argv` and
-  `script` with `interpreter` is written.
+  `script` with `interpreter` is written. With `privileged: true` the
+  command runs as root.
 - `workdir` is relative to the workspace. An absolute `workdir`, one that
   leaves the workspace, or one that leads out of it through a symbolic
   link fails the Run with the reason `WorkdirOutsideWorkspace`; a missing
@@ -29,6 +31,33 @@ A program that cannot start fails the Run with the reason `StartFailed`.
 When the Run is cancelled or times out, the process group of the program
 is killed. On Linux, programs run for actions with the privilege `user`
 cannot gain privileges, as with sudo.
+
+## Programs that run as root
+
+`up1x run host/local exec-root -- id -u`, and a `Command` with
+`privileged: true`, run their program through sudo. up1x asks for the
+password of the user beside the approval of the Run, and keeps it for a
+while ([`runs.md`](../../spec/runs.md#privilege)); a machine whose sudo
+takes no password is named in `sudo.nopasswd` of the configuration of the
+user.
+
+- The program is found in the `PATH` of the user and given to sudo by its
+  absolute path, so a rule of sudoers may name it with its exact
+  arguments. One that is not there, such as a program of `/usr/sbin`, sudo
+  looks for itself.
+- `UP1X_INPUT_<NAME>`, `spec.env` and the variables that `env.allow` names
+  pass through `--preserve-env`, never in arguments. sudo takes them when
+  the rule is for `ALL` or has the tag `SETENV`; else the Run fails with
+  `SudoEnvDenied`. `HOME`, `USER`, `LANG` and `PATH` are as the policy of
+  sudo sets them. `LANGUAGE` is `en` unless it is among the variables
+  passed, so that sudo says in a known language why it fails.
+- The reasons with which sudo fails a Run are in
+  [`plugins.md`](../../spec/plugins.md#running-a-program-as-root).
+- A cancelled program gets SIGTERM, and 2s later it is killed when the Run
+  had a password.
+
+`make test-sudo` in the root of the repository tests this with the real
+sudo, in a container.
 
 `make build` writes the plugin program to `bin/up1x-exec`, where
 `up1x-package.yaml` names it.

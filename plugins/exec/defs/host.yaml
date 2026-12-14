@@ -49,6 +49,23 @@ spec:
         properties:
           exitCode: { type: integer }
       traits: { effect: write, reversibility: irreversible, idempotent: false, dryRun: false, privilege: user }
+    - name: exec-root
+      description: Run a program with arguments as root, through sudo and without a shell.
+      inputs:
+        type: object
+        required: [args]
+        properties:
+          args:
+            type: array
+            minItems: 1
+            items: { type: string }
+            x-up1x-args: true
+            description: The program and its arguments.
+      outputs:
+        type: object
+        properties:
+          exitCode: { type: integer }
+      traits: { effect: write, reversibility: irreversible, idempotent: false, dryRun: false, privilege: root }
     - name: probe
       description: Read the facts of the machine into the status.
       outputs:

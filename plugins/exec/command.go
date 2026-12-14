@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -20,7 +19,7 @@ func commandRun(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
 	if host, _ := spec["host"].(string); host != "" && host != "host/local" && host != "host.exec.up1x.dev/local" {
 		return nil, invalid("UnsupportedHost", "only host/local can run programs for now, not "+host)
 	}
-	p := program{env: os.Environ()}
+	p := program{env: map[string]string{}}
 	var err error
 	if p.argv, err = stringList(spec["argv"], "spec.argv"); err != nil {
 		return nil, err
@@ -38,11 +37,10 @@ func commandRun(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
 	if p.dir, err = inWorkspace(r.Workspace, workdir); err != nil {
 		return nil, err
 	}
-	extra := map[string]string{}
 	if env, ok := spec["env"].(map[string]any); ok {
 		for k, v := range env {
 			s, _ := v.(string)
-			extra[k] = s
+			p.env[k] = s
 		}
 	}
 	for name, v := range r.Inputs {
@@ -50,9 +48,8 @@ func commandRun(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
 		if err != nil {
 			return nil, err
 		}
-		extra[InputEnv(name)] = s
+		p.env[InputEnv(name)] = s
 	}
-	p.env = withEnv(p.env, extra)
 	return execute(ctx, r, p)
 }
 

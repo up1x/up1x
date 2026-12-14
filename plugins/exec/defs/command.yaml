@@ -53,7 +53,7 @@ spec:
             privileged:
               type: boolean
               default: false
-              description: Whether the command may gain privileges, as with sudo.
+              description: Whether the command runs as root, through sudo.
             logs:
               enum: [stored, ephemeral]
               default: stored

@@ -1,0 +1,178 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/up1x/up1x/kernel/api"
+	"github.com/up1x/up1x/kernel/daemon"
+	"github.com/up1x/up1x/kernel/storeloc"
+)
+
+// The tests here run the real sudo behind the real kernel, with the user
+// and the sudoers that test/sudo.sh makes.
+
+func sudoWorld(t *testing.T) *world {
+	t.Helper()
+	if os.Getenv("UP1X_TEST_SUDO_PASSWORD") == "" {
+		t.Skip("needs the container of make test-sudo")
+	}
+	return started(t)
+}
+
+// input is an Input of a Run.
+type input struct {
+	name, purpose, phase string
+}
+
+// inputs returns the Inputs of the Run named run.
+func (w *world) inputs(run string) []input {
+	w.t.Helper()
+	var list struct {
+		Items []struct {
+			Metadata struct{ Name string }
+			Spec     struct{ RunRef, Purpose string }
+			Status   struct{ Phase string }
+		}
+	}
+	if err := json.Unmarshal([]byte(w.must("get", "inputs", "-o", "json").stdout), &list); err != nil {
+		w.t.Fatal(err)
+	}
+	var out []input
+	for _, in := range list.Items {
+		if in.Spec.RunRef == run {
+			out = append(out, input{in.Metadata.Name, in.Spec.Purpose, in.Status.Phase})
+		}
+	}
+	return out
+}
+
+// answer answers the Input named in, as the CLI does after its hidden prompt.
+func (w *world) answer(in, value string) {
+	w.t.Helper()
+	loc, err := storeloc.Find(w.ws)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(w.t.Context(), 30*time.Second)
+	defer cancel()
+	c, err := daemon.Dial(ctx, loc)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	if err := c.Call(ctx, api.MethodHello, api.HelloParams{Surface: "cli"}, nil); err != nil {
+		w.t.Fatal(err)
+	}
+	if err := c.Call(ctx, api.MethodAnswer, api.AnswerParams{Input: in, Value: value}, nil); err != nil {
+		w.t.Fatal(err)
+	}
+}
+
+// root runs argv with exec-root, approves the Run and types password when
+// the kernel asks for one. It returns the ended Run, whether the kernel
+// asked, and the log.
+func (w *world) root(password string, argv ...string) (run map[string]any, asked bool, log string) {
+	w.t.Helper()
+	r := w.up1x(nil, append([]string{"run", "host/local", "exec-root", "--"}, argv...)...)
+	if r.code != 4 {
+		w.t.Fatalf("exec-root = %d %q %q, want it to wait for approval", r.code, r.stdout, r.stderr)
+	}
+	name := strings.TrimSpace(r.stdout[strings.LastIndex(r.stdout, "up1x approve ")+len("up1x approve "):])
+	for _, in := range w.inputs(name) {
+		if in.phase != "Pending" {
+			continue
+		}
+		if in.purpose == "privilege" {
+			asked = true
+			w.answer(in.name, password)
+			continue
+		}
+		w.answer(in.name, "approve")
+	}
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		run = w.object("run/" + name)
+		status, _ := run["status"].(map[string]any)
+		switch status["phase"] {
+		case "Succeeded", "Failed", "Denied", "Cancelled":
+			return run, asked, w.must("logs", name).stdout
+		}
+		if time.Now().After(deadline) {
+			w.t.Fatalf("run %s is still %v; its Inputs are %v", name, status["phase"], w.inputs(name))
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// failure returns the reason of the error of run, or "".
+func failure(run map[string]any) string {
+	e, _ := run["status"].(map[string]any)["error"].(map[string]any)
+	s, _ := e["reason"].(string)
+	return s
+}
+
+func (w *world) wantRoot(password string, wantAsked bool) {
+	w.t.Helper()
+	run, asked, log := w.root(password, "id", "-u")
+	if failure(run) != "" || strings.TrimSpace(log) != "0" || asked != wantAsked {
+		w.t.Errorf("exec-root id -u: failure %q, log %q, asked %t, want 0 and asked %t", failure(run), log, asked, wantAsked)
+	}
+}
+
+func TestSudoAsksForThePasswordOnce(t *testing.T) {
+	password := os.Getenv("UP1X_TEST_SUDO_PASSWORD")
+	w := sudoWorld(t)
+	// A wrong password is not kept.
+	const wrong = "not-the-password-5512"
+	if run, asked, log := w.root(wrong, "id", "-u"); failure(run) != "SudoPasswordWrong" || !asked || strings.Contains(fmt.Sprint(run, log), wrong) {
+		t.Errorf("wrong password: run %v, asked %t, log %q", run, asked, log)
+	}
+	w.wantRoot(password, true)
+	w.wantRoot("", false)
+	// The store holds neither password.
+	err := filepath.WalkDir(filepath.Dir(w.repo), func(p string, d os.DirEntry, err error) error {
+		if err != nil || !d.Type().IsRegular() {
+			return err
+		}
+		data, err := os.ReadFile(p)
+		if err == nil && (strings.Contains(string(data), password) || strings.Contains(string(data), wrong)) {
+			t.Errorf("%s holds the password", p)
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSudoAsksEveryTimeWithoutACache(t *testing.T) {
+	password := os.Getenv("UP1X_TEST_SUDO_PASSWORD")
+	w := sudoWorld(t)
+	w.write("up1x.yaml", strings.Replace(w.entry(), "project: { name: hello }", "project: { name: hello, privilege: { cache: 0 } }", 1))
+	w.must("apply")
+	w.wantRoot(password, true)
+	w.wantRoot(password, true)
+}
+
+func TestSudoTakesNoPasswordWhereTheUserSaysSo(t *testing.T) {
+	w := sudoWorld(t)
+	w.stopKernel()
+	w.config("dev: { officialSources: [" + w.repo + "] }\nsudo: { nopasswd: [local] }\n")
+	if run, asked, log := w.root("", "id", "-un"); failure(run) != "" || asked || strings.TrimSpace(log) != "root" {
+		t.Errorf("a NOPASSWD rule: failure %q, asked %t, log %q", failure(run), asked, log)
+	}
+	ran := filepath.Join(t.TempDir(), "ran")
+	if run, asked, _ := w.root("", "touch", ran); failure(run) != "SudoPasswordRequired" || asked {
+		t.Errorf("a rule with a password: failure %q, asked %t", failure(run), asked)
+	}
+	if _, err := os.Stat(ran); err == nil {
+		t.Error("the program ran")
+	}
+}
