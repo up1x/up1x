@@ -259,7 +259,7 @@ func (iv *Invoker) Invoke(ctx context.Context, name string) (Created, error) {
 		}
 		return c, err
 	}
-	inst, b, err := iv.open(ctx, c, tg, raisesPrivilege(c, tg.kind), running)
+	inst, b, err := iv.open(ctx, c, tg, runsAsRoot(c, tg.kind), running)
 	if err != nil {
 		return c, err
 	}
@@ -422,9 +422,9 @@ func (iv *Invoker) Plan(ctx context.Context, name string) (*Plan, error) {
 	if err != nil {
 		return nil, err
 	}
-	// The plan of a Run with privilege root comes from the instance that
-	// serves every other call: a plan changes nothing and needs no root.
-	inst, b, err := iv.open(ctx, c, tg, false, open)
+	// The plan that an approval binds comes from the instance that would
+	// run the action, so that the dry run is the one the action follows.
+	inst, b, err := iv.open(ctx, c, tg, runsAsRoot(c, tg.kind), open)
 	if err != nil {
 		return nil, err
 	}

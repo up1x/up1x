@@ -208,7 +208,10 @@ The executor of the kernel moves every Run that has not ended:
    approvals, as [Privilege](#privilege) says. A deny makes it Denied. With obligations, the Run waits on its approvals. An
    approval of an action whose effective traits have `dryRun: true` is
    about the plan the plugin answers to `action/dryRun`, within the
-   timeout of the action and without a lease; a plugin that answers with
+   timeout of the action and without a lease, from the instance that would
+   run the action: for an action with `privilege: root`, the instance that
+   keeps root in a kernel that runs as root
+   ([`plugins.md`](plugins.md#instances)), as for its dry runs; a plugin that answers with
    an error, or with a plan that does not fit its schema, fails the Run
    and no Input is made. An approval of any other action is about the
    summary of intent.

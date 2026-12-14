@@ -22,7 +22,8 @@ import (
 // privileges on the Box itself, as its become.password is marked
 // x-up1x-privilege-secret; a Job, whose host names the Box where its root
 // action raises them; and a Tool, which names no place, so its root action
-// raises them on this machine. Each kind has a user action peek too.
+// raises them on this machine. Each kind has a user action peek too, and
+// a root action rehearse that has a dry run.
 func rootFiles(policies string) map[string]string {
 	actions := `
   actions:
@@ -32,6 +33,9 @@ func rootFiles(policies string) map[string]string {
     - name: peek
       inputs: { type: object, additionalProperties: true }
       traits: { effect: read, reversibility: reversible, idempotent: true, privilege: user }
+    - name: rehearse
+      inputs: { type: object, additionalProperties: true }
+      traits: { effect: write, reversibility: reversible, idempotent: true, dryRun: true, privilege: root }
 `
 	def := func(kind, plural, props string) string {
 		return "apiVersion: up1x.dev/v1alpha1\nkind: Definition\nmetadata: { name: " + plural + ".boxes.example.com }\nspec:\n" +
@@ -68,7 +72,7 @@ func newRootEnv(t *testing.T, policies string) *rootEnv {
 	t.Helper()
 	r := &rootEnv{settings: run.PrivilegeSettings{Project: "shop", Owner: "budi", Cache: kinds.DefaultPrivilegeCache}}
 	r.execEnv = newExecEnvWith(t, execSetup{
-		files: rootFiles(policies), kinds: []string{"Box", "Job", "Tool"}, actions: []string{"sudo", "peek"},
+		files: rootFiles(policies), kinds: []string{"Box", "Job", "Tool"}, actions: []string{"sudo", "peek", "rehearse"},
 		privilege: func() run.PrivilegeSettings { return r.settings },
 	})
 	r.start()
@@ -706,4 +710,27 @@ func (e *rootEnv) logText(name string) string {
 		b.Write(en.Data)
 	}
 	return b.String()
+}
+
+func TestThePlanOfARootActionComesFromTheInstanceThatRunsIt(t *testing.T) {
+	e := newRootEnv(t, "")
+	tool := e.object("Tool", "t", `{}`)
+	e.awaitPhase(e.submit(tool, "peek", runOptions{inputs: map[string]any{"do": "succeed"}}), kinds.PhaseSucceeded)
+	if root := e.routes.roots(); root != 0 {
+		t.Fatalf("a Run with privilege user asked for the root instance %d times", root)
+	}
+	// A dry run of the root action.
+	e.awaitPhase(e.submit(tool, "rehearse", runOptions{dryRun: true, inputs: map[string]any{"do": "succeed"}}), kinds.PhaseSucceeded)
+	if root := e.routes.roots(); root != 1 {
+		t.Errorf("a dry run of a root action asked for the root instance %d times, want 1", root)
+	}
+	// The plan its approval binds.
+	name := e.submit(tool, "rehearse", runOptions{inputs: map[string]any{"do": "succeed"}})
+	e.awaitPhase(name, kinds.PhaseAwaitingInput)
+	if root := e.routes.roots(); root != 2 {
+		t.Errorf("the plan for the approval of a root Run asked for the root instance %d times in all, want 2", root)
+	}
+	if ins := e.inputs(name); len(ins) == 0 || ins[0].Spec.Type != kinds.InputApproval {
+		t.Errorf("inputs = %+v, want the approval", ins)
+	}
 }

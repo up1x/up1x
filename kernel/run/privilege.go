@@ -268,7 +268,16 @@ func (p place) cacheKey(s PrivilegeSettings) string {
 // is one that runs with privilege root itself: not a dry run, not a Run on
 // a Composition, not one of an orchestrator, whose privilege is derived.
 func raisesPrivilege(c Created, k *catalog.Kind) bool {
-	if c.Spec.DryRun || c.Status.Composition || isResolveChild(c) || k.Composition() != nil {
+	return !c.Spec.DryRun && runsAsRoot(c, k)
+}
+
+// runsAsRoot reports whether the plugin serves the Run c, of an action of
+// the kind k, on its instance for Runs with privilege root: an executing
+// Run of an action whose effective traits have privilege root, its dry
+// run, and the plan that its approval binds. Only an executing Run that is
+// not a dry run raises privileges and gets a password.
+func runsAsRoot(c Created, k *catalog.Kind) bool {
+	if c.Status.Composition || isResolveChild(c) || k.Composition() != nil {
 		return false
 	}
 	if a := k.Action(c.Spec.Action); a != nil && a.Orchestrates {
