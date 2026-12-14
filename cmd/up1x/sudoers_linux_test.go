@@ -76,7 +76,10 @@ func TestSudoRunsTheSuggestedRulesWithoutAPassword(t *testing.T) {
 	entry += "\n  who: { argv: [id], privileged: true }" +
 		"\n  two: { argv: [id, -u, root], privileged: true }" +
 		"\n  several: { argv: [echo, a b], privileged: true }" +
-		"\n  linked: { argv: [/usr/local/bin/up1x-linked], privileged: true }\n"
+		"\n  linked: { argv: [/usr/local/bin/up1x-linked], privileged: true }" +
+		"\n  scripted: { argv: [/usr/local/bin/up1x-script], privileged: true }" +
+		"\n  interpreted: { argv: [/usr/local/bin/up1x-interpreted], privileged: true }" +
+		"\n  found: { argv: [/usr/local/bin/up1x-found], privileged: true }\n"
 	w.write("up1x.yaml", entry)
 	// A program of the user behind a link that only root can change.
 	mine := filepath.Join(filepath.Dir(w.repo), "tool")
@@ -84,6 +87,24 @@ func TestSudoRunsTheSuggestedRulesWithoutAPassword(t *testing.T) {
 		t.Fatal(err)
 	}
 	asRoot(t, "ln", "-sf", mine, "/usr/local/bin/up1x-linked")
+	// Scripts that only root can change: one whose interpreter only root
+	// can change, one whose interpreter the user can change, and one whose
+	// interpreter is found in PATH.
+	shell := filepath.Join(filepath.Dir(w.repo), "sh")
+	if out, err := exec.CommandContext(t.Context(), "cp", "/bin/sh", shell).CombinedOutput(); err != nil {
+		t.Fatalf("cp: %v: %s", err, out)
+	}
+	for name, content := range map[string]string{
+		"up1x-script":      "#!/bin/sh\necho script\n",
+		"up1x-interpreted": "#!" + shell + "\necho interpreted\n",
+		"up1x-found":       "#!/usr/bin/env sh\necho found\n",
+	} {
+		p := filepath.Join(t.TempDir(), name)
+		if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		asRoot(t, "install", "-m", "0755", p, "/usr/local/bin/"+name)
+	}
 	// The user has said that raising privileges here takes no password.
 	w.stopKernel()
 	w.config("dev: { officialSources: [" + w.repo + "] }\nsudo: { nopasswd: [local, host/local] }\n")
@@ -100,7 +121,12 @@ func TestSudoRunsTheSuggestedRulesWithoutAPassword(t *testing.T) {
 	}
 
 	out := w.must("doctor", "--sudoers").stdout
-	for _, want := range []string{"# command/several run: sudo cannot tell the argument", "# command/linked run: the user can change "} {
+	for _, want := range []string{
+		"# command/several run: sudo cannot tell the argument",
+		"# command/linked run: the user can change ",
+		"# command/interpreted run: the interpreter of the script /usr/local/bin/up1x-interpreted: the user can change ",
+		"# command/found run: the script /usr/local/bin/up1x-found starts /usr/bin/env, which finds the interpreter in the PATH that sudo sets",
+	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("doctor --sudoers lacks %q:\n%s", want, out)
 		}
@@ -131,6 +157,15 @@ func TestSudoRunsTheSuggestedRulesWithoutAPassword(t *testing.T) {
 	}
 	if runsWithoutPassword(t, "id", "-g") || runsWithoutPassword(t, "id", "-u", "tester") || !runsWithoutPassword(t, "id", "-u", "root") {
 		t.Error("the rules for id and id -u root do not hold for these alone")
+	}
+	run, asked, log = w.approvedRun("", "command/scripted")
+	if failure(run) != "" || asked || log != "script\n" {
+		t.Errorf("command/scripted: failure %q, asked %t, log %q, want it without a password", failure(run), asked, log)
+	}
+	for _, p := range []string{"/usr/local/bin/up1x-interpreted", "/usr/local/bin/up1x-found"} {
+		if runsWithoutPassword(t, p) {
+			t.Errorf("sudo runs %s without a password, which has no rule", p)
+		}
 	}
 	if run, _, _ := w.root("", "echo", "upgrade"); failure(run) != "SudoPasswordRequired" {
 		t.Errorf("exec-root of other arguments: failure %q, want SudoPasswordRequired", failure(run))

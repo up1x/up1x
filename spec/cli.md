@@ -120,6 +120,12 @@ An action gets no rule, and needs the password, when:
 - the user can change the program: the file or a folder from it up to `/`
   belongs to them or lets them write, also where a symbolic link is on the
   way, for the link and for what it leads to;
+- the program is a script, whose first line starts with `#!`, and the user
+  can change its interpreter, checked as the program is, through at most 4
+  scripts; or the interpreter is found through `env`, which looks in the
+  `PATH` that sudo sets; or is not an absolute path; or up1x cannot read
+  the first line, or that line is longer than 256 bytes or names no
+  interpreter;
 - sudoers cannot name the command exactly: an argument is empty, or holds a
   space (sudo compares the arguments as one text, joined by spaces) or a
   character that cannot be printed; the first argument starts with `^` or is
@@ -129,6 +135,9 @@ An action gets no rule, and needs the password, when:
 
 As sudo compares the arguments as one text, a rule for `a` and `b` holds
 for the one argument `a b` too; no rule of sudoers can keep them apart.
+
+up1x does not check the shared libraries that a program loads, nor where
+the dynamic linker finds them: its `RUNPATH`, and the settings of `ld.so`.
 
 A rule holds for every program that the user runs, in any folder, and says
 nothing of the files that the command reads: one for `make`, or for an
