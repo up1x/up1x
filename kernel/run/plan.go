@@ -83,6 +83,13 @@ func approvedPlan(ctx context.Context, tx *store.Tx, c Created) (string, error) 
 	return "", nil
 }
 
+// holdsSecret reports whether content holds a value the masker m masks,
+// in any form it knows, as a whole or within a line.
+func holdsSecret(m *secret.Masker, content []byte) bool {
+	s := string(content)
+	return m.String(s) != s || m.Text(s) != s
+}
+
 // splitPlan takes the content of the planRef and blobs out of plan, a plan
 // that fits its schema, and returns the rest and the content. The rest
 // can then be masked without touching the content.

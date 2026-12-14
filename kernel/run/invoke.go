@@ -553,6 +553,14 @@ func (iv *Invoker) callPlan(ctx context.Context, b *binding, params plugin.Invok
 	if err != nil {
 		return nil, err
 	}
+	// A blob the plugin did not mark sensitive but that holds a secret of
+	// the Run is kept as a sensitive one: its bytes, and so its digest,
+	// stay as they are.
+	for i := range blobs {
+		if !blobs[i].sensitive && holdsSecret(b.masker, blobs[i].content) {
+			blobs[i].sensitive = true
+		}
+	}
 	_, hadRef := plan[planRefField].(map[string]any)
 	return &Plan{Doc: joinPlan(b.masker.Map(rest), blobs, hadRef), owner: b.runUID, blobs: blobs}, nil
 }
