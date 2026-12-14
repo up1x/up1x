@@ -344,6 +344,7 @@ func (m *Manager) start(ctx context.Context, key instanceKey) (*Instance, error)
 	}); err != nil {
 		_ = proc.Kill()
 		<-proc.Done()
+		_ = proc.Stderr.Close()
 		return nil, fmt.Errorf("start plugin %s: %w", name, err)
 	}
 	i := &Instance{

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"runtime"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"syscall"
@@ -364,6 +365,36 @@ func TestCrashedPluginRestartsWithBackoff(t *testing.T) {
 	if be, ok := errors.AsType[*plugin.BackoffError](err); !ok || be.Until.Sub(e.clock.Now()) != 10*time.Second {
 		t.Errorf("backoff after a stable instance = %v", err)
 	}
+}
+
+// Not parallel: it counts the open files of the whole process.
+func TestAnInstanceThatCannotBeRecordedLeavesNoOpenFile(t *testing.T) {
+	// The garbage collector closes files that nothing refers to.
+	defer debug.SetGCPercent(debug.SetGCPercent(-1))
+	e := newEnv(t, envOptions{})
+	if err := e.store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	before := openFiles(t)
+	const tries = 10
+	for range tries {
+		if _, err := e.m.Get(t.Context(), "widgets"); err == nil {
+			t.Fatal("an instance started that the store does not record")
+		}
+	}
+	if after := openFiles(t); after-before >= tries {
+		t.Errorf("%d files open, %d before %d failed starts", after, before, tries)
+	}
+}
+
+// openFiles returns how many files this process has open.
+func openFiles(t *testing.T) int {
+	t.Helper()
+	fds, err := os.ReadDir("/dev/fd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(fds)
 }
 
 func TestRetiredInstanceIsShutDownOnceReleased(t *testing.T) {

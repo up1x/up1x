@@ -217,9 +217,8 @@ func (l *Launcher) exec(ctx context.Context, p Program, name string, args, env [
 	}
 	cmd.Stderr = stderrW
 	err = cmd.Start()
-	if cerr := stderrW.Close(); err == nil {
-		err = cerr
-	}
+	// An error here must not leave behind a program that did start.
+	_ = stderrW.Close()
 	if err != nil {
 		_ = stderr.Close()
 		return nil, fmt.Errorf("start plugin %s: %w", p.Plugin, err)
