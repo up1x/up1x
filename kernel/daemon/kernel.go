@@ -217,10 +217,12 @@ func (k *Kernel) privilege(cfg *userconfig.Config) func() run.PrivilegeSettings 
 		k.opts.Logger.Warn("user configuration", "warning", w)
 	}
 	nopasswd := cfg.SudoNopasswd
-	if os.Getuid() == 0 {
-		// A kernel that runs as root raises privileges on this machine
-		// without sudo, so no password is ever asked for here.
-		nopasswd = append(slices.Clone(nopasswd), userconfig.LocalPlaces()...)
+	local := userconfig.LocalPlaces()
+	// A kernel that runs as root raises privileges on this machine without
+	// sudo, so no password is ever asked for here. local and host/local are
+	// both this machine, so naming one names the other.
+	if os.Getuid() == 0 || slices.ContainsFunc(nopasswd, func(p string) bool { return slices.Contains(local, p) }) {
+		nopasswd = append(slices.Clone(nopasswd), local...)
 	}
 	return func() run.PrivilegeSettings {
 		ps := run.PrivilegeSettings{Owner: k.owner, Cache: kinds.DefaultPrivilegeCache, Nopasswd: nopasswd}

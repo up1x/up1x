@@ -467,8 +467,9 @@ that runs actions in both asks for the password twice.
 the place holds a reference in a field marked `x-up1x-privilege-secret`
 (the kernel gives that Secret), holds `true` in a field marked
 `x-up1x-privilege-nopasswd`, when `sudo.nopasswd` in the configuration of
-the user lists the place ([`config.schema.json`](config.schema.json)),
-when the kernel runs as root and the place is `local` or `host/local`
+the user lists the place ([`config.schema.json`](config.schema.json);
+`local` and `host/local` there each stand for both), when the kernel runs
+as root and the place is `local` or `host/local`
 ([`kernel.md`](kernel.md#root)), or when the cache holds a password for
 it. A place that claims no password
 falsely only makes sudo ask for one, and the Run fails with
