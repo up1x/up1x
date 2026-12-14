@@ -113,7 +113,7 @@ func Judge(ctx context.Context, tx *store.Tx, c *Created, d policy.Decision, pla
 			return nil, err
 		}
 		return nil, c.Save(ctx, tx)
-	case len(d.Obligations) == 0:
+	case len(d.Obligations) == 0 && !asksPassword(*c, d):
 		if err := c.Advance(PolicyAllowed, "", "", now); err != nil {
 			return nil, err
 		}
@@ -149,7 +149,36 @@ func Judge(ctx context.Context, tx *store.Tx, c *Created, d policy.Decision, pla
 		out = append(out, rec)
 		c.Status.Obligations = append(c.Status.Obligations, kinds.Obligation{Input: rec.Object.Metadata.Name})
 	}
+	if asksPassword(*c, d) {
+		// Asked with the approvals, so that a person answers them at once:
+		// the approvals first, then the password.
+		in := privilegeInput(name, c.password.place, digest, now)
+		rec, err := encodeInput(name+"-"+strconv.Itoa(len(d.Obligations)), in, kinds.InputStatus{Phase: kinds.InputPending})
+		if err != nil {
+			return nil, err
+		}
+		if rec, err = tx.Create(ctx, rec, nil); err != nil {
+			return nil, fmt.Errorf("write input: %w", err)
+		}
+		out = append(out, rec)
+		c.Status.Obligations = append(c.Status.Obligations, kinds.Obligation{Input: rec.Object.Metadata.Name})
+	}
 	return out, c.Save(ctx, tx)
+}
+
+// asksPassword reports whether the Run c, judged with the decision d,
+// asks a person for the password of its privilege: it needs one, and
+// either the cache holds none or the Run may not use it, as it is the Run
+// of an agent that no approval of the owner confirms.
+func asksPassword(c Created, d policy.Decision) bool {
+	if c.password == nil || d.Denied {
+		return false
+	}
+	if !c.password.cached {
+		return true
+	}
+	p, err := principal.Parse(c.Spec.Principal)
+	return err != nil || (p.IsAgent() && len(d.Obligations) == 0)
 }
 
 // Input is an Input as read from the store.
@@ -197,7 +226,10 @@ type AnswerRequest struct {
 	// Owner is the name of the owner. In local mode the owner meets every
 	// from, counts for the whole quorum, and may approve their own Run.
 	Owner string
-	Now   time.Time
+	// Passwords holds the answer to an Input that asks for the password of
+	// a privilege, in memory only. Without it such an answer is refused.
+	Passwords *Passwords
+	Now       time.Time
 }
 
 // Answer records an answer to an Input within tx. An agent never answers
@@ -226,10 +258,10 @@ func answerKernel(ctx context.Context, tx *store.Tx, in Input, req AnswerRequest
 	if req.By.IsAgent() {
 		return Input{}, errorf(CodeDenied, ReasonAgentAnswer, "an agent never answers an approval; the owner answers with up1x approve from their own terminal")
 	}
-	if in.Status.Phase != kinds.InputPending || (in.Spec.Type != kinds.InputApproval && in.Spec.Type != kinds.InputChoice) {
+	if in.Status.Phase != kinds.InputPending || (in.Spec.Type != kinds.InputApproval && in.Spec.Type != kinds.InputChoice && !isPrivilege(in)) {
 		return Input{}, errorf(CodeConflict, ReasonNotAnswerable, "input %s is %s and takes no answer", req.Input, in.Status.Phase)
 	}
-	event, err := answerEvent(in, req.Value)
+	event, err := answerEvent(in, req)
 	if err != nil {
 		return Input{}, err
 	}
@@ -243,8 +275,16 @@ func answerKernel(ctx context.Context, tx *store.Tx, in Input, req AnswerRequest
 	if err != nil {
 		return Input{}, err
 	}
+	// A password is never recorded: its answer holds no value, or reject.
+	recorded, rejected := req.Value, req.Value == kinds.AnswerReject
+	if isPrivilege(in) {
+		recorded, rejected = "", req.Reject
+		if rejected {
+			recorded = kinds.AnswerReject
+		}
+	}
 	in.Status.Answers = append(in.Status.Answers, kinds.Answer{
-		By: req.By.String(), Value: req.Value, At: req.Now.UTC().Format(time.RFC3339Nano),
+		By: req.By.String(), Value: recorded, At: req.Now.UTC().Format(time.RFC3339Nano),
 		Surface: string(req.Surface), SelfApproved: true,
 	})
 	c.answer = &store.AuditAnswer{Input: req.Input, By: req.By.String(), Surface: string(req.Surface), SelfApproved: true}
@@ -259,34 +299,67 @@ func answerKernel(ctx context.Context, tx *store.Tx, in Input, req AnswerRequest
 		if err := c.Advance(event, "", msg, req.Now); err != nil {
 			return Input{}, err
 		}
-	case req.Value == kinds.AnswerReject:
+	case rejected:
 		in.Status.Phase = kinds.InputRejected
 		if err := c.Advance(InputRejected, "", "rejected by "+req.By.String(), req.Now); err != nil {
 			return Input{}, err
 		}
 	default:
-		in.Status.Phase = kinds.InputSatisfied
-		satisfied := true
-		for i := range c.Status.Obligations {
-			o := &c.Status.Obligations[i]
-			if o.Input == req.Input {
-				o.Satisfied = true
-			}
-			satisfied = satisfied && o.Satisfied
+		if isPrivilege(in) {
+			req.Passwords.hold(req.Input, in.Spec.RunRef, secret.NewValue([]byte(req.Value)))
 		}
-		if satisfied {
-			if err := c.Advance(InputsSatisfied, "", "", req.Now); err != nil {
-				return Input{}, err
-			}
+		in.Status.Phase = kinds.InputSatisfied
+		if err := c.satisfy(req.Input, req.Now); err != nil {
+			return Input{}, err
 		}
 	}
 	if err := in.save(ctx, tx); err != nil {
 		return Input{}, err
 	}
+	if rejected {
+		// The password of the Run goes with it, answered or not.
+		if err := stalePasswords(ctx, tx, in.Spec.RunRef); err != nil {
+			return Input{}, err
+		}
+	}
 	if err := c.Save(ctx, tx); err != nil {
 		return Input{}, err
 	}
 	return in, nil
+}
+
+// satisfy marks the obligation of c to the Input named input satisfied,
+// and moves c on once all of them are.
+func (c *Created) satisfy(input string, now time.Time) error {
+	satisfied := true
+	for i := range c.Status.Obligations {
+		o := &c.Status.Obligations[i]
+		if o.Input == input {
+			o.Satisfied = true
+		}
+		satisfied = satisfied && o.Satisfied
+	}
+	if !satisfied {
+		return nil
+	}
+	return c.Advance(InputsSatisfied, "", "", now)
+}
+
+// checkPassword checks the answer req to the Input in that asks for the
+// password of a privilege: a person types it at the hidden prompt of the
+// CLI, and the kernel keeps it in memory.
+func checkPassword(in Input, req AnswerRequest) error {
+	switch {
+	case req.Reject:
+		return nil
+	case req.Surface != principal.CLI:
+		return errorf(CodeDenied, ReasonSecretAnswerSurface, "a password is answered only at the hidden prompt of up1x, never through %s", req.Surface)
+	case req.Value == "":
+		return errorf(CodeInvalidInput, ReasonInvalidAnswer, "the answer to input %s is empty", in.Record.Object.Metadata.Name)
+	case req.Passwords == nil:
+		return errors.New("answer a password: this kernel holds no passwords")
+	}
+	return nil
 }
 
 // ExpireInputs makes every Pending Input past its expiresAt at now
@@ -298,6 +371,7 @@ func ExpireInputs(ctx context.Context, tx *store.Tx, now time.Time) (int, error)
 		return 0, err
 	}
 	n := 0
+	var expired []string
 	for _, in := range pending {
 		at, err := time.Parse(time.RFC3339Nano, in.Spec.ExpiresAt)
 		if err != nil || !now.After(at) {
@@ -319,6 +393,13 @@ func ExpireInputs(ctx context.Context, tx *store.Tx, now time.Time) (int, error)
 			return n, err
 		}
 		if err := c.Save(ctx, tx); err != nil {
+			return n, err
+		}
+		expired = append(expired, c.Record.Object.Metadata.Name)
+	}
+	// The passwords of the Runs that expired go with them.
+	for _, run := range expired {
+		if err := stalePasswords(ctx, tx, run); err != nil {
 			return n, err
 		}
 	}
@@ -437,8 +518,13 @@ func decodeInput(rec store.Record) (Input, error) {
 
 // answerEvent returns the event that the answer value to in leads to, for
 // an Input of type choice about an unknown outcome. For an approval it
-// checks the value and returns no event.
-func answerEvent(in Input, v string) (Event, error) {
+// checks the value and returns no event, as for the password of a
+// privilege.
+func answerEvent(in Input, req AnswerRequest) (Event, error) {
+	if isPrivilege(in) {
+		return "", checkPassword(in, req)
+	}
+	v := req.Value
 	if in.Spec.Type == kinds.InputApproval {
 		if v != kinds.AnswerApprove && v != kinds.AnswerReject {
 			return "", errorf(CodeInvalidInput, ReasonInvalidAnswer, "an approval is answered %s or %s, not %q", kinds.AnswerApprove, kinds.AnswerReject, v)

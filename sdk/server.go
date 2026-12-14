@@ -54,6 +54,9 @@ type Request struct {
 	// Workspace is the live workspace folder, sent only to plugins with the
 	// host-env permission.
 	Workspace string
+	// Privilege is set for an action that runs with privilege root, and
+	// only for it.
+	Privilege *Privilege
 
 	token string
 	conn  *rpc.Conn
@@ -262,7 +265,7 @@ func (s *Server) invoke(ctx context.Context, params jsontext.Value, dryRun bool)
 	r := &Request{
 		Run: p.Run, Action: p.Action, Attempt: p.Attempt, IdempotencyKey: p.IdempotencyKey,
 		FencingToken: p.FencingToken, FencingScope: p.FencingScope, Deadline: deadline,
-		Object: p.Object, Traits: p.Traits, Inputs: p.Inputs, Answers: p.Answers, ApprovedPlan: p.ApprovedPlan, Workspace: p.Workspace,
+		Object: p.Object, Traits: p.Traits, Inputs: p.Inputs, Answers: p.Answers, ApprovedPlan: p.ApprovedPlan, Workspace: p.Workspace, Privilege: p.Privilege,
 		token: p.RunToken, conn: conn,
 	}
 	if dryRun {

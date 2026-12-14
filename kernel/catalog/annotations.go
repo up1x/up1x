@@ -48,6 +48,10 @@ const (
 	// KeywordPrivilegeSecret marks the reference to the Secret that holds
 	// the password to raise privileges with.
 	KeywordPrivilegeSecret = "x-up1x-privilege-secret"
+	// KeywordPrivilegeNopasswd marks a boolean field whose value true, in
+	// the object where an action raises its privileges, says that raising
+	// them there takes no password.
+	KeywordPrivilegeNopasswd = "x-up1x-privilege-nopasswd"
 )
 
 // unplaced is the problem of a keyword of up1x, named by its %s, that is
@@ -61,7 +65,8 @@ const refShape = "x-up1x-ref is {kind: <group>/<Kind>} or {interface: <group>/v<
 // annotations checks the keywords that up1x adds in the schemas of the
 // kind k: x-up1x-ref names an installed kind or Interface; the other ones
 // are true or false; x-up1x-privilege-scope marks a reference and
-// x-up1x-privilege-secret a reference to a Secret; and x-up1x-args marks at
+// x-up1x-privilege-secret a reference to a Secret; x-up1x-privilege-nopasswd
+// marks a boolean field; and x-up1x-args marks at
 // most one input of an action, which is an array of strings.
 func (in *installer) annotations(k *Kind) {
 	for _, w := range k.schemas {
@@ -80,7 +85,7 @@ func (in *installer) annotations(k *Kind) {
 				in.errs.Add(at(u.Pointer), fmt.Sprintf("a default never has a member named %s, which the kernel keeps for values not known yet", expr.UnknownKey))
 			}
 		}
-		for _, kw := range []string{KeywordSensitive, KeywordArgs, KeywordPrivilegeScope, KeywordPrivilegeSecret} {
+		for _, kw := range []string{KeywordSensitive, KeywordArgs, KeywordPrivilegeScope, KeywordPrivilegeSecret, KeywordPrivilegeNopasswd} {
 			in.flags(w, kw, at)
 		}
 		if w.role == roleInputs {
@@ -125,6 +130,11 @@ func flagProblem(w written, kw, ptr string) string {
 	case KeywordPrivilegeSecret:
 		if !slices.ContainsFunc(refs, isSecretRef) {
 			return kw + " marks a reference to a Secret, a field with x-up1x-ref: {kind: " + kinds.Group + "/" + kinds.Secret + "}"
+		}
+	case KeywordPrivilegeNopasswd:
+		ts, typed := w.schema.At(ptr).Types()
+		if w.role != roleSpec || !typed || !slices.Equal(ts, []string{"boolean"}) {
+			return kw + " marks a field of the spec of type boolean, and only that type"
 		}
 	case KeywordArgs:
 		if w.role != roleInputs {

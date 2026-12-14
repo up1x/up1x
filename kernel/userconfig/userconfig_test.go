@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -123,6 +124,26 @@ func TestConfig(t *testing.T) {
 	}
 }
 
+func TestSudoNopasswdListsPlacesOfThisMachine(t *testing.T) {
+	c, err := folder(t, "sudo:\n  nopasswd: [local, host/local]\n").Config()
+	if err != nil {
+		t.Fatalf("Config: %v", err)
+	}
+	if !slices.Equal(c.SudoNopasswd, []string{"local", "host/local"}) || len(c.Warnings) != 0 {
+		t.Errorf("Config = %+v, want both places and no warning", c)
+	}
+}
+
+func TestSudoNopasswdWarnsOfAnotherPlace(t *testing.T) {
+	c, err := folder(t, "sudo:\n  nopasswd: [host/server]\n").Config()
+	if err != nil {
+		t.Fatalf("Config: %v", err)
+	}
+	if !slices.Equal(c.SudoNopasswd, []string{"host/server"}) || len(c.Warnings) != 1 || !strings.Contains(c.Warnings[0], "host/server") {
+		t.Errorf("Config = %+v, want the place kept with a warning about it", c)
+	}
+}
+
 func TestConfigMissingIsEmpty(t *testing.T) {
 	c, err := folder(t, "").Config()
 	if err != nil {
@@ -144,6 +165,7 @@ func TestConfigRejects(t *testing.T) {
 		{"bad env name", "env:\n  allow: [1BAD]\n", 2, 11, "1BAD"},
 		{"relative official source", "dev:\n  officialSources: [src/up1x]\n", 2, 21, "must be an absolute path"},
 		{"missing official source", "dev:\n  officialSources: [/nonexistent/up1x]\n", 2, 21, "cannot be used"},
+		{"unknown sudo field", "sudo:\n  askpass: x\n", 2, 3, "askpass"},
 		{"two documents", "env: {}\n---\nenv: {}\n", 3, 1, "one document"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

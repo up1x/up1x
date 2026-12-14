@@ -22,6 +22,10 @@ const (
 	// AwaitingUnknown: the Run waits for an answer about an invoke whose
 	// outcome is not known.
 	AwaitingUnknown = "Unknown"
+	// AwaitingPassword: a Running Run that needs root waits, before its
+	// invoke, for the password the kernel no longer holds for it, such as
+	// after the kernel restarted or the cache expired.
+	AwaitingPassword = "Password"
 )
 
 // Reasons of a phase.
@@ -100,6 +104,9 @@ const (
 	Failed            Event = "Failed"
 	// InputRequested: the plugin asked for an Input.
 	InputRequested Event = "InputRequested"
+	// PasswordNeeded: a Running Run that needs root asks for the password
+	// again before its invoke.
+	PasswordNeeded Event = "PasswordNeeded"
 	InputAnswered  Event = "InputAnswered"
 	// Lost: the kernel or the plugin died during the invoke, or the call
 	// timed out.
@@ -277,6 +284,18 @@ func fromAwaiting(s State, e Event) (Outcome, bool) {
 			return to(kinds.PhaseStale, ReasonDigestChanged), true
 		default:
 		}
+	case AwaitingPassword:
+		switch e {
+		case InputsSatisfied:
+			return Outcome{Phase: kinds.PhaseRunning}, true
+		case InputRejected:
+			return to(kinds.PhaseDenied, ReasonRejected), true
+		case InputExpired:
+			return to(kinds.PhaseExpired, ReasonExpired), true
+		case DigestChanged:
+			return to(kinds.PhaseStale, ReasonDigestChanged), true
+		default:
+		}
 	case AwaitingUnknown:
 		switch e {
 		case AnswerRetry:
@@ -301,6 +320,8 @@ func fromRunning(e Event) (Outcome, bool) {
 		return to(kinds.PhaseFailed, ""), true
 	case InputRequested:
 		return awaiting(AwaitingRequest), true
+	case PasswordNeeded:
+		return awaiting(AwaitingPassword), true
 	case Lost, CancelKilled:
 		return to(kinds.PhaseUnknown, ""), true
 	default:

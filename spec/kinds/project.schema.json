@@ -49,6 +49,20 @@
       "enum": ["local", "serve"],
       "description": "The security profile: local, the default on one machine, or serve, the stricter rules of a shared server."
     },
+    "privilege": {
+      "type": "object",
+      "description": "How the kernel handles the password of a privilege, which an action that needs root asks for.",
+      "properties": {
+        "cache": {
+          "description": "How long the kernel keeps a password in memory after sudo accepted it, such as 10m; 0 keeps none. 5m when it is not written.",
+          "oneOf": [
+            { "const": 0 },
+            { "type": "string", "minLength": 2, "pattern": "^([1-9][0-9]*h)?([1-9][0-9]*m)?([1-9][0-9]*s)?$" }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
     "groups": {
       "type": "object",
       "description": "Named groups of principals. A policy or role binding names a group as group:<name>.",

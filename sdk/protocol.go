@@ -18,6 +18,8 @@ const (
 	methodSecretMask    = "secret/mask"
 	methodBlobGet       = "blob/get"
 	methodInputRequest  = "input/request"
+
+	methodPrivilegeAccepted = "privilege/accepted"
 )
 
 type initializeParams struct {
@@ -62,6 +64,7 @@ type invokeParams struct {
 	Answers        map[string]any `json:"answers,omitzero"`
 	ApprovedPlan   string         `json:"approvedPlan,omitzero"`
 	Workspace      string         `json:"workspace,omitzero"`
+	Privilege      *Privilege     `json:"privilege,omitzero"`
 }
 
 type invokeResult struct {
@@ -98,9 +101,14 @@ type statusResult struct {
 }
 
 type secretResolveParams struct {
+	RunToken  string `json:"runToken"`
+	Secret    string `json:"secret,omitzero"`
+	Key       string `json:"key,omitzero"`
+	Privilege bool   `json:"privilege,omitzero"`
+}
+
+type privilegeAcceptedParams struct {
 	RunToken string `json:"runToken"`
-	Secret   string `json:"secret"`
-	Key      string `json:"key"`
 }
 
 type secretResolveResult struct {

@@ -16,6 +16,7 @@ import (
 	"github.com/up1x/up1x/kernel/api"
 	"github.com/up1x/up1x/kernel/apply"
 	"github.com/up1x/up1x/kernel/jsonrpc"
+	"github.com/up1x/up1x/kernel/kinds"
 	"github.com/up1x/up1x/kernel/object"
 	"github.com/up1x/up1x/kernel/plugin"
 	"github.com/up1x/up1x/kernel/principal"
@@ -184,6 +185,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 	k.invoker = run.NewInvoker(run.InvokerOptions{
 		Store: s, Plugins: k.plugins, Workspace: loc.Workspace, Secrets: secrets, Env: k.env,
 		OutsideRun: k.outputsChanged, Submit: func(name string) { k.executor.Submit(name) },
+		Privilege: k.privilege(cfg),
 	})
 	k.executor = run.NewExecutor(run.ExecutorOptions{
 		Store: s, Invoker: k.invoker, Env: k.env, Settle: k.settle, Logger: opts.Logger,
@@ -191,7 +193,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 	k.api = &api.Server{
 		Store: s, Workspace: k.ws, Executor: k.executor, Owner: owner,
 		Installed: k.current, Install: k.Applied,
-		Secrets: secrets,
+		Secrets: secrets, Passwords: k.invoker.Passwords(),
 	}
 	if in != nil {
 		k.install(in)
@@ -200,6 +202,23 @@ func Run(ctx context.Context, opts Options) (err error) {
 }
 
 // serve runs the Executor and the socket until the kernel stops.
+// privilege returns the settings the kernel handles the passwords of
+// privileges with: the Project installed now, and nopasswd from the
+// configuration of the user.
+func (k *Kernel) privilege(cfg *userconfig.Config) func() run.PrivilegeSettings {
+	for _, w := range cfg.Warnings {
+		k.opts.Logger.Warn("user configuration", "warning", w)
+	}
+	nopasswd := cfg.SudoNopasswd
+	return func() run.PrivilegeSettings {
+		ps := run.PrivilegeSettings{Owner: k.owner, Cache: kinds.DefaultPrivilegeCache, Nopasswd: nopasswd}
+		if in := k.installed.Load(); in != nil {
+			ps.Project, ps.Cache = in.Project.Name, in.PrivilegeCache
+		}
+		return ps
+	}
+}
+
 func (k *Kernel) serve(ctx context.Context) error {
 	sock, err := SocketPath(k.loc.ID)
 	if err != nil {

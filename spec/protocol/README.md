@@ -59,6 +59,7 @@ feature that both sides have not announced. A plugin may leave
 | plugin → kernel | `secret/resolve` | request | [`secret-resolve.params`](secret-resolve.params.schema.json) | [`secret-resolve.result`](secret-resolve.result.schema.json) |
 | plugin → kernel | `secret/mask` | request | [`secret-mask.params`](secret-mask.params.schema.json) | [`empty`](empty.schema.json) |
 | plugin → kernel | `blob/get` | request | [`blob-get.params`](blob-get.params.schema.json) | [`blob-get.result`](blob-get.result.schema.json) |
+| plugin → kernel | `privilege/accepted` | request | [`privilege-accepted.params`](privilege-accepted.params.schema.json) | [`empty`](empty.schema.json) |
 | plugin → kernel | `input/request` | request | [`input-request.params`](input-request.params.schema.json) | [`input-request.result`](input-request.result.schema.json) |
 
 After answering `shutdown` the plugin exits. A plugin that has not exited
@@ -128,7 +129,8 @@ recorded in the audit log without the value ([`../store.md`](../store.md)).
 | --- | --- | --- |
 | `runToken` not live on the instance | -32010 | `InvalidRunToken` |
 | reference held by none of these fields | -32010 | `SecretNotReferenced` |
-| reference held only by a field marked `x-up1x-privilege-secret` | -32010 | `PrivilegeSecret` |
+| reference held only by a field marked `x-up1x-privilege-secret` of an object that is not the place of a Run with privilege root | -32010 | `PrivilegeSecret` |
+| `privilege: true` from a Run given no password: not root, or `privilege.password: false` | -32010 | `PrivilegeNotGiven` |
 | no Secret of that name | -32019 | `SecretNotFound` |
 | key the Secret does not declare | -32019 | `SecretKeyNotDeclared` |
 | key without a value | -32019 | `SecretValueNotSet` |
@@ -136,13 +138,30 @@ recorded in the audit log without the value ([`../store.md`](../store.md)).
 | kind of the secret source does not implement `secretsource.up1x.dev/v1` | -32016 | `SecretSourceNotImplemented` |
 | secret source not `Ready`, or what it refers to not ready, retryable | -32020 | `SecretSourceNotReady` |
 | root files make `resolve` of the secret source write | -32010 | `SecretSourceNotReadOnly` |
-| `resolve` of the secret source needs root | -32010 | `RootNotSupported` |
+| root files make `resolve` of the secret source need root | -32010 | `SecretSourceNeedsRoot` |
 | secret source that already resolves a value for the Run, or a chain longer than 5 | -32010 | `SecretSourceCycle` |
 | the child Run that resolves the value did not succeed | its code, or -32603 | `SecretSourceFailed` |
 | the key of the store cannot be read | -32603 | `SecretKeyUnavailable` |
 
 A field marked `x-up1x-privilege-secret` holds the password of a
-privilege, which only the Run that needs it may resolve; no Run can yet.
+privilege, which only the Run that needs it may resolve: an executing Run
+with privilege root whose obligations are met and whose place is the
+object holding the field.
+
+### Privilege
+
+`action/invoke` of an action that runs with privilege root carries
+`privilege: {password}`, and only such an invoke does. `password: true`
+says the kernel gives a password; `false` says the place takes none
+([`../runs.md`](../runs.md#privilege)). The plugin asks for it only when
+sudo asks: `secret/resolve` with `{runToken, privilege: true}` and no
+reference. The kernel picks where it comes from (the Input, its cache, or
+the Secret of the place); the plugin need not know. The value is masked
+like any secret. Once sudo accepted it, the plugin calls
+`privilege/accepted` with its `runToken`, and only then may the kernel
+cache it; a password sudo refused is never reported. Sudo that asks for a
+password the invoke was not given fails the Run with `-32010`
+`SudoPasswordRequired`, without running the program.
 A key that a Secret no longer declares is refused even when the store
 still holds a value written for it. Values from a secret source arrive
 in a later version.

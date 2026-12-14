@@ -48,6 +48,16 @@
 //	source      resolves a value as a secret source does: reads it from
 //	            the file inputs.file, writes "giving <inputs.secret>/
 //	            <inputs.key>: <value>" to stdout and outputs {"value": value}
+//	sudo        raises its privileges as sdk.Sudo would. With inputs.force
+//	            it resolves the password whatever the invoke says, failing
+//	            as the kernel refuses. When inputs.asks
+//	            is false sudo takes no password and the action outputs
+//	            {"asked": false}. Otherwise it fails with
+//	            SudoPasswordRequired when the invoke carries no password,
+//	            resolves it with privilege, writes "password <v>" to
+//	            stdout, fails with SudoPasswordWrong when inputs.expect is
+//	            given and the password is not it, and else tells the kernel sudo accepted it
+//	            and outputs {"asked": true, "privilege": <its params>}
 //	env         outputs the environment as {"env": {...}}
 //	procstatus  outputs the lines of /proc/self/status as {"status": "..."}
 //	savedplan   runs a saved plan: its dry run returns the content of the
@@ -217,14 +227,7 @@ func act(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
 		retryable, _ := r.Inputs["retryable"].(bool)
 		return nil, &sdk.Error{Code: code, Reason: reason, Message: "failed on purpose", Retryable: retryable}
 	case "crash":
-		until := int64(0)
-		if n, ok := r.Inputs["untilAttempt"].(json.Number); ok {
-			until, _ = n.Int64()
-		}
-		if until == 0 || int64(r.Attempt) < until {
-			os.Exit(2)
-		}
-		return &sdk.Result{Outputs: map[string]any{"attempt": json.Number(fmt.Sprint(r.Attempt))}}, nil
+		return crash(r), nil
 	case "hang":
 		<-ctx.Done()
 		return nil, ctx.Err()
@@ -252,6 +255,8 @@ func act(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
 		return giveValue(r)
 	case "ask":
 		return ask(ctx, r)
+	case "sudo":
+		return sudo(ctx, r)
 	case "env":
 		return environment(r), nil
 	case "savedplan":
@@ -264,6 +269,54 @@ func act(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
 		return &sdk.Result{Outputs: map[string]any{"status": string(data)}}, nil
 	}
 	return nil, &sdk.Error{Code: sdk.CodeInvalidInput, Reason: "UnknownBehavior", Message: "unknown do: " + do}
+}
+
+// crash exits before the attempt inputs.untilAttempt, and succeeds from it
+// on; without it, it always exits.
+func crash(r *sdk.Request) *sdk.Result {
+	until := int64(0)
+	if n, ok := r.Inputs["untilAttempt"].(json.Number); ok {
+		until, _ = n.Int64()
+	}
+	if until == 0 || int64(r.Attempt) < until {
+		os.Exit(2)
+	}
+	return &sdk.Result{Outputs: map[string]any{"attempt": json.Number(fmt.Sprint(r.Attempt))}}
+}
+
+// sudo does what the behavior sudo says.
+func sudo(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
+	if r.Privilege == nil && r.Inputs["force"] != true {
+		return nil, &sdk.Error{Code: sdk.CodeInvalidInput, Reason: "NoPrivilege", Message: "the invoke carries no privilege"}
+	}
+	if r.Inputs["force"] == true {
+		// Asks the kernel for a password whatever the invoke says.
+		if _, err := r.ResolvePrivilege(ctx); err != nil {
+			return nil, err
+		}
+		return &sdk.Result{Outputs: map[string]any{"asked": true}}, nil
+	}
+	given := map[string]any{"password": r.Privilege.Password}
+	if r.Inputs["asks"] == false {
+		return &sdk.Result{Outputs: map[string]any{"asked": false, "privilege": given}}, nil
+	}
+	if !r.Privilege.Password {
+		return nil, &sdk.Error{Code: sdk.CodeDenied, Reason: sdk.ReasonSudoPasswordRequired, Message: "sudo asked for a password the Run was not given"}
+	}
+	v, err := r.ResolvePrivilege(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := r.Log("stdout", "password "+v+"\n"); err != nil {
+		return nil, err
+	}
+	if want, ok := r.Inputs["expect"].(string); ok && v != want {
+		return nil, &sdk.Error{Code: sdk.CodeDenied, Reason: "SudoPasswordWrong", Message: "sudo refused the password"}
+	}
+	if err := r.PrivilegeAccepted(ctx); err != nil {
+		return nil, err
+	}
+	return &sdk.Result{Outputs: map[string]any{"asked": true, "privilege": given}}, nil
 }
 
 // giveValue does what the behavior source says.

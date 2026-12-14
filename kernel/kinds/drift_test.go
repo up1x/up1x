@@ -28,7 +28,8 @@ func newFields() fields {
 
 // customShapes are the fields of the Go types that decode themselves.
 var customShapes = map[reflect.Type][]string{
-	reflect.TypeFor[kinds.SecretSource](): {"/ref"},
+	reflect.TypeFor[kinds.SecretSource]():  {"/ref"},
+	reflect.TypeFor[kinds.CacheDuration](): {},
 }
 
 // typeFields returns the fields of the Go type t, read from its json tags.

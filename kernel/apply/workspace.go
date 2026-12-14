@@ -118,6 +118,9 @@ type WorkspaceRequest struct {
 	NoPrune bool
 	// RetryPrune proposes again the prunes that a person rejected.
 	RetryPrune bool
+	// NoSudoCache keeps the passwords of the privileges of the Runs it
+	// causes out of the cache of the kernel.
+	NoSudoCache bool
 }
 
 // WorkspaceResult is what an apply of the root files did, or would do for
@@ -188,6 +191,9 @@ type Installed struct {
 	Policies *policy.Set
 	Packages []*packages.Package
 	Project  render.Project
+	// PrivilegeCache is how long the kernel keeps the password of a
+	// privilege in memory, as the Project says; 0 keeps none.
+	PrivilegeCache time.Duration
 }
 
 // NotInstalledError explains why the files of the workspace are not what
@@ -256,7 +262,7 @@ func (w *Workspace) Installed(ctx context.Context) (*Installed, error) {
 		return nil, fmt.Errorf("read the stored Project: %w", err)
 	}
 	p := render.Project{Name: project.Object.Metadata.Name, Timezone: spec.Timezone, Profile: string(spec.ProfileOrDefault())}
-	return &Installed{Catalog: l.cat, Policies: l.set, Packages: l.pkgs, Project: p}, nil
+	return &Installed{Catalog: l.cat, Policies: l.set, Packages: l.pkgs, Project: p, PrivilegeCache: spec.PrivilegeCache()}, nil
 }
 
 // TrustResult is what trusting a workspace showed and wrote.
@@ -326,7 +332,7 @@ func (w *Workspace) Apply(ctx context.Context, req WorkspaceRequest) (*Workspace
 			return nil, err
 		}
 	}
-	res.Installed = &Installed{Catalog: l.cat, Policies: l.set, Packages: l.pkgs, Project: l.project}
+	res.Installed = &Installed{Catalog: l.cat, Policies: l.set, Packages: l.pkgs, Project: l.project, PrivilegeCache: l.spec.PrivilegeCache()}
 	return res, nil
 }
 
@@ -621,7 +627,7 @@ func (w *Workspace) applyTx(ctx context.Context, tx *store.Tx, l *loaded, req Wo
 		}
 		r, err := a.apply(ctx, tx, Request{
 			Objects: objs, FieldManager: FieldManagerPackagePrefix + p.Name(), Principal: req.Owner,
-			Surface: req.Surface, SaveOnly: req.SaveOnly, DryRun: req.DryRun, applyID: res.ApplyID,
+			Surface: req.Surface, SaveOnly: req.SaveOnly, DryRun: req.DryRun, NoSudoCache: req.NoSudoCache, applyID: res.ApplyID,
 		})
 		if err != nil {
 			return err
@@ -634,7 +640,7 @@ func (w *Workspace) applyTx(ctx context.Context, tx *store.Tx, l *loaded, req Wo
 	r, err := a.apply(ctx, tx, Request{
 		Objects: d.root, FieldManager: render.FieldManagerRootFiles, Principal: req.Principal, Force: req.Force,
 		release: release, overlaysChanged: overlaysForgotten,
-		Surface: req.Surface, SaveOnly: req.SaveOnly, DryRun: req.DryRun, applyID: res.ApplyID,
+		Surface: req.Surface, SaveOnly: req.SaveOnly, DryRun: req.DryRun, NoSudoCache: req.NoSudoCache, applyID: res.ApplyID,
 	})
 	if err != nil {
 		return err
@@ -1012,7 +1018,7 @@ func (w *Workspace) prune(ctx context.Context, tx *store.Tx, a *Applier, req Wor
 		return nil
 	}
 	c := cause{
-		principal: req.Principal, surface: req.Surface, dryRun: req.DryRun,
+		principal: req.Principal, surface: req.Surface, dryRun: req.DryRun, noSudoCache: req.NoSudoCache,
 		causedBy: &kinds.CausedBy{Apply: &kinds.ApplyCause{ID: res.ApplyID, Principal: req.Principal.String()}},
 	}
 	out, err := a.delete(ctx, tx, recs, c, w.now())
@@ -1130,7 +1136,7 @@ func (w *Workspace) deleteBuiltIns(ctx context.Context, req WorkspaceRequest, ap
 			recs = append(recs, rec)
 		}
 		c := cause{
-			principal: req.Owner, surface: req.Surface,
+			principal: req.Owner, surface: req.Surface, noSudoCache: req.NoSudoCache,
 			causedBy: &kinds.CausedBy{Apply: &kinds.ApplyCause{ID: applyID, Principal: req.Principal.String()}},
 		}
 		res, err := a.delete(ctx, tx, recs, c, w.now())

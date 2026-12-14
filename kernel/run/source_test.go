@@ -537,7 +537,10 @@ func TestRootFilesThatMakeResolveNeedRootDenyIt(t *testing.T) {
 	e := newSourceEnv(t, "traits: [{ kind: Vault, action: resolve, set: { privilege: root } }]\n")
 	w := e.sourceWorld()
 	parent := e.useVaulted(w)
-	wantRefused(t, parent, jsonrpc.CodeDenied, run.ReasonRootNotSupported)
+	wantRefused(t, parent, jsonrpc.CodeDenied, run.ReasonSecretSourceNeedsRoot)
+	if retryable := parent.Status.Error.Retryable; retryable {
+		t.Error("the refusal is retryable, want it permanent")
+	}
 	if n := len(e.children(parent)); n != 0 {
 		t.Errorf("%d child Runs, want none", n)
 	}

@@ -119,6 +119,20 @@
     "workspace": {
       "type": "string",
       "description": "The absolute path of the live workspace folder. Sent only to plugins with the host-env permission."
+    },
+    "privilege": {
+      "type": "object",
+      "description": "Sent to an action that runs with privilege root, and only to it.",
+      "properties": {
+        "password": {
+          "type": "boolean",
+          "description": "true when the kernel gives a password through secret/resolve with privilege: true; false when the place where the action raises its privileges takes none."
+        }
+      },
+      "required": [
+        "password"
+      ],
+      "additionalProperties": false
     }
   },
   "required": [

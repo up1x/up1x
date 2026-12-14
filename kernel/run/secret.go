@@ -27,7 +27,9 @@ const (
 	// object it refers to directly holds the reference.
 	ReasonSecretNotReferenced = "SecretNotReferenced"
 	// ReasonPrivilegeSecret: the reference is held only by a field marked
-	// x-up1x-privilege-secret, which no Run can resolve yet.
+	// x-up1x-privilege-secret of an object that is not the place where the
+	// Run raises its privileges, or the Run does not run with privilege
+	// root.
 	ReasonPrivilegeSecret = "PrivilegeSecret"
 	// ReasonSecretNotFound: no Secret has the name of the reference.
 	ReasonSecretNotFound = "SecretNotFound"
@@ -58,6 +60,12 @@ func (iv *Invoker) resolveSecret(ctx context.Context, inst *plugin.Instance, p p
 	b, err := iv.binding(inst, p.RunToken)
 	if err != nil {
 		return nil, err
+	}
+	if p.Privilege {
+		if p.Secret != "" || p.Key != "" {
+			return nil, jsonrpc.NewError(jsonrpc.CodeInvalidParams, "InvalidParams", "secret/resolve names either a reference {secret, key} or privilege, not both")
+		}
+		return iv.resolvePrivilege(ctx, b)
 	}
 	if p.Secret == "" || p.Key == "" {
 		return nil, jsonrpc.NewError(jsonrpc.CodeInvalidParams, "InvalidParams", "secret/resolve names a reference {secret, key}")
@@ -129,8 +137,11 @@ func (iv *Invoker) findSecretRef(ctx context.Context, b *binding, name, key stri
 			return err
 		}
 		m := refMatcher{name: name, key: key}
+		if b.privilege != nil {
+			m.placeUID = b.privilege.placeUID
+		}
 		tg := b.target
-		if field, ok := m.match(tg.kind, tg.rec.Effective); ok {
+		if field, ok := m.match(tg.kind, tg.rec.Effective, tg.rec.Object.Metadata.UID); ok {
 			found = secretFound{field: field}
 			return nil
 		}
@@ -163,16 +174,22 @@ type refMatcher struct {
 	// privileged is set once the reference was seen in a field marked
 	// x-up1x-privilege-secret.
 	privileged bool
+	// placeUID is the UID of the object where the Run, which runs with
+	// privilege root, raises its privileges: its field marked
+	// x-up1x-privilege-secret may be resolved.
+	placeUID string
 }
 
-// match returns the field of spec, of the kind k, that holds the reference
-// and is not marked x-up1x-privilege-secret.
-func (m *refMatcher) match(k *catalog.Kind, spec map[string]any) (string, bool) {
+// match returns the field of spec, of the kind k and of the object whose
+// UID is uid, that holds the reference: a field not marked
+// x-up1x-privilege-secret, or one so marked when the object is the place
+// of the Run.
+func (m *refMatcher) match(k *catalog.Kind, spec map[string]any, uid string) (string, bool) {
 	for _, r := range render.SecretRefs(k, spec) {
 		if r.Secret != m.name || r.Key != m.key {
 			continue
 		}
-		if !r.Privilege {
+		if !r.Privilege || (m.placeUID != "" && uid == m.placeUID) {
 			return r.Path, true
 		}
 		m.privileged = true
@@ -186,9 +203,9 @@ func (m *refMatcher) refusal(tg target) *jsonrpc.Error {
 	if m.privileged {
 		// Only an executing Run with privilege root, whose obligations are
 		// met and whose place is the object that owns the field, may
-		// resolve it; no such Run is invoked yet.
+		// resolve it.
 		return jsonrpc.NewError(jsonrpc.CodeDenied, ReasonPrivilegeSecret,
-			fmt.Sprintf("the reference to key %s of Secret %s is the password of a privilege, which only the Run that needs it may resolve", m.key, m.name))
+			fmt.Sprintf("the reference to key %s of Secret %s is the password of a privilege, which only a Run with privilege root that raises its privileges on the object holding it may resolve", m.key, m.name))
 	}
 	return jsonrpc.NewError(jsonrpc.CodeDenied, ReasonSecretNotReferenced,
 		fmt.Sprintf("neither %s/%s nor an object it refers to directly holds a reference to key %s of Secret %s",
@@ -224,7 +241,7 @@ func oneHop(ctx context.Context, tx *store.Tx, cat *catalog.Catalog, target stor
 		if err != nil {
 			continue
 		}
-		if field, ok := m.match(k, rec.Effective); ok {
+		if field, ok := m.match(k, rec.Effective, rec.Object.Metadata.UID); ok {
 			return secretFound{
 				via:      &store.AuditTarget{APIVersion: ref.Object.APIVersion, Kind: ref.Object.Kind, Name: ref.Object.Name},
 				viaField: ref.Path, field: field,

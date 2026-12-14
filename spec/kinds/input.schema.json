@@ -9,6 +9,7 @@
       "properties": {
         "runRef": { "type": "string", "description": "The name of the Run that waits for the Input." },
         "type": { "enum": ["approval", "text", "choice", "secret"] },
+        "purpose": { "enum": ["privilege"], "description": "privilege for a secret Input that asks for the password of a privilege before an action that needs root; its answer is kept only in the memory of the kernel." },
         "policies": { "type": "array", "items": { "type": "string" }, "description": "The Policies whose require made the Input; empty for a default obligation." },
         "prompt": { "type": "string" },
         "schema": { "type": "object", "description": "The JSON Schema of the answer, for text and choice." },

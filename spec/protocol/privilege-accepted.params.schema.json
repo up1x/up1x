@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "privilege/accepted params",
+  "description": "Tells the kernel that sudo accepted the password of the privilege that the Run resolved, so that the kernel may cache it.",
+  "type": "object",
+  "properties": {
+    "runToken": {
+      "type": "string",
+      "description": "The token of the Run, given in action/invoke.",
+      "minLength": 22
+    }
+  },
+  "required": [
+    "runToken"
+  ],
+  "additionalProperties": false
+}

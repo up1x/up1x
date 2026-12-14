@@ -111,11 +111,31 @@ type execEnv struct {
 	stop     func()
 	// unloaded makes the Env say the workspace is not loaded.
 	unloaded atomic.Bool
+	// live is the Invoker that plugins call, which restart replaces.
+	live      atomic.Pointer[run.Invoker]
+	privilege func() run.PrivilegeSettings
 }
 
 func newExecEnv(t *testing.T) *execEnv {
 	t.Helper()
-	ws := kerneltest.Install(t, machineFiles())
+	return newExecEnvWith(t, execSetup{})
+}
+
+// execSetup changes what newExecEnvWith runs: other files, whose plugin
+// machines runs kinds, and how the kernel handles passwords.
+type execSetup struct {
+	files     map[string]string
+	kinds     []string
+	actions   []string
+	privilege func() run.PrivilegeSettings
+}
+
+func newExecEnvWith(t *testing.T, o execSetup) *execEnv {
+	t.Helper()
+	if o.files == nil {
+		o.files, o.kinds, o.actions = machineFiles(), []string{"Machine"}, execActionNames
+	}
+	ws := kerneltest.Install(t, o.files)
 	set, err := policy.Load(ws.Catalog, policy.Sources{Project: ws.Project, Manifests: ws.Files.Manifests, Packages: ws.Packages}, expr.Options{})
 	if err != nil {
 		t.Fatal(err)
@@ -127,23 +147,31 @@ func newExecEnv(t *testing.T) *execEnv {
 	}
 	t.Cleanup(func() { _ = st.Close() })
 	e := &execEnv{t: t, ws: ws, set: set, store: st, storeDir: storeDir, clock: &clock{now: time.Now()}}
-	program := kerneltest.TestPlugin(t, testPlugin, map[string]any{"kinds": []string{"Machine"}, "actions": execActionNames})
-	var iv *run.Invoker
+	program := kerneltest.TestPlugin(t, testPlugin, map[string]any{"kinds": o.kinds, "actions": o.actions})
 	e.plugins = plugin.NewManager(plugin.ManagerOptions{
 		Launcher: plugin.NewLauncher(plugin.LauncherOptions{Wrapper: kerneltest.Self(), StateDir: t.TempDir()}),
 		Store:    e.store, Kernel: "0.1.0", Project: "shop",
 		Lookup: func(name string) (plugin.Spec, bool) {
-			return plugin.Spec{Name: name, Program: program, Roles: kinds.Roles{Kinds: []string{"Machine"}, Actions: true}}, name == "machines"
+			return plugin.Spec{Name: name, Program: program, Roles: kinds.Roles{Kinds: o.kinds, Actions: true}}, name == "machines"
 		},
 		Handler: jsonrpc.HandlerFunc(func(ctx context.Context, method string, params jsontext.Value) (any, error) {
-			return iv.Handle(ctx, method, params)
+			return e.live.Load().Handle(ctx, method, params)
 		}),
 		Backoff: 10 * time.Millisecond,
 	})
 	t.Cleanup(func() { e.plugins.Stop(context.Background()) })
 	e.secrets = secret.New(secret.Options{Store: e.store, Dir: t.TempDir(), Keyring: secret.NoKeyring{}})
-	iv = run.NewInvoker(run.InvokerOptions{Store: e.store, Catalog: ws.Catalog, Plugins: e.plugins, Secrets: e.secrets, Now: e.clock.Now})
+	e.privilege = o.privilege
+	e.build()
+	return e
+}
+
+// build makes the Invoker and the Executor, as a kernel that starts does.
+func (e *execEnv) build() {
+	ws, set := e.ws, e.set
+	iv := run.NewInvoker(run.InvokerOptions{Store: e.store, Catalog: ws.Catalog, Plugins: e.plugins, Secrets: e.secrets, Now: e.clock.Now, Privilege: e.privilege})
 	e.invoker = iv
+	e.live.Store(iv)
 	e.executor = run.NewExecutor(run.ExecutorOptions{
 		Store: e.store, Invoker: iv, Now: e.clock.Now, Tick: 5 * time.Millisecond,
 		Env: func(ctx context.Context, tx *store.Tx) (run.Env, error) {
@@ -154,10 +182,17 @@ func newExecEnv(t *testing.T) *execEnv {
 			if err != nil {
 				return run.Env{}, err
 			}
-			return run.Env{Policies: set, Render: r.Render, Owner: "budi"}, nil
+			return run.Env{Policies: set, Render: r.Render, Owner: "budi", Catalog: ws.Catalog}, nil
 		},
 	})
-	return e
+}
+
+// restart makes a new Invoker and Executor, which hold nothing of the
+// previous ones, and runs them; the previous Executor must be stopped.
+func (e *execEnv) restart() {
+	e.t.Helper()
+	e.build()
+	e.start()
 }
 
 // start runs the Executor until the test ends.
@@ -166,11 +201,14 @@ func (e *execEnv) start() {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- e.executor.Run(ctx) }()
+	var once sync.Once
 	e.stop = func() {
-		cancel()
-		if err := <-done; err != nil {
-			e.t.Errorf("Run: %v", err)
-		}
+		once.Do(func() {
+			cancel()
+			if err := <-done; err != nil {
+				e.t.Errorf("Run: %v", err)
+			}
+		})
 	}
 	e.t.Cleanup(e.stop)
 }
@@ -238,6 +276,9 @@ func (e *execEnv) resize(name string, size int) {
 type runOptions struct {
 	inputs map[string]any
 	dryRun bool
+	// agent makes the Run one of an agent of the owner.
+	agent       bool
+	noSudoCache bool
 }
 
 // submit creates a Run of action on target and hands it to the Executor.
@@ -258,9 +299,13 @@ func (e *execEnv) submit(target store.Record, action string, o runOptions) strin
 		if err != nil {
 			return err
 		}
+		p := principal.User("budi")
+		if o.agent {
+			p = principal.Agent("budi")
+		}
 		c, err := run.Create(ctx, tx, run.Request{
-			Target: cur, Render: res, Action: action, Inputs: o.inputs, DryRun: o.dryRun,
-			Principal: principal.User("budi"), CreatedBy: "user:budi", Surface: principal.CLI,
+			Target: cur, Render: res, Action: action, Inputs: o.inputs, DryRun: o.dryRun, NoSudoCache: o.noSudoCache,
+			Principal: p, CreatedBy: p.String(), Surface: principal.CLI,
 			Direct: true, PolicyDigest: e.set.Digest(),
 		})
 		name = c.Record.Object.Metadata.Name
@@ -552,28 +597,6 @@ func TestARunThatWaitsTooLongForItsLockFails(t *testing.T) {
 	c := e.awaitPhase(name, kinds.PhaseFailed)
 	if c.Status.Error.Code != run.CodeLocked || !c.Status.Error.Retryable || c.Status.Error.Reason != run.ReasonLocked {
 		t.Errorf("error = %+v, want a retryable Locked", c.Status.Error)
-	}
-}
-
-func TestARunThatNeedsRootIsRefusedBeforeItsPluginIsCalled(t *testing.T) {
-	e := newExecEnv(t)
-	e.start()
-	m := e.machine("m1", "")
-	name := e.submit(m, "root", runOptions{})
-	c := e.awaitPhase(name, kinds.PhaseFailed)
-	if c.Status.Error.Code != run.CodeDenied || c.Status.Error.Reason != run.ReasonRootNotSupported || c.Status.Error.Retryable ||
-		!strings.Contains(c.Status.Error.Message, "not supported yet") {
-		t.Errorf("error = %+v", c.Status.Error)
-	}
-	if e.ran(name) {
-		t.Error("a Run that needs root was invoked")
-	}
-	procs, err := e.store.Processes(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(procs) != 0 {
-		t.Errorf("a plugin was started: %v", procs)
 	}
 }
 

@@ -111,7 +111,9 @@ a reference one hop away, the field of the target in `viaField`, the
 object it refers to in `via` and the field of that object in `field`,
 for a Secret whose value a secret source keeps the source in `source`
 and the child Run that resolved it there in `sourceRun`, and `refused`
-with the reason when no value was given; never the value
+with the reason when no value was given. A call for the password of the
+privilege of the Run records in `privilege` where the password came
+from: `input`, `cache`, or `secret` with the Secret and key; never the value
 ([`secrets.md`](secrets.md)). Traits are recorded complete: a trait the
 Action leaves out is recorded as its most dangerous value. What an entry
 holds that a plugin wrote, such as the message of an error, is masked

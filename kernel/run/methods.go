@@ -75,6 +75,12 @@ func (iv *Invoker) Handle(ctx context.Context, method string, params jsontext.Va
 			return nil, err
 		}
 		return iv.resolveSecret(ctx, inst, p)
+	case plugin.MethodPrivilegeAccepted:
+		var p plugin.PrivilegeAcceptedParams
+		if err := decodeParams(params, &p); err != nil {
+			return nil, err
+		}
+		return iv.privilegeAccepted(inst, p)
 	case plugin.MethodSecretMask:
 		var p plugin.SecretMaskParams
 		if err := decodeParams(params, &p); err != nil {

@@ -82,7 +82,11 @@ type InvokerOptions struct {
 	Secrets SecretValues
 	// Env gives what a child Run needs that resolves the value of a Secret
 	// from a secret source; nil refuses every such resolve.
-	Env         EnvFunc
+	Env EnvFunc
+	// Privilege gives the settings the kernel handles the passwords of
+	// privileges with; nil keeps the defaults and lists no place without a
+	// password.
+	Privilege   func() PrivilegeSettings
 	Now         func() time.Time
 	CancelGrace time.Duration
 }
@@ -103,6 +107,8 @@ type Invoker struct {
 	// from a secret source while a secret/resolve waits for it, the value
 	// it gave.
 	sourced map[string]*sourced
+	// passwords holds the passwords of privileges, in memory only.
+	passwords *Passwords
 }
 
 // binding ties a runToken to one Run and one instance.
@@ -123,6 +129,9 @@ type binding struct {
 	// learned is set once the Masker of a Run that resolves a value knows
 	// the value it gave.
 	learned bool
+	// privilege is what the invoke of a Run that runs with privilege root
+	// is given for its password.
+	privilege *grant
 
 	mu        sync.Mutex
 	cancelled string // the reason sent with action/cancel, if any
@@ -146,7 +155,7 @@ func NewInvoker(opts InvokerOptions) *Invoker {
 	if opts.Follow == nil {
 		opts.Follow = func(string, string, string) {}
 	}
-	iv := &Invoker{opts: opts, tokens: map[string]*binding{}, byRun: map[string]*binding{}, maskers: map[string]*secret.Masker{}, sourced: map[string]*sourced{}}
+	iv := &Invoker{opts: opts, tokens: map[string]*binding{}, byRun: map[string]*binding{}, maskers: map[string]*secret.Masker{}, sourced: map[string]*sourced{}, passwords: NewPasswords()}
 	iv.catalog.Store(opts.Catalog)
 	return iv
 }
@@ -224,12 +233,22 @@ func (iv *Invoker) Invoke(ctx context.Context, name string) (Created, error) {
 	if err != nil {
 		return Created{}, err
 	}
+	g, waits, err := iv.grantOf(ctx, name, tg, running)
+	if err != nil || waits != nil {
+		// A Run that waits for its password again is not invoked.
+		if waits != nil {
+			c = *waits
+		}
+		return c, err
+	}
 	inst, b, err := iv.open(ctx, c, tg, running)
 	if err != nil {
 		return c, err
 	}
 	defer iv.unbind(b)
+	b.privilege = g
 	params, timeout, hostEnv := iv.params(c, tg, b, inst)
+	params.Privilege = privilegeParams(g)
 	if !c.Spec.DryRun {
 		if err := iv.opts.Store.Tx(ctx, func(tx *store.Tx) error { return invokeExtras(ctx, tx, c, &params) }); err != nil {
 			return c, err
