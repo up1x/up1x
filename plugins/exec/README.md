@@ -2,12 +2,12 @@
 
 The Package `exec`: kinds `Host` and `Command` in the group
 `exec.up1x.dev`, and the built-in object `host/local`, the machine of the
-kernel, in the profile `local`.
+kernel, in the profile `local`. A Host with `ssh` is another machine.
 
 - `Host` has the actions `exec`, which runs a program from `args`,
   `exec-root`, which runs it as root, and `probe`, its converge, which
-  writes `os`, `arch`, `hostname` and `user` into `status.outputs`. Only
-  `host/local` runs programs for now.
+  writes `os`, `arch`, `hostname` and `user` into `status.outputs`, with
+  the condition `Ready`.
 - `Command` names a program (`argv`) or a script with its `interpreter`,
   run in the live workspace folder, or in `workdir` under it. Its inputs
   reach the program as `UP1X_INPUT_<NAME>` (the name in capitals, `-` as
@@ -20,8 +20,8 @@ kernel, in the profile `local`.
   leaves the workspace, or one that leads out of it through a symbolic
   link fails the Run with the reason `WorkdirOutsideWorkspace`; a missing
   one with `WorkdirNotFound`.
-- A Host other than `host/local` fails the Run with the reason
-  `UnsupportedHost`.
+- A Host other than `host/local` without `ssh` fails the Run with the
+  reason `UnsupportedHost`; `host/local` with `ssh` with `InvalidHost`.
 
 Programs never run through a shell. Their output goes to the log of the
 Run as it comes. The outputs of `exec` and `run` are `{exitCode}`. An exit
@@ -39,7 +39,7 @@ cannot gain privileges, as with sudo.
 password of the user beside the approval of the Run, and keeps it for a
 while ([`runs.md`](../../spec/runs.md#privilege)); a machine whose sudo
 takes no password is named in `sudo.nopasswd` of the configuration of the
-user.
+user, as `local` or `host/local`, which stand for the same machine.
 
 - The program is found in the `PATH` of the user and given to sudo by its
   absolute path, so a rule of sudoers may name it with its exact
@@ -76,6 +76,88 @@ privileged Commands run without sudo, after the same approval, and `exec`
 and the other Commands run as the user `runAs`, `nobody` by default, so
 the workspace and this program must be open to that user. `make
 test-root` tests this, in a container.
+
+## Other machines
+
+```yaml
+apiVersion: exec.up1x.dev/v1alpha1
+kind: Host
+metadata: { name: server }
+spec:
+  ssh: { address: server.example.com, user: deploy, port: 22, identity: { secret: deploy-key, key: value } }
+  become: { method: sudo, user: root, password: { secret: server-sudo, key: value } }
+```
+
+`up1x run host/server -- uname -a` runs `uname -a` on the Host, through
+the `ssh` program of the system, so the configuration and `known_hosts`
+of the user apply. A `Command` with `host: host/server` runs there too,
+in the home of the user; it may not have `workdir`.
+
+- **Host keys.** `ssh` runs with `BatchMode=yes`,
+  `StrictHostKeyChecking=yes` and `UpdateHostKeys=no`. A host key that no
+  `known_hosts` holds fails the Run with `HostKeyUnknown`, and one that
+  changed with `HostKeyChanged`; nothing runs. up1x never adds a host
+  key: log in with `ssh` once yourself.
+- **Keys.** `ssh.identity` names a Secret that holds a private key
+  without a passphrase. The plugin serves it to `ssh` from memory, through
+  an agent on a socket with mode `0600` in a folder of its own, which it
+  removes when the Run ends, and `ssh` offers that key alone. The key never
+  touches the disk. Without `identity`, `ssh` uses the keys and the
+  configuration of the user, and the agent of the user when `env.allow`
+  names `SSH_AUTH_SOCK`. A Command may use the `identity` of its Host.
+- **Arguments.** The program and its arguments reach the Host each in
+  single quotes, never joined with spaces, and the login shell of the
+  account must be a POSIX shell. `probe` checks it: another, such as fish,
+  fails the Run, and every action, with `LoginShellNotPOSIX`, and makes
+  the Host not `Ready`, which `up1x doctor` reports.
+- **Values.** Inputs, `spec.env` and what `env.allow` names go to the Host
+  on standard input, read by fixed code of the plugin, never in an
+  argument; the input of a script follows them. `ps` there shows none of
+  them.
+- **Privilege user.** `exec`, and a Command that is not privileged, never
+  run as root there: an account with the user id 0 fails the Run with
+  `RemoteRoot`. On Linux they run under `setpriv --no-new-privs`, so they
+  cannot use sudo; without `setpriv` (util-linux) the Run fails with
+  `SetprivNotFound`. Nothing runs in either case.
+- **Root.** `exec-root` and privileged Commands run through
+  `sudo -k -S` there, as `become` says, `root` by default. The password is
+  `become.password`, or else up1x asks for it and keeps it for the Host
+  for a while; changing the spec of the Host, such as its address, asks
+  again. `become.nopasswd: true` says that sudo there takes none, as on
+  many cloud machines; a sudo that asks anyway fails the Run with
+  `SudoPasswordRequired`, and no password is sent. The variables of the
+  program need no tag `SETENV`.
+- **doas.** `become.method: doas` runs `doas -n`, which cannot read a
+  password, so it needs `become.nopasswd: true`, no `become.password` and
+  a rule `permit nopass` in `doas.conf`. Another Host with doas fails
+  every Run with `InvalidHost`, before anything runs; a doas that asks for
+  a password fails it with `SudoPasswordRequired`.
+- **Cancel.** A cancelled Run closes the connection. A program there that
+  ignores the end of its connection may go on, which the log says.
+- `up1x doctor --sudoers` suggests no rules for Hosts with `ssh`: sudoers
+  of another machine is its own.
+
+| Case | Code | Reason |
+| --- | --- | --- |
+| no `ssh` in `PATH` | -32019 | `SSHNotFound` |
+| a host key that no `known_hosts` holds | -32010 | `HostKeyUnknown` |
+| a host key other than the one `known_hosts` holds | -32010 | `HostKeyChanged` |
+| `ssh` cannot log in | -32010 | `SSHAuthFailed` |
+| `ssh` fails for another reason, which the message quotes | -32603 | `SSHFailed` |
+| `ssh.identity` is no private key, or has a passphrase | -32016 | `InvalidIdentity` |
+| the login shell is not a POSIX shell | -32016 | `LoginShellNotPOSIX` |
+| privilege user, and the account is root | -32010 | `RemoteRoot` |
+| privilege user on Linux without `setpriv` | -32010 | `SetprivNotFound` |
+| an address or user that is not one, or doas without `nopasswd`, or with `password` | -32016 | `InvalidHost` |
+| a Command with `workdir` | -32016 | `WorkdirOnRemoteHost` |
+| a variable name a shell cannot export | -32016 | `InvalidEnvName` |
+| no `sudo` or `doas` on the Host | -32019 | `SudoNotFound` |
+
+The reasons of sudo are those of
+[`plugins.md`](../../spec/plugins.md#running-a-program-as-root).
+
+`make test-ssh` in the root of the repository tests all this with the
+real `ssh` and `sshd`, in a container.
 
 `make build` writes the plugin program to `bin/up1x-exec`, where
 `up1x-package.yaml` names it.

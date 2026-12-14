@@ -1,0 +1,90 @@
+#!/bin/sh
+# ssh.sh runs the tests that need a real ssh and sshd. It installs them with
+# sudo, doas and fish, makes users and keys and starts sshd on this machine,
+# so it runs only in a container that is thrown away, as make test-ssh
+# starts it, as root, in the working copy.
+set -eu
+
+[ "$(id -u)" = 0 ] && [ -e /.dockerenv ] || {
+	echo "run make test-ssh instead" >&2
+	exit 1
+}
+(apt-get update && apt-get install -y --no-install-recommends openssh-server openssh-client sudo opendoas fish procps) >/dev/null
+
+password=up1x-ssh-pass-3317
+# tester runs up1x and ssh. The accounts it logs in to:
+#   srv       sudo with a password; doas without nopass
+#   srvnp     sudo and doas without a password
+#   toor      user id 0
+#   srvfish   login shell fish
+#   srvnosp   a login shell without setpriv in PATH
+#   srvkey    takes only the key that a Secret holds
+useradd --create-home --shell /bin/sh tester
+for u in srv srvnp srvkey; do useradd --create-home --shell /bin/sh "$u"; done
+useradd --create-home --shell /usr/bin/fish srvfish
+useradd --non-unique --uid 0 --gid 0 --create-home --home-dir /home/toor --shell /bin/sh toor
+mkdir -p /usr/local/nosetpriv
+for f in /usr/bin/* /bin/*; do
+	[ "${f##*/}" = setpriv ] || ln -sf "$f" /usr/local/nosetpriv/ 2>/dev/null || true
+done
+printf '#!/bin/sh\nPATH=/usr/local/nosetpriv\nexport PATH\nexec /bin/sh "$@"\n' >/usr/local/bin/sh-nosetpriv
+chmod 755 /usr/local/bin/sh-nosetpriv
+useradd --create-home --shell /usr/local/bin/sh-nosetpriv srvnosp
+echo "srv:$password" | chpasswd
+echo "srvnp:$password" | chpasswd
+cat >/etc/sudoers.d/ssh <<'RULES'
+srv ALL=(ALL:ALL) ALL
+srvnp ALL=(ALL:ALL) NOPASSWD: ALL
+RULES
+cat >/etc/doas.conf <<'RULES'
+permit srv as root
+permit nopass srvnp as root
+RULES
+chmod 600 /etc/doas.conf
+
+# Keys: tester has its own, which every account but srvkey takes; root has
+# one for the kernel that runs as root; srvkey takes only the one in
+# /home/tester/identity, which the tests put into a Secret.
+mkdir -p -m 700 /home/tester/.ssh /root/.ssh
+chown tester /home/tester/.ssh
+su tester -c 'ssh-keygen -q -t ed25519 -N "" -f ~/.ssh/id_ed25519 && ssh-keygen -q -t ed25519 -N "" -f ~/identity'
+ssh-keygen -q -t ed25519 -N "" -f /root/.ssh/id_ed25519
+for u in srv srvnp srvfish srvnosp toor srvkey; do
+	home=$(getent passwd "$u" | cut -d: -f6)
+	mkdir -p -m 700 "$home/.ssh"
+	if [ "$u" = srvkey ]; then
+		cp /home/tester/identity.pub "$home/.ssh/authorized_keys"
+	else
+		cat /home/tester/.ssh/id_ed25519.pub /root/.ssh/id_ed25519.pub >"$home/.ssh/authorized_keys"
+	fi
+	chown -R "$u" "$home/.ssh"
+done
+
+# sshd listens on 22 and 2222. known_hosts of tester and root know its key
+# as localhost and 127.0.0.1, and hold another key for [localhost]:2222, as
+# though the machine had changed its key. 127.0.0.2 they do not know.
+ssh-keygen -A >/dev/null
+mkdir -p /run/sshd
+printf 'Port 22\nPort 2222\nPermitRootLogin prohibit-password\nPasswordAuthentication no\n' >/etc/ssh/sshd_config.d/up1x.conf
+/usr/sbin/sshd
+ssh-keygen -q -t ed25519 -N "" -f /tmp/other-host-key
+key=$(cut -d' ' -f1,2 /etc/ssh/ssh_host_ed25519_key.pub)
+other=$(cut -d' ' -f1,2 /tmp/other-host-key.pub)
+printf 'localhost %s\n127.0.0.1 %s\n[localhost]:2222 %s\n' "$key" "$key" "$other" >/home/tester/.ssh/known_hosts
+cp /home/tester/.ssh/known_hosts /root/.ssh/known_hosts
+chown -R tester /home/tester
+
+# The user works in a copy of its own, and writes the build cache, also one
+# that GOCACHE names.
+export HOME=/home/tester
+cp -R . "$HOME/src"
+chown -R tester "$HOME" ${GOCACHE:+"$GOCACHE"}
+cd "$HOME/src"
+run() {
+	setpriv --reuid tester --regid tester --init-groups \
+		env UP1X_TEST_SSH="$password" USER=tester LOGNAME=tester HOME=/home/tester GOFLAGS=-buildvcs=false "$@"
+}
+(cd plugins/exec && run go test -count=1 -run 'SSH|Remote' .)
+run go test -count=1 -run SSH ./cmd/up1x
+# The kernel that runs as root reaches a remote Host as root alone.
+UP1X_TEST_SSH="$password" UP1X_TEST_ROOT=1 GOFLAGS=-buildvcs=false go test -count=1 -run SSHRoot ./cmd/up1x

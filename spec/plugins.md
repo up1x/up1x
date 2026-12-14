@@ -134,6 +134,43 @@ group before, by PID and start time, is still there, so that the group is
 surely that of the Run. Otherwise, and without a password, a program that
 ignores SIGTERM goes on, and the log of the Run says so.
 
+### On another machine
+
+A plugin that raises privileges on another machine, as the exec Package
+does for a Host with `ssh`, keeps the same rules, over the standard input
+of the connection:
+
+1. The command it sends is fixed code of the plugin with the program and
+   its arguments as words, each in single quotes with `'` written
+   `'\''`; values are never in it. The login shell of the account there
+   must be a POSIX shell.
+2. Remotely it runs `sudo -k -S -p <prompt> -u <user> -- ...` with a
+   random prompt. Only once the prompt comes on the standard error of the
+   connection, before the program runs, does it ask the kernel for the
+   password and write it to the standard input. `doas` cannot read a
+   password there, so it is used only as `doas -n`, for a rule `nopass`.
+3. What sudo runs is fixed code that says, on standard error, that the
+   program is about to start; only then do variables and the input of the
+   program follow, and only then does the plugin report
+   `privilege/accepted`. From then on standard error is the program's,
+   and the prompt is no longer looked for in it.
+4. Variables pass on standard input, never as arguments, so sudo needs no
+   tag `SETENV` for them.
+
+A Run with privilege user on another machine is checked there too: the
+account must not be root, and on Linux the program runs under
+`setpriv --no-new-privs`; `runAs` and `no_new_privs` of the local `ssh`
+process count for nothing there.
+
+`ssh` reads the configuration and `known_hosts` of the user the plugin
+runs as. The instance that runs as `runAs` in a kernel that runs as root
+has a `HOME` of its own, and `ssh` the home of `runAs`, so the
+`known_hosts` of root is not read: there a Run with privilege user on a
+Host with `ssh` fails with `HostKeyUnknown`. The instance that keeps root
+reads those of root, so Runs with privilege root on such a Host work as
+anywhere. Making `runAs` trust a host key is a matter of its own
+`known_hosts`; up1x never writes one, nor reads that of another user.
+
 ## Processes
 
 The kernel records each program it starts in the Store: PID, start time

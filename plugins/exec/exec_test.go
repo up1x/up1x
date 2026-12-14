@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -39,6 +40,11 @@ type kernel struct {
 	password string
 	// onLog, when set, sees each piece of the log as it comes.
 	onLog func(stream, data string)
+	// secrets are the values of the references {secret, key} the kernel
+	// gives, by "secret/key", and hosts the specs of the Hosts it gives
+	// with object/get, by name.
+	secrets map[string]string
+	hosts   map[string]map[string]any
 }
 
 func start(t *testing.T) *kernel {
@@ -145,8 +151,29 @@ func (k *kernel) call(method string, params map[string]any) (map[string]any, out
 			}
 			continue
 		case "secret/resolve":
+			p := m["params"].(map[string]any)
+			if p["privilege"] != true {
+				v, ok := k.secrets[fmt.Sprint(p["secret"], "/", p["key"])]
+				if !ok {
+					k.send(map[string]any{"jsonrpc": "2.0", "id": m["id"], "error": map[string]any{"code": -32010, "message": "not referenced", "data": map[string]any{"reason": "SecretNotReferenced"}}})
+					continue
+				}
+				k.send(map[string]any{"jsonrpc": "2.0", "id": m["id"], "result": map[string]any{"value": v}})
+				continue
+			}
 			o.asked++
 			k.send(map[string]any{"jsonrpc": "2.0", "id": m["id"], "result": map[string]any{"value": k.password}})
+			continue
+		case "object/get":
+			ref := m["params"].(map[string]any)["object"].(map[string]any)
+			spec, ok := k.hosts[ref["name"].(string)]
+			if !ok || ref["kind"] != "Host" {
+				k.send(map[string]any{"jsonrpc": "2.0", "id": m["id"], "error": map[string]any{"code": -32010, "message": "not referenced", "data": map[string]any{"reason": "ObjectNotReferenced"}}})
+				continue
+			}
+			k.send(map[string]any{"jsonrpc": "2.0", "id": m["id"], "result": map[string]any{"object": map[string]any{
+				"apiVersion": ref["apiVersion"], "kind": "Host", "metadata": map[string]any{"name": ref["name"]}, "spec": spec,
+			}}})
 			continue
 		case "privilege/accepted":
 			o.accepted++
@@ -253,11 +280,15 @@ func TestProbeWritesTheFactsOfTheMachine(t *testing.T) {
 	}
 }
 
-func TestOnlyHostLocalRuns(t *testing.T) {
+func TestAHostOtherThanLocalNeedsSSH(t *testing.T) {
 	t.Parallel()
 	k := start(t)
 	if o := k.invoke("Host", "faraway", "exec", nil, map[string]any{"args": []string{"true"}}, t.TempDir()); reason(o) != "UnsupportedHost" {
 		t.Errorf("exec on another host = %v", o.err)
+	}
+	ssh := map[string]any{"ssh": map[string]any{"address": "server"}}
+	if o := k.invoke("Host", "local", "exec", ssh, map[string]any{"args": []string{"true"}}, t.TempDir()); reason(o) != "InvalidHost" {
+		t.Errorf("exec on host/local with ssh = %v", o.err)
 	}
 }
 

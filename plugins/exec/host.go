@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/user"
@@ -15,13 +16,16 @@ import (
 const (
 	kindHost    = "Host"
 	kindCommand = "Command"
+	// hostAPIVersion is the apiVersion of Host.
+	hostAPIVersion = "exec.up1x.dev/v1alpha1"
 )
 
 // hostExec runs the program of inputs.args in the workspace, for the
 // actions exec and exec-root: the traits of the Run say whether it runs as
 // root.
 func hostExec(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
-	if err := checkLocal(r.Object); err != nil {
+	h, err := hostOf(r.Object)
+	if err != nil {
 		return nil, err
 	}
 	args, err := stringList(r.Inputs["args"], "args")
@@ -31,29 +35,59 @@ func hostExec(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
 	if len(args) == 0 {
 		return nil, invalid("NoProgram", "args names no program")
 	}
+	if h != nil {
+		return executeRemote(ctx, r, h, program{argv: args})
+	}
 	return execute(ctx, r, program{argv: args, dir: r.Workspace})
 }
 
 // hostProbe writes the facts of the machine into the status of the Host.
+// A Host that cannot be reached, or whose login shell is not POSIX, is
+// written not Ready, with the reason, and the Run fails.
 func hostProbe(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
-	if err := checkLocal(r.Object); err != nil {
-		return nil, err
-	}
-	facts, err := probe()
+	facts, err := probeHost(ctx, r)
 	if err != nil {
+		reason, msg := "PluginError", err.Error()
+		if e, ok := errors.AsType[*sdk.Error](err); ok && e.Reason != "" {
+			reason = e.Reason
+		}
+		status := map[string]any{"conditions": []any{ready("False", reason, msg)}}
+		if old, ok := r.Object.Status["outputs"]; ok {
+			status["outputs"] = old
+		}
+		if _, serr := r.SetStatus(ctx, r.Object.Ref(), status); serr != nil && ctx.Err() == nil {
+			return nil, errors.Join(err, fmt.Errorf("write status of host %s: %w", r.Object.Name(), serr))
+		}
 		return nil, err
 	}
-	status := map[string]any{
-		"outputs": facts,
-		"conditions": []any{map[string]any{
-			"type": "Ready", "status": "True", "reason": "Probed",
-			"lastTransitionTime": time.Now().UTC().Format(time.RFC3339),
-		}},
-	}
+	status := map[string]any{"outputs": facts, "conditions": []any{ready("True", "Probed", "")}}
 	if _, err := r.SetStatus(ctx, r.Object.Ref(), status); err != nil {
 		return nil, fmt.Errorf("write status of host %s: %w", r.Object.Name(), err)
 	}
 	return &sdk.Result{Outputs: facts}, nil
+}
+
+func probeHost(ctx context.Context, r *sdk.Request) (map[string]any, error) {
+	h, err := hostOf(r.Object)
+	if err != nil {
+		return nil, err
+	}
+	if h != nil {
+		return probeRemote(ctx, r, h)
+	}
+	return probe()
+}
+
+// ready returns the condition Ready.
+func ready(status, reason, message string) map[string]any {
+	c := map[string]any{
+		"type": "Ready", "status": status, "reason": reason,
+		"lastTransitionTime": time.Now().UTC().Format(time.RFC3339),
+	}
+	if message != "" {
+		c["message"] = message
+	}
+	return c
 }
 
 func probe() (map[string]any, error) {
@@ -66,15 +100,6 @@ func probe() (map[string]any, error) {
 		name = u.Username
 	}
 	return map[string]any{"os": runtime.GOOS, "arch": runtime.GOARCH, "hostname": host, "user": name}, nil
-}
-
-// checkLocal refuses a Host other than host/local: only the machine of
-// the kernel can be reached for now.
-func checkLocal(o sdk.Object) error {
-	if o.Kind == kindHost && o.Name() != "local" {
-		return invalid("UnsupportedHost", "only host/local can run programs for now, not host/"+o.Name())
-	}
-	return nil
 }
 
 func stringList(v any, field string) ([]string, error) {

@@ -17,8 +17,61 @@ spec:
       schema:
         spec:
           type: object
-          description: A machine programs run on. Only the machine of the kernel, host/local, exists for now.
-          properties: {}
+          description: A machine programs run on. host/local is the machine of the kernel; a Host with ssh is another machine, reached with the ssh program of the system.
+          properties:
+            ssh:
+              type: object
+              description: How to reach the machine. ssh verifies its host key from the known_hosts of the user and never adds one.
+              required: [address]
+              additionalProperties: false
+              properties:
+                address:
+                  type: string
+                  minLength: 1
+                  maxLength: 253
+                  pattern: "^[A-Za-z0-9_.:%][A-Za-z0-9_.:%-]*$"
+                  description: The host name or IP address of the machine, or a Host of the ssh configuration of the user.
+                user:
+                  type: string
+                  minLength: 1
+                  maxLength: 64
+                  pattern: "^[A-Za-z0-9_][A-Za-z0-9_.-]*$"
+                  description: The account to log in as. Its login shell must be a POSIX shell. As the ssh configuration says when it is not written.
+                port:
+                  type: integer
+                  minimum: 1
+                  maximum: 65535
+                  description: As the ssh configuration says when it is not written, 22 by default.
+                identity:
+                  type: object
+                  x-up1x-ref: { kind: up1x.dev/Secret }
+                  x-up1x-sensitive: true
+                  description: The private key to log in with, as {secret, key}. It is served to ssh from memory and never written to disk. Without it, ssh uses the agent and the configuration of the user.
+            become:
+              type: object
+              description: How exec-root and privileged Commands raise their privileges on a Host with ssh. sudo when it is not written.
+              additionalProperties: false
+              properties:
+                method:
+                  enum: [sudo, doas]
+                  default: sudo
+                  description: doas only with nopasswd true and without password, as it cannot read a password from its standard input.
+                user:
+                  type: string
+                  default: root
+                  pattern: "^[A-Za-z0-9_][A-Za-z0-9_.-]*$"
+                  description: The user to run as.
+                password:
+                  type: object
+                  x-up1x-ref: { kind: up1x.dev/Secret }
+                  x-up1x-sensitive: true
+                  x-up1x-privilege-secret: true
+                  description: The password that sudo asks for, as {secret, key}. Without it, and without nopasswd, up1x asks for it and keeps it for a while.
+                nopasswd:
+                  type: boolean
+                  default: false
+                  x-up1x-privilege-nopasswd: true
+                  description: Whether sudo or doas on the machine takes no password. A sudo that asks for one anyway fails the Run with SudoPasswordRequired.
         status:
           type: object
           properties:
@@ -50,7 +103,7 @@ spec:
           exitCode: { type: integer }
       traits: { effect: write, reversibility: irreversible, idempotent: false, dryRun: false, privilege: user }
     - name: exec-root
-      description: Run a program with arguments as root, through sudo and without a shell.
+      description: Run a program with arguments as root, through sudo, or as become says on a Host with ssh, and without a shell.
       inputs:
         type: object
         required: [args]

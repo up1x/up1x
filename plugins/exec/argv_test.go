@@ -66,8 +66,9 @@ func TestPrivilegedArgvSaysWhyItIsNotFixed(t *testing.T) {
 	}{
 		"exec-root":          {plain, "Host", "local", "exec-root", map[string]any{}, "come from each Run"},
 		"exec made root":     {plain, "Host", "local", "exec", map[string]any{}, "come from each Run"},
-		"another Host":       {plain, "Host", "server", "exec-root", map[string]any{}, "not host/server"},
-		"on another Host":    {plain, "Command", "c", "run", map[string]any{"argv": argv, "host": "host/server"}, "not host/server"},
+		"a Host with ssh":    {plain, "Host", "server", "exec-root", map[string]any{"ssh": map[string]any{"address": "server"}}, "on host/server through ssh"},
+		"a Host without ssh": {plain, "Host", "server", "exec-root", map[string]any{}, "host/server has no ssh"},
+		"on another Host":    {plain, "Command", "c", "run", map[string]any{"argv": argv, "host": "host/server"}, "runs on host/server, not on this machine"},
 		"a script":           {plain, "Command", "c", "run", map[string]any{"script": "id\n", "interpreter": []string{"/bin/sh"}}, "a script"},
 		"inputs":             {plain, "Command", "c", "run", map[string]any{"argv": argv, "inputs": map[string]any{"type": "object"}}, "inputs"},
 		"env":                {plain, "Command", "c", "run", map[string]any{"argv": argv, "env": map[string]any{"A": "secret-value"}}, "its env"},

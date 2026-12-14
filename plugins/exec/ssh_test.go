@@ -1,0 +1,300 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/pem"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"golang.org/x/crypto/ssh"
+	"golang.org/x/crypto/ssh/agent"
+
+	"github.com/up1x/up1x/sdk"
+)
+
+// The tests here run the commands for remote Hosts on this machine, with
+// a stand-in for ssh that runs its command with /bin/sh, as sshd runs it
+// with a POSIX login shell. test/ssh.sh runs them with the real ssh.
+
+// fakeSSH starts the plugin with a stand-in for ssh, and for sudo, in PATH.
+// The stand-in for ssh writes its arguments, one a line, to the file args
+// of the folder it returns. The stand-in for sudo asks for a password when
+// the file ask is in that folder, and wants the password in it.
+func fakeSSH(t *testing.T) (*kernel, string) {
+	t.Helper()
+	if os.Geteuid() == 0 {
+		t.Skip("a remote program runs as root here, which privilege user refuses")
+	}
+	dir := t.TempDir()
+	write := func(name, content string) {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("ssh", "#!/bin/sh\nprintf '%s\\n' \"$@\" >\"${0%/*}/args\"\nfor c; do :; done\nexec /bin/sh -c \"$c\"\n")
+	write("sudo", `#!/bin/sh
+d=${0%/*}
+m=$4
+shift 7
+if [ -e "$d/ask" ]; then
+	printf 'lecture\n%s' "$m" >&2
+	IFS= read -r pw
+	if [ "$pw" != "$(cat "$d/ask")" ]; then
+		printf 'Sorry, try again.\n%s' "$m" >&2
+		IFS= read -r pw
+		echo 'sudo: 1 incorrect password attempt' >&2
+		exit 1
+	fi
+fi
+exec "$@"
+`)
+	k := startProgram(t, "PATH="+dir+":/usr/bin:/bin:/usr/sbin:/sbin", "HOME="+dir, "LANG=C", "TMPDIR="+t.TempDir())
+	return k, dir
+}
+
+var server = map[string]any{"ssh": map[string]any{"address": "server.example", "user": "deploy", "port": 2222}}
+
+func argsOf(t *testing.T, dir string) []string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(dir, "args"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Split(strings.TrimSuffix(string(b), "\n"), "\n")
+}
+
+// awkward are arguments that a shell reads in other ways than as they are.
+var awkward = []string{"", " ", "a b", "it's", `"double"`, "$HOME", "$(id)", "`id`", "line\nbreak", `back\\slash\`, "--", "-x", "*", "~", "a'\"'b", "trailing\n"}
+
+func TestRemoteArgumentsArriveAsTheyAre(t *testing.T) {
+	k, dir := fakeSSH(t)
+	argv := append([]string{"printf", `%s\000`}, awkward...)
+	o := k.invoke("Host", "server", "exec", server, map[string]any{"args": argv}, t.TempDir())
+	if o.err != nil {
+		t.Fatalf("exec = %v, logs %v", o.err, o.logs)
+	}
+	got := strings.Split(strings.TrimSuffix(o.logs["stdout"], "\x00"), "\x00")
+	if !slices.Equal(got, awkward) {
+		t.Errorf("the program got %q, want %q", got, awkward)
+	}
+	args := argsOf(t, dir)
+	for _, want := range []string{"BatchMode=yes", "StrictHostKeyChecking=yes", "UpdateHostKeys=no", "ForwardAgent=no"} {
+		if !slices.Contains(args, want) {
+			t.Errorf("ssh %q lacks -o %s", args, want)
+		}
+	}
+	i := slices.Index(args, "--")
+	if i < 0 || args[i+1] != "server.example" || !slices.Contains(args[:i], "deploy") || !slices.Contains(args[:i], "2222") {
+		t.Errorf("ssh %q: want -l deploy -p 2222 before -- server.example", args)
+	}
+}
+
+func TestRemoteValuesPassOnStandardInputOnly(t *testing.T) {
+	k, dir := fakeSSH(t)
+	k.hosts = map[string]map[string]any{"server": server}
+	value := "line 1\nit's \"$HOME\" a=b \\ ` %s %%"
+	o := k.invoke("Command", "c", "run", map[string]any{
+		"host": "host/server", "script": "printf '%s|%s|' \"$UP1X_INPUT_VERSI\" \"$EXTRA\"; cat",
+		"interpreter": []string{"sh", "-s"}, "env": map[string]any{"EXTRA": "x=y"},
+	}, map[string]any{"versi": value}, t.TempDir())
+	if want := value + "|x=y|"; o.err != nil || o.logs["stdout"] != want {
+		t.Fatalf("run = %v, stdout %q, want %q", o.err, o.logs["stdout"], want)
+	}
+	if args := strings.Join(argsOf(t, dir), "\n"); strings.Contains(args, "line 1") || strings.Contains(args, "x=y") {
+		t.Errorf("the arguments of ssh hold a value: %q", args)
+	}
+	// A Command on a remote Host runs in the home there, not in a folder of
+	// the workspace.
+	if o := k.invoke("Command", "c", "run", map[string]any{"host": "host/server", "argv": []string{"true"}, "workdir": "sub"}, nil, t.TempDir()); reason(o) != ReasonWorkdirOnRemoteHost {
+		t.Errorf("workdir on a remote Host = %v", o.err)
+	}
+	// A Host the kernel does not give is not reached.
+	if o := k.invoke("Command", "c", "run", map[string]any{"host": "host/other", "argv": []string{"true"}}, nil, t.TempDir()); reason(o) != "ObjectNotReferenced" {
+		t.Errorf("a Host the kernel refuses = %v", o.err)
+	}
+}
+
+func TestRemoteSudoGetsThePasswordOnlyWhenItAsks(t *testing.T) {
+	const password = "pw-7731"
+	script := "first line\nsecond line\n"
+	for name, tc := range map[string]struct {
+		ask      bool
+		password string
+		asked    int
+		reason   string
+	}{
+		"sudo asks":                    {true, password, 1, ""},
+		"sudo takes no password":       {false, password, 0, ""},
+		"sudo asks for none given":     {true, "", 0, "SudoPasswordRequired"},
+		"sudo refuses the password":    {true, "wrong", 1, "SudoPasswordWrong"},
+		"sudo needs none, none is had": {false, "", 0, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			k, dir := fakeSSH(t)
+			if tc.ask {
+				if err := os.WriteFile(filepath.Join(dir, "ask"), []byte(password), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			k.password, k.hosts = tc.password, map[string]map[string]any{"server": server}
+			o := k.invokeRoot("Command", "c", "run", map[string]any{"host": "host/server", "script": script, "interpreter": []string{"cat"}, "privileged": true}, nil, t.TempDir())
+			if reason(o) != tc.reason || o.asked != tc.asked {
+				t.Fatalf("run = %v, asked %d times, want %q and %d", o.err, o.asked, tc.reason, tc.asked)
+			}
+			if tc.reason != "" {
+				if o.logs["stdout"] != "" || o.accepted != 0 {
+					t.Errorf("the program ran: %q, accepted %d", o.logs["stdout"], o.accepted)
+				}
+				return
+			}
+			if o.logs["stdout"] != script || o.accepted != tc.asked {
+				t.Errorf("stdout %q, accepted %d", o.logs["stdout"], o.accepted)
+			}
+			if strings.Contains(strings.Join(argsOf(t, dir), "\n"), password) {
+				t.Error("the arguments of ssh hold the password")
+			}
+		})
+	}
+}
+
+func hostObject(name string, spec map[string]any) sdk.Object {
+	return sdk.Object{APIVersion: hostAPIVersion, Kind: kindHost, Metadata: map[string]any{"name": name}, Spec: spec}
+}
+
+func TestADoasHostWithoutNopassRunsNothing(t *testing.T) {
+	k, dir := fakeSSH(t)
+	for name, become := range map[string]map[string]any{
+		"without nopasswd":  {"method": "doas"},
+		"with a password":   {"method": "doas", "nopasswd": true, "password": map[string]any{"secret": "s", "key": "value"}},
+		"nopasswd is false": {"method": "doas", "nopasswd": false},
+	} {
+		spec := map[string]any{"ssh": server["ssh"], "become": become}
+		k.password = "x"
+		if o := k.invokeRoot("Host", "server", "exec-root", spec, map[string]any{"args": []string{"id", "-u"}}, t.TempDir()); reason(o) != "InvalidHost" || !strings.Contains(o.err["message"].(string), "nopass") {
+			t.Errorf("%s: exec-root = %v", name, o.err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "args")); err == nil {
+		t.Error("ssh ran")
+	}
+}
+
+func TestHostOptionsCannotBecomeOptionsOfSSH(t *testing.T) {
+	t.Parallel()
+	for name, spec := range map[string]map[string]any{
+		"an address like an option": {"address": "-oProxyCommand=touch /tmp/x"},
+		"an option in the address":  {"address": "host -oProxyCommand=x"},
+		"an address with a newline": {"address": "host\nx"},
+		"an empty address":          {"address": ""},
+		"a user like an option":     {"address": "host", "user": "-oProxyCommand=x"},
+		"a user with a space":       {"address": "host", "user": "a b"},
+	} {
+		_, err := hostOf(hostObject("server", map[string]any{"ssh": spec}))
+		if err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	h, err := hostOf(hostObject("server", map[string]any{"ssh": map[string]any{"address": "fe80::1%eth0", "user": "ubuntu"}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := h.sshArgs(nil, "cmd")
+	if i := slices.Index(args, "--"); i != len(args)-3 || args[i+1] != "fe80::1%eth0" {
+		t.Errorf("ssh %q: the address must follow --", args)
+	}
+}
+
+func TestTheIdentityIsServedFromMemoryToItsUserAlone(t *testing.T) {
+	t.Parallel()
+	_, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, err := ssh.MarshalPrivateKey(key, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := serveIdentity(t.Context(), string(pem.EncodeToMemory(block)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]os.FileMode{a.dir: 0o700, a.socket: 0o600} {
+		if st, err := os.Stat(path); err != nil || st.Mode().Perm() != want {
+			t.Errorf("%s: %v %v, want mode %v", path, st.Mode(), err, want)
+		}
+	}
+	// No file of the folder holds the private key.
+	files, _ := os.ReadDir(a.dir)
+	for _, f := range files {
+		if b, _ := os.ReadFile(filepath.Join(a.dir, f.Name())); bytes.Contains(b, []byte("PRIVATE KEY")) {
+			t.Errorf("%s holds the private key", f.Name())
+		}
+	}
+	var d net.Dialer
+	c, err := d.DialContext(t.Context(), "unix", a.socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, err := agent.NewClient(c).List()
+	if err != nil || len(keys) != 1 {
+		t.Errorf("keys of the agent = %v, %v", keys, err)
+	}
+	_ = c.Close()
+	a.Stop()
+	if _, err := os.Stat(a.dir); err == nil {
+		t.Error("the folder of the agent is left")
+	}
+	if _, err := serveIdentity(t.Context(), "not a key"); err == nil {
+		t.Error("a value that is no key was served")
+	}
+}
+
+func TestTheReaderOfVariablesKeepsEveryByte(t *testing.T) {
+	t.Parallel()
+	env := map[string]string{"A": "", "B": "line\nbreak\n", "C": `\101 %s %% $x '"`, "D": "é ünïcödé", "E": "trailing\n\n"}
+	block, err := envBlock(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(context.Background(), "/bin/sh", "-c", scriptBecomeRun, "up1x", "nonce",
+		"/bin/sh", "-c", `printf '%s\0' "$A" "$B" "$C" "$D" "$E"; cat`)
+	cmd.Stdin = strings.NewReader(block + "rest of input")
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "\x00line\nbreak\n\x00\\101 %s %% $x '\"\x00é ünïcödé\x00trailing\n\n\x00rest of input"
+	if string(out) != want {
+		t.Errorf("got %q, want %q", out, want)
+	}
+	if _, err := envBlock(map[string]string{"A-B": "x"}); err == nil {
+		t.Error("a name a shell cannot export was taken")
+	}
+}
+
+func FuzzQuotedWordsReadBackAsTheyAre(f *testing.F) {
+	for _, a := range awkward {
+		f.Add(a, "x")
+	}
+	f.Fuzz(func(t *testing.T, a, b string) {
+		if strings.ContainsRune(a, 0) || strings.ContainsRune(b, 0) {
+			t.Skip()
+		}
+		script := "set -- " + words([]string{a, b}) + `; printf '%s\0' "$@"`
+		out, err := exec.CommandContext(context.Background(), "/bin/sh", "-c", script).Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := a + "\x00" + b + "\x00"; string(out) != want {
+			t.Errorf("%q read back as %q", []string{a, b}, out)
+		}
+	})
+}
