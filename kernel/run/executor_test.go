@@ -130,6 +130,8 @@ type execSetup struct {
 	kinds     []string
 	actions   []string
 	privilege func() run.PrivilegeSettings
+	// argvs is how the plugin answers action/privilegedArgv, by action.
+	argvs map[string]any
 }
 
 func newExecEnvWith(t *testing.T, o execSetup) *execEnv {
@@ -149,7 +151,7 @@ func newExecEnvWith(t *testing.T, o execSetup) *execEnv {
 	}
 	t.Cleanup(func() { _ = st.Close() })
 	e := &execEnv{t: t, ws: ws, set: set, store: st, storeDir: storeDir, clock: &clock{now: time.Now()}}
-	program := kerneltest.TestPlugin(t, testPlugin, map[string]any{"kinds": o.kinds, "actions": o.actions})
+	program := kerneltest.TestPlugin(t, testPlugin, map[string]any{"kinds": o.kinds, "actions": o.actions, "privilegedArgv": o.argvs})
 	e.plugins = plugin.NewManager(plugin.ManagerOptions{
 		Launcher: plugin.NewLauncher(plugin.LauncherOptions{Wrapper: kerneltest.Self(), StateDir: t.TempDir()}),
 		Store:    e.store, Kernel: "0.1.0", Project: "shop",

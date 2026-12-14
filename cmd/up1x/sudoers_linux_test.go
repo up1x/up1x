@@ -1,0 +1,169 @@
+package main
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// asRoot runs args through sudo with the password of the user.
+func asRoot(t *testing.T, args ...string) {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), "sudo", append([]string{"-k", "-S", "-p", "", "--"}, args...)...)
+	cmd.Stdin = strings.NewReader(os.Getenv("UP1X_TEST_SUDO_PASSWORD") + "\n")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("sudo %q: %v: %s", args, err, out)
+	}
+}
+
+// install checks content with visudo and puts it into sudoers after the
+// other rules, until the test ends.
+func install(t *testing.T, content string) {
+	t.Helper()
+	file := filepath.Join(t.TempDir(), "rules")
+	if err := os.WriteFile(file, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const to = "/etc/sudoers.d/zz-up1x"
+	asRoot(t, "visudo", "-c", "-f", file)
+	asRoot(t, "install", "-m", "0440", file, to)
+	t.Cleanup(func() {
+		cmd := exec.Command("sudo", "-k", "-S", "-p", "", "--", "rm", "-f", to) //nolint:noctx // the context of the test is done
+		cmd.Stdin = strings.NewReader(os.Getenv("UP1X_TEST_SUDO_PASSWORD") + "\n")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Errorf("remove %s: %v: %s", to, err, out)
+		}
+	})
+}
+
+// runsWithoutPassword reports whether sudo runs argv as root without asking.
+func runsWithoutPassword(t *testing.T, argv ...string) bool {
+	t.Helper()
+	out, err := exec.CommandContext(t.Context(), "sudo", append([]string{"-k", "-n", "--"}, argv...)...).CombinedOutput()
+	if err != nil && !strings.Contains(string(out), "a password is required") {
+		t.Fatalf("sudo %q: %v: %s", argv, err, out)
+	}
+	return err == nil
+}
+
+func TestSudoRunsTheSuggestedRulesWithoutAPassword(t *testing.T) {
+	const echo = "/usr/bin/echo"
+	// Each argument of a command, and what its rule must not hold for.
+	special := map[string]struct {
+		arg    string
+		others []string
+	}{
+		"plain":     {"update", []string{"upgrade", "updat", "update2", ""}},
+		"separates": {"a,b:c=d#e", []string{"a", "a,b", "a,b:c=d"}},
+		"star":      {"a*", []string{"ab", "a"}},
+		"question":  {"a?", []string{"ab"}},
+		"bracket":   {"[ab]", []string{"a", "b"}},
+		"not":       {"[!a]", []string{"b"}},
+		"backslash": {`a\b`, []string{"ab", `a\\b`}},
+		"quoted":    {`\*`, []string{"*", "x"}},
+		"quotes":    {`"a"`, []string{"a"}},
+		"tag":       {"SETENV:ALL", []string{"SETENV:"}},
+		"accent":    {"é", []string{"e"}},
+	}
+	w := sudoWorld(t)
+	entry := strings.TrimRight(w.entry(), "\n")
+	for name, c := range special {
+		entry += fmt.Sprintf("\n  %s: { argv: [echo, %q], privileged: true }", name, c.arg)
+	}
+	entry += "\n  who: { argv: [id], privileged: true }" +
+		"\n  two: { argv: [id, -u, root], privileged: true }" +
+		"\n  several: { argv: [echo, a b], privileged: true }" +
+		"\n  linked: { argv: [/usr/local/bin/up1x-linked], privileged: true }\n"
+	w.write("up1x.yaml", entry)
+	// A program of the user behind a link that only root can change.
+	mine := filepath.Join(filepath.Dir(w.repo), "tool")
+	if err := os.WriteFile(mine, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	asRoot(t, "ln", "-sf", mine, "/usr/local/bin/up1x-linked")
+	// The user has said that raising privileges here takes no password.
+	w.stopKernel()
+	w.config("dev: { officialSources: [" + w.repo + "] }\nsudo: { nopasswd: [local, host/local] }\n")
+	w.must("apply")
+
+	for name, c := range special {
+		if runsWithoutPassword(t, echo, c.arg) {
+			t.Fatalf("%s: sudo runs %q without a password before any rule", name, c.arg)
+		}
+	}
+	run, _, _ := w.approvedRun("", "command/plain")
+	if failure(run) != "SudoPasswordRequired" {
+		t.Errorf("command/plain before its rule: failure %q, want SudoPasswordRequired", failure(run))
+	}
+
+	out := w.must("doctor", "--sudoers").stdout
+	for _, want := range []string{"# command/several run: sudo cannot tell the argument", "# command/linked run: the user can change "} {
+		if !strings.Contains(out, want) {
+			t.Errorf("doctor --sudoers lacks %q:\n%s", want, out)
+		}
+	}
+	// All of it is a file that sudoers takes.
+	install(t, out)
+
+	for name, c := range special {
+		run, asked, log := w.approvedRun("", "command/"+name)
+		if failure(run) != "" || asked || log != c.arg+"\n" {
+			t.Errorf("command/%s: failure %q, asked %t, log %q, want %q without a password", name, failure(run), asked, log, c.arg)
+		}
+		if !runsWithoutPassword(t, echo, c.arg) {
+			t.Errorf("%s: sudo asks for a password for %q", name, c.arg)
+		}
+		for _, other := range c.others {
+			if runsWithoutPassword(t, echo, other) {
+				t.Errorf("%s: the rule for %q holds for %q too", name, c.arg, other)
+			}
+		}
+		if runsWithoutPassword(t, echo, c.arg, "x") || runsWithoutPassword(t, echo, "x", c.arg) || runsWithoutPassword(t, echo) {
+			t.Errorf("%s: the rule for %q holds for more or fewer arguments", name, c.arg)
+		}
+	}
+	run, asked, log := w.approvedRun("", "command/who")
+	if failure(run) != "" || asked || !strings.HasPrefix(log, "uid=0(root)") {
+		t.Errorf("command/who: failure %q, asked %t, log %q, want root without a password", failure(run), asked, log)
+	}
+	if runsWithoutPassword(t, "id", "-g") || runsWithoutPassword(t, "id", "-u", "tester") || !runsWithoutPassword(t, "id", "-u", "root") {
+		t.Error("the rules for id and id -u root do not hold for these alone")
+	}
+	if run, _, _ := w.root("", "echo", "upgrade"); failure(run) != "SudoPasswordRequired" {
+		t.Errorf("exec-root of other arguments: failure %q, want SudoPasswordRequired", failure(run))
+	}
+}
+
+// TestSudoCannotTellSpacesInArguments checks with the real sudo why an
+// argument with a space gets no rule, and that a backslash is written four
+// times in one.
+func TestSudoCannotTellSpacesInArguments(t *testing.T) {
+	sudoWorld(t)
+	install(t, "tester ALL=(root) NOPASSWD: /usr/bin/echo a\\ b, /usr/bin/echo c\\\\d\n")
+	if !runsWithoutPassword(t, "echo", "a b") || !runsWithoutPassword(t, "echo", "a", "b") {
+		t.Error("sudo tells one argument with a space from two, so such arguments could have rules")
+	}
+	if runsWithoutPassword(t, "echo", `c\d`) || !runsWithoutPassword(t, "echo", "cd") {
+		t.Error("sudo reads two backslashes as one, so the rules write too many")
+	}
+}
+
+func TestSudoTellsDoctorOfAllWithoutAPassword(t *testing.T) {
+	w := sudoWorld(t)
+	const warning = "(NOPASSWD: ALL)"
+	if out := w.up1x(nil, "doctor").stdout; strings.Contains(out, warning) {
+		t.Errorf("doctor without such a rule: %s", out)
+	}
+	install(t, "tester ALL=(ALL:ALL) NOPASSWD: ALL\n")
+	if r := w.up1x(nil, "doctor"); r.code != 1 || !strings.Contains(r.stdout, "warning: sudoers lets you") || !strings.Contains(r.stdout, warning) {
+		t.Errorf("doctor = %d %q, want a warning", r.code, r.stdout)
+	}
+	// A later rule that asks for the password counts.
+	install(t, "tester ALL=(ALL:ALL) NOPASSWD: ALL\ntester ALL=(ALL:ALL) ALL\n")
+	if out := w.up1x(nil, "doctor").stdout; strings.Contains(out, warning) {
+		t.Errorf("doctor with a later rule that asks: %s", out)
+	}
+}

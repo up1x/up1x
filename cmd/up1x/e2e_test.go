@@ -503,3 +503,73 @@ func TestASecretValueIsSetButNeverShown(t *testing.T) {
 		t.Errorf("doctor = %q, want a warning of the key file", r.stdout)
 	}
 }
+
+func TestDoctorSuggestsRulesForCommandsWithFixedArguments(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root needs no rules")
+	}
+	w := newWorld(t)
+	// A program of the user hides nothing that is in their PATH: theirs comes
+	// last, under a name of its own.
+	bin := filepath.Join(filepath.Dir(w.repo), "bin")
+	copyFile(t, built.exec, filepath.Join(bin, "up1x-my-tool"), 0o700)
+	for i, kv := range w.env {
+		if strings.HasPrefix(kv, "PATH=") {
+			w.env[i] = "PATH=/usr/bin:/bin:" + bin
+		}
+	}
+	command := func(name, spec string) string {
+		return "\n  " + name + ": { " + spec + ", privileged: true }"
+	}
+	w.write("up1x.yaml", strings.TrimRight(w.entry(), "\n")+
+		command("update", "argv: [ls, /etc]")+
+		command("bare", "argv: [ls]")+
+		command("mine", "argv: [up1x-my-tool, x]")+
+		command("scripted", "script: id, interpreter: [sh]")+
+		command("asks", "argv: [ls, /etc], inputs: { type: object, properties: { dir: { type: string } } }")+
+		command("env", "argv: [ls, /etc], env: { TOKEN: e2e-env-value }")+"\n")
+	w.must("trust")
+	w.must("apply")
+
+	ls := "/usr/bin/ls"
+	if _, err := os.Stat(ls); err != nil {
+		ls = "/bin/ls"
+	}
+	out := w.must("doctor", "--sudoers").stdout
+	var rules []string
+	for line := range strings.Lines(out) {
+		if line = strings.TrimSpace(line); line != "" && !strings.HasPrefix(line, "#") {
+			_, rule, _ := strings.Cut(line, " ")
+			rules = append(rules, rule)
+		}
+	}
+	want := []string{`ALL=(root) NOPASSWD: ` + ls + ` ""`, "ALL=(root) NOPASSWD: " + ls + " /etc"}
+	if strings.Join(rules, "\n") != strings.Join(want, "\n") {
+		t.Errorf("rules = %q, want %q; all it printed:\n%s", rules, want, out)
+	}
+	for _, reason := range []string{
+		"# host/local exec-root: its program and arguments come from each Run\n",
+		"# command/mine run: the user can change ",
+		"# command/scripted run: it runs a script",
+		"# command/asks run: its inputs reach the program as environment variables",
+		"# command/env run: its env passes variables",
+	} {
+		if !strings.Contains(out, reason) {
+			t.Errorf("doctor --sudoers lacks %q:\n%s", reason, out)
+		}
+	}
+	// hello runs with privilege user.
+	if strings.Contains(out, "command/hello") || strings.Contains(out, "e2e-env-value") || strings.Contains(out, "SETENV") {
+		t.Errorf("doctor --sudoers prints what it must not:\n%s", out)
+	}
+
+	// Variables that env.allow passes reach every program, which no rule
+	// without a password takes.
+	w.stopKernel()
+	w.config("dev: { officialSources: [" + w.repo + "] }\nenv: { allow: [E2E_TOKEN] }\n")
+	w.env = append(w.env, "E2E_TOKEN=e2e-env-value")
+	out = w.must("doctor", "--sudoers").stdout
+	if strings.Contains(out, "NOPASSWD") || !strings.Contains(out, "# command/update run: env.allow in the user configuration passes E2E_TOKEN") || strings.Contains(out, "e2e-env-value") {
+		t.Errorf("with env.allow, doctor --sudoers printed:\n%s", out)
+	}
+}

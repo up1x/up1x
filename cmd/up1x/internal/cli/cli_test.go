@@ -115,6 +115,9 @@ func newWS(t *testing.T) *ws {
 		t.Setenv(m, "")
 	}
 	w := &ws{t: t, dir: filepath.Join(base, "shop")}
+	// doctor never sees the sudoers of the machine that runs the tests.
+	w.sudo("echo 'sudo: a password is required' >&2; exit 1")
+	t.Setenv("PATH", filepath.Join(base, "bin")+string(filepath.ListSeparator)+os.Getenv("PATH"))
 	for name, content := range files() {
 		w.write(name, content, 0o600)
 	}

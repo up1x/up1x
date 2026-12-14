@@ -1,7 +1,7 @@
 # The command line
 
 `up1x` is a thin client of the kernel ([`kernel.md`](kernel.md)): every
-command other than `up1x kernel` and `up1x doctor` connects to the kernel
+command other than `up1x kernel` and `up1x doctor` without `--sudoers` connects to the kernel
 of its workspace, starting it when it does not run, and calls the API
 ([`api.md`](api.md)) with the surface `cli`.
 
@@ -77,4 +77,65 @@ English text. While `dev.officialSources` is set, every command warns
 | `up1x cancel <run>` | `api/cancel`. |
 | `up1x secret set <name> [--key K]` | `api/setSecretValue` ([`secrets.md`](secrets.md)). Without `--key`, the key `value`. The value never comes from an argument: when standard input is a terminal, the command prompts for it on standard error without echo; otherwise it reads standard input to its end and drops one line end (`\n` or `\r\n`) at the end. An agent is never prompted and gives the value on standard input. An empty value, or one that is not UTF-8, is refused. |
 | `up1x kernel`, `up1x kernel restart` | Runs the kernel, or replaces it. |
-| `up1x doctor` | Reports that up1x runs as root, with the user `runAs` that plugins run as or why it cannot be used ([`kernel.md`](kernel.md#root)), the development mode, a store path that the environment no longer gives, the kernel and its version, why it has nothing installed, a login shell it could not read, Packages required with `^` at `0.0.x`, a key of the store in its key file rather than the keyring, or a key file others may read, and values of Secrets shorter than 6 characters, by Secret and key ([`secrets.md`](secrets.md)). It never starts a kernel. |
+| `up1x doctor` | Reports that up1x runs as root, with the user `runAs` that plugins run as or why it cannot be used ([`kernel.md`](kernel.md#root)), the development mode, a store path that the environment no longer gives, the kernel and its version, why it has nothing installed, a login shell it could not read, Packages required with `^` at `0.0.x`, a key of the store in its key file rather than the keyring, or a key file others may read, and values of Secrets shorter than 6 characters, by Secret and key ([`secrets.md`](secrets.md)), and rules of sudoers that let the user run everything without a password ([below](#sudoers)). It never starts a kernel. |
+| `up1x doctor --sudoers` | `api/sudoRules`: suggests rules of sudoers ([below](#sudoers)). It starts the kernel when it does not run. |
+
+## Sudoers
+
+up1x never changes sudoers.
+
+`up1x doctor` reads the rules of the user with `sudo -n -l` and warns when
+the last one for every command, as root, has `NOPASSWD: ALL`: any program
+that the user runs is then as good as root. When sudo does not list them
+without a password, or there is no sudo, it says so in a line that starts
+with `note:`, which is no warning. As root it does not look.
+
+`up1x doctor --sudoers` prints, for every action with `privilege: root` of
+the objects of the workspace, the rule that lets it run as root without a
+password, or why it has none. All it prints is a file that sudoers takes:
+a rule stands on a line of its own, and every other line is a comment.
+The user installs it, as with `visudo -f /etc/sudoers.d/up1x`, after their
+other rules, since the last one that matches counts. A rule is
+
+    <owner> ALL=(root) NOPASSWD: <program> <arguments>
+
+with the absolute path and the exact arguments that the action gives to
+sudo, as its plugin tells ([`protocol/`](protocol/README.md#actionprivilegedargv)).
+It never has `SETENV`. Actions with the same program and arguments share one.
+
+- A program without arguments gets `""`, without which the rule would hold
+  for any.
+- `,`, `:`, `=`, `#`, `*`, `?`, `[` and `]` are written with a backslash
+  before them, and a backslash as four: sudo takes one away when it reads
+  the rule, and reads a pattern in what is left.
+- An owner whose name is more than lowercase letters, digits, `.`, `_` and
+  `-` is written as `#<uid>`.
+
+An action gets no rule, and needs the password, when:
+
+- its program, arguments or environment are not the same for every Run: for
+  the Package `exec`, the arguments of `exec-root`, a `script`, `inputs`,
+  `env`, and any variable that `env.allow` passes, as a rule without
+  `SETENV` refuses variables;
+- the user can change the program: the file or a folder from it up to `/`
+  belongs to them or lets them write, also where a symbolic link is on the
+  way, for the link and for what it leads to;
+- sudoers cannot name the command exactly: an argument is empty, or holds a
+  space (sudo compares the arguments as one text, joined by spaces) or a
+  character that cannot be printed; the first argument starts with `^` or is
+  `""`; or the path of the program holds `*`, `?`, `[`, `]` or a backslash;
+- it raises its privileges at a place that is not this machine;
+- its plugin does not answer `action/privilegedArgv`.
+
+As sudo compares the arguments as one text, a rule for `a` and `b` holds
+for the one argument `a b` too; no rule of sudoers can keep them apart.
+
+A rule holds for every program that the user runs, in any folder, and says
+nothing of the files that the command reads: one for `make`, or for an
+interpreter and a script that the user can change, is as good as
+`NOPASSWD: ALL`. up1x itself still asks for the password until
+`sudo.nopasswd` names the place ([`runs.md`](runs.md#privilege)); an action
+there that has no rule then fails with `SudoPasswordRequired`.
+
+A kernel that runs as root uses no sudo, so there `up1x doctor --sudoers`
+says so and prints no rules.

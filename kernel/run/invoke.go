@@ -558,10 +558,7 @@ func (iv *Invoker) params(c Created, tg target, b *binding, inst *plugin.Instanc
 	params := plugin.InvokeParams{
 		RunToken: b.token, Run: b.run, Action: c.Spec.Action, Attempt: c.Status.Attempt,
 		IdempotencyKey: c.Spec.IdempotencyKey, Deadline: deadline.UTC().Format(time.RFC3339Nano),
-		Object: object.Object{
-			APIVersion: tg.rec.Object.APIVersion, Kind: tg.rec.Object.Kind,
-			Metadata: tg.rec.Object.Metadata, Spec: tg.rec.Effective, Status: tg.rec.Object.Status,
-		},
+		Object: effective(tg.rec),
 		Traits: c.Status.Traits,
 		Inputs: c.Spec.Inputs,
 	}
