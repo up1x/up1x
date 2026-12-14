@@ -50,7 +50,28 @@
       "items": { "type": "string" }
     },
     "warnings": { "type": "array", "items": { "type": "string" } },
-    "planRef": { "description": "What the plugin can run exactly as planned. Not supported yet: a plan that carries one is refused." }
+    "planRef": {
+      "type": "object",
+      "description": "What the plugin can run exactly as planned, such as a saved plan file. Its content is always sensitive: the kernel keeps it sealed with the key of the store, binds its digest into the approval, and sends that digest as approvedPlan to the invoke of the approved Run. In the plan the kernel keeps and shows, data is replaced by digest and size.",
+      "properties": {
+        "data": { "type": "string", "contentEncoding": "base64", "description": "The content, in standard base64." }
+      },
+      "required": ["data"],
+      "additionalProperties": false
+    },
+    "blobs": {
+      "type": "array",
+      "description": "Other content of the plan, kept as blobs of the Run that the action can read with blob/get. In the plan the kernel keeps and shows, data is replaced by digest and size.",
+      "items": {
+        "type": "object",
+        "properties": {
+          "data": { "type": "string", "contentEncoding": "base64", "description": "The content, in standard base64." },
+          "sensitive": { "type": "boolean", "description": "Kept sealed with the key of the store, never sent to a surface, and deleted when the Run ends. False when left out." }
+        },
+        "required": ["data"],
+        "additionalProperties": false
+      }
+    }
   },
   "required": ["changes"],
   "additionalProperties": false

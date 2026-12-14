@@ -119,9 +119,12 @@ func (c *Created) Save(ctx context.Context, tx *store.Tx) error {
 	}
 	c.Record = out
 	if c.Status.Phase.Final() && !kinds.Phase(before).Final() {
-		// The temporary Secrets of a Run go once it has ended, however it
-		// ended.
+		// The temporary Secrets and the sensitive blobs of a Run go once
+		// it has ended, however it ended.
 		if err := dropTemporarySecrets(ctx, tx, rec.Object.Metadata.Name); err != nil {
+			return fmt.Errorf("write run %s: %w", rec.Object.Metadata.Name, err)
+		}
+		if err := tx.DropSensitiveBlobs(ctx, rec.Object.Metadata.UID); err != nil {
 			return fmt.Errorf("write run %s: %w", rec.Object.Metadata.Name, err)
 		}
 	}

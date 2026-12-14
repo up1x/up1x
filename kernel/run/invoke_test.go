@@ -25,7 +25,7 @@ import (
 
 // widgetInputs are the inputs every action of a Widget takes: those of the
 // test plugin.
-const widgetInputs = "{ type: object, properties: { do: { type: string }, outputs: { type: object }, object: { type: object }, status: { type: object }, lines: { type: array, items: { type: string } }, untilAttempt: { type: integer }, code: { type: integer }, reason: { type: string }, retryable: { type: boolean }, bigOutput: { type: boolean } } }"
+const widgetInputs = "{ type: object, properties: { do: { type: string }, outputs: { type: object }, object: { type: object }, status: { type: object }, lines: { type: array, items: { type: string } }, untilAttempt: { type: integer }, code: { type: integer }, reason: { type: string }, retryable: { type: boolean }, bigOutput: { type: boolean }, file: { type: string }, blob: { type: string }, digest: { type: string } } }"
 
 var widgetActions = `
   actions:

@@ -560,7 +560,12 @@ func (x *Executor) judge(ctx context.Context, name string) error {
 		if planErr != nil {
 			return x.failDiff(ctx, tx, name, planErr)
 		}
-		_, err := x.judgeIn(ctx, tx, name, plan, true)
+		// The content of the plan is kept for the Run before the Input
+		// binds its digest; it goes when the Run ends.
+		if err := plan.Keep(ctx, tx, false); err != nil {
+			return err
+		}
+		_, err := x.judgeIn(ctx, tx, name, plan.Doc, true)
 		return err
 	})
 }

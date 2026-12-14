@@ -494,8 +494,8 @@ func TestThePlanOfADryRunAndItsErrorAreMasked(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if changes, _ := plan["changes"].([]any); len(changes) != 1 || changes[0].(map[string]any)["summary"] != "log in with ***" {
-		t.Errorf("plan = %v", plan)
+	if changes, _ := plan.Doc["changes"].([]any); len(changes) != 1 || changes[0].(map[string]any)["summary"] != "log in with ***" {
+		t.Errorf("plan = %v", plan.Doc)
 	}
 	w2 := e.objectSpec("Widget", "w2", map[string]any{"token": ref("api-token", "value")})
 	_, err = e.invoker.Plan(t.Context(), e.start(w2, "run", map[string]any{

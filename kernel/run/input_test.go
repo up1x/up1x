@@ -308,9 +308,18 @@ func TestPlanMustFitItsSchema(t *testing.T) {
 	if err := run.CheckPlan(map[string]any{"steps": []any{}}); !isReason(err, run.ReasonInvalidPlan) {
 		t.Errorf("CheckPlan(no changes) = %v", err)
 	}
-	withRef := map[string]any{"changes": []any{}, "planRef": "blob"}
-	if err := run.CheckPlan(withRef); !isReason(err, run.ReasonPlanRefUnsupported) {
+	withRef := map[string]any{"changes": []any{}, "planRef": map[string]any{"data": "cGxhbg=="}}
+	if err := run.CheckPlan(withRef); err != nil {
 		t.Errorf("CheckPlan(planRef) = %v", err)
+	}
+	for name, p := range map[string]map[string]any{
+		"planRef without data":  {"changes": []any{}, "planRef": map[string]any{}},
+		"planRef not an object": {"changes": []any{}, "planRef": "blob"},
+		"blob without data":     {"changes": []any{}, "blobs": []any{map[string]any{"sensitive": true}}},
+	} {
+		if err := run.CheckPlan(p); !isReason(err, run.ReasonInvalidPlan) {
+			t.Errorf("CheckPlan(%s) = %v", name, err)
+		}
 	}
 }
 

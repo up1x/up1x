@@ -87,6 +87,12 @@ func (iv *Invoker) Handle(ctx context.Context, method string, params jsontext.Va
 			return nil, err
 		}
 		return iv.requestInput(ctx, inst, p)
+	case plugin.MethodBlobGet:
+		var p plugin.BlobGetParams
+		if err := decodeParams(params, &p); err != nil {
+			return nil, err
+		}
+		return iv.getBlob(ctx, inst, p)
 	}
 	return nil, jsonrpc.NewError(jsonrpc.CodeMethodNotFound, "NotSupported", "method "+method+" is not supported yet")
 }

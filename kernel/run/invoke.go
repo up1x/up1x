@@ -230,14 +230,8 @@ func (iv *Invoker) Invoke(ctx context.Context, name string) (Created, error) {
 	}
 	defer iv.unbind(b)
 	params, timeout, hostEnv := iv.params(c, tg, b, inst)
-	if c.Status.Attempt > 1 && !c.Spec.DryRun {
-		// An attempt after the plugin asked for Inputs carries their
-		// answers.
-		if err := iv.opts.Store.Tx(ctx, func(tx *store.Tx) error {
-			var err error
-			params.Answers, err = answers(ctx, tx, name)
-			return err
-		}); err != nil {
+	if !c.Spec.DryRun {
+		if err := iv.opts.Store.Tx(ctx, func(tx *store.Tx) error { return invokeExtras(ctx, tx, c, &params) }); err != nil {
 			return c, err
 		}
 	}
@@ -297,6 +291,20 @@ func (iv *Invoker) Invoke(ctx context.Context, name string) (Created, error) {
 	}
 	iv.forgetEnded(c, err)
 	return c, err
+}
+
+// invokeExtras adds to params what an invoke of c carries besides the
+// Run: the answers to the Inputs the plugin asked for, after the first
+// attempt, and the digest of the planRef the Run was approved with.
+func invokeExtras(ctx context.Context, tx *store.Tx, c Created, params *plugin.InvokeParams) error {
+	var err error
+	if c.Status.Attempt > 1 {
+		if params.Answers, err = answers(ctx, tx, c.Record.Object.Metadata.Name); err != nil {
+			return err
+		}
+	}
+	params.ApprovedPlan, err = approvedPlan(ctx, tx, c)
+	return err
 }
 
 // unrecorded makes the Run named name Unknown when the outcome of its
@@ -362,10 +370,11 @@ func (iv *Invoker) forgetEnded(c Created, err error) {
 
 // Plan asks the plugin of the Run named name, which has not ended, what its
 // action would change, for the diff of an approval. It returns the plan,
-// checked against its schema, and writes nothing. A plugin that answers
+// checked against its schema, and writes nothing; Plan.Keep keeps the
+// content of its planRef and blobs. A plugin that answers
 // with an error returns it as a *jsonrpc.Error; one that cannot be started
 // returns a *StartError.
-func (iv *Invoker) Plan(ctx context.Context, name string) (map[string]any, error) {
+func (iv *Invoker) Plan(ctx context.Context, name string) (*Plan, error) {
 	open := func(c Created) error {
 		if c.Status.Phase.Final() {
 			return fmt.Errorf("plan run %s: it is %s", name, c.Status.Phase)
@@ -391,6 +400,11 @@ func (iv *Invoker) Plan(ctx context.Context, name string) (map[string]any, error
 	iv.forgetMasker(name)
 	if err != nil {
 		return nil, maskError(b.masker, err)
+	}
+	if plan.sensitive() {
+		if plan.sealer, err = iv.sealer(ctx); err != nil {
+			return nil, fmt.Errorf("plan run %s: %w", name, err)
+		}
 	}
 	return plan, nil
 }
@@ -517,8 +531,10 @@ func (iv *Invoker) params(c Created, tg target, b *binding, inst *plugin.Instanc
 }
 
 // callPlan sends action/dryRun and returns the plan, checked against its
-// schema. The plugin has until the timeout of the action.
-func (iv *Invoker) callPlan(ctx context.Context, b *binding, params plugin.InvokeParams, timeout time.Duration) (map[string]any, error) {
+// schema and masked; the content of its planRef and blobs is left as it
+// is, and only its address is in the plan. The plugin has until the
+// timeout of the action.
+func (iv *Invoker) callPlan(ctx context.Context, b *binding, params plugin.InvokeParams, timeout time.Duration) (*Plan, error) {
 	cctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	var plan map[string]any
@@ -533,11 +549,16 @@ func (iv *Invoker) callPlan(ctx context.Context, b *binding, params plugin.Invok
 	if err := CheckPlan(plan); err != nil {
 		return nil, err
 	}
-	return b.masker.Map(plan), nil
+	rest, blobs, err := splitPlan(plan)
+	if err != nil {
+		return nil, err
+	}
+	_, hadRef := plan[planRefField].(map[string]any)
+	return &Plan{Doc: joinPlan(b.masker.Map(rest), blobs, hadRef), owner: b.runUID, blobs: blobs}, nil
 }
 
 // finishPlan writes how the dry run of c ended.
-func (iv *Invoker) finishPlan(ctx context.Context, tx *store.Tx, c *Created, b *binding, plan map[string]any, callErr error) error {
+func (iv *Invoker) finishPlan(ctx context.Context, tx *store.Tx, c *Created, b *binding, plan *Plan, callErr error) error {
 	now := iv.opts.Now()
 	b.mu.Lock()
 	cancelled := b.cancelled
@@ -549,7 +570,12 @@ func (iv *Invoker) finishPlan(ctx context.Context, tx *store.Tx, c *Created, b *
 	kerr, isKernel := errors.AsType[*Error](callErr)
 	switch {
 	case callErr == nil:
-		c.Status.Plan = plan
+		// The Run ends with its plan, and its sensitive content would go
+		// with it at once, so only the rest is kept.
+		if err := plan.Keep(ctx, tx, true); err != nil {
+			return err
+		}
+		c.Status.Plan = plan.Doc
 		if err := c.Advance(Succeeded, "", "", now); err != nil {
 			return err
 		}
