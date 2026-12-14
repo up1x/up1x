@@ -102,6 +102,11 @@ have `privilege: root`, whose `action/invoke` carries `privilege`
    their names are arguments. `HOME`, `USER` and `PATH` of the program are
    as the policy of sudo sets them.
 
+The program is given to sudo by its absolute path, so that a rule of sudoers
+can name it. With `action/privilegedArgv`
+([`protocol/`](protocol/README.md#actionprivilegedargv)) the plugin tells
+the kernel, outside a Run, what that program and its arguments are.
+
 A plugin that runs as root itself, as the instance that keeps root in a
 kernel that runs as root does, runs the program without sudo.
 

@@ -27,6 +27,9 @@ const (
 	// MethodPrivilegeAccepted tells the kernel that sudo accepted the
 	// password of the privilege of the Run.
 	MethodPrivilegeAccepted = "privilege/accepted"
+	// MethodPrivilegedArgv asks, outside a Run, which program an action
+	// with privilege root runs as root.
+	MethodPrivilegedArgv = "action/privilegedArgv"
 )
 
 // Capabilities names the optional features one side of a connection
@@ -99,6 +102,23 @@ type PrivilegeParams struct {
 // the password the Run resolved.
 type PrivilegeAcceptedParams struct {
 	RunToken string `json:"runToken"`
+}
+
+// PrivilegedArgvParams are the params of action/privilegedArgv: an action
+// with privilege root, and the object it would run on with its effective
+// spec.
+type PrivilegedArgvParams struct {
+	Action string        `json:"action"`
+	Object object.Object `json:"object"`
+}
+
+// PrivilegedArgvResult is the answer to action/privilegedArgv: the program
+// and arguments that every Run of the action gives to sudo, the program by
+// its absolute path, or a message that says why Runs do not all give the
+// same.
+type PrivilegedArgvResult struct {
+	Argv    []string `json:"argv,omitzero"`
+	Message string   `json:"message,omitzero"`
 }
 
 // InvokeResult is the outcome of an action that succeeded.

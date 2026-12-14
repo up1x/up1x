@@ -51,6 +51,7 @@ feature that both sides have not announced. A plugin may leave
 | kernel → plugin | `action/invoke` | request | [`action-invoke.params`](action-invoke.params.schema.json) | [`action-invoke.result`](action-invoke.result.schema.json) |
 | kernel → plugin | `action/dryRun` | request | [`action-dryRun.params`](action-dryRun.params.schema.json) | a plan, [`../plan.schema.json`](../plan.schema.json) |
 | kernel → plugin | `action/cancel` | request | [`action-cancel.params`](action-cancel.params.schema.json) | [`empty`](empty.schema.json) |
+| kernel → plugin | `action/privilegedArgv` | request | [`action-privilegedArgv.params`](action-privilegedArgv.params.schema.json) | [`action-privilegedArgv.result`](action-privilegedArgv.result.schema.json) |
 | kernel → plugin | `$/health` | request | [`empty`](empty.schema.json) | [`empty`](empty.schema.json) |
 | kernel → plugin | `shutdown` | request | [`empty`](empty.schema.json) | [`empty`](empty.schema.json) |
 | plugin → kernel | `run/log` | notification | [`run-log.params`](run-log.params.schema.json) | |
@@ -165,6 +166,24 @@ password the invoke was not given fails the Run with `-32010`
 A key that a Secret no longer declares is refused even when the store
 still holds a value written for it. Values from a secret source arrive
 in a later version.
+
+### action/privilegedArgv
+
+`action/privilegedArgv` asks what an action with privilege root gives to
+sudo when it runs on an object, sent with its effective spec. `up1x doctor
+--sudoers` makes rules of sudoers from the answers
+([`../cli.md`](../cli.md#sudoers)). It comes outside a Run, without a
+`runToken`: the plugin only reads the params, and runs no tool, resolves no
+secret and changes nothing. In a kernel that runs as root it goes to the
+instance that runs as `runAs`.
+
+The answer is `argv`, the program by its absolute path and its arguments,
+when every Run of the action on that object gives exactly these to sudo and
+passes no variables; otherwise `message` says why not. The kernel decides
+by itself whether a rule may name that argv, and shows the message as one
+line, without control characters. The message never holds the value of a
+variable or a secret. A plugin that answers `-32601`, as the SDK does for
+an action without a handler, gets no rule.
 
 ### secret/mask
 

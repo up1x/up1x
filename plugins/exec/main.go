@@ -30,5 +30,8 @@ func newServer() *sdk.Server {
 	s.Action(kindHost, "exec-root", hostExec)
 	s.Action(kindHost, "probe", hostProbe)
 	s.Action(kindCommand, "run", commandRun)
+	s.PrivilegedArgv(kindHost, "exec", hostArgv)
+	s.PrivilegedArgv(kindHost, "exec-root", hostArgv)
+	s.PrivilegedArgv(kindCommand, "run", commandArgv)
 	return s
 }

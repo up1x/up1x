@@ -20,6 +20,7 @@ const (
 	methodInputRequest  = "input/request"
 
 	methodPrivilegeAccepted = "privilege/accepted"
+	methodPrivilegedArgv    = "action/privilegedArgv"
 )
 
 type initializeParams struct {
@@ -105,6 +106,16 @@ type secretResolveParams struct {
 	Secret    string `json:"secret,omitzero"`
 	Key       string `json:"key,omitzero"`
 	Privilege bool   `json:"privilege,omitzero"`
+}
+
+type privilegedArgvParams struct {
+	Action string `json:"action"`
+	Object Object `json:"object"`
+}
+
+type privilegedArgvResult struct {
+	Argv    []string `json:"argv,omitzero"`
+	Message string   `json:"message,omitzero"`
 }
 
 type privilegeAcceptedParams struct {

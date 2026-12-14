@@ -287,3 +287,32 @@ func TestCancelBeforeInvokeCancelsTheAction(t *testing.T) {
 		t.Errorf("invoke = %v", e)
 	}
 }
+
+func TestPrivilegedArgvIsAnsweredOutsideARun(t *testing.T) {
+	s := newTestServer()
+	s.PrivilegedArgv("Widget", "fixed", func(_ context.Context, o Object) ([]string, string) {
+		return []string{"/bin/ls", o.Name()}, ""
+	})
+	s.PrivilegedArgv("Widget", "varies", func(context.Context, Object) ([]string, string) {
+		return []string{"/bin/ls"}, "it varies"
+	})
+	s.PrivilegedArgv("Widget", "nothing", func(context.Context, Object) ([]string, string) { return nil, "" })
+	k := start(t, s)
+	for action, want := range map[string]string{
+		"fixed":   `{"argv":["/bin/ls","w"]}`,
+		"varies":  `{"message":"it varies"}`,
+		"nothing": `{"message":"the action names no program"}`,
+	} {
+		k.send(`{"jsonrpc":"2.0","id":1,"method":"action/privilegedArgv","params":{"action":"` + action + `",` +
+			`"object":{"apiVersion":"test.up1x.dev/v1alpha1","kind":"Widget","metadata":{"name":"w"},"spec":{}}}}`)
+		if got, _ := jsonv2.Marshal(k.recv()["result"]); string(got) != want {
+			t.Errorf("%s = %s, want %s", action, got, want)
+		}
+	}
+	// An action without a handler answers as a plugin without the method.
+	k.send(`{"jsonrpc":"2.0","id":2,"method":"action/privilegedArgv","params":{"action":"other",` +
+		`"object":{"apiVersion":"test.up1x.dev/v1alpha1","kind":"Widget","metadata":{"name":"w"}}}}`)
+	if e, _ := k.recv()["error"].(map[string]any); e["code"] != json.Number("-32601") {
+		t.Errorf("an action without a handler = %v, want -32601", e)
+	}
+}
