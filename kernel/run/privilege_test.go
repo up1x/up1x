@@ -712,25 +712,30 @@ func (e *rootEnv) logText(name string) string {
 	return b.String()
 }
 
-func TestThePlanOfARootActionComesFromTheInstanceThatRunsIt(t *testing.T) {
+func TestOnlyAnApprovedRootRunAsksForTheInstanceThatKeepsRoot(t *testing.T) {
 	e := newRootEnv(t, "")
 	tool := e.object("Tool", "t", `{}`)
-	e.awaitPhase(e.submit(tool, "peek", runOptions{inputs: map[string]any{"do": "succeed"}}), kinds.PhaseSucceeded)
-	if root := e.routes.roots(); root != 0 {
-		t.Fatalf("a Run with privilege user asked for the root instance %d times", root)
+	succeed := map[string]any{"do": "succeed"}
+	wantRoots := func(what string, want int) {
+		t.Helper()
+		if got := e.routes.roots(); got != want {
+			t.Fatalf("after %s, the instance that keeps root was asked for %d times, want %d", what, got, want)
+		}
 	}
-	// A dry run of the root action.
-	e.awaitPhase(e.submit(tool, "rehearse", runOptions{dryRun: true, inputs: map[string]any{"do": "succeed"}}), kinds.PhaseSucceeded)
-	if root := e.routes.roots(); root != 1 {
-		t.Errorf("a dry run of a root action asked for the root instance %d times, want 1", root)
-	}
-	// The plan its approval binds.
-	name := e.submit(tool, "rehearse", runOptions{inputs: map[string]any{"do": "succeed"}})
+	e.awaitPhase(e.submit(tool, "peek", runOptions{inputs: succeed}), kinds.PhaseSucceeded)
+	wantRoots("a Run with privilege user", 0)
+	// Nobody approves a dry run, nor the plan an approval is about, so
+	// neither runs code of the plugin as root.
+	e.awaitPhase(e.submit(tool, "rehearse", runOptions{dryRun: true, inputs: succeed}), kinds.PhaseSucceeded)
+	wantRoots("the dry run of a root action", 0)
+	name := e.submit(tool, "rehearse", runOptions{inputs: succeed})
 	e.awaitPhase(name, kinds.PhaseAwaitingInput)
-	if root := e.routes.roots(); root != 2 {
-		t.Errorf("the plan for the approval of a root Run asked for the root instance %d times in all, want 2", root)
+	ins := e.inputs(name)
+	if len(ins) == 0 || ins[0].Spec.Type != kinds.InputApproval || ins[0].Spec.Plan["changes"] == nil {
+		t.Fatalf("inputs = %+v, want an approval with the plan of the plugin", ins)
 	}
-	if ins := e.inputs(name); len(ins) == 0 || ins[0].Spec.Type != kinds.InputApproval {
-		t.Errorf("inputs = %+v, want the approval", ins)
-	}
+	wantRoots("the plan of an approval", 0)
+	e.give(name, "pw")
+	e.awaitPhase(name, kinds.PhaseSucceeded)
+	wantRoots("the approved Run", 1)
 }

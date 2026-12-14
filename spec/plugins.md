@@ -148,13 +148,13 @@ instance serves many calls at once.
 
 In a kernel that runs as root, a plugin with the permission `privileged`
 may have a second instance, which keeps root and serves only executing
-Runs with `privilege: root` ([`runs.md`](runs.md#privilege)), their dry
-runs, and the plans that their approvals bind, so that the plan an
-approval binds comes from the instance that runs the action. The instance
-that runs as `runAs` serves every other call, calls outside a Run among
-them. Each instance lives and
-stops as the table says; a fault of either delays both. A plugin without
-`privileged` has no instance that keeps root.
+Runs with `privilege: root` ([`runs.md`](runs.md#privilege)). The instance
+that runs as `runAs` serves every other call: calls outside a Run, and also
+the dry runs of an action with `privilege: root` and the plan that its
+approval is about, so that no code of the plugin runs as root before the
+Run is let through. Each instance lives and stops as the table says; a
+fault of either delays both. A plugin without `privileged` has no instance
+that keeps root.
 
 | What | When |
 | --- | --- |
