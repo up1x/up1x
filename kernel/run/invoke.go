@@ -119,6 +119,9 @@ type binding struct {
 	// from a secret source: its log is held until the invoke ends, its
 	// progress dropped, and the value is never written.
 	resolves bool
+	// learned is set once the Masker of a Run that resolves a value knows
+	// the value it gave.
+	learned bool
 
 	mu        sync.Mutex
 	cancelled string // the reason sent with action/cancel, if any
@@ -251,6 +254,7 @@ func (iv *Invoker) Invoke(ctx context.Context, name string) (Created, error) {
 	}
 	res, callErr := iv.call(ctx, b, params, timeout)
 	iv.learnValue(b, res, callErr)
+	withholdLog(b)
 	iv.flushLog(ctx, b)
 
 	var forwarded []string

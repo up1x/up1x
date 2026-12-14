@@ -343,8 +343,9 @@ a child Run, while the call waits:
   `<parentRun>/secret/<secret>/<key>/<n>`, where `<n>` counts the child
   Runs that resolved values for the parent, this one included, so that no
   key ever replays an earlier child. It has the label
-  `up1x.dev/resolves-for` with the name of its parent, `spec.parentRun`, the depth of its parent, its origin principal,
-  surface and `onBehalfOf`, and `createdBy: kernel`. Its effect is `read`,
+  `up1x.dev/resolves-for` with the name of its parent, `spec.parentRun`,
+  the depth of its parent, its origin principal, surface and
+  `onBehalfOf`, and `createdBy: kernel`. Its effect is `read`,
   so its key matches no other Run, and it takes no lease. It is recorded
   in the audit log as any Run is.
 - **Not judged again.** It inherits the decision about its parent: no
@@ -370,7 +371,9 @@ a child Run, while the call waits:
   the parent, whose mask takes it. The child never stores it: its
   `status.outputs` leave it out, its mask takes it before anything of the
   child is written, and its log is held until its invoke ends and then
-  written masked, up to 1 MiB per stream. Its progress is dropped.
+  written masked, up to 1 MiB per stream. A child that gave no value
+  writes no log of its own, only a line that says it was withheld, since
+  what it held may hold a value the kernel never learned. Its progress is dropped.
 - **Failure.** A child that does not succeed fails the call with
   `SecretSourceFailed`, the code of the error of the child (−32603 when it
   has none), and `details` with the `run`, its `phase` and the `reason`

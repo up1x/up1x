@@ -502,3 +502,32 @@ func TestTheSameKeyResolvedTwiceInOneInvokeGivesTheValueTwice(t *testing.T) {
 		t.Errorf("the child Runs share their key: %v", keys)
 	}
 }
+
+// A child that writes to its log and then gives no value may have written
+// a value the kernel never learned: its log is withheld.
+func TestAChildThatGivesNoValueWritesNoLogOfItsOwn(t *testing.T) {
+	t.Parallel()
+	const leaked = "leaked-value-0123456789"
+	for name, test := range map[string]map[string]any{
+		"fails":           {"do": "secret", "lines": []any{"value " + leaked}, "fail": "no such item"},
+		"gives no output": {"do": "log", "lines": []any{"value " + leaked}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := newSourceEnv(t, "")
+			e.vault("main", true, map[string]any{"test": test})
+			e.secret("vaulted", map[string]any{"source": map[string]any{"ref": "vault/main"}})
+			w := e.objectSpec("Widget", "w", map[string]any{"token": ref("vaulted", "value")})
+			c := e.resolve(w, ref("vaulted", "value"))
+			wantPhase(t, c, kinds.PhaseFailed, run.ReasonSecretSourceFailed)
+			children := e.children(c)
+			if len(children) != 1 {
+				t.Fatalf("%d child Runs, want one", len(children))
+			}
+			log := e.logOf(children[0])
+			if strings.Contains(log, leaked) || !strings.Contains(log, "withheld") {
+				t.Errorf("log of the child = %q, want it withheld", log)
+			}
+		})
+	}
+}

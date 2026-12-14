@@ -377,6 +377,32 @@ func (iv *Invoker) learnValue(b *binding, res plugin.InvokeResult, callErr error
 	}
 	if v, ok := res.Outputs[catalog.SecretSourceOutput].(string); ok {
 		b.masker.Add(v)
+		b.mu.Lock()
+		b.learned = true
+		b.mu.Unlock()
+	}
+}
+
+// withheldLog is what a child Run that resolves a value and gave none
+// writes instead of its log.
+const withheldLog = "the log of this Run is withheld: it gave no value, so what it wrote may hold one that cannot be masked\n"
+
+// withholdLog replaces the log that b, the binding of a child Run that
+// resolves a value, holds with withheldLog when the kernel never learned
+// the value, so that a value it wrote is never stored unmasked.
+func withholdLog(b *binding) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !b.resolves || b.learned {
+		return
+	}
+	held := false
+	for _, text := range b.partial {
+		held = held || text != ""
+	}
+	b.partial = nil
+	if held {
+		b.partial = map[string]string{"stdout": withheldLog}
 	}
 }
 
