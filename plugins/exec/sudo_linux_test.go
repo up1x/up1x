@@ -154,20 +154,26 @@ func TestSudoRuleWithoutSetenvDeniesInputs(t *testing.T) {
 }
 
 func TestSudoGivesAScriptWholeToItsInterpreter(t *testing.T) {
+	// cat, which sudoers lets run without a password, writes the standard
+	// input it gets, and so all that reached sudo after its own password.
 	script := "first line\nsecond line\n"
 	for name, tt := range map[string]struct {
 		interpreter []string
 		password    string
-		asked       int
 	}{
-		"without a password": {[]string{"cat"}, rightPassword(), 0},
-		"with a password":    {[]string{"env", "cat"}, rightPassword(), 1},
+		"where sudo.nopasswd names the place": {[]string{"cat"}, ""},
+		"where sudo does not ask":             {[]string{"cat"}, rightPassword()},
+		"with a password":                     {[]string{"env", "cat"}, rightPassword()},
 	} {
 		t.Run(name, func(t *testing.T) {
 			k := sudoPlugin(t, tt.password)
 			o := k.invokeRoot("Command", "c", "run", map[string]any{"script": script, "interpreter": tt.interpreter}, nil, t.TempDir())
-			if o.err != nil || o.logs["stdout"] != script || o.asked != tt.asked {
-				t.Errorf("run = %v, stdout %q, asked %d times", o.err, o.logs["stdout"], o.asked)
+			got := o.logs["stdout"]
+			if first, _, _ := strings.Cut(got, "\n"); o.err != nil || first != "first line" || got != script {
+				t.Errorf("run = %v, the interpreter read %q, want the script whole from its first line", o.err, got)
+			}
+			if strings.Contains(got, rightPassword()) {
+				t.Errorf("the password reached the standard input after sudo: %q", got)
 			}
 		})
 	}

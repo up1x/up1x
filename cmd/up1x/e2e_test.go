@@ -573,16 +573,26 @@ func TestDoctorSuggestsRulesForCommandsWithFixedArguments(t *testing.T) {
 	if strings.Join(rules, "\n") != strings.Join(want, "\n") {
 		t.Errorf("rules = %q, want %q; all it printed:\n%s", rules, want, out)
 	}
+	// The actions without a rule, each with why, come last.
+	_, rest, _ := strings.Cut(out, "\n# These need the password:\n")
 	for _, reason := range []string{
 		"# host/local exec-root: its program and arguments come from each Run\n",
 		"# command/mine run: the user can change ",
-		"# command/scripted run: it runs a script",
+		"# command/scripted run: it runs a script, which sudo does not see\n",
 		"# command/asks run: its inputs reach the program as environment variables",
 		"# command/env run: its env passes variables",
 	} {
-		if !strings.Contains(out, reason) {
-			t.Errorf("doctor --sudoers lacks %q:\n%s", reason, out)
+		if !strings.Contains(rest, reason) {
+			t.Errorf("doctor --sudoers lacks %q among the actions that need the password:\n%s", reason, out)
 		}
+	}
+	// What the user can change is a folder that holds the program: the
+	// folders come before the program itself.
+	_, changed, _ := strings.Cut(rest, "# command/mine run: the user can change ")
+	changed, _, _ = strings.Cut(changed, ",")
+	bin := filepath.Join(home, "bin")
+	if rel, err := filepath.Rel(changed, bin); !filepath.IsAbs(changed) || err != nil || rel == ".." || strings.HasPrefix(rel, "../") {
+		t.Errorf("command/mine: the user can change %q, want %s or a folder above it", changed, bin)
 	}
 	// The Commands raise their privileges at host/local, which local in
 	// sudo.nopasswd names too.
