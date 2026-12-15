@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -36,7 +37,7 @@ func (e *execEnv) recordEvents() {
 	e.t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- events.Record(ctx, e.store, time.Now) }()
+	go func() { done <- events.Record(ctx, e.store, time.Now, slog.New(slog.DiscardHandler)) }()
 	e.t.Cleanup(func() {
 		cancel()
 		if err := <-done; err != nil {
@@ -472,7 +473,7 @@ func TestAnInputAPluginAsksForNamesItsRun(t *testing.T) {
 	e := newInvokeEnv(t, invokeOptions{})
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- events.Record(ctx, e.store, time.Now) }()
+	go func() { done <- events.Record(ctx, e.store, time.Now, slog.New(slog.DiscardHandler)) }()
 	t.Cleanup(func() {
 		cancel()
 		if err := <-done; err != nil {

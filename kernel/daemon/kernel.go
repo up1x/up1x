@@ -331,7 +331,7 @@ func (k *Kernel) serve(ctx context.Context) error {
 	eventsDone := make(chan struct{})
 	go func() {
 		defer close(eventsDone)
-		if err := events.Record(runCtx, k.store, time.Now); err != nil {
+		if err := events.Record(runCtx, k.store, time.Now, k.opts.Logger); err != nil {
 			// The kernel goes on without system events, as without a log.
 			k.opts.Logger.ErrorContext(runCtx, "system events stopped", "error", err)
 		}

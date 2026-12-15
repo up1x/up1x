@@ -6,6 +6,7 @@ import (
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -15,15 +16,51 @@ import (
 )
 
 // Record makes the system events of each change of st and adds them to the
-// event log, until ctx ends. It goes on after the last change it handled
-// before, so a kernel that restarts misses no change it kept; events are
-// built from the object as it stands when the change is handled, so a
-// condition that passed quickly may be left out, never the last one.
+// event log, until ctx ends or st is closed. It goes on after the last change
+// it handled before, so a kernel that restarts misses no change it kept;
+// events are built from the object as it stands when the change is handled,
+// so a condition that passed quickly may be left out, never the last one.
+// A failed read or write is logged to log and tried again after a backoff.
 // now gives the time of the events.
-func Record(ctx context.Context, st *store.Store, now func() time.Time) error {
+func Record(ctx context.Context, st *store.Store, now func() time.Time, log *slog.Logger) error {
+	wait := retryFirst
+	for {
+		handled, err := recordFromLast(ctx, st, now)
+		if ctx.Err() != nil || st.Closed() {
+			return nil
+		}
+		if err == nil {
+			// The changes ended without an error: nothing more follows.
+			return nil
+		}
+		if handled {
+			wait = retryFirst
+		}
+		log.WarnContext(ctx, "system events failed, trying again", "error", err, "in", wait)
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(wait):
+		}
+		wait = min(2*wait, retryMax)
+	}
+}
+
+// The backoff of Record after a failure: it doubles from retryFirst up to
+// retryMax, and starts again from retryFirst once a change is handled.
+const (
+	retryFirst = 100 * time.Millisecond
+	retryMax   = 30 * time.Second
+)
+
+// recordFromLast records the changes after the last one handled. handled
+// tells whether it handled one.
+func recordFromLast(ctx context.Context, st *store.Store, now func() time.Time) (handled bool, err error) {
 	from, err := st.SystemEventsThrough(ctx)
 	for err == nil {
-		err = record(ctx, st, from, now)
+		var h bool
+		h, err = record(ctx, st, from, now)
+		handled = handled || h
 		if !errors.Is(err, store.ErrCompacted) {
 			break
 		}
@@ -32,29 +69,24 @@ func Record(ctx context.Context, st *store.Store, now func() time.Time) error {
 		// next one.
 		from = ""
 	}
-	if ctx.Err() != nil {
-		return nil
-	}
-	return err
+	return handled, err
 }
 
-func record(ctx context.Context, st *store.Store, from string, now func() time.Time) error {
+// writeTx runs a write transaction of the recorder; the tests make it fail.
+var writeTx = (*store.Store).Tx
+
+func record(ctx context.Context, st *store.Store, from string, now func() time.Time) (handled bool, err error) {
 	for ch, err := range st.Watch(ctx, from) {
 		if err != nil {
-			if ctx.Err() != nil {
-				return nil
-			}
-			return err
+			return handled, err
 		}
-		err := st.Tx(ctx, func(tx *store.Tx) error { return recordChange(ctx, tx, ch, now()) })
+		err := writeTx(st, ctx, func(tx *store.Tx) error { return recordChange(ctx, tx, ch, now()) })
 		if err != nil {
-			if ctx.Err() != nil {
-				return nil
-			}
-			return fmt.Errorf("record system events: %w", err)
+			return handled, fmt.Errorf("record system events: %w", err)
 		}
+		handled = true
 	}
-	return nil
+	return handled, nil
 }
 
 // recordChange adds the system events of ch to the event log within tx,

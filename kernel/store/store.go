@@ -72,6 +72,7 @@ type Store struct {
 	id        string
 	workspace atomic.Pointer[string]
 	now       func() time.Time
+	closed    atomic.Bool
 
 	mu      sync.Mutex
 	changed chan struct{} // closed and replaced after each change
@@ -135,6 +136,7 @@ func dsn(path string, q url.Values) string {
 // Close closes the store. Watchers that are waiting for changes stop with an
 // error.
 func (s *Store) Close() error {
+	s.closed.Store(true)
 	var errs []error
 	if s.r != nil {
 		errs = append(errs, s.r.Close())
@@ -148,6 +150,9 @@ func (s *Store) Close() error {
 	}
 	return nil
 }
+
+// Closed reports whether Close was called.
+func (s *Store) Closed() bool { return s.closed.Load() }
 
 // ID returns the id of the store, a version 7 UUID chosen when the store was
 // created. It is also the fencing scope: resources that up1x marks as

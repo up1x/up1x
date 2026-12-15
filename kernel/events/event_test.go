@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -127,7 +128,7 @@ func TestRecordMakesTheEventsOfEachChangeOnceAcrossRestarts(t *testing.T) {
 	record := func() {
 		rctx, cancel := context.WithCancel(ctx)
 		done := make(chan error, 1)
-		go func() { done <- events.Record(rctx, st, time.Now) }()
+		go func() { done <- events.Record(rctx, st, time.Now, discard) }()
 		// Wait until the recorder has handled every change so far.
 		deadline := time.Now().Add(10 * time.Second)
 		for {
@@ -279,7 +280,7 @@ func TestRecordGoesOnAfterTheChangesItMissedAreCompacted(t *testing.T) {
 	}
 	rctx, cancel := context.WithCancel(ctx)
 	done := make(chan error, 1)
-	go func() { done <- events.Record(rctx, st, time.Now) }()
+	go func() { done <- events.Record(rctx, st, time.Now, discard) }()
 	defer func() {
 		cancel()
 		if err := <-done; err != nil {
@@ -307,6 +308,93 @@ func TestRecordGoesOnAfterTheChangesItMissedAreCompacted(t *testing.T) {
 	}
 }
 
+var discard = slog.New(slog.DiscardHandler)
+
+//nolint:paralleltest // it changes how the recorder writes
+func TestRecordGoesOnAfterAWriteFailsOnce(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	st, err := store.Open(ctx, filepath.Join(dir, "store.db"), store.Options{Workspace: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	put := func(name string) string {
+		var uid string
+		err := st.Tx(ctx, func(tx *store.Tx) error {
+			obj := object.Object{APIVersion: "example.com/v1", Kind: "Thing", Metadata: object.Meta{Name: name, Namespace: object.DefaultNamespace}, Spec: map[string]any{}}
+			rec, err := tx.Create(ctx, store.Record{Object: obj}, &store.Author{Principal: "user:budi", FieldManager: "test"})
+			uid = rec.Object.Metadata.UID
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return uid
+	}
+	recorded := func(uid string) bool {
+		got, _, err := st.EventsAfter(ctx, 0, events.SourceSystem, 1000)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range got {
+			if strings.HasPrefix(e.ID, uid+"/") {
+				return true
+			}
+		}
+		return false
+	}
+	events.FailWrites(t, 1, errors.New("database is locked"))
+	first := put("first")
+	rctx, cancel := context.WithCancel(ctx)
+	done := make(chan error, 1)
+	go func() { done <- events.Record(rctx, st, time.Now, discard) }()
+	defer func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Errorf("Record: %v", err)
+		}
+	}()
+	deadline := time.Now().Add(10 * time.Second)
+	for !recorded(first) {
+		if time.Now().After(deadline) {
+			t.Fatal("the change whose write failed is never recorded")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	next := put("next")
+	for !recorded(next) {
+		if time.Now().After(deadline) {
+			t.Fatal("the recorder records nothing after a failed write")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func TestRecordStopsWhenTheStoreCloses(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	dir := t.TempDir()
+	st, err := store.Open(ctx, filepath.Join(dir, "store.db"), store.Options{Workspace: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- events.Record(ctx, st, time.Now, discard) }()
+	time.Sleep(50 * time.Millisecond)
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Errorf("Record = %v, want nil once the store is closed", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Record goes on after the store is closed")
+	}
+}
+
 func TestAPluginThatStopsLogsItsHealthAndItsCondition(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -329,7 +417,7 @@ func TestAPluginThatStopsLogsItsHealthAndItsCondition(t *testing.T) {
 	}
 	rctx, cancel := context.WithCancel(ctx)
 	done := make(chan error, 1)
-	go func() { done <- events.Record(rctx, st, time.Now) }()
+	go func() { done <- events.Record(rctx, st, time.Now, discard) }()
 	defer func() {
 		cancel()
 		if err := <-done; err != nil {
