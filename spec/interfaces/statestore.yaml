@@ -26,6 +26,8 @@ spec:
           found: { type: boolean, description: Whether a blob is kept under the key. }
           value: { type: string, description: The blob kept under the key. }
           version: { type: string, description: The version of the blob kept under the key. }
+        if: { properties: { found: { const: true } } }
+        then: { required: [value, version] }
       traits: { effect: read, reversibility: reversible, idempotent: true, dryRun: true, privilege: user }
     - name: put
       description: Keeps a blob under a key, in place of the one kept there.
@@ -67,7 +69,9 @@ spec:
           acquired: { type: boolean, description: Whether the holder has the lock. }
           holder: { type: string, description: Who has the lock. }
           token: { type: integer, minimum: 1, description: "The fencing token of the lock, when the holder has it." }
-      traits: { effect: write, reversibility: reversible, idempotent: true, privilege: user }
+        if: { properties: { acquired: { const: true } } }
+        then: { required: [token] }
+      traits: { effect: write, reversibility: reversible, idempotent: false, privilege: user }
     - name: unlock
       description: Gives back the lock of a key that the holder has.
       inputs:

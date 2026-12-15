@@ -1,6 +1,7 @@
 package catalog_test
 
 import (
+	"encoding/json"
 	"io/fs"
 	"os"
 	"strings"
@@ -163,7 +164,8 @@ func implementors(apiDef string) map[string]string {
 	const num = "{ type: integer }"
 	const readTraits = "{ effect: read, reversibility: reversible, idempotent: true, dryRun: true, privilege: user }"
 	const writeTraits = "{ effect: write, reversibility: irreversible, idempotent: true, privilege: user }"
-	const lockTraits = "{ effect: write, reversibility: reversible, idempotent: true, privilege: user }"
+	const lockTraits = "{ effect: write, reversibility: reversible, idempotent: false, privilege: user }"
+	const unlockTraits = "{ effect: write, reversibility: reversible, idempotent: true, privilege: user }"
 	return map[string]string{
 		"up1x.yaml":                   workspaceFile("", "impl"),
 		"pkgs/impl/up1x-package.yaml": pluginPackage("impl", "1.0.0", "{ kinds: [Api, Channel, Store], actions: true }", ""),
@@ -181,7 +183,7 @@ func implementors(apiDef string) map[string]string {
 				"    - { name: put, inputs: { type: object, required: [key, value], properties: { key: "+str+", value: "+str+", ifVersion: "+str+" } }, outputs: { type: object, required: [version], properties: { version: "+str+" } }, traits: "+writeTraits+" }\n"+
 				"    - { name: delete, inputs: { type: object, required: [key], properties: { key: "+str+", ifVersion: "+str+" } }, traits: "+writeTraits+" }\n"+
 				"    - { name: lock, inputs: { type: object, required: [key, holder], properties: { key: "+str+", holder: "+str+", ttlSeconds: "+num+" } }, outputs: { type: object, required: [acquired], properties: { acquired: { type: boolean }, token: "+num+" } }, traits: "+lockTraits+" }\n"+
-				"    - { name: unlock, inputs: { type: object, required: [key, holder, token], properties: { key: "+str+", holder: "+str+", token: "+num+" } }, traits: "+lockTraits+" }\n"),
+				"    - { name: unlock, inputs: { type: object, required: [key, holder, token], properties: { key: "+str+", holder: "+str+", token: "+num+" } }, traits: "+unlockTraits+" }\n"),
 	}
 }
 
@@ -285,4 +287,31 @@ func kernelDigest(t *testing.T, name, content, iface string) string {
 		t.Fatal(err)
 	}
 	return k.SchemaDigest
+}
+
+func TestTheOutputsOfAStateStoreNeedTheirValueOnceFoundOrAcquired(t *testing.T) {
+	t.Parallel()
+	r := mustInstall(t, implementors(api))
+	i, err := r.cat.Interface("statestore.up1x.dev/v1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		action  string
+		outputs map[string]any
+		valid   bool
+	}{
+		{"get", map[string]any{"found": false}, true},
+		{"get", map[string]any{"found": true, "value": "v", "version": "1"}, true},
+		{"get", map[string]any{"found": true, "value": "v"}, false},
+		{"get", map[string]any{"found": true}, false},
+		{"lock", map[string]any{"acquired": false, "holder": "other"}, true},
+		{"lock", map[string]any{"acquired": true, "token": json.Number("3")}, true},
+		{"lock", map[string]any{"acquired": true}, false},
+	} {
+		err := i.Outputs(tc.action).Validate(tc.outputs)
+		if (err == nil) != tc.valid {
+			t.Errorf("%s outputs %v: error %v, want valid %v", tc.action, tc.outputs, err, tc.valid)
+		}
+	}
 }

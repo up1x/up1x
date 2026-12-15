@@ -88,7 +88,7 @@ is text; a binary blob is written in base64 by its user.
   or the Run fails with the reason `Conflict` and nothing is written;
   not given, the action writes whatever is kept.
 - **Action `get`.** Inputs: `key`, required. Outputs: `found`, required,
-  and `value` and `version` when a blob is kept under the key.
+  and `value` and `version`, required when `found` is true.
 - **Action `put`.** Inputs: `key` and `value`, both required, and
   `ifVersion`. It keeps the blob in place of the one kept under the key.
   Output, required: `version`, that of the blob now kept.
@@ -97,8 +97,9 @@ is text; a binary blob is written in base64 by its user.
 - **Action `lock`.** Inputs: `key` and `holder`, both required, and
   `ttlSeconds`, how long the lock is held unless it is given back first.
   Outputs: `acquired`, required, whether the holder has the lock;
-  `holder`, who has it; and `token` when the holder has it. Taking a lock
-  the holder already has acquires it again.
+  `holder`, who has it; and `token`, required when `acquired` is true.
+  Taking a lock the holder already has acquires it again, with a new
+  token, so `lock` is not idempotent.
 - **Fencing.** The `token` of a key grows each time a holder acquires its
   lock, and never goes back. A tool that the holder writes to through the
   lock may refuse a token lower than the highest it has seen.
@@ -109,5 +110,10 @@ is text; a binary blob is written in base64 by its user.
 The traits of `get` are `effect: read`, `reversibility: reversible`,
 `idempotent: true`, `dryRun: true`, `privilege: user`; those of `put` and
 `delete` are `effect: write`, `reversibility: irreversible`,
-`idempotent: true`, `privilege: user`; those of `lock` and `unlock` are
-the same, with `reversibility: reversible`.
+`idempotent: true`, `privilege: user`; those of `unlock` are the same,
+with `reversibility: reversible`; those of `lock` are those of `unlock`
+with `idempotent: false`.
+
+The kernel checks the outputs of a Run against the outputs schema of the
+action of the kind, not of the Interface: an implementation writes the
+conditions on `found` and `acquired` in its own schema.
