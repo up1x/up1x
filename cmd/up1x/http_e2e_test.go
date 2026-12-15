@@ -83,7 +83,7 @@ func TestPostWaitsForTheOwnerWithoutAPolicy(t *testing.T) {
 	}
 }
 
-func TestTraitsOfTheRootFileMakeGetAWrite(t *testing.T) {
+func TestTraitsOverrideMakesGetAWrite(t *testing.T) {
 	s, n := itemServer(t)
 	const api = "httpapis:\n  uji: { baseURL: \"%s\" }\npolicies:\n  - { name: no-writes, when: write, deny: this API is read only }\n"
 	w := httpWorld(t, fmt.Sprintf(api, s.URL)+"traits:\n  - { kind: HttpApi, action: get, set: { effect: write } }\n")
