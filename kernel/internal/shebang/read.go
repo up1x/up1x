@@ -5,7 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
+	"path/filepath"
+	"strings"
 )
 
 const (
@@ -49,4 +52,35 @@ func readShebang(file string) (interp, arg string, err error) {
 		return "", "", errors.New("its first line names no interpreter")
 	}
 	return string(line[:end]), string(bytes.TrimLeft(line[end:], " \t")), nil
+}
+
+// envProgram returns the path of the program that env runs as the
+// interpreter of a script that gives it arg, with path as its PATH: arg
+// itself when it is an absolute path, or else the first file named arg in
+// a folder of path, a link that leads nowhere included, as one may come to
+// lead somewhere. What env would read otherwise than as the name of a
+// program, such as an option, a variable or more than one word, is
+// refused, and so is a path that is not absolute.
+func envProgram(arg, path string) (string, error) {
+	switch {
+	case arg == "":
+		return "", errors.New("env is given no program")
+	case strings.HasPrefix(arg, "-"), strings.ContainsAny(arg, "= \t"):
+		return "", fmt.Errorf("env is given %q, which is not the name of a program alone", arg)
+	case filepath.IsAbs(arg):
+		return arg, nil
+	case strings.Contains(arg, "/"):
+		return "", fmt.Errorf("env is given %q, a path that is not absolute", arg)
+	}
+	for _, dir := range filepath.SplitList(path) {
+		p := filepath.Join(dir, arg)
+		_, err := os.Lstat(p)
+		if err == nil {
+			return p, nil
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			return "", err
+		}
+	}
+	return "", fmt.Errorf("env finds no %s in the PATH %s", arg, path)
 }

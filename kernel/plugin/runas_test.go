@@ -1,0 +1,57 @@
+package plugin
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestTheInterpreterOfAScriptThatRunsAsRootIsChecked(t *testing.T) {
+	t.Parallel()
+	if os.Getuid() == 0 {
+		t.Skip("root owns the files it makes")
+	}
+	// The script itself is checked by the one who starts it; what it starts
+	// runs as root too, by the path it names.
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	mine := filepath.Join(dir, "tool")
+	if err := os.WriteFile(mine, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	system := "/usr/bin:/bin"
+	for name, tc := range map[string]struct{ first, path, want string }{
+		"no script":                     {"\x7fELF", system, ""},
+		"an interpreter of root":        {"#!/bin/sh -e", system, ""},
+		"env and a program of root":     {"#!/usr/bin/env sh", system, ""},
+		"an interpreter of the user":    {"#!" + mine, system, "the interpreter of the script %s: the folder /"},
+		"env and a program of the user": {"#!/usr/bin/env tool", dir + ":" + system, "the program that the script %s starts through /usr/bin/env: the folder /"},
+		"env and an option":             {"#!/usr/bin/env -S sh", system, "not the name of a program alone"},
+		"env and nothing found":         {"#!/usr/bin/env up1x-no-such-program", system, "env finds no up1x-no-such-program"},
+		"a relative interpreter":        {"#!sh", system, `the program "sh" is not an absolute path`},
+		"a folder as interpreter":       {"#!/usr", system, "/usr is not an executable file"},
+		"a missing interpreter":         {"#!/up1x-none", system, "no such file"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			script := filepath.Join(dir, strings.ReplaceAll(name, " ", "-"))
+			if err := os.WriteFile(script, []byte(tc.first+"\necho\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			err := checkInterpreter(script, tc.path, 0)
+			if tc.want == "" {
+				if err != nil {
+					t.Errorf("checkInterpreter = %v, want none", err)
+				}
+				return
+			}
+			want := strings.ReplaceAll(tc.want, "%s", script)
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("checkInterpreter = %v, want it to say %s", err, want)
+			}
+		})
+	}
+}

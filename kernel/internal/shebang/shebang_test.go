@@ -41,3 +41,50 @@ func TestReadTakesTheFirstLineAsLinuxDoes(t *testing.T) {
 		})
 	}
 }
+
+func TestEnvProgramIsWhatEnvRuns(t *testing.T) {
+	t.Parallel()
+	first, second := t.TempDir(), t.TempDir()
+	for p, target := range map[string]string{
+		filepath.Join(second, "tool"): "",
+		filepath.Join(second, "both"): "",
+		filepath.Join(first, "both"):  "",
+		filepath.Join(first, "gone"):  filepath.Join(first, "nothing"),
+		filepath.Join(second, "gone"): "",
+	} {
+		var err error
+		if target == "" {
+			err = os.WriteFile(p, nil, 0o700)
+		} else {
+			err = os.Symlink(target, p)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	path := first + string(filepath.ListSeparator) + second
+	for arg, want := range map[string]string{
+		"tool": filepath.Join(second, "tool"),
+		"both": filepath.Join(first, "both"),
+		// A link that leads nowhere now may lead somewhere later.
+		"gone":      filepath.Join(first, "gone"),
+		"/bin/sh":   "/bin/sh",
+		"":          "error: given no program",
+		"-S tool":   "error: not the name of a program alone",
+		"A=b":       "error: not the name of a program alone",
+		"tool -u":   "error: not the name of a program alone",
+		"bin/tool":  "error: a path that is not absolute",
+		"up1x-none": "error: finds no up1x-none in the PATH",
+	} {
+		got, err := shebang.EnvProgram(arg, path)
+		if why, ok := strings.CutPrefix(want, "error: "); ok {
+			if err == nil || !strings.Contains(err.Error(), why) {
+				t.Errorf("EnvProgram(%q) = %s, %v; want an error saying %s", arg, got, err, why)
+			}
+			continue
+		}
+		if err != nil || got != want {
+			t.Errorf("EnvProgram(%q) = %s, %v; want %s", arg, got, err, want)
+		}
+	}
+}

@@ -273,6 +273,37 @@ func TestRootKernelStartsOnlyProgramsThatOnlyRootChanges(t *testing.T) {
 			}
 			return link, ""
 		}},
+		{"script with an interpreter of root", func(t *testing.T, p string) (string, string) {
+			return rootScript(t, p, "#!/bin/sh\nexec "+p+"\n"), ""
+		}},
+		{"script with an interpreter of another user", func(t *testing.T, p string) (string, string) {
+			interp := filepath.Join(t.TempDir(), "sh")
+			if err := os.Symlink("/bin/sh", interp); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Lchown(interp, 65534, 65534); err != nil {
+				t.Fatal(err)
+			}
+			s := rootScript(t, p, "#!"+interp+"\nexec "+p+"\n")
+			return s, "the interpreter of the script " + s + ": the symbolic link " + interp + " belongs to user 65534"
+		}},
+		{"script that env starts a program of another user for", func(t *testing.T, p string) (string, string) {
+			found := rootScript(t, "/usr/bin/up1x-probe", "#!/bin/sh\n")
+			t.Cleanup(func() { _ = os.Remove(found) })
+			name := filepath.Base(found)
+			if err := os.Chown(found, 65534, 65534); err != nil {
+				t.Fatal(err)
+			}
+			s := rootScript(t, p, "#!/usr/bin/env "+name+"\n")
+			return s, "the program that the script " + s + " starts through /usr/bin/env: the file " + found + " belongs to user 65534"
+		}},
+		{"scripts too deep", func(t *testing.T, p string) (string, string) {
+			s := p
+			for range 5 {
+				s = rootScript(t, s, "#!"+s+"\n")
+			}
+			return s, "leads through more than 4 scripts"
+		}},
 		{"link to a program in a folder others write", func(t *testing.T, p string) (string, string) {
 			chmod(t, filepath.Dir(p), 0o777)
 			dir := t.TempDir()
@@ -314,11 +345,29 @@ func TestRootKernelStartsOnlyProgramsThatOnlyRootChanges(t *testing.T) {
 	}
 }
 
+// rootScript writes a script of root beside the program next, with content,
+// and returns its path.
+func rootScript(t *testing.T, next, content string) string {
+	t.Helper()
+	f, err := os.CreateTemp(filepath.Dir(next), "script-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(content); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	chmod(t, f.Name(), 0o755)
+	return f.Name()
+}
+
 func TestRootKernelTellsAFailedDropFromAFaultOfThePlugin(t *testing.T) {
 	t.Parallel()
 	// The wrapper finds, as nobody, that the program cannot use its TMPDIR.
 	wrapper := filepath.Join(t.TempDir(), "wrapper")
-	script(t, wrapper, "TMPDIR=/root exec '"+kerneltest.Self()+"' \"$@\"")
+	rootScript(t, wrapper, "TMPDIR=/root exec '"+kerneltest.Self()+"' \"$@\"")
 	e := rootEnv(t, envOptions{runAs: "nobody", manager: func(o *plugin.ManagerOptions) {
 		o.Launcher = plugin.NewLauncher(plugin.LauncherOptions{Wrapper: wrapper, StateDir: t.TempDir(), RunAs: "nobody"})
 	}})
@@ -346,7 +395,7 @@ func TestRootKernelTakesNoExitOfAProgramForAFailedDrop(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			e := rootEnv(t, envOptions{runAs: "nobody"})
-			script(t, e.spec.Program, tc.body)
+			rootScript(t, e.spec.Program, tc.body)
 			_, err := e.m.Get(t.Context(), "widgets")
 			if _, ok := errors.AsType[*plugin.DropError](err); ok || err == nil {
 				t.Errorf("Get = %v, want a fault of the plugin", err)
@@ -379,7 +428,7 @@ func chmod(t *testing.T, p string, mode os.FileMode) {
 func TestRootKernelKeepsTheFoldersOfTheRootInstanceToRoot(t *testing.T) {
 	t.Parallel()
 	e := rootEnv(t, envOptions{runAs: "nobody"})
-	script(t, e.spec.Program, "read -r _")
+	rootScript(t, e.spec.Program, "read -r _")
 	chmod(t, e.spec.Program, 0o755)
 	elsewhere := t.TempDir()
 	for name, tc := range map[string]struct {

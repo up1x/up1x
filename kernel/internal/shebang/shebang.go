@@ -14,3 +14,7 @@ const (
 // without the spaces and tabs around it, is the argument. Both are "" when
 // file is not a script.
 func Read(file string) (interp, arg string, err error) { return readShebang(file) }
+
+// EnvProgram returns the path of the program that env runs when a script
+// names it as its interpreter with arg, and path is its PATH.
+func EnvProgram(arg, path string) (string, error) { return envProgram(arg, path) }

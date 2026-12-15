@@ -29,8 +29,17 @@ A kernel that runs as root checks, before it starts a program:
   root, and none may be written by group or others, except a folder with
   the sticky bit, such as `/tmp`, nor, on macOS, has an entry of an access
   control list that allows anything. The program then starts by that real
-  path. Otherwise nothing starts, and a Run that needs the plugin fails
-  with `PluginNotStarted`;
+  path. When it is a script, whose first line starts with `#!`, the same
+  holds for its interpreter, which runs as the script does, followed one
+  name at a time from `/`, as the system opens it by the path the script
+  names; when that interpreter is `env`, the same holds for the program
+  that `env` runs, the first file of that name in the folders of the
+  `PATH` of the plugin ([Environment](#environment)), or the absolute path
+  `env` is given. An argument of `env` other than the name or absolute
+  path of a program alone, such as an option, is refused, and so are
+  more than 4 scripts, one the interpreter of the next, as Linux allows.
+  Otherwise nothing starts, and a Run that needs the plugin fails with
+  `PluginNotStarted`;
 - for a program that runs as `runAs`, that `runAs` is a user other than
   root whose primary group is not root, and that the program, its `HOME`
   and its `TMPDIR`, and every folder above them, let `runAs` execute or
@@ -134,7 +143,13 @@ have `privilege: root`, whose `action/invoke` carries `privilege`
    anything. The path is followed one name at a time, as the system
    opens it, so a `..` after a link leads to the folder above where the
    link leads. One that someone else can change is passed over, and the
-   plugin runs the real path of the one it takes. A `/usr/local/bin` that
+   plugin runs the real path of the one it takes. So is a script whose
+   interpreter someone else can change, checked in the same way, or, when
+   that is `env`, whose program `env` finds first in those of these
+   folders that only root can change, up to 4 scripts deep, as for a
+   kernel that runs as root in [Starting a program](#starting-a-program).
+   A program that the user may run but not read, such as the sudo of
+   macOS, mode `4111`, is taken as it is, as what it holds cannot be told. A `/usr/local/bin` that
    Homebrew gave to the user on macOS is so passed over; when no sudo is
    left, `SudoNotFound` names each folder passed over and why. `-k` keeps sudo from using or
    filling its own cache of credentials, so that the cache of the kernel

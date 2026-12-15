@@ -162,3 +162,24 @@ func TestProtocolExamplesDecodeIntoSDKTypes(t *testing.T) {
 		}
 	}
 }
+
+// afterPackage returns what file holds after its package clause.
+func afterPackage(t *testing.T, file string) string {
+	t.Helper()
+	data, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, rest, ok := strings.Cut("\n"+string(data), "\npackage ")
+	if !ok {
+		t.Fatalf("%s has no package clause", file)
+	}
+	_, rest, _ = strings.Cut(rest, "\n")
+	return rest
+}
+
+func TestTheReadingOfScriptsIsThatOfTheKernel(t *testing.T) {
+	if afterPackage(t, "shebang.go") != afterPackage(t, "../kernel/internal/shebang/read.go") {
+		t.Error("shebang.go differs from kernel/internal/shebang/read.go past the package clause; copy it again")
+	}
+}

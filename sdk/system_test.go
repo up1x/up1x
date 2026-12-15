@@ -273,3 +273,60 @@ func TestRootFollowsLinksAsTheSystemDoesBeforeTrustingThem(t *testing.T) {
 		}
 	}
 }
+
+func TestRootChecksTheInterpreterOfAScriptAsTheScriptItself(t *testing.T) {
+	if os.Geteuid() != 0 || os.Getenv("UP1X_TEST_ROOT") == "" {
+		t.Skip("needs root in the container of make test-root")
+	}
+	n := itoa(os.Getpid() % 10)
+	at := func(dir, name string) string { return filepath.Join(dir, "up1x-"+name+"-"+n) }
+	write := func(p, content string, uid int) {
+		t.Helper()
+		if err := os.WriteFile(p, []byte(content), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Remove(p) })
+		if err := os.Chown(p, uid, uid); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// An interpreter that another user may change, and a script in the
+	// first folder that names it; a script of the same name in a later
+	// folder names one of root.
+	theirs := filepath.Join(t.TempDir(), "interp")
+	write(theirs, "#!/bin/sh\n", 65534)
+	write(at("/usr/local/sbin", "script"), "#!"+theirs+"\n", 0)
+	write(at("/usr/sbin", "script"), "#!/bin/sh -e\n", 0)
+	// A script that env starts a program of another user for.
+	write(at("/usr/local/sbin", "env"), "#!/usr/bin/env up1x-tool-"+n+"\n", 0)
+	write(at("/usr/local/bin", "tool"), "#!/bin/sh\n", 65534)
+	// Scripts, each the interpreter of the next, one too many.
+	chain := "/bin/sh"
+	for i := range 5 {
+		p := at("/usr/local/sbin", "chain"+itoa(i))
+		write(p, "#!"+chain+"\n", 0)
+		chain = p
+	}
+	if got, err := lookSystem("up1x-script-" + n); err != nil || got != at("/usr/sbin", "script") {
+		t.Errorf("lookSystem = %s, %v; want %s, passing over the script whose interpreter others may change", got, err, at("/usr/sbin", "script"))
+	}
+	for name, want := range map[string]string{
+		"chain3": "",
+		"chain4": "leads through more than 4 scripts",
+		"env":    "starts through /usr/bin/env: " + at("/usr/local/bin", "tool") + " belongs to user 65534",
+	} {
+		got, err := lookSystem("up1x-" + name + "-" + n)
+		switch {
+		case want == "" && err != nil:
+			t.Errorf("lookSystem(%s) = %v", name, err)
+		case want != "" && (err == nil || !strings.Contains(err.Error(), want)):
+			t.Errorf("lookSystem(%s) = %s, %v; want an error saying %s", name, got, err, want)
+		}
+	}
+	if err := os.Remove(at("/usr/sbin", "script")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SystemProgram("up1x-script-" + n); err == nil || !strings.Contains(err.Error(), "the interpreter of the script "+at("/usr/local/sbin", "script")+": "+theirs+" belongs to user 65534") {
+		t.Errorf("SystemProgram = %v, want it to say why the script was passed over", err)
+	}
+}

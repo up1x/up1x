@@ -536,7 +536,8 @@ that `PATH` without a word; when a program named without a path is in no
 folder left, `StartFailed` names each folder passed over and why.
 So it reads no file of the home of the user, such as `~/.gitconfig`, and
 a program that it names without a path is looked for only in folders
-that only root can change. What such a folder holds, a symbolic link to
+that only root can change, and passed over when it is a script whose
+interpreter someone else can change. What such a folder holds, a symbolic link to
 elsewhere included, is the choice of root; the folders of `PATH` are not
 checked again for each program found there. A
 program named with a path runs as it is: the approval holds for the

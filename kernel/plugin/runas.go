@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+
+	"github.com/up1x/up1x/kernel/internal/shebang"
 )
 
 // Credential is the user a plugin program runs as once a kernel that runs
@@ -115,8 +117,10 @@ func (e *UnsafeProgramError) Unwrap() error { return e.Err }
 // file system, and none of them may be written by group or others, except
 // a folder with the sticky bit, such as /tmp, where no one but root may
 // rename or remove what root owns. The program is then started by that
-// path, which nothing but root can make point elsewhere.
-func safeProgram(p string) (string, error) {
+// path, which nothing but root can make point elsewhere. When it is a
+// script, so must be its interpreter, as checkInterpreter says, with path
+// as the PATH it runs with.
+func safeProgram(p, path string) (string, error) {
 	resolved, err := filepath.EvalSymlinks(p)
 	if err != nil {
 		return "", err
@@ -149,7 +153,59 @@ func safeProgram(p string) (string, error) {
 			break
 		}
 	}
+	if err := checkInterpreter(resolved, path, 0); err != nil {
+		return "", err
+	}
 	return resolved, nil
+}
+
+// checkInterpreter returns an error unless only root may change the
+// interpreter that file names when it is a script, which runs as the
+// script does, nor, when that is env, the program that env finds with
+// path as its PATH. Each is started by the path it is named with, so it
+// is checked as rootOnlyProgram says, up to shebang.MaxScripts scripts deep.
+func checkInterpreter(file, path string, scripts int) error {
+	interp, arg, err := shebang.Read(file)
+	switch {
+	case err != nil:
+		return fmt.Errorf("cannot tell whether %s is a script, and which interpreter it starts: %w", file, err)
+	case interp == "":
+		return nil
+	case scripts == shebang.MaxScripts:
+		return fmt.Errorf("%s leads through more than %d scripts to its interpreter", file, shebang.MaxScripts)
+	}
+	if err := rootOnlyProgram(interp, path, scripts+1); err != nil {
+		return fmt.Errorf("the interpreter of the script %s: %w", file, err)
+	}
+	if filepath.Base(interp) != "env" {
+		return nil
+	}
+	p, err := shebang.EnvProgram(arg, path)
+	if err == nil {
+		err = rootOnlyProgram(p, path, scripts+1)
+	}
+	if err != nil {
+		return fmt.Errorf("the program that the script %s starts through %s: %w", file, interp, err)
+	}
+	return nil
+}
+
+// rootOnlyProgram returns an error unless only root can change the program
+// at p, an absolute path, the folders above it, and every symbolic link on
+// the way to it, with the folders above each, as rootOnlyWalk says, nor,
+// when it is a script, its interpreter, as checkInterpreter says.
+func rootOnlyProgram(p, path string, scripts int) error {
+	if !filepath.IsAbs(p) {
+		return fmt.Errorf("the program %q is not an absolute path", p)
+	}
+	resolved, info, err := rootOnlyWalk(p)
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
+		return fmt.Errorf("%s is not an executable file", resolved)
+	}
+	return checkInterpreter(resolved, path, scripts)
 }
 
 // onlyRootChanges returns an error unless only root may change the file at
@@ -181,65 +237,91 @@ func onlyRootChanges(p, what string, info fs.FileInfo) error {
 
 // rootOnlyFolder returns an error unless only root can change the folder
 // d, every folder above it, and every symbolic link on the way to it, with
-// the folders above each, as onlyRootChanges says. It follows d one name at a time from /, as the system does, so a
-// name .. leads to the folder above the real path reached so far, never to
-// the one above in the text: what is checked is what d opens.
+// the folders above each, as rootOnlyWalk says.
 func rootOnlyFolder(d string) error {
-	if !filepath.IsAbs(d) {
-		return fmt.Errorf("the folder %s is not an absolute path", d)
+	_, info, err := rootOnlyWalk(d)
+	if err == nil && !info.IsDir() {
+		err = fmt.Errorf("%s is not a folder", d)
+	}
+	return err
+}
+
+// rootOnlyWalk follows p, an absolute path, one name at a time from /, as
+// the system does, and returns the real path it leads to and what Lstat
+// says of it, once onlyRootChanges has passed for every folder, file and
+// symbolic link on the way. A name .. leads to the folder above the real
+// path reached so far, never to the one above in the text: what is checked
+// is what p opens.
+func rootOnlyWalk(p string) (string, fs.FileInfo, error) {
+	if !filepath.IsAbs(p) {
+		return "", nil, fmt.Errorf("%s is not an absolute path", p)
 	}
 	root := string(filepath.Separator)
 	at := root
 	info, err := os.Lstat(root)
 	if err != nil {
-		return err
+		return "", nil, err
 	}
 	if err := onlyRootChanges(root, "folder", info); err != nil {
-		return err
+		return "", nil, err
 	}
-	rest := strings.Split(d, root)
+	rest := strings.Split(p, root)
 	for links := 0; len(rest) > 0; {
 		name := rest[0]
 		rest = rest[1:]
-		switch name {
-		case "", ".":
+		if name == "" || name == "." {
 			continue
-		case "..":
+		}
+		if !info.IsDir() {
+			return "", nil, fmt.Errorf("%s is not a folder", at)
+		}
+		if name == ".." {
 			at = filepath.Dir(at)
+			if info, err = os.Lstat(at); err != nil {
+				return "", nil, err
+			}
 			continue
 		}
 		next := filepath.Join(at, name)
-		info, err := os.Lstat(next)
+		li, err := os.Lstat(next)
 		if err != nil {
-			return err
+			return "", nil, err
 		}
-		what := "folder"
-		if info.Mode()&fs.ModeSymlink != 0 {
-			what = "symbolic link"
+		if err := onlyRootChanges(next, kindOf(li), li); err != nil {
+			return "", nil, err
 		}
-		if err := onlyRootChanges(next, what, info); err != nil {
-			return err
-		}
-		if info.Mode()&fs.ModeSymlink == 0 {
-			if !info.IsDir() {
-				return fmt.Errorf("%s is not a folder", next)
-			}
-			at = next
+		if li.Mode()&fs.ModeSymlink == 0 {
+			at, info = next, li
 			continue
 		}
 		if links++; links > 40 {
-			return fmt.Errorf("%s: too many symbolic links", d)
+			return "", nil, fmt.Errorf("%s: too many symbolic links", p)
 		}
 		target, err := os.Readlink(next)
 		if err != nil {
-			return err
+			return "", nil, err
 		}
 		if filepath.IsAbs(target) {
 			at = root
+			if info, err = os.Lstat(at); err != nil {
+				return "", nil, err
+			}
 		}
 		rest = append(strings.Split(target, root), rest...)
 	}
-	return nil
+	return at, info, nil
+}
+
+// kindOf names the file that info describes: a symbolic link, a folder or
+// a file.
+func kindOf(info fs.FileInfo) string {
+	switch {
+	case info.Mode()&fs.ModeSymlink != 0:
+		return "symbolic link"
+	case info.IsDir():
+		return "folder"
+	}
+	return "file"
 }
 
 // checkReachable returns an error unless the user c may pass through every

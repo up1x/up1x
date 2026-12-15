@@ -180,7 +180,7 @@ func (l *Launcher) checkRoot(p *Program, privileged bool) (*Credential, error) {
 	if p.Root && !privileged {
 		return nil, fmt.Errorf("start plugin %s as root: %w", p.Plugin, ErrNotPrivileged)
 	}
-	resolved, err := safeProgram(p.Path)
+	resolved, err := safeProgram(p.Path, rootProgramPath(*p))
 	if err != nil {
 		return nil, &UnsafeProgramError{Plugin: p.Plugin, Err: err}
 	}
