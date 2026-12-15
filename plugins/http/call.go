@@ -9,9 +9,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"path"
+	"regexp"
 	"strings"
 
 	"github.com/up1x/up1x/sdk"
@@ -32,7 +34,7 @@ const (
 // maxRedirects is how many redirects within the origin a request follows.
 const maxRedirects = 10
 
-var errTooManyRedirects = errors.New("more than 10 redirects")
+var errTooManyRedirects = fmt.Errorf("more than %d redirects", maxRedirects)
 
 // call sends the request of the action of r to the API of its HttpApi.
 func call(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
@@ -103,6 +105,12 @@ type credential struct {
 	kind, name, value string
 }
 
+// String keeps the value out of anything that prints a credential.
+func (c *credential) String() string { return "[REDACTED]" }
+
+// LogValue keeps the value out of logs.
+func (c *credential) LogValue() slog.Value { return slog.StringValue("[REDACTED]") }
+
 // credentialOf resolves spec.auth of the target of r, and has the kernel
 // mask the forms of the value that the request carries.
 func credentialOf(ctx context.Context, r *sdk.Request) (*credential, error) {
@@ -158,51 +166,92 @@ func (c *credential) authorize(req *http.Request) {
 	}
 }
 
+// scheme matches a path that starts with a scheme and an authority, as an
+// absolute URL does.
+var scheme = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*://`)
+
 // target returns the URL of the request: the input path under base, with
-// the query of the path and of the input query. A path that would leave
-// base, by an origin of its own or by .., is refused.
+// the query of the path and the input query after it. A path that would
+// leave base, by an origin of its own or by .., also once decoded, is
+// refused. The path is sent as it is escaped, so %2F stays within its
+// segment.
 func target(base *url.URL, cred *credential, inputs map[string]any) (*url.URL, error) {
 	p, _ := inputs["path"].(string)
-	rel, err := url.Parse(p)
-	if err != nil || rel.Scheme != "" || rel.Host != "" || rel.User != nil || strings.HasPrefix(p, "//") {
+	rawPath, rawQuery, _ := strings.Cut(p, "?")
+	rawPath, _, _ = strings.Cut(rawPath, "#")
+	rawQuery, _, _ = strings.Cut(rawQuery, "#")
+	if strings.HasPrefix(p, "//") || scheme.MatchString(p) {
 		return nil, invalid(ReasonPathOutsideBaseURL, fmt.Sprintf("path %q is not a path under baseURL; write it relative to baseURL, such as /items/1", p))
 	}
+	decoded, err := url.PathUnescape(rawPath)
+	if err != nil {
+		return nil, invalid(ReasonPathOutsideBaseURL, fmt.Sprintf("path %q is not a valid escaped path", p))
+	}
 	basePath := strings.TrimSuffix(base.Path, "/")
-	full := base.Path
-	if rel.Path != "" {
-		// The path is decoded here, so an encoded .. counts as one.
-		joined := basePath + "/" + strings.TrimPrefix(rel.Path, "/")
-		full = path.Clean(joined)
-		if strings.HasSuffix(joined, "/") && full != "/" {
-			full += "/"
-		}
-		if full != basePath && !strings.HasPrefix(full, basePath+"/") {
-			return nil, invalid(ReasonPathOutsideBaseURL, fmt.Sprintf("path %q leaves baseURL", p))
+	// A server may decode the path before it resolves .., so the decoded
+	// path must stay under baseURL too.
+	if clean := path.Clean(basePath + "/" + decoded); clean != basePath && !strings.HasPrefix(clean, basePath+"/") {
+		return nil, invalid(ReasonPathOutsideBaseURL, fmt.Sprintf("path %q leaves baseURL", p))
+	}
+	var segs []string
+	if cred != nil && cred.kind == "pathSegment" {
+		segs = append(segs, url.PathEscape(cred.value))
+	}
+	fixed := len(segs)
+	parts := strings.Split(strings.TrimPrefix(rawPath, "/"), "/")
+	for i, raw := range parts {
+		dec, _ := url.PathUnescape(raw)
+		switch {
+		case dec == "." || (dec == "" && i < len(parts)-1):
+		case dec == "..":
+			if len(segs) == fixed {
+				return nil, invalid(ReasonPathOutsideBaseURL, fmt.Sprintf("path %q leaves baseURL", p))
+			}
+			segs = segs[:len(segs)-1]
+		default:
+			segs = append(segs, escapeSegment(raw, dec))
 		}
 	}
-	if cred != nil && cred.kind == "pathSegment" {
-		rest := strings.TrimPrefix(strings.TrimPrefix(full, basePath), "/")
-		full = basePath + "/" + cred.value
-		if rest != "" {
-			full += "/" + rest
-		}
+	escaped := base.EscapedPath()
+	if rawPath == "" {
+		// No path is baseURL itself.
+		segs = segs[:len(segs)-1]
+	}
+	if len(segs) > 0 {
+		escaped = strings.TrimSuffix(escaped, "/") + "/" + strings.Join(segs, "/")
 	}
 	u := *base
-	u.Path, u.RawPath = full, ""
-	q := rel.Query()
-	if extra, ok := inputs["query"].(map[string]any); ok {
-		for k, v := range extra {
+	u.RawPath = escaped
+	if u.Path, err = url.PathUnescape(escaped); err != nil {
+		return nil, invalid(ReasonPathOutsideBaseURL, fmt.Sprintf("path %q is not a valid escaped path", p))
+	}
+	extra := url.Values{}
+	if q, ok := inputs["query"].(map[string]any); ok {
+		for k, v := range q {
 			s, _ := v.(string)
-			q.Set(k, s)
+			extra.Set(k, s)
 		}
 	}
 	if cred != nil && cred.kind == "query" {
-		q.Set(cred.name, cred.value)
+		extra.Set(cred.name, cred.value)
 	}
-	if len(q) > 0 {
-		u.RawQuery = q.Encode()
+	u.RawQuery = rawQuery
+	if e := extra.Encode(); e != "" {
+		if u.RawQuery != "" {
+			u.RawQuery += "&"
+		}
+		u.RawQuery += e
 	}
 	return &u, nil
+}
+
+// escapeSegment returns raw, a segment of a path as written, when it is
+// validly escaped, and otherwise dec, its decoded form, escaped.
+func escapeSegment(raw, dec string) string {
+	if (&url.URL{Path: dec, RawPath: raw}).EscapedPath() == raw {
+		return raw
+	}
+	return url.PathEscape(dec)
 }
 
 // newRequest returns the request with the headers and body of inputs. A
@@ -247,7 +296,12 @@ func requestError(ctx context.Context, err error, host string) error {
 		return sdk.Errorf(ReasonTLSVerificationFailed, "the TLS certificate of "+host+" could not be verified: "+cv.Err.Error())
 	}
 	if errors.Is(err, errTooManyRedirects) {
-		return sdk.Errorf(ReasonTooManyRedirects, "the request was redirected more than 10 times")
+		return sdk.Errorf(ReasonTooManyRedirects, fmt.Sprintf("the request was redirected more than %d times", maxRedirects))
+	}
+	// The URL of the request, which may hold the credential, stays out of
+	// the message.
+	if ue, ok := errors.AsType[*url.Error](err); ok {
+		return sdk.Errorf(ReasonRequestFailed, fmt.Sprintf("%s %s: %v", ue.Op, host, ue.Err))
 	}
 	return sdk.Errorf(ReasonRequestFailed, err.Error())
 }

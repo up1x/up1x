@@ -19,6 +19,9 @@ import (
 // maxBody is the largest response body the outputs hold.
 const maxBody = 1 << 20
 
+// pointerToken escapes a member name as a token of a JSON Pointer.
+var pointerToken = strings.NewReplacer("~", "~0", "/", "~1")
+
 // maxSafeInteger is the largest magnitude a number of the outputs may
 // have; beyond it a 64-bit float does not hold every integer.
 const maxSafeInteger = 1<<53 - 1
@@ -30,7 +33,7 @@ func responseOutputs(r *sdk.Request, method string, resp *http.Response) (map[st
 		return nil, sdk.Errorf(ReasonRequestFailed, fmt.Sprintf("read the response of %s: %v; the request was sent and may have had its effect", method, err))
 	}
 	if len(data) > maxBody {
-		return nil, sdk.Errorf(ReasonResponseTooLarge, fmt.Sprintf("the response of %s is larger than 1 MiB; the request was sent and may have had its effect", method))
+		return nil, sdk.Errorf(ReasonResponseTooLarge, fmt.Sprintf("the response of %s is larger than %d MiB; the request was sent and may have had its effect", method, maxBody>>20))
 	}
 	headers := map[string]any{}
 	for k, vs := range resp.Header {
@@ -81,7 +84,7 @@ func exactNumbers(v any, ptr string, changed *[]string) any {
 	switch x := v.(type) {
 	case map[string]any:
 		for k, e := range x {
-			x[k] = exactNumbers(e, ptr+"/"+strings.NewReplacer("~", "~0", "/", "~1").Replace(k), changed)
+			x[k] = exactNumbers(e, ptr+"/"+pointerToken.Replace(k), changed)
 		}
 	case []any:
 		for i, e := range x {

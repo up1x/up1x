@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -170,7 +171,7 @@ func TestAPathThatLeavesTheBaseURLIsRefusedBeforeAnyRequest(t *testing.T) {
 	t.Parallel()
 	s, n := counting(t, ok)
 	k := start(t)
-	for _, p := range []string{"//evil.example/x", "https://evil.example/x", "../../x", "/../x", "%2e%2e/%2E%2E/x", "x/../../y"} {
+	for _, p := range []string{"//evil.example/x", "https://evil.example/x", "../../x", "/../x", "%2e%2e/%2E%2E/x", "x/../../y", "..%2F..%2Fx", "a%2F..%2F..%2F..%2Fx"} {
 		o := k.invoke("get", map[string]any{"baseURL": s.URL + "/api"}, map[string]any{"path": p})
 		if o.reason() != ReasonPathOutsideBaseURL || o.err["code"] != json.Number("-32016") {
 			t.Errorf("path %q: error %v, want %s with -32016", p, o.err, ReasonPathOutsideBaseURL)
@@ -184,18 +185,80 @@ func TestAPathThatLeavesTheBaseURLIsRefusedBeforeAnyRequest(t *testing.T) {
 func TestAPathStaysUnderTheBaseURL(t *testing.T) {
 	t.Parallel()
 	var got atomic.Value
-	s, _ := counting(t, func(_ http.ResponseWriter, r *http.Request) { got.Store(r.URL.String()) })
+	s, _ := counting(t, func(_ http.ResponseWriter, r *http.Request) { got.Store(r.RequestURI) })
 	k := start(t)
 	for _, tc := range []struct{ base, path, want string }{
 		{"/api", "/items/1", "/api/items/1"},
 		{"/api/", "items/1", "/api/items/1"},
 		{"/api", "", "/api"},
+		{"/api/", "", "/api/"},
 		{"/api", "a/../b/?x=1", "/api/b/?x=1"},
-		{"", "/../x", "/x"},
+		{"", "/x", "/x"},
+		// An escaped / stays within its segment.
+		{"/projects", "group%2Fproj/issues", "/projects/group%2Fproj/issues"},
+		{"/api", "items:1", "/api/items:1"},
+		{"/u/@me", "/a b", "/u/@me/a%20b"},
+		// The query of the path is kept as written.
+		{"/api", "/r?b=2;c=3&a=1", "/api/r?b=2;c=3&a=1"},
 	} {
 		k.invoke("get", map[string]any{"baseURL": s.URL + tc.base}, map[string]any{"path": tc.path}).outputs(t)
 		if got.Load() != tc.want {
 			t.Errorf("base %q path %q reached %v, want %s", tc.base, tc.path, got.Load(), tc.want)
+		}
+	}
+}
+
+func TestTheInputQueryComesAfterTheQueryOfThePath(t *testing.T) {
+	t.Parallel()
+	var got atomic.Value
+	s, _ := counting(t, func(_ http.ResponseWriter, r *http.Request) { got.Store(r.URL.RawQuery) })
+	k := start(t)
+	k.secrets["api/value"] = "tok-0123456789"
+	spec := map[string]any{"baseURL": s.URL, "auth": map[string]any{"type": "query", "name": "key", "value": ref("api", "value")}}
+	k.invoke("get", spec, map[string]any{"path": "/r?b=2;c=3&a=1", "query": map[string]any{"z": "9"}}).outputs(t)
+	if want := "b=2;c=3&a=1&key=tok-0123456789&z=9"; got.Load() != want {
+		t.Errorf("query = %v, want %s", got.Load(), want)
+	}
+}
+
+func TestATokenInThePathIsOneSegmentAndNeverInAnError(t *testing.T) {
+	t.Parallel()
+	const v = "a b;c/d,e"
+	var got atomic.Value
+	s, _ := counting(t, func(_ http.ResponseWriter, r *http.Request) { got.Store(r.RequestURI) })
+	k := start(t)
+	k.secrets["api/value"] = v
+	auth := map[string]any{"type": "pathSegment", "value": ref("api", "value")}
+	o := k.invoke("get", map[string]any{"baseURL": s.URL + "/v1", "auth": auth}, map[string]any{"path": "x"})
+	o.outputs(t)
+	const sent = "a%20b%3Bc%2Fd%2Ce"
+	if got.Load() != "/v1/"+sent+"/x" {
+		t.Errorf("the server saw %v, want the token as one segment", got.Load())
+	}
+	if !strings.Contains(strings.Join(o.masked, "\n"), sent) {
+		t.Errorf("masked %q, want %q among them", o.masked, sent)
+	}
+	// Nothing listens there: the error must not hold the URL.
+	o = k.invoke("get", map[string]any{"baseURL": "http://127.0.0.1:1/v1", "auth": auth}, map[string]any{"path": "x"})
+	msg, _ := o.err["message"].(string)
+	if o.reason() != ReasonRequestFailed || !strings.Contains(msg, "127.0.0.1:1") {
+		t.Fatalf("error = %v, want %s naming the host", o.err, ReasonRequestFailed)
+	}
+	for _, f := range []string{v, sent, "a%20b", "/v1"} {
+		if strings.Contains(msg, f) {
+			t.Errorf("the error %q holds %q", msg, f)
+		}
+	}
+}
+
+func TestACredentialNeverPrintsItsValue(t *testing.T) {
+	t.Parallel()
+	c := &credential{kind: "bearer", value: "tok-0123456789"}
+	var b strings.Builder
+	slog.New(slog.NewTextHandler(&b, nil)).Info("auth", "credential", c)
+	for _, got := range []string{fmt.Sprint(c), fmt.Sprintf("%v %s", c, c), b.String()} {
+		if strings.Contains(got, c.value) || !strings.Contains(got, "[REDACTED]") {
+			t.Errorf("printed %q, want [REDACTED] without the value", got)
 		}
 	}
 }

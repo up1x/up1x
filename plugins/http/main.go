@@ -1,9 +1,10 @@
 // Command up1x-http is the plugin of the Package http: it calls web APIs
 // for the kind HttpApi, one action per HTTP method.
 //
-// Every request stays under the baseURL of its HttpApi: a path that leaves
-// it is refused before anything is sent, and a redirect is followed only
-// within the same origin, so the credential never reaches another host.
+// Every request goes to the origin of the baseURL of its HttpApi: a path
+// that leaves baseURL is refused before anything is sent, and a redirect
+// is followed only within the same origin, so the credential never reaches
+// another host.
 // TLS certificates are always verified with the root CAs of the system.
 package main
 

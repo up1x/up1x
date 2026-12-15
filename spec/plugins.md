@@ -472,7 +472,8 @@ A kind that wraps one API is a Composition whose calls are actions of an
   - `header`: the header called `name`;
   - `query`: the query parameter called `name`;
   - `pathSegment`: a segment of the path right after the path of
-    `baseURL`, as the bot token of the Telegram API.
+    `baseURL`, escaped as one segment, as the bot token of the Telegram
+    API.
 
   `name` is written for `header` and `query`, and only for them.
 
@@ -498,15 +499,19 @@ action.
 Inputs, all optional:
 
 - `path`: the path under `baseURL`, such as `/items/1` or `items/1`, with
-  or without a query. It is decoded and its `.` and `..` segments
-  resolved; a path with a scheme or a host of its own, one that starts
-  with `//`, or one that leads out of the path of `baseURL`, fails the Run
-  with the code `-32016` and the reason `PathOutsideBaseURL`, before
-  anything is sent. No path is `baseURL` itself.
-- `query`: an object of strings, added to the query of `path`, replacing
-  parameters of the same name.
+  or without a query. Its `.` and `..` segments are resolved, and it is
+  sent as it is escaped, so `%2F` stays within its segment; a segment
+  that is not validly escaped is escaped. A path with a scheme and a host
+  of its own, such as `https://example.com/x`, one that starts with `//`,
+  or one that leads out of the path of `baseURL`, as written or once
+  decoded (`..%2F..`), fails the Run with the code `-32016` and the reason
+  `PathOutsideBaseURL`, before anything is sent. No path is `baseURL`
+  itself.
+- `query`: an object of strings. The query of `path` is kept as it is
+  written, and these parameters are added after it.
 - `headers`: an object of strings, the headers of the request. The
-  credential of `auth` replaces a header of the same name.
+  credential of `auth` replaces a header of the same name; a credential
+  of the query is added after the parameters of `query`.
 - `body`, only for `put`, `post` and `patch`: a string is sent as it is;
   any other value as JSON, with `Content-Type: application/json` unless
   `headers` writes one.
@@ -536,7 +541,8 @@ The outputs are `{status, headers, body}`:
   fails the Run with `TLSVerificationFailed`.
 - A body of more than 1 MiB fails the Run with `ResponseTooLarge`, and the
   message says that the request was sent. A body is never cut.
-- A request that gets no response fails the Run with `RequestFailed`.
+- A request that gets no response fails the Run with `RequestFailed`; its
+  message names the host, never the URL.
 
 ### Credentials
 

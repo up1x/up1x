@@ -33,7 +33,7 @@ func itemServer(t *testing.T) (*httptest.Server, *atomic.Int64) {
 	var n atomic.Int64
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		n.Add(1)
-		if r.URL.Path != "/items/1" {
+		if !strings.HasSuffix(r.URL.Path, "/items/1") {
 			http.NotFound(w, r)
 			return
 		}
@@ -51,9 +51,10 @@ func (w *world) runStatus(name string) map[string]any {
 	return st
 }
 
-func TestHttpApiGetGivesTheDecodedBody(t *testing.T) {
+func TestHTTPAPIGetGivesTheDecodedBody(t *testing.T) {
 	s, _ := itemServer(t)
-	w := httpWorld(t, "httpapis:\n  uji: { baseURL: \""+s.URL+"\" }\n")
+	// An @ in the path of baseURL is no user.
+	w := httpWorld(t, "httpapis:\n  uji: { baseURL: \""+s.URL+"/@shop\" }\n")
 	name := runName(t, w.must("run", "httpapi/uji", "get", "--with", "path=/items/1").stdout)
 	st := w.runStatus(name)
 	out, _ := st["outputs"].(map[string]any)
@@ -100,7 +101,7 @@ func TestTraitsOfTheRootFileMakeGetAWrite(t *testing.T) {
 	}
 }
 
-func TestACompositionOverHttpApiOnlyReads(t *testing.T) {
+func TestACompositionOverHTTPAPIOnlyReads(t *testing.T) {
 	s, n := itemServer(t)
 	w := newWorldOf(t, "http")
 	w.write("up1x.yaml", strings.Replace(w.entry(), "http://127.0.0.1:8080", s.URL, 1)+
@@ -118,7 +119,7 @@ func TestACompositionOverHttpApiOnlyReads(t *testing.T) {
 	}
 }
 
-func TestALiteralCredentialOfAnHttpApiIsRefused(t *testing.T) {
+func TestALiteralCredentialOfAnHTTPAPIIsRefused(t *testing.T) {
 	w := newWorld(t)
 	w.write("up1x.yaml", "up1x: 1\nproject: { name: api }\npackages: [../../plugins/http]\n"+
 		"httpapis:\n  uji: { baseURL: \"https://api.example.com\", auth: { type: bearer, value: tok-literal } }\n")
@@ -129,7 +130,7 @@ func TestALiteralCredentialOfAnHttpApiIsRefused(t *testing.T) {
 	}
 }
 
-func TestTheCredentialOfAnHttpApiNeverShows(t *testing.T) {
+func TestTheCredentialOfAnHTTPAPINeverShows(t *testing.T) {
 	const value = "user:pw-e2e-0123456789"
 	// The API echoes the URL and the headers it got, in its headers and in
 	// its body.

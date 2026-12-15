@@ -23,10 +23,9 @@ up1x secret set home-assistant --key token
 up1x run httpapi/lights get --with path=/states/light.kitchen
 ```
 
-- Every request stays under `baseURL`. A `path` that leaves it fails the
-  Run with `PathOutsideBaseURL` before anything is sent, and a redirect is
-  followed only within the same origin, so the credential never reaches
-  another host.
+- A `path` that leaves `baseURL` fails the Run with `PathOutsideBaseURL`
+  before anything is sent, and a redirect is followed only within the
+  origin of `baseURL`, so the credential never reaches another host.
 - TLS certificates are always verified; `http://` is allowed for an API
   on the local network.
 - A JSON body comes back decoded; an integer beyond what a 64-bit float

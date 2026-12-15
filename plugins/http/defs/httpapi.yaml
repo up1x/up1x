@@ -29,7 +29,7 @@ spec:
           properties:
             baseURL:
               type: string
-              pattern: "^https?://[^/?#@]+(/[^?#@]*)?$"
+              pattern: "^https?://[^/?#]+(/[^?#]*)?$"
               description: Where the API is, such as https://api.example.com/v1. Every request stays under it. Without a query, a fragment or a user.
             auth:
               type: object

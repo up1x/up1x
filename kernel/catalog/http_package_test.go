@@ -38,7 +38,7 @@ func installHTTP(t *testing.T) result {
 	return r
 }
 
-func TestTheActionsOfHttpApiHaveTheTraitsOfTheirMethods(t *testing.T) {
+func TestTheActionsOfHTTPAPIHaveTheTraitsOfTheirMethods(t *testing.T) {
 	t.Parallel()
 	r := installHTTP(t)
 	k, err := r.cat.Kind("http.up1x.dev/HttpApi")
@@ -67,7 +67,7 @@ func TestTheActionsOfHttpApiHaveTheTraitsOfTheirMethods(t *testing.T) {
 	}
 }
 
-func TestHttpApiGivesTheOutputsOfAConnection(t *testing.T) {
+func TestHTTPAPIGivesTheOutputsOfAConnection(t *testing.T) {
 	t.Parallel()
 	r := installHTTP(t)
 	k, err := r.cat.Kind("http.up1x.dev/HttpApi")
