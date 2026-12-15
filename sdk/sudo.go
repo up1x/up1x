@@ -73,10 +73,11 @@ type sudoSystem struct {
 	sudo func() (string, error)
 }
 
-// stopGrace keeps stop, at most five times it plus the second that the
-// kill of killAsRoot may take after its deadline, within the 10 seconds
-// that the kernel waits after action/cancel before it kills the plugin,
-// which would leave a program that runs as root going on, unlogged.
+// stopGrace keeps stop within the 10 seconds that the kernel waits after
+// action/cancel before it kills the plugin, which would leave a program
+// that runs as root going on: stop takes at most six times it, the two
+// looks at the processes half of it each, plus the second that the kill
+// of killAsRoot may take after its deadline.
 const stopGrace = time.Second
 
 func realSystem() sudoSystem {
@@ -687,7 +688,7 @@ func groupEnds(pgid int, d time.Duration) bool {
 // PID. It is called while sudo is still a child of the plugin, which makes
 // the group that of this Run.
 func (s *sudoRun) members(ctx context.Context) map[int]string {
-	procs, err := s.sys.processes(ctx)
+	procs, err := s.processesWithin(ctx, s.sys.stopGrace/2)
 	pid := s.cmd.Process.Pid
 	if err != nil || !slices.ContainsFunc(procs, func(p process) bool { return p.pid == pid && p.ppid == os.Getpid() }) {
 		return nil
@@ -705,11 +706,34 @@ func (s *sudoRun) members(ctx context.Context) map[int]string {
 // The id of a group is taken as long as a process is in it, so the group is
 // then the one that members were found in.
 func (s *sudoRun) sameGroup(ctx context.Context, members map[int]string) bool {
-	procs, err := s.sys.processes(ctx)
+	procs, err := s.processesWithin(ctx, s.sys.stopGrace/2)
 	return err == nil && slices.ContainsFunc(procs, func(p process) bool {
 		start, ok := members[p.pid]
 		return ok && p.start == start && p.pgid == s.cmd.Process.Pid
 	})
+}
+
+// processesWithin returns the processes as s.sys.processes lists them, or
+// an error when that takes longer than d, so that stop keeps its time
+// even where listing them is slow.
+func (s *sudoRun) processesWithin(ctx context.Context, d time.Duration) ([]process, error) {
+	ctx, cancel := context.WithTimeout(ctx, d)
+	defer cancel()
+	type listed struct {
+		procs []process
+		err   error
+	}
+	done := make(chan listed, 1)
+	go func() {
+		procs, err := s.sys.processes(ctx)
+		done <- listed{procs, err}
+	}()
+	select {
+	case l := <-done:
+		return l.procs, l.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 // killAsRoot kills the process group pgid through sudo, with the password

@@ -454,6 +454,31 @@ func TestOnlyTheGroupOfTheRunIsKilledAsRoot(t *testing.T) {
 	}
 }
 
+func TestAStopKeepsItsTimeWhenListingTheProcessesIsSlow(t *testing.T) {
+	// Once the Run is cancelled, each list of the processes takes 5s.
+	sys := realSystem()
+	var cancelled atomic.Bool
+	sys.processes = func(ctx context.Context) ([]process, error) {
+		if cancelled.Load() {
+			time.Sleep(5 * time.Second)
+		}
+		return processes(ctx)
+	}
+	w := newSudoWorldOn(t, sys, SudoCommand{Argv: []string{"sh", "-c", `trap '' TERM; while :; do sleep 0.1; done`}}, "fork")
+	var at atomic.Int64
+	w.onAccepted = func() {
+		time.Sleep(200 * time.Millisecond)
+		cancelled.Store(true)
+		at.Store(time.Now().UnixNano())
+		w.k.send(`{"jsonrpc":"2.0","method":"action/cancel","params":{"runToken":"tok","reason":"stop"}}`)
+	}
+	o := w.invoke()
+	// The kernel kills the plugin 10s after action/cancel.
+	if took := time.Since(time.Unix(0, at.Load())); o.reason != ReasonCancelled || took > 8*time.Second {
+		t.Errorf("outcome = %+v %s after action/cancel, want Cancelled well within 10s", o, took)
+	}
+}
+
 func TestWhatSudoSaidIsLoggedWhenItIsStopped(t *testing.T) {
 	w := newSudoWorldOn(t, quickSystem(true), SudoCommand{Argv: []string{"sh", "-c", "echo last words >&2; sleep 600"}, Stdin: "x\n"}, "fork", "nopasswd")
 	o := w.invoke()
