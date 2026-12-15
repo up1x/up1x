@@ -31,7 +31,8 @@ A kernel that runs as root checks, before it starts a program:
   control list that allows anything: so a folder that its group may
   write is refused, such as a `/usr/local` with mode `2775` and group
   `staff`, as on some Debian systems. The program then starts by that
-  real path. When it is a script, whose first line starts with `#!`, the same
+  real path. When the program runs as root, as that of the instance that keeps
+  root does, and it is a script, whose first line starts with `#!`, the same
   holds for its interpreter, which runs as the script does, followed one
   name at a time from `/`, as the system opens it by the path the script
   names; when that interpreter is `env`, the same holds for the program
@@ -45,7 +46,8 @@ A kernel that runs as root checks, before it starts a program:
   or `-u`, is refused, and so is a string of `-S` with quotes, a
   backslash or `$`, which `env` would read otherwise than as split here,
   and so are more than 4 scripts, one the interpreter of the next, as
-  Linux allows.
+  Linux allows. The interpreter of a program that runs as `runAs` is not
+  checked, as it runs as `runAs` too.
   Otherwise nothing starts, and a Run that needs the plugin fails with
   `PluginNotStarted`;
 - for a program that runs as `runAs`, that `runAs` is a user other than

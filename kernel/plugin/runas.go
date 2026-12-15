@@ -112,10 +112,20 @@ func (e *UnsafeProgramError) Error() string {
 func (e *UnsafeProgramError) Unwrap() error { return e.Err }
 
 // RootOnlyProgram returns the real path of the program at p once it has
-// checked that only root may change it, as a kernel that runs as root
-// checks a plugin program before it starts it, such as the up1x program,
-// which starts every plugin program as root.
-func RootOnlyProgram(p string) (string, error) { return safeProgram(p, rootOnlyPath(rootPath)) }
+// checked that only root may change it, nor, when it is a script, its
+// interpreter, as a kernel that runs as root checks a program that it
+// runs as root, such as the up1x program, which starts every plugin
+// program as root.
+func RootOnlyProgram(p string) (string, error) {
+	resolved, err := safeProgram(p)
+	if err == nil {
+		err = checkInterpreter(resolved, rootOnlyPath(rootPath), 0)
+	}
+	if err != nil {
+		return "", err
+	}
+	return resolved, nil
+}
 
 // safeProgram returns the real path of the program at p, with every
 // symbolic link resolved, once it has checked that only root may change
@@ -123,10 +133,8 @@ func RootOnlyProgram(p string) (string, error) { return safeProgram(p, rootOnlyP
 // file system, and none of them may be written by group or others, except
 // a folder with the sticky bit, such as /tmp, where no one but root may
 // rename or remove what root owns. The program is then started by that
-// path, which nothing but root can make point elsewhere. When it is a
-// script, so must be its interpreter, as checkInterpreter says, with path
-// as the PATH it runs with.
-func safeProgram(p, path string) (string, error) {
+// path, which nothing but root can make point elsewhere.
+func safeProgram(p string) (string, error) {
 	resolved, err := filepath.EvalSymlinks(p)
 	if err != nil {
 		return "", err
@@ -158,9 +166,6 @@ func safeProgram(p, path string) (string, error) {
 		if d == filepath.Dir(d) {
 			break
 		}
-	}
-	if err := checkInterpreter(resolved, path, 0); err != nil {
-		return "", err
 	}
 	return resolved, nil
 }
