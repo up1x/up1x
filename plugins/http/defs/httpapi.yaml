@@ -1,0 +1,164 @@
+apiVersion: up1x.dev/v1alpha1
+kind: Definition
+metadata:
+  name: httpapis.http.up1x.dev
+spec:
+  group: http.up1x.dev
+  names: { kind: HttpApi, plural: httpapis, singular: httpapi }
+  shorthand: httpapis
+  owner: { plugin: http }
+  defaultAction: get
+  implements:
+    - interface: connection.up1x.dev/v1
+      map:
+        status.outputs.endpoint: self.spec.baseURL
+        status.outputs.auth: >-
+          self.spec.auth.type in ['header', 'query']
+          ? {'type': self.spec.auth.type, 'secret': self.spec.auth.value.secret, 'key': self.spec.auth.value.key, 'name': self.spec.auth.name}
+          : {'type': self.spec.auth.type, 'secret': self.spec.auth.value.secret, 'key': self.spec.auth.value.key}
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      schema:
+        spec:
+          type: object
+          description: A web API, reached at baseURL with the credential of auth.
+          required: [baseURL]
+          additionalProperties: false
+          properties:
+            baseURL:
+              type: string
+              pattern: "^https?://[^/?#@]+(/[^?#@]*)?$"
+              description: Where the API is, such as https://api.example.com/v1. Every request stays under it. Without a query, a fragment or a user.
+            auth:
+              type: object
+              description: How the credential of the API is sent.
+              required: [type, value]
+              additionalProperties: false
+              properties:
+                type:
+                  enum: [bearer, basic, header, query, pathSegment]
+                  description: "bearer: the header Authorization: Bearer <value>. basic: Authorization: Basic with the value written user:password. header: the header called name. query: the query parameter called name. pathSegment: a segment of the path right after the path of baseURL."
+                name:
+                  type: string
+                  pattern: "^[!#$%&'*+.^_`|~0-9A-Za-z-]+$"
+                  description: The name of the header, or of the query parameter.
+                value:
+                  type: object
+                  x-up1x-ref: { kind: up1x.dev/Secret }
+                  x-up1x-sensitive: true
+                  description: The credential, as {secret, key}.
+              if: { properties: { type: { enum: [header, query] } } }
+              then: { required: [name] }
+              else: { not: { required: [name] } }
+            description: { type: string }
+        status:
+          type: object
+          properties: {}
+  actions:
+    - name: get
+      description: Read a resource with GET.
+      inputs:
+        type: object
+        additionalProperties: false
+        properties:
+          path: { type: string, description: "The path under baseURL, such as /items/1, with or without a query." }
+          query: { type: object, additionalProperties: { type: string }, description: Query parameters added to the URL. }
+          headers: { type: object, additionalProperties: { type: string }, description: Headers added to the request. }
+      outputs:
+        type: object
+        required: [status, headers]
+        properties:
+          status: { type: integer, description: The status code of the response. }
+          headers: { type: object, additionalProperties: { type: string }, description: "The headers of the response, by name in lower case, the values of a repeated header joined with \", \"." }
+          body: { description: "The content of the response, decoded when it is JSON, otherwise as text. Absent when empty." }
+      traits: { effect: read, reversibility: reversible, idempotent: true, dryRun: false, privilege: user }
+    - name: head
+      description: Read the headers of a resource with HEAD.
+      inputs:
+        type: object
+        additionalProperties: false
+        properties:
+          path: { type: string, description: "The path under baseURL, such as /items/1, with or without a query." }
+          query: { type: object, additionalProperties: { type: string }, description: Query parameters added to the URL. }
+          headers: { type: object, additionalProperties: { type: string }, description: Headers added to the request. }
+      outputs:
+        type: object
+        required: [status, headers]
+        properties:
+          status: { type: integer, description: The status code of the response. }
+          headers: { type: object, additionalProperties: { type: string }, description: "The headers of the response, by name in lower case, the values of a repeated header joined with \", \"." }
+          body: { description: "The content of the response, decoded when it is JSON, otherwise as text. Absent when empty." }
+      traits: { effect: read, reversibility: reversible, idempotent: true, dryRun: false, privilege: user }
+    - name: put
+      description: Replace a resource with PUT.
+      inputs:
+        type: object
+        additionalProperties: false
+        properties:
+          path: { type: string, description: "The path under baseURL, such as /items/1, with or without a query." }
+          query: { type: object, additionalProperties: { type: string }, description: Query parameters added to the URL. }
+          headers: { type: object, additionalProperties: { type: string }, description: Headers added to the request. }
+          body: { description: "The content of the request: a string as it is, any other value as JSON with Content-Type application/json." }
+      outputs:
+        type: object
+        required: [status, headers]
+        properties:
+          status: { type: integer, description: The status code of the response. }
+          headers: { type: object, additionalProperties: { type: string }, description: "The headers of the response, by name in lower case, the values of a repeated header joined with \", \"." }
+          body: { description: "The content of the response, decoded when it is JSON, otherwise as text. Absent when empty." }
+      traits: { effect: write, reversibility: irreversible, idempotent: true, dryRun: false, privilege: user }
+    - name: delete
+      description: Delete a resource with DELETE.
+      inputs:
+        type: object
+        additionalProperties: false
+        properties:
+          path: { type: string, description: "The path under baseURL, such as /items/1, with or without a query." }
+          query: { type: object, additionalProperties: { type: string }, description: Query parameters added to the URL. }
+          headers: { type: object, additionalProperties: { type: string }, description: Headers added to the request. }
+      outputs:
+        type: object
+        required: [status, headers]
+        properties:
+          status: { type: integer, description: The status code of the response. }
+          headers: { type: object, additionalProperties: { type: string }, description: "The headers of the response, by name in lower case, the values of a repeated header joined with \", \"." }
+          body: { description: "The content of the response, decoded when it is JSON, otherwise as text. Absent when empty." }
+      traits: { effect: write, reversibility: irreversible, idempotent: true, dryRun: false, privilege: user }
+    - name: post
+      description: Send to a resource with POST.
+      inputs:
+        type: object
+        additionalProperties: false
+        properties:
+          path: { type: string, description: "The path under baseURL, such as /items/1, with or without a query." }
+          query: { type: object, additionalProperties: { type: string }, description: Query parameters added to the URL. }
+          headers: { type: object, additionalProperties: { type: string }, description: Headers added to the request. }
+          body: { description: "The content of the request: a string as it is, any other value as JSON with Content-Type application/json." }
+      outputs:
+        type: object
+        required: [status, headers]
+        properties:
+          status: { type: integer, description: The status code of the response. }
+          headers: { type: object, additionalProperties: { type: string }, description: "The headers of the response, by name in lower case, the values of a repeated header joined with \", \"." }
+          body: { description: "The content of the response, decoded when it is JSON, otherwise as text. Absent when empty." }
+      traits: { effect: write, reversibility: irreversible, idempotent: false, dryRun: false, privilege: user }
+    - name: patch
+      description: Change part of a resource with PATCH.
+      inputs:
+        type: object
+        additionalProperties: false
+        properties:
+          path: { type: string, description: "The path under baseURL, such as /items/1, with or without a query." }
+          query: { type: object, additionalProperties: { type: string }, description: Query parameters added to the URL. }
+          headers: { type: object, additionalProperties: { type: string }, description: Headers added to the request. }
+          body: { description: "The content of the request: a string as it is, any other value as JSON with Content-Type application/json." }
+      outputs:
+        type: object
+        required: [status, headers]
+        properties:
+          status: { type: integer, description: The status code of the response. }
+          headers: { type: object, additionalProperties: { type: string }, description: "The headers of the response, by name in lower case, the values of a repeated header joined with \", \"." }
+          body: { description: "The content of the response, decoded when it is JSON, otherwise as text. Absent when empty." }
+      traits: { effect: write, reversibility: irreversible, idempotent: false, dryRun: false, privilege: user }

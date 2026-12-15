@@ -1,0 +1,10 @@
+# A workspace that reads the items of a shop from its web API, through the
+# kind Shop of the local Package shop: a Composition over the kind HttpApi
+# of the http Package from this working copy. Using it needs the working
+# copy in dev.officialSources of your configuration, the plugin built with
+# make -C plugins/http build, and the API of the shop at baseURL.
+up1x: 1
+project: { name: shop }
+packages: [../../plugins/http, ./pkgs/shop]
+shops:
+  demo: { url: "http://127.0.0.1:8080" }

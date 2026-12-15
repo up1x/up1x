@@ -20,13 +20,13 @@ import (
 	"github.com/up1x/up1x/kernel/storeloc"
 )
 
-// The tests here build the up1x program and the plugin of the exec
-// Package, and run them as a user would, on a copy of the hello example.
+// The tests here build the up1x program and the plugins of the exec and
+// http Packages, and run them as a user would, on a copy of an example.
 
 // built holds the programs the tests build once.
 var built struct {
-	up1x, exec string
-	err        error
+	up1x, exec, http string
+	err              error
 }
 
 func TestMain(m *testing.M) {
@@ -47,9 +47,11 @@ func runTests(m *testing.M) int {
 	}
 	built.up1x = filepath.Join(dir, "up1x")
 	built.exec = filepath.Join(dir, "up1x-exec")
+	built.http = filepath.Join(dir, "up1x-http")
 	for _, b := range []struct{ dir, out, pkg string }{
 		{root, built.up1x, "./cmd/up1x"},
 		{filepath.Join(root, "plugins", "exec"), built.exec, "."},
+		{filepath.Join(root, "plugins", "http"), built.http, "."},
 	} {
 		// The kernel of these tests keeps the key of its store in a file,
 		// never in the keyring of the system.
@@ -73,7 +75,15 @@ type world struct {
 	cfg  string // config.yaml
 }
 
+// newWorld is newWorldOf the hello example.
 func newWorld(t *testing.T) *world {
+	t.Helper()
+	return newWorldOf(t, "hello")
+}
+
+// newWorldOf makes a world whose workspace is a copy of the example named
+// example.
+func newWorldOf(t *testing.T, example string) *world {
 	t.Helper()
 	home, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
@@ -84,14 +94,17 @@ func newWorld(t *testing.T) *world {
 		t.Fatal(err)
 	}
 	w := &world{t: t, repo: filepath.Join(home, "up1x")}
-	w.ws = filepath.Join(w.repo, "examples", "hello")
-	copyTree(t, filepath.Join(src, "examples", "hello"), w.ws)
+	w.ws = filepath.Join(w.repo, "examples", example)
+	copyTree(t, filepath.Join(src, "examples", example), w.ws)
 	copyTree(t, filepath.Join(src, "plugins", "exec", "defs"), filepath.Join(w.repo, "plugins", "exec", "defs"))
 	copyTree(t, filepath.Join(src, "plugins", "exec", "objects"), filepath.Join(w.repo, "plugins", "exec", "objects"))
 	copyFile(t, filepath.Join(src, "plugins", "exec", "up1x-package.yaml"), filepath.Join(w.repo, "plugins", "exec", "up1x-package.yaml"), 0o600)
-	// Other users may execute the plugin, as a program that go build makes,
-	// though its folder is closed to them.
+	copyTree(t, filepath.Join(src, "plugins", "http", "defs"), filepath.Join(w.repo, "plugins", "http", "defs"))
+	copyFile(t, filepath.Join(src, "plugins", "http", "up1x-package.yaml"), filepath.Join(w.repo, "plugins", "http", "up1x-package.yaml"), 0o600)
+	// Other users may execute the plugins, as programs that go build makes,
+	// though their folders are closed to them.
 	copyFile(t, built.exec, filepath.Join(w.repo, "plugins", "exec", "bin", "up1x-exec"), 0o755)
+	copyFile(t, built.http, filepath.Join(w.repo, "plugins", "http", "bin", "up1x-http"), 0o755)
 	// Local Packages outside the workspace are found within its git
 	// repository, as in the working copy.
 	if out, err := exec.CommandContext(t.Context(), "git", "init", "-q", w.repo).CombinedOutput(); err != nil {

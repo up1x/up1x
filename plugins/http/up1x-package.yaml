@@ -1,0 +1,15 @@
+package:
+  name: http
+  version: 0.1.0-alpha.1
+  description: Call web APIs without code
+  license: Apache-2.0
+  repository: https://github.com/up1x/up1x
+plugin:
+  type: exec
+  entry: bin/up1x-http
+  protocol: "1"
+  roles:
+    kinds: [HttpApi]
+    actions: true
+  permissions: ["net:*", "secret:resolve"]
+definitions: ["defs/*.yaml"]

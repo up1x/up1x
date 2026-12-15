@@ -1,0 +1,31 @@
+apiVersion: up1x.dev/v1alpha1
+kind: Definition
+metadata: { name: shops.shop.example.com }
+spec:
+  group: shop.example.com
+  names: { kind: Shop, plural: shops, singular: shop }
+  shorthand: shops
+  owner: { compose: true }
+  defaultAction: item
+  versions:
+    - name: v1
+      served: true
+      storage: true
+      schema:
+        spec:
+          type: object
+          required: [url]
+          properties:
+            url: { type: string, description: Where the API of the shop is. }
+  compose:
+    - id: api
+      template: { apiVersion: http.up1x.dev/v1alpha1, kind: HttpApi, spec: { baseURL: "${self.spec.url}" } }
+  actions:
+    # Its traits come from the get it calls: it only reads.
+    - name: item
+      description: Read one item of the shop.
+      inputs: { type: object, required: [id], properties: { id: { type: integer } } }
+      calls:
+        - { id: fetch, child: api, action: get, with: { path: "/items/${inputs.id}" } }
+      outputs:
+        item: "${calls.fetch.outputs.body}"
