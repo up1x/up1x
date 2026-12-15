@@ -106,8 +106,10 @@ func newSudoWorldOn(t *testing.T, sys sudoSystem, c SudoCommand, files ...string
 // sudoOutcome is what one invoke of the action did.
 type sudoOutcome struct {
 	code, reason string
-	// asked and accepted count the calls for the password.
+	// asked and accepted count the calls for the password, and askedAfter
+	// is how long after the invoke the first came.
 	asked, accepted int
+	askedAfter      time.Duration
 	stdout, stderr  string
 }
 
@@ -121,6 +123,7 @@ func (w *sudoWorld) invoke() sudoOutcome {
 	line = strings.Replace(line, user, `"privilege":"root"`, 1)
 	w.k.send(line[:len(line)-2] + fmt.Sprintf(`,"privilege":{"password":%t}}}`, w.given))
 	var o sudoOutcome
+	begin := time.Now()
 	for {
 		m := w.k.recv()
 		p, _ := m["params"].(map[string]any)
@@ -132,7 +135,9 @@ func (w *sudoWorld) invoke() sudoOutcome {
 				o.stderr += p["data"].(string)
 			}
 		case "secret/resolve":
-			o.asked++
+			if o.asked++; o.asked == 1 {
+				o.askedAfter = time.Since(begin)
+			}
 			if p["privilege"] != true {
 				w.t.Errorf("secret/resolve params = %v, want privilege", p)
 			}
@@ -324,6 +329,25 @@ func TestInputIsNeverSentBeforeTheProgramIsSeen(t *testing.T) {
 	}
 }
 
+func TestThePasswordWaitsWhileTheProcessesCannotBeSeen(t *testing.T) {
+	// The program could have printed the prompt itself: until the
+	// processes are seen, or the plugin gives up telling, no password
+	// goes. Without input, the program then runs with it.
+	for name, blind := range map[string]bool{"seen": false, "hidden": true} {
+		t.Run(name, func(t *testing.T) {
+			sys := quickSystem(blind)
+			w := newSudoWorldOn(t, sys, SudoCommand{Argv: []string{"true"}}, "fork")
+			o := w.invoke()
+			if o.code != "0" || o.asked != 1 || w.file("typed") != "right\n" {
+				t.Fatalf("outcome = %+v, typed %q", o, w.file("typed"))
+			}
+			if held := o.askedAfter >= sys.settle; held != blind {
+				t.Errorf("the password was asked for after %s, with a settle of %s", o.askedAfter, sys.settle)
+			}
+		})
+	}
+}
+
 func TestAHelperThatEndsInTimeDoesNotFailTheRun(t *testing.T) {
 	w := newSudoWorld(t, SudoCommand{Argv: []string{"cat"}, Stdin: "first line\n"}, "helper")
 	if o := w.invoke(); o.code != "0" || o.stdout != "first line\n" || o.accepted != 1 || w.file("typed") != "right\n" {
@@ -431,7 +455,7 @@ func TestOnlyTheGroupOfTheRunIsKilledAsRoot(t *testing.T) {
 }
 
 func TestWhatSudoSaidIsLoggedWhenItIsStopped(t *testing.T) {
-	w := newSudoWorldOn(t, quickSystem(true), SudoCommand{Argv: []string{"sh", "-c", "echo last words >&2; sleep 600"}, Stdin: "x\n"}, "fork")
+	w := newSudoWorldOn(t, quickSystem(true), SudoCommand{Argv: []string{"sh", "-c", "echo last words >&2; sleep 600"}, Stdin: "x\n"}, "fork", "nopasswd")
 	o := w.invoke()
 	if o.reason != ReasonSudoFailed || o.stderr != "last words\n" {
 		t.Errorf("outcome = %+v, want what was held of standard error, without prompt and password", o)

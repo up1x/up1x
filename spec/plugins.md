@@ -127,7 +127,13 @@ have `privilege: root`, whose `action/invoke` carries `privilege`
    `NOPASSWD` works as ever.
 2. Only when the prompt comes on the standard error of sudo does it ask
    the kernel for the password and write it to the standard input of sudo.
-   The password is never in arguments or the environment.
+   The password is never in arguments or the environment. The prompt is
+   an argument of sudo, which the program could print, so before it
+   writes the password the plugin looks at the processes under sudo:
+   when the program runs, no password is sent, and the prompt is output
+   of the program. When it cannot see them, it holds the password until
+   it gives up telling, as in rule 3; a program without input is then
+   given it, and one with input is stopped.
 3. The standard input of the program follows once the program runs, so
    that neither is read as the other. The plugin sees that in the
    processes under sudo: one with the arguments of the program, or the
