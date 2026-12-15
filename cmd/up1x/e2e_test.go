@@ -378,6 +378,35 @@ func TestARunWithoutAllowAwaitsApproval(t *testing.T) {
 	}
 }
 
+func TestChangingTheEnvOfACommandMakesItsWaitingRunStale(t *testing.T) {
+	w := started(t)
+	entry := w.entry()
+	command := func(value string) string {
+		return entry + "  deploy: { argv: [sh, -c, 'echo \"$TARGET\"'], env: { TARGET: " + value + " } }\n"
+	}
+	w.write("up1x.yaml", command("staging"))
+	w.must("apply")
+	r := w.up1x(nil, "run", "command/deploy")
+	if r.code != 4 || !strings.Contains(r.stdout, "up1x approve") {
+		t.Fatalf("run command/deploy = %d %q, want it to wait for approval", r.code, r.stdout)
+	}
+	name := strings.TrimSpace(r.stdout[strings.LastIndex(r.stdout, "up1x approve ")+len("up1x approve "):])
+	// The approval is asked for the env it was judged with.
+	w.write("up1x.yaml", command("production"))
+	w.must("apply")
+	if a := w.up1x(nil, "approve", name); a.code == 0 {
+		t.Errorf("approve after env changed = 0 %q, want a refusal", a.stdout)
+	}
+	status, _ := w.object("run/" + name)["status"].(map[string]any)
+	reason, _ := status["error"].(map[string]any)["reason"].(string)
+	if status["phase"] != "Stale" || reason != "DigestChanged" {
+		t.Errorf("run after env changed: phase %v, reason %q, want Stale and DigestChanged", status["phase"], reason)
+	}
+	if log := w.must("logs", name).stdout; strings.Contains(log, "production") || strings.Contains(log, "staging") {
+		t.Errorf("the Run ran: %q", log)
+	}
+}
+
 func TestAnOfficialSourceNeedsDevelopmentMode(t *testing.T) {
 	w := started(t)
 	w.config("")
