@@ -37,9 +37,15 @@ A kernel that runs as root checks, before it starts a program:
   names; when that interpreter is `env`, the same holds for the program
   that `env` runs, the first file of that name in the folders of the
   `PATH` of the plugin ([Environment](#environment)), or the absolute path
-  `env` is given. An argument of `env` other than the name or absolute
-  path of a program alone, such as an option, is refused, and so are
-  more than 4 scripts, one the interpreter of the next, as Linux allows.
+  `env` is given. `env` may be given the name or absolute path of a
+  program alone, or `-S` (`--split-string=`) and a string, which is split
+  at spaces and tabs, as `env` splits it, and whose first word that is
+  neither an option nor `NAME=value` names the program, as in
+  `#!/usr/bin/env -S python3 -u`. Any other option of `env`, such as `-i`
+  or `-u`, is refused, and so is a string of `-S` with quotes, a
+  backslash or `$`, which `env` would read otherwise than as split here,
+  and so are more than 4 scripts, one the interpreter of the next, as
+  Linux allows.
   Otherwise nothing starts, and a Run that needs the plugin fails with
   `PluginNotStarted`;
 - for a program that runs as `runAs`, that `runAs` is a user other than

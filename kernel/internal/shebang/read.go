@@ -55,25 +55,28 @@ func readShebang(file string) (interp, arg string, err error) {
 }
 
 // envProgram returns the path of the program that env runs as the
-// interpreter of a script that gives it arg, with path as its PATH: arg
-// itself when it is an absolute path, or else the first file named arg in
-// a folder of path, a link that leads nowhere included, as one may come to
-// lead somewhere. What env would read otherwise than as the name of a
-// program, such as an option, a variable or more than one word, is
-// refused, and so is a path that is not absolute.
+// interpreter of a script that gives it arg, with path as its PATH: the
+// name arg gives, itself when it is an absolute path, or else the first
+// file of that name in a folder of path, a link that leads nowhere
+// included, as one may come to lead somewhere. arg is one name alone, or
+// -S and a string that env splits at spaces and tabs, whose first word
+// that is neither an option nor NAME=value names the program. Any other
+// option, and a string with quotes, escapes or variables, which env would
+// read otherwise than as split here, is refused, and so is a path that is
+// not absolute.
 func envProgram(arg, path string) (string, error) {
+	name, err := envName(arg)
+	if err != nil {
+		return "", err
+	}
 	switch {
-	case arg == "":
-		return "", errors.New("env is given no program")
-	case strings.HasPrefix(arg, "-"), strings.ContainsAny(arg, "= \t"):
-		return "", fmt.Errorf("env is given %q, which is not the name of a program alone", arg)
-	case filepath.IsAbs(arg):
-		return arg, nil
-	case strings.Contains(arg, "/"):
-		return "", fmt.Errorf("env is given %q, a path that is not absolute", arg)
+	case filepath.IsAbs(name):
+		return name, nil
+	case strings.Contains(name, "/"):
+		return "", fmt.Errorf("env is given %q, a path that is not absolute", name)
 	}
 	for _, dir := range filepath.SplitList(path) {
-		p := filepath.Join(dir, arg)
+		p := filepath.Join(dir, name)
 		_, err := os.Lstat(p)
 		if err == nil {
 			return p, nil
@@ -82,5 +85,35 @@ func envProgram(arg, path string) (string, error) {
 			return "", err
 		}
 	}
-	return "", fmt.Errorf("env finds no %s in the PATH %s", arg, path)
+	return "", fmt.Errorf("env finds no %s in the PATH %s", name, path)
+}
+
+// envName returns the name of the program that env runs when it is given
+// arg, as envProgram says.
+func envName(arg string) (string, error) {
+	split, ok := strings.CutPrefix(arg, "-S")
+	if !ok {
+		split, ok = strings.CutPrefix(arg, "--split-string=")
+	}
+	words := []string{arg}
+	if ok {
+		if strings.ContainsAny(split, `"'\$`) {
+			return "", fmt.Errorf("env -S is given %q, with quotes, escapes or variables, which are not read here", split)
+		}
+		words = strings.FieldsFunc(split, func(r rune) bool { return r == ' ' || r == '\t' })
+	}
+	for _, w := range words {
+		switch {
+		case w == "":
+			continue
+		case strings.HasPrefix(w, "-"):
+			return "", fmt.Errorf("env is given the option %q, which is not read here: only -S is", w)
+		case ok && strings.Contains(w, "="):
+			continue
+		case strings.ContainsAny(w, "= \t"):
+			return "", fmt.Errorf("env is given %q, which is not the name of a program alone", w)
+		}
+		return w, nil
+	}
+	return "", errors.New("env is given no program")
 }

@@ -67,14 +67,29 @@ func TestEnvProgramIsWhatEnvRuns(t *testing.T) {
 		"tool": filepath.Join(second, "tool"),
 		"both": filepath.Join(first, "both"),
 		// A link that leads nowhere now may lead somewhere later.
-		"gone":      filepath.Join(first, "gone"),
-		"/bin/sh":   "/bin/sh",
-		"":          "error: given no program",
-		"-S tool":   "error: not the name of a program alone",
-		"A=b":       "error: not the name of a program alone",
-		"tool -u":   "error: not the name of a program alone",
-		"bin/tool":  "error: a path that is not absolute",
-		"up1x-none": "error: finds no up1x-none in the PATH",
+		"gone":    filepath.Join(first, "gone"),
+		"/bin/sh": "/bin/sh",
+		"":        "error: given no program",
+		"-S tool": filepath.Join(second, "tool"),
+		// env splits what -S gives it, and sets the variables before the
+		// program.
+		"-S \tA=b B=c tool -u x": filepath.Join(second, "tool"),
+		"-Stool -u":              filepath.Join(second, "tool"),
+		"--split-string=both":    filepath.Join(first, "both"),
+		"-S /bin/sh -e":          "/bin/sh",
+		"-S A=b":                 "error: given no program",
+		"-S":                     "error: given no program",
+		"-S -i tool":             `error: the option "-i", which is not read here: only -S is`,
+		"-i tool":                `error: the option "-i tool", which is not read here`,
+		"-u NAME tool":           "error: which is not read here",
+		"-S 'tool'":              "error: with quotes, escapes or variables",
+		"-S A=b\\ c tool":        "error: with quotes, escapes or variables",
+		"-S ${TOOL}":             "error: with quotes, escapes or variables",
+		"-S bin/tool":            "error: a path that is not absolute",
+		"A=b":                    "error: not the name of a program alone",
+		"tool -u":                "error: not the name of a program alone",
+		"bin/tool":               "error: a path that is not absolute",
+		"up1x-none":              "error: finds no up1x-none in the PATH",
 	} {
 		got, err := shebang.EnvProgram(arg, path)
 		if why, ok := strings.CutPrefix(want, "error: "); ok {
