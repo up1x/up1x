@@ -543,7 +543,11 @@ func (t *Tx) logChange(ctx context.Context, typ ChangeType, rv int64, uid string
 		t.firstRV = rv
 	}
 	t.changed = true
-	if !slices.Contains(t.written, key) {
+	if _, ok := t.wrote[key]; !ok {
+		if t.wrote == nil {
+			t.wrote = map[object.Key]struct{}{}
+		}
+		t.wrote[key] = struct{}{}
 		t.written = append(t.written, key)
 	}
 	return nil

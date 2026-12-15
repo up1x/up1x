@@ -235,7 +235,8 @@ cannot start, or no answer within 30 seconds refuses the apply with
 `-32015` and the reason `ValidationFailed`. Nothing is stored in either
 case. `calls` that are not empty refuse the apply as well, with
 `InvalidSpec`: no kernel takes them yet. The SDK answers with no problems
-for a kind without a validate handler.
+for a kind without a validate handler, and the kernel takes a plugin that
+answers `-32601` (method not found) the same way: the object is valid.
 
 ### secret/mask
 

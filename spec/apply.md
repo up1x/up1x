@@ -82,15 +82,19 @@ children of Compositions it renders. The kernel first computes the apply
 as a dry run, so that plugins start and answer outside the transaction
 that stores it. An object that its plugin refuses, or that its plugin
 fails to answer for, refuses the whole apply; so does a plugin that is
-installed and does not start. A dry run asks the plugins too.
+installed and does not start. A plugin that answers that it does not
+know `object/validate` (`-32601`) finds no problem. A dry run asks the
+plugins too.
 
-When the objects to validate, their effective specs or what they refer
-to differ by the time the apply stores them, because another write came
+When the objects to validate, their effective specs, labels, annotations
+or what they refer to differ by the time the apply stores them, because another write came
 in between, the apply is refused with `ValidationStale`; applying again
 validates them anew.
 
 Not validated:
 
+- an object that is being deleted, as a prune or a delete asks: its
+  plugin never refuses its going away;
 - an object that waits for the outputs of others (`RefsNotReady`), until
   an apply writes it again once they are known;
 - the objects of a Package that the same apply of the workspace installs

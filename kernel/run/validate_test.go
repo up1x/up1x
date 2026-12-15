@@ -139,3 +139,14 @@ func TestAKindItsPluginDoesNotValidateIsStoredWithoutAsking(t *testing.T) {
 		t.Errorf("asked %d times, stored %v", asked, e.stored("Note", "n"))
 	}
 }
+
+func TestAPluginThatDoesNotKnowValidateLetsTheApplyThrough(t *testing.T) {
+	e := newExecEnvWith(t, execSetup{files: alarmFiles(), kinds: []string{"Alarm", "Watcher", "Pinger"}, config: map[string]any{"unknown": []any{"object/validate"}}})
+	a := &apply.Applier{Store: e.store, Catalog: e.ws.Catalog, Project: render.Project{Name: "shop"}, Policies: e.set, Validate: e.invoker.Validate}
+	if err := e.applyAll(t.Context(), a, e.obj("Alarm", "a", `{}`)); err != nil {
+		t.Fatal(err)
+	}
+	if !e.stored("Alarm", "a") {
+		t.Error("the Alarm was not stored")
+	}
+}

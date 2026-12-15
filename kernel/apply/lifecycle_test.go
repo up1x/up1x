@@ -505,11 +505,11 @@ func TestAnApplyThatSupersedesAConvergeDoesNotNameItInItsChanges(t *testing.T) {
 		t.Fatalf("first converge = %s, want Stale", c.Status.Phase)
 	}
 	rec, _ := e.lookup(db)
-	ctx, cancel := context.WithCancel(e.t.Context())
+	ctx, cancel := context.WithTimeout(e.t.Context(), 5*time.Second)
 	defer cancel()
 	for ch, err := range e.store.Watch(ctx, "0") {
 		if err != nil {
-			t.Fatal(err)
+			t.Fatalf("the change of the Db at %s does not come: %v", rec.Object.Metadata.ResourceVersion, err)
 		}
 		if ch.UID != rec.Object.Metadata.UID {
 			continue

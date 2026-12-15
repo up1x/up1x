@@ -19,6 +19,7 @@
 //	  "problems": [{"field": "/spec/x", "message": "$refs"}], // every kind;
 //	  "stall": true                 // "$refs" in a message is the refs it
 //	}                               // got; with "stall" it never answers
+//	"unknown": ["object/validate"]  // methods it answers as not found
 //
 // Every action (by default only "run") does what inputs.do says, or, for a
 // Run without inputs.do, what spec.test of its object says, whose members
@@ -149,6 +150,8 @@ type config struct {
 		Problems []sdk.Problem `json:"problems"`
 		Stall    bool          `json:"stall"`
 	} `json:"validate"`
+
+	Unknown []string `json:"unknown"`
 }
 
 func main() { os.Exit(run()) }
@@ -198,8 +201,8 @@ func run() int {
 		drop = append(drop, `"method":"action/cancel"`)
 	}
 	in := io.Reader(os.Stdin)
-	if len(drop) > 0 {
-		in = dropLines(os.Stdin, drop)
+	if len(drop) > 0 || len(cfg.Unknown) > 0 {
+		in = dropLines(os.Stdin, drop, cfg.Unknown)
 	}
 	if err := s.Serve(context.Background(), in, os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -251,14 +254,19 @@ func readConfig() (config, error) {
 	return cfg, nil
 }
 
-// dropLines passes on the lines of r that contain none of the markers.
-func dropLines(r io.Reader, markers []string) io.Reader {
+// dropLines passes on the lines of r that contain none of the markers, with
+// the methods of unknown renamed.
+func dropLines(r io.Reader, markers, unknown []string) io.Reader {
 	pr, pw := io.Pipe()
 	go func() {
 		sc := bufio.NewScanner(r)
 		sc.Buffer(make([]byte, 64<<10), 17<<20)
 		for sc.Scan() {
 			line := sc.Bytes()
+			for _, m := range unknown {
+				// A method of another name is one the server does not know.
+				line = bytes.ReplaceAll(line, []byte(`"method":"`+m+`"`), []byte(`"method":"`+m+`/unknown"`))
+			}
 			if !containsAny(line, markers) {
 				if _, err := pw.Write(append(bytes.Clone(line), '\n')); err != nil {
 					return

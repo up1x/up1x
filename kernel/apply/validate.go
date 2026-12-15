@@ -3,6 +3,7 @@ package apply
 import (
 	"context"
 	"errors"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"github.com/up1x/up1x/kernel/packages"
 	"github.com/up1x/up1x/kernel/plugin"
 	"github.com/up1x/up1x/kernel/render"
+	"github.com/up1x/up1x/kernel/run"
 	"github.com/up1x/up1x/kernel/store"
 )
 
@@ -48,10 +50,12 @@ type validation struct {
 }
 
 // same reports whether v and w ask the same plugin the same about the same
-// object. Metadata is left out: its resource version and uid change from
-// one transaction to the next.
+// object. Of the metadata only labels and annotations count: its resource
+// version and uid change from one transaction to the next.
 func (v validation) same(w validation) bool {
+	vm, wm := v.params.Object.Metadata, w.params.Object.Metadata
 	return v.target == w.target && v.plugin == w.plugin &&
+		maps.Equal(vm.Labels, wm.Labels) && maps.Equal(vm.Annotations, wm.Annotations) &&
 		reflect.DeepEqual(v.params.Object.Spec, w.params.Object.Spec) && reflect.DeepEqual(v.params.Refs, w.params.Refs)
 }
 
@@ -110,6 +114,10 @@ func (c checker) collect(ctx context.Context, tx *store.Tx) ([]validation, error
 		}
 		if err != nil {
 			return nil, err
+		}
+		if deleting(rec) {
+			// Its plugin judges no spec that is going away.
+			continue
 		}
 		v, ok, err := c.validationOf(rec)
 		if err != nil {
@@ -172,7 +180,18 @@ func validates(k *catalog.Kind) string {
 	if !slices.Contains(owned, k.Names.Kind) && !slices.Contains(owned, k.Name()) {
 		return ""
 	}
+	if k.Spec.Owner.Plugin != k.Package.Name() {
+		// The manifest names the kinds of its own plugin only.
+		return ""
+	}
 	return k.Spec.Owner.Plugin
+}
+
+// deleting reports whether rec is being deleted, or waits for the Run
+// that deletes it.
+func deleting(rec store.Record) bool {
+	name, _ := rec.Object.Status[run.StatusDeletionRequested].(string)
+	return name != "" || rec.Object.Metadata.DeletionTimestamp != nil
 }
 
 // waitsForRefs reports whether status holds the condition Ready=False with

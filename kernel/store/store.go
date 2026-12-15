@@ -227,6 +227,7 @@ type Tx struct {
 	run     string // the Run the writes are made for, if any
 	firstRV int64  // the resource version of the first change of t
 	written []object.Key
+	wrote   map[object.Key]struct{} // the keys of written
 }
 
 // MadeBy records that the writes of t, before and after the call, are made

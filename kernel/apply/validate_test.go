@@ -209,13 +209,28 @@ func TestAnObjectThatWaitsForOutputsIsNotValidated(t *testing.T) {
 }
 
 func TestAnObjectThatChangesWhileItsPluginAnswersIsRefused(t *testing.T) {
+	t.Run("spec", func(t *testing.T) {
+		changedWhileAsked(t, func(e *env) object.Object { return e.object("Host", "web", `{"workdir": "/srv"}`) })
+	})
+	t.Run("labels", func(t *testing.T) {
+		changedWhileAsked(t, func(e *env) object.Object {
+			o := e.object("Host", "web", `{}`)
+			o.Metadata.Labels = map[string]string{"tier": "web"}
+			return o
+		})
+	})
+}
+
+// changedWhileAsked has another client apply the object that change makes
+// while the plugin answers, and wants the apply refused as stale.
+func changedWhileAsked(t *testing.T, change func(e *env) object.Object) {
 	var e *env
 	other := func() {
 		// Another client changes the object between the question and the
 		// store.
 		plain := *e.applier
 		plain.Validate = nil
-		if _, err := plain.Apply(context.Background(), apply.Request{FieldManager: "web", Principal: upik, Surface: principal.CLI, Objects: []object.Object{e.object("Host", "web", `{"workdir": "/srv"}`)}}); err != nil {
+		if _, err := plain.Apply(context.Background(), apply.Request{FieldManager: "web", Principal: upik, Surface: principal.CLI, Objects: []object.Object{change(e)}}); err != nil {
 			e.t.Error(err)
 		}
 	}
@@ -231,4 +246,32 @@ func TestAnObjectThatChangesWhileItsPluginAnswersIsRefused(t *testing.T) {
 	e.applier.Validate = a.validate
 	_, err := e.try(apply.Request{FieldManager: "cli", Principal: upik, Objects: []object.Object{e.object("Host", "web", `{"image": "new"}`)}})
 	refused(t, err, apply.ReasonValidationStale)
+}
+
+func TestAnObjectItsPluginRefusesCanStillBePruned(t *testing.T) {
+	answers := map[string]func(plugin.ValidateParams) (plugin.ValidateResult, error){
+		"refuses": func(plugin.ValidateParams) (plugin.ValidateResult, error) {
+			return plugin.ValidateResult{Problems: []plugin.Problem{{Message: "no longer valid"}}}, nil
+		},
+		"does not answer": func(plugin.ValidateParams) (plugin.ValidateResult, error) {
+			return plugin.ValidateResult{}, context.DeadlineExceeded
+		},
+	}
+	for name, answer := range answers {
+		t.Run(name, func(t *testing.T) {
+			e := newWorkspace(t, wsFiles(layeredEntry))
+			e.trust()
+			e.ws.Current = e.apply(apply.WorkspaceRequest{}).Installed
+			a := &asker{answer: answer}
+			e.ws.Validate = a.validate
+			e.write("up1x.yaml", devEntry)
+			res := e.apply(apply.WorkspaceRequest{})
+			if want := []apply.Prune{{Target: hostRef("web"), Reason: apply.PruneNotDeclared}}; !slices.EqualFunc(res.Prune, want, samePrune) {
+				t.Errorf("prune = %+v, want %+v", res.Prune, want)
+			}
+			if slices.Contains(a.asked, "dev Host/web") {
+				t.Errorf("asked %v, want no question about the Host being deleted", a.asked)
+			}
+		})
+	}
 }
