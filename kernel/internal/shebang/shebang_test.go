@@ -90,9 +90,16 @@ func TestEnvProgramIsWhatEnvRuns(t *testing.T) {
 		// The program would be looked for in that PATH, not in path.
 		"-S PATH=/x tool": `error: "PATH=/x", which sets the PATH that env looks for the program in`,
 		"PATH=/x tool":    `error: "PATH=/x tool", which sets the PATH that env looks for the program in`,
-		"tool -u":         "error: not the name of a program alone",
-		"bin/tool":        "error: a path that is not absolute",
-		"up1x-none":       "error: finds no up1x-none in the PATH",
+		// env splits at these too, so PATH= would be a word of its own.
+		"-S X=1\rPATH=/x tool": "error: with the byte 0x0d, which env may split at",
+		"-S X=1\vPATH=/x tool": "error: with the byte 0x0b, which env may split at",
+		"-S X=1\fPATH=/x tool": "error: with the byte 0x0c, which env may split at",
+		"-S\rPATH=/x tool":     "error: with the byte 0x0d, which env may split at",
+		"-S tool\x7f":          "error: with the byte 0x7f",
+		"-S t\u00f6ol":         "error: with the byte 0xc3",
+		"tool -u":              "error: not the name of a program alone",
+		"bin/tool":             "error: a path that is not absolute",
+		"up1x-none":            "error: finds no up1x-none in the PATH",
 	} {
 		got, err := shebang.EnvProgram(arg, path)
 		if why, ok := strings.CutPrefix(want, "error: "); ok {

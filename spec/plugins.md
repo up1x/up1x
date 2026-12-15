@@ -45,7 +45,9 @@ A kernel that runs as root checks, before it starts a program:
   `#!/usr/bin/env -S python3 -u`. Any other option of `env`, such as `-i`
   or `-u`, is refused, and so is `PATH=value`, with `-S` or without, as
   `env` would look for the program in that `PATH`, and a string of `-S` with quotes, a
-  backslash or `$`, which `env` would read otherwise than as split here,
+  backslash, `$`, a control byte other than a space or a tab, such as
+  `\r`, `\v` or `\f`, at which `env` splits too, or a byte beyond ASCII,
+  which `env` would read otherwise than as split here,
   and so are more than 4 scripts, one the interpreter of the next, as
   Linux allows. The interpreter of a program that runs as `runAs` is not
   checked, as it runs as `runAs` too.

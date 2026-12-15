@@ -65,9 +65,9 @@ func readShebang(file string) (interp, arg string, err error) {
 // -S and a string that env splits at spaces and tabs, whose first word
 // that is neither an option nor NAME=value names the program. Any other
 // option, PATH=value, which changes where env looks for the program, and
-// a string with quotes, escapes or variables, which env would read
-// otherwise than as split here, is refused, and so is a path that is not
-// absolute.
+// a string with quotes, escapes, variables, control bytes other than
+// spaces and tabs or bytes beyond ASCII, which env would read otherwise
+// than as split here, is refused, and so is a path that is not absolute.
 func envProgram(arg, path string) (string, error) {
 	name, err := envName(arg)
 	if err != nil {
@@ -103,6 +103,10 @@ func envName(arg string) (string, error) {
 	if ok {
 		if strings.ContainsAny(split, `"'\$`) {
 			return "", fmt.Errorf("env -S is given %q, with quotes, escapes or variables, which are not read here", split)
+		}
+		// env splits at other control bytes too, such as \r, \v and \f.
+		if i := strings.IndexFunc(split, func(r rune) bool { return r != ' ' && r != '\t' && (r < 0x20 || r >= 0x7f) }); i >= 0 {
+			return "", fmt.Errorf("env -S is given %q, with the byte %#02x, which env may split at or read otherwise: only printable ASCII, spaces and tabs are read here", split, split[i])
 		}
 		words = strings.FieldsFunc(split, func(r rune) bool { return r == ' ' || r == '\t' })
 	}

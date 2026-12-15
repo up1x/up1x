@@ -24,20 +24,21 @@ func TestTheInterpreterOfAScriptThatRunsAsRootIsChecked(t *testing.T) {
 	}
 	system := "/usr/bin:/bin"
 	for name, tc := range map[string]struct{ first, path, want string }{
-		"no script":                        {"\x7fELF", system, ""},
-		"an interpreter of root":           {"#!/bin/sh -e", system, ""},
-		"env and a program of root":        {"#!/usr/bin/env sh", system, ""},
-		"an interpreter of the user":       {"#!" + mine, system, "the interpreter of the script %s: the folder /"},
-		"env and a program of the user":    {"#!/usr/bin/env tool", dir + ":" + system, "the program that the script %s starts through /usr/bin/env: the folder /"},
-		"env -S and a program of root":     {"#!/usr/bin/env -S A=1 sh -e", system, ""},
-		"env -S and a program of the user": {"#!/usr/bin/env -S A=1 tool -u", dir + ":" + system, "the program that the script %s starts through /usr/bin/env: the folder /"},
-		"env -S and a PATH":                {"#!/usr/bin/env -S PATH=" + dir + " sh", system, "sets the PATH that env looks for the program in"},
-		"env and a PATH":                   {"#!/usr/bin/env PATH=" + dir + " sh", system, "sets the PATH that env looks for the program in"},
-		"env and another option":           {"#!/usr/bin/env -i sh", system, `the option "-i sh", which is not read here: only -S is`},
-		"env and nothing found":            {"#!/usr/bin/env up1x-no-such-program", system, "env finds no up1x-no-such-program"},
-		"a relative interpreter":           {"#!sh", system, `the program "sh" is not an absolute path`},
-		"a folder as interpreter":          {"#!/usr", system, "/usr is not an executable file"},
-		"a missing interpreter":            {"#!/up1x-none", system, "no such file"},
+		"no script":                            {"\x7fELF", system, ""},
+		"an interpreter of root":               {"#!/bin/sh -e", system, ""},
+		"env and a program of root":            {"#!/usr/bin/env sh", system, ""},
+		"an interpreter of the user":           {"#!" + mine, system, "the interpreter of the script %s: the folder /"},
+		"env and a program of the user":        {"#!/usr/bin/env tool", dir + ":" + system, "the program that the script %s starts through /usr/bin/env: the folder /"},
+		"env -S and a program of root":         {"#!/usr/bin/env -S A=1 sh -e", system, ""},
+		"env -S and a program of the user":     {"#!/usr/bin/env -S A=1 tool -u", dir + ":" + system, "the program that the script %s starts through /usr/bin/env: the folder /"},
+		"env -S and a PATH":                    {"#!/usr/bin/env -S PATH=" + dir + " sh", system, "sets the PATH that env looks for the program in"},
+		"env and a PATH":                       {"#!/usr/bin/env PATH=" + dir + " sh", system, "sets the PATH that env looks for the program in"},
+		"env -S, a carriage return and a PATH": {"#!/usr/bin/env -S X=1\rPATH=" + dir + " sh", system, "with the byte 0x0d, which env may split at"},
+		"env and another option":               {"#!/usr/bin/env -i sh", system, `the option "-i sh", which is not read here: only -S is`},
+		"env and nothing found":                {"#!/usr/bin/env up1x-no-such-program", system, "env finds no up1x-no-such-program"},
+		"a relative interpreter":               {"#!sh", system, `the program "sh" is not an absolute path`},
+		"a folder as interpreter":              {"#!/usr", system, "/usr is not an executable file"},
+		"a missing interpreter":                {"#!/up1x-none", system, "no such file"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
