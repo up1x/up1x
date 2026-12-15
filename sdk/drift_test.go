@@ -162,3 +162,36 @@ func TestProtocolExamplesDecodeIntoSDKTypes(t *testing.T) {
 		}
 	}
 }
+
+// afterPackage returns what file holds after its package clause.
+func afterPackage(t *testing.T, file string) string {
+	t.Helper()
+	data, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, rest, ok := strings.Cut("\n"+string(data), "\npackage ")
+	if !ok {
+		t.Fatalf("%s has no package clause", file)
+	}
+	_, rest, _ = strings.Cut(rest, "\n")
+	return rest
+}
+
+func TestTheReadingOfScriptsIsThatOfTheKernel(t *testing.T) {
+	if afterPackage(t, "shebang.go") != afterPackage(t, "../kernel/internal/shebang/read.go") {
+		t.Error("shebang.go differs from kernel/internal/shebang/read.go past the package clause; copy it again")
+	}
+}
+
+func TestTheCheckOfProgramsIsThatOfTheKernel(t *testing.T) {
+	kernel := strings.NewReplacer(
+		"\n\n\t\"github.com/up1x/up1x/kernel/internal/fileowner\"\n\t\"github.com/up1x/up1x/kernel/internal/shebang\"\n)", "\n)",
+		"fileowner.UID(", "fileUID(",
+		"shebang.Read(", "readShebang(",
+		"shebang.MaxScripts", "maxScripts",
+	).Replace(afterPackage(t, "../kernel/sudoers/program.go"))
+	if afterPackage(t, "program.go") != kernel {
+		t.Error("program.go differs from kernel/sudoers/program.go past the package clause, but for the names of the packages of the kernel; copy it again")
+	}
+}

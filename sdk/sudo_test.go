@@ -24,7 +24,8 @@ import (
 // Before it asks, it writes a lot with the file noisy, and with the file
 // helper it waits for a child that is not the program, as for a slow check
 // of who the user is. With the file die it is killed once it has read the
-// password.
+// password. With the file nokill it refuses /bin/kill, as sudoers does
+// that lets the user run only some programs.
 const fakeSudo = `#!/bin/sh
 dir=${0%/*}
 printf '%s\n' "$@" >>"$dir/args"
@@ -36,7 +37,10 @@ while [ $# -gt 0 ]; do
 	*) shift ;;
 	esac
 done
-case $1 in /bin/kill) exec "$@" ;; esac
+case $1 in /bin/kill)
+	[ -e "$dir/nokill" ] && { echo "Sorry, user $(id -un) is not allowed to execute '$*' as root on host." >&2; exit 1; }
+	exec "$@" ;;
+esac
 [ -e "$dir/helper" ] && sleep 4
 tries=0
 while [ ! -e "$dir/nopasswd" ]; do
@@ -449,6 +453,45 @@ func TestOnlyTheGroupOfTheRunIsKilledAsRoot(t *testing.T) {
 			}
 			if said := strings.Contains(o.stderr, "was not killed as root"); said == tt.kills {
 				t.Errorf("log = %q, want it to say so only when nothing was killed", o.stderr)
+			}
+		})
+	}
+}
+
+func TestTheLogSaysWhyAProgramWasNotKilledAsRoot(t *testing.T) {
+	for name, tt := range map[string]struct {
+		files []string
+		why   string
+	}{
+		"sudoers allows no kill": {[]string{"fork", "nokill"}, "sudoers does not let the user run /bin/kill as root"},
+		"no password":            {[]string{"fork", "nopasswd"}, "sudo asked for no password, which kill through sudo would need"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			// The program lets go of the output of sudo, so that sudo is seen
+			// to end, and it is left alone in its group, as it would be as
+			// root.
+			running := filepath.Join(t.TempDir(), "running")
+			w := newSudoWorldOn(t, quickSystem(false), SudoCommand{Argv: []string{
+				"sh", "-c", `trap '' TERM; exec >/dev/null 2>&1 </dev/null; touch "$0"; while :; do sleep 0.1; done`, running,
+			}}, tt.files...)
+			go func() {
+				for _, err := os.Stat(running); err != nil; _, err = os.Stat(running) {
+					if t.Context().Err() != nil {
+						return
+					}
+					time.Sleep(50 * time.Millisecond)
+				}
+				w.k.send(`{"jsonrpc":"2.0","method":"action/cancel","params":{"runToken":"tok","reason":"stop"}}`)
+			}()
+			o := w.invoke()
+			_, after, _ := strings.Cut(o.stderr, "its process group is ")
+			// The program goes on, as it would as root; the test ends it.
+			var pgid int
+			if _, err := fmt.Sscanf(after, "%d", &pgid); err == nil && pgid > 0 {
+				_ = syscall.Kill(-pgid, syscall.SIGKILL)
+			}
+			if o.reason != ReasonCancelled || !strings.Contains(o.stderr, "did not end when it was stopped") || !strings.Contains(o.stderr, tt.why) {
+				t.Errorf("outcome = %+v, want the log to say %q", o, tt.why)
 			}
 		})
 	}

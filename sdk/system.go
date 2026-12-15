@@ -40,7 +40,9 @@ func SystemPath() string {
 // or others, except a folder with the sticky bit, nor by an entry of an
 // access control list on macOS. A file of that name that someone else can
 // change is passed over, since whoever can change it would get what up1x
-// gives it. Without one, the error says why for each folder passed over.
+// gives it. So is a script whose interpreter someone else can change, or,
+// when that is env, the program env finds in SystemPath. Without one, the
+// error says why for each folder passed over.
 func SystemProgram(name string) (string, error) {
 	_, resolved, err := findSystem(name)
 	return resolved, err
@@ -69,8 +71,13 @@ func findSystem(name string) (p, resolved string, err error) {
 
 // rootOnly returns the real path of the file p leads to, when it is an
 // executable file and only root can change it, every folder and link on
-// the way, and the folders above each.
-func rootOnly(p string) (string, error) {
+// the way, and the folders above each, nor, when it is a script, its
+// interpreter, as rootOnlyInterpreter says.
+func rootOnly(p string) (string, error) { return rootOnlyScripts(p, 0) }
+
+// rootOnlyScripts is rootOnly for a program that scripts scripts lead to,
+// each naming the next as its interpreter.
+func rootOnlyScripts(p string, scripts int) (string, error) {
 	resolved, info, err := resolveRootOnly(p, rootOwned)
 	if err != nil {
 		return "", err
@@ -78,7 +85,57 @@ func rootOnly(p string) (string, error) {
 	if !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
 		return "", fmt.Errorf("%s is not an executable file", resolved)
 	}
+	if err := rootOnlyInterpreter(resolved, scripts); err != nil {
+		return "", err
+	}
 	return resolved, nil
+}
+
+// rootOnlyInterpreter returns an error unless only root can change the
+// interpreter that file names when it is a script, which runs as the
+// script does, nor, when that is env, the program that env finds in
+// SystemPath, as rootOnly says, up to maxScripts scripts deep. Its errors
+// never say that a file does not exist, so that the program is passed over
+// with why, as one that someone else can change is.
+func rootOnlyInterpreter(file string, scripts int) error {
+	interp, arg, err := readShebang(file)
+	switch {
+	case errors.Is(err, fs.ErrPermission) && os.Geteuid() != 0:
+		// A program that may be run but not read, such as the sudo of
+		// macOS, mode 4111, is taken as it is: what it holds cannot be
+		// told, and only root made it so.
+		return nil
+	case err != nil:
+		return fmt.Errorf("cannot tell whether %s is a script, and which interpreter it starts: %v", file, err) //nolint:errorlint // never read as a program that does not exist
+	case interp == "":
+		return nil
+	case scripts == maxScripts:
+		return fmt.Errorf("%s leads through more than %d scripts to its interpreter", file, maxScripts)
+	case !filepath.IsAbs(interp):
+		return fmt.Errorf("the script %s names its interpreter %q without an absolute path", file, interp)
+	}
+	if _, err := rootOnlyScripts(interp, scripts+1); err != nil {
+		return fmt.Errorf("the interpreter of the script %s: %v", file, err) //nolint:errorlint // never read as a program that does not exist
+	}
+	if filepath.Base(interp) != "env" {
+		return nil
+	}
+	p, passed, err := envProgram(arg, SystemPath())
+	for _, q := range passed {
+		if err == nil {
+			// What env passes over now must not become what it runs.
+			if _, _, werr := resolveRootOnly(q, rootOwned); werr != nil {
+				err = fmt.Errorf("%s, which env passes over as no executable file: %v", q, werr) //nolint:errorlint // never read as a program that does not exist
+			}
+		}
+	}
+	if err == nil {
+		_, err = rootOnlyScripts(p, scripts+1)
+	}
+	if err != nil {
+		return fmt.Errorf("the program that the script %s starts through %s: %v", file, interp, err) //nolint:errorlint // never read as a program that does not exist
+	}
+	return nil
 }
 
 // resolveRootOnly follows p, an absolute path, one name at a time from /,
@@ -174,6 +231,15 @@ func rootOwned(p string, info fs.FileInfo) error {
 		return fmt.Errorf("%s, mode %04o, may be written by group or others", p, info.Mode().Perm())
 	}
 	return aclGrants(p)
+}
+
+// fileUID returns the user who owns the file described by info.
+func fileUID(info fs.FileInfo) (int64, bool) {
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return 0, false
+	}
+	return int64(st.Uid), true
 }
 
 // rootEnv returns what a program that runs as root without sudo gets in

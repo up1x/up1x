@@ -28,9 +28,36 @@ A kernel that runs as root checks, before it starts a program:
   symbolic link resolved, and every folder from it up to `/`, belong to
   root, and none may be written by group or others, except a folder with
   the sticky bit, such as `/tmp`, nor, on macOS, has an entry of an access
-  control list that allows anything. The program then starts by that real
-  path. Otherwise nothing starts, and a Run that needs the plugin fails
-  with `PluginNotStarted`;
+  control list that allows anything: so a folder that its group may
+  write is refused, such as a `/usr/local` with mode `2775` and group
+  `staff`, as on some Debian systems. The program then starts by that
+  real path. When the program runs as root, as that of the instance that keeps
+  root does, and it is a script, whose first line starts with `#!`, the same
+  holds for its interpreter, which runs as the script does, followed one
+  name at a time from `/`, as the system opens it by the path the script
+  names; when that interpreter is `env`, the same holds for the program
+  that `env` runs, the first file of that name in the folders of the
+  `PATH` of the plugin ([Environment](#environment)) that `env` can
+  execute, as `execvp` finds it: a regular file, once symbolic links are
+  followed, with at least one execute bit. What `env` passes over before
+  it, such as a folder, a file without an execute bit or a link that
+  leads nowhere, must also be one that only root can change, as it may
+  come to be what `env` runs. An absolute path given to `env` is taken as
+  it is. `env` may be given the name or absolute path of a
+  program alone, or `-S` (`--split-string=`) and a string, which is split
+  at spaces and tabs, as `env` splits it, and whose first word that is
+  neither an option nor `NAME=value` names the program, as in
+  `#!/usr/bin/env -S python3 -u`. Any other option of `env`, such as `-i`
+  or `-u`, is refused, and so is `PATH=value`, with `-S` or without, as
+  `env` would look for the program in that `PATH`, and a string of `-S` with quotes, a
+  backslash, `$`, a control byte other than a space or a tab, such as
+  `\r`, `\v` or `\f`, at which `env` splits too, or a byte beyond ASCII,
+  which `env` would read otherwise than as split here,
+  and so are more than 4 scripts, one the interpreter of the next, as
+  Linux allows. The interpreter of a program that runs as `runAs` is not
+  checked, as it runs as `runAs` too.
+  Otherwise nothing starts, and a Run that needs the plugin fails with
+  `PluginNotStarted`;
 - for a program that runs as `runAs`, that `runAs` is a user other than
   root whose primary group is not root, and that the program, its `HOME`
   and its `TMPDIR`, and every folder above them, let `runAs` execute or
@@ -59,6 +86,9 @@ A plugin without the permission `host-env` gets only:
 | `TMPDIR` | `tmp` in that folder |
 | `LANG` | the `LANG` the kernel recorded, or `C.UTF-8` |
 
+In a kernel that runs as root, that `PATH` holds only those of its folders
+that only root can change, as for the instance that keeps root below.
+
 A plugin with `host-env` gets, in addition, the variables that `env.allow`
 of the user's configuration names, then `HOME` and `USER` of the user and
 the `PATH` of the user's login shell, as the kernel recorded them when it
@@ -68,11 +98,23 @@ each Run the plugin serves (`status.forwardedEnv`, see
 
 A plugin that runs as `runAs` cannot reach the folders of the kernel. Its
 `HOME` and `TMPDIR` are `home` and `tmp`, which `runAs` owns, in a folder
-of its own that root keeps with mode `0711`, made in the temporary folder
-of the kernel when the program starts and removed with all it holds when
-the program exits. With `host-env` it keeps that `HOME` and `TMPDIR`, and
-its `USER` is the name of `runAs`, even when `env.allow` names `HOME`,
-`TMPDIR` or `USER`; none of them is recorded as forwarded.
+of its own that root keeps with mode `0711`, made when the program starts
+and removed with all it holds when the program exits. It is made in the
+temporary folder of the kernel, or else in `/tmp`, the first that only
+root may change, as for the program above, so that no other user can put
+a folder of their own in its place, as the user whose `TMPDIR` `sudo -E`
+keeps could; when neither is, the program never runs, and a Run that
+needs the plugin fails with `PluginNotStarted`, with a message that names
+each folder and why. With `host-env` it keeps that `HOME` and `TMPDIR`, its
+`USER` is the name of `runAs`, and its `PATH` is that of the instance that
+keeps root below, never the `PATH` of the user's login shell, even when
+`env.allow` names `HOME`, `TMPDIR`, `USER` or `PATH`; none of them is
+recorded as forwarded. So a program that it runs by name, such as that of
+an action with `privilege: user`, is found only in folders that only root
+can change, never in a folder of the user that `runAs` can reach, such as
+`~/bin`. `spec.env` of a Command may still set `PATH`, as it is part of
+the digest that the approval of the Run holds for
+([`runs.md`](runs.md#privilege)).
 
 The instance that keeps root in a kernel that runs as root gets, with
 `host-env`, neither the `HOME` and `USER` of the user nor the `PATH` of the
@@ -84,7 +126,9 @@ can change on this machine, as the instance starts, and its `TMPDIR` stays
 `tmp` in its folder of state, even when `env.allow` names them; none of
 them is recorded as forwarded. A folder left out of `PATH` is left out
 without a word, such as a `/usr/local/bin` that Homebrew gave to the user
-on macOS: a program there is not found by name. That folder of state,
+on macOS, or one under a `/usr/local` that its group may write, as with
+mode `2775` and group `staff` on some Debian systems: a program there is
+not found by name. That folder of state,
 `root/home` and `root/tmp` in the folder of the plugin, is made one step at
 a time: the folder of state of the kernel and every folder above it, and
 every step, must be ones that only root may change, as for the program
@@ -119,7 +163,13 @@ have `privilege: root`, whose `action/invoke` carries `privilege`
    anything. The path is followed one name at a time, as the system
    opens it, so a `..` after a link leads to the folder above where the
    link leads. One that someone else can change is passed over, and the
-   plugin runs the real path of the one it takes. A `/usr/local/bin` that
+   plugin runs the real path of the one it takes. So is a script whose
+   interpreter someone else can change, checked in the same way, or, when
+   that is `env`, whose program `env` finds first in those of these
+   folders that only root can change, up to 4 scripts deep, as for a
+   kernel that runs as root in [Starting a program](#starting-a-program).
+   A program that the user may run but not read, such as the sudo of
+   macOS, mode `4111`, is taken as it is, as what it holds cannot be told. A `/usr/local/bin` that
    Homebrew gave to the user on macOS is so passed over; when no sudo is
    left, `SudoNotFound` names each folder passed over and why. `-k` keeps sudo from using or
    filling its own cache of credentials, so that the cache of the kernel
@@ -152,6 +202,28 @@ The program is given to sudo by its absolute path, so that a rule of sudoers
 can name it. With `action/privilegedArgv`
 ([`protocol/`](protocol/README.md#actionprivilegedargv)) the plugin tells
 the kernel, outside a Run, what that program and its arguments are.
+
+A program named without a path is looked for in the `PATH` of the user's
+login shell ([Environment](#environment)), in its order, and the first one
+found that the user cannot change is taken: one that the user can change
+is passed over, as `up1x doctor --sudoers` refuses it
+([`cli.md`](cli.md#sudoers)), since any program of the user could have put
+it there, as in a `~/bin` before `/usr/bin`. The user can change it when
+the file, a folder from it up to `/`, a symbolic link on the way, or what
+the link leads to belongs to them or lets them write. A script is passed
+over too when the user can change its interpreter, checked the same way,
+when it finds its interpreter through `env`, or when it names one without
+an absolute path. The Go SDK checks this with `sdk.CheckProgram`. When
+every one found is passed over, the Run fails with `StartFailed` before
+sudo is started, so no password is sent; the message names each one
+passed over and why, and asks for the absolute path of the program or for
+it to be installed in a folder that only root can change. One that is in no folder of that
+`PATH`, such as a program of `/usr/sbin`, is given to sudo by its name,
+and sudo looks for it. `action/privilegedArgv` answers with the same
+path, or with that message, so that the rule of `up1x doctor --sudoers`
+names what a Run runs. A program named with a path is given as it is,
+and one named without a path keeps its name for a plugin that runs as
+root, as below.
 
 A plugin that runs as root itself, as the instance that keeps root in a
 kernel that runs as root does, runs the program without sudo, with the
@@ -193,7 +265,12 @@ or times out, the plugin sends SIGTERM to sudo, which passes it on; after
 was given a password. It does so only when a process that it saw in the
 group before, by PID and start time, is still there, so that the group is
 surely that of the Run. Otherwise, and without a password, a program that
-ignores SIGTERM goes on, and the log of the Run says so. All this takes
+ignores SIGTERM goes on, and the log of the Run says so. It kills through
+`sudo -- /bin/kill`, with the password that sudo asked for when it ran the
+program, so it kills nothing when sudo asked for none, as under a rule
+with `NOPASSWD`, nor when sudoers does not let the user run `/bin/kill` as
+root, as when it lets the user run only some programs. The log then says
+which of these it was, with the process group that goes on. All this takes
 at most 7s, each look at the processes bounded to half a second, so that the plugin answers before the kernel kills it, 10s
 after `action/cancel`. When the kernel kills a plugin that still runs a
 Run with privilege root, its program may go on, as only root can stop

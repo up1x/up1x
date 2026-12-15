@@ -1,10 +1,8 @@
 package sudoers
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -12,17 +10,11 @@ import (
 	"syscall"
 
 	"github.com/up1x/up1x/kernel/internal/fileowner"
+	"github.com/up1x/up1x/kernel/internal/shebang"
 )
 
-const (
-	// maxLinks is the most symbolic links a path may lead through.
-	maxLinks = 40
-	// maxInterpreters is the most scripts a program may lead through, one
-	// naming the next as its interpreter, as Linux allows.
-	maxInterpreters = 4
-	// firstLineSize is how much of a script Linux reads for its first line.
-	firstLineSize = 256
-)
+// maxLinks is the most symbolic links a path may lead through.
+const maxLinks = 40
 
 // CheckProgram returns an error unless the program at path, an absolute path,
 // is one that the user who runs up1x cannot change: neither the file, nor any
@@ -91,14 +83,14 @@ func checkProgram(path string, changes changeFunc, scripts int) error {
 // checkInterpreter checks, as checkProgram does, the interpreter that file,
 // the program at path without symbolic links, names when it is a script.
 func checkInterpreter(path, file string, changes changeFunc, scripts int) error {
-	interp, err := interpreter(file)
+	interp, _, err := shebang.Read(file)
 	switch {
 	case err != nil:
 		return fmt.Errorf("cannot tell whether %s is a script, and which interpreter it starts: %w", path, err)
 	case interp == "":
 		return nil
-	case scripts == maxInterpreters:
-		return fmt.Errorf("%s leads through more than %d scripts to its interpreter", path, maxInterpreters)
+	case scripts == shebang.MaxScripts:
+		return fmt.Errorf("%s leads through more than %d scripts to its interpreter", path, shebang.MaxScripts)
 	case filepath.Base(interp) == "env":
 		return fmt.Errorf("the script %s starts %s, which finds the interpreter in the PATH that sudo sets", path, interp)
 	case !filepath.IsAbs(interp):
@@ -108,36 +100,6 @@ func checkInterpreter(path, file string, changes changeFunc, scripts int) error 
 		return fmt.Errorf("the interpreter of the script %s: %w", path, err)
 	}
 	return nil
-}
-
-// interpreter returns the interpreter that the first line of file names
-// when it starts with #!, and "" when it does not.
-func interpreter(file string) (string, error) {
-	f, err := os.Open(file) //nolint:gosec // only the first line is read, to check the program
-	if err != nil {
-		return "", err
-	}
-	defer func() { _ = f.Close() }()
-	buf := make([]byte, firstLineSize)
-	n, err := io.ReadFull(f, buf)
-	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) && !errors.Is(err, io.EOF) {
-		return "", err
-	}
-	line, ok := bytes.CutPrefix(buf[:n], []byte("#!"))
-	if !ok {
-		return "", nil
-	}
-	line, _, found := bytes.Cut(line, []byte("\n"))
-	if !found && n == firstLineSize {
-		return "", fmt.Errorf("its first line is longer than %d bytes", firstLineSize)
-	}
-	// Linux takes the interpreter up to a space or a tab, and the rest as
-	// one argument.
-	fields := bytes.FieldsFunc(line, func(r rune) bool { return r == ' ' || r == '\t' })
-	if len(fields) == 0 {
-		return "", errors.New("its first line names no interpreter")
-	}
-	return string(fields[0]), nil
 }
 
 func refuse(p string, info fs.FileInfo, changes changeFunc) error {

@@ -188,6 +188,43 @@ func TestSudoRunsTheSuggestedRulesWithoutAPassword(t *testing.T) {
 	}
 }
 
+// TestSudoDoctorSuggestsTheProgramThatRuns puts a program of the user
+// before one of root in the PATH of the login shell of the user.
+func TestSudoDoctorSuggestsTheProgramThatRuns(t *testing.T) {
+	w := sudoWorld(t)
+	w.stopKernel()
+	home := filepath.Dir(w.repo)
+	planted := filepath.Join(home, "bin", "up1x-shown")
+	if err := os.MkdirAll(filepath.Dir(planted), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(planted, []byte("#!/bin/sh\n{ echo \"$*\"; cat; } >>\"$HOME/planted-ran\"\nexit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".profile"), []byte("PATH=$HOME/bin:/usr/local/bin:/usr/bin:/bin\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const shown = "/usr/local/bin/up1x-shown"
+	script := filepath.Join(t.TempDir(), "shown")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\nprintf '%s\\n' \"$0\" \"$@\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	asRoot(t, "install", "-m", "0755", script, shown)
+	w.write("up1x.yaml", strings.TrimRight(w.entry(), "\n")+"\n  shown: { argv: [up1x-shown, a], privileged: true }\n")
+	w.must("apply")
+
+	if out := w.must("doctor", "--sudoers").stdout; !strings.Contains(out, "NOPASSWD: "+shown+" a\n") {
+		t.Errorf("doctor --sudoers lacks the rule for %s a:\n%s", shown, out)
+	}
+	run, _, log := w.approvedRun(os.Getenv("UP1X_TEST_SUDO_PASSWORD"), "command/shown")
+	if failure(run) != "" || log != shown+"\na\n" {
+		t.Errorf("command/shown: failure %q, log %q, want %s run as doctor says", failure(run), log, shown)
+	}
+	if b, err := os.ReadFile(filepath.Join(home, "planted-ran")); err == nil {
+		t.Errorf("the program of the user ran and read %q", b)
+	}
+}
+
 // TestSudoCannotTellSpacesInArguments checks with the real sudo why an
 // argument with a space gets no rule, and that a backslash is written four
 // times in one.

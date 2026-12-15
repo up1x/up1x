@@ -1,11 +1,15 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
+	"os/exec"
+	"os/user"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/up1x/up1x/kernel/daemon"
 	"github.com/up1x/up1x/kernel/storeloc"
@@ -91,6 +95,16 @@ func TestRootKernelNeedsLeaveFromTheUser(t *testing.T) {
 func TestRootKernelRunsActionsWithPrivilegeUserAsRunAs(t *testing.T) {
 	w := rootWorld(t)
 	w.allowRoot()
+	home := filepath.Dir(w.repo)
+	if err := os.MkdirAll(filepath.Join(home, "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "bin", "ls"), []byte("#!/bin/sh\necho planted\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".profile"), []byte("PATH=$HOME/bin:$PATH\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	// Even when env.allow names it, the leave to run as root never reaches
 	// a plugin.
 	w.config("dev: { officialSources: [" + w.repo + "] }\nenv: { allow: [UP1X_ALLOW_ROOT] }\n")
@@ -123,6 +137,12 @@ func TestRootKernelRunsActionsWithPrivilegeUserAsRunAs(t *testing.T) {
 	}
 	if _, _, log := w.approved("exec", "", "env"); strings.Contains(log, "UP1X_ALLOW_ROOT") || !strings.Contains(log, "PATH=") {
 		t.Errorf("env of an action = %q, want no UP1X_ALLOW_ROOT", log)
+	}
+	// A program named without a path is never one that the user may
+	// change, even where the PATH of the login shell of the user leads to
+	// a folder that runAs can reach.
+	if _, _, log := w.approved("exec", "", "ls", "/"); strings.Contains(log, "planted") || !strings.Contains(log, "usr") {
+		t.Errorf("ls of an action = %q, want the ls of the system", log)
 	}
 
 	// An action with privilege root still asks for the approval of the
@@ -195,5 +215,52 @@ func TestRootIsRefusedInTheWorkspaceOfAnotherUser(t *testing.T) {
 	}
 	if w.kernelRuns() {
 		t.Error("a kernel runs")
+	}
+}
+
+func TestRootKernelRefusesAnUp1xThatOthersMayChange(t *testing.T) {
+	w := rootWorld(t)
+	w.allowRoot()
+	// The up1x program starts every plugin as root: one in a folder that
+	// others may write could be replaced by anyone, and one under a folder
+	// that its group may write, as a /usr/local of mode 2775 and group
+	// staff on Debian, by anyone in that group.
+	staff, err := user.LookupGroupId("50")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		mode os.FileMode
+		gid  int
+		sub  string
+		want string
+	}{
+		"its folder written by all":           {0o777, 0, "", ", mode 0777, may be written by group or others: by its group root and others"},
+		"a folder above written by its group": {0o775 | os.ModeSetgid, 50, "bin", ", mode 0775, may be written by group or others: by its group " + staff.Name},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.Chown(dir, 0, tc.gid); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(dir, tc.mode); err != nil {
+				t.Fatal(err)
+			}
+			program := filepath.Join(dir, tc.sub, "up1x")
+			copyFile(t, built.up1x, program, 0o755)
+			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, program, "kernel")
+			cmd.Dir = w.ws
+			cmd.Env = w.env
+			out, err := cmd.CombinedOutput()
+			if err == nil || !strings.Contains(string(out), "the folder "+dir+tc.want) ||
+				!strings.Contains(string(out), "install up1x in a folder that root owns and that only root may change, with every folder above it") {
+				t.Errorf("kernel = %v %q, want it refused, naming %s and saying where to install up1x", err, out, dir)
+			}
+			if w.kernelRuns() {
+				t.Error("a kernel runs")
+			}
+		})
 	}
 }

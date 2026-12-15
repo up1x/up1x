@@ -607,7 +607,7 @@ func TestDoctorSuggestsRulesForCommandsWithFixedArguments(t *testing.T) {
 	_, rest, _ := strings.Cut(out, "\n# These need the password:\n")
 	for _, reason := range []string{
 		"# host/local exec-root: its program and arguments come from each Run\n",
-		"# command/mine run: the user can change ",
+		"# command/mine run: up1x-my-tool is in the PATH of the user only where the user can change what would run as root: ",
 		"# command/scripted run: it runs a script, which sudo does not see\n",
 		"# command/asks run: its inputs reach the program as environment variables",
 		"# command/env run: its env passes variables",
@@ -619,7 +619,8 @@ func TestDoctorSuggestsRulesForCommandsWithFixedArguments(t *testing.T) {
 	// What the user can change is a folder that holds the program: the
 	// first from /, as the folders come before the program itself. Those
 	// of the temporary folder of the test may come before bin.
-	_, changed, _ := strings.Cut(rest, "# command/mine run: the user can change ")
+	_, changed, _ := strings.Cut(rest, "# command/mine run: ")
+	_, changed, _ = strings.Cut(changed, "(the user can change ")
 	changed, _, _ = strings.Cut(changed, ",")
 	if want := firstChangeable(t, filepath.Join(home, "bin")); changed != want {
 		t.Errorf("command/mine: the user can change %q, want %s", changed, want)

@@ -50,7 +50,10 @@ func commandArgv(_ context.Context, o sdk.Object) ([]string, string) {
 	if len(argv) == 0 {
 		return nil, "it names no program"
 	}
-	path := programPath(argv[0], "")
+	path, err := programPath(argv[0], "")
+	if err != nil {
+		return nil, err.Error()
+	}
 	if !filepath.IsAbs(path) {
 		if strings.ContainsRune(argv[0], filepath.Separator) {
 			return nil, "the path of its program, " + argv[0] + ", is relative to the folder it runs in; write an absolute path"

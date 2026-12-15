@@ -59,41 +59,9 @@ func TestRootKernelRunsPluginsAsRunAs(t *testing.T) {
 		"HOME": "/home/budi", "TMPDIR": "/home/budi/tmp", "USER": "budi", "PATH": "/home/budi/bin", "FOO": "bar",
 	}}
 	e := rootEnv(t, envOptions{runAs: "nobody", perms: []string{plugin.PermissionPrivileged, plugin.PermissionHostEnv}, host: host})
-	i := e.get()
-	st := status(t, i)
-	want := map[string]string{"Uid": "65534 65534 65534 65534", "Gid": "65534 65534 65534 65534", "Groups": "", "CapPrm": "0000000000000000", "CapEff": "0000000000000000", "CapAmb": "0000000000000000", "NoNewPrivs": "1"}
-	for k, v := range want {
-		if st[k] != v {
-			t.Errorf("%s = %q, want %q", k, st[k], v)
-		}
-	}
-	env := envOf(t, i)
-	home, _ := env["HOME"].(string)
-	tmp, _ := env["TMPDIR"].(string)
-	if env["USER"] != "nobody" || env["PATH"] != "/home/budi/bin:/usr/bin:/bin" || env["FOO"] != "bar" ||
-		filepath.Dir(home) != filepath.Dir(tmp) || filepath.Base(home) != "home" || filepath.Base(tmp) != "tmp" {
-		t.Errorf("env = %v, want the PATH and FOO of the user, USER nobody and a HOME and TMPDIR of its own", env)
-	}
-	if f := i.Process().Forwarded; strings.Join(f, ",") != "FOO,PATH" {
-		t.Errorf("forwarded = %v, want FOO and PATH only", f)
-	}
-	// Root keeps the folder of the instance, which nobody may only pass
-	// through, and nobody owns its HOME and TMPDIR.
-	for p, want := range map[string]struct {
-		uid  uint32
-		mode os.FileMode
-	}{filepath.Dir(home): {0, 0o711}, home: {65534, 0o700}, tmp: {65534, 0o700}} {
-		info, err := os.Stat(p)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if uid := info.Sys().(*syscall.Stat_t).Uid; uid != want.uid || info.Mode().Perm() != want.mode {
-			t.Errorf("%s: owner %d, mode %04o, want %d and %04o", p, uid, info.Mode().Perm(), want.uid, want.mode)
-		}
-	}
-
-	// A folder of the PATH of root that others may write is left out:
-	// /run/wrappers/bin, where it is not there already.
+	// A folder of the PATH of root that others may write is left out of the
+	// PATH of both instances: /run/wrappers/bin, where it is not there
+	// already.
 	open := ""
 	if _, err := os.Lstat("/run/wrappers/bin"); errors.Is(err, os.ErrNotExist) {
 		open = "/run/wrappers/bin"
@@ -110,6 +78,41 @@ func TestRootKernelRunsPluginsAsRunAs(t *testing.T) {
 		}
 	}
 	wantPath := strings.Join(rootDirs, ":")
+	i := e.get()
+	st := status(t, i)
+	want := map[string]string{"Uid": "65534 65534 65534 65534", "Gid": "65534 65534 65534 65534", "Groups": "", "CapPrm": "0000000000000000", "CapEff": "0000000000000000", "CapAmb": "0000000000000000", "NoNewPrivs": "1"}
+	for k, v := range want {
+		if st[k] != v {
+			t.Errorf("%s = %q, want %q", k, st[k], v)
+		}
+	}
+	env := envOf(t, i)
+	home, _ := env["HOME"].(string)
+	tmp, _ := env["TMPDIR"].(string)
+	// Its PATH is that of root, never one of the user, which would find
+	// programs that the user may change, such as ~/bin/ls.
+	if env["USER"] != "nobody" || env["PATH"] != wantPath || env["FOO"] != "bar" ||
+		filepath.Dir(home) != filepath.Dir(tmp) || filepath.Base(home) != "home" || filepath.Base(tmp) != "tmp" {
+		t.Errorf("env = %v, want the PATH %s of root, FOO of the user, USER nobody and a HOME and TMPDIR of its own", env, wantPath)
+	}
+	if f := i.Process().Forwarded; strings.Join(f, ",") != "FOO" {
+		t.Errorf("forwarded = %v, want FOO only", f)
+	}
+	// Root keeps the folder of the instance, which nobody may only pass
+	// through, and nobody owns its HOME and TMPDIR.
+	for p, want := range map[string]struct {
+		uid  uint32
+		mode os.FileMode
+	}{filepath.Dir(home): {0, 0o711}, home: {65534, 0o700}, tmp: {65534, 0o700}} {
+		info, err := os.Stat(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if uid := info.Sys().(*syscall.Stat_t).Uid; uid != want.uid || info.Mode().Perm() != want.mode {
+			t.Errorf("%s: owner %d, mode %04o, want %d and %04o", p, uid, info.Mode().Perm(), want.uid, want.mode)
+		}
+	}
+
 	root, err := e.m.GetRoot(t.Context(), "widgets")
 	if err != nil {
 		t.Fatal(err)
@@ -175,6 +178,11 @@ func TestRootKernelDropsRootEvenWithoutPrivileged(t *testing.T) {
 	if st := status(t, e.get()); st["Uid"] != "65534 65534 65534 65534" || st["NoNewPrivs"] != "1" {
 		t.Errorf("Uid %q, NoNewPrivs %q", st["Uid"], st["NoNewPrivs"])
 	}
+	// Without host-env, its PATH is the folders of the system that only
+	// root can change.
+	if env := envOf(t, e.get()); env["PATH"] != "/usr/bin:/bin:/usr/sbin:/sbin" {
+		t.Errorf("PATH = %v, want the folders of the system", env["PATH"])
+	}
 	if st := e.status(); st.RestartCount != 0 || st.LastError != "" {
 		t.Errorf("status = %+v, want no fault", st)
 	}
@@ -231,30 +239,33 @@ func TestRootKernelStartsOnlyProgramsThatOnlyRootChanges(t *testing.T) {
 		// change makes the program of e unsafe, or not, and returns the
 		// path the plugin names, and what the error says, if any.
 		change func(t *testing.T, program string) (path, want string)
+		// rootOnly says that only the instance that keeps root is checked
+		// so, as the interpreter of a script runs as the script does.
+		rootOnly bool
 	}{
-		{"program written by its group", func(t *testing.T, p string) (string, string) {
+		{name: "program written by its group", change: func(t *testing.T, p string) (string, string) {
 			chmod(t, p, 0o775)
 			return p, p + ", mode 0775, may be written by group or others"
 		}},
-		{"program written by others", func(t *testing.T, p string) (string, string) {
+		{name: "program written by others", change: func(t *testing.T, p string) (string, string) {
 			chmod(t, p, 0o757)
 			return p, "may be written by group or others"
 		}},
-		{"program of another user", func(t *testing.T, p string) (string, string) {
+		{name: "program of another user", change: func(t *testing.T, p string) (string, string) {
 			if err := os.Chown(p, 65534, 65534); err != nil {
 				t.Fatal(err)
 			}
 			return p, p + " belongs to user 65534, not root"
 		}},
-		{"folder written by others", func(t *testing.T, p string) (string, string) {
+		{name: "folder written by others", change: func(t *testing.T, p string) (string, string) {
 			chmod(t, filepath.Dir(p), 0o777)
 			return p, filepath.Dir(p) + ", mode 0777, may be written by group or others"
 		}},
-		{"sticky folder written by others", func(t *testing.T, p string) (string, string) {
+		{name: "sticky folder written by others", change: func(t *testing.T, p string) (string, string) {
 			chmod(t, filepath.Dir(p), 0o777|os.ModeSticky)
 			return p, ""
 		}},
-		{"link to a safe program", func(t *testing.T, p string) (string, string) {
+		{name: "link to a safe program", change: func(t *testing.T, p string) (string, string) {
 			// The link may be in a folder that others write: the program
 			// starts by its real path.
 			dir := t.TempDir()
@@ -265,7 +276,38 @@ func TestRootKernelStartsOnlyProgramsThatOnlyRootChanges(t *testing.T) {
 			}
 			return link, ""
 		}},
-		{"link to a program in a folder others write", func(t *testing.T, p string) (string, string) {
+		{name: "script with an interpreter of root", change: func(t *testing.T, p string) (string, string) {
+			return rootScript(t, p, "#!/bin/sh\nexec "+p+"\n"), ""
+		}},
+		{name: "script with an interpreter of another user", change: func(t *testing.T, p string) (string, string) {
+			interp := filepath.Join(t.TempDir(), "sh")
+			if err := os.Symlink("/bin/sh", interp); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Lchown(interp, 65534, 65534); err != nil {
+				t.Fatal(err)
+			}
+			s := rootScript(t, p, "#!"+interp+"\nexec "+p+"\n")
+			return s, "the interpreter of the script " + s + ": the symbolic link " + interp + " belongs to user 65534"
+		}, rootOnly: true},
+		{name: "script that env starts a program of another user for", change: func(t *testing.T, p string) (string, string) {
+			found := rootScript(t, "/usr/bin/up1x-probe", "#!/bin/sh\n")
+			t.Cleanup(func() { _ = os.Remove(found) })
+			name := filepath.Base(found)
+			if err := os.Chown(found, 65534, 65534); err != nil {
+				t.Fatal(err)
+			}
+			s := rootScript(t, p, "#!/usr/bin/env "+name+"\n")
+			return s, "the program that the script " + s + " starts through /usr/bin/env: the file " + found + " belongs to user 65534"
+		}, rootOnly: true},
+		{name: "scripts too deep", change: func(t *testing.T, p string) (string, string) {
+			s := p
+			for range 5 {
+				s = rootScript(t, s, "#!"+s+"\n")
+			}
+			return s, "leads through more than 4 scripts"
+		}, rootOnly: true},
+		{name: "link to a program in a folder others write", change: func(t *testing.T, p string) (string, string) {
 			chmod(t, filepath.Dir(p), 0o777)
 			dir := t.TempDir()
 			chmod(t, dir, 0o711)
@@ -281,7 +323,11 @@ func TestRootKernelStartsOnlyProgramsThatOnlyRootChanges(t *testing.T) {
 			e := rootEnv(t, envOptions{runAs: "nobody", perms: []string{plugin.PermissionPrivileged}})
 			var want string
 			e.spec.Program, want = tc.change(t, e.spec.Program)
-			for _, get := range []func(context.Context, string) (*plugin.Instance, error){e.m.Get, e.m.GetRoot} {
+			gets := []func(context.Context, string) (*plugin.Instance, error){e.m.Get, e.m.GetRoot}
+			if tc.rootOnly {
+				gets = gets[1:]
+			}
+			for _, get := range gets {
 				_, err := get(t.Context(), "widgets")
 				if want == "" {
 					if err != nil {
@@ -304,6 +350,45 @@ func TestRootKernelStartsOnlyProgramsThatOnlyRootChanges(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRootKernelChecksTheInterpreterOnlyOfTheInstanceThatKeepsRoot(t *testing.T) {
+	t.Parallel()
+	// A plugin that runs as runAs may have an interpreter that someone else
+	// owns, such as a python3 of the user that env finds: it runs as runAs
+	// too. The instance that keeps root would run it as root.
+	e := rootEnv(t, envOptions{runAs: "nobody", perms: []string{plugin.PermissionPrivileged}})
+	found := rootScript(t, "/usr/bin/up1x-probe", "#!/bin/sh\nexec "+e.spec.Program+"\n")
+	t.Cleanup(func() { _ = os.Remove(found) })
+	if err := os.Chown(found, 65534, 65534); err != nil {
+		t.Fatal(err)
+	}
+	e.spec.Program = rootScript(t, e.spec.Program, "#!/usr/bin/env -S A=1 "+filepath.Base(found)+" -u\n")
+	if st := status(t, e.get()); st["Uid"] != "65534 65534 65534 65534" {
+		t.Errorf("Uid %q, want the plugin to run as nobody", st["Uid"])
+	}
+	_, err := e.m.GetRoot(t.Context(), "widgets")
+	if _, ok := errors.AsType[*plugin.UnsafeProgramError](err); !ok || !strings.Contains(err.Error(), "the file "+found+" belongs to user 65534") {
+		t.Errorf("GetRoot = %v, want an UnsafeProgramError naming %s", err, found)
+	}
+}
+
+// rootScript writes a script of root beside the program next, with content,
+// and returns its path.
+func rootScript(t *testing.T, next, content string) string {
+	t.Helper()
+	f, err := os.CreateTemp(filepath.Dir(next), "script-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(content); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	chmod(t, f.Name(), 0o755)
+	return f.Name()
 }
 
 func TestRootKernelTellsAFailedDropFromAFaultOfThePlugin(t *testing.T) {

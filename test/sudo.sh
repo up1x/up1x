@@ -17,6 +17,9 @@ echo "tester:$password" | chpasswd
 # from the arguments of the sudo above it, then copies its input.
 printf '#!/bin/sh\ntr "\\0" "\\n" </proc/$PPID/cmdline | sed -n 5p | tr -d "\\n" >&2\ncat\n' >/usr/local/bin/print-prompt
 chmod 755 /usr/local/bin/print-prompt
+# A script of root that finds its interpreter in PATH.
+printf '#!/usr/bin/env sh\necho env-script\n' >/usr/local/bin/up1x-env-script
+chmod 755 /usr/local/bin/up1x-env-script
 # The last rule that matches counts: the user may run all with the
 # password, some programs without it, and one not at all.
 cat >/etc/sudoers.d/tester <<'RULES'

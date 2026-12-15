@@ -18,19 +18,15 @@ import (
 // minimalPath is the PATH of a plugin without the host-env permission.
 const minimalPath = "/usr/bin:/bin:/usr/sbin:/sbin"
 
-// ownVars are the variables that a program that runs as the runAs user
-// gets from the kernel alone, whatever env.allow names.
-var ownVars = []string{"HOME", "TMPDIR", "USER"}
-
-// rootPath is the PATH of the instance that keeps root, in place of the
-// PATH of the user, as the policy of sudo sets it, less the folders that
-// someone other than root can change on this machine. /run/wrappers/bin
-// holds the sudo of NixOS.
+// rootPath is the PATH that a kernel that runs as root gives a plugin with
+// the host-env permission, in place of the PATH of the user, as the policy
+// of sudo sets it, less the folders that someone other than root can
+// change on this machine. /run/wrappers/bin holds the sudo of NixOS.
 const rootPath = "/run/wrappers/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
-// rootVars are the variables that the instance that keeps root gets from
-// the kernel alone, whatever env.allow names. Its TMPDIR is its own folder
-// of state, which root owns.
+// rootVars are the variables that a plugin of a kernel that runs as root
+// gets from the kernel alone, whatever env.allow names. Its TMPDIR is a
+// folder of its own.
 var rootVars = []string{"HOME", "PATH", "TMPDIR", "USER"}
 
 // The permissions the Launcher reads.
@@ -185,6 +181,11 @@ func (l *Launcher) checkRoot(p *Program, privileged bool) (*Credential, error) {
 		return nil, fmt.Errorf("start plugin %s as root: %w", p.Plugin, ErrNotPrivileged)
 	}
 	resolved, err := safeProgram(p.Path)
+	if err == nil && p.Root {
+		// The interpreter of a script runs as the script does: as root only
+		// for the instance that keeps root.
+		err = checkInterpreter(resolved, rootProgramPath(*p), 0)
+	}
 	if err != nil {
 		return nil, &UnsafeProgramError{Plugin: p.Plugin, Err: err}
 	}
@@ -302,26 +303,42 @@ func (l *Launcher) stateDirs(p Program, cred *Credential) (home, tmp, cleanup st
 	return home, tmp, "", nil
 }
 
+// rootProgramPath returns the PATH of p in a kernel that runs as root: the
+// folders of rootPath with host-env, else those of minimalPath, that only
+// root can change, so that no program that the user may change is found by
+// name, whichever user p runs as.
+func rootProgramPath(p Program) string {
+	if slices.Contains(p.Permissions, PermissionHostEnv) {
+		return rootOnlyPath(rootPath)
+	}
+	return rootOnlyPath(minimalPath)
+}
+
 // env returns the environment of p, with home and tmp as HOME and
-// TMPDIR, and the names of the variables of the user it forwards. A
-// program that runs as cred keeps its own HOME, which it can use, and gets
-// the name of cred as USER. The instance that keeps root gets, in place of
-// the HOME, USER and PATH of the user, those of root and rootPath, so that
-// what it runs as root reads no file and finds no program of the user.
+// TMPDIR, and the names of the variables of the user it forwards. In a
+// kernel that runs as root, p gets the PATH of rootProgramPath in place of
+// that of the user. A program that runs as cred keeps its own HOME, which
+// it can use, and gets the name of cred as USER. The instance that keeps
+// root gets, in place of the HOME and USER of the user, those of root, so
+// that what it runs as root reads no file of the user.
 func (l *Launcher) env(p Program, home, tmp string, cred *Credential) (env, forwarded []string) {
-	keepsRoot := l.opts.RunAs != "" && cred == nil
+	root := l.opts.RunAs != ""
 	lang := l.opts.Host.Lang
 	if lang == "" {
 		lang = "C.UTF-8"
 	}
 	vars := map[string]string{"PATH": minimalPath, "HOME": home, "TMPDIR": tmp, "LANG": lang}
+	if root {
+		vars["PATH"] = rootProgramPath(p)
+	}
 	if slices.Contains(p.Permissions, PermissionHostEnv) {
 		h := l.opts.Host
 		for _, name := range slices.Sorted(maps.Keys(h.Allowed)) {
-			// A program that runs as cred keeps the folders and the name
-			// that are its own: those of the user are of no use to it. The
-			// instance that keeps root keeps those of root.
-			if cred != nil && slices.Contains(ownVars, name) || keepsRoot && slices.Contains(rootVars, name) {
+			// In a kernel that runs as root, a program keeps the folders,
+			// the name and the PATH that the kernel gives it: those of the
+			// user are of no use to one that runs as cred, and a PATH of
+			// the user would find programs that the user may change.
+			if root && slices.Contains(rootVars, name) {
 				continue
 			}
 			vars[name] = h.Allowed[name]
@@ -330,11 +347,11 @@ func (l *Launcher) env(p Program, home, tmp string, cred *Credential) (env, forw
 		fromUser := map[string]string{"HOME": h.Home, "USER": h.User, "PATH": h.Path}
 		switch {
 		case cred != nil:
-			fromUser = map[string]string{"PATH": h.Path}
-			vars["USER"] = cred.Name
-		case keepsRoot:
 			fromUser = nil
-			vars["USER"], vars["PATH"] = "root", rootOnlyPath(rootPath)
+			vars["USER"] = cred.Name
+		case root:
+			fromUser = nil
+			vars["USER"] = "root"
 			if u, err := user.LookupId("0"); err == nil && u.HomeDir != "" {
 				vars["HOME"] = u.HomeDir
 			}
