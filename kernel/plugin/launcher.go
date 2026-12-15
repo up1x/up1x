@@ -28,8 +28,9 @@ var ownVars = []string{"HOME", "TMPDIR", "USER"}
 const rootPath = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 // rootVars are the variables that the instance that keeps root gets from
-// the kernel alone, whatever env.allow names.
-var rootVars = []string{"HOME", "PATH", "USER"}
+// the kernel alone, whatever env.allow names. Its TMPDIR is its own folder
+// of state, which root owns.
+var rootVars = []string{"HOME", "PATH", "TMPDIR", "USER"}
 
 // The permissions the Launcher reads.
 const (

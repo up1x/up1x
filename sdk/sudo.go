@@ -104,7 +104,8 @@ func realSystem() sudoSystem {
 //
 // In a plugin that runs as root already, the program runs without sudo,
 // with HOME, USER and PATH as sudo would set them: the home of root, root,
-// and SystemPath, where a program without a path is looked for.
+// and SystemPath, where a program without a path is looked for. It has no
+// TMPDIR, as with sudo.
 //
 // When ctx ends, the program is stopped. Only root can kill a program that
 // runs as root: sudo passes SIGTERM on, and what still runs then is killed
@@ -205,8 +206,10 @@ func (s *sudoRun) start(ctx context.Context, c SudoCommand) error {
 			return &Error{Code: CodeInvalidInput, Reason: ReasonStartFailed, Message: "start " + argv[0] + ": " + err.Error()}
 		}
 		argv = append([]string{path}, argv[1:]...)
-		// The last of a name counts, and the variables of the Run follow.
-		base = append(base, rootEnv()...)
+		// sudo keeps no TMPDIR either, so the program uses that of the
+		// system. The last of a name counts, and the variables of the Run
+		// follow.
+		base = append(slices.DeleteFunc(base, func(kv string) bool { return strings.HasPrefix(kv, "TMPDIR=") }), rootEnv()...)
 	} else {
 		path, err := s.sys.sudo()
 		if err != nil {

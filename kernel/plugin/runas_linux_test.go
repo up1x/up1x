@@ -5,7 +5,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -104,12 +103,19 @@ func TestRootKernelRunsPluginsAsRunAs(t *testing.T) {
 	}
 	// It reads no file and finds no program of the user: it has the HOME
 	// and USER of root and a PATH of folders of root, as sudo sets them.
-	if env := envOf(t, root); env["HOME"] != "/root" || env["USER"] != "root" || env["FOO"] != "bar" ||
+	// Its TMPDIR is a folder of its own, which root owns, even when
+	// env.allow names TMPDIR.
+	env = envOf(t, root)
+	rootTmp, _ := env["TMPDIR"].(string)
+	if env["HOME"] != "/root" || env["USER"] != "root" || env["FOO"] != "bar" || rootTmp == "/home/budi/tmp" || filepath.Base(rootTmp) != "tmp" ||
 		env["PATH"] != "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" {
-		t.Errorf("root instance env = %v, want the HOME, USER and PATH of root and FOO of the user", env)
+		t.Errorf("root instance env = %v, want the HOME, USER and PATH of root, a TMPDIR of its own and FOO of the user", env)
 	}
-	if f := root.Process().Forwarded; !slices.Contains(f, "FOO") || slices.ContainsFunc(f, func(n string) bool { return n == "HOME" || n == "USER" || n == "PATH" }) {
-		t.Errorf("root instance forwarded = %v, want FOO and none of HOME, USER and PATH", f)
+	if info, err := os.Stat(rootTmp); err != nil || info.Sys().(*syscall.Stat_t).Uid != 0 {
+		t.Errorf("TMPDIR of the root instance %s: %v, want a folder of root", rootTmp, err)
+	}
+	if f := root.Process().Forwarded; strings.Join(f, ",") != "FOO" {
+		t.Errorf("root instance forwarded = %v, want FOO only", f)
 	}
 
 	// The folder of the instance that ran as nobody goes with it.

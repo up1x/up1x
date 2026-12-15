@@ -78,6 +78,7 @@ The instance that keeps root in a kernel that runs as root gets, with
 user's login shell, as `sudo` with its `secure_path` would not: its `HOME`
 is the home of root in the user database, its `USER` is `root`, and its
 `PATH` is the system folders `/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`,
+and its `TMPDIR` stays `tmp` in its folder of state, which root owns,
 even when `env.allow` names them; none of them is recorded as forwarded.
 The other variables that `env.allow` names reach it as they reach any
 plugin.
@@ -128,7 +129,8 @@ A plugin that runs as root itself, as the instance that keeps root in a
 kernel that runs as root does, runs the program without sudo, with the
 environment that sudo would give it: `HOME` is the home of root, `USER`
 is `root`, and `PATH` the system folders of rule 1, where a program
-named without a path is looked for. The variables of the Run, the inputs,
+named without a path is looked for; it gets no `TMPDIR`, so it uses the
+temporary folder of the system. The variables of the Run, the inputs,
 `spec.env` and what `env.allow` names, follow and may replace them.
 
 | Case | Code | Reason |

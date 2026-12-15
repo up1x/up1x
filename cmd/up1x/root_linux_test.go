@@ -137,9 +137,9 @@ func TestRootKernelRunsActionsWithPrivilegeUserAsRunAs(t *testing.T) {
 	}
 	// It has the HOME, USER and PATH of root, as sudo would set them, never
 	// those of the user, and the variables of the Run.
-	w.write("up1x.yaml", w.entry()+"  rootenv: { argv: [sh, -c, 'echo \"$HOME|$USER|$PATH|$A\"'], env: { A: from-run }, privileged: true }\n")
+	w.write("up1x.yaml", w.entry()+"  rootenv: { argv: [sh, -c, 'echo \"$HOME|$USER|$PATH|$(printenv TMPDIR || echo none)|$A\"'], env: { A: from-run }, privileged: true }\n")
 	w.must("apply")
-	want := "/root|root|/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin|from-run\n"
+	want := "/root|root|/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin|none|from-run\n"
 	if run, _, log := w.approvedRun("", "command/rootenv"); failure(run) != "" || log != want {
 		t.Errorf("root Command: failure %q, log %q, want %q", failure(run), log, want)
 	}

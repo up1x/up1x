@@ -122,7 +122,8 @@ func rootOwned(p string, info fs.FileInfo) error {
 }
 
 // rootEnv returns what a program that runs as root without sudo gets in
-// place of the HOME, USER and PATH of the plugin, as the policy of sudo
+// place of the HOME, USER and PATH of the plugin, whose TMPDIR it does not
+// get, as the policy of sudo
 // would set them: the home of root, root, and SystemPath.
 func rootEnv() []string {
 	env := []string{"USER=root", "PATH=" + SystemPath()}
