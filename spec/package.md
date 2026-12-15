@@ -94,8 +94,8 @@ its line and column, all at once.
   group belongs to one Package, and a kind is declared once in it. The
   group `up1x.dev` belongs to the kernel, and so does the group of each
   Interface the kernel brings ([`interfaces/`](interfaces/)): a Package
-  implements one of them and never declares it, not even from an
-  official source. Other groups that end in `.up1x.dev` are reserved for
+  implements one of them without a dependency on any Package, and never
+  declares it, not even from an official source. Other groups that end in `.up1x.dev` are reserved for
   the official Packages; a local Package under one of the official
   sources of the user configuration may use them, and every command then
   warns of the development mode.

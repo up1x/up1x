@@ -58,18 +58,18 @@ func TestValidKindsOfEveryOwnerAreInstalled(t *testing.T) {
 	files := with(webPackage(), map[string]string{
 		"up1x.yaml":                 workspaceFile("", "web"),
 		"pkgs/web/defs/person.yaml": definition("web.example.com", "Person", "people", "  owner: { data: true }\n  shorthand: people\n"),
-		"pkgs/web/defs/notifier.yaml": definition("web.example.com", "Notifier", "notifiers",
+		"pkgs/web/defs/pager.yaml": definition("web.example.com", "Pager", "pagers",
 			"  abstract: true\n  actions: [{ name: send, description: Sends a message, inputs: { properties: { text: { type: string } } }, traits: "+userTraits+" }]\n"),
 		"pkgs/web/defs/stack.yaml": definition("web.example.com", "Stack", "stacks", "  owner: { compose: true }\n"),
 	})
 	r := mustInstall(t, files)
-	for _, name := range []string{"Person", "Notifier", "Stack", "WebApp"} {
+	for _, name := range []string{"Person", "Pager", "Stack", "WebApp"} {
 		if _, err := r.cat.Kind(name); err != nil {
 			t.Errorf("Kind(%s): %v", name, err)
 		}
 	}
-	if k, _ := r.cat.Kind("Notifier"); k == nil || !k.Abstract() || k.Schema == nil {
-		t.Errorf("Notifier = %+v, want an Interface with a schema", k)
+	if k, _ := r.cat.Kind("Pager"); k == nil || !k.Abstract() || k.Schema == nil {
+		t.Errorf("Pager = %+v, want an Interface with a schema", k)
 	}
 }
 

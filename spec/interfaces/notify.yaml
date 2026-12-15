@@ -1,0 +1,27 @@
+apiVersion: up1x.dev/v1alpha1
+kind: Definition
+metadata: { name: notifiers.notify.up1x.dev }
+spec:
+  abstract: true
+  group: notify.up1x.dev
+  names: { kind: Notifier, plural: notifiers, singular: notifier }
+  versions:
+    - name: v1
+      served: true
+      storage: true
+      schema:
+        status:
+          type: object
+          required: [ready]
+          properties:
+            ready: { type: boolean, description: Whether the object can send a message now. }
+  actions:
+    - name: send
+      description: Sends a message.
+      inputs:
+        type: object
+        required: [text]
+        properties:
+          text: { type: string, description: The text of the message. }
+          level: { enum: [info, warn, error], description: How much the message matters. }
+      traits: { effect: write, reversibility: irreversible, privilege: user }

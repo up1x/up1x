@@ -202,19 +202,13 @@ func TestSchemaAnnotations(t *testing.T) {
 	}
 }
 
-// notifyFiles returns a workspace with the Package notify, which brings the
-// Interface notify.up1x.dev/v1 of the examples, and the Package telegram,
-// whose Definition is implementor.
+// notifyFiles returns a workspace with the Package telegram, whose
+// Definition is implementor of the Interface notify.up1x.dev/v1 that the
+// kernel brings.
 func notifyFiles(t *testing.T, implementor string) map[string]string {
 	t.Helper()
-	iface, err := os.ReadFile("../../spec/examples/definition-interface.json")
-	if err != nil {
-		t.Fatal(err)
-	}
 	return map[string]string{
-		"up1x.yaml":                       workspaceFile("", "notify", "telegram"),
-		"pkgs/notify/up1x-package.yaml":   "package: { name: notify, version: 1.0.0 }\ndefinitions: [\"defs/*.yaml\"]\n",
-		"pkgs/notify/defs/notifier.yaml":  string(iface),
+		"up1x.yaml":                       workspaceFile("", "telegram"),
 		"pkgs/telegram/up1x-package.yaml": pluginPackage("telegram", "1.0.0", "{ kinds: [TelegramChannel], actions: true }", ""),
 		"pkgs/telegram/bin/plugin":        "#!/bin/sh\n",
 		"pkgs/telegram/defs/channel.yaml": implementor,

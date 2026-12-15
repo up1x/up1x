@@ -1,0 +1,24 @@
+apiVersion: up1x.dev/v1alpha1
+kind: Definition
+metadata: { name: connections.connection.up1x.dev }
+spec:
+  abstract: true
+  group: connection.up1x.dev
+  names: { kind: Connection, plural: connections, singular: connection }
+  versions:
+    - name: v1
+      served: true
+      storage: true
+      schema:
+        status:
+          type: object
+          required: [endpoint]
+          properties:
+            endpoint: { type: string, description: "Where the service is reached, such as the base URL of an API." }
+            auth:
+              type: object
+              description: The key of a Secret that holds the credential of the service.
+              required: [secret, key]
+              properties:
+                secret: { type: string, description: The name of the Secret. }
+                key: { type: string, description: The key of the Secret. }
