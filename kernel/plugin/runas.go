@@ -292,7 +292,11 @@ func mayExecute(p, what string, c Credential) error {
 // which c may only pass through; it holds home and tmp, which c owns. The
 // whole folder goes once the program exits.
 func dropDir(c Credential) (dir string, err error) {
-	dir, err = os.MkdirTemp("", "up1x-plugin-")
+	base, err := dropBase()
+	if err != nil {
+		return "", err
+	}
+	dir, err = os.MkdirTemp(base, "up1x-plugin-")
 	if err != nil {
 		return "", err
 	}
@@ -314,6 +318,23 @@ func dropDir(c Credential) (dir string, err error) {
 		}
 	}
 	return dir, nil
+}
+
+// dropBase returns the folder that dropDir makes its folders in: the
+// temporary folder of the kernel, or else /tmp, the first that only root
+// may change, as rootOnlyFolder says, so that no other user can put a
+// folder of their own in place of one, such as the user whose TMPDIR
+// sudo -E keeps.
+func dropBase() (string, error) {
+	var refused []string
+	for _, base := range []string{os.TempDir(), "/tmp"} {
+		err := rootOnlyFolder(base)
+		if err == nil {
+			return base, nil
+		}
+		refused = append(refused, err.Error())
+	}
+	return "", fmt.Errorf("no temporary folder that only root may change, for the HOME and TMPDIR of the instance: %s", strings.Join(refused, "; "))
 }
 
 // rootOnlyPath returns the folders of path, a PATH, that only root can

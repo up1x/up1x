@@ -71,9 +71,14 @@ each Run the plugin serves (`status.forwardedEnv`, see
 
 A plugin that runs as `runAs` cannot reach the folders of the kernel. Its
 `HOME` and `TMPDIR` are `home` and `tmp`, which `runAs` owns, in a folder
-of its own that root keeps with mode `0711`, made in the temporary folder
-of the kernel when the program starts and removed with all it holds when
-the program exits. With `host-env` it keeps that `HOME` and `TMPDIR`, its
+of its own that root keeps with mode `0711`, made when the program starts
+and removed with all it holds when the program exits. It is made in the
+temporary folder of the kernel, or else in `/tmp`, the first that only
+root may change, as for the program above, so that no other user can put
+a folder of their own in its place, as the user whose `TMPDIR` `sudo -E`
+keeps could; when neither is, the program never runs, and a Run that
+needs the plugin fails with `PluginNotStarted`, with a message that names
+each folder and why. With `host-env` it keeps that `HOME` and `TMPDIR`, its
 `USER` is the name of `runAs`, and its `PATH` is that of the instance that
 keeps root below, never the `PATH` of the user's login shell, even when
 `env.allow` names `HOME`, `TMPDIR`, `USER` or `PATH`; none of them is
