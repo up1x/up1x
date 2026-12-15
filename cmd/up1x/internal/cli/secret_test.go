@@ -73,6 +73,9 @@ func TestSecretSetPromptsWithoutEchoOnATerminal(t *testing.T) {
 	if strings.Contains(r.stdout+r.stderr, typed) {
 		t.Errorf("the typed value is shown: %q %q", r.stdout, r.stderr)
 	}
+	if r.hiddenKept {
+		t.Error("the typed value was not cleared from memory")
+	}
 	// An agent is never prompted.
 	r = w.up1x(opts{hidden: &typed, env: []string{"CLAUDECODE=1"}}, "secret", "set", "plain")
 	if r.code != cli.ExitUsage {

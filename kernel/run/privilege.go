@@ -60,7 +60,10 @@ type PrivilegeSettings struct {
 
 // Passwords holds the passwords of privileges in the memory of the kernel,
 // never anywhere else: the answers to the Inputs that asked for them, until
-// their Runs end, and the cache of those that sudo accepted.
+// their Runs end, and the cache of those that sudo accepted. It keeps
+// copies of its own of the values it holds and gives, and clears them with
+// zeros once it drops them, so that a password stays in memory no longer
+// than it is needed.
 type Passwords struct {
 	mu sync.Mutex
 	// answers holds the answer to each Input that asked for a password, by
@@ -85,19 +88,21 @@ func NewPasswords() *Passwords {
 	return &Passwords{answers: map[string]heldPassword{}, cache: map[string]cachedPassword{}}
 }
 
-// hold keeps v, the answer to the Input named input of the Run named run.
+// hold keeps v, the answer to the Input named input of the Run named run,
+// which it owns from then on.
 func (p *Passwords) hold(input, run string, v secret.Value) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.answers[input].value.Clear()
 	p.answers[input] = heldPassword{run: run, value: v}
 }
 
-// answer returns the answer to the Input named input.
+// answer returns a copy of the answer to the Input named input.
 func (p *Passwords) answer(input string) (secret.Value, bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	h, ok := p.answers[input]
-	return h.value, ok
+	return secret.NewValue(h.value.Bytes()), ok
 }
 
 // forget drops the answers to the Inputs of the Run named run.
@@ -106,6 +111,7 @@ func (p *Passwords) forget(run string) {
 	defer p.mu.Unlock()
 	for in, h := range p.answers {
 		if h.run == run {
+			h.value.Clear()
 			delete(p.answers, in)
 		}
 	}
@@ -115,10 +121,12 @@ func (p *Passwords) forget(run string) {
 func (p *Passwords) drop(input string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.answers[input].value.Clear()
 	delete(p.answers, input)
 }
 
-// cached returns the password cached under key, if it is alive at now.
+// cached returns a copy of the password cached under key, if it is alive
+// at now.
 func (p *Passwords) cached(key string, now time.Time) (secret.Value, bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -127,17 +135,31 @@ func (p *Passwords) cached(key string, now time.Time) (secret.Value, bool) {
 		return secret.Value{}, false
 	}
 	if !now.Before(c.expires) {
+		c.value.Clear()
 		delete(p.cache, key)
 		return secret.Value{}, false
 	}
-	return c.value, true
+	return secret.NewValue(c.value.Bytes()), true
 }
 
-// put caches v under key until now plus ttl.
+// expire drops the passwords of the cache that are not alive at now.
+func (p *Passwords) expire(now time.Time) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for key, c := range p.cache {
+		if !now.Before(c.expires) {
+			c.value.Clear()
+			delete(p.cache, key)
+		}
+	}
+}
+
+// put caches a copy of v under key until now plus ttl.
 func (p *Passwords) put(key string, v secret.Value, now time.Time, ttl time.Duration) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.cache[key] = cachedPassword{value: v, expires: now.Add(ttl)}
+	p.cache[key].value.Clear()
+	p.cache[key] = cachedPassword{value: secret.NewValue(v.Bytes()), expires: now.Add(ttl)}
 }
 
 // Held returns the names of the Inputs whose answers are held, sorted.
@@ -589,6 +611,7 @@ func (iv *Invoker) resolvePrivilege(ctx context.Context, b *binding) (any, error
 	b.mu.Lock()
 	b.passwordGiven = true
 	b.mu.Unlock()
+	// The answer is a string, as JSON-RPC sends it, which Go cannot clear.
 	b.masker.Add(string(val.Bytes()))
 	return plugin.SecretResolveResult{Value: string(val.Bytes())}, nil
 }
@@ -639,8 +662,10 @@ func (iv *Invoker) settings() PrivilegeSettings {
 func (iv *Invoker) Passwords() *Passwords { return iv.passwords }
 
 // SweepPasswords drops the answers of the Runs that have ended or are
-// gone, and of the Inputs that are no longer Satisfied.
+// gone, and of the Inputs that are no longer Satisfied, and the passwords
+// of the cache that expired.
 func (iv *Invoker) SweepPasswords(ctx context.Context) error {
+	iv.passwords.expire(iv.opts.Now())
 	for _, run := range iv.passwords.runs() {
 		var ended bool
 		var ins []Input

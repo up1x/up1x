@@ -37,6 +37,7 @@ func cmdSecret(ctx context.Context, s *session, f *flags) error {
 // readSecretValue reads the value for key of the Secret name.
 func (s *session) readSecretValue(name, key string) (string, error) {
 	var b []byte
+	defer func() { clear(b) }()
 	if s.env.stdinTerminal() {
 		if s.agent {
 			return "", usage("an agent gives the value of a Secret on standard input, not at a prompt")
@@ -61,6 +62,8 @@ func (s *session) readSecretValue(name, key string) (string, error) {
 	if !utf8.Valid(b) {
 		return "", usage("the value is not UTF-8 text")
 	}
+	// The value goes on as a string, as the API takes it, which Go cannot
+	// clear.
 	return string(b), nil
 }
 

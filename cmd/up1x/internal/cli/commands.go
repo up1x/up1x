@@ -642,10 +642,13 @@ func (s *session) readAnswer(in inputObject) (string, error) {
 		}
 		say(s.env.Stderr, "%s", msg(msgInputPrompt, in.Spec.Prompt))
 		b, err := s.env.readHidden()
+		defer clear(b)
 		say(s.env.Stderr, "\n")
 		if err != nil {
 			return "", err
 		}
+		// The answer goes on as a string, as the API takes it, which Go
+		// cannot clear.
 		return string(b), nil
 	}
 	if enum, _ := in.Spec.Schema["enum"].([]any); in.Spec.Type == kinds.InputChoice && len(enum) > 0 {

@@ -274,6 +274,8 @@ func (iv *Invoker) Invoke(ctx context.Context, name string) (Created, error) {
 	}
 	defer iv.unbind(b)
 	b.privilege = g
+	// The password of the invoke is needed no longer than the invoke.
+	defer func() { g.valueOrEmpty().Clear() }()
 	params, timeout, hostEnv := iv.params(c, tg, b, inst)
 	params.Privilege = privilegeParams(g)
 	if !c.Spec.DryRun {
