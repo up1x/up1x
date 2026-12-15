@@ -252,15 +252,18 @@ func TestSudoIsStoppedWithItsProgram(t *testing.T) {
 	k := sudoPlugin(t, rightPassword())
 	// The program ignores SIGTERM and has a child.
 	const script = `trap '' TERM; sleep 987 & echo started; wait; wait; sleep 988`
+	var cancelled time.Time
 	k.onLog = func(stream, _ string) {
 		if stream == "stdout" {
+			cancelled = time.Now()
 			k.send(map[string]any{"jsonrpc": "2.0", "method": "action/cancel", "params": map[string]any{"runToken": "token-under-test", "reason": "stop"}})
 		}
 	}
-	begin := time.Now()
 	o := k.execRoot("sh", "-c", script)
-	if reason(o) != "Cancelled" || time.Since(begin) > 30*time.Second {
-		t.Errorf("cancelled run = %v after %s", o.err, time.Since(begin))
+	// The kernel kills a plugin that has not answered 10s after
+	// action/cancel, and the program that runs as root would go on.
+	if took := time.Since(cancelled); reason(o) != "Cancelled" || took > 8*time.Second {
+		t.Errorf("cancelled run = %v %s after action/cancel, want Cancelled well within 10s", o.err, took)
 	}
 	time.Sleep(3 * time.Second) // sudo with a pty ends its program itself
 	files, err := filepath.Glob("/proc/[0-9]*/cmdline")

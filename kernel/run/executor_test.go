@@ -6,6 +6,7 @@ import (
 	"encoding/json/jsontext"
 	"errors"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -118,6 +119,8 @@ type execEnv struct {
 	privilege func() run.PrivilegeSettings
 	// argvTimeout and argvTotal bound the questions of RootActions.
 	argvTimeout, argvTotal time.Duration
+	// cancelGrace is the grace of the Invoker after action/cancel.
+	cancelGrace time.Duration
 }
 
 func newExecEnv(t *testing.T) *execEnv {
@@ -136,6 +139,10 @@ type execSetup struct {
 	argvs map[string]any
 	// argvTimeout and argvTotal bound the questions of RootActions.
 	argvTimeout, argvTotal time.Duration
+	// config is more of the configuration of the test plugin, and
+	// cancelGrace the grace of the Invoker after action/cancel.
+	config      map[string]any
+	cancelGrace time.Duration
 }
 
 func newExecEnvWith(t *testing.T, o execSetup) *execEnv {
@@ -155,7 +162,9 @@ func newExecEnvWith(t *testing.T, o execSetup) *execEnv {
 	}
 	t.Cleanup(func() { _ = st.Close() })
 	e := &execEnv{t: t, ws: ws, set: set, store: st, storeDir: storeDir, clock: &clock{now: time.Now()}}
-	program := kerneltest.TestPlugin(t, testPlugin, map[string]any{"kinds": o.kinds, "actions": o.actions, "privilegedArgv": o.argvs})
+	config := map[string]any{"kinds": o.kinds, "actions": o.actions, "privilegedArgv": o.argvs}
+	maps.Copy(config, o.config)
+	program := kerneltest.TestPlugin(t, testPlugin, config)
 	e.plugins = plugin.NewManager(plugin.ManagerOptions{
 		Launcher: plugin.NewLauncher(plugin.LauncherOptions{Wrapper: kerneltest.Self(), StateDir: t.TempDir()}),
 		Store:    e.store, Kernel: "0.1.0", Project: "shop",
@@ -169,7 +178,7 @@ func newExecEnvWith(t *testing.T, o execSetup) *execEnv {
 	})
 	t.Cleanup(func() { e.plugins.Stop(context.Background()) })
 	e.secrets = secret.New(secret.Options{Store: e.store, Dir: t.TempDir(), Keyring: secret.NoKeyring{}})
-	e.privilege, e.argvTimeout, e.argvTotal = o.privilege, o.argvTimeout, o.argvTotal
+	e.privilege, e.argvTimeout, e.argvTotal, e.cancelGrace = o.privilege, o.argvTimeout, o.argvTotal, o.cancelGrace
 	e.build()
 	return e
 }
@@ -178,7 +187,7 @@ func newExecEnvWith(t *testing.T, o execSetup) *execEnv {
 func (e *execEnv) build() {
 	ws, set := e.ws, e.set
 	e.routes = &routes{Manager: e.plugins}
-	iv := run.NewInvoker(run.InvokerOptions{Store: e.store, Catalog: ws.Catalog, Plugins: e.routes, Secrets: e.secrets, Now: e.clock.Now, Privilege: e.privilege})
+	iv := run.NewInvoker(run.InvokerOptions{Store: e.store, Catalog: ws.Catalog, Plugins: e.routes, Secrets: e.secrets, Now: e.clock.Now, Privilege: e.privilege, CancelGrace: e.cancelGrace})
 	e.invoker = iv
 	e.live.Store(iv)
 	e.executor = run.NewExecutor(run.ExecutorOptions{

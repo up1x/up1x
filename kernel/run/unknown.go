@@ -41,6 +41,12 @@ func mayRetry(t kinds.Traits) bool {
 // starts too, for the Runs it finds Unknown, once the processes left over
 // are killed.
 func ResolveUnknown(ctx context.Context, tx *store.Tx, c *Created, now time.Time) error {
+	return resolveUnknown(ctx, tx, c, now, "")
+}
+
+// resolveUnknown is ResolveUnknown, whose Input says note after why the
+// outcome is unknown.
+func resolveUnknown(ctx context.Context, tx *store.Tx, c *Created, now time.Time, note string) error {
 	if c.Status.Phase != kinds.PhaseUnknown {
 		return fmt.Errorf("resolve run %s: it is %s, not Unknown", c.Record.Object.Metadata.Name, c.Status.Phase)
 	}
@@ -64,9 +70,9 @@ func ResolveUnknown(ctx context.Context, tx *store.Tx, c *Created, now time.Time
 	name := c.Record.Object.Metadata.Name
 	in := kinds.InputSpec{
 		RunRef: name, Type: kinds.InputChoice, Policies: []string{},
-		Prompt: fmt.Sprintf("The outcome of %s %s on %s/%s is unknown: the plugin stopped or timed out during the action. "+
+		Prompt: fmt.Sprintf("The outcome of %s %s on %s/%s is unknown: the plugin stopped or timed out during the action.%s "+
 			"Check the tool, then answer %s to run it again, %s if it took effect, or %s if it did not.",
-			name, c.Spec.Action, c.Spec.Target.Kind, c.Spec.Target.Name,
+			name, c.Spec.Action, c.Spec.Target.Kind, c.Spec.Target.Name, note,
 			kinds.AnswerRetry, kinds.AnswerAssumeSucceeded, kinds.AnswerAssumeFailed),
 		Schema: map[string]any{"type": "string", "enum": []any{
 			kinds.AnswerRetry, kinds.AnswerAssumeSucceeded, kinds.AnswerAssumeFailed,

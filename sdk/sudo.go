@@ -73,10 +73,16 @@ type sudoSystem struct {
 	sudo func() (string, error)
 }
 
+// stopGrace keeps stop, at most five times it plus the second that the
+// kill of killAsRoot may take after its deadline, within the 10 seconds
+// that the kernel waits after action/cancel before it kills the plugin,
+// which would leave a program that runs as root going on, unlogged.
+const stopGrace = time.Second
+
 func realSystem() sudoSystem {
 	return sudoSystem{
 		processes: processes, pollFirst: 10 * time.Millisecond, pollMax: 250 * time.Millisecond,
-		settle: 15 * time.Second, stopGrace: 2 * time.Second,
+		settle: 15 * time.Second, stopGrace: stopGrace,
 		sudo: func() (string, error) { return SystemProgram("sudo") },
 	}
 }

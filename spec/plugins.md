@@ -179,11 +179,16 @@ tried once, not again.
 
 Only root can kill a program that runs as root. When the Run is cancelled
 or times out, the plugin sends SIGTERM to sudo, which passes it on; after
-2s to 4s it kills what is left of the process group through sudo, when the Run
+1s to 2s it kills what is left of the process group through sudo, when the Run
 was given a password. It does so only when a process that it saw in the
 group before, by PID and start time, is still there, so that the group is
 surely that of the Run. Otherwise, and without a password, a program that
-ignores SIGTERM goes on, and the log of the Run says so.
+ignores SIGTERM goes on, and the log of the Run says so. All this takes
+at most 7s, so that the plugin answers before the kernel kills it, 10s
+after `action/cancel`. When the kernel kills a plugin that still runs a
+Run with privilege root, its program may go on, as only root can stop
+it: the log of the Run says so, and so does the Input that asks what
+happened, when one does.
 
 That check runs before sudo starts `kill`, which takes as long as sudo
 needs to check the password. If every process of the group ends in that

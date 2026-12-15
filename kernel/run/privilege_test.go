@@ -71,10 +71,17 @@ type rootEnv struct {
 
 func newRootEnv(t *testing.T, policies string) *rootEnv {
 	t.Helper()
+	return newRootEnvWith(t, policies, execSetup{})
+}
+
+// newRootEnvWith is newRootEnv with the config and cancelGrace of o.
+func newRootEnvWith(t *testing.T, policies string, o execSetup) *rootEnv {
+	t.Helper()
 	r := &rootEnv{settings: run.PrivilegeSettings{Project: "shop", Owner: "budi", Cache: kinds.DefaultPrivilegeCache}}
 	r.execEnv = newExecEnvWith(t, execSetup{
 		files: rootFiles(policies), kinds: []string{"Box", "Job", "Tool"}, actions: []string{"sudo", "peek", "rehearse"},
 		privilege: func() run.PrivilegeSettings { return r.settings },
+		config:    o.config, cancelGrace: o.cancelGrace,
 	})
 	r.start()
 	return r
@@ -373,6 +380,23 @@ func TestADamagedBecomePasswordFailsTheRunWithAReason(t *testing.T) {
 	c := e.awaitFinal(name)
 	if c.Status.Phase != kinds.PhaseFailed || c.Status.Error == nil || c.Status.Error.Reason != run.ReasonSecretValueUnreadable {
 		t.Errorf("phase %s, error %+v, want Failed with %s", c.Status.Phase, c.Status.Error, run.ReasonSecretValueUnreadable)
+	}
+}
+
+func TestARootRunWhosePluginIsKilledSaysItsProgramMayStillRun(t *testing.T) {
+	e := newRootEnvWith(t, "", execSetup{config: map[string]any{"ignoreCancel": true}, cancelGrace: 300 * time.Millisecond})
+	name := e.submit(e.object("Tool", "t", `{}`), "sudo", runOptions{inputs: map[string]any{"do": "hang"}})
+	e.give(name, "pw")
+	e.awaitPhase(name, kinds.PhaseRunning)
+	for !e.invoker.Cancel(t.Context(), name) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	// The log says so; the Run, whose action is idempotent, runs again.
+	for deadline := time.Now().Add(10 * time.Second); !strings.Contains(e.logText(name), "the Run ran as root, which may still run"); {
+		if time.Now().After(deadline) {
+			t.Fatalf("log = %q, want it to say that the program that ran as root may still run", e.logText(name))
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }
 

@@ -495,7 +495,10 @@ func TestActionThatIgnoresCancelIsKilledAndUnknown(t *testing.T) {
 	for !e.invoker.Cancel(t.Context(), name) {
 		time.Sleep(10 * time.Millisecond)
 	}
-	e.unknownInput(<-done)
+	in := e.unknownInput(<-done)
+	if strings.Contains(in.Spec.Prompt, "as root") {
+		t.Errorf("prompt = %q, want nothing said of root for a Run without it", in.Spec.Prompt)
+	}
 }
 
 func TestKeepResultCopiesOutputsToTheTarget(t *testing.T) {
