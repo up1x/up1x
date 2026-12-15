@@ -367,7 +367,7 @@ func TestRootKernelTellsAFailedDropFromAFaultOfThePlugin(t *testing.T) {
 	t.Parallel()
 	// The wrapper finds, as nobody, that the program cannot use its TMPDIR.
 	wrapper := filepath.Join(t.TempDir(), "wrapper")
-	rootScript(t, wrapper, "TMPDIR=/root exec '"+kerneltest.Self()+"' \"$@\"")
+	script(t, wrapper, "TMPDIR=/root exec '"+kerneltest.Self()+"' \"$@\"")
 	e := rootEnv(t, envOptions{runAs: "nobody", manager: func(o *plugin.ManagerOptions) {
 		o.Launcher = plugin.NewLauncher(plugin.LauncherOptions{Wrapper: wrapper, StateDir: t.TempDir(), RunAs: "nobody"})
 	}})
@@ -395,7 +395,7 @@ func TestRootKernelTakesNoExitOfAProgramForAFailedDrop(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			e := rootEnv(t, envOptions{runAs: "nobody"})
-			rootScript(t, e.spec.Program, tc.body)
+			script(t, e.spec.Program, tc.body)
 			_, err := e.m.Get(t.Context(), "widgets")
 			if _, ok := errors.AsType[*plugin.DropError](err); ok || err == nil {
 				t.Errorf("Get = %v, want a fault of the plugin", err)
@@ -428,7 +428,7 @@ func chmod(t *testing.T, p string, mode os.FileMode) {
 func TestRootKernelKeepsTheFoldersOfTheRootInstanceToRoot(t *testing.T) {
 	t.Parallel()
 	e := rootEnv(t, envOptions{runAs: "nobody"})
-	rootScript(t, e.spec.Program, "read -r _")
+	script(t, e.spec.Program, "read -r _")
 	chmod(t, e.spec.Program, 0o755)
 	elsewhere := t.TempDir()
 	for name, tc := range map[string]struct {
