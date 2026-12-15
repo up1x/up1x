@@ -57,7 +57,7 @@
     },
     "event": {
       "type": "string",
-      "description": "<source>/<id> of the event that caused the Run. Only outside a Run.",
+      "description": "<source>/<id> of the event that caused the Run. Not taken yet: the kernel refuses it with EventNotSupported.",
       "minLength": 1
     }
   },

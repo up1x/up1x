@@ -27,6 +27,12 @@ const (
 	// ReasonConvergePending: a controller asks for a Run on an object whose
 	// converge of its generation has not ended yet.
 	ReasonConvergePending = "ConvergePending"
+	// ReasonNoApplier: the store records no one who set the spec of the
+	// object of onBehalfOf.
+	ReasonNoApplier = "NoApplier"
+	// ReasonEventNotSupported: run/create got an event, which it does not
+	// take yet.
+	ReasonEventNotSupported = "EventNotSupported"
 )
 
 // LabelController holds, for a Run that a plugin created outside a Run and
@@ -51,8 +57,10 @@ func (iv *Invoker) createRun(ctx context.Context, inst *plugin.Instance, p plugi
 	} else if p.OnBehalfOf == "" {
 		return nil, jsonrpc.NewError(jsonrpc.CodeInvalidParams, "InvalidParams", "run/create outside a Run needs onBehalfOf")
 	}
-	if parent != nil && p.Event != "" {
-		return nil, jsonrpc.NewError(jsonrpc.CodeInvalidParams, "InvalidParams", "event is given only outside a Run")
+	if p.Event != "" {
+		// The kernel cannot check yet that the event happened and that the
+		// principal sees it, so a plugin would choose the surface itself.
+		return nil, jsonrpc.NewError(jsonrpc.CodeInvalidParams, ReasonEventNotSupported, "run/create does not take an event yet")
 	}
 	cat := iv.catalog.Load()
 	if cat == nil {
@@ -85,15 +93,15 @@ func (iv *Invoker) createRun(ctx context.Context, inst *plugin.Instance, p plugi
 	if err != nil {
 		return nil, createError(err)
 	}
-	if !created.Existing && !created.Spec.DryRun && iv.opts.Submit != nil {
+	if !created.Existing && iv.opts.Submit != nil {
 		iv.opts.Submit(created.Record.Object.Metadata.Name)
 	}
 	return plugin.RunCreateResult{Run: created.Record.Object, Existing: created.Existing}, nil
 }
 
 // ownedObject returns the key of the object that ref, <kind>/<name>, names,
-// whose kind plugin must own.
-func ownedObject(cat *catalog.Catalog, plugin, ref string) (object.Key, error) {
+// whose kind the plugin owner must own.
+func ownedObject(cat *catalog.Catalog, owner, ref string) (object.Key, error) {
 	kindName, name, ok := strings.Cut(ref, "/")
 	if !ok || name == "" {
 		return object.Key{}, jsonrpc.NewError(jsonrpc.CodeInvalidParams, "InvalidParams", "onBehalfOf is <kind>/<name>, not "+ref)
@@ -102,9 +110,9 @@ func ownedObject(cat *catalog.Catalog, plugin, ref string) (object.Key, error) {
 	if err != nil {
 		return object.Key{}, jsonrpc.NewError(jsonrpc.CodeNotFound, "NotFound", err.Error())
 	}
-	if k.Spec == nil || k.Spec.Owner.Plugin != plugin {
+	if k.Spec == nil || k.Spec.Owner.Plugin != owner {
 		return object.Key{}, jsonrpc.NewError(jsonrpc.CodeDenied, ReasonNotOwner,
-			fmt.Sprintf("plugin %s does not own kind %s of onBehalfOf %s", plugin, k.Names.Kind, ref))
+			fmt.Sprintf("plugin %s does not own kind %s of onBehalfOf %s", owner, k.Names.Kind, ref))
 	}
 	return object.Key{APIVersion: k.APIVersion(), Kind: k.Names.Kind, Namespace: object.DefaultNamespace, Name: name}, nil
 }
@@ -140,6 +148,11 @@ func (iv *Invoker) createIn(ctx context.Context, tx *store.Tx, inst *plugin.Inst
 	target, err := tx.Get(ctx, object.Key{APIVersion: k.APIVersion(), Kind: k.Names.Kind, Namespace: ns, Name: p.Target.Name})
 	if err != nil {
 		return Created{}, err
+	}
+	if behalf.Name != "" {
+		if _, err := tx.Get(ctx, behalf); err != nil {
+			return Created{}, err
+		}
 	}
 	res, renderErr := env.Render(ctx, target)
 	req := Request{
@@ -186,11 +199,13 @@ func childOf(ctx context.Context, tx *store.Tx, b *binding, req *Request, key st
 	if orchestrates {
 		// The steps are the intent of who wrote the spec of the target.
 		req.Surface = principal.Orchestrator
-		by, _, err := lastApplier(ctx, tx, b.target.rec.Object.Key())
+		by, _, ok, err := LastApplier(ctx, tx, b.target.rec.Object.Key())
 		if err != nil {
 			return err
 		}
-		causes = append(causes, by)
+		if ok {
+			causes = append(causes, by)
+		}
 	}
 	if req.Principal, err = principal.Derive(b.target.action.Agentic, causes...); err != nil {
 		return err
@@ -207,21 +222,18 @@ func childOf(ctx context.Context, tx *store.Tx, b *binding, req *Request, key st
 	return nil
 }
 
-// onBehalf fills in req for a Run outside a Run on behalf of the object of
-// key: the origin principal is the last one to set its spec. A Run of an
-// event is on the surface event; any other is a controller's, which is
-// returned again while it has not ended.
+// onBehalf fills in req for a Run of a controller, outside a Run, on behalf
+// of the object of key: the origin principal is the last one to set its
+// spec, and the Run is returned again while it has not ended.
 func onBehalf(ctx context.Context, tx *store.Tx, req *Request, key object.Key, p plugin.RunCreateParams) error {
-	by, rev, err := lastApplier(ctx, tx, key)
+	by, rev, ok, err := LastApplier(ctx, tx, key)
 	if err != nil {
 		return err
 	}
-	req.Principal, req.Key = by, p.IdempotencyKey
-	if p.Event != "" {
-		// shortcut: depth 0 and no causedBy.run, as the event log that names the Run that caused the event comes later.
-		req.Surface, req.CausedBy = principal.Event, &kinds.CausedBy{Event: p.Event}
-		return nil
+	if !ok {
+		return errorf(CodeInvalidInput, ReasonNoApplier, "%s %s has no recorded spec to act on behalf of", key.Kind, key.Name)
 	}
+	req.Principal, req.Key = by, p.IdempotencyKey
 	req.Surface = principal.Controller
 	req.CausedBy = &kinds.CausedBy{Apply: &kinds.ApplyCause{Principal: by.String(), Revision: rev}}
 	if err := convergePending(ctx, tx, req.Target); err != nil {
@@ -235,40 +247,31 @@ func onBehalf(ctx context.Context, tx *store.Tx, req *Request, key object.Key, p
 	return nil
 }
 
-// lastApplier returns who set the spec of the object of key last, and the
-// number of that revision. The built-in objects of a Package are set by
-// the owner.
-func lastApplier(ctx context.Context, tx *store.Tx, key object.Key) (principal.Principal, int64, error) {
+// LastApplier returns who set the spec of the object of key last, and the
+// number of that revision, or false when the store records none. The
+// built-in objects of a Package are set by the owner.
+func LastApplier(ctx context.Context, tx *store.Tx, key object.Key) (principal.Principal, int64, bool, error) {
 	revs, err := tx.Revisions(ctx, key)
-	if err != nil {
-		return principal.Principal{}, 0, err
-	}
-	if len(revs) == 0 {
-		return principal.Principal{}, 0, fmt.Errorf("%s %s has no revision", key.Kind, key.Name)
+	if err != nil || len(revs) == 0 {
+		return principal.Principal{}, 0, false, err
 	}
 	last := revs[len(revs)-1]
 	p, err := principal.Parse(last.Author.Principal)
-	return p, last.Number, err
+	return p, last.Number, err == nil, err
 }
 
 // convergePending refuses a Run of a controller on target while the
 // converge of its generation has not ended: the converge brings in the
 // change of spec, the controller only the drift.
 func convergePending(ctx context.Context, tx *store.Tx, target store.Record) error {
-	runs, err := tx.List(ctx, store.ListOptions{APIVersion: kinds.APIVersion, Kind: kinds.Run, Labels: map[string]string{
-		LabelTarget: target.Object.Metadata.UID, LabelLifecycle: LifecycleConverge,
-	}})
+	runs, err := ForTarget(ctx, tx, target.Object.Metadata.UID, LifecycleConverge)
 	if err != nil {
 		return err
 	}
-	for _, rec := range runs.Items {
-		c, err := Decode(rec)
-		if err != nil {
-			return err
-		}
+	for _, c := range runs {
 		if !c.Status.Phase.Final() && !c.Spec.DryRun && c.Status.Generation == target.Object.Metadata.Generation {
 			e := errorf(CodeLocked, ReasonConvergePending, "the converge Run %s of %s %s at generation %d has not ended",
-				rec.Object.Metadata.Name, target.Object.Kind, target.Object.Metadata.Name, c.Status.Generation)
+				c.Record.Object.Metadata.Name, target.Object.Kind, target.Object.Metadata.Name, c.Status.Generation)
 			e.Retryable = true
 			return e
 		}
@@ -279,17 +282,11 @@ func convergePending(ctx context.Context, tx *store.Tx, target store.Record) err
 // controllerRun returns the Run of a controller with the label hash on
 // target that has not ended, if any.
 func controllerRun(ctx context.Context, tx *store.Tx, hash string, target store.Record) (Created, bool, error) {
-	runs, err := tx.List(ctx, store.ListOptions{APIVersion: kinds.APIVersion, Kind: kinds.Run, Labels: map[string]string{
-		LabelTarget: target.Object.Metadata.UID, LabelController: hash,
-	}})
+	runs, err := withLabels(ctx, tx, map[string]string{LabelTarget: target.Object.Metadata.UID, LabelController: hash})
 	if err != nil {
 		return Created{}, false, err
 	}
-	for _, rec := range runs.Items {
-		c, err := Decode(rec)
-		if err != nil {
-			return Created{}, false, err
-		}
+	for _, c := range runs {
 		if !c.Status.Phase.Final() {
 			c.Existing = true
 			return c, true, nil

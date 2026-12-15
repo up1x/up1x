@@ -42,8 +42,7 @@ A plugin makes Runs with `run/create`
 | Made | Origin principal | Surface | Depth | `causedBy` |
 | --- | --- | --- | --- | --- |
 | within a Run | that of the parent | that of the parent; `orchestrator` when the parent orchestrates | parent + 1 | none; `parentRun` is set |
-| outside a Run, with an event | last setter of the spec of `onBehalfOf` | `event` | 0 | `{event}` |
-| outside a Run, otherwise (a controller) | last setter of the spec of `onBehalfOf` | `controller` | 0 | `{apply: {principal, revision}}` |
+| outside a Run (a controller) | last setter of the spec of `onBehalfOf` | `controller` | 0 | `{apply: {principal, revision}}` |
 
 The origin principal is an agent's when an agent is among its causes. A
 controller gets back its Run of the same target, action and `onBehalfOf`

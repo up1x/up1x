@@ -5,6 +5,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/up1x/up1x/kernel/internal/kerneltest"
@@ -99,15 +100,65 @@ func TestAControllerRunIsAtDepthZeroCausedByTheLastApplyWithoutID(t *testing.T) 
 	e.awaitPhase(c.Record.Object.Metadata.Name, kinds.PhaseSucceeded)
 }
 
-func TestARunOfAnEventIsOnTheSurfaceEvent(t *testing.T) {
+func TestRunCreateRefusesAnEventItCannotCheckYet(t *testing.T) {
 	t.Parallel()
 	e := newCreateEnv(t, mayCreate, nil)
 	host := e.machine("ctl", "")
 	e.machine("web", "")
 	out := e.create(host, map[string]any{"target": webRef(), "action": "run", "onBehalfOf": "machine/ctl", "event": "cron/1", "outside": true}, runOptions{})
-	s := e.made(out).Spec
-	if s.Surface != "event" || s.Depth != 0 || s.CausedBy == nil || s.CausedBy.Event != "cron/1" || s.CausedBy.Apply != nil {
-		t.Errorf("spec = %+v, causedBy %+v; want surface event, depth 0 and causedBy.event cron/1", s, s.CausedBy)
+	wantCreateRefused(t, out, "-32602", run.ReasonEventNotSupported)
+}
+
+func TestRunCreateOnBehalfOfAKindThePluginDoesNotOwnIsDenied(t *testing.T) {
+	t.Parallel()
+	files := machineFiles()
+	files["up1x.yaml"] = strings.Replace(files["up1x.yaml"], "packages: [./pkgs/machines]", "packages: [./pkgs/machines, ./pkgs/gadgets]", 1)
+	files["pkgs/gadgets/up1x-package.yaml"] = "package: { name: gadgets, version: 1.0.0 }\nplugin: { type: exec, entry: bin/plugin, protocol: \"1\", roles: { kinds: [Gadget], actions: true } }\ndefinitions: [\"defs/*.yaml\"]\n"
+	files["pkgs/gadgets/bin/plugin"] = "#!/bin/sh\n"
+	files["pkgs/gadgets/defs/gadget.yaml"] = "apiVersion: up1x.dev/v1alpha1\nkind: Definition\nmetadata: { name: gadgets.gadgets.example.com }\nspec:\n" +
+		"  group: gadgets.example.com\n  names: { kind: Gadget, plural: gadgets, singular: gadget }\n" +
+		"  owner: { plugin: gadgets }\n" +
+		"  versions:\n    - name: v1\n      served: true\n      storage: true\n" +
+		"      schema:\n        spec: { type: object }\n        status: { type: object }\n" +
+		"  actions:\n    - name: run\n      traits: { effect: write, reversibility: reversible, privilege: user }\n"
+	e := newCreateEnv(t, mayCreate, files)
+	host := e.machine("ctl", "")
+	e.machine("web", "")
+	for _, outside := range []bool{false, true} {
+		out := e.create(host, map[string]any{"target": webRef(), "action": "run", "onBehalfOf": "gadget/g", "outside": outside}, runOptions{})
+		wantCreateRefused(t, out, "-32010", run.ReasonNotOwner)
+	}
+}
+
+func TestRunCreateWithTheWildcardPermissionIsAllowed(t *testing.T) {
+	t.Parallel()
+	e := newCreateEnv(t, []string{"runs:create:*"}, nil)
+	host := e.machine("ctl", "")
+	e.machine("web", "")
+	out := e.create(host, map[string]any{"target": webRef(), "action": "read"}, runOptions{})
+	e.awaitPhase(e.made(out).Record.Object.Metadata.Name, kinds.PhaseSucceeded)
+}
+
+func TestADryRunFromRunCreateRunsToTheEnd(t *testing.T) {
+	t.Parallel()
+	e := newCreateEnv(t, mayCreate, nil)
+	host := e.machine("ctl", "")
+	e.machine("web", "")
+	out := e.create(host, map[string]any{"target": webRef(), "action": "run", "dryRun": true}, runOptions{})
+	c := e.awaitPhase(e.made(out).Record.Object.Metadata.Name, kinds.PhaseSucceeded)
+	if !c.Spec.DryRun || c.Status.Plan == nil {
+		t.Errorf("dryRun %v, plan %v; want a dry run with its plan", c.Spec.DryRun, c.Status.Plan)
+	}
+}
+
+func TestRunCreateOnBehalfOfAMissingObjectIsNotFound(t *testing.T) {
+	t.Parallel()
+	e := newCreateEnv(t, mayCreate, nil)
+	host := e.machine("ctl", "")
+	e.machine("web", "")
+	for _, outside := range []bool{false, true} {
+		out := e.create(host, map[string]any{"target": webRef(), "action": "run", "onBehalfOf": "machine/gone", "outside": outside}, runOptions{})
+		wantCreateRefused(t, out, "-32019", "NotFound")
 	}
 }
 

@@ -80,7 +80,7 @@
 //	            read, "digest": approvedPlan}, and {"read": code} for
 //	            blob/get of inputs.digest
 //	create      calls run/create with inputs.create: target, action,
-//	            inputs, key, onBehalfOf and event; with outside it sends
+//	            inputs, key, onBehalfOf, event and dryRun; with outside it sends
 //	            no runToken, as a call from outside any Run. It outputs
 //	            {"run": name, "existing": bool}, or {"code": n, "reason":
 //	            r} when the kernel refuses; then, with inputs.wait, it
@@ -258,6 +258,7 @@ func createRun(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
 	n.IdempotencyKey, _ = c["key"].(string)
 	n.OnBehalfOf, _ = c["onBehalfOf"].(string)
 	n.Event, _ = c["event"].(string)
+	n.DryRun, _ = c["dryRun"].(bool)
 	create := r.CreateRun
 	if c["outside"] == true {
 		create = server.CreateRun

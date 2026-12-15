@@ -443,15 +443,8 @@ func (s *Settler) OutputsChanged(ctx context.Context, tx *store.Tx, key object.K
 	if err != nil {
 		return nil, err
 	}
-	revs, err := tx.Revisions(ctx, key)
-	if err != nil {
-		return nil, err
-	}
-	if len(revs) == 0 {
-		return nil, nil
-	}
-	p, err := principal.Parse(revs[len(revs)-1].Author.Principal)
-	if err != nil {
+	p, _, ok, err := run.LastApplier(ctx, tx, key)
+	if err != nil || !ok {
 		return nil, err
 	}
 	why := cause{principal: p, surface: principal.Controller, causedBy: &kinds.CausedBy{Object: &kinds.ObjectVersion{

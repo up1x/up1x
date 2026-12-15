@@ -127,18 +127,18 @@ type runCreateResult struct {
 // NewRun asks the kernel for a Run of Action on Target. The kernel fills
 // in who the Run is for, its surface, depth and cause.
 type NewRun struct {
-	Target ObjectRef      `json:"target"`
-	Action string         `json:"action"`
-	Inputs map[string]any `json:"inputs,omitzero"`
-	DryRun bool           `json:"dryRun,omitzero"`
+	Target ObjectRef
+	Action string
+	Inputs map[string]any
+	DryRun bool
 	// IdempotencyKey makes a retry of the same call return the same Run.
-	IdempotencyKey string `json:"idempotencyKey,omitzero"`
+	IdempotencyKey string
 	// OnBehalfOf is <kind>/<name> of an object of a kind the plugin owns
 	// on whose behalf the Run is made. It is needed outside a Run.
-	OnBehalfOf string `json:"onBehalfOf,omitzero"`
+	OnBehalfOf string
 	// Event is <source>/<id> of the event that caused a Run made outside
-	// a Run.
-	Event string `json:"event,omitzero"`
+	// a Run. The kernel does not take it yet.
+	Event string
 }
 
 // CreatedRun is the Run that the kernel made, or the one it already had

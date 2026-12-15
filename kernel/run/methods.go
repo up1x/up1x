@@ -88,19 +88,19 @@ func (iv *Invoker) Handle(ctx context.Context, method string, params jsontext.Va
 		}
 		return iv.maskSecrets(inst, p)
 	case plugin.MethodInputRequest:
-		return with(params, func(p plugin.InputRequestParams) (any, error) { return iv.requestInput(ctx, inst, p) })
+		return decodeThen(params, func(p plugin.InputRequestParams) (any, error) { return iv.requestInput(ctx, inst, p) })
 	case plugin.MethodObjectGet:
-		return with(params, func(p plugin.ObjectGetParams) (any, error) { return iv.getObject(ctx, inst, p) })
+		return decodeThen(params, func(p plugin.ObjectGetParams) (any, error) { return iv.getObject(ctx, inst, p) })
 	case plugin.MethodBlobGet:
-		return with(params, func(p plugin.BlobGetParams) (any, error) { return iv.getBlob(ctx, inst, p) })
+		return decodeThen(params, func(p plugin.BlobGetParams) (any, error) { return iv.getBlob(ctx, inst, p) })
 	case plugin.MethodRunCreate:
-		return with(params, func(p plugin.RunCreateParams) (any, error) { return iv.createRun(ctx, inst, p) })
+		return decodeThen(params, func(p plugin.RunCreateParams) (any, error) { return iv.createRun(ctx, inst, p) })
 	}
 	return nil, jsonrpc.NewError(jsonrpc.CodeMethodNotFound, "NotSupported", "method "+method+" is not supported yet")
 }
 
-// with decodes params and hands them to f.
-func with[P any](params jsontext.Value, f func(P) (any, error)) (any, error) {
+// decodeThen decodes params and hands them to f.
+func decodeThen[P any](params jsontext.Value, f func(P) (any, error)) (any, error) {
 	var p P
 	if err := decodeParams(params, &p); err != nil {
 		return nil, err
