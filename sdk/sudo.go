@@ -340,6 +340,14 @@ func (s *sudoRun) stderr(ctx context.Context, data []byte) {
 		if !ok {
 			break
 		}
+		// The marker is an argument of sudo, which the program can read
+		// and print: a password goes only to a sudo that is not seen to
+		// run the program. What was held is then the program's output.
+		if s.state == sudoPending {
+			if s.look(ctx); s.state == sudoRuns {
+				return
+			}
+		}
 		s.held = append(bytes.Clone(before), after...)
 		if err := s.asked(ctx); err != nil {
 			s.fail = err

@@ -160,10 +160,14 @@ func TestSudoGivesAScriptWholeToItsInterpreter(t *testing.T) {
 	for name, tt := range map[string]struct {
 		interpreter []string
 		password    string
+		asked       int
 	}{
-		"where sudo.nopasswd names the place": {[]string{"cat"}, ""},
-		"where sudo does not ask":             {[]string{"cat"}, rightPassword()},
-		"with a password":                     {[]string{"env", "cat"}, rightPassword()},
+		"where sudo.nopasswd names the place": {[]string{"cat"}, "", 0},
+		"where sudo does not ask":             {[]string{"cat"}, rightPassword(), 0},
+		"with a password":                     {[]string{"env", "cat"}, rightPassword(), 1},
+		// It reads the prompt from the arguments of sudo and writes it
+		// on its standard error before it copies its input.
+		"that prints the prompt of sudo": {[]string{"/usr/local/bin/print-prompt"}, rightPassword(), 0},
 	} {
 		t.Run(name, func(t *testing.T) {
 			k := sudoPlugin(t, tt.password)
@@ -171,6 +175,12 @@ func TestSudoGivesAScriptWholeToItsInterpreter(t *testing.T) {
 			got := o.logs["stdout"]
 			if first, _, _ := strings.Cut(got, "\n"); o.err != nil || first != "first line" || got != script {
 				t.Errorf("run = %v, the interpreter read %q, want the script whole from its first line", o.err, got)
+			}
+			if o.asked != tt.asked {
+				t.Errorf("asked for the password %d times, want %d", o.asked, tt.asked)
+			}
+			if tt.interpreter[0] == "/usr/local/bin/print-prompt" && !strings.HasPrefix(o.logs["stderr"], "up1x-") {
+				t.Errorf("stderr %q, want the prompt that the program printed", o.logs["stderr"])
 			}
 			if strings.Contains(got, rightPassword()) {
 				t.Errorf("the password reached the standard input after sudo: %q", got)

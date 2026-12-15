@@ -193,6 +193,22 @@ func TestSudoGivesThePasswordAndThenTheInputOfTheProgram(t *testing.T) {
 	}
 }
 
+func TestAProgramThatPrintsThePromptOfSudoIsNotGivenThePassword(t *testing.T) {
+	// The program reads the prompt from the arguments of sudo, which ran
+	// it without a password, and writes it on its standard error.
+	w := newSudoWorld(t, SudoCommand{
+		Argv:  []string{"sh", "-c", `set -- $(ps -o args= -p $PPID); printf '%s' "$6" >&2; IFS= read -r l; printf '%s\n' "$l"`},
+		Stdin: "first line\n",
+	}, "nopasswd", "fork")
+	o := w.invoke()
+	if o.reason != "" || o.code != "0" || o.stdout != "first line\n" || o.asked != 0 {
+		t.Errorf("outcome = %+v, want the first line of the input and no password asked", o)
+	}
+	if args := strings.Split(w.file("args"), "\n"); len(args) < 4 || !strings.Contains(o.stderr, args[3]) {
+		t.Errorf("stderr %q, want the prompt the program wrote", o.stderr)
+	}
+}
+
 func TestSudoWithoutAPasswordLeavesTheInputWhole(t *testing.T) {
 	w := newSudoWorld(t, SudoCommand{Argv: []string{"cat"}, Stdin: "first line\nsecond\n"}, "nopasswd")
 	o := w.invoke()

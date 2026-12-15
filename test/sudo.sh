@@ -13,11 +13,15 @@ set -eu
 password=up1x-sudo-pass-8841
 useradd --create-home tester
 echo "tester:$password" | chpasswd
+# print-prompt writes on standard error the prompt that sudo was given,
+# from the arguments of the sudo above it, then copies its input.
+printf '#!/bin/sh\ntr "\\0" "\\n" </proc/$PPID/cmdline | sed -n 5p | tr -d "\\n" >&2\ncat\n' >/usr/local/bin/print-prompt
+chmod 755 /usr/local/bin/print-prompt
 # The last rule that matches counts: the user may run all with the
 # password, some programs without it, and one not at all.
 cat >/etc/sudoers.d/tester <<'RULES'
 tester ALL=(ALL:ALL) ALL
-tester ALL=(root) NOPASSWD: /usr/bin/id -un, /usr/bin/cat
+tester ALL=(root) NOPASSWD: /usr/bin/id -un, /usr/bin/cat, /usr/local/bin/print-prompt
 tester ALL=(root) !/usr/bin/false
 RULES
 
