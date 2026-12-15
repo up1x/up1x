@@ -37,8 +37,13 @@ A kernel that runs as root checks, before it starts a program:
   name at a time from `/`, as the system opens it by the path the script
   names; when that interpreter is `env`, the same holds for the program
   that `env` runs, the first file of that name in the folders of the
-  `PATH` of the plugin ([Environment](#environment)), or the absolute path
-  `env` is given. `env` may be given the name or absolute path of a
+  `PATH` of the plugin ([Environment](#environment)) that `env` can
+  execute, as `execvp` finds it: a regular file, once symbolic links are
+  followed, with at least one execute bit. What `env` passes over before
+  it, such as a folder, a file without an execute bit or a link that
+  leads nowhere, must also be one that only root can change, as it may
+  come to be what `env` runs. An absolute path given to `env` is taken as
+  it is. `env` may be given the name or absolute path of a
   program alone, or `-S` (`--split-string=`) and a string, which is split
   at spaces and tabs, as `env` splits it, and whose first word that is
   neither an option nor `NAME=value` names the program, as in

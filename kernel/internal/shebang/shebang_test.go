@@ -66,8 +66,8 @@ func TestEnvProgramIsWhatEnvRuns(t *testing.T) {
 	for arg, want := range map[string]string{
 		"tool": filepath.Join(second, "tool"),
 		"both": filepath.Join(first, "both"),
-		// A link that leads nowhere now may lead somewhere later.
-		"gone":    filepath.Join(first, "gone"),
+		// env passes over a link that leads nowhere, as execvp does.
+		"gone":    filepath.Join(second, "gone"),
 		"/bin/sh": "/bin/sh",
 		"":        "error: given no program",
 		"-S tool": filepath.Join(second, "tool"),
@@ -101,7 +101,7 @@ func TestEnvProgramIsWhatEnvRuns(t *testing.T) {
 		"bin/tool":             "error: a path that is not absolute",
 		"up1x-none":            "error: finds no up1x-none in the PATH",
 	} {
-		got, err := shebang.EnvProgram(arg, path)
+		got, _, err := shebang.EnvProgram(arg, path)
 		if why, ok := strings.CutPrefix(want, "error: "); ok {
 			if err == nil || !strings.Contains(err.Error(), why) {
 				t.Errorf("EnvProgram(%q) = %s, %v; want an error saying %s", arg, got, err, why)
@@ -110,6 +110,37 @@ func TestEnvProgramIsWhatEnvRuns(t *testing.T) {
 		}
 		if err != nil || got != want {
 			t.Errorf("EnvProgram(%q) = %s, %v; want %s", arg, got, err, want)
+		}
+	}
+}
+
+func TestEnvProgramPassesOverWhatExecvpPassesOver(t *testing.T) {
+	t.Parallel()
+	first, second := t.TempDir(), t.TempDir()
+	for p, mode := range map[string]os.FileMode{
+		filepath.Join(first, "plain"):  0o644,
+		filepath.Join(second, "plain"): 0o755,
+		filepath.Join(second, "dir"):   0o755,
+		filepath.Join(second, "gone"):  0o755,
+	} {
+		if err := os.WriteFile(p, nil, mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Mkdir(filepath.Join(first, "dir"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(first, "nothing"), filepath.Join(first, "gone")); err != nil {
+		t.Fatal(err)
+	}
+	// A file without an execute bit, a folder and a link that leads nowhere
+	// come first: env runs the file after them, and they are returned, as
+	// one of them may come to be what env runs.
+	path := first + string(filepath.ListSeparator) + second
+	for _, name := range []string{"plain", "dir", "gone"} {
+		got, passed, err := shebang.EnvProgram(name, path)
+		if want := filepath.Join(second, name); err != nil || got != want || len(passed) != 1 || passed[0] != filepath.Join(first, name) {
+			t.Errorf("EnvProgram(%q) = %s, %v, %v; want %s after %s", name, got, passed, err, want, filepath.Join(first, name))
 		}
 	}
 }

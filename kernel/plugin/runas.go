@@ -191,7 +191,15 @@ func checkInterpreter(file, path string, scripts int) error {
 	if filepath.Base(interp) != "env" {
 		return nil
 	}
-	p, err := shebang.EnvProgram(arg, path)
+	p, passed, err := shebang.EnvProgram(arg, path)
+	for _, q := range passed {
+		if err == nil {
+			// What env passes over now must not become what it runs.
+			if _, _, werr := rootOnlyWalk(q); werr != nil {
+				err = fmt.Errorf("%s, which env passes over as no executable file: %w", q, werr)
+			}
+		}
+	}
 	if err == nil {
 		err = rootOnlyProgram(p, path, scripts+1)
 	}

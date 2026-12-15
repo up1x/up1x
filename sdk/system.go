@@ -120,7 +120,15 @@ func rootOnlyInterpreter(file string, scripts int) error {
 	if filepath.Base(interp) != "env" {
 		return nil
 	}
-	p, err := envProgram(arg, SystemPath())
+	p, passed, err := envProgram(arg, SystemPath())
+	for _, q := range passed {
+		if err == nil {
+			// What env passes over now must not become what it runs.
+			if _, _, werr := resolveRootOnly(q, rootOwned); werr != nil {
+				err = fmt.Errorf("%s, which env passes over as no executable file: %v", q, werr) //nolint:errorlint // never read as a program that does not exist
+			}
+		}
+	}
 	if err == nil {
 		_, err = rootOnlyScripts(p, scripts+1)
 	}

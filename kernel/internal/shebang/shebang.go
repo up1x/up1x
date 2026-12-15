@@ -16,5 +16,8 @@ const (
 func Read(file string) (interp, arg string, err error) { return readShebang(file) }
 
 // EnvProgram returns the path of the program that env runs when a script
-// names it as its interpreter with arg, and path is its PATH.
-func EnvProgram(arg, path string) (string, error) { return envProgram(arg, path) }
+// names it as its interpreter with arg, and path is its PATH, and the files
+// of that name that env passes over before it.
+func EnvProgram(arg, path string) (program string, passed []string, err error) {
+	return envProgram(arg, path)
+}
