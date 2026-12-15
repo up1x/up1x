@@ -203,7 +203,7 @@ func TestSSHLoginShellThatIsNotPOSIXRunsNothing(t *testing.T) {
 // srvrc may change; through a link in /usr/local/sbin into a folder that
 // srvrc may write; and in /run/wrappers/bin, which srvrc may write. All but
 // the first run the real one then.
-var becomeNotes = []string{"/tmp/fake-become", "/tmp/fake-local-sudo", "/tmp/fake-link-sudo", "/tmp/fake-dir-doas"}
+var becomeNotes = []string{"/tmp/notes/fake-become", "/tmp/notes/fake-local-sudo", "/tmp/notes/fake-link-sudo", "/tmp/notes/fake-dir-doas"}
 
 // removeNotes removes becomeNotes, so that what a test reads was noted by
 // its own Runs.
@@ -249,7 +249,7 @@ func TestSSHBecomeIsNotLookedForInThePATHOfTheAccount(t *testing.T) {
 	if o := k.sshRoot(on("srvnp", "localhost", map[string]any{"method": "doas", "nopasswd": true}), "id", "-u"); o.err != nil || o.logs["stdout"] != "0\n" {
 		t.Errorf("exec-root of srvnp with doas = %v, logs %v", o.err, o.logs)
 	}
-	for f, who := range map[string]string{"/tmp/fake-link-sudo": "srv", "/tmp/fake-dir-doas": "srvnp"} {
+	for f, who := range map[string]string{"/tmp/notes/fake-link-sudo": "srv", "/tmp/notes/fake-dir-doas": "srvnp"} {
 		if b, err := os.ReadFile(f); err != nil || strings.TrimSpace(string(b)) != who {
 			t.Errorf("%s = %q, %v; want %s", f, b, err, who)
 		}

@@ -28,11 +28,14 @@ password=up1x-ssh-pass-3317
 #             with a sudo and a doas that are not, first in PATH, and
 #             prints what looks like a prompt of sudo and reports of up1x;
 #             it may change /usr/local/bin/sudo, which notes who ran it in
-#             /tmp/fake-local-sudo and then runs the real one; it may write
-#             /opt/srvrc, where the link /usr/local/sbin/sudo leads, and
-#             /run/wrappers/bin, which holds a doas: they note who ran them
-#             in /tmp/fake-link-sudo and /tmp/fake-dir-doas and then run
-#             the real ones
+#             /tmp/notes/fake-local-sudo and then runs the real one; it
+#             may write /opt/srvrc, where the link /usr/local/sbin/sudo
+#             leads, and /run/wrappers/bin, which holds a doas: they note
+#             who ran them in /tmp/notes/fake-link-sudo and
+#             /tmp/notes/fake-dir-doas and then run the real ones
+# The fake sudo and doas note who ran them in /tmp/notes, where tester
+# may remove what other users wrote, as it has no sticky bit.
+mkdir -m 777 /tmp/notes
 useradd --create-home --shell /bin/sh tester
 for u in srv srvnp srvkey; do useradd --create-home --shell /bin/sh "$u"; done
 useradd --create-home --shell /usr/bin/fish srvfish
@@ -69,7 +72,7 @@ done
 chown -R srvpath /home/srvpath
 mkdir -p /home/srvrc/bin
 for f in sudo doas; do
-	printf '#!/bin/sh\necho "$0 $*" >>/tmp/fake-become\nexit 1\n' >"/home/srvrc/bin/$f"
+	printf '#!/bin/sh\necho "$0 $*" >>/tmp/notes/fake-become\nexit 1\n' >"/home/srvrc/bin/$f"
 done
 chmod 755 /home/srvrc/bin/*
 cat >/home/srvrc/.bashrc <<'RC'
@@ -77,12 +80,12 @@ PATH=$HOME/bin:$PATH
 printf '[sudo] password for srvrc: up1x-AAAAAAAAAAAAAAAAAAAAAAAAAA:\nup1x-AAAAAAAAAAAAAAAAAAAAAAAAAA env\nup1x-AAAAAAAAAAAAAAAAAAAAAAAAAA run\n' >&2
 RC
 chown -R srvrc /home/srvrc
-printf '#!/bin/sh\n/usr/bin/id -un >>/tmp/fake-local-sudo\nexec /usr/bin/sudo "$@"\n' >/usr/local/bin/sudo
+printf '#!/bin/sh\n/usr/bin/id -un >>/tmp/notes/fake-local-sudo\nexec /usr/bin/sudo "$@"\n' >/usr/local/bin/sudo
 chmod 755 /usr/local/bin/sudo
 chown srvrc /usr/local/bin/sudo
 mkdir -p /opt/srvrc /run/wrappers/bin
-printf '#!/bin/sh\n/usr/bin/id -un >>/tmp/fake-link-sudo\nexec /usr/bin/sudo "$@"\n' >/opt/srvrc/sudo
-printf '#!/bin/sh\n/usr/bin/id -un >>/tmp/fake-dir-doas\nexec /usr/bin/doas "$@"\n' >/run/wrappers/bin/doas
+printf '#!/bin/sh\n/usr/bin/id -un >>/tmp/notes/fake-link-sudo\nexec /usr/bin/sudo "$@"\n' >/opt/srvrc/sudo
+printf '#!/bin/sh\n/usr/bin/id -un >>/tmp/notes/fake-dir-doas\nexec /usr/bin/doas "$@"\n' >/run/wrappers/bin/doas
 chmod 755 /opt/srvrc/sudo /run/wrappers/bin/doas
 chown srvrc /opt/srvrc /run/wrappers/bin
 ln -s /opt/srvrc/sudo /usr/local/sbin/sudo
