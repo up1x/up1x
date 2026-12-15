@@ -91,6 +91,16 @@ func TestRootKernelNeedsLeaveFromTheUser(t *testing.T) {
 func TestRootKernelRunsActionsWithPrivilegeUserAsRunAs(t *testing.T) {
 	w := rootWorld(t)
 	w.allowRoot()
+	home := filepath.Dir(w.repo)
+	if err := os.MkdirAll(filepath.Join(home, "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "bin", "ls"), []byte("#!/bin/sh\necho planted\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".profile"), []byte("PATH=$HOME/bin:$PATH\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	// Even when env.allow names it, the leave to run as root never reaches
 	// a plugin.
 	w.config("dev: { officialSources: [" + w.repo + "] }\nenv: { allow: [UP1X_ALLOW_ROOT] }\n")
@@ -123,6 +133,12 @@ func TestRootKernelRunsActionsWithPrivilegeUserAsRunAs(t *testing.T) {
 	}
 	if _, _, log := w.approved("exec", "", "env"); strings.Contains(log, "UP1X_ALLOW_ROOT") || !strings.Contains(log, "PATH=") {
 		t.Errorf("env of an action = %q, want no UP1X_ALLOW_ROOT", log)
+	}
+	// A program named without a path is never one that the user may
+	// change, even where the PATH of the login shell of the user leads to
+	// a folder that runAs can reach.
+	if _, _, log := w.approved("exec", "", "ls", "/"); strings.Contains(log, "planted") || !strings.Contains(log, "usr") {
+		t.Errorf("ls of an action = %q, want the ls of the system", log)
 	}
 
 	// An action with privilege root still asks for the approval of the

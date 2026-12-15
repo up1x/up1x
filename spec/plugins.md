@@ -59,6 +59,9 @@ A plugin without the permission `host-env` gets only:
 | `TMPDIR` | `tmp` in that folder |
 | `LANG` | the `LANG` the kernel recorded, or `C.UTF-8` |
 
+In a kernel that runs as root, that `PATH` holds only those of its folders
+that only root can change, as for the instance that keeps root below.
+
 A plugin with `host-env` gets, in addition, the variables that `env.allow`
 of the user's configuration names, then `HOME` and `USER` of the user and
 the `PATH` of the user's login shell, as the kernel recorded them when it
@@ -70,9 +73,16 @@ A plugin that runs as `runAs` cannot reach the folders of the kernel. Its
 `HOME` and `TMPDIR` are `home` and `tmp`, which `runAs` owns, in a folder
 of its own that root keeps with mode `0711`, made in the temporary folder
 of the kernel when the program starts and removed with all it holds when
-the program exits. With `host-env` it keeps that `HOME` and `TMPDIR`, and
-its `USER` is the name of `runAs`, even when `env.allow` names `HOME`,
-`TMPDIR` or `USER`; none of them is recorded as forwarded.
+the program exits. With `host-env` it keeps that `HOME` and `TMPDIR`, its
+`USER` is the name of `runAs`, and its `PATH` is that of the instance that
+keeps root below, never the `PATH` of the user's login shell, even when
+`env.allow` names `HOME`, `TMPDIR`, `USER` or `PATH`; none of them is
+recorded as forwarded. So a program that it runs by name, such as that of
+an action with `privilege: user`, is found only in folders that only root
+can change, never in a folder of the user that `runAs` can reach, such as
+`~/bin`. `spec.env` of a Command may still set `PATH`, as it is part of
+the digest that the approval of the Run holds for
+([`runs.md`](runs.md#privilege)).
 
 The instance that keeps root in a kernel that runs as root gets, with
 `host-env`, neither the `HOME` and `USER` of the user nor the `PATH` of the

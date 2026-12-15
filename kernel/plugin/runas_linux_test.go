@@ -59,41 +59,9 @@ func TestRootKernelRunsPluginsAsRunAs(t *testing.T) {
 		"HOME": "/home/budi", "TMPDIR": "/home/budi/tmp", "USER": "budi", "PATH": "/home/budi/bin", "FOO": "bar",
 	}}
 	e := rootEnv(t, envOptions{runAs: "nobody", perms: []string{plugin.PermissionPrivileged, plugin.PermissionHostEnv}, host: host})
-	i := e.get()
-	st := status(t, i)
-	want := map[string]string{"Uid": "65534 65534 65534 65534", "Gid": "65534 65534 65534 65534", "Groups": "", "CapPrm": "0000000000000000", "CapEff": "0000000000000000", "CapAmb": "0000000000000000", "NoNewPrivs": "1"}
-	for k, v := range want {
-		if st[k] != v {
-			t.Errorf("%s = %q, want %q", k, st[k], v)
-		}
-	}
-	env := envOf(t, i)
-	home, _ := env["HOME"].(string)
-	tmp, _ := env["TMPDIR"].(string)
-	if env["USER"] != "nobody" || env["PATH"] != "/home/budi/bin:/usr/bin:/bin" || env["FOO"] != "bar" ||
-		filepath.Dir(home) != filepath.Dir(tmp) || filepath.Base(home) != "home" || filepath.Base(tmp) != "tmp" {
-		t.Errorf("env = %v, want the PATH and FOO of the user, USER nobody and a HOME and TMPDIR of its own", env)
-	}
-	if f := i.Process().Forwarded; strings.Join(f, ",") != "FOO,PATH" {
-		t.Errorf("forwarded = %v, want FOO and PATH only", f)
-	}
-	// Root keeps the folder of the instance, which nobody may only pass
-	// through, and nobody owns its HOME and TMPDIR.
-	for p, want := range map[string]struct {
-		uid  uint32
-		mode os.FileMode
-	}{filepath.Dir(home): {0, 0o711}, home: {65534, 0o700}, tmp: {65534, 0o700}} {
-		info, err := os.Stat(p)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if uid := info.Sys().(*syscall.Stat_t).Uid; uid != want.uid || info.Mode().Perm() != want.mode {
-			t.Errorf("%s: owner %d, mode %04o, want %d and %04o", p, uid, info.Mode().Perm(), want.uid, want.mode)
-		}
-	}
-
-	// A folder of the PATH of root that others may write is left out:
-	// /run/wrappers/bin, where it is not there already.
+	// A folder of the PATH of root that others may write is left out of the
+	// PATH of both instances: /run/wrappers/bin, where it is not there
+	// already.
 	open := ""
 	if _, err := os.Lstat("/run/wrappers/bin"); errors.Is(err, os.ErrNotExist) {
 		open = "/run/wrappers/bin"
@@ -110,6 +78,41 @@ func TestRootKernelRunsPluginsAsRunAs(t *testing.T) {
 		}
 	}
 	wantPath := strings.Join(rootDirs, ":")
+	i := e.get()
+	st := status(t, i)
+	want := map[string]string{"Uid": "65534 65534 65534 65534", "Gid": "65534 65534 65534 65534", "Groups": "", "CapPrm": "0000000000000000", "CapEff": "0000000000000000", "CapAmb": "0000000000000000", "NoNewPrivs": "1"}
+	for k, v := range want {
+		if st[k] != v {
+			t.Errorf("%s = %q, want %q", k, st[k], v)
+		}
+	}
+	env := envOf(t, i)
+	home, _ := env["HOME"].(string)
+	tmp, _ := env["TMPDIR"].(string)
+	// Its PATH is that of root, never one of the user, which would find
+	// programs that the user may change, such as ~/bin/ls.
+	if env["USER"] != "nobody" || env["PATH"] != wantPath || env["FOO"] != "bar" ||
+		filepath.Dir(home) != filepath.Dir(tmp) || filepath.Base(home) != "home" || filepath.Base(tmp) != "tmp" {
+		t.Errorf("env = %v, want the PATH %s of root, FOO of the user, USER nobody and a HOME and TMPDIR of its own", env, wantPath)
+	}
+	if f := i.Process().Forwarded; strings.Join(f, ",") != "FOO" {
+		t.Errorf("forwarded = %v, want FOO only", f)
+	}
+	// Root keeps the folder of the instance, which nobody may only pass
+	// through, and nobody owns its HOME and TMPDIR.
+	for p, want := range map[string]struct {
+		uid  uint32
+		mode os.FileMode
+	}{filepath.Dir(home): {0, 0o711}, home: {65534, 0o700}, tmp: {65534, 0o700}} {
+		info, err := os.Stat(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if uid := info.Sys().(*syscall.Stat_t).Uid; uid != want.uid || info.Mode().Perm() != want.mode {
+			t.Errorf("%s: owner %d, mode %04o, want %d and %04o", p, uid, info.Mode().Perm(), want.uid, want.mode)
+		}
+	}
+
 	root, err := e.m.GetRoot(t.Context(), "widgets")
 	if err != nil {
 		t.Fatal(err)
@@ -174,6 +177,11 @@ func TestRootKernelDropsRootEvenWithoutPrivileged(t *testing.T) {
 	// The refusal is no fault: the plugin serves other calls at once.
 	if st := status(t, e.get()); st["Uid"] != "65534 65534 65534 65534" || st["NoNewPrivs"] != "1" {
 		t.Errorf("Uid %q, NoNewPrivs %q", st["Uid"], st["NoNewPrivs"])
+	}
+	// Without host-env, its PATH is the folders of the system that only
+	// root can change.
+	if env := envOf(t, e.get()); env["PATH"] != "/usr/bin:/bin:/usr/sbin:/sbin" {
+		t.Errorf("PATH = %v, want the folders of the system", env["PATH"])
 	}
 	if st := e.status(); st.RestartCount != 0 || st.LastError != "" {
 		t.Errorf("status = %+v, want no fault", st)

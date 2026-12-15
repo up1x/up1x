@@ -545,3 +545,12 @@ arguments, not for what that file holds. The inputs as
 still reach it and may set any variable, `PATH` and `LD_*` included, as
 sudo lets a rule for `ALL` do: `spec.env` is part of the digest that the
 approval holds for, and `env.allow` is the configuration of the owner.
+
+In a kernel that runs as root, a program of an action with `privilege:
+user` runs as `runAs` with the `PATH` of its plugin, which holds only
+system folders that only root can change, never the `PATH` of the user's
+login shell, and `env.allow` cannot set it
+([`plugins.md`](plugins.md#environment)): a program that it names without
+a path is never one that the user may change, as in a `~/bin` that
+`runAs` can reach. `spec.env` of a Command may set `PATH`, as it is part
+of the digest that the approval holds for.
