@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"unicode/utf8"
 
@@ -37,7 +38,7 @@ func cmdSecret(ctx context.Context, s *session, f *flags) error {
 // readSecretValue reads the value for key of the Secret name.
 func (s *session) readSecretValue(name, key string) (string, error) {
 	var b []byte
-	defer func() { clear(b) }()
+	defer func() { clear(b[:cap(b)]) }()
 	if s.env.stdinTerminal() {
 		if s.agent {
 			return "", usage("an agent gives the value of a Secret on standard input, not at a prompt")
@@ -51,7 +52,7 @@ func (s *session) readSecretValue(name, key string) (string, error) {
 		}
 	} else {
 		var err error
-		if b, err = io.ReadAll(s.env.Stdin); err != nil {
+		if b, err = readAllClearing(s.env.Stdin); err != nil {
 			return "", err
 		}
 		b = trimLineEnd(b)
@@ -65,6 +66,30 @@ func (s *session) readSecretValue(name, key string) (string, error) {
 	// The value goes on as a string, as the API takes it, which Go cannot
 	// clear.
 	return string(b), nil
+}
+
+// readAllClearing reads r to its end, as io.ReadAll does, but clears with
+// zeros each buffer that it outgrows, and what it read when it fails, so
+// that no copy of a secret stays behind in memory but the one it returns.
+func readAllClearing(r io.Reader) ([]byte, error) {
+	b := make([]byte, 0, 512)
+	for {
+		if len(b) == cap(b) {
+			grown := make([]byte, len(b), 2*cap(b))
+			copy(grown, b)
+			clear(b)
+			b = grown
+		}
+		n, err := r.Read(b[len(b):cap(b)])
+		b = b[:len(b)+n]
+		if errors.Is(err, io.EOF) {
+			return b, nil
+		}
+		if err != nil {
+			clear(b[:cap(b)])
+			return nil, err
+		}
+	}
 }
 
 // trimLineEnd drops one line end, \n or \r\n, from the end of b.
