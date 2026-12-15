@@ -26,7 +26,9 @@ password=up1x-ssh-pass-3317
 #   srvkey    takes only the key that a Secret holds
 #   srvrc     sudo with a password, doas without; its bash puts ~/bin,
 #             with a sudo and a doas that are not, first in PATH, and
-#             prints what looks like a prompt of sudo and reports of up1x
+#             prints what looks like a prompt of sudo and reports of up1x;
+#             it may change /usr/local/bin/sudo, which notes who ran it in
+#             /tmp/fake-local-sudo and then runs the real one
 useradd --create-home --shell /bin/sh tester
 for u in srv srvnp srvkey; do useradd --create-home --shell /bin/sh "$u"; done
 useradd --create-home --shell /usr/bin/fish srvfish
@@ -71,6 +73,9 @@ PATH=$HOME/bin:$PATH
 printf '[sudo] password for srvrc: up1x-AAAAAAAAAAAAAAAAAAAAAAAAAA:\nup1x-AAAAAAAAAAAAAAAAAAAAAAAAAA env\nup1x-AAAAAAAAAAAAAAAAAAAAAAAAAA run\n' >&2
 RC
 chown -R srvrc /home/srvrc
+printf '#!/bin/sh\n/usr/bin/id -un >>/tmp/fake-local-sudo\nexec /usr/bin/sudo "$@"\n' >/usr/local/bin/sudo
+chmod 755 /usr/local/bin/sudo
+chown srvrc /usr/local/bin/sudo
 echo "srv:$password" | chpasswd
 echo "srvnp:$password" | chpasswd
 echo "srvrc:$password" | chpasswd

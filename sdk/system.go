@@ -15,11 +15,21 @@ import (
 // programs that it gives a password or root, such as sudo and ssh, and that
 // make up the PATH of a program that runs as root without sudo. It never
 // looks in the PATH of the user, which any program of the user can change.
-// They are separated by spaces, as a loop of a shell reads them.
-const SystemDirs = "/usr/local/sbin /usr/local/bin /usr/sbin /usr/bin /sbin /bin"
+// /run/wrappers/bin holds the sudo of NixOS. They are separated by spaces,
+// as a loop of a shell reads them.
+const SystemDirs = "/run/wrappers/bin /usr/local/sbin /usr/local/bin /usr/sbin /usr/bin /sbin /bin"
 
-// SystemPath returns SystemDirs as a value of PATH.
-func SystemPath() string { return strings.ReplaceAll(SystemDirs, " ", ":") }
+// SystemPath returns, as a value of PATH, the folders of SystemDirs that
+// only root can change on this machine.
+func SystemPath() string {
+	var dirs []string
+	for dir := range strings.FieldsSeq(SystemDirs) {
+		if resolved, err := filepath.EvalSymlinks(dir); err == nil && rootFolders(resolved) == nil {
+			dirs = append(dirs, dir)
+		}
+	}
+	return strings.Join(dirs, ":")
+}
 
 // SystemProgram returns the real path of the program name in the first
 // folder of SystemDirs where only root can change it: the file, every
@@ -122,9 +132,9 @@ func rootOwned(p string, info fs.FileInfo) error {
 }
 
 // rootEnv returns what a program that runs as root without sudo gets in
-// place of the HOME, USER and PATH of the plugin, whose TMPDIR it does not
-// get, as the policy of sudo
-// would set them: the home of root, root, and SystemPath.
+// place of the HOME, USER and PATH of the plugin, as the policy of sudo
+// would set them: the home of root, root, and SystemPath. It gets no
+// TMPDIR, which the caller drops.
 func rootEnv() []string {
 	env := []string{"USER=root", "PATH=" + SystemPath()}
 	if u, err := user.LookupId("0"); err == nil && u.HomeDir != "" {
@@ -134,17 +144,19 @@ func rootEnv() []string {
 }
 
 // lookSystem returns the path of the program name in the first folder of
-// SystemDirs that has it, as sudo looks for it in its own PATH, or name
-// itself when it holds a /.
+// SystemDirs where only root can change it, as SystemProgram checks it, or
+// name itself when it holds a /: the approval of a Run holds for its argv,
+// not for what the file it names holds. The path keeps the name, which a
+// program such as busybox reads.
 func lookSystem(name string) (string, error) {
 	if strings.Contains(name, "/") {
 		return name, nil
 	}
 	for dir := range strings.FieldsSeq(SystemDirs) {
 		p := filepath.Join(dir, name)
-		if info, err := os.Stat(p); err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0o111 != 0 {
+		if _, err := rootOnly(p); err == nil {
 			return p, nil
 		}
 	}
-	return "", fmt.Errorf("%s is in none of %s", name, SystemDirs)
+	return "", fmt.Errorf("%s is in no folder of %s where only root can change it", name, SystemDirs)
 }

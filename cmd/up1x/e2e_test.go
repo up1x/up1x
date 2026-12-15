@@ -586,8 +586,8 @@ func TestDoctorSuggestsRulesForCommandsWithFixedArguments(t *testing.T) {
 	}
 	// The Commands raise their privileges at host/local, which local in
 	// sudo.nopasswd names too.
-	if !strings.Contains(out, "lists host/local;") && !strings.Contains(out, "lists local;") {
-		t.Errorf("doctor --sudoers does not name the place for sudo.nopasswd:\n%s", out)
+	if !strings.Contains(out, "lists local;") || strings.Contains(out, "host/local;") || strings.Contains(out, "host/local and") {
+		t.Errorf("doctor --sudoers names this machine other than once as local for sudo.nopasswd:\n%s", out)
 	}
 	w.stopKernel()
 	w.config("dev: { officialSources: [" + w.repo + "] }\nsudo: { nopasswd: [local] }\n")

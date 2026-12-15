@@ -12,3 +12,4 @@ id nobody >/dev/null
 
 export UP1X_TEST_ROOT=1 GOFLAGS=-buildvcs=false
 go test -count=1 -run Root ./kernel/plugin ./kernel/principal ./cmd/up1x
+(cd sdk && go test -count=1 -run Root .)

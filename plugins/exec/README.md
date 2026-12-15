@@ -41,8 +41,8 @@ while ([`runs.md`](../../spec/runs.md#privilege)); a machine whose sudo
 takes no password is named in `sudo.nopasswd` of the configuration of the
 user, as `local` or `host/local`, which stand for the same machine.
 
-- `sudo` itself is the one of the system: the first in `/usr/local/sbin`,
-  `/usr/local/bin`, `/usr/sbin`, `/usr/bin`, `/sbin` and `/bin` that only
+- `sudo` itself is the one of the system: the first in `/run/wrappers/bin`,
+  `/usr/local/sbin`, `/usr/local/bin`, `/usr/sbin`, `/usr/bin`, `/sbin` and `/bin` that only
   root can change, never one in the `PATH` of the user, where any program
   of the user could put one that takes the password. None there fails the
   Run with `SudoNotFound`, and no password is sent.
@@ -98,7 +98,7 @@ spec:
 
 `up1x run host/server -- uname -a` runs `uname -a` on the Host, through
 the `ssh` program of the system, so the configuration and `known_hosts`
-of the user apply. That `ssh` is the first in `/usr/local/sbin`,
+of the user apply. That `ssh` is the first in `/run/wrappers/bin`, `/usr/local/sbin`,
 `/usr/local/bin`, `/usr/sbin`, `/usr/bin`, `/sbin` and `/bin` that only
 root can change, as for `sudo`, never one of the `PATH` of the user: it
 gets the password of `become`, the values of the Run and the identity. An
@@ -138,10 +138,12 @@ in the home of the user; it may not have `workdir`.
   cannot use sudo; without `setpriv` (util-linux) the Run fails with
   `SetprivNotFound`. Nothing runs in either case.
 - **Tools.** What the plugin runs there before the program, `id`, `uname`,
-  `setpriv`, `sudo` and `doas`, it looks for only in `/usr/local/sbin`,
-  `/usr/local/bin`, `/usr/sbin`, `/usr/bin`, `/sbin` and `/bin`, never in
-  the `PATH` of the account, which an earlier Run with privilege user may
-  have changed, for example in `.bashrc`. Its code drops the functions
+  `setpriv`, `sudo` and `doas`, it looks for only in `/run/wrappers/bin`,
+  `/usr/local/sbin`, `/usr/local/bin`, `/usr/sbin`, `/usr/bin`, `/sbin` and
+  `/bin`, never in the `PATH` of the account, which an earlier Run with
+  privilege user may have changed, for example in `.bashrc`. It passes
+  over one that the account may write, or whose folder it may write, and
+  tries the next folder; who owns it is not checked there. Its code drops the functions
   that a bash as `/bin/sh` takes from the variables in place of the
   builtins it uses; `/bin/sh` reads no file such as `ENV` or `BASH_ENV`.
   No `id` or `uname` in those folders fails the Run with
@@ -153,8 +155,8 @@ in the home of the user; it may not have `workdir`.
   again. `become.nopasswd: true` says that sudo there takes none, as on
   many cloud machines; a sudo that asks anyway fails the Run with
   `SudoPasswordRequired`, and no password is sent. `sudo` and `doas` are
-  looked for only in `/usr/local/sbin`, `/usr/local/bin`, `/usr/sbin`,
-  `/usr/bin`, `/sbin` and `/bin`, never in the `PATH` of the account. The
+  looked for only in those folders, as the tools are, never in the `PATH`
+  of the account. The
   password goes only to the prompt that sudo prints for this Run, never to
   one that a file of the login shell prints. The variables of the program
   need no tag `SETENV`.

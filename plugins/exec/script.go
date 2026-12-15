@@ -51,11 +51,15 @@ const scriptClean = "unset -f printf command read [\n"
 
 // scriptCheck sets n to the nonce, defines tool, which prints the path of
 // a program in toolDirs, and refuses a login shell that is not a POSIX
-// shell, as sshd names it in SHELL.
+// shell, as sshd names it in SHELL. tool passes over a program that the
+// account may change, or whose folder it may write, as a Run with privilege
+// user could have put it there; who owns the file is not told by any
+// portable tool. An account that may write / is root, which may change any
+// of them anyway.
 const scriptCheck = scriptClean + `n=$1; shift
 tool() {
 for d in ` + toolDirs + `; do
-if [ -f "$d/$1" ] && [ -x "$d/$1" ]; then printf '%s' "$d/$1"; return 0; fi
+if [ -f "$d/$1" ] && [ -x "$d/$1" ] && { [ -w / ] || { [ ! -w "$d/$1" ] && [ ! -w "$d" ]; }; }; then printf '%s' "$d/$1"; return 0; fi
 done
 return 1
 }

@@ -327,3 +327,49 @@ func chmod(t *testing.T, p string, mode os.FileMode) {
 		t.Fatal(err)
 	}
 }
+
+func TestRootKernelKeepsTheFoldersOfTheRootInstanceToRoot(t *testing.T) {
+	t.Parallel()
+	e := rootEnv(t, envOptions{runAs: "nobody"})
+	script(t, e.spec.Program, "read -r _")
+	chmod(t, e.spec.Program, 0o755)
+	elsewhere := t.TempDir()
+	for name, tc := range map[string]struct {
+		plant func(root string)
+		want  string
+	}{
+		"a symbolic link": {func(root string) {
+			if err := os.Symlink(elsewhere, root); err != nil {
+				t.Fatal(err)
+			}
+		}, "is a symbolic link"},
+		"a folder of another user": {func(root string) {
+			if err := os.Mkdir(root, 0o777); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chown(root, 65534, 65534); err != nil {
+				t.Fatal(err)
+			}
+		}, "belongs to user 65534"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			state := t.TempDir()
+			if err := os.Mkdir(filepath.Join(state, "widgets"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			tc.plant(filepath.Join(state, "widgets", "root"))
+			l := plugin.NewLauncher(plugin.LauncherOptions{Wrapper: kerneltest.Self(), StateDir: state, RunAs: "nobody"})
+			proc, err := l.Start(t.Context(), plugin.Program{Plugin: "widgets", Path: e.spec.Program, Permissions: []string{plugin.PermissionPrivileged}, Root: true})
+			if err == nil {
+				_ = proc.Kill()
+				t.Fatal("the instance that keeps root started")
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("Start = %v, want it to say %q", err, tc.want)
+			}
+			if entries, _ := os.ReadDir(elsewhere); len(entries) != 0 {
+				t.Errorf("the instance made %v where the link points", entries)
+			}
+		})
+	}
+}

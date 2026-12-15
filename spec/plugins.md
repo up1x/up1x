@@ -77,9 +77,14 @@ The instance that keeps root in a kernel that runs as root gets, with
 `host-env`, neither the `HOME` and `USER` of the user nor the `PATH` of the
 user's login shell, as `sudo` with its `secure_path` would not: its `HOME`
 is the home of root in the user database, its `USER` is `root`, and its
-`PATH` is the system folders `/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`,
-and its `TMPDIR` stays `tmp` in its folder of state, which root owns,
-even when `env.allow` names them; none of them is recorded as forwarded.
+`PATH` is the system folders of [Running a program as
+root](#running-a-program-as-root), less those that someone other than root
+can change on this machine, as the instance starts, and its `TMPDIR` stays
+`tmp` in its folder of state, even when `env.allow` names them; none of
+them is recorded as forwarded. That folder of state, `root/home` and
+`root/tmp` in the folder of the plugin, is made one step at a time: a step
+that is a symbolic link or a folder that root does not own stops the
+start, with a message that names it, and nothing runs.
 The other variables that `env.allow` names reach it as they reach any
 plugin.
 
@@ -92,8 +97,9 @@ have `privilege: root`, whose `action/invoke` carries `privilege`
 
 1. It runs `sudo -k -S -p <prompt> [--preserve-env=<names>] -- <program>
    <args>` once, with a random prompt. `sudo` is the first that it finds in
-   the system folders `/usr/local/sbin`, `/usr/local/bin`, `/usr/sbin`,
-   `/usr/bin`, `/sbin` and `/bin`, never in `PATH`, which any program of
+   the system folders `/run/wrappers/bin` (where NixOS keeps it),
+   `/usr/local/sbin`, `/usr/local/bin`, `/usr/sbin`, `/usr/bin`, `/sbin`
+   and `/bin`, never in `PATH`, which any program of
    the user can change, and only one that root alone can change: the
    file, every folder above it up to `/`, and every symbolic link on the
    way to it, with the folders above each, belong to root, and none may
@@ -128,10 +134,15 @@ the kernel, outside a Run, what that program and its arguments are.
 A plugin that runs as root itself, as the instance that keeps root in a
 kernel that runs as root does, runs the program without sudo, with the
 environment that sudo would give it: `HOME` is the home of root, `USER`
-is `root`, and `PATH` the system folders of rule 1, where a program
-named without a path is looked for; it gets no `TMPDIR`, so it uses the
-temporary folder of the system. The variables of the Run, the inputs,
-`spec.env` and what `env.allow` names, follow and may replace them.
+is `root`, and `PATH` the system folders of rule 1 that only root can
+change; it gets no `TMPDIR`, so it uses the temporary folder of the
+system. A program named without a path is looked for in those folders as
+`sudo` is in rule 1, passing over one that someone else can change; one
+named with a path runs as it is, since the approval of a Run holds for its
+arguments, not for what the file holds. The variables of the Run, the
+inputs, `spec.env` and what `env.allow` names, follow and may replace any
+of these, `PATH` and `LD_*` included, as sudo does for a rule for `ALL`,
+which implies `SETENV`.
 
 | Case | Code | Reason |
 | --- | --- | --- |
@@ -183,9 +194,12 @@ of the connection:
    never in it. The code refuses a login shell that is not a POSIX shell,
    as `SHELL` names it, before anything else runs.
 2. Remotely it runs `sudo -k -S -p <prompt> -u <user> -- ...` with a
-   random prompt, and looks for `sudo` and `doas` only in
-   `/usr/local/sbin`, `/usr/local/bin`, `/usr/sbin`, `/usr/bin`, `/sbin`
-   and `/bin`, never in the `PATH` of the account. Only once the prompt
+   random prompt, and looks for `sudo` and `doas` only in the system
+   folders of [Running a program as root](#running-a-program-as-root),
+   never in the `PATH` of the account. There it passes over a program that
+   the account may write, or whose folder it may write, and tries the next
+   folder; who owns it is not checked, as no portable tool tells it. An
+   account that may write `/`, root, takes the first. Only once the prompt
    comes on the standard error of the connection, before the code asks for
    the variables, does it ask the kernel for the password and write it to
    the standard input. `doas` cannot read a password there, so it is used

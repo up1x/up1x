@@ -214,6 +214,11 @@ func TestSSHBecomeIsNotLookedForInThePATHOfTheAccount(t *testing.T) {
 	if b, err := os.ReadFile("/tmp/fake-become"); err == nil {
 		t.Errorf("a sudo or doas of the PATH of the account ran: %q", b)
 	}
+	// srvrc may change /usr/local/bin/sudo, so it is passed over for
+	// /usr/bin/sudo.
+	if b, _ := os.ReadFile("/tmp/fake-local-sudo"); slices.Contains(strings.Fields(string(b)), "srvrc") {
+		t.Errorf("the sudo that srvrc may change ran: %q", b)
+	}
 }
 
 func TestSSHNoiseOfTheLoginShellSendsNothing(t *testing.T) {

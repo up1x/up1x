@@ -23,9 +23,10 @@ const minimalPath = "/usr/bin:/bin:/usr/sbin:/sbin"
 var ownVars = []string{"HOME", "TMPDIR", "USER"}
 
 // rootPath is the PATH of the instance that keeps root, in place of the
-// PATH of the user, as the policy of sudo sets it: only folders that root
-// alone can change on a sound system.
-const rootPath = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+// PATH of the user, as the policy of sudo sets it, less the folders that
+// someone other than root can change on this machine. /run/wrappers/bin
+// holds the sudo of NixOS.
+const rootPath = "/run/wrappers/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 // rootVars are the variables that the instance that keeps root gets from
 // the kernel alone, whatever env.allow names. Its TMPDIR is its own folder
@@ -282,8 +283,15 @@ func (l *Launcher) stateDirs(p Program, cred *Credential) (home, tmp, cleanup st
 	}
 	dir := filepath.Join(l.opts.StateDir, p.Plugin)
 	if p.Root && l.opts.RunAs != "" {
-		// The instance that keeps root has a folder of its own.
-		dir = filepath.Join(dir, "root")
+		// The instance that keeps root has a folder of its own, which only
+		// root may have made and changed.
+		home, tmp = filepath.Join(dir, "root", "home"), filepath.Join(dir, "root", "tmp")
+		for _, d := range []string{home, tmp} {
+			if err := rootStateDir(l.opts.StateDir, d); err != nil {
+				return "", "", "", err
+			}
+		}
+		return home, tmp, "", nil
 	}
 	home, tmp = filepath.Join(dir, "home"), filepath.Join(dir, "tmp")
 	for _, d := range []string{home, tmp} {
@@ -326,7 +334,7 @@ func (l *Launcher) env(p Program, home, tmp string, cred *Credential) (env, forw
 			vars["USER"] = cred.Name
 		case keepsRoot:
 			fromUser = nil
-			vars["USER"], vars["PATH"] = "root", rootPath
+			vars["USER"], vars["PATH"] = "root", rootOnlyPath(rootPath)
 			if u, err := user.LookupId("0"); err == nil && u.HomeDir != "" {
 				vars["HOME"] = u.HomeDir
 			}

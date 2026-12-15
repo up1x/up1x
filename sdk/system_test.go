@@ -1,8 +1,11 @@
 package sdk
 
 import (
+	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -20,13 +23,24 @@ func TestSudoIsNeverTakenFromThePATHOfTheUser(t *testing.T) {
 		if strings.HasPrefix(got, dir) {
 			t.Errorf("SystemProgram(%s) = %s, the one in the PATH of the user", name, got)
 		}
-		if err != nil && name == "sh" {
-			t.Errorf("SystemProgram(sh) = %v, want the sh of the system", err)
+		// One of the system, where there is one, is found.
+		if err != nil && inSystemDirs(name) {
+			t.Errorf("SystemProgram(%s) = %v, want the one of the system", name, err)
 		}
 	}
 	if got, _ := realSystem().sudo(); strings.HasPrefix(got, dir) {
 		t.Errorf("Sudo runs %s, the sudo in the PATH of the user", got)
 	}
+}
+
+// inSystemDirs reports whether a file name is in a folder of SystemDirs.
+func inSystemDirs(name string) bool {
+	for dir := range strings.FieldsSeq(SystemDirs) {
+		if _, err := os.Stat(filepath.Join(dir, name)); err == nil {
+			return true
+		}
+	}
+	return false
 }
 
 func TestSystemProgramsAreOnlyThoseRootAloneCanChange(t *testing.T) {
@@ -66,8 +80,24 @@ func TestRootProgramsGetTheEnvironmentOfRoot(t *testing.T) {
 		k, v, _ := strings.Cut(kv, "=")
 		env[k] = v
 	}
-	if env["USER"] != "root" || env["PATH"] != "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" || env["HOME"] == "" || env["HOME"] == os.Getenv("HOME") && os.Geteuid() != 0 {
-		t.Errorf("rootEnv = %v, want USER root, the fixed PATH and the home of root", env)
+	if env["USER"] != "root" || env["HOME"] == "" || env["HOME"] == os.Getenv("HOME") && os.Geteuid() != 0 {
+		t.Errorf("rootEnv = %v, want USER root and the home of root", env)
+	}
+	// PATH holds the folders of SystemDirs that only root can change, in
+	// their order.
+	path := filepath.SplitList(env["PATH"])
+	if !slices.Contains(path, "/usr/bin") {
+		t.Errorf("PATH %s lacks /usr/bin", env["PATH"])
+	}
+	all := strings.Fields(SystemDirs)
+	for i, d := range path {
+		resolved, err := filepath.EvalSymlinks(d)
+		if err == nil {
+			err = rootFolders(resolved)
+		}
+		if err != nil || !slices.Contains(all, d) || i > 0 && slices.Index(all, d) < slices.Index(all, path[i-1]) {
+			t.Errorf("PATH %s has %s: %v", env["PATH"], d, err)
+		}
 	}
 	t.Setenv("PATH", t.TempDir())
 	if p, err := lookSystem("sh"); err != nil || !strings.HasSuffix(p, "/sh") || !strings.HasPrefix(p, "/") {
@@ -75,5 +105,73 @@ func TestRootProgramsGetTheEnvironmentOfRoot(t *testing.T) {
 	}
 	if p, err := lookSystem("./x"); err != nil || p != "./x" {
 		t.Errorf("lookSystem(./x) = %s, %v", p, err)
+	}
+}
+
+// rootSudoWorld is the kernel end of a plugin that runs as root, whose one
+// action runs c through Sudo, which then runs it without sudo.
+func rootSudoWorld(t *testing.T, c SudoCommand) *sudoWorld {
+	t.Helper()
+	if os.Geteuid() != 0 || os.Getenv("UP1X_TEST_ROOT") == "" {
+		t.Skip("needs root in the container of make test-root")
+	}
+	s := NewServer(Info{Name: "test", Kinds: []string{"Widget"}})
+	s.Action("Widget", "root", func(ctx context.Context, r *Request) (*Result, error) {
+		code, err := runSudo(ctx, r, c, realSystem())
+		if err != nil {
+			return nil, err
+		}
+		return &Result{Outputs: map[string]any{"exitCode": json.Number(itoa(code))}}, nil
+	})
+	return &sudoWorld{t: t, dir: t.TempDir(), k: start(t, s)}
+}
+
+func TestRootRunsProgramsWithTheEnvironmentOfRootAndNotThatOfThePlugin(t *testing.T) {
+	// The plugin has the variables of a user, as it would where env.allow
+	// named them, and a folder of the user first in PATH with a program
+	// of the same name as one of the system.
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "id"), []byte("#!/bin/sh\necho planted\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TMPDIR", "/home/budi/tmp")
+	t.Setenv("HOME", "/home/budi")
+	t.Setenv("USER", "budi")
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	w := rootSudoWorld(t, SudoCommand{
+		Argv: []string{"sh", "-c", `printf '%s|%s|%s|%s|%s|' "${TMPDIR-none}" "$HOME" "$USER" "$PATH" "$A"; id -u`},
+		Env:  map[string]string{"A": "from-run"},
+	})
+	want := "none|/root|root|" + SystemPath() + "|from-run|0\n"
+	if o := w.invoke(); o.reason != "" || o.stdout != want {
+		t.Errorf("outcome = %+v, want stdout %q", o, want)
+	}
+}
+
+func TestRootLooksForProgramsOnlyWhereRootAloneCanChangeThem(t *testing.T) {
+	if os.Geteuid() != 0 || os.Getenv("UP1X_TEST_ROOT") == "" {
+		t.Skip("needs root in the container of make test-root")
+	}
+	// The first folder has one that another user may change, the next one
+	// that only root may.
+	name := "up1x-probe-" + itoa(os.Getpid()%10)
+	mine, theirs := filepath.Join("/usr/sbin", name), filepath.Join("/usr/local/sbin", name)
+	for p, uid := range map[string]int{mine: 0, theirs: 65534} {
+		if err := os.WriteFile(p, []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Remove(p) })
+		if err := os.Chown(p, uid, uid); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, err := lookSystem(name); err != nil || got != mine {
+		t.Errorf("lookSystem(%s) = %s, %v; want %s", name, got, err, mine)
+	}
+	if err := os.Chown(mine, 65534, 65534); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := lookSystem(name); err == nil {
+		t.Errorf("lookSystem(%s) = %s with only copies others can change, want an error", name, got)
 	}
 }

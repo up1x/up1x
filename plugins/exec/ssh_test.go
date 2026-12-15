@@ -28,9 +28,10 @@ import (
 // of the ssh of the system, and one for sudo. The
 // stand-in for ssh writes its arguments, one a line, to the file args of
 // the folder it returns, and has /bin/sh read the script on its standard
-// input, with that folder first among those where the script looks for
-// sudo, id and the like, or, when the file dirs is in it, with the folders
-// that file names instead. The stand-in for sudo asks for a password when
+// input, with the folder sys in it, which holds the stand-in for sudo and
+// that the user may not write, first among those where the script looks
+// for sudo, id and the like, or, when the file dirs is in it, with the
+// folders that file names instead. The stand-in for sudo asks for a password when
 // the file ask is in that folder, and wants the password in it. What the
 // file noise holds comes on standard error first, as from a file that the
 // login shell reads.
@@ -41,6 +42,9 @@ func fakeSSH(t *testing.T) (*kernel, string) {
 	}
 	dir := t.TempDir()
 	write := func(name, content string) {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o700); err != nil {
+			t.Fatal(err)
+		}
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -54,7 +58,7 @@ for c; do :; done
 s=
 while IFS= read -r l; do
 	case $l in "for d in "*)
-		if [ -e "$d/dirs" ]; then l="for d in $(cat "$d/dirs"); do"; else l="for d in $d ${l#for d in }"; fi ;;
+		if [ -e "$d/dirs" ]; then l="for d in $(cat "$d/dirs"); do"; else l="for d in $d/sys ${l#for d in }"; fi ;;
 	esac
 	s=$s$l'
 '
@@ -71,8 +75,8 @@ kill "$p" 2>/dev/null
 rm -f "$f"
 exit "$r"
 `)
-	write("sudo", `#!/bin/sh
-d=${0%/*}
+	write("sys/sudo", `#!/bin/sh
+d=${0%/*}/..
 m=$4
 shift 7
 if [ -e "$d/ask" ]; then
@@ -87,8 +91,31 @@ if [ -e "$d/ask" ]; then
 fi
 exec "$@"
 `)
+	readOnly(t, filepath.Join(dir, "sys"))
 	k := startProgram(t, "PATH="+dir+":/usr/bin:/bin:/usr/sbin:/sbin", "HOME="+dir, "LANG=C", "TMPDIR="+t.TempDir(), "UP1X_TEST_FAKE_SSH="+filepath.Join(dir, "ssh"))
 	return k, dir
+}
+
+// readOnly takes away the right to write dir and the files in it, as for
+// a folder of the system, until the test ends.
+func readOnly(t *testing.T, dir string) {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		chmodTest(t, filepath.Join(dir, e.Name()), 0o500)
+	}
+	chmodTest(t, dir, 0o500)
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+}
+
+func chmodTest(t *testing.T, p string, mode os.FileMode) {
+	t.Helper()
+	if err := os.Chmod(p, mode); err != nil {
+		t.Fatal(err)
+	}
 }
 
 var server = map[string]any{"ssh": map[string]any{"address": "server.example", "user": "deploy", "port": 2222}}
@@ -227,8 +254,10 @@ func TestRemoteProgramIsLookedForWithTheVariablesOfTheRun(t *testing.T) {
 func TestRemoteToolsComeFromFixedFoldersOnly(t *testing.T) {
 	k, dir := fakeSSH(t)
 	// The PATH of the account, which a Run may have changed, comes first
-	// with tools that note that they ran; the fixed folders have an id,
-	// a uname that says Linux and a setpriv that marks what it runs.
+	// with tools that note that they ran, and so does a fixed folder that
+	// the account may write, with the same tools; the other fixed folder
+	// has an id, a uname that says Linux and a setpriv that marks what it
+	// runs.
 	for _, name := range []string{"id", "uname", "setpriv"} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\necho \"$0\" >>\"${0%/*}/planted\"\necho 0\n"), 0o700); err != nil {
 			t.Fatal(err)
@@ -255,7 +284,10 @@ func TestRemoteToolsComeFromFixedFoldersOnly(t *testing.T) {
 				}
 			}
 		}
-		if err := os.WriteFile(filepath.Join(dir, "dirs"), []byte(fixed), 0o600); err != nil {
+		readOnly(t, fixed)
+		// The folder that the account may write comes first, with the
+		// tools that note they ran; they are passed over.
+		if err := os.WriteFile(filepath.Join(dir, "dirs"), []byte(dir+" "+fixed), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		o := k.invoke("Host", "server", "exec", server, map[string]any{"args": []string{"sh", "-c", `printf %s "$NNP"`}}, t.TempDir())

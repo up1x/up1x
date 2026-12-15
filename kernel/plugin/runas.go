@@ -243,3 +243,98 @@ func dropDir(c Credential) (dir string, err error) {
 	}
 	return dir, nil
 }
+
+// rootOnlyPath returns the folders of path, a PATH, that only root can
+// change: each folder, with every symbolic link resolved, and every folder
+// above it, as onlyRootChanges says.
+func rootOnlyPath(path string) string {
+	var out []string
+	for _, d := range filepath.SplitList(path) {
+		if rootOnlyFolder(d) == nil {
+			out = append(out, d)
+		}
+	}
+	return strings.Join(out, string(filepath.ListSeparator))
+}
+
+// rootOnlyFolder returns an error unless only root can change the folder
+// d, with every symbolic link resolved, and every folder above it.
+func rootOnlyFolder(d string) error {
+	resolved, err := filepath.EvalSymlinks(d)
+	if err != nil {
+		return err
+	}
+	for ; ; resolved = filepath.Dir(resolved) {
+		info, err := os.Lstat(resolved)
+		if err != nil {
+			return err
+		}
+		if !info.IsDir() {
+			return fmt.Errorf("%s is not a folder", resolved)
+		}
+		if err := onlyRootChanges(resolved, "folder", info); err != nil {
+			return err
+		}
+		if resolved == filepath.Dir(resolved) {
+			return nil
+		}
+	}
+}
+
+// rootStateDir makes the folder d under base, step by step, with mode
+// 0700, and returns an error when a step is a symbolic link, no folder, or
+// a folder that root does not own, so that the instance that keeps root
+// never uses a folder that another user made or points it to. base itself
+// must belong to root.
+func rootStateDir(base, d string) error {
+	rel, err := filepath.Rel(base, d)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return fmt.Errorf("the folder %s is not under %s", d, base)
+	}
+	if err := os.MkdirAll(base, 0o700); err != nil {
+		return err
+	}
+	info, err := os.Stat(base)
+	if err != nil {
+		return err
+	}
+	if err := ownedByRoot(base, info); err != nil {
+		return err
+	}
+	at := base
+	for part := range strings.SplitSeq(rel, string(filepath.Separator)) {
+		at = filepath.Join(at, part)
+		info, err := os.Lstat(at)
+		if errors.Is(err, fs.ErrNotExist) {
+			if err := os.Mkdir(at, 0o700); err != nil {
+				return err
+			}
+			info, err = os.Lstat(at)
+		}
+		if err != nil {
+			return err
+		}
+		switch {
+		case info.Mode()&fs.ModeSymlink != 0:
+			return fmt.Errorf("the folder %s of the instance that keeps root is a symbolic link", at)
+		case !info.IsDir():
+			return fmt.Errorf("%s, a folder of the instance that keeps root, is not a folder", at)
+		}
+		if err := ownedByRoot(at, info); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ownedByRoot returns an error unless root owns p, which info describes.
+func ownedByRoot(p string, info fs.FileInfo) error {
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return fmt.Errorf("%s: cannot tell who owns it", p)
+	}
+	if st.Uid != 0 {
+		return fmt.Errorf("the folder %s of the instance that keeps root belongs to user %d, not root", p, st.Uid)
+	}
+	return nil
+}

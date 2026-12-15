@@ -527,11 +527,14 @@ raises its privileges is marked privileged in the audit log.
 **Environment.** A program that runs as root gets `HOME`, `USER` and `PATH`
 of root, never those of the user: through sudo, as its policy sets them;
 in a kernel that runs as root, without sudo, the home of root in the user
-database, `root`, and `PATH` of the system folders
-`/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`, as sudo
-with `secure_path` sets them, and no `TMPDIR`, as sudo keeps none
-([`plugins.md`](plugins.md#running-a-program-as-root)).
+database, `root`, and `PATH` of the system folders that only root can
+change, as sudo with `secure_path` sets them, and no `TMPDIR`, as sudo
+keeps none ([`plugins.md`](plugins.md#running-a-program-as-root)).
 So it reads no file of the home of the user, such as `~/.gitconfig`, and
-runs no program of a folder of the user that it names without a path.
-The inputs as `UP1X_INPUT_<NAME>`, `spec.env` of a Command and what
-`env.allow` names reach it as before, and may set those three too.
+a program that it names without a path comes only from those folders. A
+program named with a path runs as it is: the approval holds for the
+arguments, not for what that file holds. The inputs as
+`UP1X_INPUT_<NAME>`, `spec.env` of a Command and what `env.allow` names
+still reach it and may set any variable, `PATH` and `LD_*` included, as
+sudo lets a rule for `ALL` do: `spec.env` is part of the digest that the
+approval holds for, and `env.allow` is the configuration of the owner.
