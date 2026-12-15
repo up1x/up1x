@@ -43,6 +43,11 @@ const (
 	MethodEventEmit = "event/emit"
 	// MethodEventWatch reads the event log after a cursor.
 	MethodEventWatch = "event/watch"
+	// MethodSourceStart starts, or starts again, the event source of an
+	// object of a kind the plugin serves as a source.
+	MethodSourceStart = "source/start"
+	// MethodSourceStop stops the event source of an object.
+	MethodSourceStop = "source/stop"
 )
 
 // Capabilities names the optional features one side of a connection
@@ -328,6 +333,19 @@ type BlobGetResult struct {
 type EventEmitParams struct {
 	RunToken string         `json:"runToken,omitzero"`
 	Event    map[string]any `json:"event"`
+}
+
+// SourceStartParams are the params of source/start: the object of the
+// source, with its effective spec and the status it was last given, which
+// holds the cursor the source keeps.
+type SourceStartParams struct {
+	Object object.Object `json:"object"`
+}
+
+// SourceStopParams are the params of source/stop: the object whose source
+// stops.
+type SourceStopParams struct {
+	Object ObjectRef `json:"object"`
 }
 
 // EventWatchParams are the params of event/watch: the events after

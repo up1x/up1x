@@ -48,6 +48,8 @@ var sdkPayloads = map[string]reflect.Type{
 	"event-watch.result":           reflect.TypeFor[Events](),
 	"object-validate.params":       reflect.TypeFor[validateParams](),
 	"object-validate.result":       reflect.TypeFor[validateResult](),
+	"source-start.params":          reflect.TypeFor[sourceStartParams](),
+	"source-stop.params":           reflect.TypeFor[sourceStopParams](),
 	"error-data":                   reflect.TypeFor[rpc.ErrorData](),
 }
 

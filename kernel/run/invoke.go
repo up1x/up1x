@@ -93,6 +93,9 @@ type InvokerOptions struct {
 	Privilege   func() PrivilegeSettings
 	Now         func() time.Time
 	CancelGrace time.Duration
+	// SourceRetry is how long a source/start that failed waits before it
+	// is sent again; DefaultSourceRetry by default.
+	SourceRetry time.Duration
 }
 
 // Invoker runs the actions of Running Runs on their plugins, and answers
@@ -113,6 +116,8 @@ type Invoker struct {
 	sourced map[string]*sourced
 	// passwords holds the passwords of privileges, in memory only.
 	passwords *Passwords
+	// wakeSources asks KeepSources to look at the sources again.
+	wakeSources chan struct{}
 }
 
 // binding ties a runToken to one Run and one instance.
@@ -166,17 +171,23 @@ func NewInvoker(opts InvokerOptions) *Invoker {
 	if opts.CancelGrace == 0 {
 		opts.CancelGrace = DefaultCancelGrace
 	}
+	if opts.SourceRetry == 0 {
+		opts.SourceRetry = DefaultSourceRetry
+	}
 	if opts.Follow == nil {
 		opts.Follow = func(string, string, string) {}
 	}
-	iv := &Invoker{opts: opts, tokens: map[string]*binding{}, byRun: map[string]*binding{}, maskers: map[string]*secret.Masker{}, sourced: map[string]*sourced{}, passwords: NewPasswords()}
+	iv := &Invoker{opts: opts, tokens: map[string]*binding{}, byRun: map[string]*binding{}, maskers: map[string]*secret.Masker{}, sourced: map[string]*sourced{}, passwords: NewPasswords(), wakeSources: make(chan struct{}, 1)}
 	iv.catalog.Store(opts.Catalog)
 	return iv
 }
 
 // SetCatalog makes cat the catalog of the kinds of the targets, after an
 // apply installed it.
-func (iv *Invoker) SetCatalog(cat *catalog.Catalog) { iv.catalog.Store(cat) }
+func (iv *Invoker) SetCatalog(cat *catalog.Catalog) {
+	iv.catalog.Store(cat)
+	iv.WakeSources()
+}
 
 // target is what an invoke needs to know about the target of a Run.
 type target struct {

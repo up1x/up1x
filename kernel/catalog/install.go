@@ -218,7 +218,7 @@ func (in *installer) roles(p *packages.Package, own []*Kind) {
 	for _, field := range []struct {
 		name  string
 		items []string
-	}{{"kinds", plugin.Roles.Kinds}, {"controllers", plugin.Roles.Controllers}} {
+	}{{"kinds", plugin.Roles.Kinds}, {"controllers", plugin.Roles.Controllers}, {"sources", plugin.Roles.Sources}} {
 		for i, name := range field.items {
 			if !owned(name) {
 				in.errs.Add(m.Position(fmt.Sprintf("/spec/plugin/roles/%s/%d", field.name, i)), fmt.Sprintf("roles.%s names %q, which is not a kind its plugin owns; a plugin owns the kinds of its Package whose Definitions name it in owner.plugin", field.name, name))

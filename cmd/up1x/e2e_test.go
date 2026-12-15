@@ -20,13 +20,13 @@ import (
 	"github.com/up1x/up1x/kernel/storeloc"
 )
 
-// The tests here build the up1x program and the plugins of the exec and
-// http Packages, and run them as a user would, on a copy of an example.
+// The tests here build the up1x program and the plugins of the exec, http
+// and events Packages, and run them as a user would, on a copy of an example.
 
 // built holds the programs the tests build once.
 var built struct {
-	up1x, exec, http string
-	err              error
+	up1x, exec, http, events string
+	err                      error
 }
 
 func TestMain(m *testing.M) {
@@ -48,10 +48,12 @@ func runTests(m *testing.M) int {
 	built.up1x = filepath.Join(dir, "up1x")
 	built.exec = filepath.Join(dir, "up1x-exec")
 	built.http = filepath.Join(dir, "up1x-http")
+	built.events = filepath.Join(dir, "up1x-events")
 	for _, b := range []struct{ dir, out, pkg string }{
 		{root, built.up1x, "./cmd/up1x"},
 		{filepath.Join(root, "plugins", "exec"), built.exec, "."},
 		{filepath.Join(root, "plugins", "http"), built.http, "."},
+		{filepath.Join(root, "plugins", "events"), built.events, "."},
 	} {
 		// The kernel of these tests keeps the key of its store in a file,
 		// never in the keyring of the system.
@@ -101,10 +103,13 @@ func newWorldOf(t *testing.T, example string) *world {
 	copyFile(t, filepath.Join(src, "plugins", "exec", "up1x-package.yaml"), filepath.Join(w.repo, "plugins", "exec", "up1x-package.yaml"), 0o600)
 	copyTree(t, filepath.Join(src, "plugins", "http", "defs"), filepath.Join(w.repo, "plugins", "http", "defs"))
 	copyFile(t, filepath.Join(src, "plugins", "http", "up1x-package.yaml"), filepath.Join(w.repo, "plugins", "http", "up1x-package.yaml"), 0o600)
+	copyTree(t, filepath.Join(src, "plugins", "events", "defs"), filepath.Join(w.repo, "plugins", "events", "defs"))
+	copyFile(t, filepath.Join(src, "plugins", "events", "up1x-package.yaml"), filepath.Join(w.repo, "plugins", "events", "up1x-package.yaml"), 0o600)
 	// Other users may execute the plugins, as programs that go build makes,
 	// though their folders are closed to them.
 	copyFile(t, built.exec, filepath.Join(w.repo, "plugins", "exec", "bin", "up1x-exec"), 0o755)
 	copyFile(t, built.http, filepath.Join(w.repo, "plugins", "http", "bin", "up1x-http"), 0o755)
+	copyFile(t, built.events, filepath.Join(w.repo, "plugins", "events", "bin", "up1x-events"), 0o755)
 	// Local Packages outside the workspace are found within its git
 	// repository, as in the working copy.
 	if out, err := exec.CommandContext(t.Context(), "git", "init", "-q", w.repo).CombinedOutput(); err != nil {

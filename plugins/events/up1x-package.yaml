@@ -1,0 +1,15 @@
+package:
+  name: events
+  version: 0.1.0-alpha.1
+  description: Event sources on a schedule, a file and a URL
+  license: Apache-2.0
+  repository: https://github.com/up1x/up1x
+plugin:
+  type: exec
+  entry: bin/up1x-events
+  protocol: "1"
+  roles:
+    kinds: [Source]
+    sources: [Source]
+  permissions: ["events:emit", "fs:read:/", "net:*"]
+definitions: ["defs/*.yaml"]

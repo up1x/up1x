@@ -48,6 +48,8 @@ var payloads = map[string]func() any{
 	"event-watch.result":           func() any { return new(plugin.EventWatchResult) },
 	"object-validate.params":       func() any { return new(plugin.ValidateParams) },
 	"object-validate.result":       func() any { return new(plugin.ValidateResult) },
+	"source-start.params":          func() any { return new(plugin.SourceStartParams) },
+	"source-stop.params":           func() any { return new(plugin.SourceStopParams) },
 	"error-data":                   nil, // jsonrpc.ErrorData, checked by its package
 }
 

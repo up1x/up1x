@@ -553,3 +553,91 @@ masks the credential in all the Run writes. It also has the kernel mask
 the forms it sends that the kernel would not find: the base64 of a `basic`
 value and the password in it, and the value as it is escaped in a path or
 a query.
+
+## The Package events
+
+The official Package `events` brings event sources from outside up1x:
+the kind `Source` of the group `events.up1x.dev`, which its plugin serves
+as a source ([`protocol/`](protocol/README.md#sourcestart-and-sourcestop)).
+Its plugin holds the permissions `events:emit`, `fs:read:/` and `net:*`.
+A Source has no lifecycle: apply only stores it, and it runs only while
+the kernel does. Its events go to the event log
+([`events/`](events/README.md)) with the name of the Source as `source`
+and an `id` that starts with the `uid` of the Source: it is the same for
+the same happening, so that a source that starts again from the cursor in
+its status, `status.cursor`, adds no event twice, and a Source deleted and
+made again under the same name gives other ids. The plugin writes the
+cursor after every event. Only the fields of its `type` apply to a
+Source; any other field, or a value the plugin cannot use, refuses the
+apply.
+
+| `type` | |
+| --- | --- |
+| `cron` | Emits on a schedule. |
+| `file` | Emits when a file changes. |
+| `poll` | Emits when what a URL answers changes. |
+| `webhook` | Refused: it needs `up1x serve`, which this version does not have yet. |
+| `logtail`, `mqtt`, `chat`, `email` | Refused: not supported yet. |
+
+The objects of a Package that an apply installs are not validated by
+that apply ([`apply.md`](apply.md)), so a Source of a refused type can be
+stored then; its plugin does not run it.
+
+### cron
+
+- `schedule`, required: five fields, minute, hour, day of the month,
+  month and day of the week, or six with the seconds first. A field is
+  `*`, a number, a range `a-b`, any of them with a step `/n`, or a list
+  of these split by commas. Day of the week `0` and `7` are both Sunday.
+  When both day fields are other than `*`, a day matches either, as in
+  cron.
+- `timezone`: an IANA time zone, the time zone of the machine by default.
+  The schedule is of its wall clock. A time in the hour that the change to
+  summer time skips comes once, at the first instant after the gap (03:00
+  for 02:30 in `America/New_York`); a time in the hour that the change back
+  repeats comes once, the first time.
+- `missed`: what happens to the times that passed while the kernel did
+  not run. `skip`, the default: none of them; `runOnce`: the last of
+  them, once; `runAll`: each of them, the last 100 at most. A time less
+  than a minute late is on time, not missed.
+- `concurrency`: what a Trigger does with the event when the Run made for
+  the previous time still runs. `forbid`, the default: no new Run;
+  `allow`: a new Run beside it; `replace`: the previous Run is cancelled.
+
+The event has the `type` `dev.up1x.events.cron`, the `time` of the time
+of the schedule, the `id` `<uid>/<time>`, the time in RFC 3339, UTC, to
+the second, and the data `{scheduledTime, concurrency}`. The cursor is the
+last time handled, emitted or skipped; the first start handles no time
+before it.
+
+### file
+
+- `path`, required: the absolute path of the file.
+- `interval`: how often the plugin looks at the file with `stat`, `1s` by
+  default, `100ms` at least.
+
+The event, `dev.up1x.events.file`, has the data `{path, op, size,
+modTime}`, `op` being `created`, `modified` or `deleted`; a deleted file
+has no `size` and `modTime`. The cursor is `<number of changes>/<state>`,
+the state being `<modTime>/<size>`, the time in RFC 3339 with nanoseconds,
+UTC, or `absent` for a file that is not there; the `id` of an event is
+`<uid>/` and the cursor after the change. The first start only notes the
+file. Changes between two looks make one event. A file that cannot be
+read, for another reason than that it is not there, makes no event and
+leaves the cursor.
+
+### poll
+
+- `url`, required: an `http` or `https` URL, which the plugin gets with
+  `GET`, without credentials. A redirect is not followed: its answer is
+  the one compared.
+- `interval`: how often, `1m` by default, `1s` at least.
+
+The event, `dev.up1x.events.poll`, comes when the status or the body of
+the answer differs from the last one, with the data `{url, status,
+body}`; `body` is the text of the answer, left out when it is not UTF-8
+or longer than 64 KiB. An answer longer than 1 MiB, or none within the
+interval or 30 seconds, makes no event and leaves the cursor. The cursor
+is `<number of changes>/<sha256 of the status and the body>`, and the `id`
+`<uid>/` and the cursor after the change. The first start only notes the
+answer.

@@ -1,0 +1,22 @@
+{
+  "object": {
+    "apiVersion": "events.up1x.dev/v1alpha1",
+    "kind": "Source",
+    "metadata": {
+      "name": "nightly",
+      "namespace": "default",
+      "uid": "0199c0de-0000-7000-8000-000000000003",
+      "generation": 1
+    },
+    "spec": {
+      "type": "cron",
+      "schedule": "0 2 * * *",
+      "timezone": "Europe/Amsterdam",
+      "missed": "runOnce",
+      "concurrency": "forbid"
+    },
+    "status": {
+      "cursor": "2026-12-14T01:00:00Z"
+    }
+  }
+}

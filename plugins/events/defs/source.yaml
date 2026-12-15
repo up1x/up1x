@@ -1,0 +1,74 @@
+apiVersion: up1x.dev/v1alpha1
+kind: Definition
+metadata:
+  name: sources.events.up1x.dev
+spec:
+  group: events.up1x.dev
+  names: { kind: Source, plural: sources, singular: source }
+  shorthand: sources
+  owner: { plugin: events }
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      schema:
+        spec:
+          type: object
+          description: A source of events from outside up1x. Which fields apply depends on type.
+          required: [type]
+          properties:
+            type:
+              enum: [cron, file, poll, webhook, logtail, mqtt, chat, email]
+              description: "cron: on a schedule. file: when a file changes. poll: when what a URL answers changes. webhook needs up1x serve; logtail, mqtt, chat and email are not supported yet."
+            schedule:
+              type: string
+              description: "cron: when, in the five fields minute hour day-of-month month day-of-week, or six with seconds first, such as 0 2 * * *."
+            timezone:
+              type: string
+              description: "cron: the IANA time zone of schedule, such as Europe/Amsterdam. The time zone of the machine by default."
+            missed:
+              enum: [skip, runOnce, runAll]
+              description: "cron: what happens to times that passed while the kernel did not run. skip (the default): none. runOnce: the last of them, once. runAll: each of them, the last 100 at most."
+            concurrency:
+              enum: [forbid, allow, replace]
+              description: "cron: what a Trigger does when the Run of the previous time still runs. forbid (the default): no new Run. allow: a new Run beside it. replace: the old Run is cancelled for the new one."
+            path:
+              type: string
+              pattern: "^/"
+              description: "file: the absolute path of the file to watch."
+            url:
+              type: string
+              pattern: "^https?://[^/?#]+"
+              description: "poll: the http or https URL to GET."
+            interval:
+              type: string
+              description: "file and poll: how often to look, such as 30s or 5m. 1s for file and 1m for poll by default."
+        status:
+          type: object
+          properties:
+            cursor: { type: string, description: Where the source goes on after a restart. }
+  events:
+    - type: dev.up1x.events.cron
+      schema:
+        type: object
+        required: [scheduledTime, concurrency]
+        properties:
+          scheduledTime: { type: string, description: "The time of the schedule, in RFC 3339 and UTC." }
+          concurrency: { enum: [forbid, allow, replace] }
+    - type: dev.up1x.events.file
+      schema:
+        type: object
+        required: [path, op]
+        properties:
+          path: { type: string }
+          op: { enum: [created, modified, deleted] }
+          size: { type: integer }
+          modTime: { type: string, description: "The time the file was last changed, in RFC 3339 and UTC." }
+    - type: dev.up1x.events.poll
+      schema:
+        type: object
+        required: [url, status]
+        properties:
+          url: { type: string }
+          status: { type: integer, description: The status code of the response. }
+          body: { type: string, description: "The text of the response, when it is UTF-8 and at most 64 KiB." }

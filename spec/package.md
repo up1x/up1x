@@ -168,7 +168,9 @@ its line and column, all at once.
   with its effective spec (see [`expressions.md`](expressions.md)), that
   gives a bool, and each `set` only makes the traits of the action
   heavier.
-- **Plugins.** `plugin.roles.kinds` and `plugin.roles.controllers` name
+- **Plugins.** `plugin.roles.kinds`, `plugin.roles.controllers` and
+  `plugin.roles.sources`, the kinds whose objects are its event sources
+  ([`protocol/`](protocol/README.md#sourcestart-and-sourcestop)), name
   only kinds that the plugin owns, as `Kind` when no other kind the plugin
   owns has that Kind, or as `<group>/<Kind>`. A plugin that owns a kind
   with actions has `roles.actions: true`. A plugin that owns an action

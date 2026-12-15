@@ -121,6 +121,8 @@ type execEnv struct {
 	argvTimeout, argvTotal time.Duration
 	// cancelGrace is the grace of the Invoker after action/cancel.
 	cancelGrace time.Duration
+	// sourceRetry is the SourceRetry of the Invoker.
+	sourceRetry time.Duration
 }
 
 func newExecEnv(t *testing.T) *execEnv {
@@ -149,6 +151,10 @@ type execSetup struct {
 	storeClock bool
 	// idle is how long an instance of a plugin may be idle.
 	idle time.Duration
+	// sources are the kinds the plugin serves as event sources.
+	sources []string
+	// sourceRetry is the SourceRetry of the Invoker.
+	sourceRetry time.Duration
 }
 
 func newExecEnvWith(t *testing.T, o execSetup) *execEnv {
@@ -180,7 +186,7 @@ func newExecEnvWith(t *testing.T, o execSetup) *execEnv {
 		Launcher: plugin.NewLauncher(plugin.LauncherOptions{Wrapper: kerneltest.Self(), StateDir: t.TempDir()}),
 		Store:    e.store, Kernel: "0.1.0", Project: "shop",
 		Lookup: func(name string) (plugin.Spec, bool) {
-			return plugin.Spec{Name: name, Program: program, Roles: kinds.Roles{Kinds: o.kinds, Actions: true}, Permissions: o.permissions}, name == "machines"
+			return plugin.Spec{Name: name, Program: program, Roles: kinds.Roles{Kinds: o.kinds, Actions: true, Sources: o.sources}, Permissions: o.permissions}, name == "machines"
 		},
 		Handler: jsonrpc.HandlerFunc(func(ctx context.Context, method string, params jsontext.Value) (any, error) {
 			return e.live.Load().Handle(ctx, method, params)
@@ -189,7 +195,7 @@ func newExecEnvWith(t *testing.T, o execSetup) *execEnv {
 	})
 	t.Cleanup(func() { e.plugins.Stop(context.Background()) })
 	e.secrets = secret.New(secret.Options{Store: e.store, Dir: t.TempDir(), Keyring: secret.NoKeyring{}})
-	e.privilege, e.argvTimeout, e.argvTotal, e.cancelGrace = o.privilege, o.argvTimeout, o.argvTotal, o.cancelGrace
+	e.privilege, e.argvTimeout, e.argvTotal, e.cancelGrace, e.sourceRetry = o.privilege, o.argvTimeout, o.argvTotal, o.cancelGrace, o.sourceRetry
 	e.build()
 	return e
 }
@@ -209,7 +215,7 @@ func (e *execEnv) build() {
 		return run.Env{Policies: set, Render: r.Render, Owner: "budi", Catalog: ws.Catalog}, nil
 	}
 	iv := run.NewInvoker(run.InvokerOptions{
-		Store: e.store, Catalog: ws.Catalog, Plugins: e.routes, Secrets: e.secrets, Now: e.clock.Now, Privilege: e.privilege, CancelGrace: e.cancelGrace,
+		Store: e.store, Catalog: ws.Catalog, Plugins: e.routes, Secrets: e.secrets, Now: e.clock.Now, Privilege: e.privilege, CancelGrace: e.cancelGrace, SourceRetry: e.sourceRetry,
 		Env: env, Submit: func(name string) { e.executor.Submit(name) },
 	})
 	e.invoker = iv

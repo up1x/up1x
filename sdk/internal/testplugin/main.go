@@ -20,6 +20,13 @@
 //	  "stall": true                 // "$refs" in a message is the refs it
 //	}                               // got; with "stall" it never answers
 //	"unknown": ["object/validate"]  // methods it answers as not found
+//	"sources": ["Widget"],          // the kinds it serves as event sources;
+//	"sourceLog": "/path"            // each source/start and source/stop is a
+//	                                // line of JSON there, and a started
+//	                                // source writes the status
+//	                                // {"cursor": "<pid>"}
+//	"failSourceStarts": [1]         // the source/start requests, counted from
+//	                                // 1, it answers as not found
 //
 // Every action (by default only "run") does what inputs.do says, or, for a
 // Run without inputs.do, what spec.test of its object says, whose members
@@ -152,6 +159,10 @@ type config struct {
 	} `json:"validate"`
 
 	Unknown []string `json:"unknown"`
+
+	Sources          []string `json:"sources"`
+	SourceLog        string   `json:"sourceLog"`
+	FailSourceStarts []int    `json:"failSourceStarts"`
 }
 
 func main() { os.Exit(run()) }
@@ -190,6 +201,9 @@ func run() int {
 		}
 	}
 	validate(s, cfg)
+	for _, k := range cfg.Sources {
+		s.Source(k, func(ctx context.Context, o sdk.Object) error { return runSource(ctx, cfg.SourceLog, o) })
+	}
 	var drop []string
 	if cfg.IgnoreShutdown {
 		drop = append(drop, `"method":"shutdown"`)
@@ -201,8 +215,8 @@ func run() int {
 		drop = append(drop, `"method":"action/cancel"`)
 	}
 	in := io.Reader(os.Stdin)
-	if len(drop) > 0 || len(cfg.Unknown) > 0 {
-		in = dropLines(os.Stdin, drop, cfg.Unknown)
+	if len(drop) > 0 || len(cfg.Unknown) > 0 || len(cfg.FailSourceStarts) > 0 {
+		in = dropLines(os.Stdin, drop, cfg.Unknown, cfg.FailSourceStarts)
 	}
 	if err := s.Serve(context.Background(), in, os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -235,6 +249,39 @@ func validate(s *sdk.Server, cfg config) {
 	}
 }
 
+// sourceLogMu keeps the lines of the source log whole.
+var sourceLogMu sync.Mutex
+
+// runSource notes the start of the source of o in the file log, writes the
+// pid of the program as its cursor, and notes its stop once ctx ends.
+func runSource(ctx context.Context, log string, o sdk.Object) error {
+	note := func(op string) error {
+		line, err := jsonv2.Marshal(map[string]any{
+			"op": op, "name": o.Name(), "generation": o.Metadata["generation"], "status": o.Status, "pid": os.Getpid(),
+		})
+		if err != nil {
+			return err
+		}
+		sourceLogMu.Lock()
+		defer sourceLogMu.Unlock()
+		f, err := os.OpenFile(log, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600) //nolint:gosec // the test names the file
+		if err != nil {
+			return err
+		}
+		_, err = f.Write(append(line, '\n'))
+		return errors.Join(err, f.Close())
+	}
+	if err := note("start"); err != nil {
+		return err
+	}
+	ref := sdk.ObjectRef{APIVersion: o.APIVersion, Kind: o.Kind, Name: o.Name()}
+	if _, err := server.SetStatus(ctx, ref, map[string]any{"cursor": fmt.Sprint(os.Getpid())}); err != nil && ctx.Err() == nil {
+		return err
+	}
+	<-ctx.Done()
+	return note("stop")
+}
+
 func readConfig() (config, error) {
 	cfg := config{Kinds: []string{"Widget"}, Actions: []string{"run"}}
 	exe, err := os.Executable()
@@ -255,14 +302,22 @@ func readConfig() (config, error) {
 }
 
 // dropLines passes on the lines of r that contain none of the markers, with
-// the methods of unknown renamed.
-func dropLines(r io.Reader, markers, unknown []string) io.Reader {
+// the methods of unknown renamed, and those of the source/start requests
+// numbered in failStarts.
+func dropLines(r io.Reader, markers, unknown []string, failStarts []int) io.Reader {
 	pr, pw := io.Pipe()
 	go func() {
 		sc := bufio.NewScanner(r)
 		sc.Buffer(make([]byte, 64<<10), 17<<20)
+		starts := 0
 		for sc.Scan() {
 			line := sc.Bytes()
+			if start := []byte(`"method":"source/start"`); bytes.Contains(line, start) {
+				starts++
+				if slices.Contains(failStarts, starts) {
+					line = bytes.ReplaceAll(line, start, []byte(`"method":"source/start/unknown"`))
+				}
+			}
 			for _, m := range unknown {
 				// A method of another name is one the server does not know.
 				line = bytes.ReplaceAll(line, []byte(`"method":"`+m+`"`), []byte(`"method":"`+m+`/unknown"`))

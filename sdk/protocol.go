@@ -26,6 +26,8 @@ const (
 	methodPrivilegeAccepted = "privilege/accepted"
 	methodPrivilegedArgv    = "action/privilegedArgv"
 	methodObjectValidate    = "object/validate"
+	methodSourceStart       = "source/start"
+	methodSourceStop        = "source/stop"
 )
 
 type initializeParams struct {
@@ -172,6 +174,14 @@ type privilegedArgvParams struct {
 type privilegedArgvResult struct {
 	Argv    []string `json:"argv,omitzero"`
 	Message string   `json:"message,omitzero"`
+}
+
+type sourceStartParams struct {
+	Object Object `json:"object"`
+}
+
+type sourceStopParams struct {
+	Object ObjectRef `json:"object"`
 }
 
 type validateParams struct {
