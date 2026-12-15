@@ -187,7 +187,8 @@ is made `Pending` with the condition `WaitingForRefs`. The executor moves
 it on once each object it refers to has no converge that has not ended,
 and none whose outcome is not written yet, and has converged its
 generation; an object without a converge to wait for is ready once it has
-outputs. A path that ended without converging fails it with `RefsFailed`,
+outputs. A Secret is never waited for: the Run reads its value when it
+resolves it. A path that ended without converging fails it with `RefsFailed`,
 without invoke. Once ready it is judged, by Policy, with the outputs that
 its target reads then.
 

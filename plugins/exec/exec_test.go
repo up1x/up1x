@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -23,6 +24,11 @@ func TestMain(m *testing.M) {
 		os.Exit(runNoNewPrivs(os.Args[2:]))
 	}
 	if len(os.Args) > 1 && os.Args[1] == serveCommand {
+		// The stand-in for ssh of fakeSSH, which no plugin outside the
+		// tests can be given.
+		if fake := os.Getenv("UP1X_TEST_FAKE_SSH"); fake != "" {
+			findSSH = func() (string, error) { return fake, nil }
+		}
 		os.Exit(newServer().Main())
 	}
 	os.Exit(m.Run())
@@ -39,6 +45,11 @@ type kernel struct {
 	password string
 	// onLog, when set, sees each piece of the log as it comes.
 	onLog func(stream, data string)
+	// secrets are the values of the references {secret, key} the kernel
+	// gives, by "secret/key", and hosts the specs of the Hosts it gives
+	// with object/get, by name.
+	secrets map[string]string
+	hosts   map[string]map[string]any
 }
 
 func start(t *testing.T) *kernel {
@@ -145,8 +156,29 @@ func (k *kernel) call(method string, params map[string]any) (map[string]any, out
 			}
 			continue
 		case "secret/resolve":
+			p := m["params"].(map[string]any)
+			if p["privilege"] != true {
+				v, ok := k.secrets[fmt.Sprint(p["secret"], "/", p["key"])]
+				if !ok {
+					k.send(map[string]any{"jsonrpc": "2.0", "id": m["id"], "error": map[string]any{"code": -32010, "message": "not referenced", "data": map[string]any{"reason": "SecretNotReferenced"}}})
+					continue
+				}
+				k.send(map[string]any{"jsonrpc": "2.0", "id": m["id"], "result": map[string]any{"value": v}})
+				continue
+			}
 			o.asked++
 			k.send(map[string]any{"jsonrpc": "2.0", "id": m["id"], "result": map[string]any{"value": k.password}})
+			continue
+		case "object/get":
+			ref := m["params"].(map[string]any)["object"].(map[string]any)
+			spec, ok := k.hosts[ref["name"].(string)]
+			if !ok || ref["kind"] != "Host" {
+				k.send(map[string]any{"jsonrpc": "2.0", "id": m["id"], "error": map[string]any{"code": -32010, "message": "not referenced", "data": map[string]any{"reason": "ObjectNotReferenced"}}})
+				continue
+			}
+			k.send(map[string]any{"jsonrpc": "2.0", "id": m["id"], "result": map[string]any{"object": map[string]any{
+				"apiVersion": ref["apiVersion"], "kind": "Host", "metadata": map[string]any{"name": ref["name"]}, "spec": spec,
+			}}})
 			continue
 		case "privilege/accepted":
 			o.accepted++
@@ -253,11 +285,15 @@ func TestProbeWritesTheFactsOfTheMachine(t *testing.T) {
 	}
 }
 
-func TestOnlyHostLocalRuns(t *testing.T) {
+func TestAHostOtherThanLocalNeedsSSH(t *testing.T) {
 	t.Parallel()
 	k := start(t)
 	if o := k.invoke("Host", "faraway", "exec", nil, map[string]any{"args": []string{"true"}}, t.TempDir()); reason(o) != "UnsupportedHost" {
 		t.Errorf("exec on another host = %v", o.err)
+	}
+	ssh := map[string]any{"ssh": map[string]any{"address": "server"}}
+	if o := k.invoke("Host", "local", "exec", ssh, map[string]any{"args": []string{"true"}}, t.TempDir()); reason(o) != "InvalidHost" {
+		t.Errorf("exec on host/local with ssh = %v", o.err)
 	}
 }
 
@@ -356,6 +392,9 @@ func TestInputEnvNames(t *testing.T) {
 }
 
 func TestRootProgramsKeepTheirPathAndTheVariablesOfTheUser(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root looks for programs in the folders of the system")
+	}
 	dir := t.TempDir()
 	tool := filepath.Join(dir, "tool")
 	if err := os.WriteFile(tool, []byte("#!/bin/sh\n"), 0o700); err != nil {
@@ -370,42 +409,5 @@ func TestRootProgramsKeepTheirPathAndTheVariablesOfTheUser(t *testing.T) {
 	got := forwarded([]string{"HOME=/h", "USER=u", "PATH=/p", "TMPDIR=/t", "LANG=C", "EDITOR=vi", "X=a=b"})
 	if len(got) != 2 || got["EDITOR"] != "vi" || got["X"] != "a=b" {
 		t.Errorf("forwarded = %v, want only what env.allow names", got)
-	}
-}
-
-// TestRootProgramsRunThroughSudo checks the way to sudo, with a stand-in
-// that records its arguments; test/sudo.sh checks the real one.
-func TestRootProgramsRunThroughSudo(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root runs programs without sudo")
-	}
-	dir := t.TempDir()
-	fake := "#!/bin/sh\nprintf '%s\\n' \"$@\" >>\"${0%/*}/args\"\nwhile [ \"$1\" != -- ]; do shift; done\nshift\nexec \"$@\"\n"
-	if err := os.WriteFile(filepath.Join(dir, "sudo"), []byte(fake), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	k := startProgram(t, "PATH="+dir+":/usr/bin:/bin", "HOME="+dir, "EDITOR=vi")
-	ws := t.TempDir()
-	if o := k.invokeRoot("Host", "local", "exec-root", nil, map[string]any{"args": []string{"printf", "%s", "a b"}}, ws); o.err != nil || o.logs["stdout"] != "a b" {
-		t.Errorf("exec-root = %v, logs %v", o.err, o.logs)
-	}
-	o := k.invokeRoot("Command", "c", "run", map[string]any{
-		"script": "read x <<E\nin\nE\necho $x $UP1X_INPUT_WHO $A", "interpreter": []string{"sh"}, "privileged": true,
-		"env": map[string]any{"A": "a"},
-	}, map[string]any{"who": "budi"}, ws)
-	if o.err != nil || o.logs["stdout"] != "in budi a\n" {
-		t.Errorf("privileged script = %v, logs %v", o.err, o.logs)
-	}
-	args, err := os.ReadFile(filepath.Join(dir, "args"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, want := range []string{"-k\n-S\n-p\n", "--preserve-env=EDITOR\n--\n/usr/bin/printf\n%s\na b\n", "--preserve-env=A,EDITOR,UP1X_INPUT_WHO\n--\n"} {
-		if !strings.Contains(string(args), want) {
-			t.Errorf("arguments of sudo = %q, want %q in them", args, want)
-		}
-	}
-	if o := k.invokeRoot("Command", "c", "run", map[string]any{"argv": []string{"sh", "-c", "exit 3"}}, nil, ws); reason(o) != "ExitCode" {
-		t.Errorf("exit code 3 = %v", o.err)
 	}
 }

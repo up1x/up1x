@@ -14,7 +14,7 @@ MODULES := . sdk plugins/exec
 # failure.
 each = for m in $(MODULES); do (cd $$m && $(1)) || exit 1; done
 
-.PHONY: check tidy lint vet test test-sudo test-root vulncheck fmt
+.PHONY: check tidy lint vet test test-sudo test-root test-ssh vulncheck fmt
 
 # check is the gate for every change: tidy modules, lint (including
 # formatting), vet, race-enabled tests, and known vulnerabilities.
@@ -39,6 +39,10 @@ test-sudo:
 # test-root runs the tests that need up1x to run as root, in a container.
 test-root:
 	docker run --rm --init --volume "$(CURDIR)":/src:ro --workdir /src golang:1.27-bookworm sh test/root.sh
+
+# test-ssh runs the tests that need the real ssh and sshd, in a container.
+test-ssh:
+	docker run --rm --init --volume "$(CURDIR)":/src:ro --workdir /src golang:1.27-bookworm sh test/ssh.sh
 
 vulncheck:
 	@$(call each,$(GOVULNCHECK) ./...)

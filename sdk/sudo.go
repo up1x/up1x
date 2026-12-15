@@ -27,7 +27,8 @@ const (
 	// ReasonSudoEnvDenied: the rule of sudoers takes no environment
 	// variables, as it has no tag SETENV.
 	ReasonSudoEnvDenied = "SudoEnvDenied"
-	// ReasonSudoNotFound: there is no sudo in PATH.
+	// ReasonSudoNotFound: there is no sudo that only root can change in
+	// SystemDirs.
 	ReasonSudoNotFound = "SudoNotFound"
 	// ReasonSudoFailed: sudo stopped for another reason, which the message
 	// quotes.
@@ -68,12 +69,15 @@ type sudoSystem struct {
 	settle time.Duration
 	// stopGrace is how long a stopped program has to end.
 	stopGrace time.Duration
+	// sudo returns the path of sudo.
+	sudo func() (string, error)
 }
 
 func realSystem() sudoSystem {
 	return sudoSystem{
 		processes: processes, pollFirst: 10 * time.Millisecond, pollMax: 250 * time.Millisecond,
 		settle: 15 * time.Second, stopGrace: 2 * time.Second,
+		sudo: func() (string, error) { return SystemProgram("sudo") },
 	}
 }
 
@@ -81,8 +85,9 @@ func realSystem() sudoSystem {
 // returns the exit code of the program. Its output goes to the log of the
 // Run.
 //
-// It runs sudo once, with -k, so that sudo neither uses nor fills its own
-// cache of credentials: the one cache of passwords is that of the kernel.
+// It runs the sudo of SystemProgram, never one of PATH, once, with -k, so
+// that sudo neither uses nor fills its own cache of credentials: the one
+// cache of passwords is that of the kernel.
 // When sudo asks for a password, which a random prompt shows, Sudo takes it
 // from the kernel and writes it to the standard input of sudo, never to
 // arguments or the environment, and reports to the kernel that sudo
@@ -97,7 +102,10 @@ func realSystem() sudoSystem {
 // without runs, but its password is reported as accepted only when it
 // succeeds.
 //
-// In a plugin that runs as root already, the program runs without sudo.
+// In a plugin that runs as root already, the program runs without sudo,
+// with HOME, USER and PATH as sudo would set them: the home of root, root,
+// and SystemPath, where a program without a path is looked for. It has no
+// TMPDIR, as with sudo.
 //
 // When ctx ends, the program is stopped. Only root can kill a program that
 // runs as root: sudo passes SIGTERM on, and what still runs then is killed
@@ -191,16 +199,27 @@ func (s *sudoRun) start(ctx context.Context, c SudoCommand) error {
 	argv := c.Argv
 	env := map[string]string{}
 	maps.Copy(env, c.Env)
-	if os.Geteuid() != 0 {
-		path, err := exec.LookPath("sudo")
+	base := os.Environ()
+	if os.Geteuid() == 0 {
+		path, err := lookSystem(argv[0])
 		if err != nil {
-			return &Error{Code: CodeNotFound, Reason: ReasonSudoNotFound, Message: "the action needs root, and sudo is not in PATH"}
+			return &Error{Code: CodeInvalidInput, Reason: ReasonStartFailed, Message: "start " + argv[0] + ": " + err.Error()}
+		}
+		argv = append([]string{path}, argv[1:]...)
+		// sudo keeps no TMPDIR either, so the program uses that of the
+		// system. The last of a name counts, and the variables of the Run
+		// follow.
+		base = append(slices.DeleteFunc(base, func(kv string) bool { return strings.HasPrefix(kv, "TMPDIR=") }), rootEnv()...)
+	} else {
+		path, err := s.sys.sudo()
+		if err != nil {
+			return &Error{Code: CodeNotFound, Reason: ReasonSudoNotFound, Message: "the action needs root, and " + err.Error()}
 		}
 		s.path = path
 		s.marker = "up1x-" + rand.Text() + ":"
 		argv = sudoArgv(path, s.marker, slices.Sorted(maps.Keys(c.Env)), c.Argv)
 		if _, ok := env["LANGUAGE"]; !ok {
-			// sudo then says in English why it fails, which sudoError reads.
+			// sudo then says in English why it fails, which SudoError reads.
 			env["LANGUAGE"] = "en"
 		}
 	}
@@ -208,7 +227,7 @@ func (s *sudoRun) start(ctx context.Context, c SudoCommand) error {
 	// root.
 	cmd := exec.CommandContext(context.WithoutCancel(ctx), argv[0], argv[1:]...) //nolint:gosec // the program the Run names, without a shell
 	cmd.Dir = c.Dir
-	cmd.Env = os.Environ()
+	cmd.Env = base
 	for _, name := range slices.Sorted(maps.Keys(env)) {
 		cmd.Env = append(cmd.Env, name+"="+env[name]) // the last of a name counts
 	}
@@ -492,7 +511,7 @@ func (s *sudoRun) finish(ctx context.Context, err error) (int, error) {
 	if unseen && code == 1 {
 		// It ended before the program was seen to run: sudo refused, or the
 		// program was quick.
-		if e := sudoError(string(s.text), s.argv[0]); e != nil {
+		if e := SudoError(string(s.text), s.argv[0]); e != nil {
 			return 0, e
 		}
 	}
@@ -504,9 +523,11 @@ func (s *sudoRun) finish(ctx context.Context, err error) (int, error) {
 	return code, nil
 }
 
-// sudoError returns why sudo ended without running the program, as text,
-// what it wrote, says, or nil when text is not from sudo.
-func sudoError(text, program string) *Error {
+// SudoError returns why sudo ended without running program, as text, what
+// it wrote on its standard error in English, says, or nil when text is not
+// from sudo. A plugin that runs sudo itself, such as on another machine,
+// reads its failures with it.
+func SudoError(text, program string) *Error {
 	has := func(parts ...string) bool {
 		return slices.ContainsFunc(parts, func(p string) bool { return strings.Contains(text, p) })
 	}

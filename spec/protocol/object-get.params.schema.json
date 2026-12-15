@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "object/get params",
+  "description": "Reads, within a Run, its target or an object that the target refers to directly through a field with x-up1x-ref, a slot included.",
+  "type": "object",
+  "properties": {
+    "runToken": {
+      "type": "string",
+      "description": "The token of the Run, given in action/invoke. It works only on the instance it was given to and only while the Run is not final.",
+      "minLength": 22
+    },
+    "object": {
+      "type": "object",
+      "description": "The object, by kind and name.",
+      "properties": {
+        "apiVersion": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "type": "string",
+          "minLength": 1
+        },
+        "namespace": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "apiVersion",
+        "kind",
+        "name"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "runToken",
+    "object"
+  ],
+  "additionalProperties": false
+}

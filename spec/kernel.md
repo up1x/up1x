@@ -74,7 +74,9 @@ A kernel that runs as root:
 - takes root as the owner;
 - runs actions with `privilege: root` without sudo, and asks for no
   password at `local` and `host/local` ([`runs.md`](runs.md#privilege)),
-  yet they still need the approval that `privilege: root` asks for;
+  yet they still need the approval that `privilege: root` asks for; their
+  programs get the `HOME`, `USER` and `PATH` of root, as sudo would set
+  them, never those of the user;
 - runs every plugin as the user `runAs` of the configuration, `nobody`
   by default, by name or numeric id, except the instance of a plugin with
   the permission `privileged` that serves Runs with `privilege: root`

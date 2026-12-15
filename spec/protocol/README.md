@@ -149,6 +149,21 @@ privilege, which only the Run that needs it may resolve: an executing Run
 with privilege root whose obligations are met and whose place is the
 object holding the field.
 
+### object/get
+
+`object/get` gives the plugin of a Run an object, by `apiVersion`, `kind`
+and `name`, with its effective spec and its status: the target of the
+Run, or an object that the target refers to directly through a field with
+`x-up1x-ref`, a slot included, as the last rendering of the target found
+it. One hop only, as with `secret/resolve`. It is answered only with a
+`runToken` live on the calling instance. A Command reads the Host it runs
+on this way.
+
+| Case | Code | Reason |
+| --- | --- | --- |
+| `runToken` not live on the instance | -32010 | `InvalidRunToken` |
+| neither the target nor an object it refers to directly | -32010 | `ObjectNotReferenced` |
+
 ### Privilege
 
 `action/invoke` of an action that runs with privilege root carries
@@ -160,7 +175,10 @@ reference. The kernel picks where it comes from (the Input, its cache, or
 the Secret of the place); the plugin need not know. The value is masked
 like any secret. Once sudo accepted it, the plugin calls
 `privilege/accepted` with its `runToken`, and only then may the kernel
-cache it; a password sudo refused is never reported. Sudo that asks for a
+cache it; a password sudo refused is never reported. A Run that reports
+it before `secret/resolve` gave it the password is refused with `-32010`
+`PasswordNotResolved`, and nothing is cached; with no password at all,
+`PrivilegeNotGiven`. Sudo that asks for a
 password the invoke was not given fails the Run with `-32010`
 `SudoPasswordRequired`, without running the program.
 A key that a Secret no longer declares is refused even when the store
@@ -249,7 +267,7 @@ them:
 | `object/validate`, `object/reconcile` | plugin kinds with validation and controllers |
 | `source/start`, `source/stop`, `event/emit` | event sources |
 | `run/checkpoint` | orchestrators |
-| `object/get`, `object/list`, `object/watch` | reading objects from plugins |
+| `object/get` outside a Run, `object/list`, `object/watch` | reading objects from plugins |
 | `run/create` | Runs created by plugins |
 
 An orchestrator ending an invoke with `-32020 Waiting` is not supported

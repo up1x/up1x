@@ -24,6 +24,9 @@ const (
 	MethodSecretMask    = "secret/mask"
 	MethodInputRequest  = "input/request"
 	MethodBlobGet       = "blob/get"
+	// MethodObjectGet reads, within a Run, the target or an object the
+	// target refers to directly.
+	MethodObjectGet = "object/get"
 	// MethodPrivilegeAccepted tells the kernel that sudo accepted the
 	// password of the privilege of the Run.
 	MethodPrivilegeAccepted = "privilege/accepted"
@@ -170,6 +173,18 @@ type StatusParams struct {
 	RunToken string         `json:"runToken,omitzero"`
 	Object   ObjectRef      `json:"object"`
 	Status   map[string]any `json:"status"`
+}
+
+// ObjectGetParams are the params of object/get.
+type ObjectGetParams struct {
+	RunToken string    `json:"runToken"`
+	Object   ObjectRef `json:"object"`
+}
+
+// ObjectGetResult is the answer to object/get: the object, with its
+// effective spec.
+type ObjectGetResult struct {
+	Object object.Object `json:"object"`
 }
 
 // StatusResult is the answer to object/status.

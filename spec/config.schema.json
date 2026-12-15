@@ -24,7 +24,7 @@
       "properties": {
         "nopasswd": {
           "type": "array",
-          "description": "The places where raising privileges takes no password, so the kernel never asks for one there: local, for an action that names no place, and host/local. Any other value is accepted with a warning, as the name of a Host may stand for another machine in each workspace; a remote Host says become.nopasswd in its own spec.",
+          "description": "The places where raising privileges takes no password, so the kernel never asks for one there: local, for an action that names no place, and host/local, each of which stands for both. Any other value is accepted with a warning, as the name of a Host may stand for another machine in each workspace; a remote Host says become.nopasswd in its own spec.",
           "items": {
             "type": "string",
             "minLength": 1

@@ -59,6 +59,11 @@ func checkUpstream(ctx context.Context, tx *store.Tx, target store.Record, cat *
 			// A Composition converges its own children in its Run.
 			continue
 		}
+		if key.APIVersion == kinds.APIVersion && key.Kind == kinds.Secret {
+			// A Secret has no outputs: the Run reads its value when it
+			// resolves it.
+			continue
+		}
 		rec, err := tx.Get(ctx, key)
 		if errors.Is(err, store.ErrNotFound) {
 			return RefsBroken, fmt.Sprintf("%s %s that it refers to is gone", key.Kind, key.Name), nil

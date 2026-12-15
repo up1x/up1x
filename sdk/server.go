@@ -353,6 +353,19 @@ func (r *Request) SetStatus(ctx context.Context, ref ObjectRef, status map[strin
 	return res.ResourceVersion, nil
 }
 
+// GetObject reads, within the Run, its target or an object the target
+// refers to directly through a field with x-up1x-ref, with its effective
+// spec as the kernel holds it now. The kernel refuses any other object with
+// an *Error.
+func (r *Request) GetObject(ctx context.Context, ref ObjectRef) (Object, error) {
+	var res objectGetResult
+	err := r.conn.Call(ctx, methodObjectGet, objectGetParams{RunToken: r.token, Object: ref}, &res)
+	if err != nil {
+		return Object{}, kernelError(err)
+	}
+	return res.Object, nil
+}
+
 // Traceparent returns the W3C traceparent that the kernel sent with the
 // request whose handler got ctx, or "" when it sent none.
 func Traceparent(ctx context.Context) string { return rpc.Traceparent(ctx) }

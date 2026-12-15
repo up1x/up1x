@@ -16,11 +16,11 @@ import (
 // commandRun runs a Command in the live workspace folder.
 func commandRun(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
 	spec := r.Object.Spec
-	if err := checkCommandHost(spec); err != nil {
+	h, err := commandHost(ctx, r)
+	if err != nil {
 		return nil, err
 	}
 	p := program{env: map[string]string{}}
-	var err error
 	if p.argv, err = stringList(spec["argv"], "spec.argv"); err != nil {
 		return nil, err
 	}
@@ -34,8 +34,13 @@ func commandRun(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
 		return nil, invalid("NoProgram", "the command has no argv and no interpreter")
 	}
 	workdir, _ := spec["workdir"].(string)
-	if p.dir, err = inWorkspace(r.Workspace, workdir); err != nil {
-		return nil, err
+	if h != nil && workdir != "" {
+		return nil, invalid(ReasonWorkdirOnRemoteHost, "workdir is a folder of the workspace, which "+h.name+" does not have; the command runs in the home of the user there")
+	}
+	if h == nil {
+		if p.dir, err = inWorkspace(r.Workspace, workdir); err != nil {
+			return nil, err
+		}
 	}
 	if env, ok := spec["env"].(map[string]any); ok {
 		for k, v := range env {
@@ -50,16 +55,30 @@ func commandRun(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
 		}
 		p.env[InputEnv(name)] = s
 	}
+	if h != nil {
+		return executeRemote(ctx, r, h, p)
+	}
 	return execute(ctx, r, p)
 }
 
-// checkCommandHost refuses a Command whose host is not the machine of the
-// kernel, the only one that can be reached for now.
-func checkCommandHost(spec map[string]any) error {
-	if host, _ := spec["host"].(string); host != "" && host != "host/local" && host != "host.exec.up1x.dev/local" {
-		return invalid("UnsupportedHost", "only host/local can run programs for now, not "+host)
+// commandHost returns the remote machine that the host of the Command of
+// r stands for, or nil for host/local.
+func commandHost(ctx context.Context, r *sdk.Request) (*remote, error) {
+	host, _ := r.Object.Spec["host"].(string)
+	if isLocal(host) {
+		return nil, nil
 	}
-	return nil
+	_, name, _ := strings.Cut(host, "/")
+	o, err := r.GetObject(ctx, sdk.ObjectRef{APIVersion: hostAPIVersion, Kind: kindHost, Name: name})
+	if err != nil {
+		return nil, err
+	}
+	return hostOf(o)
+}
+
+// isLocal reports whether host, the host of a Command, is host/local.
+func isLocal(host string) bool {
+	return host == "" || host == "host/local" || host == "host.exec.up1x.dev/local"
 }
 
 // InputEnv is the environment variable that carries the input named name:

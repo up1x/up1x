@@ -30,9 +30,9 @@ const (
 	// privilege, as it does not run with privilege root or its place takes
 	// none.
 	ReasonPrivilegeNotGiven = "PrivilegeNotGiven"
-	// ReasonPasswordUnavailable: the kernel holds no password for the Run,
-	// which then asks for it again.
-	ReasonPasswordUnavailable = "PasswordUnavailable"
+	// ReasonPasswordNotResolved: the Run reports that sudo accepted a
+	// password that it was never given.
+	ReasonPasswordNotResolved = "PasswordNotResolved"
 )
 
 // Where the password of the privilege of a Run comes from, as the audit
@@ -586,6 +586,9 @@ func (iv *Invoker) resolvePrivilege(ctx context.Context, b *binding) (any, error
 	if g.from == PasswordFromSecret {
 		g.value = val
 	}
+	b.mu.Lock()
+	b.passwordGiven = true
+	b.mu.Unlock()
 	b.masker.Add(string(val.Bytes()))
 	return plugin.SecretResolveResult{Value: string(val.Bytes())}, nil
 }
@@ -599,7 +602,8 @@ func (g *grant) valueOrEmpty() secret.Value {
 
 // privilegeAccepted answers privilege/accepted: sudo accepted the password
 // the Run resolved, so the kernel caches it, when the Run may fill the
-// cache. A password is never cached before sudo accepted it.
+// cache. A password is never cached before sudo accepted it, nor one that
+// the Run was never given, which sudo cannot have seen.
 func (iv *Invoker) privilegeAccepted(inst *plugin.Instance, p plugin.PrivilegeAcceptedParams) (any, error) {
 	b, err := iv.binding(inst, p.RunToken)
 	if err != nil {
@@ -608,6 +612,13 @@ func (iv *Invoker) privilegeAccepted(inst *plugin.Instance, p plugin.PrivilegeAc
 	g := b.privilege
 	if g == nil || !g.password {
 		return nil, jsonrpc.NewError(jsonrpc.CodeDenied, ReasonPrivilegeNotGiven, fmt.Sprintf("run %s is given no password", b.run))
+	}
+	b.mu.Lock()
+	given := b.passwordGiven
+	b.mu.Unlock()
+	if !given {
+		return nil, jsonrpc.NewError(jsonrpc.CodeDenied, ReasonPasswordNotResolved,
+			fmt.Sprintf("run %s reports a password accepted that it never resolved with secret/resolve, so none is cached", b.run))
 	}
 	if g.cacheKey != "" && g.from != PasswordFromSecret && g.value.Len() > 0 {
 		iv.passwords.put(g.cacheKey, g.value, iv.opts.Now(), g.cacheTTL)

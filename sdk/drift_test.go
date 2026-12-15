@@ -29,6 +29,8 @@ var sdkPayloads = map[string]reflect.Type{
 	"run-progress.params":          reflect.TypeFor[progressParams](),
 	"object-status.params":         reflect.TypeFor[statusParams](),
 	"object-status.result":         reflect.TypeFor[statusResult](),
+	"object-get.params":            reflect.TypeFor[objectGetParams](),
+	"object-get.result":            reflect.TypeFor[objectGetResult](),
 	"secret-resolve.params":        reflect.TypeFor[secretResolveParams](),
 	"input-request.params":         reflect.TypeFor[inputRequestParams](),
 	"input-request.result":         reflect.TypeFor[inputRequestResult](),

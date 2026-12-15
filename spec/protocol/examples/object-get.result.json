@@ -1,0 +1,22 @@
+{
+  "object": {
+    "apiVersion": "exec.up1x.dev/v1alpha1",
+    "kind": "Host",
+    "metadata": {
+      "name": "server",
+      "namespace": "default"
+    },
+    "spec": {
+      "ssh": {
+        "address": "server.example.com",
+        "user": "deploy",
+        "port": 22
+      },
+      "become": {
+        "method": "sudo",
+        "user": "root",
+        "nopasswd": true
+      }
+    }
+  }
+}

@@ -470,6 +470,24 @@ func TestAWrongPasswordIsNotCached(t *testing.T) {
 	}
 }
 
+func TestAPasswordTheRunNeverResolvedIsNotCached(t *testing.T) {
+	e := newRootEnv(t, "")
+	b := e.object("Box", "server", box)
+	// The plugin reports sudo accepted the password without asking for it,
+	// so sudo cannot have seen it.
+	first := e.sudo(b, "", runOptions{inputs: map[string]any{"acceptOnly": true}})
+	e.give(first, "typo")
+	c := e.wantSucceeded(first, false)
+	if got := c.Status.Outputs["refused"]; got != run.ReasonPasswordNotResolved {
+		t.Errorf("privilege/accepted without secret/resolve = %v, want %s", got, run.ReasonPasswordNotResolved)
+	}
+	next := e.sudo(b, "right", runOptions{})
+	e.awaitPhase(next, kinds.PhaseAwaitingInput)
+	if !e.hasPasswordInput(next) {
+		t.Error("a password the Run never resolved went into the cache")
+	}
+}
+
 func TestARejectedApprovalDropsThePassword(t *testing.T) {
 	e := newRootEnv(t, "")
 	b := e.object("Box", "server", box)

@@ -106,13 +106,18 @@ func executeRoot(ctx context.Context, r *sdk.Request, p program) (*sdk.Result, e
 // programPath returns the absolute path of the program name, found in the
 // PATH of the user, or under dir when name is a relative path. A program
 // that is not in the PATH of the user, such as one of /usr/sbin, keeps its
-// name: sudo looks for it in its own PATH.
+// name: sudo looks for it in its own PATH. A plugin that runs as root keeps
+// the name too, which the SDK looks for as sudo would, never in the PATH of
+// the user.
 func programPath(name, dir string) string {
 	if strings.ContainsRune(name, filepath.Separator) {
 		if filepath.IsAbs(name) {
 			return name
 		}
 		return filepath.Join(dir, name)
+	}
+	if os.Geteuid() == 0 {
+		return name
 	}
 	path, err := exec.LookPath(name)
 	if err != nil || !filepath.IsAbs(path) {

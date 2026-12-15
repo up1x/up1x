@@ -378,6 +378,35 @@ func TestARunWithoutAllowAwaitsApproval(t *testing.T) {
 	}
 }
 
+func TestChangingTheEnvOfACommandMakesItsWaitingRunStale(t *testing.T) {
+	w := started(t)
+	entry := w.entry()
+	command := func(value string) string {
+		return entry + "  deploy: { argv: [sh, -c, 'echo \"$TARGET\"'], env: { TARGET: " + value + " } }\n"
+	}
+	w.write("up1x.yaml", command("staging"))
+	w.must("apply")
+	r := w.up1x(nil, "run", "command/deploy")
+	if r.code != 4 || !strings.Contains(r.stdout, "up1x approve") {
+		t.Fatalf("run command/deploy = %d %q, want it to wait for approval", r.code, r.stdout)
+	}
+	name := strings.TrimSpace(r.stdout[strings.LastIndex(r.stdout, "up1x approve ")+len("up1x approve "):])
+	// The approval is asked for the env it was judged with.
+	w.write("up1x.yaml", command("production"))
+	w.must("apply")
+	if a := w.up1x(nil, "approve", name); a.code == 0 {
+		t.Errorf("approve after env changed = 0 %q, want a refusal", a.stdout)
+	}
+	status, _ := w.object("run/" + name)["status"].(map[string]any)
+	reason, _ := status["error"].(map[string]any)["reason"].(string)
+	if status["phase"] != "Stale" || reason != "DigestChanged" {
+		t.Errorf("run after env changed: phase %v, reason %q, want Stale and DigestChanged", status["phase"], reason)
+	}
+	if log := w.must("logs", name).stdout; strings.Contains(log, "production") || strings.Contains(log, "staging") {
+		t.Errorf("the Run ran: %q", log)
+	}
+}
+
 func TestAnOfficialSourceNeedsDevelopmentMode(t *testing.T) {
 	w := started(t)
 	w.config("")
@@ -544,17 +573,39 @@ func TestDoctorSuggestsRulesForCommandsWithFixedArguments(t *testing.T) {
 	if strings.Join(rules, "\n") != strings.Join(want, "\n") {
 		t.Errorf("rules = %q, want %q; all it printed:\n%s", rules, want, out)
 	}
+	// The actions without a rule, each with why, come last.
+	_, rest, _ := strings.Cut(out, "\n# These need the password:\n")
 	for _, reason := range []string{
 		"# host/local exec-root: its program and arguments come from each Run\n",
 		"# command/mine run: the user can change ",
-		"# command/scripted run: it runs a script",
+		"# command/scripted run: it runs a script, which sudo does not see\n",
 		"# command/asks run: its inputs reach the program as environment variables",
 		"# command/env run: its env passes variables",
 	} {
-		if !strings.Contains(out, reason) {
-			t.Errorf("doctor --sudoers lacks %q:\n%s", reason, out)
+		if !strings.Contains(rest, reason) {
+			t.Errorf("doctor --sudoers lacks %q among the actions that need the password:\n%s", reason, out)
 		}
 	}
+	// What the user can change is a folder that holds the program: the
+	// folders come before the program itself.
+	_, changed, _ := strings.Cut(rest, "# command/mine run: the user can change ")
+	changed, _, _ = strings.Cut(changed, ",")
+	bin := filepath.Join(home, "bin")
+	if rel, err := filepath.Rel(changed, bin); !filepath.IsAbs(changed) || err != nil || rel == ".." || strings.HasPrefix(rel, "../") {
+		t.Errorf("command/mine: the user can change %q, want %s or a folder above it", changed, bin)
+	}
+	// The Commands raise their privileges at host/local, which local in
+	// sudo.nopasswd names too.
+	if !strings.Contains(out, "lists local;") || strings.Contains(out, "host/local;") || strings.Contains(out, "host/local and") {
+		t.Errorf("doctor --sudoers names this machine other than once as local for sudo.nopasswd:\n%s", out)
+	}
+	w.stopKernel()
+	w.config("dev: { officialSources: [" + w.repo + "] }\nsudo: { nopasswd: [local] }\n")
+	if out := w.must("doctor", "--sudoers").stdout; strings.Contains(out, "sudo.nopasswd") {
+		t.Errorf("with sudo.nopasswd [local], doctor --sudoers still asks for host/local:\n%s", out)
+	}
+	w.stopKernel()
+	w.config("dev: { officialSources: [" + w.repo + "] }\n")
 	// hello runs with privilege user.
 	if strings.Contains(out, "command/hello") || strings.Contains(out, "e2e-env-value") || strings.Contains(out, "SETENV") {
 		t.Errorf("doctor --sudoers prints what it must not:\n%s", out)

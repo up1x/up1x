@@ -139,7 +139,10 @@ type binding struct {
 
 	mu        sync.Mutex
 	cancelled string // the reason sent with action/cancel, if any
-	progress  plugin.ProgressParams
+	// passwordGiven is set once secret/resolve gave the Run the password
+	// of its privilege, which privilege/accepted may then cache.
+	passwordGiven bool
+	progress      plugin.ProgressParams
 	// partial holds, per stream, the end of the log after its last line
 	// end, which is masked and written once its line is complete.
 	partial map[string]string

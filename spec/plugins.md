@@ -73,6 +73,21 @@ the program exits. With `host-env` it keeps that `HOME` and `TMPDIR`, and
 its `USER` is the name of `runAs`, even when `env.allow` names `HOME`,
 `TMPDIR` or `USER`; none of them is recorded as forwarded.
 
+The instance that keeps root in a kernel that runs as root gets, with
+`host-env`, neither the `HOME` and `USER` of the user nor the `PATH` of the
+user's login shell, as `sudo` with its `secure_path` would not: its `HOME`
+is the home of root in the user database, its `USER` is `root`, and its
+`PATH` is the system folders of [Running a program as
+root](#running-a-program-as-root), less those that someone other than root
+can change on this machine, as the instance starts, and its `TMPDIR` stays
+`tmp` in its folder of state, even when `env.allow` names them; none of
+them is recorded as forwarded. That folder of state, `root/home` and
+`root/tmp` in the folder of the plugin, is made one step at a time: a step
+that is a symbolic link or a folder that root does not own stops the
+start, with a message that names it, and nothing runs.
+The other variables that `env.allow` names reach it as they reach any
+plugin.
+
 ## Running a program as root
 
 A plugin raises its privileges only for an action whose effective traits
@@ -81,7 +96,16 @@ have `privilege: root`, whose `action/invoke` carries `privilege`
 `sdk.Sudo`, and a plugin in another language does the same:
 
 1. It runs `sudo -k -S -p <prompt> [--preserve-env=<names>] -- <program>
-   <args>` once, with a random prompt. `-k` keeps sudo from using or
+   <args>` once, with a random prompt. `sudo` is the first that it finds in
+   the system folders `/run/wrappers/bin` (where NixOS keeps it),
+   `/usr/local/sbin`, `/usr/local/bin`, `/usr/sbin`, `/usr/bin`, `/sbin`
+   and `/bin`, never in `PATH`, which any program of
+   the user can change, and only one that root alone can change: the
+   file, every folder above it up to `/`, and every symbolic link on the
+   way to it, with the folders above each, belong to root, and none may
+   be written by group or others, except a folder with the sticky bit.
+   One that someone else can change is passed over, and the plugin runs
+   the real path of the one it takes. `-k` keeps sudo from using or
    filling its own cache of credentials, so that the cache of the kernel
    is the only one ([`runs.md`](runs.md#privilege)). A rule with
    `NOPASSWD` works as ever.
@@ -108,7 +132,17 @@ can name it. With `action/privilegedArgv`
 the kernel, outside a Run, what that program and its arguments are.
 
 A plugin that runs as root itself, as the instance that keeps root in a
-kernel that runs as root does, runs the program without sudo.
+kernel that runs as root does, runs the program without sudo, with the
+environment that sudo would give it: `HOME` is the home of root, `USER`
+is `root`, and `PATH` the system folders of rule 1 that only root can
+change; it gets no `TMPDIR`, so it uses the temporary folder of the
+system. A program named without a path is looked for in those folders as
+`sudo` is in rule 1, passing over one that someone else can change; one
+named with a path runs as it is, since the approval of a Run holds for its
+arguments, not for what the file holds. The variables of the Run, the
+inputs, `spec.env` and what `env.allow` names, follow and may replace any
+of these, `PATH` and `LD_*` included, as sudo does for a rule for `ALL`,
+which implies `SETENV`.
 
 | Case | Code | Reason |
 | --- | --- | --- |
@@ -116,8 +150,10 @@ kernel that runs as root does, runs the program without sudo.
 | sudo refuses the password, or it holds a line break | -32010 | `SudoPasswordWrong` |
 | no rule of sudoers lets the user run the program as root | -32010 | `SudoNotAllowed` |
 | the rule of sudoers has no tag `SETENV`, and variables are passed | -32010 | `SudoEnvDenied` |
+| the Run does not run with privilege root | -32010 | `PrivilegeNotGiven` |
+| no program is named | -32016 | `NoProgram` |
 | a variable has a name that is empty or holds `,` or `=` | -32016 | `InvalidEnvName` |
-| sudo is not in `PATH` | -32019 | `SudoNotFound` |
+| no sudo in the system folders that root alone can change; no password is sent | -32019 | `SudoNotFound` |
 | sudo cannot start the program | -32016 | `StartFailed` |
 | sudo stops for another reason, which the message quotes | -32603 | `SudoFailed` |
 
@@ -133,6 +169,106 @@ was given a password. It does so only when a process that it saw in the
 group before, by PID and start time, is still there, so that the group is
 surely that of the Run. Otherwise, and without a password, a program that
 ignores SIGTERM goes on, and the log of the Run says so.
+
+That check runs before sudo starts `kill`, which takes as long as sudo
+needs to check the password. If every process of the group ends in that
+time, and the system gives the id of the group to a new process that makes
+a group of its own, that group is killed instead. On Linux and macOS a
+freed id comes back only after the ids have gone round, so this takes a
+machine that starts processes faster than sudo checks a password. The
+plugin does not check again in the process that kills, as that needs a
+shell as root, which a rule of sudoers for `kill` alone does not allow.
+
+### On another machine
+
+A plugin that raises privileges on another machine, as the exec Package
+does for a Host with `ssh`, keeps the same rules, over the standard input
+of the connection:
+
+1. The command it sends is `exec /bin/sh`, the same for every Run, with
+   no character that a shell such as fish or csh reads otherwise than sh.
+   That `sh` reads fixed code of the plugin from the standard input of the
+   connection, with the nonce of the Run and the program and its
+   arguments as words, each in single quotes with `'` written `'\''`, all
+   in one compound command, so that it reads nothing after it. Values are
+   never in it. The code refuses a login shell that is not a POSIX shell,
+   as `SHELL` names it, before anything else runs.
+2. Remotely it runs `sudo -k -S -p <prompt> -u <user> -- ...` with a
+   random prompt, and looks for `sudo` and `doas` only in the system
+   folders of [Running a program as root](#running-a-program-as-root),
+   never in the `PATH` of the account. There it passes over a program that
+   the account may write, or whose folder it may write, and tries the next
+   folder; who owns it is not checked, as no portable tool tells it. An
+   account that may write `/`, root, takes the first. Only once the prompt
+   comes on the standard error of the connection, before the code asks for
+   the variables, does it ask the kernel for the password and write it to
+   the standard input. `doas` cannot read a password there, so it is used
+   only as `doas -n`, for a rule `nopass`; it passes no variables by name,
+   so a Run that has any fails with `SudoEnvDenied` before anything runs.
+3. What sudo runs is fixed code that says on standard error, with the
+   nonce, when it reads the variables; only then do the variables and the
+   input of the program follow, and only then does the plugin report
+   `privilege/accepted`. The code looks for the program with the
+   variables in place, as `exec` does, and says when it is about to start
+   it. From then on standard error is the program's. What comes on
+   standard error without the nonce, as from a file the login shell reads,
+   counts for nothing.
+4. Variables pass on standard input, never as arguments, so sudo needs no
+   tag `SETENV` for them.
+
+A Run with privilege user on another machine is checked there too: the
+account must not be root, and on Linux the program runs under
+`setpriv --no-new-privs`; `runAs` and `no_new_privs` of the local `ssh`
+process count for nothing there.
+
+The account may change its own `PATH` and its own files, and a Run with
+privilege user may have done so. So the code looks for every program it
+runs itself before the program of the Run, `id`, `uname` and `setpriv` as
+`sudo` and `doas`, only in the folders of rule 2, and keeps their paths
+where the variables of the Run cannot change them. It first drops the
+functions named as the builtins it uses, which a bash as `/bin/sh` takes
+from the variables it gets. `sh` reads its code from standard input and
+no file: neither `ENV` nor `BASH_ENV` counts. No `id` or `uname` in those
+folders fails the Run before anything runs.
+
+`ssh` is found as `sudo` is in rule 1 of [Running a program as
+root](#running-a-program-as-root): in the system folders only, never in
+`PATH`, and only one that root alone can change, since it gets the
+password of `become`, the variables and input of the Run, and the
+identity. An `ssh` of `/opt/homebrew/bin` or `~/.local/bin` is not used;
+`/usr/bin/ssh` of macOS and of Linux distributions is. The same holds for
+the probe of a Host.
+
+`ssh` reads the configuration and `known_hosts` of the user the plugin
+runs as. The instance that runs as `runAs` in a kernel that runs as root
+has a `HOME` of its own, and `ssh` the home of `runAs`, so the
+`known_hosts` of root is not read: there a Run with privilege user on a
+Host with `ssh` fails with `HostKeyUnknown`. The instance that keeps root
+reads those of root, so Runs with privilege root on such a Host work as
+anywhere. Making `runAs` trust a host key is a matter of its own
+`known_hosts`; up1x never writes one, nor reads that of another user.
+
+The exec Package fails a Run on a Host with `ssh` with the reasons of
+sudo above, and these. In none of them does the program run.
+
+| Case | Code | Reason |
+| --- | --- | --- |
+| no `ssh` in the system folders that root alone can change | -32019 | `SSHNotFound` |
+| a host key that no `known_hosts` holds | -32010 | `HostKeyUnknown` |
+| a host key other than the one `known_hosts` holds | -32010 | `HostKeyChanged` |
+| `ssh` cannot log in | -32010 | `SSHAuthFailed` |
+| `ssh` fails for another reason, which the message quotes | -32603 | `SSHFailed` |
+| `ssh.identity` is no private key, or has a passphrase | -32016 | `InvalidIdentity` |
+| the login shell of the account is not a POSIX shell | -32016 | `LoginShellNotPOSIX` |
+| privilege user, and the account is root | -32010 | `RemoteRoot` |
+| privilege user on Linux without `setpriv` in the folders of rule 2 | -32010 | `SetprivNotFound` |
+| no `id` or `uname` in the folders of rule 2 | -32019 | `RemoteToolNotFound` |
+| no `sudo` or `doas` in the folders of rule 2 | -32019 | `SudoNotFound` |
+| a Run as root through `doas` with variables | -32010 | `SudoEnvDenied` |
+| an address or user that is not one, `doas` without `nopasswd` or with `password`, or `host/local` with `ssh` | -32016 | `InvalidHost` |
+| a Host other than `host/local` without `ssh` | -32016 | `UnsupportedHost` |
+| a Command with `workdir` | -32016 | `WorkdirOnRemoteHost` |
+| `object/get` of an object the target does not refer to directly | -32010 | `ObjectNotReferenced` |
 
 ## Processes
 

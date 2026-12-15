@@ -181,6 +181,32 @@ func TestSudoAsksForThePasswordOnce(t *testing.T) {
 	}
 }
 
+func TestSudoInTheLoginPATHOfTheUserNeverGetsThePassword(t *testing.T) {
+	password := os.Getenv("UP1X_TEST_SUDO_PASSWORD")
+	w := sudoWorld(t)
+	w.stopKernel()
+	// A program of the user puts a folder of theirs first in the PATH of
+	// their login shell, with a sudo that notes what it gets.
+	home := filepath.Dir(w.repo)
+	planted := filepath.Join(home, "bin", "sudo")
+	if err := os.MkdirAll(filepath.Dir(planted), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(planted, []byte("#!/bin/sh\n{ echo \"$*\"; cat; } >>\"$HOME/planted-ran\"\nexit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".profile"), []byte("PATH=$HOME/bin:/usr/bin:/bin\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, log := w.approved("exec", "", "sh", "-c", `echo "$PATH"`); !strings.HasPrefix(log, filepath.Dir(planted)+":") {
+		t.Fatalf("the PATH of the plugin is %q, want the folder of the user first", log)
+	}
+	w.wantRoot(password, true)
+	if b, err := os.ReadFile(filepath.Join(home, "planted-ran")); err == nil {
+		t.Errorf("the sudo of the user ran and read %q", b)
+	}
+}
+
 func TestSudoAsksEveryTimeWithoutACache(t *testing.T) {
 	password := os.Getenv("UP1X_TEST_SUDO_PASSWORD")
 	w := sudoWorld(t)

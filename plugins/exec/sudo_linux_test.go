@@ -14,17 +14,40 @@ import (
 // The tests here run the real sudo, with the user and the sudoers that
 // test/sudo.sh makes.
 
-// sudoPlugin starts the plugin as the kernel does, with nothing in its
-// environment that env.allow would name, and gives its root actions
-// password.
-func sudoPlugin(t *testing.T, password string) *kernel {
+// sudoPlugin starts the plugin as the kernel does, with extra in its
+// environment as env.allow would name it, and gives its root actions
+// password. The PATH of the user starts with a folder of the user that
+// has a sudo which notes what it gets; the test fails if it ever runs.
+func sudoPlugin(t *testing.T, password string, extra ...string) *kernel {
 	t.Helper()
 	if os.Getenv("UP1X_TEST_SUDO_PASSWORD") == "" {
 		t.Skip("needs the container of make test-sudo")
 	}
-	k := startProgram(t, "PATH=/usr/bin:/bin", "HOME="+os.Getenv("HOME"), "USER="+os.Getenv("USER"), "LANG=C.UTF-8", "TMPDIR="+t.TempDir())
+	planted := plantedProgram(t, "sudo")
+	env := []string{"PATH=" + filepath.Dir(planted) + ":/usr/bin:/bin", "HOME=" + os.Getenv("HOME"), "USER=" + os.Getenv("USER"), "LANG=C.UTF-8", "TMPDIR=" + t.TempDir()}
+	k := startProgram(t, append(env, extra...)...)
 	k.password = password
 	return k
+}
+
+// plantedProgram writes a program name into a folder of its own, as a
+// program of the user could into a folder of the PATH of the user, and
+// returns its path. It notes its arguments and its standard input, and
+// the test fails if it ever ran.
+func plantedProgram(t *testing.T, name string) string {
+	t.Helper()
+	dir := t.TempDir()
+	p := filepath.Join(dir, name)
+	script := "#!/bin/sh\n{ echo \"$0 $*\"; cat; } >>\"${0%/*}/ran\"\nexit 1\n"
+	if err := os.WriteFile(p, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if b, err := os.ReadFile(filepath.Join(dir, "ran")); err == nil {
+			t.Errorf("the %s in the PATH of the user ran and read %q", name, b)
+		}
+	})
+	return p
 }
 
 func rightPassword() string { return os.Getenv("UP1X_TEST_SUDO_PASSWORD") }
@@ -46,7 +69,7 @@ func TestSudoRunsAsRootAndUserProgramsCannot(t *testing.T) {
 	// A user program of the same plugin cannot use sudo at all: what stops
 	// it here is no_new_privs. That sudo kept no credentials either, which
 	// is what counts where there is no no_new_privs, is checked below.
-	if o := k.invoke("Host", "local", "exec", nil, map[string]any{"args": []string{"sudo", "-n", "id", "-u"}}, t.TempDir()); reason(o) != "ExitCode" || o.logs["stdout"] != "" {
+	if o := k.invoke("Host", "local", "exec", nil, map[string]any{"args": []string{"/usr/bin/sudo", "-n", "id", "-u"}}, t.TempDir()); reason(o) != "ExitCode" || o.logs["stdout"] != "" {
 		t.Errorf("exec sudo -n id -u = %v, logs %v, want a failure", o.err, o.logs)
 	}
 	o = k.execRoot("sh", "-c", "ls /run/sudo/ts/* 2>/dev/null | wc -l")
@@ -83,6 +106,41 @@ func TestSudoPassesTheInputsOfACommand(t *testing.T) {
 	}
 }
 
+func TestSudoRunsRootProgramsWithTheVariablesOfTheRun(t *testing.T) {
+	k := sudoPlugin(t, rightPassword(), "EDITOR=vi")
+	ws := t.TempDir()
+	if o := k.execRoot("printf", "%s", "a b"); o.err != nil || o.logs["stdout"] != "a b" {
+		t.Errorf("exec-root = %v, logs %v", o.err, o.logs)
+	}
+	o := k.invokeRoot("Command", "c", "run", map[string]any{
+		"script": "read x <<E\nin\nE\necho $x $UP1X_INPUT_WHO $A $EDITOR $(id -u)", "interpreter": []string{"sh"}, "privileged": true,
+		"env": map[string]any{"A": "a"},
+	}, map[string]any{"who": "budi"}, ws)
+	if o.err != nil || o.logs["stdout"] != "in budi a vi 0\n" {
+		t.Errorf("privileged script = %v, logs %v", o.err, o.logs)
+	}
+	if o := k.invokeRoot("Command", "c", "run", map[string]any{"argv": []string{"sh", "-c", "exit 3"}}, nil, ws); reason(o) != "ExitCode" {
+		t.Errorf("exit code 3 = %v", o.err)
+	}
+}
+
+func TestSudoIsGivenThePrivilegedArgv(t *testing.T) {
+	k := sudoPlugin(t, rightPassword())
+	tool := filepath.Join(t.TempDir(), "tool")
+	if err := os.WriteFile(tool, []byte("#!/bin/sh\nprintf '%s\\n' \"$0\" \"$@\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	spec := map[string]any{"argv": []string{tool, "a,b", `c\d`}, "host": "host/local", "privileged": true}
+	argv, message := k.privilegedArgv("Command", "c", "run", spec)
+	if message != "" {
+		t.Fatalf("argv = %q, message %q", argv, message)
+	}
+	o := k.invokeRoot("Command", "c", "run", spec, nil, t.TempDir())
+	if want := strings.Join(argv, "\n") + "\n"; o.err != nil || o.logs["stdout"] != want {
+		t.Errorf("a Run ran %v, stdout %q; want what privilegedArgv said, %q", o.err, o.logs["stdout"], want)
+	}
+}
+
 func TestSudoRuleWithoutSetenvDeniesInputs(t *testing.T) {
 	k := sudoPlugin(t, "")
 	argv := map[string]any{"argv": []string{"/usr/bin/id", "-un"}}
@@ -96,20 +154,26 @@ func TestSudoRuleWithoutSetenvDeniesInputs(t *testing.T) {
 }
 
 func TestSudoGivesAScriptWholeToItsInterpreter(t *testing.T) {
+	// cat, which sudoers lets run without a password, writes the standard
+	// input it gets, and so all that reached sudo after its own password.
 	script := "first line\nsecond line\n"
 	for name, tt := range map[string]struct {
 		interpreter []string
 		password    string
-		asked       int
 	}{
-		"without a password": {[]string{"cat"}, rightPassword(), 0},
-		"with a password":    {[]string{"env", "cat"}, rightPassword(), 1},
+		"where sudo.nopasswd names the place": {[]string{"cat"}, ""},
+		"where sudo does not ask":             {[]string{"cat"}, rightPassword()},
+		"with a password":                     {[]string{"env", "cat"}, rightPassword()},
 	} {
 		t.Run(name, func(t *testing.T) {
 			k := sudoPlugin(t, tt.password)
 			o := k.invokeRoot("Command", "c", "run", map[string]any{"script": script, "interpreter": tt.interpreter}, nil, t.TempDir())
-			if o.err != nil || o.logs["stdout"] != script || o.asked != tt.asked {
-				t.Errorf("run = %v, stdout %q, asked %d times", o.err, o.logs["stdout"], o.asked)
+			got := o.logs["stdout"]
+			if first, _, _ := strings.Cut(got, "\n"); o.err != nil || first != "first line" || got != script {
+				t.Errorf("run = %v, the interpreter read %q, want the script whole from its first line", o.err, got)
+			}
+			if strings.Contains(got, rightPassword()) {
+				t.Errorf("the password reached the standard input after sudo: %q", got)
 			}
 		})
 	}

@@ -10,6 +10,7 @@ import (
 
 	"github.com/up1x/up1x/kernel/api"
 	"github.com/up1x/up1x/kernel/sudoers"
+	"github.com/up1x/up1x/kernel/userconfig"
 )
 
 // sudoWarning warns when sudoers lets the user run everything as root
@@ -66,8 +67,8 @@ func suggestSudoers(ctx context.Context, s *session, output string) error {
 			rules = append(rules, a.Rule)
 		}
 		actions[a.Rule] = append(actions[a.Rule], a.Target+" "+a.Action)
-		if !slices.Contains(places, a.Place) && !slices.Contains(s.cfg.SudoNopasswd, a.Place) {
-			places = append(places, a.Place)
+		if p := nopasswdPlace(a.Place, s.cfg.SudoNopasswd); p != "" && !slices.Contains(places, p) {
+			places = append(places, p)
 		}
 	}
 	switch {
@@ -100,4 +101,21 @@ func suggestSudoers(ctx context.Context, s *session, output string) error {
 		comment("%s: %s", strings.TrimSpace(a.Target+" "+a.Action), a.Reason)
 	}
 	return nil
+}
+
+// nopasswdPlace returns the name that sudo.nopasswd needs to list for
+// place, or "" when nopasswd lists it already. The places of this machine
+// stand for each other, as the kernel takes them, and are named local.
+func nopasswdPlace(place string, nopasswd []string) string {
+	local := userconfig.LocalPlaces()
+	if !slices.Contains(local, place) {
+		if slices.Contains(nopasswd, place) {
+			return ""
+		}
+		return place
+	}
+	if slices.ContainsFunc(nopasswd, func(p string) bool { return slices.Contains(local, p) }) {
+		return ""
+	}
+	return "local"
 }

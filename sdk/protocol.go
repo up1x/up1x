@@ -17,6 +17,7 @@ const (
 	methodSecretResolve = "secret/resolve"
 	methodSecretMask    = "secret/mask"
 	methodBlobGet       = "blob/get"
+	methodObjectGet     = "object/get"
 	methodInputRequest  = "input/request"
 
 	methodPrivilegeAccepted = "privilege/accepted"
@@ -95,6 +96,15 @@ type statusParams struct {
 	RunToken string         `json:"runToken,omitzero"`
 	Object   ObjectRef      `json:"object"`
 	Status   map[string]any `json:"status"`
+}
+
+type objectGetParams struct {
+	RunToken string    `json:"runToken"`
+	Object   ObjectRef `json:"object"`
+}
+
+type objectGetResult struct {
+	Object Object `json:"object"`
 }
 
 type statusResult struct {

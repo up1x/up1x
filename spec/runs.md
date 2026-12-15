@@ -467,8 +467,9 @@ that runs actions in both asks for the password twice.
 the place holds a reference in a field marked `x-up1x-privilege-secret`
 (the kernel gives that Secret), holds `true` in a field marked
 `x-up1x-privilege-nopasswd`, when `sudo.nopasswd` in the configuration of
-the user lists the place ([`config.schema.json`](config.schema.json)),
-when the kernel runs as root and the place is `local` or `host/local`
+the user lists the place ([`config.schema.json`](config.schema.json);
+`local` and `host/local` there each stand for both), when the kernel runs
+as root and the place is `local` or `host/local`
 ([`kernel.md`](kernel.md#root)), or when the cache holds a password for
 it. A place that claims no password
 falsely only makes sudo ask for one, and the Run fails with
@@ -501,7 +502,10 @@ written, `0` for none), keyed by the Project, the place, the UID and
 digest of the effective spec of the object of the place, and the owner.
 Changing the spec of the object, such as the address of a Host with the
 same UID, asks for a new password; another Run on an identical object uses
-the cache. A password sudo refused is never cached. `--no-sudo-cache` on
+the cache. A password sudo refused is never cached, nor one that the Run
+reports accepted without having been given it through `secret/resolve`:
+`privilege/accepted` is then refused with `-32010` `PasswordNotResolved`.
+`--no-sudo-cache` on
 `up1x run` and `up1x apply` (`noSudoCache` of `api/run` and
 `api/applyWorkspace`, and of the Run) keeps the Run out of the cache: it
 neither takes a password from it nor puts one in it. The cache dies with
@@ -519,3 +523,18 @@ agent and `privilege: root`.
 `true` when the kernel gives a password through `secret/resolve` with
 `privilege: true`, `false` when the place takes none. Every Run that
 raises its privileges is marked privileged in the audit log.
+
+**Environment.** A program that runs as root gets `HOME`, `USER` and `PATH`
+of root, never those of the user: through sudo, as its policy sets them;
+in a kernel that runs as root, without sudo, the home of root in the user
+database, `root`, and `PATH` of the system folders that only root can
+change, as sudo with `secure_path` sets them, and no `TMPDIR`, as sudo
+keeps none ([`plugins.md`](plugins.md#running-a-program-as-root)).
+So it reads no file of the home of the user, such as `~/.gitconfig`, and
+a program that it names without a path comes only from those folders. A
+program named with a path runs as it is: the approval holds for the
+arguments, not for what that file holds. The inputs as
+`UP1X_INPUT_<NAME>`, `spec.env` of a Command and what `env.allow` names
+still reach it and may set any variable, `PATH` and `LD_*` included, as
+sudo lets a rule for `ALL` do: `spec.env` is part of the digest that the
+approval holds for, and `env.allow` is the configuration of the owner.

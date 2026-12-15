@@ -13,8 +13,12 @@ import (
 
 // hostArgv says that exec and exec-root run no program of their own.
 func hostArgv(_ context.Context, o sdk.Object) ([]string, string) {
-	if err := checkLocal(o); err != nil {
+	h, err := hostOf(o)
+	if err != nil {
 		return nil, err.Error()
+	}
+	if h != nil {
+		return nil, "it runs on " + h.name + " through ssh, not on this machine"
 	}
 	return nil, "its program and arguments come from each Run"
 }
@@ -23,8 +27,8 @@ func hostArgv(_ context.Context, o sdk.Object) ([]string, string) {
 // of the Command o, or why a rule of sudoers without a password cannot hold
 // for it.
 func commandArgv(_ context.Context, o sdk.Object) ([]string, string) {
-	if err := checkCommandHost(o.Spec); err != nil {
-		return nil, err.Error()
+	if host, _ := o.Spec["host"].(string); !isLocal(host) {
+		return nil, "it runs on " + host + ", not on this machine"
 	}
 	if _, ok := o.Spec["script"]; ok {
 		return nil, "it runs a script, which sudo does not see"

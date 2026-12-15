@@ -56,7 +56,8 @@ fi
 exec "$@"
 `
 
-// sudoWorld is a PATH with a fake sudo, and the kernel end of a plugin
+// sudoWorld is a folder with a fake sudo, which Sudo runs in place of the
+// one of the system, and the kernel end of a plugin
 // whose one action runs a program through Sudo.
 type sudoWorld struct {
 	t   *testing.T
@@ -89,7 +90,8 @@ func newSudoWorldOn(t *testing.T, sys sudoSystem, c SudoCommand, files ...string
 			t.Fatal(err)
 		}
 	}
-	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	fake := filepath.Join(dir, "sudo")
+	sys.sudo = func() (string, error) { return fake, nil }
 	s := NewServer(Info{Name: "test", Kinds: []string{"Widget"}})
 	s.Action("Widget", "root", func(ctx context.Context, r *Request) (*Result, error) {
 		code, err := runSudo(ctx, r, c, sys)
@@ -452,11 +454,11 @@ func TestSudoErrors(t *testing.T) {
 		{"", ""},
 	} {
 		got := ""
-		if e := sudoError(tt.text, "p"); e != nil {
+		if e := SudoError(tt.text, "p"); e != nil {
 			got = e.Reason
 		}
 		if got != tt.want {
-			t.Errorf("sudoError(%q) = %q, want %q", tt.text, got, tt.want)
+			t.Errorf("SudoError(%q) = %q, want %q", tt.text, got, tt.want)
 		}
 	}
 }

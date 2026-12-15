@@ -582,3 +582,27 @@ func TestResolveFailsWhenTheKeyOfTheStoreCannotBeRead(t *testing.T) {
 	w := e.objectSpec("Widget", "w", map[string]any{"token": ref("api-token", "value")})
 	wantRefused(t, e.resolve(w, ref("api-token", "value")), jsonrpc.CodeInternalError, run.ReasonSecretKeyUnavailable)
 }
+
+func TestAPluginReadsTheObjectsItsTargetRefersTo(t *testing.T) {
+	t.Parallel()
+	e := newSecretEnv(t)
+	w := e.world()
+	get := func(kind, name string) run.Created {
+		return e.invoke(e.start(w, "run", map[string]any{"do": "get", "object": map[string]any{
+			"apiVersion": "gadgets.example.com/v1", "kind": kind, "name": name,
+		}}))
+	}
+	for _, name := range []string{"web1", "web3"} {
+		c := get("Gadget", name)
+		wantPhase(t, c, kinds.PhaseSucceeded, "")
+		if c.Status.Outputs["name"] != name || c.Status.Outputs["spec"] == nil {
+			t.Errorf("object/get of gadget/%s = %v", name, c.Status.Outputs)
+		}
+	}
+	// The peer of web1 is two hops away.
+	wantRefused(t, get("Gadget", "web2"), jsonrpc.CodeDenied, run.ReasonObjectNotReferenced)
+	c := e.invoke(e.start(w, "run", map[string]any{"do": "get", "object": map[string]any{
+		"apiVersion": "widgets.example.com/v1", "kind": "Widget", "name": "w",
+	}}))
+	wantPhase(t, c, kinds.PhaseSucceeded, "")
+}
