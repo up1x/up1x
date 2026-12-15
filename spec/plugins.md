@@ -28,8 +28,10 @@ A kernel that runs as root checks, before it starts a program:
   symbolic link resolved, and every folder from it up to `/`, belong to
   root, and none may be written by group or others, except a folder with
   the sticky bit, such as `/tmp`, nor, on macOS, has an entry of an access
-  control list that allows anything. The program then starts by that real
-  path. When it is a script, whose first line starts with `#!`, the same
+  control list that allows anything: so a folder that its group may
+  write is refused, such as a `/usr/local` with mode `2775` and group
+  `staff`, as on some Debian systems. The program then starts by that
+  real path. When it is a script, whose first line starts with `#!`, the same
   holds for its interpreter, which runs as the script does, followed one
   name at a time from `/`, as the system opens it by the path the script
   names; when that interpreter is `env`, the same holds for the program
@@ -108,7 +110,9 @@ can change on this machine, as the instance starts, and its `TMPDIR` stays
 `tmp` in its folder of state, even when `env.allow` names them; none of
 them is recorded as forwarded. A folder left out of `PATH` is left out
 without a word, such as a `/usr/local/bin` that Homebrew gave to the user
-on macOS: a program there is not found by name. That folder of state,
+on macOS, or one under a `/usr/local` that its group may write, as with
+mode `2775` and group `staff` on some Debian systems: a program there is
+not found by name. That folder of state,
 `root/home` and `root/tmp` in the folder of the plugin, is made one step at
 a time: the folder of state of the kernel and every folder above it, and
 every step, must be ones that only root may change, as for the program

@@ -231,7 +231,7 @@ func rootSettings(ctx context.Context, opts *Options, cfg *userconfig.Config) (r
 		p, err := plugin.RootOnlyProgram(opts.Program)
 		if err != nil {
 			return "", fmt.Errorf("the kernel runs as root, and so does up1x to start each plugin, yet someone other than root may change it: %w; "+
-				"install up1x in a folder that only root may change, such as /usr/local/bin", err)
+				"install up1x in a folder that root owns and that only root may change, with every folder above it, such as /usr/bin or /opt/up1x/bin", err)
 		}
 		opts.Program = p
 	}

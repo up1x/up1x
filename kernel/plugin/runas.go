@@ -233,12 +233,29 @@ func onlyRootChanges(p, what string, info fs.FileInfo) error {
 	perm := info.Mode().Perm()
 	sticky := info.IsDir() && info.Mode()&fs.ModeSticky != 0
 	if perm&0o022 != 0 && !sticky {
-		return fmt.Errorf("the %s %s, mode %04o, may be written by group or others", what, p, perm)
+		var who []string
+		if perm&0o020 != 0 {
+			who = append(who, "its group "+groupName(st.Gid))
+		}
+		if perm&0o002 != 0 {
+			who = append(who, "others")
+		}
+		by := strings.Join(who, " and ")
+		return fmt.Errorf("the %s %s, mode %04o, may be written by group or others: by %s", what, p, perm, by)
 	}
 	if err := aclGrants(p); err != nil {
 		return fmt.Errorf("the %s %w", what, err)
 	}
 	return nil
+}
+
+// groupName returns the name of the group gid, or gid N when it has none.
+func groupName(gid uint32) string {
+	id := strconv.FormatUint(uint64(gid), 10)
+	if g, err := user.LookupGroupId(id); err == nil && g.Name != "" {
+		return g.Name
+	}
+	return "gid " + id
 }
 
 // rootOnlyFolder returns an error unless only root can change the folder

@@ -92,9 +92,12 @@ starts, and a Run that needs the plugin fails with `PrivilegeDropFailed`.
 A kernel that runs as root does not start when someone other than root may
 change the `up1x` program itself, as it checks a plugin program
 ([`plugins.md`](plugins.md#starting-a-program)): every plugin program
-starts through it, as root, before it drops root. The message names what
-someone else may change and says to install up1x in a folder that only
-root may change, such as `/usr/local/bin`. Nothing in the store is touched.
+starts through it, as root, before it drops root. The message names the
+first file or folder that someone else may change, and why, such as a
+`/usr/local` that its group `staff` may write, as on some Debian systems,
+and says to install up1x in a folder that root owns and that only root
+may change, with every folder above it, such as `/usr/bin` or
+`/opt/up1x/bin`. Nothing in the store is touched.
 A kernel that runs as root also starts only plugin programs that only root
 may change ([`plugins.md`](plugins.md#starting-a-program)), and keeps the
 instance that keeps root in a folder of state under its store, which it

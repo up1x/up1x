@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -221,23 +222,45 @@ func TestRootKernelRefusesAnUp1xThatOthersMayChange(t *testing.T) {
 	w := rootWorld(t)
 	w.allowRoot()
 	// The up1x program starts every plugin as root: one in a folder that
-	// others may write could be replaced by anyone.
-	dir := t.TempDir()
-	if err := os.Chmod(dir, 0o777); err != nil {
+	// others may write could be replaced by anyone, and one under a folder
+	// that its group may write, as a /usr/local of mode 2775 and group
+	// staff on Debian, by anyone in that group.
+	staff, err := user.LookupGroupId("50")
+	if err != nil {
 		t.Fatal(err)
 	}
-	copyFile(t, built.up1x, filepath.Join(dir, "up1x"), 0o755)
-	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, filepath.Join(dir, "up1x"), "kernel")
-	cmd.Dir = w.ws
-	cmd.Env = w.env
-	out, err := cmd.CombinedOutput()
-	if err == nil || !strings.Contains(string(out), dir+", mode 0777, may be written by group or others") ||
-		!strings.Contains(string(out), "install up1x in a folder that only root may change") {
-		t.Errorf("kernel = %v %q, want it refused, saying where to install up1x", err, out)
-	}
-	if w.kernelRuns() {
-		t.Error("a kernel runs")
+	for name, tc := range map[string]struct {
+		mode os.FileMode
+		gid  int
+		sub  string
+		want string
+	}{
+		"its folder written by all":           {0o777, 0, "", ", mode 0777, may be written by group or others: by its group root and others"},
+		"a folder above written by its group": {0o775 | os.ModeSetgid, 50, "bin", ", mode 0775, may be written by group or others: by its group " + staff.Name},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.Chown(dir, 0, tc.gid); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(dir, tc.mode); err != nil {
+				t.Fatal(err)
+			}
+			program := filepath.Join(dir, tc.sub, "up1x")
+			copyFile(t, built.up1x, program, 0o755)
+			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, program, "kernel")
+			cmd.Dir = w.ws
+			cmd.Env = w.env
+			out, err := cmd.CombinedOutput()
+			if err == nil || !strings.Contains(string(out), "the folder "+dir+tc.want) ||
+				!strings.Contains(string(out), "install up1x in a folder that root owns and that only root may change, with every folder above it") {
+				t.Errorf("kernel = %v %q, want it refused, naming %s and saying where to install up1x", err, out, dir)
+			}
+			if w.kernelRuns() {
+				t.Error("a kernel runs")
+			}
+		})
 	}
 }
