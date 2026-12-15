@@ -461,3 +461,37 @@ func TestRootProgramsPassOverWhatTheUserCanChangeInThePATH(t *testing.T) {
 		t.Errorf("the message names a folder of PATH that is not absolute: %s", e.Message)
 	}
 }
+
+func TestAHostWithDoasThatAsksForAPasswordIsRefusedAsItIsApplied(t *testing.T) {
+	t.Parallel()
+	k := start(t)
+	validate := func(become map[string]any) []any {
+		k.t.Helper()
+		res, o := k.call("object/validate", map[string]any{"object": map[string]any{
+			"apiVersion": "exec.up1x.dev/v1alpha1", "kind": "Host", "metadata": map[string]any{"name": "server"},
+			"spec": map[string]any{"ssh": map[string]any{"address": "server"}, "become": become},
+		}})
+		if o.err != nil {
+			t.Fatalf("object/validate = %v", o.err)
+		}
+		problems, _ := res["problems"].([]any)
+		return problems
+	}
+	for name, become := range map[string]map[string]any{
+		"without nopasswd": {"method": "doas"},
+		"with a password":  {"method": "doas", "nopasswd": true, "password": map[string]any{"secret": "s", "key": "k"}},
+	} {
+		p := validate(become)
+		if len(p) != 1 || p[0].(map[string]any)["field"] != "/spec/become" {
+			t.Errorf("%s: problems = %v, want one at /spec/become", name, p)
+		}
+	}
+	for name, become := range map[string]map[string]any{
+		"doas nopass":   {"method": "doas", "nopasswd": true},
+		"sudo password": {"password": map[string]any{"secret": "s", "key": "k"}},
+	} {
+		if p := validate(become); len(p) != 0 {
+			t.Errorf("%s: problems = %v, want none", name, p)
+		}
+	}
+}

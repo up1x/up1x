@@ -1,0 +1,68 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "object/validate result",
+  "description": "What is wrong with the object, if anything. An object with problems is refused by the apply; an empty result accepts it.",
+  "type": "object",
+  "properties": {
+    "problems": {
+      "type": "array",
+      "description": "Each thing wrong with the object, at the field where it is.",
+      "items": {
+        "type": "object",
+        "properties": {
+          "field": {
+            "type": "string",
+            "description": "The JSON Pointer of the field within the object, such as /spec/when; empty for the object as a whole."
+          },
+          "message": {
+            "type": "string",
+            "description": "What is wrong, in one line for the user.",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "field",
+          "message"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "calls": {
+      "type": "array",
+      "description": "The actions that an action of the object that runs other actions may call, as its spec names them. Reserved: a kernel of this version refuses an apply whose plugin returns any.",
+      "items": {
+        "type": "object",
+        "properties": {
+          "apiVersion": {
+            "type": "string",
+            "minLength": 1
+          },
+          "kind": {
+            "type": "string",
+            "minLength": 1
+          },
+          "name": {
+            "type": "string",
+            "description": "The name of the target, or empty when the spec does not name it literally."
+          },
+          "action": {
+            "type": "string",
+            "minLength": 1
+          },
+          "retry": {
+            "type": "boolean",
+            "description": "Whether the call may be made again."
+          }
+        },
+        "required": [
+          "apiVersion",
+          "kind",
+          "name",
+          "action"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "additionalProperties": false
+}

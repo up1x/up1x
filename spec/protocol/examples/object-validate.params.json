@@ -1,0 +1,38 @@
+{
+  "object": {
+    "apiVersion": "events.up1x.dev/v1alpha1",
+    "kind": "Trigger",
+    "metadata": {
+      "name": "on-push",
+      "namespace": "default",
+      "uid": "0199c0de-0000-7000-8000-000000000002"
+    },
+    "spec": {
+      "source": "repo/shop",
+      "when": "event.data.branch == 'main'"
+    }
+  },
+  "refs": [
+    {
+      "path": "/source",
+      "object": {
+        "apiVersion": "git.up1x.dev/v1alpha1",
+        "kind": "Repo",
+        "name": "shop"
+      },
+      "events": [
+        {
+          "type": "dev.up1x.git.push",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "branch": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

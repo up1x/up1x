@@ -206,13 +206,14 @@ func Run(ctx context.Context, opts Options) (err error) {
 		OutsideRun: k.outputsChanged, Submit: func(name string) { k.executor.Submit(name) },
 		Privilege: k.privilege(cfg),
 	})
+	k.ws.Validate = k.invoker.Validate
 	k.executor = run.NewExecutor(run.ExecutorOptions{
 		Store: s, Invoker: k.invoker, Env: k.env, Settle: k.settle, Logger: opts.Logger,
 	})
 	k.api = &api.Server{
 		Store: s, Workspace: k.ws, Executor: k.executor, Owner: owner,
 		Installed: k.current, Install: k.Applied,
-		Secrets: secrets, Passwords: k.invoker.Passwords(),
+		Secrets: secrets, Passwords: k.invoker.Passwords(), Validate: k.invoker.Validate,
 	}
 	if in != nil {
 		k.install(in)

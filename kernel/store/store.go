@@ -16,6 +16,7 @@ import (
 	_ "modernc.org/sqlite"
 
 	"github.com/up1x/up1x/kernel/ids"
+	"github.com/up1x/up1x/kernel/object"
 )
 
 // readers is the most read-only connections a store keeps open.
@@ -220,6 +221,7 @@ type Tx struct {
 	changed bool
 	run     string // the Run the writes are made for, if any
 	firstRV int64  // the resource version of the first change of t
+	written []object.Key
 }
 
 // MadeBy records that the writes of t, before and after the call, are made

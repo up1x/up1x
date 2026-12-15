@@ -543,7 +543,16 @@ func (t *Tx) logChange(ctx context.Context, typ ChangeType, rv int64, uid string
 		t.firstRV = rv
 	}
 	t.changed = true
+	if !slices.Contains(t.written, key) {
+		t.written = append(t.written, key)
+	}
 	return nil
+}
+
+// Written returns the keys of the objects that t created, updated or
+// deleted so far, in the order of their first change.
+func (t *Tx) Written() []object.Key {
+	return slices.Clone(t.written)
 }
 
 // checkKey returns an error wrapping ErrInvalid unless key names an object

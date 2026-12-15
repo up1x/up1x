@@ -25,6 +25,7 @@ const (
 
 	methodPrivilegeAccepted = "privilege/accepted"
 	methodPrivilegedArgv    = "action/privilegedArgv"
+	methodObjectValidate    = "object/validate"
 )
 
 type initializeParams struct {
@@ -171,6 +172,49 @@ type privilegedArgvParams struct {
 type privilegedArgvResult struct {
 	Argv    []string `json:"argv,omitzero"`
 	Message string   `json:"message,omitzero"`
+}
+
+type validateParams struct {
+	Object Object        `json:"object"`
+	Refs   []ValidateRef `json:"refs,omitzero"`
+}
+
+type validateResult struct {
+	Problems []Problem    `json:"problems,omitzero"`
+	Calls    []staticCall `json:"calls,omitzero"`
+}
+
+// staticCall is an action that an action that runs other actions may call.
+// No kernel takes them yet, so the SDK never sends any.
+type staticCall struct {
+	APIVersion string `json:"apiVersion"`
+	Kind       string `json:"kind"`
+	Name       string `json:"name"`
+	Action     string `json:"action"`
+	Retry      bool   `json:"retry,omitzero"`
+}
+
+// ValidateRef is an object that the object to validate names in the field
+// at Path, a JSON Pointer within its spec, with the events that the
+// Definition of its kind declares.
+type ValidateRef struct {
+	Path   string      `json:"path"`
+	Object ObjectRef   `json:"object"`
+	Events []EventType `json:"events,omitzero"`
+}
+
+// EventType is an event that a Definition declares: its type and the
+// JSON Schema of its data.
+type EventType struct {
+	Type   string         `json:"type"`
+	Schema map[string]any `json:"schema,omitzero"`
+}
+
+// Problem is a thing wrong with an object, at Field, a JSON Pointer within
+// the object such as /spec/when, or empty for the whole object.
+type Problem struct {
+	Field   string `json:"field"`
+	Message string `json:"message"`
 }
 
 type privilegeAcceptedParams struct {

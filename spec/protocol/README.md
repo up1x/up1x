@@ -52,6 +52,7 @@ feature that both sides have not announced. A plugin may leave
 | kernel → plugin | `action/dryRun` | request | [`action-dryRun.params`](action-dryRun.params.schema.json) | a plan, [`../plan.schema.json`](../plan.schema.json) |
 | kernel → plugin | `action/cancel` | request | [`action-cancel.params`](action-cancel.params.schema.json) | [`empty`](empty.schema.json) |
 | kernel → plugin | `action/privilegedArgv` | request | [`action-privilegedArgv.params`](action-privilegedArgv.params.schema.json) | [`action-privilegedArgv.result`](action-privilegedArgv.result.schema.json) |
+| kernel → plugin | `object/validate` | request | [`object-validate.params`](object-validate.params.schema.json) | [`object-validate.result`](object-validate.result.schema.json) |
 | kernel → plugin | `$/health` | request | [`empty`](empty.schema.json) | [`empty`](empty.schema.json) |
 | kernel → plugin | `shutdown` | request | [`empty`](empty.schema.json) | [`empty`](empty.schema.json) |
 | plugin → kernel | `run/log` | notification | [`run-log.params`](run-log.params.schema.json) | |
@@ -209,6 +210,33 @@ an action without a handler, gets no rule. The kernel waits 5 seconds for
 an answer, and 30 seconds for all the answers of one `api/sudoRules`; an
 action without an answer in time gets no rule.
 
+### object/validate
+
+An apply asks `object/validate` of the plugin that owns a kind, when the
+manifest of its Package lists the kind in `roles.kinds`, for each object
+of that kind that the apply writes, once the object has passed the schema
+of its kind and before anything is stored (see
+[`../apply.md`](../apply.md#validation-by-plugins)). It comes outside a
+Run, without a `runToken`, and goes to the instance that runs as `runAs`
+in a kernel that runs as root: the plugin only reads the params, and runs
+no tool, resolves no secret and changes nothing.
+
+The params hold the object with its effective spec, and in `refs` the
+objects it names in its fields with `x-up1x-ref`, slots included, each
+with the events that the Definition of its kind declares. The objects
+those name in turn are left out. An object that waits for the outputs of
+others is not validated until they are known, nor are the objects of a
+Package that the same apply installs or changes.
+
+`problems` refuse the apply with `-32016` and the reason `InvalidSpec`;
+`data.details` holds `{target, plugin, problems}`, each problem a `field` as a
+JSON Pointer within the object and a `message`. An error, a plugin that
+cannot start, or no answer within 30 seconds refuses the apply with
+`-32015` and the reason `ValidationFailed`. Nothing is stored in either
+case. `calls` that are not empty refuse the apply as well, with
+`InvalidSpec`: no kernel takes them yet. The SDK answers with no problems
+for a kind without a validate handler.
+
 ### secret/mask
 
 `secret/mask` adds values derived from secrets, such as a token made
@@ -365,7 +393,7 @@ them:
 
 | Method | Arrives with |
 | --- | --- |
-| `object/validate`, `object/reconcile` | plugin kinds with validation and controllers |
+| `object/reconcile` | controllers |
 | `source/start`, `source/stop` | event sources |
 | `run/checkpoint` | orchestrators |
 | `object/get` outside a Run, `object/list`, `object/watch` | reading objects from plugins |

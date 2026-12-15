@@ -33,6 +33,9 @@ const (
 	// MethodPrivilegedArgv asks, outside a Run, which program an action
 	// with privilege root runs as root.
 	MethodPrivilegedArgv = "action/privilegedArgv"
+	// MethodObjectValidate asks, outside a Run, whether an object of a kind
+	// the plugin owns is valid, before an apply stores it.
+	MethodObjectValidate = "object/validate"
 	// MethodRunCreate makes a Run, as a child of the Run of its runToken
 	// or, without one, on behalf of an object of a kind the plugin owns.
 	MethodRunCreate = "run/create"
@@ -129,6 +132,45 @@ type PrivilegedArgvParams struct {
 type PrivilegedArgvResult struct {
 	Argv    []string `json:"argv,omitzero"`
 	Message string   `json:"message,omitzero"`
+}
+
+// ValidateParams are the params of object/validate: the object, with its
+// effective spec, and the objects it names directly through fields with
+// x-up1x-ref, with the events their kinds declare.
+type ValidateParams struct {
+	Object object.Object `json:"object"`
+	Refs   []ValidateRef `json:"refs,omitzero"`
+}
+
+// ValidateRef is an object that the object to validate names in the field
+// at Path, a JSON Pointer within its spec.
+type ValidateRef struct {
+	Path   string        `json:"path"`
+	Object ObjectRef     `json:"object"`
+	Events []kinds.Event `json:"events,omitzero"`
+}
+
+// ValidateResult is the answer to object/validate: what is wrong with the
+// object, and the actions that it may call, which no kernel takes yet.
+type ValidateResult struct {
+	Problems []Problem    `json:"problems,omitzero"`
+	Calls    []StaticCall `json:"calls,omitzero"`
+}
+
+// Problem is a thing wrong with an object, at Field, a JSON Pointer within
+// the object, or empty for the whole object.
+type Problem struct {
+	Field   string `json:"field"`
+	Message string `json:"message"`
+}
+
+// StaticCall is an action that an action that runs other actions may call.
+type StaticCall struct {
+	APIVersion string `json:"apiVersion"`
+	Kind       string `json:"kind"`
+	Name       string `json:"name"`
+	Action     string `json:"action"`
+	Retry      bool   `json:"retry,omitzero"`
 }
 
 // InvokeResult is the outcome of an action that succeeded.

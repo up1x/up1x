@@ -15,6 +15,10 @@
 //	    "sudo": {"argv": ["/bin/ls"], "message": "why not"} // action/privilegedArgv;
 //	  }                             // "$spec" in the message is the spec of the object;
 //	}                               // with "stall": true it never answers
+//	"validate": {                   // how it answers object/validate for
+//	  "problems": [{"field": "/spec/x", "message": "$refs"}], // every kind;
+//	  "stall": true                 // "$refs" in a message is the refs it
+//	}                               // got; with "stall" it never answers
 //
 // Every action (by default only "run") does what inputs.do says, or, for a
 // Run without inputs.do, what spec.test of its object says, whose members
@@ -118,6 +122,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -139,6 +144,11 @@ type config struct {
 		Message string   `json:"message"`
 		Stall   bool     `json:"stall"`
 	} `json:"privilegedArgv"`
+
+	Validate *struct {
+		Problems []sdk.Problem `json:"problems"`
+		Stall    bool          `json:"stall"`
+	} `json:"validate"`
 }
 
 func main() { os.Exit(run()) }
@@ -176,6 +186,7 @@ func run() int {
 			})
 		}
 	}
+	validate(s, cfg)
 	var drop []string
 	if cfg.IgnoreShutdown {
 		drop = append(drop, `"method":"shutdown"`)
@@ -198,6 +209,27 @@ func run() int {
 		select {} // keep running until killed
 	}
 	return 0
+}
+
+// validate registers how the plugin answers object/validate, as cfg says.
+func validate(s *sdk.Server, cfg config) {
+	v := cfg.Validate
+	if v == nil {
+		return
+	}
+	for _, k := range cfg.Kinds {
+		s.Validate(k, func(ctx context.Context, _ sdk.Object, refs []sdk.ValidateRef) ([]sdk.Problem, error) {
+			if v.Stall {
+				<-ctx.Done()
+			}
+			got, _ := jsonv2.Marshal(refs)
+			out := slices.Clone(v.Problems)
+			for i := range out {
+				out[i].Message = strings.ReplaceAll(out[i].Message, "$refs", string(got))
+			}
+			return out, nil
+		})
+	}
 }
 
 func readConfig() (config, error) {
