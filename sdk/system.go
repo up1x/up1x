@@ -233,6 +233,15 @@ func rootOwned(p string, info fs.FileInfo) error {
 	return aclGrants(p)
 }
 
+// fileUID returns the user who owns the file described by info.
+func fileUID(info fs.FileInfo) (int64, bool) {
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return 0, false
+	}
+	return int64(st.Uid), true
+}
+
 // rootEnv returns what a program that runs as root without sudo gets in
 // place of the HOME, USER and PATH of the plugin, as the policy of sudo
 // would set them: the home of root, root, and SystemPath. It gets no

@@ -4,4 +4,8 @@
 // A rule without a password is worth root to whoever can make it run
 // something else than was meant, so a command that sudoers cannot name
 // exactly, or whose program the user can change, gets no rule.
+//
+// The SDK keeps a copy of program.go, with which a plugin passes over the
+// same programs when it looks for one to run as root; a test keeps the two
+// in step.
 package sudoers

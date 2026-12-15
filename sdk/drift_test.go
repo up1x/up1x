@@ -183,3 +183,15 @@ func TestTheReadingOfScriptsIsThatOfTheKernel(t *testing.T) {
 		t.Error("shebang.go differs from kernel/internal/shebang/read.go past the package clause; copy it again")
 	}
 }
+
+func TestTheCheckOfProgramsIsThatOfTheKernel(t *testing.T) {
+	kernel := strings.NewReplacer(
+		"\n\n\t\"github.com/up1x/up1x/kernel/internal/fileowner\"\n\t\"github.com/up1x/up1x/kernel/internal/shebang\"\n)", "\n)",
+		"fileowner.UID(", "fileUID(",
+		"shebang.Read(", "readShebang(",
+		"shebang.MaxScripts", "maxScripts",
+	).Replace(afterPackage(t, "../kernel/sudoers/program.go"))
+	if afterPackage(t, "program.go") != kernel {
+		t.Error("program.go differs from kernel/sudoers/program.go past the package clause, but for the names of the packages of the kernel; copy it again")
+	}
+}
