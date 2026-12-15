@@ -623,8 +623,10 @@ func (s *sudoRun) stop(ctx context.Context) {
 		_ = s.r.Log("stderr", fmt.Sprintf("\nprocess group %d is not surely that of %s any more, so it was not killed as root; see whether the program still runs\n", pid, s.argv[0]))
 		left = false
 	}
+	// why says, when the group is left, why it was not killed as root.
+	why := "sudo asked for no password, which kill through sudo would need, so it was not tried"
 	if left && s.password != "" {
-		s.killAsRoot(ctx, pid)
+		why = s.killAsRoot(ctx, pid)
 	}
 	if !ended {
 		// sudo was not waited for, so its id is not another's.
@@ -632,7 +634,11 @@ func (s *sudoRun) stop(ctx context.Context) {
 		s.drain(s.sys.stopGrace)
 	}
 	if left && !groupEnds(pid, s.sys.stopGrace) {
-		_ = s.r.Log("stderr", fmt.Sprintf("\n%s runs as root and did not end when it was stopped; its process group is %d\n", s.argv[0], pid))
+		msg := fmt.Sprintf("\n%s runs as root and did not end when it was stopped; its process group is %d", s.argv[0], pid)
+		if why != "" {
+			msg += "; " + why
+		}
+		_ = s.r.Log("stderr", msg+"\n")
 	}
 	if s.state != sudoRuns {
 		// What sudo said last, without its prompt.
@@ -737,15 +743,29 @@ func (s *sudoRun) processesWithin(ctx context.Context, d time.Duration) ([]proce
 }
 
 // killAsRoot kills the process group pgid through sudo, with the password
-// the Run was given.
-func (s *sudoRun) killAsRoot(ctx context.Context, pgid int) {
+// the Run was given, and returns why sudo did not run kill, or "" when it
+// did. What is left afterwards is reported by stop.
+func (s *sudoRun) killAsRoot(ctx context.Context, pgid int) string {
 	ctx, cancel := context.WithTimeout(ctx, 2*s.sys.stopGrace)
 	defer cancel()
-	argv := sudoArgv(s.path, " ", nil, []string{"/bin/kill", "-KILL", "--", fmt.Sprint(-pgid)})
+	const kill = "/bin/kill"
+	argv := sudoArgv(s.path, " ", nil, []string{kill, "-KILL", "--", fmt.Sprint(-pgid)})
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...) //nolint:gosec // sudo, to kill the program it ran
 	// kill reads no input, so it does not matter whether sudo asks.
 	cmd.Stdin = strings.NewReader(s.password + "\n")
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
 	cmd.WaitDelay = time.Second
-	// What is left afterwards is reported by stop.
-	_ = cmd.Run()
+	err := cmd.Run()
+	if err == nil {
+		return ""
+	}
+	e := SudoError(stderr.String(), kill)
+	switch {
+	case e == nil:
+		return "kill through sudo failed: " + err.Error()
+	case e.Reason == ReasonSudoNotAllowed:
+		return "sudoers does not let the user run " + kill + " as root, so it could not be killed"
+	}
+	return "kill through sudo failed: " + e.Message
 }

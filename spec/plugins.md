@@ -223,7 +223,12 @@ or times out, the plugin sends SIGTERM to sudo, which passes it on; after
 was given a password. It does so only when a process that it saw in the
 group before, by PID and start time, is still there, so that the group is
 surely that of the Run. Otherwise, and without a password, a program that
-ignores SIGTERM goes on, and the log of the Run says so. All this takes
+ignores SIGTERM goes on, and the log of the Run says so. It kills through
+`sudo -- /bin/kill`, with the password that sudo asked for when it ran the
+program, so it kills nothing when sudo asked for none, as under a rule
+with `NOPASSWD`, nor when sudoers does not let the user run `/bin/kill` as
+root, as when it lets the user run only some programs. The log then says
+which of these it was, with the process group that goes on. All this takes
 at most 7s, each look at the processes bounded to half a second, so that the plugin answers before the kernel kills it, 10s
 after `action/cancel`. When the kernel kills a plugin that still runs a
 Run with privilege root, its program may go on, as only root can stop
