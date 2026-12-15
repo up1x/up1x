@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/up1x/up1x/kernel/internal/shebang"
 )
 
 func TestTheUserCannotChangeAProgramOfTheSystem(t *testing.T) {
@@ -129,14 +131,14 @@ func TestTheInterpreterOfAScriptIsChecked(t *testing.T) {
 		"env":      "#!/usr/bin/env python3\n",
 		"relative": "#!interp\n",
 		"empty":    "#!\n",
-		"long":     "#!" + at("interp") + " " + strings.Repeat("x", firstLineSize) + "\n",
+		"long":     "#!" + at("interp") + " " + strings.Repeat("x", shebang.LineSize) + "\n",
 		"folder":   "#!" + filepath.Join(root, "bin") + "\n",
 		"missing":  "#!" + at("nothing") + "\n",
 		"linked":   "#!" + at("link") + "\n",
 	}
 	// Each script names the one before it, so the last leads through one
 	// script too many.
-	for i := range maxInterpreters + 1 {
+	for i := range shebang.MaxScripts + 1 {
 		to := at("interp")
 		if i > 0 {
 			to = at(fmt.Sprint("chain", i-1))
@@ -160,7 +162,7 @@ func TestTheInterpreterOfAScriptIsChecked(t *testing.T) {
 		{"a first line without its end", "unended", "", ""},
 		{"a script as interpreter", "nested", "", ""},
 		{"the interpreter behind a link", "linked", "", ""},
-		{"as many scripts as Linux allows", fmt.Sprint("chain", maxInterpreters-1), "", ""},
+		{"as many scripts as Linux allows", fmt.Sprint("chain", shebang.MaxScripts-1), "", ""},
 		{"the interpreter", "script", "bin/interp", "the interpreter of the script " + at("script") + ": the user can change " + at("interp")},
 		{"the interpreter of the interpreter", "nested", "bin/interp", "the user can change " + at("interp")},
 		{"what the link to the interpreter leads to", "linked", "bin/interp", "the user can change " + at("interp")},
@@ -171,7 +173,7 @@ func TestTheInterpreterOfAScriptIsChecked(t *testing.T) {
 		{"a first line too long", "long", "", "its first line is longer than"},
 		{"a folder as interpreter", "folder", "", "is not a program"},
 		{"a missing interpreter", "missing", "", "no such file"},
-		{"too many scripts", fmt.Sprint("chain", maxInterpreters), "", "leads through more than"},
+		{"too many scripts", fmt.Sprint("chain", shebang.MaxScripts), "", "leads through more than"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
