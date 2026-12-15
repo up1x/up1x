@@ -142,6 +142,10 @@ func Run(ctx context.Context, opts Options) (err error) {
 	if err != nil {
 		return err
 	}
+	runAs, err := rootSettings(ctx, &opts, cfg)
+	if err != nil {
+		return err
+	}
 	loc, err := storeloc.Find(opts.Dir)
 	if err != nil {
 		return err
@@ -162,12 +166,6 @@ func Run(ctx context.Context, opts Options) (err error) {
 	if err := loc.Bind(ctx, s); err != nil {
 		return err
 	}
-	runAs := ""
-	if os.Getuid() == 0 {
-		runAs = cfg.RunAsUser()
-		opts.Logger.WarnContext(ctx, "the kernel runs as root; plugins and actions with privilege user run as runAs", "runAs", runAs)
-	}
-
 	k := &Kernel{opts: opts, loc: loc, store: s, owner: owner, stop: make(chan struct{}), lastSeen: time.Now()}
 	host, loginShell := hostEnv(ctx, cfg.EnvAllow)
 	k.host = loginShell
@@ -219,6 +217,27 @@ func Run(ctx context.Context, opts Options) (err error) {
 		k.install(in)
 	}
 	return k.serve(ctx)
+}
+
+// rootSettings returns, in a kernel that runs as root, the runAs of cfg,
+// once it has checked that only root may change the up1x program and put
+// its real path in opts, as every plugin program starts through it, as
+// root, before it drops root. Elsewhere it returns "" and changes nothing.
+func rootSettings(ctx context.Context, opts *Options, cfg *userconfig.Config) (runAs string, err error) {
+	if os.Getuid() != 0 {
+		return "", nil
+	}
+	if opts.Program != "" {
+		p, err := plugin.RootOnlyProgram(opts.Program)
+		if err != nil {
+			return "", fmt.Errorf("the kernel runs as root, and so does up1x to start each plugin, yet someone other than root may change it: %w; "+
+				"install up1x in a folder that only root may change, such as /usr/local/bin", err)
+		}
+		opts.Program = p
+	}
+	runAs = cfg.RunAsUser()
+	opts.Logger.WarnContext(ctx, "the kernel runs as root; plugins and actions with privilege user run as runAs", "runAs", runAs)
+	return runAs, nil
 }
 
 // privilege returns the settings the kernel handles the passwords of

@@ -1,11 +1,14 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/up1x/up1x/kernel/daemon"
 	"github.com/up1x/up1x/kernel/storeloc"
@@ -208,6 +211,31 @@ func TestRootIsRefusedInTheWorkspaceOfAnotherUser(t *testing.T) {
 	}
 	if r := w.up1x([]string{"UP1X_ALLOW_ROOT=1"}, "apply"); r.code == 0 || !strings.Contains(r.stderr, "another user") {
 		t.Errorf("apply with UP1X_ALLOW_ROOT = %d %q, want the workspace of another user refused", r.code, r.stderr)
+	}
+	if w.kernelRuns() {
+		t.Error("a kernel runs")
+	}
+}
+
+func TestRootKernelRefusesAnUp1xThatOthersMayChange(t *testing.T) {
+	w := rootWorld(t)
+	w.allowRoot()
+	// The up1x program starts every plugin as root: one in a folder that
+	// others may write could be replaced by anyone.
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	copyFile(t, built.up1x, filepath.Join(dir, "up1x"), 0o755)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, filepath.Join(dir, "up1x"), "kernel")
+	cmd.Dir = w.ws
+	cmd.Env = w.env
+	out, err := cmd.CombinedOutput()
+	if err == nil || !strings.Contains(string(out), dir+", mode 0777, may be written by group or others") ||
+		!strings.Contains(string(out), "install up1x in a folder that only root may change") {
+		t.Errorf("kernel = %v %q, want it refused, saying where to install up1x", err, out)
 	}
 	if w.kernelRuns() {
 		t.Error("a kernel runs")

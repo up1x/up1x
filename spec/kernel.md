@@ -89,6 +89,12 @@ A kernel that runs as root:
 primary group is root, or when the program of the plugin, its `HOME` or
 `TMPDIR`, or a folder above them, is closed to it by its mode. Nothing then
 starts, and a Run that needs the plugin fails with `PrivilegeDropFailed`.
+A kernel that runs as root does not start when someone other than root may
+change the `up1x` program itself, as it checks a plugin program
+([`plugins.md`](plugins.md#starting-a-program)): every plugin program
+starts through it, as root, before it drops root. The message names what
+someone else may change and says to install up1x in a folder that only
+root may change, such as `/usr/local/bin`. Nothing in the store is touched.
 A kernel that runs as root also starts only plugin programs that only root
 may change ([`plugins.md`](plugins.md#starting-a-program)), and keeps the
 instance that keeps root in a folder of state under its store, which it

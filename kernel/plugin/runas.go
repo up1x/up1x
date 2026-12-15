@@ -111,6 +111,12 @@ func (e *UnsafeProgramError) Error() string {
 
 func (e *UnsafeProgramError) Unwrap() error { return e.Err }
 
+// RootOnlyProgram returns the real path of the program at p once it has
+// checked that only root may change it, as a kernel that runs as root
+// checks a plugin program before it starts it, such as the up1x program,
+// which starts every plugin program as root.
+func RootOnlyProgram(p string) (string, error) { return safeProgram(p, rootOnlyPath(rootPath)) }
+
 // safeProgram returns the real path of the program at p, with every
 // symbolic link resolved, once it has checked that only root may change
 // it: root owns the program and every folder from it up to the root of the
