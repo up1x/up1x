@@ -59,3 +59,21 @@ func TestSystemProgramsAreOnlyThoseRootAloneCanChange(t *testing.T) {
 		t.Errorf("a missing program = %v, want an error naming the folders", err)
 	}
 }
+
+func TestRootProgramsGetTheEnvironmentOfRoot(t *testing.T) {
+	env := map[string]string{}
+	for _, kv := range rootEnv() {
+		k, v, _ := strings.Cut(kv, "=")
+		env[k] = v
+	}
+	if env["USER"] != "root" || env["PATH"] != "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" || env["HOME"] == "" || env["HOME"] == os.Getenv("HOME") && os.Geteuid() != 0 {
+		t.Errorf("rootEnv = %v, want USER root, the fixed PATH and the home of root", env)
+	}
+	t.Setenv("PATH", t.TempDir())
+	if p, err := lookSystem("sh"); err != nil || !strings.HasSuffix(p, "/sh") || !strings.HasPrefix(p, "/") {
+		t.Errorf("lookSystem(sh) = %s, %v", p, err)
+	}
+	if p, err := lookSystem("./x"); err != nil || p != "./x" {
+		t.Errorf("lookSystem(./x) = %s, %v", p, err)
+	}
+}

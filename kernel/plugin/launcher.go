@@ -8,6 +8,7 @@ import (
 	"maps"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"slices"
 	"syscall"
@@ -20,6 +21,15 @@ const minimalPath = "/usr/bin:/bin:/usr/sbin:/sbin"
 // ownVars are the variables that a program that runs as the runAs user
 // gets from the kernel alone, whatever env.allow names.
 var ownVars = []string{"HOME", "TMPDIR", "USER"}
+
+// rootPath is the PATH of the instance that keeps root, in place of the
+// PATH of the user, as the policy of sudo sets it: only folders that root
+// alone can change on a sound system.
+const rootPath = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+// rootVars are the variables that the instance that keeps root gets from
+// the kernel alone, whatever env.allow names.
+var rootVars = []string{"HOME", "PATH", "USER"}
 
 // The permissions the Launcher reads.
 const (
@@ -286,8 +296,11 @@ func (l *Launcher) stateDirs(p Program, cred *Credential) (home, tmp, cleanup st
 // env returns the environment of p, with home and tmp as HOME and
 // TMPDIR, and the names of the variables of the user it forwards. A
 // program that runs as cred keeps its own HOME, which it can use, and gets
-// the name of cred as USER.
+// the name of cred as USER. The instance that keeps root gets, in place of
+// the HOME, USER and PATH of the user, those of root and rootPath, so that
+// what it runs as root reads no file and finds no program of the user.
 func (l *Launcher) env(p Program, home, tmp string, cred *Credential) (env, forwarded []string) {
+	keepsRoot := l.opts.RunAs != "" && cred == nil
 	lang := l.opts.Host.Lang
 	if lang == "" {
 		lang = "C.UTF-8"
@@ -297,19 +310,27 @@ func (l *Launcher) env(p Program, home, tmp string, cred *Credential) (env, forw
 		h := l.opts.Host
 		for _, name := range slices.Sorted(maps.Keys(h.Allowed)) {
 			// A program that runs as cred keeps the folders and the name
-			// that are its own: those of the user are of no use to it.
-			if cred != nil && slices.Contains(ownVars, name) {
+			// that are its own: those of the user are of no use to it. The
+			// instance that keeps root keeps those of root.
+			if cred != nil && slices.Contains(ownVars, name) || keepsRoot && slices.Contains(rootVars, name) {
 				continue
 			}
 			vars[name] = h.Allowed[name]
 			forwarded = append(forwarded, name)
 		}
-		user := map[string]string{"HOME": h.Home, "USER": h.User, "PATH": h.Path}
-		if cred != nil {
-			user = map[string]string{"PATH": h.Path}
+		fromUser := map[string]string{"HOME": h.Home, "USER": h.User, "PATH": h.Path}
+		switch {
+		case cred != nil:
+			fromUser = map[string]string{"PATH": h.Path}
 			vars["USER"] = cred.Name
+		case keepsRoot:
+			fromUser = nil
+			vars["USER"], vars["PATH"] = "root", rootPath
+			if u, err := user.LookupId("0"); err == nil && u.HomeDir != "" {
+				vars["HOME"] = u.HomeDir
+			}
 		}
-		for name, v := range user {
+		for name, v := range fromUser {
 			if v != "" {
 				vars[name] = v
 				forwarded = append(forwarded, name)

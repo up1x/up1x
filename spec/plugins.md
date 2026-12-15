@@ -73,6 +73,15 @@ the program exits. With `host-env` it keeps that `HOME` and `TMPDIR`, and
 its `USER` is the name of `runAs`, even when `env.allow` names `HOME`,
 `TMPDIR` or `USER`; none of them is recorded as forwarded.
 
+The instance that keeps root in a kernel that runs as root gets, with
+`host-env`, neither the `HOME` and `USER` of the user nor the `PATH` of the
+user's login shell, as `sudo` with its `secure_path` would not: its `HOME`
+is the home of root in the user database, its `USER` is `root`, and its
+`PATH` is the system folders `/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`,
+even when `env.allow` names them; none of them is recorded as forwarded.
+The other variables that `env.allow` names reach it as they reach any
+plugin.
+
 ## Running a program as root
 
 A plugin raises its privileges only for an action whose effective traits
@@ -116,7 +125,11 @@ can name it. With `action/privilegedArgv`
 the kernel, outside a Run, what that program and its arguments are.
 
 A plugin that runs as root itself, as the instance that keeps root in a
-kernel that runs as root does, runs the program without sudo.
+kernel that runs as root does, runs the program without sudo, with the
+environment that sudo would give it: `HOME` is the home of root, `USER`
+is `root`, and `PATH` the system folders of rule 1, where a program
+named without a path is looked for. The variables of the Run, the inputs,
+`spec.env` and what `env.allow` names, follow and may replace them.
 
 | Case | Code | Reason |
 | --- | --- | --- |

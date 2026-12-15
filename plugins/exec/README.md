@@ -77,7 +77,10 @@ sudo, in a container.
 
 In a container that has only root, where up1x runs as root because the
 user allows it ([`kernel.md`](../../spec/kernel.md#root)), `exec-root` and
-privileged Commands run without sudo, after the same approval, and `exec`
+privileged Commands run without sudo, after the same approval, with the
+`HOME`, `USER` and `PATH` of root as sudo would set them, never those of
+the user, so a program named without a path is looked for in the folders
+of the system above; the variables of the Run still reach them. `exec`
 and the other Commands run as the user `runAs`, `nobody` by default, so
 the workspace and this program must be open to that user. `make
 test-root` tests this, in a container.

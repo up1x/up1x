@@ -54,8 +54,8 @@ func TestRootKernelRunsPluginsAsRunAs(t *testing.T) {
 	t.Parallel()
 	// env.allow may name variables that the kernel sets itself for an
 	// instance that runs as runAs; they do not reach it.
-	host := plugin.HostEnv{Home: "/root", User: "root", Path: "/usr/bin:/bin", Allowed: map[string]string{
-		"HOME": "/root", "TMPDIR": "/root/tmp", "USER": "root", "FOO": "bar",
+	host := plugin.HostEnv{Home: "/home/budi", User: "budi", Path: "/home/budi/bin:/usr/bin:/bin", Allowed: map[string]string{
+		"HOME": "/home/budi", "TMPDIR": "/home/budi/tmp", "USER": "budi", "PATH": "/home/budi/bin", "FOO": "bar",
 	}}
 	e := rootEnv(t, envOptions{runAs: "nobody", perms: []string{plugin.PermissionPrivileged, plugin.PermissionHostEnv}, host: host})
 	i := e.get()
@@ -69,7 +69,7 @@ func TestRootKernelRunsPluginsAsRunAs(t *testing.T) {
 	env := envOf(t, i)
 	home, _ := env["HOME"].(string)
 	tmp, _ := env["TMPDIR"].(string)
-	if env["USER"] != "nobody" || env["PATH"] != "/usr/bin:/bin" || env["FOO"] != "bar" ||
+	if env["USER"] != "nobody" || env["PATH"] != "/home/budi/bin:/usr/bin:/bin" || env["FOO"] != "bar" ||
 		filepath.Dir(home) != filepath.Dir(tmp) || filepath.Base(home) != "home" || filepath.Base(tmp) != "tmp" {
 		t.Errorf("env = %v, want the PATH and FOO of the user, USER nobody and a HOME and TMPDIR of its own", env)
 	}
@@ -101,8 +101,14 @@ func TestRootKernelRunsPluginsAsRunAs(t *testing.T) {
 	if st := status(t, root); !strings.HasPrefix(st["Uid"], "0 ") || st["NoNewPrivs"] != "0" {
 		t.Errorf("root instance: Uid %q, NoNewPrivs %q", st["Uid"], st["NoNewPrivs"])
 	}
-	if env := envOf(t, root); env["HOME"] != "/root" || env["USER"] != "root" {
-		t.Errorf("root instance env = %v, want the HOME and USER of the user", env)
+	// It reads no file and finds no program of the user: it has the HOME
+	// and USER of root and a PATH of folders of root, as sudo sets them.
+	if env := envOf(t, root); env["HOME"] != "/root" || env["USER"] != "root" || env["FOO"] != "bar" ||
+		env["PATH"] != "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" {
+		t.Errorf("root instance env = %v, want the HOME, USER and PATH of root and FOO of the user", env)
+	}
+	if f := root.Process().Forwarded; strings.Join(f, ",") != "FOO" {
+		t.Errorf("root instance forwarded = %v, want FOO only", f)
 	}
 
 	// The folder of the instance that ran as nobody goes with it.

@@ -392,6 +392,9 @@ func TestInputEnvNames(t *testing.T) {
 }
 
 func TestRootProgramsKeepTheirPathAndTheVariablesOfTheUser(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root looks for programs in the folders of the system")
+	}
 	dir := t.TempDir()
 	tool := filepath.Join(dir, "tool")
 	if err := os.WriteFile(tool, []byte("#!/bin/sh\n"), 0o700); err != nil {

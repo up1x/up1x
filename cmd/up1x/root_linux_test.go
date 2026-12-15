@@ -135,6 +135,14 @@ func TestRootKernelRunsActionsWithPrivilegeUserAsRunAs(t *testing.T) {
 	if id, _, _ := strings.Cut(log, "\n"); id != "0" || procStatus(log)["NoNewPrivs"] != "0" {
 		t.Errorf("exec-root log = %q, want root without no_new_privs", log)
 	}
+	// It has the HOME, USER and PATH of root, as sudo would set them, never
+	// those of the user, and the variables of the Run.
+	w.write("up1x.yaml", w.entry()+"  rootenv: { argv: [sh, -c, 'echo \"$HOME|$USER|$PATH|$A\"'], env: { A: from-run }, privileged: true }\n")
+	w.must("apply")
+	want := "/root|root|/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin|from-run\n"
+	if run, _, log := w.approvedRun("", "command/rootenv"); failure(run) != "" || log != want {
+		t.Errorf("root Command: failure %q, log %q, want %q", failure(run), log, want)
+	}
 
 	r := w.up1x(nil, "doctor")
 	if r.code != 1 || !strings.Contains(r.stdout, "up1x runs as root") || !strings.Contains(r.stdout, "nobody (uid 65534, gid 65534)") {

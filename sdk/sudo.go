@@ -102,7 +102,9 @@ func realSystem() sudoSystem {
 // without runs, but its password is reported as accepted only when it
 // succeeds.
 //
-// In a plugin that runs as root already, the program runs without sudo.
+// In a plugin that runs as root already, the program runs without sudo,
+// with HOME, USER and PATH as sudo would set them: the home of root, root,
+// and SystemPath, where a program without a path is looked for.
 //
 // When ctx ends, the program is stopped. Only root can kill a program that
 // runs as root: sudo passes SIGTERM on, and what still runs then is killed
@@ -196,7 +198,16 @@ func (s *sudoRun) start(ctx context.Context, c SudoCommand) error {
 	argv := c.Argv
 	env := map[string]string{}
 	maps.Copy(env, c.Env)
-	if os.Geteuid() != 0 {
+	base := os.Environ()
+	if os.Geteuid() == 0 {
+		path, err := lookSystem(argv[0])
+		if err != nil {
+			return &Error{Code: CodeInvalidInput, Reason: ReasonStartFailed, Message: "start " + argv[0] + ": " + err.Error()}
+		}
+		argv = append([]string{path}, argv[1:]...)
+		// The last of a name counts, and the variables of the Run follow.
+		base = append(base, rootEnv()...)
+	} else {
 		path, err := s.sys.sudo()
 		if err != nil {
 			return &Error{Code: CodeNotFound, Reason: ReasonSudoNotFound, Message: "the action needs root, and " + err.Error()}
@@ -213,7 +224,7 @@ func (s *sudoRun) start(ctx context.Context, c SudoCommand) error {
 	// root.
 	cmd := exec.CommandContext(context.WithoutCancel(ctx), argv[0], argv[1:]...) //nolint:gosec // the program the Run names, without a shell
 	cmd.Dir = c.Dir
-	cmd.Env = os.Environ()
+	cmd.Env = base
 	for _, name := range slices.Sorted(maps.Keys(env)) {
 		cmd.Env = append(cmd.Env, name+"="+env[name]) // the last of a name counts
 	}

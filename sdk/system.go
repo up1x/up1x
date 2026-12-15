@@ -5,16 +5,21 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"os/user"
 	"path/filepath"
 	"strings"
 	"syscall"
 )
 
 // SystemDirs are the folders, in this order, where up1x looks for the
-// programs that it gives a password or root, such as sudo and ssh. It never
+// programs that it gives a password or root, such as sudo and ssh, and that
+// make up the PATH of a program that runs as root without sudo. It never
 // looks in the PATH of the user, which any program of the user can change.
 // They are separated by spaces, as a loop of a shell reads them.
 const SystemDirs = "/usr/local/sbin /usr/local/bin /usr/sbin /usr/bin /sbin /bin"
+
+// SystemPath returns SystemDirs as a value of PATH.
+func SystemPath() string { return strings.ReplaceAll(SystemDirs, " ", ":") }
 
 // SystemProgram returns the real path of the program name in the first
 // folder of SystemDirs where only root can change it: the file, every
@@ -114,4 +119,31 @@ func rootOwned(p string, info fs.FileInfo) error {
 		return fmt.Errorf("%s, mode %04o, may be written by group or others", p, info.Mode().Perm())
 	}
 	return nil
+}
+
+// rootEnv returns what a program that runs as root without sudo gets in
+// place of the HOME, USER and PATH of the plugin, as the policy of sudo
+// would set them: the home of root, root, and SystemPath.
+func rootEnv() []string {
+	env := []string{"USER=root", "PATH=" + SystemPath()}
+	if u, err := user.LookupId("0"); err == nil && u.HomeDir != "" {
+		env = append(env, "HOME="+u.HomeDir)
+	}
+	return env
+}
+
+// lookSystem returns the path of the program name in the first folder of
+// SystemDirs that has it, as sudo looks for it in its own PATH, or name
+// itself when it holds a /.
+func lookSystem(name string) (string, error) {
+	if strings.Contains(name, "/") {
+		return name, nil
+	}
+	for dir := range strings.FieldsSeq(SystemDirs) {
+		p := filepath.Join(dir, name)
+		if info, err := os.Stat(p); err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0o111 != 0 {
+			return p, nil
+		}
+	}
+	return "", fmt.Errorf("%s is in none of %s", name, SystemDirs)
 }
