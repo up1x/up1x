@@ -203,6 +203,28 @@ can name it. With `action/privilegedArgv`
 ([`protocol/`](protocol/README.md#actionprivilegedargv)) the plugin tells
 the kernel, outside a Run, what that program and its arguments are.
 
+A program named without a path is looked for in the `PATH` of the user's
+login shell ([Environment](#environment)), in its order, and the first one
+found that the user cannot change is taken: one that the user can change
+is passed over, as `up1x doctor --sudoers` refuses it
+([`cli.md`](cli.md#sudoers)), since any program of the user could have put
+it there, as in a `~/bin` before `/usr/bin`. The user can change it when
+the file, a folder from it up to `/`, a symbolic link on the way, or what
+the link leads to belongs to them or lets them write. A script is passed
+over too when the user can change its interpreter, checked the same way,
+when it finds its interpreter through `env`, or when it names one without
+an absolute path. The Go SDK checks this with `sdk.CheckProgram`. When
+every one found is passed over, the Run fails with `StartFailed` before
+sudo is started, so no password is sent; the message names each one
+passed over and why, and asks for the absolute path of the program or for
+it to be installed in a folder that only root can change. One that is in no folder of that
+`PATH`, such as a program of `/usr/sbin`, is given to sudo by its name,
+and sudo looks for it. `action/privilegedArgv` answers with the same
+path, or with that message, so that the rule of `up1x doctor --sudoers`
+names what a Run runs. A program named with a path is given as it is,
+and one named without a path keeps its name for a plugin that runs as
+root, as below.
+
 A plugin that runs as root itself, as the instance that keeps root in a
 kernel that runs as root does, runs the program without sudo, with the
 environment that sudo would give it: `HOME` is the home of root, `USER`

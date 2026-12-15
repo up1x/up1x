@@ -547,6 +547,15 @@ still reach it and may set any variable, `PATH` and `LD_*` included, as
 sudo lets a rule for `ALL` do: `spec.env` is part of the digest that the
 approval holds for, and `env.allow` is the configuration of the owner.
 
+In a kernel that does not run as root, a program named without a path is
+looked for in the `PATH` of the user's login shell, in its order, passing
+over one that the user can change, as a rule of `up1x doctor --sudoers`
+refuses it, and given to sudo by the absolute path of the first one left:
+a program of the user in a `~/bin` before `/usr/bin` never runs as root.
+When every one found is passed over, the Run fails with `StartFailed`
+before sudo starts, so no password is sent
+([`plugins.md`](plugins.md#running-a-program-as-root)).
+
 In a kernel that runs as root, a program of an action with `privilege:
 user` runs as `runAs` with the `PATH` of its plugin, which holds only
 system folders that only root can change, never the `PATH` of the user's

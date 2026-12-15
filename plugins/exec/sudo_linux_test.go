@@ -141,6 +141,35 @@ func TestSudoIsGivenThePrivilegedArgv(t *testing.T) {
 	}
 }
 
+func TestSudoRunsTheFirstProgramOfThePATHThatTheUserCannotChange(t *testing.T) {
+	planted := plantedProgram(t, "id")
+	k := sudoPlugin(t, rightPassword(), "PATH="+filepath.Dir(planted)+":/usr/bin:/bin")
+	argv := map[string]any{"argv": []string{"id", "-u"}}
+	if got, message := k.privilegedArgv("Command", "c", "run", argv); len(got) == 0 || got[0] != "/usr/bin/id" {
+		t.Errorf("privilegedArgv = %q, message %q, want /usr/bin/id", got, message)
+	}
+	if o := k.invokeRoot("Command", "c", "run", argv, nil, t.TempDir()); o.err != nil || o.logs["stdout"] != "0\n" {
+		t.Errorf("run id -u = %v, logs %v, want the id of the system as root", o.err, o.logs)
+	}
+}
+
+func TestSudoGetsNoPasswordWhenTheUserCanChangeEachProgramOfThePATH(t *testing.T) {
+	planted := plantedProgram(t, "up1x-only-mine")
+	// test/sudo.sh puts it there, as root, with #!/usr/bin/env sh.
+	const envScript = "/usr/local/bin/up1x-env-script"
+	k := sudoPlugin(t, rightPassword(), "PATH="+filepath.Dir(planted)+":/usr/local/bin:/usr/bin:/bin")
+	for program, want := range map[string]string{
+		"up1x-only-mine":  planted + " (the user can change ",
+		"up1x-env-script": envScript + " (the script " + envScript + " starts /usr/bin/env",
+	} {
+		o := k.invokeRoot("Command", "c", "run", map[string]any{"argv": []string{program}}, nil, t.TempDir())
+		message, _ := o.err["message"].(string)
+		if reason(o) != "StartFailed" || o.asked != 0 || !strings.Contains(message, want) {
+			t.Errorf("run %s = %v, asked %d times; want StartFailed with %q, and no password", program, o.err, o.asked, want)
+		}
+	}
+}
+
 func TestSudoRuleWithoutSetenvDeniesInputs(t *testing.T) {
 	k := sudoPlugin(t, "")
 	argv := map[string]any{"argv": []string{"/usr/bin/id", "-un"}}

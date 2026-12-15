@@ -95,7 +95,11 @@ func exited(p program, code int) (*sdk.Result, error) {
 func executeRoot(ctx context.Context, r *sdk.Request, p program) (*sdk.Result, error) {
 	env := forwarded(os.Environ())
 	maps.Copy(env, p.env)
-	argv := append([]string{programPath(p.argv[0], p.dir)}, p.argv[1:]...)
+	path, err := programPath(p.argv[0], p.dir)
+	if err != nil {
+		return nil, err
+	}
+	argv := append([]string{path}, p.argv[1:]...)
 	code, err := sdk.Sudo(ctx, r, sdk.SudoCommand{Argv: argv, Dir: p.dir, Env: env, Stdin: p.stdin})
 	if err != nil {
 		return nil, err
@@ -103,27 +107,49 @@ func executeRoot(ctx context.Context, r *sdk.Request, p program) (*sdk.Result, e
 	return exited(p, code)
 }
 
-// programPath returns the absolute path of the program name, found in the
-// PATH of the user, or under dir when name is a relative path. A program
-// that is not in the PATH of the user, such as one of /usr/sbin, keeps its
-// name: sudo looks for it in its own PATH. A plugin that runs as root keeps
-// the name too, which the SDK looks for as sudo would, never in the PATH of
-// the user.
-func programPath(name, dir string) string {
+// programPath returns the absolute path of the program name that runs as
+// root, or under dir when name is a relative path. A name without a path is
+// looked for in the PATH of the user, in its order, passing over each file
+// of that name that the user can change, as sdk.CheckProgram says, since the
+// user's own programs could have put it there: what runs as root would be
+// theirs. One that is not in the PATH of the user, such as one of
+// /usr/sbin, keeps its name: sudo looks for it in its own PATH. When each
+// one found was passed over, the Run fails with StartFailed, which says why
+// for each. A plugin that runs as root keeps the name too, which the SDK
+// looks for as sudo would, never in the PATH of the user.
+func programPath(name, dir string) (string, error) {
 	if strings.ContainsRune(name, filepath.Separator) {
 		if filepath.IsAbs(name) {
-			return name
+			return name, nil
 		}
-		return filepath.Join(dir, name)
+		return filepath.Join(dir, name), nil
 	}
 	if os.Geteuid() == 0 {
-		return name
+		return name, nil
 	}
-	path, err := exec.LookPath(name)
-	if err != nil || !filepath.IsAbs(path) {
-		return name
+	var passed []string
+	for _, d := range filepath.SplitList(os.Getenv("PATH")) {
+		p := filepath.Join(d, name)
+		if !filepath.IsAbs(p) {
+			continue
+		}
+		if _, err := os.Lstat(p); err != nil { //nolint:gosec // only tells whether PATH has one of that name
+			continue
+		}
+		err := sdk.CheckProgram(p)
+		if err == nil {
+			return p, nil
+		}
+		passed = append(passed, p+" ("+err.Error()+")")
 	}
-	return path
+	if len(passed) == 0 {
+		return name, nil
+	}
+	return "", &sdk.Error{
+		Code: sdk.CodeInvalidInput, Reason: sdk.ReasonStartFailed,
+		Message: name + " is in the PATH of the user only where the user can change what would run as root: " + strings.Join(passed, "; ") +
+			"; write the absolute path of the program, or install it in a folder that only root can change",
+	}
 }
 
 // ownEnv are the variables that every plugin with the permission host-env

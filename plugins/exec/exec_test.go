@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -12,6 +13,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/up1x/up1x/sdk"
 )
 
 // serveCommand makes the test binary serve as the plugin.
@@ -395,19 +398,66 @@ func TestRootProgramsKeepTheirPathAndTheVariablesOfTheUser(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root looks for programs in the folders of the system")
 	}
-	dir := t.TempDir()
-	tool := filepath.Join(dir, "tool")
-	if err := os.WriteFile(tool, []byte("#!/bin/sh\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", dir)
-	for in, want := range map[string]string{"tool": tool, "./x": "/ws/x", "/bin/y": "/bin/y", "absent": "absent"} {
-		if got := programPath(in, "/ws"); got != want {
-			t.Errorf("programPath(%s) = %s, want %s", in, got, want)
+	t.Setenv("PATH", "/usr/bin:/bin")
+	for in, want := range map[string]string{"id": "/usr/bin/id", "./x": "/ws/x", "/bin/y": "/bin/y", "absent": "absent"} {
+		if got, err := programPath(in, "/ws"); got != want || err != nil {
+			t.Errorf("programPath(%s) = %s, %v; want %s", in, got, err, want)
 		}
 	}
 	got := forwarded([]string{"HOME=/h", "USER=u", "PATH=/p", "TMPDIR=/t", "LANG=C", "EDITOR=vi", "X=a=b"})
 	if len(got) != 2 || got["EDITOR"] != "vi" || got["X"] != "a=b" {
 		t.Errorf("forwarded = %v, want only what env.allow names", got)
+	}
+}
+
+func TestRootProgramsPassOverWhatTheUserCanChangeInThePATH(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root looks for programs in the folders of the system")
+	}
+	dir := t.TempDir()
+	mine, linked, plain := filepath.Join(dir, "mine"), filepath.Join(dir, "linked"), filepath.Join(dir, "plain")
+	for _, d := range []string{mine, linked, plain} {
+		if err := os.Mkdir(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A program of the user; a link to a program of the system in a folder
+	// of the user, who can make it lead elsewhere; a file that is no program.
+	if err := os.WriteFile(filepath.Join(mine, "id"), []byte("#!/bin/sh\n"), 0o500); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/usr/bin/id", filepath.Join(linked, "id")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(plain, "id"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	user := strings.Join([]string{"relative", mine, linked, plain}, ":")
+
+	t.Setenv("PATH", user+":/usr/bin:/bin")
+	if got, err := programPath("id", "/ws"); got != "/usr/bin/id" || err != nil {
+		t.Errorf("programPath(id) = %s, %v; want /usr/bin/id, the first that the user cannot change", got, err)
+	}
+
+	t.Setenv("PATH", user)
+	got, err := programPath("id", "/ws")
+	e, ok := errors.AsType[*sdk.Error](err)
+	if got != "" || !ok || e.Reason != "StartFailed" {
+		t.Fatalf("programPath(id) with only programs of the user = %q, %v; want StartFailed", got, err)
+	}
+	// Each is passed over at the first folder from / that the user can
+	// change; which part of the path that is, sdk.CheckProgram tells.
+	for _, want := range []string{
+		filepath.Join(mine, "id") + " (the user can change ",
+		filepath.Join(linked, "id") + " (the user can change ",
+		filepath.Join(plain, "id") + " (the user can change ",
+		"write the absolute path of the program, or install it in a folder that only root can change",
+	} {
+		if !strings.Contains(e.Message, want) {
+			t.Errorf("the message lacks %q: %s", want, e.Message)
+		}
+	}
+	if strings.Contains(e.Message, "relative") {
+		t.Errorf("the message names a folder of PATH that is not absolute: %s", e.Message)
 	}
 }

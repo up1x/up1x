@@ -29,15 +29,21 @@ func TestPrivilegedArgvNamesTheProgramByItsPath(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root runs programs without sudo")
 	}
+	// The id of the user comes first in PATH, and is passed over.
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "tool"), []byte("#!/bin/sh\n"), 0o700); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "id"), []byte("#!/bin/sh\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	k := startProgram(t, "PATH="+dir+":/usr/bin:/bin", "HOME="+dir)
-	spec := map[string]any{"argv": []string{"tool", "a,b", `c\d`}, "host": "host/local", "privileged": true}
-	want := []string{filepath.Join(dir, "tool"), "a,b", `c\d`}
+	spec := map[string]any{"argv": []string{"id", "a,b", `c\d`}, "host": "host/local", "privileged": true}
+	want := []string{"/usr/bin/id", "a,b", `c\d`}
 	if argv, message := k.privilegedArgv("Command", "c", "run", spec); !slices.Equal(argv, want) || message != "" {
 		t.Errorf("argv = %q, message %q, want %q", argv, message, want)
+	}
+	// With only the id of the user, there is none, and the message says why.
+	k = startProgram(t, "PATH="+dir, "HOME="+dir)
+	if argv, message := k.privilegedArgv("Command", "c", "run", spec); argv != nil || !strings.Contains(message, filepath.Join(dir, "id")+" (the user can change ") {
+		t.Errorf("argv = %q, message %q, want none, and the id of the user named", argv, message)
 	}
 }
 

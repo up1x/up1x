@@ -46,10 +46,20 @@ user, as `local` or `host/local`, which stand for the same machine.
   root can change, never one in the `PATH` of the user, where any program
   of the user could put one that takes the password. None there fails the
   Run with `SudoNotFound`, and no password is sent.
-- The program is found in the `PATH` of the user and given to sudo by its
-  absolute path, so a rule of sudoers may name it with its exact
-  arguments. One that is not there, such as a program of `/usr/sbin`, sudo
-  looks for itself.
+- A program named without a path is found in the `PATH` of the user, in
+  its order, and given to sudo by its absolute path, so a rule of sudoers
+  may name it with its exact arguments. One that the user can change is
+  passed over, as `up1x doctor --sudoers` refuses it: the file, a folder
+  above it, a symbolic link on the way or what it leads to belongs to the
+  user or lets them write, or it is a script whose interpreter the user
+  can change, is found through `env`, or is not named by an absolute
+  path. So a `~/bin/tailscale` that a program of the user put before
+  `/usr/bin/tailscale` never runs as root. When every one found is passed over, the Run fails with
+  `StartFailed` before sudo starts, and no password is sent; the message
+  names each one and why. Write the absolute path of the program then, or
+  install it in a folder that only root can change. One that is in no
+  folder of the `PATH`, such as a program of `/usr/sbin`, sudo looks for
+  itself. A program named with a path is given as it is.
 - `up1x doctor --sudoers` suggests a rule without a password for each
   privileged `Command` whose `argv` is all that sudo is given
   ([`cli.md`](../../spec/cli.md#sudoers)). `exec-root`, a `script`, a
