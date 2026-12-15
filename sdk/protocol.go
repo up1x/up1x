@@ -19,6 +19,7 @@ const (
 	methodBlobGet       = "blob/get"
 	methodObjectGet     = "object/get"
 	methodInputRequest  = "input/request"
+	methodRunCreate     = "run/create"
 
 	methodPrivilegeAccepted = "privilege/accepted"
 	methodPrivilegedArgv    = "action/privilegedArgv"
@@ -105,6 +106,46 @@ type objectGetParams struct {
 
 type objectGetResult struct {
 	Object Object `json:"object"`
+}
+
+type runCreateParams struct {
+	RunToken       string         `json:"runToken,omitzero"`
+	Target         ObjectRef      `json:"target"`
+	Action         string         `json:"action"`
+	Inputs         map[string]any `json:"inputs,omitzero"`
+	DryRun         bool           `json:"dryRun,omitzero"`
+	IdempotencyKey string         `json:"idempotencyKey,omitzero"`
+	OnBehalfOf     string         `json:"onBehalfOf,omitzero"`
+	Event          string         `json:"event,omitzero"`
+}
+
+type runCreateResult struct {
+	Run      Object `json:"run"`
+	Existing bool   `json:"existing,omitzero"`
+}
+
+// NewRun asks the kernel for a Run of Action on Target. The kernel fills
+// in who the Run is for, its surface, depth and cause.
+type NewRun struct {
+	Target ObjectRef
+	Action string
+	Inputs map[string]any
+	DryRun bool
+	// IdempotencyKey makes a retry of the same call return the same Run.
+	IdempotencyKey string
+	// OnBehalfOf is <kind>/<name> of an object of a kind the plugin owns
+	// on whose behalf the Run is made. It is needed outside a Run.
+	OnBehalfOf string
+	// Event is <source>/<id> of the event that caused a Run made outside
+	// a Run. The kernel does not take it yet.
+	Event string
+}
+
+// CreatedRun is the Run that the kernel made, or the one it already had
+// for the same call.
+type CreatedRun struct {
+	Run      Object
+	Existing bool
 }
 
 type statusResult struct {

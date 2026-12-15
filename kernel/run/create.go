@@ -7,6 +7,7 @@ import (
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"time"
 
@@ -106,6 +107,8 @@ type Request struct {
 	// WaitForRefs makes the Run wait, Pending with the condition
 	// WaitingForRefs, until CheckRefs finds the objects it waits for ready.
 	WaitForRefs bool
+	// Labels are more labels of the new Run.
+	Labels map[string]string
 	// Now is when the Run is created; it matters only with WaitForRefs.
 	Now time.Time
 }
@@ -246,6 +249,7 @@ func Create(ctx context.Context, tx *store.Tx, req Request) (Created, error) {
 	if err != nil {
 		return Created{}, err
 	}
+	maps.Copy(rec.Object.Metadata.Labels, req.Labels)
 	if err := markParent(&rec, req, key); err != nil {
 		return Created{}, err
 	}

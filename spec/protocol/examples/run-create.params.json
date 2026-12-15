@@ -1,0 +1,13 @@
+{
+  "runToken": "q3BvbmRlci1hLWxpdHRsZS1sb25nZXI",
+  "target": {
+    "apiVersion": "exec.up1x.dev/v1alpha1",
+    "kind": "Command",
+    "name": "restart-web"
+  },
+  "action": "run",
+  "inputs": {
+    "reason": "the health check failed"
+  },
+  "idempotencyKey": "0193b2c4-7e1a-7c3d-9f2b-5a8e3f9c2e7a/restart"
+}

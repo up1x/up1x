@@ -79,6 +79,12 @@
 //	            holds it; otherwise it outputs {"sha256": hex of what it
 //	            read, "digest": approvedPlan}, and {"read": code} for
 //	            blob/get of inputs.digest
+//	create      calls run/create with inputs.create: target, action,
+//	            inputs, key, onBehalfOf, event and dryRun; with outside it sends
+//	            no runToken, as a call from outside any Run. It outputs
+//	            {"run": name, "existing": bool}, or {"code": n, "reason":
+//	            r} when the kernel refuses; then, with inputs.wait, it
+//	            waits until that file exists
 package main
 
 import (
@@ -129,6 +135,7 @@ func run() int {
 		return 1
 	}
 	s := sdk.NewServer(sdk.Info{Name: "testplugin", Version: "0.1.0", Kinds: cfg.Kinds, Capabilities: cfg.Capabilities})
+	server = s
 	for _, k := range cfg.Kinds {
 		for _, a := range cfg.Actions {
 			s.Action(k, a, act)
@@ -225,6 +232,54 @@ func containsAny(line []byte, markers []string) bool {
 	return false
 }
 
+// procStatus outputs the lines of /proc/self/status.
+func procStatus() (*sdk.Result, error) {
+	data, err := os.ReadFile("/proc/self/status")
+	if err != nil {
+		return nil, err
+	}
+	return &sdk.Result{Outputs: map[string]any{"status": string(data)}}, nil
+}
+
+// server is the server of this program, which calls the kernel outside
+// any Run.
+var server *sdk.Server
+
+// createRun does what the behavior create says.
+func createRun(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
+	c, _ := r.Inputs["create"].(map[string]any)
+	n := sdk.NewRun{}
+	t, _ := c["target"].(map[string]any)
+	n.Target.APIVersion, _ = t["apiVersion"].(string)
+	n.Target.Kind, _ = t["kind"].(string)
+	n.Target.Name, _ = t["name"].(string)
+	n.Action, _ = c["action"].(string)
+	n.Inputs, _ = c["inputs"].(map[string]any)
+	n.IdempotencyKey, _ = c["key"].(string)
+	n.OnBehalfOf, _ = c["onBehalfOf"].(string)
+	n.Event, _ = c["event"].(string)
+	n.DryRun, _ = c["dryRun"].(bool)
+	create := r.CreateRun
+	if c["outside"] == true {
+		create = server.CreateRun
+	}
+	var out map[string]any
+	got, err := create(ctx, n)
+	if e, ok := errors.AsType[*sdk.Error](err); ok {
+		out = map[string]any{"code": json.Number(fmt.Sprint(e.Code)), "reason": e.Reason}
+	} else if err != nil {
+		return nil, err
+	} else {
+		out = map[string]any{"run": got.Run.Name(), "existing": got.Existing}
+	}
+	if file, ok := r.Inputs["wait"].(string); ok && file != "" {
+		if _, err := waitFor(ctx, file); err != nil {
+			return nil, err
+		}
+	}
+	return &sdk.Result{Outputs: out}, nil
+}
+
 // previous is the last Request this program served.
 var previous struct {
 	sync.Mutex
@@ -289,12 +344,10 @@ func act(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
 		return getObject(ctx, r)
 	case "savedplan":
 		return runSaved(ctx, r)
+	case "create":
+		return createRun(ctx, r)
 	case "procstatus":
-		data, err := os.ReadFile("/proc/self/status")
-		if err != nil {
-			return nil, err
-		}
-		return &sdk.Result{Outputs: map[string]any{"status": string(data)}}, nil
+		return procStatus()
 	}
 	return nil, &sdk.Error{Code: sdk.CodeInvalidInput, Reason: "UnknownBehavior", Message: "unknown do: " + do}
 }

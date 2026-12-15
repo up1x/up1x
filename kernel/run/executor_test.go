@@ -143,6 +143,8 @@ type execSetup struct {
 	// cancelGrace the grace of the Invoker after action/cancel.
 	config      map[string]any
 	cancelGrace time.Duration
+	// permissions are those the plugin machines is granted.
+	permissions []string
 }
 
 func newExecEnvWith(t *testing.T, o execSetup) *execEnv {
@@ -169,7 +171,7 @@ func newExecEnvWith(t *testing.T, o execSetup) *execEnv {
 		Launcher: plugin.NewLauncher(plugin.LauncherOptions{Wrapper: kerneltest.Self(), StateDir: t.TempDir()}),
 		Store:    e.store, Kernel: "0.1.0", Project: "shop",
 		Lookup: func(name string) (plugin.Spec, bool) {
-			return plugin.Spec{Name: name, Program: program, Roles: kinds.Roles{Kinds: o.kinds, Actions: true}}, name == "machines"
+			return plugin.Spec{Name: name, Program: program, Roles: kinds.Roles{Kinds: o.kinds, Actions: true}, Permissions: o.permissions}, name == "machines"
 		},
 		Handler: jsonrpc.HandlerFunc(func(ctx context.Context, method string, params jsontext.Value) (any, error) {
 			return e.live.Load().Handle(ctx, method, params)
@@ -187,22 +189,25 @@ func newExecEnvWith(t *testing.T, o execSetup) *execEnv {
 func (e *execEnv) build() {
 	ws, set := e.ws, e.set
 	e.routes = &routes{Manager: e.plugins}
-	iv := run.NewInvoker(run.InvokerOptions{Store: e.store, Catalog: ws.Catalog, Plugins: e.routes, Secrets: e.secrets, Now: e.clock.Now, Privilege: e.privilege, CancelGrace: e.cancelGrace})
+	env := func(ctx context.Context, tx *store.Tx) (run.Env, error) {
+		if e.unloaded.Load() {
+			return run.Env{}, fmt.Errorf("%w: the workspace files changed since the latest apply; run up1x apply", run.ErrWorkspaceNotLoaded)
+		}
+		r, err := apply.NewRenderer(ctx, tx, ws.Catalog, render.Project{})
+		if err != nil {
+			return run.Env{}, err
+		}
+		return run.Env{Policies: set, Render: r.Render, Owner: "budi", Catalog: ws.Catalog}, nil
+	}
+	iv := run.NewInvoker(run.InvokerOptions{
+		Store: e.store, Catalog: ws.Catalog, Plugins: e.routes, Secrets: e.secrets, Now: e.clock.Now, Privilege: e.privilege, CancelGrace: e.cancelGrace,
+		Env: env, Submit: func(name string) { e.executor.Submit(name) },
+	})
 	e.invoker = iv
 	e.live.Store(iv)
 	e.executor = run.NewExecutor(run.ExecutorOptions{
 		Store: e.store, Invoker: iv, Now: e.clock.Now, Tick: 5 * time.Millisecond,
-		ArgvTimeout: e.argvTimeout, ArgvTotal: e.argvTotal,
-		Env: func(ctx context.Context, tx *store.Tx) (run.Env, error) {
-			if e.unloaded.Load() {
-				return run.Env{}, fmt.Errorf("%w: the workspace files changed since the latest apply; run up1x apply", run.ErrWorkspaceNotLoaded)
-			}
-			r, err := apply.NewRenderer(ctx, tx, ws.Catalog, render.Project{})
-			if err != nil {
-				return run.Env{}, err
-			}
-			return run.Env{Policies: set, Render: r.Render, Owner: "budi", Catalog: ws.Catalog}, nil
-		},
+		ArgvTimeout: e.argvTimeout, ArgvTotal: e.argvTotal, Env: env,
 	})
 }
 

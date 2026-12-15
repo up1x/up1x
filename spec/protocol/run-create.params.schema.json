@@ -1,0 +1,69 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "run/create params",
+  "description": "Asks for a Run: within a Run, a child of it; outside a Run, one on behalf of an object of a kind the plugin owns. The kernel fills in the origin principal, the surface, the depth and the cause.",
+  "type": "object",
+  "properties": {
+    "runToken": {
+      "type": "string",
+      "description": "The token of the Run whose child the new Run is. Without it, the call is outside a Run.",
+      "minLength": 22
+    },
+    "target": {
+      "type": "object",
+      "description": "The target of the Run, by kind and name.",
+      "properties": {
+        "apiVersion": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "type": "string",
+          "minLength": 1
+        },
+        "namespace": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "apiVersion",
+        "kind",
+        "name"
+      ],
+      "additionalProperties": false
+    },
+    "action": {
+      "type": "string",
+      "minLength": 1
+    },
+    "inputs": {
+      "type": "object"
+    },
+    "dryRun": {
+      "type": "boolean"
+    },
+    "idempotencyKey": {
+      "type": "string",
+      "maxLength": 255
+    },
+    "onBehalfOf": {
+      "type": "string",
+      "description": "<kind>/<name> of an object of a kind the plugin owns. Needed outside a Run; within a Run it defaults to that of the parent.",
+      "pattern": "^[^/]+/[^/]+$"
+    },
+    "event": {
+      "type": "string",
+      "description": "<source>/<id> of the event that caused the Run. Not taken yet: the kernel refuses it with EventNotSupported.",
+      "minLength": 1
+    }
+  },
+  "required": [
+    "target",
+    "action"
+  ],
+  "additionalProperties": false
+}

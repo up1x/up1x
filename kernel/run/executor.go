@@ -818,6 +818,18 @@ func (x *Executor) take(ctx context.Context, tx *store.Tx, c *Created, k *catalo
 // locked fails c once it has waited for its lease, held by holder, for
 // longer than the Executor waits.
 func (x *Executor) locked(ctx context.Context, tx *store.Tx, c *Created, holder string, now time.Time) error {
+	ancestor, err := heldByAncestor(ctx, tx, *c, holder)
+	if err != nil {
+		return err
+	}
+	if ancestor != "" {
+		// The ancestor waits for this Run, so waiting would never end.
+		msg := fmt.Sprintf("the lease on %s %s is held by Run %s, which this Run descends from", c.Spec.Target.Kind, c.Spec.Target.Name, ancestor)
+		if err := c.Advance(HeldByAncestor, "", msg, now); err != nil {
+			return err
+		}
+		return c.Save(ctx, tx)
+	}
 	since := conditionTime(c.Status, WaitingForLock)
 	if since.IsZero() || now.Sub(since) < x.opts.LockWait {
 		return nil
@@ -827,6 +839,29 @@ func (x *Executor) locked(ctx context.Context, tx *store.Tx, c *Created, holder 
 		return err
 	}
 	return c.Save(ctx, tx)
+}
+
+// heldByAncestor returns the name of the Run that c descends from, through
+// its parents, which holder, the holder of a lease, names, or "".
+func heldByAncestor(ctx context.Context, tx *store.Tx, c Created, holder string) (string, error) {
+	name, ok := strings.CutPrefix(holder, HolderPrefix)
+	if !ok {
+		return "", nil
+	}
+	for parent := c.Spec.ParentRun; parent != ""; {
+		if parent == name {
+			return name, nil
+		}
+		p, err := Get(ctx, tx, parent)
+		if errors.Is(err, store.ErrNotFound) {
+			return "", nil
+		}
+		if err != nil {
+			return "", err
+		}
+		parent = p.Spec.ParentRun
+	}
+	return "", nil
 }
 
 // leaseOf returns the key of the lease that c takes on an object of kind

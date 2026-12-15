@@ -1,0 +1,9 @@
+{
+  "target": {
+    "apiVersion": "runtime.example.com/v1alpha1",
+    "kind": "Service",
+    "name": "web"
+  },
+  "action": "repair",
+  "onBehalfOf": "service/web"
+}

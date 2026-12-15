@@ -160,7 +160,12 @@ func ConvergedGeneration(rec store.Record) int64 {
 // ForTarget returns the Runs, dry runs included, of the step lifecycle on
 // the object with the UID uid, oldest first.
 func ForTarget(ctx context.Context, tx *store.Tx, uid, lifecycle string) ([]Created, error) {
-	opts := store.ListOptions{APIVersion: kinds.APIVersion, Kind: kinds.Run, Labels: map[string]string{LabelTarget: uid, LabelLifecycle: lifecycle}}
+	return withLabels(ctx, tx, map[string]string{LabelTarget: uid, LabelLifecycle: lifecycle})
+}
+
+// withLabels returns the Runs that have each of labels, oldest first.
+func withLabels(ctx context.Context, tx *store.Tx, labels map[string]string) ([]Created, error) {
+	opts := store.ListOptions{APIVersion: kinds.APIVersion, Kind: kinds.Run, Labels: labels}
 	var out []Created
 	for {
 		page, err := tx.List(ctx, opts)

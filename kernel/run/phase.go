@@ -45,8 +45,11 @@ const (
 	// did not succeed.
 	ReasonCallFailed = "CallFailed"
 	ReasonLocked     = "Locked"
-	ReasonExpired    = "Expired"
-	ReasonCancelled  = "Cancelled"
+	// ReasonHeldByAncestor fails a child Run whose target a Run it descends
+	// from holds the lease on: leases are not reentrant.
+	ReasonHeldByAncestor = "HeldByAncestor"
+	ReasonExpired        = "Expired"
+	ReasonCancelled      = "Cancelled"
 	// ReasonNotSupported fails a Run that the kernel cannot run yet, such
 	// as one whose action needs root. The kernel may give a more precise
 	// reason.
@@ -100,8 +103,11 @@ const (
 	// on a value not known before the Run starts.
 	NeedsRuntimeValue Event = "NeedsRuntimeValue"
 	LockTimeout       Event = "LockTimeout"
-	Succeeded         Event = "Succeeded"
-	Failed            Event = "Failed"
+	// HeldByAncestor: the lease the Run waits for is held by a Run it
+	// descends from, which waits for it in turn.
+	HeldByAncestor Event = "HeldByAncestor"
+	Succeeded      Event = "Succeeded"
+	Failed         Event = "Failed"
 	// InputRequested: the plugin asked for an Input.
 	InputRequested Event = "InputRequested"
 	// PasswordNeeded: a Running Run that needs root asks for the password
@@ -251,6 +257,10 @@ func fromPending(s State, e Event) (Outcome, bool) {
 		case LockTimeout:
 			o := to(kinds.PhaseFailed, ReasonLocked)
 			o.Code, o.Retryable = CodeLocked, true
+			return o, true
+		case HeldByAncestor:
+			o := to(kinds.PhaseFailed, ReasonHeldByAncestor)
+			o.Code = CodeLocked
 			return o, true
 		default:
 		}

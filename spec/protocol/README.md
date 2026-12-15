@@ -62,6 +62,7 @@ feature that both sides have not announced. A plugin may leave
 | plugin → kernel | `blob/get` | request | [`blob-get.params`](blob-get.params.schema.json) | [`blob-get.result`](blob-get.result.schema.json) |
 | plugin → kernel | `privilege/accepted` | request | [`privilege-accepted.params`](privilege-accepted.params.schema.json) | [`empty`](empty.schema.json) |
 | plugin → kernel | `input/request` | request | [`input-request.params`](input-request.params.schema.json) | [`input-request.result`](input-request.result.schema.json) |
+| plugin → kernel | `run/create` | request | [`run-create.params`](run-create.params.schema.json) | [`run-create.result`](run-create.result.schema.json) |
 
 After answering `shutdown` the plugin exits. A plugin that has not exited
 10 seconds after `shutdown` is killed.
@@ -258,6 +259,49 @@ refused before a byte of it is read.
 | a digest the Run was not given, or one gone since | -32010 | `BlobNotGiven` |
 | a negative offset, a length above 8 MiB, an offset past the end | -32602 | `InvalidParams` |
 
+### run/create
+
+`run/create` asks for a Run. It needs the permission
+`runs:create:<group>/<Kind>` for the kind of the target, or
+`runs:create:*`. The kernel, never the plugin, fills in who the Run is
+for, its surface, its depth and its cause; `createdBy` is
+`plugin:<name>`. The Run is judged by Policy as its origin principal, like
+any Run, and the plugin gains no right through it.
+
+With a `runToken`, the new Run is a child of that Run: the origin
+principal of its parent (an agent's when the action of the parent is
+`agentic`, or orchestrates and an agent set the spec of its target last),
+one deeper, the surface of its parent or `orchestrator` when the action of
+the parent orchestrates. An `idempotencyKey` that starts with
+`<parentRun>/` returns the child of the same parent with that key, whatever
+its phase. A child whose target holds a lease taken by a Run it descends
+from fails `-32012` with the reason `HeldByAncestor`, without waiting.
+
+Without a `runToken`, `onBehalfOf` is needed: `<kind>/<name>` of an
+object of a kind the plugin owns. The origin principal is the last one to
+set the spec of that object (the owner for a built-in object of a
+Package; an agent stays an agent), at depth 0. It is the Run of a
+controller: surface `controller`, `causedBy: {apply: {principal,
+revision}}` of that last spec, and while a Run of the same target, action
+and `onBehalfOf` from a controller has not ended, `run/create` returns it
+with `existing: true`.
+
+| Case | Code | Reason |
+| --- | --- | --- |
+| `runToken` not live on the instance | -32010 | `InvalidRunToken` |
+| no `onBehalfOf` outside a Run | -32602 | `InvalidParams` |
+| `event`, which the kernel does not take yet | -32602 | `EventNotSupported` |
+| no permission `runs:create` for the kind of the target | -32010 | `MissingPermission` |
+| `onBehalfOf` of a kind the plugin does not own | -32010 | `NotOwner` |
+| target or `onBehalfOf` not found | -32019 | `NotFound` |
+| no one recorded as setting the spec of `onBehalfOf` | -32016 | `NoApplier` |
+| a Run deeper than 5 | -32010 | `DepthExceeded` |
+| a controller's Run while the converge of the generation of the target has not ended, retryable | -32012 | `ConvergePending` |
+| sensitive inputs (not supported yet) | -32016 | `InvalidInputs` |
+
+A Run made by `run/create` is refused, as any Run, for an unknown action,
+inputs that do not fit, or an idempotency key taken with other inputs.
+
 ### Not supported yet
 
 The kernel answers these methods with `-32601` until the version that adds
@@ -269,7 +313,6 @@ them:
 | `source/start`, `source/stop`, `event/emit` | event sources |
 | `run/checkpoint` | orchestrators |
 | `object/get` outside a Run, `object/list`, `object/watch` | reading objects from plugins |
-| `run/create` | Runs created by plugins |
 
 An orchestrator ending an invoke with `-32020 Waiting` is not supported
 yet either.

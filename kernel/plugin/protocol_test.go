@@ -41,6 +41,8 @@ var payloads = map[string]func() any{
 	"privilege-accepted.params":    func() any { return new(plugin.PrivilegeAcceptedParams) },
 	"action-privilegedArgv.params": func() any { return new(plugin.PrivilegedArgvParams) },
 	"action-privilegedArgv.result": func() any { return new(plugin.PrivilegedArgvResult) },
+	"run-create.params":            func() any { return new(plugin.RunCreateParams) },
+	"run-create.result":            func() any { return new(plugin.RunCreateResult) },
 	"error-data":                   nil, // jsonrpc.ErrorData, checked by its package
 }
 

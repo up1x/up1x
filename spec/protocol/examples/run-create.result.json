@@ -1,0 +1,33 @@
+{
+  "run": {
+    "apiVersion": "up1x.dev/v1alpha1",
+    "kind": "Run",
+    "metadata": {
+      "name": "0193b2c4-8a2b-7c3d-9f2b-5a8e3f9c2e7b",
+      "namespace": "default"
+    },
+    "spec": {
+      "target": {
+        "apiVersion": "runtime.example.com/v1alpha1",
+        "kind": "Service",
+        "name": "web",
+        "uid": "0193b2c1-0000-7000-8000-000000000001"
+      },
+      "action": "repair",
+      "principal": "user:budi",
+      "createdBy": "plugin:runtime",
+      "surface": "controller",
+      "onBehalfOf": "service/web",
+      "causedBy": {
+        "apply": {
+          "principal": "user:budi",
+          "revision": 3
+        }
+      },
+      "depth": 0
+    },
+    "status": {
+      "phase": "Pending"
+    }
+  }
+}

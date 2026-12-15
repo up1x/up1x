@@ -100,6 +100,10 @@
             "run": {
               "type": "string"
             },
+            "event": {
+              "type": "string",
+              "description": "<source>/<id> of the event that caused the Run."
+            },
             "apply": {
               "type": "object",
               "properties": {

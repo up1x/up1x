@@ -33,6 +33,9 @@ const (
 	// MethodPrivilegedArgv asks, outside a Run, which program an action
 	// with privilege root runs as root.
 	MethodPrivilegedArgv = "action/privilegedArgv"
+	// MethodRunCreate makes a Run, as a child of the Run of its runToken
+	// or, without one, on behalf of an object of a kind the plugin owns.
+	MethodRunCreate = "run/create"
 )
 
 // Capabilities names the optional features one side of a connection
@@ -185,6 +188,29 @@ type ObjectGetParams struct {
 // effective spec.
 type ObjectGetResult struct {
 	Object object.Object `json:"object"`
+}
+
+// RunCreateParams are the params of run/create. Within a Run, RunToken
+// names it and the new Run is its child. Outside a Run, OnBehalfOf is
+// needed: <kind>/<name> of an object of a kind the plugin owns, and Event,
+// <source>/<id>, names the event that caused the Run, if any. The kernel
+// fills in the origin principal, the surface, the depth and the cause.
+type RunCreateParams struct {
+	RunToken       string         `json:"runToken,omitzero"`
+	Target         ObjectRef      `json:"target"`
+	Action         string         `json:"action"`
+	Inputs         map[string]any `json:"inputs,omitzero"`
+	DryRun         bool           `json:"dryRun,omitzero"`
+	IdempotencyKey string         `json:"idempotencyKey,omitzero"`
+	OnBehalfOf     string         `json:"onBehalfOf,omitzero"`
+	Event          string         `json:"event,omitzero"`
+}
+
+// RunCreateResult is the answer to run/create: the Run as it stands once
+// stored, and whether it was already there.
+type RunCreateResult struct {
+	Run      object.Object `json:"run"`
+	Existing bool          `json:"existing,omitzero"`
 }
 
 // StatusResult is the answer to object/status.
