@@ -532,11 +532,13 @@ change, as sudo with `secure_path` sets them, and no `TMPDIR`, as sudo
 keeps none ([`plugins.md`](plugins.md#running-a-program-as-root)). A
 system folder that someone other than root can change, such as a
 `/usr/local/bin` that Homebrew gave to the user on macOS, is left out of
-that `PATH` without a word, and no program is taken from it; when a
-program named without a path is in no folder left, `StartFailed` names
-each folder passed over and why.
+that `PATH` without a word; when a program named without a path is in no
+folder left, `StartFailed` names each folder passed over and why.
 So it reads no file of the home of the user, such as `~/.gitconfig`, and
-a program that it names without a path comes only from those folders. A
+a program that it names without a path is looked for only in folders
+that only root can change. What such a folder holds, a symbolic link to
+elsewhere included, is the choice of root; the folders of `PATH` are not
+checked again for each program found there. A
 program named with a path runs as it is: the approval holds for the
 arguments, not for what that file holds. The inputs as
 `UP1X_INPUT_<NAME>`, `spec.env` of a Command and what `env.allow` names

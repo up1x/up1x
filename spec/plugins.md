@@ -89,9 +89,13 @@ on macOS: a program there is not found by name. That folder of state,
 a time: the folder of state of the kernel and every folder above it, and
 every step, must be ones that only root may change, as for the program
 above, and a step must not be a symbolic link; otherwise the start stops,
-with a message that names the folder, and nothing runs. So the instance
-that keeps root does not start when the store of the kernel lies in a
-folder of another user, such as the home of the user that ran `sudo`.
+with a message that names the folder, and nothing runs. This is meant:
+the instance that keeps root does not start when the store of the kernel
+lies in a folder of another user, such as the home of the user that ran
+`sudo -E`, or `sudo` on macOS that keeps `HOME`. The message says to run
+the kernel with the `HOME` of root (`sudo -H`), without the
+`XDG_STATE_HOME` of a user and with no `.up1x/store-path` into a folder
+of a user ([`kernel.md`](kernel.md#root)).
 The other variables that `env.allow` names reach it as they reach any
 plugin.
 

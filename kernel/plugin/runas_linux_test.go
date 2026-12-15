@@ -404,7 +404,7 @@ func TestRootKernelKeepsTheFoldersOfTheRootInstanceToRoot(t *testing.T) {
 			if err := os.Chown(above, 65534, 65534); err != nil {
 				t.Fatal(err)
 			}
-		}, "belongs to user 65534"},
+		}, "belongs to user 65534, not root; run the kernel with the HOME of root (sudo -H)"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			state := filepath.Join(t.TempDir(), "above", "state")

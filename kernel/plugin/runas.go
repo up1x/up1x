@@ -344,7 +344,9 @@ func rootStateDir(base, d string) error {
 		return err
 	}
 	if err := rootOnlyFolder(base); err != nil {
-		return fmt.Errorf("the folders of the instance that keeps root: %w", err)
+		return fmt.Errorf("the folders of the instance that keeps root: %w; "+
+			"run the kernel with the HOME of root (sudo -H), without the XDG_STATE_HOME of a user and with no .up1x/store-path into a folder of a user, "+
+			"so that its store is in folders that only root may change", err)
 	}
 	at := base
 	for part := range strings.SplitSeq(rel, string(filepath.Separator)) {
