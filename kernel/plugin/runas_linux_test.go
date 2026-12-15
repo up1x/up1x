@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -91,6 +92,24 @@ func TestRootKernelRunsPluginsAsRunAs(t *testing.T) {
 		}
 	}
 
+	// A folder of the PATH of root that others may write is left out:
+	// /run/wrappers/bin, where it is not there already.
+	open := ""
+	if _, err := os.Lstat("/run/wrappers/bin"); errors.Is(err, os.ErrNotExist) {
+		open = "/run/wrappers/bin"
+		if err := os.MkdirAll(open, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll("/run/wrappers") })
+		chmod(t, open, 0o777)
+	}
+	var rootDirs []string
+	for _, d := range []string{"/run/wrappers/bin", "/usr/local/sbin", "/usr/local/bin", "/usr/sbin", "/usr/bin", "/sbin", "/bin"} {
+		if rootOnlyByMode(d) {
+			rootDirs = append(rootDirs, d)
+		}
+	}
+	wantPath := strings.Join(rootDirs, ":")
 	root, err := e.m.GetRoot(t.Context(), "widgets")
 	if err != nil {
 		t.Fatal(err)
@@ -108,8 +127,11 @@ func TestRootKernelRunsPluginsAsRunAs(t *testing.T) {
 	env = envOf(t, root)
 	rootTmp, _ := env["TMPDIR"].(string)
 	if env["HOME"] != "/root" || env["USER"] != "root" || env["FOO"] != "bar" || rootTmp == "/home/budi/tmp" || filepath.Base(rootTmp) != "tmp" ||
-		env["PATH"] != "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" {
-		t.Errorf("root instance env = %v, want the HOME, USER and PATH of root, a TMPDIR of its own and FOO of the user", env)
+		env["PATH"] != wantPath {
+		t.Errorf("root instance env = %v, want the HOME, USER and PATH %s of root, a TMPDIR of its own and FOO of the user", env, wantPath)
+	}
+	if path, _ := env["PATH"].(string); open != "" && slices.Contains(filepath.SplitList(path), open) {
+		t.Errorf("PATH %s holds %s, which others may write", env["PATH"], open)
 	}
 	if info, err := os.Stat(rootTmp); err != nil || info.Sys().(*syscall.Stat_t).Uid != 0 {
 		t.Errorf("TMPDIR of the root instance %s: %v, want a folder of root", rootTmp, err)
@@ -122,6 +144,24 @@ func TestRootKernelRunsPluginsAsRunAs(t *testing.T) {
 	e.m.Stop(t.Context())
 	if _, err := os.Stat(filepath.Dir(home)); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the folder of the instance is still there: %v", err)
+	}
+}
+
+// rootOnlyByMode reports whether root alone may change the folder d and
+// each folder above it, with every link resolved, by owner and mode.
+func rootOnlyByMode(d string) bool {
+	p, err := filepath.EvalSymlinks(d)
+	if err != nil {
+		return false
+	}
+	for ; ; p = filepath.Dir(p) {
+		info, err := os.Stat(p)
+		if err != nil || info.Sys().(*syscall.Stat_t).Uid != 0 || info.Mode().Perm()&0o022 != 0 && info.Mode()&os.ModeSticky == 0 {
+			return false
+		}
+		if p == "/" {
+			return true
+		}
 	}
 }
 
@@ -351,9 +391,26 @@ func TestRootKernelKeepsTheFoldersOfTheRootInstanceToRoot(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, "belongs to user 65534"},
+		"a folder of root that others may write": {func(root string) {
+			if err := os.Mkdir(root, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			chmod(t, root, 0o777)
+		}, "mode 0777, may be written by group or others"},
+		// The folder of state lies in a folder of another user, who may
+		// rename it and put another in its place.
+		"under a folder of another user": {func(root string) {
+			above := filepath.Dir(filepath.Dir(filepath.Dir(root)))
+			if err := os.Chown(above, 65534, 65534); err != nil {
+				t.Fatal(err)
+			}
+		}, "belongs to user 65534"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			state := t.TempDir()
+			state := filepath.Join(t.TempDir(), "above", "state")
+			if err := os.MkdirAll(state, 0o700); err != nil {
+				t.Fatal(err)
+			}
 			if err := os.Mkdir(filepath.Join(state, "widgets"), 0o700); err != nil {
 				t.Fatal(err)
 			}

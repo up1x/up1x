@@ -153,7 +153,10 @@ func safeProgram(p string) (string, error) {
 }
 
 // onlyRootChanges returns an error unless only root may change the file at
-// p, a what, that info describes.
+// p, a what, that info describes: root owns it, and neither group nor
+// others may write it, by its mode or, on macOS, by an access control
+// list, except a folder with the sticky bit. Only the owner of a symbolic
+// link counts, as its mode is not used.
 func onlyRootChanges(p, what string, info fs.FileInfo) error {
 	st, ok := info.Sys().(*syscall.Stat_t)
 	if !ok {
@@ -162,10 +165,76 @@ func onlyRootChanges(p, what string, info fs.FileInfo) error {
 	if st.Uid != 0 {
 		return fmt.Errorf("the %s %s belongs to user %d, not root", what, p, st.Uid)
 	}
+	if info.Mode()&fs.ModeSymlink != 0 {
+		return nil
+	}
 	perm := info.Mode().Perm()
 	sticky := info.IsDir() && info.Mode()&fs.ModeSticky != 0
 	if perm&0o022 != 0 && !sticky {
 		return fmt.Errorf("the %s %s, mode %04o, may be written by group or others", what, p, perm)
+	}
+	return aclGrants(p, what)
+}
+
+// rootOnlyFolder returns an error unless only root can change the folder
+// d, every folder above it, and every symbolic link on the way to it, with
+// the folders above each, as onlyRootChanges says. It follows d one name at a time from /, as the system does, so a
+// name .. leads to the folder above the real path reached so far, never to
+// the one above in the text: what is checked is what d opens.
+func rootOnlyFolder(d string) error {
+	if !filepath.IsAbs(d) {
+		return fmt.Errorf("the folder %s is not an absolute path", d)
+	}
+	root := string(filepath.Separator)
+	at := root
+	info, err := os.Lstat(root)
+	if err != nil {
+		return err
+	}
+	if err := onlyRootChanges(root, "folder", info); err != nil {
+		return err
+	}
+	rest := strings.Split(d, root)
+	for links := 0; len(rest) > 0; {
+		name := rest[0]
+		rest = rest[1:]
+		switch name {
+		case "", ".":
+			continue
+		case "..":
+			at = filepath.Dir(at)
+			continue
+		}
+		next := filepath.Join(at, name)
+		info, err := os.Lstat(next)
+		if err != nil {
+			return err
+		}
+		what := "folder"
+		if info.Mode()&fs.ModeSymlink != 0 {
+			what = "symbolic link"
+		}
+		if err := onlyRootChanges(next, what, info); err != nil {
+			return err
+		}
+		if info.Mode()&fs.ModeSymlink == 0 {
+			if !info.IsDir() {
+				return fmt.Errorf("%s is not a folder", next)
+			}
+			at = next
+			continue
+		}
+		if links++; links > 40 {
+			return fmt.Errorf("%s: too many symbolic links", d)
+		}
+		target, err := os.Readlink(next)
+		if err != nil {
+			return err
+		}
+		if filepath.IsAbs(target) {
+			at = root
+		}
+		rest = append(strings.Split(target, root), rest...)
 	}
 	return nil
 }
@@ -245,8 +314,8 @@ func dropDir(c Credential) (dir string, err error) {
 }
 
 // rootOnlyPath returns the folders of path, a PATH, that only root can
-// change: each folder, with every symbolic link resolved, and every folder
-// above it, as onlyRootChanges says.
+// change, as rootOnlyFolder says. The others are left out without a word,
+// such as a /usr/local/bin that Homebrew gave to the user on macOS.
 func rootOnlyPath(path string) string {
 	var out []string
 	for _, d := range filepath.SplitList(path) {
@@ -257,35 +326,12 @@ func rootOnlyPath(path string) string {
 	return strings.Join(out, string(filepath.ListSeparator))
 }
 
-// rootOnlyFolder returns an error unless only root can change the folder
-// d, with every symbolic link resolved, and every folder above it.
-func rootOnlyFolder(d string) error {
-	resolved, err := filepath.EvalSymlinks(d)
-	if err != nil {
-		return err
-	}
-	for ; ; resolved = filepath.Dir(resolved) {
-		info, err := os.Lstat(resolved)
-		if err != nil {
-			return err
-		}
-		if !info.IsDir() {
-			return fmt.Errorf("%s is not a folder", resolved)
-		}
-		if err := onlyRootChanges(resolved, "folder", info); err != nil {
-			return err
-		}
-		if resolved == filepath.Dir(resolved) {
-			return nil
-		}
-	}
-}
-
 // rootStateDir makes the folder d under base, step by step, with mode
-// 0700, and returns an error when a step is a symbolic link, no folder, or
-// a folder that root does not own, so that the instance that keeps root
-// never uses a folder that another user made or points it to. base itself
-// must belong to root.
+// 0700, and returns an error when base, a folder above it, or a step is a
+// folder that someone other than root may change, as onlyRootChanges says,
+// or a step is a symbolic link or no folder, so that the instance that
+// keeps root never uses a folder that another user made, can rename, or
+// points it to.
 func rootStateDir(base, d string) error {
 	rel, err := filepath.Rel(base, d)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
@@ -294,12 +340,8 @@ func rootStateDir(base, d string) error {
 	if err := os.MkdirAll(base, 0o700); err != nil {
 		return err
 	}
-	info, err := os.Stat(base)
-	if err != nil {
-		return err
-	}
-	if err := ownedByRoot(base, info); err != nil {
-		return err
+	if err := rootOnlyFolder(base); err != nil {
+		return fmt.Errorf("the folders of the instance that keeps root: %w", err)
 	}
 	at := base
 	for part := range strings.SplitSeq(rel, string(filepath.Separator)) {
@@ -320,21 +362,9 @@ func rootStateDir(base, d string) error {
 		case !info.IsDir():
 			return fmt.Errorf("%s, a folder of the instance that keeps root, is not a folder", at)
 		}
-		if err := ownedByRoot(at, info); err != nil {
+		if err := onlyRootChanges(at, "folder of the instance that keeps root", info); err != nil {
 			return err
 		}
-	}
-	return nil
-}
-
-// ownedByRoot returns an error unless root owns p, which info describes.
-func ownedByRoot(p string, info fs.FileInfo) error {
-	st, ok := info.Sys().(*syscall.Stat_t)
-	if !ok {
-		return fmt.Errorf("%s: cannot tell who owns it", p)
-	}
-	if st.Uid != 0 {
-		return fmt.Errorf("the folder %s of the instance that keeps root belongs to user %d, not root", p, st.Uid)
 	}
 	return nil
 }
