@@ -31,6 +31,8 @@ func TestTheInterpreterOfAScriptThatRunsAsRootIsChecked(t *testing.T) {
 		"env and a program of the user":    {"#!/usr/bin/env tool", dir + ":" + system, "the program that the script %s starts through /usr/bin/env: the folder /"},
 		"env -S and a program of root":     {"#!/usr/bin/env -S A=1 sh -e", system, ""},
 		"env -S and a program of the user": {"#!/usr/bin/env -S A=1 tool -u", dir + ":" + system, "the program that the script %s starts through /usr/bin/env: the folder /"},
+		"env -S and a PATH":                {"#!/usr/bin/env -S PATH=" + dir + " sh", system, "sets the PATH that env looks for the program in"},
+		"env and a PATH":                   {"#!/usr/bin/env PATH=" + dir + " sh", system, "sets the PATH that env looks for the program in"},
 		"env and another option":           {"#!/usr/bin/env -i sh", system, `the option "-i sh", which is not read here: only -S is`},
 		"env and nothing found":            {"#!/usr/bin/env up1x-no-such-program", system, "env finds no up1x-no-such-program"},
 		"a relative interpreter":           {"#!sh", system, `the program "sh" is not an absolute path`},

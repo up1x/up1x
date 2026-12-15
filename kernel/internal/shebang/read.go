@@ -61,9 +61,10 @@ func readShebang(file string) (interp, arg string, err error) {
 // included, as one may come to lead somewhere. arg is one name alone, or
 // -S and a string that env splits at spaces and tabs, whose first word
 // that is neither an option nor NAME=value names the program. Any other
-// option, and a string with quotes, escapes or variables, which env would
-// read otherwise than as split here, is refused, and so is a path that is
-// not absolute.
+// option, PATH=value, which changes where env looks for the program, and
+// a string with quotes, escapes or variables, which env would read
+// otherwise than as split here, is refused, and so is a path that is not
+// absolute.
 func envProgram(arg, path string) (string, error) {
 	name, err := envName(arg)
 	if err != nil {
@@ -108,6 +109,8 @@ func envName(arg string) (string, error) {
 			continue
 		case strings.HasPrefix(w, "-"):
 			return "", fmt.Errorf("env is given the option %q, which is not read here: only -S is", w)
+		case strings.HasPrefix(w, "PATH="):
+			return "", fmt.Errorf("env is given %q, which sets the PATH that env looks for the program in, which is not read here", w)
 		case ok && strings.Contains(w, "="):
 			continue
 		case strings.ContainsAny(w, "= \t"):

@@ -87,9 +87,12 @@ func TestEnvProgramIsWhatEnvRuns(t *testing.T) {
 		"-S ${TOOL}":             "error: with quotes, escapes or variables",
 		"-S bin/tool":            "error: a path that is not absolute",
 		"A=b":                    "error: not the name of a program alone",
-		"tool -u":                "error: not the name of a program alone",
-		"bin/tool":               "error: a path that is not absolute",
-		"up1x-none":              "error: finds no up1x-none in the PATH",
+		// The program would be looked for in that PATH, not in path.
+		"-S PATH=/x tool": `error: "PATH=/x", which sets the PATH that env looks for the program in`,
+		"PATH=/x tool":    `error: "PATH=/x tool", which sets the PATH that env looks for the program in`,
+		"tool -u":         "error: not the name of a program alone",
+		"bin/tool":        "error: a path that is not absolute",
+		"up1x-none":       "error: finds no up1x-none in the PATH",
 	} {
 		got, err := shebang.EnvProgram(arg, path)
 		if why, ok := strings.CutPrefix(want, "error: "); ok {
