@@ -27,7 +27,8 @@ A kernel that runs as root checks, before it starts a program:
 - that only root may change it: the real path of the program, with every
   symbolic link resolved, and every folder from it up to `/`, belong to
   root, and none may be written by group or others, except a folder with
-  the sticky bit, such as `/tmp`. The program then starts by that real
+  the sticky bit, such as `/tmp`, nor, on macOS, has an entry of an access
+  control list that allows anything. The program then starts by that real
   path. Otherwise nothing starts, and a Run that needs the plugin fails
   with `PluginNotStarted`;
 - for a program that runs as `runAs`, that `runAs` is a user other than
@@ -81,10 +82,16 @@ is the home of root in the user database, its `USER` is `root`, and its
 root](#running-a-program-as-root), less those that someone other than root
 can change on this machine, as the instance starts, and its `TMPDIR` stays
 `tmp` in its folder of state, even when `env.allow` names them; none of
-them is recorded as forwarded. That folder of state, `root/home` and
-`root/tmp` in the folder of the plugin, is made one step at a time: a step
-that is a symbolic link or a folder that root does not own stops the
-start, with a message that names it, and nothing runs.
+them is recorded as forwarded. A folder left out of `PATH` is left out
+without a word, such as a `/usr/local/bin` that Homebrew gave to the user
+on macOS: a program there is not found by name. That folder of state,
+`root/home` and `root/tmp` in the folder of the plugin, is made one step at
+a time: the folder of state of the kernel and every folder above it, and
+every step, must be ones that only root may change, as for the program
+above, and a step must not be a symbolic link; otherwise the start stops,
+with a message that names the folder, and nothing runs. So the instance
+that keeps root does not start when the store of the kernel lies in a
+folder of another user, such as the home of the user that ran `sudo`.
 The other variables that `env.allow` names reach it as they reach any
 plugin.
 
@@ -103,9 +110,14 @@ have `privilege: root`, whose `action/invoke` carries `privilege`
    the user can change, and only one that root alone can change: the
    file, every folder above it up to `/`, and every symbolic link on the
    way to it, with the folders above each, belong to root, and none may
-   be written by group or others, except a folder with the sticky bit.
-   One that someone else can change is passed over, and the plugin runs
-   the real path of the one it takes. `-k` keeps sudo from using or
+   be written by group or others, except a folder with the sticky bit,
+   nor, on macOS, has an entry of an access control list that allows
+   anything. The path is followed one name at a time, as the system
+   opens it, so a `..` after a link leads to the folder above where the
+   link leads. One that someone else can change is passed over, and the
+   plugin runs the real path of the one it takes. A `/usr/local/bin` that
+   Homebrew gave to the user on macOS is so passed over; when no sudo is
+   left, `SudoNotFound` names each folder passed over and why. `-k` keeps sudo from using or
    filling its own cache of credentials, so that the cache of the kernel
    is the only one ([`runs.md`](runs.md#privilege)). A rule with
    `NOPASSWD` works as ever.
@@ -137,8 +149,11 @@ environment that sudo would give it: `HOME` is the home of root, `USER`
 is `root`, and `PATH` the system folders of rule 1 that only root can
 change; it gets no `TMPDIR`, so it uses the temporary folder of the
 system. A program named without a path is looked for in those folders as
-`sudo` is in rule 1, passing over one that someone else can change; one
-named with a path runs as it is, since the approval of a Run holds for its
+`sudo` is in rule 1, passing over one that someone else can change, and
+runs by the path in that folder, which only root can make lead elsewhere;
+when none is left, `StartFailed` names each folder passed over and why. A
+folder left out of `PATH`, such as a `/usr/local/bin` of the user, is left
+out without a word. One named with a path runs as it is, since the approval of a Run holds for its
 arguments, not for what the file holds. The variables of the Run, the
 inputs, `spec.env` and what `env.allow` names, follow and may replace any
 of these, `PATH` and `LD_*` included, as sudo does for a rule for `ALL`,
@@ -196,10 +211,17 @@ of the connection:
 2. Remotely it runs `sudo -k -S -p <prompt> -u <user> -- ...` with a
    random prompt, and looks for `sudo` and `doas` only in the system
    folders of [Running a program as root](#running-a-program-as-root),
-   never in the `PATH` of the account. There it passes over a program that
-   the account may write, or whose folder it may write, and tries the next
-   folder; who owns it is not checked, as no portable tool tells it. An
-   account that may write `/`, root, takes the first. Only once the prompt
+   never in the `PATH` of the account. It follows the path one name at a
+   time from `/`, reading each symbolic link with `ls`, as the system
+   opens it, and passes over a program when the account may write the
+   file, a folder on the way or one where a link leads; a link counts by
+   its folder. Then it tries the next folder. An account that may write
+   `/`, root, may write anything as `test -w` tells it: then `ls -ldn`, from
+   `/bin` or `/usr/bin` and checked the same way, must say that root owns
+   the file, each folder and each link, that neither group nor others may
+   write a file or folder, except a folder with the sticky bit, and that
+   none has an access control list (`+`). What `ls` cannot tell so is
+   passed over. The path of the folder, not where it leads, is run. Only once the prompt
    comes on the standard error of the connection, before the code asks for
    the variables, does it ask the kernel for the password and write it to
    the standard input. `doas` cannot read a password there, so it is used
