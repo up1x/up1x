@@ -568,7 +568,7 @@ func (iv *Invoker) resolvePrivilege(ctx context.Context, b *binding) (any, error
 		}
 	}
 	if refused != nil {
-		audit.Refused = refused.Data.Reason
+		audit.Refused = refused.Reason()
 	}
 	entry := c.auditEntry()
 	entry.Phase, entry.Reason = "", ""

@@ -357,6 +357,25 @@ func TestTheBecomePasswordIsRefusedToRunsOfOtherPlacesOrWithoutRoot(t *testing.T
 	}
 }
 
+func TestADamagedBecomePasswordFailsTheRunWithAReason(t *testing.T) {
+	e := newRootEnv(t, "")
+	uid := e.secret("server-sudo", "from-the-secret").Object.Metadata.UID
+	err := e.store.Tx(t.Context(), func(tx *store.Tx) error {
+		return tx.SetSealedSecretValue(t.Context(), uid, kinds.DefaultSecretKey, []byte("not a sealed value"), false)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := e.object("Box", "server", `{"address": "10.0.0.1", "become": {"password": {"secret": "server-sudo", "key": "value"}}}`)
+	name := e.sudo(b, "from-the-secret", runOptions{})
+	e.awaitPhase(name, kinds.PhaseAwaitingInput)
+	e.approveAll(name)
+	c := e.awaitFinal(name)
+	if c.Status.Phase != kinds.PhaseFailed || c.Status.Error == nil || c.Status.Error.Reason != run.ReasonSecretValueUnreadable {
+		t.Errorf("phase %s, error %+v, want Failed with %s", c.Status.Phase, c.Status.Error, run.ReasonSecretValueUnreadable)
+	}
+}
+
 func TestANonRootRunIsGivenNoPassword(t *testing.T) {
 	e := newRootEnv(t, "")
 	name := e.submit(e.object("Tool", "t", `{}`), "peek", runOptions{inputs: map[string]any{"do": "sudo", "force": true}})
@@ -704,10 +723,11 @@ func (e *rootEnv) respec(kind, name, spec string) {
 	}
 }
 
-// secret stores the Secret name with value under its key value.
-func (e *rootEnv) secret(name, value string) {
+// secret stores the Secret name with value under its key value, and
+// returns its record.
+func (e *rootEnv) secret(name, value string) store.Record {
 	e.t.Helper()
-	e.put("up1x.dev/Secret", name, "{}")
+	rec := e.put("up1x.dev/Secret", name, "{}")
 	err := e.secrets.Set(e.t.Context(), secret.SetRequest{
 		Secret: object.Key{Name: name}, Key: kinds.DefaultSecretKey, Value: secret.NewValue([]byte(value)),
 		Principal: principal.User("budi"), Surface: principal.CLI,
@@ -715,6 +735,7 @@ func (e *rootEnv) secret(name, value string) {
 	if err != nil {
 		e.t.Fatal(err)
 	}
+	return rec
 }
 
 // logText returns the stored log of the Run named name.

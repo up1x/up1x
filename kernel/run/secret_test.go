@@ -252,6 +252,17 @@ func TestResolveFailsForAReferenceWithoutAValue(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.secret("empty", map[string]any{})
+	e.secret("damaged", map[string]any{}, "value", "damaged-value-1")
+	err = e.store.Tx(t.Context(), func(tx *store.Tx) error {
+		rec, err := tx.Get(t.Context(), object.Key{APIVersion: kinds.APIVersion, Kind: kinds.Secret, Namespace: object.DefaultNamespace, Name: "damaged"})
+		if err != nil {
+			return err
+		}
+		return tx.SetSealedSecretValue(t.Context(), rec.Object.Metadata.UID, "value", []byte("not a sealed value"), false)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	e.secret("vaulted", map[string]any{"source": map[string]any{"ref": "vaultsource/main"}})
 	for _, tc := range []struct {
 		target, name, key, reason string
@@ -260,6 +271,7 @@ func TestResolveFailsForAReferenceWithoutAValue(t *testing.T) {
 		{"w-missing", "missing", "value", run.ReasonSecretNotFound, jsonrpc.CodeNotFound},
 		{"w-empty", "empty", "value", run.ReasonSecretValueNotSet, jsonrpc.CodeNotFound},
 		{"w-dropped", "bot", "chat", run.ReasonSecretKeyNotDeclared, jsonrpc.CodeNotFound},
+		{"w-damaged", "damaged", "value", run.ReasonSecretValueUnreadable, jsonrpc.CodeInternalError},
 		{"w-vaulted", "vaulted", "value", run.ReasonSecretSourceNotFound, jsonrpc.CodeNotFound},
 	} {
 		target := e.objectSpec("Widget", tc.target, map[string]any{"token": ref(tc.name, tc.key)})
