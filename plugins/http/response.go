@@ -63,10 +63,13 @@ func bodyValue(r *sdk.Request, contentType string, data []byte) (any, error) {
 	if dec.Decode(&v) != nil || !errors.Is(dec.Decode(new(any)), io.EOF) {
 		return string(data), nil
 	}
-	var changed []string
-	v = exactNumbers(v, "", &changed)
-	for _, c := range changed {
-		if err := r.Log("stderr", c+"\n"); err != nil {
+	var c conversions
+	v = c.walk(v)
+	if c.more > 0 {
+		c.lines = append(c.lines, fmt.Sprintf("%d more numbers of the body are written as strings", c.more))
+	}
+	for _, line := range c.lines {
+		if err := r.Log("stderr", line+"\n"); err != nil {
 			return nil, err
 		}
 	}
@@ -78,32 +81,65 @@ func isJSON(contentType string) bool {
 	return err == nil && (mt == "application/json" || strings.HasSuffix(mt, "+json"))
 }
 
-// exactNumbers replaces each number of v that is not exact (see exact) with
-// its text, and adds a line for it to changed. ptr is the JSON Pointer of v.
-func exactNumbers(v any, ptr string, changed *[]string) any {
+// maxLoggedNumbers is how many numbers written as strings the log names
+// one by one; one more line counts the rest.
+const maxLoggedNumbers = 20
+
+// maxLoggedText is the most bytes of a number or a JSON Pointer that a line
+// of the log holds.
+const maxLoggedText = 200
+
+// conversions replaces the numbers of a body that are not exact (see
+// exact) with their text, and keeps the lines of the log that name them.
+type conversions struct {
+	// path holds the member names and indexes down to the value walked.
+	path  []string
+	lines []string
+	more  int
+}
+
+func (c *conversions) walk(v any) any {
 	switch x := v.(type) {
 	case map[string]any:
 		for k, e := range x {
-			x[k] = exactNumbers(e, ptr+"/"+pointerToken.Replace(k), changed)
+			c.path = append(c.path, pointerToken.Replace(k))
+			x[k] = c.walk(e)
+			c.path = c.path[:len(c.path)-1]
 		}
 	case []any:
 		for i, e := range x {
-			x[i] = exactNumbers(e, ptr+"/"+strconv.Itoa(i), changed)
+			c.path = append(c.path, strconv.Itoa(i))
+			x[i] = c.walk(e)
+			c.path = c.path[:len(c.path)-1]
 		}
 	case json.Number:
 		if !exact(string(x)) {
-			*changed = append(*changed, fmt.Sprintf("the number %s at %s of the body cannot be held exactly; it is written as a string", x, pointerOrRoot(ptr)))
+			c.note(string(x))
 			return string(x)
 		}
 	}
 	return v
 }
 
-func pointerOrRoot(ptr string) string {
-	if ptr == "" {
-		return "the root"
+// note adds the line of the log for the number n at the path walked.
+func (c *conversions) note(n string) {
+	if len(c.lines) == maxLoggedNumbers {
+		c.more++
+		return
 	}
-	return ptr
+	at := "the root"
+	if len(c.path) > 0 {
+		at = "/" + strings.Join(c.path, "/")
+	}
+	c.lines = append(c.lines, fmt.Sprintf("the number %s at %s of the body cannot be held exactly; it is written as a string", clip(n), clip(at)))
+}
+
+// clip cuts s to maxLoggedText bytes, marking the cut.
+func clip(s string) string {
+	if len(s) <= maxLoggedText {
+		return s
+	}
+	return strings.ToValidUTF8(s[:maxLoggedText], "") + "..."
 }
 
 // exact reports whether the JSON number text keeps its value as a 64-bit

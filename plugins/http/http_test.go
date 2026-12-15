@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -171,7 +172,7 @@ func TestAPathThatLeavesTheBaseURLIsRefusedBeforeAnyRequest(t *testing.T) {
 	t.Parallel()
 	s, n := counting(t, ok)
 	k := start(t)
-	for _, p := range []string{"//evil.example/x", "https://evil.example/x", "../../x", "/../x", "%2e%2e/%2E%2E/x", "x/../../y", "..%2F..%2Fx", "a%2F..%2F..%2F..%2Fx"} {
+	for _, p := range []string{"//evil.example/x", "https://evil.example/x", "../../x", "/../x", "%2e%2e/%2E%2E/x", "x/../../y", "..%2F..%2Fx", "a%2F..%2F..%2F..%2Fx", "a%2Fb/../..%2Fadmin", "a%2Fb/%2E%2E/%2E%2E%2Fadmin"} {
 		o := k.invoke("get", map[string]any{"baseURL": s.URL + "/api"}, map[string]any{"path": p})
 		if o.reason() != ReasonPathOutsideBaseURL || o.err["code"] != json.Number("-32016") {
 			t.Errorf("path %q: error %v, want %s with -32016", p, o.err, ReasonPathOutsideBaseURL)
@@ -248,6 +249,60 @@ func TestATokenInThePathIsOneSegmentAndNeverInAnError(t *testing.T) {
 		if strings.Contains(msg, f) {
 			t.Errorf("the error %q holds %q", msg, f)
 		}
+	}
+}
+
+func TestOnlyTheSameOriginCounts(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		base, to string
+		same     bool
+	}{
+		{"https://api.example.com/v1", "https://API.Example.com/other", true},
+		{"https://api.example.com", "https://api.example.com:443/x", false},
+		{"https://api.example.com", "http://api.example.com/x", false},
+		{"https://api.example.com:8443", "https://api.example.com:8443/x", true},
+		{"https://api.example.com:8443", "https://api.example.com:9443/x", false},
+		{"https://api.example.com", "https://api.example.com.evil/x", false},
+		// IDNA tells these apart (xn--4xa and xn--3xa), though their case
+		// folds alike.
+		{"https://σ.example", "https://ς.example/x", false},
+		{"https://σ.example", "https://Σ.example/x", false},
+		{"https://σ.example", "https://σ.example/x", true},
+	} {
+		base, err := url.Parse(tc.base)
+		if err != nil {
+			t.Fatal(err)
+		}
+		to, err := url.Parse(tc.to)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := sameOrigin(base, to); got != tc.same {
+			t.Errorf("sameOrigin(%s, %s) = %v, want %v", tc.base, tc.to, got, tc.same)
+		}
+	}
+}
+
+func TestManyConversionsMakeABoundedLog(t *testing.T) {
+	t.Parallel()
+	name := strings.Repeat("k", 500<<10)
+	numbers := strings.TrimSuffix(strings.Repeat("9007199254740993,", 20000), ",")
+	s, _ := counting(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{%q: [%s]}`, name, numbers)
+	})
+	o := start(t).invoke("get", map[string]any{"baseURL": s.URL}, nil)
+	list, _ := o.outputs(t)["body"].(map[string]any)[name].([]any)
+	if len(list) != 20000 || list[19999] != "9007199254740993" {
+		t.Fatalf("the body holds %d numbers, want 20000 strings", len(list))
+	}
+	lines := strings.Split(strings.TrimSuffix(o.log, "\n"), "\n")
+	if len(lines) != maxLoggedNumbers+1 || !strings.HasPrefix(lines[maxLoggedNumbers], "19980 more numbers") {
+		t.Errorf("the log has %d lines, last %q; want %d and a count of the rest", len(lines), lines[len(lines)-1], maxLoggedNumbers+1)
+	}
+	if len(o.log) > 16<<10 {
+		t.Errorf("the log has %d bytes", len(o.log))
 	}
 }
 

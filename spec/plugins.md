@@ -527,11 +527,13 @@ The outputs are `{status, headers, body}`:
   that value; otherwise its text. A number of that JSON that the outputs
   cannot hold exactly ([`schema.md`](schema.md)) becomes a string with the
   same text, and a line of the log of the Run on `stderr` names it and its
-  JSON Pointer.
+  JSON Pointer, each cut to 200 bytes. The log names the first 20 such
+  numbers, and one more line counts the rest.
 
 ### Limits
 
-- A request goes only to the origin of `baseURL`. A redirect within that
+- A request goes only to the origin of `baseURL`: the same scheme, port
+  and host, the host compared without case only when it is ASCII. A redirect within that
   origin is followed, at most 10 times, with the same headers; one more
   fails the Run with `TooManyRedirects`. A redirect to another origin is
   not followed: its response, with its status and its `location` header,

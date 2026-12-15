@@ -15,6 +15,7 @@ import (
 	"path"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/up1x/up1x/sdk"
 )
@@ -94,9 +95,27 @@ func baseURL(spec map[string]any) (*url.URL, error) {
 	return u, nil
 }
 
-// sameOrigin reports whether u has the scheme, host and port of base.
+// sameOrigin reports whether u has the scheme, host and port of base. An
+// ASCII host is compared without case; any other only byte for byte, as
+// folding case would take two hosts for one that IDNA tells apart.
 func sameOrigin(base, u *url.URL) bool {
-	return u.Scheme == base.Scheme && strings.EqualFold(u.Host, base.Host)
+	if !strings.EqualFold(u.Scheme, base.Scheme) || u.Port() != base.Port() {
+		return false
+	}
+	a, b := u.Hostname(), base.Hostname()
+	if isASCII(a) && isASCII(b) {
+		return strings.EqualFold(a, b)
+	}
+	return a == b
+}
+
+func isASCII(s string) bool {
+	for i := range len(s) {
+		if s[i] >= utf8.RuneSelf {
+			return false
+		}
+	}
+	return true
 }
 
 // credential is the resolved auth of an HttpApi. A nil credential sends
@@ -183,15 +202,8 @@ func target(base *url.URL, cred *credential, inputs map[string]any) (*url.URL, e
 	if strings.HasPrefix(p, "//") || scheme.MatchString(p) {
 		return nil, invalid(ReasonPathOutsideBaseURL, fmt.Sprintf("path %q is not a path under baseURL; write it relative to baseURL, such as /items/1", p))
 	}
-	decoded, err := url.PathUnescape(rawPath)
-	if err != nil {
+	if _, err := url.PathUnescape(rawPath); err != nil {
 		return nil, invalid(ReasonPathOutsideBaseURL, fmt.Sprintf("path %q is not a valid escaped path", p))
-	}
-	basePath := strings.TrimSuffix(base.Path, "/")
-	// A server may decode the path before it resolves .., so the decoded
-	// path must stay under baseURL too.
-	if clean := path.Clean(basePath + "/" + decoded); clean != basePath && !strings.HasPrefix(clean, basePath+"/") {
-		return nil, invalid(ReasonPathOutsideBaseURL, fmt.Sprintf("path %q leaves baseURL", p))
 	}
 	var segs []string
 	if cred != nil && cred.kind == "pathSegment" {
@@ -222,8 +234,15 @@ func target(base *url.URL, cred *credential, inputs map[string]any) (*url.URL, e
 	}
 	u := *base
 	u.RawPath = escaped
+	var err error
 	if u.Path, err = url.PathUnescape(escaped); err != nil {
 		return nil, invalid(ReasonPathOutsideBaseURL, fmt.Sprintf("path %q is not a valid escaped path", p))
+	}
+	// A server may decode the path, %2F as /, before it resolves .., so
+	// the path as sent, once decoded, must stay under baseURL too.
+	basePath := strings.TrimSuffix(base.Path, "/")
+	if clean := path.Clean("/" + u.Path); clean != basePath && !strings.HasPrefix(clean, basePath+"/") {
+		return nil, invalid(ReasonPathOutsideBaseURL, fmt.Sprintf("path %q leaves baseURL", p))
 	}
 	extra := url.Values{}
 	if q, ok := inputs["query"].(map[string]any); ok {
