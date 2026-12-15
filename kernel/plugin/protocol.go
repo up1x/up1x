@@ -36,6 +36,10 @@ const (
 	// MethodRunCreate makes a Run, as a child of the Run of its runToken
 	// or, without one, on behalf of an object of a kind the plugin owns.
 	MethodRunCreate = "run/create"
+	// MethodEventEmit adds a CloudEvent to the event log.
+	MethodEventEmit = "event/emit"
+	// MethodEventWatch reads the event log after a cursor.
+	MethodEventWatch = "event/watch"
 )
 
 // Capabilities names the optional features one side of a connection
@@ -275,4 +279,29 @@ type BlobGetParams struct {
 type BlobGetResult struct {
 	Data string `json:"data"`
 	Size int64  `json:"size"`
+}
+
+// EventEmitParams are the params of event/emit: a CloudEvent 1.0 in the
+// JSON format, and the runToken of the Run it is emitted within, if any.
+type EventEmitParams struct {
+	RunToken string         `json:"runToken,omitzero"`
+	Event    map[string]any `json:"event"`
+}
+
+// EventWatchParams are the params of event/watch: the events after
+// Cursor, or from now on when it is empty, only those of Source unless it
+// is empty, at most Limit of them.
+type EventWatchParams struct {
+	Source string `json:"source,omitzero"`
+	Cursor string `json:"cursor,omitzero"`
+	Limit  int    `json:"limit,omitzero"`
+}
+
+// EventWatchResult is the answer to event/watch: the events, oldest
+// first, the cursor to read on from, and whether events after the cursor
+// asked for were dropped from the log before they were read.
+type EventWatchResult struct {
+	Events []map[string]any `json:"events"`
+	Cursor string           `json:"cursor"`
+	Lost   bool             `json:"lost,omitzero"`
 }

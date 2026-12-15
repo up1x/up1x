@@ -17,6 +17,7 @@ import (
 
 	"github.com/up1x/up1x/kernel/api"
 	"github.com/up1x/up1x/kernel/apply"
+	"github.com/up1x/up1x/kernel/events"
 	"github.com/up1x/up1x/kernel/jsonrpc"
 	"github.com/up1x/up1x/kernel/kinds"
 	"github.com/up1x/up1x/kernel/object"
@@ -325,6 +326,16 @@ func (k *Kernel) serve(ctx context.Context) error {
 			k.halt()
 		}
 	}()
+
+	eventsDone := make(chan struct{})
+	go func() {
+		defer close(eventsDone)
+		if err := events.Record(runCtx, k.store, time.Now); err != nil {
+			// The kernel goes on without system events, as without a log.
+			k.opts.Logger.ErrorContext(runCtx, "system events stopped", "error", err)
+		}
+	}()
+	defer func() { <-eventsDone }()
 
 	if err := writeInfo(k.loc.Dir, Info{Socket: sock, PID: os.Getpid(), Version: k.opts.Version}); err != nil {
 		_ = ln.Close()

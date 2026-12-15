@@ -20,6 +20,8 @@ const (
 	methodObjectGet     = "object/get"
 	methodInputRequest  = "input/request"
 	methodRunCreate     = "run/create"
+	methodEventEmit     = "event/emit"
+	methodEventWatch    = "event/watch"
 
 	methodPrivilegeAccepted = "privilege/accepted"
 	methodPrivilegedArgv    = "action/privilegedArgv"
@@ -137,7 +139,9 @@ type NewRun struct {
 	// on whose behalf the Run is made. It is needed outside a Run.
 	OnBehalfOf string
 	// Event is <source>/<id> of the event that caused a Run made outside
-	// a Run. The kernel does not take it yet.
+	// a Run. The event must be in the event log, and IdempotencyKey, when
+	// given, starts with <name>/<source>/<id>/, the name of the object of
+	// OnBehalfOf and the event.
 	Event string
 }
 
@@ -244,4 +248,27 @@ type inputRequestParams struct {
 
 type inputRequestResult struct {
 	Input string `json:"input"`
+}
+
+type eventEmitParams struct {
+	RunToken string         `json:"runToken,omitzero"`
+	Event    map[string]any `json:"event"`
+}
+
+// EventWatch asks for the events of the event log after Cursor, or from
+// now on when it is empty, only those of Source unless it is empty, at
+// most Limit of them (100 when zero).
+type EventWatch struct {
+	Source string `json:"source,omitzero"`
+	Cursor string `json:"cursor,omitzero"`
+	Limit  int    `json:"limit,omitzero"`
+}
+
+// Events are the events that event/watch returned, oldest first, and the
+// Cursor to read on from. Lost reports that events after the cursor asked
+// for left the log before they were read.
+type Events struct {
+	Events []map[string]any `json:"events"`
+	Cursor string           `json:"cursor"`
+	Lost   bool             `json:"lost,omitzero"`
 }

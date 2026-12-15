@@ -539,6 +539,9 @@ func (t *Tx) logChange(ctx context.Context, typ ChangeType, rv int64, uid string
 		rv, string(typ), uid, key.APIVersion, key.Kind, key.Namespace, key.Name, t.now.UnixNano()); err != nil {
 		return fmt.Errorf("log change: %w", err)
 	}
+	if t.firstRV == 0 {
+		t.firstRV = rv
+	}
 	t.changed = true
 	return nil
 }

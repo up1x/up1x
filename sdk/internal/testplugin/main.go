@@ -85,6 +85,21 @@
 //	            {"run": name, "existing": bool}, or {"code": n, "reason":
 //	            r} when the kernel refuses; then, with inputs.wait, it
 //	            waits until that file exists
+//	emit        emits inputs.event through event/emit, within the Run or,
+//	            with inputs.outside, outside any Run, once the file
+//	            inputs.wait exists when it is given, writing inputs.wait
+//	            plus ".started" before and ".done" after. It outputs
+//	            {"emitted": true}, or {"code": n, "reason": r} when the
+//	            kernel refuses
+//	watch       reads the event log through event/watch with
+//	            inputs.source, inputs.cursor and inputs.limit, again
+//	            until it holds inputs.count events. It outputs {"events":
+//	            [...], "cursor": c, "lost": b}, or {"code": n, "reason": r}
+//	            when the kernel refuses. With inputs.background it watches
+//	            on after the Run, outside it, and outputs {}
+//
+// The behavior secret also emits inputs.event, filled in as its other
+// strings, within the Run.
 package main
 
 import (
@@ -280,6 +295,92 @@ func createRun(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
 	return &sdk.Result{Outputs: out}, nil
 }
 
+// refused returns the outputs that say how the kernel refused with err,
+// or err when it is no refusal.
+func refused(err error) (*sdk.Result, error) {
+	if e, ok := errors.AsType[*sdk.Error](err); ok {
+		return &sdk.Result{Outputs: map[string]any{"code": json.Number(fmt.Sprint(e.Code)), "reason": e.Reason}}, nil
+	}
+	return nil, err
+}
+
+// callKernel does what the behaviors create, emit and watch say.
+func callKernel(ctx context.Context, do string, r *sdk.Request) (*sdk.Result, error) {
+	switch do {
+	case "emit":
+		return emitEvent(ctx, r)
+	case "watch":
+		return watchEvents(ctx, r)
+	}
+	return createRun(ctx, r)
+}
+
+// emitEvent does what the behavior emit says.
+func emitEvent(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
+	ev, _ := r.Inputs["event"].(map[string]any)
+	if file, ok := r.Inputs["wait"].(string); ok && file != "" {
+		if err := os.WriteFile(file+".started", nil, 0o600); err != nil {
+			return nil, err
+		}
+		if _, err := waitFor(ctx, file); err != nil {
+			return nil, err
+		}
+	}
+	emit := r.EmitEvent
+	if r.Inputs["outside"] == true {
+		emit = server.EmitEvent
+	}
+	res, err := &sdk.Result{Outputs: map[string]any{"emitted": true}}, emit(ctx, ev)
+	if err != nil {
+		res, err = refused(err)
+	}
+	if file, ok := r.Inputs["wait"].(string); ok && file != "" && err == nil {
+		err = os.WriteFile(file+".done", nil, 0o600)
+	}
+	return res, err
+}
+
+// watchEvents does what the behavior watch says.
+func watchEvents(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
+	w := sdk.EventWatch{}
+	w.Source, _ = r.Inputs["source"].(string)
+	w.Cursor, _ = r.Inputs["cursor"].(string)
+	if n, ok := r.Inputs["limit"].(json.Number); ok {
+		l, _ := n.Int64()
+		w.Limit = int(l)
+	}
+	if r.Inputs["background"] == true {
+		// It watches on after the Run ends, so not with the context of the Run.
+		bg := context.WithoutCancel(ctx)
+		go func() {
+			for {
+				if _, err := server.WatchEvents(bg, w); err != nil {
+					return
+				}
+			}
+		}()
+		return &sdk.Result{}, nil
+	}
+	count := int64(1)
+	if n, ok := r.Inputs["count"].(json.Number); ok {
+		count, _ = n.Int64()
+	}
+	var all []any
+	lost := false
+	for int64(len(all)) < count {
+		got, err := server.WatchEvents(ctx, w)
+		if err != nil {
+			return refused(err)
+		}
+		for _, e := range got.Events {
+			all = append(all, e)
+		}
+		lost = lost || got.Lost
+		w.Cursor = got.Cursor
+	}
+	return &sdk.Result{Outputs: map[string]any{"events": all, "cursor": w.Cursor, "lost": lost}}, nil
+}
+
 // previous is the last Request this program served.
 var previous struct {
 	sync.Mutex
@@ -344,8 +445,8 @@ func act(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
 		return getObject(ctx, r)
 	case "savedplan":
 		return runSaved(ctx, r)
-	case "create":
-		return createRun(ctx, r)
+	case "create", "emit", "watch":
+		return callKernel(ctx, do, r)
 	case "procstatus":
 		return procStatus()
 	}
@@ -578,6 +679,11 @@ func useSecret(ctx context.Context, old, r *sdk.Request) (*sdk.Result, error) {
 			return nil, err
 		}
 	}
+	if ev, ok := r.Inputs["event"].(map[string]any); ok {
+		if err := r.EmitEvent(ctx, fillValue(ev, fill).(map[string]any)); err != nil {
+			return nil, err
+		}
+	}
 	if msg, ok := r.Inputs["fail"].(string); ok {
 		return nil, &sdk.Error{Code: sdk.CodeInvalidInput, Reason: "FailedOnPurpose", Message: fill(msg), Details: map[string]any{"said": fill(msg)}}
 	}
@@ -615,6 +721,11 @@ func planSecret(ctx context.Context, r *sdk.Request) (sdk.Plan, error) {
 	fill, err := resolveFill(ctx, r)
 	if err != nil {
 		return nil, err
+	}
+	if ev, ok := r.Inputs["event"].(map[string]any); ok {
+		if err := r.EmitEvent(ctx, fillValue(ev, fill).(map[string]any)); err != nil {
+			return nil, err
+		}
 	}
 	if msg, ok := r.Inputs["fail"].(string); ok {
 		return nil, &sdk.Error{Code: sdk.CodeInvalidInput, Reason: "FailedOnPurpose", Message: fill(msg), Details: map[string]any{"said": fill(msg)}}

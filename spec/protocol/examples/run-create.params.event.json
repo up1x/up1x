@@ -1,0 +1,11 @@
+{
+  "target": {
+    "apiVersion": "exec.up1x.dev/v1alpha1",
+    "kind": "Command",
+    "name": "backup"
+  },
+  "action": "run",
+  "onBehalfOf": "trigger/nightly-backup",
+  "event": "nightly/backup/2026-12-15T02:00:00Z",
+  "idempotencyKey": "nightly-backup/nightly/backup/2026-12-15T02:00:00Z/0"
+}

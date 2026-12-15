@@ -85,6 +85,7 @@ func (iv *Invoker) requestInput(ctx context.Context, inst *plugin.Instance, p pl
 	}
 	var name string
 	err = iv.opts.Store.Tx(ctx, func(tx *store.Tx) error {
+		tx.MadeBy(b.run)
 		c, err := Get(ctx, tx, b.run)
 		if err != nil {
 			return err

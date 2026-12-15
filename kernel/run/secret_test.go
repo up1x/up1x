@@ -116,12 +116,12 @@ type secretEnv struct {
 	dir string
 }
 
-func newSecretEnv(t *testing.T) *secretEnv {
+func newSecretEnv(t *testing.T, permissions ...string) *secretEnv {
 	t.Helper()
 	var values *secret.Values
 	dir := t.TempDir()
 	e := newInvokeEnv(t, invokeOptions{
-		files: secretFiles(), actions: []string{"run", "quiet"},
+		files: secretFiles(), actions: []string{"run", "quiet"}, permissions: permissions,
 		secrets: func(s *store.Store) run.SecretValues {
 			values = secret.New(secret.Options{Store: s, Dir: dir, Keyring: secret.NoKeyring{}})
 			return values

@@ -1105,6 +1105,7 @@ func (x *Executor) settle(ctx context.Context, name string) error {
 		if err != nil || !c.Unsettled() {
 			return err
 		}
+		tx.MadeBy(name)
 		if x.opts.Settle != nil {
 			if made, err = x.opts.Settle(ctx, tx, c); err != nil {
 				return err

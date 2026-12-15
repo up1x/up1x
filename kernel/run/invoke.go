@@ -970,6 +970,7 @@ func checkNumbers(v any, at string) error {
 // keepResult copies the outputs of the Succeeded Run c into
 // status.results.<action> of its target.
 func keepResult(ctx context.Context, tx *store.Tx, key object.Key, c *Created, now time.Time) error {
+	tx.MadeBy(c.Record.Object.Metadata.Name)
 	rec, err := tx.Get(ctx, key)
 	if err != nil {
 		return fmt.Errorf("keep result of run %s: %w", c.Record.Object.Metadata.Name, err)

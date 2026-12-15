@@ -81,6 +81,10 @@ type Request struct {
 	// a child. At most one of them is set.
 	Key      string
 	Internal string
+	// KeyScope, with an internal key, narrows the namespace of the key to
+	// one object, such as the one a Run caused by an event is made on
+	// behalf of.
+	KeyScope string
 	// Principal is the origin principal, CreatedBy who creates the Run, and
 	// Surface the surface.
 	Principal  principal.Principal
@@ -270,10 +274,11 @@ func afterCreate(ctx context.Context, tx *store.Tx, c Created, sealer *secret.Se
 	if err := keepSecrets(ctx, tx, sealer, c.Record.Object, "/spec/inputs", c.Record.Object.Metadata.Name, held); err != nil {
 		return err
 	}
-	if _, err := tx.AppendAudit(ctx, c.auditEntry()); err != nil {
+	e, err := tx.AppendAudit(ctx, c.auditEntry())
+	if err != nil {
 		return fmt.Errorf("create run: %w", err)
 	}
-	return nil
+	return c.phaseEvent(ctx, tx, e)
 }
 
 func isNotReady(err error) bool {
@@ -395,6 +400,9 @@ func dedupHash(req Request, spec kinds.RunSpec) string {
 	ns := "caller\x00" + spec.Principal
 	if req.Internal != "" {
 		ns = "internal"
+	}
+	if req.KeyScope != "" {
+		ns += "\x00" + req.KeyScope
 	}
 	h := sha256.Sum256([]byte(strings.Join([]string{ns, spec.Target.UID, spec.Action, spec.IdempotencyKey}, "\x00")))
 	return hex.EncodeToString(h[:])[:40]

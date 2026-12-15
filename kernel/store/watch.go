@@ -37,6 +37,8 @@ type Change struct {
 	ResourceVersion string
 	UID             string
 	Key             object.Key
+	// Run is the Run the write was made for, when the writer said so.
+	Run string
 }
 
 // Watch returns the changes after the resource version from, in order:
@@ -123,12 +125,12 @@ func (s *Store) changesAfter(ctx context.Context, after int64) (batch []loggedCh
 			return fmt.Errorf("resource version %d: %w", after, ErrCompacted)
 		}
 		return eachRow(ctx, tx,
-			`SELECT resource_version, type, uid, api_version, kind, namespace, name FROM changes
+			`SELECT resource_version, type, uid, api_version, kind, namespace, name, run FROM changes
 			WHERE resource_version > ? ORDER BY resource_version LIMIT ?`,
 			[]any{after, watchBatch}, func(rows *sql.Rows) error {
 				var c loggedChange
 				if err := rows.Scan(&c.rv, &c.Type, &c.UID,
-					&c.Key.APIVersion, &c.Key.Kind, &c.Key.Namespace, &c.Key.Name); err != nil {
+					&c.Key.APIVersion, &c.Key.Kind, &c.Key.Namespace, &c.Key.Name, &c.Run); err != nil {
 					return err
 				}
 				c.ResourceVersion = formatRV(c.rv)

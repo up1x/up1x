@@ -63,6 +63,8 @@ feature that both sides have not announced. A plugin may leave
 | plugin → kernel | `privilege/accepted` | request | [`privilege-accepted.params`](privilege-accepted.params.schema.json) | [`empty`](empty.schema.json) |
 | plugin → kernel | `input/request` | request | [`input-request.params`](input-request.params.schema.json) | [`input-request.result`](input-request.result.schema.json) |
 | plugin → kernel | `run/create` | request | [`run-create.params`](run-create.params.schema.json) | [`run-create.result`](run-create.result.schema.json) |
+| plugin → kernel | `event/emit` | request | [`event-emit.params`](event-emit.params.schema.json) | [`empty`](empty.schema.json) |
+| plugin → kernel | `event/watch` | request | [`event-watch.params`](event-watch.params.schema.json) | [`event-watch.result`](event-watch.result.schema.json) |
 
 After answering `shutdown` the plugin exits. A plugin that has not exited
 10 seconds after `shutdown` is killed.
@@ -286,11 +288,26 @@ revision}}` of that last spec, and while a Run of the same target, action
 and `onBehalfOf` from a controller has not ended, `run/create` returns it
 with `existing: true`.
 
+With an `event`, `<source>/<id>` of an event in the event log, the Run
+is caused by that event, as a Trigger asks for it: outside a Run only,
+with the origin principal of `onBehalfOf` as above, surface `event`, and
+`causedBy: {run, event}`, where `run` is the `up1xrun` of the event. Its
+depth is one more than that Run had when the event was logged, even once
+that Run is gone, or 0 for an event born from no Run, as for a controller.
+An `idempotencyKey` starts with `<name>/<source>/<id>/`, the name of the
+object of `onBehalfOf` and the event, as in `<name>/<source>/<id>/<index>`.
+It returns the Run already made with it on behalf of the same object, in
+a namespace of its own that no key of a person enters. Such a Run is not a controller's: it
+does not wait for a converge and is not returned for the same target. On
+a kernel of one user, the origin principal sees the object of every event.
+
 | Case | Code | Reason |
 | --- | --- | --- |
 | `runToken` not live on the instance | -32010 | `InvalidRunToken` |
 | no `onBehalfOf` outside a Run | -32602 | `InvalidParams` |
-| `event`, which the kernel does not take yet | -32602 | `EventNotSupported` |
+| `event` within a Run, or not of the form `<source>/<id>` | -32602 | `InvalidParams` |
+| `event` not in the event log | -32019 | `EventNotFound` |
+| with `event`, an `idempotencyKey` that does not start with `<name>/<source>/<id>/` | -32016 | `InvalidKey` |
 | no permission `runs:create` for the kind of the target | -32010 | `MissingPermission` |
 | `onBehalfOf` of a kind the plugin does not own | -32010 | `NotOwner` |
 | target or `onBehalfOf` not found | -32019 | `NotFound` |
@@ -302,6 +319,45 @@ with `existing: true`.
 A Run made by `run/create` is refused, as any Run, for an unknown action,
 inputs that do not fit, or an idempotency key taken with other inputs.
 
+### event/emit
+
+`event/emit` adds a CloudEvent 1.0 in the JSON format to the event log
+([`../events/README.md`](../events/README.md)). It needs the permission
+`events:emit`. An event with the `source` and `id` of one already in the
+log is kept once, so a source that gives the same `id` to the same
+happening, also after a restart, adds it once. The `source` is the name of
+an object of a kind the plugin owns, such as one of its Sources. Within a
+Run (`runToken`), the kernel sets the extension attribute `up1xrun` to the
+name of the Run and masks the secrets the Run resolved in `data` and in
+every attribute but `specversion` and `source`; outside a Run, `up1xrun`
+is removed. The fields that the `events` of a Definition of
+a kind the plugin owns mark `x-up1x-sensitive` for the `type` of the event
+are masked as well.
+
+| Refusal | Code | Reason |
+| --- | --- | --- |
+| no permission `events:emit` | -32010 | `MissingPermission` |
+| a source that is no object of a kind the plugin owns, `system` included | -32010 | `NotOwner` |
+| not a CloudEvent 1.0, or `data_base64` | -32602 | `InvalidEvent` |
+| the workspace is not loaded, retryable | -32020 | `WorkspaceNotLoaded` |
+
+### event/watch
+
+`event/watch` reads the event log after `cursor`, oldest first, only the
+events of `source` when it is given (`system` for the events of the
+kernel). It needs the permission `events:watch`. Without a `cursor` only
+the events from now on follow. When there is no event yet, the kernel
+waits up to 20 seconds and then answers with none; the plugin calls again
+with the `cursor` of the answer, which it keeps, for instance in the
+status of its object, to go on after a restart. When events after the
+`cursor` left the log before they were read, the answer starts with the
+oldest event the log holds and carries `lost: true`.
+
+| Refusal | Code | Reason |
+| --- | --- | --- |
+| no permission `events:watch` | -32010 | `MissingPermission` |
+| a cursor that is not a number | -32602 | `InvalidParams` |
+
 ### Not supported yet
 
 The kernel answers these methods with `-32601` until the version that adds
@@ -310,7 +366,7 @@ them:
 | Method | Arrives with |
 | --- | --- |
 | `object/validate`, `object/reconcile` | plugin kinds with validation and controllers |
-| `source/start`, `source/stop`, `event/emit` | event sources |
+| `source/start`, `source/stop` | event sources |
 | `run/checkpoint` | orchestrators |
 | `object/get` outside a Run, `object/list`, `object/watch` | reading objects from plugins |
 

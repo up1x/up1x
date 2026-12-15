@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "event/watch params",
+  "description": "Reads the event log after a cursor. The kernel waits up to 20 seconds for an event when there is none yet, then answers with no events.",
+  "type": "object",
+  "properties": {
+    "source": {
+      "type": "string",
+      "description": "Only the events of this source; system for the events of the kernel. All of them when left out."
+    },
+    "cursor": {
+      "type": "string",
+      "description": "The cursor of a previous answer. Left out, only the events from now on follow.",
+      "pattern": "^[0-9]+$"
+    },
+    "limit": {
+      "type": "integer",
+      "description": "The most events of one answer: 100 by default, 1000 at most.",
+      "minimum": 1
+    }
+  },
+  "additionalProperties": false
+}

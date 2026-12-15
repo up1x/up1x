@@ -378,13 +378,56 @@ func (r *Request) CreateRun(ctx context.Context, n NewRun) (CreatedRun, error) {
 // needs the permission runs:create for the kind of the target. The kernel
 // refuses with an *Error.
 func (s *Server) CreateRun(ctx context.Context, n NewRun) (CreatedRun, error) {
+	conn, err := s.connection("CreateRun")
+	if err != nil {
+		return CreatedRun{}, err
+	}
+	return createRun(ctx, conn, "", n)
+}
+
+// EmitEvent adds the CloudEvent ev to the event log of the kernel, within
+// this Run: the kernel names the Run in the attribute up1xrun and masks
+// its secrets. It needs the permission events:emit.
+func (r *Request) EmitEvent(ctx context.Context, ev map[string]any) error {
+	return kernelError(r.conn.Call(ctx, methodEventEmit, eventEmitParams{RunToken: r.token, Event: ev}, nil))
+}
+
+// EmitEvent adds the CloudEvent ev to the event log of the kernel, outside
+// any Run. Its source is the name of an object of a kind the plugin owns.
+// An event with the source and id of one already in the log is kept once.
+// It needs the permission events:emit.
+func (s *Server) EmitEvent(ctx context.Context, ev map[string]any) error {
+	conn, err := s.connection("EmitEvent")
+	if err != nil {
+		return err
+	}
+	return kernelError(conn.Call(ctx, methodEventEmit, eventEmitParams{Event: ev}, nil))
+}
+
+// WatchEvents reads the event log as w says. The kernel waits a while for
+// an event when there is none yet, and then returns none; call it again
+// with the Cursor it returned. It needs the permission events:watch.
+func (s *Server) WatchEvents(ctx context.Context, w EventWatch) (Events, error) {
+	conn, err := s.connection("WatchEvents")
+	if err != nil {
+		return Events{}, err
+	}
+	var res Events
+	if err := conn.Call(ctx, methodEventWatch, w, &res); err != nil {
+		return Events{}, kernelError(err)
+	}
+	return res, nil
+}
+
+// connection returns the connection to the kernel, once Serve has made it.
+func (s *Server) connection(what string) (*rpc.Conn, error) {
 	s.mu.Lock()
 	conn := s.conn
 	s.mu.Unlock()
 	if conn == nil {
-		return CreatedRun{}, errors.New("sdk: CreateRun before Serve")
+		return nil, errors.New("sdk: " + what + " before Serve")
 	}
-	return createRun(ctx, conn, "", n)
+	return conn, nil
 }
 
 func createRun(ctx context.Context, conn *rpc.Conn, token string, n NewRun) (CreatedRun, error) {

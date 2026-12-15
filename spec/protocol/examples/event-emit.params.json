@@ -1,0 +1,14 @@
+{
+  "runToken": "q3BvbmRlci1hLWxpdHRsZS1sb25nZXI",
+  "event": {
+    "specversion": "1.0",
+    "id": "backup/2026-12-15T02:00:00Z",
+    "source": "nightly",
+    "type": "dev.up1x.cron.tick",
+    "time": "2026-12-15T02:00:00Z",
+    "datacontenttype": "application/json",
+    "data": {
+      "schedule": "0 2 * * *"
+    }
+  }
+}

@@ -1,0 +1,68 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "event/emit params",
+  "description": "A CloudEvent for the event log, emitted within the Run of runToken or outside any Run. An event with the source and id of one already in the log is kept once.",
+  "type": "object",
+  "properties": {
+    "runToken": {
+      "type": "string",
+      "description": "The token of the Run the event is emitted within. The kernel then sets up1xrun to that Run and masks its secrets in every attribute but specversion and source.",
+      "minLength": 22
+    },
+    "event": {
+      "type": "object",
+      "description": "A CloudEvent 1.0 in the JSON format, with JSON data (no data_base64). Its source is the name of an object of a kind the plugin owns; up1xrun is set by the kernel.",
+      "properties": {
+        "specversion": {
+          "const": "1.0"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "source": {
+          "type": "string",
+          "minLength": 1
+        },
+        "type": {
+          "type": "string",
+          "minLength": 1
+        },
+        "subject": {
+          "type": "string",
+          "minLength": 1
+        },
+        "time": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "datacontenttype": {
+          "type": "string",
+          "minLength": 1
+        },
+        "dataschema": {
+          "type": "string",
+          "minLength": 1
+        },
+        "data": {},
+        "up1xrun": {
+          "type": "string",
+          "description": "The Run the event was born from. Only the kernel sets it."
+        }
+      },
+      "required": [
+        "specversion",
+        "id",
+        "source",
+        "type"
+      ],
+      "propertyNames": {
+        "pattern": "^([a-z0-9]+|data)$"
+      }
+    }
+  },
+  "required": [
+    "event"
+  ],
+  "additionalProperties": false
+}

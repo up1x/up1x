@@ -218,6 +218,17 @@ type Tx struct {
 	now     time.Time
 	scope   string // the id of the store
 	changed bool
+	run     string // the Run the writes are made for, if any
+	firstRV int64  // the resource version of the first change of t
+}
+
+// MadeBy records that the writes of t, before and after the call, are made
+// for the Run named run, so that their changes name it. The first Run named
+// stays.
+func (t *Tx) MadeBy(run string) {
+	if t.run == "" {
+		t.run = run
+	}
 }
 
 // Tx runs fn in a write transaction. The transaction commits when fn returns
@@ -240,6 +251,11 @@ func (s *Store) Tx(ctx context.Context, fn func(*Tx) error) (err error) {
 	}()
 	if err := fn(t); err != nil {
 		return err
+	}
+	if t.run != "" && t.firstRV > 0 {
+		if _, err := sqlTx.ExecContext(ctx, `UPDATE changes SET run = ? WHERE resource_version >= ?`, t.run, t.firstRV); err != nil {
+			return fmt.Errorf("name the run of the changes: %w", err)
+		}
 	}
 	if err := sqlTx.Commit(); err != nil {
 		return fmt.Errorf("commit store transaction: %w", err)

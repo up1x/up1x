@@ -43,6 +43,9 @@ var sdkPayloads = map[string]reflect.Type{
 	"action-privilegedArgv.result": reflect.TypeFor[privilegedArgvResult](),
 	"run-create.params":            reflect.TypeFor[runCreateParams](),
 	"run-create.result":            reflect.TypeFor[runCreateResult](),
+	"event-emit.params":            reflect.TypeFor[eventEmitParams](),
+	"event-watch.params":           reflect.TypeFor[EventWatch](),
+	"event-watch.result":           reflect.TypeFor[Events](),
 	"error-data":                   reflect.TypeFor[rpc.ErrorData](),
 }
 
