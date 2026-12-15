@@ -33,6 +33,24 @@ The surface is one of `cli`, `tui`, `web`, `mcp`, `chat`, `event`,
   of the rendering, such as `RefsNotReady`.
 - `spec.depth` is at most 5; deeper is refused with `DepthExceeded`.
 
+### Runs from plugins
+
+A plugin makes Runs with `run/create`
+([`protocol/README.md`](protocol/README.md#runcreate)), with
+`createdBy: plugin:<name>`:
+
+| Made | Origin principal | Surface | Depth | `causedBy` |
+| --- | --- | --- | --- | --- |
+| within a Run | that of the parent | that of the parent; `orchestrator` when the parent orchestrates | parent + 1 | none; `parentRun` is set |
+| outside a Run, with an event | last setter of the spec of `onBehalfOf` | `event` | 0 | `{event}` |
+| outside a Run, otherwise (a controller) | last setter of the spec of `onBehalfOf` | `controller` | 0 | `{apply: {principal, revision}}` |
+
+The origin principal is an agent's when an agent is among its causes. A
+controller gets back its Run of the same target, action and `onBehalfOf`
+while that Run has not ended, and gets none while the converge of the
+current generation of the target has not ended (`-32012`,
+`ConvergePending`, retryable).
+
 ### Idempotency keys
 
 A key is at most 255 characters. Within the scope of the target, the
@@ -69,6 +87,9 @@ key scope, the retention and the digest use it, so an object deleted and
 made again with the same name is another target. The kernel labels every
 Run `up1x.dev/target: <uid>`, and a Run that takes part in deduplication
 `up1x.dev/dedup: <hash>`, a hash of its key scope that never shows the key.
+A Run that a plugin made outside a Run without an event, a controller's,
+is labelled `up1x.dev/controller: <hash>`, a hash of its target, action
+and `onBehalfOf`.
 `status.traits` holds the effective traits of the action, frozen when the
 Run was created; the retention reads them.
 
@@ -228,6 +249,9 @@ The executor of the kernel moves every Run that has not ended:
    - A dry run, and a Run of an action that only reads, take no lease.
    - A Run that has waited 5m for its lease fails with code `-32012`,
      reason `Locked`, `retryable: true`.
+   - Leases are not reentrant: a Run whose lease is held by a Run it
+     descends from, through `spec.parentRun`, fails at once with code
+     `-32012`, reason `HeldByAncestor`, `retryable: false`.
 3. A Running Run is invoked. A dry run is answered by `action/dryRun`
    instead: the plan goes to `status.plan` and the Run Succeeded, or the
    Run fails with what the plugin answered. A plugin that cannot be

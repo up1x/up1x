@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "run/create result",
+  "description": "The Run as it stands once stored, and whether it was already there.",
+  "type": "object",
+  "properties": {
+    "run": {
+      "type": "object",
+      "description": "The Run object.",
+      "properties": {
+        "apiVersion": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "metadata": {
+          "type": "object"
+        },
+        "spec": {
+          "type": "object"
+        },
+        "status": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "apiVersion",
+        "kind",
+        "metadata"
+      ],
+      "additionalProperties": false
+    },
+    "existing": {
+      "type": "boolean",
+      "description": "The Run was already there: its idempotency key, or the Run of the same controller that has not ended, matched."
+    }
+  },
+  "required": [
+    "run"
+  ],
+  "additionalProperties": false
+}

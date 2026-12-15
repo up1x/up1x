@@ -366,6 +366,39 @@ func (r *Request) GetObject(ctx context.Context, ref ObjectRef) (Object, error) 
 	return res.Object, nil
 }
 
+// CreateRun asks the kernel for a child Run of this Run. It needs the
+// permission runs:create for the kind of the target. The kernel refuses
+// with an *Error.
+func (r *Request) CreateRun(ctx context.Context, n NewRun) (CreatedRun, error) {
+	return createRun(ctx, r.conn, r.token, n)
+}
+
+// CreateRun asks the kernel for a Run outside any Run, such as one that
+// corrects a drift or answers an event, on behalf of n.OnBehalfOf. It
+// needs the permission runs:create for the kind of the target. The kernel
+// refuses with an *Error.
+func (s *Server) CreateRun(ctx context.Context, n NewRun) (CreatedRun, error) {
+	s.mu.Lock()
+	conn := s.conn
+	s.mu.Unlock()
+	if conn == nil {
+		return CreatedRun{}, errors.New("sdk: CreateRun before Serve")
+	}
+	return createRun(ctx, conn, "", n)
+}
+
+func createRun(ctx context.Context, conn *rpc.Conn, token string, n NewRun) (CreatedRun, error) {
+	p := runCreateParams{
+		RunToken: token, Target: n.Target, Action: n.Action, Inputs: n.Inputs, DryRun: n.DryRun,
+		IdempotencyKey: n.IdempotencyKey, OnBehalfOf: n.OnBehalfOf, Event: n.Event,
+	}
+	var res runCreateResult
+	if err := conn.Call(ctx, methodRunCreate, p, &res); err != nil {
+		return CreatedRun{}, kernelError(err)
+	}
+	return CreatedRun(res), nil
+}
+
 // Traceparent returns the W3C traceparent that the kernel sent with the
 // request whose handler got ctx, or "" when it sent none.
 func Traceparent(ctx context.Context) string { return rpc.Traceparent(ctx) }

@@ -89,7 +89,9 @@ type RunSpec struct {
 
 // CausedBy records why the kernel created a Run. It is for audit only.
 type CausedBy struct {
-	Run    string         `json:"run,omitzero"`
+	Run string `json:"run,omitzero"`
+	// Event is <source>/<id> of the event that caused the Run.
+	Event  string         `json:"event,omitzero"`
 	Apply  *ApplyCause    `json:"apply,omitzero"`
 	Object *ObjectVersion `json:"object,omitzero"`
 }
