@@ -62,7 +62,9 @@
 //	            resolves it with privilege, writes "password <v>" to
 //	            stdout, fails with SudoPasswordWrong when inputs.expect is
 //	            given and the password is not it, and else tells the kernel sudo accepted it
-//	            and outputs {"asked": true, "privilege": <its params>}
+//	            and outputs {"asked": true, "privilege": <its params>}.
+//	            With inputs.acceptOnly it only reports privilege/accepted,
+//	            and outputs {"asked": false, "refused": <the reason>}
 //	env         outputs the environment as {"env": {...}}
 //	procstatus  outputs the lines of /proc/self/status as {"status": "..."}
 //	savedplan   runs a saved plan: its dry run returns the content of the
@@ -331,6 +333,14 @@ func sudo(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
 		return &sdk.Result{Outputs: map[string]any{"asked": true}}, nil
 	}
 	given := map[string]any{"password": r.Privilege.Password}
+	if r.Inputs["acceptOnly"] == true {
+		// Reports a password accepted that it never resolved.
+		refused := ""
+		if e, ok := errors.AsType[*sdk.Error](r.PrivilegeAccepted(ctx)); ok {
+			refused = e.Reason
+		}
+		return &sdk.Result{Outputs: map[string]any{"asked": false, "refused": refused}}, nil
+	}
 	if r.Inputs["asks"] == false {
 		return &sdk.Result{Outputs: map[string]any{"asked": false, "privilege": given}}, nil
 	}

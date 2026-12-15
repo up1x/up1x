@@ -175,7 +175,10 @@ reference. The kernel picks where it comes from (the Input, its cache, or
 the Secret of the place); the plugin need not know. The value is masked
 like any secret. Once sudo accepted it, the plugin calls
 `privilege/accepted` with its `runToken`, and only then may the kernel
-cache it; a password sudo refused is never reported. Sudo that asks for a
+cache it; a password sudo refused is never reported. A Run that reports
+it before `secret/resolve` gave it the password is refused with `-32010`
+`PasswordNotResolved`, and nothing is cached; with no password at all,
+`PrivilegeNotGiven`. Sudo that asks for a
 password the invoke was not given fails the Run with `-32010`
 `SudoPasswordRequired`, without running the program.
 A key that a Secret no longer declares is refused even when the store

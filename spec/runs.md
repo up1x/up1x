@@ -502,7 +502,10 @@ written, `0` for none), keyed by the Project, the place, the UID and
 digest of the effective spec of the object of the place, and the owner.
 Changing the spec of the object, such as the address of a Host with the
 same UID, asks for a new password; another Run on an identical object uses
-the cache. A password sudo refused is never cached. `--no-sudo-cache` on
+the cache. A password sudo refused is never cached, nor one that the Run
+reports accepted without having been given it through `secret/resolve`:
+`privilege/accepted` is then refused with `-32010` `PasswordNotResolved`.
+`--no-sudo-cache` on
 `up1x run` and `up1x apply` (`noSudoCache` of `api/run` and
 `api/applyWorkspace`, and of the Run) keeps the Run out of the cache: it
 neither takes a password from it nor puts one in it. The cache dies with
