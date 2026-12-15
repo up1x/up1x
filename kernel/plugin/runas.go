@@ -173,7 +173,10 @@ func onlyRootChanges(p, what string, info fs.FileInfo) error {
 	if perm&0o022 != 0 && !sticky {
 		return fmt.Errorf("the %s %s, mode %04o, may be written by group or others", what, p, perm)
 	}
-	return aclGrants(p, what)
+	if err := aclGrants(p); err != nil {
+		return fmt.Errorf("the %s %w", what, err)
+	}
+	return nil
 }
 
 // rootOnlyFolder returns an error unless only root can change the folder
