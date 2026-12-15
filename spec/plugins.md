@@ -157,6 +157,15 @@ group before, by PID and start time, is still there, so that the group is
 surely that of the Run. Otherwise, and without a password, a program that
 ignores SIGTERM goes on, and the log of the Run says so.
 
+That check runs before sudo starts `kill`, which takes as long as sudo
+needs to check the password. If every process of the group ends in that
+time, and the system gives the id of the group to a new process that makes
+a group of its own, that group is killed instead. On Linux and macOS a
+freed id comes back only after the ids have gone round, so this takes a
+machine that starts processes faster than sudo checks a password. The
+plugin does not check again in the process that kills, as that needs a
+shell as root, which a rule of sudoers for `kill` alone does not allow.
+
 ### On another machine
 
 A plugin that raises privileges on another machine, as the exec Package
@@ -222,6 +231,28 @@ Host with `ssh` fails with `HostKeyUnknown`. The instance that keeps root
 reads those of root, so Runs with privilege root on such a Host work as
 anywhere. Making `runAs` trust a host key is a matter of its own
 `known_hosts`; up1x never writes one, nor reads that of another user.
+
+The exec Package fails a Run on a Host with `ssh` with the reasons of
+sudo above, and these. In none of them does the program run.
+
+| Case | Code | Reason |
+| --- | --- | --- |
+| no `ssh` in the system folders that root alone can change | -32019 | `SSHNotFound` |
+| a host key that no `known_hosts` holds | -32010 | `HostKeyUnknown` |
+| a host key other than the one `known_hosts` holds | -32010 | `HostKeyChanged` |
+| `ssh` cannot log in | -32010 | `SSHAuthFailed` |
+| `ssh` fails for another reason, which the message quotes | -32603 | `SSHFailed` |
+| `ssh.identity` is no private key, or has a passphrase | -32016 | `InvalidIdentity` |
+| the login shell of the account is not a POSIX shell | -32016 | `LoginShellNotPOSIX` |
+| privilege user, and the account is root | -32010 | `RemoteRoot` |
+| privilege user on Linux without `setpriv` in the folders of rule 2 | -32010 | `SetprivNotFound` |
+| no `id` or `uname` in the folders of rule 2 | -32019 | `RemoteToolNotFound` |
+| no `sudo` or `doas` in the folders of rule 2 | -32019 | `SudoNotFound` |
+| a Run as root through `doas` with variables | -32010 | `SudoEnvDenied` |
+| an address or user that is not one, `doas` without `nopasswd` or with `password`, or `host/local` with `ssh` | -32016 | `InvalidHost` |
+| a Host other than `host/local` without `ssh` | -32016 | `UnsupportedHost` |
+| a Command with `workdir` | -32016 | `WorkdirOnRemoteHost` |
+| `object/get` of an object the target does not refer to directly | -32010 | `ObjectNotReferenced` |
 
 ## Processes
 
