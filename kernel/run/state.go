@@ -92,9 +92,15 @@ func (c *Created) Advance(e Event, lifecycle, message string, now time.Time) err
 // Save writes the status of c within tx, and an entry of the audit log
 // when its phase changed, Policy judged it, or one of its Inputs was
 // answered. It fails with a conflict when
-// the Run changed since c was read.
+// the Run changed since c was read. The writes of tx are made for the Run.
 func (c *Created) Save(ctx context.Context, tx *store.Tx) error {
 	tx.MadeBy(c.Record.Object.Metadata.Name)
+	return c.SaveAside(ctx, tx)
+}
+
+// SaveAside is Save within a tx whose writes are not made for the Run, such
+// as an apply that supersedes it: their changes do not name it.
+func (c *Created) SaveAside(ctx context.Context, tx *store.Tx) error {
 	// A final Run lets go of its lease; the record of it stays. A lease
 	// that expired and went to another holder is not this Run's anymore.
 	if l := c.Status.Lease; l != nil && c.Status.Phase.Final() {

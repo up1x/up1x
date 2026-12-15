@@ -431,7 +431,7 @@ func redeclare(ctx context.Context, tx *store.Tx, rec *store.Record, now time.Ti
 			}
 			return err
 		}
-		if err := c.Save(ctx, tx); err != nil {
+		if err := c.SaveAside(ctx, tx); err != nil {
 			return err
 		}
 	}
