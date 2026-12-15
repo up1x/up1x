@@ -57,8 +57,9 @@
     },
     "event": {
       "type": "string",
-      "description": "<source>/<id> of the event that caused the Run. Not taken yet: the kernel refuses it with EventNotSupported.",
-      "minLength": 1
+      "description": "<source>/<id> of the event that caused the Run, which must be in the event log. Taken only outside a Run; the idempotency key then starts with <name>/<source>/<id>/, the name of the object of onBehalfOf and the event.",
+      "minLength": 1,
+      "pattern": "^[^/]+/.+$"
     }
   },
   "required": [

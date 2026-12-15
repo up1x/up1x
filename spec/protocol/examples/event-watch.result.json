@@ -1,0 +1,27 @@
+{
+  "events": [
+    {
+      "specversion": "1.0",
+      "id": "0193b6a0-7c1e-7d2a-9f00-1a2b3c4d5e6f/Succeeded/118",
+      "source": "system",
+      "type": "dev.up1x.run.phase",
+      "subject": "run/run-0193b6a07c1e",
+      "time": "2026-12-15T02:00:03Z",
+      "datacontenttype": "application/json",
+      "up1xrun": "run-0193b6a07c1e",
+      "data": {
+        "run": "run-0193b6a07c1e",
+        "phase": "Succeeded",
+        "reason": "",
+        "action": "backup",
+        "target": {
+          "apiVersion": "exec.up1x.dev/v1alpha1",
+          "kind": "Command",
+          "name": "backup",
+          "uid": "0193b6a0-0000-7000-8000-000000000001"
+        }
+      }
+    }
+  ],
+  "cursor": "42"
+}

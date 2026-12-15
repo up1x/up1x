@@ -79,6 +79,10 @@ type Workspace struct {
 	// removes a Package deletes the built-in objects that remain of it,
 	// through Runs of the kinds of the Package.
 	Current *Installed
+	// Validate, when set, asks the plugins that own kinds from Packages
+	// whether the objects of those kinds that an apply changes are valid,
+	// before anything is stored.
+	Validate ValidateFunc
 }
 
 // Layer chooses the layer of an apply.
@@ -321,7 +325,11 @@ func (w *Workspace) Apply(ctx context.Context, req WorkspaceRequest) (*Workspace
 		}
 	}
 
-	if err := w.store(ctx, l, req, res); err != nil {
+	check, err := w.validate(ctx, l, req, id)
+	if err != nil {
+		return nil, err
+	}
+	if err := w.store(ctx, l, req, res, check); err != nil {
 		return nil, err
 	}
 	if req.DryRun {
@@ -1090,13 +1098,49 @@ func dropConditionType(status map[string]any, typ string) map[string]any {
 	return status
 }
 
+// validate applies l as a dry run that finds the objects whose plugins
+// validate them, asks the plugins, and returns the check of the apply
+// that stores l, or nil without Validate. A Package in use is left to the
+// apply that stores l, which handles it.
+func (w *Workspace) validate(ctx context.Context, l *loaded, req WorkspaceRequest, id string) (func(*store.Tx) error, error) {
+	if w.Validate == nil {
+		return nil, nil
+	}
+	c := checker{cat: l.cat, validate: w.Validate, fresh: w.fresh}
+	dry := req
+	dry.DryRun = true
+	validated, err := c.first(ctx, w.Store, func(tx *store.Tx) error {
+		return w.applyTx(ctx, tx, l, dry, &WorkspaceResult{ApplyID: id})
+	})
+	if ae, ok := errors.AsType[*Error](err); ok && ae.Reason == ReasonPackageInUse {
+		err = nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return func(tx *store.Tx) error { return c.check(ctx, tx, validated) }, nil
+}
+
+// fresh reports whether an apply installs p or changes it: the kernel has
+// not installed it as it is.
+func (w *Workspace) fresh(p *packages.Package) bool {
+	return w.Current == nil || !slices.ContainsFunc(w.Current.Packages, func(q *packages.Package) bool {
+		return q.Name() == p.Name() && q.Digest == p.Digest
+	})
+}
+
 // store applies l in one transaction, or for a dry run computes what it
-// would do. A Package that cannot be removed for its built-in objects gets
+// would do; check, when set, may refuse it before it commits. A Package that cannot be removed for its built-in objects gets
 // them deleted first.
-func (w *Workspace) store(ctx context.Context, l *loaded, req WorkspaceRequest, res *WorkspaceResult) error {
+func (w *Workspace) store(ctx context.Context, l *loaded, req WorkspaceRequest, res *WorkspaceResult, check func(*store.Tx) error) error {
 	err := w.Store.Tx(ctx, func(tx *store.Tx) error {
 		if err := w.applyTx(ctx, tx, l, req, res); err != nil {
 			return err
+		}
+		if check != nil {
+			if err := check(tx); err != nil {
+				return err
+			}
 		}
 		if req.DryRun {
 			return errDryRun

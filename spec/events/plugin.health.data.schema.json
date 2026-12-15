@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "dev.up1x.plugin.health data",
+  "description": "A plugin became ready or stopped.",
+  "type": "object",
+  "properties": {
+    "plugin": {
+      "type": "string"
+    },
+    "healthy": {
+      "type": "boolean"
+    },
+    "reason": {
+      "type": "string"
+    },
+    "message": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "plugin",
+    "healthy"
+  ]
+}

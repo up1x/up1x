@@ -35,6 +35,10 @@ type Applier struct {
 	Policies *policy.Set
 	// Now returns the current time. Nil means time.Now.
 	Now func() time.Time
+	// Validate, when set, asks the plugins that own kinds from Packages
+	// whether the objects of those kinds that an apply changes are valid,
+	// before anything is stored.
+	Validate ValidateFunc
 }
 
 // Request is an apply: the whole intent of one field manager for the
@@ -122,12 +126,41 @@ var errDryRun = errors.New("dry run")
 
 // Apply stores the objects of req in one transaction, renders them and the
 // objects that depend on them, and returns what changed. Nothing is stored
-// when it fails, or for a dry run.
+// when it fails, or for a dry run. With Validate, a dry run first finds
+// the objects to validate, and the apply is refused when they changed by
+// the time it stores them.
 func (a *Applier) Apply(ctx context.Context, req Request) (*Result, error) {
+	if a.Validate == nil {
+		return a.applyOnce(ctx, req, nil)
+	}
+	c := checker{cat: a.Catalog, validate: a.Validate}
+	dry := req
+	dry.DryRun = true
+	var res *Result
+	validated, err := c.first(ctx, a.Store, func(tx *store.Tx) error {
+		var err error
+		res, err = a.apply(ctx, tx, dry)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	if req.DryRun {
+		return res, nil
+	}
+	return a.applyOnce(ctx, req, func(tx *store.Tx) error { return c.check(ctx, tx, validated) })
+}
+
+// applyOnce applies req in one transaction, which check, when set, may
+// refuse before it commits.
+func (a *Applier) applyOnce(ctx context.Context, req Request, check func(*store.Tx) error) (*Result, error) {
 	var res *Result
 	err := a.Store.Tx(ctx, func(tx *store.Tx) error {
 		var err error
-		if res, err = a.apply(ctx, tx, req); err == nil && req.DryRun {
+		if res, err = a.apply(ctx, tx, req); err == nil && check != nil {
+			err = check(tx)
+		}
+		if err == nil && req.DryRun {
 			return errDryRun
 		}
 		return err
@@ -398,7 +431,7 @@ func redeclare(ctx context.Context, tx *store.Tx, rec *store.Record, now time.Ti
 			}
 			return err
 		}
-		if err := c.Save(ctx, tx); err != nil {
+		if err := c.SaveAside(ctx, tx); err != nil {
 			return err
 		}
 	}

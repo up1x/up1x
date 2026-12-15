@@ -52,6 +52,7 @@ feature that both sides have not announced. A plugin may leave
 | kernel → plugin | `action/dryRun` | request | [`action-dryRun.params`](action-dryRun.params.schema.json) | a plan, [`../plan.schema.json`](../plan.schema.json) |
 | kernel → plugin | `action/cancel` | request | [`action-cancel.params`](action-cancel.params.schema.json) | [`empty`](empty.schema.json) |
 | kernel → plugin | `action/privilegedArgv` | request | [`action-privilegedArgv.params`](action-privilegedArgv.params.schema.json) | [`action-privilegedArgv.result`](action-privilegedArgv.result.schema.json) |
+| kernel → plugin | `object/validate` | request | [`object-validate.params`](object-validate.params.schema.json) | [`object-validate.result`](object-validate.result.schema.json) |
 | kernel → plugin | `$/health` | request | [`empty`](empty.schema.json) | [`empty`](empty.schema.json) |
 | kernel → plugin | `shutdown` | request | [`empty`](empty.schema.json) | [`empty`](empty.schema.json) |
 | plugin → kernel | `run/log` | notification | [`run-log.params`](run-log.params.schema.json) | |
@@ -63,6 +64,8 @@ feature that both sides have not announced. A plugin may leave
 | plugin → kernel | `privilege/accepted` | request | [`privilege-accepted.params`](privilege-accepted.params.schema.json) | [`empty`](empty.schema.json) |
 | plugin → kernel | `input/request` | request | [`input-request.params`](input-request.params.schema.json) | [`input-request.result`](input-request.result.schema.json) |
 | plugin → kernel | `run/create` | request | [`run-create.params`](run-create.params.schema.json) | [`run-create.result`](run-create.result.schema.json) |
+| plugin → kernel | `event/emit` | request | [`event-emit.params`](event-emit.params.schema.json) | [`empty`](empty.schema.json) |
+| plugin → kernel | `event/watch` | request | [`event-watch.params`](event-watch.params.schema.json) | [`event-watch.result`](event-watch.result.schema.json) |
 
 After answering `shutdown` the plugin exits. A plugin that has not exited
 10 seconds after `shutdown` is killed.
@@ -207,6 +210,34 @@ an action without a handler, gets no rule. The kernel waits 5 seconds for
 an answer, and 30 seconds for all the answers of one `api/sudoRules`; an
 action without an answer in time gets no rule.
 
+### object/validate
+
+An apply asks `object/validate` of the plugin that owns a kind, when the
+manifest of its Package lists the kind in `roles.kinds`, for each object
+of that kind that the apply writes, once the object has passed the schema
+of its kind and before anything is stored (see
+[`../apply.md`](../apply.md#validation-by-plugins)). It comes outside a
+Run, without a `runToken`, and goes to the instance that runs as `runAs`
+in a kernel that runs as root: the plugin only reads the params, and runs
+no tool, resolves no secret and changes nothing.
+
+The params hold the object with its effective spec, and in `refs` the
+objects it names in its fields with `x-up1x-ref`, slots included, each
+with the events that the Definition of its kind declares. The objects
+those name in turn are left out. An object that waits for the outputs of
+others is not validated until they are known, nor are the objects of a
+Package that the same apply installs or changes.
+
+`problems` refuse the apply with `-32016` and the reason `InvalidSpec`;
+`data.details` holds `{target, plugin, problems}`, each problem a `field` as a
+JSON Pointer within the object and a `message`. An error, a plugin that
+cannot start, or no answer within 30 seconds refuses the apply with
+`-32015` and the reason `ValidationFailed`. Nothing is stored in either
+case. `calls` that are not empty refuse the apply as well, with
+`InvalidSpec`: no kernel takes them yet. The SDK answers with no problems
+for a kind without a validate handler, and the kernel takes a plugin that
+answers `-32601` (method not found) the same way: the object is valid.
+
 ### secret/mask
 
 `secret/mask` adds values derived from secrets, such as a token made
@@ -286,11 +317,26 @@ revision}}` of that last spec, and while a Run of the same target, action
 and `onBehalfOf` from a controller has not ended, `run/create` returns it
 with `existing: true`.
 
+With an `event`, `<source>/<id>` of an event in the event log, the Run
+is caused by that event, as a Trigger asks for it: outside a Run only,
+with the origin principal of `onBehalfOf` as above, surface `event`, and
+`causedBy: {run, event}`, where `run` is the `up1xrun` of the event. Its
+depth is one more than that Run had when the event was logged, even once
+that Run is gone, or 0 for an event born from no Run, as for a controller.
+An `idempotencyKey` starts with `<name>/<source>/<id>/`, the name of the
+object of `onBehalfOf` and the event, as in `<name>/<source>/<id>/<index>`.
+It returns the Run already made with it on behalf of the same object, in
+a namespace of its own that no key of a person enters. Such a Run is not a controller's: it
+does not wait for a converge and is not returned for the same target. On
+a kernel of one user, the origin principal sees the object of every event.
+
 | Case | Code | Reason |
 | --- | --- | --- |
 | `runToken` not live on the instance | -32010 | `InvalidRunToken` |
 | no `onBehalfOf` outside a Run | -32602 | `InvalidParams` |
-| `event`, which the kernel does not take yet | -32602 | `EventNotSupported` |
+| `event` within a Run, or not of the form `<source>/<id>` | -32602 | `InvalidParams` |
+| `event` not in the event log | -32019 | `EventNotFound` |
+| with `event`, an `idempotencyKey` that does not start with `<name>/<source>/<id>/` | -32016 | `InvalidKey` |
 | no permission `runs:create` for the kind of the target | -32010 | `MissingPermission` |
 | `onBehalfOf` of a kind the plugin does not own | -32010 | `NotOwner` |
 | target or `onBehalfOf` not found | -32019 | `NotFound` |
@@ -302,6 +348,45 @@ with `existing: true`.
 A Run made by `run/create` is refused, as any Run, for an unknown action,
 inputs that do not fit, or an idempotency key taken with other inputs.
 
+### event/emit
+
+`event/emit` adds a CloudEvent 1.0 in the JSON format to the event log
+([`../events/README.md`](../events/README.md)). It needs the permission
+`events:emit`. An event with the `source` and `id` of one already in the
+log is kept once, so a source that gives the same `id` to the same
+happening, also after a restart, adds it once. The `source` is the name of
+an object of a kind the plugin owns, such as one of its Sources. Within a
+Run (`runToken`), the kernel sets the extension attribute `up1xrun` to the
+name of the Run and masks the secrets the Run resolved in `data` and in
+every attribute but `specversion` and `source`; outside a Run, `up1xrun`
+is removed. The fields that the `events` of a Definition of
+a kind the plugin owns mark `x-up1x-sensitive` for the `type` of the event
+are masked as well.
+
+| Refusal | Code | Reason |
+| --- | --- | --- |
+| no permission `events:emit` | -32010 | `MissingPermission` |
+| a source that is no object of a kind the plugin owns, `system` included | -32010 | `NotOwner` |
+| not a CloudEvent 1.0, or `data_base64` | -32602 | `InvalidEvent` |
+| the workspace is not loaded, retryable | -32020 | `WorkspaceNotLoaded` |
+
+### event/watch
+
+`event/watch` reads the event log after `cursor`, oldest first, only the
+events of `source` when it is given (`system` for the events of the
+kernel). It needs the permission `events:watch`. Without a `cursor` only
+the events from now on follow. When there is no event yet, the kernel
+waits up to 20 seconds and then answers with none; the plugin calls again
+with the `cursor` of the answer, which it keeps, for instance in the
+status of its object, to go on after a restart. When events after the
+`cursor` left the log before they were read, the answer starts with the
+oldest event the log holds and carries `lost: true`.
+
+| Refusal | Code | Reason |
+| --- | --- | --- |
+| no permission `events:watch` | -32010 | `MissingPermission` |
+| a cursor that is not a number | -32602 | `InvalidParams` |
+
 ### Not supported yet
 
 The kernel answers these methods with `-32601` until the version that adds
@@ -309,8 +394,8 @@ them:
 
 | Method | Arrives with |
 | --- | --- |
-| `object/validate`, `object/reconcile` | plugin kinds with validation and controllers |
-| `source/start`, `source/stop`, `event/emit` | event sources |
+| `object/reconcile` | controllers |
+| `source/start`, `source/stop` | event sources |
 | `run/checkpoint` | orchestrators |
 | `object/get` outside a Run, `object/list`, `object/watch` | reading objects from plugins |
 

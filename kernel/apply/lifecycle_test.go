@@ -1,6 +1,7 @@
 package apply_test
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -490,6 +491,35 @@ func TestReplacedUpstreamConvergeLetsTheDownstreamGoOnOnce(t *testing.T) {
 	}
 	if n := len(e.runs(app, run.LifecycleConverge)); n != 1 {
 		t.Errorf("%d converges of the App, want exactly one", n)
+	}
+}
+
+func TestAnApplyThatSupersedesAConvergeDoesNotNameItInItsChanges(t *testing.T) {
+	t.Parallel()
+	e := newLifecycleEnv(t)
+	first := e.apply(asking(e.object("Db", "main", `{"size": 1}`))).Runs[0]
+	e.awaiting(first)
+	db := asking(e.object("Db", "main", `{"size": 2}`))
+	e.apply(db)
+	if c := e.run(first); c.Status.Phase != kinds.PhaseStale {
+		t.Fatalf("first converge = %s, want Stale", c.Status.Phase)
+	}
+	rec, _ := e.lookup(db)
+	ctx, cancel := context.WithTimeout(e.t.Context(), 5*time.Second)
+	defer cancel()
+	for ch, err := range e.store.Watch(ctx, "0") {
+		if err != nil {
+			t.Fatalf("the change of the Db at %s does not come: %v", rec.Object.Metadata.ResourceVersion, err)
+		}
+		if ch.UID != rec.Object.Metadata.UID {
+			continue
+		}
+		if ch.Run != "" {
+			t.Errorf("change %s of the Db names Run %s, want none", ch.ResourceVersion, ch.Run)
+		}
+		if ch.ResourceVersion == rec.Object.Metadata.ResourceVersion {
+			break
+		}
 	}
 }
 

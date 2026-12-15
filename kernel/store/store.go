@@ -16,6 +16,7 @@ import (
 	_ "modernc.org/sqlite"
 
 	"github.com/up1x/up1x/kernel/ids"
+	"github.com/up1x/up1x/kernel/object"
 )
 
 // readers is the most read-only connections a store keeps open.
@@ -71,6 +72,7 @@ type Store struct {
 	id        string
 	workspace atomic.Pointer[string]
 	now       func() time.Time
+	closed    atomic.Bool
 
 	mu      sync.Mutex
 	changed chan struct{} // closed and replaced after each change
@@ -134,6 +136,7 @@ func dsn(path string, q url.Values) string {
 // Close closes the store. Watchers that are waiting for changes stop with an
 // error.
 func (s *Store) Close() error {
+	s.closed.Store(true)
 	var errs []error
 	if s.r != nil {
 		errs = append(errs, s.r.Close())
@@ -147,6 +150,9 @@ func (s *Store) Close() error {
 	}
 	return nil
 }
+
+// Closed reports whether Close was called.
+func (s *Store) Closed() bool { return s.closed.Load() }
 
 // ID returns the id of the store, a version 7 UUID chosen when the store was
 // created. It is also the fencing scope: resources that up1x marks as
@@ -218,6 +224,19 @@ type Tx struct {
 	now     time.Time
 	scope   string // the id of the store
 	changed bool
+	run     string // the Run the writes are made for, if any
+	firstRV int64  // the resource version of the first change of t
+	written []object.Key
+	wrote   map[object.Key]struct{} // the keys of written
+}
+
+// MadeBy records that the writes of t, before and after the call, are made
+// for the Run named run, so that their changes name it. The first Run named
+// stays.
+func (t *Tx) MadeBy(run string) {
+	if t.run == "" {
+		t.run = run
+	}
 }
 
 // Tx runs fn in a write transaction. The transaction commits when fn returns
@@ -240,6 +259,11 @@ func (s *Store) Tx(ctx context.Context, fn func(*Tx) error) (err error) {
 	}()
 	if err := fn(t); err != nil {
 		return err
+	}
+	if t.run != "" && t.firstRV > 0 {
+		if _, err := sqlTx.ExecContext(ctx, `UPDATE changes SET run = ? WHERE resource_version >= ?`, t.run, t.firstRV); err != nil {
+			return fmt.Errorf("name the run of the changes: %w", err)
+		}
 	}
 	if err := sqlTx.Commit(); err != nil {
 		return fmt.Errorf("commit store transaction: %w", err)

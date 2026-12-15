@@ -539,8 +539,24 @@ func (t *Tx) logChange(ctx context.Context, typ ChangeType, rv int64, uid string
 		rv, string(typ), uid, key.APIVersion, key.Kind, key.Namespace, key.Name, t.now.UnixNano()); err != nil {
 		return fmt.Errorf("log change: %w", err)
 	}
+	if t.firstRV == 0 {
+		t.firstRV = rv
+	}
 	t.changed = true
+	if _, ok := t.wrote[key]; !ok {
+		if t.wrote == nil {
+			t.wrote = map[object.Key]struct{}{}
+		}
+		t.wrote[key] = struct{}{}
+		t.written = append(t.written, key)
+	}
 	return nil
+}
+
+// Written returns the keys of the objects that t created, updated or
+// deleted so far, in the order of their first change.
+func (t *Tx) Written() []object.Key {
+	return slices.Clone(t.written)
 }
 
 // checkKey returns an error wrapping ErrInvalid unless key names an object

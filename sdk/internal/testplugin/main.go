@@ -15,6 +15,11 @@
 //	    "sudo": {"argv": ["/bin/ls"], "message": "why not"} // action/privilegedArgv;
 //	  }                             // "$spec" in the message is the spec of the object;
 //	}                               // with "stall": true it never answers
+//	"validate": {                   // how it answers object/validate for
+//	  "problems": [{"field": "/spec/x", "message": "$refs"}], // every kind;
+//	  "stall": true                 // "$refs" in a message is the refs it
+//	}                               // got; with "stall" it never answers
+//	"unknown": ["object/validate"]  // methods it answers as not found
 //
 // Every action (by default only "run") does what inputs.do says, or, for a
 // Run without inputs.do, what spec.test of its object says, whose members
@@ -85,6 +90,21 @@
 //	            {"run": name, "existing": bool}, or {"code": n, "reason":
 //	            r} when the kernel refuses; then, with inputs.wait, it
 //	            waits until that file exists
+//	emit        emits inputs.event through event/emit, within the Run or,
+//	            with inputs.outside, outside any Run, once the file
+//	            inputs.wait exists when it is given, writing inputs.wait
+//	            plus ".started" before and ".done" after. It outputs
+//	            {"emitted": true}, or {"code": n, "reason": r} when the
+//	            kernel refuses
+//	watch       reads the event log through event/watch with
+//	            inputs.source, inputs.cursor and inputs.limit, again
+//	            until it holds inputs.count events. It outputs {"events":
+//	            [...], "cursor": c, "lost": b}, or {"code": n, "reason": r}
+//	            when the kernel refuses. With inputs.background it watches
+//	            on after the Run, outside it, and outputs {}
+//
+// The behavior secret also emits inputs.event, filled in as its other
+// strings, within the Run.
 package main
 
 import (
@@ -103,6 +123,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -124,6 +145,13 @@ type config struct {
 		Message string   `json:"message"`
 		Stall   bool     `json:"stall"`
 	} `json:"privilegedArgv"`
+
+	Validate *struct {
+		Problems []sdk.Problem `json:"problems"`
+		Stall    bool          `json:"stall"`
+	} `json:"validate"`
+
+	Unknown []string `json:"unknown"`
 }
 
 func main() { os.Exit(run()) }
@@ -161,6 +189,7 @@ func run() int {
 			})
 		}
 	}
+	validate(s, cfg)
 	var drop []string
 	if cfg.IgnoreShutdown {
 		drop = append(drop, `"method":"shutdown"`)
@@ -172,8 +201,8 @@ func run() int {
 		drop = append(drop, `"method":"action/cancel"`)
 	}
 	in := io.Reader(os.Stdin)
-	if len(drop) > 0 {
-		in = dropLines(os.Stdin, drop)
+	if len(drop) > 0 || len(cfg.Unknown) > 0 {
+		in = dropLines(os.Stdin, drop, cfg.Unknown)
 	}
 	if err := s.Serve(context.Background(), in, os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -183,6 +212,27 @@ func run() int {
 		select {} // keep running until killed
 	}
 	return 0
+}
+
+// validate registers how the plugin answers object/validate, as cfg says.
+func validate(s *sdk.Server, cfg config) {
+	v := cfg.Validate
+	if v == nil {
+		return
+	}
+	for _, k := range cfg.Kinds {
+		s.Validate(k, func(ctx context.Context, _ sdk.Object, refs []sdk.ValidateRef) ([]sdk.Problem, error) {
+			if v.Stall {
+				<-ctx.Done()
+			}
+			got, _ := jsonv2.Marshal(refs)
+			out := slices.Clone(v.Problems)
+			for i := range out {
+				out[i].Message = strings.ReplaceAll(out[i].Message, "$refs", string(got))
+			}
+			return out, nil
+		})
+	}
 }
 
 func readConfig() (config, error) {
@@ -204,14 +254,19 @@ func readConfig() (config, error) {
 	return cfg, nil
 }
 
-// dropLines passes on the lines of r that contain none of the markers.
-func dropLines(r io.Reader, markers []string) io.Reader {
+// dropLines passes on the lines of r that contain none of the markers, with
+// the methods of unknown renamed.
+func dropLines(r io.Reader, markers, unknown []string) io.Reader {
 	pr, pw := io.Pipe()
 	go func() {
 		sc := bufio.NewScanner(r)
 		sc.Buffer(make([]byte, 64<<10), 17<<20)
 		for sc.Scan() {
 			line := sc.Bytes()
+			for _, m := range unknown {
+				// A method of another name is one the server does not know.
+				line = bytes.ReplaceAll(line, []byte(`"method":"`+m+`"`), []byte(`"method":"`+m+`/unknown"`))
+			}
 			if !containsAny(line, markers) {
 				if _, err := pw.Write(append(bytes.Clone(line), '\n')); err != nil {
 					return
@@ -280,6 +335,92 @@ func createRun(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
 	return &sdk.Result{Outputs: out}, nil
 }
 
+// refused returns the outputs that say how the kernel refused with err,
+// or err when it is no refusal.
+func refused(err error) (*sdk.Result, error) {
+	if e, ok := errors.AsType[*sdk.Error](err); ok {
+		return &sdk.Result{Outputs: map[string]any{"code": json.Number(fmt.Sprint(e.Code)), "reason": e.Reason}}, nil
+	}
+	return nil, err
+}
+
+// callKernel does what the behaviors create, emit and watch say.
+func callKernel(ctx context.Context, do string, r *sdk.Request) (*sdk.Result, error) {
+	switch do {
+	case "emit":
+		return emitEvent(ctx, r)
+	case "watch":
+		return watchEvents(ctx, r)
+	}
+	return createRun(ctx, r)
+}
+
+// emitEvent does what the behavior emit says.
+func emitEvent(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
+	ev, _ := r.Inputs["event"].(map[string]any)
+	if file, ok := r.Inputs["wait"].(string); ok && file != "" {
+		if err := os.WriteFile(file+".started", nil, 0o600); err != nil {
+			return nil, err
+		}
+		if _, err := waitFor(ctx, file); err != nil {
+			return nil, err
+		}
+	}
+	emit := r.EmitEvent
+	if r.Inputs["outside"] == true {
+		emit = server.EmitEvent
+	}
+	res, err := &sdk.Result{Outputs: map[string]any{"emitted": true}}, emit(ctx, ev)
+	if err != nil {
+		res, err = refused(err)
+	}
+	if file, ok := r.Inputs["wait"].(string); ok && file != "" && err == nil {
+		err = os.WriteFile(file+".done", nil, 0o600)
+	}
+	return res, err
+}
+
+// watchEvents does what the behavior watch says.
+func watchEvents(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
+	w := sdk.EventWatch{}
+	w.Source, _ = r.Inputs["source"].(string)
+	w.Cursor, _ = r.Inputs["cursor"].(string)
+	if n, ok := r.Inputs["limit"].(json.Number); ok {
+		l, _ := n.Int64()
+		w.Limit = int(l)
+	}
+	if r.Inputs["background"] == true {
+		// It watches on after the Run ends, so not with the context of the Run.
+		bg := context.WithoutCancel(ctx)
+		go func() {
+			for {
+				if _, err := server.WatchEvents(bg, w); err != nil {
+					return
+				}
+			}
+		}()
+		return &sdk.Result{}, nil
+	}
+	count := int64(1)
+	if n, ok := r.Inputs["count"].(json.Number); ok {
+		count, _ = n.Int64()
+	}
+	var all []any
+	lost := false
+	for int64(len(all)) < count {
+		got, err := server.WatchEvents(ctx, w)
+		if err != nil {
+			return refused(err)
+		}
+		for _, e := range got.Events {
+			all = append(all, e)
+		}
+		lost = lost || got.Lost
+		w.Cursor = got.Cursor
+	}
+	return &sdk.Result{Outputs: map[string]any{"events": all, "cursor": w.Cursor, "lost": lost}}, nil
+}
+
 // previous is the last Request this program served.
 var previous struct {
 	sync.Mutex
@@ -344,8 +485,8 @@ func act(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
 		return getObject(ctx, r)
 	case "savedplan":
 		return runSaved(ctx, r)
-	case "create":
-		return createRun(ctx, r)
+	case "create", "emit", "watch":
+		return callKernel(ctx, do, r)
 	case "procstatus":
 		return procStatus()
 	}
@@ -578,6 +719,11 @@ func useSecret(ctx context.Context, old, r *sdk.Request) (*sdk.Result, error) {
 			return nil, err
 		}
 	}
+	if ev, ok := r.Inputs["event"].(map[string]any); ok {
+		if err := r.EmitEvent(ctx, fillValue(ev, fill).(map[string]any)); err != nil {
+			return nil, err
+		}
+	}
 	if msg, ok := r.Inputs["fail"].(string); ok {
 		return nil, &sdk.Error{Code: sdk.CodeInvalidInput, Reason: "FailedOnPurpose", Message: fill(msg), Details: map[string]any{"said": fill(msg)}}
 	}
@@ -615,6 +761,11 @@ func planSecret(ctx context.Context, r *sdk.Request) (sdk.Plan, error) {
 	fill, err := resolveFill(ctx, r)
 	if err != nil {
 		return nil, err
+	}
+	if ev, ok := r.Inputs["event"].(map[string]any); ok {
+		if err := r.EmitEvent(ctx, fillValue(ev, fill).(map[string]any)); err != nil {
+			return nil, err
+		}
 	}
 	if msg, ok := r.Inputs["fail"].(string); ok {
 		return nil, &sdk.Error{Code: sdk.CodeInvalidInput, Reason: "FailedOnPurpose", Message: fill(msg), Details: map[string]any{"said": fill(msg)}}

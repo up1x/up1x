@@ -47,7 +47,19 @@ replays the changes after it, then follows new ones as they are made.
 
 The log keeps a change for 24 hours. A watch from a resource version
 whose following changes are no longer in the log fails; list the
-objects again and watch from the resource version of the list.
+objects again and watch from the resource version of the list. A change
+made for a Run, such as the status a plugin writes within it, names that
+Run.
+
+## Event log
+
+The event log keeps CloudEvents, each under its `source` and `id`, which
+are unique: an event already there is not added again. Each entry has a
+number, higher for later ones, that `event/watch` uses as its cursor, and
+the depth of the Run the event was born from. The log keeps an event for
+24 hours and at most 100,000 events, the events of the kernel and of all
+plugins together; the oldest go first, and a read from before them
+reports them lost ([`events/README.md`](events/README.md)).
 
 ## Leases
 

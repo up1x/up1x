@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	jsonv2 "encoding/json/v2"
 	"errors"
+	"fmt"
 	"io"
 	"testing"
 	"time"
@@ -314,5 +315,31 @@ func TestPrivilegedArgvIsAnsweredOutsideARun(t *testing.T) {
 		`"object":{"apiVersion":"test.up1x.dev/v1alpha1","kind":"Widget","metadata":{"name":"w"}}}}`)
 	if e, _ := k.recv()["error"].(map[string]any); e["code"] != json.Number("-32601") {
 		t.Errorf("an action without a handler = %v, want -32601", e)
+	}
+}
+
+func TestValidateAnswersWithTheProblemsOfTheHandler(t *testing.T) {
+	s := NewServer(Info{Name: "t", Version: "1.0.0", Kinds: []string{"Widget", "Gadget"}})
+	s.Validate("Widget", func(_ context.Context, o Object, refs []ValidateRef) ([]Problem, error) {
+		if len(refs) != 1 || refs[0].Events[0].Type != "dev.up1x.test.ping" {
+			return nil, fmt.Errorf("refs = %+v", refs)
+		}
+		return []Problem{{Field: "/spec/size", Message: o.Name() + " is too big"}}, nil
+	})
+	k := start(t, s)
+	params := func(kind string) string {
+		return `{"object":{"apiVersion":"test.up1x.dev/v1alpha1","kind":"` + kind + `","metadata":{"name":"w"},"spec":{"size":9}},` +
+			`"refs":[{"path":"/source","object":{"apiVersion":"test.up1x.dev/v1alpha1","kind":"Pinger","name":"p"},` +
+			`"events":[{"type":"dev.up1x.test.ping"}]}]}`
+	}
+	for kind, want := range map[string]string{
+		"Widget": `{"problems":[{"field":"/spec/size","message":"w is too big"}]}`,
+		// A kind without a handler is accepted.
+		"Gadget": `{}`,
+	} {
+		k.send(`{"jsonrpc":"2.0","id":1,"method":"object/validate","params":` + params(kind) + `}`)
+		if got, _ := jsonv2.Marshal(k.recv()["result"]); string(got) != want {
+			t.Errorf("%s = %s, want %s", kind, got, want)
+		}
 	}
 }

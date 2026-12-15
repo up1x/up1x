@@ -100,27 +100,9 @@ func TestAControllerRunIsAtDepthZeroCausedByTheLastApplyWithoutID(t *testing.T) 
 	e.awaitPhase(c.Record.Object.Metadata.Name, kinds.PhaseSucceeded)
 }
 
-func TestRunCreateRefusesAnEventItCannotCheckYet(t *testing.T) {
-	t.Parallel()
-	e := newCreateEnv(t, mayCreate, nil)
-	host := e.machine("ctl", "")
-	e.machine("web", "")
-	out := e.create(host, map[string]any{"target": webRef(), "action": "run", "onBehalfOf": "machine/ctl", "event": "cron/1", "outside": true}, runOptions{})
-	wantCreateRefused(t, out, "-32602", run.ReasonEventNotSupported)
-}
-
 func TestRunCreateOnBehalfOfAKindThePluginDoesNotOwnIsDenied(t *testing.T) {
 	t.Parallel()
-	files := machineFiles()
-	files["up1x.yaml"] = strings.Replace(files["up1x.yaml"], "packages: [./pkgs/machines]", "packages: [./pkgs/machines, ./pkgs/gadgets]", 1)
-	files["pkgs/gadgets/up1x-package.yaml"] = "package: { name: gadgets, version: 1.0.0 }\nplugin: { type: exec, entry: bin/plugin, protocol: \"1\", roles: { kinds: [Gadget], actions: true } }\ndefinitions: [\"defs/*.yaml\"]\n"
-	files["pkgs/gadgets/bin/plugin"] = "#!/bin/sh\n"
-	files["pkgs/gadgets/defs/gadget.yaml"] = "apiVersion: up1x.dev/v1alpha1\nkind: Definition\nmetadata: { name: gadgets.gadgets.example.com }\nspec:\n" +
-		"  group: gadgets.example.com\n  names: { kind: Gadget, plural: gadgets, singular: gadget }\n" +
-		"  owner: { plugin: gadgets }\n" +
-		"  versions:\n    - name: v1\n      served: true\n      storage: true\n" +
-		"      schema:\n        spec: { type: object }\n        status: { type: object }\n" +
-		"  actions:\n    - name: run\n      traits: { effect: write, reversibility: reversible, privilege: user }\n"
+	files := gadgetFiles()
 	e := newCreateEnv(t, mayCreate, files)
 	host := e.machine("ctl", "")
 	e.machine("web", "")
@@ -329,4 +311,20 @@ func (e *execEnv) runsOn(rec store.Record) []run.Created {
 		e.t.Fatal(err)
 	}
 	return out
+}
+
+// gadgetFiles are machineFiles with the Package gadgets, whose plugin
+// owns the kind Gadget.
+func gadgetFiles() map[string]string {
+	files := machineFiles()
+	files["up1x.yaml"] = strings.Replace(files["up1x.yaml"], "packages: [./pkgs/machines]", "packages: [./pkgs/machines, ./pkgs/gadgets]", 1)
+	files["pkgs/gadgets/up1x-package.yaml"] = "package: { name: gadgets, version: 1.0.0 }\nplugin: { type: exec, entry: bin/plugin, protocol: \"1\", roles: { kinds: [Gadget], actions: true } }\ndefinitions: [\"defs/*.yaml\"]\n"
+	files["pkgs/gadgets/bin/plugin"] = "#!/bin/sh\n"
+	files["pkgs/gadgets/defs/gadget.yaml"] = "apiVersion: up1x.dev/v1alpha1\nkind: Definition\nmetadata: { name: gadgets.gadgets.example.com }\nspec:\n" +
+		"  group: gadgets.example.com\n  names: { kind: Gadget, plural: gadgets, singular: gadget }\n" +
+		"  owner: { plugin: gadgets }\n" +
+		"  versions:\n    - name: v1\n      served: true\n      storage: true\n" +
+		"      schema:\n        spec: { type: object }\n        status: { type: object }\n" +
+		"  actions:\n    - name: run\n      traits: { effect: write, reversibility: reversible, privilege: user }\n"
+	return files
 }

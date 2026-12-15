@@ -184,4 +184,23 @@ CREATE TABLE sensitive_blobs (
 	PRIMARY KEY (owner, digest)
 ) STRICT;
 `,
+
+	// The event log, and the Run that made each change, if any. An event
+	// is kept as the JSON of its CloudEvent; source and id are unique.
+	// depth is that of the Run the event was born from, if any.
+	`
+ALTER TABLE changes ADD COLUMN run TEXT NOT NULL DEFAULT '';
+
+CREATE TABLE events (
+	seq    INTEGER PRIMARY KEY AUTOINCREMENT,
+	source TEXT NOT NULL,
+	id     TEXT NOT NULL,
+	at     INTEGER NOT NULL,
+	event  BLOB NOT NULL,
+	depth  INTEGER NOT NULL,
+	UNIQUE (source, id)
+) STRICT;
+CREATE INDEX events_at ON events (at);
+INSERT INTO counters (name, value) VALUES ('eventsDroppedThrough', 0), ('systemEventsThrough', 0);
+`,
 }

@@ -17,6 +17,7 @@ import (
 
 	"github.com/up1x/up1x/kernel/api"
 	"github.com/up1x/up1x/kernel/apply"
+	"github.com/up1x/up1x/kernel/events"
 	"github.com/up1x/up1x/kernel/jsonrpc"
 	"github.com/up1x/up1x/kernel/kinds"
 	"github.com/up1x/up1x/kernel/object"
@@ -205,13 +206,14 @@ func Run(ctx context.Context, opts Options) (err error) {
 		OutsideRun: k.outputsChanged, Submit: func(name string) { k.executor.Submit(name) },
 		Privilege: k.privilege(cfg),
 	})
+	k.ws.Validate = k.invoker.Validate
 	k.executor = run.NewExecutor(run.ExecutorOptions{
 		Store: s, Invoker: k.invoker, Env: k.env, Settle: k.settle, Logger: opts.Logger,
 	})
 	k.api = &api.Server{
 		Store: s, Workspace: k.ws, Executor: k.executor, Owner: owner,
 		Installed: k.current, Install: k.Applied,
-		Secrets: secrets, Passwords: k.invoker.Passwords(),
+		Secrets: secrets, Passwords: k.invoker.Passwords(), Validate: k.invoker.Validate,
 	}
 	if in != nil {
 		k.install(in)
@@ -325,6 +327,13 @@ func (k *Kernel) serve(ctx context.Context) error {
 			k.halt()
 		}
 	}()
+
+	eventsDone := make(chan struct{})
+	go func() {
+		defer close(eventsDone)
+		events.Record(runCtx, k.store, time.Now, k.opts.Logger)
+	}()
+	defer func() { <-eventsDone }()
 
 	if err := writeInfo(k.loc.Dir, Info{Socket: sock, PID: os.Getpid(), Version: k.opts.Version}); err != nil {
 		_ = ln.Close()

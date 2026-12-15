@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"regexp"
@@ -102,10 +103,29 @@ func (h *remote) readBecome(v any, bad func(string) error) error {
 	}
 	h.nopasswd = b["nopasswd"] == true
 	_, h.password = b["password"]
-	if h.method == "doas" && (!h.nopasswd || h.password) {
-		return bad("doas cannot read a password from its standard input, so become.method doas needs become.nopasswd true and no become.password, with a rule permit nopass in doas.conf")
+	if why := doasProblem(b); why != "" {
+		return bad(why)
 	}
 	return nil
+}
+
+// doasProblem says why become, the become of a Host, cannot be used with
+// doas, or returns "".
+func doasProblem(become map[string]any) string {
+	_, password := become["password"]
+	if become["method"] != "doas" || (become["nopasswd"] == true && !password) {
+		return ""
+	}
+	return "doas cannot read a password from its standard input, so become.method doas needs become.nopasswd true and no become.password, with a rule permit nopass in doas.conf"
+}
+
+// hostValidate refuses, as it is applied, a Host whose become cannot work.
+func hostValidate(_ context.Context, o sdk.Object, _ []sdk.ValidateRef) ([]sdk.Problem, error) {
+	b, _ := o.Spec["become"].(map[string]any)
+	if why := doasProblem(b); why != "" {
+		return []sdk.Problem{{Field: "/spec/become", Message: why}}, nil
+	}
+	return nil, nil
 }
 
 // sshArgs returns the arguments of ssh that run command on h, with the key

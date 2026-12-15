@@ -4,12 +4,14 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
 
 	"github.com/up1x/up1x/kernel/catalog"
+	"github.com/up1x/up1x/kernel/events"
 	"github.com/up1x/up1x/kernel/jsonrpc"
 	"github.com/up1x/up1x/kernel/kinds"
 	"github.com/up1x/up1x/kernel/object"
@@ -30,9 +32,9 @@ const (
 	// ReasonNoApplier: the store records no one who set the spec of the
 	// object of onBehalfOf.
 	ReasonNoApplier = "NoApplier"
-	// ReasonEventNotSupported: run/create got an event, which it does not
-	// take yet.
-	ReasonEventNotSupported = "EventNotSupported"
+	// ReasonEventNotFound: the event of run/create is not in the event
+	// log.
+	ReasonEventNotFound = "EventNotFound"
 )
 
 // LabelController holds, for a Run that a plugin created outside a Run and
@@ -57,10 +59,13 @@ func (iv *Invoker) createRun(ctx context.Context, inst *plugin.Instance, p plugi
 	} else if p.OnBehalfOf == "" {
 		return nil, jsonrpc.NewError(jsonrpc.CodeInvalidParams, "InvalidParams", "run/create outside a Run needs onBehalfOf")
 	}
+	var cause *eventCause
 	if p.Event != "" {
-		// The kernel cannot check yet that the event happened and that the
-		// principal sees it, so a plugin would choose the surface itself.
-		return nil, jsonrpc.NewError(jsonrpc.CodeInvalidParams, ReasonEventNotSupported, "run/create does not take an event yet")
+		c, err := iv.findEvent(ctx, p)
+		if err != nil {
+			return nil, err
+		}
+		cause = c
 	}
 	cat := iv.catalog.Load()
 	if cat == nil {
@@ -87,7 +92,7 @@ func (iv *Invoker) createRun(ctx context.Context, inst *plugin.Instance, p plugi
 	var created Created
 	err = iv.opts.Store.Tx(ctx, func(tx *store.Tx) error {
 		var err error
-		created, err = iv.createIn(ctx, tx, inst, parent, k, behalf, p)
+		created, err = iv.createIn(ctx, tx, inst, parent, k, behalf, cause, p)
 		return err
 	})
 	if err != nil {
@@ -136,7 +141,7 @@ func createError(err error) error {
 
 // createIn makes, within tx, the Run that p asks for on an object of kind
 // k: a child of parent, or one on behalf of the object of behalf.
-func (iv *Invoker) createIn(ctx context.Context, tx *store.Tx, inst *plugin.Instance, parent *binding, k *catalog.Kind, behalf object.Key, p plugin.RunCreateParams) (Created, error) {
+func (iv *Invoker) createIn(ctx context.Context, tx *store.Tx, inst *plugin.Instance, parent *binding, k *catalog.Kind, behalf object.Key, cause *eventCause, p plugin.RunCreateParams) (Created, error) {
 	env, err := iv.opts.Env(ctx, tx)
 	if err != nil {
 		return Created{}, err
@@ -160,9 +165,12 @@ func (iv *Invoker) createIn(ctx context.Context, tx *store.Tx, inst *plugin.Inst
 		CreatedBy: principal.CreatedByPlugin(inst.Plugin()), OnBehalfOf: p.OnBehalfOf,
 		PolicyDigest: env.Policies.Digest(), Now: iv.opts.Now(),
 	}
-	if parent != nil {
+	switch {
+	case parent != nil:
 		err = childOf(ctx, tx, parent, &req, p.IdempotencyKey)
-	} else {
+	case cause != nil:
+		err = onEvent(ctx, tx, &req, behalf, cause, p.IdempotencyKey)
+	default:
 		err = onBehalf(ctx, tx, &req, behalf, p)
 	}
 	if err != nil {
@@ -293,4 +301,71 @@ func controllerRun(ctx context.Context, tx *store.Tx, hash string, target store.
 		}
 	}
 	return Created{}, false, nil
+}
+
+// eventCause is the event that run/create names, as found in the log.
+type eventCause struct {
+	ref string
+	// run is the Run the event was born from, if any, and depth its depth
+	// when the event was logged.
+	run   string
+	depth int
+}
+
+// findEvent finds the event of p in the event log. A Run caused by an
+// event is made only outside a Run, on behalf of an object.
+func (iv *Invoker) findEvent(ctx context.Context, p plugin.RunCreateParams) (*eventCause, error) {
+	if p.RunToken != "" {
+		return nil, jsonrpc.NewError(jsonrpc.CodeInvalidParams, "InvalidParams", "run/create takes an event only outside a Run")
+	}
+	source, id, ok := events.ParseRef(p.Event)
+	if !ok {
+		return nil, jsonrpc.NewError(jsonrpc.CodeInvalidParams, "InvalidParams", "event is <source>/<id>, not "+p.Event)
+	}
+	ev, err := iv.opts.Store.Event(ctx, source, id)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, jsonrpc.NewError(jsonrpc.CodeNotFound, ReasonEventNotFound, "event "+p.Event+" is not in the event log")
+	}
+	if err != nil {
+		return nil, err
+	}
+	var attrs struct {
+		Run string `json:"up1xrun"`
+	}
+	if err := jsonv2.Unmarshal(ev.JSON, &attrs); err != nil {
+		return nil, fmt.Errorf("read event %s: %w", p.Event, err)
+	}
+	// Whether the origin principal may read the object of the event is
+	// checked only where there is more than one user; on a local kernel
+	// the one user reads every object.
+	return &eventCause{ref: p.Event, run: attrs.Run, depth: ev.Depth}, nil
+}
+
+// onEvent fills in req for a Run on behalf of the object of key that the
+// event of cause made: the origin principal is the last one to set its
+// spec, on the surface event, one deeper than the Run the event was born
+// from, or at depth 0 for an event born from no Run, as a controller's.
+// Its key is <name>/<source>/<id>/..., with the name of that object and
+// the event, replayed only for that object.
+func onEvent(ctx context.Context, tx *store.Tx, req *Request, key object.Key, cause *eventCause, idemKey string) error {
+	by, _, ok, err := LastApplier(ctx, tx, key)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return errorf(CodeInvalidInput, ReasonNoApplier, "%s %s has no recorded spec to act on behalf of", key.Kind, key.Name)
+	}
+	if prefix := key.Name + "/" + cause.ref + "/"; idemKey != "" && !strings.HasPrefix(idemKey, prefix) {
+		return errorf(CodeInvalidInput, ReasonInvalidKey, "the key of a Run caused by event %s starts with %s", cause.ref, prefix)
+	}
+	behalf, err := tx.Get(ctx, key)
+	if err != nil {
+		return err
+	}
+	req.Principal, req.Internal, req.KeyScope, req.Surface = by, idemKey, behalf.Object.Metadata.UID, principal.Event
+	req.CausedBy = &kinds.CausedBy{Run: cause.run, Event: cause.ref}
+	if cause.run != "" {
+		req.Depth = cause.depth + 1
+	}
+	return nil
 }

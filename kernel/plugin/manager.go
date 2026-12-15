@@ -115,6 +115,9 @@ func (e *BackoffError) Error() string {
 	return fmt.Sprintf("plugin %s stopped (%s); it starts again after %s", e.Plugin, e.Cause, e.Until.Format(time.RFC3339))
 }
 
+// ErrNoSuchPlugin is returned for a plugin that is not installed.
+var ErrNoSuchPlugin = errors.New("no such plugin")
+
 // ErrStopped is returned once the Manager has been stopped.
 var ErrStopped = errors.New("plugin manager stopped")
 
@@ -334,7 +337,7 @@ func (m *Manager) start(ctx context.Context, key instanceKey) (*Instance, error)
 	name := key.name
 	spec, ok := m.opts.Lookup(name)
 	if !ok {
-		return nil, fmt.Errorf("start plugin %s: no such plugin", name)
+		return nil, fmt.Errorf("start plugin %s: %w", name, ErrNoSuchPlugin)
 	}
 	proc, err := m.opts.Launcher.Start(ctx, Program{Plugin: name, Path: spec.Program, Permissions: spec.Permissions, Root: key.root})
 	if notStartable(err) {

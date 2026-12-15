@@ -20,9 +20,12 @@ const (
 	methodObjectGet     = "object/get"
 	methodInputRequest  = "input/request"
 	methodRunCreate     = "run/create"
+	methodEventEmit     = "event/emit"
+	methodEventWatch    = "event/watch"
 
 	methodPrivilegeAccepted = "privilege/accepted"
 	methodPrivilegedArgv    = "action/privilegedArgv"
+	methodObjectValidate    = "object/validate"
 )
 
 type initializeParams struct {
@@ -137,7 +140,9 @@ type NewRun struct {
 	// on whose behalf the Run is made. It is needed outside a Run.
 	OnBehalfOf string
 	// Event is <source>/<id> of the event that caused a Run made outside
-	// a Run. The kernel does not take it yet.
+	// a Run. The event must be in the event log, and IdempotencyKey, when
+	// given, starts with <name>/<source>/<id>/, the name of the object of
+	// OnBehalfOf and the event.
 	Event string
 }
 
@@ -167,6 +172,49 @@ type privilegedArgvParams struct {
 type privilegedArgvResult struct {
 	Argv    []string `json:"argv,omitzero"`
 	Message string   `json:"message,omitzero"`
+}
+
+type validateParams struct {
+	Object Object        `json:"object"`
+	Refs   []ValidateRef `json:"refs,omitzero"`
+}
+
+type validateResult struct {
+	Problems []Problem    `json:"problems,omitzero"`
+	Calls    []staticCall `json:"calls,omitzero"`
+}
+
+// staticCall is an action that an action that runs other actions may call.
+// No kernel takes them yet, so the SDK never sends any.
+type staticCall struct {
+	APIVersion string `json:"apiVersion"`
+	Kind       string `json:"kind"`
+	Name       string `json:"name"`
+	Action     string `json:"action"`
+	Retry      bool   `json:"retry,omitzero"`
+}
+
+// ValidateRef is an object that the object to validate names in the field
+// at Path, a JSON Pointer within its spec, with the events that the
+// Definition of its kind declares.
+type ValidateRef struct {
+	Path   string      `json:"path"`
+	Object ObjectRef   `json:"object"`
+	Events []EventType `json:"events,omitzero"`
+}
+
+// EventType is an event that a Definition declares: its type and the
+// JSON Schema of its data.
+type EventType struct {
+	Type   string         `json:"type"`
+	Schema map[string]any `json:"schema,omitzero"`
+}
+
+// Problem is a thing wrong with an object, at Field, a JSON Pointer within
+// the object such as /spec/when, or empty for the whole object.
+type Problem struct {
+	Field   string `json:"field"`
+	Message string `json:"message"`
 }
 
 type privilegeAcceptedParams struct {
@@ -244,4 +292,27 @@ type inputRequestParams struct {
 
 type inputRequestResult struct {
 	Input string `json:"input"`
+}
+
+type eventEmitParams struct {
+	RunToken string         `json:"runToken,omitzero"`
+	Event    map[string]any `json:"event"`
+}
+
+// EventWatch asks for the events of the event log after Cursor, or from
+// now on when it is empty, only those of Source unless it is empty, at
+// most Limit of them (100 when zero).
+type EventWatch struct {
+	Source string `json:"source,omitzero"`
+	Cursor string `json:"cursor,omitzero"`
+	Limit  int    `json:"limit,omitzero"`
+}
+
+// Events are the events that event/watch returned, oldest first, and the
+// Cursor to read on from. Lost reports that events after the cursor asked
+// for left the log before they were read.
+type Events struct {
+	Events []map[string]any `json:"events"`
+	Cursor string           `json:"cursor"`
+	Lost   bool             `json:"lost,omitzero"`
 }

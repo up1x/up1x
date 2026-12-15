@@ -76,6 +76,9 @@ type Server struct {
 	Install func(ctx context.Context, in *apply.Installed) error
 	// Now returns the current time. Nil means time.Now.
 	Now func() time.Time
+	// Validate asks plugins whether the objects an apply changes are
+	// valid; nil asks none.
+	Validate apply.ValidateFunc
 
 	// mu serializes applies of the workspace with the install that
 	// follows each, so the next one sees what the previous one installed.

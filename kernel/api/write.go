@@ -55,7 +55,7 @@ func (s *Server) apply(ctx context.Context, c Caller, p ApplyParams) (*apply.Res
 	if err != nil {
 		return nil, err
 	}
-	a := &apply.Applier{Store: s.Store, Catalog: in.Catalog, Project: in.Project, Policies: in.Policies, Now: s.Now}
+	a := &apply.Applier{Store: s.Store, Catalog: in.Catalog, Project: in.Project, Policies: in.Policies, Now: s.Now, Validate: s.Validate}
 	res, err := a.Apply(ctx, apply.Request{
 		Objects: p.Objects, FieldManager: fm, Principal: c.Principal, Surface: c.Surface,
 		Force: p.Force, DryRun: p.DryRun, SaveOnly: p.SaveOnly,

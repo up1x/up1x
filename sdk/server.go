@@ -74,6 +74,13 @@ type DryRunFunc func(ctx context.Context, r *Request) (Plan, error)
 // Run, so it only reads o, and nothing is resolved or changed for it.
 type PrivilegedArgvFunc func(ctx context.Context, o Object) (argv []string, why string)
 
+// ValidateFunc says what is wrong with o, an object an apply is about to
+// store, with its effective spec, given the objects it names directly
+// through fields with x-up1x-ref. It is called outside a Run, so it only
+// reads what it gets. No problems accept o; problems or an error refuse
+// the apply.
+type ValidateFunc func(ctx context.Context, o Object, refs []ValidateRef) ([]Problem, error)
+
 // Result is the outcome of an action that succeeded.
 type Result struct {
 	Outputs map[string]any
@@ -98,6 +105,7 @@ type Server struct {
 	actions map[handlerKey]ActionFunc
 	dryRuns map[handlerKey]DryRunFunc
 	argvs   map[handlerKey]PrivilegedArgvFunc
+	valids  map[string]ValidateFunc
 
 	mu      sync.Mutex
 	kernel  Kernel
@@ -115,6 +123,7 @@ func NewServer(info Info) *Server {
 		actions: map[handlerKey]ActionFunc{},
 		dryRuns: map[handlerKey]DryRunFunc{},
 		argvs:   map[handlerKey]PrivilegedArgvFunc{},
+		valids:  map[string]ValidateFunc{},
 		running: map[string]context.CancelCauseFunc{},
 		early:   map[string]string{},
 	}
@@ -138,6 +147,14 @@ func (s *Server) DryRun(kind, action string, h DryRunFunc) {
 func (s *Server) PrivilegedArgv(kind, action string, h PrivilegedArgvFunc) {
 	s.checkKind(kind)
 	s.argvs[handlerKey{kind, action}] = h
+}
+
+// Validate registers what checks the objects of kind before an apply
+// stores them, beyond the schema of the kind. Objects of a kind without
+// one are accepted.
+func (s *Server) Validate(kind string, h ValidateFunc) {
+	s.checkKind(kind)
+	s.valids[kind] = h
 }
 
 func (s *Server) checkKind(kind string) {
@@ -191,6 +208,8 @@ func (s *Server) handle(ctx context.Context, method string, params jsontext.Valu
 		return s.invoke(ctx, params, true)
 	case methodPrivilegedArgv:
 		return s.privilegedArgv(ctx, params)
+	case methodObjectValidate:
+		return s.validate(ctx, params)
 	case methodCancel:
 		var p cancelParams
 		if err := rpc.Unmarshal(params, &p); err != nil {
@@ -327,6 +346,23 @@ func (s *Server) privilegedArgv(ctx context.Context, params jsontext.Value) (any
 	return privilegedArgvResult{Argv: argv}, nil
 }
 
+// validate answers object/validate.
+func (s *Server) validate(ctx context.Context, params jsontext.Value) (any, error) {
+	var p validateParams
+	if err := rpc.Unmarshal(params, &p); err != nil {
+		return nil, invalidParams(err)
+	}
+	h := s.valids[p.Object.Kind]
+	if h == nil {
+		return validateResult{}, nil
+	}
+	problems, err := h(ctx, p.Object, p.Refs)
+	if err != nil {
+		return nil, wireError(ctx, err)
+	}
+	return validateResult{Problems: problems}, nil
+}
+
 // Log adds text to the log of the Run. stream is "stdout" or "stderr".
 func (r *Request) Log(stream, text string) error {
 	return r.conn.Notify(methodRunLog, logParams{RunToken: r.token, Stream: stream, Data: text})
@@ -378,13 +414,56 @@ func (r *Request) CreateRun(ctx context.Context, n NewRun) (CreatedRun, error) {
 // needs the permission runs:create for the kind of the target. The kernel
 // refuses with an *Error.
 func (s *Server) CreateRun(ctx context.Context, n NewRun) (CreatedRun, error) {
+	conn, err := s.connection("CreateRun")
+	if err != nil {
+		return CreatedRun{}, err
+	}
+	return createRun(ctx, conn, "", n)
+}
+
+// EmitEvent adds the CloudEvent ev to the event log of the kernel, within
+// this Run: the kernel names the Run in the attribute up1xrun and masks
+// its secrets. It needs the permission events:emit.
+func (r *Request) EmitEvent(ctx context.Context, ev map[string]any) error {
+	return kernelError(r.conn.Call(ctx, methodEventEmit, eventEmitParams{RunToken: r.token, Event: ev}, nil))
+}
+
+// EmitEvent adds the CloudEvent ev to the event log of the kernel, outside
+// any Run. Its source is the name of an object of a kind the plugin owns.
+// An event with the source and id of one already in the log is kept once.
+// It needs the permission events:emit.
+func (s *Server) EmitEvent(ctx context.Context, ev map[string]any) error {
+	conn, err := s.connection("EmitEvent")
+	if err != nil {
+		return err
+	}
+	return kernelError(conn.Call(ctx, methodEventEmit, eventEmitParams{Event: ev}, nil))
+}
+
+// WatchEvents reads the event log as w says. The kernel waits a while for
+// an event when there is none yet, and then returns none; call it again
+// with the Cursor it returned. It needs the permission events:watch.
+func (s *Server) WatchEvents(ctx context.Context, w EventWatch) (Events, error) {
+	conn, err := s.connection("WatchEvents")
+	if err != nil {
+		return Events{}, err
+	}
+	var res Events
+	if err := conn.Call(ctx, methodEventWatch, w, &res); err != nil {
+		return Events{}, kernelError(err)
+	}
+	return res, nil
+}
+
+// connection returns the connection to the kernel, once Serve has made it.
+func (s *Server) connection(what string) (*rpc.Conn, error) {
 	s.mu.Lock()
 	conn := s.conn
 	s.mu.Unlock()
 	if conn == nil {
-		return CreatedRun{}, errors.New("sdk: CreateRun before Serve")
+		return nil, errors.New("sdk: " + what + " before Serve")
 	}
-	return createRun(ctx, conn, "", n)
+	return conn, nil
 }
 
 func createRun(ctx context.Context, conn *rpc.Conn, token string, n NewRun) (CreatedRun, error) {

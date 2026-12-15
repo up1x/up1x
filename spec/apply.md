@@ -70,6 +70,38 @@ Run ends, and declaring it again is refused.
 
 A dry run returns the same diff and stores nothing.
 
+## Validation by plugins
+
+Before it stores anything, an apply asks the plugin that owns a kind
+from a Package, when its manifest lists the kind in `roles.kinds`,
+whether each object of that kind that the apply writes is valid, with
+`object/validate` ([`protocol/README.md`](protocol/README.md#objectvalidate)).
+These are the objects it sends and changes, the objects it renders again
+because an Overlay, an output or an object they refer to changed, and the
+children of Compositions it renders. The kernel first computes the apply
+as a dry run, so that plugins start and answer outside the transaction
+that stores it. An object that its plugin refuses, or that its plugin
+fails to answer for, refuses the whole apply; so does a plugin that is
+installed and does not start. A plugin that answers that it does not
+know `object/validate` (`-32601`) finds no problem. A dry run asks the
+plugins too.
+
+When the objects to validate, their effective specs, labels, annotations
+or what they refer to differ by the time the apply stores them, because another write came
+in between, the apply is refused with `ValidationStale`; applying again
+validates them anew.
+
+Not validated:
+
+- an object that is being deleted, as a prune or a delete asks: its
+  plugin never refuses its going away;
+- an object that waits for the outputs of others (`RefsNotReady`), until
+  an apply writes it again once they are known;
+- the objects of a Package that the same apply of the workspace installs
+  or changes: the plugin that runs, if any, knows the Package as the
+  kernel installed it. They are validated when an apply after the
+  install writes them again.
+
 ## Diff
 
 An apply returns its changes as described by
@@ -302,5 +334,8 @@ their traits are the heaviest of those of the children (see
 | -32019 | `NotFound` | A delete of an object that does not exist |
 | -32016 | `LayerRequired` | No layer recorded and the workspace has layer files; `data.details.layers` |
 | -32016 | `LayerNotFound` | A layer without a file; `data.details.layers` |
+| -32016 | `InvalidSpec` | An object its plugin refuses; `data.details` holds `{target, plugin, problems}`, each problem `{field, message}` |
+| -32015 | `ValidationFailed` | The plugin of an object did not start, failed or did not answer in time |
+| -32018 | `ValidationStale` | Objects to validate changed while their plugins validated them; apply again |
 
 An apply that fails stores nothing.

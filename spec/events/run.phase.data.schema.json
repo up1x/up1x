@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "dev.up1x.run.phase data",
+  "description": "A Run entered a phase. up1xrun is the Run itself.",
+  "type": "object",
+  "properties": {
+    "run": {
+      "type": "string"
+    },
+    "phase": {
+      "type": "string",
+      "description": "The phase of the Run, as in its status."
+    },
+    "reason": {
+      "type": "string"
+    },
+    "action": {
+      "type": "string"
+    },
+    "target": {
+      "type": "object",
+      "description": "The target of the Run as its spec names it."
+    }
+  },
+  "required": [
+    "run",
+    "phase",
+    "action",
+    "target"
+  ]
+}

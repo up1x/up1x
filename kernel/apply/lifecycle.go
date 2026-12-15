@@ -105,7 +105,7 @@ func (a *Applier) converge(ctx context.Context, tx *store.Tx, r *Renderer, rec s
 			}
 			return nil, err
 		}
-		if err := old.Save(ctx, tx); err != nil {
+		if err := old.SaveAside(ctx, tx); err != nil {
 			return nil, err
 		}
 	}

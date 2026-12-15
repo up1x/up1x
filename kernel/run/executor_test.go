@@ -145,6 +145,10 @@ type execSetup struct {
 	cancelGrace time.Duration
 	// permissions are those the plugin machines is granted.
 	permissions []string
+	// storeClock makes the store keep the time of the clock of the test.
+	storeClock bool
+	// idle is how long an instance of a plugin may be idle.
+	idle time.Duration
 }
 
 func newExecEnvWith(t *testing.T, o execSetup) *execEnv {
@@ -158,12 +162,17 @@ func newExecEnvWith(t *testing.T, o execSetup) *execEnv {
 		t.Fatal(err)
 	}
 	storeDir := t.TempDir()
-	st, err := store.Open(t.Context(), filepath.Join(storeDir, "store.db"), store.Options{Workspace: storeDir})
+	clk := &clock{now: time.Now()}
+	sopts := store.Options{Workspace: storeDir}
+	if o.storeClock {
+		sopts.Now = clk.Now
+	}
+	st, err := store.Open(t.Context(), filepath.Join(storeDir, "store.db"), sopts)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
-	e := &execEnv{t: t, ws: ws, set: set, store: st, storeDir: storeDir, clock: &clock{now: time.Now()}}
+	e := &execEnv{t: t, ws: ws, set: set, store: st, storeDir: storeDir, clock: clk}
 	config := map[string]any{"kinds": o.kinds, "actions": o.actions, "privilegedArgv": o.argvs}
 	maps.Copy(config, o.config)
 	program := kerneltest.TestPlugin(t, testPlugin, config)
@@ -176,7 +185,7 @@ func newExecEnvWith(t *testing.T, o execSetup) *execEnv {
 		Handler: jsonrpc.HandlerFunc(func(ctx context.Context, method string, params jsontext.Value) (any, error) {
 			return e.live.Load().Handle(ctx, method, params)
 		}),
-		Backoff: 10 * time.Millisecond,
+		Backoff: 10 * time.Millisecond, IdleTimeout: o.idle,
 	})
 	t.Cleanup(func() { e.plugins.Stop(context.Background()) })
 	e.secrets = secret.New(secret.Options{Store: e.store, Dir: t.TempDir(), Keyring: secret.NoKeyring{}})
@@ -240,7 +249,14 @@ func (e *execEnv) start() {
 // machine stores a Machine named name with spec and returns its record.
 func (e *execEnv) machine(name, spec string) store.Record {
 	e.t.Helper()
-	obj := kerneltest.Object(e.t, e.ws.Catalog, "machines.example.com/Machine", name, spec)
+	return e.objectOf("machines.example.com/Machine", name, spec)
+}
+
+// objectOf stores an object of kind, <group>/<Kind>, named name with spec
+// and returns its record.
+func (e *execEnv) objectOf(kind, name, spec string) store.Record {
+	e.t.Helper()
+	obj := kerneltest.Object(e.t, e.ws.Catalog, kind, name, spec)
 	ctx := e.t.Context()
 	var rec store.Record
 	err := e.store.Tx(ctx, func(tx *store.Tx) error {

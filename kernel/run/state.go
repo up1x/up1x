@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/up1x/up1x/kernel/events"
+
 	"github.com/up1x/up1x/kernel/kinds"
 	"github.com/up1x/up1x/kernel/object"
 	"github.com/up1x/up1x/kernel/store"
@@ -90,8 +92,15 @@ func (c *Created) Advance(e Event, lifecycle, message string, now time.Time) err
 // Save writes the status of c within tx, and an entry of the audit log
 // when its phase changed, Policy judged it, or one of its Inputs was
 // answered. It fails with a conflict when
-// the Run changed since c was read.
+// the Run changed since c was read. The writes of tx are made for the Run.
 func (c *Created) Save(ctx context.Context, tx *store.Tx) error {
+	tx.MadeBy(c.Record.Object.Metadata.Name)
+	return c.SaveAside(ctx, tx)
+}
+
+// SaveAside is Save within a tx whose writes are not made for the Run, such
+// as an apply that supersedes it: their changes do not name it.
+func (c *Created) SaveAside(ctx context.Context, tx *store.Tx) error {
 	// A final Run lets go of its lease; the record of it stays. A lease
 	// that expired and went to another holder is not this Run's anymore.
 	if l := c.Status.Lease; l != nil && c.Status.Phase.Final() {
@@ -132,9 +141,28 @@ func (c *Created) Save(ctx context.Context, tx *store.Tx) error {
 		e := c.auditEntry()
 		e.Policies, e.Answer = c.judged, c.answer
 		c.judged, c.answer = nil, nil
-		if _, err := tx.AppendAudit(ctx, e); err != nil {
+		stored, err := tx.AppendAudit(ctx, e)
+		if err != nil {
 			return fmt.Errorf("write run %s: %w", rec.Object.Metadata.Name, err)
 		}
+		if before != string(c.Status.Phase) {
+			return c.phaseEvent(ctx, tx, stored)
+		}
+	}
+	return nil
+}
+
+// phaseEvent adds to the event log, within tx, the event of c entering the
+// phase that the audit entry e records. Its id holds the number of e, so a
+// phase entered again is another event.
+func (c *Created) phaseEvent(ctx context.Context, tx *store.Tx, e store.AuditEntry) error {
+	name := c.Record.Object.Metadata.Name
+	id := fmt.Sprintf("%s/%s/%d", c.Record.Object.Metadata.UID, e.Phase, e.Seq)
+	ev := events.System(events.TypeRunPhase, id, kinds.Run, name, name, map[string]any{
+		"run": name, "phase": e.Phase, "reason": e.Reason, "action": c.Spec.Action, "target": c.Spec.Target,
+	}, e.At)
+	if err := events.Append(ctx, tx, ev, c.Spec.Depth); err != nil {
+		return fmt.Errorf("write run %s: %w", name, err)
 	}
 	return nil
 }

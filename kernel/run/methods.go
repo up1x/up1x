@@ -95,6 +95,10 @@ func (iv *Invoker) Handle(ctx context.Context, method string, params jsontext.Va
 		return decodeThen(params, func(p plugin.BlobGetParams) (any, error) { return iv.getBlob(ctx, inst, p) })
 	case plugin.MethodRunCreate:
 		return decodeThen(params, func(p plugin.RunCreateParams) (any, error) { return iv.createRun(ctx, inst, p) })
+	case plugin.MethodEventEmit:
+		return decodeThen(params, func(p plugin.EventEmitParams) (any, error) { return iv.emitEvent(ctx, inst, p) })
+	case plugin.MethodEventWatch:
+		return decodeThen(params, func(p plugin.EventWatchParams) (any, error) { return iv.watchEvents(ctx, inst, p) })
 	}
 	return nil, jsonrpc.NewError(jsonrpc.CodeMethodNotFound, "NotSupported", "method "+method+" is not supported yet")
 }
@@ -225,12 +229,13 @@ func (iv *Invoker) writeLog(ctx context.Context, b *binding, stream, text string
 // owns, keeping what the kernel owns.
 func (iv *Invoker) writeStatus(ctx context.Context, inst *plugin.Instance, p plugin.StatusParams) (any, error) {
 	var masker *secret.Masker
+	madeBy := ""
 	if p.RunToken != "" {
 		b, err := iv.binding(inst, p.RunToken)
 		if err != nil {
 			return nil, err
 		}
-		masker = b.masker
+		masker, madeBy = b.masker, b.run
 	}
 	cat := iv.catalog.Load()
 	if cat == nil {
@@ -262,6 +267,7 @@ func (iv *Invoker) writeStatus(ctx context.Context, inst *plugin.Instance, p plu
 	var out store.Record
 	var made []string
 	err = iv.opts.Store.Tx(ctx, func(tx *store.Tx) error {
+		tx.MadeBy(madeBy)
 		rec, err := tx.Get(ctx, key)
 		if err != nil {
 			return err
