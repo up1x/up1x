@@ -572,7 +572,7 @@ func (iv *Invoker) resolvePrivilege(ctx context.Context, b *binding) (any, error
 	if err != nil {
 		return nil, fmt.Errorf("secret/resolve of run %s: %w", b.run, err)
 	}
-	val := g.valueOrEmpty()
+	var val secret.Value
 	var se *secret.SourceError
 	var child string
 	audit := &store.AuditSecretResolve{}
@@ -605,15 +605,49 @@ func (iv *Invoker) resolvePrivilege(ctx context.Context, b *binding) (any, error
 	if refused != nil {
 		return nil, refused
 	}
-	if g.from == PasswordFromSecret {
-		g.value = val
+	text, err := b.givePassword(val, g.from == PasswordFromSecret)
+	if err != nil {
+		return nil, err
 	}
+	b.masker.Add(text)
+	return plugin.SecretResolveResult{Value: text}, nil
+}
+
+// errInvokeEnded refuses a call about the password of the invoke of the
+// Run named run once that invoke has ended.
+func errInvokeEnded(run string) error {
+	return jsonrpc.NewError(jsonrpc.CodeDenied, "InvalidRunToken", fmt.Sprintf("the invoke of run %s has ended, and its password with it", run))
+}
+
+// givePassword returns the password that the invoke of b gives its plugin:
+// fromSecret, read from a Secret, which it then keeps, or the one it was
+// given. Once the invoke has ended it refuses, so that a call that comes
+// late never gets the cleared value. The answer is a string, as JSON-RPC
+// sends it, which Go cannot clear.
+func (b *binding) givePassword(fromSecret secret.Value, isSecret bool) (string, error) {
 	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed {
+		fromSecret.Clear()
+		return "", errInvokeEnded(b.run)
+	}
+	g := b.privilege
+	if isSecret {
+		g.value.Clear()
+		g.value = fromSecret
+	}
 	b.passwordGiven = true
+	return string(g.value.Bytes()), nil
+}
+
+// closePrivilege ends the use of the password of the invoke of b: it
+// refuses the calls that come later, then clears the value.
+func (b *binding) closePrivilege() {
+	b.mu.Lock()
+	b.closed = true
+	v := b.privilege.valueOrEmpty()
 	b.mu.Unlock()
-	// The answer is a string, as JSON-RPC sends it, which Go cannot clear.
-	b.masker.Add(string(val.Bytes()))
-	return plugin.SecretResolveResult{Value: string(val.Bytes())}, nil
+	v.Clear()
 }
 
 func (g *grant) valueOrEmpty() secret.Value {
@@ -636,10 +670,13 @@ func (iv *Invoker) privilegeAccepted(inst *plugin.Instance, p plugin.PrivilegeAc
 	if g == nil || !g.password {
 		return nil, jsonrpc.NewError(jsonrpc.CodeDenied, ReasonPrivilegeNotGiven, fmt.Sprintf("run %s is given no password", b.run))
 	}
+	// The cache takes its copy while the invoke holds the value.
 	b.mu.Lock()
-	given := b.passwordGiven
-	b.mu.Unlock()
-	if !given {
+	defer b.mu.Unlock()
+	switch {
+	case b.closed:
+		return nil, errInvokeEnded(b.run)
+	case !b.passwordGiven:
 		return nil, jsonrpc.NewError(jsonrpc.CodeDenied, ReasonPasswordNotResolved,
 			fmt.Sprintf("run %s reports a password accepted that it never resolved with secret/resolve, so none is cached", b.run))
 	}

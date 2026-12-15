@@ -142,6 +142,10 @@ type binding struct {
 	// killed is set when the instance was killed as the action did not
 	// stop after action/cancel.
 	killed bool
+	// closed is set once the invoke has ended and the password of its
+	// privilege is cleared: secret/resolve and privilege/accepted are
+	// refused from then on.
+	closed bool
 	// passwordGiven is set once secret/resolve gave the Run the password
 	// of its privilege, which privilege/accepted may then cache.
 	passwordGiven bool
@@ -278,7 +282,7 @@ func (iv *Invoker) Invoke(ctx context.Context, name string) (Created, error) {
 	defer iv.unbind(b)
 	b.privilege = g
 	// The password of the invoke is needed no longer than the invoke.
-	defer func() { g.valueOrEmpty().Clear() }()
+	defer b.closePrivilege()
 	params, timeout, hostEnv := iv.params(c, tg, b, inst)
 	params.Privilege = privilegeParams(g)
 	if !c.Spec.DryRun {

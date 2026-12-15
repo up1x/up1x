@@ -2,9 +2,11 @@ package run
 
 import (
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/up1x/up1x/kernel/plugin"
 	"github.com/up1x/up1x/kernel/secret"
 )
 
@@ -51,5 +53,46 @@ func TestPasswordsAreClearedFromMemoryOnceDropped(t *testing.T) {
 	p.expire(now.Add(time.Hour))
 	if !cleared(second) || p.Cached() != 0 {
 		t.Errorf("an expired password of the cache is still in memory, or still cached (%d)", p.Cached())
+	}
+}
+
+func TestAPasswordCallThatComesAfterTheInvokeIsRefused(t *testing.T) {
+	t.Parallel()
+	iv := &Invoker{passwords: NewPasswords(), opts: InvokerOptions{Now: time.Now}, tokens: map[string]*binding{}}
+	g := &grant{password: true, from: PasswordFromInput, cacheKey: "k", cacheTTL: time.Minute, value: secret.NewValue([]byte("pw"))}
+	b := &binding{run: "r", token: "tok", privilege: g}
+	iv.tokens["tok"] = b
+	accepted := func() error {
+		_, err := iv.privilegeAccepted(nil, plugin.PrivilegeAcceptedParams{RunToken: "tok"})
+		return err
+	}
+	// Calls that come while the invoke ends get the password whole or
+	// nothing, and the cache never a cleared one.
+	var wg sync.WaitGroup
+	for range 20 {
+		wg.Go(func() {
+			if text, err := b.givePassword(secret.Value{}, false); err == nil && text != "pw" {
+				t.Errorf("givePassword = %q while the invoke ends", text)
+			}
+			_ = accepted()
+		})
+	}
+	wg.Go(b.closePrivilege)
+	wg.Wait()
+	if v, ok := iv.passwords.cached("k", time.Now()); ok && string(v.Bytes()) != "pw" {
+		t.Errorf("cached %q, want the password or nothing", v.Bytes())
+	}
+	if _, err := b.givePassword(secret.Value{}, false); err == nil {
+		t.Error("secret/resolve after the invoke ended gives a password")
+	}
+	fromSecret := secret.NewValue([]byte("from-the-secret"))
+	if _, err := b.givePassword(fromSecret, true); err == nil || !cleared(fromSecret) {
+		t.Errorf("a value read from a Secret after the invoke ended: %v, cleared %t", err, cleared(fromSecret))
+	}
+	if err := accepted(); err == nil {
+		t.Error("privilege/accepted after the invoke ended is taken")
+	}
+	if !cleared(g.value) {
+		t.Error("the password of the invoke is still in memory")
 	}
 }
