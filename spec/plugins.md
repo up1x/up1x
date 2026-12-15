@@ -27,7 +27,8 @@ A kernel that runs as root checks, before it starts a program:
 - that only root may change it: the real path of the program, with every
   symbolic link resolved, and every folder from it up to `/`, belong to
   root, and none may be written by group or others, except a folder with
-  the sticky bit, such as `/tmp`. The program then starts by that real
+  the sticky bit, such as `/tmp`, nor, on macOS, has an entry of an access
+  control list that allows anything. The program then starts by that real
   path. Otherwise nothing starts, and a Run that needs the plugin fails
   with `PluginNotStarted`;
 - for a program that runs as `runAs`, that `runAs` is a user other than
@@ -81,10 +82,20 @@ is the home of root in the user database, its `USER` is `root`, and its
 root](#running-a-program-as-root), less those that someone other than root
 can change on this machine, as the instance starts, and its `TMPDIR` stays
 `tmp` in its folder of state, even when `env.allow` names them; none of
-them is recorded as forwarded. That folder of state, `root/home` and
-`root/tmp` in the folder of the plugin, is made one step at a time: a step
-that is a symbolic link or a folder that root does not own stops the
-start, with a message that names it, and nothing runs.
+them is recorded as forwarded. A folder left out of `PATH` is left out
+without a word, such as a `/usr/local/bin` that Homebrew gave to the user
+on macOS: a program there is not found by name. That folder of state,
+`root/home` and `root/tmp` in the folder of the plugin, is made one step at
+a time: the folder of state of the kernel and every folder above it, and
+every step, must be ones that only root may change, as for the program
+above, and a step must not be a symbolic link; otherwise the start stops,
+with a message that names the folder, and nothing runs. This is meant:
+the instance that keeps root does not start when the store of the kernel
+lies in a folder of another user, such as the home of the user that ran
+`sudo -E`, or `sudo` on macOS that keeps `HOME`. The message says to run
+the kernel with the `HOME` of root (`sudo -H`), without the
+`XDG_STATE_HOME` of a user and with no `.up1x/store-path` into a folder
+of a user ([`kernel.md`](kernel.md#root)).
 The other variables that `env.allow` names reach it as they reach any
 plugin.
 
@@ -103,15 +114,26 @@ have `privilege: root`, whose `action/invoke` carries `privilege`
    the user can change, and only one that root alone can change: the
    file, every folder above it up to `/`, and every symbolic link on the
    way to it, with the folders above each, belong to root, and none may
-   be written by group or others, except a folder with the sticky bit.
-   One that someone else can change is passed over, and the plugin runs
-   the real path of the one it takes. `-k` keeps sudo from using or
+   be written by group or others, except a folder with the sticky bit,
+   nor, on macOS, has an entry of an access control list that allows
+   anything. The path is followed one name at a time, as the system
+   opens it, so a `..` after a link leads to the folder above where the
+   link leads. One that someone else can change is passed over, and the
+   plugin runs the real path of the one it takes. A `/usr/local/bin` that
+   Homebrew gave to the user on macOS is so passed over; when no sudo is
+   left, `SudoNotFound` names each folder passed over and why. `-k` keeps sudo from using or
    filling its own cache of credentials, so that the cache of the kernel
    is the only one ([`runs.md`](runs.md#privilege)). A rule with
    `NOPASSWD` works as ever.
 2. Only when the prompt comes on the standard error of sudo does it ask
    the kernel for the password and write it to the standard input of sudo.
-   The password is never in arguments or the environment.
+   The password is never in arguments or the environment. The prompt is
+   an argument of sudo, which the program could print, so before it
+   writes the password the plugin looks at the processes under sudo:
+   when the program runs, no password is sent, and the prompt is output
+   of the program. When it cannot see them, it holds the password until
+   it gives up telling, as in rule 3; a program without input is then
+   given it, and one with input is stopped.
 3. The standard input of the program follows once the program runs, so
    that neither is read as the other. The plugin sees that in the
    processes under sudo: one with the arguments of the program, or the
@@ -137,8 +159,11 @@ environment that sudo would give it: `HOME` is the home of root, `USER`
 is `root`, and `PATH` the system folders of rule 1 that only root can
 change; it gets no `TMPDIR`, so it uses the temporary folder of the
 system. A program named without a path is looked for in those folders as
-`sudo` is in rule 1, passing over one that someone else can change; one
-named with a path runs as it is, since the approval of a Run holds for its
+`sudo` is in rule 1, passing over one that someone else can change, and
+runs by the path in that folder, which only root can make lead elsewhere;
+when none is left, `StartFailed` names each folder passed over and why. A
+folder left out of `PATH`, such as a `/usr/local/bin` of the user, is left
+out without a word. One named with a path runs as it is, since the approval of a Run holds for its
 arguments, not for what the file holds. The variables of the Run, the
 inputs, `spec.env` and what `env.allow` names, follow and may replace any
 of these, `PATH` and `LD_*` included, as sudo does for a rule for `ALL`,
@@ -164,11 +189,16 @@ tried once, not again.
 
 Only root can kill a program that runs as root. When the Run is cancelled
 or times out, the plugin sends SIGTERM to sudo, which passes it on; after
-2s to 4s it kills what is left of the process group through sudo, when the Run
+1s to 2s it kills what is left of the process group through sudo, when the Run
 was given a password. It does so only when a process that it saw in the
 group before, by PID and start time, is still there, so that the group is
 surely that of the Run. Otherwise, and without a password, a program that
-ignores SIGTERM goes on, and the log of the Run says so.
+ignores SIGTERM goes on, and the log of the Run says so. All this takes
+at most 7s, each look at the processes bounded to half a second, so that the plugin answers before the kernel kills it, 10s
+after `action/cancel`. When the kernel kills a plugin that still runs a
+Run with privilege root, its program may go on, as only root can stop
+it: the log of the Run says so, and so does the Input that asks what
+happened, when one does.
 
 That check runs before sudo starts `kill`, which takes as long as sudo
 needs to check the password. If every process of the group ends in that
@@ -196,10 +226,20 @@ of the connection:
 2. Remotely it runs `sudo -k -S -p <prompt> -u <user> -- ...` with a
    random prompt, and looks for `sudo` and `doas` only in the system
    folders of [Running a program as root](#running-a-program-as-root),
-   never in the `PATH` of the account. There it passes over a program that
-   the account may write, or whose folder it may write, and tries the next
-   folder; who owns it is not checked, as no portable tool tells it. An
-   account that may write `/`, root, takes the first. Only once the prompt
+   never in the `PATH` of the account. It follows the path one name at a
+   time from `/`, reading each symbolic link with `ls`, as the system
+   opens it, and takes a program only when `ls -ldn`, from `/bin` or
+   `/usr/bin` and checked the same way, says that root owns the file,
+   each folder on the way and each link, that neither group nor others
+   may write a file or folder, except a folder with the sticky bit, and
+   that none has an access control list (`+`). Otherwise it tries the
+   next folder; what `ls` cannot tell so is passed over. That the account
+   cannot write a file now is not enough, as its owner may change the
+   mode back, as with a `/usr/local/bin` that Homebrew gave to the user
+   on macOS. Unlike up1x on its own machine, which lets an entry of an
+   access control list that only denies be, the code refuses every list,
+   as no portable tool tells which entries deny. The path of the folder,
+   not where it leads, is run. Only once the prompt
    comes on the standard error of the connection, before the code asks for
    the variables, does it ask the kernel for the password and write it to
    the standard input. `doas` cannot read a password there, so it is used

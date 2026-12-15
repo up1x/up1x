@@ -143,6 +143,7 @@ recorded in the audit log without the value ([`../store.md`](../store.md)).
 | secret source that already resolves a value for the Run, or a chain longer than 5 | -32010 | `SecretSourceCycle` |
 | the child Run that resolves the value did not succeed | its code, or -32603 | `SecretSourceFailed` |
 | the key of the store cannot be read | -32603 | `SecretKeyUnavailable` |
+| the stored value cannot be read or opened, such as a damaged sealed value | -32603 | `SecretValueUnreadable` |
 
 A field marked `x-up1x-privilege-secret` holds the password of a
 privilege, which only the Run that needs it may resolve: an executing Run

@@ -39,6 +39,9 @@ const (
 	ReasonSecretValueNotSet = "SecretValueNotSet"
 	// ReasonSecretKeyUnavailable: the key of the store cannot be read.
 	ReasonSecretKeyUnavailable = "SecretKeyUnavailable"
+	// ReasonSecretValueUnreadable: the stored value of the key cannot be
+	// read or opened, such as a sealed value that is damaged.
+	ReasonSecretValueUnreadable = "SecretValueUnreadable"
 )
 
 // secretFound is where a reference to the key of a Secret was found.
@@ -95,7 +98,7 @@ func (iv *Invoker) resolveSecret(ctx context.Context, inst *plugin.Instance, p p
 		entry.SecretResolve.Source, entry.SecretResolve.SourceRun = se.Source, child
 	}
 	if refused != nil {
-		entry.SecretResolve.Refused = refused.Data.Reason
+		entry.SecretResolve.Refused = refused.Reason()
 	}
 	// The call may have waited for a child Run: what it did is recorded
 	// even when the kernel stops meanwhile.
@@ -276,7 +279,7 @@ func (iv *Invoker) readSecret(ctx context.Context, name, key string) (secret.Val
 	case isKey:
 		return val, nil, jsonrpc.NewError(jsonrpc.CodeInternalError, ReasonSecretKeyUnavailable, err.Error())
 	}
-	return val, nil, jsonrpc.NewError(jsonrpc.CodeInternalError, "", fmt.Sprintf("open key %s of Secret %s", key, name))
+	return val, nil, jsonrpc.NewError(jsonrpc.CodeInternalError, ReasonSecretValueUnreadable, fmt.Sprintf("open key %s of Secret %s", key, name))
 }
 
 // maskSecrets answers secret/mask: the Run masks the values from now on.

@@ -139,6 +139,13 @@ type binding struct {
 
 	mu        sync.Mutex
 	cancelled string // the reason sent with action/cancel, if any
+	// killed is set when the instance was killed as the action did not
+	// stop after action/cancel.
+	killed bool
+	// closed is set once the invoke has ended and the password of its
+	// privilege is cleared: secret/resolve and privilege/accepted are
+	// refused from then on.
+	closed bool
 	// passwordGiven is set once secret/resolve gave the Run the password
 	// of its privilege, which privilege/accepted may then cache.
 	passwordGiven bool
@@ -274,6 +281,8 @@ func (iv *Invoker) Invoke(ctx context.Context, name string) (Created, error) {
 	}
 	defer iv.unbind(b)
 	b.privilege = g
+	// The password of the invoke is needed no longer than the invoke.
+	defer b.closePrivilege()
 	params, timeout, hostEnv := iv.params(c, tg, b, inst)
 	params.Privilege = privilegeParams(g)
 	if !c.Spec.DryRun {
@@ -745,6 +754,12 @@ func (iv *Invoker) cancel(ctx context.Context, b *binding, reason string) {
 	select {
 	case <-b.answered:
 	case <-cctx.Done():
+		b.mu.Lock()
+		b.killed = true
+		b.mu.Unlock()
+		if b.privilege != nil {
+			_ = iv.writeLog(context.WithoutCancel(ctx), b, "stderr", "\n"+rootLeftNote+"\n")
+		}
 		b.instance.Kill(fmt.Sprintf("action of run %s did not stop after action/cancel", b.run))
 	}
 }
@@ -753,7 +768,7 @@ func (iv *Invoker) cancel(ctx context.Context, b *binding, reason string) {
 func (iv *Invoker) finish(ctx context.Context, tx *store.Tx, c *Created, tg target, b *binding, res plugin.InvokeResult, held heldOutputs, callErr error) error {
 	now := iv.opts.Now()
 	b.mu.Lock()
-	cancelled := b.cancelled
+	cancelled, killed := b.cancelled, b.killed
 	b.mu.Unlock()
 	rpcErr, isRPC := errors.AsType[*jsonrpc.Error](callErr)
 	if isRPC {
@@ -796,8 +811,17 @@ func (iv *Invoker) finish(ctx context.Context, tx *store.Tx, c *Created, tg targ
 	if err := c.Advance(event, "", msg, now); err != nil {
 		return err
 	}
-	return ResolveUnknown(ctx, tx, c, now)
+	note := ""
+	if killed && b.privilege != nil {
+		note = " " + rootLeftNote
+	}
+	return resolveUnknown(ctx, tx, c, now, note)
 }
+
+// rootLeftNote says that a program of a Run with privilege root may still
+// run once its plugin was killed: it runs as root in a process group of
+// its own, which the plugin alone could stop.
+const rootLeftNote = "The plugin was killed before it stopped the program that the Run ran as root, which may still run."
 
 // succeed writes the outputs of the action of c, which ended without an
 // error: c Succeeded, or Failed when its outputs are not valid.

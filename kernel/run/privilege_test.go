@@ -71,10 +71,17 @@ type rootEnv struct {
 
 func newRootEnv(t *testing.T, policies string) *rootEnv {
 	t.Helper()
+	return newRootEnvWith(t, policies, execSetup{})
+}
+
+// newRootEnvWith is newRootEnv with the config and cancelGrace of o.
+func newRootEnvWith(t *testing.T, policies string, o execSetup) *rootEnv {
+	t.Helper()
 	r := &rootEnv{settings: run.PrivilegeSettings{Project: "shop", Owner: "budi", Cache: kinds.DefaultPrivilegeCache}}
 	r.execEnv = newExecEnvWith(t, execSetup{
 		files: rootFiles(policies), kinds: []string{"Box", "Job", "Tool"}, actions: []string{"sudo", "peek", "rehearse"},
 		privilege: func() run.PrivilegeSettings { return r.settings },
+		config:    o.config, cancelGrace: o.cancelGrace,
 	})
 	r.start()
 	return r
@@ -354,6 +361,42 @@ func TestTheBecomePasswordIsRefusedToRunsOfOtherPlacesOrWithoutRoot(t *testing.T
 	c = e.awaitFinal(root)
 	if c.Status.Error == nil || c.Status.Error.Reason != run.ReasonPrivilegeSecret || c.Status.Error.Code != int(jsonrpc.CodeDenied) {
 		t.Errorf("a root Run of another place resolved the become.password: %+v", c.Status.Error)
+	}
+}
+
+func TestADamagedBecomePasswordFailsTheRunWithAReason(t *testing.T) {
+	e := newRootEnv(t, "")
+	uid := e.secret("server-sudo", "from-the-secret").Object.Metadata.UID
+	err := e.store.Tx(t.Context(), func(tx *store.Tx) error {
+		return tx.SetSealedSecretValue(t.Context(), uid, kinds.DefaultSecretKey, []byte("not a sealed value"), false)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := e.object("Box", "server", `{"address": "10.0.0.1", "become": {"password": {"secret": "server-sudo", "key": "value"}}}`)
+	name := e.sudo(b, "from-the-secret", runOptions{})
+	e.awaitPhase(name, kinds.PhaseAwaitingInput)
+	e.approveAll(name)
+	c := e.awaitFinal(name)
+	if c.Status.Phase != kinds.PhaseFailed || c.Status.Error == nil || c.Status.Error.Reason != run.ReasonSecretValueUnreadable {
+		t.Errorf("phase %s, error %+v, want Failed with %s", c.Status.Phase, c.Status.Error, run.ReasonSecretValueUnreadable)
+	}
+}
+
+func TestARootRunWhosePluginIsKilledSaysItsProgramMayStillRun(t *testing.T) {
+	e := newRootEnvWith(t, "", execSetup{config: map[string]any{"ignoreCancel": true}, cancelGrace: 300 * time.Millisecond})
+	name := e.submit(e.object("Tool", "t", `{}`), "sudo", runOptions{inputs: map[string]any{"do": "hang"}})
+	e.give(name, "pw")
+	e.awaitPhase(name, kinds.PhaseRunning)
+	for !e.invoker.Cancel(t.Context(), name) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	// The log says so; the Run, whose action is idempotent, runs again.
+	for deadline := time.Now().Add(10 * time.Second); !strings.Contains(e.logText(name), "the Run ran as root, which may still run"); {
+		if time.Now().After(deadline) {
+			t.Fatalf("log = %q, want it to say that the program that ran as root may still run", e.logText(name))
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }
 
@@ -704,10 +747,11 @@ func (e *rootEnv) respec(kind, name, spec string) {
 	}
 }
 
-// secret stores the Secret name with value under its key value.
-func (e *rootEnv) secret(name, value string) {
+// secret stores the Secret name with value under its key value, and
+// returns its record.
+func (e *rootEnv) secret(name, value string) store.Record {
 	e.t.Helper()
-	e.put("up1x.dev/Secret", name, "{}")
+	rec := e.put("up1x.dev/Secret", name, "{}")
 	err := e.secrets.Set(e.t.Context(), secret.SetRequest{
 		Secret: object.Key{Name: name}, Key: kinds.DefaultSecretKey, Value: secret.NewValue([]byte(value)),
 		Principal: principal.User("budi"), Surface: principal.CLI,
@@ -715,6 +759,7 @@ func (e *rootEnv) secret(name, value string) {
 	if err != nil {
 		e.t.Fatal(err)
 	}
+	return rec
 }
 
 // logText returns the stored log of the Run named name.

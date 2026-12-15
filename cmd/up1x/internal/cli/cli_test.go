@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -168,6 +169,9 @@ func (w *ws) stopKernel() {
 type result struct {
 	code           int
 	stdout, stderr string
+	// hiddenKept reports whether a line read at the hidden prompt was
+	// left in memory, not cleared with zeros.
+	hiddenKept bool
 }
 
 type opts struct {
@@ -191,9 +195,13 @@ func (w *ws) up1x(o opts, args ...string) result {
 		Stdout: &out, Stderr: &errOut, Environ: append(os.Environ(), o.env...),
 		Version: "1.0.0", Program: self, Terminal: func() bool { return o.terminal },
 	}
+	var read [][]byte
 	if o.hidden != nil {
 		env.StdinTerminal = func() bool { return true }
-		env.ReadHidden = func() ([]byte, error) { return []byte(*o.hidden), nil }
+		env.ReadHidden = func() ([]byte, error) {
+			read = append(read, []byte(*o.hidden))
+			return read[len(read)-1], nil
+		}
 	}
 	if args[0] == "run" {
 		// -C goes before --, which ends the flags.
@@ -202,7 +210,8 @@ func (w *ws) up1x(o opts, args ...string) result {
 	ctx, cancel := context.WithTimeout(w.t.Context(), time.Minute)
 	defer cancel()
 	code := cli.Run(ctx, env)
-	return result{code: code, stdout: out.String(), stderr: errOut.String()}
+	kept := slices.ContainsFunc(read, func(b []byte) bool { return slices.ContainsFunc(b, func(c byte) bool { return c != 0 }) })
+	return result{code: code, stdout: out.String(), stderr: errOut.String(), hiddenKept: kept}
 }
 
 func (w *ws) must(args ...string) result {

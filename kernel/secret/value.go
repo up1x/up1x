@@ -22,6 +22,11 @@ func NewValue(b []byte) Value { return Value{b: append([]byte(nil), b...)} }
 // what it needs it for.
 func (v Value) Bytes() []byte { return v.b }
 
+// Clear overwrites the value with zeros, once nothing needs it any more.
+// Every copy of v shares its bytes, so it clears them all; a string made
+// from them is a copy, which Go cannot clear.
+func (v Value) Clear() { clear(v.b) }
+
 // Len returns the length of the value in bytes.
 func (v Value) Len() int { return len(v.b) }
 

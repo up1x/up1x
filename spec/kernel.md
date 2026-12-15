@@ -90,7 +90,16 @@ primary group is root, or when the program of the plugin, its `HOME` or
 `TMPDIR`, or a folder above them, is closed to it by its mode. Nothing then
 starts, and a Run that needs the plugin fails with `PrivilegeDropFailed`.
 A kernel that runs as root also starts only plugin programs that only root
-may change ([`plugins.md`](plugins.md#starting-a-program)).
+may change ([`plugins.md`](plugins.md#starting-a-program)), and keeps the
+instance that keeps root in a folder of state under its store, which it
+and every folder above it must be one that only root may change. A store
+in the home of a user, as when `sudo` keeps the `HOME` of the user (as
+`sudo -E` does, and sudo on macOS may), or `XDG_STATE_HOME` or
+`.up1x/store-path` leads there, so starts no instance that keeps root: a
+Run with privilege root of a plugin with `privileged` fails with
+`PluginNotStarted`, whose message names the folder and says to run the
+kernel with the `HOME` of root (`sudo -H`), without the `XDG_STATE_HOME`
+of a user and with no `.up1x/store-path` into a folder of a user.
 
 ## What is installed
 

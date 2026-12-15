@@ -95,6 +95,9 @@ func TestApproveAnswersASecretOnlyAtAHiddenPrompt(t *testing.T) {
 	if strings.Contains(r.stdout+r.stderr, typed) {
 		t.Errorf("the typed secret is shown: %q %q", r.stdout, r.stderr)
 	}
+	if r.hiddenKept {
+		t.Error("the typed secret was not cleared from memory")
+	}
 	out := w.must("get", "run/"+id, "-o", "json").stdout
 	if strings.Contains(out, typed) || !strings.Contains(out, `"resolvedLength": 15`) && !strings.Contains(out, `"resolvedLength":15`) {
 		t.Errorf("the Run after the answer: %s, want the plugin to resolve 15 bytes and no value", out)

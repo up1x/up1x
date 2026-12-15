@@ -306,6 +306,8 @@ func answerKernel(ctx context.Context, tx *store.Tx, in Input, req AnswerRequest
 		}
 	default:
 		if isPrivilege(in) {
+			// req.Value is a string, as the API takes it, which Go cannot
+			// clear; the copy held can be.
 			req.Passwords.hold(req.Input, in.Spec.RunRef, secret.NewValue([]byte(req.Value)))
 		}
 		in.Status.Phase = kinds.InputSatisfied

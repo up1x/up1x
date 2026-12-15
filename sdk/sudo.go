@@ -73,10 +73,17 @@ type sudoSystem struct {
 	sudo func() (string, error)
 }
 
+// stopGrace keeps stop within the 10 seconds that the kernel waits after
+// action/cancel before it kills the plugin, which would leave a program
+// that runs as root going on: stop takes at most six times it, the two
+// looks at the processes half of it each, plus the second that the kill
+// of killAsRoot may take after its deadline.
+const stopGrace = time.Second
+
 func realSystem() sudoSystem {
 	return sudoSystem{
 		processes: processes, pollFirst: 10 * time.Millisecond, pollMax: 250 * time.Millisecond,
-		settle: 15 * time.Second, stopGrace: 2 * time.Second,
+		settle: 15 * time.Second, stopGrace: stopGrace,
 		sudo: func() (string, error) { return SystemProgram("sudo") },
 	}
 }
@@ -96,11 +103,14 @@ func realSystem() sudoSystem {
 // password the Run was not given fails it with ReasonSudoPasswordRequired,
 // and the program does not run.
 //
-// Sudo learns that the program runs from the processes under sudo. When it
-// cannot tell, as where the processes of others are hidden, it never
-// guesses: a command with Stdin fails with ReasonSudoFailed, and one
-// without runs, but its password is reported as accepted only when it
-// succeeds.
+// Sudo learns that the program runs from the processes under sudo, and
+// before it writes a password it looks there, as the program could print
+// the prompt: once the program runs, no password is sent. When it cannot
+// tell, as where the processes of others are hidden, it never guesses: it
+// holds the password until it gives up telling, then a command with Stdin
+// fails with ReasonSudoFailed, and one without runs, given the password
+// that sudo asked for, but its password is reported as accepted only when
+// it succeeds.
 //
 // In a plugin that runs as root already, the program runs without sudo,
 // with HOME, USER and PATH as sudo would set them: the home of root, root,
@@ -319,7 +329,10 @@ func (s *sudoRun) wait(ctx context.Context) (int, error) {
 			if s.state == sudoRuns || s.fail != nil {
 				continue
 			}
-			s.look(ctx)
+			if s.look(ctx); s.heldAsk() {
+				// The processes can be seen again.
+				s.answer(ctx, true)
+			}
 			every = min(2*every, s.sys.pollMax)
 			poll.Reset(every)
 		}
@@ -335,18 +348,8 @@ func (s *sudoRun) stderr(ctx context.Context, data []byte) {
 	}
 	s.quiet = time.Now()
 	s.held = append(s.held, data...)
-	for s.fail == nil {
-		before, after, ok := bytes.Cut(s.held, []byte(s.marker))
-		if !ok {
-			break
-		}
-		s.held = append(bytes.Clone(before), after...)
-		if err := s.asked(ctx); err != nil {
-			s.fail = err
-			// sudo reads the end of its input instead of a password, and
-			// ends without running the program.
-			_ = s.stdin.Close()
-		}
+	if s.answer(ctx, true); s.state == sudoRuns {
+		return
 	}
 	if s.state == sudoUnknown {
 		s.flush()
@@ -358,6 +361,42 @@ func (s *sudoRun) stderr(ctx context.Context, data []byte) {
 			s.giveUp("sudo writes more than it ever should before it runs a program")
 		}
 	}
+}
+
+// answer answers each time sudo asked for a password in what is held.
+// The marker is an argument of sudo, which the program can read and
+// print: with check, a password goes only to a sudo that is seen not to
+// run the program yet. When it is seen to run, what was held is the
+// program's output; when the processes cannot be seen, the marker is held
+// until they can, or until look gives up telling.
+func (s *sudoRun) answer(ctx context.Context, check bool) {
+	for s.fail == nil && s.state != sudoRuns {
+		before, after, ok := bytes.Cut(s.held, []byte(s.marker))
+		if !ok {
+			return
+		}
+		if check && s.state == sudoPending {
+			if s.look(ctx); s.state == sudoRuns || s.fail != nil {
+				return
+			}
+			if !s.blind.IsZero() && s.state == sudoPending {
+				return
+			}
+		}
+		s.held = append(bytes.Clone(before), after...)
+		if err := s.asked(ctx); err != nil {
+			s.fail = err
+			// sudo reads the end of its input instead of a password, and
+			// ends without running the program.
+			_ = s.stdin.Close()
+		}
+	}
+}
+
+// heldAsk reports whether sudo asked for a password in what is held and was
+// not answered yet.
+func (s *sudoRun) heldAsk() bool {
+	return s.marker != "" && bytes.Contains(s.held, []byte(s.marker))
 }
 
 // giveUp stops sudo and what it may run, and fails the Run.
@@ -419,7 +458,7 @@ func (s *sudoRun) look(ctx context.Context) {
 			s.blind = now
 		}
 		if lasts(s.blind) {
-			s.unknown("the processes of sudo cannot be seen")
+			s.unknown(ctx, "the processes of sudo cannot be seen")
 		}
 		return
 	}
@@ -429,20 +468,25 @@ func (s *sudoRun) look(ctx context.Context) {
 			s.seen[pid] = now
 		}
 		if lasts(s.seen[pid]) {
-			s.unknown("sudo runs a process that is not known to be the program")
+			s.unknown(ctx, "sudo runs a process that is not known to be the program")
 		}
 	}
 }
 
 // unknown gives up telling whether the program runs. Input is never sent
 // then, as sudo could read it as a password; without any, the end of the
-// input harms nobody.
-func (s *sudoRun) unknown(why string) {
+// input harms nobody. A password that sudo asked for and that was held
+// while the processes could not be seen is given first, as the program
+// then runs only with it.
+func (s *sudoRun) unknown(ctx context.Context, why string) {
 	if s.state != sudoPending || s.abort {
 		return
 	}
 	if s.input != "" {
 		s.giveUp(why + ", so the program cannot safely be given its input")
+		return
+	}
+	if s.answer(ctx, false); s.fail != nil {
 		return
 	}
 	s.state = sudoUnknown
@@ -644,7 +688,7 @@ func groupEnds(pgid int, d time.Duration) bool {
 // PID. It is called while sudo is still a child of the plugin, which makes
 // the group that of this Run.
 func (s *sudoRun) members(ctx context.Context) map[int]string {
-	procs, err := s.sys.processes(ctx)
+	procs, err := s.processesWithin(ctx, s.sys.stopGrace/2)
 	pid := s.cmd.Process.Pid
 	if err != nil || !slices.ContainsFunc(procs, func(p process) bool { return p.pid == pid && p.ppid == os.Getpid() }) {
 		return nil
@@ -662,11 +706,34 @@ func (s *sudoRun) members(ctx context.Context) map[int]string {
 // The id of a group is taken as long as a process is in it, so the group is
 // then the one that members were found in.
 func (s *sudoRun) sameGroup(ctx context.Context, members map[int]string) bool {
-	procs, err := s.sys.processes(ctx)
+	procs, err := s.processesWithin(ctx, s.sys.stopGrace/2)
 	return err == nil && slices.ContainsFunc(procs, func(p process) bool {
 		start, ok := members[p.pid]
 		return ok && p.start == start && p.pgid == s.cmd.Process.Pid
 	})
+}
+
+// processesWithin returns the processes as s.sys.processes lists them, or
+// an error when that takes longer than d, so that stop keeps its time
+// even where listing them is slow.
+func (s *sudoRun) processesWithin(ctx context.Context, d time.Duration) ([]process, error) {
+	ctx, cancel := context.WithTimeout(ctx, d)
+	defer cancel()
+	type listed struct {
+		procs []process
+		err   error
+	}
+	done := make(chan listed, 1)
+	go func() {
+		procs, err := s.sys.processes(ctx)
+		done <- listed{procs, err}
+	}()
+	select {
+	case l := <-done:
+		return l.procs, l.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 // killAsRoot kills the process group pgid through sudo, with the password
