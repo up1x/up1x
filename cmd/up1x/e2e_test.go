@@ -10,7 +10,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -533,6 +535,34 @@ func TestASecretValueIsSetButNeverShown(t *testing.T) {
 	}
 }
 
+// firstChangeable returns the first folder from / on the real path of dir
+// that the user owns or may write.
+func firstChangeable(t *testing.T, dir string) string {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var above []string
+	for d := dir; ; d = filepath.Dir(d) {
+		above = append(above, d)
+		if d == filepath.Dir(d) {
+			break
+		}
+	}
+	for _, d := range slices.Backward(above) {
+		info, err := os.Stat(d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if int(info.Sys().(*syscall.Stat_t).Uid) == os.Getuid() || syscall.Access(d, 2 /* W_OK */) == nil {
+			return d
+		}
+	}
+	t.Fatalf("the user can change no folder of %s", dir)
+	return ""
+}
+
 func TestDoctorSuggestsRulesForCommandsWithFixedArguments(t *testing.T) {
 	if os.Getuid() == 0 {
 		t.Skip("root needs no rules")
@@ -587,12 +617,12 @@ func TestDoctorSuggestsRulesForCommandsWithFixedArguments(t *testing.T) {
 		}
 	}
 	// What the user can change is a folder that holds the program: the
-	// folders come before the program itself.
+	// first from /, as the folders come before the program itself. Those
+	// of the temporary folder of the test may come before bin.
 	_, changed, _ := strings.Cut(rest, "# command/mine run: the user can change ")
 	changed, _, _ = strings.Cut(changed, ",")
-	bin := filepath.Join(home, "bin")
-	if rel, err := filepath.Rel(changed, bin); !filepath.IsAbs(changed) || err != nil || rel == ".." || strings.HasPrefix(rel, "../") {
-		t.Errorf("command/mine: the user can change %q, want %s or a folder above it", changed, bin)
+	if want := firstChangeable(t, filepath.Join(home, "bin")); changed != want {
+		t.Errorf("command/mine: the user can change %q, want %s", changed, want)
 	}
 	// The Commands raise their privileges at host/local, which local in
 	// sudo.nopasswd names too.
