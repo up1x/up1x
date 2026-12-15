@@ -3,6 +3,8 @@ package sdk
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -74,6 +76,53 @@ func TestSystemProgramsAreOnlyThoseRootAloneCanChange(t *testing.T) {
 	}
 }
 
+func TestADotDotInALinkIsTakenAfterTheLinkBeforeIt(t *testing.T) {
+	// hop leads into a folder that the check refuses, and a .. after it
+	// stays there, whatever the text of the path says; via leads into one
+	// it accepts. The paths are joined by hand, as filepath.Join would
+	// take the .. away.
+	base := t.TempDir()
+	for _, d := range []string{"evil/inner", "good/inner"} {
+		if err := os.MkdirAll(filepath.Join(base, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, f := range []string{"prog", "evil/prog", "good/prog"} {
+		if err := os.WriteFile(filepath.Join(base, f), []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for link, target := range map[string]string{
+		"hop": "evil/inner", "via": "good/inner",
+		"entry": "hop/../prog", "fine": "via/../prog", "abs": base + "/hop/../prog",
+	} {
+		if err := os.Symlink(target, filepath.Join(base, link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	refuseEvil := func(p string, _ fs.FileInfo) error {
+		if strings.Contains(p, "evil") {
+			return errors.New(p + " is refused")
+		}
+		return nil
+	}
+	for _, name := range []string{"entry", "abs"} {
+		if got, _, err := resolveRootOnly(filepath.Join(base, name), refuseEvil); err == nil {
+			t.Errorf("%s resolves to %s, want the refused folder of hop", name, got)
+		}
+	}
+	want, err := filepath.EvalSymlinks(filepath.Join(base, "fine"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _, err := resolveRootOnly(filepath.Join(base, "fine"), refuseEvil); err != nil || got != want || !strings.HasSuffix(got, "/good/prog") {
+		t.Errorf("fine resolves to %s, %v; want %s", got, err, want)
+	}
+	if _, _, err := resolveRootOnly(base+"/prog/..", refuseEvil); err == nil {
+		t.Error("a .. after a file resolves")
+	}
+}
+
 func TestRootProgramsGetTheEnvironmentOfRoot(t *testing.T) {
 	env := map[string]string{}
 	for _, kv := range rootEnv() {
@@ -91,10 +140,7 @@ func TestRootProgramsGetTheEnvironmentOfRoot(t *testing.T) {
 	}
 	all := strings.Fields(SystemDirs)
 	for i, d := range path {
-		resolved, err := filepath.EvalSymlinks(d)
-		if err == nil {
-			err = rootFolders(resolved)
-		}
+		_, _, err := resolveRootOnly(d, rootOwned)
 		if err != nil || !slices.Contains(all, d) || i > 0 && slices.Index(all, d) < slices.Index(all, path[i-1]) {
 			t.Errorf("PATH %s has %s: %v", env["PATH"], d, err)
 		}
@@ -173,5 +219,57 @@ func TestRootLooksForProgramsOnlyWhereRootAloneCanChangeThem(t *testing.T) {
 	}
 	if got, err := lookSystem(name); err == nil {
 		t.Errorf("lookSystem(%s) = %s with only copies others can change, want an error", name, got)
+	} else if !strings.Contains(err.Error(), mine+" belongs to user 65534") || !strings.Contains(err.Error(), theirs+" belongs to user 65534") {
+		t.Errorf("lookSystem(%s) = %v, want it to name each copy passed over and why", name, err)
+	}
+}
+
+func TestRootFollowsLinksAsTheSystemDoesBeforeTrustingThem(t *testing.T) {
+	if os.Geteuid() != 0 || os.Getenv("UP1X_TEST_ROOT") == "" {
+		t.Skip("needs root in the container of make test-root")
+	}
+	// A folder of another user, under /tmp, holds a program; one of root
+	// of the same name is where the text of the path leads.
+	evil := filepath.Join(t.TempDir(), "evil")
+	if err := os.MkdirAll(filepath.Join(evil, "inner"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chown(evil, 65534, 65534); err != nil {
+		t.Fatal(err)
+	}
+	n := itoa(os.Getpid() % 10)
+	at := func(name string) string { return filepath.Join("/usr/local/sbin", "up1x-"+name+"-"+n) }
+	files := map[string]string{at("real"): "", filepath.Join(evil, "up1x-real-"+n): ""}
+	links := map[string]string{
+		at("hop"): filepath.Join(evil, "inner"),
+		// The .. follows hop into the folder of the other user.
+		at("dotdot"): "up1x-hop-" + n + "/../up1x-real-" + n,
+		at("theirs"): "up1x-real-" + n,
+	}
+	for p := range files {
+		if err := os.WriteFile(p, []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Remove(p) })
+	}
+	for p, target := range links {
+		if err := os.Symlink(target, p); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Remove(p) })
+	}
+	// A link that another user owns, as in a folder with the sticky bit.
+	if err := os.Lchown(at("theirs"), 65534, 65534); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := lookSystem("up1x-real-" + n); err != nil || got != at("real") {
+		t.Errorf("lookSystem of a program of root = %s, %v", got, err)
+	}
+	for _, name := range []string{"dotdot", "theirs"} {
+		if got, err := lookSystem("up1x-" + name + "-" + n); err == nil {
+			t.Errorf("lookSystem through the link %s = %s, want an error", name, got)
+		} else if !strings.Contains(err.Error(), "belongs to user 65534") {
+			t.Errorf("lookSystem through the link %s: %v, want it to say who owns what it passed over", name, err)
+		}
 	}
 }
