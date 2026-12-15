@@ -25,6 +25,7 @@ spec:
         properties:
           found: { type: boolean, description: Whether a blob is kept under the key. }
           value: { type: string, description: The blob kept under the key. }
+          version: { type: string, description: The version of the blob kept under the key. }
       traits: { effect: read, reversibility: reversible, idempotent: true, dryRun: true, privilege: user }
     - name: put
       description: Keeps a blob under a key, in place of the one kept there.
@@ -34,6 +35,12 @@ spec:
         properties:
           key: { type: string, description: The key of the blob. }
           value: { type: string, description: The blob. }
+          ifVersion: { type: string, description: The version that the blob kept under the key must have. }
+      outputs:
+        type: object
+        required: [version]
+        properties:
+          version: { type: string, description: The version of the blob now kept. }
       traits: { effect: write, reversibility: irreversible, idempotent: true, privilege: user }
     - name: delete
       description: Removes the blob kept under a key.
@@ -42,6 +49,7 @@ spec:
         required: [key]
         properties:
           key: { type: string, description: The key of the blob. }
+          ifVersion: { type: string, description: The version that the blob kept under the key must have. }
       traits: { effect: write, reversibility: irreversible, idempotent: true, privilege: user }
     - name: lock
       description: Takes the lock of a key for a holder, unless another holder has it.
@@ -58,13 +66,15 @@ spec:
         properties:
           acquired: { type: boolean, description: Whether the holder has the lock. }
           holder: { type: string, description: Who has the lock. }
+          token: { type: integer, minimum: 1, description: "The fencing token of the lock, when the holder has it." }
       traits: { effect: write, reversibility: reversible, idempotent: true, privilege: user }
     - name: unlock
       description: Gives back the lock of a key that the holder has.
       inputs:
         type: object
-        required: [key, holder]
+        required: [key, holder, token]
         properties:
           key: { type: string, description: The key of the lock. }
           holder: { type: string, description: Who gives the lock back. }
+          token: { type: integer, description: The fencing token that lock gave. }
       traits: { effect: write, reversibility: reversible, idempotent: true, privilege: user }

@@ -58,7 +58,9 @@ func (k *Kind) Implementation(iface *Kind) *Implementation {
 // its status, as the Interface shapes them: each output of the Interface
 // that the map of the kind sets, from its expression over self, and each
 // other output of the Interface that self has under the same name. Outputs
-// that the Interface does not have are left out.
+// that the Interface does not have are left out, and so is an optional one
+// whose expression reads a key that self lacks. The outputs must fit the
+// status schema of the Interface.
 func (im *Implementation) Outputs(self map[string]any) (map[string]any, error) {
 	own := map[string]any{}
 	if status, ok := self["status"].(map[string]any); ok {
@@ -67,9 +69,14 @@ func (im *Implementation) Outputs(self map[string]any) (map[string]any, error) {
 		}
 	}
 	out := map[string]any{}
-	for _, name := range root(im.Interface.StatusOutputs).Properties() {
+	outputs := root(im.Interface.StatusOutputs)
+	for _, name := range outputs.Properties() {
 		if prg, ok := im.maps[name]; ok {
 			v, err := prg.Eval(map[string]any{"self": self})
+			if expr.IsNoSuchKey(err) && !slices.Contains(outputs.Required(), name) {
+				// An optional output whose source the object lacks is left out.
+				continue
+			}
 			if err != nil {
 				return nil, fmt.Errorf("output %s of Interface %s: %w", name, im.Interface.APIVersion(), err)
 			}
@@ -78,6 +85,11 @@ func (im *Implementation) Outputs(self map[string]any) (map[string]any, error) {
 		}
 		if v, ok := own[name]; ok {
 			out[name] = v
+		}
+	}
+	if im.Interface.StatusOutputs != nil {
+		if err := im.Interface.StatusOutputs.Validate(out); err != nil {
+			return nil, fmt.Errorf("outputs of Interface %s: %w", im.Interface.APIVersion(), err)
 		}
 	}
 	return out, nil

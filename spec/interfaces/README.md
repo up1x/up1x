@@ -28,9 +28,17 @@ Secrets that the spec of that Connection refers to, one step and no
 further ([`../secrets.md`](../secrets.md)).
 
 - **Outputs.** `endpoint`, required: where the service is reached, such
-  as the base URL of an API. `auth`, optional: `{secret, key}`, the key of
-  a Secret that holds the credential. How the credential is sent is up to
-  the kind.
+  as the base URL of an API. `auth`, optional: how the credential is sent
+  and where it is kept, `{type, secret, key, name}`:
+  - `type`: `bearer`, `basic`, `header`, `query` or `pathSegment`;
+  - `secret` and `key`: the Secret and its key that hold the credential.
+    For `basic` the key holds `user:password`;
+  - `name`: the name of the header for `header`, and of the query
+    parameter for `query`; required for those two, and absent for the
+    others.
+
+  An optional output that the map of a kind reads from a field the object
+  lacks is left out; the outputs must fit the schema of the Interface.
 - **Actions.** None: the kind may have its own.
 
 ## notify.up1x.dev/v1
@@ -73,24 +81,33 @@ An object of a kind that implements it keeps the state of a tool that has
 no place for it: blobs under keys, and locks of keys. The value of a blob
 is text; a binary blob is written in base64 by its user.
 
-- **Status.** The Interface requires no output. An object is ready once
-  its condition `Ready` is `True`.
+- **Status.** The Interface requires no output.
+- **Versions.** Each blob kept has a `version`, an opaque string that
+  changes whenever the blob does. `put` and `delete` take an optional
+  `ifVersion`: given, the blob kept under the key must have that version,
+  or the Run fails with the reason `Conflict` and nothing is written;
+  not given, the action writes whatever is kept.
 - **Action `get`.** Inputs: `key`, required. Outputs: `found`, required,
-  and `value`, when a blob is kept under the key. Traits: `effect: read`,
-  `reversibility: reversible`, `idempotent: true`, `dryRun: true`,
-  `privilege: user`.
-- **Action `put`.** Inputs: `key` and `value`, both required. It keeps
-  the blob in place of the one kept under the key.
-- **Action `delete`.** Inputs: `key`, required. It removes the blob.
+  and `value` and `version` when a blob is kept under the key.
+- **Action `put`.** Inputs: `key` and `value`, both required, and
+  `ifVersion`. It keeps the blob in place of the one kept under the key.
+  Output, required: `version`, that of the blob now kept.
+- **Action `delete`.** Inputs: `key`, required, and `ifVersion`. It
+  removes the blob.
 - **Action `lock`.** Inputs: `key` and `holder`, both required, and
   `ttlSeconds`, how long the lock is held unless it is given back first.
-  Outputs: `acquired`, required, whether the holder has the lock, and
-  `holder`, who has it. Taking a lock the holder already has acquires it
-  again.
-- **Action `unlock`.** Inputs: `key` and `holder`, both required. It
-  gives back the lock that the holder has.
+  Outputs: `acquired`, required, whether the holder has the lock;
+  `holder`, who has it; and `token` when the holder has it. Taking a lock
+  the holder already has acquires it again.
+- **Fencing.** The `token` of a key grows each time a holder acquires its
+  lock, and never goes back. A tool that the holder writes to through the
+  lock may refuse a token lower than the highest it has seen.
+- **Action `unlock`.** Inputs, all required: `key`, `holder`, and the
+  `token` that `lock` gave. It gives back the lock that the holder has
+  with that token.
 
-The traits of `put` and `delete` are `effect: write`,
-`reversibility: irreversible`, `idempotent: true`, `privilege: user`;
-those of `lock` and `unlock` are the same, with
-`reversibility: reversible`.
+The traits of `get` are `effect: read`, `reversibility: reversible`,
+`idempotent: true`, `dryRun: true`, `privilege: user`; those of `put` and
+`delete` are `effect: write`, `reversibility: irreversible`,
+`idempotent: true`, `privilege: user`; those of `lock` and `unlock` are
+the same, with `reversibility: reversible`.
