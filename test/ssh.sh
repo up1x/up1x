@@ -30,9 +30,11 @@ password=up1x-ssh-pass-3317
 #             it may change /usr/local/bin/sudo, which notes who ran it in
 #             /tmp/notes/fake-local-sudo and then runs the real one; it
 #             may write /opt/srvrc, where the link /usr/local/sbin/sudo
-#             leads, and /run/wrappers/bin, which holds a doas: they note
-#             who ran them in /tmp/notes/fake-link-sudo and
-#             /tmp/notes/fake-dir-doas and then run the real ones
+#             leads, and owns /run/wrappers/bin, mode 0555, which holds a
+#             sudo and a doas: they note who ran them in
+#             /tmp/notes/fake-link-sudo, fake-dir-sudo and fake-dir-doas
+#             and then run the real ones. /usr/local/bin/doas, of root,
+#             notes in /tmp/notes/root-doas and runs the real one.
 # The fake sudo and doas note who ran them in /tmp/notes, where tester
 # may remove what other users wrote, as it has no sticky bit.
 mkdir -m 777 /tmp/notes
@@ -85,9 +87,12 @@ chmod 755 /usr/local/bin/sudo
 chown srvrc /usr/local/bin/sudo
 mkdir -p /opt/srvrc /run/wrappers/bin
 printf '#!/bin/sh\n/usr/bin/id -un >>/tmp/notes/fake-link-sudo\nexec /usr/bin/sudo "$@"\n' >/opt/srvrc/sudo
+printf '#!/bin/sh\n/usr/bin/id -un >>/tmp/notes/fake-dir-sudo\nexec /usr/bin/sudo "$@"\n' >/run/wrappers/bin/sudo
 printf '#!/bin/sh\n/usr/bin/id -un >>/tmp/notes/fake-dir-doas\nexec /usr/bin/doas "$@"\n' >/run/wrappers/bin/doas
-chmod 755 /opt/srvrc/sudo /run/wrappers/bin/doas
+printf '#!/bin/sh\n/usr/bin/id -un >>/tmp/notes/root-doas\nexec /usr/bin/doas "$@"\n' >/usr/local/bin/doas
+chmod 755 /opt/srvrc/sudo /run/wrappers/bin/sudo /run/wrappers/bin/doas /usr/local/bin/doas
 chown srvrc /opt/srvrc /run/wrappers/bin
+chmod 555 /run/wrappers/bin
 ln -s /opt/srvrc/sudo /usr/local/sbin/sudo
 echo "srv:$password" | chpasswd
 echo "srvnp:$password" | chpasswd

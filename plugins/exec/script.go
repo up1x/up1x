@@ -53,26 +53,23 @@ const scriptClean = "unset -f printf command read [\n"
 // a program in toolDirs, and refuses a login shell that is not a POSIX
 // shell, as sshd names it in SHELL.
 //
-// tool passes over a program that could be changed by the account, as a
-// Run with privilege user could have put it there, or, when the account
-// is root, by anyone but root. safe follows the path one name at a time
-// from /, as the system does, and checks every folder on the way, every
-// symbolic link, which ls reads, and what it leads to, and the file; a ..
-// leads to the folder above the real path reached so far. The account
-// must not be able to write any folder or the file, as test says, which
-// also counts access control lists; a link lies in such a folder. An
-// account that may write / is root, which test says may write anything:
-// then ls -ldn, from a fixed folder and checked the same way, must say
-// that root owns each, and that the group and others may not write it,
-// except a folder with the sticky bit, with no access control list (+);
-// what cannot be read so is refused. The ls is run with no variables of
-// the account that change what it prints. tool prints the path it checked,
-// which keeps the name, as busybox reads it.
+// tool passes over a program that anyone but root could change: the
+// account itself, as a Run with privilege user could have put it there,
+// or another user. safe follows the path one name at a time from /, as
+// the system does, and checks every folder on the way, every symbolic
+// link, which ls reads, and what it leads to, and the file; a .. leads to
+// the folder above the real path reached so far. ls -ldn, from a fixed
+// folder and checked the same way, must say of each that root owns it,
+// that the group and others may not write it, except a folder with the
+// sticky bit, and that it has no access control list (+); what cannot be
+// read so is refused. Who may write it now is not enough: an owner may
+// change the mode back. The ls is run with no variables of the account
+// that change what it prints. tool prints the path it checked, which keeps
+// the name, as busybox reads it.
 const scriptCheck = scriptClean + `n=$1; shift
-nw() { [ ! -w "$1" ]; }
+own() { [ "$1" = 0 ]; }
 tool() {
-R= X=
-[ -w / ] && R=1
+X=
 for X in /bin/ls /usr/bin/ls ''; do [ -f "$X" ] && [ -x "$X" ] && break; done
 [ -n "$X" ] && safe "$X" || X=
 for d in ` + toolDirs + `; do
@@ -82,11 +79,11 @@ return 1
 }
 lsn() { (unset CLICOLOR CLICOLOR_FORCE LS_COLORS; LC_ALL=C QUOTING_STYLE=literal TIME_STYLE=locale exec "$X" -ldn -- "$1") 2>/dev/null; }
 ok() {
-if [ -z "$R" ]; then [ "$2" = l ] || nw "$1"; return; fi
 L=$(lsn "$1") || return 1
-set -f; set -- "$2" $L; set +f
-[ "$4" = 0 ] || return 1
-case $1:$2 in
+P=$1 K=$2
+set -f; set -- $L; set +f
+own "$3" "$P" || return 1
+case $K:$1 in
 l:l*|d:d????????[tT]|d:d????????[tT][.@]|d:d????-??-?|d:d????-??-?[.@]|f:-????-??-?|f:-????-??-?[.@]) ;;
 *) return 1;;
 esac

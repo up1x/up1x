@@ -59,10 +59,10 @@ s=
 while IFS= read -r l; do
 	case $l in "for d in "*)
 		if [ -e "$d/dirs" ]; then l="for d in $(cat "$d/dirs"); do"; else l="for d in $d/sys ${l#for d in }"; fi ;;
-	"nw() {"*)
-		# This folder and those above it belong to the user of the test,
-		# who may write them.
-		l="nw() { case $(cd -P "$d" && pwd -P)/ in \"\$1\"/*) ;; *) [ ! -w \"\$1\" ];; esac; }" ;;
+	"own() {"*)
+		# The user of the test stands for root where it may not write
+		# now, and in this folder and those above it, which it may.
+		l="own() { [ \"\$1\" = 0 ] || { [ \"\$1\" = $(/usr/bin/id -u) ] && { [ ! -w \"\$2\" ] || case $(cd -P "$d" && pwd -P)/ in \"\$2\"/*) true;; *) false;; esac; }; }; }" ;;
 	esac
 	s=$s$l'
 '

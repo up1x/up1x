@@ -201,15 +201,19 @@ func TestSSHLoginShellThatIsNotPOSIXRunsNothing(t *testing.T) {
 // becomeNotes are the files where the sudo and doas that test/ssh.sh
 // plants note who ran them: in the PATH of srvrc; in /usr/local/bin, which
 // srvrc may change; through a link in /usr/local/sbin into a folder that
-// srvrc may write; and in /run/wrappers/bin, which srvrc may write. All but
-// the first run the real one then.
-var becomeNotes = []string{"/tmp/notes/fake-become", "/tmp/notes/fake-local-sudo", "/tmp/notes/fake-link-sudo", "/tmp/notes/fake-dir-doas"}
+// srvrc may write; and in /run/wrappers/bin, which srvrc owns with mode
+// 0555, and so may make writable again. All but the first run the real one
+// then.
+var becomeNotes = []string{"/tmp/notes/fake-become", "/tmp/notes/fake-local-sudo", "/tmp/notes/fake-link-sudo", "/tmp/notes/fake-dir-sudo", "/tmp/notes/fake-dir-doas"}
+
+// rootDoas is where the doas of root in /usr/local/bin notes who ran it.
+const rootDoas = "/tmp/notes/root-doas"
 
 // removeNotes removes becomeNotes, so that what a test reads was noted by
 // its own Runs.
 func removeNotes(t *testing.T) {
 	t.Helper()
-	for _, f := range becomeNotes {
+	for _, f := range append(becomeNotes, rootDoas) {
 		if err := os.Remove(f); err != nil && !os.IsNotExist(err) {
 			t.Fatal(err)
 		}
@@ -240,19 +244,15 @@ func TestSSHBecomeIsNotLookedForInThePATHOfTheAccount(t *testing.T) {
 	if o := k.sshRoot(on("srvrc", "localhost", map[string]any{"method": "doas", "nopasswd": true}), "sh", "-c", `id -u; echo "$DOAS_USER"`); o.err != nil || o.logs["stdout"] != "0\nsrvrc\n" {
 		t.Errorf("exec-root with doas = %v, logs %v", o.err, o.logs)
 	}
-	wantNoNotes(t)
-	// srv and srvnp may change none of them, so they take the first: the
-	// notes are written when a planted one runs.
-	if o := k.sshRoot(on("srv", "localhost", map[string]any{"password": map[string]any{"secret": "s", "key": "value"}}), "id", "-u"); o.err != nil || o.logs["stdout"] != "0\n" {
+	// srv may change none of them, yet only root may, so it takes none
+	// either.
+	if o := k.sshRoot(on("srv", "localhost", map[string]any{"password": map[string]any{"secret": "s", "key": "value"}}), "sh", "-c", `id -u; echo "$SUDO_USER"`); o.err != nil || o.logs["stdout"] != "0\nsrv\n" {
 		t.Errorf("exec-root of srv = %v, logs %v", o.err, o.logs)
 	}
-	if o := k.sshRoot(on("srvnp", "localhost", map[string]any{"method": "doas", "nopasswd": true}), "id", "-u"); o.err != nil || o.logs["stdout"] != "0\n" {
-		t.Errorf("exec-root of srvnp with doas = %v, logs %v", o.err, o.logs)
-	}
-	for f, who := range map[string]string{"/tmp/notes/fake-link-sudo": "srv", "/tmp/notes/fake-dir-doas": "srvnp"} {
-		if b, err := os.ReadFile(f); err != nil || strings.TrimSpace(string(b)) != who {
-			t.Errorf("%s = %q, %v; want %s", f, b, err, who)
-		}
+	wantNoNotes(t)
+	// The doas of root in /usr/local/bin is taken, and notes it.
+	if b, err := os.ReadFile(rootDoas); err != nil || strings.TrimSpace(string(b)) != "srvrc" {
+		t.Errorf("%s = %q, %v; want srvrc, who took the doas of root", rootDoas, b, err)
 	}
 }
 

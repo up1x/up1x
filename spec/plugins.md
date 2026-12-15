@@ -218,15 +218,18 @@ of the connection:
    folders of [Running a program as root](#running-a-program-as-root),
    never in the `PATH` of the account. It follows the path one name at a
    time from `/`, reading each symbolic link with `ls`, as the system
-   opens it, and passes over a program when the account may write the
-   file, a folder on the way or one where a link leads; a link counts by
-   its folder. Then it tries the next folder. An account that may write
-   `/`, root, may write anything as `test -w` tells it: then `ls -ldn`, from
-   `/bin` or `/usr/bin` and checked the same way, must say that root owns
-   the file, each folder and each link, that neither group nor others may
-   write a file or folder, except a folder with the sticky bit, and that
-   none has an access control list (`+`). What `ls` cannot tell so is
-   passed over. The path of the folder, not where it leads, is run. Only once the prompt
+   opens it, and takes a program only when `ls -ldn`, from `/bin` or
+   `/usr/bin` and checked the same way, says that root owns the file,
+   each folder on the way and each link, that neither group nor others
+   may write a file or folder, except a folder with the sticky bit, and
+   that none has an access control list (`+`). Otherwise it tries the
+   next folder; what `ls` cannot tell so is passed over. That the account
+   cannot write a file now is not enough, as its owner may change the
+   mode back, as with a `/usr/local/bin` that Homebrew gave to the user
+   on macOS. Unlike up1x on its own machine, which lets an entry of an
+   access control list that only denies be, the code refuses every list,
+   as no portable tool tells which entries deny. The path of the folder,
+   not where it leads, is run. Only once the prompt
    comes on the standard error of the connection, before the code asks for
    the variables, does it ask the kernel for the password and write it to
    the standard input. `doas` cannot read a password there, so it is used
