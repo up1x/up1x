@@ -8,7 +8,7 @@ GOLANGCI_LINT := go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$
 GOVULNCHECK := go run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION)
 
 # Directory of every Go module in the repository.
-MODULES := . sdk plugins/exec
+MODULES := . sdk plugins/exec plugins/http
 
 # each runs a command in every module directory and stops at the first
 # failure.

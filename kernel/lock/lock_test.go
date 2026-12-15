@@ -117,8 +117,14 @@ func TestComputeRecordsPackagesAndDefinitions(t *testing.T) {
 	}
 	// The Interfaces of the kernel are locked too, by the digest of their
 	// spec, without a Package.
-	if len(l.Interfaces) != 1 || l.Interfaces[0].Name != "secretsources.secretsource.up1x.dev" || !strings.HasPrefix(l.Interfaces[0].Schema, "sha256:") {
-		t.Errorf("Interfaces = %+v", l.Interfaces)
+	want := []string{"connections.connection.up1x.dev", "notifiers.notify.up1x.dev", "secretsources.secretsource.up1x.dev", "statestores.statestore.up1x.dev"}
+	if len(l.Interfaces) != len(want) {
+		t.Fatalf("Interfaces = %+v, want %v", l.Interfaces, want)
+	}
+	for i, d := range l.Interfaces {
+		if d.Name != want[i] || !strings.HasPrefix(d.Schema, "sha256:") {
+			t.Errorf("Interface %d = %+v, want %s with a digest", i, d, want[i])
+		}
 	}
 }
 

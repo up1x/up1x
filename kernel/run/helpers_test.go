@@ -16,16 +16,12 @@ import (
 // a kind TelegramChannel that implements the Interface notify.up1x.dev/v1.
 func files(t *testing.T) map[string]string {
 	t.Helper()
-	iface, err := os.ReadFile("../../spec/examples/definition-interface.json")
-	if err != nil {
-		t.Fatal(err)
-	}
 	impl, err := os.ReadFile("../../spec/examples/definition-implementor.json")
 	if err != nil {
 		t.Fatal(err)
 	}
 	return map[string]string{
-		"up1x.yaml": "up1x: 1\nproject: { name: shop }\npackages: [./pkgs/web, ./pkgs/notify, ./pkgs/telegram]\n",
+		"up1x.yaml": "up1x: 1\nproject: { name: shop }\npackages: [./pkgs/web, ./pkgs/telegram]\n",
 		"pkgs/web/up1x-package.yaml": "package: { name: web, version: 1.0.0 }\n" +
 			"plugin: { type: exec, entry: bin/plugin, protocol: \"1\", roles: { kinds: [Service, Database], actions: true } }\n" +
 			"definitions: [\"defs/*.yaml\"]\n",
@@ -72,8 +68,6 @@ spec:
         spec: { type: object, properties: { size: { type: integer } } }
         status: { type: object, properties: { host: { type: string } } }
 `,
-		"pkgs/notify/up1x-package.yaml":   "package: { name: notify, version: 1.0.0 }\ndefinitions: [\"defs/*.yaml\"]\n",
-		"pkgs/notify/defs/notifier.yaml":  string(iface),
 		"pkgs/telegram/up1x-package.yaml": "package: { name: telegram, version: 1.0.0 }\nplugin: { type: exec, entry: bin/plugin, protocol: \"1\", roles: { kinds: [TelegramChannel], actions: true } }\ndefinitions: [\"defs/*.yaml\"]\n",
 		"pkgs/telegram/bin/plugin":        "#!/bin/sh\n",
 		"pkgs/telegram/defs/channel.yaml": string(impl),

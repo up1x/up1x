@@ -1,11 +1,11 @@
 {
   "apiVersion": "up1x.dev/v1alpha1",
   "kind": "Definition",
-  "metadata": {"name": "notifiers.notify.up1x.dev"},
+  "metadata": {"name": "pagers.pager.example.com"},
   "spec": {
     "abstract": true,
-    "group": "notify.up1x.dev",
-    "names": {"kind": "Notifier", "plural": "notifiers"},
+    "group": "pager.example.com",
+    "names": {"kind": "Pager", "plural": "pagers"},
     "versions": [{"name": "v1", "served": true, "storage": true, "schema": {"status": {"required": ["ready"], "properties": {"ready": {"type": "boolean"}}}}}],
     "actions": [
       {

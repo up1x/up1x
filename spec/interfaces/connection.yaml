@@ -1,0 +1,30 @@
+apiVersion: up1x.dev/v1alpha1
+kind: Definition
+metadata: { name: connections.connection.up1x.dev }
+spec:
+  abstract: true
+  group: connection.up1x.dev
+  names: { kind: Connection, plural: connections, singular: connection }
+  versions:
+    - name: v1
+      served: true
+      storage: true
+      schema:
+        status:
+          type: object
+          required: [endpoint]
+          properties:
+            endpoint: { type: string, description: "Where the service is reached, such as the base URL of an API." }
+            auth:
+              type: object
+              description: How the credential of the service is sent, and the key of the Secret that holds it.
+              required: [type, secret, key]
+              additionalProperties: false
+              properties:
+                type: { enum: [bearer, basic, header, query, pathSegment], description: How the credential is sent. }
+                secret: { type: string, x-up1x-ref: { kind: up1x.dev/Secret }, description: The name of the Secret. }
+                key: { type: string, description: The key of the Secret. }
+                name: { type: string, minLength: 1, description: The name of the header or of the query parameter. }
+              if: { properties: { type: { enum: [header, query] } } }
+              then: { required: [name] }
+              else: { not: { required: [name] } }

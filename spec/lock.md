@@ -14,7 +14,13 @@ The file is YAML in the subset of [`yaml.md`](yaml.md), described by
 schemaVersion: 1
 policies: sha256:<hex>
 interfaces:
+  - name: connections.connection.up1x.dev
+    schema: sha256:<hex>
+  - name: notifiers.notify.up1x.dev
+    schema: sha256:<hex>
   - name: secretsources.secretsource.up1x.dev
+    schema: sha256:<hex>
+  - name: statestores.statestore.up1x.dev
     schema: sha256:<hex>
 packages:
   - name: exec

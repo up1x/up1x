@@ -29,6 +29,14 @@ const CostLimit = 1_000_000
 // ErrCostLimit reports an expression whose evaluation went over CostLimit.
 var ErrCostLimit = errors.New("expression is too costly: it went over the cost limit")
 
+// IsNoSuchKey reports whether err, from Eval, is that of an expression
+// that reads a key of a map that the map does not have.
+func IsNoSuchKey(err error) bool {
+	// shortcut: cel-go does not export its error of a missing key, so its
+	// message is matched; use the type once cel-go exports it.
+	return err != nil && strings.HasPrefix(err.Error(), "no such key: ")
+}
+
 // Options configure an environment.
 type Options struct {
 	// Now returns the time that now() gives. It is time.Now when nil.

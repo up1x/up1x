@@ -871,11 +871,11 @@ func TestALockedApplyRefusesAChangedInterfaceOfTheKernel(t *testing.T) {
 	e.trust()
 	e.apply(apply.WorkspaceRequest{})
 	old := e.lockFile()
-	i := strings.Index(old, "interfaces:\n  - name: secretsources.secretsource.up1x.dev\n    schema: sha256:")
+	i := strings.Index(old, "  - name: secretsources.secretsource.up1x.dev\n    schema: sha256:")
 	if i < 0 {
 		t.Fatalf("the lock lacks the Interface of the kernel:\n%s", old)
 	}
-	at := i + len("interfaces:\n  - name: secretsources.secretsource.up1x.dev\n    schema: sha256:")
+	at := i + len("  - name: secretsources.secretsource.up1x.dev\n    schema: sha256:")
 	e.write(lock.File, old[:at]+strings.Repeat("0", 64)+old[at+64:])
 	// The owner trusted that lock, as the older up1x wrote it.
 	rec, ok, err := e.cfg.Lookup(e.ws.Dir)

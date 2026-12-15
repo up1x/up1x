@@ -94,11 +94,14 @@ its line and column, all at once.
   group belongs to one Package, and a kind is declared once in it. The
   group `up1x.dev` belongs to the kernel, and so does the group of each
   Interface the kernel brings ([`interfaces/`](interfaces/)): a Package
-  implements one of them and never declares it, not even from an
-  official source. Other groups that end in `.up1x.dev` are reserved for
-  the official Packages; a local Package under one of the official
-  sources of the user configuration may use them, and every command then
-  warns of the development mode.
+  implements one of them without a dependency on any Package, and never
+  declares it, not even from an official source. The kinds of those
+  Interfaces, such as `Connection`, `Notifier`, `SecretSource` and
+  `StateStore`, are installed in every Project, so a kind of a Package of
+  the same name is written `<group>/<Kind>`. Other groups that end in
+  `.up1x.dev` are reserved for the official Packages; a local Package
+  under one of the official sources of the user configuration may use
+  them, and every command then warns of the development mode.
 - **Definitions.** `group` is a DNS-1123 subdomain, `names.kind` is
   PascalCase, and `names.plural`, `names.singular` and each of
   `names.shortNames` are DNS-1123 labels. The name of a Definition is

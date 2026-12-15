@@ -17,13 +17,9 @@ import (
 
 // base holds the Packages of the tests: web with Service and Database,
 // shop with a Composition Site whose children are a Service and a Database,
-// and an Interface notify with its implementor TelegramChannel.
+// and TelegramChannel, which implements the Interface notify of the kernel.
 func base(t *testing.T) map[string]string {
 	t.Helper()
-	iface, err := os.ReadFile("../../spec/examples/definition-interface.json")
-	if err != nil {
-		t.Fatal(err)
-	}
 	impl, err := os.ReadFile("../../spec/examples/definition-implementor.json")
 	if err != nil {
 		t.Fatal(err)
@@ -109,8 +105,6 @@ spec:
     - id: web
       template: { apiVersion: web.example.com/v1, kind: Service, spec: { image: "${self.spec.image}", host: "${db.status.outputs.host}" } }
 `,
-		"pkgs/notify/up1x-package.yaml":   "package: { name: notify, version: 1.0.0 }\ndefinitions: [\"defs/*.yaml\"]\n",
-		"pkgs/notify/defs/notifier.yaml":  string(iface),
 		"pkgs/telegram/up1x-package.yaml": "package: { name: telegram, version: 1.0.0 }\nplugin: { type: exec, entry: bin/plugin, protocol: \"1\", roles: { kinds: [TelegramChannel], actions: true } }\ndefinitions: [\"defs/*.yaml\"]\n",
 		"pkgs/telegram/bin/plugin":        "#!/bin/sh\n",
 		"pkgs/telegram/defs/channel.yaml": string(impl),
@@ -134,7 +128,7 @@ func load(t *testing.T, root string, more map[string]string) (*env, error) {
 	if p, rest, ok := strings.Cut(root, "\n"); ok && strings.HasPrefix(p, "project:") {
 		project, root = p+"\n", rest
 	}
-	files["up1x.yaml"] = "up1x: 1\n" + project + "packages: [./pkgs/web, ./pkgs/shop, ./pkgs/notify, ./pkgs/telegram]\ninclude: [\"policy-*.yaml\", \"ops/*.yaml\"]\n" + root
+	files["up1x.yaml"] = "up1x: 1\n" + project + "packages: [./pkgs/web, ./pkgs/shop, ./pkgs/telegram]\ninclude: [\"policy-*.yaml\", \"ops/*.yaml\"]\n" + root
 	maps.Copy(files, more)
 	ws := kerneltest.Install(t, files)
 	objs := kerneltest.NewObjects(ws.Catalog)
