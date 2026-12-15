@@ -20,18 +20,18 @@ import (
 // it handled before, so a kernel that restarts misses no change it kept;
 // events are built from the object as it stands when the change is handled,
 // so a condition that passed quickly may be left out, never the last one.
-// A failed read or write is logged to log and tried again after a backoff.
+// A failed read or write, or an end of the changes while st is open, is
+// logged to log and tried again after a backoff.
 // now gives the time of the events.
-func Record(ctx context.Context, st *store.Store, now func() time.Time, log *slog.Logger) error {
+func Record(ctx context.Context, st *store.Store, now func() time.Time, log *slog.Logger) {
 	wait := retryFirst
 	for {
 		handled, err := recordFromLast(ctx, st, now)
 		if ctx.Err() != nil || st.Closed() {
-			return nil
+			return
 		}
 		if err == nil {
-			// The changes ended without an error: nothing more follows.
-			return nil
+			err = errors.New("the changes of the store ended")
 		}
 		if handled {
 			wait = retryFirst
@@ -39,7 +39,7 @@ func Record(ctx context.Context, st *store.Store, now func() time.Time, log *slo
 		log.WarnContext(ctx, "system events failed, trying again", "error", err, "in", wait)
 		select {
 		case <-ctx.Done():
-			return nil
+			return
 		case <-time.After(wait):
 		}
 		wait = min(2*wait, retryMax)

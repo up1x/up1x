@@ -127,8 +127,11 @@ func TestRecordMakesTheEventsOfEachChangeOnceAcrossRestarts(t *testing.T) {
 	t.Cleanup(func() { _ = st.Close() })
 	record := func() {
 		rctx, cancel := context.WithCancel(ctx)
-		done := make(chan error, 1)
-		go func() { done <- events.Record(rctx, st, time.Now, discard) }()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			events.Record(rctx, st, time.Now, discard)
+		}()
 		// Wait until the recorder has handled every change so far.
 		deadline := time.Now().Add(10 * time.Second)
 		for {
@@ -151,9 +154,7 @@ func TestRecordMakesTheEventsOfEachChangeOnceAcrossRestarts(t *testing.T) {
 			time.Sleep(5 * time.Millisecond)
 		}
 		cancel()
-		if err := <-done; err != nil {
-			t.Fatal(err)
-		}
+		<-done
 	}
 	obj := object.Object{
 		APIVersion: "example.com/v1", Kind: "Thing", Metadata: object.Meta{Name: "a", Namespace: object.DefaultNamespace},
@@ -279,13 +280,14 @@ func TestRecordGoesOnAfterTheChangesItMissedAreCompacted(t *testing.T) {
 		t.Fatal(err)
 	}
 	rctx, cancel := context.WithCancel(ctx)
-	done := make(chan error, 1)
-	go func() { done <- events.Record(rctx, st, time.Now, discard) }()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		events.Record(rctx, st, time.Now, discard)
+	}()
 	defer func() {
 		cancel()
-		if err := <-done; err != nil {
-			t.Errorf("Record: %v", err)
-		}
+		<-done
 	}()
 	// The recorder may start after this change; keep adding until one is
 	// recorded.
@@ -347,13 +349,14 @@ func TestRecordGoesOnAfterAWriteFailsOnce(t *testing.T) {
 	events.FailWrites(t, 1, errors.New("database is locked"))
 	first := put("first")
 	rctx, cancel := context.WithCancel(ctx)
-	done := make(chan error, 1)
-	go func() { done <- events.Record(rctx, st, time.Now, discard) }()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		events.Record(rctx, st, time.Now, discard)
+	}()
 	defer func() {
 		cancel()
-		if err := <-done; err != nil {
-			t.Errorf("Record: %v", err)
-		}
+		<-done
 	}()
 	deadline := time.Now().Add(10 * time.Second)
 	for !recorded(first) {
@@ -379,17 +382,17 @@ func TestRecordStopsWhenTheStoreCloses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	done := make(chan error, 1)
-	go func() { done <- events.Record(ctx, st, time.Now, discard) }()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		events.Record(ctx, st, time.Now, discard)
+	}()
 	time.Sleep(50 * time.Millisecond)
 	if err := st.Close(); err != nil {
 		t.Fatal(err)
 	}
 	select {
-	case err := <-done:
-		if err != nil {
-			t.Errorf("Record = %v, want nil once the store is closed", err)
-		}
+	case <-done:
 	case <-time.After(10 * time.Second):
 		t.Fatal("Record goes on after the store is closed")
 	}
@@ -416,13 +419,14 @@ func TestAPluginThatStopsLogsItsHealthAndItsCondition(t *testing.T) {
 		t.Fatal(err)
 	}
 	rctx, cancel := context.WithCancel(ctx)
-	done := make(chan error, 1)
-	go func() { done <- events.Record(rctx, st, time.Now, discard) }()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		events.Record(rctx, st, time.Now, discard)
+	}()
 	defer func() {
 		cancel()
-		if err := <-done; err != nil {
-			t.Errorf("Record: %v", err)
-		}
+		<-done
 	}()
 	deadline := time.Now().Add(10 * time.Second)
 	for {

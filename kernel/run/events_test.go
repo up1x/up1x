@@ -36,13 +36,14 @@ func newEventEnv(t *testing.T, permissions []string, files map[string]string) *e
 func (e *execEnv) recordEvents() {
 	e.t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
-	go func() { done <- events.Record(ctx, e.store, time.Now, slog.New(slog.DiscardHandler)) }()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		events.Record(ctx, e.store, time.Now, slog.New(slog.DiscardHandler))
+	}()
 	e.t.Cleanup(func() {
 		cancel()
-		if err := <-done; err != nil {
-			e.t.Errorf("Record: %v", err)
-		}
+		<-done
 	})
 }
 
@@ -472,13 +473,14 @@ func TestAnInputAPluginAsksForNamesItsRun(t *testing.T) {
 	t.Parallel()
 	e := newInvokeEnv(t, invokeOptions{})
 	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
-	go func() { done <- events.Record(ctx, e.store, time.Now, slog.New(slog.DiscardHandler)) }()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		events.Record(ctx, e.store, time.Now, slog.New(slog.DiscardHandler))
+	}()
 	t.Cleanup(func() {
 		cancel()
-		if err := <-done; err != nil {
-			t.Errorf("Record: %v", err)
-		}
+		<-done
 	})
 	w := e.object("Widget", "w")
 	name := e.start(w, "read", map[string]any{"do": "ask", "input": map[string]any{"type": "text", "prompt": "which?"}})
