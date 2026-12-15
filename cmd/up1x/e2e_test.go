@@ -555,6 +555,18 @@ func TestDoctorSuggestsRulesForCommandsWithFixedArguments(t *testing.T) {
 			t.Errorf("doctor --sudoers lacks %q:\n%s", reason, out)
 		}
 	}
+	// The Commands raise their privileges at host/local, which local in
+	// sudo.nopasswd names too.
+	if !strings.Contains(out, "lists host/local;") && !strings.Contains(out, "lists local;") {
+		t.Errorf("doctor --sudoers does not name the place for sudo.nopasswd:\n%s", out)
+	}
+	w.stopKernel()
+	w.config("dev: { officialSources: [" + w.repo + "] }\nsudo: { nopasswd: [local] }\n")
+	if out := w.must("doctor", "--sudoers").stdout; strings.Contains(out, "sudo.nopasswd") {
+		t.Errorf("with sudo.nopasswd [local], doctor --sudoers still asks for host/local:\n%s", out)
+	}
+	w.stopKernel()
+	w.config("dev: { officialSources: [" + w.repo + "] }\n")
 	// hello runs with privilege user.
 	if strings.Contains(out, "command/hello") || strings.Contains(out, "e2e-env-value") || strings.Contains(out, "SETENV") {
 		t.Errorf("doctor --sudoers prints what it must not:\n%s", out)

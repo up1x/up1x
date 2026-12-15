@@ -122,6 +122,20 @@ func TestDoctorSuggestsRulesOfSudoers(t *testing.T) {
 	if strings.Contains(r.stdout, "SETENV") {
 		t.Errorf("doctor --sudoers suggests SETENV:\n%s", r.stdout)
 	}
+	// host/local in sudo.nopasswd stands for local too, as for the kernel.
+	cfg := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "up1x")
+	if err := os.MkdirAll(cfg, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfg, "config.yaml"), []byte("sudo: { nopasswd: [host/local] }\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out := w.must("doctor", "--sudoers").stdout; strings.Contains(out, "sudo.nopasswd") {
+		t.Errorf("with sudo.nopasswd [host/local], doctor --sudoers still asks for local:\n%s", out)
+	}
+	if err := os.Remove(filepath.Join(cfg, "config.yaml")); err != nil {
+		t.Fatal(err)
+	}
 
 	var res api.SudoRules
 	out := w.must("doctor", "--sudoers", "-o", "json").stdout
