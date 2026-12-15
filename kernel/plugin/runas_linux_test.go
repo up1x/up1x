@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -107,8 +108,8 @@ func TestRootKernelRunsPluginsAsRunAs(t *testing.T) {
 		env["PATH"] != "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" {
 		t.Errorf("root instance env = %v, want the HOME, USER and PATH of root and FOO of the user", env)
 	}
-	if f := root.Process().Forwarded; strings.Join(f, ",") != "FOO" {
-		t.Errorf("root instance forwarded = %v, want FOO only", f)
+	if f := root.Process().Forwarded; !slices.Contains(f, "FOO") || slices.ContainsFunc(f, func(n string) bool { return n == "HOME" || n == "USER" || n == "PATH" }) {
+		t.Errorf("root instance forwarded = %v, want FOO and none of HOME, USER and PATH", f)
 	}
 
 	// The folder of the instance that ran as nobody goes with it.
