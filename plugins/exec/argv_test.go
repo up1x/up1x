@@ -25,32 +25,19 @@ func (k *kernel) privilegedArgv(kind, name, action string, spec map[string]any) 
 	return argv, message
 }
 
-func TestPrivilegedArgvIsWhatSudoIsGiven(t *testing.T) {
+func TestPrivilegedArgvNamesTheProgramByItsPath(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root runs programs without sudo")
 	}
 	dir := t.TempDir()
-	fake := "#!/bin/sh\nwhile [ \"$1\" != -- ]; do shift; done\nshift\nprintf '%s\\n' \"$@\" >\"${0%/*}/args\"\n"
-	for name, content := range map[string]string{"sudo": fake, "tool": "#!/bin/sh\n"} {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o700); err != nil {
-			t.Fatal(err)
-		}
+	if err := os.WriteFile(filepath.Join(dir, "tool"), []byte("#!/bin/sh\n"), 0o700); err != nil {
+		t.Fatal(err)
 	}
 	k := startProgram(t, "PATH="+dir+":/usr/bin:/bin", "HOME="+dir)
 	spec := map[string]any{"argv": []string{"tool", "a,b", `c\d`}, "host": "host/local", "privileged": true}
 	want := []string{filepath.Join(dir, "tool"), "a,b", `c\d`}
 	if argv, message := k.privilegedArgv("Command", "c", "run", spec); !slices.Equal(argv, want) || message != "" {
 		t.Errorf("argv = %q, message %q, want %q", argv, message, want)
-	}
-	if _, err := os.Stat(filepath.Join(dir, "args")); err == nil {
-		t.Error("asking for the argv ran sudo")
-	}
-	if o := k.invokeRoot("Command", "c", "run", spec, nil, t.TempDir()); o.err != nil {
-		t.Fatal(o.err)
-	}
-	args, err := os.ReadFile(filepath.Join(dir, "args"))
-	if err != nil || string(args) != strings.Join(want, "\n")+"\n" {
-		t.Errorf("a Run gave sudo %q, %v; want %q", args, err, want)
 	}
 }
 

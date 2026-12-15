@@ -41,6 +41,11 @@ while ([`runs.md`](../../spec/runs.md#privilege)); a machine whose sudo
 takes no password is named in `sudo.nopasswd` of the configuration of the
 user, as `local` or `host/local`, which stand for the same machine.
 
+- `sudo` itself is the one of the system: the first in `/usr/local/sbin`,
+  `/usr/local/bin`, `/usr/sbin`, `/usr/bin`, `/sbin` and `/bin` that only
+  root can change, never one in the `PATH` of the user, where any program
+  of the user could put one that takes the password. None there fails the
+  Run with `SudoNotFound`, and no password is sent.
 - The program is found in the `PATH` of the user and given to sudo by its
   absolute path, so a rule of sudoers may name it with its exact
   arguments. One that is not there, such as a program of `/usr/sbin`, sudo
@@ -90,7 +95,12 @@ spec:
 
 `up1x run host/server -- uname -a` runs `uname -a` on the Host, through
 the `ssh` program of the system, so the configuration and `known_hosts`
-of the user apply. A `Command` with `host: host/server` runs there too,
+of the user apply. That `ssh` is the first in `/usr/local/sbin`,
+`/usr/local/bin`, `/usr/sbin`, `/usr/bin`, `/sbin` and `/bin` that only
+root can change, as for `sudo`, never one of the `PATH` of the user: it
+gets the password of `become`, the values of the Run and the identity. An
+`ssh` of Homebrew in `/opt/homebrew/bin`, or one in `~/.local/bin`, is not
+used; `/usr/bin/ssh` of macOS and of Linux is. A `Command` with `host: host/server` runs there too,
 in the home of the user; it may not have `workdir`.
 
 - **Host keys.** `ssh` runs with `BatchMode=yes`,
@@ -161,7 +171,7 @@ in the home of the user; it may not have `workdir`.
 
 | Case | Code | Reason |
 | --- | --- | --- |
-| no `ssh` in `PATH` | -32019 | `SSHNotFound` |
+| no `ssh` in the folders of the system that only root can change | -32019 | `SSHNotFound` |
 | a host key that no `known_hosts` holds | -32010 | `HostKeyUnknown` |
 | a host key other than the one `known_hosts` holds | -32010 | `HostKeyChanged` |
 | `ssh` cannot log in | -32010 | `SSHAuthFailed` |

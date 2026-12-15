@@ -36,6 +36,11 @@ const (
 	ReasonWorkdirOnRemoteHost = "WorkdirOnRemoteHost"
 )
 
+// findSSH returns the path of ssh, which gets the password of become, the
+// variables and input of the Run, and the identity: never one of PATH,
+// which any program of the user can change. Tests replace it.
+var findSSH = func() (string, error) { return sdk.SystemProgram("ssh") }
+
 // maxHeld bounds what is held back of standard error before the program
 // runs.
 const maxHeld = 64 << 10
@@ -173,9 +178,9 @@ func newSSHRun(r *sdk.Request, h *remote, program string) *sshRun {
 // once it ran.
 func (s *sshRun) run(ctx context.Context, script string) (int, error) {
 	defer close(s.gone)
-	path, err := exec.LookPath("ssh")
+	path, err := findSSH()
 	if err != nil {
-		return 0, &sdk.Error{Code: sdk.CodeNotFound, Reason: ReasonSSHNotFound, Message: "ssh is not in PATH; install the OpenSSH client to reach " + s.h.name}
+		return 0, &sdk.Error{Code: sdk.CodeNotFound, Reason: ReasonSSHNotFound, Message: "install the OpenSSH client of the system to reach " + s.h.name + ": " + err.Error()}
 	}
 	var agent *identityAgent
 	if s.h.identity != nil {

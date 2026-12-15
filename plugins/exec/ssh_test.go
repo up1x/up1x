@@ -24,7 +24,8 @@ import (
 // a stand-in for ssh that runs its command with /bin/sh, as sshd runs it
 // with a POSIX login shell. test/ssh.sh runs them with the real ssh.
 
-// fakeSSH starts the plugin with a stand-in for ssh, and for sudo. The
+// fakeSSH starts the plugin with a stand-in for ssh, which it runs in place
+// of the ssh of the system, and one for sudo. The
 // stand-in for ssh writes its arguments, one a line, to the file args of
 // the folder it returns, and has /bin/sh read the script on its standard
 // input, with that folder first among those where the script looks for
@@ -86,7 +87,7 @@ if [ -e "$d/ask" ]; then
 fi
 exec "$@"
 `)
-	k := startProgram(t, "PATH="+dir+":/usr/bin:/bin:/usr/sbin:/sbin", "HOME="+dir, "LANG=C", "TMPDIR="+t.TempDir())
+	k := startProgram(t, "PATH="+dir+":/usr/bin:/bin:/usr/sbin:/sbin", "HOME="+dir, "LANG=C", "TMPDIR="+t.TempDir(), "UP1X_TEST_FAKE_SSH="+filepath.Join(dir, "ssh"))
 	return k, dir
 }
 

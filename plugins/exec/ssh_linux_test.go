@@ -16,13 +16,15 @@ import (
 // that test/ssh.sh makes: they log in from tester to accounts of this same
 // machine.
 
-// sshPlugin starts the plugin as the kernel does, for tester.
+// sshPlugin starts the plugin as the kernel does, for tester. The PATH of
+// the user starts with a folder of the user that has an ssh which notes
+// what it gets; the test fails if it ever runs.
 func sshPlugin(t *testing.T, password string) *kernel {
 	t.Helper()
 	if os.Getenv("UP1X_TEST_SSH") == "" {
 		t.Skip("needs the container of make test-ssh")
 	}
-	k := startProgram(t, "PATH=/usr/bin:/bin", "HOME="+os.Getenv("HOME"), "USER="+os.Getenv("USER"), "LANG=C.UTF-8", "TMPDIR="+t.TempDir())
+	k := startProgram(t, "PATH="+filepath.Dir(plantedProgram(t, "ssh"))+":/usr/bin:/bin", "HOME="+os.Getenv("HOME"), "USER="+os.Getenv("USER"), "LANG=C.UTF-8", "TMPDIR="+t.TempDir())
 	k.password = password
 	return k
 }

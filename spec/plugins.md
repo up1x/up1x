@@ -81,7 +81,15 @@ have `privilege: root`, whose `action/invoke` carries `privilege`
 `sdk.Sudo`, and a plugin in another language does the same:
 
 1. It runs `sudo -k -S -p <prompt> [--preserve-env=<names>] -- <program>
-   <args>` once, with a random prompt. `-k` keeps sudo from using or
+   <args>` once, with a random prompt. `sudo` is the first that it finds in
+   the system folders `/usr/local/sbin`, `/usr/local/bin`, `/usr/sbin`,
+   `/usr/bin`, `/sbin` and `/bin`, never in `PATH`, which any program of
+   the user can change, and only one that root alone can change: the
+   file, every folder above it up to `/`, and every symbolic link on the
+   way to it, with the folders above each, belong to root, and none may
+   be written by group or others, except a folder with the sticky bit.
+   One that someone else can change is passed over, and the plugin runs
+   the real path of the one it takes. `-k` keeps sudo from using or
    filling its own cache of credentials, so that the cache of the kernel
    is the only one ([`runs.md`](runs.md#privilege)). A rule with
    `NOPASSWD` works as ever.
@@ -116,8 +124,10 @@ kernel that runs as root does, runs the program without sudo.
 | sudo refuses the password, or it holds a line break | -32010 | `SudoPasswordWrong` |
 | no rule of sudoers lets the user run the program as root | -32010 | `SudoNotAllowed` |
 | the rule of sudoers has no tag `SETENV`, and variables are passed | -32010 | `SudoEnvDenied` |
+| the Run does not run with privilege root | -32010 | `PrivilegeNotGiven` |
+| no program is named | -32016 | `NoProgram` |
 | a variable has a name that is empty or holds `,` or `=` | -32016 | `InvalidEnvName` |
-| sudo is not in `PATH` | -32019 | `SudoNotFound` |
+| no sudo in the system folders that root alone can change; no password is sent | -32019 | `SudoNotFound` |
 | sudo cannot start the program | -32016 | `StartFailed` |
 | sudo stops for another reason, which the message quotes | -32603 | `SudoFailed` |
 
@@ -182,6 +192,14 @@ functions named as the builtins it uses, which a bash as `/bin/sh` takes
 from the variables it gets. `sh` reads its code from standard input and
 no file: neither `ENV` nor `BASH_ENV` counts. No `id` or `uname` in those
 folders fails the Run before anything runs.
+
+`ssh` is found as `sudo` is in rule 1 of [Running a program as
+root](#running-a-program-as-root): in the system folders only, never in
+`PATH`, and only one that root alone can change, since it gets the
+password of `become`, the variables and input of the Run, and the
+identity. An `ssh` of `/opt/homebrew/bin` or `~/.local/bin` is not used;
+`/usr/bin/ssh` of macOS and of Linux distributions is. The same holds for
+the probe of a Host.
 
 `ssh` reads the configuration and `known_hosts` of the user the plugin
 runs as. The instance that runs as `runAs` in a kernel that runs as root

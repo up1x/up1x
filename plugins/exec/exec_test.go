@@ -24,6 +24,11 @@ func TestMain(m *testing.M) {
 		os.Exit(runNoNewPrivs(os.Args[2:]))
 	}
 	if len(os.Args) > 1 && os.Args[1] == serveCommand {
+		// The stand-in for ssh of fakeSSH, which no plugin outside the
+		// tests can be given.
+		if fake := os.Getenv("UP1X_TEST_FAKE_SSH"); fake != "" {
+			findSSH = func() (string, error) { return fake, nil }
+		}
 		os.Exit(newServer().Main())
 	}
 	os.Exit(m.Run())
@@ -401,42 +406,5 @@ func TestRootProgramsKeepTheirPathAndTheVariablesOfTheUser(t *testing.T) {
 	got := forwarded([]string{"HOME=/h", "USER=u", "PATH=/p", "TMPDIR=/t", "LANG=C", "EDITOR=vi", "X=a=b"})
 	if len(got) != 2 || got["EDITOR"] != "vi" || got["X"] != "a=b" {
 		t.Errorf("forwarded = %v, want only what env.allow names", got)
-	}
-}
-
-// TestRootProgramsRunThroughSudo checks the way to sudo, with a stand-in
-// that records its arguments; test/sudo.sh checks the real one.
-func TestRootProgramsRunThroughSudo(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root runs programs without sudo")
-	}
-	dir := t.TempDir()
-	fake := "#!/bin/sh\nprintf '%s\\n' \"$@\" >>\"${0%/*}/args\"\nwhile [ \"$1\" != -- ]; do shift; done\nshift\nexec \"$@\"\n"
-	if err := os.WriteFile(filepath.Join(dir, "sudo"), []byte(fake), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	k := startProgram(t, "PATH="+dir+":/usr/bin:/bin", "HOME="+dir, "EDITOR=vi")
-	ws := t.TempDir()
-	if o := k.invokeRoot("Host", "local", "exec-root", nil, map[string]any{"args": []string{"printf", "%s", "a b"}}, ws); o.err != nil || o.logs["stdout"] != "a b" {
-		t.Errorf("exec-root = %v, logs %v", o.err, o.logs)
-	}
-	o := k.invokeRoot("Command", "c", "run", map[string]any{
-		"script": "read x <<E\nin\nE\necho $x $UP1X_INPUT_WHO $A", "interpreter": []string{"sh"}, "privileged": true,
-		"env": map[string]any{"A": "a"},
-	}, map[string]any{"who": "budi"}, ws)
-	if o.err != nil || o.logs["stdout"] != "in budi a\n" {
-		t.Errorf("privileged script = %v, logs %v", o.err, o.logs)
-	}
-	args, err := os.ReadFile(filepath.Join(dir, "args"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, want := range []string{"-k\n-S\n-p\n", "--preserve-env=EDITOR\n--\n/usr/bin/printf\n%s\na b\n", "--preserve-env=A,EDITOR,UP1X_INPUT_WHO\n--\n"} {
-		if !strings.Contains(string(args), want) {
-			t.Errorf("arguments of sudo = %q, want %q in them", args, want)
-		}
-	}
-	if o := k.invokeRoot("Command", "c", "run", map[string]any{"argv": []string{"sh", "-c", "exit 3"}}, nil, ws); reason(o) != "ExitCode" {
-		t.Errorf("exit code 3 = %v", o.err)
 	}
 }

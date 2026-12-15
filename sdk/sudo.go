@@ -27,7 +27,8 @@ const (
 	// ReasonSudoEnvDenied: the rule of sudoers takes no environment
 	// variables, as it has no tag SETENV.
 	ReasonSudoEnvDenied = "SudoEnvDenied"
-	// ReasonSudoNotFound: there is no sudo in PATH.
+	// ReasonSudoNotFound: there is no sudo that only root can change in
+	// SystemDirs.
 	ReasonSudoNotFound = "SudoNotFound"
 	// ReasonSudoFailed: sudo stopped for another reason, which the message
 	// quotes.
@@ -68,12 +69,15 @@ type sudoSystem struct {
 	settle time.Duration
 	// stopGrace is how long a stopped program has to end.
 	stopGrace time.Duration
+	// sudo returns the path of sudo.
+	sudo func() (string, error)
 }
 
 func realSystem() sudoSystem {
 	return sudoSystem{
 		processes: processes, pollFirst: 10 * time.Millisecond, pollMax: 250 * time.Millisecond,
 		settle: 15 * time.Second, stopGrace: 2 * time.Second,
+		sudo: func() (string, error) { return SystemProgram("sudo") },
 	}
 }
 
@@ -81,8 +85,9 @@ func realSystem() sudoSystem {
 // returns the exit code of the program. Its output goes to the log of the
 // Run.
 //
-// It runs sudo once, with -k, so that sudo neither uses nor fills its own
-// cache of credentials: the one cache of passwords is that of the kernel.
+// It runs the sudo of SystemProgram, never one of PATH, once, with -k, so
+// that sudo neither uses nor fills its own cache of credentials: the one
+// cache of passwords is that of the kernel.
 // When sudo asks for a password, which a random prompt shows, Sudo takes it
 // from the kernel and writes it to the standard input of sudo, never to
 // arguments or the environment, and reports to the kernel that sudo
@@ -192,9 +197,9 @@ func (s *sudoRun) start(ctx context.Context, c SudoCommand) error {
 	env := map[string]string{}
 	maps.Copy(env, c.Env)
 	if os.Geteuid() != 0 {
-		path, err := exec.LookPath("sudo")
+		path, err := s.sys.sudo()
 		if err != nil {
-			return &Error{Code: CodeNotFound, Reason: ReasonSudoNotFound, Message: "the action needs root, and sudo is not in PATH"}
+			return &Error{Code: CodeNotFound, Reason: ReasonSudoNotFound, Message: "the action needs root, and " + err.Error()}
 		}
 		s.path = path
 		s.marker = "up1x-" + rand.Text() + ":"

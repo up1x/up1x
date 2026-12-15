@@ -1,6 +1,10 @@
 package main
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/up1x/up1x/sdk"
+)
 
 // The commands that run on a remote Host. ssh carries one string, which
 // sshd gives to the login shell of the account, so that string is
@@ -38,7 +42,7 @@ const (
 // toolDirs are the folders in which the script looks for the programs it
 // runs itself, such as id, setpriv and sudo: never the PATH of the account,
 // which the account, and so a Run with privilege user, can change.
-const toolDirs = "/usr/local/sbin /usr/local/bin /usr/sbin /usr/bin /sbin /bin"
+const toolDirs = sdk.SystemDirs
 
 // scriptClean drops the functions that a bash, as /bin/sh, takes from the
 // variables of the account in place of the builtins the script uses; the
