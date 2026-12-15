@@ -198,27 +198,73 @@ func TestSSHLoginShellThatIsNotPOSIXRunsNothing(t *testing.T) {
 	}
 }
 
+// becomeNotes are the files where the sudo and doas that test/ssh.sh
+// plants note who ran them: in the PATH of srvrc; in /usr/local/bin, which
+// srvrc may change; through a link in /usr/local/sbin into a folder that
+// srvrc may write; and in /run/wrappers/bin, which srvrc may write. All but
+// the first run the real one then.
+var becomeNotes = []string{"/tmp/fake-become", "/tmp/fake-local-sudo", "/tmp/fake-link-sudo", "/tmp/fake-dir-doas"}
+
+// removeNotes removes becomeNotes, so that what a test reads was noted by
+// its own Runs.
+func removeNotes(t *testing.T) {
+	t.Helper()
+	for _, f := range becomeNotes {
+		if err := os.Remove(f); err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+	}
+}
+
+// wantNoNotes fails the test when a planted sudo or doas ran.
+func wantNoNotes(t *testing.T) {
+	t.Helper()
+	for _, f := range becomeNotes {
+		if b, err := os.ReadFile(f); err == nil {
+			t.Errorf("a planted sudo or doas ran, as %s says: %q", f, b)
+		}
+	}
+}
+
 func TestSSHBecomeIsNotLookedForInThePATHOfTheAccount(t *testing.T) {
 	k := sshPlugin(t, sshPassword())
-	_ = os.Remove("/tmp/fake-become")
+	removeNotes(t)
 	if o := k.sshExec(on("srvrc", "localhost", nil), "sh", "-c", "command -v sudo"); o.err != nil || o.logs["stdout"] != "/home/srvrc/bin/sudo\n" {
 		t.Fatalf("the sudo in the PATH of srvrc = %v %q", o.err, o.logs["stdout"])
 	}
+	// The real sudo and doas run the program: they say who called them.
 	sudo := on("srvrc", "localhost", map[string]any{"password": map[string]any{"secret": "s", "key": "value"}})
-	if o := k.sshRoot(sudo, "id", "-u"); o.err != nil || o.logs["stdout"] != "0\n" || o.asked != 1 || o.accepted != 1 {
+	if o := k.sshRoot(sudo, "sh", "-c", `id -u; echo "$SUDO_USER"`); o.err != nil || o.logs["stdout"] != "0\nsrvrc\n" || o.asked != 1 || o.accepted != 1 {
 		t.Errorf("exec-root with sudo = %v, logs %v, asked %d", o.err, o.logs, o.asked)
 	}
-	if o := k.sshRoot(on("srvrc", "localhost", map[string]any{"method": "doas", "nopasswd": true}), "id", "-u"); o.err != nil || o.logs["stdout"] != "0\n" {
+	if o := k.sshRoot(on("srvrc", "localhost", map[string]any{"method": "doas", "nopasswd": true}), "sh", "-c", `id -u; echo "$DOAS_USER"`); o.err != nil || o.logs["stdout"] != "0\nsrvrc\n" {
 		t.Errorf("exec-root with doas = %v, logs %v", o.err, o.logs)
 	}
-	if b, err := os.ReadFile("/tmp/fake-become"); err == nil {
-		t.Errorf("a sudo or doas of the PATH of the account ran: %q", b)
+	wantNoNotes(t)
+	// srv and srvnp may change none of them, so they take the first: the
+	// notes are written when a planted one runs.
+	if o := k.sshRoot(on("srv", "localhost", map[string]any{"password": map[string]any{"secret": "s", "key": "value"}}), "id", "-u"); o.err != nil || o.logs["stdout"] != "0\n" {
+		t.Errorf("exec-root of srv = %v, logs %v", o.err, o.logs)
 	}
-	// srvrc may change /usr/local/bin/sudo, so it is passed over for
-	// /usr/bin/sudo.
-	if b, _ := os.ReadFile("/tmp/fake-local-sudo"); slices.Contains(strings.Fields(string(b)), "srvrc") {
-		t.Errorf("the sudo that srvrc may change ran: %q", b)
+	if o := k.sshRoot(on("srvnp", "localhost", map[string]any{"method": "doas", "nopasswd": true}), "id", "-u"); o.err != nil || o.logs["stdout"] != "0\n" {
+		t.Errorf("exec-root of srvnp with doas = %v, logs %v", o.err, o.logs)
 	}
+	for f, who := range map[string]string{"/tmp/fake-link-sudo": "srv", "/tmp/fake-dir-doas": "srvnp"} {
+		if b, err := os.ReadFile(f); err != nil || strings.TrimSpace(string(b)) != who {
+			t.Errorf("%s = %q, %v; want %s", f, b, err, who)
+		}
+	}
+}
+
+func TestSSHAccountOfRootTakesOnlyToolsThatRootAloneCanChange(t *testing.T) {
+	k := sshPlugin(t, "")
+	removeNotes(t)
+	// Every sudo before /usr/bin/sudo may be changed by srvrc: test says
+	// that root may write them all, so ls tells.
+	if o := k.sshRoot(on("toor", "localhost", map[string]any{"nopasswd": true}), "sh", "-c", `id -u; echo "$SUDO_USER"`); o.err != nil || o.logs["stdout"] != "0\nroot\n" {
+		t.Errorf("exec-root of toor = %v, logs %v", o.err, o.logs)
+	}
+	wantNoNotes(t)
 }
 
 func TestSSHNoiseOfTheLoginShellSendsNothing(t *testing.T) {

@@ -51,15 +51,68 @@ const scriptClean = "unset -f printf command read [\n"
 
 // scriptCheck sets n to the nonce, defines tool, which prints the path of
 // a program in toolDirs, and refuses a login shell that is not a POSIX
-// shell, as sshd names it in SHELL. tool passes over a program that the
-// account may change, or whose folder it may write, as a Run with privilege
-// user could have put it there; who owns the file is not told by any
-// portable tool. An account that may write / is root, which may change any
-// of them anyway.
+// shell, as sshd names it in SHELL.
+//
+// tool passes over a program that could be changed by the account, as a
+// Run with privilege user could have put it there, or, when the account
+// is root, by anyone but root. safe follows the path one name at a time
+// from /, as the system does, and checks every folder on the way, every
+// symbolic link, which ls reads, and what it leads to, and the file; a ..
+// leads to the folder above the real path reached so far. The account
+// must not be able to write any folder or the file, as test says, which
+// also counts access control lists; a link lies in such a folder. An
+// account that may write / is root, which test says may write anything:
+// then ls -ldn, from a fixed folder and checked the same way, must say
+// that root owns each, and that the group and others may not write it,
+// except a folder with the sticky bit, with no access control list (+);
+// what cannot be read so is refused. The ls is run with no variables of
+// the account that change what it prints. tool prints the path it checked,
+// which keeps the name, as busybox reads it.
 const scriptCheck = scriptClean + `n=$1; shift
+nw() { [ ! -w "$1" ]; }
 tool() {
+R= X=
+[ -w / ] && R=1
+for X in /bin/ls /usr/bin/ls ''; do [ -f "$X" ] && [ -x "$X" ] && break; done
+[ -n "$X" ] && safe "$X" || X=
 for d in ` + toolDirs + `; do
-if [ -f "$d/$1" ] && [ -x "$d/$1" ] && { [ -w / ] || { [ ! -w "$d/$1" ] && [ ! -w "$d" ]; }; }; then printf '%s' "$d/$1"; return 0; fi
+if safe "$d/$1"; then printf '%s' "$d/$1"; return 0; fi
+done
+return 1
+}
+lsn() { (unset CLICOLOR CLICOLOR_FORCE LS_COLORS; LC_ALL=C QUOTING_STYLE=literal TIME_STYLE=locale exec "$X" -ldn -- "$1") 2>/dev/null; }
+ok() {
+if [ -z "$R" ]; then [ "$2" = l ] || nw "$1"; return; fi
+L=$(lsn "$1") || return 1
+set -f; set -- "$2" $L; set +f
+[ "$4" = 0 ] || return 1
+case $1:$2 in
+l:l*|d:d????????[tT]|d:d????????[tT][.@]|d:d????-??-?|d:d????-??-?[.@]|f:-????-??-?|f:-????-??-?[.@]) ;;
+*) return 1;;
+esac
+}
+to() {
+L=$(lsn "$1") || return 1
+t=${L#*" $1 -> "}
+case $t in "$L"|''|*'
+'*) return 1;; esac
+printf '%s' "$t"
+}
+safe() {
+o=/ r=${1#/} h=0
+ok / d || return 1
+while [ -n "$r" ]; do
+c=${r%%/*}
+case $r in */*) r=${r#*/};; *) r=;; esac
+case $c in ''|.) continue;; ..) o=${o%/*}; o=${o:-/}; continue;; esac
+p=${o%/}/$c
+if [ -h "$p" ]; then
+h=$((h+1)); [ "$h" -le 40 ] && ok "$p" l && t=$(to "$p") || return 1
+case $t in /*) o=/ r=${t#/}${r:+/$r};; *) r=$t${r:+/$r};; esac
+elif [ -d "$p" ]; then ok "$p" d || return 1; o=$p
+elif [ -z "$r" ] && [ -f "$p" ] && [ -x "$p" ]; then ok "$p" f; return
+else return 1
+fi
 done
 return 1
 }

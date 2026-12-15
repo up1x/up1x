@@ -59,6 +59,10 @@ s=
 while IFS= read -r l; do
 	case $l in "for d in "*)
 		if [ -e "$d/dirs" ]; then l="for d in $(cat "$d/dirs"); do"; else l="for d in $d/sys ${l#for d in }"; fi ;;
+	"nw() {"*)
+		# This folder and those above it belong to the user of the test,
+		# who may write them.
+		l="nw() { case $(cd -P "$d" && pwd -P)/ in \"\$1\"/*) ;; *) [ ! -w \"\$1\" ];; esac; }" ;;
 	esac
 	s=$s$l'
 '
