@@ -68,6 +68,12 @@
       "description": "<source>/<id> of the event that caused the Run, which must be in the event log. Taken only outside a Run; the idempotency key then starts with <name>/<source>/<id>/, the name of the object of onBehalfOf and the event.",
       "minLength": 1,
       "pattern": "^[^/]+/.+$"
+    },
+    "timeoutMs": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Bounds each invoke of the Run more tightly than the timeout of its action, in milliseconds, such as the timeout of a step of an orchestrator. A longer bound changes nothing.",
+      "maximum": 604800000
     }
   },
   "required": [

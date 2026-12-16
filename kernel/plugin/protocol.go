@@ -193,10 +193,13 @@ type Problem struct {
 }
 
 // StaticCall is an action that an action that runs other actions may call.
+// Target, when set, names the target <kind>/<name> as a reference does, in
+// place of APIVersion, Kind and Name.
 type StaticCall struct {
-	APIVersion string `json:"apiVersion"`
-	Kind       string `json:"kind"`
-	Name       string `json:"name"`
+	APIVersion string `json:"apiVersion,omitzero"`
+	Kind       string `json:"kind,omitzero"`
+	Name       string `json:"name,omitzero"`
+	Target     string `json:"target,omitzero"`
 	Action     string `json:"action"`
 	Retry      bool   `json:"retry,omitzero"`
 }
@@ -278,6 +281,7 @@ type RunCreateParams struct {
 	IdempotencyKey string         `json:"idempotencyKey,omitzero"`
 	OnBehalfOf     string         `json:"onBehalfOf,omitzero"`
 	Event          string         `json:"event,omitzero"`
+	TimeoutMs      int64          `json:"timeoutMs,omitzero"`
 }
 
 // RunTarget is the target of run/create: an object by kind and name, or

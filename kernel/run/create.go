@@ -76,6 +76,9 @@ type Request struct {
 	// NoSudoCache keeps the password of the privilege of the Run out of
 	// the cache of the kernel.
 	NoSudoCache bool
+	// TimeoutMs, when set, bounds each invoke of the Run more tightly than
+	// the timeout of its action.
+	TimeoutMs int64
 	// Key is an idempotency key that the caller gave. Internal is one that
 	// the kernel chose: converge/<uid>/<generation>, or <parentRun>/<id> for
 	// a child. At most one of them is set.
@@ -237,6 +240,7 @@ func Create(ctx context.Context, tx *store.Tx, req Request) (Created, error) {
 		// The request that made the Run is traced through it.
 		Traceparent: jsonrpc.Traceparent(ctx),
 		NoSudoCache: req.NoSudoCache,
+		TimeoutMs:   req.TimeoutMs,
 	}
 	digest, err := runDigest(req, action, inputs)
 	if err != nil {

@@ -89,6 +89,10 @@ type RunSpec struct {
 	// of the cache of the kernel: the Run neither takes one from it nor
 	// puts one in it.
 	NoSudoCache bool `json:"noSudoCache,omitzero"`
+	// TimeoutMs, when set, bounds each invoke of the Run more tightly than
+	// the timeout of its action: an orchestrator sets it for the timeout
+	// of a step.
+	TimeoutMs int64 `json:"timeoutMs,omitzero"`
 }
 
 // CausedBy records why the kernel created a Run. It is for audit only.

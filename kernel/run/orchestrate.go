@@ -364,7 +364,11 @@ func (x *Executor) keepCalls(ctx context.Context, tx *store.Tx, name string, par
 	rec := v.rec
 	calls := make([]render.Call, len(res.Calls))
 	for i, sc := range res.Calls {
-		calls[i] = render.Call{APIVersion: sc.APIVersion, Kind: sc.Kind, Name: sc.Name, Action: sc.Action, Retry: sc.Retry}
+		named, err := render.Named(v.env.Catalog, render.StaticCall{APIVersion: sc.APIVersion, Kind: sc.Kind, Name: sc.Name, Action: sc.Action, Retry: sc.Retry}, sc.Target)
+		if err != nil {
+			return failInvalid(ctx, tx, &c, fmt.Errorf("call %d: %w", i, err), now)
+		}
+		calls[i] = render.Call{StaticCall: named}
 	}
 	rendered, _, err := render.ReadRendered(rec)
 	if err != nil {

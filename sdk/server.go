@@ -513,6 +513,7 @@ func createRun(ctx context.Context, conn *rpc.Conn, token string, n NewRun) (Cre
 	p := runCreateParams{
 		RunToken: token, Target: target, Action: n.Action, Inputs: n.Inputs, DryRun: n.DryRun,
 		IdempotencyKey: n.IdempotencyKey, OnBehalfOf: n.OnBehalfOf, Event: n.Event,
+		TimeoutMs: n.Timeout.Milliseconds(),
 	}
 	var res runCreateResult
 	if err := conn.Call(ctx, methodRunCreate, p, &res); err != nil {

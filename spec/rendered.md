@@ -181,7 +181,10 @@ The plugin of a kind with an orchestrating action names, when it
 validates an object ([`apply.md`](apply.md#validation-by-plugins)), the
 actions that the object may run as child Runs: `calls`, each
 `{apiVersion, kind, name, action, retry}`, `name` empty for a target the
-spec does not write literally. The kernel keeps them with the digest of
+spec does not write literally, or `{target, action, retry}` with the
+target written `<kind>/<name>`, which the kernel resolves as it resolves
+a reference when it takes the calls; one it cannot resolve refuses the
+object. The kernel keeps them with the digest of
 the effective spec they were named for, and uses them only while the
 effective spec has that digest. Render resolves each call: the UID and
 the digest of the effective spec of a literal target that exists, and

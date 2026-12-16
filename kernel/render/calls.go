@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 
+	"github.com/up1x/up1x/kernel/catalog"
 	"github.com/up1x/up1x/kernel/jcs"
 	"github.com/up1x/up1x/kernel/kinds"
 )
@@ -20,6 +22,28 @@ type StaticCall struct {
 	Name       string `json:"name,omitzero"`
 	Action     string `json:"action"`
 	Retry      bool   `json:"retry,omitzero"`
+}
+
+// Named returns sc, a static call as a plugin named it, with its target
+// resolved from target, <kind>/<name> written as a reference is, when
+// target is set in place of the kind and name of sc.
+func Named(cat *catalog.Catalog, sc StaticCall, target string) (StaticCall, error) {
+	if target == "" {
+		return sc, nil
+	}
+	if sc.APIVersion != "" || sc.Kind != "" || sc.Name != "" {
+		return sc, fmt.Errorf("the call names its target %s and also by kind and name", target)
+	}
+	kindName, name, ok := strings.Cut(target, "/")
+	if !ok || name == "" || strings.Contains(name, "/") {
+		return sc, fmt.Errorf("a target is <kind>/<name>, such as command/hello, not %s", target)
+	}
+	k, err := KindNamed(cat, kindName)
+	if err != nil {
+		return sc, fmt.Errorf("target %s: %w", target, err)
+	}
+	sc.APIVersion, sc.Kind, sc.Name = k.APIVersion(), k.Names.Kind, name
+	return sc, nil
 }
 
 // Call is a static call as the kernel resolved it: the UID and the digest of

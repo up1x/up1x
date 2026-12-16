@@ -45,6 +45,11 @@
             "type": "string",
             "description": "The name of the target, or empty when the spec does not name it literally."
           },
+          "target": {
+            "type": "string",
+            "pattern": "^[^/]+/[^/]+$",
+            "description": "The target as a reference <kind>/<name>, such as command/hello, which the kernel resolves as it resolves the field of a reference, in place of apiVersion, kind and name."
+          },
           "action": {
             "type": "string",
             "minLength": 1
@@ -54,13 +59,34 @@
             "description": "Whether the orchestrator may run the call again after it fails; the kernel refuses the apply when the action of a literal target is not idempotent."
           }
         },
+        "additionalProperties": false,
         "required": [
-          "apiVersion",
-          "kind",
-          "name",
           "action"
         ],
-        "additionalProperties": false
+        "oneOf": [
+          {
+            "required": [
+              "apiVersion",
+              "kind",
+              "name"
+            ],
+            "not": {
+              "required": [
+                "target"
+              ]
+            }
+          },
+          {
+            "required": [
+              "target"
+            ],
+            "properties": {
+              "apiVersion": false,
+              "kind": false,
+              "name": false
+            }
+          }
+        ]
       }
     }
   },

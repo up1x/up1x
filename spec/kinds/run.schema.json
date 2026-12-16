@@ -161,6 +161,12 @@
         "noSudoCache": {
           "description": "Keeps the password of a privilege that the Run needs out of the cache of the kernel, as --no-sudo-cache asks.",
           "type": "boolean"
+        },
+        "timeoutMs": {
+          "description": "Bounds each invoke of the Run more tightly than the timeout of its action, in milliseconds, as the plugin that made it with run/create asked, such as an orchestrator for the timeout of a step.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 604800000
         }
       },
       "required": [
@@ -193,7 +199,8 @@
         },
         "attempt": {
           "type": "integer",
-          "minimum": 1
+          "minimum": 1,
+          "maximum": 604800000
         },
         "obligations": {
           "type": "array",

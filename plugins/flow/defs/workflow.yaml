@@ -1,0 +1,104 @@
+apiVersion: up1x.dev/v1alpha1
+kind: Definition
+metadata:
+  name: workflows.flow.up1x.dev
+spec:
+  group: flow.up1x.dev
+  names: { kind: Workflow, plural: workflows, singular: workflow }
+  shorthand: workflows
+  owner: { plugin: flow }
+  defaultAction: run
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      schema:
+        spec:
+          type: object
+          description: Steps that run actions on other objects, each as a child Run, in the order they are written.
+          required: [steps]
+          additionalProperties: false
+          $defs:
+            step:
+              type: object
+              required: [name]
+              additionalProperties: false
+              properties:
+                name:
+                  type: string
+                  pattern: "^[a-z]([-a-z0-9]*[a-z0-9])?$"
+                  maxLength: 63
+                  description: "The name of the step, unique in the Workflow. Expressions read what it gave as steps.<name>.outputs and how it ended as steps.<name>.phase."
+                target: { type: string, description: "The object to run the action on, written literally as <kind>/<name>, such as command/build." }
+                action: { type: string, minLength: 1, description: The action to run on target. }
+                with: { type: object, description: "The inputs of the action. ${...} in its strings is CEL over inputs and steps." }
+                if:
+                  type: [boolean, string]
+                  description: "A CEL expression over inputs and steps, or a bool, that gives whether the step runs. A step that does not run is Skipped, with no Run."
+                retry:
+                  type: object
+                  required: [max]
+                  additionalProperties: false
+                  description: Runs a step that failed again, only when its action is idempotent.
+                  properties:
+                    max: { type: integer, minimum: 1, maximum: 10, description: How many times at most. }
+                    backoff: { type: string, description: "How long to wait before each new try, such as 30s." }
+                timeout: { type: string, description: "Bounds each invoke of the action more tightly than its own timeout, such as 10m." }
+                continueOnError: { type: boolean, description: "true: the Workflow goes on when the step fails." }
+                ask:
+                  type: object
+                  required: [type, prompt]
+                  additionalProperties: false
+                  description: "Asks a person, in place of an action: the answer is steps.<name>.outputs.value. An approval is a Policy, never an ask."
+                  properties:
+                    type: { type: string, description: "text or choice." }
+                    prompt: { type: string, description: "The question. ${...} in it is CEL over inputs and steps." }
+                    options: { type: array, minItems: 1, items: { type: string }, description: The options of a choice. }
+                needs:
+                  type: array
+                  items: { type: string }
+                  description: The steps this one runs after, in place of the item written before it.
+                forEach:
+                  description: Not supported yet.
+          properties:
+            inputs:
+              type: object
+              description: The JSON Schema of the inputs of a Run of the Workflow.
+            steps:
+              type: array
+              minItems: 1
+              x-up1x-template: false
+              description: The steps, in order. An item with parallel runs its steps side by side.
+              items:
+                oneOf:
+                  - $ref: "#/$defs/step"
+                  - type: object
+                    required: [parallel]
+                    additionalProperties: false
+                    properties:
+                      parallel:
+                        type: array
+                        minItems: 1
+                        items: { $ref: "#/$defs/step" }
+            outputs:
+              type: object
+              x-up1x-template: false
+              additionalProperties: { type: string }
+              description: "The outputs of a Run of the Workflow. ${...} in them is CEL over inputs and steps."
+            onFailure:
+              enum: [stop, compensate]
+              default: stop
+              description: "stop: a step that fails ends the Workflow Failed once the steps already running end. compensate is not supported yet."
+            timeout:
+              type: string
+              description: "Bounds a whole Run of the Workflow, waiting included, such as 1h."
+        status:
+          type: object
+          properties: {}
+  actions:
+    - name: run
+      description: Run the steps.
+      orchestrates: true
+      inputsFrom: { path: spec.inputs }
+      outputs: { type: object }
+      timeoutFrom: { path: spec.timeout, max: 168h }

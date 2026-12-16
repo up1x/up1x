@@ -16,17 +16,18 @@ import (
 	"testing"
 	"time"
 
+	"github.com/up1x/up1x/kernel/api"
 	"github.com/up1x/up1x/kernel/daemon"
 	"github.com/up1x/up1x/kernel/storeloc"
 )
 
-// The tests here build the up1x program and the plugins of the exec, http
-// and events Packages, and run them as a user would, on a copy of an example.
+// The tests here build the up1x program and the plugins of the exec, http,
+// events and flow Packages, and run them as a user would, on a copy of an example.
 
 // built holds the programs the tests build once.
 var built struct {
-	up1x, exec, http, events string
-	err                      error
+	up1x, exec, http, events, flow string
+	err                            error
 }
 
 func TestMain(m *testing.M) {
@@ -49,11 +50,13 @@ func runTests(m *testing.M) int {
 	built.exec = filepath.Join(dir, "up1x-exec")
 	built.http = filepath.Join(dir, "up1x-http")
 	built.events = filepath.Join(dir, "up1x-events")
+	built.flow = filepath.Join(dir, "up1x-flow")
 	for _, b := range []struct{ dir, out, pkg string }{
 		{root, built.up1x, "./cmd/up1x"},
 		{filepath.Join(root, "plugins", "exec"), built.exec, "."},
 		{filepath.Join(root, "plugins", "http"), built.http, "."},
 		{filepath.Join(root, "plugins", "events"), built.events, "."},
+		{filepath.Join(root, "plugins", "flow"), built.flow, "."},
 	} {
 		// The kernel of these tests keeps the key of its store in a file,
 		// never in the keyring of the system.
@@ -105,11 +108,14 @@ func newWorldOf(t *testing.T, example string) *world {
 	copyFile(t, filepath.Join(src, "plugins", "http", "up1x-package.yaml"), filepath.Join(w.repo, "plugins", "http", "up1x-package.yaml"), 0o600)
 	copyTree(t, filepath.Join(src, "plugins", "events", "defs"), filepath.Join(w.repo, "plugins", "events", "defs"))
 	copyFile(t, filepath.Join(src, "plugins", "events", "up1x-package.yaml"), filepath.Join(w.repo, "plugins", "events", "up1x-package.yaml"), 0o600)
+	copyTree(t, filepath.Join(src, "plugins", "flow", "defs"), filepath.Join(w.repo, "plugins", "flow", "defs"))
+	copyFile(t, filepath.Join(src, "plugins", "flow", "up1x-package.yaml"), filepath.Join(w.repo, "plugins", "flow", "up1x-package.yaml"), 0o600)
 	// Other users may execute the plugins, as programs that go build makes,
 	// though their folders are closed to them.
 	copyFile(t, built.exec, filepath.Join(w.repo, "plugins", "exec", "bin", "up1x-exec"), 0o755)
 	copyFile(t, built.http, filepath.Join(w.repo, "plugins", "http", "bin", "up1x-http"), 0o755)
 	copyFile(t, built.events, filepath.Join(w.repo, "plugins", "events", "bin", "up1x-events"), 0o755)
+	copyFile(t, built.flow, filepath.Join(w.repo, "plugins", "flow", "bin", "up1x-flow"), 0o755)
 	// Local Packages outside the workspace are found within its git
 	// repository, as in the working copy.
 	if out, err := exec.CommandContext(t.Context(), "git", "init", "-q", w.repo).CombinedOutput(); err != nil {
@@ -668,5 +674,54 @@ func TestDoctorSuggestsRulesForCommandsWithFixedArguments(t *testing.T) {
 	out = w.must("doctor", "--sudoers").stdout
 	if strings.Contains(out, "NOPASSWD") || !strings.Contains(out, "# command/update run: env.allow in the user configuration passes E2E_TOKEN") || strings.Contains(out, "e2e-env-value") {
 		t.Errorf("with env.allow, doctor --sudoers printed:\n%s", out)
+	}
+}
+
+// input is an Input of a Run.
+type input struct {
+	name, purpose, phase string
+}
+
+// inputs returns the Inputs of the Run named run.
+func (w *world) inputs(run string) []input {
+	w.t.Helper()
+	var list struct {
+		Items []struct {
+			Metadata struct{ Name string }
+			Spec     struct{ RunRef, Purpose string }
+			Status   struct{ Phase string }
+		}
+	}
+	if err := json.Unmarshal([]byte(w.must("get", "inputs", "-o", "json").stdout), &list); err != nil {
+		w.t.Fatal(err)
+	}
+	var out []input
+	for _, in := range list.Items {
+		if in.Spec.RunRef == run {
+			out = append(out, input{in.Metadata.Name, in.Spec.Purpose, in.Status.Phase})
+		}
+	}
+	return out
+}
+
+// answer answers the Input named in, as the CLI does after its hidden prompt.
+func (w *world) answer(in, value string) {
+	w.t.Helper()
+	loc, err := storeloc.Find(w.ws)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(w.t.Context(), 30*time.Second)
+	defer cancel()
+	c, err := daemon.Dial(ctx, loc)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	if err := c.Call(ctx, api.MethodHello, api.HelloParams{Surface: "cli"}, nil); err != nil {
+		w.t.Fatal(err)
+	}
+	if err := c.Call(ctx, api.MethodAnswer, api.AnswerParams{Input: in, Value: value}, nil); err != nil {
+		w.t.Fatal(err)
 	}
 }

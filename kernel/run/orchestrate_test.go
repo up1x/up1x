@@ -471,6 +471,40 @@ func TestAnInvokeOfAnOrchestratorGetsNoMoreTimeThanItsWholeRunHasLeft(t *testing
 	}
 }
 
+func TestAChildOfAnOrchestratorGetsNoMoreTimeThanItsStepAllows(t *testing.T) {
+	e, a := newFlowEnv(t, "")
+	e.start()
+	e.step("b", `{"do": "orchestrate", "steps": []}`)
+	f := e.mustFlow(a, `{"test": {"do": "orchestrate", "steps": [{"id": "one", "target": {"apiVersion": "flows.example.com/v1", "kind": "Step", "name": "b"}, "action": "do", "timeoutMs": 1000}]}}`)
+	parent := e.submit(f, "run", runOptions{})
+	e.awaitPhase(parent, kinds.PhaseSucceeded)
+	kids := e.children(parent)
+	if len(kids) != 1 || kids[0].Spec.TimeoutMs != 1000 {
+		t.Fatalf("children = %+v, want one bound to 1000ms", kids)
+	}
+	deadline, err := time.Parse(time.RFC3339Nano, kids[0].Status.Outputs["deadline"].(string))
+	if err != nil {
+		t.Fatal(err)
+	}
+	started, _ := time.Parse(time.RFC3339Nano, kids[0].Status.StartedAt)
+	if d := deadline.Sub(started); d > time.Second {
+		t.Errorf("the invoke of the child had %s, more than the 1s of its step", d)
+	}
+}
+
+func TestAChildBoundLongerThanAWeekIsRefused(t *testing.T) {
+	e, a := newFlowEnv(t, "")
+	e.start()
+	e.step("b", `{"do": "orchestrate", "steps": []}`)
+	// So many milliseconds would overflow a time.Duration.
+	f := e.mustFlow(a, `{"test": {"do": "orchestrate", "steps": [{"id": "one", "target": {"apiVersion": "flows.example.com/v1", "kind": "Step", "name": "b"}, "action": "do", "timeoutMs": 9007199254740991}]}}`)
+	parent := e.submit(f, "run", runOptions{})
+	c := e.awaitPhase(parent, kinds.PhaseFailed)
+	if c.Status.Error.Code != -32602 || !strings.Contains(c.Status.Error.Message, "timeoutMs") || len(e.children(parent)) != 0 {
+		t.Errorf("error = %+v, children %d, want timeoutMs refused and no child", c.Status.Error, len(e.children(parent)))
+	}
+}
+
 func TestAnOrchestratorPastItsBoundBeforeAnInvokeFails(t *testing.T) {
 	e, a := newFlowEnv(t, "")
 	e.start()

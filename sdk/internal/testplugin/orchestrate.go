@@ -26,7 +26,8 @@ func orchestration(ctx context.Context, do string, r, old *sdk.Request) (*sdk.Re
 }
 
 // orchestrate does what the behavior orchestrate says: it runs
-// inputs.steps in order, each {id, target, action, inputs, retries, key},
+// inputs.steps in order, each {id, target, action, inputs, retries, key,
+// timeoutMs},
 // as child Runs with the keys <run>/<id>, or key when it is given, and
 // <run>/<id>/<n> for the nth retry. It waits with Waiting for a child that
 // has not ended, keeps {"done": [ids], "tries": {id: n}} as its
@@ -111,6 +112,7 @@ func stepRun(r *sdk.Request, step map[string]any, try int) sdk.NewRun {
 	n.Target.Name, _ = t["name"].(string)
 	n.Action, _ = step["action"].(string)
 	n.Inputs, _ = step["inputs"].(map[string]any)
+	n.Timeout = time.Duration(count(step["timeoutMs"])) * time.Millisecond
 	return n
 }
 

@@ -37,6 +37,10 @@ const (
 	ReasonEventNotFound = "EventNotFound"
 )
 
+// MaxTimeoutMs is the longest bound that run/create takes in timeoutMs:
+// 168 hours.
+const MaxTimeoutMs = 168 * 60 * 60 * 1000
+
 // LabelController holds, for a Run that a plugin created outside a Run and
 // without an event, the hash of its target, action and onBehalfOf: while
 // one such Run has not ended, run/create returns it again.
@@ -49,6 +53,9 @@ const permissionRunsCreate = "runs:create:"
 // child of the Run of its runToken or, without one, on behalf of an object
 // of a kind the plugin owns, and hands it to the Executor.
 func (iv *Invoker) createRun(ctx context.Context, inst *plugin.Instance, p plugin.RunCreateParams) (any, error) {
+	if p.TimeoutMs < 0 || p.TimeoutMs > MaxTimeoutMs {
+		return nil, jsonrpc.NewError(jsonrpc.CodeInvalidParams, "InvalidParams", fmt.Sprintf("timeoutMs is a number of milliseconds from 1 to %d", MaxTimeoutMs))
+	}
 	var parent *binding
 	if p.RunToken != "" {
 		b, err := iv.binding(inst, p.RunToken)
@@ -185,7 +192,7 @@ func (iv *Invoker) createIn(ctx context.Context, tx *store.Tx, inst *plugin.Inst
 	req := Request{
 		Target: target, Render: res, RenderErr: renderErr, Action: p.Action, Inputs: p.Inputs, DryRun: p.DryRun,
 		CreatedBy: principal.CreatedByPlugin(inst.Plugin()), OnBehalfOf: p.OnBehalfOf,
-		PolicyDigest: env.Policies.Digest(), Now: iv.opts.Now(), Direct: true,
+		PolicyDigest: env.Policies.Digest(), Now: iv.opts.Now(), Direct: true, TimeoutMs: p.TimeoutMs,
 	}
 	switch {
 	case parent != nil:

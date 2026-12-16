@@ -635,6 +635,9 @@ func (iv *Invoker) params(c Created, tg target, b *binding, inst *plugin.Instanc
 	if timeout <= 0 {
 		timeout = kinds.DefaultTimeout
 	}
+	if c.Spec.TimeoutMs > 0 {
+		timeout = min(timeout, time.Duration(c.Spec.TimeoutMs)*time.Millisecond)
+	}
 	if c.Status.Orchestrator {
 		// No invoke runs past the bound of the whole Run.
 		timeout = min(timeout, remaining(c, tg.action.TotalTimeoutMs, iv.opts.Now()))

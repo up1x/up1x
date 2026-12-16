@@ -347,7 +347,11 @@ not exist, is `NotFound`. The target is not a reference of the object of
 `runs:create:<group>/<Kind>` for the kind of the target, or
 `runs:create:*`. The kernel, never the plugin, fills in who the Run is
 for, its surface, its depth and its cause; `createdBy` is
-`plugin:<name>`. The Run is judged by Policy as its origin principal, like
+`plugin:<name>`. `timeoutMs`, from 1 to 604800000 (168 hours), bounds
+each invoke of the Run more tightly
+than the timeout of its action, as the timeout of a step of an
+orchestrator does; the Run keeps it in `spec.timeoutMs`, and a longer
+bound changes nothing. The Run is judged by Policy as its origin principal, like
 any Run, and the plugin gains no right through it.
 
 With a `runToken`, the new Run is a child of that Run: the origin
