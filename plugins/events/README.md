@@ -1,10 +1,12 @@
 # events
 
-The Package `events`: the kind `Source` in the group `events.up1x.dev`, a
-source of events from outside up1x. A Source of type `cron` emits on a
-schedule, `file` when a file changes, and `poll` when what a URL answers
-changes. Its contract, the fields of each type and the events they emit
-are in [`spec/plugins.md`](../../spec/plugins.md#the-package-events).
+The Package `events`: the kinds `Source` and `Trigger` in the group
+`events.up1x.dev`. A Source is a source of events from outside up1x: of
+type `cron` it emits on a schedule, `file` when a file changes, and `poll`
+when what a URL answers changes. A Trigger reads the events of a Source,
+or of the kernel, and runs actions for those that match. Their contract,
+the fields of each type and the events they emit are in
+[`spec/plugins.md`](../../spec/plugins.md#the-package-events).
 
 ```yaml
 packages: [events@^0.1.0-alpha.1]
@@ -12,12 +14,27 @@ sources:
   nightly: { type: cron, schedule: "0 2 * * *", timezone: Europe/Amsterdam, missed: runOnce }
   hosts: { type: file, path: /etc/hosts }
   status: { type: poll, url: "https://status.example.com/api", interval: 5m }
+triggers:
+  backup:
+    source: source/nightly
+    run: [{ target: command/backup, action: run, with: { at: "${event.data.scheduledTime}" } }]
+  hosts-changed:
+    source: source/hosts
+    when: event.data.op != 'deleted'
+    throttle: { per: event.data.path, window: 10m }
+    run: [{ target: command/notify, action: run, with: { text: "${event.data.path} changed" } }]
 ```
 
 - Sources run only while the kernel runs. Times of a `cron` schedule that
   passed while it did not are handled as `missed` says.
 - Each event has an id that is the same for the same happening, and the
   Source keeps its cursor in its status, so a restart adds no event twice.
+- A Trigger makes its Runs on behalf of itself, as the one who applied it
+  last: a Trigger an agent wrote makes the Runs of the agent. The same
+  event read again makes no Run twice. `${...}` in `with` reads `event`;
+  data from events is input, never a command.
+- `concurrency: replace` of `cron` and `batch` of a Trigger are not
+  supported yet.
 - `webhook` needs `up1x serve`; `logtail`, `mqtt`, `chat` and `email` are
   not supported yet. An apply refuses them.
 

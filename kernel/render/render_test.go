@@ -611,3 +611,20 @@ func TestObjectThatIsNotReadyStillShowsWritesThroughTheAPI(t *testing.T) {
 		t.Errorf("contribution (-want +got):\n%s", diff)
 	}
 }
+
+func TestAFieldMarkedNotATemplateKeepsItsTextAndTheOthersRender(t *testing.T) {
+	t.Parallel()
+	cat := newCatalog(t, testFiles)
+	r := &render.Renderer{Catalog: cat, Objects: newMemory(cat)}
+	res := mustRender(t, r, newObject(t, cat, "Service", "web",
+		`{"host": "${'sh' + 'op'}", "later": {"text": "${event.data.x}", "literal": "$${kept}"}}`))
+	if res.Spec["host"] != "shop" {
+		t.Errorf("host = %v, want the template rendered", res.Spec["host"])
+	}
+	want := map[string]any{"text": "${event.data.x}", "literal": "$${kept}"}
+	if diff := cmp.Diff(want, res.Spec["later"]); diff != "" {
+		t.Errorf("later (-want +got):\n%s", diff)
+	}
+	_, err := renderObject(t, r, newObject(t, cat, "Service", "web", `{"host": "${event.data.x}"}`))
+	wantProblem(t, err, "/spec/host", "event")
+}

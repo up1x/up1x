@@ -115,7 +115,7 @@ type objectGetResult struct {
 
 type runCreateParams struct {
 	RunToken       string         `json:"runToken,omitzero"`
-	Target         ObjectRef      `json:"target"`
+	Target         any            `json:"target"` // an ObjectRef, or a string <kind>/<name>
 	Action         string         `json:"action"`
 	Inputs         map[string]any `json:"inputs,omitzero"`
 	DryRun         bool           `json:"dryRun,omitzero"`
@@ -133,9 +133,13 @@ type runCreateResult struct {
 // in who the Run is for, its surface, depth and cause.
 type NewRun struct {
 	Target ObjectRef
-	Action string
-	Inputs map[string]any
-	DryRun bool
+	// TargetRef, when set, names the target instead of Target as a
+	// reference does, <kind>/<name> such as command/hello, which the
+	// kernel resolves.
+	TargetRef string
+	Action    string
+	Inputs    map[string]any
+	DryRun    bool
 	// IdempotencyKey makes a retry of the same call return the same Run.
 	IdempotencyKey string
 	// OnBehalfOf is <kind>/<name> of an object of a kind the plugin owns

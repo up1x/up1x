@@ -31,7 +31,7 @@ spec:
               description: "cron: what happens to times that passed while the kernel did not run. skip (the default): none. runOnce: the last of them, once. runAll: each of them, the last 100 at most."
             concurrency:
               enum: [forbid, allow, replace]
-              description: "cron: what a Trigger does when the Run of the previous time still runs. forbid (the default): no new Run. allow: a new Run beside it. replace: the old Run is cancelled for the new one."
+              description: "cron: what a Trigger does when the Run of the previous time still runs. forbid (the default): no new Run. allow: a new Run beside it. replace is not supported yet."
             path:
               type: string
               pattern: "^/"

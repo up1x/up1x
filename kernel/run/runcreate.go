@@ -74,9 +74,9 @@ func (iv *Invoker) createRun(ctx context.Context, inst *plugin.Instance, p plugi
 	if iv.opts.Env == nil {
 		return nil, jsonrpc.NewError(jsonrpc.CodeInternalError, "NotSupported", "this kernel creates no Runs for plugins")
 	}
-	k, err := cat.ForObject(p.Target.APIVersion, p.Target.Kind)
+	k, err := targetKind(cat, &p.Target)
 	if err != nil {
-		return nil, jsonrpc.NewError(jsonrpc.CodeNotFound, "NotFound", err.Error())
+		return nil, err
 	}
 	perms := inst.Spec().Permissions
 	if !slices.Contains(perms, permissionRunsCreate+"*") && !slices.Contains(perms, permissionRunsCreate+k.Group+"/"+k.Names.Kind) {
@@ -102,6 +102,28 @@ func (iv *Invoker) createRun(ctx context.Context, inst *plugin.Instance, p plugi
 		iv.opts.Submit(created.Record.Object.Metadata.Name)
 	}
 	return plugin.RunCreateResult{Run: created.Record.Object, Existing: created.Existing}, nil
+}
+
+// targetKind returns the kind of the target t of run/create. A target
+// written <kind>/<name> is resolved as a reference is, and t gets its name.
+func targetKind(cat *catalog.Catalog, t *plugin.RunTarget) (*catalog.Kind, error) {
+	if t.Ref == "" {
+		k, err := cat.ForObject(t.APIVersion, t.Kind)
+		if err != nil {
+			return nil, jsonrpc.NewError(jsonrpc.CodeNotFound, "NotFound", err.Error())
+		}
+		return k, nil
+	}
+	kindName, name, ok := strings.Cut(t.Ref, "/")
+	if !ok || name == "" {
+		return nil, jsonrpc.NewError(jsonrpc.CodeInvalidParams, "InvalidParams", "a target is <kind>/<name>, such as command/hello, not "+t.Ref)
+	}
+	k, err := render.KindNamed(cat, kindName)
+	if err != nil {
+		return nil, jsonrpc.NewError(jsonrpc.CodeNotFound, "NotFound", fmt.Sprintf("target %s: %v", t.Ref, err))
+	}
+	t.Name = name
+	return k, nil
 }
 
 // ownedObject returns the key of the object that ref, <kind>/<name>, names,

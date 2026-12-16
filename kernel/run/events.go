@@ -127,24 +127,36 @@ func checkEvent(ev map[string]any) error {
 }
 
 // ownedSource refuses source unless it names an object of a kind that the
-// plugin owner owns, such as one of its Sources.
+// plugin owner owns, such as one of its Sources, and no object of a kind
+// another plugin owns: a name that two plugins share would let one speak
+// for the other.
 func ownedSource(ctx context.Context, tx *store.Tx, cat *catalog.Catalog, owner, source string) error {
-	if source != events.SourceSystem && !strings.Contains(source, "/") {
-		for _, k := range cat.Kinds() {
-			if k.Spec == nil || k.Spec.Owner.Plugin != owner {
-				continue
-			}
-			_, err := tx.Get(ctx, object.Key{APIVersion: k.APIVersion(), Kind: k.Names.Kind, Namespace: object.DefaultNamespace, Name: source})
-			if err == nil {
-				return nil
-			}
-			if !errors.Is(err, store.ErrNotFound) {
-				return err
-			}
+	if source == events.SourceSystem || strings.Contains(source, "/") {
+		return jsonrpc.NewError(jsonrpc.CodeDenied, ReasonNotOwner,
+			fmt.Sprintf("the source %s of the event is no object of a kind that plugin %s owns", source, owner))
+	}
+	owned := false
+	for _, k := range cat.Kinds() {
+		if k.Spec == nil || k.Spec.Owner.Plugin == "" {
+			continue
+		}
+		_, err := tx.Get(ctx, object.Key{APIVersion: k.APIVersion(), Kind: k.Names.Kind, Namespace: object.DefaultNamespace, Name: source})
+		switch {
+		case errors.Is(err, store.ErrNotFound):
+		case err != nil:
+			return err
+		case k.Spec.Owner.Plugin == owner:
+			owned = true
+		default:
+			return jsonrpc.NewError(jsonrpc.CodeDenied, ReasonNotOwner,
+				fmt.Sprintf("the source %s of the event is also the %s %s of plugin %s; rename one of them", source, k.Names.Kind, source, k.Spec.Owner.Plugin))
 		}
 	}
-	return jsonrpc.NewError(jsonrpc.CodeDenied, ReasonNotOwner,
-		fmt.Sprintf("the source %s of the event is no object of a kind that plugin %s owns", source, owner))
+	if !owned {
+		return jsonrpc.NewError(jsonrpc.CodeDenied, ReasonNotOwner,
+			fmt.Sprintf("the source %s of the event is no object of a kind that plugin %s owns", source, owner))
+	}
+	return nil
 }
 
 // watchEvents answers event/watch: the events after the cursor, waiting a

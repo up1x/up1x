@@ -16,7 +16,8 @@ letters and digits. `data` is JSON; up1x takes no `data_base64`.
 once per `source` and `id`, and `run/create` names the event that caused
 a Run as `<source>/<id>`. The `source` of an event a plugin emits is the
 name of an object of a kind that plugin owns, such as one of its Sources,
-so it holds no slash and no plugin speaks for another. A source gives the
+so it holds no slash and no plugin speaks for another: a name that is also
+an object of a kind of another plugin is refused. A source gives the
 same happening the same `id`, also after a restart.
 
 The extension attribute `up1xrun` names the Run an event was born from.

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -90,4 +91,121 @@ func TestACronSourceEmitsOnItsScheduleAndARestartedKernelEmitsNothingTwice(t *te
 		}
 		seen[id] = true
 	}
+}
+
+// triggerRuns returns the Runs of command/<name>, as up1x get runs prints
+// them.
+func (w *world) triggerRuns(target string) []map[string]any {
+	w.t.Helper()
+	var list struct{ Items []map[string]any }
+	if err := json.Unmarshal([]byte(w.must("get", "runs", "-o", "json").stdout), &list); err != nil {
+		w.t.Fatal(err)
+	}
+	var out []map[string]any
+	for _, r := range list.Items {
+		spec, _ := r["spec"].(map[string]any)
+		tgt, _ := spec["target"].(map[string]any)
+		if tgt["name"] == target {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+func TestACronSourceTriggersACommandOncePerTimeAsThePrincipalWhoAppliedTheTrigger(t *testing.T) {
+	w := newWorld(t)
+	entry := "up1x: 1\nproject: { name: clock }\npackages: [../../plugins/exec, ../../plugins/events]\n" +
+		"policies:\n  - { name: tick-runs-freely, kind: Command, action: run, if: \"object.metadata.name == 'tick'\", allow: true }\n" +
+		"commands:\n  tick:\n    argv: [sh, -c, 'echo \"tick at $UP1X_INPUT_AT\"']\n" +
+		"    inputs: { type: object, properties: { at: { type: string } } }\n" +
+		"sources:\n  every-second: { type: cron, schedule: \"* * * * * *\", timezone: UTC, concurrency: allow }\n"
+	trigger := "triggers:\n  on-tick:\n    source: source/every-second\n" +
+		"    run: [{ target: command/tick, action: run, with: { at: \"${event.data.scheduledTime}\" } }]\n"
+	w.write("up1x.yaml", entry+trigger)
+	w.must("trust")
+	w.must("apply")
+
+	// What is not supported yet, a when on a field the events of the Source
+	// lack, and a template on one, are refused at their field.
+	for spec, want := range map[string]string{
+		"    batch: { max: 10 }\n":             "batch is not supported yet",
+		"    when: event.data.tidakAda == 1\n": "data.tidakAda",
+		"    system: true\n":                   "not both",
+	} {
+		w.write("up1x.yaml", entry+trigger+spec)
+		if r := w.up1x(nil, "apply"); r.code == 0 || !strings.Contains(r.stderr+r.stdout, want) {
+			t.Errorf("apply with %q = %d %q %q, want it refused saying %q", spec, r.code, r.stdout, r.stderr, want)
+		}
+	}
+	w.write("up1x.yaml", strings.Replace(entry+trigger, "${event.data.scheduledTime}", "${event.tidakAda}", 1))
+	if r := w.up1x(nil, "apply"); r.code == 0 || !strings.Contains(r.stderr+r.stdout, "/spec/run/0/with/at") {
+		t.Errorf("apply of a template on a missing attribute = %d %q %q, want it refused at /spec/run/0/with/at", r.code, r.stdout, r.stderr)
+	}
+	w.write("up1x.yaml", strings.Replace(entry, "concurrency: allow", "concurrency: replace", 1)+trigger)
+	if r := w.up1x(nil, "apply"); r.code == 0 || !strings.Contains(r.stderr+r.stdout, "not supported yet") {
+		t.Errorf("apply of concurrency replace = %d %q %q, want it refused", r.code, r.stdout, r.stderr)
+	}
+	w.write("up1x.yaml", entry+trigger)
+	w.must("apply")
+
+	spec := w.object("trigger/on-tick")["spec"].(map[string]any)
+	if with := spec["run"].([]any)[0].(map[string]any)["with"].(map[string]any); with["at"] != "${event.data.scheduledTime}" {
+		t.Errorf("with = %v, want the template kept as written", with)
+	}
+	var runs []map[string]any
+	if !eventually(func() bool { runs = w.triggerRuns("tick"); return len(runs) >= 2 }) {
+		t.Fatalf("Runs of command/tick = %d, want one a second", len(runs))
+	}
+	user := os.Getenv("USER")
+	events := map[string]bool{}
+	for _, r := range runs {
+		s := r["spec"].(map[string]any)
+		caused, _ := s["causedBy"].(map[string]any)
+		ev, _ := caused["event"].(string)
+		if s["principal"] != "user:"+user || s["surface"] != "event" || s["createdBy"] != "plugin:events" || s["onBehalfOf"] != "trigger.events.up1x.dev/on-tick" || !strings.HasPrefix(ev, "every-second/") {
+			t.Errorf("Run spec = %v, want user:%s, surface event, plugin:events, trigger.events.up1x.dev/on-tick and an event of every-second", s, user)
+		}
+		if events[ev] {
+			t.Errorf("two Runs for the event %s", ev)
+		}
+		events[ev] = true
+	}
+	name := runs[0]["metadata"].(map[string]any)["name"].(string)
+	var logs string
+	if !eventually(func() bool { logs = w.must("logs", name).stdout; return strings.Contains(logs, "tick at 20") }) {
+		t.Errorf("logs = %q, want the time of the event in the input", logs)
+	}
+
+	// A Trigger an agent applies makes the Runs of the agent.
+	w.write("up1x.yaml", entry+strings.Replace(trigger, "on-tick", "by-agent", 1))
+	if r := w.up1x([]string{"UP1X_AGENT=1"}, "apply"); r.code != 0 {
+		t.Fatalf("apply by an agent = %d %q %q", r.code, r.stdout, r.stderr)
+	}
+	var agentRuns []map[string]any
+	if !eventually(func() bool {
+		agentRuns = nil
+		for _, r := range w.triggerRuns("tick") {
+			if r["spec"].(map[string]any)["onBehalfOf"] == "trigger.events.up1x.dev/by-agent" {
+				agentRuns = append(agentRuns, r)
+			}
+		}
+		return len(agentRuns) > 0
+	}) {
+		t.Fatal("the Trigger of the agent made no Run")
+	}
+	for _, r := range agentRuns {
+		if p := r["spec"].(map[string]any)["principal"]; p != "agent:"+user {
+			t.Errorf("Run of the Trigger of an agent has principal %v, want agent:%s", p, user)
+		}
+	}
+}
+
+// eventually reports whether ok becomes true within a minute.
+func eventually(ok func() bool) bool {
+	for deadline := time.Now().Add(time.Minute); time.Now().Before(deadline); time.Sleep(200 * time.Millisecond) {
+		if ok() {
+			return true
+		}
+	}
+	return false
 }

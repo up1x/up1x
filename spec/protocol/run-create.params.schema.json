@@ -10,31 +10,39 @@
       "minLength": 22
     },
     "target": {
-      "type": "object",
-      "description": "The target of the Run, by kind and name.",
-      "properties": {
-        "apiVersion": {
+      "description": "The target of the Run: by kind and name, or as a reference <kind>/<name>, such as command/hello, which the kernel resolves as it resolves the field of a reference.",
+      "oneOf": [
+        {
           "type": "string",
-          "minLength": 1
+          "pattern": "^[^/]+/[^/]+$"
         },
-        "kind": {
-          "type": "string",
-          "minLength": 1
-        },
-        "namespace": {
-          "type": "string"
-        },
-        "name": {
-          "type": "string",
-          "minLength": 1
+        {
+          "type": "object",
+          "properties": {
+            "apiVersion": {
+              "type": "string",
+              "minLength": 1
+            },
+            "kind": {
+              "type": "string",
+              "minLength": 1
+            },
+            "namespace": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "apiVersion",
+            "kind",
+            "name"
+          ],
+          "additionalProperties": false
         }
-      },
-      "required": [
-        "apiVersion",
-        "kind",
-        "name"
-      ],
-      "additionalProperties": false
+      ]
     },
     "action": {
       "type": "string",

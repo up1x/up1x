@@ -294,7 +294,12 @@ refused before a byte of it is read.
 
 ### run/create
 
-`run/create` asks for a Run. It needs the permission
+`run/create` asks for a Run. Its `target` is an object by kind and name,
+or a reference `<kind>/<name>`, such as `command/hello` or
+`command.exec.up1x.dev/hello`, which the kernel resolves as it resolves
+the field of a reference; a kind it does not know, or an object that does
+not exist, is `NotFound`. The target is not a reference of the object of
+`onBehalfOf`: deleting it is not refused. It needs the permission
 `runs:create:<group>/<Kind>` for the kind of the target, or
 `runs:create:*`. The kernel, never the plugin, fills in who the Run is
 for, its surface, its depth and its cause; `createdBy` is
@@ -357,7 +362,8 @@ inputs that do not fit, or an idempotency key taken with other inputs.
 `events:emit`. An event with the `source` and `id` of one already in the
 log is kept once, so a source that gives the same `id` to the same
 happening, also after a restart, adds it once. The `source` is the name of
-an object of a kind the plugin owns, such as one of its Sources. Within a
+an object of a kind the plugin owns, such as one of its Sources, and of
+no kind another plugin owns, so that no plugin speaks for another. Within a
 Run (`runToken`), the kernel sets the extension attribute `up1xrun` to the
 name of the Run and masks the secrets the Run resolved in `data` and in
 every attribute but `specversion` and `source`; outside a Run, `up1xrun`
@@ -368,7 +374,7 @@ are masked as well.
 | Refusal | Code | Reason |
 | --- | --- | --- |
 | no permission `events:emit` | -32010 | `MissingPermission` |
-| a source that is no object of a kind the plugin owns, `system` included | -32010 | `NotOwner` |
+| a source that is no object of a kind the plugin owns, `system` included, or that is also an object of a kind another plugin owns | -32010 | `NotOwner` |
 | not a CloudEvent 1.0, or `data_base64` | -32602 | `InvalidEvent` |
 | the workspace is not loaded, retryable | -32020 | `WorkspaceNotLoaded` |
 

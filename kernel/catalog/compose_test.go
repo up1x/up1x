@@ -21,7 +21,7 @@ func stackFiles(site string) map[string]string {
 		"pkgs/web/bin/plugin":        "#!/bin/sh\n",
 		"pkgs/web/defs/service.yaml": definition("web.example.com", "Service", "services",
 			"  names: { kind: Service, plural: services, singular: service }\n  owner: { plugin: web }\n"+
-				"  versions: [{ name: v1, served: true, storage: true, schema: { spec: { type: object, properties: { image: { type: string }, host: { type: string } } }, status: { type: object, properties: { url: { type: string } } } } }]\n"+
+				"  versions: [{ name: v1, served: true, storage: true, schema: { spec: { type: object, properties: { image: { type: string }, host: { type: string }, later: { type: object, x-up1x-template: false } } }, status: { type: object, properties: { url: { type: string } } } } }]\n"+
 				"  actions: [{ name: deploy, traits: "+userTraits+" }]\n"),
 		"pkgs/web/defs/database.yaml": definition("web.example.com", "Database", "databases",
 			"  names: { kind: Database, plural: databases, singular: database }\n  owner: { plugin: web }\n"+
@@ -76,6 +76,20 @@ func TestCompositionIsCompiledAtInstall(t *testing.T) {
 	deploy := c.Actions["deploy"]
 	if deploy == nil || len(deploy.Calls) != 2 || deploy.Calls[1].Interface == nil || deploy.Calls[1].With == nil {
 		t.Fatalf("calls of deploy: %+v", deploy)
+	}
+}
+
+func TestAChildKeepsTheTextOfAFieldMarkedNotATemplate(t *testing.T) {
+	t.Parallel()
+	r := mustInstall(t, stackFiles("  compose:\n"+
+		"    - { id: web, template: { apiVersion: web.example.com/v1, kind: Service, spec: { image: \"${self.spec.image}\", later: { text: \"${event.data.x}\" } } } }\n"))
+	k, err := r.cat.Kind("Site")
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := k.Composition().Children[0].Spec
+	if !spec.Template("/image") || spec.Template("/later/text") {
+		t.Errorf("templates = %v, want /image only", spec.Templates())
 	}
 }
 

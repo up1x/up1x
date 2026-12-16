@@ -556,10 +556,14 @@ a query.
 
 ## The Package events
 
-The official Package `events` brings event sources from outside up1x:
-the kind `Source` of the group `events.up1x.dev`, which its plugin serves
-as a source ([`protocol/`](protocol/README.md#sourcestart-and-sourcestop)).
-Its plugin holds the permissions `events:emit`, `fs:read:/` and `net:*`.
+The official Package `events` brings event sources from outside up1x,
+the kind `Source` of the group `events.up1x.dev`, and the kind `Trigger`,
+which runs actions for events ([Trigger](#trigger)). Its plugin serves
+both as sources
+([`protocol/`](protocol/README.md#sourcestart-and-sourcestop)): a Trigger
+runs, as a Source does, from when its object is there until it is gone.
+Its plugin holds the permissions `events:emit`, `events:watch`,
+`runs:create:*`, `fs:read:/` and `net:*`.
 A Source has no lifecycle: apply only stores it, and it runs only while
 the kernel does. Its events go to the event log
 ([`events/`](events/README.md)) with the name of the Source as `source`
@@ -602,7 +606,8 @@ stored then; its plugin does not run it.
   than a minute late is on time, not missed.
 - `concurrency`: what a Trigger does with the event when the Run made for
   the previous time still runs. `forbid`, the default: no new Run;
-  `allow`: a new Run beside it; `replace`: the previous Run is cancelled.
+  `allow`: a new Run beside it. `replace` is not supported yet: the apply
+  refuses it.
 
 The event has the `type` `dev.up1x.events.cron`, the `time` of the time
 of the schedule, the `id` `<uid>/<time>`, the time in RFC 3339, UTC, to
@@ -641,3 +646,83 @@ interval or 30 seconds, makes no event and leaves the cursor. The cursor
 is `<number of changes>/<sha256 of the status and the body>`, and the `id`
 `<uid>/` and the cursor after the change. The first start only notes the
 answer.
+
+### Trigger
+
+A Trigger reads events and runs actions for those that match. Apply only
+stores it; it runs only while the kernel does.
+
+- `source`: the Source whose events it reads, `source/<name>`; or
+  `system: true` for the events of the kernel ([`events/`](events/README.md)).
+  Exactly one of them is set.
+- `when`: a CEL expression over `event`, the event with its attributes,
+  that gives a bool. Only the events it is true for make Runs; every event
+  without it. An expression that fails is false for that event.
+- `throttle: {per, max, window}`: at most `max` (1 by default) events with
+  the same key, the value of the CEL expression `per`, make Runs within
+  `window`, a duration; the others make none.
+- `debounce`: a duration. A matching event is held until that long passed
+  without another, and only the last one held makes Runs.
+- `batch` is not supported yet: the apply refuses it.
+- `run`: the actions, in order, each `{target, action, with}`. `target` is
+  `<kind>/<name>`, which `run/create` resolves. `with` gives the inputs;
+  its strings are kept as written (`x-up1x-template: false`), and the
+  plugin evaluates their `${...}` with `event` for each event, as the
+  kernel does its templates ([`expressions.md`](expressions.md)).
+
+The apply checks `when`, `per` and the templates of `with`: each compiles,
+and each field of `event` they read is an attribute of an event, and each
+field of `event.data` is in the data of an event that the Definition of
+the kind of the Source declares, or in the data of an event of the kernel
+for `system: true`. A field that `has()` tests may be missing. The plugin
+checks no other type.
+
+Each matching event makes one `run/create` per action, outside any Run,
+with `onBehalfOf: trigger.events.up1x.dev/<name>`, `event: <source>/<id>`
+and the idempotency key `<name>/<source>/<id>/<index of the action>`, so
+an event read again makes no Run twice. A refusal that asking again
+cannot change (`NotFound`, `InvalidParams`, `Denied`, `InvalidInput`) is
+given up; any other error is asked again, after 1 second and then twice
+as long each time up to 30 seconds, and the cursor does not move past the
+event until its Runs are made.
+
+`throttle` and `concurrency` judge an event when it would make Runs, after
+`debounce`: an event held and then replaced by a later one takes no slot
+of `throttle`, nor does one that `forbid` passes over.
+
+A Trigger leaves out:
+
+- the events that the Runs it made caused (by `up1xrun`, while it
+  remembers the last 1000 of them);
+- the events of the kernel about objects of the kind Trigger of
+  `events.up1x.dev`, whose status the Triggers write;
+- an event of its Source whose `id` does not start with the `uid` of the
+  Source that runs in the plugin under that name, such as one that
+  another plugin emitted under the same name. While no Source of that name
+  runs, the Trigger waits before it judges the events.
+
+A Run that changes what a Source of the Trigger watches, such as a file,
+is not known as its own: `throttle` stops such a loop.
+
+For an event of a `cron` Source with `concurrency: forbid`, the Trigger
+makes no Run while the Run it made for the previous time has not ended,
+as the `dev.up1x.run.phase` events of the kernel tell. When those events
+left the log before it read them, or it restarted, it takes that Run as
+ended.
+
+The status of a Trigger holds `cursor`, the cursor of `event/watch` after
+the last answer it handled, and conditions:
+
+| Condition | Status | Reason | When |
+| --- | --- | --- | --- |
+| `EventsLost` | `True` | `EventsLost` | events left the event log before the Trigger read them |
+| `EventsLost` | `False` | `EventsRead` | the next answer lost none |
+| `Degraded` | `True` | `QueueFull` | more than 1000 events waited; the oldest were dropped |
+| `Degraded` | `True` | `TargetNotFound` | `run/create` found no target |
+| `Degraded` | `True` | `RunFailed` | `run/create` failed, or the inputs did not evaluate |
+| `Degraded` | `False` | `RunMade` | a Run was made after that |
+
+A cursor that only events the Trigger leaves out moved is written at most
+every 30 seconds, so that the status it writes, which is a change of its
+own, does not loop. While `debounce` holds an event, the cursor written is
+the one before it, so that a restart reads it again.

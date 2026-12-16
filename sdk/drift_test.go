@@ -204,3 +204,23 @@ func TestTheCheckOfProgramsIsThatOfTheKernel(t *testing.T) {
 		t.Error("program.go differs from kernel/sudoers/program.go past the package clause, but for the names of the packages of the kernel; copy it again")
 	}
 }
+
+func TestTheSystemEventsOfTheSDKAreThoseOfTheSpec(t *testing.T) {
+	files, err := filepath.Glob("../spec/events/*.data.schema.json")
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no event schemas: %v", err)
+	}
+	if got := len(SystemEvents()); got != len(files) {
+		t.Errorf("SystemEvents has %d events, the spec %d", got, len(files))
+	}
+	for _, f := range files {
+		want, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := os.ReadFile(filepath.Join("events", filepath.Base(f)))
+		if err != nil || string(got) != string(want) {
+			t.Errorf("events/%s differs from %s; copy it again", filepath.Base(f), f)
+		}
+	}
+}

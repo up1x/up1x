@@ -482,8 +482,12 @@ func (s *Server) connection(what string) (*rpc.Conn, error) {
 }
 
 func createRun(ctx context.Context, conn *rpc.Conn, token string, n NewRun) (CreatedRun, error) {
+	var target any = n.Target
+	if n.TargetRef != "" {
+		target = n.TargetRef
+	}
 	p := runCreateParams{
-		RunToken: token, Target: n.Target, Action: n.Action, Inputs: n.Inputs, DryRun: n.DryRun,
+		RunToken: token, Target: target, Action: n.Action, Inputs: n.Inputs, DryRun: n.DryRun,
 		IdempotencyKey: n.IdempotencyKey, OnBehalfOf: n.OnBehalfOf, Event: n.Event,
 	}
 	var res runCreateResult

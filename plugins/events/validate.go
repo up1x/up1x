@@ -58,6 +58,9 @@ func check(spec map[string]any) []sdk.Problem {
 		if _, err := parseSchedule(s); err != nil {
 			add("schedule", "%v", err)
 		}
+		if spec["concurrency"] == "replace" {
+			add("concurrency", "concurrency replace is not supported yet; use forbid or allow")
+		}
 		if tz, _ := spec["timezone"].(string); tz != "" {
 			if _, err := time.LoadLocation(tz); err != nil {
 				add("timezone", "unknown time zone %q", tz)

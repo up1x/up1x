@@ -359,6 +359,7 @@ var server *sdk.Server
 func createRun(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
 	c, _ := r.Inputs["create"].(map[string]any)
 	n := sdk.NewRun{}
+	n.TargetRef, _ = c["target"].(string)
 	t, _ := c["target"].(map[string]any)
 	n.Target.APIVersion, _ = t["apiVersion"].(string)
 	n.Target.Kind, _ = t["kind"].(string)

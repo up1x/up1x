@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "dev.up1x.object.changed data",
+  "description": "An object was added, modified or deleted.",
+  "type": "object",
+  "properties": {
+    "type": {
+      "enum": [
+        "ADDED",
+        "MODIFIED",
+        "DELETED"
+      ]
+    },
+    "object": {
+      "type": "object",
+      "description": "The object, by identity.",
+      "properties": {
+        "apiVersion": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "namespace": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "uid": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "apiVersion",
+        "kind",
+        "namespace",
+        "name",
+        "uid"
+      ]
+    },
+    "resourceVersion": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "type",
+    "object",
+    "resourceVersion"
+  ]
+}

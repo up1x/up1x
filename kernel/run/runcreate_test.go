@@ -144,6 +144,22 @@ func TestRunCreateOnBehalfOfAMissingObjectIsNotFound(t *testing.T) {
 	}
 }
 
+func TestRunCreateResolvesATargetWrittenAsAReference(t *testing.T) {
+	t.Parallel()
+	e := newCreateEnv(t, mayCreate, nil)
+	host, web := e.machine("ctl", ""), e.machine("web", "")
+	for _, ref := range []string{"machine/web", "machine.machines.example.com/web"} {
+		out := e.create(host, map[string]any{"target": ref, "action": "run", "onBehalfOf": "machine/web", "outside": true}, runOptions{})
+		if c := e.made(out); c.Spec.Target.UID != web.Object.Metadata.UID {
+			t.Errorf("target %s gave a Run for %+v, want web", ref, c.Spec.Target)
+		}
+	}
+	for _, ref := range []string{"machine/gone", "nokind/web"} {
+		out := e.create(host, map[string]any{"target": ref, "action": "run", "onBehalfOf": "machine/web", "outside": true}, runOptions{})
+		wantCreateRefused(t, out, "-32019", "NotFound")
+	}
+}
+
 func TestAChildRunTakesTheOriginPrincipalOfItsParentOneDeeper(t *testing.T) {
 	t.Parallel()
 	e := newCreateEnv(t, mayCreate, nil)

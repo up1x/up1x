@@ -184,6 +184,10 @@ func TestSchemaAnnotations(t *testing.T) {
 		{"reference in a branch", "{ host: { oneOf: [{ type: string, x-up1x-ref: { kind: web.example.com/WebApp } }, { type: integer }] } }", "{}", "x-up1x-ref applies to every value of a field"},
 		{"reference reached from a branch", "{ host: { $ref: '#/properties/target' }, other: { anyOf: [{ $ref: '#/properties/target' }] }, target: { type: string, x-up1x-ref: { kind: web.example.com/WebApp } } }", "{}", "x-up1x-ref applies to every value of a field"},
 		{"scope under if", "{ host: { if: { type: string }, then: { x-up1x-ref: { kind: web.example.com/WebApp }, x-up1x-privilege-scope: true } } }", "{}", "applies to every value of a field"},
+		{"template off in the spec", "{ with: { type: object, x-up1x-template: false } }", "{}", ""},
+		{"template flag that is not a bool", "{ with: { type: object, x-up1x-template: no } }", "{}", "x-up1x-template is true or false"},
+		{"template off on an input", "{}", "{ properties: { with: { type: object, x-up1x-template: false } } }", "x-up1x-template marks a field of the spec"},
+		{"template off in a branch", "{ with: { anyOf: [{ type: object, x-up1x-template: false }] } }", "{}", "x-up1x-template applies to every value of a field"},
 		{"default with the reserved member", "{ opts: { type: object, default: { up1x.dev/unknown: [x] } } }", "{}", "a default never has a member named up1x.dev/unknown"},
 	}
 	for _, tt := range tests {
