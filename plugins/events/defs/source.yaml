@@ -47,6 +47,7 @@ spec:
           type: object
           properties:
             cursor: { type: string, description: Where the source goes on after a restart. }
+            cursorOf: { type: string, description: "The digest of the type, path and url the cursor is of; a cursor of other ones is not used." }
   events:
     - type: dev.up1x.events.cron
       schema:
