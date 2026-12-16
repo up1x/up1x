@@ -31,6 +31,9 @@ const (
 	methodSourceStart       = "source/start"
 	methodSourceStop        = "source/stop"
 	methodRunCheckpoint     = "run/checkpoint"
+	methodObjectList        = "object/list"
+	methodObjectWatch       = "object/watch"
+	methodReconcile         = "object/reconcile"
 )
 
 type initializeParams struct {
@@ -115,11 +118,36 @@ type statusParams struct {
 }
 
 type objectGetParams struct {
-	RunToken string    `json:"runToken"`
+	RunToken string    `json:"runToken,omitzero"`
 	Object   ObjectRef `json:"object"`
 }
 
 type objectGetResult struct {
+	Object Object `json:"object"`
+}
+
+type objectListParams struct {
+	RunToken   string `json:"runToken,omitzero"`
+	APIVersion string `json:"apiVersion"`
+	Kind       string `json:"kind"`
+	Limit      int    `json:"limit,omitzero"`
+	Continue   string `json:"continue,omitzero"`
+}
+
+type objectListResult struct {
+	Items           []Object `json:"items"`
+	Continue        string   `json:"continue,omitzero"`
+	ResourceVersion string   `json:"resourceVersion"`
+}
+
+type objectWatchParams struct {
+	RunToken        string `json:"runToken,omitzero"`
+	APIVersion      string `json:"apiVersion"`
+	Kind            string `json:"kind"`
+	ResourceVersion string `json:"resourceVersion,omitzero"`
+}
+
+type reconcileParams struct {
 	Object Object `json:"object"`
 }
 

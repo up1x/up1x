@@ -1,0 +1,64 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "object/watch result",
+  "description": "The changes found, oldest first, and where to watch from next.",
+  "type": "object",
+  "properties": {
+    "events": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "enum": [
+              "ADDED",
+              "MODIFIED",
+              "DELETED"
+            ]
+          },
+          "object": {
+            "type": "object",
+            "properties": {
+              "apiVersion": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string"
+              },
+              "metadata": {
+                "type": "object"
+              },
+              "spec": {
+                "type": "object"
+              },
+              "status": {
+                "type": "object"
+              }
+            },
+            "required": [
+              "apiVersion",
+              "kind",
+              "metadata"
+            ],
+            "additionalProperties": false,
+            "description": "For ADDED and MODIFIED the object as it stands now, with its effective spec and its status; for DELETED its kind and metadata only."
+          }
+        },
+        "required": [
+          "type",
+          "object"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "resourceVersion": {
+      "type": "string",
+      "description": "The resource version to watch from next."
+    }
+  },
+  "required": [
+    "events",
+    "resourceVersion"
+  ],
+  "additionalProperties": false
+}

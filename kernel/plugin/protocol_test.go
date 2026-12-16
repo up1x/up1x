@@ -51,6 +51,11 @@ var payloads = map[string]func() any{
 	"source-start.params":          func() any { return new(plugin.SourceStartParams) },
 	"source-stop.params":           func() any { return new(plugin.SourceStopParams) },
 	"run-checkpoint.params":        func() any { return new(plugin.CheckpointParams) },
+	"object-list.params":           func() any { return new(plugin.ObjectListParams) },
+	"object-list.result":           func() any { return new(plugin.ObjectListResult) },
+	"object-watch.params":          func() any { return new(plugin.ObjectWatchParams) },
+	"object-watch.result":          func() any { return new(plugin.ObjectWatchResult) },
+	"object-reconcile.params":      func() any { return new(plugin.ReconcileParams) },
 	"error-data":                   nil, // jsonrpc.ErrorData, checked by its package
 }
 

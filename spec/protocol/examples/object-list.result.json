@@ -1,0 +1,28 @@
+{
+  "items": [
+    {
+      "apiVersion": "runtime.up1x.dev/v1alpha1",
+      "kind": "Service",
+      "metadata": {
+        "name": "web",
+        "namespace": "default",
+        "uid": "0199c0de-0000-7000-8000-000000000007",
+        "generation": 2,
+        "resourceVersion": "41"
+      },
+      "spec": {
+        "image": "nginx:1.27"
+      },
+      "status": {
+        "conditions": [
+          {
+            "type": "Ready",
+            "status": "True"
+          }
+        ]
+      }
+    }
+  ],
+  "continue": "WyJydW50aW1lLnVwMXguZGV2L3YxYWxwaGExIl0",
+  "resourceVersion": "42"
+}

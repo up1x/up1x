@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "object/list params",
+  "description": "Lists a page of the objects of a kind the plugin owns, in the order of their names.",
+  "type": "object",
+  "properties": {
+    "runToken": {
+      "type": "string",
+      "description": "The token of the Run, when the call is made within one. Left out, the call is outside any Run.",
+      "minLength": 22
+    },
+    "apiVersion": {
+      "type": "string",
+      "minLength": 1
+    },
+    "kind": {
+      "type": "string",
+      "minLength": 1
+    },
+    "limit": {
+      "type": "integer",
+      "description": "The most objects of one page: 500 by default, 1000 at most.",
+      "minimum": 1
+    },
+    "continue": {
+      "type": "string",
+      "description": "The continue of the previous page."
+    }
+  },
+  "required": [
+    "apiVersion",
+    "kind"
+  ],
+  "additionalProperties": false
+}

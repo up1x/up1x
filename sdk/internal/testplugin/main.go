@@ -29,6 +29,8 @@
 //	                                // 1, it answers as not found
 //	"calls": ["Flow"]               // the kinds whose static calls it names
 //	                                // from spec.test, as calls says
+//	"controllers": ["Widget"],      // the kinds it serves as a controller,
+//	"reconcileLog": "/path"         // as reconcile says
 //
 // Every action (by default only "run") does what inputs.do says, or, for a
 // Run without inputs.do, what spec.test of its object says, whose members
@@ -113,6 +115,10 @@
 //	            on after the Run, outside it, and outputs {}
 //	orchestrate runs inputs.steps as child Runs, as orchestrate says
 //	files       reads the files and folders of the spec, as readFiles says
+//	get         reads inputs.object with object/get within the Run and
+//	            outputs {"name", "spec"}; with inputs.outside it reads
+//	            outside any Run as readOutside says, and outputs
+//	            {"code": n, "reason": r} when the kernel refuses
 //	flaky       adds a line to the file inputs.file, and fails until the
 //	            file has inputs.succeedAt lines; then outputs {"lines": n}
 //	checkpoint  resolves inputs.refs and keeps {"value": the first value}
@@ -175,6 +181,8 @@ type config struct {
 	Sources          []string `json:"sources"`
 	SourceLog        string   `json:"sourceLog"`
 	FailSourceStarts []int    `json:"failSourceStarts"`
+	Controllers      []string `json:"controllers"`
+	ReconcileLog     string   `json:"reconcileLog"`
 }
 
 func main() { os.Exit(run()) }
@@ -219,6 +227,9 @@ func run() int {
 	for _, k := range cfg.Sources {
 		s.Source(k, func(ctx context.Context, o sdk.Object) error { return runSource(ctx, cfg.SourceLog, o) })
 	}
+	for _, k := range cfg.Controllers {
+		s.Reconcile(k, func(ctx context.Context, o sdk.Object) error { return reconcile(ctx, cfg.ReconcileLog, o) })
+	}
 	var drop []string
 	if cfg.IgnoreShutdown {
 		drop = append(drop, `"method":"shutdown"`)
@@ -233,7 +244,7 @@ func run() int {
 	if len(drop) > 0 || len(cfg.Unknown) > 0 || len(cfg.FailSourceStarts) > 0 {
 		in = dropLines(os.Stdin, drop, cfg.Unknown, cfg.FailSourceStarts)
 	}
-	if err := s.Serve(context.Background(), in, os.Stdout); err != nil {
+	if err := s.Serve(context.Background(), in, writeSpecAs(os.Stdout)); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
@@ -290,8 +301,10 @@ func runSource(ctx context.Context, log string, o sdk.Object) error {
 		return err
 	}
 	ref := sdk.ObjectRef{APIVersion: o.APIVersion, Kind: o.Kind, Name: o.Name()}
+	// An object deleted before its cursor is written is stopped all the
+	// same, so the source waits for that.
 	if _, err := server.SetStatus(ctx, ref, map[string]any{"cursor": fmt.Sprint(os.Getpid())}); err != nil && ctx.Err() == nil {
-		return err
+		fmt.Fprintln(os.Stderr, "write the cursor:", err)
 	}
 	<-ctx.Done()
 	return note("stop")
@@ -637,11 +650,48 @@ func getObject(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
 	ref.APIVersion, _ = o["apiVersion"].(string)
 	ref.Kind, _ = o["kind"].(string)
 	ref.Name, _ = o["name"].(string)
+	if r.Inputs["outside"] == true {
+		return readOutside(ctx, ref, r.Inputs)
+	}
 	got, err := r.GetObject(ctx, ref)
 	if err != nil {
 		return nil, err
 	}
 	return &sdk.Result{Outputs: map[string]any{"name": got.Name(), "spec": got.Spec}}, nil
+}
+
+// readOutside reads objects outside any Run, as the behavior get says
+// with outside: the object ref, or with inputs.list the objects of its
+// kind, or with inputs.watch the next change of one after inputs.from.
+func readOutside(ctx context.Context, ref sdk.ObjectRef, in map[string]any) (*sdk.Result, error) {
+	switch {
+	case in["list"] == true:
+		got, rv, err := server.ListObjects(ctx, ref.APIVersion, ref.Kind)
+		if err != nil {
+			return refused(err)
+		}
+		names := []any{}
+		for _, o := range got {
+			names = append(names, o.Name())
+		}
+		return &sdk.Result{Outputs: map[string]any{"names": names, "resourceVersion": rv}}, nil
+	case in["watch"] == true:
+		from, _ := in["from"].(string)
+		got, err := server.WatchObjects(ctx, ref.APIVersion, ref.Kind, from)
+		if err != nil {
+			return refused(err)
+		}
+		events := []any{}
+		for _, e := range got.Events {
+			events = append(events, map[string]any{"type": e.Type, "name": e.Object.Name(), "spec": e.Object.Spec})
+		}
+		return &sdk.Result{Outputs: map[string]any{"events": events, "resourceVersion": got.ResourceVersion}}, nil
+	}
+	got, err := server.GetObject(ctx, ref)
+	if err != nil {
+		return refused(err)
+	}
+	return &sdk.Result{Outputs: map[string]any{"name": got.Name(), "spec": got.Spec, "status": got.Status}}, nil
 }
 
 // giveValue does what the behavior source says.

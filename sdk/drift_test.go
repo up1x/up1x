@@ -51,6 +51,11 @@ var sdkPayloads = map[string]reflect.Type{
 	"source-start.params":          reflect.TypeFor[sourceStartParams](),
 	"source-stop.params":           reflect.TypeFor[sourceStopParams](),
 	"run-checkpoint.params":        reflect.TypeFor[checkpointParams](),
+	"object-list.params":           reflect.TypeFor[objectListParams](),
+	"object-list.result":           reflect.TypeFor[objectListResult](),
+	"object-watch.params":          reflect.TypeFor[objectWatchParams](),
+	"object-watch.result":          reflect.TypeFor[ObjectEvents](),
+	"object-reconcile.params":      reflect.TypeFor[reconcileParams](),
 	"error-data":                   reflect.TypeFor[rpc.ErrorData](),
 }
 

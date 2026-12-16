@@ -121,6 +121,7 @@ type Server struct {
 	valids  map[string]ValidateFunc
 	calls   map[string]CallsFunc
 	sources map[string]SourceFunc
+	recs    map[string]ReconcileFunc
 
 	mu      sync.Mutex
 	kernel  Kernel
@@ -147,6 +148,7 @@ func NewServer(info Info) *Server {
 		valids:  map[string]ValidateFunc{},
 		calls:   map[string]CallsFunc{},
 		sources: map[string]SourceFunc{},
+		recs:    map[string]ReconcileFunc{},
 		live:    map[ObjectRef]*liveSource{},
 		running: map[string]context.CancelCauseFunc{},
 		early:   map[string]string{},
@@ -247,6 +249,8 @@ func (s *Server) handle(ctx context.Context, method string, params jsontext.Valu
 		return s.startSource(params)
 	case methodSourceStop:
 		return s.stopSource(params)
+	case methodReconcile:
+		return s.reconcile(ctx, params)
 	case methodCancel:
 		var p cancelParams
 		if err := rpc.Unmarshal(params, &p); err != nil {
@@ -298,7 +302,7 @@ func (s *Server) initialize(params jsontext.Value) (any, error) {
 	return initializeResult{
 		ProtocolVersion: ProtocolVersion,
 		Capabilities:    s.info.Capabilities,
-		Roles:           roles{Kinds: s.info.Kinds, Actions: len(s.actions) > 0, Sources: s.sourceKinds()},
+		Roles:           roles{Kinds: s.info.Kinds, Actions: len(s.actions) > 0, Sources: s.sourceKinds(), Controllers: s.controllerKinds()},
 		Plugin:          pluginInfo{Name: s.info.Name, Version: s.info.Version},
 	}, nil
 }

@@ -1,0 +1,18 @@
+{
+  "events": [
+    {
+      "type": "DELETED",
+      "object": {
+        "apiVersion": "runtime.up1x.dev/v1alpha1",
+        "kind": "Service",
+        "metadata": {
+          "name": "web",
+          "namespace": "default",
+          "uid": "0199c0de-0000-7000-8000-000000000007",
+          "resourceVersion": "44"
+        }
+      }
+    }
+  ],
+  "resourceVersion": "44"
+}

@@ -20,6 +20,7 @@ import (
 	"github.com/up1x/up1x/kernel/object"
 	"github.com/up1x/up1x/kernel/principal"
 	"github.com/up1x/up1x/kernel/render"
+	"github.com/up1x/up1x/kernel/run"
 	"github.com/up1x/up1x/kernel/store"
 )
 
@@ -267,4 +268,23 @@ func TestApplyRefusesAPathThatATemplateGives(t *testing.T) {
 	if ae, ok := errors.AsType[*apply.Error](err); !ok || !strings.Contains(ae.Message, "/spec/page: the path of a file or folder is read when the spec is applied") {
 		t.Errorf("apply = %v, want the path refused", err)
 	}
+}
+
+func TestARunWhoseFoldersCannotBeCopiedFails(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes into a folder of mode 0500")
+	}
+	e, a := fileEnv(t, map[string]string{"site/a": "a"})
+	e.start()
+	m := e.mustApplyMachine(a, "m1", `{"site": "site"}`)
+	// The instance runs, and its TMPDIR takes no copy.
+	if _, err := e.plugins.Get(t.Context(), "machines"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(e.pluginTmp(), 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(e.pluginTmp(), 0o700) })
+	name := e.submit(m, "read", runOptions{inputs: map[string]any{"do": "succeed"}})
+	wantPhase(t, e.awaitPhase(name, kinds.PhaseFailed), kinds.PhaseFailed, run.ReasonDirsNotCopied)
 }

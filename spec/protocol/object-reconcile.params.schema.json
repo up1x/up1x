@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "object/reconcile params",
+  "description": "Asks a plugin that serves the kind of the object as a controller to compare it with the tool. It is sent outside a Run and carries no runToken. The plugin only reads the tool and writes what it found with object/status; every change goes through a Run it asks for with run/create.",
+  "type": "object",
+  "properties": {
+    "object": {
+      "type": "object",
+      "properties": {
+        "apiVersion": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "metadata": {
+          "type": "object"
+        },
+        "spec": {
+          "type": "object"
+        },
+        "status": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "apiVersion",
+        "kind",
+        "metadata"
+      ],
+      "additionalProperties": false,
+      "description": "The object, with its effective spec and its status."
+    }
+  },
+  "required": [
+    "object"
+  ],
+  "additionalProperties": false
+}

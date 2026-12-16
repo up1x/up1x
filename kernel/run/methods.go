@@ -64,17 +64,9 @@ func (iv *Invoker) Handle(ctx context.Context, method string, params jsontext.Va
 		iv.opts.Follow(b.run, "progress", p.Message)
 		return nil, nil
 	case plugin.MethodObjectStatus:
-		var p plugin.StatusParams
-		if err := decodeParams(params, &p); err != nil {
-			return nil, err
-		}
-		return iv.writeStatus(ctx, inst, p)
+		return decodeThen(params, func(p plugin.StatusParams) (any, error) { return iv.writeStatus(ctx, inst, p) })
 	case plugin.MethodSecretResolve:
-		var p plugin.SecretResolveParams
-		if err := decodeParams(params, &p); err != nil {
-			return nil, err
-		}
-		return iv.resolveSecret(ctx, inst, p)
+		return decodeThen(params, func(p plugin.SecretResolveParams) (any, error) { return iv.resolveSecret(ctx, inst, p) })
 	case plugin.MethodPrivilegeAccepted:
 		var p plugin.PrivilegeAcceptedParams
 		if err := decodeParams(params, &p); err != nil {
@@ -91,6 +83,10 @@ func (iv *Invoker) Handle(ctx context.Context, method string, params jsontext.Va
 		return decodeThen(params, func(p plugin.InputRequestParams) (any, error) { return iv.requestInput(ctx, inst, p) })
 	case plugin.MethodObjectGet:
 		return decodeThen(params, func(p plugin.ObjectGetParams) (any, error) { return iv.getObject(ctx, inst, p) })
+	case plugin.MethodObjectList:
+		return decodeThen(params, func(p plugin.ObjectListParams) (any, error) { return iv.listObjects(ctx, inst, p) })
+	case plugin.MethodObjectWatch:
+		return decodeThen(params, func(p plugin.ObjectWatchParams) (any, error) { return iv.watchObjects(ctx, inst, p) })
 	case plugin.MethodBlobGet:
 		return decodeThen(params, func(p plugin.BlobGetParams) (any, error) { return iv.getBlob(ctx, inst, p) })
 	case plugin.MethodRunCheckpoint:
@@ -306,6 +302,11 @@ func (iv *Invoker) writeStatus(ctx context.Context, inst *plugin.Instance, p plu
 		return nil, jsonrpc.NewError(jsonrpc.CodeConflict, "Conflict", err.Error())
 	case err != nil:
 		return nil, err
+	}
+	if p.RunToken == "" {
+		iv.mu.Lock()
+		iv.ownWrites[key] = out.Object.Metadata.ResourceVersion
+		iv.mu.Unlock()
 	}
 	return plugin.StatusResult{ResourceVersion: out.Object.Metadata.ResourceVersion}, nil
 }

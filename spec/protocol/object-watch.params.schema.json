@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "object/watch params",
+  "description": "Waits for the next changes of the objects of a kind the plugin owns. The kernel waits up to 20 seconds for a change when there is none yet, then answers with no events.",
+  "type": "object",
+  "properties": {
+    "runToken": {
+      "type": "string",
+      "description": "The token of the Run, when the call is made within one. Left out, the call is outside any Run.",
+      "minLength": 22
+    },
+    "apiVersion": {
+      "type": "string",
+      "minLength": 1
+    },
+    "kind": {
+      "type": "string",
+      "minLength": 1
+    },
+    "resourceVersion": {
+      "type": "string",
+      "description": "The changes after this resource version, from object/list or a previous answer. Left out, only the changes from now on follow.",
+      "pattern": "^[0-9]+$"
+    }
+  },
+  "required": [
+    "apiVersion",
+    "kind"
+  ],
+  "additionalProperties": false
+}

@@ -2,6 +2,7 @@ package daemon_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -510,5 +511,41 @@ func TestTheLoginShellGivesThePath(t *testing.T) {
 	}
 	if _, ok := daemon.LoginPath(t.Context()); ok {
 		t.Error("LoginPath of a failing shell is ok")
+	}
+}
+
+func TestAKernelReconcilesTheObjectsOfAControllerOnceAtStartAndStillStopsWhenIdle(t *testing.T) {
+	w := newWS(t)
+	log := filepath.Join(t.TempDir(), "reconciles.jsonl")
+	w.write("pkgs/dev/up1x-package.yaml", strings.Replace(files["pkgs/dev/up1x-package.yaml"],
+		"roles: { kinds: [Host], actions: true }", "roles: { kinds: [Host], actions: true, controllers: [Host] }", 1))
+	cfg, err := json.Marshal(map[string]any{"kinds": []string{"Host"}, "actions": []string{"deploy", "remove"}, "controllers": []string{"Host"}, "reconcileLog": log})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.write("pkgs/dev/bin/plugin.json", string(cfg))
+	reconciles := func() int {
+		data, _ := os.ReadFile(log)
+		return strings.Count(string(data), `"name":"local"`)
+	}
+	runs := w.apply()
+	k := w.start(daemon.Options{Idle: 300 * time.Millisecond})
+	w.await("the first reconcile", func() bool { return reconciles() > 0 })
+	// The controller holds its instance, but not the kernel.
+	if err := k.stopped(t); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range runs {
+		if c := w.runOf(name); c.Status.Phase != kinds.PhaseSucceeded {
+			t.Fatalf("run %s is %s, want Succeeded", name, c.Status.Phase)
+		}
+	}
+	before := reconciles()
+	k = w.start(daemon.Options{Idle: time.Second})
+	if err := k.stopped(t); err != nil {
+		t.Fatal(err)
+	}
+	if got := reconciles() - before; got != 1 {
+		t.Errorf("the kernel that started again reconciled local %d times, want once", got)
 	}
 }

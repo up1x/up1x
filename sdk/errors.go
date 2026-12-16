@@ -13,6 +13,7 @@ const (
 	CodeDenied        = -32010
 	CodeAwaitingInput = -32011
 	CodeLocked        = -32012
+	CodeExpired       = -32013
 	CodeStale         = -32014
 	CodeInvalidInput  = -32016
 	CodeTimeout       = rpc.CodeTimeout

@@ -96,6 +96,9 @@ type InvokerOptions struct {
 	// SourceRetry is how long a source/start that failed waits before it
 	// is sent again; DefaultSourceRetry by default.
 	SourceRetry time.Duration
+	// Resync is how long an object of a controller goes without a
+	// reconcile at most; DefaultResync by default.
+	Resync time.Duration
 }
 
 // Invoker runs the actions of Running Runs on their plugins, and answers
@@ -114,10 +117,16 @@ type Invoker struct {
 	// from a secret source while a secret/resolve waits for it, the value
 	// it gave.
 	sourced map[string]*sourced
+	// ownWrites holds, by object, the resourceVersion of the latest status
+	// a plugin wrote outside a Run, so that a reconcile tells its own
+	// writes from those of others.
+	ownWrites map[object.Key]string
 	// passwords holds the passwords of privileges, in memory only.
 	passwords *Passwords
 	// wakeSources asks KeepSources to look at the sources again.
 	wakeSources chan struct{}
+	// wakeControllers asks KeepControllers to look at the objects again.
+	wakeControllers chan struct{}
 }
 
 // binding ties a runToken to one Run and one instance.
@@ -174,10 +183,13 @@ func NewInvoker(opts InvokerOptions) *Invoker {
 	if opts.SourceRetry == 0 {
 		opts.SourceRetry = DefaultSourceRetry
 	}
+	if opts.Resync == 0 {
+		opts.Resync = DefaultResync
+	}
 	if opts.Follow == nil {
 		opts.Follow = func(string, string, string) {}
 	}
-	iv := &Invoker{opts: opts, tokens: map[string]*binding{}, byRun: map[string]*binding{}, maskers: map[string]*secret.Masker{}, sourced: map[string]*sourced{}, passwords: NewPasswords(), wakeSources: make(chan struct{}, 1)}
+	iv := &Invoker{opts: opts, tokens: map[string]*binding{}, byRun: map[string]*binding{}, maskers: map[string]*secret.Masker{}, sourced: map[string]*sourced{}, ownWrites: map[object.Key]string{}, passwords: NewPasswords(), wakeSources: make(chan struct{}, 1), wakeControllers: make(chan struct{}, 1)}
 	iv.catalog.Store(opts.Catalog)
 	return iv
 }
@@ -187,6 +199,7 @@ func NewInvoker(opts InvokerOptions) *Invoker {
 func (iv *Invoker) SetCatalog(cat *catalog.Catalog) {
 	iv.catalog.Store(cat)
 	iv.WakeSources()
+	iv.WakeControllers()
 }
 
 // target is what an invoke needs to know about the target of a Run.
@@ -246,9 +259,33 @@ func (e *StartError) Unwrap() error { return e.Err }
 // root could not run as its runAs user; nothing was invoked.
 const ReasonPrivilegeDropFailed = "PrivilegeDropFailed"
 
+// ReasonDirsNotCopied fails a Run for which the kernel could not copy the
+// folders of its target for the plugin; nothing was invoked.
+const ReasonDirsNotCopied = "DirsNotCopied"
+
+// dirsError reports folders that could not be copied for an invoke.
+type dirsError struct{ err error }
+
+func (e *dirsError) Error() string { return e.err.Error() }
+
+func (e *dirsError) Unwrap() error { return e.err }
+
+// dirsNotCopied returns the error with which the invoke of c ends when the
+// folders of its target could not be copied: a *StartError that fails the
+// Run, unless ctx ended.
+func dirsNotCopied(ctx context.Context, c Created, err error) error {
+	if ctx.Err() != nil {
+		return err
+	}
+	return &StartError{Run: c.Record.Object.Metadata.Name, Root: c.Status.Traits.Complete().Privilege == kinds.PrivilegeRoot, Err: &dirsError{err}}
+}
+
 // failure returns the reason and the message a Run fails with when its
-// plugin could not be started.
+// plugin could not be started, or the folders of its target not copied.
 func (e *StartError) failure() (reason, msg string) {
+	if _, ok := errors.AsType[*dirsError](e.Err); ok {
+		return ReasonDirsNotCopied, "the folders of the target could not be copied for the plugin: " + e.Err.Error()
+	}
 	if _, ok := errors.AsType[*plugin.DropError](e.Err); ok {
 		msg = "the kernel runs as root and could not drop root for the plugin: " + e.Err.Error() + "; fix runAs in the user configuration"
 		if !e.Root {
@@ -301,7 +338,7 @@ func (iv *Invoker) Invoke(ctx context.Context, name string) (Created, error) {
 	params.Privilege = privilegeParams(g)
 	dirs, removeDirs, err := iv.copyDirs(ctx, tg.rec, inst)
 	if err != nil {
-		return c, err
+		return c, dirsNotCopied(ctx, c, err)
 	}
 	defer removeDirs()
 	params.Dirs = dirs
@@ -526,7 +563,7 @@ func (iv *Invoker) Plan(ctx context.Context, name string) (*Plan, error) {
 	params, timeout, _ := iv.params(c, tg, b, inst)
 	dirs, removeDirs, err := iv.copyDirs(ctx, tg.rec, inst)
 	if err != nil {
-		return nil, err
+		return nil, dirsNotCopied(ctx, c, err)
 	}
 	defer removeDirs()
 	params.Dirs = dirs

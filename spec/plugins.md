@@ -419,13 +419,19 @@ is no fault of the plugin.
 | What | When |
 | --- | --- |
 | The roles in `initialize` go beyond those of the Package manifest | The instance is killed: a fault |
-| No call and no Run held the instance for 5m | `shutdown` |
+| No call, no Run, no active source and no object of a controller held the instance for 5m | `shutdown` |
 | The instance did not exit 10s after `shutdown` | Its process group is killed |
 | Health check | `$/health` every 30s, each bounded by 30s |
 | 3 health checks failed in a row | The instance is killed: a fault |
 | The program exits without `shutdown` | A fault |
 | The Package is upgraded | New calls start a new instance; the old one gets `shutdown` once nothing holds it |
 | The kernel stops | Every instance gets `shutdown` |
+
+Event sources and controllers run only while the kernel does: they keep
+their instance alive, never the kernel. A controller reconciles each of
+its objects once when the kernel starts, whenever the object changes, and
+every 10 minutes
+([`protocol/`](protocol/README.md#objectreconcile)).
 
 Roles match the manifest when every kind, controller and source the
 plugin announces is in the manifest, written as `Kind` or `group/Kind`,

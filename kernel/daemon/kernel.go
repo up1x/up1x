@@ -346,11 +346,15 @@ func (k *Kernel) serve(ctx context.Context) error {
 		return errors.Join(err, <-executorDone)
 	}
 	defer func() { _ = os.Remove(filepath.Join(k.loc.Dir, InfoFile)) }()
-	// Sources run only while the kernel does; they never keep it alive.
+	// Sources and controllers run only while the kernel does; they never
+	// keep it alive.
 	sourcesDone := make(chan struct{})
 	go func() {
 		defer close(sourcesDone)
-		k.invoker.KeepSources(runCtx, run.DefaultSourcesEvery, k.opts.Logger)
+		var loops sync.WaitGroup
+		loops.Go(func() { k.invoker.KeepSources(runCtx, run.DefaultSourcesEvery, k.opts.Logger) })
+		loops.Go(func() { k.invoker.KeepControllers(runCtx, run.DefaultSourcesEvery, k.opts.Logger) })
+		loops.Wait()
 	}()
 	// The idle time counts from when clients can reach the kernel.
 	k.mu.Lock()

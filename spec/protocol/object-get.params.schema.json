@@ -1,12 +1,12 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "object/get params",
-  "description": "Reads, within a Run, its target or an object that the target refers to directly through a field with x-up1x-ref, a slot included.",
+  "description": "Reads an object. Within a Run: its target, an object that the target refers to directly through a field with x-up1x-ref, a slot included, or an object of a kind the plugin owns. Outside a Run, without a runToken: only an object of a kind the plugin owns.",
   "type": "object",
   "properties": {
     "runToken": {
       "type": "string",
-      "description": "The token of the Run, given in action/invoke. It works only on the instance it was given to and only while the Run is not final.",
+      "description": "The token of the Run, given in action/invoke. It works only on the instance it was given to and only while the Run is not final. Left out, the call is outside any Run.",
       "minLength": 22
     },
     "object": {
@@ -38,7 +38,6 @@
     }
   },
   "required": [
-    "runToken",
     "object"
   ],
   "additionalProperties": false

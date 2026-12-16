@@ -55,12 +55,16 @@ feature that both sides have not announced. A plugin may leave
 | kernel → plugin | `object/validate` | request | [`object-validate.params`](object-validate.params.schema.json) | [`object-validate.result`](object-validate.result.schema.json) |
 | kernel → plugin | `source/start` | request | [`source-start.params`](source-start.params.schema.json) | [`empty`](empty.schema.json) |
 | kernel → plugin | `source/stop` | request | [`source-stop.params`](source-stop.params.schema.json) | [`empty`](empty.schema.json) |
+| kernel → plugin | `object/reconcile` | request | [`object-reconcile.params`](object-reconcile.params.schema.json) | [`empty`](empty.schema.json) |
 | kernel → plugin | `$/health` | request | [`empty`](empty.schema.json) | [`empty`](empty.schema.json) |
 | kernel → plugin | `shutdown` | request | [`empty`](empty.schema.json) | [`empty`](empty.schema.json) |
 | plugin → kernel | `run/log` | notification | [`run-log.params`](run-log.params.schema.json) | |
 | plugin → kernel | `run/progress` | notification | [`run-progress.params`](run-progress.params.schema.json) | |
 | plugin → kernel | `run/checkpoint` | request | [`run-checkpoint.params`](run-checkpoint.params.schema.json) | [`empty`](empty.schema.json) |
 | plugin → kernel | `object/status` | request | [`object-status.params`](object-status.params.schema.json) | [`object-status.result`](object-status.result.schema.json) |
+| plugin → kernel | `object/get` | request | [`object-get.params`](object-get.params.schema.json) | [`object-get.result`](object-get.result.schema.json) |
+| plugin → kernel | `object/list` | request | [`object-list.params`](object-list.params.schema.json) | [`object-list.result`](object-list.result.schema.json) |
+| plugin → kernel | `object/watch` | request | [`object-watch.params`](object-watch.params.schema.json) | [`object-watch.result`](object-watch.result.schema.json) |
 | plugin → kernel | `secret/resolve` | request | [`secret-resolve.params`](secret-resolve.params.schema.json) | [`secret-resolve.result`](secret-resolve.result.schema.json) |
 | plugin → kernel | `secret/mask` | request | [`secret-mask.params`](secret-mask.params.schema.json) | [`empty`](empty.schema.json) |
 | plugin → kernel | `blob/get` | request | [`blob-get.params`](blob-get.params.schema.json) | [`blob-get.result`](blob-get.result.schema.json) |
@@ -106,8 +110,10 @@ their content with `blob/get`; the blob of a folder is a tar archive. For
 each folder of the object, `action/invoke` and `action/dryRun` also carry
 in `dirs`, by its path, a read-only copy of the snapshot in the TMPDIR of
 the plugin: files of mode 0444, or 0555 when executable, in folders of
-mode 0555. The copies go once the invoke ends, and copies that a kernel
-which stopped during an invoke left go when the plugin starts again.
+mode 0555. A Run whose folders cannot be copied there fails with the
+reason `DirsNotCopied`, before anything is invoked. The copies go once
+the invoke ends, and copies that a kernel which stopped during an invoke
+left go when the plugin starts again.
 
 ### object/status
 
@@ -170,20 +176,38 @@ privilege, which only the Run that needs it may resolve: an executing Run
 with privilege root whose obligations are met and whose place is the
 object holding the field.
 
-### object/get
+### object/get, object/list and object/watch
 
-`object/get` gives the plugin of a Run an object, by `apiVersion`, `kind`
-and `name`, with its effective spec and its status: the target of the
-Run, or an object that the target refers to directly through a field with
+`object/get` gives the plugin an object, by `apiVersion`, `kind` and
+`name`, with its effective spec and its status. Values of Secrets are
+never in it: a spec holds references `{secret, key}`. Within a Run, with a
+`runToken` live on the calling instance, it gives the target of the Run,
+an object that the target refers to directly through a field with
 `x-up1x-ref`, a slot included, as the last rendering of the target found
-it. One hop only, as with `secret/resolve`. It is answered only with a
-`runToken` live on the calling instance. A Command reads the Host it runs
-on this way.
+it (one hop only, as with `secret/resolve`), or an object of a kind the
+plugin owns. A Command reads the Host it runs on this way. Outside a Run,
+without a `runToken`, the plugin reads as `plugin:<name>`, and only
+objects of the kinds it owns.
+
+`object/list` gives a page of the objects of a kind the plugin owns, in
+the order of their names: 500 by default, 1000 at most. `continue` asks
+for the next page. `resourceVersion` is where to watch from.
+
+`object/watch` waits up to 20 seconds for the next change of an object of
+a kind the plugin owns after `resourceVersion`, or from now on without
+one, and answers with the change, or with none once the wait ended, and
+the `resourceVersion` to watch from next. A change is `ADDED` or
+`MODIFIED` with the object as it stands now, or `DELETED` with its kind
+and metadata only. An instance that watches is not stopped as idle.
 
 | Case | Code | Reason |
 | --- | --- | --- |
 | `runToken` not live on the instance | -32010 | `InvalidRunToken` |
-| neither the target nor an object it refers to directly | -32010 | `ObjectNotReferenced` |
+| within a Run, neither the target, nor an object it refers to directly, nor one of a kind the plugin owns | -32010 | `ObjectNotReferenced` |
+| `object/get` outside a Run, `object/list` or `object/watch`: a kind the plugin does not own | -32010 | `NotOwner` |
+| no such object | -32019 | `NotFound` |
+| a `resourceVersion` whose changes are no longer kept: list again | -32013 | `Compacted` |
+| a `continue` or `resourceVersion` the kernel did not give | -32602 | `InvalidParams` |
 
 ### Privilege
 
@@ -493,19 +517,32 @@ started on the instance, even when a later start failed. The plugin keeps
 a source running until `source/stop`: one that ends on its own runs again
 after a backoff, as the SDK does.
 
-### Not supported yet
+### object/reconcile
 
-The kernel answers these methods with `-32601` until the version that adds
-them:
+A plugin serves as a controller the kinds its manifest names in
+`roles.controllers`, which must be kinds it owns. The kernel sends
+`object/reconcile`, outside any Run, for every object of such a kind: once
+when the kernel starts with what an apply installed, once on each new
+instance, whenever the object changes (its spec or its status), and again
+10 minutes after its last reconcile when nothing changed. What the
+reconcile itself writes asks for no other. A reconcile answered with an
+error is sent again 30 seconds later, or at once when the object changes.
+Reconciles of different objects may run at the same time; an object never
+has two at once.
+The object carries its effective spec and its status.
 
-| Method | Arrives with |
-| --- | --- |
-| `object/reconcile` | controllers |
-| `run/checkpoint` | orchestrators |
-| `object/get` outside a Run, `object/list`, `object/watch` | reading objects from plugins |
+A reconcile only reads the tool and writes what it found with
+`object/status`, such as the condition `Ready` `False` on a drift. No
+method writes a spec. Every change goes through a Run the plugin asks for
+with `run/create`, on behalf of the object: while that Run has not ended,
+asking again returns it, and while the converge of the generation of the
+object has not ended, it is refused with `ConvergePending`, so the
+controller corrects drifts and the converge brings in changes of spec.
 
-An orchestrator ending an invoke with `-32020 Waiting` is not supported
-yet either.
+Only the instance that serves calls outside a Run gets it, never the one
+that keeps root. An object of a controller keeps its instance from being
+stopped as idle, but never keeps the kernel alive: controllers run only
+while the kernel does.
 
 ## Errors
 

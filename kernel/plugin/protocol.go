@@ -27,9 +27,19 @@ const (
 	MethodSecretMask    = "secret/mask"
 	MethodInputRequest  = "input/request"
 	MethodBlobGet       = "blob/get"
-	// MethodObjectGet reads, within a Run, the target or an object the
-	// target refers to directly.
+	// MethodObjectGet reads an object: within a Run, the target, an
+	// object the target refers to directly, or one of a kind the plugin
+	// owns; outside a Run, only one of a kind the plugin owns.
 	MethodObjectGet = "object/get"
+	// MethodObjectList lists the objects of a kind the plugin owns.
+	MethodObjectList = "object/list"
+	// MethodObjectWatch waits for the changes of the objects of a kind the
+	// plugin owns.
+	MethodObjectWatch = "object/watch"
+	// MethodReconcile asks, outside a Run, a plugin that serves a kind as
+	// a controller to compare an object of it with the tool, and to write
+	// what it found in its status.
+	MethodReconcile = "object/reconcile"
 	// MethodPrivilegeAccepted tells the kernel that sudo accepted the
 	// password of the privilege of the Run.
 	MethodPrivilegeAccepted = "privilege/accepted"
@@ -260,10 +270,61 @@ type StatusParams struct {
 	Status   map[string]any `json:"status"`
 }
 
-// ObjectGetParams are the params of object/get.
+// ObjectGetParams are the params of object/get. Without RunToken the call
+// is outside any Run.
 type ObjectGetParams struct {
-	RunToken string    `json:"runToken"`
+	RunToken string    `json:"runToken,omitzero"`
 	Object   ObjectRef `json:"object"`
+}
+
+// ObjectListParams are the params of object/list: a page of the objects of
+// a kind the plugin owns, Limit at most, after the page of Continue.
+type ObjectListParams struct {
+	RunToken   string `json:"runToken,omitzero"`
+	APIVersion string `json:"apiVersion"`
+	Kind       string `json:"kind"`
+	Limit      int    `json:"limit,omitzero"`
+	Continue   string `json:"continue,omitzero"`
+}
+
+// ObjectListResult is the answer to object/list: the objects, with their
+// effective specs, the token of the next page, empty on the last, and the
+// resourceVersion to watch from.
+type ObjectListResult struct {
+	Items           []object.Object `json:"items"`
+	Continue        string          `json:"continue,omitzero"`
+	ResourceVersion string          `json:"resourceVersion"`
+}
+
+// ObjectWatchParams are the params of object/watch: the changes of the
+// objects of a kind the plugin owns after ResourceVersion, or from now on
+// when it is empty.
+type ObjectWatchParams struct {
+	RunToken        string `json:"runToken,omitzero"`
+	APIVersion      string `json:"apiVersion"`
+	Kind            string `json:"kind"`
+	ResourceVersion string `json:"resourceVersion,omitzero"`
+}
+
+// ObjectWatchResult is the answer to object/watch: the changes found, none
+// when the wait ended without one, and the resourceVersion to watch from
+// next.
+type ObjectWatchResult struct {
+	Events          []ObjectEvent `json:"events"`
+	ResourceVersion string        `json:"resourceVersion"`
+}
+
+// ObjectEvent is a change of an object: ADDED or MODIFIED with the object
+// as it stands now, or DELETED with its kind and metadata only.
+type ObjectEvent struct {
+	Type   string        `json:"type"`
+	Object object.Object `json:"object"`
+}
+
+// ReconcileParams are the params of object/reconcile: the object, with its
+// effective spec and its status.
+type ReconcileParams struct {
+	Object object.Object `json:"object"`
 }
 
 // ObjectGetResult is the answer to object/get: the object, with its

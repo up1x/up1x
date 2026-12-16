@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "object/list result",
+  "description": "A page of objects.",
+  "type": "object",
+  "properties": {
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "apiVersion": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "metadata": {
+            "type": "object"
+          },
+          "spec": {
+            "type": "object"
+          },
+          "status": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "apiVersion",
+          "kind",
+          "metadata"
+        ],
+        "additionalProperties": false,
+        "description": "An object, with its effective spec and its status. Values of Secrets are never in it."
+      }
+    },
+    "continue": {
+      "type": "string",
+      "description": "The token of the next page; left out on the last page."
+    },
+    "resourceVersion": {
+      "type": "string",
+      "description": "The resource version of the store when the page was read, to watch the changes after it from. For a list of several pages, watch from that of the first page."
+    }
+  },
+  "required": [
+    "items",
+    "resourceVersion"
+  ],
+  "additionalProperties": false
+}

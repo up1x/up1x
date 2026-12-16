@@ -37,9 +37,9 @@ type liveSource struct {
 	retryAt time.Time
 }
 
-// wantedSource is an object whose source should run, on the plugin that
-// serves its kind as a source.
-type wantedSource struct {
+// wantedObject is an object whose source should run, or that should be
+// reconciled, on the plugin that serves its kind so.
+type wantedObject struct {
 	obj    object.Object
 	plugin string
 }
@@ -90,7 +90,7 @@ func (iv *Invoker) KeepSources(ctx context.Context, every time.Duration, log *sl
 // syncSources starts and stops sources until live matches what the store
 // holds.
 func (iv *Invoker) syncSources(ctx context.Context, live map[object.Key]*liveSource, log *slog.Logger) error {
-	wanted, err := iv.wantedSources(ctx)
+	wanted, err := iv.wantedObjects(ctx, SourcePlugin)
 	if err != nil {
 		return err
 	}
@@ -133,7 +133,7 @@ func (iv *Invoker) syncSources(ctx context.Context, live map[object.Key]*liveSou
 }
 
 // startSource sends source/start for w to the instance of ls.
-func (iv *Invoker) startSource(ctx context.Context, ls *liveSource, w wantedSource, log *slog.Logger) {
+func (iv *Invoker) startSource(ctx context.Context, ls *liveSource, w wantedObject, log *slog.Logger) {
 	if err := ls.inst.Call(ctx, plugin.MethodSourceStart, plugin.SourceStartParams{Object: w.obj}, nil); err != nil {
 		ls.retryAt = iv.opts.Now().Add(iv.opts.SourceRetry)
 		log.WarnContext(ctx, "event source did not start", "plugin", w.plugin, "kind", w.obj.Kind, "object", w.obj.Metadata.Name, "error", err, "retryIn", iv.opts.SourceRetry)
@@ -162,17 +162,17 @@ func (iv *Invoker) stopSource(ctx context.Context, key object.Key, ls *liveSourc
 	}
 }
 
-// wantedSources returns the objects whose sources should run: those of the
-// kinds that the plugin owning them serves as sources, unless their
-// deletion was asked for.
-func (iv *Invoker) wantedSources(ctx context.Context) (map[object.Key]wantedSource, error) {
-	out := map[object.Key]wantedSource{}
+// wantedObjects returns the objects of the kinds that served names a
+// plugin for, with that plugin, unless their deletion was asked for: with
+// SourcePlugin, the objects whose sources should run.
+func (iv *Invoker) wantedObjects(ctx context.Context, served func(*catalog.Kind) string) (map[object.Key]wantedObject, error) {
+	out := map[object.Key]wantedObject{}
 	cat := iv.catalog.Load()
 	if cat == nil {
 		return out, nil
 	}
 	for _, k := range cat.Kinds() {
-		name := SourcePlugin(k)
+		name := served(k)
 		if name == "" {
 			continue
 		}
@@ -180,7 +180,7 @@ func (iv *Invoker) wantedSources(ctx context.Context) (map[object.Key]wantedSour
 		for {
 			page, err := iv.opts.Store.List(ctx, opts)
 			if err != nil {
-				return nil, fmt.Errorf("list sources of %s: %w", k.Name(), err)
+				return nil, fmt.Errorf("list the objects of %s: %w", k.Name(), err)
 			}
 			for _, rec := range page.Items {
 				if _, deleting := rec.Object.Status[StatusDeletionRequested]; deleting {
@@ -188,7 +188,7 @@ func (iv *Invoker) wantedSources(ctx context.Context) (map[object.Key]wantedSour
 				}
 				obj := rec.Object
 				obj.Spec = rec.Effective
-				out[rec.Object.Key()] = wantedSource{obj: obj, plugin: name}
+				out[rec.Object.Key()] = wantedObject{obj: obj, plugin: name}
 			}
 			if page.Continue == "" {
 				break
@@ -203,10 +203,19 @@ func (iv *Invoker) wantedSources(ctx context.Context) (map[object.Key]wantedSour
 // sources: the plugin of its Package, when it owns k and its manifest
 // names k in roles.sources. It returns "" for any other kind.
 func SourcePlugin(k *catalog.Kind) string {
+	if k.Package == nil || k.Package.Spec.Plugin == nil {
+		return ""
+	}
+	return servedBy(k, k.Package.Spec.Plugin.Roles.Sources)
+}
+
+// servedBy returns the plugin of the Package of k when it owns k and names
+// it in role, the kinds of one role of its manifest, and "" otherwise.
+func servedBy(k *catalog.Kind, role []string) string {
 	if k.Package == nil || k.Spec == nil || k.Package.Spec.Plugin == nil || k.Spec.Owner.Plugin != k.Package.Name() {
 		return ""
 	}
-	if !slices.ContainsFunc(k.Package.Spec.Plugin.Roles.Sources, func(n string) bool { return n == k.Names.Kind || n == k.Name() }) {
+	if !slices.ContainsFunc(role, func(n string) bool { return n == k.Names.Kind || n == k.Name() }) {
 		return ""
 	}
 	return k.Spec.Owner.Plugin
