@@ -14,6 +14,7 @@ import (
 	"github.com/up1x/up1x/kernel/kinds"
 	"github.com/up1x/up1x/kernel/object"
 	"github.com/up1x/up1x/kernel/plugin"
+	"github.com/up1x/up1x/kernel/principal"
 	"github.com/up1x/up1x/kernel/render"
 	"github.com/up1x/up1x/kernel/store"
 	"github.com/up1x/up1x/kernel/value"
@@ -166,6 +167,40 @@ func (x *Executor) resume(ctx context.Context, name string) error {
 	return nil
 }
 
+// bound fails the Run of an orchestrator named name that awaits the Inputs
+// its plugin asked for once it ran past the bound of its whole run: the
+// Inputs can no longer be answered, and its children are cancelled once
+// it ended.
+func (x *Executor) bound(ctx context.Context, name string) error {
+	now := x.opts.Now()
+	var ended *Created
+	err := x.opts.Store.Tx(ctx, func(tx *store.Tx) error {
+		c, err := Get(ctx, tx, name)
+		if err != nil {
+			return err
+		}
+		if s := StateOf(c.Status); s.Phase != kinds.PhaseAwaitingInput || s.Awaiting != AwaitingRequest {
+			return nil
+		}
+		v, err := x.look(ctx, tx, c)
+		if err != nil || v.res == nil || remaining(c, v.res.Actions[c.Spec.Action].TotalTimeoutMs, now) > 0 {
+			return err
+		}
+		if err := c.Advance(TimedOut, "", "the Run ran past the bound of its whole run", now); err != nil {
+			return err
+		}
+		if err := staleInputs(ctx, tx, name); err != nil {
+			return err
+		}
+		ended = &c
+		return c.Save(ctx, tx)
+	})
+	if err == nil && ended != nil {
+		x.see(*ended, now)
+	}
+	return err
+}
+
 // unbounded is what remaining returns for a Run without a bound.
 const unbounded = time.Duration(1<<63 - 1)
 
@@ -180,6 +215,39 @@ func remaining(c Created, totalMs int64, now time.Time) time.Duration {
 		return unbounded
 	}
 	return start.Add(time.Duration(totalMs) * time.Millisecond).Sub(now)
+}
+
+// orphaned reports whether the Run named name is a child of an orchestrator,
+// or of one of its children, whose parent ended, or is gone, while it did
+// not: it is to be cancelled, whether it ran already or not. One whose
+// outcome is unknown is left to be resolved first.
+func (x *Executor) orphaned(ctx context.Context, name string) (bool, error) {
+	var orphan bool
+	err := x.opts.Store.Tx(ctx, func(tx *store.Tx) error {
+		c, err := Get(ctx, tx, name)
+		if errors.Is(err, store.ErrNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		s := StateOf(c.Status)
+		if c.Spec.ParentRun == "" || c.Spec.Surface != string(principal.Orchestrator) || s.Phase.Final() ||
+			s.Phase == kinds.PhaseUnknown || s.Awaiting == AwaitingUnknown {
+			return nil
+		}
+		parent, err := Get(ctx, tx, c.Spec.ParentRun)
+		switch {
+		case errors.Is(err, store.ErrNotFound):
+			orphan = true
+		case err != nil:
+			return err
+		default:
+			orphan = parent.Status.Phase.Final()
+		}
+		return nil
+	})
+	return orphan, err
 }
 
 // waitedFor returns the Runs that the orchestrator c waits for.
@@ -343,10 +411,9 @@ func (x *Executor) keepCalls(ctx context.Context, tx *store.Tx, name string, par
 		for i, p := range res.Problems {
 			msgs[i] = strings.TrimPrefix(p.Field+": "+p.Message, ": ")
 		}
-		if err := c.Advance(Failed, "", "the plugin refuses the target: "+strings.Join(msgs, "; "), now); err != nil {
+		if err := c.Advance(SpecInvalid, "", "the plugin refuses the target: "+strings.Join(msgs, "; "), now); err != nil {
 			return err
 		}
-		c.Status.Error.Code, c.Status.Error.Reason = CodeInvalidInput, ReasonInvalidSpec
 		return c.Save(ctx, tx)
 	}
 	v, err := x.look(ctx, tx, c)
@@ -402,9 +469,8 @@ func (x *Executor) keepCalls(ctx context.Context, tx *store.Tx, name string, par
 // failInvalid fails the Pending Run c whose target does not render with
 // err.
 func failInvalid(ctx context.Context, tx *store.Tx, c *Created, err error, now time.Time) error {
-	if aerr := c.Advance(Failed, "", "the target does not render with its calls: "+err.Error(), now); aerr != nil {
+	if aerr := c.Advance(SpecInvalid, "", "the target does not render with its calls: "+err.Error(), now); aerr != nil {
 		return aerr
 	}
-	c.Status.Error.Code, c.Status.Error.Reason = CodeInvalidInput, ReasonInvalidSpec
 	return c.Save(ctx, tx)
 }

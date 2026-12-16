@@ -8,6 +8,7 @@ import (
 
 	"github.com/up1x/up1x/kernel/jcs"
 	"github.com/up1x/up1x/kernel/kinds"
+	"github.com/up1x/up1x/kernel/principal"
 	"github.com/up1x/up1x/kernel/store"
 )
 
@@ -30,6 +31,9 @@ const (
 	// ReasonRetryChainGone: a Run whose steps a redrive reuses is gone, so
 	// what its steps did is not known any more.
 	ReasonRetryChainGone = "RetryChainGone"
+	// ReasonNestedRedrive: a step of a Run that a redrive would run again
+	// orchestrates steps of its own, which would all run again.
+	ReasonNestedRedrive = "NestedRedrive"
 )
 
 // Retry fills in r, whose Target and Render are set, for a Run that
@@ -42,6 +46,9 @@ func (r *Request) Retry(ctx context.Context, tx *store.Tx, old Created, fromStar
 	name := old.Record.Object.Metadata.Name
 	if p := old.Status.Phase; !p.Retry() {
 		return errorf(CodeConflict, ReasonNotRetryable, "Run %s is %s; only a Run that ended other than Succeeded is retried", name, p)
+	}
+	if old.Spec.ParentRun != "" && old.Spec.Surface == string(principal.Orchestrator) {
+		return errorf(CodeConflict, ReasonNotRetryable, "Run %s is a step of Run %s; retry the parent Run", name, old.Spec.ParentRun)
 	}
 	t := r.Target.Object
 	if t.Metadata.UID != old.Spec.Target.UID {
@@ -97,10 +104,32 @@ func (r *Request) checkRedrive(ctx context.Context, tx *store.Tx, old Created, f
 	if err != nil {
 		return err
 	}
+	// Every descendant, not only the children: a child that orchestrates
+	// may still run steps of its own.
+	family := map[string]bool{}
+	for _, n := range chain {
+		family[n] = true
+	}
+	for grew := true; grew; {
+		grew = false
+		for _, c := range runs {
+			if n := c.Record.Object.Metadata.Name; family[c.Spec.ParentRun] && !family[n] {
+				family[n], grew = true, true
+				if !c.Status.Phase.Final() || c.Unsettled() {
+					return errorf(CodeConflict, ReasonChildNotSettled,
+						"Run %s, a descendant of Run %s, is %s and not settled; retry once it ended", n, name, c.Status.Phase)
+				}
+			}
+		}
+	}
+	if fromStart {
+		return nil
+	}
 	for _, c := range runs {
-		if slices.Contains(chain, c.Spec.ParentRun) && (!c.Status.Phase.Final() || c.Unsettled()) {
-			return errorf(CodeConflict, ReasonChildNotSettled,
-				"Run %s, a child of Run %s, is %s and not settled; retry once it ended", c.Record.Object.Metadata.Name, c.Spec.ParentRun, c.Status.Phase)
+		if slices.Contains(chain, c.Spec.ParentRun) && c.Status.Orchestrator && c.Status.Phase != kinds.PhaseSucceeded {
+			// shortcut: a redrive does not redrive a child that orchestrates, which would run its steps that succeeded again.
+			return errorf(CodeConflict, ReasonNestedRedrive,
+				"Run %s, a step of Run %s, orchestrates steps of its own and did not succeed; retry with --from-start, or run the action anew", c.Record.Object.Metadata.Name, c.Spec.ParentRun)
 		}
 	}
 	return nil

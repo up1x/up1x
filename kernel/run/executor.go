@@ -420,6 +420,12 @@ func (x *Executor) waits(name string, now time.Time) bool {
 
 func (x *Executor) step(ctx context.Context, name string) error {
 	now := x.opts.Now()
+	if orphan, err := x.orphaned(ctx, name); err != nil || orphan {
+		if orphan {
+			x.cancelAll(ctx, []string{name})
+		}
+		return err
+	}
 	if x.waits(name, now) {
 		return nil
 	}
@@ -451,6 +457,8 @@ func (x *Executor) step(ctx context.Context, name string) error {
 		err = x.compose(ctx, name)
 	case s.Phase == kinds.PhaseRunning && s.Condition == WaitingForChildren:
 		err = x.resume(ctx, name)
+	case s.Phase == kinds.PhaseAwaitingInput && s.Awaiting == AwaitingRequest && c.Status.Orchestrator:
+		err = x.bound(ctx, name)
 	case isResolveChild(c):
 		// The secret/resolve that made it invokes it; nothing else does.
 		return nil

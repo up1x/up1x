@@ -41,6 +41,10 @@ const (
 // 168 hours.
 const MaxTimeoutMs = 168 * 60 * 60 * 1000
 
+// ReasonParentEnding refuses a child of a Run that ended or is being
+// cancelled or timed out.
+const ReasonParentEnding = "ParentEnding"
+
 // LabelController holds, for a Run that a plugin created outside a Run and
 // without an event, the hash of its target, action and onBehalfOf: while
 // one such Run has not ended, run/create returns it again.
@@ -223,6 +227,12 @@ func childOf(ctx context.Context, tx *store.Tx, b *binding, req *Request, key st
 	if err != nil {
 		return err
 	}
+	b.mu.Lock()
+	stopping := b.cancelled
+	b.mu.Unlock()
+	if c.Status.Phase.Final() || stopping != "" {
+		return errorf(CodeConflict, ReasonParentEnding, "run %s is ending; it makes no child Run", b.run)
+	}
 	p, err := principal.Parse(c.Spec.Principal)
 	if err != nil {
 		return err
@@ -234,8 +244,16 @@ func childOf(ctx context.Context, tx *store.Tx, b *binding, req *Request, key st
 	}
 	req.Surface = principal.Surface(c.Spec.Surface)
 	if orchestrates {
-		// The steps are the intent of who wrote the spec of the target.
+		// The steps are the intent of who wrote the spec of the target, as
+		// the parent runs it: a spec written since is someone else's.
 		req.Surface = principal.Orchestrator
+		cur, err := tx.Get(ctx, b.target.rec.Object.Key())
+		if err != nil {
+			return err
+		}
+		if cur.Object.Metadata.Generation != c.Status.Generation {
+			return errorf(CodeConflict, ReasonSpecChanged, "the spec of %s %s changed since Run %s started; it makes no more steps", cur.Object.Kind, cur.Object.Metadata.Name, b.run)
+		}
 		by, _, ok, err := LastApplier(ctx, tx, b.target.rec.Object.Key())
 		if err != nil {
 			return err

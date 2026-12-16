@@ -89,7 +89,12 @@ Run. A Run of that chain that is gone is refused the same way, reason
 `RetryChainGone`. Any retry of a Run of an orchestrator, `--from-start`
 too, is refused with `-32018`, reason `ChildNotSettled`, while a child of
 the Run, or of a Run whose steps it reuses, has not ended or its outcome
-is not settled, so that no step runs twice at once. `--from-start` (`fromStart`, kept as
+is not settled, so that no step runs twice at once; this holds for every
+descendant of those Runs, not only their children. A redrive, not
+`--from-start`, is refused with `-32018`, reason `NestedRedrive`, when a
+step of the chain that did not succeed is itself a Run of an
+orchestrator, whose steps that succeeded would run again. A child of an
+orchestrator is never retried alone (`NotRetryable`): its parent is. `--from-start` (`fromStart`, kept as
 `spec.fromStart`) runs every step again, each a new child Run with the
 obligations of its own; its key is `retry/<run>/from-start`. A Run whose
 sensitive inputs the kernel held for it alone retries with references to
@@ -439,7 +444,11 @@ changes before the Run is invoked makes it Stale.
   is set, bounds the whole Run from when it started, waiting included. An
   invoke gets the lesser of the two that is left. Past the bound, the Runs
   it waits for are cancelled and the Run fails with the reason `Timeout`,
-  also before an invoke.
+  also before an invoke and while it awaits an Input its plugin asked for.
+- **Children that outlive it.** A child of an orchestrator, or of one of
+  its children, whose parent ended or is gone while it did not is
+  cancelled, whether it ran already or not; one whose outcome is unknown
+  is resolved first.
 - **Unknown.** An Unknown Run of an orchestrator runs again by itself, up
   to 3 attempts, as a Run on a Composition does: its children are found
   again by their keys. It may ask for an Input with `input/request`.

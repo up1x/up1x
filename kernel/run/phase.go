@@ -110,6 +110,9 @@ const (
 	NotSupported Event = "NotSupported"
 	// PlanFailed: the plugin gave no diff for the approval of the Run.
 	PlanFailed Event = "PlanFailed"
+	// SpecInvalid: the plugin refuses the target of a Run of an
+	// orchestrator, or it does not render with the calls the plugin named.
+	SpecInvalid Event = "SpecInvalid"
 	// NeedsRuntimeValue: a decision about the tree of a Composition depends
 	// on a value not known before the Run starts.
 	NeedsRuntimeValue Event = "NeedsRuntimeValue"
@@ -254,6 +257,10 @@ func fromPending(s State, e Event) (Outcome, bool) {
 			return o, true
 		case PlanFailed:
 			return to(kinds.PhaseFailed, ""), true
+		case SpecInvalid:
+			o := to(kinds.PhaseFailed, ReasonInvalidSpec)
+			o.Code = CodeInvalidInput
+			return o, true
 		case NeedsRuntimeValue:
 			o := to(kinds.PhaseFailed, ReasonPolicyNeedsRuntimeValue)
 			o.Code = CodeDenied
@@ -312,6 +319,8 @@ func fromAwaiting(s State, e Event) (Outcome, bool) {
 			return to(kinds.PhaseExpired, ReasonExpired), true
 		case DigestChanged:
 			return to(kinds.PhaseStale, ReasonDigestChanged), true
+		case TimedOut:
+			return timedOut(), true
 		default:
 		}
 	case AwaitingPassword:

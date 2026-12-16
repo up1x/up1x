@@ -21,6 +21,8 @@ func orchestration(ctx context.Context, do string, r, old *sdk.Request) (*sdk.Re
 		return flaky(r)
 	case "checkpoint":
 		return keepCheckpoint(ctx, r, old)
+	case "createAfterCancel":
+		return createAfterCancel(ctx, r)
 	}
 	return orchestrate(ctx, r)
 }
@@ -93,6 +95,50 @@ func orchestrate(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
 		out["checkpoint"] = got
 	}
 	return &sdk.Result{Outputs: out}, nil
+}
+
+// createAfterCancel writes the file inputs.started when it is given, and
+// waits to be cancelled, or for the file inputs.when to
+// be there when it is given, then asks for the child Run of the first of
+// inputs.steps, and writes the reason the kernel refused it with, or
+// "created", to inputs.file.
+func createAfterCancel(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
+	if started, ok := r.Inputs["started"].(string); ok {
+		if err := os.WriteFile(started, nil, 0o600); err != nil {
+			return nil, err
+		}
+	}
+	if when, ok := r.Inputs["when"].(string); ok {
+		for {
+			if _, err := os.Stat(when); err == nil {
+				break
+			}
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(10 * time.Millisecond):
+			}
+		}
+	} else {
+		<-ctx.Done()
+	}
+	steps, _ := r.Inputs["steps"].([]any)
+	step, _ := steps[0].(map[string]any)
+	_, err := r.CreateRun(context.WithoutCancel(ctx), stepRun(r, step, 0))
+	msg := "created"
+	if e, ok := errors.AsType[*sdk.Error](err); ok {
+		msg = e.Reason
+	} else if err != nil {
+		msg = err.Error()
+	}
+	file, _ := r.Inputs["file"].(string)
+	if werr := os.WriteFile(file, []byte(msg), 0o600); werr != nil {
+		return nil, werr
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	return &sdk.Result{}, nil
 }
 
 // stepRun returns the child Run of step at its try, 0 for the first.

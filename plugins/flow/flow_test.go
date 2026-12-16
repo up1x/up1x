@@ -352,7 +352,7 @@ func TestAQuestionIsAskedOnlyWhenNothingElseRuns(t *testing.T) {
 	}
 }
 
-func TestTheEndOfAWorkflowDoesNotHangOnTheOrderOfItsSteps(t *testing.T) {
+func TestAWorkflowEndsAsItsStepsWentInTheOrderTheyStarted(t *testing.T) {
 	t.Parallel()
 	type want struct {
 		failed, succeeded []any
@@ -366,7 +366,7 @@ func TestTheEndOfAWorkflowDoesNotHangOnTheOrderOfItsSteps(t *testing.T) {
 		{
 			"failed first", `[{"parallel": [{"name": "a", "target": "command/a", "action": "run"}, {"name": "b", "target": "command/b", "action": "run"}]}, {"name": "c", "target": "command/c", "action": "run"}]`,
 			map[string]string{"r/a": "Failed"},
-			want{[]any{"a"}, []any{"b"}, []string{"r/a", "r/b"}},
+			want{[]any{"a"}, []any{}, []string{"r/a"}},
 		},
 		{
 			"failed last", `[{"parallel": [{"name": "b", "target": "command/b", "action": "run"}, {"name": "a", "target": "command/a", "action": "run"}]}, {"name": "c", "target": "command/c", "action": "run"}]`,

@@ -559,7 +559,7 @@ func act(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
 		return callKernel(ctx, do, r)
 	case "procstatus":
 		return procStatus()
-	case "orchestrate", "flaky", "checkpoint":
+	case "orchestrate", "flaky", "checkpoint", "createAfterCancel":
 		return orchestration(ctx, do, r, old)
 	}
 	return nil, &sdk.Error{Code: sdk.CodeInvalidInput, Reason: "UnknownBehavior", Message: "unknown do: " + do}

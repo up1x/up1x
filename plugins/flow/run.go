@@ -171,11 +171,15 @@ func (x *runner) failure(wf *workflow) error {
 // it also retries s or starts it; without, only a step already started is
 // followed, and whether a step runs at all is judged.
 func (x *runner) step(ctx context.Context, s *step, start bool) error {
+	if start && len(x.failed) > 0 {
+		// Nothing starts or runs again once a step stopped the Workflow.
+		return nil
+	}
 	if x.done[s.name] != nil || slices.Contains(x.retry, s) && !start {
 		return nil
 	}
 	for _, d := range s.deps {
-		if x.done[d] == nil || slices.Contains(x.failed, d) {
+		if x.done[d] == nil {
 			return nil
 		}
 	}

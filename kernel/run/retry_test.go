@@ -1,12 +1,15 @@
 package run_test
 
 import (
+	"context"
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/up1x/up1x/kernel/apply"
+	"github.com/up1x/up1x/kernel/internal/kerneltest"
 	"github.com/up1x/up1x/kernel/kinds"
 	"github.com/up1x/up1x/kernel/object"
 	"github.com/up1x/up1x/kernel/principal"
@@ -358,4 +361,82 @@ func TestARetryOfARunWhoseTargetWasMadeAgainIsRefused(t *testing.T) {
 	e.step("x", `{"do": "fail"}`)
 	_, err = e.retry(old, false)
 	wantConflict(t, err, run.ReasonNotRetryable)
+}
+
+// nestedFlows stores a Flow g that issues an invoice and then sends a
+// notification that fails, and applies the Flow f that runs g as its one
+// step. It returns f.
+func nestedFlows(t *testing.T, e *execEnv, a *apply.Applier) store.Record {
+	t.Helper()
+	dir := t.TempDir()
+	e.step("invoice", `{"do": "flaky", "file": "`+filepath.Join(dir, "issued")+`", "succeedAt": 1}`)
+	e.step("notify", `{"do": "flaky", "file": "`+filepath.Join(dir, "sent")+`", "succeedAt": 9}`)
+	g := kerneltest.Object(t, e.ws.Catalog, "flows.example.com/Flow", "g", steps("", "issue:invoice:once", "notify:notify:once"))
+	g.Metadata.UID = ""
+	if _, err := a.Apply(t.Context(), apply.Request{Objects: []object.Object{g}, FieldManager: "cli", Principal: principal.User("budi"), SaveOnly: true}); err != nil {
+		t.Fatal(err)
+	}
+	return e.mustFlow(a, `{"test": {"do": "orchestrate", "steps": [{"id": "inner", "target": {"apiVersion": "flows.example.com/v1", "kind": "Flow", "name": "g"}, "action": "run"}]}}`)
+}
+
+func TestARedriveOfAFlowWhoseFailedStepIsAFlowIsAConflict(t *testing.T) {
+	e, a := newFlowEnv(t, "")
+	e.start()
+	f := nestedFlows(t, e, a)
+	parent := e.submit(f, "run", runOptions{})
+	e.awaitPhase(parent, kinds.PhaseFailed)
+	e.awaitIdle()
+	_, err := e.retry(parent, false)
+	if re, ok := errors.AsType[*run.Error](err); !ok || re.Reason != run.ReasonNestedRedrive {
+		t.Fatalf("retry = %v, want %s", err, run.ReasonNestedRedrive)
+	}
+	if _, err := e.retry(parent, true); err != nil {
+		t.Errorf("retry from the start = %v, want a new Run", err)
+	}
+}
+
+func TestARetryWhileADescendantOfTheRunHasNotEndedIsAConflict(t *testing.T) {
+	e, a := newFlowEnv(t, "")
+	e.start()
+	f := nestedFlows(t, e, a)
+	parent := e.submit(f, "run", runOptions{})
+	e.awaitPhase(parent, kinds.PhaseFailed)
+	e.awaitIdle()
+	inner := e.children(parent)[0].Record.Object.Metadata.Name
+	// A grandchild that still runs, as a step of the inner Flow would.
+	hang := e.submit(e.step("hang", `{"do": "hang"}`), "do", runOptions{})
+	e.awaitPhase(hang, kinds.PhaseRunning)
+	ctx := t.Context()
+	if err := e.store.Tx(ctx, func(tx *store.Tx) error {
+		c, err := run.Get(ctx, tx, hang)
+		if err != nil {
+			return err
+		}
+		rec := c.Record
+		rec.Object.Spec["parentRun"] = inner
+		return e.write(ctx, tx, &rec, &store.Author{Principal: "user:budi", FieldManager: "test"})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = e.executor.Cancel(context.WithoutCancel(ctx), hang) })
+	for _, fromStart := range []bool{false, true} {
+		_, err := e.retry(parent, fromStart)
+		if re, ok := errors.AsType[*run.Error](err); !ok || re.Reason != run.ReasonChildNotSettled {
+			t.Errorf("retry (from the start %v) = %v, want %s", fromStart, err, run.ReasonChildNotSettled)
+		}
+	}
+}
+
+func TestARetryOfAStepOfAnOrchestratorIsRefused(t *testing.T) {
+	e, a := newFlowEnv(t, "")
+	e.start()
+	f := nestedFlows(t, e, a)
+	parent := e.submit(f, "run", runOptions{})
+	e.awaitPhase(parent, kinds.PhaseFailed)
+	e.awaitIdle()
+	inner := e.children(parent)[0].Record.Object.Metadata.Name
+	_, err := e.retry(inner, false)
+	if re, ok := errors.AsType[*run.Error](err); !ok || re.Reason != run.ReasonNotRetryable || !strings.Contains(re.Message, "retry the parent Run") {
+		t.Errorf("retry of a step = %v, want %s", err, run.ReasonNotRetryable)
+	}
 }

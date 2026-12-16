@@ -316,7 +316,13 @@ func TestAnOrchestratorPastTheBoundOfItsWholeRunFailsAndCancelsItsChild(t *testi
 func TestAStepThatRetriesAnActionThatIsNotIdempotentIsNotApplied(t *testing.T) {
 	e, a := newFlowEnv(t, "")
 	e.step("a", `{"do": "succeed"}`)
-	_, err := e.flow(a, principal.User("budi"), steps("", "one:a:once:2"))
+	obj := kerneltest.Object(t, e.ws.Catalog, "flows.example.com/Flow", "f", steps("", "one:a:once:2"))
+	obj.Metadata.UID = ""
+	_, err := a.Apply(t.Context(), apply.Request{Objects: []object.Object{obj}, FieldManager: "cli", Principal: principal.User("budi"), SaveOnly: true, DryRun: true})
+	if ae, ok := errors.AsType[*apply.Error](err); !ok || !strings.Contains(ae.Message, "not idempotent") {
+		t.Errorf("dry run = %v, want it refused as the apply is", err)
+	}
+	_, err = e.flow(a, principal.User("budi"), steps("", "one:a:once:2"))
 	ae, ok := errors.AsType[*apply.Error](err)
 	if !ok || ae.Reason != apply.ReasonInvalidSpec || !strings.Contains(ae.Message, "not idempotent") {
 		t.Fatalf("apply = %v, want InvalidSpec for a retry of an action that is not idempotent", err)
@@ -505,6 +511,96 @@ func TestAChildBoundLongerThanAWeekIsRefused(t *testing.T) {
 	}
 }
 
+func TestAnOrchestratorPastItsBoundWhileItAwaitsAnInputFails(t *testing.T) {
+	e, a := newFlowEnv(t, "")
+	e.start()
+	f := e.mustFlow(a, `{"timeout": "1s", "test": {"do": "ask", "input": {"type": "text", "prompt": "Why?"}}}`)
+	parent := e.submit(f, "run", runOptions{})
+	e.awaitPhase(parent, kinds.PhaseAwaitingInput)
+	c := e.await(parent, "Failed", func(s run.State) bool {
+		e.clock.add(time.Second)
+		return s.Phase == kinds.PhaseFailed
+	})
+	if c.Status.Error.Reason != run.ReasonTimeout {
+		t.Errorf("error = %+v, want %s", c.Status.Error, run.ReasonTimeout)
+	}
+}
+
+func TestAChildOfAnOrchestratorThatEndedIsCancelled(t *testing.T) {
+	e, a := newFlowEnv(t, "")
+	e.start()
+	e.step("b", `{"do": "hang"}`)
+	f := e.mustFlow(a, steps("", "one:b:do"))
+	parent := e.submit(f, "run", runOptions{})
+	c := e.waiting(parent)
+	for c.Status.Waiting == nil {
+		c = e.waiting(parent)
+	}
+	child := c.Status.Waiting.Runs[0]
+	e.awaitPhase(child, kinds.PhaseRunning)
+	// As a parent cancelled within an invoke ends, before it said what it
+	// waits for.
+	ctx := t.Context()
+	err := e.store.Tx(ctx, func(tx *store.Tx) error {
+		p, err := run.Get(ctx, tx, parent)
+		if err != nil {
+			return err
+		}
+		p.Status.Waiting, p.Status.Phase = nil, kinds.PhaseCancelled
+		return p.Save(ctx, tx)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.awaitPhase(child, kinds.PhaseCancelled)
+}
+
+func TestAnOrchestratorBeingCancelledMakesNoChild(t *testing.T) {
+	e, a := newFlowEnv(t, "")
+	e.start()
+	e.step("b", `{"do": "succeed"}`)
+	dir := t.TempDir()
+	file, started := filepath.Join(dir, "created"), filepath.Join(dir, "started")
+	f := e.mustFlow(a, `{"test": {"do": "createAfterCancel", "file": "`+file+`", "started": "`+started+`", "steps": [{"id": "one", "target": {"apiVersion": "flows.example.com/v1", "kind": "Step", "name": "b"}, "action": "do"}]}}`)
+	parent := e.submit(f, "run", runOptions{})
+	awaitFile(t, started)
+	if _, err := e.executor.Cancel(t.Context(), parent); err != nil {
+		t.Fatal(err)
+	}
+	e.awaitPhase(parent, kinds.PhaseCancelled)
+	awaitFile(t, file)
+	got, err := os.ReadFile(file)
+	if err != nil || string(got) != run.ReasonParentEnding || len(e.children(parent)) != 0 {
+		t.Errorf("run/create after cancel = %q %v, children %d, want %s and none", got, err, len(e.children(parent)), run.ReasonParentEnding)
+	}
+}
+
+func TestAnOrchestratorWhoseSpecChangedWithinAnInvokeMakesNoChild(t *testing.T) {
+	e, a := newFlowEnv(t, "")
+	e.start()
+	e.step("b", `{"do": "succeed"}`)
+	dir := t.TempDir()
+	file, when := filepath.Join(dir, "created"), filepath.Join(dir, "when")
+	spec := func(extra string) string {
+		return `{"test": {"do": "createAfterCancel", "when": "` + when + `", "file": "` + file + `"` + extra + `, "steps": [{"id": "one", "target": {"apiVersion": "flows.example.com/v1", "kind": "Step", "name": "b"}, "action": "do"}]}}`
+	}
+	f := e.mustFlow(a, spec(""))
+	parent := e.submit(f, "run", runOptions{})
+	e.awaitPhase(parent, kinds.PhaseRunning)
+	// An agent writes the spec while the Run of the user runs.
+	if _, err := e.flow(a, principal.Agent("budi"), spec(`, "changed": true`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(when, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e.awaitPhase(parent, kinds.PhaseSucceeded)
+	got, err := os.ReadFile(file)
+	if err != nil || string(got) != run.ReasonSpecChanged || len(e.children(parent)) != 0 {
+		t.Errorf("run/create after the spec changed = %q %v, children %d, want %s and none", got, err, len(e.children(parent)), run.ReasonSpecChanged)
+	}
+}
+
 func TestAnOrchestratorPastItsBoundBeforeAnInvokeFails(t *testing.T) {
 	e, a := newFlowEnv(t, "")
 	e.start()
@@ -578,6 +674,16 @@ func TestAnOrchestratorWhoseCallsAreNotKnownAsksForThemBeforeItIsJudged(t *testi
 	}
 	if r, _, _ := render.ReadRendered(e.objectRecord(f.Object.Key())); len(r.Calls) != 1 || r.Calls[0].UID != target.Object.Metadata.UID {
 		t.Errorf("the Flow keeps calls %+v, want the call of step a", r.Calls)
+	}
+}
+
+func TestAnOrchestratorWhoseCallsDoNotRenderFailsBeforeItIsJudged(t *testing.T) {
+	e, _ := newFlowEnv(t, "")
+	f := e.objectOf("flows.example.com/Flow", "f", `{"test": {"do": "orchestrate", "steps": [], "calls": [{"apiVersion": "flows.example.com/v1", "kind": "Nope", "name": "x", "action": "do"}]}}`)
+	e.start()
+	c := e.awaitPhase(e.submit(f, "run", runOptions{}), kinds.PhaseFailed)
+	if c.Status.Error.Reason != run.ReasonInvalidSpec || c.Status.Error.Code != run.CodeInvalidInput {
+		t.Errorf("error = %+v, want %s", c.Status.Error, run.ReasonInvalidSpec)
 	}
 }
 

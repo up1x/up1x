@@ -410,6 +410,8 @@ a kernel of one user, the origin principal sees the object of every event.
 | a child of an orchestrator whose key does not start with `<parentRun>/` | -32016 | `InvalidKey` |
 | a new child of an orchestrator on a target and action that are not idempotent, after a child of the same parent on them failed, was cancelled or expired | -32010 | `RetryNotIdempotent` |
 | in a redrive, a child whose step succeeded in an earlier Run with another digest than it would run with now | -32018 | `StepChanged` |
+| a child of an orchestrator whose target has another generation than when the parent started | -32018 | `SpecChanged` |
+| a child of a Run that ended, or that is being cancelled or timed out | -32018 | `ParentEnding` |
 
 A Run made by `run/create` is refused, as any Run, for an unknown action,
 inputs that do not fit, or an idempotency key taken with other inputs.
