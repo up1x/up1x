@@ -57,6 +57,9 @@ type Request struct {
 	// Privilege is set for an action that runs with privilege root, and
 	// only for it.
 	Privilege *Privilege
+	// Checkpoint is the last checkpoint the Run kept with SaveCheckpoint,
+	// or nil.
+	Checkpoint map[string]any
 
 	token string
 	conn  *rpc.Conn
@@ -80,6 +83,11 @@ type PrivilegedArgvFunc func(ctx context.Context, o Object) (argv []string, why 
 // reads what it gets. No problems accept o; problems or an error refuse
 // the apply.
 type ValidateFunc func(ctx context.Context, o Object, refs []ValidateRef) ([]Problem, error)
+
+// CallsFunc names, from the spec of o, the actions that an orchestrating
+// action of o may run as child Runs. The kernel refuses any other child
+// Run, and derives the traits of the orchestrating action from these.
+type CallsFunc func(ctx context.Context, o Object) ([]StaticCall, error)
 
 // Result is the outcome of an action that succeeded.
 type Result struct {
@@ -106,6 +114,7 @@ type Server struct {
 	dryRuns map[handlerKey]DryRunFunc
 	argvs   map[handlerKey]PrivilegedArgvFunc
 	valids  map[string]ValidateFunc
+	calls   map[string]CallsFunc
 	sources map[string]SourceFunc
 
 	mu      sync.Mutex
@@ -131,6 +140,7 @@ func NewServer(info Info) *Server {
 		dryRuns: map[handlerKey]DryRunFunc{},
 		argvs:   map[handlerKey]PrivilegedArgvFunc{},
 		valids:  map[string]ValidateFunc{},
+		calls:   map[string]CallsFunc{},
 		sources: map[string]SourceFunc{},
 		live:    map[ObjectRef]*liveSource{},
 		running: map[string]context.CancelCauseFunc{},
@@ -164,6 +174,13 @@ func (s *Server) PrivilegedArgv(kind, action string, h PrivilegedArgvFunc) {
 func (s *Server) Validate(kind string, h ValidateFunc) {
 	s.checkKind(kind)
 	s.valids[kind] = h
+}
+
+// Calls registers what names the calls of the orchestrating actions of the
+// objects of kind, which the kernel asks for whenever it validates one.
+func (s *Server) Calls(kind string, h CallsFunc) {
+	s.checkKind(kind)
+	s.calls[kind] = h
 }
 
 func (s *Server) checkKind(kind string) {
@@ -320,7 +337,7 @@ func (s *Server) invoke(ctx context.Context, params jsontext.Value, dryRun bool)
 	r := &Request{
 		Run: p.Run, Action: p.Action, Attempt: p.Attempt, IdempotencyKey: p.IdempotencyKey,
 		FencingToken: p.FencingToken, FencingScope: p.FencingScope, Deadline: deadline,
-		Object: p.Object, Traits: p.Traits, Inputs: p.Inputs, Answers: p.Answers, ApprovedPlan: p.ApprovedPlan, Workspace: p.Workspace, Privilege: p.Privilege,
+		Object: p.Object, Traits: p.Traits, Inputs: p.Inputs, Answers: p.Answers, Checkpoint: p.Checkpoint, ApprovedPlan: p.ApprovedPlan, Workspace: p.Workspace, Privilege: p.Privilege,
 		token: p.RunToken, conn: conn,
 	}
 	if dryRun {
@@ -367,15 +384,22 @@ func (s *Server) validate(ctx context.Context, params jsontext.Value) (any, erro
 	if err := rpc.Unmarshal(params, &p); err != nil {
 		return nil, invalidParams(err)
 	}
-	h := s.valids[p.Object.Kind]
-	if h == nil {
-		return validateResult{}, nil
+	var res validateResult
+	if h := s.valids[p.Object.Kind]; h != nil {
+		problems, err := h(ctx, p.Object, p.Refs)
+		if err != nil {
+			return nil, wireError(ctx, err)
+		}
+		res.Problems = problems
 	}
-	problems, err := h(ctx, p.Object, p.Refs)
-	if err != nil {
-		return nil, wireError(ctx, err)
+	if h := s.calls[p.Object.Kind]; h != nil && len(res.Problems) == 0 {
+		calls, err := h(ctx, p.Object)
+		if err != nil {
+			return nil, wireError(ctx, err)
+		}
+		res.Calls = calls
 	}
-	return validateResult{Problems: problems}, nil
+	return res, nil
 }
 
 // Log adds text to the log of the Run. stream is "stdout" or "stderr".

@@ -243,7 +243,7 @@ func (x *Executor) recoverRun(ctx context.Context, tx *store.Tx, rec store.Recor
 	if isResolveChild(c) {
 		return endResolveChild(ctx, tx, &c, Cancel, "", "the kernel stopped while the Run resolved a value", now)
 	}
-	if c.Status.Phase == kinds.PhaseRunning {
+	if c.Status.Phase == kinds.PhaseRunning && StateOf(c.Status).Condition != WaitingForChildren {
 		if err := c.Advance(Lost, "", "the kernel stopped during the invoke", now); err != nil {
 			return err
 		}
@@ -293,7 +293,13 @@ func (x *Executor) Busy() bool {
 			if !x.notLoaded {
 				return true
 			}
-		case kinds.PhaseRunning, kinds.PhaseUnknown:
+		case kinds.PhaseRunning:
+			// An orchestrator that waits for other Runs alone waits as a
+			// person does; one with a time to wake does not.
+			if s.Condition != WaitingForChildren || s.Timer {
+				return true
+			}
+		case kinds.PhaseUnknown:
 			return true
 		default:
 		}
@@ -310,7 +316,7 @@ func (x *Executor) Running() bool {
 		return true
 	}
 	for _, s := range x.active {
-		if s.Phase == kinds.PhaseRunning {
+		if s.Phase == kinds.PhaseRunning && s.Condition != WaitingForChildren {
 			return true
 		}
 	}
@@ -381,7 +387,7 @@ func (x *Executor) see(c Created, now time.Time) {
 		if c.Unsettled() {
 			x.unsettled[name] = true
 		}
-		if parent := c.Record.Object.Metadata.Labels[LabelParentRun]; parent != "" {
+		if parent := c.Spec.ParentRun; parent != "" {
 			// The parent goes on once its child has ended.
 			if _, ok := x.active[parent]; ok {
 				select {
@@ -398,7 +404,8 @@ func (x *Executor) see(c Created, now time.Time) {
 	// Runs are found again: it needs no backoff. Nor does a Run whose
 	// plugin asked for an Input that was just answered.
 	answered := prev.Phase == kinds.PhaseAwaitingInput && prev.Awaiting == AwaitingRequest
-	if c.Status.Phase == kinds.PhaseRunning && c.Status.Attempt > 1 && !c.Status.Composition && !answered && x.notBefore[name].IsZero() {
+	waiting := x.active[name].Condition == WaitingForChildren
+	if c.Status.Phase == kinds.PhaseRunning && c.Status.Attempt > 1 && !c.Status.Composition && !answered && !waiting && x.notBefore[name].IsZero() {
 		x.notBefore[name] = now.Add(RetryBackoff(c.Status.Attempt))
 	}
 }
@@ -442,6 +449,8 @@ func (x *Executor) step(ctx context.Context, name string) error {
 		err = x.start(ctx, name)
 	case s.Phase == kinds.PhaseRunning && c.Status.Composition:
 		err = x.compose(ctx, name)
+	case s.Phase == kinds.PhaseRunning && s.Condition == WaitingForChildren:
+		err = x.resume(ctx, name)
 	case isResolveChild(c):
 		// The secret/resolve that made it invokes it; nothing else does.
 		return nil
@@ -564,6 +573,9 @@ func stale(ctx context.Context, tx *store.Tx, c *Created, v view, now time.Time)
 // asking for that plan happens outside a transaction, and the Run is then
 // judged again against what it sees then.
 func (x *Executor) judge(ctx context.Context, name string) error {
+	if err := x.learnCalls(ctx, name); err != nil {
+		return err
+	}
 	var needDiff bool
 	err := x.opts.Store.Tx(ctx, func(tx *store.Tx) error {
 		var err error
@@ -645,6 +657,11 @@ func (x *Executor) judgeIn(ctx context.Context, tx *store.Tx, name string, plan 
 		if _, ok := errors.AsType[*policy.Error](err); !ok {
 			return false, err
 		}
+	}
+	if c.Status.Orchestrator && !pd.Denied {
+		// Each child Run is judged for what it asks; its parent only for
+		// a deny.
+		pd.Obligations = nil
 	}
 	needsDiff := !c.Spec.DryRun && c.Status.Traits.DryRun != nil && *c.Status.Traits.DryRun
 	switch {
@@ -1015,6 +1032,7 @@ func (x *Executor) Cancel(ctx context.Context, name string) (Created, error) {
 	if c.Status.Phase.Final() {
 		return c, errorf(CodeConflict, ReasonFinished, "run %s is %s already", name, c.Status.Phase)
 	}
+	var children []string
 	_, err = x.opts.Invoker.Stop(ctx, name, func() error {
 		return x.opts.Store.Tx(ctx, func(tx *store.Tx) error {
 			var err error
@@ -1024,6 +1042,7 @@ func (x *Executor) Cancel(ctx context.Context, name string) (Created, error) {
 			if c.Status.Phase.Final() {
 				return errorf(CodeConflict, ReasonFinished, "run %s is %s already", name, c.Status.Phase)
 			}
+			children = waitedFor(c)
 			if err := c.Advance(Cancel, "", "cancelled", x.opts.Now()); err != nil {
 				if _, ok := errors.AsType[*TransitionError](err); ok {
 					return errorf(CodeConflict, ReasonNotCancellable, "run %s is %s; cancel it once its outcome is resolved", name, c.Status.Phase)
@@ -1040,6 +1059,8 @@ func (x *Executor) Cancel(ctx context.Context, name string) (Created, error) {
 		return c, err
 	}
 	x.see(c, x.opts.Now())
+	// An orchestrator that waited takes the Runs it waited for with it.
+	x.cancelAll(ctx, children)
 	return c, nil
 }
 

@@ -59,6 +59,11 @@ type Input struct {
 	Overlays []overlay.Applied
 	// Owners are the field managers of the declared object.
 	Owners store.Owners
+	// Calls are the static calls that the plugin of an orchestrator named
+	// for the effective spec whose digest is CallsFor. They are known only
+	// when CallsFor is set.
+	Calls    []StaticCall
+	CallsFor string
 }
 
 // Target is an object that another one refers to, as render reads it.
@@ -246,6 +251,9 @@ func (r *Renderer) prepare(ctx context.Context, in Input, child *childOf) (*Prep
 	for _, t := range p.refs {
 		deps[refTo(t.kind, t.name)] = true
 	}
+	for _, ref := range r.callTargets(in) {
+		deps[ref] = true
+	}
 	walk(k.Schema.Root(), p.spec.Value(), "", func(n schema.Node, v any, ptr string) bool {
 		if p.spec.Template(ptr) {
 			return false
@@ -396,6 +404,12 @@ func (p *Prepared) Render(ctx context.Context) (*Result, error) {
 	}
 	res.References = append(res.References, refs...)
 	if err := p.describe(ctx, res, targets); err != nil {
+		return nil, err
+	}
+	if err := p.calls(ctx, res, &ps); err != nil {
+		return nil, err
+	}
+	if err := ps.err(); err != nil {
 		return nil, err
 	}
 	comp := k.Composition()

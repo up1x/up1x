@@ -3,6 +3,7 @@ package run
 import (
 	"fmt"
 
+	"github.com/up1x/up1x/kernel/jsonrpc"
 	"github.com/up1x/up1x/kernel/kinds"
 	"github.com/up1x/up1x/kernel/policy"
 )
@@ -14,6 +15,9 @@ const (
 	// WaitingForRefs: a converge Run waits for the converge of the objects
 	// it reads outputs from.
 	WaitingForRefs = "WaitingForRefs"
+	// WaitingForChildren: a Running Run of an orchestrator waits, with no
+	// invoke open, for its child Runs or its time to wake.
+	WaitingForChildren = "WaitingForChildren"
 
 	// AwaitingObligations: the Run waits for the Inputs that Policy asked.
 	AwaitingObligations = "Obligations"
@@ -50,6 +54,9 @@ const (
 	ReasonHeldByAncestor = "HeldByAncestor"
 	ReasonExpired        = "Expired"
 	ReasonCancelled      = "Cancelled"
+	// ReasonTimeout fails a Run of an orchestrator that ran past the bound
+	// of the whole Run.
+	ReasonTimeout = "Timeout"
 	// ReasonNotSupported fails a Run that the kernel cannot run yet, such
 	// as one whose action needs root. The kernel may give a more precise
 	// reason.
@@ -62,8 +69,12 @@ type State struct {
 	Phase kinds.Phase
 	// Condition is WaitingForLock or WaitingForRefs for a Pending Run that
 	// Policy has judged or that waits for its upstream objects. It is empty
-	// for a Pending Run that Policy has not judged yet.
+	// for a Pending Run that Policy has not judged yet. It is
+	// WaitingForChildren for a Running Run of an orchestrator that waits.
 	Condition string
+	// Timer reports a Run that waits for its children until a time to wake
+	// at the latest.
+	Timer bool
 	// Awaiting is AwaitingObligations, AwaitingRequest or AwaitingUnknown
 	// for an AwaitingInput Run.
 	Awaiting string
@@ -130,6 +141,12 @@ const (
 	AnswerFailed    Event = "AnswerFailed"
 	// Restored: the store was restored from a backup.
 	Restored Event = "Restored"
+	// Waits: the invoke of an orchestrator ended with Waiting.
+	Waits Event = "Waits"
+	// Wake: what an orchestrator waits for came.
+	Wake Event = "Wake"
+	// TimedOut: an orchestrator ran past the bound of the whole Run.
+	TimedOut Event = "TimedOut"
 )
 
 // Outcome is where an event takes a Run.
@@ -208,6 +225,9 @@ func transition(s State, e Event, lifecycle string) (Outcome, bool) {
 	case kinds.PhaseAwaitingInput:
 		return fromAwaiting(s, e)
 	case kinds.PhaseRunning:
+		if s.Condition == WaitingForChildren {
+			return fromWaiting(e)
+		}
 		return fromRunning(e)
 	case kinds.PhaseUnknown:
 		return fromUnknown(e)
@@ -334,9 +354,34 @@ func fromRunning(e Event) (Outcome, bool) {
 		return awaiting(AwaitingPassword), true
 	case Lost, CancelKilled:
 		return to(kinds.PhaseUnknown, ""), true
+	case Waits:
+		return Outcome{Phase: kinds.PhaseRunning, Condition: WaitingForChildren}, true
+	case TimedOut:
+		return timedOut(), true
 	default:
 	}
 	return Outcome{}, false
+}
+
+// fromWaiting is where e takes a Running Run of an orchestrator that waits
+// with no invoke open.
+func fromWaiting(e Event) (Outcome, bool) {
+	switch e {
+	case Wake:
+		return Outcome{Phase: kinds.PhaseRunning}, true
+	case DigestChanged:
+		return to(kinds.PhaseStale, ReasonDigestChanged), true
+	case TimedOut:
+		return timedOut(), true
+	default:
+	}
+	return Outcome{}, false
+}
+
+func timedOut() Outcome {
+	o := to(kinds.PhaseFailed, ReasonTimeout)
+	o.Code = int(jsonrpc.CodeTimeout)
+	return o
 }
 
 func fromUnknown(e Event) (Outcome, bool) {

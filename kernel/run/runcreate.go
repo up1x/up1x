@@ -236,6 +236,13 @@ func childOf(ctx context.Context, tx *store.Tx, b *binding, req *Request, key st
 		if ok {
 			causes = append(causes, by)
 		}
+		if err := listed(b.target.rec, req); err != nil {
+			return err
+		}
+		req.Orchestrated = true
+		if !strings.HasPrefix(key, c.Record.Object.Metadata.Name+"/") {
+			return errorf(CodeInvalidInput, ReasonInvalidKey, "a child Run of an orchestrator has the key %s/<step>, not %q", c.Record.Object.Metadata.Name, key)
+		}
 	}
 	if req.Principal, err = principal.Derive(b.target.action.Agentic, causes...); err != nil {
 		return err
@@ -250,6 +257,30 @@ func childOf(ctx context.Context, tx *store.Tx, b *binding, req *Request, key st
 		req.Key = key
 	}
 	return nil
+}
+
+// ReasonCallNotListed refuses a child Run of an orchestrator that is none of
+// the calls its plugin named for the spec of its target.
+const ReasonCallNotListed = "CallNotListed"
+
+// listed checks that the child Run that req asks for is one of the calls of
+// the orchestrator rec: to its target, or to an object of its kind for a
+// call whose target is not literal, with its action.
+func listed(rec store.Record, req *Request) error {
+	r, _, err := render.ReadRendered(rec)
+	if err != nil {
+		return err
+	}
+	t := req.Target.Object
+	for _, c := range r.Calls {
+		if c.Action != req.Action {
+			continue
+		}
+		if (c.Name != "" && c.UID == t.Metadata.UID) || (c.Name == "" && c.APIVersion == t.APIVersion && c.Kind == t.Kind) {
+			return nil
+		}
+	}
+	return errorf(CodeDenied, ReasonCallNotListed, "%s %s does not call %s of %s %s", rec.Object.Kind, rec.Object.Metadata.Name, req.Action, t.Kind, t.Metadata.Name)
 }
 
 // onBehalf fills in req for a Run of a controller, outside a Run, on behalf

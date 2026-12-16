@@ -59,6 +59,7 @@ feature that both sides have not announced. A plugin may leave
 | kernel → plugin | `shutdown` | request | [`empty`](empty.schema.json) | [`empty`](empty.schema.json) |
 | plugin → kernel | `run/log` | notification | [`run-log.params`](run-log.params.schema.json) | |
 | plugin → kernel | `run/progress` | notification | [`run-progress.params`](run-progress.params.schema.json) | |
+| plugin → kernel | `run/checkpoint` | request | [`run-checkpoint.params`](run-checkpoint.params.schema.json) | [`empty`](empty.schema.json) |
 | plugin → kernel | `object/status` | request | [`object-status.params`](object-status.params.schema.json) | [`object-status.result`](object-status.result.schema.json) |
 | plugin → kernel | `secret/resolve` | request | [`secret-resolve.params`](secret-resolve.params.schema.json) | [`secret-resolve.result`](secret-resolve.result.schema.json) |
 | plugin → kernel | `secret/mask` | request | [`secret-mask.params`](secret-mask.params.schema.json) | [`empty`](empty.schema.json) |
@@ -235,8 +236,12 @@ Package that the same apply installs or changes.
 JSON Pointer within the object and a `message`. An error, a plugin that
 cannot start, or no answer within 30 seconds refuses the apply with
 `-32015` and the reason `ValidationFailed`. Nothing is stored in either
-case. `calls` that are not empty refuse the apply as well, with
-`InvalidSpec`: no kernel takes them yet. The SDK answers with no problems
+case. `calls` name, for an object of a kind with an orchestrating
+action, the actions it may run as child Runs (see
+[`../rendered.md`](../rendered.md#calls-of-an-orchestrator)); for any
+other object they refuse the apply with `InvalidSpec`, as does a call
+with `retry: true` to a literal target whose action is not idempotent.
+The SDK answers with no problems
 for a kind without a validate handler, and the kernel takes a plugin that
 answers `-32601` (method not found) the same way: the object is valid.
 
@@ -246,8 +251,38 @@ answers `-32601` (method not found) the same way: the object is valid.
 from a resolved password, to the mask of the Run, with the same
 `runToken` rule. An empty string is ignored.
 
-`action/invoke` does not yet carry `checkpoint` or the paths of `up1x-dir`
-copies; they arrive with the features that need them.
+`action/invoke` does not yet carry the paths of `up1x-dir` copies; they
+arrive with the feature that needs them.
+
+### run/checkpoint
+
+`run/checkpoint` keeps the checkpoint of a Running Run, with the same
+`runToken` rule: the whole object, in place of the one before, masked
+like the log of the Run. Every later `action/invoke` of the Run carries
+it in `checkpoint`, after a restart of the kernel, an Unknown outcome or a
+wait, so that the action goes on from there. The kernel answers `{}` once
+it is kept. A checkpoint of more than 64 KiB as JSON, or with a number
+that breaks the number rule, is refused with `-32602`
+`InvalidCheckpoint`, and a Run that is not Running with `-32018`
+`NotAnswerable`.
+
+### Orchestrators
+
+An action with `orchestrates: true` runs the steps of its object as child
+Runs through `run/create`, each with the key `<parentRun>/<step>`, and
+ends an invoke that waits for them with `-32020` `Waiting`, whose
+`data.details` is `{runs, wakeAt}`: the child Runs it waits for, and when
+to invoke it again at the latest. No invoke stays open while it waits.
+The kernel invokes it again, with the same `attempt` and its last
+checkpoint, once one of the Runs ended or `wakeAt` came; `run/create`
+with the key of a step then returns the child Run of that step, with its
+phase and outputs. Each Run in `runs` must be a child of the Run that
+waits. Waiting for no Run and no time fails the Run with the reason
+`NothingToWaitFor`, and details that are not `{runs, wakeAt}`, a `wakeAt`
+that is no RFC 3339 time, or a Run that is no child of the Run, with
+`InvalidWaiting`, both with code `-32602`; another action that ends with
+`-32020` fails with that error. An orchestrator that asks a person uses `input/request`
+and `-32011`, as any action that may ask.
 
 ### input/request
 
@@ -263,7 +298,7 @@ temporary Secret of the Run, which the action resolves with
 
 | Refusal | Code | Reason |
 | --- | --- | --- |
-| the effective traits of the action are not idempotent (`effect` `none` or `read`, or `write` with `idempotent: true`) | -32010 | `InputRequestNotAllowed` |
+| the effective traits of the action are not idempotent (`effect` `none` or `read`, or `write` with `idempotent: true`) and it does not orchestrate | -32010 | `InputRequestNotAllowed` |
 | a dry run, or a Run that resolves a value for another Run | -32010 | `InputRequestNotAllowed` |
 | `type: approval`: approval is asked for by the kernel before the action, through a Policy | -32010 | `InputTypeNotRequestable` |
 | another type, no prompt, a `secret` with a schema, a `choice` without `schema.enum`, a schema that does not compile | -32602 | `InvalidParams` |
@@ -312,7 +347,13 @@ principal of its parent (an agent's when the action of the parent is
 one deeper, the surface of its parent or `orchestrator` when the action of
 the parent orchestrates. An `idempotencyKey` that starts with
 `<parentRun>/` returns the child of the same parent with that key, whatever
-its phase. A child whose target holds a lease taken by a Run it descends
+its phase, an action that only reads included. The child of an
+orchestrator must have such a key, and must be one of the calls of the
+spec of its target. A step is retried with a new key, such as
+`<parentRun>/<step>/<n>`. Whatever its key, a new child on a target and
+action on which an earlier child of the same parent failed, was cancelled
+or expired (an Unknown answered `assume-failed` is Failed) is made only
+when the effective traits of the action are idempotent. A child whose target holds a lease taken by a Run it descends
 from fails `-32012` with the reason `HeldByAncestor`, without waiting.
 
 Without a `runToken`, `onBehalfOf` is needed: `<kind>/<name>` of an
@@ -352,6 +393,9 @@ a kernel of one user, the origin principal sees the object of every event.
 | the delete or the adopt of the lifecycle of the target, as `api/run` | -32010 | `LifecycleAction` |
 | a controller's Run while the converge of the generation of the target has not ended, retryable | -32012 | `ConvergePending` |
 | sensitive inputs (not supported yet) | -32016 | `InvalidInputs` |
+| a child of an orchestrator that is none of its calls | -32010 | `CallNotListed` |
+| a child of an orchestrator whose key does not start with `<parentRun>/` | -32016 | `InvalidKey` |
+| a new child of an orchestrator on a target and action that are not idempotent, after a child of the same parent on them failed, was cancelled or expired | -32010 | `RetryNotIdempotent` |
 
 A Run made by `run/create` is refused, as any Run, for an unknown action,
 inputs that do not fit, or an idempotency key taken with other inputs.

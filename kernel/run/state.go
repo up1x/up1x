@@ -24,16 +24,16 @@ const ConditionAwaitingInput = "AwaitingInput"
 
 // stateConditions are the conditions that State keeps in the status, and
 // the ones that a transition removes.
-var stateConditions = []string{WaitingForLock, WaitingForRefs, ConditionAwaitingInput, ConditionWorkspaceNotLoaded}
+var stateConditions = []string{WaitingForLock, WaitingForRefs, WaitingForChildren, ConditionAwaitingInput, ConditionWorkspaceNotLoaded}
 
 // StateOf returns where the Run whose status is st stands.
 func StateOf(st kinds.RunStatus) State {
-	s := State{Phase: st.Phase}
+	s := State{Phase: st.Phase, Timer: st.Waiting != nil && st.Waiting.WakeAt != ""}
 	for _, c := range st.Conditions {
 		m, _ := c.(map[string]any)
 		typ, _ := m["type"].(string)
 		switch typ {
-		case WaitingForLock, WaitingForRefs:
+		case WaitingForLock, WaitingForRefs, WaitingForChildren:
 			s.Condition = typ
 		case ConditionAwaitingInput:
 			s.Awaiting, _ = m["reason"].(string)
@@ -76,6 +76,9 @@ func (c *Created) Advance(e Event, lifecycle, message string, now time.Time) err
 	}
 	if o.NextAttempt {
 		st.Attempt++
+	}
+	if o.Condition != WaitingForChildren {
+		st.Waiting = nil
 	}
 	if o.Phase.Final() {
 		st.FinishedAt = now.UTC().Format(time.RFC3339Nano)

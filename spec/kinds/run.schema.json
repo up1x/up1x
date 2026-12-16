@@ -372,6 +372,25 @@
             "required": ["id", "run", "phase"],
             "additionalProperties": false
           }
+        },
+        "orchestrator": {
+          "type": "boolean",
+          "description": "A Run of an action that runs other actions as child Runs."
+        },
+        "waiting": {
+          "type": "object",
+          "description": "What a Run of an orchestrator waits for while it is Running with the condition WaitingForChildren and no invoke is open: one of the child Runs to end, or wakeAt to come.",
+          "properties": {
+            "runs": {
+              "type": "array",
+              "items": { "type": "string" }
+            },
+            "wakeAt": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          "additionalProperties": false
         }
       },
       "required": [

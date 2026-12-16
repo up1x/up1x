@@ -51,6 +51,9 @@ const (
 	MethodSourceStart = "source/start"
 	// MethodSourceStop stops the event source of an object.
 	MethodSourceStop = "source/stop"
+	// MethodRunCheckpoint keeps the checkpoint of a Run, which every later
+	// invoke of the Run carries.
+	MethodRunCheckpoint = "run/checkpoint"
 )
 
 // Capabilities names the optional features one side of a connection
@@ -108,6 +111,23 @@ type InvokeParams struct {
 	// Privilege is sent to an action that runs with privilege root, and
 	// only to it: whether the kernel holds a password for it.
 	Privilege *PrivilegeParams `json:"privilege,omitzero"`
+	// Checkpoint is the last checkpoint the Run kept with run/checkpoint.
+	Checkpoint map[string]any `json:"checkpoint,omitzero"`
+}
+
+// CheckpointParams are the params of run/checkpoint: the whole checkpoint
+// of the Run, which replaces the one before.
+type CheckpointParams struct {
+	RunToken   string         `json:"runToken"`
+	Checkpoint map[string]any `json:"checkpoint"`
+}
+
+// WaitingDetails are the details of the error -32020 Waiting with which an
+// orchestrating action ends an invoke: the child Runs it waits for, and
+// when to invoke it again at the latest, in RFC 3339.
+type WaitingDetails struct {
+	Runs   []string `json:"runs,omitzero"`
+	WakeAt string   `json:"wakeAt,omitzero"`
 }
 
 // PrivilegeParams say how an action that runs with privilege root raises

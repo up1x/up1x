@@ -361,6 +361,53 @@ ran it is gone:
   `assume-succeeded` makes it Succeeded, and `assume-failed` makes it
   Failed. In local mode only the owner answers it.
 
+## Runs of an orchestrator
+
+A Run of an action with `orchestrates: true` runs the calls of its target
+as child Runs ([`protocol/`](protocol/README.md#orchestrators)). Its
+traits are the heaviest of those of its calls
+([`rendered.md`](rendered.md#calls-of-an-orchestrator)), and its digest
+covers the calls with the digests of their targets, so a target whose spec
+changes before the Run is invoked makes it Stale.
+
+- **Policy.** The Run is judged for a deny only: an approval or another
+  Input that a Policy or a default asks for is asked of each child Run,
+  which is judged as any Run. A dry run is not invoked: its plan lists
+  each call, `op: call` on `<kind>/<name>` (`*` for a target that is not
+  literal), with the effective traits of its action.
+- **Children.** A child is at depth one more, for the origin principal of
+  its parent, an agent when an agent set the spec of the target last, on
+  the surface `orchestrator`, with the key `<parentRun>/<step>`, which
+  returns the same child whatever its phase, for an action that only reads
+  too. A child that is none of the calls is refused. A retry has a new key;
+  after a child on a target and action failed, was cancelled or expired, a
+  new child of the same parent on them, whatever its key, is refused
+  (`RetryNotIdempotent`) unless their traits are idempotent.
+- **Calls not known.** A Run whose target has no calls named for its
+  effective spec, such as an object that waited for the outputs of others
+  or that the apply that installed its Package stored, asks the plugin for
+  them with `object/validate` before it is judged, keeps them with the
+  target, and takes the digest and traits that they give; a plugin that
+  refuses the object fails the Run (`InvalidSpec`).
+- **Waiting.** An invoke that ends with `-32020 Waiting` leaves the Run
+  Running with the condition `WaitingForChildren` and `status.waiting`,
+  `{runs, wakeAt}`, with no invoke open. A kernel that restarts keeps it
+  so. Once one of the Runs ended or `wakeAt` came, the digest is computed
+  again (changed means Stale) and the Run is invoked again, with the same
+  attempt and its last checkpoint. A Run that ends while it waits, Stale,
+  Cancelled or past its bound, cancels the Runs it waits for. A Run that
+  waits keeps the kernel alive
+  only with a `wakeAt`, and never holds back a kernel that is asked to
+  stop for a new version.
+- **Timeout.** `timeout` bounds one invoke; `timeoutFrom`, when its field
+  is set, bounds the whole Run from when it started, waiting included. An
+  invoke gets the lesser of the two that is left. Past the bound, the Runs
+  it waits for are cancelled and the Run fails with the reason `Timeout`,
+  also before an invoke.
+- **Unknown.** An Unknown Run of an orchestrator runs again by itself, up
+  to 3 attempts, as a Run on a Composition does: its children are found
+  again by their keys. It may ask for an Input with `input/request`.
+
 ## Runs on a Composition
 
 A Run on a Composition, `status.composition: true`, invokes no plugin:

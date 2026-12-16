@@ -31,6 +31,10 @@ type Subject struct {
 	Refs      []SubjectRef `json:"refs,omitzero"`
 	Traits    kinds.Traits `json:"traits"`
 	TimeoutMs int64        `json:"timeoutMs"`
+	// TotalTimeoutMs bounds a Run of an orchestrator, and Calls are the
+	// calls it may make, with the digests of their targets.
+	TotalTimeoutMs int64         `json:"totalTimeoutMs,omitzero"`
+	Calls          []render.Call `json:"calls,omitzero"`
 	// SchemaVersion and SchemaDigest are the version of the kind and the
 	// digest of its schema.
 	SchemaVersion string `json:"schemaVersion"`

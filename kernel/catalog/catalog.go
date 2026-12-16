@@ -89,6 +89,17 @@ func (k *Kind) Action(name string) *kinds.Action {
 	return &k.Spec.Actions[i]
 }
 
+// Orchestrates reports whether the action of k named action runs other
+// actions as child Runs, or, with no action named, whether any of them does.
+func (k *Kind) Orchestrates(action string) bool {
+	if k.Spec == nil {
+		return false
+	}
+	return slices.ContainsFunc(k.Spec.Actions, func(a kinds.Action) bool {
+		return a.Orchestrates && (action == "" || a.Name == action)
+	})
+}
+
 // sortedKeys returns the keys of m, sorted.
 func sortedKeys[V any](m map[string]V) []string {
 	return slices.Sorted(maps.Keys(m))

@@ -99,6 +99,9 @@ type Request struct {
 	// Composed reports a child Run of a Run on a Composition, whose key is
 	// <parentRun>/<id>: it inherits the decision of its parent.
 	Composed bool
+	// Orchestrated reports a child of an orchestrator, whose key is
+	// <parentRun>/<step>.
+	Orchestrated bool
 	// Resolves reports a child Run that resolves the value of a Secret
 	// from a secret source for its parent, whose key is <parentRun>/<id>:
 	// it inherits the decision of its parent.
@@ -234,9 +237,11 @@ func Create(ctx context.Context, tx *store.Tx, req Request) (Created, error) {
 		return Created{}, err
 	}
 	var dedup string
-	if key != "" && !req.DryRun && !readOnly(info.Traits) {
+	// A child of an orchestrator is replayed by its key even when it only
+	// reads: the orchestrator learns how its step ended from it.
+	if key != "" && !req.DryRun && (!readOnly(info.Traits) || req.Orchestrated) {
 		dedup = dedupHash(req, spec)
-		found, ok, err := existing(ctx, tx, req, spec, dedup)
+		found, ok, err := prior(ctx, tx, req, spec, dedup, info.Traits)
 		if err != nil || ok {
 			return found, err
 		}
@@ -249,7 +254,7 @@ func Create(ctx context.Context, tx *store.Tx, req Request) (Created, error) {
 	if err != nil {
 		return Created{}, err
 	}
-	status.Composition = k.Composition() != nil
+	status.Composition, status.Orchestrator = k.Composition() != nil, k.Orchestrates(action)
 	rec, err := encodeRun(name, spec, status, dedup, lifecycleStep(action, lc))
 	if err != nil {
 		return Created{}, err
@@ -455,6 +460,43 @@ func existing(ctx context.Context, tx *store.Tx, req Request, spec kinds.RunSpec
 	return *best, true, nil
 }
 
+// ReasonRetryNotIdempotent refuses a retry of a child Run of an orchestrator
+// whose action is not idempotent.
+const ReasonRetryNotIdempotent = "RetryNotIdempotent"
+
+// prior returns the Run that the key of req matches, as existing does, or
+// refuses a new child of an orchestrator, with traits, that noRetry
+// refuses.
+func prior(ctx context.Context, tx *store.Tx, req Request, spec kinds.RunSpec, dedup string, traits kinds.Traits) (Created, bool, error) {
+	found, ok, err := existing(ctx, tx, req, spec, dedup)
+	if err != nil || ok || !req.Orchestrated || mayRetry(traits) {
+		return found, ok, err
+	}
+	return Created{}, false, noRetry(ctx, tx, spec)
+}
+
+// noRetry refuses a new child Run of an orchestrator, spec, on an action
+// that is not idempotent, when an earlier child of the same parent on the
+// same target and action failed, was cancelled or expired: whatever its
+// key, the new one would run the action again.
+func noRetry(ctx context.Context, tx *store.Tx, spec kinds.RunSpec) error {
+	runs, err := withLabels(ctx, tx, map[string]string{LabelTarget: spec.Target.UID})
+	if err != nil {
+		return err
+	}
+	for _, c := range runs {
+		p := c.Status.Phase
+		if c.Spec.ParentRun != spec.ParentRun || c.Spec.Action != spec.Action || c.Spec.DryRun ||
+			(p != kinds.PhaseFailed && p != kinds.PhaseCancelled && p != kinds.PhaseExpired) {
+			continue
+		}
+		return errorf(CodeDenied, ReasonRetryNotIdempotent,
+			"action %s of %s %s is not idempotent, and Run %s of it, from the same parent, is %s; it is not run again",
+			spec.Action, spec.Target.Kind, spec.Target.Name, c.Record.Object.Metadata.Name, p)
+	}
+	return nil
+}
+
 func sameInputs(a, b map[string]any) (bool, error) {
 	da, err := jcs.Digest(nilIfEmpty(a))
 	if err != nil {
@@ -492,6 +534,8 @@ func SubjectOf(rec store.Record, res *render.Result, action string, inputs map[s
 		Refs:            refsOf(res.Rendered),
 		Traits:          info.Traits,
 		TimeoutMs:       info.TimeoutMs,
+		TotalTimeoutMs:  info.TotalTimeoutMs,
+		Calls:           res.Calls,
 		SchemaVersion:   res.Kind.APIVersion(),
 		SchemaDigest:    res.Kind.SchemaDigest,
 		PolicyDigest:    policyDigest,

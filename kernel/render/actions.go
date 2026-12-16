@@ -49,6 +49,15 @@ func (p *Prepared) actions(ctx context.Context, res *Result) error {
 				at = specPointer(a.TimeoutFrom.Path)
 			}
 			ps.add(at, "%v", err)
+		} else if a.Orchestrates {
+			// Its timeoutFrom, when set, bounds the whole Run; its
+			// timeout one invoke.
+			if _, empty := emptyField(res.Spec, fromPath(a)); !empty {
+				out.TotalTimeoutMs = timeout.Milliseconds()
+			}
+			if timeout, err = a.TimeoutOrDefault(); err != nil {
+				ps.add("/spec", "%v", err)
+			}
 		}
 		out.TimeoutMs = timeout.Milliseconds()
 		if out.Logs, err = logsOf(a, res.Spec); err != nil {
@@ -77,7 +86,18 @@ func (p *Prepared) baseTraits(ctx context.Context, res *Result, a *kinds.Action)
 	if comp := p.kind.Composition(); comp != nil {
 		return p.composedTraits(ctx, res, comp, a)
 	}
+	if a.Orchestrates {
+		return orchestratedTraits(res, a)
+	}
 	return a.Traits.Complete()
+}
+
+// fromPath returns the path of the timeoutFrom of a, or "" without one.
+func fromPath(a *kinds.Action) string {
+	if a.TimeoutFrom == nil {
+		return ""
+	}
+	return a.TimeoutFrom.Path
 }
 
 // specPointer returns the JSON Pointer of the field that path, such as

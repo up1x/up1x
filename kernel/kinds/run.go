@@ -147,6 +147,19 @@ type RunStatus struct {
 	// Calls are the child Runs of a Run on a Composition, in the order they
 	// were made.
 	Calls []RunCall `json:"calls,omitzero"`
+	// Orchestrator reports a Run of an action that runs other actions as
+	// child Runs.
+	Orchestrator bool `json:"orchestrator,omitzero"`
+	// Waiting is what a Run of an orchestrator that waits, Running with the
+	// condition WaitingForChildren and no invoke open, waits for.
+	Waiting *RunWaiting `json:"waiting,omitzero"`
+}
+
+// RunWaiting is what a Run of an orchestrator waits for: one of the child
+// Runs to end, or the time WakeAt, in RFC 3339, to come.
+type RunWaiting struct {
+	Runs   []string `json:"runs,omitzero"`
+	WakeAt string   `json:"wakeAt,omitzero"`
 }
 
 // RunContext is what the decision about one node of the tree of a

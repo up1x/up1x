@@ -28,6 +28,7 @@ const (
 	methodObjectValidate    = "object/validate"
 	methodSourceStart       = "source/start"
 	methodSourceStop        = "source/stop"
+	methodRunCheckpoint     = "run/checkpoint"
 )
 
 type initializeParams struct {
@@ -73,6 +74,12 @@ type invokeParams struct {
 	ApprovedPlan   string         `json:"approvedPlan,omitzero"`
 	Workspace      string         `json:"workspace,omitzero"`
 	Privilege      *Privilege     `json:"privilege,omitzero"`
+	Checkpoint     map[string]any `json:"checkpoint,omitzero"`
+}
+
+type checkpointParams struct {
+	RunToken   string         `json:"runToken"`
+	Checkpoint map[string]any `json:"checkpoint"`
 }
 
 type invokeResult struct {
@@ -195,12 +202,14 @@ type validateParams struct {
 
 type validateResult struct {
 	Problems []Problem    `json:"problems,omitzero"`
-	Calls    []staticCall `json:"calls,omitzero"`
+	Calls    []StaticCall `json:"calls,omitzero"`
 }
 
-// staticCall is an action that an action that runs other actions may call.
-// No kernel takes them yet, so the SDK never sends any.
-type staticCall struct {
+// StaticCall is an action that an orchestrating action of an object may run
+// as a child Run, read from its spec. Name is empty when the target is not
+// written literally; Retry marks a call the orchestrator may run again
+// after it fails, which the kernel allows only for an idempotent action.
+type StaticCall struct {
 	APIVersion string `json:"apiVersion"`
 	Kind       string `json:"kind"`
 	Name       string `json:"name"`

@@ -3,12 +3,14 @@ package apply
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"reflect"
 	"slices"
 	"strings"
 
 	"github.com/up1x/up1x/kernel/catalog"
+	"github.com/up1x/up1x/kernel/jcs"
 	"github.com/up1x/up1x/kernel/jsonrpc"
 	"github.com/up1x/up1x/kernel/kinds"
 	"github.com/up1x/up1x/kernel/object"
@@ -47,6 +49,10 @@ type validation struct {
 	target render.ObjectRef
 	plugin string
 	params plugin.ValidateParams
+	// orchestrates reports an object of a kind with an orchestrating
+	// action, and calls are the static calls its plugin named for it.
+	orchestrates bool
+	calls        []render.StaticCall
 }
 
 // same reports whether v and w ask the same plugin the same about the same
@@ -153,7 +159,7 @@ func (c checker) validationOf(rec store.Record) (validation, bool, error) {
 	if err != nil {
 		return validation{}, false, err
 	}
-	v := validation{target: refOf(rec.Object), plugin: name, params: plugin.ValidateParams{Object: object.Object{
+	v := validation{target: refOf(rec.Object), plugin: name, orchestrates: k.Orchestrates(""), params: plugin.ValidateParams{Object: object.Object{
 		APIVersion: rec.Object.APIVersion, Kind: rec.Object.Kind, Metadata: rec.Object.Metadata, Spec: rec.Effective,
 	}}}
 	for _, ref := range rendered.References {
@@ -208,7 +214,8 @@ func waitsForRefs(status map[string]any) bool {
 // refuses the apply at the first object that is not valid. A plugin that
 // fails to answer refuses it too: an object is never stored unchecked.
 func (c checker) ask(ctx context.Context, vs []validation) error {
-	for _, v := range vs {
+	for i := range vs {
+		v := &vs[i]
 		what := v.target.Kind + "/" + v.target.Name
 		res, err := c.validate(ctx, v.plugin, v.params)
 		switch {
@@ -225,9 +232,63 @@ func (c checker) ask(ctx context.Context, vs []validation) error {
 			e := invalid("%s: plugin %s refuses it: %s", what, v.plugin, strings.Join(msgs, "; "))
 			e.Details = ValidationDetails{Target: v.target, Plugin: v.plugin, Problems: res.Problems}
 			return e
-		case len(res.Calls) > 0:
-			return invalid("%s: plugin %s names the actions it may call, which this kernel does not support yet", what, v.plugin)
+		case len(res.Calls) > 0 && !v.orchestrates:
+			return invalid("%s: plugin %s names actions that it may call, but no action of %s orchestrates", what, v.plugin, v.target.Kind)
+		case v.orchestrates:
+			v.calls = make([]render.StaticCall, len(res.Calls))
+			for j, sc := range res.Calls {
+				v.calls[j] = render.StaticCall{APIVersion: sc.APIVersion, Kind: sc.Kind, Name: sc.Name, Action: sc.Action, Retry: sc.Retry}
+			}
 		}
+	}
+	return nil
+}
+
+// namedCalls are the static calls that the plugins named for the objects
+// of an apply, by object, and the digest of the effective spec they were
+// named for.
+type namedCalls map[object.Key]callsFor
+
+type callsFor struct {
+	calls  []render.StaticCall
+	digest string
+}
+
+type callsKey struct{}
+
+// withNamed returns ctx with the calls that the plugins named in vs, for
+// the apply that stores what they validated.
+func withNamed(ctx context.Context, vs []validation) (context.Context, error) {
+	m := namedCalls{}
+	for _, v := range vs {
+		if v.calls == nil {
+			continue
+		}
+		d, err := jcs.Digest(v.params.Object.Spec)
+		if err != nil {
+			return nil, fmt.Errorf("digest the effective spec: %w", err)
+		}
+		m[v.target.Key()] = callsFor{calls: v.calls, digest: d}
+	}
+	return context.WithValue(ctx, callsKey{}, m), nil
+}
+
+// withCalls gives in the static calls of rec: those that the plugin named
+// in this apply, or those it named before, kept in the rendering of rec.
+func withCalls(ctx context.Context, rec store.Record, in *render.Input) error {
+	if m, _ := ctx.Value(callsKey{}).(namedCalls); m != nil {
+		if c, ok := m[rec.Object.Key()]; ok {
+			in.Calls, in.CallsFor = c.calls, c.digest
+			return nil
+		}
+	}
+	r, ok, err := render.ReadRendered(rec)
+	if err != nil || !ok || r.CallsFor == "" {
+		return err
+	}
+	in.CallsFor = r.CallsFor
+	for _, c := range r.Calls {
+		in.Calls = append(in.Calls, c.StaticCall)
 	}
 	return nil
 }

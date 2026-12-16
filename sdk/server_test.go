@@ -343,3 +343,37 @@ func TestValidateAnswersWithTheProblemsOfTheHandler(t *testing.T) {
 		}
 	}
 }
+
+func TestValidateNamesTheCallsOfAnOrchestratorUnlessItHasProblems(t *testing.T) {
+	s := NewServer(Info{Name: "t", Version: "1.0.0", Kinds: []string{"Flow"}})
+	s.Validate("Flow", func(_ context.Context, o Object, _ []ValidateRef) ([]Problem, error) {
+		if o.Spec["bad"] == true {
+			return []Problem{{Field: "/spec/bad", Message: "bad"}}, nil
+		}
+		return nil, nil
+	})
+	s.Calls("Flow", func(_ context.Context, o Object) ([]StaticCall, error) {
+		return []StaticCall{{APIVersion: "test.up1x.dev/v1alpha1", Kind: "Widget", Name: o.Name(), Action: "run", Retry: true}}, nil
+	})
+	k := start(t, s)
+	for spec, want := range map[string]string{
+		`{}`:            `{"calls":[{"action":"run","apiVersion":"test.up1x.dev/v1alpha1","kind":"Widget","name":"w","retry":true}]}`,
+		`{"bad": true}`: `{"problems":[{"field":"/spec/bad","message":"bad"}]}`,
+	} {
+		k.send(`{"jsonrpc":"2.0","id":1,"method":"object/validate","params":{"object":{"apiVersion":"test.up1x.dev/v1alpha1","kind":"Flow","metadata":{"name":"w"},"spec":` + spec + `}}}`)
+		if got, _ := jsonv2.Marshal(k.recv()["result"], jsonv2.Deterministic(true)); string(got) != want {
+			t.Errorf("%s = %s, want %s", spec, got, want)
+		}
+	}
+}
+
+func TestWaitingCarriesTheRunsAndTheTimeToWake(t *testing.T) {
+	at := time.Date(2026, 12, 16, 9, 30, 0, 0, time.UTC)
+	e := Waiting(Wait{Runs: []string{"r1"}, WakeAt: at})
+	w := wireError(context.Background(), e)
+	got, _ := jsonv2.Marshal(w, jsonv2.Deterministic(true))
+	want := `{"code":-32020,"message":"waiting for [r1]","data":{"reason":"Waiting","retryable":false,"details":{"runs":["r1"],"wakeAt":"2026-12-16T09:30:00Z"}}}`
+	if string(got) != want {
+		t.Errorf("Waiting = %s, want %s", got, want)
+	}
+}

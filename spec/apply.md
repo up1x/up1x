@@ -91,6 +91,14 @@ or what they refer to differ by the time the apply stores them, because another 
 in between, the apply is refused with `ValidationStale`; applying again
 validates them anew.
 
+The answer for an object of a kind with an orchestrating action also names
+its calls, which the apply keeps with the object
+([`rendered.md`](rendered.md#calls-of-an-orchestrator)). An object that is
+not validated keeps the calls named for its effective spec before; once
+that spec changes, it has none until its plugin names them again: an apply
+that validates it, or a Run of the object, which asks before it is judged
+([`runs.md`](runs.md#runs-of-an-orchestrator)).
+
 Not validated:
 
 - an object that is being deleted, as a prune or a delete asks: its

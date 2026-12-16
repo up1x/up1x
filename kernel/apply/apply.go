@@ -148,6 +148,9 @@ func (a *Applier) Apply(ctx context.Context, req Request) (*Result, error) {
 	if req.DryRun {
 		return res, nil
 	}
+	if ctx, err = withNamed(ctx, validated); err != nil {
+		return nil, err
+	}
 	return a.applyOnce(ctx, req, func(tx *store.Tx) error { return c.check(ctx, tx, validated) })
 }
 

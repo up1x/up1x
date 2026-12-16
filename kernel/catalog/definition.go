@@ -188,8 +188,8 @@ func (d *definition) actions() {
 		} else {
 			first[a.Name] = i
 		}
-		if a.Orchestrates {
-			d.add(at+"/orchestrates", "orchestrating actions are not supported yet")
+		if a.Orchestrates && s.Owner.Compose {
+			d.add(at+"/orchestrates", fmt.Sprintf("action %q of a Composition orchestrates; its calls run its children already", a.Name))
 		}
 		if len(a.Calls) > 0 && !s.Owner.Compose && !s.Abstract {
 			d.add(at+"/calls", fmt.Sprintf("action %q has calls, which only an action of a Composition has", a.Name))

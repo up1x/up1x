@@ -93,6 +93,8 @@ func (iv *Invoker) Handle(ctx context.Context, method string, params jsontext.Va
 		return decodeThen(params, func(p plugin.ObjectGetParams) (any, error) { return iv.getObject(ctx, inst, p) })
 	case plugin.MethodBlobGet:
 		return decodeThen(params, func(p plugin.BlobGetParams) (any, error) { return iv.getBlob(ctx, inst, p) })
+	case plugin.MethodRunCheckpoint:
+		return decodeThen(params, func(p plugin.CheckpointParams) (any, error) { return iv.keepCheckpoint(ctx, inst, p) })
 	case plugin.MethodRunCreate:
 		return decodeThen(params, func(p plugin.RunCreateParams) (any, error) { return iv.createRun(ctx, inst, p) })
 	case plugin.MethodEventEmit:

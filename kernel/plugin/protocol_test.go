@@ -50,6 +50,7 @@ var payloads = map[string]func() any{
 	"object-validate.result":       func() any { return new(plugin.ValidateResult) },
 	"source-start.params":          func() any { return new(plugin.SourceStartParams) },
 	"source-stop.params":           func() any { return new(plugin.SourceStopParams) },
+	"run-checkpoint.params":        func() any { return new(plugin.CheckpointParams) },
 	"error-data":                   nil, // jsonrpc.ErrorData, checked by its package
 }
 
