@@ -1,7 +1,6 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -98,7 +97,12 @@ type trigger struct {
 	wake    chan struct{}
 	conds   []map[string]any
 	cursor  string // the cursor after the last answer handled
+	readAt  string // the cursor of the last answer read
 	savedAt time.Time
+	// saving is held from the snapshot of the status until it is written,
+	// so that an older snapshot never overwrites a newer one. It is a
+	// channel so that a wait for it ends with ctx.
+	saving chan struct{}
 
 	own     []string // the Runs it made, oldest first
 	hits    map[string][]time.Time
@@ -129,12 +133,14 @@ func newTrigger(k triggerKernel, sources *liveSources, o sdk.Object) (*trigger, 
 	}
 	t := &trigger{
 		k: k, ref: sdk.ObjectRef{APIVersion: o.APIVersion, Kind: o.Kind, Name: o.Name()}, name: o.Name(),
-		c: c, limit: queueLimit, sources: sources, wake: make(chan struct{}, 1), hits: map[string][]time.Time{},
+		c: c, limit: queueLimit, sources: sources, wake: make(chan struct{}, 1), saving: make(chan struct{}, 1), hits: map[string][]time.Time{},
 	}
 	t.cursor, _ = o.Status["cursor"].(string)
+	// Only the conditions of the Trigger are kept: those of the kernel are
+	// not the plugin's to write.
 	if conds, ok := o.Status["conditions"].([]any); ok {
 		for _, c := range conds {
-			if m, ok := c.(map[string]any); ok {
+			if m, ok := c.(map[string]any); ok && (m["type"] == conditionEventsLost || m["type"] == conditionDegraded) {
 				t.conds = append(t.conds, m)
 			}
 		}
@@ -167,6 +173,9 @@ func (t *trigger) read(ctx context.Context) {
 			}
 			continue
 		}
+		t.mu.Lock()
+		t.readAt = res.Cursor
+		t.mu.Unlock()
 		if res.Lost {
 			t.setCondition(ctx, conditionEventsLost, true, "EventsLost", "events left the event log before the Trigger read them")
 		} else {
@@ -386,9 +395,11 @@ func (t *trigger) fire(ctx context.Context, ev map[string]any) {
 		t.remember(made.Run.Name())
 		t.setCondition(ctx, conditionDegraded, false, "RunMade", "the last Run the Trigger asked for was made")
 		if phase, _ := made.Run.Status["phase"].(string); forbid && !slices.Contains(finalPhases, phase) {
-			// The phases of the Run come after the events already read; a
-			// Trigger that kept no cursor yet reads them from the oldest.
-			t.active, t.since = made.Run.Name(), cmp.Or(t.cursor, "0")
+			// The phases of the Run come after the events of the last
+			// answer read, as it was made after that answer.
+			t.mu.Lock()
+			t.active, t.since = made.Run.Name(), t.readAt
+			t.mu.Unlock()
 		}
 	}
 }
@@ -501,6 +512,12 @@ func (t *trigger) setCondition(ctx context.Context, typ string, on bool, reason,
 // save writes the cursor and the conditions of the Trigger. While debounce
 // holds an event, the cursor written is the one before it.
 func (t *trigger) save(ctx context.Context) {
+	select {
+	case t.saving <- struct{}{}:
+	case <-ctx.Done():
+		return
+	}
+	defer func() { <-t.saving }()
 	t.mu.Lock()
 	cursor := t.cursor
 	if t.held != nil {
