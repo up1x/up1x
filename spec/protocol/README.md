@@ -349,6 +349,7 @@ a kernel of one user, the origin principal sees the object of every event.
 | target or `onBehalfOf` not found | -32019 | `NotFound` |
 | no one recorded as setting the spec of `onBehalfOf` | -32016 | `NoApplier` |
 | a Run deeper than 5 | -32010 | `DepthExceeded` |
+| the delete or the adopt of the lifecycle of the target, as `api/run` | -32010 | `LifecycleAction` |
 | a controller's Run while the converge of the generation of the target has not ended, retryable | -32012 | `ConvergePending` |
 | sensitive inputs (not supported yet) | -32016 | `InvalidInputs` |
 
