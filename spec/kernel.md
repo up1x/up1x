@@ -19,7 +19,8 @@ The kernel keeps these files in the store folder
 | `service-env.json` | The values of the variables that `env.allow` names, for the kernel service ([below](#the-kernel-service)), mode `0600`. |
 
 A kernel that cannot take the lock exits at once, without opening the
-store: another kernel holds it.
+store: another kernel holds it. A kernel service first tries again for up
+to 2 seconds, as a client waiting for it takes the lock for a moment.
 
 ## The socket
 
@@ -96,7 +97,8 @@ values stay as they are until the service is installed again.
 The service is started at login, and again only when the kernel fails: a
 kernel that stops cleanly was asked to. On macOS what the kernel writes
 goes to `kernel.log`; on Linux to the journal. A kernel service that
-finds the store held fails, so that the manager starts it again.
+still finds the store held after 2 seconds fails, so that the manager
+starts it again.
 
 A kernel run with `--service` never stops for being idle
 ([Stopping](#stopping)), lest the manager start it again and again, and

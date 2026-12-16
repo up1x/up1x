@@ -157,7 +157,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 	if err != nil {
 		return err
 	}
-	lock, err := lockStore(loc.Dir)
+	lock, err := takeLock(ctx, loc.Dir, opts.Service)
 	if err != nil {
 		return err
 	}

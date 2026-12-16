@@ -78,7 +78,7 @@ func Command(ctx context.Context, args []string, version string, keyring secret.
 	}
 	logger := slog.New(slog.NewTextHandler(stderr, nil))
 	err = Run(ctx, Options{Dir: e.Dir, Entry: e.Name, Version: version, Program: program, Logger: logger, Keyring: keyring, Service: *service})
-	// A kernel service that finds the store held, for a moment, fails, so
+	// A kernel service that still finds the store held after a moment fails, so
 	// that its manager starts it again.
 	if errors.Is(err, ErrRunning) && !*service {
 		logger.InfoContext(ctx, "another kernel holds the store of this workspace")

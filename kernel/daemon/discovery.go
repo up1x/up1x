@@ -1,12 +1,14 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -90,4 +92,30 @@ func lockStore(dir string) (*os.File, error) {
 		return nil, fmt.Errorf("take the kernel lock: %w", err)
 	}
 	return f, nil
+}
+
+// serviceLockWait is how long a kernel service waits for the lock of the
+// store: a client that waits for the service takes the lock for a moment
+// to see whether a kernel holds it.
+const serviceLockWait = 2 * time.Second
+
+// takeLock takes the lock of the store folder dir as lockStore does; for a
+// kernel service, it tries again for up to serviceLockWait while another
+// process holds it.
+func takeLock(ctx context.Context, dir string, service bool) (*os.File, error) {
+	deadline := time.Now()
+	if service {
+		deadline = deadline.Add(serviceLockWait)
+	}
+	for {
+		f, err := lockStore(dir)
+		if !errors.Is(err, ErrRunning) || time.Now().After(deadline) {
+			return f, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, err
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
 }

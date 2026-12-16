@@ -508,3 +508,26 @@ func TestTheKernelCommandRefusesWhatDoesNotGo(t *testing.T) {
 		})
 	}
 }
+
+func TestAKernelServiceWaitsOutAClientHoldingTheLockForAMoment(t *testing.T) {
+	w := newWS(t)
+	release, err := daemon.Lock(w.loc.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.AfterFunc(200*time.Millisecond, func() { _ = release() })
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() {
+		done <- daemon.Run(ctx, daemon.Options{Dir: w.dir, Entry: "up1x.yaml", Version: "1.0.0", Program: kerneltest.Self(), Tick: 10 * time.Millisecond, Service: true})
+	}()
+	select {
+	case err := <-done:
+		t.Fatalf("the kernel service gave up on the lock a client held for a moment: %v", err)
+	case <-time.After(time.Second):
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Errorf("kernel service: %v", err)
+	}
+}
