@@ -13,7 +13,7 @@ var allEvents = []run.Event{
 	run.InputExpired, run.DigestChanged, run.Redeclared, run.Cancel, run.CancelKilled, run.RefsReady,
 	run.RefsFailed, run.Superseded, run.LeaseAcquired, run.LockTimeout, run.Succeeded, run.Failed,
 	run.InputRequested, run.InputAnswered, run.Lost, run.RetryAutomatically, run.RetriesExhausted,
-	run.AskUnknown, run.AnswerRetry, run.AnswerSucceeded, run.AnswerFailed, run.Restored, run.NotSupported, run.PlanFailed,
+	run.AskUnknown, run.AnswerRetry, run.AnswerSucceeded, run.AnswerFailed, run.Restored, run.NotSupported, run.PlanFailed, run.SpecInvalid,
 }
 
 func TestFinalPhasesNeverChange(t *testing.T) {
@@ -81,6 +81,7 @@ func TestTransitions(t *testing.T) {
 		{"digest before judging", pending, run.DigestChanged, "", kinds.PhaseStale, "", run.ReasonDigestChanged, false},
 		{"not supported", pending, run.NotSupported, "", kinds.PhaseFailed, "", run.ReasonNotSupported, false},
 		{"no diff", pending, run.PlanFailed, "", kinds.PhaseFailed, "", "", false},
+		{"target refused", pending, run.SpecInvalid, "", kinds.PhaseFailed, "", run.ReasonInvalidSpec, false},
 		{"allowed", pending, run.PolicyAllowed, "", kinds.PhasePending, run.WaitingForLock, "", false},
 		{"satisfied", obligations, run.InputsSatisfied, "", kinds.PhasePending, run.WaitingForLock, "", false},
 		{"rejected", obligations, run.InputRejected, "", kinds.PhaseDenied, "", run.ReasonRejected, false},

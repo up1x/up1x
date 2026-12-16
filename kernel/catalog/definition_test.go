@@ -37,7 +37,7 @@ func TestDefinitionRules(t *testing.T) {
 		{"compensable without compensate", webapp("  owner: { plugin: web }\n  actions: [{ name: deploy, traits: { effect: write, reversibility: compensable, privilege: user } }]\n"), defFile, "names the action that compensates it"},
 		{"irreversible compensation", webapp("  owner: { plugin: web }\n  actions:\n    - { name: deploy, compensate: undo, traits: { reversibility: compensable, privilege: user } }\n    - { name: undo, traits: { privilege: user } }\n"), defFile, `action "undo", which compensates "deploy", is irreversible`},
 		{"action named twice", webapp("  owner: { plugin: web }\n  actions: [{ name: a, traits: " + userTraits + " }, { name: a, traits: " + userTraits + " }]\n"), defFile, `action "a" is declared twice`},
-		{"orchestrating action", webapp("  owner: { plugin: web }\n  actions: [{ name: run, orchestrates: true, traits: " + userTraits + " }]\n"), defFile, "orchestrating actions are not supported yet"},
+		{"orchestrating action of a Composition", webapp("  owner: { compose: true }\n  actions: [{ name: run, orchestrates: true, traits: " + userTraits + " }]\n"), defFile, "of a Composition orchestrates"},
 		{"invalid schema", webapp("  owner: { plugin: web }\n  versions: [{ name: v1, schema: { spec: { type: object, propertes: {} } } }]\n"), defFile, "unknown keyword"},
 		{"metadata in the spec", webapp("  owner: { plugin: web }\n  versions: [{ name: v1, schema: { spec: { allOf: [{ properties: { metadata: { type: object } } }] } } }]\n"), defFile, "no member named metadata"},
 		{"file format", webapp("  owner: { plugin: web }\n  versions: [{ name: v1, schema: { spec: { type: object, properties: { conf: { type: string, format: up1x-file } } } } }]\n"), defFile, "format up1x-file is not supported yet"},
@@ -61,9 +61,10 @@ func TestValidKindsOfEveryOwnerAreInstalled(t *testing.T) {
 		"pkgs/web/defs/pager.yaml": definition("web.example.com", "Pager", "pagers",
 			"  abstract: true\n  actions: [{ name: send, description: Sends a message, inputs: { properties: { text: { type: string } } }, traits: "+userTraits+" }]\n"),
 		"pkgs/web/defs/stack.yaml": definition("web.example.com", "Stack", "stacks", "  owner: { compose: true }\n"),
+		"pkgs/web/defs/flow.yaml":  definition("web.example.com", "Flow", "flows", "  owner: { plugin: web }\n  actions: [{ name: run, orchestrates: true }]\n"),
 	})
 	r := mustInstall(t, files)
-	for _, name := range []string{"Person", "Pager", "Stack", "WebApp"} {
+	for _, name := range []string{"Person", "Pager", "Stack", "WebApp", "Flow"} {
 		if _, err := r.cat.Kind(name); err != nil {
 			t.Errorf("Kind(%s): %v", name, err)
 		}

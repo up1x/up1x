@@ -154,11 +154,16 @@ For each action of the kind, render derives from the effective spec:
   that child, and a call of a slot those of the action of the object in
   the slot that implements the action of the Interface, or the most
   dangerous traits when the slot is empty or that object has not been
-  rendered.
+  rendered. For an orchestrating action they are the heaviest of the
+  traits of its `calls` (below), made heavier by the traits it writes, or
+  the most dangerous traits while its calls are not known.
 - **Timeout:** the value of the field that `timeoutFrom.path` names, when
   it is not empty, or else the `timeout` of the action, or 5m. A value
   that is not a duration such as `10m` or `1h30m`, or that is longer than
-  `timeoutFrom.max`, fails render.
+  `timeoutFrom.max`, fails render. For an orchestrating action the
+  timeout is that of one invoke, its `timeout` or 5m, and the value of the
+  field that `timeoutFrom` names, when it is set, is `totalTimeoutMs`, the
+  bound of the whole Run.
 - **Logs:** the value of the field that `logsFrom.path` names, `stored` or
   `ephemeral`, when it is not empty, or else the `logs` of the action, or
   `stored`. An action whose `logs` is `ephemeral` stays ephemeral. Another
@@ -170,6 +175,27 @@ For each action of the kind, render derives from the effective spec:
 
 A field is empty when the spec does not have it or its value is `null`.
 
+## Calls of an orchestrator
+
+The plugin of a kind with an orchestrating action names, when it
+validates an object ([`apply.md`](apply.md#validation-by-plugins)), the
+actions that the object may run as child Runs: `calls`, each
+`{apiVersion, kind, name, action, retry}`, `name` empty for a target the
+spec does not write literally, or `{target, action, retry}` with the
+target written `<kind>/<name>`, which the kernel resolves as it resolves
+a reference when it takes the calls; one it cannot resolve refuses the
+object. The kernel keeps them with the digest of
+the effective spec they were named for, and uses them only while the
+effective spec has that digest. Render resolves each call: the UID and
+the digest of the effective spec of a literal target that exists, and
+the effective traits of its action, or the heaviest traits the
+Definition allows (its traits made heavier by every `traitsWhen`) for a
+target that is not literal or does not exist. A call with `retry: true`
+whose traits are not idempotent fails render. A literal target is
+something the object depends on: a change of its effective spec renders
+the object again, and changes the digest of a Run of the object that has
+not been invoked yet.
+
 ## `/rendered`
 
 `/rendered` is a JSON object:
@@ -180,7 +206,8 @@ A field is empty when the spec does not have it or its value is `null`.
 | `digest` | `sha256:` and the hex SHA-256 of the canonical JSON (RFC 8785) of the effective spec, or, for a Composition, of the effective spec with the digests of its children. |
 | `labels`, `annotations` | Each key of the labels and annotations of the object, with the Overlays applied, mapped to `{value, origin}`. `origin` is `{fieldManager}` for a key that is declared, `{overlay, overlayOrigin}` for a key that an Overlay writes (`overlayOrigin` is `RootFile` or `API`), or `{kernel: true}` for a key that the kernel adds. An Overlay only adds labels, so a label comes from the first Overlay that writes it; an annotation comes from the last. |
 | `apiContribution` | How writes through the API shaped the object; see below. Left out when none did. |
-| `actions` | Each action of the kind mapped to `{traits, agentic, timeoutMs, logs, inputs}`: its effective traits, whether it is agentic, its timeout in milliseconds, its logs, and the JSON Schema of its inputs for an action with `inputsFrom`. |
+| `actions` | Each action of the kind mapped to `{traits, agentic, timeoutMs, totalTimeoutMs, logs, inputs}`: its effective traits, whether it is agentic, its timeout in milliseconds, the bound of a whole Run of an orchestrating action, its logs, and the JSON Schema of its inputs for an action with `inputsFrom`. |
+| `calls`, `callsFor` | For an object with an orchestrating action, its resolved calls, each `{apiVersion, kind, name, action, retry, uid, digest, traits}`, and the digest of the effective spec they were named for. Left out while its plugin has named none for the spec. |
 | `stableDigest` | For a Composition, the digest of its effective spec with the values that children read from other children not known yet. |
 | `lifecycle` | For a Composition, the traits of its `converge` and its `delete`, each the heaviest of the traits of the actions that converge and delete its children. A step that none of its children has is left out. |
 | `composed` | For a Composition, its children in the order of `compose`, each `{id, object, digest}`. |

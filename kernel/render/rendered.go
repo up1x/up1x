@@ -33,6 +33,11 @@ type Rendered struct {
 	// in its templates first, sorted by key, then through its fields with
 	// x-up1x-ref, in the order of the fields.
 	References []Reference `json:"refs,omitzero"`
+	// Calls are the static calls of an orchestrator, resolved, and
+	// CallsFor the digest of the effective spec that its plugin named them
+	// for. Neither is set while the calls are not known.
+	Calls    []Call `json:"calls,omitzero"`
+	CallsFor string `json:"callsFor,omitzero"`
 
 	// For a Composition:
 
@@ -91,8 +96,11 @@ type Action struct {
 	Traits  kinds.Traits `json:"traits"`
 	Agentic bool         `json:"agentic,omitzero"`
 	// TimeoutMs is the timeout of one invoke, in milliseconds.
-	TimeoutMs int64      `json:"timeoutMs"`
-	Logs      kinds.Logs `json:"logs"`
+	TimeoutMs int64 `json:"timeoutMs"`
+	// TotalTimeoutMs bounds a Run of an orchestrating action from when it
+	// first runs, waiting included, in milliseconds; zero for no bound.
+	TotalTimeoutMs int64      `json:"totalTimeoutMs,omitzero"`
+	Logs           kinds.Logs `json:"logs"`
 	// Inputs is the JSON Schema of the inputs of a Run, when the action
 	// takes it from the spec through inputsFrom.
 	Inputs map[string]any `json:"inputs,omitzero"`

@@ -29,7 +29,7 @@
     },
     "calls": {
       "type": "array",
-      "description": "The actions that an action of the object that runs other actions may call, as its spec names them. Reserved: a kernel of this version refuses an apply whose plugin returns any.",
+      "description": "The actions that the orchestrating actions of the object may run as child Runs, as its spec names them. Only an object of a kind with an orchestrating action may have them; the kernel refuses any other child Run and derives the traits of the orchestrating actions from these.",
       "items": {
         "type": "object",
         "properties": {
@@ -45,22 +45,48 @@
             "type": "string",
             "description": "The name of the target, or empty when the spec does not name it literally."
           },
+          "target": {
+            "type": "string",
+            "pattern": "^[^/]+/[^/]+$",
+            "description": "The target as a reference <kind>/<name>, such as command/hello, which the kernel resolves as it resolves the field of a reference, in place of apiVersion, kind and name."
+          },
           "action": {
             "type": "string",
             "minLength": 1
           },
           "retry": {
             "type": "boolean",
-            "description": "Whether the call may be made again."
+            "description": "Whether the orchestrator may run the call again after it fails; the kernel refuses the apply when the action of a literal target is not idempotent."
           }
         },
+        "additionalProperties": false,
         "required": [
-          "apiVersion",
-          "kind",
-          "name",
           "action"
         ],
-        "additionalProperties": false
+        "oneOf": [
+          {
+            "required": [
+              "apiVersion",
+              "kind",
+              "name"
+            ],
+            "not": {
+              "required": [
+                "target"
+              ]
+            }
+          },
+          {
+            "required": [
+              "target"
+            ],
+            "properties": {
+              "apiVersion": false,
+              "kind": false,
+              "name": false
+            }
+          }
+        ]
       }
     }
   },

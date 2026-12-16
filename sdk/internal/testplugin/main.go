@@ -27,6 +27,8 @@
 //	                                // {"cursor": "<pid>"}
 //	"failSourceStarts": [1]         // the source/start requests, counted from
 //	                                // 1, it answers as not found
+//	"calls": ["Flow"]               // the kinds whose static calls it names
+//	                                // from spec.test, as calls says
 //
 // Every action (by default only "run") does what inputs.do says, or, for a
 // Run without inputs.do, what spec.test of its object says, whose members
@@ -109,6 +111,14 @@
 //	            [...], "cursor": c, "lost": b}, or {"code": n, "reason": r}
 //	            when the kernel refuses. With inputs.background it watches
 //	            on after the Run, outside it, and outputs {}
+//	orchestrate runs inputs.steps as child Runs, as orchestrate says
+//	flaky       adds a line to the file inputs.file, and fails until the
+//	            file has inputs.succeedAt lines; then outputs {"lines": n}
+//	checkpoint  resolves inputs.refs and keeps {"value": the first value}
+//	            as the checkpoint, or inputs.checkpoint when it is given;
+//	            with inputs.stale it keeps it with the runToken of the
+//	            previous Run this program served. It outputs {} or
+//	            {"code": n, "reason": r} when the kernel refuses
 //
 // The behavior secret also emits inputs.event, filled in as its other
 // strings, within the Run.
@@ -160,6 +170,7 @@ type config struct {
 
 	Unknown []string `json:"unknown"`
 
+	Calls            []string `json:"calls"`
 	Sources          []string `json:"sources"`
 	SourceLog        string   `json:"sourceLog"`
 	FailSourceStarts []int    `json:"failSourceStarts"`
@@ -201,6 +212,9 @@ func run() int {
 		}
 	}
 	validate(s, cfg)
+	for _, k := range cfg.Calls {
+		s.Calls(k, calls)
+	}
 	for _, k := range cfg.Sources {
 		s.Source(k, func(ctx context.Context, o sdk.Object) error { return runSource(ctx, cfg.SourceLog, o) })
 	}
@@ -545,6 +559,8 @@ func act(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
 		return callKernel(ctx, do, r)
 	case "procstatus":
 		return procStatus()
+	case "orchestrate", "flaky", "checkpoint", "createAfterCancel":
+		return orchestration(ctx, do, r, old)
 	}
 	return nil, &sdk.Error{Code: sdk.CodeInvalidInput, Reason: "UnknownBehavior", Message: "unknown do: " + do}
 }

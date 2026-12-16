@@ -52,7 +52,7 @@ func resolveUnknown(ctx context.Context, tx *store.Tx, c *Created, now time.Time
 	}
 	t := c.Status.Traits
 	switch {
-	case (mayRetry(t) || c.Status.Composition) && c.Status.Attempt < MaxAutomaticAttempts:
+	case (mayRetry(t) || c.Status.Composition || c.Status.Orchestrator) && c.Status.Attempt < MaxAutomaticAttempts:
 		if err := c.Advance(RetryAutomatically, "", "", now); err != nil {
 			return err
 		}

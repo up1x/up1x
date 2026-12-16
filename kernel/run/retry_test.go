@@ -1,0 +1,442 @@
+package run_test
+
+import (
+	"context"
+	"errors"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/up1x/up1x/kernel/apply"
+	"github.com/up1x/up1x/kernel/internal/kerneltest"
+	"github.com/up1x/up1x/kernel/kinds"
+	"github.com/up1x/up1x/kernel/object"
+	"github.com/up1x/up1x/kernel/principal"
+	"github.com/up1x/up1x/kernel/render"
+	"github.com/up1x/up1x/kernel/run"
+	"github.com/up1x/up1x/kernel/store"
+)
+
+// retry creates the Run that retries the Run named old, as up1x run retry
+// does, and hands a new one to the Executor.
+func (e *execEnv) retry(old string, fromStart bool) (run.Created, error) {
+	e.t.Helper()
+	return e.retryWith(old, fromStart, nil)
+}
+
+// retryWith is retry with the rendering of the target changed by edit
+// first, when it is given.
+func (e *execEnv) retryWith(old string, fromStart bool, edit func(*render.Result)) (run.Created, error) {
+	e.t.Helper()
+	ctx := e.t.Context()
+	var c run.Created
+	err := e.store.Tx(ctx, func(tx *store.Tx) error {
+		prev, err := run.Get(ctx, tx, old)
+		if err != nil {
+			return err
+		}
+		r, err := apply.NewRenderer(ctx, tx, e.ws.Catalog, render.Project{})
+		if err != nil {
+			return err
+		}
+		t := prev.Spec.Target
+		target, err := tx.Get(ctx, object.Key{APIVersion: t.APIVersion, Kind: t.Kind, Namespace: object.DefaultNamespace, Name: t.Name})
+		if err != nil {
+			return err
+		}
+		res, err := r.Render(ctx, target)
+		if err != nil {
+			return err
+		}
+		if edit != nil {
+			edit(res)
+		}
+		p := principal.User("budi")
+		req := run.Request{
+			Target: target, Render: res, Principal: p, CreatedBy: p.String(), Surface: principal.CLI,
+			Direct: true, PolicyDigest: e.set.Digest(),
+		}
+		if err := req.Retry(ctx, tx, prev, fromStart); err != nil {
+			return err
+		}
+		c, err = run.Create(ctx, tx, req)
+		return err
+	})
+	if err == nil && !c.Existing {
+		e.executor.Submit(c.Record.Object.Metadata.Name)
+	}
+	return c, err
+}
+
+// invoiceFlow stores a Flow that issues an invoice, which takes effect once
+// as a line in a file, and then sends a notification, which fails at its
+// tries before try sentAt, with the text "paid" in its spec. It returns the
+// Flow and both files.
+func invoiceFlow(t *testing.T, e *execEnv, a *apply.Applier, sentAt string) (f, invoice store.Record, issued, sent string) {
+	t.Helper()
+	dir := t.TempDir()
+	issued, sent = filepath.Join(dir, "issued"), filepath.Join(dir, "sent")
+	invoice = e.step("invoice", `{"do": "flaky", "file": "`+issued+`", "succeedAt": 1}`)
+	e.step("notify", `{"do": "flaky", "file": "`+sent+`", "succeedAt": `+sentAt+`}`)
+	f = e.mustFlow(a, steps(`"text": "paid"`, "issue:invoice:once", "notify:notify:once"))
+	return f, invoice, issued, sent
+}
+
+func TestARetryOfAnOrchestratorWhoseSpecChangedIsAConflictAndIssuesNothingAgain(t *testing.T) {
+	e, a := newFlowEnv(t, "")
+	e.start()
+	f, invoice, issued, _ := invoiceFlow(t, e, a, "2")
+	old := e.awaitPhase(e.submit(f, "run", runOptions{}), kinds.PhaseFailed).Record.Object.Metadata.Name
+	e.mustFlow(a, steps(`"text": "paid, thank you"`, "issue:invoice:once", "notify:notify:once"))
+	_, err := e.retry(old, false)
+	if re, ok := errors.AsType[*run.Error](err); !ok || re.Code != -32018 || re.Reason != run.ReasonSpecChanged {
+		t.Fatalf("retry = %v, want -32018 %s", err, run.ReasonSpecChanged)
+	}
+	if n := lines(t, issued); n != 1 {
+		t.Errorf("the invoice was issued %d times, want once", n)
+	}
+	if n := len(e.runsOn(invoice)); n != 1 {
+		t.Errorf("the invoice has %d Runs, want 1", n)
+	}
+}
+
+func TestARedriveReusesTheStepsThatSucceededAndRunsTheOneThatFailed(t *testing.T) {
+	e, a := newFlowEnv(t, "")
+	e.start()
+	f, invoice, issued, sent := invoiceFlow(t, e, a, "3")
+	first := e.awaitPhase(e.submit(f, "run", runOptions{}), kinds.PhaseFailed).Record.Object.Metadata.Name
+	// The first redrive fails at the notification again; the second, a
+	// retry of the first, still reuses the invoice of the first Run.
+	old := first
+	var c run.Created
+	for _, want := range []kinds.Phase{kinds.PhaseFailed, kinds.PhaseSucceeded} {
+		var err error
+		if c, err = e.retry(old, false); err != nil {
+			t.Fatal(err)
+		}
+		c = e.awaitPhase(c.Record.Object.Metadata.Name, want)
+		if c.Spec.RetryOf != old || c.Spec.FromStart {
+			t.Errorf("retry spec = %+v, want retryOf %s", c.Spec, old)
+		}
+		old = c.Record.Object.Metadata.Name
+	}
+	if n := lines(t, issued); n != 1 {
+		t.Errorf("the invoice was issued %d times, want once", n)
+	}
+	if n := lines(t, sent); n != 3 {
+		t.Errorf("the notification was tried %d times, want 3", n)
+	}
+	runs := e.runsOn(invoice)
+	if len(runs) != 1 || runs[0].Spec.ParentRun != first {
+		t.Errorf("runs of the invoice = %d, want the one of %s", len(runs), first)
+	}
+
+	_, err := e.retry(c.Record.Object.Metadata.Name, false)
+	if re, ok := errors.AsType[*run.Error](err); !ok || re.Reason != run.ReasonNotRetryable {
+		t.Errorf("retry of a Run that succeeded = %v, want %s", err, run.ReasonNotRetryable)
+	}
+}
+
+func TestARedriveWhoseSucceededStepWouldRunOtherwiseIsAConflict(t *testing.T) {
+	e, a := newFlowEnv(t, "")
+	e.start()
+	f, invoice, issued, _ := invoiceFlow(t, e, a, "2")
+	old := e.awaitPhase(e.submit(f, "run", runOptions{}), kinds.PhaseFailed).Record.Object.Metadata.Name
+	ctx := t.Context()
+	err := e.store.Tx(ctx, func(tx *store.Tx) error {
+		rec, err := tx.Get(ctx, invoice.Object.Key())
+		if err != nil {
+			return err
+		}
+		rec.Object.Spec = map[string]any{"test": map[string]any{"do": "flaky", "file": issued, "succeedAt": 1, "amount": 2}}
+		return e.write(ctx, tx, &rec, &store.Author{Principal: "user:budi", FieldManager: render.FieldManagerRootFiles})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := e.retry(old, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c = e.awaitPhase(c.Record.Object.Metadata.Name, kinds.PhaseFailed)
+	if c.Status.Error.Code != -32018 || c.Status.Error.Reason != run.ReasonStepChanged {
+		t.Errorf("error = %+v, want -32018 %s", c.Status.Error, run.ReasonStepChanged)
+	}
+	if n := lines(t, issued); n != 1 {
+		t.Errorf("the invoice was issued %d times, want once", n)
+	}
+}
+
+func TestARetryFromTheStartRunsEveryStepAndEachAsksForItsOwnApproval(t *testing.T) {
+	policies := "---\napiVersion: up1x.dev/v1alpha1\nkind: Policy\nmetadata: { name: approve-once }\nspec:\n" +
+		"  match: { kinds: [flows.example.com/Step], actions: [once] }\n" +
+		"  decision: require\n  require: { input: { type: approval, from: [group:owner] } }\n"
+	e, a := newFlowEnv(t, policies)
+	e.start()
+	f, invoice, issued, sent := invoiceFlow(t, e, a, "2")
+	old := e.approveUntil(e.submit(f, "run", runOptions{}), kinds.PhaseFailed)
+	e.mustFlow(a, steps(`"text": "paid, thank you"`, "issue:invoice:once", "notify:notify:once"))
+	c, err := e.retry(old.Record.Object.Metadata.Name, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	approved := e.approveUntil(c.Record.Object.Metadata.Name, kinds.PhaseSucceeded)
+	if !approved.Spec.FromStart || approved.Spec.RetryOf != old.Record.Object.Metadata.Name {
+		t.Errorf("retry spec = %+v, want fromStart and retryOf", approved.Spec)
+	}
+	if n := lines(t, issued); n != 2 {
+		t.Errorf("the invoice was issued %d times, want twice", n)
+	}
+	if n := lines(t, sent); n != 2 {
+		t.Errorf("the notification was tried %d times, want 2", n)
+	}
+	for _, r := range e.runsOn(invoice) {
+		if len(r.Status.Obligations) != 1 || !r.Status.Obligations[0].Satisfied {
+			t.Errorf("Run %s of the invoice has obligations %+v, want its own approval", r.Record.Object.Metadata.Name, r.Status.Obligations)
+		}
+	}
+}
+
+// approveUntil approves every child of the Run named parent that awaits
+// its approval, until the parent is in phase.
+func (e *execEnv) approveUntil(parent string, phase kinds.Phase) run.Created {
+	e.t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if c := e.get(parent); c.Status.Phase == phase {
+			return c
+		}
+		for _, k := range e.children(parent) {
+			if s := run.StateOf(k.Status); s.Phase == kinds.PhaseAwaitingInput && s.Awaiting == run.AwaitingObligations {
+				e.approve(k.Record.Object.Metadata.Name)
+			}
+		}
+		if time.Now().After(deadline) {
+			e.t.Fatalf("run %s is %s, not %s", parent, e.get(parent).Status.Phase, phase)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func TestARetryOfARunOnACompositionRunsOnlyFromTheStart(t *testing.T) {
+	var target store.Record
+	target.Object.Metadata.UID = "u1"
+	old := run.Created{Spec: kinds.RunSpec{Target: kinds.ObjectRef{UID: "u1"}, Action: "apply"}, Status: kinds.RunStatus{Phase: kinds.PhaseFailed, Composition: true}}
+	old.Record.Object.Metadata.Name = "r1"
+	req := run.Request{Target: target}
+	if err := req.Retry(t.Context(), nil, old, false); err == nil {
+		t.Error("a retry of a Run on a Composition that reuses its calls was made")
+	}
+	if err := req.Retry(t.Context(), nil, old, true); err != nil || req.RetryOf != "r1" || req.Action != "apply" || req.FromStart {
+		t.Errorf("retry from the start = %v, %+v, want a Run of apply that retries r1", err, req)
+	}
+}
+
+// wantConflict fails the test unless err is -32018 with reason.
+func wantConflict(t *testing.T, err error, reason string) {
+	t.Helper()
+	if re, ok := errors.AsType[*run.Error](err); !ok || re.Code != -32018 || re.Reason != reason {
+		t.Fatalf("retry = %v, want -32018 %s", err, reason)
+	}
+}
+
+func TestARetryWhileAChildOfTheRunHasNotSettledIsAConflict(t *testing.T) {
+	for _, how := range []string{"unknown", "unsettled"} {
+		t.Run(how, func(t *testing.T) {
+			e, a := newFlowEnv(t, "")
+			e.start()
+			f, invoice, issued, _ := invoiceFlow(t, e, a, "2")
+			old := e.awaitPhase(e.submit(f, "run", runOptions{}), kinds.PhaseFailed).Record.Object.Metadata.Name
+			e.stop()
+			ctx := t.Context()
+			child := e.runsOn(invoice)[0].Record.Object.Metadata.Name
+			err := e.store.Tx(ctx, func(tx *store.Tx) error {
+				c, err := run.Get(ctx, tx, child)
+				if err != nil {
+					return err
+				}
+				if how == "unknown" {
+					c.Status.Phase = kinds.PhaseUnknown
+				} else {
+					c.Record.Object.Metadata.Labels[run.LabelSettle] = run.SettlePending
+				}
+				return c.Save(ctx, tx)
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = e.retry(old, how == "unsettled")
+			wantConflict(t, err, run.ReasonChildNotSettled)
+			if n := lines(t, issued); n != 1 {
+				t.Errorf("the invoice was issued %d times, want once", n)
+			}
+		})
+	}
+}
+
+func TestARedriveWhoseEffectiveSpecChangedWithoutANewGenerationIsAConflict(t *testing.T) {
+	e, a := newFlowEnv(t, "")
+	e.start()
+	f, _, issued, _ := invoiceFlow(t, e, a, "2")
+	old := e.awaitPhase(e.submit(f, "run", runOptions{}), kinds.PhaseFailed).Record.Object.Metadata.Name
+	// As an Overlay or a value of the Project would, the effective spec
+	// changes while the stored object, and its generation, do not.
+	_, err := e.retryWith(old, false, func(res *render.Result) {
+		test, _ := res.Spec["test"].(map[string]any)
+		test["text"] = "paid, thank you"
+	})
+	wantConflict(t, err, run.ReasonSpecChanged)
+	if n := lines(t, issued); n != 1 {
+		t.Errorf("the invoice was issued %d times, want once", n)
+	}
+}
+
+func TestARedriveWhoseEarlierRunIsGoneIsAConflict(t *testing.T) {
+	e, a := newFlowEnv(t, "")
+	e.start()
+	f, _, issued, _ := invoiceFlow(t, e, a, "3")
+	first := e.awaitPhase(e.submit(f, "run", runOptions{}), kinds.PhaseFailed)
+	second, err := e.retry(first.Record.Object.Metadata.Name, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second = e.awaitPhase(second.Record.Object.Metadata.Name, kinds.PhaseFailed)
+	ctx := t.Context()
+	err = e.store.Tx(ctx, func(tx *store.Tx) error {
+		cur, err := run.Get(ctx, tx, first.Record.Object.Metadata.Name)
+		if err != nil {
+			return err
+		}
+		return tx.Delete(ctx, cur.Record.Object.Key(), cur.Record.Object.Metadata.ResourceVersion)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = e.retry(second.Record.Object.Metadata.Name, false)
+	wantConflict(t, err, run.ReasonRetryChainGone)
+	if n := lines(t, issued); n != 1 {
+		t.Errorf("the invoice was issued %d times, want once", n)
+	}
+}
+
+func TestARedriveReusesAStepThatSucceededAtItsSecondTry(t *testing.T) {
+	e, a := newFlowEnv(t, "")
+	e.start()
+	dir := t.TempDir()
+	issued, sent := filepath.Join(dir, "issued"), filepath.Join(dir, "sent")
+	invoice := e.step("invoice", `{"do": "flaky", "file": "`+issued+`", "succeedAt": 2}`)
+	e.step("notify", `{"do": "flaky", "file": "`+sent+`", "succeedAt": 2}`)
+	f := e.mustFlow(a, steps("", "issue:invoice:do:1", "notify:notify:once"))
+	old := e.awaitPhase(e.submit(f, "run", runOptions{}), kinds.PhaseFailed).Record.Object.Metadata.Name
+	c, err := e.retry(old, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.awaitPhase(c.Record.Object.Metadata.Name, kinds.PhaseSucceeded)
+	if n := lines(t, issued); n != 2 {
+		t.Errorf("the invoice was tried %d times, want 2: its second try succeeded", n)
+	}
+	if n := len(e.runsOn(invoice)); n != 2 {
+		t.Errorf("the invoice has %d Runs, want the 2 of the first Run", n)
+	}
+}
+
+func TestARetryOfARunWhoseTargetWasMadeAgainIsRefused(t *testing.T) {
+	e, _ := newFlowEnv(t, "")
+	e.start()
+	target := e.step("x", `{"do": "fail"}`)
+	old := e.awaitPhase(e.submit(target, "do", runOptions{}), kinds.PhaseFailed).Record.Object.Metadata.Name
+	ctx := t.Context()
+	err := e.store.Tx(ctx, func(tx *store.Tx) error {
+		cur, err := tx.Get(ctx, target.Object.Key())
+		if err != nil {
+			return err
+		}
+		return tx.Delete(ctx, cur.Object.Key(), cur.Object.Metadata.ResourceVersion)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.step("x", `{"do": "fail"}`)
+	_, err = e.retry(old, false)
+	wantConflict(t, err, run.ReasonNotRetryable)
+}
+
+// nestedFlows stores a Flow g that issues an invoice and then sends a
+// notification that fails, and applies the Flow f that runs g as its one
+// step. It returns f.
+func nestedFlows(t *testing.T, e *execEnv, a *apply.Applier) store.Record {
+	t.Helper()
+	dir := t.TempDir()
+	e.step("invoice", `{"do": "flaky", "file": "`+filepath.Join(dir, "issued")+`", "succeedAt": 1}`)
+	e.step("notify", `{"do": "flaky", "file": "`+filepath.Join(dir, "sent")+`", "succeedAt": 9}`)
+	g := kerneltest.Object(t, e.ws.Catalog, "flows.example.com/Flow", "g", steps("", "issue:invoice:once", "notify:notify:once"))
+	g.Metadata.UID = ""
+	if _, err := a.Apply(t.Context(), apply.Request{Objects: []object.Object{g}, FieldManager: "cli", Principal: principal.User("budi"), SaveOnly: true}); err != nil {
+		t.Fatal(err)
+	}
+	return e.mustFlow(a, `{"test": {"do": "orchestrate", "steps": [{"id": "inner", "target": {"apiVersion": "flows.example.com/v1", "kind": "Flow", "name": "g"}, "action": "run"}]}}`)
+}
+
+func TestARedriveOfAFlowWhoseFailedStepIsAFlowIsAConflict(t *testing.T) {
+	e, a := newFlowEnv(t, "")
+	e.start()
+	f := nestedFlows(t, e, a)
+	parent := e.submit(f, "run", runOptions{})
+	e.awaitPhase(parent, kinds.PhaseFailed)
+	e.awaitIdle()
+	_, err := e.retry(parent, false)
+	if re, ok := errors.AsType[*run.Error](err); !ok || re.Reason != run.ReasonNestedRedrive {
+		t.Fatalf("retry = %v, want %s", err, run.ReasonNestedRedrive)
+	}
+	if _, err := e.retry(parent, true); err != nil {
+		t.Errorf("retry from the start = %v, want a new Run", err)
+	}
+}
+
+func TestARetryWhileADescendantOfTheRunHasNotEndedIsAConflict(t *testing.T) {
+	e, a := newFlowEnv(t, "")
+	e.start()
+	f := nestedFlows(t, e, a)
+	parent := e.submit(f, "run", runOptions{})
+	e.awaitPhase(parent, kinds.PhaseFailed)
+	e.awaitIdle()
+	inner := e.children(parent)[0].Record.Object.Metadata.Name
+	// A grandchild that still runs, as a step of the inner Flow would.
+	hang := e.submit(e.step("hang", `{"do": "hang"}`), "do", runOptions{})
+	e.awaitPhase(hang, kinds.PhaseRunning)
+	ctx := t.Context()
+	if err := e.store.Tx(ctx, func(tx *store.Tx) error {
+		c, err := run.Get(ctx, tx, hang)
+		if err != nil {
+			return err
+		}
+		rec := c.Record
+		rec.Object.Spec["parentRun"] = inner
+		return e.write(ctx, tx, &rec, &store.Author{Principal: "user:budi", FieldManager: "test"})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = e.executor.Cancel(context.WithoutCancel(ctx), hang) })
+	for _, fromStart := range []bool{false, true} {
+		_, err := e.retry(parent, fromStart)
+		if re, ok := errors.AsType[*run.Error](err); !ok || re.Reason != run.ReasonChildNotSettled {
+			t.Errorf("retry (from the start %v) = %v, want %s", fromStart, err, run.ReasonChildNotSettled)
+		}
+	}
+}
+
+func TestARetryOfAStepOfAnOrchestratorIsRefused(t *testing.T) {
+	e, a := newFlowEnv(t, "")
+	e.start()
+	f := nestedFlows(t, e, a)
+	parent := e.submit(f, "run", runOptions{})
+	e.awaitPhase(parent, kinds.PhaseFailed)
+	e.awaitIdle()
+	inner := e.children(parent)[0].Record.Object.Metadata.Name
+	_, err := e.retry(inner, false)
+	if re, ok := errors.AsType[*run.Error](err); !ok || re.Reason != run.ReasonNotRetryable || !strings.Contains(re.Message, "retry the parent Run") {
+		t.Errorf("retry of a step = %v, want %s", err, run.ReasonNotRetryable)
+	}
+}

@@ -242,5 +242,10 @@ its line and column, all at once.
   `dryRun`. They may add `agentic: true` and never set `agentic: false`
   for an action that says it is agentic.
 
-Not supported yet: `tools`, orchestrating actions (`orchestrates: true`),
-and the formats `up1x-file` and `up1x-dir`.
+An action with `orchestrates: true` runs other actions as child Runs; only
+a kind of a plugin has one, never a Composition. Its traits come from the
+calls that the plugin names for each object, not from the Definition
+alone (see [`runs.md`](runs.md#runs-of-an-orchestrator)), so it needs no
+permission `privileged` for them.
+
+Not supported yet: `tools`, and the formats `up1x-file` and `up1x-dir`.

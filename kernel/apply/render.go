@@ -73,6 +73,9 @@ func storedOverlays(ctx context.Context, tx *store.Tx, cat *catalog.Catalog) (*o
 func (r *Renderer) Prepare(ctx context.Context, rec store.Record) (*render.Prepared, error) {
 	obj := declared(rec.Object)
 	in := render.Input{Object: obj, Owners: rec.Owners}
+	if err := withCalls(ctx, rec, &in); err != nil {
+		return nil, err
+	}
 	if k, err := r.r.Catalog.ForObject(obj.APIVersion, obj.Kind); err == nil && k.Origin == kinds.OriginPackage {
 		res, _, err := r.overlays.Apply([]object.Object{obj})
 		if err != nil {

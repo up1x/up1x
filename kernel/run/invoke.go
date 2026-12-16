@@ -278,6 +278,9 @@ func (iv *Invoker) Invoke(ctx context.Context, name string) (Created, error) {
 	if err != nil {
 		return Created{}, err
 	}
+	if c, done, err := iv.ownWay(ctx, c, tg, running); done {
+		return c, err
+	}
 	g, waits, err := iv.grantOf(ctx, name, tg, running)
 	if err != nil || waits != nil {
 		// A Run that waits for its password again is not invoked.
@@ -356,6 +359,61 @@ func (iv *Invoker) Invoke(ctx context.Context, name string) (Created, error) {
 		c, err = iv.unrecorded(ctx, name, c, b, err)
 	}
 	iv.forgetEnded(c, err)
+	return c, err
+}
+
+// planOrchestrator ends the dry run of the orchestrator named name, on the
+// target tg, with its calls as its plan, which the kernel holds.
+func (iv *Invoker) planOrchestrator(ctx context.Context, name string, tg target, running func(Created) error) (Created, error) {
+	var c Created
+	err := iv.opts.Store.Tx(ctx, func(tx *store.Tx) error {
+		var err error
+		if c, err = Get(ctx, tx, name); err != nil {
+			return err
+		}
+		if err := running(c); err != nil {
+			return err
+		}
+		return planCalls(ctx, tx, &c, tg.rec, iv.catalog.Load(), iv.opts.Now())
+	})
+	return c, err
+}
+
+// ownWay ends, without its plugin, the Run c of an orchestrator on tg
+// whose invoke the kernel answers itself: a dry run, or one past the bound
+// of its whole Run. It reports whether it did.
+func (iv *Invoker) ownWay(ctx context.Context, c Created, tg target, running func(Created) error) (Created, bool, error) {
+	name := c.Record.Object.Metadata.Name
+	switch {
+	case !c.Status.Orchestrator:
+		return c, false, nil
+	case c.Spec.DryRun:
+		c, err := iv.planOrchestrator(ctx, name, tg, running)
+		return c, true, err
+	case remaining(c, tg.action.TotalTimeoutMs, iv.opts.Now()) <= 0:
+		c, err := iv.timeOut(ctx, name, running)
+		return c, true, err
+	}
+	return c, false, nil
+}
+
+// timeOut fails the orchestrator named name, which ran past the bound of
+// its whole Run before an invoke.
+func (iv *Invoker) timeOut(ctx context.Context, name string, running func(Created) error) (Created, error) {
+	var c Created
+	err := iv.opts.Store.Tx(ctx, func(tx *store.Tx) error {
+		var err error
+		if c, err = Get(ctx, tx, name); err != nil {
+			return err
+		}
+		if err := running(c); err != nil {
+			return err
+		}
+		if err := c.Advance(TimedOut, "", "the Run ran past the bound of its whole run", iv.opts.Now()); err != nil {
+			return err
+		}
+		return c.Save(ctx, tx)
+	})
 	return c, err
 }
 
@@ -577,13 +635,21 @@ func (iv *Invoker) params(c Created, tg target, b *binding, inst *plugin.Instanc
 	if timeout <= 0 {
 		timeout = kinds.DefaultTimeout
 	}
+	if c.Spec.TimeoutMs > 0 {
+		timeout = min(timeout, time.Duration(c.Spec.TimeoutMs)*time.Millisecond)
+	}
+	if c.Status.Orchestrator {
+		// No invoke runs past the bound of the whole Run.
+		timeout = min(timeout, remaining(c, tg.action.TotalTimeoutMs, iv.opts.Now()))
+	}
 	deadline := iv.opts.Now().Add(timeout)
 	params := plugin.InvokeParams{
 		RunToken: b.token, Run: b.run, Action: c.Spec.Action, Attempt: c.Status.Attempt,
 		IdempotencyKey: c.Spec.IdempotencyKey, Deadline: deadline.UTC().Format(time.RFC3339Nano),
-		Object: effective(tg.rec),
-		Traits: c.Status.Traits,
-		Inputs: c.Spec.Inputs,
+		Object:     effective(tg.rec),
+		Traits:     c.Status.Traits,
+		Inputs:     c.Spec.Inputs,
+		Checkpoint: c.Status.Checkpoint,
 	}
 	if params.Inputs == nil {
 		params.Inputs = map[string]any{}
@@ -789,6 +855,7 @@ func (iv *Invoker) finish(ctx context.Context, tx *store.Tx, c *Created, tg targ
 	// kernel sent action/cancel, also answers Cancelled: that is a timeout.
 	stopped := isRPC && rpcErr.Data != nil && rpcErr.Data.Reason == plugin.ReasonCancelled
 	awaits := isRPC && rpcErr.Code == jsonrpc.CodeAwaitingInput && cancelled == "" && !c.Spec.DryRun
+	waits := isRPC && rpcErr.Code == jsonrpc.CodeWaiting && cancelled == "" && c.Status.Orchestrator
 	if !awaits {
 		// The Inputs the plugin asked for go stale unless it waits for
 		// them.
@@ -799,6 +866,8 @@ func (iv *Invoker) finish(ctx context.Context, tx *store.Tx, c *Created, tg targ
 	switch {
 	case awaits:
 		return awaitRequest(ctx, tx, c, rpcErr, now)
+	case waits:
+		return wait(ctx, tx, c, rpcErr, now)
 	case callErr == nil:
 		return iv.succeed(ctx, tx, c, tg, b, res, held, now)
 	case stopped && cancelled == plugin.ReasonCancelled:

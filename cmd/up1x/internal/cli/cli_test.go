@@ -348,3 +348,45 @@ func TestDoctorSeesTheKernel(t *testing.T) {
 		t.Errorf("doctor = %q, want the running kernel", r.stdout)
 	}
 }
+
+func TestRunRetryRetriesARunThatFailed(t *testing.T) {
+	w := applied(t)
+	if r := w.up1x(opts{}, "run", "machine/m1", "run", "--with", "do=fail"); r.code == 0 {
+		t.Fatalf("run that fails = 0: %s", r.stdout)
+	}
+	runs := func() []map[string]any {
+		var list struct {
+			Items []map[string]any `json:"items"`
+		}
+		if err := json.Unmarshal([]byte(w.must("get", "runs", "-o", "json").stdout), &list); err != nil {
+			t.Fatal(err)
+		}
+		return list.Items
+	}
+	var failed string
+	for _, r := range runs() {
+		if st, _ := r["status"].(map[string]any); st["phase"] == "Failed" {
+			failed = r["metadata"].(map[string]any)["name"].(string)
+		}
+	}
+	if failed == "" {
+		t.Fatal("no Run failed")
+	}
+	if r := w.up1x(opts{}, "run", "retry", failed[len(failed)-8:]); r.code == 0 {
+		t.Errorf("retry of a Run that fails again = 0: %s", r.stdout)
+	}
+	retried := false
+	for _, r := range runs() {
+		if sp, _ := r["spec"].(map[string]any); sp["retryOf"] == failed {
+			retried = true
+		}
+	}
+	if !retried {
+		t.Errorf("no Run retries %s", failed)
+	}
+	for _, args := range [][]string{{"run", "retry"}, {"run", "machine/m1", "--from-start"}, {"run", "retry", failed, "--with", "do=x"}} {
+		if r := w.up1x(opts{}, args...); r.code != cli.ExitUsage {
+			t.Errorf("up1x %s = %d, want 2", strings.Join(args, " "), r.code)
+		}
+	}
+}

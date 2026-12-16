@@ -1,0 +1,15 @@
+package:
+  name: flow
+  version: 0.1.0-alpha.1
+  description: Workflows that run steps on other objects, in order, in parallel and after a question
+  license: Apache-2.0
+  repository: https://github.com/up1x/up1x
+plugin:
+  type: exec
+  entry: bin/up1x-flow
+  protocol: "1"
+  roles:
+    kinds: [Workflow]
+    actions: true
+  permissions: ["runs:create:*"]
+definitions: ["defs/*.yaml"]

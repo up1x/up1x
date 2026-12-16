@@ -37,6 +37,14 @@ const (
 	ReasonEventNotFound = "EventNotFound"
 )
 
+// MaxTimeoutMs is the longest bound that run/create takes in timeoutMs:
+// 168 hours.
+const MaxTimeoutMs = 168 * 60 * 60 * 1000
+
+// ReasonParentEnding refuses a child of a Run that ended or is being
+// cancelled or timed out.
+const ReasonParentEnding = "ParentEnding"
+
 // LabelController holds, for a Run that a plugin created outside a Run and
 // without an event, the hash of its target, action and onBehalfOf: while
 // one such Run has not ended, run/create returns it again.
@@ -49,6 +57,9 @@ const permissionRunsCreate = "runs:create:"
 // child of the Run of its runToken or, without one, on behalf of an object
 // of a kind the plugin owns, and hands it to the Executor.
 func (iv *Invoker) createRun(ctx context.Context, inst *plugin.Instance, p plugin.RunCreateParams) (any, error) {
+	if p.TimeoutMs < 0 || p.TimeoutMs > MaxTimeoutMs {
+		return nil, jsonrpc.NewError(jsonrpc.CodeInvalidParams, "InvalidParams", fmt.Sprintf("timeoutMs is a number of milliseconds from 1 to %d", MaxTimeoutMs))
+	}
 	var parent *binding
 	if p.RunToken != "" {
 		b, err := iv.binding(inst, p.RunToken)
@@ -185,7 +196,7 @@ func (iv *Invoker) createIn(ctx context.Context, tx *store.Tx, inst *plugin.Inst
 	req := Request{
 		Target: target, Render: res, RenderErr: renderErr, Action: p.Action, Inputs: p.Inputs, DryRun: p.DryRun,
 		CreatedBy: principal.CreatedByPlugin(inst.Plugin()), OnBehalfOf: p.OnBehalfOf,
-		PolicyDigest: env.Policies.Digest(), Now: iv.opts.Now(), Direct: true,
+		PolicyDigest: env.Policies.Digest(), Now: iv.opts.Now(), Direct: true, TimeoutMs: p.TimeoutMs,
 	}
 	switch {
 	case parent != nil:
@@ -216,6 +227,12 @@ func childOf(ctx context.Context, tx *store.Tx, b *binding, req *Request, key st
 	if err != nil {
 		return err
 	}
+	b.mu.Lock()
+	stopping := b.cancelled
+	b.mu.Unlock()
+	if c.Status.Phase.Final() || stopping != "" {
+		return errorf(CodeConflict, ReasonParentEnding, "run %s is ending; it makes no child Run", b.run)
+	}
 	p, err := principal.Parse(c.Spec.Principal)
 	if err != nil {
 		return err
@@ -227,14 +244,32 @@ func childOf(ctx context.Context, tx *store.Tx, b *binding, req *Request, key st
 	}
 	req.Surface = principal.Surface(c.Spec.Surface)
 	if orchestrates {
-		// The steps are the intent of who wrote the spec of the target.
+		// The steps are the intent of who wrote the spec of the target, as
+		// the parent runs it: a spec written since is someone else's.
 		req.Surface = principal.Orchestrator
+		cur, err := tx.Get(ctx, b.target.rec.Object.Key())
+		if err != nil {
+			return err
+		}
+		if cur.Object.Metadata.Generation != c.Status.Generation {
+			return errorf(CodeConflict, ReasonSpecChanged, "the spec of %s %s changed since Run %s started; it makes no more steps", cur.Object.Kind, cur.Object.Metadata.Name, b.run)
+		}
 		by, _, ok, err := LastApplier(ctx, tx, b.target.rec.Object.Key())
 		if err != nil {
 			return err
 		}
 		if ok {
 			causes = append(causes, by)
+		}
+		if err := listed(b.target.rec, req); err != nil {
+			return err
+		}
+		req.Orchestrated = true
+		if req.Redrives, err = redrives(ctx, tx, c); err != nil {
+			return err
+		}
+		if !strings.HasPrefix(key, c.Record.Object.Metadata.Name+"/") {
+			return errorf(CodeInvalidInput, ReasonInvalidKey, "a child Run of an orchestrator has the key %s/<step>, not %q", c.Record.Object.Metadata.Name, key)
 		}
 	}
 	if req.Principal, err = principal.Derive(b.target.action.Agentic, causes...); err != nil {
@@ -250,6 +285,30 @@ func childOf(ctx context.Context, tx *store.Tx, b *binding, req *Request, key st
 		req.Key = key
 	}
 	return nil
+}
+
+// ReasonCallNotListed refuses a child Run of an orchestrator that is none of
+// the calls its plugin named for the spec of its target.
+const ReasonCallNotListed = "CallNotListed"
+
+// listed checks that the child Run that req asks for is one of the calls of
+// the orchestrator rec: to its target, or to an object of its kind for a
+// call whose target is not literal, with its action.
+func listed(rec store.Record, req *Request) error {
+	r, _, err := render.ReadRendered(rec)
+	if err != nil {
+		return err
+	}
+	t := req.Target.Object
+	for _, c := range r.Calls {
+		if c.Action != req.Action {
+			continue
+		}
+		if (c.Name != "" && c.UID == t.Metadata.UID) || (c.Name == "" && c.APIVersion == t.APIVersion && c.Kind == t.Kind) {
+			return nil
+		}
+	}
+	return errorf(CodeDenied, ReasonCallNotListed, "%s %s does not call %s of %s %s", rec.Object.Kind, rec.Object.Metadata.Name, req.Action, t.Kind, t.Metadata.Name)
 }
 
 // onBehalf fills in req for a Run of a controller, outside a Run, on behalf

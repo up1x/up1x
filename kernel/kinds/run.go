@@ -70,14 +70,18 @@ type RunSpec struct {
 	// chose for a Run it created.
 	IdempotencyKey string `json:"idempotencyKey,omitzero"`
 	// Principal is the origin principal.
-	Principal  string    `json:"principal"`
-	CreatedBy  string    `json:"createdBy"`
-	Surface    string    `json:"surface"`
-	OnBehalfOf string    `json:"onBehalfOf,omitzero"`
-	ParentRun  string    `json:"parentRun,omitzero"`
-	RetryOf    string    `json:"retryOf,omitzero"`
-	CausedBy   *CausedBy `json:"causedBy,omitzero"`
-	Depth      int       `json:"depth"`
+	Principal  string `json:"principal"`
+	CreatedBy  string `json:"createdBy"`
+	Surface    string `json:"surface"`
+	OnBehalfOf string `json:"onBehalfOf,omitzero"`
+	ParentRun  string `json:"parentRun,omitzero"`
+	// RetryOf is the Run that this one retries. FromStart, for a retry of
+	// a Run of an orchestrator, runs every step again rather than reuse
+	// those that succeeded.
+	RetryOf   string    `json:"retryOf,omitzero"`
+	FromStart bool      `json:"fromStart,omitzero"`
+	CausedBy  *CausedBy `json:"causedBy,omitzero"`
+	Depth     int       `json:"depth"`
 	// Traceparent is the W3C traceparent of the request that made the Run,
 	// which its audit entries and the messages of its invoke carry.
 	Traceparent string `json:"traceparent,omitzero"`
@@ -85,6 +89,10 @@ type RunSpec struct {
 	// of the cache of the kernel: the Run neither takes one from it nor
 	// puts one in it.
 	NoSudoCache bool `json:"noSudoCache,omitzero"`
+	// TimeoutMs, when set, bounds each invoke of the Run more tightly than
+	// the timeout of its action: an orchestrator sets it for the timeout
+	// of a step.
+	TimeoutMs int64 `json:"timeoutMs,omitzero"`
 }
 
 // CausedBy records why the kernel created a Run. It is for audit only.
@@ -121,11 +129,15 @@ type RunStatus struct {
 	// was created.
 	Traits Traits `json:"traits,omitzero"`
 	// Generation is the generation of the target that the digest covers.
-	Generation int64          `json:"generation,omitzero"`
-	Lease      *RunLease      `json:"lease,omitzero"`
-	StartedAt  string         `json:"startedAt,omitzero"`
-	FinishedAt string         `json:"finishedAt,omitzero"`
-	Outputs    map[string]any `json:"outputs,omitzero"`
+	Generation int64 `json:"generation,omitzero"`
+	// EffectiveDigest is, for a Run of an orchestrator, the digest of the
+	// effective spec of its target that the Run runs: a retry that reuses
+	// its steps needs the same.
+	EffectiveDigest string         `json:"effectiveDigest,omitzero"`
+	Lease           *RunLease      `json:"lease,omitzero"`
+	StartedAt       string         `json:"startedAt,omitzero"`
+	FinishedAt      string         `json:"finishedAt,omitzero"`
+	Outputs         map[string]any `json:"outputs,omitzero"`
 	// Plan is what the plugin answered to a dry run.
 	Plan       map[string]any `json:"plan,omitzero"`
 	Error      *RunError      `json:"error,omitzero"`
@@ -147,6 +159,19 @@ type RunStatus struct {
 	// Calls are the child Runs of a Run on a Composition, in the order they
 	// were made.
 	Calls []RunCall `json:"calls,omitzero"`
+	// Orchestrator reports a Run of an action that runs other actions as
+	// child Runs.
+	Orchestrator bool `json:"orchestrator,omitzero"`
+	// Waiting is what a Run of an orchestrator that waits, Running with the
+	// condition WaitingForChildren and no invoke open, waits for.
+	Waiting *RunWaiting `json:"waiting,omitzero"`
+}
+
+// RunWaiting is what a Run of an orchestrator waits for: one of the child
+// Runs to end, or the time WakeAt, in RFC 3339, to come.
+type RunWaiting struct {
+	Runs   []string `json:"runs,omitzero"`
+	WakeAt string   `json:"wakeAt,omitzero"`
 }
 
 // RunContext is what the decision about one node of the tree of a

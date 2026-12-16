@@ -95,7 +95,7 @@ func (iv *Invoker) requestInput(ctx context.Context, inst *plugin.Instance, p pl
 			return jsonrpc.NewError(jsonrpc.CodeConflict, ReasonNotAnswerable, fmt.Sprintf("run %s is %s, not Running", b.run, c.Status.Phase))
 		case c.Spec.DryRun:
 			return jsonrpc.NewError(jsonrpc.CodeDenied, ReasonRequestNotAllowed, "a dry run asks for no Input")
-		case !mayRetry(c.Status.Traits):
+		case !mayRetry(c.Status.Traits) && !c.Status.Orchestrator:
 			return jsonrpc.NewError(jsonrpc.CodeDenied, ReasonRequestNotAllowed, fmt.Sprintf(
 				"action %s is not idempotent, so it is never invoked again with an answer; only an idempotent action asks for an Input", c.Spec.Action))
 		}

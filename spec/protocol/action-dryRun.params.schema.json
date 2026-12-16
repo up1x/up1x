@@ -133,6 +133,10 @@
         "password"
       ],
       "additionalProperties": false
+    },
+    "checkpoint": {
+      "type": "object",
+      "description": "The last checkpoint the Run kept with run/checkpoint."
     }
   },
   "required": [

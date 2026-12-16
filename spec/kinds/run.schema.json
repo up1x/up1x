@@ -91,7 +91,12 @@
           "type": "string"
         },
         "retryOf": {
-          "type": "string"
+          "type": "string",
+          "description": "The Run that this one retries, which ended other than Succeeded."
+        },
+        "fromStart": {
+          "type": "boolean",
+          "description": "For a retry of a Run of an orchestrator: every step runs again, rather than the steps that succeeded in the Run it retries, and in the Runs that one retried, being reused."
         },
         "causedBy": {
           "type": "object",
@@ -156,6 +161,12 @@
         "noSudoCache": {
           "description": "Keeps the password of a privilege that the Run needs out of the cache of the kernel, as --no-sudo-cache asks.",
           "type": "boolean"
+        },
+        "timeoutMs": {
+          "description": "Bounds each invoke of the Run more tightly than the timeout of its action, in milliseconds, as the plugin that made it with run/create asked, such as an orchestrator for the timeout of a step.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 604800000
         }
       },
       "required": [
@@ -188,7 +199,8 @@
         },
         "attempt": {
           "type": "integer",
-          "minimum": 1
+          "minimum": 1,
+          "maximum": 604800000
         },
         "obligations": {
           "type": "array",
@@ -247,6 +259,10 @@
           "type": "integer",
           "minimum": 1,
           "description": "The generation of the target that the digest covers. A converge that succeeds records it as status.convergedGeneration of its target."
+        },
+        "effectiveDigest": {
+          "type": "string",
+          "description": "For a Run of an orchestrator, the digest of the effective spec of its target that the Run runs. A retry that reuses its steps needs the same."
         },
         "lease": {
           "type": "object",
@@ -372,6 +388,25 @@
             "required": ["id", "run", "phase"],
             "additionalProperties": false
           }
+        },
+        "orchestrator": {
+          "type": "boolean",
+          "description": "A Run of an action that runs other actions as child Runs."
+        },
+        "waiting": {
+          "type": "object",
+          "description": "What a Run of an orchestrator waits for while it is Running with the condition WaitingForChildren and no invoke is open: one of the child Runs to end, or wakeAt to come.",
+          "properties": {
+            "runs": {
+              "type": "array",
+              "items": { "type": "string" }
+            },
+            "wakeAt": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          "additionalProperties": false
         }
       },
       "required": [

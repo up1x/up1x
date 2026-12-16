@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "run/checkpoint params",
+  "description": "Keeps the checkpoint of a Running Run, in place of the one before. Every later action/invoke of the Run carries it, masked like its log. The kernel answers with an empty object once it is kept.",
+  "type": "object",
+  "properties": {
+    "runToken": {
+      "type": "string",
+      "description": "The token of the Run, given in action/invoke. It works only on the instance it was given to and only while the invoke is open.",
+      "minLength": 22
+    },
+    "checkpoint": {
+      "type": "object",
+      "description": "The whole checkpoint. Integers outside the safe range are written as strings."
+    }
+  },
+  "required": [
+    "runToken",
+    "checkpoint"
+  ],
+  "additionalProperties": false
+}

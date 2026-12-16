@@ -325,7 +325,7 @@ func (w *Workspace) Apply(ctx context.Context, req WorkspaceRequest) (*Workspace
 		}
 	}
 
-	check, err := w.validate(ctx, l, req, id)
+	ctx, check, err := w.validate(ctx, l, req, id)
 	if err != nil {
 		return nil, err
 	}
@@ -1102,9 +1102,9 @@ func dropConditionType(status map[string]any, typ string) map[string]any {
 // validate them, asks the plugins, and returns the check of the apply
 // that stores l, or nil without Validate. A Package in use is left to the
 // apply that stores l, which handles it.
-func (w *Workspace) validate(ctx context.Context, l *loaded, req WorkspaceRequest, id string) (func(*store.Tx) error, error) {
+func (w *Workspace) validate(ctx context.Context, l *loaded, req WorkspaceRequest, id string) (context.Context, func(*store.Tx) error, error) {
 	if w.Validate == nil {
-		return nil, nil
+		return ctx, nil, nil
 	}
 	c := checker{cat: l.cat, validate: w.Validate, fresh: w.fresh}
 	dry := req
@@ -1116,9 +1116,13 @@ func (w *Workspace) validate(ctx context.Context, l *loaded, req WorkspaceReques
 		err = nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return func(tx *store.Tx) error { return c.check(ctx, tx, validated) }, nil
+	ctx, err = withNamed(ctx, validated)
+	if err != nil {
+		return nil, nil, err
+	}
+	return ctx, func(tx *store.Tx) error { return c.check(ctx, tx, validated) }, nil
 }
 
 // fresh reports whether an apply installs p or changes it: the kernel has

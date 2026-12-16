@@ -1,0 +1,163 @@
+package render
+
+import (
+	"context"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+
+	"github.com/up1x/up1x/kernel/catalog"
+	"github.com/up1x/up1x/kernel/jcs"
+	"github.com/up1x/up1x/kernel/kinds"
+)
+
+// StaticCall is an action that an orchestrating action of an object may
+// run as a child Run, as the plugin of its kind names it from the spec. Name
+// is empty when the target is not written literally. Retry marks a call
+// that the orchestrator may run again after it fails.
+type StaticCall struct {
+	APIVersion string `json:"apiVersion"`
+	Kind       string `json:"kind"`
+	Name       string `json:"name,omitzero"`
+	Action     string `json:"action"`
+	Retry      bool   `json:"retry,omitzero"`
+}
+
+// Named returns sc, a static call as a plugin named it, with its target
+// resolved from target, <kind>/<name> written as a reference is, when
+// target is set in place of the kind and name of sc.
+func Named(cat *catalog.Catalog, sc StaticCall, target string) (StaticCall, error) {
+	if target == "" {
+		return sc, nil
+	}
+	if sc.APIVersion != "" || sc.Kind != "" || sc.Name != "" {
+		return sc, fmt.Errorf("the call names its target %s and also by kind and name", target)
+	}
+	kindName, name, ok := strings.Cut(target, "/")
+	if !ok || name == "" || strings.Contains(name, "/") {
+		return sc, fmt.Errorf("a target is <kind>/<name>, such as command/hello, not %s", target)
+	}
+	k, err := KindNamed(cat, kindName)
+	if err != nil {
+		return sc, fmt.Errorf("target %s: %w", target, err)
+	}
+	sc.APIVersion, sc.Kind, sc.Name = k.APIVersion(), k.Names.Kind, name
+	return sc, nil
+}
+
+// Call is a static call as the kernel resolved it: the UID and the digest of
+// the effective spec of its target, when it exists, and the effective traits
+// of its action, the heaviest the Definition allows when the target is not
+// known.
+type Call struct {
+	StaticCall
+	UID    string       `json:"uid,omitzero"`
+	Digest string       `json:"digest,omitzero"`
+	Traits kinds.Traits `json:"traits"`
+}
+
+// callTargets returns the objects that the calls of in name literally, other
+// than the object itself: what the rendering of an orchestrator depends on.
+func (r *Renderer) callTargets(in Input) []ObjectRef {
+	var out []ObjectRef
+	self := ObjectRef{APIVersion: in.Object.APIVersion, Kind: in.Object.Kind, Name: in.Object.Metadata.Name}
+	for _, c := range in.Calls {
+		ref := ObjectRef{APIVersion: c.APIVersion, Kind: c.Kind, Name: c.Name}
+		if c.Name != "" && ref != self {
+			out = append(out, ref)
+		}
+	}
+	return out
+}
+
+// calls resolves the static calls of an orchestrator into res: they hold
+// only when the plugin named them for the effective spec res has. A call
+// that may be retried must call an idempotent action.
+func (p *Prepared) calls(ctx context.Context, res *Result, ps *problems) error {
+	if !p.kind.Orchestrates("") || p.in.CallsFor == "" {
+		return nil
+	}
+	d, err := jcs.Digest(res.Spec)
+	if err != nil {
+		return fmt.Errorf("digest the effective spec: %w", err)
+	}
+	if d != p.in.CallsFor {
+		// Named for another spec: none is known until the plugin names
+		// them again.
+		return nil
+	}
+	res.CallsFor = d
+	res.Calls = []Call{}
+	deps := map[ObjectRef]bool{}
+	for _, ref := range res.DependsOn {
+		deps[ref] = true
+	}
+	for i, sc := range p.in.Calls {
+		c, err := p.resolveCall(ctx, sc)
+		if err != nil {
+			ps.add("/spec", "call %d: %v", i, err)
+			continue
+		}
+		if sc.Retry && (c.Traits.Idempotent == nil || !*c.Traits.Idempotent) {
+			ps.add("/spec", "call %d retries action %s of %s %q, which is not idempotent; only an idempotent action is retried", i, sc.Action, sc.Kind, sc.Name)
+		}
+		res.Calls = append(res.Calls, c)
+	}
+	for _, ref := range p.r.callTargets(p.in) {
+		deps[ref] = true
+	}
+	res.DependsOn = slices.SortedFunc(maps.Keys(deps), compareRefs)
+	return nil
+}
+
+// resolveCall resolves sc: its target, when it is literal and exists, and
+// the traits of its action.
+func (p *Prepared) resolveCall(ctx context.Context, sc StaticCall) (Call, error) {
+	k, err := p.r.Catalog.ForObject(sc.APIVersion, sc.Kind)
+	if err != nil {
+		return Call{}, err
+	}
+	a := k.Action(sc.Action)
+	if a == nil {
+		return Call{}, fmt.Errorf("%s has no action %s", k.Name(), sc.Action)
+	}
+	c := Call{StaticCall: sc, Traits: heaviestOf(a)}
+	if sc.Name == "" {
+		return c, nil
+	}
+	t, ok, err := p.r.Objects.Get(ctx, k, sc.Name)
+	if err != nil || !ok {
+		return c, err
+	}
+	c.UID, c.Digest = t.Object.Metadata.UID, t.Digest
+	if ta, ok := t.Actions[sc.Action]; ok {
+		c.Traits = ta.Traits
+	}
+	return c, nil
+}
+
+// heaviestOf returns the heaviest traits that the Definition allows for a:
+// its traits made heavier by every traitsWhen.
+func heaviestOf(a *kinds.Action) kinds.Traits {
+	out := a.Traits.Complete()
+	for _, w := range a.TraitsWhen {
+		out = out.Heavier(w.Set)
+	}
+	return out
+}
+
+// orchestratedTraits returns the traits of an orchestrating action: the
+// heaviest of the traits of the actions it calls, made heavier by those the
+// Definition writes, or the heaviest of all while its calls are not known.
+func orchestratedTraits(res *Result, a *kinds.Action) kinds.Traits {
+	ts := make([]kinds.Traits, 0, len(res.Calls))
+	for _, c := range res.Calls {
+		ts = append(ts, c.Traits)
+	}
+	out := kinds.Worst(ts...)
+	if a.Traits != nil {
+		out = out.Heavier(*a.Traits)
+	}
+	return out
+}

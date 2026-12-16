@@ -1,5 +1,7 @@
 package sdk
 
+import "time"
+
 // ProtocolVersion is the version of the plugin protocol this SDK speaks.
 const ProtocolVersion = "1"
 
@@ -28,6 +30,7 @@ const (
 	methodObjectValidate    = "object/validate"
 	methodSourceStart       = "source/start"
 	methodSourceStop        = "source/stop"
+	methodRunCheckpoint     = "run/checkpoint"
 )
 
 type initializeParams struct {
@@ -73,6 +76,12 @@ type invokeParams struct {
 	ApprovedPlan   string         `json:"approvedPlan,omitzero"`
 	Workspace      string         `json:"workspace,omitzero"`
 	Privilege      *Privilege     `json:"privilege,omitzero"`
+	Checkpoint     map[string]any `json:"checkpoint,omitzero"`
+}
+
+type checkpointParams struct {
+	RunToken   string         `json:"runToken"`
+	Checkpoint map[string]any `json:"checkpoint"`
 }
 
 type invokeResult struct {
@@ -122,6 +131,7 @@ type runCreateParams struct {
 	IdempotencyKey string         `json:"idempotencyKey,omitzero"`
 	OnBehalfOf     string         `json:"onBehalfOf,omitzero"`
 	Event          string         `json:"event,omitzero"`
+	TimeoutMs      int64          `json:"timeoutMs,omitzero"`
 }
 
 type runCreateResult struct {
@@ -150,6 +160,10 @@ type NewRun struct {
 	// given, starts with <name>/<source>/<id>/, the name of the object of
 	// OnBehalfOf and the event.
 	Event string
+	// Timeout, when set, bounds each invoke of the Run more tightly than
+	// the timeout of its action, such as the timeout of a step of an
+	// orchestrator. It counts in whole milliseconds.
+	Timeout time.Duration
 }
 
 // CreatedRun is the Run that the kernel made, or the one it already had
@@ -195,15 +209,21 @@ type validateParams struct {
 
 type validateResult struct {
 	Problems []Problem    `json:"problems,omitzero"`
-	Calls    []staticCall `json:"calls,omitzero"`
+	Calls    []StaticCall `json:"calls,omitzero"`
 }
 
-// staticCall is an action that an action that runs other actions may call.
-// No kernel takes them yet, so the SDK never sends any.
-type staticCall struct {
-	APIVersion string `json:"apiVersion"`
-	Kind       string `json:"kind"`
-	Name       string `json:"name"`
+// StaticCall is an action that an orchestrating action of an object may run
+// as a child Run, read from its spec. Name is empty when the target is not
+// written literally; Retry marks a call the orchestrator may run again
+// after it fails, which the kernel allows only for an idempotent action.
+// Target, when set, names the target <kind>/<name>, such as command/hello,
+// in place of APIVersion, Kind and Name, and the kernel resolves it as a
+// reference.
+type StaticCall struct {
+	APIVersion string `json:"apiVersion,omitzero"`
+	Kind       string `json:"kind,omitzero"`
+	Name       string `json:"name,omitzero"`
+	Target     string `json:"target,omitzero"`
 	Action     string `json:"action"`
 	Retry      bool   `json:"retry,omitzero"`
 }

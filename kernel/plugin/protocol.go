@@ -51,6 +51,9 @@ const (
 	MethodSourceStart = "source/start"
 	// MethodSourceStop stops the event source of an object.
 	MethodSourceStop = "source/stop"
+	// MethodRunCheckpoint keeps the checkpoint of a Run, which every later
+	// invoke of the Run carries.
+	MethodRunCheckpoint = "run/checkpoint"
 )
 
 // Capabilities names the optional features one side of a connection
@@ -108,6 +111,23 @@ type InvokeParams struct {
 	// Privilege is sent to an action that runs with privilege root, and
 	// only to it: whether the kernel holds a password for it.
 	Privilege *PrivilegeParams `json:"privilege,omitzero"`
+	// Checkpoint is the last checkpoint the Run kept with run/checkpoint.
+	Checkpoint map[string]any `json:"checkpoint,omitzero"`
+}
+
+// CheckpointParams are the params of run/checkpoint: the whole checkpoint
+// of the Run, which replaces the one before.
+type CheckpointParams struct {
+	RunToken   string         `json:"runToken"`
+	Checkpoint map[string]any `json:"checkpoint"`
+}
+
+// WaitingDetails are the details of the error -32020 Waiting with which an
+// orchestrating action ends an invoke: the child Runs it waits for, and
+// when to invoke it again at the latest, in RFC 3339.
+type WaitingDetails struct {
+	Runs   []string `json:"runs,omitzero"`
+	WakeAt string   `json:"wakeAt,omitzero"`
 }
 
 // PrivilegeParams say how an action that runs with privilege root raises
@@ -173,10 +193,13 @@ type Problem struct {
 }
 
 // StaticCall is an action that an action that runs other actions may call.
+// Target, when set, names the target <kind>/<name> as a reference does, in
+// place of APIVersion, Kind and Name.
 type StaticCall struct {
-	APIVersion string `json:"apiVersion"`
-	Kind       string `json:"kind"`
-	Name       string `json:"name"`
+	APIVersion string `json:"apiVersion,omitzero"`
+	Kind       string `json:"kind,omitzero"`
+	Name       string `json:"name,omitzero"`
+	Target     string `json:"target,omitzero"`
 	Action     string `json:"action"`
 	Retry      bool   `json:"retry,omitzero"`
 }
@@ -258,6 +281,7 @@ type RunCreateParams struct {
 	IdempotencyKey string         `json:"idempotencyKey,omitzero"`
 	OnBehalfOf     string         `json:"onBehalfOf,omitzero"`
 	Event          string         `json:"event,omitzero"`
+	TimeoutMs      int64          `json:"timeoutMs,omitzero"`
 }
 
 // RunTarget is the target of run/create: an object by kind and name, or

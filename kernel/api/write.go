@@ -172,6 +172,11 @@ type RunParams struct {
 	// input that x-up1x-args marks; an action without one refuses them.
 	// Absent means none were given, and empty means -- alone.
 	Args []string `json:"args,omitzero"`
+	// RetryOf names a Run to retry, which ended other than Succeeded, in
+	// place of a target, action and inputs. FromStart runs every step of a
+	// Run of an orchestrator again, rather than reuse those that succeeded.
+	RetryOf   string `json:"retryOf,omitzero"`
+	FromStart bool   `json:"fromStart,omitzero"`
 }
 
 // RunResult is the result of api/run, api/cancel and, for its Run,
@@ -185,6 +190,12 @@ type RunResult struct {
 }
 
 func (s *Server) run(ctx context.Context, c Caller, p RunParams) (RunResult, error) {
+	if p.RetryOf != "" {
+		return s.retry(ctx, c, p)
+	}
+	if p.FromStart {
+		return RunResult{}, invalid("fromStart goes with retryOf")
+	}
 	key, err := p.Target.key()
 	if err != nil {
 		return RunResult{}, err
@@ -250,6 +261,53 @@ func (s *Server) createRun(ctx context.Context, tx *store.Tx, c Caller, in *appl
 		Direct: true, PolicyDigest: in.Policies.Digest(), Now: s.now(), Sealer: sealer,
 	})
 	return err
+}
+
+// retry makes the Run that retries the Run p.RetryOf.
+func (s *Server) retry(ctx context.Context, c Caller, p RunParams) (RunResult, error) {
+	if p.Target != (Ref{}) || p.Action != "" || p.Inputs != nil || p.Args != nil || p.DryRun || p.IdempotencyKey != "" {
+		return RunResult{}, invalid("a retry takes the target, action and inputs of the Run it retries")
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	in, err := s.installed()
+	if err != nil {
+		return RunResult{}, err
+	}
+	var created run.Created
+	err = s.Store.Tx(ctx, func(tx *store.Tx) error {
+		old, err := run.Get(ctx, tx, p.RetryOf)
+		if err != nil {
+			return err
+		}
+		t := old.Spec.Target
+		target, err := tx.Get(ctx, object.Key{APIVersion: t.APIVersion, Kind: t.Kind, Namespace: object.DefaultNamespace, Name: t.Name})
+		if err != nil {
+			return err
+		}
+		r, err := apply.NewRenderer(ctx, tx, in.Catalog, in.Project)
+		if err != nil {
+			return err
+		}
+		res, renderErr := r.Render(ctx, target)
+		req := run.Request{
+			Target: target, Render: res, RenderErr: renderErr, NoSudoCache: p.NoSudoCache,
+			Principal: c.Principal, CreatedBy: c.Principal.String(), Surface: c.Surface,
+			Direct: true, PolicyDigest: in.Policies.Digest(), Now: s.now(),
+		}
+		if err := req.Retry(ctx, tx, old, p.FromStart); err != nil {
+			return err
+		}
+		created, err = run.Create(ctx, tx, req)
+		return err
+	})
+	if err != nil {
+		return RunResult{}, err
+	}
+	if !created.Existing {
+		s.Executor.Submit(created.Record.Object.Metadata.Name)
+	}
+	return RunResult{Run: created.Record.Object, Existing: created.Existing}, nil
 }
 
 // AnswerParams are the params of api/answer.

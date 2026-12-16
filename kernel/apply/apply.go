@@ -145,9 +145,14 @@ func (a *Applier) Apply(ctx context.Context, req Request) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	if req.DryRun {
+	if ctx, err = withNamed(ctx, validated); err != nil {
+		return nil, err
+	}
+	if req.DryRun && !slices.ContainsFunc(validated, func(v validation) bool { return v.calls != nil }) {
 		return res, nil
 	}
+	// A dry run too renders again with the calls the plugins named, which
+	// the apply then checks.
 	return a.applyOnce(ctx, req, func(tx *store.Tx) error { return c.check(ctx, tx, validated) })
 }
 

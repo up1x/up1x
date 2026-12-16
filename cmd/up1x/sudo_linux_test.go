@@ -1,8 +1,6 @@
 package main
 
 import (
-	"context"
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -10,8 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/up1x/up1x/kernel/api"
-	"github.com/up1x/up1x/kernel/daemon"
 	"github.com/up1x/up1x/kernel/storeloc"
 )
 
@@ -24,55 +20,6 @@ func sudoWorld(t *testing.T) *world {
 		t.Skip("needs the container of make test-sudo")
 	}
 	return started(t)
-}
-
-// input is an Input of a Run.
-type input struct {
-	name, purpose, phase string
-}
-
-// inputs returns the Inputs of the Run named run.
-func (w *world) inputs(run string) []input {
-	w.t.Helper()
-	var list struct {
-		Items []struct {
-			Metadata struct{ Name string }
-			Spec     struct{ RunRef, Purpose string }
-			Status   struct{ Phase string }
-		}
-	}
-	if err := json.Unmarshal([]byte(w.must("get", "inputs", "-o", "json").stdout), &list); err != nil {
-		w.t.Fatal(err)
-	}
-	var out []input
-	for _, in := range list.Items {
-		if in.Spec.RunRef == run {
-			out = append(out, input{in.Metadata.Name, in.Spec.Purpose, in.Status.Phase})
-		}
-	}
-	return out
-}
-
-// answer answers the Input named in, as the CLI does after its hidden prompt.
-func (w *world) answer(in, value string) {
-	w.t.Helper()
-	loc, err := storeloc.Find(w.ws)
-	if err != nil {
-		w.t.Fatal(err)
-	}
-	ctx, cancel := context.WithTimeout(w.t.Context(), 30*time.Second)
-	defer cancel()
-	c, err := daemon.Dial(ctx, loc)
-	if err != nil {
-		w.t.Fatal(err)
-	}
-	defer func() { _ = c.Close() }()
-	if err := c.Call(ctx, api.MethodHello, api.HelloParams{Surface: "cli"}, nil); err != nil {
-		w.t.Fatal(err)
-	}
-	if err := c.Call(ctx, api.MethodAnswer, api.AnswerParams{Input: in, Value: value}, nil); err != nil {
-		w.t.Fatal(err)
-	}
 }
 
 // root runs argv with exec-root, approves the Run and types password when

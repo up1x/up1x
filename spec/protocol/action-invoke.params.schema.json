@@ -133,6 +133,10 @@
         "password"
       ],
       "additionalProperties": false
+    },
+    "checkpoint": {
+      "type": "object",
+      "description": "The last checkpoint the Run kept with run/checkpoint, so that an invoke after a restart, an Unknown or a wait goes on from there. Left out while the Run has none."
     }
   },
   "required": [
