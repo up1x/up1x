@@ -22,6 +22,7 @@ type flags struct {
 	inputs    string
 	afterDash []string
 	dashed    bool
+	fromStart bool
 
 	// approve
 	reject  bool
@@ -87,6 +88,7 @@ var commandFlags = map[string]flagSpec{
 	"run": {
 		bools: map[string]func(*flags){
 			"dry-run": func(f *flags) { f.dryRun = true }, "no-sudo-cache": func(f *flags) { f.noSudoCache = true },
+			"from-start": func(f *flags) { f.fromStart = true },
 		},
 		values: map[string]func(*flags, string) error{
 			"with":   func(f *flags, v string) error { f.with = append(f.with, v); return nil },

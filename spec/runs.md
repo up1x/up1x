@@ -67,6 +67,34 @@ action and the key:
 - a dry run and a Run of an action whose effect is `read` are never matched
   by their key, and never match another Run.
 
+### Retrying a Run
+
+`up1x run retry <run>` (`api/run` with `retryOf`) makes a new Run with
+`spec.retryOf`: the target, action, inputs and dry run of the Run it
+retries, for the caller, judged as any Run. Only a Run that failed, was
+denied, cancelled, expired or went stale is retried; another is refused
+with `-32018`, reason `NotRetryable`, as is one whose target is another
+object now. A Run on a Composition is retried only with `--from-start`,
+which runs every call again. The key is the kernel's own `retry/<run>`, so asking again
+before the new Run ends returns it.
+
+A retry of a Run of an orchestrator is a **redrive**: the steps that
+succeeded in the Run it retries, and in the Runs that one retried back to
+one from the start, are reused rather than run again
+([below](#runs-of-an-orchestrator)). A redrive runs what the earlier Run
+ran, so when the effective spec of the target is not the one it ran with
+(`status.effectiveDigest`), the retry is refused before any step runs,
+with `-32018`, reason `SpecChanged`, and a hint to `--from-start` or a new
+Run. A Run of that chain that is gone is refused the same way, reason
+`RetryChainGone`. Any retry of a Run of an orchestrator, `--from-start`
+too, is refused with `-32018`, reason `ChildNotSettled`, while a child of
+the Run, or of a Run whose steps it reuses, has not ended or its outcome
+is not settled, so that no step runs twice at once. `--from-start` (`fromStart`, kept as
+`spec.fromStart`) runs every step again, each a new child Run with the
+obligations of its own; its key is `retry/<run>/from-start`. A Run whose
+sensitive inputs the kernel held for it alone retries with references to
+temporary Secrets that are gone, and fails when it resolves them.
+
 ### Digest
 
 `status.digest` is the SHA-256, written `sha256:<hex>`, of the JCS form of:
@@ -383,6 +411,14 @@ changes before the Run is invoked makes it Stale.
   after a child on a target and action failed, was cancelled or expired, a
   new child of the same parent on them, whatever its key, is refused
   (`RetryNotIdempotent`) unless their traits are idempotent.
+- **Redrive.** In a redrive, a child asked for with the key
+  `<parentRun>/<step>` returns the child of an earlier Run that it reuses
+  when that one succeeded with the key `<earlier>/<step>` or
+  `<earlier>/<step>/<try>`, on the same target and action: the plugin
+  learns its outputs from `run/create` as from a replay, and nothing runs.
+  A child that would run with another digest now is refused with `-32018`,
+  reason `StepChanged`: the step is neither reused nor run again. `Waiting`
+  may name a reused child.
 - **Calls not known.** A Run whose target has no calls named for its
   effective spec, such as an object that waited for the outputs of others
   or that the apply that installed its Package stored, asks the plugin for

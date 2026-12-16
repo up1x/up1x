@@ -240,6 +240,9 @@ func childOf(ctx context.Context, tx *store.Tx, b *binding, req *Request, key st
 			return err
 		}
 		req.Orchestrated = true
+		if req.Redrives, err = redrives(ctx, tx, c); err != nil {
+			return err
+		}
 		if !strings.HasPrefix(key, c.Record.Object.Metadata.Name+"/") {
 			return errorf(CodeInvalidInput, ReasonInvalidKey, "a child Run of an orchestrator has the key %s/<step>, not %q", c.Record.Object.Metadata.Name, key)
 		}

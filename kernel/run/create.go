@@ -93,7 +93,9 @@ type Request struct {
 	OnBehalfOf string
 	ParentRun  string
 	RetryOf    string
-	CausedBy   *kinds.CausedBy
+	// FromStart, with RetryOf, runs every step of an orchestrator again.
+	FromStart bool
+	CausedBy  *kinds.CausedBy
 	// Depth is the depth of the Run; ChildDepth gives that of a child.
 	Depth int
 	// Composed reports a child Run of a Run on a Composition, whose key is
@@ -102,6 +104,9 @@ type Request struct {
 	// Orchestrated reports a child of an orchestrator, whose key is
 	// <parentRun>/<step>.
 	Orchestrated bool
+	// Redrives, for a child of an orchestrator, are the earlier Runs whose
+	// children that succeeded its parent reuses, nearest first.
+	Redrives []string
 	// Resolves reports a child Run that resolves the value of a Secret
 	// from a secret source for its parent, whose key is <parentRun>/<id>:
 	// it inherits the decision of its parent.
@@ -226,6 +231,7 @@ func Create(ctx context.Context, tx *store.Tx, req Request) (Created, error) {
 		OnBehalfOf:     req.OnBehalfOf,
 		ParentRun:      req.ParentRun,
 		RetryOf:        req.RetryOf,
+		FromStart:      req.FromStart,
 		CausedBy:       req.CausedBy,
 		Depth:          req.Depth,
 		// The request that made the Run is traced through it.
@@ -241,7 +247,7 @@ func Create(ctx context.Context, tx *store.Tx, req Request) (Created, error) {
 	// reads: the orchestrator learns how its step ended from it.
 	if key != "" && !req.DryRun && (!readOnly(info.Traits) || req.Orchestrated) {
 		dedup = dedupHash(req, spec)
-		found, ok, err := prior(ctx, tx, req, spec, dedup, info.Traits)
+		found, ok, err := prior(ctx, tx, req, spec, dedup, digest, info.Traits)
 		if err != nil || ok {
 			return found, err
 		}
@@ -250,11 +256,10 @@ func Create(ctx context.Context, tx *store.Tx, req Request) (Created, error) {
 		// A Run without a key is its own: its key is its name.
 		spec.IdempotencyKey = name
 	}
-	status, err := newStatus(req, digest, info.Traits)
+	status, err := newStatus(req, digest, info.Traits, action)
 	if err != nil {
 		return Created{}, err
 	}
-	status.Composition, status.Orchestrator = k.Composition() != nil, k.Orchestrates(action)
 	rec, err := encodeRun(name, spec, status, dedup, lifecycleStep(action, lc))
 	if err != nil {
 		return Created{}, err
@@ -465,11 +470,15 @@ func existing(ctx context.Context, tx *store.Tx, req Request, spec kinds.RunSpec
 const ReasonRetryNotIdempotent = "RetryNotIdempotent"
 
 // prior returns the Run that the key of req matches, as existing does, or
-// refuses a new child of an orchestrator, with traits, that noRetry
-// refuses.
-func prior(ctx context.Context, tx *store.Tx, req Request, spec kinds.RunSpec, dedup string, traits kinds.Traits) (Created, bool, error) {
+// the child that an earlier Run that its parent redrives reused, as
+// redriven does with digest, or refuses a new child of an orchestrator,
+// with traits, that noRetry refuses.
+func prior(ctx context.Context, tx *store.Tx, req Request, spec kinds.RunSpec, dedup, digest string, traits kinds.Traits) (Created, bool, error) {
 	found, ok, err := existing(ctx, tx, req, spec, dedup)
-	if err != nil || ok || !req.Orchestrated || mayRetry(traits) {
+	if err != nil || ok {
+		return found, ok, err
+	}
+	if found, ok, err = redriven(ctx, tx, req, spec, digest); err != nil || ok || !req.Orchestrated || mayRetry(traits) {
 		return found, ok, err
 	}
 	return Created{}, false, noRetry(ctx, tx, spec)
@@ -650,9 +659,18 @@ func toMap(v any) (map[string]any, error) {
 	return out, nil
 }
 
-// newStatus returns the status of a new Run that req asks for.
-func newStatus(req Request, digest string, traits kinds.Traits) (kinds.RunStatus, error) {
+// newStatus returns the status of a new Run of action that req asks for.
+func newStatus(req Request, digest string, traits kinds.Traits, action string) (kinds.RunStatus, error) {
 	status := kinds.RunStatus{Phase: kinds.PhasePending, Attempt: 1, Digest: digest, Traits: traits, Generation: req.Target.Object.Metadata.Generation}
+	k := req.Render.Kind
+	status.Composition, status.Orchestrator = k.Composition() != nil, k.Orchestrates(action)
+	if status.Orchestrator {
+		d, err := jcs.Digest(req.Render.Spec)
+		if err != nil {
+			return kinds.RunStatus{}, fmt.Errorf("create run: %w", err)
+		}
+		status.EffectiveDigest = d
+	}
 	if req.WaitForRefs {
 		cond, err := toMap(object.Condition{Type: WaitingForRefs, Status: object.ConditionTrue, LastTransitionTime: req.Now.UTC()})
 		if err != nil {

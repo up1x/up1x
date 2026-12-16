@@ -284,6 +284,15 @@ that is no RFC 3339 time, or a Run that is no child of the Run, with
 `-32020` fails with that error. An orchestrator that asks a person uses `input/request`
 and `-32011`, as any action that may ask.
 
+A Run that retries one of an orchestrator, a redrive
+([`../runs.md`](../runs.md#retrying-a-run)), is invoked as a new Run,
+without the checkpoint of the Run it retries. `run/create` with the key
+`<parentRun>/<step>` of a step that succeeded in that Run returns the
+child Run that succeeded, with its phase and outputs, so the plugin goes
+through its steps from the first and only the steps that did not succeed
+run. That child's `parentRun` is the earlier Run, and `Waiting` may name
+it.
+
 ### input/request
 
 An action asks a person for an Input with `input/request`: a `text`, one
@@ -396,6 +405,7 @@ a kernel of one user, the origin principal sees the object of every event.
 | a child of an orchestrator that is none of its calls | -32010 | `CallNotListed` |
 | a child of an orchestrator whose key does not start with `<parentRun>/` | -32016 | `InvalidKey` |
 | a new child of an orchestrator on a target and action that are not idempotent, after a child of the same parent on them failed, was cancelled or expired | -32010 | `RetryNotIdempotent` |
+| in a redrive, a child whose step succeeded in an earlier Run with another digest than it would run with now | -32018 | `StepChanged` |
 
 A Run made by `run/create` is refused, as any Run, for an unknown action,
 inputs that do not fit, or an idempotency key taken with other inputs.

@@ -70,14 +70,18 @@ type RunSpec struct {
 	// chose for a Run it created.
 	IdempotencyKey string `json:"idempotencyKey,omitzero"`
 	// Principal is the origin principal.
-	Principal  string    `json:"principal"`
-	CreatedBy  string    `json:"createdBy"`
-	Surface    string    `json:"surface"`
-	OnBehalfOf string    `json:"onBehalfOf,omitzero"`
-	ParentRun  string    `json:"parentRun,omitzero"`
-	RetryOf    string    `json:"retryOf,omitzero"`
-	CausedBy   *CausedBy `json:"causedBy,omitzero"`
-	Depth      int       `json:"depth"`
+	Principal  string `json:"principal"`
+	CreatedBy  string `json:"createdBy"`
+	Surface    string `json:"surface"`
+	OnBehalfOf string `json:"onBehalfOf,omitzero"`
+	ParentRun  string `json:"parentRun,omitzero"`
+	// RetryOf is the Run that this one retries. FromStart, for a retry of
+	// a Run of an orchestrator, runs every step again rather than reuse
+	// those that succeeded.
+	RetryOf   string    `json:"retryOf,omitzero"`
+	FromStart bool      `json:"fromStart,omitzero"`
+	CausedBy  *CausedBy `json:"causedBy,omitzero"`
+	Depth     int       `json:"depth"`
 	// Traceparent is the W3C traceparent of the request that made the Run,
 	// which its audit entries and the messages of its invoke carry.
 	Traceparent string `json:"traceparent,omitzero"`
@@ -121,11 +125,15 @@ type RunStatus struct {
 	// was created.
 	Traits Traits `json:"traits,omitzero"`
 	// Generation is the generation of the target that the digest covers.
-	Generation int64          `json:"generation,omitzero"`
-	Lease      *RunLease      `json:"lease,omitzero"`
-	StartedAt  string         `json:"startedAt,omitzero"`
-	FinishedAt string         `json:"finishedAt,omitzero"`
-	Outputs    map[string]any `json:"outputs,omitzero"`
+	Generation int64 `json:"generation,omitzero"`
+	// EffectiveDigest is, for a Run of an orchestrator, the digest of the
+	// effective spec of its target that the Run runs: a retry that reuses
+	// its steps needs the same.
+	EffectiveDigest string         `json:"effectiveDigest,omitzero"`
+	Lease           *RunLease      `json:"lease,omitzero"`
+	StartedAt       string         `json:"startedAt,omitzero"`
+	FinishedAt      string         `json:"finishedAt,omitzero"`
+	Outputs         map[string]any `json:"outputs,omitzero"`
 	// Plan is what the plugin answered to a dry run.
 	Plan       map[string]any `json:"plan,omitzero"`
 	Error      *RunError      `json:"error,omitzero"`

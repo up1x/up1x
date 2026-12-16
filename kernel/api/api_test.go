@@ -878,3 +878,46 @@ func TestNoOneWritesTheValueOfASecretTheKernelKeeps(t *testing.T) {
 		t.Errorf("reason = %s, want %s", r, api.ReasonSecretKeptByKernel)
 	}
 }
+
+func TestARetryOfARunThatFailedIsANewRunAndAskingAgainReturnsIt(t *testing.T) {
+	e := newEnv(t)
+	e.applyWorkspace()
+	c := e.connect("cli")
+	c.saveMachines("m1")
+	var res api.RunResult
+	c.must(api.MethodRun, api.RunParams{Target: api.Ref{APIVersion: machineAPI, Kind: "Machine", Name: "m1"}, Action: "risky", Inputs: map[string]any{"do": "fail"}}, &res)
+	old := res.Run.Metadata.Name
+	e.await(old, kinds.PhaseAwaitingInput)
+	err := c.call(api.MethodRun, api.RunParams{RetryOf: old}, &api.RunResult{})
+	if je, ok := errors.AsType[*jsonrpc.Error](err); !ok || je.Code != jsonrpc.CodeConflict || je.Reason() != run.ReasonNotRetryable {
+		t.Errorf("retry of a Run that has not ended = %v, want -32018 %s", err, run.ReasonNotRetryable)
+	}
+	var inputs []object.Object
+	c.must(api.MethodGet, api.GetParams{APIVersion: kinds.APIVersion, Kind: kinds.Run, Name: old, Subresource: api.SubInput}, &inputs)
+	c.must(api.MethodAnswer, api.AnswerParams{Input: inputs[0].Metadata.Name, Value: kinds.AnswerApprove}, &object.Object{})
+	e.await(old, kinds.PhaseFailed)
+
+	var first, again api.RunResult
+	c.must(api.MethodRun, api.RunParams{RetryOf: old}, &first)
+	c.must(api.MethodRun, api.RunParams{RetryOf: old}, &again)
+	retry := e.await(first.Run.Metadata.Name, kinds.PhaseAwaitingInput)
+	if retry.Spec.RetryOf != old || retry.Spec.Action != "risky" || retry.Spec.Inputs["do"] != "fail" {
+		t.Errorf("retry spec = %+v, want the action and inputs of %s with retryOf", retry.Spec, old)
+	}
+	if again.Run.Metadata.Name != first.Run.Metadata.Name || !again.Existing {
+		t.Errorf("the second retry gave %s, want %s again", again.Run.Metadata.Name, first.Run.Metadata.Name)
+	}
+	target := api.Ref{APIVersion: machineAPI, Kind: "Machine", Name: "m1"}
+	for name, p := range map[string]api.RunParams{
+		"an action":           {RetryOf: old, Action: "run"},
+		"a target":            {RetryOf: old, Target: target},
+		"an idempotency key":  {RetryOf: old, IdempotencyKey: "k1"},
+		"a dry run":           {RetryOf: old, DryRun: true},
+		"inputs":              {RetryOf: old, Inputs: map[string]any{"do": "x"}},
+		"fromStart, no retry": {Target: target, Action: "run", FromStart: true},
+	} {
+		if err := c.call(api.MethodRun, p, &api.RunResult{}); code(err) != jsonrpc.CodeInvalidParams {
+			t.Errorf("a retry with %s = %v, want invalid params", name, err)
+		}
+	}
+}

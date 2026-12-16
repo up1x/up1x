@@ -76,7 +76,7 @@ list. The watch ends when the connection does.
 | `api/apply` | `objects`, `fieldManager`, `force`, `dryRun`, `saveOnly` | the diff of the apply ([`apply.md`](apply.md)) |
 | `api/applyWorkspace` | `layer`, `noLayer`, `locked`, `confirm`, `force`, `dryRun`, `saveOnly`, `noPrune`, `retryPrune` | the result of applying the workspace files, which the kernel reads itself |
 | `api/delete` | `targets`, `dryRun` | the diff, with the Runs that delete |
-| `api/run` | `target`, `action`, `inputs`, `dryRun`, `idempotencyKey` | `run`, and `existing` when the key named a Run already there |
+| `api/run` | `target`, `action`, `inputs`, `dryRun`, `idempotencyKey`, `noSudoCache`, `args`; or `retryOf`, `fromStart`, `noSudoCache` | `run`, and `existing` when the key named a Run already there |
 | `api/answer` | `input`, `value` or `reject`, `resourceVersion` | the Input |
 | `api/cancel` | `run` | the Run |
 | `api/setSecretValue` | `name`, `namespace`, `key`, `value` | `secret` and `key`, never the value |
@@ -95,6 +95,9 @@ Secret that the kernel keeps for a sensitive value of another object
 ([`secrets.md`](secrets.md)) takes no value from it: `-32010`, reason
 `SecretKeptByKernel`.
 
+`api/run` with `retryOf` retries that Run ([`runs.md`](runs.md#retrying-a-run))
+and takes none of `target`, `action`, `inputs`, `args`, `dryRun` and
+`idempotencyKey`; `fromStart` without `retryOf` is refused with `-32602`.
 `api/run` refuses the delete and the adopt of a target, with a hint to
 `up1x delete` or `up1x adopt` ([`runs.md`](runs.md)). An agent answering
 an approval is denied ([`runs.md`](runs.md)). `reject: true` rejects an

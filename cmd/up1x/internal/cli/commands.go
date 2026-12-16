@@ -281,6 +281,12 @@ func cmdDelete(ctx context.Context, s *session, f *flags) error {
 }
 
 func cmdRun(ctx context.Context, s *session, f *flags) error {
+	if len(f.args) > 0 && f.args[0] == "retry" {
+		return cmdRetry(ctx, s, f)
+	}
+	if f.fromStart {
+		return usage("--from-start goes with up1x run retry <run>")
+	}
 	if len(f.args) < 1 || len(f.args) > 2 {
 		return usage("usage: up1x run <kind>/<name> [<action>] [--with k=v] [--inputs file] [--dry-run] [--no-sudo-cache] [-- arguments]")
 	}
@@ -307,6 +313,22 @@ func cmdRun(ctx context.Context, s *session, f *flags) error {
 	}
 	if f.output != "" && f.dryRun {
 		return s.print(res, f.output)
+	}
+	return s.awaitAll(ctx, []string{res.Run.Metadata.Name}, f.wait)
+}
+
+// cmdRetry makes a Run that retries a Run that ended other than Succeeded.
+func cmdRetry(ctx context.Context, s *session, f *flags) error {
+	if len(f.args) != 2 || f.dryRun || f.dashed || len(f.with) > 0 || f.inputs != "" {
+		return usage("usage: up1x run retry <run> [--from-start] [--no-sudo-cache]")
+	}
+	name, err := s.runName(ctx, f.args[1])
+	if err != nil {
+		return err
+	}
+	var res api.RunResult
+	if err := s.call(ctx, api.MethodRun, api.RunParams{RetryOf: name, FromStart: f.fromStart, NoSudoCache: f.noSudoCache}, &res); err != nil {
+		return err
 	}
 	return s.awaitAll(ctx, []string{res.Run.Metadata.Name}, f.wait)
 }

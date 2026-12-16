@@ -91,7 +91,12 @@
           "type": "string"
         },
         "retryOf": {
-          "type": "string"
+          "type": "string",
+          "description": "The Run that this one retries, which ended other than Succeeded."
+        },
+        "fromStart": {
+          "type": "boolean",
+          "description": "For a retry of a Run of an orchestrator: every step runs again, rather than the steps that succeeded in the Run it retries, and in the Runs that one retried, being reused."
         },
         "causedBy": {
           "type": "object",
@@ -247,6 +252,10 @@
           "type": "integer",
           "minimum": 1,
           "description": "The generation of the target that the digest covers. A converge that succeeds records it as status.convergedGeneration of its target."
+        },
+        "effectiveDigest": {
+          "type": "string",
+          "description": "For a Run of an orchestrator, the digest of the effective spec of its target that the Run runs. A retry that reuses its steps needs the same."
         },
         "lease": {
           "type": "object",

@@ -86,7 +86,11 @@ func wait(ctx context.Context, tx *store.Tx, c *Created, e *jsonrpc.Error, now t
 	}
 	for _, name := range d.Runs {
 		child, err := Get(ctx, tx, name)
-		if errors.Is(err, store.ErrNotFound) || (err == nil && child.Spec.ParentRun != c.Record.Object.Metadata.Name) {
+		own := false
+		if err == nil {
+			own, err = ownChild(ctx, tx, *c, child)
+		}
+		if errors.Is(err, store.ErrNotFound) || (err == nil && !own) {
 			return failWaiting(ctx, tx, c, ReasonInvalidWaiting, fmt.Sprintf("Waiting names Run %s, which is no child of this Run", name), now)
 		}
 		if err != nil {
