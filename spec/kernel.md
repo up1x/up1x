@@ -16,6 +16,7 @@ The kernel keeps these files in the store folder
 | `kernel.json` | The discovery file: `socket` (the path of the socket), `pid` and `version` of the kernel. Written once the kernel listens, removed when it stops. |
 | `kernel.log` | What a kernel started by a client writes. |
 | `plugins/` | The state folders of the plugin instances. |
+| `service-env.json` | The values of the variables that `env.allow` names, for the kernel service ([below](#the-kernel-service)), mode `0600`. |
 
 A kernel that cannot take the lock exits at once, without opening the
 store: another kernel holds it.
@@ -52,6 +53,78 @@ records, for plugins with the `host-env` permission
 `$SHELL -l -c 'printf %s "$PATH"'`, within 5s, keeping only the text after
 the last line end. When that fails, its own `PATH` stands in, and the
 kernel says so in its status.
+
+When a kernel service is installed for the workspace ([below](#the-kernel-service)),
+a client never starts the kernel itself, as two ways of starting it would
+race for the store. Until a kernel answers, at most 30s, it asks the
+service manager to start the service whenever no kernel holds the store,
+at most once a second; a kernel that holds the store but does not answer
+yet is starting, as at login. A kernel service of another version is
+replaced once: the client asks it to stop, waits until its process is
+gone, and asks the manager to start it again. When the kernel that then
+runs is still of another version, the client fails, saying to run `up1x
+kernel install-service` again. Its errors name the log of the service:
+`kernel.log` on macOS, `journalctl --user -u <unit>` on Linux.
+
+## The kernel service
+
+`up1x kernel install-service` installs a user service that runs the
+kernel of the workspace, so that its Sources and Triggers run whether or
+not a client is connected. It is named `up1x-kernel-<hash>`, with the
+`<hash>` of the socket. It is never a LaunchDaemon or a unit of the
+system.
+
+| System | Service | File |
+| --- | --- | --- |
+| macOS | a LaunchAgent in the `gui/<uid>` domain | `~/Library/LaunchAgents/up1x-kernel-<hash>.plist` |
+| Linux | a unit of `systemd --user`, enabled under `default.target` | `~/.config/systemd/user/up1x-kernel-<hash>.service` |
+
+The service runs `<up1x> kernel --service -C <workspace> -f <entry>` in
+the workspace folder. `<up1x>` is the path the user called the program
+by, a link included, so that an upgrade that moves the link is followed;
+any other path that is not the running program gives way to the program.
+The service file holds the base variables a client would start the kernel
+with ([Starting](#starting)), taken from the command that installs it,
+but no variable that `env.allow` names: any program of the user may read
+the file, and such variables often hold tokens. Their values go to
+`service-env.json` in the store folder, mode `0600`, and the kernel
+service reads them from there when it starts, for the plugins with the
+`host-env` permission; the leave to run as root is never kept. Install
+prints the names it kept, never their values. Both the file and the
+values stay as they are until the service is installed again.
+
+The service is started at login, and again only when the kernel fails: a
+kernel that stops cleanly was asked to. On macOS what the kernel writes
+goes to `kernel.log`; on Linux to the journal. A kernel service that
+finds the store held fails, so that the manager starts it again.
+
+A kernel run with `--service` never stops for being idle
+([Stopping](#stopping)), lest the manager start it again and again, and
+says so in its status (`service`). It still stops when asked to:
+`kernel/shutdown`, a client of another version, or `up1x kernel
+restart`, after which the client asks the manager to start it again.
+
+Installing first stops a kernel that is not the kernel service, such as
+one a client started, and the kernel service when the kept values
+changed, waiting each time until its process is gone. Then it writes the
+service file only when it differs. A file that differs is written after
+the kernel that runs is stopped, and then loaded and started:
+`launchctl bootout`, waiting until `launchctl print` no longer finds the
+job, then `launchctl bootstrap`; `systemctl --user daemon-reload`,
+`enable`, `reset-failed` and `restart`. When the manager fails to load
+it, the file is removed again. A file that is as it was is only started
+when it does not run: `launchctl kickstart`, or `launchctl bootstrap`
+when it is not loaded; `systemctl --user reset-failed`, so that a unit
+that failed too often in a row starts again, then `start`. Install waits
+for the kernel service to answer. On Linux it warns when linger is off
+for the user (`loginctl show-user <uid> --property=Linger`): systemd then
+runs the service only while the user is logged in, until `loginctl
+enable-linger`.
+
+`up1x kernel install-service --uninstall` stops the service (`launchctl
+bootout`; `systemctl --user disable --now`), removes its file and
+`service-env.json` even when the manager fails to stop it, then says why,
+and asks any kernel that still runs to stop, waiting until it has.
 
 ## Root
 
@@ -131,7 +204,7 @@ Besides the API, a kernel answers on its socket:
 
 | Method | Result |
 | --- | --- |
-| `kernel/status` | `version`, `pid`, `workspace` (the real path of the workspace), `notLoaded` (why nothing is installed, when nothing is), `loginShell` (false when the `PATH` of the login shell could not be read), `shortSecrets` (the values of Secrets shorter than 6 characters, as `<secret>/<key>`, prefixed with `<namespace>/` outside the default namespace; never a value) |
+| `kernel/status` | `version`, `pid`, `workspace` (the real path of the workspace), `service` (true for a kernel service), `notLoaded` (why nothing is installed, when nothing is), `loginShell` (false when the `PATH` of the login shell could not be read), `shortSecrets` (the values of Secrets shorter than 6 characters, as `<secret>/<key>`, prefixed with `<namespace>/` outside the default namespace; never a value) |
 | `kernel/shutdown` | `{}`. The kernel stops once no Run is Running. |
 
 A client of another version than the kernel calls `kernel/shutdown`,
@@ -141,7 +214,7 @@ reads its environment again.
 
 ## Stopping
 
-A kernel stops on its own after 10 minutes with no client connected and
+A kernel, except a kernel service, stops on its own after 10 minutes with no client connected and
 no Run that keeps it alive: a Run Pending, Running or Unknown, or one
 being invoked. A Run that waits only for a person, such as one
 AwaitingInput or one Pending while nothing is installed, does not keep
