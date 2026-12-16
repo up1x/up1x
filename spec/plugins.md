@@ -571,7 +571,9 @@ and an `id` that starts with the `uid` of the Source: it is the same for
 the same happening, so that a source that starts again from the cursor in
 its status, `status.cursor`, adds no event twice, and a Source deleted and
 made again under the same name gives other ids. The plugin writes the
-cursor after every event. Only the fields of its `type` apply to a
+cursor after every event, with `status.cursorOf`, a digest of the
+`type`, `path` and `url` of the spec; a Source whose spec no longer has
+those of its cursor starts afresh, as a new Source does. Only the fields of its `type` apply to a
 Source; any other field, or a value the plugin cannot use, refuses the
 apply.
 

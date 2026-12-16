@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -78,7 +79,7 @@ func (k *fakeKernel) cursor() string {
 func sourceObject(spec map[string]any, cursor string) sdk.Object {
 	o := sdk.Object{APIVersion: "events.up1x.dev/v1alpha1", Kind: kindSource, Metadata: map[string]any{"name": "tick", "uid": "u1"}, Spec: spec}
 	if cursor != "" {
-		o.Status = map[string]any{"cursor": cursor}
+		o.Status = map[string]any{"cursor": cursor, "cursorOf": cursorOf(spec)}
 	}
 	return o
 }
@@ -532,5 +533,34 @@ func TestPollKeepsItsCursorWhenTheAnswerCannotBeUsed(t *testing.T) {
 	got = awaitEvents(t, k, 2)
 	if data, _ := k.event(got[1])["data"].(map[string]any); data["status"] != http.StatusFound {
 		t.Errorf("data = %v, want the redirect", data)
+	}
+}
+
+func TestASourceWhoseSpecPointsElsewhereStartsAfreshFromItsOldCursor(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	a, b := filepath.Join(dir, "a"), filepath.Join(dir, "b")
+	if err := os.WriteFile(a, []byte("a"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(b, []byte("bb"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	k := &fakeKernel{}
+	stop := start(t, k, sourceObject(map[string]any{"type": "file", "path": a, "interval": "100ms"}, ""))
+	old := awaitCursor(t, k, "")
+	stop()
+	o := sourceObject(map[string]any{"type": "file", "path": b, "interval": "100ms"}, "")
+	k.mu.Lock()
+	o.Status = maps.Clone(k.status)
+	k.mu.Unlock()
+	start(t, k, o)
+	awaitCursor(t, k, old)
+	time.Sleep(300 * time.Millisecond)
+	if got := k.logged(); len(got) != 0 {
+		t.Errorf("events = %v after the path changed, want none: the cursor of a is not of b", got)
+	}
+	if c := k.cursor(); !strings.HasPrefix(c, "0/") {
+		t.Errorf("cursor = %q, want a fresh one", c)
 	}
 }

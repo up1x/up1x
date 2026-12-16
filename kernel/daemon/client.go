@@ -11,6 +11,8 @@ import (
 	"syscall"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/up1x/up1x/kernel/jsonrpc"
 	"github.com/up1x/up1x/kernel/storeloc"
 )
@@ -35,6 +37,9 @@ type ConnectOptions struct {
 	// Restart asks a running kernel of the same version to stop and starts
 	// a new one, as up1x kernel restart does.
 	Restart bool
+	// Service runs the service manager, when a kernel service is installed
+	// for the workspace; nil means ExecRunner.
+	Service ServiceRunner
 }
 
 // Client is a connection to the kernel of a workspace.
@@ -61,17 +66,17 @@ func (c *Client) Close() error {
 func Connect(ctx context.Context, loc *storeloc.Location, opts ConnectOptions) (*Client, error) {
 	ctx, cancel := context.WithTimeout(ctx, StartTimeout)
 	defer cancel()
+	// An installed service starts the kernel, never the client: two ways
+	// of starting it would race for the store.
+	if svc := NewService(loc.ID, ServiceOptions{Run: opts.Service}); svc.Installed() {
+		return connectService(ctx, loc, svc, opts)
+	}
 	c, err := Dial(ctx, loc)
 	if err == nil {
 		if c.Status.Version == opts.Version && !opts.Restart {
 			return c, nil
 		}
-		if err := c.Call(ctx, MethodShutdown, nil, nil); err != nil {
-			_ = c.Close()
-			return nil, fmt.Errorf("ask the kernel %s to stop: %w", c.Status.Version, err)
-		}
-		_ = c.Close()
-		if err := awaitStopped(ctx, loc.Dir); err != nil {
+		if err := replace(ctx, c, loc); err != nil {
 			return nil, err
 		}
 	}
@@ -138,17 +143,108 @@ func Dial(ctx context.Context, loc *storeloc.Location) (*Client, error) {
 	return c, nil
 }
 
-// awaitStopped waits until the kernel of the store folder dir, which was
-// asked to stop, has removed its discovery file.
-func awaitStopped(ctx context.Context, dir string) error {
+// replace asks the kernel of c to stop, and waits until it has removed
+// its discovery file.
+func replace(ctx context.Context, c *Client, loc *storeloc.Location) error {
+	err := c.Call(ctx, MethodShutdown, nil, nil)
+	_ = c.Close()
+	if err != nil {
+		return fmt.Errorf("ask the kernel %s to stop: %w", c.Status.Version, err)
+	}
+	return poll(ctx, "the kernel to stop", func() (bool, error) {
+		_, ok, err := ReadInfo(loc.Dir)
+		return !ok, err
+	})
+}
+
+// connectService connects to the kernel that the service svc runs,
+// asking the manager to start it when none runs. A kernel of another
+// version is replaced once: the service runs the program it was installed
+// with, so when that is still another version, the service needs
+// installing again.
+func connectService(ctx context.Context, loc *storeloc.Location, svc *Service, opts ConnectOptions) (*Client, error) {
+	c, err := serviceKernel(ctx, loc, svc)
+	if err != nil || c.Status.Version == opts.Version && !opts.Restart {
+		return c, err
+	}
+	if err := stopService(ctx, c, loc); err != nil {
+		return nil, err
+	}
+	if c, err = serviceKernel(ctx, loc, svc); err != nil {
+		return nil, err
+	}
+	if c.Status.Version != opts.Version {
+		_ = c.Close()
+		return nil, fmt.Errorf("the kernel service %s runs version %s, and this up1x is %s: run up1x kernel install-service again; see %s",
+			svc.Name, c.Status.Version, opts.Version, svc.LogHint(loc.Dir))
+	}
+	return c, nil
+}
+
+// stopService asks the kernel of c to stop and waits until its process is
+// gone: the store is let go of just before, and a manager asked to start
+// the service in between does nothing, as it still runs.
+func stopService(ctx context.Context, c *Client, loc *storeloc.Location) error {
+	pid := c.Status.PID
+	if err := replace(ctx, c, loc); err != nil {
+		return err
+	}
+	return poll(ctx, "the kernel to exit", func() (bool, error) { return !alive(pid), nil })
+}
+
+// serviceKernel waits for the kernel that the service svc runs, asking
+// the manager to start it whenever no kernel holds the store. A kernel
+// that holds the store but does not answer yet is starting.
+func serviceKernel(ctx context.Context, loc *storeloc.Location, svc *Service) (*Client, error) {
+	var c *Client
+	var asked time.Time
+	err := poll(ctx, "the kernel service "+svc.Name, func() (bool, error) {
+		var err error
+		if c, err = Dial(ctx, loc); err == nil {
+			return true, nil
+		}
+		free, err := unlocked(loc.Dir)
+		if err != nil || !free || time.Since(asked) < time.Second {
+			return false, err
+		}
+		asked = time.Now()
+		if err := svc.Start(ctx); err != nil {
+			return false, fmt.Errorf("start the kernel service %s: %w; remove it with up1x kernel install-service --uninstall", svc.Name, err)
+		}
+		return false, nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("%w; see %s", err, svc.LogHint(loc.Dir))
+	}
+	return c, nil
+}
+
+// unlocked reports whether no kernel holds the store folder dir.
+func unlocked(dir string) (bool, error) {
+	f, err := lockStore(dir)
+	if errors.Is(err, ErrRunning) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, f.Close()
+}
+
+// alive reports whether the process pid runs. Tests replace it, as their
+// kernels run in the test process.
+var alive = func(pid int) bool { return unix.Kill(pid, 0) != unix.ESRCH }
+
+// poll calls done until it reports true or fails, or ctx ends.
+func poll(ctx context.Context, what string, done func() (bool, error)) error {
 	for {
-		_, ok, err := ReadInfo(dir)
-		if err != nil || !ok {
+		ok, err := done()
+		if err != nil || ok {
 			return err
 		}
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("wait for the kernel to stop: %w", ctx.Err())
+			return fmt.Errorf("wait for %s: %w", what, ctx.Err())
 		case <-time.After(20 * time.Millisecond):
 		}
 	}

@@ -115,6 +115,11 @@ type triggerKernelFake struct {
 	status   map[string]any
 	statuses int
 	cursors  []string // the cursors event/watch was asked for, but system's
+	system   []string // the cursors event/watch was asked for system
+	// holdFirst makes the first object/status wait until another one is
+	// written, or a second passes.
+	holdFirst bool
+	second    chan struct{}
 }
 
 func newTriggerKernel() *triggerKernelFake {
@@ -133,11 +138,13 @@ func (k *triggerKernelFake) feed(source string) chan sdk.Events {
 }
 
 func (k *triggerKernelFake) WatchEvents(ctx context.Context, w sdk.EventWatch) (sdk.Events, error) {
+	k.mu.Lock()
 	if w.Source != "system" {
-		k.mu.Lock()
 		k.cursors = append(k.cursors, w.Cursor)
-		k.mu.Unlock()
+	} else {
+		k.system = append(k.system, w.Cursor)
 	}
+	k.mu.Unlock()
 	select {
 	case <-ctx.Done():
 		return sdk.Events{}, ctx.Err()
@@ -183,9 +190,29 @@ func (k *triggerKernelFake) CreateRun(ctx context.Context, n sdk.NewRun) (sdk.Cr
 
 func (k *triggerKernelFake) SetStatus(_ context.Context, _ sdk.ObjectRef, status map[string]any) (string, error) {
 	k.mu.Lock()
+	first := k.holdFirst && k.second == nil
+	if first {
+		k.second = make(chan struct{})
+	}
+	second := k.second
+	k.mu.Unlock()
+	if first {
+		select {
+		case <-second:
+		case <-time.After(time.Second):
+		}
+	}
+	k.mu.Lock()
 	defer k.mu.Unlock()
 	k.status = status
 	k.statuses++
+	if !first && second != nil {
+		select {
+		case <-second:
+		default:
+			close(second)
+		}
+	}
 	return "1", nil
 }
 
@@ -756,6 +783,75 @@ func TestThrottleForgetsKeysWhoseWindowPassed(t *testing.T) {
 		synctest.Wait()
 		if n := len(tr.hits); n != 1 {
 			t.Errorf("throttle keeps %d keys, want only the key of the last event", n)
+		}
+	})
+}
+
+func TestForbidReadsThePhasesOfItsRunFromTheAnswerOfTheEvent(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		k := newTriggerKernel()
+		startTrigger(t, k, map[string]any{"source": "source/nightly", "run": runOne()})
+		tick := func(id, cursor string) {
+			e := map[string]any{"specversion": "1.0", "source": "nightly", "id": id, "type": typeCron, "data": map[string]any{"scheduledTime": id, "concurrency": "forbid"}}
+			k.feed("nightly") <- sdk.Events{Events: []map[string]any{e}, Cursor: cursor}
+			synctest.Wait()
+			time.Sleep(2 * forbidLook)
+		}
+		tick("1", "70")
+		tick("2", "71")
+		k.mu.Lock()
+		system := slices.Clone(k.system)
+		k.mu.Unlock()
+		// From the oldest event, a log that lost old events would end the
+		// wait at once, and every check would read the whole log.
+		if len(system) == 0 || system[0] != "70" {
+			t.Errorf("phases read after %q, want after 70, the cursor of the answer of the event", system)
+		}
+	})
+}
+
+func TestAnOlderStatusNeverOverwritesANewerCursor(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		k := newTriggerKernel()
+		k.holdFirst = true
+		block := make(chan struct{})
+		k.block = block
+		startTrigger(t, k, map[string]any{"source": "source/hosts", "run": runOne()})
+		k.feed("hosts") <- sdk.Events{Events: []map[string]any{ev("u/1", nil)}, Cursor: "9"}
+		synctest.Wait() // the Run of u/1 is being asked for
+		k.feed("hosts") <- sdk.Events{Cursor: "12", Lost: true}
+		synctest.Wait() // EventsLost, without the cursor 9, is being written
+		close(block)
+		synctest.Wait()
+		time.Sleep(2 * time.Second)
+		k.mu.Lock()
+		defer k.mu.Unlock()
+		if k.status["cursor"] != "9" {
+			t.Errorf("status = %v, want the cursor 9 kept", k.status)
+		}
+	})
+}
+
+func TestATriggerWritesOnlyItsOwnConditions(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		k := newTriggerKernel()
+		o := triggerObject(map[string]any{"source": "source/hosts", "run": runOne()})
+		o.Status = map[string]any{"conditions": []any{
+			map[string]any{"type": "PruneDenied", "status": "True", "reason": "Denied"},
+			map[string]any{"type": "Ready", "status": "True", "reason": "Ready"},
+			map[string]any{"type": conditionDegraded, "status": "True", "reason": "RunFailed"},
+		}}
+		startObject(t, k, nil, o)
+		k.feed("hosts") <- sdk.Events{Events: []map[string]any{ev("u/1", nil)}, Cursor: "9"}
+		synctest.Wait()
+		k.mu.Lock()
+		defer k.mu.Unlock()
+		conds, _ := k.status["conditions"].([]any)
+		if len(conds) != 1 || conds[0].(map[string]any)["type"] != conditionDegraded {
+			t.Errorf("conditions written = %v, want only Degraded", conds)
 		}
 	})
 }

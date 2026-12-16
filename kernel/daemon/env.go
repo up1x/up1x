@@ -70,7 +70,10 @@ func LoginPath(ctx context.Context) (path string, ok bool) {
 // PATH of the login shell, or its own PATH when that fails. The leave to
 // run as root is never passed on, even when env.allow names it, so that
 // no program a plugin runs inherits it.
-func hostEnv(ctx context.Context, allow []string) (env plugin.HostEnv, loginShell bool) {
+//
+// A kernel service gets the values of env.allow from kept, which the
+// install recorded, as its service file holds none.
+func hostEnv(ctx context.Context, allow []string, kept map[string]string) (env plugin.HostEnv, loginShell bool) {
 	env = plugin.HostEnv{Home: os.Getenv("HOME"), User: os.Getenv("USER"), Lang: os.Getenv("LANG")}
 	env.Path, loginShell = LoginPath(ctx)
 	if !loginShell {
@@ -80,7 +83,11 @@ func hostEnv(ctx context.Context, allow []string) (env plugin.HostEnv, loginShel
 		if name == principal.EnvAllowRoot {
 			continue
 		}
-		if v, ok := os.LookupEnv(name); ok {
+		v, ok := os.LookupEnv(name)
+		if !ok {
+			v, ok = kept[name]
+		}
+		if ok {
 			if env.Allowed == nil {
 				env.Allowed = map[string]string{}
 			}

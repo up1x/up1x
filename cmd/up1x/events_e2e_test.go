@@ -4,10 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/up1x/up1x/kernel/daemon"
 	"github.com/up1x/up1x/kernel/store"
 	"github.com/up1x/up1x/kernel/storeloc"
 )
@@ -208,4 +212,77 @@ func eventually(ok func() bool) bool {
 		}
 	}
 	return false
+}
+
+func TestAKernelServiceKeepsACronSourceMakingRunsWithNoClient(t *testing.T) {
+	w := newWorld(t)
+	w.write("up1x.yaml", "up1x: 1\nproject: { name: clock }\npackages: [../../plugins/exec, ../../plugins/events]\n"+
+		"policies:\n  - { name: tick-runs-freely, kind: Command, action: run, if: \"object.metadata.name == 'tock'\", allow: true }\n"+
+		"commands:\n  tock: { argv: [\"true\"] }\n"+
+		"sources:\n  every-second: { type: cron, schedule: \"* * * * * *\", timezone: UTC, concurrency: allow }\n"+
+		"triggers:\n  on-tick:\n    source: source/every-second\n    run: [{ target: command/tock, action: run }]\n")
+	w.must("trust")
+	w.stopKernel()
+	// The kernel runs as its service manager would run it.
+	cmd := exec.CommandContext(t.Context(), built.up1x, "kernel", "--service")
+	cmd.Dir, cmd.Env = w.ws, w.env
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { w.stopKernel(); _ = cmd.Wait() })
+	for _, kv := range w.env {
+		if k, v, _ := strings.Cut(kv, "="); strings.HasPrefix(k, "XDG_") || k == "HOME" {
+			t.Setenv(k, v)
+		}
+	}
+	loc, err := storeloc.Find(w.ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !eventually(func() bool { in, ok, _ := daemon.ReadInfo(loc.Dir); return ok && in.PID == cmd.Process.Pid }) {
+		t.Fatal("the kernel service does not run")
+	}
+	w.must("apply")
+	// No client is connected while the Source ticks: the Runs are read
+	// from the store, which the kernel shares.
+	st, err := store.Open(t.Context(), loc.Database(), store.Options{Workspace: loc.Workspace})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+	runs := func() int {
+		page, err := st.List(t.Context(), store.ListOptions{APIVersion: "up1x.dev/v1alpha1", Kind: "Run"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(page.Items)
+	}
+	before := runs()
+	if !eventually(func() bool { return runs() >= before+2 }) {
+		t.Errorf("Runs = %d with no client, %d before; want one a second", runs(), before)
+	}
+}
+
+func TestDoctorReportsAnInstalledKernelServiceThatDoesNotRun(t *testing.T) {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+		t.Skip("no user service manager")
+	}
+	w := started(t)
+	w.stopKernel()
+	loc, err := storeloc.Find(w.ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := strings.TrimPrefix(w.env[0], "HOME=")
+	svc := daemon.NewService(loc.ID, daemon.ServiceOptions{Home: home})
+	if err := os.MkdirAll(filepath.Dir(svc.Path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(svc.Path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := w.up1x(nil, "doctor")
+	if !strings.Contains(r.stdout, "ok: kernel service "+svc.Name) || !strings.Contains(r.stdout, "warning: no kernel runs, though its service is installed") {
+		t.Errorf("doctor = %q, want the service and that its kernel does not run", r.stdout)
+	}
 }

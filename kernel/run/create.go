@@ -103,8 +103,9 @@ type Request struct {
 	// from a secret source for its parent, whose key is <parentRun>/<id>:
 	// it inherits the decision of its parent.
 	Resolves bool
-	// Direct reports a Run that a caller asks for through the API, which
-	// may not run the delete or the adopt of the lifecycle.
+	// Direct reports a Run that a caller asks for through the API or a
+	// plugin through run/create, which may not run the delete or the adopt
+	// of the lifecycle.
 	Direct bool
 	// PolicyDigest is the digest of the set of Policies.
 	PolicyDigest string
@@ -146,7 +147,7 @@ type Created struct {
 	password *passwordNeed
 }
 
-// checkDirect refuses a Run asked for through the API whose action deletes
+// checkDirect refuses a direct Run (see Request.Direct) whose action deletes
 // or adopts its target: those go through up1x delete and up1x adopt.
 func checkDirect(direct bool, kind, action string, lc kinds.Lifecycle) error {
 	how := ""

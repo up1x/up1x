@@ -28,3 +28,20 @@ func Held(dir string) (bool, error) {
 
 // WriteInfo writes the discovery file in the store folder dir.
 func WriteInfo(dir string, in Info) error { return writeInfo(dir, in) }
+
+// SetAlive makes the kernel see alive as whether a process runs, and
+// returns the function that undoes it.
+func SetAlive(fn func(pid int) bool) (restore func()) {
+	old := alive
+	alive = fn
+	return func() { alive = old }
+}
+
+// Lock takes the lock of the store folder dir, as a starting kernel does.
+func Lock(dir string) (release func() error, err error) {
+	f, err := lockStore(dir)
+	if err != nil {
+		return nil, err
+	}
+	return f.Close, nil
+}

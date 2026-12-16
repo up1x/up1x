@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"os"
 	"time"
@@ -24,6 +26,16 @@ type source struct {
 	// the same name gives other ids.
 	uid    string
 	cursor string
+	// of is the digest of the fields of the spec that say what the source
+	// watches, kept beside the cursor.
+	of string
+}
+
+// cursorOf returns the digest of the fields of spec that say what a source
+// watches: its type, path and url.
+func cursorOf(spec map[string]any) string {
+	sum := sha256.Sum256(fmt.Appendf(nil, "%v\x00%v\x00%v", spec["type"], spec["path"], spec["url"]))
+	return hex.EncodeToString(sum[:16])
 }
 
 // id returns the id of the event of the happening named key.
@@ -45,7 +57,7 @@ func (s *source) emit(ctx context.Context, typ, id string, at time.Time, data ma
 
 // keep writes cursor as the cursor of the source.
 func (s *source) keep(ctx context.Context, cursor string) error {
-	if _, err := s.k.SetStatus(ctx, s.ref, map[string]any{"cursor": cursor}); err != nil {
+	if _, err := s.k.SetStatus(ctx, s.ref, map[string]any{"cursor": cursor, "cursorOf": s.of}); err != nil {
 		return fmt.Errorf("keep the cursor: %w", err)
 	}
 	s.cursor = cursor

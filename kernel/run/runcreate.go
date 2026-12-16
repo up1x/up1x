@@ -185,7 +185,7 @@ func (iv *Invoker) createIn(ctx context.Context, tx *store.Tx, inst *plugin.Inst
 	req := Request{
 		Target: target, Render: res, RenderErr: renderErr, Action: p.Action, Inputs: p.Inputs, DryRun: p.DryRun,
 		CreatedBy: principal.CreatedByPlugin(inst.Plugin()), OnBehalfOf: p.OnBehalfOf,
-		PolicyDigest: env.Policies.Digest(), Now: iv.opts.Now(),
+		PolicyDigest: env.Policies.Digest(), Now: iv.opts.Now(), Direct: true,
 	}
 	switch {
 	case parent != nil:

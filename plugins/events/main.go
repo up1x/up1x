@@ -59,7 +59,12 @@ func run(ctx context.Context, k kernel, o sdk.Object) error {
 	}
 	uid, _ := o.Metadata["uid"].(string)
 	src := &source{k: k, ref: sdk.ObjectRef{APIVersion: o.APIVersion, Kind: o.Kind, Name: o.Name()}, uid: uid}
-	src.cursor, _ = o.Status["cursor"].(string)
+	src.of = cursorOf(o.Spec)
+	// A cursor of where the spec no longer points would emit the difference
+	// between two sources as a change: the source starts afresh instead.
+	if o.Status["cursorOf"] == src.of {
+		src.cursor, _ = o.Status["cursor"].(string)
+	}
 	switch o.Spec["type"] {
 	case "cron":
 		return runCron(ctx, src, o.Spec)

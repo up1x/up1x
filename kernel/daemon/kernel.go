@@ -56,6 +56,8 @@ type Status struct {
 	// ShortSecrets names the values of Secrets, as <secret>/<key>, that
 	// are too short to be masked inside other text.
 	ShortSecrets []string `json:"shortSecrets,omitzero"`
+	// Service is true for a kernel that a kernel service runs.
+	Service bool `json:"service,omitzero"`
 	// NotReady are the objects whose condition Ready is False.
 	NotReady []NotReady `json:"notReady,omitzero"`
 }
@@ -82,7 +84,11 @@ type Options struct {
 	// Idle defaults to DefaultIdle; Tick, how often the kernel checks it,
 	// to a second.
 	Idle, Tick time.Duration
-	Logger     *slog.Logger
+	// Service is true for a kernel that a service manager runs, which
+	// never stops for being idle, lest the manager start it again and
+	// again.
+	Service bool
+	Logger  *slog.Logger
 	// Keyring keeps the key of the store; nil means the keyring of the
 	// system.
 	Keyring secret.Keyring
@@ -151,7 +157,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 	if err != nil {
 		return err
 	}
-	lock, err := lockStore(loc.Dir)
+	lock, err := takeLock(ctx, loc.Dir, opts.Service)
 	if err != nil {
 		return err
 	}
@@ -168,10 +174,9 @@ func Run(ctx context.Context, opts Options) (err error) {
 		return err
 	}
 	k := &Kernel{opts: opts, loc: loc, store: s, owner: owner, stop: make(chan struct{}), lastSeen: time.Now()}
-	host, loginShell := hostEnv(ctx, cfg.EnvAllow)
-	k.host = loginShell
-	if !loginShell {
-		opts.Logger.WarnContext(ctx, "the PATH of the login shell could not be read; plugins get the PATH of the kernel")
+	host, err := k.hostEnv(ctx, cfg.EnvAllow)
+	if err != nil {
+		return err
 	}
 	k.ws = &apply.Workspace{Store: s, Config: folder, Dir: loc.Workspace, Entry: opts.Entry}
 	in, err := k.ws.Installed(ctx)
@@ -379,6 +384,25 @@ func (k *Kernel) serve(ctx context.Context) error {
 	return err
 }
 
+// hostEnv records the environment of the user for plugins with the
+// host-env permission, with the values the install of a kernel service
+// kept.
+func (k *Kernel) hostEnv(ctx context.Context, allow []string) (plugin.HostEnv, error) {
+	var kept map[string]string
+	if k.opts.Service {
+		var err error
+		if kept, err = readServiceEnv(k.loc.Dir); err != nil {
+			return plugin.HostEnv{}, err
+		}
+	}
+	host, loginShell := hostEnv(ctx, allow, kept)
+	k.host = loginShell
+	if !loginShell {
+		k.opts.Logger.WarnContext(ctx, "the PATH of the login shell could not be read; plugins get the PATH of the kernel")
+	}
+	return host, nil
+}
+
 // watch returns once ctx ends, the kernel has been idle for its limit, or a
 // client asked it to stop and no Run is Running any more.
 func (k *Kernel) watch(ctx context.Context) {
@@ -403,7 +427,7 @@ func (k *Kernel) watch(ctx context.Context) {
 		if draining && !k.executor.Running() {
 			return
 		}
-		if !draining && idle >= k.opts.Idle {
+		if !draining && !k.opts.Service && idle >= k.opts.Idle {
 			k.opts.Logger.InfoContext(ctx, "stopping after idle", "idle", idle)
 			return
 		}
@@ -447,6 +471,7 @@ func (k *Kernel) handle(ctx context.Context, method string, _ jsontext.Value) (a
 		return Status{
 			Version: k.opts.Version, PID: os.Getpid(), Workspace: k.loc.Workspace,
 			NotLoaded: k.notLoaded, LoginShell: k.host, ShortSecrets: short, NotReady: notReady,
+			Service: k.opts.Service,
 		}, nil
 	case MethodShutdown:
 		k.mu.Lock()

@@ -28,7 +28,7 @@ The surface is one of `cli`, `tui`, `web`, `mcp`, `chat`, `event`,
   that `inputsFrom` gives, and their defaults filled in. Empty inputs are
   the same as none.
 - The converge and the delete of the lifecycle cannot be asked for
-  directly; `api/run` refuses the delete and the adopt.
+  directly; `api/run` and `run/create` refuse the delete and the adopt.
 - A Run on an object whose spec does not render is refused with the reason
   of the rendering, such as `RefsNotReady`.
 - `spec.depth` is at most 5; deeper is refused with `DepthExceeded`.

@@ -344,3 +344,24 @@ func gadgetFiles() map[string]string {
 		"  actions:\n    - name: run\n      traits: { effect: write, reversibility: reversible, privilege: user }\n"
 	return files
 }
+
+func TestRunCreateRefusesTheDeleteAndTheAdoptOfTheLifecycle(t *testing.T) {
+	t.Parallel()
+	files := machineFiles()
+	def := "pkgs/machines/defs/machine.yaml"
+	files[def] = strings.Replace(files[def], "lifecycle: { converge: apply }", "lifecycle: { converge: apply, delete: free, adopt: batch }", 1)
+	e := newCreateEnv(t, mayCreate, files)
+	host, web := e.machine("ctl", ""), e.machine("web", "")
+	for _, action := range []string{"free", "batch"} {
+		out := e.create(host, map[string]any{"target": webRef(), "action": action}, runOptions{})
+		wantCreateRefused(t, out, "-32010", run.ReasonLifecycleAction)
+	}
+	if runs := e.runsOn(web); len(runs) != 0 {
+		t.Fatalf("run/create made %d Runs for the delete and the adopt, want none", len(runs))
+	}
+	if _, err := e.store.Get(t.Context(), web.Object.Key()); err != nil {
+		t.Fatalf("web after the refusals: %v", err)
+	}
+	out := e.create(host, map[string]any{"target": webRef(), "action": "apply"}, runOptions{})
+	e.awaitPhase(e.made(out).Record.Object.Metadata.Name, kinds.PhaseSucceeded)
+}

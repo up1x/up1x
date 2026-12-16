@@ -29,9 +29,13 @@ func maxSocketPath() int {
 
 // socketName returns the file name of the socket of the workspace whose id
 // is id: a short hash of the id, so the path stays within maxSocketPath.
-func socketName(id string) string {
+func socketName(id string) string { return workspaceHash(id) + ".sock" }
+
+// workspaceHash returns the first 16 hex digits of the SHA-256 of the
+// workspace id.
+func workspaceHash(id string) string {
 	sum := sha256.Sum256([]byte(id))
-	return hex.EncodeToString(sum[:8]) + ".sock"
+	return hex.EncodeToString(sum[:8])
 }
 
 // SocketPath returns the path of the socket of the workspace whose id is

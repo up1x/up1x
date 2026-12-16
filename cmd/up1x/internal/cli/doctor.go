@@ -55,10 +55,21 @@ func cmdDoctor(ctx context.Context, s *session, f *flags) error {
 	} else if found {
 		warn("%s", msg(msgSecretKeyFile, path))
 	}
+	svc := daemon.NewService(s.loc.ID, daemon.ServiceOptions{})
+	installed := svc.Installed()
+	if installed {
+		ok("kernel service %s installed at %s", svc.Name, svc.Path)
+		if !svc.Linger(ctx) {
+			warn("%s", daemon.LingerWarning)
+		}
+	}
 	c, err := daemon.Dial(ctx, s.loc)
-	if err != nil {
+	switch {
+	case err != nil && installed:
+		warn("no kernel runs, though its service is installed; the next command asks the service manager to start it")
+	case err != nil:
 		ok("no kernel runs; the next command starts one")
-	} else {
+	default:
 		st := c.Status
 		_ = c.Close()
 		ok("kernel %s runs (pid %d)", st.Version, st.PID)
