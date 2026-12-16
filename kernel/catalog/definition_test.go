@@ -76,10 +76,11 @@ func TestValidKindsOfEveryOwnerAreInstalled(t *testing.T) {
 func TestPluginOwnsOnlyTheKindsOfItsPackage(t *testing.T) {
 	t.Parallel()
 	files := webWith(definition("web.example.com", "WebApp", "webapps", "  owner: { plugin: web }\n  actions: [{ name: deploy, traits: "+userTraits+" }]\n"))
-	files["pkgs/web/up1x-package.yaml"] = pluginPackage("web", "1.2.0", "{ kinds: [WebApp, Service], controllers: [other.example.com/WebApp] }", "")
+	files["pkgs/web/up1x-package.yaml"] = pluginPackage("web", "1.2.0", "{ kinds: [WebApp, Service], controllers: [other.example.com/WebApp], sources: [Feed] }", "")
 	r := install(t, files, nil)
 	wantProblem(t, r.err, "pkgs/web/up1x-package.yaml", `roles.kinds names "Service"`)
 	wantProblem(t, r.err, "pkgs/web/up1x-package.yaml", `roles.controllers names "other.example.com/WebApp"`)
+	wantProblem(t, r.err, "pkgs/web/up1x-package.yaml", `roles.sources names "Feed"`)
 	wantProblem(t, r.err, "pkgs/web/up1x-package.yaml", "roles.actions must be true")
 
 	// A kind of another Package is not the plugin's to own.

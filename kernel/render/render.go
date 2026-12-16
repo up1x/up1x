@@ -237,7 +237,8 @@ func (r *Renderer) prepare(ctx context.Context, in Input, child *childOf) (*Prep
 		p.spec = expr.PlainValues(k.Schema.Normalize(spec, isUnknown))
 	} else {
 		env := expr.Spec(expr.Options{}, func(key string) (*schema.Schema, error) { return p.refType(ctx, key) })
-		if p.spec, err = expr.CompileValues(env, k.Schema.Normalize(spec, nil)); err != nil {
+		v := k.Schema.Normalize(spec, nil)
+		if p.spec, err = expr.CompileValues(env, v, catalog.PlainFields(k.Schema.Root(), v)...); err != nil {
 			return nil, specError(err)
 		}
 	}

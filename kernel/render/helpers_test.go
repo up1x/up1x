@@ -53,6 +53,7 @@ spec:
             timeout: { type: string }
             logs: { type: string }
             inputs: { type: object }
+            later: { type: object, x-up1x-template: false, additionalProperties: { type: string } }
         status: { type: object, properties: { url: { type: string } } }
   actions:
     - name: deploy

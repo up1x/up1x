@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/up1x/up1x/kernel/schema"
 )
@@ -44,16 +45,17 @@ func PlainValues(v any) *Values {
 // CompileValues compiles, in env, each string of v that is a template. A
 // template that does not compile gives a *ValueError, and so does an
 // object of v with a member named UnknownKey, which only the kernel writes.
-// v is not changed, and Values keeps it: the caller does not change it
-// afterwards.
-func CompileValues(env *Env, v any) (*Values, error) {
+// The strings at and below the JSON Pointers plain are text, even those
+// that look like templates. v is not changed, and Values keeps it: the
+// caller does not change it afterwards.
+func CompileValues(env *Env, v any, plain ...string) (*Values, error) {
 	vs := &Values{value: v, templates: map[string]*Template{}}
 	var ps []schema.Problem
 	for _, ptr := range ReservedKeys(v, "") {
 		ps = append(ps, schema.Problem{Pointer: ptr, Message: errReservedKey.Error()})
 	}
 	eachString(v, "", func(ptr, s string) {
-		if !IsTemplate(s) {
+		if !IsTemplate(s) || slices.ContainsFunc(plain, func(p string) bool { return ptr == p || strings.HasPrefix(ptr, p+"/") }) {
 			return
 		}
 		t, err := CompileTemplate(env, s)

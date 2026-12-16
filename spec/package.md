@@ -142,6 +142,13 @@ its line and column, all at once.
     `{"kind": "up1x.dev/Secret"}`. In the spec schema, so does
     `x-up1x-sensitive`. "Has" counts the schema itself and those it
     reaches through `$ref` and `allOf`.
+  - `x-up1x-template` is `true` or `false`. `false` marks a field of the
+    spec whose strings the kernel keeps as they are written: it neither
+    compiles nor renders the `${...}` in them, nor turns `$${` into `${`.
+    The plugin that owns the kind checks them in `object/validate` and
+    evaluates them with the variables of their own context, such as the
+    `with` of a Trigger, whose expressions read `event`. It is written where
+    it applies to every value of a field, as the keywords below are.
   - `x-up1x-privilege-nopasswd` marks a field of the spec whose `type` is
     `boolean` and only that. The value `true` in the object where an action
     raises its privileges says that raising them there takes no password
@@ -168,7 +175,9 @@ its line and column, all at once.
   with its effective spec (see [`expressions.md`](expressions.md)), that
   gives a bool, and each `set` only makes the traits of the action
   heavier.
-- **Plugins.** `plugin.roles.kinds` and `plugin.roles.controllers` name
+- **Plugins.** `plugin.roles.kinds`, `plugin.roles.controllers` and
+  `plugin.roles.sources`, the kinds whose objects are its event sources
+  ([`protocol/`](protocol/README.md#sourcestart-and-sourcestop)), name
   only kinds that the plugin owns, as `Kind` when no other kind the plugin
   owns has that Kind, or as `<group>/<Kind>`. A plugin that owns a kind
   with actions has `roles.actions: true`. A plugin that owns an action

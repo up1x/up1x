@@ -1,0 +1,63 @@
+apiVersion: up1x.dev/v1alpha1
+kind: Definition
+metadata:
+  name: triggers.events.up1x.dev
+spec:
+  group: events.up1x.dev
+  names: { kind: Trigger, plural: triggers, singular: trigger }
+  shorthand: triggers
+  owner: { plugin: events }
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      schema:
+        spec:
+          type: object
+          description: Runs actions for the events of a Source, or of the kernel, that match.
+          required: [run]
+          additionalProperties: false
+          properties:
+            source:
+              type: string
+              x-up1x-ref: { kind: events.up1x.dev/Source }
+              description: "The Source whose events the Trigger reads, such as source/nightly. Exactly one of source and system is set."
+            system:
+              type: boolean
+              description: "true: the Trigger reads the events of the kernel, such as dev.up1x.run.phase."
+            when:
+              type: string
+              description: "A CEL expression over event that gives a bool: only the events it is true for make Runs. Every event by default."
+            throttle:
+              type: object
+              required: [per, window]
+              additionalProperties: false
+              description: "At most max Runs for the events that per gives the same key, within each window."
+              properties:
+                per: { type: string, description: "A CEL expression over event that gives the key, such as event.data.path." }
+                max: { type: integer, minimum: 1, default: 1 }
+                window: { type: string, description: "A duration such as 10m." }
+            debounce:
+              type: string
+              description: "A duration such as 30s: the Runs follow the last event once that long passed without another one."
+            batch:
+              description: Not supported yet.
+            run:
+              type: array
+              minItems: 1
+              description: The actions to run for each event, in order.
+              items:
+                type: object
+                required: [target, action]
+                additionalProperties: false
+                properties:
+                  target: { type: string, pattern: "^[^/]+/[^/]+$", description: "The object to run the action on, written <kind>/<name>, such as command/backup." }
+                  action: { type: string, minLength: 1 }
+                  with:
+                    type: object
+                    x-up1x-template: false
+                    description: "The inputs of the action. ${...} in its strings is CEL over event, which the plugin evaluates for each event."
+        status:
+          type: object
+          properties:
+            cursor: { type: string, description: Where the Trigger goes on reading events after a restart. }

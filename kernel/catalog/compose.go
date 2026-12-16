@@ -220,7 +220,11 @@ func (in *installer) childSpec(k *Kind, c *Composition, t *ChildTemplate, ptr st
 	if spec == nil {
 		spec = map[string]any{}
 	}
-	vs, err := expr.CompileValues(expr.New(expr.Options{}, false, vars...), spec)
+	var plain []string
+	if t.Kind.Schema != nil {
+		plain = PlainFields(t.Kind.Schema.Root(), spec)
+	}
+	vs, err := expr.CompileValues(expr.New(expr.Options{}, false, vars...), spec, plain...)
 	if err != nil {
 		valueProblems(err, ptr, fail)
 		return

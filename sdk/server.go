@@ -106,6 +106,7 @@ type Server struct {
 	dryRuns map[handlerKey]DryRunFunc
 	argvs   map[handlerKey]PrivilegedArgvFunc
 	valids  map[string]ValidateFunc
+	sources map[string]SourceFunc
 
 	mu      sync.Mutex
 	kernel  Kernel
@@ -114,6 +115,12 @@ type Server struct {
 	// cancels: requests are handled concurrently.
 	early map[string]string
 	conn  *rpc.Conn
+	// live holds the sources that run, by object.
+	live map[ObjectRef]*liveSource
+	// runs counts the goroutines of the sources, which Serve waits for.
+	runs sync.WaitGroup
+	// sourcesClosed is set once Serve ended: no source starts any more.
+	sourcesClosed bool
 }
 
 // NewServer returns a server for the plugin described by info.
@@ -124,6 +131,8 @@ func NewServer(info Info) *Server {
 		dryRuns: map[handlerKey]DryRunFunc{},
 		argvs:   map[handlerKey]PrivilegedArgvFunc{},
 		valids:  map[string]ValidateFunc{},
+		sources: map[string]SourceFunc{},
+		live:    map[ObjectRef]*liveSource{},
 		running: map[string]context.CancelCauseFunc{},
 		early:   map[string]string{},
 	}
@@ -189,7 +198,9 @@ func (s *Server) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 	s.mu.Lock()
 	s.conn = conn
 	s.mu.Unlock()
-	return conn.Serve(ctx)
+	err := conn.Serve(ctx)
+	s.stopSources()
+	return err
 }
 
 func (s *Server) handle(ctx context.Context, method string, params jsontext.Value) (any, error) {
@@ -210,6 +221,10 @@ func (s *Server) handle(ctx context.Context, method string, params jsontext.Valu
 		return s.privilegedArgv(ctx, params)
 	case methodObjectValidate:
 		return s.validate(ctx, params)
+	case methodSourceStart:
+		return s.startSource(params)
+	case methodSourceStop:
+		return s.stopSource(params)
 	case methodCancel:
 		var p cancelParams
 		if err := rpc.Unmarshal(params, &p); err != nil {
@@ -261,7 +276,7 @@ func (s *Server) initialize(params jsontext.Value) (any, error) {
 	return initializeResult{
 		ProtocolVersion: ProtocolVersion,
 		Capabilities:    s.info.Capabilities,
-		Roles:           roles{Kinds: s.info.Kinds, Actions: len(s.actions) > 0},
+		Roles:           roles{Kinds: s.info.Kinds, Actions: len(s.actions) > 0, Sources: s.sourceKinds()},
 		Plugin:          pluginInfo{Name: s.info.Name, Version: s.info.Version},
 	}, nil
 }
@@ -467,8 +482,12 @@ func (s *Server) connection(what string) (*rpc.Conn, error) {
 }
 
 func createRun(ctx context.Context, conn *rpc.Conn, token string, n NewRun) (CreatedRun, error) {
+	var target any = n.Target
+	if n.TargetRef != "" {
+		target = n.TargetRef
+	}
 	p := runCreateParams{
-		RunToken: token, Target: n.Target, Action: n.Action, Inputs: n.Inputs, DryRun: n.DryRun,
+		RunToken: token, Target: target, Action: n.Action, Inputs: n.Inputs, DryRun: n.DryRun,
 		IdempotencyKey: n.IdempotencyKey, OnBehalfOf: n.OnBehalfOf, Event: n.Event,
 	}
 	var res runCreateResult

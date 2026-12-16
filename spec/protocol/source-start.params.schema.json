@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "source/start params",
+  "description": "Starts the event source of an object of a kind the plugin serves as a source, or starts it again with the object as it stands now. It is sent outside a Run and carries no runToken. The status holds what the plugin last wrote there with object/status, such as the cursor of the source.",
+  "type": "object",
+  "properties": {
+    "object": {
+      "type": "object",
+      "description": "The object of the source, with its effective spec and the status it was last given.",
+      "properties": {
+        "apiVersion": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "metadata": {
+          "type": "object"
+        },
+        "spec": {
+          "type": "object"
+        },
+        "status": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "apiVersion",
+        "kind",
+        "metadata"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "object"
+  ],
+  "additionalProperties": false
+}

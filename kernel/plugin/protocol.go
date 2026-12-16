@@ -1,6 +1,9 @@
 package plugin
 
 import (
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
+
 	"github.com/up1x/up1x/kernel/kinds"
 	"github.com/up1x/up1x/kernel/object"
 )
@@ -43,6 +46,11 @@ const (
 	MethodEventEmit = "event/emit"
 	// MethodEventWatch reads the event log after a cursor.
 	MethodEventWatch = "event/watch"
+	// MethodSourceStart starts, or starts again, the event source of an
+	// object of a kind the plugin serves as a source.
+	MethodSourceStart = "source/start"
+	// MethodSourceStop stops the event source of an object.
+	MethodSourceStop = "source/stop"
 )
 
 // Capabilities names the optional features one side of a connection
@@ -243,13 +251,38 @@ type ObjectGetResult struct {
 // fills in the origin principal, the surface, the depth and the cause.
 type RunCreateParams struct {
 	RunToken       string         `json:"runToken,omitzero"`
-	Target         ObjectRef      `json:"target"`
+	Target         RunTarget      `json:"target"`
 	Action         string         `json:"action"`
 	Inputs         map[string]any `json:"inputs,omitzero"`
 	DryRun         bool           `json:"dryRun,omitzero"`
 	IdempotencyKey string         `json:"idempotencyKey,omitzero"`
 	OnBehalfOf     string         `json:"onBehalfOf,omitzero"`
 	Event          string         `json:"event,omitzero"`
+}
+
+// RunTarget is the target of run/create: an object by kind and name, or
+// Ref, <kind>/<name> written as a reference, which the kernel resolves.
+type RunTarget struct {
+	ObjectRef
+	Ref string
+}
+
+// UnmarshalJSONFrom decodes a reference string or an ObjectRef.
+func (t *RunTarget) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
+	if dec.PeekKind() == jsontext.KindString {
+		*t = RunTarget{}
+		return jsonv2.UnmarshalDecode(dec, &t.Ref)
+	}
+	*t = RunTarget{}
+	return jsonv2.UnmarshalDecode(dec, &t.ObjectRef)
+}
+
+// MarshalJSONTo encodes Ref when it is set, and the ObjectRef otherwise.
+func (t RunTarget) MarshalJSONTo(enc *jsontext.Encoder) error {
+	if t.Ref != "" {
+		return jsonv2.MarshalEncode(enc, t.Ref)
+	}
+	return jsonv2.MarshalEncode(enc, t.ObjectRef)
 }
 
 // RunCreateResult is the answer to run/create: the Run as it stands once
@@ -328,6 +361,19 @@ type BlobGetResult struct {
 type EventEmitParams struct {
 	RunToken string         `json:"runToken,omitzero"`
 	Event    map[string]any `json:"event"`
+}
+
+// SourceStartParams are the params of source/start: the object of the
+// source, with its effective spec and the status it was last given, which
+// holds the cursor the source keeps.
+type SourceStartParams struct {
+	Object object.Object `json:"object"`
+}
+
+// SourceStopParams are the params of source/stop: the object whose source
+// stops.
+type SourceStopParams struct {
+	Object ObjectRef `json:"object"`
 }
 
 // EventWatchParams are the params of event/watch: the events after

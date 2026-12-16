@@ -1,8 +1,11 @@
 package catalog
 
 import (
+	"encoding/json/jsontext"
 	"fmt"
+	"maps"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/up1x/up1x/kernel/expr"
@@ -52,6 +55,10 @@ const (
 	// the object where an action raises its privileges, says that raising
 	// them there takes no password.
 	KeywordPrivilegeNopasswd = "x-up1x-privilege-nopasswd"
+	// KeywordTemplate set to false marks a field of the spec whose strings
+	// the kernel keeps as they are written: their ${...} are for the plugin
+	// that owns the kind, which checks and evaluates them.
+	KeywordTemplate = "x-up1x-template"
 )
 
 // unplaced is the problem of a keyword of up1x, named by its %s, that is
@@ -91,7 +98,52 @@ func (in *installer) annotations(k *Kind) {
 		if w.role == roleInputs {
 			in.args(w, at)
 		}
+		in.templates(w, at)
 	}
+}
+
+// templates checks each use of x-up1x-template in the schema w: it is true
+// or false, and false is written in the spec schema where it applies to
+// every value of a field.
+func (in *installer) templates(w written, at func(string) yamlval.Position) {
+	for _, u := range w.schema.Uses(KeywordTemplate) {
+		on, ok := u.Value.(bool)
+		switch {
+		case !ok:
+			in.errs.Add(at(u.Pointer), KeywordTemplate+" is true or false")
+		case on:
+		case w.role != roleSpec:
+			in.errs.Add(at(u.Pointer), KeywordTemplate+" marks a field of the spec, in the schema of the spec")
+		case !w.schema.Placed(parent(u.Pointer)):
+			in.errs.Add(at(u.Pointer), fmt.Sprintf(unplaced, KeywordTemplate))
+		}
+	}
+}
+
+// PlainFields returns the JSON Pointers within v, a value that n
+// describes, of the fields that n marks x-up1x-template: false, whose
+// strings are text to the kernel.
+func PlainFields(n schema.Node, v any) []string {
+	var out []string
+	var walk func(n schema.Node, v any, ptr string)
+	walk = func(n schema.Node, v any, ptr string) {
+		if slices.Contains(n.Keyword(KeywordTemplate), any(false)) {
+			out = append(out, ptr)
+			return
+		}
+		switch x := v.(type) {
+		case map[string]any:
+			for _, k := range slices.Sorted(maps.Keys(x)) {
+				walk(n.Property(k), x[k], string(jsontext.Pointer(ptr).AppendToken(k)))
+			}
+		case []any:
+			for i, e := range x {
+				walk(n.Item(i), e, ptr+"/"+strconv.Itoa(i))
+			}
+		}
+	}
+	walk(n, v, "")
+	return out
 }
 
 // flags checks each use of the flag kw in the schema w: it is true or

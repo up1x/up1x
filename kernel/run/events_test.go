@@ -297,6 +297,20 @@ func TestAnEventFromASourceThePluginDoesNotOwnIsDenied(t *testing.T) {
 	}
 }
 
+func TestAnEventFromANameAnotherPluginAlsoOwnsIsDenied(t *testing.T) {
+	t.Parallel()
+	e := newCreateEnv(t, mayUseEvents, gadgetFiles())
+	host := e.machine("ctl", "")
+	// The plugin machines owns the Machine nightly, but the Gadget nightly
+	// of another plugin bears the name: an event of the source nightly
+	// could pass for one of the Gadget.
+	e.machine("nightly", "")
+	e.objectOf("gadgets.example.com/Gadget", "nightly", "")
+	ev := tick("1", nil)
+	ev["source"] = "nightly"
+	wantCreateRefused(t, e.do(host, map[string]any{"do": "emit", "event": ev}), "-32010", run.ReasonNotOwner)
+}
+
 func TestAnEventWhileTheWorkspaceIsNotLoadedWaits(t *testing.T) {
 	t.Parallel()
 	e := newEventEnv(t, mayUseEvents, nil)

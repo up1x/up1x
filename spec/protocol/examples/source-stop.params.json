@@ -1,0 +1,7 @@
+{
+  "object": {
+    "apiVersion": "events.up1x.dev/v1alpha1",
+    "kind": "Source",
+    "name": "nightly"
+  }
+}

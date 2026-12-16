@@ -1,0 +1,72 @@
+// Command up1x-events is the plugin of the Package events: the kind Source,
+// whose objects are sources of events from outside up1x. A Source of type
+// cron emits on a schedule, one of type file when a file changes, and one
+// of type poll when what a URL answers changes. The kind Trigger reads the
+// events of a Source, or of the kernel, and runs actions for those that
+// match.
+//
+// Each event gets an id that is the same for the same happening, so that
+// a source that starts again after a restart, from the cursor it keeps in
+// the status of its Source, adds no event twice.
+package main
+
+import (
+	"context"
+	"fmt"
+	"os"
+
+	"github.com/up1x/up1x/sdk"
+)
+
+// version is the version of the Package.
+const version = "0.1.0-alpha.1"
+
+// kindSource is the kind the plugin serves.
+const kindSource = "Source"
+
+func main() {
+	os.Exit(newServer().Main())
+}
+
+func newServer() *sdk.Server {
+	s := sdk.NewServer(sdk.Info{Name: "events", Version: version, Kinds: []string{kindSource, kindTrigger}})
+	s.Validate(kindSource, validate)
+	sources := &liveSources{}
+	s.Source(kindSource, func(ctx context.Context, o sdk.Object) error {
+		uid, _ := o.Metadata["uid"].(string)
+		defer sources.start(o.Name(), uid)()
+		return run(ctx, s, o)
+	})
+	s.Validate(kindTrigger, func(_ context.Context, o sdk.Object, refs []sdk.ValidateRef) ([]sdk.Problem, error) {
+		return validateTrigger(o, refs), nil
+	})
+	// A Trigger runs as a source does: from when its object is there until
+	// it is gone, with the cursor it keeps in its status.
+	s.Source(kindTrigger, func(ctx context.Context, o sdk.Object) error { return runTrigger(ctx, s, sources, o) })
+	return s
+}
+
+// kernel is what a source asks of the kernel.
+type kernel interface {
+	EmitEvent(ctx context.Context, ev map[string]any) error
+	SetStatus(ctx context.Context, ref sdk.ObjectRef, status map[string]any) (string, error)
+}
+
+// run runs the source of o until ctx is done.
+func run(ctx context.Context, k kernel, o sdk.Object) error {
+	if problems := check(o.Spec); len(problems) > 0 {
+		return fmt.Errorf("%s: %s", problems[0].Field, problems[0].Message)
+	}
+	uid, _ := o.Metadata["uid"].(string)
+	src := &source{k: k, ref: sdk.ObjectRef{APIVersion: o.APIVersion, Kind: o.Kind, Name: o.Name()}, uid: uid}
+	src.cursor, _ = o.Status["cursor"].(string)
+	switch o.Spec["type"] {
+	case "cron":
+		return runCron(ctx, src, o.Spec)
+	case "file":
+		return runFile(ctx, src, o.Spec)
+	case "poll":
+		return runPoll(ctx, src, o.Spec)
+	}
+	return fmt.Errorf("type %v has no source", o.Spec["type"])
+}
