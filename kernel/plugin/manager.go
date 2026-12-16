@@ -447,7 +447,7 @@ func checkRoles(got, manifest kinds.Roles) error {
 		}
 	}
 	for _, s := range got.Sources {
-		if !slices.Contains(manifest.Sources, s) {
+		if !hasKind(manifest.Sources, s) {
 			extra = append(extra, "source "+s)
 		}
 	}
