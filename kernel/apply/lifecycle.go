@@ -245,6 +245,7 @@ func (a *Applier) delete(ctx context.Context, tx *store.Tx, recs []store.Record,
 	if err != nil {
 		return nil, err
 	}
+	r = r.AsApplied()
 	res := &Result{}
 	for _, i := range order {
 		ch, name, err := a.deleteOne(ctx, tx, r, recs[i], c, now)
@@ -460,6 +461,7 @@ func (a *Applier) renderParents(ctx context.Context, tx *store.Tx, rec store.Rec
 	if err != nil {
 		return err
 	}
+	r = r.AsApplied()
 	for render.IsChild(rec) {
 		key, uid := render.ParentKey(rec)
 		parent, err := tx.Get(ctx, key)
@@ -552,6 +554,7 @@ func (a *Applier) convergeDependents(ctx context.Context, tx *store.Tx, key obje
 	if err != nil {
 		return nil, err
 	}
+	r = r.AsApplied()
 	changes, err := a.rerender(ctx, tx, r, map[object.Key]bool{key: true}, map[object.Key]bool{key: true}, false, now)
 	if err != nil {
 		return nil, err

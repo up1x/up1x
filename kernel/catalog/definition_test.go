@@ -40,7 +40,7 @@ func TestDefinitionRules(t *testing.T) {
 		{"orchestrating action of a Composition", webapp("  owner: { compose: true }\n  actions: [{ name: run, orchestrates: true, traits: " + userTraits + " }]\n"), defFile, "of a Composition orchestrates"},
 		{"invalid schema", webapp("  owner: { plugin: web }\n  versions: [{ name: v1, schema: { spec: { type: object, propertes: {} } } }]\n"), defFile, "unknown keyword"},
 		{"metadata in the spec", webapp("  owner: { plugin: web }\n  versions: [{ name: v1, schema: { spec: { allOf: [{ properties: { metadata: { type: object } } }] } } }]\n"), defFile, "no member named metadata"},
-		{"file format", webapp("  owner: { plugin: web }\n  versions: [{ name: v1, schema: { spec: { type: object, properties: { conf: { type: string, format: up1x-file } } } } }]\n"), defFile, "format up1x-file is not supported yet"},
+		{"file format in the status", webapp("  owner: { plugin: web }\n  versions: [{ name: v1, schema: { status: { type: object, properties: { conf: { type: string, format: up1x-file } } } } }]\n"), defFile, "format up1x-file is not supported yet outside the spec"},
 		{"folder format in inputs", webapp("  owner: { plugin: web }\n  actions: [{ name: deploy, inputs: { properties: { dir: { format: up1x-dir } } }, traits: " + userTraits + " }]\n"), defFile, "format up1x-dir is not supported yet"},
 		{"names", strings.Replace(webapp("  owner: { plugin: web }\n"), "plural: webapps", "plural: Web_Apps", 1), defFile, "lowercase"},
 	}

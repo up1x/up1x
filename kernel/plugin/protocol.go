@@ -105,6 +105,11 @@ type InvokeParams struct {
 	// approved with, which the action reads with blob/get to run exactly
 	// that plan. It is empty when the approved plan had no planRef.
 	ApprovedPlan string `json:"approvedPlan,omitzero"`
+	// Dirs holds, for each folder that the object holds in a field with
+	// the format up1x-dir, by its path relative to the workspace, the path
+	// of a read-only copy of its snapshot in the TMPDIR of the plugin. The
+	// copies go once the invoke ends.
+	Dirs map[string]string `json:"dirs,omitzero"`
 	// Workspace is the path of the live workspace folder, sent only to
 	// plugins with the host-env permission.
 	Workspace string `json:"workspace,omitzero"`

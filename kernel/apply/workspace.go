@@ -1003,6 +1003,7 @@ func (w *Workspace) prune(ctx context.Context, tx *store.Tx, a *Applier, req Wor
 	if err != nil {
 		return err
 	}
+	r = r.AsApplied()
 	var recs []store.Record
 	for _, p := range res.Prune {
 		rec, err := tx.Get(ctx, p.Target.Key())

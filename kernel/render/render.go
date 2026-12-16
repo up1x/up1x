@@ -64,6 +64,10 @@ type Input struct {
 	// when CallsFor is set.
 	Calls    []StaticCall
 	CallsFor string
+	// Files are the files and folders that the latest rendering read, as
+	// store.Record keeps them. A Renderer without a FileReader takes them
+	// from here.
+	Files map[string]any
 }
 
 // Target is an object that another one refers to, as render reads it.
@@ -95,6 +99,9 @@ type Renderer struct {
 	Catalog *catalog.Catalog
 	Project Project
 	Objects Objects
+	// Files reads the files and folders that the specs name. Without it,
+	// they are as the latest rendering read them, which Input.Files holds.
+	Files FileReader
 }
 
 // ObjectRef names an object by its apiVersion, kind and name.
@@ -319,6 +326,9 @@ type Result struct {
 	// Children are the objects that a Composition renders, in the order of
 	// its compose list.
 	Children []*Child
+	// Files are the files and folders that the effective spec holds, and
+	// those of its children, by files.Key, as store.Record keeps them.
+	Files map[string]any
 	// inputs holds the compiled inputs schemas that actions take from the
 	// spec, by action.
 	inputs map[string]*schema.Schema
@@ -424,6 +434,15 @@ func (p *Prepared) Render(ctx context.Context) (*Result, error) {
 	if comp != nil {
 		res.Lifecycle = lifecycleTraits(res)
 	}
+	// The paths of files are validated as they are written; the effective
+	// spec holds what the files hold.
+	if err := p.readFiles(ctx, res, &ps); err != nil {
+		return nil, err
+	}
+	if err := ps.err(); err != nil {
+		return nil, err
+	}
+	mergeFiles(res)
 	if k.Spec.Owner.Data {
 		res.Status = dataStatus(k, res.Spec, refs)
 	}

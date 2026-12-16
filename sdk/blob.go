@@ -11,9 +11,11 @@ const MaxBlobRead = 8 << 20
 
 // ReadBlob returns the content of the blob with digest, read with blob/get
 // in parts of at most MaxBlobRead bytes. Only a blob the Run was given can
-// be read: the planRef it was approved with (Request.ApprovedPlan), or a
-// blob it wrote itself, such as a blob of its plan. Any other digest fails
-// with CodeDenied.
+// be read: a file or the snapshot of a folder (a tar archive) that the
+// object of the Run, or an object it refers to, holds in a field with the
+// format up1x-file or up1x-dir, the planRef it was approved with
+// (Request.ApprovedPlan), or a blob it wrote itself, such as a blob of its
+// plan. Any other digest fails with CodeDenied.
 func (r *Request) ReadBlob(ctx context.Context, digest string) ([]byte, error) {
 	var out []byte
 	for {

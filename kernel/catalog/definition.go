@@ -272,8 +272,9 @@ func (d *definition) schemas() {
 }
 
 // compile compiles the schema doc written at ptr, which plays role, and
-// adds its problems and each format that is not supported yet. It returns
-// nil when the schema does not compile.
+// adds its problems and each format that is not supported yet: the formats
+// of files and folders serve only the spec of a kind. It returns nil when
+// the schema does not compile.
 func (d *definition) compile(ptr string, doc map[string]any, role schemaRole) *schema.Schema {
 	s, err := schema.Compile(doc)
 	if err != nil {
@@ -287,8 +288,8 @@ func (d *definition) compile(ptr string, doc map[string]any, role schemaRole) *s
 		return nil
 	}
 	for _, u := range s.Uses("format") {
-		if f, _ := u.Value.(string); f == "up1x-file" || f == "up1x-dir" {
-			d.add(ptr+u.Pointer, fmt.Sprintf("format %s is not supported yet", f))
+		if f, _ := u.Value.(string); role != roleSpec && (f == "up1x-file" || f == "up1x-dir") {
+			d.add(ptr+u.Pointer, fmt.Sprintf("format %s is not supported yet outside the spec of a kind", f))
 		}
 	}
 	d.kind.schemas = append(d.kind.schemas, written{ptr: ptr, schema: s, role: role})

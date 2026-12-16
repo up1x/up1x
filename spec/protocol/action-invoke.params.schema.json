@@ -116,6 +116,11 @@
       "description": "The digest of the planRef of the plan the Run was approved with, which the action reads with blob/get to run exactly that plan, or fails with -32014 Stale when it no longer can. Sent only when the approved plan had a planRef.",
       "pattern": "^sha256:[0-9a-f]{64}$"
     },
+    "dirs": {
+      "type": "object",
+      "description": "For each folder that the object holds in a field with the format up1x-dir, by its path relative to the workspace, the absolute path of a read-only copy of its snapshot in the TMPDIR of the plugin. The copies go once the invoke ends. Sent only when the object holds a folder.",
+      "additionalProperties": { "type": "string" }
+    },
     "workspace": {
       "type": "string",
       "description": "The absolute path of the live workspace folder. Sent only to plugins with the host-env permission."

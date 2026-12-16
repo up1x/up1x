@@ -96,6 +96,19 @@ kernel cancels has also timed out: the outcome is unknown, not failed.
 Only an answer `Cancelled` after `action/cancel` with the reason
 `Cancelled` makes the Run Cancelled.
 
+### Files and folders
+
+A field of the object with the format `up1x-file` holds `{path, digest,
+size}`, and one with `up1x-dir` `{path, digest, files, size}`, as the
+latest apply read them (see
+[`../rendered.md`](../rendered.md#files-and-folders)). The action reads
+their content with `blob/get`; the blob of a folder is a tar archive. For
+each folder of the object, `action/invoke` and `action/dryRun` also carry
+in `dirs`, by its path, a read-only copy of the snapshot in the TMPDIR of
+the plugin: files of mode 0444, or 0555 when executable, in folders of
+mode 0555. The copies go once the invoke ends, and copies that a kernel
+which stopped during an invoke left go when the plugin starts again.
+
 ### object/status
 
 The `status` of `object/status` is everything the plugin wants in the
@@ -251,9 +264,6 @@ answers `-32601` (method not found) the same way: the object is valid.
 from a resolved password, to the mask of the Run, with the same
 `runToken` rule. An empty string is ignored.
 
-`action/invoke` does not yet carry the paths of `up1x-dir` copies; they
-arrive with the feature that needs them.
-
 ### run/checkpoint
 
 `run/checkpoint` keeps the checkpoint of a Running Run, with the same
@@ -326,10 +336,12 @@ when it ends any other way become Stale.
 `runToken` rule: `length` bytes (at most 8 MiB, the most when left out)
 from `offset` on, as base64, with the size of the whole blob. Fewer bytes
 come only at the end, and none when `offset` is the size. A Run is given
-the `planRef` it was approved with (`approvedPlan`) and the blobs it wrote
-itself, such as the blobs of its plan; files and folders of specs arrive
-in a later version. Any other digest, a blob of another Run included, is
-refused before a byte of it is read.
+the files and folder snapshots (`up1x-file` and `up1x-dir`) of the
+effective spec of its target and of the objects that target refers to, one
+step away, when the Run is made; the `planRef` it was approved with
+(`approvedPlan`); and the blobs it wrote itself, such as the blobs of its
+plan. Any other digest, a blob of another Run or the file of another
+object included, is refused before a byte of it is read.
 
 | Refusal | Code | Reason |
 | --- | --- | --- |

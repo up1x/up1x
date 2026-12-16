@@ -69,6 +69,13 @@ type Record struct {
 	// object. Writes through apply keep them.
 	Owners Owners `json:"owners,omitzero"`
 
+	// Files holds the files and folders of the workspace that the effective
+	// spec holds, as render read them, by "<format>:<path>". Each value is
+	// an object with the digest of the blob of its content. The object
+	// refers to those blobs, and to no other blob of an earlier rendering,
+	// so that its blobs are kept as long as it holds them.
+	Files map[string]any `json:"files,omitzero"`
+
 	// DeleteWith is the UID of the object whose deletion deletes this one
 	// too, or empty. Delete removes such objects with the one they go with,
 	// whatever deletes it.
@@ -258,6 +265,9 @@ func (t *Tx) Create(ctx context.Context, rec Record, by *Author) (Record, error)
 		meta.UID, key.APIVersion, key.Kind, key.Namespace, key.Name, rv, data); err != nil {
 		return Record{}, fmt.Errorf("create %s: %w", describe(key), err)
 	}
+	if err := t.referFiles(ctx, meta.UID, nil, rec.Files); err != nil {
+		return Record{}, fmt.Errorf("create %s: %w", describe(key), err)
+	}
 	if by != nil {
 		if err := t.addRevision(ctx, meta.UID, rec.Revision, rec.Object.Spec, by); err != nil {
 			return Record{}, fmt.Errorf("create %s: %w", describe(key), err)
@@ -340,6 +350,9 @@ func (t *Tx) Update(ctx context.Context, rec Record, by *Author) (Record, error)
 	}
 	if _, err := t.tx.ExecContext(ctx,
 		`UPDATE objects SET resource_version = ?, record = ? WHERE uid = ?`, rv, data, meta.UID); err != nil {
+		return Record{}, fmt.Errorf("update %s: %w", describe(key), err)
+	}
+	if err := t.referFiles(ctx, meta.UID, cur.Files, rec.Files); err != nil {
 		return Record{}, fmt.Errorf("update %s: %w", describe(key), err)
 	}
 	if specChanged {

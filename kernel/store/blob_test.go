@@ -279,3 +279,86 @@ func TestFailedPutBlobLeavesNothingAfterGrace(t *testing.T) {
 		t.Errorf("%d chunks after the grace period, want 0", n)
 	}
 }
+
+// hasRef reports whether the object with the UID owner refers to the blob.
+func hasRef(t *testing.T, s *store.Store, owner, digest string) bool {
+	t.Helper()
+	_, ok, err := s.HasBlobRef(t.Context(), owner, digest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ok
+}
+
+func fileValue(b store.Blob) map[string]any {
+	return map[string]any{"page": map[string]any{"path": "p", "digest": b.Digest, "size": b.Size}}
+}
+
+func TestAnObjectRefersToTheBlobsOfItsFilesAlone(t *testing.T) {
+	t.Parallel()
+	c := newClock()
+	s := newStore(t, c)
+	a, b := putBlob(t, s, []byte("a")), putBlob(t, s, []byte("b"))
+	var one, two store.Record
+	if err := s.Tx(t.Context(), func(tx *store.Tx) error {
+		var err error
+		rec := service("one", nil)
+		rec.Files = fileValue(a)
+		if one, err = tx.Create(t.Context(), rec, nil); err != nil {
+			return err
+		}
+		rec = service("two", nil)
+		rec.Files = fileValue(b)
+		two, err = tx.Create(t.Context(), rec, nil)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	uid := one.Object.Metadata.UID
+	if !hasRef(t, s, uid, a.Digest) {
+		t.Fatal("a new object does not refer to the blob of its file")
+	}
+	update := func(edit func(*store.Record)) {
+		t.Helper()
+		if err := s.Tx(t.Context(), func(tx *store.Tx) error {
+			rec, err := tx.Get(t.Context(), one.Object.Key())
+			if err != nil {
+				return err
+			}
+			edit(&rec)
+			_, err = tx.Update(t.Context(), rec, nil)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A write that leaves the files as they were keeps the references.
+	update(func(rec *store.Record) { rec.Object.Status = map[string]any{"x": "y"} })
+	if !hasRef(t, s, uid, a.Digest) {
+		t.Error("a write of the status dropped the reference")
+	}
+	update(func(rec *store.Record) { rec.Files = fileValue(b) })
+	if hasRef(t, s, uid, a.Digest) || !hasRef(t, s, uid, b.Digest) {
+		t.Error("the references did not follow the files")
+	}
+	// The blob of the file that went is pruned after its grace period, and
+	// the one two objects share stays when one of them goes.
+	one, err := s.Get(t.Context(), one.Object.Key())
+	if err != nil {
+		t.Fatal(err)
+	}
+	deleteObject(t, s, one)
+	c.Advance(store.BlobGrace + time.Second)
+	if err := s.Prune(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.GetBlob(t.Context(), a.Digest, 0, 1); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("the blob no file holds: %v, want it pruned", err)
+	}
+	if !hasRef(t, s, two.Object.Metadata.UID, b.Digest) {
+		t.Error("the other object lost its reference")
+	}
+	if _, err := s.GetBlob(t.Context(), b.Digest, 0, 1); err != nil {
+		t.Errorf("the shared blob: %v", err)
+	}
+}

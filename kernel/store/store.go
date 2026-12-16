@@ -161,7 +161,16 @@ func (s *Store) ID() string { return s.id }
 
 // Workspace returns the real path of the workspace recorded when the store
 // was created, or by the latest SetWorkspace.
-func (s *Store) Workspace() string { return *s.workspace.Load() }
+func (s *Store) Workspace() string {
+	if p := s.workspace.Load(); p != nil {
+		return *p
+	}
+	return ""
+}
+
+// Workspace returns the real path of the workspace as the store had it when
+// the transaction began.
+func (t *Tx) Workspace() string { return t.workspace }
 
 // InstalledLock returns the digest of the lock of what the latest apply
 // of the workspace installed, or "" when no apply has been stored.
@@ -220,14 +229,17 @@ func (s *Store) view(ctx context.Context, fn func(*sql.Tx) error) (err error) {
 // Tx is a write transaction. Its methods may only be called from within the
 // function given to Store.Tx.
 type Tx struct {
-	tx      *sql.Tx
-	now     time.Time
-	scope   string // the id of the store
-	changed bool
-	run     string // the Run the writes are made for, if any
-	firstRV int64  // the resource version of the first change of t
-	written []object.Key
-	wrote   map[object.Key]struct{} // the keys of written
+	tx    *sql.Tx
+	now   time.Time
+	scope string // the id of the store
+	// workspace is the real path of the workspace as the store has it
+	// when the transaction begins.
+	workspace string
+	changed   bool
+	run       string // the Run the writes are made for, if any
+	firstRV   int64  // the resource version of the first change of t
+	written   []object.Key
+	wrote     map[object.Key]struct{} // the keys of written
 }
 
 // MadeBy records that the writes of t, before and after the call, are made
@@ -248,7 +260,7 @@ func (s *Store) Tx(ctx context.Context, fn func(*Tx) error) (err error) {
 	if err != nil {
 		return fmt.Errorf("begin store transaction: %w", err)
 	}
-	t := &Tx{tx: sqlTx, now: s.now(), scope: s.id}
+	t := &Tx{tx: sqlTx, now: s.now(), scope: s.id, workspace: s.Workspace()}
 	committed := false
 	defer func() {
 		if !committed {

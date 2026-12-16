@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/up1x/up1x/kernel/catalog"
+	"github.com/up1x/up1x/kernel/files"
 	"github.com/up1x/up1x/kernel/jsonrpc"
 	"github.com/up1x/up1x/kernel/kinds"
 	"github.com/up1x/up1x/kernel/manifest"
@@ -30,12 +31,26 @@ type Renderer struct {
 // NewRenderer returns a Renderer for the objects of the kinds of cat in the
 // store as tx sees it, with the Overlays stored there. An Overlay declared
 // by the root files counts as theirs, any other as written through the API.
+// It reads the files and folders that specs name from the workspace of the
+// store, as an apply does, within tx (see files.Reader for that shortcut).
 func NewRenderer(ctx context.Context, tx *store.Tx, cat *catalog.Catalog, project render.Project) (*Renderer, error) {
 	set, err := storedOverlays(ctx, tx, cat)
 	if err != nil {
 		return nil, err
 	}
-	return &Renderer{tx: tx, r: render.Renderer{Catalog: cat, Project: project, Objects: render.StoreObjects(tx, cat)}, overlays: set}, nil
+	r := render.Renderer{Catalog: cat, Project: project, Objects: render.StoreObjects(tx, cat), Files: &files.Reader{Dir: tx.Workspace(), Tx: tx}}
+	return &Renderer{tx: tx, r: r, overlays: set}, nil
+}
+
+// AsApplied returns a copy of r that takes the files and folders that
+// specs name as the latest apply read them, rather than read them again.
+// Runs, deletions and the renderings that follow a change of the outputs
+// of another object work on the content of the latest apply, so they do
+// not read the workspace.
+func (r *Renderer) AsApplied() *Renderer {
+	c := *r
+	c.r.Files = nil
+	return &c
 }
 
 func storedOverlays(ctx context.Context, tx *store.Tx, cat *catalog.Catalog) (*overlay.Set, error) {
@@ -72,7 +87,7 @@ func storedOverlays(ctx context.Context, tx *store.Tx, cat *catalog.Catalog) (*o
 // it applied, and compiles its templates.
 func (r *Renderer) Prepare(ctx context.Context, rec store.Record) (*render.Prepared, error) {
 	obj := declared(rec.Object)
-	in := render.Input{Object: obj, Owners: rec.Owners}
+	in := render.Input{Object: obj, Owners: rec.Owners, Files: rec.Files}
 	if err := withCalls(ctx, rec, &in); err != nil {
 		return nil, err
 	}

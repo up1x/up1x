@@ -140,6 +140,7 @@ func (res *Result) Write(rec *store.Record, now time.Time) error {
 		return fmt.Errorf("encode rendered: %w", err)
 	}
 	rec.Effective = res.Spec
+	rec.Files = res.Files
 	rec.Rendered, _ = v.(map[string]any)
 	rec.DependsOn = nil
 	for _, d := range res.DependsOn {

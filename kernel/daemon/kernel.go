@@ -519,7 +519,7 @@ func (k *Kernel) env(ctx context.Context, tx *store.Tx) (run.Env, error) {
 	if err != nil {
 		return run.Env{}, err
 	}
-	return run.Env{Policies: in.Policies, Render: r.Render, Owner: k.owner, Catalog: in.Catalog}, nil
+	return run.Env{Policies: in.Policies, Render: r.AsApplied().Render, Owner: k.owner, Catalog: in.Catalog}, nil
 }
 
 // current returns what the kernel has installed, or nil and why not.

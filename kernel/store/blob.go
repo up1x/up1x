@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
+	"slices"
 	"time"
 )
 
@@ -218,6 +220,59 @@ func checkOwner(ctx context.Context, tx *sql.Tx, uid string) error {
 	}
 	if !ok {
 		return fmt.Errorf("no object has uid %q: %w", uid, ErrNotFound)
+	}
+	return nil
+}
+
+// HasBlob reports whether the content with digest is stored, so that a
+// caller that knows the digest of content need not put it again.
+func (t *Tx) HasBlob(ctx context.Context, digest string) (bool, error) {
+	var ok bool
+	if err := t.tx.QueryRowContext(ctx,
+		`SELECT EXISTS (SELECT 1 FROM blobs WHERE digest = ?)`, digest).Scan(&ok); err != nil {
+		return false, fmt.Errorf("look up blob %s: %w", digest, err)
+	}
+	return ok, nil
+}
+
+// FileDigests returns the digests of the blobs that files, the Files of a
+// Record, hold, each once and sorted.
+func FileDigests(files map[string]any) []string {
+	set := map[string]bool{}
+	for _, v := range files {
+		m, _ := v.(map[string]any)
+		if d, _ := m["digest"].(string); d != "" {
+			set[d] = true
+		}
+	}
+	return slices.Sorted(maps.Keys(set))
+}
+
+// referFiles makes the object with the UID owner refer to the blobs that
+// after holds in place of those that before held.
+func (t *Tx) referFiles(ctx context.Context, owner string, before, after map[string]any) error {
+	was, is := FileDigests(before), FileDigests(after)
+	for _, d := range is {
+		if slices.Contains(was, d) {
+			continue
+		}
+		if err := t.AddBlobRef(ctx, owner, d); err != nil {
+			return err
+		}
+	}
+	for _, d := range was {
+		if slices.Contains(is, d) {
+			continue
+		}
+		if _, err := t.tx.ExecContext(ctx,
+			`DELETE FROM blob_refs WHERE owner = ? AND blob = (SELECT id FROM blobs WHERE digest = ?)`, owner, d); err != nil {
+			return fmt.Errorf("release blob %s: %w", d, err)
+		}
+		if _, err := t.tx.ExecContext(ctx,
+			`UPDATE blobs SET unreferenced_since = ? WHERE digest = ?
+			AND NOT EXISTS (SELECT 1 FROM blob_refs r WHERE r.blob = blobs.id)`, t.now.UnixNano(), d); err != nil {
+			return fmt.Errorf("release blob %s: %w", d, err)
+		}
 	}
 	return nil
 }

@@ -299,6 +299,12 @@ func (iv *Invoker) Invoke(ctx context.Context, name string) (Created, error) {
 	defer b.closePrivilege()
 	params, timeout, hostEnv := iv.params(c, tg, b, inst)
 	params.Privilege = privilegeParams(g)
+	dirs, removeDirs, err := iv.copyDirs(ctx, tg.rec, inst)
+	if err != nil {
+		return c, err
+	}
+	defer removeDirs()
+	params.Dirs = dirs
 	if !c.Spec.DryRun {
 		if err := iv.opts.Store.Tx(ctx, func(tx *store.Tx) error { return invokeExtras(ctx, tx, c, &params) }); err != nil {
 			return c, err
@@ -518,6 +524,12 @@ func (iv *Invoker) Plan(ctx context.Context, name string) (*Plan, error) {
 	}
 	defer iv.unbind(b)
 	params, timeout, _ := iv.params(c, tg, b, inst)
+	dirs, removeDirs, err := iv.copyDirs(ctx, tg.rec, inst)
+	if err != nil {
+		return nil, err
+	}
+	defer removeDirs()
+	params.Dirs = dirs
 	release := inst.Hold()
 	defer release()
 	plan, err := iv.callPlan(ctx, b, params, timeout)

@@ -116,6 +116,11 @@
       "description": "Never sent with action/dryRun: only action/invoke of an approved Run carries it. It is here because both methods share their params.",
       "pattern": "^sha256:[0-9a-f]{64}$"
     },
+    "dirs": {
+      "type": "object",
+      "description": "For each folder that the object holds in a field with the format up1x-dir, by its path relative to the workspace, the absolute path of a read-only copy of its snapshot in the TMPDIR of the plugin. The copies go once the call ends. Sent only when the object holds a folder.",
+      "additionalProperties": { "type": "string" }
+    },
     "workspace": {
       "type": "string",
       "description": "The absolute path of the live workspace folder. Sent only to plugins with the host-env permission."

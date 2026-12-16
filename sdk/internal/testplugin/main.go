@@ -112,6 +112,7 @@
 //	            when the kernel refuses. With inputs.background it watches
 //	            on after the Run, outside it, and outputs {}
 //	orchestrate runs inputs.steps as child Runs, as orchestrate says
+//	files       reads the files and folders of the spec, as readFiles says
 //	flaky       adds a line to the file inputs.file, and fails until the
 //	            file has inputs.succeedAt lines; then outputs {"lines": n}
 //	checkpoint  resolves inputs.refs and keeps {"value": the first value}
@@ -553,8 +554,8 @@ func act(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
 		return environment(r), nil
 	case "get":
 		return getObject(ctx, r)
-	case "savedplan":
-		return runSaved(ctx, r)
+	case "savedplan", "files":
+		return readBlobs(ctx, do, r)
 	case "create", "emit", "watch":
 		return callKernel(ctx, do, r)
 	case "procstatus":

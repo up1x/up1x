@@ -13,6 +13,8 @@ import (
 	"slices"
 	"syscall"
 	"time"
+
+	"github.com/up1x/up1x/kernel/files"
 )
 
 // minimalPath is the PATH of a plugin without the host-env permission.
@@ -99,6 +101,8 @@ type Process struct {
 	// Forwarded are the names of the variables of the user's environment
 	// the program received, for the record of each Run it serves.
 	Forwarded []string
+	// Tmp is the TMPDIR of the program, a folder of its own.
+	Tmp string
 
 	Stdin  io.WriteCloser
 	Stdout io.ReadCloser
@@ -139,6 +143,11 @@ func (l *Launcher) Start(ctx context.Context, p Program) (*Process, error) {
 	if err != nil {
 		return nil, fmt.Errorf("start plugin %s: %w", p.Plugin, err)
 	}
+	// Copies of folders that a kernel stopped during an invoke left are
+	// read-only, so the plugin cannot remove them itself.
+	if err := files.Sweep(tmp); err != nil {
+		return nil, fmt.Errorf("start plugin %s: %w", p.Plugin, err)
+	}
 	if cred != nil {
 		for _, d := range []struct{ name, path string }{{"HOME", home}, {"TMPDIR", tmp}} {
 			if err := checkReachable(d.path, d.name, *cred); err != nil {
@@ -166,7 +175,7 @@ func (l *Launcher) Start(ctx context.Context, p Program) (*Process, error) {
 		}
 		return nil, err
 	}
-	proc.Forwarded = forwarded
+	proc.Forwarded, proc.Tmp = forwarded, tmp
 	return proc, nil
 }
 

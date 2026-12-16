@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -277,16 +278,20 @@ func Create(ctx context.Context, tx *store.Tx, req Request) (Created, error) {
 		return Created{}, fmt.Errorf("create run: %w", err)
 	}
 	c := Created{Record: rec, Spec: spec, Status: status}
-	if err := afterCreate(ctx, tx, c, req.Sealer, held); err != nil {
+	if err := afterCreate(ctx, tx, c, req, held); err != nil {
 		return Created{}, err
 	}
 	return c, nil
 }
 
-// afterCreate keeps the sensitive inputs held for the new Run c in its
-// temporary Secrets, and audits it.
-func afterCreate(ctx context.Context, tx *store.Tx, c Created, sealer *secret.Sealer, held []heldValue) error {
-	if err := keepSecrets(ctx, tx, sealer, c.Record.Object, "/spec/inputs", c.Record.Object.Metadata.Name, held); err != nil {
+// afterCreate gives the new Run c the blobs of the files of its target,
+// keeps the sensitive inputs held for it in its temporary Secrets, and
+// audits it.
+func afterCreate(ctx context.Context, tx *store.Tx, c Created, req Request, held []heldValue) error {
+	if err := giveFiles(ctx, tx, c.Record.Object.Metadata.UID, req.Render); err != nil {
+		return err
+	}
+	if err := keepSecrets(ctx, tx, req.Sealer, c.Record.Object, "/spec/inputs", c.Record.Object.Metadata.Name, held); err != nil {
 		return err
 	}
 	e, err := tx.AppendAudit(ctx, c.auditEntry())
@@ -708,4 +713,32 @@ func checkWho(req Request) error {
 	}
 	_, err := principal.Parse(req.Principal.String())
 	return err
+}
+
+// giveFiles gives the new Run with the UID run the blobs of the files and
+// folders that the effective spec of its target holds, and those of the
+// objects it refers to, one step away, so that it may read them through
+// blob/get and they are kept while it is.
+func giveFiles(ctx context.Context, tx *store.Tx, run string, res *render.Result) error {
+	digests := store.FileDigests(res.Files)
+	for _, ref := range res.References {
+		if ref.Missing {
+			continue
+		}
+		rec, err := tx.Get(ctx, ref.Object.Key())
+		if errors.Is(err, store.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("create run: %w", err)
+		}
+		digests = append(digests, store.FileDigests(rec.Files)...)
+	}
+	slices.Sort(digests)
+	for _, d := range slices.Compact(digests) {
+		if err := tx.AddBlobRef(ctx, run, d); err != nil {
+			return fmt.Errorf("create run: %w", err)
+		}
+	}
+	return nil
 }

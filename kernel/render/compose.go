@@ -148,7 +148,7 @@ func (p *Prepared) renderChildren(ctx context.Context, res *Result, comp *catalo
 			},
 		}
 		obj.Spec, _ = spec.(map[string]any)
-		cp, err := p.r.prepare(ctx, Input{Object: obj}, &childOf{parent: parentRef, contribution: res.APIContribution, labels: labels})
+		cp, err := p.r.prepare(ctx, Input{Object: obj, Files: p.in.Files}, &childOf{parent: parentRef, contribution: res.APIContribution, labels: labels})
 		if err != nil {
 			childProblems(&ps, t.ID, err)
 			continue

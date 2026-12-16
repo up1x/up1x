@@ -103,6 +103,8 @@ type execEnv struct {
 	ws       *kerneltest.Workspace
 	store    *store.Store
 	storeDir string
+	// stateDir holds the HOME and TMPDIR of each plugin.
+	stateDir string
 	secrets  *secret.Values
 	set      *policy.Set
 	plugins  *plugin.Manager
@@ -178,12 +180,12 @@ func newExecEnvWith(t *testing.T, o execSetup) *execEnv {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
-	e := &execEnv{t: t, ws: ws, set: set, store: st, storeDir: storeDir, clock: clk}
+	e := &execEnv{t: t, ws: ws, set: set, store: st, storeDir: storeDir, stateDir: t.TempDir(), clock: clk}
 	config := map[string]any{"kinds": o.kinds, "actions": o.actions, "privilegedArgv": o.argvs}
 	maps.Copy(config, o.config)
 	program := kerneltest.TestPlugin(t, testPlugin, config)
 	e.plugins = plugin.NewManager(plugin.ManagerOptions{
-		Launcher: plugin.NewLauncher(plugin.LauncherOptions{Wrapper: kerneltest.Self(), StateDir: t.TempDir()}),
+		Launcher: plugin.NewLauncher(plugin.LauncherOptions{Wrapper: kerneltest.Self(), StateDir: e.stateDir}),
 		Store:    e.store, Kernel: "0.1.0", Project: "shop",
 		Lookup: func(name string) (plugin.Spec, bool) {
 			return plugin.Spec{Name: name, Program: program, Roles: kinds.Roles{Kinds: o.kinds, Actions: true, Sources: o.sources}, Permissions: o.permissions}, name == "machines"
@@ -212,7 +214,7 @@ func (e *execEnv) build() {
 		if err != nil {
 			return run.Env{}, err
 		}
-		return run.Env{Policies: set, Render: r.Render, Owner: "budi", Catalog: ws.Catalog}, nil
+		return run.Env{Policies: set, Render: r.AsApplied().Render, Owner: "budi", Catalog: ws.Catalog}, nil
 	}
 	iv := run.NewInvoker(run.InvokerOptions{
 		Store: e.store, Catalog: ws.Catalog, Plugins: e.routes, Secrets: e.secrets, Now: e.clock.Now, Privilege: e.privilege, CancelGrace: e.cancelGrace, SourceRetry: e.sourceRetry,
@@ -337,6 +339,8 @@ func (e *execEnv) submit(target store.Record, action string, o runOptions) strin
 		if err != nil {
 			return err
 		}
+		// A Run takes the files as the latest apply read them.
+		r = r.AsApplied()
 		cur, err := tx.Get(ctx, target.Object.Key())
 		if err != nil {
 			return err

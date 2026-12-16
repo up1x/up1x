@@ -248,4 +248,6 @@ calls that the plugin names for each object, not from the Definition
 alone (see [`runs.md`](runs.md#runs-of-an-orchestrator)), so it needs no
 permission `privileged` for them.
 
-Not supported yet: `tools`, and the formats `up1x-file` and `up1x-dir`.
+Not supported yet: `tools`, and the formats `up1x-file` and `up1x-dir`
+outside the spec schema of a kind (see
+[`rendered.md`](rendered.md#files-and-folders)).

@@ -51,6 +51,11 @@ type Request struct {
 	// plan runs exactly that one, or fails with CodeStale. It is empty
 	// when the approved plan had no planRef.
 	ApprovedPlan string
+	// Dirs holds, for each folder that the object holds in a field with
+	// the format up1x-dir, by its path relative to the workspace, the path
+	// of a read-only copy of its snapshot, which lasts as long as the
+	// invoke. The field itself holds {path, digest, files, size}.
+	Dirs map[string]string
 	// Workspace is the live workspace folder, sent only to plugins with the
 	// host-env permission.
 	Workspace string
@@ -337,7 +342,7 @@ func (s *Server) invoke(ctx context.Context, params jsontext.Value, dryRun bool)
 	r := &Request{
 		Run: p.Run, Action: p.Action, Attempt: p.Attempt, IdempotencyKey: p.IdempotencyKey,
 		FencingToken: p.FencingToken, FencingScope: p.FencingScope, Deadline: deadline,
-		Object: p.Object, Traits: p.Traits, Inputs: p.Inputs, Answers: p.Answers, Checkpoint: p.Checkpoint, ApprovedPlan: p.ApprovedPlan, Workspace: p.Workspace, Privilege: p.Privilege,
+		Object: p.Object, Traits: p.Traits, Inputs: p.Inputs, Answers: p.Answers, Checkpoint: p.Checkpoint, ApprovedPlan: p.ApprovedPlan, Workspace: p.Workspace, Dirs: p.Dirs, Privilege: p.Privilege,
 		token: p.RunToken, conn: conn,
 	}
 	if dryRun {

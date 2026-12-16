@@ -250,7 +250,7 @@ func (s *Server) createRun(ctx context.Context, tx *store.Tx, c Caller, in *appl
 	if err != nil {
 		return err
 	}
-	res, renderErr := r.Render(ctx, target)
+	res, renderErr := r.AsApplied().Render(ctx, target)
 	if p.Inputs, err = withArgs(k, res, p); err != nil {
 		return err
 	}
@@ -289,7 +289,7 @@ func (s *Server) retry(ctx context.Context, c Caller, p RunParams) (RunResult, e
 		if err != nil {
 			return err
 		}
-		res, renderErr := r.Render(ctx, target)
+		res, renderErr := r.AsApplied().Render(ctx, target)
 		req := run.Request{
 			Target: target, Render: res, RenderErr: renderErr, NoSudoCache: p.NoSudoCache,
 			Principal: c.Principal, CreatedBy: c.Principal.String(), Surface: c.Surface,

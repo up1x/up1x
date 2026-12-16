@@ -27,12 +27,72 @@ spec after these steps, in this order:
 5. Each value that the schema marks `x-up1x-sensitive` is a reference to
    the key of a Secret, `{"secret": "<name>", "key": "<key>"}`. A value
    written as it is fails render.
+6. Each path that a field with the format `up1x-file` or `up1x-dir` holds
+   is replaced by what the file or folder holds (see "Files and folders"
+   below). The path is validated in step 4 as the string it is.
 
 The spec of an object of a kernel kind is effective as it is declared.
 
 Render fails, with every problem at the JSON Pointer of the value it is
 about within the object, when a template does not compile or evaluate,
 when the result does not match the schema, and in the cases below.
+
+## Files and folders
+
+A field with the format `up1x-file` holds the path of a file, relative to
+the workspace; one with `up1x-dir` the path of a folder. These fail
+render:
+
+- a path that leads out of the workspace, through a symbolic link as well;
+- a path in a folder `.git` or in the folder `.up1x` at the root of the
+  workspace, or that leads there through a symbolic link;
+- a path that a template gives, or that is not known when the spec is
+  applied, such as one a child of a Composition takes from the outputs of
+  another child: the kernel reads the file when the spec is applied, so
+  the path must be known then. A child may take it from the spec of its
+  parent;
+- a file that is not a regular file, such as a FIFO.
+
+An apply reads the file and keeps its content as a blob, and the effective
+spec holds `{"path": "<path>", "digest": "sha256:<hex>", "size": <bytes>}`
+in place of the path. A file may hold at most 64 MiB.
+
+For a folder, an apply takes a snapshot of the files in it and keeps it as
+one blob, a tar archive, and the effective spec holds `{"path", "digest",
+"files", "size"}`: the digest of the archive, the number of files and their
+bytes together. A snapshot holds at most 10,000 files and 512 MiB. It
+leaves out:
+
+- every folder named `.git`, and the folder `.up1x` at the root of the
+  workspace;
+- what the `.gitignore` and `.up1xignore` files of the folder, of its
+  folders and of the folders above it up to the workspace ignore. Their
+  patterns follow the rules of gitignore: blank lines and lines that start
+  with `#` match nothing; a trailing space counts only when a backslash
+  quotes it; `!` includes again what an earlier pattern ignored, but never
+  a file in a folder that is ignored; a `/` at the start or in the middle
+  ties the pattern to the folder of its file, else it matches at any depth
+  below it; a trailing `/` matches folders only; `*`, `?` and `[...]`
+  never match `/`; `**/`, `/**` and `/**/` match any folders; a backslash
+  escapes the character after it. The last pattern that matches decides,
+  the patterns of a folder after those of the folders above it, and in one
+  folder those of `.up1xignore` after those of `.gitignore`. Patterns from
+  `.git/info/exclude` and `core.excludesFile` do not count.
+
+A symbolic link in the folder counts as the file it leads to, which must be
+in the workspace and outside `.git` and `.up1x`; one that leads to a
+folder fails render, unless the ignore files ignore it, as a folder. The archive
+holds each file as a regular file, in the order of a walk of the folder,
+with no time or owner and the mode 0644, or 0755 for an executable file, so
+the same content always gives the same digest. A file that is ignored
+changes nothing.
+
+A changed file thus changes the effective spec, raises the generation and
+starts a converge; a Run that was judged before is Stale. Runs take the
+files as the latest apply read them: what the workspace holds since then
+counts at the next apply. A Run reads the blobs with `blob/get`, and an
+invoke carries a read-only copy of each folder (see
+[`protocol/README.md`](protocol/README.md)).
 
 ## refs
 

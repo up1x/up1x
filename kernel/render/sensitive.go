@@ -23,14 +23,19 @@ func IsSecretRef(v any) bool { return isSecretRef(v) }
 // the way to a replaced value are copies; v itself is not changed. A value
 // not known yet is never walked into.
 func ReplaceSensitive(n schema.Node, v any, fn func(ptr string, v any) (any, error)) (any, error) {
-	out, _, err := replaceSensitive(n, v, "", fn)
+	out, _, err := replaceWhere(n, v, "", isSensitive, fn)
 	return out, err
 }
 
-// replaceSensitive is ReplaceSensitive at ptr; it also reports whether
-// anything was replaced.
-func replaceSensitive(n schema.Node, v any, ptr string, fn func(ptr string, v any) (any, error)) (any, bool, error) {
-	if n.Flag(catalog.KeywordSensitive) {
+func isSensitive(n schema.Node, _ any) bool { return n.Flag(catalog.KeywordSensitive) }
+
+// replaceFn replaces a value at a JSON Pointer.
+type replaceFn = func(ptr string, v any) (any, error)
+
+// replaceWhere is ReplaceSensitive at ptr for the values that match
+// reports; it also reports whether anything was replaced.
+func replaceWhere(n schema.Node, v any, ptr string, match func(schema.Node, any) bool, fn replaceFn) (any, bool, error) {
+	if match(n, v) {
 		out, err := fn(ptr, v)
 		return out, err == nil, err
 	}
@@ -39,19 +44,19 @@ func replaceSensitive(n schema.Node, v any, ptr string, fn func(ptr string, v an
 	}
 	switch val := v.(type) {
 	case map[string]any:
-		return replaceMembers(n, val, ptr, fn)
+		return replaceMembers(n, val, ptr, match, fn)
 	case []any:
-		return replaceItems(n, val, ptr, fn)
+		return replaceItems(n, val, ptr, match, fn)
 	default:
 		return v, false, nil
 	}
 }
 
-// replaceMembers is replaceSensitive for an object.
-func replaceMembers(n schema.Node, val map[string]any, ptr string, fn func(ptr string, v any) (any, error)) (any, bool, error) {
+// replaceMembers is replaceWhere for an object.
+func replaceMembers(n schema.Node, val map[string]any, ptr string, match func(schema.Node, any) bool, fn replaceFn) (any, bool, error) {
 	var out map[string]any
 	for k, item := range val {
-		got, changed, err := replaceSensitive(n.Property(k), item, appendToken(ptr, k), fn)
+		got, changed, err := replaceWhere(n.Property(k), item, appendToken(ptr, k), match, fn)
 		if err != nil {
 			return nil, false, err
 		}
@@ -69,11 +74,11 @@ func replaceMembers(n schema.Node, val map[string]any, ptr string, fn func(ptr s
 	return out, true, nil
 }
 
-// replaceItems is replaceSensitive for an array.
-func replaceItems(n schema.Node, val []any, ptr string, fn func(ptr string, v any) (any, error)) (any, bool, error) {
+// replaceItems is replaceWhere for an array.
+func replaceItems(n schema.Node, val []any, ptr string, match func(schema.Node, any) bool, fn replaceFn) (any, bool, error) {
 	var out []any
 	for i, item := range val {
-		got, changed, err := replaceSensitive(n.Item(i), item, appendIndex(ptr, i), fn)
+		got, changed, err := replaceWhere(n.Item(i), item, appendIndex(ptr, i), match, fn)
 		if err != nil {
 			return nil, false, err
 		}

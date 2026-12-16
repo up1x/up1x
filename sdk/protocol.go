@@ -61,22 +61,23 @@ type pluginInfo struct {
 }
 
 type invokeParams struct {
-	RunToken       string         `json:"runToken"`
-	Run            string         `json:"run"`
-	Action         string         `json:"action"`
-	Attempt        int            `json:"attempt"`
-	IdempotencyKey string         `json:"idempotencyKey"`
-	FencingToken   int64          `json:"fencingToken,omitzero"`
-	FencingScope   string         `json:"fencingScope,omitzero"`
-	Deadline       string         `json:"deadline"`
-	Object         Object         `json:"object"`
-	Traits         Traits         `json:"traits"`
-	Inputs         map[string]any `json:"inputs"`
-	Answers        map[string]any `json:"answers,omitzero"`
-	ApprovedPlan   string         `json:"approvedPlan,omitzero"`
-	Workspace      string         `json:"workspace,omitzero"`
-	Privilege      *Privilege     `json:"privilege,omitzero"`
-	Checkpoint     map[string]any `json:"checkpoint,omitzero"`
+	RunToken       string            `json:"runToken"`
+	Run            string            `json:"run"`
+	Action         string            `json:"action"`
+	Attempt        int               `json:"attempt"`
+	IdempotencyKey string            `json:"idempotencyKey"`
+	FencingToken   int64             `json:"fencingToken,omitzero"`
+	FencingScope   string            `json:"fencingScope,omitzero"`
+	Deadline       string            `json:"deadline"`
+	Object         Object            `json:"object"`
+	Traits         Traits            `json:"traits"`
+	Inputs         map[string]any    `json:"inputs"`
+	Answers        map[string]any    `json:"answers,omitzero"`
+	ApprovedPlan   string            `json:"approvedPlan,omitzero"`
+	Workspace      string            `json:"workspace,omitzero"`
+	Dirs           map[string]string `json:"dirs,omitzero"`
+	Privilege      *Privilege        `json:"privilege,omitzero"`
+	Checkpoint     map[string]any    `json:"checkpoint,omitzero"`
 }
 
 type checkpointParams struct {
