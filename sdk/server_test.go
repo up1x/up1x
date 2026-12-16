@@ -338,7 +338,7 @@ func TestValidateAnswersWithTheProblemsOfTheHandler(t *testing.T) {
 		"Gadget": `{}`,
 	} {
 		k.send(`{"jsonrpc":"2.0","id":1,"method":"object/validate","params":` + params(kind) + `}`)
-		if got, _ := jsonv2.Marshal(k.recv()["result"]); string(got) != want {
+		if got, _ := jsonv2.Marshal(k.recv()["result"], jsonv2.Deterministic(true)); string(got) != want {
 			t.Errorf("%s = %s, want %s", kind, got, want)
 		}
 	}
