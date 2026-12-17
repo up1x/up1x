@@ -21,6 +21,7 @@ const (
 	msgAwaitingInput    = "AwaitingInput"
 	msgInputPrompt      = "InputPrompt"
 	msgChoicePrompt     = "ChoicePrompt"
+	msgAdoptSkipped     = "AdoptSkipped"
 )
 
 var messages = map[string]string{ //nolint:gosec // texts of messages, not credentials
@@ -29,6 +30,7 @@ var messages = map[string]string{ //nolint:gosec // texts of messages, not crede
 	msgAwaitingInput:    "%s awaits an answer; run in a terminal: up1x approve %s",
 	msgInputPrompt:      "%s: ",
 	msgChoicePrompt:     "%s [%s]: ",
+	msgAdoptSkipped:     "skipped: %s",
 	msgRunEnded:         "%s %s",
 	msgNeedsConfirm:     "the workspace installs Packages that need a confirmation; run up1x apply in a terminal, or up1x trust",
 	msgAgentNoConfirm:   "an agent cannot confirm Packages; ask the owner to run up1x trust in their own terminal",

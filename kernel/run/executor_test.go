@@ -28,6 +28,7 @@ import (
 	"github.com/up1x/up1x/kernel/run"
 	"github.com/up1x/up1x/kernel/secret"
 	"github.com/up1x/up1x/kernel/store"
+	"github.com/up1x/up1x/kernel/tools"
 )
 
 // execActions are the actions of a Machine, one for each way a Run takes
@@ -127,6 +128,8 @@ type execEnv struct {
 	sourceRetry time.Duration
 	// resync is the Resync of the Invoker.
 	resync time.Duration
+	// tools is the Tools of the Invoker.
+	tools *tools.Checker
 }
 
 func newExecEnv(t *testing.T) *execEnv {
@@ -163,6 +166,8 @@ type execSetup struct {
 	// resync the Resync of the Invoker.
 	controllers []string
 	resync      time.Duration
+	// tools checks the tools of the Package machines.
+	tools *tools.Checker
 }
 
 func newExecEnvWith(t *testing.T, o execSetup) *execEnv {
@@ -204,7 +209,7 @@ func newExecEnvWith(t *testing.T, o execSetup) *execEnv {
 	t.Cleanup(func() { e.plugins.Stop(context.Background()) })
 	e.secrets = secret.New(secret.Options{Store: e.store, Dir: t.TempDir(), Keyring: secret.NoKeyring{}})
 	e.privilege, e.argvTimeout, e.argvTotal, e.cancelGrace, e.sourceRetry = o.privilege, o.argvTimeout, o.argvTotal, o.cancelGrace, o.sourceRetry
-	e.resync = o.resync
+	e.resync, e.tools = o.resync, o.tools
 	e.build()
 	return e
 }
@@ -225,7 +230,7 @@ func (e *execEnv) build() {
 	}
 	iv := run.NewInvoker(run.InvokerOptions{
 		Store: e.store, Catalog: ws.Catalog, Plugins: e.routes, Secrets: e.secrets, Now: e.clock.Now, Privilege: e.privilege, CancelGrace: e.cancelGrace, SourceRetry: e.sourceRetry,
-		Resync: e.resync, Env: env, Submit: func(name string) { e.executor.Submit(name) },
+		Resync: e.resync, Tools: e.tools, Env: env, Submit: func(name string) { e.executor.Submit(name) },
 	})
 	e.invoker = iv
 	e.live.Store(iv)
@@ -863,6 +868,8 @@ type routes struct {
 	*plugin.Manager
 	mu   sync.Mutex
 	root int
+	// gets counts the instances asked for that are not for root.
+	gets int
 	// refuse, when set, is why no instance but the one that keeps root
 	// starts.
 	refuse error
@@ -871,6 +878,7 @@ type routes struct {
 func (r *routes) Get(ctx context.Context, name string) (*plugin.Instance, error) {
 	r.mu.Lock()
 	err := r.refuse
+	r.gets++
 	r.mu.Unlock()
 	if err != nil {
 		return nil, err

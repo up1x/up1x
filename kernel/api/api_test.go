@@ -38,27 +38,36 @@ const machineGroup = "machines.example.com"
 
 const machineAPI = machineGroup + "/v1"
 
-var actionNames = []string{"apply", "remove", "run", "risky"}
+var actionNames = []string{"apply", "remove", "run", "risky", "adopt"}
 
 func files() map[string]string {
 	inputs := "{ type: object, properties: { do: { type: string } } }"
 	return map[string]string{
 		"up1x.yaml": "up1x: 1\nproject: { name: shop }\npackages: [./pkgs/machines]\n",
 		"pkgs/machines/up1x-package.yaml": "package: { name: machines, version: 1.0.0 }\n" +
-			"plugin: { type: exec, entry: bin/plugin, protocol: \"1\", roles: { kinds: [Machine], actions: true } }\n" +
+			"plugin: { type: exec, entry: bin/plugin, protocol: \"1\", roles: { kinds: [Machine, Disk], actions: true } }\n" +
 			"definitions: [\"defs/*.yaml\"]\n",
 		"pkgs/machines/bin/plugin": "#!/bin/sh\n",
 		"pkgs/machines/defs/machine.yaml": "apiVersion: up1x.dev/v1alpha1\nkind: Definition\nmetadata: { name: machines.machines.example.com }\nspec:\n" +
 			"  group: machines.example.com\n  names: { kind: Machine, plural: machines, singular: machine }\n" +
 			"  owner: { plugin: machines }\n" +
 			"  versions:\n    - name: v1\n      served: true\n      storage: true\n" +
-			"      schema:\n        spec: { type: object, properties: { size: { type: integer } } }\n        status: { type: object }\n" +
-			"  lifecycle: { converge: apply, delete: remove }\n" +
+			"      schema:\n        spec: { type: object, properties: { size: { type: integer }, test: { type: object, additionalProperties: true } } }\n        status: { type: object }\n" +
+			"  lifecycle: { converge: apply, delete: remove, adopt: adopt }\n" +
 			"  actions:\n" +
 			"    - { name: apply, inputs: " + inputs + ", traits: { effect: write, reversibility: reversible, idempotent: true, privilege: user } }\n" +
 			"    - { name: remove, inputs: " + inputs + ", traits: { effect: write, reversibility: reversible, idempotent: true, privilege: user } }\n" +
 			"    - { name: run, inputs: " + inputs + ", traits: { effect: write, reversibility: reversible, dryRun: true, privilege: user } }\n" +
-			"    - { name: risky, inputs: " + inputs + ", traits: { effect: write, reversibility: irreversible, privilege: user } }\n",
+			"    - { name: risky, inputs: " + inputs + ", traits: { effect: write, reversibility: irreversible, privilege: user } }\n" +
+			"    - { name: adopt, traits: { effect: write, reversibility: reversible, idempotent: true, privilege: user } }\n",
+		"pkgs/machines/defs/disk.yaml": "apiVersion: up1x.dev/v1alpha1\nkind: Definition\nmetadata: { name: disks.machines.example.com }\nspec:\n" +
+			"  group: machines.example.com\n  names: { kind: Disk, plural: disks, singular: disk }\n" +
+			"  owner: { plugin: machines }\n" +
+			"  versions:\n    - name: v1\n      served: true\n      storage: true\n" +
+			"      schema:\n        spec: { type: object, properties: { size: { type: integer } } }\n        status: { type: object }\n" +
+			"  lifecycle: { converge: apply }\n" +
+			"  actions:\n" +
+			"    - { name: apply, traits: { effect: write, reversibility: reversible, idempotent: true, privilege: user } }\n",
 	}
 }
 
@@ -69,6 +78,8 @@ type env struct {
 	server   *api.Server
 	executor *run.Executor
 	owner    string
+	// dir is the workspace folder.
+	dir string
 
 	mu        sync.Mutex
 	installed *apply.Installed
@@ -101,19 +112,19 @@ func newEnv(t *testing.T) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e := &env{t: t, store: kerneltest.Store(t, store.Options{}), owner: u.Username}
+	e := &env{t: t, store: kerneltest.Store(t, store.Options{}), owner: u.Username, dir: dir}
 	ws := &apply.Workspace{Store: e.store, Config: cfg, Dir: dir}
 	if _, err := ws.Trust(t.Context(), principal.User(e.owner)); err != nil {
 		t.Fatal(err)
 	}
 
-	program := kerneltest.TestPlugin(t, testPlugin, map[string]any{"kinds": []string{"Machine"}, "actions": actionNames})
+	program := kerneltest.TestPlugin(t, testPlugin, map[string]any{"kinds": []string{"Machine", "Disk"}, "actions": actionNames})
 	var iv *run.Invoker
 	plugins := plugin.NewManager(plugin.ManagerOptions{
 		Launcher: plugin.NewLauncher(plugin.LauncherOptions{Wrapper: kerneltest.Self(), StateDir: t.TempDir()}),
 		Store:    e.store, Kernel: "0.1.0", Project: "shop",
 		Lookup: func(name string) (plugin.Spec, bool) {
-			return plugin.Spec{Name: name, Program: program, Roles: kinds.Roles{Kinds: []string{"Machine"}, Actions: true}}, name == "machines"
+			return plugin.Spec{Name: name, Program: program, Roles: kinds.Roles{Kinds: []string{"Machine", "Disk"}, Actions: true}}, name == "machines"
 		},
 		Handler: jsonrpc.HandlerFunc(func(ctx context.Context, method string, params jsontext.Value) (any, error) {
 			return iv.Handle(ctx, method, params)
@@ -449,7 +460,7 @@ func TestCallsThatNeedTheWorkspaceWaitForAnApply(t *testing.T) {
 	c.must(api.MethodDiscover, nil, &d)
 	found := false
 	for _, k := range d.Kinds {
-		if k.Names.Kind == "Machine" && len(k.Actions) == 4 {
+		if k.Names.Kind == "Machine" && len(k.Actions) == len(actionNames) {
 			found = true
 		}
 	}

@@ -24,6 +24,7 @@ import (
 	"github.com/up1x/up1x/kernel/schema"
 	"github.com/up1x/up1x/kernel/secret"
 	"github.com/up1x/up1x/kernel/store"
+	"github.com/up1x/up1x/kernel/tools"
 	"github.com/up1x/up1x/kernel/value"
 )
 
@@ -90,7 +91,10 @@ type InvokerOptions struct {
 	// Privilege gives the settings the kernel handles the passwords of
 	// privileges with; nil keeps the defaults and lists no place without a
 	// password.
-	Privilege   func() PrivilegeSettings
+	Privilege func() PrivilegeSettings
+	// Tools checks the tools of the Package of a plugin before an action
+	// of the plugin is invoked or planned; nil checks none.
+	Tools       *tools.Checker
 	Now         func() time.Time
 	CancelGrace time.Duration
 	// SourceRetry is how long a source/start that failed waits before it
@@ -281,8 +285,12 @@ func dirsNotCopied(ctx context.Context, c Created, err error) error {
 }
 
 // failure returns the reason and the message a Run fails with when its
-// plugin could not be started, or the folders of its target not copied.
+// plugin could not be started, a tool of its Package failed its check, or
+// the folders of its target were not copied.
 func (e *StartError) failure() (reason, msg string) {
+	if te, ok := errors.AsType[*tools.Error](e.Err); ok {
+		return te.Reason, te.Msg
+	}
 	if _, ok := errors.AsType[*dirsError](e.Err); ok {
 		return ReasonDirsNotCopied, "the folders of the target could not be copied for the plugin: " + e.Err.Error()
 	}
@@ -651,6 +659,15 @@ func (iv *Invoker) read(ctx context.Context, name string, ok func(Created) error
 // meanwhile is not invoked: after that, Stop finds the token.
 func (iv *Invoker) open(ctx context.Context, c Created, tg target, root bool, ok func(Created) error) (*plugin.Instance, *binding, error) {
 	name := c.Record.Object.Metadata.Name
+	if p := tg.kind.Package; p != nil {
+		problems, err := iv.opts.Tools.Problems(ctx, p.Spec.Tools)
+		if err != nil {
+			return nil, nil, err
+		}
+		if len(problems) > 0 {
+			return nil, nil, &StartError{Run: name, Root: c.Status.Traits.Complete().Privilege == kinds.PrivilegeRoot, Err: problems[0]}
+		}
+	}
 	get := iv.opts.Plugins.Get
 	if root {
 		get = iv.opts.Plugins.GetRoot
@@ -699,6 +716,7 @@ func (iv *Invoker) params(c Created, tg target, b *binding, inst *plugin.Instanc
 		Traits:     c.Status.Traits,
 		Inputs:     c.Spec.Inputs,
 		Checkpoint: c.Status.Checkpoint,
+		FromScope:  c.Spec.FromScope,
 	}
 	if params.Inputs == nil {
 		params.Inputs = map[string]any{}

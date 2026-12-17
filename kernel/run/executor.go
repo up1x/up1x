@@ -548,7 +548,7 @@ func (x *Executor) look(ctx context.Context, tx *store.Tx, c Created) (view, err
 		return v, nil
 	}
 	v.res = res
-	if v.subject, err = SubjectOf(rec, res, c.Spec.Action, c.Spec.Inputs, env.Policies.Digest()); err != nil {
+	if v.subject, err = SubjectOf(rec, res, c.Spec.Action, c.Spec.Inputs, c.Spec.FromScope, env.Policies.Digest()); err != nil {
 		v.changed = err.Error()
 		return v, nil
 	}

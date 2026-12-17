@@ -14,7 +14,7 @@ import (
 func digestOf(t *testing.T, e *env, obj object.Object, owners store.Owners) string {
 	t.Helper()
 	rec, res := e.target(t, obj, &owners)
-	s, err := run.SubjectOf(rec, res, "deploy", nil, "sha256:policies")
+	s, err := run.SubjectOf(rec, res, "deploy", nil, "", "sha256:policies")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -23,6 +23,28 @@ func digestOf(t *testing.T, e *env, obj object.Object, owners store.Owners) stri
 		t.Fatal(err)
 	}
 	return d
+}
+
+func TestTheDigestOfAnAdoptCoversTheScopeItTakesOverFrom(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	web := kerneltest.Object(t, e.ws.Catalog, "web.example.com/Service", "web", `{"image": "nginx"}`)
+	rec, res := e.target(t, web, new(kerneltest.RootOwned(web)))
+	digests := map[string]bool{}
+	for _, scope := range []string{"", "old-store", "other-store"} {
+		s, err := run.SubjectOf(rec, res, "deploy", nil, scope, "sha256:policies")
+		if err != nil {
+			t.Fatal(err)
+		}
+		d, err := s.Digest()
+		if err != nil {
+			t.Fatal(err)
+		}
+		digests[d] = true
+	}
+	if len(digests) != 3 {
+		t.Errorf("three scopes gave %d digests, want 3", len(digests))
+	}
 }
 
 func TestDigestFollowsWhatPolicyJudges(t *testing.T) {

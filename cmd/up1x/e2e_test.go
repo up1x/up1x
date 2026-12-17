@@ -725,3 +725,26 @@ func (w *world) answer(in, value string) {
 		w.t.Fatal(err)
 	}
 }
+
+func TestAMissingToolIsWarnedOfByTrustAndDoctor(t *testing.T) {
+	w := newWorld(t)
+	pkg := filepath.Join(w.repo, "plugins", "exec", "up1x-package.yaml")
+	data, err := os.ReadFile(pkg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(pkg, append(data, "tools: [up1x-no-such-tool]\n"...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const warning = "tool up1x-no-such-tool is not on PATH"
+	if out := w.must("trust").stdout; !strings.Contains(out, warning) {
+		t.Errorf("trust = %q, want %q", out, warning)
+	}
+	// The converge of host/local fails before the plugin runs it.
+	if r := w.up1x(nil, "apply"); !strings.Contains(r.stdout+r.stderr, "ToolMissing") {
+		t.Errorf("apply = %d %q %q, want ToolMissing", r.code, r.stdout, r.stderr)
+	}
+	if r := w.up1x(nil, "doctor"); r.code != 1 || !strings.Contains(r.stdout, "warning: Package exec: "+warning) {
+		t.Errorf("doctor = %d %q, want a warning of the tool", r.code, r.stdout)
+	}
+}

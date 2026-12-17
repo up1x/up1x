@@ -126,6 +126,7 @@
 //	            with inputs.stale it keeps it with the runToken of the
 //	            previous Run this program served. It outputs {} or
 //	            {"code": n, "reason": r} when the kernel refuses
+//	mark        manages a resource marked with a fencingScope, as mark says
 //
 // The behavior secret also emits inputs.event, filled in as its other
 // strings, within the Run.
@@ -571,12 +572,45 @@ func act(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
 		return readBlobs(ctx, do, r)
 	case "create", "emit", "watch":
 		return callKernel(ctx, do, r)
-	case "procstatus":
-		return procStatus()
+	case "procstatus", "mark":
+		return onHost(do, r)
 	case "orchestrate", "flaky", "checkpoint", "createAfterCancel":
 		return orchestration(ctx, do, r, old)
 	}
 	return nil, &sdk.Error{Code: sdk.CodeInvalidInput, Reason: "UnknownBehavior", Message: "unknown do: " + do}
+}
+
+// onHost does the behaviors procstatus and mark, which read and write
+// files of the machine.
+func onHost(do string, r *sdk.Request) (*sdk.Result, error) {
+	if do == "procstatus" {
+		return procStatus()
+	}
+	return mark(r)
+}
+
+// mark manages a resource that is the file inputs.file, which holds the
+// fencingScope that marks it. The action adopt takes the resource over as
+// sdk.CheckAdopt allows; any other action refuses a resource another
+// Store marked, as sdk.CheckScope does. Both then mark it with their own
+// fencingScope, and output {"mark": it}.
+func mark(r *sdk.Request) (*sdk.Result, error) {
+	file, _ := r.Inputs["file"].(string)
+	found, err := os.ReadFile(file) //nolint:gosec // the test names the file
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	check := sdk.CheckScope(string(found), r.FencingScope)
+	if r.Action == "adopt" {
+		check = sdk.CheckAdopt(string(found), r)
+	}
+	if check != nil {
+		return nil, check
+	}
+	if err := os.WriteFile(file, []byte(r.FencingScope), 0o600); err != nil {
+		return nil, err
+	}
+	return &sdk.Result{Outputs: map[string]any{"mark": r.FencingScope}}, nil
 }
 
 // crash exits before the attempt inputs.untilAttempt, and succeeds from it

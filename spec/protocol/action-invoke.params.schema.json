@@ -38,6 +38,10 @@
       "type": "string",
       "description": "The scope fencingToken counts in: one per Store. Sent with fencingToken."
     },
+    "fromScope": {
+      "type": "string",
+      "description": "For a Run of the adopt of the lifecycle that up1x adopt --from-scope made: the fencingScope of the Store whose mark the plugin may take over. A mark of another Store stays a Conflict. Absent takes over the mark of any Store."
+    },
     "deadline": {
       "type": "string",
       "description": "When the kernel cancels the invoke, in RFC 3339.",

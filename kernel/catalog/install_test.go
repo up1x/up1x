@@ -5,6 +5,8 @@ import (
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
+
+	"github.com/up1x/up1x/kernel/kinds"
 )
 
 // snippetPackage returns the files of the Package snippet, which brings a
@@ -101,12 +103,39 @@ func TestPackageNamesAndGroupsBelongToOnePackage(t *testing.T) {
 	wantProblem(t, r.err, "pkgs/web/defs/webapp.yaml", "kind web.example.com/WebApp is declared twice")
 }
 
-func TestToolsAreNotSupportedYet(t *testing.T) {
+func TestToolsAreWrittenShortOrLong(t *testing.T) {
 	t.Parallel()
 	files := with(webPackage(), map[string]string{"up1x.yaml": workspaceFile("", "web")})
-	files["pkgs/web/up1x-package.yaml"] += "tools: [docker]\n"
+	files["pkgs/web/up1x-package.yaml"] += "tools:\n  - git\n  - docker@>=24\n  - { name: go, version: \">=1.27\", versionArgs: [version] }\n"
 	r := install(t, files, nil)
-	wantProblem(t, r.err, "pkgs/web/up1x-package.yaml", "tools is not supported yet")
+	if r.err != nil {
+		t.Fatal(r.err)
+	}
+	var got []kinds.Tool
+	for _, k := range r.cat.Kinds() {
+		if k.Package != nil {
+			got = k.Package.Spec.Tools
+		}
+	}
+	want := []kinds.Tool{{Name: "git"}, {Name: "docker", Version: ">=24"}, {Name: "go", Version: ">=1.27", VersionArgs: []string{"version"}}}
+	if d := cmp.Diff(want, got); d != "" {
+		t.Errorf("tools (-want +got):\n%s", d)
+	}
+}
+
+func TestToolsNeedAProgramNameAndAValidRequirement(t *testing.T) {
+	t.Parallel()
+	tests := []struct{ tool, msg string }{
+		{"./bin/docker", "without / or @"},
+		{"{ name: \"a@b\" }", "without / or @"},
+		{"docker@>=x", "tool docker: parse requirement"},
+	}
+	for _, tt := range tests {
+		files := with(webPackage(), map[string]string{"up1x.yaml": workspaceFile("", "web")})
+		files["pkgs/web/up1x-package.yaml"] += "tools: [" + tt.tool + "]\n"
+		r := install(t, files, nil)
+		wantProblem(t, r.err, "pkgs/web/up1x-package.yaml", tt.msg)
+	}
 }
 
 func TestRootTraitsOnlyMakeActionsHeavier(t *testing.T) {

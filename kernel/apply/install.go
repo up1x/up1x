@@ -21,6 +21,7 @@ import (
 	"github.com/up1x/up1x/kernel/plugin"
 	"github.com/up1x/up1x/kernel/render"
 	"github.com/up1x/up1x/kernel/store"
+	"github.com/up1x/up1x/kernel/tools"
 	"github.com/up1x/up1x/kernel/value"
 )
 
@@ -207,10 +208,14 @@ type InstallPackage struct {
 	Version string `json:"version"`
 	Digest  string `json:"digest"`
 	// Change is how the Package differs from the lock file.
-	Change         string   `json:"change"`
-	OfficialSource bool     `json:"officialSource,omitzero"`
-	Permissions    []string `json:"permissions,omitzero"`
-	Tools          []string `json:"tools,omitzero"`
+	Change         string       `json:"change"`
+	OfficialSource bool         `json:"officialSource,omitzero"`
+	Permissions    []string     `json:"permissions,omitzero"`
+	Tools          []kinds.Tool `json:"tools,omitzero"`
+	// ToolProblems are the tools that fail their check, which only warn
+	// here and which the digest leaves out: a program installed after the
+	// table was shown changes nothing to confirm.
+	ToolProblems []string `json:"toolProblems,omitzero"`
 	// Kinds are the kinds the Package brings, sorted.
 	Kinds []InstallKind `json:"kinds,omitzero"`
 	// Objects are the built-in objects that the Package creates under the
@@ -246,7 +251,7 @@ type InstallObject struct {
 
 // table returns the install table of l, with how each Package differs
 // from the lock file as changes say.
-func (l *loaded) table(changes []lock.Change) (*InstallTable, error) {
+func (l *loaded) table(ctx context.Context, changes []lock.Change, check *tools.Checker) (*InstallTable, error) {
 	change := packageChanges(changes)
 	t := &InstallTable{Packages: []InstallPackage{}}
 	for _, p := range l.pkgs {
@@ -271,6 +276,15 @@ func (l *loaded) table(changes []lock.Change) (*InstallTable, error) {
 	}
 	if t.Digest, err = jcs.Digest(v); err != nil {
 		return nil, fmt.Errorf("digest the install table: %w", err)
+	}
+	for i, p := range l.pkgs {
+		problems, err := check.Problems(ctx, p.Spec.Tools)
+		if err != nil {
+			return nil, err
+		}
+		for _, e := range problems {
+			t.Packages[i].ToolProblems = append(t.Packages[i].ToolProblems, e.Msg)
+		}
 	}
 	return t, nil
 }

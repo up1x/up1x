@@ -214,7 +214,8 @@ func decodeInto(v map[string]any, dst any) error {
 }
 
 // Lifecycle returns the step of the lifecycle of its target that c carries
-// out, LifecycleConverge or LifecycleDelete, or empty for another Run.
+// out, LifecycleConverge, LifecycleDelete or LifecycleAdopt, or empty for
+// another Run.
 func (c Created) Lifecycle() string {
 	return c.Record.Object.Metadata.Labels[LabelLifecycle]
 }

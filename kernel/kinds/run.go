@@ -78,8 +78,12 @@ type RunSpec struct {
 	// RetryOf is the Run that this one retries. FromStart, for a retry of
 	// a Run of an orchestrator, runs every step again rather than reuse
 	// those that succeeded.
-	RetryOf   string    `json:"retryOf,omitzero"`
-	FromStart bool      `json:"fromStart,omitzero"`
+	RetryOf   string `json:"retryOf,omitzero"`
+	FromStart bool   `json:"fromStart,omitzero"`
+	// FromScope, on a Run of the adopt of the lifecycle, is the
+	// fencingScope of the Store whose marks it takes over; empty takes
+	// over the mark of any Store.
+	FromScope string    `json:"fromScope,omitzero"`
 	CausedBy  *CausedBy `json:"causedBy,omitzero"`
 	Depth     int       `json:"depth"`
 	// Traceparent is the W3C traceparent of the request that made the Run,

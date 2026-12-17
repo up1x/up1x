@@ -94,6 +94,10 @@
           "type": "string",
           "description": "The Run that this one retries, which ended other than Succeeded."
         },
+        "fromScope": {
+          "type": "string",
+          "description": "For a Run of the adopt of the lifecycle: the fencingScope of the Store whose marks it takes over. Absent takes over the mark of any Store."
+        },
         "fromStart": {
           "type": "boolean",
           "description": "For a retry of a Run of an orchestrator: every step runs again, rather than the steps that succeeded in the Run it retries, and in the Runs that one retried, being reused."

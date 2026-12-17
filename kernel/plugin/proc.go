@@ -16,7 +16,7 @@ var errNoProcess = errors.New("no such process")
 
 // WrapperCommand is the hidden command of the up1x program that the
 // Launcher runs plugin programs through: up1x WrapperCommand
-// [-no-new-privs] [-run-as uid:gid] -- program. See RunWrapper.
+// [-no-new-privs] [-run-as uid:gid] -- program [args]. See RunWrapper.
 const WrapperCommand = "__plugin-exec"
 
 // reportFD is the descriptor on which the wrapper, with -run-as, says why
@@ -25,7 +25,7 @@ const WrapperCommand = "__plugin-exec"
 // starts, so that nothing the program does can pass for such a failure.
 const reportFD = 3
 
-const wrapperUsage = "usage: up1x " + WrapperCommand + " [-no-new-privs] [-run-as uid:gid] -- program"
+const wrapperUsage = "usage: up1x " + WrapperCommand + " [-no-new-privs] [-run-as uid:gid] -- program [args]"
 
 // RunWrapper is the hidden command that starts a plugin program. It sets the
 // resource limits of plugins; with -run-as, which a kernel running as root
@@ -53,11 +53,11 @@ func RunWrapper(args []string) int {
 			return 2
 		}
 	}
-	if len(args) != 2 {
+	if len(args) < 2 {
 		fmt.Fprintln(os.Stderr, wrapperUsage)
 		return 2
 	}
-	program := args[1]
+	program, argv := args[1], args[1:]
 	if uid != 0 {
 		unix.CloseOnExec(reportFD)
 	}
@@ -91,7 +91,7 @@ func RunWrapper(args []string) int {
 			}
 		}
 	}
-	err := syscall.Exec(program, []string{program}, os.Environ()) //nolint:gosec // the program of an installed plugin
+	err := syscall.Exec(program, argv, os.Environ()) //nolint:gosec // the program of an installed plugin, or a tool of its Package
 	fmt.Fprintln(os.Stderr, "start plugin:", err)
 	return 1
 }

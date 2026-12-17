@@ -21,6 +21,7 @@ import (
 	"github.com/up1x/up1x/kernel/object"
 	"github.com/up1x/up1x/kernel/render"
 	kernelrun "github.com/up1x/up1x/kernel/run"
+	"github.com/up1x/up1x/kernel/sudoers"
 	"github.com/up1x/up1x/kernel/value"
 )
 
@@ -112,6 +113,9 @@ func printTable(s *session, t *apply.InstallTable) {
 		say(w, "%s %s %s (%s)\n", p.Change, p.Name, p.Version, p.Source)
 		if len(p.Permissions) > 0 {
 			say(w, "  permissions: %s\n", strings.Join(p.Permissions, ", "))
+		}
+		for _, m := range p.ToolProblems {
+			say(w, "  warning: %s\n", sudoers.Printable(m))
 		}
 		for _, k := range p.Kinds {
 			say(w, "  kind %s\n", k.Kind)
@@ -276,6 +280,30 @@ func cmdDelete(ctx context.Context, s *session, f *flags) error {
 	printChanges(s, res.Changes)
 	if f.dryRun {
 		return nil
+	}
+	return s.awaitAll(ctx, res.Runs, f.wait)
+}
+
+// cmdAdopt takes over the resources of objects that another Store marked,
+// through one Run of the adopt of each, and waits for them.
+func cmdAdopt(ctx context.Context, s *session, f *flags) error {
+	if len(f.args) == 0 && f.fromScope == "" {
+		return usage("usage: up1x adopt <kind>/<name>... | up1x adopt --from-scope <fencingScope> [<kind>/<name>...] [--no-sudo-cache]")
+	}
+	p := api.AdoptParams{FromScope: f.fromScope, NoSudoCache: f.noSudoCache}
+	for _, a := range f.args {
+		ref, err := s.target(ctx, a)
+		if err != nil {
+			return err
+		}
+		p.Targets = append(p.Targets, render.ObjectRef{APIVersion: ref.APIVersion, Kind: ref.Kind, Name: ref.Name})
+	}
+	var res apply.AdoptResult
+	if err := s.call(ctx, api.MethodAdopt, p, &res); err != nil {
+		return err
+	}
+	for _, sk := range res.Skipped {
+		say(s.env.Stdout, "%s\n", msg(msgAdoptSkipped, sk.Message))
 	}
 	return s.awaitAll(ctx, res.Runs, f.wait)
 }

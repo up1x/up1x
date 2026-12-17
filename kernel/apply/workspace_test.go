@@ -22,6 +22,7 @@ import (
 	"github.com/up1x/up1x/kernel/render"
 	"github.com/up1x/up1x/kernel/run"
 	"github.com/up1x/up1x/kernel/store"
+	"github.com/up1x/up1x/kernel/tools"
 	"github.com/up1x/up1x/kernel/userconfig"
 	"github.com/up1x/up1x/spec"
 )
@@ -526,8 +527,14 @@ func TestAnApplyWithoutChangesChangesNothing(t *testing.T) {
 func TestTheInstallTableAndTheDiffMatchTheirSchemas(t *testing.T) {
 	files := wsFiles(layeredEntry)
 	files["up1x.prod.yaml"] = prodLayer
+	files["pkgs/dev/up1x-package.yaml"] += "tools: [missing-tool, { name: go, version: \">=1.27\", versionArgs: [version] }]\n"
 	e := newWorkspace(t, files)
+	path := t.TempDir()
+	e.ws.Tools = tools.New(tools.Options{Path: path, Home: path})
 	tr := e.trust()
+	if p := tr.Table.Packages[0]; len(p.Tools) != 2 || len(p.ToolProblems) != 2 {
+		t.Fatalf("row = %+v, want two tools and their problems", p)
+	}
 	matchesSchema(t, spec.InstallSchema(), tr.Table)
 	res := e.apply(apply.WorkspaceRequest{Layer: &apply.Layer{Name: "prod"}})
 	matchesSchema(t, spec.DiffSchema(), apply.Result{Changes: res.Changes})
@@ -903,4 +910,33 @@ func TestALockedApplyRefusesAChangedInterfaceOfTheKernel(t *testing.T) {
 	if e.lockFile() != old {
 		t.Errorf("lock = %s, want it written as before", e.lockFile())
 	}
+}
+
+func TestTheInstallTableWarnsOfAMissingToolButItsDigestDoesNot(t *testing.T) {
+	f := wsFiles(devEntry)
+	f[toolPkg] += "tools: [missing-tool]\n"
+	e := newWorkspace(t, f)
+	e.trust()
+	e.apply(apply.WorkspaceRequest{})
+	e.write("up1x.yaml", "up1x: 1\nproject: { name: shop }\npackages: [./pkgs/dev, ./pkgs/tool]\n")
+	path := t.TempDir()
+	e.ws.Tools = tools.New(tools.Options{Path: path, Home: path})
+	res, err := e.try(apply.WorkspaceRequest{})
+	if err != nil || res.NeedsConfirmation == nil {
+		t.Fatalf("Apply = %+v, %v, want a confirmation", res, err)
+	}
+	var problems []string
+	for _, p := range res.NeedsConfirmation.Packages {
+		if p.Name == "tool" {
+			problems = p.ToolProblems
+		}
+	}
+	if len(problems) != 1 || !strings.Contains(problems[0], "tool missing-tool is not on PATH") {
+		t.Errorf("tool problems = %q, want missing-tool missing", problems)
+	}
+	// Once the tool is there, the same digest confirms.
+	if err := os.WriteFile(filepath.Join(path, "missing-tool"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	e.apply(apply.WorkspaceRequest{Confirm: res.NeedsConfirmation.Digest})
 }

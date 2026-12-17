@@ -33,6 +33,34 @@ The surface is one of `cli`, `tui`, `web`, `mcp`, `chat`, `event`,
   of the rendering, such as `RefsNotReady`.
 - `spec.depth` is at most 5; deeper is refused with `DepthExceeded`.
 
+### Adopting
+
+A real resource that a plugin marked with the `fencingScope` of another
+Store is a Conflict for this one. `api/adopt` (`up1x adopt`) takes it
+over: one Run of the action that `lifecycle.adopt` of the Definition
+names, per object, with createdBy and the origin principal of the
+caller, judged by Policy like any Run. The Run carries the label
+`up1x.dev/lifecycle: adopt` even when its action is also the converge
+or the delete, holds the lease on its object, and the plugin moves the
+mark to the `fencingScope` of the invoke.
+
+- With targets, each must exist, have an adopt, and not be `observed`,
+  a child of a Composition, whose Runs act on it, or being deleted;
+  otherwise the call is refused, `-32019 NotFound` or `-32016`, reason
+  `NoAdopt`, and no Run is made. A target that does not render is
+  refused with the reason of its rendering, such as `RefsNotReady`. A
+  target named twice is adopted once.
+- With `fromScope`, the Runs carry it in `spec.fromScope` and the invoke
+  in `fromScope`: the plugin takes over only a mark of that Store, and a
+  mark of a third Store stays a Conflict. Without targets, every object
+  of the kind of a plugin is adopted; one that would be refused as a
+  target is skipped, and the result names it with a message.
+- An adopt is idempotent. Every adopt that succeeds sets
+  `status.ownership: adopted` on its object, also when its resource had
+  no mark or already had the mark of this Store; up1x then manages it
+  like any `managed` object. Another outcome changes nothing. A converge
+  that failed on the Conflict is tried again by the next apply.
+
 ### Runs from plugins
 
 A plugin makes Runs with `run/create`
@@ -109,8 +137,8 @@ annotations with the field manager or Overlay each comes from, and whether
 anything of it was written through the API; the path, UID and digest of
 each object it refers to; the effective traits and timeout of the action;
 the version and schema digest of its kind; the digest of the Package of its
-plugin; and the digest of the set of Policies. A Run whose digest changes
-before it starts goes stale.
+plugin; the digest of the set of Policies; and, for an adopt,
+`spec.fromScope`. A Run whose digest changes before it starts goes stale.
 
 ### Target and labels
 
@@ -286,8 +314,11 @@ The executor of the kernel moves every Run that has not ended:
      `-32012`, reason `HeldByAncestor`, `retryable: false`.
 3. A Running Run is invoked. A dry run is answered by `action/dryRun`
    instead: the plan goes to `status.plan` and the Run Succeeded, or the
-   Run fails with what the plugin answered. A plugin that cannot be
-   started fails the Run with the reason `PluginNotStarted`, before
+   Run fails with what the plugin answered. First, the `tools` of the
+   Package of the plugin are checked ([`package.md`](package.md#tools)):
+   one that fails fails the Run with `ToolMissing` or
+   `ToolVersionMismatch`, before the plugin is asked for anything. A
+   plugin that cannot be started fails the Run with the reason `PluginNotStarted`, before
    anything is invoked; one that is waiting out the backoff after a crash
    is tried again once it may start. In a kernel that runs as root, a
    plugin that cannot run as `runAs` ([`kernel.md`](kernel.md#root))
@@ -327,7 +358,8 @@ what it decided, and every answer to one of its Inputs.
 A Run keeps the kernel alive while it is Pending, Running or Unknown. A
 Run that waits only for a person does not.
 
-Runs of a converge or a delete carry the label `up1x.dev/lifecycle`.
+Runs of a converge, a delete or an adopt carry the label
+`up1x.dev/lifecycle`.
 When one that is not a dry run ends, it gets the label
 `up1x.dev/settle: pending` in the same write, and the executor then
 writes its outcome into its target, in one transaction that also removes

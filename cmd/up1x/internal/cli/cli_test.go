@@ -390,3 +390,45 @@ func TestRunRetryRetriesARunThatFailed(t *testing.T) {
 		}
 	}
 }
+
+func TestAdoptTakesOverAMachineThatAnotherStoreMarked(t *testing.T) {
+	w := newWS(t)
+	mark := filepath.Join(w.dir, "resource")
+	w.write("resource", "other-store", 0o600)
+	fs := files()
+	const def = "pkgs/machines/defs/machine.yaml"
+	d := strings.Replace(fs[def], "converge: apply, delete: remove }", "converge: apply, delete: remove, adopt: adopt }", 1)
+	d = strings.Replace(d, "properties: { size: { type: integer } }", "properties: { size: { type: integer }, test: { type: object, additionalProperties: true } }", 1)
+	w.write(def, d+"    - { name: adopt, traits: { effect: write, reversibility: reversible, idempotent: true, privilege: user } }\n", 0o600)
+	w.write("up1x.yaml", strings.Replace(fs["up1x.yaml"], "spec: { size: 1 }", "spec: { size: 1, test: { do: mark, file: "+mark+" } }", 1), 0o600)
+	cfg, _ := json.Marshal(map[string]any{"kinds": []string{"Machine"}, "actions": []string{"apply", "remove", "run", "exec", "risky", "adopt"}})
+	w.write("pkgs/machines/bin/plugin.json", string(cfg), 0o600)
+	w.must("trust")
+	if r := w.up1x(opts{}, "apply"); r.code == 0 || !strings.Contains(r.stderr, "ScopeConflict") {
+		t.Fatalf("apply of a resource of another Store = %d %q, want the Conflict", r.code, r.stderr)
+	}
+	if r := w.up1x(opts{}, "adopt"); r.code != cli.ExitUsage {
+		t.Errorf("adopt of nothing = %d, want 2", r.code)
+	}
+	if r := w.must("adopt", "machine/m1"); !strings.Contains(r.stdout, "Succeeded") {
+		t.Errorf("adopt = %q, want the Run Succeeded", r.stdout)
+	}
+	var m struct {
+		Status map[string]any `json:"status"`
+	}
+	// The outcome of the Run goes into the Machine just after it ends.
+	for deadline := time.Now().Add(10 * time.Second); m.Status["ownership"] == nil && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		if err := json.Unmarshal([]byte(w.must("get", "machine/m1", "-o", "json").stdout), &m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if m.Status["ownership"] != "adopted" {
+		t.Errorf("status = %v, want ownership adopted", m.Status)
+	}
+	if r := w.must("apply"); !strings.Contains(r.stdout, "Succeeded") {
+		t.Errorf("apply after the adopt = %q, want the converge Succeeded", r.stdout)
+	}
+	if r := w.must("adopt", "--from-scope", "other-store"); !strings.Contains(r.stdout, "Succeeded") {
+		t.Errorf("adopt --from-scope of a resource already ours = %q, want Succeeded", r.stdout)
+	}
+}

@@ -45,6 +45,8 @@ type Subject struct {
 	// PolicyDigest is the digest of the set of Policies, with the values of
 	// the Project that Policies read.
 	PolicyDigest string `json:"policyDigest"`
+	// FromScope is the fencingScope that a Run of the adopt takes over.
+	FromScope string `json:"fromScope,omitzero"`
 }
 
 // SubjectRef is an object that the target refers to.

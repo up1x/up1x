@@ -41,7 +41,7 @@ const (
 	// namespace of the key.
 	LabelDedup = "up1x.dev/dedup"
 	// LabelLifecycle holds the step of the lifecycle of its target that a
-	// Run carries out: converge or delete. Other Runs do not have it.
+	// Run carries out: converge, delete or adopt. Other Runs do not have it.
 	LabelLifecycle = "up1x.dev/lifecycle"
 	// LabelParentRun holds the name of the parent of a child Run of a Run
 	// on a Composition.
@@ -99,6 +99,12 @@ type Request struct {
 	RetryOf    string
 	// FromStart, with RetryOf, runs every step of an orchestrator again.
 	FromStart bool
+	// FromScope, for a Run of the adopt of the lifecycle, takes over only
+	// what the Store of that fencingScope marked.
+	FromScope string
+	// Lifecycle, when set, is the step of the lifecycle the Run carries
+	// out, for an adopt whose action is also the converge or the delete.
+	Lifecycle string
 	CausedBy  *kinds.CausedBy
 	// Depth is the depth of the Run; ChildDepth gives that of a child.
 	Depth int
@@ -236,6 +242,7 @@ func Create(ctx context.Context, tx *store.Tx, req Request) (Created, error) {
 		ParentRun:      req.ParentRun,
 		RetryOf:        req.RetryOf,
 		FromStart:      req.FromStart,
+		FromScope:      req.FromScope,
 		CausedBy:       req.CausedBy,
 		Depth:          req.Depth,
 		// The request that made the Run is traced through it.
@@ -265,7 +272,7 @@ func Create(ctx context.Context, tx *store.Tx, req Request) (Created, error) {
 	if err != nil {
 		return Created{}, err
 	}
-	rec, err := encodeRun(name, spec, status, dedup, lifecycleStep(action, lc))
+	rec, err := encodeRun(name, spec, status, dedup, lifecycleStep(req.Lifecycle, action, lc))
 	if err != nil {
 		return Created{}, err
 	}
@@ -341,7 +348,7 @@ func interfaceName(k *catalog.Kind) string {
 // runDigest returns the digest of a Run of action with inputs that req
 // asks for.
 func runDigest(req Request, action string, inputs map[string]any) (string, error) {
-	subject, err := SubjectOf(req.Target, req.Render, action, inputs, req.PolicyDigest)
+	subject, err := SubjectOf(req.Target, req.Render, action, inputs, req.FromScope, req.PolicyDigest)
 	if err != nil {
 		return "", err
 	}
@@ -534,9 +541,9 @@ func nilIfEmpty(m map[string]any) any {
 	return m
 }
 
-// SubjectOf returns what the digest of a Run of action with inputs on the
-// target rec, rendered as res, covers.
-func SubjectOf(rec store.Record, res *render.Result, action string, inputs map[string]any, policyDigest string) (Subject, error) {
+// SubjectOf returns what the digest of a Run of action with inputs, and
+// for an adopt fromScope, on the target rec, rendered as res, covers.
+func SubjectOf(rec store.Record, res *render.Result, action string, inputs map[string]any, fromScope, policyDigest string) (Subject, error) {
 	info, ok := actionOf(res, action)
 	if !ok {
 		return Subject{}, errorf(CodeInvalidInput, ReasonUnknownAction, "%s has no action %s", res.Kind.Name(), action)
@@ -557,6 +564,7 @@ func SubjectOf(rec store.Record, res *render.Result, action string, inputs map[s
 		SchemaVersion:   res.Kind.APIVersion(),
 		SchemaDigest:    res.Kind.SchemaDigest,
 		PolicyDigest:    policyDigest,
+		FromScope:       fromScope,
 	}
 	for _, c := range res.Children {
 		if s.Composed == nil {
@@ -691,16 +699,20 @@ func newStatus(req Request, digest string, traits kinds.Traits, action string) (
 }
 
 // lifecycleStep returns the step of the lifecycle lc that action is,
-// LifecycleConverge or LifecycleDelete, or empty.
-func lifecycleStep(action string, lc kinds.Lifecycle) string {
-	if action == "" {
-		return ""
+// LifecycleConverge, LifecycleDelete or LifecycleAdopt, or empty. A step
+// the request names wins, as the action of an adopt may also be the
+// converge or the delete.
+func lifecycleStep(named, action string, lc kinds.Lifecycle) string {
+	if named != "" || action == "" {
+		return named
 	}
 	switch action {
 	case lc.Converge:
 		return LifecycleConverge
 	case lc.Delete:
 		return LifecycleDelete
+	case lc.Adopt:
+		return LifecycleAdopt
 	default:
 		return ""
 	}

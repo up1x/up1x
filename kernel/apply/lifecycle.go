@@ -376,7 +376,8 @@ type Settler struct {
 // Settle writes the outcome of the Run c into its target within tx. A
 // converge that succeeded records the generation it converged; one that
 // failed sets Ready=False. A delete that succeeded removes the object;
-// otherwise the object keeps its name, with a condition that says why. The
+// otherwise the object keeps its name, with a condition that says why. An
+// adopt that succeeded sets status.ownership to adopted. The
 // objects that refer to the target render again with its final outputs,
 // and get their converge when due: Settle returns those Runs.
 func (s *Settler) Settle(ctx context.Context, tx *store.Tx, c run.Created) ([]string, error) {
@@ -411,6 +412,17 @@ func (s *Settler) Settle(ctx context.Context, tx *store.Tx, c run.Created) ([]st
 			return nil, nil
 		}
 		settleDelete(&rec, c, now)
+		if _, err = tx.Update(ctx, rec, nil); err != nil {
+			return nil, fmt.Errorf("settle %s: %w", describe(rec.Object), err)
+		}
+		return nil, nil
+	case run.LifecycleAdopt:
+		if c.Status.Phase != kinds.PhaseSucceeded {
+			return nil, nil
+		}
+		status := cloneStatus(rec.Object.Status)
+		status[StatusOwnership] = string(object.Adopted)
+		rec.Object.Status = status
 		if _, err = tx.Update(ctx, rec, nil); err != nil {
 			return nil, fmt.Errorf("settle %s: %w", describe(rec.Object), err)
 		}

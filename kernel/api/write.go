@@ -148,6 +148,34 @@ func (s *Server) delete(ctx context.Context, c Caller, p DeleteParams) (*apply.R
 	return res, nil
 }
 
+// AdoptParams are the params of api/adopt.
+type AdoptParams struct {
+	Targets []render.ObjectRef `json:"targets,omitzero"`
+	// FromScope is the fencingScope of the Store whose marks the Runs take
+	// over; without targets, every object whose kind has an adopt is
+	// adopted.
+	FromScope   string `json:"fromScope,omitzero"`
+	NoSudoCache bool   `json:"noSudoCache,omitzero"`
+}
+
+func (s *Server) adopt(ctx context.Context, c Caller, p AdoptParams) (*apply.AdoptResult, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	in, err := s.installed()
+	if err != nil {
+		return nil, err
+	}
+	a := &apply.Applier{Store: s.Store, Catalog: in.Catalog, Project: in.Project, Policies: in.Policies, Now: s.Now}
+	res, err := a.Adopt(ctx, apply.AdoptRequest{
+		Targets: p.Targets, FromScope: p.FromScope, Principal: c.Principal, Surface: c.Surface, NoSudoCache: p.NoSudoCache,
+	})
+	if err != nil {
+		return nil, err
+	}
+	s.submit(false, res.Runs)
+	return res, nil
+}
+
 // submit hands the Runs that a call made to the Executor.
 func (s *Server) submit(dryRun bool, runs []string) {
 	if dryRun {

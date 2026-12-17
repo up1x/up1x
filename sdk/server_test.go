@@ -271,6 +271,25 @@ func TestCheckScope(t *testing.T) {
 	}
 }
 
+func TestAnAdoptFromAScopeTakesOverOnlyTheMarksOfThatScope(t *testing.T) {
+	for _, c := range []struct {
+		found, from string
+		ok          bool
+	}{
+		{"", "old", true},
+		{"new", "old", true},
+		{"old", "old", true},
+		{"other", "old", false},
+		{"other", "", true},
+	} {
+		err := CheckAdopt(c.found, &Request{FencingScope: "new", FromScope: c.from})
+		var e *Error
+		if c.ok && err != nil || !c.ok && (!errors.As(err, &e) || e.Code != CodeConflict) {
+			t.Errorf("CheckAdopt(%q) from %q = %v, want ok %v", c.found, c.from, err, c.ok)
+		}
+	}
+}
+
 func TestCancelBeforeInvokeCancelsTheAction(t *testing.T) {
 	s := newTestServer()
 	s.Action("Widget", "wait", func(ctx context.Context, _ *Request) (*Result, error) {

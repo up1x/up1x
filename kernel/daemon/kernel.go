@@ -27,6 +27,7 @@ import (
 	"github.com/up1x/up1x/kernel/secret"
 	"github.com/up1x/up1x/kernel/store"
 	"github.com/up1x/up1x/kernel/storeloc"
+	"github.com/up1x/up1x/kernel/tools"
 	"github.com/up1x/up1x/kernel/userconfig"
 )
 
@@ -38,6 +39,10 @@ const DefaultIdle = 10 * time.Minute
 const (
 	// MethodStatus returns a Status.
 	MethodStatus = "kernel/status"
+	// MethodToolProblems checks the tools of the installed Packages and
+	// returns a ToolProblems. Only up1x doctor asks: a check may run
+	// programs.
+	MethodToolProblems = "kernel/toolProblems"
 	// MethodShutdown asks the kernel to stop once no Run is Running.
 	MethodShutdown = "kernel/shutdown"
 )
@@ -60,6 +65,13 @@ type Status struct {
 	Service bool `json:"service,omitzero"`
 	// NotReady are the objects whose condition Ready is False.
 	NotReady []NotReady `json:"notReady,omitzero"`
+}
+
+// ToolProblems is the result of MethodToolProblems.
+type ToolProblems struct {
+	// Problems are the tools of installed Packages that fail their check,
+	// each with its Package.
+	Problems []string `json:"problems,omitzero"`
 }
 
 // NotReady is an object whose condition Ready is False, such as a Host
@@ -104,6 +116,7 @@ type Kernel struct {
 	invoker   *run.Invoker
 	executor  *run.Executor
 	secrets   *secret.Values
+	tools     *tools.Checker
 	owner     string
 	host      bool
 	installed atomic.Pointer[apply.Installed]
@@ -178,7 +191,11 @@ func Run(ctx context.Context, opts Options) (err error) {
 	if err != nil {
 		return err
 	}
-	k.ws = &apply.Workspace{Store: s, Config: folder, Dir: loc.Workspace, Entry: opts.Entry}
+	launcher := plugin.NewLauncher(plugin.LauncherOptions{
+		Wrapper: opts.Program, StateDir: filepath.Join(loc.Dir, "plugins"), Host: host, RunAs: runAs,
+	})
+	k.tools = tools.New(tools.Options{Path: host.Path, Home: host.Home, Command: launcher.Command})
+	k.ws = &apply.Workspace{Store: s, Config: folder, Dir: loc.Workspace, Entry: opts.Entry, Tools: k.tools}
 	in, err := k.ws.Installed(ctx)
 	project := ""
 	if nie, ok := errors.AsType[*apply.NotInstalledError](err); ok {
@@ -195,10 +212,8 @@ func Run(ctx context.Context, opts Options) (err error) {
 		project = in.Project.Name
 	}
 	k.plugins = plugin.NewManager(plugin.ManagerOptions{
-		Launcher: plugin.NewLauncher(plugin.LauncherOptions{
-			Wrapper: opts.Program, StateDir: filepath.Join(loc.Dir, "plugins"), Host: host, RunAs: runAs,
-		}),
-		Store: s, Kernel: opts.Version, Project: project, Lookup: k.lookup,
+		Launcher: launcher,
+		Store:    s, Kernel: opts.Version, Project: project, Lookup: k.lookup,
 		Handler: jsonrpc.HandlerFunc(func(ctx context.Context, method string, params jsontext.Value) (any, error) {
 			return k.invoker.Handle(ctx, method, params)
 		}),
@@ -209,7 +224,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 	k.invoker = run.NewInvoker(run.InvokerOptions{
 		Store: s, Plugins: k.plugins, Workspace: loc.Workspace, Secrets: secrets, Env: k.env,
 		OutsideRun: k.outputsChanged, Submit: func(name string) { k.executor.Submit(name) },
-		Privilege: k.privilege(cfg),
+		Privilege: k.privilege(cfg), Tools: k.tools,
 	})
 	k.ws.Validate = k.invoker.Validate
 	k.executor = run.NewExecutor(run.ExecutorOptions{
@@ -477,6 +492,8 @@ func (k *Kernel) handle(ctx context.Context, method string, _ jsontext.Value) (a
 			NotLoaded: k.notLoaded, LoginShell: k.host, ShortSecrets: short, NotReady: notReady,
 			Service: k.opts.Service,
 		}, nil
+	case MethodToolProblems:
+		return k.toolProblems(ctx)
 	case MethodShutdown:
 		k.mu.Lock()
 		k.draining = true
@@ -485,6 +502,25 @@ func (k *Kernel) handle(ctx context.Context, method string, _ jsontext.Value) (a
 	default:
 		return nil, jsonrpc.NewError(jsonrpc.CodeMethodNotFound, "", "method "+method+" not found")
 	}
+}
+
+// toolProblems checks the tools of the installed Packages.
+func (k *Kernel) toolProblems(ctx context.Context) (ToolProblems, error) {
+	var out ToolProblems
+	in := k.installed.Load()
+	if in == nil {
+		return out, nil
+	}
+	for _, p := range in.Packages {
+		problems, err := k.tools.Problems(ctx, p.Spec.Tools)
+		if err != nil {
+			return ToolProblems{}, err
+		}
+		for _, e := range problems {
+			out.Problems = append(out.Problems, "Package "+p.Name()+": "+e.Msg)
+		}
+	}
+	return out, nil
 }
 
 // halt makes the kernel stop at once.

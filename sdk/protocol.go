@@ -71,6 +71,7 @@ type invokeParams struct {
 	IdempotencyKey string            `json:"idempotencyKey"`
 	FencingToken   int64             `json:"fencingToken,omitzero"`
 	FencingScope   string            `json:"fencingScope,omitzero"`
+	FromScope      string            `json:"fromScope,omitzero"`
 	Deadline       string            `json:"deadline"`
 	Object         Object            `json:"object"`
 	Traits         Traits            `json:"traits"`

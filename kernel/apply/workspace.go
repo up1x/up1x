@@ -26,6 +26,7 @@ import (
 	"github.com/up1x/up1x/kernel/principal"
 	"github.com/up1x/up1x/kernel/render"
 	"github.com/up1x/up1x/kernel/store"
+	"github.com/up1x/up1x/kernel/tools"
 	"github.com/up1x/up1x/kernel/userconfig"
 	"github.com/up1x/up1x/kernel/value"
 	"github.com/up1x/up1x/kernel/workspace"
@@ -83,6 +84,9 @@ type Workspace struct {
 	// whether the objects of those kinds that an apply changes are valid,
 	// before anything is stored.
 	Validate ValidateFunc
+	// Tools checks the tools of the Packages for the install table; nil
+	// checks none.
+	Tools *tools.Checker
 }
 
 // Layer chooses the layer of an apply.
@@ -313,7 +317,7 @@ func (w *Workspace) Apply(ctx context.Context, req WorkspaceRequest) (*Workspace
 		if req.Principal.IsAgent() {
 			return nil, agentCannotTrust()
 		}
-		table, err := l.table(changes)
+		table, err := l.table(ctx, changes, w.Tools)
 		if err != nil {
 			return nil, err
 		}
@@ -362,7 +366,7 @@ func (w *Workspace) Trust(ctx context.Context, p principal.Principal) (*TrustRes
 	}
 	defer func() { _ = l.root.Close() }()
 	changes := lock.Diff(l.cur, l.lock)
-	table, err := l.table(changes)
+	table, err := l.table(ctx, changes, w.Tools)
 	if err != nil {
 		return nil, err
 	}

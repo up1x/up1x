@@ -168,14 +168,14 @@ func Run(ctx context.Context, env *Env) int {
 
 func run(ctx context.Context, env *Env) error {
 	if len(env.Args) == 0 {
-		return usage("usage: up1x <command> [flags]; commands: apply, get, delete, run, logs, approve, cancel, trust, secret, kernel, doctor")
+		return usage("usage: up1x <command> [flags]; commands: apply, get, delete, adopt, run, logs, approve, cancel, trust, secret, kernel, doctor")
 	}
 	cmd, args := env.Args[0], env.Args[1:]
 	if cmd == "kernel" {
 		return daemon.Command(ctx, args, env.Version, env.Keyring, env.Stdout, env.Stderr)
 	}
 	commands := map[string]func(context.Context, *session, *flags) error{
-		"apply": cmdApply, "get": cmdGet, "delete": cmdDelete, "run": cmdRun, "logs": cmdLogs,
+		"apply": cmdApply, "get": cmdGet, "delete": cmdDelete, "adopt": cmdAdopt, "run": cmdRun, "logs": cmdLogs,
 		"approve": cmdApprove, "cancel": cmdCancel, "trust": cmdTrust, "doctor": cmdDoctor,
 		"secret": cmdSecret,
 	}

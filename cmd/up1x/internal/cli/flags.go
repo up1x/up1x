@@ -24,6 +24,9 @@ type flags struct {
 	dashed    bool
 	fromStart bool
 
+	// adopt
+	fromScope string
+
 	// approve
 	reject  bool
 	applyID string
@@ -85,6 +88,10 @@ var commandFlags = map[string]flagSpec{
 		},
 	},
 	"delete": {bools: map[string]func(*flags){"dry-run": func(f *flags) { f.dryRun = true }}},
+	"adopt": {
+		bools:  map[string]func(*flags){"no-sudo-cache": func(f *flags) { f.noSudoCache = true }},
+		values: map[string]func(*flags, string) error{"from-scope": func(f *flags, v string) error { f.fromScope = v; return nil }},
+	},
 	"run": {
 		bools: map[string]func(*flags){
 			"dry-run": func(f *flags) { f.dryRun = true }, "no-sudo-cache": func(f *flags) { f.noSudoCache = true },

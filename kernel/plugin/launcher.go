@@ -11,6 +11,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"slices"
+	"strings"
 	"syscall"
 	"time"
 
@@ -177,6 +178,50 @@ func (l *Launcher) Start(ctx context.Context, p Program) (*Process, error) {
 	}
 	proc.Forwarded, proc.Tmp = forwarded, tmp
 	return proc, nil
+}
+
+// Command returns the command that runs the program path with args and
+// env as a program that does not keep root, such as a tool of a Package
+// that prints its version, and what to call once it has run. Elsewhere
+// than in a kernel that runs as root, path runs itself. In a kernel that
+// runs as root, it runs through the wrapper as the runAs user, with
+// no_new_privs on Linux and a HOME and TMPDIR of its own, which done
+// removes; a runAs user that cannot be used, or cannot reach path, is an
+// error, and nothing runs as root.
+func (l *Launcher) Command(ctx context.Context, path string, args, env []string) (cmd *exec.Cmd, done func(), err error) {
+	if l.opts.RunAs == "" {
+		if os.Geteuid() == 0 {
+			return nil, nil, errors.New("the kernel runs as root without a runAs user, and runs nothing as root for it")
+		}
+		cmd = exec.CommandContext(ctx, path, args...) //nolint:gosec // a tool of a Package, without a shell
+		cmd.Env = env
+		return cmd, func() {}, nil
+	}
+	if l.opts.Wrapper == "" {
+		return nil, nil, errors.New("the kernel runs as root and has no wrapper to drop root with")
+	}
+	c, err := LookupRunAs(l.opts.RunAs)
+	if err == nil {
+		err = checkReachable(path, "program", c)
+	}
+	if err != nil {
+		return nil, nil, fmt.Errorf("run it as runAs %s: %w", l.opts.RunAs, err)
+	}
+	dir, err := dropDir(c)
+	if err != nil {
+		return nil, nil, fmt.Errorf("run it as runAs %s: %w", l.opts.RunAs, err)
+	}
+	wargs := []string{WrapperCommand}
+	if noNewPrivsSupported {
+		wargs = append(wargs, "-no-new-privs")
+	}
+	wargs = append(append(wargs, "-run-as", c.arg(), "--", path), args...)
+	cmd = exec.CommandContext(ctx, l.opts.Wrapper, wargs...) //nolint:gosec // the up1x program as the wrapper
+	cmd.Env = slices.DeleteFunc(slices.Clone(env), func(kv string) bool {
+		return strings.HasPrefix(kv, "HOME=") || strings.HasPrefix(kv, "TMPDIR=")
+	})
+	cmd.Env = append(cmd.Env, "HOME="+filepath.Join(dir, "home"), "TMPDIR="+filepath.Join(dir, "tmp"))
+	return cmd, func() { _ = os.RemoveAll(dir) }, nil
 }
 
 // checkRoot checks, in a kernel that runs as root, that p may be started,

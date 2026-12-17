@@ -71,6 +71,7 @@ English text. While `dev.officialSources` is set, every command warns
 | `up1x apply [--dry-run] [--save-only] [--prune=false] [--retry-prune] [--layer <l> \| --no-layer] [--locked] [--force]` | `api/applyWorkspace`. `UP1X_LAYER` stands for `--layer`; `--layer` is given at most once. |
 | `up1x get <kind>[/<name>] [-o json\|yaml]` | `api/get` or `api/list`. |
 | `up1x delete <kind>/<name> [--dry-run]` | `api/delete`. |
+| `up1x adopt <kind>/<name>... [--from-scope <fencingScope>] [--no-sudo-cache]` | `api/adopt` ([`runs.md`](runs.md#adopting)): one Run of the adopt per object, each waited for. `--from-scope` without objects adopts every object whose kind has an adopt, and prints each object it skips. |
 | `up1x run retry <run> [--from-start] [--no-sudo-cache]` | `api/run` with `retryOf` ([`runs.md`](runs.md#retrying-a-run)): a new Run of the action and inputs of a Run that ended other than Succeeded. A Run of an orchestrator is redriven, reusing the steps that succeeded; `--from-start` runs every step. |
 | `up1x run <kind>/<name> [<action>] [--with k=v]... [--inputs file] [--dry-run] [-- args...]` | `api/run`. Without an action, the `defaultAction` of the kind. The arguments after `--` go to the input that `x-up1x-args` marks. |
 | `up1x logs <run>` | Prints the log of the Run, following it until it ends. |

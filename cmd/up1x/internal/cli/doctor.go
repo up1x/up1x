@@ -71,23 +71,16 @@ func cmdDoctor(ctx context.Context, s *session, f *flags) error {
 		ok("no kernel runs; the next command starts one")
 	default:
 		st := c.Status
+		var tp daemon.ToolProblems
+		toolErr := c.Call(ctx, daemon.MethodToolProblems, nil, &tp)
 		_ = c.Close()
 		ok("kernel %s runs (pid %d)", st.Version, st.PID)
-		if st.Version != s.env.Version {
-			warn("the kernel is version %s and this up1x %s; the next command replaces it", st.Version, s.env.Version)
+		statusWarnings(s, st, warn)
+		if toolErr != nil {
+			warn("the tools of the Packages could not be checked: %v", toolErr)
 		}
-		if st.NotLoaded != "" {
-			warn("the kernel has nothing installed: %s", st.NotLoaded)
-		}
-		if !st.LoginShell {
-			warn("the kernel could not read the PATH of your login shell; plugins get its own PATH")
-		}
-		for _, o := range st.NotReady {
-			warn("%s is not Ready (%s): %s", sudoers.Printable(o.Object), sudoers.Printable(o.Reason), sudoers.Printable(o.Message))
-		}
-		if len(st.ShortSecrets) > 0 {
-			warn("these values of Secrets are shorter than %d characters, so they are masked only where a whole string or line is the value: %s",
-				secret.MinMaskLength, strings.Join(st.ShortSecrets, ", "))
+		for _, m := range tp.Problems {
+			warn("%s", sudoers.Printable(m))
 		}
 	}
 	for _, w := range caretZero(s.entry) {
@@ -100,6 +93,26 @@ func cmdDoctor(ctx context.Context, s *session, f *flags) error {
 		return &exitError{code: ExitFailed}
 	}
 	return nil
+}
+
+// statusWarnings warns of what the status st of the running kernel says.
+func statusWarnings(s *session, st daemon.Status, warn func(string, ...any)) {
+	if st.Version != s.env.Version {
+		warn("the kernel is version %s and this up1x %s; the next command replaces it", st.Version, s.env.Version)
+	}
+	if st.NotLoaded != "" {
+		warn("the kernel has nothing installed: %s", st.NotLoaded)
+	}
+	if !st.LoginShell {
+		warn("the kernel could not read the PATH of your login shell; plugins get its own PATH")
+	}
+	for _, o := range st.NotReady {
+		warn("%s is not Ready (%s): %s", sudoers.Printable(o.Object), sudoers.Printable(o.Reason), sudoers.Printable(o.Message))
+	}
+	if len(st.ShortSecrets) > 0 {
+		warn("these values of Secrets are shorter than %d characters, so they are masked only where a whole string or line is the value: %s",
+			secret.MinMaskLength, strings.Join(st.ShortSecrets, ", "))
+	}
 }
 
 // rootWarning warns that up1x runs as root, and names the user that

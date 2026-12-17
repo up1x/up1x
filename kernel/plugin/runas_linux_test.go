@@ -11,7 +11,9 @@ import (
 	"testing"
 
 	"github.com/up1x/up1x/kernel/internal/kerneltest"
+	"github.com/up1x/up1x/kernel/kinds"
 	"github.com/up1x/up1x/kernel/plugin"
+	"github.com/up1x/up1x/kernel/tools"
 )
 
 // The tests here need a kernel that runs as root, so they run only in the
@@ -513,5 +515,64 @@ func TestRootKernelKeepsTheFoldersOfTheRootInstanceToRoot(t *testing.T) {
 				t.Errorf("the instance made %v where the link points", entries)
 			}
 		})
+	}
+}
+
+func TestRootKernelRunsToolsAsRunAsOrNotAtAll(t *testing.T) {
+	if os.Getuid() != 0 || os.Getenv("UP1X_TEST_ROOT") == "" {
+		t.Skip("needs root in the container of make test-root")
+	}
+	dir := t.TempDir()
+	for d := dir; d != "/tmp" && d != "/"; d = filepath.Dir(d) {
+		if err := os.Chmod(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	marker := filepath.Join(dir, "ran")
+	// The tool prints the user it runs as as its version, and leaves a
+	// mark whenever it runs.
+	script := "#!/bin/sh\ntouch " + marker + " 2>/dev/null\necho \"id $(/usr/bin/id -u).0.0\"\n"
+	for name, mode := range map[string]os.FileMode{"whoami": 0o755, "closed": 0o700} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(script), mode); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(filepath.Join(dir, name), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(runAs string, tool kinds.Tool) *tools.Error {
+		l := plugin.NewLauncher(plugin.LauncherOptions{Wrapper: kerneltest.Self(), StateDir: t.TempDir(), RunAs: runAs})
+		c := tools.New(tools.Options{Path: dir, Home: "/root", Command: l.Command})
+		ps, err := c.Problems(t.Context(), []kinds.Tool{tool})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(ps) == 0 {
+			return nil
+		}
+		return ps[0]
+	}
+	if p := check("nobody", kinds.Tool{Name: "whoami", Version: "=65534"}); p != nil {
+		t.Fatalf("whoami as nobody = %+v, want it to run as 65534", p)
+	}
+	_ = os.Remove(marker)
+	for name, tc := range map[string]struct {
+		runAs string
+		tool  kinds.Tool
+		want  string
+	}{
+		"closed to runAs":    {"nobody", kinds.Tool{Name: "closed", Version: ">=0"}, "closed to user nobody"},
+		"runAs that is none": {"no-such-user-up1x", kinds.Tool{Name: "whoami", Version: ">=0"}, "runAs user no-such-user-up1x"},
+		"runAs that is root": {"root", kinds.Tool{Name: "whoami", Version: ">=0"}, "which drops nothing"},
+		"no runAs at all":    {"", kinds.Tool{Name: "whoami", Version: ">=0"}, "without a runAs user"},
+	} {
+		p := check(tc.runAs, tc.tool)
+		if p == nil || p.Reason != tools.ReasonVersionMismatch || !strings.Contains(p.Msg, tc.want) {
+			t.Errorf("%s: problem = %+v, want %s saying %q", name, p, tools.ReasonVersionMismatch, tc.want)
+		}
+		if _, err := os.Stat(marker); err == nil {
+			t.Errorf("%s: the tool ran", name)
+			_ = os.Remove(marker)
+		}
 	}
 }

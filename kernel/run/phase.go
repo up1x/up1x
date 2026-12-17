@@ -193,6 +193,7 @@ func Transition(s State, e Event, lifecycle string) (Outcome, error) {
 const (
 	LifecycleConverge = "converge"
 	LifecycleDelete   = "delete"
+	LifecycleAdopt    = "adopt"
 )
 
 func to(p kinds.Phase, reason string) Outcome {

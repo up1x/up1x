@@ -27,7 +27,8 @@ agent that drops them is not caught, but an honest one gets the defaults
 of agents. Principal and
 surface come from the connection for every later call, never from params.
 A second `api/hello` is refused. Before it, only the methods of the kernel
-process (`kernel/status`, `kernel/shutdown`) are answered.
+process (`kernel/status`, `kernel/toolProblems`, `kernel/shutdown`) are
+answered.
 
 A W3C `traceparent` in `params._meta` is kept with every Run the call
 makes, in `spec.traceparent`, in its audit entries, and in the messages
@@ -76,6 +77,7 @@ list. The watch ends when the connection does.
 | `api/apply` | `objects`, `fieldManager`, `force`, `dryRun`, `saveOnly` | the diff of the apply ([`apply.md`](apply.md)) |
 | `api/applyWorkspace` | `layer`, `noLayer`, `locked`, `confirm`, `force`, `dryRun`, `saveOnly`, `noPrune`, `retryPrune` | the result of applying the workspace files, which the kernel reads itself |
 | `api/delete` | `targets`, `dryRun` | the diff, with the Runs that delete |
+| `api/adopt` | `targets`, `fromScope`, `noSudoCache` | `runs`, one Run of the adopt per object, and `skipped`, each `{target, message}` ([`runs.md`](runs.md#adopting)) |
 | `api/run` | `target`, `action`, `inputs`, `dryRun`, `idempotencyKey`, `noSudoCache`, `args`; or `retryOf`, `fromStart`, `noSudoCache` | `run`, and `existing` when the key named a Run already there |
 | `api/answer` | `input`, `value` or `reject`, `resourceVersion` | the Input |
 | `api/cancel` | `run` | the Run |

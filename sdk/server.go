@@ -37,10 +37,14 @@ type Request struct {
 	// lease on its target.
 	FencingToken int64
 	FencingScope string
-	Deadline     time.Time
-	Object       Object
-	Traits       Traits
-	Inputs       map[string]any
+	// FromScope, for a Run of the adopt of the lifecycle that up1x adopt
+	// --from-scope made, is the fencingScope whose marks it takes over;
+	// CheckAdopt reads it. Empty takes over the mark of any Store.
+	FromScope string
+	Deadline  time.Time
+	Object    Object
+	Traits    Traits
+	Inputs    map[string]any
 	// Answers are the answers to the Inputs the action asked for with
 	// RequestInput, by Input name: the text, the option chosen, or for a
 	// secret Input a reference {secret, key} to resolve with
@@ -345,7 +349,7 @@ func (s *Server) invoke(ctx context.Context, params jsontext.Value, dryRun bool)
 	}()
 	r := &Request{
 		Run: p.Run, Action: p.Action, Attempt: p.Attempt, IdempotencyKey: p.IdempotencyKey,
-		FencingToken: p.FencingToken, FencingScope: p.FencingScope, Deadline: deadline,
+		FencingToken: p.FencingToken, FencingScope: p.FencingScope, FromScope: p.FromScope, Deadline: deadline,
 		Object: p.Object, Traits: p.Traits, Inputs: p.Inputs, Answers: p.Answers, Checkpoint: p.Checkpoint, ApprovedPlan: p.ApprovedPlan, Workspace: p.Workspace, Dirs: p.Dirs, Privilege: p.Privilege,
 		token: p.RunToken, conn: conn,
 	}

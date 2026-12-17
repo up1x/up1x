@@ -86,9 +86,38 @@
     },
     "tools": {
       "type": "array",
-      "description": "Programs that must be on PATH, each optionally written <name>@<requirement>. They are checked, never installed.",
+      "description": "Programs that must be on PATH, each written <name>, <name>@<requirement>, or {name, version, versionArgs}. They are checked, never installed.",
       "items": {
-        "type": "string"
+        "oneOf": [
+          {
+            "type": "string",
+            "minLength": 1
+          },
+          {
+            "type": "object",
+            "required": ["name"],
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "description": "The name of the program on PATH."
+              },
+              "version": {
+                "type": "string",
+                "minLength": 1,
+                "description": "A version requirement in Cargo syntax."
+              },
+              "versionArgs": {
+                "type": "array",
+                "minItems": 1,
+                "description": "The arguments the program prints its version with; [--version] by default.",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        ]
       }
     },
     "definitions": {

@@ -104,9 +104,7 @@ func (in *installer) pkg(p *packages.Package) bool {
 		return false
 	}
 	in.names[name] = p
-	if len(p.Spec.Tools) > 0 {
-		in.errs.Add(p.Manifest.Position("/spec/tools"), "tools is not supported yet")
-	}
+	in.tools(p)
 	official := false
 	var own []*Kind
 	for i := range p.Definitions {
@@ -127,6 +125,23 @@ func (in *installer) pkg(p *packages.Package) bool {
 		in.warns.Add(p.Manifest.Position("/metadata/name"), fmt.Sprintf("Package %q uses a group reserved for up1x from the official source %s: development mode for the official plugins", name, p.Dir))
 	}
 	return true
+}
+
+// tools checks the names and version requirements of the tools of p.
+func (in *installer) tools(p *packages.Package) {
+	for i, t := range p.Spec.Tools {
+		pos := p.Manifest.Position(fmt.Sprintf("/spec/tools/%d", i))
+		if t.Name == "" || strings.ContainsAny(t.Name, "/@") {
+			in.errs.Add(pos, fmt.Sprintf("tool %q: a tool is the name of a program on PATH, without / or @", t.Name))
+			continue
+		}
+		if t.Version == "" {
+			continue
+		}
+		if _, err := semver.ParseReq(t.Version); err != nil {
+			in.errs.Add(pos, fmt.Sprintf("tool %s: %v", t.Name, err))
+		}
+	}
 }
 
 // definition checks the Definition m of the Package p. It returns its kind,

@@ -96,17 +96,21 @@ type Info struct {
 
 // InvokeParams are the params of action/invoke and action/dryRun.
 type InvokeParams struct {
-	RunToken       string         `json:"runToken"`
-	Run            string         `json:"run"`
-	Action         string         `json:"action"`
-	Attempt        int            `json:"attempt"`
-	IdempotencyKey string         `json:"idempotencyKey"`
-	FencingToken   int64          `json:"fencingToken,omitzero"`
-	FencingScope   string         `json:"fencingScope,omitzero"`
-	Deadline       string         `json:"deadline"`
-	Object         object.Object  `json:"object"`
-	Traits         kinds.Traits   `json:"traits"`
-	Inputs         map[string]any `json:"inputs"`
+	RunToken       string `json:"runToken"`
+	Run            string `json:"run"`
+	Action         string `json:"action"`
+	Attempt        int    `json:"attempt"`
+	IdempotencyKey string `json:"idempotencyKey"`
+	FencingToken   int64  `json:"fencingToken,omitzero"`
+	FencingScope   string `json:"fencingScope,omitzero"`
+	// FromScope, for a Run of the adopt of the lifecycle, is the
+	// fencingScope of the Store whose mark the plugin may take over;
+	// empty means the mark of any Store.
+	FromScope string         `json:"fromScope,omitzero"`
+	Deadline  string         `json:"deadline"`
+	Object    object.Object  `json:"object"`
+	Traits    kinds.Traits   `json:"traits"`
+	Inputs    map[string]any `json:"inputs"`
 	// Answers are the answers to the Inputs the action asked for with
 	// input/request, by Input name: the text, the option chosen, or for a
 	// secret Input a reference {secret, key} to resolve.
