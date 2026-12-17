@@ -1,0 +1,672 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/up1x/up1x/sdk"
+)
+
+// fakeDocker holds networks, volumes and containers, by "what/name", and
+// answers the commands of the docker program that the plugin runs.
+type fakeDocker struct {
+	res    map[string]*resource
+	images map[string]string
+	calls  []string
+	ids    int
+	builds int
+}
+
+func newFake() *fakeDocker {
+	return &fakeDocker{res: map[string]*resource{}, images: map[string]string{}}
+}
+
+func (f *fakeDocker) run(_ context.Context, args ...string) ([]byte, error) {
+	f.calls = append(f.calls, strings.Join(args, " "))
+	what, verb := args[0], args[1]
+	switch verb {
+	case "ls":
+		value := strings.TrimPrefix(args[2], "--filter=name=")
+		var out []string
+		for key, r := range f.res {
+			if strings.HasPrefix(key, what+"/") && strings.Contains(r.Name, value) {
+				out = append(out, r.Name)
+			}
+		}
+		return []byte(strings.Join(out, "\n") + "\n"), nil
+	case "inspect":
+		if what == "image" {
+			id, ok := f.images[args[len(args)-1]]
+			if !ok {
+				return nil, errors.New("no such image")
+			}
+			return []byte(id + "\n"), nil
+		}
+		r := f.get(what, args[len(args)-1])
+		if r == nil {
+			return nil, errors.New("no such object")
+		}
+		return json.Marshal([]resource{*r})
+	case "create", "run":
+		return f.create(what, args[2:])
+	case "rm":
+		r := f.get(what, args[len(args)-1])
+		if r == nil {
+			return nil, errors.New("no such object")
+		}
+		delete(f.res, what+"/"+r.Name)
+		return nil, nil
+	case "pull":
+		f.images[args[len(args)-1]] = "sha256:pulled"
+		return nil, nil
+	case "build":
+		for _, a := range args {
+			if tag, ok := strings.CutPrefix(a, "--tag="); ok {
+				f.builds++
+				f.images[tag] = fmt.Sprintf("sha256:built%d", f.builds)
+			}
+		}
+		return nil, nil
+	case "start":
+		f.get(what, args[len(args)-1]).State.Running = true
+		return nil, nil
+	}
+	return nil, nil
+}
+
+func (f *fakeDocker) get(what, nameOrID string) *resource {
+	for key, r := range f.res {
+		if strings.HasPrefix(key, what+"/") && (r.Name == nameOrID || r.ID == nameOrID) {
+			return r
+		}
+	}
+	return nil
+}
+
+func (f *fakeDocker) create(what string, args []string) ([]byte, error) {
+	f.ids++
+	r := &resource{ID: fmt.Sprintf("id%d", f.ids), Labels: map[string]string{}, Options: map[string]string{}}
+	for i, a := range args {
+		k, v, _ := strings.Cut(a, "=")
+		switch k {
+		case "--driver":
+			r.Driver = v
+		case "--internal":
+			r.Internal = true
+		case "--label":
+			lk, lv, _ := strings.Cut(v, "=")
+			r.Labels[lk] = lv
+		case "--opt":
+			ok, ov, _ := strings.Cut(v, "=")
+			r.Options[ok] = ov
+		case "--name":
+			r.Name = v
+		case "--restart":
+			r.HostConfig.RestartPolicy.Name = v
+		case "--":
+			if r.Name == "" {
+				r.Name = args[i+1]
+			}
+		}
+		if k == "--" {
+			break
+		}
+	}
+	if what == "container" {
+		r.Config.Labels, r.Labels = r.Labels, nil
+		r.State.Running = true
+	}
+	if f.get(what, r.Name) != nil {
+		return nil, errors.New("name in use")
+	}
+	f.res[what+"/"+r.Name] = r
+	return []byte(r.ID + "\n"), nil
+}
+
+// add adds a resource made outside the plugin, marked with scope unless it
+// is empty.
+func (f *fakeDocker) add(what, name, scope string) *resource {
+	r := &resource{ID: "outside-" + name, Name: name, Driver: "local", Labels: map[string]string{}}
+	if scope != "" {
+		r.Labels[scopeLabel] = scope
+	}
+	if what == "container" {
+		r.Config.Labels, r.Labels = r.Labels, nil
+	}
+	f.res[what+"/"+name] = r
+	return r
+}
+
+func (f *fakeDocker) called(prefix string) bool {
+	return slices.ContainsFunc(f.calls, func(c string) bool { return strings.HasPrefix(c, prefix) })
+}
+
+const scope = "store-a"
+
+func request(kind, name string, spec map[string]any) *sdk.Request {
+	return &sdk.Request{
+		FencingScope: scope, FencingToken: 1,
+		Object: sdk.Object{APIVersion: apiVersion, Kind: kind, Metadata: map[string]any{"name": name}, Spec: spec},
+	}
+}
+
+// objects stands in for the kernel that gives the objects a Service refers
+// to.
+func objects(objs ...sdk.Object) getFunc {
+	return func(_ context.Context, ref sdk.ObjectRef) (sdk.Object, error) {
+		for _, o := range objs {
+			if o.Kind == ref.Kind && o.Name() == ref.Name {
+				return o, nil
+			}
+		}
+		return sdk.Object{}, &sdk.Error{Code: sdk.CodeNotFound, Message: "not found"}
+	}
+}
+
+func reasonOf(err error) string {
+	if e, ok := errors.AsType[*sdk.Error](err); ok {
+		return e.Reason
+	}
+	return ""
+}
+
+func TestAVolumeThatAnotherStoreMarkedIsAConflictOnConverge(t *testing.T) {
+	t.Parallel()
+	f := newFake()
+	f.add("volume", "data", "store-b")
+	p := &plugin{docker: f.run}
+	_, err := p.volumeApply(t.Context(), request("Volume", "data", map[string]any{"driver": "local"}))
+	if e, ok := errors.AsType[*sdk.Error](err); !ok || e.Code != sdk.CodeConflict || e.Reason != "ScopeConflict" {
+		t.Fatalf("converge = %v, want a Conflict ScopeConflict", err)
+	}
+	if f.called("volume rm") || f.called("volume create") {
+		t.Errorf("calls = %v, want the volume left alone", f.calls)
+	}
+}
+
+func TestAVolumeMadeOutsideUp1xIsAConflictOnConvergeAndRemove(t *testing.T) {
+	t.Parallel()
+	f := newFake()
+	f.add("volume", "data", "")
+	p := &plugin{docker: f.run}
+	r := request("Volume", "data", map[string]any{"driver": "local"})
+	if _, err := p.volumeApply(t.Context(), r); reasonOf(err) != "NotCreatedByUp1x" {
+		t.Errorf("converge = %v, want NotCreatedByUp1x", err)
+	}
+	if _, err := p.volumeRemove(t.Context(), r); reasonOf(err) != "NotCreatedByUp1x" {
+		t.Errorf("remove = %v, want NotCreatedByUp1x", err)
+	}
+	if f.called("volume rm") {
+		t.Errorf("calls = %v, want no volume rm", f.calls)
+	}
+}
+
+func TestAVolumeIsCreatedOnceAndNeverCreatedAgain(t *testing.T) {
+	t.Parallel()
+	f := newFake()
+	p := &plugin{docker: f.run}
+	spec := map[string]any{"name": "shop_data", "driver": "local", "labels": map[string]any{"team": "a"}}
+	res, err := p.volumeApply(t.Context(), request("Volume", "data", spec))
+	if err != nil || res.Outputs["name"] != "shop_data" {
+		t.Fatalf("converge = %v %v, want shop_data", res, err)
+	}
+	v := f.get("volume", "shop_data")
+	if v.Labels[scopeLabel] != scope || v.Labels["team"] != "a" {
+		t.Errorf("labels = %v, want the mark and team", v.Labels)
+	}
+	if _, err := p.volumeApply(t.Context(), request("Volume", "data", spec)); err != nil {
+		t.Errorf("converge again = %v", err)
+	}
+	spec["labels"] = map[string]any{"team": "b"}
+	if _, err := p.volumeApply(t.Context(), request("Volume", "data", spec)); reasonOf(err) != "VolumeChanged" {
+		t.Errorf("converge of a changed volume = %v, want VolumeChanged", err)
+	}
+	if f.called("volume rm") {
+		t.Errorf("calls = %v, want no volume rm", f.calls)
+	}
+}
+
+func TestANetworkWhoseSpecChangedIsCreatedAgain(t *testing.T) {
+	t.Parallel()
+	f := newFake()
+	p := &plugin{docker: f.run}
+	spec := map[string]any{"driver": "bridge", "internal": false}
+	if _, err := p.networkApply(t.Context(), request("Network", "net", spec)); err != nil {
+		t.Fatal(err)
+	}
+	spec["internal"] = true
+	if _, err := p.networkApply(t.Context(), request("Network", "net", spec)); err != nil {
+		t.Fatal(err)
+	}
+	if n := f.get("network", "net"); !n.Internal || !f.called("network rm -- net") {
+		t.Errorf("network = %+v after %v, want it created again internal", n, f.calls)
+	}
+}
+
+func TestAdoptMovesTheMarkOfANetworkAndAContainer(t *testing.T) {
+	t.Parallel()
+	f := newFake()
+	f.add("network", "net", "store-b").Driver = "bridge"
+	f.add("container", "web", "store-b")
+	p := &plugin{docker: f.run}
+	net := request("Network", "net", map[string]any{"driver": "bridge"})
+	net.FromScope = "store-c"
+	if _, err := p.networkAdopt(t.Context(), net); reasonOf(err) != "ScopeConflict" {
+		t.Errorf("adopt from store-c of a network of store-b = %v, want ScopeConflict", err)
+	}
+	net.FromScope = "store-b"
+	if _, err := p.networkAdopt(t.Context(), net); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.get("network", "net").Labels[scopeLabel]; got != scope {
+		t.Errorf("mark of the network = %q, want %q", got, scope)
+	}
+	svc := request("Service", "web", map[string]any{"backend": "docker", "image": "busybox"})
+	if _, err := p.ensureService(t.Context(), svc, objects(), true); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.get("container", "web").labels()[scopeLabel]; got != scope {
+		t.Errorf("mark of the container = %q, want %q", got, scope)
+	}
+}
+
+func TestRemovingAServiceNeverRemovesItsVolumes(t *testing.T) {
+	t.Parallel()
+	f := newFake()
+	p := &plugin{docker: f.run}
+	vol := request("Volume", "data", map[string]any{"name": "shop_data", "driver": "local"})
+	if _, err := p.volumeApply(t.Context(), vol); err != nil {
+		t.Fatal(err)
+	}
+	svc := request("Service", "db", map[string]any{
+		"backend": "docker", "image": "mariadb",
+		"volumes": []any{map[string]any{"volume": "volume/data", "path": "/var/lib/mysql"}},
+	})
+	if _, err := p.ensureService(t.Context(), svc, objects(vol.Object), false); err != nil {
+		t.Fatal(err)
+	}
+	if !f.called("container run --detach --name=db") || !slices.ContainsFunc(f.calls, func(c string) bool {
+		return strings.Contains(c, "--mount=type=volume,source=shop_data,target=/var/lib/mysql ")
+	}) {
+		t.Fatalf("calls = %v, want the volume shop_data mounted", f.calls)
+	}
+	if _, err := p.serviceRemove(t.Context(), svc); err != nil {
+		t.Fatal(err)
+	}
+	if f.get("container", "db") != nil || f.get("volume", "shop_data") == nil {
+		t.Errorf("after remove: container %v, volume %v; want only the container gone", f.get("container", "db"), f.get("volume", "shop_data"))
+	}
+	for _, c := range f.calls {
+		if strings.Contains(c, "--volumes") || strings.HasPrefix(c, "volume rm") {
+			t.Errorf("call %q removes volumes", c)
+		}
+	}
+}
+
+func TestAServiceRunsItsContainerAgainOnlyWhenItsSpecChanged(t *testing.T) {
+	t.Parallel()
+	f := newFake()
+	p := &plugin{docker: f.run}
+	spec := map[string]any{"backend": "docker", "image": "busybox", "command": []any{"sleep", "60"}, "restart": "never"}
+	first, err := p.ensureService(t.Context(), request("Service", "web", spec), objects(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.get("container", "web").State.Running = false
+	again, err := p.ensureService(t.Context(), request("Service", "web", spec), objects(), false)
+	if err != nil || again.Outputs["container"] != first.Outputs["container"] || !f.called("container start") {
+		t.Fatalf("converge of a stopped container = %v %v, want it started again, %v", again, err, f.calls)
+	}
+	spec["command"] = []any{"sleep", "120"}
+	changed, err := p.ensureService(t.Context(), request("Service", "web", spec), objects(), false)
+	if err != nil || changed.Outputs["container"] == first.Outputs["container"] {
+		t.Fatalf("converge of a changed spec = %v %v, want a new container", changed, err)
+	}
+	if changed.Outputs["host"] != "web" {
+		t.Errorf("outputs = %v, want host web", changed.Outputs)
+	}
+}
+
+func TestAContainerMadeOutsideUp1xIsNeverReplaced(t *testing.T) {
+	t.Parallel()
+	f := newFake()
+	f.add("container", "web", "")
+	p := &plugin{docker: f.run}
+	svc := request("Service", "web", map[string]any{"backend": "docker", "image": "busybox"})
+	if _, err := p.ensureService(t.Context(), svc, objects(), false); reasonOf(err) != "NotCreatedByUp1x" {
+		t.Errorf("converge = %v, want NotCreatedByUp1x", err)
+	}
+	if _, err := p.ensureService(t.Context(), svc, objects(), true); reasonOf(err) != "NotCreatedByUp1x" {
+		t.Errorf("adopt = %v, want NotCreatedByUp1x", err)
+	}
+	if _, err := p.serviceRemove(t.Context(), svc); reasonOf(err) != "NotCreatedByUp1x" {
+		t.Errorf("remove = %v, want NotCreatedByUp1x", err)
+	}
+	if f.called("container rm") || f.called("container run") {
+		t.Errorf("calls = %v, want the container left alone", f.calls)
+	}
+}
+
+func TestANetworkMadeOutsideUp1xIsNeverAdopted(t *testing.T) {
+	t.Parallel()
+	f := newFake()
+	f.add("network", "net", "")
+	p := &plugin{docker: f.run}
+	if _, err := p.networkAdopt(t.Context(), request("Network", "net", map[string]any{"driver": "bridge"})); reasonOf(err) != "NotCreatedByUp1x" {
+		t.Errorf("adopt = %v, want NotCreatedByUp1x", err)
+	}
+	if f.called("network rm") || f.called("network create") {
+		t.Errorf("calls = %v, want the network left alone", f.calls)
+	}
+}
+
+func TestAContainerWhoseNameHoldsThatOfTheServiceIsLeftAlone(t *testing.T) {
+	t.Parallel()
+	f := newFake()
+	f.add("container", "web2", "")
+	p := &plugin{docker: f.run}
+	svc := request("Service", "web", map[string]any{"backend": "docker", "image": "busybox"})
+	if _, err := p.ensureService(t.Context(), svc, objects(), false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.serviceRemove(t.Context(), svc); err != nil {
+		t.Fatal(err)
+	}
+	if f.get("container", "web2") == nil || f.called("container rm --force -- outside-web2") {
+		t.Errorf("calls = %v, want web2 left alone", f.calls)
+	}
+	if !f.called("container run --detach --name=web ") {
+		t.Errorf("calls = %v, want web run", f.calls)
+	}
+}
+
+func TestTwoObjectsNeverShareAVolume(t *testing.T) {
+	t.Parallel()
+	f := newFake()
+	p := &plugin{docker: f.run}
+	spec := map[string]any{"name": "shared", "driver": "local"}
+	if _, err := p.volumeApply(t.Context(), request("Volume", "a", spec)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.volumeApply(t.Context(), request("Volume", "b", spec)); reasonOf(err) != "OtherObject" {
+		t.Errorf("converge of a second Volume = %v, want OtherObject", err)
+	}
+	if _, err := p.volumeRemove(t.Context(), request("Volume", "b", spec)); reasonOf(err) != "OtherObject" || f.get("volume", "shared") == nil {
+		t.Errorf("remove by a second Volume = %v, want OtherObject and the volume kept", err)
+	}
+}
+
+func TestADriverOfAPluginMatchesWithItsTag(t *testing.T) {
+	t.Parallel()
+	f := newFake()
+	p := &plugin{docker: f.run}
+	spec := map[string]any{"driver": "vieux/sshfs"}
+	if _, err := p.volumeApply(t.Context(), request("Volume", "data", spec)); err != nil {
+		t.Fatal(err)
+	}
+	f.get("volume", "data").Driver = "vieux/sshfs:latest"
+	if _, err := p.volumeApply(t.Context(), request("Volume", "data", spec)); err != nil {
+		t.Errorf("converge again = %v, want the volume kept", err)
+	}
+	for got, ok := range map[string]bool{"vieux/sshfs:latest": true, "vieux/sshfs:1.0": false, "local": false} {
+		if sameDriver(got, "vieux/sshfs") != ok {
+			t.Errorf("sameDriver(%s, vieux/sshfs) = %v", got, !ok)
+		}
+	}
+	if sameDriver("localhost:5000/x:latest", "localhost:5000/x") != true || sameDriver("x:2", "x:2") != true {
+		t.Error("sameDriver of a registry with a port or a tag")
+	}
+}
+
+func TestARebuiltImageRunsTheContainerAgain(t *testing.T) {
+	t.Parallel()
+	f := newFake()
+	p := &plugin{docker: f.run}
+	r := request("Service", "web", map[string]any{"backend": "docker", "build": map[string]any{"context": map[string]any{"path": "web"}}})
+	r.Dirs = map[string]string{"web": "/copy/web"}
+	first, err := p.ensureService(t.Context(), r, objects(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !f.called("image build --tag=up1x-web-store-a -- /copy/web") {
+		t.Errorf("calls = %v, want a build tagged with the store", f.calls)
+	}
+	again, err := p.ensureService(t.Context(), r, objects(), false)
+	if err != nil || again.Outputs["container"] == first.Outputs["container"] {
+		t.Errorf("converge after a new build = %v %v, want a new container", again, err)
+	}
+
+	// A pulled image with the same id keeps its container.
+	r = request("Service", "db", map[string]any{"backend": "docker", "image": "mariadb"})
+	one, err := p.ensureService(t.Context(), r, objects(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	two, err := p.ensureService(t.Context(), r, objects(), false)
+	if err != nil || two.Outputs["container"] != one.Outputs["container"] || !f.called("image pull --quiet -- mariadb") {
+		t.Errorf("converge again = %v %v, want the same container", two, err)
+	}
+}
+
+func TestABuildNeedsItsFolderAndAFileInIt(t *testing.T) {
+	t.Parallel()
+	p := &plugin{docker: newFake().run}
+	r := request("Service", "web", map[string]any{"backend": "docker", "build": map[string]any{"context": map[string]any{"path": "web"}}})
+	if _, err := p.build(t.Context(), r, scope); reasonOf(err) != "NoBuildContext" {
+		t.Errorf("build without the folder = %v, want NoBuildContext", err)
+	}
+	r.Dirs = map[string]string{"web": "/copy/web"}
+	r.Object.Spec["build"].(map[string]any)["dockerfile"] = "../Dockerfile"
+	if _, err := p.build(t.Context(), r, scope); reasonOf(err) != "InvalidSpec" {
+		t.Errorf("build with a Dockerfile outside = %v, want InvalidSpec", err)
+	}
+	f := newFake()
+	p = &plugin{docker: f.run}
+	r.Object.Spec["build"].(map[string]any)["dockerfile"] = "docker/Dockerfile"
+	r.Object.Spec["image"] = "shop/web:1"
+	if image, err := p.build(t.Context(), r, scope); err != nil || image != "shop/web:1" ||
+		!f.called("image build --tag=shop/web:1 --file=/copy/web/docker/Dockerfile -- /copy/web") {
+		t.Errorf("build = %q %v, calls %v", image, err, f.calls)
+	}
+}
+
+func TestTheArgumentsOfAContainerAreExactAndStable(t *testing.T) {
+	t.Parallel()
+	spec := map[string]any{
+		"backend": "docker", "image": "busybox",
+		"entrypoint": []any{"a", "b"}, "command": []any{"c"}, "restart": "never",
+		"healthcheck": map[string]any{"test": "true", "interval": "5s", "timeout": "2s", "retries": 3.0},
+		"ports":       []any{"8080:80", "127.0.0.1:53:53/udp"},
+		"env":         map[string]any{"B": "2", "A": "1"},
+		"user":        "1000:1000",
+	}
+	want := "--env=A=1 --env=B=2 --publish=8080:80 --publish=127.0.0.1:53:53/udp --user=1000:1000 --restart=no " +
+		"--health-cmd=true --health-interval=5s --health-retries=3 --health-timeout=2s --entrypoint=a -- busybox b c"
+	for range 20 {
+		args, err := runArgs(t.Context(), request("Service", "web", spec), objects(), "busybox")
+		if got := strings.Join(args, " "); err != nil || got != want {
+			t.Fatalf("runArgs =\n%s %v\nwant\n%s", got, err, want)
+		}
+	}
+}
+
+func TestTheAnonymousVolumesOfAContainerRunAgainAreKept(t *testing.T) {
+	t.Parallel()
+	f := newFake()
+	p := &plugin{docker: f.run}
+	spec := map[string]any{"backend": "docker", "image": "mariadb", "env": map[string]any{"A": "1"}}
+	if _, err := p.ensureService(t.Context(), request("Service", "db", spec), objects(), false); err != nil {
+		t.Fatal(err)
+	}
+	anon := strings.Repeat("ab", 32)
+	c := f.get("container", "db")
+	c.Mounts = append(c.Mounts, struct {
+		Type        string `json:"Type"`
+		Name        string `json:"Name"`
+		Destination string `json:"Destination"`
+	}{"volume", anon, "/var/lib/mysql"}, struct {
+		Type        string `json:"Type"`
+		Name        string `json:"Name"`
+		Destination string `json:"Destination"`
+	}{"volume", "named", "/old"})
+	spec["env"] = map[string]any{"A": "2"}
+	if _, err := p.ensureService(t.Context(), request("Service", "db", spec), objects(), false); err != nil {
+		t.Fatal(err)
+	}
+	last := f.calls[len(f.calls)-1]
+	if !strings.Contains(last, "--mount=type=volume,source="+anon+",target=/var/lib/mysql") || strings.Contains(last, "named") {
+		t.Errorf("run again = %q, want only the anonymous volume mounted again", last)
+	}
+}
+
+func TestABindMountStaysInTheWorkspace(t *testing.T) {
+	t.Parallel()
+	ws := t.TempDir()
+	if err := os.Mkdir(filepath.Join(ws, "site"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(t.TempDir(), filepath.Join(ws, "out")); err != nil {
+		t.Fatal(err)
+	}
+	for bind, ok := range map[string]bool{"site": true, "../x": false, "/etc": false, "out": false, "missing": false} {
+		_, err := bindSource(ws, bind)
+		if (err == nil) != ok {
+			t.Errorf("bind %s = %v, want ok %v", bind, err, ok)
+		}
+	}
+	if _, err := bindSource("", "site"); err == nil {
+		t.Error("bind without the workspace passed")
+	}
+}
+
+// kernelFake records what the controller writes and asks for.
+type kernelFake struct {
+	statuses []map[string]any
+	runs     []sdk.NewRun
+	refuse   error
+}
+
+func (k *kernelFake) plugin(f *fakeDocker) *plugin {
+	return &plugin{
+		docker: f.run,
+		setStatus: func(_ context.Context, _ sdk.ObjectRef, st map[string]any) (string, error) {
+			k.statuses = append(k.statuses, st)
+			return "2", nil
+		},
+		createRun: func(_ context.Context, n sdk.NewRun) (sdk.CreatedRun, error) {
+			k.runs = append(k.runs, n)
+			return sdk.CreatedRun{}, k.refuse
+		},
+	}
+}
+
+func service(ready map[string]any) sdk.Object {
+	st := map[string]any{"convergedGeneration": 1.0}
+	if ready != nil {
+		st["conditions"] = []any{ready}
+	}
+	return sdk.Object{APIVersion: apiVersion, Kind: "Service", Metadata: map[string]any{"name": "web", "generation": 1.0}, Spec: map[string]any{}, Status: st}
+}
+
+// stopped adds the container web of the store, stopped with exit code
+// under the restart policy.
+func stopped(f *fakeDocker, policy string, code int) {
+	c := f.add("container", "web", scope)
+	c.HostConfig.RestartPolicy.Name = policy
+	c.State.ExitCode = code
+}
+
+func TestAContainerStoppedOutsideUp1xIsNotReadyAndConvergedAgain(t *testing.T) {
+	t.Parallel()
+	f := newFake()
+	stopped(f, "always", 137)
+	k := &kernelFake{}
+	if err := k.plugin(f).serviceReconcile(t.Context(), service(nil)); err != nil {
+		t.Fatal(err)
+	}
+	if len(k.statuses) != 1 || readyOf(k.statuses[0])["reason"] != "ContainerStopped" || readyOf(k.statuses[0])["status"] != "False" {
+		t.Fatalf("statuses = %v, want Ready False ContainerStopped", k.statuses)
+	}
+	if _, ok := k.statuses[0]["convergedGeneration"]; ok {
+		t.Errorf("status %v holds what only the kernel writes", k.statuses[0])
+	}
+	if len(k.runs) != 1 || k.runs[0].Action != "apply" || k.runs[0].OnBehalfOf != "service/web" {
+		t.Fatalf("runs = %v, want an apply on behalf of service/web", k.runs)
+	}
+
+	// A removed container too; a pending converge is no error.
+	k = &kernelFake{refuse: &sdk.Error{Code: sdk.CodeLocked, Reason: "ConvergePending"}}
+	if err := k.plugin(newFake()).serviceReconcile(t.Context(), service(nil)); err != nil || len(k.runs) != 1 {
+		t.Fatalf("reconcile of a removed container = %v, runs %v", err, k.runs)
+	}
+}
+
+func TestAContainerThatEndedUnderItsRestartPolicyStaysStopped(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		policy string
+		code   int
+		run    bool
+	}{{"no", 0, false}, {"no", 1, false}, {"on-failure", 0, false}, {"on-failure", 1, true}, {"always", 0, true}} {
+		f := newFake()
+		stopped(f, c.policy, c.code)
+		k := &kernelFake{}
+		if err := k.plugin(f).serviceReconcile(t.Context(), service(nil)); err != nil {
+			t.Fatal(err)
+		}
+		want := map[bool]string{true: "ContainerStopped", false: "ContainerExited"}[c.run]
+		if (len(k.runs) == 1) != c.run || len(k.statuses) != 1 || readyOf(k.statuses[0])["reason"] != want {
+			t.Errorf("%s exit %d: runs %v, statuses %v; want Run %v and %s", c.policy, c.code, k.runs, k.statuses, c.run, want)
+		}
+	}
+}
+
+func TestTheControllerLeavesAServiceItShouldNotTouch(t *testing.T) {
+	t.Parallel()
+	failed := service(map[string]any{"type": "Ready", "status": "False", "reason": "ConvergeFailed"})
+	ahead := service(nil)
+	ahead.Metadata["generation"] = 2.0
+	removing := service(nil)
+	removing.Status["deletionRequested"] = "run-1"
+	deleted := service(nil)
+	deleted.Metadata["deletionTimestamp"] = "2026-12-18T00:00:00Z"
+	for name, o := range map[string]sdk.Object{"ConvergeFailed": failed, "new generation": ahead, "deletionRequested": removing, "deletionTimestamp": deleted} {
+		f := newFake()
+		f.add("container", "web", scope).State.Running = true
+		k := &kernelFake{}
+		if err := k.plugin(f).serviceReconcile(t.Context(), o); err != nil {
+			t.Fatal(err)
+		}
+		if len(k.runs) != 0 || len(k.statuses) != 0 {
+			t.Errorf("%s: runs %v, statuses %v; want none", name, k.runs, k.statuses)
+		}
+	}
+}
+
+func TestTheHealthOfAContainerIsItsReadiness(t *testing.T) {
+	t.Parallel()
+	for health, want := range map[string]string{"starting": "Starting", "unhealthy": "Unhealthy", "healthy": "Running", "": "Running"} {
+		f := newFake()
+		c := f.add("container", "web", scope)
+		c.State.Running = true
+		if health != "" {
+			c.State.Health = &struct {
+				Status string `json:"Status"`
+			}{health}
+		}
+		k := &kernelFake{}
+		if err := k.plugin(f).serviceReconcile(t.Context(), service(nil)); err != nil {
+			t.Fatal(err)
+		}
+		if len(k.runs) != 0 || len(k.statuses) != 1 || readyOf(k.statuses[0])["reason"] != want {
+			t.Errorf("health %q: runs %v, statuses %v; want Ready %s and no Run", health, k.runs, k.statuses, want)
+		}
+	}
+}

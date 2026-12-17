@@ -1,0 +1,16 @@
+package:
+  name: runtime
+  version: 0.1.0-alpha.1
+  description: Networks, volumes and services in Docker
+  license: Apache-2.0
+  repository: https://github.com/up1x/up1x
+plugin:
+  type: exec
+  entry: bin/up1x-runtime
+  protocol: "1"
+  roles:
+    kinds: [Network, Volume, Service]
+    controllers: [Service]
+    actions: true
+  permissions: [exec, host-env, "runs:create:runtime.up1x.dev/Service"]
+definitions: ["defs/*.yaml"]

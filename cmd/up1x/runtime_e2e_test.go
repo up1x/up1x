@@ -1,0 +1,170 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"strings"
+	"testing"
+	"time"
+)
+
+// needDocker skips the test when no Docker daemon answers, unless
+// UP1X_TEST_DOCKER is 1, as in the continuous integration on Linux.
+func needDocker(t *testing.T) {
+	t.Helper()
+	if err := exec.CommandContext(t.Context(), "docker", "version").Run(); err != nil {
+		if os.Getenv("UP1X_TEST_DOCKER") == "1" {
+			t.Fatalf("docker version: %v", err)
+		}
+		t.Skipf("no Docker: %v", err)
+	}
+}
+
+// docker runs the docker program and returns its output and whether it
+// succeeded.
+func docker(t *testing.T, args ...string) (string, bool) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "docker", args...).CombinedOutput()
+	return string(out), err == nil
+}
+
+// runsOf returns the Runs of action on the object named name, oldest first.
+func (w *world) runsOf(name, action string) []map[string]any {
+	w.t.Helper()
+	var list struct{ Items []map[string]any }
+	if err := json.Unmarshal([]byte(w.must("get", "runs", "-o", "json").stdout), &list); err != nil {
+		w.t.Fatal(err)
+	}
+	var out []map[string]any
+	for _, r := range list.Items {
+		spec, _ := r["spec"].(map[string]any)
+		tgt, _ := spec["target"].(map[string]any)
+		if tgt["name"] == name && spec["action"] == action {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+func statusOf(r map[string]any, field string) string {
+	st, _ := r["status"].(map[string]any)
+	s, _ := st[field].(string)
+	return s
+}
+
+// before says whether the Run a finished before the Run b started.
+func before(t *testing.T, a, b map[string]any) bool {
+	t.Helper()
+	end, err1 := time.Parse(time.RFC3339Nano, statusOf(a, "finishedAt"))
+	start, err2 := time.Parse(time.RFC3339Nano, statusOf(b, "startedAt"))
+	if err1 != nil || err2 != nil {
+		t.Fatalf("times of the Runs %v %v: %v %v", a["status"], b["status"], err1, err2)
+	}
+	return !end.After(start)
+}
+
+func TestAServiceInDockerWithANetworkAndAVolume(t *testing.T) {
+	needDocker(t)
+	sfx := fmt.Sprintf("%d", time.Now().UnixNano()%1_000_000_000)
+	net, data, old, web := "net-"+sfx, "data-"+sfx, "old-"+sfx, "web-"+sfx
+	oldName := "up1x_e2e_old_" + sfx
+	t.Cleanup(func() {
+		docker(t, "container", "rm", "--force", web)
+		docker(t, "network", "rm", net)
+		docker(t, "volume", "rm", data, oldName)
+	})
+	if out, ok := docker(t, "volume", "create", oldName); !ok {
+		t.Fatalf("docker volume create: %s", out)
+	}
+	w := newWorld(t)
+	head := "up1x: 1\nproject: { name: shop }\npackages: [../../plugins/runtime]\n"
+	volumes := "volumes:\n  " + data + ": {}\n  " + old + ": { name: " + oldName + ", metadata: { ownership: observed } }\n"
+	services := "services:\n  " + web + ":\n    backend: docker\n    image: busybox:1.36\n    command: [sleep, \"3600\"]\n    restart: always\n" +
+		"    networks: [network/" + net + "]\n    volumes: [{ volume: volume/" + data + ", path: /data }]\n"
+	w.write("up1x.yaml", head+"networks:\n  "+net+": {}\n"+volumes+services)
+	w.must("trust")
+	w.must("apply")
+
+	// The Network and the Volume converge before the Service.
+	svc := w.runsOf(web, "apply")
+	for _, name := range []string{net, data} {
+		if rs := w.runsOf(name, "apply"); len(rs) != 1 || len(svc) != 1 || !before(t, rs[0], svc[0]) {
+			t.Errorf("converge of %s = %v, want it to end before that of the Service %v", name, rs, svc)
+		}
+	}
+	if out, ok := docker(t, "container", "inspect", "--format={{.State.Running}} {{index .Config.Labels \"dev.up1x.scope\"}}", web); !ok || !strings.HasPrefix(out, "true ") || len(strings.TrimSpace(out)) < 10 {
+		t.Fatalf("container %s = %q, want it running with the mark of the store", web, out)
+	}
+
+	// A container with restart always stopped outside up1x is seen by the
+	// controller, here when the kernel starts again and an apply without a
+	// change loads the workspace: its reconcile writes Ready False and asks
+	// for a Run that runs the container again.
+	if out, ok := docker(t, "container", "stop", "--time=0", web); !ok {
+		t.Fatalf("docker stop: %s", out)
+	}
+	w.stopKernel()
+	w.must("apply")
+	if !eventually(func() bool {
+		out, _ := docker(t, "container", "inspect", "--format={{.State.Running}}", web)
+		return strings.TrimSpace(out) == "true"
+	}) {
+		t.Fatalf("the stopped container was not run again: %v", w.object("service/"+web))
+	}
+	if !eventually(func() bool {
+		st, _ := w.object("service/" + web)["status"].(map[string]any)
+		return fmt.Sprint(st["conditions"]) == "[map[reason:Running status:True type:Ready]]"
+	}) {
+		t.Errorf("status of the Service = %v, want Ready True again", w.object("service/" + web)["status"])
+	}
+	var repair map[string]any
+	for _, r := range w.runsOf(web, "apply") {
+		if r["spec"].(map[string]any)["onBehalfOf"] == "service/"+web {
+			repair = r
+		}
+	}
+	if repair == nil || repair["spec"].(map[string]any)["surface"] != "controller" {
+		t.Errorf("Runs of apply = %v, want one the controller asked for", w.runsOf(web, "apply"))
+	}
+
+	// Pruning the Service and the Network removes the container before the
+	// Network, and never the Volume.
+	w.write("up1x.yaml", head+volumes)
+	w.must("apply")
+	rmSvc, rmNet := w.runsOf(web, "remove"), w.runsOf(net, "remove")
+	if len(rmSvc) != 1 || len(rmNet) != 1 || !before(t, rmSvc[0], rmNet[0]) {
+		t.Errorf("removes %v %v, want the Service removed before the Network", rmSvc, rmNet)
+	}
+	if out, ok := docker(t, "container", "inspect", web); ok {
+		t.Errorf("container %s is still there: %s", web, out)
+	}
+	if out, _ := docker(t, "volume", "ls", "--format={{.Name}}"); !strings.Contains(out, data+"\n") {
+		t.Errorf("docker volume ls = %q, want %s still there", out, data)
+	}
+
+	// A pruned Volume waits for approval, as its removal is irreversible; an
+	// observed one is forgotten and stays in Docker.
+	w.write("up1x.yaml", head)
+	w.up1x(nil, "apply")
+	var rm []map[string]any
+	if !eventually(func() bool { rm = w.runsOf(data, "remove"); return len(rm) == 1 && phaseOf(rm[0]) == "AwaitingInput" }) {
+		t.Fatalf("prune of %s = %v, want it awaiting approval", data, rm)
+	}
+	if tr, _ := rm[0]["status"].(map[string]any)["traits"].(map[string]any); tr["reversibility"] != "irreversible" {
+		t.Errorf("traits of the prune = %v, want irreversible", tr)
+	}
+	if r := w.up1x(nil, "get", "volume/"+old); r.code == 0 {
+		t.Errorf("volume/%s is still in the store: %s", old, r.stdout)
+	}
+	if rs := w.runsOf(old, "remove"); len(rs) != 0 {
+		t.Errorf("Runs of remove of the observed volume = %v, want none", rs)
+	}
+	if out, ok := docker(t, "volume", "inspect", oldName); !ok {
+		t.Errorf("the observed volume is gone: %s", out)
+	}
+}

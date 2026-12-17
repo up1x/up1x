@@ -23,7 +23,7 @@ plugins.
 | [`secrets.md`](secrets.md) | The values of Secrets: their keys, how they are written and encrypted, and the key of the store in the keyring or its key file |
 | [`events/`](events/) | CloudEvents: their attributes, the event log, the system events and the schemas of their data |
 | [`runs.md`](runs.md) | Runs, Inputs and Policies: creation, idempotency keys, digest, judging and approval; plans of dry runs in [`plan.schema.json`](plan.schema.json) |
-| [`plugins.md`](plugins.md) | How the kernel starts plugin programs and keeps their instances, and the Plugin kind |
+| [`plugins.md`](plugins.md) | How the kernel starts plugin programs and keeps their instances, the Plugin kind, and the official Packages |
 | [`protocol/`](protocol/) | The plugin protocol: JSON-RPC messages, methods, payload schemas, errors |
 | [`agent-markers.md`](agent-markers.md) | The environment variables that mark a caller as an agent |
 | [`rendered.md`](rendered.md) | How the kernel renders an object: its effective spec, references, and `/rendered` |

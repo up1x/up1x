@@ -1,0 +1,55 @@
+apiVersion: up1x.dev/v1alpha1
+kind: Definition
+metadata:
+  name: networks.runtime.up1x.dev
+spec:
+  group: runtime.up1x.dev
+  names: { kind: Network, plural: networks, singular: network }
+  shorthand: networks
+  owner: { plugin: runtime }
+  defaultAction: apply
+  lifecycle: { converge: apply, delete: remove, adopt: adopt }
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      schema:
+        spec:
+          type: object
+          description: A Docker network that Services join, so that they reach each other by name.
+          additionalProperties: false
+          properties:
+            name:
+              type: string
+              pattern: "^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$"
+              description: The name of the network in Docker. The name of the object when it is not written.
+            driver:
+              type: string
+              default: bridge
+              pattern: "^[A-Za-z0-9][A-Za-z0-9_./:-]*$"
+              description: The network driver.
+            internal:
+              type: boolean
+              default: false
+              description: Whether the network is cut off from outside networks.
+            labels:
+              type: object
+              additionalProperties: { type: string }
+              propertyNames: { pattern: "^[A-Za-z0-9][A-Za-z0-9_./-]*$", not: { pattern: "^dev\\.up1x\\." } }
+              description: Labels of the network in Docker. Those under dev.up1x. are up1x's own.
+        status:
+          type: object
+  actions:
+    - name: apply
+      description: Create the network, or create it again when its spec changed.
+      outputs:
+        type: object
+        properties:
+          name: { type: string }
+      traits: { effect: write, reversibility: reversible, idempotent: true, dryRun: false, privilege: user }
+    - name: remove
+      description: Remove the network. It can be created again.
+      traits: { effect: write, reversibility: reversible, idempotent: true, dryRun: false, privilege: user }
+    - name: adopt
+      description: Take over a network that another store marked, by creating it again with the mark of this one.
+      traits: { effect: write, reversibility: reversible, idempotent: true, dryRun: false, privilege: user }

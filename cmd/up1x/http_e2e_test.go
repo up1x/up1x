@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // httpWorld is a world whose root file installs the http Package and
@@ -195,6 +196,7 @@ func TestTheCredentialOfAnHTTPAPINeverShows(t *testing.T) {
 	// Nothing the kernel keeps, its audit log included, holds the value.
 	w.stopKernel()
 	state := w.envValue("XDG_STATE_HOME")
+	waitForStoreClosed(t, state)
 	err := filepath.WalkDir(state, func(p string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
@@ -212,6 +214,20 @@ func TestTheCredentialOfAnHTTPAPINeverShows(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+// waitForStoreClosed waits, at most 10 seconds, until no store under state
+// has its -wal or -shm file: the kernel is gone once its socket is, but
+// SQLite removes them only as it closes the store, which a walk would
+// race with.
+func waitForStoreClosed(t *testing.T, state string) {
+	t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+		open, _ := filepath.Glob(filepath.Join(state, "up1x", "stores", "*", "store.db-*"))
+		if len(open) == 0 {
+			return
+		}
 	}
 }
 

@@ -1,0 +1,142 @@
+apiVersion: up1x.dev/v1alpha1
+kind: Definition
+metadata:
+  name: services.runtime.up1x.dev
+spec:
+  group: runtime.up1x.dev
+  names: { kind: Service, plural: services, singular: service }
+  shorthand: services
+  owner: { plugin: runtime }
+  defaultAction: apply
+  lifecycle: { converge: apply, delete: remove, adopt: adopt }
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      schema:
+        spec:
+          type: object
+          description: A program that keeps running. With backend docker it is a container named as the object, which other containers on its networks reach by that name.
+          additionalProperties: false
+          required: [backend]
+          properties:
+            backend:
+              enum: [docker]
+              description: What runs the program.
+            image:
+              type: string
+              minLength: 1
+              pattern: "^[^-\\s][^\\s]*$"
+              description: The image to run, or the tag given to the image that build makes.
+            build:
+              type: object
+              additionalProperties: false
+              required: [context]
+              description: Build the image from a folder of the workspace. Its tag is image, or up1x-<name> when image is not written.
+              properties:
+                context:
+                  type: string
+                  format: up1x-dir
+                  description: The folder to build in, relative to the workspace.
+                dockerfile:
+                  type: string
+                  minLength: 1
+                  description: The Dockerfile, relative to context. Dockerfile when it is not written.
+            command:
+              type: array
+              items: { type: string }
+              description: The arguments given to the entrypoint, in place of those of the image.
+            entrypoint:
+              type: array
+              minItems: 1
+              items: { type: string }
+              description: The program to run and its first arguments, in place of the entrypoint of the image.
+            env:
+              type: object
+              additionalProperties: { type: string }
+              propertyNames: { pattern: "^[^=\\s]+$" }
+              description: Environment variables of the program. Docker shows them to whoever can inspect the container, so a secret never goes here.
+            ports:
+              type: array
+              items:
+                type: string
+                pattern: "^[0-9A-Fa-f.:\\[\\]]*[0-9]+(-[0-9]+)?(/(tcp|udp|sctp))?$"
+              description: Ports to publish, as Compose writes them, such as "8080:80" or "127.0.0.1:5432:5432".
+            healthcheck:
+              type: object
+              additionalProperties: false
+              required: [test]
+              description: How Docker checks that the program is healthy.
+              properties:
+                test: { type: string, minLength: 1, description: A shell command that exits 0 when the program is healthy. }
+                interval: { type: string, pattern: "^([0-9]+(ms|s|m|h))+$" }
+                timeout: { type: string, pattern: "^([0-9]+(ms|s|m|h))+$" }
+                startPeriod: { type: string, pattern: "^([0-9]+(ms|s|m|h))+$" }
+                retries: { type: integer, minimum: 1, maximum: 100 }
+            restart:
+              enum: [always, on-failure, never]
+              default: never
+              description: When Docker starts the program again after it ends.
+            user:
+              type: string
+              pattern: "^[A-Za-z0-9_][A-Za-z0-9_.:-]*$"
+              description: The user, and group, the program runs as.
+            labels:
+              type: object
+              additionalProperties: { type: string }
+              propertyNames: { pattern: "^[A-Za-z0-9][A-Za-z0-9_./-]*$", not: { pattern: "^dev\\.up1x\\." } }
+              description: Labels of the container. Those under dev.up1x. are up1x's own.
+            networks:
+              type: array
+              items:
+                type: string
+                x-up1x-ref: { kind: runtime.up1x.dev/Network }
+              description: The Networks the container joins. Without one it joins none but the default bridge of Docker, where no other container reaches it by name.
+            volumes:
+              type: array
+              description: What is mounted in the container. Each item mounts a Volume or binds a folder of the workspace.
+              items:
+                type: object
+                additionalProperties: false
+                required: [path]
+                properties:
+                  volume:
+                    type: string
+                    x-up1x-ref: { kind: runtime.up1x.dev/Volume }
+                    description: The Volume to mount.
+                  bind:
+                    type: string
+                    minLength: 1
+                    description: The folder or file of the workspace to bind, relative to it. It may not leave the workspace.
+                  path:
+                    type: string
+                    pattern: "^/[^,\"]*$"
+                    description: Where it is mounted in the container.
+                  readOnly:
+                    type: boolean
+                    default: false
+                oneOf:
+                  - required: [volume]
+                    not: { required: [bind] }
+                  - required: [bind]
+                    not: { required: [volume] }
+          anyOf:
+            - required: [image]
+            - required: [build]
+        status:
+          type: object
+  actions:
+    - name: apply
+      description: Run the container, or run it again when its spec changed or it stopped.
+      outputs:
+        type: object
+        properties:
+          host: { type: string, description: The name other containers on its networks reach it by. }
+          container: { type: string, description: The id of the container. }
+      traits: { effect: write, reversibility: reversible, idempotent: true, dryRun: false, privilege: user }
+    - name: remove
+      description: Remove the container. Its volumes stay.
+      traits: { effect: write, reversibility: reversible, idempotent: true, dryRun: false, privilege: user }
+    - name: adopt
+      description: Take over a container that another store marked, by running it again with the mark of this one.
+      traits: { effect: write, reversibility: reversible, idempotent: true, dryRun: false, privilege: user }

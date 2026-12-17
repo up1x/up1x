@@ -1,0 +1,53 @@
+apiVersion: up1x.dev/v1alpha1
+kind: Definition
+metadata:
+  name: volumes.runtime.up1x.dev
+spec:
+  group: runtime.up1x.dev
+  names: { kind: Volume, plural: volumes, singular: volume }
+  shorthand: volumes
+  owner: { plugin: runtime }
+  defaultAction: apply
+  lifecycle: { converge: apply, delete: remove }
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      schema:
+        spec:
+          type: object
+          description: A Docker volume that keeps data. Removing a Service never removes its volumes; a volume made outside up1x is written with metadata.ownership observed, so that it is referred to and never removed.
+          additionalProperties: false
+          properties:
+            name:
+              type: string
+              pattern: "^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$"
+              description: The name of the volume in Docker. The name of the object when it is not written.
+            driver:
+              type: string
+              default: local
+              pattern: "^[A-Za-z0-9][A-Za-z0-9_./:-]*$"
+              description: The volume driver.
+            driverOpts:
+              type: object
+              additionalProperties: { type: string }
+              propertyNames: { pattern: "^[A-Za-z0-9][A-Za-z0-9_.-]*$" }
+              description: Options of the driver.
+            labels:
+              type: object
+              additionalProperties: { type: string }
+              propertyNames: { pattern: "^[A-Za-z0-9][A-Za-z0-9_./-]*$", not: { pattern: "^dev\\.up1x\\." } }
+              description: Labels of the volume in Docker. Those under dev.up1x. are up1x's own.
+        status:
+          type: object
+  actions:
+    - name: apply
+      description: Create the volume. A volume is never created again, so a spec that differs from the volume fails.
+      outputs:
+        type: object
+        properties:
+          name: { type: string }
+      traits: { effect: write, reversibility: reversible, idempotent: true, dryRun: false, privilege: user }
+    - name: remove
+      description: Remove the volume and the data it holds.
+      traits: { effect: write, reversibility: irreversible, idempotent: false, dryRun: false, privilege: user }

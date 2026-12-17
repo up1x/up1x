@@ -20,6 +20,9 @@ jobs:
     env:
       # Each module must build on its own, so a missing require fails here.
       GOWORK: "off"
+      # The runners of Linux have Docker, so its tests must not be skipped
+      # there.
+      UP1X_TEST_DOCKER: ${{ matrix.os == 'ubuntu-latest' && '1' || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

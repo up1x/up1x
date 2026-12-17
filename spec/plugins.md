@@ -816,3 +816,139 @@ started, the Inputs asked for and the tries, so that an invoke after a
 wait or a restart learns how each step went from `run/create` with its
 key. A redrive runs again only the steps that did not succeed; a step
 that asks asks again.
+
+## The Package runtime
+
+The official Package `runtime` brings the kinds `Network`, `Volume` and
+`Service` of the group `runtime.up1x.dev`. Its plugin runs the `docker`
+program of the `PATH` of the user (permission `host-env`), which reaches
+the daemon as the user's Docker configuration says, Docker 25 or later.
+Every network, volume and container it creates carries the label
+`dev.up1x.scope` with the `fencingScope` of the Store, and every network
+and volume the label `dev.up1x.object` with `<Kind>/<name>` of its
+object; labels under `dev.up1x.` are its own and a spec cannot write
+them.
+
+```yaml
+packages: [runtime@^0.1.0-alpha.1]
+networks:
+  shop: {}
+volumes:
+  db-data: {}
+  legacy: { name: compose_legacy, metadata: { ownership: observed } }
+services:
+  db:
+    backend: docker
+    image: mariadb:11
+    env: { MARIADB_RANDOM_ROOT_PASSWORD: "1" }
+    networks: [network/shop]
+    volumes: [{ volume: volume/db-data, path: /var/lib/mysql }]
+  web:
+    backend: docker
+    build: { context: ./web }
+    ports: ["8080:80"]
+    env: { DB_HOST: db }
+    networks: [network/shop]
+    volumes: [{ bind: ./site, path: /srv, readOnly: true }]
+```
+
+### Network and Volume
+
+| Field | Network | Volume |
+| --- | --- | --- |
+| `name` | the name in Docker; the name of the object by default | the same |
+| `driver` | `bridge` by default | `local` by default |
+| `internal` | cut off from outside networks, `false` by default | |
+| `driverOpts` | | options of the driver |
+| `labels` | labels in Docker | labels in Docker |
+
+Each has the lifecycle `{converge: apply, delete: remove}`, and a Network
+also `adopt: adopt`.
+
+- `apply` of a Network creates it, or removes it and creates it again
+  when its driver, `internal` or labels changed: Docker refuses to remove
+  a network a container is on, and the Run then fails. Its `remove` is
+  `write`, `reversible` and idempotent.
+- `apply` of a Volume creates it and never creates it again: a volume
+  whose driver, options or labels differ from the spec fails the Run with
+  `-32018` `VolumeChanged`. A driver of a plugin written without a tag,
+  such as `vieux/sshfs`, matches the one Docker reports with `:latest`. Its `remove` is `write`, `irreversible` and
+  not idempotent, so a prune or delete of a Volume shows
+  `(irreversible)` and asks for approval under the default Policies.
+- A Volume made outside up1x, such as by `docker compose`, is written
+  with `metadata.ownership: observed` and `name`: a Service can mount it,
+  and a prune only forgets it.
+- Both outputs are `{name}`, the name in Docker.
+
+### Service
+
+A Service always writes `backend`; this version knows only `docker`. The
+container is named as the object, so containers on its Networks reach it
+by that name, which the output `host` holds; the output `container` is
+its id. A Service that joins no Network joins only the default bridge of
+Docker, where no container reaches it by name.
+
+| Field | Meaning |
+| --- | --- |
+| `image` | The image to run, or the tag of what `build` makes |
+| `build` | `{context, dockerfile}`: `context` is a folder of the workspace (`up1x-dir`), built from the snapshot of the apply at each converge; the tag is `image`, or `up1x-<name>-<scope8>`, with the last 8 characters of the `fencingScope`, as the images of a daemon are shared by every Store |
+| `command`, `entrypoint` | Arrays of strings, as Compose writes them: `entrypoint` replaces the program and its first arguments, `command` the arguments |
+| `env` | Environment variables, which `docker inspect` shows: never a secret |
+| `ports` | Ports to publish in the short syntax of Compose, such as `"127.0.0.1:5432:5432"` |
+| `healthcheck` | `{test, interval, timeout, startPeriod, retries}`; `test` is a shell command |
+| `restart` | `always`, `on-failure` or `never` (the default), for Docker |
+| `user` | The user, and group, the program runs as |
+| `labels` | Labels of the container |
+| `networks` | References `network/<name>` |
+| `volumes` | Items `{volume: volume/<name>, path, readOnly}`, or `{bind, path, readOnly}` whose `bind` is a path of the live workspace, which may not lead out of it, through a symbolic link as well |
+
+The lifecycle is `{converge: apply, delete: remove, adopt: adopt}`, all
+`write`, `reversible` and idempotent.
+
+- `apply` runs the container, with the label `dev.up1x.config`, a digest
+  of what it is run with and of the id of its image. A container with
+  the same digest is started when it stopped and kept otherwise; one with
+  another digest is removed and run again, so an image built again or a
+  tag moved on this daemon runs it again. An image that is not on the
+  daemon is pulled; one that is, is never pulled again. It writes the
+  condition `Ready` `True` `Running`.
+- A container run again keeps the anonymous volumes of the one before,
+  such as those of a `VOLUME` of its image, at their paths, unless
+  `volumes` mounts something there, as Compose does: changing `env` of a
+  database without a Volume keeps its data.
+- `remove` removes the container and never a volume, not even the
+  anonymous volumes of its image.
+- The References put Networks and Volumes before the Service in the
+  graph: they converge before it and are removed after it.
+
+The plugin is the controller of Services. Its reconcile reads the
+container by its name and writes the condition `Ready`:
+
+| Container | `Ready` | Run of `apply` on behalf of the Service |
+| --- | --- | --- |
+| missing | `False` `ContainerMissing` | yes |
+| stopped, with `restart: always`, or `on-failure` and an exit code other than 0 | `False` `ContainerStopped` | yes |
+| stopped otherwise: it ended as its restart policy allows | `False` `ContainerExited` | no |
+| restarting | `False` `Restarting` | no |
+| running, its healthcheck `starting` or `unhealthy` | `False` `Starting` or `Unhealthy` | no |
+| running | `True` `Running` | no |
+
+It writes nothing and asks for nothing while the Service is being
+deleted or pruned (`metadata.deletionTimestamp` or
+`status.deletionRequested`), while its generation is past
+`status.convergedGeneration`, and while `Ready` is `False`
+`ConvergeFailed`: the next apply tries again. A container stopped
+outside up1x is seen at the next reconcile.
+
+### Marks
+
+A network, volume or container of the name of an object that carries the
+mark of another Store fails `apply` and `remove` with `-32018`
+`ScopeConflict`; one without a mark, made outside up1x, fails them, and
+`adopt`, with `-32018` `NotCreatedByUp1x`; a network or volume created
+for another object fails them with `-32018` `OtherObject`, so two objects
+whose `name` is the same never share one. Docker cannot change the labels
+of a network, volume or container, so `adopt` of a Network or a Service
+creates it again with the mark of this Store, after `CheckAdopt`. A
+Volume has no adopt, as creating it again would lose its data: refer to
+it with `ownership: observed`.
