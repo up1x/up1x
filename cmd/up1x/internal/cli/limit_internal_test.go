@@ -9,7 +9,7 @@ import (
 
 func TestAFetchMayOutlastAnOrdinaryCall(t *testing.T) {
 	// One Package may take eleven minutes, and a workspace may have many.
-	for _, m := range []string{api.MethodApplyWorkspace, api.MethodTrust} {
+	for _, m := range []string{api.MethodApplyWorkspace, api.MethodUpdateLock, api.MethodTrust} {
 		if d := callLimit(m); d < 12*time.Hour {
 			t.Errorf("limit of %s = %s, want one out of reach", m, d)
 		}

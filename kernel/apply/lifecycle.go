@@ -567,7 +567,7 @@ func (a *Applier) convergeDependents(ctx context.Context, tx *store.Tx, key obje
 		return nil, err
 	}
 	r = r.AsApplied()
-	changes, err := a.rerender(ctx, tx, r, map[object.Key]bool{key: true}, map[object.Key]bool{key: true}, false, now)
+	changes, err := a.rerender(ctx, tx, r, map[object.Key]bool{key: true}, map[object.Key]bool{key: true}, false, nil, now)
 	if err != nil {
 		return nil, err
 	}

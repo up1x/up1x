@@ -88,7 +88,7 @@ func (o *Options) release(ctx context.Context, src Source, co *checkout, pin Pin
 	}
 	var r release
 	from := "up1x.lock"
-	if pin.Commit == co.commit {
+	if pin.Commit == co.commit && !pin.Update {
 		r.binaries = pin.Binaries
 	}
 	if len(r.binaries) == 0 {

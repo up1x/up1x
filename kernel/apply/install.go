@@ -223,6 +223,29 @@ type InstallPackage struct {
 	// Objects are the built-in objects that the Package creates under the
 	// security profile of the Project.
 	Objects []InstallObject `json:"objects,omitzero"`
+	// Proposals are the policy proposals of the Package that the root files
+	// refer to, sorted by name.
+	Proposals []InstallProposal `json:"proposals,omitzero"`
+	// Was is what the store has installed of a Package that changes, to show
+	// what becomes heavier.
+	Was *InstallWas `json:"was,omitzero"`
+}
+
+// InstallWas is what the store has installed of a Package in an install
+// table.
+type InstallWas struct {
+	Version     string        `json:"version"`
+	Permissions []string      `json:"permissions,omitzero"`
+	Kinds       []InstallKind `json:"kinds,omitzero"`
+}
+
+// InstallProposal is a policy proposal in an install table.
+type InstallProposal struct {
+	Name string `json:"name"`
+	// Change is how the proposal differs from the lock file: added, changed
+	// or unchanged.
+	Change string         `json:"change"`
+	Spec   map[string]any `json:"spec"`
 }
 
 // InstallKind is a kind in an install table.
@@ -252,14 +275,25 @@ type InstallObject struct {
 }
 
 // table returns the install table of l, with how each Package differs
-// from the lock file as changes say.
-func (l *loaded) table(changes []lock.Change, check *tools.Checker) (*InstallTable, error) {
+// from the lock file as changes say, and from what st has installed.
+func (l *loaded) table(ctx context.Context, st *store.Store, changes []lock.Change, check *tools.Checker) (*InstallTable, error) {
 	change := packageChanges(changes)
+	var was map[string]*InstallWas
+	if slices.Contains(slices.Collect(maps.Values(change)), InstallChanged) {
+		var err error
+		if was, err = l.installedRows(ctx, st); err != nil {
+			return nil, err
+		}
+	}
 	t := &InstallTable{Packages: []InstallPackage{}}
 	for _, p := range l.pkgs {
 		row, err := l.row(p, cmp.Or(change[p.Name()], InstallUnchanged))
 		if err != nil {
 			return nil, err
+		}
+		row.Proposals = l.proposals(p, row.Change, changes)
+		if row.Change == InstallChanged {
+			row.Was = was[row.Name]
 		}
 		t.Packages = append(t.Packages, row)
 	}
@@ -288,12 +322,103 @@ func (l *loaded) table(changes []lock.Change, check *tools.Checker) (*InstallTab
 	return t, nil
 }
 
+// proposals returns the policy proposals of p, which differs from the lock
+// file by change, that the root files refer to.
+func (l *loaded) proposals(p *packages.Package, change string, changes []lock.Change) []InstallProposal {
+	var out []InstallProposal
+	for _, m := range p.Policies {
+		name := m.Object.Metadata.Name
+		if _, ok := l.set.Proposals[p.Name()+"/"+name]; !ok {
+			continue
+		}
+		ip := InstallProposal{Name: name, Change: InstallUnchanged, Spec: m.Object.Spec}
+		if change == InstallAdded {
+			ip.Change = InstallAdded
+		}
+		for _, c := range changes {
+			if c.Package != p.Name() || c.Proposal != name {
+				continue
+			}
+			ip.Change = InstallChanged
+			if c.Kind == lock.Added {
+				ip.Change = InstallAdded
+			}
+		}
+		out = append(out, ip)
+	}
+	slices.SortFunc(out, func(a, b InstallProposal) int { return cmp.Compare(a.Name, b.Name) })
+	return out
+}
+
+// installedRows returns what st has installed of each Package, by name.
+func (l *loaded) installedRows(ctx context.Context, st *store.Store) (map[string]*InstallWas, error) {
+	var recs map[object.Key]store.Record
+	if err := st.Tx(ctx, func(tx *store.Tx) (err error) {
+		recs, err = listAll(ctx, tx)
+		return err
+	}); err != nil {
+		return nil, err
+	}
+	out := map[string]*InstallWas{}
+	for key := range recs {
+		if key.APIVersion != kinds.APIVersion || key.Kind != kinds.Package {
+			continue
+		}
+		var spec kinds.PackageSpec
+		if err := value.UnmarshalValue(recs[key].Object.Spec, &spec); err != nil {
+			return nil, fmt.Errorf("read %s: %w", describe(recs[key].Object), err)
+		}
+		w := &InstallWas{Version: spec.Version}
+		if spec.Plugin != nil {
+			w.Permissions = spec.Plugin.Permissions
+		}
+		out[key.Name] = w
+	}
+	for _, key := range slices.SortedFunc(maps.Keys(recs), compareKeys) {
+		if key.APIVersion != kinds.APIVersion || key.Kind != kinds.Definition {
+			continue
+		}
+		var spec kinds.DefinitionSpec
+		if err := value.UnmarshalValue(recs[key].Object.Spec, &spec); err != nil {
+			return nil, fmt.Errorf("read %s: %w", describe(recs[key].Object), err)
+		}
+		for _, o := range recs[key].Object.Metadata.OwnerReferences {
+			if w := out[o.Name]; w != nil && o.Kind == kinds.Package && !spec.Abstract {
+				w.Kinds = append(w.Kinds, l.installedKind(&spec))
+			}
+		}
+	}
+	return out, nil
+}
+
+// installedKind returns the kind of a stored Definition as the install table
+// lists it, with the traits of the root files as they are now, so that it
+// differs from the row of the new one only by what the Package changes.
+func (l *loaded) installedKind(spec *kinds.DefinitionSpec) InstallKind {
+	ik := InstallKind{Kind: spec.Group + "/" + spec.Names.Kind}
+	for _, a := range spec.Actions {
+		ia := InstallAction{Name: a.Name, Traits: a.Traits.Complete(), Agentic: a.Agentic}
+		for _, w := range a.TraitsWhen {
+			ia.Traits = ia.Traits.Heavier(w.Set)
+		}
+		for _, o := range l.spec.Traits {
+			if k, err := l.cat.Kind(o.Kind); err != nil || k.Name() != ik.Kind || o.Action != a.Name {
+				continue
+			}
+			ia.Traits = ia.Traits.Heavier(o.Set.Traits)
+			ia.Agentic = ia.Agentic || o.Set.Agentic != nil && *o.Set.Agentic
+		}
+		ik.Actions = append(ik.Actions, ia)
+	}
+	return ik
+}
+
 // packageChanges returns how each Package that changes says differs from
 // the lock file, by name.
 func packageChanges(changes []lock.Change) map[string]string {
 	out := map[string]string{}
 	for _, c := range changes {
-		whole := c.Definition == "" && c.Proposal == ""
+		whole := c.Definition == "" && c.Proposal == "" && c.Archive == ""
 		switch {
 		case c.Package == "":
 		case whole && c.Kind == lock.Added:

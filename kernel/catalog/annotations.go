@@ -276,6 +276,9 @@ func (in *installer) refProblem(v any) string {
 			return refShape
 		}
 		k, err := in.c.Kind(name)
+		if in.elsewhere(err) {
+			return ""
+		}
 		if err != nil {
 			return "x-up1x-ref: " + err.Error()
 		}
@@ -293,7 +296,7 @@ func (in *installer) refProblem(v any) string {
 	if !ok {
 		return refShape
 	}
-	if _, err := in.c.Interface(name); err != nil {
+	if _, err := in.c.Interface(name); err != nil && !in.elsewhere(err) {
 		return "x-up1x-ref: " + err.Error()
 	}
 	return ""

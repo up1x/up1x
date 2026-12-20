@@ -108,6 +108,9 @@ func (in *installer) implements(k *Kind) {
 			return k.Definition.Position(fmt.Sprintf("/spec/implements/%d%s", i, rest))
 		}
 		iface, err := in.c.Interface(im.Interface)
+		if in.elsewhere(err) {
+			continue
+		}
 		if err != nil {
 			in.errs.Add(at("/interface"), err.Error())
 			continue
@@ -194,7 +197,11 @@ func (in *installer) actionMaps(k *Kind, im kinds.Implements, impl *Implementati
 			continue
 		}
 		impl.Actions[ia.Name] = name
-		for _, msg := range fits(k, a, iface, ia) {
+		msgs := fits(k, a, iface, ia)
+		if !in.alone || k.traitsKnown(name, map[*Kind]bool{}) {
+			msgs = append(msgs, fitsTraits(k, a, iface, ia)...)
+		}
+		for _, msg := range msgs {
 			in.errs.Add(k.Definition.Position(fmt.Sprintf("/spec/actions/%d", k.actionIndex(name))),
 				fmt.Sprintf("action %s implements action %s of Interface %s, but it %s", name, ia.Name, im.Interface, msg))
 		}
@@ -202,7 +209,7 @@ func (in *installer) actionMaps(k *Kind, im kinds.Implements, impl *Implementati
 }
 
 // fits returns why the action a of the kind k does not fit the action ia
-// of the Interface iface, which it implements.
+// of the Interface iface, which it implements, other than for its traits.
 func fits(k *Kind, a *kinds.Action, iface *Kind, ia *kinds.Action) []string {
 	var out []string
 	if a.InputsFrom != nil {
@@ -231,6 +238,13 @@ func fits(k *Kind, a *kinds.Action, iface *Kind, ia *kinds.Action) []string {
 			}
 		}
 	}
+	return out
+}
+
+// fitsTraits returns why the traits of the action a of the kind k do not fit
+// those of the action ia of the Interface iface, which it implements.
+func fitsTraits(k *Kind, a *kinds.Action, iface *Kind, ia *kinds.Action) []string {
+	var out []string
 	traits := a.Traits.Complete()
 	if comp := k.Composition(); comp != nil {
 		traits = comp.leastTraits(a, map[*Kind]bool{})

@@ -16,5 +16,5 @@ func InstallWithInterfaces(project *manifest.Manifest, pkgs []*packages.Package,
 	if err != nil {
 		return nil, nil, err
 	}
-	return install(project, pkgs, cfg, ms)
+	return install(&installer{cfg: cfg}, project, pkgs, ms)
 }

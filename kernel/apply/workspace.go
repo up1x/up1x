@@ -115,6 +115,9 @@ type WorkspaceRequest struct {
 	Owner principal.Principal
 	// Layer chooses the active layer; nil keeps the one the store records.
 	Layer *Layer
+	// Update resolves Packages from git again, rather than take what the
+	// lock file records of them.
+	Update *Update
 	// Locked refuses an apply whose lock would change.
 	Locked bool
 	// Offline takes Packages from git from the cache alone.
@@ -144,6 +147,12 @@ type WorkspaceRequest struct {
 	// NoSudoCache keeps the passwords of the privileges of the Runs it
 	// causes out of the cache of the kernel.
 	NoSudoCache bool
+}
+
+// Update chooses the Packages from git to resolve again.
+type Update struct {
+	// Package is the name of one Package of the lock file; empty is all.
+	Package string
 }
 
 // WorkspaceResult is what an apply of the root files did, or would do for
@@ -310,7 +319,7 @@ func (w *Workspace) Apply(ctx context.Context, req WorkspaceRequest) (*Workspace
 		return nil, err
 	}
 	defer release()
-	l, err := w.load(ctx, loadOptions{trusted: true, offline: req.Offline, fetched: req.Fetched})
+	l, err := w.load(ctx, loadOptions{trusted: true, offline: req.Offline, update: req.Update, fetched: req.Fetched})
 	if err != nil {
 		return nil, err
 	}
@@ -336,7 +345,7 @@ func (w *Workspace) Apply(ctx context.Context, req WorkspaceRequest) (*Workspace
 		if req.Principal.IsAgent() {
 			return nil, agentCannotTrust()
 		}
-		table, err := l.table(changes, w.Tools)
+		table, err := l.table(ctx, w.Store, changes, w.Tools)
 		if err != nil {
 			return nil, err
 		}
@@ -382,6 +391,8 @@ type FetchRequest struct {
 	Trust bool
 	// Offline fetches nothing, and finds what the cache holds.
 	Offline bool
+	// Update is that of the WorkspaceRequest.
+	Update *Update
 }
 
 // Fetch puts in the cache the Packages from git that the root files list as
@@ -397,12 +408,34 @@ func (w *Workspace) Fetch(ctx context.Context, req FetchRequest) (map[string]pac
 		return nil, err
 	}
 	defer func() { _ = l.root.Close() }()
-	return packages.Fetch(ctx, &l.files.Project, w.packageOptions(l, req.Offline))
+	from, err := w.packageOptions(l, req.Offline, req.Update)
+	if err != nil {
+		return nil, err
+	}
+	return packages.Fetch(ctx, &l.files.Project, from)
 }
 
 // packageOptions returns where the Packages of l come from.
-func (w *Workspace) packageOptions(l *loaded, offline bool) packages.Options {
-	return packages.Options{Cache: w.Cache, Offline: offline, Pins: l.cur.Pins(), Env: w.GitEnv, Releases: w.Releases}
+func (w *Workspace) packageOptions(l *loaded, offline bool, update *Update) (packages.Options, error) {
+	pins := l.cur.Pins()
+	if update != nil {
+		var names []string
+		for _, p := range l.cur.Packages {
+			pin, ok := pins[p.Source]
+			if !ok {
+				continue
+			}
+			names = append(names, p.Name)
+			if update.Package == "" || update.Package == p.Name {
+				pin.Update = true
+				pins[p.Source] = pin
+			}
+		}
+		if update.Package != "" && !slices.Contains(names, update.Package) {
+			return packages.Options{}, invalid("%s has no Package %s from git to update; it has %s", lock.File, update.Package, listOr(names, "none"))
+		}
+	}
+	return packages.Options{Cache: w.Cache, Offline: offline, Pins: pins, Env: w.GitEnv, Releases: w.Releases}, nil
 }
 
 // Trust shows the install table of the workspace, writes its lock and
@@ -423,7 +456,7 @@ func (w *Workspace) Trust(ctx context.Context, req TrustRequest) (*TrustResult, 
 	}
 	defer func() { _ = l.root.Close() }()
 	changes := lock.Diff(l.cur, l.lock)
-	table, err := l.table(changes, w.Tools)
+	table, err := l.table(ctx, w.Store, changes, w.Tools)
 	if err != nil {
 		return nil, err
 	}
@@ -543,6 +576,8 @@ type loadOptions struct {
 	trusted bool
 	// offline fetches nothing.
 	offline bool
+	// update is that of the WorkspaceRequest.
+	update *Update
 	// fetched is what Fetch found, or nil to fetch.
 	fetched map[string]packages.Fetched
 }
@@ -596,7 +631,10 @@ func (w *Workspace) load(ctx context.Context, opts loadOptions) (_ *loaded, err 
 	if err != nil {
 		return nil, err
 	}
-	from := w.packageOptions(l, opts.offline)
+	from, err := w.packageOptions(l, opts.offline, opts.update)
+	if err != nil {
+		return nil, err
+	}
 	from.Fetched = opts.fetched
 	l.pkgs, err = packages.Load(ctx, &l.files.Project, w.Dir, top, from)
 	if errors.Is(err, packages.ErrStale) {
@@ -722,8 +760,18 @@ func (w *Workspace) applyTx(ctx context.Context, tx *store.Tx, l *loaded, req Wo
 	if err := install(ctx, tx, l, before, by, w.now()); err != nil {
 		return err
 	}
+	recorded, err := tx.InstalledLock(ctx)
+	if err != nil {
+		return err
+	}
 	if err := tx.SetInstalledLock(ctx, l.lockDigest); err != nil {
 		return err
+	}
+	// What is installed changed, so every object renders against it, also
+	// one that nobody sends, and every one that it no longer fits is told.
+	var bad *invalidObjects
+	if recorded != l.lockDigest {
+		bad = &invalidObjects{}
 	}
 
 	d := l.declarations(overlays)
@@ -736,6 +784,7 @@ func (w *Workspace) applyTx(ctx context.Context, tx *store.Tx, l *loaded, req Wo
 
 	a := &Applier{Store: w.Store, Catalog: l.cat, Project: l.project, Policies: l.set, Now: w.Now}
 	var touched []render.ObjectRef
+	converges := map[render.ObjectRef]*RunRef{}
 	for _, p := range l.pkgs {
 		objs := d.builtIns[p.Name()]
 		if len(objs) == 0 {
@@ -743,25 +792,28 @@ func (w *Workspace) applyTx(ctx context.Context, tx *store.Tx, l *loaded, req Wo
 		}
 		r, err := a.apply(ctx, tx, Request{
 			Objects: objs, FieldManager: FieldManagerPackagePrefix + p.Name(), Principal: req.Owner,
-			Surface: req.Surface, SaveOnly: req.SaveOnly, DryRun: req.DryRun, NoSudoCache: req.NoSudoCache, applyID: res.ApplyID,
+			Surface: req.Surface, SaveOnly: req.SaveOnly, DryRun: req.DryRun, NoSudoCache: req.NoSudoCache, applyID: res.ApplyID, alone: bad != nil, invalid: bad,
 		})
 		if err != nil {
 			return err
 		}
-		touched = appendTargets(touched, r.Changes)
+		touched = appendTargets(touched, converges, r.Changes)
 		res.Runs = append(res.Runs, r.Runs...)
 	}
 	// The root files apply last, so that the objects from Packages render
 	// again once without the Overlays forgotten.
 	r, err := a.apply(ctx, tx, Request{
 		Objects: d.root, FieldManager: render.FieldManagerRootFiles, Principal: req.Principal, Force: req.Force,
-		release: release, overlaysChanged: overlaysForgotten,
-		Surface: req.Surface, SaveOnly: req.SaveOnly, DryRun: req.DryRun, NoSudoCache: req.NoSudoCache, applyID: res.ApplyID,
+		release: release, renderAll: overlaysForgotten || bad != nil,
+		Surface: req.Surface, SaveOnly: req.SaveOnly, DryRun: req.DryRun, NoSudoCache: req.NoSudoCache, applyID: res.ApplyID, invalid: bad,
 	})
 	if err != nil {
 		return err
 	}
-	touched = appendTargets(touched, r.Changes)
+	if err := bad.err(); err != nil {
+		return err
+	}
+	touched = appendTargets(touched, converges, r.Changes)
 	res.Runs = append(res.Runs, r.Runs...)
 	if err := w.prune(ctx, tx, a, req, res); err != nil {
 		return err
@@ -773,6 +825,9 @@ func (w *Workspace) applyTx(ctx context.Context, tx *store.Tx, l *loaded, req Wo
 	changes, err := changesSince(ctx, tx, before, touched)
 	if err != nil {
 		return err
+	}
+	for i := range changes {
+		changes[i].Converge = converges[changes[i].Target]
 	}
 	res.Changes = append(res.Changes, changes...)
 	return labelChanges(ctx, tx, l, before, res.Changes)
@@ -830,9 +885,12 @@ func forgetAll(ctx context.Context, tx *store.Tx, recs []store.Record, res *Work
 }
 
 // appendTargets appends to refs the target of each change that refs does
-// not hold yet.
-func appendTargets(refs []render.ObjectRef, changes []Change) []render.ObjectRef {
+// not hold yet, and puts the Run of its converge in converges.
+func appendTargets(refs []render.ObjectRef, converges map[render.ObjectRef]*RunRef, changes []Change) []render.ObjectRef {
 	for _, ch := range changes {
+		if ch.Converge != nil {
+			converges[ch.Target] = ch.Converge
+		}
 		if !slices.Contains(refs, ch.Target) {
 			refs = append(refs, ch.Target)
 		}
@@ -1260,8 +1318,8 @@ func (w *Workspace) store(ctx context.Context, l *loaded, req WorkspaceRequest, 
 		}
 		return nil
 	})
-	if ae, ok := errors.AsType[*Error](err); ok && ae.Reason == ReasonPackageInUse && !req.DryRun {
-		err = w.deleteBuiltIns(ctx, req, res.ApplyID, ae)
+	if ae, ok := errors.AsType[*Error](err); ok && ae.Reason == ReasonPackageInUse {
+		err = w.deleteBuiltIns(ctx, req, res, ae)
 	}
 	if errors.Is(err, errDryRun) {
 		return nil
@@ -1272,8 +1330,9 @@ func (w *Workspace) store(ctx context.Context, l *loaded, req WorkspaceRequest, 
 // deleteBuiltIns deletes, through Runs of the kinds that Current knows, the
 // objects that keep the Package of ae from being removed, when each is a
 // built-in object that only that Package declares. It returns ae, naming
-// the Runs: the Package goes on the apply after them.
-func (w *Workspace) deleteBuiltIns(ctx context.Context, req WorkspaceRequest, applyID string, ae *Error) error {
+// the Runs: the Package goes on the apply after them. A dry run instead puts
+// the deletes in into, with a warning that the rest waits for them.
+func (w *Workspace) deleteBuiltIns(ctx context.Context, req WorkspaceRequest, into *WorkspaceResult, ae *Error) error {
 	d, ok := ae.Details.(InUseDetails)
 	if !ok || w.Current == nil || req.SaveOnly || req.NoPrune {
 		return ae
@@ -1293,8 +1352,8 @@ func (w *Workspace) deleteBuiltIns(ctx context.Context, req WorkspaceRequest, ap
 			recs = append(recs, rec)
 		}
 		c := cause{
-			principal: req.Owner, surface: req.Surface, noSudoCache: req.NoSudoCache,
-			causedBy: &kinds.CausedBy{Apply: &kinds.ApplyCause{ID: applyID, Principal: req.Principal.String()}},
+			principal: req.Owner, surface: req.Surface, dryRun: req.DryRun, noSudoCache: req.NoSudoCache,
+			causedBy: &kinds.CausedBy{Apply: &kinds.ApplyCause{ID: into.ApplyID, Principal: req.Principal.String()}},
 		}
 		res, err := a.delete(ctx, tx, recs, c, w.now())
 		if err != nil {
@@ -1304,6 +1363,11 @@ func (w *Workspace) deleteBuiltIns(ctx context.Context, req WorkspaceRequest, ap
 			if ch.Prune != nil {
 				d.Runs = append(d.Runs, ch.Prune.Name)
 			}
+		}
+		if req.DryRun {
+			into.Changes = res.Changes
+			into.Warnings = append(into.Warnings, fmt.Sprintf("Package %s drops a kind that its built-in objects still use: they are deleted first, and nothing else changes until the command runs again after that", d.Package))
+			return errDryRun
 		}
 		return nil
 	})

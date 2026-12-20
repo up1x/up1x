@@ -76,6 +76,7 @@ list. The watch ends when the connection does.
 | --- | --- | --- |
 | `api/apply` | `objects`, `fieldManager`, `force`, `dryRun`, `saveOnly` | the diff of the apply ([`apply.md`](apply.md)) |
 | `api/applyWorkspace` | `layer`, `noLayer`, `locked`, `offline`, `confirm`, `force`, `dryRun`, `saveOnly`, `noPrune`, `retryPrune` | the result of applying the workspace files, which the kernel reads itself |
+| `api/updateLock` | `package`, `confirm`, `dryRun`, `saveOnly`, `noSudoCache` | the result of applying the workspace files with the Packages from git resolved again ([`apply.md`](apply.md#updating-the-lock)) |
 | `api/delete` | `targets`, `dryRun` | the diff, with the Runs that delete |
 | `api/adopt` | `targets`, `fromScope`, `noSudoCache` | `runs`, one Run of the adopt per object, and `skipped`, each `{target, message}` ([`runs.md`](runs.md#adopting)) |
 | `api/run` | `target`, `action`, `inputs`, `dryRun`, `idempotencyKey`, `noSudoCache`, `args`; or `retryOf`, `fromStart`, `noSudoCache` | `run`, and `existing` when the key named a Run already there |
@@ -111,13 +112,13 @@ they keep a sensitive value, and fail with `-32603`, reason
 has ended fails, and the Run stays as it was.
 
 Every Run that a write makes is taken up at once. After
-`api/applyWorkspace`, the kernel installs what it gave and checks again
+`api/applyWorkspace` and `api/updateLock`, the kernel installs what it gave and checks again
 every Run that waits.
 
 Calls that need what the workspace installs, every write but
 `api/answer`, `api/cancel` and `api/setSecretValue`, and `api/discover`, `api/schema` and `api/sudoRules`, fail
 with `-32020`, reason `WorkspaceNotLoaded`, `retryable: true`, while the
-kernel has nothing installed, except `api/applyWorkspace`, which installs
-it.
+kernel has nothing installed, except `api/applyWorkspace` and
+`api/updateLock`, which install it.
 
 Errors use the codes of the protocol ([`protocol/README.md`](protocol/README.md)).

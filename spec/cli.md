@@ -1,7 +1,7 @@
 # The command line
 
 `up1x` is a thin client of the kernel ([`kernel.md`](kernel.md)): every
-command other than `up1x kernel` and `up1x doctor` without `--sudoers` connects to the kernel
+command other than `up1x package`, `up1x kernel` and `up1x doctor` without `--sudoers` connects to the kernel
 of its workspace, starting it when it does not run, and calls the API
 ([`api.md`](api.md)) with the surface `cli`.
 
@@ -9,6 +9,7 @@ of its workspace, starting it when it does not run, and calls the API
 
 `-C <dir>`, `-f <file>`, `UP1X_FILE` and `-g` choose the entry file as
 [`workspace.md`](workspace.md) says. They are accepted by every command.
+`up1x package` uses no workspace: there `-f` names a Package file.
 
 ## Agents
 
@@ -23,6 +24,8 @@ both terminals and it carries no agent marker. Otherwise:
 
 - `up1x apply` of Packages that need confirming prints their table and
   exits with 4;
+- `up1x lock update` that needs confirming prints what it would change and
+  exits with 2, without changing it;
 - a Run that awaits approval prints its name and the `up1x approve`
   command, and exits with 4. `--wait <duration>` waits that long for an
   answer from elsewhere first.
@@ -69,6 +72,7 @@ English text. While `dev.officialSources` is set, every command warns
 | --- | --- |
 | `up1x trust [--offline]` | Prints the install table, writes `up1x.lock`, and records the trust. An agent cannot. |
 | `up1x apply [--dry-run] [--save-only] [--prune=false] [--retry-prune] [--layer <l> \| --no-layer] [--locked] [--offline] [--force]` | `api/applyWorkspace`. `--offline` fetches no Package ([`package.md`](package.md#fetching)). `UP1X_LAYER` stands for `--layer`; `--layer` is given at most once. |
+| `up1x lock update [<package>] [--dry-run] [--save-only] [--no-sudo-cache]` | `api/updateLock` ([`apply.md`](apply.md#updating-the-lock)): resolves the Packages from git again, or only the one named. It first prints, from a dry run, how `up1x.lock` changes, the install table with the traits and permissions each Package had, the diff of the effective spec of each object, and the Run of each converge with its traits. It then asks, when a Package changes, and only after that writes the lock and waits for the Runs. `--dry-run` stops before the question; `--save-only` makes no Run. An agent cannot. |
 | `up1x get <kind>[/<name>] [-o json\|yaml]` | `api/get` or `api/list`. |
 | `up1x delete <kind>/<name> [--dry-run]` | `api/delete`. |
 | `up1x adopt <kind>/<name>... [--from-scope <fencingScope>] [--no-sudo-cache]` | `api/adopt` ([`runs.md`](runs.md#adopting)): one Run of the adopt per object, each waited for. `--from-scope` without objects adopts every object whose kind has an adopt, and prints each object it skips. |
@@ -77,6 +81,7 @@ English text. While `dev.officialSources` is set, every command warns
 | `up1x logs <run>` | Prints the log of the Run, following it until it ends. |
 | `up1x approve <run> [--reject]`, `up1x approve --apply <id>` | Answers the pending approvals of a Run, or of every Run of an apply, and the Inputs its plugin asked for (`text`, `choice`, `secret`). |
 | `up1x cancel <run>` | `api/cancel`. |
+| `up1x package build [-f <manifest>] [--os <os>] [--arch <arch>] [-o <folder>]` | Checks a Package for its author and writes the files of its release ([`package.md`](package.md#building-a-release)). It uses no workspace and starts no kernel. |
 | `up1x secret set <name> [--key K]` | `api/setSecretValue` ([`secrets.md`](secrets.md)). Without `--key`, the key `value`. The value never comes from an argument: when standard input is a terminal, the command prompts for it on standard error without echo; otherwise it reads standard input to its end and drops one line end (`\n` or `\r\n`) at the end. An agent is never prompted and gives the value on standard input. An empty value, or one that is not UTF-8, is refused. |
 | `up1x kernel [--service]`, `up1x kernel restart` | Runs the kernel, or replaces it. With `--service`, as a kernel service runs it, the kernel never stops for being idle ([`kernel.md`](kernel.md#the-kernel-service)). |
 | `up1x kernel install-service [--uninstall]` | Installs the kernel service of the workspace, a LaunchAgent or a unit of `systemd --user`, and waits for its kernel; installing twice changes nothing. Prints the names of the variables of `env.allow` it keeps for the service, never their values. Warns when linger is off. With `--uninstall`, removes it and stops the kernel ([`kernel.md`](kernel.md#the-kernel-service)). |

@@ -73,9 +73,17 @@ type Request struct {
 	// release names objects, by their identity alone, from which the
 	// field manager takes back every part it owns without declaring them.
 	release []object.Object
-	// overlaysChanged renders every object from a Package again, as when
-	// the request changes an Overlay: Overlays were removed before it.
-	overlaysChanged bool
+	// renderAll renders every object from a Package again, as when the
+	// request changes an Overlay: Overlays were removed before it, or what
+	// is installed changed.
+	renderAll bool
+	// alone renders no object but those of the request: a request with
+	// renderAll follows in the same transaction.
+	alone bool
+	// invalid, when set, collects the stored objects that no longer fit
+	// their kinds, rather than fail at the first; the caller then refuses
+	// the apply.
+	invalid *invalidObjects
 }
 
 // Op is what an apply does to an object.
@@ -188,12 +196,6 @@ func (a *Applier) apply(ctx context.Context, tx *store.Tx, req Request) (*Result
 	if a.Now != nil {
 		now = a.Now()
 	}
-	if req.FieldManager == "" {
-		return nil, errors.New("apply without a field manager")
-	}
-	if req.Force && req.Principal.IsAgent() {
-		return nil, errorf(jsonrpc.CodeDenied, ReasonForceByAgent, "an agent cannot force the parts that another field manager owns")
-	}
 	seen, err := a.checkAll(req)
 	if err != nil {
 		return nil, err
@@ -224,7 +226,7 @@ func (a *Applier) apply(ctx context.Context, tx *store.Tx, req Request) (*Result
 	if err != nil {
 		return nil, err
 	}
-	overlaysChanged := req.overlaysChanged
+	renderAll := req.renderAll
 	var fromPackages []int
 	for i, it := range items {
 		if it.rec.Object.APIVersion != kinds.APIVersion {
@@ -235,29 +237,34 @@ func (a *Applier) apply(ctx context.Context, tx *store.Tx, req Request) (*Result
 			return nil, err
 		}
 		if it.rec.Object.Kind == kinds.Overlay && res.Changes[i].Op != OpNone {
-			overlaysChanged = true
+			renderAll = true
 		}
 	}
-	if overlaysChanged {
+	if renderAll {
 		if r, err = NewRenderer(ctx, tx, a.Catalog, a.Project); err != nil {
 			return nil, err
 		}
 	}
-	order, err := a.order(ctx, r, items, fromPackages)
+	order, err := a.order(ctx, r, items, fromPackages, req.invalid)
 	if err != nil {
 		return nil, err
 	}
 	for _, i := range order {
-		if err := write(r, i); err != nil {
+		if err := write(r, i); err != nil && !req.invalid.add(items[i].cur, err) {
 			return nil, err
 		}
 	}
 
-	again, err := a.rerender(ctx, tx, r, seen, changed, overlaysChanged, now)
-	if err != nil {
-		return nil, err
+	if !req.alone {
+		again, err := a.rerender(ctx, tx, r, seen, changed, renderAll, req.invalid, now)
+		if err != nil {
+			return nil, err
+		}
+		res.Changes = append(res.Changes, again...)
 	}
-	res.Changes = append(res.Changes, again...)
+	if req.invalid.err() != nil {
+		return res, nil
+	}
 	if err := a.convergeChanges(ctx, tx, r, req, res, now); err != nil {
 		return nil, err
 	}
@@ -290,10 +297,17 @@ func (a *Applier) convergeChanges(ctx context.Context, tx *store.Tx, r *Renderer
 	return nil
 }
 
-// checkAll refuses a request with an object that its field manager may
+// checkAll refuses a request without a field manager, one of an agent that
+// forces, and one with an object that its field manager may
 // not apply, or with an object sent twice, and returns the keys of the
 // objects, those it only releases included.
 func (a *Applier) checkAll(req Request) (map[object.Key]bool, error) {
+	if req.FieldManager == "" {
+		return nil, errors.New("apply without a field manager")
+	}
+	if req.Force && req.Principal.IsAgent() {
+		return nil, errorf(jsonrpc.CodeDenied, ReasonForceByAgent, "an agent cannot force the parts that another field manager owns")
+	}
 	seen := map[object.Key]bool{}
 	for _, obj := range req.Objects {
 		if err := a.check(obj, req.FieldManager); err != nil {
@@ -506,17 +520,22 @@ func seen(rec store.Record) any {
 }
 
 // order returns the indexes of the objects from Packages among items, in
-// the order of their dependencies.
-func (a *Applier) order(ctx context.Context, r *Renderer, items []item, idx []int) ([]int, error) {
-	refs := make([]render.ObjectRef, len(idx))
-	deps := make([][]render.ObjectRef, len(idx))
-	for j, i := range idx {
+// the order of their dependencies, without those that bad takes.
+func (a *Applier) order(ctx context.Context, r *Renderer, items []item, all []int, bad *invalidObjects) ([]int, error) {
+	var idx []int
+	var refs []render.ObjectRef
+	var deps [][]render.ObjectRef
+	for _, i := range all {
 		p, err := r.Prepare(ctx, items[i].rec)
+		if bad.add(items[i].cur, err) {
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
-		refs[j] = refOf(items[i].rec.Object)
-		deps[j] = p.DependsOn()
+		idx = append(idx, i)
+		refs = append(refs, refOf(items[i].rec.Object))
+		deps = append(deps, p.DependsOn())
 	}
 	o, err := render.Order(refs, deps)
 	if err != nil {
@@ -530,11 +549,12 @@ func (a *Applier) order(ctx context.Context, r *Renderer, items []item, idx []in
 }
 
 // rerender renders again the objects that depend on those whose keys
-// changed, directly or through others, and when the Overlays changed every
-// object from a Package, in the order of their dependencies. The objects of
-// the request, whose keys sent holds, are left out: they rendered already.
-func (a *Applier) rerender(ctx context.Context, tx *store.Tx, r *Renderer, sent, changed map[object.Key]bool, overlaysChanged bool, now time.Time) ([]Change, error) {
-	affected, err := dependents(ctx, tx, sent, changed, overlaysChanged)
+// changed, directly or through others, and with all every object from a
+// Package, in the order of their dependencies. The objects of the request,
+// whose keys sent holds, are left out: they rendered already; so are those
+// that bad takes.
+func (a *Applier) rerender(ctx context.Context, tx *store.Tx, r *Renderer, sent, changed map[object.Key]bool, all bool, bad *invalidObjects, now time.Time) ([]Change, error) {
+	affected, err := dependents(ctx, tx, sent, changed, all)
 	if err != nil {
 		return nil, err
 	}
@@ -559,7 +579,11 @@ func (a *Applier) rerender(ctx context.Context, tx *store.Tx, r *Renderer, sent,
 			return nil, err
 		}
 		rec := cur
-		if err := r.write(ctx, &rec, now); err != nil {
+		err = r.write(ctx, &rec, now)
+		if bad.add(&cur, err) {
+			continue
+		}
+		if err != nil {
 			return nil, err
 		}
 		out, err := tx.Update(ctx, rec, nil)
@@ -578,21 +602,22 @@ func (a *Applier) rerender(ctx context.Context, tx *store.Tx, r *Renderer, sent,
 }
 
 // dependents returns the records of the objects that depend on those whose
-// keys changed holds, directly or through others, and when the Overlays
-// changed every object from a Package, leaving out those whose keys sent
-// holds.
-func dependents(ctx context.Context, tx *store.Tx, sent, changed map[object.Key]bool, overlaysChanged bool) (map[object.Key]store.Record, error) {
+// keys changed holds, directly or through others, and with all every object
+// from a Package, leaving out those whose keys sent holds. With all it
+// leaves out the children of Compositions too: each parent renders its own,
+// and a child that its kind no longer has renders no more.
+func dependents(ctx context.Context, tx *store.Tx, sent, changed map[object.Key]bool, all bool) (map[object.Key]store.Record, error) {
 	affected := map[object.Key]store.Record{}
 	var queue []object.Key
 	visit := func(rec store.Record) {
 		k := rec.Object.Key()
-		if _, ok := affected[k]; ok || sent[k] {
+		if _, ok := affected[k]; ok || sent[k] || all && render.IsChild(rec) {
 			return
 		}
 		affected[k] = rec
 		queue = append(queue, k)
 	}
-	if overlaysChanged {
+	if all {
 		opts := store.ListOptions{}
 		for {
 			page, err := tx.List(ctx, opts)

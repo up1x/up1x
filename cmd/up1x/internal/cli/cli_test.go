@@ -448,6 +448,41 @@ func TestBuildingAPackageIsNotSupportedYet(t *testing.T) {
 	}
 }
 
+func TestPackageBuildWritesAReleaseWithoutAWorkspace(t *testing.T) {
+	w := newWS(t)
+	t.Setenv("UP1X_FILE", "missing.yaml")
+	if err := os.Remove(filepath.Join(w.dir, "up1x.yaml")); err != nil {
+		t.Fatal(err)
+	}
+	const tail = " is valid; with this release its content has the digest sha256:"
+	r := w.must("package", "build", "-f", "pkgs/machines/up1x-package.yaml", "--os", "linux", "--arch=amd64")
+	for _, name := range []string{"machines_1.0.0_linux_amd64.tar.gz", "machines_1.0.0_checksums.txt"} {
+		file := filepath.Join(w.dir, "dist", name)
+		if _, err := os.Stat(file); err != nil || !strings.Contains(r.stdout, "wrote "+file+"\n") {
+			t.Errorf("package build printed %q, %v; want %s written", r.stdout, err, file)
+		}
+	}
+	if !strings.Contains(r.stdout, "Package machines 1.0.0"+tail) {
+		t.Errorf("package build printed %q, want the digest", r.stdout)
+	}
+	if r := w.up1x(opts{}, "package", "build", "-f", "pkgs/machines/up1x-package.yaml", "--os", "../x"); r.code != cli.ExitUsage {
+		t.Errorf("an os that is none = %d %q, want 2", r.code, r.stderr)
+	}
+
+	w.write("pkgs/plain/plain.yaml", "package: { name: plain, version: 1.0.0 }\n", 0o600)
+	if r := w.must("package", "build", "-f", "pkgs/plain/plain.yaml", "-o", "plain"); !strings.Contains(r.stdout, "it has no plugin") || !strings.Contains(r.stderr, "warning: an install from git reads up1x-package.yaml") {
+		t.Errorf("package build of plain.yaml printed %q and %q", r.stdout, r.stderr)
+	}
+	if _, err := os.Stat(filepath.Join(w.dir, "plain")); err == nil {
+		t.Error("a Package without a plugin got a release")
+	}
+	for _, args := range [][]string{{"package"}, {"package", "publish"}, {"package", "build"}} {
+		if r := w.up1x(opts{}, args...); r.code != cli.ExitUsage {
+			t.Errorf("up1x %s = %d %q, want 2", strings.Join(args, " "), r.code, r.stderr)
+		}
+	}
+}
+
 func TestDoctorSeesTheKernel(t *testing.T) {
 	w := applied(t)
 	r := w.up1x(opts{}, "doctor")
@@ -537,5 +572,93 @@ func TestAdoptTakesOverAMachineThatAnotherStoreMarked(t *testing.T) {
 	}
 	if r := w.must("adopt", "--from-scope", "other-store"); !strings.Contains(r.stdout, "Succeeded") {
 		t.Errorf("adopt --from-scope of a resource already ours = %q, want Succeeded", r.stdout)
+	}
+}
+
+func TestALockUpdateOnTheCommandLine(t *testing.T) {
+	w := applied(t)
+	lock := func() string {
+		data, err := os.ReadFile(filepath.Join(w.dir, "up1x.lock"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	before := lock()
+	if r := w.must("lock", "update"); !strings.Contains(r.stdout, "no changes") {
+		t.Errorf("lock update without changes = %q", r.stdout)
+	}
+	manifest := strings.Replace(files()["pkgs/machines/up1x-package.yaml"], "1.0.0", "1.1.0", 1)
+	w.write("pkgs/machines/up1x-package.yaml", manifest, 0o600)
+	def := files()["pkgs/machines/defs/machine.yaml"]
+	def = strings.Replace(def, "size: { type: integer }", "size: { type: integer }, color: { type: string, default: red }", 1)
+	w.write("pkgs/machines/defs/machine.yaml", strings.Replace(def, "reversibility: reversible", "reversibility: irreversible", 1), 0o600)
+
+	r := w.up1x(opts{}, "lock", "update")
+	if r.code != cli.ExitUsage || !strings.Contains(r.stderr, "lock update in a terminal") {
+		t.Errorf("lock update without a terminal = %d %q, want 2 and where to run it", r.code, r.stderr)
+	}
+	for _, want := range []string{
+		`version changes from "1.0.0" to "1.1.0"`, "  was: 1.0.0\n",
+		"action apply: write, irreversible, idempotent, no dry run, user (was write, reversible, idempotent, no dry run, user)",
+		"action remove: write, reversible, idempotent, no dry run, user\n",
+		"update Machine/m1 (apply)", `add /color "red"`, "run apply: write, irreversible,",
+	} {
+		if !strings.Contains(r.stdout, want) {
+			t.Errorf("lock update = %s\nwant it to contain %q", r.stdout, want)
+		}
+	}
+	if r := w.up1x(opts{env: []string{"UP1X_AGENT=1"}}, "lock", "update"); r.code != cli.ExitDenied {
+		t.Errorf("lock update by an agent = %d %q, want 3", r.code, r.stderr)
+	}
+	if r := w.up1x(opts{terminal: true, stdin: "n\n"}, "lock", "update"); r.code != cli.ExitFailed || lock() != before {
+		t.Errorf("lock update refused = %d %q, want 1 and the lock as it was", r.code, r.stdout)
+	}
+	if r := w.up1x(opts{}, "lock", "update", "machines"); r.code != cli.ExitUsage || !strings.Contains(r.stderr, "no Package machines from git") {
+		t.Errorf("lock update machines = %d %q, want 2, as it is local", r.code, r.stderr)
+	}
+	if r := w.must("lock", "update", "--dry-run"); !strings.Contains(r.stdout, "was: 1.0.0") || strings.Contains(r.stdout, "[y/N]") || lock() != before {
+		t.Errorf("lock update --dry-run = %q, want the plan alone and the lock as it was", r.stdout)
+	}
+	for _, args := range [][]string{{"lock"}, {"lock", "upgrade"}, {"lock", "update", "a", "b"}} {
+		if r := w.up1x(opts{}, args...); r.code != cli.ExitUsage || !strings.Contains(r.stderr, "usage: up1x lock update") {
+			t.Errorf("%v = %d %q, want 2 and the usage", args, r.code, r.stderr)
+		}
+	}
+	if r := w.up1x(opts{terminal: true, stdin: "y\n"}, "lock", "update", "--save-only"); r.code != 0 || !strings.Contains(r.stdout, "up1x.lock is updated") || !strings.Contains(lock(), "version: 1.1.0") {
+		t.Errorf("lock update = %d %q %q, want the new version in the lock", r.code, r.stdout, r.stderr)
+	}
+}
+
+func TestALockUpdateAsksAgainWhenAVersionComesWhileItIsRead(t *testing.T) {
+	w := newWS(t)
+	w.gitPackage("blog", "1.0.0")
+	w.write("up1x.yaml", strings.Replace(files()["up1x.yaml"], "[./pkgs/machines]", `[./pkgs/machines, "git+https://github.com/acme/blog@main"]`, 1), 0o600)
+	w.must("trust")
+	w.must("apply")
+	repo := filepath.Join(os.Getenv("HOME"), "host", "acme", "blog")
+	commit := func() string {
+		out, err := exec.CommandContext(t.Context(), "git", "-C", repo, "commit", "--quiet", "--allow-empty", "--message=more").CombinedOutput()
+		if err != nil {
+			t.Fatalf("git commit: %v\n%s", err, out)
+		}
+		id, err := exec.CommandContext(t.Context(), "git", "-C", repo, "rev-parse", "HEAD").Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.TrimSpace(string(id))
+	}
+	commit()
+	last := ""
+	move := readFunc(func(p []byte) (int, error) {
+		last = commit()
+		return copy(p, "y\n"), nil
+	})
+	r := w.up1x(opts{terminal: true, in: io.MultiReader(io.LimitReader(move, 2), strings.NewReader("y\n"))}, "lock", "update", "blog")
+	if r.code != 0 || strings.Count(r.stdout, "[y/N]") != 2 {
+		t.Errorf("lock update = %d %q %q, want two questions", r.code, r.stdout, r.stderr)
+	}
+	if data, err := os.ReadFile(filepath.Join(w.dir, "up1x.lock")); err != nil || !strings.Contains(string(data), last) {
+		t.Errorf("up1x.lock = %s, %v; want commit %s", data, err, last)
 	}
 }

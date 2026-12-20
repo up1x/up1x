@@ -43,6 +43,12 @@ func (pl *pkgLoader) content(ctx context.Context) {
 		}
 	}
 	entries := pl.walk(ctx, all)
+	if plugin := spec.Plugin; plugin != nil && slices.Contains(entries, plugin.Entry) {
+		pl.p.entryMatched = slices.ContainsFunc(all, func(pt pattern) bool {
+			ok, _ := doublestar.Match(pt.glob, plugin.Entry)
+			return ok
+		})
+	}
 	for _, f := range pl.match(entries, defs) {
 		pl.definitions(f)
 	}
@@ -64,7 +70,7 @@ func (pl *pkgLoader) content(ctx context.Context) {
 		}
 	}
 	for _, f := range pl.match(entries, assets) {
-		if _, done := pl.hashes[f]; done {
+		if _, done := pl.p.hashes[f]; done {
 			continue
 		}
 		if _, err := pl.hash(f); err != nil {
@@ -284,20 +290,14 @@ func (pl *pkgLoader) declare(m *manifest.Manifest) bool {
 	return true
 }
 
-// digest takes the digest of the content of the Package: the canonical JSON
-// of its files, each with its path and the SHA-256 of its bytes, in path
-// order.
-func (pl *pkgLoader) digest() *Package {
-	paths := slices.Sorted(maps.Keys(pl.hashes))
+// contentDigest returns the digest of the content of a Package: that of the
+// canonical JSON of its files, each with its path and the SHA-256 of its
+// bytes, which hashes holds, in path order.
+func contentDigest(hashes map[string]string) (string, error) {
+	paths := slices.Sorted(maps.Keys(hashes))
 	list := make([]any, 0, len(paths))
 	for _, p := range paths {
-		list = append(list, map[string]any{"path": p, "sha256": pl.hashes[p]})
+		list = append(list, map[string]any{"path": p, "sha256": hashes[p]})
 	}
-	d, err := jcs.Digest(list)
-	if err != nil {
-		pl.errs.Add(pl.pos, fmt.Sprintf("cannot take the digest of %s: %v", pl.p.Source, err))
-		return nil
-	}
-	pl.p.Digest = d
-	return pl.p
+	return jcs.Digest(list)
 }

@@ -166,7 +166,7 @@ func (o *Options) checkout(ctx context.Context, src Source, pin Pin) (*checkout,
 	if err := o.prepare(); err != nil {
 		return nil, err
 	}
-	pinned := pin.Commit != ""
+	pinned := pin.Commit != "" && !pin.Update
 	if pinned && src.Ref == "" {
 		v, err := semver.Parse(pin.Version)
 		pinned = err == nil && src.matches(v)
@@ -296,7 +296,11 @@ func (g *repository) resolveVersion(ctx context.Context, src Source, pin Pin, pi
 		return target{}, noVersion(src, all)
 	}
 	v := slices.MaxFunc(matching, compareVersions)
-	return target{commit: refs[prefix+v.String()], version: v.String()}, nil
+	t := target{commit: refs[prefix+v.String()], version: v.String()}
+	if pin.Update && t.version == pin.Version {
+		t = moved(src, t, pin)
+	}
+	return t, nil
 }
 
 // compareVersions orders versions, those that differ only in their build
@@ -353,10 +357,10 @@ func (g *repository) resolveRef(ctx context.Context, src Source, version string,
 	switch {
 	case t.commit == "":
 		return target{}, fmt.Errorf("the repository has no branch or tag %s", src.Ref)
+	case version != "" && pin.Commit != "":
+		return moved(src, t, pin), nil
 	case !pinned || t.commit == pin.Commit:
 		return t, nil
-	case version != "":
-		return moved(src, t, pin), nil
 	}
 	return target{commit: pin.Commit, history: ref}, nil
 }

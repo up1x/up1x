@@ -69,6 +69,12 @@ type Package struct {
 	// file, the files its patterns match, and the program of its plugin, or,
 	// for a Package from git, Binaries.
 	Digest string
+	// hashes maps the path of each file of the content, relative to the
+	// folder, to the lowercase hex SHA-256 of its bytes.
+	hashes map[string]string
+	// entryMatched reports whether a pattern matches plugin.entry, so that it
+	// counts as a file of the content next to the archives of a release.
+	entryMatched bool
 }
 
 // BuiltIn is a built-in object of a Package.
@@ -101,10 +107,16 @@ func (p *Package) Objects(profile kinds.Profile) []manifest.Manifest {
 type Pin struct {
 	Version, Commit, Digest string
 	Binaries                []Binary
+	// Update resolves the item again and reads the checksum file of its
+	// release again, as if nothing were recorded. A tag that moved still
+	// warns.
+	Update bool
 }
 
+// equal compares Update too: what was fetched for an update may be newer than
+// the lock file, and must not pass for an apply that keeps to it.
 func (p Pin) equal(q Pin) bool {
-	return p.Version == q.Version && p.Commit == q.Commit && p.Digest == q.Digest && slices.Equal(p.Binaries, q.Binaries)
+	return p.Version == q.Version && p.Commit == q.Commit && p.Digest == q.Digest && p.Update == q.Update && slices.Equal(p.Binaries, q.Binaries)
 }
 
 // Options say where Load takes the Packages from git from.
@@ -114,7 +126,7 @@ type Options struct {
 	// Offline uses only what the cache holds.
 	Offline bool
 	// Pins are the versions that the lock file records, by item. A pinned
-	// item is not resolved again.
+	// item is not resolved again, unless its Pin says so.
 	Pins map[string]Pin
 	// Env holds variables for git, by name, that the environment of the
 	// kernel may lack.
@@ -259,6 +271,7 @@ func (l *loader) local(ctx context.Context, src Source, pos yamlval.Position) *P
 // folder returns the loader of p, at pos, whose folder is r. co is the
 // checkout of a Package from git, nil for a local one.
 func (l *loader) folder(r *os.Root, p *Package, co *checkout, pos yamlval.Position) *pkgLoader {
+	p.hashes = map[string]string{}
 	pl := &pkgLoader{
 		loader: l,
 		root:   r,
@@ -266,7 +279,6 @@ func (l *loader) folder(r *os.Root, p *Package, co *checkout, pos yamlval.Positi
 		before: len(l.errs),
 		p:      p,
 		co:     co,
-		hashes: map[string]string{},
 		seen:   map[object.Key]yamlval.Position{},
 	}
 	if co != nil {
@@ -302,7 +314,7 @@ func (l *loader) git(ctx context.Context, src Source, pos yamlval.Position) *Pac
 	}
 	defer func() { _ = r.Close() }()
 	p := l.folder(r, &Package{Source: src, Dir: co.dir, Commit: co.commit, Warnings: co.warnings}, co, pos).load(ctx)
-	if p != nil && pin.Commit == co.commit && pin.Digest != p.Digest {
+	if p != nil && !pin.Update && pin.Commit == co.commit && pin.Digest != p.Digest {
 		l.errs.Add(pos, fmt.Sprintf("the content of commit %s of %s does not have the digest that up1x.lock records; remove %s to fetch it again, and if that does not help, up1x.lock was changed by something other than up1x", co.commit, src, co.dir))
 		return nil
 	}
@@ -332,9 +344,9 @@ type pkgLoader struct {
 	// skipped are the files that the folder leaves out, as their names do
 	// not work on every system.
 	skipped []string
-	// hashes maps the path of each file of the content, relative to the
-	// folder, to the lowercase hex SHA-256 of its bytes.
-	hashes map[string]string
+	// named is the name of the Package file, when it is not one of fileYAML
+	// and fileYML.
+	named string
 	// seen maps each object the Package declares to the position of its
 	// name.
 	seen map[object.Key]yamlval.Position
@@ -349,7 +361,12 @@ func (pl *pkgLoader) load(ctx context.Context) *Package {
 	if ctx.Err() != nil || len(pl.errs) > pl.before {
 		return nil
 	}
-	return pl.digest()
+	var err error
+	if pl.p.Digest, err = contentDigest(pl.p.hashes); err != nil {
+		pl.errs.Add(pl.pos, fmt.Sprintf("cannot take the digest of %s: %v", pl.p.Source, err))
+		return nil
+	}
+	return pl.p
 }
 
 // head reads the manifest, the spec and the version of the Package, and
@@ -393,15 +410,17 @@ func (pl *pkgLoader) file(name string) string {
 	return path.Join(pl.p.Source.Item, name)
 }
 
-// readManifest reads the Package file and returns the valid Package
-// manifest in it.
-func (pl *pkgLoader) readManifest() (manifest.Manifest, bool) {
+// findFile returns the name of the Package file.
+func (pl *pkgLoader) findFile() (string, bool) {
+	if pl.named != "" {
+		return pl.named, true
+	}
 	src := pl.p.Source
 	var names []string
 	for _, n := range []string{fileYAML, fileYML} {
 		if slices.Contains(pl.skipped, n) {
 			pl.errs.Add(pl.pos, fmt.Sprintf("%s of %s cannot be used: %s", n, src, notPortable))
-			return manifest.Manifest{}, false
+			return "", false
 		}
 		_, err := pl.root.Lstat(n)
 		switch {
@@ -409,18 +428,27 @@ func (pl *pkgLoader) readManifest() (manifest.Manifest, bool) {
 			names = append(names, n)
 		case !errors.Is(err, fs.ErrNotExist):
 			pl.errs.Add(pl.pos, fmt.Sprintf("cannot read %s of %s: %s", n, src, rootfile.Cause(err)))
-			return manifest.Manifest{}, false
+			return "", false
 		}
 	}
 	switch len(names) {
 	case 0:
 		pl.errs.Add(pl.pos, fmt.Sprintf("%s has no %s", src, fileYAML))
-		return manifest.Manifest{}, false
+		return "", false
 	case 2:
 		pl.errs.Add(pl.pos, fmt.Sprintf("%s has both %s and %s; keep one", src, fileYAML, fileYML))
+		return "", false
+	}
+	return names[0], true
+}
+
+// readManifest reads the Package file and returns the valid Package
+// manifest in it.
+func (pl *pkgLoader) readManifest() (manifest.Manifest, bool) {
+	name, ok := pl.findFile()
+	if !ok {
 		return manifest.Manifest{}, false
 	}
-	name := names[0]
 	docs, ok := pl.parse(name)
 	if !ok {
 		return manifest.Manifest{}, false
@@ -461,7 +489,7 @@ func (pl *pkgLoader) parse(name string) ([]yamlval.Document, bool) {
 		return nil, false
 	}
 	sum := sha256.Sum256(data)
-	pl.hashes[name] = hex.EncodeToString(sum[:])
+	pl.p.hashes[name] = hex.EncodeToString(sum[:])
 	docs, err := yamlval.Parse(file, data)
 	if err != nil {
 		if list, ok := errors.AsType[yamlval.Errors](err); ok {
@@ -490,7 +518,7 @@ func (pl *pkgLoader) hash(name string) (fs.FileInfo, error) {
 	if _, err := io.Copy(h, f); err != nil {
 		return nil, err
 	}
-	pl.hashes[name] = hex.EncodeToString(h.Sum(nil))
+	pl.p.hashes[name] = hex.EncodeToString(h.Sum(nil))
 	return info, nil
 }
 
@@ -532,7 +560,7 @@ func (pl *pkgLoader) entry() {
 		}
 		pl.p.Program, pl.p.Binaries = r.program, r.binaries
 		for _, b := range r.binaries {
-			pl.hashes[releasePath+b.Name] = strings.TrimPrefix(b.Digest, "sha256:")
+			pl.p.hashes[releasePath+b.Name] = strings.TrimPrefix(b.Digest, "sha256:")
 		}
 		return
 	}

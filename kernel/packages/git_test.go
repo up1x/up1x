@@ -2,10 +2,12 @@ package packages_test
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -395,23 +397,28 @@ func TestTheObjectFormatOfTheUserDoesNotMatter(t *testing.T) {
 	g.one("github.com/acme/webapp@^1")
 }
 
+// name commits files at paths to acme/webapp, with the tag. It writes them to
+// the index alone, as the disk may have room for one of them.
+func (g *gitEnv) name(tag string, paths ...string) {
+	g.t.Helper()
+	g.Git("acme/webapp", "config", "core.ignoreCase", "false")
+	g.Git("acme/webapp", "config", "core.precomposeUnicode", "false")
+	id := g.Git("acme/webapp", "rev-parse", "HEAD:ui/logo")
+	for _, p := range paths {
+		g.Git("acme/webapp", "update-index", "--add", "--cacheinfo", "100644,"+id+","+p)
+	}
+	g.Git("acme/webapp", "commit", "--quiet", "--message=names")
+	g.Git("acme/webapp", "tag", tag)
+}
+
 func TestFilesThatDoNotWorkEverywhereAreLeftOut(t *testing.T) {
 	g := newGit(t)
 	g.Commit("acme/webapp", webapp("webapp", "1.0.0"), "v1.0.0")
 	plain := g.one("github.com/acme/webapp@^1")
 
-	g.Git("acme/webapp", "config", "core.ignoreCase", "false")
-	id := g.Git("acme/webapp", "rev-parse", "HEAD:ui/logo")
-	add := func(tag string, paths ...string) {
-		for _, p := range paths {
-			g.Git("acme/webapp", "update-index", "--add", "--cacheinfo", "100644,"+id+","+p)
-		}
-		g.Git("acme/webapp", "commit", "--quiet", "--message=names")
-		g.Git("acme/webapp", "tag", tag)
-	}
 	manifest := strings.Replace(webapp("webapp", "1.1.0")["up1x-package.yaml"], "1.0.0", "1.1.0", 1)
 	g.Commit("acme/webapp", map[string]string{"up1x-package.yaml": manifest})
-	add("v1.1.0", "docs/README", "docs/readme", "Lib/a", "lib/b", "caf\xe9")
+	g.name("v1.1.0", "docs/README", "docs/readme", "Lib/a", "lib/b", "caf\xe9")
 	p := g.one("github.com/acme/webapp@~1.1")
 	for _, gone := range []string{"docs", "Lib", "lib"} {
 		if _, err := os.Stat(filepath.Join(p.Dir, gone)); err == nil {
@@ -423,11 +430,54 @@ func TestFilesThatDoNotWorkEverywhereAreLeftOut(t *testing.T) {
 	}
 
 	g.Commit("acme/webapp", map[string]string{"up1x-package.yaml": strings.Replace(manifest, "1.1.0", "1.2.0", 1)})
-	add("v1.2.0", "ui/LOGO", "ui/caf\xe9")
+	g.name("v1.2.0", "ui/LOGO", "ui/caf\xe9")
 	// Offline too, the Package knows what its cache leaves out.
 	g.fails([]string{"github.com/acme/webapp@~1.2"}, `matches "ui/LOGO"`, `matches "ui/logo"`, `matches "ui/caf\xe9"`, "upper and lower case")
-	add("v1.3.0", "UP1X-package.yaml")
+	g.name("v1.3.0", "UP1X-package.yaml")
 	g.fails([]string{"github.com/acme/webapp@~1.3"}, "up1x-package.yaml of", "cannot be used")
+}
+
+func TestFilesWithEquivalentNamesAreLeftOut(t *testing.T) {
+	// The digest of the same Package on every system.
+	const digest = "sha256:e0862effc0973903224fb139558ab94cdae9cc0f4507252fad36bdb8ef5bb490"
+	for name, files := range map[string][2]string{
+		"composed and decomposed accent": {"docs/caf\u00e9", "docs/cafe\u0301"},
+		"sharp s and ss":                 {"docs/stra\u00dfe", "docs/strasse"},
+		"folder":                         {"docs/stra\u00dfe/a", "docs/STRASSE/b"},
+		"marks in another order":         {"docs/\u03b1\u0345\u0301", "docs/\u0391\u0301\u0399"},
+		"Cherokee letters":               {"docs/\u13a0", "docs/\uab70"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := newGit(t)
+			g.Commit("acme/webapp", webapp("webapp", "1.0.0"))
+			g.name("v1.0.0", files[0], files[1])
+			p := g.one("github.com/acme/webapp@^1")
+			if _, err := os.Stat(filepath.Join(p.Dir, "docs")); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("the cache holds docs, %v; want both files left out", err)
+			}
+			if p.Digest != digest {
+				t.Errorf("digest = %s, want %s", p.Digest, digest)
+			}
+		})
+	}
+}
+
+func TestAPatternThatMatchesAnEquivalentNameIsAnError(t *testing.T) {
+	for _, files := range [][2]string{
+		{"docs/caf\u00e9", "docs/cafe\u0301"},
+		{"docs/stra\u00dfe", "docs/strasse"},
+	} {
+		for _, one := range files {
+			t.Run(strconv.QuoteToASCII(one), func(t *testing.T) {
+				g := newGit(t)
+				pkg := webapp("webapp", "1.0.0")
+				pkg["up1x-package.yaml"] = strings.Replace(pkg["up1x-package.yaml"], "ui/*", one, 1)
+				g.Commit("acme/webapp", pkg)
+				g.name("v1.0.0", files[0], files[1])
+				g.fails([]string{"github.com/acme/webapp@^1"}, fmt.Sprintf("pattern %q matches %q, which cannot be used", one, one), "equivalent letters")
+			})
+		}
+	}
 }
 
 func TestAFetchSucceedsWhileAChildOfGitLivesOn(t *testing.T) {
@@ -482,5 +532,35 @@ func TestModesAndLinksOfTheCommitAreKept(t *testing.T) {
 	}
 	if to, err := os.Readlink(filepath.Join(p.Dir, "hosts")); err != nil || to != "/etc/hosts" {
 		t.Errorf("hosts leads to %q, %v; want /etc/hosts, as the commit says", to, err)
+	}
+}
+
+func TestAnUpdateResolvesALockedItemAgain(t *testing.T) {
+	g := newGit(t)
+	const item = "github.com/acme/webapp@^1"
+	g.Commit("acme/webapp", webapp("webapp", "1.0.0"), "v1.0.0")
+	first := g.one(item)
+	g.pin(first)
+	branch := g.branch(g.Commit("acme/webapp", webapp("webapp", "1.1.0"), "v1.1.0"))
+	g.pin(branch)
+	tip := g.Commit("acme/webapp", webapp("webapp", "1.2.0"), "v1.2.0")
+	if p := g.one(item); p.Commit != first.Commit {
+		t.Errorf("without an update = %s, want the locked commit", p.Version)
+	}
+
+	for i, pin := range g.opts.Pins {
+		pin.Update = true
+		g.opts.Pins[i] = pin
+	}
+	if p := g.one(item); p.Commit != tip || p.Version.String() != "1.2.0" || len(p.Warnings) > 0 {
+		t.Errorf("update = %s at %s, %q; want 1.2.0 without a warning", p.Version, p.Commit, p.Warnings)
+	}
+	g.branch(tip)
+
+	// A tag that moved is told also when it stays the highest version.
+	g.opts.Pins[item] = packages.Pin{Version: "1.2.0", Commit: tip, Digest: "sha256:old", Update: true}
+	g.Commit("acme/webapp", webapp("webapp", "1.2.0"), "v1.2.0")
+	if p := g.one(item); len(p.Warnings) != 1 || !strings.Contains(p.Warnings[0], "moved from commit "+tip) {
+		t.Errorf("warnings = %q, want one that the tag moved", p.Warnings)
 	}
 }

@@ -146,9 +146,11 @@ the same lease.
    `LockOutdated`; `data.details.changes` describes each change in one
    line. Nothing is stored.
 5. A lock that adds a Package or changes one (its source, version,
-   commit, content, the schema of a Definition, or a policy proposal it refers
-   to) needs the user to confirm the install table, described by
-   [`install.schema.json`](install.schema.json). The apply returns the
+   commit, content, the archives of its release, the schema of a Definition,
+   or a policy proposal the root files refer to) needs the user to confirm the install table, described by
+   [`install.schema.json`](install.schema.json). For a Package that changes,
+   the table says what the store has installed of it, `was`: its version,
+   permissions and the traits of its actions. The apply returns the
    table in `needsConfirmation` and stores nothing; the client shows it
    and applies again with `confirm` set to its `digest`. A table that no
    longer has that digest is returned again. An agent cannot confirm:
@@ -161,13 +163,47 @@ the same lease.
    the owner; then applies the objects of the root files and of the active
    layer with the field manager `up1x.yaml`. It records the active layer
    in the status of the Project, `status.layer`: `{}` for no layer,
-   `{name}` for one.
+   `{name}` for one. When the lock is not the one that the store last
+   installed, every object of a kind from a Package renders again and is
+   validated against the schema of its kind, also one that was written
+   through the API; a child of a Composition is rendered by its parent alone.
+   When any stored object does not fit, nothing is stored:
+   `InvalidSpec`, with every such object in `data.details.objects` as
+   `{target, problems}`, each problem `{field, message}`.
 7. Once the transaction commits, it writes `up1x.lock` when it changed
    and records the trust of the workspace with the new lock.
 
 A Package whose kinds still have objects that the built-in objects of
 the Package do not account for cannot be removed: `PackageInUse`, with
 `{package, objects}` in `data.details`.
+
+### Updating the lock
+
+An apply keeps the version and the commit that `up1x.lock` records of a
+Package from git. `api/updateLock` (`up1x lock update`) applies the
+workspace in the same way, under the same lease, but resolves the items of
+`packages` again, or only that of the Package it names: a requirement to
+the highest version that matches now, and a branch to its tip. It reads the
+checksum file of each release again too, also when the commit stays, so
+that an archive added to the release after it was locked becomes known. An
+archive whose checksum changed is listed in `lockChanges` and needs the
+confirmation, as any change of a Package does.
+
+- A dry run returns the whole plan before anything is written: `lockChanges`,
+  the install table to confirm, the diff of the effective spec of each
+  object, and the Run of each converge with its traits. Nothing of a Package
+  that is not confirmed runs.
+- Once confirmed, the lock is written and every object whose effective spec
+  changed gets its converge. The Runs share the id of the apply. With
+  `saveOnly`, the lock is written and the specs are stored without a Run.
+- A local Package has no version to resolve; its content is read as it is,
+  as in every apply.
+- A named Package that is local, or that `up1x.lock` does not have, is
+  refused with `InvalidSpec`.
+
+A Run that a plugin of the previous version runs ends with that version, and
+its instance then stops; a Run that starts after the update uses the new one
+([`plugins.md`](plugins.md)).
 
 ### Layers
 
@@ -290,7 +326,9 @@ A Package that cannot be removed because of built-in objects that only
 it declares gets them deleted first, through Runs of its kinds as the
 store has them installed: the apply still fails with `PackageInUse`, its
 `data.details.runs` naming the Runs, and an apply after them removes the
-Package.
+Package. A dry run succeeds instead, with those deletes as its only changes
+and a warning that the rest waits for them. The same goes for a kind that a
+new version of a Package drops.
 
 ## Compositions
 
@@ -348,6 +386,7 @@ their traits are the heaviest of those of the children (see
 | -32019 | `NotFound` | A delete of an object that does not exist |
 | -32016 | `LayerRequired` | No layer recorded and the workspace has layer files; `data.details.layers` |
 | -32016 | `LayerNotFound` | A layer without a file; `data.details.layers` |
+| -32016 | `InvalidSpec` | Stored objects that do not fit the Packages to install; `data.details.objects` lists `{target, problems}`, each problem `{field, message}` |
 | -32016 | `InvalidSpec` | An object its plugin refuses; `data.details` holds `{target, plugin, problems}`, each problem `{field, message}` |
 | -32015 | `ValidationFailed` | The plugin of an object did not start, failed or did not answer in time |
 | -32018 | `ValidationStale` | Objects to validate changed while their plugins validated them; apply again |

@@ -268,7 +268,11 @@ func renderError(obj object.Object, err error) error {
 	var re *render.Error
 	var ce *render.CycleError
 	switch {
-	case errors.As(err, &re), errors.As(err, &ce):
+	case errors.As(err, &re):
+		e := invalid("%s: %v", describe(obj), err)
+		e.problems = re.Problems
+		return e
+	case errors.As(err, &ce):
 		return invalid("%s: %v", describe(obj), err)
 	}
 	return fmt.Errorf("render %s: %w", describe(obj), err)

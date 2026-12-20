@@ -24,7 +24,7 @@ func TestOtherCallsGoOnWhileAPackageIsFetched(t *testing.T) {
 	started, resume := filepath.Join(t.TempDir(), "started"), filepath.Join(t.TempDir(), "resume")
 	kerneltest.WrapGit(t, "*ls-remote*", "touch '"+started+"'; while ! [ -e '"+resume+"' ]; do sleep 0.05; done")
 
-	for _, method := range []string{api.MethodApplyWorkspace, api.MethodTrust} {
+	for _, method := range []string{api.MethodApplyWorkspace, api.MethodUpdateLock, api.MethodTrust} {
 		c := e.connect("cli")
 		done := make(chan error, 1)
 		var res any

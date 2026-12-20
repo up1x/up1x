@@ -40,6 +40,9 @@ type flags struct {
 	// doctor
 	sudoers bool
 
+	// package build; out is the folder of -o
+	goos, goarch, out string
+
 	args []string
 }
 
@@ -88,7 +91,16 @@ var commandFlags = map[string]flagSpec{
 			"layer": func(f *flags, v string) error { f.layers = append(f.layers, v); return nil },
 		},
 	},
-	"trust":  {bools: map[string]func(*flags){"offline": func(f *flags) { f.offline = true }}},
+	"package": {values: map[string]func(*flags, string) error{
+		"os":   func(f *flags, v string) error { f.goos = v; return nil },
+		"arch": func(f *flags, v string) error { f.goarch = v; return nil },
+		"o":    func(f *flags, v string) error { f.out = v; return nil },
+	}},
+	"trust": {bools: map[string]func(*flags){"offline": func(f *flags) { f.offline = true }}},
+	"lock": {bools: map[string]func(*flags){
+		"dry-run": func(f *flags) { f.dryRun = true }, "save-only": func(f *flags) { f.saveOnly = true },
+		"no-sudo-cache": func(f *flags) { f.noSudoCache = true },
+	}},
 	"delete": {bools: map[string]func(*flags){"dry-run": func(f *flags) { f.dryRun = true }}},
 	"adopt": {
 		bools:  map[string]func(*flags){"no-sudo-cache": func(f *flags) { f.noSudoCache = true }},

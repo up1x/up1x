@@ -21,7 +21,6 @@ import (
 	"github.com/up1x/up1x/kernel/object"
 	"github.com/up1x/up1x/kernel/render"
 	kernelrun "github.com/up1x/up1x/kernel/run"
-	"github.com/up1x/up1x/kernel/sudoers"
 	"github.com/up1x/up1x/kernel/value"
 )
 
@@ -119,28 +118,6 @@ func unsaid(warnings, said []string) []string {
 func printWarnings(s *session, warnings []string) {
 	for _, w := range warnings {
 		say(s.env.Stderr, "warning: %s\n", w)
-	}
-}
-
-func printTable(s *session, t *apply.InstallTable) {
-	w := s.env.Stdout
-	for _, p := range t.Packages {
-		say(w, "%s %s %s (%s)\n", p.Change, p.Name, p.Version, p.Source)
-		if p.Commit != "" {
-			say(w, "  commit: %s\n", p.Commit)
-		}
-		if len(p.Permissions) > 0 {
-			say(w, "  permissions: %s\n", strings.Join(p.Permissions, ", "))
-		}
-		for _, m := range p.ToolProblems {
-			say(w, "  warning: %s\n", sudoers.Printable(m))
-		}
-		for _, k := range p.Kinds {
-			say(w, "  kind %s\n", k.Kind)
-		}
-		for _, o := range p.Objects {
-			say(w, "  object %s/%s\n", o.Kind, o.Name)
-		}
 	}
 }
 

@@ -1,6 +1,7 @@
 package catalog
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -28,22 +29,31 @@ func Install(project *manifest.Manifest, pkgs []*packages.Package, cfg *userconf
 	if err != nil {
 		return nil, nil, err
 	}
-	return install(project, pkgs, cfg, ifaces)
+	return install(&installer{cfg: cfg}, project, pkgs, ifaces)
 }
 
-// install is Install with ifaces, the Definitions of the Interfaces that
-// the kernel brings.
-func install(project *manifest.Manifest, pkgs []*packages.Package, cfg *userconfig.Config, ifaces []manifest.Manifest) (*Catalog, yamlval.Errors, error) {
-	if cfg == nil {
-		cfg = &userconfig.Config{}
+// Check checks the Package p as Install does, without a Project: its
+// dependencies, and what uses the kinds and Interfaces of other Packages, are
+// not checked. One of its warnings names those kinds and Interfaces, and
+// others the actions whose traits leave out privilege, which counts as root.
+func Check(p *packages.Package, cfg *userconfig.Config) (yamlval.Errors, error) {
+	ifaces, err := builtInInterfaces()
+	if err != nil {
+		return nil, err
 	}
-	in := &installer{
-		c:      newCatalog(),
-		cfg:    cfg,
-		names:  map[string]*packages.Package{},
-		groups: map[string]*packages.Package{},
-		deps:   map[*packages.Package][]string{},
+	_, warns, err := install(&installer{cfg: cfg, alone: true}, nil, []*packages.Package{p}, ifaces)
+	return warns, err
+}
+
+// install is Install with in, which has found nothing yet, and ifaces, the
+// Definitions of the Interfaces that the kernel brings.
+func install(in *installer, project *manifest.Manifest, pkgs []*packages.Package, ifaces []manifest.Manifest) (*Catalog, yamlval.Errors, error) {
+	if in.cfg == nil {
+		in.cfg = &userconfig.Config{}
 	}
+	in.c = newCatalog()
+	in.names, in.groups = map[string]*packages.Package{}, map[string]*packages.Package{}
+	in.deps = map[*packages.Package][]string{}
 	in.interfaces(ifaces)
 	var installed []*packages.Package
 	for _, p := range pkgs {
@@ -72,6 +82,10 @@ func install(project *manifest.Manifest, pkgs []*packages.Package, cfg *userconf
 		}
 	}
 	in.rootTraits(project)
+	if len(in.missing) > 0 {
+		slices.Sort(in.missing)
+		in.warns.Add(pkgs[0].Manifest.Position("/metadata/name"), fmt.Sprintf("what uses %s of other Packages is checked only when a workspace installs them all", strings.Join(slices.Compact(in.missing), ", ")))
+	}
 	in.warns.Sort()
 	if len(in.errs) > 0 {
 		in.errs.Sort()
@@ -84,6 +98,10 @@ func install(project *manifest.Manifest, pkgs []*packages.Package, cfg *userconf
 type installer struct {
 	c   *Catalog
 	cfg *userconfig.Config
+	// alone is set to check one Package without the others it needs, and
+	// missing are the kinds and Interfaces of those that it uses.
+	alone   bool
+	missing []string
 	// names maps each Package name to its Package.
 	names map[string]*packages.Package
 	// groups maps each group to the Package that owns it.
@@ -112,6 +130,9 @@ func (in *installer) pkg(p *packages.Package) bool {
 		if k == nil {
 			continue
 		}
+		if in.alone {
+			in.unwrittenPrivilege(k)
+		}
 		if added && p.Source.Kind == packages.Local && strings.HasSuffix(k.Group, "."+kinds.Group) {
 			official = true
 		}
@@ -124,6 +145,32 @@ func (in *installer) pkg(p *packages.Package) bool {
 		in.c.official[p] = true
 		in.warns.Add(p.Manifest.Position("/metadata/name"), fmt.Sprintf("Package %q uses a group reserved for up1x from the official source %s: development mode for the official plugins", name, p.Dir))
 	}
+	return true
+}
+
+// unwrittenPrivilege warns of each action of the kind k whose traits are
+// written without privilege. Those of a Composition and of an orchestrator
+// follow from what they call.
+func (in *installer) unwrittenPrivilege(k *Kind) {
+	for i, a := range k.Spec.Actions {
+		if a.Traits != nil && a.Traits.Privilege == "" && !a.Orchestrates && !k.Spec.Owner.Compose {
+			in.warns.Add(k.Definition.Position(fmt.Sprintf("/spec/actions/%d/traits", i)), fmt.Sprintf("the traits of action %s do not say privilege, so it counts as root; write privilege: user or privilege: root", a.Name))
+		}
+	}
+}
+
+// elsewhere reports whether err is of a kind or an Interface that may be of a
+// Package that is not here, as a Package is checked alone, and notes it.
+func (in *installer) elsewhere(err error) bool {
+	nf, ok := errors.AsType[*NotFoundError](err)
+	if !ok || !in.alone {
+		return false
+	}
+	group, _, ok := strings.Cut(nf.Name, "/")
+	if !ok || group == kinds.Group || in.groups[group] != nil || in.c.builtIn[group] {
+		return false
+	}
+	in.missing = append(in.missing, nf.Name)
 	return true
 }
 
@@ -281,6 +328,9 @@ func (in *installer) dependencies(p *packages.Package) {
 		in.deps[p] = append(in.deps[p], name)
 		q, ok := in.names[name]
 		if !ok {
+			if in.alone {
+				continue
+			}
 			in.errs.Add(at, fmt.Sprintf("dependency %s is not met: list a Package named %s whose version matches %s under packages; dependencies are never fetched on their own", dep, name, reqText))
 			continue
 		}
@@ -302,6 +352,9 @@ func (in *installer) builtIns(p *packages.Package) {
 			continue
 		}
 		k, err := in.c.ForObject(obj.APIVersion, obj.Kind)
+		if len(in.deps[p]) > 0 && in.elsewhere(err) {
+			continue
+		}
 		if err != nil {
 			in.errs.Add(m.Position("/kind"), err.Error())
 			continue

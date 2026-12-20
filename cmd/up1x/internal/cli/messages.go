@@ -12,6 +12,12 @@ const (
 	msgAgentNoConfirm   = "AgentCannotConfirm"
 	msgConfirmQuestion  = "ConfirmQuestion"
 	msgApproveQuestion  = "ApproveQuestion"
+	msgNeedsConfirmLock = "UpdateNeedsConfirmation"
+	msgConfirmUpdate    = "ConfirmUpdateQuestion"
+	msgLockUpdated      = "LockUpdated"
+	msgPackageValid     = "PackageValid"
+	msgPackageNoRelease = "PackageNeedsNoRelease"
+	msgPackageWritten   = "PackageFileWritten"
 	msgTrusted          = "Trusted"
 	msgNoChanges        = "NoChanges"
 	msgPrunePostponed   = "PrunePostponed"
@@ -35,7 +41,13 @@ var messages = map[string]string{ //nolint:gosec // texts of messages, not crede
 	msgNeedsConfirm:     "the workspace installs Packages that need a confirmation; run up1x apply in a terminal, or up1x trust",
 	msgAgentNoConfirm:   "an agent cannot confirm Packages; ask the owner to run up1x trust in their own terminal",
 	msgConfirmQuestion:  "Install these Packages? [y/N] ",
+	msgNeedsConfirmLock: "the new versions need a confirmation; run up1x lock update in a terminal",
+	msgConfirmUpdate:    "Update up1x.lock and install this? [y/N] ",
+	msgLockUpdated:      "up1x.lock is updated",
 	msgApproveQuestion:  "Approve %s? [y/N] ",
+	msgPackageValid:     "Package %s %s is valid; with this release its content has the digest %s",
+	msgPackageNoRelease: "it has no plugin, so the tag of its version is all a release needs",
+	msgPackageWritten:   "wrote %s",
 	msgTrusted:          "the workspace %s is trusted",
 	msgNoChanges:        "no changes",
 	msgPrunePostponed:   "prune postponed: %d objects",

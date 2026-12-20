@@ -11,11 +11,13 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"unicode"
+
+	"golang.org/x/text/cases"
+	"golang.org/x/text/unicode/norm"
 )
 
 // notPortable is why a file of a commit is left out of the cache.
-const notPortable = "its path is not UTF-8, or differs from another only in upper and lower case, so it does not work on every system"
+const notPortable = "its path is not UTF-8, or differs from another only in upper and lower case or in equivalent letters, such as ß and ss, so it does not work on every system"
 
 // entryFile describes an entry of the cache, next to its files.
 const entryFile = "entry.json"
@@ -142,11 +144,11 @@ func place(made, dir, old string) (entry, error) {
 }
 
 // portable returns the blobs whose paths work on every system, and the paths
-// of the others. Where paths differ only in case, none of them works: a
-// system that ignores case has room for one.
+// of the others. Where paths differ only in case or in equivalent letters,
+// none of them works: a system that ignores that has room for one.
 func portable(blobs []blob) (keep []blob, skipped [][]byte) {
-	// spelled maps each path and each folder, in one case, to how it is
-	// written first, and clash holds those written in several ways.
+	// spelled maps each path and each folder, folded, to how it is written
+	// first, and clash holds those written in several ways.
 	spelled, clash := map[string]string{}, map[string]bool{}
 	for _, b := range blobs {
 		for p := range prefixes(b.path) {
@@ -184,13 +186,12 @@ func prefixes(p string) func(yield func(string) bool) {
 	}
 }
 
-// foldCase returns s with every letter in one case of it.
+// foldCase returns the same string for all that a system which ignores case
+// may take for the name s.
 func foldCase(s string) string {
-	return strings.Map(func(r rune) rune {
-		least := r
-		for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
-			least = min(least, f)
-		}
-		return least
-	}, s)
+	// Folding alone swaps the two cases of Cherokee letters, so they are
+	// lowered first. Its result may hold letters that decompose further, or
+	// marks in another order.
+	s = strings.ToLower(norm.NFD.String(s))
+	return norm.NFD.String(cases.Fold().String(s))
 }

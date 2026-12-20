@@ -97,6 +97,8 @@ A `<ref>` is the tag of that name, or else the branch. One that is not
 they stay as they are while the item is written the same: a newer tag or a
 branch that moved changes nothing. An item that is new, or whose
 requirement the recorded version does not match, is resolved again.
+`up1x lock update` resolves the items again as if nothing were recorded
+([`apply.md`](apply.md#updating-the-lock)).
 
 When the cache does not hold the recorded commit, up1x fetches it and
 checks that the repository still stands for it:
@@ -160,9 +162,11 @@ program and may write other files there.
 
 A file whose name does not work on every system is left out: one whose path
 is not UTF-8, and those whose paths, or the folders in them, differ from
-each other only in upper and lower case. A Package whose patterns match such
-a file is an error, on every system, so the same Package has the same digest
-on Linux and on macOS.
+each other only in upper and lower case or in equivalent letters. Paths are
+compared after Unicode canonical decomposition (NFD) and full case folding,
+so `é` as one character is the same as `e` with a combining accent, and `ß`
+the same as `ss`. A Package whose patterns match such a file is an error, on
+every system, so the same Package has the same digest on Linux and on macOS.
 
 ### Plugins
 
@@ -185,7 +189,8 @@ where a `/` in the tag, as in `plugins/runtime/v0.1.0`, is written `%2F`.
   its name, as `sha256sum` writes it. Lines of other assets are skipped.
 - `up1x.lock` records the checksum of the archive of every system
   ([`lock.md`](lock.md)), so that a machine of another system installs the
-  same release, and the checksum file is not read again for that commit. An
+  same release, and the checksum file is not read again for that commit but
+  by `up1x lock update`. An
   archive whose checksum differs is an error, and nothing of it is used: so
   an archive that was replaced in the release after it was locked fails.
 - A release without an archive for the system of the machine is an error
@@ -211,6 +216,51 @@ The program is downloaded with the files of the Package, before the user
 confirms it, and first runs after that. With `--offline`, a program that the
 cache does not hold is an error. up1x never builds a Package: `--build` is
 refused.
+
+### Building a release
+
+`up1x package build` prepares a release of a Package. It needs no workspace,
+runs nothing of the Package and publishes nothing: the author builds the
+program, pushes the tag, and puts the files in the GitHub release of that
+tag.
+
+    GOOS=linux GOARCH=amd64 go build -o bin/up1x-tool .
+    up1x package build --os linux --arch amd64
+
+`-f` names the Package file, in the short form or as a manifest of kind
+`Package`, under any name; the Package is then in the folder of that file.
+Without it, the Package is in the current folder, or that of `-C`. An install
+from git only reads `up1x-package.yaml` or `up1x-package.yml`, so a release
+needs one of them in the repository; another name gets a warning, as the digest
+printed is not the one that an install gives.
+
+1. The Package is checked as an install does, without a Project, so that its
+   dependencies are not looked for. What uses a kind or an Interface that the
+   Package does not bring is not checked, and a warning names them. A missing
+   kind of a group of its own, or of the kernel, is an error, and so is a
+   built-in object of a kind of another Package when there are no
+   `dependencies`. A Package in a group reserved for the official Packages
+   must be in an official source, as for a local Package.
+2. Each action whose traits are written without `privilege`, which counts as
+   root, gets a warning.
+3. For a Package with a `plugin`, the program that `plugin.entry` names now
+   is written into `<name>_<version>_<os>_<arch>.tar.gz`, alone, in the folder
+   `-o`, by default `dist`. `--os` and `--arch` say which system the program
+   was built for, by default this one; up1x does not check that it was. The
+   same program always gives the same archive.
+4. `<name>_<version>_checksums.txt` in that folder is written again, with
+   every archive of this version there. So a release for several systems is
+   built by building the program and running the command for each of them,
+   into the same folder, one after the other; an archive of an older build of
+   the version in that folder is listed too, until it is built again or removed.
+5. The digest printed last is the one that `up1x.lock` records for the Package
+   with the archives of the checksum file ([below](#content-digest)), when
+   the repository holds every file that the patterns match here. The archives
+   and checksum files that the command wrote to the folder `-o` before, of any
+   version, do not count, even where a pattern matches them. A program that a
+   pattern matches counts as a file of the repository too.
+
+A Package without a `plugin` is only checked: its tag is its release.
 
 ## Content digest
 

@@ -174,13 +174,18 @@ func (c *Catalog) OfficialSource(p *packages.Package) bool {
 	return c.official[p]
 }
 
-// NotFoundError reports a name that no installed kind answers to.
+// NotFoundError reports a name that no installed kind or Interface answers to.
 type NotFoundError struct {
-	Name string
+	// Name is <group>/v<N> for an Interface.
+	Name      string
+	Interface bool
 }
 
 // Error implements the error interface.
 func (e *NotFoundError) Error() string {
+	if e.Interface {
+		return "no installed Interface is " + e.Name
+	}
 	return fmt.Sprintf("no installed kind is named %q", e.Name)
 }
 
@@ -255,7 +260,7 @@ func (c *Catalog) Interface(name string) (*Kind, error) {
 	}
 	switch len(found) {
 	case 0:
-		return nil, fmt.Errorf("no installed Interface is %s", name)
+		return nil, &NotFoundError{Name: name, Interface: true}
 	case 1:
 		return found[0], nil
 	}

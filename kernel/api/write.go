@@ -107,6 +107,30 @@ func (s *Server) applyWorkspace(ctx context.Context, c Caller, p ApplyWorkspaceP
 	})
 }
 
+// UpdateLockParams are the params of api/updateLock.
+type UpdateLockParams struct {
+	// Package is the name of the one Package to update; empty is all.
+	Package string `json:"package,omitzero"`
+	// Confirm, DryRun, SaveOnly and NoSudoCache are those of
+	// ApplyWorkspaceParams.
+	Confirm     string `json:"confirm,omitzero"`
+	DryRun      bool   `json:"dryRun,omitzero"`
+	SaveOnly    bool   `json:"saveOnly,omitzero"`
+	NoSudoCache bool   `json:"noSudoCache,omitzero"`
+}
+
+// updateLock applies the workspace with its Packages from git resolved again.
+func (s *Server) updateLock(ctx context.Context, c Caller, p UpdateLockParams) (*apply.WorkspaceResult, error) {
+	req := apply.WorkspaceRequest{
+		Principal: c.Principal, Owner: principal.User(s.Owner), Surface: c.Surface, Update: &apply.Update{Package: p.Package},
+		Confirm: p.Confirm, DryRun: p.DryRun, SaveOnly: p.SaveOnly, NoSudoCache: p.NoSudoCache,
+	}
+	return fetchFirst(ctx, s, apply.FetchRequest{Principal: c.Principal, Update: req.Update}, func(found map[string]packages.Fetched) (*apply.WorkspaceResult, error) {
+		req.Fetched = found
+		return s.applyFetched(ctx, req)
+	})
+}
+
 // maxFetches bounds how often a call fetches again for files that changed.
 const maxFetches = 3
 

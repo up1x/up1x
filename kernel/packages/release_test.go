@@ -300,3 +300,22 @@ func TestAChecksumFileThatCannotBeTrustedIsRefused(t *testing.T) {
 		g.fails([]string{toolItem}, texts[text])
 	}
 }
+
+func TestAnUpdateReadsTheChecksumFileAgain(t *testing.T) {
+	g, h := newReleases(t)
+	g.Commit("acme/tool", withPlugin("1.0.0"), "v1.0.0")
+	h.Release("acme/tool", "v1.0.0", "tool", "1.0.0", archive(t, "one"), kerneltest.System)
+	first := g.one(toolItem)
+	g.pin(first)
+	h.Release("acme/tool", "v1.0.0", "tool", "1.0.0", archive(t, "two"), kerneltest.System, "plan9_mips")
+	if p := g.one(toolItem); p.Digest != first.Digest || p.Program != first.Program {
+		t.Errorf("without an update = %+v, want what is locked", p)
+	}
+	pin := g.opts.Pins[toolItem]
+	pin.Update = true
+	g.opts.Pins[toolItem] = pin
+	p := g.one(toolItem)
+	if p.Commit != first.Commit || len(p.Binaries) != 2 || p.Digest == first.Digest || p.Program == first.Program {
+		t.Errorf("update = %+v, want the archives of the release as it is", p)
+	}
+}

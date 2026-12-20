@@ -6,6 +6,8 @@ import (
 	"maps"
 	"slices"
 	"strconv"
+
+	"github.com/up1x/up1x/kernel/packages"
 )
 
 // ChangeKind says how a Package or a Definition differs between two locks.
@@ -36,6 +38,9 @@ type Change struct {
 	Definition string
 	// Proposal is the name of the policy proposal the change is about.
 	Proposal string
+	// Archive is the name of the archive of the release of the Package the
+	// change is about.
+	Archive string
 	// Field is the field that changed, such as version or schema, and Old
 	// and New are its values. They are set for a change of kind Changed
 	// only.
@@ -55,6 +60,8 @@ func (c Change) String() string {
 		what = "Definition " + c.Definition + " of Package " + c.Package
 	case c.Proposal != "":
 		what = "policy proposal " + c.Proposal + " of Package " + c.Package
+	case c.Archive != "":
+		what = "archive " + c.Archive + " of Package " + c.Package
 	}
 	switch c.Kind {
 	case Added:
@@ -76,8 +83,9 @@ func quoted(s string) string {
 // Diff returns the changes from the lock from to the lock to: first the
 // change of the Policies of the workspace, then the changes of the
 // Interfaces of the kernel sorted by name, then the changes sorted by
-// Package, then by Definition and by proposal after the changes of the
-// Package itself. The order of the Packages in either lock does not matter.
+// Package, then by archive, Definition and proposal after the changes of
+// the Package itself. The archives of another version are not compared: each
+// has another name. The order of the Packages in either lock does not matter.
 func Diff(from, to *Lock) []Change {
 	var out []Change
 	if from.Policies != to.Policies {
@@ -128,6 +136,9 @@ func packageChanges(o, n Package) []Change {
 	field("commit", o.Commit, n.Commit)
 	field("digest", o.Digest, n.Digest)
 	field("officialSource", strconv.FormatBool(o.OfficialSource), strconv.FormatBool(n.OfficialSource))
+	if o.Version == n.Version {
+		out = append(out, archiveChanges(o, n)...)
+	}
 	before := byName(o.Definitions, func(d Definition) string { return d.Name })
 	after := byName(n.Definitions, func(d Definition) string { return d.Name })
 	for _, name := range union(before, after) {
@@ -154,6 +165,27 @@ func packageChanges(o, n Package) []Change {
 			out = append(out, Change{Kind: Removed, Package: o.Name, Proposal: name})
 		case a.Digest != b.Digest:
 			out = append(out, Change{Kind: Changed, Package: o.Name, Proposal: name, Field: "digest", Old: a.Digest, New: b.Digest})
+		}
+	}
+	return out
+}
+
+// archiveChanges returns the changes of the archives of the release of a
+// version of a Package from o to n.
+func archiveChanges(o, n Package) []Change {
+	var out []Change
+	before := byName(o.Binaries, func(b packages.Binary) string { return b.Name })
+	after := byName(n.Binaries, func(b packages.Binary) string { return b.Name })
+	for _, name := range union(before, after) {
+		a, inOld := before[name]
+		b, inNew := after[name]
+		switch {
+		case !inOld:
+			out = append(out, Change{Kind: Added, Package: o.Name, Archive: name})
+		case !inNew:
+			out = append(out, Change{Kind: Removed, Package: o.Name, Archive: name})
+		case a.Digest != b.Digest:
+			out = append(out, Change{Kind: Changed, Package: o.Name, Archive: name, Field: "digest", Old: a.Digest, New: b.Digest})
 		}
 	}
 	return out

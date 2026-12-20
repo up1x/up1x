@@ -64,12 +64,12 @@ packages:
   version, and `digest` the digest of its content (see
   [`package.md`](package.md)).
 - `commit` is the git commit of a Package that is not local. While the item
-  stays as `source` says, up1x installs that commit and no newer one (see
-  [`package.md`](package.md#versions)).
+  stays as `source` says, up1x installs that commit and no newer one, until
+  `up1x lock update` (see [`package.md`](package.md#versions)).
 - `binaries` are the archives of the release of a Package from git that has
   a plugin, for every system, sorted by name. `digest` is the checksum that
-  the release gave when the commit was locked, and the one its program must
-  have from then on (see [`package.md`](package.md#plugins)).
+  the release gave when the Package was locked or last updated, and the one
+  its program must have from then on (see [`package.md`](package.md#plugins)).
 - `officialSource: true` marks a Package that uses a group reserved for
   the official Packages of up1x, accepted because its folder is under an
   official source of the user configuration (`dev.officialSources`). On a

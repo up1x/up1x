@@ -1,10 +1,15 @@
 package apply
 
 import (
+	"errors"
 	"fmt"
+	"slices"
+	"strings"
 
 	"github.com/up1x/up1x/kernel/jsonrpc"
 	"github.com/up1x/up1x/kernel/render"
+	"github.com/up1x/up1x/kernel/schema"
+	"github.com/up1x/up1x/kernel/store"
 )
 
 // Reasons of an apply that is refused.
@@ -58,7 +63,8 @@ const (
 // Error is an apply that is refused, with a code of the protocol, a reason
 // and, for some reasons, details: ConflictDetails for FieldConflict,
 // DeletionDetails for DeletionInProgress, ProblemDetails for InvalidSpec
-// from the root files and Packages, LockDetails for LockOutdated,
+// from the root files and Packages, InvalidDetails for InvalidSpec from
+// stored objects that do not fit what an apply installs, LockDetails for LockOutdated,
 // InUseDetails for PackageInUse and LayerDetails for LayerRequired and
 // LayerNotFound.
 type Error struct {
@@ -66,6 +72,8 @@ type Error struct {
 	Reason  string
 	Message string
 	Details any
+	// problems are what is wrong with the one object the error is about.
+	problems []schema.Problem
 }
 
 func (e *Error) Error() string {
@@ -149,4 +157,59 @@ type ReferrerConflict struct {
 // the layers that the workspace has files for.
 type LayerDetails struct {
 	Layers []string `json:"layers"`
+}
+
+// InvalidDetails are the details of stored objects that no longer fit their
+// kinds as an apply of the workspace would install them.
+type InvalidDetails struct {
+	Objects []InvalidObject `json:"objects"`
+}
+
+// InvalidObject is an object with what is wrong with it.
+type InvalidObject struct {
+	Target   render.ObjectRef `json:"target"`
+	Problems []FieldProblem   `json:"problems"`
+}
+
+// FieldProblem is a problem with the field of an object at a JSON Pointer.
+type FieldProblem struct {
+	Field   string `json:"field"`
+	Message string `json:"message"`
+}
+
+// invalidObjects collects stored objects that no longer fit their kinds. A
+// nil one takes none.
+type invalidObjects struct {
+	objects  []InvalidObject
+	messages []string
+}
+
+// add takes err, from rendering an object that the store holds as cur, and
+// reports whether it did: only an error about the object itself is taken. An
+// object that is not stored yet has no version to go on with, for the
+// objects that refer to it.
+func (b *invalidObjects) add(cur *store.Record, err error) bool {
+	ae, ok := errors.AsType[*Error](err)
+	if b == nil || cur == nil || !ok || len(ae.problems) == 0 {
+		return false
+	}
+	o := InvalidObject{Target: refOf(cur.Object)}
+	if slices.ContainsFunc(b.objects, func(p InvalidObject) bool { return p.Target == o.Target }) {
+		return true
+	}
+	for _, p := range ae.problems {
+		o.Problems = append(o.Problems, FieldProblem{Field: p.Pointer, Message: p.Message})
+	}
+	b.objects, b.messages = append(b.objects, o), append(b.messages, ae.Message)
+	return true
+}
+
+// err returns the error that lists what b took, or nil.
+func (b *invalidObjects) err() error {
+	if b == nil || len(b.objects) == 0 {
+		return nil
+	}
+	e := invalid("%d objects do not fit the Packages to install, so nothing changes: %s", len(b.objects), strings.Join(b.messages, "; "))
+	e.Details = InvalidDetails{Objects: b.objects}
+	return e
 }

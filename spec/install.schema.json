@@ -106,44 +106,7 @@
           "description": "The tools that are not on PATH, which only warn and are not part of the digest."
         },
         "kinds": {
-          "type": "array",
-          "description": "The kinds it brings, sorted, Interfaces left out.",
-          "items": {
-            "type": "object",
-            "required": [
-              "kind"
-            ],
-            "additionalProperties": false,
-            "properties": {
-              "kind": {
-                "type": "string",
-                "description": "The kind as <group>/<Kind>."
-              },
-              "actions": {
-                "type": "array",
-                "items": {
-                  "type": "object",
-                  "required": [
-                    "name",
-                    "traits"
-                  ],
-                  "additionalProperties": false,
-                  "properties": {
-                    "name": {
-                      "type": "string"
-                    },
-                    "traits": {
-                      "$ref": "#/$defs/traits",
-                      "description": "The heaviest traits the action may have for an object of the kind: its traits made heavier by every traitsWhen, whatever its condition, and by the traits of the root files."
-                    },
-                    "agentic": {
-                      "const": true
-                    }
-                  }
-                }
-              }
-            }
-          }
+          "$ref": "#/$defs/kinds"
         },
         "objects": {
           "type": "array",
@@ -166,6 +129,74 @@
               "converge": {
                 "const": true,
                 "description": "The kind converges, so the apply converges the object once the install is confirmed."
+              }
+            }
+          }
+        },
+        "proposals": {
+          "type": "array",
+          "description": "The policy proposals it has that the root files refer to, sorted by name.",
+          "items": {
+            "type": "object",
+            "required": ["name", "change", "spec"],
+            "additionalProperties": false,
+            "properties": {
+              "name": { "type": "string" },
+              "change": {
+                "enum": ["added", "changed", "unchanged"],
+                "description": "How the proposal differs from the lock file."
+              },
+              "spec": { "type": "object", "description": "The spec of the Policy that it proposes." }
+            }
+          }
+        },
+        "was": {
+          "type": "object",
+          "description": "What the store has installed of a Package that is changed, with the traits of the root files as they are now.",
+          "required": ["version"],
+          "additionalProperties": false,
+          "properties": {
+            "version": { "type": "string" },
+            "permissions": { "type": "array", "items": { "type": "string" } },
+            "kinds": { "$ref": "#/$defs/kinds" }
+          }
+        }
+      }
+    },
+    "kinds": {
+      "type": "array",
+      "description": "The kinds it brings, sorted, Interfaces left out.",
+      "items": {
+        "type": "object",
+        "required": [
+          "kind"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "type": "string",
+            "description": "The kind as <group>/<Kind>."
+          },
+          "actions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "name",
+                "traits"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "traits": {
+                  "$ref": "#/$defs/traits",
+                  "description": "The heaviest traits the action may have for an object of the kind: its traits made heavier by every traitsWhen, whatever its condition, and by the traits of the root files."
+                },
+                "agentic": {
+                  "const": true
+                }
               }
             }
           }

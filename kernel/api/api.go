@@ -29,6 +29,7 @@ const (
 	MethodWatch          = "api/watch"
 	MethodApply          = "api/apply"
 	MethodApplyWorkspace = "api/applyWorkspace"
+	MethodUpdateLock     = "api/updateLock"
 	MethodTrust          = "api/trust"
 	MethodDelete         = "api/delete"
 	MethodAdopt          = "api/adopt"
@@ -110,6 +111,8 @@ func (s *Server) handle(ctx context.Context, caller Caller, method string, param
 		return callAs(ctx, caller, params, s.apply)
 	case MethodApplyWorkspace:
 		return callAs(ctx, caller, params, s.applyWorkspace)
+	case MethodUpdateLock:
+		return callAs(ctx, caller, params, s.updateLock)
 	case MethodTrust:
 		return callAs(ctx, caller, params, s.trust)
 	case MethodDelete:

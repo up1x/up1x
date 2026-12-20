@@ -3,6 +3,7 @@ package daemon_test
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -11,6 +12,7 @@ import (
 	"github.com/up1x/up1x/kernel/daemon"
 	"github.com/up1x/up1x/kernel/internal/kerneltest"
 	"github.com/up1x/up1x/kernel/kinds"
+	"github.com/up1x/up1x/kernel/packages"
 )
 
 func TestThePluginOfAReleaseRunsOnceItIsConfirmed(t *testing.T) {
@@ -27,8 +29,20 @@ func TestThePluginOfAReleaseRunsOnceItIsConfirmed(t *testing.T) {
 		}
 	}
 	git.Commit("acme/mono", pkg, "plugins/dev/v1.0.0")
-	archive := kerneltest.Archive(t, kerneltest.Program("bin/plugin", script))
-	releases.Release("acme/mono", "plugins/dev/v1.0.0", "dev", "1.0.0", archive, kerneltest.System)
+	// Its author builds the release from a working copy that has the program.
+	author, dist := &ws{t: t, dir: t.TempDir()}, filepath.Join(t.TempDir(), "dist")
+	for name, content := range pkg {
+		author.write(name, content)
+	}
+	author.write("plugins/dev/bin/plugin", script)
+	built, err := packages.LoadFile(t.Context(), filepath.Join(author.dir, "plugins/dev"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := packages.WriteRelease(built, dist, runtime.GOOS, runtime.GOARCH); err != nil {
+		t.Fatal(err)
+	}
+	releases.PublishFolder("acme/mono", "plugins/dev/v1.0.0", dist)
 	w.write("up1x.yaml", strings.Replace(entry, "./pkgs/dev", "github.com/acme/mono//plugins/dev@^1", 1))
 	t.Setenv("XDG_CACHE_HOME", filepath.Join(t.TempDir(), "cache"))
 

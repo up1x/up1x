@@ -135,7 +135,8 @@ func (in *installer) composition(k *Kind) {
 			c.Children = append(c.Children, t)
 		}
 	}
-	if !ok {
+	// A child of a kind that is elsewhere leaves the rest unchecked.
+	if !ok || len(c.Children) < len(k.Spec.Compose) {
 		return
 	}
 	named := map[string]string{}
@@ -166,7 +167,8 @@ func (in *installer) composition(k *Kind) {
 	}
 }
 
-// childTemplate checks the template of the child and returns it, or nil.
+// childTemplate checks the template of the child and returns it, or nil when
+// it has a problem or its kind is elsewhere.
 func (in *installer) childTemplate(child kinds.Child, ptr string, fail func(string, string, ...any)) *ChildTemplate {
 	tpl := child.Template
 	for field, v := range map[string]string{"apiVersion": tpl.APIVersion, "kind": tpl.Kind} {
@@ -176,6 +178,9 @@ func (in *installer) childTemplate(child kinds.Child, ptr string, fail func(stri
 		}
 	}
 	ck, err := in.c.ForObject(tpl.APIVersion, tpl.Kind)
+	if in.elsewhere(err) {
+		return nil
+	}
 	if err != nil {
 		fail(ptr+"/template/kind", "%v", err)
 		return nil
@@ -358,7 +363,12 @@ func (in *installer) composedAction(k *Kind, c *Composition, i int, fail func(st
 	ids := map[string]bool{}
 	for j, call := range a.Calls {
 		cptr := fmt.Sprintf("%s/calls/%d", ptr, j)
+		missing := len(in.missing)
 		cc := in.composedCall(k, c, a, call, cptr, fail)
+		if len(in.missing) > missing {
+			// What reads the outputs of the call cannot be checked.
+			return
+		}
 		if err := object.CheckName(call.ID); err != nil {
 			fail(cptr+"/id", "id of a call: %v", err)
 		} else if ids[call.ID] {
@@ -438,6 +448,9 @@ func (in *installer) composedCall(k *Kind, c *Composition, a *kinds.Action, call
 		return nil
 	}
 	iface, err := in.c.Interface(d.iface)
+	if in.elsewhere(err) {
+		return nil
+	}
 	if err != nil {
 		fail(ptr+"/slot", "%v", err)
 		return nil
@@ -493,6 +506,29 @@ func (c *Composition) leastTraits(a *kinds.Action, seen map[*Kind]bool) kinds.Tr
 		out = out.Heavier(*a.Traits)
 	}
 	return out
+}
+
+// traitsKnown reports whether the traits of the action of the kind k follow
+// from what the Package that is checked alone holds. They do not when the
+// action, or one that it calls, calls an action of another Package, which
+// leaves the Composition or the action uncompiled, as a problem does that is
+// reported already. seen holds the Compositions on the way.
+func (k *Kind) traitsKnown(action string, seen map[*Kind]bool) bool {
+	if !k.Spec.Owner.Compose || seen[k] {
+		return true
+	}
+	if k.composition == nil {
+		return false
+	}
+	ca := k.composition.Actions[action]
+	if ca == nil {
+		return false
+	}
+	seen[k] = true
+	defer delete(seen, k)
+	return !slices.ContainsFunc(ca.Calls, func(c *ComposedCall) bool {
+		return c.Child != nil && !c.Child.Kind.traitsKnown(c.Action, seen)
+	})
 }
 
 func (cc *ComposedCall) leastTraits(seen map[*Kind]bool) kinds.Traits {

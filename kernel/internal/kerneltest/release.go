@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -91,6 +93,23 @@ func (h *ReleaseHost) Publish(repo, tag, name string, data []byte) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.assets["/"+repo+"/releases/download/"+url.PathEscape(tag)+"/"+name] = data
+}
+
+// PublishFolder publishes each file of the folder dir in the release of tag of
+// repo.
+func (h *ReleaseHost) PublishFolder(repo, tag, dir string) {
+	h.t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	for _, e := range entries {
+		data, err := os.ReadFile(filepath.Join(dir, e.Name())) //nolint:gosec // a file that the test made
+		if err != nil {
+			h.t.Fatal(err)
+		}
+		h.Publish(repo, tag, e.Name(), data)
+	}
 }
 
 // Release publishes the archive for each of systems, written <os>_<arch>,

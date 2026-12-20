@@ -168,15 +168,19 @@ func Run(ctx context.Context, env *Env) int {
 
 func run(ctx context.Context, env *Env) error {
 	if len(env.Args) == 0 {
-		return usage("usage: up1x <command> [flags]; commands: apply, get, delete, adopt, run, logs, approve, cancel, trust, secret, kernel, doctor")
+		return usage("usage: up1x <command> [flags]; commands: apply, get, delete, adopt, run, logs, approve, cancel, trust, lock, package, secret, kernel, doctor")
 	}
 	cmd, args := env.Args[0], env.Args[1:]
 	if cmd == "kernel" {
 		return daemon.Command(ctx, args, env.Version, env.Keyring, env.Stdout, env.Stderr)
 	}
+	if cmd == "package" {
+		// The author of a Package needs no workspace and no kernel.
+		return cmdPackage(ctx, env, args)
+	}
 	commands := map[string]func(context.Context, *session, *flags) error{
 		"apply": cmdApply, "get": cmdGet, "delete": cmdDelete, "adopt": cmdAdopt, "run": cmdRun, "logs": cmdLogs,
-		"approve": cmdApprove, "cancel": cmdCancel, "trust": cmdTrust, "doctor": cmdDoctor,
+		"approve": cmdApprove, "cancel": cmdCancel, "trust": cmdTrust, "lock": cmdLock, "doctor": cmdDoctor,
 		"secret": cmdSecret,
 	}
 	fn, ok := commands[cmd]
@@ -221,15 +225,7 @@ func open(env *Env, f *flags) (*session, error) {
 	if file == "" {
 		file = env.getenv(workspace.EnvFile)
 	}
-	cfgDir, err := userconfig.Dir()
-	if err != nil {
-		return nil, err
-	}
-	folder, err := userconfig.Open(cfgDir)
-	if err != nil {
-		return nil, err
-	}
-	cfg, err := folder.Config()
+	cfg, err := readConfig()
 	if err != nil {
 		return nil, err
 	}
@@ -248,13 +244,31 @@ func open(env *Env, f *flags) (*session, error) {
 	}
 	s := &session{env: env, entry: e, loc: loc, cfg: cfg, markers: principal.Markers(env.Environ)}
 	s.agent = len(s.markers) > 0
+	warnConfig(env, cfg)
+	return s, nil
+}
+
+// readConfig reads the configuration of the user.
+func readConfig() (*userconfig.Config, error) {
+	dir, err := userconfig.Dir()
+	if err != nil {
+		return nil, err
+	}
+	folder, err := userconfig.Open(dir)
+	if err != nil {
+		return nil, err
+	}
+	return folder.Config()
+}
+
+// warnConfig warns of what every command tells of the configuration.
+func warnConfig(env *Env, cfg *userconfig.Config) {
 	if len(cfg.OfficialSources) > 0 {
 		say(env.Stderr, "%s\n", msg(msgDevMode, strings.Join(cfg.OfficialSources, ", ")))
 	}
 	for _, w := range cfg.Warnings {
 		say(env.Stderr, "warning: %s\n", w)
 	}
-	return s, nil
 }
 
 func (s *session) close() {
@@ -288,7 +302,7 @@ func (s *session) connect(ctx context.Context) (*daemon.Client, error) {
 // it fetches for an apply or a trust itself, for each Package, and a client
 // that gives up would end the fetch, so those get a limit out of reach.
 func callLimit(method string) time.Duration {
-	if method == api.MethodApplyWorkspace || method == api.MethodTrust {
+	if method == api.MethodApplyWorkspace || method == api.MethodUpdateLock || method == api.MethodTrust {
 		return 24 * time.Hour
 	}
 	return 10 * time.Minute

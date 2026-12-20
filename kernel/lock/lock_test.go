@@ -382,3 +382,26 @@ func TestDiffListsPolicyAndProposalChanges(t *testing.T) {
 		t.Errorf("encoded lock lacks the Policies:\n%s", data)
 	}
 }
+
+func TestDiffNamesTheArchivesOfOneVersion(t *testing.T) {
+	t.Parallel()
+	with := func(version string, binaries ...packages.Binary) *lock.Lock {
+		return &lock.Lock{SchemaVersion: 1, Packages: []lock.Package{{Name: "a", Version: version, Binaries: binaries}}}
+	}
+	old := with("1.0.0", packages.Binary{Name: "x", Digest: "sha256:1"}, packages.Binary{Name: "y", Digest: "sha256:2"})
+	var got []string
+	for _, c := range lock.Diff(old, with("1.0.0", packages.Binary{Name: "x", Digest: "sha256:3"}, packages.Binary{Name: "z", Digest: "sha256:4"})) {
+		got = append(got, c.String())
+	}
+	want := []string{
+		`archive x of Package a: digest changes from "sha256:1" to "sha256:3"`,
+		"archive y of Package a is removed",
+		"archive z of Package a is added",
+	}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("changes (-want +got):\n%s", diff)
+	}
+	if cs := lock.Diff(old, with("1.1.0", packages.Binary{Name: "z", Digest: "sha256:4"})); len(cs) != 1 || cs[0].Field != "version" {
+		t.Errorf("changes to another version = %v, want the version alone", cs)
+	}
+}
