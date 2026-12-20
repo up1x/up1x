@@ -362,3 +362,27 @@ func TestAFIFOIsRefusedWithoutWaitingForIt(t *testing.T) {
 	_, err = read(t, st, files.FormatDir, "site")
 	wantRefusal(t, "a FIFO in a folder", err, "site/pipe is not a file or a folder")
 }
+
+func TestAnIgnoreFileThatCannotBeReadIsRefused(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		make func(p string) error
+		want string
+	}{
+		"a FIFO":    {func(p string) error { return syscall.Mkfifo(p, 0o600) }, "is not a file"},
+		"a folder":  {func(p string) error { return os.Mkdir(p, 0o700) }, "is not a file"},
+		"too large": {func(p string) error { return os.WriteFile(p, make([]byte, 1<<20+1), 0o600) }, "holds more than 1048576 bytes"},
+	} {
+		for _, at := range []string{".gitignore", "site/.up1xignore"} {
+			t.Run(name+" "+at, func(t *testing.T) {
+				t.Parallel()
+				dir, st := workspace(t, map[string]string{"site/a": "a"})
+				if err := tc.make(filepath.Join(dir, filepath.FromSlash(at))); err != nil {
+					t.Fatal(err)
+				}
+				_, err := read(t, st, files.FormatDir, "site")
+				wantRefusal(t, name, err, at+" "+tc.want)
+			})
+		}
+	}
+}

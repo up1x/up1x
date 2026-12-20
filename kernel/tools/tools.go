@@ -8,8 +8,9 @@
 // it prints, such as 27.3.1 in "Docker version 27.3.1, build ce12230" or
 // 1.27 in "go1.27", is completed to three numbers and matched against the
 // requirement. What a program prints is kept for as long as the Checker
-// lives, by its real path, its modification time, its size and its
-// arguments, so a program that is replaced is read again.
+// lives, by the path it was found at, its real path, its modification
+// time, its size and its arguments, so a program that is replaced is read
+// again.
 package tools
 
 import (
@@ -48,9 +49,13 @@ const maxOutput = 64 << 10
 // maxShown bounds the output that a message quotes.
 const maxShown = 200
 
-// versionPattern finds a version: up to three numbers. What follows, such
-// as -1ubuntu1 or -eks-5e0fdde, is left out.
-var versionPattern = regexp.MustCompile(`(\d+)(?:\.(\d+))?(?:\.(\d+))?`)
+// versionPatterns find a version: two or three numbers, or else, as 3 in
+// k3d is none, a number alone. What follows, such as -1ubuntu1 or
+// -eks-5e0fdde, is left out.
+var versionPatterns = []*regexp.Regexp{
+	regexp.MustCompile(`(\d+)\.(\d+)(?:\.(\d+))?`),
+	regexp.MustCompile(`(\d+)`),
+}
 
 // Error is a tool that fails its check.
 type Error struct {
@@ -90,6 +95,9 @@ type Checker struct {
 
 // key is a program as it is on disk, and the arguments it ran with.
 type key struct {
+	// found is the path it was found at: a program may answer by the name
+	// it runs as. path is its real path.
+	found string
 	path  string
 	mtime time.Time
 	size  int64
@@ -120,10 +128,29 @@ func (c *Checker) Problems(ctx context.Context, ts []kinds.Tool) ([]*Error, erro
 	return out, nil
 }
 
+// Missing returns a problem for each tool that is not on PATH, in order. It
+// runs nothing, so it also serves tools of Packages that nobody confirmed.
+func (c *Checker) Missing(ts []kinds.Tool) []*Error {
+	if c == nil {
+		return nil
+	}
+	var out []*Error
+	for _, t := range ts {
+		if _, ok := c.lookPath(t.Name); !ok {
+			out = append(out, c.missing(t))
+		}
+	}
+	return out
+}
+
+func (c *Checker) missing(t kinds.Tool) *Error {
+	return &Error{Reason: ReasonMissing, Tool: t, Msg: fmt.Sprintf("tool %s is not on PATH (%s)", t.Name, c.opts.Path)}
+}
+
 func (c *Checker) check(ctx context.Context, t kinds.Tool) (*Error, error) {
 	prog, ok := c.lookPath(t.Name)
 	if !ok {
-		return &Error{Reason: ReasonMissing, Tool: t, Msg: fmt.Sprintf("tool %s is not on PATH (%s)", t.Name, c.opts.Path)}, nil
+		return c.missing(t), nil
 	}
 	if t.Version == "" {
 		return nil, nil
@@ -185,7 +212,7 @@ func (c *Checker) output(ctx context.Context, prog string, args []string) (strin
 	if err != nil {
 		return "", err
 	}
-	k := key{path: file, mtime: info.ModTime(), size: info.Size(), args: strings.Join(args, "\x00")}
+	k := key{found: prog, path: file, mtime: info.ModTime(), size: info.Size(), args: strings.Join(args, "\x00")}
 	c.mu.Lock()
 	out, ok := c.seen[k]
 	c.mu.Unlock()
@@ -239,27 +266,33 @@ func direct(ctx context.Context, path string, args, env []string) (*exec.Cmd, fu
 }
 
 // firstVersion returns the numbers of the first version in out, completed
-// with .0 to three.
+// with .0 to three: the first with a dot, or else the first number.
 func firstVersion(out string) (semver.Version, bool) {
-	for _, m := range versionPattern.FindAllStringSubmatch(out, -1) {
-		var nums [3]uint64
-		ok := true
-		for i, s := range m[1:4] {
-			if s == "" {
-				continue
+	for _, pattern := range versionPatterns {
+		for _, m := range pattern.FindAllStringSubmatch(out, -1) {
+			if v, ok := versionOf(m[1:]); ok {
+				return v, true
 			}
-			n, err := strconv.ParseUint(s, 10, 64)
-			if err != nil {
-				ok = false
-				break
-			}
-			nums[i] = n
-		}
-		if ok {
-			return semver.Version{Major: nums[0], Minor: nums[1], Patch: nums[2]}, true
 		}
 	}
 	return semver.Version{}, false
+}
+
+// versionOf returns the version of the numbers parts, and false when one
+// is too large.
+func versionOf(parts []string) (semver.Version, bool) {
+	var nums [3]uint64
+	for i, s := range parts {
+		if s == "" {
+			continue
+		}
+		n, err := strconv.ParseUint(s, 10, 64)
+		if err != nil {
+			return semver.Version{}, false
+		}
+		nums[i] = n
+	}
+	return semver.Version{Major: nums[0], Minor: nums[1], Patch: nums[2]}, true
 }
 
 // shown returns out trimmed for a message.

@@ -106,13 +106,14 @@ func (s *Server) applyWorkspace(ctx context.Context, c Caller, p ApplyWorkspaceP
 	if err != nil {
 		return nil, err
 	}
-	// The Runs are stored, so they are taken up even when the install
-	// that follows fails.
-	s.submit(p.DryRun, res.Runs)
+	// The install comes first, so that the Runs go to the plugins it
+	// brings. They are stored, so they are taken up even when it fails.
 	if res.Installed != nil {
-		if err := s.Install(ctx, res.Installed); err != nil {
-			return nil, fmt.Errorf("the workspace was applied, but installing what it gives failed: %w", err)
-		}
+		err = s.Install(ctx, res.Installed)
+	}
+	s.submit(p.DryRun, res.Runs)
+	if err != nil {
+		return nil, fmt.Errorf("the workspace was applied, but installing what it gives failed: %w", err)
 	}
 	return res, nil
 }

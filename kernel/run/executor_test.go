@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/up1x/up1x/kernel/apply"
+	"github.com/up1x/up1x/kernel/catalog"
 	"github.com/up1x/up1x/kernel/expr"
 	"github.com/up1x/up1x/kernel/internal/kerneltest"
 	"github.com/up1x/up1x/kernel/jsonrpc"
@@ -117,6 +118,10 @@ type execEnv struct {
 	stop     func()
 	// unloaded makes the Env say the workspace is not loaded.
 	unloaded atomic.Bool
+	// upgraded, when set, is the catalog installed in place of that of ws.
+	upgraded atomic.Pointer[catalog.Catalog]
+	// version is the digest of the Package of the plugin machines.
+	version atomic.Value
 	// live is the Invoker that plugins call, which restart replaces.
 	live      atomic.Pointer[run.Invoker]
 	privilege func() run.PrivilegeSettings
@@ -199,7 +204,8 @@ func newExecEnvWith(t *testing.T, o execSetup) *execEnv {
 		Launcher: plugin.NewLauncher(plugin.LauncherOptions{Wrapper: kerneltest.Self(), StateDir: e.stateDir}),
 		Store:    e.store, Kernel: "0.1.0", Project: "shop",
 		Lookup: func(name string) (plugin.Spec, bool) {
-			return plugin.Spec{Name: name, Program: program, Roles: kinds.Roles{Kinds: o.kinds, Actions: true, Sources: o.sources, Controllers: o.controllers}, Permissions: o.permissions}, name == "machines"
+			version, _ := e.version.Load().(string)
+			return plugin.Spec{Name: name, Digest: version, Program: program, Roles: kinds.Roles{Kinds: o.kinds, Actions: true, Sources: o.sources, Controllers: o.controllers}, Permissions: o.permissions}, name == "machines"
 		},
 		Handler: jsonrpc.HandlerFunc(func(ctx context.Context, method string, params jsontext.Value) (any, error) {
 			return e.live.Load().Handle(ctx, method, params)
@@ -222,11 +228,15 @@ func (e *execEnv) build() {
 		if e.unloaded.Load() {
 			return run.Env{}, fmt.Errorf("%w: the workspace files changed since the latest apply; run up1x apply", run.ErrWorkspaceNotLoaded)
 		}
-		r, err := apply.NewRenderer(ctx, tx, ws.Catalog, render.Project{})
+		cat := ws.Catalog
+		if up := e.upgraded.Load(); up != nil {
+			cat = up
+		}
+		r, err := apply.NewRenderer(ctx, tx, cat, render.Project{})
 		if err != nil {
 			return run.Env{}, err
 		}
-		return run.Env{Policies: set, Render: r.AsApplied().Render, Owner: "budi", Catalog: ws.Catalog}, nil
+		return run.Env{Policies: set, Render: r.AsApplied().Render, Owner: "budi", Catalog: cat}, nil
 	}
 	iv := run.NewInvoker(run.InvokerOptions{
 		Store: e.store, Catalog: ws.Catalog, Plugins: e.routes, Secrets: e.secrets, Now: e.clock.Now, Privilege: e.privilege, CancelGrace: e.cancelGrace, SourceRetry: e.sourceRetry,
@@ -873,13 +883,18 @@ type routes struct {
 	// refuse, when set, is why no instance but the one that keeps root
 	// starts.
 	refuse error
+	// before, when set, is called before an instance is given out.
+	before func()
 }
 
 func (r *routes) Get(ctx context.Context, name string) (*plugin.Instance, error) {
 	r.mu.Lock()
-	err := r.refuse
+	err, before := r.refuse, r.before
 	r.gets++
 	r.mu.Unlock()
+	if before != nil {
+		before()
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -899,4 +914,24 @@ func (r *routes) roots() int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.root
+}
+
+func TestWhatStartedAfterTheRecoveryIsNotKilledAsALeftover(t *testing.T) {
+	e := newExecEnv(t)
+	if err := e.executor.Recover(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	// A controller or a source starts its plugin before the Executor runs.
+	inst, err := e.plugins.Get(t.Context(), "machines")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.start()
+	m := e.machine("m1", "")
+	e.awaitPhase(e.submit(m, "run", runOptions{}), kinds.PhaseSucceeded)
+	select {
+	case <-inst.Gone():
+		t.Error("the instance was killed")
+	default:
+	}
 }

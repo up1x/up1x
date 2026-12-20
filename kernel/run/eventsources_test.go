@@ -177,6 +177,27 @@ func TestASourceStartsAgainWithItsCursorOnTheInstanceAfterACrash(t *testing.T) {
 	}
 }
 
+func TestASourceMovesToTheInstanceOfAnUpgradedPlugin(t *testing.T) {
+	t.Parallel()
+	e, log := newEventSourceEnv(t, 0)
+	e.machine("ticks", "")
+	first := sourceNotes(t, log, 1)[0]
+	inst, err := e.plugins.Get(t.Context(), "machines")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.plugins.Retire("machines")
+	notes := sourceNotes(t, log, 3)
+	if notes[1].Op != "stop" || notes[1].PID != first.PID || notes[2].Op != "start" || notes[2].PID == first.PID {
+		t.Errorf("source log = %+v, want it stopped, then started on a new instance", notes)
+	}
+	select {
+	case <-inst.Gone():
+	case <-time.After(20 * time.Second):
+		t.Error("the old instance still runs")
+	}
+}
+
 func TestSourcesNeverStartOnThePrivilegedInstance(t *testing.T) {
 	t.Parallel()
 	e, log := newEventSourceEnv(t, 0)

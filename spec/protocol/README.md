@@ -362,7 +362,8 @@ from `offset` on, as base64, with the size of the whole blob. Fewer bytes
 come only at the end, and none when `offset` is the size. A Run is given
 the files and folder snapshots (`up1x-file` and `up1x-dir`) of the
 effective spec of its target and of the objects that target refers to, one
-step away, when the Run is made; the `planRef` it was approved with
+step away, when the Run is made, never those that only the children of a
+Composition hold; the `planRef` it was approved with
 (`approvedPlan`); and the blobs it wrote itself, such as the blobs of its
 plan. Any other digest, a blob of another Run or the file of another
 object included, is refused before a byte of it is read.
@@ -441,6 +442,7 @@ a kernel of one user, the origin principal sees the object of every event.
 | a Run deeper than 5 | -32010 | `DepthExceeded` |
 | the delete or the adopt of the lifecycle of the target, as `api/run` | -32010 | `LifecycleAction` |
 | a controller's Run while the converge of the generation of the target has not ended, retryable | -32012 | `ConvergePending` |
+| a controller's Run, not a dry run, of the converge of a target with `ownership: observed` | -32010 | `Observed` |
 | sensitive inputs (not supported yet) | -32016 | `InvalidInputs` |
 | a child of an orchestrator that is none of its calls | -32010 | `CallNotListed` |
 | a child of an orchestrator whose key does not start with `<parentRun>/` | -32016 | `InvalidKey` |
@@ -528,8 +530,10 @@ instance, whenever the object changes (its spec or its status), and again
 reconcile itself writes asks for no other. A reconcile answered with an
 error is sent again 30 seconds later, or at once when the object changes.
 Reconciles of different objects may run at the same time; an object never
-has two at once.
-The object carries its effective spec and its status.
+has two at once: when the kernel gave up waiting for one after 30 seconds,
+the plugin refuses another for the same object with `-32018`, reason
+`AlreadyReconciling`, until the first ends, and the kernel sends it again
+as after any error. The object carries its effective spec and its status.
 
 A reconcile only reads the tool and writes what it found with
 `object/status`, such as the condition `Ready` `False` on a drift. No

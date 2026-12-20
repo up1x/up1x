@@ -72,13 +72,6 @@ func (w *world) approvedRun(password string, args ...string) (run map[string]any
 	}
 }
 
-// failure returns the reason of the error of run, or "".
-func failure(run map[string]any) string {
-	e, _ := run["status"].(map[string]any)["error"].(map[string]any)
-	s, _ := e["reason"].(string)
-	return s
-}
-
 func (w *world) wantRoot(password string, wantAsked bool) {
 	w.t.Helper()
 	run, asked, log := w.root(password, "id", "-u")

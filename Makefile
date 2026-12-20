@@ -14,7 +14,7 @@ MODULES := . sdk plugins/exec plugins/http plugins/events plugins/flow plugins/r
 # failure.
 each = for m in $(MODULES); do (cd $$m && $(1)) || exit 1; done
 
-.PHONY: check tidy lint vet test test-sudo test-root test-ssh vulncheck fmt
+.PHONY: check tidy lint vet test test-sudo test-root test-ssh test-systemd vulncheck fmt
 
 # check is the gate for every change: tidy modules, lint (including
 # formatting), vet, race-enabled tests, and known vulnerabilities.
@@ -43,6 +43,13 @@ test-root:
 # test-ssh runs the tests that need the real ssh and sshd, in a container.
 test-ssh:
 	docker run --rm --init --volume "$(CURDIR)":/src:ro --workdir /src golang:1.27-bookworm sh test/ssh.sh
+
+# test-systemd runs the tests that need a real systemd, in a container whose
+# init it is.
+test-systemd:
+	@id=$$(docker run --detach --rm --privileged --cgroupns=host --volume "$(CURDIR)":/src:ro --workdir /src golang:1.27-bookworm \
+		sh -c '(apt-get update && apt-get install -y --no-install-recommends systemd systemd-sysv dbus-user-session libpam-systemd sudo) >/dev/null && exec /lib/systemd/systemd') && \
+	trap "docker kill $$id >/dev/null" EXIT && docker exec $$id sh test/systemd.sh
 
 vulncheck:
 	@$(call each,$(GOVULNCHECK) ./...)

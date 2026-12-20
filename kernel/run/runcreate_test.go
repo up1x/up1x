@@ -10,6 +10,7 @@ import (
 
 	"github.com/up1x/up1x/kernel/internal/kerneltest"
 	"github.com/up1x/up1x/kernel/kinds"
+	"github.com/up1x/up1x/kernel/object"
 	"github.com/up1x/up1x/kernel/render"
 	"github.com/up1x/up1x/kernel/run"
 	"github.com/up1x/up1x/kernel/store"
@@ -364,4 +365,31 @@ func TestRunCreateRefusesTheDeleteAndTheAdoptOfTheLifecycle(t *testing.T) {
 	}
 	out := e.create(host, map[string]any{"target": webRef(), "action": "apply"}, runOptions{})
 	e.awaitPhase(e.made(out).Record.Object.Metadata.Name, kinds.PhaseSucceeded)
+}
+
+func TestAControllerConvergesNoObservedObject(t *testing.T) {
+	t.Parallel()
+	e := newCreateEnv(t, mayCreate, nil)
+	host := e.machine("ctl", "")
+	web := e.machine("web", "")
+	ctx := t.Context()
+	if err := e.store.Tx(ctx, func(tx *store.Tx) error {
+		rec, err := tx.Get(ctx, web.Object.Key())
+		if err != nil {
+			return err
+		}
+		rec.Object.Metadata.Ownership = object.Observed
+		_, err = tx.Update(ctx, rec, nil)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	req := map[string]any{"target": webRef(), "action": "apply", "onBehalfOf": "machine/web", "outside": true}
+	wantCreateRefused(t, e.create(host, req, runOptions{}), "-32010", run.ReasonObserved)
+	// A dry run and another action are no converge.
+	req["dryRun"] = true
+	e.made(e.create(host, req, runOptions{}))
+	delete(req, "dryRun")
+	req["action"] = "read"
+	e.made(e.create(host, req, runOptions{}))
 }

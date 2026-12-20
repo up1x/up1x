@@ -48,6 +48,15 @@ func SystemProgram(name string) (string, error) {
 	return resolved, err
 }
 
+// SystemProgramPath is SystemProgram, but returns the path in the folder of
+// SystemDirs where name was found, in place of the real path: a program
+// that is many, such as that of BusyBox, knows by it which one to be. Only
+// root can change where it leads.
+func SystemProgramPath(name string) (string, error) {
+	p, _, err := findSystem(name)
+	return p, err
+}
+
 // findSystem returns the path of the program name in the first folder of
 // SystemDirs where only root can change it, as SystemProgram checks it,
 // and its real path.

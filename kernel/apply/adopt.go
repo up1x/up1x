@@ -149,8 +149,8 @@ func (a *Applier) noAdopt(rec store.Record) string {
 	case render.IsChild(rec):
 		parent, _ := render.ParentKey(rec)
 		return fmt.Sprintf("%s is a child of %s %s, whose Runs act on it", describe(rec.Object), parent.Kind, parent.Name)
-	case rec.Object.Metadata.DeletionTimestamp != nil:
-		return fmt.Sprintf("%s is being deleted", describe(rec.Object))
+	case deleting(rec):
+		return fmt.Sprintf("%s is being deleted, or waits for the Run that deletes it", describe(rec.Object))
 	default:
 		return ""
 	}

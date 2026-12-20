@@ -170,6 +170,10 @@ type NotReadyError struct {
 	// show. The caller keeps it as the APIContribution of the object, so
 	// that the objects that refer to it see it while it waits.
 	Contribution []Contribution
+	// Files are the files and folders that the object names by paths known
+	// already, by files.Key, when the Renderer reads them: what the caller
+	// adds to the Files of the object, for the rendering once it is ready.
+	Files map[string]any
 }
 
 // Error implements the error interface.
@@ -383,7 +387,11 @@ func (p *Prepared) Render(ctx context.Context) (*Result, error) {
 		if err != nil {
 			return nil, err
 		}
-		return nil, &NotReadyError{Refs: notReady, Contribution: c}
+		read, err := p.waitingFiles(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return nil, &NotReadyError{Refs: notReady, Contribution: c, Files: read}
 	}
 	vars := map[string]any{"project": p.r.Project.value()}
 	refsVar := map[string]any{}

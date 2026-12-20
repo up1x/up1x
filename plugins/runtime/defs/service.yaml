@@ -16,13 +16,17 @@ spec:
       schema:
         spec:
           type: object
-          description: A program that keeps running. With backend docker it is a container named as the object, which other containers on its networks reach by that name.
+          description: A program that keeps running. With backend docker it is a container named as the object, which other containers on its networks reach by that name. With launchd or systemd it is a service of that manager, which keeps running without the kernel. With process, for development, it runs only while the kernel does.
           additionalProperties: false
           required: [backend]
           properties:
             backend:
-              enum: [docker]
-              description: What runs the program.
+              enum: [launchd, systemd, docker, process]
+              description: What runs the program. It never changes while the Service exists.
+            scope:
+              enum: [user, system]
+              default: user
+              description: Whether launchd or systemd runs it as a service of the user, or of the machine, as root, which asks for approval. It never changes while the Service exists.
             image:
               type: string
               minLength: 1
@@ -45,7 +49,7 @@ spec:
             command:
               type: array
               items: { type: string }
-              description: The arguments given to the entrypoint, in place of those of the image.
+              description: The program and its arguments, run without a shell. With backend docker, the arguments given to the entrypoint, in place of those of the image. {config} stands for the path of the config file.
             entrypoint:
               type: array
               minItems: 1
@@ -55,7 +59,21 @@ spec:
               type: object
               additionalProperties: { type: string }
               propertyNames: { pattern: "^[^=\\s]+$" }
-              description: Environment variables of the program. Docker shows them to whoever can inspect the container, so a secret never goes here.
+              description: Environment variables of the program. They are kept in the container or the file of the service, where others can read them, so a secret never goes here. {config} stands for the path of the config file.
+            config:
+              type: object
+              additionalProperties: false
+              required: [file]
+              description: A config file for the program, with every backend but docker. Another content runs the program again.
+              properties:
+                file:
+                  type: string
+                  format: up1x-file
+                  description: The file, relative to the workspace.
+                path:
+                  type: string
+                  pattern: "^(/[A-Za-z0-9._@+-]+)+$"
+                  description: Where the file is written with scope system, and only there. A service of the user reads it from the folder of state of the plugin.
             ports:
               type: array
               items:
@@ -76,11 +94,11 @@ spec:
             restart:
               enum: [always, on-failure, never]
               default: never
-              description: When Docker starts the program again after it ends.
+              description: When the program is started again after it ends.
             user:
               type: string
               pattern: "^[A-Za-z0-9_][A-Za-z0-9_.:-]*$"
-              description: The user, and group, the program runs as.
+              description: The user, and with docker the group, the program runs as, with backend docker or scope system.
             labels:
               type: object
               additionalProperties: { type: string }
@@ -120,23 +138,39 @@ spec:
                     not: { required: [bind] }
                   - required: [bind]
                     not: { required: [volume] }
-          anyOf:
-            - required: [image]
-            - required: [build]
         status:
           type: object
+          properties:
+            backend: { type: string, description: The backend the program runs with. }
+            scope: { type: string, description: The scope the program runs in. }
+            unit: { type: string, description: The name of the unit of systemd or the label of launchd. }
+            state: { type: string, description: The state as the service manager names it. }
+            pid: { type: integer }
+            restarts: { type: integer, description: How many times the program was started again. }
+            conditions: { type: array, items: { type: object } }
   actions:
     - name: apply
-      description: Run the container, or run it again when its spec changed or it stopped.
+      description: Run the program, or run it again when its spec changed or it stopped.
       outputs:
         type: object
         properties:
           host: { type: string, description: The name other containers on its networks reach it by. }
           container: { type: string, description: The id of the container. }
+          unit: { type: string, description: The name of the unit of systemd or the label of launchd. }
+          log: { type: string, description: The file that holds the output of the program. systemd keeps it in its journal. }
       traits: { effect: write, reversibility: reversible, idempotent: true, dryRun: false, privilege: user }
+      traitsWhen:
+        - if: self.spec.scope == 'system'
+          set: { privilege: root }
     - name: remove
-      description: Remove the container. Its volumes stay.
+      description: Stop the program and remove its container or service. Volumes stay.
       traits: { effect: write, reversibility: reversible, idempotent: true, dryRun: false, privilege: user }
+      traitsWhen:
+        - if: self.spec.scope == 'system'
+          set: { privilege: root }
     - name: adopt
-      description: Take over a container that another store marked, by running it again with the mark of this one.
+      description: Take over a container or service that another store marked, by running it again with the mark of this one.
       traits: { effect: write, reversibility: reversible, idempotent: true, dryRun: false, privilege: user }
+      traitsWhen:
+        - if: self.spec.scope == 'system'
+          set: { privilege: root }

@@ -87,3 +87,40 @@ func TestListObjectsReadsEveryPageAndWatchesFromTheFirst(t *testing.T) {
 		t.Fatalf("WatchObjects = %+v", ev)
 	}
 }
+
+func TestAnObjectIsNeverReconciledTwiceAtOnce(t *testing.T) {
+	s := newTestServer()
+	started, release := make(chan string, 4), make(chan struct{})
+	s.Reconcile("Widget", func(_ context.Context, o Object) error {
+		started <- o.Name()
+		<-release
+		return nil
+	})
+	k := start(t, s)
+	send := func(id int, name string) {
+		k.send(`{"jsonrpc":"2.0","id":` + itoa(id) + `,"method":"object/reconcile","params":{"object":{"apiVersion":"test.up1x.dev/v1alpha1","kind":"Widget","metadata":{"name":"` + name + `"}}}}`)
+	}
+	send(1, "w")
+	<-started
+	// The kernel gave up on the first and asks again.
+	send(2, "w")
+	e, _ := k.recv()["error"].(map[string]any)
+	if d, _ := e["data"].(map[string]any); d["reason"] != "AlreadyReconciling" {
+		t.Fatalf("second reconcile = %v, want it refused", e)
+	}
+	// Another object does not wait for it.
+	send(3, "other")
+	if name := <-started; name != "other" {
+		t.Fatalf("reconciled %q, want other", name)
+	}
+	close(release)
+	for range 2 {
+		if m := k.recv(); m["error"] != nil {
+			t.Fatalf("reconcile = %v", m)
+		}
+	}
+	send(4, "w")
+	if m := k.recv(); m["error"] != nil {
+		t.Errorf("reconcile after the first ended = %v", m)
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 
@@ -158,6 +159,14 @@ func (r *Renderer) write(ctx context.Context, rec *store.Record, now time.Time) 
 		rendered.APIContribution = nr.Contribution
 		if rec.Rendered, err = toValue(rendered); err != nil {
 			return err
+		}
+		if nr.Files != nil {
+			// Those that its effective spec holds meanwhile are kept.
+			rec.Files = maps.Clone(rec.Files)
+			if rec.Files == nil {
+				rec.Files = map[string]any{}
+			}
+			maps.Copy(rec.Files, nr.Files)
 		}
 		rec.DependsOn = nil
 		for _, d := range p.DependsOn() {

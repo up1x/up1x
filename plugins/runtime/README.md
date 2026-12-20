@@ -1,8 +1,9 @@
 # runtime
 
 The Package `runtime`: the kinds `Network`, `Volume` and `Service` in the
-group `runtime.up1x.dev`, run in Docker 25 or later through the `docker`
-program.
+group `runtime.up1x.dev`. Networks and Volumes are those of Docker 25 or
+later, through the `docker` program. A Service runs in Docker, under
+launchd or systemd, or as a process of the plugin.
 The fields, the actions and their traits are in
 [`spec/plugins.md`](../../spec/plugins.md#the-package-runtime).
 
@@ -21,6 +22,40 @@ services:
     volumes: [{ volume: volume/db-data, path: /var/lib/mysql }]
 ```
 
+A daemon of the machine or the user is handed to its service manager, which
+keeps it running without up1x:
+
+```yaml
+services:
+  web:
+    backend: systemd          # launchd on macOS
+    command: [caddy, run, --config, "{config}"]
+    config: { file: ./Caddyfile }
+    restart: always
+  nginx:
+    backend: launchd
+    scope: system             # as root, so it asks for approval
+    command: [/opt/homebrew/bin/nginx, -g, "daemon off;", -c, "{config}"]
+    config: { file: ./nginx.conf, path: /etc/up1x/nginx.conf }
+    restart: always
+  dev:
+    backend: process          # for development: ends with the kernel
+    command: [npm, run, dev]
+```
+
+- `launchd` and `systemd` services of the user live in
+  `~/Library/LaunchAgents` and `~/.config/systemd/user`. Run `loginctl
+  enable-linger` to keep those of systemd running after a logout.
+- A `process` runs only while the kernel does, which stops when idle. It
+  comes back when the kernel starts. Use a service manager, or `up1x
+  kernel install-service`, for anything else.
+- `env` is written where others can read it: never put a secret there.
+- `make test-systemd` at the top of the repository tests systemd in a
+  container; the tests of launchd make one LaunchAgent of their own and
+  remove it.
+
+In Docker:
+
 - Networks and Volumes converge before the Services that refer to them,
   and are removed after them.
 - Removing a Service never removes a volume. Removing a Volume is
@@ -31,6 +66,6 @@ services:
   changes a network, volume or container of another Store, or one made
   outside up1x.
 - A container run again keeps the anonymous volumes of the one before.
-- The plugin reads each container and writes the condition `Ready`; a
-  container that is gone, or stopped though its restart policy would run
-  it again, is run again.
+- The plugin reads what runs each Service and writes the condition
+  `Ready`; a program that is gone, or stopped though its restart policy
+  would run it again, is run again.

@@ -51,7 +51,9 @@ render:
   another child: the kernel reads the file when the spec is applied, so
   the path must be known then. A child may take it from the spec of its
   parent;
-- a file that is not a regular file, such as a FIFO.
+- a file that is not a regular file, such as a FIFO;
+- an ignore file (below) that is there but is not a regular file, cannot
+  be read or holds more than 1 MiB.
 
 An apply reads the file and keeps its content as a blob, and the effective
 spec holds `{"path": "<path>", "digest": "sha256:<hex>", "size": <bytes>}`

@@ -285,11 +285,14 @@ func dirsNotCopied(ctx context.Context, c Created, err error) error {
 }
 
 // failure returns the reason and the message a Run fails with when its
-// plugin could not be started, a tool of its Package failed its check, or
-// the folders of its target were not copied.
+// plugin could not be started, a tool of its Package failed its check, what
+// it was judged by changed, or the folders of its target were not copied.
 func (e *StartError) failure() (reason, msg string) {
 	if te, ok := errors.AsType[*tools.Error](e.Err); ok {
 		return te.Reason, te.Msg
+	}
+	if _, ok := errors.AsType[*changedError](e.Err); ok {
+		return ReasonDigestChanged, "nothing was invoked: " + e.Err.Error() + " before the plugin was asked"
 	}
 	if _, ok := errors.AsType[*dirsError](e.Err); ok {
 		return ReasonDirsNotCopied, "the folders of the target could not be copied for the plugin: " + e.Err.Error()
@@ -656,7 +659,8 @@ func (iv *Invoker) read(ctx context.Context, name string, ok func(Created) error
 // open starts the plugin of the target tg of c, its instance for Runs with
 // privilege root when root is set, and gives the Run its runToken. It
 // reads the Run again once it holds the token, so that a Run cancelled
-// meanwhile is not invoked: after that, Stop finds the token.
+// meanwhile is not invoked: after that, Stop finds the token. One whose
+// plugin or spec changed meanwhile is not invoked either (stillJudged).
 func (iv *Invoker) open(ctx context.Context, c Created, tg target, root bool, ok func(Created) error) (*plugin.Instance, *binding, error) {
 	name := c.Record.Object.Metadata.Name
 	if p := tg.kind.Package; p != nil {
@@ -685,13 +689,45 @@ func (iv *Invoker) open(ctx context.Context, c Created, tg target, root bool, ok
 		if err != nil {
 			return err
 		}
-		return ok(now)
+		if err := ok(now); err != nil {
+			return err
+		}
+		return iv.stillJudged(ctx, tx, now, inst)
 	})
 	if err != nil {
 		iv.unbind(b)
 		return nil, nil, err
 	}
 	return inst, b, nil
+}
+
+// changedError reports a Run that is not what it was judged as any more.
+type changedError struct{ why string }
+
+func (e *changedError) Error() string { return e.why }
+
+// stillJudged returns a *StartError when c, Running and not invoked yet, is
+// about to be invoked as something else than it was judged as: the plugin
+// was upgraded, or its target changed, while the Run waited for inst.
+func (iv *Invoker) stillJudged(ctx context.Context, tx *store.Tx, c Created, inst *plugin.Instance) error {
+	if c.Status.Phase != kinds.PhaseRunning || c.Status.Attempt > 1 || iv.opts.Env == nil {
+		return nil
+	}
+	env, err := iv.opts.Env(ctx, tx)
+	if err != nil {
+		return err
+	}
+	v, err := lookIn(ctx, tx, env, c)
+	if err != nil {
+		return err
+	}
+	if v.changed == "" && inst.Outdated() {
+		v.changed = "the plugin was upgraded"
+	}
+	if v.changed == "" {
+		return nil
+	}
+	return &StartError{Run: c.Record.Object.Metadata.Name, Err: &changedError{v.changed}}
 }
 
 // params returns the params of action/invoke or action/dryRun for the Run

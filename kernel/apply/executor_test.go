@@ -68,7 +68,7 @@ func runExecutor(t *testing.T, s *store.Store, current func() *apply.Installed, 
 			if err != nil {
 				return run.Env{}, err
 			}
-			return run.Env{Policies: in.Policies, Render: r.Render, Owner: "upik", Catalog: in.Catalog}, nil
+			return run.Env{Policies: in.Policies, Render: r.AsApplied().Render, Owner: "upik", Catalog: in.Catalog}, nil
 		},
 	})
 	done := make(chan error, 1)

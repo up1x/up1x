@@ -115,7 +115,7 @@ func (e *sensitiveEnv) create(target store.Record, action string, inputs map[str
 		c, err = run.Create(e.t.Context(), tx, run.Request{
 			Target: target, Render: res, Action: action, Inputs: inputs,
 			Principal: principal.User("budi"), CreatedBy: "user:budi", Surface: principal.CLI,
-			Direct: true, PolicyDigest: "sha256:policies", Sealer: sealer,
+			Direct: true, PolicyDigest: e.set.Digest(), Sealer: sealer,
 		})
 		return err
 	})

@@ -76,7 +76,8 @@ The origin principal is an agent's when an agent is among its causes. A
 controller gets back its Run of the same target, action and `onBehalfOf`
 while that Run has not ended, and gets none while the converge of the
 current generation of the target has not ended (`-32012`,
-`ConvergePending`, retryable).
+`ConvergePending`, retryable), nor any converge of a target that is
+`observed` (`-32010`, `Observed`).
 
 ### Idempotency keys
 
@@ -326,7 +327,10 @@ The executor of the kernel moves every Run that has not ended:
    says to fix `runAs` or to give the action `privilege: root` with
    `traits` in the root file. The dry run and the plan of an action that
    has it already run as `runAs` too, and their message says only to fix
-   `runAs`.
+   `runAs`. A Run whose digest no longer matches once its plugin is there,
+   as after an upgrade of the plugin meanwhile, fails with the reason
+   `DigestChanged`: its first invoke is of what it was judged as, or
+   never comes.
 
 Anything that may change the digest of a Run (an apply, a render, a
 change of the Policies, an upgrade of a plugin) has every Run that has

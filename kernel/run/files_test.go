@@ -288,3 +288,58 @@ func TestARunWhoseFoldersCannotBeCopiedFails(t *testing.T) {
 	name := e.submit(m, "read", runOptions{inputs: map[string]any{"do": "succeed"}})
 	wantPhase(t, e.awaitPhase(name, kinds.PhaseFailed), kinds.PhaseFailed, run.ReasonDirsNotCopied)
 }
+
+func TestApplyRefusesAPathInsideAnObjectThatATemplateGives(t *testing.T) {
+	f := machineFiles()
+	def := "pkgs/machines/defs/machine.yaml"
+	f[def] = strings.Replace(f[def], "properties: { size: { type: integer } }",
+		"properties: { config: { type: object, properties: { file: { type: string, format: up1x-file } } } }", 1)
+	e := newExecEnvWith(t, execSetup{files: f, kinds: []string{"Machine"}, actions: execActionNames})
+	e.files(map[string]string{"shop.txt": "p"})
+	a := &apply.Applier{Store: e.store, Catalog: e.ws.Catalog, Project: render.Project{Name: "shop"}, Policies: e.set}
+	_, err := e.applyMachine(a, "m1", `{"config": "${{'file': project.name + '.txt'}}"}`, false)
+	if ae, ok := errors.AsType[*apply.Error](err); !ok || !strings.Contains(ae.Message, "/spec/config/file: the path of a file or folder is read when the spec is applied") {
+		t.Errorf("apply = %v, want the path refused", err)
+	}
+}
+
+func TestBlobGetGivesNoFileOfTheChildrenOfACompositionThatTheTargetRefersTo(t *testing.T) {
+	f := machineFiles()
+	def := "pkgs/machines/defs/machine.yaml"
+	f[def] = strings.Replace(f[def], "properties: { size: { type: integer } }",
+		"properties: { page: { type: string, format: up1x-file }, rack: { type: string, x-up1x-ref: { kind: machines.example.com/Rack } } }", 1)
+	f["pkgs/machines/defs/rack.yaml"] = `apiVersion: up1x.dev/v1alpha1
+kind: Definition
+metadata: { name: racks.machines.example.com }
+spec:
+  group: machines.example.com
+  names: { kind: Rack, plural: racks, singular: rack }
+  owner: { compose: true }
+  versions:
+    - name: v1
+      served: true
+      storage: true
+      schema:
+        spec: { type: object, properties: { page: { type: string }, label: { type: string, format: up1x-file } } }
+  compose:
+    - id: one
+      template: { apiVersion: machines.example.com/v1, kind: Machine, spec: { page: "${self.spec.page}" } }
+`
+	e := newExecEnvWith(t, execSetup{files: f, kinds: []string{"Machine"}, actions: execActionNames})
+	e.files(map[string]string{"child.txt": "child", "label.txt": "label", "mine.txt": "mine"})
+	a := &apply.Applier{Store: e.store, Catalog: e.ws.Catalog, Project: render.Project{Name: "shop"}, Policies: e.set}
+	rack := kerneltest.Object(t, e.ws.Catalog, "machines.example.com/Rack", "r1", `{"page": "child.txt", "label": "label.txt"}`)
+	rack.Metadata.UID = ""
+	if _, err := a.Apply(t.Context(), apply.Request{Objects: []object.Object{rack}, FieldManager: "cli", Principal: principal.User("budi"), Surface: principal.CLI, SaveOnly: true}); err != nil {
+		t.Fatal(err)
+	}
+	m := e.mustApplyMachine(a, "m1", `{"page": "mine.txt", "rack": "rack/r1"}`)
+	e.start()
+	for content, want := range map[string]int{"mine": 0, "label": 0, "child": int(jsonrpc.CodeDenied)} {
+		name := e.submit(m, "read", runOptions{inputs: map[string]any{"do": "files", "digest": "sha256:" + hexSum(content)}})
+		c := e.awaitPhase(name, kinds.PhaseSucceeded)
+		if fmt.Sprint(c.Status.Outputs["read"]) != fmt.Sprint(want) {
+			t.Errorf("blob/get of the file %s = %v, want %d", content, c.Status.Outputs["read"], want)
+		}
+	}
+}

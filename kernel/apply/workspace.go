@@ -317,7 +317,7 @@ func (w *Workspace) Apply(ctx context.Context, req WorkspaceRequest) (*Workspace
 		if req.Principal.IsAgent() {
 			return nil, agentCannotTrust()
 		}
-		table, err := l.table(ctx, changes, w.Tools)
+		table, err := l.table(changes, w.Tools)
 		if err != nil {
 			return nil, err
 		}
@@ -366,7 +366,7 @@ func (w *Workspace) Trust(ctx context.Context, p principal.Principal) (*TrustRes
 	}
 	defer func() { _ = l.root.Close() }()
 	changes := lock.Diff(l.cur, l.lock)
-	table, err := l.table(ctx, changes, w.Tools)
+	table, err := l.table(changes, w.Tools)
 	if err != nil {
 		return nil, err
 	}

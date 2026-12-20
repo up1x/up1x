@@ -85,7 +85,7 @@ func TestAServiceInDockerWithANetworkAndAVolume(t *testing.T) {
 	head := "up1x: 1\nproject: { name: shop }\npackages: [../../plugins/runtime]\n"
 	volumes := "volumes:\n  " + data + ": {}\n  " + old + ": { name: " + oldName + ", metadata: { ownership: observed } }\n"
 	services := "services:\n  " + web + ":\n    backend: docker\n    image: busybox:1.36\n    command: [sleep, \"3600\"]\n    restart: always\n" +
-		"    networks: [network/" + net + "]\n    volumes: [{ volume: volume/" + data + ", path: /data }]\n"
+		"    networks: [network/" + net + "]\n    volumes: [{ volume: volume/" + data + ", path: /data }, { volume: volume/" + old + ", path: /old }]\n"
 	w.write("up1x.yaml", head+"networks:\n  "+net+": {}\n"+volumes+services)
 	w.must("trust")
 	w.must("apply")
@@ -96,6 +96,12 @@ func TestAServiceInDockerWithANetworkAndAVolume(t *testing.T) {
 		if rs := w.runsOf(name, "apply"); len(rs) != 1 || len(svc) != 1 || !before(t, rs[0], svc[0]) {
 			t.Errorf("converge of %s = %v, want it to end before that of the Service %v", name, rs, svc)
 		}
+	}
+	if out, ok := docker(t, "container", "inspect", "--format={{json .Mounts}}", web); !ok || !strings.Contains(out, `"Name":"`+oldName+`"`) {
+		t.Errorf("mounts of %s = %s, want the observed volume %s among them", web, out, oldName)
+	}
+	if rs := w.runsOf(old, "apply"); len(rs) != 0 {
+		t.Errorf("Runs of apply of the observed volume = %v, want none", rs)
 	}
 	if out, ok := docker(t, "container", "inspect", "--format={{.State.Running}} {{index .Config.Labels \"dev.up1x.scope\"}}", web); !ok || !strings.HasPrefix(out, "true ") || len(strings.TrimSpace(out)) < 10 {
 		t.Fatalf("container %s = %q, want it running with the mark of the store", web, out)
@@ -124,7 +130,7 @@ func TestAServiceInDockerWithANetworkAndAVolume(t *testing.T) {
 	}
 	var repair map[string]any
 	for _, r := range w.runsOf(web, "apply") {
-		if r["spec"].(map[string]any)["onBehalfOf"] == "service/"+web {
+		if r["spec"].(map[string]any)["onBehalfOf"] == "service.runtime.up1x.dev/"+web {
 			repair = r
 		}
 	}

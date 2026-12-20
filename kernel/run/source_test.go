@@ -144,7 +144,7 @@ func (e *sourceEnv) startAs(target store.Record, inputs map[string]any, depth in
 		c, err := run.Create(ctx, tx, run.Request{
 			Target: target, Render: res, Action: "run", Inputs: inputs,
 			Principal: principal.Agent("budi"), CreatedBy: "agent:budi", Surface: surface,
-			Depth: depth, Direct: true, PolicyDigest: "sha256:policies",
+			Depth: depth, Direct: true, PolicyDigest: e.set.Digest(),
 		})
 		if err != nil {
 			return err
@@ -455,7 +455,7 @@ func TestAChildRunThatResolvedAValueForAStoppedKernelIsCancelled(t *testing.T) {
 		c, err := run.Create(ctx, tx, run.Request{
 			Target: vault, Render: res, Action: "resolve", Inputs: map[string]any{"secret": "vaulted", "key": "value"},
 			Internal: parent + "/secret/vaulted/value", ParentRun: parent, Resolves: true,
-			Principal: principal.User("budi"), CreatedBy: principal.Kernel, Surface: principal.CLI, PolicyDigest: "sha256:policies",
+			Principal: principal.User("budi"), CreatedBy: principal.Kernel, Surface: principal.CLI, PolicyDigest: e.set.Digest(),
 		})
 		if err != nil {
 			return err

@@ -136,6 +136,9 @@ type Executor struct {
 	// notLoaded is set while the Env says the workspace is not loaded.
 	notLoaded bool
 
+	// recovered is set once Recover succeeded, before Run or within it.
+	recovered bool
+
 	invokes sync.WaitGroup
 }
 
@@ -168,16 +171,18 @@ func NewExecutor(opts ExecutorOptions) *Executor {
 	}
 }
 
-// Run recovers the Runs that a previous kernel left, then moves Runs on
-// until ctx ends. It then waits for the invokes under way, whose outcome
-// becomes unknown.
+// Run recovers the Runs that a previous kernel left, unless Recover did
+// already, then moves Runs on until ctx ends. It then waits for the invokes
+// under way, whose outcome becomes unknown.
 func (x *Executor) Run(ctx context.Context) error {
-	if err := x.Recover(ctx); err != nil {
-		if ctx.Err() != nil {
-			// Stopped before it began.
-			return nil
+	if !x.recovered {
+		if err := x.Recover(ctx); err != nil {
+			if ctx.Err() != nil {
+				// Stopped before it began.
+				return nil
+			}
+			return err
 		}
-		return err
 	}
 	defer x.invokes.Wait()
 	t := time.NewTicker(x.opts.Tick)
@@ -195,7 +200,8 @@ func (x *Executor) Run(ctx context.Context) error {
 
 // Recover kills the plugin processes that a previous kernel left, makes
 // its Running Runs Unknown and resolves them, and takes up every Run that
-// has not ended.
+// has not ended. It comes before anything else starts a plugin: it would
+// take the program for one that a previous kernel left.
 func (x *Executor) Recover(ctx context.Context) error {
 	if _, err := plugin.KillLeftovers(ctx, x.opts.Store, x.opts.KillWait); err != nil {
 		return err
@@ -222,6 +228,7 @@ func (x *Executor) Recover(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("recover runs: %w", err)
 	}
+	x.recovered = true
 	return nil
 }
 
@@ -531,6 +538,11 @@ func (x *Executor) look(ctx context.Context, tx *store.Tx, c Created) (view, err
 	if err != nil {
 		return view{}, err
 	}
+	return lookIn(ctx, tx, env, c)
+}
+
+// lookIn is look in env.
+func lookIn(ctx context.Context, tx *store.Tx, env Env, c Created) (view, error) {
 	v := view{env: env}
 	ref := c.Spec.Target
 	rec, err := tx.Get(ctx, object.Key{APIVersion: ref.APIVersion, Kind: ref.Kind, Namespace: object.DefaultNamespace, Name: ref.Name})

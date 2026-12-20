@@ -14,6 +14,7 @@ import (
 	"github.com/up1x/up1x/kernel/jsonrpc"
 	"github.com/up1x/up1x/kernel/kinds"
 	"github.com/up1x/up1x/kernel/plugin"
+	"github.com/up1x/up1x/kernel/policy"
 	"github.com/up1x/up1x/kernel/render"
 	"github.com/up1x/up1x/kernel/run"
 	"github.com/up1x/up1x/kernel/store"
@@ -47,7 +48,7 @@ func TestExecPackageRunsCommandsThroughTheKernel(t *testing.T) {
 	ws := kerneltest.Install(t, execFiles(t))
 	objs := kerneltest.NewObjects(ws.Catalog)
 	e := &invokeEnv{
-		t: t, ws: ws, objects: objs,
+		t: t, ws: ws, set: &policy.Set{}, objects: objs,
 		store:    kerneltest.Store(t, store.Options{}),
 		renderer: &render.Renderer{Catalog: ws.Catalog, Objects: objs},
 	}

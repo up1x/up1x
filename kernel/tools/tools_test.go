@@ -238,7 +238,9 @@ func TestTheFirstVersionIsCompletedToThreeNumbers(t *testing.T) {
 	tests := []struct{ out, want string }{
 		{"Docker version 27.3.1, build ce12230", "27.3.1"},
 		{"go version go1.27.0 darwin/arm64", "1.27.0"},
-		{"systemd 255 (255.4-1ubuntu8)", "255.0.0"},
+		{"systemd 255 (255.4-1ubuntu8)", "255.4.0"},
+		{"k3d version v5.6.0", "5.6.0"},
+		{"less 668", "668.0.0"},
 		{"tool 1.2", "1.2.0"},
 		{"tool 1.2.3-rc.1 (x)", "1.2.3"},
 		{"gcc (Ubuntu 11.4.0-1ubuntu1~22.04) 11.4.0", "11.4.0"},
@@ -253,5 +255,41 @@ func TestTheFirstVersionIsCompletedToThreeNumbers(t *testing.T) {
 	}
 	if v, ok := tools.FirstVersion("no digits"); ok {
 		t.Errorf("FirstVersion = %s, want none", v)
+	}
+}
+
+func TestOneProgramUnderSeveralNamesIsReadByEachOfThem(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	multi := filepath.Join(dir, "multi")
+	script := "#!/bin/sh\ncase \"$0\" in */cargo) echo 'cargo 1.80.0' ;; *) echo 'rustc 1.70.0' ;; esac\n"
+	if err := os.WriteFile(multi, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"cargo", "rustc"} {
+		if err := os.Symlink(multi, filepath.Join(dir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c := checker(dir)
+	for name, version := range map[string]string{"cargo": "~1.80", "rustc": "~1.70"} {
+		if p := problem(t, c, kinds.Tool{Name: name, Version: version}); p != nil {
+			t.Errorf("%s: problem = %+v, want none", name, p)
+		}
+	}
+}
+
+func TestAToolWhoseNameHoldsADigitGivesItsVersion(t *testing.T) {
+	t.Parallel()
+	tool := kinds.Tool{Name: "k3d", Version: ">=5"}
+	dir := t.TempDir()
+	program(t, dir, "k3d", "k3d version v5.6.0")
+	if p := problem(t, checker(dir), tool); p != nil {
+		t.Errorf("problem = %+v, want none for 5.6.0", p)
+	}
+	dir = t.TempDir()
+	program(t, dir, "k3d", "k3d version v4.4.8")
+	if p := problem(t, checker(dir), tool); p == nil || p.Reason != tools.ReasonVersionMismatch || !strings.Contains(p.Msg, "4.4.8") {
+		t.Errorf("problem = %+v, want %s naming 4.4.8", p, tools.ReasonVersionMismatch)
 	}
 }

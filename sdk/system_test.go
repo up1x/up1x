@@ -58,6 +58,9 @@ func TestSystemProgramsAreOnlyThoseRootAloneCanChange(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if p, err := SystemProgramPath("sh"); err != nil || filepath.Base(p) != "sh" {
+		t.Errorf("SystemProgramPath(sh) = %s, %v, want a path that keeps the name", p, err)
+	}
 	// A link that the user may replace leads to a file of root.
 	link := filepath.Join(dir, "link")
 	if err := os.Symlink(sh, link); err != nil {

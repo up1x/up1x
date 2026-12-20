@@ -76,6 +76,7 @@ func invokeFiles() map[string]string {
 
 // invokeEnv runs Runs on the test plugin.
 type invokeEnv struct {
+	set      *policy.Set
 	t        *testing.T
 	ws       *kerneltest.Workspace
 	store    *store.Store
@@ -112,9 +113,13 @@ func newInvokeEnv(t *testing.T, o invokeOptions) *invokeEnv {
 		files = invokeFiles()
 	}
 	ws := kerneltest.Install(t, files)
+	set, err := policy.Load(ws.Catalog, policy.Sources{Project: ws.Project, Manifests: ws.Files.Manifests, Packages: ws.Packages}, expr.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
 	objs := kerneltest.NewObjects(ws.Catalog)
 	e := &invokeEnv{
-		t: t, ws: ws, objects: objs,
+		t: t, ws: ws, set: set, objects: objs,
 		store:    kerneltest.Store(t, store.Options{}),
 		renderer: &render.Renderer{Catalog: ws.Catalog, Objects: objs},
 	}
@@ -133,10 +138,6 @@ func newInvokeEnv(t *testing.T, o invokeOptions) *invokeEnv {
 		gadgetKinds = []string{"Gadget"}
 	}
 	gadgets := kerneltest.TestPlugin(t, testPlugin, map[string]any{"kinds": gadgetKinds, "actions": []string{"run", "resolve"}})
-	set, err := policy.Load(ws.Catalog, policy.Sources{Project: ws.Project, Manifests: ws.Files.Manifests, Packages: ws.Packages}, expr.Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
 	var secrets run.SecretValues
 	if o.secrets != nil {
 		secrets = o.secrets(e.store)
@@ -237,7 +238,7 @@ func (e *invokeEnv) start(target store.Record, action string, inputs map[string]
 		c, err := run.Create(ctx, tx, run.Request{
 			Target: target, Render: res, Action: action, Inputs: inputs,
 			Principal: principal.User("budi"), CreatedBy: "user:budi", Surface: principal.CLI,
-			Direct: true, PolicyDigest: "sha256:policies",
+			Direct: true, PolicyDigest: e.set.Digest(),
 		})
 		if err != nil {
 			return err

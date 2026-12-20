@@ -146,27 +146,38 @@ func openFile(root *os.Root, rel string) (*os.File, error) {
 	return root.OpenFile(rel, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 }
 
-// readFile reads the file p and keeps its content.
-func (r *Reader) readFile(ctx context.Context, root *os.Root, p, clean string) (map[string]any, error) {
+// openRegular opens the file rel of root, which must be a regular file, for
+// reading. It names p in what it refuses.
+func openRegular(root *os.Root, p, rel string) (*os.File, fs.FileInfo, error) {
 	// What is not a regular file, such as a FIFO that would never give an
 	// end, is refused before it is opened.
-	if info, err := root.Stat(clean); err != nil {
-		return nil, refuse("%s cannot be read: %v", p, err)
+	if info, err := root.Stat(rel); err != nil {
+		return nil, nil, refuse("%s cannot be read: %v", p, err)
 	} else if !info.Mode().IsRegular() {
-		return nil, refuse("%s is not a file", p)
+		return nil, nil, refuse("%s is not a file", p)
 	}
-	f, err := openFile(root, clean)
+	f, err := openFile(root, rel)
 	if err != nil {
-		return nil, refuse("%s cannot be read: %v", p, err)
+		return nil, nil, refuse("%s cannot be read: %v", p, err)
+	}
+	info, err := f.Stat()
+	if err == nil && info.Mode().IsRegular() {
+		return f, info, nil
+	}
+	_ = f.Close()
+	if err != nil {
+		return nil, nil, refuse("%s cannot be read: %v", p, err)
+	}
+	return nil, nil, refuse("%s is not a file", p)
+}
+
+// readFile reads the file p and keeps its content.
+func (r *Reader) readFile(ctx context.Context, root *os.Root, p, clean string) (map[string]any, error) {
+	f, info, err := openRegular(root, p, clean)
+	if err != nil {
+		return nil, err
 	}
 	defer func() { _ = f.Close() }()
-	info, err := f.Stat()
-	if err != nil {
-		return nil, refuse("%s cannot be read: %v", p, err)
-	}
-	if !info.Mode().IsRegular() {
-		return nil, refuse("%s is not a file", p)
-	}
 	if info.Size() > MaxFileSize {
 		return nil, refuse("%s holds %d bytes; a file may hold at most %d (%d MiB)", p, info.Size(), MaxFileSize, MaxFileSize>>20)
 	}

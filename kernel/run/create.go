@@ -732,7 +732,7 @@ func checkWho(req Request) error {
 // objects it refers to, one step away, so that it may read them through
 // blob/get and they are kept while it is.
 func giveFiles(ctx context.Context, tx *store.Tx, run string, res *render.Result) error {
-	digests := store.FileDigests(res.Files)
+	digests := heldFiles(res.Spec, res.Files)
 	for _, ref := range res.References {
 		if ref.Missing {
 			continue
@@ -744,7 +744,7 @@ func giveFiles(ctx context.Context, tx *store.Tx, run string, res *render.Result
 		if err != nil {
 			return fmt.Errorf("create run: %w", err)
 		}
-		digests = append(digests, store.FileDigests(rec.Files)...)
+		digests = append(digests, heldFiles(rec.Effective, rec.Files)...)
 	}
 	slices.Sort(digests)
 	for _, d := range slices.Compact(digests) {
@@ -753,4 +753,32 @@ func giveFiles(ctx context.Context, tx *store.Tx, run string, res *render.Result
 		}
 	}
 	return nil
+}
+
+// heldFiles returns the digests of those of files, the Files of an object,
+// that its effective spec holds itself. The others are of the children of a
+// Composition, whose Runs are given them.
+func heldFiles(spec any, files map[string]any) []string {
+	if len(files) == 0 {
+		return nil
+	}
+	held := map[string]bool{}
+	var find func(v any)
+	find = func(v any) {
+		switch x := v.(type) {
+		case map[string]any:
+			if d, ok := x["digest"].(string); ok {
+				held[d] = true
+			}
+			for _, item := range x {
+				find(item)
+			}
+		case []any:
+			for _, item := range x {
+				find(item)
+			}
+		}
+	}
+	find(spec)
+	return slices.DeleteFunc(store.FileDigests(files), func(d string) bool { return !held[d] })
 }

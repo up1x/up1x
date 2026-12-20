@@ -118,12 +118,14 @@ rejects any other. The kernel checks a tool this way:
    once it has run. When `runAs` cannot be used, or the program is closed
    to that user, nothing runs, and the result is `ToolVersionMismatch`
    with a message that says why.
-5. The version is the first match of `\d+(\.\d+){0,2}` in that output,
-   completed with `.0` to three numbers. Only the numbers count: what
+5. The version is the first match of `\d+\.\d+(\.\d+)?` in that output,
+   or, when there is none, its first number, completed with `.0` to three
+   numbers. Only the numbers count: what
    follows them, such as a pre-release or a suffix of a distribution, is
    left out. `Docker version 27.3.1, build ce12230` gives 27.3.1,
    `go version go1.27.0 darwin/arm64` gives 1.27.0,
-   `systemd 255 (255.4-1ubuntu8)` gives 255.0.0,
+   `systemd 255 (255.4-1ubuntu8)` gives 255.4.0,
+   `k3d version v5.6.0` gives 5.6.0, `less 668` gives 668.0.0,
    `gcc (Ubuntu 11.4.0-1ubuntu1~22.04) 11.4.0` gives 11.4.0 and
    `v1.29.0-eks-5e0fdde` gives 1.29.0. It must match the requirement. No
    version, no answer in time, or no match: `ToolVersionMismatch`, with a
@@ -131,9 +133,10 @@ rejects any other. The kernel checks a tool this way:
    none. A check that ends because the Run or the kernel stops is not a
    problem of the tool.
 
-What a program printed is kept while the kernel runs, by its real path,
-modification time, size and arguments, so a program that is replaced is
-run again and an unchanged one is not. A version manager whose shim
+What a program printed is kept while the kernel runs, by the path it was
+found at, its real path, modification time, size and arguments, so a
+program that is replaced is run again and an unchanged one is not, and one
+program under several names is read by each of them. A version manager whose shim
 stays the same file while the version behind it changes, such as mise,
 asdf or pyenv, is read again only once the kernel restarts.
 
@@ -143,8 +146,9 @@ The tools of a Package are checked:
   tool that fails fails the Run with the reason `ToolMissing` or
   `ToolVersionMismatch`, before the plugin is asked for an instance;
 - in the install table, as `toolProblems` of the row of the Package,
-  which warn only and are not part of the digest that a confirmation
-  names;
+  only for a tool that is not there: nothing that a Package names runs
+  before its install is confirmed. They warn only and are not part of the
+  digest that a confirmation names;
 - by `up1x doctor`, for each installed Package, while a kernel runs,
   through the kernel method `kernel/toolProblems`; the status that every
   client reads as it connects checks none.

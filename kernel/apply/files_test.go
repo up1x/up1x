@@ -190,3 +190,35 @@ func TestAnObjectPrunedWithItsFolderIsDeletedThroughARun(t *testing.T) {
 		t.Errorf("prune = %+v, Runs %v, want web pruned through one Run", res.Prune, res.Runs)
 	}
 }
+
+func TestAnObjectThatWaitsForOutputsConvergesWithTheFilesOfItsApply(t *testing.T) {
+	t.Parallel()
+	f := fileSvcFiles()
+	// A Bundle whose host waits, and whose Db reads the file it names.
+	f["pkgs/svc/defs/bundle.yaml"] = strings.Replace(f["pkgs/svc/defs/bundle.yaml"], "page: { type: string }", "page: { type: string }, host: { type: string }", 1)
+	e := newLifecycleEnvWith(t, f)
+	e.files(map[string]string{"p.txt": "one", "site/a": "a"})
+	db := e.object("Db", "d1", `{"test": {"do": "status", "status": {"outputs": {"host": "db.local"}}}}`)
+	app := e.object("App", "a1", `{"host": "${refs['db/d1'].status.outputs.host}", "page": "p.txt", "site": "site"}`)
+	bundle := e.object("Bundle", "b1", `{"host": "${refs['db/d1'].status.outputs.host}", "page": "p.txt"}`)
+	e.apply(db, app, bundle)
+	// What the workspace holds after the apply is not read again.
+	e.files(map[string]string{"p.txt": "", "site": ""})
+	for _, obj := range []object.Object{app, bundle} {
+		e.eventually(obj.Kind+" to converge", func() bool {
+			rec, ok := e.lookup(obj)
+			return ok && run.ConvergedGeneration(rec) > 0
+		})
+	}
+}
+
+func TestAPathThatATemplateGivesIsRefusedWhileTheObjectWaits(t *testing.T) {
+	t.Parallel()
+	e := newLifecycleEnvWith(t, fileSvcFiles())
+	db := e.object("Db", "d1", `{}`)
+	app := e.object("App", "a1", `{"page": "${refs['db/d1'].status.outputs.host}"}`)
+	_, err := e.try(apply.Request{Objects: []object.Object{db, app}, SaveOnly: true})
+	if err == nil || !strings.Contains(err.Error(), "/spec/page: the path of a file or folder is read when the spec is applied") {
+		t.Errorf("apply = %v, want the path refused", err)
+	}
+}

@@ -59,7 +59,11 @@ func (r *Reader) list(root *os.Root, p, clean string) ([]entry, int64, error) {
 	if clean != "." {
 		parts := strings.Split(clean, "/")
 		for i := range parts {
-			pats = append(pats, readIgnore(fsys, path.Join(append([]string{"."}, parts[:i]...)...))...)
+			more, err := readIgnore(root, path.Join(append([]string{"."}, parts[:i]...)...))
+			if err != nil {
+				return nil, 0, err
+			}
+			pats = append(pats, more...)
 		}
 	}
 	var out []entry
@@ -76,8 +80,9 @@ func (r *Reader) list(root *os.Root, p, clean string) ([]entry, int64, error) {
 			if rel != clean && (d.Name() == ".git" || rel == ".up1x" || ignored(pats, rel, true)) {
 				return fs.SkipDir
 			}
-			pats = append(pats, readIgnore(fsys, rel)...)
-			return nil
+			more, err := readIgnore(root, rel)
+			pats = append(pats, more...)
+			return err
 		}
 		if ignored(pats, rel, linksToDir(root, rel, d)) {
 			return nil
@@ -139,17 +144,34 @@ func (r *Reader) fileEntry(root *os.Root, rel string, d fs.DirEntry) (entry, err
 	return entry{rel: rel, exec: info.Mode()&0o111 != 0, size: info.Size()}, nil
 }
 
+// maxIgnoreSize is the most bytes of an ignore file.
+const maxIgnoreSize = 1 << 20
+
 // readIgnore returns the patterns of the ignore files of the folder dir.
-func readIgnore(fsys fs.FS, dir string) []pattern {
+// One that is there but cannot be read is refused, so that a snapshot never
+// holds what it was to leave out.
+func readIgnore(root *os.Root, dir string) ([]pattern, error) {
 	var out []pattern
 	for _, name := range ignoreFiles {
-		data, err := fs.ReadFile(fsys, path.Join(dir, name))
-		if err != nil {
+		p := path.Join(dir, name)
+		if _, err := root.Lstat(p); errors.Is(err, fs.ErrNotExist) {
 			continue
+		}
+		f, _, err := openRegular(root, p, p)
+		if err != nil {
+			return nil, err
+		}
+		data, err := io.ReadAll(io.LimitReader(f, maxIgnoreSize+1))
+		_ = f.Close()
+		if err != nil {
+			return nil, refuse("%s cannot be read: %v", p, err)
+		}
+		if len(data) > maxIgnoreSize {
+			return nil, refuse("%s holds more than %d bytes; an ignore file may hold at most 1 MiB", p, maxIgnoreSize)
 		}
 		out = append(out, parseIgnore(dir, data)...)
 	}
-	return out
+	return out, nil
 }
 
 // writeTar writes the snapshot of entries to w as a tar archive that is

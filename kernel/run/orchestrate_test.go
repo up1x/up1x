@@ -580,13 +580,13 @@ func TestAnOrchestratorWhoseSpecChangedWithinAnInvokeMakesNoChild(t *testing.T) 
 	e.start()
 	e.step("b", `{"do": "succeed"}`)
 	dir := t.TempDir()
-	file, when := filepath.Join(dir, "created"), filepath.Join(dir, "when")
+	file, when, started := filepath.Join(dir, "created"), filepath.Join(dir, "when"), filepath.Join(dir, "started")
 	spec := func(extra string) string {
-		return `{"test": {"do": "createAfterCancel", "when": "` + when + `", "file": "` + file + `"` + extra + `, "steps": [{"id": "one", "target": {"apiVersion": "flows.example.com/v1", "kind": "Step", "name": "b"}, "action": "do"}]}}`
+		return `{"test": {"do": "createAfterCancel", "when": "` + when + `", "started": "` + started + `", "file": "` + file + `"` + extra + `, "steps": [{"id": "one", "target": {"apiVersion": "flows.example.com/v1", "kind": "Step", "name": "b"}, "action": "do"}]}}`
 	}
 	f := e.mustFlow(a, spec(""))
 	parent := e.submit(f, "run", runOptions{})
-	e.awaitPhase(parent, kinds.PhaseRunning)
+	awaitFile(t, started)
 	// An agent writes the spec while the Run of the user runs.
 	if _, err := e.flow(a, principal.Agent("budi"), spec(`, "changed": true`)); err != nil {
 		t.Fatal(err)
@@ -649,7 +649,12 @@ func TestAnOrchestratorThatEndsWhileItWaitsCancelsTheRunsItWaitsFor(t *testing.T
 				t.Fatal(err)
 			}
 			e.awaitPhase(parent, want)
-			e.awaitPhase(c.Status.Waiting.Runs[0], kinds.PhaseCancelled)
+			child := e.await(c.Status.Waiting.Runs[0], "final", func(s run.State) bool { return s.Phase.Final() })
+			// The spec may change before the child, Running, is invoked.
+			neverInvoked := how == "stale" && child.Status.Phase == kinds.PhaseFailed && child.Status.Error.Reason == run.ReasonDigestChanged
+			if child.Status.Phase != kinds.PhaseCancelled && !neverInvoked {
+				t.Errorf("child = %+v, want Cancelled", child.Status)
+			}
 		})
 	}
 }

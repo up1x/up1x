@@ -98,7 +98,7 @@
           "items": {
             "type": "string"
           },
-          "description": "The tools that fail their check, which only warn and are not part of the digest."
+          "description": "The tools that are not on PATH, which only warn and are not part of the digest."
         },
         "kinds": {
           "type": "array",

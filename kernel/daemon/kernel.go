@@ -21,6 +21,7 @@ import (
 	"github.com/up1x/up1x/kernel/jsonrpc"
 	"github.com/up1x/up1x/kernel/kinds"
 	"github.com/up1x/up1x/kernel/object"
+	"github.com/up1x/up1x/kernel/packages"
 	"github.com/up1x/up1x/kernel/plugin"
 	"github.com/up1x/up1x/kernel/principal"
 	"github.com/up1x/up1x/kernel/run"
@@ -238,7 +239,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 	if in != nil {
 		k.install(in)
 	}
-	return k.serve(ctx)
+	return k.recoverAndServe(ctx)
 }
 
 // rootSettings returns, in a kernel that runs as root, the runAs of cfg,
@@ -318,6 +319,18 @@ func (k *Kernel) notReady(ctx context.Context) ([]NotReady, error) {
 		return nil, fmt.Errorf("list objects that are not ready: %w", err)
 	}
 	return out, nil
+}
+
+// recoverAndServe recovers what the previous kernel left, before a client, a
+// controller or a source can start a plugin, and then serves.
+func (k *Kernel) recoverAndServe(ctx context.Context) error {
+	if err := k.executor.Recover(ctx); err != nil {
+		if ctx.Err() != nil {
+			return nil
+		}
+		return err
+	}
+	return k.serve(ctx)
 }
 
 // serve runs the Executor and the socket until the kernel stops.
@@ -533,8 +546,20 @@ func (k *Kernel) Applied(ctx context.Context, in *apply.Installed) error {
 	return k.executor.Recheck(ctx)
 }
 
+// install makes in what the kernel has installed. The plugin of a Package
+// that changed or is gone is taken out of use: what calls it next gets the
+// new version, and the old one stops once no Run uses it.
 func (k *Kernel) install(in *apply.Installed) {
-	k.installed.Store(in)
+	old := k.installed.Swap(in)
+	if old != nil {
+		for _, p := range old.Packages {
+			if p.Spec.Plugin != nil && !slices.ContainsFunc(in.Packages, func(q *packages.Package) bool {
+				return q.Name() == p.Name() && q.Digest == p.Digest && q.Dir == p.Dir
+			}) {
+				k.plugins.Retire(p.Name())
+			}
+		}
+	}
 	k.ws.Current = in
 	k.invoker.SetCatalog(in.Catalog)
 	k.mu.Lock()
@@ -600,7 +625,7 @@ func (k *Kernel) lookup(name string) (plugin.Spec, bool) {
 	for _, p := range in.Packages {
 		if pl := p.Spec.Plugin; pl != nil && p.Name() == name {
 			return plugin.Spec{
-				Name: name, Program: filepath.Join(p.Dir, filepath.FromSlash(pl.Entry)),
+				Name: name, Digest: p.Digest, Program: filepath.Join(p.Dir, filepath.FromSlash(pl.Entry)),
 				Roles: pl.Roles, Permissions: pl.Permissions,
 			}, true
 		}

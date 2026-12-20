@@ -127,9 +127,11 @@ type Server struct {
 	sources map[string]SourceFunc
 	recs    map[string]ReconcileFunc
 
-	mu      sync.Mutex
-	kernel  Kernel
-	running map[string]context.CancelCauseFunc
+	mu sync.Mutex
+	// reconciling holds the objects whose reconcile runs.
+	reconciling map[ObjectRef]bool
+	kernel      Kernel
+	running     map[string]context.CancelCauseFunc
 	// early holds action/cancel that came before the action/invoke it
 	// cancels: requests are handled concurrently.
 	early map[string]string
@@ -145,17 +147,18 @@ type Server struct {
 // NewServer returns a server for the plugin described by info.
 func NewServer(info Info) *Server {
 	return &Server{
-		info:    info,
-		actions: map[handlerKey]ActionFunc{},
-		dryRuns: map[handlerKey]DryRunFunc{},
-		argvs:   map[handlerKey]PrivilegedArgvFunc{},
-		valids:  map[string]ValidateFunc{},
-		calls:   map[string]CallsFunc{},
-		sources: map[string]SourceFunc{},
-		recs:    map[string]ReconcileFunc{},
-		live:    map[ObjectRef]*liveSource{},
-		running: map[string]context.CancelCauseFunc{},
-		early:   map[string]string{},
+		info:        info,
+		actions:     map[handlerKey]ActionFunc{},
+		dryRuns:     map[handlerKey]DryRunFunc{},
+		argvs:       map[handlerKey]PrivilegedArgvFunc{},
+		valids:      map[string]ValidateFunc{},
+		calls:       map[string]CallsFunc{},
+		sources:     map[string]SourceFunc{},
+		recs:        map[string]ReconcileFunc{},
+		reconciling: map[ObjectRef]bool{},
+		live:        map[ObjectRef]*liveSource{},
+		running:     map[string]context.CancelCauseFunc{},
+		early:       map[string]string{},
 	}
 }
 

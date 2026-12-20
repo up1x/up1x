@@ -1,0 +1,55 @@
+gui/1000/dev.up1x.record.exited = {
+	active count = 0
+	path = /Users/me/Library/LaunchAgents/dev.up1x.record.exited.plist
+	type = LaunchAgent
+	state = not running
+
+	program = /bin/sh
+	arguments = {
+		/bin/sh
+		-c
+		exit 3
+	}
+
+	default environment = {
+		PATH => /usr/bin:/bin:/usr/sbin:/sbin
+	}
+
+	environment = {
+		OSLogRateLimit => 64
+		XPC_SERVICE_NAME => dev.up1x.record.exited
+	}
+
+	domain = gui/1000 [100000]
+	asid = 100000
+	minimum runtime = 10
+	exit timeout = 5
+	runs = 1
+	last exit code = 3
+
+	resource coalition = {
+		ID = 348359
+		type = resource
+		state = active
+		active count = 1
+		name = dev.up1x.record.exited
+	}
+
+	jetsam coalition = {
+		ID = 348360
+		type = jetsam
+		state = active
+		active count = 1
+		name = dev.up1x.record.exited
+	}
+
+	spawn type = daemon (3)
+	jetsam priority = 40
+	jetsam memory limit (active) = (unlimited)
+	jetsam memory limit (inactive) = (unlimited)
+	jetsamproperties category = daemon
+	jetsam thread limit = 32
+	cpumon = default
+
+	properties = runatload | inferred program
+}

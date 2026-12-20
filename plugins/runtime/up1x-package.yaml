@@ -1,7 +1,7 @@
 package:
   name: runtime
   version: 0.1.0-alpha.1
-  description: Networks, volumes and services in Docker
+  description: Services in Docker, under launchd or systemd, or as development processes, with networks and volumes
   license: Apache-2.0
   repository: https://github.com/up1x/up1x
 plugin:
@@ -10,7 +10,7 @@ plugin:
   protocol: "1"
   roles:
     kinds: [Network, Volume, Service]
-    controllers: [Service]
+    controllers: [Network, Volume, Service]
     actions: true
-  permissions: [exec, host-env, "runs:create:runtime.up1x.dev/Service"]
+  permissions: [exec, host-env, privileged, "runs:create:runtime.up1x.dev/Service"]
 definitions: ["defs/*.yaml"]

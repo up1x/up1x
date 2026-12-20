@@ -17,7 +17,8 @@ import (
 // that is False on a drift. Every change to the tool goes through a Run it
 // asks for with Server.CreateRun, on behalf of o: while that Run has not
 // ended, asking again returns it. An error is logged by the kernel, which
-// calls again later.
+// calls again later. It is never called for an object while a call for the
+// same object still runs.
 type ReconcileFunc func(ctx context.Context, o Object) error
 
 // Reconcile registers the controller of the objects of kind. The kind must
@@ -40,6 +41,23 @@ func (s *Server) reconcile(ctx context.Context, params jsontext.Value) (any, err
 	if h == nil {
 		return nil, &rpc.Error{Code: CodeNotFound, Message: "no controller for kind " + p.Object.Kind, Data: &rpc.ErrorData{Reason: "NoHandler"}}
 	}
+	ref := p.Object.Ref()
+	s.mu.Lock()
+	busy := s.reconciling[ref]
+	s.reconciling[ref] = true
+	s.mu.Unlock()
+	if busy {
+		// The kernel gave up on the first, which nothing cancels.
+		return nil, &rpc.Error{
+			Code: CodeConflict, Message: "a reconcile of " + ref.Kind + " " + ref.Name + " still runs",
+			Data: &rpc.ErrorData{Reason: "AlreadyReconciling", Retryable: true},
+		}
+	}
+	defer func() {
+		s.mu.Lock()
+		delete(s.reconciling, ref)
+		s.mu.Unlock()
+	}()
 	if err := h(ctx, p.Object); err != nil {
 		return nil, wireError(ctx, err)
 	}

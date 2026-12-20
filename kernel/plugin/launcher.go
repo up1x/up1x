@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -88,10 +89,16 @@ type LauncherOptions struct {
 // process group.
 type Launcher struct {
 	opts LauncherOptions
+
+	mu sync.Mutex
+	// swept holds the TMPDIRs that Start has swept.
+	swept map[string]bool
 }
 
 // NewLauncher returns a Launcher.
-func NewLauncher(opts LauncherOptions) *Launcher { return &Launcher{opts: opts} }
+func NewLauncher(opts LauncherOptions) *Launcher {
+	return &Launcher{opts: opts, swept: map[string]bool{}}
+}
 
 // Process is a running plugin program.
 type Process struct {
@@ -146,7 +153,7 @@ func (l *Launcher) Start(ctx context.Context, p Program) (*Process, error) {
 	}
 	// Copies of folders that a kernel stopped during an invoke left are
 	// read-only, so the plugin cannot remove them itself.
-	if err := files.Sweep(tmp); err != nil {
+	if err := l.sweep(tmp, cleanup); err != nil {
 		return nil, fmt.Errorf("start plugin %s: %w", p.Plugin, err)
 	}
 	if cred != nil {
@@ -178,6 +185,26 @@ func (l *Launcher) Start(ctx context.Context, p Program) (*Process, error) {
 	}
 	proc.Forwarded, proc.Tmp = forwarded, tmp
 	return proc, nil
+}
+
+// sweep removes the copies of folders left in tmp, the TMPDIR of a plugin,
+// once in the life of l: later ones are of this kernel, and an instance of
+// the plugin may use them still. A tmp that goes with its program, in the
+// folder cleanup, is new.
+func (l *Launcher) sweep(tmp, cleanup string) error {
+	if cleanup != "" {
+		return nil
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.swept[tmp] {
+		return nil
+	}
+	if err := files.Sweep(tmp); err != nil {
+		return err
+	}
+	l.swept[tmp] = true
+	return nil
 }
 
 // Command returns the command that runs the program path with args and

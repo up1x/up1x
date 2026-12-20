@@ -15,33 +15,111 @@ import (
 // apiVersion is the apiVersion of the kinds of the plugin.
 const apiVersion = "runtime.up1x.dev/v1alpha1"
 
+// nextSuffix follows the name of a Service in that of the container that is
+// to replace the one it has. No object has a name with an underscore.
+const nextSuffix = "_up1x_next"
+
 // getFunc reads an object the target of a Run refers to.
 type getFunc func(ctx context.Context, ref sdk.ObjectRef) (sdk.Object, error)
 
-// serviceApply runs the container of r.Object, or runs it again when what
-// it is run with changed, and starts it when it stopped.
+// serviceApply runs the program of r.Object in its backend, or runs it
+// again when what it is run with changed, and starts it when it stopped.
 func (p *plugin) serviceApply(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
-	return ready(ctx, r)(p.ensureService(ctx, r, r.GetObject, false))
-}
-
-// serviceAdopt runs the container again with the mark of this Store when
-// another Store marked it.
-func (p *plugin) serviceAdopt(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
-	return ready(ctx, r)(p.ensureService(ctx, r, r.GetObject, true))
-}
-
-// ready writes the condition Ready True once the container runs, which
-// the controller would otherwise write only at its next reconcile.
-func ready(ctx context.Context, r *sdk.Request) func(*sdk.Result, error) (*sdk.Result, error) {
-	return func(res *sdk.Result, err error) (*sdk.Result, error) {
-		if err != nil || res.Outputs["container"] == nil {
-			return res, err
-		}
-		if _, err := r.SetStatus(ctx, r.Object.Ref(), withReady(r.Object.Status, "True", "Running")); err != nil {
-			return nil, err
-		}
-		return res, nil
+	backend, system, err := checkedPlace(&r.Object)
+	if err != nil {
+		return nil, err
 	}
+	var res *sdk.Result
+	switch backend {
+	case backendLaunchd, backendSystemd:
+		res, err = p.unitApply(ctx, r, backend, system)
+	case backendProcess:
+		res, err = p.processApply(ctx, r)
+	default:
+		res, err = p.ensureService(ctx, r, r.GetObject, false)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return res, writeReady(ctx, r, res)
+}
+
+// serviceAdopt runs the program again with the mark of this Store when
+// another Store marked it. A process carries no mark, as it ends with the
+// kernel of its Store.
+func (p *plugin) serviceAdopt(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
+	backend, system, err := checkedPlace(&r.Object)
+	if err != nil {
+		return nil, err
+	}
+	var res *sdk.Result
+	switch backend {
+	case backendLaunchd, backendSystemd:
+		res, err = p.unitAdopt(ctx, r, backend, system)
+	case backendProcess:
+		return &sdk.Result{}, nil
+	default:
+		res, err = p.ensureService(ctx, r, r.GetObject, true)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return res, writeReady(ctx, r, res)
+}
+
+// checkedPlace returns where the spec of o runs its program, once nothing
+// refuses to run it there.
+func checkedPlace(o *sdk.Object) (backend string, system bool, err error) {
+	if err := invalid(o); err != nil {
+		return "", false, err
+	}
+	backend, system = placeOf(o.Spec)
+	// Nothing would stop the program in its old place.
+	if was, wasSystem := placeOf(o.Status); was != "" && (was != backend || wasSystem != system) {
+		return "", false, &sdk.Error{
+			Code: sdk.CodeConflict, Reason: "BackendChanged",
+			Message: "the Service runs with another backend or scope; delete it first, then apply it with the new one",
+		}
+	}
+	return backend, system, nil
+}
+
+// invalid returns what validate says of o as an error. The kernel asks no
+// plugin about the objects of a Package that the same apply installs.
+func invalid(o *sdk.Object) error {
+	var why []string
+	for _, p := range validate(o) {
+		why = append(why, p.Field+": "+p.Message)
+	}
+	if why == nil {
+		return nil
+	}
+	return &sdk.Error{Code: sdk.CodeInvalidInput, Reason: "InvalidSpec", Message: strings.Join(why, "; ")}
+}
+
+// placeOf returns the backend of m, the spec or the status of a Service, and
+// whether the program is one of the machine, not of the user.
+func placeOf(m map[string]any) (backend string, system bool) {
+	backend, _ = m["backend"].(string)
+	return backend, m["scope"] == "system"
+}
+
+// writeReady writes the condition Ready True once the program runs, as res
+// says, which the controller would otherwise write only at its next
+// reconcile, and where it runs: its backend and scope, and the name of its
+// unit, which holds the scope of the Store and so is not known outside a
+// Run.
+func writeReady(ctx context.Context, r *sdk.Request, res *sdk.Result) error {
+	if res.Outputs == nil {
+		return nil
+	}
+	st := withReady(r.Object.Status, "True", "Running")
+	st["backend"], st["scope"] = r.Object.Spec["backend"], r.Object.Spec["scope"]
+	if u := res.Outputs["unit"]; u != nil {
+		st["unit"] = u
+	}
+	_, err := r.SetStatus(ctx, r.Object.Ref(), st)
+	return err
 }
 
 func (p *plugin) ensureService(ctx context.Context, r *sdk.Request, get getFunc, adopt bool) (*sdk.Result, error) {
@@ -50,21 +128,28 @@ func (p *plugin) ensureService(ctx context.Context, r *sdk.Request, get getFunc,
 		return nil, err
 	}
 	name := r.Object.Name()
-	c, err := find(ctx, p.docker, "container", name)
+	// own finds a container that the Run may change.
+	own := func(name string) (*resource, error) {
+		c, err := find(ctx, p.docker, "container", name)
+		switch {
+		case err != nil || c == nil:
+			return nil, err
+		case adopt:
+			err = adoptable(c, "container", name, r)
+		default:
+			err = owned(c, "container", name, &r.Object, scope)
+		}
+		return c, err
+	}
+	c, err := own(name)
 	if err != nil {
 		return nil, err
 	}
-	if c != nil {
-		if adopt {
-			err = adoptable(c, "container", name, r)
-		} else {
-			err = owned(c, "container", name, &r.Object, scope)
-		}
-		if err != nil {
-			return nil, err
-		}
+	next, err := own(name + nextSuffix)
+	if err != nil {
+		return nil, err
 	}
-	if adopt && c == nil {
+	if adopt && c == nil && next == nil {
 		// Nothing to take over: the converge runs it.
 		return &sdk.Result{}, nil
 	}
@@ -84,6 +169,20 @@ func (p *plugin) ensureService(ctx context.Context, r *sdk.Request, get getFunc,
 	// moved, runs the container again.
 	sum := sha256.Sum256([]byte(scope + "\x00" + id + "\x00" + strings.Join(args, "\x00")))
 	config := hex.EncodeToString(sum[:])
+	switch {
+	case next == nil:
+	case c == nil:
+		// A replacement stopped half way: this one alone still names the
+		// anonymous volumes.
+		if _, err := p.docker(ctx, "container", "rename", "--", next.ID, name); err != nil {
+			return nil, err
+		}
+		c = next
+	default:
+		if _, err := p.docker(ctx, "container", "rm", "--force", "--", next.ID); err != nil {
+			return nil, err
+		}
+	}
 	if c != nil && c.labels()[configLabel] == config {
 		if !c.State.Running {
 			if _, err := p.docker(ctx, "container", "start", "--", c.ID); err != nil {
@@ -92,22 +191,36 @@ func (p *plugin) ensureService(ctx context.Context, r *sdk.Request, get getFunc,
 		}
 		return serviceResult(name, c.ID), nil
 	}
-	if c != nil {
-		// Never --volumes: the volumes of a Service outlive its container.
-		if _, err := p.docker(ctx, "container", "rm", "--force", "--", c.ID); err != nil {
-			return nil, err
-		}
-	}
-	run := append([]string{
-		"container", "run", "--detach", "--name=" + name,
+	return p.newContainer(ctx, name, c, append([]string{
 		"--label=" + scopeLabel + "=" + scope, "--label=" + configLabel + "=" + config,
-	}, keptVolumes(c, args)...)
-	run = append(run, args...)
-	out, err := p.docker(ctx, run...)
+	}, args...))
+}
+
+// newContainer runs the container name with args in place of old, nil when
+// there is none. It starts last, as old may hold its ports, and is there
+// before old goes, so that at any time a container names the anonymous
+// volumes.
+func (p *plugin) newContainer(ctx context.Context, name string, old *resource, args []string) (*sdk.Result, error) {
+	as := name
+	if old != nil {
+		as += nextSuffix
+	}
+	out, err := p.docker(ctx, slices.Concat([]string{"container", "create", "--name=" + as}, keptVolumes(old, args), args)...)
 	if err != nil {
 		return nil, err
 	}
-	return serviceResult(name, strings.TrimSpace(string(out))), nil
+	id := strings.TrimSpace(string(out))
+	steps := [][]string{{"start", "--", id}}
+	if old != nil {
+		// Never --volumes: the volumes of a Service outlive its container.
+		steps = [][]string{{"rm", "--force", "--", old.ID}, {"rename", "--", id, name}, {"start", "--", id}}
+	}
+	for _, s := range steps {
+		if _, err := p.docker(ctx, append([]string{"container"}, s...)...); err != nil {
+			return nil, err
+		}
+	}
+	return serviceResult(name, id), nil
 }
 
 // keptVolumes returns a --mount for each anonymous volume of the container
@@ -326,23 +439,47 @@ func referred(ctx context.Context, get getFunc, kind, ref string) (string, error
 	return dockerName(&o), nil
 }
 
-// serviceRemove removes the container of r.Object, never its volumes. A
-// container that is gone already is fine.
+// serviceRemove stops the program of r.Object and removes what ran it, where
+// it ran last, whatever the spec says since. What is gone already is fine.
 func (p *plugin) serviceRemove(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
+	backend, system := placeOf(r.Object.Status)
+	if backend == "" {
+		backend, system = placeOf(r.Object.Spec)
+	}
+	switch backend {
+	case backendLaunchd, backendSystemd:
+		return p.unitRemove(ctx, r, backend, system)
+	case backendProcess:
+		p.procs.stop(r.Object.Name())
+		return &sdk.Result{}, nil
+	default:
+		return p.containerRemove(ctx, r)
+	}
+}
+
+// containerRemove removes the container of r.Object, and the one a failed
+// apply left beside it, never their volumes.
+func (p *plugin) containerRemove(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
 	scope, err := scopeOf(r)
 	if err != nil {
 		return nil, err
 	}
-	name := r.Object.Name()
-	c, err := find(ctx, p.docker, "container", name)
-	if err != nil || c == nil {
-		return &sdk.Result{}, err
+	for _, name := range []string{r.Object.Name(), r.Object.Name() + nextSuffix} {
+		c, err := find(ctx, p.docker, "container", name)
+		if err != nil {
+			return nil, err
+		}
+		if c == nil {
+			continue
+		}
+		if err := owned(c, "container", name, &r.Object, scope); err != nil {
+			return nil, err
+		}
+		if _, err := p.docker(ctx, "container", "rm", "--force", "--", c.ID); err != nil {
+			return nil, err
+		}
 	}
-	if err := owned(c, "container", name, &r.Object, scope); err != nil {
-		return nil, err
-	}
-	_, err = p.docker(ctx, "container", "rm", "--force", "--", c.ID)
-	return &sdk.Result{}, err
+	return &sdk.Result{}, nil
 }
 
 func mapOf(v any) map[string]any {

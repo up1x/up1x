@@ -23,6 +23,10 @@ jobs:
       # The runners of Linux have Docker, so its tests must not be skipped
       # there.
       UP1X_TEST_DOCKER: ${{ matrix.os == 'ubuntu-latest' && '1' || '' }}
+      # The runners of macOS have a session of the user, so the tests of
+      # launchd must not be skipped there; those of systemd run in a
+      # container, below.
+      UP1X_TEST_SERVICES: ${{ matrix.os == 'macos-latest' && '1' || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -66,3 +70,12 @@ jobs:
         with:
           persist-credentials: false
       - run: make test-ssh
+
+  systemd:
+    # Services under systemd are tested with the real one, in a container.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: make test-systemd

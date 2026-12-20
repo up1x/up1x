@@ -38,6 +38,8 @@ const (
 type Spec struct {
 	// Name is the name of the plugin, which is the name of its Package.
 	Name string
+	// Digest is the digest of the content of that Package.
+	Digest string
 	// Program is the absolute path of the program.
 	Program string
 	// Roles are the roles the manifest of the Package declares.
@@ -87,10 +89,13 @@ type ManagerOptions struct {
 type Manager struct {
 	opts ManagerOptions
 
-	mu        sync.Mutex
-	live      map[instanceKey]*Instance
-	retired   map[*Instance]bool
-	starting  map[instanceKey]chan struct{}
+	mu       sync.Mutex
+	live     map[instanceKey]*Instance
+	retired  map[*Instance]bool
+	starting map[instanceKey]chan struct{}
+	// retires counts the calls of Retire for each plugin, so that a start
+	// under way then, of the version before, is not kept.
+	retires   map[string]int
 	restarts  map[string]*restart
 	stopped   bool
 	instances sync.WaitGroup
@@ -147,6 +152,7 @@ func NewManager(opts ManagerOptions) *Manager {
 		live:     map[instanceKey]*Instance{},
 		retired:  map[*Instance]bool{},
 		starting: map[instanceKey]chan struct{}{},
+		retires:  map[string]int{},
 		restarts: map[string]*restart{},
 	}
 }
@@ -198,6 +204,13 @@ func (i *Instance) Root() bool { return i.key.root }
 
 // Spec returns the Spec the instance was started with.
 func (i *Instance) Spec() Spec { return i.spec }
+
+// Outdated reports whether the plugin is not installed any more as the
+// Package the instance was started from, as after an upgrade.
+func (i *Instance) Outdated() bool {
+	now, ok := i.m.opts.Lookup(i.spec.Name)
+	return !ok || now.Digest != i.spec.Digest
+}
 
 // Process returns the program of the instance.
 func (i *Instance) Process() *Process { return i.proc }
@@ -307,16 +320,28 @@ func (m *Manager) get(ctx context.Context, key instanceKey) (*Instance, error) {
 		}
 		done := make(chan struct{})
 		m.starting[key] = done
+		retires := m.retires[name]
 		m.mu.Unlock()
 
 		i, err := m.start(ctx, key)
 		m.mu.Lock()
 		delete(m.starting, key)
-		if err == nil {
+		old := m.retires[name] != retires
+		switch {
+		case err != nil:
+		case old:
+			m.retired[i] = true
+		default:
 			m.live[key] = i
 		}
 		m.mu.Unlock()
 		close(done)
+		if old && ctx.Err() == nil {
+			if i != nil {
+				m.reapRetired(i)
+			}
+			continue
+		}
 		return i, err
 	}
 }
@@ -626,6 +651,9 @@ func (m *Manager) retire(i *Instance) {
 // an upgrade of its Package: the next Get starts the new version, and the
 // old instances are shut down once nothing holds them.
 func (m *Manager) Retire(name string) {
+	m.mu.Lock()
+	m.retires[name]++
+	m.mu.Unlock()
 	for _, root := range []bool{false, true} {
 		m.mu.Lock()
 		i := m.live[instanceKey{name: name, root: root}]

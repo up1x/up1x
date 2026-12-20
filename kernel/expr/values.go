@@ -100,6 +100,22 @@ func (vs *Values) Template(ptr string) bool {
 	return ok
 }
 
+// Templated reports whether a template gives the value at the JSON Pointer
+// ptr: the string there is one, or a string in whose place a template gives
+// an object or a list that holds it.
+func (vs *Values) Templated(ptr string) bool {
+	for {
+		if vs.Template(ptr) {
+			return true
+		}
+		i := strings.LastIndexByte(ptr, '/')
+		if i < 0 {
+			return false
+		}
+		ptr = ptr[:i]
+	}
+}
+
 // Templates returns the JSON Pointers of the templates within the value,
 // sorted.
 func (vs *Values) Templates() []string {

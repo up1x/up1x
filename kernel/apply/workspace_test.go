@@ -533,7 +533,7 @@ func TestTheInstallTableAndTheDiffMatchTheirSchemas(t *testing.T) {
 	e.ws.Tools = tools.New(tools.Options{Path: path, Home: path})
 	tr := e.trust()
 	if p := tr.Table.Packages[0]; len(p.Tools) != 2 || len(p.ToolProblems) != 2 {
-		t.Fatalf("row = %+v, want two tools and their problems", p)
+		t.Fatalf("row = %+v, want two tools, both missing", p)
 	}
 	matchesSchema(t, spec.InstallSchema(), tr.Table)
 	res := e.apply(apply.WorkspaceRequest{Layer: &apply.Layer{Name: "prod"}})
@@ -939,4 +939,31 @@ func TestTheInstallTableWarnsOfAMissingToolButItsDigestDoesNot(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.apply(apply.WorkspaceRequest{Confirm: res.NeedsConfirmation.Digest})
+}
+
+func TestNoProgramThatAPackageNamesRunsBeforeItsInstallIsConfirmed(t *testing.T) {
+	path, ran := t.TempDir(), filepath.Join(t.TempDir(), "ran")
+	if err := os.WriteFile(filepath.Join(path, "shell"), []byte("#!/bin/sh\n: > \"$1\"\necho 'shell 1.0.0'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f := wsFiles(devEntry)
+	f[toolPkg] += "tools: [{ name: shell, version: \">=2\", versionArgs: [\"" + ran + "\"] }]\n"
+	e := newWorkspace(t, f)
+	e.ws.Tools = tools.New(tools.Options{Path: path, Home: path})
+	e.trust()
+	e.apply(apply.WorkspaceRequest{})
+	e.write("up1x.yaml", "up1x: 1\nproject: { name: shop }\npackages: [./pkgs/dev, ./pkgs/tool]\n")
+	var confirm string
+	for _, dry := range []bool{true, false} {
+		res, err := e.try(apply.WorkspaceRequest{DryRun: dry})
+		if err != nil || res.NeedsConfirmation == nil {
+			t.Fatalf("Apply = %+v, %v, want a confirmation", res, err)
+		}
+		confirm = res.NeedsConfirmation.Digest
+	}
+	if _, err := os.Stat(ran); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the tool ran before the confirmation (%v)", err)
+	}
+	// Its version, which does not match, does not stop the install.
+	e.apply(apply.WorkspaceRequest{Confirm: confirm})
 }

@@ -15,6 +15,7 @@ import (
 	"github.com/up1x/up1x/kernel/daemon"
 	"github.com/up1x/up1x/kernel/internal/kerneltest"
 	"github.com/up1x/up1x/kernel/kinds"
+	"github.com/up1x/up1x/kernel/plugin"
 	"github.com/up1x/up1x/kernel/principal"
 	"github.com/up1x/up1x/kernel/run"
 	"github.com/up1x/up1x/kernel/store"
@@ -547,5 +548,51 @@ func TestAKernelReconcilesTheObjectsOfAControllerOnceAtStartAndStillStopsWhenIdl
 	}
 	if got := reconciles() - before; got != 1 {
 		t.Errorf("the kernel that started again reconciled local %d times, want once", got)
+	}
+}
+
+func TestAPluginOfThePreviousKernelIsGoneBeforeAClientIsServed(t *testing.T) {
+	w := newWS(t)
+	w.apply()
+	w.write("bin/left", "#!/bin/sh\nsleep 600\n")
+	l := plugin.NewLauncher(plugin.LauncherOptions{Wrapper: kerneltest.Self(), StateDir: t.TempDir()})
+	proc, err := l.Start(t.Context(), plugin.Program{Plugin: "dev", Path: filepath.Join(w.dir, "bin/left")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = proc.Stderr.Close() }()
+	w.withStore(func(s *store.Store) {
+		if err := s.Tx(t.Context(), func(tx *store.Tx) error {
+			return tx.RecordProcess(t.Context(), store.Process{PID: proc.PID, Start: proc.Start, Plugin: "dev", Started: time.Now()})
+		}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	w.start(daemon.Options{})
+	select {
+	case <-proc.Done():
+	default:
+		t.Error("the plugin of the previous kernel still runs once a client connects")
+	}
+}
+
+func TestTheKernelReportsAnInstalledToolWhoseVersionDoesNotMatch(t *testing.T) {
+	w := newWS(t)
+	w.write("bin/oldtool", "#!/bin/sh\necho 'oldtool 1.0.0'\n")
+	t.Setenv("PATH", filepath.Join(w.dir, "bin")+string(os.PathListSeparator)+os.Getenv("PATH"))
+	w.write("pkgs/dev/up1x-package.yaml", files["pkgs/dev/up1x-package.yaml"]+"tools: [oldtool@>=2]\n")
+	w.apply()
+	w.start(daemon.Options{})
+	c, err := w.connect("1.0.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	var got daemon.ToolProblems
+	if err := c.Call(t.Context(), daemon.MethodToolProblems, nil, &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Problems) != 1 || !strings.Contains(got.Problems[0], "Package dev: tool oldtool@>=2") || !strings.Contains(got.Problems[0], "version 1.0.0, which does not match") {
+		t.Errorf("problems = %q, want the version of oldtool", got.Problems)
 	}
 }

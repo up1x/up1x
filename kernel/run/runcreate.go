@@ -29,6 +29,9 @@ const (
 	// ReasonConvergePending: a controller asks for a Run on an object whose
 	// converge of its generation has not ended yet.
 	ReasonConvergePending = "ConvergePending"
+	// ReasonObserved: a controller asks for a converge of an object that
+	// up1x only reads.
+	ReasonObserved = "Observed"
 	// ReasonNoApplier: the store records no one who set the spec of the
 	// object of onBehalfOf.
 	ReasonNoApplier = "NoApplier"
@@ -36,6 +39,10 @@ const (
 	// log.
 	ReasonEventNotFound = "EventNotFound"
 )
+
+// ReasonInstanceReplaced refuses what an instance of a plugin asks for
+// outside a Run once another version of its Package is installed.
+const ReasonInstanceReplaced = "InstanceReplaced"
 
 // MaxTimeoutMs is the longest bound that run/create takes in timeoutMs:
 // 168 hours.
@@ -204,7 +211,7 @@ func (iv *Invoker) createIn(ctx context.Context, tx *store.Tx, inst *plugin.Inst
 	case cause != nil:
 		err = onEvent(ctx, tx, &req, behalf, cause, p.IdempotencyKey)
 	default:
-		err = onBehalf(ctx, tx, &req, behalf, p)
+		err = onBehalf(ctx, tx, &req, k, behalf, p)
 	}
 	if err != nil {
 		return Created{}, err
@@ -313,8 +320,9 @@ func listed(rec store.Record, req *Request) error {
 
 // onBehalf fills in req for a Run of a controller, outside a Run, on behalf
 // of the object of key: the origin principal is the last one to set its
-// spec, and the Run is returned again while it has not ended.
-func onBehalf(ctx context.Context, tx *store.Tx, req *Request, key object.Key, p plugin.RunCreateParams) error {
+// spec, and the Run is returned again while it has not ended. An observed
+// target, of kind k, gets no converge.
+func onBehalf(ctx context.Context, tx *store.Tx, req *Request, k *catalog.Kind, key object.Key, p plugin.RunCreateParams) error {
 	by, rev, ok, err := LastApplier(ctx, tx, key)
 	if err != nil {
 		return err
@@ -330,6 +338,11 @@ func onBehalf(ctx context.Context, tx *store.Tx, req *Request, key object.Key, p
 	}
 	if p.DryRun {
 		return nil
+	}
+	if req.Target.Object.Metadata.Ownership == object.Observed {
+		if action, _, err := resolveAction(k, req.Action); err == nil && action == k.Lifecycle().Converge {
+			return errorf(CodeDenied, ReasonObserved, "%s is observed: up1x only reads it", describe(req.Target))
+		}
 	}
 	h := sha256.Sum256([]byte(strings.Join([]string{req.Target.Object.Metadata.UID, req.Action, req.OnBehalfOf}, "\x00")))
 	req.Labels = map[string]string{LabelController: hex.EncodeToString(h[:])[:40]}

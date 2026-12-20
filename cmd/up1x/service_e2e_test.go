@@ -1,0 +1,282 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/up1x/up1x/kernel/daemon"
+	"github.com/up1x/up1x/kernel/secret"
+)
+
+// serviceWorld is a world with the Service web, whose program writes its PID to
+// the file that pids reads and then sleeps. fields are more lines of its
+// spec.
+func serviceWorld(t *testing.T, name, fields string) (w *world, declare func(fields string)) {
+	t.Helper()
+	w = newWorld(t)
+	declare = func(fields string) {
+		w.write("up1x.yaml", "up1x: 1\nproject: { name: shop }\npackages: [../../plugins/runtime]\nservices:\n  "+name+":\n"+
+			"    command: [/bin/sh, -c, 'echo $$ >>\"$0\"; exec sleep 3600', "+filepath.Join(w.ws, "pids")+"]\n"+fields)
+	}
+	declare(fields)
+	return w, declare
+}
+
+// pids returns the PIDs that the program of the Service had, oldest first.
+func (w *world) pids() []int {
+	w.t.Helper()
+	data, _ := os.ReadFile(filepath.Join(w.ws, "pids"))
+	var out []int
+	for f := range strings.FieldsSeq(string(data)) {
+		pid, err := strconv.Atoi(f)
+		if err != nil {
+			w.t.Fatal(err)
+		}
+		out = append(out, pid)
+	}
+	return out
+}
+
+// startedTimes waits until the program of the Service has started n times, and
+// returns its last PID.
+func (w *world) startedTimes(n int) int {
+	w.t.Helper()
+	if !eventually(func() bool { return len(w.pids()) >= n }) {
+		w.t.Fatalf("the program started %d times, want %d: %v", len(w.pids()), n, w.must("get", "services").stdout)
+	}
+	ps := w.pids()
+	if len(ps) != n {
+		w.t.Fatalf("the program started %d times, want %d", len(ps), n)
+	}
+	return ps[n-1]
+}
+
+// regexpScope finds the mark of the store in the file of a unit.
+var regexpScope = regexp.MustCompile(`(?:X-Up1x-Scope=|<key>Up1xScope</key><string>)([^<\n]+)`)
+
+func alive(pid int) bool { return syscall.Kill(pid, 0) == nil }
+
+func (w *world) readyReason(ref string) string {
+	w.t.Helper()
+	st, _ := w.object(ref)["status"].(map[string]any)
+	conds, _ := st["conditions"].([]any)
+	for _, c := range conds {
+		if m, _ := c.(map[string]any); m["type"] == "Ready" {
+			return fmt.Sprint(m["status"], " ", m["reason"])
+		}
+	}
+	return ""
+}
+
+func TestAProcessEndsWithTheKernelAndIsConvergedAgainWhenItStarts(t *testing.T) {
+	w, _ := serviceWorld(t, "web", "    backend: process\n")
+	w.must("trust")
+	w.must("apply")
+	first := w.startedTimes(1)
+	w.must("apply")
+	w.stopKernel()
+	if !eventually(func() bool { return !alive(first) }) {
+		t.Fatalf("process %d outlives the kernel", first)
+	}
+	// Any command that starts the kernel brings it back, not only an apply.
+	w.must("get", "service/web")
+	second := w.startedTimes(2)
+	if !eventually(func() bool { return w.readyReason("service/web") == "True Running" }) {
+		t.Errorf("status = %v, want Ready", w.object("service/web")["status"])
+	}
+	repaired := false
+	for _, r := range w.runsOf("web", "apply") {
+		repaired = repaired || r["spec"].(map[string]any)["surface"] == "controller"
+	}
+	if !repaired {
+		t.Errorf("Runs = %v, want one of the controller", w.runsOf("web", "apply"))
+	}
+	// Without a client the kernel still stops as idle, and the process with
+	// it.
+	w.idleKernel()
+	if third := w.startedTimes(3); alive(third) || alive(second) {
+		t.Errorf("processes %d, %d outlive the idle kernel", second, third)
+	}
+	w.must("get", "service/web")
+	fourth := w.startedTimes(4)
+	// Its removal stops it.
+	w.write("up1x.yaml", "up1x: 1\nproject: { name: shop }\npackages: [../../plugins/runtime]\n")
+	w.must("apply")
+	if alive(fourth) {
+		t.Errorf("process %d is still there after the prune", fourth)
+	}
+}
+
+// The folders of the user who runs the tests, read before a test sets those
+// of its world.
+var userHome, userRuntimeDir = os.Getenv("HOME"), os.Getenv("XDG_RUNTIME_DIR")
+
+// idleKernel stops the kernel and runs another, which no client calls,
+// until it stops by itself as idle.
+func (w *world) idleKernel() {
+	w.t.Helper()
+	w.stopKernel() // sets the environment of w for this process too
+	var err error
+	if !eventually(func() bool {
+		err = daemon.Run(w.t.Context(), daemon.Options{Dir: w.ws, Entry: "up1x.yaml", Program: built.up1x, Idle: 2 * time.Second, Keyring: secret.NoKeyring{}})
+		return !errors.Is(err, daemon.ErrRunning) // the kernel that stopped may still hold the store
+	}) || err != nil {
+		w.t.Fatal(err)
+	}
+}
+
+// userServices returns the command of the service manager of the user.
+func userServices(ctx context.Context, argv ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	cmd.Env = append(os.Environ(), "HOME="+userHome, "XDG_RUNTIME_DIR="+userRuntimeDir)
+	return cmd
+}
+
+// userManager skips the test where no service manager of the user answers,
+// unless UP1X_TEST_SERVICES is 1, as in the continuous integration. It
+// returns the backend of this system.
+func userManager(t *testing.T) string {
+	t.Helper()
+	backend, argv := "launchd", []string{"launchctl", "print", "gui/" + strconv.Itoa(os.Getuid())}
+	if runtime.GOOS == "linux" {
+		backend, argv = "systemd", []string{"systemctl", "--user", "show-environment"}
+	}
+	if err := userServices(t.Context(), argv...).Run(); err != nil {
+		if os.Getenv("UP1X_TEST_SERVICES") == "1" {
+			t.Fatalf("%v: %v", argv, err)
+		}
+		t.Skipf("no service manager of the user: %v", err)
+	}
+	return backend
+}
+
+// unit returns the name of the unit of the Service name, and its
+// file. The files of systemd are in the home of the user, where its manager reads
+// them; those of launchd in that of the test.
+func (w *world) unit(name string) (unit, file string) {
+	w.t.Helper()
+	st, _ := w.object("service/" + name)["status"].(map[string]any)
+	unit, _ = st["unit"].(string)
+	if unit == "" {
+		w.t.Fatalf("status of %s = %v, want its unit", name, st)
+	}
+	home := w.envValue("HOME")
+	if runtime.GOOS == "darwin" {
+		return unit, filepath.Join(home, "Library", "LaunchAgents", unit+".plist")
+	}
+	return unit, filepath.Join(home, ".config", "systemd", "user", unit)
+}
+
+func TestAServiceOfTheUserOutlivesTheKernelAndIsRestartedWithoutIt(t *testing.T) {
+	backend := userManager(t)
+	name := fmt.Sprintf("e2e-%d", time.Now().UnixNano()%1_000_000_000)
+	fields := "    backend: " + backend + "\n    restart: always\n"
+	w, declare := serviceWorld(t, name, fields)
+	if backend == "systemd" {
+		w.env[0] = "HOME=" + userHome
+	}
+	t.Cleanup(func() { removeUnits(t, name, w.envValue("HOME")) })
+	w.must("trust")
+	w.must("apply")
+	first := w.startedTimes(1)
+	_, file := w.unit(name)
+
+	// An apply without a change leaves it alone; a change runs it again.
+	w.must("apply")
+	if got := w.startedTimes(1); got != first || !alive(first) {
+		t.Fatalf("the program runs as %d, want still %d", got, first)
+	}
+	declare(fields + "    env: { A: \"1\" }\n")
+	w.must("apply")
+	second := w.startedTimes(2)
+
+	w.idleKernel()
+	if !alive(second) {
+		t.Fatal("the program ended with the idle kernel")
+	}
+	if err := syscall.Kill(second, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	third := w.startedTimes(3)
+	if !eventually(func() bool { return w.readyReason("service/"+name) == "True Running" }) {
+		t.Errorf("status = %v, want Ready", w.object("service/" + name)["status"])
+	}
+
+	// A unit that another store marked is left alone.
+	data, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope := regexpScope.FindStringSubmatch(string(data))
+	if scope == nil {
+		t.Fatalf("no mark in\n%s", data)
+	}
+	if err := os.WriteFile(file, []byte(strings.ReplaceAll(string(data), scope[1], "another-store")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	declare(fields)
+	if r := w.up1x(nil, "apply"); r.code == 0 || !alive(third) {
+		t.Errorf("apply over the unit of another store = %d %s, program alive %v", r.code, r.stdout, alive(third))
+	}
+	if rs := w.runsOf(name, "apply"); failure(rs[len(rs)-1]) != "ScopeConflict" {
+		t.Errorf("the last converge failed with %q, want ScopeConflict", failure(rs[len(rs)-1]))
+	}
+	if err := os.WriteFile(file, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	w.write("up1x.yaml", "up1x: 1\nproject: { name: shop }\npackages: [../../plugins/runtime]\n")
+	w.must("apply")
+	if _, err := os.Stat(file); err == nil || alive(third) {
+		t.Errorf("after the prune: file %v, program alive %v", err, alive(third))
+	}
+}
+
+// removeUnits removes every unit of the Service name, which only this test
+// has, whatever the test left.
+func removeUnits(t *testing.T, name, home string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	files, _ := filepath.Glob(filepath.Join(home, "Library", "LaunchAgents", "dev.up1x.*."+name+".plist"))
+	for _, f := range files {
+		_ = userServices(ctx, "launchctl", "bootout", "gui/"+strconv.Itoa(os.Getuid())+"/"+strings.TrimSuffix(filepath.Base(f), ".plist")).Run()
+		_ = os.Remove(f)
+	}
+	files, _ = filepath.Glob(filepath.Join(home, ".config", "systemd", "user", "up1x-*-"+name+".service"))
+	for _, f := range files {
+		_ = userServices(ctx, "systemctl", "--user", "disable", "--now", filepath.Base(f)).Run()
+		_ = os.Remove(f)
+	}
+}
+
+func TestAServiceOfTheMachineAwaitsApproval(t *testing.T) {
+	backend := "launchd"
+	if runtime.GOOS == "linux" {
+		backend = "systemd"
+	}
+	w, _ := serviceWorld(t, "web", "    backend: "+backend+"\n    scope: system\n")
+	w.must("trust")
+	w.up1x(nil, "apply")
+	rs := w.runsOf("web", "apply")
+	if len(rs) != 1 || phaseOf(rs[0]) != "AwaitingInput" {
+		t.Fatalf("Runs = %v, want one awaiting approval", rs)
+	}
+	if tr, _ := rs[0]["status"].(map[string]any)["traits"].(map[string]any); tr["privilege"] != "root" {
+		t.Errorf("traits = %v, want privilege root", tr)
+	}
+	if len(w.pids()) != 0 {
+		t.Error("the program ran without approval")
+	}
+}

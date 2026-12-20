@@ -267,6 +267,13 @@ func (w *world) object(ref string) map[string]any {
 	return m
 }
 
+// failure returns the reason of the error of run, or "".
+func failure(run map[string]any) string {
+	e, _ := run["status"].(map[string]any)["error"].(map[string]any)
+	s, _ := e["reason"].(string)
+	return s
+}
+
 // runs returns how many Runs the store holds.
 func (w *world) runs() int {
 	w.t.Helper()

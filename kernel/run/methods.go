@@ -3,6 +3,7 @@ package run
 import (
 	"context"
 	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"maps"
@@ -35,6 +36,10 @@ func (iv *Invoker) Handle(ctx context.Context, method string, params jsontext.Va
 	inst := plugin.InstanceFrom(ctx)
 	if inst == nil {
 		return nil, jsonrpc.NewError(jsonrpc.CodeInternalError, "", "call from no plugin instance")
+	}
+	if inst.Outdated() && !iv.holdsToken(inst, params) {
+		return nil, jsonrpc.NewError(jsonrpc.CodeDenied, ReasonInstanceReplaced,
+			fmt.Sprintf("another version of plugin %s is installed; this instance only ends the Runs it has", inst.Plugin()))
 	}
 	switch method {
 	case plugin.MethodRunLog:
@@ -99,6 +104,18 @@ func (iv *Invoker) Handle(ctx context.Context, method string, params jsontext.Va
 		return decodeThen(params, func(p plugin.EventWatchParams) (any, error) { return iv.watchEvents(ctx, inst, p) })
 	}
 	return nil, jsonrpc.NewError(jsonrpc.CodeMethodNotFound, "NotSupported", "method "+method+" is not supported yet")
+}
+
+// holdsToken reports whether params carry a runToken live on inst.
+func (iv *Invoker) holdsToken(inst *plugin.Instance, params jsontext.Value) bool {
+	var p struct {
+		RunToken string `json:"runToken"`
+	}
+	if err := jsonv2.Unmarshal(params, &p); err != nil || p.RunToken == "" {
+		return false
+	}
+	_, err := iv.binding(inst, p.RunToken)
+	return err == nil
 }
 
 // decodeThen decodes params and hands them to f.

@@ -1,15 +1,16 @@
-// Command up1x-runtime is the plugin of the Package runtime: Networks,
-// Volumes and Services in Docker, through the docker program.
+// Command up1x-runtime is the plugin of the Package runtime: Networks and
+// Volumes in Docker, through the docker program, and Services in Docker,
+// under launchd or systemd, or, for development, as its own processes.
 //
-// Every network, volume and container it creates carries the label
-// dev.up1x.scope with the fencingScope of the Store, and it changes only
-// what carries the label of its own Store. Removing a Service never
-// removes a volume.
+// Every network, volume, container and unit it creates carries a mark with
+// the fencingScope of the Store, and it changes only what carries the mark
+// of its own Store. Removing a Service never removes a volume.
 package main
 
 import (
 	"context"
 	"os"
+	"time"
 
 	"github.com/up1x/up1x/sdk"
 )
@@ -20,18 +21,43 @@ const version = "0.1.0-alpha.1"
 // plugin holds what the handlers reach beyond their request, so that tests
 // can stand in for Docker and the kernel.
 type plugin struct {
-	docker    dockerFunc
+	docker dockerFunc
+	// run runs launchctl and systemctl as the user, and sudo a program as
+	// root, which lookSystem finds.
+	run        runFunc
+	sudo       func(ctx context.Context, r *sdk.Request, c sdk.SudoCommand) (int, error)
+	lookSystem func(name string) (string, error)
+	// blob returns the content of a file of the workspace by its digest.
+	blob func(ctx context.Context, r *sdk.Request, digest string) ([]byte, error)
+	// home is the HOME of the user.
+	home string
+	// root stands before the folders of the machine, empty but in tests.
+	root string
+	// unloadTimeout is how long launchd has to let go of a service.
+	unloadTimeout time.Duration
+
+	procs processes
+
 	setStatus func(ctx context.Context, ref sdk.ObjectRef, status map[string]any) (string, error)
 	createRun func(ctx context.Context, n sdk.NewRun) (sdk.CreatedRun, error)
 }
 
 func main() {
-	os.Exit(newServer().Main())
+	s, p := newServer()
+	code := s.Main()
+	p.procs.stopAll()
+	os.Exit(code)
 }
 
-func newServer() *sdk.Server {
+func newServer() (*sdk.Server, *plugin) {
 	s := sdk.NewServer(sdk.Info{Name: "runtime", Version: version, Kinds: []string{"Network", "Volume", "Service"}})
-	p := &plugin{docker: runDocker, setStatus: s.SetStatus, createRun: s.CreateRun}
+	p := &plugin{
+		docker: runDocker, run: runProgram, sudo: sdk.Sudo, lookSystem: sdk.SystemProgramPath, unloadTimeout: defaultUnload,
+		blob: func(ctx context.Context, r *sdk.Request, digest string) ([]byte, error) {
+			return r.ReadBlob(ctx, digest)
+		},
+		home: os.Getenv("HOME"), setStatus: s.SetStatus, createRun: s.CreateRun,
+	}
 	s.Action("Network", "apply", p.networkApply)
 	s.Action("Network", "remove", p.networkRemove)
 	s.Action("Network", "adopt", p.networkAdopt)
@@ -40,6 +66,11 @@ func newServer() *sdk.Server {
 	s.Action("Service", "apply", p.serviceApply)
 	s.Action("Service", "remove", p.serviceRemove)
 	s.Action("Service", "adopt", p.serviceAdopt)
+	s.Reconcile("Network", p.resourceReconcile("network"))
+	s.Reconcile("Volume", p.resourceReconcile("volume"))
 	s.Reconcile("Service", p.serviceReconcile)
-	return s
+	s.Validate("Service", func(_ context.Context, o sdk.Object, _ []sdk.ValidateRef) ([]sdk.Problem, error) {
+		return validate(&o), nil
+	})
+	return s, p
 }

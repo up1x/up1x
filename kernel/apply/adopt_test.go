@@ -147,3 +147,24 @@ func TestAnAdoptFromAScopeSkipsWhatCannotBeAdoptedAndAdoptsTheRest(t *testing.T)
 		t.Errorf("adopt of one object named twice = %v %v, want one Run", twice, err)
 	}
 }
+
+func TestAnObjectWhoseDeleteWaitsForItsApprovalIsNotAdopted(t *testing.T) {
+	t.Parallel()
+	f := adoptFiles()
+	f["up1x.yaml"] += "---\napiVersion: up1x.dev/v1alpha1\nkind: Policy\nmetadata: { name: ask-down }\nspec:\n" +
+		"  match: { kinds: [svc.example.com/Db], actions: [down] }\n" +
+		"  decision: require\n  require: { input: { type: approval, from: [group:owner] } }\n"
+	e := newLifecycleEnvWith(t, f)
+	db := e.object("Db", "main", `{}`)
+	for _, name := range e.apply(db).Runs {
+		e.settled(name)
+	}
+	res, err := e.delete(db)
+	if err != nil || len(res.Runs) != 1 {
+		t.Fatalf("delete = %+v, %v, want one Run", res, err)
+	}
+	e.awaiting(res.Runs[0])
+	if _, err := e.adopt(apply.AdoptRequest{}, db); reasonOf(err) != apply.ReasonNoAdopt {
+		t.Errorf("adopt = %v, want %s", err, apply.ReasonNoAdopt)
+	}
+}

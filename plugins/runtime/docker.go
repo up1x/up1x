@@ -68,11 +68,14 @@ type resource struct {
 			Name string `json:"Name"`
 		} `json:"RestartPolicy"`
 	} `json:"HostConfig"`
-	Mounts []struct {
-		Type        string `json:"Type"`
-		Name        string `json:"Name"`
-		Destination string `json:"Destination"`
-	} `json:"Mounts"`
+	Mounts []mount `json:"Mounts"`
+}
+
+// mount is what docker inspect tells of a mount of a container.
+type mount struct {
+	Type        string `json:"Type"`
+	Name        string `json:"Name"`
+	Destination string `json:"Destination"`
 }
 
 // labels returns the labels of a network or volume, or of the config of a

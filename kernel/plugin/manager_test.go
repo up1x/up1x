@@ -5,8 +5,10 @@ import (
 	"context"
 	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"runtime/debug"
 	"strings"
@@ -15,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/up1x/up1x/kernel/files"
 	"github.com/up1x/up1x/kernel/internal/kerneltest"
 	"github.com/up1x/up1x/kernel/kinds"
 	"github.com/up1x/up1x/kernel/object"
@@ -440,6 +443,38 @@ func TestRetiredInstanceIsShutDownOnceReleased(t *testing.T) {
 	}
 }
 
+func TestAnInstanceThatWasStartingWhenItsPluginWasRetiredIsNotKept(t *testing.T) {
+	t.Parallel()
+	looked, upgraded := make(chan struct{}), make(chan struct{})
+	e := newEnv(t, envOptions{})
+	old := e.spec
+	starts := 0
+	m := plugin.NewManager(plugin.ManagerOptions{
+		Launcher: plugin.NewLauncher(plugin.LauncherOptions{Wrapper: kerneltest.Self(), StateDir: t.TempDir()}),
+		Store:    e.store, Kernel: "0.1.0",
+		Lookup: func(string) (plugin.Spec, bool) {
+			// The first start reads the version before the upgrade.
+			if starts++; starts == 1 {
+				close(looked)
+				<-upgraded
+			}
+			return old, true
+		},
+	})
+	t.Cleanup(func() { m.Stop(context.Background()) })
+	got := make(chan error, 1)
+	go func() {
+		_, err := m.Get(t.Context(), "widgets")
+		got <- err
+	}()
+	<-looked
+	m.Retire("widgets")
+	close(upgraded)
+	if err := <-got; err != nil || starts != 2 {
+		t.Errorf("Get = %v after %d starts, want the second", err, starts)
+	}
+}
+
 func TestKillLeftoversSkipsReusedPIDs(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t, envOptions{})
@@ -607,5 +642,35 @@ func TestOneInstanceServesRootRunsOutsideARootKernel(t *testing.T) {
 	}
 	if root != i || i.Root() {
 		t.Errorf("GetRoot = %p (root %t), want the one instance %p", root, root.Root(), i)
+	}
+}
+
+func TestStartingAPluginSweepsTheCopiesOfAKernelThatStoppedButNotThoseInUse(t *testing.T) {
+	t.Parallel()
+	state := t.TempDir()
+	launcher := func(o *plugin.ManagerOptions) {
+		o.Launcher = plugin.NewLauncher(plugin.LauncherOptions{Wrapper: kerneltest.Self(), StateDir: state})
+	}
+	tmp := filepath.Join(state, "widgets", "tmp")
+	orphan, used := filepath.Join(tmp, files.CopyPrefix+"orphan"), filepath.Join(tmp, files.CopyPrefix+"used")
+	if err := os.MkdirAll(orphan, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	e := newEnv(t, envOptions{manager: launcher})
+	old := e.get()
+	if _, err := os.Stat(orphan); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the copy of the kernel that stopped: %v, want it gone", err)
+	}
+	release := old.Hold()
+	defer release()
+	if err := os.Mkdir(used, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	e.m.Retire("widgets")
+	if e.get() == old {
+		t.Fatal("Get after Retire returned the old instance")
+	}
+	if _, err := os.Stat(used); err != nil {
+		t.Errorf("the copy that the old instance uses: %v, want it kept", err)
 	}
 }
