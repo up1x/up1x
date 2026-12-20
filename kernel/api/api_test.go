@@ -52,7 +52,15 @@ func files() map[string]string {
 			"  group: machines.example.com\n  names: { kind: Machine, plural: machines, singular: machine }\n" +
 			"  owner: { plugin: machines }\n" +
 			"  versions:\n    - name: v1\n      served: true\n      storage: true\n" +
-			"      schema:\n        spec: { type: object, properties: { size: { type: integer }, test: { type: object, additionalProperties: true } } }\n        status: { type: object }\n" +
+			"      schema:\n        spec: { type: object, $defs: { part: { type: object, description: theirs, required: [name], properties: { name: { type: string } } } }, properties: { " +
+			"part: { $ref: \"#/$defs/part\", description: ours, allOf: [{ required: [size], properties: { size: { type: integer } } }, " +
+			"{ properties: { inner: { type: object, additionalProperties: false, properties: { id: { type: string } } } } }] }, " +
+			"parts: { type: array, items: { $ref: \"#/$defs/part\" } }, " +
+			"pair: { type: array, prefixItems: [{ type: object, properties: { left: { type: string } } }, { type: object, properties: { right: { type: boolean } } }] }, " +
+			"size: { type: integer }, test: { type: object, additionalProperties: true }, " +
+			"steps: { type: array, items: { oneOf: [" +
+			"{ type: object, additionalProperties: false, properties: { id: { type: string }, target: { type: string } } }, " +
+			"{ type: object, additionalProperties: false, properties: { id: { type: integer }, all: { type: array } } }] } } } }\n        status: { type: object }\n" +
 			"  lifecycle: { converge: apply, delete: remove, adopt: adopt }\n" +
 			"  actions:\n" +
 			"    - { name: apply, inputs: " + inputs + ", traits: { effect: write, reversibility: reversible, idempotent: true, privilege: user } }\n" +

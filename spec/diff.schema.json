@@ -103,6 +103,10 @@
         }
       }
     },
+    "digest": {
+      "type": "string",
+      "description": "For a dry run of an apply of objects, and for an apply with expect, the digest of what it changes and of the objects as it leaves them. An apply that names it in expect is refused when it would no longer do the same."
+    },
     "applyId": {
       "type": "string",
       "description": "The id of the apply, which the Runs it causes carry in causedBy.apply.id."

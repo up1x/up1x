@@ -69,6 +69,9 @@ type Error struct {
 	Code    Code       `json:"code"`
 	Message string     `json:"message"`
 	Data    *ErrorData `json:"data,omitempty"`
+	// Raw, when a Handler sets it, is sent as the data member in place of
+	// Data, for a protocol whose errors are not those of up1x, such as MCP.
+	Raw any `json:"-"`
 }
 
 // ErrorData is the data member of an up1x error.

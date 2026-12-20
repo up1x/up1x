@@ -3,7 +3,7 @@
 `up1x` is a thin client of the kernel ([`kernel.md`](kernel.md)): every
 command other than `up1x package`, `up1x kernel` and `up1x doctor` without `--sudoers` connects to the kernel
 of its workspace, starting it when it does not run, and calls the API
-([`api.md`](api.md)) with the surface `cli`.
+([`api.md`](api.md)) with the surface `cli`, or `mcp` for `up1x mcp`.
 
 ## Choosing the workspace
 
@@ -85,6 +85,7 @@ English text. While `dev.officialSources` is set, every command warns
 | `up1x secret set <name> [--key K]` | `api/setSecretValue` ([`secrets.md`](secrets.md)). Without `--key`, the key `value`. The value never comes from an argument: when standard input is a terminal, the command prompts for it on standard error without echo; otherwise it reads standard input to its end and drops one line end (`\n` or `\r\n`) at the end. An agent is never prompted and gives the value on standard input. An empty value, or one that is not UTF-8, is refused. |
 | `up1x kernel [--service]`, `up1x kernel restart` | Runs the kernel, or replaces it. With `--service`, as a kernel service runs it, the kernel never stops for being idle ([`kernel.md`](kernel.md#the-kernel-service)). |
 | `up1x kernel install-service [--uninstall]` | Installs the kernel service of the workspace, a LaunchAgent or a unit of `systemd --user`, and waits for its kernel; installing twice changes nothing. Prints the names of the variables of `env.allow` it keeps for the service, never their values. Warns when linger is off. With `--uninstall`, removes it and stops the kernel ([`kernel.md`](kernel.md#the-kernel-service)). |
+| `up1x mcp [--action-tools]` | Serves the workspace to an AI agent over the Model Context Protocol on standard input and output, with the surface `mcp` ([`mcp.md`](mcp.md)). It takes no `-o` and no `--wait`. |
 | `up1x doctor` | Reports that up1x runs as root, with the user `runAs` that plugins run as or why it cannot be used ([`kernel.md`](kernel.md#root)), the development mode, a store path that the environment no longer gives, the kernel and its version, the kernel service when it is installed, with linger off on Linux or no kernel running as warnings, why it has nothing installed, a login shell it could not read, Packages required with `^` at `0.0.x`, a key of the store in its key file rather than the keyring, or a key file others may read, and values of Secrets shorter than 6 characters, by Secret and key ([`secrets.md`](secrets.md)), objects whose condition `Ready` is `False`, with its reason and message, such as a Host whose login shell is not a POSIX shell or whose host key is not known, and rules of sudoers that let the user run everything without a password ([below](#sudoers)). It never starts a kernel. |
 | `up1x doctor --sudoers` | `api/sudoRules`: suggests rules of sudoers ([below](#sudoers)). It starts the kernel when it does not run. |
 

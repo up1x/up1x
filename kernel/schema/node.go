@@ -110,6 +110,79 @@ func (n Node) Keyword(k string) []any {
 	return out
 }
 
+// annotations are the keywords that say nothing of which values are valid.
+var annotations = []string{"title", "description", "default", "examples", "$comment"}
+
+// Keywords returns the schemas of the Node as one schema, with what its $ref
+// and allOf reach in their place. Of an annotation that several have, the
+// first counts; a schema that shares another keyword with those before it
+// stays whole, under allOf. Deeper in it, schemas are as written.
+func (n Node) Keywords() map[string]any {
+	out := map[string]any{}
+	var rest []any
+	for _, obj := range n.objects {
+		own := maps.Clone(obj)
+		delete(own, "$ref")
+		delete(own, "allOf")
+		shared := false
+		for k := range own {
+			if !hasKey(out, k) {
+				continue
+			}
+			if slices.Contains(annotations, k) {
+				delete(own, k)
+			} else {
+				shared = true
+			}
+		}
+		if shared {
+			rest = append(rest, own)
+			continue
+		}
+		maps.Copy(out, own)
+	}
+	if rest != nil {
+		out["allOf"] = rest
+	}
+	return out
+}
+
+// Never reports whether a schema of the Node is false, so that no value is
+// valid there, such as a member that additionalProperties forbids.
+func (n Node) Never() bool {
+	return slices.ContainsFunc(n.ptrs, func(p string) bool { return n.s.doc.schemas[p] == false })
+}
+
+// Variants returns the Nodes that describe the value in only some cases, the
+// branches of anyOf, oneOf, then and else, and those of the elements of an
+// array, each to any depth, after the Node itself.
+func (n Node) Variants() []Node {
+	out := []Node{n}
+	seen := map[string]bool{n.Pointer(): true}
+	add := func(ptr string) {
+		if v := n.s.node([]string{ptr}); v.Known() && !seen[ptr] {
+			seen[ptr] = true
+			out = append(out, v)
+		}
+	}
+	for i := 0; i < len(out); i++ {
+		for ptr, obj := range out[i].objects {
+			for _, k := range []string{"anyOf", "oneOf", "prefixItems"} {
+				list, _ := obj[k].([]any)
+				for j := range list {
+					add(ptr + "/" + k + "/" + strconv.Itoa(j))
+				}
+			}
+			for _, k := range []string{"then", "else", "items"} {
+				if hasKey(obj, k) {
+					add(ptr + "/" + k)
+				}
+			}
+		}
+	}
+	return out
+}
+
 // Flag reports whether a schema of the Node sets the keyword k to true, as
 // the x-up1x-* flags are set.
 func (n Node) Flag(k string) bool {

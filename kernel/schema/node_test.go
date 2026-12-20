@@ -175,3 +175,36 @@ func TestPlacedFollowsWhatNodesSee(t *testing.T) {
 		}
 	}
 }
+
+func TestKeywordsKeepWhatEverySchemaOfTheNodeSays(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct{ schema, want string }{
+		{
+			`{"properties": {"x": {}}, "required": ["x"], "allOf": [{"properties": {"y": {}}, "required": ["y"]}]}`,
+			`{"properties": {"x": {}}, "required": ["x"], "allOf": [{"properties": {"y": {}}, "required": ["y"]}]}`,
+		},
+		{
+			`{"$defs": {"t": {"type": "string", "description": "theirs"}}, "description": "ours", "$ref": "#/$defs/t"}`,
+			`{"$defs": {"t": {"type": "string", "description": "theirs"}}, "description": "ours", "type": "string"}`,
+		},
+	} {
+		var want map[string]any
+		if err := json.Unmarshal([]byte(tt.want), &want); err != nil {
+			t.Fatal(err)
+		}
+		if diff := cmp.Diff(want, compile(t, tt.schema).Root().Keywords()); diff != "" {
+			t.Errorf("Keywords of %s (-want +got):\n%s", tt.schema, diff)
+		}
+	}
+}
+
+func TestVariantsOfASchemaThatReachesItselfEnd(t *testing.T) {
+	t.Parallel()
+	root := compile(t, `{"oneOf": [{"type": "string"}, {"type": "array", "items": {"$ref": "#"}}], "properties": {"no": false}}`).Root()
+	if n := len(root.Variants()); n != 4 {
+		t.Errorf("variants = %d, want the root, two branches and the items", n)
+	}
+	if !root.Property("no").Never() || root.Never() {
+		t.Error("only the member that false describes is never valid")
+	}
+}

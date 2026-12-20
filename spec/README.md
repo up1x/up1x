@@ -16,6 +16,7 @@ plugins.
 | [`trust.md`](trust.md) | The configuration folder of a user: `config.yaml`, described by [`config.schema.json`](config.schema.json), the record of trusted workspaces, and the install table in [`install.schema.json`](install.schema.json) |
 | [`cli.md`](cli.md) | The command line: choosing the workspace, questions, exit codes, output, messages, and the commands |
 | [`api.md`](api.md) | The local API: the connection, `api/hello`, reading and watching objects, and the writes |
+| [`mcp.md`](mcp.md) | `up1x mcp`: the revisions of the Model Context Protocol it serves, its tools and resources |
 | [`kernel.md`](kernel.md) | The local kernel: its files, socket, start, what it installs, its methods, and when it stops |
 | [`workspace.md`](workspace.md) | How a command finds the entry file of a workspace, the folder `.up1x`, and the store folder |
 | [`apply.md`](apply.md) | How an apply stores declared objects: owners of fields, what it may write, applying the workspace, its diff in [`diff.schema.json`](diff.schema.json) |

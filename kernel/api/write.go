@@ -33,6 +33,9 @@ type ApplyParams struct {
 	DryRun       bool   `json:"dryRun,omitzero"`
 	// SaveOnly stores the specs without a converge.
 	SaveOnly bool `json:"saveOnly,omitzero"`
+	// Expect, when set, is the digest that a dry run returned: an apply that
+	// would no longer do the same is refused.
+	Expect string `json:"expect,omitzero"`
 }
 
 // reservedManager reports whether fm is a field manager that only the
@@ -59,7 +62,7 @@ func (s *Server) apply(ctx context.Context, c Caller, p ApplyParams) (*apply.Res
 	a := &apply.Applier{Store: s.Store, Catalog: in.Catalog, Project: in.Project, Policies: in.Policies, Now: s.Now, Validate: s.Validate}
 	res, err := a.Apply(ctx, apply.Request{
 		Objects: p.Objects, FieldManager: fm, Principal: c.Principal, Surface: c.Surface,
-		Force: p.Force, DryRun: p.DryRun, SaveOnly: p.SaveOnly,
+		Force: p.Force, DryRun: p.DryRun, SaveOnly: p.SaveOnly, Expect: p.Expect,
 	})
 	if err != nil {
 		return nil, err

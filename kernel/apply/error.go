@@ -26,6 +26,9 @@ const (
 	// ReasonFieldConflict refuses a write of another value to a part that
 	// another field manager owns.
 	ReasonFieldConflict = "FieldConflict"
+	// ReasonDiffChanged refuses an apply that would not do what the dry run
+	// it expects showed.
+	ReasonDiffChanged = "DiffChanged"
 	// ReasonDeletionInProgress refuses an object whose name the object it
 	// replaces still holds: the Run that deletes it has started, or its
 	// outcome is not known.

@@ -40,6 +40,9 @@ type flags struct {
 	// doctor
 	sudoers bool
 
+	// mcp
+	actionTools bool
+
 	// package build; out is the folder of -o
 	goos, goarch, out string
 
@@ -121,6 +124,7 @@ var commandFlags = map[string]flagSpec{
 		values: map[string]func(*flags, string) error{"apply": func(f *flags, v string) error { f.applyID = v; return nil }},
 	},
 	"doctor": {bools: map[string]func(*flags){"sudoers": func(f *flags) { f.sudoers = true }}},
+	"mcp":    {bools: map[string]func(*flags){"action-tools": func(f *flags) { f.actionTools = true }}},
 	"logs":   {bools: map[string]func(*flags){"follow": func(f *flags) { f.follow = true }}},
 	"secret": {values: map[string]func(*flags, string) error{"key": func(f *flags, v string) error { f.key = v; return nil }}},
 }

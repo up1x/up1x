@@ -10,6 +10,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/term"
@@ -168,7 +169,7 @@ func Run(ctx context.Context, env *Env) int {
 
 func run(ctx context.Context, env *Env) error {
 	if len(env.Args) == 0 {
-		return usage("usage: up1x <command> [flags]; commands: apply, get, delete, adopt, run, logs, approve, cancel, trust, lock, package, secret, kernel, doctor")
+		return usage("usage: up1x <command> [flags]; commands: apply, get, delete, adopt, run, logs, approve, cancel, trust, lock, package, secret, kernel, doctor, mcp")
 	}
 	cmd, args := env.Args[0], env.Args[1:]
 	if cmd == "kernel" {
@@ -181,7 +182,7 @@ func run(ctx context.Context, env *Env) error {
 	commands := map[string]func(context.Context, *session, *flags) error{
 		"apply": cmdApply, "get": cmdGet, "delete": cmdDelete, "adopt": cmdAdopt, "run": cmdRun, "logs": cmdLogs,
 		"approve": cmdApprove, "cancel": cmdCancel, "trust": cmdTrust, "lock": cmdLock, "doctor": cmdDoctor,
-		"secret": cmdSecret,
+		"secret": cmdSecret, "mcp": cmdMCP,
 	}
 	fn, ok := commands[cmd]
 	if !ok {
@@ -208,7 +209,12 @@ type session struct {
 	agent bool
 	// markers are the agent markers in the environment.
 	markers []string
+	// surface is how the calls of the session reach the kernel; empty is the
+	// command line.
+	surface principal.Surface
 
+	// mu guards client, as calls may come at the same time.
+	mu     sync.Mutex
 	client *daemon.Client
 }
 
@@ -278,10 +284,19 @@ func (s *session) close() {
 }
 
 // connect returns the connection to the kernel, starting it when it does
-// not run, and says hello.
+// not run, and says hello. A connection that ended, as when another version
+// of up1x replaced the kernel, is made again.
 func (s *session) connect(ctx context.Context) (*daemon.Client, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.client != nil {
-		return s.client, nil
+		select {
+		case <-s.client.Done():
+			_ = s.client.Close()
+			s.client = nil
+		default:
+			return s.client, nil
+		}
 	}
 	c, err := daemon.Connect(ctx, s.loc, daemon.ConnectOptions{
 		Version: s.env.Version, Program: s.env.Program, Entry: s.entry.Name, Allow: s.cfg.EnvAllow,
@@ -289,8 +304,12 @@ func (s *session) connect(ctx context.Context) (*daemon.Client, error) {
 	if err != nil {
 		return nil, err
 	}
+	surface := s.surface
+	if surface == "" {
+		surface = principal.CLI
+	}
 	var h api.Hello
-	if err := c.Call(ctx, api.MethodHello, api.HelloParams{Surface: string(principal.CLI), Markers: s.markers}, &h); err != nil {
+	if err := c.Call(ctx, api.MethodHello, api.HelloParams{Surface: string(surface), Markers: s.markers}, &h); err != nil {
 		_ = c.Close()
 		return nil, err
 	}

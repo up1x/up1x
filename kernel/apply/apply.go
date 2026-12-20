@@ -11,6 +11,7 @@ import (
 
 	"github.com/up1x/up1x/kernel/catalog"
 	"github.com/up1x/up1x/kernel/ids"
+	"github.com/up1x/up1x/kernel/jcs"
 	"github.com/up1x/up1x/kernel/jsonrpc"
 	"github.com/up1x/up1x/kernel/kinds"
 	"github.com/up1x/up1x/kernel/object"
@@ -57,6 +58,9 @@ type Request struct {
 	Force bool
 	// DryRun computes the changes without storing any.
 	DryRun bool
+	// Expect, when set, is the Digest of the Result of a dry run: an apply
+	// that would no longer do the same is refused.
+	Expect string
 	// Surface is the surface of the apply, which the Runs of the converge
 	// it causes carry.
 	Surface principal.Surface
@@ -126,6 +130,11 @@ type Result struct {
 	// ApplyID identifies the apply, for the Runs it causes.
 	ApplyID string   `json:"applyId,omitzero"`
 	Changes []Change `json:"changes"`
+	// Digest is, for a dry run of an apply of objects and for an apply that
+	// expects one, the digest of what it changes and of the objects as it
+	// leaves them. Both have the same one, unless something else changed the
+	// objects in between.
+	Digest string `json:"digest,omitzero"`
 	// Runs are the Runs it made, for the kernel to hand to its Executor.
 	Runs []string `json:"runs,omitzero"`
 }
@@ -147,7 +156,11 @@ func (a *Applier) Apply(ctx context.Context, req Request) (*Result, error) {
 	var res *Result
 	validated, err := c.first(ctx, a.Store, func(tx *store.Tx) error {
 		var err error
-		res, err = a.apply(ctx, tx, dry)
+		// What req expects is compared in the end only: until the plugins
+		// named their calls, more may seem to change.
+		if res, err = a.apply(ctx, tx, dry); err == nil && req.DryRun {
+			err = res.digest(ctx, tx)
+		}
 		return err
 	})
 	if err != nil {
@@ -173,6 +186,12 @@ func (a *Applier) applyOnce(ctx context.Context, req Request, check func(*store.
 		if res, err = a.apply(ctx, tx, req); err == nil && check != nil {
 			err = check(tx)
 		}
+		if err == nil && (req.DryRun || req.Expect != "") {
+			err = res.digest(ctx, tx)
+		}
+		if err == nil && req.Expect != "" && req.Expect != res.Digest {
+			err = errorf(jsonrpc.CodeConflict, ReasonDiffChanged, "the objects changed since the dry run, or others are sent; make the dry run again and read its new diff")
+		}
 		if err == nil && req.DryRun {
 			return errDryRun
 		}
@@ -182,6 +201,25 @@ func (a *Applier) applyOnce(ctx context.Context, req Request, check func(*store.
 		return nil, err
 	}
 	return res, nil
+}
+
+// digest sets the Digest of res, what an apply did within tx.
+func (res *Result) digest(ctx context.Context, tx *store.Tx) error {
+	states := make([]any, len(res.Changes))
+	for i, ch := range res.Changes {
+		rec, err := tx.Get(ctx, ch.Target.Key())
+		if err != nil {
+			return err
+		}
+		meta := rec.Object.Metadata
+		states[i] = []any{ch.Target, ch.Op, ch.Diff, rec.Object.Spec, meta.Labels, meta.Annotations, meta.Ownership, rec.Effective}
+	}
+	d, err := jcs.Digest(states)
+	if err != nil {
+		return fmt.Errorf("digest of the apply: %w", err)
+	}
+	res.Digest = d
+	return nil
 }
 
 // item is an object of a request: what the store holds of it, and the

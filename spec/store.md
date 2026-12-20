@@ -109,8 +109,8 @@ log.
 ## Audit log
 
 The audit log records what happens to Runs, one entry each time: who
-asked for the Run, through which surface, its target, action and
-effective traits, the Policies that matched it and what they decided,
+asked for the Run, through which surface and, through `mcp`, what the client
+calls itself (`client`, a claim), its target, action and effective traits, the Policies that matched it and what they decided,
 the phases it entered, and who answered its Inputs and through what. An
 answer is recorded without its value. It also records each value written
 to a Secret: who wrote it, through which surface, the Secret in

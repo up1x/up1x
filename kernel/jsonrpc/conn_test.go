@@ -364,3 +364,28 @@ func TestErrorDataExampleFitsErrorData(t *testing.T) {
 		t.Errorf("data = %+v", d)
 	}
 }
+
+func TestTheClientTravelsInMeta(t *testing.T) {
+	var got string
+	left, _ := pair(t, jsonrpc.Options{}, jsonrpc.Options{Handler: jsonrpc.HandlerFunc(func(ctx context.Context, _ string, params jsontext.Value) (any, error) {
+		got = jsonrpc.Client(ctx) + string(params)
+		return nil, nil
+	})})
+	if err := left.Call(jsonrpc.WithClient(t.Context(), "editor/1.0"), "m", map[string]any{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got != "editor/1.0{}" {
+		t.Errorf("handler got %q, want the client from _meta, which leaves the params", got)
+	}
+}
+
+func TestAHandlerOfAnotherProtocolSeesMetaAndSendsItsOwnErrorData(t *testing.T) {
+	_, p, _ := rawPair(t, jsonrpc.Options{KeepMeta: true, Handler: jsonrpc.HandlerFunc(func(_ context.Context, _ string, params jsontext.Value) (any, error) {
+		return nil, &jsonrpc.Error{Code: -32022, Message: "no", Raw: map[string]any{"params": params}}
+	})})
+	p.send(t, `{"jsonrpc":"2.0","id":"a","method":"m","params":{"_meta":{"x/y":1}}}`)
+	got, err := json.Marshal(p.recv(t))
+	if want := `{"error":{"code":-32022,"data":{"params":{"_meta":{"x/y":1}}},"message":"no"},"id":"a","jsonrpc":"2.0"}`; err != nil || string(got) != want {
+		t.Errorf("answer = %s %v, want %s", got, err, want)
+	}
+}

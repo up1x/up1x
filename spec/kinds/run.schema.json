@@ -162,6 +162,11 @@
           "type": "string",
           "pattern": "^[0-9a-f]{2}-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$"
         },
+        "client": {
+          "description": "The MCP client that asked for the Run, as it names itself. A claim, kept for audit only.",
+          "type": "string",
+          "maxLength": 128
+        },
         "noSudoCache": {
           "description": "Keeps the password of a privilege that the Run needs out of the cache of the kernel, as --no-sudo-cache asks.",
           "type": "boolean"

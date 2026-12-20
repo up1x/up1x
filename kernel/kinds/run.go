@@ -89,6 +89,9 @@ type RunSpec struct {
 	// Traceparent is the W3C traceparent of the request that made the Run,
 	// which its audit entries and the messages of its invoke carry.
 	Traceparent string `json:"traceparent,omitzero"`
+	// Client is the MCP client that asked for the Run, as it names itself.
+	// It is a claim, kept for audit only.
+	Client string `json:"client,omitzero"`
 	// NoSudoCache keeps the password of a privilege that the Run needs out
 	// of the cache of the kernel: the Run neither takes one from it nor
 	// puts one in it.

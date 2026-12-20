@@ -409,3 +409,8 @@ func TestDigestFollowsPoliciesAndProject(t *testing.T) {
 		t.Error("the digest did not follow the Policies or the groups")
 	}
 }
+
+func TestAPolicyMayNameTheSurfaceOfATUI(t *testing.T) {
+	t.Parallel()
+	mustLoad(t, "policies:\n  - { name: x, kind: Service, when: write, via: tui, deny: no }\n")
+}

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/up1x/up1x/kernel/catalog"
 	"github.com/up1x/up1x/kernel/jsonrpc"
 	"github.com/up1x/up1x/kernel/kinds"
 	"github.com/up1x/up1x/kernel/object"
@@ -367,6 +368,8 @@ type KindInfo struct {
 	Actions    []string    `json:"actions,omitzero"`
 	// DefaultAction is the action of up1x run without one.
 	DefaultAction string `json:"defaultAction,omitzero"`
+	// Lifecycle names the actions that converge, delete and adopt an object.
+	Lifecycle kinds.Lifecycle `json:"lifecycle,omitzero"`
 	// Columns are the columns of a table of objects of the kind.
 	Columns []kinds.Column `json:"columns,omitzero"`
 }
@@ -378,21 +381,26 @@ func (s *Server) discover() (Discovery, error) {
 	}
 	out := Discovery{Kinds: []KindInfo{}}
 	for _, k := range in.Catalog.Kinds() {
-		info := KindInfo{APIVersion: k.APIVersion(), Names: k.Names, Origin: string(k.Origin), Abstract: k.Abstract(), Shorthand: k.Shorthand}
-		if k.Spec != nil {
-			for _, a := range k.Spec.Actions {
-				info.Actions = append(info.Actions, a.Name)
-			}
-			info.DefaultAction = k.Spec.DefaultAction
-			for _, v := range k.Spec.Versions {
-				if v.Name == k.Version {
-					info.Columns = v.Columns
-				}
-			}
-		}
-		out.Kinds = append(out.Kinds, info)
+		out.Kinds = append(out.Kinds, kindInfo(k))
 	}
 	return out, nil
+}
+
+func kindInfo(k *catalog.Kind) KindInfo {
+	info := KindInfo{APIVersion: k.APIVersion(), Names: k.Names, Origin: string(k.Origin), Abstract: k.Abstract(), Shorthand: k.Shorthand}
+	if k.Spec != nil {
+		for _, a := range k.Spec.Actions {
+			info.Actions = append(info.Actions, a.Name)
+		}
+		info.DefaultAction = k.Spec.DefaultAction
+		info.Lifecycle = k.Lifecycle()
+		for _, v := range k.Spec.Versions {
+			if v.Name == k.Version {
+				info.Columns = v.Columns
+			}
+		}
+	}
+	return info
 }
 
 // SchemaParams are the params of api/schema.

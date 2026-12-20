@@ -57,6 +57,9 @@ type Options struct {
 	// Timeout bounds a call whose context has no deadline. Zero means
 	// DefaultTimeout.
 	Timeout time.Duration
+	// KeepMeta leaves _meta in the params that the Handler gets, for a
+	// protocol that keeps more there than up1x does, such as MCP.
+	KeepMeta bool
 	// Logger receives messages that cannot be answered, such as a response
 	// to no call. Nil discards them.
 	Logger *slog.Logger
@@ -196,6 +199,9 @@ func (c *Conn) dispatch(ctx context.Context, line []byte, handlers *sync.WaitGro
 		}
 		return
 	}
+	if c.opts.KeepMeta {
+		params = m.Params
+	}
 	if len(m.ID) == 0 {
 		if _, err := c.handle(hctx, m.Method, params); err != nil {
 			c.opts.Logger.DebugContext(ctx, "notification failed", "method", m.Method, "error", err)
@@ -252,12 +258,18 @@ func (c *Conn) reply(ctx context.Context, id jsontext.Value, result any, err err
 		}
 		m.Error = e
 	}
-	if werr := c.write(&m); werr != nil {
+	var out any = &m
+	if m.Error != nil && m.Error.Raw != nil {
+		out = map[string]any{"jsonrpc": m.JSONRPC, "id": m.ID, "error": map[string]any{
+			"code": m.Error.Code, "message": m.Error.Message, "data": m.Error.Raw,
+		}}
+	}
+	if werr := c.write(out); werr != nil {
 		c.opts.Logger.DebugContext(ctx, "write response", "error", werr)
 	}
 }
 
-func (c *Conn) write(m *message) error {
+func (c *Conn) write(m any) error {
 	b, err := jcs.Marshal(m)
 	if err != nil {
 		return fmt.Errorf("encode message: %w", err)

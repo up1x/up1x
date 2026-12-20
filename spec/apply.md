@@ -375,6 +375,7 @@ their traits are the heaviest of those of the children (see
 | -32010 | `ReservedLabel` | A label or an annotation under `up1x.dev/` |
 | -32010 | `ForceByAgent` | An agent forces |
 | -32018 | `FieldConflict` | Parts owned by other field managers; `data.details.conflicts` lists `{target, field, owner}`, `field` as a JSON Pointer such as `/spec/env` |
+| -32018 | `DiffChanged` | An apply with `expect` that would not do what the dry run with that digest showed |
 | -32018 | `DeletionInProgress` | The name is held by an object being deleted; `data.details` holds `{target, run}` |
 | -32016 | `InvalidSpec` | An object that is not valid, or that is sent twice; root files or Packages with problems, listed in `data.details.problems` |
 | -32010 | `WorkspaceNotTrusted` | A workspace that the user does not trust as it is now |

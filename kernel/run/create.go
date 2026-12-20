@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/up1x/up1x/kernel/catalog"
 	"github.com/up1x/up1x/kernel/ids"
@@ -247,6 +248,7 @@ func Create(ctx context.Context, tx *store.Tx, req Request) (Created, error) {
 		Depth:          req.Depth,
 		// The request that made the Run is traced through it.
 		Traceparent: jsonrpc.Traceparent(ctx),
+		Client:      clientClaim(ctx, req),
 		NoSudoCache: req.NoSudoCache,
 		TimeoutMs:   req.TimeoutMs,
 	}
@@ -781,4 +783,23 @@ func heldFiles(spec any, files map[string]any) []string {
 	}
 	find(spec)
 	return slices.DeleteFunc(store.FileDigests(files), func(d string) bool { return !held[d] })
+}
+
+// maxClientClaim bounds, in characters, the name that a client gives itself.
+const maxClientClaim = 128
+
+// clientClaim returns what the MCP client that asked for the Run calls
+// itself, cut to its bound and without characters that do not print. A child
+// Run has none: a plugin may have asked for it.
+func clientClaim(ctx context.Context, req Request) string {
+	if req.Surface != principal.MCP || req.ParentRun != "" {
+		return ""
+	}
+	name := []rune(strings.Map(func(r rune) rune {
+		if !unicode.IsPrint(r) {
+			return -1
+		}
+		return r
+	}, jsonrpc.Client(ctx)))
+	return string(name[:min(len(name), maxClientClaim)])
 }

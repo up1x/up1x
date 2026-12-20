@@ -37,6 +37,9 @@ type AuditEntry struct {
 	Surface   string `json:"surface"`
 	// Traceparent is the W3C traceparent of the request that made the Run.
 	Traceparent string `json:"traceparent,omitzero"`
+	// Client is the MCP client that asked for the Run, as it names itself:
+	// a claim, never an identity.
+	Client string `json:"client,omitzero"`
 
 	// Target and Action are what the Run does, and Traits the effective
 	// traits of the action. Traits are recorded complete: a field left
