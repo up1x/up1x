@@ -47,6 +47,11 @@
         "version": {
           "type": "string"
         },
+        "commit": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$",
+          "description": "The git commit of a Package that is not local."
+        },
         "digest": {
           "$ref": "#/$defs/digest",
           "description": "The digest of the content of the Package."

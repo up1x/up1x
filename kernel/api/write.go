@@ -11,6 +11,7 @@ import (
 	"github.com/up1x/up1x/kernel/catalog"
 	"github.com/up1x/up1x/kernel/jsonrpc"
 	"github.com/up1x/up1x/kernel/object"
+	"github.com/up1x/up1x/kernel/packages"
 	"github.com/up1x/up1x/kernel/principal"
 	"github.com/up1x/up1x/kernel/render"
 	"github.com/up1x/up1x/kernel/run"
@@ -74,6 +75,8 @@ type ApplyWorkspaceParams struct {
 	Layer   string `json:"layer,omitzero"`
 	NoLayer bool   `json:"noLayer,omitzero"`
 	Locked  bool   `json:"locked,omitzero"`
+	// Offline fetches no Package: what the cache lacks is an error.
+	Offline bool `json:"offline,omitzero"`
 	// Confirm is the digest of the install table the user confirmed.
 	Confirm    string `json:"confirm,omitzero"`
 	Force      bool   `json:"force,omitzero"`
@@ -92,16 +95,45 @@ func (s *Server) applyWorkspace(ctx context.Context, c Caller, p ApplyWorkspaceP
 	}
 	req := apply.WorkspaceRequest{
 		Principal: c.Principal, Owner: principal.User(s.Owner), Surface: c.Surface,
-		Locked: p.Locked, Confirm: p.Confirm, Force: p.Force, DryRun: p.DryRun,
+		Locked: p.Locked, Offline: p.Offline, Confirm: p.Confirm, Force: p.Force, DryRun: p.DryRun,
 		SaveOnly: p.SaveOnly, NoPrune: p.NoPrune, RetryPrune: p.RetryPrune, NoSudoCache: p.NoSudoCache,
 	}
 	if p.Layer != "" || p.NoLayer {
 		req.Layer = &apply.Layer{Name: p.Layer}
 	}
-	// Applies of the workspace go one at a time, each with what the
-	// previous one installed.
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	return fetchFirst(ctx, s, apply.FetchRequest{Principal: c.Principal, Offline: p.Offline}, func(found map[string]packages.Fetched) (*apply.WorkspaceResult, error) {
+		req.Fetched = found
+		return s.applyFetched(ctx, req)
+	})
+}
+
+// maxFetches bounds how often a call fetches again for files that changed.
+const maxFetches = 3
+
+// fetchFirst fetches what req needs while other calls go on, as that may take
+// minutes, and then calls do, with what it found, as the only call that
+// changes what is installed. It starts over when the files changed meanwhile.
+func fetchFirst[R any](ctx context.Context, s *Server, req apply.FetchRequest, do func(map[string]packages.Fetched) (R, error)) (R, error) {
+	for n := 1; ; n++ {
+		found, err := s.Workspace.Fetch(ctx, req)
+		if err != nil {
+			var zero R
+			return zero, err
+		}
+		res, err := func() (R, error) {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			return do(found)
+		}()
+		if ae, ok := errors.AsType[*apply.Error](err); !ok || ae.Reason != apply.ReasonWorkspaceChanged || n == maxFetches {
+			return res, err
+		}
+	}
+}
+
+// applyFetched applies the workspace, with s.mu held: applies go one at a
+// time, each with what the previous one installed.
+func (s *Server) applyFetched(ctx context.Context, req apply.WorkspaceRequest) (*apply.WorkspaceResult, error) {
 	res, err := s.Workspace.Apply(ctx, req)
 	if err != nil {
 		return nil, err
@@ -111,20 +143,26 @@ func (s *Server) applyWorkspace(ctx context.Context, c Caller, p ApplyWorkspaceP
 	if res.Installed != nil {
 		err = s.Install(ctx, res.Installed)
 	}
-	s.submit(p.DryRun, res.Runs)
+	s.submit(req.DryRun, res.Runs)
 	if err != nil {
 		return nil, fmt.Errorf("the workspace was applied, but installing what it gives failed: %w", err)
 	}
 	return res, nil
 }
 
+// TrustParams are the params of api/trust.
+type TrustParams struct {
+	// Offline fetches no Package: what the cache lacks is an error.
+	Offline bool `json:"offline,omitzero"`
+}
+
 // trust reads the workspace files, writes up1x.lock, and records in the
 // configuration of the user that the user trusts what the files install.
 // It shows the install table of what it trusted. An agent cannot trust.
-func (s *Server) trust(ctx context.Context, c Caller) (*apply.TrustResult, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.Workspace.Trust(ctx, c.Principal)
+func (s *Server) trust(ctx context.Context, c Caller, p TrustParams) (*apply.TrustResult, error) {
+	return fetchFirst(ctx, s, apply.FetchRequest{Principal: c.Principal, Trust: true, Offline: p.Offline}, func(found map[string]packages.Fetched) (*apply.TrustResult, error) {
+		return s.Workspace.Trust(ctx, apply.TrustRequest{Principal: c.Principal, Fetched: found})
+	})
 }
 
 // DeleteParams are the params of api/delete.

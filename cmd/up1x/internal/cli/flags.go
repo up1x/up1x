@@ -14,8 +14,8 @@ type flags struct {
 	wait      time.Duration
 
 	// apply
-	dryRun, saveOnly, noPrune, retryPrune, noLayer, locked, force, noSudoCache bool
-	layers                                                                     []string
+	dryRun, saveOnly, noPrune, retryPrune, noLayer, locked, offline, force, noSudoCache bool
+	layers                                                                              []string
 
 	// run
 	with      []string
@@ -81,12 +81,14 @@ var commandFlags = map[string]flagSpec{
 			"dry-run": func(f *flags) { f.dryRun = true }, "save-only": func(f *flags) { f.saveOnly = true },
 			"prune=false": func(f *flags) { f.noPrune = true }, "retry-prune": func(f *flags) { f.retryPrune = true },
 			"no-layer": func(f *flags) { f.noLayer = true }, "locked": func(f *flags) { f.locked = true },
-			"force": func(f *flags) { f.force = true }, "no-sudo-cache": func(f *flags) { f.noSudoCache = true },
+			"offline": func(f *flags) { f.offline = true },
+			"force":   func(f *flags) { f.force = true }, "no-sudo-cache": func(f *flags) { f.noSudoCache = true },
 		},
 		values: map[string]func(*flags, string) error{
 			"layer": func(f *flags, v string) error { f.layers = append(f.layers, v); return nil },
 		},
 	},
+	"trust":  {bools: map[string]func(*flags){"offline": func(f *flags) { f.offline = true }}},
 	"delete": {bools: map[string]func(*flags){"dry-run": func(f *flags) { f.dryRun = true }}},
 	"adopt": {
 		bools:  map[string]func(*flags){"no-sudo-cache": func(f *flags) { f.noSudoCache = true }},
@@ -139,6 +141,9 @@ func parseFlags(cmd string, args []string) (*flags, error) {
 		fn, ok := own.values[key]
 		if !ok {
 			fn, ok = common.values[key]
+		}
+		if name == "build" {
+			return nil, usage("%s: --build is not supported yet: the plugin of a Package from git comes from a release; to work on one, use a local Package, written ./path, whose program is built", cmd)
 		}
 		if !ok {
 			return nil, usage("%s: unknown flag %s", cmd, a)

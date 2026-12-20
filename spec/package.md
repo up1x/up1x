@@ -10,10 +10,8 @@ objects; its manifest is described in [`kinds.md`](kinds.md).
 | --- | --- | --- |
 | `./<path>` or `../<path>` | `./plugins/exec` | A local Package: a folder near the workspace |
 | `<name>@<requirement>` | `runtime@^0.1.0-alpha.1` | An official Package |
-| `<host>/<path>@<version>` | `github.com/acme/webapp@^1.2` | A Package in a git repository; `//<folder>` before the `@` names a folder in it |
-| `git+<url>@<ref>` | `git+https://gitlab.com/x/y.git@main` | A Package in a git repository at a URL |
-
-Only local Packages are supported yet. The other sources are rejected.
+| `<host>/<path>@<requirement>` | `github.com/acme/webapp@^1.2` | A Package in the git repository `https://<host>/<path>`; `//<folder>` before the `@` names a folder in it. `@v1.2.3` is the tag of that version alone |
+| `git+<url>@<ref>` | `git+https://gitlab.com/x/y.git@main` | A Package in a git repository at a URL, at a branch or tag |
 
 A local item is a path relative to the workspace folder, written in clean
 form: it starts with `./` or `../` (or is `.` or `..`), and has no `//`,
@@ -64,11 +62,163 @@ never read.
 - `plugin.entry` is a regular file with an execute permission bit set.
   up1x runs it as it is and never builds a local Package.
 
+## Packages from git
+
+Every source that is not local is a git repository, which up1x reads with
+the `git` on the PATH, and so with the credential helpers and the ssh
+configuration of the user. `git` is needed for these Packages only, in a
+version that speaks version 2 of its protocol.
+
+- An official Package `<name>` is in `https://github.com/up1x/up1x`, in the
+  folder `plugins/<name>`, and has that name. A Package from a repository of
+  `github.com/up1x` may use the groups reserved for the official Packages.
+- A URL is `https`, `ssh` or `file`. It holds no password, no `?` and no
+  `#`. The path of a repository and a folder in one are made of letters,
+  digits and `. _ ~ + - /`, without `.` or `..` parts.
+- A Project lists one folder of one repository once: one version of a
+  Package.
+
+### Versions
+
+The versions of a Package are the tags `v<version>` of its repository, or
+`<folder>/v<version>` for a Package in a folder, each a full SemVer version.
+Other tags are not versions of it: a tag `v2.0.0` says nothing of the
+Package in the folder `packages/api`, whose tag is `packages/api/v2.0.0`.
+
+A requirement, written the way Cargo writes one, resolves to the highest
+version that it matches. A requirement without a pre-release never matches
+a pre-release. `package.version` of the Package must be the version of its
+tag.
+
+A `<ref>` is the tag of that name, or else the branch. One that is not
+`v<version>` may move, so each command that reads the workspace warns of it.
+
+`up1x.lock` records the version and the commit ([`lock.md`](lock.md)), and
+they stay as they are while the item is written the same: a newer tag or a
+branch that moved changes nothing. An item that is new, or whose
+requirement the recorded version does not match, is resolved again.
+
+When the cache does not hold the recorded commit, up1x fetches it and
+checks that the repository still stands for it:
+
+- The tag of a version must still be at that commit. A tag that moved is
+  used where it is now, with a warning, and the new commit changes the
+  lock, which needs a confirmation.
+- Any other ref may have moved, and the commit must be in its history.
+  Otherwise it is an error: a host may serve any commit of a fork by its
+  id.
+
+The content must have the digest that the lock records for that commit.
+
+### Fetching
+
+Nothing is fetched for a workspace that the user does not trust
+([`trust.md`](trust.md)), nor by a kernel that starts. In a workspace that
+the user does trust, a source that is new in the root files is fetched and
+read before the user is asked about it, as the install table shows what it
+holds; it is installed only once the user confirms it. With `--offline`
+nothing is fetched at all: an item that the lock does not record, or whose
+commit the cache does not hold, is an error.
+
+Nothing of the repository runs. up1x reads the files from the commit, not
+from a checkout, so they are the bytes of the commit whatever attributes,
+filters or line endings say, and it leaves out submodules. `git` runs
+without hooks, a terminal or a program that asks for a password, so a
+repository that needs a password the credential helpers do not give is an
+error. Whatever URL the configuration of the user puts in place of the one
+written, only the transports `https`, `ssh` and `file` are used. It
+gets the variables that `env.allow` names ([`trust.md`](trust.md)), such as
+`SSH_AUTH_SOCK` for the keys in an ssh agent, but no `GIT_*` one. Asking for the tags takes at most
+one minute and fetching at most ten.
+
+The files are kept in the cache folder of the user, `$XDG_CACHE_HOME/up1x`,
+or `~/.cache/up1x` when `XDG_CACHE_HOME` is not set or is not an absolute
+path, on macOS too. For root it is `/var/cache/up1x` in place of
+`~/.cache/up1x`, as the home of root is closed to the user `runAs` that a
+kernel running as root runs plugins as ([`kernel.md`](kernel.md#root)).
+`XDG_CACHE_HOME` counts for root too, and must then be a folder that `runAs`
+can pass through, with every folder above it.
+
+    packages/<source>/<commit>/files/
+    packages/<source>/<commit>/entry.json
+    programs/<program>/files/<plugin.entry>
+    programs/<program>/entry.json
+
+`<source>` is the first 32 hex digits of the SHA-256 of
+`<url>//<folder>`, and `<program>` those of the URL of the archive, its
+digest as `up1x.lock` writes it and `plugin.entry`, joined by line feeds.
+Whatever the umask, other users may pass through the folders that lead to a
+program and run it, but list none of them, and the files of `packages` are
+closed to them. An entry is made in a folder of its own and moves into place
+once it is whole and checked. The folder may be removed at any time: the
+next apply fetches again.
+
+`entry.json` holds a digest of the files, so that files that changed are
+never locked as the content of the commit, but fetched again. That of a
+program covers the program alone, as a plugin runs in the folder of its
+program and may write other files there.
+
+A file whose name does not work on every system is left out: one whose path
+is not UTF-8, and those whose paths, or the folders in them, differ from
+each other only in upper and lower case. A Package whose patterns match such
+a file is an error, on every system, so the same Package has the same digest
+on Linux and on macOS.
+
+### Plugins
+
+The program of the plugin of a Package from git comes from the GitHub
+release of the tag of its version, never from the repository itself. The
+release has these assets, named as GoReleaser names them:
+
+    <name>_<version>_checksums.txt
+    <name>_<version>_<os>_<arch>.tar.gz
+
+`<name>` and `<version>` are those of the Package, and `<os>` and `<arch>`
+are written as Go writes them, such as `linux_amd64` and `darwin_arm64`.
+Each is downloaded from
+
+    https://github.com/<owner>/<repository>/releases/download/<tag>/<asset>
+
+where a `/` in the tag, as in `plugins/runtime/v0.1.0`, is written `%2F`.
+
+- The checksum file has one line per asset: its SHA-256 in hex, spaces and
+  its name, as `sha256sum` writes it. Lines of other assets are skipped.
+- `up1x.lock` records the checksum of the archive of every system
+  ([`lock.md`](lock.md)), so that a machine of another system installs the
+  same release, and the checksum file is not read again for that commit. An
+  archive whose checksum differs is an error, and nothing of it is used: so
+  an archive that was replaced in the release after it was locked fails.
+- A release without an archive for the system of the machine is an error
+  that lists the archives it has.
+- `plugin.entry` is the path in the archive of a regular file with an
+  execute permission bit set. Only that file is kept, so a program that
+  needs other files brings them inside itself. The archive may hold others,
+  such as a license, but one with a path that is absolute or has a `..`
+  part is an error.
+- The checksum file is at most 1 MiB, an archive 256 MiB and its content
+  1 GiB. Each download takes at most ten minutes.
+- The certificate of each server is verified, and a redirect that leaves
+  `https` is an error. The proxy is that of `HTTPS_PROXY` and `NO_PROXY`
+  among the variables that `env.allow` names, or else in the environment of
+  the kernel; of the former, `NO_PROXY` is a list of domains, or `*`, without
+  ports or address ranges. No credentials are sent: a release of a private
+  repository is not supported yet.
+- A repository that is not on `github.com`, and a `<ref>` that is not the
+  tag of a version, have no release: a Package from there that has a
+  `plugin` is an error.
+
+The program is downloaded with the files of the Package, before the user
+confirms it, and first runs after that. With `--offline`, a program that the
+cache does not hold is an error. up1x never builds a Package: `--build` is
+refused.
+
 ## Content digest
 
-The content of a Package is its `up1x-package.yaml` (or `.yml`), the
-files its patterns match and its `plugin.entry`. Other files in its folder,
-such as a README or the source code of its plugin, do not count.
+The content of a Package, local or from git, is its `up1x-package.yaml`
+(or `.yml`), the files its patterns match and its `plugin.entry`. For a
+Package from git, the archives of its release for every system stand for
+`plugin.entry`, so that the digest is the same on every system. Other files
+in its folder, such as a README or the source code of its plugin, do not count.
 
 The digest of the content is `sha256:` followed by the lowercase hex
 SHA-256 of the canonical JSON ([RFC 8785](https://www.rfc-editor.org/rfc/rfc8785))
@@ -83,6 +233,8 @@ byte order:
   folders.
 - `sha256` is the lowercase hex SHA-256 of the bytes of the file. For a
   symbolic link it is that of the file the link leads to.
+- An archive of a release has the `path` `release://<asset>`, and its
+  checksum as `sha256`.
 
 ## Tools
 

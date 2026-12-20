@@ -28,7 +28,7 @@ func Root(ctx context.Context, dir string) (string, error) {
 	}
 	cmd := exec.CommandContext(ctx, "git", "rev-parse", "--show-toplevel")
 	cmd.Dir = resolved
-	cmd.Env = slices.DeleteFunc(os.Environ(), func(kv string) bool { return strings.HasPrefix(kv, "GIT_") })
+	cmd.Env = gitEnv()
 	out, err := cmd.Output()
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return "", ctxErr
@@ -47,6 +47,11 @@ func Root(ctx context.Context, dir string) (string, error) {
 		return resolved, nil
 	}
 	return top, nil
+}
+
+// gitEnv returns the environment without its GIT_* variables.
+func gitEnv() []string {
+	return slices.DeleteFunc(os.Environ(), func(kv string) bool { return strings.HasPrefix(kv, "GIT_") })
 }
 
 // nearestRepository returns the closest folder at or above dir that has a

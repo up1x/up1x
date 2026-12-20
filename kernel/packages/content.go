@@ -152,7 +152,7 @@ func (pl *pkgLoader) walk(ctx context.Context, patterns []pattern) []string {
 		return nil
 	})
 	if err != nil && ctx.Err() == nil {
-		pl.errs.Add(pl.pos, fmt.Sprintf("cannot read local Package %q: %s", pl.p.Source.Item, rootfile.Cause(err)))
+		pl.errs.Add(pl.pos, fmt.Sprintf("cannot read %s: %s", pl.p.Source, rootfile.Cause(err)))
 	}
 	return entries
 }
@@ -174,6 +174,12 @@ func (pl *pkgLoader) match(entries []string, patterns []pattern) []string {
 		for _, e := range entries {
 			if ok, _ := doublestar.Match(pt.glob, e); ok {
 				matched[e] = true
+				n++
+			}
+		}
+		for _, s := range pl.skipped {
+			if ok, _ := doublestar.Match(pt.glob, s); ok {
+				pl.errs.Add(pl.p.Manifest.Position(pt.ptr), fmt.Sprintf("pattern %q matches %q, which cannot be used: %s", pt.glob, s, notPortable))
 				n++
 			}
 		}
@@ -289,7 +295,7 @@ func (pl *pkgLoader) digest() *Package {
 	}
 	d, err := jcs.Digest(list)
 	if err != nil {
-		pl.errs.Add(pl.pos, fmt.Sprintf("cannot take the digest of local Package %q: %v", pl.p.Source.Item, err))
+		pl.errs.Add(pl.pos, fmt.Sprintf("cannot take the digest of %s: %v", pl.p.Source, err))
 		return nil
 	}
 	pl.p.Digest = d

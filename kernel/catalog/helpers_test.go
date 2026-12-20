@@ -40,7 +40,7 @@ func install(t *testing.T, files map[string]string, cfg func(top string) *userco
 	if err != nil {
 		t.Fatalf("load the workspace: %v", err)
 	}
-	pkgs, err := packages.Load(t.Context(), &ws.Project, top, top)
+	pkgs, err := packages.Load(t.Context(), &ws.Project, top, top, packages.Options{})
 	if err != nil {
 		t.Fatalf("load the Packages: %v", err)
 	}

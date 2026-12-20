@@ -54,9 +54,9 @@ reader never sees a partial file.
 
 A workspace is trusted when `trust.yaml` has an entry for its path whose
 `lock` is the digest of `up1x.lock` as it is now. Before that, an apply
-of the workspace is refused, before any plugin runs, with a message that
-asks for `up1x trust`. A `up1x.lock` changed outside up1x, such as by
-`git pull`, needs `up1x trust` again.
+of the workspace is refused, before any Package is fetched or any plugin
+runs, with a message that asks for `up1x trust`. A `up1x.lock` changed
+outside up1x, such as by `git pull`, needs `up1x trust` again.
 
 `up1x trust` returns the install table of the workspace, described by
 [`install.schema.json`](install.schema.json), writes `up1x.lock` and
@@ -64,8 +64,8 @@ records the trust at once: running it is the consent, so it also runs
 without a terminal. Each time up1x writes the lock, it records the trust
 with the new digest.
 
-The install table lists each Package with its source, version, digest,
-how it differs from the lock file, its permissions and tools, the
+The install table lists each Package with its source, version, commit,
+digest, how it differs from the lock file, its permissions and tools, the
 heaviest traits of each action of its kinds, and the built-in objects it
 creates under the security profile of the Project. Its `digest` is
 `sha256:` and the lowercase hex SHA-256 of the canonical JSON (RFC 8785)

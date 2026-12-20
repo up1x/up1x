@@ -47,7 +47,8 @@ it, at most 30s.
 
 The environment of a kernel a client starts holds only `HOME`, `USER`,
 `LOGNAME`, `SHELL`, `LANG`, `PATH`, `TMPDIR`, `XDG_CONFIG_HOME`,
-`XDG_STATE_HOME`, `XDG_RUNTIME_DIR`, `UP1X_ALLOW_ROOT`, and the variables
+`XDG_STATE_HOME`, `XDG_CACHE_HOME`, `XDG_RUNTIME_DIR`,
+`UP1X_ALLOW_ROOT`, and the variables
 `env.allow` in the user's configuration names ([`trust.md`](trust.md)). The kernel then
 records, for plugins with the `host-env` permission
 ([`plugins.md`](plugins.md)), the `PATH` of the user's login shell:

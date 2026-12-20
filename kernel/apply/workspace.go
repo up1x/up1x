@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
+	"net/http"
 	"os"
 	"slices"
 	"strings"
@@ -68,6 +69,14 @@ type Workspace struct {
 	// Config is the configuration folder of the user, which holds the
 	// configuration and the trust records.
 	Config *userconfig.Folder
+	// Cache is the folder that Packages from git are kept in, that of
+	// packages.CacheDir when empty.
+	Cache string
+	// GitEnv holds variables for the git that fetches Packages, by name, that
+	// the environment of the kernel may lack.
+	GitEnv map[string]string
+	// Releases is that of packages.Options, for tests.
+	Releases http.RoundTripper
 	// Dir is the workspace folder.
 	Dir string
 	// Entry is the path of the entry file relative to Dir, up1x.yaml when
@@ -108,6 +117,12 @@ type WorkspaceRequest struct {
 	Layer *Layer
 	// Locked refuses an apply whose lock would change.
 	Locked bool
+	// Offline takes Packages from git from the cache alone.
+	Offline bool
+	// Fetched is what Fetch found, so that the apply fetches nothing. Nil
+	// makes the apply fetch. An apply of files that changed since is refused
+	// with ReasonWorkspaceChanged.
+	Fetched map[string]packages.Fetched
 	// Confirm is the digest of the install table that the user confirmed.
 	Confirm string
 	// Force moves to the root files the parts that another field manager
@@ -222,7 +237,8 @@ func (e *NotInstalledError) Unwrap() error { return e.Cause }
 // it loads the files of the workspace as an apply does, without writing
 // anything, and returns what they install only when the digest of their
 // lock is the one the latest stored apply recorded. The Project is the one
-// in the store. Otherwise the error is a *NotInstalledError.
+// in the store. Nothing is fetched. Otherwise the error is a
+// *NotInstalledError.
 func (w *Workspace) Installed(ctx context.Context) (*Installed, error) {
 	var recorded string
 	var project *store.Record
@@ -249,14 +265,19 @@ func (w *Workspace) Installed(ctx context.Context) (*Installed, error) {
 	changed := func(cause error) error {
 		return &NotInstalledError{Message: "the workspace files changed since the latest apply; run up1x apply", Cause: cause}
 	}
-	l, err := w.load(ctx)
+	found, err := w.Fetch(ctx, FetchRequest{Offline: true})
+	if err != nil {
+		return nil, changed(err)
+	}
+	if packages.NotCached(found) {
+		_, err := w.load(ctx, loadOptions{trusted: true, fetched: found})
+		return nil, &NotInstalledError{Message: "a Package from git is no longer in the cache; run up1x apply to fetch it again", Cause: err}
+	}
+	l, err := w.load(ctx, loadOptions{trusted: true, fetched: found})
 	if err != nil {
 		return nil, changed(err)
 	}
 	defer func() { _ = l.root.Close() }()
-	if err := w.checkTrust(l); err != nil {
-		return nil, changed(err)
-	}
 	if l.curDigest != "" {
 		if err := l.cur.CheckOfficialSources(w.Dir, l.cfg); err != nil {
 			return nil, changed(err)
@@ -277,6 +298,7 @@ func (w *Workspace) Installed(ctx context.Context) (*Installed, error) {
 type TrustResult struct {
 	Table       *InstallTable `json:"table"`
 	LockChanges []string      `json:"lockChanges,omitzero"`
+	Warnings    []string      `json:"warnings,omitzero"`
 }
 
 // Apply applies the root files of the workspace, one apply of the
@@ -288,15 +310,12 @@ func (w *Workspace) Apply(ctx context.Context, req WorkspaceRequest) (*Workspace
 		return nil, err
 	}
 	defer release()
-	l, err := w.load(ctx)
+	l, err := w.load(ctx, loadOptions{trusted: true, offline: req.Offline, fetched: req.Fetched})
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = l.root.Close() }()
 
-	if err := w.checkTrust(l); err != nil {
-		return nil, err
-	}
 	if l.curDigest != "" {
 		if err := l.cur.CheckOfficialSources(w.Dir, l.cfg); err != nil {
 			return nil, invalid("%v", err)
@@ -348,11 +367,49 @@ func (w *Workspace) Apply(ctx context.Context, req WorkspaceRequest) (*Workspace
 	return res, nil
 }
 
+// TrustRequest is a trust of the workspace.
+type TrustRequest struct {
+	Principal principal.Principal
+	// Offline and Fetched are those of a WorkspaceRequest.
+	Offline bool
+	Fetched map[string]packages.Fetched
+}
+
+// FetchRequest is a fetch of the Packages that an apply or a trust needs.
+type FetchRequest struct {
+	Principal principal.Principal
+	// Trust fetches for a trust, which the workspace need not have yet.
+	Trust bool
+	// Offline fetches nothing, and finds what the cache holds.
+	Offline bool
+}
+
+// Fetch puts in the cache the Packages from git that the root files list as
+// they are now, and returns what it found, for an apply or a trust. Fetching
+// may take minutes, so it waits for no apply and holds up none. A workspace
+// that the user does not trust is refused, unless it is about to be.
+func (w *Workspace) Fetch(ctx context.Context, req FetchRequest) (map[string]packages.Fetched, error) {
+	if req.Trust && req.Principal.IsAgent() {
+		return nil, agentCannotTrust()
+	}
+	l, err := w.read(!req.Trust)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = l.root.Close() }()
+	return packages.Fetch(ctx, &l.files.Project, w.packageOptions(l, req.Offline))
+}
+
+// packageOptions returns where the Packages of l come from.
+func (w *Workspace) packageOptions(l *loaded, offline bool) packages.Options {
+	return packages.Options{Cache: w.Cache, Offline: offline, Pins: l.cur.Pins(), Env: w.GitEnv, Releases: w.Releases}
+}
+
 // Trust shows the install table of the workspace, writes its lock and
 // records that the user trusts it as it is now. Running it is the consent,
 // so it asks nothing; an agent never may.
-func (w *Workspace) Trust(ctx context.Context, p principal.Principal) (*TrustResult, error) {
-	if p.IsAgent() {
+func (w *Workspace) Trust(ctx context.Context, req TrustRequest) (*TrustResult, error) {
+	if req.Principal.IsAgent() {
 		return nil, agentCannotTrust()
 	}
 	release, err := w.serialize(ctx, ids.New())
@@ -360,7 +417,7 @@ func (w *Workspace) Trust(ctx context.Context, p principal.Principal) (*TrustRes
 		return nil, err
 	}
 	defer release()
-	l, err := w.load(ctx)
+	l, err := w.load(ctx, loadOptions{offline: req.Offline, fetched: req.Fetched})
 	if err != nil {
 		return nil, err
 	}
@@ -370,7 +427,7 @@ func (w *Workspace) Trust(ctx context.Context, p principal.Principal) (*TrustRes
 	if err != nil {
 		return nil, err
 	}
-	res := &TrustResult{Table: table}
+	res := &TrustResult{Table: table, Warnings: l.warnings}
 	for _, c := range changes {
 		res.LockChanges = append(res.LockChanges, c.String())
 	}
@@ -479,10 +536,20 @@ type loaded struct {
 	curDigest string
 }
 
-// load reads the root files of the workspace and the Packages they list,
-// installs the Packages into a catalog, loads the Policies and computes the
-// lock. Problems in the files are an *Error with ProblemDetails.
-func (w *Workspace) load(ctx context.Context) (_ *loaded, err error) {
+// loadOptions say how load takes the Packages.
+type loadOptions struct {
+	// trusted refuses a workspace that the user does not trust, before any
+	// Package is fetched.
+	trusted bool
+	// offline fetches nothing.
+	offline bool
+	// fetched is what Fetch found, or nil to fetch.
+	fetched map[string]packages.Fetched
+}
+
+// read reads the root files of the workspace and its lock file. With trusted,
+// it refuses a workspace that the user does not trust.
+func (w *Workspace) read(trusted bool) (_ *loaded, err error) {
 	root, err := os.OpenRoot(w.Dir)
 	if err != nil {
 		return nil, fmt.Errorf("open the workspace: %w", err)
@@ -496,6 +563,31 @@ func (w *Workspace) load(ctx context.Context) (_ *loaded, err error) {
 	if l.files, err = workspace.Load(root, w.entry()); err != nil {
 		return nil, problems(err)
 	}
+	if err := w.readLock(l); err != nil {
+		return nil, err
+	}
+	if trusted {
+		if err := w.checkTrust(l); err != nil {
+			return nil, err
+		}
+	}
+	return l, nil
+}
+
+// load reads the root files of the workspace and the Packages they list,
+// installs the Packages into a catalog, loads the Policies and computes the
+// lock. Problems in the files are an *Error with ProblemDetails.
+func (w *Workspace) load(ctx context.Context, opts loadOptions) (_ *loaded, err error) {
+	l, err := w.read(opts.trusted)
+	if err != nil {
+		return nil, err
+	}
+	root := l.root
+	defer func() {
+		if err != nil {
+			_ = root.Close()
+		}
+	}()
 	if err := value.UnmarshalValue(l.files.Project.Object.Spec, &l.spec); err != nil {
 		return nil, fmt.Errorf("read the Project: %w", err)
 	}
@@ -504,8 +596,17 @@ func (w *Workspace) load(ctx context.Context) (_ *loaded, err error) {
 	if err != nil {
 		return nil, err
 	}
-	if l.pkgs, err = packages.Load(ctx, &l.files.Project, w.Dir, top); err != nil {
+	from := w.packageOptions(l, opts.offline)
+	from.Fetched = opts.fetched
+	l.pkgs, err = packages.Load(ctx, &l.files.Project, w.Dir, top, from)
+	if errors.Is(err, packages.ErrStale) {
+		return nil, errorf(jsonrpc.CodeConflict, ReasonWorkspaceChanged, "%v; run the command again", err)
+	}
+	if err != nil {
 		return nil, problems(err)
+	}
+	for _, p := range l.pkgs {
+		l.warnings = append(l.warnings, p.Warnings...)
 	}
 	if l.cfg, err = w.Config.Config(); err != nil {
 		return nil, problems(err)
@@ -535,17 +636,20 @@ func (w *Workspace) load(ctx context.Context) (_ *loaded, err error) {
 	}
 	sum := sha256.Sum256(l.lockData)
 	l.lockDigest = "sha256:" + hex.EncodeToString(sum[:])
-	l.cur, err = lock.Read(root)
+	return l, nil
+}
+
+// readLock reads the lock file as it is into l.
+func (w *Workspace) readLock(l *loaded) (err error) {
+	l.cur, err = lock.Read(l.root)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		l.cur = &lock.Lock{SchemaVersion: lock.SchemaVersion}
 	case err != nil:
-		return nil, problems(err)
+		return problems(err)
 	}
-	if l.curDigest, err = lock.FileDigest(root); err != nil {
-		return nil, err
-	}
-	return l, nil
+	l.curDigest, err = lock.FileDigest(l.root)
+	return err
 }
 
 // problems returns err as an apply refused for an invalid spec, with the

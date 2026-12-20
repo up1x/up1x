@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net/http"
 	"os"
 	"path"
 	"path/filepath"
@@ -30,12 +31,23 @@ const (
 	fileYML  = "up1x-package.yml"
 )
 
-// Package is a local Package, loaded from its folder.
+// Package is a Package, loaded from its folder.
 type Package struct {
 	// Source is the item of packages that names the Package.
 	Source Source
-	// Dir is the folder of the Package, with symbolic links resolved.
+	// Dir is the folder of the Package, with symbolic links resolved. For a
+	// Package from git it is in the cache.
 	Dir string
+	// Commit is the git commit of a Package that is not local.
+	Commit string
+	// Binaries are the archives that hold the program of the plugin of a
+	// Package from git, one for each system, sorted by name.
+	Binaries []Binary
+	// Program is the absolute path of the program of its plugin for this
+	// system, empty without a plugin.
+	Program string
+	// Warnings are what the user should know of its source.
+	Warnings []string
 	// Manifest is the Package manifest, written in the Package file as a
 	// manifest or in the short form.
 	Manifest manifest.Manifest
@@ -54,7 +66,8 @@ type Package struct {
 	// item, of path.
 	BuiltIns []BuiltIn
 	// Digest is the digest of the content of the Package: its Package
-	// file, the files its patterns match, and the program of its plugin.
+	// file, the files its patterns match, and the program of its plugin, or,
+	// for a Package from git, Binaries.
 	Digest string
 }
 
@@ -84,12 +97,48 @@ func (p *Package) Objects(profile kinds.Profile) []manifest.Manifest {
 	return out
 }
 
-// Load reads the local Packages that the Project lists under packages, in
-// that order. dir is the workspace folder, and root is the folder that the
-// Packages must be inside, as Root returns it. Problems are returned
+// Pin is what the lock file records of a Package from git.
+type Pin struct {
+	Version, Commit, Digest string
+	Binaries                []Binary
+}
+
+func (p Pin) equal(q Pin) bool {
+	return p.Version == q.Version && p.Commit == q.Commit && p.Digest == q.Digest && slices.Equal(p.Binaries, q.Binaries)
+}
+
+// Options say where Load takes the Packages from git from.
+type Options struct {
+	// Cache is the folder they are kept in, that of CacheDir when empty.
+	Cache string
+	// Offline uses only what the cache holds.
+	Offline bool
+	// Pins are the versions that the lock file records, by item. A pinned
+	// item is not resolved again.
+	Pins map[string]Pin
+	// Env holds variables for git, by name, that the environment of the
+	// kernel may lack.
+	Env map[string]string
+	// Releases takes the requests for the releases of github.com in place of
+	// http.DefaultTransport, for tests. No setting of the user or of a
+	// workspace leads here.
+	Releases http.RoundTripper
+	// Fetched is what Fetch found, so that Load fetches nothing. Nil makes
+	// Load fetch.
+	Fetched map[string]Fetched
+}
+
+// ErrStale is given by Load when Options.Fetched is of other items, or of
+// another lock file, than those it loads.
+var ErrStale = errors.New("the workspace changed while its Packages were fetched")
+
+// Load reads the Packages that the Project lists under packages, in that
+// order, fetching those from git that the cache does not hold. dir is the
+// workspace folder, and root is the folder that the local Packages must be
+// inside, as Root returns it. Problems are returned
 // together as a yamlval.Errors sorted by file, line and column; a problem
 // with an item itself is reported at the item.
-func Load(ctx context.Context, project *manifest.Manifest, dir, root string) ([]*Package, error) {
+func Load(ctx context.Context, project *manifest.Manifest, dir, root string, opts Options) ([]*Package, error) {
 	resolved, err := filepath.EvalSymlinks(dir)
 	if err != nil {
 		return nil, fmt.Errorf("resolve the workspace folder: %w", err)
@@ -106,7 +155,12 @@ func Load(ctx context.Context, project *manifest.Manifest, dir, root string) ([]
 		return nil, fmt.Errorf("open the folder of local Packages: %w", err)
 	}
 	defer func() { _ = r.Close() }()
-	l := &loader{root: r, top: top, dir: resolved, items: map[string]yamlval.Position{}}
+	if opts.Fetched == nil {
+		if opts.Fetched, err = Fetch(ctx, project, opts); err != nil {
+			return nil, err
+		}
+	}
+	l := &loader{root: r, top: top, dir: resolved, opts: opts, items: map[string]yamlval.Position{}, repos: map[string]string{}}
 	items, _ := project.Object.Spec["packages"].([]any)
 	for i, v := range items {
 		// The schema of the Project reports an item that is not a string.
@@ -116,6 +170,9 @@ func Load(ctx context.Context, project *manifest.Manifest, dir, root string) ([]
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	if l.stale {
+		return nil, ErrStale
 	}
 	if len(l.errs) > 0 {
 		l.errs.Sort()
@@ -129,8 +186,14 @@ type loader struct {
 	root *os.Root
 	// top is the path of root and dir the workspace folder, both resolved.
 	top, dir string
+	opts     Options
 	// items maps each item to its position.
 	items map[string]yamlval.Position
+	// repos maps the repository and folder of each Package from git to its
+	// item.
+	repos map[string]string
+	// stale is set when opts.Fetched does not fit an item.
+	stale bool
 	pkgs  []*Package
 	errs  yamlval.Errors
 }
@@ -142,15 +205,17 @@ func (l *loader) item(ctx context.Context, item string, pos yamlval.Position) {
 		l.errs.Add(pos, err.Error())
 		return
 	}
-	if src.Kind != Local {
-		l.errs.Add(pos, fmt.Sprintf("the Package source %q is fetched with git, which is not supported yet; use a local Package, written ./path", item))
-		return
-	}
 	if first, dup := l.items[item]; dup {
-		l.errs.Add(pos, fmt.Sprintf("local Package %q is listed twice; it is first listed at %s", item, first))
+		l.errs.Add(pos, fmt.Sprintf("%s is listed twice; it is first listed at %s", src, first))
 		return
 	}
 	l.items[item] = pos
+	if src.Kind != Local {
+		if p := l.git(ctx, src, pos); p != nil {
+			l.pkgs = append(l.pkgs, p)
+		}
+		return
+	}
 	p := l.local(ctx, src, pos)
 	if p == nil {
 		return
@@ -188,16 +253,60 @@ func (l *loader) local(ctx context.Context, src Source, pos yamlval.Position) *P
 		return nil
 	}
 	defer func() { _ = r.Close() }()
+	return l.folder(r, &Package{Source: src, Dir: resolved}, nil, pos).load(ctx)
+}
+
+// folder returns the loader of p, at pos, whose folder is r. co is the
+// checkout of a Package from git, nil for a local one.
+func (l *loader) folder(r *os.Root, p *Package, co *checkout, pos yamlval.Position) *pkgLoader {
 	pl := &pkgLoader{
 		loader: l,
 		root:   r,
 		pos:    pos,
 		before: len(l.errs),
-		p:      &Package{Source: src, Dir: resolved},
+		p:      p,
+		co:     co,
 		hashes: map[string]string{},
 		seen:   map[object.Key]yamlval.Position{},
 	}
-	return pl.load(ctx)
+	if co != nil {
+		pl.skipped = co.skipped
+	}
+	return pl
+}
+
+// git loads the Package src, at pos, from its repository or the cache. It
+// returns nil when the Package has a problem.
+func (l *loader) git(ctx context.Context, src Source, pos yamlval.Position) *Package {
+	at := src.Repository + "//" + src.Folder
+	if first, dup := l.repos[at]; dup {
+		l.errs.Add(pos, fmt.Sprintf("%s is the Package of %q too; a Project uses one version of a Package", src, first))
+		return nil
+	}
+	l.repos[at] = src.Item
+	pin := l.opts.Pins[src.Item]
+	f, ok := l.opts.Fetched[src.Item]
+	if !ok || !f.pin.equal(pin) {
+		l.stale = true
+		return nil
+	}
+	if f.err != nil {
+		l.errs.Add(pos, fmt.Sprintf("%s: %v", src, f.err))
+		return nil
+	}
+	co := f.co
+	r, err := os.OpenRoot(co.dir)
+	if err != nil {
+		l.errs.Add(pos, fmt.Sprintf("%s: %v", src, err))
+		return nil
+	}
+	defer func() { _ = r.Close() }()
+	p := l.folder(r, &Package{Source: src, Dir: co.dir, Commit: co.commit, Warnings: co.warnings}, co, pos).load(ctx)
+	if p != nil && pin.Commit == co.commit && pin.Digest != p.Digest {
+		l.errs.Add(pos, fmt.Sprintf("the content of commit %s of %s does not have the digest that up1x.lock records; remove %s to fetch it again, and if that does not help, up1x.lock was changed by something other than up1x", co.commit, src, co.dir))
+		return nil
+	}
+	return p
 }
 
 // outside returns the problem of a local Package that leads out of the
@@ -209,7 +318,7 @@ func (l *loader) outside(item, how string) string {
 	return fmt.Sprintf("local Package %q leads out of the git repository %s%s; a local Package must be in the same repository as the workspace", item, l.top, how)
 }
 
-// pkgLoader loads one local Package.
+// pkgLoader loads one Package.
 type pkgLoader struct {
 	*loader
 	root *os.Root
@@ -218,6 +327,11 @@ type pkgLoader struct {
 	// before is the number of problems before the Package was loaded.
 	before int
 	p      *Package
+	// co is the checkout of a Package from git.
+	co *checkout
+	// skipped are the files that the folder leaves out, as their names do
+	// not work on every system.
+	skipped []string
 	// hashes maps the path of each file of the content, relative to the
 	// folder, to the lowercase hex SHA-256 of its bytes.
 	hashes map[string]string
@@ -227,22 +341,9 @@ type pkgLoader struct {
 }
 
 func (pl *pkgLoader) load(ctx context.Context) *Package {
-	m, ok := pl.readManifest()
-	if !ok {
+	if !pl.head() {
 		return nil
 	}
-	p := pl.p
-	p.Manifest = m
-	if err := value.UnmarshalValue(m.Object.Spec, &p.Spec); err != nil {
-		pl.errs.Add(m.Position("/spec"), err.Error())
-		return nil
-	}
-	v, err := semver.Parse(p.Spec.Version)
-	if err != nil {
-		pl.errs.Add(m.Position("/spec/version"), err.Error())
-		return nil
-	}
-	p.Version = v
 	pl.entry()
 	pl.content(ctx)
 	if ctx.Err() != nil || len(pl.errs) > pl.before {
@@ -251,33 +352,72 @@ func (pl *pkgLoader) load(ctx context.Context) *Package {
 	return pl.digest()
 }
 
+// head reads the manifest, the spec and the version of the Package, and
+// reports whether they are valid and, for a Package from git, those that its
+// source and its tag name.
+func (pl *pkgLoader) head() bool {
+	m, ok := pl.readManifest()
+	if !ok {
+		return false
+	}
+	p := pl.p
+	p.Manifest = m
+	if err := value.UnmarshalValue(m.Object.Spec, &p.Spec); err != nil {
+		pl.errs.Add(m.Position("/spec"), err.Error())
+		return false
+	}
+	v, err := semver.Parse(p.Spec.Version)
+	if err != nil {
+		pl.errs.Add(m.Position("/spec/version"), err.Error())
+		return false
+	}
+	p.Version = v
+	_, name, _ := strings.Cut(p.Source.Folder, "/")
+	switch {
+	case p.Source.Kind == Official && p.Name() != name:
+		pl.errs.Add(m.Position("/metadata/name"), fmt.Sprintf("%s is named %s", p.Source, p.Name()))
+		return false
+	case pl.co != nil && pl.co.version != "" && p.Spec.Version != pl.co.version:
+		pl.errs.Add(m.Position("/spec/version"), fmt.Sprintf("the tag of %s is version %s, but its %s says version %s; they must be the same", p.Source, pl.co.version, fileYAML, p.Spec.Version))
+		return false
+	}
+	return true
+}
+
 // file returns the path of the file name of the Package relative to the
 // workspace, for positions.
 func (pl *pkgLoader) file(name string) string {
+	if pl.p.Source.Kind != Local {
+		return pl.p.Source.Item + "/" + name
+	}
 	return path.Join(pl.p.Source.Item, name)
 }
 
 // readManifest reads the Package file and returns the valid Package
 // manifest in it.
 func (pl *pkgLoader) readManifest() (manifest.Manifest, bool) {
-	item := pl.p.Source.Item
+	src := pl.p.Source
 	var names []string
 	for _, n := range []string{fileYAML, fileYML} {
+		if slices.Contains(pl.skipped, n) {
+			pl.errs.Add(pl.pos, fmt.Sprintf("%s of %s cannot be used: %s", n, src, notPortable))
+			return manifest.Manifest{}, false
+		}
 		_, err := pl.root.Lstat(n)
 		switch {
 		case err == nil:
 			names = append(names, n)
 		case !errors.Is(err, fs.ErrNotExist):
-			pl.errs.Add(pl.pos, fmt.Sprintf("cannot read %s of local Package %q: %s", n, item, rootfile.Cause(err)))
+			pl.errs.Add(pl.pos, fmt.Sprintf("cannot read %s of %s: %s", n, src, rootfile.Cause(err)))
 			return manifest.Manifest{}, false
 		}
 	}
 	switch len(names) {
 	case 0:
-		pl.errs.Add(pl.pos, fmt.Sprintf("local Package %q has no %s", item, fileYAML))
+		pl.errs.Add(pl.pos, fmt.Sprintf("%s has no %s", src, fileYAML))
 		return manifest.Manifest{}, false
 	case 2:
-		pl.errs.Add(pl.pos, fmt.Sprintf("local Package %q has both %s and %s; keep one", item, fileYAML, fileYML))
+		pl.errs.Add(pl.pos, fmt.Sprintf("%s has both %s and %s; keep one", src, fileYAML, fileYML))
 		return manifest.Manifest{}, false
 	}
 	name := names[0]
@@ -354,6 +494,21 @@ func (pl *pkgLoader) hash(name string) (fs.FileInfo, error) {
 	return info, nil
 }
 
+// releasePath precedes the name of an archive of the release in the content
+// of a Package. No clean path of a file starts with it.
+const releasePath = "release://"
+
+// entryProblem returns why name cannot be the entry of a plugin, or "".
+func entryProblem(name string) string {
+	switch {
+	case name == "":
+		return "the plugin needs entry, the program that runs it"
+	case !fs.ValidPath(name) || name == ".":
+		return fmt.Sprintf("entry %q must be a clean path inside the Package folder", name)
+	}
+	return ""
+}
+
 // entry checks the program of the plugin and adds it to the content.
 func (pl *pkgLoader) entry() {
 	plugin := pl.p.Spec.Plugin
@@ -362,14 +517,26 @@ func (pl *pkgLoader) entry() {
 	}
 	m := &pl.p.Manifest
 	at := m.Position("/spec/plugin/entry")
-	switch {
-	case plugin.Entry == "":
-		pl.errs.Add(m.Position("/spec/plugin"), "the plugin needs entry, the program that runs it")
-		return
-	case !fs.ValidPath(plugin.Entry) || plugin.Entry == ".":
-		pl.errs.Add(at, fmt.Sprintf("entry %q must be a clean path inside the Package folder", plugin.Entry))
+	if msg := entryProblem(plugin.Entry); msg != "" {
+		if plugin.Entry == "" {
+			at = m.Position("/spec/plugin")
+		}
+		pl.errs.Add(at, msg)
 		return
 	}
+	if pl.co != nil {
+		r := pl.co.release
+		if r.err != nil {
+			pl.errs.Add(m.Position("/spec/plugin"), fmt.Sprintf("the program of the plugin of %s comes from the release of its tag: %v", pl.p.Source, r.err))
+			return
+		}
+		pl.p.Program, pl.p.Binaries = r.program, r.binaries
+		for _, b := range r.binaries {
+			pl.hashes[releasePath+b.Name] = strings.TrimPrefix(b.Digest, "sha256:")
+		}
+		return
+	}
+	pl.p.Program = filepath.Join(pl.p.Dir, filepath.FromSlash(plugin.Entry))
 	info, err := pl.hash(plugin.Entry)
 	switch {
 	case err != nil:

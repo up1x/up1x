@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -104,6 +105,7 @@ func newWS(t *testing.T) *ws {
 	t.Setenv("HOME", base)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(base, "cfg"))
 	t.Setenv("XDG_STATE_HOME", filepath.Join(base, "state"))
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(base, "cache"))
 	// The socket path stays short.
 	run, err := os.MkdirTemp("/tmp", "u")
 	if err != nil {
@@ -181,6 +183,8 @@ type opts struct {
 	// hidden, when set, is what the user types at a hidden prompt on a
 	// terminal.
 	hidden *string
+	// in, when set, is the standard input in place of stdin.
+	in io.Reader
 }
 
 func (w *ws) up1x(o opts, args ...string) result {
@@ -194,6 +198,9 @@ func (w *ws) up1x(o opts, args ...string) result {
 		Args: append([]string{args[0], "-C", w.dir}, args[1:]...), Stdin: strings.NewReader(o.stdin),
 		Stdout: &out, Stderr: &errOut, Environ: append(os.Environ(), o.env...),
 		Version: "1.0.0", Program: self, Terminal: func() bool { return o.terminal },
+	}
+	if o.in != nil {
+		env.Stdin = o.in
 	}
 	var read [][]byte
 	if o.hidden != nil {
@@ -338,6 +345,106 @@ func TestApplyNeedsTrustWithoutATerminal(t *testing.T) {
 	a := w.up1x(opts{env: []string{"UP1X_AGENT=1"}}, "trust")
 	if a.code != cli.ExitDenied {
 		t.Errorf("trust by an agent = %d %q, want 3", a.code, a.stderr)
+	}
+}
+
+// gitPackage makes a repository of the Package name, which the .gitconfig of
+// the HOME of the test puts in place of github.com/acme/<name>, with the tag
+// of version, and returns its commit.
+func (w *ws) gitPackage(name, version string) string {
+	w.t.Helper()
+	dir := filepath.Join(os.Getenv("HOME"), "host", "acme", name)
+	config := "[user]\n\tname = Test\n\temail = test@example.com\n" +
+		"[url \"file://" + filepath.Dir(filepath.Dir(dir)) + "/\"]\n\tinsteadOf = https://github.com/\n"
+	if err := os.WriteFile(filepath.Join(os.Getenv("HOME"), ".gitconfig"), []byte(config), 0o600); err != nil {
+		w.t.Fatal(err)
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		w.t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "up1x-package.yaml"), []byte("package: { name: "+name+", version: "+version+" }\n"), 0o600); err != nil {
+		w.t.Fatal(err)
+	}
+	var out []byte
+	for _, args := range [][]string{{"init", "--quiet", "--initial-branch=main"}, {"add", "--all"}, {"commit", "--quiet", "--message=first"}, {"tag", "v" + version}, {"rev-parse", "HEAD"}} {
+		cmd := exec.CommandContext(w.t.Context(), "git", args...)
+		cmd.Dir = dir
+		var err error
+		if out, err = cmd.CombinedOutput(); err != nil {
+			w.t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func TestAPackageFromGitOnTheCommandLine(t *testing.T) {
+	w := newWS(t)
+	id := w.gitPackage("motd", "0.0.3")
+	w.gitPackage("blog", "1.0.0")
+	w.write("up1x.yaml", strings.Replace(files()["up1x.yaml"], "[./pkgs/machines]", `[./pkgs/machines, "github.com/acme/motd@^0.0.3", "git+https://github.com/acme/blog@main"]`, 1), 0o600)
+
+	if r := w.up1x(opts{}, "trust", "--offline"); r.code == 0 || !strings.Contains(r.stderr, "without --offline") {
+		t.Errorf("trust --offline = %d %q, want a failure that names --offline", r.code, r.stderr)
+	}
+	r := w.must("trust")
+	if !strings.Contains(r.stdout, "commit: "+id) || !strings.Contains(r.stderr, "follows main") {
+		t.Errorf("trust = %q %q, want the commit and a warning about the branch", r.stdout, r.stderr)
+	}
+	w.must("apply", "--locked", "--offline")
+	if err := os.RemoveAll(filepath.Join(os.Getenv("XDG_CACHE_HOME"), "up1x")); err != nil {
+		t.Fatal(err)
+	}
+	if r := w.up1x(opts{}, "apply", "--offline"); r.code == 0 || !strings.Contains(r.stderr, id+" is not in the cache") {
+		t.Errorf("apply --offline without a cache = %d %q, want a failure that names the commit", r.code, r.stderr)
+	}
+	if r := w.up1x(opts{}, "doctor"); !strings.Contains(r.stdout, "github.com/acme/motd@^0.0.3: ^ at 0.0.x matches that one version only") {
+		t.Errorf("doctor = %q, want a warning about ^ at 0.0.x", r.stdout)
+	}
+}
+
+func TestATableThatChangedWhileItWasReadIsAskedAboutAgain(t *testing.T) {
+	w := newWS(t)
+	w.must("trust")
+	w.gitPackage("blog", "1.0.0")
+	w.write("up1x.yaml", strings.Replace(files()["up1x.yaml"], "[./pkgs/machines]", `[./pkgs/machines, "git+https://github.com/acme/blog@main"]`, 1), 0o600)
+	// The branch moves when the question is asked: the answer is for the
+	// table before.
+	repo := filepath.Join(os.Getenv("HOME"), "host", "acme", "blog")
+	move := readFunc(func(p []byte) (int, error) {
+		cmd := exec.CommandContext(t.Context(), "git", "commit", "--quiet", "--allow-empty", "--message=more")
+		cmd.Dir = repo
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Errorf("git commit: %v\n%s", err, out)
+		}
+		return copy(p, "y\n"), nil
+	})
+	r := w.up1x(opts{terminal: true, in: io.MultiReader(io.LimitReader(move, 2), strings.NewReader("y\n"))}, "apply")
+	if r.code != 0 || strings.Count(r.stdout, "[y/N]") != 2 || strings.Count(r.stdout, "commit: ") != 2 {
+		t.Errorf("apply = %d %q %q, want two tables and two questions", r.code, r.stdout, r.stderr)
+	}
+	if data, err := os.ReadFile(filepath.Join(w.dir, "up1x.lock")); err != nil || !strings.Contains(string(data), "name: blog") {
+		t.Errorf("up1x.lock = %s, %v; want blog", data, err)
+	}
+	// Without another answer, nothing is applied and the command says so.
+	w.gitPackage("more", "1.0.0")
+	w.write("up1x.yaml", strings.Replace(files()["up1x.yaml"], "[./pkgs/machines]", `[./pkgs/machines, "git+https://github.com/acme/more@main"]`, 1), 0o600)
+	repo = filepath.Join(os.Getenv("HOME"), "host", "acme", "more")
+	if r := w.up1x(opts{terminal: true, in: io.LimitReader(move, 2)}, "apply"); r.code != cli.ExitFailed || strings.Contains(r.stdout, "no changes") {
+		t.Errorf("apply with one answer = %d %q, want 1", r.code, r.stdout)
+	}
+}
+
+// readFunc is a reader that is a function.
+type readFunc func([]byte) (int, error)
+
+func (f readFunc) Read(p []byte) (int, error) { return f(p) }
+
+func TestBuildingAPackageIsNotSupportedYet(t *testing.T) {
+	w := newWS(t)
+	for _, cmd := range []string{"apply", "trust"} {
+		if r := w.up1x(opts{}, cmd, "--build"); r.code != cli.ExitUsage || !strings.Contains(r.stderr, "--build is not supported yet") {
+			t.Errorf("%s --build = %d %q, want 2 and that it is not supported yet", cmd, r.code, r.stderr)
+		}
 	}
 }
 

@@ -139,7 +139,7 @@ func (w *ws) apply() []string {
 	var runs []string
 	w.withStore(func(s *store.Store) {
 		aw := &apply.Workspace{Store: s, Config: folder, Dir: w.loc.Workspace}
-		if _, err := aw.Trust(w.t.Context(), owner); err != nil {
+		if _, err := aw.Trust(w.t.Context(), apply.TrustRequest{Principal: owner}); err != nil {
 			w.t.Fatal(err)
 		}
 		res, err := aw.Apply(w.t.Context(), apply.WorkspaceRequest{Principal: owner, Owner: owner, Surface: principal.CLI})
@@ -489,9 +489,9 @@ func TestAClientOfAnotherVersionReplacesTheKernel(t *testing.T) {
 
 func TestTheKernelEnvironmentKeepsOnlyWhatIsAllowed(t *testing.T) {
 	env := daemon.KernelEnv([]string{
-		"HOME=/home/u", "PATH=/bin", "XDG_STATE_HOME=/s", "AWS_SECRET_ACCESS_KEY=x", "EDITOR=vi", "GOPATH=/go",
+		"HOME=/home/u", "PATH=/bin", "XDG_STATE_HOME=/s", "XDG_CACHE_HOME=/c", "AWS_SECRET_ACCESS_KEY=x", "EDITOR=vi", "GOPATH=/go",
 	}, []string{"GOPATH"})
-	want := []string{"HOME=/home/u", "PATH=/bin", "XDG_STATE_HOME=/s", "GOPATH=/go"}
+	want := []string{"HOME=/home/u", "PATH=/bin", "XDG_STATE_HOME=/s", "XDG_CACHE_HOME=/c", "GOPATH=/go"}
 	if !slices.Equal(env, want) {
 		t.Errorf("KernelEnv = %v, want %v", env, want)
 	}

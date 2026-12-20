@@ -125,6 +125,7 @@ func packageChanges(o, n Package) []Change {
 	}
 	field("source", o.Source, n.Source)
 	field("version", o.Version, n.Version)
+	field("commit", o.Commit, n.Commit)
 	field("digest", o.Digest, n.Digest)
 	field("officialSource", strconv.FormatBool(o.OfficialSource), strconv.FormatBool(n.OfficialSource))
 	before := byName(o.Definitions, func(d Definition) string { return d.Name })

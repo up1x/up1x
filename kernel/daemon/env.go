@@ -23,7 +23,7 @@ const LoginShellTimeout = 5 * time.Second
 // cannot give one, and the leave to run as root.
 var baseEnv = []string{
 	"HOME", "USER", "LOGNAME", "SHELL", "LANG", "PATH", "TMPDIR",
-	"XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR",
+	"XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR",
 	principal.EnvAllowRoot,
 }
 

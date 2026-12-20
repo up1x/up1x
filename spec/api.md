@@ -75,7 +75,7 @@ list. The watch ends when the connection does.
 | Method | Params | Result |
 | --- | --- | --- |
 | `api/apply` | `objects`, `fieldManager`, `force`, `dryRun`, `saveOnly` | the diff of the apply ([`apply.md`](apply.md)) |
-| `api/applyWorkspace` | `layer`, `noLayer`, `locked`, `confirm`, `force`, `dryRun`, `saveOnly`, `noPrune`, `retryPrune` | the result of applying the workspace files, which the kernel reads itself |
+| `api/applyWorkspace` | `layer`, `noLayer`, `locked`, `offline`, `confirm`, `force`, `dryRun`, `saveOnly`, `noPrune`, `retryPrune` | the result of applying the workspace files, which the kernel reads itself |
 | `api/delete` | `targets`, `dryRun` | the diff, with the Runs that delete |
 | `api/adopt` | `targets`, `fromScope`, `noSudoCache` | `runs`, one Run of the adopt per object, and `skipped`, each `{target, message}` ([`runs.md`](runs.md#adopting)) |
 | `api/run` | `target`, `action`, `inputs`, `dryRun`, `idempotencyKey`, `noSudoCache`, `args`; or `retryOf`, `fromStart`, `noSudoCache` | `run`, and `existing` when the key named a Run already there |

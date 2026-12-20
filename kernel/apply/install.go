@@ -206,7 +206,9 @@ type InstallPackage struct {
 	Name    string `json:"name"`
 	Source  string `json:"source"`
 	Version string `json:"version"`
-	Digest  string `json:"digest"`
+	// Commit is the git commit of a Package that is not local.
+	Commit string `json:"commit,omitzero"`
+	Digest string `json:"digest"`
 	// Change is how the Package differs from the lock file.
 	Change         string       `json:"change"`
 	OfficialSource bool         `json:"officialSource,omitzero"`
@@ -263,7 +265,7 @@ func (l *loaded) table(changes []lock.Change, check *tools.Checker) (*InstallTab
 	}
 	for _, p := range l.cur.Packages {
 		if change[p.Name] == InstallRemoved {
-			t.Packages = append(t.Packages, InstallPackage{Name: p.Name, Source: p.Source, Version: p.Version, Digest: p.Digest, Change: InstallRemoved})
+			t.Packages = append(t.Packages, InstallPackage{Name: p.Name, Source: p.Source, Version: p.Version, Commit: p.Commit, Digest: p.Digest, Change: InstallRemoved})
 		}
 	}
 	data, err := json.Marshal(t.Packages)
@@ -308,7 +310,7 @@ func packageChanges(changes []lock.Change) map[string]string {
 // row returns the row of the install table for the Package p.
 func (l *loaded) row(p *packages.Package, change string) (InstallPackage, error) {
 	ip := InstallPackage{
-		Name: p.Name(), Source: p.Source.Item, Version: p.Version.String(), Digest: p.Digest,
+		Name: p.Name(), Source: p.Source.Item, Version: p.Version.String(), Commit: p.Commit, Digest: p.Digest,
 		Change: change, OfficialSource: l.cat.OfficialSource(p), Tools: p.Spec.Tools,
 	}
 	if p.Spec.Plugin != nil {

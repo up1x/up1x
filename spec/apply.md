@@ -126,22 +126,27 @@ of a workspace runs at a time: the next waits for the store lease
 the apply runs, and then reads the files as they are. `up1x trust` takes
 the same lease.
 
-1. The kernel loads the root files, the file of the active layer and the
-   local Packages, installs them into a catalog, resolves the objects
-   written under shorthand keys and loads the Policies. Problems are
-   refused with `InvalidSpec` and listed in `data.details.problems` as
-   `{file, line, column, message}`.
-2. It computes the lock (see [`lock.md`](lock.md)) and compares it with
+1. The kernel loads the root files and `up1x.lock`. Problems are refused
+   with `InvalidSpec` and listed in `data.details.problems` as
+   `{file, line, column, message}`. A workspace that the user does not
+   trust as it is now, with no trust record or with a `up1x.lock` whose
+   digest is not the one recorded, is refused with `WorkspaceNotTrusted`,
+   before any Package is fetched or any plugin runs, also when it has no
+   Package (see [`trust.md`](trust.md)).
+2. It loads the Packages, fetching those that are not local and not in the
+   cache ([`package.md`](package.md#packages-from-git)). The fetch comes
+   before the lease and holds up nothing else; when the root files or
+   `up1x.lock` changed meanwhile, the kernel fetches again. It installs the
+   Packages into a catalog, resolves the objects written under shorthand keys and loads
+   the Policies and the file of the active layer. Problems are refused in
+   the same way.
+3. It computes the lock (see [`lock.md`](lock.md)) and compares it with
    `up1x.lock`.
-3. A workspace that the user does not trust as it is now, with no trust
-   record or with a `up1x.lock` whose digest is not the one recorded, is
-   refused with `WorkspaceNotTrusted`, before any plugin runs, also when
-   it has no Package (see [`trust.md`](trust.md)).
 4. A locked apply whose lock would change is refused with
    `LockOutdated`; `data.details.changes` describes each change in one
    line. Nothing is stored.
 5. A lock that adds a Package or changes one (its source, version,
-   content, the schema of a Definition, or a policy proposal it refers
+   commit, content, the schema of a Definition, or a policy proposal it refers
    to) needs the user to confirm the install table, described by
    [`install.schema.json`](install.schema.json). The apply returns the
    table in `needsConfirmation` and stores nothing; the client shows it
@@ -337,6 +342,7 @@ their traits are the heaviest of those of the children (see
 | -32010 | `WorkspaceNotTrusted` | A workspace that the user does not trust as it is now |
 | -32010 | `AgentCannotTrust` | An agent trusts a workspace or confirms its Packages |
 | -32018 | `LockOutdated` | A locked apply whose lock would change; `data.details.changes` |
+| -32018 | `WorkspaceChanged` | The root files or `up1x.lock` kept changing while Packages were fetched |
 | -32018 | `PackageInUse` | A Package removed while objects of its kinds exist; `data.details` holds `{package, objects, runs}` |
 | -32018 | `ObjectInUse` | A delete of objects that objects not deleted refer to; `data.details.objects` lists `{target, referrers}` |
 | -32019 | `NotFound` | A delete of an object that does not exist |

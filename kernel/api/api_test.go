@@ -114,7 +114,7 @@ func newEnv(t *testing.T) *env {
 	}
 	e := &env{t: t, store: kerneltest.Store(t, store.Options{}), owner: u.Username, dir: dir}
 	ws := &apply.Workspace{Store: e.store, Config: cfg, Dir: dir}
-	if _, err := ws.Trust(t.Context(), principal.User(e.owner)); err != nil {
+	if _, err := ws.Trust(t.Context(), apply.TrustRequest{Principal: principal.User(e.owner)}); err != nil {
 		t.Fatal(err)
 	}
 

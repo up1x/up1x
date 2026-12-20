@@ -37,6 +37,9 @@ const (
 	// ReasonLockOutdated refuses a locked apply whose lock would change;
 	// LockDetails lists the changes.
 	ReasonLockOutdated = "LockOutdated"
+	// ReasonWorkspaceChanged refuses an apply or a trust whose Packages were
+	// fetched for other root files or another lock file than it reads.
+	ReasonWorkspaceChanged = "WorkspaceChanged"
 	// ReasonPackageInUse refuses to remove a Package, or a kind of one,
 	// while objects of its kinds exist; InUseDetails lists them.
 	ReasonPackageInUse = "PackageInUse"

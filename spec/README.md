@@ -12,7 +12,7 @@ plugins.
 | [`interfaces/`](interfaces/) | The Interfaces the kernel brings to every Project, as abstract Definitions, and their contracts |
 | [`examples/`](examples/) | Valid manifests of the kernel kinds |
 | [`lock.md`](lock.md) | `up1x.lock`, described by [`lock.schema.json`](lock.schema.json) |
-| [`package.md`](package.md) | Package sources, local Package folders and the digest of their content |
+| [`package.md`](package.md) | Package sources, local Packages, Packages from git and the digest of their content |
 | [`trust.md`](trust.md) | The configuration folder of a user: `config.yaml`, described by [`config.schema.json`](config.schema.json), the record of trusted workspaces, and the install table in [`install.schema.json`](install.schema.json) |
 | [`cli.md`](cli.md) | The command line: choosing the workspace, questions, exit codes, output, messages, and the commands |
 | [`api.md`](api.md) | The local API: the connection, `api/hello`, reading and watching objects, and the writes |

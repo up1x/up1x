@@ -111,7 +111,7 @@ func (s *Server) handle(ctx context.Context, caller Caller, method string, param
 	case MethodApplyWorkspace:
 		return callAs(ctx, caller, params, s.applyWorkspace)
 	case MethodTrust:
-		return s.trust(ctx, caller)
+		return callAs(ctx, caller, params, s.trust)
 	case MethodDelete:
 		return callAs(ctx, caller, params, s.delete)
 	case MethodAdopt:

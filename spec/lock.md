@@ -34,6 +34,16 @@ packages:
     proposals:
       - name: no-root
         digest: sha256:<hex>
+  - name: webapp
+    source: github.com/acme/webapp@^1.2
+    version: 1.3.0
+    commit: <40 hex>
+    digest: sha256:<hex>
+    binaries:
+      - name: webapp_1.3.0_darwin_arm64.tar.gz
+        digest: sha256:<hex>
+      - name: webapp_1.3.0_linux_amd64.tar.gz
+        digest: sha256:<hex>
 ```
 
 - `schemaVersion` is the version of the format. A file with a version
@@ -53,6 +63,13 @@ packages:
   item of `packages` that names the Package, as written, `version` its
   version, and `digest` the digest of its content (see
   [`package.md`](package.md)).
+- `commit` is the git commit of a Package that is not local. While the item
+  stays as `source` says, up1x installs that commit and no newer one (see
+  [`package.md`](package.md#versions)).
+- `binaries` are the archives of the release of a Package from git that has
+  a plugin, for every system, sorted by name. `digest` is the checksum that
+  the release gave when the commit was locked, and the one its program must
+  have from then on (see [`package.md`](package.md#plugins)).
 - `officialSource: true` marks a Package that uses a group reserved for
   the official Packages of up1x, accepted because its folder is under an
   official source of the user configuration (`dev.officialSources`). On a

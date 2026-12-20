@@ -284,13 +284,23 @@ func (s *session) connect(ctx context.Context) (*daemon.Client, error) {
 	return c, nil
 }
 
+// callLimit returns how long a call of method may take. The kernel bounds what
+// it fetches for an apply or a trust itself, for each Package, and a client
+// that gives up would end the fetch, so those get a limit out of reach.
+func callLimit(method string) time.Duration {
+	if method == api.MethodApplyWorkspace || method == api.MethodTrust {
+		return 24 * time.Hour
+	}
+	return 10 * time.Minute
+}
+
 // call calls method of the API.
 func (s *session) call(ctx context.Context, method string, params, result any) error {
 	c, err := s.connect(ctx)
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	ctx, cancel := context.WithTimeout(ctx, callLimit(method))
 	defer cancel()
 	return c.Call(ctx, method, params, result)
 }

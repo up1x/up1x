@@ -117,7 +117,7 @@ func (e *wsEnv) apply(req apply.WorkspaceRequest) *apply.WorkspaceResult {
 
 func (e *wsEnv) trust() *apply.TrustResult {
 	e.t.Helper()
-	res, err := e.ws.Trust(e.t.Context(), owner)
+	res, err := e.ws.Trust(e.t.Context(), apply.TrustRequest{Principal: owner})
 	if err != nil {
 		e.t.Fatalf("Trust: %v", err)
 	}
@@ -265,7 +265,7 @@ func TestApplyWorkspaceConfirmsANewPackage(t *testing.T) {
 
 func TestAnAgentCannotTrustAWorkspace(t *testing.T) {
 	e := newWorkspace(t, wsFiles(devEntry))
-	_, err := e.ws.Trust(t.Context(), agent)
+	_, err := e.ws.Trust(t.Context(), apply.TrustRequest{Principal: agent})
 	refused(t, err, apply.ReasonAgentCannotTrust)
 	if _, ok, err := e.cfg.Lookup(e.dir); err != nil || ok {
 		t.Errorf("trust record after an agent = %v, %v, want none", ok, err)

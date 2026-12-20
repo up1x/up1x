@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -105,6 +106,8 @@ type Options struct {
 	// Keyring keeps the key of the store; nil means the keyring of the
 	// system.
 	Keyring secret.Keyring
+	// Releases is that of packages.Options, for tests.
+	Releases http.RoundTripper
 }
 
 // Kernel is a running kernel.
@@ -196,7 +199,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 		Wrapper: opts.Program, StateDir: filepath.Join(loc.Dir, "plugins"), Host: host, RunAs: runAs,
 	})
 	k.tools = tools.New(tools.Options{Path: host.Path, Home: host.Home, Command: launcher.Command})
-	k.ws = &apply.Workspace{Store: s, Config: folder, Dir: loc.Workspace, Entry: opts.Entry, Tools: k.tools}
+	k.ws = &apply.Workspace{Store: s, Config: folder, Dir: loc.Workspace, Entry: opts.Entry, Tools: k.tools, GitEnv: host.Allowed, Releases: opts.Releases}
 	in, err := k.ws.Installed(ctx)
 	project := ""
 	if nie, ok := errors.AsType[*apply.NotInstalledError](err); ok {
@@ -625,7 +628,7 @@ func (k *Kernel) lookup(name string) (plugin.Spec, bool) {
 	for _, p := range in.Packages {
 		if pl := p.Spec.Plugin; pl != nil && p.Name() == name {
 			return plugin.Spec{
-				Name: name, Digest: p.Digest, Program: filepath.Join(p.Dir, filepath.FromSlash(pl.Entry)),
+				Name: name, Digest: p.Digest, Program: p.Program,
 				Roles: pl.Roles, Permissions: pl.Permissions,
 			}, true
 		}

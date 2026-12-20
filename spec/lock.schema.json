@@ -50,9 +50,32 @@
             "type": "string",
             "description": "The version of the Package."
           },
+          "commit": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{40}$",
+            "description": "The git commit of a Package that is not local."
+          },
           "digest": {
             "$ref": "#/$defs/digest",
             "description": "The digest of the content of the Package."
+          },
+          "binaries": {
+            "type": "array",
+            "description": "The archives that hold the program of the plugin of a Package from git, one for each system, sorted by name.",
+            "items": {
+              "type": "object",
+              "required": ["name", "digest"],
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "description": "The name of the asset of the release."
+                },
+                "digest": {
+                  "$ref": "#/$defs/digest",
+                  "description": "The digest of the bytes of the archive."
+                }
+              }
+            }
           },
           "officialSource": {
             "const": true,

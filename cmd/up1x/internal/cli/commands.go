@@ -36,7 +36,7 @@ func cmdApply(ctx context.Context, s *session, f *flags) error {
 		return usage("--layer is given %d times; at most one layer is active", len(f.layers))
 	}
 	p := api.ApplyWorkspaceParams{
-		NoLayer: f.noLayer, Locked: f.locked, Force: f.force, DryRun: f.dryRun,
+		NoLayer: f.noLayer, Locked: f.locked, Offline: f.offline, Force: f.force, DryRun: f.dryRun,
 		SaveOnly: f.saveOnly, NoPrune: f.noPrune, RetryPrune: f.retryPrune, NoSudoCache: f.noSudoCache,
 	}
 	switch {
@@ -52,7 +52,13 @@ func cmdApply(ctx context.Context, s *session, f *flags) error {
 	if err := s.call(ctx, api.MethodApplyWorkspace, p, &res); err != nil {
 		return err
 	}
-	if res.NeedsConfirmation != nil && !f.dryRun {
+	var warned []string
+	// What an item stands for may change between the question and the apply,
+	// as with a new tag: the new table is another question.
+	for res.NeedsConfirmation != nil && !f.dryRun {
+		// What the user confirms may be what a warning is about.
+		printWarnings(s, unsaid(res.Warnings, warned))
+		warned = append(warned, res.Warnings...)
 		switch {
 		case s.agent:
 			return errors.New(msg(msgAgentNoConfirm))
@@ -77,9 +83,7 @@ func cmdApply(ctx context.Context, s *session, f *flags) error {
 	if res.PrunePostponed > 0 {
 		say(s.env.Stdout, "%s\n", msg(msgPrunePostponed, res.PrunePostponed))
 	}
-	for _, w := range res.Warnings {
-		say(s.env.Stderr, "warning: %s\n", w)
-	}
+	printWarnings(s, unsaid(res.Warnings, warned))
 	if f.dryRun {
 		return nil
 	}
@@ -107,10 +111,24 @@ func printChanges(s *session, changes []apply.Change) {
 	}
 }
 
+// unsaid returns the warnings that said does not hold.
+func unsaid(warnings, said []string) []string {
+	return slices.DeleteFunc(slices.Clone(warnings), func(w string) bool { return slices.Contains(said, w) })
+}
+
+func printWarnings(s *session, warnings []string) {
+	for _, w := range warnings {
+		say(s.env.Stderr, "warning: %s\n", w)
+	}
+}
+
 func printTable(s *session, t *apply.InstallTable) {
 	w := s.env.Stdout
 	for _, p := range t.Packages {
 		say(w, "%s %s %s (%s)\n", p.Change, p.Name, p.Version, p.Source)
+		if p.Commit != "" {
+			say(w, "  commit: %s\n", p.Commit)
+		}
 		if len(p.Permissions) > 0 {
 			say(w, "  permissions: %s\n", strings.Join(p.Permissions, ", "))
 		}
@@ -131,12 +149,13 @@ func cmdTrust(ctx context.Context, s *session, f *flags) error {
 		return usage("trust takes no arguments")
 	}
 	var res apply.TrustResult
-	if err := s.call(ctx, api.MethodTrust, nil, &res); err != nil {
+	if err := s.call(ctx, api.MethodTrust, api.TrustParams{Offline: f.offline}, &res); err != nil {
 		return err
 	}
 	if f.output != "" {
 		return s.print(res, f.output)
 	}
+	printWarnings(s, res.Warnings)
 	if res.Table != nil {
 		printTable(s, res.Table)
 	}

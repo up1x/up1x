@@ -70,8 +70,13 @@ type Package struct {
 	// Source is the item of packages that names the Package, as written.
 	Source  string `json:"source" yaml:"source"`
 	Version string `json:"version" yaml:"version"`
+	// Commit is the git commit of a Package that is not local.
+	Commit string `json:"commit,omitzero" yaml:"commit,omitempty"`
 	// Digest is the digest of the content of the Package.
 	Digest string `json:"digest" yaml:"digest"`
+	// Binaries are the archives that hold the program of the plugin of a
+	// Package from git, sorted by name.
+	Binaries []packages.Binary `json:"binaries,omitzero" yaml:"binaries,omitempty"`
 	// OfficialSource marks a Package accepted through an official source of
 	// the user configuration.
 	OfficialSource bool `json:"officialSource,omitzero" yaml:"officialSource,omitempty"`
@@ -129,7 +134,9 @@ func Compute(cat *catalog.Catalog, pkgs []*packages.Package, set *policy.Set) *L
 			Name:           p.Name(),
 			Source:         p.Source.Item,
 			Version:        p.Version.String(),
+			Commit:         p.Commit,
 			Digest:         p.Digest,
+			Binaries:       p.Binaries,
 			OfficialSource: cat.OfficialSource(p),
 			Definitions:    defs[p],
 			Proposals:      proposals[p.Name()],
@@ -137,6 +144,17 @@ func Compute(cat *catalog.Catalog, pkgs []*packages.Package, set *policy.Set) *L
 	}
 	l.sort()
 	return l
+}
+
+// Pins returns what l records of each Package from git, by its source.
+func (l *Lock) Pins() map[string]packages.Pin {
+	pins := map[string]packages.Pin{}
+	for _, p := range l.Packages {
+		if p.Commit != "" {
+			pins[p.Source] = packages.Pin{Version: p.Version, Commit: p.Commit, Digest: p.Digest, Binaries: p.Binaries}
+		}
+	}
+	return pins
 }
 
 // sort puts the Interfaces, the Packages and their Definitions in name
@@ -198,7 +216,8 @@ func Read(root *os.Root) (*Lock, error) {
 
 // duplicates returns a problem for each Package of l, read from d, whose
 // name an earlier Package has, and for each Definition whose name an
-// earlier Definition of the same Package has. A lock lists each once.
+// earlier Definition of the same Package has, and the same for its archives.
+// A lock lists each once.
 func duplicates(d *yamlval.Document, l *Lock) yamlval.Errors {
 	var errs yamlval.Errors
 	pkgs := map[string]bool{}
@@ -213,6 +232,13 @@ func duplicates(d *yamlval.Document, l *Lock) yamlval.Errors {
 				errs.Add(d.Position(fmt.Sprintf("/packages/%d/definitions/%d/name", i, j)), fmt.Sprintf("Definition %s of Package %s is listed twice in %s; write the lock again with up1x", def.Name, p.Name, File))
 			}
 			defs[def.Name] = true
+		}
+		binaries := map[string]bool{}
+		for j, b := range p.Binaries {
+			if binaries[b.Name] {
+				errs.Add(d.Position(fmt.Sprintf("/packages/%d/binaries/%d/name", i, j)), fmt.Sprintf("archive %s of Package %s is listed twice in %s; write the lock again with up1x", b.Name, p.Name, File))
+			}
+			binaries[b.Name] = true
 		}
 	}
 	return errs

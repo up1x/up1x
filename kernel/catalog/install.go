@@ -112,7 +112,7 @@ func (in *installer) pkg(p *packages.Package) bool {
 		if k == nil {
 			continue
 		}
-		if added && strings.HasSuffix(k.Group, "."+kinds.Group) {
+		if added && p.Source.Kind == packages.Local && strings.HasSuffix(k.Group, "."+kinds.Group) {
 			official = true
 		}
 		if k.Spec.Owner.Plugin == name && !k.Abstract() {
@@ -198,7 +198,7 @@ func (in *installer) group(p *packages.Package, m *manifest.Manifest) bool {
 	case in.c.builtIn[group]:
 		in.errs.Add(at, fmt.Sprintf("group %s is that of an Interface the kernel brings to every Project; a Package implements it, never declares it", group))
 		return false
-	case strings.HasSuffix(group, "."+kinds.Group) && !in.cfg.OfficialSource(p.Dir):
+	case strings.HasSuffix(group, "."+kinds.Group) && !p.Source.FromUp1x() && (p.Source.Kind != packages.Local || !in.cfg.OfficialSource(p.Dir)):
 		in.errs.Add(at, fmt.Sprintf("group %s is reserved for the official Packages of up1x; to develop one from a working copy of up1x, list the working copy under dev.officialSources in the user configuration", group))
 		return false
 	}

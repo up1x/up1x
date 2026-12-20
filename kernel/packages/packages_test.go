@@ -73,7 +73,7 @@ func load(t *testing.T, dir, root string) ([]*packages.Package, error) {
 	if err != nil {
 		t.Fatalf("load the workspace: %v", err)
 	}
-	return packages.Load(t.Context(), &files.Project, dir, root)
+	return packages.Load(t.Context(), &files.Project, dir, root, packages.Options{})
 }
 
 func mustLoad(t *testing.T, dir, root string) []*packages.Package {
@@ -503,17 +503,6 @@ func TestSymbolicLinksStayInsideThePackage(t *testing.T) {
 	wantError(t, err, "../pkgs/exec/defs/other.yaml", "cannot read the file")
 }
 
-func TestOtherSourcesAreNotSupportedYet(t *testing.T) {
-	t.Parallel()
-	for _, item := range []string{"runtime@^0.1.0-alpha.1", "github.com/acme/webapp@^1.2", "git+https://gitlab.com/x/y.git@main"} {
-		files := repo()
-		files["ws/up1x.yaml"] = workspaceFile(`"` + item + `"`)
-		top := tree(t, files)
-		_, err := load(t, filepath.Join(top, "ws"), top)
-		wantError(t, err, "up1x.yaml", "not supported yet")
-	}
-}
-
 func TestParseSource(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -539,9 +528,38 @@ func TestParseSource(t *testing.T) {
 		{"runtime@", 0, "<source>@<version>"},
 		{"Runtime@^1", 0, "lowercase"},
 		{"runtime@^^1", 0, "runtime@^^1"},
+		{"git+ssh://git@example.com/x/y.git@main", packages.Git, ""},
+		{"git+file:///srv/y@feature/x", packages.Git, ""},
+		{"github.com/acme/webapp@main", 0, "git+https://<host>/<path>@<branch>"},
+		{"github.com/acme/webapp@v1.2", 0, "such as v1.2.3"},
+		{"github.com/up1x/../evil@^1", 0, "not a clean path"},
+		{"github.com/up1x/%2e%2e/evil@^1", 0, "not a clean path"},
+		{"github.com/acme/webapp//../x@^1", 0, "not a clean path"},
+		{"github.com/acme/webapp//a//b@^1", 0, "not a clean path"},
+		{"-oProxyCommand=x/y@^1", 0, "not the name of a host"},
+		{"--upload-pack=x/y@^1", 0, "not the name of a host"},
+		{"git+ssh://-oProxyCommand=x/y@main", 0, "not the name of a host"},
+		{"git+ssh://-oProxyCommand=x@host/y@main", 0, "not valid"},
+		{"git+ext::sh -c touch% /tmp/x@main", 0, "https, ssh or file"},
+		{"git+http://example.com/y@main", 0, "https, ssh or file"},
+		{"git+--upload-pack=x@main", 0, "https, ssh or file"},
+		{"git+https://me:s3cret@example.com/y@main", 0, "holds no password"},
+		{"git+https://me:s3cret@example.com/y", 0, "holds no password"},
+		{"git+ssh://:s3cret@example.com/y@main", 0, "holds no password"},
+		{"git+http://me:s3cr et@example.com/y@main", 0, "holds no password"},
+		{"me:s3cret@github.com/acme/y@^1", 0, "holds no password"},
+		{"me:s3cret/more@github.com", 0, "holds no password"},
+		{"git+https://example.com:8443/y@main", packages.Git, ""},
+		{"example.com:8443/y@^1", packages.Git, ""},
+		{"git+https://example.com/y//sub@main", 0, "only named in the form"},
+		{"git+https://example.com/y?x=1@main", 0, "no ? and no #"},
+		{"git+https://example.com/y@^1.2", 0, "not the name of a branch or tag"},
 	}
 	for _, tt := range tests {
 		src, err := packages.ParseSource(tt.item)
+		if err != nil && strings.Contains(err.Error(), "s3cr") {
+			t.Errorf("ParseSource(%q) error = %v, which repeats the password", tt.item, err)
+		}
 		switch {
 		case tt.msg == "" && (err != nil || src.Kind != tt.kind || src.Item != tt.item):
 			t.Errorf("ParseSource(%q) = %+v, %v; want kind %d", tt.item, src, err, tt.kind)

@@ -67,8 +67,8 @@ English text. While `dev.officialSources` is set, every command warns
 
 | Command | Does |
 | --- | --- |
-| `up1x trust` | Prints the install table, writes `up1x.lock`, and records the trust. An agent cannot. |
-| `up1x apply [--dry-run] [--save-only] [--prune=false] [--retry-prune] [--layer <l> \| --no-layer] [--locked] [--force]` | `api/applyWorkspace`. `UP1X_LAYER` stands for `--layer`; `--layer` is given at most once. |
+| `up1x trust [--offline]` | Prints the install table, writes `up1x.lock`, and records the trust. An agent cannot. |
+| `up1x apply [--dry-run] [--save-only] [--prune=false] [--retry-prune] [--layer <l> \| --no-layer] [--locked] [--offline] [--force]` | `api/applyWorkspace`. `--offline` fetches no Package ([`package.md`](package.md#fetching)). `UP1X_LAYER` stands for `--layer`; `--layer` is given at most once. |
 | `up1x get <kind>[/<name>] [-o json\|yaml]` | `api/get` or `api/list`. |
 | `up1x delete <kind>/<name> [--dry-run]` | `api/delete`. |
 | `up1x adopt <kind>/<name>... [--from-scope <fencingScope>] [--no-sudo-cache]` | `api/adopt` ([`runs.md`](runs.md#adopting)): one Run of the adopt per object, each waited for. `--from-scope` without objects adopts every object whose kind has an adopt, and prints each object it skips. |
