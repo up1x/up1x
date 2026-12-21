@@ -50,6 +50,7 @@ func cmdDoctor(ctx context.Context, s *session, f *flags) error {
 			ok("store %s", s.loc.Dir)
 		}
 	}
+	orphanWarnings(s, warn)
 	if path, found, err := secret.StatKeyFile(s.loc.Dir); err != nil {
 		warn("%v; values of Secrets cannot be opened until it is fixed", err)
 	} else if found {
@@ -73,6 +74,8 @@ func cmdDoctor(ctx context.Context, s *session, f *flags) error {
 		st := c.Status
 		var tp daemon.ToolProblems
 		toolErr := c.Call(ctx, daemon.MethodToolProblems, nil, &tp)
+		var sp daemon.SecretProblems
+		secretErr := c.Call(ctx, daemon.MethodSecretProblems, nil, &sp)
 		_ = c.Close()
 		ok("kernel %s runs (pid %d)", st.Version, st.PID)
 		statusWarnings(s, st, warn)
@@ -82,6 +85,7 @@ func cmdDoctor(ctx context.Context, s *session, f *flags) error {
 		for _, m := range tp.Problems {
 			warn("%s", sudoers.Printable(m))
 		}
+		secretWarnings(sp, secretErr, warn)
 	}
 	for _, w := range caretZero(s.entry) {
 		warn("%s", w)
@@ -112,6 +116,21 @@ func statusWarnings(s *session, st daemon.Status, warn func(string, ...any)) {
 	if len(st.ShortSecrets) > 0 {
 		warn("these values of Secrets are shorter than %d characters, so they are masked only where a whole string or line is the value: %s",
 			secret.MinMaskLength, strings.Join(st.ShortSecrets, ", "))
+	}
+}
+
+// secretWarnings warns of the Secrets without a value and of a key of the
+// store in no backup.
+func secretWarnings(sp daemon.SecretProblems, err error, warn func(string, ...any)) {
+	if err != nil {
+		warn("the Secrets could not be checked: %v", err)
+		return
+	}
+	if len(sp.Missing) > 0 {
+		warn("these keys of Secrets have no value; write them with up1x secret set: %s", strings.Join(sp.Missing, ", "))
+	}
+	if sp.KeyNotBackedUp {
+		warn("the key of the store is in no backup; without it the values of Secrets are lost with the store: run up1x store backup --with-key")
 	}
 }
 
@@ -157,4 +176,31 @@ func caretZero(e workspace.Entry) []string {
 		}
 	}
 	return out
+}
+
+// orphanWarnings tells of the stores whose workspace no longer has their
+// id, from their summaries: as a warning when that workspace is this one,
+// as after git clean, and as a note otherwise.
+func orphanWarnings(s *session, warn func(string, ...any)) {
+	stores, err := storeloc.Stores()
+	if err != nil {
+		warn("the stores could not be listed: %v", err)
+		return
+	}
+	for _, st := range stores {
+		if st.ID == s.loc.ID {
+			continue
+		}
+		orphan, err := st.Orphaned()
+		switch {
+		case err != nil || !orphan:
+		case st.Workspace == s.loc.Workspace:
+			// As after git clean: this workspace most likely wants it back.
+			warn("%s", msg(msgOrphanStore, st.Dir, st.Workspace, st.ID))
+		default:
+			// A workspace removed on purpose leaves its store; that is no
+			// fault of this one.
+			say(s.env.Stdout, "note: %s\n", msg(msgOtherOrphanStore, st.Dir, st.Workspace, st.ID, st.Dir))
+		}
+	}
 }

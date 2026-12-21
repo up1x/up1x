@@ -28,6 +28,23 @@ const (
 	msgInputPrompt      = "InputPrompt"
 	msgChoicePrompt     = "ChoicePrompt"
 	msgAdoptSkipped     = "AdoptSkipped"
+
+	msgBackupWritten       = "BackupWritten"
+	msgBackupWithoutKey    = "BackupWithoutKey"
+	msgPassphrasePrompt    = "PassphrasePrompt"
+	msgPassphraseAgain     = "PassphraseAgain"
+	msgRestoreNeedsConfirm = "RestoreNeedsConfirmation"
+	msgRestoreQuestion     = "RestoreQuestion"
+	msgRestored            = "Restored"
+	msgRestoredWithoutKey  = "RestoredWithoutKey"
+	msgRestoredFork        = "RestoredFork"
+	msgRelinked            = "Relinked"
+	msgForked              = "Forked"
+	msgForkedNoScope       = "ForkedWithoutScope"
+	msgOrphanStore         = "OrphanStore"
+	msgOtherOrphanStore    = "OtherOrphanStore"
+	msgAgentCannotLink     = "AgentCannotLinkStore"
+	msgNoWorkspaces        = "NoWorkspaces"
 )
 
 var messages = map[string]string{ //nolint:gosec // texts of messages, not credentials
@@ -53,7 +70,24 @@ var messages = map[string]string{ //nolint:gosec // texts of messages, not crede
 	msgPrunePostponed:   "prune postponed: %d objects",
 	msgSecretPrompt:     "Value of %s key %s: ",
 	msgSecretSet:        "%s key %s set",
-	msgSecretKeyFile:    "the key of the store is in the file %s, as the keyring of the system could not hold it; whoever reads that file can open the values of Secrets",
+	msgBackupWritten:    "wrote the backup %s",
+	msgBackupWithoutKey: "the backup holds no key: the values of Secrets and sensitive blobs in it cannot be opened; back up with --with-key to keep them",
+	msgPassphrasePrompt: "Passphrase of the key: ",
+	msgPassphraseAgain:  "The passphrase again: ",
+	msgRestoreNeedsConfirm: "restoring moves the store here, with its fencing scope, so the store backed up must no longer be used; " +
+		"run up1x store restore in a terminal to confirm, or restore with --fork for a store of its own",
+	msgRestoreQuestion:    "The store backed up will no longer be used, and this workspace takes over what it manages. Restore? [y/N] ",
+	msgRestored:           "restored %s with fencing scope %s: %d Runs became Stale, %d Unknown",
+	msgRestoredWithoutKey: "the backup holds no key, so the values of Secrets did not come with it; write them again with up1x secret set",
+	msgRestoredFork:       "the store has a fencing scope of its own; take over the resources of the store backed up with: up1x adopt --from-scope %s",
+	msgRelinked:           "the workspace %s now uses the store %s",
+	msgForked:             "the workspace %s has the new id %s and a new, empty store; apply to fill it, write the values of Secrets again, and take over the resources of the store it was copied from with: up1x adopt --from-scope %s",
+	msgForkedNoScope:      "the workspace %s has the new id %s and a new, empty store; apply to fill it, write the values of Secrets again, and take over the resources of the store it was copied from with up1x adopt --from-scope and its fencing scope",
+	msgOrphanStore:        "the store %s was last used by this workspace, at %s, before it lost its id; run up1x store relink %s to use it again",
+	msgOtherOrphanStore:   "the store %s was last used by the workspace %s, which no longer has its id; run up1x store relink %s there to use it again, or remove the folder %s to forget it",
+	msgAgentCannotLink:    "an agent cannot relink or fork the store of a workspace; ask its owner",
+	msgNoWorkspaces:       "no workspace has a store with a summary yet",
+	msgSecretKeyFile:      "the key of the store is in the file %s, as the keyring of the system could not hold it; whoever reads that file can open the values of Secrets",
 }
 
 // msg returns the text of the message id with args.

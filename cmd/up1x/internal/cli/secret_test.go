@@ -103,7 +103,8 @@ func TestSecretSetTakesNoValueAsAnArgument(t *testing.T) {
 
 func TestDoctorWarnsOfAKeyFile(t *testing.T) {
 	w := secrets(t)
-	if r := w.must("doctor"); strings.Contains(r.stdout, "key of the store") {
+	// The Secrets have no value yet, which doctor warns of too.
+	if r := w.up1x(opts{}, "doctor"); strings.Contains(r.stdout, "key of the store") {
 		t.Errorf("doctor before any key = %q, want no warning of a key file", r.stdout)
 	}
 	// The kernel of these tests has no keyring, so the key goes to a file.

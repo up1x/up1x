@@ -54,6 +54,13 @@ func (k *keyring) Set(service, account, s string) error {
 	return nil
 }
 
+func (k *keyring) Delete(service, account string) error {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	delete(k.items, service+"\x00"+account)
+	return nil
+}
+
 func (k *keyring) clear() {
 	k.mu.Lock()
 	defer k.mu.Unlock()

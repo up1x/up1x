@@ -110,6 +110,7 @@ list. The watch ends when the connection does.
 | `api/answer` | `input`, `value` or `reject`, `resourceVersion` | the Input |
 | `api/cancel` | `run` | the Run |
 | `api/setSecretValue` | `name`, `namespace`, `key`, `value` | `secret` and `key`, never the value |
+| `api/backup` | `path`, `passphrase` | `path`, and `withKey` when the backup holds the key ([`store.md`](store.md#backup-and-restore)) |
 
 `api/apply` writes as `fieldManager`, or as the surface of the caller
 when it is empty. `up1x.yaml`, `composition`, `kernel` and `package/<name>` are kept
@@ -129,6 +130,12 @@ cannot be read fails it with `-32603`, reason `SecretKeyUnavailable`. A
 Secret that the kernel keeps for a sensitive value of another object
 ([`secrets.md`](secrets.md)) takes no value from it: `-32010`, reason
 `SecretKeptByKernel`.
+
+`api/backup` writes a copy of the store to `path`, an absolute path where
+no file is yet; otherwise `-32602`. With `passphrase`, the key of the store
+goes in it, sealed with the passphrase, which is never kept. An agent is
+refused with `-32010`, reason `AgentCannotBackUp`: the kernel writes the
+file where the caller says.
 
 `api/run` with `retryOf` retries that Run ([`runs.md`](runs.md#retrying-a-run))
 and takes none of `target`, `action`, `inputs`, `args`, `dryRun` and

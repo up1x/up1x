@@ -89,3 +89,50 @@ When the kernel opens the store of a workspace at another path:
   `cp -r`. The kernel does not start. The message names
   `up1x store relink`, which moves the store to this workspace, and
   `up1x store fork`, which gives this workspace a new store.
+
+`up1x store relink <id>` makes the store folder `<id>` in the state
+folder the environment gives the store of this workspace: after
+`git clean` removed the id, or to move a store to a copy. The store must
+exist and no kernel may hold it, nor the store this workspace points at
+until then; the store records the real path of this workspace, then
+`store-path` and `workspace-id` are written. The summary of the store
+the workspace leaves, such as one a command made after `git clean`, is
+removed, so that store is no longer listed. The workspace
+the store was moved from is then a copy, and its kernel does not start.
+
+`up1x store fork` gives this workspace a new id and a new, empty store
+folder, as a fresh clone gets, and leaves the store it had to the
+workspace it was copied from. A kernel that runs on that store for this
+workspace, as its summary says, refuses the fork; one that runs on it for
+the original does not. The new store has a fencing scope of its own
+([`store.md`](store.md#leases)): the spec comes from the files with the
+next apply, the values of Secrets are written again, and the resources of
+the original are taken over with `up1x adopt --from-scope`, whose scope
+the command prints when the summary of the original store gives it.
+
+## Summaries and stores left behind
+
+While it runs, the kernel keeps the file `summary.json` in the store
+folder, mode 0600, written again within a second of each change of the
+store and when the kernel starts:
+
+| Field | Value |
+| --- | --- |
+| `workspace` | The real path of the workspace |
+| `project` | The name of the Project, left out when nothing is installed |
+| `scope` | The fencing scope of the store |
+| `lastActive` | When the kernel saw the store change, or started, in RFC 3339 |
+| `pendingInputs` | How many Inputs are `Pending` |
+| `activeRuns` | How many Runs have not ended |
+
+`up1x workspace list` reads only these files, of every store folder in the
+state folder the environment gives; it opens no store and starts no
+kernel. A store whose kernel has not run since it was created, or since
+an up1x without summaries, is not listed.
+
+A store whose summary names a workspace that no longer exists, or no
+longer has the id of the store, as after `git clean`, is left behind.
+`up1x doctor` warns of one left behind by its own workspace, with the
+`up1x store relink` that links it again, and notes the others, with the
+path their workspace last had and the folder to remove to forget them. A
+summary whose `workspace` is not an absolute path is not read.

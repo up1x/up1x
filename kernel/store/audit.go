@@ -70,6 +70,21 @@ type AuditEntry struct {
 	// asked for, granted or refused, with where the reference to it was
 	// found. It never holds the value.
 	SecretResolve *AuditSecretResolve `json:"secretResolve,omitzero"`
+
+	// Restore records that the store was restored from a backup.
+	Restore *AuditRestore `json:"restore,omitzero"`
+}
+
+// AuditRestore records that the store was restored from a backup.
+type AuditRestore struct {
+	// From is the fencing scope of the store backed up, and Scope that of
+	// the store restored: the same unless Fork.
+	From  string `json:"from"`
+	Scope string `json:"scope"`
+	// Fork is false for a restore that keeps the fencing scope, which the
+	// person who restored it confirmed: the store backed up is no longer
+	// used.
+	Fork bool `json:"fork,omitzero"`
 }
 
 // AuditTarget is the object a Run acts on.
@@ -145,6 +160,9 @@ func (t *Tx) AppendAudit(ctx context.Context, e AuditEntry) (AuditEntry, error) 
 	if e.SecretValue != nil {
 		return t.appendSecretValueAudit(ctx, e)
 	}
+	if e.Restore != nil {
+		return t.appendRestoreAudit(ctx, e)
+	}
 	if !ids.Valid(e.Run) {
 		return AuditEntry{}, fmt.Errorf("append audit entry: run %q is not a Run name: %w", e.Run, ErrInvalid)
 	}
@@ -154,22 +172,12 @@ func (t *Tx) AppendAudit(ctx context.Context, e AuditEntry) (AuditEntry, error) 
 			"append audit entry of run %s: principal, createdBy, surface, target and action are all needed: %w",
 			e.Run, ErrInvalid)
 	}
-	seq, err := t.next(ctx, counterAudit)
-	if err != nil {
-		return AuditEntry{}, fmt.Errorf("append audit entry of run %s: %w", e.Run, err)
-	}
-	e.Seq, e.At = seq, t.now.UTC()
 	e.Traits = e.Traits.Complete()
-	record, err := encodeJSON(e)
+	stored, err := t.insertAudit(ctx, e, e.Traits.Privilege == kinds.PrivilegeRoot)
 	if err != nil {
 		return AuditEntry{}, fmt.Errorf("append audit entry of run %s: %w", e.Run, err)
 	}
-	if _, err := t.tx.ExecContext(ctx,
-		`INSERT INTO audit (seq, at, privileged, record) VALUES (?, ?, ?, ?)`,
-		seq, t.now.UnixNano(), e.Traits.Privilege == kinds.PrivilegeRoot, record); err != nil {
-		return AuditEntry{}, fmt.Errorf("append audit entry of run %s: %w", e.Run, err)
-	}
-	return e, nil
+	return stored, nil
 }
 
 // appendSecretValueAudit adds e, the entry of a value written to a
@@ -182,19 +190,41 @@ func (t *Tx) appendSecretValueAudit(ctx context.Context, e AuditEntry) (AuditEnt
 		e.Target.APIVersion != kinds.APIVersion || e.Target.Kind != kinds.Secret || e.Target.Name == "" {
 		return AuditEntry{}, fmt.Errorf("append audit entry of a secret value: principal, surface, Secret and key are all needed: %w", ErrInvalid)
 	}
-	seq, err := t.next(ctx, counterAudit)
+	e, err := t.insertAudit(ctx, e, false)
 	if err != nil {
 		return AuditEntry{}, fmt.Errorf("append audit entry of a secret value: %w", err)
+	}
+	return e, nil
+}
+
+// appendRestoreAudit adds e, the entry of a restore of the store, to the
+// audit log. Such an entry is never privileged.
+func (t *Tx) appendRestoreAudit(ctx context.Context, e AuditEntry) (AuditEntry, error) {
+	if e.Run != "" || e.Action != "" || e.Principal == "" || e.Surface == "" {
+		return AuditEntry{}, fmt.Errorf("append audit entry of a restore: principal and surface are needed, and no Run: %w", ErrInvalid)
+	}
+	e, err := t.insertAudit(ctx, e, false)
+	if err != nil {
+		return AuditEntry{}, fmt.Errorf("append audit entry of a restore: %w", err)
+	}
+	return e, nil
+}
+
+// insertAudit numbers e, times it and adds it to the audit log.
+func (t *Tx) insertAudit(ctx context.Context, e AuditEntry, privileged bool) (AuditEntry, error) {
+	seq, err := t.next(ctx, counterAudit)
+	if err != nil {
+		return AuditEntry{}, err
 	}
 	e.Seq, e.At = seq, t.now.UTC()
 	record, err := encodeJSON(e)
 	if err != nil {
-		return AuditEntry{}, fmt.Errorf("append audit entry of a secret value: %w", err)
+		return AuditEntry{}, err
 	}
 	if _, err := t.tx.ExecContext(ctx,
-		`INSERT INTO audit (seq, at, privileged, record) VALUES (?, ?, 0, ?)`,
-		seq, t.now.UnixNano(), record); err != nil {
-		return AuditEntry{}, fmt.Errorf("append audit entry of a secret value: %w", err)
+		`INSERT INTO audit (seq, at, privileged, record) VALUES (?, ?, ?, ?)`,
+		seq, t.now.UnixNano(), privileged, record); err != nil {
+		return AuditEntry{}, err
 	}
 	return e, nil
 }

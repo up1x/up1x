@@ -135,3 +135,63 @@ Entries are numbered in the order they are added and cannot be changed
 or replaced. An entry is kept for 90 days. The log is exported as JSON
 Lines, one entry per line, oldest first; an export of privileged entries
 holds only those of Runs whose traits ask for root.
+
+## Summary
+
+The kernel keeps a summary of its workspace in the store folder, for
+`up1x workspace list` and `up1x doctor`, which never open the store of
+another workspace. Its format is in
+[`workspace.md`](workspace.md#summaries-and-stores-left-behind).
+
+## Backup and restore
+
+`up1x store backup <file>` asks the kernel (`api/backup`) for a copy of the
+store as it stands at one point in time, made with SQLite `VACUUM INTO`
+while Runs go on. The file is new, has mode 0600, and is itself a store:
+objects, revisions, changes, Runs, logs, blobs (the content of
+`up1x-file` and `up1x-dir`), the audit log and the event log. It is a
+private copy of the workspace, not something to share.
+
+Without `--with-key` the values of Secrets and the sensitive blobs in the
+backup stay sealed with a key it does not hold. With `--with-key` the meta
+entry `backupKey` holds the key of the store sealed with a passphrase, as
+the JSON object
+
+| Field | Value |
+| --- | --- |
+| `v` | `1`: the key is sealed under the 32 bytes that scrypt with N=32768, r=8 and p=1 derives from the passphrase and `salt`. A restore takes no other version, and no parameters from the file |
+| `salt` | 16 random bytes, in base64 |
+| `sealed` | the 32 byte key sealed with AES-256-GCM: a version byte `1`, the 12 byte nonce, then the ciphertext and its tag, in base64. The additional data is `up1x store key ` followed by the id of the store backed up |
+
+A backup with the key records, in the store, that its key was backed up;
+until then `up1x doctor` warns of a key in no backup.
+
+`up1x store restore <file>` restores a backup into a workspace without a
+store, before any kernel runs on it, holding the lock a kernel takes. A
+store folder that holds a database, its `-wal` or `-shm` file, or a key
+file is refused, and left as it is.
+It copies the file into the store folder and readies the copy there, so
+a restore that fails, as with a wrong passphrase, leaves no store:
+
+1. The store keeps the id of the store backed up, and with it the fencing
+   scope, unless `--fork` gives it a new one. Without `--fork` the person
+   confirms that the store backed up is no longer used, and the next
+   fencing token is above the time of the restore in Unix nanoseconds, so
+   no token the store backed up granted after the backup is granted again.
+2. The plugin processes the store backed up recorded are forgotten: they
+   are not this store's to stop.
+3. A backup with the key restores the values of Secrets and the sensitive
+   blobs, and the key goes to the keyring, or else to the key file, once
+   the store is in place. A
+   backup without it restores neither: the Secrets have no value until
+   they are written again.
+4. Runs that have not ended and whose action has an effect other than
+   `none` or `read` become Stale with the reason `Restored`, without an
+   invoke, when they are Pending or await an Input other than one about
+   an unknown outcome; a Run that was being invoked becomes Unknown and is
+   resolved as after a crash of the kernel ([`runs.md`](runs.md)). An
+   orchestrator that waits for its children stays as it is.
+5. The audit log records the restore: `restore` with `from`, the fencing
+   scope of the store backed up, `scope`, that of the store restored, and
+   `fork`; a restore without `fork` is one whose person confirmed that the
+   store backed up is no longer used.

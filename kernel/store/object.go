@@ -688,3 +688,31 @@ func parseContinue(token string) (object.Key, error) {
 	}
 	return object.Key{APIVersion: parts[0], Kind: parts[1], Namespace: parts[2], Name: parts[3]}, nil
 }
+
+// CountPhases returns how many objects of a kind there are for each value
+// of their status.phase, "" for those without one. It reads the phase in
+// SQLite, without decoding the objects.
+func (s *Store) CountPhases(ctx context.Context, apiVersion, kind string) (map[string]int, error) {
+	out := map[string]int{}
+	err := s.view(ctx, func(tx *sql.Tx) error {
+		rows, err := tx.QueryContext(ctx, `SELECT coalesce(json_extract(record, '$.object.status.phase'), ''), count(*)
+			FROM objects WHERE api_version = ? AND kind = ? GROUP BY 1`, apiVersion, kind)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			var phase string
+			var n int
+			if err := rows.Scan(&phase, &n); err != nil {
+				return err
+			}
+			out[phase] = n
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		return nil, fmt.Errorf("count %s: %w", kind, err)
+	}
+	return out, nil
+}

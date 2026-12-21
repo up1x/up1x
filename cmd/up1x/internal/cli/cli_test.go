@@ -62,7 +62,7 @@ func runTests(m *testing.M) int {
 	return m.Run()
 }
 
-const inputs = "{ type: object, properties: { do: { type: string }, input: { type: object }, token: { type: string, x-up1x-sensitive: true } } }"
+const inputs = "{ type: object, properties: { do: { type: string }, input: { type: object }, token: { type: string, x-up1x-sensitive: true }, file: { type: string }, succeedAt: { type: integer } } }"
 
 const argsInputs = "{ type: object, properties: { argv: { type: array, items: { type: string }, x-up1x-args: true } } }"
 
@@ -198,6 +198,8 @@ func (w *ws) up1x(o opts, args ...string) result {
 		Args: append([]string{args[0], "-C", w.dir}, args[1:]...), Stdin: strings.NewReader(o.stdin),
 		Stdout: &out, Stderr: &errOut, Environ: append(os.Environ(), o.env...),
 		Version: "1.0.0", Program: self, Terminal: func() bool { return o.terminal },
+		// A restore never reaches the keyring of the machine that runs the tests.
+		Keyring: secret.NoKeyring{},
 	}
 	if o.in != nil {
 		env.Stdin = o.in

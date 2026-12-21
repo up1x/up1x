@@ -169,11 +169,16 @@ func Run(ctx context.Context, env *Env) int {
 
 func run(ctx context.Context, env *Env) error {
 	if len(env.Args) == 0 {
-		return usage("usage: up1x <command> [flags]; commands: apply, get, delete, adopt, run, logs, approve, cancel, trust, lock, package, secret, kernel, doctor, mcp")
+		return usage("usage: up1x <command> [flags]; commands: apply, get, delete, adopt, run, logs, approve, cancel, trust, lock, package, secret, store, workspace, kernel, doctor, mcp")
 	}
 	cmd, args := env.Args[0], env.Args[1:]
 	if cmd == "kernel" {
 		return daemon.Command(ctx, args, env.Version, env.Keyring, env.Stdout, env.Stderr)
+	}
+	if cmd == "workspace" {
+		// The list reads the summaries in the state folder, and needs no
+		// workspace and no kernel.
+		return cmdWorkspace(env, args)
 	}
 	if cmd == "package" {
 		// The author of a Package needs no workspace and no kernel.
@@ -182,7 +187,7 @@ func run(ctx context.Context, env *Env) error {
 	commands := map[string]func(context.Context, *session, *flags) error{
 		"apply": cmdApply, "get": cmdGet, "delete": cmdDelete, "adopt": cmdAdopt, "run": cmdRun, "logs": cmdLogs,
 		"approve": cmdApprove, "cancel": cmdCancel, "trust": cmdTrust, "lock": cmdLock, "doctor": cmdDoctor,
-		"secret": cmdSecret, "mcp": cmdMCP,
+		"secret": cmdSecret, "mcp": cmdMCP, "store": cmdStore,
 	}
 	fn, ok := commands[cmd]
 	if !ok {
@@ -192,7 +197,10 @@ func run(ctx context.Context, env *Env) error {
 	if err != nil {
 		return err
 	}
-	s, err := open(env, f)
+	// relink and fork replace the pointers to the store, so they do not
+	// look for one first, which would make a new one.
+	relinking := cmd == "store" && len(f.args) > 0 && (f.args[0] == "relink" || f.args[0] == "fork")
+	s, err := open(env, f, !relinking)
 	if err != nil {
 		return err
 	}
@@ -218,7 +226,9 @@ type session struct {
 	client *daemon.Client
 }
 
-func open(env *Env, f *flags) (*session, error) {
+// open opens the session of the workspace, and finds its store when
+// locate is set.
+func open(env *Env, f *flags, locate bool) (*session, error) {
 	dir := f.dir
 	if dir == "" {
 		wd, err := os.Getwd()
@@ -244,11 +254,12 @@ func open(env *Env, f *flags) (*session, error) {
 	if err != nil {
 		return nil, usage("%v", err)
 	}
-	loc, err := storeloc.Find(e.Dir)
-	if err != nil {
-		return nil, err
+	s := &session{env: env, entry: e, cfg: cfg, markers: principal.Markers(env.Environ)}
+	if locate {
+		if s.loc, err = storeloc.Find(e.Dir); err != nil {
+			return nil, err
+		}
 	}
-	s := &session{env: env, entry: e, loc: loc, cfg: cfg, markers: principal.Markers(env.Environ)}
 	s.agent = len(s.markers) > 0
 	warnConfig(env, cfg)
 	return s, nil

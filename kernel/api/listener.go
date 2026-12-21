@@ -110,7 +110,7 @@ func (c *Conn) handle(ctx context.Context, method string, params jsontext.Value)
 	}
 	switch method {
 	case MethodGet, MethodList, MethodWatch, MethodApply, MethodApplyWorkspace, MethodUpdateLock, MethodTrust, MethodDelete, MethodAdopt,
-		MethodRun, MethodAnswer, MethodCancel, MethodDiscover, MethodSchema, MethodExplain, MethodSetSecretValue, MethodSudoRules:
+		MethodRun, MethodAnswer, MethodCancel, MethodDiscover, MethodSchema, MethodExplain, MethodSetSecretValue, MethodSudoRules, MethodBackup:
 		return c.server.Handle(ctx, *caller, method, params)
 	}
 	if c.extra != nil {

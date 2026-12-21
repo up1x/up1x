@@ -45,6 +45,9 @@ const (
 	// returns a ToolProblems. Only up1x doctor asks: a check may run
 	// programs.
 	MethodToolProblems = "kernel/toolProblems"
+	// MethodSecretProblems returns a SecretProblems. Only up1x doctor asks:
+	// it reads every Secret.
+	MethodSecretProblems = "kernel/secretProblems"
 	// MethodShutdown asks the kernel to stop once no Run is Running.
 	MethodShutdown = "kernel/shutdown"
 )
@@ -67,6 +70,16 @@ type Status struct {
 	Service bool `json:"service,omitzero"`
 	// NotReady are the objects whose condition Ready is False.
 	NotReady []NotReady `json:"notReady,omitzero"`
+}
+
+// SecretProblems is the result of MethodSecretProblems.
+type SecretProblems struct {
+	// Missing names the keys of Secrets kept in the store, as
+	// <secret>/<key>, that have no value.
+	Missing []string `json:"missing,omitzero"`
+	// KeyNotBackedUp is true when the store has a key that no backup
+	// holds.
+	KeyNotBackedUp bool `json:"keyNotBackedUp,omitzero"`
 }
 
 // ToolProblems is the result of MethodToolProblems.
@@ -125,6 +138,9 @@ type Kernel struct {
 	host      bool
 	installed atomic.Pointer[apply.Installed]
 	api       *api.Server
+	// summaryRV is the resource version of the store when the summary was
+	// last written; only watch touches it.
+	summaryRV int64
 
 	mu        sync.Mutex
 	notLoaded string
@@ -443,6 +459,10 @@ func (k *Kernel) hostEnv(ctx context.Context, allow []string) (plugin.HostEnv, e
 func (k *Kernel) watch(ctx context.Context) {
 	t := time.NewTicker(k.opts.Tick)
 	defer t.Stop()
+	k.summaryRV = -1
+	k.keepSummary(ctx)
+	// What changed in the last tick before the kernel stops is kept too.
+	defer k.keepSummary(context.WithoutCancel(ctx))
 	for {
 		select {
 		case <-ctx.Done():
@@ -451,6 +471,7 @@ func (k *Kernel) watch(ctx context.Context) {
 			return
 		case <-t.C:
 		}
+		k.keepSummary(ctx)
 		now := time.Now()
 		k.mu.Lock()
 		draining, clients := k.draining, k.clients
@@ -510,6 +531,8 @@ func (k *Kernel) handle(ctx context.Context, method string, _ jsontext.Value) (a
 		}, nil
 	case MethodToolProblems:
 		return k.toolProblems(ctx)
+	case MethodSecretProblems:
+		return k.secretProblems(ctx)
 	case MethodShutdown:
 		k.mu.Lock()
 		k.draining = true
@@ -518,6 +541,23 @@ func (k *Kernel) handle(ctx context.Context, method string, _ jsontext.Value) (a
 	default:
 		return nil, jsonrpc.NewError(jsonrpc.CodeMethodNotFound, "", "method "+method+" not found")
 	}
+}
+
+// secretProblems lists the keys of Secrets without a value, and whether
+// the store has a key that no backup holds.
+func (k *Kernel) secretProblems(ctx context.Context) (SecretProblems, error) {
+	var out SecretProblems
+	var err error
+	if out.Missing, err = k.secrets.Missing(ctx); err != nil {
+		return out, err
+	}
+	place, err := k.store.SecretKeyPlace(ctx)
+	if err != nil || place == "" {
+		return out, err
+	}
+	backedUp, err := k.store.KeyBackedUp(ctx)
+	out.KeyNotBackedUp = !backedUp
+	return out, err
 }
 
 // toolProblems checks the tools of the installed Packages.
@@ -634,4 +674,28 @@ func (k *Kernel) lookup(name string) (plugin.Spec, bool) {
 		}
 	}
 	return plugin.Spec{}, false
+}
+
+// keepSummary writes the summary of the workspace into the store folder
+// when the store has changed since it was last written, for up1x
+// workspace list.
+func (k *Kernel) keepSummary(ctx context.Context) {
+	rv, err := k.store.ResourceVersion(ctx)
+	if err != nil || rv == k.summaryRV {
+		return
+	}
+	// A failure is not tried again until the store changes, so it is
+	// logged once per change rather than every tick.
+	k.summaryRV = rv
+	sum := storeloc.Summary{Workspace: k.loc.Workspace, Scope: k.store.ID(), LastActive: time.Now().UTC()}
+	if in, err := k.current(); err == nil {
+		sum.Project = in.Project.Name
+	}
+	if sum.PendingInputs, sum.ActiveRuns, err = run.Active(ctx, k.store); err != nil {
+		k.opts.Logger.WarnContext(ctx, "the summary of the workspace could not be counted", "err", err)
+		return
+	}
+	if err := storeloc.WriteSummary(k.loc.Dir, sum); err != nil {
+		k.opts.Logger.WarnContext(ctx, "the summary of the workspace could not be written", "err", err)
+	}
 }

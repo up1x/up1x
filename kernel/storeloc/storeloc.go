@@ -79,13 +79,9 @@ func (l *Location) Database() string {
 // new, empty store folder. The meta folder and the store folder must belong
 // to the user who runs up1x and be closed to other users.
 func Find(dir string) (*Location, error) {
-	ws, err := filepath.EvalSymlinks(dir)
+	ws, err := realPath(dir)
 	if err != nil {
-		return nil, fmt.Errorf("find the store: %w", err)
-	}
-	ws, err = filepath.Abs(ws)
-	if err != nil {
-		return nil, fmt.Errorf("find the store: %w", err)
+		return nil, err
 	}
 	meta, err := openMeta(ws)
 	if err != nil {
@@ -142,15 +138,11 @@ func create(meta *os.Root, ws string) (*Location, error) {
 	if err := os.Mkdir(storeDir, 0o700); err != nil {
 		return nil, fmt.Errorf("create the store folder: %w", err)
 	}
-	// The path goes first: an id without a path would be completed from the
-	// environment of the next command.
-	if err := atomicfile.Write(meta, StorePathFile, []byte(storeDir+"\n"), 0o600); err != nil {
-		return nil, fmt.Errorf("write %s: %w", metaPath(ws, StorePathFile), err)
+	l := &Location{Workspace: ws, ID: id, Dir: storeDir}
+	if err := writePointers(meta, l); err != nil {
+		return nil, err
 	}
-	if err := atomicfile.Write(meta, IDFile, []byte(id+"\n"), 0o600); err != nil {
-		return nil, fmt.Errorf("write %s: %w", metaPath(ws, IDFile), err)
-	}
-	return &Location{Workspace: ws, ID: id, Dir: storeDir}, nil
+	return l, nil
 }
 
 // checkStorePath returns an error unless p is the absolute path of a store

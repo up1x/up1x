@@ -40,6 +40,9 @@ type flags struct {
 	// doctor
 	sudoers bool
 
+	// store
+	withKey, fork bool
+
 	// mcp
 	actionTools bool
 
@@ -123,6 +126,9 @@ var commandFlags = map[string]flagSpec{
 		bools:  map[string]func(*flags){"reject": func(f *flags) { f.reject = true }},
 		values: map[string]func(*flags, string) error{"apply": func(f *flags, v string) error { f.applyID = v; return nil }},
 	},
+	"store": {bools: map[string]func(*flags){
+		"with-key": func(f *flags) { f.withKey = true }, "fork": func(f *flags) { f.fork = true },
+	}},
 	"doctor": {bools: map[string]func(*flags){"sudoers": func(f *flags) { f.sudoers = true }}},
 	"mcp":    {bools: map[string]func(*flags){"action-tools": func(f *flags) { f.actionTools = true }}},
 	"logs":   {bools: map[string]func(*flags){"follow": func(f *flags) { f.follow = true }}},

@@ -143,3 +143,9 @@ func (s *Store) changesAfter(ctx context.Context, after int64) (batch []loggedCh
 	}
 	return batch, nil
 }
+
+// ResourceVersion returns the resource version of the last write of an
+// object in the store.
+func (s *Store) ResourceVersion(ctx context.Context) (int64, error) {
+	return s.watchStart(ctx, "")
+}

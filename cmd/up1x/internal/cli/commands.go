@@ -6,6 +6,7 @@ import (
 	"encoding/json/jsontext"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"slices"
 	"strings"
@@ -199,7 +200,12 @@ func printObjects(s *session, k *api.KindInfo, objs []object.Object) {
 		}
 		rows = append(rows, row)
 	}
-	widths := make([]int, len(head))
+	printRows(s.env.Stdout, rows)
+}
+
+// printRows writes rows as a table whose columns are aligned.
+func printRows(w io.Writer, rows [][]string) {
+	widths := make([]int, len(rows[0]))
 	for _, r := range rows {
 		for i, c := range r {
 			widths[i] = max(widths[i], len(c))
@@ -217,7 +223,7 @@ func printObjects(s *session, k *api.KindInfo, objs []object.Object) {
 				b.WriteString(c)
 			}
 		}
-		say(s.env.Stdout, "%s\n", b.String())
+		say(w, "%s\n", b.String())
 	}
 }
 

@@ -19,6 +19,9 @@ type Keyring interface {
 	Get(service, account string) (string, error)
 	// Set writes secret as the item named by service and account.
 	Set(service, account, secret string) error
+	// Delete removes the item named by service and account. It returns nil
+	// when there is no such item.
+	Delete(service, account string) error
 }
 
 var (
@@ -37,6 +40,9 @@ func (NoKeyring) Get(string, string) (string, error) { return "", ErrNoKeyring }
 
 // Set fails with ErrNoKeyring.
 func (NoKeyring) Set(string, string, string) error { return ErrNoKeyring }
+
+// Delete fails with ErrNoKeyring.
+func (NoKeyring) Delete(string, string) error { return ErrNoKeyring }
 
 // Places of the key of a store.
 const (

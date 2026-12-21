@@ -36,3 +36,11 @@ func (systemKeyring) Set(service, account, secret string) error {
 	}
 	return nil
 }
+
+func (systemKeyring) Delete(service, account string) error {
+	err := keyring.Delete(service, account)
+	if err != nil && !errors.Is(err, keyring.ErrNotFound) {
+		return fmt.Errorf("write the keyring: %w", err)
+	}
+	return nil
+}
