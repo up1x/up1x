@@ -118,6 +118,23 @@ func where(e *entry) string {
 	return "through the API"
 }
 
+// Target returns the kind that the Overlay named name targets and its target,
+// or false when the set has no such Overlay.
+func (s *Set) Target(name string) (*catalog.Kind, kinds.OverlayTarget, bool) {
+	for _, e := range s.overlays {
+		if e.name() == name {
+			return e.kind, e.spec.Target, true
+		}
+	}
+	return nil, kinds.OverlayTarget{}, false
+}
+
+// Targets reports whether the set has an Overlay named name that targets
+// obj, by its declared labels.
+func (s *Set) Targets(name string, obj object.Object) bool {
+	return slices.ContainsFunc(s.overlays, func(e *entry) bool { return e.name() == name && e.targets(obj) })
+}
+
 // Applied is an Overlay that patched an object, and what its patch writes.
 type Applied struct {
 	Name   string

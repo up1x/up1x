@@ -15,7 +15,7 @@ import (
 	"github.com/up1x/up1x/kernel/jsonrpc"
 	"github.com/up1x/up1x/kernel/kinds"
 	"github.com/up1x/up1x/kernel/object"
-	"github.com/up1x/up1x/kernel/principal"
+	"github.com/up1x/up1x/kernel/rbac"
 	"github.com/up1x/up1x/kernel/run"
 	"github.com/up1x/up1x/kernel/store"
 	"github.com/up1x/up1x/kernel/value"
@@ -117,7 +117,7 @@ const timeFormat = time.RFC3339Nano
 // logPage is the most entries api/get of logs returns at once.
 const logPage = 1000
 
-func (s *Server) get(ctx context.Context, p GetParams) (any, error) {
+func (s *Server) get(ctx context.Context, c Caller, p GetParams) (any, error) {
 	key, err := p.key()
 	if err != nil {
 		return nil, err
@@ -125,16 +125,22 @@ func (s *Server) get(ctx context.Context, p GetParams) (any, error) {
 	if p.Subresource == SubValue {
 		return nil, invalid("the value of a Secret can only be written, with %s", MethodSetSecretValue)
 	}
-	if p.Subresource == SubHistory {
-		return s.history(ctx, key, p.Revision)
-	}
 	var rec store.Record
 	var related []store.Record
 	err = s.Store.Tx(ctx, func(tx *store.Tx) error {
-		var err error
-		if rec, err = tx.Get(ctx, key); err != nil {
+		j, err := s.judge(ctx, tx, c)
+		if err != nil {
 			return err
 		}
+		rec, err = tx.Get(ctx, key)
+		if err := mayRead(ctx, tx, j, kinds.VerbGet, key, rec, err); err != nil {
+			return err
+		}
+		if err != nil && p.Subresource != SubHistory {
+			return err
+		}
+		// The target of a Run says who may read it, so the right on key is the
+		// right on its Runs, and that on a Run the right on its Inputs.
 		switch p.Subresource {
 		case SubRuns:
 			related, err = listAll(ctx, tx, store.ListOptions{
@@ -149,6 +155,8 @@ func (s *Server) get(ctx context.Context, p GetParams) (any, error) {
 				APIVersion: kinds.APIVersion, Kind: kinds.Input,
 				Labels: map[string]string{run.LabelRun: key.Name},
 			})
+		default:
+			return nil
 		}
 		return err
 	})
@@ -156,6 +164,8 @@ func (s *Server) get(ctx context.Context, p GetParams) (any, error) {
 		return nil, err
 	}
 	switch p.Subresource {
+	case SubHistory:
+		return s.history(ctx, key, p.Revision)
 	case "":
 		return rec.Object, nil
 	case SubStatus:
@@ -241,7 +251,7 @@ type List struct {
 	Continue        string          `json:"continue,omitzero"`
 }
 
-func (s *Server) list(ctx context.Context, p ListParams) (List, error) {
+func (s *Server) list(ctx context.Context, c Caller, p ListParams) (List, error) {
 	if p.APIVersion == "" || p.Kind == "" {
 		return List{}, invalid("apiVersion and kind are both needed")
 	}
@@ -258,10 +268,24 @@ func (s *Server) list(ctx context.Context, p ListParams) (List, error) {
 	}
 	var page store.Page
 	err = s.Store.Tx(ctx, func(tx *store.Tx) error {
-		var err error
+		j, err := s.judge(ctx, tx, c)
+		if err != nil {
+			return err
+		}
+		if j != nil {
+			if err := j.Could(rbac.Request{Verb: kinds.VerbList, Target: object.Key{APIVersion: p.APIVersion, Kind: p.Kind}}); err != nil {
+				return err
+			}
+		}
 		page, err = tx.List(ctx, store.ListOptions{
 			APIVersion: p.APIVersion, Kind: p.Kind, Labels: labels, Limit: p.Limit, Continue: p.Continue,
 		})
+		if err != nil {
+			return err
+		}
+		if j != nil {
+			page.Items, err = j.Listed(ctx, tx, page.Items)
+		}
 		return err
 	})
 	if err != nil {
@@ -376,34 +400,107 @@ func (s *Server) watch(ctx context.Context, caller Caller, p WatchParams) error 
 	if caller.Notify == nil {
 		return invalid("this connection cannot watch")
 	}
+	w := watcher{s: s, caller: caller}
+	if err := w.mayWatch(ctx, p); err != nil {
+		return err
+	}
 	for ch, err := range s.Store.Watch(ctx, p.ResourceVersion) {
 		if err != nil {
 			return err
 		}
+		w.changed(ch.Key)
 		if (p.APIVersion != "" && ch.Key.APIVersion != p.APIVersion) || (p.Kind != "" && ch.Key.Kind != p.Kind) {
 			continue
 		}
-		ev := WatchEvent{Type: string(ch.Type), ResourceVersion: ch.ResourceVersion, Key: ch.Key}
-		if ch.Type != store.Deleted {
-			err := s.Store.Tx(ctx, func(tx *store.Tx) error {
-				rec, err := tx.Get(ctx, ch.Key)
-				if err == nil && rec.Object.Metadata.UID == ch.UID {
-					ev.Object = &rec.Object
-				}
-				if errors.Is(err, store.ErrNotFound) {
-					return nil
-				}
-				return err
-			})
-			if err != nil {
-				return err
-			}
+		ev, err := w.event(ctx, ch)
+		if _, ok := errors.AsType[*rbac.Error](err); ok {
+			continue
+		}
+		if err != nil {
+			return err
 		}
 		if err := caller.Notify(ctx, MethodWatchEvent, ev); err != nil {
 			return err
 		}
 	}
 	return ctx.Err()
+}
+
+// watcher judges the changes that one api/watch sends.
+type watcher struct {
+	s      *Server
+	caller Caller
+	// judge is, on a server, by the Roles as they were when it was made, or
+	// nil when it has to be made, and in what was installed then.
+	judge *rbac.Judge
+	in    *apply.Installed
+}
+
+// changed notes the change of key. What a kernel kind holds, such as a
+// RoleBinding, may change who may see what; Runs and Inputs hold nothing of it.
+func (w *watcher) changed(key object.Key) {
+	if key.APIVersion == kinds.APIVersion && key.Kind != kinds.Run && key.Kind != kinds.Input {
+		w.judge = nil
+	}
+}
+
+// load returns the Judge of the caller, or nil on a local kernel. It keeps it
+// until changed drops it, or an apply of the workspace installs anew.
+func (w *watcher) load(ctx context.Context, tx *store.Tx) (*rbac.Judge, error) {
+	if !w.s.Serve {
+		return nil, nil //nolint:nilnil // nil is a local kernel.
+	}
+	in, _ := w.s.Installed()
+	if w.judge != nil && w.in == in {
+		return w.judge, nil
+	}
+	j, err := w.s.judge(ctx, tx, w.caller)
+	w.judge, w.in = j, in
+	return j, err
+}
+
+// mayWatch refuses, on a server, a watch of a kind of which the caller may
+// watch no object. A watch of every kind gives the changes that it may see.
+func (w *watcher) mayWatch(ctx context.Context, p WatchParams) error {
+	if !w.s.Serve || p.Kind == "" || p.APIVersion == "" {
+		return nil
+	}
+	return w.s.Store.Tx(ctx, func(tx *store.Tx) error {
+		j, err := w.load(ctx, tx)
+		if err != nil {
+			return err
+		}
+		return j.Could(rbac.Request{Verb: kinds.VerbWatch, Target: object.Key{APIVersion: p.APIVersion, Kind: p.Kind}})
+	})
+}
+
+// event returns the event of ch, or on a server an *rbac.Error for one that the
+// caller may not see. The object of a deletion is gone, so that no when is true
+// of it.
+func (w *watcher) event(ctx context.Context, ch store.Change) (WatchEvent, error) {
+	ev := WatchEvent{Type: string(ch.Type), ResourceVersion: ch.ResourceVersion, Key: ch.Key}
+	if ch.Type == store.Deleted && !w.s.Serve {
+		return ev, nil
+	}
+	err := w.s.Store.Tx(ctx, func(tx *store.Tx) error {
+		j, err := w.load(ctx, tx)
+		if err != nil {
+			return err
+		}
+		rec, err := tx.Get(ctx, ch.Key)
+		if err == nil && (ch.Type == store.Deleted || rec.Object.Metadata.UID != ch.UID) {
+			err = store.ErrNotFound
+		}
+		if err := mayRead(ctx, tx, j, kinds.VerbWatch, ch.Key, rec, err); err != nil {
+			return err
+		}
+		if errors.Is(err, store.ErrNotFound) {
+			return nil
+		}
+		ev.Object = &rec.Object
+		return err
+	})
+	return ev, err
 }
 
 // Discovery is the result of api/discover.
@@ -564,14 +661,14 @@ type CheckResult struct {
 	Findings []check.Finding `json:"findings"`
 }
 
-func (s *Server) check(ctx context.Context, p CheckParams) (CheckResult, error) {
+func (s *Server) check(ctx context.Context, c Caller, p CheckParams) (CheckResult, error) {
 	layer, err := layerOf(p.Layer, p.NoLayer)
 	if err != nil {
 		return CheckResult{}, err
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	found, err := s.Workspace.Check(ctx, apply.CheckRequest{Entry: p.Entry, Layer: layer, Owner: principal.User(s.Owner)})
+	found, err := s.Workspace.Check(ctx, apply.CheckRequest{Entry: p.Entry, Layer: layer, Owner: s.owner(c)})
 	if err != nil {
 		return CheckResult{}, err
 	}

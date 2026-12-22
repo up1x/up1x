@@ -249,8 +249,8 @@ func answerRequested(ctx context.Context, tx *store.Tx, in Input, req AnswerRequ
 	if s := StateOf(c.Status); s.Phase != kinds.PhaseAwaitingInput || s.Awaiting != AwaitingRequest {
 		return Input{}, errorf(CodeConflict, ReasonNotAnswerable, "run %s is %s and does not wait for input %s", in.Spec.RunRef, c.Status.Phase, name)
 	}
-	answer := kinds.Answer{By: req.By.String(), At: req.Now.UTC().Format(time.RFC3339Nano), Surface: string(req.Surface), SelfApproved: true}
-	c.answer = &store.AuditAnswer{Input: name, By: req.By.String(), Surface: string(req.Surface), SelfApproved: true}
+	answer := kinds.Answer{By: req.By.String(), At: req.Now.UTC().Format(time.RFC3339Nano), Surface: string(req.Surface), SelfApproved: req.selfApproved(c)}
+	c.answer = &store.AuditAnswer{Input: name, By: req.By.String(), Surface: string(req.Surface), SelfApproved: req.selfApproved(c)}
 	if req.Reject {
 		answer.Value = kinds.AnswerReject
 		in.Status.Answers = append(in.Status.Answers, answer)

@@ -315,6 +315,15 @@ func isNotReady(err error) bool {
 	return ok
 }
 
+// ActionName returns the action of k that name names, itself or as that of an
+// Interface, or name when none is.
+func ActionName(k *catalog.Kind, name string) string {
+	if own, _, err := resolveAction(k, name); err == nil {
+		return own
+	}
+	return name
+}
+
 // resolveAction returns the action of k that name names, and the action of
 // an Interface it implements when name is that of the Interface.
 func resolveAction(k *catalog.Kind, name string) (string, *kinds.RunImplements, error) {

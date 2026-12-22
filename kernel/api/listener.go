@@ -103,7 +103,7 @@ func (c *Conn) handle(ctx context.Context, method string, params jsontext.Value)
 	caller := c.caller
 	c.mu.Unlock()
 	if caller == nil {
-		if c.extra != nil {
+		if c.extra != nil && !c.server.Serve {
 			return c.extra.Handle(ctx, method, params)
 		}
 		return nil, jsonrpc.NewError(jsonrpc.CodeInvalidRequest, "HelloFirst", "call "+MethodHello+" first")
@@ -112,6 +112,11 @@ func (c *Conn) handle(ctx context.Context, method string, params jsontext.Value)
 	case MethodGet, MethodList, MethodWatch, MethodApply, MethodApplyWorkspace, MethodRevert, MethodUpdateLock, MethodTrust, MethodDelete, MethodAdopt,
 		MethodRun, MethodAnswer, MethodCancel, MethodDiscover, MethodSchema, MethodExplain, MethodFilesSchema, MethodExpand, MethodCheck, MethodSetSecretValue, MethodSudoRules, MethodBackup, MethodAudit:
 		return c.server.Handle(ctx, *caller, method, params)
+	}
+	// On a server the methods of the process, which know no caller, are for
+	// owners.
+	if err := c.server.mayCall(ctx, *caller, method); err != nil {
+		return nil, wireError(err)
 	}
 	if c.extra != nil {
 		return c.extra.Handle(ctx, method, params)

@@ -25,6 +25,7 @@ import (
 	"github.com/up1x/up1x/kernel/plugin"
 	"github.com/up1x/up1x/kernel/policy"
 	"github.com/up1x/up1x/kernel/principal"
+	"github.com/up1x/up1x/kernel/rbac"
 	"github.com/up1x/up1x/kernel/render"
 	"github.com/up1x/up1x/kernel/run"
 	"github.com/up1x/up1x/kernel/secret"
@@ -118,6 +119,8 @@ type execEnv struct {
 	stop     func()
 	// unloaded makes the Env say the workspace is not loaded.
 	unloaded atomic.Bool
+	// serve makes the Env judge rights, as the kernel of a server.
+	serve atomic.Bool
 	// upgraded, when set, is the catalog installed in place of that of ws.
 	upgraded atomic.Pointer[catalog.Catalog]
 	// version is the digest of the Package of the plugin machines.
@@ -236,7 +239,11 @@ func (e *execEnv) build() {
 		if err != nil {
 			return run.Env{}, err
 		}
-		return run.Env{Policies: set, Render: r.AsApplied().Render, Owner: "budi", Catalog: cat}, nil
+		env := run.Env{Policies: set, Render: r.AsApplied().Render, Owner: "budi", Catalog: cat}
+		if e.serve.Load() {
+			env.Rights, err = rbac.Load(ctx, tx, cat, expr.Options{})
+		}
+		return env, err
 	}
 	iv := run.NewInvoker(run.InvokerOptions{
 		Store: e.store, Catalog: ws.Catalog, Plugins: e.routes, Secrets: e.secrets, Now: e.clock.Now, Privilege: e.privilege, CancelGrace: e.cancelGrace, SourceRetry: e.sourceRetry,

@@ -15,17 +15,20 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/up1x/up1x/kernel/api"
 	"github.com/up1x/up1x/kernel/apply"
+	"github.com/up1x/up1x/kernel/expr"
 	"github.com/up1x/up1x/kernel/internal/kerneltest"
 	"github.com/up1x/up1x/kernel/jsonrpc"
 	"github.com/up1x/up1x/kernel/kinds"
 	"github.com/up1x/up1x/kernel/object"
 	"github.com/up1x/up1x/kernel/plugin"
 	"github.com/up1x/up1x/kernel/principal"
+	"github.com/up1x/up1x/kernel/rbac"
 	"github.com/up1x/up1x/kernel/render"
 	"github.com/up1x/up1x/kernel/run"
 	"github.com/up1x/up1x/kernel/secret"
@@ -89,6 +92,9 @@ type env struct {
 	// dir is the workspace folder.
 	dir string
 
+	// serve makes the Executor judge rights, as the kernel of a server.
+	serve atomic.Bool
+
 	mu        sync.Mutex
 	installed *apply.Installed
 }
@@ -151,7 +157,11 @@ func newEnv(t *testing.T) *env {
 			if err != nil {
 				return run.Env{}, err
 			}
-			return run.Env{Policies: in.Policies, Render: r.Render, Owner: e.owner, Catalog: in.Catalog}, nil
+			env := run.Env{Policies: in.Policies, Render: r.Render, Owner: e.owner, Catalog: in.Catalog}
+			if e.serve.Load() {
+				env.Rights, err = rbac.Load(ctx, tx, in.Catalog, expr.Options{})
+			}
+			return env, err
 		},
 		Settle: func(ctx context.Context, tx *store.Tx, c run.Created) ([]string, error) {
 			in, err := e.current()

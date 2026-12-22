@@ -169,6 +169,29 @@ func Render(t *testing.T, r *render.Renderer, in render.Input) (*render.Result, 
 	return p.Render(t.Context())
 }
 
+// Grant stores a Role of each of rules, a JSON object, and gives it to
+// subject, as an apply of the root files does.
+func Grant(t *testing.T, s *store.Store, subject string, rules ...string) {
+	t.Helper()
+	ctx := t.Context()
+	err := s.Tx(ctx, func(tx *store.Tx) error {
+		for kind, spec := range map[string]map[string]any{
+			kinds.Role:        Map(t, `{"rules": [`+strings.Join(rules, ",")+`]}`),
+			kinds.RoleBinding: {"role": "granted", "subjects": []any{subject}},
+		} {
+			if _, err := tx.Create(ctx, store.Record{Object: object.Object{
+				APIVersion: kinds.APIVersion, Kind: kind, Metadata: object.Meta{Name: "granted", Namespace: object.DefaultNamespace}, Spec: spec,
+			}}, nil); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
 // Store opens a new store in a temporary folder.
 func Store(t *testing.T, opts store.Options) *store.Store {
 	t.Helper()

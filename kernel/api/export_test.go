@@ -9,3 +9,6 @@ func SetPeer(uid int) (restore func()) {
 	peerUID = func(net.Conn) (int, error) { return uid, nil }
 	return func() { peerUID = old }
 }
+
+// Rights returns the methods that say who may call them on a server.
+func Rights() map[string]right { return rights }

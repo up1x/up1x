@@ -15,6 +15,7 @@ import (
 	"github.com/up1x/up1x/kernel/object"
 	"github.com/up1x/up1x/kernel/policy"
 	"github.com/up1x/up1x/kernel/principal"
+	"github.com/up1x/up1x/kernel/rbac"
 	"github.com/up1x/up1x/kernel/render"
 	"github.com/up1x/up1x/kernel/store"
 	"github.com/up1x/up1x/kernel/value"
@@ -217,7 +218,7 @@ func treeNodes(ctx context.Context, tx *store.Tx, env Env, parent policy.Subject
 			return nil, err
 		}
 		_, isCall := res.Kind.Composition().Actions[action]
-		n := policy.Node{Name: name, Subject: s, Context: c.result(), Inputs: c.inputs, HasInputs: isCall && !composedStep(res.Kind, action)}
+		n := policy.Node{Name: name, Subject: s, Context: c.result(), Inputs: c.inputs, HasInputs: isCall && !composedStep(res.Kind, action), Slot: c.child == nil}
 		if c.child != nil {
 			n.Pending = fromSiblings(res.Kind.Composition(), c.child.ID)
 		}
@@ -273,9 +274,37 @@ func (x *Executor) evaluateTree(ctx context.Context, tx *store.Tx, c Created, v 
 	if err != nil {
 		return policy.TreeDecision{}, nil, err
 	}
+	if d, denied, err := slotsDenied(v.env, nodes, req); err != nil || denied {
+		return d, nodes, err
+	}
 	all := append([]policy.Node{{Name: ".", Subject: top}}, nodes...)
 	d, err := v.env.Policies.EvaluateTree(all, req)
 	return d, nodes, err
+}
+
+// slotsDenied denies, on a server, a Run whose tree calls an object that
+// fills a slot when the origin principal may not run that action of it: the
+// object is not part of the Composition, whose own children come with the
+// right on it.
+func slotsDenied(env Env, nodes []policy.Node, req policy.Request) (policy.TreeDecision, bool, error) {
+	if env.Rights == nil {
+		return policy.TreeDecision{}, false, nil
+	}
+	j := env.Rights.For(req.Principal, req.Surface)
+	for _, n := range nodes {
+		if !n.Slot {
+			continue
+		}
+		obj := n.Subject.Object
+		err := j.May(rbac.Request{Verb: kinds.VerbRun, Target: obj.Key(), Action: n.Subject.Action, Object: &obj})
+		if e, ok := errors.AsType[*rbac.Error](err); ok {
+			return policy.TreeDecision{Denied: true, Node: n.Name, Message: e.Message}, true, nil
+		}
+		if err != nil {
+			return policy.TreeDecision{}, false, err
+		}
+	}
+	return policy.TreeDecision{}, false, nil
 }
 
 // Unjudged is a node of the tree of a Composition that a Policy cannot judge
@@ -345,7 +374,7 @@ func requestOf(c Created, env Env) (policy.Request, error) {
 		return policy.Request{}, fmt.Errorf("judge run %s: %w", c.Record.Object.Metadata.Name, err)
 	}
 	return policy.Request{
-		Principal: p, Surface: surface, Owner: env.Owner, DryRun: c.Spec.DryRun,
+		Principal: p, Surface: surface, Owner: env.owner(p), DryRun: c.Spec.DryRun,
 		Inputs: c.Spec.Inputs, Depth: c.Spec.Depth, CreatedBy: c.Spec.CreatedBy, OnBehalfOf: c.Spec.OnBehalfOf,
 	}, nil
 }

@@ -11,7 +11,8 @@ The kernel reads the user at the other end of the socket from the system:
 macOS. A connection of another user than the one the kernel runs as gets one
 error, code `-32010`, reason `PeerNotOwner`, with `id` null, and is
 closed; no method of it is read.
-Local mode serves one user; `up1x serve` serves many.
+Local mode serves one user; `up1x serve` serves many, and judges the rights of
+each ([`rbac.md`](rbac.md)).
 
 The first API call of a connection is `api/hello`:
 

@@ -95,6 +95,9 @@ type Node struct {
 	// them not known yet is marked as expr.Unknown marks it.
 	Inputs    map[string]any
 	HasInputs bool
+	// Slot reports a target that fills a slot: an object of its own rather
+	// than a child of the Composition.
+	Slot bool
 	// Pending are the JSON Pointers, within the effective spec of the
 	// target, of values known now that the Run gives again before it
 	// reaches the node: those a child reads from the outputs of the other

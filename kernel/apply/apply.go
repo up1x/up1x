@@ -40,6 +40,10 @@ type Applier struct {
 	// whether the objects of those kinds that an apply changes are valid,
 	// before anything is stored.
 	Validate ValidateFunc
+	// Serve is true on a server, which many users share: each request is
+	// judged by the rights that Roles give its principal. A local kernel
+	// judges none.
+	Serve bool
 }
 
 // Request is an apply: the whole intent of one field manager for the
@@ -89,6 +93,9 @@ type Request struct {
 	// alone renders no object but those of the request: a request with
 	// renderAll follows in the same transaction.
 	alone bool
+	// rights, when set, are what the request is judged by in place of those
+	// that the transaction sees now.
+	rights *rights
 	// invalid, when set, collects the stored objects that no longer fit
 	// their kinds, rather than fail at the first; the caller then refuses
 	// the apply.
@@ -152,6 +159,11 @@ var errDryRun = errors.New("dry run")
 // the objects to validate, and the apply is refused when they changed by
 // the time it stores them.
 func (a *Applier) Apply(ctx context.Context, req Request) (*Result, error) {
+	res, err := a.applyValid(ctx, req)
+	return res, a.hide(ctx, req, a.recordRefusal(ctx, err))
+}
+
+func (a *Applier) applyValid(ctx context.Context, req Request) (*Result, error) {
 	if a.Validate == nil {
 		return a.applyOnce(ctx, req, nil)
 	}
@@ -243,7 +255,7 @@ func (a *Applier) apply(ctx context.Context, tx *store.Tx, req Request) (*Result
 	if err != nil {
 		return nil, err
 	}
-	items, err := a.prepareAll(ctx, tx, req, now)
+	items, rs, err := a.prepareAll(ctx, tx, req, now)
 	if err != nil {
 		return nil, err
 	}
@@ -252,7 +264,7 @@ func (a *Applier) apply(ctx context.Context, tx *store.Tx, req Request) (*Result
 	res := &Result{Changes: make([]Change, len(items))}
 	changed := map[object.Key]bool{}
 	write := func(r *Renderer, i int) error {
-		ch, visible, err := a.store(ctx, tx, r, &items[i], author, now)
+		ch, visible, err := a.store(ctx, tx, r, rs, &items[i], author, now)
 		if err != nil {
 			return err
 		}
@@ -307,6 +319,9 @@ func (a *Applier) apply(ctx context.Context, tx *store.Tx, req Request) (*Result
 	}
 	if req.invalid.err() != nil {
 		return res, nil
+	}
+	if err := rs.check(ctx, tx, r, res.Changes, len(items)); err != nil {
+		return nil, err
 	}
 	if err := a.convergeChanges(ctx, tx, r, req, res, now); err != nil {
 		return nil, err
@@ -406,15 +421,21 @@ func (a *Applier) check(obj object.Object, m string) error {
 
 // prepareAll prepares the objects that req sends, then those it only
 // releases, and refuses the request when parts that it sends are owned by
-// other field managers.
-func (a *Applier) prepareAll(ctx context.Context, tx *store.Tx, req Request, now time.Time) ([]item, error) {
+// other field managers, or when the principal may not apply their kinds at
+// all. It returns the rights that the rest of the apply is judged by, nil on a
+// local kernel.
+func (a *Applier) prepareAll(ctx context.Context, tx *store.Tx, req Request, now time.Time) ([]item, *rights, error) {
+	rs, err := a.rightsOf(ctx, tx, req)
+	if err != nil {
+		return nil, nil, err
+	}
 	sent := append(slices.Clip(req.Objects), req.release...)
 	items := make([]item, len(sent))
 	var conflicts []Conflict
 	for i, obj := range sent {
 		it, cs, err := a.prepare(ctx, tx, obj, req, i < len(req.Objects), now)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		items[i] = it
 		conflicts = append(conflicts, cs...)
@@ -425,9 +446,9 @@ func (a *Applier) prepareAll(ctx context.Context, tx *store.Tx, req Request, now
 			e.Message = "the revision has other values for fields that the files of the workspace own, or removed; change the file, or git revert it"
 		}
 		e.Details = ConflictDetails{Conflicts: conflicts}
-		return nil, e
+		return nil, nil, e
 	}
-	return items, nil
+	return items, rs, nil
 }
 
 // prepare reads what the store holds of obj and merges obj into it. An
@@ -526,8 +547,11 @@ func redeclare(ctx context.Context, tx *store.Tx, rec *store.Record, now time.Ti
 
 // store renders the record of it and writes it, and returns the change and
 // whether what the objects that depend on it read of it changed.
-func (a *Applier) store(ctx context.Context, tx *store.Tx, r *Renderer, it *item, by *store.Author, now time.Time) (Change, bool, error) {
+func (a *Applier) store(ctx context.Context, tx *store.Tx, r *Renderer, rs *rights, it *item, by *store.Author, now time.Time) (Change, bool, error) {
 	rec := it.rec
+	if err := rs.mayReadRefs(ctx, tx, r, rec); err != nil {
+		return Change{}, false, err
+	}
 	if err := r.write(ctx, &rec, now); err != nil {
 		return Change{}, false, err
 	}

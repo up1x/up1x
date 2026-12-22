@@ -156,7 +156,7 @@ func (r *Renderer) write(ctx context.Context, rec *store.Record, now time.Time) 
 		if err != nil {
 			return err
 		}
-		rendered.APIContribution = nr.Contribution
+		rendered.APIContribution, rendered.Waiting = nr.Contribution, true
 		if rec.Rendered, err = toValue(rendered); err != nil {
 			return err
 		}

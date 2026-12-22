@@ -16,6 +16,7 @@ import (
 	"github.com/up1x/up1x/kernel/apply"
 	"github.com/up1x/up1x/kernel/jsonrpc"
 	"github.com/up1x/up1x/kernel/principal"
+	"github.com/up1x/up1x/kernel/rbac"
 	"github.com/up1x/up1x/kernel/run"
 	"github.com/up1x/up1x/kernel/secret"
 	"github.com/up1x/up1x/kernel/store"
@@ -88,6 +89,10 @@ type Server struct {
 	// Validate asks plugins whether the objects an apply changes are
 	// valid; nil asks none.
 	Validate apply.ValidateFunc
+	// Serve is true for the kernel of a server, which many users share: each
+	// call is judged by the rights that the Roles of the workspace give its
+	// caller. A local kernel, which serves one user, judges none.
+	Serve bool
 
 	// mu serializes applies of the workspace with the install that
 	// follows each, so the next one sees what the previous one installed.
@@ -103,11 +108,14 @@ func (s *Server) Handle(ctx context.Context, caller Caller, method string, param
 }
 
 func (s *Server) handle(ctx context.Context, caller Caller, method string, params jsontext.Value) (any, error) {
+	if err := s.mayCall(ctx, caller, method); err != nil {
+		return nil, err
+	}
 	switch method {
 	case MethodGet:
-		return call(ctx, params, s.get)
+		return callAs(ctx, caller, params, s.get)
 	case MethodList:
-		return call(ctx, params, s.list)
+		return callAs(ctx, caller, params, s.list)
 	case MethodWatch:
 		var p WatchParams
 		if err := decode(params, &p); err != nil {
@@ -145,7 +153,7 @@ func (s *Server) handle(ctx context.Context, caller Caller, method string, param
 	case MethodExpand:
 		return call(ctx, params, s.expand)
 	case MethodCheck:
-		return call(ctx, params, s.check)
+		return callAs(ctx, caller, params, s.check)
 	case MethodSetSecretValue:
 		return callAs(ctx, caller, params, s.setSecretValue)
 	case MethodSudoRules:
@@ -215,6 +223,9 @@ func wireError(err error) error {
 	}
 	if je, ok := errors.AsType[*jsonrpc.Error](err); ok {
 		return je
+	}
+	if fe, ok := errors.AsType[*rbac.Error](err); ok {
+		return jsonrpc.NewError(jsonrpc.CodeDenied, rbac.ReasonForbidden, fe.Message)
 	}
 	if ae, ok := errors.AsType[*apply.Error](err); ok {
 		return &jsonrpc.Error{Code: ae.Code, Message: ae.Message, Data: &jsonrpc.ErrorData{Reason: ae.Reason, Details: ae.Details}}

@@ -230,6 +230,15 @@ type AnswerRequest struct {
 	// a privilege, in memory only. Without it such an answer is refused.
 	Passwords *Passwords
 	Now       time.Time
+	// Shared is true on a server, which many users share: an answer counts as
+	// an approval of oneself only from the principal of the Run. The one user
+	// of a local kernel always approves for themselves.
+	Shared bool
+}
+
+// selfApproved reports whether an answer to an Input of c is by who asked for c.
+func (req AnswerRequest) selfApproved(c Created) bool {
+	return !req.Shared || req.By.String() == c.Spec.Principal
 }
 
 // Answer records an answer to an Input within tx. An agent never answers
@@ -285,9 +294,9 @@ func answerKernel(ctx context.Context, tx *store.Tx, in Input, req AnswerRequest
 	}
 	in.Status.Answers = append(in.Status.Answers, kinds.Answer{
 		By: req.By.String(), Value: recorded, At: req.Now.UTC().Format(time.RFC3339Nano),
-		Surface: string(req.Surface), SelfApproved: true,
+		Surface: string(req.Surface), SelfApproved: req.selfApproved(c),
 	})
-	c.answer = &store.AuditAnswer{Input: req.Input, By: req.By.String(), Surface: string(req.Surface), SelfApproved: true}
+	c.answer = &store.AuditAnswer{Input: req.Input, By: req.By.String(), Surface: string(req.Surface), SelfApproved: req.selfApproved(c)}
 	switch {
 	case in.Spec.Type == kinds.InputChoice:
 		in.Status.Phase = kinds.InputSatisfied

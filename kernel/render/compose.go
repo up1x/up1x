@@ -143,7 +143,7 @@ func (p *Prepared) renderChildren(ctx context.Context, res *Result, comp *catalo
 			Metadata: object.Meta{
 				Name:            objs[i].ref.Name,
 				UID:             objs[i].target.Object.Metadata.UID,
-				Labels:          plainLabels(labels),
+				Labels:          PlainValues(labels),
 				OwnerReferences: []object.OwnerReference{{APIVersion: parent.APIVersion, Kind: parent.Kind, Name: parent.Metadata.Name, UID: parent.Metadata.UID}},
 			},
 		}
@@ -282,8 +282,8 @@ func (p *Prepared) childLabels(res *Result, t *catalog.ChildTemplate) map[string
 	return out
 }
 
-// plainLabels returns the values of labels.
-func plainLabels(labels map[string]Entry) map[string]string {
+// PlainValues returns the values of labels, or of annotations.
+func PlainValues(labels map[string]Entry) map[string]string {
 	out := make(map[string]string, len(labels))
 	for k, e := range labels {
 		out[k] = e.Value

@@ -14,6 +14,7 @@ import (
 	"github.com/up1x/up1x/kernel/kinds"
 	"github.com/up1x/up1x/kernel/object"
 	"github.com/up1x/up1x/kernel/plugin"
+	"github.com/up1x/up1x/kernel/rbac"
 	"github.com/up1x/up1x/kernel/secret"
 	"github.com/up1x/up1x/kernel/store"
 	"github.com/up1x/up1x/kernel/value"
@@ -257,7 +258,7 @@ func (iv *Invoker) writeStatus(ctx context.Context, inst *plugin.Instance, p plu
 		return nil, jsonrpc.NewError(jsonrpc.CodeWaiting, ConditionWorkspaceNotLoaded, ErrWorkspaceNotLoaded.Error())
 	}
 	k, err := cat.ForObject(p.Object.APIVersion, p.Object.Kind)
-	if err != nil || k.Spec == nil || k.Spec.Owner.Plugin != inst.Plugin() {
+	if err != nil || !rbac.PluginMay(inst.Plugin(), k) {
 		return nil, jsonrpc.NewError(jsonrpc.CodeDenied, "NotOwner",
 			fmt.Sprintf("plugin %s does not own kind %s", inst.Plugin(), p.Object.Kind))
 	}

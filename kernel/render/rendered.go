@@ -39,6 +39,11 @@ type Rendered struct {
 	Calls    []Call `json:"calls,omitzero"`
 	CallsFor string `json:"callsFor,omitzero"`
 
+	// Waiting reports an object whose rendering waits for the outputs of
+	// others: its effective spec and its labels here are those of before. A
+	// plugin may write the condition Ready of the object, but not this.
+	Waiting bool `json:"waiting,omitzero"`
+
 	// For a Composition:
 
 	// StableDigest is the digest of the effective spec with each value
@@ -170,6 +175,14 @@ func ReadRendered(rec store.Record) (Rendered, bool, error) {
 		return Rendered{}, false, fmt.Errorf("read rendered %s: %w", describe(rec.Object), err)
 	}
 	return r, true, nil
+}
+
+// Waits reports whether rec waits for the outputs of others, so that it was
+// not rendered as it is declared. A record whose rendering cannot be read
+// waits too.
+func Waits(rec store.Record) bool {
+	r, _, err := ReadRendered(rec)
+	return err != nil || r.Waiting
 }
 
 func describe(obj object.Object) string {

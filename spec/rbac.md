@@ -1,0 +1,183 @@
+# Rights
+
+A server, which many users share, judges what each of them may do by the
+Roles of the workspace. A local kernel serves one user and judges no rights:
+Role and RoleBinding objects may be in its files, so that the same files work
+on a server, and change nothing there ([`check.md`](check.md)).
+
+This version has no command that starts a server. The kernel judges rights
+when it runs with its option for one, which its tests use.
+
+## Roles and RoleBindings
+
+Both are kinds that only the root files declare. What counts are the objects
+that the last apply of the workspace stored, not the files.
+
+A Role has `rules`. A rule grants its `verbs` on the objects of its `kinds`,
+each written `<group>/<Kind>`:
+
+- `actions` limits the verb `run` to those actions, by the name that the kind
+  gives them. A Run asked for by the name of an action of an Interface is
+  judged by the action of the kind that implements it. Without `actions` the
+  rule grants every action.
+- `when` is a CEL expression ([`expressions.md`](expressions.md)); the rule
+  grants only where it is true. It reads `object`, the object with its
+  effective spec, labels and annotations; `oldObject`, for an apply the object
+  before it, or `null` for a new one, and for any other verb the same as
+  `object`; `principal`; `project`; and `now()`.
+
+For the verb `apply` the `when` must be true of the object as the apply leaves
+it and, unless the object is new, of the object before the apply, then read as
+both `object` and `oldObject`. So nobody changes the label that a `when` reads
+to get at an object that it leaves out.
+
+A RoleBinding gives the Role named `role` to its `subjects`:
+
+| Subject | Is |
+| --- | --- |
+| `user:<name>` | That user, and not the agents of that user |
+| `agent:<user>` | The agents of that user, and not the user. They have a right only where the user has it too. |
+| `group:<name>` | Each principal that `groups` of the Project lists under that name, written `user:` or `agent:` |
+
+An agent never has more rights than its user, as anyone can mark their own
+call as that of an agent: what an agent asks for is granted only when Roles
+grant it to `agent:<user>` and to `user:<user>`. The rights that an apply
+needs count the same way. A side that is an owner has every right, and the
+other side decides; the agent itself is an owner only when both are.
+
+Rights only add up: a principal has what any rule of any of its Roles grants.
+There is no rule that takes a right away; a Policy with `deny` does.
+
+`owner` is a built-in Role with every right. A Role of that name in the files
+changes nothing of it. `group:owner` holds the principals that a RoleBinding
+gives this Role, for Policies and for `principal.groups`; an agent counts there
+as its user does. As a subject it gives nothing.
+
+## What is refused
+
+Whatever cannot be judged is refused. A rule with a `when` grants nothing
+when the expression:
+
+- does not compile for the kind of the object, fails, or costs too much;
+- gives something else than `true`;
+- depends on a value that is not known yet.
+
+It grants nothing either on an object that does not exist, that is gone, or
+that waits for the outputs of others (`RefsNotReady`), as nobody knows what
+that object is. An apply is the exception: it judges a waiting object as it is
+declared, with what templates read from other objects not known. A rule
+without a `when` grants on all of these.
+
+Whether an object waits is what the kernel keeps with its rendering
+([`rendered.md`](rendered.md#rendered)), not its condition `Ready`, which its
+plugin may write.
+
+A refusal has the code `-32010` and the reason `Forbidden`. It says the same of
+an object that does not exist as of one that the caller may not reach.
+
+## Verbs and methods
+
+A caller whom no RoleBinding names is refused every method, before anything is
+said of what it asks for.
+
+| Method | Needs |
+| --- | --- |
+| `api/get` | `get` on the object, for each subresource too |
+| `api/list` | `list` on some object of the kind. The page leaves out the objects that a `when` does not grant, so it may hold fewer than `limit`. |
+| `api/watch` | `watch` on some object of the kind, when the call names one. The change of an object that the caller may not watch is not sent; for a deletion that takes a rule without a `when`. Rights are judged for each change. |
+| `api/apply`, `api/revert` | `apply` on each object sent, as the apply leaves it, and the rights [below](#applying). |
+| `api/delete` | `delete` on each target, and for an Overlay `apply` besides ([below](#overlays)) |
+| `api/adopt` | `adopt` on each target; an owner, for a whole scope without targets |
+| `api/run` | `run` on the target with the action, also for a dry run and for a retry. An idempotency key that names an earlier Run needs `get` on that Run. |
+| `api/answer` | `approve` on the target of the Run. Approvals and passwords of privileges need an owner besides, as the kernel does not count `from`, `quorum` and `selfApprove` yet. |
+| `api/cancel` | `cancel` on the target of the Run |
+| `api/discover`, `api/schema`, `api/explain` | A RoleBinding that names the caller, whatever its Role grants, and for an agent one that names its user too. They tell of kinds, not of objects. |
+| `api/applyWorkspace`, `api/updateLock`, `api/trust`, `api/filesSchema`, `api/expand`, `api/check`, `api/setSecretValue`, `api/sudoRules`, `api/backup`, `api/audit` | An owner. No verb stands for them. |
+| Any other method, those of the kernel process among them | An owner |
+
+What is done with a Run or an Input is judged by the target of the Run: `run`,
+`approve` and `cancel`, and reading them and the log with `get`, `list` and
+`watch`. A Role that names the kinds Run and Input grants nothing by that. When
+the target is gone, or another object has its name, a rule without a `when` on
+its kind grants still. Of a Run that is gone itself nobody knows the target, so
+only an owner sees its deletion in a watch.
+
+A retry, a cancel and an answer give only the name of the Run or the Input to a
+caller that may not `get` it. An answer is recorded `selfApproved` only when it
+is by the very principal of the Run.
+
+## Applying
+
+Besides `apply` on the object, an apply needs:
+
+- `use` on each Secret that it makes an object refer to: a reference to a
+  Secret that is new, in another field, or to another key;
+- `use` on each Secret that an object refers to, when the apply adds a
+  reference with `x-up1x-ref` to that object, such as a Command on a Host with
+  an ssh key. A Run on the one may resolve the Secrets of the other
+  ([`secrets.md`](secrets.md));
+- the same for a Secret whose `source` is an object: `use` on each Secret that
+  the object refers to, when the apply sets another `source` or other `keys`;
+- `get` on each object that the templates of an object it sends
+  read through `refs`.
+
+This covers what the apply adds to other objects too, through an Overlay, and
+the children that a Composition renders. An Overlay counts though no object it
+patches exists yet.
+
+When the Secret is not known, the apply needs `use` by a rule without a `when`.
+That is so for a reference that a template gives as a whole or in part, also
+to a child of a Composition, and for a reference to an object that does not
+exist or waits for others.
+
+A reference that was there before needs nothing, so someone may change the
+image of a Service whose Secrets they may not use. The rights are judged when
+an object is applied, not when it runs.
+
+The audit log records each `use` and `get` that an apply was judged by
+([`store.md`](store.md#audit-log)). A refused one is recorded though the apply
+stores nothing. A dry run records only a refusal.
+
+The right to apply an object is the right to its converge: that Run needs no
+`run`.
+
+An object that is there is refused as it is, before the apply says who owns its
+fields, and a revert before it says whether there is such a revision. The `get`
+comes before the rendering, whose errors quote the outputs that it reads. An
+error about an object that the apply does not send names it only to a caller
+that may `get` it.
+
+### Overlays
+
+An Overlay changes the objects that it patches, so to add, change, revert or
+delete one takes `apply` on the Overlay and on each object that it patched
+before or patches after. The `when` is judged by each of these objects before
+and after, as when it is applied itself. An Overlay with a `labelSelector`, or
+one that names an object that does not exist, may come to patch an object made
+later: that takes `apply` on the kind it targets by a rule without a `when`. An
+object that changes only since it reads or refers to one that is patched does
+not count.
+
+## Runs that a plugin or the kernel makes
+
+A Run that a plugin makes with `run/create` is judged by its origin principal
+([`runs.md`](runs.md)), which needs `run` on the target; refused, the plugin
+gets `-32010`, reason `Forbidden`. Besides:
+
+- a controller that acts on the object of `onBehalfOf` itself needs only
+  `apply` on it, or for a child of a Composition `apply` on the Composition at
+  the top;
+- a Run caused by an event needs `get` on the object that the event is about:
+  the object that `data.object` or the subject of a system event names, or for
+  an event of a plugin the objects with the name of its source. When that
+  object is gone, a rule without a `when` grants for a system event, and
+  otherwise only an owner has such a Run made.
+
+A Run on a Composition needs `run` on each object in a slot that it calls;
+otherwise the Run is Denied. Its own children need nothing more.
+
+## Plugins
+
+A plugin may `get`, `list` and `watch` the objects of the kinds it owns, and
+write their status, without any Role. No Role gives it more, and none has a
+verb for a status.

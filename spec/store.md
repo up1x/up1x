@@ -126,7 +126,12 @@ and the child Run that resolved it there in `sourceRun`, and `refused`
 with the reason when no value was given. A call for the password of the
 privilege of the Run records in `privilege` where the password came
 from: `input`, `cache`, or `secret` with the Secret and key; never the value
-([`secrets.md`](secrets.md)). Traits are recorded complete: a trait the
+([`secrets.md`](secrets.md)). On a server it records each right
+to use a Secret or to get an object that an apply was judged by
+([`rbac.md`](rbac.md)), in `access`: the `verb`, the `object`, whose `name` is
+empty for a right on every object of the kind, and `refused` when the
+principal does not have it, with the applied object in `target`; such an entry
+names no Run and is never privileged. Traits are recorded complete: a trait the
 Action leaves out is recorded as its most dangerous value. What an entry
 holds that a plugin wrote, such as the message of an error, is masked
 first.

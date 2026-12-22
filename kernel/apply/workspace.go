@@ -101,6 +101,8 @@ type Workspace struct {
 	// Tools checks the tools of the Packages for the install table; nil
 	// checks none.
 	Tools *tools.Checker
+	// Serve is that of an Applier.
+	Serve bool
 }
 
 // Layer chooses the layer of an apply.
@@ -761,6 +763,12 @@ func (w *Workspace) applyTx(ctx context.Context, tx *store.Tx, l *loaded, req Wo
 	if err != nil {
 		return err
 	}
+	a := &Applier{Store: w.Store, Catalog: l.cat, Project: l.project, Policies: l.set, Now: w.Now, Serve: w.Serve}
+	// The Roles of before the apply judge it, not those it brings.
+	rs, err := a.rightsOf(ctx, tx, Request{Principal: req.Principal, Surface: req.Surface, DryRun: req.DryRun})
+	if err != nil {
+		return err
+	}
 	layer, err := w.chooseLayer(ctx, tx, l, req.Layer, res)
 	if err != nil {
 		return err
@@ -775,14 +783,8 @@ func (w *Workspace) applyTx(ctx context.Context, tx *store.Tx, l *loaded, req Wo
 	if err := install(ctx, tx, l, before, by, w.now()); err != nil {
 		return err
 	}
-	recorded, err := tx.InstalledLock(ctx)
+	recorded, err := recordInstalled(ctx, tx, l)
 	if err != nil {
-		return err
-	}
-	if err := tx.SetInstalledLock(ctx, l.lockDigest); err != nil {
-		return err
-	}
-	if err := tx.SetInstalledEntry(ctx, l.entry); err != nil {
 		return err
 	}
 	// What is installed changed, so every object renders against it, also
@@ -800,7 +802,6 @@ func (w *Workspace) applyTx(ctx context.Context, tx *store.Tx, l *loaded, req Wo
 		return err
 	}
 
-	a := &Applier{Store: w.Store, Catalog: l.cat, Project: l.project, Policies: l.set, Now: w.Now}
 	var touched []render.ObjectRef
 	converges := map[render.ObjectRef]*RunRef{}
 	for _, p := range l.pkgs {
@@ -810,7 +811,7 @@ func (w *Workspace) applyTx(ctx context.Context, tx *store.Tx, l *loaded, req Wo
 		}
 		r, err := a.apply(ctx, tx, Request{
 			Objects: objs, FieldManager: FieldManagerPackagePrefix + p.Name(), Principal: req.Owner,
-			Surface: req.Surface, SaveOnly: req.SaveOnly, DryRun: req.DryRun, NoSudoCache: req.NoSudoCache, applyID: res.ApplyID, alone: bad != nil, invalid: bad,
+			Surface: req.Surface, SaveOnly: req.SaveOnly, DryRun: req.DryRun, NoSudoCache: req.NoSudoCache, applyID: res.ApplyID, alone: bad != nil, invalid: bad, rights: rs,
 		})
 		if err != nil {
 			return err
@@ -823,7 +824,7 @@ func (w *Workspace) applyTx(ctx context.Context, tx *store.Tx, l *loaded, req Wo
 	r, err := a.apply(ctx, tx, Request{
 		Objects: d.root, FieldManager: render.FieldManagerRootFiles, Principal: req.Principal, Force: req.Force,
 		release: release, renderAll: overlaysForgotten || bad != nil,
-		Surface: req.Surface, SaveOnly: req.SaveOnly, DryRun: req.DryRun, NoSudoCache: req.NoSudoCache, applyID: res.ApplyID, invalid: bad,
+		Surface: req.Surface, SaveOnly: req.SaveOnly, DryRun: req.DryRun, NoSudoCache: req.NoSudoCache, applyID: res.ApplyID, invalid: bad, rights: rs,
 	})
 	if err != nil {
 		return err
@@ -849,6 +850,19 @@ func (w *Workspace) applyTx(ctx context.Context, tx *store.Tx, l *loaded, req Wo
 	}
 	res.Changes = append(res.Changes, changes...)
 	return labelChanges(ctx, tx, l, before, res.Changes)
+}
+
+// recordInstalled records the lock and the entry file of l as what the store
+// has installed, and returns the digest of the lock before.
+func recordInstalled(ctx context.Context, tx *store.Tx, l *loaded) (string, error) {
+	recorded, err := tx.InstalledLock(ctx)
+	if err != nil {
+		return "", err
+	}
+	if err := tx.SetInstalledLock(ctx, l.lockDigest); err != nil {
+		return "", err
+	}
+	return recorded, tx.SetInstalledEntry(ctx, l.entry)
 }
 
 // declarations are the objects that the root files and the Packages of a

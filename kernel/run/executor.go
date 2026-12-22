@@ -18,6 +18,7 @@ import (
 	"github.com/up1x/up1x/kernel/plugin"
 	"github.com/up1x/up1x/kernel/policy"
 	"github.com/up1x/up1x/kernel/principal"
+	"github.com/up1x/up1x/kernel/rbac"
 	"github.com/up1x/up1x/kernel/render"
 	"github.com/up1x/up1x/kernel/store"
 )
@@ -83,6 +84,18 @@ type Env struct {
 	Owner string
 	// Catalog holds the kinds of the objects that Runs wait for.
 	Catalog *catalog.Catalog
+	// Rights are, on a server, the Roles that the origin principal of each
+	// Run is judged by. A local kernel has none and judges none.
+	Rights *rbac.Set
+}
+
+// owner returns the name that the group owner is matched by for p: the owner
+// of a local kernel or, on a server, p when a RoleBinding makes it one.
+func (e Env) owner(p principal.Principal) string {
+	if e.Rights == nil {
+		return e.Owner
+	}
+	return e.Rights.OwnerName(p)
 }
 
 // SettleFunc writes the outcome of the Run c, a step of the lifecycle of
@@ -713,7 +726,7 @@ func (x *Executor) evaluate(c Created, v view) (policy.Decision, error) {
 		return policy.Decision{}, fmt.Errorf("judge run %s: %w", c.Record.Object.Metadata.Name, err)
 	}
 	return v.env.Policies.Evaluate(s, policy.Request{
-		Principal: p, Surface: surface, Owner: v.env.Owner, DryRun: c.Spec.DryRun,
+		Principal: p, Surface: surface, Owner: v.env.owner(p), DryRun: c.Spec.DryRun,
 		Inputs: c.Spec.Inputs, Depth: c.Spec.Depth, CreatedBy: c.Spec.CreatedBy, OnBehalfOf: c.Spec.OnBehalfOf,
 	})
 }

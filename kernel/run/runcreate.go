@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 	"github.com/up1x/up1x/kernel/object"
 	"github.com/up1x/up1x/kernel/plugin"
 	"github.com/up1x/up1x/kernel/principal"
+	"github.com/up1x/up1x/kernel/rbac"
 	"github.com/up1x/up1x/kernel/render"
 	"github.com/up1x/up1x/kernel/store"
 )
@@ -169,6 +171,9 @@ func createError(err error) error {
 		je.Data.Retryable = e.Retryable
 		return je
 	}
+	if e, ok := errors.AsType[*rbac.Error](err); ok {
+		return jsonrpc.NewError(jsonrpc.CodeDenied, rbac.ReasonForbidden, e.Message)
+	}
 	if errors.Is(err, ErrNeedsSealer) {
 		// shortcut: sensitive inputs need the key of the store, which run/create does not read yet; add it when a plugin needs them.
 		return jsonrpc.NewError(jsonrpc.CodeInvalidInput, ReasonInvalidInputs, "run/create takes no sensitive inputs yet")
@@ -216,6 +221,9 @@ func (iv *Invoker) createIn(ctx context.Context, tx *store.Tx, inst *plugin.Inst
 	if err != nil {
 		return Created{}, err
 	}
+	if err := mayCreate(ctx, tx, env, k, req, behalf, cause); err != nil {
+		return Created{}, err
+	}
 	if req.Labels[LabelController] != "" {
 		found, ok, err := controllerRun(ctx, tx, req.Labels[LabelController], target)
 		if err != nil || ok {
@@ -223,6 +231,117 @@ func (iv *Invoker) createIn(ctx context.Context, tx *store.Tx, inst *plugin.Inst
 		}
 	}
 	return Create(ctx, tx, req)
+}
+
+// mayCreate refuses, on a server, the Run that req asks for unless its origin
+// principal may run the action of the target, of the kind k, and get the
+// object of the event that caused it, the target for the event of a Run. A
+// plugin adds no right to it. A controller that acts on the very object of
+// behalf needs only the right to apply it, or the Composition whose child it is
+// at the top, which stands for the actions its kind keeps it in shape with.
+func mayCreate(ctx context.Context, tx *store.Tx, env Env, k *catalog.Kind, req Request, behalf object.Key, cause *eventCause) error {
+	if env.Rights == nil {
+		return nil
+	}
+	j := env.Rights.For(req.Principal, req.Surface)
+	key := req.Target.Object.Key()
+	err := j.MayOn(kinds.VerbRun, key, ActionName(k, req.Action), req.Target, nil)
+	if err != nil && req.ParentRun == "" && cause == nil && key == behalf {
+		top, topErr := topParent(ctx, tx, req.Target)
+		if topErr != nil {
+			return topErr
+		}
+		if j.MayOn(kinds.VerbApply, top.Object.Key(), "", top, nil) == nil {
+			err = nil
+		}
+	}
+	if err != nil || cause == nil {
+		return err
+	}
+	on, err := cause.objects(ctx, tx, env.Catalog)
+	if err != nil {
+		return err
+	}
+	if len(on) == 0 {
+		return j.Owner("have a Run made by the event " + cause.ref + ", whose object is gone")
+	}
+	for _, o := range on {
+		if err := j.MayRead(ctx, tx, kinds.VerbGet, o.key, o.rec, o.err); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// topParent returns the object that someone applied for rec to be there: the
+// Composition at the top of those whose child rec is, or rec itself when it is
+// no child, or its parent is gone.
+func topParent(ctx context.Context, tx *store.Tx, rec store.Record) (store.Record, error) {
+	for render.IsChild(rec) {
+		key, uid := render.ParentKey(rec)
+		parent, err := tx.Get(ctx, key)
+		if errors.Is(err, store.ErrNotFound) || (err == nil && parent.Object.Metadata.UID != uid) {
+			return rec, nil
+		}
+		if err != nil {
+			return store.Record{}, err
+		}
+		rec = parent
+	}
+	return rec, nil
+}
+
+// eventObject is an object that an event is about, as reading it gave it.
+type eventObject struct {
+	key object.Key
+	rec store.Record
+	err error
+}
+
+// objects returns the objects that the event of c is about: for a system
+// event the one it names, and for one of a plugin each object of a kind with
+// a plugin that has the name of its source.
+func (c *eventCause) objects(ctx context.Context, tx *store.Tx, cat *catalog.Catalog) ([]eventObject, error) {
+	var out []eventObject
+	add := func(key object.Key, uid string) error {
+		rec, err := tx.Get(ctx, key)
+		if err == nil && uid != "" && rec.Object.Metadata.UID != uid {
+			// Another object has that name now.
+			err = store.ErrNotFound
+		}
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+		if err == nil || c.source == events.SourceSystem {
+			out = append(out, eventObject{key: key, rec: rec, err: err})
+		}
+		return nil
+	}
+	if c.source != events.SourceSystem {
+		for _, k := range cat.Kinds() {
+			if k.Spec == nil || k.Spec.Owner.Plugin == "" {
+				continue
+			}
+			if err := add(object.Key{APIVersion: k.APIVersion(), Kind: k.Names.Kind, Namespace: object.DefaultNamespace, Name: c.source}, ""); err != nil {
+				return nil, err
+			}
+		}
+		return out, nil
+	}
+	if c.object.Kind != "" {
+		err := add(c.object.Key, c.object.UID)
+		return out, err
+	}
+	// The other events of the kernel are about a kernel object, which their
+	// subject names.
+	kind, name, _ := strings.Cut(c.subject, "/")
+	for _, n := range []string{kinds.Run, kinds.Input, kinds.Plugin} {
+		if strings.EqualFold(n, kind) {
+			err := add(object.Key{APIVersion: kinds.APIVersion, Kind: n, Namespace: object.DefaultNamespace, Name: name}, "")
+			return out, err
+		}
+	}
+	return out, nil
 }
 
 // childOf fills in req for a child of the Run of b: the origin principal of
@@ -404,6 +523,16 @@ type eventCause struct {
 	// when the event was logged.
 	run   string
 	depth int
+	// source and subject are those of the event, and object what a system
+	// event about an object names.
+	source, subject string
+	object          eventTarget
+}
+
+// eventTarget is the object that the data of a system event names.
+type eventTarget struct {
+	object.Key
+	UID string `json:"uid"`
 }
 
 // findEvent finds the event of p in the event log. A Run caused by an
@@ -424,15 +553,24 @@ func (iv *Invoker) findEvent(ctx context.Context, p plugin.RunCreateParams) (*ev
 		return nil, err
 	}
 	var attrs struct {
-		Run string `json:"up1xrun"`
+		Run     string         `json:"up1xrun"`
+		Subject string         `json:"subject"`
+		Data    jsontext.Value `json:"data"`
 	}
 	if err := jsonv2.Unmarshal(ev.JSON, &attrs); err != nil {
 		return nil, fmt.Errorf("read event %s: %w", p.Event, err)
 	}
-	// Whether the origin principal may read the object of the event is
-	// checked only where there is more than one user; on a local kernel
-	// the one user reads every object.
-	return &eventCause{ref: p.Event, run: attrs.Run, depth: ev.Depth}, nil
+	c := &eventCause{ref: p.Event, run: attrs.Run, depth: ev.Depth, source: source, subject: attrs.Subject}
+	if source == events.SourceSystem && len(attrs.Data) > 0 {
+		var data struct {
+			Object eventTarget `json:"object"`
+		}
+		if err := jsonv2.Unmarshal(attrs.Data, &data); err != nil {
+			return nil, fmt.Errorf("read event %s: %w", p.Event, err)
+		}
+		c.object = data.Object
+	}
+	return c, nil
 }
 
 // onEvent fills in req for a Run on behalf of the object of key that the

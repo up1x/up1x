@@ -28,7 +28,7 @@ type AuditEntry struct {
 	At  time.Time `json:"at"`
 
 	// Run is the name of the Run; it is empty for an entry that records a
-	// value written to a Secret.
+	// value written to a Secret, a restore or a right.
 	Run string `json:"run,omitzero"`
 
 	// Principal is on whose behalf the Run runs, CreatedBy who made it, and
@@ -75,6 +75,20 @@ type AuditEntry struct {
 
 	// Restore records that the store was restored from a backup.
 	Restore *AuditRestore `json:"restore,omitzero"`
+
+	// Access records a right that an apply of the object that Target names
+	// needed, where rights are judged: Principal applied it through Surface.
+	Access *AuditAccess `json:"access,omitzero"`
+}
+
+// AuditAccess records a right that was judged, granted or refused.
+type AuditAccess struct {
+	Verb kinds.Verb `json:"verb"`
+	// Object is the object the right is on. Its name is empty for a right on
+	// every object of the kind, as the one that is meant is not known yet.
+	Object AuditTarget `json:"object"`
+	// Refused is true for a right that the principal does not have.
+	Refused bool `json:"refused,omitzero"`
 }
 
 // AuditRestore records that the store was restored from a backup.
@@ -175,6 +189,9 @@ func (t *Tx) AppendAudit(ctx context.Context, e AuditEntry) (AuditEntry, error) 
 	if e.Restore != nil {
 		return t.appendRestoreAudit(ctx, e)
 	}
+	if e.Access != nil {
+		return t.appendAccessAudit(ctx, e)
+	}
 	if !ids.Valid(e.Run) {
 		return AuditEntry{}, fmt.Errorf("append audit entry: run %q is not a Run name: %w", e.Run, ErrInvalid)
 	}
@@ -218,6 +235,19 @@ func (t *Tx) appendRestoreAudit(ctx context.Context, e AuditEntry) (AuditEntry, 
 	e, err := t.insertAudit(ctx, e, false)
 	if err != nil {
 		return AuditEntry{}, fmt.Errorf("append audit entry of a restore: %w", err)
+	}
+	return e, nil
+}
+
+// appendAccessAudit adds e, the entry of a right that was judged, to the audit
+// log. Such an entry is never privileged.
+func (t *Tx) appendAccessAudit(ctx context.Context, e AuditEntry) (AuditEntry, error) {
+	if e.Run != "" || e.Action != "" || e.Principal == "" || e.Surface == "" || e.Access.Verb == "" || e.Target.Kind == "" || e.Target.Name == "" {
+		return AuditEntry{}, fmt.Errorf("append audit entry of a right: principal, surface, target and verb are all needed, and no Run: %w", ErrInvalid)
+	}
+	e, err := t.insertAudit(ctx, e, false)
+	if err != nil {
+		return AuditEntry{}, fmt.Errorf("append audit entry of a right: %w", err)
 	}
 	return e, nil
 }

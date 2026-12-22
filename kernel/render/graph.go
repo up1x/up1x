@@ -9,6 +9,7 @@ import (
 
 	"github.com/up1x/up1x/kernel/catalog"
 	"github.com/up1x/up1x/kernel/kinds"
+	"github.com/up1x/up1x/kernel/object"
 	"github.com/up1x/up1x/kernel/store"
 )
 
@@ -101,6 +102,42 @@ func (s storeObjects) Get(ctx context.Context, k *catalog.Kind, name string) (Ta
 	if err != nil {
 		return Target{}, false, err
 	}
+	return targetOf(rec)
+}
+
+// RecordObjects returns the objects of recs, which a store held, for a
+// Renderer that sees them as they were then.
+func RecordObjects(recs map[object.Key]store.Record, cat *catalog.Catalog) Objects {
+	return recordObjects{recs: recs, cat: cat}
+}
+
+type recordObjects struct {
+	recs map[object.Key]store.Record
+	cat  *catalog.Catalog
+}
+
+// Get implements Objects.
+func (o recordObjects) Get(_ context.Context, k *catalog.Kind, name string) (Target, bool, error) {
+	rec, ok := o.recs[refTo(k, name).Key()]
+	if !ok {
+		return Target{}, false, nil
+	}
+	return targetOf(rec)
+}
+
+// Kinds implements Objects.
+func (o recordObjects) Kinds(_ context.Context, name string) ([]*catalog.Kind, error) {
+	var out []*catalog.Kind
+	for _, k := range o.cat.Kinds() {
+		if _, ok := o.recs[refTo(k, name).Key()]; ok && k.Origin == kinds.OriginPackage && !k.Abstract() {
+			out = append(out, k)
+		}
+	}
+	return out, nil
+}
+
+// targetOf returns rec as render reads an object that another refers to.
+func targetOf(rec store.Record) (Target, bool, error) {
 	t := Target{Object: rec.Object}
 	r, ok, err := ReadRendered(rec)
 	if err != nil {

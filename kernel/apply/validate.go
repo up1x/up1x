@@ -145,7 +145,7 @@ func (c checker) validationOf(rec store.Record) (validation, bool, error) {
 		return validation{}, false, err
 	}
 	name := validates(k)
-	if name == "" || waitsForRefs(rec.Object.Status) {
+	if name == "" || render.Waits(rec) {
 		return validation{}, false, nil
 	}
 	if c.fresh != nil && c.fresh(k.Package) {
@@ -200,16 +200,6 @@ func deleting(rec store.Record) bool {
 	return name != "" || rec.Object.Metadata.DeletionTimestamp != nil
 }
 
-// waitsForRefs reports whether status holds the condition Ready=False with
-// the reason RefsNotReady.
-func waitsForRefs(status map[string]any) bool {
-	conds, _ := status["conditions"].([]any)
-	return slices.ContainsFunc(conds, func(c any) bool {
-		m, _ := c.(map[string]any)
-		return m["type"] == render.ConditionReady && m["reason"] == render.ReasonRefsNotReady
-	})
-}
-
 // ask asks the plugins about the objects of vs, in their order, and
 // refuses the apply at the first object that is not valid. A plugin that
 // fails to answer refuses it too: an object is never stored unchecked.
@@ -217,10 +207,15 @@ func (c checker) ask(ctx context.Context, vs []validation) error {
 	for i := range vs {
 		v := &vs[i]
 		what := v.target.Kind + "/" + v.target.Name
+		// Each refusal says which object it is about, as other errors do.
+		about := func(e *Error) *Error {
+			e.target = v.target.Key()
+			return e
+		}
 		res, err := c.validate(ctx, v.plugin, v.params)
 		switch {
 		case err != nil:
-			return errorf(jsonrpc.CodeUnknown, ReasonValidationFailed, "%s: plugin %s did not validate it, so it is not stored: %v", what, v.plugin, err)
+			return about(errorf(jsonrpc.CodeUnknown, ReasonValidationFailed, "%s: plugin %s did not validate it, so it is not stored: %v", what, v.plugin, err))
 		case len(res.Problems) > 0:
 			msgs := make([]string, len(res.Problems))
 			for i, p := range res.Problems {
@@ -231,15 +226,15 @@ func (c checker) ask(ctx context.Context, vs []validation) error {
 			}
 			e := invalid("%s: plugin %s refuses it: %s", what, v.plugin, strings.Join(msgs, "; "))
 			e.Details = ValidationDetails{Target: v.target, Plugin: v.plugin, Problems: res.Problems}
-			return e
+			return about(e)
 		case len(res.Calls) > 0 && !v.orchestrates:
-			return invalid("%s: plugin %s names actions that it may call, but no action of %s orchestrates", what, v.plugin, v.target.Kind)
+			return about(invalid("%s: plugin %s names actions that it may call, but no action of %s orchestrates", what, v.plugin, v.target.Kind))
 		case v.orchestrates:
 			v.calls = make([]render.StaticCall, len(res.Calls))
 			for j, sc := range res.Calls {
 				named, err := render.Named(c.cat, render.StaticCall{APIVersion: sc.APIVersion, Kind: sc.Kind, Name: sc.Name, Action: sc.Action, Retry: sc.Retry}, sc.Target)
 				if err != nil {
-					return invalid("%s: plugin %s names call %d: %v", what, v.plugin, j, err)
+					return about(invalid("%s: plugin %s names call %d: %v", what, v.plugin, j, err))
 				}
 				v.calls[j] = named
 			}

@@ -39,17 +39,24 @@ type refDecl struct {
 // refSpec returns the x-up1x-ref of n, which install has checked.
 func refSpec(n schema.Node) (refDecl, bool) {
 	for _, v := range n.Keyword(catalog.KeywordRef) {
-		m, ok := v.(map[string]any)
-		if !ok {
-			continue
+		if d, ok := declOf(v); ok {
+			return d, true
 		}
-		d := refDecl{}
-		d.kind, _ = m["kind"].(string)
-		d.iface, _ = m["interface"].(string)
-		d.many, _ = m["many"].(bool)
-		return d, true
 	}
 	return refDecl{}, false
+}
+
+// declOf reads v, the value of an x-up1x-ref.
+func declOf(v any) (refDecl, bool) {
+	m, ok := v.(map[string]any)
+	if !ok {
+		return refDecl{}, false
+	}
+	d := refDecl{}
+	d.kind, _ = m["kind"].(string)
+	d.iface, _ = m["interface"].(string)
+	d.many, _ = m["many"].(bool)
+	return d, true
 }
 
 // refItems returns the references that v, the value of a field with the

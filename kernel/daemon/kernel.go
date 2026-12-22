@@ -20,12 +20,14 @@ import (
 	"github.com/up1x/up1x/kernel/apply"
 	"github.com/up1x/up1x/kernel/check"
 	"github.com/up1x/up1x/kernel/events"
+	"github.com/up1x/up1x/kernel/expr"
 	"github.com/up1x/up1x/kernel/jsonrpc"
 	"github.com/up1x/up1x/kernel/kinds"
 	"github.com/up1x/up1x/kernel/object"
 	"github.com/up1x/up1x/kernel/packages"
 	"github.com/up1x/up1x/kernel/plugin"
 	"github.com/up1x/up1x/kernel/principal"
+	"github.com/up1x/up1x/kernel/rbac"
 	"github.com/up1x/up1x/kernel/run"
 	"github.com/up1x/up1x/kernel/secret"
 	"github.com/up1x/up1x/kernel/store"
@@ -124,6 +126,9 @@ type Options struct {
 	Rules []check.Rule
 	// Releases is that of packages.Options, for tests.
 	Releases http.RoundTripper
+	// Serve is true for the kernel of a server, which many users share, and
+	// so judges the rights of each caller. Nothing starts one yet.
+	Serve bool
 }
 
 // Kernel is a running kernel.
@@ -218,7 +223,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 		Wrapper: opts.Program, StateDir: filepath.Join(loc.Dir, "plugins"), Host: host, RunAs: runAs,
 	})
 	k.tools = tools.New(tools.Options{Path: host.Path, Home: host.Home, Command: launcher.Command})
-	k.ws = &apply.Workspace{Store: s, Config: folder, Dir: loc.Workspace, Entry: opts.Entry, Tools: k.tools, GitEnv: host.Allowed, Releases: opts.Releases, Rules: opts.Rules}
+	k.ws = &apply.Workspace{Store: s, Config: folder, Dir: loc.Workspace, Entry: opts.Entry, Tools: k.tools, GitEnv: host.Allowed, Releases: opts.Releases, Rules: opts.Rules, Serve: opts.Serve}
 	in, err := k.ws.Installed(ctx)
 	project := ""
 	if nie, ok := errors.AsType[*apply.NotInstalledError](err); ok {
@@ -257,6 +262,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 		Store: s, Workspace: k.ws, Executor: k.executor, Owner: owner,
 		Installed: k.current, Install: k.Applied,
 		Secrets: secrets, Passwords: k.invoker.Passwords(), Validate: k.invoker.Validate,
+		Serve: opts.Serve,
 	}
 	if in != nil {
 		k.install(in)
@@ -630,7 +636,13 @@ func (k *Kernel) env(ctx context.Context, tx *store.Tx) (run.Env, error) {
 	if err != nil {
 		return run.Env{}, err
 	}
-	return run.Env{Policies: in.Policies, Render: r.AsApplied().Render, Owner: k.owner, Catalog: in.Catalog}, nil
+	env := run.Env{Policies: in.Policies, Render: r.AsApplied().Render, Owner: k.owner, Catalog: in.Catalog}
+	if k.opts.Serve {
+		if env.Rights, err = rbac.Load(ctx, tx, in.Catalog, expr.Options{}); err != nil {
+			return run.Env{}, err
+		}
+	}
+	return env, nil
 }
 
 // current returns what the kernel has installed, or nil and why not.

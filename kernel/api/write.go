@@ -9,9 +9,9 @@ import (
 	"github.com/up1x/up1x/kernel/apply"
 	"github.com/up1x/up1x/kernel/catalog"
 	"github.com/up1x/up1x/kernel/jsonrpc"
+	"github.com/up1x/up1x/kernel/kinds"
 	"github.com/up1x/up1x/kernel/object"
 	"github.com/up1x/up1x/kernel/packages"
-	"github.com/up1x/up1x/kernel/principal"
 	"github.com/up1x/up1x/kernel/render"
 	"github.com/up1x/up1x/kernel/run"
 	"github.com/up1x/up1x/kernel/secret"
@@ -51,7 +51,7 @@ func (s *Server) apply(ctx context.Context, c Caller, p ApplyParams) (*apply.Res
 	if err != nil {
 		return nil, err
 	}
-	a := &apply.Applier{Store: s.Store, Catalog: in.Catalog, Project: in.Project, Policies: in.Policies, Now: s.Now, Validate: s.Validate}
+	a := &apply.Applier{Store: s.Store, Catalog: in.Catalog, Project: in.Project, Policies: in.Policies, Now: s.Now, Serve: s.Serve, Validate: s.Validate}
 	res, err := a.Apply(ctx, apply.Request{
 		Objects: p.Objects, FieldManager: fm, Principal: c.Principal, Surface: c.Surface,
 		Force: p.Force, DryRun: p.DryRun, SaveOnly: p.SaveOnly, Expect: p.Expect,
@@ -85,7 +85,7 @@ func (s *Server) revert(ctx context.Context, c Caller, p RevertParams) (*apply.R
 	if err != nil {
 		return nil, err
 	}
-	a := &apply.Applier{Store: s.Store, Catalog: in.Catalog, Project: in.Project, Policies: in.Policies, Now: s.Now, Validate: s.Validate}
+	a := &apply.Applier{Store: s.Store, Catalog: in.Catalog, Project: in.Project, Policies: in.Policies, Now: s.Now, Serve: s.Serve, Validate: s.Validate}
 	res, err := a.Revert(ctx, apply.RevertRequest{
 		Target: key, Revision: p.Revision, Principal: c.Principal, Surface: c.Surface, SaveOnly: p.SaveOnly,
 	})
@@ -125,7 +125,7 @@ func (s *Server) applyWorkspace(ctx context.Context, c Caller, p ApplyWorkspaceP
 		return nil, err
 	}
 	req := apply.WorkspaceRequest{
-		Entry: p.Entry, Principal: c.Principal, Owner: principal.User(s.Owner), Surface: c.Surface, Layer: layer,
+		Entry: p.Entry, Principal: c.Principal, Owner: s.owner(c), Surface: c.Surface, Layer: layer,
 		Locked: p.Locked, Offline: p.Offline, Confirm: p.Confirm, Force: p.Force, DryRun: p.DryRun,
 		SaveOnly: p.SaveOnly, NoPrune: p.NoPrune, RetryPrune: p.RetryPrune, NoSudoCache: p.NoSudoCache,
 	}
@@ -164,7 +164,7 @@ type UpdateLockParams struct {
 // updateLock applies the workspace with its Packages from git resolved again.
 func (s *Server) updateLock(ctx context.Context, c Caller, p UpdateLockParams) (*apply.WorkspaceResult, error) {
 	req := apply.WorkspaceRequest{
-		Entry: p.Entry, Principal: c.Principal, Owner: principal.User(s.Owner), Surface: c.Surface, Update: &apply.Update{Package: p.Package},
+		Entry: p.Entry, Principal: c.Principal, Owner: s.owner(c), Surface: c.Surface, Update: &apply.Update{Package: p.Package},
 		Confirm: p.Confirm, DryRun: p.DryRun, SaveOnly: p.SaveOnly, NoSudoCache: p.NoSudoCache,
 	}
 	return fetchFirst(ctx, s, apply.FetchRequest{Entry: p.Entry, Principal: c.Principal, Update: req.Update}, func(found map[string]packages.Fetched) (*apply.WorkspaceResult, error) {
@@ -246,7 +246,7 @@ func (s *Server) delete(ctx context.Context, c Caller, p DeleteParams) (*apply.R
 	if err != nil {
 		return nil, err
 	}
-	a := &apply.Applier{Store: s.Store, Catalog: in.Catalog, Project: in.Project, Policies: in.Policies, Now: s.Now}
+	a := &apply.Applier{Store: s.Store, Catalog: in.Catalog, Project: in.Project, Policies: in.Policies, Now: s.Now, Serve: s.Serve}
 	res, err := a.Delete(ctx, apply.DeleteRequest{Targets: p.Targets, Principal: c.Principal, Surface: c.Surface, DryRun: p.DryRun})
 	if err != nil {
 		return nil, err
@@ -272,7 +272,7 @@ func (s *Server) adopt(ctx context.Context, c Caller, p AdoptParams) (*apply.Ado
 	if err != nil {
 		return nil, err
 	}
-	a := &apply.Applier{Store: s.Store, Catalog: in.Catalog, Project: in.Project, Policies: in.Policies, Now: s.Now}
+	a := &apply.Applier{Store: s.Store, Catalog: in.Catalog, Project: in.Project, Policies: in.Policies, Now: s.Now, Serve: s.Serve}
 	res, err := a.Adopt(ctx, apply.AdoptRequest{
 		Targets: p.Targets, FromScope: p.FromScope, Principal: c.Principal, Surface: c.Surface, NoSudoCache: p.NoSudoCache,
 	})
@@ -377,7 +377,14 @@ func (s *Server) run(ctx context.Context, c Caller, p RunParams) (RunResult, err
 
 // createRun makes the Run that p asks for, within tx.
 func (s *Server) createRun(ctx context.Context, tx *store.Tx, c Caller, in *apply.Installed, key object.Key, k *catalog.Kind, p RunParams, sealer *secret.Sealer, created *run.Created) error {
+	j, err := s.judge(ctx, tx, c)
+	if err != nil {
+		return err
+	}
 	target, err := tx.Get(ctx, key)
+	if err := may(j, kinds.VerbRun, key, run.ActionName(k, p.Action), target, err); err != nil {
+		return err
+	}
 	if err != nil {
 		return err
 	}
@@ -395,6 +402,10 @@ func (s *Server) createRun(ctx context.Context, tx *store.Tx, c Caller, in *appl
 		Principal: c.Principal, CreatedBy: c.Principal.String(), Surface: c.Surface,
 		Direct: true, PolicyDigest: in.Policies.Digest(), Now: s.now(), Sealer: sealer,
 	})
+	if err == nil && created.Existing {
+		// The Run of an earlier call says how it went.
+		return mayRead(ctx, tx, j, kinds.VerbGet, created.Record.Object.Key(), created.Record, nil)
+	}
 	return err
 }
 
@@ -410,7 +421,11 @@ func (s *Server) retry(ctx context.Context, c Caller, p RunParams) (RunResult, e
 		return RunResult{}, err
 	}
 	var created run.Created
+	var obj object.Object
 	err = s.Store.Tx(ctx, func(tx *store.Tx) error {
+		if err := s.mayOnRun(ctx, tx, c, kinds.VerbRun, p.RetryOf, runKey(kinds.Run, p.RetryOf)); err != nil {
+			return err
+		}
 		old, err := run.Get(ctx, tx, p.RetryOf)
 		if err != nil {
 			return err
@@ -433,7 +448,11 @@ func (s *Server) retry(ctx context.Context, c Caller, p RunParams) (RunResult, e
 		if err := req.Retry(ctx, tx, old, p.FromStart); err != nil {
 			return err
 		}
-		created, err = run.Create(ctx, tx, req)
+		if created, err = run.Create(ctx, tx, req); err != nil {
+			return err
+		}
+		// Its inputs are those of the Run it retries, which may be another's.
+		obj, err = s.seen(ctx, tx, c, created.Record)
 		return err
 	})
 	if err != nil {
@@ -442,7 +461,7 @@ func (s *Server) retry(ctx context.Context, c Caller, p RunParams) (RunResult, e
 	if !created.Existing {
 		s.Executor.Submit(created.Record.Object.Metadata.Name)
 	}
-	return RunResult{Run: created.Record.Object, Existing: created.Existing}, nil
+	return RunResult{Run: obj, Existing: created.Existing}, nil
 }
 
 // AnswerParams are the params of api/answer.
@@ -465,15 +484,23 @@ func (s *Server) answer(ctx context.Context, c Caller, p AnswerParams) (object.O
 		return object.Object{}, invalid("input and value are both needed")
 	}
 	var in run.Input
+	var obj object.Object
 	var sealer *secret.Sealer
 	var err error
 	for {
 		err = s.Store.Tx(ctx, func(tx *store.Tx) error {
-			var err error
+			owner, err := s.answerAs(ctx, tx, c, p.Input)
+			if err != nil {
+				return err
+			}
 			in, err = run.Answer(ctx, tx, run.AnswerRequest{
 				Input: p.Input, ResourceVersion: p.ResourceVersion, By: c.Principal, Surface: c.Surface,
-				Value: p.Value, Reject: p.Reject, Sealer: sealer, Owner: s.Owner, Passwords: s.Passwords, Now: s.now(),
+				Value: p.Value, Reject: p.Reject, Sealer: sealer, Owner: owner, Passwords: s.Passwords, Now: s.now(), Shared: s.Serve,
 			})
+			if err != nil {
+				return err
+			}
+			obj, err = s.seen(ctx, tx, c, in.Record)
 			return err
 		})
 		// A secret answer needs the key of the store, which is read, or
@@ -490,7 +517,7 @@ func (s *Server) answer(ctx context.Context, c Caller, p AnswerParams) (object.O
 	}
 	// The Run goes on with the answer.
 	s.Executor.Submit(in.Spec.RunRef)
-	return in.Record.Object, nil
+	return obj, nil
 }
 
 // withArgs returns the inputs of p with its arguments in the input that
@@ -529,13 +556,24 @@ type CancelParams struct {
 	Run string `json:"run"`
 }
 
-func (s *Server) cancel(ctx context.Context, _ Caller, p CancelParams) (RunResult, error) {
+func (s *Server) cancel(ctx context.Context, c Caller, p CancelParams) (RunResult, error) {
 	if p.Run == "" {
 		return RunResult{}, invalid("run is needed")
+	}
+	err := s.Store.Tx(ctx, func(tx *store.Tx) error {
+		return s.mayOnRun(ctx, tx, c, kinds.VerbCancel, p.Run, runKey(kinds.Run, p.Run))
+	})
+	if err != nil {
+		return RunResult{}, err
 	}
 	created, err := s.Executor.Cancel(ctx, p.Run)
 	if err != nil {
 		return RunResult{}, err
 	}
-	return RunResult{Run: created.Record.Object}, nil
+	var obj object.Object
+	err = s.Store.Tx(ctx, func(tx *store.Tx) error {
+		obj, err = s.seen(ctx, tx, c, created.Record)
+		return err
+	})
+	return RunResult{Run: obj}, err
 }

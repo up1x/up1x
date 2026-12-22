@@ -6,8 +6,10 @@ import (
 	"fmt"
 
 	"github.com/up1x/up1x/kernel/jsonrpc"
+	"github.com/up1x/up1x/kernel/kinds"
 	"github.com/up1x/up1x/kernel/object"
 	"github.com/up1x/up1x/kernel/principal"
+	"github.com/up1x/up1x/kernel/rbac"
 	"github.com/up1x/up1x/kernel/render"
 	"github.com/up1x/up1x/kernel/run"
 	"github.com/up1x/up1x/kernel/store"
@@ -61,7 +63,11 @@ func (a *Applier) Adopt(ctx context.Context, req AdoptRequest) (*AdoptResult, er
 	}
 	res := &AdoptResult{}
 	err := a.Store.Tx(ctx, func(tx *store.Tx) error {
-		recs, err := a.adoptTargets(ctx, tx, req, res)
+		j, err := a.judge(ctx, tx, req.Principal, req.Surface)
+		if err != nil {
+			return err
+		}
+		recs, err := a.adoptTargets(ctx, tx, j, req, res)
 		if err != nil {
 			return err
 		}
@@ -96,8 +102,10 @@ func (a *Applier) Adopt(ctx context.Context, req AdoptRequest) (*AdoptResult, er
 }
 
 // adoptTargets returns the records that req adopts, each once, and notes in
-// res the objects it skips.
-func (a *Applier) adoptTargets(ctx context.Context, tx *store.Tx, req AdoptRequest, res *AdoptResult) ([]store.Record, error) {
+// res the objects it skips, by name: on a server only an owner may ask for all
+// of them, and anyone else needs the right on each target. j is nil on a
+// local kernel.
+func (a *Applier) adoptTargets(ctx context.Context, tx *store.Tx, j *rbac.Judge, req AdoptRequest, res *AdoptResult) ([]store.Record, error) {
 	if len(req.Targets) > 0 {
 		recs := make([]store.Record, 0, len(req.Targets))
 		seen := map[object.Key]bool{}
@@ -107,6 +115,9 @@ func (a *Applier) adoptTargets(ctx context.Context, tx *store.Tx, req AdoptReque
 			}
 			seen[t.Key()] = true
 			rec, err := tx.Get(ctx, t.Key())
+			if err := mayTarget(j, kinds.VerbAdopt, t.Key(), rec, err); err != nil {
+				return nil, err
+			}
 			if errors.Is(err, store.ErrNotFound) {
 				return nil, errorf(jsonrpc.CodeNotFound, ReasonNotFound, "%s %s does not exist", t.Kind, t.Name)
 			}
@@ -119,6 +130,11 @@ func (a *Applier) adoptTargets(ctx context.Context, tx *store.Tx, req AdoptReque
 			recs = append(recs, rec)
 		}
 		return recs, nil
+	}
+	if j != nil {
+		if err := j.Owner("adopt every object of a scope"); err != nil {
+			return nil, err
+		}
 	}
 	page, err := tx.List(ctx, store.ListOptions{})
 	if err != nil {

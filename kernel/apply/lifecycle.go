@@ -172,9 +172,16 @@ type DeleteRequest struct {
 func (a *Applier) Delete(ctx context.Context, req DeleteRequest) (*Result, error) {
 	var res *Result
 	err := a.Store.Tx(ctx, func(tx *store.Tx) error {
+		j, err := a.judge(ctx, tx, req.Principal, req.Surface)
+		if err != nil {
+			return err
+		}
 		recs := make([]store.Record, 0, len(req.Targets))
 		for _, t := range req.Targets {
 			rec, err := tx.Get(ctx, t.Key())
+			if err := mayTarget(j, kinds.VerbDelete, t.Key(), rec, err); err != nil {
+				return err
+			}
 			if errors.Is(err, store.ErrNotFound) {
 				return errorf(jsonrpc.CodeNotFound, ReasonNotFound, "%s %s does not exist", t.Kind, t.Name)
 			}
@@ -183,9 +190,12 @@ func (a *Applier) Delete(ctx context.Context, req DeleteRequest) (*Result, error
 			}
 			recs = append(recs, rec)
 		}
-		var err error
 		c := cause{principal: req.Principal, surface: req.Surface, dryRun: req.DryRun, noSudoCache: req.NoSudoCache}
-		if res, err = a.delete(ctx, tx, recs, c, a.now()); err == nil && req.DryRun {
+		err = a.unpatching(ctx, tx, req, recs, func() error {
+			res, err = a.delete(ctx, tx, recs, c, a.now())
+			return err
+		})
+		if err == nil && req.DryRun {
 			return errDryRun
 		}
 		return err

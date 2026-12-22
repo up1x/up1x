@@ -314,7 +314,7 @@ func (set *Set) when(p *Policy, s Subject, req Request, allow bool) (bool, error
 	if allow {
 		obj.Metadata.Labels, obj.Metadata.Annotations = s.RootLabels, s.RootAnnotations
 	}
-	ov := objectValue(obj)
+	ov := ObjectValue(obj)
 	jt := judged(p, s, req)
 	t := jt.Complete()
 	vars := map[string]any{
@@ -476,8 +476,9 @@ func (set *Set) defaults(s Subject, req Request, allows []*Policy) (*Obligation,
 	}, ""
 }
 
-// objectValue returns obj as the variable object of an expression.
-func objectValue(obj object.Object) map[string]any {
+// ObjectValue returns obj as the variable object of an expression, whose spec
+// and labels are the effective ones.
+func ObjectValue(obj object.Object) map[string]any {
 	meta := map[string]any{
 		"name": obj.Metadata.Name, "uid": obj.Metadata.UID,
 		"labels": stringsValue(obj.Metadata.Labels), "annotations": stringsValue(obj.Metadata.Annotations),
