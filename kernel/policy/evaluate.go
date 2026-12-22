@@ -125,8 +125,15 @@ func (e *Error) Error() string {
 func (e *Error) Unwrap() error { return e.Err }
 
 // Evaluate judges a Run of the subject s. A Policy that fails to evaluate
-// denies the Run: the decision then has Denied and the error says why.
+// denies the Run: the decision then has Denied and the error says why. A Run
+// of an orchestrator, whose traits come from its steps, is judged only for
+// that and for a deny: each step is judged for what it asks, and for what the
+// profile denies, as a Run of its own.
 func (set *Set) Evaluate(s Subject, req Request) (Decision, error) {
+	if s.Orchestrates {
+		d, _, _, err := set.match(s, req)
+		return d, err
+	}
 	d, requires, def, err := set.evaluate(s, req)
 	if err != nil || d.Denied {
 		return d, err
@@ -141,8 +148,20 @@ func (set *Set) Evaluate(s Subject, req Request) (Decision, error) {
 // evaluate judges a Run of s. Unless it denies the Run, it returns the
 // require Policies that match and the default obligation.
 func (set *Set) evaluate(s Subject, req Request) (Decision, []*Policy, *Obligation, error) {
-	var d Decision
-	var allows, requires []*Policy
+	d, allows, requires, err := set.match(s, req)
+	if err != nil || d.Denied {
+		return d, nil, nil, err
+	}
+	def, denied := set.defaults(s, req, allows)
+	if denied != "" {
+		return Decision{Denied: true, Message: denied, Matched: d.Matched}, nil, nil, nil
+	}
+	return d, requires, def, nil
+}
+
+// match judges a Run of s by the Policies alone: whether one denies it, and
+// otherwise the allow and the require Policies that match.
+func (set *Set) match(s Subject, req Request) (d Decision, allows, requires []*Policy, err error) {
 	for _, p := range set.Policies {
 		allow := p.Spec.Decision == kinds.DecisionAllow
 		ok, err := set.matches(p, s, req, allow)
@@ -165,14 +184,7 @@ func (set *Set) evaluate(s Subject, req Request) (Decision, []*Policy, *Obligati
 		default:
 		}
 	}
-	if d.Denied {
-		return d, nil, nil, nil
-	}
-	def, denied := set.defaults(s, req, allows)
-	if denied != "" {
-		return Decision{Denied: true, Message: denied, Matched: d.Matched}, nil, nil, nil
-	}
-	return d, requires, def, nil
+	return d, allows, requires, nil
 }
 
 // judged returns the traits that a Run is matched by: a dry run reads,
@@ -234,8 +246,12 @@ func (set *Set) matches(p *Policy, s Subject, req Request, allow bool) (bool, er
 }
 
 // Frees reports whether the allow p, by itself, takes away the approval that
-// a Run of the subject s asks for by default.
+// a Run of the subject s asks for by default, which one of an orchestrator
+// never does.
 func (set *Set) Frees(p *Policy, s Subject, req Request) bool {
+	if s.Orchestrates {
+		return false
+	}
 	if ok, err := set.matches(p, s, req, true); err != nil || !ok {
 		return false
 	}
@@ -393,7 +409,7 @@ func (set *Set) merge(ps []*Policy) []Obligation {
 		from := slices.Sorted(slices.Values(in.From))
 		key := strings.Join(from, "\x00")
 		quorum := max(in.Quorum, 1)
-		self := set.selfApprove(in.SelfApprove)
+		self := set.SelfApprove(in.SelfApprove)
 		i, seen := index[key]
 		if !seen {
 			index[key] = len(out)
@@ -412,9 +428,9 @@ func (set *Set) merge(ps []*Policy) []Obligation {
 	return out
 }
 
-// selfApprove returns the selfApprove of an Input: as written, or what the
+// SelfApprove returns the selfApprove of an Input: as written, or what the
 // profile gives.
-func (set *Set) selfApprove(written *bool) bool {
+func (set *Set) SelfApprove(written *bool) bool {
 	if written != nil {
 		return *written
 	}
@@ -470,10 +486,16 @@ func (set *Set) defaults(s Subject, req Request, allows []*Policy) (*Obligation,
 	if len(prompts) == 0 {
 		return nil, ""
 	}
-	return &Obligation{
+	o := &Obligation{
 		From: []string{"group:owner"}, Quorum: 1, SelfApprove: !serve,
 		ExpiresIn: DefaultExpiresIn, Prompt: prompts[0],
-	}, ""
+	}
+	if serve && o.Prompt == PromptAgent {
+		// A person has to see what the agent writes, not a second person: anyone
+		// who may approve on the target answers, the user of the agent too.
+		o.From, o.SelfApprove = nil, true
+	}
+	return o, ""
 }
 
 // ObjectValue returns obj as the variable object of an expression, whose spec

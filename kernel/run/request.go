@@ -239,8 +239,8 @@ func answerRequested(ctx context.Context, tx *store.Tx, in Input, req AnswerRequ
 	if in.Status.Phase != kinds.InputPending {
 		return Input{}, errorf(CodeConflict, ReasonNotAnswerable, "input %s is %s and takes no answer", name, in.Status.Phase)
 	}
-	if req.By.Name != req.Owner {
-		return Input{}, errorf(CodeDenied, ReasonNotOwner, "only the owner answers in local mode")
+	if err := req.checkOwner(); err != nil {
+		return Input{}, err
 	}
 	c, err := Get(ctx, tx, in.Spec.RunRef)
 	if err != nil {
@@ -258,7 +258,11 @@ func answerRequested(ctx context.Context, tx *store.Tx, in Input, req AnswerRequ
 		if err := c.Advance(InputRejected, "", "rejected by "+req.By.String(), req.Now); err != nil {
 			return Input{}, err
 		}
-		return saveAnswer(ctx, tx, &in, c)
+		out, err := saveAnswer(ctx, tx, &in, c)
+		if err != nil {
+			return Input{}, err
+		}
+		return out, endInputs(ctx, tx, in.Spec.RunRef)
 	}
 	switch in.Spec.Type {
 	case kinds.InputSecret:

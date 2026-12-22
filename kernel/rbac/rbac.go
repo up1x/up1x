@@ -171,6 +171,12 @@ type Request struct {
 	Old *object.Object
 }
 
+// Groups returns the names of the groups that the principal is in, owner
+// among them for an owner.
+func (j *Judge) Groups() []string {
+	return principal.Groups(j.Principal, j.set.OwnerName(j.Principal), j.set.project.Groups)
+}
+
 // IsOwner reports whether the principal is an owner.
 func (j *Judge) IsOwner() bool { return j.set.IsOwner(j.Principal) }
 

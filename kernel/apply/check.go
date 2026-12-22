@@ -70,7 +70,7 @@ func (w *Workspace) Check(ctx context.Context, req CheckRequest) ([]check.Findin
 		return nil, err
 	}
 	in := &check.Workspace{
-		Catalog: l.cat, Policies: l.set, Owner: req.Owner.Name, Expr: expr.Options{Now: w.Now},
+		Catalog: l.cat, Policies: l.set, Owner: req.Owner.Name, Serve: w.Serve, Expr: expr.Options{Now: w.Now},
 		Objects: c.objects, OnlyInStore: c.onlyInStore, Nested: workspace.Nested(l.root), Words: l.plainBooleans(),
 		From: c.res.Layer.From, To: c.res.Layer.To, Lost: c.lost, Unjudged: c.unjudged, Rules: w.Rules,
 	}

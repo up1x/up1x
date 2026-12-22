@@ -311,7 +311,7 @@ func (a *Applier) apply(ctx context.Context, tx *store.Tx, req Request) (*Result
 	}
 
 	if !req.alone {
-		again, err := a.rerender(ctx, tx, r, seen, changed, renderAll, req.invalid, now)
+		again, err := a.rerender(ctx, tx, r, rs, seen, changed, renderAll, req.invalid, now)
 		if err != nil {
 			return nil, err
 		}
@@ -549,7 +549,7 @@ func redeclare(ctx context.Context, tx *store.Tx, rec *store.Record, now time.Ti
 // whether what the objects that depend on it read of it changed.
 func (a *Applier) store(ctx context.Context, tx *store.Tx, r *Renderer, rs *rights, it *item, by *store.Author, now time.Time) (Change, bool, error) {
 	rec := it.rec
-	if err := rs.mayReadRefs(ctx, tx, r, rec); err != nil {
+	if err := rs.mayReadRefs(ctx, tx, r, rec, true); err != nil {
 		return Change{}, false, err
 	}
 	if err := r.write(ctx, &rec, now); err != nil {
@@ -637,8 +637,9 @@ func (a *Applier) order(ctx context.Context, r *Renderer, items []item, all []in
 // changed, directly or through others, and with all every object from a
 // Package, in the order of their dependencies. The objects of the request,
 // whose keys sent holds, are left out: they rendered already; so are those
-// that bad takes.
-func (a *Applier) rerender(ctx context.Context, tx *store.Tx, r *Renderer, sent, changed map[object.Key]bool, all bool, bad *invalidObjects, now time.Time) ([]Change, error) {
+// that bad takes. It refuses, by rs, one that comes to read an object that the
+// principal may not get.
+func (a *Applier) rerender(ctx context.Context, tx *store.Tx, r *Renderer, rs *rights, sent, changed map[object.Key]bool, all bool, bad *invalidObjects, now time.Time) ([]Change, error) {
 	affected, err := dependents(ctx, tx, sent, changed, all)
 	if err != nil {
 		return nil, err
@@ -664,6 +665,9 @@ func (a *Applier) rerender(ctx context.Context, tx *store.Tx, r *Renderer, sent,
 			return nil, err
 		}
 		rec := cur
+		if err := rs.mayReadRefs(ctx, tx, r, rec, false); err != nil {
+			return nil, err
+		}
 		err = r.write(ctx, &rec, now)
 		if bad.add(&cur, err) {
 			continue

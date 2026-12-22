@@ -170,7 +170,7 @@ list. The watch ends when the connection does.
 | `api/adopt` | `targets`, `fromScope`, `noSudoCache` | `runs`, one Run of the adopt per object, and `skipped`, each `{target, message}` ([`runs.md`](runs.md#adopting)) |
 | `api/run` | `target`, `action`, `inputs`, `dryRun`, `idempotencyKey`, `noSudoCache`, `args`; or `retryOf`, `fromStart`, `noSudoCache` | `run`, and `existing` when the key named a Run already there |
 | `api/answer` | `input`, `value` or `reject`, `resourceVersion` | the Input |
-| `api/cancel` | `run` | the Run |
+| `api/cancel` | `run` | `run`, the Run |
 | `api/setSecretValue` | `name`, `namespace`, `key`, `value` | `secret` and `key`, never the value |
 | `api/backup` | `path`, `passphrase` | `path`, and `withKey` when the backup holds the key ([`store.md`](store.md#backup-and-restore)) |
 

@@ -31,13 +31,17 @@ func flowFiles(policies string) map[string]string {
 	}
 	return map[string]string{
 		"up1x.yaml":                       "up1x: 1\nproject: { name: shop }\npackages: [./pkgs/machines]\n" + policies,
-		"pkgs/machines/up1x-package.yaml": "package: { name: machines, version: 1.0.0 }\nplugin: { type: exec, entry: bin/plugin, protocol: \"1\", roles: { kinds: [Step, Flow], actions: true }, permissions: [\"runs:create:flows.example.com/Step\"] }\ndefinitions: [\"defs/*.yaml\"]\n",
+		"pkgs/machines/up1x-package.yaml": "package: { name: machines, version: 1.0.0 }\nplugin: { type: exec, entry: bin/plugin, protocol: \"1\", roles: { kinds: [Step, Flow], actions: true }, permissions: [\"runs:create:flows.example.com/Step\", privileged] }\ndefinitions: [\"defs/*.yaml\"]\n",
 		"pkgs/machines/bin/plugin":        "#!/bin/sh\n",
 		"pkgs/machines/defs/step.yaml": def("Step", "steps", "{ test: { type: object } }", `  actions:
     - name: do
       traits: { effect: write, reversibility: reversible, idempotent: true, privilege: user }
     - name: once
       traits: { effect: write, reversibility: reversible, idempotent: false, privilege: user }
+    - name: wipe
+      traits: { effect: write, reversibility: irreversible, idempotent: true, privilege: user }
+    - name: raise
+      traits: { effect: write, reversibility: reversible, idempotent: true, privilege: root }
     - name: look
       traits: { effect: read, reversibility: reversible, idempotent: true, privilege: user }
 `),
@@ -53,8 +57,21 @@ func flowFiles(policies string) map[string]string {
 // Flow from its spec. The Executor is not started.
 func newFlowEnv(t *testing.T, policies string) (*execEnv, *apply.Applier) {
 	t.Helper()
+	return newFlowEnvOf(t, flowFiles(policies))
+}
+
+// newServeFlowEnv is newFlowEnv with the security profile serve.
+func newServeFlowEnv(t *testing.T, policies string) (*execEnv, *apply.Applier) {
+	t.Helper()
+	files := flowFiles(policies)
+	files["up1x.yaml"] = strings.Replace(files["up1x.yaml"], "name: shop }", "name: shop, profile: serve }", 1)
+	return newFlowEnvOf(t, files)
+}
+
+func newFlowEnvOf(t *testing.T, files map[string]string) (*execEnv, *apply.Applier) {
+	t.Helper()
 	e := newExecEnvWith(t, execSetup{
-		files: flowFiles(policies), kinds: []string{"Step", "Flow"}, actions: []string{"do", "once", "look", "run"},
+		files: files, kinds: []string{"Step", "Flow"}, actions: []string{"do", "once", "wipe", "raise", "look", "run"},
 		permissions: []string{"runs:create:flows.example.com/Step", "runs:create:flows.example.com/Flow"}, config: map[string]any{"calls": []any{"Flow"}},
 	})
 	a := &apply.Applier{Store: e.store, Catalog: e.ws.Catalog, Project: render.Project{Name: "shop"}, Policies: e.set, Validate: e.invoker.Validate}
@@ -249,6 +266,81 @@ func TestAnOrchestratorIsJudgedOnlyForDenyAndItsChildrenForEverything(t *testing
 	}
 	e.approve(child.Record.Object.Metadata.Name)
 	e.awaitPhase(parent, kinds.PhaseSucceeded)
+}
+
+// flowPolicy is a Policy named name for a kind of flowFiles and agent:budi.
+func flowPolicy(name, kind, match, decision string) string {
+	return "---\napiVersion: up1x.dev/v1alpha1\nkind: Policy\nmetadata: { name: " + name + " }\nspec: { match: { kinds: [flows.example.com/" + kind +
+		"], principals: [\"agent:budi\"], " + match + " }, decision: " + decision + " }\n"
+}
+
+func TestInTheServeProfileAnAgentRunsAnOrchestratorAndEachStepNeedsItsOwnAllow(t *testing.T) {
+	allowDo := flowPolicy("do", "Step", "actions: [do]", "allow")
+	for name, tt := range map[string]struct {
+		policies string
+		// action is that of the second step, and byAgent reports that an agent
+		// applied the Flow and a person runs it.
+		action  string
+		byAgent bool
+		denied  bool
+	}{
+		"irreversible, allowed":                   {allowDo + flowPolicy("wipe", "Step", "actions: [wipe]", "allow"), "wipe", false, false},
+		"irreversible":                            {allowDo, "wipe", false, true},
+		"irreversible, with an allow of the Flow": {allowDo + flowPolicy("flow", "Flow", "actions: [run]", "allow"), "wipe", false, true},
+		"root":                              {allowDo, "raise", false, true},
+		"irreversible, applied by an agent": {allowDo, "wipe", true, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, a := newServeFlowEnv(t, tt.policies)
+			e.start()
+			file := filepath.Join(t.TempDir(), "effects")
+			first := e.step("a", `{"do": "succeed"}`)
+			second := e.step("b", `{"do": "flaky", "file": "`+file+`", "succeedAt": 1}`)
+			by := principal.User("budi")
+			if tt.byAgent {
+				by = by.AsAgent()
+			}
+			f, err := e.flow(a, by, steps("", "one:a:do", "two:b:"+tt.action))
+			if err != nil {
+				t.Fatal(err)
+			}
+			want, stepWant, effects := kinds.PhaseSucceeded, kinds.PhaseSucceeded, 1
+			if tt.denied {
+				want, stepWant, effects = kinds.PhaseFailed, kinds.PhaseDenied, 0
+			}
+			parent := e.awaitPhase(e.submit(f, "run", runOptions{agent: !tt.byAgent}), want)
+			if len(parent.Status.Obligations) != 0 {
+				t.Errorf("the Run of the Flow waits for %+v, want nothing", parent.Status.Obligations)
+			}
+			if runs := e.runsOn(first); len(runs) != 1 || runs[0].Status.Phase != kinds.PhaseSucceeded {
+				t.Errorf("runs of the first step = %+v, want one that succeeded", runs)
+			}
+			runs := e.runsOn(second)
+			if len(runs) != 1 || runs[0].Status.Phase != stepWant || runs[0].Spec.Principal != "agent:budi" {
+				t.Fatalf("runs of the second step = %+v, want one of agent:budi that is %s", runs, stepWant)
+			}
+			if e.ran(runs[0].Record.Object.Metadata.Name) == tt.denied || lines(t, file) != effects {
+				t.Errorf("the second step took effect %d times, want %d", lines(t, file), effects)
+			}
+		})
+	}
+}
+
+func TestAPolicyDeniesAnAgentTheRunOfAnOrchestrator(t *testing.T) {
+	for _, deny := range []string{
+		flowPolicy("no", "Flow", "actions: [run]", "deny"),
+		// What a Policy matches are the traits that come from the steps.
+		flowPolicy("no", "Flow", "traits: { reversibility: [irreversible] }", "deny"),
+	} {
+		e, a := newServeFlowEnv(t, flowPolicy("wipe", "Step", "actions: [wipe]", "allow")+deny)
+		e.start()
+		e.step("a", `{"do": "succeed"}`)
+		f := e.mustFlow(a, steps("", "one:a:wipe"))
+		c := e.awaitPhase(e.submit(f, "run", runOptions{agent: true}), kinds.PhaseDenied)
+		if n := len(e.children(c.Record.Object.Metadata.Name)); n != 0 || !strings.Contains(c.Status.Error.Message, "denied by Policy no") {
+			t.Errorf("the Run is %+v with %d children, want it denied by the Policy no without any", c.Status.Error, n)
+		}
+	}
 }
 
 func TestTheChildOfAnOrchestratorThatAnAgentAppliedIsAnAgents(t *testing.T) {

@@ -101,7 +101,8 @@ type Workspace struct {
 	// Tools checks the tools of the Packages for the install table; nil
 	// checks none.
 	Tools *tools.Checker
-	// Serve is that of an Applier.
+	// Serve is that of an Applier. The profile of the Project is then serve,
+	// whatever its files say.
 	Serve bool
 }
 
@@ -256,7 +257,8 @@ func (e *NotInstalledError) Unwrap() error { return e.Cause }
 // it loads the files of the workspace as an apply does, from the entry file
 // that the latest stored apply read, without writing anything, and returns
 // what they install only when the digest of their lock is the one that apply
-// recorded and they make the same traits heavier, which the lock leaves out.
+// recorded, they make the same traits heavier and the profile is the same, which
+// the lock leaves out.
 // The Project is the one in the store. Nothing is fetched. Otherwise the error is a
 // *NotInstalledError.
 func (w *Workspace) Installed(ctx context.Context) (*Installed, error) {
@@ -315,6 +317,11 @@ func (w *Workspace) Installed(ctx context.Context) (*Installed, error) {
 	}
 	if !reflect.DeepEqual(l.spec.Traits, spec.Traits) {
 		return nil, changed(nil)
+	}
+	if stored, now := spec.ProfileOrDefault(), l.spec.ProfileOrDefault(); stored != now {
+		// Only a server and a local kernel that share the store differ so, as
+		// the lock tells a change of the files.
+		return nil, &NotInstalledError{Message: fmt.Sprintf("the latest apply was that of a kernel with the profile %s, and this one has %s; run up1x apply", stored, now)}
 	}
 	p := render.Project{Name: project.Object.Metadata.Name, Timezone: spec.Timezone, Profile: string(spec.ProfileOrDefault())}
 	return &Installed{Catalog: l.cat, Policies: l.set, Packages: l.pkgs, Project: p, PrivilegeCache: spec.PrivilegeCache()}, nil
@@ -691,7 +698,24 @@ func (w *Workspace) load(ctx context.Context, opts loadOptions) (_ *loaded, err 
 	}
 	sum := sha256.Sum256(l.lockData)
 	l.lockDigest = "sha256:" + hex.EncodeToString(sum[:])
+	if w.Serve {
+		// The lock is that of the files, which local kernels share.
+		if err := l.onServer(); err != nil {
+			return nil, err
+		}
+	}
 	return l, nil
+}
+
+// onServer gives the Project of l the profile serve, whatever its files say.
+func (l *loaded) onServer() error {
+	p := &l.files.Project.Object
+	if p.Spec = maps.Clone(p.Spec); p.Spec == nil {
+		p.Spec = map[string]any{}
+	}
+	p.Spec["profile"] = string(kinds.ProfileServe)
+	l.spec.Profile, l.project.Profile = kinds.ProfileServe, string(kinds.ProfileServe)
+	return l.set.OnServer()
 }
 
 // readLock reads the lock file as it is into l.
@@ -788,9 +812,11 @@ func (w *Workspace) applyTx(ctx context.Context, tx *store.Tx, l *loaded, req Wo
 		return err
 	}
 	// What is installed changed, so every object renders against it, also
-	// one that nobody sends, and every one that it no longer fits is told.
+	// one that nobody sends, and every one that it no longer fits is told. The
+	// lock does not tell a server from a local kernel, whose profile templates
+	// read; the Project of the latest apply does.
 	var bad *invalidObjects
-	if recorded != l.lockDigest {
+	if recorded != l.lockDigest || before[l.files.Project.Object.Key()].Object.Spec["profile"] != l.files.Project.Object.Spec["profile"] {
 		bad = &invalidObjects{}
 	}
 

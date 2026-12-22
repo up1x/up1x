@@ -28,6 +28,7 @@ import (
 	"github.com/up1x/up1x/kernel/principal"
 	"github.com/up1x/up1x/kernel/rbac"
 	"github.com/up1x/up1x/kernel/render"
+	"github.com/up1x/up1x/kernel/run"
 	"github.com/up1x/up1x/kernel/store"
 	"github.com/up1x/up1x/kernel/value"
 )
@@ -447,9 +448,10 @@ func TestAnswersAndCancelsAreJudgedByTheTargetOfTheRun(t *testing.T) {
 	e.refuses(budi, api.MethodAnswer, api.AnswerParams{Input: "none-0", Value: "approve"})
 	e.refuses(budi, api.MethodCancel, api.CancelParams{Run: prodRun})
 	e.refuses(budi, api.MethodCancel, api.CancelParams{Run: "none"})
-	// Who answers an approval, and how many, is not counted yet, so that the
-	// right alone does not approve.
-	e.refuses(budi, api.MethodAnswer, api.AnswerParams{Input: devInput, Value: "approve"})
+	// The right alone does not approve what asks for an owner.
+	if err := e.as(budi, api.MethodAnswer, api.AnswerParams{Input: devInput, Value: "approve"}, nil); reason(err) != run.ReasonNotAsked {
+		t.Errorf("budi approves what asks for an owner: %v, want %s", err, run.ReasonNotAsked)
+	}
 	e.mustAs(budi, api.MethodCancel, api.CancelParams{Run: devRun}, nil)
 	e.mustAs(siti, api.MethodAnswer, api.AnswerParams{Input: prodInput, Value: "approve"}, nil)
 	e.await(prodRun, kinds.PhaseSucceeded)
@@ -593,6 +595,227 @@ func TestOnlyWhoAskedForARunApprovesItForThemselves(t *testing.T) {
 	}
 }
 
+// newApprovalEnv is newServeEnv whose workspace siti applied again on the
+// server, with docs after the files, so that the profile is serve though the
+// files name none. finance holds siti and ani, eve and ani have the Role dev
+// too, and joko is another owner.
+func newApprovalEnv(t *testing.T, rule, docs string) *env {
+	t.Helper()
+	e := newServeEnv(t, rule)
+	name := filepath.Join(e.dir, "up1x.yaml")
+	doc, err := os.ReadFile(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := strings.Replace(string(doc), "\n---", "\ngroups: { finance: [\"user:siti\", \"user:ani\"] }\n---", 1) +
+		"---\napiVersion: up1x.dev/v1alpha1\nkind: RoleBinding\nmetadata: { name: more }\nspec: { role: dev, subjects: [\"user:eve\", \"user:ani\"] }\n" +
+		"---\napiVersion: up1x.dev/v1alpha1\nkind: RoleBinding\nmetadata: { name: joko }\nspec: { role: owner, subjects: [\"user:joko\"] }\n" + docs
+	if err := os.WriteFile(name, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e.server.Workspace.Serve = true
+	e.mustAs(siti, api.MethodApplyWorkspace, api.ApplyWorkspaceParams{SaveOnly: true}, nil)
+	return e
+}
+
+// declared is a Machine that the files declare, which alone an allow frees.
+const declared = "---\napiVersion: machines.example.com/v1\nkind: Machine\nmetadata: { name: root }\nspec: { size: 1 }\n"
+
+// approvalPolicy is a Policy named name for the Machines.
+func approvalPolicy(name, match, decision string) string {
+	return "---\napiVersion: up1x.dev/v1alpha1\nkind: Policy\nmetadata: { name: " + name + " }\nspec: { match: { kinds: [\"" + machineKind + "\"], " + match + " }, " + decision + " }\n"
+}
+
+// asks runs action on the Machine named target as p, and returns the Run and
+// the Inputs that it waits for.
+func (e *env) asks(p principal.Principal, target, action string, inputs int) (string, []string) {
+	e.t.Helper()
+	var res api.RunResult
+	e.mustAs(p, api.MethodRun, api.RunParams{Target: ref(target), Action: action}, &res)
+	name := res.Run.Metadata.Name
+	var out []string
+	for _, o := range e.await(name, kinds.PhaseAwaitingInput).Status.Obligations {
+		out = append(out, o.Input)
+	}
+	if len(out) != inputs {
+		e.t.Fatalf("%s of %s waits for %v, want %d Inputs", action, p, out, inputs)
+	}
+	return name, out
+}
+
+// notApproved checks that the approval of input by p is refused with reason
+// why, and that the Run named name goes on waiting.
+func (e *env) notApproved(p principal.Principal, name, input, why string) {
+	e.t.Helper()
+	if err := e.as(p, api.MethodAnswer, api.AnswerParams{Input: input, Value: "approve"}, nil); reason(err) != why {
+		e.t.Errorf("%s approves %s: %v, want %s", p, input, err, why)
+	}
+	if got := e.runOf(name).Status.Phase; got != kinds.PhaseAwaitingInput {
+		e.t.Errorf("the Run is %s after a refused approval, want AwaitingInput", got)
+	}
+}
+
+func (e *env) approves(p principal.Principal, input string) {
+	e.t.Helper()
+	e.mustAs(p, api.MethodAnswer, api.AnswerParams{Input: input, Value: "approve"}, nil)
+}
+
+var (
+	ani  = principal.User("ani")
+	joko = principal.User("joko")
+)
+
+func TestAnIrreversibleRunOnAServerNeedsAnotherOwner(t *testing.T) {
+	e := newApprovalEnv(t, rights("run, approve, get", ""), "")
+	name, in := e.asks(siti, "dev", "risky", 1)
+	rec, err := e.store.Get(t.Context(), object.Key{APIVersion: kinds.APIVersion, Kind: kinds.Input, Namespace: "default", Name: in[0]})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.Object.Spec["plan"] == nil || rec.Object.Spec["selfApprove"] != false {
+		t.Errorf("the Input is %+v, want a plan and selfApprove false", rec.Object.Spec)
+	}
+	e.notApproved(siti, name, in[0], run.ReasonSelfApproval)
+	e.notApproved(ani, name, in[0], run.ReasonNotAsked)
+	e.approves(joko, in[0])
+	e.await(name, kinds.PhaseSucceeded)
+}
+
+func TestAQuorumOnAServerCountsPeople(t *testing.T) {
+	e := newApprovalEnv(t, rights("run, approve", ""), approvalPolicy("two", "actions: [apply]", "decision: require, require: { input: { type: approval, from: [\"group:finance\"], quorum: 2 } }"))
+	name, in := e.asks(budi, "dev", "apply", 1)
+	e.approves(siti, in[0])
+	e.notApproved(siti, name, in[0], run.ReasonAlreadyApproved)
+	e.notApproved(eve, name, in[0], run.ReasonNotAsked)
+	e.approves(ani, in[0])
+	e.await(name, kinds.PhaseSucceeded)
+}
+
+func TestNobodyApprovesTheRunOfTheirAgentWhenAPolicyWantsSomeoneElse(t *testing.T) {
+	// The require says nothing of selfApprove, which is false on a server.
+	for _, self := range []string{"", ", selfApprove: false"} {
+		e := newApprovalEnv(t, rights("run, approve", ""),
+			declared+approvalPolicy("free", "actions: [apply], principals: [\"agent:budi\"]", "decision: allow")+
+				approvalPolicy("eyes", "actions: [apply]", "decision: require, require: { input: { type: approval, from: [\"user:budi\", \"group:finance\"]"+self+" } }"))
+		name, in := e.asks(budiA, "root", "apply", 1)
+		e.notApproved(budi, name, in[0], run.ReasonSelfApproval)
+		e.approves(siti, in[0])
+		e.await(name, kinds.PhaseSucceeded)
+	}
+}
+
+func TestTheWriteOfAnAgentOnAServerNeedsAnyoneWhoMayApprove(t *testing.T) {
+	e := newApprovalEnv(t, rights("run, approve", ""), "---\napiVersion: up1x.dev/v1alpha1\nkind: Role\nmetadata: { name: runner }\nspec: { rules: ["+rights("run", "")+"] }\n"+
+		"---\napiVersion: up1x.dev/v1alpha1\nkind: RoleBinding\nmetadata: { name: runners }\nspec: { role: runner, subjects: [\"user:rudi\"] }\n")
+	name, in := e.asks(budiA, "dev", "apply", 1)
+	e.notApproved(principal.User("rudi"), name, in[0], rbac.ReasonForbidden)
+	e.notApproved(budiA, name, in[0], run.ReasonAgentAnswer)
+	e.approves(budi, in[0])
+	e.await(name, kinds.PhaseSucceeded)
+	var audit api.Audit
+	e.mustAs(siti, api.MethodAudit, api.AuditParams{Run: name}, &audit)
+	if !strings.Contains(fmt.Sprint(audit.Entries), `"selfApproved":true`) {
+		t.Errorf("the audit log %+v does not say that budi approved for themselves", audit.Entries)
+	}
+	// A person writes without an approval.
+	var res api.RunResult
+	e.mustAs(budi, api.MethodRun, api.RunParams{Target: ref("dev"), Action: "apply"}, &res)
+	e.await(res.Run.Metadata.Name, kinds.PhaseSucceeded)
+}
+
+func TestTheWriteOfAnAgentMeetsAPolicyBesidesTheProfile(t *testing.T) {
+	e := newApprovalEnv(t, rights("run, approve", ""), approvalPolicy("pay", "actions: [apply]", "decision: require, require: { input: { type: approval, from: [\"group:finance\"] } }"))
+	name, in := e.asks(budiA, "dev", "apply", 2)
+	e.notApproved(budi, name, in[0], run.ReasonNotAsked)
+	e.approves(budi, in[1])
+	if got := e.runOf(name).Status.Phase; got != kinds.PhaseAwaitingInput {
+		t.Errorf("the Run is %s before finance approved, want AwaitingInput", got)
+	}
+	e.approves(ani, in[0])
+	e.await(name, kinds.PhaseSucceeded)
+}
+
+func TestAnAgentOnAServerRunsAnIrreversibleActionOnlyWhenAPolicyNamesIt(t *testing.T) {
+	for docs, want := range map[string]kinds.Phase{
+		"": kinds.PhaseDenied,
+		approvalPolicy("all", "actions: [risky]", "decision: allow"):                                 kinds.PhaseDenied,
+		approvalPolicy("agent", "actions: [risky], principals: [\"agent:budi\"]", "decision: allow"): kinds.PhaseSucceeded,
+	} {
+		e := newApprovalEnv(t, rights("run, approve", ""), declared+docs)
+		var res api.RunResult
+		e.mustAs(budiA, api.MethodRun, api.RunParams{Target: ref("root"), Action: "risky"}, &res)
+		e.await(res.Run.Metadata.Name, want)
+	}
+}
+
+func TestAnAnswerGivesOnlyTheNameOfTheInputWithoutGet(t *testing.T) {
+	for verbs, seen := range map[string]bool{"run, approve": false, "run, approve, get": true} {
+		e := newApprovalEnv(t, rights(verbs, ""), "")
+		name, in := e.asks(budiA, "dev", "apply", 1)
+		var got object.Object
+		e.mustAs(budi, api.MethodAnswer, api.AnswerParams{Input: in[0], Value: "approve"}, &got)
+		if got.Metadata.Name != in[0] || (got.Spec != nil) != seen || (got.Status != nil) != seen || (got.Metadata.Labels != nil) != seen {
+			t.Errorf("with %s the answer gives %+v, want more than the name: %t", verbs, got, seen)
+		}
+		e.await(name, kinds.PhaseSucceeded)
+	}
+}
+
+func TestTheProfileServeOfALocalKernelLeavesEveryApprovalToTheOwner(t *testing.T) {
+	e := newEnv(t)
+	doc := "up1x: 1\nproject: { name: shop, profile: serve }\npackages: [./pkgs/machines]\n" +
+		approvalPolicy("two", "actions: [apply]", "decision: require, require: { input: { type: approval, from: [\"group:finance\"], quorum: 2, selfApprove: false } }")
+	if err := os.WriteFile(filepath.Join(e.dir, "up1x.yaml"), []byte(doc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e.applyWorkspace()
+	cli, agent := e.connect("cli"), e.connect("cli", "CLAUDECODE")
+	cli.saveMachines("dev")
+	for _, tt := range []struct {
+		by     *client
+		action string
+		inputs int
+		want   kinds.Phase
+	}{
+		{cli, "risky", 1, kinds.PhaseSucceeded},
+		{cli, "apply", 1, kinds.PhaseSucceeded},
+		{agent, "run", 1, kinds.PhaseSucceeded},
+		{agent, "apply", 2, kinds.PhaseSucceeded},
+		{agent, "risky", 0, kinds.PhaseDenied},
+	} {
+		var res api.RunResult
+		tt.by.must(api.MethodRun, api.RunParams{Target: ref("dev"), Action: tt.action}, &res)
+		name := res.Run.Metadata.Name
+		if tt.inputs > 0 {
+			obligations := e.await(name, kinds.PhaseAwaitingInput).Status.Obligations
+			if len(obligations) != tt.inputs {
+				t.Errorf("%s waits for %+v, want %d Inputs", tt.action, obligations, tt.inputs)
+			}
+			for _, o := range obligations {
+				p := api.AnswerParams{Input: o.Input, Value: "approve"}
+				if err := agent.call(api.MethodAnswer, p, nil); reason(err) != run.ReasonAgentAnswer {
+					t.Errorf("an agent approves %s: %v, want %s", tt.action, err, run.ReasonAgentAnswer)
+				}
+				var got object.Object
+				cli.must(api.MethodAnswer, p, &got)
+				var st kinds.InputStatus
+				if err := value.UnmarshalValue(got.Status, &st); err != nil {
+					t.Fatal(err)
+				}
+				if got.Spec["plan"] == nil || st.Phase != kinds.InputSatisfied || len(st.Answers) != 1 || !st.Answers[0].SelfApproved {
+					t.Errorf("the approval of %s is %+v, want the diff and one selfApproved answer", tt.action, got)
+				}
+			}
+			var audit api.Audit
+			cli.must(api.MethodAudit, api.AuditParams{Run: name}, &audit)
+			if n := strings.Count(fmt.Sprint(audit.Entries), `"selfApproved":true`); n != tt.inputs {
+				t.Errorf("the audit log of %s has %d selfApproved answers, want %d", tt.action, n, tt.inputs)
+			}
+		}
+		e.await(name, tt.want)
+	}
+}
+
 // update changes the spec of the stored object of the kernel kind.
 func (e *env) update(t *testing.T, kind, name string, change func(spec map[string]any)) {
 	t.Helper()
@@ -667,6 +890,80 @@ func TestARoleBindingTakenAwayEndsWhatAWatchSends(t *testing.T) {
 	<-done
 }
 
+func TestAQueuedChangeIsJudgedByTheRightsOfWhenItIsSent(t *testing.T) {
+	e := newServeEnv(t, rights("watch", ""))
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var page api.List
+	e.mustAs(siti, api.MethodList, api.ListParams{APIVersion: machineAPI, Kind: "Machine"}, &page)
+	params, err := jsonv2.Marshal(api.WatchParams{ResourceVersion: page.ResourceVersion})
+	if err != nil {
+		t.Fatal(err)
+	}
+	set := func(name string, size int64) {
+		m := machine(name)
+		m.Spec["size"] = size
+		e.mustAs(siti, api.MethodApply, api.ApplyParams{Objects: []object.Object{m}, SaveOnly: true}, nil)
+	}
+	got, read := make(chan api.WatchEvent), make(chan struct{})
+	go func() {
+		defer close(got)
+		c := api.Caller{Principal: budi, Surface: principal.CLI, Notify: func(_ context.Context, _ string, p any) error {
+			got <- p.(api.WatchEvent)
+			<-read
+			return nil
+		}}
+		_, _ = e.server.Handle(ctx, c, api.MethodWatch, params)
+	}()
+	set("first", 1)
+	if ev := <-got; ev.Key.Name != "first" {
+		t.Fatalf("the first change is of %s", ev.Key.Name)
+	}
+	// While budi is slow to read it, a change of a waits, then budi may see
+	// nothing, and then a gets what budi never may see.
+	set("a", 1)
+	e.update(t, kinds.Role, "dev", func(spec map[string]any) {
+		spec["rules"].([]any)[0].(map[string]any)["when"] = "object.metadata.name == 'last'"
+	})
+	set("a", 2)
+	set("last", 1)
+	close(read)
+	if ev := <-got; ev.Key.Name != "last" {
+		t.Errorf("after the right is taken away budi sees %s as %v, want only last", ev.Key.Name, ev.Object)
+	}
+	cancel()
+	for range got {
+	}
+}
+
+func TestARunOfAnObjectThatDoesNotRenderTellsNothingOfIt(t *testing.T) {
+	for verbs, tells := range map[string]bool{"run": false, "run, get": true} {
+		e := newServeEnv(t, rights(verbs, ""))
+		for template, want := range map[string]string{
+			"${s3cr3t}": run.ReasonInvalidSpec,
+			`${refs["machine/s3cr3t"].status.outputs.x}`: render.ReasonRefsNotReady,
+		} {
+			if err := e.store.Tx(t.Context(), func(tx *store.Tx) error {
+				rec, err := tx.Get(t.Context(), object.Key{APIVersion: machineAPI, Kind: "Machine", Namespace: "default", Name: "dev"})
+				if err != nil {
+					return err
+				}
+				rec.Object.Spec["test"] = map[string]any{"value": template}
+				_, err = tx.Update(t.Context(), rec, &store.Author{Principal: "user:siti", FieldManager: "cli"})
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			err := e.as(budi, api.MethodRun, api.RunParams{Target: ref("dev"), Action: "run"}, nil)
+			if code(err) != jsonrpc.CodeInvalidInput || reason(err) != want {
+				t.Errorf("run with %s = %v, want %s", verbs, err, want)
+			} else if strings.Contains(err.Error(), "s3cr3t") != tells {
+				t.Errorf("run with %s = %v, want what is wrong told: %t", verbs, err, tells)
+			}
+		}
+	}
+}
+
 func TestAStrangerDoesNotLearnWhichKindsThereAre(t *testing.T) {
 	e := newServeEnv(t, rights("get", ""))
 	var said []string
@@ -685,7 +982,7 @@ func TestTheBuiltInObjectsOfAPackageAreTheOwnersThoughAnAgentApplies(t *testing.
 	e := newServeEnv(t)
 	for name, content := range map[string]string{
 		"up1x.yaml":                       files()["up1x.yaml"] + "---\napiVersion: up1x.dev/v1alpha1\nkind: RoleBinding\nmetadata: { name: owners }\nspec: { role: owner, subjects: [\"user:siti\", \"agent:siti\"] }\n",
-		"pkgs/machines/up1x-package.yaml": files()["pkgs/machines/up1x-package.yaml"] + "objects: [{ path: objects/*.yaml, profiles: [local] }]\n",
+		"pkgs/machines/up1x-package.yaml": files()["pkgs/machines/up1x-package.yaml"] + "objects: [{ path: objects/*.yaml, profiles: [serve] }]\n",
 		"pkgs/machines/objects/m.yaml":    "apiVersion: machines.example.com/v1\nkind: Machine\nmetadata: { name: builtin }\nspec: { size: 1 }\n",
 	} {
 		p := filepath.Join(e.dir, name)

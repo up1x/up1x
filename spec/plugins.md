@@ -741,9 +741,9 @@ The official Package `flow` brings the kind `Workflow` of the group
 `flow.up1x.dev`: steps that run actions on other objects, each as a child
 Run of the Run of the Workflow. Its action `run` orchestrates
 ([`runs.md`](runs.md#runs-of-an-orchestrator)): the Run of the Workflow is
-judged for a deny only, and each step is judged by the Policies as any
-Run, for the origin principal of the Workflow, on the surface
-`orchestrator`. Its plugin holds the permission `runs:create:*`.
+judged for a deny of a Policy only, and each step is judged by the Policies
+and the security profile as any Run, for the origin principal of the Workflow,
+on the surface `orchestrator`. Its plugin holds the permission `runs:create:*`.
 
 ```yaml
 workflows:

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/up1x/up1x/kernel/apply"
+	"github.com/up1x/up1x/kernel/check"
 	"github.com/up1x/up1x/kernel/internal/kerneltest"
 	"github.com/up1x/up1x/kernel/kinds"
 	"github.com/up1x/up1x/kernel/lock"
@@ -384,6 +386,103 @@ func TestChangingTheProfileToServePrunesTheLocalBuiltIns(t *testing.T) {
 	want := []apply.Prune{{Target: hostRef("local"), Reason: apply.PruneNotBuiltIn}}
 	if !slices.EqualFunc(res.Prune, want, samePrune) {
 		t.Errorf("prune = %+v, want %+v", res.Prune, want)
+	}
+}
+
+func TestAServerHasTheProfileServeWhateverItsFilesSay(t *testing.T) {
+	// The Policy counts on finance, and the Role is in force, only on a server.
+	entry := "up1x: 1\nproject: { name: shop, profile: local }\ngroups: { finance: [user:siti] }\npackages: [./pkgs/dev]\npolicies: [{ name: pay, kind: Host, approve: finance }]\n" +
+		"---\napiVersion: up1x.dev/v1alpha1\nkind: RoleBinding\nmetadata: { name: owners }\nspec: { role: owner, subjects: [\"" + owner.String() + "\"] }\n"
+	e := newWorkspace(t, wsFiles(entry))
+	e.trust()
+	profiles := func(in *apply.Installed) string {
+		return in.Project.Profile + " " + string(in.Policies.Project.Profile)
+	}
+	if got := profiles(e.apply(apply.WorkspaceRequest{SaveOnly: true}).Installed); got != "local local" {
+		t.Errorf("a local kernel has the profiles %s, want local", got)
+	}
+	if got := brief(e.check(nil)); !slices.ContainsFunc(got, func(f string) bool { return strings.Contains(f, check.ApprovalMerged) }) {
+		t.Errorf("a local check = %q, want %s", got, check.ApprovalMerged)
+	}
+
+	e.ws.Serve = true
+	// The lock is the same, so files that a local kernel locked apply as they are.
+	if got := profiles(e.apply(apply.WorkspaceRequest{SaveOnly: true, Locked: true}).Installed); got != "serve serve" {
+		t.Errorf("a server has the profiles %s, want serve", got)
+	}
+	rec, err := e.record(kinds.APIVersion, kinds.Project, "shop")
+	if err != nil || rec.Object.Spec["profile"] != "serve" {
+		t.Errorf("the Project is %+v (%v), want the profile serve", rec.Object.Spec, err)
+	}
+	if got := brief(e.check(nil)); slices.ContainsFunc(got, func(f string) bool {
+		return strings.Contains(f, check.ApprovalMerged) || strings.Contains(f, check.RoleNotInForce)
+	}) {
+		t.Errorf("a check on a server = %q, want neither %s nor %s", got, check.ApprovalMerged, check.RoleNotInForce)
+	}
+}
+
+func TestAKernelOfTheOtherProfileInstallsTheStoreAnew(t *testing.T) {
+	entry := devEntry + "---\napiVersion: up1x.dev/v1alpha1\nkind: RoleBinding\nmetadata: { name: owners }\nspec: { role: owner, subjects: [\"" + owner.String() + "\"] }\n"
+	e := newWorkspace(t, wsFiles(entry))
+	e.trust()
+	// From a local kernel to a server, and back.
+	for _, profile := range []string{"local", "serve", "local"} {
+		e.ws.Serve = profile == "serve"
+		if in, err := e.ws.Installed(t.Context()); err == nil {
+			t.Errorf("a kernel with the profile %s starts with what the other installed: %+v", profile, in.Project)
+		} else if _, ok := errors.AsType[*apply.NotInstalledError](err); !ok {
+			t.Fatal(err)
+		}
+		in := e.apply(apply.WorkspaceRequest{SaveOnly: true}).Installed
+		if _, err := e.record(hostAPI, "Host", "web"); err != nil {
+			// The files do not declare it, so an apply renders it again only
+			// when what is installed changed.
+			a := &apply.Applier{Store: e.store, Catalog: in.Catalog, Project: in.Project, Policies: in.Policies, Now: e.ws.Now}
+			web := kerneltest.Object(t, in.Catalog, "Host", "web", `{"image": "for-${project.profile}"}`)
+			web.Metadata.UID = ""
+			if _, err := a.Apply(t.Context(), apply.Request{FieldManager: "cli", Principal: owner, Surface: principal.CLI, SaveOnly: true, Objects: []object.Object{web}}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		rec, err := e.record(hostAPI, "Host", "web")
+		if err != nil || rec.Effective["image"] != "for-"+profile {
+			t.Errorf("with the profile %s the Host is %+v (%v), want it rendered anew", profile, rec.Effective, err)
+		}
+		in, err = e.ws.Installed(t.Context())
+		if err != nil {
+			t.Fatalf("a kernel with the profile %s that starts again: %v", profile, err)
+		}
+		if in.Project.Profile != profile || string(in.Policies.Project.Profile) != profile {
+			t.Errorf("it renders with %s and judges with %s, want %s", in.Project.Profile, in.Policies.Project.Profile, profile)
+		}
+	}
+}
+
+func TestMorePermissionsOfAPluginAreConfirmedAgain(t *testing.T) {
+	const manifest = "pkgs/dev/up1x-package.yaml"
+	for _, profile := range []string{"local", "serve"} {
+		t.Run(profile, func(t *testing.T) {
+			e := newWorkspace(t, wsFiles("up1x: 1\nproject: { name: shop, profile: "+profile+" }\npackages: [./pkgs/dev]\n"))
+			e.trust()
+			e.apply(apply.WorkspaceRequest{SaveOnly: true})
+			more := strings.Replace(wsFiles(devEntry)[manifest], "actions: true }", "actions: true }, permissions: [host-env]", 1)
+			e.write(manifest, more)
+			res, err := e.try(apply.WorkspaceRequest{SaveOnly: true})
+			if err != nil || res.NeedsConfirmation == nil {
+				t.Fatalf("Apply = %+v, %v, want a confirmation", res, err)
+			}
+			table := res.NeedsConfirmation
+			if p := table.Packages[0]; !slices.Equal(p.Permissions, []string{"host-env"}) || p.Was == nil || len(p.Was.Permissions) != 0 {
+				t.Errorf("table = %+v, want host-env added", p)
+			}
+			_, err = e.try(apply.WorkspaceRequest{Principal: agent, SaveOnly: true, Confirm: table.Digest})
+			refused(t, err, apply.ReasonAgentCannotTrust)
+			e.apply(apply.WorkspaceRequest{SaveOnly: true, Confirm: table.Digest})
+			rec, err := e.record(kinds.APIVersion, kinds.Plugin, "dev")
+			if err != nil || !strings.Contains(fmt.Sprint(rec.Object.Spec["permissions"]), "host-env") {
+				t.Errorf("the Plugin is %+v (%v), want host-env", rec.Object.Spec, err)
+			}
+		})
 	}
 }
 

@@ -204,6 +204,16 @@ func TestCheckFindsWhatAFileLikelyDoesNotWant(t *testing.T) {
 	}
 }
 
+func TestCheckTakesTheSelfApproveOfTheProfile(t *testing.T) {
+	e := newOfficial(t, "")
+	for approve, want := range map[string]bool{"owner": true, "{ from: owner, selfApprove: true }": false} {
+		e.write("up1x.yaml", strings.Replace(officialEntry, "name: shop", "name: shop, profile: serve", 1)+"policies: [{ name: p, kind: Command, approve: "+approve+" }]\n")
+		if got := brief(e.check(nil)); slices.Contains(got, "warning ApprovalMerged up1x.yaml:7") != want {
+			t.Errorf("check of approve: %s = %q, want ApprovalMerged: %t", approve, got, want)
+		}
+	}
+}
+
 func TestCheckCountsTheObjectsOfADataKind(t *testing.T) {
 	notes := func(n int) string {
 		var b strings.Builder

@@ -52,6 +52,8 @@ packages:
 - `policies` is the digest of the Policies of the workspace: those the
   root files declare and the proposals they refer to, with what of the
   Project they read. Any change that might change a decision changes it.
+  A server counts the profile that the files say, not the profile `serve`
+  that it has, so it shares the lock with local kernels.
 - `interfaces` are the Interfaces that the kernel brings to every
   Project ([`interfaces/`](interfaces/)), sorted by name. `schema` is
   `sha256:` followed by the lowercase hex SHA-256 of the canonical JSON of

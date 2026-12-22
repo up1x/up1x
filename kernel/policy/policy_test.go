@@ -3,6 +3,7 @@ package policy_test
 import (
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -336,38 +337,128 @@ func TestPackageProposalIsActiveOnlyWhenReferred(t *testing.T) {
 	}
 }
 
-func TestAgentDefaultsPerProfile(t *testing.T) {
+func TestTheProfileSaysWhatARunAsksForWithoutAPolicy(t *testing.T) {
 	t.Parallel()
-	e := mustLoad(t, "")
-	write := e.subject(t, e.service(t, "web", nil), nil, "deploy")
-	irrev := e.subject(t, e.service(t, "web", nil), nil, "remove")
-	root := e.subject(t, e.service(t, "web", nil), nil, "tune")
-	if d := evaluate(t, e, write, agent); d.Denied || len(d.Obligations) != 0 {
-		t.Errorf("local, agent write = %+v", d)
+	allow := func(name, by, more string) string {
+		if by != "" {
+			by = "principals: [\"" + by + "\"], "
+		}
+		return "---\napiVersion: up1x.dev/v1alpha1\nkind: Policy\nmetadata: { name: " + name + " }\nspec: { match: { " + by + more + " }, decision: allow }\n"
 	}
-	if d := evaluate(t, e, irrev, agent); d.Denied || len(d.Obligations) != 1 {
-		t.Errorf("local, agent irreversible = %+v", d)
+	irreversible, root := "traits: { reversibility: [irreversible] }", "traits: { privilege: [root] }"
+	// What an approval asks for: whom, and whether whoever asked for the Run
+	// may give it.
+	const none, denied, theOwner, anotherOwner, anyone = "", "denied", "group:owner self", "group:owner", " self"
+	for name, tt := range map[string]struct {
+		req          policy.Request
+		action       string
+		allow        string
+		local, serve string
+	}{
+		"a user, write":                                     {owner, "deploy", "", none, none},
+		"a user, irreversible":                              {owner, "remove", "", theOwner, anotherOwner},
+		"a user, irreversible, allowed":                     {owner, "remove", allow("a", "", irreversible), none, none},
+		"a user, root":                                      {owner, "tune", "", theOwner, anotherOwner},
+		"a user, root, allowed":                             {owner, "tune", allow("a", "", root), none, none},
+		"an agent, read":                                    {agent, "status", "", none, none},
+		"an agent, write":                                   {agent, "deploy", "", none, anyone},
+		"an agent, write, allowed for everyone":             {agent, "deploy", allow("a", "", "actions: [deploy]"), none, anyone},
+		"an agent, write, allowed":                          {agent, "deploy", allow("a", "agent:budi", "actions: [deploy]"), none, none},
+		"an agent, irreversible":                            {agent, "remove", "", theOwner, denied},
+		"an agent, irreversible, allowed for everyone":      {agent, "remove", allow("a", "", irreversible), theOwner, denied},
+		"an agent, irreversible, allowed":                   {agent, "remove", allow("a", "agent:budi", irreversible), none, none},
+		"an agent, irreversible, allowed to another agent":  {agent, "remove", allow("a", "agent:siti", irreversible), theOwner, denied},
+		"an agent, root":                                    {agent, "tune", "", theOwner, denied},
+		"an agent, root, allowed by the name of the action": {agent, "tune", allow("a", "agent:budi", "actions: [tune]"), theOwner, denied},
+		"an agent, root, allowed":                           {agent, "tune", allow("a", "agent:budi", root), none, none},
+	} {
+		for profile, want := range map[string]string{"local": tt.local, "serve": tt.serve} {
+			t.Run(name+", "+profile, func(t *testing.T) {
+				t.Parallel()
+				e := mustLoad(t, "project: { name: shop, profile: "+profile+" }\n"+tt.allow)
+				d := evaluate(t, e, e.subject(t, e.service(t, "web", nil), nil, tt.action), tt.req)
+				got := none
+				switch {
+				case d.Denied:
+					got = denied
+				case len(d.Obligations) == 1:
+					o := d.Obligations[0]
+					got = strings.Join(o.From, ",")
+					if o.SelfApprove {
+						got += " self"
+					}
+					if o.Quorum != 1 || len(o.Policies) != 0 {
+						t.Errorf("obligation = %+v, want a quorum of 1 and no Policy", o)
+					}
+				case len(d.Obligations) > 1:
+					t.Fatalf("obligations = %+v, want one at most", d.Obligations)
+				}
+				if got != want {
+					t.Errorf("asks for %q, want %q", got, want)
+				}
+			})
+		}
 	}
-	if d := evaluate(t, e, root, agent); d.Denied || len(d.Obligations) != 1 {
-		t.Errorf("local, agent root = %+v", d)
-	}
+}
 
-	s := mustLoad(t, "project: { name: shop, profile: serve }\n")
-	if s.set.Project.Profile != kinds.ProfileServe {
-		t.Fatalf("profile = %q", s.set.Project.Profile)
+func TestAnOrchestratorIsDeniedOnlyByAPolicy(t *testing.T) {
+	t.Parallel()
+	const head = "---\napiVersion: up1x.dev/v1alpha1\nkind: Policy\nmetadata: { name: p }\nspec: { match: { kinds: [web.example.com/Service] }, "
+	for _, profile := range []string{"local", "serve"} {
+		for doc, denied := range map[string]bool{
+			"": false,
+			head + "decision: require, require: { input: { type: approval, from: [\"group:owner\"] } } }\n": false,
+			head + "decision: deny }\n": true,
+			head + "when: \"object.metadata.labels['none'] == 'x'\", decision: allow }\n": true,
+		} {
+			e := mustLoad(t, "project: { name: shop, profile: "+profile+" }\n"+doc)
+			for _, action := range []string{"deploy", "remove", "tune"} {
+				for _, req := range []policy.Request{owner, agent} {
+					s := e.subject(t, e.service(t, "web", nil), nil, action)
+					s.Orchestrates = true
+					d, err := e.set.Evaluate(s, req)
+					if d.Denied != denied || len(d.Obligations) != 0 || (err != nil && !denied) {
+						t.Errorf("%s, %s of %s with %q = %+v (%v), want denied %t and no obligations", profile, action, req.Principal, doc, d, err, denied)
+					}
+				}
+			}
+		}
 	}
-	write = s.subject(t, s.service(t, "web", nil), nil, "deploy")
-	irrev = s.subject(t, s.service(t, "web", nil), nil, "remove")
-	if d := evaluate(t, s, write, agent); d.Denied || len(d.Obligations) != 1 || d.Obligations[0].SelfApprove {
-		t.Errorf("serve, agent write = %+v", d)
+	// An allow frees nothing that is asked of each step.
+	e := mustLoad(t, "---\napiVersion: up1x.dev/v1alpha1\nkind: Policy\nmetadata: { name: p }\nspec: { match: { actions: [remove] }, decision: allow }\n")
+	s := e.subject(t, e.service(t, "web", nil), nil, "remove")
+	if !e.set.Frees(e.set.Policies[0], s, owner) {
+		t.Error("the allow does not free the action")
 	}
-	if d := evaluate(t, s, irrev, agent); !d.Denied {
-		t.Errorf("serve, agent irreversible = %+v", d)
+	if s.Orchestrates = true; e.set.Frees(e.set.Policies[0], s, owner) {
+		t.Error("the allow frees an orchestrator, which asks for nothing")
 	}
-	f := mustLoad(t, "project: { name: shop, profile: serve }\npolicies:\n  - { name: bot, kind: Service, by: \"agent:budi\", when: irreversible, allow: true }\n")
-	irrev = f.subject(t, f.service(t, "web", nil), nil, "remove")
-	if d := evaluate(t, f, irrev, agent); d.Denied || len(d.Obligations) != 0 {
-		t.Errorf("serve, agent irreversible with allow = %+v", d)
+	// In the tree of a Composition it is judged as the other nodes are.
+	e = mustLoad(t, "project: { name: shop, profile: serve }\n")
+	s = e.subject(t, e.service(t, "web", nil), nil, "remove")
+	s.Orchestrates = true
+	if d, err := e.set.EvaluateTree([]policy.Node{{Name: "web", Subject: s}}, agent); err != nil || !d.Denied {
+		t.Errorf("in a tree = %+v (%v), want it denied", d, err)
+	}
+}
+
+func TestATreeAsksForEachApprovalThatTheProfileWants(t *testing.T) {
+	t.Parallel()
+	// The agent may remove, but only an owner lets anyone do it; its other
+	// writes take the approval of anyone who may give it.
+	e := mustLoad(t, "project: { name: shop, profile: serve }\n---\napiVersion: up1x.dev/v1alpha1\nkind: Policy\nmetadata: { name: a }\n"+
+		"spec: { match: { principals: [\"agent:budi\"], kinds: [web.example.com/Service] }, decision: allow }\n")
+	nodes := []policy.Node{
+		{Name: "db", Subject: e.subject(t, kerneltest.Object(t, e.ws.Catalog, "web.example.com/Database", "db", ""), nil, "deploy")},
+		{Name: "other", Subject: e.subject(t, kerneltest.Object(t, e.ws.Catalog, "web.example.com/Database", "other", ""), nil, "deploy")},
+		{Name: "web", Subject: e.subject(t, e.service(t, "web", nil), nil, "remove")},
+	}
+	d, err := e.set.EvaluateTree(nodes, agent)
+	if err != nil || d.Denied || len(d.Obligations) != 2 {
+		t.Fatalf("decision = %+v (%v), want two approvals", d, err)
+	}
+	if a, b := d.Obligations[0], d.Obligations[1]; len(a.From) != 0 || !a.SelfApprove || !slices.Equal(b.From, []string{"group:owner"}) || b.SelfApprove {
+		t.Errorf("obligations = %+v, want one of anyone and one of another owner", d.Obligations)
 	}
 }
 

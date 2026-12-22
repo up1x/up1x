@@ -3,7 +3,8 @@
 A server, which many users share, judges what each of them may do by the
 Roles of the workspace. A local kernel serves one user and judges no rights:
 Role and RoleBinding objects may be in its files, so that the same files work
-on a server, and change nothing there ([`check.md`](check.md)).
+on a server, and change nothing there ([`check.md`](check.md)). A server also
+has the security profile `serve` ([`runs.md`](runs.md#security-profiles)).
 
 This version has no command that starts a server. The kernel judges rights
 when it runs with its option for one, which its tests use.
@@ -84,12 +85,12 @@ said of what it asks for.
 | --- | --- |
 | `api/get` | `get` on the object, for each subresource too |
 | `api/list` | `list` on some object of the kind. The page leaves out the objects that a `when` does not grant, so it may hold fewer than `limit`. |
-| `api/watch` | `watch` on some object of the kind, when the call names one. The change of an object that the caller may not watch is not sent; for a deletion that takes a rule without a `when`. Rights are judged for each change. |
+| `api/watch` | `watch` on some object of the kind, when the call names one. The change of an object that the caller may not watch is not sent; for a deletion that takes a rule without a `when`. Rights are judged for each change as they are when it is sent, like the object that it carries. |
 | `api/apply`, `api/revert` | `apply` on each object sent, as the apply leaves it, and the rights [below](#applying). |
 | `api/delete` | `delete` on each target, and for an Overlay `apply` besides ([below](#overlays)) |
 | `api/adopt` | `adopt` on each target; an owner, for a whole scope without targets |
-| `api/run` | `run` on the target with the action, also for a dry run and for a retry. An idempotency key that names an earlier Run needs `get` on that Run. |
-| `api/answer` | `approve` on the target of the Run. Approvals and passwords of privileges need an owner besides, as the kernel does not count `from`, `quorum` and `selfApprove` yet. |
+| `api/run` | `run` on the target with the action, also for a dry run and for a retry. An idempotency key that names an earlier Run needs `get` on that Run. That the target does not render is said to anyone who may run it, and why only with `get` on it. |
+| `api/answer` | `approve` on the target of the Run. An approval counts `from`, `quorum` and `selfApprove` besides ([`runs.md`](runs.md#inputs)): being an owner does not stand for them. |
 | `api/cancel` | `cancel` on the target of the Run |
 | `api/discover`, `api/schema`, `api/explain` | A RoleBinding that names the caller, whatever its Role grants, and for an agent one that names its user too. They tell of kinds, not of objects. |
 | `api/applyWorkspace`, `api/updateLock`, `api/trust`, `api/filesSchema`, `api/expand`, `api/check`, `api/setSecretValue`, `api/sudoRules`, `api/backup`, `api/audit` | An owner. No verb stands for them. |
@@ -103,8 +104,7 @@ its kind grants still. Of a Run that is gone itself nobody knows the target, so
 only an owner sees its deletion in a watch.
 
 A retry, a cancel and an answer give only the name of the Run or the Input to a
-caller that may not `get` it. An answer is recorded `selfApproved` only when it
-is by the very principal of the Run.
+caller that may not `get` it.
 
 ## Applying
 
@@ -122,8 +122,14 @@ Besides `apply` on the object, an apply needs:
   read through `refs`.
 
 This covers what the apply adds to other objects too, through an Overlay, and
-the children that a Composition renders. An Overlay counts though no object it
-patches exists yet.
+the children that a Composition renders. Of an object that the apply does not
+send, only what it did not read or refer to before counts.
+
+An Overlay counts though no object it patches exists yet, by what its patch
+itself writes; the children that a Composition would render with it do not count
+until there is one. A reference to a Secret with only `secret` counts as one to
+that Secret, and one with only `key` as one to a Secret that is not known. A key
+of `refs` without a kind that names no object now takes an owner.
 
 When the Secret is not known, the apply needs `use` by a rule without a `when`.
 That is so for a reference that a template gives as a whole or in part, also
@@ -134,9 +140,9 @@ A reference that was there before needs nothing, so someone may change the
 image of a Service whose Secrets they may not use. The rights are judged when
 an object is applied, not when it runs.
 
-The audit log records each `use` and `get` that an apply was judged by
-([`store.md`](store.md#audit-log)). A refused one is recorded though the apply
-stores nothing. A dry run records only a refusal.
+The audit log records each `use` and `get` that an apply, or the deletion of an
+Overlay, was judged by ([`store.md`](store.md#audit-log)). A refused one is
+recorded though the apply stores nothing. A dry run records only a refusal.
 
 The right to apply an object is the right to its converge: that Run needs no
 `run`.
@@ -144,8 +150,9 @@ The right to apply an object is the right to its converge: that Run needs no
 An object that is there is refused as it is, before the apply says who owns its
 fields, and a revert before it says whether there is such a revision. The `get`
 comes before the rendering, whose errors quote the outputs that it reads. An
-error about an object that the apply does not send names it only to a caller
-that may `get` it.
+error or a refusal about an object that the apply does not send names it, and
+the Secrets that it refers to, only to a caller that may `get` it. The audit log
+names them in full.
 
 ### Overlays
 
@@ -157,6 +164,11 @@ one that names an object that does not exist, may come to patch an object made
 later: that takes `apply` on the kind it targets by a rule without a `when`. An
 object that changes only since it reads or refers to one that is patched does
 not count.
+
+A change of an Overlay may also bring back what it took out of an object: to
+delete it, to revert it or to give it another target takes the `use` and `get`
+[above](#applying) on what each of these objects comes to use by that. Only an
+owner deletes an Overlay without which an object no longer renders.
 
 ## Runs that a plugin or the kernel makes
 

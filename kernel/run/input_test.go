@@ -3,6 +3,7 @@ package run_test
 import (
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -22,9 +23,15 @@ var t0 = time.Date(2027, 1, 1, 10, 0, 0, 0, time.UTC)
 // the plan plan.
 func judge(t *testing.T, e *env, action string, d policy.Decision, plan map[string]any) (run.Created, []store.Record) {
 	t.Helper()
+	return judgeAs(t, e, principal.User("budi"), action, d, plan)
+}
+
+// judgeAs is judge of a Run that by asks for.
+func judgeAs(t *testing.T, e *env, by principal.Principal, action string, d policy.Decision, plan map[string]any) (run.Created, []store.Record) {
+	t.Helper()
 	web := kerneltest.Object(t, e.ws.Catalog, "web.example.com/Service", "web", `{"image": "nginx"}`)
 	req := e.request(t, web, action)
-	req.Direct = false
+	req.Direct, req.Principal, req.CreatedBy = false, by, by.String()
 	c := e.mustCreate(t, req)
 	var ins []store.Record
 	err := e.store.Tx(t.Context(), func(tx *store.Tx) error {
@@ -158,6 +165,85 @@ func TestOwnerApprovesForAnyGroupInLocalMode(t *testing.T) {
 	}
 }
 
+// onServer is an answer of by, who is in groups, on a server.
+func onServer(input string, by principal.Principal, value string, groups ...string) run.AnswerRequest {
+	return run.AnswerRequest{Input: input, By: by, Surface: principal.CLI, Value: value, Now: t0, Shared: true, Groups: groups}
+}
+
+func TestAServerCountsWhoAnswers(t *testing.T) {
+	t.Parallel()
+	budi, siti, ani := principal.User("budi"), principal.User("siti"), principal.User("ani")
+	type answer struct {
+		by     principal.Principal
+		value  string
+		groups []string
+		// refused is the reason of a refusal, or empty for one that counts.
+		refused string
+	}
+	const yes, no = kinds.AnswerApprove, kinds.AnswerReject
+	finance := []string{"finance"}
+	for name, tt := range map[string]struct {
+		asker      principal.Principal
+		obligation policy.Obligation
+		answers    []answer
+		want       kinds.InputPhase
+	}{
+		"two people of the group": {budi, policy.Obligation{From: []string{"group:finance"}, Quorum: 2}, []answer{
+			{siti, yes, finance, ""}, {ani, yes, finance, ""},
+		}, kinds.InputSatisfied},
+		"one person twice": {budi, policy.Obligation{From: []string{"group:finance"}, Quorum: 2}, []answer{
+			{siti, yes, finance, ""}, {siti, yes, finance, run.ReasonAlreadyApproved},
+		}, kinds.InputPending},
+		"who asked, with others left": {budi, policy.Obligation{Quorum: 2}, []answer{
+			{budi, yes, nil, run.ReasonSelfApproval}, {siti, yes, nil, ""}, {budi, yes, nil, run.ReasonSelfApproval},
+		}, kinds.InputPending},
+		"who asked, when they may": {budi, policy.Obligation{Quorum: 1, SelfApprove: true}, []answer{{budi, yes, nil, ""}}, kinds.InputSatisfied},
+		"the user of the agent": {budi.AsAgent(), policy.Obligation{Quorum: 1}, []answer{
+			{budi, yes, nil, run.ReasonSelfApproval},
+		}, kinds.InputPending},
+		"another than the user of the agent": {budi.AsAgent(), policy.Obligation{Quorum: 1}, []answer{{siti, yes, nil, ""}}, kinds.InputSatisfied},
+		"someone outside of the group": {budi, policy.Obligation{From: []string{"group:finance", "user:ani"}, Quorum: 1}, []answer{
+			{siti, yes, []string{"owner"}, run.ReasonNotAsked}, {siti, no, []string{"owner"}, run.ReasonNotAsked},
+		}, kinds.InputPending},
+		"someone named":              {budi, policy.Obligation{From: []string{"group:finance", "user:ani"}, Quorum: 1}, []answer{{ani, yes, nil, ""}}, kinds.InputSatisfied},
+		"a reject after an approval": {budi, policy.Obligation{Quorum: 3}, []answer{{siti, yes, nil, ""}, {ani, no, nil, ""}}, kinds.InputRejected},
+		"a reject of one's own Run":  {budi, policy.Obligation{Quorum: 1}, []answer{{budi, no, nil, ""}}, kinds.InputRejected},
+		"an agent":                   {budi, policy.Obligation{Quorum: 1, SelfApprove: true}, []answer{{budi.AsAgent(), yes, nil, run.ReasonAgentAnswer}}, kinds.InputPending},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := newEnv(t)
+			tt.obligation.ExpiresIn = time.Hour
+			c, ins := judgeAs(t, e, tt.asker, "deploy", policy.Decision{Obligations: []policy.Obligation{tt.obligation}}, plan)
+			input, counted := ins[0].Object.Metadata.Name, 0
+			for _, a := range tt.answers {
+				_, err := e.answer(t, onServer(input, a.by, a.value, a.groups...))
+				if a.refused == "" {
+					if err != nil {
+						t.Fatalf("%s of %s: %v", a.value, a.by, err)
+					}
+					counted++
+				} else if !isReason(err, a.refused) {
+					t.Fatalf("%s of %s = %v, want %s", a.value, a.by, err, a.refused)
+				}
+			}
+			in := e.input(t, input)
+			if in.Status.Phase != tt.want || len(in.Status.Answers) != counted {
+				t.Errorf("input = %+v, want %s with %d answers", in.Status, tt.want, counted)
+			}
+			for _, a := range in.Status.Answers {
+				if want := a.By == "user:budi"; a.SelfApproved != want {
+					t.Errorf("answer %+v, want selfApproved %t", a, want)
+				}
+			}
+			phase := map[kinds.InputPhase]kinds.Phase{kinds.InputPending: kinds.PhaseAwaitingInput, kinds.InputSatisfied: kinds.PhasePending, kinds.InputRejected: kinds.PhaseDenied}[tt.want]
+			if got := e.run(t, c.Record.Object.Metadata.Name).Status.Phase; got != phase {
+				t.Errorf("the Run is %s, want %s", got, phase)
+			}
+		})
+	}
+}
+
 func TestRunWaitsForEveryInput(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
@@ -189,6 +275,70 @@ func TestRejectDeniesTheRun(t *testing.T) {
 	got := e.run(t, c.Record.Object.Metadata.Name)
 	if got.Status.Phase != kinds.PhaseDenied || got.Status.Error == nil || got.Status.Error.Reason != run.ReasonRejected || got.Status.FinishedAt == "" {
 		t.Errorf("run = %+v", got.Status)
+	}
+}
+
+func TestARunThatEndedLeavesNoInputToAnswer(t *testing.T) {
+	t.Parallel()
+	soon := policy.Obligation{Policies: []string{"b"}, Quorum: 1, ExpiresIn: time.Minute}
+	for name, end := range map[string]func(e *env, inputs []store.Record) error{
+		"one is rejected": func(e *env, ins []store.Record) error {
+			req := approve(ins[1].Object.Metadata.Name)
+			req.Value = kinds.AnswerReject
+			_, err := e.answer(t, req)
+			return err
+		},
+		"one expires": func(e *env, _ []store.Record) error {
+			return e.store.Tx(t.Context(), func(tx *store.Tx) error {
+				_, err := run.ExpireInputs(t.Context(), tx, t0.Add(2*time.Minute))
+				return err
+			})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t)
+			c, ins := judge(t, e, "deploy", policy.Decision{Obligations: []policy.Obligation{ownerObligation("a"), soon}}, plan)
+			if err := end(e, ins); err != nil {
+				t.Fatal(err)
+			}
+			left := ins[0].Object.Metadata.Name
+			if in := e.input(t, left); in.Status.Phase != kinds.InputStale {
+				t.Errorf("the other Input is %s, want Stale", in.Status.Phase)
+			}
+			for _, v := range []string{kinds.AnswerApprove, kinds.AnswerReject} {
+				req := approve(left)
+				req.Value = v
+				_, err := e.answer(t, req)
+				wantCode(t, err, run.CodeConflict, run.ReasonNotAnswerable)
+			}
+			if got := e.run(t, c.Record.Object.Metadata.Name).Status.Phase; !got.Final() {
+				t.Errorf("the Run is %s, want it ended", got)
+			}
+		})
+	}
+}
+
+func TestAnAnswerNeedsARunThatWaitsForIt(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	c, ins := judge(t, e, "deploy", policy.Decision{Obligations: []policy.Obligation{ownerObligation("a")}}, plan)
+	// A store of before kept an Input Pending though its Run had ended.
+	if err := e.store.Tx(t.Context(), func(tx *store.Tx) error {
+		cur, err := run.Get(t.Context(), tx, c.Record.Object.Metadata.Name)
+		if err != nil {
+			return err
+		}
+		if err := cur.Advance(run.Cancel, "", "", t0); err != nil {
+			return err
+		}
+		return cur.Save(t.Context(), tx)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := e.answer(t, approve(ins[0].Object.Metadata.Name))
+	wantCode(t, err, run.CodeConflict, run.ReasonNotAnswerable)
+	if in := e.input(t, ins[0].Object.Metadata.Name); len(in.Status.Answers) != 0 {
+		t.Errorf("answers = %+v, want none", in.Status.Answers)
 	}
 }
 
@@ -234,6 +384,34 @@ func TestExpiredInputExpiresTheRun(t *testing.T) {
 	}
 	if got := e.run(t, c.Record.Object.Metadata.Name); got.Status.Phase != kinds.PhaseExpired {
 		t.Errorf("run = %s", got.Status.Phase)
+	}
+}
+
+func TestOnlyTheFirstInputToExpireOfARunIsExpired(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	later, first := ownerObligation("a"), ownerObligation("b")
+	later.ExpiresIn, first.ExpiresIn = 2*time.Hour, time.Hour
+	c, ins := judge(t, e, "deploy", policy.Decision{Obligations: []policy.Obligation{later, first}}, plan)
+	n := 0
+	if err := e.store.Tx(t.Context(), func(tx *store.Tx) error {
+		var err error
+		n, err = run.ExpireInputs(t.Context(), tx, t0.Add(3*time.Hour))
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 {
+		t.Errorf("expired %d, want 1", n)
+	}
+	for i, want := range []kinds.InputPhase{kinds.InputStale, kinds.InputExpired} {
+		if got := e.input(t, ins[i].Object.Metadata.Name).Status.Phase; got != want {
+			t.Errorf("input %d = %s, want %s", i, got, want)
+		}
+	}
+	got := e.run(t, c.Record.Object.Metadata.Name)
+	if got.Status.Phase != kinds.PhaseExpired || !strings.Contains(got.Status.Error.Message, ins[1].Object.Metadata.Name) {
+		t.Errorf("run = %s %+v, want Expired by the second input", got.Status.Phase, got.Status.Error)
 	}
 }
 

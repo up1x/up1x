@@ -197,8 +197,16 @@ func (r *Renderer) use(ctx context.Context, d refDecl, item any, at string, writ
 		return u.later(at, lookup(written, at))
 	}
 	if d.kind == secretKind {
-		if m, ok := item.(map[string]any); ok && isSecretRef(item) {
-			u.Secrets = append(u.Secrets, SecretRef{Path: at, Secret: m["secret"].(string), Key: m["key"].(string)})
+		// The patch of an Overlay may write a part of a reference, and the
+		// object that it patches the rest. Rendering refuses one left so.
+		m, _ := item.(map[string]any)
+		name, _ := m["secret"].(string)
+		key, _ := m["key"].(string)
+		switch {
+		case name != "":
+			u.Secrets = append(u.Secrets, SecretRef{Path: at, Secret: name, Key: key})
+		case key != "":
+			return u.later(at, lookup(written, at))
 		}
 		return nil
 	}
@@ -217,10 +225,30 @@ func (r *Renderer) use(ctx context.Context, d refDecl, item any, at string, writ
 
 // PatchUses returns what patch, a patch of the spec of the objects of the
 // kind k as an Overlay writes it, makes them use. Its templates are not
-// resolved, so what they read is not among it.
+// resolved, so what they give goes to Later.
 func (r *Renderer) PatchUses(ctx context.Context, k *catalog.Kind, patch any) (Uses, error) {
-	u := Uses{Later: map[string]string{}}
+	u := Uses{Later: map[string]string{}, Refs: r.patchRefs(ctx, k, patch)}
 	return u, r.uses(ctx, k, templatesUnknown(patch), "", patch, &u)
+}
+
+// patchRefs returns the objects whose outputs the templates of patch read,
+// sorted. A key of refs whose kind is not known now gives one with a name alone.
+func (r *Renderer) patchRefs(ctx context.Context, k *catalog.Kind, patch any) []ObjectRef {
+	if k.Schema == nil {
+		return nil
+	}
+	refs := map[ObjectRef]bool{}
+	env := expr.Spec(expr.Options{}, func(key string) (*schema.Schema, error) {
+		ref := ObjectRef{Name: key}
+		if k, name, err := r.resolveKey(ctx, key); err == nil {
+			ref = refTo(k, name)
+		}
+		refs[ref] = true
+		return nil, nil
+	})
+	// A template that does not compile renders nothing, so it reads nothing.
+	_, _ = expr.CompileValues(env, patch, catalog.PlainFields(k.Schema.Root(), patch)...)
+	return slices.SortedFunc(maps.Keys(refs), compareRefs)
 }
 
 // templatesUnknown returns v with each string that is a template in place of

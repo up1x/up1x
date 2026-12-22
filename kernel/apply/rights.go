@@ -28,10 +28,21 @@ type rights struct {
 	before map[object.Key]store.Record
 	old    *Renderer
 	dryRun bool
+	// sent are the objects that the principal sent as they are written, which
+	// a refusal may name.
+	sent map[object.Key]bool
+	// granted are the rights that may granted already.
+	granted map[grant]bool
 }
 
-// refusalError is a right that an apply of target needed and its principal does
-// not have.
+// grant is a right that an apply of the object of target needed.
+type grant struct {
+	target, on object.Key
+	verb       kinds.Verb
+}
+
+// refusalError is a right that an apply needed and its principal does not have.
+// The error is what the principal is told, and entry names the objects in full.
 type refusalError struct {
 	error
 	entry store.AuditEntry
@@ -73,7 +84,11 @@ func (a *Applier) rightsOf(ctx context.Context, tx *store.Tx, req Request) (*rig
 	if err != nil || j == nil {
 		return nil, err
 	}
-	rs := &rights{a: a, judge: j, dryRun: req.DryRun}
+	rs := &rights{a: a, judge: j, dryRun: req.DryRun, sent: map[object.Key]bool{}, granted: map[grant]bool{}}
+	for _, obj := range req.Objects {
+		// Whoever reverts names a revision, and need not know what it holds.
+		rs.sent[obj.Key()] = !req.revert
+	}
 	// shortcut: reads every object of the store for each apply, as an apply
 	// of the workspace does; read only what it writes once stores are large.
 	if rs.before, err = listAll(ctx, tx); err != nil {
@@ -146,7 +161,7 @@ func (rs *rights) check(ctx context.Context, tx *store.Tx, now *Renderer, change
 				return err
 			}
 		}
-		if err := rs.checkUses(ctx, tx, now, cur, rec, i < sent); err != nil {
+		if err := rs.checkUses(ctx, tx, now, cur, rec); err != nil {
 			return err
 		}
 	}
@@ -172,31 +187,14 @@ func isOverlay(rec store.Record) bool {
 
 // mayPatch refuses a change of the Overlay named name, its deletion included,
 // unless the principal may apply each object that it patched before or
-// patches now, as each was and as now renders it. An Overlay that selects by
-// labels, or names an object that does not exist, may come to patch an object
-// that nobody knows yet, which takes a rule without a when.
+// patches now, as each was and as now renders it, and has the rights on what
+// the change makes each use.
 func (rs *rights) mayPatch(ctx context.Context, tx *store.Tx, now *Renderer, name string) error {
 	if rs.old == nil {
 		return rs.judge.Owner("change Overlay " + name + " while the Overlays of the workspace do not load")
 	}
-	for _, r := range []*Renderer{rs.old, now} {
-		k, target, ok := r.overlays.Target(name)
-		if !ok {
-			continue
-		}
-		key := object.Key{APIVersion: k.APIVersion(), Kind: k.Names.Kind, Namespace: object.DefaultNamespace, Name: target.Name}
-		if target.Name != "" {
-			_, err := tx.Get(ctx, key)
-			if err == nil {
-				continue
-			}
-			if !errors.Is(err, store.ErrNotFound) {
-				return err
-			}
-		}
-		if err := rs.mayApply(ctx, key, nil, nil); err != nil {
-			return err
-		}
+	if err := rs.mayPatchLater(ctx, tx, now, name); err != nil {
+		return err
 	}
 	for _, key := range slices.SortedFunc(maps.Keys(rs.before), compareKeys) {
 		cur := rs.before[key]
@@ -215,10 +213,71 @@ func (rs *rights) mayPatch(ctx context.Context, tx *store.Tx, now *Renderer, nam
 			obj = renderedAs(ctx, now, rec)
 		}
 		if err := rs.mayApply(ctx, key, &cur, obj); err != nil {
+			return rs.patched(name, key, err)
+		}
+		if err != nil {
+			continue
+		}
+		// A deletion renders nothing again, so what comes back is judged here.
+		if err := rs.mayReadRefs(ctx, tx, now, rec, false); err != nil {
+			return err
+		}
+		if err := rs.checkUses(ctx, tx, now, &cur, rec); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// mayPatchLater refuses a change of the Overlay named name that before it or
+// now selects by labels, or names an object that does not exist, unless a rule
+// without a when lets the principal apply its target: it may come to patch an
+// object that nobody knows yet.
+func (rs *rights) mayPatchLater(ctx context.Context, tx *store.Tx, now *Renderer, name string) error {
+	for _, r := range []*Renderer{rs.old, now} {
+		k, target, ok := r.overlays.Target(name)
+		if !ok {
+			continue
+		}
+		key := object.Key{APIVersion: k.APIVersion(), Kind: k.Names.Kind, Namespace: object.DefaultNamespace, Name: target.Name}
+		if target.Name != "" {
+			_, err := tx.Get(ctx, key)
+			if err == nil {
+				continue
+			}
+			if !errors.Is(err, store.ErrNotFound) {
+				return err
+			}
+		}
+		if err := rs.mayApply(ctx, key, nil, nil); err != nil {
+			return rs.patched(name, key, err)
+		}
+	}
+	return nil
+}
+
+// patched returns err, which refuses to apply the object of key as the Overlay
+// named name patches it, without the name of an object that the principal may
+// not get, whether it exists or not.
+func (rs *rights) patched(name string, key object.Key, err error) error {
+	if _, ok := errors.AsType[*rbac.Error](err); !ok || key.Name == "" || rs.mayTell(key) {
+		return err
+	}
+	return rbac.Refuse("%s may not apply an object that Overlay %s patches", rs.judge.Principal, name)
+}
+
+// mayTell reports whether a refusal may name the object of key, and what it
+// holds, to the principal: it sent the object, or may get it as it was.
+func (rs *rights) mayTell(key object.Key) bool {
+	if rs.sent[key] {
+		return true
+	}
+	rec, ok := rs.before[key]
+	err := store.ErrNotFound
+	if ok {
+		err = nil
+	}
+	return rs.judge.MayOn(kinds.VerbGet, key, "", rec, err) == nil
 }
 
 // unpatching calls del, which deletes recs for req, and refuses it on a server
@@ -285,22 +344,54 @@ func renderedAs(ctx context.Context, r *Renderer, rec store.Record) *object.Obje
 }
 
 // mayReadRefs refuses the apply of rec unless the principal may get each
-// object whose outputs its templates read, as r renders it. It comes before the
-// rendering, whose errors quote those outputs.
-func (rs *rights) mayReadRefs(ctx context.Context, tx *store.Tx, r *Renderer, rec store.Record) error {
-	if rs == nil {
+// object whose outputs its templates read, as r renders it, or without all each
+// that they did not read before. It comes before the rendering, whose errors
+// quote those outputs.
+func (rs *rights) mayReadRefs(ctx context.Context, tx *store.Tx, r *Renderer, rec store.Record, all bool) error {
+	if rs == nil || render.IsChild(rec) {
+		// What a child reads counts for its parent, which renders it.
 		return nil
 	}
-	p, err := r.Prepare(ctx, rec)
+	is, err := rs.refs(ctx, r, rec)
 	if err != nil {
 		return nil //nolint:nilerr // The rendering that follows tells.
 	}
-	for _, ref := range p.Refs() {
+	var was []render.ObjectRef
+	if cur, ok := rs.before[rec.Object.Key()]; ok && !all && rs.old != nil {
+		if was, err = rs.refs(ctx, rs.old, cur); err != nil {
+			// What it read is not known any more, so all of it counts as new.
+			was = nil
+		}
+	}
+	for _, ref := range is {
+		if slices.Contains(was, ref) {
+			continue
+		}
+		if ref.Kind == "" {
+			if err := rs.judge.Owner(fmt.Sprintf("read refs[%q], whose kind nobody knows yet", ref.Name)); err != nil {
+				return err
+			}
+			continue
+		}
 		if err := rs.may(ctx, tx, rec, kinds.VerbGet, ref.Key(), true); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// refs returns the objects whose outputs the templates of rec read, those that
+// an Overlay writes included.
+func (rs *rights) refs(ctx context.Context, r *Renderer, rec store.Record) ([]render.ObjectRef, error) {
+	if isOverlay(rec) {
+		u, err := rs.uses(ctx, r, rec)
+		return u.Refs, err
+	}
+	p, err := r.Prepare(ctx, rec)
+	if err != nil {
+		return nil, err
+	}
+	return p.Refs(), nil
 }
 
 // hide returns err, which refuses req, without what it says of an object that
@@ -350,25 +441,20 @@ func known(ctx context.Context, r *Renderer, rec store.Record) (*object.Object, 
 }
 
 // checkUses refuses the change from cur, nil for a new object, to rec unless
-// the principal has the rights on what it makes rec use.
-func (rs *rights) checkUses(ctx context.Context, tx *store.Tx, now *Renderer, cur *store.Record, rec store.Record, sent bool) error {
+// the principal has the rights on the Secrets that it makes rec use;
+// mayReadRefs judges what its templates read.
+func (rs *rights) checkUses(ctx context.Context, tx *store.Tx, now *Renderer, cur *store.Record, rec store.Record) error {
 	is, err := rs.uses(ctx, now, rec)
 	if err != nil {
-		return err
+		// Only the deletion of an Overlay leaves an object that does not
+		// render. Nobody knows what it uses once it does again.
+		return rs.judge.Owner("leave an object that no longer renders")
 	}
 	var was render.Uses
 	if cur != nil && rs.old != nil {
 		if was, err = rs.uses(ctx, rs.old, *cur); err != nil {
 			// What it used is not known any more, so all of it counts as new.
 			was = render.Uses{}
-		}
-	}
-	for _, ref := range is.Refs {
-		// mayReadRefs judged those of an object that is sent.
-		if !sent && !slices.Contains(was.Refs, ref) {
-			if err := rs.may(ctx, tx, rec, kinds.VerbGet, ref.Key(), true); err != nil {
-				return err
-			}
 		}
 	}
 	for _, s := range is.Secrets {
@@ -382,7 +468,11 @@ func (rs *rights) checkUses(ctx context.Context, tx *store.Tx, now *Renderer, cu
 		if !slices.ContainsFunc(was.Objects, func(w render.Reference) bool {
 			return w.Path == o.Path && w.Object == o.Object && w.UID == o.UID && w.Key == o.Key
 		}) {
-			if err := rs.checkReferred(ctx, tx, rec, o); err != nil {
+			err := rs.checkReferred(ctx, tx, rec, o)
+			if r, ok := errors.AsType[*refusalError](err); ok && rs.mayTell(rec.Object.Key()) && !rs.mayTell(o.Object.Key()) {
+				r.error = rbac.Refuse("%s: %s may not use every Secret that %s %s may refer to", describe(rec.Object), rs.judge.Principal, o.Object.Kind, o.Object.Name)
+			}
+			if err != nil {
 				return err
 			}
 		}
@@ -480,9 +570,13 @@ func (rs *rights) mayUse(ctx context.Context, tx *store.Tx, rec store.Record, na
 }
 
 // may refuses an apply of rec unless the principal has the right verb on the
-// object of key, and records what it judged. An object that is not known, or
-// does not exist, takes the right on every object of its kind.
+// object of key, and records what it judged, once for each apply. An object that
+// is not known, or does not exist, takes the right on every object of its kind.
 func (rs *rights) may(ctx context.Context, tx *store.Tx, rec store.Record, verb kinds.Verb, key object.Key, known bool) error {
+	g := grant{target: rec.Object.Key(), on: key, verb: verb}
+	if rs.granted[g] {
+		return nil
+	}
 	var on store.Record
 	err := store.ErrNotFound
 	if known {
@@ -500,8 +594,13 @@ func (rs *rights) may(ctx context.Context, tx *store.Tx, rec store.Record, verb 
 		Access: &store.AuditAccess{Verb: verb, Object: store.AuditTarget{APIVersion: key.APIVersion, Kind: key.Kind, Name: key.Name}, Refused: refused},
 	}
 	if refused {
-		return &refusalError{error: rbac.Refuse("%s: %s", describe(t), denied.Message), entry: entry}
+		told := rbac.Refuse("%s: %s", describe(t), denied.Message)
+		if !rs.mayTell(t.Key()) {
+			told = rbac.Refuse("%s lacks a right that the apply needs for an object that it changes; ask someone who may read it", rs.judge.Principal)
+		}
+		return &refusalError{error: told, entry: entry}
 	}
+	rs.granted[g] = true
 	if rs.dryRun {
 		return nil
 	}

@@ -152,7 +152,7 @@ func (set *Set) NeedRuntimeValue(n *Node, req Request) []string {
 func (set *Set) EvaluateTree(nodes []Node, req Request) (TreeDecision, error) {
 	out := TreeDecision{Contexts: map[string]kinds.RunContext{}, Requires: map[string][]string{}}
 	var requires []*Policy
-	var defaults []*Obligation
+	var defaults []Obligation
 	for _, n := range nodes {
 		s, r := n.judged(req)
 		d, matched, def, err := set.evaluate(s, r)
@@ -173,7 +173,13 @@ func (set *Set) EvaluateTree(nodes []Node, req Request) (TreeDecision, error) {
 			out.Requires[n.Name] = append(out.Requires[n.Name], p.Name)
 		}
 		if def != nil {
-			defaults = append(defaults, def)
+			// The profile may ask one approval of a node that is not that of
+			// another: both have to be met.
+			if !slices.ContainsFunc(defaults, func(o Obligation) bool {
+				return slices.Equal(o.From, def.From) && o.SelfApprove == def.SelfApprove
+			}) {
+				defaults = append(defaults, *def)
+			}
 			out.Requires[n.Name] = append(out.Requires[n.Name], "")
 		}
 		if n.Context != nil {
@@ -188,11 +194,7 @@ func (set *Set) EvaluateTree(nodes []Node, req Request) (TreeDecision, error) {
 			out.Contexts[n.Name] = kinds.RunContext{Digest: digest, Unknown: unknown}
 		}
 	}
-	out.Obligations = set.merge(dedupe(requires))
-	if len(defaults) > 0 {
-		def := *defaults[0]
-		out.Obligations = append(out.Obligations, def)
-	}
+	out.Obligations = append(set.merge(dedupe(requires)), defaults...)
 	return out, nil
 }
 

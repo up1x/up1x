@@ -691,11 +691,6 @@ func (x *Executor) judgeIn(ctx context.Context, tx *store.Tx, name string, plan 
 			return false, err
 		}
 	}
-	if c.Status.Orchestrator && !pd.Denied {
-		// Each child Run is judged for what it asks; its parent only for
-		// a deny.
-		pd.Obligations = nil
-	}
 	needsDiff := !c.Spec.DryRun && c.Status.Traits.DryRun != nil && *c.Status.Traits.DryRun
 	switch {
 	case pd.Denied || len(pd.Obligations) == 0:

@@ -308,6 +308,9 @@ func (k *Kernel) privilege(cfg *userconfig.Config) func() run.PrivilegeSettings 
 	}
 	return func() run.PrivilegeSettings {
 		ps := run.PrivilegeSettings{Owner: k.owner, Cache: kinds.DefaultPrivilegeCache, Nopasswd: nopasswd}
+		if k.opts.Serve {
+			ps.Owner = ""
+		}
 		if in := k.installed.Load(); in != nil {
 			ps.Project, ps.Cache = in.Project.Name, in.PrivilegeCache
 		}

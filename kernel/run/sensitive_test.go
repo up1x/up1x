@@ -549,7 +549,13 @@ func TestARejectedRequestDeniesTheRun(t *testing.T) {
 	e := newSensitiveEnv(t)
 	w := e.object("Widget", "w")
 	c, in := e.ask(w, "run", map[string]any{"type": "text", "prompt": "Name?"})
+	other := in.Record
+	other.Object.Metadata = object.Meta{Name: in.Record.Object.Metadata.Name + "-other", Namespace: in.Record.Object.Metadata.Namespace, Labels: in.Record.Object.Metadata.Labels}
 	err := e.store.Tx(t.Context(), func(tx *store.Tx) error {
+		// The plugin may ask for more than one.
+		if _, err := tx.Create(t.Context(), other, nil); err != nil {
+			return err
+		}
 		_, err := run.Answer(t.Context(), tx, run.AnswerRequest{
 			Input: in.Record.Object.Metadata.Name, By: principal.User("budi"), Surface: principal.CLI,
 			Reject: true, Owner: "budi", Now: time.Now(),
@@ -560,6 +566,15 @@ func TestARejectedRequestDeniesTheRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantPhase(t, e.get(c.Record.Object.Metadata.Name), kinds.PhaseDenied, run.ReasonRejected)
+	if err := e.store.Tx(t.Context(), func(tx *store.Tx) error {
+		left, err := run.GetInput(t.Context(), tx, other.Object.Metadata.Name)
+		if err == nil && left.Status.Phase != kinds.InputStale {
+			t.Errorf("the other Input is %s, want Stale", left.Status.Phase)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // jsonEqual reports whether a and b are the same JSON value.

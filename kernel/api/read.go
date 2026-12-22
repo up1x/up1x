@@ -400,19 +400,17 @@ func (s *Server) watch(ctx context.Context, caller Caller, p WatchParams) error 
 	if caller.Notify == nil {
 		return invalid("this connection cannot watch")
 	}
-	w := watcher{s: s, caller: caller}
-	if err := w.mayWatch(ctx, p); err != nil {
+	if err := s.mayWatch(ctx, caller, p); err != nil {
 		return err
 	}
 	for ch, err := range s.Store.Watch(ctx, p.ResourceVersion) {
 		if err != nil {
 			return err
 		}
-		w.changed(ch.Key)
 		if (p.APIVersion != "" && ch.Key.APIVersion != p.APIVersion) || (p.Kind != "" && ch.Key.Kind != p.Kind) {
 			continue
 		}
-		ev, err := w.event(ctx, ch)
+		ev, err := s.event(ctx, caller, ch)
 		if _, ok := errors.AsType[*rbac.Error](err); ok {
 			continue
 		}
@@ -426,47 +424,14 @@ func (s *Server) watch(ctx context.Context, caller Caller, p WatchParams) error 
 	return ctx.Err()
 }
 
-// watcher judges the changes that one api/watch sends.
-type watcher struct {
-	s      *Server
-	caller Caller
-	// judge is, on a server, by the Roles as they were when it was made, or
-	// nil when it has to be made, and in what was installed then.
-	judge *rbac.Judge
-	in    *apply.Installed
-}
-
-// changed notes the change of key. What a kernel kind holds, such as a
-// RoleBinding, may change who may see what; Runs and Inputs hold nothing of it.
-func (w *watcher) changed(key object.Key) {
-	if key.APIVersion == kinds.APIVersion && key.Kind != kinds.Run && key.Kind != kinds.Input {
-		w.judge = nil
-	}
-}
-
-// load returns the Judge of the caller, or nil on a local kernel. It keeps it
-// until changed drops it, or an apply of the workspace installs anew.
-func (w *watcher) load(ctx context.Context, tx *store.Tx) (*rbac.Judge, error) {
-	if !w.s.Serve {
-		return nil, nil //nolint:nilnil // nil is a local kernel.
-	}
-	in, _ := w.s.Installed()
-	if w.judge != nil && w.in == in {
-		return w.judge, nil
-	}
-	j, err := w.s.judge(ctx, tx, w.caller)
-	w.judge, w.in = j, in
-	return j, err
-}
-
-// mayWatch refuses, on a server, a watch of a kind of which the caller may
-// watch no object. A watch of every kind gives the changes that it may see.
-func (w *watcher) mayWatch(ctx context.Context, p WatchParams) error {
-	if !w.s.Serve || p.Kind == "" || p.APIVersion == "" {
+// mayWatch refuses, on a server, a watch of a kind of which c may watch no
+// object. A watch of every kind gives the changes that it may see.
+func (s *Server) mayWatch(ctx context.Context, c Caller, p WatchParams) error {
+	if !s.Serve || p.Kind == "" || p.APIVersion == "" {
 		return nil
 	}
-	return w.s.Store.Tx(ctx, func(tx *store.Tx) error {
-		j, err := w.load(ctx, tx)
+	return s.Store.Tx(ctx, func(tx *store.Tx) error {
+		j, err := s.judge(ctx, tx, c)
 		if err != nil {
 			return err
 		}
@@ -474,16 +439,17 @@ func (w *watcher) mayWatch(ctx context.Context, p WatchParams) error {
 	})
 }
 
-// event returns the event of ch, or on a server an *rbac.Error for one that the
-// caller may not see. The object of a deletion is gone, so that no when is true
-// of it.
-func (w *watcher) event(ctx context.Context, ch store.Change) (WatchEvent, error) {
+// event returns the event of ch, or on a server an *rbac.Error for one that c
+// may not see. The transaction that reads the object, which may have changed
+// since ch, reads the rights too. The object of a deletion is gone, so that no
+// when is true of it.
+func (s *Server) event(ctx context.Context, c Caller, ch store.Change) (WatchEvent, error) {
 	ev := WatchEvent{Type: string(ch.Type), ResourceVersion: ch.ResourceVersion, Key: ch.Key}
-	if ch.Type == store.Deleted && !w.s.Serve {
+	if ch.Type == store.Deleted && !s.Serve {
 		return ev, nil
 	}
-	err := w.s.Store.Tx(ctx, func(tx *store.Tx) error {
-		j, err := w.load(ctx, tx)
+	err := s.Store.Tx(ctx, func(tx *store.Tx) error {
+		j, err := s.judge(ctx, tx, c)
 		if err != nil {
 			return err
 		}

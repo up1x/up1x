@@ -93,7 +93,7 @@ func (c *checker) allowsByLabel(p *policy.Policy) {
 // merged checks that p asks for no approval that local mode gives to the
 // owner alone.
 func (c *checker) merged(p *policy.Policy) {
-	if p.Spec.Decision != kinds.DecisionRequire {
+	if p.Spec.Decision != kinds.DecisionRequire || c.w.Serve {
 		return
 	}
 	in := p.Spec.Require.Input
@@ -104,7 +104,7 @@ func (c *checker) merged(p *policy.Policy) {
 	if in.Quorum > 1 {
 		what = append(what, fmt.Sprintf("a quorum of %d", in.Quorum))
 	}
-	if in.SelfApprove != nil && !*in.SelfApprove {
+	if !c.w.Policies.SelfApprove(in.SelfApprove) {
 		what = append(what, "selfApprove: false")
 	}
 	if len(what) == 0 {
@@ -157,8 +157,10 @@ func (c *checker) frees(p *policy.Policy, o *Object, action string) bool {
 
 // role checks a Role or a RoleBinding, which only up1x serve judges.
 func (c *checker) role(o *Object) {
-	c.warn(o.at(""), RoleNotInForce, o.name(), o.name()+" is not in force on this machine: only up1x serve judges Roles",
-		"limit what an agent may do here with a Policy")
+	if !c.w.Serve {
+		c.warn(o.at(""), RoleNotInForce, o.name(), o.name()+" is not in force on this machine: only up1x serve judges Roles",
+			"limit what an agent may do here with a Policy")
+	}
 	if o.Object.Kind != kinds.Role {
 		return
 	}

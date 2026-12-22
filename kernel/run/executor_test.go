@@ -1,6 +1,7 @@
 package run_test
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"encoding/json/jsontext"
@@ -354,7 +355,9 @@ type runOptions struct {
 	inputs map[string]any
 	dryRun bool
 	// agent makes the Run one of an agent of the owner.
-	agent       bool
+	agent bool
+	// user is who asks for the Run, budi when empty.
+	user        string
 	noSudoCache bool
 }
 
@@ -378,9 +381,9 @@ func (e *execEnv) submit(target store.Record, action string, o runOptions) strin
 		if err != nil {
 			return err
 		}
-		p := principal.User("budi")
+		p := principal.User(cmp.Or(o.user, "budi"))
 		if o.agent {
-			p = principal.Agent("budi")
+			p = p.AsAgent()
 		}
 		c, err := run.Create(ctx, tx, run.Request{
 			Target: cur, Render: res, Action: action, Inputs: o.inputs, DryRun: o.dryRun, NoSudoCache: o.noSudoCache,

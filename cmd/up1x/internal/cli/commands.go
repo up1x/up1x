@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json/jsontext"
 	"errors"
@@ -18,6 +19,7 @@ import (
 	"github.com/up1x/up1x/kernel/apply"
 	"github.com/up1x/up1x/kernel/ids"
 	"github.com/up1x/up1x/kernel/jcs"
+	"github.com/up1x/up1x/kernel/jsonrpc"
 	"github.com/up1x/up1x/kernel/kinds"
 	"github.com/up1x/up1x/kernel/object"
 	"github.com/up1x/up1x/kernel/render"
@@ -495,19 +497,21 @@ func cmdApprove(ctx context.Context, s *session, f *flags) error {
 	default:
 		return usage("usage: up1x approve <run> [--reject] or up1x approve --apply <id>")
 	}
-	answered, awaiting := 0, false
+	awaiting := false
 	for _, name := range runs {
-		n, waits, err := s.answerRun(ctx, name, value, f.reject)
+		waits, err := s.answerRun(ctx, name, value, f.reject)
 		if err != nil {
 			return err
 		}
-		answered += n
 		awaiting = awaiting || waits
 	}
 	if awaiting {
 		return &exitError{code: ExitAwaiting}
 	}
-	if answered == 0 {
+	if err := s.uncounted(); err != nil {
+		return err
+	}
+	if s.answered == 0 {
 		return usage("no Input awaits an answer")
 	}
 	if f.reject {
@@ -524,11 +528,17 @@ func cmdCancel(ctx context.Context, s *session, f *flags) error {
 	if err != nil {
 		return err
 	}
-	var res object.Object
+	var res api.RunResult
 	if err := s.call(ctx, api.MethodCancel, api.CancelParams{Run: name}, &res); err != nil {
 		return err
 	}
-	say(s.env.Stdout, "%s cancelled\n", shortID(name))
+	// A Run being invoked is only asked to stop, and one the caller may not
+	// read has no status.
+	id := msgCancelRequested
+	if res.Run.Status["phase"] == string(kinds.PhaseCancelled) {
+		id = msgRunCancelled
+	}
+	say(s.env.Stdout, "%s\n", msg(id, shortID(name)))
 	return nil
 }
 
@@ -542,19 +552,33 @@ func (s *session) awaitAll(ctx context.Context, runs []string, wait time.Duratio
 		}
 		codes = append(codes, code)
 	}
-	if c := worst(codes); c != ExitSucceeded {
+	c := worst(codes)
+	if c == ExitAwaiting {
+		if err := s.uncounted(); err != nil {
+			return err
+		}
+	}
+	if c != ExitSucceeded {
 		return &exitError{code: c}
 	}
 	return nil
 }
 
+// uncounted fails the command with the first refusal of an answer when none
+// counted. Each refusal has been told.
+func (s *session) uncounted() error {
+	if s.answered > 0 || s.refused == nil {
+		return nil
+	}
+	return &exitError{code: errorCode(s.refused)}
+}
+
 // await waits for the Run named name to end, or to await an Input, and
 // returns its exit code. On a terminal, a person is asked to approve; an
-// agent, or a command without a terminal, waits up to wait for someone
-// else to answer.
+// agent, a command without a terminal, or a person who gave every answer
+// that is theirs to give, waits up to wait for someone else to answer.
 func (s *session) await(ctx context.Context, name string, wait time.Duration) (int, error) {
 	deadline := time.Now().Add(wait)
-	asked := map[string]bool{}
 	for {
 		var r runObject
 		p := api.GetParams{APIVersion: kinds.APIVersion, Kind: kinds.Run, Name: name}
@@ -572,13 +596,18 @@ func (s *session) await(ctx context.Context, name string, wait time.Duration) (i
 		case phase == kinds.PhaseUnknown:
 			say(s.env.Stdout, "%s\n", msg(msgRunEnded, shortID(name), phase))
 			return ExitUnknown, nil
-		case phase == kinds.PhaseAwaitingInput && s.interactive():
-			if err := s.askInputs(ctx, name, asked); err != nil {
-				return 0, err
+		case phase == kinds.PhaseAwaitingInput:
+			others := true
+			if s.interactive() {
+				var err error
+				if others, err = s.askInputs(ctx, name); err != nil {
+					return 0, err
+				}
 			}
-		case phase == kinds.PhaseAwaitingInput && !time.Now().Before(deadline):
-			say(s.env.Stdout, "%s\n", msg(msgAwaitingApproval, shortID(name), name))
-			return ExitAwaiting, nil
+			if others && !time.Now().Before(deadline) {
+				say(s.env.Stdout, "%s\n", msg(msgAwaitingApproval, shortID(name), name))
+				return ExitAwaiting, nil
+			}
 		}
 		if err := sleep(ctx, pollInterval); err != nil {
 			return 0, err
@@ -587,33 +616,42 @@ func (s *session) await(ctx context.Context, name string, wait time.Duration) (i
 }
 
 // askInputs asks the person at the terminal about each pending approval of
-// the Run named name, once.
-func (s *session) askInputs(ctx context.Context, name string, asked map[string]bool) error {
+// the Run named name, once. It reports whether the Run waits only for Inputs
+// that the command asked about before or that the person answered already, and
+// so for someone else. A no denies the Run, so nothing is asked after it.
+func (s *session) askInputs(ctx context.Context, name string) (others bool, err error) {
 	pending, err := s.pendingInputs(ctx, name)
 	if err != nil {
-		return err
+		return false, err
 	}
-	for _, in := range pending {
-		if asked[in.Metadata.Name] {
-			continue
-		}
-		asked[in.Metadata.Name] = true
+	left := slices.DeleteFunc(slices.Clone(pending), func(in inputObject) bool {
+		return s.asked[in.Metadata.Name] || slices.ContainsFunc(in.Status.Answers, func(a kinds.Answer) bool { return a.By == s.principal })
+	})
+	if len(left) == 0 {
+		return len(pending) > 0, nil
+	}
+	for _, in := range left {
 		p := api.AnswerParams{Input: in.Metadata.Name, ResourceVersion: in.Metadata.ResourceVersion}
+		approval := false
 		switch {
 		case password(in):
 			// Asked after the approvals of the same screen; a rejected
 			// approval denies the Run, and its password is not asked.
 			if done, err := s.runEnded(ctx, name); err != nil || done {
-				return err
+				return false, err
 			}
 			if p.Value, err = s.readAnswer(in); err != nil {
-				return err
+				return false, err
 			}
 		case requested(in):
 			if p.Value, err = s.readAnswer(in); err != nil {
-				return err
+				return false, err
 			}
 		default:
+			approval = true
+			if err := s.showApproval(ctx, name, in); err != nil {
+				return false, err
+			}
 			if in.Spec.Prompt != "" {
 				say(s.env.Stdout, "%s\n", in.Spec.Prompt)
 			}
@@ -622,9 +660,61 @@ func (s *session) askInputs(ctx context.Context, name string, asked map[string]b
 				p.Value = kinds.AnswerApprove
 			}
 		}
-		if err := s.call(ctx, api.MethodAnswer, p, nil); err != nil {
-			return err
+		counted, err := s.give(ctx, p)
+		if err != nil {
+			return false, err
 		}
+		if approval && p.Value == kinds.AnswerReject && counted {
+			return false, nil
+		}
+	}
+	return false, nil
+}
+
+// give sends the answer p and reports whether it counted. An approval that a
+// server does not count, as it asks someone else, is told: the others that the
+// Run waits for may still be the caller's to give.
+func (s *session) give(ctx context.Context, p api.AnswerParams) (counted bool, err error) {
+	s.asked[p.Input] = true
+	err = s.call(ctx, api.MethodAnswer, p, nil)
+	if je, ok := errors.AsType[*jsonrpc.Error](err); ok {
+		switch je.Reason() {
+		case kernelrun.ReasonNotAsked, kernelrun.ReasonSelfApproval, kernelrun.ReasonAlreadyApproved:
+			say(s.env.Stderr, "%v\n", err)
+			s.refused = cmp.Or(s.refused, err)
+			return false, nil
+		}
+	}
+	if err != nil {
+		return false, err
+	}
+	s.answered++
+	return true, nil
+}
+
+// showApproval writes, once, what the approvals of the Run named name are
+// about, which is the same for each of them, such as in: who asks for which
+// action, its effective traits, and the plan or the summary of intent.
+func (s *session) showApproval(ctx context.Context, name string, in inputObject) error {
+	if s.shown[name] {
+		return nil
+	}
+	s.shown[name] = true
+	var r runObject
+	if err := s.call(ctx, api.MethodGet, api.GetParams{APIVersion: kinds.APIVersion, Kind: kinds.Run, Name: name}, &r); err != nil {
+		return err
+	}
+	var n yaml.Node
+	toNode(&n, in.Spec.Plan)
+	plan, err := yaml.Marshal(&n)
+	if err != nil {
+		return err
+	}
+	line := tableLine(s)
+	line("%s: %s of %s/%s, asked by %s", shortID(name), r.Spec.Action, r.Spec.Target.Kind, r.Spec.Target.Name, r.Spec.Principal)
+	line("traits: %s", traitsText(r.Status.Traits, false))
+	for l := range strings.Lines(string(plan)) {
+		line("  %s", strings.TrimSuffix(l, "\n"))
 	}
 	return nil
 }
@@ -669,44 +759,50 @@ func (s *session) runEnded(ctx context.Context, name string) (bool, error) {
 // answerRun answers the pending Inputs of the Run named name as up1x
 // approve does: its approvals first, then its password, which is read
 // again once they are answered, as a rejected approval denies the Run and
-// takes its password with it. It returns how many it answered, and whether
-// one still waits for an answer typed at a terminal.
-func (s *session) answerRun(ctx context.Context, name, value string, reject bool) (int, bool, error) {
-	answered, awaiting := 0, false
+// takes its password with it. It reports whether one still waits for an answer
+// typed at a terminal.
+func (s *session) answerRun(ctx context.Context, name, value string, reject bool) (awaiting bool, err error) {
 	for _, passwords := range []bool{false, true} {
 		pending, err := s.pendingInputs(ctx, name)
 		if err != nil {
-			return answered, awaiting, err
+			return awaiting, err
 		}
 		for _, in := range pending {
 			if password(in) != passwords {
 				continue
 			}
-			p, ok, err := s.answerOf(name, in, value, reject)
+			p, ok, err := s.answerOf(ctx, name, in, value, reject)
 			if err != nil {
-				return answered, awaiting, err
+				return awaiting, err
 			}
 			if !ok {
 				awaiting = true
 				continue
 			}
-			if err := s.call(ctx, api.MethodAnswer, p, nil); err != nil {
-				return answered, awaiting, err
+			counted, err := s.give(ctx, p)
+			if err != nil {
+				return awaiting, err
 			}
-			answered++
+			if counted && reject {
+				// The Run is Denied and waits for nothing else.
+				return awaiting, nil
+			}
 		}
 	}
-	return answered, awaiting, nil
+	return awaiting, nil
 }
 
 // answerOf returns the answer that up1x approve gives the Input in of the
 // Run named name: value for an approval. The answer to an Input a plugin
 // asked for is typed by a person at a terminal, never given on the command
 // line; without a terminal there is none, and ok is false.
-func (s *session) answerOf(name string, in inputObject, value string, reject bool) (p api.AnswerParams, ok bool, err error) {
+func (s *session) answerOf(ctx context.Context, name string, in inputObject, value string, reject bool) (p api.AnswerParams, ok bool, err error) {
 	p = api.AnswerParams{Input: in.Metadata.Name, Value: value, ResourceVersion: in.Metadata.ResourceVersion}
 	if !requested(in) && !password(in) {
-		return p, true, nil
+		if !reject {
+			err = s.showApproval(ctx, name, in)
+		}
+		return p, true, err
 	}
 	p.Value, p.Reject = "", reject
 	if reject {

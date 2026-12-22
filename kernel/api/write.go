@@ -314,8 +314,7 @@ type RunParams struct {
 	FromStart bool   `json:"fromStart,omitzero"`
 }
 
-// RunResult is the result of api/run, api/cancel and, for its Run,
-// api/answer.
+// RunResult is the result of api/run and api/cancel.
 type RunResult struct {
 	// Run is the Run as it stands once the call is stored.
 	Run object.Object `json:"run"`
@@ -393,6 +392,7 @@ func (s *Server) createRun(ctx context.Context, tx *store.Tx, c Caller, in *appl
 		return err
 	}
 	res, renderErr := r.AsApplied().Render(ctx, target)
+	renderErr = hideRender(j, target, renderErr)
 	if p.Inputs, err = withArgs(k, res, p); err != nil {
 		return err
 	}
@@ -423,6 +423,10 @@ func (s *Server) retry(ctx context.Context, c Caller, p RunParams) (RunResult, e
 	var created run.Created
 	var obj object.Object
 	err = s.Store.Tx(ctx, func(tx *store.Tx) error {
+		j, err := s.judge(ctx, tx, c)
+		if err != nil {
+			return err
+		}
 		if err := s.mayOnRun(ctx, tx, c, kinds.VerbRun, p.RetryOf, runKey(kinds.Run, p.RetryOf)); err != nil {
 			return err
 		}
@@ -441,7 +445,7 @@ func (s *Server) retry(ctx context.Context, c Caller, p RunParams) (RunResult, e
 		}
 		res, renderErr := r.AsApplied().Render(ctx, target)
 		req := run.Request{
-			Target: target, Render: res, RenderErr: renderErr, NoSudoCache: p.NoSudoCache,
+			Target: target, Render: res, RenderErr: hideRender(j, target, renderErr), NoSudoCache: p.NoSudoCache,
 			Principal: c.Principal, CreatedBy: c.Principal.String(), Surface: c.Surface,
 			Direct: true, PolicyDigest: in.Policies.Digest(), Now: s.now(),
 		}
@@ -489,13 +493,14 @@ func (s *Server) answer(ctx context.Context, c Caller, p AnswerParams) (object.O
 	var err error
 	for {
 		err = s.Store.Tx(ctx, func(tx *store.Tx) error {
-			owner, err := s.answerAs(ctx, tx, c, p.Input)
+			groups, err := s.answerer(ctx, tx, c, p.Input)
 			if err != nil {
 				return err
 			}
 			in, err = run.Answer(ctx, tx, run.AnswerRequest{
 				Input: p.Input, ResourceVersion: p.ResourceVersion, By: c.Principal, Surface: c.Surface,
-				Value: p.Value, Reject: p.Reject, Sealer: sealer, Owner: owner, Passwords: s.Passwords, Now: s.now(), Shared: s.Serve,
+				Value: p.Value, Reject: p.Reject, Sealer: sealer, Owner: s.Owner, Passwords: s.Passwords, Now: s.now(),
+				Shared: s.Serve, Groups: groups,
 			})
 			if err != nil {
 				return err

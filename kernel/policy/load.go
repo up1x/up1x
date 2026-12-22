@@ -79,6 +79,14 @@ type Project struct {
 // Project they read. It changes whenever a decision might.
 func (s *Set) Digest() string { return s.digest }
 
+// OnServer gives the set the profile serve, which every server has, and the
+// digest that goes with it.
+func (s *Set) OnServer() (err error) {
+	s.Project.Profile = kinds.ProfileServe
+	s.digest, err = setDigest(s)
+	return err
+}
+
 // Sources are where the Policies of a workspace come from, all of them
 // from the root files.
 type Sources struct {

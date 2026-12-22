@@ -201,7 +201,7 @@ func (a *Applier) Delete(ctx context.Context, req DeleteRequest) (*Result, error
 		return err
 	})
 	if err != nil && !errors.Is(err, errDryRun) {
-		return nil, err
+		return nil, a.recordRefusal(ctx, err)
 	}
 	return res, nil
 }
@@ -577,7 +577,7 @@ func (a *Applier) convergeDependents(ctx context.Context, tx *store.Tx, key obje
 		return nil, err
 	}
 	r = r.AsApplied()
-	changes, err := a.rerender(ctx, tx, r, map[object.Key]bool{key: true}, map[object.Key]bool{key: true}, false, nil, now)
+	changes, err := a.rerender(ctx, tx, r, nil, map[object.Key]bool{key: true}, map[object.Key]bool{key: true}, false, nil, now)
 	if err != nil {
 		return nil, err
 	}

@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -35,6 +37,15 @@ const (
 	ReasonNotFound = "NotFound"
 	// ReasonNotOwner refuses an answer from anyone but the owner.
 	ReasonNotOwner = "NotOwner"
+	// ReasonNotAsked refuses, on a server, the answer to an approval from
+	// someone that its from does not name.
+	ReasonNotAsked = "NotAsked"
+	// ReasonSelfApproval refuses, on a server, the approval of someone for
+	// their own Run, or for that of their agent, when selfApprove is false.
+	ReasonSelfApproval = "SelfApproval"
+	// ReasonAlreadyApproved refuses the second approval of one person on a
+	// server: a quorum counts people.
+	ReasonAlreadyApproved = "AlreadyApproved"
 	// ReasonInvalidPlan refuses a plan that does not fit its schema.
 	ReasonInvalidPlan = "InvalidPlan"
 )
@@ -226,25 +237,69 @@ type AnswerRequest struct {
 	// Owner is the name of the owner. In local mode the owner meets every
 	// from, counts for the whole quorum, and may approve their own Run.
 	Owner string
+	// Shared is true on a server, which many users share: there from, quorum
+	// and selfApprove count in full, and Owner is not read. The caller has
+	// checked that By may approve on the target of the Run.
+	Shared bool
+	// Groups are, on a server, the groups that By is in.
+	Groups []string
 	// Passwords holds the answer to an Input that asks for the password of
 	// a privilege, in memory only. Without it such an answer is refused.
 	Passwords *Passwords
 	Now       time.Time
-	// Shared is true on a server, which many users share: an answer counts as
-	// an approval of oneself only from the principal of the Run. The one user
-	// of a local kernel always approves for themselves.
-	Shared bool
 }
 
-// selfApproved reports whether an answer to an Input of c is by who asked for c.
+// selfApproved reports whether an answer to an Input of c is by who asked for
+// c: a user and their agents count as one person, and so does everyone on a
+// local kernel, which has one user.
 func (req AnswerRequest) selfApproved(c Created) bool {
-	return !req.Shared || req.By.String() == c.Spec.Principal
+	if !req.Shared {
+		return true
+	}
+	p, err := principal.Parse(c.Spec.Principal)
+	return err != nil || p.Name == req.By.Name
+}
+
+// checkOwner refuses an answer from anyone but the owner in local mode, which
+// only they call; the Listener refuses everyone else before this.
+func (req AnswerRequest) checkOwner() error {
+	if req.Shared || req.By.Name == req.Owner {
+		return nil
+	}
+	return errorf(CodeDenied, ReasonNotOwner, "only the owner answers in local mode")
+}
+
+// checkCounts refuses, on a server, an answer to the approval in of c that
+// does not count: from someone it does not ask, or an approval of one's own
+// Run when selfApprove is false, or a second one. The Input then goes on
+// waiting. Anyone it asks may reject, their own Run too.
+func (req AnswerRequest) checkCounts(in Input, c Created) error {
+	if !req.Shared || in.Spec.Type != kinds.InputApproval {
+		return nil
+	}
+	if len(in.Spec.From) > 0 && !slices.ContainsFunc(in.Spec.From, func(f string) bool {
+		g, ok := strings.CutPrefix(f, "group:")
+		return f == req.By.String() || (ok && slices.Contains(req.Groups, g))
+	}) {
+		return errorf(CodeDenied, ReasonNotAsked, "input %s asks for an approval from %s, and %s is not among them", req.Input, strings.Join(in.Spec.From, ", "), req.By)
+	}
+	if req.Value != kinds.AnswerApprove {
+		return nil
+	}
+	if !in.Spec.SelfApprove && req.selfApproved(c) {
+		return errorf(CodeDenied, ReasonSelfApproval, "input %s needs the approval of someone else than who asked for the Run, %s", req.Input, c.Spec.Principal)
+	}
+	if slices.ContainsFunc(in.Status.Answers, func(a kinds.Answer) bool { return a.By == req.By.String() }) {
+		return errorf(CodeConflict, ReasonAlreadyApproved, "%s approved input %s already; it needs %d people", req.By, req.Input, in.Spec.Quorum)
+	}
+	return nil
 }
 
 // Answer records an answer to an Input within tx. An agent never answers
 // an approval or the Input of an unknown outcome; an Input that a plugin
-// asked for is answered as answerRequested says. One reject denies the Run. Once every Input of the Run is
-// satisfied the Run waits for its lease. An answer to an Input that no
+// asked for is answered as answerRequested says. One reject denies the Run.
+// On a server an approval is satisfied once as many people approved it as its
+// quorum. Once every Input of the Run is satisfied the Run waits for its lease. An answer to an Input that no
 // longer waits for one, or that lost a race with another answer, is a
 // conflict.
 func Answer(ctx context.Context, tx *store.Tx, req AnswerRequest) (Input, error) {
@@ -274,14 +329,17 @@ func answerKernel(ctx context.Context, tx *store.Tx, in Input, req AnswerRequest
 	if err != nil {
 		return Input{}, err
 	}
-	if req.By.Name != req.Owner {
-		// Only the owner calls the kernel in local mode; the Listener
-		// refuses everyone else before this. The owner meets every from
-		// and the whole quorum, and so approves for everyone.
-		return Input{}, errorf(CodeDenied, ReasonNotOwner, "only the owner answers in local mode")
+	if err := req.checkOwner(); err != nil {
+		return Input{}, err
 	}
 	c, err := Get(ctx, tx, in.Spec.RunRef)
 	if err != nil {
+		return Input{}, err
+	}
+	if c.Status.Phase != kinds.PhaseAwaitingInput {
+		return Input{}, errorf(CodeConflict, ReasonNotAnswerable, "run %s is %s and does not wait for input %s", in.Spec.RunRef, c.Status.Phase, req.Input)
+	}
+	if err := req.checkCounts(in, c); err != nil {
 		return Input{}, err
 	}
 	// A password is never recorded: its answer holds no value, or reject.
@@ -313,6 +371,9 @@ func answerKernel(ctx context.Context, tx *store.Tx, in Input, req AnswerRequest
 		if err := c.Advance(InputRejected, "", "rejected by "+req.By.String(), req.Now); err != nil {
 			return Input{}, err
 		}
+	case req.Shared && in.Spec.Type == kinds.InputApproval && len(in.Status.Answers) < in.Spec.Quorum:
+		// It waits for more people; each answer so far is an approval of
+		// another one.
 	default:
 		if isPrivilege(in) {
 			// req.Value is a string, as the API takes it, which Go cannot
@@ -328,8 +389,9 @@ func answerKernel(ctx context.Context, tx *store.Tx, in Input, req AnswerRequest
 		return Input{}, err
 	}
 	if rejected {
-		// The password of the Run goes with it, answered or not.
-		if err := stalePasswords(ctx, tx, in.Spec.RunRef); err != nil {
+		// The other Inputs of the Run go with it, and its password, answered
+		// or not.
+		if err := endInputs(ctx, tx, in.Spec.RunRef); err != nil {
 			return Input{}, err
 		}
 	}
@@ -374,18 +436,26 @@ func checkPassword(in Input, req AnswerRequest) error {
 }
 
 // ExpireInputs makes every Pending Input past its expiresAt at now
-// Expired, and its Run, still waiting for it, Expired too. It returns how
-// many Inputs expired.
+// Expired, and its Run, still waiting for it, Expired too. Of a Run only the
+// Input to expire first is Expired: the others go with the Run. It returns
+// how many Inputs expired.
 func ExpireInputs(ctx context.Context, tx *store.Tx, now time.Time) (int, error) {
 	pending, err := pendingInputs(ctx, tx, "")
 	if err != nil {
 		return 0, err
 	}
+	expiry := func(in Input) time.Time {
+		at, err := time.Parse(time.RFC3339Nano, in.Spec.ExpiresAt)
+		if err != nil {
+			return now
+		}
+		return at
+	}
+	slices.SortStableFunc(pending, func(a, b Input) int { return expiry(a).Compare(expiry(b)) })
 	n := 0
 	var expired []string
 	for _, in := range pending {
-		at, err := time.Parse(time.RFC3339Nano, in.Spec.ExpiresAt)
-		if err != nil || !now.After(at) {
+		if !now.After(expiry(in)) || slices.Contains(expired, in.Spec.RunRef) {
 			continue
 		}
 		in.Status.Phase = kinds.InputExpired
@@ -408,9 +478,9 @@ func ExpireInputs(ctx context.Context, tx *store.Tx, now time.Time) (int, error)
 		}
 		expired = append(expired, c.Record.Object.Metadata.Name)
 	}
-	// The passwords of the Runs that expired go with them.
+	// The other Inputs of the Runs that expired go with them.
 	for _, run := range expired {
-		if err := stalePasswords(ctx, tx, run); err != nil {
+		if err := endInputs(ctx, tx, run); err != nil {
 			return n, err
 		}
 	}

@@ -128,6 +128,22 @@ func (s *Server) seen(ctx context.Context, tx *store.Tx, c Caller, rec store.Rec
 	return obj, err
 }
 
+// renderError is why an object does not render, without what the error quotes.
+type renderError struct{ err error }
+
+func (e renderError) Error() string { return "ask someone who may read it what is wrong" }
+
+func (e renderError) Unwrap() error { return e.err }
+
+// hideRender returns err, from rendering target, without its details unless j,
+// nil on a local kernel, may get target.
+func hideRender(j *rbac.Judge, target store.Record, err error) error {
+	if err == nil || may(j, kinds.VerbGet, target.Object.Key(), "", target, nil) == nil {
+		return err
+	}
+	return renderError{err}
+}
+
 // mayOnRun refuses verb to c on the target of the Run named name, for a call
 // that asked for as. It judges nothing on a local kernel.
 func (s *Server) mayOnRun(ctx context.Context, tx *store.Tx, c Caller, verb kinds.Verb, name string, as object.Key) error {
@@ -142,36 +158,25 @@ func runKey(kind, name string) object.Key {
 	return object.Key{APIVersion: kinds.APIVersion, Kind: kind, Namespace: object.DefaultNamespace, Name: name}
 }
 
-// answerAs returns who counts as the owner for an answer of c to the Input
-// named name, whose Run c must have the right to approve.
-//
-// The approvals of a server count who answers, how many and whether they ask
-// for themselves, which the kernel does not do yet: until then only an owner
-// answers an approval, or gives the password of a privilege.
-func (s *Server) answerAs(ctx context.Context, tx *store.Tx, c Caller, name string) (string, error) {
+// answerer refuses c, on a server, unless it may approve on the target of the
+// Run of the Input named name, and returns the groups that c is in, which the
+// from of an approval names.
+func (s *Server) answerer(ctx context.Context, tx *store.Tx, c Caller, name string) ([]string, error) {
 	j, err := s.judge(ctx, tx, c)
-	if err != nil {
-		return "", err
-	}
-	if j == nil {
-		return s.Owner, nil
+	if err != nil || j == nil {
+		return nil, err
 	}
 	in, err := run.GetInput(ctx, tx, name)
 	if re, ok := errors.AsType[*run.Error](err); ok && re.Code == run.CodeNotFound {
 		err = nil // Only an owner learns that there is no such Input.
 	}
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	if err := j.MayOnRun(ctx, tx, kinds.VerbApprove, in.Spec.RunRef, runKey(kinds.Input, name)); err != nil {
-		return "", err
+		return nil, err
 	}
-	if in.Spec.Type == kinds.InputApproval || in.Spec.Purpose != "" {
-		if err := j.Owner("answer the " + in.Spec.Type + " Input " + name); err != nil {
-			return "", err
-		}
-	}
-	return c.Principal.Name, nil
+	return j.Groups(), nil
 }
 
 // owner returns on whose behalf the built-in objects of Packages are applied:

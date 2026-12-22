@@ -3,6 +3,8 @@ package run_test
 import (
 	"bytes"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -635,6 +637,100 @@ func TestAnAgentRootRunConfirmedByTheOwnerUsesTheCache(t *testing.T) {
 	}
 	e.approveAll(agent)
 	e.wantSucceeded(agent, true)
+}
+
+// answerAs answers, on a server, the Input in as the user by.
+func (e *rootEnv) answerAs(in run.Input, by, value string) {
+	e.t.Helper()
+	err := e.store.Tx(e.t.Context(), func(tx *store.Tx) error {
+		_, err := run.Answer(e.t.Context(), tx, run.AnswerRequest{
+			Input: in.Record.Object.Metadata.Name, By: principal.User(by), Surface: principal.CLI, Value: value,
+			Passwords: e.invoker.Passwords(), Now: time.Now(), Shared: true, Groups: []string{"owner"},
+		})
+		return err
+	})
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	e.executor.Submit(in.Spec.RunRef)
+}
+
+func TestThePasswordOfOneUserNeverServesTheRunOfAnotherOnAServer(t *testing.T) {
+	e := newRootEnv(t, "---\napiVersion: up1x.dev/v1alpha1\nkind: Policy\nmetadata: { name: root }\nspec:\n  match: { traits: { privilege: [root] } }\n  decision: allow\n")
+	e.settings.Owner = ""
+	b := e.object("Box", "server", box)
+	ask := func(user, password string) string {
+		t.Helper()
+		name := e.sudo(b, password, runOptions{user: user})
+		e.awaitPhase(name, kinds.PhaseAwaitingInput)
+		return name
+	}
+	first := ask("budi", "of budi")
+	e.answerAs(e.passwordInput(first), "budi", "of budi")
+	e.wantSucceeded(first, true)
+	// The cache holds that of budi for budi alone.
+	siti := ask("siti", "of ani")
+	// It is cached for who typed it, not for who asked for the Run.
+	e.answerAs(e.passwordInput(siti), "ani", "of ani")
+	e.wantSucceeded(siti, true)
+	last := ask("siti", "of siti")
+	e.answerAs(e.passwordInput(last), "siti", "of siti")
+	e.wantSucceeded(last, true)
+	for _, user := range []string{"budi", "siti", "ani"} {
+		name := e.sudo(b, "of "+user, runOptions{user: user})
+		e.wantSucceeded(name, true)
+		if e.hasPasswordInput(name) {
+			t.Errorf("a second Run of %s asks for the password", user)
+		}
+	}
+}
+
+func TestAnAgentUsesTheCacheOnAServerOnlyOnceItsUserApproved(t *testing.T) {
+	for approver, asks := range map[string]bool{"budi": false, "siti": true} {
+		t.Run(approver, func(t *testing.T) {
+			e := newRootEnv(t, "")
+			b := e.object("Box", "server", box)
+			first := e.sudo(b, "pw", runOptions{})
+			e.give(first, "pw")
+			e.wantSucceeded(first, true)
+			e.settings.Owner = ""
+			agent := e.sudo(b, "pw", runOptions{agent: true})
+			e.awaitPhase(agent, kinds.PhaseAwaitingInput)
+			in, _ := e.inputAt(agent, 0)
+			e.answerAs(in, approver, kinds.AnswerApprove)
+			if asks {
+				e.await(agent, "asks for the password", func(run.State) bool { return e.hasPasswordInput(agent) })
+				e.answerAs(e.passwordInput(agent), "siti", "pw")
+			}
+			e.wantSucceeded(agent, true)
+			if got := e.hasPasswordInput(agent); got != asks {
+				t.Errorf("asks for the password: %t, want %t", got, asks)
+			}
+		})
+	}
+}
+
+func TestARunThatAsksForItsPasswordLaterKeepsItsApprovedPlan(t *testing.T) {
+	e := newRootEnv(t, "")
+	b := e.object("Box", "server", box)
+	first := e.sudo(b, "pw", runOptions{})
+	e.give(first, "pw")
+	e.wantSucceeded(first, true)
+	e.settings.Owner = ""
+	file := filepath.Join(t.TempDir(), "plan")
+	if err := os.WriteFile(file, []byte(savedPlan), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	name := e.submit(b, "rehearse", runOptions{agent: true, inputs: map[string]any{"do": "savedplan", "file": file}})
+	e.awaitPhase(name, kinds.PhaseAwaitingInput)
+	in, _ := e.inputAt(name, 0)
+	e.answerAs(in, "siti", kinds.AnswerApprove)
+	e.await(name, "asks for the password", func(run.State) bool { return e.hasPasswordInput(name) })
+	e.answerAs(e.passwordInput(name), "siti", "pw")
+	c := e.awaitPhase(name, kinds.PhaseSucceeded)
+	if want := run.ApprovedPlanDigest(in.Spec.Plan); want == "" || c.Status.Outputs["digest"] != want {
+		t.Errorf("approvedPlan = %v, want %s", c.Status.Outputs["digest"], want)
+	}
 }
 
 func TestAnAgentAllowedRootRunOnANopasswdBoxRunsWithoutTheOwner(t *testing.T) {

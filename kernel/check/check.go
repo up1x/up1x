@@ -101,6 +101,9 @@ type Workspace struct {
 	Policies *policy.Set
 	// Owner is the name of the owner in local mode.
 	Owner string
+	// Serve reports a server, which judges the Roles and counts from, quorum
+	// and selfApprove in full.
+	Serve bool
 	// Objects are the objects of the store but for those that the kernel
 	// writes and the children of Compositions.
 	Objects []Object

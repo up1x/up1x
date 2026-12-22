@@ -4,16 +4,19 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"os/signal"
+	"os/user"
 	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/up1x/up1x/cmd/up1x/internal/cli"
@@ -62,7 +65,7 @@ func runTests(m *testing.M) int {
 	return m.Run()
 }
 
-const inputs = "{ type: object, properties: { do: { type: string }, input: { type: object }, token: { type: string, x-up1x-sensitive: true }, file: { type: string }, succeedAt: { type: integer } } }"
+const inputs = "{ type: object, properties: { do: { type: string }, input: { type: object }, token: { type: string, x-up1x-sensitive: true }, file: { type: string }, wait: { type: string }, succeedAt: { type: integer } } }"
 
 const argsInputs = "{ type: object, properties: { argv: { type: array, items: { type: string }, x-up1x-args: true } } }"
 
@@ -94,6 +97,8 @@ func files() map[string]string {
 type ws struct {
 	t   *testing.T
 	dir string
+	// onServer has the commands run on the kernel of a server.
+	onServer bool
 }
 
 func newWS(t *testing.T) *ws {
@@ -218,7 +223,11 @@ func (w *ws) up1x(o opts, args ...string) result {
 	}
 	ctx, cancel := context.WithTimeout(w.t.Context(), time.Minute)
 	defer cancel()
-	code := cli.Run(ctx, env)
+	run := cli.Run
+	if w.onServer {
+		run = cli.RunOnServer
+	}
+	code := run(ctx, env)
 	kept := slices.ContainsFunc(read, func(b []byte) bool { return slices.ContainsFunc(b, func(c byte) bool { return c != 0 }) })
 	return result{code: code, stdout: out.String(), stderr: errOut.String(), hiddenKept: kept}
 }
@@ -301,6 +310,49 @@ func TestARunAwaitingApprovalWithoutATerminal(t *testing.T) {
 	}
 }
 
+func TestCancelEndsARunThatAwaitsAnApproval(t *testing.T) {
+	w := applied(t)
+	name := w.awaited(w.up1x(opts{}, "run", "machine/m1", "risky"))
+	if phase, _ := w.runPhase(name); phase != "AwaitingInput" {
+		t.Fatalf("the Run is %s before the cancel, want AwaitingInput", phase)
+	}
+	r := w.up1x(opts{}, "cancel", name)
+	if r.code != 0 || !strings.Contains(r.stdout, name[len(name)-8:]+" cancelled") {
+		t.Errorf("cancel = %d %q %q, want 0 and the Run cancelled", r.code, r.stdout, r.stderr)
+	}
+	if phase, _ := w.runPhase(name); phase != "Cancelled" {
+		t.Errorf("the Run is %s after the cancel, want Cancelled", phase)
+	}
+}
+
+func TestCancelOfARunBeingInvokedSaysItIsRequested(t *testing.T) {
+	w := applied(t)
+	gate := filepath.Join(t.TempDir(), "gate")
+	done := make(chan result, 1)
+	go func() {
+		done <- w.up1x(opts{}, "run", "machine/m1", "run", "--with", "do=emit", "--with", "wait="+gate)
+	}()
+	// A Run is Running shortly before its invoke: the plugin tells when it
+	// has the action, which it then holds until it is cancelled.
+	for ; ; time.Sleep(20 * time.Millisecond) {
+		if _, err := os.Stat(gate + ".started"); err == nil {
+			break
+		}
+		if len(done) > 0 {
+			t.Fatalf("the Run ended before the cancel: %+v", <-done)
+		}
+	}
+	name := w.runningRun("run")
+	r := w.up1x(opts{}, "cancel", name)
+	if want := "cancel of run/…" + name[len(name)-8:] + " requested\n"; r.code != 0 || r.stdout != want {
+		t.Errorf("cancel = %d %q %q, want 0 and %q", r.code, r.stdout, r.stderr, want)
+	}
+	<-done
+	if phase, _ := w.runPhase(name); phase != "Cancelled" {
+		t.Errorf("the Run ended %s, want Cancelled", phase)
+	}
+}
+
 func TestAnAgentIsNeverAskedOnATerminal(t *testing.T) {
 	w := applied(t)
 	r := w.up1x(opts{terminal: true, stdin: "y\n", env: []string{"CLAUDECODE=1"}}, "run", "machine/m1", "risky")
@@ -311,6 +363,195 @@ func TestAnAgentIsNeverAskedOnATerminal(t *testing.T) {
 	p := w.up1x(opts{terminal: true, stdin: "y\n"}, "run", "machine/m1", "risky")
 	if p.code != 0 || !strings.Contains(p.stdout, "[y/N]") {
 		t.Errorf("a person on a terminal = %d %q, want the question and 0", p.code, p.stdout)
+	}
+}
+
+// asWritten is a standard input that gives a question one line at a time.
+func asWritten(lines string) io.Reader { return iotest.OneByteReader(strings.NewReader(lines)) }
+
+// awaited returns the full name of the Run that r says awaits an approval.
+func (w *ws) awaited(r result) string {
+	w.t.Helper()
+	if r.code != cli.ExitAwaiting {
+		w.t.Fatalf("the command = %d %q %q, want 4", r.code, r.stdout, r.stderr)
+	}
+	return strings.TrimSpace(r.stdout[strings.LastIndex(r.stdout, " ")+1:])
+}
+
+func TestAnApprovalShowsWhatItIsAboutOnce(t *testing.T) {
+	for _, profile := range []string{"local", "serve"} {
+		t.Run(profile, func(t *testing.T) {
+			w := newWS(t)
+			w.write("up1x.yaml", strings.Replace(files()["up1x.yaml"], "name: shop }", "name: shop, profile: "+profile+" }\npolicies: [{ name: ops, kind: Machine, action: risky, approve: ops }]", 1), 0o600)
+			w.must("trust")
+			w.must("apply")
+			shown := func(what, out string) {
+				t.Helper()
+				for _, want := range []string{"risky of Machine/m1, asked by user:", "traits: write, irreversible, not idempotent, no dry run, user", "note: the plugin gives no preview of this action"} {
+					if strings.Count(out, want) != 1 {
+						t.Errorf("%s printed %q, want %q in it once", what, out, want)
+					}
+				}
+			}
+			r := w.up1x(opts{terminal: true, in: asWritten("y\ny\n")}, "run", "machine/m1", "risky")
+			if r.code != 0 || strings.Count(r.stdout, "[y/N]") != 2 || strings.Index(r.stdout, "note:") > strings.Index(r.stdout, "[y/N]") {
+				t.Errorf("a person on a terminal = %d %q %q, want the summary, then two questions, and 0", r.code, r.stdout, r.stderr)
+			}
+			shown("the questions", r.stdout)
+			shown("approve", w.must("approve", w.awaited(w.up1x(opts{}, "run", "machine/m1", "risky"))).stdout)
+
+			// One no denies the Run, so nothing else is asked or answered.
+			if r = w.up1x(opts{terminal: true, in: asWritten("n\ny\n")}, "run", "machine/m1", "risky"); r.code != cli.ExitDenied || strings.Count(r.stdout, "[y/N]") != 1 {
+				t.Errorf("a no = %d %q %q, want one question and 3", r.code, r.stdout, r.stderr)
+			}
+			w.must("approve", "--reject", w.awaited(w.up1x(opts{}, "run", "machine/m1", "risky")))
+		})
+	}
+}
+
+// serve applies the workspace to a kernel of a server, which runs until the
+// test ends.
+func (w *ws) serve() {
+	w.t.Helper()
+	w.must("trust")
+	w.must("apply")
+	w.stopKernel()
+	self, err := os.Executable()
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.WithoutCancel(w.t.Context()))
+	done := make(chan error, 1)
+	go func() {
+		for {
+			err := daemon.Run(ctx, daemon.Options{Dir: w.dir, Entry: "up1x.yaml", Version: "1.0.0", Program: self, Keyring: secret.NoKeyring{}, Serve: true})
+			if !errors.Is(err, daemon.ErrRunning) || ctx.Err() != nil {
+				done <- err
+				return
+			}
+			time.Sleep(20 * time.Millisecond) // The kernel that stopped still holds the store.
+		}
+	}()
+	w.t.Cleanup(func() {
+		cancel()
+		if err := <-done; err != nil {
+			w.t.Errorf("kernel: %v", err)
+		}
+	})
+	loc, err := storeloc.Find(w.dir)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if _, ok, _ := daemon.ReadInfo(loc.Dir); ok {
+			break
+		}
+		if time.Now().After(deadline) {
+			w.t.Fatal("the kernel does not start")
+		}
+	}
+	w.onServer = true
+	w.must("apply", "--save-only")
+}
+
+func TestAnAnswerThatDoesNotCountLeavesTheOthersToGive(t *testing.T) {
+	w := newWS(t)
+	u, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	me := "user:" + u.Username
+	w.write("up1x.yaml", strings.Replace(files()["up1x.yaml"], "name: shop }", "name: shop }\ngroups: { finance: [\"user:siti\"], two: [\"user:siti\", \""+me+"\"] }\npolicies:\n"+
+		"  - { name: pay, kind: Machine, action: run, approve: finance }", 1)+
+		"---\napiVersion: up1x.dev/v1alpha1\nkind: Policy\nmetadata: { name: two }\nspec: { match: { kinds: [machines.example.com/Machine], actions: [exec] }, decision: require, "+
+		"require: { input: { type: approval, from: [\"group:two\"], quorum: 2, selfApprove: true } } }\n"+
+		"---\napiVersion: up1x.dev/v1alpha1\nkind: RoleBinding\nmetadata: { name: owners }\nspec: { role: owner, subjects: [\""+me+"\", \"agent:"+u.Username+"\"] }\n", 0o600)
+	w.serve()
+	phase := func(run string) string {
+		t.Helper()
+		var r struct{ Status struct{ Phase string } }
+		if err := json.Unmarshal([]byte(w.must("get", "run/"+run, "-o", "json").stdout), &r); err != nil {
+			t.Fatal(err)
+		}
+		return r.Status.Phase
+	}
+
+	// finance has to approve what the agent runs, and anyone who may.
+	agents := w.awaited(w.up1x(opts{env: []string{"CLAUDECODE=1"}}, "run", "machine/m1", "run"))
+	r := w.up1x(opts{terminal: true, in: asWritten("\n\n")}, "approve", agents)
+	if r.code != cli.ExitAwaiting || !strings.Contains(r.stderr, "NotAsked") || strings.Contains(r.stdout, "[y/N]") {
+		t.Errorf("approve = %d %q %q, want the refusal told, no question, and 4", r.code, r.stdout, r.stderr)
+	}
+	if got := w.must("get", "inputs", "-o", "json").stdout; strings.Count(got, `"phase":"Satisfied"`) != 1 {
+		t.Errorf("the Inputs are %s, want the second answered", got)
+	}
+	// Nothing is left for the caller: the first refusal fails the command.
+	if r = w.up1x(opts{}, "approve", agents); r.code != cli.ExitDenied || !strings.Contains(r.stderr, "NotAsked") {
+		t.Errorf("approve again = %d %q %q, want 3", r.code, r.stdout, r.stderr)
+	}
+
+	// So does run at a terminal, once its question is answered in vain.
+	if r = w.up1x(opts{terminal: true, in: asWritten("y\n")}, "run", "machine/m1", "run"); r.code != cli.ExitDenied || !strings.Contains(r.stderr, "NotAsked") || strings.Count(r.stdout, "[y/N]") != 1 {
+		t.Errorf("run = %d %q %q, want one question, the refusal and 3", r.code, r.stdout, r.stderr)
+	}
+
+	// The question comes once, though the quorum leaves the Input Pending.
+	r = w.up1x(opts{terminal: true, in: asWritten("y\n\n")}, "run", "machine/m1", "exec")
+	mine := w.awaited(r)
+	if strings.Count(r.stdout, "[y/N]") != 1 {
+		t.Errorf("run printed %q, want one question", r.stdout)
+	}
+	if r = w.up1x(opts{terminal: true, in: asWritten("\n")}, "approve", mine); r.code != cli.ExitUsage || !strings.Contains(r.stderr, "AlreadyApproved") || strings.Contains(r.stdout, "[y/N]") {
+		t.Errorf("a second approval = %d %q %q, want the refusal and 2", r.code, r.stdout, r.stderr)
+	}
+	other := w.awaited(w.up1x(opts{}, "run", "machine/m1", "exec"))
+	if r = w.up1x(opts{terminal: true, in: asWritten("\n")}, "approve", other); r.code != cli.ExitAwaiting || strings.Contains(r.stdout, "[y/N]") {
+		t.Errorf("approve = %d %q %q, want no question about what it answered, and 4", r.code, r.stdout, r.stderr)
+	}
+	for _, name := range []string{agents, mine, other} {
+		if got := phase(name); got != "AwaitingInput" {
+			t.Errorf("run %s is %s, want AwaitingInput", name, got)
+		}
+	}
+
+	// Of the Runs of one apply, a refusal leaves the next one to answer.
+	doc, err := os.ReadFile(filepath.Join(w.dir, "up1x.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(doc)
+	for name, from := range map[string]string{"m2": "group:finance", "m3": me} {
+		text += "---\napiVersion: machines.example.com/v1\nkind: Machine\nmetadata: { name: " + name + " }\nspec: { size: 1 }\n" +
+			"---\napiVersion: up1x.dev/v1alpha1\nkind: Policy\nmetadata: { name: " + name + " }\nspec: { match: { kinds: [machines.example.com/Machine], names: [machine/" + name + "] }, decision: require, " +
+			"require: { input: { type: approval, from: [\"" + from + "\"], selfApprove: true } } }\n"
+	}
+	w.write("up1x.yaml", text, 0o600)
+	if r = w.up1x(opts{}, "apply"); r.code != cli.ExitAwaiting {
+		t.Fatalf("apply = %d %q %q, want 4", r.code, r.stdout, r.stderr)
+	}
+	var list struct {
+		Items []struct {
+			Metadata struct{ Name string }
+			Spec     struct {
+				Target   struct{ Name string }
+				CausedBy struct{ Apply struct{ ID string } }
+			}
+		}
+	}
+	if err := json.Unmarshal([]byte(w.must("get", "runs", "-o", "json").stdout), &list); err != nil {
+		t.Fatal(err)
+	}
+	runs, id := map[string]string{}, ""
+	for _, o := range list.Items {
+		if n := o.Spec.Target.Name; n == "m2" || n == "m3" {
+			runs[n], id = o.Metadata.Name, o.Spec.CausedBy.Apply.ID
+		}
+	}
+	if r = w.up1x(opts{}, "approve", "--apply", id); r.code != cli.ExitAwaiting || !strings.Contains(r.stderr, "NotAsked") {
+		t.Errorf("approve --apply = %d %q %q, want the refusal told and 4", r.code, r.stdout, r.stderr)
+	}
+	if m2, m3 := phase(runs["m2"]), phase(runs["m3"]); m2 != "AwaitingInput" || m3 == "AwaitingInput" {
+		t.Errorf("the Runs are %s and %s, want only the first AwaitingInput", m2, m3)
 	}
 }
 

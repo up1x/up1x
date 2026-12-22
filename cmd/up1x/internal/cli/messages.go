@@ -8,6 +8,8 @@ const (
 	msgDevMode          = "DevMode"
 	msgAwaitingApproval = "AwaitingApproval"
 	msgRunEnded         = "RunEnded"
+	msgRunCancelled     = "RunCancelled"
+	msgCancelRequested  = "CancelRequested"
 	msgNeedsConfirm     = "NeedsConfirmation"
 	msgAgentNoConfirm   = "AgentCannotConfirm"
 	msgConfirmQuestion  = "ConfirmQuestion"
@@ -57,6 +59,8 @@ var messages = map[string]string{ //nolint:gosec // texts of messages, not crede
 	msgAdoptSkipped:     "skipped: %s",
 	msgSchemaWritten:    "wrote %s; for completion in an editor with the YAML language server, start each document of %s with this line, and those of an included file with the path from its folder:\n%s",
 	msgRunEnded:         "%s %s",
+	msgRunCancelled:     "%s cancelled",
+	msgCancelRequested:  "cancel of %s requested",
 	msgNeedsConfirm:     "the workspace installs Packages that need a confirmation; run up1x apply in a terminal, or up1x trust",
 	msgAgentNoConfirm:   "an agent cannot confirm Packages; ask the owner to run up1x trust in their own terminal",
 	msgConfirmQuestion:  "Install these Packages? [y/N] ",

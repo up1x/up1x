@@ -178,9 +178,9 @@ Judging a Run:
 2. The requires that match become obligations; those with the same `from`
    merge: the largest quorum, the shortest `expiresIn`, `selfApprove` only
    when all allow it, and the names of all their Policies.
-3. An irreversible or root action, and an agent as the security profile
-   says, add a default obligation to the owner. Only an allow that names it
-   removes it: the action, or the reversibility or privilege, and for an
+3. An irreversible or root action, and an agent, add a default obligation as
+   the [security profile](#security-profiles) says. Only an allow that names
+   it removes it: the action, or the reversibility or privilege, and for an
    agent its principal.
 
 An allow sees only the labels and annotations that the root files own, and
@@ -189,6 +189,38 @@ A dry run is judged as a read unless a Policy matches `dryRun: true`.
 
 The digest of a set of Policies covers each Policy and the name, timezone,
 profile and groups of the Project.
+
+### Security profiles
+
+`profile` of the Project is `local`, the default, or `serve`. A server
+([`rbac.md`](rbac.md)) has the profile `serve` whatever its files say; there
+the Project that the store holds says so too. A kernel whose profile is not
+that of the latest apply, as when a local kernel applied the store of a server,
+has nothing installed until the workspace is applied again, which renders every
+object anew. The profile gives what a Run
+asks for without a Policy:
+
+| | `local` | `serve` |
+| --- | --- | --- |
+| An irreversible or root action | An approval of `group:owner`, `selfApprove: true` | An approval of `group:owner`, `selfApprove: false` |
+| An agent, an action that writes | Nothing | An approval of anyone who may approve on the target, the user of the agent too: no `from`, `selfApprove: true` |
+| An agent, an irreversible action | An approval of `group:owner`, unless an allow names the agent | Denied, unless an allow names the agent |
+| An agent, a root action | An approval of `group:owner`, unless an allow names the agent and `privilege: root` | Denied, unless an allow does |
+
+An allow that names the agent takes away what is asked of agents, not the
+approval of the first row, which it has to name too. A Run on a Composition
+asks for each different approval that a node of its tree asks for. None of the
+table is asked of a Run of an orchestrator itself, whose traits come from its
+steps: each step is judged, and may be denied, as a Run of its own
+([below](#runs-of-an-orchestrator)). A `require` without `selfApprove` has
+`true` in the profile `local` and `false` in `serve`.
+
+What counts as an answer does not follow the profile: a local kernel with
+`profile: serve` still has one user, who meets it all ([Inputs](#inputs)).
+
+In both profiles the permissions of the plugins of a new Package are shown and
+confirmed as it is installed, and again when a Package changes them
+([`apply.md`](apply.md), [`trust.md`](trust.md)).
 
 ## Inputs
 
@@ -205,15 +237,30 @@ it refers to, and the note that the plugin gives no preview.
 The Input holds it in `spec.plan`, and `spec.digest` binds the Input to
 the digest of its Run and to that plan.
 
-- An agent never answers an approval.
+- An agent never answers an approval (−32010, reason `AgentAnswer`).
 - In local mode the owner meets every `from` and the whole quorum, may
   approve their own Run, and each answer is recorded `selfApproved`.
-- One reject denies the Run with the reason `Rejected`.
-- An answer to an Input that no longer waits, or that lost a race with
-  another answer, is a conflict (−32018).
+- On a server ([`rbac.md`](rbac.md)) `from`, `quorum` and `selfApprove` count
+  in full. Whoever answers needs the verb `approve` on the target of the Run,
+  and besides, when the Input has a `from`, to be named in it or to be in a
+  group that it names: otherwise the answer is refused with −32010, reason
+  `NotAsked`. An owner of the server meets only `group:owner` and their own
+  name. The Input is satisfied once `quorum` different people approved it; a
+  second approval of the same person is a conflict (−32018, reason
+  `AlreadyApproved`).
+- A user and the agents of that user are one person: an approval of a Run
+  that either of them asked for is recorded `selfApproved`. With
+  `selfApprove: false` it is refused on a server (−32010, reason
+  `SelfApproval`). A refused answer changes nothing: the Input goes on
+  waiting. Whoever an Input asks may reject it, their own Run too.
+- One reject denies the Run with the reason `Rejected`, and makes its other
+  Pending Inputs Stale.
+- An answer to an Input that no longer waits, or whose Run does not, or that
+  lost a race with another answer, is a conflict (−32018).
 - Once every Input of a Run is satisfied, the Run waits for its lease.
-- An Input that expires expires its Run. A Run that goes stale makes its
-  Inputs stale.
+- An Input that expires expires its Run, and its other Pending Inputs become
+  Stale, also those past their own `expiresAt`: only the first to expire is
+  Expired. A Run that goes stale makes its Inputs stale.
 
 ### Inputs a plugin asks for
 
@@ -439,9 +486,14 @@ traits are the heaviest of those of its calls
 covers the calls with the digests of their targets, so a target whose spec
 changes before the Run is invoked makes it Stale.
 
-- **Policy.** The Run is judged for a deny only: an approval or another
-  Input that a Policy or a default asks for is asked of each child Run,
-  which is judged as any Run. A dry run is not invoked: its plan lists
+- **Policy.** The Run is judged for a deny of a Policy only, a `when` that
+  fails included: an approval that a Policy or the
+  [security profile](#security-profiles) asks for is asked of each child Run,
+  which is judged as any Run, with its own traits. What the profile `serve`
+  denies an agent it denies the child Run too, not its parent: such a step
+  is Denied when its turn comes, after the steps before it ran, and its plugin
+  is never invoked. In the tree of a Composition an orchestrator is judged as
+  every other node. A dry run is not invoked: its plan lists
   each call, `op: call` on `<kind>/<name>` (`*` for a target that is not
   literal), with the effective traits of its action.
 - **Children.** A child is at depth one more, for the origin principal of
@@ -629,15 +681,16 @@ falsely only makes sudo ask for one, and the Run fails with
 **Input.** Otherwise the kernel makes an Input of type `secret` with
 `purpose: privilege`, in the same judgement as the approvals of the Run,
 named after them, so that one screen asks for both: the approvals, then
-the password. The Run is invoked once every Input is Satisfied. Only the
-owner answers it, only from the CLI, at a hidden prompt (`-32010`
+the password. The Run is invoked once every Input is Satisfied. On a local
+kernel only the owner answers it, and everywhere only from the CLI, at a hidden prompt (`-32010`
 `SecretAnswerSurface` from any other surface); an agent never does
 (`AgentAnswer`). The answer is kept only in the memory of the kernel:
 the Input records the answer with no value, and no Secret, blob, log line
 or audit entry holds it. A rejected or expired approval, or a rejected
 password, makes the password Input Stale and drops what was typed.
 `up1x approve` answers the approvals first and asks for the password only
-when the Run still waits for it.
+when the Run still waits for it. On a server anyone with the verb `approve` on
+the target of the Run answers it.
 
 A Run that is Running and finds, before its invoke, no password the
 kernel holds for it any more (the kernel restarted, or the cache expired
@@ -650,7 +703,9 @@ since it holds none of the answers of its predecessor.
 `privilege/accepted` and the kernel keeps the password in memory for the
 cache time of the Project, `spec.privilege.cache` (`5m` when not
 written, `0` for none), keyed by the Project, the place, the UID and
-digest of the effective spec of the object of the place, and the owner.
+digest of the effective spec of the object of the place, and the owner. On a
+server the user takes the place of the owner: a password is kept for who typed
+it, and only a Run of that user, or of an agent of theirs, takes it.
 Changing the spec of the object, such as the address of a Host with the
 same UID, asks for a new password; another Run on an identical object uses
 the cache. A password sudo refused is never cached, nor one that the Run
@@ -664,8 +719,11 @@ the kernel.
 
 **Agents.** A Run of an agent that a Policy `allow` let through without
 an approval never takes the password from the cache: it asks for the
-password, which only the owner answers, and that answer is the owner's
-confirmation. A Run of an agent the owner approved may use the cache.
+password, and that answer confirms the Run. On a local kernel only the owner
+gives it, and on a server whoever may answer the Input, [as above](#privilege).
+A Run of an agent the owner approved may use the cache; on a server the user of
+the agent has to be among those who approved it, and otherwise the Run asks for
+the password after its approvals.
 A password from `x-up1x-privilege-secret`, `x-up1x-privilege-nopasswd`
 and `sudo.nopasswd` apply to agents too: the `allow` already names the
 agent and `privilege: root`.

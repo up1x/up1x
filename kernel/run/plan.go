@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"strconv"
 
 	"github.com/up1x/up1x/kernel/jsonrpc"
 	"github.com/up1x/up1x/kernel/kinds"
@@ -66,10 +67,20 @@ func ApprovedPlanDigest(doc map[string]any) string {
 }
 
 // approvedPlan returns the digest of the planRef of the plan that the
-// approvals of c, all satisfied, were given for, or "" when there is none.
+// approvals of c, all satisfied, were given for, or "" when there is none. It
+// reads every Input of c, as its obligations are only what it asked for last,
+// such as a password: by name, <run>-<index> from 0 on, since a list by label
+// reads the Inputs of every Run.
 func approvedPlan(ctx context.Context, tx *store.Tx, c Created) (string, error) {
-	for _, o := range c.Status.Obligations {
-		in, err := GetInput(ctx, tx, o.Input)
+	for i := 0; ; i++ {
+		rec, err := tx.Get(ctx, inputKey(c.Record.Object.Metadata.Name+"-"+strconv.Itoa(i)))
+		if errors.Is(err, store.ErrNotFound) {
+			return "", nil
+		}
+		if err != nil {
+			return "", fmt.Errorf("read the approvals: %w", err)
+		}
+		in, err := decodeInput(rec)
 		if err != nil {
 			return "", err
 		}
@@ -80,7 +91,6 @@ func approvedPlan(ctx context.Context, tx *store.Tx, c Created) (string, error) 
 			return d, nil
 		}
 	}
-	return "", nil
 }
 
 // holdsSecret reports whether content holds a value the masker m masks,

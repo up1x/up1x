@@ -20,7 +20,14 @@ terminal.
 ## Questions
 
 A command asks `[y/N]` only when standard input and standard output are
-both terminals and it carries no agent marker. Otherwise:
+both terminals and it carries no agent marker. Before the first question about
+the approvals of a Run it prints, once, the action, target, principal, traits
+and plan of the Run, and `up1x approve` does so before it approves. After a no
+nothing more is asked about the Run. An answer that a server does not count
+([`runs.md`](runs.md#inputs): `NotAsked`, `SelfApproval`, `AlreadyApproved`) is
+told on standard error, and the command goes on with the next Input and Run; it
+fails with the first of these refusals when no answer counted. A Run that waits
+only for others is one without a question. Otherwise:
 
 - `up1x apply` of Packages that need confirming prints their table and
   exits with 4;
@@ -90,7 +97,7 @@ English text. While `dev.officialSources` is set, every command warns
 | `up1x logs <run>` | Prints the log of the Run, following it until it ends. |
 | `up1x audit export [--since <time>] [--until <time>] [--run <run>] [--privileged]` | `api/audit`: writes the entries of the audit log ([`store.md`](store.md#audit-log)) to standard output as JSON Lines, one entry per line, oldest first. `--since` keeps those added at that time or later and `--until` those added before it; both take an RFC 3339 time, such as `2026-01-31T08:00:00Z`, as `at` of an entry is. Exports that each start at the `--until` of the one before repeat no entry. They miss none only when each `--until` had passed, with some time for the writes under way, when its export ran, and the clock never went back: the `at` of an entry is when its write began, and the entry can be read only once the write ended. `--run` keeps those of one Run; a Run that is no longer kept is named by its full id. `--privileged` keeps those of Runs with `privilege: root`. It takes no `-o`. An agent may export. When the output cannot be written, the command fails. |
 | `up1x approve <run> [--reject]`, `up1x approve --apply <id>` | Answers the pending approvals of a Run, or of every Run of an apply, and the Inputs its plugin asked for (`text`, `choice`, `secret`). |
-| `up1x cancel <run>` | `api/cancel`. |
+| `up1x cancel <run>` | `api/cancel`. Prints `<run> cancelled` when the Run is Cancelled, and `cancel of <run> requested` when it is not yet or the caller may not read it: a Run being invoked is asked to stop, and may still end otherwise. It exits 0 for both, without waiting for the Run to end. |
 | `up1x package build [-f <manifest>] [--os <os>] [--arch <arch>] [-o <folder>]` | Checks a Package for its author and writes the files of its release ([`package.md`](package.md#building-a-release)). It uses no workspace and starts no kernel. |
 | `up1x secret set <name> [--key K]` | `api/setSecretValue` ([`secrets.md`](secrets.md)). Without `--key`, the key `value`. The value never comes from an argument: when standard input is a terminal, the command prompts for it on standard error without echo; otherwise it reads standard input to its end and drops one line end (`\n` or `\r\n`) at the end. An agent is never prompted and gives the value on standard input. An empty value, or one that is not UTF-8, is refused. |
 | `up1x store backup <file> [--with-key]` | `api/backup` ([`store.md`](store.md#backup-and-restore)): writes a new file, mode 0600, with a copy of the store. Without `--with-key` it warns that the values of Secrets and the sensitive blobs in the backup cannot be opened. With it, the passphrase that seals the key comes from a hidden prompt on standard error, asked twice, when standard input is a terminal, and otherwise from standard input to its end, without one line end. An agent cannot back up the store: `-32010`, reason `AgentCannotBackUp`. |

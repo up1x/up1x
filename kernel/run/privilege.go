@@ -47,7 +47,8 @@ const (
 // privileges of Runs.
 type PrivilegeSettings struct {
 	// Project is the name of the Project, and Owner the name of the owner;
-	// both key the cache.
+	// both key the cache. On a server, which many users share, Owner is empty:
+	// the cache is then one of each user.
 	Project string
 	Owner   string
 	// Cache is how long a password stays in memory after sudo accepted it;
@@ -280,10 +281,22 @@ func (p place) nopasswd(s PrivilegeSettings) bool {
 	return slices.Contains(s.Nopasswd, p.key)
 }
 
-// cacheKey returns the key of the cache for p: the Project, the place, the
-// UID and digest of its object, and the owner.
-func (p place) cacheKey(s PrivilegeSettings) string {
-	return strings.Join([]string{s.Project, p.key, p.uid, p.digest, s.Owner}, "\x00")
+// holder returns the name of the user whose passwords in the cache count for
+// who, a user or an agent of theirs: the owner of a local kernel or, on a
+// server, that very user, so that a Run never uses the password of another.
+func (s PrivilegeSettings) holder(who string) string {
+	if s.Owner != "" {
+		return s.Owner
+	}
+	_, name, _ := strings.Cut(who, ":")
+	return name
+}
+
+// cacheKey returns the key of the cache for p and who, a user or an agent of
+// theirs: the Project, the place, the UID and digest of its object, and the
+// holder.
+func (p place) cacheKey(s PrivilegeSettings, who string) string {
+	return strings.Join([]string{s.Project, p.key, p.uid, p.digest, s.holder(who)}, "\x00")
 }
 
 // raisesPrivilege reports whether the Run c, of an action of the kind k,
@@ -331,7 +344,7 @@ func (iv *Invoker) needPassword(ctx context.Context, tx *store.Tx, c Created, v 
 	}
 	need := &passwordNeed{place: p.key}
 	if cacheAllowed(c, s) {
-		_, need.cached = iv.passwords.cached(p.cacheKey(s), iv.opts.Now())
+		_, need.cached = iv.passwords.cached(p.cacheKey(s, c.Spec.Principal), iv.opts.Now())
 	}
 	return need, nil
 }
@@ -375,17 +388,17 @@ func runInputs(ctx context.Context, tx *store.Tx, run string) ([]Input, error) {
 	}
 }
 
-// stalePasswords makes the Inputs of the Run named run that ask for a
-// password and are Pending or Satisfied Stale: an approval of the Run was
-// rejected or expired, so the password goes. The answers themselves are
+// endInputs makes the Inputs of the Run named run that are Pending Stale, and
+// those that ask for a password though Satisfied: one of its Inputs was
+// rejected or expired, which ended the Run. The passwords themselves are
 // dropped from memory once the Run has ended.
-func stalePasswords(ctx context.Context, tx *store.Tx, run string) error {
+func endInputs(ctx context.Context, tx *store.Tx, run string) error {
 	ins, err := runInputs(ctx, tx, run)
 	if err != nil {
 		return err
 	}
 	for _, in := range ins {
-		if !isPrivilege(in) || (in.Status.Phase != kinds.InputPending && in.Status.Phase != kinds.InputSatisfied) {
+		if in.Status.Phase != kinds.InputPending && (!isPrivilege(in) || in.Status.Phase != kinds.InputSatisfied) {
 			continue
 		}
 		in.Status.Phase = kinds.InputStale
@@ -514,7 +527,7 @@ func (iv *Invoker) grantFor(ctx context.Context, tx *store.Tx, c *Created, tg ta
 	}
 	g.password = true
 	if cacheAllowed(*c, s) {
-		g.cacheKey, g.cacheTTL = p.cacheKey(s), s.Cache
+		g.cacheKey, g.cacheTTL = p.cacheKey(s, c.Spec.Principal), s.Cache
 	}
 	// The latest answer to an Input of the Run that asked for it.
 	for _, in := range slices.Backward(ins) {
@@ -523,10 +536,14 @@ func (iv *Invoker) grantFor(ctx context.Context, tx *store.Tx, c *Created, tg ta
 		}
 		if v, ok := iv.passwords.answer(in.Record.Object.Metadata.Name); ok {
 			g.from, g.value = PasswordFromInput, v
+			if a := in.Status.Answers; g.cacheKey != "" && len(a) > 0 {
+				// It is cached for who typed it, whoever asked for the Run.
+				g.cacheKey = p.cacheKey(s, a[len(a)-1].By)
+			}
 			return g, false, nil
 		}
 	}
-	if g.cacheKey != "" && ownerConfirmed(*c, ins) {
+	if g.cacheKey != "" && ownerConfirmed(*c, ins, s) {
 		if v, ok := iv.passwords.cached(g.cacheKey, iv.opts.Now()); ok {
 			g.from, g.value = PasswordFromCache, v
 			return g, false, nil
@@ -539,14 +556,16 @@ func (iv *Invoker) grantFor(ctx context.Context, tx *store.Tx, c *Created, tg ta
 // cache: a Run of a person may; a Run of an agent only once the owner
 // confirmed it, by answering one of its approvals. A Run of an agent that
 // a Policy allow let through without one asks for the password instead,
-// and the owner's answer confirms it.
-func ownerConfirmed(c Created, ins []Input) bool {
+// and the owner's answer confirms it. On a server the owner is the user of the
+// agent, whose password it is.
+func ownerConfirmed(c Created, ins []Input, s PrivilegeSettings) bool {
 	p, err := principal.Parse(c.Spec.Principal)
 	if err != nil || !p.IsAgent() {
 		return err == nil
 	}
 	return slices.ContainsFunc(ins, func(in Input) bool {
-		return in.Spec.Type == kinds.InputApproval && in.Status.Phase == kinds.InputSatisfied
+		return in.Spec.Type == kinds.InputApproval && in.Status.Phase == kinds.InputSatisfied &&
+			slices.ContainsFunc(in.Status.Answers, func(a kinds.Answer) bool { return s.holder(a.By) == s.holder(c.Spec.Principal) })
 	})
 }
 

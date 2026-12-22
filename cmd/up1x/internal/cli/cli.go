@@ -131,8 +131,10 @@ type exitError struct{ code int }
 func (e *exitError) Error() string { return fmt.Sprintf("exit %d", e.code) }
 
 // Run runs up1x with env and returns its exit code.
-func Run(ctx context.Context, env *Env) int {
-	err := run(ctx, env)
+func Run(ctx context.Context, env *Env) int { return report(env, run(ctx, env)) }
+
+// report tells why err, if any, ended the command, and returns its exit code.
+func report(env *Env, err error) int {
 	if err == nil {
 		return ExitSucceeded
 	}
@@ -153,6 +155,11 @@ func Run(ctx context.Context, env *Env) int {
 			}
 		}
 	}
+	return errorCode(err)
+}
+
+// errorCode returns the exit code of a command that err ended.
+func errorCode(err error) int {
 	if _, ok := errors.AsType[*usageError](err); ok {
 		return ExitUsage
 	}
@@ -224,9 +231,19 @@ type session struct {
 	// command line.
 	surface principal.Surface
 
-	// mu guards client, as calls may come at the same time.
+	// mu guards client and principal, as calls may come at the same time.
 	mu     sync.Mutex
 	client *daemon.Client
+	// principal is who the kernel says the caller is.
+	principal string
+
+	// asked holds the Inputs that the command asked about or answered, and
+	// shown the Runs whose approval it has shown.
+	asked, shown map[string]bool
+	// answered counts the answers that counted, and refused is the first
+	// refusal of one that a server did not count.
+	answered int
+	refused  error
 }
 
 // open opens the session of the workspace, and finds its store when
@@ -257,7 +274,7 @@ func open(env *Env, f *flags, locate bool) (*session, error) {
 	if err != nil {
 		return nil, usage("%v", err)
 	}
-	s := &session{env: env, entry: e, cfg: cfg, markers: principal.Markers(env.Environ)}
+	s := &session{env: env, entry: e, cfg: cfg, markers: principal.Markers(env.Environ), asked: map[string]bool{}, shown: map[string]bool{}}
 	if locate {
 		if s.loc, err = storeloc.Find(e.Dir); err != nil {
 			return nil, err
@@ -338,6 +355,7 @@ func (s *session) dial(ctx context.Context, handler jsonrpc.Handler) (*daemon.Cl
 		_ = c.Close()
 		return nil, err
 	}
+	s.principal = h.Principal
 	return c, nil
 }
 
