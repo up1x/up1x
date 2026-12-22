@@ -18,6 +18,7 @@ import (
 
 	"github.com/up1x/up1x/kernel/api"
 	"github.com/up1x/up1x/kernel/apply"
+	"github.com/up1x/up1x/kernel/check"
 	"github.com/up1x/up1x/kernel/events"
 	"github.com/up1x/up1x/kernel/jsonrpc"
 	"github.com/up1x/up1x/kernel/kinds"
@@ -119,6 +120,8 @@ type Options struct {
 	// Keyring keeps the key of the store; nil means the keyring of the
 	// system.
 	Keyring secret.Keyring
+	// Rules are those of apply.Workspace.
+	Rules []check.Rule
 	// Releases is that of packages.Options, for tests.
 	Releases http.RoundTripper
 }
@@ -215,7 +218,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 		Wrapper: opts.Program, StateDir: filepath.Join(loc.Dir, "plugins"), Host: host, RunAs: runAs,
 	})
 	k.tools = tools.New(tools.Options{Path: host.Path, Home: host.Home, Command: launcher.Command})
-	k.ws = &apply.Workspace{Store: s, Config: folder, Dir: loc.Workspace, Entry: opts.Entry, Tools: k.tools, GitEnv: host.Allowed, Releases: opts.Releases}
+	k.ws = &apply.Workspace{Store: s, Config: folder, Dir: loc.Workspace, Entry: opts.Entry, Tools: k.tools, GitEnv: host.Allowed, Releases: opts.Releases, Rules: opts.Rules}
 	in, err := k.ws.Installed(ctx)
 	project := ""
 	if nie, ok := errors.AsType[*apply.NotInstalledError](err); ok {

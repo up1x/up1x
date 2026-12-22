@@ -4,8 +4,10 @@ import (
 	"bufio"
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"io"
+	"math"
 	"time"
 
 	"github.com/up1x/up1x/kernel/ids"
@@ -148,9 +150,19 @@ type AuditSecretResolve struct {
 
 // AuditFilter selects the entries that ExportAudit writes.
 type AuditFilter struct {
+	// Since selects only the entries added at that time or later, and Until
+	// only those added before that time. Zero sets no bound.
+	Since, Until time.Time
+	// Run selects only the entries of the Run of that name.
+	Run string
 	// Privileged selects only the entries of Runs whose traits ask for
 	// root.
 	Privileged bool
+	// After selects only the entries numbered after it.
+	After int64
+	// MaxBytes ends the export with the entry that takes it to that size.
+	// Zero sets no limit.
+	MaxBytes int
 }
 
 // AppendAudit adds e to the audit log and returns it as stored, with its
@@ -229,31 +241,57 @@ func (t *Tx) insertAudit(ctx context.Context, e AuditEntry, privileged bool) (Au
 	return e, nil
 }
 
+// auditQuery reads the entries that ExportAudit writes. The + keeps the index
+// on at out, with which every page would sort all the entries left.
+const auditQuery = `SELECT record FROM audit WHERE seq > ? AND +at >= ? AND +at < ?
+	AND (? = '' OR json_extract(record, '$.run') = ?) AND (privileged OR NOT ?) ORDER BY seq`
+
+// errAuditFull ends an export that reached its size.
+var errAuditFull = errors.New("the export is full")
+
 // ExportAudit writes the entries of the audit log that f selects to w as
 // JSON Lines: one entry per line, oldest first, all from one point in time.
 func (s *Store) ExportAudit(ctx context.Context, w io.Writer, f AuditFilter) error {
-	query := `SELECT record FROM audit ORDER BY seq`
-	if f.Privileged {
-		query = `SELECT record FROM audit WHERE privileged ORDER BY seq`
+	until := int64(math.MaxInt64)
+	if !f.Until.IsZero() {
+		until = auditTime(f.Until)
 	}
 	bw := bufio.NewWriter(w)
+	size := 0
 	err := s.view(ctx, func(tx *sql.Tx) error {
-		return eachRow(ctx, tx, query, nil, func(rows *sql.Rows) error {
-			var record string
-			if err := rows.Scan(&record); err != nil {
-				return err
-			}
-			if _, err := bw.WriteString(record); err != nil {
-				return err
-			}
-			return bw.WriteByte('\n')
-		})
+		return eachRow(ctx, tx, auditQuery,
+			[]any{f.After, auditTime(f.Since), until, f.Run, f.Run, f.Privileged}, func(rows *sql.Rows) error {
+				if f.MaxBytes > 0 && size >= f.MaxBytes {
+					return errAuditFull
+				}
+				var record string
+				if err := rows.Scan(&record); err != nil {
+					return err
+				}
+				size += len(record)
+				if _, err := bw.WriteString(record); err != nil {
+					return err
+				}
+				return bw.WriteByte('\n')
+			})
 	})
-	if err == nil {
+	if err == nil || errors.Is(err, errAuditFull) {
 		err = bw.Flush()
 	}
 	if err != nil {
 		return fmt.Errorf("export audit log: %w", err)
 	}
 	return nil
+}
+
+// auditTime returns t as the audit log keeps times. A time that does not fit
+// is before or after every entry.
+func auditTime(t time.Time) int64 {
+	switch y := t.UTC().Year(); {
+	case y < 1678:
+		return math.MinInt64
+	case y > 2261:
+		return math.MaxInt64
+	}
+	return t.UnixNano()
 }

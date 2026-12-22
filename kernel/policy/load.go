@@ -45,6 +45,8 @@ type Policy struct {
 	when *expr.Program
 	// expiresIn is the expiry of the Input of require.
 	expiresIn time.Duration
+	// at gives the position of a pointer within the manifest.
+	at func(string) yamlval.Position
 }
 
 // target is an object named by its kind and name.
@@ -173,7 +175,7 @@ func (l *loader) add(meta object.Meta, pkg string, spec kinds.PolicySpec, at fun
 		return
 	}
 	l.names[name] = true
-	p := &Policy{Name: name, Metadata: meta, Spec: spec, Package: pkg}
+	p := &Policy{Name: name, Metadata: meta, Spec: spec, Package: pkg, at: at}
 	before := len(l.errs)
 	l.check(p, at)
 	if len(l.errs) == before {

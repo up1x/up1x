@@ -502,7 +502,7 @@ func TestTheKernelCommandRefusesWhatDoesNotGo(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			var out bytes.Buffer
-			if err := daemon.Command(t.Context(), args, "1.0.0", nil, &out, &out); err == nil {
+			if err := daemon.Command(t.Context(), args, "1.0.0", nil, nil, &out, &out); err == nil {
 				t.Errorf("kernel %v succeeded, want an error", args)
 			}
 		})

@@ -9,10 +9,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/up1x/up1x/kernel/apply"
 	"github.com/up1x/up1x/kernel/catalog"
+	"github.com/up1x/up1x/kernel/check"
 	"github.com/up1x/up1x/kernel/jsonrpc"
 	"github.com/up1x/up1x/kernel/kinds"
 	"github.com/up1x/up1x/kernel/object"
+	"github.com/up1x/up1x/kernel/principal"
 	"github.com/up1x/up1x/kernel/run"
 	"github.com/up1x/up1x/kernel/store"
 	"github.com/up1x/up1x/kernel/value"
@@ -26,6 +29,7 @@ const (
 	SubRuns     = "runs"
 	SubLogs     = "logs"
 	SubInput    = "input"
+	SubHistory  = "history"
 
 	// SubValue is the value of a Secret, which api/setSecretValue writes
 	// and nothing reads.
@@ -55,11 +59,32 @@ func (r Ref) key() (object.Key, error) {
 type GetParams struct {
 	Ref
 	// Subresource is empty for the object itself, or status, rendered,
-	// runs, logs or input.
+	// runs, logs, input or history.
 	Subresource string `json:"subresource,omitzero"`
 	// After is, for logs, the sequence number of the last entry already
 	// read; zero reads from the start.
 	After int64 `json:"after,omitzero"`
+	// Revision is, for history, the number of the one revision to return,
+	// with its spec; zero lists all.
+	Revision int64 `json:"revision,omitzero"`
+}
+
+// History is the result of api/get of history: the revisions of the
+// declared spec that the store keeps, oldest first, without their specs.
+type History struct {
+	Revisions []Revision `json:"revisions"`
+}
+
+// Revision is a revision of the declared spec of an object, and the result
+// of api/get of history with a revision.
+type Revision struct {
+	Revision int64 `json:"revision"`
+	// Principal is on whose behalf the spec was written.
+	Principal    string `json:"principal"`
+	FieldManager string `json:"fieldManager"`
+	At           string `json:"at"`
+	// Spec is absent in a History.
+	Spec map[string]any `json:"spec,omitzero"`
 }
 
 // Rendered is the result of api/get of rendered.
@@ -99,6 +124,9 @@ func (s *Server) get(ctx context.Context, p GetParams) (any, error) {
 	}
 	if p.Subresource == SubValue {
 		return nil, invalid("the value of a Secret can only be written, with %s", MethodSetSecretValue)
+	}
+	if p.Subresource == SubHistory {
+		return s.history(ctx, key, p.Revision)
 	}
 	var rec store.Record
 	var related []store.Record
@@ -146,6 +174,31 @@ func (s *Server) get(ctx context.Context, p GetParams) (any, error) {
 }
 
 func isRun(k object.Key) bool { return k.APIVersion == kinds.APIVersion && k.Kind == kinds.Run }
+
+func (s *Server) history(ctx context.Context, key object.Key, number int64) (any, error) {
+	out := func(r store.Revision, spec map[string]any) Revision {
+		return Revision{
+			Revision: r.Number, Principal: r.Author.Principal, FieldManager: r.Author.FieldManager,
+			At: r.At.UTC().Format(timeFormat), Spec: spec,
+		}
+	}
+	if number != 0 {
+		r, err := apply.FindRevision(ctx, s.Store, key, number)
+		if err != nil {
+			return nil, err
+		}
+		return out(r, r.Spec), nil
+	}
+	revs, err := s.Store.Revisions(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	h := History{Revisions: []Revision{}}
+	for _, r := range revs {
+		h.Revisions = append(h.Revisions, out(r, nil))
+	}
+	return h, nil
+}
 
 func (s *Server) logs(ctx context.Context, rec store.Record, after int64) (Logs, error) {
 	var st kinds.RunStatus
@@ -494,6 +547,35 @@ type Expansion struct {
 func (s *Server) expand(ctx context.Context, p ExpandParams) (Expansion, error) {
 	objs, err := s.Workspace.Expand(ctx, p.Entry)
 	return Expansion{Objects: objs}, err
+}
+
+// CheckParams are the params of api/check.
+type CheckParams struct {
+	// Entry is that of ExpandParams.
+	Entry string `json:"entry,omitzero"`
+	// Layer and NoLayer are those of ApplyWorkspaceParams.
+	Layer   string `json:"layer,omitzero"`
+	NoLayer bool   `json:"noLayer,omitzero"`
+}
+
+// CheckResult is the result of api/check: what the checks found in the files
+// and the store of the workspace.
+type CheckResult struct {
+	Findings []check.Finding `json:"findings"`
+}
+
+func (s *Server) check(ctx context.Context, p CheckParams) (CheckResult, error) {
+	layer, err := layerOf(p.Layer, p.NoLayer)
+	if err != nil {
+		return CheckResult{}, err
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	found, err := s.Workspace.Check(ctx, apply.CheckRequest{Entry: p.Entry, Layer: layer, Owner: principal.User(s.Owner)})
+	if err != nil {
+		return CheckResult{}, err
+	}
+	return CheckResult{Findings: append([]check.Finding{}, found...)}, nil
 }
 
 func listAll(ctx context.Context, tx *store.Tx, opts store.ListOptions) ([]store.Record, error) {

@@ -175,6 +175,10 @@ func (c *Conn) read(ctx context.Context, handlers *sync.WaitGroup) error {
 					"message is larger than "+strconv.Itoa(MaxMessageSize)+" bytes"))
 				return ErrMessageTooLarge
 			}
+			if ctx.Err() != nil {
+				// The end of the context closed what is read.
+				return ctx.Err()
+			}
 			if err != nil {
 				return fmt.Errorf("read message: %w", err)
 			}

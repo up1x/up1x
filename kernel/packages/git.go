@@ -111,6 +111,26 @@ func NotCached(found map[string]Fetched) bool {
 	return false
 }
 
+// offlineError is what only a fetch can tell.
+type offlineError string
+
+func (e offlineError) Error() string { return string(e) }
+
+// NeedsFetch reports whether an item of found could not be used only because
+// nothing may be fetched.
+func NeedsFetch(found map[string]Fetched) bool {
+	for _, f := range found {
+		err := f.err
+		if f.co != nil {
+			err = f.co.release.err
+		}
+		if _, ok := errors.AsType[offlineError](err); ok || errors.Is(err, errNotCached) {
+			return true
+		}
+	}
+	return false
+}
+
 // Fetch puts in the cache the Packages from git that the Project lists under
 // packages, and returns what it found of each item, for Options.Fetched. The
 // error is that of ctx: Load reports what is wrong with an item.
@@ -185,7 +205,7 @@ func (o *Options) checkout(ctx context.Context, src Source, pin Pin) (*checkout,
 		if pinned {
 			return nil, fmt.Errorf("commit %s %w; run the command without --offline to fetch it", pin.Commit, errNotCached)
 		}
-		return nil, errors.New("up1x.lock does not record it yet; run the command without --offline to find its version")
+		return nil, offlineError("up1x.lock does not record it yet; run the command without --offline to find its version")
 	}
 
 	tmp, err := os.MkdirTemp(o.Cache, "fetch-")
@@ -225,8 +245,12 @@ func (o *Options) checkout(ctx context.Context, src Source, pin Pin) (*checkout,
 	return t.at(src, e), nil
 }
 
-// prepare makes the cache folder, which only the user may write to.
+// prepare makes the cache folder, which only the user may write to, unless
+// nothing may be fetched into it.
 func (o *Options) prepare() error {
+	if _, err := os.Stat(o.Cache); o.Offline && errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
 	if err := makePass(o.Cache); err != nil {
 		return fmt.Errorf("make the cache folder: %w", err)
 	}

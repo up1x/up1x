@@ -51,6 +51,9 @@ func (c call) result() *render.Result {
 	return c.res
 }
 
+// errCallInputs starts the error of a call whose inputs cannot be told.
+var errCallInputs = errors.New("inputs")
+
 // calls returns the calls of a Run of action, with inputs, on the
 // Composition rendered as res: the converge of each child that has one,
 // in the order of its graph; the delete of each child that has one, in
@@ -99,7 +102,7 @@ func calls(ctx context.Context, tx *store.Tx, env Env, res *render.Result, actio
 		}
 		in, err := callInputs(cc, ca.Calls, target, c.action, inputs, outputs)
 		if err != nil {
-			return nil, fmt.Errorf("inputs of call %s: %w", cc.ID, err)
+			return nil, fmt.Errorf("%w of call %s: %w", errCallInputs, cc.ID, err)
 		}
 		c.inputs = in
 		out = append(out, c)
@@ -273,6 +276,62 @@ func (x *Executor) evaluateTree(ctx context.Context, tx *store.Tx, c Created, v 
 	all := append([]policy.Node{{Name: ".", Subject: top}}, nodes...)
 	d, err := v.env.Policies.EvaluateTree(all, req)
 	return d, nodes, err
+}
+
+// Unjudged is a node of the tree of a Composition that a Policy cannot judge
+// before the Run on the Composition starts.
+type Unjudged struct {
+	// Action is the action of the Run, or its step of the lifecycle.
+	Action string
+	// Node is the path of the node in the tree.
+	Node string
+	// Policy is the name of the Policy.
+	Policy string
+}
+
+// NeedRuntimeValue returns the nodes of the trees of the Runs on the
+// Composition rec, rendered as res, that a Policy would fail with
+// PolicyNeedsRuntimeValue: for its converge, its delete and each of its
+// actions, as each of reqs asks. It judges nothing else and stores nothing.
+//
+// shortcut: an action whose calls cannot be told without its own inputs is
+// left out; take the inputs as values not known yet when one is missed.
+func NeedRuntimeValue(ctx context.Context, tx *store.Tx, env Env, rec store.Record, res *render.Result, reqs ...policy.Request) ([]Unjudged, error) {
+	k := res.Kind
+	comp := k.Composition()
+	if comp == nil {
+		return nil, nil
+	}
+	steps := slices.Sorted(maps.Keys(comp.Actions))
+	for _, step := range []string{k.Lifecycle().Converge, k.Lifecycle().Delete} {
+		if step != "" && !slices.Contains(steps, step) {
+			steps = append(steps, step)
+		}
+	}
+	var out []Unjudged
+	for _, action := range steps {
+		top, err := policy.SubjectOf(policy.Target{Object: rec.Object, Result: res, DeclaredBy: rec.Owners.Object}, action, nil)
+		if err != nil {
+			continue
+		}
+		nodes, err := treeNodes(ctx, tx, env, top, res, action, nil, "")
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if _, ok := errors.AsType[*Error](err); err != nil && !ok && !errors.Is(err, errCallInputs) {
+			return nil, err
+		}
+		for i := range nodes {
+			for _, req := range reqs {
+				for _, name := range env.Policies.NeedRuntimeValue(&nodes[i], req) {
+					if u := (Unjudged{Action: action, Node: nodes[i].Name, Policy: name}); !slices.Contains(out, u) {
+						out = append(out, u)
+					}
+				}
+			}
+		}
+	}
+	return out, nil
 }
 
 // requestOf returns what Policy knows of the Run c besides its subject.

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/up1x/up1x/kernel/catalog"
+	"github.com/up1x/up1x/kernel/check"
 	"github.com/up1x/up1x/kernel/expr"
 	"github.com/up1x/up1x/kernel/ids"
 	"github.com/up1x/up1x/kernel/jsonrpc"
@@ -95,6 +96,8 @@ type Workspace struct {
 	// whether the objects of those kinds that an apply changes are valid,
 	// before anything is stored.
 	Validate ValidateFunc
+	// Rules check the objects of the kinds of Packages in Check.
+	Rules []check.Rule
 	// Tools checks the tools of the Packages for the install table; nil
 	// checks none.
 	Tools *tools.Checker
@@ -1352,7 +1355,6 @@ func (w *Workspace) deleteBuiltIns(ctx context.Context, req WorkspaceRequest, in
 	if !ok || w.Current == nil || req.SaveOnly || req.NoPrune {
 		return ae
 	}
-	owner := FieldManagerPackagePrefix + d.Package
 	a := &Applier{Store: w.Store, Catalog: w.Current.Catalog, Project: w.Current.Project, Policies: w.Current.Policies, Now: w.Now}
 	err := w.Store.Tx(ctx, func(tx *store.Tx) error {
 		recs := make([]store.Record, 0, len(d.Objects))
@@ -1361,7 +1363,7 @@ func (w *Workspace) deleteBuiltIns(ctx context.Context, req WorkspaceRequest, in
 			if err != nil {
 				return err
 			}
-			if rec.Owners.Object != owner || ownsAnyOther(rec.Owners, owner) {
+			if !builtInOf(rec, d.Package) {
 				return ae
 			}
 			recs = append(recs, rec)
@@ -1391,6 +1393,13 @@ func (w *Workspace) deleteBuiltIns(ctx context.Context, req WorkspaceRequest, in
 	}
 	ae.Details = d
 	return ae
+}
+
+// builtInOf reports whether rec is a built-in object that only the Package
+// pkg declares.
+func builtInOf(rec store.Record, pkg string) bool {
+	owner := FieldManagerPackagePrefix + pkg
+	return rec.Owners.Object == owner && !ownsAnyOther(rec.Owners, owner)
 }
 
 // ownsAnyOther reports whether a field manager other than m owns a part of

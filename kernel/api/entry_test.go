@@ -48,3 +48,30 @@ func TestCallsReadTheEntryFileTheyName(t *testing.T) {
 		})
 	}
 }
+
+func TestACheckReadsTheEntryFileItNames(t *testing.T) {
+	e := newEnv(t)
+	outside := filepath.Join(t.TempDir(), "outside.yaml")
+	for p, content := range map[string]string{filepath.Join(e.dir, "other.yaml"): "up1x: 2\n", outside: files()["up1x.yaml"]} {
+		if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c := e.connect("cli", "UP1X_AGENT")
+	for entry, want := range map[string]string{"": "", "up1x.yaml": "", "other.yaml": "other.yaml"} {
+		var res api.CheckResult
+		if err := c.call(api.MethodCheck, map[string]any{"entry": entry}, &res); err != nil {
+			t.Errorf("entry %q: %v", entry, err)
+			continue
+		}
+		if (want == "") != (len(res.Findings) == 0) || (want != "" && res.Findings[0].File != want) {
+			t.Errorf("entry %q gives %+v, want an error in %q", entry, res.Findings, want)
+		}
+	}
+	if err := c.call(api.MethodCheck, map[string]any{"entry": outside}, nil); err == nil {
+		t.Error("an entry outside the workspace is taken")
+	}
+	if err := c.call(api.MethodCheck, map[string]any{"layer": "a", "noLayer": true}, nil); err == nil {
+		t.Error("layer and noLayer are taken together")
+	}
+}

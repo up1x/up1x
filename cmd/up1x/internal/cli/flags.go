@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"strconv"
 	"strings"
 	"time"
 )
@@ -34,8 +35,16 @@ type flags struct {
 	// get
 	rendered, watch bool
 
+	// history: the revision to show; revert: the one to go back to
+	revision int64
+
 	// logs
 	follow bool
+
+	// audit export
+	since, until time.Time
+	run          string
+	privileged   bool
 
 	// secret set
 	key string
@@ -87,6 +96,31 @@ var common = flagSpec{
 	},
 }
 
+// revisionFlag reads the number of a revision, the value of the flag name.
+func revisionFlag(name string) func(*flags, string) error {
+	return func(f *flags, v string) error {
+		n, err := strconv.ParseInt(v, 10, 64)
+		if err != nil || n < 1 {
+			return usage("--%s takes the number of a revision, such as 3, not %q", name, v)
+		}
+		f.revision = n
+		return nil
+	}
+}
+
+// timeFlag reads a time, the value of the flag name, into the field that at
+// returns.
+func timeFlag(name string, at func(*flags) *time.Time) func(*flags, string) error {
+	return func(f *flags, v string) error {
+		t, err := time.Parse(time.RFC3339, v)
+		if err != nil {
+			return usage("--%s takes a time such as 2026-01-31T08:00:00Z, not %q", name, v)
+		}
+		*at(f) = t
+		return nil
+	}
+}
+
 var commandFlags = map[string]flagSpec{
 	"apply": {
 		bools: map[string]func(*flags){
@@ -114,6 +148,11 @@ var commandFlags = map[string]flagSpec{
 		"rendered": func(f *flags) { f.rendered = true },
 		"w":        func(f *flags) { f.watch = true }, "watch": func(f *flags) { f.watch = true },
 	}},
+	"history": {values: map[string]func(*flags, string) error{"revision": revisionFlag("revision")}},
+	"revert": {
+		bools:  map[string]func(*flags){"save-only": func(f *flags) { f.saveOnly = true }},
+		values: map[string]func(*flags, string) error{"to": revisionFlag("to")},
+	},
 	"delete": {bools: map[string]func(*flags){"dry-run": func(f *flags) { f.dryRun = true }}},
 	"adopt": {
 		bools:  map[string]func(*flags){"no-sudo-cache": func(f *flags) { f.noSudoCache = true }},
@@ -129,6 +168,12 @@ var commandFlags = map[string]flagSpec{
 			"inputs": func(f *flags, v string) error { f.inputs = v; return nil },
 		},
 	},
+	"check": {
+		bools: map[string]func(*flags){"no-layer": func(f *flags) { f.noLayer = true }},
+		values: map[string]func(*flags, string) error{
+			"layer": func(f *flags, v string) error { f.layers = append(f.layers, v); return nil },
+		},
+	},
 	"approve": {
 		bools:  map[string]func(*flags){"reject": func(f *flags) { f.reject = true }},
 		values: map[string]func(*flags, string) error{"apply": func(f *flags, v string) error { f.applyID = v; return nil }},
@@ -138,6 +183,20 @@ var commandFlags = map[string]flagSpec{
 	}},
 	"doctor": {bools: map[string]func(*flags){"sudoers": func(f *flags) { f.sudoers = true }}},
 	"mcp":    {bools: map[string]func(*flags){"action-tools": func(f *flags) { f.actionTools = true }}},
+	"audit": {
+		bools: map[string]func(*flags){"privileged": func(f *flags) { f.privileged = true }},
+		values: map[string]func(*flags, string) error{
+			"since": timeFlag("since", func(f *flags) *time.Time { return &f.since }),
+			"until": timeFlag("until", func(f *flags) *time.Time { return &f.until }),
+			"run": func(f *flags, v string) error {
+				if v == "" {
+					return usage("--run takes a Run")
+				}
+				f.run = v
+				return nil
+			},
+		},
+	},
 	"logs":   {bools: map[string]func(*flags){"follow": func(f *flags) { f.follow = true }}},
 	"secret": {values: map[string]func(*flags, string) error{"key": func(f *flags, v string) error { f.key = v; return nil }}},
 }

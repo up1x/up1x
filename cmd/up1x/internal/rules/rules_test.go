@@ -1,0 +1,165 @@
+package rules_test
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/up1x/up1x/cmd/up1x/internal/rules"
+	"github.com/up1x/up1x/kernel/apply"
+	"github.com/up1x/up1x/kernel/check"
+	"github.com/up1x/up1x/kernel/principal"
+	"github.com/up1x/up1x/kernel/store"
+	"github.com/up1x/up1x/kernel/userconfig"
+)
+
+// entry starts the entry file of a workspace. It has eight lines, so that
+// what follows starts at line 9.
+const entry = `# A workspace with the official Packages.
+up1x: 1
+project: { name: shop }
+packages:
+  - ./plugins/exec
+  - ./plugins/runtime
+  - ./plugins/events
+  - ./pkgs/site
+`
+
+// site is a Definition of a Composition kind with the fields backend and net.
+func site(kind, plural, compose string) string {
+	return "apiVersion: up1x.dev/v1alpha1\nkind: Definition\nmetadata: { name: " + plural + ".site.example.com }\nspec:\n" +
+		"  group: site.example.com\n  names: { kind: " + kind + ", plural: " + plural + " }\n  shorthand: " + plural + "\n  owner: { compose: true }\n" +
+		"  versions: [{ name: v1, served: true, storage: true, schema: { spec: { type: object, properties: { backend: { type: string }, net: { type: string } } } } }]\n  compose:\n" + compose
+}
+
+// newWorkspace is a trusted workspace whose entry file is entry, and a
+// function that checks it with more after that.
+func newWorkspace(t *testing.T) func(more string) []check.Finding {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	write := func(p, content string, mode os.FileMode) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const docker = "apiVersion: runtime.up1x.dev/v1alpha1, kind: Service, spec: { backend: docker"
+	for name, content := range map[string]string{
+		"up1x.yaml":                   entry,
+		"pkgs/site/up1x-package.yaml": "package: { name: site, version: 1.0.0 }\ndefinitions: [\"defs/*.yaml\"]\n",
+		"pkgs/site/defs/dev.yaml": site("Dev", "devs",
+			"    - { id: app, template: { apiVersion: runtime.up1x.dev/v1alpha1, kind: Service, spec: { backend: \"${self.spec.backend}\", image: app, command: [run] } } }\n"),
+		"pkgs/site/defs/pair.yaml": site("Pair", "pairs",
+			"    - { id: net, template: { apiVersion: runtime.up1x.dev/v1alpha1, kind: Network, metadata: { name: shared }, spec: {} } }\n"+
+				"    - { id: db, template: { "+docker+", image: db, networks: [network/shared] } } }\n"+
+				"    - { id: web, template: { "+docker+", image: web, networks: [\"network/${self.spec.net}\"], env: { DB: \"${db.status.outputs.unit}\" } } } }\n"),
+		"pkgs/site/defs/disk.yaml": site("Disk", "disks",
+			"    - { id: data, template: { apiVersion: runtime.up1x.dev/v1alpha1, kind: Service, spec: { backend: launchd, command: [run] } } }\n"+
+				"    - { id: app, template: { "+docker+", image: app, volumes: [\"${data.status.outputs.conditions[0]}\"] } } }\n"),
+	} {
+		write(filepath.Join(dir, name), content, 0o600)
+	}
+	for _, name := range []string{"exec", "runtime", "events"} {
+		from, to := filepath.Join("..", "..", "..", "..", "plugins", name), filepath.Join(dir, "plugins", name)
+		write(filepath.Join(to, "bin", "up1x-"+name), "#!/bin/sh\n", 0o700)
+		data, err := os.ReadFile(filepath.Join(from, "up1x-package.yaml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		write(filepath.Join(to, "up1x-package.yaml"), string(data), 0o600)
+		for _, sub := range []string{"defs", "objects"} {
+			if _, err := os.Stat(filepath.Join(from, sub)); err != nil {
+				continue
+			}
+			if err := os.CopyFS(filepath.Join(to, sub), os.DirFS(filepath.Join(from, sub))); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	cfg, err := userconfig.Open(filepath.Join(t.TempDir(), "up1x"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(filepath.Join(cfg.Path(), "config.yaml"), "dev: { officialSources: ["+dir+"] }\n", 0o600)
+	s, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "state.db"), store.Options{Workspace: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	owner := principal.User("ana")
+	ws := &apply.Workspace{Store: s, Config: cfg, Dir: dir, Rules: rules.Official()}
+	if _, err := ws.Trust(t.Context(), apply.TrustRequest{Principal: owner}); err != nil {
+		t.Fatalf("Trust: %v", err)
+	}
+	return func(more string) []check.Finding {
+		t.Helper()
+		write(filepath.Join(dir, "up1x.yaml"), entry+more, 0o600)
+		found, err := ws.Check(t.Context(), apply.CheckRequest{Owner: owner})
+		if err != nil {
+			t.Fatalf("Check: %v", err)
+		}
+		return found
+	}
+}
+
+func TestRulesOfTheOfficialKinds(t *testing.T) {
+	service := func(spec string) string { return "services:\n  web:\n    " + spec + "\n" }
+	command := func(spec string) string { return "commands:\n  show:\n    " + spec + "\n" }
+	trigger := func(run string) string {
+		return "sources: { at: { type: cron, schedule: \"0 3 * * *\" } }\ntriggers:\n  t:\n    source: source/at\n    run:\n      - " + run + "\n"
+	}
+	tests := []struct {
+		name string
+		// bad gives want alone, and good nothing.
+		bad, good string
+		want      string
+	}{
+		{"a Command that reads a key of ssh", command("argv: [cat, ~/.ssh/config]"), command("{ argv: [cat, ~/.ssh/config], logs: ephemeral }"), "warning SecretInLog up1x.yaml:11"},
+		{"a script that reads .env", command("{ interpreter: [sh], script: \"set -a; . ./.env; env\" }"), command("{ interpreter: [node], script: console.log(process.env.HOME) }"), "warning SecretInLog up1x.yaml:11"},
+		{"a script that reads .env.local", command("{ interpreter: [sh], script: \". ./.env.local\" }"), command("{ interpreter: [sh], script: \". ./env.local\" }"), "warning SecretInLog up1x.yaml:11"},
+		{
+			"an event beside the word event",
+			trigger("{ target: host/local, action: exec, with: { args: [echo, \"${'event ' + event.type}\"] } }"),
+			trigger("{ target: host/local, action: exec, with: { args: [echo, \"${'event'}\"] } }"),
+			"warning EventInArguments up1x.yaml:14",
+		},
+		{
+			"an event in the arguments of a command",
+			trigger("{ target: host/local, action: exec, with: { args: [echo, \"${event.data.name}\"] } }"),
+			trigger("{ target: host/local, action: exec, with: { args: [echo, \"$${event.data.name}\"] } }"),
+			"warning EventInArguments up1x.yaml:14",
+		},
+		{"a volume that names nothing", service("{ backend: docker, image: db, volumes: [{ path: /data }] }"), "volumes: { data: {} }\n" + service("{ backend: docker, image: db, volumes: [{ volume: volume/data, path: /data }, { bind: pkgs, path: /src }] }"), "error InvalidVolume up1x.yaml:11"},
+		{
+			"a volume that is not known yet", service("{ backend: docker, image: db, volumes: [{ path: /data }] }"), "disks:\n  one: {}\n", "error InvalidVolume up1x.yaml:11",
+		},
+		{"a program of the kernel", service("{ backend: process, command: [run] }"), service("{ backend: launchd, command: [run] }"), "warning ProcessBackend up1x.yaml:11"},
+		{"a program of the kernel in a Composition", "devs:\n  one: { backend: process }\n", "devs:\n  one: { backend: launchd }\n", "warning ProcessBackend up1x.yaml:10"},
+		{
+			"the kernel as a service of the machine",
+			service("{ backend: systemd, scope: system, command: [/usr/bin/up1x, -C, /srv, kernel] }"), service("{ backend: systemd, command: [/usr/bin/up1x, -C, /srv, kernel] }"),
+			"error KernelInSystemService up1x.yaml:11",
+		},
+		{"two Services without a Network", "pairs:\n  one: { net: other }\nnetworks: { other: {} }\n", "pairs:\n  one: { net: shared }\n", "warning ServicesWithoutNetwork up1x.yaml:10"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			run := newWorkspace(t)
+			got := run(tt.bad)
+			if len(got) != 1 || fmt.Sprintf("%s %s %s:%d", got[0].Level, got[0].Code, got[0].File, got[0].Line) != tt.want || got[0].Suggestion == "" {
+				t.Errorf("check finds %+v, want %s and what to do", got, tt.want)
+			}
+			if got := run(tt.good); len(got) != 0 {
+				t.Errorf("check of the good file finds %+v, want nothing", got)
+			}
+		})
+	}
+}

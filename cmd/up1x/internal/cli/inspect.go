@@ -3,12 +3,16 @@ package cli
 import (
 	"context"
 	"encoding/json/jsontext"
+	"fmt"
 	"time"
 
 	"github.com/up1x/up1x/kernel/api"
+	"github.com/up1x/up1x/kernel/check"
 	"github.com/up1x/up1x/kernel/jsonrpc"
 	"github.com/up1x/up1x/kernel/object"
+	"github.com/up1x/up1x/kernel/sudoers"
 	"github.com/up1x/up1x/kernel/value"
+	"github.com/up1x/up1x/kernel/yamlval"
 )
 
 // cmdExpand writes the objects that the files of the workspace declare, each
@@ -37,6 +41,51 @@ func cmdExpand(ctx context.Context, s *session, f *flags) error {
 		if err := s.printYAML(o); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// cmdCheck writes what the checks find in the files and the store of the
+// workspace, one line each with what to do below it. An error among them is
+// a validation error.
+func cmdCheck(ctx context.Context, s *session, f *flags) error {
+	if len(f.args) > 0 {
+		return usage("check takes no arguments; -f names another entry file")
+	}
+	layer, err := s.layer(f)
+	if err != nil {
+		return err
+	}
+	var raw jsontext.Value
+	if err := s.call(ctx, api.MethodCheck, api.CheckParams{Entry: s.entry.Name, Layer: layer, NoLayer: f.noLayer}, &raw); err != nil {
+		return err
+	}
+	var res api.CheckResult
+	if err := value.Unmarshal(raw, &res); err != nil {
+		return err
+	}
+	if f.output != "" {
+		if err := s.printRaw(raw, f.output); err != nil {
+			return err
+		}
+	}
+	failed := false
+	for _, x := range res.Findings {
+		failed = failed || x.Level == check.LevelError
+		if f.output != "" {
+			continue
+		}
+		line := fmt.Sprintf("%s: %s: %s", x.Level, x.Code, x.Message)
+		if x.File != "" {
+			line = yamlval.Position{File: x.File, Line: x.Line, Column: x.Column}.String() + ": " + line
+		}
+		say(s.env.Stdout, "%s\n", sudoers.Printable(line))
+		if x.Suggestion != "" {
+			say(s.env.Stdout, "  %s\n", sudoers.Printable(x.Suggestion))
+		}
+	}
+	if failed {
+		return &exitError{code: ExitUsage}
 	}
 	return nil
 }

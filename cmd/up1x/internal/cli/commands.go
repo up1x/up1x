@@ -33,21 +33,13 @@ func cmdApply(ctx context.Context, s *session, f *flags) error {
 	if len(f.args) > 0 {
 		return usage("apply takes no arguments: the kernel reads the workspace files itself")
 	}
-	if len(f.layers) > 1 {
-		return usage("--layer is given %d times; at most one layer is active", len(f.layers))
+	layer, err := s.layer(f)
+	if err != nil {
+		return err
 	}
 	p := api.ApplyWorkspaceParams{
-		Entry: s.entry.Name, NoLayer: f.noLayer, Locked: f.locked, Offline: f.offline, Force: f.force, DryRun: f.dryRun,
+		Entry: s.entry.Name, Layer: layer, NoLayer: f.noLayer, Locked: f.locked, Offline: f.offline, Force: f.force, DryRun: f.dryRun,
 		SaveOnly: f.saveOnly, NoPrune: f.noPrune, RetryPrune: f.retryPrune, NoSudoCache: f.noSudoCache,
-	}
-	switch {
-	case len(f.layers) == 1:
-		p.Layer = f.layers[0]
-	case !f.noLayer:
-		p.Layer = s.env.getenv("UP1X_LAYER")
-	}
-	if p.Layer != "" && p.NoLayer {
-		return usage("--layer and --no-layer cannot both be given")
 	}
 	var res apply.WorkspaceResult
 	if err := s.call(ctx, api.MethodApplyWorkspace, p, &res); err != nil {
@@ -89,6 +81,21 @@ func cmdApply(ctx context.Context, s *session, f *flags) error {
 		return nil
 	}
 	return s.awaitAll(ctx, res.Runs, f.wait)
+}
+
+// layer returns the layer that --layer or UP1X_LAYER names, or none.
+func (s *session) layer(f *flags) (string, error) {
+	switch {
+	case len(f.layers) > 1:
+		return "", usage("--layer is given %d times; at most one layer is active", len(f.layers))
+	case len(f.layers) == 1 && f.noLayer:
+		return "", usage("--layer and --no-layer cannot both be given")
+	case len(f.layers) == 1:
+		return f.layers[0], nil
+	case f.noLayer:
+		return "", nil
+	}
+	return s.env.getenv("UP1X_LAYER"), nil
 }
 
 func printChanges(s *session, changes []apply.Change) {

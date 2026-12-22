@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"path"
 	"slices"
 	"strings"
@@ -123,10 +124,8 @@ func (l *loader) enter(dir string, patterns []pattern) bool {
 	if dir == metaFolder {
 		return false
 	}
-	for _, name := range entryNames {
-		if _, err := l.root.Lstat(path.Join(dir, name)); err == nil {
-			return false
-		}
+	if _, nested := nestedEntry(l.root, dir); nested {
+		return false
 	}
 	return slices.ContainsFunc(patterns, func(pt pattern) bool {
 		return pt.base == "." || dir == pt.base ||
@@ -148,4 +147,40 @@ func (l *loader) neverIncluded(p string) bool {
 	}
 	_, layer := layerFile(p)
 	return layer
+}
+
+// nestedEntry returns the path of the entry file in the folder dir, and whether
+// it has one.
+func nestedEntry(root *os.Root, dir string) (string, bool) {
+	for _, name := range entryNames {
+		p := path.Join(dir, name)
+		if _, err := root.Lstat(p); err == nil {
+			return p, true
+		}
+	}
+	return "", false
+}
+
+// Nested returns the entry files of the workspaces in the folders of the
+// workspace at root, in path order. It does not look into them, nor into
+// .up1x, .git and node_modules. A folder that cannot be read is left out.
+func Nested(root *os.Root) []string {
+	var out []string
+	_ = fs.WalkDir(root.FS(), ".", func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return fs.SkipDir
+		}
+		if !d.IsDir() || p == "." {
+			return nil
+		}
+		if slices.Contains([]string{metaFolder, ".git", "node_modules"}, d.Name()) {
+			return fs.SkipDir
+		}
+		if entry, ok := nestedEntry(root, p); ok {
+			out = append(out, entry)
+			return fs.SkipDir
+		}
+		return nil
+	})
+	return out
 }

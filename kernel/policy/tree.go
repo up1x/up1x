@@ -114,6 +114,33 @@ type TreeDecision struct {
 	Requires map[string][]string
 }
 
+// judged returns what Policy judges for n in a Run that req is of.
+func (n *Node) judged(req Request) (Subject, Request) {
+	s := n.Subject
+	for _, ptr := range n.Pending {
+		s.Unknown = append(slices.Clip(s.Unknown), append(expr.Attribute{"object", "spec"}, splitPointer(ptr)...))
+	}
+	if n.HasInputs {
+		req.Inputs = n.Inputs
+		s.Unknown = append(slices.Clip(s.Unknown), unknownAttributes(n.Inputs, "run", "inputs")...)
+	}
+	return s, req
+}
+
+// NeedRuntimeValue returns the names of the Policies that cannot judge n in
+// a Run that req is of, for a value not known yet.
+func (set *Set) NeedRuntimeValue(n *Node, req Request) []string {
+	s, req := n.judged(req)
+	var out []string
+	for _, p := range set.Policies {
+		_, err := set.matches(p, s, req, p.Spec.Decision == kinds.DecisionAllow)
+		if pe, ok := errors.AsType[*Error](err); ok && pe.Reason == ReasonPolicyNeedsRuntimeValue {
+			out = append(out, p.Name)
+		}
+	}
+	return out
+}
+
 // EvaluateTree judges every node of the tree of a Composition with the
 // principal and the surface of the Run of its parent. Any deny denies the
 // whole Run, naming the node; the obligations of all nodes merge into one
@@ -124,14 +151,7 @@ func (set *Set) EvaluateTree(nodes []Node, req Request) (TreeDecision, error) {
 	var requires []*Policy
 	var defaults []*Obligation
 	for _, n := range nodes {
-		s, r := n.Subject, req
-		for _, ptr := range n.Pending {
-			s.Unknown = append(slices.Clip(s.Unknown), append(expr.Attribute{"object", "spec"}, splitPointer(ptr)...))
-		}
-		if n.HasInputs {
-			r.Inputs = n.Inputs
-			s.Unknown = append(slices.Clip(s.Unknown), unknownAttributes(n.Inputs, "run", "inputs")...)
-		}
+		s, r := n.judged(req)
 		d, matched, def, err := set.evaluate(s, r)
 		if err != nil {
 			if pe, ok := errors.AsType[*Error](err); ok {

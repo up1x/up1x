@@ -44,7 +44,7 @@ An object is named by `apiVersion`, `kind`, `namespace` (default
 
 | Method | Params | Result |
 | --- | --- | --- |
-| `api/get` | the object, `subresource`, `after` | the object, or its subresource |
+| `api/get` | the object, `subresource`, `after`, `revision` | the object, or its subresource |
 | `api/list` | `apiVersion`, `kind`, `labelSelector`, `fieldSelector`, `limit`, `continue` | `items`, `resourceVersion`, `continue` |
 | `api/watch` | `apiVersion`, `kind` (both optional), `resourceVersion` | nothing until it ends; changes come as `api/watchEvent` notifications |
 | `api/discover` | | `kinds`: `apiVersion`, `names`, `origin`, `package` (the Package that brings the kind), `owner` (`plugin`, `compose` or `data`; none for a kernel kind and an Interface), `abstract`, `shorthand`, `actions`, `defaultAction`, `lifecycle`, `columns` |
@@ -52,6 +52,8 @@ An object is named by `apiVersion`, `kind`, `namespace` (default
 | `api/explain` | `apiVersion`, `kind`, `field` | what there is to know of a kind ([below](#explaining-a-kind)) |
 | `api/filesSchema` | | `schema`, one JSON Schema for each document of the files of the workspace ([below](#the-schema-of-the-files)) |
 | `api/expand` | `entry` | `objects`, what the files of the workspace declare, in full ([below](#expanding-the-files)) |
+| `api/check` | `entry`, `layer`, `noLayer` | `findings`, each with `level`, `code`, `message`, `suggestion`, `file`, `line`, `column` and `object` ([`check.md`](check.md)) |
+| `api/audit` | `since`, `until`, `run`, `privileged`, `after` | `entries`, `next` ([below](#the-audit-log)) |
 | `api/sudoRules` | | `user`, the owner, and `actions`: for every action with `privilege: root` of an object, `target` (`<kind>/<name>`), `action`, `place`, and either `rule`, a rule of sudoers, or `reason`, why there is none; an object that has not been rendered yet has one entry with empty `action` and `place` and a `reason` ([`cli.md`](cli.md#sudoers)) |
 
 Subresources of `api/get`:
@@ -63,6 +65,18 @@ Subresources of `api/get`:
 | `runs` | the Runs whose target is the object, oldest first |
 | `logs` | for a Run, the entries of its log after `after`: `entries` (`seq`, `stream`, `at`, `data`), `next`, and `ended` once the Run is final. A client follows a log by asking again from `next` until `ended`. |
 | `input` | for a Run, its Inputs |
+| `history` | `revisions`, those of the declared spec that the store keeps ([`store.md`](store.md#revisions)), oldest first: `revision` (its number), `principal`, `fieldManager`, `at`. With the param `revision`, that one alone, with its `spec`. |
+
+### The audit log
+
+`api/audit` returns a page of the audit log ([`store.md`](store.md#audit-log)):
+`entries`, oldest first, and `next`, the `after` of the next page. A client
+asks again with it until `entries` is empty; a page ends after 1 MiB.
+`since` and `until` are RFC 3339 times and select the entries whose `at` is not
+before `since` and is before `until`. `run`, a full id, selects the entries of
+that Run, and `privileged` those of Runs with `privilege: root`. The entries
+of a value written to a Secret and of a restore name no Run and are not
+privileged. An entry never holds the value of a Secret.
 
 ### Expanding the files
 
@@ -148,6 +162,7 @@ list. The watch ends when the connection does.
 | --- | --- | --- |
 | `api/apply` | `objects`, `fieldManager`, `force`, `dryRun`, `saveOnly`, `expect` | the diff of the apply ([`apply.md`](apply.md)), with its `digest` for a dry run or with `expect` |
 | `api/applyWorkspace` | `entry`, `layer`, `noLayer`, `locked`, `offline`, `confirm`, `force`, `dryRun`, `saveOnly`, `noPrune`, `retryPrune`, `noSudoCache` | the result of applying the workspace files, which the kernel reads itself |
+| `api/revert` | the object, `revision`, `saveOnly` | the diff of applying the declared spec of that revision ([`apply.md`](apply.md#reverting-an-object)) |
 | `api/updateLock` | `entry`, `package`, `confirm`, `dryRun`, `saveOnly`, `noSudoCache` | the result of applying the workspace files with the Packages from git resolved again ([`apply.md`](apply.md#updating-the-lock)) |
 | `api/trust` | `entry`, `offline` | `table`, the install table of what it trusted, `lockChanges` and `warnings` |
 | `api/delete` | `targets`, `dryRun` | the diff, with the Runs that delete |
@@ -200,6 +215,8 @@ Input. `api/run` and `api/answer` read, or make, the key of the store when
 they keep a sensitive value, and fail with `-32603`, reason
 `SecretKeyUnavailable`, when it cannot be read. `api/cancel` of a Run that
 has ended fails, and the Run stays as it was.
+
+`api/applyWorkspace`, `api/updateLock` and `api/revert` go one at a time.
 
 Every Run that a write makes is taken up at once. After
 `api/applyWorkspace` and `api/updateLock`, the kernel installs what it gave and checks again

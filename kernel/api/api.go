@@ -29,6 +29,7 @@ const (
 	MethodWatch          = "api/watch"
 	MethodApply          = "api/apply"
 	MethodApplyWorkspace = "api/applyWorkspace"
+	MethodRevert         = "api/revert"
 	MethodUpdateLock     = "api/updateLock"
 	MethodTrust          = "api/trust"
 	MethodDelete         = "api/delete"
@@ -41,9 +42,11 @@ const (
 	MethodExplain        = "api/explain"
 	MethodFilesSchema    = "api/filesSchema"
 	MethodExpand         = "api/expand"
+	MethodCheck          = "api/check"
 	MethodSetSecretValue = "api/setSecretValue"
 	MethodSudoRules      = "api/sudoRules"
 	MethodBackup         = "api/backup"
+	MethodAudit          = "api/audit"
 
 	// MethodWatchEvent is the notification that api/watch sends for each
 	// change.
@@ -115,6 +118,8 @@ func (s *Server) handle(ctx context.Context, caller Caller, method string, param
 		return callAs(ctx, caller, params, s.apply)
 	case MethodApplyWorkspace:
 		return callAs(ctx, caller, params, s.applyWorkspace)
+	case MethodRevert:
+		return callAs(ctx, caller, params, s.revert)
 	case MethodUpdateLock:
 		return callAs(ctx, caller, params, s.updateLock)
 	case MethodTrust:
@@ -139,12 +144,16 @@ func (s *Server) handle(ctx context.Context, caller Caller, method string, param
 		return s.filesSchema()
 	case MethodExpand:
 		return call(ctx, params, s.expand)
+	case MethodCheck:
+		return call(ctx, params, s.check)
 	case MethodSetSecretValue:
 		return callAs(ctx, caller, params, s.setSecretValue)
 	case MethodSudoRules:
 		return s.sudoRules(ctx)
 	case MethodBackup:
 		return callAs(ctx, caller, params, s.backup)
+	case MethodAudit:
+		return call(ctx, params, s.audit)
 	}
 	return nil, jsonrpc.NewError(jsonrpc.CodeMethodNotFound, "", "method "+method+" not found")
 }

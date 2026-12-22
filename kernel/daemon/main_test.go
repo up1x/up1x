@@ -30,7 +30,7 @@ func TestMain(m *testing.M) {
 			os.Exit(plugin.RunWrapper(os.Args[2:]))
 		case "kernel":
 			ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM)
-			err := daemon.Command(ctx, os.Args[2:], os.Getenv(versionEnv), secret.NoKeyring{}, os.Stdout, os.Stderr)
+			err := daemon.Command(ctx, os.Args[2:], os.Getenv(versionEnv), secret.NoKeyring{}, nil, os.Stdout, os.Stderr)
 			stop()
 			if err != nil {
 				fmt.Fprintln(os.Stderr, err)

@@ -93,7 +93,7 @@ func (o *Options) release(ctx context.Context, src Source, co *checkout, pin Pin
 	}
 	if len(r.binaries) == 0 {
 		if o.Offline {
-			return release{err: errors.New("up1x.lock does not record its checksums yet; run the command without --offline to fetch them")}
+			return release{err: offlineError("up1x.lock does not record its checksums yet; run the command without --offline to fetch them")}
 		}
 		from = "the release"
 		if r.binaries, err = o.checksums(ctx, base, p.Name()+"_"+p.Spec.Version+"_"); err != nil {

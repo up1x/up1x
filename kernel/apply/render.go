@@ -95,7 +95,7 @@ func (r *Renderer) Prepare(ctx context.Context, rec store.Record) (*render.Prepa
 	if k, err := r.r.Catalog.ForObject(obj.APIVersion, obj.Kind); err == nil && k.Origin == kinds.OriginPackage {
 		res, _, err := r.overlays.Apply([]object.Object{obj})
 		if err != nil {
-			return nil, invalid("%s: %v", describe(obj), err)
+			return nil, invalidObject(obj, err)
 		}
 		in.Object, in.Overlays = res[0].Object, res[0].Overlays
 	}
@@ -269,17 +269,25 @@ func renderError(obj object.Object, err error) error {
 	var ce *render.CycleError
 	switch {
 	case errors.As(err, &re):
-		e := invalid("%s: %v", describe(obj), err)
+		e := invalidObject(obj, err)
 		e.problems = re.Problems
 		return e
 	case errors.As(err, &ce):
-		return invalid("%s: %v", describe(obj), err)
+		return invalidObject(obj, err)
 	}
 	return fmt.Errorf("render %s: %w", describe(obj), err)
 }
 
 func invalid(format string, args ...any) *Error {
 	return errorf(jsonrpc.CodeInvalidInput, ReasonInvalidSpec, format, args...)
+}
+
+// invalidObject returns err, about the object obj, as an apply refused for an
+// invalid spec.
+func invalidObject(obj object.Object, err error) *Error {
+	e := invalid("%s: %v", describe(obj), err)
+	e.target = obj.Key()
+	return e
 }
 
 func describe(obj object.Object) string {

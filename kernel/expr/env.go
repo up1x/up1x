@@ -254,8 +254,9 @@ func (e *Env) Compile(src string) (*Program, error) {
 	if iss.Err() != nil {
 		return nil, issuesError(iss)
 	}
+	prg.ast = checked.NativeRep()
 	prg.out = checked.OutputType()
-	prg.uses = usedVars(checked.NativeRep().Expr(), prg.vars)
+	prg.uses = usedVars(prg.ast.Expr(), prg.vars)
 	prg.prg, err = env.Program(checked, cel.EvalOptions(cel.OptPartialEval), cel.CostLimit(CostLimit))
 	if err != nil {
 		return nil, fmt.Errorf("program: %w", err)
@@ -436,6 +437,7 @@ func usedVars(e celast.Expr, vars map[string]*types.Type) []string {
 // concurrent use.
 type Program struct {
 	prg  cel.Program
+	ast  *celast.AST
 	p    *provider
 	vars map[string]*types.Type
 	out  *types.Type

@@ -293,7 +293,7 @@ func (a *Applier) deleteOne(ctx context.Context, tx *store.Tx, r *Renderer, rec 
 	}
 	res, err := r.Render(ctx, rec)
 	if err != nil {
-		return Change{}, "", err
+		return Change{}, "", fmt.Errorf("delete %s: %w", describe(rec.Object), err)
 	}
 	state, _, err := run.CheckRefs(ctx, tx, rec, run.LifecycleDelete, a.Catalog)
 	if err != nil {

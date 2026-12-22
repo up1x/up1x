@@ -74,6 +74,11 @@ type Request struct {
 	// applyID identifies the apply for the Runs it causes; empty makes one.
 	applyID string
 
+	// revert sets the spec of the one object it sends back to the one sent,
+	// whichever field managers own the fields, and leaves the rest of the
+	// object as it is.
+	revert bool
+
 	// release names objects, by their identity alone, from which the
 	// field manager takes back every part it owns without declaring them.
 	release []object.Object
@@ -366,7 +371,7 @@ func (a *Applier) checkAll(req Request) (map[object.Key]bool, error) {
 func (a *Applier) check(obj object.Object, m string) error {
 	k, err := a.Catalog.ForObject(obj.APIVersion, obj.Kind)
 	if err != nil {
-		return invalid("%s: %v", describe(obj), err)
+		return invalidObject(obj, err)
 	}
 	if k.Abstract() {
 		return invalid("%s: %s is an Interface, which has no objects of its own; declare an object of a kind that implements it", describe(obj), k.Name())
@@ -377,7 +382,7 @@ func (a *Applier) check(obj object.Object, m string) error {
 			return errorf(jsonrpc.CodeDenied, ReasonKindNotApplicable, "%s objects are written by the kernel only", obj.Kind)
 		case kinds.Project, kinds.Policy, kinds.Role, kinds.RoleBinding:
 			if m != render.FieldManagerRootFiles {
-				return errorf(jsonrpc.CodeDenied, ReasonKindNotApplicable, "%s objects are declared by the root files only", obj.Kind)
+				return errorf(jsonrpc.CodeDenied, ReasonKindNotApplicable, "%s objects are declared by the files of the workspace only; change the file, or git revert it", obj.Kind)
 			}
 		}
 	}
@@ -394,7 +399,7 @@ func (a *Applier) check(obj object.Object, m string) error {
 		err = errors.New("status is written by the owner of the kind, never in an apply")
 	}
 	if err != nil {
-		return invalid("%s: %v", describe(obj), err)
+		return invalidObject(obj, err)
 	}
 	return nil
 }
@@ -416,6 +421,9 @@ func (a *Applier) prepareAll(ctx context.Context, tx *store.Tx, req Request, now
 	}
 	if len(conflicts) > 0 {
 		e := errorf(jsonrpc.CodeConflict, ReasonFieldConflict, "%d parts are owned by other field managers", len(conflicts))
+		if req.revert && slices.ContainsFunc(conflicts, func(c Conflict) bool { return c.Owner == render.FieldManagerRootFiles }) {
+			e.Message = "the revision has other values for fields that the files of the workspace own, or removed; change the file, or git revert it"
+		}
 		e.Details = ConflictDetails{Conflicts: conflicts}
 		return nil, e
 	}
@@ -435,7 +443,22 @@ func (a *Applier) prepare(ctx context.Context, tx *store.Tx, obj object.Object, 
 	default:
 		it.cur = &cur
 	}
-	merged, owners, conflicts, err := merge(it.cur, obj, req.FieldManager, req.Force)
+	var merged object.Object
+	var owners store.Owners
+	var conflicts []Conflict
+	switch {
+	case !req.revert:
+		merged, owners, conflicts, err = merge(it.cur, obj, req.FieldManager, req.Force)
+	case it.cur == nil:
+		// It was deleted since its revision was read.
+		return item{}, nil, errorf(jsonrpc.CodeNotFound, ReasonNotFound, "%s does not exist", describe(obj))
+	default:
+		revs, rerr := tx.Revisions(ctx, obj.Key())
+		if rerr != nil {
+			return item{}, nil, rerr
+		}
+		merged, owners, conflicts, err = revertSpec(cur, revs, obj.Spec, req.FieldManager, !req.Principal.IsAgent())
+	}
 	if err != nil {
 		return item{}, nil, fmt.Errorf("apply %s: %w", describe(obj), err)
 	}

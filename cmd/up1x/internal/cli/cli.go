@@ -17,6 +17,7 @@ import (
 
 	"go.yaml.in/yaml/v4"
 
+	"github.com/up1x/up1x/cmd/up1x/internal/rules"
 	"github.com/up1x/up1x/kernel/api"
 	"github.com/up1x/up1x/kernel/daemon"
 	"github.com/up1x/up1x/kernel/jcs"
@@ -169,11 +170,11 @@ func Run(ctx context.Context, env *Env) int {
 
 func run(ctx context.Context, env *Env) error {
 	if len(env.Args) == 0 {
-		return usage("usage: up1x <command> [flags]; commands: apply, get, expand, explain, api-resources, schema, delete, adopt, run, logs, approve, cancel, trust, lock, package, secret, store, workspace, kernel, doctor, mcp")
+		return usage("usage: up1x <command> [flags]; commands: apply, get, history, revert, expand, check, explain, api-resources, schema, delete, adopt, run, logs, audit, approve, cancel, trust, lock, package, secret, store, workspace, kernel, doctor, mcp")
 	}
 	cmd, args := env.Args[0], env.Args[1:]
 	if cmd == "kernel" {
-		return daemon.Command(ctx, args, env.Version, env.Keyring, env.Stdout, env.Stderr)
+		return daemon.Command(ctx, args, env.Version, env.Keyring, rules.Official(), env.Stdout, env.Stderr)
 	}
 	if cmd == "workspace" {
 		// The list reads the summaries in the state folder, and needs no
@@ -188,7 +189,8 @@ func run(ctx context.Context, env *Env) error {
 		"apply": cmdApply, "get": cmdGet, "delete": cmdDelete, "adopt": cmdAdopt, "run": cmdRun, "logs": cmdLogs,
 		"approve": cmdApprove, "cancel": cmdCancel, "trust": cmdTrust, "lock": cmdLock, "doctor": cmdDoctor,
 		"secret": cmdSecret, "mcp": cmdMCP, "store": cmdStore,
-		"expand": cmdExpand, "explain": cmdExplain, "api-resources": cmdAPIResources, "schema": cmdSchema,
+		"history": cmdHistory, "revert": cmdRevert, "audit": cmdAudit,
+		"expand": cmdExpand, "check": cmdCheck, "explain": cmdExplain, "api-resources": cmdAPIResources, "schema": cmdSchema,
 	}
 	fn, ok := commands[cmd]
 	if !ok {

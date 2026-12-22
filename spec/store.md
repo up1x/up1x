@@ -132,8 +132,8 @@ holds that a plugin wrote, such as the message of an error, is masked
 first.
 
 Entries are numbered in the order they are added and cannot be changed
-or replaced. An entry is kept for 90 days. The log is exported as JSON
-Lines, one entry per line, oldest first; an export of privileged entries
+or replaced. An entry is kept for 90 days. `up1x audit export` writes the log as
+JSON Lines, one entry per line, oldest first; an export of privileged entries
 holds only those of Runs whose traits ask for root.
 
 ## Summary

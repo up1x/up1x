@@ -92,6 +92,44 @@ func TestGetRenderedShowsTheEffectiveSpec(t *testing.T) {
 	}
 }
 
+func TestCheckTellsWhatToLookAtAndFailsOnAnError(t *testing.T) {
+	w := newWorld(t)
+	w.must("trust")
+	w.must("apply")
+	if r := w.must("check"); r.stdout != "" {
+		t.Errorf("check of the example printed\n%s\nwant nothing", r.stdout)
+	}
+	if r := w.must("check", "-o", "json"); r.stdout != "{\"findings\":[]}\n" {
+		t.Errorf("check -o json of the example = %q, want no findings", r.stdout)
+	}
+
+	hello := w.entry()
+	w.write("up1x.yaml", strings.Replace(hello, "argv: [echo, hello from up1x]", "argv: [cat, ~/.ssh/config]", 1))
+	before, stored := tree(t, w.repo), w.object("command/hello")
+	r := w.up1x([]string{"UP1X_AGENT=1"}, "check")
+	if r.code != 0 || !strings.Contains(r.stdout, "warning: SecretInLog: Command/hello names .ssh") || !strings.HasPrefix(r.stdout, "up1x.yaml:") || !strings.Contains(r.stdout, "\n  set logs: ephemeral\n") {
+		t.Errorf("check by an agent = %d %q %q, want 0 and a warning with its place and what to do", r.code, r.stdout, r.stderr)
+	}
+	if diff := cmp.Diff(before, tree(t, w.repo)); diff != "" {
+		t.Errorf("check changed files (-before +after):\n%s", diff)
+	}
+	if diff := cmp.Diff(stored, w.object("command/hello")); diff != "" {
+		t.Errorf("check changed the Command (-before +after):\n%s", diff)
+	}
+
+	w.write("up1x.yaml", strings.Replace(hello, "argv: [echo, hello from up1x]", "argv: 1", 1))
+	for _, args := range [][]string{{"check"}, {"check", "-o", "json"}} {
+		if r := w.up1x(nil, args...); r.code != 2 || !strings.Contains(r.stdout, "InvalidSpec") {
+			t.Errorf("up1x %s = %d %q %q, want 2 and the error", strings.Join(args, " "), r.code, r.stdout, r.stderr)
+		}
+	}
+	for _, args := range [][]string{{"check", "x"}, {"check", "--layer", "prod", "--no-layer"}} {
+		if r := w.up1x(nil, args...); r.code != 2 || r.stdout != "" {
+			t.Errorf("up1x %s = %d %q, want 2", strings.Join(args, " "), r.code, r.stdout)
+		}
+	}
+}
+
 // watcher is up1x get -w while it runs.
 type watcher struct {
 	t     *testing.T

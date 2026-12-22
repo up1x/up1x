@@ -1,11 +1,14 @@
 package yamlval
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
 	"slices"
+
+	yaml "go.yaml.in/yaml/v4"
 )
 
 var (
@@ -65,4 +68,40 @@ func checkPlainKey(s string) error {
 func isString(v any) bool {
 	_, ok := v.(string)
 	return ok
+}
+
+// Word is a plain word in a file.
+type Word struct {
+	Pos  Position
+	Text string
+}
+
+// PlainBooleans returns the values of data, the content of the file name,
+// that are written as a plain word which YAML 1.1 reads as a boolean, such as
+// yes, in the order of the file. Parse reads each of them as a string. A file
+// that Parse refuses may give fewer.
+func PlainBooleans(name string, data []byte) []Word {
+	loader, err := yaml.NewLoader(bytes.NewReader(data))
+	if err != nil {
+		return nil
+	}
+	var out []Word
+	var walk func(n *yaml.Node)
+	walk = func(n *yaml.Node) {
+		if n.Kind == yaml.ScalarNode && plain(n) && slices.Contains(yaml11Booleans, n.Value) {
+			out = append(out, Word{Pos: Position{File: name, Line: n.Line, Column: n.Column}, Text: n.Value})
+		}
+		for i, c := range n.Content {
+			if n.Kind != yaml.MappingNode || i%2 == 1 {
+				walk(c)
+			}
+		}
+	}
+	for {
+		var n yaml.Node
+		if err := loader.Load(&n); err != nil {
+			return out
+		}
+		walk(&n)
+	}
 }

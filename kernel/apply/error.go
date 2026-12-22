@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/up1x/up1x/kernel/jsonrpc"
+	"github.com/up1x/up1x/kernel/object"
 	"github.com/up1x/up1x/kernel/render"
 	"github.com/up1x/up1x/kernel/schema"
 	"github.com/up1x/up1x/kernel/store"
@@ -48,6 +49,9 @@ const (
 	// ReasonWorkspaceChanged refuses an apply or a trust whose Packages were
 	// fetched for other root files or another lock file than it reads.
 	ReasonWorkspaceChanged = "WorkspaceChanged"
+	// ReasonPackageNotFetched refuses a check of root files with a Package
+	// from git that the cache does not hold, since a check fetches nothing.
+	ReasonPackageNotFetched = "PackageNotFetched"
 	// ReasonPackageInUse refuses to remove a Package, or a kind of one,
 	// while objects of its kinds exist; InUseDetails lists them.
 	ReasonPackageInUse = "PackageInUse"
@@ -59,7 +63,8 @@ const (
 	// ReasonObjectInUse refuses to delete objects that objects left out of
 	// the delete still refer to; InUseByDetails lists them.
 	ReasonObjectInUse = "ObjectInUse"
-	// ReasonNotFound refuses to delete an object that does not exist.
+	// ReasonNotFound refuses to delete or revert an object that does not
+	// exist, or a revision that the store does not have.
 	ReasonNotFound = "NotFound"
 )
 
@@ -75,7 +80,9 @@ type Error struct {
 	Reason  string
 	Message string
 	Details any
-	// problems are what is wrong with the one object the error is about.
+	// target is the one object the error is about, if it is about one, and
+	// problems are what is wrong with it.
+	target   object.Key
 	problems []schema.Problem
 }
 

@@ -15,6 +15,7 @@ import (
 	"github.com/up1x/up1x/kernel/kinds"
 	"github.com/up1x/up1x/kernel/object"
 	"github.com/up1x/up1x/kernel/principal"
+	"github.com/up1x/up1x/kernel/yamlval"
 )
 
 // Message IDs of the prompts of the default obligations.
@@ -230,6 +231,51 @@ func (set *Set) matches(p *Policy, s Subject, req Request, allow bool) (bool, er
 		return true, nil
 	}
 	return set.when(p, s, req, allow)
+}
+
+// Frees reports whether the allow p, by itself, takes away the approval that
+// a Run of the subject s asks for by default.
+func (set *Set) Frees(p *Policy, s Subject, req Request) bool {
+	if ok, err := set.matches(p, s, req, true); err != nil || !ok {
+		return false
+	}
+	asks := func(allows ...*Policy) bool {
+		def, denied := set.defaults(s, req, allows)
+		return def != nil || denied != ""
+	}
+	return asks() && !asks(p)
+}
+
+// Covers reports whether p may match a Run of the action a on some object of
+// the kind k, whose traits are t, by its match.kinds, match.names,
+// match.actions and match.traits.
+func (p *Policy) Covers(k *catalog.Kind, a string, t kinds.Traits) bool {
+	m := &p.Spec.Match
+	if len(p.kinds) > 0 && !slices.ContainsFunc(p.kinds, func(pk *catalog.Kind) bool { return kindMatches(pk, k) }) {
+		return false
+	}
+	if len(p.names) > 0 && !slices.ContainsFunc(p.names, func(n target) bool { return n.kind == k }) {
+		return false
+	}
+	if len(m.Actions) > 0 && !slices.Contains(m.Actions, a) && !slices.ContainsFunc(k.Implementations(), func(im *catalog.Implementation) bool {
+		return slices.ContainsFunc(m.Actions, func(ia string) bool { return im.Actions[ia] == a })
+	}) {
+		return false
+	}
+	return m.Traits == nil || traitsMatch(m.Traits, t)
+}
+
+// When returns the compiled when, or nil when p has none.
+func (p *Policy) When() *expr.Program { return p.when }
+
+// Position returns where the value at the JSON Pointer ptr within p is
+// written. For one in the short form it is where its item starts, and for a
+// proposal of a Package the zero Position.
+func (p *Policy) Position(ptr string) yamlval.Position {
+	if p.Package != "" {
+		return yamlval.Position{}
+	}
+	return p.at(ptr)
 }
 
 // Selects returns the names of the Policies whose match selects an object

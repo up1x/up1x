@@ -7,6 +7,7 @@ import (
 
 	"github.com/up1x/up1x/kernel/jcs"
 	"github.com/up1x/up1x/kernel/object"
+	"github.com/up1x/up1x/kernel/render"
 	"github.com/up1x/up1x/kernel/store"
 	"github.com/up1x/up1x/kernel/value"
 )
@@ -105,6 +106,80 @@ func mergeMap[V any](cur map[string]V, owners map[string]string, in map[string]V
 		own = nil
 	}
 	return out, own, nil
+}
+
+// ReservedManager reports whether m is a field manager that only the kernel
+// writes as: the root files, a Package, a Composition or the kernel itself.
+func ReservedManager(m string) bool {
+	return m == render.FieldManagerRootFiles || m == render.FieldManagerComposition || m == render.FieldManagerKernel ||
+		strings.HasPrefix(m, FieldManagerPackagePrefix)
+}
+
+// revertSpec returns the declared object of cur with the spec old, which the
+// field manager m sets back, with the owners of its parts. A field that has
+// the value it had keeps its owner; each other field, those that old does not
+// have included, must have no owner or be m's, or with force that of any
+// field manager that writes through the API. One that the kernel removed, as
+// revs, the revisions of cur, tell, is the kernel's to bring back. The
+// conflicts are those of merge.
+func revertSpec(cur store.Record, revs []store.Revision, old map[string]any, m string, force bool) (object.Object, store.Owners, []Conflict, error) {
+	out, owners := cur.Object, cur.Owners
+	out.Spec, owners.Spec = maps.Clone(cur.Object.Spec), maps.Clone(cur.Owners.Spec)
+	if out.Spec == nil {
+		out.Spec = map[string]any{}
+	}
+	if owners.Spec == nil {
+		owners.Spec = map[string]string{}
+	}
+	fields := maps.Clone(out.Spec)
+	maps.Copy(fields, old)
+	var conflicts []Conflict
+	for _, k := range slices.Sorted(maps.Keys(fields)) {
+		was, had := old[k]
+		is, has := out.Spec[k]
+		if had && has {
+			same, err := sameValue(is, was)
+			if err != nil {
+				return object.Object{}, store.Owners{}, nil, err
+			}
+			if same {
+				continue
+			}
+		}
+		if o := owners.Spec[k]; o != "" && o != m && (!force || ReservedManager(o)) {
+			conflicts = append(conflicts, Conflict{Field: "/spec/" + escape(k), Owner: o})
+			continue
+		}
+		if o := remover(revs, k); !has && ReservedManager(o) {
+			conflicts = append(conflicts, Conflict{Field: "/spec/" + escape(k), Owner: o})
+			continue
+		}
+		if had {
+			out.Spec[k], owners.Spec[k] = was, m
+		} else {
+			delete(out.Spec, k)
+			delete(owners.Spec, k)
+		}
+	}
+	if len(out.Spec) == 0 {
+		out.Spec = nil
+	}
+	if len(owners.Spec) == 0 {
+		owners.Spec = nil
+	}
+	return out, owners, conflicts, nil
+}
+
+// remover returns the field manager that last removed the field k, which the
+// latest of revs does not have, or empty when none did. A field manager only
+// removes its own fields, so k was its own.
+func remover(revs []store.Revision, k string) string {
+	for i := len(revs) - 1; i > 0; i-- {
+		if _, ok := revs[i-1].Spec[k]; ok {
+			return revs[i].Author.FieldManager
+		}
+	}
+	return ""
 }
 
 func effectiveOwnership(o object.Ownership) object.Ownership {

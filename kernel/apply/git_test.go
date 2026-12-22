@@ -226,3 +226,28 @@ func TestOnlyARepositoryOfUp1xUsesItsGroups(t *testing.T) {
 		t.Errorf("table = %+v, want no development mode for a released Package", p)
 	}
 }
+
+func TestACheckOfAPackageThatIsNotFetchedIsAnError(t *testing.T) {
+	e, h := newGitWorkspace(t, webappItem)
+	h.Commit("acme/webapp", gitPackage("webapp", "1.2.0", ""), "v1.2.0")
+	h.Commit("acme/blog", gitPackage("blog", "1.0.0", ""), "v1.0.0")
+	e.trust()
+	if got := e.check(nil); len(got) != 0 {
+		t.Errorf("check = %+v, want nothing", got)
+	}
+	refused := func(what string) {
+		t.Helper()
+		_, err := e.ws.Check(t.Context(), apply.CheckRequest{Owner: owner})
+		if reasonOf(err) != apply.ReasonPackageNotFetched || !strings.Contains(err.Error(), "up1x apply") || strings.Contains(err.Error(), "--offline") {
+			t.Errorf("Check of %s = %v, want PackageNotFetched and what to run", what, err)
+		}
+	}
+	e.write("up1x.yaml", gitEntry(webappItem, "github.com/acme/blog@^1"))
+	refused("a Package that the lock file does not have")
+	e.write("up1x.yaml", gitEntry(webappItem))
+	e.ws.Cache = filepath.Join(t.TempDir(), "empty")
+	refused("a Package that is not in the cache")
+	if _, err := os.Stat(e.ws.Cache); !os.IsNotExist(err) {
+		t.Errorf("the check made the cache folder: %v", err)
+	}
+}

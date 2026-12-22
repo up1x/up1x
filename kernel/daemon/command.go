@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/up1x/up1x/kernel/check"
 	"github.com/up1x/up1x/kernel/secret"
 	"github.com/up1x/up1x/kernel/storeloc"
 	"github.com/up1x/up1x/kernel/userconfig"
@@ -31,8 +32,8 @@ import (
 // The kernel exits without error when another kernel holds the store.
 //
 // The kernel keeps the key of its store in keyring; nil means the keyring
-// of the system.
-func Command(ctx context.Context, args []string, version string, keyring secret.Keyring, stdout, stderr io.Writer) error {
+// of the system. rules are those of Options.
+func Command(ctx context.Context, args []string, version string, keyring secret.Keyring, rules []check.Rule, stdout, stderr io.Writer) error {
 	var sub string
 	if len(args) > 0 && (args[0] == "restart" || args[0] == "install-service") {
 		sub, args = args[0], args[1:]
@@ -77,7 +78,7 @@ func Command(ctx context.Context, args []string, version string, keyring secret.
 	default:
 	}
 	logger := slog.New(slog.NewTextHandler(stderr, nil))
-	err = Run(ctx, Options{Dir: e.Dir, Entry: e.Name, Version: version, Program: program, Logger: logger, Keyring: keyring, Service: *service})
+	err = Run(ctx, Options{Dir: e.Dir, Entry: e.Name, Version: version, Program: program, Logger: logger, Keyring: keyring, Service: *service, Rules: rules})
 	// A kernel service that still finds the store held after a moment fails, so
 	// that its manager starts it again.
 	if errors.Is(err, ErrRunning) && !*service {

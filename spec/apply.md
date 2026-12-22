@@ -39,6 +39,28 @@ sends:
 Each apply that changes the declared spec records a revision with the
 origin principal and the field manager (see [`store.md`](store.md)).
 
+## Reverting an object
+
+A revert applies the declared spec of an earlier revision of an object, as a
+write through the API whose field manager is the surface of the caller. The
+result is a new revision, and the converge follows as for any apply. Labels,
+annotations and `metadata.ownership` are not part of a revision and stay.
+
+A field that has the value of the revision keeps its owner. Each other field,
+those that the revision does not have included, is set back:
+
+- one that a person reverts moves to the surface, whichever client or plugin
+  wrote it;
+- one that another field manager owns is a conflict for an agent;
+- one that the kernel writes, for the root files, a Package or a Composition,
+  is a conflict for everyone, and so is one that the object no longer has
+  because one of these removed it. For the root files the error says to change
+  the file or git revert it.
+
+As an apply does, a revert declares the object: one that waits for its deletion
+no longer waits ([below](#rendering)). A kind that only the root files declare
+is refused with `KindNotApplicable`, which says the same as above.
+
 ## What an apply may write
 
 | Kinds | Field managers |
@@ -382,9 +404,10 @@ their traits are the heaviest of those of the children (see
 | -32010 | `AgentCannotTrust` | An agent trusts a workspace or confirms its Packages |
 | -32018 | `LockOutdated` | A locked apply whose lock would change; `data.details.changes` |
 | -32018 | `WorkspaceChanged` | The root files or `up1x.lock` kept changing while Packages were fetched |
+| -32016 | `PackageNotFetched` | A check ([`check.md`](check.md)) of root files with a Package from git that the cache does not hold |
 | -32018 | `PackageInUse` | A Package removed while objects of its kinds exist; `data.details` holds `{package, objects, runs}` |
 | -32018 | `ObjectInUse` | A delete of objects that objects not deleted refer to; `data.details.objects` lists `{target, referrers}` |
-| -32019 | `NotFound` | A delete of an object that does not exist |
+| -32019 | `NotFound` | A delete of an object that does not exist, or a revision that the store does not have |
 | -32016 | `LayerRequired` | No layer recorded and the workspace has layer files; `data.details.layers` |
 | -32016 | `LayerNotFound` | A layer without a file; `data.details.layers` |
 | -32016 | `InvalidSpec` | Stored objects that do not fit the Packages to install; `data.details.objects` lists `{target, problems}`, each problem `{field, message}` |

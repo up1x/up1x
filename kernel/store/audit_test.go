@@ -7,6 +7,7 @@ import (
 	"errors"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/google/go-cmp/cmp"
 
@@ -109,6 +110,52 @@ func TestExportAuditWritesEachEntryOnALine(t *testing.T) {
 	}
 	if diff := cmp.Diff(stored[2:], exportAudit(t, s, store.AuditFilter{Privileged: true})); diff != "" {
 		t.Errorf("privileged export (-want +got):\n%s", diff)
+	}
+}
+
+func TestExportAuditSelectsByTimeAndRun(t *testing.T) {
+	t.Parallel()
+	c := newClock()
+	s := newStore(t, c)
+	start := c.Now()
+	run1, run2 := "019b1d2e-0000-7000-8000-000000000001", "019b1d2e-0000-7000-8000-000000000002"
+	appendAudit(t, s, auditEntry(run1, userTraits))
+	c.Advance(1)
+	appendAudit(t, s, auditEntry(run2, userTraits), store.AuditEntry{
+		Principal: "user:alice", Surface: "cli",
+		Target:      store.AuditTarget{APIVersion: kinds.APIVersion, Kind: kinds.Secret, Name: "tg"},
+		SecretValue: &store.AuditSecretValue{Key: "value"},
+	})
+	c.Advance(1)
+	appendAudit(t, s, auditEntry(run1, userTraits))
+
+	far := func(year int) time.Time { return time.Date(year, 1, 1, 0, 0, 0, 0, time.UTC) }
+	tests := map[string]struct {
+		filter store.AuditFilter
+		want   []int64
+	}{
+		"since holds its own time":         {store.AuditFilter{Since: start.Add(1)}, []int64{2, 3, 4}},
+		"since just after an entry":        {store.AuditFilter{Since: start.Add(2)}, []int64{4}},
+		"since in another zone":            {store.AuditFilter{Since: start.Add(2).In(time.FixedZone("", 8*60*60))}, []int64{4}},
+		"until does not hold its own time": {store.AuditFilter{Until: start.Add(1)}, []int64{1}},
+		"since and until":                  {store.AuditFilter{Since: start.Add(1), Until: start.Add(2)}, []int64{2, 3}},
+		"times too early for the log":      {store.AuditFilter{Since: far(1), Until: far(1600)}, nil},
+		"times too late for the log":       {store.AuditFilter{Since: start, Until: far(9999)}, []int64{1, 2, 3, 4}},
+		"since a time too late":            {store.AuditFilter{Since: far(9999)}, nil},
+		"run":                              {store.AuditFilter{Run: run1}, []int64{1, 4}},
+		"run and since":                    {store.AuditFilter{Run: run1, Since: start.Add(1)}, []int64{4}},
+		"after":                            {store.AuditFilter{After: 2}, []int64{3, 4}},
+		"a page holds at least one entry":  {store.AuditFilter{MaxBytes: 1}, []int64{1}},
+		"the next page":                    {store.AuditFilter{After: 1, MaxBytes: 1}, []int64{2}},
+	}
+	for name, tc := range tests {
+		var got []int64
+		for _, e := range exportAudit(t, s, tc.filter) {
+			got = append(got, e.Seq)
+		}
+		if diff := cmp.Diff(tc.want, got); diff != "" {
+			t.Errorf("%s: entries (-want +got):\n%s", name, diff)
+		}
 	}
 }
 

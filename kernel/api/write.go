@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"strings"
 
 	"github.com/up1x/up1x/kernel/apply"
 	"github.com/up1x/up1x/kernel/catalog"
@@ -38,19 +37,12 @@ type ApplyParams struct {
 	Expect string `json:"expect,omitzero"`
 }
 
-// reservedManager reports whether fm is a field manager that only the
-// kernel writes as: the root files, a Package, or a Composition.
-func reservedManager(fm string) bool {
-	return fm == render.FieldManagerRootFiles || fm == render.FieldManagerComposition || fm == render.FieldManagerKernel ||
-		strings.HasPrefix(fm, apply.FieldManagerPackagePrefix)
-}
-
 func (s *Server) apply(ctx context.Context, c Caller, p ApplyParams) (*apply.Result, error) {
 	fm := p.FieldManager
 	if fm == "" {
 		fm = string(c.Surface)
 	}
-	if reservedManager(fm) {
+	if apply.ReservedManager(fm) {
 		return nil, jsonrpc.NewError(jsonrpc.CodeDenied, ReasonFieldManager, "the field manager "+fm+" is kept for the kernel")
 	}
 	s.mu.RLock()
@@ -68,6 +60,39 @@ func (s *Server) apply(ctx context.Context, c Caller, p ApplyParams) (*apply.Res
 		return nil, err
 	}
 	s.submit(p.DryRun, res.Runs)
+	return res, nil
+}
+
+// RevertParams are the params of api/revert.
+type RevertParams struct {
+	Ref
+	// Revision is the number of the revision to go back to.
+	Revision int64 `json:"revision"`
+	// SaveOnly is that of ApplyParams.
+	SaveOnly bool `json:"saveOnly,omitzero"`
+}
+
+// revert applies the declared spec of an earlier revision of an object. It
+// holds s.mu as an apply of the workspace does, so they go one at a time.
+func (s *Server) revert(ctx context.Context, c Caller, p RevertParams) (*apply.Result, error) {
+	key, err := p.key()
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	in, err := s.installed()
+	if err != nil {
+		return nil, err
+	}
+	a := &apply.Applier{Store: s.Store, Catalog: in.Catalog, Project: in.Project, Policies: in.Policies, Now: s.Now, Validate: s.Validate}
+	res, err := a.Revert(ctx, apply.RevertRequest{
+		Target: key, Revision: p.Revision, Principal: c.Principal, Surface: c.Surface, SaveOnly: p.SaveOnly,
+	})
+	if err != nil {
+		return nil, err
+	}
+	s.submit(false, res.Runs)
 	return res, nil
 }
 
@@ -95,21 +120,31 @@ type ApplyWorkspaceParams struct {
 }
 
 func (s *Server) applyWorkspace(ctx context.Context, c Caller, p ApplyWorkspaceParams) (*apply.WorkspaceResult, error) {
-	if p.Layer != "" && p.NoLayer {
-		return nil, invalid("layer and noLayer cannot both be set")
+	layer, err := layerOf(p.Layer, p.NoLayer)
+	if err != nil {
+		return nil, err
 	}
 	req := apply.WorkspaceRequest{
-		Entry: p.Entry, Principal: c.Principal, Owner: principal.User(s.Owner), Surface: c.Surface,
+		Entry: p.Entry, Principal: c.Principal, Owner: principal.User(s.Owner), Surface: c.Surface, Layer: layer,
 		Locked: p.Locked, Offline: p.Offline, Confirm: p.Confirm, Force: p.Force, DryRun: p.DryRun,
 		SaveOnly: p.SaveOnly, NoPrune: p.NoPrune, RetryPrune: p.RetryPrune, NoSudoCache: p.NoSudoCache,
-	}
-	if p.Layer != "" || p.NoLayer {
-		req.Layer = &apply.Layer{Name: p.Layer}
 	}
 	return fetchFirst(ctx, s, apply.FetchRequest{Entry: p.Entry, Principal: c.Principal, Offline: p.Offline}, func(found map[string]packages.Fetched) (*apply.WorkspaceResult, error) {
 		req.Fetched = found
 		return s.applyFetched(ctx, req)
 	})
+}
+
+// layerOf returns the layer that a call names, or nil when it keeps the
+// active one.
+func layerOf(name string, none bool) (*apply.Layer, error) {
+	switch {
+	case name != "" && none:
+		return nil, invalid("layer and noLayer cannot both be set")
+	case name == "" && !none:
+		return nil, nil
+	}
+	return &apply.Layer{Name: name, None: none}, nil
 }
 
 // UpdateLockParams are the params of api/updateLock.
