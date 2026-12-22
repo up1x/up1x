@@ -74,6 +74,12 @@ English text. While `dev.officialSources` is set, every command warns
 | `up1x apply [--dry-run] [--save-only] [--prune=false] [--retry-prune] [--layer <l> \| --no-layer] [--locked] [--offline] [--force]` | `api/applyWorkspace`. `--offline` fetches no Package ([`package.md`](package.md#fetching)). `UP1X_LAYER` stands for `--layer`; `--layer` is given at most once. |
 | `up1x lock update [<package>] [--dry-run] [--save-only] [--no-sudo-cache]` | `api/updateLock` ([`apply.md`](apply.md#updating-the-lock)): resolves the Packages from git again, or only the one named. It first prints, from a dry run, how `up1x.lock` changes, the install table with the traits and permissions each Package had, the diff of the effective spec of each object, and the Run of each converge with its traits. It then asks, when a Package changes, and only after that writes the lock and waits for the Runs. `--dry-run` stops before the question; `--save-only` makes no Run. An agent cannot. |
 | `up1x get <kind>[/<name>] [-o json\|yaml]` | `api/get` or `api/list`. |
+| `up1x get <kind>/<name> --rendered [-o json\|yaml]` | `api/get` of `rendered` ([`rendered.md`](rendered.md#rendered)), as YAML unless `-o json`: the effective spec, the effective traits and the timeout of each action, and the calls of an orchestrator. It never holds the value of a Secret. |
+| `up1x get <kind>[/<name>] -w [-o json\|yaml]` | `api/watch` from now on, until interrupted, which exits with 0: a line for each change with its type, `ADDED`, `MODIFIED` or `DELETED`, the name and the columns of the kind, as the object is when the line is written. It does not list what is there already. With `-o`, each event as the API sends it: one line of JSON, or a YAML document. When the kernel stops, the command fails. |
+| `up1x expand [-f <file>] [-o json\|yaml]` | `api/expand` ([`api.md`](api.md#expanding-the-files)): prints the objects that the files of the workspace declare, each in full, as the YAML documents of one file; it writes no file. The result may stand as the entry file in place of the files it was made from. With `-o`, what the API answers. |
+| `up1x api-resources [-o json\|yaml]` | `api/discover`: lists the installed kinds with their short names, group, version, shorthand key, the Package that brings each, and its type: `kernel`, `plugin`, `composition`, `data` or `interface`. |
+| `up1x explain <kind>[.<field>...] [-o json\|yaml]` | `api/explain` ([`api.md`](api.md#explaining-a-kind)): the fields of the spec of a kind with their types and descriptions, its actions with the heaviest traits each may have, its lifecycle, the Interfaces it implements and its events; or, with the path of a field, such as `command.spec.host`, that field, with its `x-up1x-*` keywords, and the fields in it. Characters that would control the terminal are replaced. A kind that is not installed, or a field it does not have, is a usage error. |
+| `up1x schema sync` | `api/filesSchema`: writes the schema of the files of the workspace, with the kinds installed now, to `.up1x/schema.json`, and prints the line below, which it writes to no file. Run it again after the Packages change. |
 | `up1x delete <kind>/<name> [--dry-run]` | `api/delete`. |
 | `up1x adopt <kind>/<name>... [--from-scope <fencingScope>] [--no-sudo-cache]` | `api/adopt` ([`runs.md`](runs.md#adopting)): one Run of the adopt per object, each waited for. `--from-scope` without objects adopts every object whose kind has an adopt, and prints each object it skips. |
 | `up1x run retry <run> [--from-start] [--no-sudo-cache]` | `api/run` with `retryOf` ([`runs.md`](runs.md#retrying-a-run)): a new Run of the action and inputs of a Run that ended other than Succeeded. A Run of an orchestrator is redriven, reusing the steps that succeeded; `--from-start` runs every step. |
@@ -93,6 +99,18 @@ English text. While `dev.officialSources` is set, every command warns
 | `up1x mcp [--action-tools]` | Serves the workspace to an AI agent over the Model Context Protocol on standard input and output, with the surface `mcp` ([`mcp.md`](mcp.md)). It takes no `-o` and no `--wait`. |
 | `up1x doctor` | Reports that up1x runs as root, with the user `runAs` that plugins run as or why it cannot be used ([`kernel.md`](kernel.md#root)), the development mode, a store path that the environment no longer gives, the kernel and its version, the kernel service when it is installed, with linger off on Linux or no kernel running as warnings, why it has nothing installed, a login shell it could not read, Packages required with `^` at `0.0.x`, a key of the store in its key file rather than the keyring, or a key file others may read, and values of Secrets shorter than 6 characters, by Secret and key ([`secrets.md`](secrets.md)), keys of Secrets in the store that have no value, a key of the store that no backup holds ([`store.md`](store.md#backup-and-restore)), a store left behind by this workspace, as after `git clean`, with the `up1x store relink` that links it again ([`workspace.md`](workspace.md#summaries-and-stores-left-behind)), objects whose condition `Ready` is `False`, with its reason and message, such as a Host whose login shell is not a POSIX shell or whose host key is not known, and rules of sudoers that let the user run everything without a password ([below](#sudoers)). Stores left behind by other workspaces, such as one removed on purpose, are printed as notes, `note:`, with the folder to remove to forget them; they are no warning. It never starts a kernel. |
 | `up1x doctor --sudoers` | `api/sudoRules`: suggests rules of sudoers ([below](#sudoers)). It starts the kernel when it does not run. |
+
+## Completion in editors
+
+An editor with the YAML language server completes and checks a document of
+`up1x.yaml` that starts with the line `up1x schema sync` prints:
+
+```yaml
+# yaml-language-server: $schema=.up1x/schema.json
+```
+
+The path is relative to the file, so an included file in a folder `app`
+writes `../.up1x/schema.json`.
 
 ## Sudoers
 

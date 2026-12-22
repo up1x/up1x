@@ -31,6 +31,9 @@ type flags struct {
 	reject  bool
 	applyID string
 
+	// get
+	rendered, watch bool
+
 	// logs
 	follow bool
 
@@ -106,6 +109,10 @@ var commandFlags = map[string]flagSpec{
 	"lock": {bools: map[string]func(*flags){
 		"dry-run": func(f *flags) { f.dryRun = true }, "save-only": func(f *flags) { f.saveOnly = true },
 		"no-sudo-cache": func(f *flags) { f.noSudoCache = true },
+	}},
+	"get": {bools: map[string]func(*flags){
+		"rendered": func(f *flags) { f.rendered = true },
+		"w":        func(f *flags) { f.watch = true }, "watch": func(f *flags) { f.watch = true },
 	}},
 	"delete": {bools: map[string]func(*flags){"dry-run": func(f *flags) { f.dryRun = true }}},
 	"adopt": {

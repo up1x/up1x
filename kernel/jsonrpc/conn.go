@@ -24,6 +24,10 @@ const MaxMessageSize = 16 << 20
 // DefaultTimeout bounds a call whose context has no deadline.
 const DefaultTimeout = 30 * time.Second
 
+// closeGrace is how long the handlers have, once the context of Serve is
+// done, to send their last responses before the connection is closed.
+const closeGrace = 2 * time.Second
+
 // Handler answers the requests and notifications that the other end sends.
 //
 // For a request, the result is sent back as the result member; an *Error
@@ -114,18 +118,34 @@ func (m *message) isResponse() bool { return m.Method == "" }
 // Serve reads and handles messages until the reader ends, ctx is done, or
 // the other end sends something the connection cannot recover from. It
 // returns nil when the reader ends cleanly. Calls still waiting fail with
-// ErrClosed.
+// ErrClosed. Once ctx is done, what is not written within a short time is cut
+// off, so that another end that does not read cannot hold Serve up; that
+// needs a Closer.
 func (c *Conn) Serve(ctx context.Context) error {
+	closeOnce := sync.OnceValue(func() error {
+		if c.opts.Closer == nil {
+			return nil
+		}
+		return c.opts.Closer.Close()
+	})
+	served := make(chan struct{})
+	defer close(served)
+	stop := context.AfterFunc(ctx, func() {
+		select {
+		case <-served:
+		case <-time.After(closeGrace):
+			_ = closeOnce()
+		}
+	})
+	defer stop()
 	ctx, cancel := context.WithCancel(ctx)
 	var handlers sync.WaitGroup
 	err := c.read(ctx, &handlers)
 	c.shutdown(err)
 	cancel()
 	handlers.Wait()
-	if c.opts.Closer != nil {
-		if cerr := c.opts.Closer.Close(); cerr != nil && err == nil {
-			err = fmt.Errorf("close connection: %w", cerr)
-		}
+	if cerr := closeOnce(); cerr != nil && err == nil {
+		err = fmt.Errorf("close connection: %w", cerr)
 	}
 	return err
 }

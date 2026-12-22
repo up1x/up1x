@@ -40,6 +40,9 @@ type ConnectOptions struct {
 	// Service runs the service manager, when a kernel service is installed
 	// for the workspace; nil means ExecRunner.
 	Service ServiceRunner
+	// Handler answers what the kernel sends, such as the notifications of
+	// api/watch; nil answers nothing.
+	Handler jsonrpc.Handler
 }
 
 // Client is a connection to the kernel of a workspace.
@@ -71,7 +74,7 @@ func Connect(ctx context.Context, loc *storeloc.Location, opts ConnectOptions) (
 	if svc := NewService(loc.ID, ServiceOptions{Run: opts.Service}); svc.Installed() {
 		return connectService(ctx, loc, svc, opts)
 	}
-	c, err := Dial(ctx, loc)
+	c, err := dial(ctx, loc, opts.Handler)
 	if err == nil {
 		if c.Status.Version == opts.Version && !opts.Restart {
 			return c, nil
@@ -85,7 +88,7 @@ func Connect(ctx context.Context, loc *storeloc.Location, opts ConnectOptions) (
 		return nil, err
 	}
 	for {
-		c, err := Dial(ctx, loc)
+		c, err := dial(ctx, loc, opts.Handler)
 		if err == nil {
 			return c, nil
 		}
@@ -116,6 +119,10 @@ func Connect(ctx context.Context, loc *storeloc.Location, opts ConnectOptions) (
 // Dial connects to the kernel that the discovery file names and asks
 // for its status.
 func Dial(ctx context.Context, loc *storeloc.Location) (*Client, error) {
+	return dial(ctx, loc, nil)
+}
+
+func dial(ctx context.Context, loc *storeloc.Location, h jsonrpc.Handler) (*Client, error) {
 	in, ok, err := ReadInfo(loc.Dir)
 	if err != nil {
 		return nil, err
@@ -130,7 +137,7 @@ func Dial(ctx context.Context, loc *storeloc.Location) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	conn := jsonrpc.New(nc, nc, jsonrpc.Options{Closer: nc})
+	conn := jsonrpc.New(nc, nc, jsonrpc.Options{Closer: nc, Handler: h})
 	c := &Client{Conn: conn, nc: nc, done: make(chan struct{})}
 	go func() {
 		defer close(c.done)
@@ -163,14 +170,14 @@ func replace(ctx context.Context, c *Client, loc *storeloc.Location) error {
 // with, so when that is still another version, the service needs
 // installing again.
 func connectService(ctx context.Context, loc *storeloc.Location, svc *Service, opts ConnectOptions) (*Client, error) {
-	c, err := serviceKernel(ctx, loc, svc)
+	c, err := serviceKernel(ctx, loc, svc, opts.Handler)
 	if err != nil || c.Status.Version == opts.Version && !opts.Restart {
 		return c, err
 	}
 	if err := stopService(ctx, c, loc); err != nil {
 		return nil, err
 	}
-	if c, err = serviceKernel(ctx, loc, svc); err != nil {
+	if c, err = serviceKernel(ctx, loc, svc, opts.Handler); err != nil {
 		return nil, err
 	}
 	if c.Status.Version != opts.Version {
@@ -195,12 +202,12 @@ func stopService(ctx context.Context, c *Client, loc *storeloc.Location) error {
 // serviceKernel waits for the kernel that the service svc runs, asking
 // the manager to start it whenever no kernel holds the store. A kernel
 // that holds the store but does not answer yet is starting.
-func serviceKernel(ctx context.Context, loc *storeloc.Location, svc *Service) (*Client, error) {
+func serviceKernel(ctx context.Context, loc *storeloc.Location, svc *Service, h jsonrpc.Handler) (*Client, error) {
 	var c *Client
 	var asked time.Time
 	err := poll(ctx, "the kernel service "+svc.Name, func() (bool, error) {
 		var err error
-		if c, err = Dial(ctx, loc); err == nil {
+		if c, err = dial(ctx, loc, h); err == nil {
 			return true, nil
 		}
 		free, err := unlocked(loc.Dir)

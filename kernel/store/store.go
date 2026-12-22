@@ -185,6 +185,19 @@ func (t *Tx) SetInstalledLock(ctx context.Context, digest string) error {
 	return t.setMeta(ctx, "installedLock", digest)
 }
 
+// InstalledEntry returns the entry file that the latest apply of the
+// workspace read, relative to the workspace, or "" when none is recorded.
+func (t *Tx) InstalledEntry(ctx context.Context) (string, error) {
+	v, _, err := t.meta(ctx, "installedEntry")
+	return v, err
+}
+
+// SetInstalledEntry records entry as the entry file that an apply of the
+// workspace read.
+func (t *Tx) SetInstalledEntry(ctx context.Context, entry string) error {
+	return t.setMeta(ctx, "installedEntry", entry)
+}
+
 // SetWorkspace records path as the real path of the workspace, after the
 // workspace has moved.
 func (s *Store) SetWorkspace(ctx context.Context, path string) error {

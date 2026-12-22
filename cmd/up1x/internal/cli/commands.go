@@ -22,6 +22,7 @@ import (
 	"github.com/up1x/up1x/kernel/object"
 	"github.com/up1x/up1x/kernel/render"
 	kernelrun "github.com/up1x/up1x/kernel/run"
+	"github.com/up1x/up1x/kernel/sudoers"
 	"github.com/up1x/up1x/kernel/value"
 )
 
@@ -36,7 +37,7 @@ func cmdApply(ctx context.Context, s *session, f *flags) error {
 		return usage("--layer is given %d times; at most one layer is active", len(f.layers))
 	}
 	p := api.ApplyWorkspaceParams{
-		NoLayer: f.noLayer, Locked: f.locked, Offline: f.offline, Force: f.force, DryRun: f.dryRun,
+		Entry: s.entry.Name, NoLayer: f.noLayer, Locked: f.locked, Offline: f.offline, Force: f.force, DryRun: f.dryRun,
 		SaveOnly: f.saveOnly, NoPrune: f.noPrune, RetryPrune: f.retryPrune, NoSudoCache: f.noSudoCache,
 	}
 	switch {
@@ -127,7 +128,7 @@ func cmdTrust(ctx context.Context, s *session, f *flags) error {
 		return usage("trust takes no arguments")
 	}
 	var res apply.TrustResult
-	if err := s.call(ctx, api.MethodTrust, api.TrustParams{Offline: f.offline}, &res); err != nil {
+	if err := s.call(ctx, api.MethodTrust, api.TrustParams{Entry: s.entry.Name, Offline: f.offline}, &res); err != nil {
 		return err
 	}
 	if f.output != "" {
@@ -146,6 +147,12 @@ func cmdGet(ctx context.Context, s *session, f *flags) error {
 		return usage("usage: up1x get <kind>/<name> or up1x get <kind>")
 	}
 	kindText, name, hasName := strings.Cut(f.args[0], "/")
+	if hasName && name == "" {
+		return usage("%q is not <kind>/<name>", f.args[0])
+	}
+	if f.rendered && (f.watch || !hasName) {
+		return usage("usage: up1x get <kind>/<name> --rendered")
+	}
 	k, err := s.kind(ctx, kindText)
 	if err != nil {
 		return err
@@ -156,6 +163,12 @@ func cmdGet(ctx context.Context, s *session, f *flags) error {
 			if ref.Name, err = s.runName(ctx, name); err != nil {
 				return err
 			}
+		}
+		if f.watch {
+			return s.watch(ctx, k, ref.Name, f.output)
+		}
+		if f.rendered {
+			return s.rendered(ctx, ref, f.output)
 		}
 		var raw jsontext.Value
 		if err := s.call(ctx, api.MethodGet, api.GetParams{Ref: ref}, &raw); err != nil {
@@ -171,6 +184,9 @@ func cmdGet(ctx context.Context, s *session, f *flags) error {
 		printObjects(s, k, []object.Object{o})
 		return nil
 	}
+	if f.watch {
+		return s.watch(ctx, k, "", f.output)
+	}
 	list, err := s.listAll(ctx, k.APIVersion, k.Names.Kind)
 	if err != nil {
 		return err
@@ -184,30 +200,48 @@ func cmdGet(ctx context.Context, s *session, f *flags) error {
 
 // printObjects writes a table of objects, with the columns of their kind.
 func printObjects(s *session, k *api.KindInfo, objs []object.Object) {
-	head := []string{"NAME"}
-	for _, c := range k.Columns {
-		head = append(head, strings.ToUpper(c.Name))
-	}
-	rows := [][]string{head}
+	rows := [][]string{headOf(k)}
 	for _, o := range objs {
-		name := o.Metadata.Name
-		if o.Kind == kinds.Run || o.Kind == kinds.Input {
-			name = shortID(o.Metadata.Name)
-		}
-		row := []string{name}
-		for _, c := range k.Columns {
-			row = append(row, field(o, c.Path))
-		}
-		rows = append(rows, row)
+		rows = append(rows, rowOf(k, o))
 	}
 	printRows(s.env.Stdout, rows)
 }
 
-// printRows writes rows as a table whose columns are aligned.
+// headOf returns the head of a table of objects of the kind k.
+func headOf(k *api.KindInfo) []string {
+	head := []string{"NAME"}
+	for _, c := range k.Columns {
+		head = append(head, strings.ToUpper(c.Name))
+	}
+	return head
+}
+
+// rowOf returns the row of o, an object of the kind k, in such a table.
+func rowOf(k *api.KindInfo, o object.Object) []string {
+	name := o.Metadata.Name
+	if o.Kind == kinds.Run || o.Kind == kinds.Input {
+		name = shortID(o.Metadata.Name)
+	}
+	row := []string{name}
+	for _, c := range k.Columns {
+		row = append(row, field(o, c.Path))
+	}
+	return row
+}
+
+// printRows writes rows as a table whose columns are aligned. Nothing in a
+// cell controls the terminal.
 func printRows(w io.Writer, rows [][]string) {
-	widths := make([]int, len(rows[0]))
+	printAligned(w, rows, make([]int, len(rows[0])))
+}
+
+// printAligned is printRows with columns of at least widths, which it widens
+// to those of rows.
+func printAligned(w io.Writer, rows [][]string, widths []int) {
 	for _, r := range rows {
 		for i, c := range r {
+			c = sudoers.Printable(c)
+			r[i] = c
 			widths[i] = max(widths[i], len(c))
 		}
 	}
@@ -814,15 +848,25 @@ func (s *session) listAll(ctx context.Context, apiVersion, kind string) (*api.Li
 }
 
 // kind returns the kind that text names: its kind, singular, plural or
-// short name, ignoring case, or group/Kind.
+// short name, ignoring case, or <plural>.<group>.
 func (s *session) kind(ctx context.Context, text string) (*api.KindInfo, error) {
 	var d api.Discovery
 	if err := s.call(ctx, api.MethodDiscover, nil, &d); err != nil {
 		return nil, err
 	}
+	k, err := findKind(d.Kinds, text)
+	if err == nil && k == nil {
+		err = usage("no kind is named %q", text)
+	}
+	return k, err
+}
+
+// findKind returns the one of all that text names, as session.kind does, or
+// nil when none does.
+func findKind(all []api.KindInfo, text string) (*api.KindInfo, error) {
 	var found []*api.KindInfo
-	for i := range d.Kinds {
-		k := &d.Kinds[i]
+	for i := range all {
+		k := &all[i]
 		names := append([]string{k.Names.Kind, k.Names.Singular, k.Names.Plural}, k.Names.ShortNames...)
 		if slices.ContainsFunc(names, func(n string) bool { return n != "" && strings.EqualFold(n, text) }) ||
 			strings.EqualFold(k.Names.Plural+"."+groupOf(k.APIVersion), text) {
@@ -831,7 +875,7 @@ func (s *session) kind(ctx context.Context, text string) (*api.KindInfo, error) 
 	}
 	switch len(found) {
 	case 0:
-		return nil, usage("no kind is named %q", text)
+		return nil, nil //nolint:nilnil // the caller tries another name, or says which it looked for
 	case 1:
 		return found[0], nil
 	}
@@ -876,16 +920,21 @@ func (s *session) printRaw(raw []byte, format string) error {
 		if err != nil {
 			return err
 		}
-		var n yaml.Node
-		toNode(&n, v)
-		b, err := yaml.Marshal(&n)
-		if err != nil {
-			return err
-		}
-		say(s.env.Stdout, "%s", b)
-		return nil
+		return s.printYAML(v)
 	}
 	say(s.env.Stdout, "%s\n", raw)
+	return nil
+}
+
+// printYAML writes v, in the value model, as YAML.
+func (s *session) printYAML(v any) error {
+	var n yaml.Node
+	toNode(&n, v)
+	b, err := yaml.Marshal(&n)
+	if err != nil {
+		return err
+	}
+	say(s.env.Stdout, "%s", b)
 	return nil
 }
 

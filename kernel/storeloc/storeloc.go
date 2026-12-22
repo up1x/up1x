@@ -2,7 +2,8 @@
 //
 // A workspace keeps only pointers to its store, in the folder .up1x at its
 // root: workspace-id, the id of the workspace, and store-path, the absolute
-// path of the store folder. The store folder itself lives under the state
+// path of the store folder. Beside them is at most a cache, the schema that
+// editors read. The store folder itself lives under the state
 // folder of the user, $XDG_STATE_HOME/up1x/stores/<id>, so cleaning or
 // syncing the workspace never touches it. store-path is written when the
 // store is created and always read first, so a command run from cron, an
@@ -34,6 +35,9 @@ const (
 	IDFile = "workspace-id"
 	// StorePathFile holds the absolute path of the store folder.
 	StorePathFile = "store-path"
+	// SchemaFile is the JSON Schema of the files of the workspace, a cache
+	// for editors.
+	SchemaFile = "schema.json"
 	// DatabaseFile is the SQLite database in the store folder.
 	DatabaseFile = "store.db"
 )
@@ -72,6 +76,21 @@ type Location struct {
 // Database returns the path of the SQLite database of the store.
 func (l *Location) Database() string {
 	return filepath.Join(l.Dir, DatabaseFile)
+}
+
+// WriteSchema writes data as the schema file in the meta folder of the
+// workspace, and returns its path.
+func (l *Location) WriteSchema(data []byte) (string, error) {
+	meta, err := openMeta(l.Workspace)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = meta.Close() }()
+	p := metaPath(l.Workspace, SchemaFile)
+	if err := atomicfile.Write(meta, SchemaFile, data, 0o600); err != nil {
+		return "", fmt.Errorf("write %s: %w", p, err)
+	}
+	return p, nil
 }
 
 // Find returns the location of the store of the workspace whose root is

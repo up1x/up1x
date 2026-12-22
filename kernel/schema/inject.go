@@ -34,7 +34,9 @@ func (d *document) injected(v any, ptr string, point bool, declares map[string]b
 			out[k] = val
 			continue
 		}
-		out[k] = d.injectedApplicator(val, ptr+"/"+escape(k), sh, injectedUnder[k], declares)
+		out[k] = mapSchemas(val, ptr+"/"+escape(k), sh, func(v any, at string) any {
+			return d.injected(v, at, injectedUnder[k], declares)
+		})
 	}
 	_, additional := obj["additionalProperties"]
 	_, unevaluated := obj["unevaluatedProperties"]
@@ -44,18 +46,18 @@ func (d *document) injected(v any, ptr string, point bool, declares map[string]b
 	return out
 }
 
-// injectedApplicator returns a copy of the value v of an applicator of
-// shape sh at ptr.
-func (d *document) injectedApplicator(v any, ptr string, sh shape, point bool, declares map[string]bool) any {
+// mapSchemas returns a copy of the value v of an applicator of shape sh at
+// ptr, with fn applied to each schema it holds and its pointer.
+func mapSchemas(v any, ptr string, sh shape, fn func(v any, ptr string) any) any {
 	switch val := v.(type) {
 	case map[string]any:
 		switch sh {
 		case one:
-			return d.injected(val, ptr, point, declares)
+			return fn(val, ptr)
 		case named:
 			out := make(map[string]any, len(val))
 			for name, item := range val {
-				out[name] = d.injected(item, ptr+"/"+escape(name), point, declares)
+				out[name] = fn(item, ptr+"/"+escape(name))
 			}
 			return out
 		case list:
@@ -64,7 +66,7 @@ func (d *document) injectedApplicator(v any, ptr string, sh shape, point bool, d
 		if sh == list {
 			out := make([]any, len(val))
 			for i, item := range val {
-				out[i] = d.injected(item, ptr+"/"+strconv.Itoa(i), point, declares)
+				out[i] = fn(item, ptr+"/"+strconv.Itoa(i))
 			}
 			return out
 		}

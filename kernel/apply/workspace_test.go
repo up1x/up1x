@@ -865,6 +865,37 @@ func TestAStartingKernelGetsWhatTheLatestApplyInstalled(t *testing.T) {
 	}
 }
 
+func TestAStartingKernelLoadsTheEntryFileOfTheLatestApply(t *testing.T) {
+	files := wsFiles(devEntry)
+	files["other.yaml"] = devEntry + "policies:\n  - { name: extra, kind: Host, deny: no }\n"
+	files["heavy.yaml"] = devEntry + "traits: [{ kind: Host, action: remove, set: { agentic: true } }]\n"
+	e := newWorkspace(t, files)
+	e.trust()
+	e.apply(apply.WorkspaceRequest{Entry: "other.yaml"})
+	in, err := e.ws.Installed(t.Context())
+	if err != nil || len(in.Policies.Policies) != 1 {
+		t.Fatalf("Installed after an apply of other.yaml = %+v, %v, want its Policy", in, err)
+	}
+
+	// The lock is the same with and without the traits.
+	e.apply(apply.WorkspaceRequest{Entry: "heavy.yaml"})
+	e.ws.Entry = "up1x.yaml"
+	if in, err = e.ws.Installed(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	k, err := in.Catalog.ForObject(hostAPI, "Host")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !k.Agentic("remove") {
+		t.Error("a kernel started with up1x.yaml lost the traits of heavy.yaml, which was applied")
+	}
+	e.write("heavy.yaml", devEntry)
+	if _, err := e.ws.Installed(t.Context()); !isNotInstalled(err) {
+		t.Errorf("Installed after the traits were taken out = %v, want *NotInstalledError", err)
+	}
+}
+
 func isNotInstalled(err error) bool {
 	_, ok := errors.AsType[*apply.NotInstalledError](err)
 	return ok

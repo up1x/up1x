@@ -389,3 +389,62 @@ func TestAHandlerOfAnotherProtocolSeesMetaAndSendsItsOwnErrorData(t *testing.T) 
 		t.Errorf("answer = %s %v, want %s", got, err, want)
 	}
 }
+
+func TestAnEndThatDoesNotReadCannotHoldUpServe(t *testing.T) {
+	for name, line := range map[string]string{
+		"a handler that notifies": `{"jsonrpc": "2.0", "id": 1, "method": "watch"}`,
+		// The connection answers it itself, where it reads.
+		"a malformed request": `[]`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			l, r := net.Pipe()
+			t.Cleanup(func() { _ = r.Close() })
+			var c *jsonrpc.Conn
+			c = jsonrpc.New(l, l, jsonrpc.Options{Closer: l, Handler: jsonrpc.HandlerFunc(func(ctx context.Context, _ string, _ jsontext.Value) (any, error) {
+				return nil, c.Notify(ctx, "event", nil)
+			})})
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			served := make(chan error, 1)
+			go func() { served <- c.Serve(ctx) }()
+			(&raw{conn: r}).send(t, line)
+			// The write has begun once a byte of it arrives; no more is read.
+			if _, err := r.Read(make([]byte, 1)); err != nil {
+				t.Fatal(err)
+			}
+			cancel()
+			select {
+			case err := <-served:
+				if !errors.Is(err, context.Canceled) {
+					t.Errorf("Serve = %v, want the end of its context", err)
+				}
+			case <-time.After(20 * time.Second):
+				t.Fatal("Serve still waits for a write that nobody reads")
+			}
+		})
+	}
+}
+
+func TestAResponseStillArrivesOnceServeIsToldToEnd(t *testing.T) {
+	t.Parallel()
+	l, r := net.Pipe()
+	t.Cleanup(func() { _ = r.Close() })
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	c := jsonrpc.New(l, l, jsonrpc.Options{Closer: l, Handler: jsonrpc.HandlerFunc(func(context.Context, string, jsontext.Value) (any, error) {
+		cancel()
+		return "bye", nil
+	})})
+	served := make(chan error, 1)
+	go func() { served <- c.Serve(ctx) }()
+	p := &raw{conn: r, r: bufio.NewReader(r)}
+	p.send(t, `{"jsonrpc": "2.0", "id": 1, "method": "shutdown"}`)
+	time.Sleep(50 * time.Millisecond) // The other end reads a little later.
+	if m := p.recv(t); m["result"] != "bye" {
+		t.Errorf("the response = %v, want bye", m)
+	}
+	if err := <-served; !errors.Is(err, context.Canceled) {
+		t.Errorf("Serve = %v, want the end of its context", err)
+	}
+}

@@ -47,9 +47,11 @@ An object is named by `apiVersion`, `kind`, `namespace` (default
 | `api/get` | the object, `subresource`, `after` | the object, or its subresource |
 | `api/list` | `apiVersion`, `kind`, `labelSelector`, `fieldSelector`, `limit`, `continue` | `items`, `resourceVersion`, `continue` |
 | `api/watch` | `apiVersion`, `kind` (both optional), `resourceVersion` | nothing until it ends; changes come as `api/watchEvent` notifications |
-| `api/discover` | | `kinds`: `apiVersion`, `names`, `origin`, `abstract`, `shorthand`, `actions`, `defaultAction`, `lifecycle`, `columns` |
+| `api/discover` | | `kinds`: `apiVersion`, `names`, `origin`, `package` (the Package that brings the kind), `owner` (`plugin`, `compose` or `data`; none for a kernel kind and an Interface), `abstract`, `shorthand`, `actions`, `defaultAction`, `lifecycle`, `columns` |
 | `api/schema` | `apiVersion`, `kind` | the schema of the object of a kernel kind, or of the spec and status of a plugin kind |
 | `api/explain` | `apiVersion`, `kind`, `field` | what there is to know of a kind ([below](#explaining-a-kind)) |
+| `api/filesSchema` | | `schema`, one JSON Schema for each document of the files of the workspace ([below](#the-schema-of-the-files)) |
+| `api/expand` | `entry` | `objects`, what the files of the workspace declare, in full ([below](#expanding-the-files)) |
 | `api/sudoRules` | | `user`, the owner, and `actions`: for every action with `privilege: root` of an object, `target` (`<kind>/<name>`), `action`, `place`, and either `rule`, a rule of sudoers, or `reason`, why there is none; an object that has not been rendered yet has one entry with empty `action` and `place` and a `reason` ([`cli.md`](cli.md#sudoers)) |
 
 Subresources of `api/get`:
@@ -61,6 +63,20 @@ Subresources of `api/get`:
 | `runs` | the Runs whose target is the object, oldest first |
 | `logs` | for a Run, the entries of its log after `after`: `entries` (`seq`, `stream`, `at`, `data`), `next`, and `ended` once the Run is final. A client follows a log by asking again from `next` until `ended`. |
 | `input` | for a Run, its Inputs |
+
+### Expanding the files
+
+`api/expand` reads the files of the workspace as they are now, from `entry` or
+the entry file of the kernel, with the layer files left out, and returns
+`objects`: what they declare, each object as a manifest. The objects of the
+short form have their `apiVersion` and `kind`, and the items of `policies`,
+with those of the files they name, are Policies whose `match.kinds` are written
+`<group>/<Kind>`. The Project comes first, without its shorthand keys, its
+`include` and the policies written out; an item `package: <package>/<name>`
+stays as it is. Defaults are not filled in and templates not resolved: the
+subresource `rendered` shows those. A kind that is ambiguous or not installed
+is an error, as for an apply. The workspace must be trusted, and nothing is
+fetched: a Package from git that is not in the cache is an error.
 
 ### Explaining a kind
 
@@ -85,6 +101,35 @@ fails with `-32019`.
 
 Texts that a Package wrote come as they are; the client marks or cuts them.
 
+### The schema of the files
+
+`api/filesSchema` returns a JSON Schema 2020-12 that a general validator, such
+as that of an editor, reads without knowing up1x. It is a `oneOf` of the short
+form, with the shorthand keys of the installed kinds, and of the manifest of
+each kind that a file of a workspace may declare
+([`workspace.md`](workspace.md)). It describes the documents as they are
+written: a field whose `default` rendering fills in is not required, and a
+`${...}` template may stand for any value inside the spec of a kind from a
+Package, but in a field marked `x-up1x-template: false`. As a template may
+match several branches, a `oneOf` around one is an `anyOf` here. Fields that no
+schema describes are forbidden in writing ([`schema.md`](schema.md)); the
+`x-up1x-*` keywords and the formats `up1x-*` are left out.
+
+The kernel checks more than this schema, such as references, and the items of
+`policies`. The schema refuses some things that the kernel takes:
+
+- a `null` that rendering would drop;
+- a required field that only an Overlay or a layer gives;
+- a missing field with a `default` that only a part of the schema that does not
+  always apply requires, such as one under `then`;
+- a template in a field that an `if` or a `not` looks at, when what then applies
+  does not fit the rest of the object;
+- `metadata` in an object of the short form, when the schema of its kind limits
+  the members of the spec elsewhere than in the `additionalProperties` beside
+  its top-level `properties`: in what it reaches through `$ref` or a branch, or
+  with `propertyNames`, `patternProperties` or `maxProperties`. Such an object
+  is written as a manifest.
+
 `labelSelector` is `key=value` terms joined by commas. `fieldSelector`
 takes `metadata.name`, `metadata.namespace` and `status.phase`, each with
 `=`, `==` or `!=`. A page of `api/list` holds at most `limit` objects and
@@ -102,8 +147,9 @@ list. The watch ends when the connection does.
 | Method | Params | Result |
 | --- | --- | --- |
 | `api/apply` | `objects`, `fieldManager`, `force`, `dryRun`, `saveOnly`, `expect` | the diff of the apply ([`apply.md`](apply.md)), with its `digest` for a dry run or with `expect` |
-| `api/applyWorkspace` | `layer`, `noLayer`, `locked`, `offline`, `confirm`, `force`, `dryRun`, `saveOnly`, `noPrune`, `retryPrune` | the result of applying the workspace files, which the kernel reads itself |
-| `api/updateLock` | `package`, `confirm`, `dryRun`, `saveOnly`, `noSudoCache` | the result of applying the workspace files with the Packages from git resolved again ([`apply.md`](apply.md#updating-the-lock)) |
+| `api/applyWorkspace` | `entry`, `layer`, `noLayer`, `locked`, `offline`, `confirm`, `force`, `dryRun`, `saveOnly`, `noPrune`, `retryPrune`, `noSudoCache` | the result of applying the workspace files, which the kernel reads itself |
+| `api/updateLock` | `entry`, `package`, `confirm`, `dryRun`, `saveOnly`, `noSudoCache` | the result of applying the workspace files with the Packages from git resolved again ([`apply.md`](apply.md#updating-the-lock)) |
+| `api/trust` | `entry`, `offline` | `table`, the install table of what it trusted, `lockChanges` and `warnings` |
 | `api/delete` | `targets`, `dryRun` | the diff, with the Runs that delete |
 | `api/adopt` | `targets`, `fromScope`, `noSudoCache` | `runs`, one Run of the adopt per object, and `skipped`, each `{target, message}` ([`runs.md`](runs.md#adopting)) |
 | `api/run` | `target`, `action`, `inputs`, `dryRun`, `idempotencyKey`, `noSudoCache`, `args`; or `retryOf`, `fromStart`, `noSudoCache` | `run`, and `existing` when the key named a Run already there |
@@ -111,6 +157,11 @@ list. The watch ends when the connection does.
 | `api/cancel` | `run` | the Run |
 | `api/setSecretValue` | `name`, `namespace`, `key`, `value` | `secret` and `key`, never the value |
 | `api/backup` | `path`, `passphrase` | `path`, and `withKey` when the backup holds the key ([`store.md`](store.md#backup-and-restore)) |
+
+`entry` is the path of the entry file to read, relative to the workspace;
+one outside it is refused. Without it, the kernel reads the entry file it was
+started with, which another command may have chosen, so a client always sends
+it.
 
 `api/apply` writes as `fieldManager`, or as the surface of the caller
 when it is empty. `up1x.yaml`, `composition`, `kernel` and `package/<name>` are kept
@@ -155,7 +206,7 @@ Every Run that a write makes is taken up at once. After
 every Run that waits.
 
 Calls that need what the workspace installs, every write but
-`api/answer`, `api/cancel` and `api/setSecretValue`, and `api/discover`, `api/schema`, `api/explain` and `api/sudoRules`, fail
+`api/answer`, `api/cancel` and `api/setSecretValue`, and `api/discover`, `api/schema`, `api/explain`, `api/filesSchema` and `api/sudoRules`, fail
 with `-32020`, reason `WorkspaceNotLoaded`, `retryable: true`, while the
 kernel has nothing installed, except `api/applyWorkspace` and
 `api/updateLock`, which install it.

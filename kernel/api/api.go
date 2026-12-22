@@ -39,6 +39,8 @@ const (
 	MethodDiscover       = "api/discover"
 	MethodSchema         = "api/schema"
 	MethodExplain        = "api/explain"
+	MethodFilesSchema    = "api/filesSchema"
+	MethodExpand         = "api/expand"
 	MethodSetSecretValue = "api/setSecretValue"
 	MethodSudoRules      = "api/sudoRules"
 	MethodBackup         = "api/backup"
@@ -133,6 +135,10 @@ func (s *Server) handle(ctx context.Context, caller Caller, method string, param
 		return call(ctx, params, s.schema)
 	case MethodExplain:
 		return call(ctx, params, s.explain)
+	case MethodFilesSchema:
+		return s.filesSchema()
+	case MethodExpand:
+		return call(ctx, params, s.expand)
 	case MethodSetSecretValue:
 		return callAs(ctx, caller, params, s.setSecretValue)
 	case MethodSudoRules:

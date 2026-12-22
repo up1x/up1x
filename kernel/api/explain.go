@@ -86,9 +86,7 @@ func (s *Server) explain(ctx context.Context, p ExplainParams) (Explanation, err
 	}
 	out.Abstract, out.Shorthand, out.DefaultAction = info.Abstract, info.Shorthand, info.DefaultAction
 	out.Schema = &doc
-	if k.Package != nil {
-		out.Package = k.Package.Name()
-	}
+	out.Package = info.Package
 	if k.Spec == nil {
 		return out, nil
 	}
@@ -135,7 +133,7 @@ func fieldSchema(k *catalog.Kind, path string) (map[string]any, error) {
 		if i == 0 && !whole {
 			continue
 		}
-		if nodes = members(nodes, name); len(nodes) == 0 {
+		if nodes = schema.Members(nodes, name); len(nodes) == 0 {
 			return nil, unknown(i + 1)
 		}
 	}
@@ -147,34 +145,6 @@ func fieldSchema(k *catalog.Kind, path string) (map[string]any, error) {
 		cases[i] = n.Keywords()
 	}
 	return map[string]any{"anyOf": cases}, nil
-}
-
-// members returns the Nodes of the member name of the values that nodes
-// describe. Where no schema that always applies has it, it is looked for in
-// the branches of the schemas and in the elements of arrays.
-func members(nodes []schema.Node, name string) []schema.Node {
-	var out []schema.Node
-	seen := map[string]bool{}
-	add := func(n schema.Node) bool {
-		m := n.Property(name)
-		if !m.Known() || m.Never() {
-			return false
-		}
-		if !seen[m.Pointer()] {
-			seen[m.Pointer()] = true
-			out = append(out, m)
-		}
-		return true
-	}
-	for _, n := range nodes {
-		if add(n) {
-			continue
-		}
-		for _, v := range n.Variants()[1:] {
-			add(v)
-		}
-	}
-	return out
 }
 
 // partSchema returns the schema that describes part, spec or status, of the

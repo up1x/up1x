@@ -30,7 +30,9 @@ type Policy struct {
 	// Name is the name of the Policy, or <package>/<name> for a proposal of
 	// a Package that the root files refer to.
 	Name string
-	Spec kinds.PolicySpec
+	// Metadata is what the Policy writes as its metadata.
+	Metadata object.Meta
+	Spec     kinds.PolicySpec
 	// Package is the Package whose proposal the Policy is, or empty for a
 	// Policy of the root files.
 	Package string
@@ -147,22 +149,22 @@ func (l *loader) project() {
 // manifest adds the Policy of the manifest m, a proposal of the Package pkg
 // when pkg is not empty.
 func (l *loader) manifest(m *manifest.Manifest, pkg string) {
-	name := m.Object.Metadata.Name
-	if pkg != "" {
-		name = pkg + "/" + name
-	}
 	var spec kinds.PolicySpec
 	if err := value.UnmarshalValue(m.Object.Spec, &spec); err != nil {
 		l.errs.Add(m.Position("/spec"), err.Error())
 		return
 	}
-	l.add(name, pkg, spec, m.Position)
+	l.add(m.Object.Metadata, pkg, spec, m.Position)
 }
 
-// add checks the Policy name with spec, a proposal of the Package pkg when
+// add checks the Policy of meta with spec, a proposal of the Package pkg when
 // pkg is not empty, and adds it. at gives the position of a pointer within
 // its manifest.
-func (l *loader) add(name, pkg string, spec kinds.PolicySpec, at func(string) yamlval.Position) {
+func (l *loader) add(meta object.Meta, pkg string, spec kinds.PolicySpec, at func(string) yamlval.Position) {
+	name := meta.Name
+	if pkg != "" {
+		name = pkg + "/" + name
+	}
 	if l.names == nil {
 		l.names = map[string]bool{}
 	}
@@ -171,7 +173,7 @@ func (l *loader) add(name, pkg string, spec kinds.PolicySpec, at func(string) ya
 		return
 	}
 	l.names[name] = true
-	p := &Policy{Name: name, Spec: spec, Package: pkg}
+	p := &Policy{Name: name, Metadata: meta, Spec: spec, Package: pkg}
 	before := len(l.errs)
 	l.check(p, at)
 	if len(l.errs) == before {

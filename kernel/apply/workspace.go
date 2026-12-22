@@ -1,6 +1,7 @@
 package apply
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -10,6 +11,7 @@ import (
 	"maps"
 	"net/http"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -108,6 +110,9 @@ type Layer struct {
 
 // WorkspaceRequest is an apply of the root files of a workspace.
 type WorkspaceRequest struct {
+	// Entry is the entry file to read instead of that of the Workspace,
+	// relative to its Dir; empty reads that one.
+	Entry string
 	// Principal is the origin principal of the apply.
 	Principal principal.Principal
 	// Owner is the owner of the workspace, on whose behalf the built-in
@@ -243,17 +248,21 @@ func (e *NotInstalledError) Error() string { return e.Message }
 func (e *NotInstalledError) Unwrap() error { return e.Cause }
 
 // Installed returns what the store has installed, for a kernel that starts:
-// it loads the files of the workspace as an apply does, without writing
-// anything, and returns what they install only when the digest of their
-// lock is the one the latest stored apply recorded. The Project is the one
-// in the store. Nothing is fetched. Otherwise the error is a
+// it loads the files of the workspace as an apply does, from the entry file
+// that the latest stored apply read, without writing anything, and returns
+// what they install only when the digest of their lock is the one that apply
+// recorded and they make the same traits heavier, which the lock leaves out.
+// The Project is the one in the store. Nothing is fetched. Otherwise the error is a
 // *NotInstalledError.
 func (w *Workspace) Installed(ctx context.Context) (*Installed, error) {
-	var recorded string
+	var recorded, entry string
 	var project *store.Record
 	err := w.Store.Tx(ctx, func(tx *store.Tx) error {
 		var err error
 		if recorded, err = tx.InstalledLock(ctx); err != nil {
+			return err
+		}
+		if entry, err = tx.InstalledEntry(ctx); err != nil {
 			return err
 		}
 		page, err := tx.List(ctx, store.ListOptions{APIVersion: kinds.APIVersion, Kind: kinds.Project})
@@ -274,15 +283,15 @@ func (w *Workspace) Installed(ctx context.Context) (*Installed, error) {
 	changed := func(cause error) error {
 		return &NotInstalledError{Message: "the workspace files changed since the latest apply; run up1x apply", Cause: cause}
 	}
-	found, err := w.Fetch(ctx, FetchRequest{Offline: true})
+	found, err := w.Fetch(ctx, FetchRequest{Entry: entry, Offline: true})
 	if err != nil {
 		return nil, changed(err)
 	}
 	if packages.NotCached(found) {
-		_, err := w.load(ctx, loadOptions{trusted: true, fetched: found})
+		_, err := w.load(ctx, loadOptions{entry: entry, trusted: true, fetched: found})
 		return nil, &NotInstalledError{Message: "a Package from git is no longer in the cache; run up1x apply to fetch it again", Cause: err}
 	}
-	l, err := w.load(ctx, loadOptions{trusted: true, fetched: found})
+	l, err := w.load(ctx, loadOptions{entry: entry, trusted: true, fetched: found})
 	if err != nil {
 		return nil, changed(err)
 	}
@@ -298,6 +307,9 @@ func (w *Workspace) Installed(ctx context.Context) (*Installed, error) {
 	var spec kinds.ProjectSpec
 	if err := value.UnmarshalValue(project.Object.Spec, &spec); err != nil {
 		return nil, fmt.Errorf("read the stored Project: %w", err)
+	}
+	if !reflect.DeepEqual(l.spec.Traits, spec.Traits) {
+		return nil, changed(nil)
 	}
 	p := render.Project{Name: project.Object.Metadata.Name, Timezone: spec.Timezone, Profile: string(spec.ProfileOrDefault())}
 	return &Installed{Catalog: l.cat, Policies: l.set, Packages: l.pkgs, Project: p, PrivilegeCache: spec.PrivilegeCache()}, nil
@@ -319,7 +331,7 @@ func (w *Workspace) Apply(ctx context.Context, req WorkspaceRequest) (*Workspace
 		return nil, err
 	}
 	defer release()
-	l, err := w.load(ctx, loadOptions{trusted: true, offline: req.Offline, update: req.Update, fetched: req.Fetched})
+	l, err := w.load(ctx, loadOptions{entry: req.Entry, trusted: true, offline: req.Offline, update: req.Update, fetched: req.Fetched})
 	if err != nil {
 		return nil, err
 	}
@@ -379,7 +391,8 @@ func (w *Workspace) Apply(ctx context.Context, req WorkspaceRequest) (*Workspace
 // TrustRequest is a trust of the workspace.
 type TrustRequest struct {
 	Principal principal.Principal
-	// Offline and Fetched are those of a WorkspaceRequest.
+	// Entry, Offline and Fetched are those of a WorkspaceRequest.
+	Entry   string
 	Offline bool
 	Fetched map[string]packages.Fetched
 }
@@ -387,6 +400,8 @@ type TrustRequest struct {
 // FetchRequest is a fetch of the Packages that an apply or a trust needs.
 type FetchRequest struct {
 	Principal principal.Principal
+	// Entry is that of the WorkspaceRequest.
+	Entry string
 	// Trust fetches for a trust, which the workspace need not have yet.
 	Trust bool
 	// Offline fetches nothing, and finds what the cache holds.
@@ -403,7 +418,7 @@ func (w *Workspace) Fetch(ctx context.Context, req FetchRequest) (map[string]pac
 	if req.Trust && req.Principal.IsAgent() {
 		return nil, agentCannotTrust()
 	}
-	l, err := w.read(!req.Trust)
+	l, err := w.read(req.Entry, !req.Trust)
 	if err != nil {
 		return nil, err
 	}
@@ -450,7 +465,7 @@ func (w *Workspace) Trust(ctx context.Context, req TrustRequest) (*TrustResult, 
 		return nil, err
 	}
 	defer release()
-	l, err := w.load(ctx, loadOptions{offline: req.Offline, fetched: req.Fetched})
+	l, err := w.load(ctx, loadOptions{entry: req.Entry, offline: req.Offline, fetched: req.Fetched})
 	if err != nil {
 		return nil, err
 	}
@@ -489,13 +504,6 @@ func (w *Workspace) now() time.Time {
 		return w.Now()
 	}
 	return time.Now()
-}
-
-func (w *Workspace) entry() string {
-	if w.Entry == "" {
-		return "up1x.yaml"
-	}
-	return w.Entry
 }
 
 // serialize takes the lease that serializes the applies of the workspace
@@ -549,6 +557,7 @@ func (w *Workspace) serialize(ctx context.Context, holder string) (func(), error
 // loaded is what loading a workspace read and computed.
 type loaded struct {
 	root     *os.Root
+	entry    string
 	files    *workspace.Files
 	spec     kinds.ProjectSpec
 	project  render.Project
@@ -571,6 +580,8 @@ type loaded struct {
 
 // loadOptions say how load takes the Packages.
 type loadOptions struct {
+	// entry is that of the WorkspaceRequest.
+	entry string
 	// trusted refuses a workspace that the user does not trust, before any
 	// Package is fetched.
 	trusted bool
@@ -582,9 +593,10 @@ type loadOptions struct {
 	fetched map[string]packages.Fetched
 }
 
-// read reads the root files of the workspace and its lock file. With trusted,
-// it refuses a workspace that the user does not trust.
-func (w *Workspace) read(trusted bool) (_ *loaded, err error) {
+// read reads the root files of the workspace, from the entry file entry or
+// that of w when empty, and its lock file. With trusted, it refuses a
+// workspace that the user does not trust.
+func (w *Workspace) read(entry string, trusted bool) (_ *loaded, err error) {
 	root, err := os.OpenRoot(w.Dir)
 	if err != nil {
 		return nil, fmt.Errorf("open the workspace: %w", err)
@@ -594,8 +606,8 @@ func (w *Workspace) read(trusted bool) (_ *loaded, err error) {
 			_ = root.Close()
 		}
 	}()
-	l := &loaded{root: root}
-	if l.files, err = workspace.Load(root, w.entry()); err != nil {
+	l := &loaded{root: root, entry: cmp.Or(entry, w.Entry, "up1x.yaml")}
+	if l.files, err = workspace.Load(root, l.entry); err != nil {
 		return nil, problems(err)
 	}
 	if err := w.readLock(l); err != nil {
@@ -613,7 +625,7 @@ func (w *Workspace) read(trusted bool) (_ *loaded, err error) {
 // installs the Packages into a catalog, loads the Policies and computes the
 // lock. Problems in the files are an *Error with ProblemDetails.
 func (w *Workspace) load(ctx context.Context, opts loadOptions) (_ *loaded, err error) {
-	l, err := w.read(opts.trusted)
+	l, err := w.read(opts.entry, opts.trusted)
 	if err != nil {
 		return nil, err
 	}
@@ -765,6 +777,9 @@ func (w *Workspace) applyTx(ctx context.Context, tx *store.Tx, l *loaded, req Wo
 		return err
 	}
 	if err := tx.SetInstalledLock(ctx, l.lockDigest); err != nil {
+		return err
+	}
+	if err := tx.SetInstalledEntry(ctx, l.entry); err != nil {
 		return err
 	}
 	// What is installed changed, so every object renders against it, also

@@ -34,8 +34,8 @@ a symbolic link is followed and the file it leads to is checked.
 
 ## The folder `.up1x`
 
-The folder `.up1x` at the root of a workspace holds only pointers to the
-store. up1x creates it with mode `0700` and writes in it a `.gitignore`
+The folder `.up1x` at the root of a workspace holds pointers to the store
+and a cache. up1x creates it with mode `0700` and writes in it a `.gitignore`
 whose only line is `*`, again whenever that file is missing, so git
 ignores the folder without any change to the `.gitignore` of the user. A
 folder `.up1x` that is not a folder, a symbolic link, belongs to another
@@ -45,6 +45,7 @@ user, or is open to other users, is refused.
 | --- | --- |
 | `workspace-id` | The id of the workspace: a version 7 UUID, on one line. |
 | `store-path` | The absolute path of the store folder, on one line. |
+| `schema.json` | The JSON Schema of the files of the workspace, for editors, once `up1x schema sync` wrote it ([`cli.md`](cli.md#completion-in-editors)). It may be removed at any time. |
 
 The store, the backup of its key, the socket of the kernel and its lock
 file are never in this folder, so `git clean -fdx` and folders synced by

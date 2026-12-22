@@ -19,7 +19,7 @@ func cmdLock(ctx context.Context, s *session, f *flags) error {
 	if len(f.args) < 1 || len(f.args) > 2 || f.args[0] != "update" {
 		return usage("usage: up1x lock update [<package>] [--dry-run] [--save-only] [--no-sudo-cache]")
 	}
-	p := api.UpdateLockParams{SaveOnly: f.saveOnly, NoSudoCache: f.noSudoCache}
+	p := api.UpdateLockParams{Entry: s.entry.Name, SaveOnly: f.saveOnly, NoSudoCache: f.noSudoCache}
 	if len(f.args) == 2 {
 		p.Package = f.args[1]
 	}
@@ -157,7 +157,8 @@ func printTable(s *session, t *apply.InstallTable) {
 	}
 }
 
-// tableLine returns what writes a line of the install table. Nothing in a line
+// tableLine returns what writes a line of the install table, or of another text
+// that holds what a Package wrote. Nothing in a line
 // controls the terminal, since the text of a Package could otherwise hide what
 // the user is about to confirm.
 func tableLine(s *session) func(format string, args ...any) {

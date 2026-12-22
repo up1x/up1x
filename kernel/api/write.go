@@ -74,6 +74,8 @@ func (s *Server) apply(ctx context.Context, c Caller, p ApplyParams) (*apply.Res
 // ApplyWorkspaceParams are the params of api/applyWorkspace. The kernel
 // reads the workspace files itself; a client never sends them.
 type ApplyWorkspaceParams struct {
+	// Entry is that of ExpandParams.
+	Entry string `json:"entry,omitzero"`
 	// Layer, when set, makes it the active layer; NoLayer leaves none.
 	Layer   string `json:"layer,omitzero"`
 	NoLayer bool   `json:"noLayer,omitzero"`
@@ -97,14 +99,14 @@ func (s *Server) applyWorkspace(ctx context.Context, c Caller, p ApplyWorkspaceP
 		return nil, invalid("layer and noLayer cannot both be set")
 	}
 	req := apply.WorkspaceRequest{
-		Principal: c.Principal, Owner: principal.User(s.Owner), Surface: c.Surface,
+		Entry: p.Entry, Principal: c.Principal, Owner: principal.User(s.Owner), Surface: c.Surface,
 		Locked: p.Locked, Offline: p.Offline, Confirm: p.Confirm, Force: p.Force, DryRun: p.DryRun,
 		SaveOnly: p.SaveOnly, NoPrune: p.NoPrune, RetryPrune: p.RetryPrune, NoSudoCache: p.NoSudoCache,
 	}
 	if p.Layer != "" || p.NoLayer {
 		req.Layer = &apply.Layer{Name: p.Layer}
 	}
-	return fetchFirst(ctx, s, apply.FetchRequest{Principal: c.Principal, Offline: p.Offline}, func(found map[string]packages.Fetched) (*apply.WorkspaceResult, error) {
+	return fetchFirst(ctx, s, apply.FetchRequest{Entry: p.Entry, Principal: c.Principal, Offline: p.Offline}, func(found map[string]packages.Fetched) (*apply.WorkspaceResult, error) {
 		req.Fetched = found
 		return s.applyFetched(ctx, req)
 	})
@@ -112,6 +114,8 @@ func (s *Server) applyWorkspace(ctx context.Context, c Caller, p ApplyWorkspaceP
 
 // UpdateLockParams are the params of api/updateLock.
 type UpdateLockParams struct {
+	// Entry is that of ExpandParams.
+	Entry string `json:"entry,omitzero"`
 	// Package is the name of the one Package to update; empty is all.
 	Package string `json:"package,omitzero"`
 	// Confirm, DryRun, SaveOnly and NoSudoCache are those of
@@ -125,10 +129,10 @@ type UpdateLockParams struct {
 // updateLock applies the workspace with its Packages from git resolved again.
 func (s *Server) updateLock(ctx context.Context, c Caller, p UpdateLockParams) (*apply.WorkspaceResult, error) {
 	req := apply.WorkspaceRequest{
-		Principal: c.Principal, Owner: principal.User(s.Owner), Surface: c.Surface, Update: &apply.Update{Package: p.Package},
+		Entry: p.Entry, Principal: c.Principal, Owner: principal.User(s.Owner), Surface: c.Surface, Update: &apply.Update{Package: p.Package},
 		Confirm: p.Confirm, DryRun: p.DryRun, SaveOnly: p.SaveOnly, NoSudoCache: p.NoSudoCache,
 	}
-	return fetchFirst(ctx, s, apply.FetchRequest{Principal: c.Principal, Update: req.Update}, func(found map[string]packages.Fetched) (*apply.WorkspaceResult, error) {
+	return fetchFirst(ctx, s, apply.FetchRequest{Entry: p.Entry, Principal: c.Principal, Update: req.Update}, func(found map[string]packages.Fetched) (*apply.WorkspaceResult, error) {
 		req.Fetched = found
 		return s.applyFetched(ctx, req)
 	})
@@ -179,6 +183,8 @@ func (s *Server) applyFetched(ctx context.Context, req apply.WorkspaceRequest) (
 
 // TrustParams are the params of api/trust.
 type TrustParams struct {
+	// Entry is that of ExpandParams.
+	Entry string `json:"entry,omitzero"`
 	// Offline fetches no Package: what the cache lacks is an error.
 	Offline bool `json:"offline,omitzero"`
 }
@@ -187,8 +193,8 @@ type TrustParams struct {
 // configuration of the user that the user trusts what the files install.
 // It shows the install table of what it trusted. An agent cannot trust.
 func (s *Server) trust(ctx context.Context, c Caller, p TrustParams) (*apply.TrustResult, error) {
-	return fetchFirst(ctx, s, apply.FetchRequest{Principal: c.Principal, Trust: true, Offline: p.Offline}, func(found map[string]packages.Fetched) (*apply.TrustResult, error) {
-		return s.Workspace.Trust(ctx, apply.TrustRequest{Principal: c.Principal, Fetched: found})
+	return fetchFirst(ctx, s, apply.FetchRequest{Entry: p.Entry, Principal: c.Principal, Trust: true, Offline: p.Offline}, func(found map[string]packages.Fetched) (*apply.TrustResult, error) {
+		return s.Workspace.Trust(ctx, apply.TrustRequest{Entry: p.Entry, Principal: c.Principal, Fetched: found})
 	})
 }
 

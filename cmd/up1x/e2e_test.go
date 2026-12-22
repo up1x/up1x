@@ -561,7 +561,7 @@ func TestASecretValueIsSetButNeverShown(t *testing.T) {
 	if r.code != 0 || !strings.Contains(r.stdout, "secret/x key value set") {
 		t.Fatalf("secret set x = %d %q %q", r.code, r.stdout, r.stderr)
 	}
-	for _, args := range [][]string{{"get", "secret/x"}, {"get", "secret/x", "-o", "json"}, {"get", "secret/x", "-o", "yaml"}} {
+	for _, args := range [][]string{{"get", "secret/x"}, {"get", "secret/x", "-o", "json"}, {"get", "secret/x", "-o", "yaml"}, {"get", "secret/x", "--rendered"}} {
 		if out := w.must(args...).stdout; strings.Contains(out, plain) {
 			t.Errorf("up1x %s prints the value: %s", strings.Join(args, " "), out)
 		}

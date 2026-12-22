@@ -79,7 +79,7 @@ func (i *InstallService) Do(ctx context.Context) error {
 	}
 	wctx, cancel := context.WithTimeout(ctx, StartTimeout)
 	defer cancel()
-	c, err := serviceKernel(wctx, loc, svc)
+	c, err := serviceKernel(wctx, loc, svc, nil)
 	if err != nil {
 		return err
 	}

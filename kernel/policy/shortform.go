@@ -90,7 +90,7 @@ func (l *loader) item(item map[string]any, at func(string) yamlval.Position) {
 		l.errs.Add(at(""), err.Error())
 		return
 	}
-	l.add(name, "", spec, func(string) yamlval.Position { return at("") })
+	l.add(obj.Metadata, "", spec, func(string) yamlval.Position { return at("") })
 }
 
 // expand returns the name and the full form of an item that writes
@@ -284,6 +284,10 @@ func stringOrList(v any) ([]string, bool) {
 
 // qualify reads each name without a prefix as a group.
 func qualify(names []string) []string {
+	if names == nil {
+		// Written in full, the Policy has the same digest.
+		return nil
+	}
 	out := make([]string, len(names))
 	for i, n := range names {
 		if !strings.Contains(n, ":") {

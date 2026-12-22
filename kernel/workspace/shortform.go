@@ -20,6 +20,12 @@ const formatVersion = 1
 // project, besides its name.
 var projectFields = []string{"description", "repository", "homepage", "license", "authors", "timezone", "profile", "privilege"}
 
+// IsProjectField reports whether the short form writes the field k of the
+// spec of a Project under project, rather than at its root.
+func IsProjectField(k string) bool {
+	return slices.Contains(projectFields, k)
+}
+
 // rootFields are the fields of a Project that the short form writes at its
 // root.
 var rootFields = []string{"groups", "packages", "include", "policies", "traits"}

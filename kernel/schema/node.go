@@ -183,6 +183,34 @@ func (n Node) Variants() []Node {
 	return out
 }
 
+// Members returns the Nodes of the member name of the values that nodes
+// describe. Where no schema that always applies has it, it is looked for in
+// the branches of the schemas and in the elements of arrays.
+func Members(nodes []Node, name string) []Node {
+	var out []Node
+	seen := map[string]bool{}
+	add := func(n Node) bool {
+		m := n.Property(name)
+		if !m.Known() || m.Never() {
+			return false
+		}
+		if !seen[m.Pointer()] {
+			seen[m.Pointer()] = true
+			out = append(out, m)
+		}
+		return true
+	}
+	for _, n := range nodes {
+		if add(n) {
+			continue
+		}
+		for _, v := range n.Variants()[1:] {
+			add(v)
+		}
+	}
+	return out
+}
+
 // Flag reports whether a schema of the Node sets the keyword k to true, as
 // the x-up1x-* flags are set.
 func (n Node) Flag(k string) bool {

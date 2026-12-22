@@ -169,7 +169,7 @@ func Run(ctx context.Context, env *Env) int {
 
 func run(ctx context.Context, env *Env) error {
 	if len(env.Args) == 0 {
-		return usage("usage: up1x <command> [flags]; commands: apply, get, delete, adopt, run, logs, approve, cancel, trust, lock, package, secret, store, workspace, kernel, doctor, mcp")
+		return usage("usage: up1x <command> [flags]; commands: apply, get, expand, explain, api-resources, schema, delete, adopt, run, logs, approve, cancel, trust, lock, package, secret, store, workspace, kernel, doctor, mcp")
 	}
 	cmd, args := env.Args[0], env.Args[1:]
 	if cmd == "kernel" {
@@ -188,6 +188,7 @@ func run(ctx context.Context, env *Env) error {
 		"apply": cmdApply, "get": cmdGet, "delete": cmdDelete, "adopt": cmdAdopt, "run": cmdRun, "logs": cmdLogs,
 		"approve": cmdApprove, "cancel": cmdCancel, "trust": cmdTrust, "lock": cmdLock, "doctor": cmdDoctor,
 		"secret": cmdSecret, "mcp": cmdMCP, "store": cmdStore,
+		"expand": cmdExpand, "explain": cmdExplain, "api-resources": cmdAPIResources, "schema": cmdSchema,
 	}
 	fn, ok := commands[cmd]
 	if !ok {
@@ -309,8 +310,19 @@ func (s *session) connect(ctx context.Context) (*daemon.Client, error) {
 			return s.client, nil
 		}
 	}
+	c, err := s.dial(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	s.client = c
+	return c, nil
+}
+
+// dial makes a connection to the kernel, on which handler gets what the kernel
+// sends, and says hello.
+func (s *session) dial(ctx context.Context, handler jsonrpc.Handler) (*daemon.Client, error) {
 	c, err := daemon.Connect(ctx, s.loc, daemon.ConnectOptions{
-		Version: s.env.Version, Program: s.env.Program, Entry: s.entry.Name, Allow: s.cfg.EnvAllow,
+		Version: s.env.Version, Program: s.env.Program, Entry: s.entry.Name, Allow: s.cfg.EnvAllow, Handler: handler,
 	})
 	if err != nil {
 		return nil, err
@@ -324,7 +336,6 @@ func (s *session) connect(ctx context.Context) (*daemon.Client, error) {
 		_ = c.Close()
 		return nil, err
 	}
-	s.client = c
 	return c, nil
 }
 

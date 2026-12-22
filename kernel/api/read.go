@@ -363,9 +363,14 @@ type KindInfo struct {
 	APIVersion string      `json:"apiVersion"`
 	Names      kinds.Names `json:"names"`
 	Origin     string      `json:"origin"`
-	Abstract   bool        `json:"abstract,omitzero"`
-	Shorthand  string      `json:"shorthand,omitzero"`
-	Actions    []string    `json:"actions,omitzero"`
+	// Package is the name of the Package that brings the kind.
+	Package string `json:"package,omitzero"`
+	// Owner is who runs the actions of a kind from a Package: plugin,
+	// compose or data. It is empty for an Interface, which is Abstract.
+	Owner     string   `json:"owner,omitzero"`
+	Abstract  bool     `json:"abstract,omitzero"`
+	Shorthand string   `json:"shorthand,omitzero"`
+	Actions   []string `json:"actions,omitzero"`
 	// DefaultAction is the action of up1x run without one.
 	DefaultAction string `json:"defaultAction,omitzero"`
 	// Lifecycle names the actions that converge, delete and adopt an object.
@@ -388,7 +393,18 @@ func (s *Server) discover() (Discovery, error) {
 
 func kindInfo(k *catalog.Kind) KindInfo {
 	info := KindInfo{APIVersion: k.APIVersion(), Names: k.Names, Origin: string(k.Origin), Abstract: k.Abstract(), Shorthand: k.Shorthand}
+	if k.Package != nil {
+		info.Package = k.Package.Name()
+	}
 	if k.Spec != nil {
+		switch o := k.Spec.Owner; {
+		case o.Plugin != "":
+			info.Owner = "plugin"
+		case o.Compose:
+			info.Owner = "compose"
+		case o.Data:
+			info.Owner = "data"
+		}
 		for _, a := range k.Spec.Actions {
 			info.Actions = append(info.Actions, a.Name)
 		}
@@ -444,6 +460,40 @@ func (s *Server) schema(_ context.Context, p SchemaParams) (Schema, error) {
 		}
 	}
 	return out, nil
+}
+
+// FilesSchema is the result of api/filesSchema.
+type FilesSchema struct {
+	// Schema is the JSON Schema of the documents of the files of the
+	// workspace, for editors.
+	Schema map[string]any `json:"schema"`
+}
+
+func (s *Server) filesSchema() (FilesSchema, error) {
+	in, err := s.installed()
+	if err != nil {
+		return FilesSchema{}, err
+	}
+	doc, err := in.Catalog.FilesSchema()
+	return FilesSchema{Schema: doc}, err
+}
+
+// ExpandParams are the params of api/expand.
+type ExpandParams struct {
+	// Entry is the path of the entry file, relative to the workspace; empty
+	// is the one the kernel was started with.
+	Entry string `json:"entry,omitzero"`
+}
+
+// Expansion is the result of api/expand: the objects that the files of the
+// workspace declare, in full.
+type Expansion struct {
+	Objects []object.Object `json:"objects"`
+}
+
+func (s *Server) expand(ctx context.Context, p ExpandParams) (Expansion, error) {
+	objs, err := s.Workspace.Expand(ctx, p.Entry)
+	return Expansion{Objects: objs}, err
 }
 
 func listAll(ctx context.Context, tx *store.Tx, opts store.ListOptions) ([]store.Record, error) {
