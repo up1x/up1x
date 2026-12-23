@@ -49,6 +49,8 @@ var sdkPayloads = map[string]reflect.Type{
 	"object-validate.params":       reflect.TypeFor[validateParams](),
 	"object-validate.result":       reflect.TypeFor[validateResult](),
 	"source-start.params":          reflect.TypeFor[sourceStartParams](),
+	"source-start.result":          reflect.TypeFor[sourceStartResult](),
+	"source-request.params":        reflect.TypeFor[sourceRequestParams](),
 	"source-stop.params":           reflect.TypeFor[sourceStopParams](),
 	"run-checkpoint.params":        reflect.TypeFor[checkpointParams](),
 	"object-list.params":           reflect.TypeFor[objectListParams](),

@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"strconv"
 	"strings"
 	"time"
@@ -151,6 +152,9 @@ var commandFlags = map[string]flagSpec{
 	}},
 	"serve token": {values: map[string]func(*flags, string) error{"expires": func(f *flags, v string) error {
 		d, err := ageOf(v)
+		if errors.Is(err, errTooLong) {
+			return usage("--expires %s: %v", v, err)
+		}
 		if err != nil || d <= 0 {
 			return usage("--expires takes a duration such as 90d or 720h, not %q", v)
 		}

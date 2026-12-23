@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -62,6 +63,10 @@ type Options struct {
 
 	// Now returns the current time. Nil means time.Now.
 	Now func() time.Time
+
+	// MaxEventBytes is how many bytes the events of the event log take at
+	// most. Zero means MaxEventBytes.
+	MaxEventBytes int64
 }
 
 // Store is an open store. It is safe for concurrent use.
@@ -74,6 +79,8 @@ type Store struct {
 	now       func() time.Time
 	closed    atomic.Bool
 
+	maxEventBytes int64
+
 	mu      sync.Mutex
 	changed chan struct{} // closed and replaced after each change
 }
@@ -83,7 +90,7 @@ type Store struct {
 // whose schema is newer than this binary knows is not opened; the error is a
 // *SchemaVersionError.
 func Open(ctx context.Context, path string, opts Options) (_ *Store, err error) {
-	s := &Store{path: path, now: opts.Now, changed: make(chan struct{})}
+	s := &Store{path: path, now: opts.Now, changed: make(chan struct{}), maxEventBytes: cmp.Or(opts.MaxEventBytes, MaxEventBytes)}
 	if s.now == nil {
 		s.now = time.Now
 	}
@@ -248,11 +255,13 @@ type Tx struct {
 	// workspace is the real path of the workspace as the store has it
 	// when the transaction begins.
 	workspace string
-	changed   bool
-	run       string // the Run the writes are made for, if any
-	firstRV   int64  // the resource version of the first change of t
-	written   []object.Key
-	wrote     map[object.Key]struct{} // the keys of written
+	// maxEventBytes is Options.MaxEventBytes.
+	maxEventBytes int64
+	changed       bool
+	run           string // the Run the writes are made for, if any
+	firstRV       int64  // the resource version of the first change of t
+	written       []object.Key
+	wrote         map[object.Key]struct{} // the keys of written
 }
 
 // MadeBy records that the writes of t, before and after the call, are made
@@ -273,7 +282,7 @@ func (s *Store) Tx(ctx context.Context, fn func(*Tx) error) (err error) {
 	if err != nil {
 		return fmt.Errorf("begin store transaction: %w", err)
 	}
-	t := &Tx{tx: sqlTx, now: s.now(), scope: s.id, workspace: s.Workspace()}
+	t := &Tx{tx: sqlTx, now: s.now(), scope: s.id, workspace: s.Workspace(), maxEventBytes: s.maxEventBytes}
 	committed := false
 	defer func() {
 		if !committed {

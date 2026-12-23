@@ -154,6 +154,10 @@ func (res *Result) Write(rec *store.Record, now time.Time) error {
 	for _, d := range res.DependsOn {
 		rec.DependsOn = append(rec.DependsOn, d.Key())
 	}
+	rec.Calls = nil
+	for _, d := range res.Called {
+		rec.Calls = append(rec.Calls, d.Key())
+	}
 	if res.Status != nil {
 		rec.Object.Status = res.Status.Apply(rec.Object.Status, now)
 	}

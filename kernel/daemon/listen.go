@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
 	"strings"
@@ -21,6 +22,7 @@ import (
 	"github.com/up1x/up1x/kernel/ids"
 	"github.com/up1x/up1x/kernel/jsonrpc"
 	"github.com/up1x/up1x/kernel/principal"
+	"github.com/up1x/up1x/kernel/run"
 	"github.com/up1x/up1x/kernel/store"
 	"github.com/up1x/up1x/kernel/userconfig"
 	"github.com/up1x/up1x/kernel/value"
@@ -39,6 +41,9 @@ const (
 	// take to arrive, the TLS handshake included.
 	maxHeader  = 16 << 10
 	headerTime = 10 * time.Second
+	// answerTime bounds a request with its body and its answer. A webhook gives
+	// its body a time of its own, and then as long to be taken.
+	answerTime = 3 * headerTime
 
 	// DefaultTokenAge is how long a token lasts unless it is told otherwise.
 	DefaultTokenAge = 90 * 24 * time.Hour
@@ -185,14 +190,8 @@ func (r *remotes) cut(id string) {
 
 // serveNetwork answers what comes in on ln until ctx ends.
 func (k *Kernel) serveNetwork(ctx context.Context, ln net.Listener) {
-	srv := &http.Server{
-		Handler:           k.network(ctx),
-		ReadHeaderTimeout: headerTime, IdleTimeout: time.Minute, MaxHeaderBytes: maxHeader,
-		ErrorLog: slog.NewLogLogger(k.opts.Logger.Handler(), slog.LevelDebug),
-	}
-	srv.Protocols = new(http.Protocols)
-	// An upgrade needs a connection of its own.
-	srv.Protocols.SetHTTP1(true)
+	srv := httpServer(k.network(ctx), headerTime, answerTime)
+	srv.ErrorLog = slog.NewLogLogger(k.opts.Logger.Handler(), slog.LevelDebug)
 	closed := make(chan struct{})
 	stop := context.AfterFunc(ctx, func() {
 		defer close(closed)
@@ -213,11 +212,23 @@ func (k *Kernel) serveNetwork(ctx context.Context, ln net.Listener) {
 	k.remotes.open.Wait()
 }
 
+// httpServer returns the server of h, to which a request has to arrive within
+// read, its body included unless h gives that another time, and which has to have
+// sent its answer within answer. A connection that h takes over sets its own.
+func httpServer(h http.Handler, read, answer time.Duration) *http.Server {
+	srv := &http.Server{Handler: h, ReadTimeout: read, WriteTimeout: answer, IdleTimeout: time.Minute, MaxHeaderBytes: maxHeader}
+	srv.Protocols = new(http.Protocols)
+	// An upgrade needs a connection of its own.
+	srv.Protocols.SetHTTP1(true)
+	return srv
+}
+
 // network returns what answers the requests over the network, whose
 // connections end with ctx.
 func (k *Kernel) network(ctx context.Context) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc(RPCPath, func(w http.ResponseWriter, r *http.Request) { k.upgrade(ctx, w, r) })
+	mux.HandleFunc(run.HooksPath, func(w http.ResponseWriter, r *http.Request) { k.invoker.ServeWebhook(ctx, w, r) })
 	return mux
 }
 
@@ -363,14 +374,18 @@ func (k *Kernel) createToken(ctx context.Context, p CreateTokenParams, by store.
 			return nil, invalidParams("a token lasts a duration such as 720h, not %q", p.Expires)
 		}
 	}
+	now := time.Now()
+	expires := now.Add(age)
+	if last := time.Unix(0, math.MaxInt64); expires.After(last) {
+		return nil, invalidParams("a token lasts until the year %d at most; ask for less than %s", last.UTC().Year(), p.Expires)
+	}
 	raw := make([]byte, 32)
 	if _, err := rand.Read(raw); err != nil {
 		return nil, fmt.Errorf("make a token: %w", err)
 	}
 	token := tokenPrefix + base64.RawURLEncoding.EncodeToString(raw)
 	hash := sha256.Sum256([]byte(token))
-	now := time.Now()
-	t := store.Token{ID: ids.New(), Principal: who.String(), Created: now, Expires: now.Add(age)}
+	t := store.Token{ID: ids.New(), Principal: who.String(), Created: now, Expires: expires}
 	if err := k.store.CreateToken(ctx, t, hash[:], by); err != nil {
 		return nil, err
 	}

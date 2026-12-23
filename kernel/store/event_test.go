@@ -2,7 +2,11 @@ package store_test
 
 import (
 	"context"
+	"database/sql"
 	"errors"
+	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -46,6 +50,26 @@ func TestAnEventWithTheSameSourceAndIDIsLoggedOnce(t *testing.T) {
 	}
 	if got := eventNames(events); len(got) != 2 || got[0] != "cron/a" || got[1] != "file/a" {
 		t.Errorf("log = %v, want cron/a and file/a", got)
+	}
+}
+
+func TestAnEventSentAgainTakesNoPlaceInTheLog(t *testing.T) {
+	t.Parallel()
+	s := newStore(t, newClock())
+	appendEvent(t, s, "a", "1")
+	first, err := s.LastEvent(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 5 {
+		if appendEvent(t, s, "a", "1") {
+			t.Fatal("the same event is logged again")
+		}
+	}
+	appendEvent(t, s, "b", "1")
+	// The log keeps the events of the latest numbers.
+	if last, err := s.LastEvent(t.Context()); err != nil || last != first+1 {
+		t.Errorf("number of the next event = %d (%v), want %d", last, err, first+1)
 	}
 }
 
@@ -105,4 +129,97 @@ func TestWaitingForEventsWakesAtTheNextOne(t *testing.T) {
 	if events := <-got; len(events) != 1 {
 		t.Fatalf("WaitEvents = %v, want cron/1", eventNames(events))
 	}
+}
+
+func TestReadingEventsStopsBeforeTheyFillAMessage(t *testing.T) {
+	t.Parallel()
+	s := newStore(t, newClock())
+	large := []byte(`"` + strings.Repeat("a", 5<<20) + `"`)
+	if err := s.Tx(t.Context(), func(tx *store.Tx) error {
+		for _, id := range []string{"a", "b", "c"} {
+			if _, err := tx.AppendEvent(t.Context(), "hook", id, 0, large); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var after int64
+	for _, id := range []string{"a", "b", "c"} {
+		events, lost, err := s.EventsAfter(t.Context(), after, "", 10)
+		if err != nil || lost || len(events) != 1 || events[0].ID != id {
+			t.Fatalf("events after %d = %v, %v, %v, want %s alone", after, eventNames(events), lost, err, id)
+		}
+		after = events[0].Seq
+	}
+}
+
+func TestTheLogDropsTheOldestEventsBeyondItsBytes(t *testing.T) {
+	t.Parallel()
+	c := newClock()
+	path := filepath.Join(t.TempDir(), "state.db")
+	open := func(limit int64) *store.Store {
+		t.Helper()
+		s, err := store.Open(t.Context(), path, store.Options{Workspace: "/srv/shop", Now: c.Now, MaxEventBytes: limit})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	add := func(s *store.Store, id string, size int) {
+		t.Helper()
+		if err := s.Tx(t.Context(), func(tx *store.Tx) error {
+			_, err := tx.AppendEvent(t.Context(), "hook", id, 0, []byte(strings.Repeat("1", size)))
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := func(s *store.Store, lost bool, want ...string) {
+		t.Helper()
+		events, gotLost, err := s.EventsAfter(t.Context(), 0, "", 100)
+		if got := eventNames(events); err != nil || gotLost != lost || !slices.Equal(got, want) {
+			t.Fatalf("events = %v, lost %v (%v), want %v, lost %v", got, gotLost, err, want, lost)
+		}
+	}
+	s := open(1000)
+	for _, id := range []string{"a", "b", "c"} {
+		add(s, id, 300)
+	}
+	want(s, false, "hook/a", "hook/b", "hook/c")
+	add(s, "c", 300) // it is there
+	add(s, "d", 100)
+	want(s, false, "hook/a", "hook/b", "hook/c", "hook/d")
+	add(s, "e", 700) // more than one has to go
+	want(s, true, "hook/d", "hook/e")
+	// What is dropped for its age counts no more.
+	c.Advance(store.EventAge + time.Second)
+	add(s, "f", 900)
+	add(s, "g", 100)
+	want(s, true, "hook/f", "hook/g")
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// A store of the version before knows what its log holds.
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		`DROP TABLE webhooks`, `DELETE FROM counters WHERE name = 'eventsBytes'`,
+		`UPDATE meta SET value = CAST(value AS INTEGER) - 1 WHERE key = 'schemaVersion'`,
+	} {
+		if _, err := db.ExecContext(t.Context(), q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s = open(1000)
+	defer func() { _ = s.Close() }()
+	add(s, "h", 1)
+	want(s, true, "hook/g", "hook/h")
 }

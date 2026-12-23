@@ -88,7 +88,7 @@ func (iv *Invoker) KeepControllers(ctx context.Context, every time.Duration, log
 // syncControllers starts the reconciles of the objects of the controllers
 // that changed or are due, and forgets those that are gone.
 func (iv *Invoker) syncControllers(ctx context.Context, cs *controllers, log *slog.Logger) error {
-	wanted, err := iv.wantedObjects(ctx, ControllerPlugin)
+	wanted, _, err := iv.wantedObjects(ctx, ControllerPlugin)
 	if err != nil {
 		return err
 	}

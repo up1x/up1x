@@ -42,7 +42,7 @@ type Target struct {
 func (t *Target) Name() string { return describe(t.Object) }
 
 // Rule finds what is likely wrong in an object of a kind that the kernel
-// itself knows nothing of.
+// itself knows nothing of, or in a Role that names one.
 type Rule func(t *Target) []Finding
 
 // Limits of the data kinds: how many objects one may have, and how large the

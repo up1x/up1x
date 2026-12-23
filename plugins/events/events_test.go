@@ -89,7 +89,7 @@ func start(t *testing.T, k kernel, o sdk.Object) (stop func()) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- run(ctx, k, o) }()
+	go func() { done <- run(ctx, k, false, o) }()
 	var once sync.Once
 	stop = func() {
 		once.Do(func() {
@@ -367,9 +367,8 @@ func TestTypesUp1xDoesNotRunAreRefusedWithTheirReason(t *testing.T) {
 		if !ok {
 			s = map[string]any{"type": spec}
 		}
-		problems, err := validate(t.Context(), sourceObject(s, ""), nil)
-		if err != nil || len(problems) == 0 || !strings.Contains(problems[0].Message, want) {
-			t.Errorf("validate %s = %v, %v, want a problem saying %q", spec, problems, err, want)
+		if problems := check(s, false); len(problems) == 0 || !strings.Contains(problems[0].Message, want) {
+			t.Errorf("check %s = %v, want a problem saying %q", spec, problems, want)
 		}
 	}
 	for _, s := range []map[string]any{
@@ -377,8 +376,8 @@ func TestTypesUp1xDoesNotRunAreRefusedWithTheirReason(t *testing.T) {
 		{"type": "file", "path": "/etc/hosts"},
 		{"type": "poll", "url": "https://example.com/x", "interval": "5m"},
 	} {
-		if problems, _ := validate(t.Context(), sourceObject(s, ""), nil); len(problems) > 0 {
-			t.Errorf("validate %v = %v, want none", s, problems)
+		if problems := check(s, false); len(problems) > 0 {
+			t.Errorf("check %v = %v, want none", s, problems)
 		}
 	}
 }

@@ -646,7 +646,7 @@ func seen(rec store.Record) any {
 func (a *Applier) order(ctx context.Context, r *Renderer, items []item, all []int, bad *invalidObjects) ([]int, error) {
 	var idx []int
 	var refs []render.ObjectRef
-	var deps [][]render.ObjectRef
+	var deps, calls [][]render.ObjectRef
 	for _, i := range all {
 		p, err := r.Prepare(ctx, items[i].rec)
 		if bad.add(items[i].cur, err) {
@@ -662,8 +662,9 @@ func (a *Applier) order(ctx context.Context, r *Renderer, items []item, all []in
 		idx = append(idx, i)
 		refs = append(refs, refOf(items[i].rec.Object))
 		deps = append(deps, on)
+		calls = append(calls, refsOf(items[i].rec.Calls))
 	}
-	o, err := render.Order(refs, deps)
+	o, err := orderCalls(refs, deps, calls)
 	if err != nil {
 		return nil, invalid("%v", err)
 	}
@@ -691,11 +692,12 @@ func (a *Applier) rerender(ctx context.Context, tx *store.Tx, r *Renderer, rs *r
 	keys := slices.SortedFunc(maps.Keys(affected), compareKeys)
 	refs := make([]render.ObjectRef, len(keys))
 	deps := make([][]render.ObjectRef, len(keys))
+	calls := make([][]render.ObjectRef, len(keys))
 	for i, k := range keys {
 		rec := affected[k]
-		refs[i], deps[i] = refOf(rec.Object), refsOf(rec.DependsOn)
+		refs[i], deps[i], calls[i] = refOf(rec.Object), refsOf(rec.DependsOn), refsOf(rec.Calls)
 	}
-	o, err := render.Order(refs, deps)
+	o, err := orderCalls(refs, deps, calls)
 	if err != nil {
 		return nil, invalid("%v", err)
 	}
@@ -737,6 +739,23 @@ func (a *Applier) rerender(ctx context.Context, tx *store.Tx, r *Renderer, rs *r
 		}
 	}
 	return changes, nil
+}
+
+// orderCalls is render.Order that also puts objs[i] after the objects calls[i]
+// that it only calls, unless that makes a cycle: those may refer to it.
+//
+// shortcut: in a cycle the traits stored for what calls may be those of before;
+// render such an object once more when more than another orchestrator reads them.
+func orderCalls(objs []render.ObjectRef, deps, calls [][]render.ObjectRef) ([]int, error) {
+	all := make([][]render.ObjectRef, len(objs))
+	for i := range objs {
+		all[i] = slices.Concat(deps[i], calls[i])
+	}
+	o, err := render.Order(objs, all)
+	if _, cycle := errors.AsType[*render.CycleError](err); cycle {
+		return render.Order(objs, deps)
+	}
+	return o, err
 }
 
 // dependents returns the records of the objects that depend on those whose

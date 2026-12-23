@@ -149,7 +149,7 @@ func (iv *Invoker) findSecretRef(ctx context.Context, b *binding, name, key stri
 		tg := b.target
 		if field, ok := m.match(tg.kind, tg.rec.Effective, tg.rec.Object.Metadata.UID); ok {
 			found = secretFound{field: field}
-			refused, err = iv.notGranted(ctx, tx, tg.rec, nil, name)
+			refused, err = iv.notGranted(ctx, tx, tg.rec, tg.holder, nil, name)
 			return err
 		}
 		var ok bool
@@ -157,7 +157,7 @@ func (iv *Invoker) findSecretRef(ctx context.Context, b *binding, name, key stri
 			return err
 		}
 		if ok {
-			refused, err = iv.notGranted(ctx, tx, tg.rec, found.via, name)
+			refused, err = iv.notGranted(ctx, tx, tg.rec, tg.holder, found.via, name)
 			return err
 		}
 		// The temporary Secrets of the Run: those of its sensitive inputs
@@ -180,35 +180,20 @@ func (iv *Invoker) findSecretRef(ctx context.Context, b *binding, name, key stri
 
 // notGranted returns the error with which a server refuses the Secret named name
 // to a Run on target, which refers to it itself or, unless via is nil, through
-// that object, or nil when it is granted: store.Record.Granted of the object
-// that someone applied says so. A local kernel, which has no Roles, refuses none.
-func (iv *Invoker) notGranted(ctx context.Context, tx *store.Tx, target store.Record, via *store.AuditTarget, name string) (*jsonrpc.Error, error) {
-	if iv.opts.Env == nil {
+// that object, or nil when it is granted: store.Record.Granted of holder,
+// TopParent of target, says so. A local kernel, which has no Roles, refuses none.
+func (iv *Invoker) notGranted(ctx context.Context, from Getter, target, holder store.Record, via *store.AuditTarget, name string) (*jsonrpc.Error, error) {
+	if !iv.opts.Serve {
 		return nil, nil
-	}
-	env, err := iv.opts.Env(ctx, tx)
-	if err != nil || env.Rights == nil {
-		return nil, err
-	}
-	top := func(key object.Key) (store.Record, error) {
-		rec, err := tx.Get(ctx, key)
-		if errors.Is(err, store.ErrNotFound) {
-			return store.Record{}, nil
-		}
-		if err != nil {
-			return store.Record{}, err
-		}
-		return TopParent(ctx, tx, rec)
-	}
-	holder, err := top(target.Object.Key())
-	if err != nil {
-		return nil, err
 	}
 	by, through := "", ""
 	if via != nil {
 		ref := render.ObjectRef{APIVersion: via.APIVersion, Kind: via.Kind, Name: via.Name}
-		of, err := top(ref.Key())
-		if err != nil {
+		of, err := from.Get(ctx, ref.Key())
+		if err == nil {
+			of, err = TopParent(ctx, from, of)
+		}
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
 			return nil, err
 		}
 		if of.Object.Metadata.UID != holder.Object.Metadata.UID {

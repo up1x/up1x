@@ -59,8 +59,8 @@ The event log keeps CloudEvents, each under its `source` and `id`, which
 are unique: an event already there is not added again. Each entry has a
 number, higher for later ones, that `event/watch` uses as its cursor, and
 the depth of the Run the event was born from. The log keeps an event for
-24 hours and at most 100,000 events, the events of the kernel and of all
-plugins together; the oldest go first, and a read from before them
+24 hours, and at most 100,000 events and 512 MiB of them, the events of the kernel
+and of all plugins together; the oldest go first, and a read from before them
 reports them lost ([`events/README.md`](events/README.md)).
 
 ## Leases
@@ -128,7 +128,11 @@ and the child Run that resolved it there in `sourceRun`, and `refused`
 with the reason when no value was given. A call for the password of the
 privilege of the Run records in `privilege` where the password came
 from: `input`, `cache`, or `secret` with the Secret and key; never the value
-([`secrets.md`](secrets.md)). On a server it records each right
+([`secrets.md`](secrets.md)). An entry with `secretResolve` that names no Run is
+of the kernel itself, which read the key of the webhook of `target`
+([`server.md`](server.md#webhooks)): one for each value it read, or for each
+reason that it could not, in the name of who applied that object last; it is never
+privileged. On a server it records each right
 to use a Secret or to get an object that an apply, or the deletion of an
 Overlay, was judged by ([`rbac.md`](rbac.md)), in `access`: the `verb`, the `object`, whose `name` is
 empty for a right on every object of the kind, and `refused` when the

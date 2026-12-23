@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -27,6 +28,10 @@ const (
 // queueLimit is how many events a Trigger holds before it drops the
 // oldest.
 const queueLimit = 1000
+
+// queueMemory is how many bytes of events, by weight, a Trigger holds before it
+// waits to read more: the event log keeps those, and a restart holds no more.
+const queueMemory = 32 << 20
 
 // ownRunsKept is how many of the Runs it made a Trigger remembers, to
 // leave out the events they cause.
@@ -73,6 +78,7 @@ type triggerKernel interface {
 type queued struct {
 	ev     map[string]any
 	cursor string
+	weight int
 }
 
 // held is the event that debounce holds, and the cursor to keep while it
@@ -94,6 +100,8 @@ type trigger struct {
 
 	mu      sync.Mutex
 	queue   []queued
+	weight  int           // of the queue
+	room    chan struct{} // told when the queue has room again
 	wake    chan struct{}
 	conds   []map[string]any
 	cursor  string // the cursor after the last answer handled
@@ -133,7 +141,7 @@ func newTrigger(k triggerKernel, sources *liveSources, o sdk.Object) (*trigger, 
 	}
 	t := &trigger{
 		k: k, ref: sdk.ObjectRef{APIVersion: o.APIVersion, Kind: o.Kind, Name: o.Name()}, name: o.Name(),
-		c: c, limit: queueLimit, sources: sources, wake: make(chan struct{}, 1), saving: make(chan struct{}, 1), hits: map[string][]time.Time{},
+		c: c, limit: queueLimit, sources: sources, wake: make(chan struct{}, 1), room: make(chan struct{}, 1), saving: make(chan struct{}, 1), hits: map[string][]time.Time{},
 	}
 	t.cursor, _ = o.Status["cursor"].(string)
 	// Only the conditions of the Trigger are kept: those of the kernel are
@@ -164,7 +172,7 @@ func (t *trigger) read(ctx context.Context) {
 	t.mu.Lock()
 	cursor := t.cursor
 	t.mu.Unlock()
-	for ctx.Err() == nil {
+	for t.waitForRoom(ctx) {
 		res, err := t.k.WatchEvents(ctx, sdk.EventWatch{Source: t.c.source, Cursor: cursor})
 		if err != nil {
 			if ctx.Err() == nil {
@@ -186,6 +194,43 @@ func (t *trigger) read(ctx context.Context) {
 	}
 }
 
+// waitForRoom waits until the queue has room, and reports false once ctx is done.
+func (t *trigger) waitForRoom(ctx context.Context) bool {
+	for ctx.Err() == nil {
+		t.mu.Lock()
+		full := t.weight >= queueMemory
+		t.mu.Unlock()
+		if !full {
+			return true
+		}
+		select {
+		case <-ctx.Done():
+		case <-t.room:
+		}
+	}
+	return false
+}
+
+// weigh returns about how many bytes of memory v, a value of JSON, takes.
+func weigh(v any) int {
+	n := 16
+	switch x := v.(type) {
+	case string:
+		n += len(x)
+	case json.Number:
+		n += 16 + len(x)
+	case map[string]any:
+		for k, e := range x {
+			n += 48 + len(k) + weigh(e)
+		}
+	case []any:
+		for _, e := range x {
+			n += weigh(e)
+		}
+	}
+	return n
+}
+
 // push adds evs to the queue, the last with cursor, and drops the oldest
 // events beyond the limit.
 func (t *trigger) push(ctx context.Context, evs []map[string]any, cursor string) {
@@ -194,7 +239,8 @@ func (t *trigger) push(ctx context.Context, evs []map[string]any, cursor string)
 	}
 	t.mu.Lock()
 	for i, ev := range evs {
-		q := queued{ev: ev}
+		q := queued{ev: ev, weight: weigh(ev)}
+		t.weight += q.weight
 		if i == len(evs)-1 {
 			q.cursor = cursor
 		}
@@ -202,6 +248,9 @@ func (t *trigger) push(ctx context.Context, evs []map[string]any, cursor string)
 	}
 	dropped := len(t.queue) - t.limit
 	if dropped > 0 {
+		for _, q := range t.queue[:dropped] {
+			t.weight -= q.weight
+		}
 		t.queue = slices.Delete(t.queue, 0, dropped)
 	}
 	t.mu.Unlock()
@@ -256,7 +305,13 @@ func (t *trigger) pop() (queued, bool) {
 		return queued{}, false
 	}
 	q := t.queue[0]
+	t.queue[0] = queued{} // what is handled is not kept
 	t.queue = t.queue[1:]
+	t.weight -= q.weight
+	select {
+	case t.room <- struct{}{}:
+	default:
+	}
 	return q, true
 }
 

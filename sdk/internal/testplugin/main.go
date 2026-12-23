@@ -25,6 +25,12 @@
 //	                                // line of JSON there, and a started
 //	                                // source writes the status
 //	                                // {"cursor": "<pid>"}
+//	"sourceReady": true             // each source writes the condition
+//	                                // Ready=True, with its cursor
+//	"webhooks": true                // each source has the webhook of
+//	                                // spec.webhook; a request is a JSON line
+//	                                // in the source log, but for the bodies
+//	                                // fail, an error, and stall, no answer
 //	"failSourceStarts": [1]         // the source/start requests, counted from
 //	                                // 1, it answers as not found
 //	"calls": ["Flow"]               // the kinds whose static calls it names
@@ -182,6 +188,8 @@ type config struct {
 	Calls            []string `json:"calls"`
 	Sources          []string `json:"sources"`
 	SourceLog        string   `json:"sourceLog"`
+	Webhooks         bool     `json:"webhooks"`
+	SourceReady      bool     `json:"sourceReady"`
 	FailSourceStarts []int    `json:"failSourceStarts"`
 	Controllers      []string `json:"controllers"`
 	ReconcileLog     string   `json:"reconcileLog"`
@@ -226,9 +234,7 @@ func run() int {
 	for _, k := range cfg.Calls {
 		s.Calls(k, calls)
 	}
-	for _, k := range cfg.Sources {
-		s.Source(k, func(ctx context.Context, o sdk.Object) error { return runSource(ctx, cfg.SourceLog, o) })
-	}
+	sources(s, cfg)
 	for _, k := range cfg.Controllers {
 		s.Reconcile(k, func(ctx context.Context, o sdk.Object) error { return reconcile(ctx, cfg.ReconcileLog, o) })
 	}
@@ -254,6 +260,25 @@ func run() int {
 		select {} // keep running until killed
 	}
 	return 0
+}
+
+// sources registers the event sources of the plugin, as cfg says.
+func sources(s *sdk.Server, cfg config) {
+	for _, k := range cfg.Sources {
+		s.Source(k, func(ctx context.Context, o sdk.Object) error { return runSource(ctx, cfg, o) })
+		if cfg.Webhooks {
+			s.Webhook(k, webhookOf, func(ctx context.Context, o sdk.Object, r sdk.WebhookRequest) error {
+				switch string(r.Body) {
+				case "fail":
+					return errors.New("cannot take it")
+				case "stall":
+					<-ctx.Done()
+					return ctx.Err()
+				}
+				return noteSource(cfg.SourceLog, map[string]any{"op": "request", "name": o.Name(), "id": r.ID, "body": string(r.Body)})
+			})
+		}
+	}
 }
 
 // validate registers how the plugin answers object/validate, as cfg says.
@@ -282,22 +307,11 @@ var sourceLogMu sync.Mutex
 
 // runSource notes the start of the source of o in the file log, writes the
 // pid of the program as its cursor, and notes its stop once ctx ends.
-func runSource(ctx context.Context, log string, o sdk.Object) error {
+func runSource(ctx context.Context, cfg config, o sdk.Object) error {
 	note := func(op string) error {
-		line, err := jsonv2.Marshal(map[string]any{
+		return noteSource(cfg.SourceLog, map[string]any{
 			"op": op, "name": o.Name(), "generation": o.Metadata["generation"], "status": o.Status, "pid": os.Getpid(),
 		})
-		if err != nil {
-			return err
-		}
-		sourceLogMu.Lock()
-		defer sourceLogMu.Unlock()
-		f, err := os.OpenFile(log, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600) //nolint:gosec // the test names the file
-		if err != nil {
-			return err
-		}
-		_, err = f.Write(append(line, '\n'))
-		return errors.Join(err, f.Close())
 	}
 	if err := note("start"); err != nil {
 		return err
@@ -305,11 +319,54 @@ func runSource(ctx context.Context, log string, o sdk.Object) error {
 	ref := sdk.ObjectRef{APIVersion: o.APIVersion, Kind: o.Kind, Name: o.Name()}
 	// An object deleted before its cursor is written is stopped all the
 	// same, so the source waits for that.
-	if _, err := server.SetStatus(ctx, ref, map[string]any{"cursor": fmt.Sprint(os.Getpid())}); err != nil && ctx.Err() == nil {
+	status := map[string]any{"cursor": fmt.Sprint(os.Getpid())}
+	if cfg.SourceReady {
+		status["conditions"] = []any{map[string]any{"type": "Ready", "status": "True", "reason": "Up"}}
+	}
+	if _, err := server.SetStatus(ctx, ref, status); err != nil && ctx.Err() == nil {
 		fmt.Fprintln(os.Stderr, "write the cursor:", err)
 	}
 	<-ctx.Done()
 	return note("stop")
+}
+
+// noteSource adds note to the source log.
+func noteSource(log string, note map[string]any) error {
+	line, err := jsonv2.Marshal(note)
+	if err != nil {
+		return err
+	}
+	sourceLogMu.Lock()
+	defer sourceLogMu.Unlock()
+	f, err := os.OpenFile(log, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600) //nolint:gosec // the test names the file
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(append(line, '\n'))
+	return errors.Join(err, f.Close())
+}
+
+// webhookOf returns the webhook in spec.webhook of o as it is, valid or not.
+func webhookOf(o sdk.Object) *sdk.Webhook {
+	spec, ok := o.Spec["webhook"]
+	if !ok {
+		return nil
+	}
+	var h sdk.Webhook
+	data, err := jsonv2.Marshal(spec)
+	if err == nil {
+		err = jsonv2.Unmarshal(data, &h)
+	}
+	if m, _ := spec.(map[string]any); h.Verify != nil {
+		// A Secret that the object names in a field that is no reference.
+		if v, _ := m["verify"].(map[string]any); v["plain"] != nil {
+			h.Verify.Secret, _ = sdk.SecretRefOf(v["plain"])
+		}
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "read spec.webhook:", err)
+	}
+	return &h
 }
 
 func readConfig() (config, error) {
@@ -857,6 +914,14 @@ func environment(r *sdk.Request) *sdk.Result {
 func useSecret(ctx context.Context, old, r *sdk.Request) (*sdk.Result, error) {
 	if r.Inputs["do"] == "stalesecret" {
 		return resolveStale(ctx, old, r)
+	}
+	if file, ok := r.Inputs["wait"].(string); ok && file != "" {
+		if err := os.WriteFile(file+".started", nil, 0o600); err != nil {
+			return nil, err
+		}
+		if _, err := waitFor(ctx, file); err != nil {
+			return nil, err
+		}
 	}
 	fill, err := resolveFill(ctx, r)
 	if err != nil {

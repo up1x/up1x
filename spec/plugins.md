@@ -588,7 +588,7 @@ apply.
 | `cron` | Emits on a schedule. |
 | `file` | Emits when a file changes. |
 | `poll` | Emits when what a URL answers changes. |
-| `webhook` | Refused: it needs `up1x serve`, which this version does not have yet. |
+| `webhook` | Emits when a request comes in. Only `up1x serve` takes it; a local kernel refuses the apply. |
 | `logtail`, `mqtt`, `chat`, `email` | Refused: not supported yet. |
 
 The objects of a Package that an apply installs are not validated by
@@ -654,6 +654,57 @@ interval or 30 seconds, makes no event and leaves the cursor. The cursor
 is `<number of changes>/<sha256 of the status and the body>`, and the `id`
 `<uid>/` and the cursor after the change. The first start only notes the
 answer.
+
+### webhook
+
+- `path`, required: the path below `/hooks/` of the server
+  ([`server.md`](server.md#webhooks)), such as `github`: letters, digits, `_`,
+  `-`, `.` and `/`, with no part that is empty or starts with a dot. When another
+  Source has it already, this one is `Ready=False`, reason `WebhookPathTaken`.
+- `verify`: how a request is signed. `secret`, `{secret, key}`, is the key;
+  `header` the header with the HMAC-SHA256 of the body; `prefix` what comes before
+  it there; `encoding` is `hex`, the default, or `base64`. The Secret keeps its
+  value in the store; while it has none, or the Source was not granted it, the Source
+  is `Ready=False`, reason `WebhookRefused`.
+- `insecure: true` in place of `verify`: any request is taken, from anyone who
+  reaches the server. `up1x check` warns of it. Exactly one of the two is given.
+- `idHeader`: the header that names the delivery. By default the digest of the
+  body does.
+
+```yaml
+sources:
+  github:
+    type: webhook
+    path: github
+    verify: { secret: { secret: github-hook, key: value }, header: X-Hub-Signature-256, prefix: sha256= }
+    idHeader: X-GitHub-Delivery
+  orders:
+    type: webhook
+    path: shopify/orders
+    verify: { secret: { secret: shopify, key: value }, header: X-Shopify-Hmac-Sha256, encoding: base64 }
+```
+
+The event, `dev.up1x.events.webhook`, has the data `{json}`, the body when it is
+JSON, or `{text}`, when it is other text in UTF-8; for any other body it has
+neither. In `json` a number that is beyond 2^53-1, or has more digits than a 64-bit
+float keeps, is a string with its text. The `id` is `<uid>/` and the value of
+`idHeader`, or `<uid>/sha256:<digest of the body>`. So the same body sent twice makes
+one event, even when the sender meant two, unless `idHeader` tells them apart.
+
+An `idHeader` that a request lacks, or that is not up to 80 visible ASCII characters,
+counts as none.
+
+That holds while the event is in the event log, for 24 hours or less
+([`store.md`](store.md#event-log)). Whoever has recorded a signed request can send it
+again after that, and it makes a new event. A Trigger then makes no new Run only as long
+as the store keeps the one it made and that one did not fail
+([`runs.md`](runs.md#idempotency-keys)). With `idHeader` they need not wait, as that
+header is commonly not signed: under another name it is another event, with its own
+Runs. Let a Trigger run only what may run again, or compare a time or a number in the
+body.
+
+No header of a request is in the event, as none is signed. A signature with a
+timestamp, as that of Stripe or Slack, is not supported yet.
 
 ### Trigger
 
@@ -725,7 +776,7 @@ the last answer it handled, and conditions:
 | --- | --- | --- | --- |
 | `EventsLost` | `True` | `EventsLost` | events left the event log before the Trigger read them |
 | `EventsLost` | `False` | `EventsRead` | the next answer lost none |
-| `Degraded` | `True` | `QueueFull` | more than 1000 events waited; the oldest were dropped |
+| `Degraded` | `True` | `QueueFull` | more than 1000 events waited; the oldest were dropped. While those that wait take more than 32 MiB of memory, the Trigger reads no more, and the rest stays in the event log. |
 | `Degraded` | `True` | `TargetNotFound` | `run/create` found no target |
 | `Degraded` | `True` | `RunFailed` | `run/create` failed, or the inputs did not evaluate |
 | `Degraded` | `False` | `RunMade` | a Run was made after that |

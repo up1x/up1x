@@ -273,13 +273,19 @@ func mayCreate(ctx context.Context, tx *store.Tx, env Env, k *catalog.Kind, req 
 	return nil
 }
 
+// Getter reads objects: a *store.Tx within its transaction, or a *store.Store,
+// which keeps no writer waiting.
+type Getter interface {
+	Get(ctx context.Context, key object.Key) (store.Record, error)
+}
+
 // TopParent returns the object that someone applied for rec to be there: the
 // Composition at the top of those whose child rec is, or rec itself when it is
 // no child, or its parent is gone.
-func TopParent(ctx context.Context, tx *store.Tx, rec store.Record) (store.Record, error) {
+func TopParent(ctx context.Context, from Getter, rec store.Record) (store.Record, error) {
 	for render.IsChild(rec) {
 		key, uid := render.ParentKey(rec)
-		parent, err := tx.Get(ctx, key)
+		parent, err := from.Get(ctx, key)
 		if errors.Is(err, store.ErrNotFound) || (err == nil && parent.Object.Metadata.UID != uid) {
 			return rec, nil
 		}

@@ -30,6 +30,7 @@ const (
 	methodObjectValidate    = "object/validate"
 	methodSourceStart       = "source/start"
 	methodSourceStop        = "source/stop"
+	methodSourceRequest     = "source/request"
 	methodRunCheckpoint     = "run/checkpoint"
 	methodObjectList        = "object/list"
 	methodObjectWatch       = "object/watch"

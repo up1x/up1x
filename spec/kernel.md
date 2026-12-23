@@ -227,3 +227,7 @@ being invoked. A Run that waits only for a person, such as one
 AwaitingInput or one Pending while nothing is installed, does not keep
 it alive. When it stops, it stops every plugin instance and removes
 `kernel.json` and the socket.
+
+A signal, SIGINT or SIGTERM, stops a local kernel without waiting for its Runs, and the kernel of a
+server as `kernel/shutdown` does: once no Run is Running. Another signal ends that
+server at once.

@@ -36,7 +36,8 @@ listens on the network.
 
 A store that a server opened is marked, in its meta entry `server`. A local
 kernel, which judges no rights, refuses it from then on, naming `up1x serve`, so
-that no command that starts a kernel by itself gets around the rights. A backup
+that no command that starts a kernel by itself gets around the rights, and `up1x
+kernel install-service` refuses it before it writes anything. A backup
 and the store restored from it keep the mark.
 
 ## The upgrade
@@ -59,18 +60,59 @@ then on the connection carries the JSON-RPC of the socket, one message a line,
 | --- | --- |
 | `401` | No token, or one that is wrong, expired or revoked. Its body says nothing else, and it comes before anything else of the request is looked at. |
 | `426` | A valid token, but no request for that upgrade |
-| `404` | Any other path |
+| `404` | Any other path, but for a [webhook](#webhooks) |
 | `431` | A head longer than 16 KiB |
 
-The head has to arrive within 10 seconds, the TLS handshake included. A server
-speaks no HTTP/2. A client follows no redirect, as the token is for that address
+A request has to arrive within 10 seconds, the TLS handshake and any body
+included, but for the body of a webhook, and its answer has to be sent within 30.
+A server speaks no HTTP/2. A client follows no redirect, as the token is for that address
 alone.
+
+## Webhooks
+
+An event source may take requests from outside, such as those of GitHub when
+something is pushed: a Source of type `webhook`
+([`plugins.md`](plugins.md#webhook)), or that of another plugin
+([`protocol/`](protocol/README.md#sourcerequest)). They come in with
+
+```text
+POST /hooks/<path> HTTP/1.1
+```
+
+and need no token. In its place the sender signs them: a header holds the
+HMAC-SHA256 of the body, as it is sent, with the value of a Secret. The kernel
+verifies it, in constant time, before the plugin gets anything of the request. A
+source may say instead that it takes any request.
+
+| Answer | When |
+| --- | --- |
+| `200` | The event is in the event log ([`events/`](events/README.md)). A request that is sent again is answered the same, and adds no event. |
+| `401` | The signature does not hold, or there is not exactly one |
+| `404` | No object has the path |
+| `405` | Another method than `POST`, for any path |
+| `408` | The body did not arrive within 10 seconds |
+| `413` | A body larger than 2 MiB |
+| `503` | The plugin did not take the request within 10 seconds, the Secret has no value or cannot be read, the object was just changed, its source does not run yet, as when the server just started, or no more, while the object is being deleted, or too many requests are being answered already: 16 for one path, 64 in all. Nothing says which. |
+
+Whether a request that was not taken is sent again is up to its sender: Shopify
+does so for a while, GitHub only when someone asks it to.
+
+A signature says who made a request, not when. Whoever has recorded one can send it
+again. As long as its event is in the event log that adds nothing; once it has left
+it, after 24 hours or sooner when many or large events come in, it makes a new event
+([`plugins.md`](plugins.md#webhook)).
+
+The body of an answer is the text of its status and no more, and the kernel logs
+nothing of a request. That a value of a Secret was read to verify requests, or why
+it could not be, is in the audit log, once for each value
+([`store.md`](store.md#audit-log)).
 
 ## Tokens
 
 A token stands for one principal, `user:<name>` or `agent:<user>`. It is `up1x_`
 and 32 random bytes in URL base64 without padding. The store keeps its SHA-256,
-its principal and until when it lasts, never the token itself.
+its principal and until when it lasts, never the token itself. One that would last
+past the year 2262 is refused, as a time in the store ends there.
 
 | Method | Params | Result |
 | --- | --- | --- |

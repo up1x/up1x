@@ -215,4 +215,17 @@ CREATE TABLE tokens (
 	expires   INTEGER NOT NULL
 ) STRICT;
 `,
+
+	// The paths of webhooks, each with the object that has it, and how many
+	// bytes the event log holds. Records keep the condition Ready of a plugin
+	// while the kernel writes its own: heldReady, and what the orchestrators in a
+	// Composition call: calls.
+	`
+CREATE TABLE webhooks (
+	path TEXT PRIMARY KEY,
+	uid  TEXT NOT NULL REFERENCES objects (uid) ON DELETE CASCADE
+) STRICT;
+CREATE INDEX webhooks_uid ON webhooks (uid);
+INSERT INTO counters (name, value) SELECT 'eventsBytes', COALESCE(SUM(LENGTH(event)), 0) FROM events;
+`,
 }

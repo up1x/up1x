@@ -1,9 +1,9 @@
 package main
 
 import (
-	"context"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -17,7 +17,12 @@ var fields = map[string][]string{
 	"cron": {"schedule", "timezone", "missed", "concurrency"},
 	"file": {"path", "interval"},
 	"poll": {"url", "interval"},
+
+	typeNameWebhook: {"path", "verify", "idHeader", "insecure"},
 }
+
+// webhookPath matches the path of a webhook, as the kernel takes it.
+var webhookPath = regexp.MustCompile(`^[\w-][\w.-]*(/[\w-][\w.-]*)*$`)
 
 // The shortest intervals, so that a source does not spin.
 const (
@@ -25,17 +30,16 @@ const (
 	minPollInterval = time.Second
 )
 
-// validate answers object/validate for a Source.
-func validate(_ context.Context, o sdk.Object, _ []sdk.ValidateRef) ([]sdk.Problem, error) {
-	return check(o.Spec), nil
-}
-
-// check returns what is wrong with the spec of a Source beyond its schema.
-func check(spec map[string]any) []sdk.Problem {
+// check returns what is wrong with the spec of a Source beyond its schema, for
+// a kernel that takes requests for webhooks, as a server does, or for one that
+// does not.
+func check(spec map[string]any, webhooks bool) []sdk.Problem {
 	typ, _ := spec["type"].(string)
 	switch typ {
-	case "webhook":
-		return []sdk.Problem{{Field: "/spec/type", Message: "a Source of type webhook needs up1x serve, which this version does not have yet"}}
+	case typeNameWebhook:
+		if !webhooks {
+			return []sdk.Problem{{Field: "/spec/type", Message: "a Source of type webhook needs up1x serve: a local kernel listens on no network"}}
+		}
 	case "logtail", "mqtt", "chat", "email":
 		return []sdk.Problem{{Field: "/spec/type", Message: "a Source of type " + typ + " is not supported yet"}}
 	}
@@ -53,6 +57,15 @@ func check(spec map[string]any) []sdk.Problem {
 		}
 	}
 	switch typ {
+	case typeNameWebhook:
+		if p, _ := spec["path"].(string); !webhookPath.MatchString(p) {
+			add("path", "a Source of type webhook needs the path below /hooks/, of letters, digits, _, -, . and /, with no part that is empty or starts with a dot, not %q", p)
+		}
+		if h := webhookOf(spec); h.Verify == nil && !h.Insecure {
+			add("verify", "a Source of type webhook needs verify, which says how its requests are signed, or insecure: true to take any")
+		} else if h.Verify != nil && h.Insecure {
+			add("insecure", "insecure: true takes any request, so verify would not be used; write one of them")
+		}
 	case "cron":
 		s, _ := spec["schedule"].(string)
 		if _, err := parseSchedule(s); err != nil {

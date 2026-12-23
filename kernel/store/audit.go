@@ -28,7 +28,8 @@ type AuditEntry struct {
 	At  time.Time `json:"at"`
 
 	// Run is the name of the Run; it is empty for an entry that records a
-	// value written to a Secret, a restore or a right.
+	// value written to a Secret, a restore or a right, or the key of a
+	// webhook that the kernel read.
 	Run string `json:"run,omitzero"`
 
 	// Principal is on whose behalf the Run runs, CreatedBy who made it, and
@@ -70,7 +71,8 @@ type AuditEntry struct {
 
 	// SecretResolve records a value of a Secret that the plugin of the Run
 	// asked for, granted or refused, with where the reference to it was
-	// found. It never holds the value.
+	// found. It never holds the value. Without a Run, the kernel itself read
+	// it to verify the requests for the webhook of Target.
 	SecretResolve *AuditSecretResolve `json:"secretResolve,omitzero"`
 
 	// Restore records that the store was restored from a backup.
@@ -199,6 +201,9 @@ func (t *Tx) AppendAudit(ctx context.Context, e AuditEntry) (AuditEntry, error) 
 	if e.Token != nil {
 		return t.appendTokenAudit(ctx, e)
 	}
+	if e.Run == "" && e.SecretResolve != nil {
+		return t.appendWebhookAudit(ctx, e)
+	}
 	if !ids.Valid(e.Run) {
 		return AuditEntry{}, fmt.Errorf("append audit entry: run %q is not a Run name: %w", e.Run, ErrInvalid)
 	}
@@ -268,6 +273,19 @@ func (t *Tx) appendTokenAudit(ctx context.Context, e AuditEntry) (AuditEntry, er
 	e, err := t.insertAudit(ctx, e, false)
 	if err != nil {
 		return AuditEntry{}, fmt.Errorf("append audit entry of a token: %w", err)
+	}
+	return e, nil
+}
+
+// appendWebhookAudit adds e, the entry of the key of a webhook that the kernel
+// read, to the audit log. Such an entry is never privileged.
+func (t *Tx) appendWebhookAudit(ctx context.Context, e AuditEntry) (AuditEntry, error) {
+	if e.Action != "" || e.Principal == "" || e.Surface == "" || e.SecretResolve.Secret == "" || e.Target.Kind == "" || e.Target.Name == "" {
+		return AuditEntry{}, fmt.Errorf("append audit entry of the key of a webhook: principal, surface, target and Secret are all needed, and no Run: %w", ErrInvalid)
+	}
+	e, err := t.insertAudit(ctx, e, false)
+	if err != nil {
+		return AuditEntry{}, fmt.Errorf("append audit entry of the key of a webhook: %w", err)
 	}
 	return e, nil
 }

@@ -123,6 +123,11 @@ func checkEvent(ev map[string]any) error {
 		// Data in base64 could not be masked.
 		return jsonrpc.NewError(jsonrpc.CodeInvalidParams, ReasonInvalidEvent, "the data of an event is JSON, not data_base64")
 	}
+	if err := checkNumbers(ev, ""); err != nil {
+		// No message can hold such a number, so nobody could read the event,
+		// nor any after it.
+		return jsonrpc.NewError(jsonrpc.CodeInvalidParams, ReasonInvalidEvent, err.Error())
+	}
 	return nil
 }
 

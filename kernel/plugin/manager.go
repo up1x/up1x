@@ -57,6 +57,8 @@ type ManagerOptions struct {
 	Kernel string
 	// Project is the name of the Project, sent in initialize.
 	Project string
+	// Capabilities are those of the kernel, sent in initialize.
+	Capabilities Capabilities
 	// Lookup returns the Spec of the plugin named name.
 	Lookup func(name string) (Spec, bool)
 	// Handler answers the calls of plugins to the kernel. InstanceFrom
@@ -217,6 +219,14 @@ func (i *Instance) Process() *Process { return i.proc }
 
 // Initialized returns the answer of the plugin to initialize.
 func (i *Instance) Initialized() InitializeResult { return i.result }
+
+// Has reports whether both the kernel and the plugin announced the capability
+// named name, so that either may use it.
+func (i *Instance) Has(name string) bool {
+	_, ours := i.m.opts.Capabilities[name]
+	_, theirs := i.result.Capabilities[name]
+	return ours && theirs
+}
 
 // Gone is closed once the program has exited and the Manager has recorded
 // why.
@@ -436,7 +446,7 @@ func (m *Manager) handshake(ctx context.Context, i *Instance) error {
 	params := InitializeParams{
 		ProtocolVersions:   []string{ProtocolVersion},
 		Kernel:             m.opts.Kernel,
-		Capabilities:       Capabilities{},
+		Capabilities:       m.opts.Capabilities,
 		GrantedPermissions: slices.Clone(i.spec.Permissions),
 		Project:            m.opts.Project,
 	}

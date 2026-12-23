@@ -76,14 +76,14 @@ func newRootEnv(t *testing.T, policies string) *rootEnv {
 	return newRootEnvWith(t, policies, execSetup{})
 }
 
-// newRootEnvWith is newRootEnv with the config and cancelGrace of o.
+// newRootEnvWith is newRootEnv with the config, cancelGrace and serve of o.
 func newRootEnvWith(t *testing.T, policies string, o execSetup) *rootEnv {
 	t.Helper()
 	r := &rootEnv{settings: run.PrivilegeSettings{Project: "shop", Owner: "budi", Cache: kinds.DefaultPrivilegeCache}}
 	r.execEnv = newExecEnvWith(t, execSetup{
 		files: rootFiles(policies), kinds: []string{"Box", "Job", "Tool"}, actions: []string{"sudo", "peek", "rehearse"},
 		privilege: func() run.PrivilegeSettings { return r.settings },
-		config:    o.config, cancelGrace: o.cancelGrace,
+		config:    o.config, cancelGrace: o.cancelGrace, serve: o.serve,
 	})
 	r.start()
 	return r
@@ -340,6 +340,46 @@ func TestTheBecomePasswordOfThePlaceIsResolvedWithoutAnInput(t *testing.T) {
 	}
 	e.approveAll(name)
 	e.wantSucceeded(name, true)
+}
+
+func TestTheBecomePasswordIsGivenOnAServerOnlyWhereItIsGranted(t *testing.T) {
+	const boxRef = "boxes.example.com/v1/Box/server"
+	for name, tt := range map[string]struct {
+		kind    string
+		granted map[string]map[string]bool
+		reason  string
+	}{
+		"on the Box, granted":                   {"Box", map[string]map[string]bool{"": {"box-sudo": true}}, ""},
+		"on the Box, applied by nobody":         {"Box", nil, run.ReasonSecretNotGranted},
+		"on the Box, refused":                   {"Box", map[string]map[string]bool{"": {"box-sudo": false}}, run.ReasonSecretNotGranted},
+		"on a Job, granted through its Box":     {"Job", map[string]map[string]bool{boxRef: {"box-sudo": true}}, ""},
+		"on a Job, granted for the Job alone":   {"Job", map[string]map[string]bool{"": {"box-sudo": true}}, run.ReasonSecretNotGranted},
+		"on a Job, granted through another Box": {"Job", map[string]map[string]bool{boxRef + "2": {"box-sudo": true}}, run.ReasonSecretNotGranted},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newRootEnvWith(t, "", execSetup{serve: true})
+			e.secret("box-sudo", "of-the-box")
+			target := e.object("Box", "server", `{"address": "10.0.0.1", "become": {"password": {"secret": "box-sudo", "key": "value"}}}`)
+			if tt.kind == "Job" {
+				target = e.object("Job", "backup", `{"host": "box/server"}`)
+			}
+			if err := e.store.Tx(t.Context(), func(tx *store.Tx) error {
+				return tx.SetGranted(t.Context(), target.Object.Metadata.UID, tt.granted)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			run := e.sudo(target, "of-the-box", runOptions{})
+			e.awaitPhase(run, kinds.PhaseAwaitingInput)
+			e.approveAll(run)
+			if tt.reason == "" {
+				e.wantSucceeded(run, true)
+				return
+			}
+			if c := e.awaitFinal(run); c.Status.Phase != kinds.PhaseFailed || c.Status.Error == nil || c.Status.Error.Reason != tt.reason {
+				t.Errorf("run = %s %+v, want Failed %s", c.Status.Phase, c.Status.Error, tt.reason)
+			}
+		})
+	}
 }
 
 func TestTheBecomePasswordIsRefusedToRunsOfOtherPlacesOrWithoutRoot(t *testing.T) {

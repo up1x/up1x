@@ -77,6 +77,8 @@ program that runs it.
 | `ServicesWithoutNetwork` | warning | A child Service with `backend: docker` that reads the outputs of another one, while the two have no Network in common. |
 | `ProcessBackend` | warning | Each Service with `backend: process`. |
 | `KernelInSystemService` | error | A Service with `scope: system` that runs `up1x kernel`. |
+| `UnverifiedWebhook` | warning | A Source of type `webhook` with `insecure: true`. |
+| `SourceReadsServer` | warning | A rule of a Role that grants `apply` on Sources without a `when`: one of type `file` or `poll` reads from the server ([`rbac.md`](rbac.md#sources-read-from-the-server)). |
 | `DataNearLimit` | warning | A data kind with 80 % or more of the 1000 objects it may have, or an object of one whose effective spec takes 80 % or more of 64 KiB as JSON. Nothing refuses more yet. |
 
 ## Files and the store

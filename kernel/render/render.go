@@ -363,6 +363,9 @@ type Result struct {
 	// whose outputs the templates read, and those that fields with
 	// x-up1x-ref name.
 	DependsOn []ObjectRef
+	// Called holds, sorted, the objects outside a Composition that the
+	// orchestrators in it call, and that nothing in it refers to.
+	Called []ObjectRef
 	// Status is the status that the kernel writes for an object of a kind
 	// that it owns, a data kind or a Composition, or nil for an object of
 	// another kind.

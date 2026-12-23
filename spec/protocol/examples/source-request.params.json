@@ -1,0 +1,10 @@
+{
+  "object": {
+    "apiVersion": "events.up1x.dev/v1alpha1",
+    "kind": "Source",
+    "namespace": "default",
+    "name": "github"
+  },
+  "id": "72d3162e-cc78-11e3-81ab-4c9367dc0958",
+  "body": "eyJ6ZW4iOiJLZWVwIGl0IGxvZ2ljYWxseSBhd2Vzb21lLiJ9"
+}

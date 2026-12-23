@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "source/request params",
+  "description": "A request for the webhook of an object, which the kernel verified as the answer to source/start says. It is sent outside a Run and carries no runToken. The plugin answers once the event is in the event log.",
+  "type": "object",
+  "properties": {
+    "object": {
+      "type": "object",
+      "description": "The object whose webhook the request is for, by kind and name.",
+      "properties": {
+        "apiVersion": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "type": "string",
+          "minLength": 1
+        },
+        "namespace": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "apiVersion",
+        "kind",
+        "name"
+      ],
+      "additionalProperties": false
+    },
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "What names the delivery: the value of idHeader, when that is up to 80 visible ASCII characters, or sha256: and the digest of the body in hex. A delivery that is sent again has the same.",
+      "maxLength": 80
+    },
+    "body": {
+      "type": "string",
+      "description": "The body of the request, in base64, 2 MiB at most before that."
+    }
+  },
+  "required": [
+    "object",
+    "id",
+    "body"
+  ],
+  "additionalProperties": false
+}

@@ -294,7 +294,7 @@ func (iv *Invoker) writeStatus(ctx context.Context, inst *plugin.Instance, p plu
 		if err := keepSecrets(ctx, tx, held.sealer, rec.Object, "/status/outputs", "", held.held); err != nil {
 			return err
 		}
-		rec.Object.Status = mergeStatus(rec.Object.Status, masker.Map(p.Status))
+		rec.Object.Status, rec.HeldReady = mergeStatus(rec.Object.Status, masker.Map(p.Status))
 		if out, err = tx.Update(ctx, rec, nil); err != nil {
 			return err
 		}
@@ -379,8 +379,10 @@ func hasMember(v any, name string) bool {
 }
 
 // mergeStatus returns the status a plugin wants, with what the kernel owns
-// in old kept: its members and its conditions.
-func mergeStatus(old, want map[string]any) map[string]any {
+// in old kept: its members and its conditions, and the condition Ready while the
+// kernel says with it that a webhook takes no requests. That of the plugin is
+// then returned apart, for when the webhook takes them.
+func mergeStatus(old, want map[string]any) (status, heldReady map[string]any) {
 	out := maps.Clone(want)
 	if out == nil {
 		out = map[string]any{}
@@ -394,13 +396,16 @@ func mergeStatus(old, want map[string]any) map[string]any {
 	var kept []any
 	for _, c := range oldConds {
 		m, _ := c.(map[string]any)
-		if t, _ := m["type"].(string); slices.Contains(kernelConditions, t) {
+		if t, _ := m["type"].(string); slices.Contains(kernelConditions, t) || ofWebhook(m) {
 			kept = append(kept, c)
 		}
 	}
 	if len(kept) > 0 {
 		conds, _ := out["conditions"].([]any)
+		if slices.ContainsFunc(kept, ofWebhook) {
+			conds, heldReady = withoutReady(conds)
+		}
 		out["conditions"] = append(slices.Clone(conds), kept...)
 	}
-	return out
+	return out, heldReady
 }

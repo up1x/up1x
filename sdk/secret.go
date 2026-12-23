@@ -10,8 +10,8 @@ import (
 // SecretRef refers to the key of a Secret, as a field of a spec writes it:
 // {"secret": "<name>", "key": "<key>"}.
 type SecretRef struct {
-	Secret string
-	Key    string
+	Secret string `json:"secret"`
+	Key    string `json:"key"`
 }
 
 // SecretRefOf returns the reference that v, the value of a field of a

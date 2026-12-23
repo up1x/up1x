@@ -231,6 +231,67 @@ func TestARevokedOrExpiredTokenEndsItsConnections(t *testing.T) {
 	}
 }
 
+func TestATokenLastsNoLongerThanItsStoreCanSay(t *testing.T) {
+	s := newWS(t).serve()
+	create := func(expires string) (daemon.NewToken, error) {
+		var tk daemon.NewToken
+		err := s.socket().Call(t.Context(), daemon.MethodCreateToken, daemon.CreateTokenParams{Principal: "user:" + me(t), Expires: expires}, &tk)
+		return tk, err
+	}
+	// 99999 days, past the year 2262.
+	if _, err := create("2399976h"); jsonrpc.CodeOf(err) != jsonrpc.CodeInvalidParams || !strings.Contains(err.Error(), "2262") {
+		t.Errorf("a token for 99999 days = %v, want it refused with how long one lasts", err)
+	}
+	tk, err := create("876000h")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.remote(tk.Token, nil); err != nil {
+		t.Errorf("a token for 100 years = %v, want it taken", err)
+	}
+}
+
+func TestAServerThatIsStoppedLetsItsRunsEnd(t *testing.T) {
+	w := newWS(t)
+	file := filepath.Join(t.TempDir(), "go")
+	w.write("up1x.yaml", entry+"---\napiVersion: dev.example.com/v1\nkind: Host\nmetadata: { name: web }\nspec: { image: web }\n")
+	w.write("pkgs/dev/defs/host.yaml", strings.Replace(files["pkgs/dev/defs/host.yaml"], "    - name: deploy\n", "    - name: deploy\n      inputs: { type: object, additionalProperties: true }\n", 1))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	k := w.startIn(ctx, daemon.Options{Serve: true})
+	s := &server{ws: w}
+	c := s.socket()
+	call := func(method string, params, result any) {
+		t.Helper()
+		if err := c.Call(t.Context(), method, params, result); err != nil {
+			t.Fatalf("%s: %v", method, err)
+		}
+	}
+	call(api.MethodTrust, api.TrustParams{}, nil)
+	call(api.MethodApplyWorkspace, api.ApplyWorkspaceParams{SaveOnly: true}, nil)
+	var res api.RunResult
+	call(api.MethodRun, api.RunParams{
+		Target: api.Ref{APIVersion: "dev.example.com/v1", Kind: "Host", Name: "web"}, Action: "deploy", Inputs: map[string]any{"do": "wait", "file": file},
+	}, &res)
+	name := res.Run.Metadata.Name
+	w.await("the Run to start", func() bool { return w.runOf(name).Status.StartedAt != "" })
+	cancel()
+	select {
+	case err := <-k.done:
+		t.Fatalf("the server stopped (%v) with a Run Running", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := k.stopped(t); err != nil {
+		t.Fatal(err)
+	}
+	if c := w.runOf(name); c.Status.Phase != "Succeeded" {
+		t.Errorf("run = %s %+v, want Succeeded", c.Status.Phase, c.Status.Error)
+	}
+}
+
 func TestATokenRevokedAfterABackupStaysRevokedInTheStoreRestored(t *testing.T) {
 	w := newWS(t)
 	backup := filepath.Join(t.TempDir(), "backup.db")
@@ -344,6 +405,56 @@ func TestTheUserOfANewServerAppliesWithoutARoleBinding(t *testing.T) {
 	for _, method := range []string{api.MethodApplyWorkspace, api.MethodDiscover, api.MethodList} {
 		if err := other.Call(t.Context(), method, map[string]any{"apiVersion": "dev.example.com/v1", "kind": "Host"}, nil); reasonOf(err) != rbac.ReasonForbidden && jsonrpc.CodeOf(err) != jsonrpc.CodeInvalidParams {
 			t.Errorf("%s of a user without a RoleBinding = %v, want %s", method, err, rbac.ReasonForbidden)
+		}
+	}
+}
+
+func TestEachRunWithRootOnAServerAsksForThePassword(t *testing.T) {
+	w := newWS(t)
+	w.write("up1x.yaml", entry+"---\napiVersion: dev.example.com/v1\nkind: Host\nmetadata: { name: web }\nspec: { image: web }\n"+
+		"---\napiVersion: up1x.dev/v1alpha1\nkind: Policy\nmetadata: { name: root }\nspec:\n  match: { traits: { privilege: [root] } }\n  decision: allow\n")
+	w.write("pkgs/dev/up1x-package.yaml", strings.Replace(files["pkgs/dev/up1x-package.yaml"], "actions: true } }", "actions: true }, permissions: [privileged] }", 1))
+	w.write("pkgs/dev/defs/host.yaml", files["pkgs/dev/defs/host.yaml"]+"    - name: sudo\n      inputs: { type: object, additionalProperties: true }\n"+
+		"      traits: { effect: write, reversibility: reversible, idempotent: true, privilege: root }\n")
+	program := kerneltest.TestPlugin(t, testPlugin, map[string]any{"kinds": []string{"Host"}, "actions": []string{"deploy", "remove", "sudo"}})
+	w.copy(program+".json", "pkgs/dev/bin/plugin.json")
+	s := w.serve()
+	c, _ := s.as("user:" + me(t))
+	call := func(method string, params, result any) {
+		t.Helper()
+		if err := c.Call(t.Context(), method, params, result); err != nil {
+			t.Fatalf("%s: %v", method, err)
+		}
+	}
+	if err := s.socket().Call(t.Context(), api.MethodTrust, api.TrustParams{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	call(api.MethodApplyWorkspace, api.ApplyWorkspaceParams{SaveOnly: true}, nil)
+	for i := range 2 {
+		var res api.RunResult
+		call(api.MethodRun, api.RunParams{
+			Target: api.Ref{APIVersion: "dev.example.com/v1", Kind: "Host", Name: "web"}, Action: "sudo",
+			Inputs: map[string]any{"do": "sudo", "expect": "pw"},
+		}, &res)
+		name, asked := res.Run.Metadata.Name, false
+		w.await("the Run to end", func() bool {
+			var list api.List
+			call(api.MethodList, api.ListParams{APIVersion: "up1x.dev/v1alpha1", Kind: "Input"}, &list)
+			for _, in := range list.Items {
+				if in.Spec["runRef"] != name || in.Status["phase"] != "Pending" {
+					continue
+				}
+				asked = in.Spec["purpose"] == "privilege"
+				call(api.MethodAnswer, api.AnswerParams{Input: in.Metadata.Name, Value: "pw"}, nil)
+			}
+			phase := w.runOf(name).Status.Phase
+			if phase.Final() && phase != "Succeeded" {
+				t.Fatalf("run %d = %s %+v", i, phase, w.runOf(name).Status.Error)
+			}
+			return phase.Final()
+		})
+		if !asked {
+			t.Errorf("run %d asked for no password", i)
 		}
 	}
 }

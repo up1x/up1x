@@ -16,6 +16,7 @@ import (
 	"github.com/up1x/up1x/kernel/internal/atomicfile"
 	"github.com/up1x/up1x/kernel/internal/rootfile"
 	"github.com/up1x/up1x/kernel/principal"
+	"github.com/up1x/up1x/kernel/store"
 	"github.com/up1x/up1x/kernel/storeloc"
 	"github.com/up1x/up1x/kernel/workspace"
 )
@@ -53,6 +54,9 @@ func (i *InstallService) Do(ctx context.Context) error {
 	}
 	if i.Uninstall {
 		return i.uninstall(ctx, loc, svc)
+	}
+	if err := refuseServerStore(ctx, loc); err != nil {
+		return err
 	}
 	allow, err := envAllow()
 	if err != nil {
@@ -100,6 +104,34 @@ func (i *InstallService) Do(ctx context.Context) error {
 		_, err = fmt.Fprintln(i.Stderr, "warning: "+LingerWarning)
 	}
 	return err
+}
+
+// refuseServerStore returns ErrServerStore when the store at loc is that of a
+// server, which the kernel service, a local kernel, would fail to open again and
+// again. It changes nothing.
+func refuseServerStore(ctx context.Context, loc *storeloc.Location) error {
+	in, ok, err := ReadInfo(loc.Dir)
+	if err != nil {
+		return err
+	}
+	if ok {
+		// A local kernel does not run on the store of a server.
+		if in.Server {
+			return ErrServerStore
+		}
+		return nil
+	}
+	if _, err := os.Stat(loc.Database()); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("look for the store: %w", err)
+	}
+	s, err := store.Open(ctx, loc.Database(), store.Options{Workspace: loc.Workspace})
+	if err != nil {
+		return err
+	}
+	return errors.Join(claim(ctx, s, false), s.Close())
 }
 
 func (i *InstallService) uninstall(ctx context.Context, loc *storeloc.Location, svc *Service) error {

@@ -1,0 +1,86 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "source/start result",
+  "description": "The source runs. With webhook, which only a kernel and a plugin that both announced the capability webhook use, it asks for the requests that come in below /hooks/ of the server.",
+  "type": "object",
+  "properties": {
+    "webhook": {
+      "type": "object",
+      "description": "The webhook of the source. It has either verify or insecure: true.",
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The path below /hooks/: letters, digits, _, -, . and /, with no part that is empty or starts with a dot.",
+          "maxLength": 200
+        },
+        "verify": {
+          "type": "object",
+          "description": "How a request is signed: header holds prefix and then the HMAC-SHA256 of the body. The kernel verifies it before the plugin gets the request.",
+          "properties": {
+            "secret": {
+              "type": "object",
+              "description": "The key, which a field of the spec of the object with x-up1x-ref refers to.",
+              "properties": {
+                "secret": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "The name of the Secret."
+                },
+                "key": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "The key of the Secret."
+                }
+              },
+              "required": [
+                "secret",
+                "key"
+              ],
+              "additionalProperties": false
+            },
+            "header": {
+              "type": "string",
+              "minLength": 1,
+              "description": "The header with the signature.",
+              "pattern": "^[A-Za-z0-9-]+$"
+            },
+            "prefix": {
+              "type": "string",
+              "description": "What comes before the signature in the header."
+            },
+            "encoding": {
+              "enum": [
+                "hex",
+                "base64"
+              ],
+              "description": "How the signature is written."
+            }
+          },
+          "required": [
+            "secret",
+            "header",
+            "encoding"
+          ],
+          "additionalProperties": false
+        },
+        "insecure": {
+          "type": "boolean",
+          "description": "True takes any request."
+        },
+        "idHeader": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The header that names the delivery. Without it, or in a request that lacks it, the digest of the body does.",
+          "pattern": "^[A-Za-z0-9-]+$"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "required": [],
+  "additionalProperties": false
+}

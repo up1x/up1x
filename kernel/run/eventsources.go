@@ -90,9 +90,15 @@ func (iv *Invoker) KeepSources(ctx context.Context, every time.Duration, log *sl
 // syncSources starts and stops sources until live matches what the store
 // holds.
 func (iv *Invoker) syncSources(ctx context.Context, live map[object.Key]*liveSource, log *slog.Logger) error {
-	wanted, err := iv.wantedObjects(ctx, SourcePlugin)
+	installed := iv.catalog.Load() != nil
+	wanted, leaving, err := iv.wantedObjects(ctx, SourcePlugin)
 	if err != nil {
 		return err
+	}
+	if installed {
+		if err := iv.freeWebhooks(ctx, wanted, leaving); err != nil {
+			return err
+		}
 	}
 	for key, ls := range live {
 		if w, ok := wanted[key]; !ok || w.obj.Metadata.UID != ls.uid || w.plugin != ls.plugin {
@@ -129,17 +135,22 @@ func (iv *Invoker) syncSources(ctx context.Context, live map[object.Key]*liveSou
 		iv.startSource(ctx, next, w, log)
 		live[key] = next
 	}
-	return nil
+	return iv.checkWebhooks(ctx)
 }
 
 // startSource sends source/start for w to the instance of ls.
 func (iv *Invoker) startSource(ctx context.Context, ls *liveSource, w wantedObject, log *slog.Logger) {
-	if err := ls.inst.Call(ctx, plugin.MethodSourceStart, plugin.SourceStartParams{Object: w.obj}, nil); err != nil {
+	var res plugin.SourceStartResult
+	err := ls.inst.Call(ctx, plugin.MethodSourceStart, plugin.SourceStartParams{Object: w.obj}, &res)
+	if err == nil {
+		ls.started = true
+		err = iv.openWebhook(ctx, ls, w, res.Webhook)
+	}
+	if err != nil {
 		ls.retryAt = iv.opts.Now().Add(iv.opts.SourceRetry)
 		log.WarnContext(ctx, "event source did not start", "plugin", w.plugin, "kind", w.obj.Kind, "object", w.obj.Metadata.Name, "error", err, "retryIn", iv.opts.SourceRetry)
 		return
 	}
-	ls.started = true
 	ls.release = ls.inst.Hold()
 }
 
@@ -164,12 +175,13 @@ func (iv *Invoker) stopSource(ctx context.Context, key object.Key, ls *liveSourc
 
 // wantedObjects returns the objects of the kinds that served names a
 // plugin for, with that plugin, unless their deletion was asked for: with
-// SourcePlugin, the objects whose sources should run.
-func (iv *Invoker) wantedObjects(ctx context.Context, served func(*catalog.Kind) string) (map[object.Key]wantedObject, error) {
-	out := map[object.Key]wantedObject{}
+// SourcePlugin, the objects whose sources should run. The UIDs of those whose
+// deletion was asked for are leaving: it may still not come to that.
+func (iv *Invoker) wantedObjects(ctx context.Context, served func(*catalog.Kind) string) (out map[object.Key]wantedObject, leaving map[string]bool, err error) {
+	out, leaving = map[object.Key]wantedObject{}, map[string]bool{}
 	cat := iv.catalog.Load()
 	if cat == nil {
-		return out, nil
+		return out, leaving, nil
 	}
 	for _, k := range cat.Kinds() {
 		name := served(k)
@@ -180,10 +192,11 @@ func (iv *Invoker) wantedObjects(ctx context.Context, served func(*catalog.Kind)
 		for {
 			page, err := iv.opts.Store.List(ctx, opts)
 			if err != nil {
-				return nil, fmt.Errorf("list the objects of %s: %w", k.Name(), err)
+				return nil, nil, fmt.Errorf("list the objects of %s: %w", k.Name(), err)
 			}
 			for _, rec := range page.Items {
 				if _, deleting := rec.Object.Status[StatusDeletionRequested]; deleting {
+					leaving[rec.Object.Metadata.UID] = true
 					continue
 				}
 				obj := rec.Object
@@ -196,7 +209,7 @@ func (iv *Invoker) wantedObjects(ctx context.Context, served func(*catalog.Kind)
 			opts.Continue = page.Continue
 		}
 	}
-	return out, nil
+	return out, leaving, nil
 }
 
 // SourcePlugin returns the plugin that serves the objects of k as event

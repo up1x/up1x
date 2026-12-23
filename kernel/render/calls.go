@@ -114,6 +114,11 @@ func (p *Prepared) calls(ctx context.Context, res *Result, ps *problems) error {
 		res.Calls = append(res.Calls, c)
 	}
 	for _, ref := range p.r.callTargets(p.in) {
+		if p.child != nil && !deps[ref] {
+			// The Composition that converges the child does not wait for it.
+			res.Called = append(res.Called, ref)
+			continue
+		}
 		deps[ref] = true
 	}
 	res.DependsOn = slices.SortedFunc(maps.Keys(deps), compareRefs)

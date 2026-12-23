@@ -93,6 +93,30 @@ func TestATokenIsKeptForTheAddressOfItsContextAlone(t *testing.T) {
 	}
 }
 
+func TestCommandsAboutTokensTakeNoContextAndNoEndlessAge(t *testing.T) {
+	w := newWSInProcess(t)
+	w.config("contexts: { team: { url: \"http://127.0.0.1:1\" } }\n")
+	for want, args := range map[string][]string{
+		"--context cannot be given": {"serve", "token", "create", "user:budi", "--context", "team"},
+		"it takes no --context":     {"login", "team", "--context", "team"},
+		"longer than a token":       {"serve", "token", "create", "user:budi", "--expires", "999999999d"},
+	} {
+		if r := w.inProcess(t.Context(), opts{}, args); r.code != cli.ExitUsage || !strings.Contains(r.stderr, want) {
+			t.Errorf("%v = %d %q, want 2 and %q", args, r.code, r.stderr, want)
+		}
+	}
+}
+
+func TestATokenLastsForSomeTime(t *testing.T) {
+	w := newWSInProcess(t)
+	// Some of these are more than a duration holds, and would come out above zero.
+	for _, v := range []string{"0d", "-1d", "-200000d", "-213503d", "-99999999999999999999d", "-1h", "d"} {
+		if r := w.inProcess(t.Context(), opts{}, []string{"serve", "token", "create", "user:budi", "--expires=" + v}); r.code != cli.ExitUsage || !strings.Contains(r.stderr, "--expires takes a duration") {
+			t.Errorf("--expires=%s = %d %q, want it refused", v, r.code, r.stderr)
+		}
+	}
+}
+
 func TestOnlyTheUserChoosesTheServerOfACommand(t *testing.T) {
 	w := newWSInProcess(t)
 	contexts := "contexts: { team: { url: \"http://127.0.0.1:1\" } }\n"
@@ -118,6 +142,25 @@ func TestOnlyTheUserChoosesTheServerOfACommand(t *testing.T) {
 	w.config(contexts + "workspaces: { " + w.dir + ": team }\n")
 	if r := w.up1x(opts{env: token}, "get", "machines"); !strings.Contains(r.stderr, reach) {
 		t.Errorf("a workspace of the context = %d %q", r.code, r.stderr)
+	}
+	// So does one that is named through a link, whatever names it.
+	link := filepath.Join(w.home(), "link")
+	if err := os.Symlink(w.dir, link); err != nil {
+		t.Fatal(err)
+	}
+	entry := filepath.Join(link, "up1x.yaml")
+	for what, r := range map[string]result{
+		"-C":        bare(nil, "get", "machines", "-C", link),
+		"UP1X_FILE": bare([]string{"UP1X_FILE=" + entry}, "get", "machines"),
+	} {
+		if !strings.Contains(r.stderr, reach) {
+			t.Errorf("a workspace of the context through a link, by %s = %d %q", what, r.code, r.stderr)
+		}
+	}
+	for _, f := range []string{entry, filepath.Join(w.dir, "up1x.yaml")} {
+		if r := bare(nil, "get", "machines", "-f", f); r.code != cli.ExitUsage || !strings.Contains(r.stderr, "-f cannot be given") {
+			t.Errorf("-f %s of a workspace on a server = %d %q, want it refused", f, r.code, r.stderr)
+		}
 	}
 	if r := w.up1x(opts{env: token}, "store", "backup", "x.db"); r.code != cli.ExitUsage {
 		t.Errorf("store backup of a workspace on a server = %d %q, want 2", r.code, r.stderr)

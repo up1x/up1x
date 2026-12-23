@@ -1,7 +1,8 @@
 // Command up1x-events is the plugin of the Package events: the kind Source,
 // whose objects are sources of events from outside up1x. A Source of type
-// cron emits on a schedule, one of type file when a file changes, and one
-// of type poll when what a URL answers changes. The kind Trigger reads the
+// cron emits on a schedule, one of type file when a file changes, one of type
+// poll when what a URL answers changes, and one of type webhook when a request
+// comes in at a server. The kind Trigger reads the
 // events of a Source, or of the kernel, and runs actions for those that
 // match.
 //
@@ -30,13 +31,21 @@ func main() {
 
 func newServer() *sdk.Server {
 	s := sdk.NewServer(sdk.Info{Name: "events", Version: version, Kinds: []string{kindSource, kindTrigger}})
-	s.Validate(kindSource, validate)
+	s.Validate(kindSource, func(_ context.Context, o sdk.Object, _ []sdk.ValidateRef) ([]sdk.Problem, error) {
+		return check(o.Spec, s.Kernel().HasWebhooks()), nil
+	})
 	sources := &liveSources{}
 	s.Source(kindSource, func(ctx context.Context, o sdk.Object) error {
 		uid, _ := o.Metadata["uid"].(string)
 		defer sources.start(o.Name(), uid)()
-		return run(ctx, s, o)
+		return run(ctx, s, s.Kernel().HasWebhooks(), o)
 	})
+	s.Webhook(kindSource, func(o sdk.Object) *sdk.Webhook {
+		if o.Spec["type"] != typeNameWebhook {
+			return nil
+		}
+		return webhookOf(o.Spec)
+	}, func(ctx context.Context, o sdk.Object, r sdk.WebhookRequest) error { return takeWebhook(ctx, s, o, r) })
 	s.Validate(kindTrigger, func(_ context.Context, o sdk.Object, refs []sdk.ValidateRef) ([]sdk.Problem, error) {
 		return validateTrigger(o, refs), nil
 	})
@@ -53,8 +62,8 @@ type kernel interface {
 }
 
 // run runs the source of o until ctx is done.
-func run(ctx context.Context, k kernel, o sdk.Object) error {
-	if problems := check(o.Spec); len(problems) > 0 {
+func run(ctx context.Context, k kernel, webhooks bool, o sdk.Object) error {
+	if problems := check(o.Spec, webhooks); len(problems) > 0 {
 		return fmt.Errorf("%s: %s", problems[0].Field, problems[0].Message)
 	}
 	uid, _ := o.Metadata["uid"].(string)
@@ -72,6 +81,10 @@ func run(ctx context.Context, k kernel, o sdk.Object) error {
 		return runFile(ctx, src, o.Spec)
 	case "poll":
 		return runPoll(ctx, src, o.Spec)
+	case typeNameWebhook:
+		// The kernel brings its requests to takeWebhook.
+		<-ctx.Done()
+		return nil
 	}
 	return fmt.Errorf("type %v has no source", o.Spec["type"])
 }

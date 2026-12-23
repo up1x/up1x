@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"strconv"
 	"strings"
@@ -114,8 +115,8 @@ func cmdLogin(ctx context.Context, env *Env, args []string) error {
 	if err != nil {
 		return err
 	}
-	if len(f.args) != 1 {
-		return usage("usage: up1x login <context>")
+	if len(f.args) != 1 || f.context != "" {
+		return usage("usage: up1x login <context>; it takes no --context")
 	}
 	cfg, err := readConfig()
 	if err != nil {
@@ -164,6 +165,9 @@ func cmdServeToken(ctx context.Context, env *Env, args []string) error {
 	const how = "usage: up1x serve token create <user:name | agent:name> [--expires 90d], up1x serve token list, or up1x serve token revoke <id>"
 	if len(f.args) == 0 {
 		return usage(how)
+	}
+	if f.context != "" {
+		return usage("up1x serve token works on the machine of the server alone, so --context cannot be given; run it there, in the folder of the workspace")
 	}
 	s, err := openServer(ctx, env, f)
 	if err != nil {
@@ -237,10 +241,18 @@ func openServer(ctx context.Context, env *Env, f *flags) (*session, error) {
 	return s, s.hello(ctx, s.client)
 }
 
+var errTooLong = errors.New("that is longer than a token can last; ask for less")
+
 // ageOf reads a duration such as 90d or 720h.
 func ageOf(v string) (time.Duration, error) {
 	if days, ok := strings.CutSuffix(v, "d"); ok {
 		n, err := strconv.Atoi(days)
+		if n <= 0 {
+			return 0, err
+		}
+		if errors.Is(err, strconv.ErrRange) || n > int(math.MaxInt64/(24*time.Hour)) {
+			return 0, errTooLong
+		}
 		return time.Duration(n) * 24 * time.Hour, err
 	}
 	return time.ParseDuration(v)

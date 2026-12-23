@@ -233,6 +233,7 @@ func (a *Applier) delete(ctx context.Context, tx *store.Tx, recs []store.Record,
 	hidden := false
 	refs := make([]render.ObjectRef, len(recs))
 	deps := make([][]render.ObjectRef, len(recs))
+	calls := make([][]render.ObjectRef, len(recs))
 	for i, rec := range recs {
 		refs[i] = refOf(rec.Object)
 		ds, err := tx.Dependents(ctx, rec.Object.Key())
@@ -245,7 +246,11 @@ func (a *Applier) delete(ctx context.Context, tx *store.Tx, recs []store.Record,
 			if set[d.Object.Key()] {
 				// The referrer goes first: the order puts what one depends
 				// on before it, so the referred object depends on it here.
-				deps[i] = append(deps[i], refOf(d.Object))
+				if slices.Contains(d.DependsOn, rec.Object.Key()) {
+					deps[i] = append(deps[i], refOf(d.Object))
+				} else {
+					calls[i] = append(calls[i], refOf(d.Object))
+				}
 				continue
 			}
 			used = true
@@ -267,7 +272,7 @@ func (a *Applier) delete(ctx context.Context, tx *store.Tx, recs []store.Record,
 		e.Details = InUseByDetails{Objects: inUse}
 		return nil, e
 	}
-	order, err := render.Order(refs, deps)
+	order, err := orderCalls(refs, deps, calls)
 	if err != nil {
 		return nil, invalid("%v", err)
 	}

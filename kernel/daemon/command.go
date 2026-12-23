@@ -10,8 +10,10 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/up1x/up1x/kernel/check"
 	"github.com/up1x/up1x/kernel/secret"
@@ -94,8 +96,9 @@ func Command(ctx context.Context, args []string, version string, keyring secret.
 //	up1x serve [--listen host:port] [--tls-cert file --tls-key file] [-C dir] [-f file] [-g]
 //
 // It runs the kernel of the workspace in the foreground as that of a server,
-// after the local kernel of it, if one runs, has stopped. The other parameters
-// are those of Command.
+// after the local kernel of it, if one runs, has stopped. Once ctx ends, by a
+// signal, it stops when no Run is Running. The other parameters are those of
+// Command.
 func ServeCommand(ctx context.Context, args []string, version string, keyring secret.Keyring, rules []check.Rule, stderr io.Writer) error {
 	cfg, err := readConfig()
 	if err != nil {
@@ -135,6 +138,8 @@ func ServeCommand(ctx context.Context, args []string, version string, keyring se
 		return fmt.Errorf("find the up1x program: %w", err)
 	}
 	logger := slog.New(slog.NewTextHandler(stderr, nil))
+	// The first signal lets the Runs end; another one ends the server at once.
+	defer context.AfterFunc(ctx, func() { signal.Reset(os.Interrupt, syscall.SIGTERM) })()
 	run := func() error {
 		return Run(ctx, Options{Dir: e.Dir, Entry: e.Name, Version: version, Program: program, Logger: logger, Keyring: keyring, Rules: rules, Serve: true, Listen: &o})
 	}

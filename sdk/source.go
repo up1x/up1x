@@ -23,8 +23,9 @@ type SourceFunc func(ctx context.Context, o Object) error
 
 // liveSource is a source that runs.
 type liveSource struct {
-	stop context.CancelFunc
-	done chan struct{}
+	object Object
+	stop   context.CancelFunc
+	done   chan struct{}
 }
 
 // How long a source that ended on its own waits before it runs again: it
@@ -82,7 +83,12 @@ func (s *Server) startSource(params jsontext.Value) (any, error) {
 	ref := refOf(&p.Object)
 	ref.Namespace = ""
 	ctx, stop := context.WithCancel(context.Background())
-	ls := &liveSource{stop: stop, done: make(chan struct{})}
+	// The callback may call the kernel, or this Server, whose lock is free now.
+	var res sourceStartResult
+	if hook, ok := s.hooks[p.Object.Kind]; ok && s.Kernel().HasWebhooks() {
+		res.Webhook = hook.of(p.Object)
+	}
+	ls := &liveSource{object: p.Object, stop: stop, done: make(chan struct{})}
 	// The new source takes the place of the old one at once, and runs
 	// once the old one has ended, so that starts in parallel leave one.
 	s.mu.Lock()
@@ -102,7 +108,7 @@ func (s *Server) startSource(params jsontext.Value) (any, error) {
 		}
 		keepRunning(ctx, h, p.Object, ref.Name)
 	})
-	return empty{}, nil
+	return res, nil
 }
 
 // keepRunning runs h until ctx is done, again after a backoff whenever it

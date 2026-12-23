@@ -16,6 +16,7 @@ const (
 	typeCron = "dev.up1x.events.cron"
 	typeFile = "dev.up1x.events.file"
 	typePoll = "dev.up1x.events.poll"
+	typeHook = "dev.up1x.events.webhook"
 )
 
 // source is a Source that runs: where it emits, and its cursor.

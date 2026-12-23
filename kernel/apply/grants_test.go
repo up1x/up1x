@@ -2,6 +2,8 @@ package apply_test
 
 import (
 	"bytes"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -21,7 +23,8 @@ import (
 // prod-key and dev-key, whose label team has the part before the dash. siti is
 // an owner, and budi has the Role dev, whose rules are rules. A Db may refer to
 // a Secret in its field key, and the Composition Duo renders the App web, whose
-// Secret is the one that the output ref of its Db names.
+// Secret is the one that the output ref of its Db names, and Unit the App web,
+// whose Secret is the one that it names itself.
 func newGrantEnv(t *testing.T, rules ...string) *lcEnv {
 	t.Helper()
 	files := fileSvcFiles()
@@ -31,7 +34,10 @@ func newGrantEnv(t *testing.T, rules ...string) *lcEnv {
 		"    - { id: db, template: { apiVersion: svc.example.com/v1, kind: Db, spec: { test: { do: status, status: { outputs: { ref: { secret: \"${self.spec.name}\", key: value } } } } } } }\n"+
 			"    - { id: web, template: { apiVersion: svc.example.com/v1, kind: App, spec: { token: \"${db.status.outputs.ref}\", "+
 			"test: { do: secret, refs: [\"${db.status.outputs.ref}\"] } } } }\n")
-	e := newLifecycleEnvWith(t, files)
+	files["pkgs/svc/defs/unit.yaml"] = composedKind("Unit", "units", "name: { type: string }",
+		"    - { id: web, template: { apiVersion: svc.example.com/v1, kind: App, spec: { token: { secret: \"${self.spec.name}\", key: value }, "+
+			"test: { do: secret, refs: [{ secret: \"${self.spec.name}\", key: value }] } } } }\n")
+	e, stop := newStoppableEnv(t, files, nil)
 	kernel := func(kind, name, spec string) object.Object {
 		return object.Object{APIVersion: kinds.APIVersion, Kind: kind, Metadata: object.Meta{Name: name}, Spec: kerneltest.Map(t, spec)}
 	}
@@ -54,6 +60,8 @@ func newGrantEnv(t *testing.T, rules ...string) *lcEnv {
 		}
 	}
 	e.applier.Serve = true
+	stop()
+	e.restart()
 	return e
 }
 
@@ -240,6 +248,174 @@ func TestTheSecretsOfACompositionAreGrantedForItsChildren(t *testing.T) {
 	}
 	_, err := e.try(apply.Request{Objects: []object.Object{e.object("Duo", "shop", `{"name": "dev-key"}`)}, FieldManager: "cli", Principal: budi})
 	forbidden(t, "a change of a Composition whose child holds a Secret", err)
+}
+
+func TestAChildKeepsTheSecretItIsStoredWithUntilItsParentConverges(t *testing.T) {
+	t.Parallel()
+	e := newGrantEnv(t)
+	unit := func(name string) object.Object { return e.object("Unit", "shop", `{"name": "`+name+`"}`) }
+	for _, c := range e.must(siti, unit("prod-key")) {
+		wantRun(t, c, "")
+	}
+	save := func(name string) {
+		t.Helper()
+		if _, err := e.try(apply.Request{Objects: []object.Object{unit(name)}, FieldManager: "cli", Principal: siti, SaveOnly: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save("dev-key")
+	web, _ := e.child("App", "web")
+	wantRun(t, e.settled(e.request(web.Object, "up")), "")
+	granted := func(name string) bool {
+		rec, _ := e.lookup(unit(name))
+		return rec.Granted[""][name]
+	}
+	for _, c := range e.must(siti, unit("dev-key")) {
+		wantRun(t, c, "")
+	}
+	// Once the child has the new one, the next apply drops the old.
+	e.must(siti, unit("dev-key"))
+	if granted("prod-key") || !granted("dev-key") {
+		t.Error("the Unit keeps the Secret that no child uses, or has not the one that it does")
+	}
+	save("prod-key")
+	res, err := e.delete(unit("prod-key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range res.Runs {
+		wantRun(t, e.settled(name), "")
+	}
+	if given, refused := e.given("dev-key"); given != 2 || refused != 0 {
+		t.Errorf("the value of dev-key was given %d times and refused %d times, want 2 and 0", given, refused)
+	}
+}
+
+func TestARunKeepsTheSecretsOfItsStartWhenItsObjectIsAppliedAgain(t *testing.T) {
+	t.Parallel()
+	e := newGrantEnv(t)
+	file := filepath.Join(t.TempDir(), "go")
+	app := func(secret string) object.Object {
+		ref := `{"secret": "` + secret + `", "key": "value"}`
+		return e.object("App", "a", `{"token": `+ref+`, "test": {"do": "secret", "wait": "`+file+`", "refs": [`+ref+`]}}`)
+	}
+	res, err := e.by(siti, app("prod-key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.eventually("the Run to start", func() bool { _, err := os.Stat(file + ".started"); return err == nil })
+	if _, err := e.try(apply.Request{Objects: []object.Object{app("dev-key")}, FieldManager: "cli", Principal: siti, SaveOnly: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	wantRun(t, e.settled(res.Runs[0]), "")
+}
+
+func TestAnObjectSentWhileItDoesNotRenderIsGrantedItsSecrets(t *testing.T) {
+	t.Parallel()
+	const ref = `{"secret": "${refs[\"db/src\"].status.outputs.name}", "key": "value"}`
+	for name, tt := range map[string]struct {
+		token, secret string
+		by            principal.Principal
+		reason        string
+	}{
+		"written in it, by an owner":                       {prodRef, "prod-key", siti, ""},
+		"written in it, by who may not use it":             {prodRef, "prod-key", budi, run.ReasonSecretNotGranted},
+		"given later by who may use it":                    {ref, "dev-key", siti, ""},
+		"given later by who may not, though an owner sent": {ref, "prod-key", siti, run.ReasonSecretNotGranted},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := newGrantEnv(t, applySvc, useOwn, readSvc)
+			e.applier.Serve = false
+			src := e.object("Db", "src", `{}`)
+			app := e.object("App", "a", `{"host": "${refs[\"db/src\"].status.outputs.host}", "token": `+tt.token+`, "test": {"do": "secret", "refs": [`+tt.token+`]}}`)
+			e.apply(src)
+			if _, err := e.try(apply.Request{Objects: []object.Object{app}, SaveOnly: true}); err != nil {
+				t.Fatal(err)
+			}
+			e.outputs(src, map[string]any{"name": "dev-key"})
+			e.failsToRender(app, "no such key: host")
+			// A server opens the store of the local kernel.
+			e.applier.Serve = true
+			if _, err := e.by(tt.by, app); err != nil {
+				t.Fatal(err)
+			}
+			e.must(budi, e.object("Db", "src", `{"test": {"do": "status", "status": {"outputs": {"host": "h", "name": "`+tt.secret+`"}}}}`))
+			e.eventually("the App to converge", func() bool {
+				cs := e.runs(app, run.LifecycleConverge)
+				return len(cs) > 0 && cs[len(cs)-1].Status.Phase.Final() && !cs[len(cs)-1].Unsettled()
+			})
+			cs := e.runs(app, run.LifecycleConverge)
+			wantRun(t, cs[len(cs)-1], tt.reason)
+		})
+	}
+}
+
+func TestASecretThroughAnObjectThatWaitsStaysGranted(t *testing.T) {
+	t.Parallel()
+	e := newGrantEnv(t, applySvc, useOwn, readSvc)
+	src := e.object("Db", "src", givesHost)
+	db := e.object("Db", "main", `{"key": `+prodRef+`, "size": "${refs[\"db/src\"].status.outputs.size}"}`)
+	app := e.object("App", "web", `{"db": "db/main", "host": "${refs[\"db/other\"].status.outputs.host}", "test": {"do": "secret", "refs": [`+prodRef+`]}}`)
+	e.must(siti, src, e.object("Db", "other", givesHost))
+	e.outputs(src, map[string]any{"size": 1})
+	e.must(siti, db)
+	e.must(siti, app)
+	wantRun(t, e.settled(e.request(app, "up")), "")
+	// The Db waits, and the App renders again meanwhile.
+	e.must(siti, e.object("Db", "src", `{"size": 2}`))
+	e.outputs(src, nil)
+	if rec, _ := e.lookup(db); !render.Waits(rec) {
+		t.Fatal("the Db renders, want it to wait")
+	}
+	e.must(budi, e.object("Db", "other", `{"size": 2, `+givesHost[1:]))
+	wantRun(t, e.settled(e.request(app, "up")), "")
+	// Whoever comes to refer to it now is granted nothing by that.
+	bare := e.object("App", "bare", `{"db": "db/main", "test": {"do": "secret", "refs": [`+prodRef+`]}}`)
+	e.must(siti, bare)
+	wantRun(t, e.settled(e.request(bare, "up")), run.ReasonSecretNotGranted)
+	// The Db renders again by someone who may not use the Secret.
+	e.must(budi, e.object("Db", "src", `{"test": {"do": "status", "status": {"outputs": {"size": 3}}}}`))
+	if rec, _ := e.lookup(db); render.Waits(rec) {
+		t.Fatal("the Db still waits")
+	}
+	wantRun(t, e.settled(e.request(app, "up")), "")
+	wantRun(t, e.settled(e.request(bare, "up")), run.ReasonSecretNotGranted)
+}
+
+func TestAFileThatWasGoneForAWhileIsNoNewOne(t *testing.T) {
+	t.Parallel()
+	for name, page := range map[string]string{"a file": `"page": "page.txt"`, "a folder": `"site": "site"`} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := newGrantEnv(t, applySvc, readSvc)
+			there, gone := map[string]string{"page.txt": "page", "site/a": "a"}, map[string]string{"page.txt": "", "site": ""}
+			e.files(there)
+			src := e.object("Db", "src", givesHost)
+			e.must(siti, src)
+			app := e.object("App", "a", `{`+page+`, "host": "${refs[\"db/src\"].status.outputs.host}"}`)
+			e.must(siti, app)
+			e.outputs(src, map[string]any{"other": "h"})
+			e.files(gone)
+			if _, err := e.by(siti, app); err != nil {
+				t.Fatal(err)
+			}
+			e.failsToRender(app, "no such key: host")
+			// It is as it was once both are back, whoever sends it.
+			e.files(there)
+			if _, err := e.by(budi, app); err != nil {
+				t.Errorf("apply of what an owner wrote: %v", err)
+			}
+			_, err := e.by(budi, e.object("App", "a", `{"page": ".env", "host": "h"}`))
+			forbidden(t, "another file", err)
+			for _, made := range e.outputs(src, map[string]any{"host": "h"}) {
+				wantRun(t, e.settled(made), "")
+			}
+		})
+	}
 }
 
 func TestOnlyAnOwnerNamesAnotherFileOfTheServer(t *testing.T) {

@@ -16,6 +16,7 @@ import (
 
 	"github.com/up1x/up1x/kernel/daemon"
 	"github.com/up1x/up1x/kernel/internal/kerneltest"
+	"github.com/up1x/up1x/kernel/store"
 	"github.com/up1x/up1x/kernel/workspace"
 )
 
@@ -215,6 +216,39 @@ func TestInstallingTheKernelServiceTwiceChangesNothing(t *testing.T) {
 }
 
 func uid() string { return strconv.Itoa(os.Getuid()) }
+
+func TestTheKernelServiceIsNotInstalledOnTheStoreOfAServer(t *testing.T) {
+	for name, runs := range map[string]bool{"that runs": true, "that stopped": false} {
+		t.Run(name, func(t *testing.T) {
+			w := newWS(t)
+			if runs {
+				w.serve()
+			} else {
+				w.withStore(func(s *store.Store) {
+					if err := s.MarkServer(t.Context()); err != nil {
+						t.Fatal(err)
+					}
+				})
+			}
+			m := newManager(w)
+			if _, _, err := m.install("linux", "/usr/bin/up1x", false); !errors.Is(err, daemon.ErrServerStore) {
+				t.Errorf("install = %v, want ErrServerStore", err)
+			}
+			if calls := m.took(); len(calls) != 0 {
+				t.Errorf("the service manager was called: %v", calls)
+			}
+			svc := daemon.NewService(w.loc.ID, daemon.ServiceOptions{GOOS: "linux"})
+			for _, p := range []string{svc.Path, filepath.Join(w.loc.Dir, daemon.ServiceEnvFile)} {
+				if _, err := os.Stat(p); !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("%s = %v, want it not written", p, err)
+				}
+			}
+			if _, _, err := m.install("linux", "/usr/bin/up1x", true); err != nil {
+				t.Errorf("uninstall of nothing = %v", err)
+			}
+		})
+	}
+}
 
 func TestUninstallingTheKernelServiceRemovesItsFileAndStopsTheKernel(t *testing.T) {
 	for _, goos := range []string{"darwin", "linux"} {

@@ -297,7 +297,7 @@ func (r *Renderer) fail(ctx context.Context, rec *store.Record, err error, now t
 		}
 		if r.r.Files != nil {
 			// Which files it names is not known, so none is read again.
-			rec.Files = nil
+			rec.Files = unread(rec.Files, nil)
 		}
 		return hold(rec, rendered, err, now)
 	}
@@ -320,7 +320,7 @@ func (r *Renderer) fail(ctx context.Context, rec *store.Record, err error, now t
 	case render.Reason(ferr) == "":
 		return ferr
 	default:
-		rec.Files = read
+		rec.Files = unread(rec.Files, read)
 		err = &render.Error{Problems: mergeProblems(err, ferr)}
 	}
 	if p.Kind().Composition() == nil {
@@ -348,6 +348,22 @@ func mergeProblems(errs ...error) []schema.Problem {
 				out = append(out, p)
 			}
 		}
+	}
+	return out
+}
+
+// unread returns read with each other file and folder of was without what it
+// held: the object still names it, though nothing is there to take.
+func unread(was, read map[string]any) map[string]any {
+	out := maps.Clone(read)
+	for key := range was {
+		if _, ok := out[key]; ok {
+			continue
+		}
+		if out == nil {
+			out = map[string]any{}
+		}
+		out[key] = nil
 	}
 	return out
 }

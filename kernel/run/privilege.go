@@ -591,7 +591,7 @@ func (iv *Invoker) resolvePrivilege(ctx context.Context, b *binding) (any, error
 	err := iv.opts.Store.Tx(ctx, func(tx *store.Tx) error {
 		var err error
 		if c, err = Get(ctx, tx, b.run); err == nil && refused == nil && g.from == PasswordFromSecret {
-			refused, err = iv.notGranted(ctx, tx, b.target.rec, g.via, g.ref.Secret)
+			refused, err = iv.notGranted(ctx, tx, b.target.rec, b.target.holder, g.via, g.ref.Secret)
 		}
 		return err
 	})

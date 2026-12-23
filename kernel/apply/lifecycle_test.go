@@ -109,7 +109,7 @@ func newEnvOn(t *testing.T, s *store.Store, files map[string]string, settling fu
 
 // The kinds and the actions that the plugin svc runs.
 var (
-	svcKinds   = []string{"Db", "App", "Channel", "Node"}
+	svcKinds   = []string{"Db", "App", "Channel", "Node", "Step"}
 	svcActions = []string{"up", "down", "notify"}
 )
 

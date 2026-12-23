@@ -38,6 +38,10 @@ only when someone who may use the Secret applied that object
 ([`rbac.md`](rbac.md#the-secrets-granted-to-an-object)). Each call, given
 or refused, is recorded in the audit log without the value.
 
+The key that the requests for a webhook are signed with is read by the kernel
+alone ([`server.md`](server.md#webhooks)), under the same rights, and only when
+the store keeps it: a secret source resolves within a Run, and there is none.
+
 A key of a Secret whose value a secret source keeps is resolved, once the
 Secret declares it, by a child Run of the action `resolve` of the
 Interface on the source, which inherits the decision about the Run that

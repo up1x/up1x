@@ -137,6 +137,12 @@ func TestRulesOfTheOfficialKinds(t *testing.T) {
 			trigger("{ target: host/local, action: exec, with: { args: [echo, \"$${event.data.name}\"] } }"),
 			"warning EventInArguments up1x.yaml:14",
 		},
+		{
+			"a webhook that takes any request",
+			"sources: { hook: { type: webhook, path: hook, insecure: true } }\n",
+			"sources: { hook: { type: webhook, path: hook, verify: { secret: { secret: hook, key: value }, header: X-Sig } } }\n---\napiVersion: up1x.dev/v1alpha1\nkind: Secret\nmetadata: { name: hook }\nspec: {}\n",
+			"warning UnverifiedWebhook up1x.yaml:9",
+		},
 		{"a volume that names nothing", service("{ backend: docker, image: db, volumes: [{ path: /data }] }"), "volumes: { data: {} }\n" + service("{ backend: docker, image: db, volumes: [{ volume: volume/data, path: /data }, { bind: pkgs, path: /src }] }"), "error InvalidVolume up1x.yaml:11"},
 		{
 			"a volume that is not known yet", service("{ backend: docker, image: db, volumes: [{ path: /data }] }"), "disks:\n  one: {}\n", "error InvalidVolume up1x.yaml:11",
@@ -161,5 +167,30 @@ func TestRulesOfTheOfficialKinds(t *testing.T) {
 				t.Errorf("check of the good file finds %+v, want nothing", got)
 			}
 		})
+	}
+}
+
+func TestARoleThatLetsItsHoldersReadFromTheServerThroughASourceIsFound(t *testing.T) {
+	run := newWorkspace(t)
+	check := func(rule string) []string {
+		var out []string
+		for _, f := range run("---\napiVersion: up1x.dev/v1alpha1\nkind: Role\nmetadata: { name: dev }\nspec:\n  rules:\n    - { kinds: [exec.up1x.dev/Command], verbs: [apply] }\n    - " + rule + "\n") {
+			if f.Code != "RoleNotInForce" {
+				out = append(out, fmt.Sprintf("%s %s %s:%d", f.Level, f.Code, f.Object, f.Line))
+			}
+		}
+		return out
+	}
+	if got := check("{ kinds: [events.up1x.dev/Trigger, events.up1x.dev/Source], verbs: [get, apply] }"); len(got) != 1 || got[0] != "warning SourceReadsServer Role/dev:16" {
+		t.Errorf("check finds %q, want the rule that grants apply on Sources", got)
+	}
+	for _, rule := range []string{
+		"{ kinds: [events.up1x.dev/Source], verbs: [apply], when: \"object.spec.type == 'webhook'\" }",
+		"{ kinds: [events.up1x.dev/Source], verbs: [get, list, watch] }",
+		"{ kinds: [events.up1x.dev/Trigger], verbs: [apply] }",
+	} {
+		if got := check(rule); len(got) != 0 {
+			t.Errorf("check of %s finds %q, want nothing", rule, got)
+		}
 	}
 }

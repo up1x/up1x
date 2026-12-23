@@ -1,0 +1,15 @@
+{
+  "webhook": {
+    "path": "github",
+    "verify": {
+      "secret": {
+        "secret": "github",
+        "key": "value"
+      },
+      "header": "X-Hub-Signature-256",
+      "prefix": "sha256=",
+      "encoding": "hex"
+    },
+    "idHeader": "X-GitHub-Delivery"
+  }
+}

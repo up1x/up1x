@@ -162,6 +162,12 @@ way than by an apply of that object is not given at once:
   Secret is given through that object only once the one that refers to it is
   applied again.
 
+A Run is given the Secrets granted when it was invoked, whatever is applied while
+it runs. A Composition keeps the ones that its children use as they are stored until
+it converges, for the Runs on them and for its delete. Of an object that does not
+render, an apply judges what is written in it, and what its templates give later is
+judged as above.
+
 Whoever may use a Secret grants it by applying the object again, also as it is.
 An apply of the workspace, which an owner makes, grants every Secret of the
 objects of its files. What a local kernel applied has nothing granted, so the
@@ -232,6 +238,28 @@ gets `-32010`, reason `Forbidden`. Besides:
 
 A Run on a Composition needs `run` on each object in a slot that it calls;
 otherwise the Run is Denied. Its own children need nothing more.
+
+## Sources read from the server
+
+The types `file` and `poll` of a Source ([`plugins.md`](plugins.md#the-package-events))
+read files and URLs from the server, and what they read goes to the event log
+without a Run that a Policy could judge. So whoever may `apply` a Source may read
+what the user of the server can, an address of its own network among it. No rule
+of the kernel limits that, as it knows no kind of a Package; a `when` does:
+
+```yaml
+kind: Role
+metadata: { name: hooks }
+spec:
+  rules:
+    - kinds: [events.up1x.dev/Source]
+      verbs: [get, list, watch, apply, delete]
+      when: "object.spec.type == 'webhook'"
+```
+
+As the `when` has to be true before and after an apply, nobody with this Role turns
+a webhook into a `file`, nor the other way round. `up1x check` warns of a Role that
+grants `apply` on Sources without a `when`.
 
 ## Plugins
 

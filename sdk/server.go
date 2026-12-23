@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/signal"
 	"slices"
@@ -125,6 +126,7 @@ type Server struct {
 	valids  map[string]ValidateFunc
 	calls   map[string]CallsFunc
 	sources map[string]SourceFunc
+	hooks   map[string]webhookHandler
 	recs    map[string]ReconcileFunc
 
 	mu sync.Mutex
@@ -154,6 +156,7 @@ func NewServer(info Info) *Server {
 		valids:      map[string]ValidateFunc{},
 		calls:       map[string]CallsFunc{},
 		sources:     map[string]SourceFunc{},
+		hooks:       map[string]webhookHandler{},
 		recs:        map[string]ReconcileFunc{},
 		reconciling: map[ObjectRef]bool{},
 		live:        map[ObjectRef]*liveSource{},
@@ -256,6 +259,8 @@ func (s *Server) handle(ctx context.Context, method string, params jsontext.Valu
 		return s.startSource(params)
 	case methodSourceStop:
 		return s.stopSource(params)
+	case methodSourceRequest:
+		return s.sourceRequest(ctx, params)
 	case methodReconcile:
 		return s.reconcile(ctx, params)
 	case methodCancel:
@@ -306,9 +311,17 @@ func (s *Server) initialize(params jsontext.Value) (any, error) {
 		GrantedPermissions: p.GrantedPermissions, Capabilities: p.Capabilities,
 	}
 	s.mu.Unlock()
+	caps := s.info.Capabilities
+	if len(s.hooks) > 0 {
+		caps = maps.Clone(caps)
+		if caps == nil {
+			caps = map[string]any{}
+		}
+		caps[capabilityWebhook] = empty{}
+	}
 	return initializeResult{
 		ProtocolVersion: ProtocolVersion,
-		Capabilities:    s.info.Capabilities,
+		Capabilities:    caps,
 		Roles:           roles{Kinds: s.info.Kinds, Actions: len(s.actions) > 0, Sources: s.sourceKinds(), Controllers: s.controllerKinds()},
 		Plugin:          pluginInfo{Name: s.info.Name, Version: s.info.Version},
 	}, nil

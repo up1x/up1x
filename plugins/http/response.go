@@ -6,8 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
-	"math/big"
 	"mime"
 	"net/http"
 	"strconv"
@@ -21,10 +19,6 @@ const maxBody = 1 << 20
 
 // pointerToken escapes a member name as a token of a JSON Pointer.
 var pointerToken = strings.NewReplacer("~", "~0", "/", "~1")
-
-// maxSafeInteger is the largest magnitude a number of the outputs may
-// have; beyond it a 64-bit float does not hold every integer.
-const maxSafeInteger = 1<<53 - 1
 
 // responseOutputs returns the outputs {status, headers, body} of resp.
 func responseOutputs(r *sdk.Request, method string, resp *http.Response) (map[string]any, error) {
@@ -89,8 +83,8 @@ const maxLoggedNumbers = 20
 // of the log holds.
 const maxLoggedText = 200
 
-// conversions replaces the numbers of a body that are not exact (see
-// exact) with their text, and keeps the lines of the log that name them.
+// conversions replaces the numbers of a body that the kernel does not
+// take (sdk.ExactNumber) with their text, and keeps the lines of the log that name them.
 type conversions struct {
 	// path holds the member names and indexes down to the value walked.
 	path  []string
@@ -113,7 +107,7 @@ func (c *conversions) walk(v any) any {
 			c.path = c.path[:len(c.path)-1]
 		}
 	case json.Number:
-		if !exact(string(x)) {
+		if !sdk.ExactNumber(string(x)) {
 			c.note(string(x))
 			return string(x)
 		}
@@ -140,23 +134,4 @@ func clip(s string) string {
 		return s
 	}
 	return strings.ToValidUTF8(s[:maxLoggedText], "") + "..."
-}
-
-// exact reports whether the JSON number text keeps its value as a 64-bit
-// float, written in its shortest form, and its magnitude is at most
-// maxSafeInteger.
-func exact(text string) bool {
-	f, err := strconv.ParseFloat(text, 64)
-	if err != nil || math.Abs(f) > maxSafeInteger {
-		return false
-	}
-	if i := strings.IndexAny(text, "eE"); i >= 0 {
-		// A huge exponent would make the exact value costly to compute.
-		if e, err := strconv.Atoi(text[i+1:]); err != nil || e < -400 || e > 400 {
-			return false
-		}
-	}
-	written, ok1 := new(big.Rat).SetString(text)
-	kept, ok2 := new(big.Rat).SetString(strconv.FormatFloat(f, 'g', -1, 64))
-	return ok1 && ok2 && written.Cmp(kept) == 0
 }

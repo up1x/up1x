@@ -164,6 +164,9 @@ func (c *checker) role(o *Object) {
 	if o.Object.Kind != kinds.Role {
 		return
 	}
+	if o.Kind != nil {
+		c.rules(&Target{Catalog: c.w.Catalog, Kind: o.Kind, Object: o.Object, Spec: o.Object.Spec, Position: o.at})
+	}
 	var spec kinds.RoleSpec
 	if err := value.UnmarshalValue(o.Object.Spec, &spec); err != nil {
 		return

@@ -19,7 +19,7 @@ spec:
           properties:
             type:
               enum: [cron, file, poll, webhook, logtail, mqtt, chat, email]
-              description: "cron: on a schedule. file: when a file changes. poll: when what a URL answers changes. webhook needs up1x serve; logtail, mqtt, chat and email are not supported yet."
+              description: "cron: on a schedule. file: when a file changes. poll: when what a URL answers changes. webhook: when a request comes in, at up1x serve alone. logtail, mqtt, chat and email are not supported yet."
             schedule:
               type: string
               description: "cron: when, in the five fields minute hour day-of-month month day-of-week, or six with seconds first, such as 0 2 * * *."
@@ -34,8 +34,35 @@ spec:
               description: "cron: what a Trigger does when the Run of the previous time still runs. forbid (the default): no new Run. allow: a new Run beside it. replace is not supported yet."
             path:
               type: string
-              pattern: "^/"
-              description: "file: the absolute path of the file to watch."
+              description: "file: the absolute path of the file to watch. webhook: the path below /hooks/ of the server that requests come in at, such as github."
+            verify:
+              type: object
+              description: "webhook: how a request is signed. One whose signature does not hold is refused. Required, unless insecure is true."
+              additionalProperties: false
+              required: [secret, header]
+              properties:
+                secret:
+                  type: object
+                  x-up1x-ref: { kind: up1x.dev/Secret }
+                  x-up1x-sensitive: true
+                  description: The key that the sender signs with, as {secret, key}. Only the kernel reads it.
+                header:
+                  type: string
+                  pattern: "^[A-Za-z0-9-]+$"
+                  description: The header with the HMAC-SHA256 of the body, such as X-Hub-Signature-256.
+                prefix:
+                  type: string
+                  description: What comes before the signature in the header, such as sha256=.
+                encoding:
+                  enum: [hex, base64]
+                  description: How the signature is written. hex by default.
+            idHeader:
+              type: string
+              pattern: "^[A-Za-z0-9-]+$"
+              description: "webhook: the header that names the delivery, such as X-GitHub-Delivery. A delivery that comes again makes no new event. By default the body names it, so that the same body makes one event. Either holds while the event log has the event, 24 hours at most: who has recorded a signed request can send it again after that. A header is commonly not signed, so with it they can at any time, under another name."
+            insecure:
+              type: boolean
+              description: "webhook: true takes any request, from anyone who can reach the server, without a signature."
             url:
               type: string
               pattern: "^https?://[^/?#]+"
@@ -65,6 +92,12 @@ spec:
           op: { enum: [created, modified, deleted] }
           size: { type: integer }
           modTime: { type: string, description: "The time the file was last changed, in RFC 3339 and UTC." }
+    - type: dev.up1x.events.webhook
+      schema:
+        type: object
+        properties:
+          json: { description: "The body, when it is JSON. A number that a 64-bit float does not hold exactly is a string." }
+          text: { type: string, description: "The body, when it is other text in UTF-8." }
     - type: dev.up1x.events.poll
       schema:
         type: object

@@ -438,19 +438,19 @@ func (p *Prepared) judgedTraits(ctx context.Context, res *Result) (map[string]ki
 // writes through the API shaped what a child refers to shapes the parent
 // too.
 func (p *Prepared) adoptChildren(res *Result, objs []childObject) {
-	deps := map[ObjectRef]bool{}
+	deps, called := map[ObjectRef]bool{}, map[ObjectRef]bool{}
 	for _, d := range res.DependsOn {
 		deps[d] = true
 	}
 	for i, c := range res.Children {
 		deps[objs[i].ref] = true
 		for _, d := range c.Result.DependsOn {
-			// An orchestrator may call the Composition that it is in.
-			if d != refTo(p.kind, p.in.Object.Metadata.Name) {
-				deps[d] = true
-			}
+			deps[d] = true
 		}
-		c.Result.DependsOn = nil
+		for _, d := range c.Result.Called {
+			called[d] = true
+		}
+		c.Result.DependsOn, c.Result.Called = nil, nil
 		for _, entry := range c.Result.APIContribution {
 			if entry.Ref != nil && *entry.Ref == refTo(p.kind, p.in.Object.Metadata.Name) {
 				continue
@@ -463,8 +463,17 @@ func (p *Prepared) adoptChildren(res *Result, objs []childObject) {
 	for _, c := range res.Children {
 		// The children of a child are the concern of that child alone, which
 		// converges them, whichever other child refers to them.
-		c.Result.WalkTree(func(ref ObjectRef, _ *Result) { delete(deps, ref) })
+		c.Result.WalkTree(func(ref ObjectRef, _ *Result) {
+			delete(deps, ref)
+			delete(called, ref)
+		})
 	}
+	// A child may refer to the Composition that it is in, or call it.
+	self := refTo(p.kind, p.in.Object.Metadata.Name)
+	delete(deps, self)
+	delete(called, self)
+	maps.DeleteFunc(called, func(ref ObjectRef, _ bool) bool { return deps[ref] })
+	res.Called = slices.SortedFunc(maps.Keys(called), compareRefs)
 	res.DependsOn = slices.SortedFunc(maps.Keys(deps), compareRefs)
 }
 

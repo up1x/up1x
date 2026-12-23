@@ -59,6 +59,11 @@ type Record struct {
 	// refers to. Dependents finds the objects that depend on one.
 	DependsOn []object.Key `json:"dependsOn,omitzero"`
 
+	// Calls are the keys of the other objects that an orchestrator inside the
+	// Composition may call: the object renders again after them, but it does not
+	// wait for them, and they may refer to it.
+	Calls []object.Key `json:"calls,omitzero"`
+
 	// Composed holds, for an object whose kind is a Composition, the digest
 	// of the effective spec of each object the Composition renders for it,
 	// by the id of the child. Its effective spec includes those of its
@@ -71,7 +76,8 @@ type Record struct {
 
 	// Files holds the files and folders of the workspace that the effective
 	// spec holds, as render read them, by "<format>:<path>". Each value is
-	// an object with the digest of the blob of its content. The object
+	// an object with the digest of the blob of its content, or null for one that
+	// the spec names and that could not be read while it did not render. The object
 	// refers to those blobs, and to no other blob of an earlier rendering,
 	// so that its blobs are kept as long as it holds them.
 	Files map[string]any `json:"files,omitzero"`
@@ -88,6 +94,10 @@ type Record struct {
 	// that object, as <apiVersion>/<Kind>/<name>. It is nil until an apply on a
 	// server sent the object, and on a local kernel. Only SetGranted sets it.
 	Granted map[string]map[string]bool `json:"granted,omitzero"`
+
+	// HeldReady is the condition Ready that the plugin of the object wrote last,
+	// while the kernel has its own in the status in its place.
+	HeldReady map[string]any `json:"heldReady,omitzero"`
 
 	// Invoked reports that a Run on the object that was deleted since, other
 	// than a dry run, was invoked. Only MarkInvoked sets it.
@@ -197,7 +207,7 @@ func (t *Tx) List(ctx context.Context, opts ListOptions) (Page, error) {
 	return list(ctx, t.tx, opts)
 }
 
-// Dependents returns the objects whose DependsOn holds key, in the order
+// Dependents returns the objects whose DependsOn or Calls holds key, in the order
 // of their keys, as this transaction sees them.
 func (t *Tx) Dependents(ctx context.Context, key object.Key) ([]Record, error) {
 	if key.Namespace == "" {
@@ -205,7 +215,7 @@ func (t *Tx) Dependents(ctx context.Context, key object.Key) ([]Record, error) {
 	}
 	var out []Record
 	err := eachRow(ctx, t.tx, `SELECT record FROM objects WHERE EXISTS (
-		SELECT 1 FROM json_each(record, '$.dependsOn')
+		SELECT 1 FROM (SELECT value FROM json_each(record, '$.dependsOn') UNION ALL SELECT value FROM json_each(record, '$.calls'))
 		WHERE json_extract(value, '$.apiVersion') = ? AND json_extract(value, '$.kind') = ?
 		AND json_extract(value, '$.namespace') = ? AND json_extract(value, '$.name') = ?)
 		ORDER BY api_version, kind, namespace, name`,

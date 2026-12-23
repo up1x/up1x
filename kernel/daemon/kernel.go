@@ -246,8 +246,8 @@ func Run(ctx context.Context, opts Options) (err error) {
 		project = in.Project.Name
 	}
 	k.plugins = plugin.NewManager(plugin.ManagerOptions{
-		Launcher: launcher,
-		Store:    s, Kernel: opts.Version, Project: project, Lookup: k.lookup,
+		Launcher: launcher, Capabilities: capabilities(opts.Serve),
+		Store: s, Kernel: opts.Version, Project: project, Lookup: k.lookup,
 		Handler: jsonrpc.HandlerFunc(func(ctx context.Context, method string, params jsontext.Value) (any, error) {
 			return k.invoker.Handle(ctx, method, params)
 		}),
@@ -256,7 +256,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 	secrets := secret.New(secret.Options{Store: s, Dir: loc.Dir, Keyring: opts.Keyring, Logger: opts.Logger})
 	k.secrets = secrets
 	k.invoker = run.NewInvoker(run.InvokerOptions{
-		Store: s, Plugins: k.plugins, Workspace: loc.Workspace, Secrets: secrets, Env: k.env,
+		Store: s, Plugins: k.plugins, Workspace: loc.Workspace, Secrets: secrets, Env: k.env, Serve: opts.Serve,
 		OutsideRun: k.outputsChanged, Submit: func(name string) { k.executor.Submit(name) },
 		Privilege: k.privilege(cfg), Tools: k.tools,
 	})
@@ -274,6 +274,15 @@ func Run(ctx context.Context, opts Options) (err error) {
 		k.install(in)
 	}
 	return k.recoverAndServe(ctx)
+}
+
+// capabilities returns what the kernel announces to plugins: that of a server
+// takes requests for webhooks.
+func capabilities(serve bool) plugin.Capabilities {
+	if !serve {
+		return nil
+	}
+	return plugin.Capabilities{plugin.CapabilityWebhook: struct{}{}}
 }
 
 // ErrServerStore refuses a local kernel the store of a server.
@@ -529,8 +538,13 @@ func (k *Kernel) hostEnv(ctx context.Context, allow []string) (plugin.HostEnv, e
 }
 
 // watch returns once ctx ends, the kernel has been idle for its limit, or a
-// client asked it to stop and no Run is Running any more.
+// client asked it to stop and no Run is Running any more. The end of ctx asks a
+// server the same: whoever stops it may not know of the Runs of others.
 func (k *Kernel) watch(ctx context.Context) {
+	ended := ctx.Done()
+	if k.opts.Serve {
+		ctx = context.WithoutCancel(ctx)
+	}
 	t := time.NewTicker(k.opts.Tick)
 	defer t.Stop()
 	k.summaryRV = -1
@@ -539,8 +553,15 @@ func (k *Kernel) watch(ctx context.Context) {
 	defer k.keepSummary(context.WithoutCancel(ctx))
 	for {
 		select {
-		case <-ctx.Done():
-			return
+		case <-ended:
+			if !k.opts.Serve {
+				return
+			}
+			ended = nil
+			k.opts.Logger.InfoContext(ctx, "stopping once no Run is Running")
+			k.mu.Lock()
+			k.draining = true
+			k.mu.Unlock()
 		case <-k.stop:
 			return
 		case <-k.drain:

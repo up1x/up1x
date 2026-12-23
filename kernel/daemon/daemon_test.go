@@ -161,6 +161,12 @@ type kernel struct {
 
 func (w *ws) start(opts daemon.Options) *kernel {
 	w.t.Helper()
+	return w.startIn(context.Background(), opts)
+}
+
+// startIn is start of a kernel that the end of ctx asks to stop.
+func (w *ws) startIn(ctx context.Context, opts daemon.Options) *kernel {
+	w.t.Helper()
 	opts.Dir, opts.Entry = w.dir, "up1x.yaml"
 	if opts.Version == "" {
 		opts.Version = "1.0.0"
@@ -170,7 +176,7 @@ func (w *ws) start(opts daemon.Options) *kernel {
 		opts.Tick = 10 * time.Millisecond
 	}
 	k := &kernel{done: make(chan error, 1)}
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(ctx)
 	go func() { k.done <- daemon.Run(ctx, opts) }()
 	w.t.Cleanup(func() {
 		cancel()

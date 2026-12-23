@@ -36,8 +36,8 @@ const (
 // that ended without converging breaks the wait.
 //
 // A delete waits for the objects that refer to its target and that are
-// deleted too, until they are gone. One that is still there, with no
-// delete under way, breaks the wait.
+// deleted too, until they are gone, and for those that call it, unless it needs
+// them itself. One that is still there, with no delete under way, breaks the wait.
 func CheckRefs(ctx context.Context, tx *store.Tx, target store.Record, lifecycle string, cat *catalog.Catalog) (Refs, string, error) {
 	switch lifecycle {
 	case LifecycleConverge:
@@ -106,6 +106,17 @@ func checkReferrers(ctx context.Context, tx *store.Tx, target store.Record) (Ref
 	}
 	out := RefsDone
 	for _, d := range deps {
+		if !slices.Contains(d.DependsOn, target.Object.Key()) {
+			// It only calls the target, which waits for it too when it is one of
+			// those that the target needs itself.
+			both, err := needs(ctx, tx, target, d.Object.Key())
+			if err != nil {
+				return 0, "", err
+			}
+			if both {
+				continue
+			}
+		}
 		runs, err := ForTarget(ctx, tx, d.Object.Metadata.UID, LifecycleDelete)
 		if err != nil {
 			return 0, "", err
@@ -117,6 +128,33 @@ func checkReferrers(ctx context.Context, tx *store.Tx, target store.Record) (Ref
 		return RefsBroken, fmt.Sprintf("%s %s still refers to it", d.Object.Kind, d.Object.Metadata.Name), nil
 	}
 	return out, "", nil
+}
+
+// needs reports whether rec depends on or calls the object of key, directly or
+// through others.
+func needs(ctx context.Context, tx *store.Tx, rec store.Record, key object.Key) (bool, error) {
+	seen := map[object.Key]bool{}
+	queue := slices.Concat(rec.DependsOn, rec.Calls)
+	for len(queue) > 0 {
+		k := queue[0]
+		queue = queue[1:]
+		if k == key {
+			return true, nil
+		}
+		if seen[k] {
+			continue
+		}
+		seen[k] = true
+		next, err := tx.Get(ctx, k)
+		if errors.Is(err, store.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		queue = slices.Concat(queue, next.DependsOn, next.Calls)
+	}
+	return false, nil
 }
 
 func anyOpen(runs []Created) bool {

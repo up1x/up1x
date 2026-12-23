@@ -139,6 +139,8 @@ type execEnv struct {
 	resync time.Duration
 	// tools is the Tools of the Invoker.
 	tools *tools.Checker
+	// webhookTimeout is the WebhookTimeout of the Invoker.
+	webhookTimeout time.Duration
 }
 
 func newExecEnv(t *testing.T) *execEnv {
@@ -177,6 +179,12 @@ type execSetup struct {
 	resync      time.Duration
 	// tools checks the tools of the Package machines.
 	tools *tools.Checker
+	// capabilities are those that the kernel announces, and webhookTimeout the
+	// WebhookTimeout of the Invoker.
+	capabilities plugin.Capabilities
+	// serve makes the kernel that of a server from the start.
+	serve          bool
+	webhookTimeout time.Duration
 }
 
 func newExecEnvWith(t *testing.T, o execSetup) *execEnv {
@@ -206,7 +214,7 @@ func newExecEnvWith(t *testing.T, o execSetup) *execEnv {
 	program := kerneltest.TestPlugin(t, testPlugin, config)
 	e.plugins = plugin.NewManager(plugin.ManagerOptions{
 		Launcher: plugin.NewLauncher(plugin.LauncherOptions{Wrapper: kerneltest.Self(), StateDir: e.stateDir}),
-		Store:    e.store, Kernel: "0.1.0", Project: "shop",
+		Store:    e.store, Kernel: "0.1.0", Project: "shop", Capabilities: o.capabilities,
 		Lookup: func(name string) (plugin.Spec, bool) {
 			version, _ := e.version.Load().(string)
 			return plugin.Spec{Name: name, Digest: version, Program: program, Roles: kinds.Roles{Kinds: o.kinds, Actions: true, Sources: o.sources, Controllers: o.controllers}, Permissions: o.permissions}, name == "machines"
@@ -219,7 +227,8 @@ func newExecEnvWith(t *testing.T, o execSetup) *execEnv {
 	t.Cleanup(func() { e.plugins.Stop(context.Background()) })
 	e.secrets = secret.New(secret.Options{Store: e.store, Dir: t.TempDir(), Keyring: secret.NoKeyring{}})
 	e.privilege, e.argvTimeout, e.argvTotal, e.cancelGrace, e.sourceRetry = o.privilege, o.argvTimeout, o.argvTotal, o.cancelGrace, o.sourceRetry
-	e.resync, e.tools = o.resync, o.tools
+	e.resync, e.tools, e.webhookTimeout = o.resync, o.tools, o.webhookTimeout
+	e.serve.Store(o.serve)
 	e.build()
 	return e
 }
@@ -248,6 +257,7 @@ func (e *execEnv) build() {
 	}
 	iv := run.NewInvoker(run.InvokerOptions{
 		Store: e.store, Catalog: ws.Catalog, Plugins: e.routes, Secrets: e.secrets, Now: e.clock.Now, Privilege: e.privilege, CancelGrace: e.cancelGrace, SourceRetry: e.sourceRetry,
+		WebhookTimeout: e.webhookTimeout, Serve: e.serve.Load(),
 		Resync: e.resync, Tools: e.tools, Env: env, Submit: func(name string) { e.executor.Submit(name) },
 	})
 	e.invoker = iv
@@ -904,11 +914,16 @@ type routes struct {
 	refuse error
 	// before, when set, is called before an instance is given out.
 	before func()
+	// broken, when set, is a plugin that does not start.
+	broken string
 }
 
 func (r *routes) Get(ctx context.Context, name string) (*plugin.Instance, error) {
 	r.mu.Lock()
 	err, before := r.refuse, r.before
+	if name == r.broken {
+		err = errors.New("plugin " + name + " does not start")
+	}
 	r.gets++
 	r.mu.Unlock()
 	if before != nil {

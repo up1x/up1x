@@ -2,8 +2,9 @@
 
 The Package `events`: the kinds `Source` and `Trigger` in the group
 `events.up1x.dev`. A Source is a source of events from outside up1x: of
-type `cron` it emits on a schedule, `file` when a file changes, and `poll`
-when what a URL answers changes. A Trigger reads the events of a Source,
+type `cron` it emits on a schedule, `file` when a file changes, `poll`
+when what a URL answers changes, and `webhook` when a request comes in at
+`up1x serve`. A Trigger reads the events of a Source,
 or of the kernel, and runs actions for those that match. Their contract,
 the fields of each type and the events they emit are in
 [`spec/plugins.md`](../../spec/plugins.md#the-package-events).
@@ -35,7 +36,11 @@ triggers:
   data from events is input, never a command.
 - `concurrency: replace` of `cron` and `batch` of a Trigger are not
   supported yet.
-- `webhook` needs `up1x serve`; `logtail`, `mqtt`, `chat` and `email` are
-  not supported yet. An apply refuses them.
+- `webhook` needs `up1x serve`, and a `verify` with the Secret that the
+  sender signs with: `{ type: webhook, path: github, verify: { secret:
+  { secret: github, key: value }, header: X-Hub-Signature-256, prefix:
+  sha256= } }` takes requests at `/hooks/github`.
+- `logtail`, `mqtt`, `chat` and `email` are not supported yet. An apply
+  refuses them, and `webhook` on a local kernel.
 
 Build the plugin with `make build`; it is written to `bin/up1x-events`.

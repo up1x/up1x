@@ -139,45 +139,55 @@ func (rs *rights) check(ctx context.Context, tx *store.Tx, now *Renderer, change
 	}
 	now = now.AsApplied()
 	for i, ch := range changes {
-		rec, err := tx.Get(ctx, ch.Target.Key())
-		if err != nil {
-			return err
-		}
-		var cur *store.Record
-		if b, ok := rs.before[ch.Target.Key()]; ok {
-			cur = &b
-		}
-		if i < sent {
-			obj, err := known(ctx, now, rec)
-			if err != nil && failure(rec) == "" {
-				return err
-			}
-			// Of one that stays failed as its templates do not compile, nothing
-			// is known: only a rule without a when grants then.
-			if err := rs.mayApply(ctx, rec.Object.Key(), cur, obj); err != nil {
-				return err
-			}
-		}
-		if (ch.Op == OpNone && i >= sent) || render.IsChild(rec) || failure(rec) != "" {
-			// What a child uses counts for its parent, which renders it. One
-			// that fails did before the apply too, which leaves its declaration
-			// as it was: whoever wrote that had the rights on what it uses.
-			continue
-		}
-		if i < sent && isOverlay(rec) && ch.Op != OpNone {
-			if err := rs.mayPatch(ctx, tx, now, rec.Object.Metadata.Name); err != nil {
-				return err
-			}
-		}
-		u, err := rs.checkUses(ctx, tx, now, cur, rec)
-		if err != nil {
-			return err
-		}
-		if err := rs.grant(ctx, tx, rec, u, i < sent, false); err != nil {
+		if err := rs.checkChange(ctx, tx, now, ch, i < sent); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// checkChange is check of ch, of an object that the apply sends when sent is set.
+func (rs *rights) checkChange(ctx context.Context, tx *store.Tx, now *Renderer, ch Change, sent bool) error {
+	rec, err := tx.Get(ctx, ch.Target.Key())
+	if err != nil {
+		return err
+	}
+	var cur *store.Record
+	if b, ok := rs.before[ch.Target.Key()]; ok {
+		cur = &b
+	}
+	failed := failure(rec) != ""
+	if sent {
+		obj, err := known(ctx, now, rec)
+		if err != nil && !failed {
+			return err
+		}
+		// Of one that stays failed as its templates do not compile, nothing
+		// is known: only a rule without a when grants then.
+		if err := rs.mayApply(ctx, rec.Object.Key(), cur, obj); err != nil {
+			return err
+		}
+	}
+	switch {
+	case render.IsChild(rec), ch.Op == OpNone && !sent:
+		// What a child uses counts for its parent, which renders it.
+		return nil
+	case failed && sent:
+		// It did before the apply too, which leaves its declaration as it was:
+		// whoever wrote that had the rights on what it uses.
+		return rs.grantFailed(ctx, tx, now, rec)
+	case failed:
+		return nil
+	case sent && isOverlay(rec) && ch.Op != OpNone:
+		if err := rs.mayPatch(ctx, tx, now, rec.Object.Metadata.Name); err != nil {
+			return err
+		}
+	}
+	u, err := rs.checkUses(ctx, tx, now, cur, rec)
+	if err != nil {
+		return err
+	}
+	return rs.grant(ctx, tx, rec, u, sent, false)
 }
 
 // mayApply refuses to leave the object of key, which was cur, nil for a new

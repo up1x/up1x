@@ -2,7 +2,7 @@
 
 up1x events are CloudEvents 1.0 in the JSON format. The kernel keeps them
 in the event log of the store ([`../store.md`](../store.md)) for 24 hours,
-at most 100,000 of them. Plugins add events with `event/emit` and read
+at most 100,000 of them and 512 MiB. Plugins add events with `event/emit` and read
 them with `event/watch` ([`../protocol/README.md`](../protocol/README.md)).
 
 ## Attributes

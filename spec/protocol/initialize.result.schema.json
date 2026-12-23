@@ -10,7 +10,7 @@
     },
     "capabilities": {
       "type": "object",
-      "description": "Optional features the sender supports, by name. A receiver ignores names it does not know, and neither side uses a feature that both sides have not announced. No capability is defined yet."
+      "description": "Optional features the sender supports, by name. A receiver ignores names it does not know, and neither side uses a feature that both sides have not announced. The one defined is webhook."
     },
     "roles": {
       "type": "object",

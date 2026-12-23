@@ -12,7 +12,9 @@ import (
 
 	"github.com/up1x/up1x/kernel/check"
 	"github.com/up1x/up1x/kernel/expr"
+	"github.com/up1x/up1x/kernel/kinds"
 	"github.com/up1x/up1x/kernel/render"
+	"github.com/up1x/up1x/kernel/value"
 )
 
 // Codes of the findings.
@@ -23,15 +25,21 @@ const (
 	ServicesWithoutNetwork = "ServicesWithoutNetwork"
 	ProcessBackend         = "ProcessBackend"
 	KernelInSystemService  = "KernelInSystemService"
+	UnverifiedWebhook      = "UnverifiedWebhook"
+	SourceReadsServer      = "SourceReadsServer"
 )
 
 // serviceKind is the kind that the rules of a Service and of a Composition
 // of Services look for.
 const serviceKind = "runtime.up1x.dev/Service"
 
+// sourceKind is the kind of the event sources, whose types file and poll read
+// files and URLs without a Run.
+const sourceKind = "events.up1x.dev/Source"
+
 // Official returns the rules for the kinds of the official Packages.
 func Official() []check.Rule {
-	return []check.Rule{of("exec.up1x.dev/Command", command), of(serviceKind, service), of("events.up1x.dev/Trigger", trigger), networks}
+	return []check.Rule{of("exec.up1x.dev/Command", command), of(serviceKind, service), of("events.up1x.dev/Trigger", trigger), of(sourceKind, source), of(kinds.Group+"/"+kinds.Role, role), networks}
 }
 
 // of returns rule for the objects of the kind named kind alone.
@@ -133,6 +141,34 @@ func trigger(t *check.Target) []check.Finding {
 					"run a Command with the value as an input, which it reads from its environment"))
 			}
 		})
+	}
+	return out
+}
+
+// source finds a Source that anyone on the network may send events to.
+func source(t *check.Target) []check.Finding {
+	if t.Spec["type"] != "webhook" || t.Spec["insecure"] != true {
+		return nil
+	}
+	return []check.Finding{finding(t, check.LevelWarning, UnverifiedWebhook, "/spec/insecure",
+		t.Name()+" takes any request: whoever reaches the server chooses its events, and so what its Triggers run",
+		"write verify, with a Secret that the sender signs with")}
+}
+
+// role finds a Role that lets whoever has it read any file and URL that the
+// server can, through a Source.
+func role(t *check.Target) []check.Finding {
+	var spec kinds.RoleSpec
+	if err := value.UnmarshalValue(t.Spec, &spec); err != nil {
+		return nil
+	}
+	var out []check.Finding
+	for i, r := range spec.Rules {
+		if r.When == "" && slices.Contains(r.Kinds, sourceKind) && slices.Contains(r.Verbs, kinds.VerbApply) {
+			out = append(out, finding(t, check.LevelWarning, SourceReadsServer, fmt.Sprintf("/spec/rules/%d", i),
+				t.Name()+" grants apply on any Source: one of type file or poll reads the files and URLs that the server can reach",
+				"limit it with when: \"object.spec.type == 'webhook'\""))
+		}
 	}
 	return out
 }

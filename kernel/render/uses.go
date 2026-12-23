@@ -44,7 +44,9 @@ func (p *Prepared) Refs() []ObjectRef {
 }
 
 // Uses returns what p makes use of. A field that a template gives counts in
-// Later even when its value is known now: it may change without an apply.
+// Later even when its value is known now: it may change without an apply. An
+// error comes with what was found before it, such as what is written as it is
+// in an object that does not render.
 func (p *Prepared) Uses(ctx context.Context) (Uses, error) {
 	u := Uses{Later: map[string]string{}}
 	if p.kind.Schema == nil {
@@ -77,7 +79,7 @@ func (p *Prepared) Uses(ctx context.Context) (Uses, error) {
 		return u, nil
 	}
 	if err != nil {
-		return Uses{}, err
+		return u, err
 	}
 	if err := p.r.resultUses(ctx, res, "", written, &u); err != nil {
 		return Uses{}, err

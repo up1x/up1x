@@ -1,0 +1,6 @@
+{
+  "webhook": {
+    "path": "lab/door",
+    "insecure": true
+  }
+}

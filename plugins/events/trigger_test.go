@@ -96,8 +96,8 @@ func TestBatchAndReplaceAreNotSupportedYet(t *testing.T) {
 	t.Parallel()
 	spec := map[string]any{"source": "source/nightly", "batch": map[string]any{"max": 10}, "run": runOne()}
 	wantProblems(t, validateTrigger(triggerObject(spec), cronRefs(t)), "/spec/batch", "not supported yet")
-	wantProblems(t, check(map[string]any{"type": "cron", "schedule": "* * * * *", "concurrency": "replace"}), "/spec/concurrency", "not supported yet")
-	wantProblems(t, check(map[string]any{"type": "cron", "schedule": "* * * * *", "concurrency": "forbid"}), "", "")
+	wantProblems(t, check(map[string]any{"type": "cron", "schedule": "* * * * *", "concurrency": "replace"}, false), "/spec/concurrency", "not supported yet")
+	wantProblems(t, check(map[string]any{"type": "cron", "schedule": "* * * * *", "concurrency": "forbid"}, false), "", "")
 }
 
 // triggerKernelFake reads events from the answers queued for each source,
@@ -498,6 +498,45 @@ func TestAFullQueueDropsTheOldestEventsAndIsDegraded(t *testing.T) {
 			t.Errorf("runs for %v, want %v: the oldest dropped", events, want)
 		}
 	})
+}
+
+func TestATriggerThatIsBehindLeavesLargeEventsInTheLog(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		k := newTriggerKernel()
+		k.block = make(chan struct{})
+		startTrigger(t, k, map[string]any{"source": "source/hosts", "run": runOne()})
+		large := strings.Repeat("a", queueMemory/3)
+		const all = 12
+		for i := range all {
+			id := fmt.Sprint(i)
+			k.feed("hosts") <- sdk.Events{Events: []map[string]any{ev(id, map[string]any{"text": large})}, Cursor: id}
+		}
+		synctest.Wait()
+		// One waits in run/create, and three fill the queue.
+		if left := len(k.feed("hosts")); left != all-4 {
+			t.Errorf("%d of %d events are still in the log, want %d", left, all, all-4)
+		}
+		close(k.block)
+		synctest.Wait()
+		if got := len(k.made()); got != all {
+			t.Errorf("%d Runs, want %d", got, all)
+		}
+		if c := k.condition(conditionDegraded); c != nil && c["status"] == "True" {
+			t.Errorf("Degraded = %v, want no event dropped", c)
+		}
+	})
+}
+
+func TestTheWeightOfAnEventCountsWhatItTakesInMemory(t *testing.T) {
+	t.Parallel()
+	zeros := make([]any, 1000)
+	for i := range zeros {
+		zeros[i] = json.Number("0")
+	}
+	if got := weigh(map[string]any{"list": zeros}); got < 32*1000 {
+		t.Errorf("a list of 1000 numbers weighs %d, want what they take, not their text", got)
+	}
 }
 
 func TestACursorOlderThanTheLogMakesTheConditionEventsLost(t *testing.T) {

@@ -59,15 +59,24 @@ func runExecutor(t *testing.T, s *store.Store, current func() *apply.Installed, 
 			return run.Env{}, err
 		}
 		env := r.Env(run.Env{Policies: in.Policies, Owner: "upik", Catalog: in.Catalog})
-		// A test that grants a right runs on a server.
+		// A test that grants a right runs on a server, from the start of the
+		// Executor on.
 		roles, err := tx.List(ctx, store.ListOptions{APIVersion: kinds.APIVersion, Kind: kinds.Role, Limit: 1})
 		if err == nil && len(roles.Items) > 0 {
 			env.Rights, err = rbac.Load(ctx, tx, in.Catalog, "", expr.Options{})
 		}
 		return env, err
 	}
+	var serve bool
+	if err := s.Tx(t.Context(), func(tx *store.Tx) error {
+		e, err := env(t.Context(), tx)
+		serve = e.Rights != nil
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
 	secrets := secret.New(secret.Options{Store: s, Dir: s.Workspace(), Keyring: secret.NoKeyring{}})
-	iv = run.NewInvoker(run.InvokerOptions{Store: s, Catalog: in.Catalog, Plugins: plugins, Env: env, Secrets: secrets})
+	iv = run.NewInvoker(run.InvokerOptions{Store: s, Catalog: in.Catalog, Plugins: plugins, Env: env, Serve: serve, Secrets: secrets})
 	x := run.NewExecutor(run.ExecutorOptions{
 		Store: s, Invoker: iv, Tick: 5 * time.Millisecond, Settle: func(ctx context.Context, tx *store.Tx, c run.Created) ([]string, error) {
 			if settling != nil {

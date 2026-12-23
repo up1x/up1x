@@ -40,7 +40,11 @@ instance down and set the Plugin `Ready=False`.
 `capabilities` in both messages names the optional features each side
 supports. A side ignores names it does not know, and neither side uses a
 feature that both sides have not announced. A plugin may leave
-`capabilities` out. No capability is defined yet.
+`capabilities` out.
+
+| Capability | Announced by |
+| --- | --- |
+| `webhook` | The kernel of a server ([`server.md`](../server.md#webhooks)), and a plugin whose sources have webhooks: the answer to `source/start` may hold `webhook`, and the kernel sends `source/request`. Its value is `{}`. |
 
 ## Methods
 
@@ -53,8 +57,9 @@ feature that both sides have not announced. A plugin may leave
 | kernel → plugin | `action/cancel` | request | [`action-cancel.params`](action-cancel.params.schema.json) | [`empty`](empty.schema.json) |
 | kernel → plugin | `action/privilegedArgv` | request | [`action-privilegedArgv.params`](action-privilegedArgv.params.schema.json) | [`action-privilegedArgv.result`](action-privilegedArgv.result.schema.json) |
 | kernel → plugin | `object/validate` | request | [`object-validate.params`](object-validate.params.schema.json) | [`object-validate.result`](object-validate.result.schema.json) |
-| kernel → plugin | `source/start` | request | [`source-start.params`](source-start.params.schema.json) | [`empty`](empty.schema.json) |
+| kernel → plugin | `source/start` | request | [`source-start.params`](source-start.params.schema.json) | [`source-start.result`](source-start.result.schema.json) |
 | kernel → plugin | `source/stop` | request | [`source-stop.params`](source-stop.params.schema.json) | [`empty`](empty.schema.json) |
+| kernel → plugin | `source/request` | request | [`source-request.params`](source-request.params.schema.json) | [`empty`](empty.schema.json) |
 | kernel → plugin | `object/reconcile` | request | [`object-reconcile.params`](object-reconcile.params.schema.json) | [`empty`](empty.schema.json) |
 | kernel → plugin | `$/health` | request | [`empty`](empty.schema.json) | [`empty`](empty.schema.json) |
 | kernel → plugin | `shutdown` | request | [`empty`](empty.schema.json) | [`empty`](empty.schema.json) |
@@ -475,7 +480,7 @@ are masked as well.
 | --- | --- | --- |
 | no permission `events:emit` | -32010 | `MissingPermission` |
 | a source that is no object of a kind the plugin owns, `system` included, or that is also an object of a kind another plugin owns | -32010 | `NotOwner` |
-| not a CloudEvent 1.0, or `data_base64` | -32602 | `InvalidEvent` |
+| not a CloudEvent 1.0, `data_base64`, or a number that has to be a string, as it is beyond 2^53-1 or has more digits than a 64-bit float keeps | -32602 | `InvalidEvent` |
 | the workspace is not loaded, retryable | -32020 | `WorkspaceNotLoaded` |
 
 ### event/watch
@@ -484,7 +489,8 @@ are masked as well.
 events of `source` when it is given (`system` for the events of the
 kernel). It needs the permission `events:watch`. Without a `cursor` only
 the events from now on follow. When there is no event yet, the kernel
-waits up to 20 seconds and then answers with none; the plugin calls again
+waits up to 20 seconds and then answers with none; an answer holds no more than
+8 MiB of events, but at least one; the plugin calls again
 with the `cursor` of the answer, which it keeps, for instance in the
 status of its object, to go on after a restart. When events after the
 `cursor` left the log before they were read, the answer starts with the
@@ -519,6 +525,34 @@ later, or at once when the object changes or the instance starts again;
 started on the instance, even when a later start failed. The plugin keeps
 a source running until `source/stop`: one that ends on its own runs again
 after a backoff, as the SDK does.
+
+### source/request
+
+With the capability `webhook` the answer to `source/start` may ask for the
+requests of a webhook: `path`, below `/hooks/` of the server
+([`server.md`](../server.md#webhooks)); either `verify`, which says how they are
+signed, or `insecure: true`; and `idHeader`, the header that names a delivery.
+`verify.secret` is a reference that a field with `x-up1x-ref` in the spec of the
+object holds, one to a Secret whose value the store keeps. The kernel reads that
+value itself and never gives it to the plugin.
+
+A webhook that is none of that is refused, as is one whose `path` another object
+has. The object is then `Ready=False`, reason `WebhookRefused` or
+`WebhookPathTaken`, and `source/start` is sent again as after an error. The store
+keeps which object has a path, so it stays with that object, also while its source
+does not run and when the kernel starts again, until the object is gone, is no
+source any more, or gives another path or none.
+
+While the Secret cannot be read, or was not granted to the object, the source runs
+but takes no request, and the object is `Ready=False`, reason `WebhookRefused`,
+until it can. The plugin cannot write over the `Ready` of the kernel; the one that
+it wrote last comes back in its place.
+
+The kernel sends `source/request`, outside any Run, for each request that is
+verified, with what names the delivery as `id`. The plugin answers once it has
+added the event with `event/emit`, whose `id` it makes of that one; only then is
+the sender told that the request arrived. An error, or no answer within 10
+seconds, tells the sender to try again.
 
 ### object/reconcile
 

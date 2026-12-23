@@ -15,10 +15,17 @@ const (
 	// MaxEvents is the most events the event log keeps; the oldest go
 	// first.
 	MaxEvents = 100_000
+	// MaxEventBytes is how many bytes the events of the log take at most,
+	// unless Options says otherwise; the oldest go first.
+	MaxEventBytes = 512 << 20
 )
 
-// counterEventsDropped is the number of the latest event the log dropped.
-const counterEventsDropped = "eventsDroppedThrough"
+const (
+	// counterEventsDropped is the number of the latest event the log dropped.
+	counterEventsDropped = "eventsDroppedThrough"
+	// counterEventsBytes is how many bytes the events of the log take.
+	counterEventsBytes = "eventsBytes"
+)
 
 // Event is an entry of the event log.
 type Event struct {
@@ -38,13 +45,15 @@ type Event struct {
 // AppendEvent adds the CloudEvent event, as JSON, with source and id to
 // the event log, with depth, that of the Run it was born from, and reports
 // whether it did: an event with the same source and id is kept once. It
-// drops the events older than EventAge and those beyond MaxEvents.
+// drops the events older than EventAge and those beyond MaxEvents or
+// MaxEventBytes.
 func (t *Tx) AppendEvent(ctx context.Context, source, id string, depth int, event []byte) (bool, error) {
 	if source == "" || id == "" {
 		return false, fmt.Errorf("append event: source and id are both needed: %w", ErrInvalid)
 	}
+	// A conflict would take a number all the same, and MaxEvents counts those.
 	res, err := t.tx.ExecContext(ctx,
-		`INSERT INTO events (source, id, at, event, depth) VALUES (?, ?, ?, ?, ?) ON CONFLICT (source, id) DO NOTHING`,
+		`INSERT INTO events (source, id, at, event, depth) SELECT ?1, ?2, ?3, ?4, ?5 WHERE NOT EXISTS (SELECT 1 FROM events WHERE source = ?1 AND id = ?2)`,
 		source, id, t.now.UnixNano(), event, depth)
 	if err != nil {
 		return false, fmt.Errorf("append event %s/%s: %w", source, id, err)
@@ -53,35 +62,53 @@ func (t *Tx) AppendEvent(ctx context.Context, source, id string, depth int, even
 	if err != nil || n == 0 {
 		return false, err
 	}
+	if _, err := t.tx.ExecContext(ctx, `UPDATE counters SET value = value + ? WHERE name = ?`, len(event), counterEventsBytes); err != nil {
+		return false, fmt.Errorf("append event %s/%s: %w", source, id, err)
+	}
 	t.changed = true
 	return true, t.dropEvents(ctx)
 }
 
 // dropEvents drops the events older than EventAge and those beyond
-// MaxEvents, and every event before them, so that the log always holds
-// every event after the last one dropped.
+// MaxEvents or the most bytes, and every event before them, so that the log
+// always holds every event after the last one dropped.
 func (t *Tx) dropEvents(ctx context.Context) error {
-	// Both reads use an index: events_at for the old ones, which are few
+	// These reads use an index: events_at for the old ones, which are few
 	// since they go at once, and the key for the latest.
 	var old, last sql.NullInt64
+	var size int64
 	if err := t.tx.QueryRowContext(ctx,
-		`SELECT (SELECT MAX(seq) FROM events WHERE at < ?), (SELECT MAX(seq) FROM events)`,
-		t.now.Add(-EventAge).UnixNano()).Scan(&old, &last); err != nil {
+		`SELECT (SELECT MAX(seq) FROM events WHERE at < ?), (SELECT MAX(seq) FROM events), (SELECT value FROM counters WHERE name = ?)`,
+		t.now.Add(-EventAge).UnixNano(), counterEventsBytes).Scan(&old, &last, &size); err != nil {
 		return fmt.Errorf("drop events: %w", err)
 	}
 	through := max(old.Int64, last.Int64-MaxEvents)
-	if through <= 0 {
+	dropped := false
+	// This reads the events that go, and one more.
+	err := eachRow(ctx, t.tx, `SELECT seq, LENGTH(event) FROM events ORDER BY seq`, nil, func(rows *sql.Rows) error {
+		var seq, n int64
+		if err := rows.Scan(&seq, &n); err != nil {
+			return err
+		}
+		if seq > through && size <= t.maxEventBytes {
+			return errEventsFull
+		}
+		size -= n
+		through, dropped = max(through, seq), true
 		return nil
-	}
-	res, err := t.tx.ExecContext(ctx, `DELETE FROM events WHERE seq <= ?`, through)
-	if err != nil {
+	})
+	if err != nil && !errors.Is(err, errEventsFull) {
 		return fmt.Errorf("drop events: %w", err)
 	}
-	if n, err := res.RowsAffected(); err != nil || n == 0 {
-		return err
+	if !dropped {
+		return nil
+	}
+	if _, err := t.tx.ExecContext(ctx, `DELETE FROM events WHERE seq <= ?`, through); err != nil {
+		return fmt.Errorf("drop events: %w", err)
 	}
 	if _, err := t.tx.ExecContext(ctx,
-		`UPDATE counters SET value = MAX(value, ?) WHERE name = ?`, through, counterEventsDropped); err != nil {
+		`UPDATE counters SET value = CASE name WHEN ? THEN ? ELSE MAX(value, ?) END WHERE name IN (?, ?)`,
+		counterEventsBytes, size, through, counterEventsBytes, counterEventsDropped); err != nil {
 		return fmt.Errorf("drop events: %w", err)
 	}
 	return nil
@@ -120,11 +147,19 @@ func (s *Store) LastEvent(ctx context.Context) (int64, error) {
 	return seq, nil
 }
 
+// maxEvents is how many bytes of events EventsAfter returns at most.
+const maxEvents = 8 << 20
+
+// errEventsFull ends a read of events that read enough of them.
+var errEventsFull = errors.New("enough events")
+
 // EventsAfter returns up to limit events of the log after the number
 // after, oldest first, only those with source unless source is empty. When
 // the log dropped events after after, it returns the events from the
-// oldest it holds and lost is true.
+// oldest it holds and lost is true. It returns fewer when they would take
+// more than maxEvents, as one message holds them all, but at least one.
 func (s *Store) EventsAfter(ctx context.Context, after int64, source string, limit int) (events []Event, lost bool, err error) {
+	size := 0
 	err = s.view(ctx, func(tx *sql.Tx) error {
 		var dropped int64
 		if err := tx.QueryRowContext(ctx,
@@ -142,12 +177,15 @@ func (s *Store) EventsAfter(ctx context.Context, after int64, source string, lim
 				if err := rows.Scan(&e.Seq, &e.Source, &e.ID, &at, &e.JSON, &e.Depth); err != nil {
 					return err
 				}
+				if size += len(e.JSON); size > maxEvents && len(events) > 0 {
+					return errEventsFull
+				}
 				e.At = time.Unix(0, at)
 				events = append(events, e)
 				return nil
 			})
 	})
-	if err != nil {
+	if err != nil && !errors.Is(err, errEventsFull) {
 		return nil, false, fmt.Errorf("read events: %w", err)
 	}
 	return events, lost, nil

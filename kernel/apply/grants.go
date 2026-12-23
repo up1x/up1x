@@ -23,47 +23,44 @@ import (
 // an object that rec refers to are judged only when that reference is new, or
 // with sent: whoever gives that object another Secret says nothing of what rec
 // does with it. What rec no longer uses is dropped, unless keep is set or rec
-// waits, when not all of what it uses is known. Kernel kinds run nothing, so
-// nothing is kept of what they use.
+// waits, when not all of what it uses is known, or a child of it as it is stored
+// still uses it. Kernel kinds run nothing, so nothing is kept of what they use.
 func (rs *rights) grant(ctx context.Context, tx *store.Tx, rec store.Record, u render.Uses, sent, keep bool) error {
 	if rec.Object.APIVersion == kinds.APIVersion || (rec.Granted == nil && !sent) {
 		// Nobody who may use its Secrets applied it on this server yet.
 		return nil
 	}
-	next := map[string]map[string]bool{"": {}}
-	if keep || render.Waits(rec) {
-		for by, secrets := range rec.Granted {
-			next[by] = maps.Clone(secrets)
-		}
-	}
-	take := func(by, name string, fresh bool) (err error) {
-		ok, seen := rec.Granted[by][name]
-		if !ok && (sent || !seen && fresh) {
-			ok, err = rs.granting(ctx, tx, rec, name)
-		}
-		next[by][name] = ok
+	next, err := rs.kept(ctx, tx, rec, keep)
+	if err != nil {
 		return err
 	}
 	for _, s := range u.Secrets {
-		if err := take("", s.Secret, true); err != nil {
+		if next[""][s.Secret], err = rs.grantOne(ctx, tx, rec, "", s.Secret, sent, true); err != nil {
 			return err
 		}
 	}
 	for _, o := range u.Objects {
 		by := o.Object.String()
-		secrets, known, err := rs.secretsOf(ctx, tx, rec, o.Object)
+		to, k, err := rs.holding(ctx, tx, rec, o.Object)
 		if err != nil {
 			return err
 		}
-		if !known {
+		if k == nil {
+			continue
+		}
+		if to.Effective == nil || render.Waits(to) {
+			// What it refers to is known once it renders.
+			if was, ok := rec.Granted[by]; ok {
+				next[by] = maps.Clone(was)
+			}
 			continue
 		}
 		if next[by] == nil {
 			next[by] = map[string]bool{}
 		}
 		_, checked := rec.Granted[by]
-		for _, name := range secrets {
-			if err := take(by, name, !checked); err != nil {
+		for _, s := range render.SecretRefs(k, to.Effective) {
+			if next[by][s.Secret], err = rs.grantOne(ctx, tx, rec, by, s.Secret, sent, !checked); err != nil {
 				return err
 			}
 		}
@@ -74,33 +71,114 @@ func (rs *rights) grant(ctx context.Context, tx *store.Tx, rec store.Record, u r
 	return tx.SetGranted(ctx, rec.Object.Metadata.UID, next)
 }
 
-// secretsOf returns the names of the Secrets that the object ref, which rec
-// refers to, refers to itself, and false when they are not known, or count for
-// rec as those of a child in the same Composition.
-func (rs *rights) secretsOf(ctx context.Context, tx *store.Tx, rec store.Record, ref render.ObjectRef) ([]string, bool, error) {
+// grantOne reports whether the Secret named name is granted to rec, itself or
+// through the object by: as before, or as the principal is judged, with sent when
+// it was refused before too, and when it is new, with fresh.
+func (rs *rights) grantOne(ctx context.Context, tx *store.Tx, rec store.Record, by, name string, sent, fresh bool) (bool, error) {
+	ok, seen := rec.Granted[by][name]
+	if ok || !sent && (seen || !fresh) {
+		return ok, nil
+	}
+	return rs.granting(ctx, tx, rec, name)
+}
+
+// kept returns what stays of what rec was granted whatever it uses now: all of it
+// with keep or when rec waits, and else what keepStored keeps.
+func (rs *rights) kept(ctx context.Context, tx *store.Tx, rec store.Record, keep bool) (map[string]map[string]bool, error) {
+	next := map[string]map[string]bool{"": {}}
+	if !keep && !render.Waits(rec) {
+		return next, rs.keepStored(ctx, tx, rec, rec, next)
+	}
+	for by, secrets := range rec.Granted {
+		next[by] = maps.Clone(secrets)
+	}
+	return next, nil
+}
+
+// keepStored keeps in next what rec was granted for the children of parent, rec
+// itself or a Composition in it, as the store holds them: until rec converges,
+// a Run on a child and the delete of rec use the Secrets of those.
+func (rs *rights) keepStored(ctx context.Context, tx *store.Tx, rec, parent store.Record, next map[string]map[string]bool) error {
+	rendered, _, err := render.ReadRendered(parent)
+	if err != nil {
+		return err
+	}
+	keep := func(by, name string) {
+		ok, seen := rec.Granted[by][name]
+		if !seen {
+			return
+		}
+		if next[by] == nil {
+			next[by] = map[string]bool{}
+		}
+		next[by][name] = ok
+	}
+	for _, c := range rendered.Composed {
+		child, err := tx.Get(ctx, c.Object.Key())
+		if errors.Is(err, store.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		k, err := rs.cat.ForObject(child.Object.APIVersion, child.Object.Kind)
+		if err != nil || !render.IsChild(child) {
+			continue
+		}
+		if _, uid := render.ParentKey(child); uid != parent.Object.Metadata.UID {
+			continue
+		}
+		for _, s := range render.SecretRefs(k, child.Effective) {
+			keep("", s.Secret)
+		}
+		stored, _, err := render.ReadRendered(child)
+		if err != nil {
+			return err
+		}
+		for _, ref := range stored.References {
+			by := ref.Object.String()
+			for name := range rec.Granted[by] {
+				keep(by, name)
+			}
+		}
+		if err := rs.keepStored(ctx, tx, rec, child, next); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// grantFailed is grant of rec, which the principal sent as it was and which
+// does not render: what is written in it is judged for the principal now, and
+// what its templates give once it renders again for whoever makes it so.
+func (rs *rights) grantFailed(ctx context.Context, tx *store.Tx, now *Renderer, rec store.Record) error {
+	u, err := rs.uses(ctx, now, rec)
+	if _, invalid := errors.AsType[*Error](err); err != nil && !invalid && render.Reason(err) == "" {
+		return err
+	}
+	return rs.grant(ctx, tx, rec, u, true, true)
+}
+
+// holding returns the object ref, which rec refers to, with its kind, or no kind
+// when it refers to no Secret of its own, is gone, or counts for rec as a child in
+// the same Composition.
+func (rs *rights) holding(ctx context.Context, tx *store.Tx, rec store.Record, ref render.ObjectRef) (store.Record, *catalog.Kind, error) {
 	k, err := rs.cat.ForObject(ref.APIVersion, ref.Kind)
 	if err != nil || !render.MayHoldSecret(k) {
-		return nil, false, nil //nolint:nilerr // A kind that is gone holds none.
+		return store.Record{}, nil, nil //nolint:nilerr // A kind that is gone holds none.
 	}
 	to, err := tx.Get(ctx, ref.Key())
 	if errors.Is(err, store.ErrNotFound) {
-		return nil, false, nil
+		return store.Record{}, nil, nil
 	}
 	if err != nil {
-		return nil, false, err
+		return store.Record{}, nil, err
 	}
 	top, err := run.TopParent(ctx, tx, to)
-	if err != nil {
-		return nil, false, err
+	if err != nil || top.Object.Metadata.UID == rec.Object.Metadata.UID {
+		return store.Record{}, nil, err
 	}
-	if to.Effective == nil || render.Waits(to) || top.Object.Metadata.UID == rec.Object.Metadata.UID {
-		return nil, false, nil
-	}
-	var out []string
-	for _, s := range render.SecretRefs(k, to.Effective) {
-		out = append(out, s.Secret)
-	}
-	return out, true, nil
+	return to, k, nil
 }
 
 // granting reports whether the principal may use the Secret named name for rec.

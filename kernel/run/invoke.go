@@ -88,6 +88,9 @@ type InvokerOptions struct {
 	// Env gives what a child Run needs that resolves the value of a Secret
 	// from a secret source; nil refuses every such resolve.
 	Env EnvFunc
+	// Serve is set for the kernel of a server: a Secret is then only read for
+	// an object that was granted it. The Env judges rights exactly then.
+	Serve bool
 	// Privilege gives the settings the kernel handles the passwords of
 	// privileges with; nil keeps the defaults and lists no place without a
 	// password.
@@ -100,6 +103,10 @@ type InvokerOptions struct {
 	// SourceRetry is how long a source/start that failed waits before it
 	// is sent again; DefaultSourceRetry by default.
 	SourceRetry time.Duration
+	// WebhookTimeout is how long the body of a request for a webhook may take
+	// to arrive, and then the plugin to take it; DefaultWebhookTimeout by
+	// default.
+	WebhookTimeout time.Duration
 	// Resync is how long an object of a controller goes without a
 	// reconcile at most; DefaultResync by default.
 	Resync time.Duration
@@ -131,6 +138,8 @@ type Invoker struct {
 	wakeSources chan struct{}
 	// wakeControllers asks KeepControllers to look at the objects again.
 	wakeControllers chan struct{}
+	// webhooks are those that event sources take requests for.
+	webhooks webhooks
 }
 
 // binding ties a runToken to one Run and one instance.
@@ -187,13 +196,16 @@ func NewInvoker(opts InvokerOptions) *Invoker {
 	if opts.SourceRetry == 0 {
 		opts.SourceRetry = DefaultSourceRetry
 	}
+	if opts.WebhookTimeout == 0 {
+		opts.WebhookTimeout = DefaultWebhookTimeout
+	}
 	if opts.Resync == 0 {
 		opts.Resync = DefaultResync
 	}
 	if opts.Follow == nil {
 		opts.Follow = func(string, string, string) {}
 	}
-	iv := &Invoker{opts: opts, tokens: map[string]*binding{}, byRun: map[string]*binding{}, maskers: map[string]*secret.Masker{}, sourced: map[string]*sourced{}, ownWrites: map[object.Key]string{}, passwords: NewPasswords(), wakeSources: make(chan struct{}, 1), wakeControllers: make(chan struct{}, 1)}
+	iv := &Invoker{opts: opts, tokens: map[string]*binding{}, byRun: map[string]*binding{}, maskers: map[string]*secret.Masker{}, sourced: map[string]*sourced{}, ownWrites: map[object.Key]string{}, passwords: NewPasswords(), wakeSources: make(chan struct{}, 1), wakeControllers: make(chan struct{}, 1), webhooks: webhooks{byPath: map[string]*webhook{}, busy: map[string]int{}}}
 	iv.catalog.Store(opts.Catalog)
 	return iv
 }
@@ -212,6 +224,9 @@ type target struct {
 	kind   *catalog.Kind
 	action render.Action
 	plugin string
+	// holder is TopParent of rec as rec was read, on a server: it says which
+	// Secrets the Run is given, whatever is applied while it runs.
+	holder store.Record
 }
 
 func (iv *Invoker) target(ctx context.Context, tx *store.Tx, c Created) (target, error) {
@@ -242,7 +257,13 @@ func (iv *Invoker) target(ctx context.Context, tx *store.Tx, c Created) (target,
 	if !ok || !found {
 		return target{}, fmt.Errorf("invoke run %s: %s/%s has no rendering of action %s", c.Record.Object.Metadata.Name, ref.Kind, ref.Name, c.Spec.Action)
 	}
-	return target{rec: rec, kind: k, action: a, plugin: k.Spec.Owner.Plugin}, nil
+	tg := target{rec: rec, kind: k, action: a, plugin: k.Spec.Owner.Plugin}
+	if iv.opts.Serve {
+		if tg.holder, err = TopParent(ctx, tx, rec); err != nil {
+			return target{}, fmt.Errorf("read who applied the target of run %s: %w", c.Record.Object.Metadata.Name, err)
+		}
+	}
+	return tg, nil
 }
 
 // StartError reports a plugin that could not be started for a Run, so

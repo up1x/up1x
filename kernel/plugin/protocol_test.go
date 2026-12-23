@@ -49,6 +49,8 @@ var payloads = map[string]func() any{
 	"object-validate.params":       func() any { return new(plugin.ValidateParams) },
 	"object-validate.result":       func() any { return new(plugin.ValidateResult) },
 	"source-start.params":          func() any { return new(plugin.SourceStartParams) },
+	"source-start.result":          func() any { return new(plugin.SourceStartResult) },
+	"source-request.params":        func() any { return new(plugin.SourceRequestParams) },
 	"source-stop.params":           func() any { return new(plugin.SourceStopParams) },
 	"run-checkpoint.params":        func() any { return new(plugin.CheckpointParams) },
 	"object-list.params":           func() any { return new(plugin.ObjectListParams) },

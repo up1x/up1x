@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -295,7 +296,14 @@ func open(env *Env, f *flags, locate bool) (*session, error) {
 		if s.entry, err = workspace.Find(workspace.Query{Dir: dir, File: file, Global: f.global}); err != nil {
 			return nil, usage("%v", err)
 		}
-		if name, ok := cfg.Workspaces[s.entry.Dir]; ok {
+		folder := s.entry.Dir
+		if len(cfg.Workspaces) > 0 {
+			// The configuration has each folder without the links to it.
+			if folder, err = filepath.EvalSymlinks(folder); err != nil {
+				return nil, err
+			}
+		}
+		if name, ok := cfg.Workspaces[folder]; ok {
 			if f.file != "" {
 				return nil, usage("the workspace %s uses the server of the context %s, which reads its own files, so -f cannot be given", s.entry.Dir, name)
 			}

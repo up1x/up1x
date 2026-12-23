@@ -274,7 +274,12 @@ not been invoked yet.
 
 For a child of a Composition, which no apply validates, the plugin names them
 when the first Run of the child is judged; until then its action has the
-heaviest traits. What the calls name is something the Composition depends on.
+heaviest traits. A change of what the calls name renders the Composition again,
+and what they name is not deleted while the Composition is there. In a delete
+of both, the Run that deletes it waits for the Composition as for a referrer
+([`apply.md`](apply.md#delete)), unless it depends on the Composition itself. A
+converge of the Composition does not wait for it, and it may read the outputs of
+the Composition.
 
 ## `/rendered`
 

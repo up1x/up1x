@@ -32,12 +32,16 @@ WorkingDirectory=/home/up1x/shop
 ExecStart=/usr/local/bin/up1x serve --listen 0.0.0.0:7315 --tls-cert /etc/up1x/cert.pem --tls-key /etc/up1x/key.pem
 Restart=on-failure
 RestartSec=5
-# The Runs that are running get this long to end.
+# A stop reaches up1x alone, which lets the Runs that are running end, for this
+# long at most; then it is killed with their programs.
+KillMode=mixed
 TimeoutStopSec=5min
 
 [Install]
 WantedBy=multi-user.target
 ```
+
+A Run that was cut off is taken up when the server starts again, as after a crash.
 
 The user `up1x` has to be able to read both files. Restart the unit when the
 certificate is renewed. Behind a proxy that ends TLS on the same machine, leave
@@ -58,6 +62,19 @@ with its connections.
 
 To change the files of the workspace, update the folder on the server, such as
 with `git pull`, and apply it, there or through a context.
+
+Webhooks, such as those of GitHub, come in at `https://<server>/hooks/<path>`
+without a token: they are signed with a Secret instead
+([`spec/plugins.md`](../spec/plugins.md#webhook)). A proxy passes `/hooks/` on with
+the body as it is.
+
+Anyone who reaches the server can send requests there, signed or not. On a public
+address, put a proxy in front that reads the whole body before it passes a request
+on, and that limits how many each address may send: up1x takes 16 at once for one
+path and 64 in all, and slow senders without a key can hold those. The event log is
+shared too: whoever sends to a webhook with `insecure: true` can fill it and push out
+the events of other Sources before a Trigger read them. Use `verify` on such an
+address.
 
 A workspace that a server opened is no longer for a local kernel. A command there
 reaches the server through its socket.

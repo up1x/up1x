@@ -30,7 +30,7 @@ func (iv *Invoker) copyDirs(ctx context.Context, rec store.Record, inst *plugin.
 	prefix := files.FormatDir + ":"
 	var keys []string
 	for _, key := range slices.Sorted(maps.Keys(rec.Files)) {
-		if strings.HasPrefix(key, prefix) {
+		if strings.HasPrefix(key, prefix) && rec.Files[key] != nil {
 			keys = append(keys, key)
 		}
 	}

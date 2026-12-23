@@ -61,15 +61,21 @@ const (
 	MethodSourceStart = "source/start"
 	// MethodSourceStop stops the event source of an object.
 	MethodSourceStop = "source/stop"
+	// MethodSourceRequest gives the event source of an object a request
+	// that came in for its webhook.
+	MethodSourceRequest = "source/request"
 	// MethodRunCheckpoint keeps the checkpoint of a Run, which every later
 	// invoke of the Run carries.
 	MethodRunCheckpoint = "run/checkpoint"
 )
 
 // Capabilities names the optional features one side of a connection
-// supports. Names the other side does not know are ignored. No capability
-// is defined yet.
+// supports. Names the other side does not know are ignored.
 type Capabilities map[string]any
+
+// CapabilityWebhook is the capability of a kernel that takes requests for
+// webhooks, that of a server, and of a plugin whose sources have them.
+const CapabilityWebhook = "webhook"
 
 // InitializeParams are the params of initialize.
 type InitializeParams struct {
@@ -462,6 +468,48 @@ type EventEmitParams struct {
 // holds the cursor the source keeps.
 type SourceStartParams struct {
 	Object object.Object `json:"object"`
+}
+
+// SourceStartResult is the answer to source/start.
+type SourceStartResult struct {
+	// Webhook asks for the requests of a webhook for the source.
+	Webhook *Webhook `json:"webhook,omitzero"`
+}
+
+// Webhook says which requests an event source takes: those for Path, below
+// /hooks/, that Verify holds for, or any with Insecure.
+type Webhook struct {
+	Path     string         `json:"path"`
+	Verify   *WebhookVerify `json:"verify,omitzero"`
+	Insecure bool           `json:"insecure,omitzero"`
+	// IDHeader is the header that names the delivery. Without it, or in a
+	// request that lacks it, the digest of the body does.
+	IDHeader string `json:"idHeader,omitzero"`
+}
+
+// WebhookVerify says how a request is signed: Header holds Prefix and then the
+// HMAC-SHA256 of the body with the value of Secret, in Encoding.
+type WebhookVerify struct {
+	Secret   WebhookSecret `json:"secret"`
+	Header   string        `json:"header"`
+	Prefix   string        `json:"prefix,omitzero"`
+	Encoding string        `json:"encoding"`
+}
+
+// WebhookSecret refers to a key of a Secret, as a field of the spec of the
+// object of the source does.
+type WebhookSecret struct {
+	Secret string `json:"secret"`
+	Key    string `json:"key"`
+}
+
+// SourceRequestParams are the params of source/request: a request for the
+// webhook of Object that the kernel verified as its Webhook says.
+type SourceRequestParams struct {
+	Object ObjectRef `json:"object"`
+	// ID is the same for the same delivery.
+	ID   string `json:"id"`
+	Body []byte `json:"body"`
 }
 
 // SourceStopParams are the params of source/stop: the object whose source
