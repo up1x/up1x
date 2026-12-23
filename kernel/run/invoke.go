@@ -285,14 +285,11 @@ func dirsNotCopied(ctx context.Context, c Created, err error) error {
 }
 
 // failure returns the reason and the message a Run fails with when its
-// plugin could not be started, a tool of its Package failed its check, what
-// it was judged by changed, or the folders of its target were not copied.
+// plugin could not be started, a tool of its Package failed its check, or the
+// folders of its target were not copied.
 func (e *StartError) failure() (reason, msg string) {
 	if te, ok := errors.AsType[*tools.Error](e.Err); ok {
 		return te.Reason, te.Msg
-	}
-	if _, ok := errors.AsType[*changedError](e.Err); ok {
-		return ReasonDigestChanged, "nothing was invoked: " + e.Err.Error() + " before the plugin was asked"
 	}
 	if _, ok := errors.AsType[*dirsError](e.Err); ok {
 		return ReasonDirsNotCopied, "the folders of the target could not be copied for the plugin: " + e.Err.Error()
@@ -706,11 +703,12 @@ type changedError struct{ why string }
 
 func (e *changedError) Error() string { return e.why }
 
-// stillJudged returns a *StartError when c, Running and not invoked yet, is
-// about to be invoked as something else than it was judged as: the plugin
-// was upgraded, or its target changed, while the Run waited for inst.
+// stillJudged returns a *StartError when c, Running, is about to be invoked, or
+// invoked again, as something else than it was judged as: the plugin was
+// upgraded, or its target or what that refers to changed, while the Run waited
+// for inst or between two attempts.
 func (iv *Invoker) stillJudged(ctx context.Context, tx *store.Tx, c Created, inst *plugin.Instance) error {
-	if c.Status.Phase != kinds.PhaseRunning || c.Status.Attempt > 1 || iv.opts.Env == nil {
+	if c.Status.Phase != kinds.PhaseRunning || iv.opts.Env == nil {
 		return nil
 	}
 	env, err := iv.opts.Env(ctx, tx)
@@ -723,6 +721,11 @@ func (iv *Invoker) stillJudged(ctx context.Context, tx *store.Tx, c Created, ins
 	}
 	if v.changed == "" && inst.Outdated() {
 		v.changed = "the plugin was upgraded"
+	}
+	if v.changed == "" && isComposedChild(c) {
+		if v.changed, err = contextChanged(ctx, tx, c, v); err != nil {
+			return err
+		}
 	}
 	if v.changed == "" {
 		return nil

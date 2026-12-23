@@ -253,7 +253,7 @@ func (e *lcEnv) tryRequest(obj object.Object, action string) (string, error) {
 		if err != nil {
 			return err
 		}
-		res, renderErr := r.Render(e.t.Context(), rec)
+		res, renderErr := r.AsStored(rec.Object.Metadata.UID).Render(e.t.Context(), rec)
 		c, err := run.Create(e.t.Context(), tx, run.Request{
 			Target: rec, Render: res, RenderErr: renderErr, Action: action, Principal: upik, CreatedBy: upik.String(), Surface: principal.CLI,
 			Direct: true, PolicyDigest: e.applier.Policies.Digest(),

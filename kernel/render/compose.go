@@ -13,6 +13,7 @@ import (
 	"github.com/up1x/up1x/kernel/jcs"
 	"github.com/up1x/up1x/kernel/kinds"
 	"github.com/up1x/up1x/kernel/object"
+	"github.com/up1x/up1x/kernel/schema"
 	"github.com/up1x/up1x/kernel/store"
 )
 
@@ -59,6 +60,22 @@ type Child struct {
 	// parent renders its children again, with the outputs of the children
 	// they read, before it runs them.
 	Result *Result
+	// Pending are the JSON Pointers, sorted, of the values of its effective
+	// spec that come from another child, or for a child of a Composition
+	// within another, from a value of its parent that does, or from the UID of
+	// a parent that does not exist yet: known now or not, a Run on the
+	// Composition may give them again before it reaches the child.
+	Pending []string
+	// Given are the same with those that come from the UID of such a parent
+	// whether it exists or not, so that they stay the same once it does.
+	Given []string
+	// Judged are the traits of each action as a Run on the Composition is judged
+	// by them: a traitsWhen that reads a Pending value counts as holding.
+	Judged map[string]kinds.Traits
+	// Absent reports a child that does not exist, in a rendering for a delete:
+	// there is nothing to delete, so only its ID, its object without a spec and
+	// the kind of its Result are set.
+	Absent bool
 }
 
 // ChildEntry is a child of a Composition, as /rendered shows it.
@@ -75,6 +92,9 @@ type childOf struct {
 	contribution []Contribution
 	// labels are the labels of the child with their origins.
 	labels map[string]Entry
+	// known is the spec of the child as knownSpec gives it, and lasting the
+	// same with the UID of a parent that is a child itself never known.
+	known, lasting map[string]any
 }
 
 // Child returns the child of the Composition res that is the object of
@@ -127,39 +147,31 @@ func (p *Prepared) renderChildren(ctx context.Context, res *Result, comp *catalo
 		return err
 	}
 	self := selfValue(p.metadataValue(), parent.APIVersion, parent.Kind, res.Spec)
-	parentRef := refTo(p.kind, parent.Metadata.Name)
+	knownSelf, lastingSelf := self, self
+	if p.child != nil {
+		noUID := map[string]any{"name": parent.Metadata.Name, "uid": unknownUID()}
+		meta := p.metadataValue()
+		if parent.Metadata.UID == "" {
+			meta = noUID
+		}
+		knownSelf = selfValue(meta, parent.APIVersion, parent.Kind, p.child.known)
+		lastingSelf = selfValue(noUID, parent.APIVersion, parent.Kind, p.child.lasting)
+	}
 	var ps problems
-	for i, t := range comp.Children {
-		vars, unknown := childVars(comp, objs, i, self, false)
-		spec, err := t.Spec.Eval(vars, unknown...)
+	res.Children = make([]*Child, len(objs))
+	errs := make([]error, len(objs))
+	for _, i := range comp.Order {
+		res.Children[i], errs[i] = p.renderOne(ctx, res, comp, objs, i, self, knownSelf, lastingSelf)
+		if c := res.Children[i]; errs[i] == nil && c.Result.Status != nil && objs[i].exists && !p.r.ForDelete {
+			// The kernel derives its outputs, so those that read them take what
+			// they are now, not what they were when it was last written.
+			objs[i].target.Object.Status = c.Result.Status.withOutputs(objs[i].target.Object.Status)
+		}
+	}
+	for i, err := range errs {
 		if err != nil {
-			childProblems(&ps, t.ID, specError(err))
-			continue
+			childProblems(&ps, comp.Children[i].ID, err)
 		}
-		labels := p.childLabels(res, t)
-		obj := object.Object{
-			APIVersion: t.Kind.APIVersion(),
-			Kind:       t.Kind.Names.Kind,
-			Metadata: object.Meta{
-				Name:            objs[i].ref.Name,
-				UID:             objs[i].target.Object.Metadata.UID,
-				Labels:          PlainValues(labels),
-				OwnerReferences: []object.OwnerReference{{APIVersion: parent.APIVersion, Kind: parent.Kind, Name: parent.Metadata.Name, UID: parent.Metadata.UID}},
-			},
-		}
-		obj.Spec, _ = spec.(map[string]any)
-		cp, err := p.r.prepare(ctx, Input{Object: obj, Files: p.in.Files}, &childOf{parent: parentRef, contribution: res.APIContribution, labels: labels})
-		if err != nil {
-			childProblems(&ps, t.ID, err)
-			continue
-		}
-		cres, err := cp.Render(ctx)
-		if err != nil {
-			childProblems(&ps, t.ID, err)
-			continue
-		}
-		obj.Spec = cres.Spec
-		res.Children = append(res.Children, &Child{ID: t.ID, Object: obj, Result: cres})
 	}
 	if err := ps.err(); err != nil {
 		return err
@@ -172,6 +184,115 @@ func (p *Prepared) renderChildren(ctx context.Context, res *Result, comp *catalo
 	}
 	res.StableDigest = stable
 	return nil
+}
+
+// renderOne renders the child i of comp for the parent self, or for its delete.
+// knownSelf and lastingSelf are self as childOf.known and childOf.lasting take
+// it.
+func (p *Prepared) renderOne(ctx context.Context, res *Result, comp *catalog.Composition, objs []childObject, i int, self, knownSelf, lastingSelf map[string]any) (*Child, error) {
+	t, o := comp.Children[i], objs[i]
+	if o.exists && o.target.Object.Metadata.UID == p.r.Stored {
+		return p.renderStored(ctx, res, t, o)
+	}
+	if p.r.ForDelete {
+		if !o.exists {
+			return &Child{ID: t.ID, Object: object.Object{APIVersion: o.ref.APIVersion, Kind: o.ref.Kind, Metadata: object.Meta{Name: o.ref.Name}}, Result: &Result{Kind: t.Kind}, Absent: true}, nil
+		}
+		c, err := p.renderEffective(ctx, res, t, o)
+		if _, ok := errors.AsType[*Error](err); !ok {
+			return c, err
+		}
+		// Its schema no longer takes what is stored, as after an upgrade. The
+		// Run on it stores what is judged instead, before its plugin gets it.
+	}
+	vars, unknown := childVars(comp, objs, i, self, false)
+	v, err := t.Spec.Eval(vars, unknown...)
+	if err != nil {
+		return nil, specError(err)
+	}
+	spec, _ := v.(map[string]any)
+	if p.r.ForDelete {
+		// What it reads from another child is deleted after it.
+		return p.renderSpec(ctx, res, t, o, p.in.Files, spec, spec, spec)
+	}
+	known, err := knownSpec(t, knownSelf)
+	if err != nil {
+		return nil, specError(err)
+	}
+	lasting, err := knownSpec(t, lastingSelf)
+	if err != nil {
+		return nil, specError(err)
+	}
+	return p.renderSpec(ctx, res, t, o, p.in.Files, spec, known, lasting)
+}
+
+// renderEffective renders the child t, which is o, with the effective spec that
+// the store holds.
+func (p *Prepared) renderEffective(ctx context.Context, res *Result, t *catalog.ChildTemplate, o childObject) (*Child, error) {
+	spec, err := filePaths(t.Kind, o.target.Effective)
+	if err != nil {
+		return nil, err
+	}
+	return p.renderSpec(ctx, res, t, o, o.target.Files, spec, spec, spec)
+}
+
+// renderStored is renderEffective of a child that has to render as it is stored,
+// which it does not when its schema changed since, by a new default for one.
+func (p *Prepared) renderStored(ctx context.Context, res *Result, t *catalog.ChildTemplate, o childObject) (*Child, error) {
+	const converge = "converge its parent first"
+	c, err := p.renderEffective(ctx, res, t, o)
+	if e, ok := errors.AsType[*Error](err); ok {
+		return nil, &Error{Problems: append(slices.Clone(e.Problems), schema.Problem{Message: "its schema does not take what is stored of it; " + converge})}
+	}
+	if err != nil {
+		return nil, err
+	}
+	now, err := jcs.Digest(c.Result.Spec)
+	if err != nil {
+		return nil, err
+	}
+	stored, err := jcs.Digest(o.target.Effective)
+	if err != nil {
+		return nil, err
+	}
+	if now != stored {
+		return nil, &Error{Problems: []schema.Problem{{Pointer: "/spec", Message: "its schema changed since it was stored; " + converge}}}
+	}
+	return c, nil
+}
+
+// renderSpec renders the child t, which is o, with spec, files being those read
+// for it, and known and lasting as childOf has them.
+func (p *Prepared) renderSpec(ctx context.Context, res *Result, t *catalog.ChildTemplate, o childObject, files, spec, known, lasting map[string]any) (*Child, error) {
+	parent := p.in.Object
+	labels := p.childLabels(res, t)
+	obj := object.Object{
+		APIVersion: t.Kind.APIVersion(),
+		Kind:       t.Kind.Names.Kind,
+		Metadata: object.Meta{
+			Name:            o.ref.Name,
+			UID:             o.target.Object.Metadata.UID,
+			Labels:          PlainValues(labels),
+			OwnerReferences: []object.OwnerReference{{APIVersion: parent.APIVersion, Kind: parent.Kind, Name: parent.Metadata.Name, UID: parent.Metadata.UID}},
+		},
+		Spec: spec,
+	}
+	cp, err := p.r.prepare(ctx, Input{Object: obj, Files: files}, &childOf{
+		parent: refTo(p.kind, parent.Metadata.Name), contribution: res.APIContribution, labels: labels, known: known, lasting: lasting,
+	})
+	if err != nil {
+		return nil, err
+	}
+	cres, err := cp.Render(ctx)
+	if err != nil {
+		return nil, err
+	}
+	obj.Spec = cres.Spec
+	judged, err := cp.judgedTraits(ctx, cres)
+	if err != nil {
+		return nil, err
+	}
+	return &Child{ID: t.ID, Object: obj, Result: cres, Pending: expr.UnknownPaths(known), Given: expr.UnknownPaths(lasting), Judged: judged}, nil
 }
 
 // childObjects returns the objects that the children of comp are now. A
@@ -225,15 +346,15 @@ func ownedBy(obj object.Object, uid string) bool {
 }
 
 // childVars returns the variables of the templates of the child i of comp,
-// with self the parent: self, and each other child as objs has it, with its
-// conditions when conditions is set. A child that does not exist yet is not
+// with self the parent: self, and each other child that they read as objs has it,
+// with its conditions when conditions is set. A child that does not exist yet is not
 // known yet, and neither are the outputs of one that has written none. With
 // i negative, the variables have every child.
 func childVars(comp *catalog.Composition, objs []childObject, i int, self map[string]any, conditions bool) (map[string]any, []expr.Attribute) {
 	vars := map[string]any{"self": self}
 	var unknown []expr.Attribute
 	for j, t := range comp.Children {
-		if j == i {
+		if i >= 0 && !slices.Contains(comp.Children[i].After, t.ID) {
 			continue
 		}
 		o := objs[j]
@@ -291,6 +412,26 @@ func PlainValues(labels map[string]Entry) map[string]string {
 	return out
 }
 
+// judgedTraits returns Child.Judged of the child p, rendered as res.
+func (p *Prepared) judgedTraits(ctx context.Context, res *Result) (map[string]kinds.Traits, error) {
+	obj := p.in.Object
+	meta := p.metadataValue()
+	if obj.Metadata.UID == "" {
+		meta["uid"] = unknownUID()
+	}
+	self := selfValue(meta, obj.APIVersion, obj.Kind, p.child.known)
+	out := map[string]kinds.Traits{}
+	for i := range p.kind.Spec.Actions {
+		a := &p.kind.Spec.Actions[i]
+		t, err := p.kind.Traits(a.Name, p.baseTraits(ctx, res, a), self)
+		if err != nil {
+			return nil, err
+		}
+		out[a.Name] = t
+	}
+	return out, nil
+}
+
 // adoptChildren makes what the rendering of the children depends on count
 // for the parent res, which renders them: the objects they refer to, and
 // the children themselves, whose outputs and status the parent reads. How
@@ -304,11 +445,7 @@ func (p *Prepared) adoptChildren(res *Result, objs []childObject) {
 	for i, c := range res.Children {
 		deps[objs[i].ref] = true
 		for _, d := range c.Result.DependsOn {
-			// The children of a child are the concern of that child alone,
-			// which converges them.
-			if !slices.ContainsFunc(c.Result.Composed, func(own ChildEntry) bool { return own.Object == d }) {
-				deps[d] = true
-			}
+			deps[d] = true
 		}
 		c.Result.DependsOn = nil
 		for _, entry := range c.Result.APIContribution {
@@ -320,7 +457,65 @@ func (p *Prepared) adoptChildren(res *Result, objs []childObject) {
 		}
 		res.Composed = append(res.Composed, ChildEntry{ID: c.ID, Object: objs[i].ref, Digest: c.Result.Digest})
 	}
+	for _, c := range res.Children {
+		// The children of a child are the concern of that child alone, which
+		// converges them, whichever other child refers to them.
+		c.Result.WalkTree(func(ref ObjectRef, _ *Result) { delete(deps, ref) })
+	}
 	res.DependsOn = slices.SortedFunc(maps.Keys(deps), compareRefs)
+}
+
+// WalkTree calls fn with each of the children of the Composition res, and with
+// theirs in turn.
+func (res *Result) WalkTree(fn func(ref ObjectRef, res *Result)) {
+	for _, c := range res.Children {
+		fn(refTo(c.Result.Kind, c.Object.Metadata.Name), c.Result)
+		c.Result.WalkTree(fn)
+	}
+}
+
+// ChildOrder returns the children of the Composition res in an order in which
+// each comes after those whose outputs its template reads, and after those that
+// it or a child of its own refers to, themselves or by a child of theirs.
+//
+// shortcut: children that refer to each other in a cycle keep the order of their
+// templates alone, all of them; refuse such a cycle when it has to be told.
+func (res *Result) ChildOrder() []*Child {
+	comp := res.Kind.Composition()
+	children := make([]*Child, len(comp.Order))
+	refs := make([]ObjectRef, len(comp.Order))
+	within := map[ObjectRef]ObjectRef{}
+	for i, at := range comp.Order {
+		c := res.Children[at]
+		children[i], refs[i] = c, refTo(c.Result.Kind, c.Object.Metadata.Name)
+		within[refs[i]] = refs[i]
+		c.Result.WalkTree(func(ref ObjectRef, _ *Result) { within[ref] = refs[i] })
+	}
+	deps := make([][]ObjectRef, len(children))
+	for i, at := range comp.Order {
+		for _, id := range comp.Children[at].After {
+			o := res.ChildByID(id)
+			deps[i] = append(deps[i], refTo(o.Result.Kind, o.Object.Metadata.Name))
+		}
+		upstream := func(_ ObjectRef, of *Result) {
+			for _, ref := range of.References {
+				if d, ok := within[ref.Object]; ok && d != refs[i] {
+					deps[i] = append(deps[i], d)
+				}
+			}
+		}
+		upstream(refs[i], children[i].Result)
+		children[i].Result.WalkTree(upstream)
+	}
+	order, err := Order(refs, deps)
+	if err != nil {
+		return children
+	}
+	out := make([]*Child, len(order))
+	for i, at := range order {
+		out[i] = children[at]
+	}
+	return out
 }
 
 // composeStatus returns the status of the Composition: ready as
@@ -398,17 +593,12 @@ type childParent struct {
 // children, to any depth, with each value that a child reads from another
 // child not known yet. Outputs that children write later do not change it.
 func stableDigest(comp *catalog.Composition, parent childParent, spec map[string]any) (string, error) {
-	unknown := make([]expr.Attribute, 0, len(comp.Children))
-	for _, t := range comp.Children {
-		unknown = append(unknown, expr.Attribute{t.ID})
-	}
 	children := map[string]any{}
 	for _, t := range comp.Children {
-		v, err := t.Spec.Eval(map[string]any{"self": parent.self}, unknown...)
+		cspec, err := knownSpec(t, parent.self)
 		if err != nil {
 			return "", fmt.Errorf("child %s: %w", t.ID, err)
 		}
-		cspec, _ := t.Kind.Schema.Normalize(v, isUnknown).(map[string]any)
 		d, err := jcs.Digest(cspec)
 		if err != nil {
 			return "", fmt.Errorf("child %s: digest the effective spec: %w", t.ID, err)
@@ -428,6 +618,22 @@ func stableDigest(comp *catalog.Composition, parent childParent, spec map[string
 		return "", fmt.Errorf("digest the effective spec: %w", err)
 	}
 	return d, nil
+}
+
+// knownSpec returns the effective spec of the child t as far as self,
+// the parent, tells: each value that it reads from another child is not known
+// yet.
+func knownSpec(t *catalog.ChildTemplate, self map[string]any) (map[string]any, error) {
+	unknown := make([]expr.Attribute, 0, len(t.After))
+	for _, other := range t.After {
+		unknown = append(unknown, expr.Attribute{other})
+	}
+	v, err := t.Spec.Eval(map[string]any{"self": self}, unknown...)
+	if err != nil {
+		return nil, err
+	}
+	spec, _ := t.Kind.Schema.Normalize(v, isUnknown).(map[string]any)
+	return spec, nil
 }
 
 // unknownUID returns the value that stands for the UID of a child in the
@@ -480,8 +686,8 @@ func (p *Prepared) callTraits(ctx context.Context, res *Result, c *catalog.Compo
 		if i < 0 {
 			return worstTraits
 		}
-		if a, ok := res.Children[i].Result.Actions[c.Action]; ok {
-			return a.Traits
+		if t, ok := res.Children[i].Judged[c.Action]; ok {
+			return t
 		}
 		return worstTraits
 	}
@@ -514,8 +720,17 @@ func (p *Prepared) callTraits(ctx context.Context, res *Result, c *catalog.Compo
 func lifecycleTraits(res *Result) map[string]kinds.Traits {
 	byStep := map[string][]kinds.Traits{}
 	for _, c := range res.Children {
+		if c.Absent && c.Result.Kind.Lifecycle().Delete != "" {
+			// Nothing runs for it.
+			byStep[LifecycleDelete] = append(byStep[LifecycleDelete], kinds.Traits{
+				Effect: kinds.EffectNone, Reversibility: kinds.Reversible, Idempotent: new(true), DryRun: new(true), Privilege: kinds.PrivilegeUser,
+			})
+		}
+		if c.Absent {
+			continue
+		}
 		for _, step := range []string{LifecycleConverge, LifecycleDelete} {
-			if t, ok := childLifecycle(c.Result, step); ok {
+			if t, ok := childLifecycle(c, step); ok {
 				byStep[step] = append(byStep[step], t)
 			}
 		}
@@ -537,8 +752,9 @@ const (
 )
 
 // childLifecycle returns the traits of the step of the lifecycle of the
-// rendered child res, and false when it has no such step.
-func childLifecycle(res *Result, step string) (kinds.Traits, bool) {
+// child c, and false when it has no such step.
+func childLifecycle(c *Child, step string) (kinds.Traits, bool) {
+	res := c.Result
 	if res.Kind.Composition() != nil {
 		t, ok := res.Lifecycle[step]
 		return t, ok
@@ -551,8 +767,8 @@ func childLifecycle(res *Result, step string) (kinds.Traits, bool) {
 	if action == "" {
 		return kinds.Traits{}, false
 	}
-	if a, ok := res.Actions[action]; ok {
-		return a.Traits, true
+	if t, ok := c.Judged[action]; ok {
+		return t, true
 	}
 	return worstTraits, true
 }

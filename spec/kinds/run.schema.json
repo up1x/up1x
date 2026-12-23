@@ -211,6 +211,10 @@
           "minimum": 1,
           "maximum": 604800000
         },
+        "invoked": {
+          "type": "boolean",
+          "description": "An invoke of the Run ended without an outcome: its plugin asked for an Input, it waits for its children, or what it did is not known. The action may have taken effect though the Run goes stale later."
+        },
         "obligations": {
           "type": "array",
           "items": {
@@ -357,7 +361,7 @@
         },
         "contexts": {
           "type": "object",
-          "description": "For a Run on a Composition that is not the child of another: the context of the decision about each node of its tree, by the path of the node, the ids of its calls or children from the top joined by /. A child Run checks it again before it is invoked.",
+          "description": "For a Run on a Composition that is not the child of another: the context of the decision about each node of its tree, by the path of the node, the ids of its calls or children from the top joined by /. A child Run checks it again before it is invoked. A converge also has the content of itself, as ., and of each child that it writes without a Run.",
           "additionalProperties": {
             "type": "object",
             "properties": {

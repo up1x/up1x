@@ -240,7 +240,7 @@ func (e *execEnv) build() {
 		if err != nil {
 			return run.Env{}, err
 		}
-		env := run.Env{Policies: set, Render: r.AsApplied().Render, Owner: "budi", Catalog: cat}
+		env := r.Env(run.Env{Policies: set, Owner: "budi", Catalog: cat})
 		if e.serve.Load() {
 			env.Rights, err = rbac.Load(ctx, tx, cat, expr.Options{})
 		}

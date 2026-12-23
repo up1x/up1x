@@ -51,7 +51,21 @@ func runExecutor(t *testing.T, s *store.Store, current func() *apply.Installed, 
 		Backoff: 10 * time.Millisecond,
 	})
 	t.Cleanup(func() { plugins.Stop(context.Background()) })
-	iv = run.NewInvoker(run.InvokerOptions{Store: s, Catalog: in.Catalog, Plugins: plugins})
+	env := func(ctx context.Context, tx *store.Tx) (run.Env, error) {
+		in := current()
+		r, err := apply.NewRenderer(ctx, tx, in.Catalog, in.Project)
+		if err != nil {
+			return run.Env{}, err
+		}
+		env := r.Env(run.Env{Policies: in.Policies, Owner: "upik", Catalog: in.Catalog})
+		// A test that grants a right runs on a server.
+		roles, err := tx.List(ctx, store.ListOptions{APIVersion: kinds.APIVersion, Kind: kinds.Role, Limit: 1})
+		if err == nil && len(roles.Items) > 0 {
+			env.Rights, err = rbac.Load(ctx, tx, in.Catalog, expr.Options{})
+		}
+		return env, err
+	}
+	iv = run.NewInvoker(run.InvokerOptions{Store: s, Catalog: in.Catalog, Plugins: plugins, Env: env})
 	x := run.NewExecutor(run.ExecutorOptions{
 		Store: s, Invoker: iv, Tick: 5 * time.Millisecond, Settle: func(ctx context.Context, tx *store.Tx, c run.Created) ([]string, error) {
 			if settling != nil {
@@ -64,20 +78,7 @@ func runExecutor(t *testing.T, s *store.Store, current func() *apply.Installed, 
 			s := &apply.Settler{Catalog: in.Catalog, Project: in.Project, Policies: in.Policies}
 			return s.Settle(ctx, tx, c)
 		},
-		Env: func(ctx context.Context, tx *store.Tx) (run.Env, error) {
-			in := current()
-			r, err := apply.NewRenderer(ctx, tx, in.Catalog, in.Project)
-			if err != nil {
-				return run.Env{}, err
-			}
-			env := run.Env{Policies: in.Policies, Render: r.AsApplied().Render, Owner: "upik", Catalog: in.Catalog}
-			// A test that grants a right runs on a server.
-			roles, err := tx.List(ctx, store.ListOptions{APIVersion: kinds.APIVersion, Kind: kinds.Role, Limit: 1})
-			if err == nil && len(roles.Items) > 0 {
-				env.Rights, err = rbac.Load(ctx, tx, in.Catalog, expr.Options{})
-			}
-			return env, err
-		},
+		Env: env,
 	})
 	done := make(chan error, 1)
 	go func() { done <- x.Run(ctx) }()

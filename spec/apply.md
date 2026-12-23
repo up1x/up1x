@@ -401,11 +401,29 @@ their traits are the heaviest of those of the children (see
   Run of its converge from an apply: its parent renders it, and the
   converge of its parent converges it.
 - **Order.** The converge of a parent makes one child Run per child that
-  has a converge, in the order of its graph, a child after those whose
-  outputs it reads. Each child is rendered again, with the outputs that
-  the children before it wrote, just before its child Run is made. The
-  delete of a parent deletes each child that has a delete in the reverse
-  order, and skips a child that was never written.
+  has a converge, in the order of its graph: a child after those whose
+  outputs it reads, and after those that it or a child of its own refers
+  to, themselves or by a child of theirs. Children that refer to each
+  other in a cycle are ordered by the outputs they read alone. Each child
+  is rendered again, with the outputs that the children before it wrote,
+  just before its child Run is made. A child that has no converge, such as
+  data, gets no Run: in its place in that order the kernel writes its
+  record, and those of its own children, so that what refers to it can read
+  it. A parent that does not render with what it wrote gets the condition
+  `RenderFailed`, as with the outputs that a child Run writes. One that is
+  not what it was when the Run was judged is not written,
+  and fails the Run once what refers to it, or reads its outputs, had its
+  turn and went stale. An action of the parent does not write it. A Composition none of
+  whose children has a converge gets no Run either, so nothing writes them.
+  The delete of a parent deletes each child that has a delete in the reverse
+  order, and skips a child that was never written. It is judged by, and
+  gives the plugin, the effective spec that the record of each child holds,
+  which is what there is to delete, and not one that the parent, changed
+  since its last converge, would render now. Only a record that the schema
+  of its kind no longer takes, as after an upgrade, is rendered as the
+  parent renders the child now, and written so before its plugin is asked.
+  A child that has no record is not judged. A parent that does not render
+  is refused as any object is, whatever its records hold.
 - **Outcome.** A child Run that ends writes its outcome into the child as
   any converge or delete does, and the parent then renders again, which
   may raise its `generation`. This makes no Run of its converge while

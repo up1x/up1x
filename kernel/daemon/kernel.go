@@ -646,7 +646,7 @@ func (k *Kernel) env(ctx context.Context, tx *store.Tx) (run.Env, error) {
 	if err != nil {
 		return run.Env{}, err
 	}
-	env := run.Env{Policies: in.Policies, Render: r.AsApplied().Render, Owner: k.owner, Catalog: in.Catalog}
+	env := r.Env(run.Env{Policies: in.Policies, Owner: k.owner, Catalog: in.Catalog})
 	if k.opts.Serve {
 		if env.Rights, err = rbac.Load(ctx, tx, in.Catalog, expr.Options{}); err != nil {
 			return run.Env{}, err

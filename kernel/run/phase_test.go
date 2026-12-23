@@ -3,6 +3,7 @@ package run_test
 import (
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/up1x/up1x/kernel/kinds"
 	"github.com/up1x/up1x/kernel/run"
@@ -103,6 +104,7 @@ func TestTransitions(t *testing.T) {
 		{"request rejected", request, run.InputRejected, "", kinds.PhaseDenied, "", run.ReasonRejected, false},
 		{"request expired", request, run.InputExpired, "", kinds.PhaseExpired, "", run.ReasonExpired, false},
 		{"request, digest changed", request, run.DigestChanged, "", kinds.PhaseStale, "", run.ReasonDigestChanged, false},
+		{"running, digest changed", running, run.DigestChanged, "", kinds.PhaseStale, "", run.ReasonDigestChanged, false},
 		{"lost", running, run.Lost, "", kinds.PhaseUnknown, "", "", false},
 		{"retry", unknown, run.RetryAutomatically, "", kinds.PhaseRunning, "", "", true},
 		{"exhausted", unknown, run.RetriesExhausted, "", kinds.PhaseFailed, "", run.ReasonUnknownRetriesExhausted, false},
@@ -142,5 +144,41 @@ func TestLifecycleTransitionsNeedTheirStep(t *testing.T) {
 	}
 	if _, err := run.Transition(run.State{Phase: kinds.PhaseAwaitingInput, Awaiting: run.AwaitingUnknown}, run.Restored, ""); err == nil {
 		t.Error("Restored applies to a Run awaiting an Unknown answer")
+	}
+}
+
+func TestAStaleRunTellsWhetherAnAttemptOfItMayHaveTakenEffect(t *testing.T) {
+	t.Parallel()
+	tests := map[string]struct {
+		events []run.Event
+		want   bool
+	}{
+		"changed before its start":                      {events: []run.Event{run.DigestChanged}},
+		"changed before its first invoke":               {events: []run.Event{run.LeaseAcquired, run.DigestChanged}},
+		"changed while it waited for a password":        {events: []run.Event{run.LeaseAcquired, run.PasswordNeeded, run.DigestChanged}},
+		"restored before its start":                     {events: []run.Event{run.Restored}},
+		"restored while it waited for a password":       {events: []run.Event{run.LeaseAcquired, run.PasswordNeeded, run.Restored}},
+		"changed before an automatic attempt":           {events: []run.Event{run.LeaseAcquired, run.Lost, run.RetryAutomatically, run.DigestChanged}, want: true},
+		"changed before the attempt a person asked for": {events: []run.Event{run.LeaseAcquired, run.Lost, run.AskUnknown, run.AnswerRetry, run.DigestChanged}, want: true},
+		"changed while its plugin waited for an Input":  {events: []run.Event{run.LeaseAcquired, run.InputRequested, run.DigestChanged}, want: true},
+		"changed after that Input was answered":         {events: []run.Event{run.LeaseAcquired, run.InputRequested, run.InputAnswered, run.DigestChanged}, want: true},
+		"restored while its plugin waited for an Input": {events: []run.Event{run.LeaseAcquired, run.InputRequested, run.Restored}, want: true},
+		"changed while it waited for its children":      {events: []run.Event{run.LeaseAcquired, run.Waits, run.DigestChanged}, want: true},
+		"changed after its children ended":              {events: []run.Event{run.LeaseAcquired, run.Waits, run.Wake, run.DigestChanged}, want: true},
+		"changed after a restore while it ran":          {events: []run.Event{run.LeaseAcquired, run.Restored, run.RetryAutomatically, run.DigestChanged}, want: true},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			c := run.Created{Status: kinds.RunStatus{Phase: kinds.PhasePending, Attempt: 1}}
+			for _, e := range append([]run.Event{run.PolicyAllowed}, tt.events...) {
+				if err := c.Advance(e, "", "", time.Unix(0, 0)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if c.Status.Phase != kinds.PhaseStale || c.Status.Invoked != tt.want {
+				t.Errorf("Run = %s, invoked %t; want Stale, invoked %t", c.Status.Phase, c.Status.Invoked, tt.want)
+			}
+		})
 	}
 }

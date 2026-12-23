@@ -105,6 +105,20 @@ func (p *Prepared) readFile(ctx context.Context, format, path string) (map[strin
 	return nil, files.RefusedError(path + " has not been read since the spec named it; apply again")
 }
 
+// filePaths returns spec, an effective spec of the kind k, with the path of each
+// file and folder in place of what readFiles put there.
+func filePaths(k *catalog.Kind, spec map[string]any) (map[string]any, error) {
+	match := func(n schema.Node, v any) bool {
+		_, read := v.(map[string]any)
+		return read && formatOf(n) != ""
+	}
+	out, _, err := replaceWhere(k.Schema.Root(), spec, "", match, func(_ string, v any) (any, error) {
+		return v.(map[string]any)["path"], nil
+	})
+	paths, _ := out.(map[string]any)
+	return paths, err
+}
+
 // WaitingFiles returns the files and folders, by files.Key, that the object
 // and its children name, though it does not render, or waits for the outputs of
 // other objects. An error about some of them comes with the others.

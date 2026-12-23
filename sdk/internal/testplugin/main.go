@@ -36,7 +36,8 @@
 // Run without inputs.do, what spec.test of its object says, whose members
 // then stand for the inputs of the same names:
 //
-//	wait        waits until the file inputs.file exists, then succeeds
+//	wait        writes the file inputs.file plus ".started" and waits until
+//	            the file inputs.file exists, then succeeds
 //	succeed     outputs inputs.outputs, or {"ok": true}
 //	fail        fails with inputs.code, inputs.reason and inputs.retryable
 //	crash       exits at once with status 2; with inputs.untilAttempt n only
@@ -520,8 +521,7 @@ func act(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
 	do := what(r)
 	switch do {
 	case "wait":
-		file, _ := r.Inputs["file"].(string)
-		return waitFor(ctx, file)
+		return wait(ctx, r)
 	case "", "succeed":
 		return succeed(r), nil
 	case "fail":
@@ -781,6 +781,15 @@ func writeStale(ctx context.Context, old *sdk.Request) (*sdk.Result, error) {
 }
 
 // waitFor succeeds once file exists.
+// wait does what the behavior wait says.
+func wait(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
+	file, _ := r.Inputs["file"].(string)
+	if err := os.WriteFile(file+".started", nil, 0o600); err != nil {
+		return nil, err
+	}
+	return waitFor(ctx, file)
+}
+
 func waitFor(ctx context.Context, file string) (*sdk.Result, error) {
 	for {
 		if _, err := os.Stat(file); err == nil {

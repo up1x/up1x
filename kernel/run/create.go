@@ -518,8 +518,8 @@ func prior(ctx context.Context, tx *store.Tx, req Request, spec kinds.RunSpec, d
 
 // noRetry refuses a new child Run of an orchestrator, spec, on an action
 // that is not idempotent, when an earlier child of the same parent on the
-// same target and action failed, was cancelled or expired: whatever its
-// key, the new one would run the action again.
+// same target and action failed, was cancelled or expired, or went stale after
+// it was invoked: whatever its key, the new one would run the action again.
 func noRetry(ctx context.Context, tx *store.Tx, spec kinds.RunSpec) error {
 	runs, err := withLabels(ctx, tx, map[string]string{LabelTarget: spec.Target.UID})
 	if err != nil {
@@ -528,7 +528,7 @@ func noRetry(ctx context.Context, tx *store.Tx, spec kinds.RunSpec) error {
 	for _, c := range runs {
 		p := c.Status.Phase
 		if c.Spec.ParentRun != spec.ParentRun || c.Spec.Action != spec.Action || c.Spec.DryRun ||
-			(p != kinds.PhaseFailed && p != kinds.PhaseCancelled && p != kinds.PhaseExpired) {
+			(p != kinds.PhaseFailed && p != kinds.PhaseCancelled && p != kinds.PhaseExpired && (p != kinds.PhaseStale || !c.Status.Invoked)) {
 			continue
 		}
 		return errorf(CodeDenied, ReasonRetryNotIdempotent,

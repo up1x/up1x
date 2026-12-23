@@ -138,7 +138,7 @@ func (o recordObjects) Kinds(_ context.Context, name string) ([]*catalog.Kind, e
 
 // targetOf returns rec as render reads an object that another refers to.
 func targetOf(rec store.Record) (Target, bool, error) {
-	t := Target{Object: rec.Object}
+	t := Target{Object: rec.Object, Effective: rec.Effective, Files: rec.Files}
 	r, ok, err := ReadRendered(rec)
 	if err != nil {
 		return Target{}, false, err

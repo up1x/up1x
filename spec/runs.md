@@ -143,6 +143,13 @@ the version and schema digest of its kind; the digest of the Package of its
 plugin; the digest of the set of Policies; and, for an adopt,
 `spec.fromScope`. A Run whose digest changes before it starts goes stale.
 
+A Run on a child of a Composition that no Run on that Composition made, be it
+asked for by a caller, a plugin or an event, retried, or made by a call of a
+slot, takes the child as the store holds it, which is what its plugin gets. A
+change of the parent counts once the parent converged. When the schema of the
+child no longer takes what is stored, or adds to it, no such Run is made until
+then: it is refused with `RenderFailed`.
+
 ### Target and labels
 
 `spec.target.uid` is the UID of the target when the Run was created; the
@@ -377,9 +384,10 @@ The executor of the kernel moves every Run that has not ended:
    `traits` in the root file. The dry run and the plan of an action that
    has it already run as `runAs` too, and their message says only to fix
    `runAs`. A Run whose digest no longer matches once its plugin is there,
-   as after an upgrade of the plugin meanwhile, fails with the reason
+   as after an upgrade of the plugin meanwhile, goes Stale, reason
    `DigestChanged`: its first invoke is of what it was judged as, or
-   never comes.
+   never comes. The same is checked before each later attempt: the Run is
+   not invoked again, and what the attempt before did stays unknown.
 
 Anything that may change the digest of a Run (an apply, a render, a
 change of the Policies, an upgrade of a plugin) has every Run that has
@@ -506,9 +514,11 @@ changes before the Run is invoked makes it Stale.
   the surface `orchestrator`, with the key `<parentRun>/<step>`, which
   returns the same child whatever its phase, for an action that only reads
   too. A child that is none of the calls is refused. A retry has a new key;
-  after a child on a target and action failed, was cancelled or expired, a
-  new child of the same parent on them, whatever its key, is refused
-  (`RetryNotIdempotent`) unless their traits are idempotent.
+  after a child on a target and action failed, was cancelled or expired, or
+  went stale once an invoke of it had ended without an outcome
+  (`status.invoked`), a new child of the same parent on them, whatever its
+  key, is refused (`RetryNotIdempotent`) unless their traits are idempotent.
+  One that went stale before it was invoked may run again.
 - **Redrive.** In a redrive, a child asked for with the key
   `<parentRun>/<step>` returns the child of an earlier Run that it reuses
   when that one succeeded with the key `<earlier>/<step>` or
@@ -564,20 +574,55 @@ written, or per child for its converge and delete (see
   top, joined by `/`; the Run itself is `.`.
 - **Values not known yet.** The outputs of calls that have not run, the
   outputs of children not written yet, and the values a child reads from
-  the other children count as not known when the tree is judged. A
-  decision that depends on one fails the Run, before any child Run, with
-  the reason `PolicyNeedsRuntimeValue`, naming the node and the Policy.
+  the other children, itself or by way of its parent, and those it takes
+  from the UID of a parent that does not exist yet, count as not known
+  when the tree is judged. A decision that depends on one fails the Run,
+  before any child Run, with the reason `PolicyNeedsRuntimeValue`, naming
+  the node and the Policy. A `traitsWhen` of a child that reads one counts
+  as holding, so the tree is judged by the heaviest traits it may have;
+  the child Run has those of the value it reads then.
 - **Frozen contexts.** `status.contexts` holds, for each node, the
   digest of what its decision depended on: the effective spec of its
   target, its labels and annotations with their origins, its
   contributions through the API and the objects it refers to, with each
   value not known yet, listed in `unknown`, replaced by one marker. A
-  value that becomes known thus changes nothing.
+  value that becomes known thus changes nothing. An object it refers to
+  counts with its UID and the digest of its effective spec. Another child
+  in the same tree, which may not exist yet, counts differently, unless
+  it fills a slot of the target:
+  - one that is itself a node counts by its `apiVersion`, `kind` and name
+    alone, since its own child Run checks its context; in a field listed
+    in `unknown` it does not count at all;
+  - one that is no node, as a child without a converge or one that the
+    action does not call, counts by its name and the digest of its
+    effective spec, without its UID. What it reads from other children is
+    replaced by the marker there when the Run calls all of those, and
+    changes it itself. That digest also covers how writes through the API
+    shaped it from outside the tree, itself or by way of its children and
+    of others that are no node and that it refers to;
+  - a write through the API that shaped the target by way of a child in
+    the tree, however many objects away, does not count otherwise. One
+    that shaped its parent, or an object outside the tree that it refers
+    to itself, does.
+
+  In a converge, a child that reads the outputs of one that has no
+  converge counts with the digest of that one besides, as its Run writes
+  it. For each of those children `status.contexts` holds the digest of its
+  effective spec and its labels alone, by the ids that lead to it, and for
+  the parent, as `.`, that of its own: the kernel compares them before it
+  writes such a child. One with a value that was not known is written only
+  while the parent is as it was too, as the value may mix in one of the
+  parent.
+
+  The object in a slot starts a tree of its own, and its context holds its
+  `apiVersion`, `kind`, name and UID besides: another object in the slot,
+  or one made again with the same name, changes it.
 - **Child Runs.** A child Run has the key `<parentRun>/<id>`, the label
   `up1x.dev/parent-run`, `spec.parentRun`, the depth of its parent, its
   origin principal, surface and `onBehalfOf`, and `createdBy: kernel`.
-  It is not judged again: where it would be judged, and again as it
-  takes its lease, the kernel computes the context of its target again;
+  It is not judged again: where it would be judged, again as it takes its
+  lease, and before each attempt, the kernel computes the context of its
+  target again;
   one that changed makes it Stale, never invoked, and its parent Failed.
 - **Calls.** The inputs of a call are the inputs of the parent that its
   action takes by the same name, and those its `with` sets, which may

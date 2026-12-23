@@ -77,6 +77,9 @@ func (c *Created) Advance(e Event, lifecycle, message string, now time.Time) err
 	if o.NextAttempt {
 		st.Attempt++
 	}
+	if e == InputRequested || e == Waits || o.Phase == kinds.PhaseUnknown {
+		st.Invoked = true
+	}
 	if o.Condition != WaitingForChildren {
 		st.Waiting = nil
 	}

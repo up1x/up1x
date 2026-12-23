@@ -746,6 +746,38 @@ func TestDeniedPruneIsJudgedAgainOnEachApply(t *testing.T) {
 	}
 }
 
+func TestADeniedPruneOfACompositionIsJudgedByItsStoredChildren(t *testing.T) {
+	const deny = "---\napiVersion: up1x.dev/v1alpha1\nkind: Policy\nmetadata: { name: keep-farms }\nspec:\n  match: { kinds: [dev.example.com/Farm] }\n  decision: deny\n"
+	files := testedFiles(devEntry + "---\napiVersion: dev.example.com/v1\nkind: Farm\nmetadata: { name: web }\nspec: {}\n")
+	files["pkgs/dev/defs/host.yaml"] = strings.Replace(files["pkgs/dev/defs/host.yaml"], "image: { type: string }", "image: { type: string, maxLength: 5 }", 1)
+	files["pkgs/dev/defs/farm.yaml"] = "apiVersion: up1x.dev/v1alpha1\nkind: Definition\nmetadata: { name: farms.dev.example.com }\nspec:\n" +
+		"  group: dev.example.com\n  names: { kind: Farm, plural: farms, singular: farm }\n  owner: { compose: true }\n" +
+		"  versions: [{ name: v1, served: true, storage: true }]\n  compose:\n" +
+		"    - { id: first, template: { apiVersion: dev.example.com/v1, kind: Host, spec: { test: { do: status, status: { outputs: { addr: a } } } } } }\n" +
+		"    - { id: second, template: { apiVersion: dev.example.com/v1, kind: Host, spec: { image: \"${first.status.outputs.addr}\" } } }\n"
+	e := newWorkspace(t, files)
+	e.trust()
+	res := e.applied(nil)
+	x := e.execute(res.Runs)
+	for _, name := range res.Runs {
+		if c := x.settled(name); c.Status.Phase != kinds.PhaseSucceeded {
+			t.Fatalf("run %s = %s %+v, want Succeeded", c.Spec.Target.Name, c.Status.Phase, c.Status.Error)
+		}
+	}
+	e.write("up1x.yaml", devEntry+deny)
+	res = e.applied(x)
+	if c := x.settled(res.Runs[0]); c.Status.Phase != kinds.PhaseDenied {
+		t.Fatalf("delete = %s %+v, want Denied", c.Status.Phase, c.Status.Error)
+	}
+	// The Farm no longer renders, but what there is to delete is as it was.
+	in := e.current.Load()
+	writeOutputs(t, e.store, &apply.Settler{Catalog: in.Catalog, Project: in.Project, Policies: in.Policies}, hostRef("web-first").Key(), map[string]any{"addr": "too long"})
+	res = e.applied(x)
+	if len(res.Held) != 1 || res.Held[0].Policy != "keep-farms" || len(res.Runs) != 0 {
+		t.Errorf("held %+v, runs %v; want the prune held by keep-farms", res.Held, res.Runs)
+	}
+}
+
 // testedFiles are wsFiles of entry with a field test on a Host, which the
 // test plugin follows.
 func testedFiles(entry string) map[string]string {

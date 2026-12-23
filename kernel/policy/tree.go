@@ -72,6 +72,9 @@ func ChildSubject(parent Subject, c *render.Child, action string) (Subject, erro
 	if err != nil {
 		return Subject{}, err
 	}
+	if judged, ok := c.Judged[action]; ok {
+		s.Traits = judged
+	}
 	s.NameFromRoot = parent.NameFromRoot
 	s.RootLabels = parent.RootLabels
 	s.RootAnnotations = nil
@@ -103,6 +106,47 @@ type Node struct {
 	// reaches the node: those a child reads from the outputs of the other
 	// children. They count as not known yet.
 	Pending []string
+	// Tree holds the children of the Composition in whose tree the target
+	// is.
+	Tree Tree
+}
+
+// Tree holds the children in the tree of a Composition, to any depth.
+type Tree map[render.ObjectRef]TreeChild
+
+// TreeChild is a child in the tree of a Composition.
+type TreeChild struct {
+	// Parent is the Composition whose child it is.
+	Parent render.ObjectRef
+	// Digest is the digest of its effective spec, or empty for a child that is
+	// a node of the tree that was judged: a Run of its own checks its context
+	// again, and it may not exist yet when the tree is judged. Nothing else
+	// checks the others, so theirs also covers how writes through the API shaped
+	// them from outside the tree.
+	Digest string
+	// Reads are the children whose outputs it reads, itself or by way of its
+	// parents, that the Run writes without a Run of their own. As those outputs
+	// do not count, the digests of these children do in their place.
+	Reads []render.ObjectRef
+}
+
+// ViaChild reports whether c, a way in which writes through the API shaped
+// target, came by way of a child in tree. What target has from its parent, and
+// that from its own, does not.
+func (tree Tree) ViaChild(target render.ObjectRef, c *render.Contribution) bool {
+	for ; c != nil && c.Ref != nil; c = c.Via {
+		child, ok := tree[target]
+		if !ok || *c.Ref != child.Parent {
+			break
+		}
+		target = child.Parent
+	}
+	for ; c != nil && c.Ref != nil; c = c.Via {
+		if _, ok := tree[*c.Ref]; ok {
+			return true
+		}
+	}
+	return false
 }
 
 // TreeDecision is the decision for the Run of a Composition: one for all of
@@ -120,8 +164,17 @@ type TreeDecision struct {
 // judged returns what Policy judges for n in a Run that req is of.
 func (n *Node) judged(req Request) (Subject, Request) {
 	s := n.Subject
-	for _, ptr := range n.Pending {
-		s.Unknown = append(slices.Clip(s.Unknown), append(expr.Attribute{"object", "spec"}, splitPointer(ptr)...))
+	if len(n.Pending) > 0 {
+		// The marker stands in the value itself, as a pointer does not tell the
+		// index of a list from the name of a member.
+		var spec any
+		if s.Object.Spec != nil {
+			spec = value.Clone(s.Object.Spec)
+		}
+		for _, ptr := range n.Pending {
+			spec = setPointer(spec, splitPointer(ptr), map[string]any{expr.UnknownKey: []any{"object.spec"}})
+		}
+		s.Object.Spec, _ = spec.(map[string]any)
 	}
 	if n.HasInputs {
 		req.Inputs = n.Inputs
@@ -183,11 +236,17 @@ func (set *Set) EvaluateTree(nodes []Node, req Request) (TreeDecision, error) {
 			out.Requires[n.Name] = append(out.Requires[n.Name], "")
 		}
 		if n.Context != nil {
-			unknown := UnknownPaths(n.Context.Spec)
+			unknown := expr.UnknownPaths(n.Context.Spec)
 			unknown = append(unknown, n.Pending...)
 			slices.Sort(unknown)
 			unknown = slices.Compact(unknown)
-			digest, err := ContextDigest(n.Context, unknown)
+			obj := n.Subject.Object
+			target := render.ObjectRef{APIVersion: obj.APIVersion, Kind: obj.Kind, Name: obj.Metadata.Name}
+			slot := ""
+			if n.Slot {
+				slot = obj.Metadata.UID
+			}
+			digest, err := ContextDigest(target, slot, n.Context, unknown, n.Tree)
 			if err != nil {
 				return TreeDecision{}, err
 			}
@@ -198,13 +257,19 @@ func (set *Set) EvaluateTree(nodes []Node, req Request) (TreeDecision, error) {
 	return out, nil
 }
 
-// ContextDigest returns the digest of what a decision about the target
-// rendered as res depends on: its effective spec, with each value at the
+// ContextDigest returns the digest of what a decision about target, rendered
+// as res, depends on: its effective spec, with each value at the
 // JSON Pointers unknown replaced by one marker, its labels and annotations
 // with their origins, its contributions through the API, and the objects it
 // refers to. A value not known when the decision was made thus changes
-// nothing once it is known.
-func ContextDigest(res *render.Result, unknown []string) (string, error) {
+// nothing once it is known, and neither does a child in tree once it exists: it
+// counts by its name, with the digest that tree has for it, and what writes
+// through the API shaped by way of it does not count but in that digest. One in
+// a slot counts as an object outside tree does.
+//
+// slot is the UID of a target that fills a slot, which may come to hold another
+// object, and empty for a child, which its Composition alone names.
+func ContextDigest(target render.ObjectRef, slot string, res *render.Result, unknown []string, tree Tree) (string, error) {
 	spec := any(map[string]any(nil))
 	if res.Spec != nil {
 		spec = value.Clone(res.Spec)
@@ -212,47 +277,44 @@ func ContextDigest(res *render.Result, unknown []string) (string, error) {
 	for _, ptr := range unknown {
 		spec = setPointer(spec, splitPointer(ptr), unknownMarker)
 	}
-	return jcs.Digest(map[string]any{
+	var refs []render.Reference
+	for _, ref := range res.References {
+		if child, ok := tree[ref.Object]; ok && ref.Via != render.ViaSlot {
+			if child.Digest == "" && within(unknown, ref.Path) {
+				// A field not known yet refers to nothing.
+				continue
+			}
+			ref.UID, ref.Digest, ref.Missing = "", child.Digest, false
+		}
+		refs = append(refs, ref)
+	}
+	for _, read := range tree[target].Reads {
+		refs = append(refs, render.Reference{Object: read, Digest: tree[read].Digest})
+	}
+	contribution := slices.DeleteFunc(slices.Clone(res.APIContribution), func(c render.Contribution) bool {
+		return tree.ViaChild(target, &c)
+	})
+	doc := map[string]any{
 		"spec":            spec,
 		"labels":          res.Labels,
 		"annotations":     res.Annotations,
-		"apiContribution": res.APIContribution,
-		"refs":            res.References,
-	})
+		"apiContribution": contribution,
+		"refs":            refs,
+	}
+	if slot != "" {
+		doc["target"], doc["uid"] = target, slot
+	}
+	return jcs.Digest(doc)
+}
+
+// within reports whether the value at the JSON Pointer ptr is at or in one of
+// those at ptrs.
+func within(ptrs []string, ptr string) bool {
+	return slices.ContainsFunc(ptrs, func(p string) bool { return p == ptr || strings.HasPrefix(ptr, p+"/") })
 }
 
 // unknownMarker stands for a value not known when a decision was made.
 const unknownMarker = "\x00unknown"
-
-// UnknownPaths returns the JSON Pointers of the values of spec not known
-// yet, sorted.
-func UnknownPaths(spec map[string]any) []string {
-	var out []string
-	var walk func(v any, ptr string)
-	walk = func(v any, ptr string) {
-		if _, ok := expr.Unknown(v); ok {
-			out = append(out, ptr)
-			return
-		}
-		switch val := v.(type) {
-		case map[string]any:
-			for k, e := range val {
-				walk(e, ptr+"/"+escapeToken(k))
-			}
-		case []any:
-			for i, e := range val {
-				walk(e, ptr+"/"+strconv.Itoa(i))
-			}
-		}
-	}
-	walk(spec, "")
-	slices.Sort(out)
-	return out
-}
-
-func escapeToken(k string) string {
-	return strings.ReplaceAll(strings.ReplaceAll(k, "~", "~0"), "/", "~1")
-}
 
 func splitPointer(ptr string) []string {
 	if ptr == "" {

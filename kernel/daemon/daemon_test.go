@@ -195,10 +195,12 @@ func (w *ws) start(opts daemon.Options) *kernel {
 }
 
 // connect connects to the running kernel as a client of version, which
-// never starts one: its program does not exist.
+// never starts one: its program does not exist. It looks for the discovery
+// file, as daemon.Held takes the lock for a moment, and a kernel that starts
+// just then finds the store held.
 func (w *ws) connect(version string) (*daemon.Client, error) {
-	held, err := daemon.Held(w.loc.Dir)
-	if err != nil || !held {
+	_, runs, err := daemon.ReadInfo(w.loc.Dir)
+	if err != nil || !runs {
 		return nil, errors.New("no kernel runs")
 	}
 	return daemon.Connect(w.t.Context(), w.loc, daemon.ConnectOptions{Version: version, Program: "/nonexistent"})

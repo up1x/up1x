@@ -75,10 +75,9 @@ func (a *Applier) Adopt(ctx context.Context, req AdoptRequest) (*AdoptResult, er
 		if err != nil {
 			return err
 		}
-		r = r.AsApplied()
 		for _, rec := range recs {
 			_, lc := lifecycleOf(a.Catalog, rec)
-			rendered, renderErr := r.Render(ctx, rec)
+			rendered, renderErr := r.AsStored(rec.Object.Metadata.UID).Render(ctx, rec)
 			if renderErr != nil && len(req.Targets) == 0 {
 				res.Skipped = append(res.Skipped, AdoptSkip{Target: refOf(rec.Object), Message: fmt.Sprintf("%s does not render: %v", describe(rec.Object), renderErr)})
 				continue

@@ -33,7 +33,7 @@ func flowFiles(policies string) map[string]string {
 		"up1x.yaml":                       "up1x: 1\nproject: { name: shop }\npackages: [./pkgs/machines]\n" + policies,
 		"pkgs/machines/up1x-package.yaml": "package: { name: machines, version: 1.0.0 }\nplugin: { type: exec, entry: bin/plugin, protocol: \"1\", roles: { kinds: [Step, Flow], actions: true }, permissions: [\"runs:create:flows.example.com/Step\", privileged] }\ndefinitions: [\"defs/*.yaml\"]\n",
 		"pkgs/machines/bin/plugin":        "#!/bin/sh\n",
-		"pkgs/machines/defs/step.yaml": def("Step", "steps", "{ test: { type: object } }", `  actions:
+		"pkgs/machines/defs/step.yaml": def("Step", "steps", "{ test: { type: object }, peer: { type: string, x-up1x-ref: { kind: flows.example.com/Step } } }", `  actions:
     - name: do
       traits: { effect: write, reversibility: reversible, idempotent: true, privilege: user }
     - name: once
@@ -442,6 +442,102 @@ func TestAnOrchestratorThatRetriesAnActionThatIsNotIdempotentIsDenied(t *testing
 	}
 }
 
+// respec sets the spec of the Step name.
+func (e *execEnv) respec(name string, spec map[string]any) {
+	e.t.Helper()
+	ctx := e.t.Context()
+	if err := e.store.Tx(ctx, func(tx *store.Tx) error {
+		obj := kerneltest.Object(e.t, e.ws.Catalog, "flows.example.com/Step", name, "")
+		rec, err := tx.Get(ctx, obj.Key())
+		if err != nil {
+			return err
+		}
+		rec.Object.Spec = spec
+		return e.write(ctx, tx, &rec, &store.Author{Principal: "user:budi", FieldManager: render.FieldManagerRootFiles})
+	}); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+func TestAStepThatWentStaleIsRunAgainUnlessItMayHaveTakenEffect(t *testing.T) {
+	// The action of the step dies in its first attempt. What its target refers
+	// to, which the Flow does not name, changes before the second.
+	const crash = `{"do": "crash", "untilAttempt": 2}`
+	tests := map[string]struct {
+		action, test string
+		// invoked reports that the first attempt was.
+		invoked, denied bool
+	}{
+		"not idempotent, invoked":     {action: "once", test: crash, invoked: true, denied: true},
+		"not idempotent, not invoked": {action: "once", test: `{"do": "succeed"}`},
+		"idempotent, invoked":         {action: "do", test: crash, invoked: true},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			e, a := newFlowEnv(t, "")
+			e.step("peer", `{}`)
+			target := e.objectOf("flows.example.com/Step", "a", `{"peer": "step/peer", "test": `+tt.test+`}`)
+			lease := store.ObjectKey(target.Object.Metadata.UID)
+			inTx := func(fn func(tx *store.Tx) error) {
+				if err := e.store.Tx(t.Context(), fn); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if !tt.invoked {
+				inTx(func(tx *store.Tx) error {
+					_, err := tx.Acquire(t.Context(), lease, "someone", 0)
+					return err
+				})
+			}
+			e.start()
+			parent := e.submit(e.mustFlow(a, steps(`"cheat": true`, "one:a:"+tt.action)), "run", runOptions{})
+			child := e.waiting(parent).Status.Waiting.Runs[0]
+			switch {
+			case !tt.invoked:
+				e.awaitLock(child)
+			case tt.denied:
+				e.await(child, "a question about its outcome", func(s run.State) bool { return s.Awaiting == run.AwaitingUnknown })
+			default:
+				e.await(child, "its second attempt", func(s run.State) bool {
+					return s.Phase == kinds.PhaseRunning && e.get(child).Status.Attempt == 2
+				})
+			}
+			e.respec("peer", map[string]any{"test": map[string]any{"do": "fail"}})
+			switch {
+			case !tt.invoked:
+				inTx(func(tx *store.Tx) error { return tx.Release(t.Context(), lease, "someone") })
+			case tt.denied:
+				question := e.get(child).Status.Obligations[0].Input
+				inTx(func(tx *store.Tx) error {
+					_, err := run.Answer(t.Context(), tx, run.AnswerRequest{
+						Input: question, By: principal.User("budi"), Surface: principal.CLI, Value: kinds.AnswerRetry, Owner: "budi", Now: e.clock.Now(),
+					})
+					return err
+				})
+				e.executor.Submit(child)
+			}
+			c := e.await(parent, "its end", func(s run.State) bool {
+				// Each attempt after the first waits for its backoff.
+				e.clock.add(time.Second)
+				return s.Phase.Final()
+			})
+			wantPhase(t, e.get(child), kinds.PhaseStale, run.ReasonDigestChanged)
+			runs := len(e.runsOn(target))
+			if tt.denied {
+				wantPhase(t, c, kinds.PhaseFailed, run.ReasonRetryNotIdempotent)
+				if runs != 1 {
+					t.Errorf("%d Runs of the step, want only the stale one", runs)
+				}
+				return
+			}
+			wantPhase(t, c, kinds.PhaseSucceeded, "")
+			if runs != 2 {
+				t.Errorf("%d Runs of the step, want one more after the stale one", runs)
+			}
+		})
+	}
+}
+
 func TestAnIdempotentStepThatFailsTwiceAndThenSucceedsHasThreeRuns(t *testing.T) {
 	e, a := newFlowEnv(t, "")
 	e.start()
@@ -743,7 +839,7 @@ func TestAnOrchestratorThatEndsWhileItWaitsCancelsTheRunsItWaitsFor(t *testing.T
 			e.awaitPhase(parent, want)
 			child := e.await(c.Status.Waiting.Runs[0], "final", func(s run.State) bool { return s.Phase.Final() })
 			// The spec may change before the child, Running, is invoked.
-			neverInvoked := how == "stale" && child.Status.Phase == kinds.PhaseFailed && child.Status.Error.Reason == run.ReasonDigestChanged
+			neverInvoked := how == "stale" && child.Status.Phase == kinds.PhaseStale && child.Status.Error.Reason == run.ReasonDigestChanged
 			if child.Status.Phase != kinds.PhaseCancelled && !neverInvoked {
 				t.Errorf("child = %+v, want Cancelled", child.Status)
 			}

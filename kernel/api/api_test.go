@@ -158,7 +158,7 @@ func newEnv(t *testing.T) *env {
 			if err != nil {
 				return run.Env{}, err
 			}
-			env := run.Env{Policies: in.Policies, Render: r.Render, Owner: e.owner, Catalog: in.Catalog}
+			env := r.Env(run.Env{Policies: in.Policies, Owner: e.owner, Catalog: in.Catalog})
 			if e.serve.Load() {
 				env.Rights, err = rbac.Load(ctx, tx, in.Catalog, expr.Options{})
 			}

@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/up1x/up1x/kernel/apply"
+	"github.com/up1x/up1x/kernel/kinds"
 	"github.com/up1x/up1x/kernel/object"
 	"github.com/up1x/up1x/kernel/run"
 	"github.com/up1x/up1x/kernel/store"
@@ -157,6 +158,25 @@ func TestOneByteOfTheFileOfAChildConvergesItsParentOnce(t *testing.T) {
 	}
 	if n := len(e.runs(bundle, run.LifecycleConverge)); n != runs+1 {
 		t.Errorf("%d converges, want %d", n, runs+1)
+	}
+}
+
+func TestAChildWhoseFileChangedSinceItsConvergeIsDeleted(t *testing.T) {
+	t.Parallel()
+	e := newLifecycleEnvWith(t, fileSvcFiles())
+	e.files(map[string]string{"p.txt": "one", "q.txt": "two"})
+	e.converge(e.object("Bundle", "shop", `{"page": "p.txt"}`))
+	e.files(map[string]string{"p.txt": "", "q.txt": "three"})
+	bundle := e.object("Bundle", "shop", `{"page": "q.txt"}`)
+	if _, err := e.try(apply.Request{Objects: []object.Object{bundle}, SaveOnly: true}); err != nil {
+		t.Fatal(err)
+	}
+	res, err := e.delete(bundle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c := e.settled(res.Runs[0]); c.Status.Phase != kinds.PhaseSucceeded {
+		t.Errorf("delete = %s %+v, want Succeeded", c.Status.Phase, c.Status.Error)
 	}
 }
 

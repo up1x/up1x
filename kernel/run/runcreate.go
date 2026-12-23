@@ -204,7 +204,7 @@ func (iv *Invoker) createIn(ctx context.Context, tx *store.Tx, inst *plugin.Inst
 			return Created{}, err
 		}
 	}
-	res, renderErr := env.Render(ctx, target)
+	res, renderErr := env.on(target.Object.Metadata.UID).Render(ctx, target)
 	req := Request{
 		Target: target, Render: res, RenderErr: renderErr, Action: p.Action, Inputs: p.Inputs, DryRun: p.DryRun,
 		CreatedBy: principal.CreatedByPlugin(inst.Plugin()), OnBehalfOf: p.OnBehalfOf,

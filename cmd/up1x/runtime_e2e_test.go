@@ -182,7 +182,7 @@ func TestAServiceOfACompositionReachesItsSiblingByTheHostOfItsOutputs(t *testing
 	db, web, net, data := name+"-db", name+"-web", name+"-net", name+"-data"
 	t.Cleanup(func() {
 		docker(t, "container", "rm", "--force", web, db)
-		docker(t, "network", "rm", name, net)
+		docker(t, "network", "rm", net)
 		docker(t, "volume", "rm", data)
 	})
 	w := newWorld(t)
@@ -203,7 +203,7 @@ spec:
       template:
         apiVersion: runtime.up1x.dev/v1alpha1
         kind: Service
-        spec: { backend: docker, image: "busybox:1.36", command: [sleep, "3600"], restart: always, networks: ["network/${self.metadata.name}"] }
+        spec: { backend: docker, image: "busybox:1.36", command: [sleep, "3600"], restart: always, networks: ["network/${self.metadata.name}-net"] }
     - id: web
       template:
         apiVersion: runtime.up1x.dev/v1alpha1
@@ -212,10 +212,10 @@ spec:
           backend: docker
           image: busybox:1.36
           command: [sleep, "3600"]
-          networks: ["network/${self.metadata.name}"]
+          networks: ["network/${self.metadata.name}-net"]
           env: { DB: "${db.status.outputs.host}", ID: "${db.status.outputs.container}", NET: "${net.status.outputs.name}", DATA: "${data.status.outputs.name}" }
 `)
-	w.write("up1x.yaml", "up1x: 1\nproject: { name: shop }\npackages: [../../plugins/runtime, ./pkgs/site]\nnetworks: { "+name+": {} }\nsites: { "+name+": {} }\n")
+	w.write("up1x.yaml", "up1x: 1\nproject: { name: shop }\npackages: [../../plugins/runtime, ./pkgs/site]\nsites: { "+name+": {} }\n")
 	w.must("trust")
 	w.must("apply")
 

@@ -23,8 +23,8 @@ func TestARunIsNotInvokedOnAVersionOfItsPluginThatItWasNotJudgedWith(t *testing.
 	e.start()
 	m := e.machine("m1", "")
 	name := e.submit(m, "run", runOptions{})
-	c := e.awaitPhase(name, kinds.PhaseFailed)
-	wantPhase(t, c, kinds.PhaseFailed, run.ReasonDigestChanged)
+	c := e.awaitPhase(name, kinds.PhaseStale)
+	wantPhase(t, c, kinds.PhaseStale, run.ReasonDigestChanged)
 }
 
 // outdated starts on a Machine a Run whose plugin emits an event, outside
@@ -95,4 +95,20 @@ func TestAnInstanceOfTheVersionBeforeAnUpgradeCreatesNoRunOutsideARun(t *testing
 	if code, _ := res.Outputs["code"].(json.Number); code != "-32010" || res.Outputs["reason"] != run.ReasonInstanceReplaced {
 		t.Errorf("run/create = %v, want it refused with %s", res.Outputs, run.ReasonInstanceReplaced)
 	}
+}
+
+func TestARunWhoseTargetChangesBetweenTwoAttemptsIsNotInvokedAgain(t *testing.T) {
+	t.Parallel()
+	e := newExecEnv(t)
+	e.start()
+	m := e.machine("m1", `{"size": 1}`)
+	name := e.submit(m, "read", runOptions{inputs: map[string]any{"do": "crash", "untilAttempt": 2}})
+	e.await(name, "the second attempt", func(s run.State) bool { return s.Phase == kinds.PhaseRunning && e.get(name).Status.Attempt == 2 })
+	e.resize("m1", 2)
+	c := e.await(name, "the end", func(s run.State) bool {
+		// The Executor may not have seen yet that the attempt needs a backoff.
+		e.clock.add(time.Second)
+		return s.Phase.Final()
+	})
+	wantPhase(t, c, kinds.PhaseStale, run.ReasonDigestChanged)
 }

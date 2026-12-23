@@ -228,7 +228,7 @@ func (iv *Invoker) resolveChildIn(ctx context.Context, tx *store.Tx, c Created, 
 	if err != nil {
 		return Created{}, nil, err
 	}
-	res, err := env.Render(ctx, rec)
+	res, err := env.on(rec.Object.Metadata.UID).Render(ctx, rec)
 	switch {
 	case render.Reason(err) == render.ReasonRefsNotReady:
 		return Created{}, notReady(se, err.Error()), nil

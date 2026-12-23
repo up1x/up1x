@@ -73,13 +73,29 @@ const StatusDeletionRequested = "deletionRequested"
 // followed by the name of the Run.
 const HolderPrefix = "run/"
 
+// RenderFunc renders a stored object.
+type RenderFunc func(ctx context.Context, rec store.Record) (*render.Result, error)
+
+// RewriteFunc renders a stored object again and writes that into rec.
+type RewriteFunc func(ctx context.Context, rec *store.Record, now time.Time) error
+
 // Env is what the Executor judges Runs by and computes their digests with,
 // as the kernel has the workspace loaded now.
 type Env struct {
 	// Policies are the Policies. Runs must be created with their digest.
 	Policies *policy.Set
 	// Render renders a stored object with the store as it is now.
-	Render func(ctx context.Context, rec store.Record) (*render.Result, error)
+	Render RenderFunc
+	// RenderDelete is Render for a Run of the delete of the lifecycle, which
+	// takes the children of a Composition as they are stored. Nil is Render.
+	RenderDelete RenderFunc
+	// Stored returns Render and Rewrite with the object of the UID uid as it is
+	// stored when it is a child of a Composition, rather than as its parent gives
+	// it now. Nil is Render and Rewrite.
+	Stored func(uid string) (RenderFunc, RewriteFunc)
+	// Rewrite writes into rec what Render gives, or that it does not render, as
+	// after every change of what rec depends on.
+	Rewrite RewriteFunc
 	// Owner is the name of the owner in local mode.
 	Owner string
 	// Catalog holds the kinds of the objects that Runs wait for.
@@ -87,6 +103,16 @@ type Env struct {
 	// Rights are, on a server, the Roles that the origin principal of each
 	// Run is judged by. A local kernel has none and judges none.
 	Rights *rbac.Set
+}
+
+// on returns e for a Run on the object with the UID uid that no Run on the
+// Composition whose child it is made, and for all that such a Run makes in turn:
+// its target is as it is stored, which is what a plugin gets.
+func (e Env) on(uid string) Env {
+	if e.Stored != nil {
+		e.Render, e.Rewrite = e.Stored(uid)
+	}
+	return e
 }
 
 // owner returns the name that the group owner is matched by for p: the owner
@@ -556,6 +582,11 @@ func (x *Executor) look(ctx context.Context, tx *store.Tx, c Created) (view, err
 
 // lookIn is look in env.
 func lookIn(ctx context.Context, tx *store.Tx, env Env, c Created) (view, error) {
+	_, _, root, err := nodePath(ctx, tx, env, c)
+	if err != nil {
+		return view{}, err
+	}
+	env = env.on(root.Spec.Target.UID)
 	v := view{env: env}
 	ref := c.Spec.Target
 	rec, err := tx.Get(ctx, object.Key{APIVersion: ref.APIVersion, Kind: ref.Kind, Namespace: object.DefaultNamespace, Name: ref.Name})
@@ -567,7 +598,11 @@ func lookIn(ctx context.Context, tx *store.Tx, env Env, c Created) (view, error)
 		return view{}, fmt.Errorf("read target of run %s: %w", c.Record.Object.Metadata.Name, err)
 	}
 	v.rec = rec
-	res, err := env.Render(ctx, rec)
+	renderTarget := env.Render
+	if c.Lifecycle() == LifecycleDelete && env.RenderDelete != nil {
+		renderTarget = env.RenderDelete
+	}
+	res, err := renderTarget(ctx, rec)
 	if err != nil {
 		v.changed = fmt.Sprintf("%s %s does not render: %v", ref.Kind, ref.Name, err)
 		return v, nil
@@ -1009,7 +1044,7 @@ func (x *Executor) invoke(ctx context.Context, name string) {
 				x.mu.Unlock()
 				return
 			}
-			err = x.failStart(ctx, name, se)
+			c, err = x.failStart(ctx, name, se)
 		}
 		if err != nil {
 			if ctx.Err() == nil {
@@ -1025,12 +1060,19 @@ func (x *Executor) invoke(ctx context.Context, name string) {
 }
 
 // failStart fails the Running Run named name, whose plugin could not be
-// started.
-func (x *Executor) failStart(ctx context.Context, name string, se *StartError) error {
-	return x.opts.Store.Tx(ctx, func(tx *store.Tx) error {
-		c, err := Get(ctx, tx, name)
-		if err != nil || c.Status.Phase != kinds.PhaseRunning {
+// started, or makes it Stale when it is not what it was judged as any more.
+// It returns the Run as written.
+func (x *Executor) failStart(ctx context.Context, name string, se *StartError) (c Created, err error) {
+	err = x.opts.Store.Tx(ctx, func(tx *store.Tx) error {
+		if c, err = Get(ctx, tx, name); err != nil || c.Status.Phase != kinds.PhaseRunning {
 			return err
+		}
+		if ce, ok := errors.AsType[*changedError](se); ok {
+			why := "nothing was invoked: " + ce.why + " before the plugin was asked"
+			if c.Status.Attempt > 1 {
+				why = fmt.Sprintf("it was not invoked again after attempt %d: %s", c.Status.Attempt-1, ce.why)
+			}
+			return staleContext(ctx, tx, &c, why, x.opts.Now())
 		}
 		reason, msg := se.failure()
 		if err := c.Advance(Failed, "", msg, x.opts.Now()); err != nil {
@@ -1039,6 +1081,7 @@ func (x *Executor) failStart(ctx context.Context, name string, se *StartError) e
 		c.Status.Error.Reason = reason
 		return c.Save(ctx, tx)
 	})
+	return c, err
 }
 
 // Cancel cancels the Run named name. A Run that is Pending, AwaitingInput,

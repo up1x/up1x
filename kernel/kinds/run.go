@@ -130,6 +130,10 @@ type RunStatus struct {
 	Phase       Phase        `json:"phase"`
 	Attempt     int          `json:"attempt,omitzero"`
 	Obligations []Obligation `json:"obligations,omitzero"`
+	// Invoked reports that an invoke of the Run ended without an outcome, or
+	// may have begun when its outcome was lost, so that its action may have
+	// taken effect though it did not end.
+	Invoked bool `json:"invoked,omitzero"`
 	// Digest binds the approvals of the Run to what it runs.
 	Digest string `json:"digest,omitzero"`
 	// Traits are the effective traits of the action, frozen when the Run

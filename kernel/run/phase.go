@@ -366,6 +366,8 @@ func fromRunning(e Event) (Outcome, bool) {
 		return to(kinds.PhaseUnknown, ""), true
 	case Waits:
 		return Outcome{Phase: kinds.PhaseRunning, Condition: WaitingForChildren}, true
+	case DigestChanged:
+		return to(kinds.PhaseStale, ReasonDigestChanged), true
 	case TimedOut:
 		return timedOut(), true
 	default:

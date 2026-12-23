@@ -306,6 +306,11 @@ func (a *Applier) deleteOne(ctx context.Context, tx *store.Tx, r *Renderer, rec 
 		}
 	}
 	res, err := r.Render(ctx, rec)
+	if err == nil && k.Composition() != nil {
+		// One that does not render is not deleted, though what is stored of its
+		// children, which its delete takes, may render.
+		res, err = r.ForDelete().Render(ctx, rec)
+	}
 	if reason := render.Reason(err); reason != "" {
 		invoked, ierr := run.Invoked(ctx, tx, rec)
 		if ierr != nil {
@@ -558,10 +563,8 @@ func (a *Applier) renderParents(ctx context.Context, tx *store.Tx, rec store.Rec
 		if err != nil {
 			return nil, err
 		}
-		if err := r.write(ctx, &parent, now); err != nil {
-			if err := r.fail(ctx, &parent, err, now); err != nil {
-				return nil, fmt.Errorf("render %s again: %w", describe(parent.Object), err)
-			}
+		if err := r.Rewrite(ctx, &parent, now); err != nil {
+			return nil, err
 		}
 		if parent, err = tx.Update(ctx, parent, nil); err != nil {
 			return nil, fmt.Errorf("render %s again: %w", describe(parent.Object), err)

@@ -67,7 +67,7 @@ func orchestrate(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
 			return nil, err
 		}
 		phase, _ := child.Run.Status["phase"].(string)
-		if phase == "Failed" || phase == "Cancelled" || phase == "Expired" || phase == "Denied" {
+		if phase == "Failed" || phase == "Cancelled" || phase == "Expired" || phase == "Denied" || phase == "Stale" {
 			n := count(tries[id])
 			if n >= retriesOf(step, r.Inputs["cheat"] == true) {
 				return nil, &sdk.Error{Code: sdk.CodeInternalError, Reason: "StepFailed", Message: fmt.Sprintf("step %s ended %s", id, phase)}

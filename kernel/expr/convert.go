@@ -186,6 +186,32 @@ func ContainsUnknown(v any) bool {
 	return false
 }
 
+// UnknownPaths returns the JSON Pointers of the values within v that stand for
+// a value not known yet, sorted.
+func UnknownPaths(v any) []string {
+	var out []string
+	var walk func(v any, ptr jsontext.Pointer)
+	walk = func(v any, ptr jsontext.Pointer) {
+		if _, ok := Unknown(v); ok {
+			out = append(out, string(ptr))
+			return
+		}
+		switch val := v.(type) {
+		case map[string]any:
+			for k, e := range val {
+				walk(e, ptr.AppendToken(k))
+			}
+		case []any:
+			for i, e := range val {
+				walk(e, ptr.AppendToken(strconv.Itoa(i)))
+			}
+		}
+	}
+	walk(v, "")
+	slices.Sort(out)
+	return out
+}
+
 // errUnknown is returned by fromCEL for a value that is not known yet.
 var errUnknown = errors.New("value not known yet")
 

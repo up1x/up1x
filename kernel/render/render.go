@@ -105,6 +105,10 @@ type Target struct {
 	// Actions holds what its actions are for it, as its own rendering
 	// found.
 	Actions map[string]Action
+	// Effective is its effective spec, and Files the files and folders that
+	// it holds.
+	Effective map[string]any
+	Files     map[string]any
 }
 
 // Objects finds the objects that an object refers to.
@@ -124,6 +128,17 @@ type Renderer struct {
 	// Files reads the files and folders that the specs name. Without it,
 	// they are as the latest rendering read them, which Input.Files holds.
 	Files FileReader
+	// ForDelete renders each child of a Composition that exists with the
+	// effective spec that the store holds, which is what there is to delete,
+	// rather than with what its template gives now, unless its schema does not
+	// take that any more. One that does not exist is not rendered: see
+	// Child.Absent.
+	ForDelete bool
+	// Stored is the UID of an object that, when it is a child of a Composition,
+	// is rendered with the effective spec that the store holds, which is what a
+	// plugin gets, until its parent converges. One that would render as anything
+	// else is an error.
+	Stored string
 }
 
 // ObjectRef names an object by its apiVersion, kind and name.
@@ -662,11 +677,29 @@ func (p *Prepared) ownContribution() []Contribution {
 	if p.child == nil {
 		return p.declaredContribution()
 	}
-	if len(p.child.contribution) == 0 {
-		return nil
-	}
 	// A child is declared by its parent, as writes shaped the parent.
-	return []Contribution{{Ref: new(p.child.parent), Via: new(p.child.contribution[0])}}
+	if c := p.firstOther(p.child.contribution); c != nil {
+		return []Contribution{{Ref: new(p.child.parent), Via: c}}
+	}
+	return nil
+}
+
+// firstOther returns the first of cs, how writes through the API shaped an
+// object that p depends on, that did not come by way of p itself, or nil. Of
+// children of a Composition that refer to each other, each would otherwise
+// find its own again at the end of a longer chain every time it renders.
+func (p *Prepared) firstOther(cs []Contribution) *Contribution {
+	self := refTo(p.kind, p.in.Object.Metadata.Name)
+	for i := range cs {
+		c := &cs[i]
+		for c != nil && (c.Ref == nil || *c.Ref != self) {
+			c = c.Via
+		}
+		if c == nil {
+			return &cs[i]
+		}
+	}
+	return nil
 }
 
 // Contribution returns how writes through the API shaped the object, as far as
@@ -697,8 +730,11 @@ func (p *Prepared) refContribution(ctx context.Context, own []Contribution, refs
 				return nil, fmt.Errorf("read %s: %w", ref, err)
 			}
 		}
-		if ok && len(t.Contribution) > 0 {
-			out = append(out, Contribution{Ref: new(ref), Via: new(t.Contribution[0])})
+		if !ok {
+			continue
+		}
+		if c := p.firstOther(t.Contribution); c != nil {
+			out = append(out, Contribution{Ref: new(ref), Via: c})
 		}
 	}
 	return out, nil

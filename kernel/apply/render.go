@@ -18,6 +18,7 @@ import (
 	"github.com/up1x/up1x/kernel/object"
 	"github.com/up1x/up1x/kernel/overlay"
 	"github.com/up1x/up1x/kernel/render"
+	"github.com/up1x/up1x/kernel/run"
 	"github.com/up1x/up1x/kernel/schema"
 	"github.com/up1x/up1x/kernel/store"
 	"github.com/up1x/up1x/kernel/value"
@@ -91,6 +92,35 @@ func (r *Renderer) AsApplied() *Renderer {
 	c := *r
 	c.r.Files = nil
 	return &c
+}
+
+// ForDelete returns a copy of r, as AsApplied does, that renders the children of
+// a Composition as they are stored: a delete judges and deletes what there is.
+func (r *Renderer) ForDelete() *Renderer {
+	c := r.AsApplied()
+	c.r.ForDelete = true
+	return c
+}
+
+// AsStored returns a copy of r, as AsApplied does, that renders the object with
+// the UID uid, when it is a child of a Composition, as it is stored: what a Run
+// on it is judged by is what its plugin gets, though its parent changed and has
+// not converged since.
+func (r *Renderer) AsStored(uid string) *Renderer {
+	c := r.AsApplied()
+	c.r.Stored = uid
+	return c
+}
+
+// Env returns env with what renders in it: r, as its Runs see it.
+func (r *Renderer) Env(env run.Env) run.Env {
+	c := r.AsApplied()
+	env.Render, env.RenderDelete, env.Rewrite = c.Render, r.ForDelete().Render, c.Rewrite
+	env.Stored = func(uid string) (run.RenderFunc, run.RewriteFunc) {
+		s := r.AsStored(uid)
+		return s.Render, s.Rewrite
+	}
+	return env
 }
 
 func storedOverlays(ctx context.Context, tx *store.Tx, cat *catalog.Catalog) (*overlay.Set, error) {
@@ -213,6 +243,19 @@ func (r *Renderer) write(ctx context.Context, rec *store.Record, now time.Time) 
 		// kernel takes back only the one it wrote while the object did not
 		// render.
 		rec.Object.Status = dropNotReady(rec.Object.Status)
+	}
+	return nil
+}
+
+// Rewrite renders rec again and writes what that derives into rec, or that it
+// does not render: see fail.
+func (r *Renderer) Rewrite(ctx context.Context, rec *store.Record, now time.Time) error {
+	err := r.write(ctx, rec, now)
+	if err != nil {
+		err = r.fail(ctx, rec, err, now)
+	}
+	if err != nil {
+		return fmt.Errorf("render %s again: %w", describe(rec.Object), err)
 	}
 	return nil
 }

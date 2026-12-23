@@ -1,6 +1,7 @@
 package render
 
 import (
+	"maps"
 	"strings"
 	"time"
 
@@ -39,13 +40,19 @@ func dataStatus(k *catalog.Kind, spec map[string]any, refs []Reference) *Status 
 // The condition keeps its lastTransitionTime while its status stays the
 // same.
 func (s *Status) Apply(prev map[string]any, now time.Time) map[string]any {
-	status := object.SetCondition(prev, s.Ready, now)
-	if s.Outputs == nil {
-		delete(status, "outputs")
-	} else {
-		status["outputs"] = value.Clone(s.Outputs)
+	return s.withOutputs(object.SetCondition(prev, s.Ready, now))
+}
+
+// withOutputs returns a copy of status with the outputs of s, or without any when
+// s has none.
+func (s *Status) withOutputs(status map[string]any) map[string]any {
+	out := map[string]any{}
+	maps.Copy(out, status)
+	delete(out, "outputs")
+	if s.Outputs != nil {
+		out["outputs"] = value.Clone(s.Outputs)
 	}
-	return status
+	return out
 }
 
 // withoutSensitive returns a copy of v, which n describes, without the

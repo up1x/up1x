@@ -177,7 +177,9 @@ The kernel renders an object whose kind is a Composition (`owner:
   that reads a child that does not exist yet, or the outputs of one that
   has written none, is not known yet: it is kept as
   `{"up1x.dev/unknown": [<attributes>]}`, render does not fail, and it is
-  not validated. The spec is then rendered as the spec of a declared
+  not validated. The outputs of a child that exists and whose status the
+  kernel writes, one that is data or a Composition, are those that this
+  rendering gives it. The spec is then rendered as the spec of a declared
   object is, from step 2 on, and its text is never read as a template
   again.
 - **Name.** `metadata.name` of the template, or `<parent>-<id>`. Two
@@ -223,12 +225,14 @@ For each action of the kind, render derives from the effective spec:
   each field as the heaviest, with `idempotent` and `dryRun` true only
   when they are true for every call, made heavier by the traits it
   writes: a call of a child has the effective traits of the action of
-  that child, and a call of a slot those of the action of the object in
-  the slot that implements the action of the Interface, or the most
-  dangerous traits when the slot is empty or that object has not been
-  rendered. For an orchestrating action they are the heaviest of the
-  traits of its `calls` (below), made heavier by the traits it writes, or
-  the most dangerous traits while its calls are not known.
+  that child, where a `traitsWhen` that reads a value another child gives
+  counts as holding whatever that value is now, and a call of a slot those
+  of the action of the object in the slot that implements the action of
+  the Interface, or the most dangerous traits when the slot is empty or
+  that object has not been rendered. For an orchestrating action they are
+  the heaviest of the traits of its `calls` (below), made heavier by the
+  traits it writes, or the most dangerous traits while its calls are not
+  known.
 - **Timeout:** the value of the field that `timeoutFrom.path` names, when
   it is not empty, or else the `timeout` of the action, or 5m. A value
   that is not a duration such as `10m` or `1h30m`, or that is longer than
