@@ -39,6 +39,28 @@ func fromAPI(m string) bool {
 // that refers to objects that do not exist.
 const ReasonRefsNotReady = "RefsNotReady"
 
+// ReasonRenderFailed is the reason of the condition Ready=False of an object
+// that rendered before, or waited, and does not render now for another
+// reason: it reads an output that is not there, say, or its schema refuses
+// one.
+const ReasonRenderFailed = "RenderFailed"
+
+// Reason returns why an object does not render, as err from rendering it
+// tells: ReasonRefsNotReady, ReasonRenderFailed, or "" when err is nil or not
+// about the object, such as one of the store.
+func Reason(err error) string {
+	if _, ok := errors.AsType[*NotReadyError](err); ok {
+		return ReasonRefsNotReady
+	}
+	_, invalid := errors.AsType[*Error](err)
+	_, template := errors.AsType[*expr.ValueError](err)
+	_, cycle := errors.AsType[*CycleError](err)
+	if invalid || template || cycle {
+		return ReasonRenderFailed
+	}
+	return ""
+}
+
 // Project is what expressions read of the Project of the workspace.
 type Project struct {
 	Name     string
@@ -383,11 +405,11 @@ func (p *Prepared) Render(ctx context.Context) (*Result, error) {
 		return nil, err
 	}
 	if len(notReady) > 0 {
-		c, err := p.refContribution(ctx, p.ownContribution(), p.dependsOn, nil)
+		c, err := p.Contribution(ctx)
 		if err != nil {
 			return nil, err
 		}
-		read, err := p.waitingFiles(ctx)
+		read, err := p.WaitingFiles(ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -645,6 +667,12 @@ func (p *Prepared) ownContribution() []Contribution {
 	}
 	// A child is declared by its parent, as writes shaped the parent.
 	return []Contribution{{Ref: new(p.child.parent), Via: new(p.child.contribution[0])}}
+}
+
+// Contribution returns how writes through the API shaped the object, as far as
+// its declaration and the objects it reads or refers to that exist show.
+func (p *Prepared) Contribution(ctx context.Context) ([]Contribution, error) {
+	return p.refContribution(ctx, p.ownContribution(), p.dependsOn, nil)
 }
 
 // refContribution returns own followed by, for each of the objects refs

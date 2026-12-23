@@ -871,6 +871,7 @@ func (w *Workspace) applyTx(ctx context.Context, tx *store.Tx, l *loaded, req Wo
 	if err != nil {
 		return err
 	}
+	rs.hush(changes)
 	for i := range changes {
 		changes[i].Converge = converges[changes[i].Target]
 	}
@@ -989,12 +990,16 @@ func appendTargets(refs []render.ObjectRef, converges map[render.ObjectRef]*RunR
 }
 
 // changesSince returns the change of each object of refs, in their order,
-// from what the store held before, as before says, to what it holds now.
+// from what the store held before, as before says, to what it holds now. One
+// that the prune forgot has its change already.
 func changesSince(ctx context.Context, tx *store.Tx, before map[object.Key]store.Record, refs []render.ObjectRef) ([]Change, error) {
 	out := make([]Change, 0, len(refs))
 	for _, ref := range refs {
 		key := object.Key{APIVersion: ref.APIVersion, Kind: ref.Kind, Namespace: object.DefaultNamespace, Name: ref.Name}
 		now, err := tx.Get(ctx, key)
+		if errors.Is(err, store.ErrNotFound) {
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}

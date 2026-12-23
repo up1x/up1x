@@ -7,6 +7,21 @@ import (
 	"github.com/up1x/up1x/sdk"
 )
 
+// writesOutputs returns apply, the converge of a Network or a Volume, made to
+// write its outputs to the status too, where other objects read them.
+func writesOutputs(apply sdk.ActionFunc) sdk.ActionFunc {
+	return func(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
+		res, err := apply(ctx, r)
+		if err != nil {
+			return nil, err
+		}
+		st := withReady(r.Object.Status, "True", "Found")
+		st["outputs"] = res.Outputs
+		_, err = r.SetStatus(ctx, r.Object.Ref(), st)
+		return res, err
+	}
+}
+
 // networkApply creates the network of r.Object, or creates it again when
 // its driver, internal or labels changed. Docker refuses to remove a
 // network that a container is on, and the Run then fails.

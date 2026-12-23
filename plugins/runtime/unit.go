@@ -411,7 +411,7 @@ func (p *plugin) removeUnit(ctx context.Context, r *sdk.Request, u unit, path st
 	return nil
 }
 
-// observed is what the controller saw of a Service that is no container.
+// observed is what the controller saw of a Service.
 type observed struct {
 	ready  bool
 	reason string
@@ -422,6 +422,8 @@ type observed struct {
 	pid, restarts int
 	// detail is how the service manager names the state.
 	detail string
+	// outputs are those of a container that is there.
+	outputs map[string]any
 }
 
 const (

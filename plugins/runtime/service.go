@@ -106,14 +106,15 @@ func placeOf(m map[string]any) (backend string, system bool) {
 
 // writeReady writes the condition Ready True once the program runs, as res
 // says, which the controller would otherwise write only at its next
-// reconcile, and where it runs: its backend and scope, and the name of its
-// unit, which holds the scope of the Store and so is not known outside a
-// Run.
+// reconcile, the outputs of res, which other objects read, and where it
+// runs: its backend and scope, and the name of its unit, which holds the
+// scope of the Store and so is not known outside a Run.
 func writeReady(ctx context.Context, r *sdk.Request, res *sdk.Result) error {
 	if res.Outputs == nil {
 		return nil
 	}
 	st := withReady(r.Object.Status, "True", "Running")
+	st["outputs"] = res.Outputs
 	st["backend"], st["scope"] = r.Object.Spec["backend"], r.Object.Spec["scope"]
 	if u := res.Outputs["unit"]; u != nil {
 		st["unit"] = u

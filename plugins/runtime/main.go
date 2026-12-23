@@ -58,10 +58,10 @@ func newServer() (*sdk.Server, *plugin) {
 		},
 		home: os.Getenv("HOME"), setStatus: s.SetStatus, createRun: s.CreateRun,
 	}
-	s.Action("Network", "apply", p.networkApply)
+	s.Action("Network", "apply", writesOutputs(p.networkApply))
 	s.Action("Network", "remove", p.networkRemove)
 	s.Action("Network", "adopt", p.networkAdopt)
-	s.Action("Volume", "apply", p.volumeApply)
+	s.Action("Volume", "apply", writesOutputs(p.volumeApply))
 	s.Action("Volume", "remove", p.volumeRemove)
 	s.Action("Service", "apply", p.serviceApply)
 	s.Action("Service", "remove", p.serviceRemove)

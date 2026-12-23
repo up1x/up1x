@@ -47,7 +47,7 @@ func officialFiles(t *testing.T, more string) map[string]string {
 		"pkgs/site/defs/pair.yaml": composition("Pair", "  shorthand: pairs\n  compose:\n"+
 			"    - { id: net, template: { apiVersion: runtime.up1x.dev/v1alpha1, kind: Network, metadata: { name: shared }, spec: {} } }\n"+
 			"    - { id: db, template: { apiVersion: runtime.up1x.dev/v1alpha1, kind: Service, spec: { backend: docker, image: db, networks: [network/shared] } } }\n"+
-			"    - { id: web, template: { apiVersion: runtime.up1x.dev/v1alpha1, kind: Service, spec: { backend: docker, image: web, networks: [\"network/${self.spec.net}\"], env: { DB: \"${db.status.outputs.unit}\" } } } }\n"),
+			"    - { id: web, template: { apiVersion: runtime.up1x.dev/v1alpha1, kind: Service, spec: { backend: docker, image: web, networks: [\"network/${self.spec.net}\"], env: { DB: \"${db.status.outputs.host}\" } } } }\n"),
 	}
 	for _, name := range []string{"exec", "runtime"} {
 		dir := filepath.Join("..", "..", "plugins", name)
@@ -463,7 +463,7 @@ func TestCheckTellsOfAnObjectTakenOutThatOthersReferTo(t *testing.T) {
 }
 
 func TestCheckSaysNothingOfAnObjectTakenOutThatNeverRan(t *testing.T) {
-	e := newOfficial(t, "services:\n  web: { backend: docker, image: \"${refs['service/db'].status.outputs.unit}\" }\n  db: { backend: docker, image: db }\n")
+	e := newOfficial(t, "services:\n  web: { backend: docker, image: \"${refs['service/db'].status.outputs.host}\" }\n  db: { backend: docker, image: db }\n")
 	e.apply(apply.WorkspaceRequest{SaveOnly: true})
 	e.write("up1x.yaml", officialEntry)
 	if got := e.check(nil); len(got) != 0 {

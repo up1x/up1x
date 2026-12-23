@@ -39,10 +39,13 @@ type Rendered struct {
 	Calls    []Call `json:"calls,omitzero"`
 	CallsFor string `json:"callsFor,omitzero"`
 
-	// Waiting reports an object whose rendering waits for the outputs of
-	// others: its effective spec and its labels here are those of before. A
+	// Waiting reports an object that does not render, as it waits for the
+	// outputs of others or for another reason: its effective spec and its labels here are those of before. A
 	// plugin may write the condition Ready of the object, but not this.
 	Waiting bool `json:"waiting,omitzero"`
+	// Failed says, for an object that is Waiting for another reason than the
+	// outputs of others, why it does not render.
+	Failed string `json:"failed,omitzero"`
 
 	// For a Composition:
 
@@ -177,8 +180,8 @@ func ReadRendered(rec store.Record) (Rendered, bool, error) {
 	return r, true, nil
 }
 
-// Waits reports whether rec waits for the outputs of others, so that it was
-// not rendered as it is declared. A record whose rendering cannot be read
+// Waits reports whether rec waits for the outputs of others, or does not
+// render for another reason, so that it was not rendered as it is declared. A record whose rendering cannot be read
 // waits too.
 func Waits(rec store.Record) bool {
 	r, _, err := ReadRendered(rec)

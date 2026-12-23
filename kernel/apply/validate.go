@@ -138,7 +138,8 @@ func (c checker) collect(ctx context.Context, tx *store.Tx) ([]validation, error
 
 // validationOf returns what the plugin of the kind of rec is asked about
 // it, or false when no plugin validates it. An object that waits for the
-// outputs of others is not validated: its effective spec is not known yet.
+// outputs of others, or does not render, is not validated: its effective spec
+// is not known yet.
 func (c checker) validationOf(rec store.Record) (validation, bool, error) {
 	k, err := c.cat.ForObject(rec.Object.APIVersion, rec.Object.Kind)
 	if err != nil {

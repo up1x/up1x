@@ -120,6 +120,16 @@ still shows how writes through the API shaped it, as far as its
 declaration and the objects it reads or refers to show, in its
 `apiContribution`.
 
+An object may also no longer render once an object it reads changes: the
+output it reads is not there, or its schema refuses the value. Its condition
+`Ready` is then `False` with the reason `RenderFailed` and a message that
+names the field and what is wrong. For a child of a Composition the parent,
+which renders it, has the condition. The object keeps its last effective
+spec and its `apiContribution`, gets no Run, and loses the condition once it
+renders again. The status or the outcome of the Run that the outputs came
+from is kept all the same, and so is the rendering of every other object that
+reads them.
+
 ## References
 
 A field whose schema has `x-up1x-ref` refers to another object:
@@ -268,7 +278,8 @@ not been invoked yet.
 | `digest` | `sha256:` and the hex SHA-256 of the canonical JSON (RFC 8785) of the effective spec, or, for a Composition, of the effective spec with the digests of its children. |
 | `labels`, `annotations` | Each key of the labels and annotations of the object, with the Overlays applied, mapped to `{value, origin}`. `origin` is `{fieldManager}` for a key that is declared, `{overlay, overlayOrigin}` for a key that an Overlay writes (`overlayOrigin` is `RootFile` or `API`), or `{kernel: true}` for a key that the kernel adds. An Overlay only adds labels, so a label comes from the first Overlay that writes it; an annotation comes from the last. |
 | `apiContribution` | How writes through the API shaped the object; see below. Left out when none did. |
-| `waiting` | `true` while the object waits for the outputs of others: the other members, `spec` among them, are those of its last rendering. Left out otherwise. |
+| `waiting` | `true` while the object waits for the outputs of others or does not render (`RenderFailed`): the other members, `spec` among them, are those of its last rendering. Left out otherwise. |
+| `failed` | For an object that is `RenderFailed`, why it does not render, also while its plugin has written another condition `Ready`. Left out otherwise. |
 | `actions` | Each action of the kind mapped to `{traits, agentic, timeoutMs, totalTimeoutMs, logs, inputs}`: its effective traits, whether it is agentic, its timeout in milliseconds, the bound of a whole Run of an orchestrating action, its logs, and the JSON Schema of its inputs for an action with `inputsFrom`. |
 | `calls`, `callsFor` | For an object with an orchestrating action, its resolved calls, each `{apiVersion, kind, name, action, retry, uid, digest, traits}`, and the digest of the effective spec they were named for. Left out while its plugin has named none for the spec. |
 | `stableDigest` | For a Composition, the digest of its effective spec with the values that children read from other children not known yet. |

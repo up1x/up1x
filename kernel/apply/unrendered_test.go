@@ -122,7 +122,9 @@ func TestDeletingAnObjectThatDoesNotRenderDependsOnWhetherItRan(t *testing.T) {
 		spec, status map[string]any
 		// prunedAt, when set, is when the retention deletes Runs.
 		prunedAt time.Time
-		refused  bool
+		// lost are the outputs of the Db from then on.
+		lost    map[string]any
+		refused bool
 	}{
 		{name: "converged", status: map[string]any{"phase": "Succeeded", "startedAt": started, "finishedAt": started}, refused: true},
 		{name: "failed", status: map[string]any{"phase": "Failed", "startedAt": started, "finishedAt": started}, refused: true},
@@ -132,6 +134,11 @@ func TestDeletingAnObjectThatDoesNotRenderDependsOnWhetherItRan(t *testing.T) {
 			prunedAt: now.Add(run.LongRetention + time.Hour), refused: true,
 		},
 		{name: "judged but never invoked"},
+		{
+			name: "converged, and reads an output that is no longer there", status: map[string]any{"phase": "Succeeded", "startedAt": started, "finishedAt": started},
+			lost: map[string]any{"unit": "db.service"}, refused: true,
+		},
+		{name: "never invoked, and reads an output that is no longer there", lost: map[string]any{"unit": "db.service"}},
 		{
 			name: "cancelled before it was invoked, so long ago that its Run is gone", status: map[string]any{"phase": "Cancelled", "finishedAt": started},
 			prunedAt: now.Add(run.LongRetention + time.Hour),
@@ -165,8 +172,12 @@ func TestDeletingAnObjectThatDoesNotRenderDependsOnWhetherItRan(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			e.dbOutputs(nil)
+			e.dbOutputs(tt.lost)
 			e.write("up1x.yaml", without)
+			reason, why := render.ReasonRefsNotReady, "db/db"
+			if tt.lost != nil {
+				reason, why = render.ReasonRenderFailed, "/spec/host: no such key: host"
+			}
 
 			before, err := e.store.List(t.Context(), store.ListOptions{})
 			if err != nil {
@@ -201,12 +212,12 @@ func TestDeletingAnObjectThatDoesNotRenderDependsOnWhetherItRan(t *testing.T) {
 			_, applied := e.try(apply.WorkspaceRequest{})
 			_, deleted := del()
 			for what, err := range map[string]error{"apply": applied, "delete": deleted} {
-				if ae := refused(t, err, render.ReasonRefsNotReady); !strings.Contains(ae.Message, "App/web") || !strings.Contains(ae.Message, "db/db") {
-					t.Errorf("%s = %v, want it to name App/web and db/db", what, err)
+				if ae := refused(t, err, reason); !strings.Contains(ae.Message, "App/web") || !strings.Contains(ae.Message, why) {
+					t.Errorf("%s = %v, want it to name App/web and %s", what, err, why)
 				}
 			}
 			got := e.check(nil)
-			if !slices.Equal(brief(got), []string{"error RefsNotReady"}) || got[0].Object != "App/web" || got[0].Message != refused(t, applied, render.ReasonRefsNotReady).Message {
+			if !slices.Equal(brief(got), []string{"error " + reason}) || got[0].Object != "App/web" || got[0].Message != refused(t, applied, reason).Message {
 				t.Errorf("check = %+v, want what refuses the apply", got)
 			}
 			after, err := e.store.List(t.Context(), store.ListOptions{})

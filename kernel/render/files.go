@@ -105,11 +105,12 @@ func (p *Prepared) readFile(ctx context.Context, format, path string) (map[strin
 	return nil, files.RefusedError(path + " has not been read since the spec named it; apply again")
 }
 
-// waitingFiles returns the files and folders, by files.Key, that the object
-// and its children name, though it waits for the outputs of other objects.
+// WaitingFiles returns the files and folders, by files.Key, that the object
+// and its children name, though it does not render, or waits for the outputs of
+// other objects. An error about some of them comes with the others.
 // They are read now, as the rendering that follows those outputs does not
 // read the workspace.
-func (p *Prepared) waitingFiles(ctx context.Context) (map[string]any, error) {
+func (p *Prepared) WaitingFiles(ctx context.Context) (map[string]any, error) {
 	if p.r.Files == nil {
 		return nil, nil
 	}

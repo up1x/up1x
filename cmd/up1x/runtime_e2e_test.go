@@ -175,3 +175,97 @@ func TestAServiceInDockerWithANetworkAndAVolume(t *testing.T) {
 		t.Errorf("the observed volume is gone: %s", out)
 	}
 }
+
+func TestAServiceOfACompositionReachesItsSiblingByTheHostOfItsOutputs(t *testing.T) {
+	needDocker(t)
+	name := fmt.Sprintf("site-%d", time.Now().UnixNano()%1_000_000_000)
+	db, web, net, data := name+"-db", name+"-web", name+"-net", name+"-data"
+	t.Cleanup(func() {
+		docker(t, "container", "rm", "--force", web, db)
+		docker(t, "network", "rm", name, net)
+		docker(t, "volume", "rm", data)
+	})
+	w := newWorld(t)
+	w.write("pkgs/site/up1x-package.yaml", "package: { name: site, version: 1.0.0 }\ndefinitions: [\"defs/*.yaml\"]\n")
+	w.write("pkgs/site/defs/site.yaml", `apiVersion: up1x.dev/v1alpha1
+kind: Definition
+metadata: { name: sites.site.example.com }
+spec:
+  group: site.example.com
+  names: { kind: Site, plural: sites, singular: site }
+  shorthand: sites
+  owner: { compose: true }
+  versions: [{ name: v1, served: true, storage: true, schema: { spec: { type: object } } }]
+  compose:
+    - { id: net, template: { apiVersion: runtime.up1x.dev/v1alpha1, kind: Network, spec: {} } }
+    - { id: data, template: { apiVersion: runtime.up1x.dev/v1alpha1, kind: Volume, spec: {} } }
+    - id: db
+      template:
+        apiVersion: runtime.up1x.dev/v1alpha1
+        kind: Service
+        spec: { backend: docker, image: "busybox:1.36", command: [sleep, "3600"], restart: always, networks: ["network/${self.metadata.name}"] }
+    - id: web
+      template:
+        apiVersion: runtime.up1x.dev/v1alpha1
+        kind: Service
+        spec:
+          backend: docker
+          image: busybox:1.36
+          command: [sleep, "3600"]
+          networks: ["network/${self.metadata.name}"]
+          env: { DB: "${db.status.outputs.host}", ID: "${db.status.outputs.container}", NET: "${net.status.outputs.name}", DATA: "${data.status.outputs.name}" }
+`)
+	w.write("up1x.yaml", "up1x: 1\nproject: { name: shop }\npackages: [../../plugins/runtime, ./pkgs/site]\nnetworks: { "+name+": {} }\nsites: { "+name+": {} }\n")
+	w.must("trust")
+	w.must("apply")
+
+	out, ok := docker(t, "container", "exec", web, "sh", "-c", `echo "$DB $NET $DATA" && nslookup "$DB."`)
+	if !ok || !strings.HasPrefix(out, db+" "+net+" "+data+"\n") {
+		t.Fatalf("the program of %s sees %q, want the names of its siblings and %s found on the network", web, out, db)
+	}
+	outputs := func(ref string) map[string]any {
+		st, _ := w.object(ref)["status"].(map[string]any)
+		o, _ := st["outputs"].(map[string]any)
+		return o
+	}
+	first := outputs("service/" + db)
+	if id, _ := docker(t, "container", "inspect", "--format={{.Id}}", db); first["host"] != db || first["container"] != strings.TrimSpace(id) {
+		t.Errorf("outputs of %s = %v, want its name and the id %s", db, first, id)
+	}
+
+	if !eventually(func() bool { return strings.HasPrefix(w.readyReason("site/"+name), "True") }) {
+		t.Errorf("status of the Composition = %v, want Ready True as its children are", w.object("site/" + name)["status"])
+	}
+
+	// The controller sees the container stopped, writes Ready False and then,
+	// once it runs again, True. The outputs stay.
+	if out, ok := docker(t, "container", "stop", "--time=0", db); !ok {
+		t.Fatalf("docker stop: %s", out)
+	}
+	w.stopKernel()
+	w.must("get", "service/"+db)
+	if !eventually(func() bool { return len(w.runsOf(db, "apply")) == 2 && w.readyReason("service/"+db) == "True Running" }) {
+		t.Fatalf("the stopped container was not run again: %v", w.object("service/"+db))
+	}
+	if got := outputs("service/" + db); fmt.Sprint(got) != fmt.Sprint(first) {
+		t.Errorf("outputs of %s after its reconcile = %v, want %v still", db, got, first)
+	}
+	if rs := w.runsOf(web, "apply"); len(rs) != 1 {
+		t.Errorf("Runs of apply of %s = %d, want 1: what it reads did not change", web, len(rs))
+	}
+
+	// A container that is gone is run again with another id, which its
+	// sibling reads: the Composition converges again.
+	if out, ok := docker(t, "container", "rm", "--force", db); !ok {
+		t.Fatalf("docker rm: %s", out)
+	}
+	w.stopKernel()
+	w.must("get", "service/"+db)
+	if !eventually(func() bool {
+		id, there := docker(t, "container", "inspect", "--format={{.Id}}", db)
+		env, _ := docker(t, "container", "inspect", "--format={{json .Config.Env}}", web)
+		return there && strings.Contains(env, `"ID=`+strings.TrimSpace(id)+`"`)
+	}) {
+		t.Errorf("%s does not hold the id of the container of %s that was run again: %v", web, db, w.object("site/" + name)["status"])
+	}
+}

@@ -597,12 +597,22 @@ func (x *Executor) composeIn(ctx context.Context, tx *store.Tx, name string) (st
 	if err != nil {
 		return "", err
 	}
-	if v.res == nil {
-		return "", failCompose(ctx, tx, &c, "", v.changed, now)
-	}
 	children, err := childRuns(ctx, tx, name)
 	if err != nil {
 		return "", err
+	}
+	if v.res == nil {
+		// The outputs of a child may be why, which it writes while it runs: its
+		// outcome comes first, as that of any call does.
+		open := false
+		for key, child := range children {
+			noteCall(&c, strings.TrimPrefix(key, name+"/"), child)
+			open = open || !child.Status.Phase.Final() || child.Unsettled()
+		}
+		if open {
+			return "", c.Save(ctx, tx)
+		}
+		return "", failCompose(ctx, tx, &c, "", v.changed, now)
 	}
 	outputs := map[string]map[string]any{}
 	for i := 0; ; i++ {

@@ -38,6 +38,7 @@ not.
 | `PackageInUse` | error | A Package, or a kind of one, that the files no longer have while objects of it exist that the Package did not bring. |
 | `ObjectInUse` | error | An object that still refers to one that the files no longer declare, so the apply cannot delete that one. The finding is at the object that refers to it. |
 | `RefsNotReady` | error | An object that the files no longer declare, that was run before and that reads the outputs of another one that has none, so the apply cannot delete it. One that was never run is forgotten, and is no finding. |
+| `RenderFailed` | error | The same for an object that does not render for another reason, such as an output that it reads and that is not there. |
 | `WaitsForDeletion` | warning | The apply is refused with `PackageInUse` or `DeletionInProgress` only until built-in objects of a Package, or objects that a Run deletes already, are gone. Some checks did not run: check again after that. |
 
 Any other reason for which an apply refuses files ([`apply.md`](apply.md)) is

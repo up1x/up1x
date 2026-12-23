@@ -168,3 +168,22 @@ func TestAnObjectWhoseDeleteWaitsForItsApprovalIsNotAdopted(t *testing.T) {
 		t.Errorf("adopt = %v, want %s", err, apply.ReasonNoAdopt)
 	}
 }
+
+func TestAnAdoptThatChangesOutputsConvergesWhatReadsThem(t *testing.T) {
+	t.Parallel()
+	e := newLifecycleEnvWith(t, adoptFiles())
+	db := e.object("Db", "main", `{"test": {"do": "status", "status": {"outputs": {"host": "db.local"}}}}`)
+	app := e.object("App", "solo", `{"host": "${refs['db/main'].status.outputs.host}"}`)
+	e.converge(db, app)
+	e.eventually("the converge of the App", func() bool {
+		rec, _ := e.lookup(app)
+		return converged(rec) > 0
+	})
+	got := e.settleWith(db, run.LifecycleAdopt, "db.elsewhere", app)
+	if !slices.Equal(got.made, []string{"App/solo"}) || got.host != "db.elsewhere" {
+		t.Errorf("an adopt with another host made converges of %v and gave the App host %v, want one of the App with db.elsewhere", got.made, got.host)
+	}
+	if got := e.settleWith(db, run.LifecycleAdopt, "db.local", app); got.made != nil {
+		t.Errorf("an adopt with the same host made converges of %v, want none", got.made)
+	}
+}

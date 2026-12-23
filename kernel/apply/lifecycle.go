@@ -36,11 +36,13 @@ const (
 	ConditionPruneRejected = "PruneRejected"
 )
 
-// The warnings on an object that a delete only forgets.
+// The warnings on an object that a delete only forgets, and on one that does
+// not render after an apply.
 const (
 	warnNoEffect = "no effect in the tool: the object is only forgotten"
 	// warnNeverRun is that on one that does not render, but was never run.
 	warnNeverRun = "never run, " + warnNoEffect
+	warnFailed   = "it still does not render, so it stays as it was and gets no Run"
 )
 
 // RunRef is a Run that an apply or a delete made, or would make for a dry
@@ -123,8 +125,8 @@ func (a *Applier) converge(ctx context.Context, tx *store.Tx, r *Renderer, rec s
 		return nil, fmt.Errorf("converge %s: no surface", describe(rec.Object))
 	}
 	res, err := r.Render(ctx, rec)
-	if _, ok := errors.AsType[*render.NotReadyError](err); ok {
-		// Its converge comes once what it refers to has outputs.
+	if render.Reason(err) != "" {
+		// Its converge comes once it renders.
 		return nil, nil
 	}
 	if err != nil {
@@ -174,8 +176,8 @@ type DeleteRequest struct {
 
 // Delete deletes the objects of req: through a Run of the delete of their
 // kind, referrers first, or by forgetting them when their kind has none,
-// they are observed, they are data, or they wait for the outputs of others
-// and no Run was ever invoked on them. An object that an object left out
+// they are observed, they are data, or they do not render and no Run was
+// ever invoked on them. An object that an object left out
 // of req refers to is not deleted: that is a conflict.
 func (a *Applier) Delete(ctx context.Context, req DeleteRequest) (*Result, error) {
 	var res *Result
@@ -304,7 +306,7 @@ func (a *Applier) deleteOne(ctx context.Context, tx *store.Tx, r *Renderer, rec 
 		}
 	}
 	res, err := r.Render(ctx, rec)
-	if _, ok := errors.AsType[*render.NotReadyError](err); ok {
+	if reason := render.Reason(err); reason != "" {
 		invoked, ierr := run.Invoked(ctx, tx, rec)
 		if ierr != nil {
 			return Change{}, "", ierr
@@ -313,7 +315,7 @@ func (a *Applier) deleteOne(ctx context.Context, tx *store.Tx, r *Renderer, rec 
 			ch.Warnings = append(ch.Warnings, warnNeverRun)
 			return ch, "", forgetObject(ctx, tx, rec)
 		}
-		e := errorf(jsonrpc.CodeInvalidInput, render.ReasonRefsNotReady, "cannot delete %s, which was run before: %v", describe(rec.Object), err)
+		e := errorf(jsonrpc.CodeInvalidInput, reason, "cannot delete %s, which was run before: %v", describe(rec.Object), err)
 		e.target, err = rec.Object.Key(), e
 	}
 	if err != nil {
@@ -427,9 +429,9 @@ type Settler struct {
 // converge that succeeded records the generation it converged; one that
 // failed sets Ready=False. A delete that succeeded removes the object;
 // otherwise the object keeps its name, with a condition that says why. An
-// adopt that succeeded sets status.ownership to adopted. The
-// objects that refer to the target render again with its final outputs,
-// and get their converge when due: Settle returns those Runs.
+// adopt that succeeded sets status.ownership to adopted. After a converge
+// and an adopt, the objects that refer to the target render again with its
+// final outputs, and get their converge when due: Settle returns those Runs.
 func (s *Settler) Settle(ctx context.Context, tx *store.Tx, c run.Created) ([]string, error) {
 	a := &Applier{Catalog: s.Catalog, Project: s.Project, Policies: s.Policies, Now: s.Now}
 	now := a.now()
@@ -457,7 +459,8 @@ func (s *Settler) Settle(ctx context.Context, tx *store.Tx, c run.Created) ([]st
 				return nil, err
 			}
 			if render.IsChild(rec) {
-				return nil, a.renderParents(ctx, tx, rec, now)
+				_, err := a.renderParents(ctx, tx, rec, false, now)
+				return nil, err
 			}
 			return nil, nil
 		}
@@ -476,22 +479,26 @@ func (s *Settler) Settle(ctx context.Context, tx *store.Tx, c run.Created) ([]st
 		if _, err = tx.Update(ctx, rec, nil); err != nil {
 			return nil, fmt.Errorf("settle %s: %w", describe(rec.Object), err)
 		}
-		return nil, nil
 	default:
 		return nil, nil
 	}
-	if render.IsChild(rec) {
+	if ofParent, err := madeByParent(ctx, tx, c, rec); err != nil {
+		return nil, err
+	} else if ofParent {
 		// The parent converges its children in its own Run: it renders
 		// again with what the child wrote, and the objects that refer to it
-		// do once that Run ends.
-		return nil, a.renderParents(ctx, tx, rec, now)
+		// do once that Run ends. Any other Run on a child, such as a repair
+		// or a call of a slot that it fills, converges the parent as a drift
+		// does.
+		_, err := a.renderParents(ctx, tx, rec, false, now)
+		return nil, err
 	}
 	p, err := principal.Parse(c.Spec.Principal)
 	if err != nil {
 		return nil, err
 	}
 	why := cause{principal: p, surface: principal.Controller, causedBy: &kinds.CausedBy{Run: c.Record.Object.Metadata.Name}}
-	return a.convergeDependents(ctx, tx, rec.Object.Key(), why, now)
+	return a.convergeDependents(ctx, tx, rec, why, now)
 }
 
 // OutputsChanged renders again, within tx, the objects that depend on the
@@ -513,35 +520,56 @@ func (s *Settler) OutputsChanged(ctx context.Context, tx *store.Tx, key object.K
 	why := cause{principal: p, surface: principal.Controller, causedBy: &kinds.CausedBy{Object: &kinds.ObjectVersion{
 		Kind: rec.Object.Kind, Name: rec.Object.Metadata.Name, Generation: rec.Object.Metadata.Generation,
 	}}}
-	return a.convergeDependents(ctx, tx, key, why, a.now())
+	return a.convergeDependents(ctx, tx, rec, why, a.now())
+}
+
+// madeByParent reports whether rec, the target of c, is a child of a
+// Composition and c is a child Run of a Run on that Composition.
+func madeByParent(ctx context.Context, tx *store.Tx, c run.Created, rec store.Record) (bool, error) {
+	name := c.Record.Object.Metadata.Labels[run.LabelParentRun]
+	if name == "" || !render.IsChild(rec) {
+		return false, nil
+	}
+	parent, err := run.Get(ctx, tx, name)
+	if errors.Is(err, store.ErrNotFound) {
+		return false, nil
+	}
+	_, uid := render.ParentKey(rec)
+	return parent.Spec.Target.UID == uid, err
 }
 
 // renderParents renders again the parent of rec, the record of a child of a
-// Composition, and its parents in turn, and writes what they derive.
-func (a *Applier) renderParents(ctx context.Context, tx *store.Tx, rec store.Record, now time.Time) error {
+// Composition, and its parents in turn, and writes what they derive, or that
+// they do not render. With inner it stops before the one that is no child
+// itself. It returns the keys of those it rendered.
+func (a *Applier) renderParents(ctx context.Context, tx *store.Tx, rec store.Record, inner bool, now time.Time) ([]object.Key, error) {
 	r, err := NewRenderer(ctx, tx, a.Catalog, a.Project)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	r = r.AsApplied()
+	var out []object.Key
 	for render.IsChild(rec) {
 		key, uid := render.ParentKey(rec)
 		parent, err := tx.Get(ctx, key)
-		if errors.Is(err, store.ErrNotFound) || (err == nil && parent.Object.Metadata.UID != uid) {
-			return nil
+		if errors.Is(err, store.ErrNotFound) || (err == nil && (parent.Object.Metadata.UID != uid || inner && !render.IsChild(parent))) {
+			break
 		}
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if err := r.write(ctx, &parent, now); err != nil {
-			return err
+			if err := r.fail(ctx, &parent, err, now); err != nil {
+				return nil, fmt.Errorf("render %s again: %w", describe(parent.Object), err)
+			}
 		}
 		if parent, err = tx.Update(ctx, parent, nil); err != nil {
-			return fmt.Errorf("render %s again: %w", describe(parent.Object), err)
+			return nil, fmt.Errorf("render %s again: %w", describe(parent.Object), err)
 		}
+		out = append(out, key)
 		rec = parent
 	}
-	return nil
+	return out, nil
 }
 
 // settleConverge writes the outcome of the converge c into rec.
@@ -558,14 +586,16 @@ func settleConverge(rec *store.Record, c run.Created, now time.Time) {
 		if c.Status.Error != nil {
 			msg = c.Status.Error.Message
 		}
-		status = object.SetCondition(status, object.Condition{
-			Type: render.ConditionReady, Status: object.ConditionFalse, Reason: ReasonConvergeFailed,
-			Message: fmt.Sprintf("Run %s failed: %s", c.Record.Object.Metadata.Name, msg),
-		}, now)
+		status = notReady(status, ReasonConvergeFailed, fmt.Sprintf("Run %s failed: %s", c.Record.Object.Metadata.Name, msg), now)
 	default:
 		// Denied, Expired, Cancelled and Stale change nothing: an apply
 		// proposes the converge again.
 		return
+	}
+	if why := failure(*rec); why != "" {
+		// That stays until it renders, whatever the plugin wrote during the
+		// Run: it tells why no Run can converge the object.
+		status = notReady(status, render.ReasonRenderFailed, why, now)
 	}
 	rec.Object.Status = status
 }
@@ -610,14 +640,24 @@ func settleDelete(rec *store.Record, c run.Created, now time.Time) {
 }
 
 // convergeDependents renders again the objects that depend on the object
-// of key, and makes the Runs of their converge that are due.
-func (a *Applier) convergeDependents(ctx context.Context, tx *store.Tx, key object.Key, c cause, now time.Time) ([]string, error) {
+// of rec, and makes the Runs of their converge that are due. The Compositions
+// inside another that the object is in render first: the others read what they
+// derive from it.
+func (a *Applier) convergeDependents(ctx context.Context, tx *store.Tx, rec store.Record, c cause, now time.Time) ([]string, error) {
+	inner, err := a.renderParents(ctx, tx, rec, true, now)
+	if err != nil {
+		return nil, err
+	}
+	changed := map[object.Key]bool{rec.Object.Key(): true}
+	for _, k := range inner {
+		changed[k] = true
+	}
 	r, err := NewRenderer(ctx, tx, a.Catalog, a.Project)
 	if err != nil {
 		return nil, err
 	}
 	r = r.AsApplied()
-	changes, err := a.rerender(ctx, tx, r, nil, map[object.Key]bool{key: true}, map[object.Key]bool{key: true}, false, nil, now)
+	changes, err := a.rerender(ctx, tx, r, nil, changed, changed, false, true, nil, now)
 	if err != nil {
 		return nil, err
 	}

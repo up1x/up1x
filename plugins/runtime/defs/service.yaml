@@ -141,13 +141,10 @@ spec:
         status:
           type: object
           properties:
-            backend: { type: string, description: The backend the program runs with. }
-            scope: { type: string, description: The scope the program runs in. }
+            host: { type: string, description: The name other containers on its networks reach it by. }
+            container: { type: string, description: The id of the container. }
+            log: { type: string, description: The file that holds the output of the program. systemd keeps it in its journal. }
             unit: { type: string, description: The name of the unit of systemd or the label of launchd. }
-            state: { type: string, description: The state as the service manager names it. }
-            pid: { type: integer }
-            restarts: { type: integer, description: How many times the program was started again. }
-            conditions: { type: array, items: { type: object } }
   actions:
     - name: apply
       description: Run the program, or run it again when its spec changed or it stopped.

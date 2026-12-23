@@ -30,7 +30,8 @@ The surface is one of `cli`, `tui`, `web`, `mcp`, `chat`, `event`,
 - The converge and the delete of the lifecycle cannot be asked for
   directly; `api/run` and `run/create` refuse the delete and the adopt.
 - A Run on an object whose spec does not render is refused with the reason
-  of the rendering, such as `RefsNotReady`.
+  of the rendering: `RefsNotReady` while it waits for the outputs of others,
+  `RenderFailed` for anything else.
 - `spec.depth` is at most 5; deeper is refused with `DepthExceeded`.
 
 ### Adopting
@@ -48,7 +49,7 @@ mark to the `fencingScope` of the invoke.
   a child of a Composition, whose Runs act on it, or being deleted;
   otherwise the call is refused, `-32019 NotFound` or `-32016`, reason
   `NoAdopt`, and no Run is made. A target that does not render is
-  refused with the reason of its rendering, such as `RefsNotReady`. A
+  refused with the reason of its rendering, as any Run on it. A
   target named twice is adopted once.
 - With `fromScope`, the Runs carry it in `spec.fromScope` and the invoke
   in `fromScope`: the plugin takes over only a mark of that Store, and a
@@ -58,7 +59,8 @@ mark to the `fencingScope` of the invoke.
 - An adopt is idempotent. Every adopt that succeeds sets
   `status.ownership: adopted` on its object, also when its resource had
   no mark or already had the mark of this Store; up1x then manages it
-  like any `managed` object. Another outcome changes nothing. A converge
+  like any `managed` object. The objects that read its outputs then render
+  again, and converge when due. Another outcome changes nothing. A converge
   that failed on the Conflict is tried again by the next apply.
 
 ### Runs from plugins
@@ -585,7 +587,9 @@ written, or per child for its converge and delete (see
 - **Failure.** A child Run that ends other than Succeeded fails the
   parent with the reason `CallFailed`, and `error.details` holds
   `succeeded`, the ids of the calls that succeeded, and `failed`, the id
-  of the call that did not. The calls after it never run.
+  of the call that did not. The calls after it never run. A Composition that
+  no longer renders, as with an output that a child just wrote, fails the
+  parent in the same way, once the child Runs it made have ended.
 - **Unknown.** A parent whose kernel stopped is resolved as an
   orchestrator: it runs again by itself, up to 3 attempts and without a
   backoff, and never asks an Input. It goes on from its first call: a

@@ -883,14 +883,21 @@ also `adopt: adopt`.
 - A Volume made outside up1x, such as by `docker compose`, is written
   with `metadata.ownership: observed` and `name`: a Service can mount it,
   and a prune only forgets it. A Network works the same way.
-- Both outputs are `{name}`, the name in Docker.
-- The plugin is the controller of Networks and Volumes, and does nothing for
-  those that are `managed`. Of an `observed` one, which gets no Run, its
-  reconcile writes `status.outputs` and `Ready` `True` `Found` while it is in
-  Docker; otherwise `Ready` is `False` with `NetworkMissing`,
-  `VolumeMissing` or `DockerMissing`, without outputs. The converge of a
-  Service that refers to it waits until it has outputs. One created in
-  Docker later is seen at the next reconcile, within 10 minutes.
+- Both outputs are `{name}`, the name in Docker. `apply` also writes them to
+  `status.outputs`, with `Ready` `True` `Found`.
+- The plugin is the controller of Networks and Volumes. Its reconcile writes
+  `status.outputs` and `Ready` `True` `Found` while one is in Docker;
+  otherwise `Ready` is `False` with `NetworkMissing`, `VolumeMissing` or
+  `DockerMissing`. It never asks for a Run: running the action `apply` of a
+  `managed` one that is missing creates it again. A `managed` one keeps its
+  outputs while it is missing, and is left alone when a Service would be
+  ([Reconcile](#reconcile)). An `observed` one, which gets no Run, has
+  outputs only while it is there, and the converge of a Service that refers
+  to it waits until it has them. One created in Docker later is seen at the
+  next reconcile, within 10 minutes.
+- A Network or Volume that goes from `observed` to `managed` without a change
+  of its spec is not converged again: when it is no longer in Docker, run its
+  action `apply`.
 
 ### Service
 
@@ -937,8 +944,10 @@ default bridge of Docker, where no container reaches it by name.
 | `volumes` | Items `{volume: volume/<name>, path, readOnly}`, or `{bind, path, readOnly}` whose `bind` is a path of the live workspace, which may not lead out of it, through a symbolic link as well |
 
 The lifecycle is `{converge: apply, delete: remove, adopt: adopt}`, all
-`write`, `reversible` and idempotent. The status holds `backend` and `scope`
-of the last apply, and for launchd and systemd `unit`, `state` as the
+`write`, `reversible` and idempotent. The status holds in `status.outputs`
+the outputs of the last `apply` or `adopt`, which other objects read, such
+as `${db.status.outputs.host}` in a Composition. It also holds `backend` and
+`scope` of the last apply, and for launchd and systemd `unit`, `state` as the
 service manager names it, `pid` and `restarts`.
 
 With `docker`:
@@ -1057,14 +1066,20 @@ knows the service.
 
 It writes nothing and asks for nothing while the Service is being
 deleted or pruned (`metadata.deletionTimestamp` or
-`status.deletionRequested`), while its generation is past
-`status.convergedGeneration`, and while `Ready` is `False`
+`status.deletionRequested`), while `Ready` is `False` `RefsNotReady` or
+`RenderFailed`, as its spec waits for what it reads or does not render,
+while its generation is past `status.convergedGeneration`, and while `Ready` is `False`
 `ConvergeFailed`: the next apply tries again. A program stopped
 outside up1x is seen at the next reconcile.
 
 Of a Service with `metadata.ownership: observed` it only writes the status,
-whatever its generation, and never asks for a Run. One that no `apply` ran
+whatever its converge, and never asks for a Run. One that no `apply` ran
 before is read only with `docker`, by the name of its container.
+
+With `docker` it also writes the outputs of the container that is there, so
+`container` follows one created again. While there is none, a `managed`
+Service keeps its outputs and an `observed` one has none. So does a `managed`
+one while a container without a mark, made outside up1x, has its name.
 
 ### Marks
 

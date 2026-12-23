@@ -84,6 +84,22 @@ object that reads outputs not written yet is stored with `Ready=False`
 and the reason `RefsNotReady`, and with how writes through the API shaped
 it, so that the objects that refer to it see that.
 
+An object that does not render for any other reason refuses the apply with
+`InvalidSpec`, which names it, and nothing is stored. That goes for the
+objects the apply sends, and for one that it renders again and that rendered,
+or waited, before.
+
+One that was `RenderFailed` before the apply
+([`rendered.md`](rendered.md#refs)) refuses nothing when the apply does not
+send it, or sends it with the spec, labels, annotations and
+`metadata.ownership` that it has: what it reads can thus be repaired while it
+fails. It stays `RenderFailed` and gets no Run, and its change, also with the
+`op` `none`, has a warning that says why it does not render, without the
+reason for a principal that may not get it. A file or folder that it names is
+read again, and one that cannot be read is among the reasons. An apply that
+changes what is installed is the exception: every object that does not render
+refuses it.
+
 An object that waits for its deletion (`status.deletionRequested`) and is
 declared again no longer waits: the Run that deletes it becomes Stale with
 the reason `Redeclared` while it has not been invoked. Once that Run is
@@ -125,8 +141,8 @@ Not validated:
 
 - an object that is being deleted, as a prune or a delete asks: its
   plugin never refuses its going away;
-- an object that waits for the outputs of others (`RefsNotReady`), until
-  an apply writes it again once they are known;
+- an object that waits for the outputs of others (`RefsNotReady`) or does not
+  render (`RenderFailed`), until an apply writes it again once it renders;
 - the objects of a Package that the same apply of the workspace installs
   or changes: the plugin that runs, if any, knows the Package as the
   kernel installed it. They are validated when an apply after the
@@ -136,8 +152,8 @@ Not validated:
 
 An apply returns its changes as described by
 [`diff.schema.json`](diff.schema.json): one for each object it sends, in
-their order, then one for each object it rendered again. `diff` is a JSON
-Patch (RFC 6902) of the effective spec.
+their order, then one for each object it rendered again and that changed or
+does not render. `diff` is a JSON Patch (RFC 6902) of the effective spec.
 
 ## Applying the workspace
 
@@ -305,9 +321,14 @@ When a converge ends, the kernel writes its outcome into the target once:
 | `Failed` | `Ready=False`, reason `ConvergeFailed` |
 | Other | Nothing; an apply proposes it again |
 
+A target that is `RenderFailed` stays so after both, whatever its plugin wrote
+during the Run.
+
 The objects that refer to the target then render again with its final
 outputs, and get their converge, caused by the Run, with the surface
-`controller`.
+`controller`. One that does not render with them becomes `RenderFailed`
+([`rendered.md`](rendered.md#refs)) and gets none; the outcome is written and
+the others converge all the same.
 
 ### Delete
 
@@ -315,10 +336,11 @@ A delete of objects makes, for each, a Run of its `lifecycle.delete`, and
 records `status.deletionRequested: <run>` on the object. Objects whose
 kind has no delete, observed objects and data are forgotten at once, with
 the warning "no effect in the tool". An object that waits for the outputs
-of others (`RefsNotReady`), or a child of a Composition that does, cannot
-get such a Run. It is forgotten too, with the warning "never run, no effect
-in the tool", when no Run on it was ever invoked, dry runs aside. Otherwise
-what the Runs made may still exist, so the delete fails with `RefsNotReady`.
+of others (`RefsNotReady`) or does not render (`RenderFailed`), or a child of
+a Composition that does, cannot get such a Run. It is forgotten too, with the
+warning "never run, no effect in the tool", when no Run on it was ever
+invoked, dry runs aside. Otherwise what the Runs made may still exist, so the
+delete fails with that reason.
 An object that an object left out of the delete refers to is not deleted:
 the delete fails with `ObjectInUse`.
 When objects of one delete refer to each other, the Run that deletes an
@@ -394,7 +416,11 @@ their traits are the heaviest of those of the children (see
 - **Drift.** A plugin that writes the status of a child outside a Run
   makes its parent render again, and converge when its `generation`
   rises, with the principal that last set the spec of the child and
-  `causedBy.object` naming the child.
+  `causedBy.object` naming the child. So does a converge of the child in a
+  Run that its parent did not make, such as a repair its controller asks
+  for or a call of a slot that it fills, with the origin principal of that
+  Run and `causedBy.run` naming it. In a Composition inside another, the
+  inner one renders first and the outermost one converges.
 - A parent whose kind has no delete is forgotten with the records of its
   children.
 
@@ -417,6 +443,7 @@ their traits are the heaviest of those of the children (see
 | -32018 | `PackageInUse` | A Package removed while objects of its kinds exist; `data.details` holds `{package, objects, runs}` |
 | -32018 | `ObjectInUse` | A delete of objects that objects not deleted refer to; `data.details.objects` lists `{target, referrers}` |
 | -32016 | `RefsNotReady` | A delete, or a prune, of an object that was run before and that reads the outputs of others that have none; the message names the object and what it reads |
+| -32016 | `RenderFailed` | A delete, or a prune, of an object that was run before and that does not render for another reason; the message names the object, the field and what is wrong |
 | -32019 | `NotFound` | A delete of an object that does not exist, or a revision that the store does not have |
 | -32016 | `LayerRequired` | No layer recorded and the workspace has layer files; `data.details.layers` |
 | -32016 | `LayerNotFound` | A layer without a file; `data.details.layers` |

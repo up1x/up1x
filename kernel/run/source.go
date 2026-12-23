@@ -230,7 +230,7 @@ func (iv *Invoker) resolveChildIn(ctx context.Context, tx *store.Tx, c Created, 
 	}
 	res, err := env.Render(ctx, rec)
 	switch {
-	case err != nil && isNotReady(err):
+	case render.Reason(err) == render.ReasonRefsNotReady:
 		return Created{}, notReady(se, err.Error()), nil
 	case err != nil:
 		return Created{}, sourceError(jsonrpc.CodeInvalidInput, ReasonSecretSourceFailed, se, "it does not render: %v", err), nil

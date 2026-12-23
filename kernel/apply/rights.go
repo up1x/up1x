@@ -145,15 +145,19 @@ func (rs *rights) check(ctx context.Context, tx *store.Tx, now *Renderer, change
 		}
 		if i < sent {
 			obj, err := known(ctx, now, rec)
-			if err != nil {
+			if err != nil && failure(rec) == "" {
 				return err
 			}
+			// Of one that stays failed as its templates do not compile, nothing
+			// is known: only a rule without a when grants then.
 			if err := rs.mayApply(ctx, rec.Object.Key(), cur, obj); err != nil {
 				return err
 			}
 		}
-		if ch.Op == OpNone || render.IsChild(rec) {
-			// What a child uses counts for its parent, which renders it.
+		if ch.Op == OpNone || render.IsChild(rec) || failure(rec) != "" {
+			// What a child uses counts for its parent, which renders it. One
+			// that fails did before the apply too, which leaves its declaration
+			// as it was: whoever wrote that had the rights on what it uses.
 			continue
 		}
 		if i < sent && isOverlay(rec) {
@@ -417,6 +421,19 @@ func (a *Applier) hide(ctx context.Context, req Request, err error) error {
 	return errorf(ae.Code, ae.Reason, "an object that depends on what the apply changes would no longer be valid; ask someone who may read it")
 }
 
+// hush leaves out of the warnings of changes why an object does not render,
+// which quotes what it reads, unless the principal may be told.
+func (rs *rights) hush(changes []Change) {
+	if rs == nil {
+		return
+	}
+	for i, ch := range changes {
+		if len(ch.Warnings) > 0 && !rs.mayTell(ch.Target.Key()) {
+			changes[i].Warnings = []string{warnFailed}
+		}
+	}
+}
+
 // known returns the object of rec as a when reads it. One that waits for the
 // outputs of others is as it is declared, with what templates read from them
 // not known. r, which may be nil, renders it then.
@@ -446,8 +463,8 @@ func known(ctx context.Context, r *Renderer, rec store.Record) (*object.Object, 
 func (rs *rights) checkUses(ctx context.Context, tx *store.Tx, now *Renderer, cur *store.Record, rec store.Record) error {
 	is, err := rs.uses(ctx, now, rec)
 	if err != nil {
-		// Only the deletion of an Overlay leaves an object that does not
-		// render. Nobody knows what it uses once it does again.
+		// The Overlay that the apply changes or deletes patches an object that
+		// does not render. Nobody knows what it uses once it does again.
 		return rs.judge.Owner("leave an object that no longer renders")
 	}
 	var was render.Uses

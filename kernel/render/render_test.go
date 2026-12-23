@@ -1,8 +1,10 @@
 package render_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -627,4 +629,19 @@ func TestAFieldMarkedNotATemplateKeepsItsTextAndTheOthersRender(t *testing.T) {
 	}
 	_, err := renderObject(t, r, newObject(t, cat, "Service", "web", `{"host": "${event.data.x}"}`))
 	wantProblem(t, err, "/spec/host", "event")
+}
+
+func TestReasonTellsAnObjectThatDoesNotRenderFromAnotherError(t *testing.T) {
+	for want, err := range map[string]error{
+		render.ReasonRefsNotReady: fmt.Errorf("render: %w", &render.NotReadyError{Refs: []string{"db/main"}}),
+		render.ReasonRenderFailed: fmt.Errorf("render: %w", &render.Error{}),
+		"":                        fmt.Errorf("read the store: %w", context.Canceled),
+	} {
+		if got := render.Reason(err); got != want {
+			t.Errorf("Reason(%v) = %q, want %q", err, got, want)
+		}
+	}
+	if got := render.Reason(nil); got != "" {
+		t.Errorf("Reason(nil) = %q, want none", got)
+	}
 }

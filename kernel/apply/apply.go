@@ -244,6 +244,10 @@ func (res *Result) digest(ctx context.Context, tx *store.Tx) error {
 type item struct {
 	cur *store.Record
 	rec store.Record
+	// held reports an object that did not render before the apply, which
+	// leaves its declaration as it was: when it does not render now either,
+	// that is no fault of the apply.
+	held bool
 }
 
 func (a *Applier) apply(ctx context.Context, tx *store.Tx, req Request) (*Result, error) {
@@ -311,7 +315,7 @@ func (a *Applier) apply(ctx context.Context, tx *store.Tx, req Request) (*Result
 	}
 
 	if !req.alone {
-		again, err := a.rerender(ctx, tx, r, rs, seen, changed, renderAll, req.invalid, now)
+		again, err := a.rerender(ctx, tx, r, rs, seen, changed, renderAll, false, req.invalid, now)
 		if err != nil {
 			return nil, err
 		}
@@ -326,6 +330,7 @@ func (a *Applier) apply(ctx context.Context, tx *store.Tx, req Request) (*Result
 	if err := a.convergeChanges(ctx, tx, r, req, res, now); err != nil {
 		return nil, err
 	}
+	rs.hush(res.Changes)
 	return res, nil
 }
 
@@ -437,6 +442,11 @@ func (a *Applier) prepareAll(ctx context.Context, tx *store.Tx, req Request, now
 		if err != nil {
 			return nil, nil, err
 		}
+		if req.invalid == nil {
+			if it.held, err = staysFailed(it.cur, it.rec); err != nil {
+				return nil, nil, err
+			}
+		}
 		items[i] = it
 		conflicts = append(conflicts, cs...)
 	}
@@ -545,6 +555,20 @@ func redeclare(ctx context.Context, tx *store.Tx, rec *store.Record, now time.Ti
 	return nil
 }
 
+// staysFailed reports whether cur, nil for a new object, does not render, and
+// rec declares it as it is.
+func staysFailed(cur *store.Record, rec store.Record) (bool, error) {
+	if cur == nil || failure(*cur) == "" {
+		return false, nil
+	}
+	was, is := cur.Object, rec.Object
+	if !maps.Equal(was.Metadata.Labels, is.Metadata.Labels) || !maps.Equal(was.Metadata.Annotations, is.Metadata.Annotations) ||
+		effectiveOwnership(was.Metadata.Ownership) != effectiveOwnership(is.Metadata.Ownership) {
+		return false, nil
+	}
+	return sameValue(was.Spec, is.Spec)
+}
+
 // store renders the record of it and writes it, and returns the change and
 // whether what the objects that depend on it read of it changed.
 func (a *Applier) store(ctx context.Context, tx *store.Tx, r *Renderer, rs *rights, it *item, by *store.Author, now time.Time) (Change, bool, error) {
@@ -552,11 +576,14 @@ func (a *Applier) store(ctx context.Context, tx *store.Tx, r *Renderer, rs *righ
 	if err := rs.mayReadRefs(ctx, tx, r, rec, true); err != nil {
 		return Change{}, false, err
 	}
-	if err := r.write(ctx, &rec, now); err != nil {
-		return Change{}, false, err
+	err := r.write(ctx, &rec, now)
+	if err != nil && it.held {
+		err = r.fail(ctx, &rec, err, now)
+	}
+	if err != nil {
+		return Change{}, false, renderError(rec.Object, err)
 	}
 	var out store.Record
-	var err error
 	if it.cur == nil {
 		out, err = tx.Create(ctx, rec, by)
 	} else {
@@ -570,7 +597,8 @@ func (a *Applier) store(ctx context.Context, tx *store.Tx, r *Renderer, rs *righ
 }
 
 // changeOf returns the change from cur, nil for a new object, to out, and
-// whether what the objects that depend on it read of it changed.
+// whether what the objects that depend on it read of it changed. It warns of
+// one that does not render.
 func changeOf(cur *store.Record, out store.Record) (Change, bool, error) {
 	ch := Change{Target: refOf(out.Object), Op: OpCreate}
 	var before map[string]any
@@ -586,6 +614,9 @@ func changeOf(cur *store.Record, out store.Record) (Change, bool, error) {
 		return Change{}, false, fmt.Errorf("diff %s: %w", describe(out.Object), err)
 	}
 	ch.Diff = d
+	if why := failure(out); why != "" {
+		ch.Warnings = append(ch.Warnings, warnFailed+": "+why)
+	}
 	if cur == nil {
 		return ch, true, nil
 	}
@@ -615,12 +646,16 @@ func (a *Applier) order(ctx context.Context, r *Renderer, items []item, all []in
 		if bad.add(items[i].cur, err) {
 			continue
 		}
-		if err != nil {
+		if err != nil && !items[i].held {
 			return nil, err
+		}
+		on := refsOf(items[i].rec.DependsOn)
+		if err == nil {
+			on = p.DependsOn()
 		}
 		idx = append(idx, i)
 		refs = append(refs, refOf(items[i].rec.Object))
-		deps = append(deps, p.DependsOn())
+		deps = append(deps, on)
 	}
 	o, err := render.Order(refs, deps)
 	if err != nil {
@@ -637,9 +672,12 @@ func (a *Applier) order(ctx context.Context, r *Renderer, items []item, all []in
 // changed, directly or through others, and with all every object from a
 // Package, in the order of their dependencies. The objects of the request,
 // whose keys sent holds, are left out: they rendered already; so are those
-// that bad takes. It refuses, by rs, one that comes to read an object that the
-// principal may not get.
-func (a *Applier) rerender(ctx context.Context, tx *store.Tx, r *Renderer, rs *rights, sent, changed map[object.Key]bool, all bool, bad *invalidObjects, now time.Time) ([]Change, error) {
+// that bad takes. One that no longer renders is an error, which refuses an
+// apply that would break it; with keep, and when it did not render before
+// either, it only notes that (see Renderer.fail) and the others go on. It
+// refuses, by rs, one that comes to read an object that the principal may not
+// get.
+func (a *Applier) rerender(ctx context.Context, tx *store.Tx, r *Renderer, rs *rights, sent, changed map[object.Key]bool, all, keep bool, bad *invalidObjects, now time.Time) ([]Change, error) {
 	affected, err := dependents(ctx, tx, sent, changed, all)
 	if err != nil {
 		return nil, err
@@ -649,10 +687,7 @@ func (a *Applier) rerender(ctx context.Context, tx *store.Tx, r *Renderer, rs *r
 	deps := make([][]render.ObjectRef, len(keys))
 	for i, k := range keys {
 		rec := affected[k]
-		refs[i] = refOf(rec.Object)
-		for _, d := range rec.DependsOn {
-			deps[i] = append(deps[i], render.ObjectRef{APIVersion: d.APIVersion, Kind: d.Kind, Name: d.Name})
-		}
+		refs[i], deps[i] = refOf(rec.Object), refsOf(rec.DependsOn)
 	}
 	o, err := render.Order(refs, deps)
 	if err != nil {
@@ -669,10 +704,13 @@ func (a *Applier) rerender(ctx context.Context, tx *store.Tx, r *Renderer, rs *r
 			return nil, err
 		}
 		err = r.write(ctx, &rec, now)
-		if bad.add(&cur, err) {
-			continue
+		if err != nil && bad == nil && (keep || failure(cur) != "") {
+			err = r.fail(ctx, &rec, err, now)
 		}
 		if err != nil {
+			if err = renderError(rec.Object, err); bad.add(&cur, err) {
+				continue
+			}
 			return nil, err
 		}
 		out, err := tx.Update(ctx, rec, nil)
@@ -683,7 +721,7 @@ func (a *Applier) rerender(ctx context.Context, tx *store.Tx, r *Renderer, rs *r
 		if err != nil {
 			return nil, err
 		}
-		if ch.Op != OpNone {
+		if ch.Op != OpNone || len(ch.Warnings) > 0 {
 			changes = append(changes, ch)
 		}
 	}
@@ -737,6 +775,14 @@ func dependents(ctx context.Context, tx *store.Tx, sent, changed map[object.Key]
 		}
 	}
 	return affected, nil
+}
+
+func refsOf(keys []object.Key) []render.ObjectRef {
+	out := make([]render.ObjectRef, len(keys))
+	for i, k := range keys {
+		out[i] = render.ObjectRef{APIVersion: k.APIVersion, Kind: k.Kind, Name: k.Name}
+	}
+	return out
 }
 
 func compareKeys(a, b object.Key) int {

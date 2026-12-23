@@ -103,7 +103,7 @@ func (s *session) layer(f *flags) (string, error) {
 func printChanges(s *session, changes []apply.Change) {
 	shown := 0
 	for _, c := range changes {
-		if c.Op == apply.OpNone && c.Converge == nil && c.Prune == nil {
+		if c.Op == apply.OpNone && c.Converge == nil && c.Prune == nil && len(c.Warnings) == 0 {
 			continue
 		}
 		shown++
@@ -116,7 +116,7 @@ func printChanges(s *session, changes []apply.Change) {
 		}
 		say(s.env.Stdout, "%s\n", line)
 		for _, w := range c.Warnings {
-			say(s.env.Stdout, "  warning: %s\n", w)
+			say(s.env.Stdout, "  warning: %s\n", sudoers.Printable(w))
 		}
 	}
 	if shown == 0 {
@@ -131,7 +131,7 @@ func unsaid(warnings, said []string) []string {
 
 func printWarnings(s *session, warnings []string) {
 	for _, w := range warnings {
-		say(s.env.Stderr, "warning: %s\n", w)
+		say(s.env.Stderr, "warning: %s\n", sudoers.Printable(w))
 	}
 }
 

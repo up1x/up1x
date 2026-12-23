@@ -188,10 +188,7 @@ func checkDirect(direct bool, kind, action string, lc kinds.Lifecycle) error {
 // which it then returns as it is.
 func Create(ctx context.Context, tx *store.Tx, req Request) (Created, error) {
 	if req.RenderErr != nil {
-		if isNotReady(req.RenderErr) {
-			return Created{}, errorf(CodeInvalidInput, render.ReasonRefsNotReady, "%s cannot run yet: %v", describe(req.Target), req.RenderErr)
-		}
-		return Created{}, errorf(CodeInvalidInput, ReasonInvalidSpec, "%s does not render: %v", describe(req.Target), req.RenderErr)
+		return Created{}, unrendered(req.Target, req.RenderErr)
 	}
 	if req.Render == nil {
 		return Created{}, errors.New("create run: the target has no rendering")
@@ -310,9 +307,17 @@ func afterCreate(ctx context.Context, tx *store.Tx, c Created, req Request, held
 	return c.phaseEvent(ctx, tx, e)
 }
 
-func isNotReady(err error) bool {
-	_, ok := errors.AsType[*render.NotReadyError](err)
-	return ok
+// unrendered refuses a Run on target, which does not render with err. An err
+// that is not about target is no refusal.
+func unrendered(target store.Record, err error) error {
+	switch reason := render.Reason(err); reason {
+	case "":
+		return fmt.Errorf("render %s: %w", describe(target), err)
+	case render.ReasonRefsNotReady:
+		return errorf(CodeInvalidInput, reason, "%s cannot run yet: %v", describe(target), err)
+	default:
+		return errorf(CodeInvalidInput, reason, "%s does not render: %v", describe(target), err)
+	}
 }
 
 // ActionName returns the action of k that name names, itself or as that of an

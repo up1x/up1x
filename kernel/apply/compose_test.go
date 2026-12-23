@@ -1,9 +1,12 @@
 package apply_test
 
 import (
+	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -229,6 +232,17 @@ func TestCompositionConvergesEachChildOnceWithOneApproval(t *testing.T) {
 // CLI, and hands it to the Executor.
 func (e *lcEnv) request(obj object.Object, action string) string {
 	e.t.Helper()
+	name, err := e.tryRequest(obj, action)
+	if err != nil {
+		e.t.Fatalf("run %s: %v", action, err)
+	}
+	e.executor.Submit(name)
+	return name
+}
+
+// tryRequest makes the Run of request, and leaves it to the caller.
+func (e *lcEnv) tryRequest(obj object.Object, action string) (string, error) {
+	e.t.Helper()
 	var name string
 	err := e.store.Tx(e.t.Context(), func(tx *store.Tx) error {
 		rec, err := tx.Get(e.t.Context(), obj.Key())
@@ -239,22 +253,15 @@ func (e *lcEnv) request(obj object.Object, action string) string {
 		if err != nil {
 			return err
 		}
-		res, err := r.Render(e.t.Context(), rec)
-		if err != nil {
-			return err
-		}
+		res, renderErr := r.Render(e.t.Context(), rec)
 		c, err := run.Create(e.t.Context(), tx, run.Request{
-			Target: rec, Render: res, Action: action, Principal: upik, CreatedBy: upik.String(), Surface: principal.CLI,
+			Target: rec, Render: res, RenderErr: renderErr, Action: action, Principal: upik, CreatedBy: upik.String(), Surface: principal.CLI,
 			Direct: true, PolicyDigest: e.applier.Policies.Digest(),
 		})
 		name = c.Record.Object.Metadata.Name
 		return err
 	})
-	if err != nil {
-		e.t.Fatalf("run %s: %v", action, err)
-	}
-	e.executor.Submit(name)
-	return name
+	return name, err
 }
 
 // converge applies objs and waits for each Run it made to settle.
@@ -557,4 +564,249 @@ func TestTheChildThatNeedsRootAsksForThePasswordNotItsComposition(t *testing.T) 
 		}
 		return false
 	})
+}
+
+// settled is what the outcome of a Run changed, before any other Run moves.
+type settled struct {
+	// made are the targets of the Runs it made, as <Kind>/<name>.
+	made []string
+	// host is the effective host of the object that reads it.
+	host any
+}
+
+// settleWith settles a Run of the step lifecycle on obj, that a person or a
+// controller asked for and that wrote host as an output, and returns what
+// that changed, with the host that reader then has. Nothing of it is kept.
+func (e *lcEnv) settleWith(obj object.Object, lifecycle, host string, reader object.Object) settled {
+	e.t.Helper()
+	var out settled
+	undo := errors.New("undo")
+	err := e.store.Tx(e.t.Context(), func(tx *store.Tx) error {
+		ctx := e.t.Context()
+		rec, err := tx.Get(ctx, obj.Key())
+		if err != nil {
+			return err
+		}
+		r, err := apply.NewRenderer(ctx, tx, e.cat, e.applier.Project)
+		if err != nil {
+			return err
+		}
+		res, err := r.Render(ctx, rec)
+		if err != nil {
+			return err
+		}
+		c, err := run.Create(ctx, tx, run.Request{
+			Target: rec, Render: res, Action: "up", Lifecycle: lifecycle, Principal: upik, CreatedBy: upik.String(), Surface: principal.CLI,
+			PolicyDigest: e.applier.Policies.Digest(),
+		})
+		if err != nil {
+			return err
+		}
+		if c.Lifecycle() != lifecycle {
+			return fmt.Errorf("the Run is a %q, want %q", c.Lifecycle(), lifecycle)
+		}
+		rec.Object.Status = maps.Clone(rec.Object.Status)
+		rec.Object.Status["outputs"] = map[string]any{"host": host}
+		if _, err := tx.Update(ctx, rec, nil); err != nil {
+			return err
+		}
+		c.Status.Phase = kinds.PhaseSucceeded
+		s := &apply.Settler{Catalog: e.cat, Project: e.applier.Project, Policies: e.applier.Policies}
+		names, err := s.Settle(ctx, tx, c)
+		if err != nil {
+			return err
+		}
+		for _, n := range names {
+			m, err := run.Get(ctx, tx, n)
+			if err != nil {
+				return err
+			}
+			out.made = append(out.made, m.Spec.Target.Kind+"/"+m.Spec.Target.Name)
+		}
+		read, err := tx.Get(ctx, reader.Key())
+		out.host = read.Effective["host"]
+		return errors.Join(err, undo)
+	})
+	if !errors.Is(err, undo) {
+		e.t.Fatal(err)
+	}
+	return out
+}
+
+func TestARepairOfAChildThatChangesItsOutputsConvergesItsParent(t *testing.T) {
+	t.Parallel()
+	e := newLifecycleEnvWith(t, siteFiles(""))
+	site := e.site("{"+dbGivesHost+`, "webTest": {}}`, nil)
+	e.converge(site)
+	if n := len(e.runs(site, run.LifecycleConverge)); n != 1 {
+		t.Errorf("%d converges of the Site after its children wrote their outputs in it, want 1", n)
+	}
+	db, _ := e.child("Db", "db")
+	web, _ := e.child("App", "web")
+	if got := e.settleWith(db.Object, run.LifecycleConverge, "db.elsewhere", web.Object); !slices.Equal(got.made, []string{"Site/shop"}) {
+		t.Errorf("a repair of db with another host made converges of %v, want one of the Site", got.made)
+	}
+	if got := e.settleWith(db.Object, run.LifecycleConverge, "db.local", web.Object); got.made != nil {
+		t.Errorf("a repair of db with the same host made converges of %v, want none", got.made)
+	}
+}
+
+// stackFiles are siteFiles with a Composition Stack of a Db, db, whose host it
+// gives as an output, and a Composition Estate of a Stack, stack, and an App,
+// web, that reads the host of the Stack. Both are Ready once their children are.
+func stackFiles() map[string]string {
+	def := func(kind, plural, status, compose string) string {
+		return "apiVersion: up1x.dev/v1alpha1\nkind: Definition\nmetadata: { name: " + plural + ".svc.example.com }\nspec:\n" +
+			"  group: svc.example.com\n  names: { kind: " + kind + ", plural: " + plural + ", singular: " + plural[:len(plural)-1] + " }\n  owner: { compose: true }\n" +
+			"  versions:\n    - name: v1\n      served: true\n      storage: true\n      schema:\n" +
+			"        spec: { type: object, properties: { dbTest: { type: object, additionalProperties: true }, webTest: { type: object, additionalProperties: true } } }\n" +
+			status + "  compose:\n" + compose
+	}
+	files := siteFiles("")
+	files["pkgs/svc/defs/stack.yaml"] = def("Stack", "stacks", "        status: { type: object, properties: { host: { type: string } } }\n",
+		"    - { id: db, template: { apiVersion: svc.example.com/v1, kind: Db, spec: { test: \"${self.spec.dbTest}\" } } }\n"+
+			"  composeStatus: { outputs: { host: \"${db.status.outputs.host}\" } }\n")
+	files["pkgs/svc/defs/estate.yaml"] = def("Estate", "estates", "",
+		"    - { id: stack, template: { apiVersion: svc.example.com/v1, kind: Stack, spec: { dbTest: \"${self.spec.dbTest}\" } } }\n"+
+			"    - { id: web, template: { apiVersion: svc.example.com/v1, kind: App, spec: { test: \"${self.spec.webTest}\", host: \"${stack.status.outputs.host}\" } } }\n")
+	return files
+}
+
+// child of the Estate top, of kind and named top-<id>.
+func (e *lcEnv) ofTop(kind, id string) store.Record {
+	e.t.Helper()
+	rec, ok := e.lookup(object.Object{APIVersion: svcAPI, Kind: kind, Metadata: object.Meta{Name: "top-" + id}})
+	if !ok {
+		e.t.Fatalf("no %s top-%s", kind, id)
+	}
+	return rec
+}
+
+func TestARepairOfAGrandchildReachesEveryCompositionAboveIt(t *testing.T) {
+	t.Parallel()
+	e := newLifecycleEnvWith(t, stackFiles())
+	const ready = `"conditions": [{"type": "Ready", "status": "True", "reason": "Up"}]`
+	estate := e.object("Estate", "top", `{"dbTest": {"do": "status", "status": {"outputs": {"host": "db.local"}, `+ready+`}}, "webTest": {"do": "status", "status": {`+ready+`}}}`)
+	reader := e.object("App", "solo", `{"host": "${refs['stack/top-stack'].status.outputs.host}"}`)
+	e.converge(estate)
+	e.converge(reader)
+	db := e.ofTop("Db", "stack-db")
+
+	// The Db fails and comes back with another host.
+	for _, host := range []string{"db.dead", "db.local"} {
+		if host == "db.dead" {
+			rec := db
+			rec.Object.Status = map[string]any{"outputs": map[string]any{"host": host}, "conditions": []any{map[string]any{"type": "Ready", "status": "False", "reason": "Down"}}}
+			if err := e.store.Tx(t.Context(), func(tx *store.Tx) error {
+				if _, err := tx.Update(t.Context(), rec, nil); err != nil {
+					return err
+				}
+				s := &apply.Settler{Catalog: e.cat, Project: e.applier.Project, Policies: e.applier.Policies}
+				// The Runs it makes wait: only the repair moves.
+				_, err := s.OutputsChanged(t.Context(), tx, db.Object.Key())
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			e.settled(e.request(db.Object, "up"))
+		}
+		stack := e.ofTop("Stack", "stack")
+		if out, _ := stack.Object.Status["outputs"].(map[string]any); out["host"] != host || render.ConditionTrue(stack.Object, render.ConditionReady) != (host == "db.local") {
+			t.Errorf("status of the Stack with the host %s of its Db = %v, want it to follow the Db", host, stack.Object.Status)
+		}
+		if rec, _ := e.lookup(reader); rec.Effective["host"] != host {
+			t.Errorf("host of the reader of the Stack = %v, want %s", rec.Effective["host"], host)
+		}
+		top, _ := e.lookup(estate)
+		if runs := e.runs(estate, run.LifecycleConverge); runs[len(runs)-1].Status.Generation != top.Object.Metadata.Generation {
+			t.Errorf("the last converge of the Estate is of generation %d, want one of %d", runs[len(runs)-1].Status.Generation, top.Object.Metadata.Generation)
+		}
+	}
+	runs := e.runs(estate, run.LifecycleConverge)
+	e.settled(runs[len(runs)-1].Record.Object.Metadata.Name)
+	if web := e.ofTop("App", "web"); web.Effective["host"] != "db.local" {
+		t.Errorf("host of web = %v, want that of the Db", web.Effective["host"])
+	}
+	if top, _ := e.lookup(estate); converged(top) != top.Object.Metadata.Generation || !render.ConditionTrue(top.Object, render.ConditionReady) {
+		t.Errorf("Estate = %v of generation %d, want it converged and Ready", top.Object.Status, top.Object.Metadata.Generation)
+	}
+}
+
+// startFiles are siteFiles with an Interface Starter, whose action start the up
+// of a Db implements, a slot source of it in the Site, and an action restart
+// that calls it there.
+func startFiles() map[string]string {
+	files := siteFiles("")
+	files["pkgs/notify/defs/starter.yaml"] = `apiVersion: up1x.dev/v1alpha1
+kind: Definition
+metadata: { name: starters.start.example.com }
+spec:
+  abstract: true
+  group: start.example.com
+  names: { kind: Starter, plural: starters }
+  versions: [{ name: v1, served: true, storage: true }]
+  actions:
+    - name: start
+      traits: { effect: write, reversibility: reversible, idempotent: true, privilege: user }
+`
+	files["pkgs/svc/defs/db.yaml"] = strings.Replace(files["pkgs/svc/defs/db.yaml"], "  owner: { plugin: svc }\n",
+		"  owner: { plugin: svc }\n  implements: [{ interface: start.example.com/v1, actions: { start: up } }]\n", 1)
+	site := strings.Replace(siteDefinition, "            notifier: ", "            source: { type: string, x-up1x-ref: { interface: start.example.com/v1 } }\n            notifier: ", 1)
+	files["pkgs/svc/defs/site.yaml"] = site + "    - { name: restart, calls: [{ id: again, slot: source, action: start }] }\n"
+	return files
+}
+
+func TestAConvergeOfASlotConvergesWhatReadsItsOutputs(t *testing.T) {
+	t.Parallel()
+	e := newLifecycleEnvWith(t, startFiles())
+	db, app := e.object("Db", "main", givesHost), e.object("App", "solo", readsHost)
+	site := e.site(`{"dbTest": {}, "webTest": {}, "source": "db/main"}`, nil)
+	if _, err := e.try(apply.Request{Objects: []object.Object{db, app, site}, SaveOnly: true}); err != nil {
+		t.Fatal(err)
+	}
+	if c := e.settled(e.request(site, "restart")); c.Status.Phase != kinds.PhaseSucceeded {
+		t.Fatalf("restart = %s %+v, want Succeeded", c.Status.Phase, c.Status.Error)
+	}
+	runs := e.runs(app, run.LifecycleConverge)
+	if len(runs) != 1 {
+		t.Fatalf("%d converges of the App, want one once the slot gave its host", len(runs))
+	}
+	if c := e.settled(runs[0].Record.Object.Metadata.Name); c.Status.Phase != kinds.PhaseSucceeded {
+		t.Errorf("converge of the App = %s %+v, want Succeeded", c.Status.Phase, c.Status.Error)
+	}
+}
+
+func TestAConvergeOfASlotThatIsAChildConvergesItsOwnParent(t *testing.T) {
+	t.Parallel()
+	e := newLifecycleEnvWith(t, startFiles())
+	site := e.site("{"+dbGivesHost+`, "webTest": {}}`, nil)
+	e.converge(site)
+	db, _ := e.child("Db", "db")
+	other := e.object("Site", "other", `{"dbTest": {}, "webTest": {}, "source": "db/shop-db"}`)
+	if _, err := e.try(apply.Request{Objects: []object.Object{other}, SaveOnly: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.store.Tx(t.Context(), func(tx *store.Tx) error {
+		rec, err := tx.Get(t.Context(), db.Object.Key())
+		if err != nil {
+			return err
+		}
+		rec.Object.Status = map[string]any{"outputs": map[string]any{"host": "db.dead"}}
+		if _, err := tx.Update(t.Context(), rec, nil); err != nil {
+			return err
+		}
+		s := &apply.Settler{Catalog: e.cat, Project: e.applier.Project, Policies: e.applier.Policies}
+		// The converge of this drift is left to wait.
+		_, err = s.OutputsChanged(t.Context(), tx, db.Object.Key())
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	e.settled(e.request(other, "restart"))
+	rec, _ := e.lookup(site)
+	runs := e.runs(site, run.LifecycleConverge)
+	if last := runs[len(runs)-1]; last.Status.Generation != rec.Object.Metadata.Generation {
+		t.Errorf("the last converge of the Site is of generation %d, want one of %d", last.Status.Generation, rec.Object.Metadata.Generation)
+	}
 }

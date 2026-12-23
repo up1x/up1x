@@ -95,6 +95,9 @@ func TestAProcessEndsWithTheKernelAndIsConvergedAgainWhenItStarts(t *testing.T) 
 	if !eventually(func() bool { return w.readyReason("service/web") == "True Running" }) {
 		t.Errorf("status = %v, want Ready", w.object("service/web")["status"])
 	}
+	if out, _ := w.object("service/web")["status"].(map[string]any)["outputs"].(map[string]any); !strings.HasSuffix(fmt.Sprint(out["log"]), "/services/web/output.log") {
+		t.Errorf("outputs = %v, want the log of the process", out)
+	}
 	repaired := false
 	for _, r := range w.runsOf("web", "apply") {
 		repaired = repaired || r["spec"].(map[string]any)["surface"] == "controller"

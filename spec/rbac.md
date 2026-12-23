@@ -64,9 +64,9 @@ when the expression:
 - depends on a value that is not known yet.
 
 It grants nothing either on an object that does not exist, that is gone, or
-that waits for the outputs of others (`RefsNotReady`), as nobody knows what
-that object is. An apply is the exception: it judges a waiting object as it is
-declared, with what templates read from other objects not known. A rule
+that waits for the outputs of others (`RefsNotReady`) or does not render
+(`RenderFailed`), as nobody knows what that object is. An apply is the
+exception: it judges a waiting object as it is declared, with what templates read from other objects not known. A rule
 without a `when` grants on all of these.
 
 Whether an object waits is what the kernel keeps with its rendering

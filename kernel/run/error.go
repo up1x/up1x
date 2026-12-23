@@ -20,8 +20,8 @@ const (
 	// ReasonLifecycleAction refuses a Run of the delete or the adopt of the
 	// lifecycle that a caller asks for directly.
 	ReasonLifecycleAction = "LifecycleAction"
-	// ReasonInvalidSpec refuses a Run on an object whose spec does not
-	// render.
+	// ReasonInvalidSpec fails a Run whose plugin refuses the object, or the
+	// calls that it named for it.
 	ReasonInvalidSpec = "InvalidSpec"
 	// ReasonUnknownAction refuses an action that the kind does not have.
 	ReasonUnknownAction = "UnknownAction"

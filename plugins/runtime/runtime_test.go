@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -682,11 +684,16 @@ func TestAContainerStoppedOutsideUp1xIsNotReadyAndConvergedAgain(t *testing.T) {
 	f := newFake()
 	stopped(f, "always", 137)
 	k := &kernelFake{}
-	if err := k.plugin(f).serviceReconcile(t.Context(), service(nil)); err != nil {
+	web := service(nil)
+	web.Status["outputs"] = map[string]any{"host": "web"}
+	if err := k.plugin(f).serviceReconcile(t.Context(), web); err != nil {
 		t.Fatal(err)
 	}
 	if len(k.statuses) != 1 || readyOf(k.statuses[0])["reason"] != "ContainerStopped" || readyOf(k.statuses[0])["status"] != "False" {
 		t.Fatalf("statuses = %v, want Ready False ContainerStopped", k.statuses)
+	}
+	if mapOf(k.statuses[0]["outputs"])["host"] != "web" {
+		t.Errorf("status %v lost the outputs that others read", k.statuses[0])
 	}
 	if _, ok := k.statuses[0]["convergedGeneration"]; ok {
 		t.Errorf("status %v holds what only the kernel writes", k.statuses[0])
@@ -798,24 +805,8 @@ func TestAnObservedVolumeOrNetworkHasOutputsOnlyWhileItIsThere(t *testing.T) {
 		p := k.plugin(f)
 		reconcile := p.resourceReconcile(strings.ToLower(kind))
 		o := request(kind, "legacy", map[string]any{"name": "compose_legacy"}).Object
-		if err := reconcile(t.Context(), o); err != nil || len(f.calls) != 0 || len(k.statuses) != 0 {
-			t.Errorf("reconcile of a managed %s = %v, calls %v, statuses %v; want nothing", kind, err, f.calls, k.statuses)
-		}
-
 		o.Metadata["ownership"] = "observed"
-		// step reconciles o and returns the status it wrote, if any.
-		step := func() map[string]any {
-			t.Helper()
-			n := len(k.statuses)
-			if err := reconcile(t.Context(), o); err != nil {
-				t.Fatal(err)
-			}
-			if len(k.statuses) == n {
-				return nil
-			}
-			o.Status = k.statuses[n]
-			return o.Status
-		}
+		step := reconciled(t, k, reconcile, &o)
 		if st := step(); readyOf(st)["status"] != "False" || readyOf(st)["reason"] != kind+"Missing" || st["outputs"] != nil {
 			t.Errorf("status of a missing %s = %v", kind, st)
 		}
@@ -836,6 +827,154 @@ func TestAnObservedVolumeOrNetworkHasOutputsOnlyWhileItIsThere(t *testing.T) {
 		}
 		if len(k.runs) != 0 || f.called("volume rm") || f.called("network rm") {
 			t.Errorf("runs %v, calls %v; want it only read", k.runs, f.calls)
+		}
+	}
+}
+
+// reconciled returns a function that reconciles o, which takes the status
+// that is written, and returns that status, or nil when none is.
+func reconciled(t *testing.T, k *kernelFake, reconcile sdk.ReconcileFunc, o *sdk.Object) func() map[string]any {
+	return func() map[string]any {
+		t.Helper()
+		n := len(k.statuses)
+		if err := reconcile(t.Context(), *o); err != nil {
+			t.Fatal(err)
+		}
+		if len(k.statuses) == n {
+			return nil
+		}
+		done := o.Status["convergedGeneration"]
+		o.Status = maps.Clone(k.statuses[n])
+		o.Status["convergedGeneration"] = done
+		return o.Status
+	}
+}
+
+func TestAManagedVolumeOrNetworkThatWentAwayIsNotReadyAndKeepsItsOutputs(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{"Volume", "Network"} {
+		f := newFake()
+		k := &kernelFake{}
+		o := request(kind, "data", map[string]any{"name": "shop_data"}).Object
+		o.Metadata["generation"] = 1.0
+		o.Status = map[string]any{}
+		step := reconciled(t, k, k.plugin(f).resourceReconcile(strings.ToLower(kind)), &o)
+		if st := step(); st != nil || len(f.calls) != 0 {
+			t.Errorf("status of a %s before its converge = %v, calls %v; want none", kind, st, f.calls)
+		}
+		o.Status["convergedGeneration"] = 1.0
+		o.Status["deletionRequested"] = "run-1"
+		if st := step(); st != nil {
+			t.Errorf("status of a %s being removed = %v, want none", kind, st)
+		}
+		delete(o.Status, "deletionRequested")
+
+		// One converged before outputs were written gets them.
+		f.add(strings.ToLower(kind), "shop_data", scope)
+		found := func(when string) {
+			t.Helper()
+			if st := step(); readyOf(st)["status"] != "True" || mapOf(st["outputs"])["name"] != "shop_data" {
+				t.Errorf("status of a %s %s = %v, want it Ready with its name", kind, when, st)
+			}
+			if st := step(); st != nil {
+				t.Errorf("the same %s wrote its status again: %v", kind, st)
+			}
+		}
+		found("that is there")
+		f.res = map[string]*resource{}
+		if st := step(); readyOf(st)["status"] != "False" || readyOf(st)["reason"] != kind+"Missing" || mapOf(st["outputs"])["name"] != "shop_data" {
+			t.Errorf("status of a %s that went away = %v, want it not Ready, with its name", kind, st)
+		}
+		if st := step(); st != nil {
+			t.Errorf("the same missing %s wrote its status again: %v", kind, st)
+		}
+		f.add(strings.ToLower(kind), "shop_data", scope)
+		found("that is back")
+		if len(k.runs) != 0 {
+			t.Errorf("runs = %v, want none", k.runs)
+		}
+	}
+}
+
+func TestAnObjectThatWaitsForWhatItReadsIsReadyAgainOnlyOnceItIsThere(t *testing.T) {
+	t.Parallel()
+	for _, c := range [][2]string{{"Volume", "managed"}, {"Network", "observed"}, {"Service", "managed"}, {"Service", "observed"}} {
+		kind := c[0]
+		f := newFake()
+		k := &kernelFake{}
+		p := k.plugin(f)
+		o, reconcile := service(nil), p.serviceReconcile
+		o.Metadata["ownership"], o.Spec["backend"] = c[1], backendDocker
+		if kind != "Service" {
+			o.Kind, reconcile = kind, p.resourceReconcile(strings.ToLower(kind))
+			f.add(strings.ToLower(kind), "web", scope)
+		} else {
+			f.add("container", "web", scope).State.Running = true
+		}
+		step := reconciled(t, k, reconcile, &o)
+		if st := step(); readyOf(st)["status"] != "True" {
+			t.Errorf("status of a %v = %v, want it Ready", c, st)
+		}
+		// The kernel says that it waits, or does not render, and takes that
+		// back: neither changes its generation.
+		ready := o.Status["conditions"]
+		for _, reason := range []string{"RefsNotReady", "RenderFailed"} {
+			o.Status["conditions"] = []any{map[string]any{"type": "Ready", "status": "False", "reason": reason}}
+			if st := step(); st != nil {
+				t.Errorf("status of a %v that is %s = %v, want that of the kernel kept", c, reason, st)
+			}
+		}
+		delete(o.Status, "conditions")
+		if st := step(); !reflect.DeepEqual(st["conditions"], ready) {
+			t.Errorf("status of a %v that waits no more = %v, want it Ready again", c, st)
+		}
+		if len(k.runs) != 0 {
+			t.Errorf("%v: runs = %v, want none", c, k.runs)
+		}
+	}
+}
+
+func TestTheOutputsOfAServiceFollowItsContainer(t *testing.T) {
+	t.Parallel()
+	for _, ownership := range []string{"managed", "observed"} {
+		f := newFake()
+		k := &kernelFake{}
+		o := service(nil)
+		o.Metadata["ownership"], o.Spec["backend"] = ownership, backendDocker
+		step := reconciled(t, k, k.plugin(f).serviceReconcile, &o)
+		for _, id := range []string{"first", "second"} {
+			c := f.add("container", "web", scope)
+			c.ID, c.State.Running = id, true
+			if out := mapOf(step()["outputs"]); out["host"] != "web" || out["container"] != id {
+				t.Errorf("%s: outputs = %v, want host web and container %s", ownership, out, id)
+			}
+			if st := step(); st != nil {
+				t.Errorf("%s: the same container wrote the status again: %v", ownership, st)
+			}
+		}
+		f.res = map[string]*resource{}
+		st := step()
+		if out := mapOf(st["outputs"]); readyOf(st)["reason"] != "ContainerMissing" || (out["container"] == "second") != (ownership == "managed") || (st["outputs"] == nil) != (ownership == "observed") {
+			t.Errorf("%s: status without its container = %v, want its outputs kept only when managed", ownership, st)
+		}
+		if st := step(); st != nil {
+			t.Errorf("%s: the same missing container wrote the status again: %v", ownership, st)
+		}
+	}
+}
+
+func TestAContainerMadeByAnotherToolGivesAManagedServiceNoOutputs(t *testing.T) {
+	t.Parallel()
+	for _, ownership := range []string{"managed", "observed"} {
+		f := newFake()
+		k := &kernelFake{}
+		o := service(nil)
+		o.Metadata["ownership"], o.Spec["backend"] = ownership, backendDocker
+		o.Status["outputs"] = map[string]any{"host": "web", "container": "ours"}
+		f.add("container", "web", "").State.Running = true
+		want := map[string]string{"managed": "ours", "observed": "outside-web"}[ownership]
+		if out := mapOf(reconciled(t, k, k.plugin(f).serviceReconcile, &o)()["outputs"]); out["container"] != want {
+			t.Errorf("%s: outputs = %v, want the container %s", ownership, out, want)
 		}
 	}
 }

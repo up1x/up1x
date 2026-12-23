@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -408,7 +409,7 @@ func TestWhatLaunchctlPrintSays(t *testing.T) {
 			t.Errorf("%s: pid %d", name, got.pid)
 		}
 		got.pid = 0
-		if got != want {
+		if !reflect.DeepEqual(got, want) {
 			t.Errorf("%s = %+v, want %+v", name, got, want)
 		}
 	}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/up1x/up1x/kernel/object"
 	"github.com/up1x/up1x/kernel/overlay"
 	"github.com/up1x/up1x/kernel/render"
+	"github.com/up1x/up1x/kernel/schema"
 	"github.com/up1x/up1x/kernel/store"
 	"github.com/up1x/up1x/kernel/value"
 )
@@ -27,6 +29,42 @@ type Renderer struct {
 	tx       *store.Tx
 	r        render.Renderer
 	overlays *overlay.Set
+	read     *reads
+}
+
+// reads are the objects of the store, with the first error of reading one.
+// A rendering reports such an error as a problem of the object, which it is
+// not: the object may render once the store can be read.
+type reads struct {
+	render.Objects
+	err error
+}
+
+// Get implements render.Objects.
+func (o *reads) Get(ctx context.Context, k *catalog.Kind, name string) (render.Target, bool, error) {
+	t, ok, err := o.Objects.Get(ctx, k, name)
+	if o.err == nil {
+		o.err = err
+	}
+	return t, ok, err
+}
+
+// Kinds implements render.Objects.
+func (o *reads) Kinds(ctx context.Context, name string) ([]*catalog.Kind, error) {
+	ks, err := o.Objects.Kinds(ctx, name)
+	if o.err == nil {
+		o.err = err
+	}
+	return ks, err
+}
+
+// cause returns err, from rendering an object, or the error of reading the
+// store that is behind it.
+func (r *Renderer) cause(err error) error {
+	if err != nil && r.read.err != nil {
+		return r.read.err
+	}
+	return err
 }
 
 // NewRenderer returns a Renderer for the objects of the kinds of cat in the
@@ -39,8 +77,9 @@ func NewRenderer(ctx context.Context, tx *store.Tx, cat *catalog.Catalog, projec
 	if err != nil {
 		return nil, err
 	}
-	r := render.Renderer{Catalog: cat, Project: project, Objects: render.StoreObjects(tx, cat), Files: &files.Reader{Dir: tx.Workspace(), Tx: tx}}
-	return &Renderer{tx: tx, r: r, overlays: set}, nil
+	read := &reads{Objects: render.StoreObjects(tx, cat)}
+	r := render.Renderer{Catalog: cat, Project: project, Objects: read, Files: &files.Reader{Dir: tx.Workspace(), Tx: tx}}
+	return &Renderer{tx: tx, r: r, overlays: set, read: read}, nil
 }
 
 // AsApplied returns a copy of r that takes the files and folders that
@@ -87,6 +126,15 @@ func storedOverlays(ctx context.Context, tx *store.Tx, cat *catalog.Catalog) (*o
 // Prepare checks the declared object of rec, with the Overlays that target
 // it applied, and compiles its templates.
 func (r *Renderer) Prepare(ctx context.Context, rec store.Record) (*render.Prepared, error) {
+	p, err := r.prepare(ctx, rec)
+	if err != nil {
+		return nil, renderError(rec.Object, err)
+	}
+	return p, nil
+}
+
+// prepare is Prepare with the error as the render package gives it.
+func (r *Renderer) prepare(ctx context.Context, rec store.Record) (*render.Prepared, error) {
 	obj := declared(rec.Object)
 	in := render.Input{Object: obj, Owners: rec.Owners, Files: rec.Files}
 	if err := withCalls(ctx, rec, &in); err != nil {
@@ -95,35 +143,27 @@ func (r *Renderer) Prepare(ctx context.Context, rec store.Record) (*render.Prepa
 	if k, err := r.r.Catalog.ForObject(obj.APIVersion, obj.Kind); err == nil && k.Origin == kinds.OriginPackage {
 		res, _, err := r.overlays.Apply([]object.Object{obj})
 		if err != nil {
-			return nil, invalidObject(obj, err)
+			return nil, problem("%v", err)
 		}
 		in.Object, in.Overlays = res[0].Object, res[0].Overlays
 	}
 	p, err := r.r.Prepare(ctx, in)
-	if err != nil {
-		return nil, renderError(obj, err)
-	}
-	return p, nil
+	return p, r.cause(err)
 }
 
 // Render renders the declared object of rec, as Prepare and
-// render.Prepared.Render do.
+// render.Prepared.Render do. render.Reason tells whether an error is about the
+// object.
 func (r *Renderer) Render(ctx context.Context, rec store.Record) (*render.Result, error) {
 	if render.IsChild(rec) {
 		return r.renderChild(ctx, rec)
 	}
-	p, err := r.Prepare(ctx, rec)
+	p, err := r.prepare(ctx, rec)
 	if err != nil {
 		return nil, err
 	}
 	res, err := p.Render(ctx)
-	if err != nil {
-		if _, ok := errors.AsType[*render.NotReadyError](err); ok {
-			return nil, err
-		}
-		return nil, renderError(rec.Object, err)
-	}
-	return res, nil
+	return res, r.cause(err)
 }
 
 // write renders rec and writes what the rendering derives into rec. An
@@ -144,50 +184,160 @@ func (r *Renderer) write(ctx context.Context, rec *store.Record, now time.Time) 
 		}
 		return res.Write(rec, now)
 	}
-	p, err := r.Prepare(ctx, *rec)
+	p, err := r.prepare(ctx, *rec)
 	if err != nil {
 		return err
 	}
 	res, err := p.Render(ctx)
-	nr, notReady := errors.AsType[*render.NotReadyError](err)
-	switch {
-	case notReady:
+	if nr, ok := errors.AsType[*render.NotReadyError](err); ok {
 		rendered, _, err := render.ReadRendered(*rec)
 		if err != nil {
 			return err
 		}
-		rendered.APIContribution, rendered.Waiting = nr.Contribution, true
-		if rec.Rendered, err = toValue(rendered); err != nil {
-			return err
-		}
-		if nr.Files != nil {
-			// Those that its effective spec holds meanwhile are kept.
-			rec.Files = maps.Clone(rec.Files)
-			if rec.Files == nil {
-				rec.Files = map[string]any{}
-			}
-			maps.Copy(rec.Files, nr.Files)
-		}
+		addFiles(rec, nr.Files)
 		rec.DependsOn = nil
 		for _, d := range p.DependsOn() {
 			rec.DependsOn = append(rec.DependsOn, d.Key())
 		}
-		rec.Object.Status = object.SetCondition(rec.Object.Status, object.Condition{
-			Type: render.ConditionReady, Status: object.ConditionFalse, Reason: render.ReasonRefsNotReady, Message: nr.Error(),
-		}, now)
-		return nil
-	case err != nil:
-		return renderError(rec.Object, err)
+		rendered.APIContribution = nr.Contribution
+		return hold(rec, rendered, nr, now)
+	}
+	if err != nil {
+		return r.cause(err)
 	}
 	if err := res.Write(rec, now); err != nil {
 		return err
 	}
 	if res.Status == nil {
 		// The plugin writes the condition Ready of an object of its kind; the
-		// kernel takes back only the one it wrote while the object waited.
+		// kernel takes back only the one it wrote while the object did not
+		// render.
 		rec.Object.Status = dropNotReady(rec.Object.Status)
 	}
 	return nil
+}
+
+// fail writes into rec, whose rendering again gave err, that it does not
+// render: Ready=False with the reason RenderFailed. As one that is not ready,
+// it keeps its effective spec, and how writes through the API shaped it: what
+// is known now besides what its last rendering found. It depends on what its
+// declaration shows, and a Composition also on what it did before, since one
+// that fails does not tell what its children refer to. An err that is not
+// about the object is returned.
+func (r *Renderer) fail(ctx context.Context, rec *store.Record, err error, now time.Time) error {
+	if render.Reason(err) != render.ReasonRenderFailed {
+		return err
+	}
+	if render.IsChild(*rec) {
+		// Its parent, which renders it, says so.
+		return nil
+	}
+	rendered, _, rerr := render.ReadRendered(*rec)
+	if rerr != nil {
+		return rerr
+	}
+	p, perr := r.prepare(ctx, *rec)
+	if perr != nil {
+		if render.Reason(perr) == "" {
+			return perr
+		}
+		if r.r.Files != nil {
+			// Which files it names is not known, so none is read again.
+			rec.Files = nil
+		}
+		return hold(rec, rendered, err, now)
+	}
+	shaped, cerr := p.Contribution(ctx)
+	if cerr != nil {
+		return cerr
+	}
+	for _, c := range rendered.APIContribution {
+		if !slices.ContainsFunc(shaped, func(s render.Contribution) bool { return reflect.DeepEqual(s, c) }) {
+			shaped = append(shaped, c)
+		}
+	}
+	rendered.APIContribution = shaped
+	// What an apply reads counts once the object renders again: with a file
+	// that cannot be read, it fails then too, rather than take the old one.
+	read, ferr := p.WaitingFiles(ctx)
+	switch {
+	case ferr == nil:
+		addFiles(rec, read)
+	case render.Reason(ferr) == "":
+		return ferr
+	default:
+		rec.Files = read
+		err = &render.Error{Problems: mergeProblems(err, ferr)}
+	}
+	if p.Kind().Composition() == nil {
+		rec.DependsOn = nil
+	}
+	rec.DependsOn = slices.Clone(rec.DependsOn)
+	for _, d := range p.DependsOn() {
+		if !slices.Contains(rec.DependsOn, d.Key()) {
+			rec.DependsOn = append(rec.DependsOn, d.Key())
+		}
+	}
+	return hold(rec, rendered, err, now)
+}
+
+// mergeProblems returns the problems of errs, errors about one object, each once.
+func mergeProblems(errs ...error) []schema.Problem {
+	var out []schema.Problem
+	for _, err := range errs {
+		ps := []schema.Problem{{Message: err.Error()}}
+		if re, ok := errors.AsType[*render.Error](err); ok {
+			ps = re.Problems
+		}
+		for _, p := range ps {
+			if !slices.Contains(out, p) {
+				out = append(out, p)
+			}
+		}
+	}
+	return out
+}
+
+// addFiles adds read to the Files of rec. Those that its effective spec holds
+// meanwhile are kept.
+func addFiles(rec *store.Record, read map[string]any) {
+	if read == nil {
+		return
+	}
+	rec.Files = maps.Clone(rec.Files)
+	if rec.Files == nil {
+		rec.Files = map[string]any{}
+	}
+	maps.Copy(rec.Files, read)
+}
+
+// hold writes into rec that it keeps rendered, of its last rendering, because
+// of err, with which it did not render now.
+func hold(rec *store.Record, rendered render.Rendered, err error, now time.Time) error {
+	reason := render.Reason(err)
+	rendered.Waiting, rendered.Failed = true, ""
+	if reason == render.ReasonRenderFailed {
+		rendered.Failed = err.Error()
+	}
+	v, verr := toValue(rendered)
+	if verr != nil {
+		return verr
+	}
+	rec.Rendered = v
+	rec.Object.Status = notReady(rec.Object.Status, reason, err.Error(), now)
+	return nil
+}
+
+// notReady returns status with the condition Ready=False.
+func notReady(status map[string]any, reason, msg string, now time.Time) map[string]any {
+	return object.SetCondition(status, object.Condition{Type: render.ConditionReady, Status: object.ConditionFalse, Reason: reason, Message: msg}, now)
+}
+
+// failure returns why rec does not render, as fail wrote it, or "". It does not
+// read the condition Ready, which the plugin of the object may write over.
+func failure(rec store.Record) string {
+	msg, _ := rec.Rendered["failed"].(string)
+	return msg
 }
 
 // renderChild renders rec, the record of a child of a Composition, as its
@@ -197,7 +347,7 @@ func (r *Renderer) renderChild(ctx context.Context, rec store.Record) (*render.R
 	key, uid := render.ParentKey(rec)
 	parent, err := r.tx.Get(ctx, key)
 	if errors.Is(err, store.ErrNotFound) || (err == nil && parent.Object.Metadata.UID != uid) {
-		return nil, invalid("%s: its parent %s %s is gone", describe(rec.Object), key.Kind, key.Name)
+		return nil, problem("its parent %s %s is gone", key.Kind, key.Name)
 	}
 	if err != nil {
 		return nil, err
@@ -208,18 +358,18 @@ func (r *Renderer) renderChild(ctx context.Context, rec store.Record) (*render.R
 	}
 	c := res.Child(rec.Object.APIVersion, rec.Object.Kind, rec.Object.Metadata.Name)
 	if c == nil {
-		return nil, invalid("%s: its parent %s %s no longer has it", describe(rec.Object), key.Kind, key.Name)
+		return nil, problem("its parent %s %s no longer has it", key.Kind, key.Name)
 	}
 	return c.Result, nil
 }
 
 // dropNotReady removes the condition Ready=False with the reason
-// RefsNotReady from status.
+// RefsNotReady or RenderFailed from status.
 func dropNotReady(status map[string]any) map[string]any {
 	conds, _ := status["conditions"].([]any)
 	kept := slices.DeleteFunc(slices.Clone(conds), func(c any) bool {
 		m, _ := c.(map[string]any)
-		return m["type"] == render.ConditionReady && m["reason"] == render.ReasonRefsNotReady
+		return m["type"] == render.ConditionReady && (m["reason"] == render.ReasonRefsNotReady || m["reason"] == render.ReasonRenderFailed)
 	})
 	if len(kept) == len(conds) {
 		return status
@@ -276,6 +426,11 @@ func renderError(obj object.Object, err error) error {
 		return invalidObject(obj, err)
 	}
 	return fmt.Errorf("render %s: %w", describe(obj), err)
+}
+
+// problem returns an error about an object as a whole, as rendering it gives.
+func problem(format string, args ...any) error {
+	return &render.Error{Problems: []schema.Problem{{Message: fmt.Sprintf(format, args...)}}}
 }
 
 func invalid(format string, args ...any) *Error {

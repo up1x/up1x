@@ -20,19 +20,31 @@ var kernelConditions = []string{"DeletionBlocked", "PruneDenied", "PruneRejected
 // isObserved says whether up1x only reads what o describes.
 func isObserved(o *sdk.Object) bool { return o.Metadata["ownership"] == "observed" }
 
-// resourceReconcile returns the controller of the networks or volumes (what)
-// that were made outside up1x. No Run gives those outputs, so it writes
-// them while the resource is there: what refers to one waits for them. It
-// leaves the managed ones alone.
+// isHeld says whether o is no concern of its controller now: a Run removes
+// it, or is about to, or the kernel says that its spec does not render, or
+// waits for what it reads, and takes that back itself.
+func isHeld(o *sdk.Object) bool {
+	reason := readyOf(o.Status)["reason"]
+	return o.Metadata["deletionTimestamp"] != nil || o.Status["deletionRequested"] != nil || reason == "RefsNotReady" || reason == "RenderFailed"
+}
+
+// resourceReconcile returns the controller of the networks or volumes
+// (what), which writes the condition Ready and the outputs, and never asks
+// for a Run. No Run gives an observed one outputs, so it has them only while
+// it is there: what refers to one waits for them. A managed one, which is
+// left alone as a Service is, keeps those of its converge.
 func (p *plugin) resourceReconcile(what string) sdk.ReconcileFunc {
 	return func(ctx context.Context, o sdk.Object) error {
-		if !isObserved(&o) {
+		if isHeld(&o) || !isObserved(&o) && !converged(&o) {
 			return nil
 		}
 		name := dockerName(&o)
 		r, err := find(ctx, p.docker, what, name)
 		value, reason := "True", "Found"
 		var outputs map[string]any
+		if !isObserved(&o) {
+			outputs = mapOf(o.Status["outputs"])
+		}
 		e, _ := errors.AsType[*sdk.Error](err)
 		switch {
 		case e != nil && e.Reason == "DockerMissing":
@@ -60,15 +72,16 @@ func (p *plugin) resourceReconcile(what string) sdk.ReconcileFunc {
 }
 
 // serviceReconcile reads what runs the Service o and writes the condition
-// Ready. Whose mark it carries is left to the Run it asks for. A program
-// that is gone, or that stopped though its restart policy would have run it
-// again, asks for a Run of apply on behalf of o. The
-// controller leaves o alone while it is being removed, while the converge
-// of its spec has not succeeded, and after its converge failed: the next
-// apply tries again then. An observed object has no converge: it is always
+// Ready, and the outputs of a container. Whose mark it carries is left to
+// the Run it asks for. A program that is gone, or that stopped though its
+// restart policy would have run it again, asks for a Run of apply on behalf
+// of o. The
+// controller leaves o alone while it is being removed, while its spec does not
+// render or waits for what it reads, while the converge of its spec has not succeeded, and
+// after its converge failed: the next apply tries again then. An observed object has no converge: it is always
 // read, and never repaired.
 func (p *plugin) serviceReconcile(ctx context.Context, o sdk.Object) error {
-	if o.Metadata["deletionTimestamp"] != nil || o.Status["deletionRequested"] != nil {
+	if isHeld(&o) {
 		return nil
 	}
 	if isObserved(&o) {
@@ -82,6 +95,9 @@ func (p *plugin) serviceReconcile(ctx context.Context, o sdk.Object) error {
 	seen, err := p.observe(ctx, &o)
 	if err != nil {
 		return err
+	}
+	if seen.outputs == nil && (!isObserved(&o) || seen.reason != containerMissing) {
+		seen.outputs = mapOf(o.Status["outputs"])
 	}
 	if st := seen.status(o.Status); st != nil {
 		if _, err := p.setStatus(ctx, o.Ref(), st); err != nil {
@@ -120,7 +136,7 @@ func (p *plugin) observe(ctx context.Context, o *sdk.Object) (observed, error) {
 		seen.repair = repairs(u, seen, restart)
 		return seen, err
 	default:
-		return p.containerState(ctx, o.Name())
+		return p.containerState(ctx, o)
 	}
 }
 
@@ -137,8 +153,12 @@ func (o observed) status(st map[string]any) map[string]any {
 			delete(out, k)
 		}
 	}
+	delete(out, "outputs")
+	if o.outputs != nil {
+		out["outputs"] = o.outputs
+	}
 	prev := readyOf(st)
-	same := prev["status"] == value && prev["reason"] == o.reason
+	same := prev["status"] == value && prev["reason"] == o.reason && maps.Equal(mapOf(st["outputs"]), o.outputs)
 	for _, k := range []string{"state", "pid", "restarts"} {
 		same = same && fmt.Sprint(st[k]) == fmt.Sprint(out[k])
 	}
@@ -148,31 +168,40 @@ func (o observed) status(st map[string]any) map[string]any {
 	return out
 }
 
-// containerState reads the container name.
-func (p *plugin) containerState(ctx context.Context, name string) (observed, error) {
+// containerMissing is the reason of a Service without its container.
+const containerMissing = "ContainerMissing"
+
+// containerState reads the container of o. One that another tool made under
+// the name gives a managed Service no outputs: its next converge refuses it.
+func (p *plugin) containerState(ctx context.Context, o *sdk.Object) (observed, error) {
+	name := o.Name()
 	c, err := find(ctx, p.docker, "container", name)
 	if err != nil {
 		return observed{}, err
 	}
-	var o observed
+	if c == nil {
+		return observed{reason: containerMissing, repair: true}, nil
+	}
+	var seen observed
+	if isObserved(o) || marked(c, "container", name) == nil {
+		seen.outputs = serviceResult(name, c.ID).Outputs
+	}
 	switch {
-	case c == nil:
-		o.reason, o.repair = "ContainerMissing", true
 	case c.State.Restarting:
 		// Docker runs it again itself.
-		o.reason = "Restarting"
+		seen.reason = "Restarting"
 	case !c.State.Running && restarts(c):
-		o.reason, o.repair = "ContainerStopped", true
+		seen.reason, seen.repair = "ContainerStopped", true
 	case !c.State.Running:
-		o.reason = "ContainerExited"
+		seen.reason = "ContainerExited"
 	case c.State.Health != nil && c.State.Health.Status == "starting":
-		o.reason = "Starting"
+		seen.reason = "Starting"
 	case c.State.Health != nil && c.State.Health.Status == "unhealthy":
-		o.reason = "Unhealthy"
+		seen.reason = "Unhealthy"
 	default:
-		o.ready, o.reason = true, "Running"
+		seen.ready, seen.reason = true, "Running"
 	}
-	return o, nil
+	return seen, nil
 }
 
 // restarts says whether the restart policy of the stopped container c

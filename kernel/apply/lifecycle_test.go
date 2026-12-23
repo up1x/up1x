@@ -637,3 +637,41 @@ func TestConvergeFailedGivesWayToTheReadyThatThePluginWrites(t *testing.T) {
 		t.Errorf("status = %v, want convergedGeneration %d and no outputs", rec.Object.Status, rec.Object.Metadata.Generation)
 	}
 }
+
+func TestAnObjectWaitsWhileWhatItReadsIsGoneAndNoLonger(t *testing.T) {
+	t.Parallel()
+	e := newLifecycleEnv(t)
+	db := e.object("Db", "main", `{}`)
+	app := e.object("App", "solo", `{"host": "${refs['db/main'].status.outputs.host}"}`)
+	if _, err := e.try(apply.Request{Objects: []object.Object{db, app}, SaveOnly: true}); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		outputs map[string]any
+		want    any
+	}{{map[string]any{"host": "db.local"}, nil}, {nil, "RefsNotReady"}, {map[string]any{"host": "db.local"}, nil}} {
+		err := e.store.Tx(t.Context(), func(tx *store.Tx) error {
+			rec, err := tx.Get(t.Context(), db.Key())
+			if err != nil {
+				return err
+			}
+			rec.Object.Status = nil
+			if c.outputs != nil {
+				rec.Object.Status = map[string]any{"outputs": c.outputs}
+			}
+			if _, err := tx.Update(t.Context(), rec, nil); err != nil {
+				return err
+			}
+			s := &apply.Settler{Catalog: e.cat, Project: e.applier.Project, Policies: e.applier.Policies}
+			_, err = s.OutputsChanged(t.Context(), tx, db.Key())
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec, _ := e.lookup(app)
+		if got := condition(rec, "Ready")["reason"]; got != c.want {
+			t.Errorf("Ready of the App with outputs %v of the Db has the reason %v, want %v", c.outputs, got, c.want)
+		}
+	}
+}

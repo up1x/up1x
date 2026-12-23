@@ -461,8 +461,8 @@ func (s *Set) program(src string, key object.Key) *expr.Program {
 
 // Effective returns the object of rec as a when reads it: with its effective
 // spec, and its labels and annotations with the Overlays applied. It is nil
-// for an object that waits for the outputs of others, whose effective spec
-// and labels are not known yet.
+// for an object that waits for the outputs of others, or does not render,
+// whose effective spec and labels are not known yet.
 func Effective(rec store.Record) (*object.Object, error) {
 	if render.Waits(rec) || (rec.Effective == nil && rec.Object.APIVersion != kinds.APIVersion) {
 		return nil, nil //nolint:nilnil // An object that is not known yet is no error.

@@ -59,10 +59,10 @@ func newWorkspace(t *testing.T) func(more string) []check.Finding {
 		"pkgs/site/defs/pair.yaml": site("Pair", "pairs",
 			"    - { id: net, template: { apiVersion: runtime.up1x.dev/v1alpha1, kind: Network, metadata: { name: shared }, spec: {} } }\n"+
 				"    - { id: db, template: { "+docker+", image: db, networks: [network/shared] } } }\n"+
-				"    - { id: web, template: { "+docker+", image: web, networks: [\"network/${self.spec.net}\"], env: { DB: \"${db.status.outputs.unit}\" } } } }\n"),
+				"    - { id: web, template: { "+docker+", image: web, networks: [\"network/${self.spec.net}\"], env: { DB: \"${db.status.outputs.host}\" } } } }\n"),
 		"pkgs/site/defs/disk.yaml": site("Disk", "disks",
 			"    - { id: data, template: { apiVersion: runtime.up1x.dev/v1alpha1, kind: Service, spec: { backend: launchd, command: [run] } } }\n"+
-				"    - { id: app, template: { "+docker+", image: app, volumes: [\"${data.status.outputs.conditions[0]}\"] } } }\n"),
+				"    - { id: app, template: { "+docker+", image: app, volumes: [\"${ {'bind': 'pkgs', 'path': data.status.outputs.log} }\"] } } }\n"),
 	} {
 		write(filepath.Join(dir, name), content, 0o600)
 	}

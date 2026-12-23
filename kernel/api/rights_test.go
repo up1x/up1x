@@ -940,7 +940,7 @@ func TestARunOfAnObjectThatDoesNotRenderTellsNothingOfIt(t *testing.T) {
 	for verbs, tells := range map[string]bool{"run": false, "run, get": true} {
 		e := newServeEnv(t, rights(verbs, ""))
 		for template, want := range map[string]string{
-			"${s3cr3t}": run.ReasonInvalidSpec,
+			"${s3cr3t}": render.ReasonRenderFailed,
 			`${refs["machine/s3cr3t"].status.outputs.x}`: render.ReasonRefsNotReady,
 		} {
 			if err := e.store.Tx(t.Context(), func(tx *store.Tx) error {
@@ -968,7 +968,7 @@ func TestADeleteOfAnObjectThatDoesNotRenderTellsNothingOfIt(t *testing.T) {
 	for verbs, tells := range map[string]bool{"delete": false, "delete, get": true} {
 		e := newServeEnv(t, rights(verbs, ""))
 		for template, want := range map[string]string{
-			"${s3cr3t}": apply.ReasonInvalidSpec,
+			"${s3cr3t}": render.ReasonRenderFailed,
 			`${refs["machine/s3cr3t"].status.outputs.x}`: render.ReasonRefsNotReady,
 		} {
 			if err := e.store.Tx(t.Context(), func(tx *store.Tx) error {

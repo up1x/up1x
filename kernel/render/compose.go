@@ -304,7 +304,11 @@ func (p *Prepared) adoptChildren(res *Result, objs []childObject) {
 	for i, c := range res.Children {
 		deps[objs[i].ref] = true
 		for _, d := range c.Result.DependsOn {
-			deps[d] = true
+			// The children of a child are the concern of that child alone,
+			// which converges them.
+			if !slices.ContainsFunc(c.Result.Composed, func(own ChildEntry) bool { return own.Object == d }) {
+				deps[d] = true
+			}
 		}
 		c.Result.DependsOn = nil
 		for _, entry := range c.Result.APIContribution {
