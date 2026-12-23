@@ -540,9 +540,8 @@ func TestWrapperSaysOnADescriptorOfItsOwnThatItCannotDropRoot(t *testing.T) {
 
 func TestProgramsInheritNoDescriptorOfTheWrapper(t *testing.T) {
 	t.Parallel()
-	e := newEnv(t, envOptions{})
 	l := plugin.NewLauncher(plugin.LauncherOptions{Wrapper: kerneltest.Self(), StateDir: t.TempDir()})
-	wantNoExtraDescriptor(t, l, e.spec.Program)
+	wantNoExtraDescriptor(t, l, filepath.Join(t.TempDir(), "program"))
 }
 
 // wantNoExtraDescriptor makes a script of the program at path, starts it

@@ -87,7 +87,7 @@ said of what it asks for.
 | `api/list` | `list` on some object of the kind. The page leaves out the objects that a `when` does not grant, so it may hold fewer than `limit`. |
 | `api/watch` | `watch` on some object of the kind, when the call names one. The change of an object that the caller may not watch is not sent; for a deletion that takes a rule without a `when`. Rights are judged for each change as they are when it is sent, like the object that it carries. |
 | `api/apply`, `api/revert` | `apply` on each object sent, as the apply leaves it, and the rights [below](#applying). |
-| `api/delete` | `delete` on each target, and for an Overlay `apply` besides ([below](#overlays)) |
+| `api/delete` | `delete` on each target, and for an Overlay `apply` besides ([below](#overlays)). That a target does not render, so that it cannot be deleted, is said to anyone who may delete it, and why only with `get` on it. |
 | `api/adopt` | `adopt` on each target; an owner, for a whole scope without targets |
 | `api/run` | `run` on the target with the action, also for a dry run and for a retry. An idempotency key that names an earlier Run needs `get` on that Run. That the target does not render is said to anyone who may run it, and why only with `get` on it. |
 | `api/answer` | `approve` on the target of the Run. An approval counts `from`, `quorum` and `selfApprove` besides ([`runs.md`](runs.md#inputs)): being an owner does not stand for them. |

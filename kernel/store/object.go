@@ -80,6 +80,10 @@ type Record struct {
 	// too, or empty. Delete removes such objects with the one they go with,
 	// whatever deletes it.
 	DeleteWith string `json:"deleteWith,omitzero"`
+
+	// Invoked reports that a Run on the object that was deleted since, other
+	// than a dry run, was invoked. Only MarkInvoked sets it.
+	Invoked bool `json:"invoked,omitzero"`
 }
 
 // Owners says which field manager owns each part of a declared object:
@@ -253,6 +257,7 @@ func (t *Tx) Create(ctx context.Context, rec Record, by *Author) (Record, error)
 	meta.Generation = 1
 	meta.ResourceVersion = formatRV(rv)
 	rec.Revision = 0
+	rec.Invoked = false
 	if by != nil {
 		rec.Revision = 1
 	}
@@ -283,7 +288,7 @@ func (t *Tx) Create(ctx context.Context, rec Record, by *Author) (Record, error)
 // The resource version of rec must be the current one; otherwise Update
 // fails with ErrConflict and changes nothing.
 //
-// The store keeps the UID, raises the generation when the value of the
+// The store keeps the UID and Invoked, raises the generation when the value of the
 // effective spec or Composed changes, and assigns a new resource version. A change of
 // the declared spec needs an author and becomes a new revision. An update
 // that changes nothing writes nothing and returns the object as it is.
@@ -310,6 +315,7 @@ func (t *Tx) Update(ctx context.Context, rec Record, by *Author) (Record, error)
 	meta.UID = cur.Object.Metadata.UID
 	meta.Generation = cur.Object.Metadata.Generation
 	rec.Revision = cur.Revision
+	rec.Invoked = cur.Invoked
 
 	same, err := sameValue(cur.Effective, rec.Effective)
 	if err != nil {
@@ -364,6 +370,17 @@ func (t *Tx) Update(ctx context.Context, rec Record, by *Author) (Record, error)
 		return Record{}, fmt.Errorf("update %s: %w", describe(key), err)
 	}
 	return rec, nil
+}
+
+// MarkInvoked sets Invoked on the object with the UID uid, if it exists. The
+// object itself does not change: it keeps its resource version, and nobody
+// who watches it is told.
+func (t *Tx) MarkInvoked(ctx context.Context, uid string) error {
+	if _, err := t.tx.ExecContext(ctx, `UPDATE objects SET record = json_set(record, '$.invoked', json('true'))
+		WHERE uid = ? AND json_extract(record, '$.invoked') IS NULL`, uid); err != nil {
+		return fmt.Errorf("mark %s as invoked: %w", uid, err)
+	}
+	return nil
 }
 
 // Delete removes the object with key, its revisions, and its log if it is a

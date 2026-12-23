@@ -115,6 +115,9 @@ func printChanges(s *session, changes []apply.Change) {
 			line += fmt.Sprintf(" (prune, %s)", c.Prune.Traits.Reversibility)
 		}
 		say(s.env.Stdout, "%s\n", line)
+		for _, w := range c.Warnings {
+			say(s.env.Stdout, "  warning: %s\n", w)
+		}
 	}
 	if shown == 0 {
 		say(s.env.Stdout, "%s\n", msg(msgNoChanges))

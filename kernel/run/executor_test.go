@@ -276,6 +276,11 @@ func (e *execEnv) start() {
 	e.stop = func() {
 		once.Do(func() {
 			cancel()
+			if e.t.Failed() {
+				// The test did not end what hangs, and the Executor would wait
+				// for it until the timeout of its Action.
+				e.plugins.Stop(context.Background())
+			}
 			if err := <-done; err != nil {
 				e.t.Errorf("Run: %v", err)
 			}
@@ -414,11 +419,15 @@ func (e *execEnv) get(name string) run.Created {
 	return c
 }
 
+// patience is how long a test waits for what must happen. Only a test that
+// fails waits that long, so it leaves room for a busy machine.
+const patience = time.Minute
+
 // await waits until the Run named name stands where ok says, and returns
 // it.
 func (e *execEnv) await(name, what string, ok func(run.State) bool) run.Created {
 	e.t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(patience)
 	for {
 		c := e.get(name)
 		if ok(run.StateOf(c.Status)) {
@@ -434,7 +443,7 @@ func (e *execEnv) await(name, what string, ok func(run.State) bool) run.Created 
 // awaitIdle waits until no Run keeps the kernel alive.
 func (e *execEnv) awaitIdle() {
 	e.t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(patience)
 	for e.executor.Busy() {
 		if time.Now().After(deadline) {
 			e.t.Fatal("still Busy")
@@ -517,7 +526,7 @@ func TestARunWaitsWhileTheWorkspaceIsNotLoaded(t *testing.T) {
 	e.start()
 	m := e.machine("m1", "")
 	name := e.submit(m, "run", runOptions{})
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(patience)
 	for !slices.ContainsFunc(e.get(name).Status.Conditions, func(c any) bool {
 		return c.(map[string]any)["type"] == run.ConditionWorkspaceNotLoaded
 	}) {

@@ -416,6 +416,22 @@ func TestAnIdleKernelStops(t *testing.T) {
 	}
 }
 
+func TestAKernelAskedToStopDoesNotWaitForItsNextLook(t *testing.T) {
+	w := newWS(t)
+	k := w.start(daemon.Options{Tick: time.Hour})
+	c, err := w.connect("1.0.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Call(t.Context(), daemon.MethodShutdown, nil, nil); err != nil {
+		t.Fatalf("shutdown = %v, want an answer before the kernel stops", err)
+	}
+	_ = c.Close()
+	if err := k.stopped(t); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestARestartedKernelRunsWhatThePreviousOneLeft(t *testing.T) {
 	w := newWS(t)
 	runs := w.apply()

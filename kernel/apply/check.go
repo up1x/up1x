@@ -119,9 +119,6 @@ func (c *checking) collect(ctx context.Context, tx *store.Tx) error {
 	}, &c.res)
 	if ae, ok := errors.AsType[*Error](err); ok && ae.Reason != ReasonLayerRequired && ae.Reason != ReasonLayerNotFound {
 		c.refusal, err = ae, nil
-	} else if _, ok := errors.AsType[*render.NotReadyError](err); ok {
-		// An object to delete does not render.
-		c.refusal, err = errorf(jsonrpc.CodeInvalidInput, render.ReasonRefsNotReady, "%v", err), nil
 	}
 	if err != nil {
 		return err

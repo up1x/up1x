@@ -70,7 +70,7 @@ func uninstall(ctx context.Context, tx *store.Tx, l *loaded, before map[object.K
 			keep[plugin.Key(p.Name())] = true
 		}
 	}
-	var gone []store.Record
+	var gone, defs []store.Record
 	for _, key := range slices.SortedFunc(maps.Keys(before), compareKeys) {
 		rec := before[key]
 		if keep[key] || rec.Object.APIVersion != kinds.APIVersion {
@@ -78,13 +78,14 @@ func uninstall(ctx context.Context, tx *store.Tx, l *loaded, before map[object.K
 		}
 		switch rec.Object.Kind {
 		case kinds.Definition:
-			if err := checkUnused(rec, before); err != nil {
-				return err
-			}
+			defs = append(defs, rec)
 			gone = append(gone, rec)
 		case kinds.Package, kinds.Plugin:
 			gone = append(gone, rec)
 		}
+	}
+	if err := checkUnused(defs, before); err != nil {
+		return err
 	}
 	for _, rec := range gone {
 		if err := tx.Delete(ctx, rec.Object.Key(), rec.Object.Metadata.ResourceVersion); err != nil {
@@ -94,31 +95,56 @@ func uninstall(ctx context.Context, tx *store.Tx, l *loaded, before map[object.K
 	return nil
 }
 
-// checkUnused refuses to remove the Definition rec while objects of its
-// kind exist among before.
-func checkUnused(rec store.Record, before map[object.Key]store.Record) error {
-	var spec kinds.DefinitionSpec
-	if err := value.UnmarshalValue(rec.Object.Spec, &spec); err != nil {
-		return fmt.Errorf("read %s: %w", describe(rec.Object), err)
-	}
-	var used []render.ObjectRef
-	for _, key := range slices.SortedFunc(maps.Keys(before), compareKeys) {
+// checkUnused refuses to remove the Definitions defs while objects of their
+// kinds exist among before. It names those of every kind of one Package, as
+// they may refer to each other, but not the children of a Composition that is
+// among them, which go with it.
+func checkUnused(defs []store.Record, before map[object.Key]store.Record) error {
+	type kind struct{ group, name string }
+	kindOf := func(key object.Key) kind {
 		group, _, _ := strings.Cut(key.APIVersion, "/")
-		if group == spec.Group && key.Kind == spec.Names.Kind {
-			used = append(used, refOf(before[key].Object))
+		return kind{group, key.Kind}
+	}
+	pkgs := map[kind]string{}
+	for _, rec := range defs {
+		var spec kinds.DefinitionSpec
+		if err := value.UnmarshalValue(rec.Object.Spec, &spec); err != nil {
+			return fmt.Errorf("read %s: %w", describe(rec.Object), err)
+		}
+		pkg := ""
+		for _, o := range rec.Object.Metadata.OwnerReferences {
+			if o.Kind == kinds.Package {
+				pkg = o.Name
+			}
+		}
+		pkgs[kind{spec.Group, spec.Names.Kind}] = pkg
+	}
+	d := InUseDetails{}
+	var used []string
+	for _, key := range slices.SortedFunc(maps.Keys(before), compareKeys) {
+		k := kindOf(key)
+		pkg, ok := pkgs[k]
+		if !ok || (len(used) > 0 && pkg != d.Package) {
+			continue
+		}
+		if rec := before[key]; render.IsChild(rec) {
+			parent, uid := render.ParentKey(rec)
+			p, there := before[parent]
+			if _, goes := pkgs[kindOf(parent)]; goes && there && p.Object.Metadata.UID == uid {
+				continue
+			}
+		}
+		d.Package = pkg
+		d.Objects = append(d.Objects, refOf(before[key].Object))
+		if name := k.group + "/" + k.name; !slices.Contains(used, name) {
+			used = append(used, name)
 		}
 	}
 	if len(used) == 0 {
 		return nil
 	}
-	pkg := ""
-	for _, o := range rec.Object.Metadata.OwnerReferences {
-		if o.Kind == kinds.Package {
-			pkg = o.Name
-		}
-	}
-	e := errorf(jsonrpc.CodeConflict, ReasonPackageInUse, "the kind %s/%s of Package %s cannot be removed while %d objects of it exist; delete them first", spec.Group, spec.Names.Kind, pkg, len(used))
-	e.Details = InUseDetails{Package: pkg, Objects: used}
+	e := errorf(jsonrpc.CodeConflict, ReasonPackageInUse, "the kinds %s of Package %s cannot be removed while %d objects of them exist; delete them first", strings.Join(used, ", "), d.Package, len(d.Objects))
+	e.Details = d
 	return e
 }
 

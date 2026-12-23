@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/up1x/up1x/kernel/catalog"
 	"github.com/up1x/up1x/kernel/kinds"
@@ -162,6 +163,19 @@ func ConvergedGeneration(rec store.Record) int64 {
 func ForTarget(ctx context.Context, tx *store.Tx, uid, lifecycle string) ([]Created, error) {
 	return withLabels(ctx, tx, map[string]string{LabelTarget: uid, LabelLifecycle: lifecycle})
 }
+
+// Invoked reports whether a Run on the object of rec, other than a dry run,
+// was ever invoked, whatever its outcome: what it made may exist.
+func Invoked(ctx context.Context, tx *store.Tx, rec store.Record) (bool, error) {
+	if rec.Invoked {
+		return true, nil
+	}
+	runs, err := withLabels(ctx, tx, map[string]string{LabelTarget: rec.Object.Metadata.UID})
+	return slices.ContainsFunc(runs, wasInvoked), err
+}
+
+// wasInvoked reports whether c was invoked, other than as a dry run.
+func wasInvoked(c Created) bool { return c.Status.StartedAt != "" && !c.Spec.DryRun }
 
 // withLabels returns the Runs that have each of labels, oldest first.
 func withLabels(ctx context.Context, tx *store.Tx, labels map[string]string) ([]Created, error) {

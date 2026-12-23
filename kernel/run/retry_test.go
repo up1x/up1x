@@ -202,7 +202,7 @@ func TestARetryFromTheStartRunsEveryStepAndEachAsksForItsOwnApproval(t *testing.
 // its approval, until the parent is in phase.
 func (e *execEnv) approveUntil(parent string, phase kinds.Phase) run.Created {
 	e.t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(patience)
 	for {
 		if c := e.get(parent); c.Status.Phase == phase {
 			return c

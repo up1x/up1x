@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/up1x/up1x/cmd/up1x/internal/cli"
+	"github.com/up1x/up1x/kernel/jsonrpc"
 	"github.com/up1x/up1x/kernel/kinds"
 	"github.com/up1x/up1x/kernel/secret"
 	"github.com/up1x/up1x/kernel/store"
@@ -123,10 +124,12 @@ func TestAuditExportOfManyPagesIsWhole(t *testing.T) {
 	w := applied(t)
 	w.stopKernel()
 	s, _ := w.openStore()
-	const many = 20000
+	// More than one message of the kernel can hold.
+	const size = 64 << 10
+	const many = jsonrpc.MaxMessageSize/size + 1
 	first := store.AuditEntry{
 		Run: "019b1d2e-0000-7000-8000-000000000001", Principal: "user:alice", CreatedBy: "user:alice", Surface: "cli", Action: "bulk",
-		Target: store.AuditTarget{APIVersion: "machines.example.com/v1", Kind: "Machine", Name: "m1"}, Reason: strings.Repeat("x", 900),
+		Target: store.AuditTarget{APIVersion: "machines.example.com/v1", Kind: "Machine", Name: "m1"}, Reason: strings.Repeat("x", size),
 	}
 	err := s.Tx(t.Context(), func(tx *store.Tx) error {
 		for range many {
@@ -139,7 +142,6 @@ func TestAuditExportOfManyPagesIsWhole(t *testing.T) {
 	if err := errors.Join(err, s.Close()); err != nil {
 		t.Fatal(err)
 	}
-	// More than one message of the kernel can hold.
 	got := w.audit("--run", first.Run)
 	if len(got) != many || got[many-1].Seq != got[0].Seq+many-1 {
 		t.Errorf("exported %d entries, want all %d in order", len(got), many)

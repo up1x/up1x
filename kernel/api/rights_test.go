@@ -964,6 +964,37 @@ func TestARunOfAnObjectThatDoesNotRenderTellsNothingOfIt(t *testing.T) {
 	}
 }
 
+func TestADeleteOfAnObjectThatDoesNotRenderTellsNothingOfIt(t *testing.T) {
+	for verbs, tells := range map[string]bool{"delete": false, "delete, get": true} {
+		e := newServeEnv(t, rights(verbs, ""))
+		for template, want := range map[string]string{
+			"${s3cr3t}": apply.ReasonInvalidSpec,
+			`${refs["machine/s3cr3t"].status.outputs.x}`: render.ReasonRefsNotReady,
+		} {
+			if err := e.store.Tx(t.Context(), func(tx *store.Tx) error {
+				rec, err := tx.Get(t.Context(), object.Key{APIVersion: machineAPI, Kind: "Machine", Namespace: "default", Name: "dev"})
+				if err != nil {
+					return err
+				}
+				if err := tx.MarkInvoked(t.Context(), rec.Object.Metadata.UID); err != nil {
+					return err
+				}
+				rec.Object.Spec["test"] = map[string]any{"value": template}
+				_, err = tx.Update(t.Context(), rec, &store.Author{Principal: "user:siti", FieldManager: "cli"})
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			err := e.as(budi, api.MethodDelete, api.DeleteParams{Targets: []render.ObjectRef{{APIVersion: machineAPI, Kind: "Machine", Name: "dev"}}}, nil)
+			if code(err) != jsonrpc.CodeInvalidInput || reason(err) != want || !strings.Contains(err.Error(), "Machine/dev") {
+				t.Errorf("delete with %s = %v, want %s that names Machine/dev", verbs, err, want)
+			} else if strings.Contains(err.Error(), "s3cr3t") != tells {
+				t.Errorf("delete with %s = %v, want what is wrong told: %t", verbs, err, tells)
+			}
+		}
+	}
+}
+
 func TestAStrangerDoesNotLearnWhichKindsThereAre(t *testing.T) {
 	e := newServeEnv(t, rights("get", ""))
 	var said []string

@@ -394,7 +394,7 @@ func TestARootRunWhosePluginIsKilledSaysItsProgramMayStillRun(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	// The log says so; the Run, whose action is idempotent, runs again.
-	for deadline := time.Now().Add(10 * time.Second); !strings.Contains(e.logText(name), "the Run ran as root, which may still run"); {
+	for deadline := time.Now().Add(patience); !strings.Contains(e.logText(name), "the Run ran as root, which may still run"); {
 		if time.Now().After(deadline) {
 			t.Fatalf("log = %q, want it to say that the program that ran as root may still run", e.logText(name))
 		}

@@ -1,11 +1,16 @@
 package run_test
 
 import (
+	"encoding/json"
+	"slices"
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
+
 	"github.com/up1x/up1x/kernel/internal/kerneltest"
 	"github.com/up1x/up1x/kernel/kinds"
+	"github.com/up1x/up1x/kernel/object"
 	"github.com/up1x/up1x/kernel/run"
 	"github.com/up1x/up1x/kernel/store"
 )
@@ -77,5 +82,82 @@ func TestRetentionKeepsTheLastHundredReadRuns(t *testing.T) {
 	}
 	if _, err := e.store.Get(t.Context(), pending.Record.Object.Key()); err != nil {
 		t.Errorf("a pending Run was pruned: %v", err)
+	}
+}
+
+func TestTheRetentionOfARunIsNoChangeOfItsTarget(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	ctx := t.Context()
+	at := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	web := kerneltest.Object(t, e.ws.Catalog, "web.example.com/Service", "web", `{"image": "nginx"}`)
+	var before store.Record
+	if err := e.store.Tx(ctx, func(tx *store.Tx) (err error) {
+		before, err = tx.Create(ctx, store.Record{Object: web, Effective: map[string]any{"cpu": json.Number("0.10")}}, &store.Author{Principal: "user:upik", FieldManager: "test"})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	c := e.mustCreate(t, e.request(t, before.Object, "deploy"))
+	if err := e.store.Tx(ctx, func(tx *store.Tx) error {
+		rec, err := tx.Get(ctx, c.Record.Object.Key())
+		if err != nil {
+			return err
+		}
+		rec.Object.Status["startedAt"] = at.Format(time.RFC3339Nano)
+		_, err = tx.Update(ctx, rec, nil)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	finishAt(t, e, c, kinds.PhaseSucceeded, at)
+	page, err := e.store.List(ctx, store.ListOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := e.store.Tx(ctx, func(tx *store.Tx) error {
+		n, err := run.PruneRuns(ctx, tx, at.Add(run.LongRetention+time.Hour))
+		if w := tx.Written(); n != 1 || !slices.Equal(w, []object.Key{c.Record.Object.Key()}) {
+			t.Errorf("the retention deleted %d Runs and wrote %v, want the Run alone", n, w)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for ch, err := range e.store.Watch(ctx, page.ResourceVersion) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ch.Type != store.Deleted || ch.Key != c.Record.Object.Key() {
+			t.Errorf("first change after the retention = %+v, want the Run deleted", ch)
+		}
+		break
+	}
+	after, err := e.store.Get(ctx, web.Key())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := before
+	want.Invoked = true
+	if diff := cmp.Diff(want, after); diff != "" {
+		t.Errorf("record of the target (-want +got):\n%s", diff)
+	}
+
+	// A writer that read the record before keeps the mark.
+	stale := before
+	stale.Object.Status = map[string]any{"note": "written"}
+	if err := e.store.Tx(ctx, func(tx *store.Tx) error {
+		rec, err := tx.Update(ctx, stale, nil)
+		if err != nil {
+			return err
+		}
+		invoked, err := run.Invoked(ctx, tx, rec)
+		if !invoked {
+			t.Error("the target no longer counts as invoked")
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
 	}
 }

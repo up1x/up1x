@@ -202,6 +202,13 @@ func fetchFirst[R any](ctx context.Context, s *Server, req apply.FetchRequest, d
 func (s *Server) applyFetched(ctx context.Context, req apply.WorkspaceRequest) (*apply.WorkspaceResult, error) {
 	res, err := s.Workspace.Apply(ctx, req)
 	if err != nil {
+		// The Runs that delete the built-in objects of a Package are stored
+		// though the apply waits for them.
+		if ae, ok := errors.AsType[*apply.Error](err); ok {
+			if d, ok := ae.Details.(apply.InUseDetails); ok {
+				s.submit(req.DryRun, d.Runs)
+			}
+		}
 		return nil, err
 	}
 	// The install comes first, so that the Runs go to the plugins it

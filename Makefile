@@ -4,8 +4,12 @@
 GOLANGCI_LINT_VERSION := v2.16.0
 GOVULNCHECK_VERSION := v1.11.0
 
-GOLANGCI_LINT := go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)
-GOVULNCHECK := go run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION)
+GOLANGCI_LINT := github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)
+GOVULNCHECK := golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION)
+
+# The systems up1x runs on. A tool that reads the code sees the files of one
+# of them only, so it runs for each, on any of them.
+SYSTEMS := linux darwin
 
 # Directory of every Go module in the repository.
 MODULES := . sdk plugins/exec plugins/http plugins/events plugins/flow plugins/runtime
@@ -13,6 +17,10 @@ MODULES := . sdk plugins/exec plugins/http plugins/events plugins/flow plugins/r
 # each runs a command in every module directory and stops at the first
 # failure.
 each = for m in $(MODULES); do (cd $$m && $(1)) || exit 1; done
+
+# read runs a tool, which is built for this system, in every module directory
+# for each of the SYSTEMS.
+read = for os in $(SYSTEMS); do $(call each,go run -exec "env GOOS=$$os" $(1)); done
 
 .PHONY: check tidy lint vet test test-sudo test-root test-ssh test-systemd vulncheck fmt
 
@@ -24,7 +32,7 @@ tidy:
 	@$(call each,go mod tidy -diff)
 
 lint:
-	@$(call each,$(GOLANGCI_LINT) run ./...)
+	@$(call read,$(GOLANGCI_LINT) run ./...)
 
 vet:
 	@$(call each,go vet ./...)
@@ -52,8 +60,8 @@ test-systemd:
 	trap "docker kill $$id >/dev/null" EXIT && docker exec $$id sh test/systemd.sh
 
 vulncheck:
-	@$(call each,$(GOVULNCHECK) ./...)
+	@$(call read,$(GOVULNCHECK) ./...)
 
 # fmt rewrites files with the configured formatters.
 fmt:
-	@$(call each,$(GOLANGCI_LINT) fmt ./...)
+	@$(call each,go run $(GOLANGCI_LINT) fmt ./...)

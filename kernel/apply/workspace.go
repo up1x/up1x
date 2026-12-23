@@ -804,7 +804,7 @@ func (w *Workspace) applyTx(ctx context.Context, tx *store.Tx, l *loaded, req Wo
 		}
 	}
 	by := &store.Author{Principal: req.Principal.String(), FieldManager: render.FieldManagerRootFiles}
-	if err := install(ctx, tx, l, before, by, w.now()); err != nil {
+	if err := w.install(ctx, tx, l, before, by, req, res); err != nil {
 		return err
 	}
 	recorded, err := recordInstalled(ctx, tx, l)
@@ -876,6 +876,38 @@ func (w *Workspace) applyTx(ctx context.Context, tx *store.Tx, l *loaded, req Wo
 	}
 	res.Changes = append(res.Changes, changes...)
 	return labelChanges(ctx, tx, l, before, res.Changes)
+}
+
+// install is the function install that first forgets, in tx, the built-in
+// objects that keep a Package or a kind from being removed when none of them
+// needs a Run for that. It takes them out of before, and adds their changes to
+// res.
+func (w *Workspace) install(ctx context.Context, tx *store.Tx, l *loaded, before map[object.Key]store.Record, by *store.Author, req WorkspaceRequest, res *WorkspaceResult) error {
+	for {
+		// It writes nothing before it refuses to remove one in use.
+		err := install(ctx, tx, l, before, by, w.now())
+		ae, ok := errors.AsType[*Error](err)
+		if !ok || ae.Reason != ReasonPackageInUse {
+			return err
+		}
+		changes, err := w.removeBuiltIns(ctx, tx, req, res.ApplyID, ae)
+		if err != nil {
+			return err
+		}
+		if slices.ContainsFunc(changes, func(ch Change) bool { return ch.Prune != nil }) {
+			// The Runs outlive this apply, which fails: deleteBuiltIns makes them.
+			return ae
+		}
+		res.Changes = append(res.Changes, changes...)
+		left, err := listAll(ctx, tx)
+		if err != nil {
+			return err
+		}
+		maps.DeleteFunc(before, func(key object.Key, _ store.Record) bool {
+			_, ok := left[key]
+			return !ok
+		})
+	}
 }
 
 // recordInstalled records the lock and the entry file of l as what the store
@@ -1359,8 +1391,8 @@ func (w *Workspace) fresh(p *packages.Package) bool {
 }
 
 // store applies l in one transaction, or for a dry run computes what it
-// would do; check, when set, may refuse it before it commits. A Package that cannot be removed for its built-in objects gets
-// them deleted first.
+// would do; check, when set, may refuse it before it commits. A Package that
+// cannot be removed for built-in objects that Runs delete gets those Runs first.
 func (w *Workspace) store(ctx context.Context, l *loaded, req WorkspaceRequest, res *WorkspaceResult, check func(*store.Tx) error) error {
 	err := w.Store.Tx(ctx, func(tx *store.Tx) error {
 		if err := w.applyTx(ctx, tx, l, req, res); err != nil {
@@ -1391,38 +1423,22 @@ func (w *Workspace) store(ctx context.Context, l *loaded, req WorkspaceRequest, 
 // the Runs: the Package goes on the apply after them. A dry run instead puts
 // the deletes in into, with a warning that the rest waits for them.
 func (w *Workspace) deleteBuiltIns(ctx context.Context, req WorkspaceRequest, into *WorkspaceResult, ae *Error) error {
-	d, ok := ae.Details.(InUseDetails)
-	if !ok || w.Current == nil || req.SaveOnly || req.NoPrune {
-		return ae
-	}
-	a := &Applier{Store: w.Store, Catalog: w.Current.Catalog, Project: w.Current.Project, Policies: w.Current.Policies, Now: w.Now}
+	d, _ := ae.Details.(InUseDetails)
+	var forgotten []string
 	err := w.Store.Tx(ctx, func(tx *store.Tx) error {
-		recs := make([]store.Record, 0, len(d.Objects))
-		for _, ref := range d.Objects {
-			rec, err := tx.Get(ctx, ref.Key())
-			if err != nil {
-				return err
-			}
-			if !builtInOf(rec, d.Package) {
-				return ae
-			}
-			recs = append(recs, rec)
-		}
-		c := cause{
-			principal: req.Owner, surface: req.Surface, dryRun: req.DryRun, noSudoCache: req.NoSudoCache,
-			causedBy: &kinds.CausedBy{Apply: &kinds.ApplyCause{ID: into.ApplyID, Principal: req.Principal.String()}},
-		}
-		res, err := a.delete(ctx, tx, recs, c, w.now())
+		changes, err := w.removeBuiltIns(ctx, tx, req, into.ApplyID, ae)
 		if err != nil {
 			return err
 		}
-		for _, ch := range res.Changes {
+		for _, ch := range changes {
 			if ch.Prune != nil {
 				d.Runs = append(d.Runs, ch.Prune.Name)
+			} else {
+				forgotten = append(forgotten, fmt.Sprintf("%s/%s (%s)", ch.Target.Kind, ch.Target.Name, strings.Join(ch.Warnings, ", ")))
 			}
 		}
 		if req.DryRun {
-			into.Changes = res.Changes
+			into.Changes = changes
 			into.Warnings = append(into.Warnings, fmt.Sprintf("Package %s drops a kind that its built-in objects still use: they are deleted first, and nothing else changes until the command runs again after that", d.Package))
 			return errDryRun
 		}
@@ -1432,7 +1448,40 @@ func (w *Workspace) deleteBuiltIns(ctx context.Context, req WorkspaceRequest, in
 		return err
 	}
 	ae.Details = d
+	if len(forgotten) > 0 {
+		ae.Message += "; already gone: " + strings.Join(forgotten, ", ")
+	}
 	return ae
+}
+
+// removeBuiltIns deletes, within tx, the objects that keep the Package of ae
+// from being removed, as the kinds that Current knows say, when each is a
+// built-in object that only that Package declares, and returns ae otherwise.
+func (w *Workspace) removeBuiltIns(ctx context.Context, tx *store.Tx, req WorkspaceRequest, applyID string, ae *Error) ([]Change, error) {
+	d, ok := ae.Details.(InUseDetails)
+	if !ok || w.Current == nil || req.SaveOnly || req.NoPrune {
+		return nil, ae
+	}
+	recs := make([]store.Record, 0, len(d.Objects))
+	for _, ref := range d.Objects {
+		rec, err := tx.Get(ctx, ref.Key())
+		if err != nil {
+			return nil, err
+		}
+		if !builtInOf(rec, d.Package) {
+			return nil, ae
+		}
+		recs = append(recs, rec)
+	}
+	a := &Applier{Store: w.Store, Catalog: w.Current.Catalog, Project: w.Current.Project, Policies: w.Current.Policies, Now: w.Now}
+	res, err := a.delete(ctx, tx, recs, cause{
+		principal: req.Owner, surface: req.Surface, dryRun: req.DryRun, noSudoCache: req.NoSudoCache,
+		causedBy: &kinds.CausedBy{Apply: &kinds.ApplyCause{ID: applyID, Principal: req.Principal.String()}},
+	}, w.now())
+	if err != nil {
+		return nil, err
+	}
+	return res.Changes, nil
 }
 
 // builtInOf reports whether rec is a built-in object that only the Package

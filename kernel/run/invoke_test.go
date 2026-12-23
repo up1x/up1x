@@ -263,7 +263,7 @@ func (e *invokeEnv) start(target store.Record, action string, inputs map[string]
 // that crashed before.
 func (e *invokeEnv) invoke(name string) run.Created {
 	e.t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(patience)
 	for {
 		c, err := e.invoker.Invoke(e.t.Context(), name)
 		if _, ok := errors.AsType[*plugin.BackoffError](err); ok && time.Now().Before(deadline) {

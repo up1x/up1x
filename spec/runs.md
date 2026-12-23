@@ -394,7 +394,10 @@ A Run that has ended is not changed (code `-32018`, reason `Finished`).
 When the kernel starts, it kills the plugin processes that a previous
 kernel left, makes the Runs that were Running Unknown and resolves them
 as below, and takes up every Run that has not ended. Finished Runs past
-their retention are removed every hour.
+their retention are removed every hour. The target of one that was invoked,
+other than a dry run, keeps that it was, which a delete reads
+([`apply.md`](apply.md#delete)). So does that of a Run that `api/delete`
+removes.
 
 A kernel that starts uses what the latest stored apply installed only
 when the workspace files still give it ([`kernel.md`](kernel.md)). Until

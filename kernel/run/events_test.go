@@ -51,7 +51,7 @@ func (e *execEnv) recordEvents() {
 // and returns it.
 func awaitEvent(t *testing.T, st *store.Store, source, id string) map[string]any {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(patience)
 	for {
 		ev, err := st.Event(t.Context(), source, id)
 		if err == nil {
@@ -384,7 +384,7 @@ func TestAWatcherThatRestartsFromItsCursorMissesNoEventAndMakesNoRunTwice(t *tes
 	<-inst.Gone()
 	// The next instance starts once its backoff is over, by the clock of
 	// the plugins, which is not that of the Executor.
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(patience)
 	for {
 		if _, err := e.plugins.Get(t.Context(), "machines"); err == nil {
 			break
@@ -543,7 +543,7 @@ func TestAnInputAPluginAsksForNamesItsRun(t *testing.T) {
 // awaitFile waits until the file exists.
 func awaitFile(t *testing.T, file string) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(patience)
 	for {
 		if _, err := os.Stat(file); err == nil {
 			return

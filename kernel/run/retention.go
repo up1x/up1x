@@ -23,28 +23,35 @@ const (
 )
 
 // PruneRuns deletes, within tx, the finished Runs that are past their
-// retention at now. A Run that has not finished is always kept.
+// retention at now, and records on the target of one that was invoked that it
+// was. A Run that has not finished is always kept.
 func PruneRuns(ctx context.Context, tx *store.Tx, now time.Time) (deleted int, err error) {
 	short, long, err := finishedRuns(ctx, tx, now)
 	if err != nil {
 		return 0, err
 	}
-	var drop []store.Record
+	var drop []Created
 	for _, es := range short {
 		slices.SortFunc(es, func(a, b entry) int { return b.finished.Compare(a.finished) })
 		for i, e := range es {
 			if i >= ShortKeep && now.Sub(e.finished) > ShortRetention {
-				drop = append(drop, e.rec)
+				drop = append(drop, e.run)
 			}
 		}
 	}
 	for _, e := range long {
 		if now.Sub(e.finished) > LongRetention {
-			drop = append(drop, e.rec)
+			drop = append(drop, e.run)
 		}
 	}
-	slices.SortFunc(drop, func(a, b store.Record) int { return cmp.Compare(a.Object.Metadata.Name, b.Object.Metadata.Name) })
-	for _, rec := range drop {
+	slices.SortFunc(drop, func(a, b Created) int {
+		return cmp.Compare(a.Record.Object.Metadata.Name, b.Record.Object.Metadata.Name)
+	})
+	for _, c := range drop {
+		if err := KeepInvoked(ctx, tx, c); err != nil {
+			return deleted, fmt.Errorf("prune runs: %w", err)
+		}
+		rec := c.Record
 		if err := tx.Delete(ctx, rec.Object.Key(), rec.Object.Metadata.ResourceVersion); err != nil {
 			return deleted, fmt.Errorf("prune runs: %w", err)
 		}
@@ -53,9 +60,18 @@ func PruneRuns(ctx context.Context, tx *store.Tx, now time.Time) (deleted int, e
 	return deleted, nil
 }
 
+// KeepInvoked records on the target of c, which is about to be deleted, that
+// c was invoked, if it was, for Invoked to tell once c is gone.
+func KeepInvoked(ctx context.Context, tx *store.Tx, c Created) error {
+	if !wasInvoked(c) {
+		return nil
+	}
+	return tx.MarkInvoked(ctx, c.Spec.Target.UID)
+}
+
 // entry is a finished Run and when it finished.
 type entry struct {
-	rec      store.Record
+	run      Created
 	finished time.Time
 }
 
@@ -77,7 +93,7 @@ func finishedRuns(ctx context.Context, tx *store.Tx, now time.Time) (short map[[
 			if !c.Status.Phase.Final() {
 				continue
 			}
-			e := entry{rec: rec, finished: finishedAt(c, now)}
+			e := entry{run: c, finished: finishedAt(c, now)}
 			if readOnly(c.Status.Traits) && c.Status.Phase == kinds.PhaseSucceeded {
 				k := [2]string{c.Spec.Target.UID, c.Spec.Action}
 				short[k] = append(short[k], e)

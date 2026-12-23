@@ -41,7 +41,9 @@ jobs:
             **/go.mod
             **/go.sum
             Makefile
-      - run: make check
+      # Linux checks the code of both systems, so macOS, whose runners are
+      # scarce, only does what needs it.
+      - run: make ${{ matrix.os == 'macos-latest' && 'vet test' || 'check' }}
 
   sudo:
     # The way to root is tested with the real sudo, in a container.

@@ -14,6 +14,7 @@ import (
 	"github.com/up1x/up1x/kernel/object"
 	"github.com/up1x/up1x/kernel/policy"
 	"github.com/up1x/up1x/kernel/principal"
+	"github.com/up1x/up1x/kernel/rbac"
 	"github.com/up1x/up1x/kernel/render"
 	"github.com/up1x/up1x/kernel/run"
 	"github.com/up1x/up1x/kernel/store"
@@ -35,8 +36,12 @@ const (
 	ConditionPruneRejected = "PruneRejected"
 )
 
-// warnNoEffect is the warning on an object that a delete only forgets.
-const warnNoEffect = "no effect in the tool: the object is only forgotten"
+// The warnings on an object that a delete only forgets.
+const (
+	warnNoEffect = "no effect in the tool: the object is only forgotten"
+	// warnNeverRun is that on one that does not render, but was never run.
+	warnNeverRun = "never run, " + warnNoEffect
+)
 
 // RunRef is a Run that an apply or a delete made, or would make for a dry
 // run, in which case it has no name.
@@ -66,6 +71,8 @@ type cause struct {
 	dryRun    bool
 	// noSudoCache keeps the passwords of the Runs out of the cache.
 	noSudoCache bool
+	// judge, when set, judges what the principal may be told.
+	judge *rbac.Judge
 }
 
 // lifecycleOf returns the lifecycle of the kind of rec, or nil.
@@ -167,7 +174,8 @@ type DeleteRequest struct {
 
 // Delete deletes the objects of req: through a Run of the delete of their
 // kind, referrers first, or by forgetting them when their kind has none,
-// they are observed, or they are data. An object that an object left out
+// they are observed, they are data, or they wait for the outputs of others
+// and no Run was ever invoked on them. An object that an object left out
 // of req refers to is not deleted: that is a conflict.
 func (a *Applier) Delete(ctx context.Context, req DeleteRequest) (*Result, error) {
 	var res *Result
@@ -190,7 +198,7 @@ func (a *Applier) Delete(ctx context.Context, req DeleteRequest) (*Result, error
 			}
 			recs = append(recs, rec)
 		}
-		c := cause{principal: req.Principal, surface: req.Surface, dryRun: req.DryRun, noSudoCache: req.NoSudoCache}
+		c := cause{principal: req.Principal, surface: req.Surface, dryRun: req.DryRun, noSudoCache: req.NoSudoCache, judge: j}
 		err = a.unpatching(ctx, tx, req, recs, func() error {
 			res, err = a.delete(ctx, tx, recs, c, a.now())
 			return err
@@ -282,14 +290,8 @@ func (a *Applier) deleteOne(ctx context.Context, tx *store.Tx, r *Renderer, rec 
 	k, lc := lifecycleOf(a.Catalog, rec)
 	forget := lc == nil || lc.Delete == "" || rec.Object.Metadata.Ownership == object.Observed || (k != nil && k.Spec != nil && k.Spec.Owner.Data)
 	if forget {
-		if err := tx.Delete(ctx, rec.Object.Key(), rec.Object.Metadata.ResourceVersion); err != nil {
-			return Change{}, "", fmt.Errorf("forget %s: %w", describe(rec.Object), err)
-		}
-		if err := forgetChildren(ctx, tx, rec); err != nil {
-			return Change{}, "", err
-		}
 		ch.Warnings = append(ch.Warnings, warnNoEffect)
-		return ch, "", nil
+		return ch, "", forgetObject(ctx, tx, rec)
 	}
 	if name, _ := rec.Object.Status[run.StatusDeletionRequested].(string); name != "" {
 		open, err := run.Get(ctx, tx, name)
@@ -302,8 +304,20 @@ func (a *Applier) deleteOne(ctx context.Context, tx *store.Tx, r *Renderer, rec 
 		}
 	}
 	res, err := r.Render(ctx, rec)
+	if _, ok := errors.AsType[*render.NotReadyError](err); ok {
+		invoked, ierr := run.Invoked(ctx, tx, rec)
+		if ierr != nil {
+			return Change{}, "", ierr
+		}
+		if !invoked {
+			ch.Warnings = append(ch.Warnings, warnNeverRun)
+			return ch, "", forgetObject(ctx, tx, rec)
+		}
+		e := errorf(jsonrpc.CodeInvalidInput, render.ReasonRefsNotReady, "cannot delete %s, which was run before: %v", describe(rec.Object), err)
+		e.target, err = rec.Object.Key(), e
+	}
 	if err != nil {
-		return Change{}, "", fmt.Errorf("delete %s: %w", describe(rec.Object), err)
+		return Change{}, "", unrendered(c.judge, rec, err)
 	}
 	state, _, err := run.CheckRefs(ctx, tx, rec, run.LifecycleDelete, a.Catalog)
 	if err != nil {
@@ -333,6 +347,32 @@ func (a *Applier) deleteOne(ctx context.Context, tx *store.Tx, r *Renderer, rec 
 		return ch, "", nil
 	}
 	return ch, name, nil
+}
+
+// unrendered returns err, for which rec does not render and so cannot be
+// deleted, without its details unless j, nil on a local kernel, may get rec.
+func unrendered(j *rbac.Judge, rec store.Record, err error) error {
+	if ae, ok := errors.AsType[*Error](err); ok && mayTarget(j, kinds.VerbGet, rec.Object.Key(), rec, nil) != nil {
+		return errorf(ae.Code, ae.Reason, "cannot delete %s, which does not render: ask someone who may read it what is wrong", describe(rec.Object))
+	}
+	return fmt.Errorf("delete %s: %w", describe(rec.Object), err)
+}
+
+// forgetObject removes rec, and the records of its children, without a Run.
+func forgetObject(ctx context.Context, tx *store.Tx, rec store.Record) error {
+	if rec.Object.APIVersion == kinds.APIVersion && rec.Object.Kind == kinds.Run {
+		c, err := run.Decode(rec)
+		if err != nil {
+			return err
+		}
+		if err := run.KeepInvoked(ctx, tx, c); err != nil {
+			return err
+		}
+	}
+	if err := tx.Delete(ctx, rec.Object.Key(), rec.Object.Metadata.ResourceVersion); err != nil {
+		return fmt.Errorf("forget %s: %w", describe(rec.Object), err)
+	}
+	return forgetChildren(ctx, tx, rec)
 }
 
 // forgetChildren forgets the records of the children of rec, a Composition

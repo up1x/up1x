@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"net"
@@ -948,5 +949,68 @@ func TestARetryOfARunThatFailedIsANewRunAndAskingAgainReturnsIt(t *testing.T) {
 		if err := c.call(api.MethodRun, p, &api.RunResult{}); code(err) != jsonrpc.CodeInvalidParams {
 			t.Errorf("a retry with %s = %v, want invalid params", name, err)
 		}
+	}
+}
+
+func TestTheRunsThatDeleteTheBuiltInsOfAPackageEndWithoutARestart(t *testing.T) {
+	for method, params := range map[string]any{
+		api.MethodApplyWorkspace: api.ApplyWorkspaceParams{}, api.MethodUpdateLock: api.UpdateLockParams{},
+	} {
+		t.Run(method, func(t *testing.T) {
+			e := newEnv(t)
+			c := e.connect("cli")
+			write := func(name, content string) {
+				t.Helper()
+				p := filepath.Join(e.dir, name)
+				if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write("pkgs/machines/up1x-package.yaml", files()["pkgs/machines/up1x-package.yaml"]+"objects: [{ path: objects/*.yaml, profiles: [local] }]\n")
+			write("pkgs/machines/objects/m.yaml", "apiVersion: machines.example.com/v1\nkind: Machine\nmetadata: { name: builtin }\nspec: { size: 1 }\n")
+			var res apply.WorkspaceResult
+			c.must(api.MethodApplyWorkspace, api.ApplyWorkspaceParams{}, &res)
+			if res.NeedsConfirmation != nil {
+				digest := res.NeedsConfirmation.Digest
+				res = apply.WorkspaceResult{}
+				c.must(api.MethodApplyWorkspace, api.ApplyWorkspaceParams{Confirm: digest}, &res)
+			}
+			if len(res.Runs) != 1 {
+				t.Fatalf("runs = %v, want the converge of Machine/builtin", res.Runs)
+			}
+			e.await(res.Runs[0], kinds.PhaseSucceeded)
+
+			write("up1x.yaml", "up1x: 1\nproject: { name: shop }\n")
+			err := c.call(method, params, nil)
+			je, ok := errors.AsType[*jsonrpc.Error](err)
+			if !ok || je.Reason() != apply.ReasonPackageInUse {
+				t.Fatalf("%s = %v, want %s", method, err, apply.ReasonPackageInUse)
+			}
+			var d apply.InUseDetails
+			b, err := jsonv2.Marshal(je.Data.Details)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := jsonv2.Unmarshal(b, &d); err != nil || len(d.Runs) != 1 {
+				t.Fatalf("details = %s, %v; want one Run", b, err)
+			}
+			e.await(d.Runs[0], kinds.PhaseSucceeded)
+			key := object.Key{APIVersion: machineAPI, Kind: "Machine", Namespace: object.DefaultNamespace, Name: "builtin"}
+			for deadline := time.Now().Add(time.Minute); ; time.Sleep(5 * time.Millisecond) {
+				if _, err := e.store.Get(t.Context(), key); errors.Is(err, store.ErrNotFound) {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("Machine/builtin is still there after the Run that deletes it")
+				}
+			}
+			c.must(method, params, &apply.WorkspaceResult{})
+			if _, err := e.store.Get(t.Context(), object.Key{APIVersion: kinds.APIVersion, Kind: kinds.Package, Namespace: object.DefaultNamespace, Name: "machines"}); !errors.Is(err, store.ErrNotFound) {
+				t.Errorf("Package machines after the second call: %v, want it gone", err)
+			}
+		})
 	}
 }

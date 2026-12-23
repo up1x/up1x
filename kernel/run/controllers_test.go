@@ -77,7 +77,7 @@ func (e *controllerEnv) keep() (stop func()) {
 // notes waits until the reconcile log holds n lines, and returns them.
 func (e *controllerEnv) notes(n int) []reconcileNote {
 	e.t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(patience)
 	for {
 		data, _ := os.ReadFile(e.log)
 		var notes []reconcileNote
@@ -102,7 +102,7 @@ func (e *controllerEnv) notes(n int) []reconcileNote {
 // n lines: the kernel sets the next resync only once a reconcile ended.
 func (e *controllerEnv) resynced(n int, by time.Duration) {
 	e.t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(patience)
 	for len(e.notes(0)) < n {
 		if time.Now().After(deadline) {
 			e.t.Fatalf("reconcile log = %+v, want %d lines", e.notes(0), n)
@@ -115,7 +115,7 @@ func (e *controllerEnv) resynced(n int, by time.Duration) {
 // awaitNote waits for a note that ok accepts, and returns it.
 func (e *controllerEnv) awaitNote(what string, ok func(reconcileNote) bool) reconcileNote {
 	e.t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(patience)
 	for {
 		for _, n := range e.notes(0) {
 			if ok(n) {
@@ -245,7 +245,7 @@ func TestAControllerThatSeesADriftAsksForOneRunUntilItEnds(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.awaitPhase(first.Run, kinds.PhaseSucceeded)
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(patience)
 	for s, _ := e.ready(web); s != "True"; s, _ = e.ready(web) {
 		if time.Now().After(deadline) {
 			t.Fatal("web did not become Ready again once the drift was gone")
@@ -367,7 +367,7 @@ func TestAnObjectOfAControllerThatIsGoneLetsItsInstanceStopAsIdle(t *testing.T) 
 	}); err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(patience)
 	for {
 		e.plugins.Check(t.Context())
 		select {

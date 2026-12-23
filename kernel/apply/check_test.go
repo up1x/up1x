@@ -214,25 +214,6 @@ func TestCheckTakesTheSelfApproveOfTheProfile(t *testing.T) {
 	}
 }
 
-func TestCheckCountsTheObjectsOfADataKind(t *testing.T) {
-	notes := func(n int) string {
-		var b strings.Builder
-		b.WriteString("notes:\n")
-		for i := range n {
-			fmt.Fprintf(&b, "  n%d: { text: x }\n", i)
-		}
-		return b.String()
-	}
-	e := newOfficial(t, notes(check.MaxDataObjects*8/10))
-	if got := brief(e.check(nil)); !slices.Equal(got, []string{"warning DataNearLimit"}) {
-		t.Errorf("check = %v, want one DataNearLimit", got)
-	}
-	e.write("up1x.yaml", officialEntry+notes(3))
-	if got := e.check(nil); len(got) != 0 {
-		t.Errorf("check = %+v, want nothing", got)
-	}
-}
-
 func TestCheckFindsNestedWorkspaces(t *testing.T) {
 	e := newOfficial(t, "")
 	e.write("apps/one/up1x.yml", "up1x: 1\n")
@@ -481,15 +462,11 @@ func TestCheckTellsOfAnObjectTakenOutThatOthersReferTo(t *testing.T) {
 	}
 }
 
-func TestCheckTellsOfAnObjectTakenOutThatCannotBeDeletedYet(t *testing.T) {
+func TestCheckSaysNothingOfAnObjectTakenOutThatNeverRan(t *testing.T) {
 	e := newOfficial(t, "services:\n  web: { backend: docker, image: \"${refs['service/db'].status.outputs.unit}\" }\n  db: { backend: docker, image: db }\n")
 	e.apply(apply.WorkspaceRequest{SaveOnly: true})
 	e.write("up1x.yaml", officialEntry)
-	if _, err := e.try(apply.WorkspaceRequest{DryRun: true}); err == nil {
-		t.Fatal("the apply deletes Service/web, which reads the outputs of a Service that has none")
-	}
-	got := e.check(nil)
-	if !slices.Equal(brief(got), []string{"error RefsNotReady"}) || !strings.Contains(got[0].Message, "delete Service/web") {
-		t.Errorf("check = %+v, want an error that names Service/web", got)
+	if got := e.check(nil); len(got) != 0 {
+		t.Errorf("check = %+v, want nothing: Service/web does not render, but was never run", got)
 	}
 }

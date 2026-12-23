@@ -155,8 +155,10 @@ type Kernel struct {
 	clients   int
 	lastSeen  time.Time
 	draining  bool
-	stop      chan struct{}
-	stopOnce  sync.Once
+	// drain wakes watch when a client asks the kernel to stop.
+	drain    chan struct{}
+	stop     chan struct{}
+	stopOnce sync.Once
 }
 
 // Run runs the kernel of the workspace until ctx ends, it has been idle for
@@ -214,7 +216,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 	if err := loc.Bind(ctx, s); err != nil {
 		return err
 	}
-	k := &Kernel{opts: opts, loc: loc, store: s, owner: owner, stop: make(chan struct{}), lastSeen: time.Now()}
+	k := &Kernel{opts: opts, loc: loc, store: s, owner: owner, drain: make(chan struct{}, 1), stop: make(chan struct{}), lastSeen: time.Now()}
 	host, err := k.hostEnv(ctx, cfg.EnvAllow)
 	if err != nil {
 		return err
@@ -481,6 +483,7 @@ func (k *Kernel) watch(ctx context.Context) {
 			return
 		case <-k.stop:
 			return
+		case <-k.drain:
 		case <-t.C:
 		}
 		k.keepSummary(ctx)
@@ -549,6 +552,10 @@ func (k *Kernel) handle(ctx context.Context, method string, _ jsontext.Value) (a
 		k.mu.Lock()
 		k.draining = true
 		k.mu.Unlock()
+		select {
+		case k.drain <- struct{}{}:
+		default:
+		}
 		return struct{}{}, nil
 	default:
 		return nil, jsonrpc.NewError(jsonrpc.CodeMethodNotFound, "", "method "+method+" not found")

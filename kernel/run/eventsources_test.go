@@ -83,7 +83,7 @@ func newEventSourceEnv(t *testing.T, idle time.Duration, failStarts ...int) (*ex
 // sourceNotes waits until the source log holds n lines, and returns them.
 func sourceNotes(t *testing.T, log string, n int) []sourceNote {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(patience)
 	for {
 		data, _ := os.ReadFile(log)
 		var notes []sourceNote
@@ -151,7 +151,7 @@ func TestASourceStartsAgainWithItsCursorOnTheInstanceAfterACrash(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Once the cursor is stored, the instance dies.
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(patience)
 	for {
 		cur, err := e.store.Get(t.Context(), rec.Object.Key())
 		if err != nil {
@@ -234,7 +234,7 @@ func TestAFailedSourceStartIsSentAgainAfterItsRetry(t *testing.T) {
 	e, log := newEventSourceEnv(t, 0, 1)
 	e.machine("ticks", "")
 	kl, _ := keepLogs.Load(t.Name())
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(patience)
 	for !kl.(*syncLog).has("event source did not start") {
 		if time.Now().After(deadline) {
 			t.Fatal("no start was refused")
@@ -245,7 +245,7 @@ func TestAFailedSourceStartIsSentAgainAfterItsRetry(t *testing.T) {
 	if notes := sourceNotes(t, log, 0); len(notes) != 0 {
 		t.Fatalf("source log = %+v, want the first start refused and not sent again yet", notes)
 	}
-	deadline = time.Now().Add(10 * time.Second)
+	deadline = time.Now().Add(patience)
 	for {
 		e.clock.add(time.Minute)
 		if notes := sourceNotes(t, log, 0); len(notes) > 0 {

@@ -232,7 +232,7 @@ func TestARunThatEndsWhileItsPluginPlansKeepsNothingOfThePlan(t *testing.T) {
 	name := e.submit(e.machine("m1", ""), "diffed", runOptions{inputs: map[string]any{
 		"do": "savedplan", "file": planFile(t, savedPlan), "wait": wait,
 	}})
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(patience)
 	for {
 		if _, err := os.Stat(wait + ".started"); err == nil {
 			break

@@ -15,7 +15,12 @@ import (
 // returns the path of the program. It is meant for TestMain, so that the
 // tests of a package build it once.
 func BuildTestPlugin(ctx context.Context, dir string) (string, error) {
-	return BuildProgram(ctx, "sdk", "./internal/testplugin", filepath.Join(dir, "testplugin"))
+	out, err := BuildProgram(ctx, "sdk", "./internal/testplugin", filepath.Join(dir, "testplugin"))
+	if err != nil {
+		return "", err
+	}
+	// Tests share the program, so one that writes to it must fail.
+	return out, os.Chmod(out, 0o500) //nolint:gosec // a program for the tests to run
 }
 
 // BuildProgram builds the package pkg of the module in the folder module,
@@ -39,19 +44,28 @@ func RepoFile(path string) string {
 	return filepath.Join(filepath.Dir(file), "..", "..", "..", path)
 }
 
-// TestPlugin copies the program built by BuildTestPlugin into a new
-// temporary folder, next to a config file with cfg when cfg is not nil (see
-// the doc of the program for its members), and returns the path of the
-// copy.
+// TestPlugin puts the program built by BuildTestPlugin into a new temporary
+// folder, next to a config file with cfg when cfg is not nil (see the doc of
+// the program for its members), and returns its path there. A test must not
+// change the program itself.
 func TestPlugin(t *testing.T, built string, cfg map[string]any) string {
 	t.Helper()
-	data, err := os.ReadFile(built) //nolint:gosec // the program the test built
-	if err != nil {
-		t.Fatal(err)
-	}
 	path := filepath.Join(t.TempDir(), "testplugin")
-	if err := os.WriteFile(path, data, 0o700); err != nil { //nolint:gosec // a program for the test to run
-		t.Fatal(err)
+	if runtime.GOOS == "darwin" {
+		// macOS scans each new program before it first runs, one after the
+		// other, so copies that start together wait for each other for seconds.
+		if err := os.Symlink(built, path); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		// The tests of runAs change the mode of the program.
+		data, err := os.ReadFile(built) //nolint:gosec // the program the test built
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, data, 0o700); err != nil { //nolint:gosec // a program for the test to run
+			t.Fatal(err)
+		}
 	}
 	if cfg != nil {
 		b, err := json.Marshal(cfg)

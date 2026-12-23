@@ -390,6 +390,15 @@ func TestDelete(t *testing.T) {
 	}
 }
 
+func TestANewObjectWasNeverInvoked(t *testing.T) {
+	t.Parallel()
+	rec := service("web", nil)
+	rec.Invoked = true
+	if got := create(t, newStore(t, nil), rec, alice); got.Invoked {
+		t.Error("a new object counts as invoked, as the record it was made from")
+	}
+}
+
 func TestDeletingAnObjectDeletesWhatGoesWithIt(t *testing.T) {
 	t.Parallel()
 	s := newStore(t, nil)

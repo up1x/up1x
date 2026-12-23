@@ -197,7 +197,9 @@ the same lease.
 
 A Package whose kinds still have objects that the built-in objects of
 the Package do not account for cannot be removed: `PackageInUse`, with
-`{package, objects}` in `data.details`.
+`{package, objects}` in `data.details`. The objects are those of every kind
+of the Package that goes, without the children of a Composition among them,
+which go with it.
 
 ### Updating the lock
 
@@ -312,8 +314,13 @@ outputs, and get their converge, caused by the Run, with the surface
 A delete of objects makes, for each, a Run of its `lifecycle.delete`, and
 records `status.deletionRequested: <run>` on the object. Objects whose
 kind has no delete, observed objects and data are forgotten at once, with
-the warning "no effect in the tool". An object that an object left out of
-the delete refers to is not deleted: the delete fails with `ObjectInUse`.
+the warning "no effect in the tool". An object that waits for the outputs
+of others (`RefsNotReady`), or a child of a Composition that does, cannot
+get such a Run. It is forgotten too, with the warning "never run, no effect
+in the tool", when no Run on it was ever invoked, dry runs aside. Otherwise
+what the Runs made may still exist, so the delete fails with `RefsNotReady`.
+An object that an object left out of the delete refers to is not deleted:
+the delete fails with `ObjectInUse`.
 When objects of one delete refer to each other, the Run that deletes an
 object referred to waits, with `WaitingForRefs`, until the Runs that
 delete its referrers have ended and they are gone; one that ends without
@@ -345,8 +352,10 @@ in `held` with its condition:
   Policy, while a Policy still denies it, proposed once none does.
 
 A Package that cannot be removed because of built-in objects that only
-it declares gets them deleted first, through Runs of its kinds as the
-store has them installed: the apply still fails with `PackageInUse`, its
+it declares gets them deleted first, by its kinds as the store has them
+installed. When none of them needs a Run for that, the same apply forgets
+them, with their warnings, and removes the Package. Otherwise the Runs are
+made and the apply still fails with `PackageInUse`, its
 `data.details.runs` naming the Runs, and an apply after them removes the
 Package. A dry run succeeds instead, with those deletes as its only changes
 and a warning that the rest waits for them. The same goes for a kind that a
@@ -407,6 +416,7 @@ their traits are the heaviest of those of the children (see
 | -32016 | `PackageNotFetched` | A check ([`check.md`](check.md)) of root files with a Package from git that the cache does not hold |
 | -32018 | `PackageInUse` | A Package removed while objects of its kinds exist; `data.details` holds `{package, objects, runs}` |
 | -32018 | `ObjectInUse` | A delete of objects that objects not deleted refer to; `data.details.objects` lists `{target, referrers}` |
+| -32016 | `RefsNotReady` | A delete, or a prune, of an object that was run before and that reads the outputs of others that have none; the message names the object and what it reads |
 | -32019 | `NotFound` | A delete of an object that does not exist, or a revision that the store does not have |
 | -32016 | `LayerRequired` | No layer recorded and the workspace has layer files; `data.details.layers` |
 | -32016 | `LayerNotFound` | A layer without a file; `data.details.layers` |

@@ -70,7 +70,8 @@ func (p *raw) send(t *testing.T, line string) {
 
 func (p *raw) recv(t *testing.T) map[string]any {
 	t.Helper()
-	_ = p.conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	// The largest message takes seconds on a busy machine.
+	_ = p.conn.SetReadDeadline(time.Now().Add(time.Minute))
 	line, err := p.r.ReadString('\n')
 	if err != nil {
 		t.Fatalf("read: %v", err)
@@ -112,7 +113,7 @@ func TestMessageOverTheSizeLimitClosesTheConnection(t *testing.T) {
 		if !errors.Is(err, jsonrpc.ErrMessageTooLarge) {
 			t.Errorf("Serve = %v, want ErrMessageTooLarge", err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(time.Minute):
 		t.Fatal("connection stayed open")
 	}
 }

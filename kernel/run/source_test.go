@@ -407,7 +407,7 @@ func TestTheChildRunStopsOnceItsParentEnded(t *testing.T) {
 	name := e.start(w, "run", map[string]any{"do": "secret", "refs": []any{ref("vaulted", "value")}})
 	done := make(chan run.Created, 1)
 	go func() { done <- e.invoke(name) }()
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(patience)
 	var child []run.Created
 	for {
 		child = e.runsWith(map[string]string{run.LabelResolvesFor: name})
