@@ -382,6 +382,7 @@ func TestChangingTheProfileToServePrunesTheLocalBuiltIns(t *testing.T) {
 	e.trust()
 	e.apply(apply.WorkspaceRequest{})
 	e.write("up1x.yaml", "up1x: 1\nproject: { name: shop, profile: serve }\npackages: [./pkgs/dev]\n")
+	e.trust()
 	res := e.apply(apply.WorkspaceRequest{})
 	want := []apply.Prune{{Target: hostRef("local"), Reason: apply.PruneNotBuiltIn}}
 	if !slices.EqualFunc(res.Prune, want, samePrune) {
@@ -406,6 +407,7 @@ func TestAServerHasTheProfileServeWhateverItsFilesSay(t *testing.T) {
 	}
 
 	e.ws.Serve = true
+	e.trust()
 	// The lock is the same, so files that a local kernel locked apply as they are.
 	if got := profiles(e.apply(apply.WorkspaceRequest{SaveOnly: true, Locked: true}).Installed); got != "serve serve" {
 		t.Errorf("a server has the profiles %s, want serve", got)
@@ -421,13 +423,74 @@ func TestAServerHasTheProfileServeWhateverItsFilesSay(t *testing.T) {
 	}
 }
 
+func TestAnotherProfileIsConfirmedOnlyForOtherBuiltInObjects(t *testing.T) {
+	owners := "---\napiVersion: up1x.dev/v1alpha1\nkind: RoleBinding\nmetadata: { name: owners }\nspec: { role: owner, subjects: [\"" + owner.String() + "\"] }\n"
+	entry := func(profile string) string {
+		return "up1x: 1\nproject: { name: shop" + profile + " }\npackages: [./pkgs/dev]\n" + owners
+	}
+	serve := map[string]func(e *wsEnv){
+		"a server":              func(e *wsEnv) { e.ws.Serve = true },
+		"spec.profile of files": func(e *wsEnv) { e.write("up1x.yaml", entry(", profile: serve")) },
+	}
+	for how, change := range serve {
+		for profiles, asks := range map[string]bool{"profiles: [serve]": true, "profiles: [local]": true, "profiles: [local, serve]": false} {
+			t.Run(how+" and an object with "+profiles, func(t *testing.T) {
+				files := wsFiles(entry(""))
+				files["pkgs/dev/up1x-package.yaml"] = strings.Replace(files["pkgs/dev/up1x-package.yaml"], "profiles: [local]", profiles, 1)
+				e := newWorkspace(t, files)
+				e.trust()
+				e.apply(apply.WorkspaceRequest{})
+				change(e)
+				res, err := e.try(apply.WorkspaceRequest{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if (res.NeedsConfirmation != nil) != asks || (asks && (len(res.Runs) != 0 || res.Installed != nil)) {
+					t.Fatalf("confirmation = %+v with the Runs %v, want one: %t, and nothing made before", res.NeedsConfirmation, res.Runs, asks)
+				}
+				if !asks {
+					return
+				}
+				// The table shows what the profile brings.
+				if shown := len(res.NeedsConfirmation.Packages[0].Objects) == 1; shown != (profiles == "profiles: [serve]") {
+					t.Errorf("table = %+v", res.NeedsConfirmation.Packages[0].Objects)
+				}
+				if _, err := e.try(apply.WorkspaceRequest{Principal: owner.AsAgent()}); reasonOf(err) != apply.ReasonAgentCannotTrust {
+					t.Errorf("an apply by an agent = %v, want %s", err, apply.ReasonAgentCannotTrust)
+				}
+				e.apply(apply.WorkspaceRequest{Confirm: res.NeedsConfirmation.Digest})
+				e.apply(apply.WorkspaceRequest{})
+			})
+		}
+	}
+}
+
+func TestATrustOfBeforeTheProfileWasKeptIsThatOfALocalKernel(t *testing.T) {
+	e := newWorkspace(t, wsFiles(devEntry))
+	e.trust()
+	rec, _, err := e.cfg.Lookup(e.dir)
+	if err != nil || rec.Profile != "local" {
+		t.Fatalf("record = %+v (%v), want the profile local", rec, err)
+	}
+	rec.Profile = ""
+	if err := e.cfg.Record(rec, now); err != nil {
+		t.Fatal(err)
+	}
+	e.apply(apply.WorkspaceRequest{})
+	e.write("up1x.yaml", strings.Replace(devEntry, "name: shop", "name: shop, profile: serve", 1))
+	res, err := e.try(apply.WorkspaceRequest{})
+	if err != nil || res.NeedsConfirmation == nil {
+		t.Errorf("apply with the profile serve = %+v (%v), want a confirmation", res, err)
+	}
+}
+
 func TestAKernelOfTheOtherProfileInstallsTheStoreAnew(t *testing.T) {
 	entry := devEntry + "---\napiVersion: up1x.dev/v1alpha1\nkind: RoleBinding\nmetadata: { name: owners }\nspec: { role: owner, subjects: [\"" + owner.String() + "\"] }\n"
 	e := newWorkspace(t, wsFiles(entry))
-	e.trust()
 	// From a local kernel to a server, and back.
 	for _, profile := range []string{"local", "serve", "local"} {
 		e.ws.Serve = profile == "serve"
+		e.trust()
 		if in, err := e.ws.Installed(t.Context()); err == nil {
 			t.Errorf("a kernel with the profile %s starts with what the other installed: %+v", profile, in.Project)
 		} else if _, ok := errors.AsType[*apply.NotInstalledError](err); !ok {

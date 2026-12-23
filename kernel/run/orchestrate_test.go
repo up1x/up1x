@@ -268,6 +268,17 @@ func TestAnOrchestratorIsJudgedOnlyForDenyAndItsChildrenForEverything(t *testing
 	e.awaitPhase(parent, kinds.PhaseSucceeded)
 }
 
+// eventuallyMade moves the clock on until the Run named name made a child.
+func (e *execEnv) eventuallyMade(name string) {
+	e.t.Helper()
+	for deadline := time.Now().Add(time.Minute); len(e.children(name)) == 0 && e.get(name).Status.Phase == kinds.PhaseRunning; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			e.t.Fatalf("run %s made no child", name)
+		}
+		e.clock.add(10 * time.Millisecond)
+	}
+}
+
 // flowPolicy is a Policy named name for a kind of flowFiles and agent:budi.
 func flowPolicy(name, kind, match, decision string) string {
 	return "---\napiVersion: up1x.dev/v1alpha1\nkind: Policy\nmetadata: { name: " + name + " }\nspec: { match: { kinds: [flows.example.com/" + kind +
@@ -321,6 +332,74 @@ func TestInTheServeProfileAnAgentRunsAnOrchestratorAndEachStepNeedsItsOwnAllow(t
 			}
 			if e.ran(runs[0].Record.Object.Metadata.Name) == tt.denied || lines(t, file) != effects {
 				t.Errorf("the second step took effect %d times, want %d", lines(t, file), effects)
+			}
+		})
+	}
+}
+
+func TestInTheServeProfileAnAgentRunsACompositionWhoseOrchestratorIsJudgedStepByStep(t *testing.T) {
+	allowDo := flowPolicy("do", "Step", "actions: [do]", "allow")
+	allowWipe := flowPolicy("wipe", "Step", "actions: [wipe]", "allow")
+	for name, tt := range map[string]struct {
+		policies string
+		// direct is the action of the child that the Composition calls itself,
+		// before the Flow, whose second step is irreversible.
+		direct string
+		// parent and step are how the Run on the Composition and the second step
+		// end; an empty step never runs.
+		parent, step kinds.Phase
+	}{
+		"a step that is allowed":     {allowDo + allowWipe, "do", kinds.PhaseSucceeded, kinds.PhaseSucceeded},
+		"a step that is not":         {allowDo, "do", kinds.PhaseFailed, kinds.PhaseDenied},
+		"a child of its own that is": {allowDo, "wipe", kinds.PhaseDenied, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			files := flowFiles(tt.policies)
+			files["up1x.yaml"] = strings.Replace(files["up1x.yaml"], "name: shop }", "name: shop, profile: serve }", 1)
+			files["pkgs/machines/defs/crew.yaml"] = "apiVersion: up1x.dev/v1alpha1\nkind: Definition\nmetadata: { name: crews.flows.example.com }\nspec:\n" +
+				"  group: flows.example.com\n  names: { kind: Crew, plural: crews }\n  owner: { compose: true }\n" +
+				"  versions: [{ name: v1, served: true, storage: true, schema: { spec: { type: object, properties: { flow: { type: object }, own: { type: object } } } } }]\n" +
+				"  compose:\n    - { id: own, template: { apiVersion: flows.example.com/v1, kind: Step, spec: { test: \"${self.spec.own}\" } } }\n" +
+				"    - { id: flow, template: { apiVersion: flows.example.com/v1, kind: Flow, spec: { test: \"${self.spec.flow}\" } } }\n" +
+				"  actions:\n    - { name: go, calls: [{ id: first, child: own, action: " + tt.direct + " }, { id: second, child: flow, action: run }] }\n"
+			e, _ := newFlowEnvOf(t, files)
+			e.start()
+			file, own := filepath.Join(t.TempDir(), "effects"), filepath.Join(t.TempDir(), "own")
+			e.step("a", `{"do": "succeed"}`)
+			second := e.step("b", `{"do": "flaky", "file": "`+file+`", "succeedAt": 1}`)
+			flow := strings.TrimSuffix(strings.TrimPrefix(steps("", "one:a:do", "two:b:wipe"), `{"test": `), "}")
+			crew := e.objectOf("flows.example.com/Crew", "c", `{"own": {"do": "flaky", "file": "`+own+`", "succeedAt": 1}, "flow": `+flow+`}`)
+			name := e.submit(crew, "go", runOptions{agent: true})
+			if tt.parent != kinds.PhaseDenied {
+				// The irreversible step still takes the approval of an owner.
+				e.awaitPhase(name, kinds.PhaseAwaitingInput)
+				for i := range e.get(name).Status.Obligations {
+					e.approveInput(name, i)
+				}
+				// A Run on a Composition goes on a tick after it started.
+				e.awaitPhase(name, kinds.PhaseRunning)
+				e.eventuallyMade(name)
+			}
+			e.awaitPhase(name, tt.parent)
+			effects := 0
+			if tt.parent != kinds.PhaseDenied {
+				effects = 1
+			}
+			if n := lines(t, own); n != effects {
+				t.Errorf("the child of the Composition took effect %d times, want %d", n, effects)
+			}
+			runs := e.runsOn(second)
+			if tt.step == "" {
+				if len(runs) != 0 {
+					t.Errorf("runs of the second step = %+v, want none", runs)
+				}
+				return
+			}
+			if len(runs) != 1 || runs[0].Status.Phase != tt.step || runs[0].Spec.Principal != "agent:budi" {
+				t.Fatalf("runs of the second step = %+v, want one of agent:budi that is %s", runs, tt.step)
+			}
+			if want := tt.step == kinds.PhaseSucceeded; e.ran(runs[0].Record.Object.Metadata.Name) != want || (lines(t, file) == 1) != want {
+				t.Errorf("the second step took effect %d times, want it to: %t", lines(t, file), want)
 			}
 		})
 	}

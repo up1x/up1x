@@ -156,6 +156,7 @@ recorded in the audit log without the value ([`../store.md`](../store.md)).
 | --- | --- | --- |
 | `runToken` not live on the instance | -32010 | `InvalidRunToken` |
 | reference held by none of these fields | -32010 | `SecretNotReferenced` |
+| on a server, reference that nobody who may use the Secret applied | -32010 | `SecretNotGranted` ([`../rbac.md`](../rbac.md#the-secrets-granted-to-an-object)) |
 | reference held only by a field marked `x-up1x-privilege-secret` of an object that is not the place of a Run with privilege root | -32010 | `PrivilegeSecret` |
 | `privilege: true` from a Run given no password: not root, or `privilege.password: false` | -32010 | `PrivilegeNotGiven` |
 | no Secret of that name | -32019 | `SecretNotFound` |

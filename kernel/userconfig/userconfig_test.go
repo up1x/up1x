@@ -178,7 +178,13 @@ func TestConfigRejects(t *testing.T) {
 		msg           string
 	}{
 		{"unknown field", "env:\n  allow: []\n  deny: [X]\n", 3, 3, "deny"},
-		{"deferred field", "contexts:\n  dev: {}\n", 1, 1, "contexts is not supported yet"},
+		{"context without an address", "contexts:\n  dev: {}\n", 2, 3, "url"},
+		{"context in the clear", "contexts:\n  dev:\n    url: http://example.com\n", 3, 5, "in the clear"},
+		{"context with a password", "contexts:\n  dev:\n    url: https://me:x@example.com\n", 3, 5, "alone"},
+		{"context with a relative caFile", "contexts:\n  dev:\n    url: https://example.com\n    caFile: ca.pem\n", 4, 5, "absolute path"},
+		{"token in a context", "contexts:\n  dev:\n    url: https://example.com\n    token: x\n", 4, 5, "token"},
+		{"workspace of no context", "workspaces:\n  /srv/shop: dev\n", 2, 3, "does not have"},
+		{"relative certificate", "serve:\n  tlsCert: cert.pem\n", 2, 3, "absolute path"},
 		{"bad env name", "env:\n  allow: [1BAD]\n", 2, 11, "1BAD"},
 		{"relative official source", "dev:\n  officialSources: [src/up1x]\n", 2, 21, "must be an absolute path"},
 		{"missing official source", "dev:\n  officialSources: [/nonexistent/up1x]\n", 2, 21, "cannot be used"},

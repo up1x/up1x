@@ -490,6 +490,8 @@ type grant struct {
 	// placeUID is the UID of the object of the place, which alone may have
 	// its field marked x-up1x-privilege-secret resolved.
 	placeUID string
+	// via is that object when ref is its, and it is not the target.
+	via *store.AuditTarget
 	// cacheKey is where sudo's acceptance puts the password, when the Run
 	// may fill the cache.
 	cacheKey string
@@ -516,6 +518,9 @@ func (iv *Invoker) grantFor(ctx context.Context, tx *store.Tx, c *Created, tg ta
 	g = &grant{placeUID: p.uid}
 	if ref, ok := p.secretRef(); ok {
 		g.password, g.from, g.ref = true, PasswordFromSecret, ref
+		if o := p.rec.Object; o.Metadata.UID != tg.rec.Object.Metadata.UID {
+			g.via = &store.AuditTarget{APIVersion: o.APIVersion, Kind: o.Kind, Name: o.Metadata.Name}
+		}
 		return g, false, nil
 	}
 	if p.nopasswd(s) {
@@ -585,7 +590,9 @@ func (iv *Invoker) resolvePrivilege(ctx context.Context, b *binding) (any, error
 	var c Created
 	err := iv.opts.Store.Tx(ctx, func(tx *store.Tx) error {
 		var err error
-		c, err = Get(ctx, tx, b.run)
+		if c, err = Get(ctx, tx, b.run); err == nil && refused == nil && g.from == PasswordFromSecret {
+			refused, err = iv.notGranted(ctx, tx, b.target.rec, g.via, g.ref.Secret)
+		}
 		return err
 	})
 	if err != nil {
@@ -595,10 +602,14 @@ func (iv *Invoker) resolvePrivilege(ctx context.Context, b *binding) (any, error
 	var se *secret.SourceError
 	var child string
 	audit := &store.AuditSecretResolve{}
-	if refused == nil {
+	if g != nil && g.password {
 		audit.Privilege = g.from
 		if g.from == PasswordFromSecret {
 			audit.Secret, audit.Key, audit.Field = g.ref.Secret, g.ref.Key, g.ref.Path
+		}
+	}
+	if refused == nil {
+		if g.from == PasswordFromSecret {
 			val, se, refused = iv.readSecret(ctx, g.ref.Secret, g.ref.Key)
 			if se != nil {
 				if val, child, refused, err = iv.fromSource(ctx, b, c, se); err != nil {

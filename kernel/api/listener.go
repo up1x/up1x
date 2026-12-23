@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json/jsontext"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"slices"
@@ -37,6 +38,9 @@ type HelloParams struct {
 type Hello struct {
 	Principal string `json:"principal"`
 	Surface   string `json:"surface"`
+	// Server is true for the kernel of a server, which judges what the
+	// principal may do: an approval may be someone else's to give.
+	Server bool `json:"server,omitzero"`
 }
 
 // clientSurfaces are the surfaces a client may name.
@@ -55,8 +59,13 @@ var peerUID = func(c net.Conn) (int, error) {
 // Conn is one client connection to the API.
 type Conn struct {
 	server *Server
-	// user is the name of the operating system user of the kernel.
-	user string
+	// user is the name of the user who calls: that of the kernel on its socket,
+	// and that of the token on a remote connection. agent is true for the token
+	// of an agent, which is one whatever the client says of itself.
+	user  string
+	agent bool
+	// remote is true for a connection that did not come through the socket.
+	remote bool
 	// extra answers the methods that are not the API's, such as those of
 	// the kernel process.
 	extra jsonrpc.Handler
@@ -85,12 +94,34 @@ func (s *Server) Accept(c net.Conn, user string, extra jsonrpc.Handler, opts jso
 		}
 		return nil, e
 	}
-	conn := &Conn{server: s, user: user, extra: extra}
-	opts.Handler = jsonrpc.HandlerFunc(conn.handle)
-	opts.Closer = c
-	conn.rpc = jsonrpc.New(c, c, opts)
-	return conn, nil
+	return (&Conn{server: s, user: user, extra: extra}).on(c, c, opts), nil
 }
+
+// AcceptRemote returns the connection of a client that reached a server over
+// the network with a token of p: what it sends is read from r, and w closes it.
+func (s *Server) AcceptRemote(r io.Reader, w io.WriteCloser, p principal.Principal, extra jsonrpc.Handler, opts jsonrpc.Options) *Conn {
+	return (&Conn{server: s, user: p.Name, agent: p.IsAgent(), remote: true, extra: extra}).on(r, w, opts)
+}
+
+func (c *Conn) on(r io.Reader, w io.WriteCloser, opts jsonrpc.Options) *Conn {
+	opts.Handler, opts.Closer = jsonrpc.HandlerFunc(c.handle), w
+	c.rpc = jsonrpc.New(r, w, opts)
+	return c
+}
+
+// callerKey is the key of the Caller in the context of a method of the process.
+type callerKey struct{}
+
+// CallerOf returns who calls a method of the kernel process, and false before
+// they said hello.
+func CallerOf(ctx context.Context) (Caller, bool) {
+	c, ok := ctx.Value(callerKey{}).(Caller)
+	return c, ok
+}
+
+// ReasonSocketOnly refuses, over the network, a method that a server answers on
+// its socket alone.
+const ReasonSocketOnly = "SocketOnly"
 
 // Serve serves the connection until it closes or ctx ends.
 func (c *Conn) Serve(ctx context.Context) error { return c.rpc.Serve(ctx) }
@@ -102,8 +133,9 @@ func (c *Conn) handle(ctx context.Context, method string, params jsontext.Value)
 	c.mu.Lock()
 	caller := c.caller
 	c.mu.Unlock()
+	open := slices.Contains(c.server.OpenMethods, method)
 	if caller == nil {
-		if c.extra != nil && !c.server.Serve {
+		if c.extra != nil && !c.remote && (!c.server.Serve || open) {
 			return c.extra.Handle(ctx, method, params)
 		}
 		return nil, jsonrpc.NewError(jsonrpc.CodeInvalidRequest, "HelloFirst", "call "+MethodHello+" first")
@@ -113,13 +145,18 @@ func (c *Conn) handle(ctx context.Context, method string, params jsontext.Value)
 		MethodRun, MethodAnswer, MethodCancel, MethodDiscover, MethodSchema, MethodExplain, MethodFilesSchema, MethodExpand, MethodCheck, MethodSetSecretValue, MethodSudoRules, MethodBackup, MethodAudit:
 		return c.server.Handle(ctx, *caller, method, params)
 	}
-	// On a server the methods of the process, which know no caller, are for
-	// owners.
-	if err := c.server.mayCall(ctx, *caller, method); err != nil {
-		return nil, wireError(err)
+	// On a server the other methods of the process are for owners, on its
+	// socket.
+	if !open {
+		if err := c.server.mayCall(ctx, *caller, method); err != nil {
+			return nil, wireError(err)
+		}
+		if c.remote {
+			return nil, jsonrpc.NewError(jsonrpc.CodeDenied, ReasonSocketOnly, method+" is answered on the machine of the server only")
+		}
 	}
 	if c.extra != nil {
-		return c.extra.Handle(ctx, method, params)
+		return c.extra.Handle(context.WithValue(ctx, callerKey{}, *caller), method, params)
 	}
 	return nil, jsonrpc.NewError(jsonrpc.CodeMethodNotFound, "", "method "+method+" not found")
 }
@@ -137,11 +174,14 @@ func (c *Conn) hello(params jsontext.Value) (any, error) {
 	if err != nil {
 		return nil, invalid("%v", err)
 	}
+	if c.agent {
+		pr = pr.AsAgent()
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.caller != nil {
 		return nil, invalid("%s was already called on this connection", MethodHello)
 	}
 	c.caller = &Caller{Principal: pr, Surface: surface, Notify: c.rpc.Notify}
-	return Hello{Principal: pr.String(), Surface: string(surface)}, nil
+	return Hello{Principal: pr.String(), Surface: string(surface), Server: c.server.Serve}, nil
 }

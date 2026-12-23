@@ -57,6 +57,15 @@ type Call struct {
 	Traits kinds.Traits `json:"traits"`
 }
 
+// staticCalls returns the static calls of r, as Input takes them.
+func (r Rendered) staticCalls() []StaticCall {
+	var out []StaticCall
+	for _, c := range r.Calls {
+		out = append(out, c.StaticCall)
+	}
+	return out
+}
+
 // callTargets returns the objects that the calls of in name literally, other
 // than the object itself: what the rendering of an orchestrator depends on.
 func (r *Renderer) callTargets(in Input) []ObjectRef {

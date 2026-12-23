@@ -79,6 +79,10 @@ type AuditEntry struct {
 	// Access records a right that an apply of the object that Target names
 	// needed, where rights are judged: Principal applied it through Surface.
 	Access *AuditAccess `json:"access,omitzero"`
+
+	// Token records that a token of a server was made or revoked, by
+	// Principal through Surface.
+	Token *AuditToken `json:"token,omitzero"`
 }
 
 // AuditAccess records a right that was judged, granted or refused.
@@ -192,6 +196,9 @@ func (t *Tx) AppendAudit(ctx context.Context, e AuditEntry) (AuditEntry, error) 
 	if e.Access != nil {
 		return t.appendAccessAudit(ctx, e)
 	}
+	if e.Token != nil {
+		return t.appendTokenAudit(ctx, e)
+	}
 	if !ids.Valid(e.Run) {
 		return AuditEntry{}, fmt.Errorf("append audit entry: run %q is not a Run name: %w", e.Run, ErrInvalid)
 	}
@@ -248,6 +255,19 @@ func (t *Tx) appendAccessAudit(ctx context.Context, e AuditEntry) (AuditEntry, e
 	e, err := t.insertAudit(ctx, e, false)
 	if err != nil {
 		return AuditEntry{}, fmt.Errorf("append audit entry of a right: %w", err)
+	}
+	return e, nil
+}
+
+// appendTokenAudit adds e, the entry of a token that was made or revoked, to the
+// audit log. Such an entry is never privileged.
+func (t *Tx) appendTokenAudit(ctx context.Context, e AuditEntry) (AuditEntry, error) {
+	if e.Run != "" || e.Principal == "" || e.Surface == "" || e.Token.ID == "" || e.Token.Principal == "" {
+		return AuditEntry{}, fmt.Errorf("append audit entry of a token: principal, surface and token are all needed, and no Run: %w", ErrInvalid)
+	}
+	e, err := t.insertAudit(ctx, e, false)
+	if err != nil {
+		return AuditEntry{}, fmt.Errorf("append audit entry of a token: %w", err)
 	}
 	return e, nil
 }

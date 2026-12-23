@@ -272,6 +272,10 @@ something the object depends on: a change of its effective spec renders
 the object again, and changes the digest of a Run of the object that has
 not been invoked yet.
 
+For a child of a Composition, which no apply validates, the plugin names them
+when the first Run of the child is judged; until then its action has the
+heaviest traits. What the calls name is something the Composition depends on.
+
 ## `/rendered`
 
 `/rendered` is a JSON object:

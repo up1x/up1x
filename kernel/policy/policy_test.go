@@ -433,12 +433,49 @@ func TestAnOrchestratorIsDeniedOnlyByAPolicy(t *testing.T) {
 	if s.Orchestrates = true; e.set.Frees(e.set.Policies[0], s, owner) {
 		t.Error("the allow frees an orchestrator, which asks for nothing")
 	}
-	// In the tree of a Composition it is judged as the other nodes are.
-	e = mustLoad(t, "project: { name: shop, profile: serve }\n")
-	s = e.subject(t, e.service(t, "web", nil), nil, "remove")
-	s.Orchestrates = true
-	if d, err := e.set.EvaluateTree([]policy.Node{{Name: "web", Subject: s}}, agent); err != nil || !d.Denied {
-		t.Errorf("in a tree = %+v (%v), want it denied", d, err)
+}
+
+func TestTheProfileDeniesAnAgentNothingThatAnOrchestratorBringsToATree(t *testing.T) {
+	t.Parallel()
+	const allow = "---\napiVersion: up1x.dev/v1alpha1\nkind: Policy\nmetadata: { name: a }\nspec: { match: { principals: [\"agent:budi\"], kinds: [web.example.com/Service], actions: [remove] }, decision: allow }\n"
+	const deny = "---\napiVersion: up1x.dev/v1alpha1\nkind: Policy\nmetadata: { name: d }\nspec: { match: { traits: { reversibility: [irreversible] } }, decision: deny }\n"
+	for name, tt := range map[string]struct {
+		policies string
+		// orchestrates makes the web an orchestrator, whose traits, and those of
+		// the Site, are irreversible either way.
+		orchestrates bool
+		leaf         string
+		denied       bool
+		node         string
+	}{
+		"an orchestrator":                          {orchestrates: true},
+		"no orchestrator":                          {denied: true, node: "."},
+		"no orchestrator, which a Policy allows":   {policies: allow, denied: true, node: "."},
+		"an orchestrator that a Policy denies":     {policies: deny, orchestrates: true, denied: true, node: "."},
+		"an orchestrator beside such a child":      {orchestrates: true, leaf: "remove", denied: true, node: "."},
+		"an orchestrator beside a child that runs": {orchestrates: true, leaf: "deploy"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := mustLoad(t, "project: { name: shop, profile: serve }\n"+tt.policies)
+			nodes := siteTree(t, e)[:1]
+			nodes[0].Name = "."
+			nodes[0].Subject.Traits = nodes[0].Subject.Traits.Heavier(kinds.Traits{Reversibility: kinds.Irreversible})
+			web := e.subject(t, e.service(t, "web", nil), nil, "remove")
+			web.Orchestrates = tt.orchestrates
+			nodes = append(nodes, policy.Node{Name: "web", Subject: web})
+			if tt.leaf != "" {
+				nodes = append(nodes, policy.Node{Name: "leaf", Subject: e.subject(t, e.service(t, "leaf", nil), nil, tt.leaf)})
+			}
+			d, err := e.set.EvaluateTree(nodes, agent)
+			if err != nil || d.Denied != tt.denied || d.Node != tt.node {
+				t.Fatalf("decision = %+v (%v), want denied %t at %q", d, err, tt.denied, tt.node)
+			}
+			// What is irreversible still takes the approval of an owner.
+			if !d.Denied && (len(d.Obligations) == 0 || !slices.Equal(d.Obligations[0].From, []string{"group:owner"})) {
+				t.Errorf("obligations = %+v, want the approval of an owner", d.Obligations)
+			}
+		})
 	}
 }
 

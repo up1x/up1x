@@ -56,6 +56,10 @@ type Subject struct {
 	Traits       kinds.Traits
 	Orchestrates bool
 	Agentic      bool
+	// own, when set, are what the profile serve denies an agent by, in place of
+	// Traits: those that do not come from an orchestrator alone, whose steps are
+	// each judged as a Run of their own.
+	own *kinds.Traits
 	// Unknown are the attributes not known yet, for a child of a
 	// Composition whose spec reads the outputs of another child.
 	Unknown []expr.Attribute
@@ -474,7 +478,7 @@ func (set *Set) defaults(s Subject, req Request, allows []*Policy) (*Obligation,
 		agentIrreversible := irreversible && !freed(agentNamed)
 		agentWrite := t.Effect == kinds.EffectWrite && !freed(agentNamed)
 		switch {
-		case serve && (agentRoot || agentIrreversible):
+		case serve && s.owns(agentRoot, agentIrreversible):
 			return nil, "the serve profile denies an agent an irreversible or root action unless an allow Policy names the agent"
 		case serve && agentWrite:
 			prompts = append(prompts, PromptAgent)
@@ -496,6 +500,14 @@ func (set *Set) defaults(s Subject, req Request, allows []*Policy) (*Obligation,
 		o.From, o.SelfApprove = nil, true
 	}
 	return o, ""
+}
+
+// owns reports whether a Run of s is root or irreversible, as root and
+// irreversible say of its traits, by what does not come from an orchestrator
+// alone.
+func (s Subject) owns(root, irreversible bool) bool {
+	return root && (s.own == nil || s.own.Privilege == kinds.PrivilegeRoot) ||
+		irreversible && (s.own == nil || s.own.Reversibility == kinds.Irreversible)
 }
 
 // ObjectValue returns obj as the variable object of an expression, whose spec

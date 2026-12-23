@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 
 	"github.com/up1x/up1x/kernel/apply"
 	"github.com/up1x/up1x/kernel/catalog"
@@ -51,7 +52,7 @@ func (s *Server) apply(ctx context.Context, c Caller, p ApplyParams) (*apply.Res
 	if err != nil {
 		return nil, err
 	}
-	a := &apply.Applier{Store: s.Store, Catalog: in.Catalog, Project: in.Project, Policies: in.Policies, Now: s.Now, Serve: s.Serve, Validate: s.Validate}
+	a := &apply.Applier{Store: s.Store, Catalog: in.Catalog, Project: in.Project, Policies: in.Policies, Now: s.Now, Serve: s.Serve, Owner: s.Owner, Validate: s.Validate}
 	res, err := a.Apply(ctx, apply.Request{
 		Objects: p.Objects, FieldManager: fm, Principal: c.Principal, Surface: c.Surface,
 		Force: p.Force, DryRun: p.DryRun, SaveOnly: p.SaveOnly, Expect: p.Expect,
@@ -59,7 +60,7 @@ func (s *Server) apply(ctx context.Context, c Caller, p ApplyParams) (*apply.Res
 	if err != nil {
 		return nil, err
 	}
-	s.submit(p.DryRun, res.Runs)
+	s.submit(p.DryRun, append(slices.Clip(res.Runs), res.Hidden...))
 	return res, nil
 }
 
@@ -85,14 +86,14 @@ func (s *Server) revert(ctx context.Context, c Caller, p RevertParams) (*apply.R
 	if err != nil {
 		return nil, err
 	}
-	a := &apply.Applier{Store: s.Store, Catalog: in.Catalog, Project: in.Project, Policies: in.Policies, Now: s.Now, Serve: s.Serve, Validate: s.Validate}
+	a := &apply.Applier{Store: s.Store, Catalog: in.Catalog, Project: in.Project, Policies: in.Policies, Now: s.Now, Serve: s.Serve, Owner: s.Owner, Validate: s.Validate}
 	res, err := a.Revert(ctx, apply.RevertRequest{
 		Target: key, Revision: p.Revision, Principal: c.Principal, Surface: c.Surface, SaveOnly: p.SaveOnly,
 	})
 	if err != nil {
 		return nil, err
 	}
-	s.submit(false, res.Runs)
+	s.submit(false, append(slices.Clip(res.Runs), res.Hidden...))
 	return res, nil
 }
 
@@ -253,7 +254,7 @@ func (s *Server) delete(ctx context.Context, c Caller, p DeleteParams) (*apply.R
 	if err != nil {
 		return nil, err
 	}
-	a := &apply.Applier{Store: s.Store, Catalog: in.Catalog, Project: in.Project, Policies: in.Policies, Now: s.Now, Serve: s.Serve}
+	a := &apply.Applier{Store: s.Store, Catalog: in.Catalog, Project: in.Project, Policies: in.Policies, Now: s.Now, Serve: s.Serve, Owner: s.Owner}
 	res, err := a.Delete(ctx, apply.DeleteRequest{Targets: p.Targets, Principal: c.Principal, Surface: c.Surface, DryRun: p.DryRun})
 	if err != nil {
 		return nil, err
@@ -279,7 +280,7 @@ func (s *Server) adopt(ctx context.Context, c Caller, p AdoptParams) (*apply.Ado
 	if err != nil {
 		return nil, err
 	}
-	a := &apply.Applier{Store: s.Store, Catalog: in.Catalog, Project: in.Project, Policies: in.Policies, Now: s.Now, Serve: s.Serve}
+	a := &apply.Applier{Store: s.Store, Catalog: in.Catalog, Project: in.Project, Policies: in.Policies, Now: s.Now, Serve: s.Serve, Owner: s.Owner}
 	res, err := a.Adopt(ctx, apply.AdoptRequest{
 		Targets: p.Targets, FromScope: p.FromScope, Principal: c.Principal, Surface: c.Surface, NoSudoCache: p.NoSudoCache,
 	})
@@ -488,9 +489,46 @@ type AnswerParams struct {
 	// ResourceVersion, when set, is the resource version of the Input that
 	// the answer was given to.
 	ResourceVersion string `json:"resourceVersion,omitzero"`
+	// DryRun only tells whether the caller may answer, and an approval of theirs
+	// would count: nothing is recorded, and Value is not read.
+	DryRun bool `json:"dryRun,omitzero"`
+}
+
+// mayAnswer returns the Input of p when an answer of c to it would count.
+func (s *Server) mayAnswer(ctx context.Context, c Caller, p AnswerParams) (obj object.Object, err error) {
+	dry := errors.New("dry run")
+	err = s.Store.Tx(ctx, func(tx *store.Tx) error {
+		groups, err := s.answerer(ctx, tx, c, p.Input)
+		if err != nil {
+			return err
+		}
+		in, err := run.GetInput(ctx, tx, p.Input)
+		if err != nil {
+			return err
+		}
+		if obj, err = s.seen(ctx, tx, c, in.Record); err != nil {
+			return err
+		}
+		if in.Spec.Type == kinds.InputApproval {
+			_, err = run.Answer(ctx, tx, run.AnswerRequest{
+				Input: p.Input, By: c.Principal, Surface: c.Surface, Value: kinds.AnswerApprove, Owner: s.Owner, Now: s.now(), Shared: s.Serve, Groups: groups,
+			})
+			if err != nil {
+				return s.notAsked(ctx, tx, c, p.Input, err)
+			}
+		}
+		return dry
+	})
+	if errors.Is(err, dry) {
+		err = nil
+	}
+	return obj, err
 }
 
 func (s *Server) answer(ctx context.Context, c Caller, p AnswerParams) (object.Object, error) {
+	if p.Input != "" && p.DryRun {
+		return s.mayAnswer(ctx, c, p)
+	}
 	if p.Input == "" || (p.Value == "" && !p.Reject) {
 		return object.Object{}, invalid("input and value are both needed")
 	}
@@ -510,7 +548,7 @@ func (s *Server) answer(ctx context.Context, c Caller, p AnswerParams) (object.O
 				Shared: s.Serve, Groups: groups,
 			})
 			if err != nil {
-				return err
+				return s.notAsked(ctx, tx, c, p.Input, err)
 			}
 			obj, err = s.seen(ctx, tx, c, in.Record)
 			return err

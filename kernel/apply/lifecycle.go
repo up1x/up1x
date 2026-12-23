@@ -230,6 +230,7 @@ func (a *Applier) delete(ctx context.Context, tx *store.Tx, recs []store.Record,
 		set[rec.Object.Key()] = true
 	}
 	var inUse []ReferrerConflict
+	hidden := false
 	refs := make([]render.ObjectRef, len(recs))
 	deps := make([][]render.ObjectRef, len(recs))
 	for i, rec := range recs {
@@ -238,22 +239,31 @@ func (a *Applier) delete(ctx context.Context, tx *store.Tx, recs []store.Record,
 		if err != nil {
 			return nil, err
 		}
-		var outside []render.ObjectRef
+		outside := []render.ObjectRef{}
+		used := false
 		for _, d := range ds {
 			if set[d.Object.Key()] {
 				// The referrer goes first: the order puts what one depends
 				// on before it, so the referred object depends on it here.
 				deps[i] = append(deps[i], refOf(d.Object))
-			} else {
-				outside = append(outside, refOf(d.Object))
+				continue
 			}
+			used = true
+			if mayTarget(c.judge, kinds.VerbGet, d.Object.Key(), d, nil) != nil {
+				hidden = true
+				continue
+			}
+			outside = append(outside, refOf(d.Object))
 		}
-		if len(outside) > 0 {
+		if used {
 			inUse = append(inUse, ReferrerConflict{Target: refs[i], Referrers: outside})
 		}
 	}
 	if len(inUse) > 0 {
 		e := errorf(jsonrpc.CodeConflict, ReasonObjectInUse, "%d objects are still referred to by objects that are not deleted", len(inUse))
+		if hidden {
+			e.Message += ", some of which you may not read"
+		}
 		e.Details = InUseByDetails{Objects: inUse}
 		return nil, e
 	}
@@ -428,6 +438,9 @@ type Settler struct {
 	Project  render.Project
 	Policies *policy.Set
 	Now      func() time.Time
+	// Serve and Owner are those of Applier.
+	Serve bool
+	Owner string
 }
 
 // Settle writes the outcome of the Run c into its target within tx. A
@@ -438,8 +451,13 @@ type Settler struct {
 // and an adopt, the objects that refer to the target render again with its
 // final outputs, and get their converge when due: Settle returns those Runs.
 func (s *Settler) Settle(ctx context.Context, tx *store.Tx, c run.Created) ([]string, error) {
-	a := &Applier{Catalog: s.Catalog, Project: s.Project, Policies: s.Policies, Now: s.Now}
+	a := &Applier{Catalog: s.Catalog, Project: s.Project, Policies: s.Policies, Now: s.Now, Serve: s.Serve, Owner: s.Owner}
 	now := a.now()
+	p, err := principal.Parse(c.Spec.Principal)
+	if err != nil {
+		return nil, err
+	}
+	why := cause{principal: p, surface: principal.Controller, causedBy: &kinds.CausedBy{Run: c.Record.Object.Metadata.Name}}
 	t := c.Spec.Target
 	key := object.Key{APIVersion: t.APIVersion, Kind: t.Kind, Namespace: object.DefaultNamespace, Name: t.Name}
 	rec, err := tx.Get(ctx, key)
@@ -464,7 +482,7 @@ func (s *Settler) Settle(ctx context.Context, tx *store.Tx, c run.Created) ([]st
 				return nil, err
 			}
 			if render.IsChild(rec) {
-				_, err := a.renderParents(ctx, tx, rec, false, now)
+				_, err := a.renderParents(ctx, tx, rec, why, false, now)
 				return nil, err
 			}
 			return nil, nil
@@ -495,14 +513,9 @@ func (s *Settler) Settle(ctx context.Context, tx *store.Tx, c run.Created) ([]st
 		// do once that Run ends. Any other Run on a child, such as a repair
 		// or a call of a slot that it fills, converges the parent as a drift
 		// does.
-		_, err := a.renderParents(ctx, tx, rec, false, now)
+		_, err := a.renderParents(ctx, tx, rec, why, false, now)
 		return nil, err
 	}
-	p, err := principal.Parse(c.Spec.Principal)
-	if err != nil {
-		return nil, err
-	}
-	why := cause{principal: p, surface: principal.Controller, causedBy: &kinds.CausedBy{Run: c.Record.Object.Metadata.Name}}
 	return a.convergeDependents(ctx, tx, rec, why, now)
 }
 
@@ -513,7 +526,7 @@ func (s *Settler) Settle(ctx context.Context, tx *store.Tx, c run.Created) ([]st
 // The origin principal of those Runs is the last one to set the spec of the
 // object of key.
 func (s *Settler) OutputsChanged(ctx context.Context, tx *store.Tx, key object.Key) ([]string, error) {
-	a := &Applier{Catalog: s.Catalog, Project: s.Project, Policies: s.Policies, Now: s.Now}
+	a := &Applier{Catalog: s.Catalog, Project: s.Project, Policies: s.Policies, Now: s.Now, Serve: s.Serve, Owner: s.Owner}
 	rec, err := tx.Get(ctx, key)
 	if err != nil {
 		return nil, err
@@ -546,13 +559,17 @@ func madeByParent(ctx context.Context, tx *store.Tx, c run.Created, rec store.Re
 // renderParents renders again the parent of rec, the record of a child of a
 // Composition, and its parents in turn, and writes what they derive, or that
 // they do not render. With inner it stops before the one that is no child
-// itself. It returns the keys of those it rendered.
-func (a *Applier) renderParents(ctx context.Context, tx *store.Tx, rec store.Record, inner bool, now time.Time) ([]object.Key, error) {
+// itself. c is what changed rec. It returns the keys of those it rendered.
+func (a *Applier) renderParents(ctx context.Context, tx *store.Tx, rec store.Record, c cause, inner bool, now time.Time) ([]object.Key, error) {
 	r, err := NewRenderer(ctx, tx, a.Catalog, a.Project)
 	if err != nil {
 		return nil, err
 	}
 	r = r.AsApplied()
+	rs, err := a.laterRights(ctx, tx, c)
+	if err != nil {
+		return nil, err
+	}
 	var out []object.Key
 	for render.IsChild(rec) {
 		key, uid := render.ParentKey(rec)
@@ -563,7 +580,7 @@ func (a *Applier) renderParents(ctx context.Context, tx *store.Tx, rec store.Rec
 		if err != nil {
 			return nil, err
 		}
-		if err := r.Rewrite(ctx, &parent, now); err != nil {
+		if err := r.rewrite(ctx, &parent, rs, now); err != nil {
 			return nil, err
 		}
 		if parent, err = tx.Update(ctx, parent, nil); err != nil {
@@ -647,7 +664,7 @@ func settleDelete(rec *store.Record, c run.Created, now time.Time) {
 // inside another that the object is in render first: the others read what they
 // derive from it.
 func (a *Applier) convergeDependents(ctx context.Context, tx *store.Tx, rec store.Record, c cause, now time.Time) ([]string, error) {
-	inner, err := a.renderParents(ctx, tx, rec, true, now)
+	inner, err := a.renderParents(ctx, tx, rec, c, true, now)
 	if err != nil {
 		return nil, err
 	}
@@ -660,7 +677,11 @@ func (a *Applier) convergeDependents(ctx context.Context, tx *store.Tx, rec stor
 		return nil, err
 	}
 	r = r.AsApplied()
-	changes, err := a.rerender(ctx, tx, r, nil, changed, changed, false, true, nil, now)
+	rs, err := a.laterRights(ctx, tx, c)
+	if err != nil {
+		return nil, err
+	}
+	changes, err := a.rerender(ctx, tx, r, rs, changed, changed, false, true, nil, now)
 	if err != nil {
 		return nil, err
 	}

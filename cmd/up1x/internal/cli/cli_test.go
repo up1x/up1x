@@ -146,8 +146,8 @@ type ws struct {
 	// env is the environment of the commands, each a process of its own.
 	// Without it they run in the test process, which has that environment.
 	env []string
-	// onServer has the commands run on the kernel of a server.
-	onServer bool
+	// listen is where serve listens on the network, if anywhere.
+	listen string
 }
 
 func newWS(t *testing.T) *ws {
@@ -345,11 +345,7 @@ func (w *ws) inProcess(ctx context.Context, o opts, args []string) result {
 	if o.in != nil {
 		env.Stdin = o.in
 	}
-	run := cli.Run
-	if w.onServer {
-		run = cli.RunOnServer
-	}
-	code := run(ctx, env)
+	code := cli.Run(ctx, env)
 	return result{code: code, stdout: out.String(), stderr: errOut.String()}
 }
 
@@ -550,9 +546,13 @@ func (w *ws) serve() {
 	}
 	ctx, cancel := context.WithCancel(context.WithoutCancel(w.t.Context()))
 	done := make(chan error, 1)
+	o := daemon.Options{Dir: w.dir, Entry: "up1x.yaml", Version: "1.0.0", Program: self, Keyring: secret.NoKeyring{}, Serve: true}
+	if w.listen != "" {
+		o.Listen = &daemon.ListenOptions{Addr: w.listen}
+	}
 	go func() {
 		for {
-			err := daemon.Run(ctx, daemon.Options{Dir: w.dir, Entry: "up1x.yaml", Version: "1.0.0", Program: self, Keyring: secret.NoKeyring{}, Serve: true})
+			err := daemon.Run(ctx, o)
 			if !errors.Is(err, daemon.ErrRunning) || ctx.Err() != nil {
 				done <- err
 				return
@@ -578,7 +578,6 @@ func (w *ws) serve() {
 			w.t.Fatal("the kernel does not start")
 		}
 	}
-	w.onServer = true
 	w.must("apply", "--save-only")
 }
 
@@ -618,9 +617,11 @@ func TestAnAnswerThatDoesNotCountLeavesTheOthersToGive(t *testing.T) {
 		t.Errorf("approve again = %d %q %q, want 3", r.code, r.stdout, r.stderr)
 	}
 
-	// So does run at a terminal, once its question is answered in vain.
-	if r = w.up1x(opts{terminal: true, in: asWritten("y\n")}, "run", "machine/m1", "run"); r.code != cli.ExitDenied || !strings.Contains(r.stderr, "NotAsked") || strings.Count(r.stdout, "[y/N]") != 1 {
-		t.Errorf("run = %d %q %q, want one question, the refusal and 3", r.code, r.stdout, r.stderr)
+	// At a terminal, run asks nothing that is someone else's to answer: a mere
+	// Enter would have denied the Run.
+	r = w.up1x(opts{terminal: true, in: asWritten("\n")}, "run", "machine/m1", "run")
+	if theirs := w.awaited(r); r.code != cli.ExitAwaiting || strings.Contains(r.stdout, "[y/N]") || phase(theirs) != "AwaitingInput" {
+		t.Errorf("run = %d %q %q, want no question, 4 and the Run waiting", r.code, r.stdout, r.stderr)
 	}
 
 	// The question comes once, though the quorum leaves the Input Pending.

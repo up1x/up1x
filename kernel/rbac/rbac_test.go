@@ -52,7 +52,7 @@ func load(t *testing.T, roles, bindings map[string][]any) *rbac.Set {
 			}
 		}
 		var err error
-		set, err = rbac.Load(ctx, tx, nil, expr.Options{})
+		set, err = rbac.Load(ctx, tx, nil, "", expr.Options{})
 		return err
 	})
 	if err != nil {

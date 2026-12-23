@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"flag"
@@ -88,6 +89,75 @@ func Command(ctx context.Context, args []string, version string, keyring secret.
 	return err
 }
 
+// ServeCommand runs up1x serve with args, the arguments after serve:
+//
+//	up1x serve [--listen host:port] [--tls-cert file --tls-key file] [-C dir] [-f file] [-g]
+//
+// It runs the kernel of the workspace in the foreground as that of a server,
+// after the local kernel of it, if one runs, has stopped. The other parameters
+// are those of Command.
+func ServeCommand(ctx context.Context, args []string, version string, keyring secret.Keyring, rules []check.Rule, stderr io.Writer) error {
+	cfg, err := readConfig()
+	if err != nil {
+		return err
+	}
+	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	dir := fs.String("C", ".", "run as if up1x started in `dir`")
+	file := fs.String("f", "", "use `file` as the entry file")
+	global := fs.Bool("g", false, "use the user workspace")
+	var o ListenOptions
+	fs.StringVar(&o.Addr, "listen", cmp.Or(cfg.Serve.Listen, DefaultListen), "listen on `host:port`")
+	fs.StringVar(&o.CertFile, "tls-cert", cfg.Serve.TLSCert, "the certificate of the server, in PEM")
+	fs.StringVar(&o.KeyFile, "tls-key", cfg.Serve.TLSKey, "the key of the certificate, in PEM")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("serve: unexpected argument %q", fs.Arg(0))
+	}
+	if *dir, err = filepath.Abs(*dir); err != nil {
+		return err
+	}
+	e, err := workspace.Find(workspace.Query{Dir: *dir, File: *file, Global: *global})
+	if err != nil {
+		return err
+	}
+	loc, err := storeloc.Find(e.Dir)
+	if err != nil {
+		return err
+	}
+	if NewService(loc.ID, ServiceOptions{}).Installed() {
+		return errors.New("a kernel service runs the local kernel of this workspace; remove it first with up1x kernel install-service --uninstall")
+	}
+	program, err := os.Executable()
+	if err != nil {
+		return fmt.Errorf("find the up1x program: %w", err)
+	}
+	logger := slog.New(slog.NewTextHandler(stderr, nil))
+	run := func() error {
+		return Run(ctx, Options{Dir: e.Dir, Entry: e.Name, Version: version, Program: program, Logger: logger, Keyring: keyring, Rules: rules, Serve: true, Listen: &o})
+	}
+	if err = run(); !errors.Is(err, ErrRunning) {
+		return err
+	}
+	stopCtx, cancel := context.WithTimeout(ctx, StartTimeout)
+	defer cancel()
+	c, derr := Dial(stopCtx, loc)
+	if derr != nil {
+		return errors.Join(err, derr)
+	}
+	if c.Status.Server {
+		_ = c.Close()
+		return errors.New("up1x serve runs for this workspace already")
+	}
+	logger.InfoContext(ctx, "stopping the local kernel of this workspace")
+	if err := stopService(stopCtx, c, loc); err != nil {
+		return err
+	}
+	return run()
+}
+
 func restartKernel(ctx context.Context, e workspace.Entry, version, program string, stdout io.Writer) error {
 	loc, err := storeloc.Find(e.Dir)
 	if err != nil {
@@ -109,19 +179,31 @@ func restartKernel(ctx context.Context, e workspace.Entry, version, program stri
 // envAllow returns the variables that env.allow of the user's
 // configuration names.
 func envAllow() ([]string, error) {
-	cfgDir, err := userconfig.Dir()
-	if err != nil {
-		return nil, err
-	}
-	folder, err := userconfig.Open(cfgDir)
-	if err != nil {
-		return nil, err
-	}
-	cfg, err := folder.Config()
+	cfg, err := readConfig()
 	if err != nil {
 		return nil, err
 	}
 	return cfg.EnvAllow, nil
+}
+
+// readConfig reads the configuration of the user.
+func readConfig() (*userconfig.Config, error) {
+	_, cfg, err := openConfig()
+	return cfg, err
+}
+
+// openConfig returns the configuration folder of the user, with what is in it.
+func openConfig() (*userconfig.Folder, *userconfig.Config, error) {
+	cfgDir, err := userconfig.Dir()
+	if err != nil {
+		return nil, nil, err
+	}
+	folder, err := userconfig.Open(cfgDir)
+	if err != nil {
+		return nil, nil, err
+	}
+	cfg, err := folder.Config()
+	return folder, cfg, err
 }
 
 // calledAs returns the path the user called the up1x program by, such as

@@ -277,7 +277,7 @@ func (p *Prepared) renderSpec(ctx context.Context, res *Result, t *catalog.Child
 		},
 		Spec: spec,
 	}
-	cp, err := p.r.prepare(ctx, Input{Object: obj, Files: files}, &childOf{
+	cp, err := p.r.prepare(ctx, Input{Object: obj, Files: files, Calls: o.target.Calls, CallsFor: o.target.CallsFor}, &childOf{
 		parent: refTo(p.kind, parent.Metadata.Name), contribution: res.APIContribution, labels: labels, known: known, lasting: lasting,
 	})
 	if err != nil {
@@ -445,7 +445,10 @@ func (p *Prepared) adoptChildren(res *Result, objs []childObject) {
 	for i, c := range res.Children {
 		deps[objs[i].ref] = true
 		for _, d := range c.Result.DependsOn {
-			deps[d] = true
+			// An orchestrator may call the Composition that it is in.
+			if d != refTo(p.kind, p.in.Object.Metadata.Name) {
+				deps[d] = true
+			}
 		}
 		c.Result.DependsOn = nil
 		for _, entry := range c.Result.APIContribution {

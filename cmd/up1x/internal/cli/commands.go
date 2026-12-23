@@ -43,6 +43,9 @@ func cmdApply(ctx context.Context, s *session, f *flags) error {
 		Entry: s.entry.Name, Layer: layer, NoLayer: f.noLayer, Locked: f.locked, Offline: f.offline, Force: f.force, DryRun: f.dryRun,
 		SaveOnly: f.saveOnly, NoPrune: f.noPrune, RetryPrune: f.retryPrune, NoSudoCache: f.noSudoCache,
 	}
+	if err := s.tellServer(ctx); err != nil {
+		return err
+	}
 	var res apply.WorkspaceResult
 	if err := s.call(ctx, api.MethodApplyWorkspace, p, &res); err != nil {
 		return err
@@ -150,7 +153,11 @@ func cmdTrust(ctx context.Context, s *session, f *flags) error {
 	if res.Table != nil {
 		printTable(s, res.Table)
 	}
-	say(s.env.Stdout, "%s\n", msg(msgTrusted, s.entry.Dir))
+	where := s.entry.Dir
+	if s.remote != nil {
+		where = "of the server " + s.remote.Name
+	}
+	say(s.env.Stdout, "%s\n", msg(msgTrusted, where))
 	return nil
 }
 
@@ -627,9 +634,10 @@ func (s *session) askInputs(ctx context.Context, name string) (others bool, err 
 	if err != nil {
 		return false, err
 	}
-	left := slices.DeleteFunc(slices.Clone(pending), func(in inputObject) bool {
-		return s.asked[in.Metadata.Name] || slices.ContainsFunc(in.Status.Answers, func(a kinds.Answer) bool { return a.By == s.principal })
-	})
+	left, err := s.toAsk(ctx, pending)
+	if err != nil {
+		return false, err
+	}
 	if len(left) == 0 {
 		return len(pending) > 0, nil
 	}
@@ -672,6 +680,27 @@ func (s *session) askInputs(ctx context.Context, name string) (others bool, err 
 		}
 	}
 	return false, nil
+}
+
+// toAsk returns those of pending that the command has not asked about, and that
+// are the caller's to answer.
+func (s *session) toAsk(ctx context.Context, pending []inputObject) (left []inputObject, err error) {
+	for _, in := range pending {
+		name := in.Metadata.Name
+		if s.asked[name] || slices.ContainsFunc(in.Status.Answers, func(a kinds.Answer) bool { return a.By == s.principal }) {
+			continue
+		}
+		ok, err := s.mine(ctx, name)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			s.asked[name] = true
+			continue
+		}
+		left = append(left, in)
+	}
+	return left, nil
 }
 
 // give sends the answer p and reports whether it counted. An approval that a

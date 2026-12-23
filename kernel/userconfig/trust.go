@@ -30,6 +30,10 @@ type TrustRecord struct {
 	Lock string
 	// Sources is the SourcesDigest of the packages of the workspace.
 	Sources string
+	// Profile is the security profile whose built-in objects the user was shown,
+	// or empty in a record of before it was kept, which is that of a local
+	// kernel.
+	Profile string
 }
 
 // trustEntry is one entry of trust.yaml.
@@ -37,6 +41,7 @@ type trustEntry struct {
 	Path    string `json:"path" yaml:"path"`
 	Lock    string `json:"lock" yaml:"lock"`
 	Sources string `json:"sources" yaml:"sources"`
+	Profile string `json:"profile,omitzero" yaml:"profile,omitempty"`
 	At      string `json:"at" yaml:"at"`
 }
 
@@ -86,7 +91,7 @@ func (f *Folder) Lookup(path string) (TrustRecord, bool, error) {
 		return TrustRecord{}, false, nil
 	}
 	e := content.Workspaces[i]
-	return TrustRecord{Path: e.Path, Lock: e.Lock, Sources: e.Sources}, true, nil
+	return TrustRecord{Path: e.Path, Lock: e.Lock, Sources: e.Sources, Profile: e.Profile}, true, nil
 }
 
 // Record writes r to trust.yaml at the time at, replacing the entry for the
@@ -100,7 +105,7 @@ func (f *Folder) Record(r TrustRecord, at time.Time) error {
 	if err != nil {
 		return err
 	}
-	e := trustEntry{Path: path, Lock: r.Lock, Sources: r.Sources, At: at.UTC().Format(time.RFC3339)}
+	e := trustEntry{Path: path, Lock: r.Lock, Sources: r.Sources, Profile: r.Profile, At: at.UTC().Format(time.RFC3339)}
 	i, ok := slices.BinarySearchFunc(content.Workspaces, path, func(e trustEntry, p string) int { return cmp.Compare(e.Path, p) })
 	if ok {
 		content.Workspaces[i] = e

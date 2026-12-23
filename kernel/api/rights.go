@@ -77,6 +77,19 @@ func (s *Server) mayCall(ctx context.Context, c Caller, method string) error {
 	})
 }
 
+// IsOwner reports whether c is an owner, as everyone is on a local kernel.
+func (s *Server) IsOwner(ctx context.Context, c Caller) (ok bool, err error) {
+	if !s.Serve {
+		return true, nil
+	}
+	err = s.Store.Tx(ctx, func(tx *store.Tx) error {
+		j, err := s.judge(ctx, tx, c)
+		ok = err == nil && j.IsOwner()
+		return err
+	})
+	return ok, err
+}
+
 // judge returns the Judge of c by the Roles that tx sees, or nil on a local
 // kernel, which judges no rights.
 func (s *Server) judge(ctx context.Context, tx *store.Tx, c Caller) (*rbac.Judge, error) {
@@ -87,7 +100,7 @@ func (s *Server) judge(ctx context.Context, tx *store.Tx, c Caller) (*rbac.Judge
 	if in, _ := s.Installed(); in != nil {
 		cat = in.Catalog
 	}
-	set, err := rbac.Load(ctx, tx, cat, expr.Options{Now: s.Now})
+	set, err := rbac.Load(ctx, tx, cat, s.Owner, expr.Options{Now: s.Now})
 	if err != nil {
 		return nil, err
 	}
@@ -177,6 +190,25 @@ func (s *Server) answerer(ctx context.Context, tx *store.Tx, c Caller, name stri
 		return nil, err
 	}
 	return j.Groups(), nil
+}
+
+// notAsked returns err, which refuses the answer of c to the Input named name,
+// without whom the Input asks when c may not get it.
+func (s *Server) notAsked(ctx context.Context, tx *store.Tx, c Caller, name string, err error) error {
+	re, ok := errors.AsType[*run.Error](err)
+	if !ok || re.Reason != run.ReasonNotAsked {
+		return err
+	}
+	j, jerr := s.judge(ctx, tx, c)
+	if jerr != nil {
+		return jerr
+	}
+	key := runKey(kinds.Input, name)
+	rec, rerr := tx.Get(ctx, key)
+	if mayRead(ctx, tx, j, kinds.VerbGet, key, rec, rerr) == nil {
+		return err
+	}
+	return &run.Error{Code: re.Code, Reason: re.Reason, Message: "input " + name + " asks for the approval of others than " + c.Principal.String()}
 }
 
 // owner returns on whose behalf the built-in objects of Packages are applied:

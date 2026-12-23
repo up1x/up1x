@@ -29,6 +29,9 @@ type Uses struct {
 	// does, once a value they take is known, by the JSON Pointer of the
 	// field, each with the digest of what is written there.
 	Later map[string]string
+	// Written is the digest of what is written: the declared spec with the
+	// Overlays applied, and its templates as they are.
+	Written string
 }
 
 // Refs returns the objects whose outputs the templates of p read, sorted.
@@ -50,6 +53,10 @@ func (p *Prepared) Uses(ctx context.Context) (Uses, error) {
 	u.Refs = p.Refs()
 	// What templates give is not known here, so that it goes to Later.
 	written := p.spec.Value()
+	var err error
+	if u.Written, err = jcs.Digest(written); err != nil {
+		return Uses{}, fmt.Errorf("digest what is written: %w", err)
+	}
 	spec, err := p.known()
 	if err != nil {
 		return Uses{}, err
@@ -228,6 +235,10 @@ func (r *Renderer) use(ctx context.Context, d refDecl, item any, at string, writ
 // resolved, so what they give goes to Later.
 func (r *Renderer) PatchUses(ctx context.Context, k *catalog.Kind, patch any) (Uses, error) {
 	u := Uses{Later: map[string]string{}, Refs: r.patchRefs(ctx, k, patch)}
+	var err error
+	if u.Written, err = jcs.Digest(patch); err != nil {
+		return Uses{}, fmt.Errorf("digest the patch: %w", err)
+	}
 	return u, r.uses(ctx, k, templatesUnknown(patch), "", patch, &u)
 }
 

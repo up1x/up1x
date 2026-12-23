@@ -42,6 +42,7 @@ func Refuse(format string, args ...any) error {
 // they read.
 type Set struct {
 	cat      *catalog.Catalog
+	owner    string
 	roles    map[string][]kinds.Rule
 	bindings []kinds.RoleBindingSpec
 	name     string
@@ -54,9 +55,11 @@ type Set struct {
 
 // Load returns the Set that the store holds as tx sees it. cat gives the
 // types of the objects that a when reads; it is nil while nothing is
-// installed.
-func Load(ctx context.Context, tx *store.Tx, cat *catalog.Catalog, opts expr.Options) (*Set, error) {
-	s := &Set{cat: cat, roles: map[string][]kinds.Rule{}, opts: opts, programs: map[string]*expr.Program{}}
+// installed. owner is the name of the operating system user of the server, who
+// is an owner without a RoleBinding, but not their agents: they can read the
+// store as it is, and nobody else could apply anything to a new one.
+func Load(ctx context.Context, tx *store.Tx, cat *catalog.Catalog, owner string, opts expr.Options) (*Set, error) {
+	s := &Set{cat: cat, owner: owner, roles: map[string][]kinds.Rule{}, opts: opts, programs: map[string]*expr.Program{}}
 	err := each(ctx, tx, kinds.Role, func(name string, spec map[string]any) error {
 		var r kinds.RoleSpec
 		if err := value.UnmarshalValue(spec, &r); err != nil {
@@ -124,14 +127,15 @@ func everyone(p principal.Principal, ok func(principal.Principal) bool) bool {
 	return ok(p) && (!p.IsAgent() || ok(principal.User(p.Name)))
 }
 
-// IsOwner reports whether a RoleBinding gives p the built-in Role owner.
+// IsOwner reports whether p has the built-in Role owner: by a RoleBinding, or as
+// the user of the server.
 func (s *Set) IsOwner(p principal.Principal) bool {
 	return everyone(p, s.ownerAlone)
 }
 
 // ownerAlone is IsOwner of p itself, whatever the user of an agent is.
 func (s *Set) ownerAlone(p principal.Principal) bool {
-	return slices.ContainsFunc(s.bindings, func(b kinds.RoleBindingSpec) bool { return b.Role == RoleOwner && s.binds(b, p) })
+	return s.owner != "" && p == principal.User(s.owner) || slices.ContainsFunc(s.bindings, func(b kinds.RoleBindingSpec) bool { return b.Role == RoleOwner && s.binds(b, p) })
 }
 
 // OwnerName returns the name of p when its user is an owner, and otherwise
@@ -191,7 +195,7 @@ func (j *Judge) Owner(what string) error {
 // Bound refuses anyone whom no RoleBinding names. what says what is refused.
 func (j *Judge) Bound(what string) error {
 	if everyone(j.Principal, func(p principal.Principal) bool {
-		return slices.ContainsFunc(j.set.bindings, func(b kinds.RoleBindingSpec) bool { return j.set.binds(b, p) })
+		return j.set.ownerAlone(p) || slices.ContainsFunc(j.set.bindings, func(b kinds.RoleBindingSpec) bool { return j.set.binds(b, p) })
 	}) {
 		return nil
 	}

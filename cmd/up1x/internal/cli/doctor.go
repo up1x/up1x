@@ -72,6 +72,13 @@ func cmdDoctor(ctx context.Context, s *session, f *flags) error {
 		ok("no kernel runs; the next command starts one")
 	default:
 		st := c.Status
+		if st.Server {
+			// A server tells the rest to someone it knows.
+			if err := s.hello(ctx, c); err != nil {
+				_ = c.Close()
+				return err
+			}
+		}
 		var tp daemon.ToolProblems
 		toolErr := c.Call(ctx, daemon.MethodToolProblems, nil, &tp)
 		var sp daemon.SecretProblems

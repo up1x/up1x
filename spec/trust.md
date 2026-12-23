@@ -26,6 +26,12 @@ folder; up1x keeps the path with every symbolic link resolved, and a
 folder is inside an official source when its own resolved path is the
 source or below it, compared one path element at a time.
 
+`contexts` names the servers that the user reaches ([`server.md`](server.md)), each
+with its `url` and, for a certificate that the system does not know, `caFile`.
+`http://` is for a loopback address only. `workspaces` gives the context of a
+workspace on this machine by the absolute path of its folder. A token is never
+here ([`cli.md`](cli.md#choosing-a-server)).
+
 ## `trust.yaml`
 
 A workspace is trusted on a machine when `trust.yaml` holds an entry for
@@ -36,6 +42,7 @@ workspaces:
   - path: /home/me/project
     lock: sha256:5f2b...
     sources: sha256:9c41...
+    profile: local
     at: "2026-12-12T09:30:00Z"
 ```
 
@@ -44,6 +51,7 @@ workspaces:
 | `path` | The path of the workspace folder, with every symbolic link resolved. One entry per path. |
 | `lock` | `sha256:` and the lowercase hex SHA-256 of the bytes of `up1x.lock`, or an empty string when the workspace has no lock file. |
 | `sources` | The digest of the Package sources: the items of `packages` in the root files, sorted, as a JSON array of strings, hashed as its canonical JSON (RFC 8785) with SHA-256 and written `sha256:<hex>`. The order of `packages` does not change it. |
+| `profile` | The security profile that the workspace had ([`runs.md`](runs.md#security-profiles)): `serve` on a server, and otherwise the one of the Project. An entry without it, from before up1x kept it, counts as `local`. |
 | `at` | When the entry was written, in RFC 3339 UTC. |
 
 Entries are sorted by `path`. up1x writes the file with mode `0600`
@@ -57,6 +65,13 @@ A workspace is trusted when `trust.yaml` has an entry for its path whose
 of the workspace is refused, before any Package is fetched or any plugin
 runs, with a message that asks for `up1x trust`. A `up1x.lock` changed
 outside up1x, such as by `git pull`, needs `up1x trust` again.
+
+The built-in objects of a Package may depend on the security profile, and only
+those of the profile of the entry were shown. When the workspace has another one
+now, as when a server opens it or `spec.profile` changed, and a Package brings
+other built-in objects with it, an apply asks for a confirmation of the install
+table, or for `up1x trust`, before it makes any Run. An apply records the new
+profile. When the objects are the same, nothing is asked.
 
 `up1x trust` returns the install table of the workspace, described by
 [`install.schema.json`](install.schema.json), writes `up1x.lock` and

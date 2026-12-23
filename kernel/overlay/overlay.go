@@ -135,6 +135,18 @@ func (s *Set) Targets(name string, obj object.Object) bool {
 	return slices.ContainsFunc(s.overlays, func(e *entry) bool { return e.name() == name && e.targets(obj) })
 }
 
+// Names returns the names of the Overlays of the set that target obj, by its
+// declared labels.
+func (s *Set) Names(obj object.Object) []string {
+	var out []string
+	for _, e := range s.overlays {
+		if e.targets(obj) {
+			out = append(out, e.name())
+		}
+	}
+	return out
+}
+
 // Applied is an Overlay that patched an object, and what its patch writes.
 type Applied struct {
 	Name   string

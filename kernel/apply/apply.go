@@ -44,6 +44,9 @@ type Applier struct {
 	// judged by the rights that Roles give its principal. A local kernel
 	// judges none.
 	Serve bool
+	// Owner is, on a server, the name of its operating system user: see
+	// rbac.Load.
+	Owner string
 }
 
 // Request is an apply: the whole intent of one field manager for the
@@ -149,6 +152,8 @@ type Result struct {
 	Digest string `json:"digest,omitzero"`
 	// Runs are the Runs it made, for the kernel to hand to its Executor.
 	Runs []string `json:"runs,omitzero"`
+	// Hidden are more of these, of objects that the principal may not get.
+	Hidden []string `json:"-"`
 }
 
 var errDryRun = errors.New("dry run")
@@ -285,6 +290,7 @@ func (a *Applier) apply(ctx context.Context, tx *store.Tx, req Request) (*Result
 	if err != nil {
 		return nil, err
 	}
+	r.rights = rs
 	renderAll := req.renderAll
 	var fromPackages []int
 	for i, it := range items {
@@ -303,6 +309,7 @@ func (a *Applier) apply(ctx context.Context, tx *store.Tx, req Request) (*Result
 		if r, err = NewRenderer(ctx, tx, a.Catalog, a.Project); err != nil {
 			return nil, err
 		}
+		r.rights = rs
 	}
 	order, err := a.order(ctx, r, items, fromPackages, req.invalid)
 	if err != nil {
@@ -330,8 +337,7 @@ func (a *Applier) apply(ctx context.Context, tx *store.Tx, req Request) (*Result
 	if err := a.convergeChanges(ctx, tx, r, req, res, now); err != nil {
 		return nil, err
 	}
-	rs.hush(res.Changes)
-	return res, nil
+	return res, rs.seen(ctx, tx, res)
 }
 
 // convergeChanges makes the Runs of the converge that the changes of res
@@ -676,7 +682,7 @@ func (a *Applier) order(ctx context.Context, r *Renderer, items []item, all []in
 // apply that would break it; with keep, and when it did not render before
 // either, it only notes that (see Renderer.fail) and the others go on. It
 // refuses, by rs, one that comes to read an object that the principal may not
-// get.
+// get, or outside an apply grants, by rs, the Secrets that each comes to use.
 func (a *Applier) rerender(ctx context.Context, tx *store.Tx, r *Renderer, rs *rights, sent, changed map[object.Key]bool, all, keep bool, bad *invalidObjects, now time.Time) ([]Change, error) {
 	affected, err := dependents(ctx, tx, sent, changed, all)
 	if err != nil {
@@ -712,6 +718,11 @@ func (a *Applier) rerender(ctx context.Context, tx *store.Tx, r *Renderer, rs *r
 				continue
 			}
 			return nil, err
+		}
+		if rs != nil && rs.later {
+			if err := rs.regrant(ctx, r, rec); err != nil {
+				return nil, err
+			}
 		}
 		out, err := tx.Update(ctx, rec, nil)
 		if err != nil {

@@ -1,0 +1,218 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/x509"
+	"encoding/json"
+	"encoding/pem"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/up1x/up1x/kernel/daemon"
+)
+
+// serve runs up1x serve with args in the workspace of w until the test ends, and
+// returns its address.
+func (w *world) serve(args ...string) string {
+	w.t.Helper()
+	cmd := exec.CommandContext(context.WithoutCancel(w.t.Context()), built.up1x, append([]string{"serve", "--listen", "127.0.0.1:0"}, args...)...)
+	cmd.Dir, cmd.Env = w.ws, w.env
+	var log bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &log, &log
+	if err := cmd.Start(); err != nil {
+		w.t.Fatal(err)
+	}
+	ended := make(chan error, 1)
+	go func() { ended <- cmd.Wait() }()
+	w.t.Cleanup(func() {
+		_ = cmd.Process.Signal(syscall.SIGTERM)
+		if err := <-ended; err != nil {
+			w.t.Errorf("up1x serve: %v\n%s", err, log.String())
+		}
+	})
+	for deadline := time.Now().Add(time.Minute); ; time.Sleep(20 * time.Millisecond) {
+		if loc, err := w.location(); err == nil {
+			if info, _, err := daemon.ReadInfo(loc.Dir); err == nil && info.Address != "" {
+				return info.Address
+			}
+		}
+		if time.Now().After(deadline) {
+			w.t.Fatal("up1x serve does not listen")
+		}
+	}
+}
+
+// certificate writes the certificate for 127.0.0.1 that httptest signs itself,
+// and its key, and returns their paths.
+func certificate(t *testing.T) (cert, key string) {
+	t.Helper()
+	s := httptest.NewTLSServer(nil)
+	defer s.Close()
+	c := s.TLS.Certificates[0]
+	pk, err := x509.MarshalPKCS8PrivateKey(c.PrivateKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	cert, key = filepath.Join(dir, "cert.pem"), filepath.Join(dir, "key.pem")
+	copyPEM := func(name, typ string, der []byte) {
+		if err := os.WriteFile(name, pem.EncodeToMemory(&pem.Block{Type: typ, Bytes: der}), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	copyPEM(cert, "CERTIFICATE", c.Certificate[0])
+	copyPEM(key, "PRIVATE KEY", pk)
+	return cert, key
+}
+
+// person is a user of a server on another machine: one with a configuration of
+// their own, and no workspace.
+type person struct {
+	t   *testing.T
+	dir string
+	env []string
+}
+
+func newPerson(t *testing.T, config, token string) *person {
+	t.Helper()
+	home := t.TempDir()
+	cfg := filepath.Join(home, "cfg", "up1x")
+	if err := os.MkdirAll(cfg, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfg, "config.yaml"), []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return &person{t: t, dir: home, env: []string{
+		"HOME=" + home, "PATH=" + os.Getenv("PATH"), "XDG_CONFIG_HOME=" + filepath.Dir(cfg), "XDG_STATE_HOME=" + filepath.Join(home, "state"),
+		"TMPDIR=" + os.TempDir(), "UP1X_CONTEXT=team", "UP1X_TOKEN=" + token,
+	}}
+}
+
+func (p *person) command(args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(p.t.Context(), built.up1x, args...)
+	cmd.Dir, cmd.Env = p.dir, p.env
+	return cmd
+}
+
+func (p *person) up1x(args ...string) result {
+	p.t.Helper()
+	cmd := p.command(args...)
+	var out, errOut bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errOut
+	if err := cmd.Run(); err != nil && cmd.ProcessState == nil {
+		p.t.Fatal(err)
+	}
+	return result{code: cmd.ProcessState.ExitCode(), stdout: out.String(), stderr: errOut.String()}
+}
+
+func TestTwoPeopleShareAServerOverTLS(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	w.write("up1x.yaml", strings.Replace(w.entry(), "allow: true }", "allow: true }\n  - { name: ops-agree, kind: Command, action: run, approve: ops }", 1)+"groups: { ops: [\"user:joko\"] }\n"+
+		// The Package brings the Host of this machine to a local kernel only.
+		"---\napiVersion: exec.up1x.dev/v1alpha1\nkind: Host\nmetadata: { name: local }\nspec: {}\n"+
+		"---\napiVersion: up1x.dev/v1alpha1\nkind: Role\nmetadata: { name: ops }\nspec: { rules: [{ kinds: [exec.up1x.dev/Command], verbs: [get, list, watch, approve] }] }\n"+
+		"---\napiVersion: up1x.dev/v1alpha1\nkind: RoleBinding\nmetadata: { name: ops }\nspec: { role: ops, subjects: [\"user:joko\"] }\n"+
+		"---\napiVersion: up1x.dev/v1alpha1\nkind: RoleBinding\nmetadata: { name: owners }\nspec: { role: owner, subjects: [\"user:siti\"] }\n")
+	// The operator tried it on a local kernel, which gives way to the server.
+	w.must("trust")
+	w.must("apply", "--save-only")
+	cert, key := certificate(t)
+	address := w.serve("--tls-cert", cert, "--tls-key", key)
+	w.must("trust")
+	w.must("apply", "--save-only")
+	config := "contexts: { team: { url: \"https://" + address + "\", caFile: " + cert + " } }\n"
+	token := func(who string) string { return strings.TrimSpace(w.must("serve", "token", "create", who).stdout) }
+	siti, joko := newPerson(t, config, token("user:siti")), newPerson(t, config, token("user:joko"))
+
+	// joko follows the Commands from another machine.
+	watch := joko.command("get", "command/hello", "-w")
+	out, err := watch.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := watch.Start(); err != nil {
+		t.Fatal(err)
+	}
+	seen := make(chan string)
+	go func() {
+		defer close(seen)
+		for sc := bufio.NewScanner(out); sc.Scan(); {
+			seen <- sc.Text()
+		}
+	}()
+	if head := <-seen; !strings.HasPrefix(head, "EVENT") {
+		t.Fatalf("the watch starts with %q", head)
+	}
+
+	w.write("up1x.yaml", strings.Replace(w.entry(), "hello from up1x", "hello from the team", 1))
+	r := siti.up1x("apply")
+	if r.code != 0 || !strings.Contains(r.stderr, w.ws) || !strings.Contains(r.stderr, "team") {
+		t.Fatalf("apply by siti = %d %q %q, want the folder of the server named", r.code, r.stdout, r.stderr)
+	}
+	select {
+	case line := <-seen:
+		if !strings.HasPrefix(line, "MODIFIED") || !strings.Contains(line, "hello") {
+			t.Errorf("the watch gives %q, want the change", line)
+		}
+	case <-time.After(time.Minute):
+		t.Error("the watch gives no change")
+	}
+	_ = watch.Process.Kill()
+	for range seen {
+	}
+	_ = watch.Wait()
+
+	if r = joko.up1x("apply"); r.code != 3 || !strings.Contains(r.stderr, "Forbidden") {
+		t.Errorf("apply by joko = %d %q, want 3", r.code, r.stderr)
+	}
+	if r = siti.up1x("run", "command/hello", "run"); r.code != 4 {
+		t.Fatalf("run by siti = %d %q %q, want 4", r.code, r.stdout, r.stderr)
+	}
+	var list struct {
+		Items []struct {
+			Metadata struct{ Name string }
+			Status   struct{ Phase string }
+		}
+	}
+	if err := json.Unmarshal([]byte(joko.up1x("get", "runs", "-o", "json").stdout), &list); err != nil {
+		t.Fatal(err)
+	}
+	waiting := ""
+	for _, o := range list.Items {
+		if o.Status.Phase == "AwaitingInput" {
+			waiting = o.Metadata.Name
+		}
+	}
+	if r = siti.up1x("approve", waiting); r.code != 3 {
+		t.Errorf("siti approves her own Run = %d %q, want 3", r.code, r.stderr)
+	}
+	if r = joko.up1x("approve", waiting, "--wait", "1m"); r.code != 0 {
+		t.Fatalf("approve by joko = %d %q %q, want 0", r.code, r.stdout, r.stderr)
+	}
+	if r = siti.up1x("logs", waiting); r.code != 0 || !strings.Contains(r.stdout, "hello from the team") {
+		t.Errorf("logs by siti = %d %q", r.code, r.stdout)
+	}
+
+	// Commands that need this machine say so, and so does a revoked token.
+	if r = siti.up1x("doctor"); r.code != 2 || !strings.Contains(r.stderr, "this machine") {
+		t.Errorf("doctor = %d %q, want 2", r.code, r.stderr)
+	}
+	for line := range strings.SplitSeq(w.must("serve", "token", "list").stdout, "\n") {
+		if f := strings.Fields(line); len(f) > 1 && f[1] == "user:joko" {
+			w.must("serve", "token", "revoke", f[0])
+		}
+	}
+	if r = joko.up1x("get", "commands"); r.code == 0 || !strings.Contains(r.stderr, "up1x login team") {
+		t.Errorf("get by joko with a revoked token = %d %q, want a hint to log in", r.code, r.stderr)
+	}
+}

@@ -16,6 +16,7 @@ import (
 	"github.com/up1x/up1x/kernel/principal"
 	"github.com/up1x/up1x/kernel/rbac"
 	"github.com/up1x/up1x/kernel/run"
+	"github.com/up1x/up1x/kernel/secret"
 	"github.com/up1x/up1x/kernel/store"
 )
 
@@ -61,11 +62,12 @@ func runExecutor(t *testing.T, s *store.Store, current func() *apply.Installed, 
 		// A test that grants a right runs on a server.
 		roles, err := tx.List(ctx, store.ListOptions{APIVersion: kinds.APIVersion, Kind: kinds.Role, Limit: 1})
 		if err == nil && len(roles.Items) > 0 {
-			env.Rights, err = rbac.Load(ctx, tx, in.Catalog, expr.Options{})
+			env.Rights, err = rbac.Load(ctx, tx, in.Catalog, "", expr.Options{})
 		}
 		return env, err
 	}
-	iv = run.NewInvoker(run.InvokerOptions{Store: s, Catalog: in.Catalog, Plugins: plugins, Env: env})
+	secrets := secret.New(secret.Options{Store: s, Dir: s.Workspace(), Keyring: secret.NoKeyring{}})
+	iv = run.NewInvoker(run.InvokerOptions{Store: s, Catalog: in.Catalog, Plugins: plugins, Env: env, Secrets: secrets})
 	x := run.NewExecutor(run.ExecutorOptions{
 		Store: s, Invoker: iv, Tick: 5 * time.Millisecond, Settle: func(ctx context.Context, tx *store.Tx, c run.Created) ([]string, error) {
 			if settling != nil {
@@ -75,7 +77,11 @@ func runExecutor(t *testing.T, s *store.Store, current func() *apply.Installed, 
 				}
 			}
 			in := current()
-			s := &apply.Settler{Catalog: in.Catalog, Project: in.Project, Policies: in.Policies}
+			env, err := env(ctx, tx)
+			if err != nil {
+				return nil, err
+			}
+			s := &apply.Settler{Catalog: in.Catalog, Project: in.Project, Policies: in.Policies, Serve: env.Rights != nil}
 			return s.Settle(ctx, tx, c)
 		},
 		Env: env,

@@ -4,10 +4,8 @@ A server, which many users share, judges what each of them may do by the
 Roles of the workspace. A local kernel serves one user and judges no rights:
 Role and RoleBinding objects may be in its files, so that the same files work
 on a server, and change nothing there ([`check.md`](check.md)). A server also
-has the security profile `serve` ([`runs.md`](runs.md#security-profiles)).
-
-This version has no command that starts a server. The kernel judges rights
-when it runs with its option for one, which its tests use.
+has the security profile `serve` ([`runs.md`](runs.md#security-profiles)), and is
+started with `up1x serve` ([`server.md`](server.md)).
 
 ## Roles and RoleBindings
 
@@ -50,7 +48,8 @@ Rights only add up: a principal has what any rule of any of its Roles grants.
 There is no rule that takes a right away; a Policy with `deny` does.
 
 `owner` is a built-in Role with every right. A Role of that name in the files
-changes nothing of it. `group:owner` holds the principals that a RoleBinding
+changes nothing of it. The user that the server runs as has it without a
+RoleBinding ([`server.md`](server.md#who-may-do-what)). `group:owner` holds the principals that a RoleBinding
 gives this Role, for Policies and for `principal.groups`; an agent counts there
 as its user does. As a subject it gives nothing.
 
@@ -84,17 +83,18 @@ said of what it asks for.
 | Method | Needs |
 | --- | --- |
 | `api/get` | `get` on the object, for each subresource too |
-| `api/list` | `list` on some object of the kind. The page leaves out the objects that a `when` does not grant, so it may hold fewer than `limit`. |
+| `api/list` | `list` on some object of the kind. The pages leave out the objects that a `when` does not grant, and `continue` names none of them. |
 | `api/watch` | `watch` on some object of the kind, when the call names one. The change of an object that the caller may not watch is not sent; for a deletion that takes a rule without a `when`. Rights are judged for each change as they are when it is sent, like the object that it carries. |
 | `api/apply`, `api/revert` | `apply` on each object sent, as the apply leaves it, and the rights [below](#applying). |
 | `api/delete` | `delete` on each target, and for an Overlay `apply` besides ([below](#overlays)). That a target does not render, so that it cannot be deleted, is said to anyone who may delete it, and why only with `get` on it. |
 | `api/adopt` | `adopt` on each target; an owner, for a whole scope without targets |
 | `api/run` | `run` on the target with the action, also for a dry run and for a retry. An idempotency key that names an earlier Run needs `get` on that Run. That the target does not render is said to anyone who may run it, and why only with `get` on it. |
-| `api/answer` | `approve` on the target of the Run. An approval counts `from`, `quorum` and `selfApprove` besides ([`runs.md`](runs.md#inputs)): being an owner does not stand for them. |
+| `api/answer` | `approve` on the target of the Run. An approval counts `from`, `quorum` and `selfApprove` besides ([`runs.md`](runs.md#inputs)): being an owner does not stand for them. Whom an approval asks is said only with `get` on the target. |
 | `api/cancel` | `cancel` on the target of the Run |
 | `api/discover`, `api/schema`, `api/explain` | A RoleBinding that names the caller, whatever its Role grants, and for an agent one that names its user too. They tell of kinds, not of objects. |
 | `api/applyWorkspace`, `api/updateLock`, `api/trust`, `api/filesSchema`, `api/expand`, `api/check`, `api/setSecretValue`, `api/sudoRules`, `api/backup`, `api/audit` | An owner. No verb stands for them. |
-| Any other method, those of the kernel process among them | An owner |
+| `kernel/status` | Nothing. Someone who is no owner is told the version alone. |
+| Any other method, those of the kernel process among them | An owner, and those of the process on the socket of the server only ([`server.md`](server.md)) |
 
 What is done with a Run or an Input is judged by the target of the Run: `run`,
 `approve` and `cancel`, and reading them and the log with `get`, `list` and
@@ -112,6 +112,9 @@ Besides `apply` on the object, an apply needs:
 
 - `use` on each Secret that it makes an object refer to: a reference to a
   Secret that is new, in another field, or to another key;
+- `use` on each Secret that an object refers to itself, when the apply changes
+  anything in the spec of that object, as another `image` or `run` could give
+  the value away;
 - `use` on each Secret that an object refers to, when the apply adds a
   reference with `x-up1x-ref` to that object, such as a Command on a Host with
   an ssh key. A Run on the one may resolve the Secrets of the other
@@ -136,9 +139,51 @@ That is so for a reference that a template gives as a whole or in part, also
 to a child of a Composition, and for a reference to an object that does not
 exist or waits for others.
 
-A reference that was there before needs nothing, so someone may change the
-image of a Service whose Secrets they may not use. The rights are judged when
-an object is applied, not when it runs.
+So someone who may not use the Secrets of a Service cannot change its image, but
+may still run its actions: the rights are judged when an object is applied, not
+when it runs. A reference to an object that holds Secrets, once there, needs
+nothing more: someone may change what a Command runs on a Host whose key they may
+not use.
+
+### The Secrets granted to an object
+
+For each object the kernel keeps which Secrets passed, those of its children
+and those of the objects it refers to included, and `secret/resolve` gives the
+values of no other: it is refused with `-32010`, reason `SecretNotGranted`, and
+the value is not read. So a Secret that an object comes to refer to in another
+way than by an apply of that object is not given at once:
+
+- When a rendering outside an apply, as after new outputs of an object that it
+  reads, makes it refer to another Secret, or to another object with Secrets,
+  the origin principal of that change ([`runs.md`](runs.md)) is judged, and the
+  audit log records either answer. One refused stays refused, whatever else
+  changes.
+- When an object that it refers to gets another Secret, nobody is judged. The
+  Secret is given through that object only once the one that refers to it is
+  applied again.
+
+Whoever may use a Secret grants it by applying the object again, also as it is.
+An apply of the workspace, which an owner makes, grants every Secret of the
+objects of its files. What a local kernel applied has nothing granted, so the
+first apply of the workspace on a server is needed before its Runs get a Secret,
+and an object written through the API before that is applied again.
+
+### Files of the server
+
+A field that names a file or a folder of the workspace is read from the folder
+of the server. Only an owner makes an object name another one than it named
+before, itself, through an Overlay or through a template of its parent: any
+other apply is refused before the file is looked for, so the refusal does not
+tell whether it is there. What an object names already is read again as it is now
+in every apply that renders the object.
+
+### What an apply tells
+
+The result of an apply leaves out each other object that it changes and that the
+caller may not `get`, with the Run it made of it; so its `digest` does not cover
+these. A revert by someone who may not `get` the object tells that it changed, not
+how. An Overlay that does not patch an object, and an object that refers to one
+that is deleted, are named only to someone who may `get` them.
 
 The audit log records each `use` and `get` that an apply, or the deletion of an
 Overlay, was judged by ([`store.md`](store.md#audit-log)). A refused one is

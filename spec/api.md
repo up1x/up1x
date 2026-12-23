@@ -11,8 +11,9 @@ The kernel reads the user at the other end of the socket from the system:
 macOS. A connection of another user than the one the kernel runs as gets one
 error, code `-32010`, reason `PeerNotOwner`, with `id` null, and is
 closed; no method of it is read.
-Local mode serves one user; `up1x serve` serves many, and judges the rights of
-each ([`rbac.md`](rbac.md)).
+Local mode serves one user; `up1x serve` serves many, also over the network, where
+a token takes the place of the user of the socket ([`server.md`](server.md)), and
+judges the rights of each ([`rbac.md`](rbac.md)).
 
 The first API call of a connection is `api/hello`:
 
@@ -21,7 +22,8 @@ The first API call of a connection is `api/hello`:
 | `surface` | `cli`, `tui`, `web` or `mcp`. Any other is refused. |
 | `markers` | The names of the agent markers the client found in its environment. |
 
-It returns `principal` and `surface`. The principal is the user of the
+It returns `principal`, `surface`, and `server: true` for a server, where an
+approval may be someone else's to give. The principal is the user of the
 kernel, or `agent:<user>` when a marker names an agent. Markers can only
 lower what a connection may do. They are not a security boundary: an
 agent that drops them is not caught, but an honest one gets the defaults
@@ -29,7 +31,8 @@ of agents. Principal and
 surface come from the connection for every later call, never from params.
 A second `api/hello` is refused. Before it, only the methods of the kernel
 process (`kernel/status`, `kernel/toolProblems`, `kernel/shutdown`) are
-answered.
+answered; a server answers only `kernel/status` before it, and on its socket
+alone.
 
 A W3C `traceparent` in `params._meta` is kept with every Run the call
 makes, in `spec.traceparent`, in its audit entries, and in the messages
@@ -76,7 +79,7 @@ asks again with it until `entries` is empty; a page ends after 1 MiB.
 `since` and `until` are RFC 3339 times and select the entries whose `at` is not
 before `since` and is before `until`. `run`, a full id, selects the entries of
 that Run, and `privileged` those of Runs with `privilege: root`. The entries
-of a value written to a Secret and of a restore name no Run and are not
+of a value written to a Secret, of a restore and of a token name no Run and are not
 privileged. An entry never holds the value of a Secret.
 
 ### Expanding the files
@@ -169,7 +172,7 @@ list. The watch ends when the connection does.
 | `api/delete` | `targets`, `dryRun` | the diff, with the Runs that delete |
 | `api/adopt` | `targets`, `fromScope`, `noSudoCache` | `runs`, one Run of the adopt per object, and `skipped`, each `{target, message}` ([`runs.md`](runs.md#adopting)) |
 | `api/run` | `target`, `action`, `inputs`, `dryRun`, `idempotencyKey`, `noSudoCache`, `args`; or `retryOf`, `fromStart`, `noSudoCache` | `run`, and `existing` when the key named a Run already there |
-| `api/answer` | `input`, `value` or `reject`, `resourceVersion` | the Input |
+| `api/answer` | `input`, `value` or `reject`, `resourceVersion`, `dryRun` | the Input. `dryRun: true` only tells whether the caller may answer it, and an approval of theirs would count, refusing as the answer would, and records nothing. |
 | `api/cancel` | `run` | `run`, the Run |
 | `api/setSecretValue` | `name`, `namespace`, `key`, `value` | `secret` and `key`, never the value |
 | `api/backup` | `path`, `passphrase` | `path`, and `withKey` when the backup holds the key ([`store.md`](store.md#backup-and-restore)) |

@@ -45,10 +45,16 @@ func savedPlanRun(t *testing.T, e *execEnv, machine, content string, inputs map[
 // approve approves the first Input of the Run named name and moves it on.
 func (e *execEnv) approve(name string) {
 	e.t.Helper()
+	e.approveInput(name, 0)
+}
+
+// approveInput approves the Input i of the Run named name and moves it on.
+func (e *execEnv) approveInput(name string, i int) {
+	e.t.Helper()
 	ctx := e.t.Context()
 	if err := e.store.Tx(ctx, func(tx *store.Tx) error {
 		_, err := run.Answer(ctx, tx, run.AnswerRequest{
-			Input: name + "-0", By: principal.User("budi"), Surface: principal.CLI,
+			Input: fmt.Sprintf("%s-%d", name, i), By: principal.User("budi"), Surface: principal.CLI,
 			Value: kinds.AnswerApprove, Owner: "budi", Now: time.Now(),
 		})
 		return err

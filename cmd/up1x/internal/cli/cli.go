@@ -177,11 +177,20 @@ func errorCode(err error) int {
 
 func run(ctx context.Context, env *Env) error {
 	if len(env.Args) == 0 {
-		return usage("usage: up1x <command> [flags]; commands: apply, get, history, revert, expand, check, explain, api-resources, schema, delete, adopt, run, logs, audit, approve, cancel, trust, lock, package, secret, store, workspace, kernel, doctor, mcp")
+		return usage("usage: up1x <command> [flags]; commands: apply, get, history, revert, expand, check, explain, api-resources, schema, delete, adopt, run, logs, audit, approve, cancel, trust, lock, package, secret, store, workspace, kernel, serve, login, doctor, mcp")
 	}
 	cmd, args := env.Args[0], env.Args[1:]
 	if cmd == "kernel" {
 		return daemon.Command(ctx, args, env.Version, env.Keyring, rules.Official(), env.Stdout, env.Stderr)
+	}
+	if cmd == "serve" {
+		if len(args) > 0 && args[0] == "token" {
+			return cmdServeToken(ctx, env, args[1:])
+		}
+		return daemon.ServeCommand(ctx, args, env.Version, env.Keyring, rules.Official(), env.Stderr)
+	}
+	if cmd == "login" {
+		return cmdLogin(ctx, env, args)
 	}
 	if cmd == "workspace" {
 		// The list reads the summaries in the state folder, and needs no
@@ -215,6 +224,9 @@ func run(ctx context.Context, env *Env) error {
 		return err
 	}
 	defer s.close()
+	if s.remote != nil && slices.Contains(localCommands, cmd) {
+		return usage("%s works on this machine alone, not on the server of the context %s", cmd, s.remote.Name)
+	}
 	return fn(ctx, s, f)
 }
 
@@ -227,6 +239,9 @@ type session struct {
 	agent bool
 	// markers are the agent markers in the environment.
 	markers []string
+	// remote is the server that the calls go to, or nil for the kernel of the
+	// workspace on this machine.
+	remote *userconfig.Context
 	// surface is how the calls of the session reach the kernel; empty is the
 	// command line.
 	surface principal.Surface
@@ -234,8 +249,10 @@ type session struct {
 	// mu guards client and principal, as calls may come at the same time.
 	mu     sync.Mutex
 	client *daemon.Client
-	// principal is who the kernel says the caller is.
+	// principal is who the kernel says the caller is, and server reports that it
+	// is the kernel of a server.
 	principal string
+	server    bool
 
 	// asked holds the Inputs that the command asked about or answered, and
 	// shown the Runs whose approval it has shown.
@@ -270,13 +287,28 @@ func open(env *Env, f *flags, locate bool) (*session, error) {
 	if os.Getuid() == 0 && !cfg.AllowRoot && !principal.AllowRoot(env.getenv(principal.EnvAllowRoot)) {
 		return nil, principal.ErrRoot
 	}
-	e, err := workspace.Find(workspace.Query{Dir: dir, File: file, Global: f.global})
-	if err != nil {
-		return nil, usage("%v", err)
+	s := &session{env: env, cfg: cfg, markers: principal.Markers(env.Environ), asked: map[string]bool{}, shown: map[string]bool{}}
+	if s.remote, err = namedContext(env, f, cfg); err != nil {
+		return nil, err
 	}
-	s := &session{env: env, entry: e, cfg: cfg, markers: principal.Markers(env.Environ), asked: map[string]bool{}, shown: map[string]bool{}}
-	if locate {
-		if s.loc, err = storeloc.Find(e.Dir); err != nil {
+	if s.remote == nil {
+		if s.entry, err = workspace.Find(workspace.Query{Dir: dir, File: file, Global: f.global}); err != nil {
+			return nil, usage("%v", err)
+		}
+		if name, ok := cfg.Workspaces[s.entry.Dir]; ok {
+			if f.file != "" {
+				return nil, usage("the workspace %s uses the server of the context %s, which reads its own files, so -f cannot be given", s.entry.Dir, name)
+			}
+			x, err := cfg.ContextNamed(name)
+			if err != nil {
+				return nil, err
+			}
+			// The server reads the entry file that it was started with.
+			s.remote, s.entry = &x, workspace.Entry{}
+		}
+	}
+	if locate && s.remote == nil {
+		if s.loc, err = storeloc.Find(s.entry.Dir); err != nil {
 			return nil, err
 		}
 	}
@@ -340,23 +372,37 @@ func (s *session) connect(ctx context.Context) (*daemon.Client, error) {
 // dial makes a connection to the kernel, on which handler gets what the kernel
 // sends, and says hello.
 func (s *session) dial(ctx context.Context, handler jsonrpc.Handler) (*daemon.Client, error) {
-	c, err := daemon.Connect(ctx, s.loc, daemon.ConnectOptions{
-		Version: s.env.Version, Program: s.env.Program, Entry: s.entry.Name, Allow: s.cfg.EnvAllow, Handler: handler,
-	})
+	var c *daemon.Client
+	var err error
+	if s.remote != nil {
+		c, err = s.dialRemote(ctx, handler)
+	} else {
+		c, err = daemon.Connect(ctx, s.loc, daemon.ConnectOptions{
+			Version: s.env.Version, Program: s.env.Program, Entry: s.entry.Name, Allow: s.cfg.EnvAllow, Handler: handler,
+		})
+	}
 	if err != nil {
 		return nil, err
 	}
+	if err := s.hello(ctx, c); err != nil {
+		_ = c.Close()
+		return nil, err
+	}
+	return c, nil
+}
+
+// hello says on c who the caller is.
+func (s *session) hello(ctx context.Context, c *daemon.Client) error {
 	surface := s.surface
 	if surface == "" {
 		surface = principal.CLI
 	}
 	var h api.Hello
 	if err := c.Call(ctx, api.MethodHello, api.HelloParams{Surface: string(surface), Markers: s.markers}, &h); err != nil {
-		_ = c.Close()
-		return nil, err
+		return err
 	}
-	s.principal = h.Principal
-	return c, nil
+	s.principal, s.server = h.Principal, h.Server
+	return nil
 }
 
 // callLimit returns how long a call of method may take. The kernel bounds what

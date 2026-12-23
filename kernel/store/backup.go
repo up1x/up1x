@@ -126,7 +126,8 @@ type RestoreOptions struct {
 
 // Restored makes s, just opened from a copy of a backup, a store of its
 // own before anything else uses it. It forgets the plugin processes of the
-// store backed up, which are not this store's to stop, and the sealed key
+// store backed up, which are not this store's to stop, the tokens of its server,
+// one of which may have been revoked since, and the sealed key
 // the backup holds; without KeepSecrets it drops what only the key of the
 // store backed up can open, and where that key was.
 //
@@ -141,7 +142,7 @@ func (s *Store) Restored(ctx context.Context, opts RestoreOptions) error {
 		id = ids.New()
 	}
 	err := s.Tx(ctx, func(t *Tx) error {
-		stmts := []string{`DELETE FROM processes`, `DELETE FROM meta WHERE key = 'backupKey'`}
+		stmts := []string{`DELETE FROM processes`, `DELETE FROM tokens`, `DELETE FROM meta WHERE key = 'backupKey'`}
 		if !opts.KeepSecrets {
 			stmts = append(stmts, `DELETE FROM secret_values`, `DELETE FROM sensitive_blobs`,
 				`DELETE FROM meta WHERE key IN ('secretKey', 'keyBackedUp')`)

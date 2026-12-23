@@ -34,6 +34,59 @@
       },
       "additionalProperties": false
     },
+    "contexts": {
+      "type": "object",
+      "description": "The servers, started with up1x serve, that the user reaches from this machine, by name. Tokens are never here: up1x login keeps them in the keyring of the system.",
+      "propertyNames": {
+        "pattern": "^[a-z0-9]([a-z0-9_.-]{0,61}[a-z0-9])?$"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string",
+            "description": "The address of the server, as https://<host>[:<port>]; http is for a loopback address only."
+          },
+          "caFile": {
+            "type": "string",
+            "description": "The absolute path of the certificates, in PEM, that the certificate of the server is checked by, in place of those of the system.",
+            "minLength": 1
+          }
+        },
+        "required": ["url"],
+        "additionalProperties": false
+      }
+    },
+    "workspaces": {
+      "type": "object",
+      "description": "The context that commands use in a workspace, by the absolute path of its folder, unless --context or UP1X_CONTEXT names another.",
+      "additionalProperties": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "serve": {
+      "type": "object",
+      "description": "Where up1x serve listens on this machine, unless its flags say otherwise.",
+      "properties": {
+        "listen": {
+          "type": "string",
+          "description": "The address, as <host>:<port>. Without a certificate it has to be a loopback address.",
+          "minLength": 1
+        },
+        "tlsCert": {
+          "type": "string",
+          "description": "The absolute path of the certificate of the server, with those that signed it, in PEM.",
+          "minLength": 1
+        },
+        "tlsKey": {
+          "type": "string",
+          "description": "The absolute path of the key of the certificate, in PEM.",
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false
+    },
     "allowRoot": {
       "type": "boolean",
       "description": "Lets the kernel run as root, as UP1X_ALLOW_ROOT=1 in its environment does, for a container or CI that has only root. Root is then the owner, actions with privilege root run without sudo yet still ask for confirmation, and plugins and actions with privilege user run as runAs. Never read from a workspace."

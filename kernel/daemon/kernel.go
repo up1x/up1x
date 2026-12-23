@@ -69,8 +69,11 @@ type Status struct {
 	// ShortSecrets names the values of Secrets, as <secret>/<key>, that
 	// are too short to be masked inside other text.
 	ShortSecrets []string `json:"shortSecrets,omitzero"`
-	// Service is true for a kernel that a kernel service runs.
+	// Service is true for a kernel that a kernel service runs, and Server for
+	// that of a server. A server tells someone who is no owner only this and its
+	// Version.
 	Service bool `json:"service,omitzero"`
+	Server  bool `json:"server,omitzero"`
 	// NotReady are the objects whose condition Ready is False.
 	NotReady []NotReady `json:"notReady,omitzero"`
 }
@@ -127,8 +130,11 @@ type Options struct {
 	// Releases is that of packages.Options, for tests.
 	Releases http.RoundTripper
 	// Serve is true for the kernel of a server, which many users share, and
-	// so judges the rights of each caller. Nothing starts one yet.
+	// so judges the rights of each caller. It never stops for being idle.
 	Serve bool
+	// Listen, with Serve, is where it listens on the network; nil listens on
+	// the socket alone.
+	Listen *ListenOptions
 }
 
 // Kernel is a running kernel.
@@ -146,6 +152,9 @@ type Kernel struct {
 	host      bool
 	installed atomic.Pointer[apply.Installed]
 	api       *api.Server
+	// netLn is where a server listens, and remotes who came in there.
+	netLn   net.Listener
+	remotes remotes
 	// summaryRV is the resource version of the store when the summary was
 	// last written; only watch touches it.
 	summaryRV int64
@@ -176,15 +185,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 	}
 	// Whether the kernel may run as root is the user's to say, through
 	// the configuration or the environment, never the workspace's.
-	cfgDir, err := userconfig.Dir()
-	if err != nil {
-		return err
-	}
-	folder, err := userconfig.Open(cfgDir)
-	if err != nil {
-		return err
-	}
-	cfg, err := folder.Config()
+	folder, cfg, err := openConfig()
 	if err != nil {
 		return err
 	}
@@ -200,23 +201,26 @@ func Run(ctx context.Context, opts Options) (err error) {
 	if err != nil {
 		return err
 	}
+	// A server that cannot listen never touches the store.
+	var netLn net.Listener
+	if opts.Listen != nil {
+		if netLn, err = opts.Listen.listen(ctx); err != nil {
+			return err
+		}
+		defer func() { _ = netLn.Close() }()
+	}
 	lock, err := takeLock(ctx, loc.Dir, opts.Service)
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, lock.Close()) }()
 
-	s, err := store.Open(ctx, loc.Database(), store.Options{Workspace: loc.Workspace})
+	s, err := openStore(ctx, loc, opts.Serve)
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, s.Close()) }()
-	// The store is bound before anything else reads or writes it, so a
-	// copied workspace never runs on the store of the original.
-	if err := loc.Bind(ctx, s); err != nil {
-		return err
-	}
-	k := &Kernel{opts: opts, loc: loc, store: s, owner: owner, drain: make(chan struct{}, 1), stop: make(chan struct{}), lastSeen: time.Now()}
+	k := &Kernel{opts: opts, loc: loc, store: s, owner: owner, netLn: netLn, drain: make(chan struct{}, 1), stop: make(chan struct{}), lastSeen: time.Now()}
 	host, err := k.hostEnv(ctx, cfg.EnvAllow)
 	if err != nil {
 		return err
@@ -225,7 +229,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 		Wrapper: opts.Program, StateDir: filepath.Join(loc.Dir, "plugins"), Host: host, RunAs: runAs,
 	})
 	k.tools = tools.New(tools.Options{Path: host.Path, Home: host.Home, Command: launcher.Command})
-	k.ws = &apply.Workspace{Store: s, Config: folder, Dir: loc.Workspace, Entry: opts.Entry, Tools: k.tools, GitEnv: host.Allowed, Releases: opts.Releases, Rules: opts.Rules, Serve: opts.Serve}
+	k.ws = &apply.Workspace{Store: s, Config: folder, Dir: loc.Workspace, Entry: opts.Entry, Tools: k.tools, GitEnv: host.Allowed, Releases: opts.Releases, Rules: opts.Rules, Serve: opts.Serve, Owner: owner}
 	in, err := k.ws.Installed(ctx)
 	project := ""
 	if nie, ok := errors.AsType[*apply.NotInstalledError](err); ok {
@@ -264,12 +268,49 @@ func Run(ctx context.Context, opts Options) (err error) {
 		Store: s, Workspace: k.ws, Executor: k.executor, Owner: owner,
 		Installed: k.current, Install: k.Applied,
 		Secrets: secrets, Passwords: k.invoker.Passwords(), Validate: k.invoker.Validate,
-		Serve: opts.Serve,
+		Serve: opts.Serve, OpenMethods: []string{MethodStatus},
 	}
 	if in != nil {
 		k.install(in)
 	}
 	return k.recoverAndServe(ctx)
+}
+
+// ErrServerStore refuses a local kernel the store of a server.
+var ErrServerStore = errors.New("up1x serve opened the store of this workspace, and a local kernel, which judges no rights, never does after that: " +
+	"run up1x serve, or reach the server with --context")
+
+// openStore opens the store at loc for the kernel of a server, with serve, or a
+// local one.
+func openStore(ctx context.Context, loc *storeloc.Location, serve bool) (*store.Store, error) {
+	s, err := store.Open(ctx, loc.Database(), store.Options{Workspace: loc.Workspace})
+	if err != nil {
+		return nil, err
+	}
+	// The store is bound before anything else reads or writes it, so a
+	// copied workspace never runs on the store of the original.
+	if err = loc.Bind(ctx, s); err == nil {
+		err = claim(ctx, s, serve)
+	}
+	if err != nil {
+		return nil, errors.Join(err, s.Close())
+	}
+	return s, nil
+}
+
+// claim marks s as the store of a server, for one, and refuses it to a local
+// kernel once it is.
+func claim(ctx context.Context, s *store.Store, serve bool) error {
+	marked, err := s.OfServer(ctx)
+	switch {
+	case err != nil:
+		return err
+	case serve && !marked:
+		return s.MarkServer(ctx)
+	case !serve && marked:
+		return ErrServerStore
+	}
+	return nil
 }
 
 // rootSettings returns, in a kernel that runs as root, the runAs of cfg,
@@ -315,6 +356,10 @@ func (k *Kernel) privilege(cfg *userconfig.Config) func() run.PrivilegeSettings 
 		}
 		if in := k.installed.Load(); in != nil {
 			ps.Project, ps.Cache = in.Project.Name, in.PrivilegeCache
+		}
+		if k.opts.Serve {
+			// What one person types never serves the Run of another.
+			ps.Cache = 0
 		}
 		return ps
 	}
@@ -401,7 +446,11 @@ func (k *Kernel) serve(ctx context.Context) error {
 	}()
 	defer func() { <-eventsDone }()
 
-	if err := writeInfo(k.loc.Dir, Info{Socket: sock, PID: os.Getpid(), Version: k.opts.Version}); err != nil {
+	info := Info{Socket: sock, PID: os.Getpid(), Version: k.opts.Version, Server: k.opts.Serve}
+	if k.netLn != nil {
+		info.Address = k.netLn.Addr().String()
+	}
+	if err := writeInfo(k.loc.Dir, info); err != nil {
 		_ = ln.Close()
 		cancelRun()
 		return errors.Join(err, <-executorDone)
@@ -424,17 +473,11 @@ func (k *Kernel) serve(ctx context.Context) error {
 
 	var conns sync.WaitGroup
 	connCtx, cancelConns := context.WithCancel(context.WithoutCancel(ctx))
-	accepting := make(chan struct{})
-	go func() {
-		defer close(accepting)
-		for {
-			c, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			conns.Go(func() { k.serveConn(connCtx, c) })
-		}
-	}()
+	accepting := k.accept(connCtx, ln, &conns)
+	if k.netLn != nil {
+		k.opts.Logger.InfoContext(ctx, "serving", "address", info.Address, "tls", k.opts.Listen.CertFile != "", "workspace", k.loc.Workspace)
+		conns.Go(func() { k.serveNetwork(connCtx, k.netLn) })
+	}
 
 	k.watch(ctx)
 	_ = ln.Close()
@@ -447,6 +490,23 @@ func (k *Kernel) serve(ctx context.Context) error {
 	<-sourcesDone
 	k.plugins.Stop(context.WithoutCancel(ctx))
 	return err
+}
+
+// accept serves, in conns, each connection that comes in on the socket ln until
+// that closes, and then closes the channel it returns.
+func (k *Kernel) accept(ctx context.Context, ln net.Listener, conns *sync.WaitGroup) <-chan struct{} {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			conns.Go(func() { k.serveConn(ctx, c) })
+		}
+	}()
+	return done
 }
 
 // hostEnv records the environment of the user for plugins with the
@@ -498,7 +558,7 @@ func (k *Kernel) watch(ctx context.Context) {
 		if draining && !k.executor.Running() {
 			return
 		}
-		if !draining && !k.opts.Service && idle >= k.opts.Idle {
+		if !draining && !k.opts.Service && !k.opts.Serve && idle >= k.opts.Idle {
 			k.opts.Logger.InfoContext(ctx, "stopping after idle", "idle", idle)
 			return
 		}
@@ -506,15 +566,7 @@ func (k *Kernel) watch(ctx context.Context) {
 }
 
 func (k *Kernel) serveConn(ctx context.Context, c net.Conn) {
-	k.mu.Lock()
-	k.clients++
-	k.mu.Unlock()
-	defer func() {
-		k.mu.Lock()
-		k.clients--
-		k.lastSeen = time.Now()
-		k.mu.Unlock()
-	}()
+	defer k.client()()
 	conn, err := k.api.Accept(c, k.owner, jsonrpc.HandlerFunc(k.handle), jsonrpc.Options{Logger: k.opts.Logger})
 	if err != nil {
 		k.opts.Logger.WarnContext(ctx, "connection refused", "err", err)
@@ -526,9 +578,16 @@ func (k *Kernel) serveConn(ctx context.Context, c net.Conn) {
 	}
 }
 
-func (k *Kernel) handle(ctx context.Context, method string, _ jsontext.Value) (any, error) {
+func (k *Kernel) handle(ctx context.Context, method string, params jsontext.Value) (any, error) {
 	switch method {
+	case MethodCreateToken, MethodTokens, MethodRevokeToken:
+		return k.manageTokens(ctx, method, params)
 	case MethodStatus:
+		if c, ok := api.CallerOf(ctx); ok {
+			if owner, err := k.api.IsOwner(ctx, c); err != nil || !owner {
+				return Status{Version: k.opts.Version, Server: k.opts.Serve, LoginShell: true}, err
+			}
+		}
 		short, err := k.secrets.ShortValues(ctx)
 		if err != nil {
 			return nil, err
@@ -542,7 +601,7 @@ func (k *Kernel) handle(ctx context.Context, method string, _ jsontext.Value) (a
 		return Status{
 			Version: k.opts.Version, PID: os.Getpid(), Workspace: k.loc.Workspace,
 			NotLoaded: k.notLoaded, LoginShell: k.host, ShortSecrets: short, NotReady: notReady,
-			Service: k.opts.Service,
+			Service: k.opts.Service, Server: k.opts.Serve,
 		}, nil
 	case MethodToolProblems:
 		return k.toolProblems(ctx)
@@ -648,7 +707,7 @@ func (k *Kernel) env(ctx context.Context, tx *store.Tx) (run.Env, error) {
 	}
 	env := r.Env(run.Env{Policies: in.Policies, Owner: k.owner, Catalog: in.Catalog})
 	if k.opts.Serve {
-		if env.Rights, err = rbac.Load(ctx, tx, in.Catalog, expr.Options{}); err != nil {
+		if env.Rights, err = rbac.Load(ctx, tx, in.Catalog, k.owner, expr.Options{}); err != nil {
 			return run.Env{}, err
 		}
 	}
@@ -671,7 +730,7 @@ func (k *Kernel) outputsChanged(ctx context.Context, tx *store.Tx, key object.Ke
 	if in == nil {
 		return nil, nil
 	}
-	s := &apply.Settler{Catalog: in.Catalog, Project: in.Project, Policies: in.Policies}
+	s := &apply.Settler{Catalog: in.Catalog, Project: in.Project, Policies: in.Policies, Serve: k.opts.Serve, Owner: k.owner}
 	return s.OutputsChanged(ctx, tx, key)
 }
 
@@ -680,7 +739,7 @@ func (k *Kernel) settle(ctx context.Context, tx *store.Tx, c run.Created) ([]str
 	if in == nil {
 		return nil, k.notLoadedError()
 	}
-	s := &apply.Settler{Catalog: in.Catalog, Project: in.Project, Policies: in.Policies}
+	s := &apply.Settler{Catalog: in.Catalog, Project: in.Project, Policies: in.Policies, Serve: k.opts.Serve, Owner: k.owner}
 	return s.Settle(ctx, tx, c)
 }
 

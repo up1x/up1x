@@ -218,7 +218,12 @@ asks for without a Policy:
 
 An allow that names the agent takes away what is asked of agents, not the
 approval of the first row, which it has to name too. A Run on a Composition
-asks for each different approval that a node of its tree asks for. None of the
+asks for each different approval that a node of its tree asks for. An orchestrator
+in that tree is denied to an agent by a Policy only, and so is a Composition for
+traits that come from one alone: a step that the profile denies is denied when its
+turn comes, after the steps before it ran. A child that is irreversible or root
+itself denies the whole Run, and so do such traits that the kind or the root
+files write for the action of the Composition. None of the
 table is asked of a Run of an orchestrator itself, whose traits come from its
 steps: each step is judged, and may be denied, as a Run of its own
 ([below](#runs-of-an-orchestrator)). A `require` without `selfApprove` has
@@ -755,9 +760,9 @@ since it holds none of the answers of its predecessor.
 `privilege/accepted` and the kernel keeps the password in memory for the
 cache time of the Project, `spec.privilege.cache` (`5m` when not
 written, `0` for none), keyed by the Project, the place, the UID and
-digest of the effective spec of the object of the place, and the owner. On a
-server the user takes the place of the owner: a password is kept for who typed
-it, and only a Run of that user, or of an agent of theirs, takes it.
+digest of the effective spec of the object of the place, and the owner. A
+server ([`server.md`](server.md)) keeps none, whatever the Project says: each Run
+asks again.
 Changing the spec of the object, such as the address of a Host with the
 same UID, asks for a new password; another Run on an identical object uses
 the cache. A password sudo refused is never cached, nor one that the Run
@@ -773,9 +778,7 @@ the kernel.
 an approval never takes the password from the cache: it asks for the
 password, and that answer confirms the Run. On a local kernel only the owner
 gives it, and on a server whoever may answer the Input, [as above](#privilege).
-A Run of an agent the owner approved may use the cache; on a server the user of
-the agent has to be among those who approved it, and otherwise the Run asks for
-the password after its approvals.
+A Run of an agent the owner approved may use the cache.
 A password from `x-up1x-privilege-secret`, `x-up1x-privilege-nopasswd`
 and `sudo.nopasswd` apply to agents too: the `allow` already names the
 agent and `privilege: root`.

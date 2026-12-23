@@ -81,6 +81,14 @@ type Record struct {
 	// whatever deletes it.
 	DeleteWith string `json:"deleteWith,omitzero"`
 
+	// Granted holds, on a server, for each Secret that the object may use
+	// whether someone who may use that Secret applied it so: true, or false for
+	// one refused. The Secrets that the object and the children it renders refer
+	// to are under "", and those that an object it refers to refers to are under
+	// that object, as <apiVersion>/<Kind>/<name>. It is nil until an apply on a
+	// server sent the object, and on a local kernel. Only SetGranted sets it.
+	Granted map[string]map[string]bool `json:"granted,omitzero"`
+
 	// Invoked reports that a Run on the object that was deleted since, other
 	// than a dry run, was invoked. Only MarkInvoked sets it.
 	Invoked bool `json:"invoked,omitzero"`
@@ -257,7 +265,7 @@ func (t *Tx) Create(ctx context.Context, rec Record, by *Author) (Record, error)
 	meta.Generation = 1
 	meta.ResourceVersion = formatRV(rv)
 	rec.Revision = 0
-	rec.Invoked = false
+	rec.Invoked, rec.Granted = false, nil
 	if by != nil {
 		rec.Revision = 1
 	}
@@ -288,7 +296,7 @@ func (t *Tx) Create(ctx context.Context, rec Record, by *Author) (Record, error)
 // The resource version of rec must be the current one; otherwise Update
 // fails with ErrConflict and changes nothing.
 //
-// The store keeps the UID and Invoked, raises the generation when the value of the
+// The store keeps the UID, Invoked and Granted, raises the generation when the value of the
 // effective spec or Composed changes, and assigns a new resource version. A change of
 // the declared spec needs an author and becomes a new revision. An update
 // that changes nothing writes nothing and returns the object as it is.
@@ -315,7 +323,7 @@ func (t *Tx) Update(ctx context.Context, rec Record, by *Author) (Record, error)
 	meta.UID = cur.Object.Metadata.UID
 	meta.Generation = cur.Object.Metadata.Generation
 	rec.Revision = cur.Revision
-	rec.Invoked = cur.Invoked
+	rec.Invoked, rec.Granted = cur.Invoked, cur.Granted
 
 	same, err := sameValue(cur.Effective, rec.Effective)
 	if err != nil {
@@ -379,6 +387,19 @@ func (t *Tx) MarkInvoked(ctx context.Context, uid string) error {
 	if _, err := t.tx.ExecContext(ctx, `UPDATE objects SET record = json_set(record, '$.invoked', json('true'))
 		WHERE uid = ? AND json_extract(record, '$.invoked') IS NULL`, uid); err != nil {
 		return fmt.Errorf("mark %s as invoked: %w", uid, err)
+	}
+	return nil
+}
+
+// SetGranted sets Granted of the object with the UID uid. As with MarkInvoked,
+// the object itself does not change.
+func (t *Tx) SetGranted(ctx context.Context, uid string, granted map[string]map[string]bool) error {
+	data, err := encodeJSON(granted)
+	if err != nil {
+		return fmt.Errorf("keep the Secrets granted to %s: %w", uid, err)
+	}
+	if _, err := t.tx.ExecContext(ctx, `UPDATE objects SET record = json_set(record, '$.granted', json(?)) WHERE uid = ?`, data, uid); err != nil {
+		return fmt.Errorf("keep the Secrets granted to %s: %w", uid, err)
 	}
 	return nil
 }
@@ -683,6 +704,10 @@ func changedText(a, b map[string]any) (bool, error) {
 }
 
 func formatRV(rv int64) string { return strconv.FormatInt(rv, 10) }
+
+// ContinueAfter returns the token that continues a list after key, whether an
+// object has it or not.
+func ContinueAfter(key object.Key) string { return formatContinue(normalize(key)) }
 
 // formatContinue returns the token that continues a list after key.
 func formatContinue(key object.Key) string {

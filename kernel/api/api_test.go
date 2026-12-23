@@ -160,7 +160,7 @@ func newEnv(t *testing.T) *env {
 			}
 			env := r.Env(run.Env{Policies: in.Policies, Owner: e.owner, Catalog: in.Catalog})
 			if e.serve.Load() {
-				env.Rights, err = rbac.Load(ctx, tx, in.Catalog, expr.Options{})
+				env.Rights, err = rbac.Load(ctx, tx, in.Catalog, e.owner, expr.Options{})
 			}
 			return env, err
 		},
@@ -169,7 +169,7 @@ func newEnv(t *testing.T) *env {
 			if err != nil {
 				return nil, err
 			}
-			s := &apply.Settler{Catalog: in.Catalog, Project: in.Project, Policies: in.Policies}
+			s := &apply.Settler{Catalog: in.Catalog, Project: in.Project, Policies: in.Policies, Serve: e.serve.Load()}
 			return s.Settle(ctx, tx, c)
 		},
 	})

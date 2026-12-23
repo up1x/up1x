@@ -157,7 +157,7 @@ type InUseByDetails struct {
 }
 
 // ReferrerConflict is an object to delete and the objects that are not
-// deleted and refer to it.
+// deleted and refer to it, without those that the principal may not get.
 type ReferrerConflict struct {
 	Target    render.ObjectRef   `json:"target"`
 	Referrers []render.ObjectRef `json:"referrers"`

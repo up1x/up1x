@@ -277,16 +277,11 @@ func (s *Server) list(ctx context.Context, c Caller, p ListParams) (List, error)
 				return err
 			}
 		}
-		page, err = tx.List(ctx, store.ListOptions{
-			APIVersion: p.APIVersion, Kind: p.Kind, Labels: labels, Limit: p.Limit, Continue: p.Continue,
-		})
-		if err != nil {
+		opts := store.ListOptions{APIVersion: p.APIVersion, Kind: p.Kind, Labels: labels, Limit: p.Limit, Continue: p.Continue}
+		if page, err = tx.List(ctx, opts); err != nil || j == nil {
 			return err
 		}
-		if j != nil {
-			page.Items, err = j.Listed(ctx, tx, page.Items)
-		}
-		return err
+		return listed(ctx, tx, j, opts, &page)
 	})
 	if err != nil {
 		return List{}, err
@@ -301,6 +296,33 @@ func (s *Server) list(ctx context.Context, c Caller, p ListParams) (List, error)
 		}
 	}
 	return out, nil
+}
+
+// listed leaves in page, which opts gave, what j may list, and fills it from the
+// next ones up to the limit: its token names the last object that j may list,
+// never one that it may not.
+func listed(ctx context.Context, tx *store.Tx, j *rbac.Judge, opts store.ListOptions, page *store.Page) error {
+	next := page.Continue
+	items, err := j.Listed(ctx, tx, page.Items)
+	for err == nil && next != "" && len(items) <= opts.Limit {
+		opts.Continue = next
+		var more store.Page
+		if more, err = tx.List(ctx, opts); err != nil {
+			break
+		}
+		var ok []store.Record
+		ok, err = j.Listed(ctx, tx, more.Items)
+		items, next = append(items, ok...), more.Continue
+	}
+	if err != nil {
+		return err
+	}
+	page.Items, page.Continue = items, ""
+	if opts.Limit > 0 && len(items) > opts.Limit {
+		page.Items = items[:opts.Limit]
+		page.Continue = store.ContinueAfter(page.Items[opts.Limit-1].Object.Key())
+	}
+	return nil
 }
 
 func parseLabels(sel string) (map[string]string, error) {

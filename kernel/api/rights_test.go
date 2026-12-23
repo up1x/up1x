@@ -3,6 +3,7 @@ package api_test
 import (
 	"cmp"
 	"context"
+	"encoding/base64"
 	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
 	"fmt"
@@ -1025,8 +1026,8 @@ func TestTheBuiltInObjectsOfAPackageAreTheOwnersThoughAnAgentApplies(t *testing.
 		}
 	}
 	// The user confirms the changed Package, and binds the agent.
-	e.mustAs(siti, api.MethodTrust, api.TrustParams{}, nil)
 	e.server.Workspace.Serve = true
+	e.mustAs(siti, api.MethodTrust, api.TrustParams{}, nil)
 	bind := func() error {
 		return e.store.Tx(t.Context(), func(tx *store.Tx) error {
 			rec, err := tx.Get(t.Context(), object.Key{APIVersion: kinds.APIVersion, Kind: kinds.RoleBinding, Namespace: "default", Name: "owners"})
@@ -1045,5 +1046,51 @@ func TestTheBuiltInObjectsOfAPackageAreTheOwnersThoughAnAgentApplies(t *testing.
 	revs, err := e.store.Revisions(t.Context(), object.Key{APIVersion: machineAPI, Kind: "Machine", Namespace: "default", Name: "builtin"})
 	if err != nil || len(revs) != 1 || revs[0].Author.Principal != "user:siti" {
 		t.Errorf("revisions = %+v (%v), want one by user:siti", revs, err)
+	}
+}
+
+func TestWhomAnInputAsksIsToldOnlyToWhoMayGetIt(t *testing.T) {
+	for verbs, told := range map[string]bool{"run, approve": false, "run, approve, get": true} {
+		e := newApprovalEnv(t, rights(verbs, ""), approvalPolicy("pay", "actions: [apply]", "decision: require, require: { input: { type: approval, from: [\"group:finance\"] } }"))
+		_, in := e.asks(budi, "dev", "apply", 1)
+		err := e.as(budi, api.MethodAnswer, api.AnswerParams{Input: in[0], Value: "approve"}, nil)
+		if reason(err) != run.ReasonNotAsked || strings.Contains(err.Error(), "finance") != told {
+			t.Errorf("with %s: %v, want %s that names whom it asks: %t", verbs, err, run.ReasonNotAsked, told)
+		}
+	}
+}
+
+func TestAPageOfAListNamesNoHiddenObject(t *testing.T) {
+	e := newServeEnv(t, rights("list", when(devMachines)))
+	var all []object.Object
+	for _, name := range []string{"a-dev", "b-prod", "c-prod", "d-dev", "e-prod", "f-dev", "g-prod"} {
+		m := machine(name)
+		m.Metadata.Labels = map[string]string{"env": name[2:]}
+		all = append(all, m)
+	}
+	e.mustAs(siti, api.MethodApply, api.ApplyParams{Objects: all, SaveOnly: true}, nil)
+	for p, want := range map[principal.Principal]string{budi: "a-dev d-dev dev f-dev", siti: "a-dev b-prod c-prod d-dev dev e-prod f-dev g-prod prod"} {
+		var got []string
+		next := ""
+		for {
+			var l api.List
+			e.mustAs(p, api.MethodList, api.ListParams{APIVersion: machineAPI, Kind: "Machine", Limit: 1, Continue: next}, &l)
+			for _, o := range l.Items {
+				got = append(got, o.Metadata.Name)
+			}
+			if len(l.Items) != 1 {
+				t.Fatalf("a page of %s holds %d objects, want 1", p, len(l.Items))
+			}
+			if next = l.Continue; next == "" {
+				break
+			}
+			token, err := base64.RawURLEncoding.DecodeString(next)
+			if err != nil || strings.Contains(string(token), "prod") && p == budi {
+				t.Errorf("the token of %s after %s is %s (%v)", p, got[len(got)-1], token, err)
+			}
+		}
+		if s := strings.Join(got, " "); s != want {
+			t.Errorf("%s lists %s, want %s", p, s, want)
+		}
 	}
 }

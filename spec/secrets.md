@@ -33,7 +33,9 @@ Values go with their Secret: deleting the Secret deletes them.
 
 Only the plugin of a Run gets a value, with `secret/resolve`, and only of
 a key that the target of the Run or an object it refers to directly
-refers to ([`protocol/README.md`](protocol/README.md)). Each call, given
+refers to ([`protocol/README.md`](protocol/README.md)). On a server it is given
+only when someone who may use the Secret applied that object
+([`rbac.md`](rbac.md#the-secrets-granted-to-an-object)). Each call, given
 or refused, is recorded in the audit log without the value.
 
 A key of a Secret whose value a secret source keeps is resolved, once the

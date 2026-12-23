@@ -405,9 +405,14 @@ func TestAWarningOfAReaderQuotesNothingToWhoMayNotGetIt(t *testing.T) {
 		e.apply("cli", principal.User("siti"), setting, reader)
 		writeOutputs(t, e.store, &apply.Settler{Catalog: e.cat, Project: e.applier.Project}, setting.Key(), map[string]any{"other": "h"})
 		res := e.apply("cli", budi, e.object("Setting", "s", `{"secret": "new"}`))
-		c := change(t, res.Changes, "Host")
-		if len(c.Warnings) != 1 || strings.Contains(c.Warnings[0], "/spec/address") != told {
-			t.Errorf("warnings = %q, want what is wrong told: %t", c.Warnings, told)
+		if !told {
+			if len(res.Changes) != 1 || res.Changes[0].Target.Kind != "Setting" {
+				t.Errorf("changes = %+v, want nothing of the Host", res.Changes)
+			}
+			continue
+		}
+		if c := change(t, res.Changes, "Host"); len(c.Warnings) != 1 || !strings.Contains(c.Warnings[0], "/spec/address") {
+			t.Errorf("warnings = %q, want what is wrong", c.Warnings)
 		}
 	}
 }

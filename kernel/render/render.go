@@ -109,6 +109,9 @@ type Target struct {
 	// it holds.
 	Effective map[string]any
 	Files     map[string]any
+	// Calls and CallsFor are those of Input, as its own rendering kept them.
+	Calls    []StaticCall
+	CallsFor string
 }
 
 // Objects finds the objects that an object refers to.

@@ -34,6 +34,10 @@ type Info struct {
 	PID int `json:"pid"`
 	// Version is the version of the kernel.
 	Version string `json:"version"`
+	// Server is true for the kernel of a server, and Address then where it
+	// listens on the network.
+	Server  bool   `json:"server,omitempty"`
+	Address string `json:"address,omitempty"`
 }
 
 // ReadInfo returns the discovery file in the store folder dir, and whether

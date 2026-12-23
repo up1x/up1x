@@ -20,6 +20,7 @@ plugins.
 | [`check.md`](check.md) | `up1x check`: what it looks for in the files and the store of a workspace |
 | [`mcp.md`](mcp.md) | `up1x mcp`: the revisions of the Model Context Protocol it serves, its tools and resources |
 | [`kernel.md`](kernel.md) | The local kernel: its files, socket, start, what it installs, its methods, and when it stops |
+| [`server.md`](server.md) | `up1x serve`: where it listens, the upgrade to JSON-RPC, and tokens |
 | [`workspace.md`](workspace.md) | How a command finds the entry file of a workspace, the folder `.up1x`, and the store folder |
 | [`apply.md`](apply.md) | How an apply stores declared objects: owners of fields, what it may write, applying the workspace, its diff in [`diff.schema.json`](diff.schema.json) |
 | [`store.md`](store.md) | What the kernel keeps in the store of a workspace, and for how long |

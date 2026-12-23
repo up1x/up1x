@@ -48,6 +48,11 @@ const (
 	msgOtherOrphanStore    = "OtherOrphanStore"
 	msgAgentCannotLink     = "AgentCannotLinkStore"
 	msgNoWorkspaces        = "NoWorkspaces"
+	msgAppliesOnServer     = "AppliesOnServer"
+	msgTokenPrompt         = "TokenPrompt"
+	msgLoggedIn            = "LoggedIn"
+	msgTokenMade           = "TokenMade"
+	msgTokenRevoked        = "TokenRevoked"
 )
 
 var messages = map[string]string{ //nolint:gosec // texts of messages, not credentials
@@ -92,6 +97,11 @@ var messages = map[string]string{ //nolint:gosec // texts of messages, not crede
 	msgOrphanStore:        "the store %s was last used by this workspace, at %s, before it lost its id; run up1x store relink %s to use it again",
 	msgOtherOrphanStore:   "the store %s was last used by the workspace %s, which no longer has its id; run up1x store relink %s there to use it again, or remove the folder %s to forget it",
 	msgAgentCannotLink:    "an agent cannot relink or fork the store of a workspace; ask its owner",
+	msgAppliesOnServer:    "applying %s on the server %s (%s), as it is there",
+	msgTokenPrompt:        "Token for %s at %s: ",
+	msgLoggedIn:           "logged in to %s (%s) as %s",
+	msgTokenMade:          "token %s for %s, until %s; it is shown this once",
+	msgTokenRevoked:       "token %s is revoked, and the connections made with it have ended",
 	msgNoWorkspaces:       "no workspace has a store with a summary yet",
 	msgSecretKeyFile:      "the key of the store is in the file %s, as the keyring of the system could not hold it; whoever reads that file can open the values of Secrets",
 }

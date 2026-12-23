@@ -101,9 +101,10 @@ type Workspace struct {
 	// Tools checks the tools of the Packages for the install table; nil
 	// checks none.
 	Tools *tools.Checker
-	// Serve is that of an Applier. The profile of the Project is then serve,
-	// whatever its files say.
+	// Serve and Owner are those of an Applier. The profile of the Project is
+	// then serve, whatever its files say.
 	Serve bool
+	Owner string
 }
 
 // Layer chooses the layer of an apply.
@@ -365,7 +366,11 @@ func (w *Workspace) Apply(ctx context.Context, req WorkspaceRequest) (*Workspace
 		e.Details = LockDetails{Changes: res.LockChanges}
 		return nil, e
 	}
-	if needsConfirmation(changes) {
+	otherObjects := l.otherObjects()
+	if otherObjects {
+		res.Warnings = append(res.Warnings, fmt.Sprintf("the workspace was trusted with the security profile %s and has %s now, which brings other built-in objects of its Packages", l.shown, l.spec.ProfileOrDefault()))
+	}
+	if needsConfirmation(changes) || otherObjects {
 		if req.Principal.IsAgent() {
 			return nil, agentCannotTrust()
 		}
@@ -391,7 +396,7 @@ func (w *Workspace) Apply(ctx context.Context, req WorkspaceRequest) (*Workspace
 	if req.DryRun {
 		return res, nil
 	}
-	if lockChanges {
+	if lockChanges || l.shown != l.spec.ProfileOrDefault() {
 		if err := w.writeLock(l); err != nil {
 			return nil, err
 		}
@@ -511,6 +516,16 @@ func needsConfirmation(changes []lock.Change) bool {
 	})
 }
 
+// otherObjects reports whether the Packages of l bring other built-in objects
+// under the security profile of the workspace than under the one that the user
+// was shown them for.
+func (l *loaded) otherObjects() bool {
+	now := l.spec.ProfileOrDefault()
+	return l.shown != now && slices.ContainsFunc(l.pkgs, func(p *packages.Package) bool {
+		return !slices.EqualFunc(p.Objects(l.shown), p.Objects(now), func(a, b manifest.Manifest) bool { return reflect.DeepEqual(a.Object, b.Object) })
+	})
+}
+
 func (w *Workspace) now() time.Time {
 	if w.Now != nil {
 		return w.Now()
@@ -588,6 +603,8 @@ type loaded struct {
 	// curDigest the digest of its bytes, empty when there is none.
 	cur       *lock.Lock
 	curDigest string
+	// shown is the security profile that the user trusted the workspace with.
+	shown kinds.Profile
 }
 
 // loadOptions say how load takes the Packages.
@@ -756,6 +773,7 @@ func (w *Workspace) checkTrust(l *loaded) error {
 		return err
 	}
 	if ok && rec.Lock == l.curDigest {
+		l.shown = cmp.Or(kinds.Profile(rec.Profile), kinds.ProfileLocal)
 		return nil
 	}
 	why := "is not trusted on this machine"
@@ -777,7 +795,7 @@ func (w *Workspace) writeLock(l *loaded) error {
 	if err != nil {
 		return err
 	}
-	return w.Config.Record(userconfig.TrustRecord{Path: w.Dir, Lock: l.lockDigest, Sources: sources}, w.now())
+	return w.Config.Record(userconfig.TrustRecord{Path: w.Dir, Lock: l.lockDigest, Sources: sources, Profile: string(l.spec.ProfileOrDefault())}, w.now())
 }
 
 // applyTx installs the Packages of l and applies the objects of the
@@ -787,7 +805,7 @@ func (w *Workspace) applyTx(ctx context.Context, tx *store.Tx, l *loaded, req Wo
 	if err != nil {
 		return err
 	}
-	a := &Applier{Store: w.Store, Catalog: l.cat, Project: l.project, Policies: l.set, Now: w.Now, Serve: w.Serve}
+	a := &Applier{Store: w.Store, Catalog: l.cat, Project: l.project, Policies: l.set, Now: w.Now, Serve: w.Serve, Owner: w.Owner}
 	// The Roles of before the apply judge it, not those it brings.
 	rs, err := a.rightsOf(ctx, tx, Request{Principal: req.Principal, Surface: req.Surface, DryRun: req.DryRun})
 	if err != nil {
@@ -871,7 +889,6 @@ func (w *Workspace) applyTx(ctx context.Context, tx *store.Tx, l *loaded, req Wo
 	if err != nil {
 		return err
 	}
-	rs.hush(changes)
 	for i := range changes {
 		changes[i].Converge = converges[changes[i].Target]
 	}

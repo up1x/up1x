@@ -3,7 +3,8 @@
 In local mode each workspace of a user has one kernel process, `up1x
 kernel`. Only the kernel opens the store of the workspace
 ([`store.md`](store.md)); every command is a client that reaches it
-through a unix socket.
+through a unix socket. `up1x serve` runs the same kernel for many users
+([`server.md`](server.md)).
 
 ## Files
 
@@ -13,7 +14,7 @@ The kernel keeps these files in the store folder
 | File | Holds |
 | --- | --- |
 | `kernel.lock` | An exclusive `flock` that the kernel holds while it runs, so a store never has two kernels. |
-| `kernel.json` | The discovery file: `socket` (the path of the socket), `pid` and `version` of the kernel. Written once the kernel listens, removed when it stops. |
+| `kernel.json` | The discovery file: `socket` (the path of the socket), `pid` and `version` of the kernel, and of a server `server` and `address`. Written once the kernel listens, removed when it stops. |
 | `kernel.log` | What a kernel started by a client writes. |
 | `plugins/` | The state folders of the plugin instances. |
 | `service-env.json` | The values of the variables that `env.allow` names, for the kernel service ([below](#the-kernel-service)), mode `0600`. |
@@ -209,14 +210,14 @@ Besides the API, a kernel answers on its socket:
 
 | Method | Result |
 | --- | --- |
-| `kernel/status` | `version`, `pid`, `workspace` (the real path of the workspace), `service` (true for a kernel service), `notLoaded` (why nothing is installed, when nothing is), `loginShell` (false when the `PATH` of the login shell could not be read), `shortSecrets` (the values of Secrets shorter than 6 characters, as `<secret>/<key>`, prefixed with `<namespace>/` outside the default namespace; never a value) |
+| `kernel/status` | `version`, `pid`, `workspace` (the real path of the workspace), `service` (true for a kernel service), `server` (true for a server), `notLoaded` (why nothing is installed, when nothing is), `loginShell` (false when the `PATH` of the login shell could not be read), `shortSecrets` (the values of Secrets shorter than 6 characters, as `<secret>/<key>`, prefixed with `<namespace>/` outside the default namespace; never a value) |
 | `kernel/toolProblems` | `problems`: the `tools` of the installed Packages that fail their check, each as `Package <name>: <message>` ([`package.md`](package.md#tools)). Only `up1x doctor` asks, as a check may run programs. |
 | `kernel/shutdown` | `{}`. The kernel stops once no Run is Running. |
 
 A client of another version than the kernel calls `kernel/shutdown`,
 waits until the lock is free, and starts a kernel of its own version.
 `up1x kernel restart` does the same for a kernel of any version, which
-reads its environment again.
+reads its environment again. No client stops a server that way.
 
 ## Stopping
 

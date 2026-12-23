@@ -17,6 +17,7 @@ import (
 	"github.com/up1x/up1x/kernel/manifest"
 	"github.com/up1x/up1x/kernel/object"
 	"github.com/up1x/up1x/kernel/overlay"
+	"github.com/up1x/up1x/kernel/rbac"
 	"github.com/up1x/up1x/kernel/render"
 	"github.com/up1x/up1x/kernel/run"
 	"github.com/up1x/up1x/kernel/schema"
@@ -31,11 +32,14 @@ type Renderer struct {
 	r        render.Renderer
 	overlays *overlay.Set
 	read     *reads
+	// rights, when set, say which files an apply on a server may read for an
+	// object, and what it is told of the Overlays that target it.
+	rights *rights
 }
 
-// reads are the objects of the store, with the first error of reading one.
-// A rendering reports such an error as a problem of the object, which it is
-// not: the object may render once the store can be read.
+// reads are the objects of the store, with the first error of reading one, or
+// that refused to read a file. A rendering reports such an error as a problem of
+// the object, which it is not: the object may render once the store can be read.
 type reads struct {
 	render.Objects
 	err error
@@ -59,8 +63,8 @@ func (o *reads) Kinds(ctx context.Context, name string) ([]*catalog.Kind, error)
 	return ks, err
 }
 
-// cause returns err, from rendering an object, or the error of reading the
-// store that is behind it.
+// cause returns err, from rendering an object, or the error of reading that is
+// behind it.
 func (r *Renderer) cause(err error) error {
 	if err != nil && r.read.err != nil {
 		return r.read.err
@@ -173,11 +177,13 @@ func (r *Renderer) prepare(ctx context.Context, rec store.Record) (*render.Prepa
 	if k, err := r.r.Catalog.ForObject(obj.APIVersion, obj.Kind); err == nil && k.Origin == kinds.OriginPackage {
 		res, _, err := r.overlays.Apply([]object.Object{obj})
 		if err != nil {
-			return nil, problem("%v", err)
+			return nil, problem("%v", r.rights.patchable(r, obj, err))
 		}
 		in.Object, in.Overlays = res[0].Object, res[0].Overlays
 	}
-	p, err := r.r.Prepare(ctx, in)
+	rr := r.r
+	rr.Files = r.filesOf(rec)
+	p, err := rr.Prepare(ctx, in)
 	return p, r.cause(err)
 }
 
@@ -248,8 +254,13 @@ func (r *Renderer) write(ctx context.Context, rec *store.Record, now time.Time) 
 }
 
 // Rewrite renders rec again and writes what that derives into rec, or that it
-// does not render: see fail.
-func (r *Renderer) Rewrite(ctx context.Context, rec *store.Record, now time.Time) error {
+// does not render: see fail. j, nil on a local kernel, judges the Secrets that
+// rec comes to use by it.
+func (r *Renderer) Rewrite(ctx context.Context, rec *store.Record, j *rbac.Judge, now time.Time) error {
+	return r.rewrite(ctx, rec, laterBy(r.r.Catalog, j), now)
+}
+
+func (r *Renderer) rewrite(ctx context.Context, rec *store.Record, rs *rights, now time.Time) error {
 	err := r.write(ctx, rec, now)
 	if err != nil {
 		err = r.fail(ctx, rec, err, now)
@@ -257,7 +268,7 @@ func (r *Renderer) Rewrite(ctx context.Context, rec *store.Record, now time.Time
 	if err != nil {
 		return fmt.Errorf("render %s again: %w", describe(rec.Object), err)
 	}
-	return nil
+	return rs.regrant(ctx, r, *rec)
 }
 
 // fail writes into rec, whose rendering again gave err, that it does not

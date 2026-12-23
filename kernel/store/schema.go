@@ -203,4 +203,16 @@ CREATE TABLE events (
 CREATE INDEX events_at ON events (at);
 INSERT INTO counters (name, value) VALUES ('eventsDroppedThrough', 0), ('systemEventsThrough', 0);
 `,
+
+	// The tokens of the clients of a server, by the SHA-256 of each. Records
+	// keep the Secrets granted to an object: granted.
+	`
+CREATE TABLE tokens (
+	id        TEXT PRIMARY KEY,
+	hash      BLOB NOT NULL UNIQUE,
+	principal TEXT NOT NULL,
+	created   INTEGER NOT NULL,
+	expires   INTEGER NOT NULL
+) STRICT;
+`,
 }

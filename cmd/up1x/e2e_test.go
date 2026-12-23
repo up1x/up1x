@@ -563,6 +563,11 @@ func TestPruningAReferredHostIsAConflict(t *testing.T) {
 	t.Parallel()
 	w := started(t)
 	w.write("up1x.yaml", strings.Replace(w.entry(), "project: { name: hello }", "project: { name: hello, profile: serve }", 1))
+	// It brings no host/local, so the user is asked about the Packages again.
+	if r := w.up1x(nil, "apply"); r.code != 2 || strings.Contains(r.stderr, "ObjectInUse") || !strings.Contains(r.stderr, "security profile") {
+		t.Errorf("apply with another profile = %d %q, want a question first", r.code, r.stderr)
+	}
+	w.must("trust")
 	r := w.up1x(nil, "apply")
 	if r.code != 2 || !strings.Contains(r.stderr, "ObjectInUse") || !strings.Contains(r.stderr, "kind: Command") || !strings.Contains(r.stderr, "name: hello") {
 		t.Errorf("apply that prunes host/local = %d %q, want a Conflict naming the Command", r.code, r.stderr)

@@ -49,7 +49,7 @@ func TestTheKernelOfAServerJudgesEachCaller(t *testing.T) {
 		if err := conn.Call(t.Context(), api.MethodHello, api.HelloParams{Surface: "cli", Markers: markers}, nil); err != nil {
 			t.Fatal(err)
 		}
-		err := conn.Call(t.Context(), daemon.MethodStatus, struct{}{}, nil)
+		err := conn.Call(t.Context(), daemon.MethodToolProblems, struct{}{}, nil)
 		je, _ := errors.AsType[*jsonrpc.Error](err)
 		if markers == nil && err != nil {
 			t.Errorf("the owner is refused: %v", err)

@@ -76,8 +76,9 @@ const HolderPrefix = "run/"
 // RenderFunc renders a stored object.
 type RenderFunc func(ctx context.Context, rec store.Record) (*render.Result, error)
 
-// RewriteFunc renders a stored object again and writes that into rec.
-type RewriteFunc func(ctx context.Context, rec *store.Record, now time.Time) error
+// RewriteFunc renders a stored object again and writes that into rec. j, nil on
+// a local kernel, judges the Secrets that it comes to use.
+type RewriteFunc func(ctx context.Context, rec *store.Record, j *rbac.Judge, now time.Time) error
 
 // Env is what the Executor judges Runs by and computes their digests with,
 // as the kernel has the workspace loaded now.

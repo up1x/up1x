@@ -11,8 +11,11 @@ import (
 type flags struct {
 	dir, file string
 	global    bool
+	context   string
 	output    string
 	wait      time.Duration
+	// serve token
+	expires time.Duration
 
 	// apply
 	dryRun, saveOnly, noPrune, retryPrune, noLayer, locked, offline, force, noSudoCache bool
@@ -78,6 +81,13 @@ var common = flagSpec{
 	values: map[string]func(*flags, string) error{
 		"C": func(f *flags, v string) error { f.dir = v; return nil },
 		"f": func(f *flags, v string) error { f.file = v; return nil },
+		"context": func(f *flags, v string) error {
+			if v == "" {
+				return usage("--context takes the name of a context")
+			}
+			f.context = v
+			return nil
+		},
 		"o": func(f *flags, v string) error {
 			if v != "json" && v != "yaml" {
 				return usage("-o takes json or yaml, not %q", v)
@@ -139,6 +149,14 @@ var commandFlags = map[string]flagSpec{
 		"arch": func(f *flags, v string) error { f.goarch = v; return nil },
 		"o":    func(f *flags, v string) error { f.out = v; return nil },
 	}},
+	"serve token": {values: map[string]func(*flags, string) error{"expires": func(f *flags, v string) error {
+		d, err := ageOf(v)
+		if err != nil || d <= 0 {
+			return usage("--expires takes a duration such as 90d or 720h, not %q", v)
+		}
+		f.expires = d
+		return nil
+	}}},
 	"trust": {bools: map[string]func(*flags){"offline": func(f *flags) { f.offline = true }}},
 	"lock": {bools: map[string]func(*flags){
 		"dry-run": func(f *flags) { f.dryRun = true }, "save-only": func(f *flags) { f.saveOnly = true },

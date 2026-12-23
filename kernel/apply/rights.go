@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/up1x/up1x/kernel/catalog"
 	"github.com/up1x/up1x/kernel/expr"
 	"github.com/up1x/up1x/kernel/kinds"
 	"github.com/up1x/up1x/kernel/object"
@@ -20,8 +21,11 @@ import (
 
 // rights judges, on a server, what one apply does. A local apply has none.
 type rights struct {
-	a     *Applier
+	cat   *catalog.Catalog
 	judge *rbac.Judge
+	// later reports what happens outside an apply, by an earlier one or by a
+	// Run, when nobody waits to be refused.
+	later bool
 	// before are the objects as the apply found them, and old renders them
 	// with the Overlays and the outputs of then, or is nil when these no
 	// longer load.
@@ -56,7 +60,7 @@ func (a *Applier) judge(ctx context.Context, tx *store.Tx, p principal.Principal
 	if !a.Serve {
 		return nil, nil //nolint:nilnil // nil is a local kernel.
 	}
-	set, err := rbac.Load(ctx, tx, a.Catalog, expr.Options{Now: a.Now})
+	set, err := rbac.Load(ctx, tx, a.Catalog, a.Owner, expr.Options{Now: a.Now})
 	if err != nil {
 		return nil, err
 	}
@@ -84,7 +88,7 @@ func (a *Applier) rightsOf(ctx context.Context, tx *store.Tx, req Request) (*rig
 	if err != nil || j == nil {
 		return nil, err
 	}
-	rs := &rights{a: a, judge: j, dryRun: req.DryRun, sent: map[object.Key]bool{}, granted: map[grant]bool{}}
+	rs := &rights{cat: a.Catalog, judge: j, dryRun: req.DryRun, sent: map[object.Key]bool{}, granted: map[grant]bool{}}
 	for _, obj := range req.Objects {
 		// Whoever reverts names a revision, and need not know what it holds.
 		rs.sent[obj.Key()] = !req.revert
@@ -154,18 +158,22 @@ func (rs *rights) check(ctx context.Context, tx *store.Tx, now *Renderer, change
 				return err
 			}
 		}
-		if ch.Op == OpNone || render.IsChild(rec) || failure(rec) != "" {
+		if (ch.Op == OpNone && i >= sent) || render.IsChild(rec) || failure(rec) != "" {
 			// What a child uses counts for its parent, which renders it. One
 			// that fails did before the apply too, which leaves its declaration
 			// as it was: whoever wrote that had the rights on what it uses.
 			continue
 		}
-		if i < sent && isOverlay(rec) {
+		if i < sent && isOverlay(rec) && ch.Op != OpNone {
 			if err := rs.mayPatch(ctx, tx, now, rec.Object.Metadata.Name); err != nil {
 				return err
 			}
 		}
-		if err := rs.checkUses(ctx, tx, now, cur, rec); err != nil {
+		u, err := rs.checkUses(ctx, tx, now, cur, rec)
+		if err != nil {
+			return err
+		}
+		if err := rs.grant(ctx, tx, rec, u, i < sent, false); err != nil {
 			return err
 		}
 	}
@@ -226,7 +234,12 @@ func (rs *rights) mayPatch(ctx context.Context, tx *store.Tx, now *Renderer, nam
 		if err := rs.mayReadRefs(ctx, tx, now, rec, false); err != nil {
 			return err
 		}
-		if err := rs.checkUses(ctx, tx, now, &cur, rec); err != nil {
+		u, err := rs.checkUses(ctx, tx, now, &cur, rec)
+		if err != nil {
+			return err
+		}
+		// It is still stored as the Overlay patched it.
+		if err := rs.grant(ctx, tx, rec, u, false, true); err != nil {
 			return err
 		}
 	}
@@ -352,7 +365,7 @@ func renderedAs(ctx context.Context, r *Renderer, rec store.Record) *object.Obje
 // that they did not read before. It comes before the rendering, whose errors
 // quote those outputs.
 func (rs *rights) mayReadRefs(ctx context.Context, tx *store.Tx, r *Renderer, rec store.Record, all bool) error {
-	if rs == nil || render.IsChild(rec) {
+	if rs == nil || rs.later || render.IsChild(rec) {
 		// What a child reads counts for its parent, which renders it.
 		return nil
 	}
@@ -399,12 +412,19 @@ func (rs *rights) refs(ctx context.Context, r *Renderer, rec store.Record) ([]re
 }
 
 // hide returns err, which refuses req, without what it says of an object that
-// req does not send and that its principal may not get: rendering again what
-// depends on the objects of req fails with the values that it holds.
+// its principal may not get and that req does not send, or sends as a revision
+// that the principal only names: rendering again what depends on the objects of
+// req fails with the values that it holds.
 func (a *Applier) hide(ctx context.Context, req Request, err error) error {
 	ae, ok := errors.AsType[*Error](err)
-	if !a.Serve || !ok || ae.target == (object.Key{}) ||
-		slices.ContainsFunc(req.Objects, func(o object.Object) bool { return o.Key() == ae.target }) {
+	if !a.Serve || !ok {
+		return err
+	}
+	if req.revert && ae.target == (object.Key{}) {
+		ae.target = req.Objects[0].Key()
+	}
+	sent := slices.ContainsFunc(req.Objects, func(o object.Object) bool { return o.Key() == ae.target })
+	if ae.target == (object.Key{}) || (sent && !req.revert) {
 		return err
 	}
 	getErr := a.Store.Tx(ctx, func(tx *store.Tx) error {
@@ -418,20 +438,10 @@ func (a *Applier) hide(ctx context.Context, req Request, err error) error {
 	if getErr == nil {
 		return err
 	}
+	if sent {
+		return errorf(ae.Code, ae.Reason, "the revision cannot be applied; ask someone who may read the object")
+	}
 	return errorf(ae.Code, ae.Reason, "an object that depends on what the apply changes would no longer be valid; ask someone who may read it")
-}
-
-// hush leaves out of the warnings of changes why an object does not render,
-// which quotes what it reads, unless the principal may be told.
-func (rs *rights) hush(changes []Change) {
-	if rs == nil {
-		return
-	}
-	for i, ch := range changes {
-		if len(ch.Warnings) > 0 && !rs.mayTell(ch.Target.Key()) {
-			changes[i].Warnings = []string{warnFailed}
-		}
-	}
 }
 
 // known returns the object of rec as a when reads it. One that waits for the
@@ -458,14 +468,16 @@ func known(ctx context.Context, r *Renderer, rec store.Record) (*object.Object, 
 }
 
 // checkUses refuses the change from cur, nil for a new object, to rec unless
-// the principal has the rights on the Secrets that it makes rec use;
+// the principal has the rights on the Secrets that it makes rec use, and when
+// it changes what is written in rec, on each that rec refers to: what runs in
+// place of the old may give their values away. It returns what rec uses;
 // mayReadRefs judges what its templates read.
-func (rs *rights) checkUses(ctx context.Context, tx *store.Tx, now *Renderer, cur *store.Record, rec store.Record) error {
+func (rs *rights) checkUses(ctx context.Context, tx *store.Tx, now *Renderer, cur *store.Record, rec store.Record) (render.Uses, error) {
 	is, err := rs.uses(ctx, now, rec)
 	if err != nil {
 		// The Overlay that the apply changes or deletes patches an object that
 		// does not render. Nobody knows what it uses once it does again.
-		return rs.judge.Owner("leave an object that no longer renders")
+		return is, rs.judge.Owner("leave an object that no longer renders")
 	}
 	var was render.Uses
 	if cur != nil && rs.old != nil {
@@ -474,10 +486,11 @@ func (rs *rights) checkUses(ctx context.Context, tx *store.Tx, now *Renderer, cu
 			was = render.Uses{}
 		}
 	}
+	changed := is.Written != was.Written
 	for _, s := range is.Secrets {
-		if !slices.Contains(was.Secrets, s) {
+		if changed || !slices.Contains(was.Secrets, s) {
 			if err := rs.mayUse(ctx, tx, rec, s.Secret); err != nil {
-				return err
+				return is, err
 			}
 		}
 	}
@@ -490,16 +503,16 @@ func (rs *rights) checkUses(ctx context.Context, tx *store.Tx, now *Renderer, cu
 				r.error = rbac.Refuse("%s: %s may not use every Secret that %s %s may refer to", describe(rec.Object), rs.judge.Principal, o.Object.Kind, o.Object.Name)
 			}
 			if err != nil {
-				return err
+				return is, err
 			}
 		}
 	}
 	for field, written := range is.Later {
-		if w, ok := was.Later[field]; !ok || w != written {
-			return rs.mayUse(ctx, tx, rec, "")
+		if w, ok := was.Later[field]; !ok || w != written || (changed && render.Waits(rec)) {
+			return is, rs.mayUse(ctx, tx, rec, "")
 		}
 	}
-	return nil
+	return is, nil
 }
 
 // uses returns what rec uses, as r renders it.
@@ -516,7 +529,7 @@ func (rs *rights) uses(ctx context.Context, r *Renderer, rec store.Record) (rend
 		if err := value.UnmarshalValue(rec.Object.Spec, &spec); err != nil {
 			return render.Uses{}, err
 		}
-		k, err := rs.a.Catalog.Kind(spec.Target.Kind)
+		k, err := rs.cat.Kind(spec.Target.Kind)
 		if err != nil {
 			return render.Uses{}, err
 		}
@@ -543,7 +556,7 @@ func (rs *rights) sourceUses(rec store.Record) (render.Uses, error) {
 	const path = "/source/ref"
 	keys := strings.Join(spec.ValueKeys(), "\x00")
 	kindName, name, _ := strings.Cut(spec.Source.Ref, "/")
-	k, err := render.KindNamed(rs.a.Catalog, kindName)
+	k, err := render.KindNamed(rs.cat, kindName)
 	if err != nil {
 		// The kind may come later, with Secrets that nobody knows yet.
 		return render.Uses{Later: map[string]string{path: spec.Source.Ref + " " + keys}}, nil //nolint:nilerr // It counts as not known.
@@ -556,7 +569,7 @@ func (rs *rights) sourceUses(rec store.Record) (render.Uses, error) {
 // checkReferred refuses a new reference o of rec to an object that refers to
 // Secrets which the principal may not use: a Run on rec may resolve them.
 func (rs *rights) checkReferred(ctx context.Context, tx *store.Tx, rec store.Record, o render.Reference) error {
-	k, err := rs.a.Catalog.ForObject(o.Object.APIVersion, o.Object.Kind)
+	k, err := rs.cat.ForObject(o.Object.APIVersion, o.Object.Kind)
 	if err != nil {
 		return err
 	}

@@ -1,0 +1,131 @@
+package cli_test
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/up1x/up1x/cmd/up1x/internal/cli"
+	"github.com/up1x/up1x/kernel/daemon"
+	"github.com/up1x/up1x/kernel/secret"
+)
+
+// memory is a keyring in memory.
+type memory map[string]string
+
+func (m memory) Get(service, account string) (string, error) {
+	if v, ok := m[service+" "+account]; ok {
+		return v, nil
+	}
+	return "", secret.ErrNotInKeyring
+}
+
+func (m memory) Set(service, account, v string) error {
+	m[service+" "+account] = v
+	return nil
+}
+
+func (m memory) Delete(service, account string) error {
+	delete(m, service+" "+account)
+	return nil
+}
+
+// config writes the configuration of the user of w.
+func (w *ws) config(content string) {
+	w.t.Helper()
+	dir := filepath.Join(w.home(), "cfg", "up1x")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		w.t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(content), 0o600); err != nil {
+		w.t.Fatal(err)
+	}
+}
+
+func TestATokenIsKeptForTheAddressOfItsContextAlone(t *testing.T) {
+	w := newWSInProcess(t)
+	w.listen = "127.0.0.1:0"
+	w.serve()
+	loc, err := w.location()
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, _, err := daemon.ReadInfo(loc.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := memory{}
+	run := func(stdin string, env []string, args ...string) result {
+		t.Helper()
+		var out, errOut strings.Builder
+		code := cli.Run(t.Context(), &cli.Env{
+			Args: args, Stdin: strings.NewReader(stdin), Stdout: &out, Stderr: &errOut, Environ: append(os.Environ(), env...),
+			Version: "1.0.0", Program: "/nonexistent", Terminal: func() bool { return false }, Keyring: keys,
+		})
+		return result{code: code, stdout: out.String(), stderr: errOut.String()}
+	}
+	made := run("", nil, "serve", "token", "create", "user:nobody", "-C", w.dir)
+	token := strings.TrimSpace(made.stdout)
+	if made.code != 0 || token == "" {
+		t.Fatalf("serve token create = %d %q", made.code, made.stderr)
+	}
+	w.config("contexts: { team: { url: \"http://" + info.Address + "\" }, other: { url: \"http://localhost:1\" } }\n")
+
+	if r := run("up1x_wrong\n", nil, "login", "team"); r.code == 0 || len(keys) != 0 {
+		t.Errorf("login with a wrong token = %d %q, kept %v; want nothing kept", r.code, r.stderr, keys)
+	}
+	if r := run(token+"\n", nil, "login", "team"); r.code != 0 || len(keys) != 1 || !strings.Contains(r.stdout, "user:nobody") || strings.Contains(r.stdout+r.stderr, token) {
+		t.Fatalf("login = %d %q %q, kept %d", r.code, r.stdout, r.stderr, len(keys))
+	}
+	// doctor of the user of the server asks its kernel all it tells an owner.
+	if r := run("", nil, "doctor", "-C", w.dir); !strings.Contains(r.stdout, "kernel 1.0.0 runs") || strings.Contains(r.stdout, "could not be checked") || strings.Contains(r.stdout, "HelloFirst") {
+		t.Errorf("doctor = %d %q %q", r.code, r.stdout, r.stderr)
+	}
+	// It is refused for want of a Role, so it got there.
+	if r := run("", nil, "get", "machines", "--context", "team"); r.code != cli.ExitDenied || !strings.Contains(r.stderr, "user:nobody") {
+		t.Errorf("get = %d %q, want the server to refuse user:nobody", r.code, r.stderr)
+	}
+	// The name now stands for another address, which never gets the token.
+	w.config("contexts: { team: { url: \"http://localhost:" + info.Address[strings.LastIndex(info.Address, ":")+1:] + "\" } }\n")
+	if r := run("", nil, "get", "machines", "--context", "team"); r.code != cli.ExitUsage || !strings.Contains(r.stderr, "up1x login team") {
+		t.Errorf("get at another address = %d %q, want a hint to log in", r.code, r.stderr)
+	}
+}
+
+func TestOnlyTheUserChoosesTheServerOfACommand(t *testing.T) {
+	w := newWSInProcess(t)
+	contexts := "contexts: { team: { url: \"http://127.0.0.1:1\" } }\n"
+	w.config(contexts)
+	const reach = "reach the server at http://127.0.0.1:1"
+	token := []string{"UP1X_TOKEN=up1x_x"}
+	bare := func(env []string, args ...string) result {
+		t.Helper()
+		t.Chdir(w.dir)
+		return w.inProcess(t.Context(), opts{env: append(env, token...)}, args)
+	}
+	if r := bare(nil, "get", "machines", "--context", "team"); !strings.Contains(r.stderr, reach) {
+		t.Errorf("--context = %d %q", r.code, r.stderr)
+	}
+	if r := bare([]string{"UP1X_CONTEXT=team"}, "get", "machines"); !strings.Contains(r.stderr, reach) {
+		t.Errorf("UP1X_CONTEXT = %d %q", r.code, r.stderr)
+	}
+	for _, args := range [][]string{{"get", "machines", "--context", "team", "-C", w.dir}, {"get", "machines", "--context", "nowhere"}, {"get", "machines", "--context", "team", "-g"}} {
+		if r := bare(nil, args...); r.code != cli.ExitUsage {
+			t.Errorf("%v = %d %q, want 2", args, r.code, r.stderr)
+		}
+	}
+	w.config(contexts + "workspaces: { " + w.dir + ": team }\n")
+	if r := w.up1x(opts{env: token}, "get", "machines"); !strings.Contains(r.stderr, reach) {
+		t.Errorf("a workspace of the context = %d %q", r.code, r.stderr)
+	}
+	if r := w.up1x(opts{env: token}, "store", "backup", "x.db"); r.code != cli.ExitUsage {
+		t.Errorf("store backup of a workspace on a server = %d %q, want 2", r.code, r.stderr)
+	}
+	// Nothing that a workspace holds names a server.
+	w.config("")
+	w.write("up1x.yaml", files()["up1x.yaml"]+"contexts: { team: { url: \"http://127.0.0.1:1\" } }\n", 0o600)
+	if r := w.up1x(opts{}, "trust"); r.code != cli.ExitUsage {
+		t.Errorf("a context in the files of the workspace = %d %q, want it refused", r.code, r.stderr)
+	}
+}

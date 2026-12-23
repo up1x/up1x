@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -51,7 +53,7 @@ type Client struct {
 	// Status is what the kernel said about itself when the client
 	// connected.
 	Status Status
-	nc     net.Conn
+	nc     io.Closer
 	done   chan struct{}
 }
 
@@ -76,7 +78,12 @@ func Connect(ctx context.Context, loc *storeloc.Location, opts ConnectOptions) (
 	}
 	c, err := dial(ctx, loc, opts.Handler)
 	if err == nil {
-		if c.Status.Version == opts.Version && !opts.Restart {
+		if c.Status.Server && opts.Restart {
+			_ = c.Close()
+			return nil, errors.New("the kernel of this workspace is that of up1x serve; restart that")
+		}
+		// No client replaces a server, which others use.
+		if c.Status.Server || (c.Status.Version == opts.Version && !opts.Restart) {
 			return c, nil
 		}
 		if err := replace(ctx, c, loc); err != nil {
@@ -97,7 +104,8 @@ func Connect(ctx context.Context, loc *storeloc.Location, opts ConnectOptions) (
 			return nil, fmt.Errorf("start the kernel: %w; see %s", err, filepath.Join(loc.Dir, LogFile))
 		case werr := <-exited:
 			if werr != nil {
-				return nil, fmt.Errorf("the kernel stopped as it started: %w; see %s", werr, filepath.Join(loc.Dir, LogFile))
+				log := filepath.Join(loc.Dir, LogFile)
+				return nil, fmt.Errorf("the kernel stopped as it started: %w: %s; see %s", werr, lastLine(log), log)
 			}
 			// A kernel that exits cleanly at once found the store held: by
 			// a kernel that is still starting, which is found next, or by
@@ -114,6 +122,17 @@ func Connect(ctx context.Context, loc *storeloc.Location, opts ConnectOptions) (
 		case <-time.After(20 * time.Millisecond):
 		}
 	}
+}
+
+// lastLine returns the last line of the log at p, which says why a kernel
+// stopped.
+func lastLine(p string) string {
+	data, err := os.ReadFile(p) //nolint:gosec // a fixed name in the store folder
+	if err != nil {
+		return err.Error()
+	}
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	return strings.TrimPrefix(lines[len(lines)-1], "up1x: ")
 }
 
 // Dial connects to the kernel that the discovery file names and asks

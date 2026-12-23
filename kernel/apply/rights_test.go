@@ -245,14 +245,14 @@ func TestAnAgentUsesASecretOnlyTogetherWithItsUser(t *testing.T) {
 	}
 }
 
-func TestAnApplyThatKeepsAReferenceNeedsNoUse(t *testing.T) {
+func TestAnApplyThatKeepsAReferenceOfAnotherObjectNeedsNoUse(t *testing.T) {
 	t.Parallel()
 	e := newRightsEnv(t, applyAll)
 	siti := principal.User("siti")
-	const held = `"host": "host/prod", "env": {"KEY": {"secret": "prod-key", "key": "value"}}`
-	e.apply("cli", siti, e.object("Command", "job", `{`+held+`}`))
+	e.apply("cli", siti, e.object("Command", "job", `{"host": "host/prod"}`), e.object("Command", "own", `{"env": {"KEY": {"secret": "prod-key", "key": "value"}}}`))
+	// The identity of the Host is not in the hands of what the Command runs.
 	e.apply("web", budi, e.object("Command", "job", `{"run": "true"}`))
-	_, err := e.try(apply.Request{FieldManager: "web", Principal: budi, Force: true, Objects: []object.Object{e.object("Command", "job", `{"run": "true", "env": {"KEY": {"secret": "prod-key", "key": "other"}}}`)}})
+	_, err := e.try(apply.Request{FieldManager: "web", Principal: budi, Force: true, Objects: []object.Object{e.object("Command", "own", `{"env": {"KEY": {"secret": "prod-key", "key": "other"}}}`)}})
 	forbidden(t, "another key of the Secret", err)
 }
 

@@ -93,6 +93,9 @@ type Server struct {
 	// call is judged by the rights that the Roles of the workspace give its
 	// caller. A local kernel, which serves one user, judges none.
 	Serve bool
+	// OpenMethods are the methods of the kernel process that a server answers to
+	// anyone who said hello, and on its socket before that too.
+	OpenMethods []string
 
 	// mu serializes applies of the workspace with the install that
 	// follows each, so the next one sees what the previous one installed.

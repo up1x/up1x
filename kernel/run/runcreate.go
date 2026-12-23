@@ -247,7 +247,7 @@ func mayCreate(ctx context.Context, tx *store.Tx, env Env, k *catalog.Kind, req 
 	key := req.Target.Object.Key()
 	err := j.MayOn(kinds.VerbRun, key, ActionName(k, req.Action), req.Target, nil)
 	if err != nil && req.ParentRun == "" && cause == nil && key == behalf {
-		top, topErr := topParent(ctx, tx, req.Target)
+		top, topErr := TopParent(ctx, tx, req.Target)
 		if topErr != nil {
 			return topErr
 		}
@@ -273,10 +273,10 @@ func mayCreate(ctx context.Context, tx *store.Tx, env Env, k *catalog.Kind, req 
 	return nil
 }
 
-// topParent returns the object that someone applied for rec to be there: the
+// TopParent returns the object that someone applied for rec to be there: the
 // Composition at the top of those whose child rec is, or rec itself when it is
 // no child, or its parent is gone.
-func topParent(ctx context.Context, tx *store.Tx, rec store.Record) (store.Record, error) {
+func TopParent(ctx context.Context, tx *store.Tx, rec store.Record) (store.Record, error) {
 	for render.IsChild(rec) {
 		key, uid := render.ParentKey(rec)
 		parent, err := tx.Get(ctx, key)

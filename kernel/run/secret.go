@@ -31,6 +31,9 @@ const (
 	// Run raises its privileges, or the Run does not run with privilege
 	// root.
 	ReasonPrivilegeSecret = "PrivilegeSecret"
+	// ReasonSecretNotGranted: on a server, nobody who may use the Secret
+	// applied the object as it refers to it.
+	ReasonSecretNotGranted = "SecretNotGranted"
 	// ReasonSecretNotFound: no Secret has the name of the reference.
 	ReasonSecretNotFound = "SecretNotFound"
 	// ReasonSecretKeyNotDeclared: the Secret does not declare the key.
@@ -146,11 +149,15 @@ func (iv *Invoker) findSecretRef(ctx context.Context, b *binding, name, key stri
 		tg := b.target
 		if field, ok := m.match(tg.kind, tg.rec.Effective, tg.rec.Object.Metadata.UID); ok {
 			found = secretFound{field: field}
-			return nil
+			refused, err = iv.notGranted(ctx, tx, tg.rec, nil, name)
+			return err
 		}
 		var ok bool
-		found, ok, err = oneHop(ctx, tx, cat, tg.rec, &m)
-		if err != nil || ok {
+		if found, ok, err = oneHop(ctx, tx, cat, tg.rec, &m); err != nil {
+			return err
+		}
+		if ok {
+			refused, err = iv.notGranted(ctx, tx, tg.rec, found.via, name)
 			return err
 		}
 		// The temporary Secrets of the Run: those of its sensitive inputs
@@ -169,6 +176,51 @@ func (iv *Invoker) findSecretRef(ctx context.Context, b *binding, name, key stri
 		return Created{}, secretFound{}, nil, fmt.Errorf("secret/resolve of run %s: %w", b.run, err)
 	}
 	return c, found, refused, nil
+}
+
+// notGranted returns the error with which a server refuses the Secret named name
+// to a Run on target, which refers to it itself or, unless via is nil, through
+// that object, or nil when it is granted: store.Record.Granted of the object
+// that someone applied says so. A local kernel, which has no Roles, refuses none.
+func (iv *Invoker) notGranted(ctx context.Context, tx *store.Tx, target store.Record, via *store.AuditTarget, name string) (*jsonrpc.Error, error) {
+	if iv.opts.Env == nil {
+		return nil, nil
+	}
+	env, err := iv.opts.Env(ctx, tx)
+	if err != nil || env.Rights == nil {
+		return nil, err
+	}
+	top := func(key object.Key) (store.Record, error) {
+		rec, err := tx.Get(ctx, key)
+		if errors.Is(err, store.ErrNotFound) {
+			return store.Record{}, nil
+		}
+		if err != nil {
+			return store.Record{}, err
+		}
+		return TopParent(ctx, tx, rec)
+	}
+	holder, err := top(target.Object.Key())
+	if err != nil {
+		return nil, err
+	}
+	by, through := "", ""
+	if via != nil {
+		ref := render.ObjectRef{APIVersion: via.APIVersion, Kind: via.Kind, Name: via.Name}
+		of, err := top(ref.Key())
+		if err != nil {
+			return nil, err
+		}
+		if of.Object.Metadata.UID != holder.Object.Metadata.UID {
+			by, through = ref.String(), fmt.Sprintf(" through %s %s", via.Kind, via.Name)
+		}
+	}
+	if holder.Granted[by][name] {
+		return nil, nil
+	}
+	return jsonrpc.NewError(jsonrpc.CodeDenied, ReasonSecretNotGranted,
+		fmt.Sprintf("nobody who may use Secret %s applied %s %s since it refers to it%s; have someone who may apply it again",
+			name, target.Object.Kind, target.Object.Metadata.Name, through)), nil
 }
 
 // refMatcher finds the reference {name, key} in effective specs.

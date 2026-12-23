@@ -183,6 +183,46 @@ func (n *Node) judged(req Request) (Subject, Request) {
 	return s, req
 }
 
+// lightest are the lightest traits of all.
+func lightest() kinds.Traits {
+	return kinds.Traits{Effect: kinds.EffectNone, Reversibility: kinds.Reversible, Idempotent: new(true), DryRun: new(true), Privilege: kinds.PrivilegeUser}
+}
+
+// ownTraits returns Subject.own of the node i of nodes: of an orchestrator the
+// lightest traits, of a Composition those that its kind and the root files write
+// for the action, whatever their conditions say, made heavier by those of the
+// nodes below it, and nil of another node.
+func ownTraits(nodes []Node, i int) *kinds.Traits {
+	out := lightest()
+	written := func(s Subject) {
+		if a := s.Kind.Action(s.Action); a != nil && a.Traits != nil {
+			out = out.Heavier(*a.Traits)
+		}
+		out = s.Kind.MostTraits(s.Action, out)
+	}
+	s := nodes[i].Subject
+	switch {
+	case s.Orchestrates:
+		return &out
+	case s.Kind.Composition() == nil:
+		return nil
+	}
+	written(s)
+	prefix := nodes[i].Name + "/"
+	for j, n := range nodes {
+		// The first node is the Composition at the top, above every other.
+		if j == i || (i > 0 && !strings.HasPrefix(n.Name, prefix)) || n.Subject.Orchestrates {
+			continue
+		}
+		if n.Subject.Kind.Composition() != nil {
+			written(n.Subject)
+			continue
+		}
+		out = out.Heavier(n.Subject.Traits.Complete())
+	}
+	return &out
+}
+
 // NeedRuntimeValue returns the names of the Policies that cannot judge n in
 // a Run that req is of, for a value not known yet.
 func (set *Set) NeedRuntimeValue(n *Node, req Request) []string {
@@ -197,17 +237,20 @@ func (set *Set) NeedRuntimeValue(n *Node, req Request) []string {
 	return out
 }
 
-// EvaluateTree judges every node of the tree of a Composition with the
+// EvaluateTree judges every node of the tree of a Composition, itself first,
+// with the
 // principal and the surface of the Run of its parent. Any deny denies the
 // whole Run, naming the node; the obligations of all nodes merge into one
-// set. A decision that depends on a value not known yet is an *Error with
+// set. What the profile serve denies an agent is not judged of an orchestrator,
+// nor of what a Composition has from one: its steps are judged as they come. A decision that depends on a value not known yet is an *Error with
 // the reason ReasonPolicyNeedsRuntimeValue.
 func (set *Set) EvaluateTree(nodes []Node, req Request) (TreeDecision, error) {
 	out := TreeDecision{Contexts: map[string]kinds.RunContext{}, Requires: map[string][]string{}}
 	var requires []*Policy
 	var defaults []Obligation
-	for _, n := range nodes {
+	for i, n := range nodes {
 		s, r := n.judged(req)
+		s.own = ownTraits(nodes, i)
 		d, matched, def, err := set.evaluate(s, r)
 		if err != nil {
 			if pe, ok := errors.AsType[*Error](err); ok {

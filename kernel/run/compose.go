@@ -1106,7 +1106,15 @@ func (k *keeper) renderAgain(ctx context.Context, tx *store.Tx) error {
 		}
 	}
 	rec := k.v.rec
-	if err := k.v.env.Rewrite(ctx, &rec, k.now); err != nil {
+	var j *rbac.Judge
+	if k.v.env.Rights != nil {
+		req, err := requestOf(k.c, k.v.env)
+		if err != nil {
+			return err
+		}
+		j = k.v.env.Rights.For(req.Principal, req.Surface)
+	}
+	if err := k.v.env.Rewrite(ctx, &rec, j, k.now); err != nil {
 		return err
 	}
 	if _, err := tx.Update(ctx, rec, nil); err != nil {

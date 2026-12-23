@@ -133,7 +133,9 @@ to use a Secret or to get an object that an apply, or the deletion of an
 Overlay, was judged by ([`rbac.md`](rbac.md)), in `access`: the `verb`, the `object`, whose `name` is
 empty for a right on every object of the kind, and `refused` when the
 principal does not have it, with the applied object in `target`; such an entry
-names no Run and is never privileged. Traits are recorded complete: a trait the
+names no Run and is never privileged. Nor does one of a token that was made or
+revoked, in `token`: its `id`, its `principal`, `expires`, and `revoked`
+([`server.md`](server.md#tokens)). Traits are recorded complete: a trait the
 Action leaves out is recorded as its most dangerous value. What an entry
 holds that a plugin wrote, such as the message of an error, is masked
 first.
@@ -186,7 +188,9 @@ a restore that fails, as with a wrong passphrase, leaves no store:
    fencing token is above the time of the restore in Unix nanoseconds, so
    no token the store backed up granted after the backup is granted again.
 2. The plugin processes the store backed up recorded are forgotten: they
-   are not this store's to stop.
+   are not this store's to stop. So are the tokens of a server, one of which may
+   have been revoked since ([`server.md`](server.md#tokens)); that the store is
+   one of a server stays.
 3. A backup with the key restores the values of Secrets and the sensitive
    blobs, and the key goes to the keyring, or else to the key file, once
    the store is in place. A

@@ -445,6 +445,12 @@ func (x *Executor) keepCalls(ctx context.Context, tx *store.Tx, name string, par
 	if rec.Rendered, err = toMap(rendered); err != nil {
 		return err
 	}
+	if render.IsChild(rec) {
+		// Its parent renders it, with what the store holds of it.
+		if rec, err = tx.Update(ctx, rec, nil); err != nil {
+			return fmt.Errorf("keep the calls of %s %s: %w", rec.Object.Kind, rec.Object.Metadata.Name, err)
+		}
+	}
 	// Rendered again, the target resolves the calls it now has.
 	out, err := v.env.Render(ctx, rec)
 	if err != nil {

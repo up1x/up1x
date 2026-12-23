@@ -2,7 +2,7 @@
 
 `up1x` is a thin client of the kernel ([`kernel.md`](kernel.md)): every
 command other than `up1x package`, `up1x kernel`, `up1x store restore`, `up1x store relink`, `up1x store fork`, `up1x workspace list` and `up1x doctor` without `--sudoers` connects to the kernel
-of its workspace, starting it when it does not run, and calls the API
+of its workspace, starting it when it does not run, or a server ([below](#choosing-a-server)), and calls the API
 ([`api.md`](api.md)) with the surface `cli`, or `mcp` for `up1x mcp`.
 
 ## Choosing the workspace
@@ -10,6 +10,21 @@ of its workspace, starting it when it does not run, and calls the API
 `-C <dir>`, `-f <file>`, `UP1X_FILE` and `-g` choose the entry file as
 [`workspace.md`](workspace.md) says. They are accepted by every command.
 `up1x package` uses no workspace: there `-f` names a Package file.
+
+## Choosing a server
+
+A command goes to a server ([`server.md`](server.md)) instead of the kernel of a
+workspace on this machine when a context is named: with `--context <name>`, else
+with `UP1X_CONTEXT`, else in `workspaces` of the configuration of the user for the
+folder of the workspace. The contexts are in `contexts` there
+([`trust.md`](trust.md)); nothing in a workspace names one. As the workspace is
+then that of the server, `-C`, `-f` and `-g` cannot be given with a context.
+
+The token for it is `UP1X_TOKEN`, or the one that `up1x login` keeps in the
+keyring as the service `up1x.dev/context/<name>` with the `url` as the account: a
+context whose `url` changed has none, and the old one goes nowhere. `up1x apply`
+says which folder of the server it applies. `up1x doctor`, `up1x store` and `up1x
+schema sync` work on this machine alone, and refuse a context.
 
 ## Agents
 
@@ -27,7 +42,10 @@ nothing more is asked about the Run. An answer that a server does not count
 ([`runs.md`](runs.md#inputs): `NotAsked`, `SelfApproval`, `AlreadyApproved`) is
 told on standard error, and the command goes on with the next Input and Run; it
 fails with the first of these refusals when no answer counted. A Run that waits
-only for others is one without a question. Otherwise:
+only for others is one without a question. On a server a command that waits for a
+Run first asks whether an answer of the caller would count (`api/answer` with
+`dryRun`), and asks nothing about an Input that is someone else's to answer.
+Otherwise:
 
 - `up1x apply` of Packages that need confirming prints their table and
   exits with 4;
@@ -107,6 +125,9 @@ English text. While `dev.officialSources` is set, every command warns
 | `up1x workspace list` | Lists the workspaces of the user from the summaries in the state folder: path, Project, last activity, Pending Inputs and Runs that have not ended ([`workspace.md`](workspace.md#summaries-and-stores-left-behind)). It needs no workspace, opens no store and starts no kernel. |
 | `up1x kernel [--service]`, `up1x kernel restart` | Runs the kernel, or replaces it. With `--service`, as a kernel service runs it, the kernel never stops for being idle ([`kernel.md`](kernel.md#the-kernel-service)). |
 | `up1x kernel install-service [--uninstall]` | Installs the kernel service of the workspace, a LaunchAgent or a unit of `systemd --user`, and waits for its kernel; installing twice changes nothing. Prints the names of the variables of `env.allow` it keeps for the service, never their values. Warns when linger is off. With `--uninstall`, removes it and stops the kernel ([`kernel.md`](kernel.md#the-kernel-service)). |
+| `up1x serve [--listen <host>:<port>] [--tls-cert <file> --tls-key <file>]` | Runs the kernel of the workspace as that of a server, in the foreground ([`server.md`](server.md)). |
+| `up1x serve token create <user:name \| agent:name> [--expires <duration>]`, `up1x serve token list`, `up1x serve token revoke <id>` | Manages the tokens of the server of the workspace, through its socket ([`server.md`](server.md#tokens)). `create` prints the token alone on standard output, this once, and the rest on standard error; a duration is written `30d` or `720h`. An agent cannot. |
+| `up1x login <context>` | Reads the token of a context, at a hidden prompt when standard input is a terminal and otherwise from standard input, and keeps it in the keyring once the server took it ([above](#choosing-a-server)). |
 | `up1x mcp [--action-tools]` | Serves the workspace to an AI agent over the Model Context Protocol on standard input and output, with the surface `mcp` ([`mcp.md`](mcp.md)). It takes no `-o` and no `--wait`. |
 | `up1x doctor` | Reports that up1x runs as root, with the user `runAs` that plugins run as or why it cannot be used ([`kernel.md`](kernel.md#root)), the development mode, a store path that the environment no longer gives, the kernel and its version, the kernel service when it is installed, with linger off on Linux or no kernel running as warnings, why it has nothing installed, a login shell it could not read, Packages required with `^` at `0.0.x`, a key of the store in its key file rather than the keyring, or a key file others may read, and values of Secrets shorter than 6 characters, by Secret and key ([`secrets.md`](secrets.md)), keys of Secrets in the store that have no value, a key of the store that no backup holds ([`store.md`](store.md#backup-and-restore)), a store left behind by this workspace, as after `git clean`, with the `up1x store relink` that links it again ([`workspace.md`](workspace.md#summaries-and-stores-left-behind)), objects whose condition `Ready` is `False`, with its reason and message, such as a Host whose login shell is not a POSIX shell or whose host key is not known, and rules of sudoers that let the user run everything without a password ([below](#sudoers)). Stores left behind by other workspaces, such as one removed on purpose, are printed as notes, `note:`, with the folder to remove to forget them; they are no warning. It never starts a kernel. |
 | `up1x doctor --sudoers` | `api/sudoRules`: suggests rules of sudoers ([below](#sudoers)). It starts the kernel when it does not run. |
