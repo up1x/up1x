@@ -279,6 +279,17 @@ func (e *execEnv) restart() {
 // start runs the Executor until the test ends.
 func (e *execEnv) start() {
 	e.t.Helper()
+	// As the kernel does, before anything starts a plugin: it would kill that
+	// as one that a previous kernel left.
+	if err := e.executor.Recover(context.Background()); err != nil {
+		e.t.Fatal(err)
+	}
+	e.run()
+}
+
+// run runs the Executor, which recovered, until the test ends.
+func (e *execEnv) run() {
+	e.t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- e.executor.Run(ctx) }()
@@ -960,7 +971,7 @@ func TestWhatStartedAfterTheRecoveryIsNotKilledAsALeftover(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e.start()
+	e.run()
 	m := e.machine("m1", "")
 	e.awaitPhase(e.submit(m, "run", runOptions{}), kinds.PhaseSucceeded)
 	select {

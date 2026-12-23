@@ -424,6 +424,7 @@ is no fault of the plugin.
 | Health check | `$/health` every 30s, each bounded by 30s |
 | 3 health checks failed in a row | The instance is killed: a fault |
 | The program exits without `shutdown` | A fault |
+| The program closes its output and still runs | It gets no more calls, and the next one for the plugin kills it unless it exits within 1s: a fault |
 | The Package is upgraded | New calls start a new instance; the old one gets `shutdown` once nothing holds it. Until then the kernel answers its calls with a live `runToken` only, and refuses any other with `-32010`, reason `InstanceReplaced` |
 | The kernel stops | Every instance gets `shutdown` |
 

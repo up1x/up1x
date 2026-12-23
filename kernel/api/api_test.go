@@ -174,6 +174,11 @@ func newEnv(t *testing.T) *env {
 		},
 	})
 	ctx, cancel := context.WithCancel(context.WithoutCancel(t.Context()))
+	// Before the test starts a plugin, which this would kill.
+	if err := e.executor.Recover(ctx); err != nil {
+		cancel()
+		t.Fatal(err)
+	}
 	done := make(chan error, 1)
 	go func() { done <- e.executor.Run(ctx) }()
 	t.Cleanup(func() {

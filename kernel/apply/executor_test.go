@@ -95,6 +95,11 @@ func runExecutor(t *testing.T, s *store.Store, current func() *apply.Installed, 
 		},
 		Env: env,
 	})
+	// Before the test starts a plugin, which this would kill.
+	if err := x.Recover(ctx); err != nil {
+		halt()
+		t.Fatal(err)
+	}
 	done := make(chan error, 1)
 	go func() { done <- x.Run(ctx) }()
 	var once sync.Once

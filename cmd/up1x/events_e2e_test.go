@@ -246,8 +246,10 @@ func TestAKernelServiceKeepsACronSourceMakingRunsWithNoClient(t *testing.T) {
 		"triggers:\n  on-tick:\n    source: source/every-second\n    run: [{ target: command/tock, action: run }]\n")
 	w.must("trust")
 	w.stopKernel()
-	// The kernel runs as its service manager would run it.
-	cmd := exec.CommandContext(t.Context(), built.up1x, "kernel", "--service")
+	// The kernel runs as its service manager would run it. The context of the
+	// test ends before its cleanup, and would kill the kernel while that stops
+	// it.
+	cmd := exec.CommandContext(context.WithoutCancel(t.Context()), built.up1x, "kernel", "--service")
 	cmd.Dir, cmd.Env = w.ws, w.env
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)

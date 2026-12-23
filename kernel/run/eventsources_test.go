@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/up1x/up1x/kernel/internal/kerneltest"
 	"github.com/up1x/up1x/kernel/store"
 )
 
@@ -174,6 +175,36 @@ func TestASourceStartsAgainWithItsCursorOnTheInstanceAfterACrash(t *testing.T) {
 	}
 	if want := strconv.Itoa(first.PID); again.Status["cursor"] != want {
 		t.Errorf("the new start got status %v, want the cursor %s of the first instance", again.Status, want)
+	}
+}
+
+func TestASourceStartsWithTheCursorWrittenSinceItWasListed(t *testing.T) {
+	t.Parallel()
+	e, log := newEventSourceEnv(t, 0)
+	obj := kerneltest.Object(t, e.ws.Catalog, "machines.example.com/Machine", "ticks", "")
+	// KeepSources asks for the plugin only once it listed the source.
+	var once sync.Once
+	e.routes.mu.Lock()
+	e.routes.before = func() {
+		once.Do(func() {
+			err := e.store.Tx(context.Background(), func(tx *store.Tx) error {
+				rec, err := tx.Get(context.Background(), obj.Key())
+				if err != nil {
+					return err
+				}
+				rec.Object.Status = map[string]any{"cursor": "late"}
+				_, err = tx.Update(context.Background(), rec, nil)
+				return err
+			})
+			if err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	e.routes.mu.Unlock()
+	e.machine("ticks", "")
+	if n := sourceNotes(t, log, 1)[0]; n.Status["cursor"] != "late" {
+		t.Errorf("the start got status %v, want the cursor late", n.Status)
 	}
 }
 

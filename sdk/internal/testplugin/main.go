@@ -49,7 +49,8 @@
 //	crash       exits at once with status 2; with inputs.untilAttempt n only
 //	            while the attempt is below n, and succeeds after; with
 //	            inputs.orphan it first starts a process that leaves its group
-//	            and holds its stderr for 5s
+//	            and holds its stderr for 5s; with inputs.lingerMs it closes
+//	            its output that long before it exits
 //	hang        waits until cancelled
 //	bignumber   outputs {"n": 9007199254740993}
 //	log         writes inputs.lines to stdout and stderr through run/log
@@ -685,6 +686,11 @@ func crash(r *sdk.Request) *sdk.Result {
 			if err := c.Start(); err != nil {
 				fmt.Fprintln(os.Stderr, err)
 			}
+		}
+		if n, ok := r.Inputs["lingerMs"].(json.Number); ok {
+			ms, _ := n.Int64()
+			_ = os.Stdout.Close()
+			time.Sleep(time.Duration(ms) * time.Millisecond)
 		}
 		os.Exit(2)
 	}

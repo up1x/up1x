@@ -240,6 +240,28 @@ func TestRolesBeyondTheManifestStopThePlugin(t *testing.T) {
 	}
 }
 
+func TestAPluginThatEndsBeforeItAnswersSaysHow(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct{ script, want string }{
+		"a code and its last words": {"echo starting >&2; echo 'no config at /etc/x' >&2; exit 3", `exit status 3, and last wrote "no config at /etc/x"`},
+		"a signal":                  {"kill -9 $$", "signal: killed"},
+		"no fault of its own":       {"exit 0", "exit status 0"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := newEnv(t, envOptions{})
+			e.spec.Program = filepath.Join(t.TempDir(), "plugin")
+			if err := os.WriteFile(e.spec.Program, []byte("#!/bin/sh\n"+c.script+"\n"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			_, err := e.m.Get(t.Context(), "widgets")
+			if err == nil || !strings.Contains(err.Error(), "start plugin widgets: initialize: ") || !strings.HasSuffix(err.Error(), c.want) {
+				t.Errorf("Get = %v, want it to end with %q", err, c.want)
+			}
+		})
+	}
+}
+
 func TestHandshakeWithoutOrWithUnknownCapabilities(t *testing.T) {
 	t.Parallel()
 	for name, cfg := range map[string]map[string]any{
@@ -388,6 +410,29 @@ func TestACrashedInstanceWhoseChildHoldsItsStderrIsNotGivenOut(t *testing.T) {
 	e.clock.Add(plugin.DefaultBackoff)
 	if _, err := invoke(t.Context(), e.get(), map[string]any{"do": "succeed"}); err != nil {
 		t.Errorf("new instance: %v", err)
+	}
+}
+
+func TestAnInstanceThatClosedItsConnectionIsNotGivenOut(t *testing.T) {
+	t.Parallel()
+	for name, lingers := range map[string]time.Duration{"and exits soon": 300 * time.Millisecond, "and stays": time.Minute} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := newEnv(t, envOptions{})
+			i := e.get()
+			if _, err := invoke(t.Context(), i, map[string]any{"do": "crash", "lingerMs": lingers.Milliseconds()}); err == nil {
+				t.Fatal("invoke of a crash succeeded")
+			}
+			again, err := e.m.Get(t.Context(), "widgets")
+			if _, ok := errors.AsType[*plugin.BackoffError](err); !ok {
+				t.Fatalf("Get after the crash = %p, %v, want a BackoffError, not the instance %p that answers no more", again, err, i)
+			}
+			waitGone(t, i)
+			e.clock.Add(plugin.DefaultBackoff)
+			if _, err := invoke(t.Context(), e.get(), map[string]any{"do": "succeed"}); err != nil {
+				t.Errorf("new instance: %v", err)
+			}
+		})
 	}
 }
 

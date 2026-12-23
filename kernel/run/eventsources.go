@@ -140,8 +140,17 @@ func (iv *Invoker) syncSources(ctx context.Context, live map[object.Key]*liveSou
 
 // startSource sends source/start for w to the instance of ls.
 func (iv *Invoker) startSource(ctx context.Context, ls *liveSource, w wantedObject, log *slog.Logger) {
+	// The source may have written its cursor since w was listed: until its
+	// instance ended, or until it was stopped.
+	rec, err := iv.opts.Store.Get(ctx, w.obj.Key())
+	if err == nil && rec.Object.Metadata.UID == ls.uid {
+		w.obj, ls.generation = rec.Object, rec.Object.Metadata.Generation
+		w.obj.Spec = rec.Effective
+	}
 	var res plugin.SourceStartResult
-	err := ls.inst.Call(ctx, plugin.MethodSourceStart, plugin.SourceStartParams{Object: w.obj}, &res)
+	if err == nil {
+		err = ls.inst.Call(ctx, plugin.MethodSourceStart, plugin.SourceStartParams{Object: w.obj}, &res)
+	}
 	if err == nil {
 		ls.started = true
 		err = iv.openWebhook(ctx, ls, w, res.Webhook)

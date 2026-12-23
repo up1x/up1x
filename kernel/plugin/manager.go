@@ -184,6 +184,7 @@ type Instance struct {
 	checking    bool
 	ending      bool   // shutdown was sent or the instance was killed
 	fault       string // why the instance was killed for a fault
+	lastWords   string // the last line the program wrote to its standard error
 	gone        chan struct{}
 	stderrDone  chan struct{}
 }
@@ -290,6 +291,33 @@ func (m *Manager) GetRoot(ctx context.Context, name string) (*Instance, error) {
 	return m.get(ctx, instanceKey{name: name, root: m.opts.Launcher.DropsPrivileges()})
 }
 
+// answers reports whether i can be called. When it cannot, answers returns once
+// watch has recorded why, so that the plugin starts again or waits out its
+// backoff.
+func (i *Instance) answers(ctx context.Context) (bool, error) {
+	select {
+	case <-i.proc.Done():
+	case <-i.conn.Done():
+		// A call would end with an outcome that nobody knows, though the plugin
+		// never got it. The program exits with its connection, or is made to.
+		select {
+		case <-i.proc.Done():
+		case <-ctx.Done():
+			return false, ctx.Err()
+		case <-time.After(stderrDrain):
+			i.Kill("plugin closed its connection")
+		}
+	default:
+		return true, nil
+	}
+	select {
+	case <-i.gone:
+		return false, nil
+	case <-ctx.Done():
+		return false, ctx.Err()
+	}
+}
+
 func (m *Manager) get(ctx context.Context, key instanceKey) (*Instance, error) {
 	name := key.name
 	for {
@@ -300,17 +328,10 @@ func (m *Manager) get(ctx context.Context, key instanceKey) (*Instance, error) {
 		}
 		if i := m.live[key]; i != nil {
 			m.mu.Unlock()
-			select {
-			case <-i.proc.Done():
-			default:
+			if answers, err := i.answers(ctx); err != nil {
+				return nil, err
+			} else if answers {
 				return i, nil
-			}
-			// The program has exited: once watch has recorded why, the
-			// plugin starts again or waits out its backoff.
-			select {
-			case <-i.gone:
-			case <-ctx.Done():
-				return nil, ctx.Err()
 			}
 			m.forget(i)
 			continue
@@ -420,6 +441,7 @@ func (m *Manager) start(ctx context.Context, key instanceKey) (*Instance, error)
 	go m.watch(context.WithoutCancel(ctx), i)
 
 	if err := m.handshake(ctx, i); err != nil {
+		err = i.ended(ctx, err)
 		i.Kill(err.Error())
 		<-i.gone
 		if why := proc.dropFailed(); why != "" {
@@ -437,6 +459,32 @@ func (m *Manager) start(ctx context.Context, key instanceKey) (*Instance, error)
 		m.opts.Logger.WarnContext(ctx, "write plugin status", "plugin", name, "error", err)
 	}
 	return i, nil
+}
+
+// ended adds to err, with which the handshake failed, how the program ended and
+// what it last wrote to its standard error, if it ended by itself.
+func (i *Instance) ended(ctx context.Context, err error) error {
+	select {
+	case <-i.proc.Done():
+	case <-ctx.Done():
+		return err
+	case <-time.After(stderrDrain):
+		return err
+	}
+	how := "exit status 0"
+	if e := i.proc.Err(); e != nil {
+		how = e.Error()
+	}
+	select {
+	case <-i.stderrDone:
+	case <-time.After(stderrDrain):
+	}
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if i.lastWords == "" {
+		return fmt.Errorf("%w: the program ended with %s", err, how)
+	}
+	return fmt.Errorf("%w: the program ended with %s, and last wrote %.500q", err, how, i.lastWords)
 }
 
 // handshake sends initialize and initialized and checks the answer.
@@ -509,6 +557,11 @@ func (m *Manager) logStderr(i *Instance) {
 	sc.Buffer(make([]byte, 4096), 64<<10)
 	for sc.Scan() {
 		m.opts.Logger.InfoContext(context.Background(), "plugin stderr", "plugin", i.spec.Name, "pid", i.proc.PID, "line", sc.Text())
+		if line := strings.TrimSpace(sc.Text()); line != "" {
+			i.mu.Lock()
+			i.lastWords = line
+			i.mu.Unlock()
+		}
 	}
 	// A line too long to log still must not stop the program, which would
 	// block once the pipe is full.
