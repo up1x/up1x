@@ -22,7 +22,7 @@ each = for m in $(MODULES); do (cd $$m && $(1)) || exit 1; done
 # for each of the SYSTEMS.
 read = for os in $(SYSTEMS); do $(call each,go run -exec "env GOOS=$$os" $(1)); done
 
-.PHONY: check tidy lint vet test test-sudo test-root test-ssh test-systemd vulncheck fmt
+.PHONY: check tidy lint vet test test-cmd test-kernel test-modules test-sudo test-root test-ssh test-systemd vulncheck fmt
 
 # check is the gate for every change: tidy modules, lint (including
 # formatting), vet, race-enabled tests, and known vulnerabilities.
@@ -38,6 +38,19 @@ vet:
 	@$(call each,go vet ./...)
 
 test:
+	@$(call each,go test -race ./...)
+
+# test-cmd, test-kernel and test-modules are the parts of test, which CI runs
+# side by side. test-kernel is every package of the main module that test-cmd
+# leaves out.
+test-cmd:
+	go test -race ./cmd/...
+
+test-kernel:
+	@all=$$(go list ./...) && cmd=$$(go list ./cmd/...) && go test -race $$(echo "$$all" | grep -vxF "$$cmd")
+
+test-modules: MODULES := $(filter-out .,$(MODULES))
+test-modules:
 	@$(call each,go test -race ./...)
 
 # test-sudo runs the tests that need the real sudo, in a container.

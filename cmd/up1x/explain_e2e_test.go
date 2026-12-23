@@ -16,6 +16,7 @@ import (
 )
 
 func TestAPIResourcesListsTheKernelKindsAndThoseOfAPackage(t *testing.T) {
+	t.Parallel()
 	w := started(t)
 	out := w.must("api-resources").stdout
 	for _, want := range []string{
@@ -36,6 +37,7 @@ func TestAPIResourcesListsTheKernelKindsAndThoseOfAPackage(t *testing.T) {
 }
 
 func TestExplainShowsAFieldAndAKind(t *testing.T) {
+	t.Parallel()
 	w := started(t)
 	for arg, wants := range map[string][]string{
 		"command.spec.host":               {"KIND:        Command", "FIELD: spec.host <string>", "The Host to run on.", "x-up1x-privilege-scope: true", `default: "host/local"`},
@@ -80,6 +82,7 @@ var checks = map[string]string{
 }
 
 func TestExplainAKindWhoseNamesAndSchemaAreUnusual(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t)
 	for name, content := range checks {
 		w.write(name, content)
@@ -125,6 +128,7 @@ func tree(t *testing.T, dir string) map[string]string {
 }
 
 func TestSchemaSyncWritesASchemaThatAGeneralValidatorReads(t *testing.T) {
+	t.Parallel()
 	w := started(t)
 	// A link that something left there is replaced, never followed.
 	outside := filepath.Join(w.repo, "outside.json")

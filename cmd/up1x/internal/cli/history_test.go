@@ -8,13 +8,12 @@ import (
 	"github.com/up1x/up1x/kernel/apply"
 	"github.com/up1x/up1x/kernel/daemon"
 	"github.com/up1x/up1x/kernel/object"
-	"github.com/up1x/up1x/kernel/storeloc"
 )
 
 // save stores the Machine name with size through the API, as the web does.
 func (w *ws) save(name string, size int64) {
 	w.t.Helper()
-	loc, err := storeloc.Find(w.dir)
+	loc, err := w.location()
 	if err != nil {
 		w.t.Fatal(err)
 	}
@@ -33,6 +32,7 @@ func (w *ws) save(name string, size int64) {
 }
 
 func TestHistoryAndRevertOfAnObjectOfTheFiles(t *testing.T) {
+	t.Parallel()
 	w := applied(t)
 	w.write("up1x.yaml", strings.Replace(files()["up1x.yaml"], "size: 1", "size: 2", 1), 0o600)
 	if r := w.up1x(opts{env: []string{"CLAUDECODE=1"}}, "apply"); r.code != 0 {
@@ -58,6 +58,7 @@ func TestHistoryAndRevertOfAnObjectOfTheFiles(t *testing.T) {
 }
 
 func TestRevertWaitsForItsConverge(t *testing.T) {
+	t.Parallel()
 	w := applied(t)
 	w.save("m2", 1)
 	w.save("m2", 2)

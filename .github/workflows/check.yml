@@ -1,32 +1,28 @@
 name: check
 
 on:
+  # A branch is checked before it is merged, with or without a pull request.
   push:
-    branches: [main]
+    branches: ["**"]
   pull_request:
 
 permissions:
   contents: read
 
+# A new push to a branch makes the run of the one before pointless. Every
+# commit pushed to main keeps its result.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Each module must build on its own, so a missing require fails here.
+  GOWORK: "off"
+
 jobs:
-  check:
-    # The kernel reads the user at the other end of its socket and locks
-    # its store in ways that differ between Linux and macOS.
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
-    env:
-      # Each module must build on its own, so a missing require fails here.
-      GOWORK: "off"
-      # The runners of Linux have Docker, so its tests must not be skipped
-      # there.
-      UP1X_TEST_DOCKER: ${{ matrix.os == 'ubuntu-latest' && '1' || '' }}
-      # The runners of macOS have a session of the user, so the tests of
-      # launchd must not be skipped there; those of systemd run in a
-      # container, below.
-      UP1X_TEST_SERVICES: ${{ matrix.os == 'macos-latest' && '1' || '' }}
+  # The jobs lint and test together do what make check does.
+  lint:
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -37,13 +33,69 @@ jobs:
           # govulncheck judges the standard library by the running Go
           # version, so always use the newest patch release.
           check-latest: true
+          # The versions of the tools are in the Makefile.
           cache-dependency-path: |
             **/go.mod
             **/go.sum
             Makefile
-      # Linux checks the code of both systems, so macOS, whose runners are
-      # scarce, only does what needs it.
-      - run: make ${{ matrix.os == 'macos-latest' && 'vet test' || 'check' }}
+      - run: make tidy lint vet vulncheck
+
+  test:
+    # Each part has a runner of its own, as the tests keep every core of one
+    # busy.
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [cmd, kernel, modules]
+    runs-on: ubuntu-latest
+    env:
+      # The runners of Linux have Docker, so its tests must not be skipped
+      # there.
+      UP1X_TEST_DOCKER: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        id: go
+        with:
+          go-version-file: go.mod
+          check-latest: true
+          # The parts would share its cache, which then holds only what the
+          # first to end has built.
+          cache: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: test-${{ matrix.part }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('**/go.mod', '**/go.sum') }}
+      - run: make test-${{ matrix.part }}
+
+  macos:
+    # The kernel reads the user at the other end of its socket and locks
+    # its store in ways that differ between Linux and macOS. The job lint
+    # checks the code of both systems, so macOS, whose runners are scarce,
+    # only does what needs it, and not for every branch.
+    if: github.ref == 'refs/heads/main' || github.event_name == 'pull_request'
+    runs-on: macos-latest
+    env:
+      # The runners of macOS have a session of the user, so the tests of
+      # launchd must not be skipped there; those of systemd run in a
+      # container, below.
+      UP1X_TEST_SERVICES: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: true
+          cache-dependency-path: |
+            **/go.mod
+            **/go.sum
+      - run: make vet test
 
   sudo:
     # The way to root is tested with the real sudo, in a container.

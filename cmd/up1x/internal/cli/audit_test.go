@@ -55,6 +55,7 @@ func auditedWS(t *testing.T) *ws {
 }
 
 func TestAuditExportHoldsWhatRunsDidWithoutTheValuesOfSecrets(t *testing.T) {
+	t.Parallel()
 	w := auditedWS(t)
 	const plain = "audited-secret-value"
 	if r := w.up1x(opts{stdin: plain}, "secret", "set", "plain"); r.code != 0 {
@@ -121,6 +122,7 @@ func TestAuditExportHoldsWhatRunsDidWithoutTheValuesOfSecrets(t *testing.T) {
 }
 
 func TestAuditExportOfManyPagesIsWhole(t *testing.T) {
+	t.Parallel()
 	w := applied(t)
 	w.stopKernel()
 	s, _ := w.openStore()
@@ -154,7 +156,9 @@ type fullDisk struct{}
 func (fullDisk) Write([]byte) (int, error) { return 0, errors.New("no space left on device") }
 
 func TestAuditExportFailsWhenItCannotWrite(t *testing.T) {
-	w := applied(t)
+	w := newWSInProcess(t)
+	w.must("trust")
+	w.must("apply")
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -170,6 +174,7 @@ func TestAuditExportFailsWhenItCannotWrite(t *testing.T) {
 }
 
 func TestAuditExportUsage(t *testing.T) {
+	t.Parallel()
 	w := newWS(t)
 	for _, args := range [][]string{
 		{"audit"},

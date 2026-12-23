@@ -344,8 +344,7 @@ func (c *Conn) Call(ctx context.Context, method string, params, result any) erro
 		forget()
 		return err
 	}
-	select {
-	case resp := <-ch:
+	received := func(resp *message) error {
 		if resp.Error != nil {
 			return resp.Error
 		}
@@ -356,7 +355,18 @@ func (c *Conn) Call(ctx context.Context, method string, params, result any) erro
 			return fmt.Errorf("%s result: %w", method, err)
 		}
 		return nil
+	}
+	select {
+	case resp := <-ch:
+		return received(resp)
 	case <-c.done:
+		// The other end may close right after it answered, as a kernel that
+		// is asked to stop does.
+		select {
+		case resp := <-ch:
+			return received(resp)
+		default:
+		}
 		forget()
 		return ErrClosed
 	case <-ctx.Done():

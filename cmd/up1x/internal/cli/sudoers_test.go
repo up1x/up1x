@@ -24,6 +24,7 @@ func (w *ws) sudo(script string) {
 }
 
 func TestDoctorWarnsOfSudoWithoutAPasswordForEverything(t *testing.T) {
+	t.Parallel()
 	if os.Getuid() == 0 {
 		t.Skip("root needs no sudo")
 	}
@@ -68,6 +69,7 @@ func rootActions(t *testing.T, answers map[string]any) *ws {
 }
 
 func TestDoctorSuggestsRulesOfSudoers(t *testing.T) {
+	t.Parallel()
 	if os.Getuid() == 0 {
 		t.Skip("root needs no rules")
 	}
@@ -123,7 +125,7 @@ func TestDoctorSuggestsRulesOfSudoers(t *testing.T) {
 		t.Errorf("doctor --sudoers suggests SETENV:\n%s", r.stdout)
 	}
 	// host/local in sudo.nopasswd stands for local too, as for the kernel.
-	cfg := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "up1x")
+	cfg := filepath.Join(w.home(), "cfg", "up1x")
 	if err := os.MkdirAll(cfg, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -150,6 +152,7 @@ func TestDoctorSuggestsRulesOfSudoers(t *testing.T) {
 }
 
 func TestDoctorSaysWhenNoActionNeedsRoot(t *testing.T) {
+	t.Parallel()
 	if os.Getuid() == 0 {
 		t.Skip("root needs no rules")
 	}

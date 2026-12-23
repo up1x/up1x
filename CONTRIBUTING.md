@@ -12,8 +12,8 @@ unless you explicitly state otherwise.
 Run `make check` before you send a change. It verifies that modules are
 tidy, then runs golangci-lint (which also checks formatting), `go vet`, the
 tests with the race detector, and govulncheck. golangci-lint and govulncheck
-read the code for both Linux and macOS. CI runs the same target on Linux, and
-only `go vet` and the tests on macOS.
+read the code for both Linux and macOS. CI does the same on Linux for every
+branch, and runs `go vet` and the tests on macOS for `main` and pull requests.
 `make fmt` rewrites files with the configured formatters.
 
 ## Commits and pull requests

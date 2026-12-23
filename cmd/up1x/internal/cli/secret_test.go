@@ -8,7 +8,6 @@ import (
 
 	"github.com/up1x/up1x/cmd/up1x/internal/cli"
 	"github.com/up1x/up1x/kernel/secret"
-	"github.com/up1x/up1x/kernel/storeloc"
 )
 
 // secrets is the workspace with a Secret without keys, plain, and one
@@ -27,7 +26,7 @@ func secrets(t *testing.T) *ws {
 // keyFile returns the path of the key file of the store of w.
 func (w *ws) keyFile() string {
 	w.t.Helper()
-	loc, err := storeloc.Find(w.dir)
+	loc, err := w.location()
 	if err != nil {
 		w.t.Fatal(err)
 	}
@@ -35,6 +34,7 @@ func (w *ws) keyFile() string {
 }
 
 func TestSecretSetReadsStandardInputWithoutItsLineEnd(t *testing.T) {
+	t.Parallel()
 	w := secrets(t)
 	const plain = "stdin-secret-value"
 	r := w.up1x(opts{stdin: plain + "\n"}, "secret", "set", "plain")
@@ -49,6 +49,7 @@ func TestSecretSetReadsStandardInputWithoutItsLineEnd(t *testing.T) {
 }
 
 func TestSecretSetNeedsADeclaredKey(t *testing.T) {
+	t.Parallel()
 	w := secrets(t)
 	r := w.up1x(opts{stdin: "v"}, "secret", "set", "api")
 	if r.code != cli.ExitUsage || !strings.Contains(r.stderr, "token") {
@@ -64,6 +65,7 @@ func TestSecretSetNeedsADeclaredKey(t *testing.T) {
 }
 
 func TestSecretSetPromptsWithoutEchoOnATerminal(t *testing.T) {
+	t.Parallel()
 	w := secrets(t)
 	typed := "typed-at-the-prompt"
 	r := w.up1x(opts{hidden: &typed}, "secret", "set", "plain")
@@ -84,6 +86,7 @@ func TestSecretSetPromptsWithoutEchoOnATerminal(t *testing.T) {
 }
 
 func TestAnAgentSetsASecretOnStandardInput(t *testing.T) {
+	t.Parallel()
 	w := secrets(t)
 	r := w.up1x(opts{stdin: "agent-value", env: []string{"CLAUDECODE=1"}}, "secret", "set", "plain")
 	if r.code != cli.ExitSucceeded {
@@ -92,6 +95,7 @@ func TestAnAgentSetsASecretOnStandardInput(t *testing.T) {
 }
 
 func TestSecretSetTakesNoValueAsAnArgument(t *testing.T) {
+	t.Parallel()
 	w := secrets(t)
 	if r := w.up1x(opts{stdin: "v"}, "secret", "set", "plain", "the-value"); r.code != cli.ExitUsage {
 		t.Errorf("secret set with a value argument = %d, want a usage error", r.code)
@@ -102,6 +106,7 @@ func TestSecretSetTakesNoValueAsAnArgument(t *testing.T) {
 }
 
 func TestDoctorWarnsOfAKeyFile(t *testing.T) {
+	t.Parallel()
 	w := secrets(t)
 	// The Secrets have no value yet, which doctor warns of too.
 	if r := w.up1x(opts{}, "doctor"); strings.Contains(r.stdout, "key of the store") {
@@ -137,6 +142,7 @@ func TestDoctorWarnsOfAKeyFile(t *testing.T) {
 }
 
 func TestDoctorWarnsOfShortSecretValuesWithoutShowingThem(t *testing.T) {
+	t.Parallel()
 	w := secrets(t)
 	set := func(stdin string, args ...string) {
 		t.Helper()
@@ -161,6 +167,7 @@ func TestDoctorWarnsOfShortSecretValuesWithoutShowingThem(t *testing.T) {
 }
 
 func TestALostKeyFailsSecretSetAndNoNewKeyIsMade(t *testing.T) {
+	t.Parallel()
 	w := secrets(t)
 	if r := w.up1x(opts{stdin: "v"}, "secret", "set", "plain"); r.code != cli.ExitSucceeded {
 		t.Fatalf("secret set = %d %q", r.code, r.stderr)

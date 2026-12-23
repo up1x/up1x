@@ -15,6 +15,7 @@ import (
 )
 
 func TestExpandWritesTheFilesInFullAndAppliesToTheSame(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t)
 	w.write("up1x.yaml", strings.Replace(w.entry(), "    argv: [echo, hello from up1x]\n",
 		"    argv: [echo, \"on\", \"0x1F\", \"${project.name}\"]\n    env: { \"on\": \"yes\" }\n    metadata: { labels: { team: web } }\n", 1))
@@ -68,6 +69,7 @@ func TestExpandWritesTheFilesInFullAndAppliesToTheSame(t *testing.T) {
 }
 
 func TestGetRenderedShowsTheEffectiveSpec(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t)
 	w.write("up1x.yaml", strings.Replace(w.entry(), "hello from up1x]", "\"I am ${project.name} \\e[31m\"]\n    timeout: 90s", 1))
 	w.must("trust")
@@ -93,6 +95,7 @@ func TestGetRenderedShowsTheEffectiveSpec(t *testing.T) {
 }
 
 func TestCheckTellsWhatToLookAtAndFailsOnAnError(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t)
 	w.must("trust")
 	w.must("apply")
@@ -205,6 +208,7 @@ func (x *watcher) interrupt() {
 }
 
 func TestGetWatchFollowsAChangeFromAnotherTerminal(t *testing.T) {
+	t.Parallel()
 	w := started(t)
 	entry := w.entry()
 	all, named := w.watch("commands"), w.watch("command/hello")
@@ -233,19 +237,28 @@ func TestGetWatchFollowsAChangeFromAnotherTerminal(t *testing.T) {
 }
 
 func TestGetWatchPrintsEventsUntilTheKernelStops(t *testing.T) {
+	t.Parallel()
 	w := started(t)
 	entry := w.entry()
 	asJSON, asYAML := w.watch("command/hello", "-o", "json"), w.watch("command/hello", "-o", "yaml")
 	// They print nothing before a change, so changes are made until both have
-	// printed, and then one more.
-	for i, more := 1, true; more; i++ {
-		more = len(asJSON.lines) == 0 || len(asYAML.lines) == 0
+	// printed, and then one more, which both print before the kernel stops.
+	change := func(i int) {
+		w.write("up1x.yaml", strings.Replace(entry, "hello from up1x", "hello "+strings.Repeat("x", i), 1))
+		w.must("apply")
+	}
+	i := 1
+	for ; len(asJSON.lines) == 0 || len(asYAML.lines) == 0; i++ {
 		if i > 30 {
 			t.Fatal("get -w -o printed none of 30 changes")
 		}
-		w.write("up1x.yaml", strings.Replace(entry, "hello from up1x", "hello "+strings.Repeat("x", i), 1))
-		w.must("apply")
+		change(i)
 		time.Sleep(200 * time.Millisecond)
+	}
+	nJSON, nYAML := len(asJSON.lines), len(asYAML.lines)
+	change(i)
+	if !eventually(func() bool { return len(asJSON.lines) > nJSON && len(asYAML.lines) > nYAML }) {
+		t.Fatal("get -w -o did not print the last change")
 	}
 	w.stopKernel()
 	lines, code := asJSON.end()

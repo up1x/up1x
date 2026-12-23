@@ -12,6 +12,7 @@ import (
 )
 
 func TestAnAgentRunsAndAppliesOverStdio(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t)
 	u, err := user.Current()
 	if err != nil {

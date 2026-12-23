@@ -30,7 +30,7 @@ func (w *ws) forget() {
 // openStore opens the store of w, whose kernel does not run.
 func (w *ws) openStore() (*store.Store, *storeloc.Location) {
 	w.t.Helper()
-	loc, err := storeloc.Find(w.dir)
+	loc, err := w.location()
 	if err != nil {
 		w.t.Fatal(err)
 	}
@@ -69,6 +69,7 @@ func lines(t *testing.T, path string) int {
 }
 
 func TestARestoreNeverSendsAgainWhatTheStoreBackedUpSent(t *testing.T) {
+	t.Parallel()
 	w := applied(t)
 	sent := filepath.Join(t.TempDir(), "sent")
 	r := w.up1x(opts{}, "run", "machine/m1", "risky", "--with", "do=flaky", "--with", "file="+sent, "--with", "succeedAt=1")
@@ -101,7 +102,7 @@ func TestARestoreNeverSendsAgainWhatTheStoreBackedUpSent(t *testing.T) {
 // runningRun waits for a Run of action to be Running and returns its name.
 func (w *ws) runningRun(action string) string {
 	w.t.Helper()
-	for range 600 {
+	for deadline := time.Now().Add(time.Minute); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
 		var list struct {
 			Items []struct {
 				Metadata struct {
@@ -123,13 +124,13 @@ func (w *ws) runningRun(action string) string {
 				return r.Metadata.Name
 			}
 		}
-		time.Sleep(50 * time.Millisecond)
 	}
 	w.t.Fatalf("no Run of %s is Running", action)
 	return ""
 }
 
 func TestARunningRunIsUnknownAfterARestoreAndAwaitsAnAnswer(t *testing.T) {
+	t.Parallel()
 	w := applied(t)
 	release := filepath.Join(t.TempDir(), "release")
 	done := make(chan result, 1)
@@ -160,6 +161,7 @@ func TestARunningRunIsUnknownAfterARestoreAndAwaitsAnAnswer(t *testing.T) {
 }
 
 func TestARestoreThatMovesTheStoreNeedsAConfirmation(t *testing.T) {
+	t.Parallel()
 	w := applied(t)
 	origin, _ := w.openStoreAfterStop()
 	backup := filepath.Join(t.TempDir(), "store.backup")
@@ -173,7 +175,7 @@ func TestARestoreThatMovesTheStoreNeedsAConfirmation(t *testing.T) {
 	if r.code != cli.ExitFailed {
 		t.Fatalf("restore declined = %d %q, want 1", r.code, r.stderr)
 	}
-	loc, err := storeloc.Find(w.dir)
+	loc, err := w.location()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -225,6 +227,7 @@ func pageAndSecret(t *testing.T) *ws {
 }
 
 func TestABackupKeepsTheFilesAndTheSecretValueNeedsTheKey(t *testing.T) {
+	t.Parallel()
 	w := pageAndSecret(t)
 	w.must("get", "secrets")
 	if r := w.up1x(opts{}, "doctor"); !strings.Contains(r.stdout, "is in no backup") {
@@ -286,7 +289,7 @@ func TestABackupKeepsTheFilesAndTheSecretValueNeedsTheKey(t *testing.T) {
 	if r.code != cli.ExitFailed || !strings.Contains(r.stderr, "passphrase") {
 		t.Fatalf("restore with a wrong passphrase = %d %q, want 1", r.code, r.stderr)
 	}
-	loc, err := storeloc.Find(w.dir)
+	loc, err := w.location()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -300,6 +303,7 @@ func TestABackupKeepsTheFilesAndTheSecretValueNeedsTheKey(t *testing.T) {
 }
 
 func TestAnAgentCannotBackUpTheStore(t *testing.T) {
+	t.Parallel()
 	w := applied(t)
 	for _, withKey := range []bool{false, true} {
 		backup := filepath.Join(t.TempDir(), "store.backup")
@@ -318,6 +322,7 @@ func TestAnAgentCannotBackUpTheStore(t *testing.T) {
 }
 
 func TestDoctorWarnsOfSecretsWithoutValueAndAKeyInNoBackup(t *testing.T) {
+	t.Parallel()
 	w := secrets(t)
 	r := w.up1x(opts{}, "doctor")
 	if !strings.Contains(r.stdout, "have no value") || !strings.Contains(r.stdout, "api/token, plain/value") {
@@ -342,11 +347,16 @@ func TestDoctorWarnsOfSecretsWithoutValueAndAKeyInNoBackup(t *testing.T) {
 }
 
 func TestARestoreRefusesAFolderWithWhatAStoreLeft(t *testing.T) {
+	t.Parallel()
 	w := applied(t)
 	backup := filepath.Join(t.TempDir(), "store.backup")
 	w.must("store", "backup", backup)
 	w.forget()
-	loc, err := storeloc.Find(w.dir)
+	// A restore that nobody confirms makes the folder of the store.
+	if r := w.up1x(opts{}, "store", "restore", backup); r.code != cli.ExitUsage || !strings.Contains(r.stderr, "--fork") {
+		t.Fatalf("restore without a terminal = %d %q, want 2", r.code, r.stderr)
+	}
+	loc, err := w.location()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -367,6 +377,7 @@ func TestARestoreRefusesAFolderWithWhatAStoreLeft(t *testing.T) {
 }
 
 func TestABackupWithTheKeyToAFileThatExistsMakesNoKey(t *testing.T) {
+	t.Parallel()
 	w := applied(t)
 	backup := filepath.Join(t.TempDir(), "store.backup")
 	if err := os.WriteFile(backup, nil, 0o600); err != nil {
@@ -376,7 +387,7 @@ func TestABackupWithTheKeyToAFileThatExistsMakesNoKey(t *testing.T) {
 	if r.code == 0 || !strings.Contains(r.stderr, "exists already") {
 		t.Fatalf("store backup --with-key to a file that exists = %d %q", r.code, r.stderr)
 	}
-	loc, err := storeloc.Find(w.dir)
+	loc, err := w.location()
 	if err != nil {
 		t.Fatal(err)
 	}

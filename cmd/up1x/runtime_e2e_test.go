@@ -69,6 +69,7 @@ func before(t *testing.T, a, b map[string]any) bool {
 }
 
 func TestAServiceInDockerWithANetworkAndAVolume(t *testing.T) {
+	t.Parallel()
 	needDocker(t)
 	sfx := fmt.Sprintf("%d", time.Now().UnixNano()%1_000_000_000)
 	net, data, old, web := "net-"+sfx, "data-"+sfx, "old-"+sfx, "web-"+sfx

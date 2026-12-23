@@ -8,6 +8,7 @@ import (
 )
 
 func TestAnUpgradedPluginTakesOverWhatTheOldOneRan(t *testing.T) {
+	t.Parallel()
 	w, _ := serviceWorld(t, "web", "    backend: process\n")
 	w.must("trust")
 	w.must("apply")

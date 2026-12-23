@@ -284,14 +284,19 @@ func (w *world) runs() int {
 	return len(list.Items)
 }
 
+// location returns where the store of the workspace is, once a command has
+// made it: a store made here would go to the state folder of the user who
+// runs the tests, as this process does not have the environment of w.
+func (w *world) location() (*storeloc.Location, error) {
+	if _, err := os.Stat(filepath.Join(w.ws, storeloc.MetaFolder, storeloc.StorePathFile)); err != nil {
+		return nil, err
+	}
+	return storeloc.Find(w.ws)
+}
+
 // stopKernel stops the kernel of the workspace, if one runs.
 func (w *world) stopKernel() {
-	for _, kv := range w.env {
-		if k, v, _ := strings.Cut(kv, "="); strings.HasPrefix(k, "XDG_") || k == "HOME" {
-			_ = os.Setenv(k, v) //nolint:usetesting // read by storeloc, after the test
-		}
-	}
-	loc, err := storeloc.Find(w.ws)
+	loc, err := w.location()
 	if err != nil {
 		return
 	}
@@ -304,7 +309,11 @@ func (w *world) stopKernel() {
 	_ = c.Call(ctx, daemon.MethodShutdown, nil, nil)
 	_ = c.Close()
 	for {
-		if _, ok, _ := daemon.ReadInfo(loc.Dir); !ok || ctx.Err() != nil {
+		if _, ok, _ := daemon.ReadInfo(loc.Dir); !ok {
+			return
+		}
+		if ctx.Err() != nil {
+			w.t.Error("the kernel does not stop")
 			return
 		}
 		time.Sleep(20 * time.Millisecond)
@@ -321,6 +330,7 @@ func started(t *testing.T) *world {
 }
 
 func TestTheFoundation(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t)
 
 	// 1. Without a terminal, an untrusted workspace is not applied.
@@ -385,6 +395,7 @@ func runName(t *testing.T, out string) string {
 }
 
 func TestInputsReachTheCommandWithTheirDefaults(t *testing.T) {
+	t.Parallel()
 	w := started(t)
 	w.write("up1x.yaml", strings.Replace(w.entry(), "    argv: [echo, hello from up1x]\n",
 		"    argv: [sh, -c, 'echo \"hello $UP1X_INPUT_WHO from $UP1X_INPUT_PLACE\"']\n"+
@@ -405,6 +416,7 @@ func TestInputsReachTheCommandWithTheirDefaults(t *testing.T) {
 }
 
 func TestARunWithoutAllowAwaitsApproval(t *testing.T) {
+	t.Parallel()
 	w := started(t)
 	r := w.up1x(nil, "run", "host/local", "--", "true")
 	if r.code != 4 || !strings.Contains(r.stdout, "up1x approve") {
@@ -417,6 +429,7 @@ func TestARunWithoutAllowAwaitsApproval(t *testing.T) {
 }
 
 func TestChangingTheEnvOfACommandMakesItsWaitingRunStale(t *testing.T) {
+	t.Parallel()
 	w := started(t)
 	entry := w.entry()
 	command := func(value string) string {
@@ -446,6 +459,7 @@ func TestChangingTheEnvOfACommandMakesItsWaitingRunStale(t *testing.T) {
 }
 
 func TestAnOfficialSourceNeedsDevelopmentMode(t *testing.T) {
+	t.Parallel()
 	w := started(t)
 	w.config("")
 	r := w.up1x(nil, "apply", "--locked")
@@ -464,6 +478,7 @@ var notes = map[string]string{
 }
 
 func TestTrust(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t)
 	agent := []string{"UP1X_AGENT=1"}
 	trustFile := filepath.Join(filepath.Dir(w.cfg), "trust.yaml")
@@ -498,6 +513,7 @@ func TestTrust(t *testing.T) {
 }
 
 func TestADataObjectMakesNoRun(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t)
 	for name, content := range notes {
 		w.write(name, content)
@@ -518,6 +534,7 @@ func TestADataObjectMakesNoRun(t *testing.T) {
 }
 
 func TestLayers(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t)
 	w.write("up1x.prod.yaml", "apiVersion: up1x.dev/v1alpha1\nkind: Overlay\nmetadata: { name: prod }\n"+
 		"spec:\n  target: { kind: Command, name: hello }\n  patch: { spec: { argv: [echo, hello from prod] } }\n")
@@ -543,6 +560,7 @@ func TestLayers(t *testing.T) {
 }
 
 func TestPruningAReferredHostIsAConflict(t *testing.T) {
+	t.Parallel()
 	w := started(t)
 	w.write("up1x.yaml", strings.Replace(w.entry(), "project: { name: hello }", "project: { name: hello, profile: serve }", 1))
 	r := w.up1x(nil, "apply")
@@ -552,6 +570,7 @@ func TestPruningAReferredHostIsAConflict(t *testing.T) {
 }
 
 func TestASecretValueIsSetButNeverShown(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t)
 	w.write("up1x.yaml", w.entry()+"---\napiVersion: up1x.dev/v1alpha1\nkind: Secret\nmetadata: { name: x }\nspec: {}\n")
 	w.must("trust")
@@ -600,6 +619,7 @@ func firstChangeable(t *testing.T, dir string) string {
 }
 
 func TestDoctorSuggestsRulesForCommandsWithFixedArguments(t *testing.T) {
+	t.Parallel()
 	if os.Getuid() == 0 {
 		t.Skip("root needs no rules")
 	}
@@ -719,7 +739,7 @@ func (w *world) inputs(run string) []input {
 // answer answers the Input named in, as the CLI does after its hidden prompt.
 func (w *world) answer(in, value string) {
 	w.t.Helper()
-	loc, err := storeloc.Find(w.ws)
+	loc, err := w.location()
 	if err != nil {
 		w.t.Fatal(err)
 	}
@@ -739,6 +759,7 @@ func (w *world) answer(in, value string) {
 }
 
 func TestAMissingToolIsWarnedOfByTrustAndDoctor(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t)
 	pkg := filepath.Join(w.repo, "plugins", "exec", "up1x-package.yaml")
 	data, err := os.ReadFile(pkg)

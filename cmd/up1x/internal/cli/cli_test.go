@@ -30,6 +30,17 @@ import (
 // testPlugin is the program of the test plugin, built once.
 var testPlugin string
 
+// The test binary is the up1x program where programEnv is set: on a terminal
+// when it is onTerminal. hiddenEnv is what the user types at its hidden
+// prompts, and hiddenKept what it writes when it left that in memory, not
+// cleared with zeros.
+const (
+	programEnv = "UP1X_TEST_PROGRAM"
+	onTerminal = "terminal"
+	hiddenEnv  = "UP1X_TEST_HIDDEN"
+	hiddenKept = "the line read at the hidden prompt is left in memory"
+)
+
 func TestMain(m *testing.M) {
 	// The test binary is also the up1x program the CLI starts kernels with,
 	// and the wrapper of their plugins.
@@ -44,7 +55,42 @@ func TestMain(m *testing.M) {
 			os.Exit(code)
 		}
 	}
+	if on := os.Getenv(programEnv); on != "" {
+		os.Exit(runProgram(on == onTerminal))
+	}
 	os.Exit(runTests(m))
+}
+
+// runProgram is the main of the up1x program.
+func runProgram(terminal bool) int {
+	self, err := os.Executable()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	env := &cli.Env{
+		Args: os.Args[1:], Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr, Environ: os.Environ(),
+		Version: "1.0.0", Program: self, Terminal: func() bool { return terminal },
+		// A restore never reaches the keyring of the machine that runs the tests.
+		Keyring: secret.NoKeyring{},
+	}
+	if terminal {
+		// A terminal gives no more than the line that is asked for.
+		env.Stdin = iotest.OneByteReader(os.Stdin)
+	}
+	var read [][]byte
+	if hidden, ok := os.LookupEnv(hiddenEnv); ok {
+		env.StdinTerminal = func() bool { return true }
+		env.ReadHidden = func() ([]byte, error) {
+			read = append(read, []byte(hidden))
+			return read[len(read)-1], nil
+		}
+	}
+	code := cli.Run(context.Background(), env)
+	if slices.ContainsFunc(read, func(b []byte) bool { return len(bytes.Trim(b, "\x00")) > 0 }) {
+		fmt.Fprintln(os.Stderr, hiddenKept)
+	}
+	return code
 }
 
 func runTests(m *testing.M) int {
@@ -97,35 +143,57 @@ func files() map[string]string {
 type ws struct {
 	t   *testing.T
 	dir string
+	// env is the environment of the commands, each a process of its own.
+	// Without it they run in the test process, which has that environment.
+	env []string
 	// onServer has the commands run on the kernel of a server.
 	onServer bool
 }
 
 func newWS(t *testing.T) *ws {
 	t.Helper()
+	w, env := makeWS(t)
+	w.env = append(os.Environ(), env...)
+	return w
+}
+
+// newWSInProcess is newWS with the commands run in the test process, for a
+// test that gives them what another process cannot take. It sets the
+// environment of the test process, so such a test is not parallel.
+func newWSInProcess(t *testing.T) *ws {
+	t.Helper()
+	w, env := makeWS(t)
+	for _, kv := range env {
+		k, v, _ := strings.Cut(kv, "=")
+		t.Setenv(k, v)
+	}
+	return w
+}
+
+// makeWS makes a workspace, and the environment of its commands.
+func makeWS(t *testing.T) (w *ws, env []string) {
+	t.Helper()
 	base, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("HOME", base)
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(base, "cfg"))
-	t.Setenv("XDG_STATE_HOME", filepath.Join(base, "state"))
-	t.Setenv("XDG_CACHE_HOME", filepath.Join(base, "cache"))
 	// The socket path stays short.
 	run, err := os.MkdirTemp("/tmp", "u")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(run) })
-	t.Setenv("XDG_RUNTIME_DIR", run)
-	t.Setenv("UP1X_FILE", "")
-	for _, m := range []string{"UP1X_AGENT", "AI_AGENT", "CLAUDECODE", "GEMINI_CLI", "CURSOR_AGENT", "UP1X_LAYER"} {
-		t.Setenv(m, "")
+	env = []string{
+		"HOME=" + base, "XDG_CONFIG_HOME=" + filepath.Join(base, "cfg"), "XDG_STATE_HOME=" + filepath.Join(base, "state"),
+		"XDG_CACHE_HOME=" + filepath.Join(base, "cache"), "XDG_RUNTIME_DIR=" + run,
+		"PATH=" + filepath.Join(base, "bin") + string(filepath.ListSeparator) + os.Getenv("PATH"),
 	}
-	w := &ws{t: t, dir: filepath.Join(base, "shop")}
+	for _, name := range []string{"UP1X_FILE", "UP1X_AGENT", "AI_AGENT", "CLAUDECODE", "GEMINI_CLI", "CURSOR_AGENT", "UP1X_LAYER"} {
+		env = append(env, name+"=")
+	}
+	w = &ws{t: t, dir: filepath.Join(base, "shop")}
 	// doctor never sees the sudoers of the machine that runs the tests.
 	w.sudo("echo 'sudo: a password is required' >&2; exit 1")
-	t.Setenv("PATH", filepath.Join(base, "bin")+string(filepath.ListSeparator)+os.Getenv("PATH"))
 	for name, content := range files() {
 		w.write(name, content, 0o600)
 	}
@@ -137,7 +205,20 @@ func newWS(t *testing.T) *ws {
 	cfg, _ := json.Marshal(map[string]any{"kinds": []string{"Machine"}, "actions": []string{"apply", "remove", "run", "exec", "risky"}})
 	w.write("pkgs/machines/bin/plugin.json", string(cfg), 0o600)
 	t.Cleanup(w.stopKernel)
-	return w
+	return w, env
+}
+
+// home returns the home folder of the user of w.
+func (w *ws) home() string { return filepath.Dir(w.dir) }
+
+// location returns where the store of w is, once a command has made it: a
+// store made here would go to the state folder of the user who runs the
+// tests.
+func (w *ws) location() (*storeloc.Location, error) {
+	if _, err := os.Stat(filepath.Join(w.dir, storeloc.MetaFolder, storeloc.StorePathFile)); err != nil {
+		return nil, err
+	}
+	return storeloc.Find(w.dir)
 }
 
 func (w *ws) write(name, content string, mode os.FileMode) {
@@ -153,7 +234,7 @@ func (w *ws) write(name, content string, mode os.FileMode) {
 
 // stopKernel stops the kernel the commands started, if any.
 func (w *ws) stopKernel() {
-	loc, err := storeloc.Find(w.dir)
+	loc, err := w.location()
 	if err != nil {
 		return
 	}
@@ -166,7 +247,11 @@ func (w *ws) stopKernel() {
 	_ = c.Call(ctx, daemon.MethodShutdown, nil, nil)
 	_ = c.Close()
 	for {
-		if _, ok, _ := daemon.ReadInfo(loc.Dir); !ok || ctx.Err() != nil {
+		if _, ok, _ := daemon.ReadInfo(loc.Dir); !ok {
+			return
+		}
+		if ctx.Err() != nil {
+			w.t.Error("the kernel does not stop")
 			return
 		}
 		time.Sleep(20 * time.Millisecond)
@@ -188,11 +273,65 @@ type opts struct {
 	// hidden, when set, is what the user types at a hidden prompt on a
 	// terminal.
 	hidden *string
-	// in, when set, is the standard input in place of stdin.
+	// in, when set, is the standard input in place of stdin, of a command
+	// that runs in the test process.
 	in io.Reader
 }
 
 func (w *ws) up1x(o opts, args ...string) result {
+	w.t.Helper()
+	line := append([]string{args[0], "-C", w.dir}, args[1:]...)
+	ctx, cancel := context.WithTimeout(w.t.Context(), time.Minute)
+	defer cancel()
+	if w.env == nil {
+		return w.inProcess(ctx, o, line)
+	}
+	if o.in != nil {
+		w.t.Error("a command that is a process of its own takes no reader")
+	}
+	cmd := w.command(ctx, o, line...)
+	cmd.Stdin = strings.NewReader(o.stdin)
+	var out, errOut bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errOut
+	if err := cmd.Run(); err != nil && (cmd.ProcessState == nil || !cmd.ProcessState.Exited()) {
+		w.t.Errorf("up1x %s: %v", strings.Join(args, " "), err)
+		return result{code: -1, stdout: out.String(), stderr: errOut.String()}
+	}
+	w.sound(errOut.String())
+	return result{code: cmd.ProcessState.ExitCode(), stdout: out.String(), stderr: errOut.String(), hiddenKept: strings.Contains(errOut.String(), hiddenKept)}
+}
+
+// sound fails the test when stderr, of the up1x program, tells of a data race
+// or a panic: its exit code may be the one that the test wants all the same.
+func (w *ws) sound(stderr string) {
+	w.t.Helper()
+	if strings.Contains(stderr, "WARNING: DATA RACE") || strings.Contains(stderr, "[running]:") {
+		w.t.Errorf("up1x is broken:\n%s", stderr)
+	}
+}
+
+// command returns the up1x program with args.
+func (w *ws) command(ctx context.Context, o opts, args ...string) *exec.Cmd {
+	w.t.Helper()
+	self, err := os.Executable()
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	cmd := exec.CommandContext(ctx, self, args...)
+	on := "no " + onTerminal
+	if o.terminal {
+		on = onTerminal
+	}
+	// The race detector would hold up the end of each command by a second.
+	cmd.Env = append(slices.Concat(w.env, o.env), programEnv+"="+on, "GORACE=atexit_sleep_ms=0")
+	if o.hidden != nil {
+		cmd.Env = append(cmd.Env, hiddenEnv+"="+*o.hidden)
+	}
+	return cmd
+}
+
+// inProcess runs up1x with args in the test process.
+func (w *ws) inProcess(ctx context.Context, o opts, args []string) result {
 	w.t.Helper()
 	self, err := os.Executable()
 	if err != nil {
@@ -200,36 +339,18 @@ func (w *ws) up1x(o opts, args ...string) result {
 	}
 	var out, errOut bytes.Buffer
 	env := &cli.Env{
-		Args: append([]string{args[0], "-C", w.dir}, args[1:]...), Stdin: strings.NewReader(o.stdin),
-		Stdout: &out, Stderr: &errOut, Environ: append(os.Environ(), o.env...),
-		Version: "1.0.0", Program: self, Terminal: func() bool { return o.terminal },
-		// A restore never reaches the keyring of the machine that runs the tests.
-		Keyring: secret.NoKeyring{},
+		Args: args, Stdin: strings.NewReader(o.stdin), Stdout: &out, Stderr: &errOut, Environ: append(os.Environ(), o.env...),
+		Version: "1.0.0", Program: self, Terminal: func() bool { return o.terminal }, Keyring: secret.NoKeyring{},
 	}
 	if o.in != nil {
 		env.Stdin = o.in
 	}
-	var read [][]byte
-	if o.hidden != nil {
-		env.StdinTerminal = func() bool { return true }
-		env.ReadHidden = func() ([]byte, error) {
-			read = append(read, []byte(*o.hidden))
-			return read[len(read)-1], nil
-		}
-	}
-	if args[0] == "run" {
-		// -C goes before --, which ends the flags.
-		env.Args = append([]string{"run", "-C", w.dir}, args[1:]...)
-	}
-	ctx, cancel := context.WithTimeout(w.t.Context(), time.Minute)
-	defer cancel()
 	run := cli.Run
 	if w.onServer {
 		run = cli.RunOnServer
 	}
 	code := run(ctx, env)
-	kept := slices.ContainsFunc(read, func(b []byte) bool { return slices.ContainsFunc(b, func(c byte) bool { return c != 0 }) })
-	return result{code: code, stdout: out.String(), stderr: errOut.String(), hiddenKept: kept}
+	return result{code: code, stdout: out.String(), stderr: errOut.String()}
 }
 
 func (w *ws) must(args ...string) result {
@@ -254,6 +375,7 @@ func applied(t *testing.T) *ws {
 }
 
 func TestTrustApplyAndGet(t *testing.T) {
+	t.Parallel()
 	w := applied(t)
 	table := w.must("get", "machines")
 	if !strings.Contains(table.stdout, "NAME") || !strings.Contains(table.stdout, "SIZE") || !strings.Contains(table.stdout, "m1") {
@@ -261,7 +383,7 @@ func TestTrustApplyAndGet(t *testing.T) {
 	}
 	// -o json is what api/get answers, exactly.
 	got := w.must("get", "m/m1", "-o", "json").stdout
-	loc, err := storeloc.Find(w.dir)
+	loc, err := w.location()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -286,6 +408,7 @@ func TestTrustApplyAndGet(t *testing.T) {
 }
 
 func TestRunPassesTheArgumentsAfterTheDashes(t *testing.T) {
+	t.Parallel()
 	w := applied(t)
 	w.must("run", "machine/m1", "exec", "--", "df", "-h")
 	// The default action runs without one named.
@@ -297,6 +420,7 @@ func TestRunPassesTheArgumentsAfterTheDashes(t *testing.T) {
 }
 
 func TestARunAwaitingApprovalWithoutATerminal(t *testing.T) {
+	t.Parallel()
 	w := applied(t)
 	r := w.up1x(opts{}, "run", "machine/m1", "risky")
 	if r.code != cli.ExitAwaiting || !strings.Contains(r.stdout, "up1x approve") {
@@ -311,6 +435,7 @@ func TestARunAwaitingApprovalWithoutATerminal(t *testing.T) {
 }
 
 func TestCancelEndsARunThatAwaitsAnApproval(t *testing.T) {
+	t.Parallel()
 	w := applied(t)
 	name := w.awaited(w.up1x(opts{}, "run", "machine/m1", "risky"))
 	if phase, _ := w.runPhase(name); phase != "AwaitingInput" {
@@ -326,6 +451,7 @@ func TestCancelEndsARunThatAwaitsAnApproval(t *testing.T) {
 }
 
 func TestCancelOfARunBeingInvokedSaysItIsRequested(t *testing.T) {
+	t.Parallel()
 	w := applied(t)
 	gate := filepath.Join(t.TempDir(), "gate")
 	done := make(chan result, 1)
@@ -354,6 +480,7 @@ func TestCancelOfARunBeingInvokedSaysItIsRequested(t *testing.T) {
 }
 
 func TestAnAgentIsNeverAskedOnATerminal(t *testing.T) {
+	t.Parallel()
 	w := applied(t)
 	r := w.up1x(opts{terminal: true, stdin: "y\n", env: []string{"CLAUDECODE=1"}}, "run", "machine/m1", "risky")
 	if r.code != cli.ExitAwaiting || strings.Contains(r.stdout, "[y/N]") {
@@ -379,6 +506,7 @@ func (w *ws) awaited(r result) string {
 }
 
 func TestAnApprovalShowsWhatItIsAboutOnce(t *testing.T) {
+	t.Parallel()
 	for _, profile := range []string{"local", "serve"} {
 		t.Run(profile, func(t *testing.T) {
 			w := newWS(t)
@@ -393,7 +521,7 @@ func TestAnApprovalShowsWhatItIsAboutOnce(t *testing.T) {
 					}
 				}
 			}
-			r := w.up1x(opts{terminal: true, in: asWritten("y\ny\n")}, "run", "machine/m1", "risky")
+			r := w.up1x(opts{terminal: true, stdin: "y\ny\n"}, "run", "machine/m1", "risky")
 			if r.code != 0 || strings.Count(r.stdout, "[y/N]") != 2 || strings.Index(r.stdout, "note:") > strings.Index(r.stdout, "[y/N]") {
 				t.Errorf("a person on a terminal = %d %q %q, want the summary, then two questions, and 0", r.code, r.stdout, r.stderr)
 			}
@@ -401,7 +529,7 @@ func TestAnApprovalShowsWhatItIsAboutOnce(t *testing.T) {
 			shown("approve", w.must("approve", w.awaited(w.up1x(opts{}, "run", "machine/m1", "risky"))).stdout)
 
 			// One no denies the Run, so nothing else is asked or answered.
-			if r = w.up1x(opts{terminal: true, in: asWritten("n\ny\n")}, "run", "machine/m1", "risky"); r.code != cli.ExitDenied || strings.Count(r.stdout, "[y/N]") != 1 {
+			if r = w.up1x(opts{terminal: true, stdin: "n\ny\n"}, "run", "machine/m1", "risky"); r.code != cli.ExitDenied || strings.Count(r.stdout, "[y/N]") != 1 {
 				t.Errorf("a no = %d %q %q, want one question and 3", r.code, r.stdout, r.stderr)
 			}
 			w.must("approve", "--reject", w.awaited(w.up1x(opts{}, "run", "machine/m1", "risky")))
@@ -438,7 +566,7 @@ func (w *ws) serve() {
 			w.t.Errorf("kernel: %v", err)
 		}
 	})
-	loc, err := storeloc.Find(w.dir)
+	loc, err := w.location()
 	if err != nil {
 		w.t.Fatal(err)
 	}
@@ -455,7 +583,7 @@ func (w *ws) serve() {
 }
 
 func TestAnAnswerThatDoesNotCountLeavesTheOthersToGive(t *testing.T) {
-	w := newWS(t)
+	w := newWSInProcess(t)
 	u, err := user.Current()
 	if err != nil {
 		t.Fatal(err)
@@ -556,6 +684,7 @@ func TestAnAnswerThatDoesNotCountLeavesTheOthersToGive(t *testing.T) {
 }
 
 func TestTwoLayersAreAUsageError(t *testing.T) {
+	t.Parallel()
 	w := newWS(t)
 	if r := w.up1x(opts{}, "apply", "--layer", "a", "--layer", "b"); r.code != cli.ExitUsage {
 		t.Errorf("--layer twice = %d, want 2", r.code)
@@ -563,8 +692,9 @@ func TestTwoLayersAreAUsageError(t *testing.T) {
 }
 
 func TestDevelopmentModeIsWarnedEverywhere(t *testing.T) {
+	t.Parallel()
 	w := newWS(t)
-	cfg := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "up1x")
+	cfg := filepath.Join(w.home(), "cfg", "up1x")
 	if err := os.MkdirAll(cfg, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -580,6 +710,7 @@ func TestDevelopmentModeIsWarnedEverywhere(t *testing.T) {
 }
 
 func TestApplyNeedsTrustWithoutATerminal(t *testing.T) {
+	t.Parallel()
 	w := newWS(t)
 	r := w.up1x(opts{}, "apply")
 	if r.code != cli.ExitDenied || !strings.Contains(r.stderr, "up1x trust") {
@@ -596,10 +727,10 @@ func TestApplyNeedsTrustWithoutATerminal(t *testing.T) {
 // of version, and returns its commit.
 func (w *ws) gitPackage(name, version string) string {
 	w.t.Helper()
-	dir := filepath.Join(os.Getenv("HOME"), "host", "acme", name)
+	dir := filepath.Join(w.home(), "host", "acme", name)
 	config := "[user]\n\tname = Test\n\temail = test@example.com\n" +
 		"[url \"file://" + filepath.Dir(filepath.Dir(dir)) + "/\"]\n\tinsteadOf = https://github.com/\n"
-	if err := os.WriteFile(filepath.Join(os.Getenv("HOME"), ".gitconfig"), []byte(config), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(w.home(), ".gitconfig"), []byte(config), 0o600); err != nil {
 		w.t.Fatal(err)
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -611,7 +742,7 @@ func (w *ws) gitPackage(name, version string) string {
 	var out []byte
 	for _, args := range [][]string{{"init", "--quiet", "--initial-branch=main"}, {"add", "--all"}, {"commit", "--quiet", "--message=first"}, {"tag", "v" + version}, {"rev-parse", "HEAD"}} {
 		cmd := exec.CommandContext(w.t.Context(), "git", args...)
-		cmd.Dir = dir
+		cmd.Dir, cmd.Env = dir, append(os.Environ(), "HOME="+w.home())
 		var err error
 		if out, err = cmd.CombinedOutput(); err != nil {
 			w.t.Fatalf("git %v: %v\n%s", args, err, out)
@@ -621,6 +752,7 @@ func (w *ws) gitPackage(name, version string) string {
 }
 
 func TestAPackageFromGitOnTheCommandLine(t *testing.T) {
+	t.Parallel()
 	w := newWS(t)
 	id := w.gitPackage("motd", "0.0.3")
 	w.gitPackage("blog", "1.0.0")
@@ -634,7 +766,7 @@ func TestAPackageFromGitOnTheCommandLine(t *testing.T) {
 		t.Errorf("trust = %q %q, want the commit and a warning about the branch", r.stdout, r.stderr)
 	}
 	w.must("apply", "--locked", "--offline")
-	if err := os.RemoveAll(filepath.Join(os.Getenv("XDG_CACHE_HOME"), "up1x")); err != nil {
+	if err := os.RemoveAll(filepath.Join(w.home(), "cache", "up1x")); err != nil {
 		t.Fatal(err)
 	}
 	if r := w.up1x(opts{}, "apply", "--offline"); r.code == 0 || !strings.Contains(r.stderr, id+" is not in the cache") {
@@ -646,13 +778,13 @@ func TestAPackageFromGitOnTheCommandLine(t *testing.T) {
 }
 
 func TestATableThatChangedWhileItWasReadIsAskedAboutAgain(t *testing.T) {
-	w := newWS(t)
+	w := newWSInProcess(t)
 	w.must("trust")
 	w.gitPackage("blog", "1.0.0")
 	w.write("up1x.yaml", strings.Replace(files()["up1x.yaml"], "[./pkgs/machines]", `[./pkgs/machines, "git+https://github.com/acme/blog@main"]`, 1), 0o600)
 	// The branch moves when the question is asked: the answer is for the
 	// table before.
-	repo := filepath.Join(os.Getenv("HOME"), "host", "acme", "blog")
+	repo := filepath.Join(w.home(), "host", "acme", "blog")
 	move := readFunc(func(p []byte) (int, error) {
 		cmd := exec.CommandContext(t.Context(), "git", "commit", "--quiet", "--allow-empty", "--message=more")
 		cmd.Dir = repo
@@ -671,7 +803,7 @@ func TestATableThatChangedWhileItWasReadIsAskedAboutAgain(t *testing.T) {
 	// Without another answer, nothing is applied and the command says so.
 	w.gitPackage("more", "1.0.0")
 	w.write("up1x.yaml", strings.Replace(files()["up1x.yaml"], "[./pkgs/machines]", `[./pkgs/machines, "git+https://github.com/acme/more@main"]`, 1), 0o600)
-	repo = filepath.Join(os.Getenv("HOME"), "host", "acme", "more")
+	repo = filepath.Join(w.home(), "host", "acme", "more")
 	if r := w.up1x(opts{terminal: true, in: io.LimitReader(move, 2)}, "apply"); r.code != cli.ExitFailed || strings.Contains(r.stdout, "no changes") {
 		t.Errorf("apply with one answer = %d %q, want 1", r.code, r.stdout)
 	}
@@ -683,6 +815,7 @@ type readFunc func([]byte) (int, error)
 func (f readFunc) Read(p []byte) (int, error) { return f(p) }
 
 func TestBuildingAPackageIsNotSupportedYet(t *testing.T) {
+	t.Parallel()
 	w := newWS(t)
 	for _, cmd := range []string{"apply", "trust"} {
 		if r := w.up1x(opts{}, cmd, "--build"); r.code != cli.ExitUsage || !strings.Contains(r.stderr, "--build is not supported yet") {
@@ -692,8 +825,9 @@ func TestBuildingAPackageIsNotSupportedYet(t *testing.T) {
 }
 
 func TestPackageBuildWritesAReleaseWithoutAWorkspace(t *testing.T) {
+	t.Parallel()
 	w := newWS(t)
-	t.Setenv("UP1X_FILE", "missing.yaml")
+	w.env = append(w.env, "UP1X_FILE=missing.yaml")
 	if err := os.Remove(filepath.Join(w.dir, "up1x.yaml")); err != nil {
 		t.Fatal(err)
 	}
@@ -727,6 +861,7 @@ func TestPackageBuildWritesAReleaseWithoutAWorkspace(t *testing.T) {
 }
 
 func TestDoctorSeesTheKernel(t *testing.T) {
+	t.Parallel()
 	w := applied(t)
 	r := w.up1x(opts{}, "doctor")
 	if !strings.Contains(r.stdout, "kernel 1.0.0 runs") {
@@ -735,6 +870,7 @@ func TestDoctorSeesTheKernel(t *testing.T) {
 }
 
 func TestRunRetryRetriesARunThatFailed(t *testing.T) {
+	t.Parallel()
 	w := applied(t)
 	if r := w.up1x(opts{}, "run", "machine/m1", "run", "--with", "do=fail"); r.code == 0 {
 		t.Fatalf("run that fails = 0: %s", r.stdout)
@@ -777,6 +913,7 @@ func TestRunRetryRetriesARunThatFailed(t *testing.T) {
 }
 
 func TestAdoptTakesOverAMachineThatAnotherStoreMarked(t *testing.T) {
+	t.Parallel()
 	w := newWS(t)
 	mark := filepath.Join(w.dir, "resource")
 	w.write("resource", "other-store", 0o600)
@@ -802,7 +939,7 @@ func TestAdoptTakesOverAMachineThatAnotherStoreMarked(t *testing.T) {
 		Status map[string]any `json:"status"`
 	}
 	// The outcome of the Run goes into the Machine just after it ends.
-	for deadline := time.Now().Add(10 * time.Second); m.Status["ownership"] == nil && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+	for deadline := time.Now().Add(time.Minute); m.Status["ownership"] == nil && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
 		if err := json.Unmarshal([]byte(w.must("get", "machine/m1", "-o", "json").stdout), &m); err != nil {
 			t.Fatal(err)
 		}
@@ -819,6 +956,7 @@ func TestAdoptTakesOverAMachineThatAnotherStoreMarked(t *testing.T) {
 }
 
 func TestALockUpdateOnTheCommandLine(t *testing.T) {
+	t.Parallel()
 	w := applied(t)
 	lock := func() string {
 		data, err := os.ReadFile(filepath.Join(w.dir, "up1x.lock"))
@@ -874,12 +1012,12 @@ func TestALockUpdateOnTheCommandLine(t *testing.T) {
 }
 
 func TestALockUpdateAsksAgainWhenAVersionComesWhileItIsRead(t *testing.T) {
-	w := newWS(t)
+	w := newWSInProcess(t)
 	w.gitPackage("blog", "1.0.0")
 	w.write("up1x.yaml", strings.Replace(files()["up1x.yaml"], "[./pkgs/machines]", `[./pkgs/machines, "git+https://github.com/acme/blog@main"]`, 1), 0o600)
 	w.must("trust")
 	w.must("apply")
-	repo := filepath.Join(os.Getenv("HOME"), "host", "acme", "blog")
+	repo := filepath.Join(w.home(), "host", "acme", "blog")
 	commit := func() string {
 		out, err := exec.CommandContext(t.Context(), "git", "-C", repo, "commit", "--quiet", "--allow-empty", "--message=more").CombinedOutput()
 		if err != nil {

@@ -352,6 +352,37 @@ func TestCallsFailOnceTheConnectionCloses(t *testing.T) {
 	}
 }
 
+// answeredAtOnce is the writer of a Conn whose other end answers each request
+// and closes the connection before the write returns.
+type answeredAtOnce struct {
+	c     *jsonrpc.Conn
+	other *io.PipeWriter
+}
+
+func (a *answeredAtOnce) Write(p []byte) (int, error) {
+	if _, err := io.WriteString(a.other, `{"jsonrpc":"2.0","id":1,"result":"stopping"}`+"\n"); err != nil {
+		return 0, err
+	}
+	_ = a.other.Close()
+	<-a.c.Done()
+	return len(p), nil
+}
+
+func TestAResponseJustBeforeTheConnectionClosesReachesItsCaller(t *testing.T) {
+	// Both are there when the call looks, so either could win: many calls
+	// tell.
+	for range 50 {
+		r, other := io.Pipe()
+		w := &answeredAtOnce{other: other}
+		w.c = jsonrpc.New(r, w, jsonrpc.Options{})
+		serve(t, w.c)
+		var got string
+		if err := w.c.Call(t.Context(), "stop", nil, &got); err != nil || got != "stopping" {
+			t.Fatalf("call = %q, %v; want the response", got, err)
+		}
+	}
+}
+
 func TestErrorDataExampleFitsErrorData(t *testing.T) {
 	data, err := os.ReadFile("../../spec/protocol/examples/error-data.json")
 	if err != nil {

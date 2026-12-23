@@ -16,12 +16,11 @@ import (
 	"github.com/up1x/up1x/kernel/storeloc"
 )
 
-// sourceEvents returns the ids of the events of the Source
-// named source in the event log, oldest first, once the kernel stopped.
-func (w *world) sourceEvents(source string) []string {
+// tickEvents returns the ids of the events of the Source tick in the event
+// log, oldest first. A running kernel shares the store.
+func (w *world) tickEvents() []string {
 	w.t.Helper()
-	w.stopKernel()
-	loc, err := storeloc.Find(w.ws)
+	loc, err := w.location()
 	if err != nil {
 		w.t.Fatal(err)
 	}
@@ -31,7 +30,7 @@ func (w *world) sourceEvents(source string) []string {
 		w.t.Fatal(err)
 	}
 	defer func() { _ = st.Close() }()
-	evs, _, err := st.EventsAfter(ctx, 0, source, 1000)
+	evs, _, err := st.EventsAfter(ctx, 0, "tick", 1000)
 	if err != nil {
 		w.t.Fatal(err)
 	}
@@ -55,6 +54,7 @@ func (w *world) sourceEvents(source string) []string {
 }
 
 func TestACronSourceEmitsOnItsScheduleAndARestartedKernelEmitsNothingTwice(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t)
 	root := "up1x: 1\nproject: { name: clock }\npackages: [../../plugins/events]\nsources:\n  tick: "
 
@@ -75,19 +75,21 @@ func TestACronSourceEmitsOnItsScheduleAndARestartedKernelEmitsNothingTwice(t *te
 		}
 	}
 	w.write("up1x.yaml", cron)
-	time.Sleep(3 * time.Second)
-	before := w.sourceEvents("tick")
-	if len(before) < 2 {
-		t.Fatalf("events before the restart = %v, want one a second", before)
+	if !eventually(func() bool { return len(w.tickEvents()) >= 2 }) {
+		t.Fatalf("events before the restart = %v, want one a second", w.tickEvents())
 	}
+	w.stopKernel()
+	before := w.tickEvents()
+	onSchedule(t, before)
 
 	// Any command starts the kernel again, with its sources.
 	w.must("get", "source/tick")
-	time.Sleep(3 * time.Second)
-	after := w.sourceEvents("tick")
-	if len(after) <= len(before) {
-		t.Fatalf("events after the restart = %v, want more than %v", after, before)
+	if !eventually(func() bool { return len(w.tickEvents()) >= len(before)+2 }) {
+		t.Fatalf("events after the restart = %v, want more than %v", w.tickEvents(), before)
 	}
+	w.stopKernel()
+	after := w.tickEvents()
+	onSchedule(t, after[len(before):])
 	seen := map[string]bool{}
 	for i, id := range after {
 		if seen[id] || (i > 0 && id <= after[i-1]) {
@@ -95,6 +97,25 @@ func TestACronSourceEmitsOnItsScheduleAndARestartedKernelEmitsNothingTwice(t *te
 		}
 		seen[id] = true
 	}
+}
+
+// onSchedule fails the test unless two of the events, which a Source of every
+// second emitted one after another, are no more than 3 seconds apart, as a busy
+// machine may skip a time.
+func onSchedule(t *testing.T, events []string) {
+	t.Helper()
+	var last time.Time
+	for _, id := range events {
+		at, err := time.Parse(time.RFC3339, id[strings.LastIndex(id, "/")+1:])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !last.IsZero() && at.Sub(last) <= 3*time.Second {
+			return
+		}
+		last = at
+	}
+	t.Errorf("events = %v, want one a second", events)
 }
 
 // triggerRuns returns the Runs of command/<name>, as up1x get runs prints
@@ -117,6 +138,7 @@ func (w *world) triggerRuns(target string) []map[string]any {
 }
 
 func TestACronSourceTriggersACommandOncePerTimeAsThePrincipalWhoAppliedTheTrigger(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t)
 	entry := "up1x: 1\nproject: { name: clock }\npackages: [../../plugins/exec, ../../plugins/events]\n" +
 		"policies:\n  - { name: tick-runs-freely, kind: Command, action: run, if: \"object.metadata.name == 'tick'\", allow: true }\n" +
@@ -215,6 +237,7 @@ func eventually(ok func() bool) bool {
 }
 
 func TestAKernelServiceKeepsACronSourceMakingRunsWithNoClient(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t)
 	w.write("up1x.yaml", "up1x: 1\nproject: { name: clock }\npackages: [../../plugins/exec, ../../plugins/events]\n"+
 		"policies:\n  - { name: tick-runs-freely, kind: Command, action: run, if: \"object.metadata.name == 'tock'\", allow: true }\n"+
@@ -230,16 +253,15 @@ func TestAKernelServiceKeepsACronSourceMakingRunsWithNoClient(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { w.stopKernel(); _ = cmd.Wait() })
-	for _, kv := range w.env {
-		if k, v, _ := strings.Cut(kv, "="); strings.HasPrefix(k, "XDG_") || k == "HOME" {
-			t.Setenv(k, v)
+	var loc *storeloc.Location
+	if !eventually(func() bool {
+		var err error
+		if loc, err = w.location(); err != nil {
+			return false
 		}
-	}
-	loc, err := storeloc.Find(w.ws)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !eventually(func() bool { in, ok, _ := daemon.ReadInfo(loc.Dir); return ok && in.PID == cmd.Process.Pid }) {
+		in, ok, _ := daemon.ReadInfo(loc.Dir)
+		return ok && in.PID == cmd.Process.Pid
+	}) {
 		t.Fatal("the kernel service does not run")
 	}
 	w.must("apply")
@@ -264,12 +286,13 @@ func TestAKernelServiceKeepsACronSourceMakingRunsWithNoClient(t *testing.T) {
 }
 
 func TestDoctorReportsAnInstalledKernelServiceThatDoesNotRun(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
 		t.Skip("no user service manager")
 	}
 	w := started(t)
 	w.stopKernel()
-	loc, err := storeloc.Find(w.ws)
+	loc, err := w.location()
 	if err != nil {
 		t.Fatal(err)
 	}

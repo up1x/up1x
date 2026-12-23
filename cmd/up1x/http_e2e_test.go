@@ -53,6 +53,7 @@ func (w *world) runStatus(name string) map[string]any {
 }
 
 func TestHTTPAPIGetGivesTheDecodedBody(t *testing.T) {
+	t.Parallel()
 	s, _ := itemServer(t)
 	// An @ in the path of baseURL is no user.
 	w := httpWorld(t, "httpapis:\n  uji: { baseURL: \""+s.URL+"/@shop\" }\n")
@@ -73,6 +74,7 @@ func TestHTTPAPIGetGivesTheDecodedBody(t *testing.T) {
 }
 
 func TestPostWaitsForTheOwnerWithoutAPolicy(t *testing.T) {
+	t.Parallel()
 	s, n := itemServer(t)
 	w := httpWorld(t, "httpapis:\n  uji: { baseURL: \""+s.URL+"\" }\n")
 	r := w.up1x(nil, "run", "httpapi/uji", "post", "--with", "path=/items")
@@ -85,6 +87,7 @@ func TestPostWaitsForTheOwnerWithoutAPolicy(t *testing.T) {
 }
 
 func TestTraitsOverrideMakesGetAWrite(t *testing.T) {
+	t.Parallel()
 	s, n := itemServer(t)
 	const api = "httpapis:\n  uji: { baseURL: \"%s\" }\npolicies:\n  - { name: no-writes, when: write, deny: this API is read only }\n"
 	w := httpWorld(t, fmt.Sprintf(api, s.URL)+"traits:\n  - { kind: HttpApi, action: get, set: { effect: write } }\n")
@@ -103,6 +106,7 @@ func TestTraitsOverrideMakesGetAWrite(t *testing.T) {
 }
 
 func TestACompositionOverHTTPAPIOnlyReads(t *testing.T) {
+	t.Parallel()
 	s, n := itemServer(t)
 	w := newWorldOf(t, "http")
 	w.write("up1x.yaml", strings.Replace(w.entry(), "http://127.0.0.1:8080", s.URL, 1)+
@@ -121,6 +125,7 @@ func TestACompositionOverHTTPAPIOnlyReads(t *testing.T) {
 }
 
 func TestALiteralCredentialOfAnHTTPAPIIsRefused(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t)
 	w.write("up1x.yaml", "up1x: 1\nproject: { name: api }\npackages: [../../plugins/http]\n"+
 		"httpapis:\n  uji: { baseURL: \"https://api.example.com\", auth: { type: bearer, value: tok-literal } }\n")
@@ -132,6 +137,7 @@ func TestALiteralCredentialOfAnHTTPAPIIsRefused(t *testing.T) {
 }
 
 func TestTheCredentialOfAnHTTPAPINeverShows(t *testing.T) {
+	t.Parallel()
 	const value = "user:pw-e2e-0123456789"
 	// The API echoes the URL and the headers it got, in its headers and in
 	// its body.

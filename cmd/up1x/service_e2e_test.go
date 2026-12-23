@@ -126,7 +126,12 @@ var userHome, userRuntimeDir = os.Getenv("HOME"), os.Getenv("XDG_RUNTIME_DIR")
 // until it stops by itself as idle.
 func (w *world) idleKernel() {
 	w.t.Helper()
-	w.stopKernel() // sets the environment of w for this process too
+	w.stopKernel()
+	for _, kv := range w.env {
+		if k, v, _ := strings.Cut(kv, "="); strings.HasPrefix(k, "XDG_") || k == "HOME" {
+			w.t.Setenv(k, v)
+		}
+	}
 	var err error
 	if !eventually(func() bool {
 		err = daemon.Run(w.t.Context(), daemon.Options{Dir: w.ws, Entry: "up1x.yaml", Program: built.up1x, Idle: 2 * time.Second, Keyring: secret.NoKeyring{}})
@@ -262,6 +267,7 @@ func removeUnits(t *testing.T, name, home string) {
 }
 
 func TestAServiceOfTheMachineAwaitsApproval(t *testing.T) {
+	t.Parallel()
 	backend := "launchd"
 	if runtime.GOOS == "linux" {
 		backend = "systemd"

@@ -27,12 +27,12 @@ func (w *ws) id() string {
 // holds, and returns it.
 func (w *ws) summary(ok func(storeloc.Summary) bool) storeloc.Summary {
 	w.t.Helper()
-	loc, err := storeloc.Find(w.dir)
+	loc, err := w.location()
 	if err != nil {
 		w.t.Fatal(err)
 	}
 	var last storeloc.Summary
-	for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+	for deadline := time.Now().Add(time.Minute); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
 		sum, found, err := storeloc.ReadSummary(loc.Dir)
 		if err != nil {
 			w.t.Fatal(err)
@@ -53,7 +53,7 @@ func (w *ws) copyTo(name string) *ws {
 	if out, err := exec.CommandContext(w.t.Context(), "cp", "-R", w.dir, dst).CombinedOutput(); err != nil {
 		w.t.Fatalf("cp: %v %s", err, out)
 	}
-	c := &ws{t: w.t, dir: dst}
+	c := &ws{t: w.t, dir: dst, env: w.env}
 	w.t.Cleanup(c.stopKernel)
 	return c
 }
@@ -62,7 +62,7 @@ func (w *ws) copyTo(name string) *ws {
 // let go of its lock, a moment after it is gone from view.
 func (w *ws) relink(id string) {
 	w.t.Helper()
-	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+	for deadline := time.Now().Add(time.Minute); ; time.Sleep(50 * time.Millisecond) {
 		r := w.up1x(opts{}, "store", "relink", id)
 		if r.code == 0 {
 			return
@@ -76,6 +76,7 @@ func (w *ws) relink(id string) {
 func anySummary(storeloc.Summary) bool { return true }
 
 func TestAStoreThatGitCleanLeftIsListedByDoctorAndRelinkedBack(t *testing.T) {
+	t.Parallel()
 	w := applied(t)
 	id := w.id()
 	w.summary(anySummary)
@@ -98,6 +99,7 @@ func TestAStoreThatGitCleanLeftIsListedByDoctorAndRelinkedBack(t *testing.T) {
 }
 
 func TestACopiedWorkspaceForksAStoreOfItsOwnAndTheOriginalKeepsItsStore(t *testing.T) {
+	t.Parallel()
 	w := applied(t)
 	id := w.id()
 	scope := w.summary(anySummary).Scope
@@ -107,7 +109,7 @@ func TestACopiedWorkspaceForksAStoreOfItsOwnAndTheOriginalKeepsItsStore(t *testi
 	if r := c.up1x(opts{}, "get", "machine/m1"); r.code == 0 {
 		t.Fatalf("get in the copy = %d %q, want the kernel to refuse a copy", r.code, r.stderr)
 	}
-	loc, err := storeloc.Find(c.dir)
+	loc, err := c.location()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -140,6 +142,7 @@ func TestACopiedWorkspaceForksAStoreOfItsOwnAndTheOriginalKeepsItsStore(t *testi
 }
 
 func TestRelinkingAStoreThatAKernelUsesIsRefused(t *testing.T) {
+	t.Parallel()
 	w := applied(t)
 	id := w.id()
 	w.summary(anySummary)
@@ -155,6 +158,7 @@ func TestRelinkingAStoreThatAKernelUsesIsRefused(t *testing.T) {
 }
 
 func TestTheSummaryFollowsARunAndWorkspaceListNeitherStartsAKernelNorReadsAStore(t *testing.T) {
+	t.Parallel()
 	w := applied(t)
 	r := w.up1x(opts{}, "run", "machine/m1", "risky")
 	if r.code != cli.ExitAwaiting {
@@ -169,7 +173,7 @@ func TestTheSummaryFollowsARunAndWorkspaceListNeitherStartsAKernelNorReadsAStore
 	}
 
 	w.stopKernel()
-	loc, err := storeloc.Find(w.dir)
+	loc, err := w.location()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -187,6 +191,7 @@ func TestTheSummaryFollowsARunAndWorkspaceListNeitherStartsAKernelNorReadsAStore
 }
 
 func TestRelinkAfterAStoreWasMadeInTheMeantimeLeavesThatStoreUnlisted(t *testing.T) {
+	t.Parallel()
 	w := applied(t)
 	id := w.id()
 	w.summary(anySummary)
@@ -211,6 +216,7 @@ func TestRelinkAfterAStoreWasMadeInTheMeantimeLeavesThatStoreUnlisted(t *testing
 }
 
 func TestAForkIsRefusedWhileTheKernelOfTheWorkspaceRuns(t *testing.T) {
+	t.Parallel()
 	w := applied(t)
 	id := w.id()
 	w.summary(anySummary)
@@ -225,6 +231,7 @@ func TestAForkIsRefusedWhileTheKernelOfTheWorkspaceRuns(t *testing.T) {
 }
 
 func TestAnAgentCannotRelinkOrForkTheStore(t *testing.T) {
+	t.Parallel()
 	w := applied(t)
 	id := w.id()
 	for _, args := range [][]string{{"store", "fork"}, {"store", "relink", id}} {
@@ -239,6 +246,7 @@ func TestAnAgentCannotRelinkOrForkTheStore(t *testing.T) {
 }
 
 func TestDoctorOnlyNotesTheStoreOfAWorkspaceRemovedElsewhere(t *testing.T) {
+	t.Parallel()
 	w := applied(t)
 	w.summary(anySummary)
 	w.stopKernel()

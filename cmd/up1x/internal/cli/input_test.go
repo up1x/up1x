@@ -47,6 +47,7 @@ func name(obj map[string]any) string {
 }
 
 func TestASensitiveInputReachesTheRunOnlyAsAReference(t *testing.T) {
+	t.Parallel()
 	w := machines(t)
 	const plain = "cli-sensitive-token-1"
 	if r := w.up1x(opts{}, "run", "m/m1", "--with", "token="+plain); r.code != cli.ExitSucceeded {
@@ -71,6 +72,7 @@ func TestASensitiveInputReachesTheRunOnlyAsAReference(t *testing.T) {
 }
 
 func TestApproveAnswersASecretOnlyAtAHiddenPrompt(t *testing.T) {
+	t.Parallel()
 	w := machines(t)
 	r := w.up1x(opts{}, "run", "m/m1", "--with", "do=ask", "--with", "input={type: secret, prompt: PIN}")
 	if r.code != cli.ExitAwaiting {
@@ -105,6 +107,7 @@ func TestApproveAnswersASecretOnlyAtAHiddenPrompt(t *testing.T) {
 }
 
 func TestApproveAnswersATextAtAPrompt(t *testing.T) {
+	t.Parallel()
 	w := machines(t)
 	r := w.up1x(opts{}, "run", "m/m1", "--with", "do=ask", "--with", "input={type: text, prompt: Name}")
 	if r.code != cli.ExitAwaiting {

@@ -6,6 +6,7 @@ import (
 )
 
 func TestAnApplyReadsTheEntryFileOfItsCommand(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t)
 	w.write("other.yaml", strings.NewReplacer("  hello:", "  other:", "'hello'", "'other'",
 		"policies:\n", "policies:\n  - { name: extra, kind: Command, action: run, if: \"object.metadata.name == 'nobody'\", deny: no }\n").Replace(w.entry()))

@@ -16,6 +16,7 @@ const (
 )
 
 func TestAnObjectThatNeverRanAndWaitsForAnotherIsForgottenWithAWarning(t *testing.T) {
+	t.Parallel()
 	w := newWS(t)
 	entry := files()["up1x.yaml"]
 	w.write("up1x.yaml", entry+readsM1+strings.Replace(readsM1, "name: m2", "name: m3", 1), 0o600)
@@ -44,6 +45,7 @@ func TestAnObjectThatNeverRanAndWaitsForAnotherIsForgottenWithAWarning(t *testin
 }
 
 func TestAnObjectThatRanAndWaitsForAnotherIsNotDeleted(t *testing.T) {
+	t.Parallel()
 	w := newWS(t)
 	entry := files()["up1x.yaml"]
 	w.write("up1x.yaml", entry+machine+"m2 }\nspec: { size: 2 }\n", 0o600)

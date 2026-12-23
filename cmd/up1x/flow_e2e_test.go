@@ -68,6 +68,7 @@ func phaseOf(r map[string]any) string {
 }
 
 func TestTheReleaseOfTheShopAsksWaitsForApprovalAndGoesOnPastAMessageThatFailed(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t)
 	w.write("up1x.yaml", releaseRoot+release)
 	w.must("trust")
@@ -137,6 +138,7 @@ func TestTheReleaseOfTheShopAsksWaitsForApprovalAndGoesOnPastAMessageThatFailed(
 }
 
 func TestAWorkflowIsNoProgramAndTheApplyRefusesWhatWouldMakeItOne(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t)
 	step := "      - { name: a, target: command/check, action: run }\n"
 	wf := func(lines string) string { return releaseRoot + "workflows:\n  bad:\n" + lines }
@@ -168,6 +170,7 @@ func TestAWorkflowIsNoProgramAndTheApplyRefusesWhatWouldMakeItOne(t *testing.T) 
 }
 
 func TestWorkflowsThatRunEachOtherEndFailedWithinTheDepthOfRuns(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t)
 	w.write("up1x.yaml", releaseRoot+"workflows:\n"+
 		"  ping: { steps: [{ name: pong, target: workflow/pong, action: run }] }\n"+
