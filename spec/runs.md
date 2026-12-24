@@ -108,27 +108,56 @@ action and the key:
 retries, for the caller, judged as any Run. Only a Run that failed, was
 denied, cancelled, expired or went stale is retried; another is refused
 with `-32018`, reason `NotRetryable`, as is one whose target is another
-object now. A Run on a Composition is retried only with `--from-start`,
-which runs every call again. The key is the kernel's own `retry/<run>`, so asking again
-before the new Run ends returns it.
+object now. The key is the kernel's own `retry/<run>`, so asking again
+before the new Run ends returns it, but for a dry run and an action that
+only reads ([above](#idempotency-keys)).
 
-A retry of a Run of an orchestrator is a **redrive**: the steps that
-succeeded in the Run it retries, and in the Runs that one retried back to
-one from the start, are reused rather than run again
-([below](#runs-of-an-orchestrator)). A redrive runs what the earlier Run
-ran, so when the effective spec of the target is not the one it ran with
-(`status.effectiveDigest`), the retry is refused before any step runs,
-with `-32018`, reason `SpecChanged`, and a hint to `--from-start` or a new
-Run. A Run of that chain that is gone is refused the same way, reason
-`RetryChainGone`. Any retry of a Run of an orchestrator, `--from-start`
-too, is refused with `-32018`, reason `ChildNotSettled`, while a child of
-the Run, or of a Run whose steps it reuses, has not ended or its outcome
-is not settled, so that no step runs twice at once; this holds for every
-descendant of those Runs, not only their children. A redrive, not
-`--from-start`, is refused with `-32018`, reason `NestedRedrive`, when a
-step of the chain that did not succeed is itself a Run of an
-orchestrator, whose steps that succeeded would run again. A child of an
-orchestrator is never retried alone (`NotRetryable`): its parent is. `--from-start` (`fromStart`, kept as
+A retry of a Run of an orchestrator, or on a Composition, is a
+**redrive**: the steps that succeeded in the Run it retries, and in the
+Runs that one retried back to one from the start, are reused rather than
+run again ([orchestrators](#runs-of-an-orchestrator),
+[Compositions](#runs-on-a-composition)). A redrive runs what the earlier
+Run ran, so it is refused before any step runs, with `-32018` and a hint to
+`--from-start` or a new Run:
+
+- `SpecChanged`: the effective spec of the target is not the one the
+  earlier Run ran with (`status.effectiveDigest`). That of a Composition
+  covers its children, without the values that one reads from another,
+  which the Run may have changed itself. A Run on a Composition without
+  that digest, which an older kernel made, is refused too.
+- `RetryChainGone`: a Run of that chain is gone, or, for a Composition,
+  the Run of a call.
+- `StepChanged`: a call of a Composition that succeeded would run with
+  another digest now, or is no longer made. A call of a Composition whose
+  own children read outputs that this call changed is among those. For an
+  orchestrator this is told only when it asks for the step.
+
+A step that did not succeed and has steps of its own, those of an
+orchestrator or the calls of a Composition, is redriven in turn, to any
+depth: its new child Run has the earlier one as its `spec.retryOf`. What
+refuses a redrive holds for it too, before any step of the outer Run runs;
+one whose target is gone, or does not render, is `StepChanged`. A new try
+of a step within the same Run is no redrive.
+
+The Runs that retry each other, to any depth, are one family. In a family
+of Runs that have steps:
+
+- The same retry asked for again returns its Run until that one ends other
+  than Succeeded. A dry run, and a Run whose steps only read, are never
+  matched by their key, so asking again makes another Run.
+- Any other retry, `--from-start` too, is refused with `-32018`, reason
+  `ChildNotSettled`, while another Run of the family than the one it
+  retries, or a descendant of any of them, has not ended or its outcome is
+  not settled, so that no step runs twice at once.
+- Only the latest Run is redriven. An earlier one is refused with `-32018`,
+  reason `RetriedSince`, naming the latest: a redrive of it would not know
+  what the later ones ran. When the latest succeeded, there is nothing to
+  redrive. `--from-start` is not refused.
+
+A child of an orchestrator, or of a Run on a Composition, is never retried
+alone (`NotRetryable`): its parent is.
+
+`--from-start` (`fromStart`, kept as
 `spec.fromStart`) runs every step again, each a new child Run with the
 obligations of its own; its key is `retry/<run>/from-start`. A Run whose
 sensitive inputs the kernel held for it alone retries with references to
@@ -533,7 +562,8 @@ changes before the Run is invoked makes it Stale.
   is never invoked. In the tree of a Composition an orchestrator is judged as
   every other node. A dry run is not invoked: its plan lists
   each call, `op: call` on `<kind>/<name>` (`*` for a target that is not
-  literal), with the effective traits of its action.
+  literal), with the effective traits of its action. `warnings` has an entry
+  for each call whose action is irreversible.
 - **Children.** A child is at depth one more, for the origin principal of
   its parent, an agent when an agent set the spec of the target last, on
   the surface `orchestrator`, with the key `<parentRun>/<step>`, which
@@ -544,12 +574,20 @@ changes before the Run is invoked makes it Stale.
   (`status.invoked`), a new child of the same parent on them, whatever its
   key, is refused (`RetryNotIdempotent`) unless their traits are idempotent.
   One that went stale before it was invoked may run again.
+- **Warning.** When the kernel makes a child whose effective traits are
+  irreversible, it writes a line to the log of the parent, in the stream
+  `stderr`, before the child is invoked: `up1x: step <step> asks to run
+  <action> of <kind> <name>, which cannot be undone`. A Policy may deny the
+  step after that; one that lets it run without an approval does not silence
+  the line. A child that is replayed, or
+  reused in a redrive, adds none.
 - **Redrive.** In a redrive, a child asked for with the key
   `<parentRun>/<step>` returns the child of an earlier Run that it reuses
   when that one succeeded with the key `<earlier>/<step>` or
   `<earlier>/<step>/<try>`, on the same target and action: the plugin
   learns its outputs from `run/create` as from a replay, and nothing runs.
-  A child that would run with another digest now is refused with `-32018`,
+  One that did not succeed and has steps of its own is redriven by the new
+  child, whose `retryOf` names its last try. A child that would run with another digest now is refused with `-32018`,
   reason `StepChanged`: the step is neither reused nor run again. `Waiting`
   may name a reused child.
 - **Calls not known.** A Run whose target has no calls named for its
@@ -666,6 +704,13 @@ written, or per child for its converge and delete (see
   child Run already there is found again by its key, whatever its phase,
   and not made twice; a child Run that was Unknown follows its own rules,
   and its parent waits for it.
+- **Redrive.** In a redrive, a call that succeeded in an earlier Run counts
+  as made: `status.calls` names the child Run of that one, its outputs are
+  those the calls after it read, and its target is not invoked. The Run is
+  judged for all of its tree again. Before it makes its first child Run, it is
+  checked once more as the retry was, with its own inputs, which an
+  orchestrator may have given it otherwise than the earlier Run: it fails
+  then, with the reason of that refusal.
 - A dry run of a Composition fails with `NotSupported`.
 
 ## Runs that resolve a Secret

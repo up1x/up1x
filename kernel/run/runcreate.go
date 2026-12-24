@@ -110,18 +110,43 @@ func (iv *Invoker) createRun(ctx context.Context, inst *plugin.Instance, p plugi
 		}
 	}
 	var created Created
+	var warning string
 	err = iv.opts.Store.Tx(ctx, func(tx *store.Tx) error {
 		var err error
-		created, err = iv.createIn(ctx, tx, inst, parent, k, behalf, cause, p)
+		if created, err = iv.createIn(ctx, tx, inst, parent, k, behalf, cause, p); err != nil {
+			return err
+		}
+		if warning, err = stepWarning(ctx, tx, parent, created); err != nil || warning == "" || parent.logs == kinds.LogsEphemeral {
+			return err
+		}
+		_, err = tx.AppendLog(ctx, parent.runUID, "stderr", []byte(warning))
 		return err
 	})
 	if err != nil {
 		return nil, createError(err)
 	}
+	if warning != "" && parent.logs == kinds.LogsEphemeral {
+		iv.opts.Follow(parent.run, "stderr", warning)
+	}
 	if !created.Existing && iv.opts.Submit != nil {
 		iv.opts.Submit(created.Record.Object.Metadata.Name)
 	}
 	return plugin.RunCreateResult{Run: created.Record.Object, Existing: created.Existing}, nil
+}
+
+// stepWarning returns the line for the log of the orchestrator of b that says
+// that its new child Run child, which no Policy has judged yet, cannot be undone,
+// or "" when it can, was there already, or b is no orchestrator.
+func stepWarning(ctx context.Context, tx *store.Tx, b *binding, child Created) (string, error) {
+	if b == nil || child.Existing || child.Spec.DryRun || child.Status.Traits.Reversibility != kinds.Irreversible {
+		return "", nil
+	}
+	if c, err := Get(ctx, tx, b.run); err != nil || !c.Status.Orchestrator {
+		return "", err
+	}
+	step, _ := stepOf(child.Spec)
+	t := child.Spec.Target
+	return b.masker.Text(fmt.Sprintf("up1x: step %s asks to run %s of %s %s, which cannot be undone\n", step, child.Spec.Action, t.Kind, t.Name)), nil
 }
 
 // targetKind returns the kind of the target t of run/create. A target

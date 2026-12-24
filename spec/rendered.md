@@ -280,7 +280,12 @@ the digest of the effective spec of a literal target that exists, and
 the effective traits of its action, or the heaviest traits the
 Definition allows (its traits made heavier by every `traitsWhen`) for a
 target that is not literal or does not exist. A call with `retry: true`
-whose traits are not idempotent fails render. A literal target is
+whose traits are not idempotent fails render, unless its action runs,
+itself or through what it calls, an orchestrator whose calls are not known
+for its effective spec: the traits are then the heaviest only for want of
+them (`callsUnknown`). An apply renders the object again once the plugins
+named their calls; where none does, only a Run refuses to run the step
+again ([`runs.md`](runs.md)). A literal target is
 something the object depends on: a change of its effective spec renders
 the object again, and changes the digest of a Run of the object that has
 not been invoked yet.
@@ -306,7 +311,7 @@ the Composition.
 | `apiContribution` | How writes through the API shaped the object; see below. Left out when none did. |
 | `waiting` | `true` while the object waits for the outputs of others or does not render (`RenderFailed`): the other members, `spec` among them, are those of its last rendering. Left out otherwise. |
 | `failed` | For an object that is `RenderFailed`, why it does not render, also while its plugin has written another condition `Ready`. Left out otherwise. |
-| `actions` | Each action of the kind mapped to `{traits, agentic, timeoutMs, totalTimeoutMs, logs, inputs}`: its effective traits, whether it is agentic, its timeout in milliseconds, the bound of a whole Run of an orchestrating action, its logs, and the JSON Schema of its inputs for an action with `inputsFrom`. |
+| `actions` | Each action of the kind mapped to `{traits, agentic, callsUnknown, timeoutMs, totalTimeoutMs, logs, inputs}`: its effective traits, whether it is agentic, whether they are the heaviest because the calls of an orchestrator it runs are not known, its timeout in milliseconds, the bound of a whole Run of an orchestrating action, its logs, and the JSON Schema of its inputs for an action with `inputsFrom`. |
 | `calls`, `callsFor` | For an object with an orchestrating action, its resolved calls, each `{apiVersion, kind, name, action, retry, uid, digest, traits}`, and the digest of the effective spec they were named for. Left out while its plugin has named none for the spec. |
 | `stableDigest` | For a Composition, the digest of its effective spec with the values that children read from other children not known yet. |
 | `lifecycle` | For a Composition, the traits of its `converge` and its `delete`, each the heaviest of the traits of the actions that converge and delete its children. A step that none of its children has is left out. |

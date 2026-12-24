@@ -301,13 +301,15 @@ func isFinished(err error) bool {
 
 // planCalls finishes the dry run of the orchestrator c, whose target rec
 // holds its calls: its plan lists each call with the effective traits of
-// its action, and no plugin is asked.
+// its action, with a warning for each that cannot be undone, and no plugin is
+// asked.
 func planCalls(ctx context.Context, tx *store.Tx, c *Created, rec store.Record, cat *catalog.Catalog, now time.Time) error {
 	r, _, err := render.ReadRendered(rec)
 	if err != nil {
 		return err
 	}
 	changes := make([]any, 0, len(r.Calls))
+	var warnings []any
 	for _, call := range r.Calls {
 		kind := strings.ToLower(call.Kind)
 		if k, err := cat.ForObject(call.APIVersion, call.Kind); err == nil {
@@ -321,6 +323,9 @@ func planCalls(ctx context.Context, tx *store.Tx, c *Created, rec store.Record, 
 		if call.Retry {
 			summary += ", retried when it fails"
 		}
+		if call.Traits.Reversibility == kinds.Irreversible {
+			warnings = append(warnings, fmt.Sprintf("%s of %s/%s cannot be undone", call.Action, kind, name))
+		}
 		traits, err := toMap(call.Traits)
 		if err != nil {
 			return err
@@ -329,7 +334,10 @@ func planCalls(ctx context.Context, tx *store.Tx, c *Created, rec store.Record, 
 	}
 	plan := map[string]any{"changes": changes}
 	if r.CallsFor == "" {
-		plan["warnings"] = []any{"the plugin has not named the calls of this spec yet; apply it again"}
+		warnings = []any{"the plugin has not named the calls of this spec yet; apply it again"}
+	}
+	if len(warnings) > 0 {
+		plan["warnings"] = warnings
 	}
 	if err := CheckPlan(plan); err != nil {
 		return err

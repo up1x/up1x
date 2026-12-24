@@ -76,8 +76,8 @@ type RunSpec struct {
 	OnBehalfOf string `json:"onBehalfOf,omitzero"`
 	ParentRun  string `json:"parentRun,omitzero"`
 	// RetryOf is the Run that this one retries. FromStart, for a retry of
-	// a Run of an orchestrator, runs every step again rather than reuse
-	// those that succeeded.
+	// a Run of an orchestrator or on a Composition, runs every step again
+	// rather than reuse those that succeeded.
 	RetryOf   string `json:"retryOf,omitzero"`
 	FromStart bool   `json:"fromStart,omitzero"`
 	// FromScope, on a Run of the adopt of the lifecycle, is the
@@ -147,9 +147,10 @@ type RunStatus struct {
 	// of a converge of a Composition rises with that of its target as long as
 	// only the outputs of its own children raise it.
 	Generation int64 `json:"generation,omitzero"`
-	// EffectiveDigest is, for a Run of an orchestrator, the digest of the
-	// effective spec of its target that the Run runs: a retry that reuses
-	// its steps needs the same.
+	// EffectiveDigest is, for a Run of an orchestrator or on a Composition,
+	// the digest of the effective spec of its target that the Run runs, for a
+	// Composition with those of its children without the values that one reads
+	// from another: a retry that reuses its steps needs the same.
 	EffectiveDigest string         `json:"effectiveDigest,omitzero"`
 	Lease           *RunLease      `json:"lease,omitzero"`
 	StartedAt       string         `json:"startedAt,omitzero"`

@@ -496,10 +496,10 @@ func (s *session) printLog(ctx context.Context, name string, after *int64) (api.
 	return logs, nil
 }
 
-// printEphemeral prints what the kernel holds of the log of the Run named name
-// after what l says was printed. The logs of a Run that are ephemeral are gone
-// soon after it ended.
-func (s *session) printEphemeral(ctx context.Context, name string, l *shownLog) error {
+// printHeld prints what the log of the Run named name holds after what l says
+// was printed. The logs of a Run that are ephemeral are gone soon after it
+// ended.
+func (s *session) printHeld(ctx context.Context, name string, l *shownLog) error {
 	for !l.done {
 		logs, err := s.printLog(ctx, name, &l.after)
 		if err != nil {
@@ -582,32 +582,38 @@ func cmdCancel(ctx context.Context, s *session, f *flags) error {
 // shownLog is how much of the log of a Run a command has printed.
 type shownLog struct {
 	after int64
-	// ephemeral is set once the Run is known to have ephemeral logs, and done
-	// once nothing of its log is left to print here: it is stored, or printed to
-	// its end.
-	ephemeral, done bool
+	// prints is set once the Run is known to be one whose log is printed, and done
+	// once nothing of its log is left to print here: it is only stored, or printed
+	// to its end.
+	prints, done bool
+}
+
+// printsLog reports whether a command that waits for r prints its log.
+func printsLog(r runObject) bool {
+	return r.Status.Logs == kinds.LogsEphemeral || r.Status.Orchestrator
 }
 
 // printWaiting prints what the Runs named names, which the command waits for
-// later, wrote so far when their logs are ephemeral: that may be gone by then.
+// later, wrote so far when their logs are ephemeral, which may be gone by then,
+// or tell of the steps of an orchestrator, which must be read as they come.
 func (s *session) printWaiting(ctx context.Context, names []string, shown map[string]*shownLog) error {
 	for _, name := range names {
 		l := shown[name]
 		if l.done {
 			continue
 		}
-		if !l.ephemeral {
+		if !l.prints {
 			var r runObject
 			err := s.call(ctx, api.MethodGet, api.GetParams{APIVersion: kinds.APIVersion, Kind: kinds.Run, Name: name}, &r)
 			if err != nil {
 				return err
 			}
-			if l.ephemeral = r.Status.Logs == kinds.LogsEphemeral; !l.ephemeral {
+			if l.prints = printsLog(r); !l.prints {
 				l.done = true
 				continue
 			}
 		}
-		if err := s.printEphemeral(ctx, name, l); err != nil {
+		if err := s.printHeld(ctx, name, l); err != nil {
 			return err
 		}
 	}
@@ -653,8 +659,9 @@ func (s *session) uncounted() error {
 // returns its exit code. On a terminal, a person is asked to approve; an
 // agent, a command without a terminal, or a person who gave every answer
 // that is theirs to give, waits up to wait for someone else to answer. It
-// prints what each of runs with ephemeral logs writes meanwhile, after what
-// shown says was printed.
+// prints what each of runs with ephemeral logs, or of an orchestrator, writes
+// meanwhile, after what shown says was printed, and what the plan of a dry run
+// warns of.
 func (s *session) await(ctx context.Context, runs []string, wait time.Duration, shown map[string]*shownLog) (int, error) {
 	name := runs[0]
 	deadline := time.Now().Add(wait)
@@ -663,8 +670,8 @@ func (s *session) await(ctx context.Context, runs []string, wait time.Duration, 
 		var r runObject
 		p := api.GetParams{APIVersion: kinds.APIVersion, Kind: kinds.Run, Name: name}
 		err := s.call(ctx, api.MethodGet, p, &r)
-		if err == nil && r.Status.Logs == kinds.LogsEphemeral {
-			err = s.printEphemeral(ctx, name, shown[name])
+		if err == nil && printsLog(r) {
+			err = s.printHeld(ctx, name, shown[name])
 		}
 		if err == nil {
 			err = s.printWaiting(ctx, runs[1:], shown)
@@ -681,10 +688,7 @@ func (s *session) await(ctx context.Context, runs []string, wait time.Duration, 
 		phase := r.Status.Phase
 		switch {
 		case phase.Final():
-			say(s.env.Stdout, "%s\n", msg(msgRunEnded, shortID(name), phase))
-			if r.Status.Error != nil && phase != kinds.PhaseSucceeded {
-				say(s.env.Stderr, "%s: %s\n", r.Status.Error.Reason, r.Status.Error.Message)
-			}
+			s.printEnd(name, r)
 			return phaseCode(phase), nil
 		case phase == kinds.PhaseUnknown:
 			say(s.env.Stdout, "%s\n", msg(msgRunEnded, shortID(name), phase))
@@ -705,6 +709,23 @@ func (s *session) await(ctx context.Context, runs []string, wait time.Duration, 
 		if err := sleep(ctx, pollInterval); err != nil {
 			return 0, err
 		}
+	}
+}
+
+// printEnd prints how the Run r, named name, ended: what the plan of a dry run
+// warns of, and the error of one that did not succeed.
+func (s *session) printEnd(name string, r runObject) {
+	phase := r.Status.Phase
+	say(s.env.Stdout, "%s\n", msg(msgRunEnded, shortID(name), phase))
+	if r.Spec.DryRun {
+		list, _ := r.Status.Plan["warnings"].([]any)
+		for _, w := range list {
+			text, _ := w.(string)
+			printWarnings(s, []string{text})
+		}
+	}
+	if r.Status.Error != nil && phase != kinds.PhaseSucceeded {
+		say(s.env.Stderr, "%s: %s\n", r.Status.Error.Reason, r.Status.Error.Message)
 	}
 }
 

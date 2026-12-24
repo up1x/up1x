@@ -2,7 +2,10 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
+	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -198,5 +201,114 @@ func TestWorkflowsThatRunEachOtherEndFailedWithinTheDepthOfRuns(t *testing.T) {
 	}
 	if !slices.Contains(reasons, "DepthExceeded") && !slices.Contains(reasons, "HeldByAncestor") {
 		t.Errorf("reasons = %v, want the depth or the lease to stop the loop", reasons)
+	}
+}
+
+func TestAWorkflowThatRetriesAnotherTakesAChangeOfItWhileItsStepsAreIdempotent(t *testing.T) {
+	t.Parallel()
+	const probe = "{ name: read, target: host/local, action: probe }"
+	calls := func(name, target string) string {
+		return "  " + name + ": { steps: [{ name: call, target: workflow/" + target + ", action: run, retry: { max: 1 } }] }\n"
+	}
+	for name, callers := range map[string]string{
+		"called directly":        calls("b", "c"),
+		"called through another": calls("a", "b") + calls("b", "c"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t)
+			with := func(description, steps string) {
+				w.write("up1x.yaml", releaseRoot+"workflows:\n"+callers+"  c: { outputs: { is: "+description+" }, steps: ["+steps+"] }\n")
+			}
+			// The plugin names no calls in the apply that installs its Package.
+			w.write("up1x.yaml", releaseRoot)
+			w.must("trust")
+			w.must("apply")
+			with("first", probe)
+			w.must("apply")
+			with("second", probe)
+			w.must("apply")
+
+			stored := func() any { return w.object("workflow/c")["spec"] }
+			before := stored()
+			with("third", probe+", { name: tell, target: command/tell, action: run }")
+			r := w.up1x(nil, "apply")
+			if out := r.stdout + r.stderr; r.code == 0 || !strings.Contains(out, `retries action run of Workflow "c", which is not idempotent`) {
+				t.Errorf("apply of a step that is not idempotent = %d %q, want it refused, naming the call of c", r.code, out)
+			}
+			if after := stored(); !reflect.DeepEqual(after, before) {
+				t.Errorf("spec of c = %v, want it as before the apply that was refused: %v", after, before)
+			}
+		})
+	}
+}
+
+func TestTheCLIWarnsOfTheStepsOfAWorkflowThatCannotBeUndone(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	w.write("up1x.yaml", releaseRoot+"workflows:\n"+
+		"  tidy: { steps: [{ name: look, target: host/local, action: probe }, { name: sweep, target: command/check, action: run }] }\n")
+	w.must("trust")
+	w.must("apply")
+	if r := w.must("run", "workflow/tidy", "--dry-run"); strings.Count(r.stderr, "cannot be undone") != 1 || !strings.Contains(r.stderr, "warning: run of command/check cannot be undone\n") {
+		t.Errorf("dry run = %q, want a warning of sweep alone", r.stderr)
+	}
+	const line = "up1x: step sweep asks to run run of Command check, which cannot be undone\n"
+	r := w.must("run", "workflow/tidy")
+	if strings.Count(r.stderr, "cannot be undone") != 1 || !strings.Contains(r.stderr, line) {
+		t.Errorf("run = %q, want it to warn of sweep once", r.stderr)
+	}
+	if logs := w.must("logs", runName(t, r.stdout)); !strings.Contains(logs.stderr, line) {
+		t.Errorf("logs = %q, want the warning", logs.stderr)
+	}
+}
+
+func TestARedriveWhoseAnswerDiffersReusesNoStepOfAWorkflowWithinIt(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	// The plugin names no calls in the apply that installs its Package.
+	w.write("up1x.yaml", releaseRoot)
+	w.must("trust")
+	w.must("apply")
+	customer := "inputs: { type: object, properties: { customer: { type: string } } }"
+	w.write("up1x.yaml", releaseRoot+
+		"  invoice: { argv: [sh, -c, 'echo \"$UP1X_INPUT_CUSTOMER\" >> invoices'], "+customer+" }\n"+
+		"  notify: { argv: [sh, -c, 'exit 1'] }\n"+
+		"workflows:\n"+
+		"  bill:\n    inputs: { properties: { customer: { type: string } } }\n    steps:\n"+
+		"      - { name: invoice, target: command/invoice, action: run, with: { customer: \"${inputs.customer}\" } }\n"+
+		"      - { name: notify, target: command/notify, action: run }\n"+
+		"  sell:\n    steps:\n      - { name: who, ask: { type: text, prompt: \"Who buys?\" } }\n"+
+		"      - { name: bill, target: workflow/bill, action: run, with: { customer: \"${steps.who.outputs.value}\" } }\n")
+	w.must("apply")
+	// sold answers the Run that args make with the customer, and returns its name
+	// once it failed.
+	sold := func(customer string, args ...string) string {
+		r := w.up1x(nil, args...)
+		if r.code != 4 {
+			t.Fatalf("up1x %v = %d %q %q, want 4: awaiting the customer", args, r.code, r.stdout, r.stderr)
+		}
+		name := runNameOf(w.object("run/" + runName(t, r.stdout)))
+		var ins []input
+		if !eventually(func() bool { ins = w.inputs(name); return len(ins) == 1 }) {
+			t.Fatalf("Inputs = %v, want the customer", ins)
+		}
+		w.answer(ins[0].name, customer)
+		if !eventually(func() bool { p := w.runStatus(name)["phase"]; return p == "Failed" || p == "Succeeded" }) {
+			t.Fatalf("status = %v, want it ended", w.runStatus(name))
+		}
+		return name
+	}
+	old := sold("anna", "run", "workflow/sell")
+	again := sold("budi", "run", "retry", old)
+	inner := w.childRuns(again)["bill"]
+	st, _ := inner["status"].(map[string]any)
+	msg := fmt.Sprint(st["error"])
+	if phaseOf(inner) != "Failed" || !strings.Contains(msg, "would run otherwise now") {
+		t.Errorf("the Workflow within = %s %s, want it Failed as its invoice would differ", phaseOf(inner), msg)
+	}
+	out, err := os.ReadFile(filepath.Join(w.ws, "invoices"))
+	if err != nil || string(out) != "anna\n" {
+		t.Errorf("invoices = %q %v, want that of anna alone", out, err)
 	}
 }

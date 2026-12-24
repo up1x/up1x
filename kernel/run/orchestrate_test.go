@@ -5,6 +5,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -83,7 +84,7 @@ func newFlowEnvOf(t *testing.T, files map[string]string) (*execEnv, *apply.Appli
 	t.Helper()
 	e := newExecEnvWith(t, execSetup{
 		files: files, kinds: []string{"Step", "Flow"}, actions: []string{"do", "once", "wipe", "raise", "look", "run"},
-		permissions: []string{"runs:create:flows.example.com/Step", "runs:create:flows.example.com/Flow"}, config: map[string]any{"calls": []any{"Flow"}},
+		permissions: []string{"runs:create:flows.example.com/Step", "runs:create:flows.example.com/Flow", "runs:create:flows.example.com/Crew"}, config: map[string]any{"calls": []any{"Flow"}},
 	})
 	a := &apply.Applier{Store: e.store, Catalog: e.ws.Catalog, Project: render.Project{Name: "shop"}, Policies: e.set, Validate: e.invoker.Validate}
 	return e, a
@@ -656,11 +657,14 @@ func TestADryRunOfAnOrchestratorShowsItsCallsWithTheirTraits(t *testing.T) {
 	e.start()
 	e.step("a", `{"do": "succeed"}`)
 	e.step("c", `{"do": "succeed"}`)
-	f := e.mustFlow(a, steps("", "one:a:do", "two:c:once"))
+	f := e.mustFlow(a, steps("", "one:a:do", "two:c:once", "three:c:wipe"))
 	c := e.awaitPhase(e.submit(f, "run", runOptions{dryRun: true}), kinds.PhaseSucceeded)
 	changes, _ := c.Status.Plan["changes"].([]any)
-	if len(changes) != 2 {
-		t.Fatalf("plan = %v, want two calls", c.Status.Plan)
+	if len(changes) != 3 {
+		t.Fatalf("plan = %v, want three calls", c.Status.Plan)
+	}
+	if w, _ := c.Status.Plan["warnings"].([]any); len(w) != 1 || w[0] != "wipe of step/c cannot be undone" {
+		t.Errorf("warnings = %v, want one, for the step that is irreversible", c.Status.Plan["warnings"])
 	}
 	second, _ := changes[1].(map[string]any)
 	traits, _ := second["traits"].(map[string]any)
@@ -672,6 +676,61 @@ func TestADryRunOfAnOrchestratorShowsItsCallsWithTheirTraits(t *testing.T) {
 	}
 	if got := c.Status.Traits.Idempotent; got == nil || *got {
 		t.Errorf("the traits of the orchestrator are %+v, want the heaviest of its calls", c.Status.Traits)
+	}
+}
+
+// warnings returns the lines of the log of the Run named name that the kernel
+// wrote.
+func (e *execEnv) warnings(name string) []string {
+	e.t.Helper()
+	entries, _, err := e.store.ReadLog(e.t.Context(), e.get(name).Record.Object.Metadata.UID, 0, 100, 0)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	var out []string
+	for line := range strings.SplitSeq(text(entries)+e.followedText(name), "\n") {
+		if strings.HasPrefix(line, "up1x: ") {
+			out = append(out, line)
+		}
+	}
+	return out
+}
+
+func TestTheLogOfAnOrchestratorWarnsBeforeAStepThatCannotBeUndone(t *testing.T) {
+	allow := strings.ReplaceAll(flowPolicy("wipe", "Step", "actions: [wipe]", "allow"), "agent:budi", "user:budi")
+	for _, logs := range []string{"stored", "ephemeral"} {
+		t.Run(logs, func(t *testing.T) {
+			files := flowFiles(allow)
+			files["pkgs/machines/defs/flow.yaml"] += "      logs: " + logs + "\n"
+			e, a := newFlowEnvOf(t, files)
+			e.start()
+			dir := t.TempDir()
+			file, sent := filepath.Join(dir, "go"), filepath.Join(dir, "sent")
+			e.step("a", `{"do": "succeed"}`)
+			e.step("b", `{"do": "wait", "file": "`+file+`"}`)
+			e.step("c", `{"do": "flaky", "file": "`+sent+`", "succeedAt": 2}`)
+			name := e.submit(e.mustFlow(a, steps("", "one:a:do", "two:b:wipe", "three:c:once")), "run", runOptions{})
+			// The tool of the second step runs, with nobody asked.
+			e.waitFor(file + ".started")
+			want := []string{"up1x: step two asks to run wipe of Step b, which cannot be undone"}
+			if got := e.warnings(name); !slices.Equal(got, want) {
+				t.Errorf("warnings while the step runs = %q, want %q", got, want)
+			}
+			e.touch(file)
+			// The invokes that follow replay the step.
+			e.awaitPhase(name, kinds.PhaseFailed)
+			if got := e.warnings(name); !slices.Equal(got, want) {
+				t.Errorf("warnings = %q, want %q", got, want)
+			}
+			c, err := e.retry(name, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c = e.awaitPhase(c.Record.Object.Metadata.Name, kinds.PhaseSucceeded)
+			if got := e.warnings(c.Record.Object.Metadata.Name); len(got) != 0 {
+				t.Errorf("warnings of the redrive, which reuses the step = %q, want none", got)
+			}
+		})
 	}
 }
 

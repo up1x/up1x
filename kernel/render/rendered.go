@@ -103,6 +103,10 @@ type Action struct {
 	// files. They are complete.
 	Traits  kinds.Traits `json:"traits"`
 	Agentic bool         `json:"agentic,omitzero"`
+	// CallsUnknown reports that the action runs, itself or through what it
+	// calls, an orchestrator whose plugin has not named its calls for its
+	// effective spec: Traits then hold the heaviest in their place.
+	CallsUnknown bool `json:"callsUnknown,omitzero"`
 	// TimeoutMs is the timeout of one invoke, in milliseconds.
 	TimeoutMs int64 `json:"timeoutMs"`
 	// TotalTimeoutMs bounds a Run of an orchestrating action from when it

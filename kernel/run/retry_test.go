@@ -57,7 +57,7 @@ func (e *execEnv) retryWith(old string, fromStart bool, edit func(*render.Result
 			Target: target, Render: res, Principal: p, CreatedBy: p.String(), Surface: principal.CLI,
 			Direct: true, PolicyDigest: e.set.Digest(),
 		}
-		if err := req.Retry(ctx, tx, prev, fromStart); err != nil {
+		if err := req.Retry(ctx, tx, r.Env(run.Env{Policies: e.set, Catalog: e.ws.Catalog}), prev, fromStart); err != nil {
 			return err
 		}
 		c, err = run.Create(ctx, tx, req)
@@ -198,38 +198,32 @@ func TestARetryFromTheStartRunsEveryStepAndEachAsksForItsOwnApproval(t *testing.
 	}
 }
 
-// approveUntil approves every child of the Run named parent that awaits
-// its approval, until the parent is in phase.
+// approveUntil approves the Run named parent and every child of it that awaits
+// its approvals, until the parent is in phase.
 func (e *execEnv) approveUntil(parent string, phase kinds.Phase) run.Created {
 	e.t.Helper()
 	deadline := time.Now().Add(patience)
 	for {
-		if c := e.get(parent); c.Status.Phase == phase {
+		c := e.get(parent)
+		if c.Status.Phase == phase {
 			return c
 		}
-		for _, k := range e.children(parent) {
+		if c.Status.Phase.Final() {
+			e.t.Fatalf("run %s is %s %+v, not %s", parent, c.Status.Phase, c.Status.Error, phase)
+		}
+		for _, k := range append(e.children(parent), c) {
 			if s := run.StateOf(k.Status); s.Phase == kinds.PhaseAwaitingInput && s.Awaiting == run.AwaitingObligations {
-				e.approve(k.Record.Object.Metadata.Name)
+				for i := range k.Status.Obligations {
+					e.approveInput(k.Record.Object.Metadata.Name, i)
+				}
 			}
 		}
+		// A Run on a Composition goes on a tick after it started.
+		e.clock.add(10 * time.Millisecond)
 		if time.Now().After(deadline) {
 			e.t.Fatalf("run %s is %s, not %s", parent, e.get(parent).Status.Phase, phase)
 		}
 		time.Sleep(5 * time.Millisecond)
-	}
-}
-
-func TestARetryOfARunOnACompositionRunsOnlyFromTheStart(t *testing.T) {
-	var target store.Record
-	target.Object.Metadata.UID = "u1"
-	old := run.Created{Spec: kinds.RunSpec{Target: kinds.ObjectRef{UID: "u1"}, Action: "apply"}, Status: kinds.RunStatus{Phase: kinds.PhaseFailed, Composition: true}}
-	old.Record.Object.Metadata.Name = "r1"
-	req := run.Request{Target: target}
-	if err := req.Retry(t.Context(), nil, old, false); err == nil {
-		t.Error("a retry of a Run on a Composition that reuses its calls was made")
-	}
-	if err := req.Retry(t.Context(), nil, old, true); err != nil || req.RetryOf != "r1" || req.Action != "apply" || req.FromStart {
-		t.Errorf("retry from the start = %v, %+v, want a Run of apply that retries r1", err, req)
 	}
 }
 
@@ -363,42 +357,141 @@ func TestARetryOfARunWhoseTargetWasMadeAgainIsRefused(t *testing.T) {
 	wantConflict(t, err, run.ReasonNotRetryable)
 }
 
-// nestedFlows stores a Flow g that issues an invoice and then sends a
-// notification that fails, and applies the Flow f that runs g as its one
-// step. It returns f.
-func nestedFlows(t *testing.T, e *execEnv, a *apply.Applier) store.Record {
+// invoicing are the steps of a Flow, as its spec, that issue an invoice, which
+// takes effect once as a line in the file issued, and then send a notification,
+// which fails before its try sentAt, as a line in sent.
+func invoicing(t *testing.T, e *execEnv, action, sentAt string) (spec, issued, sent string) {
 	t.Helper()
 	dir := t.TempDir()
-	e.step("invoice", `{"do": "flaky", "file": "`+filepath.Join(dir, "issued")+`", "succeedAt": 1}`)
-	e.step("notify", `{"do": "flaky", "file": "`+filepath.Join(dir, "sent")+`", "succeedAt": 9}`)
-	g := kerneltest.Object(t, e.ws.Catalog, "flows.example.com/Flow", "g", steps("", "issue:invoice:once", "notify:notify:once"))
+	issued, sent = filepath.Join(dir, "issued"), filepath.Join(dir, "sent")
+	e.step("invoice", `{"do": "flaky", "file": "`+issued+`", "succeedAt": 1}`)
+	e.step("notify", `{"do": "flaky", "file": "`+sent+`", "succeedAt": `+sentAt+`}`)
+	return steps("", "issue:invoice:"+action, "notify:notify:"+action), issued, sent
+}
+
+// calling is the spec of a Flow whose one step, inner, runs action on the object
+// name of kind, with extra members of the step.
+func calling(kind, name, action, extra string) string {
+	return `{"test": {"do": "orchestrate", "steps": [{"id": "inner", "target": {"apiVersion": "flows.example.com/v1", "kind": "` + kind + `", "name": "` + name + `"}, "action": "` + action + `"` + extra + `}]}}`
+}
+
+// applyFlow applies the Flow name with spec.
+func applyFlow(t *testing.T, e *execEnv, a *apply.Applier, name, spec string) {
+	t.Helper()
+	g := kerneltest.Object(t, e.ws.Catalog, "flows.example.com/Flow", name, spec)
 	g.Metadata.UID = ""
 	if _, err := a.Apply(t.Context(), apply.Request{Objects: []object.Object{g}, FieldManager: "cli", Principal: principal.User("budi"), SaveOnly: true}); err != nil {
 		t.Fatal(err)
 	}
-	return e.mustFlow(a, `{"test": {"do": "orchestrate", "steps": [{"id": "inner", "target": {"apiVersion": "flows.example.com/v1", "kind": "Flow", "name": "g"}, "action": "run"}]}}`)
 }
 
-func TestARedriveOfAFlowWhoseFailedStepIsAFlowIsAConflict(t *testing.T) {
+// nestedFlows applies a Flow g that issues an invoice and then sends a
+// notification that fails before its try sentAt, and the Flow f that runs g as its one step.
+// It returns f and the files of invoicing.
+func nestedFlows(t *testing.T, e *execEnv, a *apply.Applier, sentAt string) (f store.Record, issued, sent string) {
+	t.Helper()
+	spec, issued, sent := invoicing(t, e, "once", sentAt)
+	applyFlow(t, e, a, "g", spec)
+	return e.mustFlow(a, calling("Flow", "g", "run", "")), issued, sent
+}
+
+func TestARedriveRunsNoStepAgainThatSucceededWithinAStep(t *testing.T) {
+	// crew returns the Crew c whose action go calls own, which does what own
+	// says, and then its Flow, whose spec is flow.
+	crew := func(e *execEnv, own, flow string) store.Record {
+		return e.objectOf("flows.example.com/Crew", "c", `{"own": `+own+`, "flow": `+strings.TrimSuffix(strings.TrimPrefix(flow, `{"test": `), "}")+`}`)
+	}
+	for name, tt := range map[string]struct {
+		// make stores the objects, and returns the one to run action on and the files
+		// of what may take effect once and of what fails twice.
+		make   func(e *execEnv, a *apply.Applier) (rec store.Record, issued, sent string)
+		action string
+	}{
+		"a Flow that runs a Flow": {func(e *execEnv, a *apply.Applier) (store.Record, string, string) {
+			return nestedFlows(e.t, e, a, "3")
+		}, "run"},
+		"a Flow that runs a Composition": {func(e *execEnv, a *apply.Applier) (store.Record, string, string) {
+			dir := e.t.TempDir()
+			issued, sent := filepath.Join(dir, "issued"), filepath.Join(dir, "sent")
+			e.step("notify", `{"do": "flaky", "file": "`+sent+`", "succeedAt": 3}`)
+			crew(e, `{"do": "flaky", "file": "`+issued+`", "succeedAt": 1}`, steps("", "notify:notify:once"))
+			return e.mustFlow(a, calling("Crew", "c", "go", "")), issued, sent
+		}, "run"},
+		"a Composition that runs a Flow": {func(e *execEnv, _ *apply.Applier) (store.Record, string, string) {
+			spec, issued, sent := invoicing(e.t, e, "once", "3")
+			return crew(e, `{"do": "succeed"}`, spec), issued, sent
+		}, "go"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			files := flowFiles("")
+			files["pkgs/machines/defs/crew.yaml"] = crewDefinition("once")
+			e, a := newFlowEnvOf(t, files)
+			e.start()
+			rec, issued, sent := tt.make(e, a)
+			old := e.approveUntil(e.submit(rec, tt.action, runOptions{}), kinds.PhaseFailed).Record.Object.Metadata.Name
+			e.awaitIdle()
+			// The second retry reuses what the first Run did, too.
+			for _, want := range []kinds.Phase{kinds.PhaseFailed, kinds.PhaseSucceeded} {
+				c, err := e.retry(old, false)
+				if err != nil {
+					t.Fatal(err)
+				}
+				name := e.approveUntil(c.Record.Object.Metadata.Name, want).Record.Object.Metadata.Name
+				e.awaitIdle()
+				if inner := e.children(name); len(inner) != 1 || inner[0].Spec.RetryOf == "" {
+					t.Errorf("children of the retry = %+v, want one that retries that of %s", inner, old)
+				}
+				old = name
+			}
+			if i, s := lines(t, issued), lines(t, sent); i != 1 || s != 3 {
+				t.Errorf("the invoice was issued %d times and the notification sent %d, want 1 and 3", i, s)
+			}
+		})
+	}
+}
+
+func TestARedriveOfAFlowWhoseFailedStepChangedIsAConflict(t *testing.T) {
 	e, a := newFlowEnv(t, "")
 	e.start()
-	f := nestedFlows(t, e, a)
-	parent := e.submit(f, "run", runOptions{})
-	e.awaitPhase(parent, kinds.PhaseFailed)
+	f, issued, sent := nestedFlows(t, e, a, "2")
+	parent := e.awaitPhase(e.submit(f, "run", runOptions{}), kinds.PhaseFailed).Record.Object.Metadata.Name
 	e.awaitIdle()
+	applyFlow(t, e, a, "g", steps(`"text": "paid"`, "issue:invoice:once", "notify:notify:once"))
 	_, err := e.retry(parent, false)
-	if re, ok := errors.AsType[*run.Error](err); !ok || re.Reason != run.ReasonNestedRedrive {
-		t.Fatalf("retry = %v, want %s", err, run.ReasonNestedRedrive)
+	wantConflict(t, err, run.ReasonSpecChanged)
+	if i, s := lines(t, issued), lines(t, sent); i != 1 || s != 1 {
+		t.Errorf("the invoice was issued %d times and the notification sent %d, want once each", i, s)
 	}
-	if _, err := e.retry(parent, true); err != nil {
-		t.Errorf("retry from the start = %v, want a new Run", err)
+	c, err := e.retry(parent, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.awaitPhase(c.Record.Object.Metadata.Name, kinds.PhaseSucceeded)
+	if n := lines(t, issued); n != 2 {
+		t.Errorf("the invoice was issued %d times, want again from the start", n)
+	}
+}
+
+func TestATryOfAStepInTheSameRunIsNoRedrive(t *testing.T) {
+	e, a := newFlowEnv(t, "")
+	e.start()
+	spec, issued, _ := invoicing(t, e, "do", "2")
+	applyFlow(t, e, a, "g", spec)
+	f := e.mustFlow(a, calling("Flow", "g", "run", `, "retries": 1`))
+	parent := e.awaitPhase(e.submit(f, "run", runOptions{}), kinds.PhaseSucceeded).Record.Object.Metadata.Name
+	tries := e.children(parent)
+	if len(tries) != 2 || tries[0].Spec.RetryOf != "" || tries[1].Spec.RetryOf != "" {
+		t.Errorf("tries of the step = %+v, want two that retry no Run", tries)
+	}
+	if n := lines(t, issued); n != 2 {
+		t.Errorf("the invoice was issued %d times, want once by each try", n)
 	}
 }
 
 func TestARetryWhileADescendantOfTheRunHasNotEndedIsAConflict(t *testing.T) {
 	e, a := newFlowEnv(t, "")
 	e.start()
-	f := nestedFlows(t, e, a)
+	f, _, _ := nestedFlows(t, e, a, "2")
 	parent := e.submit(f, "run", runOptions{})
 	e.awaitPhase(parent, kinds.PhaseFailed)
 	e.awaitIdle()
@@ -430,7 +523,7 @@ func TestARetryWhileADescendantOfTheRunHasNotEndedIsAConflict(t *testing.T) {
 func TestARetryOfAStepOfAnOrchestratorIsRefused(t *testing.T) {
 	e, a := newFlowEnv(t, "")
 	e.start()
-	f := nestedFlows(t, e, a)
+	f, _, _ := nestedFlows(t, e, a, "2")
 	parent := e.submit(f, "run", runOptions{})
 	e.awaitPhase(parent, kinds.PhaseFailed)
 	e.awaitIdle()
@@ -439,4 +532,73 @@ func TestARetryOfAStepOfAnOrchestratorIsRefused(t *testing.T) {
 	if re, ok := errors.AsType[*run.Error](err); !ok || re.Reason != run.ReasonNotRetryable || !strings.Contains(re.Message, "retry the parent Run") {
 		t.Errorf("retry of a step = %v, want %s", err, run.ReasonNotRetryable)
 	}
+}
+
+func TestARunIsRetriedOnlyThroughItsLatestRetry(t *testing.T) {
+	for name, fromStart := range map[string]bool{"a redrive": false, "a retry from the start": true} {
+		t.Run(name, func(t *testing.T) {
+			e, a := newFlowEnv(t, "")
+			e.start()
+			dir := t.TempDir()
+			b, c := filepath.Join(dir, "b"), filepath.Join(dir, "c")
+			e.step("a", `{"do": "succeed"}`)
+			e.step("b", `{"do": "flaky", "file": "`+b+`", "succeedAt": 2}`)
+			e.step("c", `{"do": "flaky", "file": "`+c+`", "succeedAt": 2}`)
+			f := e.mustFlow(a, steps("", "one:a:once", "two:b:once", "three:c:once"))
+			nameOf := func(c run.Created) string { return c.Record.Object.Metadata.Name }
+			first := nameOf(e.awaitPhase(e.submit(f, "run", runOptions{}), kinds.PhaseFailed))
+			retried, err := e.retry(first, fromStart)
+			if err != nil {
+				t.Fatal(err)
+			}
+			second := nameOf(e.awaitPhase(nameOf(retried), kinds.PhaseFailed))
+			// Only a latest Run that may be retried is worth a hint to retry it.
+			refused := func(old, latest string, again bool) {
+				t.Helper()
+				_, err := e.retry(old, false)
+				wantConflict(t, err, run.ReasonRetriedSince)
+				if msg := err.Error(); !strings.Contains(msg, latest) || !strings.Contains(msg, "--from-start") || strings.Contains(msg, "retry that one") != again {
+					t.Errorf("error = %v, want it to name Run %s, with a hint to retry that: %t", err, latest, again)
+				}
+			}
+			refused(first, second, true)
+			retried, err = e.retry(second, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			third := nameOf(e.awaitPhase(nameOf(retried), kinds.PhaseSucceeded))
+			// The same request again names the Run that it made.
+			if again, err := e.retry(second, false); err != nil || !again.Existing || nameOf(again) != third {
+				t.Errorf("the same retry again = %s %v, want Run %s", nameOf(again), err, third)
+			}
+			refused(first, third, false)
+			if i, j := lines(t, b), lines(t, c); i != 2 || j != 2 {
+				t.Errorf("b ran %d times and c %d, want 2 each", i, j)
+			}
+		})
+	}
+}
+
+func TestARetryThatRunsIsReturnedAndKeepsOthersOfItsFamilyAway(t *testing.T) {
+	e, a := newFlowEnv(t, "")
+	e.start()
+	dir := t.TempDir()
+	file := filepath.Join(dir, "go")
+	e.step("a", `{"do": "flaky", "file": "`+filepath.Join(dir, "a")+`", "succeedAt": 2}`)
+	e.step("b", `{"do": "wait", "file": "`+file+`"}`)
+	f := e.mustFlow(a, steps("", "one:a:once", "two:b:once"))
+	first := e.awaitPhase(e.submit(f, "run", runOptions{}), kinds.PhaseFailed).Record.Object.Metadata.Name
+	retried, err := e.retry(first, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second := retried.Record.Object.Metadata.Name
+	e.waitFor(file + ".started")
+	if again, err := e.retry(first, false); err != nil || again.Record.Object.Metadata.Name != second {
+		t.Errorf("the same retry again = %s %v, want Run %s", again.Record.Object.Metadata.Name, err, second)
+	}
+	_, err = e.retry(first, true)
+	wantConflict(t, err, run.ReasonChildNotSettled)
+	e.touch(file)
+	e.awaitPhase(second, kinds.PhaseSucceeded)
 }

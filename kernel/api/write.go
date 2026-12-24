@@ -323,7 +323,8 @@ type RunParams struct {
 	Args []string `json:"args,omitzero"`
 	// RetryOf names a Run to retry, which ended other than Succeeded, in
 	// place of a target, action and inputs. FromStart runs every step of a
-	// Run of an orchestrator again, rather than reuse those that succeeded.
+	// Run of an orchestrator, or on a Composition, again, rather than reuse
+	// those that succeeded.
 	RetryOf   string `json:"retryOf,omitzero"`
 	FromStart bool   `json:"fromStart,omitzero"`
 }
@@ -463,7 +464,7 @@ func (s *Server) retry(ctx context.Context, c Caller, p RunParams) (RunResult, e
 			Principal: c.Principal, CreatedBy: c.Principal.String(), Surface: c.Surface,
 			Direct: true, PolicyDigest: in.Policies.Digest(), Now: s.now(),
 		}
-		if err := req.Retry(ctx, tx, old, p.FromStart); err != nil {
+		if err := req.Retry(ctx, tx, r.Env(run.Env{Policies: in.Policies, Catalog: in.Catalog}), old, p.FromStart); err != nil {
 			return err
 		}
 		if created, err = run.Create(ctx, tx, req); err != nil {

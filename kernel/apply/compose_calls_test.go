@@ -225,3 +225,28 @@ func TestAFlowMayCallWhatReadsTheCompositionThatItIsIn(t *testing.T) {
 		}
 	}
 }
+
+func TestAnActionOfACompositionTellsThatWhatItsFlowCallsIsNotKnown(t *testing.T) {
+	t.Parallel()
+	e := newLifecycleEnvWith(t, callingFiles("", ""))
+	crew := func(size string) object.Object { return e.object("Crew", "shop", `{"size": `+size+`}`) }
+	action := func() render.Action {
+		rec, _ := e.lookup(crew("1"))
+		r, _, err := render.ReadRendered(rec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r.Actions["go"]
+	}
+	e.converge(crew("1"))
+	if !action().CallsUnknown {
+		t.Errorf("go = %+v, want its calls unknown before the plugin of the Flow names them", action())
+	}
+	migrate := e.object("Step", "migrate", `{}`)
+	e.converge(migrate)
+	nameCall(t, e.store, migrate)
+	e.converge(crew("2"))
+	if a := action(); a.CallsUnknown || !*a.Traits.Idempotent {
+		t.Errorf("go = %+v, want its calls known, and idempotent as the Step is", a)
+	}
+}

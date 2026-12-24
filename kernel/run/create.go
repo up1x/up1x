@@ -99,7 +99,8 @@ type Request struct {
 	OnBehalfOf string
 	ParentRun  string
 	RetryOf    string
-	// FromStart, with RetryOf, runs every step of an orchestrator again.
+	// FromStart, with RetryOf, runs every step of an orchestrator, or call of a
+	// Composition, again.
 	FromStart bool
 	// FromScope, for a Run of the adopt of the lifecycle, takes over only
 	// what the Store of that fencingScope marked.
@@ -262,6 +263,9 @@ func Create(ctx context.Context, tx *store.Tx, req Request) (Created, error) {
 		found, ok, err := prior(ctx, tx, req, spec, dedup, digest, info.Traits)
 		if err != nil || ok {
 			return found, err
+		}
+		if spec.RetryOf, err = redriveOf(ctx, tx, req, spec); err != nil {
+			return Created{}, err
 		}
 	}
 	if spec.IdempotencyKey == "" {
@@ -701,8 +705,8 @@ func newStatus(req Request, digest string, traits kinds.Traits, action string) (
 	if logs := req.Render.Actions[action].Logs; logs == kinds.LogsEphemeral {
 		status.Logs = logs
 	}
-	if status.Orchestrator {
-		d, err := jcs.Digest(req.Render.Spec)
+	if status.Orchestrator || status.Composition {
+		d, err := effectiveDigest(req.Render)
 		if err != nil {
 			return kinds.RunStatus{}, fmt.Errorf("create run: %w", err)
 		}

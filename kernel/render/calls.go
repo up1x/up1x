@@ -55,6 +55,8 @@ type Call struct {
 	UID    string       `json:"uid,omitzero"`
 	Digest string       `json:"digest,omitzero"`
 	Traits kinds.Traits `json:"traits"`
+	// unknown is Action.CallsUnknown of its action.
+	unknown bool
 }
 
 // staticCalls returns the static calls of r, as Input takes them.
@@ -108,7 +110,9 @@ func (p *Prepared) calls(ctx context.Context, res *Result, ps *problems) error {
 			ps.add("/spec", "call %d: %v", i, err)
 			continue
 		}
-		if sc.Retry && (c.Traits.Idempotent == nil || !*c.Traits.Idempotent) {
+		// While what it calls is not known, its traits say nothing: the plugins
+		// name that before an apply stores it, or else a Run is not retried.
+		if sc.Retry && !c.unknown && (c.Traits.Idempotent == nil || !*c.Traits.Idempotent) {
 			ps.add("/spec", "call %d retries action %s of %s %q, which is not idempotent; only an idempotent action is retried", i, sc.Action, sc.Kind, sc.Name)
 		}
 		res.Calls = append(res.Calls, c)
@@ -146,7 +150,7 @@ func (p *Prepared) resolveCall(ctx context.Context, sc StaticCall) (Call, error)
 	}
 	c.UID, c.Digest = t.Object.Metadata.UID, t.Digest
 	if ta, ok := t.Actions[sc.Action]; ok {
-		c.Traits = ta.Traits
+		c.Traits, c.unknown = ta.Traits, ta.CallsUnknown
 	}
 	return c, nil
 }
@@ -174,4 +178,13 @@ func orchestratedTraits(res *Result, a *kinds.Action) kinds.Traits {
 		out = out.Heavier(*a.Traits)
 	}
 	return out
+}
+
+// callsUnknown returns Action.CallsUnknown of the action a of res.
+func (p *Prepared) callsUnknown(ctx context.Context, res *Result, a *kinds.Action) bool {
+	if comp := p.kind.Composition(); comp != nil {
+		ca := comp.Actions[a.Name]
+		return ca != nil && slices.ContainsFunc(ca.Calls, func(c *catalog.ComposedCall) bool { return p.callee(ctx, res, c).CallsUnknown })
+	}
+	return a.Orchestrates && (res.CallsFor == "" || slices.ContainsFunc(res.Calls, func(c Call) bool { return c.unknown }))
 }

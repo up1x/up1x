@@ -45,6 +45,8 @@ type call struct {
 	// missing reports a call that the Composition cannot make: an empty
 	// slot, with why.
 	missing string
+	// retryOf is the Run that the child Run redrives, or empty.
+	retryOf string
 }
 
 // result returns the rendering of the target of c.
@@ -857,6 +859,13 @@ func (x *Executor) composeIn(ctx context.Context, tx *store.Tx, name string, kep
 	if v.res == nil {
 		return "", failUnrendered(ctx, tx, &c, children, v.changed, now)
 	}
+	earlier, err := redrivenCalls(ctx, tx, c, v, children)
+	if e, ok := errors.AsType[*Error](err); ok {
+		return "", failRedrive(ctx, tx, &c, e, now)
+	}
+	if err != nil {
+		return "", err
+	}
 	outputs := map[string]map[string]any{}
 	k := &keeper{c: c, v: v, now: now, kept: kept, stale: map[render.ObjectRef]bool{}}
 	var cs []call
@@ -882,10 +891,62 @@ func (x *Executor) composeIn(ctx context.Context, tx *store.Tx, name string, kep
 		if i >= len(cs) {
 			return "", x.finishCompose(ctx, tx, &c, v, outputs, now)
 		}
+		cs[i].retryOf = earlier[cs[i].id]
 		if made, next, err := x.runCall(ctx, tx, &c, v, cs[i], children, outputs, now); err != nil || !next {
 			return made, err
 		}
 	}
+}
+
+// failRedrive fails the Run c on a Composition, before it made a child, as a retry
+// refused with e would be.
+func failRedrive(ctx context.Context, tx *store.Tx, c *Created, e *Error, now time.Time) error {
+	if err := c.Advance(Failed, "", e.Message, now); err != nil {
+		return err
+	}
+	c.Status.Error.Code, c.Status.Error.Reason = e.Code, e.Reason
+	return c.Save(ctx, tx)
+}
+
+// redrivenCalls adds to children, the child Runs of the Run c on a Composition,
+// whose target v holds, those that c reuses from the Runs it retries, and returns
+// by the id of the call the Runs that it redrives in turn. Before c made a child
+// it refuses what a retry refuses, as c may have waited long since for its approval.
+func redrivenCalls(ctx context.Context, tx *store.Tx, c Created, v view, children map[string]Created) (map[string]string, error) {
+	chain, err := redrives(ctx, tx, c)
+	if err != nil || len(chain) == 0 {
+		return nil, err
+	}
+	name := c.Record.Object.Metadata.Name
+	if len(children) == 0 {
+		old, err := Get(ctx, tx, chain[0])
+		if err != nil {
+			return nil, err
+		}
+		runs, err := withLabels(ctx, tx, nil)
+		if err != nil {
+			return nil, err
+		}
+		if err := redrivable(ctx, tx, v.env, v.rec, v.res, old, c.Spec.Inputs, runs); err != nil {
+			return nil, err
+		}
+	}
+	earlier, err := earlierCalls(ctx, tx, append([]string{name}, chain...))
+	if err != nil {
+		return nil, err
+	}
+	again := map[string]string{}
+	for id, e := range earlier {
+		switch {
+		case e.Spec.ParentRun == name:
+		case e.Status.Phase == kinds.PhaseSucceeded:
+			children[name+"/"+id] = e
+		case e.hasSteps():
+			again[id] = e.Record.Object.Metadata.Name
+		default:
+		}
+	}
+	return again, nil
 }
 
 // composeAgain is composeIn once the pass of k wrote a child.
@@ -973,7 +1034,7 @@ func (x *Executor) makeChild(ctx context.Context, tx *store.Tx, c Created, v vie
 	}
 	child, err := Create(ctx, tx, Request{
 		Target: rec, Render: res, Action: cl.action, Inputs: cl.inputs,
-		Internal: key, ParentRun: c.Record.Object.Metadata.Name, Composed: true,
+		Internal: key, ParentRun: c.Record.Object.Metadata.Name, Composed: true, RetryOf: cl.retryOf,
 		Principal: p, CreatedBy: principal.Kernel, Surface: principal.Surface(c.Spec.Surface), OnBehalfOf: c.Spec.OnBehalfOf,
 		Depth: ChildDepth(c.Spec.Depth, true), PolicyDigest: v.env.Policies.Digest(), Now: now,
 	})

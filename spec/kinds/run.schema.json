@@ -100,7 +100,7 @@
         },
         "fromStart": {
           "type": "boolean",
-          "description": "For a retry of a Run of an orchestrator: every step runs again, rather than the steps that succeeded in the Run it retries, and in the Runs that one retried, being reused."
+          "description": "For a retry of a Run of an orchestrator or on a Composition: every step runs again, rather than the steps that succeeded in the Run it retries, and in the Runs that one retried, being reused."
         },
         "causedBy": {
           "type": "object",
@@ -279,7 +279,7 @@
         },
         "effectiveDigest": {
           "type": "string",
-          "description": "For a Run of an orchestrator, the digest of the effective spec of its target that the Run runs. A retry that reuses its steps needs the same."
+          "description": "For a Run of an orchestrator or on a Composition, the digest of the effective spec of its target that the Run runs, for a Composition with those of its children, without the values that one reads from another. A retry that reuses its steps needs the same."
         },
         "lease": {
           "type": "object",

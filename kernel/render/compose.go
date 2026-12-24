@@ -692,7 +692,7 @@ func (p *Prepared) composedTraits(ctx context.Context, res *Result, comp *catalo
 	var ts []kinds.Traits
 	if ca := comp.Actions[a.Name]; ca != nil {
 		for _, c := range ca.Calls {
-			ts = append(ts, p.callTraits(ctx, res, c))
+			ts = append(ts, p.callee(ctx, res, c).Traits)
 		}
 	}
 	out := kinds.Worst(ts...)
@@ -705,38 +705,41 @@ func (p *Prepared) composedTraits(ctx context.Context, res *Result, comp *catalo
 // worstTraits are the heaviest traits of all.
 var worstTraits = (*kinds.Traits)(nil).Complete()
 
-// callTraits returns the traits of the action that the call c calls.
-func (p *Prepared) callTraits(ctx context.Context, res *Result, c *catalog.ComposedCall) kinds.Traits {
+// callee returns what the action that the call c calls is for its target.
+func (p *Prepared) callee(ctx context.Context, res *Result, c *catalog.ComposedCall) Action {
+	worst := Action{Traits: worstTraits}
 	if c.Child != nil {
 		i := slices.IndexFunc(res.Children, func(ch *Child) bool { return ch.ID == c.Child.ID })
 		if i < 0 {
-			return worstTraits
+			return worst
 		}
 		if t, ok := res.Children[i].Judged[c.Action]; ok {
-			return t
+			a := res.Children[i].Result.Actions[c.Action]
+			a.Traits = t
+			return a
 		}
-		return worstTraits
+		return worst
 	}
 	ref, ok := res.Slot(c.Slot)
 	if !ok {
-		return worstTraits
+		return worst
 	}
 	k, err := p.r.Catalog.ForObject(ref.APIVersion, ref.Kind)
 	if err != nil {
-		return worstTraits
+		return worst
 	}
 	im := k.Implementation(c.Interface)
 	if im == nil {
-		return worstTraits
+		return worst
 	}
 	t, ok, err := p.r.Objects.Get(ctx, k, ref.Name)
 	if err != nil || !ok {
-		return worstTraits
+		return worst
 	}
 	if a, ok := t.Actions[im.Actions[c.Action]]; ok {
-		return a.Traits
+		return a
 	}
-	return worstTraits
+	return worst
 }
 
 // lifecycleTraits returns the traits of the converge and the delete of the
