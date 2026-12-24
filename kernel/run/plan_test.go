@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -148,6 +149,77 @@ func TestAnApprovedRunReadsItsPlanExactlyThroughBlobGet(t *testing.T) {
 	// The sensitive blobs go once the Run is final.
 	if _, _, err := e.store.SensitiveBlob(t.Context(), uid, digest); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("the planRef of a final Run: %v, want it gone", err)
+	}
+}
+
+// What the dry run registered is still masked once the Run is approved: the
+// action may read it back from its planRef.
+func TestASecretOfTheDryRunStaysMaskedInTheApprovedRun(t *testing.T) {
+	e := newExecEnv(t)
+	e.start()
+	const token = "tok-derived-0123456789"
+	for tell, phase := range map[string]kinds.Phase{"output": kinds.PhaseSucceeded, "fail": kinds.PhaseFailed} {
+		name, _ := savedPlanRun(t, e, "m-"+tell, "login "+token, map[string]any{"mask": token, "tell": tell})
+		e.approve(name)
+		c := e.awaitPhase(name, phase)
+		entries, _, err := e.store.ReadLog(t.Context(), c.Record.Object.Metadata.UID, 0, 100, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var log strings.Builder
+		for _, en := range entries {
+			log.Write(en.Data)
+		}
+		if log.String() != "login ***\n" {
+			t.Errorf("%s: log = %q, want the token masked", tell, log.String())
+		}
+		if tell == "output" && c.Status.Outputs["plan"] != "login ***" {
+			t.Errorf("outputs = %v, want the token masked", c.Status.Outputs)
+		}
+		if tell == "fail" && (c.Status.Error == nil || c.Status.Error.Message != "login ***") {
+			t.Errorf("error = %+v, want the token masked", c.Status.Error)
+		}
+	}
+}
+
+func TestTheMaskOfARunThatIsNotApprovedGoes(t *testing.T) {
+	e := newExecEnv(t)
+	e.start()
+	for how, end := range map[string]func(tx *store.Tx, name string) error{
+		"rejected": func(tx *store.Tx, name string) error {
+			_, err := run.Answer(t.Context(), tx, run.AnswerRequest{
+				Input: name + "-0", By: principal.User("budi"), Surface: principal.CLI, Value: kinds.AnswerReject, Owner: "budi", Now: time.Now(),
+			})
+			return err
+		},
+		"expired": func(tx *store.Tx, _ string) error {
+			_, err := run.ExpireInputs(t.Context(), tx, time.Now().Add(30*24*time.Hour))
+			return err
+		},
+		"cancelled": nil,
+	} {
+		name, _ := savedPlanRun(t, e, "m-"+how, savedPlan, map[string]any{"mask": "tok-derived-0123456789"})
+		if !e.invoker.HasMask(name) {
+			t.Errorf("%s: a Run that awaits its approval has lost its mask", how)
+		}
+		if end == nil {
+			if _, err := e.executor.Cancel(t.Context(), name); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			if err := e.store.Tx(t.Context(), func(tx *store.Tx) error { return end(tx, name) }); err != nil {
+				t.Fatal(err)
+			}
+			e.executor.Submit(name)
+		}
+		for deadline := time.Now().Add(patience); e.invoker.HasMask(name); time.Sleep(5 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("%s: the Run kept its mask", how)
+			}
+		}
+		if p := e.get(name).Status.Phase; !p.Final() {
+			t.Errorf("%s: the Run is %s", how, p)
+		}
 	}
 }
 

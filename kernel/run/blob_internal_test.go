@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"encoding/base64"
 	"errors"
+	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/up1x/up1x/kernel/internal/kerneltest"
 	"github.com/up1x/up1x/kernel/jsonrpc"
@@ -176,4 +178,29 @@ func TestBlobGetRefusesATokenNotLiveOnTheInstance(t *testing.T) {
 	wantRPC(t, "token of another instance", err, jsonrpc.CodeDenied, "InvalidRunToken")
 	_, _, err = e.get(t, plugin.BlobGetParams{RunToken: "not-a-token-of-any-run-at-all", Digest: e.sensitive.Digest})
 	wantRPC(t, "unknown token", err, jsonrpc.CodeDenied, "InvalidRunToken")
+}
+
+// A log entry is read whole in one message, so what a plugin writes at once is
+// kept in as many entries as that takes, never cut within a character.
+func TestALargePieceOfTheLogIsKeptInEntriesThatCanBeRead(t *testing.T) {
+	t.Parallel()
+	e := newBlobEnv(t)
+	want := strings.Repeat("€", maxLogEntry)
+	if err := e.iv.writeLog(t.Context(), e.a, "stdout", want); err != nil {
+		t.Fatal(err)
+	}
+	entries, _, err := e.iv.opts.Store.ReadLog(t.Context(), e.a.runUID, 0, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got strings.Builder
+	for _, en := range entries {
+		if len(en.Data) > maxLogEntry || !utf8.Valid(en.Data) {
+			t.Errorf("entry %d holds %d bytes, valid %t, want whole characters in at most %d", en.Seq, len(en.Data), utf8.Valid(en.Data), maxLogEntry)
+		}
+		got.Write(en.Data)
+	}
+	if got.String() != want {
+		t.Errorf("the entries hold %d bytes, want the %d written", got.Len(), len(want))
+	}
 }

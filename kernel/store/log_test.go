@@ -79,7 +79,7 @@ func TestLogPastInlineLimitMovesToBlobsAndReadsWhole(t *testing.T) {
 			t.Errorf("AppendLog = %d, want %d", seq, e.Seq)
 		}
 	}
-	got, err := s.ReadLog(t.Context(), run, 0, 0)
+	got, _, err := s.ReadLog(t.Context(), run, 0, 0, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,11 +104,11 @@ func TestReadLogPagesAndFollows(t *testing.T) {
 	}
 	appendLog(t, s, other, "stdout", []byte("elsewhere"))
 
-	page, err := s.ReadLog(t.Context(), run, 0, 2)
+	page, _, err := s.ReadLog(t.Context(), run, 0, 2, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	rest, err := s.ReadLog(t.Context(), run, page[len(page)-1].Seq, 2)
+	rest, _, err := s.ReadLog(t.Context(), run, page[len(page)-1].Seq, 2, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,12 +119,45 @@ func TestReadLogPagesAndFollows(t *testing.T) {
 
 	// Reading after the last entry gives what was appended since.
 	appendLog(t, s, run, "stderr", []byte("four"))
-	more, err := s.ReadLog(t.Context(), run, 3, 0)
+	more, _, err := s.ReadLog(t.Context(), run, 3, 0, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if diff := cmp.Diff([]logEntry{{4, "stderr", []byte("four")}}, entries(more)); diff != "" {
 		t.Errorf("log after entry 3 (-want +got):\n%s", diff)
+	}
+}
+
+func TestReadLogEndsAPageByItsSize(t *testing.T) {
+	t.Parallel()
+	s := newStore(t, nil)
+	run := newRun(t, s, "019b1d2e-0000-7000-8000-000000000001").Object.Metadata.UID
+	small, blob := []byte("1234"), bytes.Repeat([]byte("b"), store.LogInline+1)
+	for _, data := range [][]byte{small, small, small, blob, small} {
+		appendLog(t, s, run, "stdout", data)
+	}
+	for _, tc := range []struct {
+		after           int64
+		limit, maxBytes int
+		want            []logEntry
+		more            bool
+	}{
+		{0, 0, 8, []logEntry{{1, "stdout", small}, {2, "stdout", small}}, true},
+		{0, 1, 8, []logEntry{{1, "stdout", small}}, true},
+		{0, 0, 7, []logEntry{{1, "stdout", small}}, true},
+		{2, 0, 8, []logEntry{{3, "stdout", small}}, true}, // the size of a blob counts too
+		{3, 0, 8, []logEntry{{4, "stdout", blob}}, true},  // alone, however large
+		{4, 0, 4, []logEntry{{5, "stdout", small}}, false},
+		{4, 1, 0, []logEntry{{5, "stdout", small}}, false},
+		{5, 1, 1, []logEntry{}, false},
+	} {
+		got, more, err := s.ReadLog(t.Context(), run, tc.after, tc.limit, tc.maxBytes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if diff := cmp.Diff(tc.want, entries(got), equalBytes); diff != "" || more != tc.more {
+			t.Errorf("after %d, at most %d entries and %d bytes: more %t, want %t (-want +got):\n%s", tc.after, tc.limit, tc.maxBytes, more, tc.more, diff)
+		}
 	}
 }
 
@@ -145,11 +178,14 @@ func TestLogNeedsStoredRunAndStream(t *testing.T) {
 	if err := appendTo(run, ""); !errors.Is(err, store.ErrInvalid) {
 		t.Errorf("AppendLog without a stream = %v, want ErrInvalid", err)
 	}
-	if _, err := s.ReadLog(t.Context(), missing, 0, 0); !errors.Is(err, store.ErrNotFound) {
+	if _, _, err := s.ReadLog(t.Context(), missing, 0, 0, 0); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("ReadLog of an unknown run = %v, want ErrNotFound", err)
 	}
-	if _, err := s.ReadLog(t.Context(), run, 0, -1); !errors.Is(err, store.ErrInvalid) {
+	if _, _, err := s.ReadLog(t.Context(), run, 0, -1, 0); !errors.Is(err, store.ErrInvalid) {
 		t.Errorf("ReadLog with a negative limit = %v, want ErrInvalid", err)
+	}
+	if _, _, err := s.ReadLog(t.Context(), run, 0, 0, -1); !errors.Is(err, store.ErrInvalid) {
+		t.Errorf("ReadLog with a negative size = %v, want ErrInvalid", err)
 	}
 }
 

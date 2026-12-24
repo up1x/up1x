@@ -115,11 +115,17 @@ is the 10 hex characters alone.
 
 Each Run has one mask: the values its plugin resolved, and the values it
 added with `secret/mask`, such as a token made from a password. The mask
-lasts as long as the Run may be invoked again. Before the kernel writes
-or passes on what the Run produced, it replaces each masked value with
-the marker `***`. The mask goes once the Run has ended, however it
-ended. That covers its log (also when the action's logs are
-`ephemeral` and only go to clients that follow the Run), its progress,
+lasts from the dry run for an approval until the Run has ended, however it
+ended, but it is kept in memory only: a kernel that stops loses it, and
+the kernel of a workspace may stop while a Run waits for an approval or an
+answer. So each invoke registers again with `secret/mask`, before it writes
+anything, the secrets that it reads from its `planRef`, its checkpoint or
+from outside rather than with `secret/resolve`.
+
+Before the kernel writes or passes on what the Run produced, it replaces
+each masked value with the marker `***`. That covers its log (also when the
+action's logs are `ephemeral` and only go to clients that follow the Run),
+its progress,
 its outputs, its plan and any error of its dry run, the statuses its
 plugin writes with `object/status`, the message, reason and details of
 its error, and what its audit entries hold of them.

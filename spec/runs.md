@@ -467,6 +467,7 @@ How an invoke ends:
 | answers with outputs the kernel cannot keep: the key of the store cannot be read for a sensitive output, or the store fails to write the outcome | Unknown, with the condition `OutcomeNotKept` whose reason is `SecretKeyUnavailable` or `OutcomeNotRecorded`; the action took effect, so the plugin is not blamed |
 | ends with `-32011 AwaitingInput` after `input/request` | AwaitingInput, until the Inputs it asked for are answered; then Running with `attempt` one higher ([`protocol/`](protocol/README.md)) |
 | answers with outputs whose numbers break the number rule, or that do not fit the `outputs` schema of the action | Failed, reason `InvalidOutput`, code `-32016`, never retried: the action may already have taken effect |
+| answers with outputs that make the answer larger than a message can be | Failed, reason `MessageTooLarge`, code `-32603`, never retried: the action may already have taken effect ([`protocol/`](protocol/README.md#messages)) |
 | answers with an error | Failed with its code, reason (`PluginError` when it names none), message, `retryable` and `details` |
 | stops after `action/cancel` with the reason `Cancelled` | Cancelled |
 | dies, times out, or is killed after `action/cancel` | Unknown |

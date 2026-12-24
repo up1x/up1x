@@ -166,6 +166,10 @@ const maxPartialLine = 64 << 10
 // resolves a value holds until its invoke ends; the rest is dropped.
 const maxHeldLog = 1 << 20
 
+// maxLogEntry is the most an entry of a log holds, so that one message holds
+// it, however much a plugin writes at once.
+const maxLogEntry = 1 << 20
+
 // complete returns the part of the log of stream, data with what came
 // before it, that may be masked and written now: whole lines that end
 // before the last bytes a secret could still be cut in, as long as no
@@ -260,8 +264,14 @@ func (iv *Invoker) writeLog(ctx context.Context, b *binding, stream, text string
 		return nil
 	}
 	return iv.opts.Store.Tx(ctx, func(tx *store.Tx) error {
-		_, err := tx.AppendLog(ctx, b.runUID, stream, []byte(text))
-		return err
+		for rest := text; rest != ""; {
+			n := characterAt(rest, maxLogEntry)
+			if _, err := tx.AppendLog(ctx, b.runUID, stream, []byte(rest[:n])); err != nil {
+				return err
+			}
+			rest = rest[n:]
+		}
+		return nil
 	})
 }
 

@@ -550,6 +550,27 @@ func TestARunGoesFromPendingToSucceeded(t *testing.T) {
 	e.awaitIdle()
 }
 
+// The action has ended by then, so not even an idempotent one runs again.
+func TestARunWhoseOutputsDoNotFitAMessageFailsAndIsNotRetried(t *testing.T) {
+	e := newExecEnv(t)
+	e.start()
+	for action, idempotent := range map[string]bool{"run": false, "apply": true} {
+		name := e.submit(e.machine("m-"+action, ""), action, runOptions{inputs: map[string]any{"do": "bigmessage"}})
+		e.awaitPhase(name, kinds.PhaseFailed)
+		e.awaitIdle()
+		c := e.get(name)
+		if got := c.Status.Traits.Complete().Idempotent; got == nil || *got != idempotent {
+			t.Fatalf("%s: idempotent = %v, want %t", action, got, idempotent)
+		}
+		if err := c.Status.Error; err == nil || err.Code != int(jsonrpc.CodeInternalError) || err.Reason != "MessageTooLarge" || err.Retryable || !strings.Contains(err.Message, "may have taken effect") {
+			t.Errorf("%s: error = %+v, want MessageTooLarge, not retryable, that says it may have taken effect", action, err)
+		}
+		if got, want := e.phases(name), []string{"Pending", "Pending/WaitingForLock", "Running", "Failed/MessageTooLarge"}; c.Status.Attempt != 1 || !slices.Equal(got, want) {
+			t.Errorf("%s: attempt %d, audit = %v, want one attempt and %v", action, c.Status.Attempt, got, want)
+		}
+	}
+}
+
 func TestARunWaitsWhileTheWorkspaceIsNotLoaded(t *testing.T) {
 	e := newExecEnv(t)
 	e.unloaded.Store(true)

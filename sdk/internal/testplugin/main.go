@@ -55,6 +55,7 @@
 //	hang        waits until cancelled
 //	stuck       never ends, though its deadline passed or it was cancelled
 //	bignumber   outputs {"n": 9007199254740993}
+//	bigmessage  outputs a string larger than a message
 //	log         writes inputs.lines to stdout and stderr through run/log
 //	status      writes inputs.status as the status of inputs.object, or of
 //	            the target object; with inputs.bigOutput, with the output
@@ -106,7 +107,9 @@
 //	            with CodeStale, reason PlanChanged, when the file no longer
 //	            holds it; otherwise it outputs {"sha256": hex of what it
 //	            read, "digest": approvedPlan}, and {"read": code} for
-//	            blob/get of inputs.digest
+//	            blob/get of inputs.digest. With inputs.tell it also writes
+//	            what it read to stdout, and outputs it as {"plan": ...} or,
+//	            when that is "fail", fails with it as the message
 //	create      calls run/create with inputs.create: target, action,
 //	            inputs, key, onBehalfOf, event and dryRun; with outside it sends
 //	            no runToken, as a call from outside any Run. It outputs
@@ -616,8 +619,8 @@ func act(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
 		return nil, hang(ctx)
 	case "stuck":
 		return nil, hang(context.WithoutCancel(ctx))
-	case "bignumber":
-		return &sdk.Result{Outputs: map[string]any{"n": json.Number("9007199254740993")}}, nil
+	case "bignumber", "bigmessage":
+		return tooBig(do), nil
 	case "log":
 		lines, _ := r.Inputs["lines"].([]any)
 		for _, l := range lines {
@@ -656,6 +659,14 @@ func act(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
 		return orchestration(ctx, do, r, old)
 	}
 	return nil, &sdk.Error{Code: sdk.CodeInvalidInput, Reason: "UnknownBehavior", Message: "unknown do: " + do}
+}
+
+// tooBig returns the outputs of the behaviors bignumber and bigmessage.
+func tooBig(do string) *sdk.Result {
+	if do == "bignumber" {
+		return &sdk.Result{Outputs: map[string]any{"n": json.Number("9007199254740993")}}
+	}
+	return &sdk.Result{Outputs: map[string]any{"s": strings.Repeat("x", 16<<20)}}
 }
 
 // onHost does the behaviors procstatus and mark, which read and write
@@ -1225,6 +1236,15 @@ func runSaved(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
 	}
 	sum := sha256.Sum256(approved)
 	out := map[string]any{"sha256": hex.EncodeToString(sum[:]), "digest": r.ApprovedPlan}
+	if tell, ok := r.Inputs["tell"].(string); ok {
+		if err := r.Log("stdout", string(approved)+"\n"); err != nil {
+			return nil, err
+		}
+		if tell == "fail" {
+			return nil, &sdk.Error{Code: sdk.CodeInvalidInput, Reason: "FailedOnPurpose", Message: string(approved)}
+		}
+		out["plan"] = string(approved)
+	}
 	if d, ok := r.Inputs["digest"].(string); ok {
 		code := 0
 		if _, err := r.ReadBlob(ctx, d); err != nil {

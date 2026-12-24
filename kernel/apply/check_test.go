@@ -111,6 +111,7 @@ func brief(fs []check.Finding) []string {
 }
 
 func TestCheckFindsWhatAFileLikelyDoesNotWant(t *testing.T) {
+	t.Parallel()
 	service := func(spec string) string { return "services:\n  web:\n    " + spec + "\n" }
 	policy := func(item string) string { return "policies:\n  - { name: p, " + item + " }\n" }
 	command := func(spec string) string { return "commands:\n  show:\n    " + spec + "\n" }
@@ -184,6 +185,7 @@ func TestCheckFindsWhatAFileLikelyDoesNotWant(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			e := newOfficial(t, "")
 			e.write("up1x.yaml", officialEntry+tt.bad)
 			got := e.check(nil)

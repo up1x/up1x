@@ -79,13 +79,17 @@ func (t *Tx) appendLog(ctx context.Context, run, stream string, data []byte) (in
 	return seq, nil
 }
 
+// errLogPage ends a read of a log that reached its limit.
+var errLogPage = errors.New("the page is full")
+
 // ReadLog returns the entries of the log of the Run whose object has the UID
-// run that come after the entry numbered after, in order, and at most limit
-// of them; zero means no limit. To follow a log, read again after the last
-// entry returned.
-func (s *Store) ReadLog(ctx context.Context, run string, after int64, limit int) (entries []LogEntry, err error) {
-	if limit < 0 {
-		return nil, fmt.Errorf("read log of run %s: limit %d is negative: %w", run, limit, ErrInvalid)
+// run that come after the entry numbered after, in order, and whether more
+// follow them. It returns at most limit entries, and ends before the entry
+// that takes their data past maxBytes, unless that is the first; zero means no
+// limit. To follow a log, read again after the last entry returned.
+func (s *Store) ReadLog(ctx context.Context, run string, after int64, limit, maxBytes int) (entries []LogEntry, more bool, err error) {
+	if limit < 0 || maxBytes < 0 {
+		return nil, false, fmt.Errorf("read log of run %s: a limit of %d entries or %d bytes is negative: %w", run, limit, maxBytes, ErrInvalid)
 	}
 	err = s.view(ctx, func(tx *sql.Tx) error {
 		if err := checkOwner(ctx, tx, run); err != nil {
@@ -96,27 +100,31 @@ func (s *Store) ReadLog(ctx context.Context, run string, after int64, limit int)
 			size int64
 		}
 		var blobs []stored
-		n := int64(limit)
-		if limit == 0 {
-			n = -1 // no limit
-		}
+		total := int64(0)
 		err := eachRow(ctx, tx,
 			`SELECT l.seq, l.stream, l.at, l.data, l.blob, COALESCE(b.size, 0) FROM logs l
 			LEFT JOIN blobs b ON b.id = l.blob
-			WHERE l.run = ? AND l.seq > ? ORDER BY l.seq LIMIT ?`,
-			[]any{run, after, n}, func(rows *sql.Rows) error {
+			WHERE l.run = ? AND l.seq > ? ORDER BY l.seq`,
+			[]any{run, after}, func(rows *sql.Rows) error {
+				if limit > 0 && len(entries) == limit {
+					return errLogPage
+				}
 				var e LogEntry
 				var at int64
 				var b stored
 				if err := rows.Scan(&e.Seq, &e.Stream, &at, &e.Data, &b.blob, &b.size); err != nil {
 					return err
 				}
+				total += int64(len(e.Data)) + b.size
+				if maxBytes > 0 && len(entries) > 0 && total > int64(maxBytes) {
+					return errLogPage
+				}
 				e.At = time.Unix(0, at).UTC()
 				entries = append(entries, e)
 				blobs = append(blobs, b)
 				return nil
 			})
-		if err != nil {
+		if more = errors.Is(err, errLogPage); err != nil && !more {
 			return err
 		}
 		// The data kept as blobs is read after the query of the entries is
@@ -132,7 +140,7 @@ func (s *Store) ReadLog(ctx context.Context, run string, after int64, limit int)
 		return nil
 	})
 	if err != nil {
-		return nil, fmt.Errorf("read log of run %s: %w", run, err)
+		return nil, false, fmt.Errorf("read log of run %s: %w", run, err)
 	}
-	return entries, nil
+	return entries, more, nil
 }

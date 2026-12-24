@@ -423,7 +423,7 @@ func TestParentWaitsForAChildThatWasRunningWhenTheKernelStopped(t *testing.T) {
 		return len(cs) == 1 && cs[0].Status.Phase == kinds.PhaseRunning
 	})
 	stop()
-	e.restart()
+	e.restart(func(o *run.ExecutorOptions) { o.Backoff = func(int) time.Duration { return 10 * time.Millisecond } })
 	e.eventually("db to run again", func() bool {
 		cs := e.childRuns(parent)
 		return len(cs) == 1 && cs[0].Status.Phase == kinds.PhaseRunning && cs[0].Status.Attempt == 2
@@ -447,8 +447,7 @@ func TestParentWaitsForAChildThatWasRunningWhenTheKernelStopped(t *testing.T) {
 	if err := os.WriteFile(file, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// db runs again only after its own backoff.
-	e.within(run.RetryBackoff(2)+10*time.Second, "the parent to end", func() bool { return !e.run(parent).Unsettled() && e.run(parent).Status.Phase.Final() })
+	e.eventually("the parent to end", func() bool { return !e.run(parent).Unsettled() && e.run(parent).Status.Phase.Final() })
 	c := e.settled(parent)
 	if c.Status.Phase != kinds.PhaseSucceeded {
 		t.Fatalf("converge = %s %+v, want Succeeded", c.Status.Phase, c.Status.Error)

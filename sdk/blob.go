@@ -41,7 +41,9 @@ func (r *Request) ReadBlob(ctx context.Context, digest string) ([]byte, error) {
 
 // PlanRef returns the planRef of a Plan with content, what the plugin can
 // run exactly as planned. The kernel keeps it sealed and sends its digest
-// as Request.ApprovedPlan to the invoke of the Run approved with the plan.
+// as Request.ApprovedPlan to the invoke of the Run approved with the plan. That
+// invoke registers the secrets in content with Request.Mask again before it
+// writes them anywhere, as the kernel may have been restarted since the dry run.
 func PlanRef(content []byte) map[string]any {
 	return map[string]any{"data": base64.StdEncoding.EncodeToString(content)}
 }

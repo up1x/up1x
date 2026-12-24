@@ -26,6 +26,8 @@ const DefaultTimeout = 30 * time.Second
 // ErrClosed is returned by calls on a connection that has stopped serving.
 var ErrClosed = errors.New("connection closed")
 
+var errTooLarge = fmt.Errorf("larger than %d bytes", MaxMessageSize)
+
 // Standard JSON-RPC error codes.
 const (
 	CodeParseError     = -32700
@@ -326,7 +328,13 @@ func (c *Conn) reply(id jsontext.Value, result any, err error) {
 		}
 		m.Error = e
 	}
-	_ = c.write(&m)
+	if errors.Is(c.write(&m), errTooLarge) {
+		// Without an answer the other end would wait until its call times out.
+		_ = c.write(&message{JSONRPC: "2.0", ID: id, Error: &Error{
+			Code: CodeInternalError, Data: &ErrorData{Reason: "MessageTooLarge"},
+			Message: fmt.Sprintf("the response is larger than %d bytes, so it was not sent; the call may have taken effect", MaxMessageSize),
+		}})
+	}
 }
 
 func (c *Conn) write(m *message) error {
@@ -335,7 +343,7 @@ func (c *Conn) write(m *message) error {
 		return fmt.Errorf("encode message: %w", err)
 	}
 	if len(b) > MaxMessageSize {
-		return fmt.Errorf("encode message: larger than %d bytes", MaxMessageSize)
+		return fmt.Errorf("encode message: %w", errTooLarge)
 	}
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()

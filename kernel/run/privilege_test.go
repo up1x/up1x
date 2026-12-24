@@ -901,7 +901,7 @@ func (e *rootEnv) secret(name, value string) store.Record {
 // logText returns the stored log of the Run named name.
 func (e *rootEnv) logText(name string) string {
 	e.t.Helper()
-	entries, err := e.store.ReadLog(e.t.Context(), e.get(name).Record.Object.Metadata.UID, 0, 100)
+	entries, _, err := e.store.ReadLog(e.t.Context(), e.get(name).Record.Object.Metadata.UID, 0, 100, 0)
 	if err != nil {
 		e.t.Fatal(err)
 	}

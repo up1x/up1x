@@ -46,7 +46,10 @@ func (r *Request) ResolveSecret(ctx context.Context, ref SecretRef) (string, err
 
 // Mask asks the kernel to mask values derived from secrets, such as a token
 // made from a resolved password or the value in another encoding, in all
-// the Run writes from now on. Register a value before writing it anywhere.
+// the Run writes from now on. Register a value before writing it anywhere, and
+// again in every invoke that uses it, also one that reads it from the planRef,
+// the checkpoint or from outside: a kernel that was restarted since does not
+// know it any more.
 func (r *Request) Mask(ctx context.Context, values ...string) error {
 	if values == nil {
 		values = []string{}

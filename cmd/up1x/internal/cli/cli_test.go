@@ -22,8 +22,10 @@ import (
 	"github.com/up1x/up1x/cmd/up1x/internal/cli"
 	"github.com/up1x/up1x/kernel/api"
 	"github.com/up1x/up1x/kernel/daemon"
+	"github.com/up1x/up1x/kernel/jsonrpc"
 	"github.com/up1x/up1x/kernel/plugin"
 	"github.com/up1x/up1x/kernel/secret"
+	"github.com/up1x/up1x/kernel/store"
 	"github.com/up1x/up1x/kernel/storeloc"
 )
 
@@ -486,6 +488,36 @@ func TestAnAgentIsNeverAskedOnATerminal(t *testing.T) {
 	p := w.up1x(opts{terminal: true, stdin: "y\n"}, "run", "machine/m1", "risky")
 	if p.code != 0 || !strings.Contains(p.stdout, "[y/N]") {
 		t.Errorf("a person on a terminal = %d %q, want the question and 0", p.code, p.stdout)
+	}
+}
+
+func TestLogsPrintsALogThatOneMessageCannotHold(t *testing.T) {
+	t.Parallel()
+	w := applied(t)
+	last := w.lastRun()
+	uid, _ := last["metadata"].(map[string]any)["uid"].(string)
+	before := w.must("logs", name(last)).stdout
+	w.stopKernel()
+	s, _ := w.openStore()
+	want := strings.Builder{}
+	want.WriteString(before)
+	err := s.Tx(t.Context(), func(tx *store.Tx) error {
+		for i := range jsonrpc.MaxMessageSize/(32<<10) + 1 {
+			chunk := strings.Repeat(string(rune('a'+i%26)), 32<<10)
+			want.WriteString(chunk)
+			if _, err := tx.AppendLog(t.Context(), uid, "stdout", []byte(chunk)); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err := errors.Join(err, s.Close()); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"logs", name(last)}, {"logs", name(last), "--follow"}} {
+		if got := w.must(args...).stdout; got != want.String() {
+			t.Errorf("up1x %v printed %d bytes, want the %d of the log", args, len(got), want.Len())
+		}
 	}
 }
 

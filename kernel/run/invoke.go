@@ -599,9 +599,6 @@ func (iv *Invoker) Plan(ctx context.Context, name string) (*Plan, error) {
 	params.Dirs = dirs
 	plan, err := iv.callPlan(ctx, b, params, timeout)
 	iv.flushLog(ctx, b)
-	// The plan is for an approval; the invoke that may follow resolves
-	// what it needs again.
-	iv.forgetMasker(name)
 	if err != nil {
 		return nil, maskError(b.masker, err)
 	}

@@ -24,17 +24,18 @@ import (
 // for what current returns as installed, whose plugin pluginName, and steps when it
 // has one, is the test plugin and owns the kinds kindNames with the actions actions. It writes the outcome of
 // each Run of a lifecycle as the kernel does.
-func startExecutor(t *testing.T, s *store.Store, current func() *apply.Installed, pluginName string, kindNames, actions []string) *run.Executor {
+func startExecutor(t *testing.T, s *store.Store, current func() *apply.Installed, pluginName string, kindNames, actions []string, change ...func(*run.ExecutorOptions)) *run.Executor {
 	t.Helper()
-	x, _ := runExecutor(t, s, current, pluginName, kindNames, actions, nil)
+	x, _ := runExecutor(t, s, current, pluginName, kindNames, actions, nil, change...)
 	return x
 }
 
 // runExecutor is startExecutor that also returns how to stop the Executor
 // before the test ends, as a kernel that stops does. Each Run whose outcome
 // it is about to write goes to settling first, unless settling is nil, with
-// halt, which stops the Executor at once, before it writes that outcome.
-func runExecutor(t *testing.T, s *store.Store, current func() *apply.Installed, pluginName string, kindNames, actions []string, settling func(c run.Created, halt func())) (*run.Executor, func()) {
+// halt, which stops the Executor at once, before it writes that outcome. Each
+// change is made to the options of the Executor.
+func runExecutor(t *testing.T, s *store.Store, current func() *apply.Installed, pluginName string, kindNames, actions []string, settling func(c run.Created, halt func()), change ...func(*run.ExecutorOptions)) (*run.Executor, func()) {
 	t.Helper()
 	in := current()
 	program := kerneltest.TestPlugin(t, testPlugin, map[string]any{"kinds": kindNames, "actions": actions})
@@ -77,7 +78,7 @@ func runExecutor(t *testing.T, s *store.Store, current func() *apply.Installed, 
 	}
 	secrets := secret.New(secret.Options{Store: s, Dir: s.Workspace(), Keyring: secret.NoKeyring{}})
 	iv = run.NewInvoker(run.InvokerOptions{Store: s, Catalog: in.Catalog, Plugins: plugins, Env: env, Serve: serve, Secrets: secrets})
-	x := run.NewExecutor(run.ExecutorOptions{
+	opts := run.ExecutorOptions{
 		Store: s, Invoker: iv, Tick: 5 * time.Millisecond, Settle: func(ctx context.Context, tx *store.Tx, c run.Created) ([]string, error) {
 			if settling != nil {
 				settling(c, halt)
@@ -94,7 +95,11 @@ func runExecutor(t *testing.T, s *store.Store, current func() *apply.Installed, 
 			return s.Settle(ctx, tx, c)
 		},
 		Env: env,
-	})
+	}
+	for _, c := range change {
+		c(&opts)
+	}
+	x := run.NewExecutor(opts)
 	// Before the test starts a plugin, which this would kill.
 	if err := x.Recover(ctx); err != nil {
 		halt()

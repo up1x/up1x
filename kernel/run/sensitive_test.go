@@ -216,7 +216,7 @@ func (e *sensitiveEnv) dump(name string, target object.Key, withInputs bool) []b
 		}
 		add(page.Items)
 	}
-	logs, err := e.store.ReadLog(ctx, rc.Object.Metadata.UID, 0, 1000)
+	logs, _, err := e.store.ReadLog(ctx, rc.Object.Metadata.UID, 0, 1000, 0)
 	if err != nil {
 		e.t.Fatal(err)
 	}

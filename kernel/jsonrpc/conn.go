@@ -32,7 +32,9 @@ const closeGrace = 2 * time.Second
 //
 // For a request, the result is sent back as the result member; an *Error
 // is sent as it is, and any other error as CodeInternalError without its
-// text. For a notification the result is dropped.
+// text. A response larger than MaxMessageSize is sent as CodeInternalError with
+// the reason MessageTooLarge in its place. For a notification the result is
+// dropped.
 //
 // Requests are handled concurrently, each in its own goroutine. Notifications
 // are handled one at a time, in the order they arrive, on the goroutine that
@@ -173,7 +175,7 @@ func (c *Conn) read(ctx context.Context, handlers *sync.WaitGroup) error {
 			return ctx.Err()
 		case err := <-scanErr:
 			if errors.Is(err, bufio.ErrTooLong) {
-				c.reply(ctx, nil, nil, NewError(CodeParseError, "MessageTooLarge",
+				c.reply(ctx, nil, "", nil, NewError(CodeParseError, "MessageTooLarge",
 					"message is larger than "+strconv.Itoa(MaxMessageSize)+" bytes"))
 				return ErrMessageTooLarge
 			}
@@ -198,20 +200,20 @@ func (c *Conn) dispatch(ctx context.Context, line []byte, handlers *sync.WaitGro
 		return
 	}
 	if line[0] == '[' {
-		c.reply(ctx, nil, nil, NewError(CodeInvalidRequest, "", "batches are not supported"))
+		c.reply(ctx, nil, "", nil, NewError(CodeInvalidRequest, "", "batches are not supported"))
 		return
 	}
 	var m message
 	if err := value.Unmarshal(line, &m); err != nil {
 		if _, perr := value.Decode(line); perr != nil {
-			c.reply(ctx, nil, nil, NewError(CodeParseError, "", perr.Error()))
+			c.reply(ctx, nil, "", nil, NewError(CodeParseError, "", perr.Error()))
 		} else {
-			c.reply(ctx, nil, nil, NewError(CodeInvalidRequest, "", err.Error()))
+			c.reply(ctx, nil, "", nil, NewError(CodeInvalidRequest, "", err.Error()))
 		}
 		return
 	}
 	if m.JSONRPC != "2.0" {
-		c.reply(ctx, m.ID, nil, NewError(CodeInvalidRequest, "", `jsonrpc must be "2.0"`))
+		c.reply(ctx, m.ID, m.Method, nil, NewError(CodeInvalidRequest, "", `jsonrpc must be "2.0"`))
 		return
 	}
 	if m.isResponse() {
@@ -221,7 +223,7 @@ func (c *Conn) dispatch(ctx context.Context, line []byte, handlers *sync.WaitGro
 	params, hctx, err := takeMeta(ctx, m.Params)
 	if err != nil {
 		if len(m.ID) > 0 {
-			c.reply(ctx, m.ID, nil, NewError(CodeInvalidParams, "", err.Error()))
+			c.reply(ctx, m.ID, m.Method, nil, NewError(CodeInvalidParams, "", err.Error()))
 		}
 		return
 	}
@@ -236,7 +238,7 @@ func (c *Conn) dispatch(ctx context.Context, line []byte, handlers *sync.WaitGro
 	}
 	handlers.Go(func() {
 		result, err := c.handle(hctx, m.Method, params)
-		c.reply(ctx, m.ID, result, err)
+		c.reply(ctx, m.ID, m.Method, result, err)
 	})
 }
 
@@ -261,9 +263,10 @@ func (c *Conn) deliver(m *message) {
 	ch <- m
 }
 
-// reply sends the response to the request with the given id; a nil id is
-// sent as null.
-func (c *Conn) reply(ctx context.Context, id jsontext.Value, result any, err error) {
+// reply sends the response to the request with the given id, for method; a nil
+// id is sent as null. A response that is too large is replaced by an error, so
+// that the other end does not wait for one that never comes.
+func (c *Conn) reply(ctx context.Context, id jsontext.Value, method string, result any, err error) {
 	if id == nil {
 		id = jsontext.Value("null")
 	}
@@ -290,7 +293,14 @@ func (c *Conn) reply(ctx context.Context, id jsontext.Value, result any, err err
 			"code": m.Error.Code, "message": m.Error.Message, "data": m.Error.Raw,
 		}}
 	}
-	if werr := <-c.send(context.WithoutCancel(ctx), out); werr != nil {
+	ctx = context.WithoutCancel(ctx)
+	werr := <-c.send(ctx, out)
+	if errors.Is(werr, ErrMessageTooLarge) {
+		c.opts.Logger.ErrorContext(ctx, "response is too large", "method", method)
+		werr = <-c.send(ctx, &message{JSONRPC: "2.0", ID: id, Error: NewError(CodeInternalError, "MessageTooLarge",
+			"the response is larger than "+strconv.Itoa(MaxMessageSize)+" bytes, so it was not sent; the call may have taken effect")})
+	}
+	if werr != nil {
 		c.opts.Logger.DebugContext(ctx, "write response", "error", werr)
 	}
 }

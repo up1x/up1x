@@ -122,7 +122,7 @@ func TestExecPackageRunsCommandsThroughTheKernel(t *testing.T) {
 
 func logText(t *testing.T, e *invokeEnv, c run.Created) string {
 	t.Helper()
-	entries, err := e.store.ReadLog(t.Context(), c.Record.Object.Metadata.UID, 0, 100)
+	entries, _, err := e.store.ReadLog(t.Context(), c.Record.Object.Metadata.UID, 0, 100, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

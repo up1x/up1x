@@ -114,8 +114,13 @@ type LogEntry struct {
 // timeFormat is how the time of a log entry is written.
 const timeFormat = time.RFC3339Nano
 
-// logPage is the most entries api/get of logs returns at once.
-const logPage = 1000
+// A page of api/get of logs ends after logPage entries, or before the one that
+// takes its data past logPageBytes. In JSON a byte takes up to six, which is
+// still well under the largest message.
+const (
+	logPage      = 1000
+	logPageBytes = 1 << 20
+)
 
 func (s *Server) get(ctx context.Context, c Caller, p GetParams) (any, error) {
 	key, err := p.key()
@@ -217,7 +222,7 @@ func (s *Server) logs(ctx context.Context, rec store.Record, after int64) (Logs,
 	}
 	// The phase is read before the entries, so a Run that has ended has
 	// written them all.
-	entries, err := s.Store.ReadLog(ctx, rec.Object.Metadata.UID, after, logPage)
+	entries, more, err := s.Store.ReadLog(ctx, rec.Object.Metadata.UID, after, logPage, logPageBytes)
 	if err != nil {
 		return Logs{}, err
 	}
@@ -226,7 +231,7 @@ func (s *Server) logs(ctx context.Context, rec store.Record, after int64) (Logs,
 		out.Entries = append(out.Entries, LogEntry{Seq: e.Seq, Stream: e.Stream, At: e.At.UTC().Format(timeFormat), Data: string(e.Data)})
 		out.Next = e.Seq
 	}
-	out.Ended = st.Phase.Final() && len(entries) < logPage
+	out.Ended = st.Phase.Final() && !more
 	return out, nil
 }
 

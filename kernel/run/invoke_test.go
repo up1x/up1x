@@ -25,7 +25,7 @@ import (
 
 // widgetInputs are the inputs every action of a Widget takes: those of the
 // test plugin.
-const widgetInputs = "{ type: object, properties: { do: { type: string }, outputs: { type: object }, object: { type: object }, status: { type: object }, lines: { type: array, items: { type: string } }, untilAttempt: { type: integer }, code: { type: integer }, reason: { type: string }, retryable: { type: boolean }, bigOutput: { type: boolean }, file: { type: string }, blob: { type: string }, digest: { type: string }, wait: { type: string }, mask: { type: string }, plain: { type: string }, create: { type: object }, event: { type: object }, outside: { type: boolean }, source: { type: string }, cursor: { type: string }, limit: { type: integer }, count: { type: integer }, background: { type: boolean }, input: { type: object }, list: { type: boolean }, watch: { type: boolean }, from: { type: string } } }"
+const widgetInputs = "{ type: object, properties: { do: { type: string }, outputs: { type: object }, object: { type: object }, status: { type: object }, lines: { type: array, items: { type: string } }, untilAttempt: { type: integer }, code: { type: integer }, reason: { type: string }, retryable: { type: boolean }, bigOutput: { type: boolean }, file: { type: string }, blob: { type: string }, digest: { type: string }, wait: { type: string }, mask: { type: string }, plain: { type: string }, tell: { type: string }, create: { type: object }, event: { type: object }, outside: { type: boolean }, source: { type: string }, cursor: { type: string }, limit: { type: integer }, count: { type: integer }, background: { type: boolean }, input: { type: object }, list: { type: boolean }, watch: { type: boolean }, from: { type: string } } }"
 
 var widgetActions = `
   actions:
@@ -541,13 +541,13 @@ func TestLogsAreStoredUnlessEphemeral(t *testing.T) {
 	lines := []any{"one", "two"}
 	stored := e.start(w, "read", map[string]any{"do": "log", "lines": lines})
 	wantPhase(t, e.invoke(stored), kinds.PhaseSucceeded, "")
-	if entries, err := e.store.ReadLog(t.Context(), e.get(stored).Record.Object.Metadata.UID, 0, 100); err != nil || len(entries) != 4 {
+	if entries, _, err := e.store.ReadLog(t.Context(), e.get(stored).Record.Object.Metadata.UID, 0, 100, 0); err != nil || len(entries) != 4 {
 		t.Errorf("stored log = %v, %v", entries, err)
 	}
 	quiet := e.start(e.object("Widget", "w2"), "quiet", map[string]any{"do": "log", "lines": lines})
 	c := e.invoke(quiet)
 	wantPhase(t, c, kinds.PhaseSucceeded, "")
-	if entries, err := e.store.ReadLog(t.Context(), c.Record.Object.Metadata.UID, 0, 100); err != nil || len(entries) != 0 {
+	if entries, _, err := e.store.ReadLog(t.Context(), c.Record.Object.Metadata.UID, 0, 100, 0); err != nil || len(entries) != 0 {
 		t.Errorf("ephemeral log in the store = %v, %v", entries, err)
 	}
 	if _, ok := c.Status.Outputs["text"]; ok {
@@ -669,6 +669,9 @@ func TestRetryBackoffDoubles(t *testing.T) {
 	for attempt, want := range map[int]time.Duration{1: 0, 2: 10 * time.Second, 3: 20 * time.Second} {
 		if got := run.RetryBackoff(attempt); got != want {
 			t.Errorf("RetryBackoff(%d) = %s, want %s", attempt, got, want)
+		}
+		if got := run.NewExecutor(run.ExecutorOptions{}).Backoff(attempt); got != want {
+			t.Errorf("an Executor waits %s before attempt %d, want %s", got, attempt, want)
 		}
 	}
 }

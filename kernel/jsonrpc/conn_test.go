@@ -2,11 +2,13 @@ package jsonrpc_test
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"encoding/json/jsontext"
 	"errors"
 	"io"
+	"log/slog"
 	"net"
 	"os"
 	"strings"
@@ -116,6 +118,49 @@ func TestMessageOverTheSizeLimitClosesTheConnection(t *testing.T) {
 		}
 	case <-time.After(time.Minute):
 		t.Fatal("connection stayed open")
+	}
+}
+
+// tooLarge checks that err is what the caller gets when the other end could not
+// send its answer.
+func tooLarge(t *testing.T, err error) {
+	t.Helper()
+	e, ok := errors.AsType[*jsonrpc.Error](err)
+	if !ok || e.Code != jsonrpc.CodeInternalError || e.Reason() != "MessageTooLarge" || e.Data.Retryable || !strings.Contains(e.Message, "16777216") {
+		t.Errorf("error = %.200v, want MessageTooLarge with the limit", err)
+	}
+}
+
+func TestAResponseOverTheSizeLimitIsAnsweredWithAnError(t *testing.T) {
+	big := strings.Repeat("a", jsonrpc.MaxMessageSize)
+	var log bytes.Buffer
+	left, _ := pair(t, jsonrpc.Options{}, jsonrpc.Options{
+		Logger: slog.New(slog.NewTextHandler(&log, nil)),
+		Handler: jsonrpc.HandlerFunc(func(ctx context.Context, method string, params jsontext.Value) (any, error) {
+			switch method {
+			case "result":
+				return big, nil
+			case "error":
+				return nil, jsonrpc.NewError(jsonrpc.CodeDenied, "NotAllowed", big)
+			case "raw":
+				return nil, &jsonrpc.Error{Code: jsonrpc.CodeDenied, Message: "no", Raw: big}
+			}
+			return echo(ctx, method, params)
+		}),
+	})
+	for _, method := range []string{"result", "error", "raw"} {
+		tooLarge(t, left.Call(t.Context(), method, nil, nil))
+		if want := "level=ERROR msg=\"response is too large\" method=" + method; !strings.Contains(log.String(), want) {
+			t.Errorf("log = %q, want %q", log.String(), want)
+		}
+	}
+	// The connection goes on.
+	var got struct {
+		Method string         `json:"method"`
+		Params jsontext.Value `json:"params"`
+	}
+	if err := left.Call(t.Context(), "next", nil, &got); err != nil || got.Method != "next" {
+		t.Errorf("the next call = %+v, %v, want its answer", got, err)
 	}
 }
 

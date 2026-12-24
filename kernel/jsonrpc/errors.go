@@ -123,5 +123,5 @@ func CodeOf(err error) Code {
 var ErrClosed = errors.New("jsonrpc: connection closed")
 
 // ErrMessageTooLarge is returned by Serve when the other end sends a line
-// longer than MaxMessageSize.
+// longer than MaxMessageSize, and by Call and Notify for a message that is.
 var ErrMessageTooLarge = errors.New("jsonrpc: message too large")

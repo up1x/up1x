@@ -9,6 +9,10 @@ newline. A longer message is a parse error and closes the connection.
 - Text is decoded strictly: invalid UTF-8, unpaired surrogates and
   duplicate member names are a parse error (`-32700`). So is a message of
   more than 16 MiB, reason `MessageTooLarge`, which ends the connection.
+- An answer that would be larger than 16 MiB is not sent. The request is
+  answered with `-32603` and the reason `MessageTooLarge` instead, not
+  retryable, and the connection goes on. The call was handled by then, so it
+  may have taken effect: an `action/invoke` answered like this fails the Run.
 - The kernel writes every message in the canonical form of RFC 8785
   (JCS). Numbers therefore reach the plugin with the text the kernel hashed:
   `0.10` arrives as `0.1`. An integer outside ±(2^53−1) is never sent as a
@@ -298,7 +302,9 @@ answers `-32601` (method not found) the same way: the object is valid.
 
 `secret/mask` adds values derived from secrets, such as a token made
 from a resolved password, to the mask of the Run, with the same
-`runToken` rule. An empty string is ignored.
+`runToken` rule. An empty string is ignored. A restart of the kernel empties
+the mask, so every invoke adds the values it uses, also those that the dry
+run or an invoke before it added ([`secrets.md`](../secrets.md#masking)).
 
 ### run/checkpoint
 
@@ -378,7 +384,10 @@ step away, when the Run is made, never those that only the children of a
 Composition hold; the `planRef` it was approved with
 (`approvedPlan`); and the blobs it wrote itself, such as the blobs of its
 plan. Any other digest, a blob of another Run or the file of another
-object included, is refused before a byte of it is read.
+object included, is refused before a byte of it is read. The kernel does not
+know which part of a blob is a secret: the plugin adds the secrets it reads
+from one, such as a `planRef`, with `secret/mask` before it writes them
+anywhere.
 
 | Refusal | Code | Reason |
 | --- | --- | --- |

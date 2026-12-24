@@ -336,7 +336,7 @@ func TestSecretsAreMaskedInTheLogInTheirUsualForms(t *testing.T) {
 		"lines": []any{"plain {v} here", "b64 {b64raw}", "url {urlraw}", "pct {pct}", "json {json}", "auth Basic {auth}"},
 	}))
 	wantPhase(t, c, kinds.PhaseSucceeded, "")
-	entries, err := e.store.ReadLog(t.Context(), c.Record.Object.Metadata.UID, 0, 100)
+	entries, _, err := e.store.ReadLog(t.Context(), c.Record.Object.Metadata.UID, 0, 100, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -385,7 +385,7 @@ func TestAShortSecretIsMaskedOnlyAsAWholeString(t *testing.T) {
 		"outputs": map[string]any{"word": "compass", "whole": "{v}"},
 	}))
 	wantPhase(t, c, kinds.PhaseSucceeded, "")
-	entries, err := e.store.ReadLog(t.Context(), c.Record.Object.Metadata.UID, 0, 100)
+	entries, _, err := e.store.ReadLog(t.Context(), c.Record.Object.Metadata.UID, 0, 100, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -444,7 +444,7 @@ func TestEveryWayOutOfARunIsMasked(t *testing.T) {
 // logOf returns the stored log of the Run c, its streams together.
 func (e *secretEnv) logOf(c run.Created) string {
 	e.t.Helper()
-	entries, err := e.store.ReadLog(e.t.Context(), c.Record.Object.Metadata.UID, 0, 1000)
+	entries, _, err := e.store.ReadLog(e.t.Context(), c.Record.Object.Metadata.UID, 0, 1000, 0)
 	if err != nil {
 		e.t.Fatal(err)
 	}

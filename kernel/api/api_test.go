@@ -779,6 +779,60 @@ func TestTheLogOfALongLineIsReadWhole(t *testing.T) {
 	}
 }
 
+func TestALogOfManyPagesIsReadWhole(t *testing.T) {
+	e := newEnv(t)
+	e.applyWorkspace()
+	c := e.connect("cli")
+	c.saveMachines("m1")
+	var res api.RunResult
+	c.must(api.MethodRun, api.RunParams{Target: api.Ref{APIVersion: machineAPI, Kind: "Machine", Name: "m1"}, Action: "run"}, &res)
+	name := res.Run.Metadata.Name
+	uid := e.await(name, kinds.PhaseSucceeded).Record.Object.Metadata.UID
+	read := func(after int64) api.Logs {
+		t.Helper()
+		var logs api.Logs
+		c.must(api.MethodGet, api.GetParams{APIVersion: kinds.APIVersion, Kind: kinds.Run, Name: name, Subresource: api.SubLogs, After: after}, &logs)
+		return logs
+	}
+
+	last := read(0).Next
+	// A chunk of the largest escapes, one larger than a page between small
+	// ones, and then more than one message can hold.
+	chunks := []string{strings.Repeat("\x01", 900<<10), "small\n", strings.Repeat("b", 3<<20), "small again\n"}
+	for i := range jsonrpc.MaxMessageSize/(32<<10) + 1 {
+		chunks = append(chunks, strings.Repeat(string(rune('a'+i%26)), 32<<10))
+	}
+	var want strings.Builder
+	err := e.store.Tx(t.Context(), func(tx *store.Tx) error {
+		for _, chunk := range chunks {
+			want.WriteString(chunk)
+			if _, err := tx.AppendLog(t.Context(), uid, "stdout", []byte(chunk)); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got strings.Builder
+	from := last
+	last += int64(len(chunks))
+	for ended := false; !ended; {
+		logs := read(from)
+		for _, en := range logs.Entries {
+			got.WriteString(en.Data)
+		}
+		if ended = logs.Ended; ended != (logs.Next == last) || logs.Next <= from {
+			t.Fatalf("the page after %d goes to %d of %d, ended %t", from, logs.Next, last, ended)
+		}
+		from = logs.Next
+	}
+	if got.String() != want.String() {
+		t.Errorf("the pages hold %d bytes, want the %d written", got.Len(), want.Len())
+	}
+}
+
 func TestGetReadsSubresources(t *testing.T) {
 	e := newEnv(t)
 	e.applyWorkspace()

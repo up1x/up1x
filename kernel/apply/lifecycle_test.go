@@ -118,11 +118,12 @@ var (
 )
 
 // restart starts another Executor of the Runs of e, as a kernel that starts
-// again does; the one before must have stopped.
-func (e *lcEnv) restart() {
+// again does, with each change made to its options; the one before must have
+// stopped.
+func (e *lcEnv) restart(change ...func(*run.ExecutorOptions)) {
 	e.t.Helper()
 	in := &apply.Installed{Catalog: e.cat, Policies: e.applier.Policies, Project: e.applier.Project}
-	e.executor = startExecutor(e.t, e.store, func() *apply.Installed { return in }, "svc", svcKinds, svcActions)
+	e.executor = startExecutor(e.t, e.store, func() *apply.Installed { return in }, "svc", svcKinds, svcActions, change...)
 }
 
 func (e *lcEnv) object(kind, name, spec string) object.Object {

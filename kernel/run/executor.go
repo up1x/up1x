@@ -150,6 +150,9 @@ type ExecutorOptions struct {
 	LockWait time.Duration
 	Tick     time.Duration
 	KillWait time.Duration
+	// Backoff is the wait before the automatic retry of an attempt; it
+	// defaults to RetryBackoff.
+	Backoff func(attempt int) time.Duration
 	// ArgvTimeout and ArgvTotal bound the questions of RootActions to
 	// plugins, one and all of them; they default to DefaultArgvTimeout and
 	// DefaultArgvTotal.
@@ -208,6 +211,9 @@ func NewExecutor(opts ExecutorOptions) *Executor {
 	}
 	if opts.KillWait == 0 {
 		opts.KillWait = DefaultKillWait
+	}
+	if opts.Backoff == nil {
+		opts.Backoff = RetryBackoff
 	}
 	if opts.ArgvTimeout == 0 {
 		opts.ArgvTimeout = DefaultArgvTimeout
@@ -505,7 +511,7 @@ func (x *Executor) see(c Created, now time.Time) {
 	answered := prev.Phase == kinds.PhaseAwaitingInput && prev.Awaiting == AwaitingRequest
 	waiting := x.active[name].Condition == WaitingForChildren
 	if c.Status.Phase == kinds.PhaseRunning && c.Status.Attempt > 1 && !c.Status.Composition && !answered && !waiting && x.notBefore[name].IsZero() {
-		x.notBefore[name] = now.Add(RetryBackoff(c.Status.Attempt))
+		x.notBefore[name] = now.Add(x.opts.Backoff(c.Status.Attempt))
 	}
 }
 
