@@ -183,6 +183,30 @@ func (n Node) Variants() []Node {
 	return out
 }
 
+// WithBranches returns the Node with the schemas that describe the value in
+// only some cases as well, to any depth: those under anyOf, oneOf, if, then,
+// else and dependentSchemas. It tells what a schema may say of a value, not
+// what holds for it.
+func (n Node) WithBranches() Node {
+	var out []string
+	seen := map[string]bool{}
+	var visit func(ptr string)
+	visit = func(ptr string) {
+		if seen[ptr] {
+			return
+		}
+		seen[ptr] = true
+		out = append(out, ptr)
+		for _, next := range n.s.doc.inPlace[ptr] {
+			visit(next)
+		}
+	}
+	for _, p := range n.ptrs {
+		visit(p)
+	}
+	return Node{s: n.s, ptrs: out}
+}
+
 // Members returns the Nodes of the member name of the values that nodes
 // describe. Where no schema that always applies has it, it is looked for in
 // the branches of the schemas and in the elements of arrays.

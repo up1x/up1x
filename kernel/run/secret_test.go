@@ -357,7 +357,7 @@ func TestSecretsAreMaskedInTheLogInTheirUsualForms(t *testing.T) {
 	}
 }
 
-func TestMaskingKeepsTheKeysOfOutputs(t *testing.T) {
+func TestMaskingCoversTheNamesAndListsOfOutputs(t *testing.T) {
 	t.Parallel()
 	e := newSecretEnv(t)
 	w := e.world()
@@ -366,9 +366,8 @@ func TestMaskingKeepsTheKeysOfOutputs(t *testing.T) {
 		"outputs": map[string]any{"{v}": "value {v}", "list": []any{"{v}"}},
 	}))
 	wantPhase(t, c, kinds.PhaseSucceeded, "")
-	got, ok := c.Status.Outputs["tok-0123456789"]
-	if !ok || got != "value ***" {
-		t.Errorf("outputs = %v, want the key kept and the value masked", c.Status.Outputs)
+	if got := c.Status.Outputs[secret.Marker]; got != "value ***" {
+		t.Errorf("outputs = %v, want the name and the value masked", c.Status.Outputs)
 	}
 	if l, _ := c.Status.Outputs["list"].([]any); len(l) != 1 || l[0] != secret.Marker {
 		t.Errorf("outputs.list = %v", c.Status.Outputs["list"])
@@ -466,6 +465,8 @@ func TestASecretSentInPiecesIsMaskedInTheLog(t *testing.T) {
 	const token = "tok-0123456789"
 	e.secret("pem", map[string]any{}, "value", pem)
 	e.secret("api-token", map[string]any{}, "value", token)
+	const phrase = "pâsswörd-€-𝄞"
+	e.secret("phrase", map[string]any{}, "value", phrase)
 	long := strings.Repeat("x", 64<<10+10)
 	for _, tc := range []struct {
 		name   string
@@ -475,12 +476,13 @@ func TestASecretSentInPiecesIsMaskedInTheLog(t *testing.T) {
 	}{
 		{"a key of many lines", "pem", []any{"key: " + pem[:25], pem[25:40], pem[40:] + "\n", "done\n"}, "key: ***\ndone\n"},
 		{"a token without a line end", "api-token", []any{"token=" + token[:6], token[6:] + " done"}, "token=*** done"},
+		{"a phrase cut within its characters", "phrase", []any{"é " + phrase + " ü\n"}, "é *** ü\n"},
 		{"a token where a long line is cut", "api-token", []any{long + token[:5], token[5:] + "\n"}, long + "***\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := e.objectSpec("Widget", "w-"+tc.secret+"-"+strings.ReplaceAll(tc.name, " ", "-"), map[string]any{"token": ref(tc.secret, "value")})
 			c := e.invoke(e.start(w, "run", map[string]any{
-				"do": "secret", "refs": []any{ref(tc.secret, "value")}, "chunks": tc.chunks,
+				"do": "secret", "refs": []any{ref(tc.secret, "value")}, "chunks": tc.chunks, "bytewise": tc.secret == "phrase",
 			}))
 			wantPhase(t, c, kinds.PhaseSucceeded, "")
 			if got := e.logOf(c); got != tc.want {
@@ -534,17 +536,15 @@ func TestTheMaskOfARunGoesOnceItEnds(t *testing.T) {
 		return name
 	}
 	cancelled := start()
-	if _, err := e.invoker.Stop(t.Context(), cancelled, func() error {
-		return e.store.Tx(t.Context(), func(tx *store.Tx) error {
-			c, err := run.Get(t.Context(), tx, cancelled)
-			if err != nil {
-				return err
-			}
-			if err := c.Advance(run.Cancel, "", "cancelled", time.Now()); err != nil {
-				return err
-			}
-			return c.Save(t.Context(), tx)
-		})
+	if err := e.invoker.Stop(t.Context(), cancelled, func(tx *store.Tx, _ bool) error {
+		c, err := run.Get(t.Context(), tx, cancelled)
+		if err != nil {
+			return err
+		}
+		if err := c.Advance(run.Cancel, "", "cancelled", time.Now()); err != nil {
+			return err
+		}
+		return c.Save(t.Context(), tx)
 	}); err != nil {
 		t.Fatal(err)
 	}

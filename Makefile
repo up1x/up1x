@@ -58,8 +58,9 @@ test-modules:
 # before a push: make test-linux TEST="go test -race ./kernel/run". The volume
 # up1x-linux-go-cache keeps the caches of Go.
 TEST := make test
+export TEST
 test-linux:
-	docker run --rm --init --cpus=4 --env TEST='$(TEST)' --volume "$(CURDIR)":/src:ro --volume up1x-linux-go-cache:/cache --workdir /src golang:1.27-bookworm sh test/linux.sh
+	docker run --rm --init --cpus=4 --env TEST --volume "$(CURDIR)":/src:ro --volume up1x-linux-go-cache:/cache --workdir /src golang:1.27-bookworm sh test/linux.sh
 
 # test-sudo runs the tests that need the real sudo, in a container.
 test-sudo:

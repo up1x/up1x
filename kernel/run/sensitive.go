@@ -47,7 +47,9 @@ const (
 // of the sensitive output at ptr, a JSON Pointer within the outputs, of the
 // object of kind named name: <kind>-<name>-<field>, the kind in lower case
 // and the field the tokens of ptr joined by -. A name that is not a valid
-// object name, or longer than 63 characters, is shortened (shortName).
+// object name, or longer than 63 characters, is shortened (shortName). When
+// something else has a Secret of that name, the value is in another, which the
+// reference in the outputs names (outputSecretName).
 func SensitiveSecretName(kind, name, ptr string) string {
 	return shortName(strings.ToLower(kind) + "-" + name + "-" + fieldName(ptr))
 }
@@ -69,14 +71,19 @@ func fieldName(ptr string) string {
 }
 
 // shortName returns name when it is a valid object name of at most 63
-// characters. Otherwise it returns name in lower case, each character
-// other than a letter, a digit or - turned into -, cut to 52 characters
-// without - at its end, then - and the first 10 hex characters of the
-// SHA-256 of name: the same name always gives the same Secret.
+// characters, and hashedName of name and itself otherwise: the same name
+// always gives the same Secret.
 func shortName(name string) string {
 	if len(name) <= maxSecretName && object.CheckName(name) == nil {
 		return name
 	}
+	return hashedName(name, name)
+}
+
+// hashedName returns name in lower case, each character other than a letter, a
+// digit or - turned into -, cut to 52 characters without - at its end, then -
+// and the first 10 hex characters of the SHA-256 of seed.
+func hashedName(name, seed string) string {
 	b := []byte(strings.ToLower(name))
 	for i, c := range b {
 		if (c < 'a' || c > 'z') && (c < '0' || c > '9') {
@@ -84,7 +91,7 @@ func shortName(name string) string {
 		}
 	}
 	prefix := strings.Trim(string(b[:min(len(b), maxSecretName-hashLen-1)]), "-")
-	sum := sha256.Sum256([]byte(name))
+	sum := sha256.Sum256([]byte(seed))
 	h := hex.EncodeToString(sum[:])[:hashLen]
 	if prefix == "" {
 		return h
@@ -92,9 +99,11 @@ func shortName(name string) string {
 	return prefix + "-" + h
 }
 
-// heldValue is a sensitive value that waits for its Secret.
+// heldValue is a sensitive value that waits for its Secret, which ref, the
+// reference that took its place, names.
 type heldValue struct {
 	ptr, name string
+	ref       map[string]any
 	value     secret.Value
 }
 
@@ -119,8 +128,9 @@ func holdSensitive(n schema.Node, v map[string]any, name func(ptr string) string
 			return nil, err
 		}
 		h := heldValue{ptr: ptr, name: name(ptr), value: val}
+		h.ref = secretRef(h.name)
 		held = append(held, h)
-		return secretRef(h.name), nil
+		return h.ref, nil
 	})
 	if err != nil {
 		return nil, nil, nil, err
@@ -146,7 +156,7 @@ type heldOutputs struct {
 // holdOutputs replaces the sensitive literals of outputs, which s
 // describes, with references to the Secrets <kind>-<name>-<field> of the
 // object kind/name, and teaches masker their values, so that nothing
-// written from now on shows them.
+// written from now on shows them. keepSecrets may still change the names.
 func (iv *Invoker) holdOutputs(ctx context.Context, s *schema.Schema, kind, name string, outputs map[string]any, masker *secret.Masker) (map[string]any, heldOutputs) {
 	if s == nil || outputs == nil {
 		return outputs, heldOutputs{}
@@ -200,8 +210,10 @@ func secretRef(name string) map[string]any {
 // that goes with owner, which is deleted with it, made by the kernel the
 // first time. base is the JSON Pointer, within owner, of the field whose
 // values were held. run names the Run whose temporary Secrets they are, or
-// is empty. A Secret of that name that goes with another object, or that
-// the kernel does not keep, is not touched: the write fails Conflict.
+// is empty for outputs, whose references are changed to name another Secret when
+// something else has one of the name (outputSecretName). A Secret that goes with
+// another object, or that the kernel does not keep, is not touched: without
+// another name the write fails Conflict.
 func keepSecrets(ctx context.Context, tx *store.Tx, sealer *secret.Sealer, owner object.Object, base, run string, held []heldValue) error {
 	if len(held) == 0 {
 		return nil
@@ -210,6 +222,13 @@ func keepSecrets(ctx context.Context, tx *store.Tx, sealer *secret.Sealer, owner
 		return ErrNeedsSealer
 	}
 	for _, h := range held {
+		if run == "" {
+			var err error
+			if h.name, err = outputSecretName(ctx, tx, owner, h.ptr); err != nil {
+				return err
+			}
+			h.ref["secret"] = h.name
+		}
 		rec, err := keptSecret(ctx, tx, owner, base+h.ptr, run, h.name)
 		if err != nil {
 			return err
@@ -221,14 +240,54 @@ func keepSecrets(ctx context.Context, tx *store.Tx, sealer *secret.Sealer, owner
 	return nil
 }
 
-// keptSecret returns the Secret name that keeps the value of the field at
-// ptr of owner, making it when there is none.
-func keptSecret(ctx context.Context, tx *store.Tx, owner object.Object, ptr, run, name string) (store.Record, error) {
+// outputSecretName returns the name of the Secret that keeps the value of the
+// sensitive output at ptr, within the outputs, of owner: SensitiveSecretName, or
+// the same with the hash of the UID of owner and of ptr at its end when that is
+// the name of a Secret of something else. An output stays in the Secret it has,
+// though the other one may be gone since.
+func outputSecretName(ctx context.Context, tx *store.Tx, owner object.Object, ptr string) (string, error) {
+	name := SensitiveSecretName(owner.Kind, owner.Metadata.Name, ptr)
+	hashed := hashedName(name, owner.Metadata.UID+ptr)
+	kept, _, err := keepsOutput(ctx, tx, owner, ptr, hashed)
+	if err != nil || kept {
+		return hashed, err
+	}
+	kept, taken, err := keepsOutput(ctx, tx, owner, ptr, name)
+	if taken && !kept {
+		return hashed, err
+	}
+	return name, err
+}
+
+// keepsOutput reports whether the kernel keeps the output at ptr, within the
+// outputs, of owner in the Secret name, and whether there is a Secret of that name
+// at all. An output of an action and the one of the same name in the status share
+// their Secret.
+func keepsOutput(ctx context.Context, tx *store.Tx, owner object.Object, ptr, name string) (kept, exists bool, err error) {
+	rec, err := tx.Get(ctx, secretKeyOf(owner, name))
+	if errors.Is(err, store.ErrNotFound) {
+		return false, false, nil
+	}
+	if err != nil {
+		return false, false, fmt.Errorf("read Secret %s: %w", name, err)
+	}
+	field := strings.TrimPrefix(rec.Object.Metadata.Annotations[AnnotationSecretField], "/status")
+	return rec.DeleteWith == owner.Metadata.UID && rec.Owners.Object == render.FieldManagerKernel && field == "/outputs"+ptr, true, nil
+}
+
+// secretKeyOf returns the key of the Secret name next to owner.
+func secretKeyOf(owner object.Object, name string) object.Key {
 	ns := owner.Metadata.Namespace
 	if ns == "" {
 		ns = object.DefaultNamespace
 	}
-	key := object.Key{APIVersion: kinds.APIVersion, Kind: kinds.Secret, Namespace: ns, Name: name}
+	return object.Key{APIVersion: kinds.APIVersion, Kind: kinds.Secret, Namespace: ns, Name: name}
+}
+
+// keptSecret returns the Secret name that keeps the value of the field at
+// ptr of owner, making it when there is none.
+func keptSecret(ctx context.Context, tx *store.Tx, owner object.Object, ptr, run, name string) (store.Record, error) {
+	key := secretKeyOf(owner, name)
 	rec, err := tx.Get(ctx, key)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
@@ -250,7 +309,7 @@ func keptSecret(ctx context.Context, tx *store.Tx, owner object.Object, ptr, run
 		return out, nil
 	}
 	meta := object.Meta{
-		Name: name, Namespace: ns,
+		Name: name, Namespace: key.Namespace,
 		Annotations: map[string]string{AnnotationSecretField: ptr},
 		OwnerReferences: []object.OwnerReference{{
 			APIVersion: owner.APIVersion, Kind: owner.Kind, Name: owner.Metadata.Name, UID: owner.Metadata.UID,
@@ -377,14 +436,20 @@ func givenRefs(n schema.Node, v map[string]any) []givenRef {
 // other reference would let whatever renders from the output, and the
 // Runs of the objects that refer to it, resolve a Secret that nobody gave
 // them.
-func checkGivenRefs(k *catalog.Kind, rec store.Record, given []givenRef) error {
+func checkGivenRefs(ctx context.Context, tx *store.Tx, k *catalog.Kind, rec store.Record, given []givenRef) error {
 	if len(given) == 0 {
 		return nil
 	}
 	held := render.SecretRefs(k, rec.Effective)
 	for _, g := range given {
-		if g.key == kinds.DefaultSecretKey && g.secret == SensitiveSecretName(rec.Object.Kind, rec.Object.Metadata.Name, g.ptr) {
-			continue
+		if g.key == kinds.DefaultSecretKey {
+			own, _, err := keepsOutput(ctx, tx, rec.Object, g.ptr, g.secret)
+			if err != nil {
+				return err
+			}
+			if own {
+				continue
+			}
 		}
 		if slices.ContainsFunc(held, func(r render.SecretRef) bool {
 			return !r.Privilege && r.Secret == g.secret && r.Key == g.key

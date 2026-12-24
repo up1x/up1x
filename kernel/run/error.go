@@ -32,8 +32,6 @@ const (
 	// ReasonInputsChanged refuses an idempotency key that a Run with other
 	// inputs already took.
 	ReasonInputsChanged = "InputsChanged"
-	// ReasonAgentApproval refuses an answer from an agent.
-	ReasonAgentApproval = "AgentCannotApprove"
 	// ReasonAnswered refuses an answer to an Input that is no longer
 	// pending, or that lost a race with another answer.
 	ReasonAnswered = "Answered"

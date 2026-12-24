@@ -27,7 +27,8 @@ const MinMaskLength = 6
 // It masks each secret as it is, in standard and URL base64 with and
 // without padding, percent-encoded with upper or lower case hex digits,
 // and escaped as in a JSON string, also with every character beyond ASCII
-// escaped as \uXXXX in upper or lower case hex digits.
+// escaped as \uXXXX in upper or lower case hex digits, and escaped as a
+// token of a JSON Pointer.
 //
 // A nil *Masker masks nothing. A Masker is safe for concurrent use.
 type Masker struct {
@@ -82,6 +83,8 @@ func forms(secret string) []string {
 		base64.URLEncoding.EncodeToString(b),
 		base64.RawURLEncoding.EncodeToString(b),
 	}
+	// Errors and logs name the place of a value with a JSON Pointer.
+	out = append(out, strings.NewReplacer("~", "~0", "/", "~1").Replace(secret))
 	for _, p := range []string{url.QueryEscape(secret), url.PathEscape(secret)} {
 		out = append(out, p, lowerPercent(p))
 	}
@@ -211,8 +214,9 @@ func (m *Masker) Text(text string) string {
 }
 
 // Value returns a copy of v, a value decoded from JSON, with the secrets
-// masked in each of its strings as String masks them. The names of the
-// members of objects are never changed.
+// masked in each of its strings as String masks them, and each number whose
+// text is a secret that is not short replaced with the string Marker. The
+// names of the members of objects are never changed.
 func (m *Masker) Value(v any) any {
 	if m == nil {
 		return v
@@ -235,6 +239,10 @@ func (m *Masker) value(v any) any {
 	switch x := v.(type) {
 	case string:
 		return m.mask(x)
+	case json.Number:
+		if _, ok := m.forms[string(x)]; ok {
+			return Marker
+		}
 	case map[string]any:
 		out := make(map[string]any, len(x))
 		for k, e := range x {

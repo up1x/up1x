@@ -32,6 +32,23 @@ func PlanSchema() []byte {
 	return bytes.Clone(planSchema)
 }
 
+//go:embed protocol/error-data.schema.json
+var errorDataSchema []byte
+
+// ErrorDataSchema returns the JSON Schema of the data of an error.
+func ErrorDataSchema() []byte {
+	return bytes.Clone(errorDataSchema)
+}
+
+//go:embed protocol/object-status.params.schema.json
+var objectStatusSchema []byte
+
+// ObjectStatusSchema returns the JSON Schema of the params of
+// object/status.
+func ObjectStatusSchema() []byte {
+	return bytes.Clone(objectStatusSchema)
+}
+
 //go:embed diff.schema.json
 var diffSchema []byte
 

@@ -9,6 +9,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/up1x/up1x/kernel/jsonrpc"
 	"github.com/up1x/up1x/kernel/kinds"
@@ -182,7 +183,7 @@ func (b *binding) complete(stream, data string) string {
 	if b.resolves {
 		// The log may hold the value before the kernel knows it: it is
 		// written once the invoke ended, masked, up to maxHeldLog.
-		b.partial[stream] = text[:min(len(text), maxHeldLog)]
+		b.partial[stream] = text[:characterAt(text, maxHeldLog)]
 		return ""
 	}
 	limit := len(text) - b.masker.Hold()
@@ -195,10 +196,24 @@ func (b *binding) complete(stream, data string) string {
 		end = lineEnd(text, c)
 	}
 	if len(text)-end > maxPartialLine {
-		end = b.masker.Cut(text, limit)
+		// A secret begins with a character, so Cut still ends at one.
+		end = b.masker.Cut(text, characterAt(text, limit))
 	}
 	b.partial[stream] = text[end:]
 	return text[:end]
+}
+
+// characterAt returns at, or where the character of text begins that at would cut
+// in two, or the end of text when that comes first.
+func characterAt(text string, at int) int {
+	if at >= len(text) {
+		return len(text)
+	}
+	at = max(at, 0)
+	for at > 0 && !utf8.RuneStart(text[at]) {
+		at--
+	}
+	return at
 }
 
 // lineEnd returns where the last line of text that ends before limit
@@ -217,6 +232,15 @@ func (iv *Invoker) flushLog(ctx context.Context, b *binding) {
 	partial := b.partial
 	b.partial = nil
 	b.mu.Unlock()
+	if b.resolves {
+		for stream, text := range partial {
+			// A log that was cut at maxHeldLog may end within a secret, which the
+			// kernel did not know then.
+			if len(text) > maxHeldLog-utf8.UTFMax {
+				partial[stream] = text[:b.masker.Cut(text, characterAt(text, len(text)-b.masker.Hold()))]
+			}
+		}
+	}
 	for _, stream := range []string{"stdout", "stderr"} {
 		// The invoke ended: a log that cannot be written now is lost, as
 		// a run/log notification that fails is.
@@ -290,13 +314,13 @@ func (iv *Invoker) writeStatus(ctx context.Context, inst *plugin.Instance, p plu
 			return err
 		}
 		before = rec.Object.Metadata.ResourceVersion
-		if err := checkGivenRefs(k, rec, held.given); err != nil {
+		if err := checkGivenRefs(ctx, tx, k, rec, held.given); err != nil {
 			return err
 		}
 		if err := keepSecrets(ctx, tx, held.sealer, rec.Object, "/status/outputs", "", held.held); err != nil {
 			return err
 		}
-		rec.Object.Status, rec.HeldReady = mergeStatus(rec.Object.Status, masker.Map(p.Status))
+		rec.Object.Status, rec.HeldReady = mergeStatus(rec.Object.Status, maskStatus(masker, k.StatusOutputs, p.Status))
 		if out, err = tx.Update(ctx, rec, nil); err != nil {
 			return err
 		}

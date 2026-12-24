@@ -218,6 +218,13 @@ func TestAProgramThatPrintsThePromptOfSudoIsNotGivenThePassword(t *testing.T) {
 	}
 }
 
+func TestSudoLogsACharacterThatTheProgramWritesInTwoPieces(t *testing.T) {
+	w := newSudoWorld(t, SudoCommand{Argv: []string{"sh", "-c", `printf 'a\303'; sleep 0.2; printf '\251b\377c'`}})
+	if o := w.invoke(); o.reason != "" || o.stdout != "aéb\uFFFDc" {
+		t.Errorf("outcome = %+v, want aéb, U+FFFD and c", o)
+	}
+}
+
 func TestSudoWithoutAPasswordLeavesTheInputWhole(t *testing.T) {
 	w := newSudoWorld(t, SudoCommand{Argv: []string{"cat"}, Stdin: "first line\nsecond\n"}, "nopasswd")
 	o := w.invoke()

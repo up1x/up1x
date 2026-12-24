@@ -1201,45 +1201,36 @@ func (x *Executor) failStart(ctx context.Context, name string, se *StartError) (
 
 // Cancel cancels the Run named name. A Run that is Pending, AwaitingInput,
 // or Running between attempts becomes Cancelled, and its Inputs can no
-// longer be answered. A Run being invoked is asked to stop, and ends
+// longer be answered; a plugin that plans it for its approval is asked to stop,
+// and what it plans is dropped. A Run being invoked is asked to stop, and ends
 // Cancelled, or Unknown when its plugin had to be killed. A Run that has
 // ended is not changed: that is a conflict. Cancel returns the Run as it
 // stands afterwards.
 func (x *Executor) Cancel(ctx context.Context, name string) (Created, error) {
 	var c Created
-	err := x.opts.Store.Tx(ctx, func(tx *store.Tx) error {
-		var err error
-		c, err = Get(ctx, tx, name)
-		return err
-	})
-	if err != nil {
-		return Created{}, err
-	}
-	if c.Status.Phase.Final() {
-		return c, errorf(CodeConflict, ReasonFinished, "run %s is %s already", name, c.Status.Phase)
-	}
 	var children []string
-	_, err = x.opts.Invoker.Stop(ctx, name, func() error {
-		return x.opts.Store.Tx(ctx, func(tx *store.Tx) error {
-			var err error
-			if c, err = Get(ctx, tx, name); err != nil {
-				return err
+	err := x.opts.Invoker.Stop(ctx, name, func(tx *store.Tx, invoked bool) error {
+		var err error
+		if c, err = Get(ctx, tx, name); err != nil {
+			return err
+		}
+		if c.Status.Phase.Final() {
+			return errorf(CodeConflict, ReasonFinished, "run %s is %s already", name, c.Status.Phase)
+		}
+		if invoked && c.Status.Phase == kinds.PhaseRunning {
+			return nil
+		}
+		children = waitedFor(c)
+		if err := c.Advance(Cancel, "", "cancelled", x.opts.Now()); err != nil {
+			if _, ok := errors.AsType[*TransitionError](err); ok {
+				return errorf(CodeConflict, ReasonNotCancellable, "run %s is %s; cancel it once its outcome is resolved", name, c.Status.Phase)
 			}
-			if c.Status.Phase.Final() {
-				return errorf(CodeConflict, ReasonFinished, "run %s is %s already", name, c.Status.Phase)
-			}
-			children = waitedFor(c)
-			if err := c.Advance(Cancel, "", "cancelled", x.opts.Now()); err != nil {
-				if _, ok := errors.AsType[*TransitionError](err); ok {
-					return errorf(CodeConflict, ReasonNotCancellable, "run %s is %s; cancel it once its outcome is resolved", name, c.Status.Phase)
-				}
-				return err
-			}
-			if err := staleInputs(ctx, tx, name); err != nil {
-				return err
-			}
-			return c.Save(ctx, tx)
-		})
+			return err
+		}
+		if err := staleInputs(ctx, tx, name); err != nil {
+			return err
+		}
+		return c.Save(ctx, tx)
 	})
 	if err != nil {
 		return c, err

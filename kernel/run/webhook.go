@@ -177,7 +177,7 @@ func withoutReady(conds []any) (rest []any, ready map[string]any) {
 
 // freeWebhooks stops serving each object that is not wanted as a source any more,
 // and frees its path, unless it is leaving: it keeps that until it is gone.
-func (iv *Invoker) freeWebhooks(ctx context.Context, wanted map[object.Key]wantedObject, leaving map[string]bool) error {
+func (iv *Invoker) freeWebhooks(ctx context.Context, wanted map[object.Key]wantedObject, leaving map[string]wantedObject) error {
 	held, err := iv.opts.Store.Webhooks(ctx)
 	if err != nil {
 		return err
@@ -192,7 +192,7 @@ func (iv *Invoker) freeWebhooks(ctx context.Context, wanted map[object.Key]wante
 		}
 	}
 	for _, uid := range held {
-		if !uids[uid] && !leaving[uid] {
+		if _, stays := leaving[uid]; !uids[uid] && !stays {
 			if err := iv.releaseWebhook(ctx, uid); err != nil {
 				return err
 			}

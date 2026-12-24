@@ -42,6 +42,8 @@ type liveSource struct {
 type wantedObject struct {
 	obj    object.Object
 	plugin string
+	// leaving is set once the deletion of the object was asked for.
+	leaving bool
 }
 
 // WakeSources asks KeepSources to look at the sources now, as after an
@@ -184,10 +186,10 @@ func (iv *Invoker) stopSource(ctx context.Context, key object.Key, ls *liveSourc
 
 // wantedObjects returns the objects of the kinds that served names a
 // plugin for, with that plugin, unless their deletion was asked for: with
-// SourcePlugin, the objects whose sources should run. The UIDs of those whose
-// deletion was asked for are leaving: it may still not come to that.
-func (iv *Invoker) wantedObjects(ctx context.Context, served func(*catalog.Kind) string) (out map[object.Key]wantedObject, leaving map[string]bool, err error) {
-	out, leaving = map[object.Key]wantedObject{}, map[string]bool{}
+// SourcePlugin, the objects whose sources should run. Those whose deletion was
+// asked for are leaving, by UID: it may still not come to that.
+func (iv *Invoker) wantedObjects(ctx context.Context, served func(*catalog.Kind) string) (out map[object.Key]wantedObject, leaving map[string]wantedObject, err error) {
+	out, leaving = map[object.Key]wantedObject{}, map[string]wantedObject{}
 	cat := iv.catalog.Load()
 	if cat == nil {
 		return out, leaving, nil
@@ -204,12 +206,12 @@ func (iv *Invoker) wantedObjects(ctx context.Context, served func(*catalog.Kind)
 				return nil, nil, fmt.Errorf("list the objects of %s: %w", k.Name(), err)
 			}
 			for _, rec := range page.Items {
-				if _, deleting := rec.Object.Status[StatusDeletionRequested]; deleting {
-					leaving[rec.Object.Metadata.UID] = true
-					continue
-				}
 				obj := rec.Object
 				obj.Spec = rec.Effective
+				if _, deleting := rec.Object.Status[StatusDeletionRequested]; deleting {
+					leaving[obj.Metadata.UID] = wantedObject{obj: obj, plugin: name, leaving: true}
+					continue
+				}
 				out[rec.Object.Key()] = wantedObject{obj: obj, plugin: name}
 			}
 			if page.Continue == "" {

@@ -12,6 +12,7 @@ import (
 	"github.com/up1x/up1x/kernel/kinds"
 	"github.com/up1x/up1x/kernel/object"
 	"github.com/up1x/up1x/kernel/render"
+	"github.com/up1x/up1x/kernel/run"
 	"github.com/up1x/up1x/kernel/schema"
 	"github.com/up1x/up1x/kernel/store"
 	"github.com/up1x/up1x/kernel/value"
@@ -148,6 +149,11 @@ func TestReservedLabelIsRefusedFromTheFiles(t *testing.T) {
 	host := e.object("Host", "build", `{}`)
 	host.Metadata.Labels = map[string]string{render.LabelParent: "site/shop"}
 	_, err := e.try(apply.Request{FieldManager: root, Principal: upik, Objects: []object.Object{host}})
+	refused(t, err, apply.ReasonReservedLabel)
+	// A Secret of the user does not pass for one that the kernel keeps for an output.
+	secret := object.Object{APIVersion: kinds.APIVersion, Kind: kinds.Secret, Metadata: object.Meta{Name: "host-build-token"}, Spec: map[string]any{}}
+	secret.Metadata.Annotations = map[string]string{run.AnnotationSecretField: "/outputs/token"}
+	_, err = e.try(apply.Request{FieldManager: root, Principal: upik, Objects: []object.Object{secret}})
 	refused(t, err, apply.ReasonReservedLabel)
 }
 

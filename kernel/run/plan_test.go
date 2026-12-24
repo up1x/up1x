@@ -11,11 +11,13 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/up1x/up1x/kernel/jsonrpc"
 	"github.com/up1x/up1x/kernel/kinds"
+	"github.com/up1x/up1x/kernel/object"
 	"github.com/up1x/up1x/kernel/principal"
 	"github.com/up1x/up1x/kernel/run"
 	"github.com/up1x/up1x/kernel/secret"
@@ -267,6 +269,49 @@ func TestARunThatEndsWhileItsPluginPlansKeepsNothingOfThePlan(t *testing.T) {
 	e.awaitIdle()
 	e.awaitPhase(name, kinds.PhaseCancelled)
 	e.wantNoSensitiveBlob(name, savedPlan)
+}
+
+func TestARunCancelledWhileItsPluginPlansIsCancelledAtOnce(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, do string }{
+		{"the plugin stops", "hang"},
+		{"the plugin plans on", "savedplan"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := newExecEnv(t)
+			e.start()
+			wait := filepath.Join(t.TempDir(), "go")
+			m := e.machine("m1", "")
+			file := wait
+			if tc.do == "savedplan" {
+				file = planFile(t, savedPlan)
+			}
+			name := e.submit(m, "diffed", runOptions{inputs: map[string]any{"do": tc.do, "file": file, "wait": wait}})
+			e.waitFor(wait + ".started")
+			inst, err := e.plugins.Get(t.Context(), "machines")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c, err := e.executor.Cancel(t.Context(), name); err != nil || c.Status.Phase != kinds.PhaseCancelled {
+				t.Fatalf("Cancel = %s, %v, want the Run Cancelled", c.Status.Phase, err)
+			}
+			e.touch(wait)
+			e.awaitIdle()
+			// The Executor goes on once the plugin has ended the plan.
+			e.awaitPhase(e.submit(m, "run", runOptions{}), kinds.PhaseSucceeded)
+			if got, want := e.phases(name), []string{"Pending", "Cancelled/Cancelled"}; !slices.Equal(got, want) {
+				t.Errorf("audit = %v, want %v", got, want)
+			}
+			if _, err := e.store.Get(t.Context(), object.Key{APIVersion: kinds.APIVersion, Kind: kinds.Input, Namespace: object.DefaultNamespace, Name: name + "-0"}); !errors.Is(err, store.ErrNotFound) {
+				t.Errorf("the Input of its approval: %v, want none", err)
+			}
+			e.wantNoSensitiveBlob(name, savedPlan)
+			if again, err := e.plugins.Get(t.Context(), "machines"); err != nil || again != inst {
+				t.Errorf("the plugin was killed (%v)", err)
+			}
+		})
+	}
 }
 
 func TestTheSensitiveBlobsOfARunGoWhenItIsCancelled(t *testing.T) {

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/up1x/up1x/kernel/api"
+	"github.com/up1x/up1x/kernel/plugin"
 	"github.com/up1x/up1x/kernel/sudoers"
 	"github.com/up1x/up1x/kernel/userconfig"
 )
@@ -16,14 +17,19 @@ import (
 // sudoWarning warns when sudoers lets the user run everything as root
 // without a password, and says so when sudo does not tell.
 func sudoWarning(ctx context.Context, s *session, warn func(string, ...any)) {
-	path, err := exec.LookPath("sudo")
+	find := s.env.Sudo
+	if find == nil {
+		// As the plugins do: one in the PATH may be of any program of the user.
+		find = func() (string, error) { return plugin.SystemProgram("sudo") }
+	}
+	path, err := find()
 	if err != nil {
-		say(s.env.Stdout, "note: there is no sudo in PATH, which actions with privilege root need\n")
+		say(s.env.Stdout, "note: there is no sudo that doctor can trust, which actions with privilege root need: %v\n", err)
 		return
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, path, "-n", "-l") //nolint:gosec // the sudo of the user, as their shell finds it
+	cmd := exec.CommandContext(ctx, path, "-n", "-l") //nolint:gosec // the sudo of the system
 	// The list is then in English.
 	cmd.Env = append(os.Environ(), "LC_ALL=C")
 	out, err := cmd.Output()

@@ -503,6 +503,33 @@ func TestTheSameKeyResolvedTwiceInOneInvokeGivesTheValueTwice(t *testing.T) {
 	}
 }
 
+// The log of a child that resolves a value is held up to a bound, before the kernel
+// knows the value: what the bound cuts must not show the start of it, nor half a
+// character.
+func TestAChildWhoseLogIsCutShowsNoPieceOfTheValue(t *testing.T) {
+	t.Parallel()
+	const value, bound = "leaked-value-0123456789", 1 << 20
+	for name, tail := range map[string]string{"the value": value[:10], "a character": "€"[:2]} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := newSourceEnv(t, "")
+			text := strings.Repeat("a", bound-len(tail)) + value
+			if name == "a character" {
+				text = strings.Repeat("a", bound-len(tail)) + "€ and more"
+			}
+			e.vault("main", true, map[string]any{"test": map[string]any{"do": "secret", "chunks": []any{text}, "outputs": map[string]any{"value": value}}})
+			e.secret("vaulted", map[string]any{"source": map[string]any{"ref": "vault/main"}})
+			w := e.objectSpec("Widget", "w", map[string]any{"token": ref("vaulted", "value")})
+			c := e.resolve(w, ref("vaulted", "value"))
+			wantPhase(t, c, kinds.PhaseSucceeded, "")
+			log := e.logOf(e.children(c)[0])
+			if rest := strings.TrimLeft(log, "a"); rest != "" || len(log) < bound/2 {
+				t.Errorf("log of the child is %d bytes and ends in %q, want nothing after the text before the cut", len(log), rest)
+			}
+		})
+	}
+}
+
 // A child that writes to its log and then gives no value may have written
 // a value the kernel never learned: its log is withheld.
 func TestAChildThatGivesNoValueWritesNoLogOfItsOwn(t *testing.T) {

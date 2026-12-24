@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -385,6 +386,107 @@ func TestAFailedReconcileIsSentAgainOnlyAfterItsRetry(t *testing.T) {
 		t.Fatalf("reconcile log = %+v, want one reconcile before the retry", notes)
 	}
 	e.resynced(2, time.Minute)
+}
+
+// askDeletion marks rec as one whose deletion was asked for and waits.
+func (e *controllerEnv) askDeletion(rec store.Record) {
+	e.t.Helper()
+	ctx := context.WithoutCancel(e.t.Context())
+	if err := e.store.Tx(ctx, func(tx *store.Tx) error {
+		cur, err := tx.Get(ctx, rec.Object.Key())
+		if err != nil {
+			return err
+		}
+		status := maps.Clone(cur.Object.Status)
+		if status == nil {
+			status = map[string]any{}
+		}
+		status[run.StatusDeletionRequested] = "run-delete"
+		cur.Object.Status = status
+		_, err = tx.Update(ctx, cur, nil)
+		return err
+	}); err != nil {
+		e.t.Error(err)
+	}
+}
+
+// What a plugin started for an object, such as a process, runs on until the
+// deletion of the object is approved.
+func TestAnInstanceWithAnObjectWhoseDeletionWaitsIsNotStoppedAsIdle(t *testing.T) {
+	t.Parallel()
+	for name, before := range map[string]bool{"asked for before the kernel started": true, "asked for later": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := newControllerEnv(t, time.Hour, 50*time.Millisecond)
+			web := e.machine("web", "")
+			reconciles := 0
+			if before {
+				e.askDeletion(web)
+				e.keep()
+				time.Sleep(200 * time.Millisecond)
+			} else {
+				e.keep()
+				e.notes(1)
+				e.askDeletion(web)
+				reconciles = 1
+			}
+			inst, err := e.plugins.Get(t.Context(), "machines")
+			if err != nil {
+				t.Fatal(err)
+			}
+			for range 10 {
+				time.Sleep(20 * time.Millisecond)
+				e.plugins.Check(t.Context())
+			}
+			select {
+			case <-inst.Gone():
+				t.Fatal("the instance was stopped while the deletion waits")
+			default:
+			}
+			if notes := e.notes(0); len(notes) != reconciles {
+				t.Errorf("reconcile log = %+v, want %d", notes, reconciles)
+			}
+			if err := e.store.Tx(t.Context(), func(tx *store.Tx) error {
+				cur, err := tx.Get(t.Context(), web.Object.Key())
+				if err != nil {
+					return err
+				}
+				return tx.Delete(t.Context(), cur.Object.Key(), cur.Object.Metadata.ResourceVersion)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			deadline := time.Now().Add(patience)
+			for gone := false; !gone; {
+				e.plugins.Check(t.Context())
+				select {
+				case <-inst.Gone():
+					gone = true
+				case <-time.After(20 * time.Millisecond):
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("the instance was not stopped as idle once the object was gone")
+				}
+			}
+		})
+	}
+}
+
+func TestAnObjectWhoseDeletionIsAskedForWhileItsPluginStartsIsNotReconciled(t *testing.T) {
+	t.Parallel()
+	e := newControllerEnv(t, time.Hour, 0)
+	web := e.machine("web", "")
+	var once sync.Once
+	e.routes.mu.Lock()
+	e.routes.before = func() { once.Do(func() { e.askDeletion(web) }) }
+	e.routes.mu.Unlock()
+	e.keep()
+	if _, err := e.plugins.Get(t.Context(), "machines"); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(200 * time.Millisecond)
+	if notes := e.notes(0); len(notes) != 0 {
+		t.Errorf("reconcile log = %+v, want none", notes)
+	}
 }
 
 func TestAnObjectOfAControllerThatIsGoneLetsItsInstanceStopAsIdle(t *testing.T) {

@@ -118,6 +118,8 @@ type Invoker struct {
 	opts    InvokerOptions
 	catalog atomic.Pointer[catalog.Catalog]
 
+	// mu is taken within transactions of the Store, so no transaction begins
+	// while it is held.
 	mu     sync.Mutex
 	tokens map[string]*binding
 	byRun  map[string]*binding
@@ -182,6 +184,8 @@ type binding struct {
 	// answered is closed once the plugin answered action/invoke or the
 	// call ended.
 	answered chan struct{}
+	// release lets go of the instance, which is held until unbind.
+	release func()
 }
 
 // NewInvoker returns an Invoker.
@@ -375,8 +379,6 @@ func (iv *Invoker) Invoke(ctx context.Context, name string) (Created, error) {
 			return c, err
 		}
 	}
-	release := inst.Hold()
-	defer release()
 	// The messages of the invoke carry the trace of the request that made
 	// the Run.
 	if c.Spec.Traceparent != "" {
@@ -595,8 +597,6 @@ func (iv *Invoker) Plan(ctx context.Context, name string) (*Plan, error) {
 	}
 	defer removeDirs()
 	params.Dirs = dirs
-	release := inst.Hold()
-	defer release()
 	plan, err := iv.callPlan(ctx, b, params, timeout)
 	iv.flushLog(ctx, b)
 	// The plan is for an approval; the invoke that may follow resolves
@@ -647,7 +647,7 @@ func maskRPC(m *secret.Masker, e *jsonrpc.Error) *jsonrpc.Error {
 		d := *e.Data
 		d.Reason = m.String(d.Reason)
 		if d.Details != nil {
-			d.Details = m.Value(d.Details)
+			d.Details = maskNames(m, detailsNode(), d.Details)
 		}
 		out.Data = &d
 	}
@@ -697,10 +697,14 @@ func (iv *Invoker) open(ctx context.Context, c Created, tg target, root bool, ok
 	if err != nil {
 		return nil, nil, &StartError{Run: name, Root: c.Status.Traits.Complete().Privilege == kinds.PrivilegeRoot, Err: err}
 	}
+	// From here on, not only once it is called, the instance is not idle.
+	release := inst.Hold()
 	b, err := iv.bind(name, c.Record.Object.Metadata.UID, inst, tg, isResolveChild(c))
 	if err != nil {
+		release()
 		return nil, nil, err
 	}
+	b.release = release
 	err = iv.opts.Store.Tx(ctx, func(tx *store.Tx) error {
 		now, err := Get(ctx, tx, name)
 		if err != nil {
@@ -824,8 +828,13 @@ func (iv *Invoker) callPlan(ctx context.Context, b *binding, params plugin.Invok
 			blobs[i].sensitive = true
 		}
 	}
+	s, err := planSchema()
+	if err != nil {
+		return nil, err
+	}
+	masked, _ := maskNames(b.masker, s.Root(), rest).(map[string]any)
 	_, hadRef := plan[planRefField].(map[string]any)
-	return &Plan{Doc: joinPlan(b.masker.Map(rest), blobs, hadRef), owner: b.runUID, blobs: blobs}, nil
+	return &Plan{Doc: joinPlan(masked, blobs, hadRef), owner: b.runUID, blobs: blobs}, nil
 }
 
 // finishPlan writes how the dry run of c ended.
@@ -921,25 +930,31 @@ func (iv *Invoker) Cancel(ctx context.Context, name string) bool {
 	return true
 }
 
-// Stop cancels the Run named name. When it is being invoked, the plugin
-// is asked to stop, in the background, and the invoke writes how it ended.
-// Otherwise idle is called while no invoke of the Run can start; it writes
-// the Run as cancelled. Stop reports whether the Run was being invoked.
-func (iv *Invoker) Stop(ctx context.Context, name string, idle func() error) (bool, error) {
-	iv.mu.Lock()
-	b := iv.byRun[name]
-	if b == nil {
-		defer iv.mu.Unlock()
-		if err := idle(); err != nil {
-			return false, err
-		}
-		// The Run is cancelled: it is never invoked again.
-		delete(iv.maskers, name)
-		return false, nil
+// Stop cancels the Run named name. write is called within a transaction, with
+// whether the plugin is being asked to run or to plan it: it writes the Run as
+// cancelled, unless it leaves that to the invoke that is under way. The plugin
+// is then asked to stop, in the background.
+func (iv *Invoker) Stop(ctx context.Context, name string, write func(tx *store.Tx, invoked bool) error) error {
+	var b *binding
+	err := iv.opts.Store.Tx(ctx, func(tx *store.Tx) error {
+		// An invoke has its binding before it reads the Run in a transaction
+		// (open), so either it is seen here, or it sees the Run cancelled. mu is
+		// not held around the transaction: others take mu within theirs.
+		iv.mu.Lock()
+		b = iv.byRun[name]
+		iv.mu.Unlock()
+		return write(tx, b != nil)
+	})
+	if err != nil {
+		return err
 	}
-	iv.mu.Unlock()
+	if b == nil {
+		// The Run is cancelled: it is never invoked again.
+		iv.forgetMasker(name)
+		return nil
+	}
 	go iv.cancel(context.WithoutCancel(ctx), b, plugin.ReasonCancelled)
-	return true, nil
+	return nil
 }
 
 // cancel sends action/cancel and kills the instance when the invoke has
@@ -1041,10 +1056,9 @@ func (iv *Invoker) succeed(ctx context.Context, tx *store.Tx, c *Created, tg tar
 	}
 	err := checkOutputs(res.Outputs, tg.kind.Outputs(c.Spec.Action), held.refs)
 	if err == nil {
-		err = checkGivenRefs(tg.kind, tg.rec, held.given)
-	}
-	if err == nil {
-		err = keepSecrets(ctx, tx, held.sealer, tg.rec.Object, "/outputs", "", held.held)
+		if err = checkGivenRefs(ctx, tx, tg.kind, tg.rec, held.given); err == nil {
+			err = keepSecrets(ctx, tx, held.sealer, tg.rec.Object, "/outputs", "", held.held)
+		}
 		if _, ok := errors.AsType[*Error](err); !ok && err != nil {
 			// Invoke records the outcome as unknown in a transaction of
 			// its own.
@@ -1064,7 +1078,7 @@ func (iv *Invoker) succeed(ctx context.Context, tx *store.Tx, c *Created, tg tar
 	if b.resolves {
 		outputs = iv.keepValue(b, outputs)
 	}
-	c.Status.Outputs = iv.storedOutputs(b, b.masker.Map(outputs))
+	c.Status.Outputs = iv.storedOutputs(b, maskOutputs(b.masker, tg.kind.Outputs(c.Spec.Action), outputs))
 	if err := c.Advance(Succeeded, "", "", now); err != nil {
 		return err
 	}
@@ -1233,14 +1247,23 @@ func (iv *Invoker) bind(name, uid string, inst *plugin.Instance, tg target, reso
 }
 
 // unbind kills the runToken of b: calls that carry it are refused from
-// now on.
+// now on. A cancel of b waits no longer for the plugin, which may never have
+// been called.
 func (iv *Invoker) unbind(b *binding) {
+	select {
+	case <-b.answered:
+	default:
+		close(b.answered)
+	}
 	iv.mu.Lock()
 	delete(iv.tokens, b.token)
 	if iv.byRun[b.run] == b {
 		delete(iv.byRun, b.run)
 	}
 	iv.mu.Unlock()
+	if b.release != nil {
+		b.release()
+	}
 }
 
 // Progress returns the last progress the plugin reported for the Run named

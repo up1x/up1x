@@ -36,13 +36,17 @@ func orchestration(ctx context.Context, do string, r, old *sdk.Request) (*sdk.Re
 // checkpoint, and skips the steps the checkpoint it got holds. A step that
 // fails is run again up to retries times. With inputs.cheat it retries
 // every failed step once, whatever retries says. With inputs.waiting it
-// ends the first invoke with -32020 Waiting and those details instead. It
+// resolves inputs.refs and ends the first invoke with -32020 Waiting and
+// those details instead. It
 // outputs {"checkpoint": the checkpoint it got, "runs": {id: name},
 // "deadline": the deadline of the invoke}, and
 // fails with the code and reason of a step that failed for good or that
 // the kernel refused.
 func orchestrate(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
 	if w, ok := r.Inputs["waiting"]; ok && r.Checkpoint == nil {
+		if _, err := resolveAll(ctx, r); err != nil {
+			return nil, err
+		}
 		if err := r.SaveCheckpoint(ctx, map[string]any{"waited": true}); err != nil {
 			return nil, err
 		}
@@ -213,12 +217,12 @@ func calls(_ context.Context, o sdk.Object) ([]sdk.StaticCall, error) {
 
 // keepCheckpoint does what the behavior checkpoint says.
 func keepCheckpoint(ctx context.Context, r, old *sdk.Request) (*sdk.Result, error) {
+	values, err := resolveAll(ctx, r)
+	if err != nil {
+		return nil, err
+	}
 	cp, _ := r.Inputs["checkpoint"].(map[string]any)
 	if cp == nil {
-		values, err := resolveAll(ctx, r)
-		if err != nil {
-			return nil, err
-		}
 		cp = map[string]any{"value": strings.Join(values, ",")}
 	}
 	keeper := r

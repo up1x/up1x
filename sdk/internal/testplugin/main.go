@@ -10,6 +10,7 @@
 //	  "capabilities": {"x": {}},    // the capabilities it announces
 //	  "ignoreShutdown": true,       // never answers shutdown and keeps running
 //	  "ignoreHealth": true,         // never answers $/health
+//	  "healthSeen": "/f",           // writes that file once one it never answers comes
 //	  "ignoreCancel": true,         // keeps running actions after action/cancel
 //	  "privilegedArgv": {           // by action, how it answers
 //	    "sudo": {"argv": ["/bin/ls"], "message": "why not"} // action/privilegedArgv;
@@ -63,10 +64,12 @@
 //	secret      resolves each reference of inputs.refs, failing as the
 //	            kernel refuses; then registers inputs.mask through
 //	            secret/mask, writes inputs.lines to stdout and then
-//	            inputs.chunks as they are, inputs.progress as progress and
+//	            inputs.chunks as they are, a byte at a time with
+//	            inputs.bytewise, inputs.progress as progress and
 //	            inputs.status as the status of the target, and outputs
 //	            inputs.outputs,
-//	            or fails with inputs.fail as the message. Its dry run
+//	            or fails with inputs.fail as the message and
+//	            inputs.details as the details. Its dry run
 //	            returns inputs.plan or fails with inputs.fail. In all these strings, keys of outputs
 //	            included, {v} is the first value resolved, {b64} and
 //	            {b64raw} it in standard base64 with and without padding,
@@ -172,6 +175,7 @@ type config struct {
 	Capabilities   map[string]any `json:"capabilities"`
 	IgnoreShutdown bool           `json:"ignoreShutdown"`
 	IgnoreHealth   bool           `json:"ignoreHealth"`
+	HealthSeen     string         `json:"healthSeen"`
 	IgnoreCancel   bool           `json:"ignoreCancel"`
 
 	PrivilegedArgv map[string]struct {
@@ -216,6 +220,8 @@ func run() int {
 					return planSecret(ctx, r)
 				case "savedplan":
 					return planSaved(ctx, r)
+				case "hang":
+					return nil, hangPlan(ctx, r)
 				}
 				return sdk.Plan{"changes": []any{map[string]any{"target": "widgets/w", "op": "update", "summary": "change w"}}}, nil
 			})
@@ -252,7 +258,7 @@ func run() int {
 	}
 	in := io.Reader(os.Stdin)
 	if len(drop) > 0 || len(cfg.Unknown) > 0 || len(cfg.FailSourceStarts) > 0 {
-		in = dropLines(os.Stdin, drop, cfg.Unknown, cfg.FailSourceStarts)
+		in = dropLines(os.Stdin, drop, cfg.Unknown, cfg.FailSourceStarts, cfg.HealthSeen)
 	}
 	if err := s.Serve(context.Background(), in, writeSpecAs(os.Stdout)); err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -392,8 +398,9 @@ func readConfig() (config, error) {
 
 // dropLines passes on the lines of r that contain none of the markers, with
 // the methods of unknown renamed, and those of the source/start requests
-// numbered in failStarts.
-func dropLines(r io.Reader, markers, unknown []string, failStarts []int) io.Reader {
+// numbered in failStarts. It writes the file healthSeen, when given, once $/health
+// comes.
+func dropLines(r io.Reader, markers, unknown []string, failStarts []int, healthSeen string) io.Reader {
 	pr, pw := io.Pipe()
 	go func() {
 		sc := bufio.NewScanner(r)
@@ -401,6 +408,11 @@ func dropLines(r io.Reader, markers, unknown []string, failStarts []int) io.Read
 		starts := 0
 		for sc.Scan() {
 			line := sc.Bytes()
+			if healthSeen != "" && bytes.Contains(line, []byte(`"method":"$/health"`)) {
+				if err := os.WriteFile(healthSeen, nil, 0o600); err != nil {
+					fmt.Fprintln(os.Stderr, err)
+				}
+			}
 			if start := []byte(`"method":"source/start"`); bytes.Contains(line, start) {
 				starts++
 				if slices.Contains(failStarts, starts) {
@@ -970,7 +982,7 @@ func useSecret(ctx context.Context, old, r *sdk.Request) (*sdk.Result, error) {
 		}
 	}
 	if msg, ok := r.Inputs["fail"].(string); ok {
-		return nil, &sdk.Error{Code: sdk.CodeInvalidInput, Reason: "FailedOnPurpose", Message: fill(msg), Details: map[string]any{"said": fill(msg)}}
+		return nil, &sdk.Error{Code: sdk.CodeInvalidInput, Reason: "FailedOnPurpose", Message: fill(msg), Details: details(r, fill, msg)}
 	}
 	out, _ := r.Inputs["outputs"].(map[string]any)
 	if out == nil {
@@ -979,8 +991,17 @@ func useSecret(ctx context.Context, old, r *sdk.Request) (*sdk.Result, error) {
 	return &sdk.Result{Outputs: fillValue(out, fill).(map[string]any)}, nil
 }
 
+// details returns the details of the error with which the behavior secret
+// fails: inputs.details, or {"said": msg} without it.
+func details(r *sdk.Request, fill func(string) string, msg string) any {
+	if d, ok := r.Inputs["details"]; ok {
+		return fillValue(d, fill)
+	}
+	return map[string]any{"said": fill(msg)}
+}
+
 // writeLog writes inputs.lines to stdout, each with a line end, and then
-// inputs.chunks as they are.
+// inputs.chunks as they are, a byte at a time with inputs.bytewise.
 func writeLog(r *sdk.Request, fill func(string) string) error {
 	lines, _ := r.Inputs["lines"].([]any)
 	for _, l := range lines {
@@ -992,8 +1013,15 @@ func writeLog(r *sdk.Request, fill func(string) string) error {
 	chunks, _ := r.Inputs["chunks"].([]any)
 	for _, c := range chunks {
 		s, _ := c.(string)
-		if err := r.Log("stdout", fill(s)); err != nil {
-			return err
+		s = fill(s)
+		size := max(len(s), 1)
+		if r.Inputs["bytewise"] == true {
+			size = 1
+		}
+		for piece := range slices.Chunk([]byte(s), size) {
+			if err := r.Log("stdout", string(piece)); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -1121,6 +1149,18 @@ func ask(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
 		}
 	}
 	return &sdk.Result{Outputs: out}, nil
+}
+
+// hangPlan writes the file inputs.file plus ".started", and then plans until it is
+// cancelled.
+func hangPlan(ctx context.Context, r *sdk.Request) error {
+	if file, ok := r.Inputs["file"].(string); ok {
+		if err := os.WriteFile(file+".started", nil, 0o600); err != nil {
+			return err
+		}
+	}
+	<-ctx.Done()
+	return ctx.Err()
 }
 
 // planSaved returns the plan of savedplan: the content of inputs.file as

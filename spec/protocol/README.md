@@ -7,7 +7,8 @@ newline. A longer message is a parse error and closes the connection.
 ## Messages
 
 - Text is decoded strictly: invalid UTF-8, unpaired surrogates and
-  duplicate member names are a parse error (`-32700`).
+  duplicate member names are a parse error (`-32700`). So is a message of
+  more than 16 MiB, reason `MessageTooLarge`, which ends the connection.
 - The kernel writes every message in the canonical form of RFC 8785
   (JCS). Numbers therefore reach the plugin with the text the kernel hashed:
   `0.10` arrives as `0.1`. An integer outside ±(2^53−1) is never sent as a
@@ -32,6 +33,9 @@ kernel → initialize   params: initialize.params.schema.json
 plugin ← result:      initialize.result.schema.json
 kernel → initialized  (notification, empty params)
 ```
+
+A plugin that speaks none of `protocolVersions` answers `initialize` with
+`-32602`, reason `UnsupportedProtocol`.
 
 The kernel sends nothing else before `initialized`. Roles beyond the
 manifest of the Package, or beyond the granted permissions, shut the
@@ -547,7 +551,8 @@ source any more, or gives another path or none.
 
 While the Secret cannot be read, or was not granted to the object, the source runs
 but takes no request, and the object is `Ready=False`, reason `WebhookRefused`,
-until it can. The plugin cannot write over the `Ready` of the kernel; the one that
+until it can. A value that a secret source keeps cannot be read either
+(`SecretFromSource`), as only a Run asks one. The plugin cannot write over the `Ready` of the kernel; the one that
 it wrote last comes back in its place.
 
 The kernel sends `source/request`, outside any Run, for each request that is
@@ -613,6 +618,14 @@ Every error up1x sends carries `data` as described by
 | -32021 to -32029 | reserved |
 
 The range -32000 to -32099 belongs to up1x.
+
+An error that names no reason of its own has the reason `InternalError`. The
+Go SDK also answers with these:
+
+| Case | Code | Reason |
+| --- | --- | --- |
+| the plugin has no handler for the action, or for the kind of a source, a webhook or a controller | -32019 | `NoHandler` |
+| `source/start` after `shutdown` | -32019 | `ShuttingDown` |
 
 ## Examples
 

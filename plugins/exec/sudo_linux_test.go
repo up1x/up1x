@@ -78,6 +78,13 @@ func TestSudoRunsAsRootAndUserProgramsCannot(t *testing.T) {
 	}
 }
 
+func TestSudoLogsWhatIsNotWholeUTF8(t *testing.T) {
+	k := sudoPlugin(t, rightPassword())
+	if o := k.execRoot("sh", "-c", brokenText); o.err != nil || o.logs["stdout"] != brokenLog {
+		t.Errorf("exec-root = %v, stdout %q, want %q", o.err, o.logs["stdout"], brokenLog)
+	}
+}
+
 func TestSudoRefusesAWrongPassword(t *testing.T) {
 	const wrong = "not-the-password-5512"
 	k := sudoPlugin(t, wrong)

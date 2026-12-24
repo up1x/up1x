@@ -152,8 +152,10 @@ up1x never changes sudoers.
 
 `up1x doctor` reads the rules of the user with `sudo -n -l` and warns when
 the last one for every command, as root, has `NOPASSWD: ALL`: any program
-that the user runs is then as good as root. When sudo does not list them
-without a password, or there is no sudo, it says so in a line that starts
+that the user runs is then as good as root. It takes the sudo that only
+root can change from the folders of the system, never one from the `PATH`
+of the user. When sudo does not list the rules
+without a password, or there is no such sudo, it says so in a line that starts
 with `note:`, which is no warning. As root it does not look.
 
 `up1x doctor --sudoers` prints, for every action with `privilege: root` of

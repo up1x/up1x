@@ -239,3 +239,5 @@ stops ([`kernel.md`](kernel.md#stopping)), and `api/answer` does once they have
 ended. The next kernel takes them.
 
 Errors use the codes of the protocol ([`protocol/README.md`](protocol/README.md)).
+A call before `api/hello` fails with `-32600`, reason `HelloFirst`, but for those
+that a client makes to look at a kernel, such as for its version.

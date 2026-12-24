@@ -879,6 +879,113 @@ func TestStartingAgainTakesUpTheRunsOfThePreviousKernel(t *testing.T) {
 	}
 }
 
+func TestCancellingRunsWhileOthersEndStopsNothing(t *testing.T) {
+	t.Parallel()
+	e := newExecEnv(t)
+	waiting, ending := e.machine("waiting", ""), e.machine("ending", "")
+	ctx := t.Context()
+	if err := e.store.Tx(ctx, func(tx *store.Tx) error {
+		rec, err := tx.Get(ctx, ending.Object.Key())
+		if err != nil {
+			return err
+		}
+		rec.Object.Metadata.Labels = map[string]string{"size": "big"}
+		return e.write(ctx, tx, &rec, &store.Author{Principal: "user:budi", FieldManager: render.FieldManagerRootFiles})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	e.start()
+	const n = 40
+	var cancelled, denied []string
+	for range n {
+		cancelled = append(cancelled, e.submit(waiting, "risky", runOptions{}))
+	}
+	for _, name := range cancelled {
+		e.awaitPhase(name, kinds.PhaseAwaitingInput)
+	}
+	// A Policy denies each of these, so it ends as soon as it is judged, which it is
+	// only once the workspace is loaded again.
+	e.unloaded.Store(true)
+	for range n {
+		denied = append(denied, e.submit(ending, "batch", runOptions{}))
+	}
+	e.unloaded.Store(false)
+	e.awaitPhase(denied[0], kinds.PhaseDenied)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		var cancels sync.WaitGroup
+		for _, name := range cancelled {
+			cancels.Go(func() {
+				if _, err := e.executor.Cancel(context.WithoutCancel(ctx), name); err != nil {
+					t.Error(err)
+				}
+			})
+		}
+		cancels.Wait()
+	}()
+	select {
+	case <-done:
+	case <-time.After(patience):
+		t.Fatal("a cancel and a Run that ends wait for each other")
+	}
+	for i := range n {
+		e.awaitPhase(cancelled[i], kinds.PhaseCancelled)
+		e.awaitPhase(denied[i], kinds.PhaseDenied)
+	}
+	e.awaitPhase(e.submit(waiting, "run", runOptions{}), kinds.PhaseSucceeded)
+}
+
+func TestAnInstanceIsHeldWhileARunGetsReadyToBeInvoked(t *testing.T) {
+	t.Parallel()
+	for action, end := range map[string]kinds.Phase{"run": kinds.PhaseSucceeded, "diffed": kinds.PhaseAwaitingInput} {
+		t.Run(action, func(t *testing.T) {
+			t.Parallel()
+			e := newExecEnvWith(t, execSetup{idle: 100 * time.Millisecond})
+			e.start()
+			m := e.machine("m1", "")
+			if _, err := e.plugins.Get(t.Context(), "machines"); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(context.WithoutCancel(t.Context()))
+			var checks sync.WaitGroup
+			defer checks.Wait()
+			defer cancel()
+			var once sync.Once
+			e.routes.mu.Lock()
+			e.routes.before = func() {
+				once.Do(func() {
+					// The Run gets the instance, and then waits for the store for longer
+					// than an instance may be idle.
+					held := make(chan struct{})
+					checks.Go(func() {
+						if err := e.store.Tx(ctx, func(*store.Tx) error {
+							close(held)
+							time.Sleep(500 * time.Millisecond)
+							return nil
+						}); err != nil {
+							t.Error(err)
+						}
+					})
+					<-held
+					checks.Go(func() {
+						for ctx.Err() == nil {
+							e.plugins.Check(ctx)
+							time.Sleep(5 * time.Millisecond)
+						}
+					})
+				})
+			}
+			e.routes.mu.Unlock()
+			name := e.submit(m, action, runOptions{})
+			c := e.await(name, string(end), func(s run.State) bool { return s.Phase == end })
+			if c.Status.Attempt > 1 {
+				t.Errorf("attempt = %d, want 1", c.Status.Attempt)
+			}
+		})
+	}
+}
+
 func TestADeniedRunIsAuditedWithThePolicyThatDeniedIt(t *testing.T) {
 	e := newExecEnv(t)
 	e.start()

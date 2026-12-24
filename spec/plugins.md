@@ -419,7 +419,7 @@ is no fault of the plugin.
 | What | When |
 | --- | --- |
 | The roles in `initialize` go beyond those of the Package manifest | The instance is killed: a fault |
-| No call, no Run, no active source and no object of a controller held the instance for 5m | `shutdown` |
+| No call, no Run, no active source and no object of a controller, also one whose deletion waits, held the instance for 5m | `shutdown` |
 | The instance did not exit 10s after `shutdown` | Its process group is killed |
 | Health check | `$/health` every 30s, each bounded by 30s |
 | 3 health checks failed in a row | The instance is killed: a fault |
@@ -451,7 +451,8 @@ like the Package and owned by it; clients only read it. Its spec, from
 the manifest, and its status are described by
 [`kinds/plugin.schema.json`](kinds/plugin.schema.json):
 
-- `Installed` is `True` once the Package is installed.
+- `Installed` is `True`, with the reason `PackageInstalled`, once the Package
+  is installed.
 - `Ready` is `True` with the reason `Started` once an instance passed the
   handshake, and `False` with the reason `Stopped` after a fault, its
   message saying why.
@@ -459,6 +460,20 @@ the manifest, and its status are described by
 - `lastError` is why the last fault happened.
 - `protocolVersion`, `grantedPermissions` and `roles` are those of the
   last instance that passed the handshake.
+
+## The Package exec
+
+The official Package `exec` runs programs, on this machine or on a Host with
+`ssh`. Its Runs fail with these reasons, besides those of
+[running a program as root](#running-a-program-as-root):
+
+| Case | Code | Reason |
+| --- | --- | --- |
+| the program ended with an exit code other than 0, which is in `details.exitCode` | -32603 | `ExitCode` |
+| `workdir` is absolute, or leads out of the workspace | -32016 | `WorkdirOutsideWorkspace` |
+| `workdir` does not exist | -32016 | `WorkdirNotFound` |
+
+A Host that its probe reached is `Ready` `True` with the reason `Probed`.
 
 ## The Package http
 
@@ -553,6 +568,10 @@ The outputs are `{status, headers, body}`:
   message says that the request was sent. A body is never cut.
 - A request that gets no response fails the Run with `RequestFailed`; its
   message names the host, never the URL.
+- Before anything is sent the Run fails with `InvalidBaseURL` when `baseURL`
+  is no `http` or `https` URL with a host and nothing after its path,
+  `InvalidAuth` when `auth.value` is no reference to a Secret, and
+  `InvalidBody` when `body` cannot be written as JSON.
 
 ### Credentials
 
@@ -1133,6 +1152,19 @@ With `docker` it also writes the outputs of the container that is there, so
 `container` follows one created again. While there is none, a `managed`
 Service keeps its outputs and an `observed` one has none. So does a `managed`
 one while a container without a mark, made outside up1x, has its name.
+
+#### Failures
+
+Besides those of [marks](#marks), a Run fails with these reasons:
+
+| Case | Code | Reason |
+| --- | --- | --- |
+| a bind leaves the workspace, cannot be read, or its path cannot be an argument of docker | -32016 | `InvalidBind` |
+| the folder of `build.context` did not reach the plugin | -32603 | `NoBuildContext` |
+| the plugin was not given the workspace, where a `process` runs | -32603 | `NoWorkspace` |
+| the Run holds no lease, so it has no mark for what it makes | -32603 | `NoFencingScope` |
+| a command of the service manager that ran as root failed | -32603 | `ExitCode` |
+| launchd did not let go of the service in time | -32603 | `UnloadTimeout` |
 
 ### Marks
 

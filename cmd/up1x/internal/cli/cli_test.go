@@ -72,7 +72,7 @@ func runProgram(terminal bool) int {
 		Args: os.Args[1:], Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr, Environ: os.Environ(),
 		Version: "1.0.0", Program: self, Terminal: func() bool { return terminal },
 		// A restore never reaches the keyring of the machine that runs the tests.
-		Keyring: secret.NoKeyring{},
+		Keyring: secret.NoKeyring{}, Sudo: standInSudo,
 	}
 	if terminal {
 		// A terminal gives no more than the line that is asked for.
@@ -340,7 +340,7 @@ func (w *ws) inProcess(ctx context.Context, o opts, args []string) result {
 	var out, errOut bytes.Buffer
 	env := &cli.Env{
 		Args: args, Stdin: strings.NewReader(o.stdin), Stdout: &out, Stderr: &errOut, Environ: append(os.Environ(), o.env...),
-		Version: "1.0.0", Program: self, Terminal: func() bool { return o.terminal }, Keyring: secret.NoKeyring{},
+		Version: "1.0.0", Program: self, Terminal: func() bool { return o.terminal }, Keyring: secret.NoKeyring{}, Sudo: standInSudo,
 	}
 	if o.in != nil {
 		env.Stdin = o.in

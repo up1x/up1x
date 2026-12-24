@@ -19,7 +19,7 @@
     },
     "data": {
       "type": "string",
-      "description": "The text, as written. It may end in the middle of a line."
+      "description": "The text, as written. It may end in the middle of a line, but not in the middle of a character: a plugin holds the start of one back until the rest comes, and replaces what is not UTF-8 with U+FFFD."
     }
   },
   "required": [

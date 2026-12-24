@@ -245,6 +245,19 @@ func TestSudoTellsDoctorOfAllWithoutAPassword(t *testing.T) {
 	if out := w.up1x(nil, "doctor").stdout; strings.Contains(out, warning) {
 		t.Errorf("doctor without such a rule: %s", out)
 	}
+	// A sudo of the user, first in the PATH, is not asked.
+	dir := t.TempDir()
+	ran := filepath.Join(dir, "ran")
+	if err := os.WriteFile(filepath.Join(dir, "sudo"), []byte("#!/bin/sh\n: >'"+ran+"'\necho '    (ALL) NOPASSWD: ALL'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	planted := []string{"PATH=" + dir + ":/usr/bin:/bin"}
+	if out := w.up1x(planted, "doctor").stdout; strings.Contains(out, warning) || strings.Contains(out, "there is no sudo") {
+		t.Errorf("doctor with a sudo of the user in the PATH: %s", out)
+	}
+	if _, err := os.Stat(ran); err == nil {
+		t.Error("doctor ran the sudo of the user")
+	}
 	install(t, "tester ALL=(ALL:ALL) NOPASSWD: ALL\n")
 	if r := w.up1x(nil, "doctor"); r.code != 1 || !strings.Contains(r.stdout, "warning: sudoers lets you") || !strings.Contains(r.stdout, warning) {
 		t.Errorf("doctor = %d %q, want a warning", r.code, r.stdout)

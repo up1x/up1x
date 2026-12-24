@@ -2,7 +2,9 @@ package run_test
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"os"
@@ -64,6 +66,9 @@ spec:
         additionalProperties: true
         properties:
           token: { type: string, x-up1x-sensitive: true }
+          c: { type: string, x-up1x-sensitive: true }
+          b-c: { type: string, x-up1x-sensitive: true }
+          b: { type: object, properties: { c: { type: string, x-up1x-sensitive: true } } }
           ok: { type: boolean }
       traits: { effect: write, reversibility: reversible, idempotent: true, privilege: user }
     - name: once
@@ -146,6 +151,16 @@ func (e *sensitiveEnv) begin(name string, target store.Record) {
 
 func secretKey(name string) object.Key {
 	return object.Key{APIVersion: kinds.APIVersion, Kind: kinds.Secret, Namespace: object.DefaultNamespace, Name: name}
+}
+
+// recordIn returns the record of key as tx sees it.
+func (e *sensitiveEnv) recordIn(tx *store.Tx, key object.Key) store.Record {
+	e.t.Helper()
+	rec, err := tx.Get(e.t.Context(), key)
+	if err != nil {
+		e.t.Error(err)
+	}
+	return rec
 }
 
 // wantNoSecret fails unless the Secret name is gone.
@@ -258,14 +273,20 @@ func TestAReferenceAPluginGivesForASensitiveOutputMustBeOneTheObjectHolds(t *tes
 	e.secret("deploy-key", map[string]any{}, "value", "deploy-key-value-1")
 	w := e.objectSpec("Widget", "w", map[string]any{"key": ref("deploy-key", "value")})
 	own := run.SensitiveSecretName("Widget", "w", "/token")
+	// Nothing is kept for the output yet, so whoever makes that Secret first owns it.
+	early := e.invoke(e.start(w, "run", map[string]any{"outputs": map[string]any{"token": ref(own, "value")}}))
+	wantPhase(t, early, kinds.PhaseFailed, run.ReasonInvalidOutput)
 	for _, given := range []map[string]any{ref("deploy-key", "value"), ref(own, "value")} {
+		if given["secret"] == own {
+			e.wantNoSecret(own)
+			e.kept(w, map[string]any{"token": "value-of-the-plugin"}, "token")
+		}
 		c := e.invoke(e.start(w, "run", map[string]any{"outputs": map[string]any{"token": given}}))
 		wantPhase(t, c, kinds.PhaseSucceeded, "")
 		if got := c.Status.Outputs["token"]; !jsonEqual(got, given) {
 			t.Errorf("outputs.token = %v, want the reference the plugin gave", got)
 		}
 	}
-	e.wantNoSecret(own)
 	// A reference to a Secret the Widget does not hold is refused: what
 	// renders from the output would resolve a Secret nobody gave it.
 	c := e.invoke(e.start(w, "run", map[string]any{"outputs": map[string]any{"token": ref("prod-root", "value")}}))
@@ -275,6 +296,85 @@ func TestAReferenceAPluginGivesForASensitiveOutputMustBeOneTheObjectHolds(t *tes
 	if outputs, _ := e.record(w.Object.Key()).Object.Status["outputs"].(map[string]any); outputs["password"] != nil {
 		t.Errorf("status.outputs.password = %v, want nothing written", outputs["password"])
 	}
+}
+
+// kept runs an action on target that gives outputs, and returns the name of the
+// Secret that the output at path refers to.
+func (e *sensitiveEnv) kept(target store.Record, outputs map[string]any, path ...string) string {
+	e.t.Helper()
+	c := e.invoke(e.start(target, "run", map[string]any{"outputs": outputs}))
+	wantPhase(e.t, c, kinds.PhaseSucceeded, "")
+	at := c.Status.Outputs
+	for _, p := range path {
+		at, _ = at[p].(map[string]any)
+	}
+	name, _ := at["secret"].(string)
+	return name
+}
+
+func TestSensitiveOutputsWhoseNamesJoinToTheSameAreKeptApart(t *testing.T) {
+	t.Parallel()
+	e := newSensitiveEnv(t)
+	ab, a := e.object("Widget", "a-b"), e.object("Widget", "a")
+	first := e.kept(ab, map[string]any{"c": "value-of-a-b-c"}, "c")
+	second := e.kept(a, map[string]any{"b-c": "value-of-a-b-c-2"}, "b-c")
+	// Two outputs of one object may join to the same name too.
+	third := e.kept(a, map[string]any{"b": map[string]any{"c": "value-of-a-b-c-3"}}, "b", "c")
+	if first != "widget-a-b-c" || !strings.HasPrefix(second, "widget-a-b-c-") || !strings.HasPrefix(third, "widget-a-b-c-") || second == third {
+		t.Errorf("Secrets = %q, %q and %q, want widget-a-b-c and two others that begin so", first, second, third)
+	}
+	// Later writes replace the value in the Secret it has.
+	if again := e.kept(a, map[string]any{"b-c": "value-of-a-b-c-4"}, "b-c"); again != second {
+		t.Errorf("the output moved from Secret %s to %s", second, again)
+	}
+	e.wantValue(first, "value-of-a-b-c")
+	e.wantValue(second, "value-of-a-b-c-4")
+	e.wantValue(third, "value-of-a-b-c-3")
+	// A plugin may give the reference back.
+	if given := e.kept(a, map[string]any{"b-c": ref(second, "value")}, "b-c"); given != second {
+		t.Errorf("the reference to %s became one to %s", second, given)
+	}
+}
+
+func TestASensitiveOutputLeavesASecretOfTheUserWithItsNameAlone(t *testing.T) {
+	t.Parallel()
+	e := newSensitiveEnv(t)
+	w := e.object("Widget", "foo")
+	e.secret("widget-foo-token", map[string]any{}, "value", "value-of-the-user")
+	before := e.record(secretKey("widget-foo-token"))
+	name := e.kept(w, map[string]any{"token": "value-of-the-plugin"}, "token")
+	if !strings.HasPrefix(name, "widget-foo-token-") {
+		t.Errorf("Secret of the output = %q, want widget-foo-token with a hash", name)
+	}
+	e.wantValue(name, "value-of-the-plugin")
+	e.wantValue("widget-foo-token", "value-of-the-user")
+	if after := e.record(secretKey("widget-foo-token")); after.Object.Metadata.ResourceVersion != before.Object.Metadata.ResourceVersion {
+		t.Error("the Secret of the user changed")
+	}
+	// The name gives a plugin no way to the Secret of the user.
+	c := e.invoke(e.start(w, "run", map[string]any{"outputs": map[string]any{"token": ref("widget-foo-token", "value")}}))
+	wantPhase(t, c, kinds.PhaseFailed, run.ReasonInvalidOutput)
+	// The output stays where it is when the Secret of the user is gone.
+	if err := e.store.Tx(t.Context(), func(tx *store.Tx) error {
+		return tx.Delete(t.Context(), before.Object.Key(), e.recordIn(tx, before.Object.Key()).Object.Metadata.ResourceVersion)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if again := e.kept(w, map[string]any{"token": "value-of-the-plugin-2"}, "token"); again != name {
+		t.Errorf("the output moved from Secret %s to %s", name, again)
+	}
+	e.wantValue(name, "value-of-the-plugin-2")
+	// A Secret that is not there yet may become one of the user.
+	c = e.invoke(e.start(w, "run", map[string]any{"outputs": map[string]any{"token": ref("widget-foo-token", "value")}}))
+	wantPhase(t, c, kinds.PhaseFailed, run.ReasonInvalidOutput)
+
+	// Whoever takes the other name too, of all things, only makes the Run fail.
+	v := e.object("Widget", "bar")
+	e.secret("widget-bar-token", map[string]any{}, "value", "value-of-the-user")
+	sum := sha256.Sum256([]byte(v.Object.Metadata.UID + "/token"))
+	e.secret("widget-bar-token-"+hex.EncodeToString(sum[:])[:10], map[string]any{}, "value", "value-of-the-user")
+	c = e.invoke(e.start(v, "run", map[string]any{"outputs": map[string]any{"token": "value-of-the-plugin"}}))
+	wantPhase(t, c, kinds.PhaseFailed, run.ReasonInvalidOutput)
 }
 
 func TestAReferenceInTheStatusOfAnObjectResolvesNothing(t *testing.T) {

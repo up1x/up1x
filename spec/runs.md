@@ -27,6 +27,8 @@ The surface is one of `cli`, `tui`, `web`, `mcp`, `chat`, `event`,
 - The inputs are validated against the schema of the action, or the schema
   that `inputsFrom` gives, and their defaults filled in. Empty inputs are
   the same as none.
+- An action that the kind does not have, or that it has from more than one
+  Interface, is refused with −32016, reason `UnknownAction`.
 - The converge and the delete of the lifecycle cannot be asked for
   directly; `api/run` and `run/create` refuse the delete and the adopt.
 - A Run on an object whose spec does not render is refused with the reason
@@ -92,7 +94,8 @@ action and the key:
 - a Run that has not finished, or that succeeded, is returned as it is;
 - after a Run that failed, was denied, cancelled, expired or went stale, a
   new Run is made;
-- the same key with other inputs is a conflict (−32018);
+- the same key with other inputs is a conflict (−32018, reason
+  `InputsChanged`);
 - a key of a child Run from the same parent replays that Run whatever its
   phase;
 - a dry run and a Run of an action whose effect is `read` are never matched
@@ -276,7 +279,9 @@ the digest of its Run and to that plan.
 - One reject denies the Run with the reason `Rejected`, and makes its other
   Pending Inputs Stale.
 - An answer to an Input that no longer waits, or whose Run does not, or that
-  lost a race with another answer, is a conflict (−32018).
+  lost a race with another answer, is a conflict (−32018, reason
+  `Answered`). An answer that is none of those the Input takes, is empty, or
+  does not fit its schema is refused with −32016, reason `InvalidAnswer`.
 - Once every Input of a Run is satisfied, the Run waits for its lease.
 - An Input that expires expires its Run, and its other Pending Inputs become
   Stale, also those past their own `expiresAt`: only the first to expire is
@@ -312,7 +317,8 @@ when the Run becomes final, however it ends, and with the Run.
 ## Plans
 
 A plan of a dry run is described by [`plan.schema.json`](plan.schema.json).
-A plan that does not fit it is refused.
+A plan that does not fit it is refused with −32016, reason `InvalidPlan`,
+and fails the Run.
 
 A plan may carry content as base64: a `planRef`, what the plugin can run
 exactly as planned (a saved plan file), and `blobs`, each marked
@@ -407,7 +413,9 @@ been judged but not invoked checked again: one whose digest changed goes
 Stale, with its Pending Inputs.
 
 A cancel makes a Pending or AwaitingInput Run Cancelled, and its Inputs
-Stale, so that they can no longer be answered. A Running Run that is
+Stale, so that they can no longer be answered. When its plugin is just
+asked for the plan of its approval, that is sent `action/cancel`, and
+what it still answers is dropped. A Running Run that is
 being invoked is sent `action/cancel`, and one waiting for its next
 attempt is Cancelled. A Run in the phase Unknown, until the kernel has
 resolved it, is not cancelled (code `-32018`, reason `NotCancellable`).

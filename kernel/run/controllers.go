@@ -63,6 +63,23 @@ type controllers struct {
 	runs sync.WaitGroup
 }
 
+// holds reports whether the object of key holds an instance that runs, the one that
+// it was reconciled on last: after an upgrade that may be the old one.
+func (cs *controllers) holds(key object.Key) bool {
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	lc := cs.live[key]
+	if lc == nil {
+		return false
+	}
+	select {
+	case <-lc.inst.Gone():
+		return false
+	default:
+		return true
+	}
+}
+
 // WakeControllers asks KeepControllers to look at the objects of the
 // controllers now, as after an apply.
 func (iv *Invoker) WakeControllers() {
@@ -109,9 +126,14 @@ func (iv *Invoker) KeepControllers(ctx context.Context, every time.Duration, log
 // syncControllers starts the reconciles of the objects of the controllers
 // that changed or are due, and forgets those that are gone.
 func (iv *Invoker) syncControllers(ctx context.Context, cs *controllers, log *slog.Logger) error {
-	wanted, _, err := iv.wantedObjects(ctx, ControllerPlugin)
+	wanted, leaving, err := iv.wantedObjects(ctx, ControllerPlugin)
 	if err != nil {
 		return err
+	}
+	// An object whose deletion waits is not reconciled, but holds its instance all
+	// the same: what that runs for it, such as a process, would end with it.
+	for _, w := range leaving {
+		wanted[w.obj.Key()] = w
 	}
 	cs.mu.Lock()
 	for key, lc := range cs.live {
@@ -124,6 +146,9 @@ func (iv *Invoker) syncControllers(ctx context.Context, cs *controllers, log *sl
 	for key, w := range wanted {
 		if ctx.Err() != nil {
 			return nil
+		}
+		if w.leaving && cs.holds(key) {
+			continue
 		}
 		inst, err := iv.opts.Plugins.Get(ctx, w.plugin)
 		if err != nil {
@@ -144,6 +169,10 @@ func (iv *Invoker) syncControllers(ctx context.Context, cs *controllers, log *sl
 			lc = &liveController{uid: w.obj.Metadata.UID, plugin: w.plugin, inst: inst, release: inst.Hold()}
 			cs.live[key] = lc
 		}
+		if w.leaving {
+			cs.mu.Unlock()
+			continue
+		}
 		lc.busy = true
 		cs.mu.Unlock()
 		cs.runs.Go(func() { iv.reconcile(ctx, cs, key, lc, w, log) })
@@ -161,7 +190,8 @@ func (iv *Invoker) reconcile(ctx context.Context, cs *controllers, key object.Ke
 	// The object may have changed since w was listed, while its instance
 	// started: also by a status that the previous instance wrote last.
 	rec, err := iv.opts.Store.Get(ctx, key)
-	if err != nil || rec.Object.Metadata.UID != lc.uid {
+	_, deleting := rec.Object.Status[StatusDeletionRequested]
+	if err != nil || rec.Object.Metadata.UID != lc.uid || deleting {
 		// The next look at the objects tells what became of it.
 		cs.mu.Lock()
 		lc.busy = false

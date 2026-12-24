@@ -271,6 +271,22 @@ func TestExecRunsArgvWithoutAShell(t *testing.T) {
 	}
 }
 
+// brokenText is a script that writes a character in two pieces, and bytes that are
+// no UTF-8 within text; brokenLog is its log.
+const (
+	brokenText = `printf 'a\303'; sleep 0.2; printf '\251b\n'; sleep 0.2; printf 'c\377d\n'`
+	brokenLog  = "aéb\nc\uFFFDd\n"
+)
+
+func TestTheLogHoldsWhatIsNotWholeUTF8(t *testing.T) {
+	t.Parallel()
+	k := start(t)
+	o := k.invoke("Host", "local", "exec", nil, map[string]any{"args": []string{"sh", "-c", brokenText}}, t.TempDir())
+	if o.err != nil || o.logs["stdout"] != brokenLog {
+		t.Errorf("exec = %v, stdout %q, want %q", o.err, o.logs["stdout"], brokenLog)
+	}
+}
+
 func TestProbeWritesTheFactsOfTheMachine(t *testing.T) {
 	t.Parallel()
 	k := start(t)

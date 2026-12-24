@@ -11,10 +11,16 @@ import (
 	"github.com/up1x/up1x/kernel/api"
 )
 
-// sudo puts a stand-in for sudo that runs script into the PATH of w.
-func (w *ws) sudo(script string) {
+// standInSudo is the Sudo of the commands: the one that ws.sudo wrote.
+func standInSudo() (string, error) { return filepath.Join(os.Getenv("HOME"), "system", "sudo"), nil }
+
+// sudo makes a script that runs in place of the sudo of the system.
+func (w *ws) sudo(script string) { w.script("system", script) }
+
+// script writes script as the program sudo in the folder dir of the home of w.
+func (w *ws) script(dir, script string) {
 	w.t.Helper()
-	p := filepath.Join(filepath.Dir(w.dir), "bin", "sudo")
+	p := filepath.Join(w.home(), dir, "sudo")
 	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 		w.t.Fatal(err)
 	}
@@ -37,6 +43,8 @@ func TestDoctorWarnsOfSudoWithoutAPasswordForEverything(t *testing.T) {
 		return `[ "$*" = "-n -l" ] && [ "$LC_ALL" = C ] && printf 'User budi may run the following commands on box:\n    ` + rule + `\n'`
 	}
 	w.sudo(list("(ALL : ALL) ALL"))
+	// One in the PATH is never asked: any program of the user may have put it there.
+	w.script("bin", list("(ALL) NOPASSWD: ALL"))
 	if r := w.up1x(opts{}, "doctor"); r.code != 0 || strings.Contains(r.stdout, "sudo") {
 		t.Errorf("doctor with a rule that asks = %d %q, want no word of sudo", r.code, r.stdout)
 	}

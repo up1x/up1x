@@ -37,7 +37,26 @@
       "additionalProperties": false
     },
     "status": {
-      "type": "object"
+      "type": "object",
+      "properties": {
+        "outputs": {
+          "description": "What other objects may refer to, as the status schema of the Definition describes it."
+        },
+        "conditions": {
+          "description": "The conditions of the object.",
+          "items": {
+            "properties": {
+              "type": { "description": "What the condition is about, such as Ready." },
+              "status": { "description": "True, False or Unknown." },
+              "reason": { "description": "Why, in CamelCase." },
+              "message": { "description": "Why, for a person." },
+              "lastTransitionTime": { "description": "When the status last changed, in RFC 3339." }
+            },
+            "additionalProperties": true
+          }
+        }
+      },
+      "additionalProperties": true
     }
   },
   "required": [

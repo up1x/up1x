@@ -2,6 +2,7 @@ package secret_test
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"net/url"
 	"testing"
 
@@ -56,6 +57,7 @@ func TestEncodedFormsOfASecretAreMasked(t *testing.T) {
 		base64.RawURLEncoding.EncodeToString([]byte(v)),
 		url.QueryEscape(v),
 		url.PathEscape(v),
+		"secret-123~1+?&=",
 	} {
 		if got := m.String("auth: " + form + ";"); got != "auth: ***;" {
 			t.Errorf("String with %q = %q", form, got)
@@ -77,11 +79,29 @@ func TestADerivedValueIsMaskedOnceRegistered(t *testing.T) {
 	}
 }
 
-func TestMaskingNeverChangesTheNamesOfMembers(t *testing.T) {
+// A value that is masked by itself, such as a checkpoint, keeps the names of
+// its members: only what knows its schema can tell which are data.
+func TestTheMaskerLeavesTheNamesOfMembers(t *testing.T) {
 	t.Parallel()
 	m := masker("tok-0123456789")
 	in := map[string]any{"tok-0123456789": []any{"tok-0123456789", map[string]any{"tok-0123456789": 1}}}
 	want := map[string]any{"tok-0123456789": []any{secret.Marker, map[string]any{"tok-0123456789": 1}}}
+	if diff := cmp.Diff(want, m.Value(in)); diff != "" {
+		t.Errorf("(-want +got):\n%s", diff)
+	}
+}
+
+func TestOnlyANumberWrittenAsALongSecretIsMasked(t *testing.T) {
+	t.Parallel()
+	m := masker("123456789", "8080", "1.50e+10")
+	in := []any{
+		json.Number("123456789"), json.Number("1234567890"), json.Number("123456789.0"), json.Number("8080"),
+		json.Number("1.50e+10"), json.Number("15000000000"),
+	}
+	want := []any{
+		secret.Marker, json.Number("1234567890"), json.Number("123456789.0"), json.Number("8080"),
+		secret.Marker, json.Number("15000000000"),
+	}
 	if diff := cmp.Diff(want, m.Value(in)); diff != "" {
 		t.Errorf("(-want +got):\n%s", diff)
 	}

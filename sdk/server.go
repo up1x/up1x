@@ -10,9 +10,11 @@ import (
 	"os"
 	"os/signal"
 	"slices"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/up1x/up1x/sdk/internal/rpc"
 )
@@ -73,6 +75,11 @@ type Request struct {
 
 	token string
 	conn  *rpc.Conn
+
+	// logMu keeps what Log sends in order. cut holds, by stream, the bytes of a
+	// character whose end is still to come.
+	logMu sync.Mutex
+	cut   map[string]string
 }
 
 // ActionFunc runs an action.
@@ -367,8 +374,9 @@ func (s *Server) invoke(ctx context.Context, params jsontext.Value, dryRun bool)
 		Run: p.Run, Action: p.Action, Attempt: p.Attempt, IdempotencyKey: p.IdempotencyKey,
 		FencingToken: p.FencingToken, FencingScope: p.FencingScope, FromScope: p.FromScope, Deadline: deadline,
 		Object: p.Object, Traits: p.Traits, Inputs: p.Inputs, Answers: p.Answers, Checkpoint: p.Checkpoint, ApprovedPlan: p.ApprovedPlan, Workspace: p.Workspace, Dirs: p.Dirs, Privilege: p.Privilege,
-		token: p.RunToken, conn: conn,
+		token: p.RunToken, conn: conn, cut: map[string]string{},
 	}
+	defer r.endLog()
 	if dryRun {
 		plan, err := dry(ctx, r)
 		if err != nil {
@@ -431,9 +439,52 @@ func (s *Server) validate(ctx context.Context, params jsontext.Value) (any, erro
 	return res, nil
 }
 
-// Log adds text to the log of the Run. stream is "stdout" or "stderr".
+// Log adds text to the log of the Run. stream is "stdout" or "stderr". It takes
+// what a program writes as it comes: a character that is cut in two between two
+// calls is put together again, and what is not UTF-8 becomes U+FFFD. Text that
+// cannot be sent is also told on the standard error of the plugin.
 func (r *Request) Log(stream, text string) error {
-	return r.conn.Notify(methodRunLog, logParams{RunToken: r.token, Stream: stream, Data: text})
+	r.logMu.Lock()
+	defer r.logMu.Unlock()
+	text = r.cut[stream] + text
+	end := wholeCharacters(text)
+	r.cut[stream] = text[end:]
+	return r.sendLog(stream, text[:end])
+}
+
+// endLog sends what Log still holds, once the handler has returned.
+func (r *Request) endLog() {
+	r.logMu.Lock()
+	defer r.logMu.Unlock()
+	for stream, text := range r.cut {
+		_ = r.sendLog(stream, text)
+	}
+	clear(r.cut)
+}
+
+func (r *Request) sendLog(stream, text string) error {
+	if text == "" {
+		return nil
+	}
+	err := r.conn.Notify(methodRunLog, logParams{RunToken: r.token, Stream: stream, Data: strings.ToValidUTF8(text, "\uFFFD")})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "%d bytes of the %s of Run %s are not in its log: %v\n", len(text), stream, r.Run, err)
+	}
+	return err
+}
+
+// wholeCharacters returns where text ends without a character that may go on
+// after it.
+func wholeCharacters(text string) int {
+	for i := len(text) - 1; i >= max(0, len(text)-utf8.UTFMax); i-- {
+		if utf8.RuneStart(text[i]) {
+			if !utf8.FullRuneInString(text[i:]) {
+				return i
+			}
+			break
+		}
+	}
+	return len(text)
 }
 
 // Progress says how far the Run has come. A negative percent is left out.

@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -199,7 +200,73 @@ func TestTheCredentialOfAnHTTPAPINeverShows(t *testing.T) {
 		shown("the failed Run", msg)
 	}
 	shown("the output of run", r.stdout+r.stderr)
-	// Nothing the kernel keeps, its audit log included, holds the value.
+	w.wantNotKept(forms...)
+}
+
+func TestACredentialThatAnAPIEchoesAsANameOrANumberNeverShows(t *testing.T) {
+	t.Parallel()
+	// A / is written ~1 in the JSON Pointer with which the log names the
+	// number that the outputs cannot hold.
+	const token, pin = "tok/e2e-0123456789", "905713482664"
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/number" {
+			_, _ = fmt.Fprintf(w, `{"token": %s, "list": [%s, 7]}`, got, got)
+			return
+		}
+		_, _ = fmt.Fprintf(w, `{%q: true, "seen": {%q: 1234567890123456789, "by %s": 1}}`, got, got, got)
+	}))
+	t.Cleanup(s.Close)
+	var b strings.Builder
+	b.WriteString("httpapis:\n")
+	for _, name := range []string{"token", "pin"} {
+		fmt.Fprintf(&b, "  %s: { baseURL: %q, auth: { type: bearer, value: { secret: %s, key: value } } }\n", name, s.URL, name)
+	}
+	for _, name := range []string{"token", "pin"} {
+		b.WriteString("---\napiVersion: up1x.dev/v1alpha1\nkind: Secret\nmetadata: { name: " + name + " }\nspec: {}\n")
+	}
+	w := httpWorld(t, b.String())
+	forms := []string{token, "tok~1e2e-0123456789", pin}
+	for name, v := range map[string]string{"token": token, "pin": pin} {
+		if r := w.up1xWithStdin(nil, v+"\n", "secret", "set", name); r.code != 0 {
+			t.Fatalf("secret set = %d %q", r.code, r.stderr)
+		}
+	}
+	for _, tc := range []struct {
+		api, path string
+		body      map[string]any
+	}{
+		{"token", "/name", map[string]any{"***": true, "seen": map[string]any{"***": "1234567890123456789", "by ***": 1.0}}},
+		{"pin", "/number", map[string]any{"token": "***", "list": []any{"***", 7.0}}},
+	} {
+		run := runName(t, w.must("run", "httpapi/"+tc.api, "get", "--with", "path="+tc.path).stdout)
+		out, _ := w.runStatus(run)["outputs"].(map[string]any)
+		if !reflect.DeepEqual(out["body"], tc.body) {
+			t.Errorf("%s: body = %v, want %v", tc.path, out["body"], tc.body)
+		}
+		logs := w.must("logs", run)
+		if tc.api == "token" && !strings.Contains(logs.stdout+logs.stderr, "at /seen/*** of the body") {
+			t.Errorf("logs = %q %q, want the masked place of the number", logs.stdout, logs.stderr)
+		}
+		audit := w.must("audit", "export").stdout
+		if !strings.Contains(audit, run) {
+			t.Errorf("the audit log does not name %s", run)
+		}
+		for _, f := range forms {
+			if strings.Contains(logs.stdout+logs.stderr+audit, f) {
+				t.Errorf("%s: the log or the audit log holds %q", tc.path, f)
+			}
+		}
+	}
+	w.wantNotKept(forms...)
+}
+
+// wantNotKept stops the kernel and checks that nothing it keeps, its audit
+// log included, holds any of forms.
+func (w *world) wantNotKept(forms ...string) {
+	w.t.Helper()
+	t := w.t
 	w.stopKernel()
 	state := w.envValue("XDG_STATE_HOME")
 	waitForStoreClosed(t, state)

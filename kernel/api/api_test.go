@@ -46,7 +46,7 @@ const machineAPI = machineGroup + "/v1"
 var actionNames = []string{"apply", "remove", "run", "risky", "adopt"}
 
 func files() map[string]string {
-	inputs := "{ type: object, properties: { do: { type: string }, input: { type: object, properties: { type: { type: string }, prompt: { type: string } } } } }"
+	inputs := "{ type: object, properties: { do: { type: string }, mask: { type: array }, chunks: { type: array }, input: { type: object, properties: { type: { type: string }, prompt: { type: string } } } } }"
 	return map[string]string{
 		"up1x.yaml": "up1x: 1\nproject: { name: shop }\npackages: [./pkgs/machines]\n",
 		"pkgs/machines/up1x-package.yaml": "package: { name: machines, version: 1.0.0 }\n" +
@@ -749,6 +749,33 @@ func TestWatchFromAnOldResourceVersionReplaysWhatWasMissed(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("no event for m3")
+	}
+}
+
+func TestTheLogOfALongLineIsReadWhole(t *testing.T) {
+	e := newEnv(t)
+	e.applyWorkspace()
+	c := e.connect("cli")
+	c.saveMachines("m1")
+	// The kernel writes a line this long before its end, less what a secret may
+	// still be cut in: at any byte of a character.
+	for _, start := range []string{"", "a", "ab"} {
+		line := start + strings.Repeat("€", 30_000)
+		var res api.RunResult
+		c.must(api.MethodRun, api.RunParams{
+			Target: api.Ref{APIVersion: machineAPI, Kind: "Machine", Name: "m1"}, Action: "run",
+			Inputs: map[string]any{"do": "secret", "mask": []any{"tok-0123456789"}, "chunks": []any{line, "tok-0123456789 end"}},
+		}, &res)
+		e.await(res.Run.Metadata.Name, kinds.PhaseSucceeded)
+		var logs api.Logs
+		c.must(api.MethodGet, api.GetParams{APIVersion: kinds.APIVersion, Kind: kinds.Run, Name: res.Run.Metadata.Name, Subresource: api.SubLogs}, &logs)
+		var got strings.Builder
+		for _, en := range logs.Entries {
+			got.WriteString(en.Data)
+		}
+		if want := line + "*** end"; got.String() != want || len(logs.Entries) < 2 {
+			t.Errorf("log after %q = %d bytes in %d entries, want %d in 2", start, got.Len(), len(logs.Entries), len(want))
+		}
 	}
 }
 

@@ -80,6 +80,9 @@ type Env struct {
 	// ReadHidden reads a line from the terminal without showing it. Nil
 	// reads stdin with echo turned off.
 	ReadHidden func() ([]byte, error)
+	// Sudo returns the path of the sudo that doctor asks for the rules of the
+	// user. Nil means the one of the system.
+	Sudo func() (string, error)
 }
 
 func (e *Env) getenv(name string) string {

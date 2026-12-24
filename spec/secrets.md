@@ -82,15 +82,22 @@ that gave it. Only the kernel writes its value: `api/setSecretValue` and
   of the JSON Pointer of the output within the outputs joined by `-`. The
   output then holds the reference `{secret, key: value}`, whatever type
   the schema gives it, and later writes replace the value. A plugin may
-  give a reference for the output instead, but only to that Secret or to
+  give a reference for the output instead, but only to that Secret, once it
+  is there, or to
   a key of a Secret that the effective spec of the object refers to (not
   through a field marked `x-up1x-privilege-secret`); any other reference
   is refused as `InvalidOutput`, so that nothing that renders from the
   output resolves a Secret nobody gave it. Null and the empty string stay
   as they are. A literal that is not a string is kept
   as its canonical JSON (RFC 8785). When a Secret of that name exists
-  and does not go with the same object, the outputs are refused
-  (`SecretNameTaken`, a Run fails with `InvalidOutput`).
+  that the kernel does not keep for the same output of the same object,
+  such as one of the user, the name is cut as one that is too long (below)
+  and ends in the hash of the UID of the object followed by the JSON
+  Pointer of the output. It stays in that Secret from then on, also when
+  the other one is gone. So whoever reads the output takes the name from
+  its reference, and never makes it up. When something else has that name
+  as well, the outputs are refused (`SecretNameTaken`, a Run fails with
+  `InvalidOutput`).
 - **Sensitive inputs** are kept in the temporary Secret
   `<run>-input-<field>`, and the answer to a `secret` Input in the
   temporary Secret named after the Input. A temporary Secret also carries
@@ -117,20 +124,46 @@ its outputs, its plan and any error of its dry run, the statuses its
 plugin writes with `object/status`, the message, reason and details of
 its error, and what its audit entries hold of them.
 
-Masking works on strings as decoded from JSON, never on the names of
-members, which stay as they are. In each string a masked value is found
-as it is, in standard and URL base64 with and without padding,
-percent-encoded (as a query and as a path, with upper or lower case hex
-digits), and escaped as in a JSON string, also with every character
-beyond ASCII written `\uXXXX` in upper or lower case hex digits. Where
-several forms start at the same place, the longest is replaced.
+Masking works on strings as decoded from JSON. In each string a masked
+value is found as it is, in standard and URL base64 with and without
+padding, percent-encoded (as a query and as a path, with upper or lower
+case hex digits), escaped as in a JSON string, also with every character
+beyond ASCII written `\uXXXX` in upper or lower case hex digits, and
+escaped as a token of a JSON Pointer. Where several forms start at the
+same place, the longest is replaced.
+
+A number of JSON whose text is exactly a masked value of 6 characters or
+more is replaced with the string `***`. Outputs are checked against
+their schema before they are masked, so a field that the schema types as a
+number may hold `***`; an object whose spec takes a number from such an
+output does not render (`RenderFailed`).
+
+The names of members are masked in the outputs of a Run, in a status
+written with `object/status`, in the plan of a dry run and in the details of
+an error, where a plugin copies data from outside. A name that is declared
+for the value it is in, in `properties` or `required` at that place of the
+schema, is public and never changes:
+
+| Value | Names declared by |
+| --- | --- |
+| outputs | the `outputs` schema of the action |
+| `status.outputs` | the status schema of the Definition |
+| the rest of a status | [`object-status.params`](protocol/object-status.params.schema.json) |
+| plan | [`plan.schema.json`](plan.schema.json) |
+| details of an error | [`error-data`](protocol/error-data.schema.json) |
+
+Names that become the same are told apart by a number, in the order of
+the names as they were: `***`, `***-2`, `***-3`. The reference
+`{secret, key}` that stands for a sensitive output is never masked.
+Everywhere else, as in a checkpoint, the schema of an Input and an event,
+the names of members stay as they are.
 
 A log is masked line by line as it arrives, so a value sent in pieces,
 over several lines or not, is masked as well. The kernel writes a line
 once its line end has arrived and the end of the log after it is at
 least as long as the longest masked form, and never cuts the log inside
 a masked value. A line that grows past 64 KiB is written without waiting
-for its end, cut where no masked value spans the cut. What is left is
+for its end, cut where no masked value and no character spans the cut. What is left is
 written when the invoke ends.
 
 A value shorter than 6 characters is masked only where a whole string,

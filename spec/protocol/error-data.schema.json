@@ -14,7 +14,18 @@
       "description": "Whether the same call may succeed later."
     },
     "details": {
-      "description": "More about the error. Its form depends on the reason."
+      "description": "More about the error. Its form depends on the reason; the names below are those of the forms up1x defines for an error that a plugin ends an action with. A plugin may use others, in which the secrets of the Run are masked.",
+      "properties": {
+        "runs": { "description": "Waiting: the child Runs the action waits for." },
+        "wakeAt": { "description": "Waiting: when to invoke the action again at the latest." },
+        "exitCode": { "description": "ExitCode: the exit code of the program." },
+        "failed": { "description": "StepFailed: the steps that failed." },
+        "succeeded": { "description": "StepFailed: the steps that succeeded." },
+        "run": { "description": "SecretSourceFailed: the child Run that gave no value." },
+        "phase": { "description": "SecretSourceFailed: the phase of that Run." },
+        "reason": { "description": "SecretSourceFailed: the reason of its error." }
+      },
+      "additionalProperties": true
     }
   },
   "required": [

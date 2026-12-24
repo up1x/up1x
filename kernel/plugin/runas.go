@@ -127,6 +127,48 @@ func RootOnlyProgram(p string) (string, error) {
 	return resolved, nil
 }
 
+// SystemProgram returns the real path of the program name in the first folder of
+// rootPath where only root can change it. The PATH of the user is never looked in,
+// as any program of the user can change it. The error says why each one found was
+// passed over.
+func SystemProgram(name string) (string, error) { return programIn(rootPath, name) }
+
+func programIn(path, name string) (string, error) {
+	var refused []error
+	for _, dir := range filepath.SplitList(path) {
+		p := filepath.Join(dir, name)
+		if _, err := os.Lstat(p); errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		resolved, err := rootOnlyTool(p)
+		if err == nil {
+			return resolved, nil
+		}
+		refused = append(refused, err)
+	}
+	if len(refused) == 0 {
+		return "", fmt.Errorf("%s is in none of %s", name, path)
+	}
+	return "", fmt.Errorf("%s is in no folder of %s where only root can change it: %w", name, path, errors.Join(refused...))
+}
+
+// rootOnlyTool returns the real path of the program at p, once it has checked it
+// as rootOnlyProgram does. One that may be run but not read, such as the sudo of
+// macOS, is taken as it is: what it holds cannot be told, and only root made it so.
+func rootOnlyTool(p string) (string, error) {
+	resolved, info, err := rootOnlyWalk(p)
+	if err != nil {
+		return "", err
+	}
+	if !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
+		return "", fmt.Errorf("%s is not an executable file", resolved)
+	}
+	if err := checkInterpreter(resolved, rootOnlyPath(rootPath), 0); err != nil && (!errors.Is(err, fs.ErrPermission) || os.Geteuid() == 0) {
+		return "", err
+	}
+	return resolved, nil
+}
+
 // safeProgram returns the real path of the program at p, with every
 // symbolic link resolved, once it has checked that only root may change
 // it: root owns the program and every folder from it up to the root of the

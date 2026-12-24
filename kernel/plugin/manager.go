@@ -261,6 +261,14 @@ func (i *Instance) Hold() (release func()) {
 	}
 }
 
+// touch puts off that i is idle. It is called with the lock of the Manager held,
+// so that Check never shuts down an instance that Get just gave out.
+func (i *Instance) touch() {
+	i.mu.Lock()
+	i.lastUsed = i.m.opts.Now()
+	i.mu.Unlock()
+}
+
 // Call calls method on the plugin. The instance is busy during the call.
 func (i *Instance) Call(ctx context.Context, method string, params, result any) error {
 	release := i.Hold()
@@ -337,6 +345,7 @@ func (m *Manager) get(ctx context.Context, key instanceKey) (*Instance, error) {
 			return nil, ErrStopped
 		}
 		if i := m.live[key]; i != nil {
+			i.touch()
 			m.mu.Unlock()
 			if answers, err := i.answers(ctx); err != nil {
 				return nil, err
@@ -375,6 +384,7 @@ func (m *Manager) get(ctx context.Context, key instanceKey) (*Instance, error) {
 		case old:
 			m.retired[i] = true
 		default:
+			i.touch()
 			m.live[key] = i
 		}
 		m.mu.Unlock()
@@ -672,32 +682,31 @@ func (m *Manager) fault(ctx context.Context, name, reason string, started time.T
 }
 
 // Check shuts down instances that are idle and checks the health of the
-// others, as due at the Manager's clock. Run calls it on a timer.
+// others, as due at the Manager's clock, and returns once that is done. Run calls
+// it on a timer.
 func (m *Manager) Check(ctx context.Context) {
 	now := m.opts.Now()
-	m.mu.Lock()
-	live := make([]*Instance, 0, len(m.live))
-	for _, i := range m.live {
-		live = append(live, i)
-	}
-	m.mu.Unlock()
 	var wg sync.WaitGroup
-	for _, i := range live {
+	m.mu.Lock()
+	for key, i := range m.live {
 		i.mu.Lock()
 		idle := i.active == 0 && now.Sub(i.lastUsed) >= m.opts.IdleTimeout
-		health := !i.checking && !i.ending && now.Sub(i.lastHealth) >= m.opts.HealthInterval
+		health := !idle && !i.checking && !i.ending && now.Sub(i.lastHealth) >= m.opts.HealthInterval
 		if health {
 			i.checking = true
 		}
 		i.mu.Unlock()
 		switch {
 		case idle:
-			m.retire(i)
-			wg.Go(func() { m.shutdown(ctx, i) })
+			delete(m.live, key)
+			m.retired[i] = true
+			// The end of ctx does not cut short the time it has to stop.
+			wg.Go(func() { m.shutdown(context.WithoutCancel(ctx), i) })
 		case health:
 			wg.Go(func() { m.checkHealth(ctx, i) })
 		}
 	}
+	m.mu.Unlock()
 	wg.Wait()
 }
 
@@ -710,6 +719,11 @@ func (m *Manager) checkHealth(ctx context.Context, i *Instance) {
 	i.lastHealth = m.opts.Now()
 	if err == nil {
 		i.healthFails = 0
+		i.mu.Unlock()
+		return
+	}
+	if i.ending || ctx.Err() != nil {
+		// It is stopping, or the check was given up: no fault of the plugin.
 		i.mu.Unlock()
 		return
 	}
@@ -788,18 +802,20 @@ func (m *Manager) shutdown(ctx context.Context, i *Instance) {
 	<-i.gone
 }
 
-// Run calls Check every interval until ctx is done, then stops every
-// instance.
+// Run calls Check every interval until ctx is done, and then returns once the
+// checks under way have ended. None waits for the one before, so an instance that
+// does not answer holds up the checks of no other.
 func (m *Manager) Run(ctx context.Context, interval time.Duration) {
+	var checks sync.WaitGroup
+	defer checks.Wait()
 	t := time.NewTicker(interval)
 	defer t.Stop()
 	for {
 		select {
 		case <-ctx.Done():
-			m.Stop(context.WithoutCancel(ctx))
 			return
 		case <-t.C:
-			m.Check(ctx)
+			checks.Go(func() { m.Check(ctx) })
 		}
 	}
 }

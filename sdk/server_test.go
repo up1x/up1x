@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"testing"
 	"time"
 
@@ -224,6 +225,46 @@ func TestRequestCallsTheKernel(t *testing.T) {
 	k.send(`{"jsonrpc":"2.0","id":` + string(id) + `,"result":{"resourceVersion":"7"}}`)
 	if m := k.recv(); m["result"].(map[string]any)["outputs"].(map[string]any)["rv"] != "7" {
 		t.Errorf("invoke = %v", m)
+	}
+}
+
+func TestTheLogKeepsCharactersThatAreCutAndMarksWhatIsNotUTF8(t *testing.T) {
+	const mark = "\uFFFD"
+	for name, tc := range map[string]struct {
+		pieces []string
+		want   []string
+	}{
+		"whole text":                          {[]string{"é", "ü\n"}, []string{"é", "ü\n"}},
+		"a character in two pieces":           {[]string{"a\xc3", "\xa9b"}, []string{"a", "éb"}},
+		"a character in four":                 {[]string{"\xf0", "\x9d", "\x84", "\x9e"}, []string{"𝄞"}},
+		"bytes that are no UTF-8":             {[]string{"a\xff\xfeb\n"}, []string{"a" + mark + "b\n"}},
+		"a character that is never finished":  {[]string{"a\xe2\x82", "b"}, []string{"a", mark + "b"}},
+		"the start of a character at the end": {[]string{"a\xe2\x82"}, []string{"a", mark}},
+		"bytes that go on nothing":            {[]string{"\x82\x82\x82\x82\x82"}, []string{mark}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newTestServer()
+			s.Action("Widget", "go", func(_ context.Context, r *Request) (*Result, error) {
+				for _, p := range tc.pieces {
+					// What the other stream holds is its own.
+					if err := errors.Join(r.Log("stdout", p), r.Log("stderr", "\xc3")); err != nil {
+						return nil, err
+					}
+				}
+				return nil, nil
+			})
+			k := start(t, s)
+			k.send(invoke(1, "tok", "go", "{}"))
+			var got []string
+			for m := k.recv(); m["method"] == "run/log"; m = k.recv() {
+				if p := m["params"].(map[string]any); p["stream"] == "stdout" {
+					got = append(got, p["data"].(string))
+				}
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("log = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 

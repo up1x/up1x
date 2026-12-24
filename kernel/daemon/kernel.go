@@ -129,8 +129,9 @@ type Options struct {
 	Rules []check.Rule
 	// Releases is that of packages.Options, for tests.
 	Releases http.RoundTripper
-	// ShutdownGrace is that of plugin.ManagerOptions, for tests.
-	ShutdownGrace time.Duration
+	// ShutdownGrace, HealthInterval and HealthTimeout are those of
+	// plugin.ManagerOptions, and PluginIdle its IdleTimeout, for tests.
+	ShutdownGrace, HealthInterval, HealthTimeout, PluginIdle time.Duration
 	// Serve is true for the kernel of a server, which many users share, and
 	// so judges the rights of each caller. It never stops for being idle.
 	Serve bool
@@ -251,6 +252,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 			return k.invoker.Handle(ctx, method, params)
 		}),
 		Logger: opts.Logger, ShutdownGrace: opts.ShutdownGrace,
+		HealthInterval: opts.HealthInterval, HealthTimeout: opts.HealthTimeout, IdleTimeout: opts.PluginIdle,
 	})
 	secrets := secret.New(secret.Options{Store: s, Dir: loc.Dir, Keyring: opts.Keyring, Logger: opts.Logger})
 	k.secrets = secrets
@@ -469,11 +471,12 @@ func (k *Kernel) serve(ctx context.Context) error {
 	}
 	defer func() { _ = os.Remove(filepath.Join(k.loc.Dir, InfoFile)) }()
 	// Sources and controllers run only while the kernel does; they never
-	// keep it alive.
-	sourcesDone := make(chan struct{})
+	// keep it alive. Nor do the checks of the plugins.
+	loopsDone := make(chan struct{})
 	go func() {
-		defer close(sourcesDone)
+		defer close(loopsDone)
 		var loops sync.WaitGroup
+		loops.Go(func() { k.plugins.Run(runCtx, k.opts.Tick) })
 		loops.Go(func() { k.invoker.KeepSources(runCtx, run.DefaultSourcesEvery, k.opts.Logger) })
 		loops.Go(func() { k.invoker.KeepControllers(runCtx, run.DefaultSourcesEvery, k.opts.Logger) })
 		loops.Wait()
@@ -500,7 +503,7 @@ func (k *Kernel) serve(ctx context.Context) error {
 	cancelConns()
 	conns.Wait()
 	err = end()
-	<-sourcesDone
+	<-loopsDone
 	return err
 }
 

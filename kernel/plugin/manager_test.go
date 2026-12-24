@@ -157,6 +157,17 @@ func (e *env) lostCount() int {
 	return len(e.lost)
 }
 
+// awaitLost waits until the Manager told of n lost instances, which it does right
+// after they are gone.
+func (e *env) awaitLost(n int) {
+	e.t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); e.lostCount() != n; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			e.t.Fatalf("lost = %d, want %d", e.lostCount(), n)
+		}
+	}
+}
+
 func condition(st kinds.PluginStatus, typ string) object.ConditionStatus {
 	for _, c := range st.Conditions {
 		if c.Type == typ {
@@ -297,8 +308,16 @@ func TestIdleInstanceIsShutDown(t *testing.T) {
 	if st := e.status(); st.RestartCount != 0 || e.lostCount() != 0 {
 		t.Errorf("an idle shutdown counted as a fault: %+v, lost %d", st, e.lostCount())
 	}
-	if again := e.get(); again == i {
+	again := e.get()
+	if again == i {
 		t.Error("Get returned the instance that was shut down")
+	}
+	// One that was just given out, for a Run that does not hold it yet, stays.
+	e.clock.Add(plugin.DefaultIdleTimeout)
+	e.get()
+	e.m.Check(t.Context())
+	if e.get() != again {
+		t.Error("an instance was shut down as idle right after it was given out")
 	}
 }
 
@@ -355,8 +374,63 @@ func TestFailedHealthChecksStopThePlugin(t *testing.T) {
 	if st.RestartCount != 1 || condition(st, kinds.ConditionReady) != object.ConditionFalse || !strings.Contains(st.LastError, "health") {
 		t.Errorf("status = %+v", st)
 	}
-	if e.lostCount() != 1 {
-		t.Errorf("lost = %d, want 1", e.lostCount())
+	e.awaitLost(1)
+	e.clock.Add(plugin.DefaultBackoff)
+	if again := e.get(); again == i {
+		t.Error("Get returned the instance that was killed")
+	}
+}
+
+func TestAPluginThatDoesNotAnswerHoldsUpTheChecksOfNoOther(t *testing.T) {
+	t.Parallel()
+	other := kerneltest.TestPlugin(t, testPlugin, map[string]any{"kinds": []string{"Widget"}})
+	seen := filepath.Join(t.TempDir(), "seen")
+	var e *env
+	e = newEnv(t, envOptions{
+		config: map[string]any{"kinds": []string{"Widget"}, "ignoreHealth": true, "healthSeen": seen},
+		manager: func(o *plugin.ManagerOptions) {
+			o.HealthTimeout = time.Hour
+			o.Lookup = func(name string) (plugin.Spec, bool) {
+				spec := e.spec
+				if name == "other" {
+					spec.Name, spec.Program = name, other
+				}
+				return spec, true
+			}
+		},
+	})
+	stuck := e.get()
+	defer stuck.Hold()()
+	i, err := e.m.Get(t.Context(), "other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		e.m.Run(ctx, 5*time.Millisecond)
+	}()
+	e.clock.Add(plugin.DefaultHealthInterval)
+	// stuck is asked, and never answers.
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(time.Millisecond) {
+		if _, err := os.Stat(seen); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the plugin was not asked for its health")
+		}
+	}
+	e.clock.Add(plugin.DefaultIdleTimeout)
+	waitGone(t, i)
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("Run waits for the plugin that does not answer")
+	}
+	if st := e.status(); st.RestartCount != 0 {
+		t.Errorf("status = %+v, want no fault for a check that was given up", st)
 	}
 }
 
@@ -382,9 +456,7 @@ func TestCrashedPluginRestartsWithBackoff(t *testing.T) {
 	if st := e.status(); st.RestartCount != 3 {
 		t.Errorf("restartCount = %d", st.RestartCount)
 	}
-	if e.lostCount() != 3 {
-		t.Errorf("lost = %d", e.lostCount())
-	}
+	e.awaitLost(3)
 	// After 10 minutes of a stable instance the backoff starts again at 10s.
 	i := e.get()
 	e.clock.Add(plugin.DefaultStableAfter)

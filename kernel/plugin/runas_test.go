@@ -7,6 +7,31 @@ import (
 	"testing"
 )
 
+func TestASystemProgramIsOneThatOnlyRootCanChange(t *testing.T) {
+	t.Parallel()
+	if os.Getuid() == 0 {
+		t.Skip("root owns the files it makes")
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "sh"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	want, err := filepath.EvalSymlinks("/bin/sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := programIn(dir+":/up1x-none:/bin", "sh"); err != nil || got != want {
+		t.Errorf("sh = %q, %v, want %s", got, err, want)
+	}
+	if got, err := programIn(dir, "sh"); err == nil || !strings.Contains(err.Error(), "where only root can change it: the ") {
+		t.Errorf("sh of the user = %q, %v, want it passed over, with why", got, err)
+	}
+	// Whoever can change a folder does not matter while it holds no such program.
+	if got, err := programIn(dir+":/bin", "up1x-no-such-program"); err == nil || !strings.Contains(err.Error(), "is in none of") {
+		t.Errorf("a program that is nowhere = %q, %v", got, err)
+	}
+}
+
 func TestTheInterpreterOfAScriptThatRunsAsRootIsChecked(t *testing.T) {
 	t.Parallel()
 	if os.Getuid() == 0 {
