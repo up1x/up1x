@@ -237,6 +237,26 @@ func (t *Tx) Dependents(ctx context.Context, key object.Key) ([]Record, error) {
 	return out, nil
 }
 
+// MarkedForDeletion returns the objects whose status.deletionRequested is run,
+// sorted by key.
+func (t *Tx) MarkedForDeletion(ctx context.Context, run string) ([]Record, error) {
+	var out []Record
+	err := eachRow(ctx, t.tx, `SELECT record FROM objects WHERE json_extract(record, '$.object.status.deletionRequested') = ?
+		ORDER BY api_version, kind, namespace, name`, []any{run}, func(rows *sql.Rows) error {
+		var data []byte
+		if err := rows.Scan(&data); err != nil {
+			return err
+		}
+		rec, err := decode(data)
+		out = append(out, rec)
+		return err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("find the objects to delete with run %s: %w", run, err)
+	}
+	return out, nil
+}
+
 // Revisions returns the revisions of the object with key as this
 // transaction sees them, oldest first.
 func (t *Tx) Revisions(ctx context.Context, key object.Key) ([]Revision, error) {

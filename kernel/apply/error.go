@@ -148,6 +148,9 @@ type InUseDetails struct {
 	// Runs are the Runs that delete the built-in objects of the Package
 	// that remain; the Package is removed by an apply after them.
 	Runs []string `json:"runs,omitzero"`
+	// Installed is what the Runs need the kernel to have installed, when it
+	// has nothing installed.
+	Installed *Installed `json:"-"`
 }
 
 // InUseByDetails are the details of a delete refused with

@@ -15,6 +15,7 @@ import (
 	"github.com/up1x/up1x/kernel/policy"
 	"github.com/up1x/up1x/kernel/render"
 	"github.com/up1x/up1x/kernel/run"
+	"github.com/up1x/up1x/kernel/store"
 	"github.com/up1x/up1x/kernel/yamlval"
 )
 
@@ -60,8 +61,8 @@ type Object struct {
 	// Result is its rendering, or nil for one that does not render, whose
 	// declared spec the checks then read.
 	Result *render.Result
-	// DeclaredBy is the field manager that declared it.
-	DeclaredBy string
+	// Owners are the field managers that own its parts.
+	Owners store.Owners
 	// Position returns where the value at a JSON Pointer within it is
 	// written, or is nil when no file of the workspace declares it.
 	Position func(ptr string) yamlval.Position

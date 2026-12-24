@@ -173,7 +173,7 @@ func (e *env) subject(t *testing.T, obj object.Object, owners *store.Owners, act
 	if err != nil {
 		t.Fatalf("render: %v", err)
 	}
-	s, err := policy.SubjectOf(policy.Target{Object: obj, Result: res, DeclaredBy: o.Object}, action, nil)
+	s, err := policy.SubjectOf(policy.Target{Object: obj, Result: res, Owners: o}, action, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

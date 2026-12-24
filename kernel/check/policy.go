@@ -38,7 +38,7 @@ func (c *checker) policies() {
 		}
 	}
 	for i := range c.w.Objects {
-		if o := &c.w.Objects[i]; strings.HasPrefix(o.DeclaredBy, builtInPrefix) {
+		if o := &c.w.Objects[i]; strings.HasPrefix(o.Owners.Object, builtInPrefix) {
 			c.allowsAnyCommand(o)
 		}
 	}
@@ -142,7 +142,7 @@ func (c *checker) allowsAnyCommand(o *Object) {
 // frees reports whether p lets the owner or an agent of theirs run action on
 // o without approval, on any surface, whatever its inputs are.
 func (c *checker) frees(p *policy.Policy, o *Object, action string) bool {
-	s, err := policy.SubjectOf(policy.Target{Object: o.Object, Result: o.Result, DeclaredBy: o.DeclaredBy, NamedByRoot: true}, action, nil)
+	s, err := policy.SubjectOf(policy.Target{Object: o.Object, Result: o.Result, Owners: o.Owners}, action, nil)
 	if err != nil {
 		return false
 	}

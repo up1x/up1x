@@ -101,8 +101,17 @@ func (r *Renderer) AsApplied() *Renderer {
 // ForDelete returns a copy of r, as AsApplied does, that renders the children of
 // a Composition as they are stored: a delete judges and deletes what there is.
 func (r *Renderer) ForDelete() *Renderer {
-	c := r.AsApplied()
+	c := r.withCycles()
 	c.r.ForDelete = true
+	return c
+}
+
+// withCycles returns a copy of r, as AsApplied does, that also renders a
+// Composition whose children depend on each other in a cycle: what there is of it
+// can be deleted all the same.
+func (r *Renderer) withCycles() *Renderer {
+	c := r.AsApplied()
+	c.r.Cycles = true
 	return c
 }
 

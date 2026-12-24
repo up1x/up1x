@@ -28,8 +28,8 @@ import (
 // App: an App refers to the Db its field db names. Both converge with up
 // and are deleted with down; each does what its field test says. A
 // Policy denies deleting a Db labelled keep, and another asks for an
-// approval of the converge of a Db or an App labelled ask. A Person is
-// data.
+// approval of the converge of a Db or an App labelled ask, or of the delete of
+// one labelled hold. A Person is data.
 func svcFiles() map[string]string {
 	kind := func(k, plural, extra string) string {
 		return "apiVersion: up1x.dev/v1alpha1\nkind: Definition\nmetadata: { name: " + plural + ".svc.example.com }\nspec:\n" +
@@ -49,6 +49,9 @@ func svcFiles() map[string]string {
 			"  match: { kinds: [svc.example.com/Db], actions: [down], labels: { keep: \"yes\" } }\n  decision: deny\n  message: this Db is kept\n" +
 			"---\napiVersion: up1x.dev/v1alpha1\nkind: Policy\nmetadata: { name: ask }\nspec:\n" +
 			"  match: { kinds: [svc.example.com/Db, svc.example.com/App], actions: [up], labels: { ask: \"yes\" } }\n" +
+			"  decision: require\n  require: { input: { type: approval, from: [group:owner] } }\n" +
+			"---\napiVersion: up1x.dev/v1alpha1\nkind: Policy\nmetadata: { name: hold }\nspec:\n" +
+			"  match: { kinds: [svc.example.com/Db, svc.example.com/App], actions: [down], labels: { hold: \"yes\" } }\n" +
 			"  decision: require\n  require: { input: { type: approval, from: [group:owner] } }\n",
 		"pkgs/svc/up1x-package.yaml": "package: { name: svc, version: 1.0.0 }\n" +
 			"plugin: { type: exec, entry: bin/plugin, protocol: \"1\", roles: { kinds: [Db, App], actions: true } }\n" +
@@ -70,6 +73,7 @@ type lcEnv struct {
 	*runner
 	cat     *catalog.Catalog
 	applier *apply.Applier
+	stop    func()
 }
 
 func newLifecycleEnv(t *testing.T) *lcEnv {
@@ -104,12 +108,12 @@ func newEnvOn(t *testing.T, s *store.Store, files map[string]string, settling fu
 	x, stop := runExecutor(t, s, func() *apply.Installed { return &apply.Installed{Catalog: ws.Catalog, Policies: set, Project: project} }, "svc", svcKinds, svcActions, settling)
 	return &lcEnv{runner: &runner{t: t, store: s, executor: x}, cat: ws.Catalog, applier: &apply.Applier{
 		Store: s, Catalog: ws.Catalog, Project: project, Policies: set,
-	}}, stop
+	}, stop: stop}, stop
 }
 
 // The kinds and the actions that the plugin svc runs.
 var (
-	svcKinds   = []string{"Db", "App", "Channel", "Node", "Step"}
+	svcKinds   = []string{"Db", "App", "Channel", "Node", "Step", "Flow"}
 	svcActions = []string{"up", "down", "notify"}
 )
 

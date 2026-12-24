@@ -176,6 +176,11 @@ func (p *Prepared) renderChildren(ctx context.Context, res *Result, comp *catalo
 	if err := ps.err(); err != nil {
 		return err
 	}
+	if err := res.orderChildren(); err != nil && !p.r.Cycles && !res.holds(p.r.Stored) {
+		// What is stored may hold one that the Definition no longer has, or that a
+		// child has only with the others as they render now.
+		return err
+	}
 	p.adoptChildren(res, objs)
 	res.Status = p.composeStatus(comp, objs, self)
 	stable, err := stableDigest(comp, childParent{name: parent.Metadata.Name, self: self}, res.Spec)
@@ -486,13 +491,21 @@ func (res *Result) WalkTree(fn func(ref ObjectRef, res *Result)) {
 	}
 }
 
+// holds reports whether the object with the UID uid, unless that is empty, is a
+// child of res, or one of theirs in turn.
+func (res *Result) holds(uid string) bool {
+	return uid != "" && slices.ContainsFunc(res.Children, func(c *Child) bool { return c.Object.Metadata.UID == uid || c.Result.holds(uid) })
+}
+
 // ChildOrder returns the children of the Composition res in an order in which
 // each comes after those whose outputs its template reads, and after those that
 // it or a child of its own refers to, themselves or by a child of theirs.
-//
-// shortcut: children that refer to each other in a cycle keep the order of their
-// templates alone, all of them; refuse such a cycle when it has to be told.
-func (res *Result) ChildOrder() []*Child {
+func (res *Result) ChildOrder() []*Child { return res.childOrder }
+
+// orderChildren sets what ChildOrder returns. For children that depend on each
+// other in a cycle it is the order of their templates alone, with a *CycleError
+// that names them.
+func (res *Result) orderChildren() error {
 	comp := res.Kind.Composition()
 	children := make([]*Child, len(comp.Order))
 	refs := make([]ObjectRef, len(comp.Order))
@@ -521,13 +534,14 @@ func (res *Result) ChildOrder() []*Child {
 	}
 	order, err := Order(refs, deps)
 	if err != nil {
-		return children
+		res.childOrder = children
+		return err
 	}
-	out := make([]*Child, len(order))
+	res.childOrder = make([]*Child, len(order))
 	for i, at := range order {
-		out[i] = children[at]
+		res.childOrder[i] = children[at]
 	}
-	return out
+	return nil
 }
 
 // composeStatus returns the status of the Composition: ready as

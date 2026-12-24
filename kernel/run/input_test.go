@@ -103,7 +103,7 @@ func TestIrreversibleRunWithoutPolicyAsksOneInput(t *testing.T) {
 	}
 	web := kerneltest.Object(t, e.ws.Catalog, "web.example.com/Service", "web", `{"image": "nginx"}`)
 	rec, res := e.target(t, web, nil)
-	s, err := policy.SubjectOf(policy.Target{Object: rec.Object, Result: res, DeclaredBy: render.FieldManagerRootFiles}, "remove", nil)
+	s, err := policy.SubjectOf(policy.Target{Object: rec.Object, Result: res, Owners: store.Owners{Object: render.FieldManagerRootFiles}}, "remove", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

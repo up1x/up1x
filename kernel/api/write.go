@@ -207,6 +207,12 @@ func (s *Server) applyFetched(ctx context.Context, req apply.WorkspaceRequest) (
 		// though the apply waits for them.
 		if ae, ok := errors.AsType[*apply.Error](err); ok {
 			if d, ok := ae.Details.(apply.InUseDetails); ok {
+				if d.Installed != nil {
+					if ierr := s.Install(ctx, d.Installed); ierr != nil {
+						// The client gets the message of ae alone.
+						ae.Message += fmt.Sprintf("; its Runs may wait until the next apply, as installing what they need failed: %v", ierr)
+					}
+				}
 				s.submit(req.DryRun, d.Runs)
 			}
 		}

@@ -29,6 +29,7 @@ import (
 	"github.com/up1x/up1x/kernel/policy"
 	"github.com/up1x/up1x/kernel/principal"
 	"github.com/up1x/up1x/kernel/render"
+	"github.com/up1x/up1x/kernel/run"
 	"github.com/up1x/up1x/kernel/store"
 	"github.com/up1x/up1x/kernel/tools"
 	"github.com/up1x/up1x/kernel/userconfig"
@@ -401,8 +402,63 @@ func (w *Workspace) Apply(ctx context.Context, req WorkspaceRequest) (*Workspace
 			return nil, err
 		}
 	}
-	res.Installed = &Installed{Catalog: l.cat, Policies: l.set, Packages: l.pkgs, Project: l.project, PrivilegeCache: l.spec.PrivilegeCache()}
+	res.Installed = l.installed()
 	return res, nil
+}
+
+// installed returns what l installs.
+func (l *loaded) installed() *Installed {
+	return &Installed{Catalog: l.cat, Policies: l.set, Packages: l.pkgs, Project: l.project, PrivilegeCache: l.spec.PrivilegeCache()}
+}
+
+// previous returns what the latest stored apply installed, for an apply of l,
+// whose files changed since, to delete what they no longer have. It takes the
+// Project and the Policies from the store as tx sees it, and the Packages from
+// the cache and the workspace, and fails unless these give the very lock that
+// apply recorded.
+func (w *Workspace) previous(ctx context.Context, tx *store.Tx, l *loaded) (*Installed, error) {
+	if w.Current != nil {
+		return w.Current, nil
+	}
+	if l.previous != nil {
+		return l.previous, nil
+	}
+	recorded, err := tx.InstalledLock(ctx)
+	if err != nil {
+		return nil, err
+	}
+	was := &loaded{root: l.root, entry: l.entry, files: &workspace.Files{}, cur: l.cur, curDigest: l.curDigest}
+	recs, err := listAll(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	for _, key := range slices.SortedFunc(maps.Keys(recs), compareKeys) {
+		m := manifest.New(declared(recs[key].Object), manifest.Source{})
+		switch {
+		case key.APIVersion != kinds.APIVersion:
+		case key.Kind == kinds.Policy:
+			was.files.Manifests = append(was.files.Manifests, m)
+		case key.Kind == kinds.Project:
+			was.files.Project = m
+		}
+	}
+	if w.Serve {
+		// The store has the profile of the server, and the lock that of the
+		// files.
+		p := &was.files.Project.Object
+		spec := map[string]any{}
+		maps.Copy(spec, p.Spec)
+		spec["profile"] = string(l.profile)
+		p.Spec = spec
+	}
+	if err := w.loadFiles(ctx, was, loadOptions{offline: true}); err != nil {
+		return nil, err
+	}
+	if was.lockDigest != recorded {
+		return nil, errors.New("the Packages or the files of Policies that it listed changed since")
+	}
+	l.previous = was.installed()
+	return l.previous, nil
 }
 
 // TrustRequest is a trust of the workspace.
@@ -605,6 +661,10 @@ type loaded struct {
 	curDigest string
 	// shown is the security profile that the user trusted the workspace with.
 	shown kinds.Profile
+	// profile is the security profile that the files say, also on a server.
+	profile kinds.Profile
+	// previous is what Workspace.previous found, once it did.
+	previous *Installed
 }
 
 // loadOptions say how load takes the Packages.
@@ -653,42 +713,46 @@ func (w *Workspace) read(entry string, trusted bool) (_ *loaded, err error) {
 // load reads the root files of the workspace and the Packages they list,
 // installs the Packages into a catalog, loads the Policies and computes the
 // lock. Problems in the files are an *Error with ProblemDetails.
-func (w *Workspace) load(ctx context.Context, opts loadOptions) (_ *loaded, err error) {
+func (w *Workspace) load(ctx context.Context, opts loadOptions) (*loaded, error) {
 	l, err := w.read(opts.entry, opts.trusted)
 	if err != nil {
 		return nil, err
 	}
-	root := l.root
-	defer func() {
-		if err != nil {
-			_ = root.Close()
-		}
-	}()
-	if err := value.UnmarshalValue(l.files.Project.Object.Spec, &l.spec); err != nil {
-		return nil, fmt.Errorf("read the Project: %w", err)
+	if err := w.loadFiles(ctx, l, opts); err != nil {
+		_ = l.root.Close()
+		return nil, err
 	}
-	l.project = render.Project{Name: l.files.Project.Object.Metadata.Name, Timezone: l.spec.Timezone, Profile: string(l.spec.ProfileOrDefault())}
+	return l, nil
+}
+
+// loadFiles is load of the root files and the lock file that l has read.
+func (w *Workspace) loadFiles(ctx context.Context, l *loaded, opts loadOptions) error {
+	if err := value.UnmarshalValue(l.files.Project.Object.Spec, &l.spec); err != nil {
+		return fmt.Errorf("read the Project: %w", err)
+	}
+	l.profile = l.spec.ProfileOrDefault()
+	l.project = render.Project{Name: l.files.Project.Object.Metadata.Name, Timezone: l.spec.Timezone, Profile: string(l.profile)}
 	top, err := packages.Root(ctx, w.Dir)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	from, err := w.packageOptions(l, opts.offline, opts.update)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	from.Fetched = opts.fetched
 	l.pkgs, err = packages.Load(ctx, &l.files.Project, w.Dir, top, from)
 	if errors.Is(err, packages.ErrStale) {
-		return nil, errorf(jsonrpc.CodeConflict, ReasonWorkspaceChanged, "%v; run the command again", err)
+		return errorf(jsonrpc.CodeConflict, ReasonWorkspaceChanged, "%v; run the command again", err)
 	}
 	if err != nil {
-		return nil, problems(err)
+		return problems(err)
 	}
 	for _, p := range l.pkgs {
 		l.warnings = append(l.warnings, p.Warnings...)
 	}
 	if l.cfg, err = w.Config.Config(); err != nil {
-		return nil, problems(err)
+		return problems(err)
 	}
 	if l.cfg.DevMode() {
 		l.warnings = append(l.warnings, "official plugin development mode: dev.officialSources is set in the user configuration")
@@ -698,30 +762,30 @@ func (w *Workspace) load(ctx context.Context, opts loadOptions) (_ *loaded, err 
 		l.warnings = append(l.warnings, e.Error())
 	}
 	if err != nil {
-		return nil, problems(err)
+		return problems(err)
 	}
 	l.cat = cat
 	if l.resolved, err = cat.Resolve(l.files); err != nil {
-		return nil, problems(err)
+		return problems(err)
 	}
-	src := policy.Sources{Project: &l.files.Project, Manifests: l.files.Manifests, Packages: l.pkgs, Root: root}
+	src := policy.Sources{Project: &l.files.Project, Manifests: l.files.Manifests, Packages: l.pkgs, Root: l.root}
 	if l.set, err = policy.Load(cat, src, expr.Options{Now: w.Now}); err != nil {
-		return nil, problems(err)
+		return problems(err)
 	}
 
 	l.lock = lock.Compute(cat, l.pkgs, l.set)
 	if l.lockData, err = lock.Encode(l.lock); err != nil {
-		return nil, err
+		return err
 	}
 	sum := sha256.Sum256(l.lockData)
 	l.lockDigest = "sha256:" + hex.EncodeToString(sum[:])
 	if w.Serve {
 		// The lock is that of the files, which local kernels share.
 		if err := l.onServer(); err != nil {
-			return nil, err
+			return err
 		}
 	}
-	return l, nil
+	return nil
 }
 
 // onServer gives the Project of l the profile serve, whatever its files say.
@@ -908,7 +972,7 @@ func (w *Workspace) install(ctx context.Context, tx *store.Tx, l *loaded, before
 		if !ok || ae.Reason != ReasonPackageInUse {
 			return err
 		}
-		changes, err := w.removeBuiltIns(ctx, tx, req, res.ApplyID, ae)
+		changes, err := w.removeBuiltIns(ctx, tx, l, req, res.ApplyID, ae)
 		if err != nil {
 			return err
 		}
@@ -1291,7 +1355,7 @@ func (w *Workspace) prune(ctx context.Context, tx *store.Tx, a *Applier, req Wor
 		if err != nil {
 			return err
 		}
-		held, err := a.held(ctx, r, rec, req)
+		held, err := a.held(ctx, tx, r, rec, req)
 		if err != nil {
 			return err
 		}
@@ -1301,8 +1365,8 @@ func (w *Workspace) prune(ctx context.Context, tx *store.Tx, a *Applier, req Wor
 		}
 		recs = append(recs, rec)
 	}
-	if len(recs) == 0 {
-		return nil
+	if recs, err = holdReferred(ctx, tx, recs, res); err != nil || len(recs) == 0 {
+		return err
 	}
 	c := cause{
 		principal: req.Principal, surface: req.Surface, dryRun: req.DryRun, noSudoCache: req.NoSudoCache,
@@ -1317,8 +1381,30 @@ func (w *Workspace) prune(ctx context.Context, tx *store.Tx, a *Applier, req Wor
 	return nil
 }
 
+// holdReferred returns recs, whose prune is proposed, without those that an object
+// held in res refers to or calls, itself or through others. It adds these to those
+// held, for the same reason: they stay as long as that one does.
+func holdReferred(ctx context.Context, tx *store.Tx, recs []store.Record, res *WorkspaceResult) ([]store.Record, error) {
+	for i := 0; i < len(res.Held); i++ {
+		by := res.Held[i]
+		rec, err := tx.Get(ctx, by.Target.Key())
+		if err != nil {
+			return nil, err
+		}
+		on := slices.Concat(rec.DependsOn, rec.Calls)
+		recs = slices.DeleteFunc(recs, func(r store.Record) bool {
+			if !slices.Contains(on, r.Object.Key()) {
+				return false
+			}
+			res.Held = append(res.Held, HeldPrune{Target: refOf(r.Object), Condition: by.Condition, Policy: by.Policy})
+			return true
+		})
+	}
+	return recs, nil
+}
+
 // held returns why the prune of rec is not proposed, or nil.
-func (a *Applier) held(ctx context.Context, r *Renderer, rec store.Record, req WorkspaceRequest) (*HeldPrune, error) {
+func (a *Applier) held(ctx context.Context, tx *store.Tx, r *Renderer, rec store.Record, req WorkspaceRequest) (*HeldPrune, error) {
 	ref := refOf(rec.Object)
 	if hasCondition(rec.Object.Status, ConditionPruneRejected) {
 		if !req.RetryPrune {
@@ -1334,15 +1420,14 @@ func (a *Applier) held(ctx context.Context, r *Renderer, rec store.Record, req W
 	if err != nil || lc == nil || lc.Delete == "" {
 		return nil, nil //nolint:nilerr // A prune that cannot be judged again is proposed, and its Run tells.
 	}
-	s, err := policy.SubjectOf(policy.Target{Object: rec.Object, Result: res, DeclaredBy: rec.Owners.Object}, lc.Delete, nil)
-	if err != nil {
-		return nil, err
+	env := r.Env(run.Env{Policies: a.Policies, Owner: req.Owner.Name, Catalog: a.Catalog})
+	// Not as a dry run, which is judged as a read: the Run would be none.
+	d, err := run.Evaluate(ctx, tx, env, rec, res, lc.Delete, policy.Request{Principal: req.Principal, Surface: req.Surface, Owner: req.Owner.Name, CreatedBy: principal.Kernel})
+	if _, ok := errors.AsType[*run.Error](err); ok {
+		return nil, nil
 	}
-	d, err := a.Policies.Evaluate(s, policy.Request{Principal: req.Principal, Surface: req.Surface, Owner: req.Owner.Name, DryRun: true})
-	if err != nil {
-		if _, ok := errors.AsType[*policy.Error](err); !ok {
-			return nil, err
-		}
+	if _, ok := errors.AsType[*policy.Error](err); err != nil && !ok {
+		return nil, err
 	}
 	if d.Denied {
 		return &HeldPrune{Target: ref, Condition: ConditionPruneDenied, Policy: d.DeniedBy}, nil
@@ -1401,7 +1486,7 @@ func (w *Workspace) validate(ctx context.Context, l *loaded, req WorkspaceReques
 	if err != nil {
 		return nil, nil, err
 	}
-	return ctx, func(tx *store.Tx) error { return c.check(ctx, tx, validated) }, nil
+	return ctx, func(tx *store.Tx) error { return c.check(ctx, w.Store, tx, validated) }, nil
 }
 
 // fresh reports whether an apply installs p or changes it: the kernel has
@@ -1431,7 +1516,7 @@ func (w *Workspace) store(ctx context.Context, l *loaded, req WorkspaceRequest, 
 		return nil
 	})
 	if ae, ok := errors.AsType[*Error](err); ok && ae.Reason == ReasonPackageInUse {
-		err = w.deleteBuiltIns(ctx, req, res, ae)
+		err = w.deleteBuiltIns(ctx, l, req, res, ae)
 	}
 	if errors.Is(err, errDryRun) {
 		return nil
@@ -1439,23 +1524,24 @@ func (w *Workspace) store(ctx context.Context, l *loaded, req WorkspaceRequest, 
 	return err
 }
 
-// deleteBuiltIns deletes, through Runs of the kinds that Current knows, the
-// objects that keep the Package of ae from being removed, when each is a
+// deleteBuiltIns deletes, through Runs of the kinds of what previous returns,
+// the objects that keep the Package of ae from being removed, when each is a
 // built-in object that only that Package declares. It returns ae, naming
-// the Runs: the Package goes on the apply after them. A dry run instead puts
-// the deletes in into, with a warning that the rest waits for them.
-func (w *Workspace) deleteBuiltIns(ctx context.Context, req WorkspaceRequest, into *WorkspaceResult, ae *Error) error {
+// the Runs: the Package goes on the apply after them, which need what they were
+// made with installed. A dry run instead puts the deletes in into, with a
+// warning that the rest waits for them.
+func (w *Workspace) deleteBuiltIns(ctx context.Context, l *loaded, req WorkspaceRequest, into *WorkspaceResult, ae *Error) error {
 	d, _ := ae.Details.(InUseDetails)
 	var forgotten []string
 	err := w.Store.Tx(ctx, func(tx *store.Tx) error {
-		changes, err := w.removeBuiltIns(ctx, tx, req, into.ApplyID, ae)
+		changes, err := w.removeBuiltIns(ctx, tx, l, req, into.ApplyID, ae)
 		if err != nil {
 			return err
 		}
 		for _, ch := range changes {
 			if ch.Prune != nil {
 				d.Runs = append(d.Runs, ch.Prune.Name)
-			} else {
+			} else if !slices.Contains(ch.Warnings, warnLater) {
 				forgotten = append(forgotten, fmt.Sprintf("%s/%s (%s)", ch.Target.Kind, ch.Target.Name, strings.Join(ch.Warnings, ", ")))
 			}
 		}
@@ -1469,6 +1555,9 @@ func (w *Workspace) deleteBuiltIns(ctx context.Context, req WorkspaceRequest, in
 	if err != nil {
 		return err
 	}
+	if len(d.Runs) > 0 && w.Current == nil {
+		d.Installed = l.previous
+	}
 	ae.Details = d
 	if len(forgotten) > 0 {
 		ae.Message += "; already gone: " + strings.Join(forgotten, ", ")
@@ -1477,11 +1566,11 @@ func (w *Workspace) deleteBuiltIns(ctx context.Context, req WorkspaceRequest, in
 }
 
 // removeBuiltIns deletes, within tx, the objects that keep the Package of ae
-// from being removed, as the kinds that Current knows say, when each is a
+// from being removed, as the kinds of what previous returns say, when each is a
 // built-in object that only that Package declares, and returns ae otherwise.
-func (w *Workspace) removeBuiltIns(ctx context.Context, tx *store.Tx, req WorkspaceRequest, applyID string, ae *Error) ([]Change, error) {
+func (w *Workspace) removeBuiltIns(ctx context.Context, tx *store.Tx, l *loaded, req WorkspaceRequest, applyID string, ae *Error) ([]Change, error) {
 	d, ok := ae.Details.(InUseDetails)
-	if !ok || w.Current == nil || req.SaveOnly || req.NoPrune {
+	if !ok || req.SaveOnly || req.NoPrune {
 		return nil, ae
 	}
 	recs := make([]store.Record, 0, len(d.Objects))
@@ -1495,7 +1584,16 @@ func (w *Workspace) removeBuiltIns(ctx context.Context, tx *store.Tx, req Worksp
 		}
 		recs = append(recs, rec)
 	}
-	a := &Applier{Store: w.Store, Catalog: w.Current.Catalog, Project: w.Current.Project, Policies: w.Current.Policies, Now: w.Now}
+	in, err := w.previous(ctx, tx, l)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if err != nil {
+		e := *ae
+		e.Message += fmt.Sprintf("; what the latest apply installed cannot be loaded to delete them (%v): put Package %s back in the files as it was, run up1x apply, and take it out again", err, d.Package)
+		return nil, &e
+	}
+	a := &Applier{Store: w.Store, Catalog: in.Catalog, Project: in.Project, Policies: in.Policies, Now: w.Now}
 	res, err := a.delete(ctx, tx, recs, cause{
 		principal: req.Owner, surface: req.Surface, dryRun: req.DryRun, noSudoCache: req.NoSudoCache,
 		causedBy: &kinds.CausedBy{Apply: &kinds.ApplyCause{ID: applyID, Principal: req.Principal.String()}},

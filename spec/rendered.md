@@ -147,7 +147,10 @@ not exist is recorded as missing; it does not fail render.
 The objects that an object reads through `refs` and those it refers to
 are the objects its rendering depends on. They must not depend on it in
 turn: objects that depend on each other in a cycle are rejected when they
-are applied. When the outputs of an object change, the objects that
+are applied. So are children of one Composition that do, by the outputs that
+their templates read, by fields with `x-up1x-ref`, or by way of the children of a
+Composition among them; when an output that a child writes makes such a cycle,
+the Composition is `RenderFailed`. When the outputs of an object change, the objects that
 depend on it are rendered again.
 
 ## Objects of data kinds

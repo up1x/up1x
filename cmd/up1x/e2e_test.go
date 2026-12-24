@@ -428,6 +428,18 @@ func TestARunWithoutAllowAwaitsApproval(t *testing.T) {
 	}
 }
 
+func TestAnAllowThatNamesTheBuiltInHostFreesItsCommands(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	w.write("up1x.yaml", w.entry()+"---\napiVersion: up1x.dev/v1alpha1\nkind: Policy\nmetadata: { name: this-machine }\n"+
+		"spec: { match: { names: [host/local], actions: [exec] }, decision: allow }\n")
+	w.must("trust")
+	w.must("apply")
+	if r := w.must("run", "host/local", "--", "true"); !strings.Contains(r.stdout, "Succeeded") {
+		t.Errorf("run printed %q, want it to succeed without an approval", r.stdout)
+	}
+}
+
 func TestChangingTheEnvOfACommandMakesItsWaitingRunStale(t *testing.T) {
 	t.Parallel()
 	w := started(t)

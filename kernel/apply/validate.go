@@ -96,14 +96,33 @@ func (c checker) first(ctx context.Context, st *store.Store, dry func(tx *store.
 	return vs, c.ask(ctx, vs)
 }
 
-// check refuses, within the transaction of the apply, objects to validate
-// other than those that the plugins validated.
-func (c checker) check(ctx context.Context, tx *store.Tx, validated []validation) error {
+// check refuses, within the transaction tx of st that the apply stores with, an
+// object to validate other than those that the plugins validated, unless they
+// would be asked about it what they were about the one that st holds: the calls
+// that the plugins named since may change its traits alone.
+func (c checker) check(ctx context.Context, st *store.Store, tx *store.Tx, validated []validation) error {
 	vs, err := c.collect(ctx, tx)
 	if err != nil {
 		return err
 	}
-	if !slices.EqualFunc(vs, validated, validation.same) {
+	for _, v := range vs {
+		if slices.ContainsFunc(validated, v.same) {
+			continue
+		}
+		// st does not show the writes of tx.
+		cur, err := st.Get(ctx, v.target.Key())
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+		if err == nil {
+			was, ok, err := c.validationOf(cur)
+			if err != nil {
+				return err
+			}
+			if ok && v.same(was) {
+				continue
+			}
+		}
 		return errorf(jsonrpc.CodeConflict, ReasonValidationStale, "objects changed while their plugins validated them; apply again")
 	}
 	return nil

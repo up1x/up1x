@@ -66,7 +66,8 @@ var ErrWorkspaceNotLoaded = errors.New("the workspace is not loaded")
 const ConditionWorkspaceNotLoaded = "WorkspaceNotLoaded"
 
 // StatusDeletionRequested is the member of the status of an object that
-// names the Run that deletes it.
+// names the Run that deletes it, or for an object that is only forgotten, a Run
+// that deletes what refers to it.
 const StatusDeletionRequested = "deletionRequested"
 
 // HolderPrefix starts the holder of the lease a Run takes, which is
@@ -559,9 +560,11 @@ func (x *Executor) refresh(ctx context.Context, name string) error {
 
 // view is a Run with what judging it and checking its digest need.
 type view struct {
-	env     Env
-	rec     store.Record
-	res     *render.Result
+	env Env
+	rec store.Record
+	res *render.Result
+	// target is rec as Policy judges it.
+	target  policy.Target
 	digest  string
 	subject Subject
 	// changed explains why the digest of the Run cannot be computed again
@@ -609,6 +612,9 @@ func lookIn(ctx context.Context, tx *store.Tx, env Env, c Created) (view, error)
 		return v, nil
 	}
 	v.res = res
+	if v.target, err = policyTarget(ctx, tx, rec, res); err != nil {
+		return view{}, err
+	}
 	if v.subject, err = SubjectOf(rec, res, c.Spec.Action, c.Spec.Inputs, c.Spec.FromScope, env.Policies.Digest()); err != nil {
 		v.changed = err.Error()
 		return v, nil
@@ -744,7 +750,7 @@ func (x *Executor) judgeIn(ctx context.Context, tx *store.Tx, name string, plan 
 
 // evaluate judges the Run c, whose target v holds, by Policy.
 func (x *Executor) evaluate(c Created, v view) (policy.Decision, error) {
-	s, err := policy.SubjectOf(policy.Target{Object: v.rec.Object, Result: v.res, DeclaredBy: v.rec.Owners.Object}, c.Spec.Action, c.Spec.Implements)
+	s, err := policy.SubjectOf(v.target, c.Spec.Action, c.Spec.Implements)
 	if err != nil {
 		return policy.Decision{}, err
 	}

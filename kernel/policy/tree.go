@@ -3,6 +3,7 @@ package policy
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"github.com/up1x/up1x/kernel/object"
 	"github.com/up1x/up1x/kernel/overlay"
 	"github.com/up1x/up1x/kernel/render"
+	"github.com/up1x/up1x/kernel/store"
 	"github.com/up1x/up1x/kernel/value"
 )
 
@@ -22,10 +24,12 @@ type Target struct {
 	Object object.Object
 	// Result is its rendering.
 	Result *render.Result
-	// DeclaredBy is the field manager that declared it, and NamedByRoot
-	// reports a built-in object of a Package that the root files name.
-	DeclaredBy  string
-	NamedByRoot bool
+	// Owners are the field managers that own its parts, or for a child of a
+	// Composition those of the Composition at the top, which declares it.
+	Owners store.Owners
+	// StoredContribution reports a child that is stored with what writes through
+	// the API gave, which Result, of its parents as they are now, may not tell.
+	StoredContribution bool
 }
 
 // SubjectOf returns the subject of a Run of action on t. The action is the
@@ -50,8 +54,9 @@ func SubjectOf(t Target, action string, implements *kinds.RunImplements) (Subjec
 		Object:          obj,
 		RootLabels:      rootValues(res.Labels),
 		RootAnnotations: rootValues(res.Annotations),
-		NameFromRoot:    t.DeclaredBy == render.FieldManagerRootFiles || (strings.HasPrefix(t.DeclaredBy, "package/") && t.NamedByRoot),
-		APIContribution: len(res.APIContribution) > 0,
+		NameFromRoot:    t.Owners.Object == render.FieldManagerRootFiles || ofPackage(t.Owners.Object),
+		PackageSpec:     slices.ContainsFunc(slices.Collect(maps.Values(t.Owners.Spec)), ofPackage),
+		APIContribution: len(res.APIContribution) > 0 || t.StoredContribution,
 		Action:          action,
 		Implements:      implements,
 		Traits:          info.Traits,
@@ -63,9 +68,13 @@ func SubjectOf(t Target, action string, implements *kinds.RunImplements) (Subjec
 	return s, nil
 }
 
+// ofPackage reports whether the field manager m is that of the built-in objects
+// of a Package.
+func ofPackage(m string) bool { return strings.HasPrefix(m, "package/") }
+
 // ChildSubject returns the subject of a Run of action on the child c of a
-// Composition whose own subject is parent. A child takes what of its name
-// and labels counts for allow from its parent, which declares it.
+// Composition whose own subject is parent. A child takes what of its name,
+// labels and spec counts for allow from its parent, which declares it.
 func ChildSubject(parent Subject, c *render.Child, action string) (Subject, error) {
 	t := Target{Object: c.Object, Result: c.Result}
 	s, err := SubjectOf(t, action, nil)
@@ -75,7 +84,7 @@ func ChildSubject(parent Subject, c *render.Child, action string) (Subject, erro
 	if judged, ok := c.Judged[action]; ok {
 		s.Traits = judged
 	}
-	s.NameFromRoot = parent.NameFromRoot
+	s.NameFromRoot, s.PackageSpec = parent.NameFromRoot, parent.PackageSpec
 	s.RootLabels = parent.RootLabels
 	s.RootAnnotations = nil
 	s.APIContribution = s.APIContribution || parent.APIContribution

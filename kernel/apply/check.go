@@ -127,7 +127,7 @@ func (c *checking) collect(ctx context.Context, tx *store.Tx) error {
 	c.waiting(before)
 	if c.refusal != nil {
 		for _, key := range slices.SortedFunc(maps.Keys(c.declared), compareKeys) {
-			c.objects = append(c.objects, c.object(c.declared[key].Object, render.FieldManagerRootFiles))
+			c.objects = append(c.objects, c.object(c.declared[key].Object, store.Owners{Object: render.FieldManagerRootFiles}))
 		}
 		return nil
 	}
@@ -182,7 +182,7 @@ func (c *checking) stored(ctx context.Context, tx *store.Tx) error {
 			slices.ContainsFunc(c.res.Prune, func(p Prune) bool { return p.Target.Key() == key }) {
 			continue
 		}
-		o := c.object(rec.Object, rec.Owners.Object)
+		o := c.object(rec.Object, rec.Owners)
 		if key.APIVersion != kinds.APIVersion {
 			res, err := r.Render(ctx, rec)
 			if ctx.Err() != nil {
@@ -223,9 +223,9 @@ func (c *checking) drops() {
 	}
 }
 
-// object returns obj, declared by the field manager by, for the checks.
-func (c *checking) object(obj object.Object, by string) check.Object {
-	o := check.Object{Object: obj, DeclaredBy: by}
+// object returns obj, whose parts owners owns, for the checks.
+func (c *checking) object(obj object.Object, owners store.Owners) check.Object {
+	o := check.Object{Object: obj, Owners: owners}
 	if k, err := c.l.cat.ForObject(obj.APIVersion, obj.Kind); err == nil {
 		o.Kind = k
 	}

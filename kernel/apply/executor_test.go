@@ -21,8 +21,8 @@ import (
 )
 
 // startExecutor runs, until the test ends, an Executor of the Runs in s
-// for what current returns as installed, whose plugin pluginName is the test plugin and owns
-// the kinds kindNames with the actions actions. It writes the outcome of
+// for what current returns as installed, whose plugin pluginName, and steps when it
+// has one, is the test plugin and owns the kinds kindNames with the actions actions. It writes the outcome of
 // each Run of a lifecycle as the kernel does.
 func startExecutor(t *testing.T, s *store.Store, current func() *apply.Installed, pluginName string, kindNames, actions []string) *run.Executor {
 	t.Helper()
@@ -44,7 +44,7 @@ func runExecutor(t *testing.T, s *store.Store, current func() *apply.Installed, 
 		Launcher: plugin.NewLauncher(plugin.LauncherOptions{Wrapper: kerneltest.Self(), StateDir: t.TempDir()}),
 		Store:    s, Kernel: "0.1.0", Project: in.Project.Name,
 		Lookup: func(name string) (plugin.Spec, bool) {
-			return plugin.Spec{Name: name, Program: program, Roles: kinds.Roles{Kinds: kindNames, Actions: true}}, name == pluginName
+			return plugin.Spec{Name: name, Program: program, Roles: kinds.Roles{Kinds: kindNames, Actions: true}}, name == pluginName || name == "steps"
 		},
 		Handler: jsonrpc.HandlerFunc(func(ctx context.Context, method string, params jsontext.Value) (any, error) {
 			return iv.Handle(ctx, method, params)

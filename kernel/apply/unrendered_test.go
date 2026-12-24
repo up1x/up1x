@@ -253,7 +253,15 @@ func takenOut(t *testing.T, objs string) *wsEnv {
 }
 
 func TestAPackageWhoseBuiltInsNeedNoRunGoesInOneApply(t *testing.T) {
+	t.Run("in the kernel that installed it", func(t *testing.T) { goesInOneApply(t, false) })
+	t.Run("in one that started since", func(t *testing.T) { goesInOneApply(t, true) })
+}
+
+func goesInOneApply(t *testing.T, started bool) {
 	e := takenOut(t, waitsForNone+"---\napiVersion: svc.example.com/v1\nkind: Person\nmetadata: { name: alice }\nspec: {}\n")
+	if started {
+		e.ws.Current = nil
+	}
 	if got := e.check(nil); len(got) != 0 {
 		t.Errorf("check = %+v, want nothing", got)
 	}

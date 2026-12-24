@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/up1x/up1x/kernel/apply"
+	"github.com/up1x/up1x/kernel/internal/kerneltest"
 	"github.com/up1x/up1x/kernel/jcs"
 	"github.com/up1x/up1x/kernel/kinds"
 	"github.com/up1x/up1x/kernel/object"
@@ -20,13 +21,71 @@ import (
 // kind without a converge and without outputs, with the spec that step gives.
 func callingEnv(t *testing.T, step string) (e *lcEnv, crew func(size string) object.Object, migrate object.Object) {
 	t.Helper()
-	return callingEnvOf(t, step, "", "")
+	return callingEnvOf(t, step, "", "", "")
 }
 
+// hasDelete is the line of a Definition that gives its kind a delete.
+const hasDelete = "  lifecycle: { delete: down }\n"
+
 // callingEnvOf is callingEnv with the lines lifecycle in the Definition of the
-// Step, and unless box is empty with the Db box of the spec box.
-func callingEnvOf(t *testing.T, step, lifecycle, box string) (e *lcEnv, crew func(size string) object.Object, migrate object.Object) {
+// Step, and flowLifecycle in that of the Flow, and unless box is empty with the Db
+// box of the spec box.
+func callingEnvOf(t *testing.T, step, lifecycle, flowLifecycle, box string) (e *lcEnv, crew func(size string) object.Object, migrate object.Object) {
 	t.Helper()
+	return callingEnvOn(t, callingFiles(lifecycle, flowLifecycle), "svc.example.com/Step", step, box)
+}
+
+// callingEnvOn is callingEnvOf on files, in which the Step is of the kind stepKind.
+func callingEnvOn(t *testing.T, files map[string]string, stepKind, step, box string) (e *lcEnv, crew func(size string) object.Object, migrate object.Object) {
+	t.Helper()
+	e = newLifecycleEnvWith(t, files)
+	crew = func(size string) object.Object { return e.object("Crew", "shop", `{"size": `+size+`}`) }
+	migrate = kerneltest.Object(t, e.cat, stepKind, "migrate", step)
+	migrate.Metadata.UID = ""
+	e.converge(crew("1"))
+	if box != "" {
+		e.converge(e.object("Db", "box", box))
+	}
+	e.converge(migrate)
+	nameCall(t, e.store, migrate)
+	return e, crew, migrate
+}
+
+// nameCall has the Flow of the Crew shop call the action run of migrate, as when
+// its plugin named that.
+func nameCall(t *testing.T, s *store.Store, migrate object.Object) {
+	t.Helper()
+	if err := s.Tx(t.Context(), func(tx *store.Tx) error {
+		flow, err := tx.Get(t.Context(), object.Key{APIVersion: svcAPI, Kind: "Flow", Namespace: object.DefaultNamespace, Name: "shop-flow"})
+		if err != nil {
+			return err
+		}
+		r, _, err := render.ReadRendered(flow)
+		if err != nil {
+			return err
+		}
+		if r.CallsFor, err = jcs.Digest(flow.Effective); err != nil {
+			return err
+		}
+		r.Calls = []render.Call{{APIVersion: migrate.APIVersion, Kind: "Step", Name: "migrate", Action: "run"}}
+		data, err := jsonv2.Marshal(r)
+		if err != nil {
+			return err
+		}
+		v, err := value.Decode(data)
+		if err != nil {
+			return err
+		}
+		flow.Rendered = v.(map[string]any)
+		_, err = tx.Update(t.Context(), flow, nil)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// callingFiles are the files of callingEnvOf.
+func callingFiles(lifecycle, flowLifecycle string) map[string]string {
 	files := svcFiles()
 	plain := func(kind, plural, props, extra, when string) string {
 		return "apiVersion: up1x.dev/v1alpha1\nkind: Definition\nmetadata: { name: " + plural + ".svc.example.com }\nspec:\n" +
@@ -45,43 +104,9 @@ func callingEnvOf(t *testing.T, step, lifecycle, box string) (e *lcEnv, crew fun
 		"  composeStatus: { outputs: { host: \"${db.status.outputs.host}\" } }\n" +
 		"  actions:\n    - { name: go, calls: [{ id: flow, child: flow, action: run }] }\n"
 	files["pkgs/svc/defs/step.yaml"] = strings.Replace(files["pkgs/svc/defs/step.yaml"], "  owner: { plugin: svc }\n", "  owner: { plugin: svc }\n"+lifecycle, 1)
+	files["pkgs/svc/defs/flow.yaml"] = strings.Replace(files["pkgs/svc/defs/flow.yaml"], "  owner: { plugin: svc }\n", "  owner: { plugin: svc }\n"+flowLifecycle, 1)
 	files["pkgs/svc/defs/db.yaml"] = strings.Replace(files["pkgs/svc/defs/db.yaml"], "            size: { type: integer }\n", "            size: { type: integer }\n            page: { type: string }\n", 1)
-	e = newLifecycleEnvWith(t, files)
-	crew = func(size string) object.Object { return e.object("Crew", "shop", `{"size": `+size+`}`) }
-	migrate = e.object("Step", "migrate", step)
-	e.converge(crew("1"))
-	if box != "" {
-		e.converge(e.object("Db", "box", box))
-	}
-	e.converge(migrate)
-	flow, ok := e.child("Flow", "flow")
-	if !ok {
-		t.Fatal("the Crew has no Flow")
-	}
-	if err := e.store.Tx(t.Context(), func(tx *store.Tx) error {
-		r, _, err := render.ReadRendered(flow)
-		if err != nil {
-			return err
-		}
-		if r.CallsFor, err = jcs.Digest(flow.Effective); err != nil {
-			return err
-		}
-		r.Calls = []render.Call{{APIVersion: "svc.example.com/v1", Kind: "Step", Name: "migrate", Action: "run"}}
-		data, err := jsonv2.Marshal(r)
-		if err != nil {
-			return err
-		}
-		v, err := value.Decode(data)
-		if err != nil {
-			return err
-		}
-		flow.Rendered = v.(map[string]any)
-		_, err = tx.Update(t.Context(), flow, nil)
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
-	return e, crew, migrate
+	return files
 }
 
 func TestACompositionConvergesWithoutWaitingForWhatItsFlowCalls(t *testing.T) {
@@ -125,7 +150,7 @@ func TestADeleteWaitsForTheDeleteOfWhatCallsItsTarget(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			e, crew, migrate := callingEnvOf(t, tt.step, "  lifecycle: { delete: down }\n", tt.box)
+			e, crew, migrate := callingEnvOf(t, tt.step, hasDelete, "", tt.box)
 			e.converge(crew("2"))
 			step, _ := e.lookup(migrate)
 			targets := []object.Object{step.Object, crew("2")}
@@ -192,6 +217,11 @@ func TestAFlowMayCallWhatReadsTheCompositionThatItIsIn(t *testing.T) {
 	for _, name := range res.Runs {
 		if c := e.settled(name); c.Status.Phase != kinds.PhaseSucceeded {
 			t.Errorf("delete = %s %+v, want Succeeded", c.Status.Phase, c.Status.Error)
+		}
+	}
+	for _, obj := range []object.Object{crew("2"), step.Object} {
+		if _, ok := e.lookup(obj); ok {
+			t.Errorf("%s %s is still there", obj.Kind, obj.Metadata.Name)
 		}
 	}
 }

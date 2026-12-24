@@ -411,12 +411,20 @@ func TestCheckOfAPackageThatIsTakenOut(t *testing.T) {
 		}
 	})
 	t.Run("while only its own objects exist", func(t *testing.T) {
+		e := takenOut(t, "apiVersion: svc.example.com/v1\nkind: Db\nmetadata: { name: main }\nspec: {}\n")
+		// The kernel started since.
+		e.ws.Current = nil
+		got := e.check(nil)
+		if len(got) != 1 || got[0].Level != check.LevelWarning || got[0].Code != check.WaitsForDeletion || !strings.Contains(got[0].Message, "Db/main") {
+			t.Errorf("check = %+v, want a warning that names Db/main", got)
+		}
+	})
+	t.Run("while only its own objects exist, which go without a Run", func(t *testing.T) {
 		e := newOfficial(t, "")
 		e.apply(apply.WorkspaceRequest{SaveOnly: true})
 		e.write("up1x.yaml", without)
-		got := e.check(nil)
-		if len(got) != 1 || got[0].Level != check.LevelWarning || got[0].Code != check.WaitsForDeletion || !strings.Contains(got[0].Message, "Host/local") {
-			t.Errorf("check = %+v, want a warning that names Host/local", got)
+		if got := e.check(nil); len(got) != 0 {
+			t.Errorf("check = %+v, want nothing: the apply forgets Host/local", got)
 		}
 	})
 }

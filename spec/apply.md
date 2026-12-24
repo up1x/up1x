@@ -77,9 +77,12 @@ writes `status`.
 
 An apply renders each object it stores, with the Overlays that the store
 holds, and then renders again the objects that depend on those whose
-digest, outputs, actions or contribution through the API changed. The
+digest, outputs, actions or contribution through the API changed. One that
+the apply sends is among these when it depends on an object that is rendered
+again, and its change is then that of both renderings. The
 objects of kernel kinds are stored first, then the objects from Packages
-in the order of their dependencies; a cycle among them is refused. An
+in the order of their dependencies; a cycle among them, or with objects that
+are rendered again, is refused. An
 object that reads outputs not written yet is stored with `Ready=False`
 and the reason `RefsNotReady`, and with how writes through the API shaped
 it, so that the objects that refer to it see that.
@@ -102,7 +105,8 @@ refuses it.
 
 An object that waits for its deletion (`status.deletionRequested`) and is
 declared again no longer waits: the Run that deletes it becomes Stale with
-the reason `Redeclared` while it has not been invoked. Once that Run is
+the reason `Redeclared` while it has not been invoked, unless it deletes
+another object, after which this one was to be forgotten. Once that Run is
 Running, or its outcome is unknown, the object keeps its name until the
 Run ends, and declaring it again is refused.
 
@@ -124,10 +128,10 @@ installed and does not start. A plugin that answers that it does not
 know `object/validate` (`-32601`) finds no problem. A dry run asks the
 plugins too.
 
-When the objects to validate, their effective specs, labels, annotations
-or what they refer to differ by the time the apply stores them, because another write came
-in between, the apply is refused with `ValidationStale`; applying again
-validates them anew.
+When an object to validate, its effective spec, labels, annotations or what
+it refers to is not as a plugin validated it, nor as it was before the apply,
+by the time the apply stores it, because another write came in between, the
+apply is refused with `ValidationStale`; applying again validates it anew.
 
 The answer for an object of a kind with an orchestrating action also names
 its calls, which the apply keeps with the object
@@ -334,8 +338,15 @@ the others converge all the same.
 
 A delete of objects makes, for each, a Run of its `lifecycle.delete`, and
 records `status.deletionRequested: <run>` on the object. Objects whose
-kind has no delete, observed objects and data are forgotten at once, with
-the warning "no effect in the tool". An object that waits for the outputs
+kind has no delete, observed objects and data are only forgotten, with
+the warning "no effect in the tool": at once, unless an object of the same
+delete refers to one or calls it. Then it keeps its record until the Runs that
+delete those have succeeded, and is forgotten with the outcome of the last of
+them. Until then `status.deletionRequested` names one of these Runs, and it has
+another warning that says so. When one of them does not succeed, what refers to
+the object stays, so it stays too, without the mark, and so does one whose kind got
+a delete meanwhile: another delete of it makes its Run. Declaring it again takes the
+mark away as well, and leaves those Runs as they are. An object that waits for the outputs
 of others (`RefsNotReady`) or does not render (`RenderFailed`), or a child of
 a Composition that does, cannot get such a Run. It is forgotten too, with the
 warning "never run, no effect in the tool", when no Run on it was ever
@@ -346,7 +357,9 @@ the delete fails with `ObjectInUse`.
 When objects of one delete refer to each other, the Run that deletes an
 object referred to waits, with `WaitingForRefs`, until the Runs that
 delete its referrers have ended and they are gone; one that ends without
-deleting fails it with `RefsFailed`.
+deleting fails it with `RefsFailed`. It waits for those that call it too, but not
+for one that the object itself needs, by what it refers to or calls. The same goes
+for an object that is only forgotten.
 
 When the Run starts, the kernel checks that the mark still names it, or
 the Run becomes `Stale` (`Redeclared`), and sets
@@ -370,8 +383,13 @@ A Run of a delete that carries `causedBy.apply` is a prune. An apply with
 in `held` with its condition:
 
 - `PruneRejected`: held until an apply with `retryPrune`, or a delete.
-- `PruneDenied`: judged again by Policy, without a Run; held, with the
-  Policy, while a Policy still denies it, proposed once none does.
+- `PruneDenied`: judged again by Policy, without a Run but as its Run would be,
+  a Composition with all of its children; held, with the Policy, while a Policy
+  still denies it, proposed once none does.
+
+An object that a held one refers to or calls, itself or through others, is held
+with it, listed with the same condition and Policy, and proposed again with it.
+Any other prune of the same apply goes on.
 
 A Package that cannot be removed because of built-in objects that only
 it declares gets them deleted first, by its kinds as the store has them
@@ -382,6 +400,13 @@ made and the apply still fails with `PackageInUse`, its
 Package. A dry run succeeds instead, with those deletes as its only changes
 and a warning that the rest waits for them. The same goes for a kind that a
 new version of a Package drops.
+
+A kernel that started after the files changed has nothing installed. It then
+loads what the latest apply installed, for the deletes and their Runs, from the
+Project and the Policies in the store, the cache of Packages from git and the
+folders of local ones. When those no longer give the lock that apply recorded,
+the apply makes no Run, and the message of `PackageInUse` says so: put the
+Package back in the files as it was, apply, and take it out again.
 
 ## Compositions
 
@@ -403,8 +428,9 @@ their traits are the heaviest of those of the children (see
 - **Order.** The converge of a parent makes one child Run per child that
   has a converge, in the order of its graph: a child after those whose
   outputs it reads, and after those that it or a child of its own refers
-  to, themselves or by a child of theirs. Children that refer to each
-  other in a cycle are ordered by the outputs they read alone. Each child
+  to, themselves or by a child of theirs. Children that depend on each
+  other in a cycle do not render, though a Composition that has them can be
+  deleted. Each child
   is rendered again, with the outputs that the children before it wrote,
   just before its child Run is made. A child that has no converge, such as
   data, gets no Run: in its place in that order the kernel writes its

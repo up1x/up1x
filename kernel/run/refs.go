@@ -35,15 +35,13 @@ const (
 // kind has no converge, or which is observed, until it has outputs. A path
 // that ended without converging breaks the wait.
 //
-// A delete waits for the objects that refer to its target and that are
-// deleted too, until they are gone, and for those that call it, unless it needs
-// them itself. One that is still there, with no delete under way, breaks the wait.
+// A delete waits as CheckReferrers says.
 func CheckRefs(ctx context.Context, tx *store.Tx, target store.Record, lifecycle string, cat *catalog.Catalog) (Refs, string, error) {
 	switch lifecycle {
 	case LifecycleConverge:
 		return checkUpstream(ctx, tx, target, cat)
 	case LifecycleDelete:
-		return checkReferrers(ctx, tx, target)
+		return CheckReferrers(ctx, tx, target, "")
 	default:
 		return RefsDone, "", nil
 	}
@@ -99,17 +97,26 @@ func checkUpstream(ctx context.Context, tx *store.Tx, target store.Record, cat *
 	return out, "", nil
 }
 
-func checkReferrers(ctx context.Context, tx *store.Tx, target store.Record) (Refs, string, error) {
+// CheckReferrers returns how the objects that refer to target, which is to be
+// deleted, stand: it waits for those that are deleted too, until they are gone,
+// and for those that call it, unless it needs them itself. One that is still
+// there, with no delete under way, breaks the wait.
+//
+// It also returns why, when that is so, and while target waits the name of a Run
+// that it waits for. ended, when it is not empty, is a Run whose outcome is being
+// written: it deletes nothing any more, and is named only when target waits for
+// nothing but objects that themselves are to be forgotten after it.
+func CheckReferrers(ctx context.Context, tx *store.Tx, target store.Record, ended string) (Refs, string, error) {
 	deps, err := tx.Dependents(ctx, target.Object.Key())
 	if err != nil {
 		return 0, "", err
 	}
-	out := RefsDone
+	out, by := RefsDone, ""
 	for _, d := range deps {
 		if !slices.Contains(d.DependsOn, target.Object.Key()) {
 			// It only calls the target, which waits for it too when it is one of
 			// those that the target needs itself.
-			both, err := needs(ctx, tx, target, d.Object.Key())
+			both, err := Needs(ctx, tx, target, d.Object.Key())
 			if err != nil {
 				return 0, "", err
 			}
@@ -117,22 +124,47 @@ func checkReferrers(ctx context.Context, tx *store.Tx, target store.Record) (Ref
 				continue
 			}
 		}
-		runs, err := ForTarget(ctx, tx, d.Object.Metadata.UID, LifecycleDelete)
+		name, err := deletionOf(ctx, tx, d, ended)
 		if err != nil {
 			return 0, "", err
 		}
-		if anyOpen(runs) {
-			out = RefsWait
-			continue
+		if name == "" {
+			return RefsBroken, fmt.Sprintf("%s %s still refers to it", d.Object.Kind, d.Object.Metadata.Name), nil
 		}
-		return RefsBroken, fmt.Sprintf("%s %s still refers to it", d.Object.Kind, d.Object.Metadata.Name), nil
+		if out = RefsWait; by == "" || by == ended {
+			by = name
+		}
 	}
-	return out, "", nil
+	return out, by, nil
 }
 
-// needs reports whether rec depends on or calls the object of key, directly or
+// deletionOf returns the name of the Run under way that deletes rec, or after
+// which rec is forgotten, or "" when there is none. ended is as CheckReferrers
+// has it.
+func deletionOf(ctx context.Context, tx *store.Tx, rec store.Record, ended string) (string, error) {
+	runs, err := ForTarget(ctx, tx, rec.Object.Metadata.UID, LifecycleDelete)
+	if err != nil {
+		return "", err
+	}
+	for _, c := range runs {
+		if name := c.Record.Object.Metadata.Name; name != ended && anyOpen([]Created{c}) {
+			return name, nil
+		}
+	}
+	marked, _ := rec.Object.Status[StatusDeletionRequested].(string)
+	if marked == "" || marked == ended {
+		return marked, nil
+	}
+	c, err := Get(ctx, tx, marked)
+	if errors.Is(err, store.ErrNotFound) || err == nil && !anyOpen([]Created{c}) {
+		return "", nil
+	}
+	return marked, err
+}
+
+// Needs reports whether rec depends on or calls the object of key, directly or
 // through others.
-func needs(ctx context.Context, tx *store.Tx, rec store.Record, key object.Key) (bool, error) {
+func Needs(ctx context.Context, tx *store.Tx, rec store.Record, key object.Key) (bool, error) {
 	seen := map[object.Key]bool{}
 	queue := slices.Concat(rec.DependsOn, rec.Calls)
 	for len(queue) > 0 {

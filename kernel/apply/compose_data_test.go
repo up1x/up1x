@@ -158,23 +158,22 @@ func TestAnAgentMayDeclareAChildThatIsDataBesideWhatRefersToIt(t *testing.T) {
 	}
 }
 
-// ringFiles are pairFiles with a Composition Crew of a Db, db, that waits as the
-// Crew says, and of two Persons that refer to each other, one of them also to the
-// Db ext.
-func ringFiles() map[string]string {
+// peerFiles are pairFiles with a Composition Crew of a Db, db, that waits as the
+// Crew says, and of two Persons, of which a refers to b, and b to the Db ext.
+func peerFiles() map[string]string {
 	files := pairFiles(byName)
 	files["pkgs/svc/defs/person.yaml"] = strings.Replace(files["pkgs/svc/defs/person.yaml"], "properties: {",
 		"properties: { peer: { type: string, x-up1x-ref: { kind: svc.example.com/Person } }, z: { type: string, x-up1x-ref: { kind: svc.example.com/Db } },", 1)
 	files["pkgs/svc/defs/crew.yaml"] = composedKind("Crew", "crews", "netTest: { type: object, additionalProperties: true }",
 		"    - { id: a, template: { apiVersion: svc.example.com/v1, kind: Person, spec: { peer: \"person/${self.metadata.name}-b\" } } }\n"+
-			"    - { id: b, template: { apiVersion: svc.example.com/v1, kind: Person, spec: { peer: \"person/${self.metadata.name}-a\", z: db/ext } } }\n"+
+			"    - { id: b, template: { apiVersion: svc.example.com/v1, kind: Person, spec: { z: db/ext } } }\n"+
 			"    - { id: db, template: "+waits+" }\n")
 	return files
 }
 
-func TestDataThatRefersToEachOtherAndToAWriteThroughTheAPISettles(t *testing.T) {
+func TestDataThatRefersToOtherDataAndToAWriteThroughTheAPISettles(t *testing.T) {
 	t.Parallel()
-	e := newLifecycleEnvWith(t, ringFiles())
+	e := newLifecycleEnvWith(t, peerFiles())
 	res, err := e.try(apply.Request{
 		FieldManager: "api/agent", Principal: agent, Surface: principal.MCP,
 		Objects: []object.Object{e.object("Db", "ext", `{}`)},
@@ -389,7 +388,7 @@ func TestDataThatAnotherChildCannotTakeLeavesTheParentUnrendered(t *testing.T) {
 
 func TestDataSeesTheOtherDataThatTheSameConvergeStores(t *testing.T) {
 	t.Parallel()
-	files := ringFiles()
+	files := peerFiles()
 	files["pkgs/svc/defs/card.yaml"] = composedKind("Card", "cards", "email: { type: string }",
 		"    - { id: holder, template: { apiVersion: svc.example.com/v1, kind: Person, spec: { email: \"${self.metadata.uid}\" } } }\n")
 	files["pkgs/svc/defs/crew.yaml"] = composedKind("Crew", "crews", "size: { type: integer }",

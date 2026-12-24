@@ -23,10 +23,6 @@ import (
 	"github.com/up1x/up1x/kernel/value"
 )
 
-// statusDeletionRequested is the member of the status of an object that
-// names the Run that deletes it.
-const statusDeletionRequested = "deletionRequested"
-
 // Applier applies objects to a store.
 type Applier struct {
 	Store   *store.Store
@@ -196,7 +192,7 @@ func (a *Applier) applyValid(ctx context.Context, req Request) (*Result, error) 
 	}
 	// A dry run too renders again with the calls the plugins named, which
 	// the apply then checks.
-	return a.applyOnce(ctx, req, func(tx *store.Tx) error { return c.check(ctx, tx, validated) })
+	return a.applyOnce(ctx, req, func(tx *store.Tx) error { return c.check(ctx, a.Store, tx, validated) })
 }
 
 // applyOnce applies req in one transaction, which check, when set, may
@@ -321,12 +317,8 @@ func (a *Applier) apply(ctx context.Context, tx *store.Tx, req Request) (*Result
 		}
 	}
 
-	if !req.alone {
-		again, err := a.rerender(ctx, tx, r, rs, seen, changed, renderAll, false, req.invalid, now)
-		if err != nil {
-			return nil, err
-		}
-		res.Changes = append(res.Changes, again...)
+	if err := a.rerenderOthers(ctx, tx, r, rs, req, items, seen, changed, renderAll, res, now); err != nil {
+		return nil, err
 	}
 	if req.invalid.err() != nil {
 		return res, nil
@@ -338,6 +330,34 @@ func (a *Applier) apply(ctx context.Context, tx *store.Tx, req Request) (*Result
 		return nil, err
 	}
 	return res, rs.seen(ctx, tx, res)
+}
+
+// rerenderOthers is rerender after the objects of req, items, rendered, and adds
+// the changes to res, whose changes are those of items. One of an item, which
+// rendered again too, is then that of both of its renderings.
+func (a *Applier) rerenderOthers(ctx context.Context, tx *store.Tx, r *Renderer, rs *rights, req Request, items []item, sent, changed map[object.Key]bool, all bool, res *Result, now time.Time) error {
+	if req.alone {
+		return nil
+	}
+	again, err := a.rerender(ctx, tx, r, rs, sent, changed, all, false, req.invalid, now)
+	if err != nil {
+		return err
+	}
+	for _, ch := range again {
+		i := slices.IndexFunc(res.Changes[:len(items)], func(c Change) bool { return c.Target == ch.Target })
+		if i < 0 {
+			res.Changes = append(res.Changes, ch)
+			continue
+		}
+		rec, err := tx.Get(ctx, ch.Target.Key())
+		if err != nil {
+			return err
+		}
+		if res.Changes[i], _, err = changeOf(items[i].cur, rec); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // convergeChanges makes the Runs of the converge that the changes of res
@@ -524,7 +544,7 @@ func (a *Applier) prepare(ctx context.Context, tx *store.Tx, obj object.Object, 
 // outcome is not known, keeps its name until the Run ends: declaring it
 // again is a conflict.
 func redeclare(ctx context.Context, tx *store.Tx, rec *store.Record, now time.Time) error {
-	name, _ := rec.Object.Status[statusDeletionRequested].(string)
+	name, _ := rec.Object.Status[run.StatusDeletionRequested].(string)
 	inProgress := func() error {
 		e := errorf(jsonrpc.CodeConflict, ReasonDeletionInProgress, "%s is being deleted by Run %s; declare it again after the Run ends", describe(rec.Object), name)
 		e.Details = DeletionDetails{Target: refOf(rec.Object), Run: name}
@@ -541,6 +561,8 @@ func redeclare(ctx context.Context, tx *store.Tx, rec *store.Record, now time.Ti
 	case errors.Is(err, store.ErrNotFound):
 	case err != nil:
 		return err
+	case c.Spec.Target.UID != rec.Object.Metadata.UID:
+		// It was to be forgotten after that Run, which deletes another object.
 	case !c.Status.Phase.Final():
 		if err := c.Advance(run.Redeclared, run.LifecycleDelete, "the object is declared again", now); err != nil {
 			if _, ok := errors.AsType[*run.TransitionError](err); ok {
@@ -553,7 +575,7 @@ func redeclare(ctx context.Context, tx *store.Tx, rec *store.Record, now time.Ti
 		}
 	}
 	status := value.Clone(rec.Object.Status).(map[string]any)
-	delete(status, statusDeletionRequested)
+	delete(status, run.StatusDeletionRequested)
 	if len(status) == 0 {
 		status = nil
 	}
@@ -678,32 +700,25 @@ func (a *Applier) order(ctx context.Context, r *Renderer, items []item, all []in
 // rerender renders again the objects that depend on those whose keys
 // changed, directly or through others, and with all every object from a
 // Package, in the order of their dependencies. The objects of the request,
-// whose keys sent holds, are left out: they rendered already; so are those
-// that bad takes. One that no longer renders is an error, which refuses an
-// apply that would break it; with keep, and when it did not render before
-// either, it only notes that (see Renderer.fail) and the others go on. It
-// refuses, by rs, one that comes to read an object that the principal may not
-// get, or outside an apply grants, by rs, the Secrets that each comes to use.
+// whose keys sent holds, rendered already: they are left out, unless they
+// depend on one that renders again; so are those that bad takes. One that no
+// longer renders is an error, which refuses an apply that would break it; with
+// keep, and when it did not render before either, it only notes that (see
+// Renderer.fail) and the others go on. It refuses, by rs, one that comes to
+// read an object that the principal may not get, or outside an apply grants, by
+// rs, the Secrets that each comes to use.
 func (a *Applier) rerender(ctx context.Context, tx *store.Tx, r *Renderer, rs *rights, sent, changed map[object.Key]bool, all, keep bool, bad *invalidObjects, now time.Time) ([]Change, error) {
 	affected, err := dependents(ctx, tx, sent, changed, all)
 	if err != nil {
 		return nil, err
 	}
-	keys := slices.SortedFunc(maps.Keys(affected), compareKeys)
-	refs := make([]render.ObjectRef, len(keys))
-	deps := make([][]render.ObjectRef, len(keys))
-	calls := make([][]render.ObjectRef, len(keys))
-	for i, k := range keys {
-		rec := affected[k]
-		refs[i], deps[i], calls[i] = refOf(rec.Object), refsOf(rec.DependsOn), refsOf(rec.Calls)
-	}
-	o, err := orderCalls(refs, deps, calls)
+	keys, err := renderOrder(affected, keep)
 	if err != nil {
 		return nil, invalid("%v", err)
 	}
 	var changes []Change
-	for _, i := range o {
-		cur, err := tx.Get(ctx, keys[i])
+	for _, key := range keys {
+		cur, err := tx.Get(ctx, key)
 		if err != nil {
 			return nil, err
 		}
@@ -741,6 +756,32 @@ func (a *Applier) rerender(ctx context.Context, tx *store.Tx, r *Renderer, rs *r
 	return changes, nil
 }
 
+// renderOrder returns the keys of recs in the order of their dependencies. With
+// keep, for which there is no apply to refuse, those in a cycle are no error:
+// all are then in the order of their keys.
+func renderOrder(recs map[object.Key]store.Record, keep bool) ([]object.Key, error) {
+	keys := slices.SortedFunc(maps.Keys(recs), compareKeys)
+	refs := make([]render.ObjectRef, len(keys))
+	deps := make([][]render.ObjectRef, len(keys))
+	calls := make([][]render.ObjectRef, len(keys))
+	for i, k := range keys {
+		rec := recs[k]
+		refs[i], deps[i], calls[i] = refOf(rec.Object), refsOf(rec.DependsOn), refsOf(rec.Calls)
+	}
+	o, err := orderCalls(refs, deps, calls)
+	if _, cycle := errors.AsType[*render.CycleError](err); cycle && keep {
+		return keys, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	out := make([]object.Key, len(o))
+	for i, j := range o {
+		out[i] = keys[j]
+	}
+	return out, nil
+}
+
 // orderCalls is render.Order that also puts objs[i] after the objects calls[i]
 // that it only calls, unless that makes a cycle: those may refer to it.
 //
@@ -760,15 +801,16 @@ func orderCalls(objs []render.ObjectRef, deps, calls [][]render.ObjectRef) ([]in
 
 // dependents returns the records of the objects that depend on those whose
 // keys changed holds, directly or through others, and with all every object
-// from a Package, leaving out those whose keys sent holds. With all it
-// leaves out the children of Compositions too: each parent renders its own,
-// and a child that its kind no longer has renders no more.
+// from a Package, leaving out those whose keys sent holds and that depend on
+// none of the others. With all it leaves out the children of Compositions too:
+// each parent renders its own, and a child that its kind no longer has renders
+// no more.
 func dependents(ctx context.Context, tx *store.Tx, sent, changed map[object.Key]bool, all bool) (map[object.Key]store.Record, error) {
 	affected := map[object.Key]store.Record{}
 	var queue []object.Key
-	visit := func(rec store.Record) {
+	visit := func(rec store.Record, sent bool) {
 		k := rec.Object.Key()
-		if _, ok := affected[k]; ok || sent[k] || all && render.IsChild(rec) {
+		if _, ok := affected[k]; ok || sent || all && render.IsChild(rec) {
 			return
 		}
 		affected[k] = rec
@@ -783,7 +825,7 @@ func dependents(ctx context.Context, tx *store.Tx, sent, changed map[object.Key]
 			}
 			for _, rec := range page.Items {
 				if rec.Object.APIVersion != kinds.APIVersion {
-					visit(rec)
+					visit(rec, sent[rec.Object.Key()])
 				}
 			}
 			if page.Continue == "" {
@@ -800,8 +842,10 @@ func dependents(ctx context.Context, tx *store.Tx, sent, changed map[object.Key]
 		if err != nil {
 			return nil, err
 		}
+		// What is sent rendered after what else is sent, but before the rest.
+		_, again := affected[k]
 		for _, d := range deps {
-			visit(d)
+			visit(d, sent[d.Object.Key()] && !again)
 		}
 	}
 	return affected, nil

@@ -40,6 +40,8 @@ const (
 // not render after an apply.
 const (
 	warnNoEffect = "no effect in the tool: the object is only forgotten"
+	// warnLater is besides it on one that something refers to until then.
+	warnLater = "forgotten once what refers to it is deleted"
 	// warnNeverRun is that on one that does not render, but was never run.
 	warnNeverRun = "never run, " + warnNoEffect
 	warnFailed   = "it still does not render, so it stays as it was and gets no Run"
@@ -177,8 +179,9 @@ type DeleteRequest struct {
 // Delete deletes the objects of req: through a Run of the delete of their
 // kind, referrers first, or by forgetting them when their kind has none,
 // they are observed, they are data, or they do not render and no Run was
-// ever invoked on them. An object that an object left out
-// of req refers to is not deleted: that is a conflict.
+// ever invoked on them. One without a delete that others of req refer to or
+// call is forgotten once the Runs that delete them succeeded. An object that an
+// object left out of req refers to is not deleted: that is a conflict.
 func (a *Applier) Delete(ctx context.Context, req DeleteRequest) (*Result, error) {
 	var res *Result
 	err := a.Store.Tx(ctx, func(tx *store.Tx) error {
@@ -246,10 +249,8 @@ func (a *Applier) delete(ctx context.Context, tx *store.Tx, recs []store.Record,
 			if set[d.Object.Key()] {
 				// The referrer goes first: the order puts what one depends
 				// on before it, so the referred object depends on it here.
-				if slices.Contains(d.DependsOn, rec.Object.Key()) {
-					deps[i] = append(deps[i], refOf(d.Object))
-				} else {
-					calls[i] = append(calls[i], refOf(d.Object))
+				if err := goesFirst(ctx, tx, rec, d, &deps[i], &calls[i]); err != nil {
+					return nil, err
 				}
 				continue
 			}
@@ -305,9 +306,16 @@ func (a *Applier) deleteOne(ctx context.Context, tx *store.Tx, r *Renderer, rec 
 	}
 	rec = cur
 	k, lc := lifecycleOf(a.Catalog, rec)
-	forget := lc == nil || lc.Delete == "" || rec.Object.Metadata.Ownership == object.Observed || (k != nil && k.Spec != nil && k.Spec.Owner.Data)
-	if forget {
+	if a.onlyForgotten(rec) {
 		ch.Warnings = append(ch.Warnings, warnNoEffect)
+		state, by, err := run.CheckReferrers(ctx, tx, rec, "")
+		if err != nil {
+			return Change{}, "", err
+		}
+		if state == run.RefsWait {
+			ch.Warnings = append(ch.Warnings, warnLater)
+			return ch, "", markForgotten(ctx, tx, rec, by)
+		}
 		return ch, "", forgetObject(ctx, tx, rec)
 	}
 	if name, _ := rec.Object.Status[run.StatusDeletionRequested].(string); name != "" {
@@ -315,12 +323,14 @@ func (a *Applier) deleteOne(ctx context.Context, tx *store.Tx, r *Renderer, rec 
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
 			return Change{}, "", err
 		}
-		if err == nil && !open.Status.Phase.Final() {
+		// One of another object is what rec was to be forgotten after, before its
+		// kind had a delete.
+		if err == nil && !open.Status.Phase.Final() && open.Spec.Target.UID == rec.Object.Metadata.UID {
 			ch.Prune = a.runRef(open, c.dryRun)
 			return ch, "", nil
 		}
 	}
-	res, err := r.Render(ctx, rec)
+	res, err := r.withCycles().Render(ctx, rec)
 	if err == nil && k.Composition() != nil {
 		// One that does not render is not deleted, though what is stored of its
 		// children, which its delete takes, may render.
@@ -451,7 +461,8 @@ type Settler struct {
 // Settle writes the outcome of the Run c into its target within tx. A
 // converge that succeeded records the generation it converged; one that
 // failed sets Ready=False. A delete that succeeded removes the object;
-// otherwise the object keeps its name, with a condition that says why. An
+// otherwise the object keeps its name, with a condition that says why. The
+// objects to forget after it are then forgotten, or stay with it. An
 // adopt that succeeded sets status.ownership to adopted. After a converge
 // and an adopt, the objects that refer to the target render again with its
 // final outputs, and get their converge when due: Settle returns those Runs.
@@ -467,7 +478,7 @@ func (s *Settler) Settle(ctx context.Context, tx *store.Tx, c run.Created) ([]st
 	key := object.Key{APIVersion: t.APIVersion, Kind: t.Kind, Namespace: object.DefaultNamespace, Name: t.Name}
 	rec, err := tx.Get(ctx, key)
 	if errors.Is(err, store.ErrNotFound) || (err == nil && rec.Object.Metadata.UID != t.UID) {
-		return nil, nil
+		return nil, a.forgetAfter(ctx, tx, c)
 	}
 	if err != nil {
 		return nil, err
@@ -486,6 +497,9 @@ func (s *Settler) Settle(ctx context.Context, tx *store.Tx, c run.Created) ([]st
 			if err := forgetChildren(ctx, tx, rec); err != nil {
 				return nil, err
 			}
+			if err := a.forgetAfter(ctx, tx, c); err != nil {
+				return nil, err
+			}
 			if render.IsChild(rec) {
 				_, err := a.renderParents(ctx, tx, rec, why, false, now)
 				return nil, err
@@ -496,7 +510,7 @@ func (s *Settler) Settle(ctx context.Context, tx *store.Tx, c run.Created) ([]st
 		if _, err = tx.Update(ctx, rec, nil); err != nil {
 			return nil, fmt.Errorf("settle %s: %w", describe(rec.Object), err)
 		}
-		return nil, nil
+		return nil, a.forgetAfter(ctx, tx, c)
 	case run.LifecycleAdopt:
 		if c.Status.Phase != kinds.PhaseSucceeded {
 			return nil, nil

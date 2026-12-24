@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/up1x/up1x/kernel/apply"
+	"github.com/up1x/up1x/kernel/internal/kerneltest"
 	"github.com/up1x/up1x/kernel/kinds"
 	"github.com/up1x/up1x/kernel/object"
 	"github.com/up1x/up1x/kernel/principal"
@@ -590,5 +591,161 @@ func TestAnInnerCompositionThatDoesNotRenderWithItsUIDFailsItsParent(t *testing.
 	c := e.settled(e.apply(e.object("Nest", "shop", `{"host": "a"}`)).Runs[0])
 	if c.Status.Phase != kinds.PhaseFailed || c.Status.Error.Reason != run.ReasonCallFailed || !strings.Contains(c.Status.Error.Message, "maxLength") {
 		t.Errorf("converge = %s %+v, want Failed %s with what is wrong", c.Status.Phase, c.Status.Error, run.ReasonCallFailed)
+	}
+}
+
+// cycleFiles are pairFiles with a Composition Crew whose children compose gives,
+// a Composition Box of a Person, app, whose peer the Box says, and a Person that
+// may refer to another one.
+func cycleFiles(compose string) map[string]string {
+	files := pairFiles(byName)
+	files["pkgs/svc/defs/person.yaml"] = strings.Replace(files["pkgs/svc/defs/person.yaml"], "properties: {",
+		"properties: { peer: { type: string, x-up1x-ref: { kind: svc.example.com/Person } },", 1)
+	files["pkgs/svc/defs/box.yaml"] = composedKind("Box", "boxes", "peer: { type: string }",
+		"    - { id: app, template: { apiVersion: svc.example.com/v1, kind: Person, spec: { peer: \"${self.spec.peer}\" } } }\n"+
+			"    - { id: web, template: { apiVersion: svc.example.com/v1, kind: Person, spec: {} } }\n")
+	files["pkgs/svc/defs/crew.yaml"] = composedKind("Crew", "crews", "size: { type: integer }", compose)
+	return files
+}
+
+// person is a child id that is a Person with peer as its peer.
+func person(id, peer string) string {
+	return "    - { id: " + id + ", template: { apiVersion: svc.example.com/v1, kind: Person, spec: { peer: \"" + peer + "\" } } }\n"
+}
+
+func TestChildrenThatReferToEachOtherInACycleAreRefused(t *testing.T) {
+	t.Parallel()
+	box := func(peer string) string {
+		return "    - { id: box, template: { apiVersion: svc.example.com/v1, kind: Box, spec: { peer: \"" + peer + "\" } } }\n"
+	}
+	for name, tt := range map[string]struct {
+		compose string
+		names   []string
+	}{
+		"by their names":                      {person("a", "person/${self.metadata.name}-b") + person("b", "person/${self.metadata.name}-a"), []string{"Person/shop-a", "Person/shop-b"}},
+		"one by the outputs that it reads":    {person("a", "person/${self.metadata.name}-b") + person("b", "person/x\" , email: \"${a.metadata.name}"), []string{"Person/shop-a", "Person/shop-b"}},
+		"by way of the children of a Box":     {person("a", "person/${self.metadata.name}-box-web") + box("person/${self.metadata.name}-a"), []string{"Person/shop-a", "Box/shop-box"}},
+		"by one that a Box and another reach": {person("a", "person/${self.metadata.name}-b") + person("b", "person/${self.metadata.name}-box-app") + box("person/${self.metadata.name}-a"), []string{"Person/shop-a", "Person/shop-b", "Box/shop-box"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := newLifecycleEnvWith(t, cycleFiles(tt.compose))
+			crew := e.object("Crew", "shop", `{"size": 1}`)
+			for _, dry := range []bool{true, false} {
+				_, err := e.try(apply.Request{Objects: []object.Object{crew, e.object("Person", "alone", `{}`)}, DryRun: dry})
+				ae := refused(t, err, apply.ReasonInvalidSpec)
+				if !strings.Contains(ae.Message, "Crew/shop") || !strings.Contains(ae.Message, "in a cycle") || slices.ContainsFunc(tt.names, func(n string) bool { return !strings.Contains(ae.Message, n) }) {
+					t.Errorf("message = %q, want it to name %v", ae.Message, tt.names)
+				}
+			}
+			for _, obj := range []object.Object{crew, e.object("Person", "alone", `{}`)} {
+				if _, ok := e.lookup(obj); ok {
+					t.Errorf("%s was stored", obj.Metadata.Name)
+				}
+			}
+		})
+	}
+}
+
+// outputCycle are the children of a Crew of the Persons a and b that refer to each
+// other once the Db db has written its output.
+var outputCycle = person("a", "person/${self.metadata.name}-b") + person("b", "${db.status.outputs.peer}") +
+	"    - { id: db, template: { apiVersion: svc.example.com/v1, kind: Db, spec: { size: \"${self.spec.size}\", test: { do: status, status: { outputs: { peer: person/shop-a } } } } } }\n"
+
+func TestChildrenThatAnOutputPutsInACycleLeaveTheirParentUnrendered(t *testing.T) {
+	t.Parallel()
+	e := newLifecycleEnvWith(t, cycleFiles(outputCycle))
+	crew := e.object("Crew", "shop", `{"size": 1}`)
+	if c := e.settled(e.apply(crew).Runs[0]); c.Status.Phase != kinds.PhaseFailed {
+		t.Errorf("converge = %s %+v, want Failed", c.Status.Phase, c.Status.Error)
+	}
+	e.failsToRender(crew, "in a cycle")
+	db, ok := e.child("Db", "db")
+	if !ok {
+		t.Fatal("the Db, whose converge succeeded, is not stored")
+	}
+	e.goneByDelete(crew)
+	e.gone(db.Object)
+	if n := len(e.runsOf(db.Object.Metadata.UID, run.LifecycleDelete)); n != 1 {
+		t.Errorf("%d Runs deleted the Db, want 1", n)
+	}
+}
+
+func TestACompositionWhoseChildrenAnOutputPutsInACycleIsPruned(t *testing.T) {
+	files := cycleFiles(outputCycle)
+	without := files["up1x.yaml"]
+	files["up1x.yaml"] += "---\napiVersion: svc.example.com/v1\nkind: Crew\nmetadata: { name: shop }\nspec: { size: 1 }\n"
+	e := newWorkspace(t, files)
+	e.trust()
+	res := e.applied(nil)
+	x := &runner{t: t, store: e.store, executor: startExecutor(t, e.store, e.current.Load, "svc", svcKinds, svcActions)}
+	x.executor.Submit(res.Runs[0])
+	if c := x.settled(res.Runs[0]); c.Status.Phase != kinds.PhaseFailed {
+		t.Fatalf("converge = %s, want Failed", c.Status.Phase)
+	}
+	e.write("up1x.yaml", without)
+	res = e.applied(x)
+	if len(res.Runs) != 1 {
+		t.Fatalf("Runs = %v, want the prune of the Crew", res.Runs)
+	}
+	if c := x.settled(res.Runs[0]); c.Status.Phase != kinds.PhaseSucceeded {
+		t.Errorf("prune = %s %+v, want Succeeded", c.Status.Phase, c.Status.Error)
+	}
+	if keys := strings.Join(e.keys(), " "); strings.Contains(keys, "shop-") || strings.Contains(keys, "Crew/") {
+		t.Errorf("store = %s, want nothing of the Crew", keys)
+	}
+}
+
+func TestACompositionWhoseChildrenAreInACycleIsDeleted(t *testing.T) {
+	t.Parallel()
+	const db = "    - { id: db, template: { apiVersion: svc.example.com/v1, kind: Db, spec: { size: \"${self.spec.size}\" } } }\n"
+	pair := func(peer string) string {
+		return person("a", "person/${self.metadata.name}-b") + person("b", peer) + db
+	}
+	ring := pair("person/${self.metadata.name}-a")
+	nested := func(children string) map[string]string {
+		files := cycleFiles("    - { id: nest, template: { apiVersion: svc.example.com/v1, kind: Nest, spec: { size: \"${self.spec.size}\" } } }\n")
+		files["pkgs/svc/defs/nest.yaml"] = composedKind("Nest", "nests", "size: { type: integer }", children)
+		return files
+	}
+	for name, tt := range map[string]struct {
+		before, after map[string]string
+		b, peer, db   string
+	}{
+		"in what is stored":               {cycleFiles(pair("person/x")), nil, "b", "person/shop-a", "db"},
+		"in the Definition":               {cycleFiles(pair("person/x")), cycleFiles(ring), "", "", "db"},
+		"in both":                         {cycleFiles(pair("person/x")), cycleFiles(ring), "b", "person/shop-a", "db"},
+		"in a Composition within, stored": {nested(pair("person/x")), nil, "nest-b", "person/shop-nest-a", "nest-db"},
+		"in the Definition of one within": {nested(pair("person/x")), nested(ring), "", "", "nest-db"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := kerneltest.Store(t, store.Options{})
+			e, stop := newEnvOn(t, s, tt.before, nil)
+			e.apply(e.object("Person", "x", `{}`))
+			crew := e.object("Crew", "shop", `{"size": 1}`)
+			e.converge(crew)
+			if tt.b != "" {
+				// As a kernel left them that let such a Definition pass.
+				b, _ := e.child("Person", tt.b)
+				b.Effective = map[string]any{"peer": tt.peer}
+				if err := s.Tx(t.Context(), func(tx *store.Tx) error {
+					_, err := tx.Update(t.Context(), b, nil)
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tt.after != nil {
+				stop()
+				e, _ = newEnvOn(t, s, tt.after, nil)
+			}
+			db, _ := e.child("Db", tt.db)
+			e.goneByDelete(crew)
+			e.gone(db.Object)
+			if n := len(e.runsOf(db.Object.Metadata.UID, run.LifecycleDelete)); n != 1 {
+				t.Errorf("%d Runs deleted the Db, want 1", n)
+			}
+		})
 	}
 }

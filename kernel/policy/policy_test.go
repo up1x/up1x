@@ -15,6 +15,7 @@ import (
 	"github.com/up1x/up1x/kernel/overlay"
 	"github.com/up1x/up1x/kernel/policy"
 	"github.com/up1x/up1x/kernel/render"
+	"github.com/up1x/up1x/kernel/store"
 )
 
 func evaluate(t *testing.T, e *env, s policy.Subject, req policy.Request) policy.Decision {
@@ -82,7 +83,7 @@ func TestInterfaceActionMatchesTheImplementor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s, err := policy.SubjectOf(policy.Target{Object: ch, Result: res, DeclaredBy: render.FieldManagerRootFiles}, "send-message", &kinds.RunImplements{Interface: "notify.up1x.dev/v1", Action: "send"})
+	s, err := policy.SubjectOf(policy.Target{Object: ch, Result: res, Owners: kerneltest.RootOwned(ch)}, "send-message", &kinds.RunImplements{Interface: "notify.up1x.dev/v1", Action: "send"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,6 +125,73 @@ func TestLabelsWrittenThroughTheAPINeverAllow(t *testing.T) {
 	}
 }
 
+func TestAnAllowFreesABuiltInObjectOnlyByItsName(t *testing.T) {
+	t.Parallel()
+	obj := kerneltest.Object(t, mustLoad(t, "").ws.Catalog, "web.example.com/Service", "web", `{"image": "nginx"}`)
+	obj.Metadata.Labels = map[string]string{"safe": "true"}
+	of := func(edit func(o *store.Owners)) *store.Owners {
+		o := kerneltest.OwnedBy(obj, "package/web")
+		if edit != nil {
+			edit(&o)
+		}
+		return &o
+	}
+	const named = "names: [service/web], actions: [remove]"
+	const byLabel = "when: \"object.metadata.labels[?'safe'].orValue('') == 'true'\""
+	for name, tt := range map[string]struct {
+		match, more string
+		owners      *store.Owners
+		free        bool
+	}{
+		"by its name":                               {match: named, owners: of(nil), free: true},
+		"by the name of another":                    {match: "names: [service/api], actions: [remove]", owners: of(nil)},
+		"by its kind":                               {match: "kinds: [web.example.com/Service], actions: [remove]", owners: of(nil)},
+		"by its name and a label of the Package":    {match: named + ", labels: { safe: \"true\" }", owners: of(nil)},
+		"by its name and such a label in when":      {match: named, more: byLabel, owners: of(nil)},
+		"by its name and a label of the root files": {match: named + ", labels: { safe: \"true\" }", owners: of(func(o *store.Owners) { o.Labels["safe"] = render.FieldManagerRootFiles }), free: true},
+		"by its name, with an env of the API":       {match: named, owners: of(func(o *store.Owners) { o.Spec["image"] = "api/agent" })},
+		"by its name, declared through the API":     {match: named, owners: of(func(o *store.Owners) { o.Object = "api/agent" })},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := mustLoadPolicy(t, tt.match, "allow", tt.more)
+			if d := evaluate(t, e, e.subject(t, obj, tt.owners, "remove"), owner); (len(d.Obligations) == 0) != tt.free || d.Denied {
+				t.Errorf("decision = %+v, want it freed %v", d, tt.free)
+			}
+		})
+	}
+}
+
+func TestAnAllowOfTheKindFreesABuiltInObjectWithoutASpec(t *testing.T) {
+	t.Parallel()
+	e := mustLoad(t, "policies:\n  - { name: free, kind: Service, action: remove, allow: true }\n")
+	obj := kerneltest.Object(t, e.ws.Catalog, "web.example.com/Service", "web", `{}`)
+	owners := kerneltest.OwnedBy(obj, "package/web")
+	if d := evaluate(t, e, e.subject(t, obj, &owners, "remove"), owner); len(d.Obligations) != 0 {
+		t.Errorf("decision = %+v, want it freed: the Package declares nothing of its spec", d)
+	}
+}
+
+func TestAnAllowFreesTheChildrenOfABuiltInCompositionByTheirNames(t *testing.T) {
+	t.Parallel()
+	const irreversible = "traits: [{ kind: web.example.com/Service, action: deploy, set: { reversibility: irreversible } }]\n"
+	for match, free := range map[string]bool{
+		"names: [service/shop-web], actions: [deploy]":        true,
+		"names: [site/shop], actions: [deploy]":               false,
+		"kinds: [web.example.com/Service], actions: [deploy]": false,
+	} {
+		e, err := load(t, irreversible, map[string]string{"policy-p.yaml": "apiVersion: up1x.dev/v1alpha1\nkind: Policy\nmetadata: { name: p }\nspec: { match: { " + match + " }, decision: allow }\n"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		tree, err := e.set.EvaluateTree(siteTreeOf(t, e, "package/shop"), owner)
+		// The parent, which is as irreversible, asks for itself.
+		if _, asks := tree.Requires["web"]; err != nil || asks == free {
+			t.Errorf("%s: tree = %+v, %v; want the child web freed %v", match, tree, err, free)
+		}
+	}
+}
+
 func TestLabelsWrittenThroughTheAPIStillDeny(t *testing.T) {
 	t.Parallel()
 	e := mustLoad(t, "policies:\n  - { name: frozen, kind: Service, labels: { frozen: \"yes\" }, deny: frozen }\n")
@@ -159,7 +227,7 @@ func policyOverlay(t *testing.T, e *env, obj object.Object) policy.Subject {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s, err := policy.SubjectOf(policy.Target{Object: obj, Result: res, DeclaredBy: render.FieldManagerRootFiles}, "remove", nil)
+	s, err := policy.SubjectOf(policy.Target{Object: obj, Result: res, Owners: kerneltest.RootOwned(obj)}, "remove", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,14 +237,20 @@ func policyOverlay(t *testing.T, e *env, obj object.Object) policy.Subject {
 // siteTree renders the Site shop, whose Database has no outputs yet, and
 // returns the nodes of its converge: the parent and each child.
 func siteTree(t *testing.T, e *env) []policy.Node {
+	t.Helper()
+	return siteTreeOf(t, e, render.FieldManagerRootFiles)
+}
+
+// siteTreeOf is siteTree of a Site that the field manager by declares.
+func siteTreeOf(t *testing.T, e *env, by string) []policy.Node {
 	const name = "shop"
 	t.Helper()
 	site := kerneltest.Object(t, e.ws.Catalog, "shop.example.com/Site", name, `{"image": "nginx"}`)
-	res, err := kerneltest.Render(t, e.renderer, render.Input{Object: site, Owners: kerneltest.RootOwned(site)})
+	res, err := kerneltest.Render(t, e.renderer, render.Input{Object: site, Owners: kerneltest.OwnedBy(site, by)})
 	if err != nil {
 		t.Fatalf("render the Site: %v", err)
 	}
-	parent, err := policy.SubjectOf(policy.Target{Object: site, Result: res, DeclaredBy: render.FieldManagerRootFiles}, render.LifecycleConverge, nil)
+	parent, err := policy.SubjectOf(policy.Target{Object: site, Result: res, Owners: kerneltest.OwnedBy(site, by)}, render.LifecycleConverge, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

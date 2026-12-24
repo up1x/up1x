@@ -137,6 +137,9 @@ type Renderer struct {
 	// take that any more. One that does not exist is not rendered: see
 	// Child.Absent.
 	ForDelete bool
+	// Cycles renders a Composition whose children depend on each other in a cycle
+	// too, which is otherwise an error, but no matter to a delete.
+	Cycles bool
 	// Stored is the UID of an object that, when it is a child of a Composition,
 	// is rendered with the effective spec that the store holds, which is what a
 	// plugin gets, until its parent converges. One that would render as anything
@@ -373,6 +376,8 @@ type Result struct {
 	// Children are the objects that a Composition renders, in the order of
 	// its compose list.
 	Children []*Child
+	// childOrder is what ChildOrder returns.
+	childOrder []*Child
 	// Files are the files and folders that the effective spec holds, and
 	// those of its children, by files.Key, as store.Record keeps them.
 	Files map[string]any

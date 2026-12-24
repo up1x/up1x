@@ -189,6 +189,39 @@ func orEmpty(m map[string]any) map[string]any {
 	return m
 }
 
+// policyTarget returns rec, rendered as res, as Policy judges a Run on it of its
+// own. A child of a Composition is judged as a Run on the Composition at the top
+// would judge it, which declares it.
+func policyTarget(ctx context.Context, tx *store.Tx, rec store.Record, res *render.Result) (policy.Target, error) {
+	t := policy.Target{Object: rec.Object, Result: res, Owners: rec.Owners}
+	stored, _, err := render.ReadRendered(rec)
+	if err != nil {
+		return policy.Target{}, err
+	}
+	for digest := stored.Digest; render.IsChild(rec); {
+		key, uid := render.ParentKey(rec)
+		parent, err := tx.Get(ctx, key)
+		if errors.Is(err, store.ErrNotFound) || err == nil && parent.Object.Metadata.UID != uid {
+			// Nobody declares it any more.
+			return t, nil
+		}
+		if err != nil {
+			return policy.Target{}, err
+		}
+		is, _, err := render.ReadRendered(parent)
+		if err != nil {
+			return policy.Target{}, err
+		}
+		// One that the Composition gives otherwise by now runs with what is
+		// stored, and so with what shaped that.
+		if ref := refOf(rec.Object); len(stored.APIContribution) > 0 && !slices.ContainsFunc(is.Composed, func(c render.ChildEntry) bool { return c.Object == ref && c.Digest == digest }) {
+			t.StoredContribution = true
+		}
+		rec, digest, t.Owners = parent, is.Digest, parent.Owners
+	}
+	return t, nil
+}
+
 // treeNodes returns the nodes of the tree of a Run of action, with inputs,
 // on the Composition of t, whose own subject is parent: one for each call,
 // and for each call of a Composition among them in turn, named by its path
@@ -216,7 +249,10 @@ func treeNodes(ctx context.Context, tx *store.Tx, env Env, parent policy.Subject
 		if c.child != nil {
 			s, err = policy.ChildSubject(parent, c.child, c.action)
 		} else {
-			s, err = policy.SubjectOf(policy.Target{Object: c.rec.Object, Result: c.res, DeclaredBy: c.rec.Owners.Object}, c.action, c.implements)
+			var target policy.Target
+			if target, err = policyTarget(ctx, tx, c.rec, c.res); err == nil {
+				s, err = policy.SubjectOf(target, c.action, c.implements)
+			}
 		}
 		if err != nil {
 			return nil, err
@@ -406,24 +442,48 @@ func (x *Executor) evaluateTree(ctx context.Context, tx *store.Tx, c Created, v 
 	if err != nil {
 		return policy.TreeDecision{}, nil, err
 	}
-	top, err := policy.SubjectOf(policy.Target{Object: v.rec.Object, Result: v.res, DeclaredBy: v.rec.Owners.Object}, c.Spec.Action, c.Spec.Implements)
+	return decideTree(ctx, tx, v.env, v.target, c.Spec.Action, c.Spec.Implements, req)
+}
+
+// decideTree judges a Run of action, which implements implements, on the
+// Composition target for all of its tree, and returns the nodes below it.
+func decideTree(ctx context.Context, tx *store.Tx, env Env, target policy.Target, action string, implements *kinds.RunImplements, req policy.Request) (policy.TreeDecision, []policy.Node, error) {
+	top, err := policy.SubjectOf(target, action, implements)
 	if err != nil {
 		return policy.TreeDecision{}, nil, err
 	}
-	tree, err := treeOf(v.rec.Object, v.res, c.Spec.Action)
+	tree, err := treeOf(target.Object, target.Result, action)
 	if err != nil {
 		return policy.TreeDecision{}, nil, err
 	}
-	nodes, err := treeNodes(ctx, tx, v.env, top, v.res, c.Spec.Action, c.Spec.Inputs, "", tree)
+	nodes, err := treeNodes(ctx, tx, env, top, target.Result, action, req.Inputs, "", tree)
 	if err != nil {
 		return policy.TreeDecision{}, nil, err
 	}
-	if d, denied, err := slotsDenied(v.env, nodes, req); err != nil || denied {
+	if d, denied, err := slotsDenied(env, nodes, req); err != nil || denied {
 		return d, nodes, err
 	}
 	all := append([]policy.Node{{Name: ".", Subject: top}}, nodes...)
-	d, err := v.env.Policies.EvaluateTree(all, req)
+	d, err := env.Policies.EvaluateTree(all, req)
 	return d, nodes, err
+}
+
+// Evaluate judges by the Policies of env what req asks, a Run of action on rec,
+// rendered as res, without a Run: of a Composition for all of its tree.
+func Evaluate(ctx context.Context, tx *store.Tx, env Env, rec store.Record, res *render.Result, action string, req policy.Request) (policy.Decision, error) {
+	target, err := policyTarget(ctx, tx, rec, res)
+	if err != nil {
+		return policy.Decision{}, err
+	}
+	if res.Kind.Composition() != nil {
+		d, _, err := decideTree(ctx, tx, env, target, action, nil, req)
+		return d.Decision, err
+	}
+	s, err := policy.SubjectOf(target, action, nil)
+	if err != nil {
+		return policy.Decision{}, err
+	}
+	return env.Policies.Evaluate(s, req)
 }
 
 // slotsDenied denies, on a server, a Run whose tree calls an object that
@@ -481,9 +541,13 @@ func NeedRuntimeValue(ctx context.Context, tx *store.Tx, env Env, rec store.Reco
 			steps = append(steps, step)
 		}
 	}
+	target, err := policyTarget(ctx, tx, rec, res)
+	if err != nil {
+		return nil, err
+	}
 	var out []Unjudged
 	for _, action := range steps {
-		top, err := policy.SubjectOf(policy.Target{Object: rec.Object, Result: res, DeclaredBy: rec.Owners.Object}, action, nil)
+		top, err := policy.SubjectOf(target, action, nil)
 		if err != nil {
 			continue
 		}

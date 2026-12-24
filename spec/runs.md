@@ -193,7 +193,13 @@ Judging a Run:
    agent its principal.
 
 An allow sees only the labels and annotations that the root files own, and
-never frees a target whose spec or Overlays were written through the API.
+never frees a target whose spec or Overlays were written through the API. A
+built-in object of a Package counts as one of the root files for an allow whose
+`match.names` has it, and so do the children of a Composition that is one, each
+by its own name; any other allow does not free it when the Package declares a
+part of its spec. A Run on a child itself is judged by the Composition at the
+top in the same way. A child that is stored with what a write through the API
+gave stays as such until its Composition converges, whatever took that write over.
 A dry run is judged as a read unless a Policy matches `dryRun: true`.
 
 The digest of a set of Policies covers each Policy and the name, timezone,

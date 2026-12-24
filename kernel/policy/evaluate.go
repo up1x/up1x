@@ -41,10 +41,14 @@ type Subject struct {
 	// target that the root files own. They alone count for allow.
 	RootLabels      map[string]string
 	RootAnnotations map[string]string
-	// NameFromRoot reports a target that the root files declare, or a
-	// built-in object of a Package that they name. Only then may
-	// match.names of an allow match it.
+	// NameFromRoot reports a target that the root files or a Package declare.
+	// Only then may match.names of an allow match it: every allow is of the
+	// root files, so one that names a built-in object of a Package is how they
+	// name it.
 	NameFromRoot bool
+	// PackageSpec reports a target of which a Package declares a part of the
+	// spec. An allow frees it only when it names it.
+	PackageSpec bool
 	// APIContribution reports a target whose effective spec, or that of an
 	// object it refers to, holds anything written through the API. allow
 	// never frees such a target.
@@ -217,13 +221,9 @@ func (set *Set) matches(p *Policy, s Subject, req Request, allow bool) (bool, er
 	}) {
 		return false, nil
 	}
-	if len(p.names) > 0 {
-		if allow && !s.NameFromRoot {
-			return false, nil
-		}
-		if !slices.ContainsFunc(p.names, func(t target) bool { return t.kind == s.Kind && t.name == s.Object.Metadata.Name }) {
-			return false, nil
-		}
+	named := slices.ContainsFunc(p.names, func(t target) bool { return t.kind == s.Kind && t.name == s.Object.Metadata.Name })
+	if len(p.names) > 0 && (!named || allow && !s.NameFromRoot) || allow && s.PackageSpec && !named {
+		return false, nil
 	}
 	if m.Traits != nil && !traitsMatch(m.Traits, judged(p, s, req)) {
 		return false, nil
