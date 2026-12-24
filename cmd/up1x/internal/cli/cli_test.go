@@ -521,6 +521,117 @@ func TestLogsPrintsALogThatOneMessageCannotHold(t *testing.T) {
 	}
 }
 
+func TestAnEphemeralRunIsFollowedWhileItRuns(t *testing.T) {
+	t.Parallel()
+	w := newWS(t)
+	const machine = "pkgs/machines/defs/machine.yaml"
+	w.write("up1x.yaml", strings.Replace(files()["up1x.yaml"], "spec: { size: 1 }", "spec: { size: 1, token: { secret: plain, key: value } }", 1)+
+		"---\napiVersion: up1x.dev/v1alpha1\nkind: Secret\nmetadata: { name: plain }\nspec: {}\n", 0o600)
+	w.write(machine, strings.Replace(files()[machine], "size: { type: integer } } }", "size: { type: integer }, token: { type: object, x-up1x-ref: { kind: up1x.dev/Secret } } } }", 1)+
+		"    - { name: quiet, logs: ephemeral, inputs: { type: object, additionalProperties: true }, traits: { effect: read, reversibility: reversible, idempotent: true, privilege: user } }\n", 0o600)
+	w.write("pkgs/machines/bin/plugin.json", `{"kinds": ["Machine"], "actions": ["apply", "remove", "run", "exec", "risky", "quiet"]}`, 0o600)
+	w.must("trust")
+	w.must("apply")
+	const plain = "resolved-secret-value"
+	if r := w.up1x(opts{stdin: plain}, "secret", "set", "plain"); r.code != 0 {
+		t.Fatalf("secret set = %d %q", r.code, r.stderr)
+	}
+	file := filepath.Join(t.TempDir(), "go")
+	ran, followed := make(chan result, 1), make(chan result, 1)
+	go func() {
+		ran <- w.up1x(opts{}, "run", "m/m1", "quiet", "--with", "do=secret", "--with", "refs=[{secret: plain, key: value}]",
+			"--with", "wait="+file, "--with", "lines=['the value is {v}', done]")
+	}()
+	for deadline := time.Now().Add(time.Minute); ; time.Sleep(20 * time.Millisecond) {
+		if _, err := os.Stat(file + ".started"); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the Run never began")
+		}
+	}
+	last := name(w.lastRun())
+	go func() { followed <- w.up1x(opts{}, "logs", last, "--follow") }()
+	// The follower asks at least once before the first line is there.
+	time.Sleep(500 * time.Millisecond)
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for what, ch := range map[string]chan result{"run": ran, "logs --follow": followed} {
+		r := <-ch
+		if r.code != 0 || !strings.Contains(r.stdout, "the value is ***\ndone\n") || strings.Contains(r.stdout+r.stderr, plain) {
+			t.Errorf("%s = %d %q %q, want 0 and the lines with the value masked", what, r.code, r.stdout, r.stderr)
+		}
+	}
+}
+
+// lineWriter gives each line written to it to lines, which holds many.
+type lineWriter struct {
+	lines chan string
+	rest  string
+}
+
+func (l *lineWriter) Write(p []byte) (int, error) {
+	l.rest += string(p)
+	for {
+		line, rest, ok := strings.Cut(l.rest, "\n")
+		if !ok {
+			return len(p), nil
+		}
+		l.rest = rest
+		l.lines <- line
+	}
+}
+
+func TestTheOutputOfAnEphemeralRunIsPrintedWhileTheCommandWaitsForAnother(t *testing.T) {
+	t.Parallel()
+	w := newWS(t)
+	const machine = "pkgs/machines/defs/machine.yaml"
+	hold := filepath.Join(t.TempDir(), "go")
+	w.write("up1x.yaml", "up1x: 1\nproject: { name: shop }\npackages: [./pkgs/machines]\n"+
+		"---\napiVersion: machines.example.com/v1\nkind: Machine\nmetadata: { name: a }\nspec: { test: { do: wait, file: "+hold+" } }\n"+
+		"---\napiVersion: machines.example.com/v1\nkind: Machine\nmetadata: { name: b }\nspec: { logs: ephemeral, test: { do: secret, lines: [quick] } }\n", 0o600)
+	def := strings.Replace(files()[machine], "size: { type: integer } } }", "size: { type: integer }, logs: { type: string }, test: { type: object, additionalProperties: true } } }", 1)
+	w.write(machine, strings.Replace(def, "{ name: apply,", "{ name: apply, logsFrom: { path: spec.logs },", 1), 0o600)
+	w.must("trust")
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	defer cancel()
+	cmd := w.command(ctx, opts{}, "apply", "-C", w.dir)
+	out, errOut := &lineWriter{lines: make(chan string, 100)}, &bytes.Buffer{}
+	cmd.Stdout, cmd.Stderr = out, errOut
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	ended := make(chan error, 1)
+	go func() { ended <- cmd.Wait() }()
+	// The converge of a, which the command waits for first, goes on until the line
+	// of b is there.
+	timeout := time.After(time.Minute)
+	for quick := false; !quick; {
+		select {
+		case line := <-out.lines:
+			quick = line == "quick"
+		case <-timeout:
+			t.Error("the command printed nothing of b while a ran")
+			quick = true
+		case err := <-ended:
+			t.Fatalf("apply ended with %v and %q before a did", err, errOut)
+		}
+	}
+	if err := os.WriteFile(hold, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-ended; err != nil {
+		t.Errorf("apply = %v %q", err, errOut)
+	}
+	close(out.lines)
+	for line := range out.lines {
+		if line == "quick" {
+			t.Error("the command printed the line of b twice")
+		}
+	}
+}
+
 // asWritten is a standard input that gives a question one line at a time.
 func asWritten(lines string) io.Reader { return iotest.OneByteReader(strings.NewReader(lines)) }
 

@@ -39,7 +39,8 @@ const (
 	// for all the answers and the starts of their plugins.
 	DefaultArgvTimeout = 5 * time.Second
 	DefaultArgvTotal   = 30 * time.Second
-	// PruneEvery is how often finished Runs past their retention go.
+	// PruneEvery is how often finished Runs past their retention go, and what
+	// the store no longer has to keep.
 	PruneEvery = time.Hour
 )
 
@@ -143,8 +144,11 @@ type ExecutorOptions struct {
 	// Settle writes the outcome of each Run of the lifecycle of an object
 	// once it ends. Nil writes nothing.
 	Settle SettleFunc
-	Now    func() time.Time
-	Logger *slog.Logger
+	// Followed, when not nil, holds what Runs with ephemeral logs write. The
+	// Executor lets go of it some time after each Run has ended.
+	Followed *Followed
+	Now      func() time.Time
+	Logger   *slog.Logger
 	// LockWait, Tick and KillWait default to DefaultLockWait, DefaultTick
 	// and DefaultKillWait.
 	LockWait time.Duration
@@ -432,7 +436,8 @@ func (x *Executor) Running() bool {
 }
 
 // Sweep moves every Run that has not ended as far as it can go now, lets
-// Inputs past their time expire, and prunes finished Runs once in a while.
+// Inputs past their time expire, and prunes finished Runs and the store once in a
+// while.
 func (x *Executor) Sweep(ctx context.Context) {
 	now := x.opts.Now()
 	if err := x.opts.Store.Tx(ctx, func(tx *store.Tx) error {
@@ -442,11 +447,8 @@ func (x *Executor) Sweep(ctx context.Context) {
 		x.opts.Logger.ErrorContext(ctx, "expire inputs", "err", err)
 	}
 	if now.Sub(x.lastPrune) >= PruneEvery {
-		if err := x.opts.Store.Tx(ctx, func(tx *store.Tx) error {
-			_, err := PruneRuns(ctx, tx, now)
-			return err
-		}); err != nil {
-			x.opts.Logger.ErrorContext(ctx, "prune runs", "err", err)
+		if err := x.prune(ctx, now); err != nil {
+			x.opts.Logger.ErrorContext(ctx, "prune", "err", err)
 		} else {
 			x.lastPrune = now
 		}
@@ -456,6 +458,11 @@ func (x *Executor) Sweep(ctx context.Context) {
 	}
 	if err := x.opts.Invoker.SweepPasswords(ctx); err != nil && ctx.Err() == nil {
 		x.opts.Logger.ErrorContext(ctx, "sweep passwords", "err", err)
+	}
+	if x.opts.Followed != nil {
+		if err := x.opts.Followed.sweep(ctx, x.opts.Store); err != nil && ctx.Err() == nil {
+			x.opts.Logger.ErrorContext(ctx, "sweep followed logs", "err", err)
+		}
 	}
 	x.mu.Lock()
 	ended := slices.Sorted(maps.Keys(x.unsettled))
@@ -480,6 +487,19 @@ func (x *Executor) Sweep(ctx context.Context) {
 			x.opts.Logger.ErrorContext(ctx, "move run on", "run", name, "err", err)
 		}
 	}
+}
+
+// prune deletes the finished Runs past their retention at now, and then what
+// the store no longer has to keep: a blob that only such a Run referred to
+// starts its grace period first.
+func (x *Executor) prune(ctx context.Context, now time.Time) error {
+	if err := x.opts.Store.Tx(ctx, func(tx *store.Tx) error {
+		_, err := PruneRuns(ctx, tx, now)
+		return err
+	}); err != nil {
+		return err
+	}
+	return x.opts.Store.Prune(ctx)
 }
 
 // see records where the Run c stands.

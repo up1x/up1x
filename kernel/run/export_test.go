@@ -3,6 +3,8 @@ package run
 import (
 	"context"
 	"time"
+
+	"github.com/up1x/up1x/kernel/store"
 )
 
 // JudgeUntilDrain judges the Run named name as the Executor does after it looked at
@@ -20,3 +22,6 @@ func (iv *Invoker) HasMask(name string) bool {
 	defer iv.mu.Unlock()
 	return iv.maskers[name] != nil
 }
+
+// Sweep lets go of what f holds of Runs that ended a while ago.
+func (f *Followed) Sweep(ctx context.Context, s *store.Store) error { return f.sweep(ctx, s) }

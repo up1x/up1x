@@ -1178,13 +1178,46 @@ func (k *keeper) renderAgain(ctx context.Context, tx *store.Tx) error {
 		}
 		j = k.v.env.Rights.For(req.Principal, req.Surface)
 	}
+	before := rec.Object.Metadata.Generation
 	if err := k.v.env.Rewrite(ctx, &rec, j, k.now); err != nil {
 		return err
 	}
-	if _, err := tx.Update(ctx, rec, nil); err != nil {
+	rec, err := tx.Update(ctx, rec, nil)
+	if err != nil {
 		return fmt.Errorf("render %s again: %w", describe(rec), err)
 	}
-	return nil
+	return k.c.raised(ctx, tx, rec, before)
+}
+
+// Raised tells the Run that made the child Run child that rec, the Composition
+// it is on, rendered again with what child wrote, which raised its generation
+// from before. It returns that Run, or false when none made child on rec.
+func Raised(ctx context.Context, tx *store.Tx, child Created, rec store.Record, before int64) (Created, bool, error) {
+	name := child.Record.Object.Metadata.Labels[LabelParentRun]
+	if name == "" {
+		return Created{}, false, nil
+	}
+	c, err := Get(ctx, tx, name)
+	if errors.Is(err, store.ErrNotFound) || (err == nil && c.Spec.Target.UID != rec.Object.Metadata.UID) {
+		return Created{}, false, nil
+	}
+	if err != nil {
+		return Created{}, false, err
+	}
+	return c, true, c.raised(ctx, tx, rec, before)
+}
+
+// raised makes the generation of rec, the target of c, the one that c
+// converges, when c is a converge under way that converged before, and only it
+// raised it since. After any other change of rec it stays: not all children got
+// that change, so the next apply converges rec again.
+func (c *Created) raised(ctx context.Context, tx *store.Tx, rec store.Record, before int64) error {
+	after := rec.Object.Metadata.Generation
+	if after == before || c.Status.Generation != before || c.Status.Phase.Final() || c.Lifecycle() != LifecycleConverge {
+		return nil
+	}
+	c.Status.Generation = after
+	return c.Save(ctx, tx)
 }
 
 // rootContext is the name, in the contexts that a Run on a Composition freezes,
@@ -1256,8 +1289,7 @@ func noteCall(c *Created, id string, child Created) {
 
 // finishCompose ends the Run c on a Composition, whose target v holds and
 // all of whose calls gave outputs: an action maps them onto its own
-// outputs. A converge records the generation of its target as rendered
-// last, which the outputs of its children raise.
+// outputs. A converge keeps the generation that Raised gave it.
 func (x *Executor) finishCompose(ctx context.Context, tx *store.Tx, c *Created, v view, outputs map[string]map[string]any, now time.Time) error {
 	if ca := v.res.Kind.Composition().Actions[c.Spec.Action]; ca != nil && ca.Outputs != nil {
 		done := map[string]any{}
@@ -1273,9 +1305,6 @@ func (x *Executor) finishCompose(ctx context.Context, tx *store.Tx, c *Created, 
 			return failCompose(ctx, tx, c, "", "outputs: "+err.Error(), now)
 		}
 		c.Status.Outputs = m
-	}
-	if c.Lifecycle() == LifecycleConverge {
-		c.Status.Generation = v.rec.Object.Metadata.Generation
 	}
 	if err := c.Advance(Succeeded, "", "", now); err != nil {
 		return err

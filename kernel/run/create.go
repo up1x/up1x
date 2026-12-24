@@ -50,8 +50,9 @@ const (
 	// LabelResolvesFor holds the name of the Run for which a child Run
 	// resolves the value of a Secret from a secret source.
 	LabelResolvesFor = "up1x.dev/resolves-for"
-	// LabelSettle marks a Run of the lifecycle of its target that has
-	// ended, whose outcome the kernel has not written into the target yet.
+	// LabelSettle marks a Run of the lifecycle of its target, or on a
+	// Composition, that has ended, whose outcome the kernel has not written
+	// into the target yet.
 	LabelSettle = "up1x.dev/settle"
 )
 
@@ -697,6 +698,9 @@ func newStatus(req Request, digest string, traits kinds.Traits, action string) (
 	status := kinds.RunStatus{Phase: kinds.PhasePending, Attempt: 1, Digest: digest, Traits: traits, Generation: req.Target.Object.Metadata.Generation}
 	k := req.Render.Kind
 	status.Composition, status.Orchestrator = k.Composition() != nil, k.Orchestrates(action)
+	if logs := req.Render.Actions[action].Logs; logs == kinds.LogsEphemeral {
+		status.Logs = logs
+	}
 	if status.Orchestrator {
 		d, err := jcs.Digest(req.Render.Spec)
 		if err != nil {

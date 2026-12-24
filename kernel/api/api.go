@@ -92,6 +92,8 @@ type Server struct {
 	// Passwords holds the answers to the Inputs that ask for the password
 	// of a privilege, in memory only.
 	Passwords *run.Passwords
+	// Followed holds what Runs with ephemeral logs write.
+	Followed *run.Followed
 	// Owner is the name of the owner.
 	Owner string
 	// Installed returns what the kernel has installed, or nil and the

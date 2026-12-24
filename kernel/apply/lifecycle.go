@@ -463,9 +463,10 @@ type Settler struct {
 // failed sets Ready=False. A delete that succeeded removes the object;
 // otherwise the object keeps its name, with a condition that says why. The
 // objects to forget after it are then forgotten, or stay with it. An
-// adopt that succeeded sets status.ownership to adopted. After a converge
-// and an adopt, the objects that refer to the target render again with its
-// final outputs, and get their converge when due: Settle returns those Runs.
+// adopt that succeeded sets status.ownership to adopted. After a converge,
+// an adopt and any Run on a Composition, however it ended, the objects that
+// refer to the target or to a child in its tree render again with their final
+// outputs, and get their converge when due: Settle returns those Runs.
 func (s *Settler) Settle(ctx context.Context, tx *store.Tx, c run.Created) ([]string, error) {
 	a := &Applier{Catalog: s.Catalog, Project: s.Project, Policies: s.Policies, Now: s.Now, Serve: s.Serve, Owner: s.Owner}
 	now := a.now()
@@ -490,27 +491,7 @@ func (s *Settler) Settle(ctx context.Context, tx *store.Tx, c run.Created) ([]st
 			return nil, fmt.Errorf("settle %s: %w", describe(rec.Object), err)
 		}
 	case run.LifecycleDelete:
-		if c.Status.Phase == kinds.PhaseSucceeded {
-			if err := tx.Delete(ctx, key, rec.Object.Metadata.ResourceVersion); err != nil {
-				return nil, fmt.Errorf("delete %s: %w", describe(rec.Object), err)
-			}
-			if err := forgetChildren(ctx, tx, rec); err != nil {
-				return nil, err
-			}
-			if err := a.forgetAfter(ctx, tx, c); err != nil {
-				return nil, err
-			}
-			if render.IsChild(rec) {
-				_, err := a.renderParents(ctx, tx, rec, why, false, now)
-				return nil, err
-			}
-			return nil, nil
-		}
-		settleDelete(&rec, c, now)
-		if _, err = tx.Update(ctx, rec, nil); err != nil {
-			return nil, fmt.Errorf("settle %s: %w", describe(rec.Object), err)
-		}
-		return nil, a.forgetAfter(ctx, tx, c)
+		return nil, a.settleDeletion(ctx, tx, rec, c, why, now)
 	case run.LifecycleAdopt:
 		if c.Status.Phase != kinds.PhaseSucceeded {
 			return nil, nil
@@ -522,20 +503,62 @@ func (s *Settler) Settle(ctx context.Context, tx *store.Tx, c run.Created) ([]st
 			return nil, fmt.Errorf("settle %s: %w", describe(rec.Object), err)
 		}
 	default:
-		return nil, nil
+		// What an action of a Composition called may have changed the outputs of
+		// its children.
+		if !c.Status.Composition {
+			return nil, nil
+		}
 	}
-	if ofParent, err := madeByParent(ctx, tx, c, rec); err != nil {
+	parent, ofParent, err := madeByParent(ctx, tx, c, rec)
+	if err != nil {
 		return nil, err
-	} else if ofParent {
+	}
+	if ofParent {
 		// The parent converges its children in its own Run: it renders
-		// again with what the child wrote, and the objects that refer to it
-		// do once that Run ends. Any other Run on a child, such as a repair
+		// again with what the child wrote, and the objects that refer to it or
+		// to the child do once that Run ends. Any other Run on a child, such as a repair
 		// or a call of a slot that it fills, converges the parent as a drift
 		// does.
-		_, err := a.renderParents(ctx, tx, rec, why, false, now)
-		return nil, err
+		above, err := a.renderParents(ctx, tx, rec, why, &c, now)
+		if err != nil || !parent.Status.Phase.Final() {
+			return nil, err
+		}
+		// That Run ended first, as one that is cancelled does, so what comes
+		// once it ends is due now. It makes no converge of the Composition, as
+		// a drift would: an apply proposes a cancelled one again.
+		if n := len(above); n > 0 {
+			if rec, err = tx.Get(ctx, above[n-1]); err != nil {
+				return nil, err
+			}
+		}
 	}
 	return a.convergeDependents(ctx, tx, rec, why, now)
+}
+
+// settleDeletion writes the outcome of the delete c into rec, or removes it
+// when c succeeded, and forgets the objects that waited for that.
+func (a *Applier) settleDeletion(ctx context.Context, tx *store.Tx, rec store.Record, c run.Created, why cause, now time.Time) error {
+	if c.Status.Phase == kinds.PhaseSucceeded {
+		if err := tx.Delete(ctx, rec.Object.Key(), rec.Object.Metadata.ResourceVersion); err != nil {
+			return fmt.Errorf("delete %s: %w", describe(rec.Object), err)
+		}
+		if err := forgetChildren(ctx, tx, rec); err != nil {
+			return err
+		}
+		if err := a.forgetAfter(ctx, tx, c); err != nil {
+			return err
+		}
+		if render.IsChild(rec) {
+			_, err := a.renderParents(ctx, tx, rec, why, &c, now)
+			return err
+		}
+		return nil
+	}
+	settleDelete(&rec, c, now)
+	if _, err := tx.Update(ctx, rec, nil); err != nil {
+		return fmt.Errorf("settle %s: %w", describe(rec.Object), err)
+	}
+	return a.forgetAfter(ctx, tx, c)
 }
 
 // OutputsChanged renders again, within tx, the objects that depend on the
@@ -561,25 +584,28 @@ func (s *Settler) OutputsChanged(ctx context.Context, tx *store.Tx, key object.K
 }
 
 // madeByParent reports whether rec, the target of c, is a child of a
-// Composition and c is a child Run of a Run on that Composition.
-func madeByParent(ctx context.Context, tx *store.Tx, c run.Created, rec store.Record) (bool, error) {
+// Composition and c is a child Run of a Run on that Composition, which it
+// returns.
+func madeByParent(ctx context.Context, tx *store.Tx, c run.Created, rec store.Record) (run.Created, bool, error) {
 	name := c.Record.Object.Metadata.Labels[run.LabelParentRun]
 	if name == "" || !render.IsChild(rec) {
-		return false, nil
+		return run.Created{}, false, nil
 	}
 	parent, err := run.Get(ctx, tx, name)
 	if errors.Is(err, store.ErrNotFound) {
-		return false, nil
+		return run.Created{}, false, nil
 	}
 	_, uid := render.ParentKey(rec)
-	return parent.Spec.Target.UID == uid, err
+	return parent, parent.Spec.Target.UID == uid, err
 }
 
 // renderParents renders again the parent of rec, the record of a child of a
 // Composition, and its parents in turn, and writes what they derive, or that
-// they do not render. With inner it stops before the one that is no child
-// itself. c is what changed rec. It returns the keys of those it rendered.
-func (a *Applier) renderParents(ctx context.Context, tx *store.Tx, rec store.Record, c cause, inner bool, now time.Time) ([]object.Key, error) {
+// they do not render. c is what changed rec, and by the child Run of a Run on
+// its parent that did, which is told of the generations this raises. Without by
+// it stops before the one that is no child itself. It returns the keys of those
+// it rendered.
+func (a *Applier) renderParents(ctx context.Context, tx *store.Tx, rec store.Record, c cause, by *run.Created, now time.Time) ([]object.Key, error) {
 	r, err := NewRenderer(ctx, tx, a.Catalog, a.Project)
 	if err != nil {
 		return nil, err
@@ -590,6 +616,11 @@ func (a *Applier) renderParents(ctx context.Context, tx *store.Tx, rec store.Rec
 		return nil, err
 	}
 	var out []object.Key
+	inner, tell := by == nil, by != nil
+	var child run.Created
+	if tell {
+		child = *by
+	}
 	for render.IsChild(rec) {
 		key, uid := render.ParentKey(rec)
 		parent, err := tx.Get(ctx, key)
@@ -599,11 +630,17 @@ func (a *Applier) renderParents(ctx context.Context, tx *store.Tx, rec store.Rec
 		if err != nil {
 			return nil, err
 		}
+		before := parent.Object.Metadata.Generation
 		if err := r.rewrite(ctx, &parent, rs, now); err != nil {
 			return nil, err
 		}
 		if parent, err = tx.Update(ctx, parent, nil); err != nil {
 			return nil, fmt.Errorf("render %s again: %w", describe(parent.Object), err)
+		}
+		if tell {
+			if child, tell, err = run.Raised(ctx, tx, child, parent, before); err != nil {
+				return nil, err
+			}
 		}
 		out = append(out, key)
 		rec = parent
@@ -679,17 +716,21 @@ func settleDelete(rec *store.Record, c run.Created, now time.Time) {
 }
 
 // convergeDependents renders again the objects that depend on the object
-// of rec, and makes the Runs of their converge that are due. The Compositions
+// of rec, or on a child in its tree, and makes the Runs of their converge that are due. The Compositions
 // inside another that the object is in render first: the others read what they
 // derive from it.
 func (a *Applier) convergeDependents(ctx context.Context, tx *store.Tx, rec store.Record, c cause, now time.Time) ([]string, error) {
-	inner, err := a.renderParents(ctx, tx, rec, c, true, now)
+	inner, err := a.renderParents(ctx, tx, rec, c, nil, now)
 	if err != nil {
 		return nil, err
 	}
 	changed := map[object.Key]bool{rec.Object.Key(): true}
 	for _, k := range inner {
 		changed[k] = true
+	}
+	// Those that refer to a child alone do not depend on its parent.
+	if err := treeKeys(ctx, tx, rec, changed); err != nil {
+		return nil, err
 	}
 	r, err := NewRenderer(ctx, tx, a.Catalog, a.Project)
 	if err != nil {
@@ -719,6 +760,32 @@ func (a *Applier) convergeDependents(ctx context.Context, tx *store.Tx, rec stor
 		}
 	}
 	return made, nil
+}
+
+// treeKeys adds to keys those of the children of rec that are stored, and of
+// theirs in turn, when it is a Composition.
+func treeKeys(ctx context.Context, tx *store.Tx, rec store.Record, keys map[object.Key]bool) error {
+	rendered, _, err := render.ReadRendered(rec)
+	if err != nil {
+		return err
+	}
+	for _, c := range rendered.Composed {
+		child, err := tx.Get(ctx, c.Object.Key())
+		if errors.Is(err, store.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if _, uid := render.ParentKey(child); !render.IsChild(child) || uid != rec.Object.Metadata.UID {
+			continue
+		}
+		keys[child.Object.Key()] = true
+		if err := treeKeys(ctx, tx, child, keys); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // dropCondition removes the condition of type typ with reason from status.

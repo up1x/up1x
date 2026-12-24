@@ -12,7 +12,8 @@ keeps them, and the kernel resolves them there.
 A Secret without `keys` has exactly one key, `value`. A Secret with
 `keys` has those keys and no other. Writing a key the Secret does not
 have is refused, and the message names the keys it has; so a Secret with
-`keys: [token]` refuses a value without a key.
+`keys: [token]` refuses a value without a key. A key has at most 253
+characters.
 
 ## Writing a value
 
@@ -36,7 +37,10 @@ a key that the target of the Run or an object it refers to directly
 refers to ([`protocol/README.md`](protocol/README.md)). On a server it is given
 only when someone who may use the Secret applied that object
 ([`rbac.md`](rbac.md#the-secrets-granted-to-an-object)). Each call, given
-or refused, is recorded in the audit log without the value.
+or refused, is recorded in the audit log without the value. As a refused call
+may name anything, the Secret and the key that it names are masked there
+([below](#masking)), and one that names no Secret or key there can be is
+recorded without them.
 
 The key that the requests for a webhook are signed with is read by the kernel
 alone ([`server.md`](server.md#webhooks)), under the same rights, and only when
@@ -98,8 +102,11 @@ that gave it. Only the kernel writes its value: `api/setSecretValue` and
   its reference, and never makes it up. When something else has that name
   as well, the outputs are refused (`SecretNameTaken`, a Run fails with
   `InvalidOutput`).
-- **Sensitive inputs** are kept in the temporary Secret
-  `<run>-input-<field>`, and the answer to a `secret` Input in the
+- **Sensitive inputs** are each kept in a temporary Secret of their own,
+  `<run>-input-<field>-<hash>`: `<run>-input-<field>` is cut as a name that is
+  too long (below), and the hash is that of the JSON Pointer of the input, as
+  the names of two inputs may join to the same. The reference in the spec of
+  the Run gives the name. The answer to a `secret` Input is kept in the
   temporary Secret named after the Input. A temporary Secret also carries
   the label `up1x.dev/run` with the name of its Run, and goes once the Run
   is final, however it ends.
@@ -124,7 +131,8 @@ from outside rather than with `secret/resolve`.
 
 Before the kernel writes or passes on what the Run produced, it replaces
 each masked value with the marker `***`. That covers its log (also when the
-action's logs are `ephemeral` and only go to clients that follow the Run),
+action's logs are `ephemeral`, which the kernel holds in memory for the clients
+that follow the Run and never writes to the store or its own log),
 its progress,
 its outputs, its plan and any error of its dry run, the statuses its
 plugin writes with `object/status`, the message, reason and details of

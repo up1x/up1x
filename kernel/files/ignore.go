@@ -86,6 +86,38 @@ func (p pattern) match(rel string, dir bool) bool {
 	return matchSegs(p.segs, strings.Split(rel, "/"))
 }
 
+// whole reports whether p names the folder dir, relative to the workspace, and
+// ignores it as a whole: it matches dir itself, or does without the segments "*"
+// and "**" at its end, as dist/*, dist/** and dist/**/* do for dist, and the last
+// segment before those is a name. One that ends in a wildcard, such as * or d*,
+// says nothing of dir: it is meant for whatever it matches.
+func (p pattern) whole(dir string) bool {
+	for i := len(p.segs) - 1; ; i-- {
+		if i < 0 {
+			return false
+		}
+		if p.segs[i] == "*" || p.segs[i] == "**" {
+			continue
+		}
+		if strings.ContainsAny(p.segs[i], "*?[") {
+			return false
+		}
+		break
+	}
+	for !p.negate {
+		if p.match(dir, true) {
+			return true
+		}
+		n := len(p.segs) - 1
+		// One for folders only, such as dist/*/, leaves the files in dir.
+		if n < 0 || p.dirOnly || (p.segs[n] != "*" && p.segs[n] != "**") {
+			return false
+		}
+		p.segs = p.segs[:n]
+	}
+	return false
+}
+
 // matchSegs matches the segments of a path against those of a pattern: "**"
 // matches any number of segments, and a trailing "**" at least one.
 func matchSegs(pat, segs []string) bool {

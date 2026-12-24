@@ -37,6 +37,12 @@ var reconcileLogMu sync.Mutex
 //	              of the refusal
 //	fail          true: it writes the condition Ready False with the
 //	              reason Failing, notes {"failed": true} and fails
+//	keep          true: each status it writes also has the outputs that the
+//	              object had when it was sent
+//	writes        how often it writes the condition, one after the other
+//	createOnly    true: it asks for the Run without a status before
+//	repairOn      the name of the object of its kind to ask for the Run on
+//	              instead, on behalf of this one
 //	hold          a file: before all this it writes that file plus
 //	              ".started" and waits until the file exists
 //
@@ -54,6 +60,19 @@ func reconcile(ctx context.Context, log string, o sdk.Object) error {
 			return err
 		}
 	}
+	setStatus := func(st map[string]any) (err error) {
+		if outputs := o.Status["outputs"]; test["keep"] == true && outputs != nil {
+			st["outputs"] = outputs
+		}
+		writes := int64(1)
+		if n, ok := test["writes"].(json.Number); ok {
+			writes, _ = n.Int64()
+		}
+		for ; writes > 0 && err == nil; writes-- {
+			_, err = server.SetStatus(ctx, ref, st)
+		}
+		return err
+	}
 	if test["fail"] == true {
 		if _, err := server.SetStatus(ctx, ref, ready("False", "Failing")); err != nil {
 			return err
@@ -67,11 +86,14 @@ func reconcile(ctx context.Context, log string, o sdk.Object) error {
 	if spec, ok := test["writeSpec"]; ok {
 		_, err = server.SetStatus(ctx, ref, map[string]any{writeSpecMarker: spec})
 	} else if file, _ := test["drift"].(string); file != "" && exists(file) {
-		if _, err = server.SetStatus(ctx, ref, ready("False", "Drift")); err == nil {
+		if test["createOnly"] != true {
+			err = setStatus(ready("False", "Drift"))
+		}
+		if err == nil {
 			err = repair(ctx, o, test, note)
 		}
 	} else {
-		_, err = server.SetStatus(ctx, ref, ready("True", "InSync"))
+		err = setStatus(ready("True", "InSync"))
 	}
 	if e, ok := errors.AsType[*sdk.Error](err); ok {
 		note["code"], note["reason"] = json.Number(fmt.Sprint(e.Code)), e.Reason
@@ -88,8 +110,12 @@ func repair(ctx context.Context, o sdk.Object, test, note map[string]any) error 
 		action = "run"
 	}
 	inputs, _ := test["repairInputs"].(map[string]any)
+	target := o.Ref()
+	if name, ok := test["repairOn"].(string); ok {
+		target.Name = name
+	}
 	got, err := server.CreateRun(ctx, sdk.NewRun{
-		Target: o.Ref(), Action: action, Inputs: inputs, OnBehalfOf: strings.ToLower(o.Kind) + "/" + o.Name(),
+		Target: target, Action: action, Inputs: inputs, OnBehalfOf: strings.ToLower(o.Kind) + "/" + o.Name(),
 	})
 	if err == nil {
 		note["run"], note["existing"] = got.Run.Name(), got.Existing

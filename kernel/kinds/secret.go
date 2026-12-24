@@ -20,6 +20,9 @@ type SecretSpec struct {
 // DefaultSecretKey is the one key of a Secret that declares no keys.
 const DefaultSecretKey = "value"
 
+// MaxSecretKey is the length in characters of the longest key of a Secret.
+const MaxSecretKey = 253
+
 // ValueKeys returns the keys the Secret has a value for: its keys, or
 // DefaultSecretKey alone when it declares none.
 func (s SecretSpec) ValueKeys() []string {

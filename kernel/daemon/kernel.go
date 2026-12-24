@@ -256,19 +256,20 @@ func Run(ctx context.Context, opts Options) (err error) {
 	})
 	secrets := secret.New(secret.Options{Store: s, Dir: loc.Dir, Keyring: opts.Keyring, Logger: opts.Logger})
 	k.secrets = secrets
+	followed := run.NewFollowed(nil)
 	k.invoker = run.NewInvoker(run.InvokerOptions{
 		Store: s, Plugins: k.plugins, Workspace: loc.Workspace, Secrets: secrets, Env: k.env, Serve: opts.Serve,
 		OutsideRun: k.outputsChanged, Submit: func(name string) { k.executor.Submit(name) },
-		Privilege: k.privilege(cfg), Tools: k.tools,
+		Privilege: k.privilege(cfg), Tools: k.tools, Follow: followed.Add,
 	})
 	k.ws.Validate = k.invoker.Validate
 	k.executor = run.NewExecutor(run.ExecutorOptions{
-		Store: s, Invoker: k.invoker, Env: k.env, Settle: k.settle, Logger: opts.Logger,
+		Store: s, Invoker: k.invoker, Env: k.env, Settle: k.settle, Logger: opts.Logger, Followed: followed,
 	})
 	k.api = &api.Server{
 		Store: s, Workspace: k.ws, Executor: k.executor, Owner: owner,
 		Installed: k.current, Install: k.Applied,
-		Secrets: secrets, Passwords: k.invoker.Passwords(), Validate: k.invoker.Validate,
+		Secrets: secrets, Passwords: k.invoker.Passwords(), Validate: k.invoker.Validate, Followed: followed,
 		Serve: opts.Serve, OpenMethods: []string{MethodStatus},
 	}
 	if in != nil {

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json/jsontext"
 	"errors"
-	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -18,7 +17,6 @@ import (
 	"github.com/up1x/up1x/kernel/rbac"
 	"github.com/up1x/up1x/kernel/run"
 	"github.com/up1x/up1x/kernel/store"
-	"github.com/up1x/up1x/kernel/value"
 	"github.com/up1x/up1x/spec"
 )
 
@@ -216,14 +214,17 @@ func (s *Server) history(ctx context.Context, key object.Key, number int64) (any
 }
 
 func (s *Server) logs(ctx context.Context, rec store.Record, after int64) (Logs, error) {
-	var st kinds.RunStatus
-	if err := value.UnmarshalValue(rec.Object.Status, &st); err != nil {
-		return Logs{}, fmt.Errorf("read the status of run %s: %w", rec.Object.Metadata.Name, err)
+	c, err := run.Decode(rec)
+	if err != nil {
+		return Logs{}, err
 	}
 	// The phase is read before the entries, so a Run that has ended has
 	// written them all.
-	entries, more, err := s.Store.ReadLog(ctx, rec.Object.Metadata.UID, after, logPage, logPageBytes)
-	if err != nil {
+	var entries []store.LogEntry
+	var more bool
+	if c.Status.Logs == kinds.LogsEphemeral {
+		entries, more = s.Followed.Read(c, after, logPage, logPageBytes)
+	} else if entries, more, err = s.Store.ReadLog(ctx, rec.Object.Metadata.UID, after, logPage, logPageBytes); err != nil {
 		return Logs{}, err
 	}
 	out := Logs{Entries: []LogEntry{}, Next: after}
@@ -231,7 +232,7 @@ func (s *Server) logs(ctx context.Context, rec store.Record, after int64) (Logs,
 		out.Entries = append(out.Entries, LogEntry{Seq: e.Seq, Stream: e.Stream, At: e.At.UTC().Format(timeFormat), Data: string(e.Data)})
 		out.Next = e.Seq
 	}
-	out.Ended = st.Phase.Final() && !more
+	out.Ended = c.Status.Phase.Final() && !more
 	return out, nil
 }
 

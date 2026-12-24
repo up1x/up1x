@@ -444,7 +444,7 @@ Run that waits only for a person does not.
 
 Runs of a converge, a delete or an adopt carry the label
 `up1x.dev/lifecycle`.
-When one that is not a dry run ends, it gets the label
+When one of them, or any Run on a Composition, that is not a dry run ends, it gets the label
 `up1x.dev/settle: pending` in the same write, and the executor then
 writes its outcome into its target, in one transaction that also removes
 the label; a kernel that restarts takes these up again.
@@ -481,10 +481,14 @@ When an action with `keepResult: true` succeeds, the kernel writes
 `value` is `status.outputs` of the Run, `at` the time in RFC 3339 and
 `run` the name of the Run.
 
-A Run whose logs are `ephemeral` writes no log to the Store: what the
-plugin sends with `run/log` goes only to the clients that follow the
-Run. Of its outputs, the strings go to those clients too; the other
-outputs are stored.
+A Run whose logs are `ephemeral`, which its `status.logs` then says, writes no
+log to the Store: what the plugin sends with `run/log` goes only to the clients
+that follow the Run. Of its outputs, the strings go to those clients too, as
+`<name>: <text>` in the stream `outputs`; the other outputs are stored. The
+kernel holds the latest 1 MiB of this in memory, and lets go of it 30 seconds
+after the Run has ended or when it stops. A client reads it as any other log
+([`api.md`](api.md)); where some of it is no longer held, a line in the stream
+`stderr` says so.
 
 A Run on a plugin with the permission `host-env` records in
 `status.forwardedEnv` the names, never the values, of the variables of

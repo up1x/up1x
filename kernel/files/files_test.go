@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -225,6 +226,76 @@ func TestIgnoredFilesAreLeftOutOfTheSnapshot(t *testing.T) {
 	}
 	if v["files"] != int64(len(want)) {
 		t.Errorf("files = %v, want %d", v["files"], len(want))
+	}
+}
+
+func TestAFolderThatIsNamedIsTakenThoughAFileAboveIgnoresIt(t *testing.T) {
+	t.Parallel()
+	built := map[string]string{"a.js": "a", "a.js.map": "map", "sub/b.js": "b", "sub/deep/c.js": "c"}
+	noMaps := map[string]string{"a.js": "a", "sub/b.js": "b", "sub/deep/c.js": "c"}
+	tests := map[string]struct {
+		// ignore is the .gitignore at the root, and folder the one that is named.
+		ignore, folder string
+		content, want  map[string]string
+	}{
+		"dist/":                            {ignore: "dist/\n", want: built},
+		"dist":                             {ignore: "dist\n", want: built},
+		"dist/*":                           {ignore: "dist/*\n", want: built},
+		"dist/**":                          {ignore: "dist/**\n", want: built},
+		"dist/**/*":                        {ignore: "dist/**/*\n", want: built},
+		"/dist/*":                          {ignore: "/dist/*\n", want: built},
+		"**/dist/**":                       {ignore: "**/dist/**\n", want: built},
+		"all but a few":                    {ignore: "*\n!*.md\n", want: map[string]string{}},
+		"with a pattern for what is in it": {ignore: "dist/*\n*.map\n", want: noMaps},
+		"with a pattern for a path in it":  {ignore: "dist/*\ndist/sub/\n", want: map[string]string{"a.js": "a", "a.js.map": "map"}},
+		"one for the folders in it alone":  {ignore: "dist/*/\n", want: map[string]string{"a.js": "a", "a.js.map": "map"}},
+		"a list of what is taken": {
+			ignore: "*\n!*/\n!*.ts\n", content: map[string]string{"dist/a.ts": "a", "dist/.env": "TOKEN=x", "dist/db.sqlite": "db"},
+			want: map[string]string{"a.ts": "a"},
+		},
+		"a pattern for many names": {
+			ignore: "d*\n", content: map[string]string{"dist/a.js": "a", "dist/db.sqlite": "db"}, want: map[string]string{"a.js": "a"},
+		},
+		"one for all of many folders": {ignore: "dist*/**\n", want: map[string]string{}},
+		"a folder in one that is ignored": {
+			ignore: "build/**\n", folder: "build/dist",
+			content: map[string]string{"build/dist/a.js": "a", "build/other.js": "o"}, want: map[string]string{"a.js": "a"},
+		},
+		"patterns that say nothing of the folder": {
+			ignore: ".env\nnode_modules/\n", folder: "app",
+			content: map[string]string{"app/main.js": "m", "app/.env": "TOKEN=x", "app/node_modules/x/i.js": "i"},
+			want:    map[string]string{"main.js": "m"},
+		},
+		"a path within the folder": {
+			ignore: "/site/drafts/\n", folder: "site",
+			content: map[string]string{"site/index.html": "home", "site/drafts/d.html": "d"}, want: map[string]string{"index.html": "home"},
+		},
+		"an ignore file in the folder": {
+			content: map[string]string{"dist/a.js": "a", "dist/.gitignore": "*\n"}, want: map[string]string{},
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			content, folder := map[string]string{}, "dist"
+			if tt.folder != "" {
+				folder = tt.folder
+			}
+			if tt.ignore != "" {
+				content[".gitignore"] = tt.ignore
+			}
+			for p, c := range built {
+				if tt.content == nil {
+					content["dist/"+p] = c
+				}
+			}
+			maps.Copy(content, tt.content)
+			_, st := workspace(t, content)
+			got, _ := snapshot(t, st, folder)
+			if diff := cmp.Diff(tt.want, got); diff != "" {
+				t.Errorf("snapshot (-want +got):\n%s", diff)
+			}
+		})
 	}
 }
 

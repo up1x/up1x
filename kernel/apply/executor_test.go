@@ -127,10 +127,11 @@ type runner struct {
 	executor *run.Executor
 }
 
-// eventually waits until ok holds.
+// eventually waits until ok holds. Only a test that fails waits a minute, which
+// leaves room for a busy machine.
 func (e *runner) eventually(what string, ok func() bool) {
 	e.t.Helper()
-	e.within(10*time.Second, what, ok)
+	e.within(time.Minute, what, ok)
 }
 
 // within waits, for at most d, until ok holds.

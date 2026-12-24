@@ -10,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -33,8 +34,9 @@ const closeGrace = 2 * time.Second
 // For a request, the result is sent back as the result member; an *Error
 // is sent as it is, and any other error as CodeInternalError without its
 // text. A response larger than MaxMessageSize is sent as CodeInternalError with
-// the reason MessageTooLarge in its place. For a notification the result is
-// dropped.
+// the reason MessageTooLarge in its place, and one that has no JSON form with
+// the reason InvalidMessage; invalid UTF-8 in the message of an *Error is only
+// replaced. For a notification the result is dropped.
 //
 // Requests are handled concurrently, each in its own goroutine. Notifications
 // are handled one at a time, in the order they arrive, on the goroutine that
@@ -236,6 +238,11 @@ func (c *Conn) dispatch(ctx context.Context, line []byte, handlers *sync.WaitGro
 		}
 		return
 	}
+	if _, err := encode(m.ID); err != nil {
+		// No answer could carry the id, so nothing is done.
+		c.reply(ctx, nil, m.Method, nil, NewError(CodeInvalidRequest, "", "the id cannot be sent back: "+err.Error()))
+		return
+	}
 	handlers.Go(func() {
 		result, err := c.handle(hctx, m.Method, params)
 		c.reply(ctx, m.ID, m.Method, result, err)
@@ -264,28 +271,26 @@ func (c *Conn) deliver(m *message) {
 }
 
 // reply sends the response to the request with the given id, for method; a nil
-// id is sent as null. A response that is too large is replaced by an error, so
-// that the other end does not wait for one that never comes.
+// id is sent as null. A response that is too large or cannot be encoded is
+// replaced by an error, so that the other end does not wait for one that never
+// comes.
 func (c *Conn) reply(ctx context.Context, id jsontext.Value, method string, result any, err error) {
 	if id == nil {
 		id = jsontext.Value("null")
 	}
 	m := message{JSONRPC: "2.0", ID: id}
+	var werr error
 	if err == nil {
-		b, merr := jcs.Marshal(result)
-		if merr != nil {
-			c.opts.Logger.ErrorContext(ctx, "encode result", "error", merr)
-			err = merr
-		} else {
-			m.Result = b
-		}
-	}
-	if err != nil {
+		m.Result, werr = encode(result)
+	} else {
 		e, ok := errors.AsType[*Error](err)
 		if !ok {
 			e = NewError(CodeInternalError, "", "internal error")
 		}
-		m.Error = e
+		sent := *e
+		// The text may quote what a program wrote.
+		sent.Message = strings.ToValidUTF8(e.Message, "\uFFFD")
+		m.Error = &sent
 	}
 	var out any = &m
 	if m.Error != nil && m.Error.Raw != nil {
@@ -294,15 +299,38 @@ func (c *Conn) reply(ctx context.Context, id jsontext.Value, method string, resu
 		}}
 	}
 	ctx = context.WithoutCancel(ctx)
-	werr := <-c.send(ctx, out)
-	if errors.Is(werr, ErrMessageTooLarge) {
+	if werr == nil {
+		werr = <-c.send(ctx, out)
+	}
+	var instead *Error
+	switch {
+	case errors.Is(werr, ErrMessageTooLarge):
 		c.opts.Logger.ErrorContext(ctx, "response is too large", "method", method)
-		werr = <-c.send(ctx, &message{JSONRPC: "2.0", ID: id, Error: NewError(CodeInternalError, "MessageTooLarge",
-			"the response is larger than "+strconv.Itoa(MaxMessageSize)+" bytes, so it was not sent; the call may have taken effect")})
+		instead = NewError(CodeInternalError, "MessageTooLarge",
+			"the response is larger than "+strconv.Itoa(MaxMessageSize)+" bytes, so it was not sent; the call may have taken effect")
+	case errors.Is(werr, errEncode):
+		c.opts.Logger.ErrorContext(ctx, "response has no JSON form", "method", method, "error", werr)
+		instead = NewError(CodeInternalError, "InvalidMessage",
+			"the response cannot be written as JSON, so it was not sent; the call may have taken effect")
+	}
+	if instead != nil {
+		werr = <-c.send(ctx, &message{JSONRPC: "2.0", ID: id, Error: instead})
 	}
 	if werr != nil {
 		c.opts.Logger.DebugContext(ctx, "write response", "error", werr)
 	}
+}
+
+// errEncode is wrapped by the error of a message that has no JSON form.
+var errEncode = errors.New("encode message")
+
+// encode returns the canonical form of m.
+func encode(m any) ([]byte, error) {
+	b, err := jcs.Marshal(m)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", errEncode, err)
+	}
+	return b, nil
 }
 
 // send writes m after the messages before it, in a goroutine of its own, and
@@ -312,12 +340,12 @@ func (c *Conn) reply(ctx context.Context, id jsontext.Value, method string, resu
 // reads it or the connection is closed, as half of one would break the rest.
 func (c *Conn) send(ctx context.Context, m any) <-chan error {
 	sent := make(chan error, 1)
-	b, err := jcs.Marshal(m)
+	b, err := encode(m)
 	if err == nil && len(b) > MaxMessageSize {
-		err = ErrMessageTooLarge
+		err = fmt.Errorf("encode message: %w", ErrMessageTooLarge)
 	}
 	if err != nil {
-		sent <- fmt.Errorf("encode message: %w", err)
+		sent <- err
 		return sent
 	}
 	go func() {

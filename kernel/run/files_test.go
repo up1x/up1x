@@ -34,7 +34,7 @@ func fileEnv(t *testing.T, content map[string]string) (*execEnv, *apply.Applier)
 	f[def] = strings.Replace(f[def], "properties: { size: { type: integer } }",
 		"properties: { size: { type: integer }, page: { type: string, format: up1x-file }, site: { type: string, format: up1x-dir },"+
 			" other: { type: string, x-up1x-ref: { kind: machines.example.com/Machine } } }", 1)
-	e := newExecEnvWith(t, execSetup{files: f, kinds: []string{"Machine"}, actions: execActionNames})
+	e := newExecEnvWith(t, execSetup{files: f, kinds: []string{"Machine"}, actions: execActionNames, storeClock: true})
 	e.files(content)
 	return e, &apply.Applier{Store: e.store, Catalog: e.ws.Catalog, Project: render.Project{Name: "shop"}, Policies: e.set}
 }
@@ -294,7 +294,7 @@ func TestApplyRefusesAPathInsideAnObjectThatATemplateGives(t *testing.T) {
 	def := "pkgs/machines/defs/machine.yaml"
 	f[def] = strings.Replace(f[def], "properties: { size: { type: integer } }",
 		"properties: { config: { type: object, properties: { file: { type: string, format: up1x-file } } } }", 1)
-	e := newExecEnvWith(t, execSetup{files: f, kinds: []string{"Machine"}, actions: execActionNames})
+	e := newExecEnvWith(t, execSetup{files: f, kinds: []string{"Machine"}, actions: execActionNames, storeClock: true})
 	e.files(map[string]string{"shop.txt": "p"})
 	a := &apply.Applier{Store: e.store, Catalog: e.ws.Catalog, Project: render.Project{Name: "shop"}, Policies: e.set}
 	_, err := e.applyMachine(a, "m1", `{"config": "${{'file': project.name + '.txt'}}"}`, false)
@@ -325,7 +325,7 @@ spec:
     - id: one
       template: { apiVersion: machines.example.com/v1, kind: Machine, spec: { page: "${self.spec.page}" } }
 `
-	e := newExecEnvWith(t, execSetup{files: f, kinds: []string{"Machine"}, actions: execActionNames})
+	e := newExecEnvWith(t, execSetup{files: f, kinds: []string{"Machine"}, actions: execActionNames, storeClock: true})
 	e.files(map[string]string{"child.txt": "child", "label.txt": "label", "mine.txt": "mine"})
 	a := &apply.Applier{Store: e.store, Catalog: e.ws.Catalog, Project: render.Project{Name: "shop"}, Policies: e.set}
 	rack := kerneltest.Object(t, e.ws.Catalog, "machines.example.com/Rack", "r1", `{"page": "child.txt", "label": "label.txt"}`)

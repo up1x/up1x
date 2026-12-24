@@ -43,7 +43,7 @@ const machineGroup = "machines.example.com"
 
 const machineAPI = machineGroup + "/v1"
 
-var actionNames = []string{"apply", "remove", "run", "risky", "adopt"}
+var actionNames = []string{"apply", "remove", "run", "risky", "adopt", "quiet"}
 
 func files() map[string]string {
 	inputs := "{ type: object, properties: { do: { type: string }, mask: { type: array }, chunks: { type: array }, input: { type: object, properties: { type: { type: string }, prompt: { type: string } } } } }"
@@ -72,6 +72,7 @@ func files() map[string]string {
 			"    - { name: remove, inputs: " + inputs + ", traits: { effect: write, reversibility: reversible, idempotent: true, privilege: user } }\n" +
 			"    - { name: run, inputs: " + inputs + ", traits: { effect: write, reversibility: reversible, dryRun: true, privilege: user } }\n" +
 			"    - { name: risky, inputs: " + inputs + ", traits: { effect: write, reversibility: irreversible, privilege: user } }\n" +
+			"    - { name: quiet, logs: ephemeral, inputs: { type: object, additionalProperties: true }, traits: { effect: read, reversibility: reversible, idempotent: true, privilege: user } }\n" +
 			"    - { name: adopt, traits: { effect: write, reversibility: reversible, idempotent: true, privilege: user } }\n",
 		"pkgs/machines/defs/disk.yaml": "apiVersion: up1x.dev/v1alpha1\nkind: Definition\nmetadata: { name: disks.machines.example.com }\nspec:\n" +
 			"  group: machines.example.com\n  names: { kind: Disk, plural: disks, singular: disk }\n" +
@@ -147,9 +148,10 @@ func newEnv(t *testing.T) *env {
 		}),
 	})
 	t.Cleanup(func() { plugins.Stop(context.Background()) })
-	iv = run.NewInvoker(run.InvokerOptions{Store: e.store, Plugins: plugins})
+	followed := run.NewFollowed(nil)
+	iv = run.NewInvoker(run.InvokerOptions{Store: e.store, Plugins: plugins, Follow: followed.Add})
 	e.executor = run.NewExecutor(run.ExecutorOptions{
-		Store: e.store, Invoker: iv, Tick: 5 * time.Millisecond,
+		Store: e.store, Invoker: iv, Tick: 5 * time.Millisecond, Followed: followed,
 		Env: func(ctx context.Context, tx *store.Tx) (run.Env, error) {
 			in, err := e.current()
 			if err != nil {
@@ -189,7 +191,7 @@ func newEnv(t *testing.T) *env {
 		}
 	})
 	e.server = &api.Server{
-		Store: e.store, Workspace: ws, Executor: e.executor, Owner: e.owner,
+		Store: e.store, Workspace: ws, Executor: e.executor, Owner: e.owner, Followed: followed,
 		Installed: e.current,
 		Secrets:   secret.New(secret.Options{Store: e.store, Dir: t.TempDir(), Keyring: secret.NoKeyring{}}),
 		Install: func(ctx context.Context, in *apply.Installed) error {

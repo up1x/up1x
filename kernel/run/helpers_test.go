@@ -3,6 +3,7 @@ package run_test
 import (
 	"os"
 	"testing"
+	"time"
 
 	"github.com/up1x/up1x/kernel/internal/kerneltest"
 	"github.com/up1x/up1x/kernel/object"
@@ -135,4 +136,14 @@ func (e *env) mustCreate(t *testing.T, req run.Request) run.Created {
 		t.Fatalf("Create: %v", err)
 	}
 	return c
+}
+
+// eventually waits until ok, which what describes.
+func eventually(t *testing.T, what string, ok func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(patience); !ok(); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("it never happened: %s", what)
+		}
+	}
 }

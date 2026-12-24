@@ -1,17 +1,25 @@
 package run_test
 
 import (
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/go-cmp/cmp"
 
+	"github.com/up1x/up1x/kernel/ids"
 	"github.com/up1x/up1x/kernel/internal/kerneltest"
 	"github.com/up1x/up1x/kernel/kinds"
 	"github.com/up1x/up1x/kernel/object"
 	"github.com/up1x/up1x/kernel/run"
+	"github.com/up1x/up1x/kernel/secret"
 	"github.com/up1x/up1x/kernel/store"
 )
 
@@ -160,4 +168,186 @@ func TestTheRetentionOfARunIsNoChangeOfItsTarget(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// sweep makes the Executor, which does not run, look at the Runs once.
+func (e *execEnv) sweep() {
+	e.t.Helper()
+	if err := e.executor.Recover(e.t.Context()); err != nil {
+		e.t.Fatal(err)
+	}
+	e.executor.Sweep(e.t.Context())
+}
+
+// putBlob keeps content, which nothing refers to, and returns its digest.
+func (e *execEnv) putBlob(content string) string {
+	e.t.Helper()
+	var b store.Blob
+	if err := e.store.Tx(e.t.Context(), func(tx *store.Tx) (err error) {
+		b, err = tx.PutBlob(e.t.Context(), strings.NewReader(content))
+		return err
+	}); err != nil {
+		e.t.Fatal(err)
+	}
+	return b.Digest
+}
+
+// hasBlob reports whether the store holds the blob with digest.
+func (e *execEnv) hasBlob(digest string) bool {
+	e.t.Helper()
+	_, err := e.store.GetBlob(e.t.Context(), digest, 0, 1)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		e.t.Fatal(err)
+	}
+	return err == nil
+}
+
+func TestASweepRemovesWhatTheStoreNoLongerHasToKeep(t *testing.T) {
+	t.Parallel()
+	e, a := fileEnv(t, map[string]string{"site/index.html": "one"})
+	ctx := t.Context()
+	site := func() string {
+		m := e.mustApplyMachine(a, "m1", `{"site": "site"}`)
+		return m.Effective["site"].(map[string]any)["digest"].(string)
+	}
+	audit := func(run string) {
+		if err := e.store.Tx(ctx, func(tx *store.Tx) error {
+			_, err := tx.AppendAudit(ctx, store.AuditEntry{Run: run, Principal: "user:budi", CreatedBy: "user:budi", Surface: "cli", Target: store.AuditTarget{APIVersion: "machines.example.com/v1", Kind: "Machine", Name: "m1"}, Action: "run", Phase: "Succeeded"})
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m2 := e.machine("m2", "")
+	for i := range store.RevisionsKept + 4 {
+		e.resize("m2", i+1)
+	}
+	replaced := site()
+	e.files(map[string]string{"site/index.html": "two"})
+	inUse := site()
+	old, young := ids.New(), ids.New()
+	audit(old)
+	e.clock.add(store.AuditAge + time.Hour)
+	audit(young)
+	fresh := e.putBlob("not referred to yet")
+
+	e.sweep()
+	if e.hasBlob(replaced) {
+		t.Error("the snapshot of the folder that nothing refers to stays")
+	}
+	if !e.hasBlob(inUse) || !e.hasBlob(fresh) {
+		t.Errorf("the snapshot the spec holds stays: %v, a blob within its grace: %v, want both", e.hasBlob(inUse), e.hasBlob(fresh))
+	}
+	if gone, kept := e.phases(old), e.phases(young); len(gone) != 0 || len(kept) != 1 {
+		t.Errorf("audit entries: %v past their time and %v within it, want the latter alone", gone, kept)
+	}
+	revs, err := e.store.Revisions(ctx, m2.Object.Key())
+	if err != nil || len(revs) != store.RevisionsKept {
+		t.Errorf("%d revisions stay (%v), want the latest %d", len(revs), err, store.RevisionsKept)
+	}
+
+	e.clock.add(store.BlobGrace)
+	e.sweep()
+	if e.hasBlob(fresh) {
+		t.Error("a blob that nothing refers to stays past its grace")
+	}
+}
+
+func TestTheBlobsOfARunGoAnHourAfterTheRun(t *testing.T) {
+	t.Parallel()
+	e, a := fileEnv(t, map[string]string{"page.txt": "one"})
+	m := e.mustApplyMachine(a, "m1", `{"page": "page.txt"}`)
+	digest := m.Effective["page"].(map[string]any)["digest"].(string)
+	name := e.submit(m, "run", runOptions{})
+	e.files(map[string]string{"page.txt": "two"})
+	e.mustApplyMachine(a, "m1", `{"page": "page.txt"}`)
+	c := e.get(name)
+	if err := e.store.Tx(t.Context(), func(tx *store.Tx) error {
+		rec := c.Record
+		rec.Object.Status["phase"] = string(kinds.PhaseFailed)
+		rec.Object.Status["finishedAt"] = e.clock.Now().UTC().Format(time.RFC3339Nano)
+		_, err := tx.Update(t.Context(), rec, nil)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	e.clock.add(run.LongRetention - time.Hour)
+	e.sweep()
+	if !e.hasBlob(digest) {
+		t.Fatal("the blob of a Run that is kept is gone")
+	}
+	e.clock.add(2 * time.Hour)
+	e.sweep()
+	if !e.hasBlob(digest) {
+		t.Fatal("the blob went with its Run, without its grace")
+	}
+	e.clock.add(run.PruneEvery)
+	e.sweep()
+	if e.hasBlob(digest) {
+		t.Error("the blob of the Run that was removed stays")
+	}
+}
+
+func TestThePlanOfAnApprovalThatWaitsLongIsStillRead(t *testing.T) {
+	t.Parallel()
+	e := newExecEnvWith(t, execSetup{files: machineFiles(), kinds: []string{"Machine"}, actions: execActionNames, storeClock: true})
+	e.start()
+	unused := e.putBlob("nothing refers to it")
+	name, _ := savedPlanRun(t, e, "m1", savedPlan, map[string]any{"plain": "just a note"})
+	note := secret.BlobDigest([]byte("just a note")).Digest
+	e.clock.add(10 * store.BlobGrace)
+	eventually(t, "the store is pruned", func() bool { return !e.hasBlob(unused) })
+	if !e.hasBlob(note) {
+		t.Error("the plain blob of the plan is gone")
+	}
+	e.approve(name)
+	sum := sha256.Sum256([]byte(savedPlan))
+	if c := e.awaitPhase(name, kinds.PhaseSucceeded); c.Status.Outputs["sha256"] != hex.EncodeToString(sum[:]) {
+		t.Errorf("the Run read %v, want the plan of its approval", c.Status.Outputs)
+	}
+}
+
+func TestAWatcherWhoseCursorIsPastTheRetentionIsToldWhatItLost(t *testing.T) {
+	t.Parallel()
+	e := newExecEnvWith(t, execSetup{files: machineFiles(), kinds: []string{"Machine"}, actions: execActionNames, permissions: mayUseEvents, storeClock: true})
+	e.start()
+	host := e.machine("ctl", "")
+	e.machine("ticks", "")
+	e.do(host, map[string]any{"do": "emit", "event": tick("old", nil), "outside": true})
+	unused := e.putBlob("nothing refers to it")
+	e.clock.add(store.EventAge + time.Hour)
+	// The Executor prunes by itself.
+	eventually(t, "the store is pruned", func() bool { return !e.hasBlob(unused) })
+	if out := e.do(host, map[string]any{"do": "watch", "source": "ticks", "cursor": "0"}); out["lost"] != true {
+		t.Errorf("event/watch = %v, want lost", out)
+	}
+	got := e.read(host, map[string]any{"outside": true, "watch": true, "from": "1", "object": machineRef("")})
+	if got["code"] != json.Number("-32013") || got["reason"] != "Compacted" {
+		t.Errorf("object/watch from 1 gave %v, want -32013 Compacted", got)
+	}
+}
+
+func TestAStoreThatCannotBePrunedDoesNotStopTheSweep(t *testing.T) {
+	t.Parallel()
+	e := newExecEnvWith(t, execSetup{files: machineFiles(), kinds: []string{"Machine"}, actions: execActionNames, storeClock: true})
+	unused := e.putBlob("nothing refers to it")
+	db, err := sql.Open("sqlite", filepath.Join(e.store.Workspace(), "store.db")+"?_pragma=busy_timeout(60000)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	if _, err := db.ExecContext(t.Context(), `CREATE TRIGGER refuse BEFORE DELETE ON blobs
+		BEGIN SELECT RAISE(ABORT, 'injected failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	e.clock.add(2 * store.BlobGrace)
+	e.start()
+	e.awaitPhase(e.submit(e.machine("m1", ""), "run", runOptions{}), kinds.PhaseSucceeded)
+	if !e.hasBlob(unused) {
+		t.Fatal("the store was pruned, so nothing failed")
+	}
+	if _, err := db.ExecContext(t.Context(), `DROP TRIGGER refuse`); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the next sweep prunes", func() bool { return !e.hasBlob(unused) })
 }

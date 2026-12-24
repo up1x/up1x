@@ -451,3 +451,94 @@ func TestAPluginThatStopsLogsItsHealthAndItsCondition(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 	}
 }
+
+// A kernel may die before it recorded the last changes, and start again only
+// after the change log had let go of them.
+func TestTheChangesThatAKernelDidNotRecordOutliveTheirRetention(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	dir := t.TempDir()
+	now := time.Now()
+	var mu sync.Mutex
+	clock := func() time.Time { mu.Lock(); defer mu.Unlock(); return now }
+	st, err := store.Open(ctx, filepath.Join(dir, "store.db"), store.Options{Workspace: dir, Now: clock})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	put := func(name string) string {
+		var uid string
+		if err := st.Tx(ctx, func(tx *store.Tx) error {
+			obj := object.Object{APIVersion: "example.com/v1", Kind: "Thing", Metadata: object.Meta{Name: name, Namespace: object.DefaultNamespace}, Spec: map[string]any{}}
+			rec, err := tx.Create(ctx, store.Record{Object: obj}, &store.Author{Principal: "user:budi", FieldManager: "test"})
+			uid = rec.Object.Metadata.UID
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return uid
+	}
+	recorded := func(uid string) bool {
+		got, _, err := st.EventsAfter(ctx, 0, events.SourceSystem, 1000)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range got {
+			if strings.HasPrefix(e.ID, uid+"/") {
+				return true
+			}
+		}
+		return false
+	}
+	// record runs the recorder until it recorded the change of uid.
+	record := func(uid string) {
+		t.Helper()
+		rctx, cancel := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			events.Record(rctx, st, clock, discard)
+		}()
+		defer func() {
+			cancel()
+			<-done
+		}()
+		for deadline := time.Now().Add(time.Minute); !recorded(uid); time.Sleep(5 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatal("the change was never recorded")
+			}
+		}
+	}
+	first := put("first")
+	record(first)
+	seen, err := st.SystemEventsThrough(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := put("last")
+	mu.Lock()
+	now = now.Add(store.ChangeAge + time.Hour)
+	mu.Unlock()
+	if err := st.Prune(ctx); err != nil {
+		t.Fatal(err)
+	}
+	wctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	for ch, err := range st.Watch(wctx, seen) {
+		if err != nil || ch.UID != last {
+			t.Fatalf("change after the last one recorded = %+v, %v; want that of last", ch, err)
+		}
+		break
+	}
+	record(last)
+	// Once it is recorded, it goes as any other.
+	if err := st.Prune(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, err := range st.Watch(ctx, "0") {
+		if !errors.Is(err, store.ErrCompacted) {
+			t.Errorf("a watch from the start = %v, want ErrCompacted", err)
+		}
+		break
+	}
+}

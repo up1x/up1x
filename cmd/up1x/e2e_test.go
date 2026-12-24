@@ -415,6 +415,45 @@ func TestInputsReachTheCommandWithTheirDefaults(t *testing.T) {
 	}
 }
 
+func TestTheOutputOfAnEphemeralCommandIsPrintedAndNeverStored(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	// The words that it prints are nowhere in the workspace.
+	w.write("up1x.yaml", strings.Replace(w.entry(), "    argv: [echo, hello from up1x]\n",
+		"    argv: [sh, -c, 'echo \"printed $((40+2)) times\"; echo \"warned $((40+2)) times\" >&2']\n    logs: ephemeral\n", 1))
+	w.must("trust")
+	w.must("apply")
+	r := w.must("run", "command/hello")
+	if !strings.Contains(r.stdout, "printed 42 times\n") || !strings.Contains(r.stderr, "warned 42 times\n") {
+		t.Errorf("run printed %q and %q, want what the command wrote", r.stdout, r.stderr)
+	}
+	loc, err := w.location()
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.stopKernel()
+	err = filepath.WalkDir(loc.Dir, func(p string, d fs.DirEntry, err error) error {
+		if err == nil && d.Type().IsRegular() {
+			var b []byte
+			if b, err = os.ReadFile(p); bytes.Contains(b, []byte("42 times")) {
+				t.Errorf("%s holds what the command wrote", p)
+			}
+		}
+		if errors.Is(err, fs.ErrNotExist) {
+			// The kernel that stops removes some of its files.
+			return nil
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Whoever asks the next kernel is told, rather than shown nothing.
+	if r := w.must("logs", runName(t, r.stdout[strings.LastIndex(strings.TrimSpace(r.stdout), "\n")+1:])); r.stdout != "" || !strings.Contains(r.stderr, "no longer held") {
+		t.Errorf("logs after a restart = %q and %q, want a note that they are no longer held", r.stdout, r.stderr)
+	}
+}
+
 func TestARunWithoutAllowAwaitsApproval(t *testing.T) {
 	t.Parallel()
 	w := started(t)

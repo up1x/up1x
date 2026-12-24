@@ -199,8 +199,9 @@ func (iv *Invoker) createIn(ctx context.Context, tx *store.Tx, inst *plugin.Inst
 	if err != nil {
 		return Created{}, err
 	}
+	var asks store.Record
 	if behalf.Name != "" {
-		if _, err := tx.Get(ctx, behalf); err != nil {
+		if asks, err = tx.Get(ctx, behalf); err != nil {
 			return Created{}, err
 		}
 	}
@@ -216,7 +217,11 @@ func (iv *Invoker) createIn(ctx context.Context, tx *store.Tx, inst *plugin.Inst
 	case cause != nil:
 		err = onEvent(ctx, tx, &req, behalf, cause, p.IdempotencyKey)
 	default:
-		err = onBehalf(ctx, tx, &req, k, behalf, p)
+		// What the plugin asks for follows from the object it reconciles,
+		// whatever the target is.
+		if err = iv.checkReconciled(asks); err == nil {
+			err = onBehalf(ctx, tx, &req, k, behalf, p)
+		}
 	}
 	if err != nil {
 		return Created{}, err

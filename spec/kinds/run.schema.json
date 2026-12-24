@@ -236,6 +236,10 @@
         "digest": {
           "type": "string"
         },
+        "logs": {
+          "const": "ephemeral",
+          "description": "The log of the Run and its text outputs are not stored: the kernel holds them in memory for a while. Absent when they are stored."
+        },
         "traits": {
           "type": "object",
           "description": "The effective traits of the action, frozen when the Run was created.",
@@ -271,7 +275,7 @@
         "generation": {
           "type": "integer",
           "minimum": 1,
-          "description": "The generation of the target that the digest covers. A converge that succeeds records it as status.convergedGeneration of its target."
+          "description": "The generation of the target that the digest covers. A converge that succeeds records it as status.convergedGeneration of its target; that of a Composition rises while only the outputs of its own children raise the generation of its target."
         },
         "effectiveDigest": {
           "type": "string",

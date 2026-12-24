@@ -316,6 +316,31 @@ func TestWhoMayReadTheTargetReadsItsRunsAndNobodyElse(t *testing.T) {
 	}
 }
 
+func TestWhatAnEphemeralRunWritesIsReadByWhoMayReadTheRun(t *testing.T) {
+	e := newServeEnv(t, rights("get", when(devMachines)))
+	for _, target := range []string{"dev", "prod"} {
+		var res api.RunResult
+		e.mustAs(siti, api.MethodRun, api.RunParams{Target: ref(target), Action: "quiet", Inputs: map[string]any{"do": "log", "lines": []any{"one"}}}, &res)
+		run := res.Run.Metadata.Name
+		e.await(run, kinds.PhaseSucceeded)
+		p := api.GetParams{APIVersion: kinds.APIVersion, Kind: kinds.Run, Name: run, Subresource: api.SubLogs}
+		if target == "prod" {
+			e.refuses(budi, api.MethodGet, p)
+			continue
+		}
+		var logs api.Logs
+		e.mustAs(budi, api.MethodGet, p, &logs)
+		if !logs.Ended || !slices.ContainsFunc(logs.Entries, func(l api.LogEntry) bool { return l.Stream == "stdout" && l.Data == "one\n" }) {
+			t.Errorf("logs of the ephemeral Run = %+v, want the line, ended", logs)
+		}
+		// The page after the last holds nothing twice.
+		p.After = logs.Next
+		if e.mustAs(budi, api.MethodGet, p, &logs); len(logs.Entries) != 0 || !logs.Ended {
+			t.Errorf("logs after the last entry = %+v, want none, ended", logs)
+		}
+	}
+}
+
 func TestARunWhoseTargetIsGoneIsReadByARuleWithoutAWhen(t *testing.T) {
 	for name, more := range map[string]string{"with a when": when(devMachines), "without": ""} {
 		t.Run(name, func(t *testing.T) {

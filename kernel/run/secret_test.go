@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
+
 	"github.com/up1x/up1x/kernel/jsonrpc"
 	"github.com/up1x/up1x/kernel/kinds"
 	"github.com/up1x/up1x/kernel/object"
@@ -617,4 +619,70 @@ func TestAPluginReadsTheObjectsItsTargetRefersTo(t *testing.T) {
 		"apiVersion": "widgets.example.com/v1", "kind": "Widget", "name": "w",
 	}}))
 	wantPhase(t, c, kinds.PhaseSucceeded, "")
+}
+
+// secretCalls returns what the audit log records of the calls of
+// secret/resolve by the Run named name.
+func (e *invokeEnv) secretCalls(name string) []store.AuditSecretResolve {
+	e.t.Helper()
+	var b strings.Builder
+	if err := e.store.ExportAudit(e.t.Context(), &b, store.AuditFilter{Run: name}); err != nil {
+		e.t.Fatal(err)
+	}
+	var out []store.AuditSecretResolve
+	for line := range strings.Lines(b.String()) {
+		var entry store.AuditEntry
+		if err := json.Unmarshal([]byte(line), &entry); err != nil {
+			e.t.Fatal(err)
+		}
+		if entry.SecretResolve != nil {
+			out = append(out, *entry.SecretResolve)
+		}
+	}
+	return out
+}
+
+func TestTheAuditLogNeverHoldsAValueThatAPluginGaveAsAName(t *testing.T) {
+	t.Parallel()
+	e := newSecretEnv(t)
+	w := e.world()
+	granted := store.AuditSecretResolve{Secret: "api-token", Key: "value", Field: "/token"}
+	for _, tc := range []struct {
+		name string
+		ref  map[string]any
+		want store.AuditSecretResolve
+	}{
+		{"as the name", ref("{v}", "value"), store.AuditSecretResolve{Secret: secret.Marker, Key: "value", Refused: run.ReasonSecretNotReferenced}},
+		{"as the key", ref("api-token", "{v}"), store.AuditSecretResolve{Secret: "api-token", Key: secret.Marker, Refused: run.ReasonSecretNotReferenced}},
+		{"in what is no name", ref("not a name: {v}", "value"), store.AuditSecretResolve{Refused: "InvalidParams"}},
+		{"nowhere", ref("stray", "value"), store.AuditSecretResolve{Secret: "stray", Key: "value", Refused: run.ReasonSecretNotReferenced}},
+	} {
+		c := e.resolve(w, ref("api-token", "value"), tc.ref)
+		wantPhase(t, c, kinds.PhaseFailed, tc.want.Refused)
+		if diff := cmp.Diff([]store.AuditSecretResolve{granted, tc.want}, e.secretCalls(c.Record.Object.Metadata.Name)); diff != "" {
+			t.Errorf("%s: calls in the audit log (-want +got):\n%s", tc.name, diff)
+		}
+	}
+	var log bytes.Buffer
+	if err := e.store.ExportAudit(t.Context(), &log, store.AuditFilter{}); err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(log.Bytes(), []byte("tok-0123456789")) {
+		t.Error("the audit log holds the value")
+	}
+}
+
+func TestAKeyLongerThanAnySecretDeclaresIsRefused(t *testing.T) {
+	t.Parallel()
+	e := newSecretEnv(t)
+	longest := strings.Repeat("k", 253)
+	e.secret("wide", map[string]any{"keys": []any{longest}}, longest, "value-of-the-longest-key")
+	w := e.objectSpec("Widget", "wide", map[string]any{"token": ref("wide", longest)})
+	c := e.resolve(w, ref("wide", longest))
+	wantPhase(t, c, kinds.PhaseSucceeded, "")
+	want := []store.AuditSecretResolve{{Secret: "wide", Key: longest, Field: "/token"}}
+	if diff := cmp.Diff(want, e.secretCalls(c.Record.Object.Metadata.Name)); diff != "" {
+		t.Errorf("calls in the audit log (-want +got):\n%s", diff)
+	}
+	wantRefused(t, e.resolve(w, ref("wide", longest+"k")), jsonrpc.CodeInvalidParams, "InvalidParams")
 }

@@ -56,9 +56,11 @@ func SensitiveSecretName(kind, name, ptr string) string {
 
 // TemporarySecretName returns the name of the temporary Secret that keeps
 // the value of the sensitive input at ptr of the Run named run:
-// <run>-input-<field>, shortened like SensitiveSecretName.
+// <run>-input-<field> with the hash of ptr at its end, as two fields may join
+// to the same name. Whoever reads the value takes the name from the reference
+// in the spec of the Run.
 func TemporarySecretName(run, ptr string) string {
-	return shortName(run + "-input-" + fieldName(ptr))
+	return hashedName(run+"-input-"+fieldName(ptr), ptr)
 }
 
 // fieldName returns the tokens of the JSON Pointer ptr joined by -.

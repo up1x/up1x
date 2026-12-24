@@ -21,9 +21,9 @@ const (
 
 // Prune removes what the store no longer has to keep: revisions beyond
 // RevisionsKept that are older than RevisionAge, changes older than
-// ChangeAge, events older than EventAge, leases that have lapsed, audit entries older than AuditAge,
-// and blobs that nothing has referred to for BlobGrace. The kernel calls it
-// from time to time.
+// ChangeAge whose system events are made, events older than EventAge, leases that have lapsed, audit
+// entries older than AuditAge, and blobs that nothing has referred to for
+// BlobGrace. The kernel calls it when it starts and then every hour.
 func (s *Store) Prune(ctx context.Context) error {
 	err := s.Tx(ctx, func(t *Tx) error {
 		if _, err := t.tx.ExecContext(ctx,
@@ -56,7 +56,7 @@ func (s *Store) Prune(ctx context.Context) error {
 }
 
 // compactChanges removes the changes up to the latest one made before
-// cutoff. The log always holds every change after the compacted resource
+// cutoff, but none that the system events do not cover yet. The log always holds every change after the compacted resource
 // version, even when the clock went back between writes.
 func (t *Tx) compactChanges(ctx context.Context, cutoff time.Time) error {
 	var through sql.NullInt64
@@ -66,6 +66,15 @@ func (t *Tx) compactChanges(ctx context.Context, cutoff time.Time) error {
 	}
 	if !through.Valid {
 		return nil
+	}
+	// The changes that the kernel made no system events of yet stay until it
+	// did, unless it never made any.
+	var seen int64
+	if err := t.tx.QueryRowContext(ctx, `SELECT value FROM counters WHERE name = 'systemEventsThrough'`).Scan(&seen); err != nil {
+		return fmt.Errorf("changes: %w", err)
+	}
+	if seen > 0 {
+		through.Int64 = min(through.Int64, seen)
 	}
 	if _, err := t.tx.ExecContext(ctx,
 		`DELETE FROM changes WHERE resource_version <= ?`, through.Int64); err != nil {

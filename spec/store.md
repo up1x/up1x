@@ -47,7 +47,9 @@ Every write of an object adds a change to the change log: `ADDED`,
 UID and identity of the object. A watch from a resource version first
 replays the changes after it, then follows new ones as they are made.
 
-The log keeps a change for 24 hours. A watch from a resource version
+The log keeps a change for 24 hours, and until the kernel has made the system
+events of it ([`events/README.md`](events/README.md)): a kernel that died before
+that makes them when it starts again, however late. A watch from a resource version
 whose following changes are no longer in the log fails; list the
 objects again and watch from the resource version of the list. A change
 made for a Run, such as the status a plugin writes within it, names that
@@ -128,7 +130,8 @@ and the child Run that resolved it there in `sourceRun`, and `refused`
 with the reason when no value was given. A call for the password of the
 privilege of the Run records in `privilege` where the password came
 from: `input`, `cache`, or `secret` with the Secret and key; never the value
-([`secrets.md`](secrets.md)). An entry with `secretResolve` that names no Run is
+([`secrets.md`](secrets.md)). The Secret and key of a refused call are masked, and
+left out when they are no names of a Secret and a key. An entry with `secretResolve` that names no Run is
 of the kernel itself, which read the key of the webhook of `target`
 ([`server.md`](server.md#webhooks)): one for each value it read, or for each
 reason that it could not, in the name of who applied that object last; it is never
@@ -148,6 +151,15 @@ Entries are numbered in the order they are added and cannot be changed
 or replaced. An entry is kept for 90 days. `up1x audit export` writes the log as
 JSON Lines, one entry per line, oldest first; an export of privileged entries
 holds only those of Runs whose traits ask for root.
+
+## Retention
+
+The kernel removes what is past its time when it starts and then every hour:
+first the finished Runs past their retention ([`runs.md`](runs.md)), then the
+revisions, changes, events, audit entries, lapsed leases and blobs that the
+sections above no longer keep. The hour of a blob that only such a Run
+referred to starts when the Run is removed. A removal that fails is logged and
+tried again. The database file does not get smaller; it uses the space again.
 
 ## Summary
 

@@ -13,6 +13,10 @@ newline. A longer message is a parse error and closes the connection.
   answered with `-32603` and the reason `MessageTooLarge` instead, not
   retryable, and the connection goes on. The call was handled by then, so it
   may have taken effect: an `action/invoke` answered like this fails the Run.
+  An answer that has no JSON form, such as one whose `data` or `result` holds
+  invalid UTF-8, is replaced the same way, with the reason `InvalidMessage`.
+  Invalid UTF-8 in the `message` of an error does not lose it: each run of such bytes
+  becomes U+FFFD.
 - The kernel writes every message in the canonical form of RFC 8785
   (JCS). Numbers therefore reach the plugin with the text the kernel hashed:
   `0.10` arrives as `0.1`. An integer outside ±(2^53−1) is never sent as a
@@ -143,7 +147,9 @@ kind the plugin does not own is refused with `-32010` and the reason
 hold a member named `up1x.dev/unknown`, are refused with `-32016` and the
 reason `InvalidOutput`. A `runToken`, when given, must be live on the
 calling instance. The write is a compare-and-swap on the stored object,
-retried by the kernel; the answer carries the new `resourceVersion`.
+retried by the kernel; the answer carries the new `resourceVersion`. One without
+a `runToken` is refused with `-32018` and the reason `ObjectChanged` while the
+plugin reconciles an object that changed since ([below](#objectreconcile)).
 
 ### secret/resolve
 
@@ -165,11 +171,14 @@ child Run on the source, which the call waits for
 Secret and key, and which source, they are about.
 The value is added to the mask of the Run before it is given
 ([`../secrets.md`](../secrets.md)), and every call, given or refused, is
-recorded in the audit log without the value ([`../store.md`](../store.md)).
+recorded in the audit log without the value ([`../store.md`](../store.md)):
+a refused one with its `secret` and `key` masked, and one with `InvalidParams`
+without them.
 
 | Case | Code | Reason |
 | --- | --- | --- |
 | `runToken` not live on the instance | -32010 | `InvalidRunToken` |
+| `secret` that is not the name of an object, or a `key` that is empty or has more than 253 characters | -32602 | `InvalidParams` |
 | reference held by none of these fields | -32010 | `SecretNotReferenced` |
 | on a server, reference that nobody who may use the Secret applied | -32010 | `SecretNotGranted` ([`../rbac.md`](../rbac.md#the-secrets-granted-to-an-object)) |
 | reference held only by a field marked `x-up1x-privilege-secret` of an object that is not the place of a Run with privilege root | -32010 | `PrivilegeSecret` |
@@ -463,6 +472,7 @@ a kernel of one user, the origin principal sees the object of every event.
 | a Run deeper than 5 | -32010 | `DepthExceeded` |
 | the delete or the adopt of the lifecycle of the target, as `api/run` | -32010 | `LifecycleAction` |
 | a controller's Run while the converge of the generation of the target has not ended, retryable | -32012 | `ConvergePending` |
+| a controller's Run on behalf of an object that changed since the reconcile of it that is under way was sent | -32018 | `ObjectChanged` |
 | a controller's Run, not a dry run, of the converge of a target with `ownership: observed` | -32010 | `Observed` |
 | sensitive inputs (not supported yet) | -32016 | `InvalidInputs` |
 | a child of an orchestrator that is none of its calls | -32010 | `CallNotListed` |
@@ -593,6 +603,18 @@ with `run/create`, on behalf of the object: while that Run has not ended,
 asking again returns it, and while the converge of the generation of the
 object has not ended, it is refused with `ConvergePending`, so the
 controller corrects drifts and the converge brings in changes of spec.
+
+What a reconcile finds holds for the object as it was sent. Once the object
+changed since, by a converge that wrote its outputs, a spec that was saved, or
+an object made again under the name, the kernel refuses with `-32018`, reason
+`ObjectChanged`, an `object/status` for it and a `run/create` on behalf of it,
+on any target, that carry no `runToken`. Only what the plugin itself wrote with
+an `object/status` without a `runToken` is no such change; a status it wrote
+within a Run is one, since the tool changed with it. The plugin ends the reconcile then,
+with that error or without: it is no failure, and the kernel sends the object
+as it is now at once. This holds on for a reconcile that the kernel gave up
+waiting for, until the plugin answers one of the object with anything but
+`AlreadyReconciling`.
 
 Only the instance that serves calls outside a Run gets it, never the one
 that keeps root. An object of a controller keeps its instance from being

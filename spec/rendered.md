@@ -81,6 +81,16 @@ leaves out:
   folder those of `.up1xignore` after those of `.gitignore`. Patterns from
   `.git/info/exclude` and `core.excludesFile` do not count.
 
+A folder that a field names is always taken, though a file above it ignores it,
+as is usual for what a build writes: a pattern of a folder above does not count
+when it names a folder and matches the one taken, such as `dist/`, `dist` or
+`build/**` for `build/dist`, or does so without the segments `*` and `**` at its
+end, such as `dist/*`, `dist/**` and `dist/**/*`. It names a folder when the last
+segment before those holds no `*`, `?` or `[`. Every other pattern from above
+counts for what is in the folder: `.env` or `node_modules/`, and also `*` or
+`d*`, so a list such as `*`, `!*/`, `!*.ts` leaves out all but what it includes
+again. So do all patterns of the ignore files in the folder.
+
 A symbolic link in the folder counts as the file it leads to, which must be
 in the workspace and outside `.git` and `.up1x`; one that leads to a
 folder fails render, unless the ignore files ignore it, as a folder. The archive

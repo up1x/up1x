@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/up1x/up1x/kernel/catalog"
 	"github.com/up1x/up1x/kernel/jsonrpc"
@@ -73,8 +74,8 @@ func (iv *Invoker) resolveSecret(ctx context.Context, inst *plugin.Instance, p p
 		}
 		return iv.resolvePrivilege(ctx, b)
 	}
-	if p.Secret == "" || p.Key == "" {
-		return nil, jsonrpc.NewError(jsonrpc.CodeInvalidParams, "InvalidParams", "secret/resolve names a reference {secret, key}")
+	if p.Key == "" || object.CheckName(p.Secret) != nil || utf8.RuneCountInString(p.Key) > kinds.MaxSecretKey {
+		return nil, iv.refuseSecretRef(ctx, b)
 	}
 	c, found, refused, err := iv.findSecretRef(ctx, b, p.Secret, p.Key)
 	if err != nil {
@@ -101,6 +102,9 @@ func (iv *Invoker) resolveSecret(ctx context.Context, inst *plugin.Instance, p p
 		entry.SecretResolve.Source, entry.SecretResolve.SourceRun = se.Source, child
 	}
 	if refused != nil {
+		// What was not given need not come from a spec: the plugin may have put
+		// a value where a name belongs.
+		entry.SecretResolve.Secret, entry.SecretResolve.Key = b.masker.String(p.Secret), b.masker.String(p.Key)
 		entry.SecretResolve.Refused = refused.Reason()
 	}
 	// The call may have waited for a child Run: what it did is recorded
@@ -118,6 +122,29 @@ func (iv *Invoker) resolveSecret(ctx context.Context, inst *plugin.Instance, p p
 	}
 	b.masker.Add(string(val.Bytes()))
 	return plugin.SecretResolveResult{Value: string(val.Bytes())}, nil
+}
+
+// refuseSecretRef refuses a call of secret/resolve by the Run of b that names no
+// Secret or key there can be. The audit log records that, without what the call
+// named: it may be megabytes long, or anything else but a name.
+func (iv *Invoker) refuseSecretRef(ctx context.Context, b *binding) error {
+	refused := jsonrpc.NewError(jsonrpc.CodeInvalidParams, "InvalidParams",
+		fmt.Sprintf("secret/resolve names a reference {secret, key}: the name of a Secret, and a key of at most %d characters", kinds.MaxSecretKey))
+	err := iv.opts.Store.Tx(context.WithoutCancel(ctx), func(tx *store.Tx) error {
+		c, err := Get(ctx, tx, b.run)
+		if err != nil {
+			return err
+		}
+		entry := c.auditEntry()
+		entry.Phase, entry.Reason = "", ""
+		entry.SecretResolve = &store.AuditSecretResolve{Refused: refused.Reason()}
+		_, err = tx.AppendAudit(ctx, entry)
+		return err
+	})
+	if err != nil {
+		return fmt.Errorf("record secret/resolve of run %s: %w", b.run, err)
+	}
+	return refused
 }
 
 // findSecretRef looks for the reference {name, key} in the effective spec

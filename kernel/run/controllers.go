@@ -2,14 +2,17 @@ package run
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"strconv"
 	"sync"
 	"time"
 
 	"github.com/up1x/up1x/kernel/catalog"
+	"github.com/up1x/up1x/kernel/jsonrpc"
 	"github.com/up1x/up1x/kernel/object"
 	"github.com/up1x/up1x/kernel/plugin"
+	"github.com/up1x/up1x/kernel/store"
 )
 
 // DefaultResync is how long an object of a controller goes without a
@@ -34,25 +37,80 @@ type liveController struct {
 	release func()
 }
 
-// ownWrites are the statuses that a plugin wrote to an object outside a Run, one
-// after the other with no other write in between.
-type ownWrites struct {
-	// before is the resourceVersion of the object before the first of them, and
-	// last that after the last.
-	before, last string
+// ReasonObjectChanged refuses what a reconcile writes or asks for once anyone
+// but its plugin changed the object since the kernel sent it: the plugin
+// compared the tool with what the object was.
+const ReasonObjectChanged = "ObjectChanged"
+
+// reasonStillReconciling is how a plugin refuses a reconcile of an object while
+// one runs that the kernel gave up on.
+const reasonStillReconciling = "AlreadyReconciling"
+
+// reconciling is the reconcile of an object that its plugin works on.
+type reconciling struct {
+	// uid and last are the UID and the resourceVersion of the object as it was
+	// sent, or as the plugin itself left it since.
+	uid, last string
+	// late is set once the kernel gave up waiting for its answer: the plugin may
+	// write all the same.
+	late bool
+	// outdated is set when a late reconcile of an object that changed since may
+	// still run: what comes now may be from that one.
+	outdated bool
+	// refused is set once something of it was refused.
+	refused bool
 }
 
-// noteOwnWrite notes a status that a plugin wrote to the object of key outside a
-// Run, which had the resourceVersion before until then, and has after since.
-func (iv *Invoker) noteOwnWrite(key object.Key, before, after string) {
+// beginReconcile notes that the object of key, which has the UID uid and the
+// resourceVersion rv, is sent to its plugin to reconcile.
+func (iv *Invoker) beginReconcile(key object.Key, uid, rv string) {
 	iv.mu.Lock()
 	defer iv.mu.Unlock()
-	own := iv.ownWrites[key]
-	if own.last != before {
-		own.before = before
+	r := &reconciling{uid: uid, last: rv}
+	if was := iv.reconciling[key]; was != nil && was.late {
+		r.outdated = was.outdated || was.uid != uid || was.last != rv
 	}
-	own.last = after
-	iv.ownWrites[key] = own
+	iv.reconciling[key] = r
+}
+
+// endReconcile notes that the reconcile of the object of key ended with err, and
+// returns the resourceVersion that its plugin left it with, whether anything
+// of it was refused, and whether it may still run.
+func (iv *Invoker) endReconcile(key object.Key, err error) (last string, refused, runs bool) {
+	iv.mu.Lock()
+	defer iv.mu.Unlock()
+	r := iv.reconciling[key]
+	if e, ok := errors.AsType[*jsonrpc.Error](err); ok && (e.Code == jsonrpc.CodeTimeout || e.Reason() == reasonStillReconciling) {
+		r.late = true
+		return r.last, r.refused, true
+	}
+	delete(iv.reconciling, key)
+	return r.last, r.refused, false
+}
+
+// checkReconciled refuses what a plugin writes to rec, or asks for on behalf of
+// it, outside a Run while it reconciles that object, unless rec is as it was sent, but for
+// what the plugin wrote itself.
+func (iv *Invoker) checkReconciled(rec store.Record) error {
+	iv.mu.Lock()
+	defer iv.mu.Unlock()
+	m := rec.Object.Metadata
+	r := iv.reconciling[rec.Object.Key()]
+	if r == nil || (r.uid == m.UID && r.last == m.ResourceVersion && !r.outdated) {
+		return nil
+	}
+	r.refused = true
+	return errorf(CodeConflict, ReasonObjectChanged, "%s changed since its reconcile was sent; the kernel sends it again", describe(rec))
+}
+
+// wroteReconciled notes that the plugin of rec wrote its status outside a Run,
+// which gave it the resourceVersion that it has.
+func (iv *Invoker) wroteReconciled(rec store.Record) {
+	iv.mu.Lock()
+	defer iv.mu.Unlock()
+	if r := iv.reconciling[rec.Object.Key()]; r != nil {
+		r.last = rec.Object.Metadata.ResourceVersion
+	}
 }
 
 // controllers holds the objects of the controllers that KeepControllers
@@ -137,6 +195,11 @@ func (iv *Invoker) syncControllers(ctx context.Context, cs *controllers, log *sl
 	}
 	cs.mu.Lock()
 	for key, lc := range cs.live {
+		if lc.busy {
+			// An object made again under the name waits for the reconcile of the
+			// one before.
+			continue
+		}
 		if w, ok := wanted[key]; !ok || w.obj.Metadata.UID != lc.uid || w.plugin != lc.plugin {
 			lc.release()
 			delete(cs.live, key)
@@ -184,9 +247,6 @@ func (iv *Invoker) syncControllers(ctx context.Context, cs *controllers, log *sl
 // what the object holds once it ended, whether it failed or not: what the
 // plugin wrote itself, before it failed or not, asks for no reconcile.
 func (iv *Invoker) reconcile(ctx context.Context, cs *controllers, key object.Key, lc *liveController, w wantedObject, log *slog.Logger) {
-	iv.mu.Lock()
-	delete(iv.ownWrites, key)
-	iv.mu.Unlock()
 	// The object may have changed since w was listed, while its instance
 	// started: also by a status that the previous instance wrote last.
 	rec, err := iv.opts.Store.Get(ctx, key)
@@ -200,20 +260,23 @@ func (iv *Invoker) reconcile(ctx context.Context, cs *controllers, key object.Ke
 	}
 	w.obj = rec.Object
 	w.obj.Spec = rec.Effective
+	rv := w.obj.Metadata.ResourceVersion
+	iv.beginReconcile(key, lc.uid, rv)
 	callErr := lc.inst.Call(ctx, plugin.MethodReconcile, plugin.ReconcileParams{Object: w.obj}, nil)
 	// The object counts as reconciled as it stands now only when nothing but
 	// statuses of the plugin was written since it was sent: a change of anyone
 	// else, before or after those, asks for another reconcile.
-	rv := w.obj.Metadata.ResourceVersion
-	iv.mu.Lock()
-	own := iv.ownWrites[key]
-	delete(iv.ownWrites, key)
-	iv.mu.Unlock()
-	if cur, err := iv.opts.Store.Get(ctx, key); err == nil && own.before == rv && own.last == cur.Object.Metadata.ResourceVersion {
-		rv = own.last
+	last, refused, runs := iv.endReconcile(key, callErr)
+	if cur, err := iv.opts.Store.Get(ctx, key); err == nil && last == cur.Object.Metadata.ResourceVersion {
+		rv = last
 	}
 	next := iv.opts.Now().Add(iv.opts.Resync)
-	if callErr != nil {
+	switch {
+	case refused && !runs:
+		// No failure of the plugin: it gets the object as it is now at once.
+		next = iv.opts.Now()
+		defer iv.WakeControllers()
+	case callErr != nil:
 		next = iv.opts.Now().Add(iv.opts.SourceRetry)
 		if ctx.Err() == nil {
 			log.WarnContext(ctx, "reconcile failed", "plugin", w.plugin, "kind", key.Kind, "object", key.Name, "error", callErr, "retryIn", iv.opts.SourceRetry)

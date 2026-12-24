@@ -23,6 +23,7 @@ import (
 	"github.com/up1x/up1x/kernel/internal/kerneltest"
 	"github.com/up1x/up1x/kernel/jsonrpc"
 	"github.com/up1x/up1x/kernel/kinds"
+	"github.com/up1x/up1x/kernel/object"
 	"github.com/up1x/up1x/kernel/plugin"
 	"github.com/up1x/up1x/kernel/policy"
 	"github.com/up1x/up1x/kernel/principal"
@@ -143,6 +144,10 @@ type execEnv struct {
 	tools *tools.Checker
 	// webhookTimeout is the WebhookTimeout of the Invoker.
 	webhookTimeout time.Duration
+	// settle is that of execSetup.
+	settle bool
+	// followed holds what the ephemeral Runs of the kernel write.
+	followed *run.Followed
 }
 
 func newExecEnv(t *testing.T) *execEnv {
@@ -179,6 +184,9 @@ type execSetup struct {
 	// resync the Resync of the Invoker.
 	controllers []string
 	resync      time.Duration
+	// settle makes the kernel write the outcome of each converge, and render
+	// again what refers to an object whose outputs changed.
+	settle bool
 	// tools checks the tools of the Package machines.
 	tools *tools.Checker
 	// capabilities are those that the kernel announces, and webhookTimeout the
@@ -231,6 +239,7 @@ func newExecEnvWith(t *testing.T, o execSetup) *execEnv {
 	e.privilege, e.argvTimeout, e.argvTotal, e.cancelGrace, e.sourceRetry = o.privilege, o.argvTimeout, o.argvTotal, o.cancelGrace, o.sourceRetry
 	e.resync, e.tools, e.webhookTimeout = o.resync, o.tools, o.webhookTimeout
 	e.serve.Store(o.serve)
+	e.settle = o.settle
 	e.build()
 	return e
 }
@@ -257,7 +266,15 @@ func (e *execEnv) build() {
 		}
 		return env, err
 	}
+	var settle run.SettleFunc
+	var outsideRun func(ctx context.Context, tx *store.Tx, key object.Key) ([]string, error)
+	if e.settle {
+		s := &apply.Settler{Catalog: ws.Catalog, Policies: set, Now: e.clock.Now}
+		settle, outsideRun = s.Settle, s.OutputsChanged
+	}
+	e.followed = run.NewFollowed(e.clock.Now)
 	iv := run.NewInvoker(run.InvokerOptions{
+		OutsideRun: outsideRun, Follow: e.followed.Add,
 		Store: e.store, Catalog: ws.Catalog, Plugins: e.routes, Secrets: e.secrets, Now: e.clock.Now, Privilege: e.privilege, CancelGrace: e.cancelGrace, SourceRetry: e.sourceRetry,
 		WebhookTimeout: e.webhookTimeout, Serve: e.serve.Load(),
 		Resync: e.resync, Tools: e.tools, Env: env, Submit: func(name string) { e.executor.Submit(name) },
@@ -266,7 +283,7 @@ func (e *execEnv) build() {
 	e.live.Store(iv)
 	e.executor = run.NewExecutor(run.ExecutorOptions{
 		Store: e.store, Invoker: iv, Now: e.clock.Now, Tick: 5 * time.Millisecond,
-		ArgvTimeout: e.argvTimeout, ArgvTotal: e.argvTotal, Env: env,
+		ArgvTimeout: e.argvTimeout, ArgvTotal: e.argvTotal, Env: env, Settle: settle, Followed: e.followed,
 	})
 }
 

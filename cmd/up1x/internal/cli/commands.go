@@ -462,19 +462,10 @@ func cmdLogs(ctx context.Context, s *session, f *flags) error {
 	}
 	var after int64
 	for {
-		var logs api.Logs
-		p := api.GetParams{APIVersion: kinds.APIVersion, Kind: kinds.Run, Name: name, Subresource: api.SubLogs, After: after}
-		if err := s.call(ctx, api.MethodGet, p, &logs); err != nil {
+		logs, err := s.printLog(ctx, name, &after)
+		if err != nil {
 			return err
 		}
-		for _, e := range logs.Entries {
-			w := s.env.Stdout
-			if e.Stream == "stderr" {
-				w = s.env.Stderr
-			}
-			say(w, "%s", e.Data)
-		}
-		after = logs.Next
 		if logs.Ended || (!f.follow && len(logs.Entries) == 0) {
 			return nil
 		}
@@ -484,6 +475,42 @@ func cmdLogs(ctx context.Context, s *session, f *flags) error {
 			}
 		}
 	}
+}
+
+// printLog prints a page of the log of the Run named name, the entries after
+// after, and moves after to the last one.
+func (s *session) printLog(ctx context.Context, name string, after *int64) (api.Logs, error) {
+	var logs api.Logs
+	p := api.GetParams{APIVersion: kinds.APIVersion, Kind: kinds.Run, Name: name, Subresource: api.SubLogs, After: *after}
+	if err := s.call(ctx, api.MethodGet, p, &logs); err != nil {
+		return logs, err
+	}
+	for _, e := range logs.Entries {
+		w := s.env.Stdout
+		if e.Stream == "stderr" {
+			w = s.env.Stderr
+		}
+		say(w, "%s", e.Data)
+	}
+	*after = logs.Next
+	return logs, nil
+}
+
+// printEphemeral prints what the kernel holds of the log of the Run named name
+// after what l says was printed. The logs of a Run that are ephemeral are gone
+// soon after it ended.
+func (s *session) printEphemeral(ctx context.Context, name string, l *shownLog) error {
+	for !l.done {
+		logs, err := s.printLog(ctx, name, &l.after)
+		if err != nil {
+			return err
+		}
+		l.done = logs.Ended
+		if len(logs.Entries) == 0 {
+			break
+		}
+	}
+	return nil
 }
 
 func cmdApprove(ctx context.Context, s *session, f *flags) error {
@@ -552,11 +579,50 @@ func cmdCancel(ctx context.Context, s *session, f *flags) error {
 	return nil
 }
 
+// shownLog is how much of the log of a Run a command has printed.
+type shownLog struct {
+	after int64
+	// ephemeral is set once the Run is known to have ephemeral logs, and done
+	// once nothing of its log is left to print here: it is stored, or printed to
+	// its end.
+	ephemeral, done bool
+}
+
+// printWaiting prints what the Runs named names, which the command waits for
+// later, wrote so far when their logs are ephemeral: that may be gone by then.
+func (s *session) printWaiting(ctx context.Context, names []string, shown map[string]*shownLog) error {
+	for _, name := range names {
+		l := shown[name]
+		if l.done {
+			continue
+		}
+		if !l.ephemeral {
+			var r runObject
+			err := s.call(ctx, api.MethodGet, api.GetParams{APIVersion: kinds.APIVersion, Kind: kinds.Run, Name: name}, &r)
+			if err != nil {
+				return err
+			}
+			if l.ephemeral = r.Status.Logs == kinds.LogsEphemeral; !l.ephemeral {
+				l.done = true
+				continue
+			}
+		}
+		if err := s.printEphemeral(ctx, name, l); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // awaitAll waits for each Run and returns the exit code they give.
 func (s *session) awaitAll(ctx context.Context, runs []string, wait time.Duration) error {
 	codes := []int{}
+	shown := map[string]*shownLog{}
 	for _, name := range runs {
-		code, err := s.await(ctx, name, wait)
+		shown[name] = &shownLog{}
+	}
+	for i := range runs {
+		code, err := s.await(ctx, runs[i:], wait, shown)
 		if err != nil {
 			return err
 		}
@@ -583,17 +649,26 @@ func (s *session) uncounted() error {
 	return &exitError{code: errorCode(s.refused)}
 }
 
-// await waits for the Run named name to end, or to await an Input, and
+// await waits for the first of runs to end, or to await an Input, and
 // returns its exit code. On a terminal, a person is asked to approve; an
 // agent, a command without a terminal, or a person who gave every answer
-// that is theirs to give, waits up to wait for someone else to answer.
-func (s *session) await(ctx context.Context, name string, wait time.Duration) (int, error) {
+// that is theirs to give, waits up to wait for someone else to answer. It
+// prints what each of runs with ephemeral logs writes meanwhile, after what
+// shown says was printed.
+func (s *session) await(ctx context.Context, runs []string, wait time.Duration, shown map[string]*shownLog) (int, error) {
+	name := runs[0]
 	deadline := time.Now().Add(wait)
 	cut := false
 	for {
 		var r runObject
 		p := api.GetParams{APIVersion: kinds.APIVersion, Kind: kinds.Run, Name: name}
 		err := s.call(ctx, api.MethodGet, p, &r)
+		if err == nil && r.Status.Logs == kinds.LogsEphemeral {
+			err = s.printEphemeral(ctx, name, shown[name])
+		}
+		if err == nil {
+			err = s.printWaiting(ctx, runs[1:], shown)
+		}
 		if errors.Is(err, jsonrpc.ErrClosed) && !cut {
 			// The kernel stopped before it answered. The next one goes on with the Run.
 			cut = true

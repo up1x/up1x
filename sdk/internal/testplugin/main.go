@@ -62,8 +62,10 @@
 //	            {"n": 9007199254740993}
 //	stale       writes a status with the runToken of the previous Run this
 //	            program served, which is dead
-//	secret      resolves each reference of inputs.refs, failing as the
-//	            kernel refuses; then registers inputs.mask through
+//	secret      resolves each reference of inputs.refs, or the one that the
+//	            input holds which a list there names, such as ["db",
+//	            "password"], failing as the kernel refuses; {v} in one is
+//	            the first value resolved, and {long} 15 MiB of text; then registers inputs.mask through
 //	            secret/mask, writes inputs.lines to stdout and then
 //	            inputs.chunks as they are, a byte at a time with
 //	            inputs.bytewise, inputs.progress as progress and
@@ -71,12 +73,14 @@
 //	            inputs.outputs,
 //	            or fails with inputs.fail as the message and
 //	            inputs.details as the details. Its dry run
-//	            returns inputs.plan or fails with inputs.fail. In all these strings, keys of outputs
+//	            writes inputs.planLines to stdout and returns inputs.plan or
+//	            fails with inputs.fail. In all these strings, keys of outputs
 //	            included, {v} is the first value resolved, {b64} and
 //	            {b64raw} it in standard base64 with and without padding,
 //	            {url} and {urlraw} in URL base64, {pct} percent-encoded
-//	            {json} escaped as in a JSON string, and {auth} user:{v}
-//	            in standard base64
+//	            {json} escaped as in a JSON string, {auth} user:{v}
+//	            in standard base64, and {sum} the hex SHA-256 of all the
+//	            values, joined by spaces
 //	stalesecret resolves inputs.refs with the runToken of the previous Run
 //	            this program served, which is dead
 //	source      resolves a value as a secret source does: reads it from
@@ -124,10 +128,11 @@
 //	            kernel refuses
 //	watch       reads the event log through event/watch with
 //	            inputs.source, inputs.cursor and inputs.limit, again
-//	            until it holds inputs.count events. It outputs {"events":
-//	            [...], "cursor": c, "lost": b}, or {"code": n, "reason": r}
-//	            when the kernel refuses. With inputs.background it watches
-//	            on after the Run, outside it, and outputs {}
+//	            until it holds inputs.count events or is told that some
+//	            are lost. It outputs {"events": [...], "cursor": c, "lost": b},
+//	            or {"code": n, "reason": r} when the kernel refuses. With
+//	            inputs.background it watches on after the Run, outside it,
+//	            and outputs {}
 //	orchestrate runs inputs.steps as child Runs, as orchestrate says
 //	files       reads the files and folders of the spec, as readFiles says
 //	get         reads inputs.object with object/get within the Run and
@@ -567,7 +572,7 @@ func watchEvents(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
 	}
 	var all []any
 	lost := false
-	for int64(len(all)) < count {
+	for int64(len(all)) < count && !lost {
 		got, err := server.WatchEvents(ctx, w)
 		if err != nil {
 			return refused(err)
@@ -922,10 +927,23 @@ func resolveAll(ctx context.Context, r *sdk.Request) ([]string, error) {
 	refs, _ := r.Inputs["refs"].([]any)
 	var out []string
 	for _, item := range refs {
+		if path, ok := item.([]any); ok {
+			item = r.Inputs
+			for _, name := range path {
+				m, _ := item.(map[string]any)
+				item = m[fmt.Sprint(name)]
+			}
+		}
 		ref, ok := sdk.SecretRefOf(item)
 		if !ok {
 			return nil, &sdk.Error{Code: sdk.CodeInvalidInput, Reason: "BadRef", Message: fmt.Sprintf("not a reference: %v", item)}
 		}
+		first := ""
+		if len(out) > 0 {
+			first = out[0]
+		}
+		fill := strings.NewReplacer("{v}", first, "{long}", strings.Repeat("a", 15<<20)).Replace
+		ref.Secret, ref.Key = fill(ref.Secret), fill(ref.Key)
 		v, err := r.ResolveSecret(ctx, ref)
 		if err != nil {
 			return nil, err
@@ -1051,6 +1069,12 @@ func planSecret(ctx context.Context, r *sdk.Request) (sdk.Plan, error) {
 			return nil, err
 		}
 	}
+	lines, _ := r.Inputs["planLines"].([]any)
+	for _, line := range lines {
+		if err := r.Log("stdout", fill(fmt.Sprint(line))+"\n"); err != nil {
+			return nil, err
+		}
+	}
 	if msg, ok := r.Inputs["fail"].(string); ok {
 		return nil, &sdk.Error{Code: sdk.CodeInvalidInput, Reason: "FailedOnPurpose", Message: fill(msg), Details: map[string]any{"said": fill(msg)}}
 	}
@@ -1079,6 +1103,7 @@ func resolveFill(ctx context.Context, r *sdk.Request) (func(string) string, erro
 		"{pct}", url.QueryEscape(v),
 		"{json}", string(quoted[1:len(quoted)-1]),
 		"{auth}", base64.StdEncoding.EncodeToString([]byte("user:"+v)),
+		"{sum}", sum([]byte(strings.Join(values, " "))),
 	).Replace, nil
 }
 

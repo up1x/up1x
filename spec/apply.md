@@ -453,9 +453,17 @@ their traits are the heaviest of those of the children (see
 - **Outcome.** A child Run that ends writes its outcome into the child as
   any converge or delete does, and the parent then renders again, which
   may raise its `generation`. This makes no Run of its converge while
-  that Run of its parent goes on: once the converge of the parent
-  succeeds, `status.convergedGeneration` is the generation of the parent
-  as that Run last rendered it. A delete of the parent that succeeds
+  that Run of its parent goes on: the `status.generation` of the converge
+  of the parent rises with it, and becomes `status.convergedGeneration` once
+  that Run succeeds. It stays from the first change of the parent on that
+  came from anywhere else, such as a spec saved with `--save-only`: children
+  that had their turn did not get that, so the next apply converges the
+  parent again. The objects outside that refer to a child
+  render again, and get their converge, once that Run of its parent has
+  ended, however it did, or once the child has, when that Run was cancelled
+  before: a child whose converge succeeded gave its outputs
+  even when a later one failed. The same holds for a Run of another action of
+  the parent, whose calls may converge a child. A delete of the parent that succeeds
   removes it and the records of its children that are left.
 - **Drift.** A plugin that writes the status of a child outside a Run
   makes its parent render again, and converge when its `generation`

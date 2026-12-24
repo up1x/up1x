@@ -130,9 +130,9 @@ type Invoker struct {
 	// from a secret source while a secret/resolve waits for it, the value
 	// it gave.
 	sourced map[string]*sourced
-	// ownWrites holds, by object, what a plugin wrote last outside a Run, so
-	// that a reconcile tells its own writes from those of others.
-	ownWrites map[object.Key]ownWrites
+	// reconciling holds, by object, the reconcile that its plugin works on, so
+	// that its own writes are told from those of others.
+	reconciling map[object.Key]*reconciling
 	// passwords holds the passwords of privileges, in memory only.
 	passwords *Passwords
 	// wakeSources asks KeepSources to look at the sources again.
@@ -208,7 +208,7 @@ func NewInvoker(opts InvokerOptions) *Invoker {
 	if opts.Follow == nil {
 		opts.Follow = func(string, string, string) {}
 	}
-	iv := &Invoker{opts: opts, tokens: map[string]*binding{}, byRun: map[string]*binding{}, maskers: map[string]*secret.Masker{}, sourced: map[string]*sourced{}, ownWrites: map[object.Key]ownWrites{}, passwords: NewPasswords(), wakeSources: make(chan struct{}, 1), wakeControllers: make(chan struct{}, 1), webhooks: webhooks{byPath: map[string]*webhook{}, busy: map[string]int{}}}
+	iv := &Invoker{opts: opts, tokens: map[string]*binding{}, byRun: map[string]*binding{}, maskers: map[string]*secret.Masker{}, sourced: map[string]*sourced{}, reconciling: map[object.Key]*reconciling{}, passwords: NewPasswords(), wakeSources: make(chan struct{}, 1), wakeControllers: make(chan struct{}, 1), webhooks: webhooks{byPath: map[string]*webhook{}, busy: map[string]int{}}}
 	iv.catalog.Store(opts.Catalog)
 	return iv
 }
@@ -710,7 +710,15 @@ func (iv *Invoker) open(ctx context.Context, c Created, tg target, root bool, ok
 		if err := ok(now); err != nil {
 			return err
 		}
-		return iv.stillJudged(ctx, tx, now, inst)
+		if err := iv.stillJudged(ctx, tx, now, inst); err != nil {
+			return err
+		}
+		if b.logs != kinds.LogsEphemeral || now.Status.Logs == b.logs {
+			return nil
+		}
+		// A kernel that did not note this yet made the Run.
+		now.Status.Logs = b.logs
+		return now.Save(ctx, tx)
 	})
 	if err != nil {
 		iv.unbind(b)
@@ -1114,12 +1122,12 @@ func (iv *Invoker) storedOutputs(b *binding, outputs map[string]any) map[string]
 		return outputs
 	}
 	kept := map[string]any{}
-	for k, v := range outputs {
-		if s, ok := v.(string); ok {
-			iv.opts.Follow(b.run, "outputs", k+": "+s)
+	for _, k := range slices.Sorted(maps.Keys(outputs)) {
+		if s, ok := outputs[k].(string); ok {
+			iv.opts.Follow(b.run, "outputs", k+": "+s+"\n")
 			continue
 		}
-		kept[k] = v
+		kept[k] = outputs[k]
 	}
 	return kept
 }

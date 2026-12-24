@@ -121,6 +121,22 @@ func TestAuditExportHoldsWhatRunsDidWithoutTheValuesOfSecrets(t *testing.T) {
 	}
 }
 
+func TestAuditExportEndsAfterAPluginAskedForASecretWithAHugeName(t *testing.T) {
+	t.Parallel()
+	w := auditedWS(t)
+	for _, ref := range []string{"{secret: '{long}', key: value}", "{secret: plain, key: '{long}'}"} {
+		if r := w.up1x(opts{}, "run", "m/m1", "--with", "do=secret", "--with", "refs=["+ref+"]"); r.code != cli.ExitFailed {
+			t.Fatalf("run with %s = %d %q, want 1", ref, r.code, r.stderr)
+		}
+		run := name(w.lastRun())
+		if !slices.ContainsFunc(w.audit(), func(e store.AuditEntry) bool {
+			return e.Run == run && e.SecretResolve != nil && *e.SecretResolve == store.AuditSecretResolve{Refused: "InvalidParams"}
+		}) {
+			t.Errorf("the export holds no refused secret/resolve of the Run with %s, or what it asked for", ref)
+		}
+	}
+}
+
 func TestAuditExportOfManyPagesIsWhole(t *testing.T) {
 	t.Parallel()
 	w := applied(t)

@@ -123,8 +123,9 @@ func (c *Created) SaveAside(ctx context.Context, tx *store.Tx) error {
 	}
 	rec := c.Record
 	rec.Object.Status = st
-	if c.Status.Phase.Final() && !kinds.Phase(before).Final() && !c.Spec.DryRun && c.Lifecycle() != "" {
-		// The outcome goes into the target once, through the Executor.
+	if c.Status.Phase.Final() && !kinds.Phase(before).Final() && !c.Spec.DryRun && (c.Lifecycle() != "" || c.Status.Composition) {
+		// The outcome goes into the target once, through the Executor. Any
+		// Run on a Composition may have changed the outputs of its children.
 		rec.Object.Metadata.Labels = maps.Clone(rec.Object.Metadata.Labels)
 		rec.Object.Metadata.Labels[LabelSettle] = SettlePending
 	}

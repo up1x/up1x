@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -302,23 +303,21 @@ func (c *Conn) deliver(m *message) {
 	}
 }
 
+// reply sends the response to the request with the given id. One that is too
+// large or cannot be encoded is replaced by an error: without an answer the
+// other end would wait until its call times out.
 func (c *Conn) reply(id jsontext.Value, result any, err error) {
 	if id == nil {
 		id = jsontext.Value("null")
 	}
 	m := message{JSONRPC: "2.0", ID: id}
+	var werr error
 	if err == nil {
 		if result == nil {
 			result = struct{}{}
 		}
-		b, merr := jsonv2.Marshal(result)
-		if merr != nil {
-			err = merr
-		} else {
-			m.Result = b
-		}
-	}
-	if err != nil {
+		m.Result, werr = encode(result)
+	} else {
 		e, ok := errors.AsType[*Error](err)
 		if !ok {
 			e = &Error{
@@ -326,21 +325,44 @@ func (c *Conn) reply(id jsontext.Value, result any, err error) {
 				Data: &ErrorData{Reason: "InternalError"},
 			}
 		}
-		m.Error = e
+		sent := *e
+		// The text may quote what a program wrote.
+		sent.Message = strings.ToValidUTF8(e.Message, "\uFFFD")
+		m.Error = &sent
 	}
-	if errors.Is(c.write(&m), errTooLarge) {
-		// Without an answer the other end would wait until its call times out.
+	if werr == nil {
+		werr = c.write(&m)
+	}
+	switch {
+	case errors.Is(werr, errTooLarge):
 		_ = c.write(&message{JSONRPC: "2.0", ID: id, Error: &Error{
 			Code: CodeInternalError, Data: &ErrorData{Reason: "MessageTooLarge"},
 			Message: fmt.Sprintf("the response is larger than %d bytes, so it was not sent; the call may have taken effect", MaxMessageSize),
 		}})
+	case errors.Is(werr, errEncode):
+		_ = c.write(&message{JSONRPC: "2.0", ID: id, Error: &Error{
+			Code: CodeInternalError, Data: &ErrorData{Reason: "InvalidMessage"},
+			Message: strings.ToValidUTF8("the response was not sent, though the call may have taken effect: "+werr.Error(), "\uFFFD"),
+		}})
 	}
 }
 
-func (c *Conn) write(m *message) error {
+// errEncode is wrapped by the error of a message that has no JSON form.
+var errEncode = errors.New("encode message")
+
+// encode returns the JSON of m.
+func encode(m any) ([]byte, error) {
 	b, err := jsonv2.Marshal(m)
 	if err != nil {
-		return fmt.Errorf("encode message: %w", err)
+		return nil, fmt.Errorf("%w: %w", errEncode, err)
+	}
+	return b, nil
+}
+
+func (c *Conn) write(m *message) error {
+	b, err := encode(m)
+	if err != nil {
+		return err
 	}
 	if len(b) > MaxMessageSize {
 		return fmt.Errorf("encode message: %w", errTooLarge)

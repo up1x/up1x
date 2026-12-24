@@ -139,7 +139,13 @@ type RunStatus struct {
 	// Traits are the effective traits of the action, frozen when the Run
 	// was created.
 	Traits Traits `json:"traits,omitzero"`
-	// Generation is the generation of the target that the digest covers.
+	// Logs is LogsEphemeral when the log of the Run and its text outputs are
+	// only held for a while, in memory, for who follows it; empty means that
+	// they are stored.
+	Logs Logs `json:"logs,omitzero"`
+	// Generation is the generation of the target that the digest covers. That
+	// of a converge of a Composition rises with that of its target as long as
+	// only the outputs of its own children raise it.
 	Generation int64 `json:"generation,omitzero"`
 	// EffectiveDigest is, for a Run of an orchestrator, the digest of the
 	// effective spec of its target that the Run runs: a retry that reuses

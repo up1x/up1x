@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"os"
 	"path"
+	"slices"
 	"strings"
 	"time"
 )
@@ -51,7 +52,8 @@ func (r *Reader) readDir(ctx context.Context, root *os.Root, p, clean string) (m
 // list returns the files of the snapshot of the folder clean, in the order
 // of a walk, and their size together. It leaves out the folders .git, the
 // folder .up1x at the root of the workspace, and what the ignore files of
-// the folder, and of the folders above it up to the workspace, ignore.
+// the folder, and of the folders above it up to the workspace, ignore, but for
+// the patterns above it that ignore the folder as a whole.
 func (r *Reader) list(root *os.Root, p, clean string) ([]entry, int64, error) {
 	fsys := root.FS()
 	var pats []pattern
@@ -65,6 +67,8 @@ func (r *Reader) list(root *os.Root, p, clean string) ([]entry, int64, error) {
 			}
 			pats = append(pats, more...)
 		}
+		// The folder is named, so it is taken, whatever ignores it whole.
+		pats = slices.DeleteFunc(pats, func(p pattern) bool { return p.whole(clean) })
 	}
 	var out []entry
 	var total int64

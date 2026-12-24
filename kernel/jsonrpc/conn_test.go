@@ -164,6 +164,59 @@ func TestAResponseOverTheSizeLimitIsAnsweredWithAnError(t *testing.T) {
 	}
 }
 
+func TestAResponseThatCannotBeEncodedIsAnsweredWithAnError(t *testing.T) {
+	var log bytes.Buffer
+	left, _ := pair(t, jsonrpc.Options{}, jsonrpc.Options{
+		Logger: slog.New(slog.NewTextHandler(&log, nil)),
+		Handler: jsonrpc.HandlerFunc(func(ctx context.Context, method string, params jsontext.Value) (any, error) {
+			switch method {
+			case "message":
+				return nil, jsonrpc.NewError(jsonrpc.CodeDenied, "NotAllowed", "bad \xff\xfe output")
+			case "details":
+				return nil, &jsonrpc.Error{Code: jsonrpc.CodeDenied, Message: "no", Data: &jsonrpc.ErrorData{Reason: "NotAllowed", Details: "\xff"}}
+			case "raw":
+				return nil, &jsonrpc.Error{Code: jsonrpc.CodeDenied, Message: "no", Raw: "\xff"}
+			case "result":
+				return "\xff", nil
+			}
+			return echo(ctx, method, params)
+		}),
+	})
+	for _, tc := range []struct {
+		method       string
+		code         jsonrpc.Code
+		reason, text string
+	}{
+		{"message", jsonrpc.CodeDenied, "NotAllowed", "bad \uFFFD output"},
+		{"details", jsonrpc.CodeInternalError, "InvalidMessage", "may have taken effect"},
+		{"raw", jsonrpc.CodeInternalError, "InvalidMessage", "may have taken effect"},
+		{"result", jsonrpc.CodeInternalError, "InvalidMessage", "may have taken effect"},
+	} {
+		err := left.Call(t.Context(), tc.method, nil, nil)
+		e, ok := errors.AsType[*jsonrpc.Error](err)
+		if !ok || e.Code != tc.code || e.Reason() != tc.reason || e.Data.Retryable || !strings.Contains(e.Message, tc.text) {
+			t.Errorf("%s = %v, want %d %s with %q, not retryable", tc.method, err, tc.code, tc.reason, tc.text)
+		}
+		if logged := strings.Contains(log.String(), "level=ERROR msg=\"response has no JSON form\" method="+tc.method); logged != (tc.reason == "InvalidMessage") {
+			t.Errorf("%s: log = %q", tc.method, log.String())
+		}
+		// The connection goes on.
+		if err := left.Call(t.Context(), "next", nil, nil); err != nil {
+			t.Errorf("the call after %s = %v, want its answer", tc.method, err)
+		}
+	}
+}
+
+func TestARequestWhoseIDCannotBeSentBackIsRefused(t *testing.T) {
+	handled := false
+	_, p, _ := rawPair(t, jsonrpc.Options{Handler: jsonrpc.HandlerFunc(
+		func(context.Context, string, jsontext.Value) (any, error) { handled = true; return true, nil })})
+	go func() { _, _ = io.WriteString(p.conn, `{"jsonrpc":"2.0","id":12345678901234567890,"method":"x"}`+"\n") }()
+	if resp := p.recv(t); errorCode(t, resp) != "-32600" || resp["id"] != nil || handled {
+		t.Errorf("response = %v, handled %v; want -32600 without a call", resp, handled)
+	}
+}
+
 func TestMessageAtTheSizeLimitIsRead(t *testing.T) {
 	_, p, _ := rawPair(t, jsonrpc.Options{Handler: jsonrpc.HandlerFunc(
 		func(context.Context, string, jsontext.Value) (any, error) { return true, nil })})

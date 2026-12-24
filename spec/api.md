@@ -67,7 +67,7 @@ Subresources of `api/get`:
 | `status` | the status |
 | `rendered` | `spec`, the effective spec, with what rendering added and the objects it read |
 | `runs` | the Runs whose target is the object, oldest first |
-| `logs` | for a Run, the entries of its log after `after`: `entries` (`seq`, `stream`, `at`, `data`), `next`, and `ended` once the Run is final and no entry follows. A page ends after 1000 entries, or before the one that takes its data past 1 MiB; a larger entry is a page of its own. A client follows a log by asking again from `next` until `ended`: a page that is short, or empty, is not the end. |
+| `logs` | for a Run, the entries of its log after `after`: `entries` (`seq`, `stream`, `at`, `data`), `next`, and `ended` once the Run is final and no entry follows. A page ends after 1000 entries, or before the one that takes its data past 1 MiB; a larger entry is a page of its own. A client follows a log by asking again from `next` until `ended`: a page that is short, or empty, is not the end. The log of a Run with `ephemeral` logs is what the kernel still holds of it in memory ([`runs.md`](runs.md)). |
 | `input` | for a Run, its Inputs |
 | `history` | `revisions`, those of the declared spec that the store keeps ([`store.md`](store.md#revisions)), oldest first: `revision` (its number), `principal`, `fieldManager`, `at`. With the param `revision`, that one alone, with its `spec`. |
 

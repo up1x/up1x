@@ -11,6 +11,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/up1x/up1x/kernel/catalog"
 	"github.com/up1x/up1x/kernel/jsonrpc"
 	"github.com/up1x/up1x/kernel/kinds"
 	"github.com/up1x/up1x/kernel/object"
@@ -315,30 +316,11 @@ func (iv *Invoker) writeStatus(ctx context.Context, inst *plugin.Instance, p plu
 	}
 	key := object.Key{APIVersion: p.Object.APIVersion, Kind: p.Object.Kind, Namespace: ns, Name: p.Object.Name}
 	var out store.Record
-	var before string
 	var made []string
 	err = iv.opts.Store.Tx(ctx, func(tx *store.Tx) error {
 		tx.MadeBy(madeBy)
-		rec, err := tx.Get(ctx, key)
-		if err != nil {
-			return err
-		}
-		before = rec.Object.Metadata.ResourceVersion
-		if err := checkGivenRefs(ctx, tx, k, rec, held.given); err != nil {
-			return err
-		}
-		if err := keepSecrets(ctx, tx, held.sealer, rec.Object, "/status/outputs", "", held.held); err != nil {
-			return err
-		}
-		rec.Object.Status, rec.HeldReady = mergeStatus(rec.Object.Status, maskStatus(masker, k.StatusOutputs, p.Status))
-		if out, err = tx.Update(ctx, rec, nil); err != nil {
-			return err
-		}
-		// Outputs that change outside a Run are drift: the objects that
-		// refer to them render again, in the same transaction.
-		if p.RunToken == "" && iv.opts.OutsideRun != nil {
-			made, err = iv.opts.OutsideRun(ctx, tx, key)
-		}
+		var err error
+		out, made, err = iv.storeStatus(ctx, tx, k, key, p, masker, held)
 		return err
 	})
 	if err == nil && iv.opts.Submit != nil {
@@ -357,10 +339,43 @@ func (iv *Invoker) writeStatus(ctx context.Context, inst *plugin.Instance, p plu
 	case err != nil:
 		return nil, err
 	}
-	if p.RunToken == "" {
-		iv.noteOwnWrite(key, before, out.Object.Metadata.ResourceVersion)
-	}
 	return plugin.StatusResult{ResourceVersion: out.Object.Metadata.ResourceVersion}, nil
+}
+
+// storeStatus writes, within tx, the status of p into the object of key, of the
+// kind k, masked by masker, and keeps the sensitive outputs held. It returns the
+// object and the Runs that this makes outside a Run.
+func (iv *Invoker) storeStatus(ctx context.Context, tx *store.Tx, k *catalog.Kind, key object.Key, p plugin.StatusParams, masker *secret.Masker, held heldOutputs) (store.Record, []string, error) {
+	rec, err := tx.Get(ctx, key)
+	if err != nil {
+		return store.Record{}, nil, err
+	}
+	if p.RunToken == "" {
+		if err := iv.checkReconciled(rec); err != nil {
+			return store.Record{}, nil, err
+		}
+	}
+	if err := checkGivenRefs(ctx, tx, k, rec, held.given); err != nil {
+		return store.Record{}, nil, err
+	}
+	if err := keepSecrets(ctx, tx, held.sealer, rec.Object, "/status/outputs", "", held.held); err != nil {
+		return store.Record{}, nil, err
+	}
+	rec.Object.Status, rec.HeldReady = mergeStatus(rec.Object.Status, maskStatus(masker, k.StatusOutputs, p.Status))
+	out, err := tx.Update(ctx, rec, nil)
+	if err != nil || p.RunToken != "" {
+		return out, nil, err
+	}
+	// Outputs that change outside a Run are drift: the objects that refer to
+	// them render again, in the same transaction.
+	var made []string
+	if iv.opts.OutsideRun != nil {
+		if made, err = iv.opts.OutsideRun(ctx, tx, key); err != nil {
+			return store.Record{}, nil, err
+		}
+	}
+	iv.wroteReconciled(out)
+	return out, made, nil
 }
 
 // checkPluginStatus refuses a status that writes what the kernel owns, or
