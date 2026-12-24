@@ -17,7 +17,9 @@ newline. A longer message is a parse error and closes the connection.
 - Request ids are unique per direction. Both sides may send requests at the
   same time.
 - Every call has a time limit set by the caller: the effective timeout of
-  the action for `action/invoke`, 30 seconds for every other call.
+  the action for `action/invoke`, 30 seconds for every other call. It also
+  ends a call whose other side does not read its input; a message that was
+  not begun by then is never sent.
 - The W3C trace context travels in `params._meta.traceparent`. A message
   without it is accepted.
 - Members a schema does not list are refused with `-32602`, except inside

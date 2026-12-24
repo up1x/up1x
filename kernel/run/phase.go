@@ -80,6 +80,12 @@ type State struct {
 	Awaiting string
 }
 
+// running reports whether a Run in state s is Running other than waiting for its
+// children, with no invoke open.
+func (s State) running() bool {
+	return s.Phase == kinds.PhaseRunning && s.Condition != WaitingForChildren
+}
+
 // Event is something that happens to a Run.
 type Event string
 

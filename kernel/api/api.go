@@ -10,6 +10,7 @@ import (
 	"encoding/json/jsontext"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -57,6 +58,21 @@ const (
 // ReasonNotLoaded refuses a call that needs what the workspace installs
 // while the kernel has nothing installed.
 const ReasonNotLoaded = run.ConditionWorkspaceNotLoaded
+
+// ReasonStopping refuses a call that asks for Runs, as makesRuns says, while the
+// kernel waits for those that are Running to end before it stops, and an answer once
+// they have.
+const ReasonStopping = "KernelStopping"
+
+// makesRuns are the methods that ask for Runs.
+var makesRuns = []string{MethodApply, MethodApplyWorkspace, MethodRevert, MethodUpdateLock, MethodDelete, MethodAdopt, MethodRun}
+
+func stopping() error {
+	return &jsonrpc.Error{
+		Code: jsonrpc.CodeWaiting, Message: "the kernel stops once the Runs that are Running have ended, and takes no new work until then; ask again after that",
+		Data: &jsonrpc.ErrorData{Reason: ReasonStopping, Retryable: true},
+	}
+}
 
 // Caller is who calls, as the connection tells.
 type Caller struct {
@@ -113,6 +129,9 @@ func (s *Server) Handle(ctx context.Context, caller Caller, method string, param
 func (s *Server) handle(ctx context.Context, caller Caller, method string, params jsontext.Value) (any, error) {
 	if err := s.mayCall(ctx, caller, method); err != nil {
 		return nil, err
+	}
+	if slices.Contains(makesRuns, method) && s.Executor.Draining() {
+		return nil, stopping()
 	}
 	switch method {
 	case MethodGet:

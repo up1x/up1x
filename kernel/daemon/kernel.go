@@ -129,6 +129,8 @@ type Options struct {
 	Rules []check.Rule
 	// Releases is that of packages.Options, for tests.
 	Releases http.RoundTripper
+	// ShutdownGrace is that of plugin.ManagerOptions, for tests.
+	ShutdownGrace time.Duration
 	// Serve is true for the kernel of a server, which many users share, and
 	// so judges the rights of each caller. It never stops for being idle.
 	Serve bool
@@ -163,11 +165,8 @@ type Kernel struct {
 	notLoaded string
 	clients   int
 	lastSeen  time.Time
-	draining  bool
-	// drain wakes watch when a client asks the kernel to stop.
-	drain    chan struct{}
-	stop     chan struct{}
-	stopOnce sync.Once
+	stop      chan struct{}
+	stopOnce  sync.Once
 }
 
 // Run runs the kernel of the workspace until ctx ends, it has been idle for
@@ -220,7 +219,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 		return err
 	}
 	defer func() { err = errors.Join(err, s.Close()) }()
-	k := &Kernel{opts: opts, loc: loc, store: s, owner: owner, netLn: netLn, drain: make(chan struct{}, 1), stop: make(chan struct{}), lastSeen: time.Now()}
+	k := &Kernel{opts: opts, loc: loc, store: s, owner: owner, netLn: netLn, stop: make(chan struct{}), lastSeen: time.Now()}
 	host, err := k.hostEnv(ctx, cfg.EnvAllow)
 	if err != nil {
 		return err
@@ -251,7 +250,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 		Handler: jsonrpc.HandlerFunc(func(ctx context.Context, method string, params jsontext.Value) (any, error) {
 			return k.invoker.Handle(ctx, method, params)
 		}),
-		Logger: opts.Logger,
+		Logger: opts.Logger, ShutdownGrace: opts.ShutdownGrace,
 	})
 	secrets := secret.New(secret.Options{Store: s, Dir: loc.Dir, Keyring: opts.Keyring, Logger: opts.Logger})
 	k.secrets = secrets
@@ -440,13 +439,18 @@ func (k *Kernel) serve(ctx context.Context) error {
 	runCtx, cancelRun := context.WithCancel(context.WithoutCancel(ctx))
 	executorDone := make(chan error, 1)
 	go func() {
-		err := k.executor.Run(runCtx)
-		executorDone <- err
-		if err != nil {
-			// Without its Executor the kernel can do nothing; it stops.
-			k.halt()
-		}
+		executorDone <- k.executor.Run(runCtx)
+		// It has drained, or failed: without it the kernel can do nothing.
+		k.halt()
 	}()
+
+	// end stops all that runs. The plugins go first, as an invoke of the Executor
+	// waits for one of them to answer or end.
+	end := func() error {
+		cancelRun()
+		k.plugins.Stop(context.WithoutCancel(ctx))
+		return <-executorDone
+	}
 
 	eventsDone := make(chan struct{})
 	go func() {
@@ -461,8 +465,7 @@ func (k *Kernel) serve(ctx context.Context) error {
 	}
 	if err := writeInfo(k.loc.Dir, info); err != nil {
 		_ = ln.Close()
-		cancelRun()
-		return errors.Join(err, <-executorDone)
+		return errors.Join(err, end())
 	}
 	defer func() { _ = os.Remove(filepath.Join(k.loc.Dir, InfoFile)) }()
 	// Sources and controllers run only while the kernel does; they never
@@ -489,15 +492,15 @@ func (k *Kernel) serve(ctx context.Context) error {
 	}
 
 	k.watch(ctx)
+	// Whatever stops the kernel, a Run that started now would be cut off.
+	k.executor.Drain()
 	_ = ln.Close()
 	// No connection is added once the accept loop has returned.
 	<-accepting
 	cancelConns()
 	conns.Wait()
-	cancelRun()
-	err = <-executorDone
+	err = end()
 	<-sourcesDone
-	k.plugins.Stop(context.WithoutCancel(ctx))
 	return err
 }
 
@@ -537,9 +540,10 @@ func (k *Kernel) hostEnv(ctx context.Context, allow []string) (plugin.HostEnv, e
 	return host, nil
 }
 
-// watch returns once ctx ends, the kernel has been idle for its limit, or a
-// client asked it to stop and no Run is Running any more. The end of ctx asks a
-// server the same: whoever stops it may not know of the Runs of others.
+// watch returns once ctx ends, or the Executor has drained, as it is told to when
+// the kernel has been idle for its limit or a client asks it to stop: no Run is
+// Running then. The end of ctx asks a server the same: whoever stops it may not
+// know of the Runs of others.
 func (k *Kernel) watch(ctx context.Context) {
 	ended := ctx.Done()
 	if k.opts.Serve {
@@ -559,29 +563,22 @@ func (k *Kernel) watch(ctx context.Context) {
 			}
 			ended = nil
 			k.opts.Logger.InfoContext(ctx, "stopping once no Run is Running")
-			k.mu.Lock()
-			k.draining = true
-			k.mu.Unlock()
+			k.executor.Drain()
 		case <-k.stop:
 			return
-		case <-k.drain:
 		case <-t.C:
 		}
 		k.keepSummary(ctx)
 		now := time.Now()
 		k.mu.Lock()
-		draining, clients := k.draining, k.clients
-		if clients > 0 || k.executor.Busy() {
+		if k.clients > 0 || k.executor.Busy() {
 			k.lastSeen = now
 		}
 		idle := now.Sub(k.lastSeen)
 		k.mu.Unlock()
-		if draining && !k.executor.Running() {
-			return
-		}
-		if !draining && !k.opts.Service && !k.opts.Serve && idle >= k.opts.Idle {
+		if !k.executor.Draining() && !k.opts.Service && !k.opts.Serve && idle >= k.opts.Idle {
 			k.opts.Logger.InfoContext(ctx, "stopping after idle", "idle", idle)
-			return
+			k.executor.Drain()
 		}
 	}
 }
@@ -629,13 +626,7 @@ func (k *Kernel) handle(ctx context.Context, method string, params jsontext.Valu
 	case MethodSecretProblems:
 		return k.secretProblems(ctx)
 	case MethodShutdown:
-		k.mu.Lock()
-		k.draining = true
-		k.mu.Unlock()
-		select {
-		case k.drain <- struct{}{}:
-		default:
-		}
+		k.executor.Drain()
 		return struct{}{}, nil
 	default:
 		return nil, jsonrpc.NewError(jsonrpc.CodeMethodNotFound, "", "method "+method+" not found")

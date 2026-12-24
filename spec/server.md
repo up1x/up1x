@@ -92,7 +92,7 @@ source may say instead that it takes any request.
 | `405` | Another method than `POST`, for any path |
 | `408` | The body did not arrive within 10 seconds |
 | `413` | A body larger than 2 MiB |
-| `503` | The plugin did not take the request within 10 seconds, the Secret has no value or cannot be read, the object was just changed, its source does not run yet, as when the server just started, or no more, while the object is being deleted, or too many requests are being answered already: 16 for one path, 64 in all. Nothing says which. |
+| `503` | The plugin did not take the request within 10 seconds, the Secret has no value or cannot be read, the object was just changed, its source does not run yet, as when the server just started, or no more, while the object is being deleted, the server is stopping, or too many requests are being answered already: 16 for one path, 64 in all. Nothing says which. |
 
 Whether a request that was not taken is sent again is up to its sender: Shopify
 does so for a while, GitHub only when someone asks it to.

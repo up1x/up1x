@@ -212,12 +212,16 @@ Besides the API, a kernel answers on its socket:
 | --- | --- |
 | `kernel/status` | `version`, `pid`, `workspace` (the real path of the workspace), `service` (true for a kernel service), `server` (true for a server), `notLoaded` (why nothing is installed, when nothing is), `loginShell` (false when the `PATH` of the login shell could not be read), `shortSecrets` (the values of Secrets shorter than 6 characters, as `<secret>/<key>`, prefixed with `<namespace>/` outside the default namespace; never a value) |
 | `kernel/toolProblems` | `problems`: the `tools` of the installed Packages that fail their check, each as `Package <name>: <message>` ([`package.md`](package.md#tools)). Only `up1x doctor` asks, as a check may run programs. |
-| `kernel/shutdown` | `{}`. The kernel stops once no Run is Running. |
+| `kernel/shutdown` | `{}`. The kernel stops once no Run is Running ([Stopping](#stopping)). |
 
 A client of another version than the kernel calls `kernel/shutdown`,
-waits until the lock is free, and starts a kernel of its own version.
-`up1x kernel restart` does the same for a kernel of any version, which
-reads its environment again. No client stops a server that way.
+waits until `kernel.json` is gone or is that of another kernel, and starts a
+kernel of its own version when none runs. Another client may start one at the
+same time: a client looks at the version of each kernel it finds, but takes the
+one that it started whatever its version, as the `up1x` program may have been
+upgraded since the client started. `up1x kernel restart` does the same for a
+kernel of any version, which reads its environment again. No client stops a
+server that way.
 
 ## Stopping
 
@@ -225,9 +229,26 @@ A kernel, except a kernel service, stops on its own after 10 minutes with no cli
 no Run that keeps it alive: a Run Pending, Running or Unknown, or one
 being invoked. A Run that waits only for a person, such as one
 AwaitingInput or one Pending while nothing is installed, does not keep
-it alive. When it stops, it stops every plugin instance and removes
-`kernel.json` and the socket.
+it alive.
 
-A signal, SIGINT or SIGTERM, stops a local kernel without waiting for its Runs, and the kernel of a
-server as `kernel/shutdown` does: once no Run is Running. Another signal ends that
-server at once.
+A kernel that is to stop, on its own or as `kernel/shutdown` asks, first waits
+until no Run is Running. An orchestrator with the condition `WaitingForChildren`
+does not count, though its phase is Running: nothing of it is invoked
+([`runs.md`](runs.md)). Nor does any Run while nothing is installed, as none can
+go on before the next apply. Meanwhile:
+
+- no other Run starts, and no orchestrator that waits is invoked again: the next
+  kernel takes them up as they are. Only what a Run that is Running waits for, its
+  child Runs and theirs, goes on;
+- the calls of the API that ask for Runs are refused
+  ([`api.md`](api.md#writes)), and a server answers webhooks with `503`
+  ([`server.md`](server.md#webhooks)). The others are answered, so that a person
+  can still see, approve or cancel what the kernel waits for. Once no Run is
+  Running, an answer to an Input is refused too, as nothing would run its Run.
+
+A signal, SIGINT or SIGTERM, stops a local kernel without waiting for its Runs:
+the outcome of one that is being invoked is then unknown. It asks the kernel of a
+server the same as `kernel/shutdown`, and another signal ends that server at once.
+
+When it stops, a kernel ends its connections, stops every plugin instance
+([`plugins.md`](plugins.md#instances)) and removes `kernel.json` and the socket.

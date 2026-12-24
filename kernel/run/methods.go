@@ -281,6 +281,7 @@ func (iv *Invoker) writeStatus(ctx context.Context, inst *plugin.Instance, p plu
 	}
 	key := object.Key{APIVersion: p.Object.APIVersion, Kind: p.Object.Kind, Namespace: ns, Name: p.Object.Name}
 	var out store.Record
+	var before string
 	var made []string
 	err = iv.opts.Store.Tx(ctx, func(tx *store.Tx) error {
 		tx.MadeBy(madeBy)
@@ -288,6 +289,7 @@ func (iv *Invoker) writeStatus(ctx context.Context, inst *plugin.Instance, p plu
 		if err != nil {
 			return err
 		}
+		before = rec.Object.Metadata.ResourceVersion
 		if err := checkGivenRefs(k, rec, held.given); err != nil {
 			return err
 		}
@@ -322,9 +324,7 @@ func (iv *Invoker) writeStatus(ctx context.Context, inst *plugin.Instance, p plu
 		return nil, err
 	}
 	if p.RunToken == "" {
-		iv.mu.Lock()
-		iv.ownWrites[key] = out.Object.Metadata.ResourceVersion
-		iv.mu.Unlock()
+		iv.noteOwnWrite(key, before, out.Object.Metadata.ResourceVersion)
 	}
 	return plugin.StatusResult{ResourceVersion: out.Object.Metadata.ResourceVersion}, nil
 }

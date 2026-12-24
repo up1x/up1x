@@ -14,6 +14,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -45,7 +46,7 @@ const machineAPI = machineGroup + "/v1"
 var actionNames = []string{"apply", "remove", "run", "risky", "adopt"}
 
 func files() map[string]string {
-	inputs := "{ type: object, properties: { do: { type: string } } }"
+	inputs := "{ type: object, properties: { do: { type: string }, input: { type: object, properties: { type: { type: string }, prompt: { type: string } } } } }"
 	return map[string]string{
 		"up1x.yaml": "up1x: 1\nproject: { name: shop }\npackages: [./pkgs/machines]\n",
 		"pkgs/machines/up1x-package.yaml": "package: { name: machines, version: 1.0.0 }\n" +
@@ -1017,5 +1018,64 @@ func TestTheRunsThatDeleteTheBuiltInsOfAPackageEndWithoutARestart(t *testing.T) 
 				t.Errorf("Package machines after the second call: %v, want it gone", err)
 			}
 		})
+	}
+}
+
+func TestAKernelThatIsStoppingTakesNoCallThatAsksForRuns(t *testing.T) {
+	e := newEnv(t)
+	c := e.connect("cli")
+	e.executor.Drain()
+	asks := []string{
+		api.MethodApply, api.MethodApplyWorkspace, api.MethodRevert, api.MethodUpdateLock, api.MethodDelete, api.MethodAdopt, api.MethodRun,
+	}
+	for method := range api.Rights() {
+		if method == api.MethodWatch {
+			continue // It is answered, until the client leaves.
+		}
+		err := c.call(method, map[string]any{}, nil)
+		je, _ := errors.AsType[*jsonrpc.Error](err)
+		refused := je != nil && je.Reason() == api.ReasonStopping
+		if refused != slices.Contains(asks, method) || (refused && !je.Data.Retryable) {
+			t.Errorf("%s = %v, refused as the kernel is stopping: %t, want %t", method, err, refused, !refused)
+		}
+	}
+}
+
+func TestAnAnswerIsLeftToTheNextKernelOnceNothingWouldRunItsRun(t *testing.T) {
+	e := newEnv(t)
+	e.applyWorkspace()
+	c := e.connect("cli")
+	runs := make([]string, 5)
+	for i := range runs {
+		m := fmt.Sprintf("m%d", i)
+		c.saveMachines(m)
+		var res api.RunResult
+		c.must(api.MethodRun, api.RunParams{
+			Target: api.Ref{APIVersion: machineAPI, Kind: "Machine", Name: m}, Action: "apply",
+			Inputs: map[string]any{"do": "ask", "input": map[string]any{"type": "text", "prompt": "which?"}},
+		}, &res)
+		runs[i] = res.Run.Metadata.Name
+		e.await(runs[i], kinds.PhaseAwaitingInput)
+	}
+	// The answers come one after the other as the Executor ends, the last one for
+	// sure after that.
+	e.executor.Drain()
+	for i, name := range runs {
+		var in []object.Object
+		c.must(api.MethodGet, api.GetParams{APIVersion: kinds.APIVersion, Kind: kinds.Run, Name: name, Subresource: api.SubInput}, &in)
+		last := i == len(runs)-1
+		if last {
+			time.Sleep(300 * time.Millisecond)
+		}
+		err := c.call(api.MethodAnswer, api.AnswerParams{Input: in[0].Metadata.Name, Value: "this"}, nil)
+		je, _ := errors.AsType[*jsonrpc.Error](err)
+		switch {
+		case je != nil && je.Reason() == api.ReasonStopping && je.Data.Retryable:
+			e.await(name, kinds.PhaseAwaitingInput)
+		case err != nil || last:
+			t.Fatalf("answer %d = %v, want it taken, or refused as the kernel stops", i, err)
+		default:
+			e.await(name, kinds.PhaseSucceeded)
+		}
 	}
 }

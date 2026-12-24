@@ -53,6 +53,17 @@ func flowFiles(policies string) map[string]string {
 	}
 }
 
+// crewDefinition is a Composition of a Step, own, and a Flow, flow, whose action
+// go calls the action first of own and then runs flow.
+func crewDefinition(first string) string {
+	return "apiVersion: up1x.dev/v1alpha1\nkind: Definition\nmetadata: { name: crews.flows.example.com }\nspec:\n" +
+		"  group: flows.example.com\n  names: { kind: Crew, plural: crews }\n  owner: { compose: true }\n" +
+		"  versions: [{ name: v1, served: true, storage: true, schema: { spec: { type: object, properties: { flow: { type: object }, own: { type: object } } } } }]\n" +
+		"  compose:\n    - { id: own, template: { apiVersion: flows.example.com/v1, kind: Step, spec: { test: \"${self.spec.own}\" } } }\n" +
+		"    - { id: flow, template: { apiVersion: flows.example.com/v1, kind: Flow, spec: { test: \"${self.spec.flow}\" } } }\n" +
+		"  actions:\n    - { name: go, calls: [{ id: first, child: own, action: " + first + " }, { id: second, child: flow, action: run }] }\n"
+}
+
 // newFlowEnv runs flowFiles on the test plugin, which names the calls of a
 // Flow from its spec. The Executor is not started.
 func newFlowEnv(t *testing.T, policies string) (*execEnv, *apply.Applier) {
@@ -356,12 +367,7 @@ func TestInTheServeProfileAnAgentRunsACompositionWhoseOrchestratorIsJudgedStepBy
 		t.Run(name, func(t *testing.T) {
 			files := flowFiles(tt.policies)
 			files["up1x.yaml"] = strings.Replace(files["up1x.yaml"], "name: shop }", "name: shop, profile: serve }", 1)
-			files["pkgs/machines/defs/crew.yaml"] = "apiVersion: up1x.dev/v1alpha1\nkind: Definition\nmetadata: { name: crews.flows.example.com }\nspec:\n" +
-				"  group: flows.example.com\n  names: { kind: Crew, plural: crews }\n  owner: { compose: true }\n" +
-				"  versions: [{ name: v1, served: true, storage: true, schema: { spec: { type: object, properties: { flow: { type: object }, own: { type: object } } } } }]\n" +
-				"  compose:\n    - { id: own, template: { apiVersion: flows.example.com/v1, kind: Step, spec: { test: \"${self.spec.own}\" } } }\n" +
-				"    - { id: flow, template: { apiVersion: flows.example.com/v1, kind: Flow, spec: { test: \"${self.spec.flow}\" } } }\n" +
-				"  actions:\n    - { name: go, calls: [{ id: first, child: own, action: " + tt.direct + " }, { id: second, child: flow, action: run }] }\n"
+			files["pkgs/machines/defs/crew.yaml"] = crewDefinition(tt.direct)
 			e, _ := newFlowEnvOf(t, files)
 			e.start()
 			file, own := filepath.Join(t.TempDir(), "effects"), filepath.Join(t.TempDir(), "own")

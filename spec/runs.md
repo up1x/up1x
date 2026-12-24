@@ -376,7 +376,8 @@ The executor of the kernel moves every Run that has not ended:
      the lifecycle of the object holds the lease on it.
    - A dry run, and a Run of an action that only reads, take no lease.
    - A Run that has waited 5m for its lease fails with code `-32012`,
-     reason `Locked`, `retryable: true`.
+     reason `Locked`, `retryable: true`. The time before the kernel started
+     does not count.
    - Leases are not reentrant: a Run whose lease is held by a Run it
      descends from, through `spec.parentRun`, fails at once with code
      `-32012`, reason `HeldByAncestor`, `retryable: false`.

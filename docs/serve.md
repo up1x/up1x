@@ -41,7 +41,9 @@ TimeoutStopSec=5min
 WantedBy=multi-user.target
 ```
 
-A Run that was cut off is taken up when the server starts again, as after a crash.
+While it stops, the server starts no other Run, refuses what would make one, and
+answers webhooks with `503`. The Runs that wait go on when it starts again, and so
+does one that was cut off, as after a crash.
 
 The user `up1x` has to be able to read both files. Restart the unit when the
 certificate is renewed. Behind a proxy that ends TLS on the same machine, leave

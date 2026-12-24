@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/up1x/up1x/kernel/catalog"
@@ -177,8 +178,16 @@ type Executor struct {
 	// notLoaded is set while the Env says the workspace is not loaded.
 	notLoaded bool
 
-	// recovered is set once Recover succeeded, before Run or within it.
+	// recovered is set once Recover succeeded, before Run or within it, and
+	// began is when.
 	recovered bool
+	began     time.Time
+
+	// drain is closed once Drain was called.
+	drain     chan struct{}
+	drainOnce sync.Once
+	// ended is what Ended reports.
+	ended atomic.Bool
 
 	invokes sync.WaitGroup
 }
@@ -207,14 +216,15 @@ func NewExecutor(opts ExecutorOptions) *Executor {
 		opts.ArgvTotal = DefaultArgvTotal
 	}
 	return &Executor{
-		opts: opts, wake: make(chan struct{}, 1),
+		opts: opts, wake: make(chan struct{}, 1), drain: make(chan struct{}),
 		active: map[string]State{}, inflight: map[string]bool{}, notBefore: map[string]time.Time{}, unsettled: map[string]bool{},
 	}
 }
 
 // Run recovers the Runs that a previous kernel left, unless Recover did
 // already, then moves Runs on until ctx ends. It then waits for the invokes
-// under way, whose outcome becomes unknown.
+// under way, whose outcome becomes unknown. After Drain, it returns by itself
+// once no Run is Running.
 func (x *Executor) Run(ctx context.Context) error {
 	if !x.recovered {
 		if err := x.Recover(ctx); err != nil {
@@ -230,12 +240,54 @@ func (x *Executor) Run(ctx context.Context) error {
 	defer t.Stop()
 	for {
 		x.Sweep(ctx)
+		if x.Draining() && !x.Running() {
+			// Once more, for the outcome of the Run that ended last, and for an
+			// answer that was given since: none is from here on.
+			x.ended.Store(true)
+			x.invokes.Wait()
+			x.Sweep(ctx)
+			if !x.Running() {
+				return nil
+			}
+			x.ended.Store(false)
+		}
 		select {
 		case <-ctx.Done():
 			return nil
 		case <-t.C:
 		case <-x.wake:
 		}
+	}
+}
+
+// Drain makes Run return once no Run is Running, as when the kernel is asked to
+// stop. Until then no other Run starts or goes on, but for those that one that is
+// Running waits for, its child Runs and theirs: the next kernel takes the rest up.
+func (x *Executor) Drain() {
+	x.drainOnce.Do(func() { close(x.drain) })
+	x.wakeUp()
+}
+
+// Draining reports whether Drain was called.
+func (x *Executor) Draining() bool {
+	select {
+	case <-x.drain:
+		return true
+	default:
+		return false
+	}
+}
+
+// Ended reports whether a Run that becomes Running by an answer now would be
+// invoked no more, as Run returns after Drain. The answer has to ask within its
+// transaction: Run looks at the Runs once more after those that were told false.
+func (x *Executor) Ended() bool { return x.ended.Load() }
+
+// wakeUp makes Run look at the Runs now.
+func (x *Executor) wakeUp() {
+	select {
+	case x.wake <- struct{}{}:
+	default:
 	}
 }
 
@@ -269,7 +321,7 @@ func (x *Executor) Recover(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("recover runs: %w", err)
 	}
-	x.recovered = true
+	x.recovered, x.began = true, now
 	return nil
 }
 
@@ -319,10 +371,7 @@ func (x *Executor) Submit(name string) {
 		x.active[name] = State{Phase: kinds.PhasePending}
 	}
 	x.mu.Unlock()
-	select {
-	case x.wake <- struct{}{}:
-	default:
-	}
+	x.wakeUp()
 }
 
 // Busy reports whether a Run keeps the kernel alive: one that is Pending,
@@ -356,15 +405,20 @@ func (x *Executor) Busy() bool {
 }
 
 // Running reports whether a Run is being invoked or is Running, so that a
-// kernel asked to stop waits for it.
+// kernel asked to stop waits for it. An orchestrator that waits for its children
+// is not among them, as nothing of it is invoked then, nor is any Run that would
+// be invoked while the workspace is not loaded, which only an apply changes.
 func (x *Executor) Running() bool {
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	if len(x.inflight) > 0 {
 		return true
 	}
+	if x.notLoaded {
+		return false
+	}
 	for _, s := range x.active {
-		if s.Phase == kinds.PhaseRunning && s.Condition != WaitingForChildren {
+		if s.running() {
 			return true
 		}
 	}
@@ -438,10 +492,7 @@ func (x *Executor) see(c Created, now time.Time) {
 		if parent := c.Spec.ParentRun; parent != "" {
 			// The parent goes on once its child has ended.
 			if _, ok := x.active[parent]; ok {
-				select {
-				case x.wake <- struct{}{}:
-				default:
-				}
+				x.wakeUp()
 			}
 		}
 		return
@@ -478,9 +529,12 @@ func (x *Executor) step(ctx context.Context, name string) error {
 		return nil
 	}
 	var c Created
+	draining, left := x.Draining(), false
 	if err := x.opts.Store.Tx(ctx, func(tx *store.Tx) error {
 		var err error
-		c, err = Get(ctx, tx, name)
+		if c, err = Get(ctx, tx, name); err == nil && draining {
+			left, err = nothingWaits(ctx, tx, c)
+		}
 		return err
 	}); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
@@ -492,13 +546,16 @@ func (x *Executor) step(ctx context.Context, name string) error {
 		return err
 	}
 	x.see(c, now)
+	if left {
+		return nil
+	}
 	s := StateOf(c.Status)
 	var err error
 	switch {
 	case s.Phase == kinds.PhasePending && s.Condition == WaitingForRefs:
 		err = x.refs(ctx, name)
 	case s.Phase == kinds.PhasePending && s.Condition == "":
-		err = x.judge(ctx, name)
+		err = x.judgeUntilDrain(ctx, name, draining)
 	case s.Phase == kinds.PhasePending && s.Condition == WaitingForLock:
 		err = x.start(ctx, name)
 	case s.Phase == kinds.PhaseRunning && c.Status.Composition:
@@ -520,6 +577,25 @@ func (x *Executor) step(ctx context.Context, name string) error {
 		err = x.markNotLoaded(ctx, name, err)
 	}
 	return errors.Join(err, x.refresh(ctx, name))
+}
+
+// nothingWaits reports whether neither c nor a Run it descends from is Running, so
+// that a kernel that is asked to stop does not wait for c.
+func nothingWaits(ctx context.Context, tx *store.Tx, c Created) (bool, error) {
+	for !StateOf(c.Status).running() {
+		if c.Spec.ParentRun == "" {
+			return true, nil
+		}
+		parent, err := Get(ctx, tx, c.Spec.ParentRun)
+		if errors.Is(err, store.ErrNotFound) {
+			return true, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		c = parent
+	}
+	return false, nil
 }
 
 // markNotLoaded gives the Pending Run named name the condition
@@ -641,6 +717,31 @@ func stale(ctx context.Context, tx *store.Tx, c *Created, v view, now time.Time)
 		return err
 	}
 	return c.Save(ctx, tx)
+}
+
+// judgeUntilDrain is judge, which the call of Drain ends: a plugin may take
+// minutes to say what a Run would do. The Run then stays as it is, and is judged
+// again by the next kernel, or by this one when a Run that is Running waits for it.
+// That is so when draining is set, as Drain was called before the Executor looked
+// whether one does.
+func (x *Executor) judgeUntilDrain(ctx context.Context, name string, draining bool) error {
+	if draining {
+		return x.judge(ctx, name)
+	}
+	jctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go func() {
+		select {
+		case <-x.drain:
+			cancel()
+		case <-jctx.Done():
+		}
+	}()
+	err := x.judge(jctx, name)
+	if jctx.Err() != nil && ctx.Err() == nil {
+		return nil
+	}
+	return err
 }
 
 // judge judges the Pending Run named name by Policy once. An approval of
@@ -918,6 +1019,10 @@ func (x *Executor) locked(ctx context.Context, tx *store.Tx, c *Created, holder 
 		return c.Save(ctx, tx)
 	}
 	since := conditionTime(c.Status, WaitingForLock)
+	if !since.IsZero() && since.Before(x.began) {
+		// No kernel let it start while the last one stopped, nor since.
+		since = x.began
+	}
 	if since.IsZero() || now.Sub(since) < x.opts.LockWait {
 		return nil
 	}
@@ -1043,6 +1148,9 @@ func (x *Executor) invoke(ctx context.Context, name string) {
 			x.Submit(name)
 		}()
 		c, err := x.opts.Invoker.Invoke(ctx, name)
+		x.mu.Lock()
+		x.notLoaded = errors.Is(err, ErrWorkspaceNotLoaded)
+		x.mu.Unlock()
 		now := x.opts.Now()
 		if se, ok := errors.AsType[*StartError](err); ok {
 			if be, ok := errors.AsType[*plugin.BackoffError](se); ok {

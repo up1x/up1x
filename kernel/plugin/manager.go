@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -94,13 +95,21 @@ type Manager struct {
 	mu       sync.Mutex
 	live     map[instanceKey]*Instance
 	retired  map[*Instance]bool
-	starting map[instanceKey]chan struct{}
+	starting map[instanceKey]*pendingStart
 	// retires counts the calls of Retire for each plugin, so that a start
 	// under way then, of the version before, is not kept.
 	retires   map[string]int
 	restarts  map[string]*restart
 	stopped   bool
 	instances sync.WaitGroup
+}
+
+// pendingStart is the start of an instance that is under way.
+type pendingStart struct {
+	// done is closed once the instance has started, or has not.
+	done chan struct{}
+	// cancel gives the start up, for the cause it is given.
+	cancel context.CancelCauseFunc
 }
 
 // restart is when a plugin that stopped for a fault may start again.
@@ -153,7 +162,7 @@ func NewManager(opts ManagerOptions) *Manager {
 		opts:     opts,
 		live:     map[instanceKey]*Instance{},
 		retired:  map[*Instance]bool{},
-		starting: map[instanceKey]chan struct{}{},
+		starting: map[instanceKey]*pendingStart{},
 		retires:  map[string]int{},
 		restarts: map[string]*restart{},
 	}
@@ -266,6 +275,7 @@ func (i *Instance) Notify(ctx context.Context, method string, params any) error 
 
 // Kill kills the process group of the instance for a fault: the plugin
 // is then told Lost, restarts with a backoff and its Plugin is not Ready.
+// Without a reason there is no fault, and nothing of that.
 func (i *Instance) Kill(reason string) {
 	i.mu.Lock()
 	if i.fault == "" {
@@ -336,10 +346,10 @@ func (m *Manager) get(ctx context.Context, key instanceKey) (*Instance, error) {
 			m.forget(i)
 			continue
 		}
-		if wait, ok := m.starting[key]; ok {
+		if s := m.starting[key]; s != nil {
 			m.mu.Unlock()
 			select {
-			case <-wait:
+			case <-s.done:
 				continue
 			case <-ctx.Done():
 				return nil, ctx.Err()
@@ -349,12 +359,14 @@ func (m *Manager) get(ctx context.Context, key instanceKey) (*Instance, error) {
 			m.mu.Unlock()
 			return nil, &BackoffError{Plugin: name, Until: r.at, Cause: m.lastError(ctx, name)}
 		}
-		done := make(chan struct{})
-		m.starting[key] = done
+		sctx, cancel := context.WithCancelCause(ctx)
+		s := &pendingStart{done: make(chan struct{}), cancel: cancel}
+		m.starting[key] = s
 		retires := m.retires[name]
 		m.mu.Unlock()
 
-		i, err := m.start(ctx, key)
+		i, err := m.start(sctx, key)
+		cancel(nil)
 		m.mu.Lock()
 		delete(m.starting, key)
 		old := m.retires[name] != retires
@@ -366,7 +378,7 @@ func (m *Manager) get(ctx context.Context, key instanceKey) (*Instance, error) {
 			m.live[key] = i
 		}
 		m.mu.Unlock()
-		close(done)
+		close(s.done)
 		if old && ctx.Err() == nil {
 			if i != nil {
 				m.reapRetired(i)
@@ -388,7 +400,8 @@ func (m *Manager) lastError(ctx context.Context, name string) string {
 	return "fault"
 }
 
-// start starts the instance key of a plugin and makes the handshake.
+// start starts the instance key of a plugin and makes the handshake. The end of
+// ctx gives that up, which is no fault of the plugin.
 func (m *Manager) start(ctx context.Context, key instanceKey) (*Instance, error) {
 	name := key.name
 	spec, ok := m.opts.Lookup(name)
@@ -403,6 +416,9 @@ func (m *Manager) start(ctx context.Context, key instanceKey) (*Instance, error)
 		return nil, err
 	}
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, fmt.Errorf("start plugin %s: %w", name, context.Cause(ctx))
+		}
 		m.fault(ctx, name, err.Error(), time.Time{})
 		return nil, err
 	}
@@ -441,8 +457,14 @@ func (m *Manager) start(ctx context.Context, key instanceKey) (*Instance, error)
 	go m.watch(context.WithoutCancel(ctx), i)
 
 	if err := m.handshake(ctx, i); err != nil {
-		err = i.ended(ctx, err)
-		i.Kill(err.Error())
+		fault := ""
+		if ctx.Err() != nil {
+			err = context.Cause(ctx)
+		} else {
+			err = i.ended(ctx, err)
+			fault = err.Error()
+		}
+		i.Kill(fault)
 		<-i.gone
 		if why := proc.dropFailed(); why != "" {
 			return nil, &DropError{Plugin: name, RunAs: m.opts.Launcher.opts.RunAs, Err: errors.New(why)}
@@ -782,11 +804,19 @@ func (m *Manager) Run(ctx context.Context, interval time.Duration) {
 	}
 }
 
-// Stop shuts down every instance, as when the kernel stops. Get fails
-// afterwards.
+// Stop shuts down every instance, as when the kernel stops, and gives up those
+// that are starting. Get fails afterwards.
 func (m *Manager) Stop(ctx context.Context) {
 	m.mu.Lock()
 	m.stopped = true
+	starting := slices.Collect(maps.Values(m.starting))
+	m.mu.Unlock()
+	for _, s := range starting {
+		s.cancel(ErrStopped)
+		// One that started all the same is shut down with the others below.
+		<-s.done
+	}
+	m.mu.Lock()
 	all := make([]*Instance, 0, len(m.live)+len(m.retired))
 	for _, i := range m.live {
 		all = append(all, i)

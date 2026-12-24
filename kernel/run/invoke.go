@@ -128,10 +128,9 @@ type Invoker struct {
 	// from a secret source while a secret/resolve waits for it, the value
 	// it gave.
 	sourced map[string]*sourced
-	// ownWrites holds, by object, the resourceVersion of the latest status
-	// a plugin wrote outside a Run, so that a reconcile tells its own
-	// writes from those of others.
-	ownWrites map[object.Key]string
+	// ownWrites holds, by object, what a plugin wrote last outside a Run, so
+	// that a reconcile tells its own writes from those of others.
+	ownWrites map[object.Key]ownWrites
 	// passwords holds the passwords of privileges, in memory only.
 	passwords *Passwords
 	// wakeSources asks KeepSources to look at the sources again.
@@ -205,7 +204,7 @@ func NewInvoker(opts InvokerOptions) *Invoker {
 	if opts.Follow == nil {
 		opts.Follow = func(string, string, string) {}
 	}
-	iv := &Invoker{opts: opts, tokens: map[string]*binding{}, byRun: map[string]*binding{}, maskers: map[string]*secret.Masker{}, sourced: map[string]*sourced{}, ownWrites: map[object.Key]string{}, passwords: NewPasswords(), wakeSources: make(chan struct{}, 1), wakeControllers: make(chan struct{}, 1), webhooks: webhooks{byPath: map[string]*webhook{}, busy: map[string]int{}}}
+	iv := &Invoker{opts: opts, tokens: map[string]*binding{}, byRun: map[string]*binding{}, maskers: map[string]*secret.Masker{}, sourced: map[string]*sourced{}, ownWrites: map[object.Key]ownWrites{}, passwords: NewPasswords(), wakeSources: make(chan struct{}, 1), wakeControllers: make(chan struct{}, 1), webhooks: webhooks{byPath: map[string]*webhook{}, busy: map[string]int{}}}
 	iv.catalog.Store(opts.Catalog)
 	return iv
 }
@@ -879,9 +878,10 @@ func (iv *Invoker) finishPlan(ctx context.Context, tx *store.Tx, c *Created, b *
 func (iv *Invoker) call(ctx context.Context, b *binding, params plugin.InvokeParams, timeout time.Duration) (plugin.InvokeResult, error) {
 	var res plugin.InvokeResult
 	answer := make(chan error, 1)
-	// The call itself waits up to the deadline and the grace after it; the
-	// deadline is enforced here, with action/cancel.
-	callCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout+iv.opts.CancelGrace)
+	// The deadline is enforced here, with action/cancel. The call itself waits for
+	// longer than the grace after it: given up before that ends, it would pass for
+	// answered, and the plugin that did not stop would not be killed.
+	callCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout+2*iv.opts.CancelGrace)
 	defer cancel()
 	go func() {
 		err := b.instance.Call(callCtx, plugin.MethodInvoke, params, &res)

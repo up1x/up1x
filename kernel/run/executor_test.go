@@ -118,6 +118,8 @@ type execEnv struct {
 	executor *run.Executor
 	clock    *clock
 	stop     func()
+	// ended is closed once the Executor has ended.
+	ended chan struct{}
 	// unloaded makes the Env say the workspace is not loaded.
 	unloaded atomic.Bool
 	// serve makes the Env judge rights, as the kernel of a server.
@@ -273,6 +275,9 @@ func (e *execEnv) build() {
 func (e *execEnv) restart() {
 	e.t.Helper()
 	e.build()
+	// Recover kills the plugin of the previous kernel, which the Manager, whose
+	// clock is the real one, starts again only after a backoff.
+	e.clock.add(time.Minute)
 	e.start()
 }
 
@@ -291,8 +296,12 @@ func (e *execEnv) start() {
 func (e *execEnv) run() {
 	e.t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
-	go func() { done <- e.executor.Run(ctx) }()
+	done, ended := make(chan error, 1), make(chan struct{})
+	e.ended = ended
+	go func() {
+		defer close(ended)
+		done <- e.executor.Run(ctx)
+	}()
 	var once sync.Once
 	e.stop = func() {
 		once.Do(func() {

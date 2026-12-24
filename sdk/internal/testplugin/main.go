@@ -52,6 +52,7 @@
 //	            and holds its stderr for 5s; with inputs.lingerMs it closes
 //	            its output that long before it exits
 //	hang        waits until cancelled
+//	stuck       never ends, though its deadline passed or it was cancelled
 //	bignumber   outputs {"n": 9007199254740993}
 //	log         writes inputs.lines to stdout and stderr through run/log
 //	status      writes inputs.status as the status of inputs.object, or of
@@ -571,6 +572,12 @@ var previous struct {
 	r *sdk.Request
 }
 
+// hang waits until ctx ends.
+func hang(ctx context.Context) error {
+	<-ctx.Done()
+	return ctx.Err()
+}
+
 func act(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
 	previous.Lock()
 	old := previous.r
@@ -594,8 +601,9 @@ func act(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
 	case "crash":
 		return crash(r), nil
 	case "hang":
-		<-ctx.Done()
-		return nil, ctx.Err()
+		return nil, hang(ctx)
+	case "stuck":
+		return nil, hang(context.WithoutCancel(ctx))
 	case "bignumber":
 		return &sdk.Result{Outputs: map[string]any{"n": json.Number("9007199254740993")}}, nil
 	case "log":

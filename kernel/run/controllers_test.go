@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -203,6 +204,44 @@ func TestAnObjectOfAControllerIsReconciledAgainWhenItChangesOrAfterItsResync(t *
 	e.awaitNote("a reconcile of generation 2", func(n reconcileNote) bool { return n.Generation == "2" })
 	time.Sleep(100 * time.Millisecond)
 	e.resynced(len(e.notes(0))+1, 2*time.Hour)
+}
+
+func TestAnObjectThatChangesDuringItsReconcileIsReconciledAgain(t *testing.T) {
+	t.Parallel()
+	e := newControllerEnv(t, time.Hour, 0)
+	hold := filepath.Join(t.TempDir(), "go")
+	a := e.machine("a", fmt.Sprintf(`{"test": {"hold": %q}}`, hold))
+	e.keep()
+	e.waitFor(hold + ".started")
+	e.resize("a", 3)
+	rec, err := e.store.Get(t.Context(), a.Object.Key())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The plugin writes the status of what it was sent only now, after the change.
+	e.touch(hold)
+	want := fmt.Sprint(rec.Object.Metadata.Generation)
+	e.awaitNote("a reconcile of generation "+want, func(n reconcileNote) bool { return string(n.Generation) == want })
+}
+
+func TestAnObjectThatChangesWhileItsPluginStartsIsReconciledOnce(t *testing.T) {
+	t.Parallel()
+	e := newControllerEnv(t, time.Hour, 0)
+	web := e.machine("web", "")
+	// KeepControllers asks for the plugin only once it listed the object.
+	var once sync.Once
+	e.routes.mu.Lock()
+	e.routes.before = func() { once.Do(func() { e.resize("web", 3) }) }
+	e.routes.mu.Unlock()
+	e.keep()
+	want := fmt.Sprint(web.Object.Metadata.Generation + 1)
+	if first := e.notes(1)[0]; string(first.Generation) != want {
+		t.Errorf("first reconcile = %+v, want generation %s", first, want)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if notes := e.notes(0); len(notes) != 1 {
+		t.Errorf("reconcile log = %+v, want one reconcile", notes)
+	}
 }
 
 func TestAControllerThatSeesADriftAsksForOneRunUntilItEnds(t *testing.T) {

@@ -545,7 +545,9 @@ func TestApprovedRunGoesStaleWhenAnAgentWritesWhatItRefersTo(t *testing.T) {
 	e.settled(res.Runs[0])
 	holding := res.Runs[1]
 	e.approve(holding)
-	e.eventually("the first converge of the App to run", func() bool { return e.run(holding).Status.Phase == kinds.PhaseRunning })
+	// Until its plugin has it, a change of the App would make it Stale, and the
+	// next one start.
+	e.eventually("the first converge of the App to run", func() bool { _, err := os.Stat(release + ".started"); return err == nil })
 	next := e.apply(asking(e.object("App", "web", spec(2)))).Runs[0]
 	e.approve(next)
 	e.eventually("the approved converge to wait for its lease", func() bool {

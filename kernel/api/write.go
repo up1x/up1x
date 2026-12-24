@@ -544,6 +544,9 @@ func (s *Server) answer(ctx context.Context, c Caller, p AnswerParams) (object.O
 	var err error
 	for {
 		err = s.Store.Tx(ctx, func(tx *store.Tx) error {
+			if s.Executor.Ended() {
+				return stopping()
+			}
 			groups, err := s.answerer(ctx, tx, c, p.Input)
 			if err != nil {
 				return err

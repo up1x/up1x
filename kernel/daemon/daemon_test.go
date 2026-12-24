@@ -7,10 +7,13 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
+	"github.com/up1x/up1x/kernel/api"
 	"github.com/up1x/up1x/kernel/apply"
 	"github.com/up1x/up1x/kernel/daemon"
 	"github.com/up1x/up1x/kernel/internal/kerneltest"
@@ -597,6 +600,54 @@ func TestAPluginOfThePreviousKernelIsGoneBeforeAClientIsServed(t *testing.T) {
 	case <-proc.Done():
 	default:
 		t.Error("the plugin of the previous kernel still runs once a client connects")
+	}
+}
+
+func TestAKernelStopsThoughItsPluginDoesNotRead(t *testing.T) {
+	for name, signal := range map[string]bool{"asked to": false, "by a signal, during an invoke": true} {
+		t.Run(name, func(t *testing.T) {
+			w := newWS(t)
+			// The object alone is more than a pipe holds.
+			w.write("up1x.yaml", entry+"---\napiVersion: dev.example.com/v1\nkind: Host\nmetadata: { name: web }\nspec: { image: "+strings.Repeat("x", 200<<10)+" }\n")
+			w.write("pkgs/dev/up1x-package.yaml", strings.Replace(files["pkgs/dev/up1x-package.yaml"],
+				"roles: { kinds: [Host], actions: true }", "roles: { kinds: [Host], actions: true, controllers: [Host] }", 1))
+			// It ends the handshake, and stops within the message after it.
+			stuck := filepath.Join(t.TempDir(), "stuck")
+			w.write("pkgs/dev/bin/plugin", "#!/bin/sh\nread -r _\n"+
+				`echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"1","roles":{"kinds":["Host"],"actions":true,"controllers":["Host"]},"plugin":{"name":"dev","version":"1.0.0"}}}'`+
+				"\nread -r _\nhead -c 1 > /dev/null\necho $$ > "+stuck+"\nsleep 600\n")
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			k := w.startIn(ctx, daemon.Options{ShutdownGrace: 300 * time.Millisecond})
+			if err := w.call(api.MethodTrust, api.TrustParams{}, nil); err != nil {
+				t.Fatal(err)
+			}
+			if err := w.call(api.MethodApplyWorkspace, api.ApplyWorkspaceParams{SaveOnly: true}, nil); err != nil {
+				t.Fatal(err)
+			}
+			pid := 0
+			w.await("the plugin to stop reading", func() bool {
+				data, _ := os.ReadFile(stuck)
+				pid, _ = strconv.Atoi(strings.TrimSpace(string(data)))
+				return pid != 0
+			})
+			if signal {
+				var res api.RunResult
+				if err := w.call(api.MethodRun, api.RunParams{Target: api.Ref{APIVersion: "dev.example.com/v1", Kind: "Host", Name: "web"}, Action: "deploy"}, &res); err != nil {
+					t.Fatal(err)
+				}
+				w.await("the Run to start", func() bool { return w.runOf(res.Run.Metadata.Name).Status.StartedAt != "" })
+				cancel()
+			} else if err := w.call(daemon.MethodShutdown, nil, nil); err != nil {
+				t.Fatal(err)
+			}
+			if err := k.stopped(t); err != nil {
+				t.Fatal(err)
+			}
+			if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
+				t.Errorf("the plugin %d is still there: %v", pid, err)
+			}
+		})
 	}
 }
 

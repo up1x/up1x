@@ -232,4 +232,10 @@ with `-32020`, reason `WorkspaceNotLoaded`, `retryable: true`, while the
 kernel has nothing installed, except `api/applyWorkspace` and
 `api/updateLock`, which install it.
 
+`api/apply`, `api/applyWorkspace`, `api/revert`, `api/updateLock`, `api/delete`,
+`api/adopt` and `api/run` fail with `-32020`, reason `KernelStopping`,
+`retryable: true`, while the kernel waits for the Runs that are Running before it
+stops ([`kernel.md`](kernel.md#stopping)), and `api/answer` does once they have
+ended. The next kernel takes them.
+
 Errors use the codes of the protocol ([`protocol/README.md`](protocol/README.md)).

@@ -426,7 +426,8 @@ is no fault of the plugin.
 | The program exits without `shutdown` | A fault |
 | The program closes its output and still runs | It gets no more calls, and the next one for the plugin kills it unless it exits within 1s: a fault |
 | The Package is upgraded | New calls start a new instance; the old one gets `shutdown` once nothing holds it. Until then the kernel answers its calls with a live `runToken` only, and refuses any other with `-32010`, reason `InstanceReplaced` |
-| The kernel stops | Every instance gets `shutdown` |
+| What needed the plugin gives up before the handshake ends | The program is killed, which is no fault |
+| The kernel stops | Every instance gets `shutdown`, and one that has not ended its handshake is killed |
 
 Event sources and controllers run only while the kernel does: they keep
 their instance alive, never the kernel. A controller reconciles each of

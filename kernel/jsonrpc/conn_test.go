@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/up1x/up1x/kernel/jsonrpc"
@@ -240,6 +241,96 @@ func TestCallTimesOutWithoutWaitingForTheResponse(t *testing.T) {
 	if d := time.Since(start); d > 2*time.Second {
 		t.Errorf("took %v", d)
 	}
+}
+
+func TestAnEndThatDoesNotReadHoldsUpNoCallPastItsDeadline(t *testing.T) {
+	t.Parallel()
+	c, p, _ := rawPair(t, jsonrpc.Options{})
+	// call gives up on method after limit, as a call that nobody answers does.
+	call := func(method string, limit time.Duration) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), limit)
+		defer cancel()
+		got := make(chan error, 1)
+		go func() { got <- c.Call(ctx, method, map[string]any{"text": "all of it"}, nil) }()
+		select {
+		case err := <-got:
+			if jsonrpc.CodeOf(err) != jsonrpc.CodeTimeout {
+				t.Errorf("%s = %v, want Timeout", method, err)
+			}
+		case <-time.After(time.Minute):
+			t.Fatalf("%s has not returned a minute after its deadline", method)
+		}
+	}
+	call("first", 50*time.Millisecond)
+	call("second", 50*time.Millisecond)
+	ctx, cancel := context.WithCancel(t.Context())
+	time.AfterFunc(50*time.Millisecond, cancel)
+	if err := c.Notify(ctx, "third", nil); !errors.Is(err, context.Canceled) {
+		t.Errorf("Notify = %v, want the end of its context", err)
+	}
+	// Once the other end reads again it gets the message that was begun, whole,
+	// and none of those that were given up before.
+	go func() { _ = c.Call(t.Context(), "fourth", nil, nil) }()
+	for _, want := range []string{"first", "fourth"} {
+		m := p.recv(t)
+		if m["method"] != want {
+			t.Errorf("the other end gets %v, want %s", m, want)
+		}
+		if params, _ := m["params"].(map[string]any); want == "first" && params["text"] != "all of it" {
+			t.Errorf("the message that was begun is %v, want all of it", m)
+		}
+	}
+}
+
+func TestACallThatTheEndOfTheConnectionEndedIsNotSentLater(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		in, end := io.Pipe()
+		out, w := io.Pipe()
+		c := jsonrpc.New(in, w, jsonrpc.Options{})
+		served := make(chan error, 1)
+		go func() { served <- c.Serve(t.Context()) }()
+		ended := make(chan error, 2)
+		// Nobody reads all of the first, so the second waits behind it.
+		go func() { ended <- c.Call(t.Context(), "first", nil, nil) }()
+		if _, err := out.Read(make([]byte, 1)); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), time.Hour)
+		defer cancel()
+		go func() { ended <- c.Call(ctx, "second", nil, nil) }()
+		synctest.Wait()
+		_ = end.Close()
+		for range 2 {
+			if err := <-ended; !errors.Is(err, jsonrpc.ErrClosed) {
+				t.Errorf("Call = %v, want ErrClosed", err)
+			}
+		}
+		if err := <-served; err != nil {
+			t.Error(err)
+		}
+		// What had begun is still written whole. Nothing comes after it.
+		got := make(chan string, 2)
+		go func() {
+			for r := bufio.NewReader(out); ; {
+				line, err := r.ReadString('\n')
+				if err != nil {
+					close(got)
+					return
+				}
+				got <- line
+			}
+		}()
+		synctest.Wait()
+		_ = w.Close()
+		var lines []string
+		for line := range got {
+			lines = append(lines, line)
+		}
+		if len(lines) != 1 || !strings.Contains(lines[0], `"first"`) {
+			t.Errorf("the other end gets %q, want the first call alone", lines)
+		}
+	})
 }
 
 func TestErrorsReachTheCaller(t *testing.T) {

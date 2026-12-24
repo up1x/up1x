@@ -589,12 +589,20 @@ func (s *session) uncounted() error {
 // that is theirs to give, waits up to wait for someone else to answer.
 func (s *session) await(ctx context.Context, name string, wait time.Duration) (int, error) {
 	deadline := time.Now().Add(wait)
+	cut := false
 	for {
 		var r runObject
 		p := api.GetParams{APIVersion: kinds.APIVersion, Kind: kinds.Run, Name: name}
-		if err := s.call(ctx, api.MethodGet, p, &r); err != nil {
+		err := s.call(ctx, api.MethodGet, p, &r)
+		if errors.Is(err, jsonrpc.ErrClosed) && !cut {
+			// The kernel stopped before it answered. The next one goes on with the Run.
+			cut = true
+			continue
+		}
+		if err != nil {
 			return 0, err
 		}
+		cut = false
 		phase := r.Status.Phase
 		switch {
 		case phase.Final():

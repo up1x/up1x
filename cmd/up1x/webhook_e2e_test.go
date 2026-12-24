@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
@@ -10,9 +11,12 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -178,6 +182,104 @@ func TestSignedWebhooksRunTheActionsOfTheirTriggersOnce(t *testing.T) {
 	}
 	if audit := w.must("audit", "export").stdout; strings.Contains(audit, key) || !strings.Contains(audit, `"secretResolve":{"field":"/verify/secret","key":"value","secret":"hook"}`) {
 		t.Error("the audit log holds the key, or does not say that it was read")
+	}
+}
+
+func TestAServerThatIsStoppedEndsWithItsLastRunThoughWebhooksKeepComing(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	gate := filepath.Join(t.TempDir(), "gate")
+	w.write("up1x.yaml", "up1x: 1\nproject: { name: hooks }\npackages: [../../plugins/exec, ../../plugins/events]\n"+
+		"policies: [{ name: hooks-run-freely, kind: Command, action: run, allow: true }]\n"+
+		"commands:\n  slow: { argv: [sh, -c, 'touch "+gate+".started; while [ ! -e "+gate+" ]; do sleep 0.1; done'] }\n  pushed: { argv: [sleep, \"1\"] }\n"+
+		"sources:\n  any: { type: webhook, path: any, insecure: true }\n"+
+		"triggers:\n  on-any: { source: source/any, run: [{ target: command/pushed, action: run }] }\n"+
+		"---\napiVersion: exec.up1x.dev/v1alpha1\nkind: Host\nmetadata: { name: local }\nspec: {}\n")
+	// A command makes the store, where serve looks for the address.
+	w.must("trust")
+	address, stop := w.server()
+	w.must("trust")
+	w.must("apply")
+
+	// Each delivery is a Run of a second, and ten come each second.
+	var last atomic.Int32
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go func() {
+		for i := 0; ctx.Err() == nil; i++ {
+			req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+address+"/hooks/any", strings.NewReader(strconv.Itoa(i)))
+			if err != nil {
+				return
+			}
+			code := 0
+			if resp, err := http.DefaultClient.Do(req); err == nil {
+				code = resp.StatusCode
+				_ = resp.Body.Close()
+			}
+			last.Store(int32(code))
+			time.Sleep(100 * time.Millisecond)
+		}
+	}()
+	if !eventually(func() bool { return len(w.triggerRuns("pushed")) > 0 }) {
+		t.Fatal("no delivery makes a Run")
+	}
+	loc, err := w.location()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := daemon.Dial(t.Context(), loc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	if err := c.Call(t.Context(), api.MethodHello, api.HelloParams{Surface: "cli"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Call(t.Context(), api.MethodRun, api.RunParams{Target: api.Ref{APIVersion: "exec.up1x.dev/v1alpha1", Kind: "Command", Name: "slow"}, Action: "run"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !eventually(func() bool { _, err := os.Stat(gate + ".started"); return err == nil }) {
+		t.Fatal("the slow Run does not start")
+	}
+
+	ended := stop()
+	if !eventually(func() bool { return last.Load() == http.StatusServiceUnavailable }) {
+		t.Errorf("a delivery while the server stops = %d, want 503", last.Load())
+	}
+	select {
+	case <-ended:
+		t.Error("the server ended with a Run Running")
+	case <-time.After(2 * time.Second):
+	}
+	if err := os.WriteFile(gate, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-ended:
+	case <-time.After(time.Minute):
+		t.Fatal("the server goes on after its last Run ended")
+	}
+
+	// The next server goes on with what the deliveries asked for before, and no Run
+	// was cut off: that would now be another attempt, or a question.
+	w.serve()
+	runs := func(phase string) int {
+		n := 0
+		for _, r := range w.triggerRuns("pushed") {
+			if st, _ := r["status"].(map[string]any); st["attempt"] != 1.0 || st["phase"] == "AwaitingInput" {
+				t.Errorf("run %s is %v at attempt %v", runNameOf(r), st["phase"], st["attempt"])
+			}
+			if phaseOf(r) == phase {
+				n++
+			}
+		}
+		return n
+	}
+	if left := runs("Pending"); !eventually(func() bool { return runs("Pending") < max(left, 1) }) {
+		t.Errorf("%d Runs are still Pending, want them to go on", left)
+	}
+	if slow := w.triggerRuns("slow"); len(slow) != 1 || phaseOf(slow[0]) != "Succeeded" {
+		t.Errorf("the slow Run is %v, want Succeeded", slow)
 	}
 }
 

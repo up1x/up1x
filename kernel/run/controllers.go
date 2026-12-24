@@ -34,6 +34,27 @@ type liveController struct {
 	release func()
 }
 
+// ownWrites are the statuses that a plugin wrote to an object outside a Run, one
+// after the other with no other write in between.
+type ownWrites struct {
+	// before is the resourceVersion of the object before the first of them, and
+	// last that after the last.
+	before, last string
+}
+
+// noteOwnWrite notes a status that a plugin wrote to the object of key outside a
+// Run, which had the resourceVersion before until then, and has after since.
+func (iv *Invoker) noteOwnWrite(key object.Key, before, after string) {
+	iv.mu.Lock()
+	defer iv.mu.Unlock()
+	own := iv.ownWrites[key]
+	if own.last != before {
+		own.before = before
+	}
+	own.last = after
+	iv.ownWrites[key] = own
+}
+
 // controllers holds the objects of the controllers that KeepControllers
 // keeps, and the reconciles that run.
 type controllers struct {
@@ -137,17 +158,29 @@ func (iv *Invoker) reconcile(ctx context.Context, cs *controllers, key object.Ke
 	iv.mu.Lock()
 	delete(iv.ownWrites, key)
 	iv.mu.Unlock()
+	// The object may have changed since w was listed, while its instance
+	// started: also by a status that the previous instance wrote last.
+	rec, err := iv.opts.Store.Get(ctx, key)
+	if err != nil || rec.Object.Metadata.UID != lc.uid {
+		// The next look at the objects tells what became of it.
+		cs.mu.Lock()
+		lc.busy = false
+		cs.mu.Unlock()
+		return
+	}
+	w.obj = rec.Object
+	w.obj.Spec = rec.Effective
 	callErr := lc.inst.Call(ctx, plugin.MethodReconcile, plugin.ReconcileParams{Object: w.obj}, nil)
-	// The object counts as reconciled as it stands now only when the last
-	// write to it was a status the plugin wrote: a change of anyone else
-	// asks for another reconcile.
+	// The object counts as reconciled as it stands now only when nothing but
+	// statuses of the plugin was written since it was sent: a change of anyone
+	// else, before or after those, asks for another reconcile.
 	rv := w.obj.Metadata.ResourceVersion
 	iv.mu.Lock()
 	own := iv.ownWrites[key]
 	delete(iv.ownWrites, key)
 	iv.mu.Unlock()
-	if cur, err := iv.opts.Store.Get(ctx, key); err == nil && own != "" && cur.Object.Metadata.ResourceVersion == own {
-		rv = own
+	if cur, err := iv.opts.Store.Get(ctx, key); err == nil && own.before == rv && own.last == cur.Object.Metadata.ResourceVersion {
+		rv = own.last
 	}
 	next := iv.opts.Now().Add(iv.opts.Resync)
 	if callErr != nil {

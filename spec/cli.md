@@ -4,6 +4,8 @@
 command other than `up1x package`, `up1x kernel`, `up1x store restore`, `up1x store relink`, `up1x store fork`, `up1x workspace list` and `up1x doctor` without `--sudoers` connects to the kernel
 of its workspace, starting it when it does not run, or a server ([below](#choosing-a-server)), and calls the API
 ([`api.md`](api.md)) with the surface `cli`, or `mcp` for `up1x mcp`.
+What a local kernel that is stopping refuses (`KernelStopping`) goes to the next
+one. The command waits up to 30s for each such kernel to stop.
 
 ## Choosing the workspace
 

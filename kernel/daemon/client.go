@@ -76,52 +76,70 @@ func Connect(ctx context.Context, loc *storeloc.Location, opts ConnectOptions) (
 	if svc := NewService(loc.ID, ServiceOptions{Run: opts.Service}); svc.Installed() {
 		return connectService(ctx, loc, svc, opts)
 	}
-	c, err := dial(ctx, loc, opts.Handler)
-	if err == nil {
-		if c.Status.Server && opts.Restart {
-			_ = c.Close()
-			return nil, errors.New("the kernel of this workspace is that of up1x serve; restart that")
-		}
-		// No client replaces a server, which others use.
-		if c.Status.Server || (c.Status.Version == opts.Version && !opts.Restart) {
-			return c, nil
-		}
-		if err := replace(ctx, c, loc); err != nil {
-			return nil, err
-		}
-	}
-	exited, err := start(ctx, loc, opts)
-	if err != nil {
-		return nil, err
-	}
+	var own ownKernel
 	for {
 		c, err := dial(ctx, loc, opts.Handler)
 		if err == nil {
-			return c, nil
+			switch {
+			case c.Status.Server && opts.Restart:
+				_ = c.Close()
+				return nil, errors.New("the kernel of this workspace is that of up1x serve; restart that")
+			case c.Status.Server, c.Status.PID == own.pid, c.Status.Version == opts.Version && !opts.Restart:
+				// No client replaces a server, which others use, nor the kernel that
+				// it started: the program may be of another version by now.
+				return c, nil
+			}
+			if err := replace(ctx, c, loc); err != nil {
+				return nil, err
+			}
+			// The one that is found next is new, whoever started it.
+			opts.Restart = false
+			continue
+		}
+		if err := own.start(ctx, loc, opts); err != nil {
+			return nil, err
 		}
 		select {
 		case <-ctx.Done():
 			return nil, fmt.Errorf("start the kernel: %w; see %s", err, filepath.Join(loc.Dir, LogFile))
-		case werr := <-exited:
-			if werr != nil {
-				log := filepath.Join(loc.Dir, LogFile)
-				return nil, fmt.Errorf("the kernel stopped as it started: %w: %s; see %s", werr, lastLine(log), log)
-			}
-			// A kernel that exits cleanly at once found the store held: by
-			// a kernel that is still starting, which is found next, or by
-			// one that is still stopping, after which another is started.
-			select {
-			case <-ctx.Done():
-			case <-time.After(100 * time.Millisecond):
-			}
-			if _, ok, _ := ReadInfo(loc.Dir); !ok {
-				if exited, err = start(ctx, loc, opts); err != nil {
-					return nil, err
-				}
-			}
 		case <-time.After(20 * time.Millisecond):
 		}
 	}
+}
+
+// ownKernel is the kernel that a client starts while it finds none.
+type ownKernel struct {
+	// pid is that of the last one, and exited gets the outcome when it exits. It
+	// is nil when none runs.
+	pid    int
+	exited <-chan error
+}
+
+// start starts a kernel, unless the last one still runs.
+func (k *ownKernel) start(ctx context.Context, loc *storeloc.Location, opts ConnectOptions) (err error) {
+	select {
+	case err := <-k.exited:
+		if err != nil {
+			log := filepath.Join(loc.Dir, LogFile)
+			return fmt.Errorf("the kernel stopped as it started: %w: %s; see %s", err, lastLine(log), log)
+		}
+		// A kernel that exits cleanly at once found the store held: by a kernel
+		// that is still starting, which is found next, or by one that is still
+		// stopping, after which another is started.
+		k.exited = nil
+		select {
+		case <-ctx.Done():
+		case <-time.After(100 * time.Millisecond):
+		}
+	default:
+	}
+	// The discovery file may be left by a kernel that was killed, so the first
+	// one is started whatever it says.
+	if _, runs, _ := ReadInfo(loc.Dir); k.exited != nil || (runs && k.pid != 0) {
+		return nil
+	}
+	k.pid, k.exited, err = start(ctx, loc, opts)
+	return err
 }
 
 // lastLine returns the last line of the log at p, which says why a kernel
@@ -169,17 +187,18 @@ func dial(ctx context.Context, loc *storeloc.Location, h jsonrpc.Handler) (*Clie
 	return c, nil
 }
 
-// replace asks the kernel of c to stop, and waits until it has removed
-// its discovery file.
+// replace asks the kernel of c to stop, and waits until its discovery file is
+// gone, or is that of another kernel, which another client started since.
 func replace(ctx context.Context, c *Client, loc *storeloc.Location) error {
 	err := c.Call(ctx, MethodShutdown, nil, nil)
 	_ = c.Close()
-	if err != nil {
+	// A kernel that another client asked before may close the connection first.
+	if _, answered := errors.AsType[*jsonrpc.Error](err); answered {
 		return fmt.Errorf("ask the kernel %s to stop: %w", c.Status.Version, err)
 	}
 	return poll(ctx, "the kernel to stop", func() (bool, error) {
-		_, ok, err := ReadInfo(loc.Dir)
-		return !ok, err
+		in, ok, err := ReadInfo(loc.Dir)
+		return !ok || in.PID != c.Status.PID || in.Version != c.Status.Version, err
 	})
 }
 
@@ -279,10 +298,10 @@ func poll(ctx context.Context, what string, done func() (bool, error)) error {
 // start starts a kernel for the workspace at loc, detached from the
 // client in a session of its own, with what it writes going to the log
 // file in the store folder. The channel gets the outcome when it exits.
-func start(ctx context.Context, loc *storeloc.Location, opts ConnectOptions) (<-chan error, error) {
+func start(ctx context.Context, loc *storeloc.Location, opts ConnectOptions) (pid int, exited <-chan error, err error) {
 	log, err := os.OpenFile(filepath.Join(loc.Dir, LogFile), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
 	if err != nil {
-		return nil, fmt.Errorf("open the kernel log: %w", err)
+		return 0, nil, fmt.Errorf("open the kernel log: %w", err)
 	}
 	defer func() { _ = log.Close() }()
 	args := []string{"kernel", "-C", loc.Workspace}
@@ -296,9 +315,9 @@ func start(ctx context.Context, loc *storeloc.Location, opts ConnectOptions) (<-
 	cmd.Stdout, cmd.Stderr = log, log
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := cmd.Start(); err != nil {
-		return nil, fmt.Errorf("start the kernel: %w", err)
+		return 0, nil, fmt.Errorf("start the kernel: %w", err)
 	}
-	exited := make(chan error, 1)
-	go func() { exited <- cmd.Wait() }()
-	return exited, nil
+	outcome := make(chan error, 1)
+	go func() { outcome <- cmd.Wait() }()
+	return cmd.Process.Pid, outcome, nil
 }

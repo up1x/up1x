@@ -1,8 +1,11 @@
 package daemon
 
 import (
+	"context"
 	"errors"
 	"io/fs"
+
+	"github.com/up1x/up1x/kernel/storeloc"
 )
 
 // SetOwner makes the socket folder checks see owner as the owner of every
@@ -24,6 +27,11 @@ func Held(dir string) (bool, error) {
 		return false, err
 	}
 	return false, f.Close()
+}
+
+// Replace asks the kernel of c to stop, as a client that needs another one does.
+func Replace(ctx context.Context, c *Client, loc *storeloc.Location) error {
+	return replace(ctx, c, loc)
 }
 
 // WriteInfo writes the discovery file in the store folder dir.

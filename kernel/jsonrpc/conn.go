@@ -74,7 +74,8 @@ type Conn struct {
 	r    io.Reader
 	opts Options
 
-	writeMu sync.Mutex
+	// writing is full while a message is written to w.
+	writing chan struct{}
 	w       io.Writer
 
 	mu      sync.Mutex
@@ -97,6 +98,7 @@ func New(r io.Reader, w io.Writer, opts Options) *Conn {
 	return &Conn{
 		r:       r,
 		w:       w,
+		writing: make(chan struct{}, 1),
 		opts:    opts,
 		pending: map[int64]chan *message{},
 		done:    make(chan struct{}),
@@ -288,35 +290,55 @@ func (c *Conn) reply(ctx context.Context, id jsontext.Value, result any, err err
 			"code": m.Error.Code, "message": m.Error.Message, "data": m.Error.Raw,
 		}}
 	}
-	if werr := c.write(out); werr != nil {
+	if werr := <-c.send(context.WithoutCancel(ctx), out); werr != nil {
 		c.opts.Logger.DebugContext(ctx, "write response", "error", werr)
 	}
 }
 
-func (c *Conn) write(m any) error {
+// send writes m after the messages before it, in a goroutine of its own, and
+// gives how that went. A caller that looks at ctx as well is so not held up by an
+// other end that does not read. Once ctx ends, m is not written any more, and
+// nothing is given. A message whose writing has begun goes on until the other end
+// reads it or the connection is closed, as half of one would break the rest.
+func (c *Conn) send(ctx context.Context, m any) <-chan error {
+	sent := make(chan error, 1)
 	b, err := jcs.Marshal(m)
+	if err == nil && len(b) > MaxMessageSize {
+		err = ErrMessageTooLarge
+	}
 	if err != nil {
-		return fmt.Errorf("encode message: %w", err)
+		sent <- fmt.Errorf("encode message: %w", err)
+		return sent
 	}
-	if len(b) > MaxMessageSize {
-		return fmt.Errorf("encode message: %w", ErrMessageTooLarge)
-	}
-	b = append(b, '\n')
-	c.writeMu.Lock()
-	defer c.writeMu.Unlock()
-	if _, err := c.w.Write(b); err != nil {
-		return fmt.Errorf("write message: %w", err)
-	}
-	return nil
+	go func() {
+		select {
+		case c.writing <- struct{}{}:
+		case <-ctx.Done():
+			return
+		}
+		defer func() { <-c.writing }()
+		if ctx.Err() != nil {
+			return
+		}
+		if _, err := c.w.Write(append(b, '\n')); err != nil {
+			sent <- fmt.Errorf("write message: %w", err)
+			return
+		}
+		sent <- nil
+	}()
+	return sent
 }
 
 // Call sends a request and waits for its response, which it decodes into
 // result unless result is nil. A context without a deadline gets the
-// connection's timeout. When the deadline passes first, Call returns an
-// *Error with CodeTimeout and a late response is dropped.
+// connection's timeout. When the deadline passes first, also as the other end
+// does not read, Call returns an *Error with CodeTimeout and a late response is
+// dropped.
 func (c *Conn) Call(ctx context.Context, method string, params, result any) error {
+	// However Call returns, a message that still waits to be written is not sent.
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	if _, ok := ctx.Deadline(); !ok {
-		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, c.opts.Timeout)
 		defer cancel()
 	}
@@ -339,11 +361,6 @@ func (c *Conn) Call(ctx context.Context, method string, params, result any) erro
 		delete(c.pending, id)
 		c.mu.Unlock()
 	}
-	m := message{JSONRPC: "2.0", ID: jsontext.Value(strconv.FormatInt(id, 10)), Method: method, Params: p}
-	if err := c.write(&m); err != nil {
-		forget()
-		return err
-	}
 	received := func(resp *message) error {
 		if resp.Error != nil {
 			return resp.Error
@@ -356,29 +373,38 @@ func (c *Conn) Call(ctx context.Context, method string, params, result any) erro
 		}
 		return nil
 	}
-	select {
-	case resp := <-ch:
-		return received(resp)
-	case <-c.done:
-		// The other end may close right after it answered, as a kernel that
-		// is asked to stop does.
+	sent := c.send(ctx, &message{JSONRPC: "2.0", ID: jsontext.Value(strconv.FormatInt(id, 10)), Method: method, Params: p})
+	for {
 		select {
+		case err := <-sent:
+			if err != nil {
+				forget()
+				return err
+			}
+			sent = nil
 		case resp := <-ch:
 			return received(resp)
-		default:
+		case <-c.done:
+			// The other end may close right after it answered, as a kernel that
+			// is asked to stop does.
+			select {
+			case resp := <-ch:
+				return received(resp)
+			default:
+			}
+			forget()
+			return ErrClosed
+		case <-ctx.Done():
+			forget()
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				return NewError(CodeTimeout, "Timeout", method+" timed out")
+			}
+			return ctx.Err()
 		}
-		forget()
-		return ErrClosed
-	case <-ctx.Done():
-		forget()
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return NewError(CodeTimeout, "Timeout", method+" timed out")
-		}
-		return ctx.Err()
 	}
 }
 
-// Notify sends a notification.
+// Notify sends a notification, unless ctx ends before the other end reads.
 func (c *Conn) Notify(ctx context.Context, method string, params any) error {
 	p, err := encodeParams(ctx, params)
 	if err != nil {
@@ -390,7 +416,12 @@ func (c *Conn) Notify(ctx context.Context, method string, params any) error {
 	if closed {
 		return ErrClosed
 	}
-	return c.write(&message{JSONRPC: "2.0", Method: method, Params: p})
+	select {
+	case err := <-c.send(ctx, &message{JSONRPC: "2.0", Method: method, Params: p}):
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // Done is closed once the connection has stopped serving.

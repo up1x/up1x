@@ -423,15 +423,38 @@ func callLimit(method string) time.Duration {
 	return 10 * time.Minute
 }
 
-// call calls method of the API.
+// call calls method of the API. What a kernel that is stopping does not take any
+// more goes to the next one.
 func (s *session) call(ctx context.Context, method string, params, result any) error {
-	c, err := s.connect(ctx)
-	if err != nil {
-		return err
+	for {
+		c, err := s.connect(ctx)
+		if err != nil {
+			return err
+		}
+		cctx, cancel := context.WithTimeout(ctx, callLimit(method))
+		err = c.Call(cctx, method, params, result)
+		cancel()
+		if !s.awaitStop(ctx, c, err) {
+			return err
+		}
 	}
-	ctx, cancel := context.WithTimeout(ctx, callLimit(method))
-	defer cancel()
-	return c.Call(ctx, method, params, result)
+}
+
+// awaitStop waits, when err says that the kernel of c takes no more as it is
+// stopping, until it has closed c, and reports whether it did in time. A server
+// is not waited for: no command starts another one.
+func (s *session) awaitStop(ctx context.Context, c *daemon.Client, err error) bool {
+	je, ok := errors.AsType[*jsonrpc.Error](err)
+	if !ok || je.Reason() != api.ReasonStopping || s.remote != nil || c.Status.Server {
+		return false
+	}
+	select {
+	case <-c.Done():
+		return true
+	case <-time.After(daemon.StartTimeout):
+	case <-ctx.Done():
+	}
+	return false
 }
 
 // interactive reports whether the command may ask the user: on a terminal,

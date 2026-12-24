@@ -22,7 +22,7 @@ each = for m in $(MODULES); do (cd $$m && $(1)) || exit 1; done
 # for each of the SYSTEMS.
 read = for os in $(SYSTEMS); do $(call each,go run -exec "env GOOS=$$os" $(1)); done
 
-.PHONY: check tidy lint vet test test-cmd test-kernel test-modules test-sudo test-root test-ssh test-systemd vulncheck fmt
+.PHONY: check tidy lint vet test test-cmd test-kernel test-modules test-linux test-sudo test-root test-ssh test-systemd vulncheck fmt
 
 # check is the gate for every change: tidy modules, lint (including
 # formatting), vet, race-enabled tests, and known vulnerabilities.
@@ -52,6 +52,14 @@ test-kernel:
 test-modules: MODULES := $(filter-out .,$(MODULES))
 test-modules:
 	@$(call each,go test -race ./...)
+
+# test-linux runs TEST, which is every test by default, on Linux in a container
+# with as many cores as a runner of CI, so that what fails only there is found
+# before a push: make test-linux TEST="go test -race ./kernel/run". The volume
+# up1x-linux-go-cache keeps the caches of Go.
+TEST := make test
+test-linux:
+	docker run --rm --init --cpus=4 --env TEST='$(TEST)' --volume "$(CURDIR)":/src:ro --volume up1x-linux-go-cache:/cache --workdir /src golang:1.27-bookworm sh test/linux.sh
 
 # test-sudo runs the tests that need the real sudo, in a container.
 test-sudo:

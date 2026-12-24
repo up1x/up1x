@@ -37,6 +37,8 @@ var reconcileLogMu sync.Mutex
 //	              of the refusal
 //	fail          true: it writes the condition Ready False with the
 //	              reason Failing, notes {"failed": true} and fails
+//	hold          a file: before all this it writes that file plus
+//	              ".started" and waits until the file exists
 //
 // Otherwise it writes the condition Ready True.
 func reconcile(ctx context.Context, log string, o sdk.Object) error {
@@ -44,6 +46,14 @@ func reconcile(ctx context.Context, log string, o sdk.Object) error {
 	note := map[string]any{"name": o.Name(), "generation": o.Metadata["generation"], "pid": os.Getpid()}
 	ref := o.Ref()
 	var err error
+	if file, _ := test["hold"].(string); file != "" {
+		if err := os.WriteFile(file+".started", nil, 0o600); err != nil {
+			return err
+		}
+		if _, err := waitFor(ctx, file); err != nil {
+			return err
+		}
+	}
 	if test["fail"] == true {
 		if _, err := server.SetStatus(ctx, ref, ready("False", "Failing")); err != nil {
 			return err

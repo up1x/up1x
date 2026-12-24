@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -23,6 +24,14 @@ import (
 // returns its address.
 func (w *world) serve(args ...string) string {
 	w.t.Helper()
+	address, _ := w.server(args...)
+	return address
+}
+
+// server is serve that also returns how to ask the server to stop, as systemd
+// does, which gives what is closed once it has ended.
+func (w *world) server(args ...string) (address string, stop func() <-chan struct{}) {
+	w.t.Helper()
 	cmd := exec.CommandContext(context.WithoutCancel(w.t.Context()), built.up1x, append([]string{"serve", "--listen", "127.0.0.1:0"}, args...)...)
 	cmd.Dir, cmd.Env = w.ws, w.env
 	var log bytes.Buffer
@@ -30,18 +39,25 @@ func (w *world) serve(args ...string) string {
 	if err := cmd.Start(); err != nil {
 		w.t.Fatal(err)
 	}
-	ended := make(chan error, 1)
-	go func() { ended <- cmd.Wait() }()
-	w.t.Cleanup(func() {
+	ended := make(chan struct{})
+	var err error
+	go func() {
+		defer close(ended)
+		err = cmd.Wait()
+	}()
+	stop = sync.OnceValue(func() <-chan struct{} {
 		_ = cmd.Process.Signal(syscall.SIGTERM)
-		if err := <-ended; err != nil {
+		return ended
+	})
+	w.t.Cleanup(func() {
+		if <-stop(); err != nil {
 			w.t.Errorf("up1x serve: %v\n%s", err, log.String())
 		}
 	})
 	for deadline := time.Now().Add(time.Minute); ; time.Sleep(20 * time.Millisecond) {
 		if loc, err := w.location(); err == nil {
 			if info, _, err := daemon.ReadInfo(loc.Dir); err == nil && info.Address != "" {
-				return info.Address
+				return info.Address, stop
 			}
 		}
 		if time.Now().After(deadline) {

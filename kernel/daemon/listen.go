@@ -228,7 +228,15 @@ func httpServer(h http.Handler, read, answer time.Duration) *http.Server {
 func (k *Kernel) network(ctx context.Context) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc(RPCPath, func(w http.ResponseWriter, r *http.Request) { k.upgrade(ctx, w, r) })
-	mux.HandleFunc(run.HooksPath, func(w http.ResponseWriter, r *http.Request) { k.invoker.ServeWebhook(ctx, w, r) })
+	mux.HandleFunc(run.HooksPath, func(w http.ResponseWriter, r *http.Request) {
+		if k.executor.Draining() {
+			// What comes of it would only wait for the next server, which the
+			// sender may send it to again.
+			http.Error(w, http.StatusText(http.StatusServiceUnavailable), http.StatusServiceUnavailable)
+			return
+		}
+		k.invoker.ServeWebhook(ctx, w, r)
+	})
 	return mux
 }
 

@@ -19,6 +19,7 @@ import (
 
 	"github.com/up1x/up1x/kernel/files"
 	"github.com/up1x/up1x/kernel/internal/kerneltest"
+	"github.com/up1x/up1x/kernel/jsonrpc"
 	"github.com/up1x/up1x/kernel/kinds"
 	"github.com/up1x/up1x/kernel/object"
 	"github.com/up1x/up1x/kernel/plugin"
@@ -517,6 +518,162 @@ func TestAnInstanceThatWasStartingWhenItsPluginWasRetiredIsNotKept(t *testing.T)
 	close(upgraded)
 	if err := <-got; err != nil || starts != 2 {
 		t.Errorf("Get = %v after %d starts, want the second", err, starts)
+	}
+}
+
+// scripted makes the program of the plugin a shell script.
+func (e *env) scripted(body string) {
+	e.t.Helper()
+	e.spec.Program = filepath.Join(e.t.TempDir(), "plugin")
+	script(e.t, e.spec.Program, body)
+}
+
+// starting asks for the instance of the plugin with ctx, and returns the PID of
+// its program once that runs, and what Get then returns.
+func (e *env) starting(ctx context.Context) (pid int, got <-chan error) {
+	e.t.Helper()
+	errs := make(chan error, 1)
+	go func() {
+		_, err := e.m.Get(ctx, "widgets")
+		errs <- err
+	}()
+	for deadline := time.Now().Add(time.Minute); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+		if ps, err := e.store.Processes(e.t.Context()); err == nil && len(ps) == 1 {
+			return ps[0].PID, errs
+		}
+	}
+	e.t.Fatal("the program does not start")
+	return 0, nil
+}
+
+// stopWithin fails the test unless Stop returns in time.
+func stopWithin(t *testing.T, m *plugin.Manager, limit time.Duration) {
+	t.Helper()
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		m.Stop(context.Background())
+	}()
+	select {
+	case <-stopped:
+	case <-time.After(limit):
+		t.Fatalf("Stop has not returned after %s", limit)
+	}
+}
+
+func gone(pid int) bool { return errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) }
+
+func TestStopEndsAPluginThatHasNotAnsweredTheHandshake(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, envOptions{manager: func(o *plugin.ManagerOptions) { o.StartTimeout = time.Hour }})
+	e.scripted("sleep 600")
+	pid, got := e.starting(t.Context())
+	stopWithin(t, e.m, time.Minute)
+	if !gone(pid) {
+		t.Errorf("process %d is still there after Stop", pid)
+	}
+	if err := <-got; !errors.Is(err, plugin.ErrStopped) {
+		t.Errorf("Get of the plugin that was starting = %v, want ErrStopped", err)
+	}
+	if _, err := e.m.Get(t.Context(), "widgets"); !errors.Is(err, plugin.ErrStopped) {
+		t.Errorf("Get after Stop = %v, want ErrStopped", err)
+	}
+	if st := e.status(); st.RestartCount != 0 || e.lostCount() != 0 {
+		t.Errorf("the stop counted as a fault of the plugin: %+v, lost %d", st, e.lostCount())
+	}
+}
+
+func TestStopWaitsForAStartWhoseProgramDoesNotRunYet(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, envOptions{})
+	looked, goOn := make(chan struct{}), make(chan struct{})
+	m := plugin.NewManager(plugin.ManagerOptions{
+		Launcher: plugin.NewLauncher(plugin.LauncherOptions{Wrapper: kerneltest.Self(), StateDir: t.TempDir()}),
+		Store:    e.store, Kernel: "0.1.0",
+		Lookup: func(string) (plugin.Spec, bool) {
+			close(looked)
+			<-goOn
+			return e.spec, true
+		},
+	})
+	got := make(chan error, 1)
+	go func() {
+		_, err := m.Get(t.Context(), "widgets")
+		got <- err
+	}()
+	<-looked
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		m.Stop(context.Background())
+	}()
+	select {
+	case <-stopped:
+		t.Error("Stop returned while the plugin was starting")
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(goOn)
+	<-stopped
+	if err := <-got; !errors.Is(err, plugin.ErrStopped) {
+		t.Errorf("Get of the plugin that was starting = %v, want ErrStopped", err)
+	}
+	if ps, err := e.store.Processes(t.Context()); err != nil || len(ps) != 0 {
+		t.Errorf("processes after Stop = %v, %v", ps, err)
+	}
+}
+
+func TestAPluginThatDoesNotReadHoldsUpNeitherACallNorStop(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, envOptions{manager: func(o *plugin.ManagerOptions) { o.ShutdownGrace = 300 * time.Millisecond }})
+	e.scripted(`read -r _
+echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"1","roles":{"kinds":["Widget"],"actions":true},"plugin":{"name":"widgets","version":"0.1.0"}}}'
+sleep 600`)
+	i := e.get()
+	// The first is more than a pipe holds, and the second waits behind it.
+	for _, text := range []string{strings.Repeat("x", 1<<20), ""} {
+		ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+		got := make(chan error, 1)
+		go func() {
+			_, err := invoke(ctx, i, map[string]any{"text": text})
+			got <- err
+		}()
+		select {
+		case err := <-got:
+			if jsonrpc.CodeOf(err) != jsonrpc.CodeTimeout {
+				t.Errorf("invoke with %d bytes = %v, want Timeout", len(text), err)
+			}
+		case <-time.After(time.Minute):
+			t.Errorf("invoke with %d bytes has not returned a minute after its deadline", len(text))
+			i.Kill("the test failed")
+		}
+		cancel()
+	}
+	stopWithin(t, e.m, 30*time.Second)
+	if pid := i.Process().PID; !gone(pid) {
+		t.Errorf("process %d is still there after Stop", pid)
+	}
+}
+
+func TestAStartThatItsCallerGivesUpIsNoFaultOfThePlugin(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, envOptions{})
+	good := e.spec.Program
+	e.scripted("sleep 600")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	pid, got := e.starting(ctx)
+	cancel()
+	if err := <-got; !errors.Is(err, context.Canceled) {
+		t.Errorf("Get = %v, want the end of its context", err)
+	}
+	if !gone(pid) {
+		t.Errorf("process %d is still there", pid)
+	}
+	e.spec.Program = good
+	// No backoff: the next one may start it at once.
+	e.get()
+	if st := e.status(); st.RestartCount != 0 {
+		t.Errorf("status = %+v, want no fault", st)
 	}
 }
 

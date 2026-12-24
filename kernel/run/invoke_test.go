@@ -502,6 +502,26 @@ func TestActionThatIgnoresCancelIsKilledAndUnknown(t *testing.T) {
 	}
 }
 
+func TestAPluginWhoseActionDoesNotStopAtItsTimeoutIsKilled(t *testing.T) {
+	for range 8 {
+		t.Run("", func(t *testing.T) {
+			t.Parallel()
+			e := newInvokeEnv(t, invokeOptions{cancelGrace: 300 * time.Millisecond})
+			name := e.start(e.object("Widget", "w"), "slow", map[string]any{"do": "stuck"})
+			inst, err := e.plugins.Get(t.Context(), "widgets")
+			if err != nil {
+				t.Fatal(err)
+			}
+			e.unknownInput(e.invoke(name))
+			select {
+			case <-inst.Process().Done():
+			case <-time.After(5 * time.Second):
+				t.Error("the plugin still runs the action that timed out")
+			}
+		})
+	}
+}
+
 func TestKeepResultCopiesOutputsToTheTarget(t *testing.T) {
 	t.Parallel()
 	e := newInvokeEnv(t, invokeOptions{})
