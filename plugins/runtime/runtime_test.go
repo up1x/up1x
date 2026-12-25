@@ -787,6 +787,66 @@ func TestAContainerKeepsItsAnonymousVolumesWhereverARunAgainFails(t *testing.T) 
 	}
 }
 
+func TestAContainerRemovedWhileItIsLookedAtIsMadeAgainWithItsData(t *testing.T) {
+	t.Parallel()
+	anon := []mount{{"volume", strings.Repeat("ab", 32), "/var/lib/mysql"}}
+	for _, at := range []string{"container inspect", "container start", "a removal under way"} {
+		f := newFake()
+		goes, removed, looks := false, false, 0
+		p := &plugin{docker: func(ctx context.Context, args ...string) ([]byte, error) {
+			if goes && !removed && strings.HasPrefix(strings.Join(args, " "), at) {
+				removed = true
+				delete(f.res, "container/"+dbContainer)
+				return nil, errors.New("No such container")
+			}
+			c := f.get("container", dbContainer)
+			switch {
+			case !goes || removed || at != "a removal under way":
+			case args[1] == "start":
+				c.State.Status = "removing"
+				return nil, errors.New("container is marked for removal and cannot be started")
+			case args[1] == "inspect" && c.State.Status == "removing":
+				if looks++; looks == 3 {
+					removed = true
+					delete(f.res, "container/"+dbContainer)
+				}
+			}
+			return f.run(ctx, args...)
+		}}
+		apply := func() (*sdk.Result, error) {
+			return p.ensureService(t.Context(), request("Service", "db", map[string]any{"backend": "docker", "image": "mariadb"}), objects(), false)
+		}
+		first, err := apply()
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := f.get("container", dbContainer)
+		c.Mounts, c.State.Running, goes = anon, false, true
+		again, err := apply()
+		if err != nil || !removed || again.Outputs["container"] == first.Outputs["container"] {
+			t.Fatalf("removed at %s: converge = %v %v, want another container", at, again, err)
+		}
+		c = f.get("container", dbContainer)
+		if c == nil || !c.State.Running || at != "container inspect" && !slices.Equal(c.Mounts, anon) {
+			t.Errorf("removed at %s: container = %+v, want one that runs, with the volume of the old one", at, c)
+		}
+	}
+	// One that cannot start for another reason stays, and the converge fails.
+	f := newFake()
+	p := &plugin{docker: func(ctx context.Context, args ...string) ([]byte, error) {
+		if args[1] == "start" {
+			return nil, errors.New("port is already allocated")
+		}
+		return f.run(ctx, args...)
+	}}
+	r := request("Service", "db", map[string]any{"backend": "docker", "image": "mariadb"})
+	for range 2 {
+		if _, err := p.ensureService(t.Context(), r, objects(), false); err == nil || len(f.res) != 1 || f.ids != 1 {
+			t.Errorf("converge = %v, containers %v; want it to fail and keep the container", err, f.res)
+		}
+	}
+}
+
 func TestWhatAFailedRunAgainLeftIsRemovedWithItsServiceAndNeverThatOfAnother(t *testing.T) {
 	t.Parallel()
 	svc := request("Service", "web", map[string]any{"backend": "docker", "image": "busybox"})

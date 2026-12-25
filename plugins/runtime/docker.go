@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/up1x/up1x/sdk"
 )
@@ -57,9 +58,11 @@ type resource struct {
 		Labels map[string]string `json:"Labels"`
 	} `json:"Config"`
 	State struct {
-		Running    bool `json:"Running"`
-		Restarting bool `json:"Restarting"`
-		ExitCode   int  `json:"ExitCode"`
+		// Status is the state in a word, such as running or removing.
+		Status     string `json:"Status"`
+		Running    bool   `json:"Running"`
+		Restarting bool   `json:"Restarting"`
+		ExitCode   int    `json:"ExitCode"`
 		Health     *struct {
 			Status string `json:"Status"`
 		} `json:"Health"`
@@ -91,26 +94,50 @@ func (r *resource) labels() map[string]string {
 	return r.Labels
 }
 
+// removalLooks bounds how often find looks again, every 100ms, at a container that
+// Docker is removing.
+const removalLooks = 100
+
 // find returns the network, volume or container (what) whose name is
-// name, or nil when there is none. The name filter of docker ls matches
+// name, or nil when there is none. A container that is being removed can be
+// neither started nor removed, so it is waited for until it is gone.
+func find(ctx context.Context, docker dockerFunc, what, name string) (*resource, error) {
+	for n := 1; ; n++ {
+		r, err := look(ctx, docker, what, name)
+		if r == nil || r.State.Status != "removing" || n == removalLooks {
+			return r, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}
+
+// look is find without the wait. The name filter of docker ls matches
 // parts of names, so the list is read for the exact name before inspect,
 // which cannot tell a missing resource from another failure.
-func find(ctx context.Context, docker dockerFunc, what, name string) (*resource, error) {
+func look(ctx context.Context, docker dockerFunc, what, name string) (*resource, error) {
 	format := "{{.Name}}"
 	ls := []string{what, "ls", "--filter=name=" + name}
 	if what == "container" {
 		format = "{{.Names}}"
 		ls = append(ls, "--all")
 	}
-	out, err := docker(ctx, append(ls, "--format="+format)...)
-	if err != nil {
+	listed := func() (bool, error) {
+		out, err := docker(ctx, append(ls, "--format="+format)...)
+		return slices.Contains(strings.Split(strings.TrimSpace(string(out)), "\n"), name), err
+	}
+	if there, err := listed(); err != nil || !there {
 		return nil, err
 	}
-	if !slices.Contains(strings.Split(strings.TrimSpace(string(out)), "\n"), name) {
-		return nil, nil
-	}
-	out, err = docker(ctx, what, "inspect", "--", name)
+	out, err := docker(ctx, what, "inspect", "--", name)
 	if err != nil {
+		if there, lerr := listed(); lerr == nil && !there {
+			// It went since.
+			return nil, nil
+		}
 		return nil, err
 	}
 	var rs []resource

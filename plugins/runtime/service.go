@@ -212,10 +212,16 @@ func (p *plugin) ensureService(ctx context.Context, r *sdk.Request, get getFunc,
 		if isSuspended(&r.Object) {
 			return serviceResult(name, c.ID), p.stopContainer(ctx, c)
 		}
-		if err := p.startContainer(ctx, c, restartPolicy(r.Object.Spec)); err != nil {
+		err := p.startContainer(ctx, c, restartPolicy(r.Object.Spec))
+		if err == nil {
+			return serviceResult(name, c.ID), nil
+		}
+		// One that someone removed since is made again, with what it held.
+		if now, ferr := find(ctx, p.docker, "container", name); ferr != nil || now != nil {
 			return nil, err
 		}
-		return serviceResult(name, c.ID), nil
+		args = append(keptVolumes(c, args), args...)
+		c = nil
 	}
 	return p.newContainer(ctx, name, c, mine, !isSuspended(&r.Object), append([]string{
 		"--label=" + scopeLabel + "=" + scope, "--label=" + objectLabel + "=" + objectID(&r.Object), "--label=" + configLabel + "=" + config,
