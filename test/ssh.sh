@@ -15,6 +15,8 @@ password=up1x-ssh-pass-3317
 # tester runs up1x and ssh. The accounts it logs in to:
 #   srv       sudo with a password; doas without nopass
 #   srvnp     sudo and doas without a password
+#   srvrule   sudo without a password for /bin/sh alone, which takes no
+#             variables
 #   toor      user id 0
 #   srvfish   login shell fish; srvtcsh tcsh; srvcsh csh
 #   srvpath   sudo and doas without a password; toorpath user id 0: their
@@ -39,7 +41,7 @@ password=up1x-ssh-pass-3317
 # may remove what other users wrote, as it has no sticky bit.
 mkdir -m 777 /tmp/notes
 useradd --create-home --shell /bin/sh tester
-for u in srv srvnp srvkey; do useradd --create-home --shell /bin/sh "$u"; done
+for u in srv srvnp srvrule srvkey; do useradd --create-home --shell /bin/sh "$u"; done
 useradd --create-home --shell /usr/bin/fish srvfish
 useradd --create-home --shell /usr/bin/tcsh srvtcsh
 useradd --create-home --shell /usr/bin/bsd-csh srvcsh
@@ -100,6 +102,7 @@ echo "srvrc:$password" | chpasswd
 cat >/etc/sudoers.d/ssh <<'RULES'
 srv ALL=(ALL:ALL) ALL
 srvnp ALL=(ALL:ALL) NOPASSWD: ALL
+srvrule ALL=(root) NOPASSWD: /bin/sh
 srvpath ALL=(ALL:ALL) NOPASSWD: ALL
 srvrc ALL=(ALL:ALL) ALL
 RULES
@@ -118,7 +121,7 @@ mkdir -p -m 700 /home/tester/.ssh /root/.ssh
 chown tester /home/tester/.ssh
 su tester -c 'ssh-keygen -q -t ed25519 -N "" -f ~/.ssh/id_ed25519 && ssh-keygen -q -t ed25519 -N "" -f ~/identity'
 ssh-keygen -q -t ed25519 -N "" -f /root/.ssh/id_ed25519
-for u in srv srvnp srvfish srvtcsh srvcsh srvrc srvpath toorpath toor srvkey; do
+for u in srv srvnp srvrule srvfish srvtcsh srvcsh srvrc srvpath toorpath toor srvkey; do
 	home=$(getent passwd "$u" | cut -d: -f6)
 	mkdir -p -m 700 "$home/.ssh"
 	if [ "$u" = srvkey ]; then

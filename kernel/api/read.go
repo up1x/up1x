@@ -11,6 +11,7 @@ import (
 	"github.com/up1x/up1x/kernel/apply"
 	"github.com/up1x/up1x/kernel/catalog"
 	"github.com/up1x/up1x/kernel/check"
+	"github.com/up1x/up1x/kernel/jcs"
 	"github.com/up1x/up1x/kernel/jsonrpc"
 	"github.com/up1x/up1x/kernel/kinds"
 	"github.com/up1x/up1x/kernel/object"
@@ -257,6 +258,10 @@ type List struct {
 	Continue        string          `json:"continue,omitzero"`
 }
 
+// maxPage is the most that the objects of a page of a list take together, so that it
+// fits a message; an object that takes more is a page of its own.
+const maxPage = 8 << 20
+
 func (s *Server) list(ctx context.Context, c Caller, p ListParams) (List, error) {
 	if p.APIVersion == "" || p.Kind == "" {
 		return List{}, invalid("apiVersion and kind are both needed")
@@ -296,10 +301,20 @@ func (s *Server) list(ctx context.Context, c Caller, p ListParams) (List, error)
 	// objects than the limit; the next one still follows from the last
 	// object read.
 	out := List{Items: []object.Object{}, ResourceVersion: page.ResourceVersion, Continue: page.Continue}
-	for _, rec := range page.Items {
-		if fields.match(rec.Object) {
-			out.Items = append(out.Items, rec.Object)
+	size := 0
+	for i, rec := range page.Items {
+		if !fields.match(rec.Object) {
+			continue
 		}
+		b, err := jcs.Marshal(rec.Object)
+		if err != nil {
+			return List{}, err
+		}
+		if size += len(b); size > maxPage && len(out.Items) > 0 {
+			out.Continue = store.ContinueAfter(page.Items[i-1].Object.Key())
+			break
+		}
+		out.Items = append(out.Items, rec.Object)
 	}
 	return out, nil
 }

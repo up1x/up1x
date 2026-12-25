@@ -293,17 +293,22 @@ func withNamed(ctx context.Context, vs []validation) (context.Context, error) {
 }
 
 // withCalls gives in the static calls of rec: those that the plugin named
-// in this apply, or those it named before, kept in the rendering of rec.
+// in this apply, or those it named before, kept in the rendering of rec. Those
+// of the children of a Composition that are not stored yet are kept there too.
 func withCalls(ctx context.Context, rec store.Record, in *render.Input) error {
+	r, ok, err := render.ReadRendered(rec)
+	if err != nil {
+		return err
+	}
+	in.Composed = r.Composed
 	if m, _ := ctx.Value(callsKey{}).(namedCalls); m != nil {
 		if c, ok := m[rec.Object.Key()]; ok {
 			in.Calls, in.CallsFor = c.calls, c.digest
 			return nil
 		}
 	}
-	r, ok, err := render.ReadRendered(rec)
-	if err != nil || !ok || r.CallsFor == "" {
-		return err
+	if !ok || r.CallsFor == "" {
+		return nil
 	}
 	in.CallsFor = r.CallsFor
 	for _, c := range r.Calls {

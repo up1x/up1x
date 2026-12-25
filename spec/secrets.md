@@ -101,7 +101,7 @@ that gave it. Only the kernel writes its value: `api/setSecretValue` and
   the other one is gone. So whoever reads the output takes the name from
   its reference, and never makes it up. When something else has that name
   as well, the outputs are refused (`SecretNameTaken`, a Run fails with
-  `InvalidOutput`).
+  `InvalidOutput`), and none of them is kept.
 - **Sensitive inputs** are each kept in a temporary Secret of their own,
   `<run>-input-<field>-<hash>`: `<run>-input-<field>` is cut as a name that is
   too long (below), and the hash is that of the JSON Pointer of the input, as

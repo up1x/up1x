@@ -178,9 +178,9 @@ type Executor struct {
 	inflight map[string]bool
 	// notBefore holds when a Run that waits for a backoff may go on.
 	notBefore map[string]time.Time
-	// unsettled holds the Runs that ended and whose outcome Settle has
-	// not written yet.
-	unsettled map[string]bool
+	// unsettled holds the Runs that ended and whose outcome Settle has not
+	// written yet, each with its parent when it waits for that to end first.
+	unsettled map[string]string
 	lastPrune time.Time
 	// notLoaded is set while the Env says the workspace is not loaded.
 	notLoaded bool
@@ -227,7 +227,7 @@ func NewExecutor(opts ExecutorOptions) *Executor {
 	}
 	return &Executor{
 		opts: opts, wake: make(chan struct{}, 1), drain: make(chan struct{}),
-		active: map[string]State{}, inflight: map[string]bool{}, notBefore: map[string]time.Time{}, unsettled: map[string]bool{},
+		active: map[string]State{}, inflight: map[string]bool{}, notBefore: map[string]time.Time{}, unsettled: map[string]string{},
 	}
 }
 
@@ -345,7 +345,7 @@ func (x *Executor) recoverRun(ctx context.Context, tx *store.Tx, rec store.Recor
 		return err
 	}
 	if c.Status.Phase.Final() {
-		if c.Unsettled() {
+		if c.Unsettled() || c.changedOutputs() {
 			x.see(c, now)
 		}
 		return nil
@@ -465,8 +465,14 @@ func (x *Executor) Sweep(ctx context.Context) {
 		}
 	}
 	x.mu.Lock()
-	ended := slices.Sorted(maps.Keys(x.unsettled))
+	var ended []string
+	for name, parent := range x.unsettled {
+		if _, active := x.active[parent]; !active {
+			ended = append(ended, name)
+		}
+	}
 	x.mu.Unlock()
+	slices.Sort(ended)
 	for _, name := range ended {
 		if err := x.settle(ctx, name); err != nil && ctx.Err() == nil {
 			x.opts.Logger.ErrorContext(ctx, "settle run", "run", name, "err", err)
@@ -513,7 +519,9 @@ func (x *Executor) see(c Created, now time.Time) {
 		x.opts.Invoker.forgetMasker(name)
 		x.opts.Invoker.passwords.forget(name)
 		if c.Unsettled() {
-			x.unsettled[name] = true
+			x.unsettled[name] = ""
+		} else if c.changedOutputs() {
+			x.unsettled[name] = c.Spec.ParentRun
 		}
 		if parent := c.Spec.ParentRun; parent != "" {
 			// The parent goes on once its child has ended.
@@ -923,7 +931,7 @@ func (x *Executor) failDiff(ctx context.Context, tx *store.Tx, name string, plan
 	if e, ok := errors.AsType[*jsonrpc.Error](planErr); ok {
 		code = int(e.Code)
 		if e.Data != nil && e.Data.Reason != "" {
-			reason = e.Data.Reason
+			reason = cutText(e.Data.Reason)
 		}
 	}
 	if e, ok := errors.AsType[*Error](planErr); ok {
@@ -1324,10 +1332,16 @@ func judgedNotInvoked(s State) bool {
 // its target, once, and takes up the Runs that this made.
 func (x *Executor) settle(ctx context.Context, name string) error {
 	var made []string
+	waits := false
 	err := x.opts.Store.Tx(ctx, func(tx *store.Tx) error {
 		c, err := Get(ctx, tx, name)
-		if err != nil || !c.Unsettled() {
+		if err != nil || !c.Unsettled() && !c.changedOutputs() {
 			return err
+		}
+		if c.changedOutputs() {
+			if waits, err = settlesLater(ctx, tx, c); err != nil || waits {
+				return err
+			}
 		}
 		tx.MadeBy(name)
 		if x.opts.Settle != nil {
@@ -1341,7 +1355,7 @@ func (x *Executor) settle(ctx context.Context, name string) error {
 		_, err = tx.Update(ctx, rec, nil)
 		return err
 	})
-	if err != nil && !errors.Is(err, store.ErrNotFound) {
+	if waits || err != nil && !errors.Is(err, store.ErrNotFound) {
 		return err
 	}
 	x.mu.Lock()

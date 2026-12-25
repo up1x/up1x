@@ -35,8 +35,17 @@ func (f *fakeDocker) run(_ context.Context, args ...string) ([]byte, error) {
 	what, verb := args[0], args[1]
 	switch verb {
 	case "ls":
-		value := strings.TrimPrefix(args[2], "--filter=name=")
 		var out []string
+		if label, ok := strings.CutPrefix(args[2], "--filter=label="); ok {
+			k, v, _ := strings.Cut(label, "=")
+			for key, r := range f.res {
+				if strings.HasPrefix(key, what+"/") && r.labels()[k] == v {
+					out = append(out, r.labels()[scopeLabel])
+				}
+			}
+			return []byte(strings.Join(out, "\n") + "\n"), nil
+		}
+		value := strings.TrimPrefix(args[2], "--filter=name=")
 		for key, r := range f.res {
 			if strings.HasPrefix(key, what+"/") && strings.Contains(r.Name, value) {
 				out = append(out, r.Name)
@@ -167,6 +176,9 @@ func (f *fakeDocker) called(prefix string) bool {
 
 const scope = "store-a"
 
+// The containers of the Services web and db of the store.
+var webContainer, dbContainer = containerName("web", scope), containerName("db", scope)
+
 func request(kind, name string, spec map[string]any) *sdk.Request {
 	return &sdk.Request{
 		FencingScope: scope, FencingToken: 1,
@@ -271,7 +283,7 @@ func TestAdoptMovesTheMarkOfANetworkAndAContainer(t *testing.T) {
 	t.Parallel()
 	f := newFake()
 	f.add("network", "net", "store-b").Driver = "bridge"
-	f.add("container", "web", "store-b")
+	f.add("container", containerName("web", "store-b"), "store-b")
 	p := &plugin{docker: f.run}
 	net := request("Network", "net", map[string]any{"driver": "bridge"})
 	net.FromScope = "store-c"
@@ -286,10 +298,19 @@ func TestAdoptMovesTheMarkOfANetworkAndAContainer(t *testing.T) {
 		t.Errorf("mark of the network = %q, want %q", got, scope)
 	}
 	svc := request("Service", "web", map[string]any{"backend": "docker", "image": "busybox"})
-	if _, err := p.ensureService(t.Context(), svc, objects(), true); err != nil {
-		t.Fatal(err)
+	// A container without the label of its object is found only by its scope.
+	if res, err := p.ensureService(t.Context(), svc, objects(), true); err != nil || res.Outputs != nil || f.called("container rm") {
+		t.Fatalf("adopt = %v %v, calls %v; want nothing taken over", res, err, f.calls)
 	}
-	if got := f.get("container", "web").labels()[scopeLabel]; got != scope {
+	svc.FromScope = "store-b"
+	res, err := p.ensureService(t.Context(), svc, objects(), true)
+	if err != nil || res.Outputs["host"] != webContainer {
+		t.Fatalf("adopt = %v %v, want the host %s", res, err, webContainer)
+	}
+	if f.get("container", containerName("web", "store-b")) != nil {
+		t.Error("the container of store-b is still there")
+	}
+	if got := f.get("container", webContainer).labels()[scopeLabel]; got != scope {
 		t.Errorf("mark of the container = %q, want %q", got, scope)
 	}
 }
@@ -309,7 +330,7 @@ func TestRemovingAServiceNeverRemovesItsVolumes(t *testing.T) {
 	if _, err := p.ensureService(t.Context(), svc, objects(vol.Object), false); err != nil {
 		t.Fatal(err)
 	}
-	if !f.called("container create --name=db") || !slices.ContainsFunc(f.calls, func(c string) bool {
+	if !f.called("container create --name="+dbContainer) || !slices.ContainsFunc(f.calls, func(c string) bool {
 		return strings.Contains(c, "--mount=type=volume,source=shop_data,target=/var/lib/mysql ")
 	}) {
 		t.Fatalf("calls = %v, want the volume shop_data mounted", f.calls)
@@ -317,8 +338,8 @@ func TestRemovingAServiceNeverRemovesItsVolumes(t *testing.T) {
 	if _, err := p.serviceRemove(t.Context(), svc); err != nil {
 		t.Fatal(err)
 	}
-	if f.get("container", "db") != nil || f.get("volume", "shop_data") == nil {
-		t.Errorf("after remove: container %v, volume %v; want only the container gone", f.get("container", "db"), f.get("volume", "shop_data"))
+	if f.get("container", dbContainer) != nil || f.get("volume", "shop_data") == nil {
+		t.Errorf("after remove: container %v, volume %v; want only the container gone", f.get("container", dbContainer), f.get("volume", "shop_data"))
 	}
 	for _, c := range f.calls {
 		if strings.Contains(c, "--volumes") || strings.HasPrefix(c, "volume rm") {
@@ -336,7 +357,7 @@ func TestAServiceRunsItsContainerAgainOnlyWhenItsSpecChanged(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.get("container", "web").State.Running = false
+	f.get("container", webContainer).State.Running = false
 	again, err := p.ensureService(t.Context(), request("Service", "web", spec), objects(), false)
 	if err != nil || again.Outputs["container"] != first.Outputs["container"] || !f.called("container start") {
 		t.Fatalf("converge of a stopped container = %v %v, want it started again, %v", again, err, f.calls)
@@ -346,15 +367,15 @@ func TestAServiceRunsItsContainerAgainOnlyWhenItsSpecChanged(t *testing.T) {
 	if err != nil || changed.Outputs["container"] == first.Outputs["container"] {
 		t.Fatalf("converge of a changed spec = %v %v, want a new container", changed, err)
 	}
-	if changed.Outputs["host"] != "web" {
-		t.Errorf("outputs = %v, want host web", changed.Outputs)
+	if changed.Outputs["host"] != webContainer {
+		t.Errorf("outputs = %v, want the host of its container", changed.Outputs)
 	}
 }
 
 func TestAContainerMadeOutsideUp1xIsNeverReplaced(t *testing.T) {
 	t.Parallel()
 	f := newFake()
-	f.add("container", "web", "")
+	f.add("container", webContainer, "")
 	p := &plugin{docker: f.run}
 	svc := request("Service", "web", map[string]any{"backend": "docker", "image": "busybox"})
 	if _, err := p.ensureService(t.Context(), svc, objects(), false); reasonOf(err) != "NotCreatedByUp1x" {
@@ -368,6 +389,192 @@ func TestAContainerMadeOutsideUp1xIsNeverReplaced(t *testing.T) {
 	}
 	if f.called("container rm") || f.called("container create") {
 		t.Errorf("calls = %v, want the container left alone", f.calls)
+	}
+}
+
+func TestAContainerNamedAsTheServiceIsLeftBesideItAndNeverAdopted(t *testing.T) {
+	t.Parallel()
+	svc := request("Service", "db", map[string]any{"backend": "docker", "image": "busybox"})
+	f := newFake()
+	f.add("container", "db", "")
+	p := &plugin{docker: f.run}
+	if _, err := p.ensureService(t.Context(), svc, objects(), true); reasonOf(err) != "NotCreatedByUp1x" {
+		t.Errorf("adopt = %v, want NotCreatedByUp1x", err)
+	}
+	if _, err := p.ensureService(t.Context(), svc, objects(), false); err != nil {
+		t.Errorf("converge = %v, want a container of its own", err)
+	}
+	if _, err := p.serviceRemove(t.Context(), svc); err != nil || f.get("container", "db") == nil || len(f.res) != 1 {
+		t.Errorf("remove = %v, left %v; want db of the other tool alone", err, f.res)
+	}
+
+	// One that this Store marked under that name is run again under its own.
+	f = newFake()
+	f.add("container", "db", scope)
+	p = &plugin{docker: f.run}
+	if res, err := p.ensureService(t.Context(), svc, objects(), true); err != nil || res.Outputs["host"] != dbContainer || len(f.res) != 1 || f.get("container", dbContainer) == nil {
+		t.Errorf("adopt = %v %v, left %v; want %s alone", res, err, f.res, dbContainer)
+	}
+}
+
+func TestAnAdoptWithoutAScopeTakesOverTheOneContainerOfAnotherStore(t *testing.T) {
+	t.Parallel()
+	anon := []mount{{"volume", strings.Repeat("ab", 32), "/var/lib/mysql"}}
+	f := newFake()
+	p := &plugin{docker: f.run}
+	of := func(name, scope string) *sdk.Request {
+		r := request("Service", name, map[string]any{"backend": "docker", "image": "mariadb"})
+		r.FencingScope = scope
+		return r
+	}
+	run := func(name, scope string) {
+		t.Helper()
+		if _, err := p.ensureService(t.Context(), of(name, scope), objects(), false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run("db", "store-b")
+	f.get("container", "db-store-b").Mounts = anon
+	// One of a Service whose name only begins alike is no concern of it.
+	run("db2", "store-c")
+	res, err := p.ensureService(t.Context(), of("db", scope), objects(), true)
+	if err != nil || res.Outputs["host"] != dbContainer {
+		t.Fatalf("adopt = %v %v, want %s", res, err, dbContainer)
+	}
+	if c := f.get("container", dbContainer); c == nil || !slices.Equal(c.Mounts, anon) || len(f.res) != 2 {
+		t.Errorf("after the adopt %v, want %s with the data and db2", f.res, dbContainer)
+	}
+
+	// With one of its own, this store takes none.
+	run("db", "store-b")
+	if res, err := p.ensureService(t.Context(), of("db", scope), objects(), true); err != nil || res.Outputs["host"] != dbContainer || f.get("container", "db-store-b") == nil {
+		t.Errorf("adopt again = %v %v, want that of store-b left alone", res, err)
+	}
+
+	run("db", "store-c")
+	calls := len(f.calls)
+	if _, err := p.ensureService(t.Context(), of("db", "store-d"), objects(), true); reasonOf(err) != "SeveralScopes" {
+		t.Errorf("adopt with containers of three stores = %v, want SeveralScopes", err)
+	}
+	for _, c := range f.calls[calls:] {
+		if !strings.HasPrefix(c, "container ls") && !strings.HasPrefix(c, "container inspect") {
+			t.Errorf("call %q of an adopt that is refused, want it only to look", c)
+		}
+	}
+}
+
+func TestAServiceThatIsOnlyObservedNowKeepsItsContainer(t *testing.T) {
+	t.Parallel()
+	f := newFake()
+	k := &kernelFake{}
+	o := service(nil)
+	o.Metadata["ownership"], o.Spec["backend"] = "observed", backendDocker
+	c := f.add("container", webContainer, scope)
+	c.State.Running = true
+	o.Status["outputs"] = map[string]any{"host": webContainer, "container": c.ID}
+	step := reconciled(t, k, k.plugin(f).serviceReconcile, &o)
+	if st := step(); readyOf(st)["status"] != "True" || mapOf(st["outputs"])["host"] != webContainer {
+		t.Errorf("status = %v, want it Ready with the host %s", st, webContainer)
+	}
+	// Once that is gone, one of its name counts.
+	delete(f.res, "container/"+webContainer)
+	f.add("container", "web", "").State.Running = true
+	if st := step(); readyOf(st)["status"] != "True" || mapOf(st["outputs"])["host"] != "web" {
+		t.Errorf("status = %v, want it Ready with the host web", st)
+	}
+	delete(f.res, "container/web")
+	if st := step(); readyOf(st)["reason"] != containerMissing || st["outputs"] != nil {
+		t.Errorf("status = %v, want %s without outputs", st, containerMissing)
+	}
+}
+
+func TestAnAdoptAfterAnApplyTakesOverTheContainerOfTheOldStoreWithItsData(t *testing.T) {
+	t.Parallel()
+	anon := []mount{{"volume", strings.Repeat("ab", 32), "/var/lib/mysql"}}
+	old := containerName("db", "store-b")
+	for _, fail := range []string{"", "container create", "container rm", "container rename", "container start"} {
+		f := newFake()
+		fails := 0
+		p := &plugin{docker: func(ctx context.Context, args ...string) ([]byte, error) {
+			if fail != "" && strings.HasPrefix(strings.Join(args, " "), fail) {
+				// The adopt that goes on from there fails once more, one step later.
+				if fails++; fails < 3 {
+					return nil, errors.New("it failed")
+				}
+			}
+			// The old container holds the port of the Service while it is there.
+			if args[1] == "start" && f.get("container", old) != nil {
+				return nil, errors.New("port is already allocated")
+			}
+			return f.run(ctx, args...)
+		}}
+		svc := request("Service", "db", map[string]any{"backend": "docker", "image": "mariadb", "ports": []any{"3306:3306"}})
+		f.add("container", old, "store-b").Mounts = anon
+		// What the apply after a fork left: a container of this store, without data.
+		f.add("container", dbContainer, scope).Mounts = []mount{{"volume", strings.Repeat("cd", 32), "/var/lib/mysql"}}
+		svc.FromScope = "store-b"
+		for i := range 4 {
+			_, err := p.ensureService(t.Context(), svc, objects(), true)
+			if err == nil {
+				break
+			}
+			if fail == "" || i == 3 {
+				t.Fatalf("%q fails: adopt = %v", fail, err)
+			}
+		}
+		c := f.get("container", dbContainer)
+		if len(f.res) != 1 || c == nil || !c.State.Running || c.labels()[scopeLabel] != scope || !slices.Equal(c.Mounts, anon) {
+			t.Errorf("%q failed, then %+v of %d containers; want that of this store alone, running with the data of the old one", fail, c, len(f.res))
+		}
+		if slices.ContainsFunc(f.calls, func(c string) bool { return strings.Contains(c, "--volumes") }) {
+			t.Errorf("calls = %v, want no volume removed", f.calls)
+		}
+		// Adopted already, it stays as it is.
+		id := c.ID
+		if res, err := p.ensureService(t.Context(), svc, objects(), true); err != nil || res.Outputs["container"] != id {
+			t.Errorf("adopt again = %v %v, want the same container", res, err)
+		}
+	}
+}
+
+func TestServicesOfTheSameNameInTwoStoresNeverMeet(t *testing.T) {
+	t.Parallel()
+	f := newFake()
+	p := &plugin{docker: f.run}
+	net := request("Network", "net", map[string]any{"name": "shared", "driver": "bridge"})
+	spec := map[string]any{"backend": "docker", "image": "busybox", "networks": []any{"network/net"}}
+	of := func(scope string) *sdk.Request {
+		r := request("Service", "db", maps.Clone(spec))
+		r.FencingScope = scope
+		return r
+	}
+	hosts := map[string]any{}
+	for _, scope := range []string{"store-a", "store-b"} {
+		res, err := p.ensureService(t.Context(), of(scope), objects(net.Object), false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		hosts[scope] = res.Outputs["host"]
+	}
+	if hosts["store-a"] != "db-store-a" || hosts["store-b"] != "db-store-b" || len(f.res) != 2 {
+		t.Fatalf("hosts = %v, containers %v; want one of each store", hosts, f.res)
+	}
+	if !slices.ContainsFunc(f.calls, func(c string) bool { return strings.Contains(c, " --network=name=shared,alias=db ") }) {
+		t.Errorf("calls = %v, want db as an alias on the network", f.calls)
+	}
+	other := f.get("container", "db-store-b").ID
+	spec["command"] = []any{"sleep", "1"}
+	if _, err := p.ensureService(t.Context(), of("store-a"), objects(net.Object), false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.serviceRemove(t.Context(), of("store-a")); err != nil {
+		t.Fatal(err)
+	}
+	if c := f.get("container", "db-store-b"); len(f.res) != 1 || c == nil || c.ID != other {
+		t.Errorf("after a change and a remove in store-a: %v, want the container of store-b as it was", f.res)
+	}
+	if got := networkArg("bridge", "db"); got != "--network=bridge" {
+		t.Errorf("the network bridge = %s, which takes no alias", got)
 	}
 }
 
@@ -387,7 +594,7 @@ func TestANetworkMadeOutsideUp1xIsNeverAdopted(t *testing.T) {
 func TestAContainerWhoseNameHoldsThatOfTheServiceIsLeftAlone(t *testing.T) {
 	t.Parallel()
 	f := newFake()
-	f.add("container", "web2", "")
+	f.add("container", webContainer+"2", "")
 	p := &plugin{docker: f.run}
 	svc := request("Service", "web", map[string]any{"backend": "docker", "image": "busybox"})
 	if _, err := p.ensureService(t.Context(), svc, objects(), false); err != nil {
@@ -396,10 +603,10 @@ func TestAContainerWhoseNameHoldsThatOfTheServiceIsLeftAlone(t *testing.T) {
 	if _, err := p.serviceRemove(t.Context(), svc); err != nil {
 		t.Fatal(err)
 	}
-	if f.get("container", "web2") == nil || f.called("container rm --force -- outside-web2") {
+	if f.get("container", webContainer+"2") == nil || f.called("container rm --force -- outside-"+webContainer+"2") {
 		t.Errorf("calls = %v, want web2 left alone", f.calls)
 	}
-	if !f.called("container create --name=web ") {
+	if !f.called("container create --name=" + webContainer + " ") {
 		t.Errorf("calls = %v, want web run", f.calls)
 	}
 }
@@ -523,13 +730,13 @@ func TestTheAnonymousVolumesOfAContainerRunAgainAreKept(t *testing.T) {
 		t.Fatal(err)
 	}
 	anon := strings.Repeat("ab", 32)
-	c := f.get("container", "db")
+	c := f.get("container", dbContainer)
 	c.Mounts = append(c.Mounts, mount{"volume", anon, "/var/lib/mysql"}, mount{"volume", "named", "/old"})
 	spec["env"] = map[string]any{"A": "2"}
 	if _, err := p.ensureService(t.Context(), request("Service", "db", spec), objects(), false); err != nil {
 		t.Fatal(err)
 	}
-	if got := f.get("container", "db").Mounts; !slices.Equal(got, []mount{{"volume", anon, "/var/lib/mysql"}}) {
+	if got := f.get("container", dbContainer).Mounts; !slices.Equal(got, []mount{{"volume", anon, "/var/lib/mysql"}}) {
 		t.Errorf("mounts of the container run again = %v, want only the anonymous volume", got)
 	}
 }
@@ -554,7 +761,7 @@ func TestAContainerKeepsItsAnonymousVolumesWhereverARunAgainFails(t *testing.T) 
 		if err := apply(); err != nil {
 			t.Fatal(err)
 		}
-		f.get("container", "db").Mounts = anon
+		f.get("container", dbContainer).Mounts = anon
 		broken = true
 		for _, v := range []string{"1", "2"} {
 			spec["env"] = map[string]any{"A": v}
@@ -567,7 +774,7 @@ func TestAContainerKeepsItsAnonymousVolumesWhereverARunAgainFails(t *testing.T) 
 		if err := apply(); err != nil {
 			t.Errorf("%s failed, converge again = %v", fail, err)
 		}
-		c := f.get("container", "db")
+		c := f.get("container", dbContainer)
 		if c == nil || !c.State.Running || !slices.Equal(c.Mounts, anon) || len(f.res) != 1 {
 			t.Errorf("%s failed, then %+v of %d containers; want db alone, running with its volume", fail, c, len(f.res))
 		}
@@ -578,25 +785,30 @@ func TestWhatAFailedRunAgainLeftIsRemovedWithItsServiceAndNeverThatOfAnother(t *
 	t.Parallel()
 	svc := request("Service", "web", map[string]any{"backend": "docker", "image": "busybox"})
 	f := newFake()
-	f.add("container", "web", scope)
-	f.add("container", "web"+nextSuffix, scope)
+	f.add("container", webContainer, scope)
+	f.add("container", webContainer+nextSuffix, scope)
 	if _, err := (&plugin{docker: f.run}).serviceRemove(t.Context(), svc); err != nil || len(f.res) != 0 {
 		t.Errorf("remove = %v, left %v", err, f.res)
 	}
 
 	// An adopt takes over what another Store left so.
 	f = newFake()
-	f.add("container", "web"+nextSuffix, "store-b")
-	if _, err := (&plugin{docker: f.run}).ensureService(t.Context(), svc, objects(), true); err != nil {
+	f.add("container", containerName("web", "store-b")+nextSuffix, "store-b").Mounts = []mount{{"volume", strings.Repeat("ab", 32), "/data"}}
+	from := request("Service", "web", svc.Object.Spec)
+	from.FromScope = "store-b"
+	if _, err := (&plugin{docker: f.run}).ensureService(t.Context(), from, objects(), true); err != nil {
 		t.Fatal(err)
 	}
-	if c := f.get("container", "web"); c == nil || c.labels()[scopeLabel] != scope || len(f.res) != 1 {
+	if c := f.get("container", webContainer); c == nil || len(c.Mounts) != 1 {
+		t.Errorf("adopt left %v, want web with the volume of the other", f.res)
+	}
+	if c := f.get("container", webContainer); c == nil || c.labels()[scopeLabel] != scope || len(f.res) != 1 {
 		t.Errorf("adopt left %v, want web of this store alone", f.res)
 	}
 
 	for mark, want := range map[string]string{"": "NotCreatedByUp1x", "store-b": "ScopeConflict"} {
 		f = newFake()
-		f.add("container", "web"+nextSuffix, mark)
+		f.add("container", webContainer+nextSuffix, mark)
 		p := &plugin{docker: f.run}
 		if _, err := p.ensureService(t.Context(), svc, objects(), false); reasonOf(err) != want {
 			t.Errorf("converge beside a container marked %q = %v, want %s", mark, err, want)
@@ -664,17 +876,17 @@ func (k *kernelFake) plugin(f *fakeDocker) *plugin {
 }
 
 func service(ready map[string]any) sdk.Object {
-	st := map[string]any{"convergedGeneration": 1.0}
+	st := map[string]any{"convergedGeneration": 1.0, "outputs": map[string]any{"host": webContainer}}
 	if ready != nil {
 		st["conditions"] = []any{ready}
 	}
 	return sdk.Object{APIVersion: apiVersion, Kind: "Service", Metadata: map[string]any{"name": "web", "generation": 1.0}, Spec: map[string]any{}, Status: st}
 }
 
-// stopped adds the container web of the store, stopped with exit code
+// stopped adds the container name of the store, stopped with exit code
 // under the restart policy.
-func stopped(f *fakeDocker, policy string, code int) {
-	c := f.add("container", "web", scope)
+func stopped(f *fakeDocker, name, policy string, code int) {
+	c := f.add("container", name, scope)
 	c.HostConfig.RestartPolicy.Name = policy
 	c.State.ExitCode = code
 }
@@ -682,17 +894,16 @@ func stopped(f *fakeDocker, policy string, code int) {
 func TestAContainerStoppedOutsideUp1xIsNotReadyAndConvergedAgain(t *testing.T) {
 	t.Parallel()
 	f := newFake()
-	stopped(f, "always", 137)
+	stopped(f, webContainer, "always", 137)
 	k := &kernelFake{}
 	web := service(nil)
-	web.Status["outputs"] = map[string]any{"host": "web"}
 	if err := k.plugin(f).serviceReconcile(t.Context(), web); err != nil {
 		t.Fatal(err)
 	}
 	if len(k.statuses) != 1 || readyOf(k.statuses[0])["reason"] != "ContainerStopped" || readyOf(k.statuses[0])["status"] != "False" {
 		t.Fatalf("statuses = %v, want Ready False ContainerStopped", k.statuses)
 	}
-	if mapOf(k.statuses[0]["outputs"])["host"] != "web" {
+	if mapOf(k.statuses[0]["outputs"])["host"] != webContainer {
 		t.Errorf("status %v lost the outputs that others read", k.statuses[0])
 	}
 	if _, ok := k.statuses[0]["convergedGeneration"]; ok {
@@ -717,7 +928,7 @@ func TestAContainerThatEndedUnderItsRestartPolicyStaysStopped(t *testing.T) {
 		run    bool
 	}{{"no", 0, false}, {"no", 1, false}, {"on-failure", 0, false}, {"on-failure", 1, true}, {"always", 0, true}} {
 		f := newFake()
-		stopped(f, c.policy, c.code)
+		stopped(f, webContainer, c.policy, c.code)
 		k := &kernelFake{}
 		if err := k.plugin(f).serviceReconcile(t.Context(), service(nil)); err != nil {
 			t.Fatal(err)
@@ -740,7 +951,7 @@ func TestTheControllerLeavesAServiceItShouldNotTouch(t *testing.T) {
 	deleted.Metadata["deletionTimestamp"] = "2026-12-18T00:00:00Z"
 	for name, o := range map[string]sdk.Object{"ConvergeFailed": failed, "new generation": ahead, "deletionRequested": removing, "deletionTimestamp": deleted} {
 		f := newFake()
-		f.add("container", "web", scope).State.Running = true
+		f.add("container", webContainer, scope).State.Running = true
 		k := &kernelFake{}
 		if err := k.plugin(f).serviceReconcile(t.Context(), o); err != nil {
 			t.Fatal(err)
@@ -755,7 +966,7 @@ func TestTheHealthOfAContainerIsItsReadiness(t *testing.T) {
 	t.Parallel()
 	for health, want := range map[string]string{"starting": "Starting", "unhealthy": "Unhealthy", "healthy": "Running", "": "Running"} {
 		f := newFake()
-		c := f.add("container", "web", scope)
+		c := f.add("container", webContainer, scope)
 		c.State.Running = true
 		if health != "" {
 			c.State.Health = &struct {
@@ -786,7 +997,7 @@ func TestAnObservedServiceIsOnlyRead(t *testing.T) {
 	}{"managed before": {was, 1}, "never managed": {never, 1}, "a unit nobody knows": {unit, 0}} {
 		c.o.Metadata["ownership"] = "observed"
 		f := newFake()
-		stopped(f, "always", 137)
+		stopped(f, "web", "always", 137)
 		k := &kernelFake{}
 		if err := k.plugin(f).serviceReconcile(t.Context(), c.o); err != nil {
 			t.Fatal(err)
@@ -909,7 +1120,7 @@ func TestAnObjectThatWaitsForWhatItReadsIsReadyAgainOnlyOnceItIsThere(t *testing
 			o.Kind, reconcile = kind, p.resourceReconcile(strings.ToLower(kind))
 			f.add(strings.ToLower(kind), "web", scope)
 		} else {
-			f.add("container", "web", scope).State.Running = true
+			f.add("container", map[string]string{"managed": webContainer, "observed": "web"}[c[1]], scope).State.Running = true
 		}
 		step := reconciled(t, k, reconcile, &o)
 		if st := step(); readyOf(st)["status"] != "True" {
@@ -938,15 +1149,16 @@ func TestTheOutputsOfAServiceFollowItsContainer(t *testing.T) {
 	t.Parallel()
 	for _, ownership := range []string{"managed", "observed"} {
 		f := newFake()
+		name := map[string]string{"managed": webContainer, "observed": "web"}[ownership]
 		k := &kernelFake{}
 		o := service(nil)
 		o.Metadata["ownership"], o.Spec["backend"] = ownership, backendDocker
 		step := reconciled(t, k, k.plugin(f).serviceReconcile, &o)
 		for _, id := range []string{"first", "second"} {
-			c := f.add("container", "web", scope)
+			c := f.add("container", name, scope)
 			c.ID, c.State.Running = id, true
-			if out := mapOf(step()["outputs"]); out["host"] != "web" || out["container"] != id {
-				t.Errorf("%s: outputs = %v, want host web and container %s", ownership, out, id)
+			if out := mapOf(step()["outputs"]); out["host"] != name || out["container"] != id {
+				t.Errorf("%s: outputs = %v, want host %s and container %s", ownership, out, name, id)
 			}
 			if st := step(); st != nil {
 				t.Errorf("%s: the same container wrote the status again: %v", ownership, st)
@@ -967,11 +1179,12 @@ func TestAContainerMadeByAnotherToolGivesAManagedServiceNoOutputs(t *testing.T) 
 	t.Parallel()
 	for _, ownership := range []string{"managed", "observed"} {
 		f := newFake()
+		name := map[string]string{"managed": webContainer, "observed": "web"}[ownership]
 		k := &kernelFake{}
 		o := service(nil)
 		o.Metadata["ownership"], o.Spec["backend"] = ownership, backendDocker
-		o.Status["outputs"] = map[string]any{"host": "web", "container": "ours"}
-		f.add("container", "web", "").State.Running = true
+		o.Status["outputs"] = map[string]any{"host": name, "container": "ours"}
+		f.add("container", name, "").State.Running = true
 		want := map[string]string{"managed": "ours", "observed": "outside-web"}[ownership]
 		if out := mapOf(reconciled(t, k, k.plugin(f).serviceReconcile, &o)()["outputs"]); out["container"] != want {
 			t.Errorf("%s: outputs = %v, want the container %s", ownership, out, want)

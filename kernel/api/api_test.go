@@ -710,6 +710,46 @@ func TestListPagesGiveEveryObjectOnce(t *testing.T) {
 	}
 }
 
+// A page ends before it outgrows a message, also when no limit is asked for.
+func TestAPageOfAListEndsBeforeItOutgrowsAMessage(t *testing.T) {
+	e := newEnv(t)
+	e.applyWorkspace()
+	c := e.connect("cli")
+	c.saveMachines("m0", "m1", "m2", "m3")
+	// m2 takes more than a page alone.
+	for name, size := range map[string]int{"m0": 3 << 20, "m1": 3 << 20, "m2": 9 << 20, "m3": 1} {
+		if err := e.store.Tx(t.Context(), func(tx *store.Tx) error {
+			m := machine(name)
+			rec, err := tx.Get(t.Context(), m.Key())
+			if err != nil {
+				return err
+			}
+			rec.Object.Status = map[string]any{"text": strings.Repeat("x", size)}
+			_, err = tx.Update(t.Context(), rec, nil)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var got []string
+	p := api.ListParams{APIVersion: machineAPI, Kind: "Machine"}
+	for {
+		var l api.List
+		c.must(api.MethodList, p, &l)
+		var names []string
+		for _, o := range l.Items {
+			names = append(names, o.Metadata.Name)
+		}
+		got = append(got, strings.Join(names, " "))
+		if p.Continue = l.Continue; p.Continue == "" || len(got) > 4 {
+			break
+		}
+	}
+	if want := []string{"m0 m1", "m2", "m3"}; !slices.Equal(got, want) {
+		t.Errorf("pages = %q, want %q", got, want)
+	}
+}
+
 func TestWatchFromAnOldResourceVersionReplaysWhatWasMissed(t *testing.T) {
 	e := newEnv(t)
 	e.applyWorkspace()

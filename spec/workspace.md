@@ -74,7 +74,9 @@ at a folder that is not a store folder, or at the store of another
 workspace.
 
 A store folder that is missing is an error: up1x does not make an empty
-store in its place. The message says to restore the folder, or to remove
+store in its place. The message says to put the folder back, to restore a backup
+with `up1x store restore <file>`, which makes the folder again
+([`store.md`](store.md#backup-and-restore)), or to remove
 `.up1x/workspace-id` to start a new store. A store folder that belongs to
 another user or is open to other users is refused.
 

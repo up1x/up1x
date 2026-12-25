@@ -11,6 +11,13 @@ import (
 // privilegedArgv asks the plugin which argv action gives to sudo.
 func (k *kernel) privilegedArgv(kind, name, action string, spec map[string]any) (argv []string, message string) {
 	k.t.Helper()
+	argv, _, message = k.privilegedArgvIn(kind, name, action, spec)
+	return argv, message
+}
+
+// privilegedArgvIn is privilegedArgv that also returns the folder argv runs in.
+func (k *kernel) privilegedArgvIn(kind, name, action string, spec map[string]any) (argv []string, dir, message string) {
+	k.t.Helper()
 	res, o := k.call("action/privilegedArgv", map[string]any{"action": action, "object": map[string]any{
 		"apiVersion": "exec.up1x.dev/v1alpha1", "kind": kind, "metadata": map[string]any{"name": name}, "spec": spec,
 	}})
@@ -22,7 +29,8 @@ func (k *kernel) privilegedArgv(kind, name, action string, spec map[string]any) 
 		argv = append(argv, a.(string))
 	}
 	message, _ = res["message"].(string)
-	return argv, message
+	dir, _ = res["dir"].(string)
+	return argv, dir, message
 }
 
 func TestPrivilegedArgvNamesTheProgramByItsPath(t *testing.T) {
@@ -77,6 +85,9 @@ func TestPrivilegedArgvSaysWhyItIsNotFixed(t *testing.T) {
 		if strings.Contains(message, "hunter2") || strings.Contains(message, "secret-value") {
 			t.Errorf("%s: the message holds the value of a variable: %q", name, message)
 		}
+	}
+	if _, dir, message := plain.privilegedArgvIn("Command", "c", "run", map[string]any{"argv": []string{"/bin/ls"}, "workdir": "sub"}); dir != "sub" || message != "" {
+		t.Errorf("a workdir: dir %q, message %q", dir, message)
 	}
 	// An env without variables passes none.
 	if got, message := plain.privilegedArgv("Command", "c", "run", map[string]any{"argv": []string{"/bin/ls"}, "env": map[string]any{}}); !slices.Equal(got, []string{"/bin/ls"}) {

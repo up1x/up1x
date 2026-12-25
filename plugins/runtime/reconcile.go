@@ -171,11 +171,21 @@ func (o observed) status(st map[string]any) map[string]any {
 // containerMissing is the reason of a Service without its container.
 const containerMissing = "ContainerMissing"
 
-// containerState reads the container of o. One that another tool made under
-// the name gives a managed Service no outputs: its next converge refuses it.
+// containerState reads the container of o: the one its last apply ran, whose name
+// holds the scope of the Store and so is not known outside a Run, or, when an
+// observed Service has none such, the one of its name. One that another tool made
+// under the name gives a managed Service no outputs: its next converge refuses it.
 func (p *plugin) containerState(ctx context.Context, o *sdk.Object) (observed, error) {
-	name := o.Name()
-	c, err := find(ctx, p.docker, "container", name)
+	name, _ := mapOf(o.Status["outputs"])["host"].(string)
+	var c *resource
+	var err error
+	if name != "" {
+		c, err = find(ctx, p.docker, "container", name)
+	}
+	if err == nil && c == nil && isObserved(o) {
+		name = o.Name()
+		c, err = find(ctx, p.docker, "container", name)
+	}
 	if err != nil {
 		return observed{}, err
 	}

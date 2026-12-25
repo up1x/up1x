@@ -59,10 +59,10 @@ type Call struct {
 	unknown bool
 }
 
-// staticCalls returns the static calls of r, as Input takes them.
-func (r Rendered) staticCalls() []StaticCall {
+// staticCalls returns the static calls of calls, as Input takes them.
+func staticCalls(calls []Call) []StaticCall {
 	var out []StaticCall
-	for _, c := range r.Calls {
+	for _, c := range calls {
 		out = append(out, c.StaticCall)
 	}
 	return out

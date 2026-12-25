@@ -332,7 +332,12 @@ The objects that refer to the target then render again with its final
 outputs, and get their converge, caused by the Run, with the surface
 `controller`. One that does not render with them becomes `RenderFailed`
 ([`rendered.md`](rendered.md#refs)) and gets none; the outcome is written and
-the others converge all the same.
+the others converge all the same. The same holds once any other Run of the
+target has ended, however it did, when `object/status` changed
+`status.outputs` of the target during it. When an orchestrator made that Run,
+itself or through others, they render once every orchestrator above it has ended
+too, however it did, with the outputs as they are then: rendered between two steps,
+they would make the orchestrator Stale before the next one.
 
 ### Delete
 
@@ -470,7 +475,8 @@ their traits are the heaviest of those of the children (see
   rises, with the principal that last set the spec of the child and
   `causedBy.object` naming the child. So does a converge of the child in a
   Run that its parent did not make, such as a repair its controller asks
-  for or a call of a slot that it fills, with the origin principal of that
+  for or a call of a slot that it fills, and any other such Run that changed
+  its outputs, with the origin principal of that
   Run and `causedBy.run` naming it. In a Composition inside another, the
   inner one renders first and the outermost one converges.
 - A parent whose kind has no delete is forgotten with the records of its

@@ -114,34 +114,77 @@ func Find(dir string) (*Location, error) {
 	if !ok {
 		return create(meta, ws)
 	}
-	if !ids.Valid(id) {
-		return nil, fmt.Errorf("%s: %q is not a version 7 UUID", metaPath(ws, IDFile), id)
-	}
-	storeDir, ok, err := readLine(meta, StorePathFile)
+	l, written, err := pointed(meta, ws, id)
 	if err != nil {
 		return nil, err
 	}
-	if !ok {
-		// The id is there but the path is not, so the store is where the
-		// environment of this command says, and the path is written now.
-		if storeDir, err = defaultDir(id); err != nil {
-			return nil, err
-		}
-		if err := atomicfile.Write(meta, StorePathFile, []byte(storeDir+"\n"), 0o600); err != nil {
+	if !written {
+		if err := atomicfile.Write(meta, StorePathFile, []byte(l.Dir+"\n"), 0o600); err != nil {
 			return nil, fmt.Errorf("write %s: %w", metaPath(ws, StorePathFile), err)
 		}
 	}
-	if err := checkStorePath(storeDir, id); err != nil {
-		return nil, fmt.Errorf("%s: %w", metaPath(ws, StorePathFile), err)
-	}
-	if err := checkPrivate(storeDir, "store folder"); err != nil {
+	if err := checkPrivate(l.Dir, "store folder"); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
-			return nil, fmt.Errorf("the store folder %s of this workspace is missing; "+
-				"restore it, or remove %s to start a new, empty store", storeDir, metaPath(ws, IDFile))
+			return nil, fmt.Errorf("the store folder %s of this workspace is missing; put it back, restore a backup with "+
+				"up1x store restore <file>, or remove %s to start a new, empty store", l.Dir, metaPath(ws, IDFile))
 		}
 		return nil, err
 	}
-	return &Location{Workspace: ws, ID: id, Dir: storeDir}, nil
+	return l, nil
+}
+
+// pointed returns the location that the pointers in meta name for the workspace
+// at ws, whose id is id, and whether store-path is written: without it the store
+// is where the environment of this command says.
+func pointed(meta *os.Root, ws, id string) (*Location, bool, error) {
+	if !ids.Valid(id) {
+		return nil, false, fmt.Errorf("%s: %q is not a version 7 UUID", metaPath(ws, IDFile), id)
+	}
+	storeDir, written, err := readLine(meta, StorePathFile)
+	if err == nil && !written {
+		storeDir, err = defaultDir(id)
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	if err := checkStorePath(storeDir, id); err != nil {
+		return nil, false, fmt.Errorf("%s: %w", metaPath(ws, StorePathFile), err)
+	}
+	return &Location{Workspace: ws, ID: id, Dir: storeDir}, written, nil
+}
+
+// Missing returns the location of the store of the workspace whose root is dir
+// when its store folder is missing, though the workspace has an id, and false
+// otherwise. It writes nothing.
+func Missing(dir string) (*Location, bool, error) {
+	ws, err := realPath(dir)
+	if err != nil {
+		return nil, false, err
+	}
+	meta, err := os.OpenRoot(filepath.Join(ws, MetaFolder))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	defer func() { _ = meta.Close() }()
+	if err := checkPrivate(filepath.Join(ws, MetaFolder), "folder"); err != nil {
+		return nil, false, err
+	}
+	id, ok, err := readLine(meta, IDFile)
+	if err != nil || !ok {
+		return nil, false, err
+	}
+	l, _, err := pointed(meta, ws, id)
+	if err != nil {
+		return nil, false, err
+	}
+	_, err = os.Lstat(l.Dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return l, true, nil
+	}
+	return nil, false, err
 }
 
 // create gives the workspace at ws a new id and a new store folder.

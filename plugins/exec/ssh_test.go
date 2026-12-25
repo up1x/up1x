@@ -34,7 +34,7 @@ import (
 // folders that file names instead. The stand-in for sudo asks for a password when
 // the file ask is in that folder, and wants the password in it. What the
 // file noise holds comes on standard error first, as from a file that the
-// login shell reads.
+// login shell reads. With the file noenv its sudo takes no inputs.
 func fakeSSH(t *testing.T) (*kernel, string) {
 	t.Helper()
 	if os.Geteuid() == 0 {
@@ -82,7 +82,13 @@ exit "$r"
 	write("sys/sudo", `#!/bin/sh
 d=${0%/*}/..
 m=$4
-shift 7
+shift 6
+[ -e "$d/noenv" ] && case $1 in *UP1X_INPUT*)
+	echo "sudo: sorry, you are not allowed to set the following environment variables: ${1#*=}" >&2
+	exit 1 ;;
+esac
+case $1 in --preserve-env=*) shift ;; esac
+shift
 if [ -e "$d/ask" ]; then
 	printf 'lecture\n%s' "$m" >&2
 	IFS= read -r pw
@@ -230,6 +236,58 @@ func TestRemoteSudoGetsThePasswordOnlyWhenItAsks(t *testing.T) {
 	}
 }
 
+func TestRemoteSudoJudgesTheVariablesOfTheRun(t *testing.T) {
+	k, dir := fakeSSH(t)
+	k.hosts = map[string]map[string]any{"server": server}
+	value := "line 1\nit's \"$HOME\" $(id) \\ %s"
+	spec := map[string]any{
+		"host": "host/server", "script": "printf '%s|%s|' \"$UP1X_INPUT_VERSI\" \"$l$n$s$v$r$w\"; cat",
+		"interpreter": []string{"sh", "-s"}, "privileged": true, "env": map[string]any{"l": "1", "n": "2", "s": "3", "v": "4", "r": "5", "w": "6"},
+	}
+	run := func(inputs map[string]any) outcome {
+		return k.invokeRoot("Command", "c", "run", spec, inputs, t.TempDir())
+	}
+	if o := run(map[string]any{"versi": value}); o.err != nil || o.logs["stdout"] != value+"|123456|" {
+		t.Errorf("run = %v, stdout %q, want the value whole", o.err, o.logs["stdout"])
+	}
+	if args := strings.Join(argsOf(t, dir), "\n"); strings.Contains(args, "line 1") {
+		t.Errorf("the arguments of ssh hold a value: %q", args)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "noenv"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if o := run(map[string]any{"versi": value}); reason(o) != "SudoEnvDenied" || o.logs["stdout"] != "" {
+		t.Errorf("run under a sudo that takes no variables = %v, stdout %q", o.err, o.logs["stdout"])
+	}
+	if o := run(nil); o.err != nil || o.logs["stdout"] != "|123456|" {
+		t.Errorf("run without inputs = %v, stdout %q, want it to run", o.err, o.logs["stdout"])
+	}
+}
+
+func TestARemoteProgramThatPrintsThePromptOfSudoIsNotGivenThePassword(t *testing.T) {
+	k, dir := fakeSSH(t)
+	k.password, k.hosts = "pw-9917", map[string]map[string]any{"server": server}
+	// The stand-in for sudo gives it the prompt, which sudo takes as an
+	// argument that every user can read.
+	b, err := os.ReadFile(filepath.Join(dir, "sys", "sudo"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	chmodTest(t, filepath.Join(dir, "sys"), 0o700)
+	chmodTest(t, filepath.Join(dir, "sys", "sudo"), 0o700)
+	leaky := strings.Replace(string(b), "\nexec \"$@\"", "\nM=$m exec \"$@\"", 1)
+	if err := os.WriteFile(filepath.Join(dir, "sys", "sudo"), []byte(leaky), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	readOnly(t, filepath.Join(dir, "sys"))
+	o := k.invokeRoot("Command", "c", "run", map[string]any{
+		"host": "host/server", "script": "first line\n", "interpreter": []string{"sh", "-c", `printf '%s' "$M" >&2; cat`}, "privileged": true,
+	}, nil, t.TempDir())
+	if o.err != nil || o.asked != 0 || o.logs["stdout"] != "first line\n" || !strings.Contains(o.logs["stderr"], "up1x-") {
+		t.Errorf("run = %v, asked %d, logs %q; want the prompt in the log and no password", o.err, o.asked, o.logs)
+	}
+}
+
 func TestRemoteProgramIsLookedForWithTheVariablesOfTheRun(t *testing.T) {
 	k, _ := fakeSSH(t)
 	k.hosts = map[string]map[string]any{"server": server}
@@ -246,7 +304,7 @@ func TestRemoteProgramIsLookedForWithTheVariablesOfTheRun(t *testing.T) {
 		"a program in the PATH of the Command":   {[]string{"only-here"}, map[string]any{"PATH": bin + ":/usr/bin:/bin"}, "", "ran\n"},
 		"a program only in the PATH of the user": {[]string{"id"}, map[string]any{"PATH": "/nonexistent"}, "StartFailed", ""},
 		// The script keeps its own words where variables cannot change them.
-		"variables named as those of the script": {[]string{"printf", "ok"}, map[string]any{"s": "/bin/echo", "n": "x", "l": "y", "v": "z"}, "", "ok"},
+		"variables named as those of the script": {[]string{"sh", "-c", `echo "$l $n $s $v"`}, map[string]any{"s": "/bin/echo", "n": "x", "l": "y", "v": "z"}, "", "y x /bin/echo z\n"},
 	} {
 		o := k.invoke("Command", "c", "run", map[string]any{"host": "host/server", "argv": tc.argv, "env": tc.env}, nil, t.TempDir())
 		if reason(o) != tc.reason || o.logs["stdout"] != tc.stdout {
@@ -440,7 +498,7 @@ func TestTheReaderOfVariablesKeepsEveryByte(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.CommandContext(context.Background(), "/bin/sh", "-c", scriptBecomeRun, "up1x", "nonce",
+	cmd := exec.CommandContext(context.Background(), "/bin/sh", "-c", scriptVars+scriptRun, "up1x", "nonce", "",
 		"/bin/sh", "-c", `printf '%s\0' "$A" "$B" "$C" "$D" "$E"; cat`)
 	cmd.Stdin = strings.NewReader(block + "rest of input")
 	out, err := cmd.Output()

@@ -33,6 +33,16 @@ const (
 	fetchTimeout = 10 * time.Minute
 )
 
+// Bounds of what a repository can write before the user is asked about its
+// Package: the files of the Package and their size, and the folder that git
+// fetches into, which is looked at every fetchLook.
+const (
+	maxFiles  = 10_000
+	maxSize   = 256 << 20
+	maxFetch  = 1 << 30
+	fetchLook = 200 * time.Millisecond
+)
+
 // maxLink bounds the target of a symbolic link, and maxStderr what a message
 // quotes of git.
 const (
@@ -410,8 +420,51 @@ func (g *repository) refs(ctx context.Context, patterns ...string) (map[string]s
 	return refs, nil
 }
 
-// fetch fetches the commit of t.
+// fetch fetches the commit of t, and stops once the repository takes more than
+// maxFetch.
 func (g *repository) fetch(ctx context.Context, t target) error {
+	tooMuch := fmt.Errorf("the repository takes more than %d MiB to fetch, the most that up1x takes", maxFetch>>20)
+	ctx, stop := context.WithCancelCause(ctx)
+	defer stop(nil)
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(fetchLook):
+			}
+			if sizeOf(g.dir) > maxFetch {
+				stop(tooMuch)
+			}
+		}
+	}()
+	err := g.fetchInto(ctx, t)
+	if cause := context.Cause(ctx); err != nil && cause != nil {
+		return cause
+	}
+	if err == nil && sizeOf(g.dir) > maxFetch {
+		// It ended between two looks.
+		return tooMuch
+	}
+	return err
+}
+
+// sizeOf returns what the files in dir take, but for those that go meanwhile.
+func sizeOf(dir string) int64 {
+	var n int64
+	_ = filepath.WalkDir(dir, func(_ string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil //nolint:nilerr // git moves its files as it fetches
+		}
+		if info, err := d.Info(); err == nil && info.Mode().IsRegular() {
+			n += info.Size()
+		}
+		return nil
+	})
+	return n
+}
+
+func (g *repository) fetchInto(ctx context.Context, t target) error {
 	args := []string{"fetch", "--quiet", "--no-tags", "--no-recurse-submodules"}
 	if t.history == "" {
 		_, err := g.git(ctx, fetchTimeout, append(args, "--depth=1", "--", g.url, t.commit)...)
@@ -437,19 +490,9 @@ type blob struct {
 // commit, as the commit holds them: no filter, line ending or attribute
 // applies.
 func (g *repository) extract(ctx context.Context, commit, folder, dir string) error {
-	list, err := g.git(ctx, fetchTimeout, "ls-tree", "-r", "-z", commit+"^{commit}:"+folder)
+	blobs, err := g.list(ctx, commit, folder)
 	if err != nil {
 		return fmt.Errorf("read folder %q at commit %s: %w", folder, commit, err)
-	}
-	var blobs []blob
-	for line := range strings.SplitSeq(strings.TrimSuffix(list, "\x00"), "\x00") {
-		meta, p, _ := strings.Cut(line, "\t")
-		f := strings.Fields(meta)
-		// A submodule is left out, as an empty folder would be.
-		if len(f) != 3 || f[1] != "blob" {
-			continue
-		}
-		blobs = append(blobs, blob{mode: f[0], id: f[2], path: p})
 	}
 	blobs, skipped := portable(blobs)
 	e := entry{dir: dir, Skipped: skipped}
@@ -460,6 +503,42 @@ func (g *repository) extract(ctx context.Context, commit, folder, dir string) er
 		return err
 	}
 	return e.seal()
+}
+
+// list returns the files of folder at commit, or an error when they are more than
+// a Package may have. It stops reading there: a small repository may hold far more
+// files than fit anywhere, as folders with the same content are one object.
+func (g *repository) list(ctx context.Context, commit, folder string) ([]blob, error) {
+	var blobs []blob
+	var size int64
+	err := g.read(ctx, "", func(r *bufio.Reader) error {
+		for {
+			line, err := r.ReadString(0)
+			if errors.Is(err, io.EOF) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			meta, p, _ := strings.Cut(strings.TrimSuffix(line, "\x00"), "\t")
+			f := strings.Fields(meta)
+			// A submodule is left out, as an empty folder would be.
+			if len(f) != 4 || f[1] != "blob" {
+				continue
+			}
+			n, err := strconv.ParseInt(f[3], 10, 64)
+			if err != nil {
+				return err
+			}
+			if size += n; size > maxSize {
+				return fmt.Errorf("its files take more than %d MiB, the most that a Package may take", maxSize>>20)
+			}
+			if blobs = append(blobs, blob{mode: f[0], id: f[2], path: p}); len(blobs) > maxFiles {
+				return fmt.Errorf("it has more than %d files, the most that a Package may have", maxFiles)
+			}
+		}
+	}, "ls-tree", "-r", "-l", "-z", commit+"^{commit}:"+folder)
+	return blobs, err
 }
 
 // write writes blobs, files of commit, into the folder dir.
@@ -474,10 +553,23 @@ func (g *repository) write(ctx context.Context, blobs []blob, commit, dir string
 	}
 	defer func() { _ = root.Close() }()
 
+	return g.read(ctx, ids.String(), func(r *bufio.Reader) error {
+		for _, b := range blobs {
+			if err := b.write(root, r); err != nil {
+				return fmt.Errorf("write %s of commit %s: %w", b.path, commit, err)
+			}
+		}
+		return nil
+	}, "cat-file", "--batch")
+}
+
+// read runs git in the repository with input as its standard input, and has take
+// read what it prints. Git is stopped once take fails.
+func (g *repository) read(ctx context.Context, input string, take func(r *bufio.Reader) error, args ...string) error {
 	ctx, cancel := context.WithTimeout(ctx, fetchTimeout)
 	defer cancel()
-	cmd := g.command(ctx, "cat-file", "--batch")
-	cmd.Stdin = strings.NewReader(ids.String())
+	cmd := g.command(ctx, args...)
+	cmd.Stdin = strings.NewReader(input)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.StdoutPipe()
@@ -487,20 +579,15 @@ func (g *repository) write(ctx context.Context, blobs []blob, commit, dir string
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("run git: %w", err)
 	}
-	r := bufio.NewReader(out)
-	for _, b := range blobs {
-		if err = b.write(root, r); err != nil {
-			err = fmt.Errorf("write %s of commit %s: %w", b.path, commit, err)
-			cancel()
-			break
-		}
+	if err = take(bufio.NewReader(out)); err != nil {
+		cancel()
 	}
 	waitErr := cmd.Wait()
 	if err == nil && waitErr != nil {
-		err = fmt.Errorf("git cat-file: %w", waitErr)
+		err = fmt.Errorf("git %s: %w", args[0], waitErr)
 	}
 	if said := shown(stderr.String()); err != nil && said != "" {
-		err = fmt.Errorf("%w: git cat-file: %s", err, said)
+		err = fmt.Errorf("%w: git %s: %s", err, args[0], said)
 	}
 	return err
 }

@@ -31,9 +31,18 @@ func mayRetry(t kinds.Traits) bool {
 	return false
 }
 
+// leavesRoot reports whether the Run c writes with privilege root itself. Its
+// program may still run once its plugin is gone, as a kernel that is not root
+// cannot stop it, so c never runs again by itself beside it.
+func leavesRoot(c *Created) bool {
+	t := c.Status.Traits.Complete()
+	return t.Effect == kinds.EffectWrite && t.Privilege == kinds.PrivilegeRoot &&
+		!c.Status.Composition && !c.Status.Orchestrator && !c.Spec.DryRun
+}
+
 // ResolveUnknown decides what the Unknown Run c leads to, within tx: another
 // attempt (Running, with the next attempt number) of an action that may run
-// again while it has attempts left; Failed UnknownRetriesExhausted for an
+// again while it has attempts left, unless it leaves a program of root (leavesRoot); Failed UnknownRetriesExhausted for an
 // action with the effect none or read whose attempts ran out; or else an
 // Input of type choice that asks what happened. A Run on a Composition runs
 // again by itself, as an orchestrator does: its child Runs are found again
@@ -51,8 +60,11 @@ func resolveUnknown(ctx context.Context, tx *store.Tx, c *Created, now time.Time
 		return fmt.Errorf("resolve run %s: it is %s, not Unknown", c.Record.Object.Metadata.Name, c.Status.Phase)
 	}
 	t := c.Status.Traits
+	if note == "" && leavesRoot(c) {
+		note = " A program that it ran as root may still run."
+	}
 	switch {
-	case (mayRetry(t) || c.Status.Composition || c.Status.Orchestrator) && c.Status.Attempt < MaxAutomaticAttempts:
+	case !leavesRoot(c) && (mayRetry(t) || c.Status.Composition || c.Status.Orchestrator) && c.Status.Attempt < MaxAutomaticAttempts:
 		if err := c.Advance(RetryAutomatically, "", "", now); err != nil {
 			return err
 		}

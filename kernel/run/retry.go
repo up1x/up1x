@@ -101,7 +101,7 @@ func (r *Request) checkRedrive(ctx context.Context, tx *store.Tx, env Env, old C
 	latest := old
 	for _, c := range runs {
 		n := c.Record.Object.Metadata.Name
-		if family[n] && n != name && (!c.Status.Phase.Final() || c.Unsettled()) {
+		if family[n] && n != name && (!c.Status.Phase.Final() || c.Unsettled() || c.changedOutputs()) {
 			return errorf(CodeConflict, ReasonChildNotSettled,
 				"Run %s, of the steps and the retries of Run %s, is %s and not settled; retry once it ended", n, name, c.Status.Phase)
 		}

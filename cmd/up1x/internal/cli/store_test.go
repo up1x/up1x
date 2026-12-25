@@ -4,9 +4,12 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -393,5 +396,147 @@ func TestABackupWithTheKeyToAFileThatExistsMakesNoKey(t *testing.T) {
 	}
 	if _, err := os.Lstat(filepath.Join(loc.Dir, secret.KeyFile)); err == nil {
 		t.Error("a refused backup made a key for the store")
+	}
+}
+
+func TestARestoreIsRefusedWhileTheKernelOfTheFolderThatIsGoneStillRuns(t *testing.T) {
+	t.Parallel()
+	w := applied(t)
+	backup := filepath.Join(t.TempDir(), "store.backup")
+	w.must("store", "backup", backup)
+	loc, err := w.location()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(loc.Dir); err != nil {
+		t.Fatal(err)
+	}
+	r := w.up1x(opts{}, "store", "restore", backup, "--fork")
+	var pid int
+	_, after, _ := strings.Cut(r.stderr, "stop it with kill ")
+	if _, err := fmt.Sscanf(after, "%d", &pid); err != nil || pid <= 1 || r.code != cli.ExitUsage {
+		t.Fatalf("restore while the kernel runs = %d %q, want 2 and how to stop it", r.code, r.stderr)
+	}
+	if _, err := os.Stat(loc.Dir); err == nil {
+		t.Error("the refused restore made the store folder")
+	}
+	if err := syscall.Kill(pid, syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(time.Minute); syscall.Kill(pid, 0) == nil && time.Now().Before(deadline); {
+		time.Sleep(20 * time.Millisecond)
+	}
+	w.must("store", "restore", backup, "--fork")
+	w.must("apply")
+}
+
+func TestARestoreWhoseStoreIsInPlaceSaysSoWhenItCannotWriteThePointers(t *testing.T) {
+	t.Parallel()
+	if os.Getuid() == 0 {
+		t.Skip("root writes everywhere")
+	}
+	for name, withPath := range map[string]bool{"both pointers are right": true, "store-path is missing": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := applied(t)
+			backup := filepath.Join(t.TempDir(), "store.backup")
+			w.must("store", "backup", backup)
+			w.stopKernel()
+			loc, err := w.location()
+			if err != nil {
+				t.Fatal(err)
+			}
+			meta := filepath.Join(w.dir, storeloc.MetaFolder)
+			if !withPath {
+				err = os.Remove(filepath.Join(meta, storeloc.StorePathFile))
+			}
+			if err = errors.Join(err, os.RemoveAll(loc.Dir), os.Chmod(meta, 0o500)); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(meta, 0o700) })
+			r := w.up1x(opts{}, "store", "restore", backup, "--fork")
+			if (r.code == 0) != withPath {
+				t.Errorf("restore = %d %q, want success only when no pointer is to be written", r.code, r.stderr)
+			}
+			if !withPath && (!strings.Contains(r.stderr, " is restored in "+loc.Dir) || !strings.Contains(r.stderr, storeloc.StorePathFile)) {
+				t.Errorf("restore says %q, want that the store is there and what to do", r.stderr)
+			}
+			if err := os.Chmod(meta, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			w.must("apply")
+		})
+	}
+}
+
+func TestARestoreMakesAStoreFolderThatIsMissing(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct{ fork, withoutPath bool }{
+		"as it was":          {},
+		"without store-path": {withoutPath: true},
+		"as a fork":          {fork: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := applied(t)
+			origin, _ := w.openStoreAfterStop()
+			backup := filepath.Join(t.TempDir(), "store.backup")
+			const pass = "correct horse"
+			if r := w.up1x(opts{stdin: pass}, "store", "backup", backup, "--with-key"); r.code != 0 {
+				t.Fatalf("store backup --with-key = %d %q", r.code, r.stderr)
+			}
+			w.stopKernel()
+			loc, err := w.location()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.RemoveAll(loc.Dir); err != nil {
+				t.Fatal(err)
+			}
+			meta := filepath.Join(w.dir, storeloc.MetaFolder)
+			if tc.withoutPath {
+				if err := os.Remove(filepath.Join(meta, storeloc.StorePathFile)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			pointers := func() string {
+				id, _ := os.ReadFile(filepath.Join(meta, storeloc.IDFile))
+				p, _ := os.ReadFile(filepath.Join(meta, storeloc.StorePathFile))
+				return string(id) + string(p)
+			}
+			before := pointers()
+
+			// The confirmation comes from the terminal of the test, and the
+			// passphrase from its hidden prompt.
+			restore := func(pass string) result {
+				args := []string{"store", "restore", backup}
+				if tc.fork {
+					args = append(args, "--fork")
+				}
+				return w.up1x(opts{terminal: true, stdin: "y\n", hidden: &pass}, args...)
+			}
+			if r := restore("wrong"); r.code == 0 || !strings.Contains(r.stderr, "passphrase") {
+				t.Fatalf("restore with a wrong passphrase = %d %q", r.code, r.stderr)
+			}
+			if after := pointers(); after != before {
+				t.Errorf("a failed restore changed the pointers from %q to %q", before, after)
+			}
+			if left, _ := os.ReadDir(filepath.Dir(loc.Dir)); len(left) != 0 {
+				t.Errorf("a failed restore left %v", left)
+			}
+			if !tc.withoutPath {
+				if r := w.up1x(opts{}, "get", "secrets"); r.code == 0 || !strings.Contains(r.stderr, "up1x store restore <file>") {
+					t.Errorf("a command without the store folder = %d %q, want it to name the restore", r.code, r.stderr)
+				}
+			}
+
+			if r := restore(pass); r.code != 0 {
+				t.Fatalf("restore = %d %q", r.code, r.stderr)
+			}
+			w.must("apply")
+			if id, now := w.openStoreAfterStop(); (id == origin) == tc.fork || now.Dir != loc.Dir || now.ID != loc.ID {
+				t.Errorf("store %s at %+v, want that of the backup, %s (fork %t), at %+v", id, now, origin, tc.fork, loc)
+			}
+		})
 	}
 }

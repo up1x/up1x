@@ -46,8 +46,11 @@ func Locate(dir, id string) (*Location, error) {
 }
 
 // Link writes the pointers of the workspace at l to its store, replacing
-// those it had.
+// those it had, unless they name it already.
 func (l *Location) Link() error {
+	if cur, ok, err := Current(l.Workspace); err == nil && ok && cur.ID == l.ID && cur.Dir == filepath.Clean(l.Dir) {
+		return nil
+	}
 	meta, err := openMeta(l.Workspace)
 	if err != nil {
 		return err

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -74,6 +75,38 @@ func rootActions(t *testing.T, answers map[string]any) *ws {
 	w.must("trust")
 	w.must("apply")
 	return w
+}
+
+func TestDoctorSuggestsNoRuleForWhatReadsFilesOfTheUser(t *testing.T) {
+	t.Parallel()
+	if os.Getuid() == 0 {
+		t.Skip("root needs no rules")
+	}
+	argv := func(dir string, args ...string) map[string]any { return map[string]any{"argv": args, "dir": dir} }
+	w := rootActions(t, map[string]any{
+		"install": argv("", "/usr/bin/make", "install"),
+		"deploy":  argv("", "/bin/sh", "deploy.sh"),
+		"copy":    argv("conf", "/bin/cp", "./app.conf", "/etc/app.conf"),
+		"mine":    argv("", "/bin/cp", filepath.Join(t.TempDir(), "later", "app.conf"), "/etc/app.conf"),
+		"update":  argv("", "/bin/ls", "update"),
+	})
+	w.write("deploy.sh", "id\n", 0o600)
+	w.write("conf/app.conf", "", 0o600)
+	r := w.must("doctor", "--sudoers")
+	var rules []string
+	for line := range strings.Lines(r.stdout) {
+		if _, rule, ok := strings.Cut(line, " NOPASSWD: "); ok && !strings.HasPrefix(line, "# ") {
+			rules = append(rules, strings.TrimSpace(rule))
+		}
+	}
+	if want := []string{"/bin/ls update"}; !slices.Equal(rules, want) {
+		t.Errorf("rules = %q, want %q alone:\n%s", rules, want, r.stdout)
+	}
+	for _, want := range []string{"make reads what it does from the folder", `its argument "deploy.sh" is relative`, `its argument "./app.conf" is relative`, `app.conf": the user can change`} {
+		if !strings.Contains(r.stdout, want) {
+			t.Errorf("no reason %q:\n%s", want, r.stdout)
+		}
+	}
 }
 
 func TestDoctorSuggestsRulesOfSudoers(t *testing.T) {

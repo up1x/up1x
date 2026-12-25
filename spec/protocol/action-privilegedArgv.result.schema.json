@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "action/privilegedArgv result",
-  "description": "The program and arguments that the action gives to sudo, or why they are not the same for every Run. Exactly one of the two.",
+  "description": "The program and arguments that the action gives to sudo, or why they are not the same for every Run. Exactly one of argv and message.",
   "type": "object",
   "properties": {
     "argv": {
@@ -11,6 +11,10 @@
       "items": {
         "type": "string"
       }
+    },
+    "dir": {
+      "type": "string",
+      "description": "The folder that argv runs in, relative to the workspace unless it is absolute; the workspace when left out. The kernel looks there for what the arguments name."
     },
     "message": {
       "type": "string",

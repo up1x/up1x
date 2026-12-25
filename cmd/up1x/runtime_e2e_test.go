@@ -68,14 +68,27 @@ func before(t *testing.T, a, b map[string]any) bool {
 	return !end.After(start)
 }
 
+// host returns the name of the container of the Service name, as its outputs say.
+func (w *world) host(name string) string {
+	w.t.Helper()
+	st, _ := w.object("service/" + name)["status"].(map[string]any)
+	out, _ := st["outputs"].(map[string]any)
+	host, _ := out["host"].(string)
+	if !strings.HasPrefix(host, name+"-") {
+		w.t.Fatalf("outputs of service/%s = %v, want the host %s-<scope8>", name, out, name)
+	}
+	return host
+}
+
 func TestAServiceInDockerWithANetworkAndAVolume(t *testing.T) {
 	t.Parallel()
 	needDocker(t)
 	sfx := fmt.Sprintf("%d", time.Now().UnixNano()%1_000_000_000)
 	net, data, old, web := "net-"+sfx, "data-"+sfx, "old-"+sfx, "web-"+sfx
 	oldName := "up1x_e2e_old_" + sfx
+	var container string
 	t.Cleanup(func() {
-		docker(t, "container", "rm", "--force", web)
+		docker(t, "container", "rm", "--force", container)
 		docker(t, "network", "rm", net)
 		docker(t, "volume", "rm", data, oldName)
 	})
@@ -91,6 +104,8 @@ func TestAServiceInDockerWithANetworkAndAVolume(t *testing.T) {
 	w.must("trust")
 	w.must("apply")
 
+	container = w.host(web)
+
 	// The Network and the Volume converge before the Service.
 	svc := w.runsOf(web, "apply")
 	for _, name := range []string{net, data} {
@@ -98,27 +113,27 @@ func TestAServiceInDockerWithANetworkAndAVolume(t *testing.T) {
 			t.Errorf("converge of %s = %v, want it to end before that of the Service %v", name, rs, svc)
 		}
 	}
-	if out, ok := docker(t, "container", "inspect", "--format={{json .Mounts}}", web); !ok || !strings.Contains(out, `"Name":"`+oldName+`"`) {
+	if out, ok := docker(t, "container", "inspect", "--format={{json .Mounts}}", container); !ok || !strings.Contains(out, `"Name":"`+oldName+`"`) {
 		t.Errorf("mounts of %s = %s, want the observed volume %s among them", web, out, oldName)
 	}
 	if rs := w.runsOf(old, "apply"); len(rs) != 0 {
 		t.Errorf("Runs of apply of the observed volume = %v, want none", rs)
 	}
-	if out, ok := docker(t, "container", "inspect", "--format={{.State.Running}} {{index .Config.Labels \"dev.up1x.scope\"}}", web); !ok || !strings.HasPrefix(out, "true ") || len(strings.TrimSpace(out)) < 10 {
-		t.Fatalf("container %s = %q, want it running with the mark of the store", web, out)
+	if out, ok := docker(t, "container", "inspect", "--format={{.State.Running}} {{index .Config.Labels \"dev.up1x.scope\"}}", container); !ok || !strings.HasPrefix(out, "true ") || len(strings.TrimSpace(out)) < 10 {
+		t.Fatalf("container %s = %q, want it running with the mark of the store", container, out)
 	}
 
 	// A container with restart always stopped outside up1x is seen by the
 	// controller, here when the kernel starts again and an apply without a
 	// change loads the workspace: its reconcile writes Ready False and asks
 	// for a Run that runs the container again.
-	if out, ok := docker(t, "container", "stop", "--time=0", web); !ok {
+	if out, ok := docker(t, "container", "stop", "--time=0", container); !ok {
 		t.Fatalf("docker stop: %s", out)
 	}
 	w.stopKernel()
 	w.must("apply")
 	if !eventually(func() bool {
-		out, _ := docker(t, "container", "inspect", "--format={{.State.Running}}", web)
+		out, _ := docker(t, "container", "inspect", "--format={{.State.Running}}", container)
 		return strings.TrimSpace(out) == "true"
 	}) {
 		t.Fatalf("the stopped container was not run again: %v", w.object("service/"+web))
@@ -147,8 +162,8 @@ func TestAServiceInDockerWithANetworkAndAVolume(t *testing.T) {
 	if len(rmSvc) != 1 || len(rmNet) != 1 || !before(t, rmSvc[0], rmNet[0]) {
 		t.Errorf("removes %v %v, want the Service removed before the Network", rmSvc, rmNet)
 	}
-	if out, ok := docker(t, "container", "inspect", web); ok {
-		t.Errorf("container %s is still there: %s", web, out)
+	if out, ok := docker(t, "container", "inspect", container); ok {
+		t.Errorf("container %s is still there: %s", container, out)
 	}
 	if out, _ := docker(t, "volume", "ls", "--format={{.Name}}"); !strings.Contains(out, data+"\n") {
 		t.Errorf("docker volume ls = %q, want %s still there", out, data)
@@ -180,8 +195,9 @@ func TestAServiceOfACompositionReachesItsSiblingByTheHostOfItsOutputs(t *testing
 	needDocker(t)
 	name := fmt.Sprintf("site-%d", time.Now().UnixNano()%1_000_000_000)
 	db, web, net, data := name+"-db", name+"-web", name+"-net", name+"-data"
+	var webHost, dbHost string
 	t.Cleanup(func() {
-		docker(t, "container", "rm", "--force", web, db)
+		docker(t, "container", "rm", "--force", webHost, dbHost)
 		docker(t, "network", "rm", net)
 		docker(t, "volume", "rm", data)
 	})
@@ -219,9 +235,10 @@ spec:
 	w.must("trust")
 	w.must("apply")
 
-	out, ok := docker(t, "container", "exec", web, "sh", "-c", `echo "$DB $NET $DATA" && nslookup "$DB."`)
-	if !ok || !strings.HasPrefix(out, db+" "+net+" "+data+"\n") {
-		t.Fatalf("the program of %s sees %q, want the names of its siblings and %s found on the network", web, out, db)
+	webHost, dbHost = w.host(web), w.host(db)
+	out, ok := docker(t, "container", "exec", webHost, "sh", "-c", `echo "$DB $NET $DATA" && nslookup "$DB." && nslookup "$0."`, db)
+	if !ok || !strings.HasPrefix(out, dbHost+" "+net+" "+data+"\n") {
+		t.Fatalf("the program of %s sees %q, want the names of its siblings, and %s and %s found on the network", web, out, dbHost, db)
 	}
 	outputs := func(ref string) map[string]any {
 		st, _ := w.object(ref)["status"].(map[string]any)
@@ -229,7 +246,7 @@ spec:
 		return o
 	}
 	first := outputs("service/" + db)
-	if id, _ := docker(t, "container", "inspect", "--format={{.Id}}", db); first["host"] != db || first["container"] != strings.TrimSpace(id) {
+	if id, _ := docker(t, "container", "inspect", "--format={{.Id}}", dbHost); first["host"] != dbHost || first["container"] != strings.TrimSpace(id) {
 		t.Errorf("outputs of %s = %v, want its name and the id %s", db, first, id)
 	}
 
@@ -239,7 +256,7 @@ spec:
 
 	// The controller sees the container stopped, writes Ready False and then,
 	// once it runs again, True. The outputs stay.
-	if out, ok := docker(t, "container", "stop", "--time=0", db); !ok {
+	if out, ok := docker(t, "container", "stop", "--time=0", dbHost); !ok {
 		t.Fatalf("docker stop: %s", out)
 	}
 	w.stopKernel()
@@ -256,14 +273,14 @@ spec:
 
 	// A container that is gone is run again with another id, which its
 	// sibling reads: the Composition converges again.
-	if out, ok := docker(t, "container", "rm", "--force", db); !ok {
+	if out, ok := docker(t, "container", "rm", "--force", dbHost); !ok {
 		t.Fatalf("docker rm: %s", out)
 	}
 	w.stopKernel()
 	w.must("get", "service/"+db)
 	if !eventually(func() bool {
-		id, there := docker(t, "container", "inspect", "--format={{.Id}}", db)
-		env, _ := docker(t, "container", "inspect", "--format={{json .Config.Env}}", web)
+		id, there := docker(t, "container", "inspect", "--format={{.Id}}", dbHost)
+		env, _ := docker(t, "container", "inspect", "--format={{json .Config.Env}}", webHost)
 		return there && strings.Contains(env, `"ID=`+strings.TrimSpace(id)+`"`)
 	}) {
 		t.Errorf("%s does not hold the id of the container of %s that was run again: %v", web, db, w.object("site/" + name)["status"])

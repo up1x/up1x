@@ -50,14 +50,19 @@ const (
 	// LabelResolvesFor holds the name of the Run for which a child Run
 	// resolves the value of a Secret from a secret source.
 	LabelResolvesFor = "up1x.dev/resolves-for"
-	// LabelSettle marks a Run of the lifecycle of its target, or on a
-	// Composition, that has ended, whose outcome the kernel has not written
-	// into the target yet.
+	// LabelSettle is SettlePending on a Run of the lifecycle of its target, on
+	// a Composition or that was SettleOutputs, that has ended, whose outcome the
+	// kernel has not written into the target yet.
 	LabelSettle = "up1x.dev/settle"
 )
 
-// SettlePending is the value of LabelSettle.
-const SettlePending = "pending"
+// The values of LabelSettle. SettleOutputs is that of another Run that changed
+// status.outputs of its target, until it has ended and so has every orchestrator
+// above it: what reads those outputs renders again then, not under its next step.
+const (
+	SettlePending = "pending"
+	SettleOutputs = "outputs"
+)
 
 // Request asks for a Run.
 type Request struct {

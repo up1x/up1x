@@ -215,7 +215,7 @@ func secretRef(name string) map[string]any {
 // is empty for outputs, whose references are changed to name another Secret when
 // something else has one of the name (outputSecretName). A Secret that goes with
 // another object, or that the kernel does not keep, is not touched: without
-// another name the write fails Conflict.
+// another name the write fails Conflict, before any value is written.
 func keepSecrets(ctx context.Context, tx *store.Tx, sealer *secret.Sealer, owner object.Object, base, run string, held []heldValue) error {
 	if len(held) == 0 {
 		return nil
@@ -223,12 +223,18 @@ func keepSecrets(ctx context.Context, tx *store.Tx, sealer *secret.Sealer, owner
 	if sealer == nil {
 		return ErrNeedsSealer
 	}
-	for _, h := range held {
+	names := make([]string, len(held))
+	for i, h := range held {
+		names[i] = h.name
 		if run == "" {
 			var err error
-			if h.name, err = outputSecretName(ctx, tx, owner, h.ptr); err != nil {
+			if names[i], err = outputSecretName(ctx, tx, owner, h.ptr, names[:i]); err != nil {
 				return err
 			}
+		}
+	}
+	for i, h := range held {
+		if h.name = names[i]; run == "" {
 			h.ref["secret"] = h.name
 		}
 		rec, err := keptSecret(ctx, tx, owner, base+h.ptr, run, h.name)
@@ -245,20 +251,26 @@ func keepSecrets(ctx context.Context, tx *store.Tx, sealer *secret.Sealer, owner
 // outputSecretName returns the name of the Secret that keeps the value of the
 // sensitive output at ptr, within the outputs, of owner: SensitiveSecretName, or
 // the same with the hash of the UID of owner and of ptr at its end when that is
-// the name of a Secret of something else. An output stays in the Secret it has,
-// though the other one may be gone since.
-func outputSecretName(ctx context.Context, tx *store.Tx, owner object.Object, ptr string) (string, error) {
+// the name of a Secret of something else or among used, the names that other
+// outputs of the same write get. An output stays in the Secret it has, though the
+// other one may be gone since.
+func outputSecretName(ctx context.Context, tx *store.Tx, owner object.Object, ptr string, used []string) (string, error) {
 	name := SensitiveSecretName(owner.Kind, owner.Metadata.Name, ptr)
 	hashed := hashedName(name, owner.Metadata.UID+ptr)
-	kept, _, err := keepsOutput(ctx, tx, owner, ptr, hashed)
+	kept, hashedTaken, err := keepsOutput(ctx, tx, owner, ptr, hashed)
 	if err != nil || kept {
 		return hashed, err
 	}
 	kept, taken, err := keepsOutput(ctx, tx, owner, ptr, name)
-	if taken && !kept {
-		return hashed, err
+	switch {
+	case err != nil || kept:
+		return name, err
+	case !taken && !slices.Contains(used, name):
+		return name, nil
+	case hashedTaken:
+		return "", secretNameTaken(hashed, ptr, owner)
 	}
-	return name, err
+	return hashed, nil
 }
 
 // keepsOutput reports whether the kernel keeps the output at ptr, within the
@@ -275,6 +287,12 @@ func keepsOutput(ctx context.Context, tx *store.Tx, owner object.Object, ptr, na
 	}
 	field := strings.TrimPrefix(rec.Object.Metadata.Annotations[AnnotationSecretField], "/status")
 	return rec.DeleteWith == owner.Metadata.UID && rec.Owners.Object == render.FieldManagerKernel && field == "/outputs"+ptr, true, nil
+}
+
+// secretNameTaken refuses to keep the value at ptr of owner in the Secret name.
+func secretNameTaken(name, ptr string, owner object.Object) error {
+	return errorf(CodeConflict, ReasonSecretNameTaken,
+		"Secret %s, which would keep the value of %s of %s %s, belongs to something else; rename one of them", name, ptr, owner.Kind, owner.Metadata.Name)
 }
 
 // secretKeyOf returns the key of the Secret name next to owner.
@@ -296,8 +314,7 @@ func keptSecret(ctx context.Context, tx *store.Tx, owner object.Object, ptr, run
 	case err != nil:
 		return store.Record{}, fmt.Errorf("read Secret %s: %w", name, err)
 	case rec.DeleteWith != owner.Metadata.UID || rec.Owners.Object != render.FieldManagerKernel:
-		return store.Record{}, errorf(CodeConflict, ReasonSecretNameTaken,
-			"Secret %s, which would keep the value of %s of %s %s, belongs to something else; rename one of them", name, ptr, owner.Kind, owner.Metadata.Name)
+		return store.Record{}, secretNameTaken(name, ptr, owner)
 	default:
 		if rec.Object.Metadata.Annotations[AnnotationSecretField] == ptr {
 			return rec, nil

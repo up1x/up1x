@@ -147,7 +147,7 @@ func targetOf(rec store.Record) (Target, bool, error) {
 		t.Digest = r.Digest
 		t.Contribution = r.APIContribution
 		t.Actions = r.Actions
-		t.Calls, t.CallsFor = r.staticCalls(), r.CallsFor
+		t.Calls, t.CallsFor, t.Composed = staticCalls(r.Calls), r.CallsFor, r.Composed
 	}
 	return t, true, nil
 }

@@ -14,14 +14,14 @@ import (
 // the plugin and the words of the Run, each quoted, all in one compound
 // command, so that sh reads it whole before it runs any of it and reads
 // nothing after it. What follows on standard input is read by the script
-// and by what it runs: the password of sudo, the variables and the input of
-// the program.
+// and by what it runs: the variables, the password of sudo and the input of
+// the program, each sent only once it is asked for.
 //
 // The first word is a nonce, which only the standard input carries. Before
 // the program runs, the script reports on standard error in lines
 // "<nonce> <word>": "<nonce> env" says it reads the variables next, and
-// "<nonce> run" that the program is about to start; from then on what comes
-// is its own.
+// "<nonce> run" that the program is about to start and reads its input; from
+// then on what comes is its own.
 
 // remoteCommand is the command that ssh gives the login shell.
 const remoteCommand = "exec /bin/sh"
@@ -119,16 +119,21 @@ sh|ash|bash|dash|ksh|ksh93|lksh|mksh|oksh|pdksh|posh|yash|zsh) ;;
 esac
 `
 
-// scriptRun reads the variables, exports them and runs the program. Its
-// words are the nonce, the path of setpriv or nothing, and the program.
-// They are read again after the variables, which may name n or s; the
-// program is looked for with the variables in place, as exec looks for it.
-const scriptRun = `printf '%s env\n' "$1" >&2
-while IFS= read -r l && [ -n "$l" ]; do v=$(printf "${l#* }x"); export "${l%% *}=${v%x}"; done
-n=$1 s=$2; shift 2
-command -v "$1" >/dev/null 2>&1 || { printf '%s notfound\n' "$n" >&2; exit 127; }
-printf '%s run\n' "$n" >&2
-if [ -n "$s" ]; then exec "$s" --no-new-privs -- "$@"; fi
+// scriptVars reads the variables and exports them. Its first word is the nonce.
+// They may name what a script set before, so that it keeps in its words. What
+// scriptVars, scriptRun and scriptBecomeRun set themselves begins with up1x_, as it would otherwise
+// change a variable of the Run.
+const scriptVars = `printf '%s env\n' "$1" >&2
+while IFS= read -r up1x_l && [ -n "$up1x_l" ]; do up1x_v=$(printf "${up1x_l#* }x"); export "${up1x_l%% *}=${up1x_v%x}"; done
+`
+
+// scriptRun runs the program. Its words are the nonce, the path of setpriv or
+// nothing, and the program, which is looked for with the variables in place, as
+// exec looks for it.
+const scriptRun = `up1x_n=$1 up1x_s=$2; shift 2
+command -v "$1" >/dev/null 2>&1 || { printf '%s notfound\n' "$up1x_n" >&2; exit 127; }
+printf '%s run\n' "$up1x_n" >&2
+if [ -n "$up1x_s" ]; then exec "$up1x_s" --no-new-privs -- "$@"; fi
 exec "$@"
 `
 
@@ -148,23 +153,25 @@ if [ "$("$k" -s)" = Linux ]; then
 s=$(tool setpriv) || { printf '%s nosetpriv\n' "$n" >&2; exit 1; }
 fi
 set -- "$n" "$s" "$@"
-` + scriptRun
+` + scriptVars + scriptRun
 
 // scriptBecome runs a program as another user through sudo or doas. Its
 // words are the nonce, the prompt of sudo, the user, the method,
-// scriptBecomeRun and the program.
-const scriptBecome = scriptCheck + `m=$1 b=$2 how=$3 r=$4; shift 4
+// scriptBecomeRun, the names of the variables joined by commas, and the program.
+// The account exports the variables, so that the sudoers of the Host judge them
+// as those of this machine do; doas is given none.
+const scriptBecome = scriptCheck + `m=$1 b=$2 how=$3 r=$4 e=$5; shift 5
 w=$(tool "$how") || { printf '%s nobecome\n' "$n" >&2; exit 1; }
 if [ "$how" = doas ]; then exec "$w" -n -u "$b" -- /bin/sh -c "$r" up1x "$n" "$@"; fi
-LANGUAGE=en
-export LANGUAGE
-exec "$w" -k -S -p "$m" -u "$b" -- /bin/sh -c "$r" up1x "$n" "$@"
+set -- "$n" "$w" -k -S -p "$m" -u "$b" ${e:+"--preserve-env=$e"} -- /bin/sh -c "$r" up1x "$n" "$@"
+` + scriptVars + `shift
+exec "$@"
 `
 
 // scriptBecomeRun is what sudo or doas runs: its words are the nonce and
 // the program.
-const scriptBecomeRun = scriptClean + `n=$1; shift
-set -- "$n" "" "$@"
+const scriptBecomeRun = scriptClean + `up1x_n=$1; shift
+set -- "$up1x_n" "" "$@"
 ` + scriptRun
 
 // scriptProbe prints the system, the machine, the host name and the user,

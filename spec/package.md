@@ -133,6 +133,13 @@ gets the variables that `env.allow` names ([`trust.md`](trust.md)), such as
 `SSH_AUTH_SOCK` for the keys in an ssh agent, but no `GIT_*` one. Asking for the tags takes at most
 one minute and fetching at most ten.
 
+As the files are read before the user is asked, a repository can take only so much
+of the disk by then. The folder of the Package may have at most 10,000 files that
+take 256 MiB together, which is told before any of them is written, and git is
+stopped once it has fetched more than 1 GiB; either is an error. What else the
+repository holds, such as its other folders and its history, counts only for the
+latter, and a version is fetched without its history.
+
 The files are kept in the cache folder of the user, `$XDG_CACHE_HOME/up1x`,
 or `~/.cache/up1x` when `XDG_CACHE_HOME` is not set or is not an absolute
 path, on macOS too. For root it is `/var/cache/up1x` in place of

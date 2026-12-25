@@ -297,6 +297,53 @@ func TestSSHNoiseOfTheLoginShellSendsNothing(t *testing.T) {
 	}
 }
 
+func TestSSHSudoersJudgeTheVariablesOfARootRun(t *testing.T) {
+	k := sshPlugin(t, sshPassword())
+	value := "line 1\nit's \"$HOME\" $(id -un) a=b"
+	script := "printf '%s|' \"$UP1X_INPUT_VERSI\" \"$(id -u)\"\n"
+	run := func(user string, become, inputs map[string]any, script string, interpreter ...string) outcome {
+		k.hosts = map[string]map[string]any{"server": on(user, "localhost", become)}
+		return k.invokeRoot("Command", "c", "run", map[string]any{
+			"host": "host/server", "script": script, "interpreter": interpreter, "privileged": true,
+		}, inputs, t.TempDir())
+	}
+	// sudoers of srv lets it run ALL, which takes variables too.
+	password := map[string]any{"password": map[string]any{"secret": "s", "key": "value"}}
+	versi := map[string]any{"versi": value}
+	if o := run("srv", password, versi, script, "sh", "-s"); o.err != nil || o.logs["stdout"] != value+"|0|" || o.asked != 1 || o.accepted != 1 {
+		t.Errorf("run of srv = %v, stdout %q, asked %d, accepted %d", o.err, o.logs["stdout"], o.asked, o.accepted)
+	}
+	// That of srvrule lets it run /bin/sh alone, without a password and without
+	// SETENV.
+	nopasswd := map[string]any{"nopasswd": true}
+	ran := filepath.Join(shared(t), "ran")
+	if o := run("srvrule", nopasswd, versi, "touch "+ran+"\n", "sh", "-s"); reason(o) != "SudoEnvDenied" {
+		t.Errorf("run of srvrule with inputs = %v, logs %v", o.err, o.logs)
+	}
+	if _, err := os.Stat(ran); err == nil {
+		t.Error("the program ran")
+	}
+	lines := "first line\nsecond line\n"
+	if o := run("srvrule", nopasswd, nil, lines, "cat"); o.err != nil || o.logs["stdout"] != lines || o.asked != 0 {
+		t.Errorf("run of srvrule = %v, stdout %q, asked %d, want the script whole", o.err, o.logs["stdout"], o.asked)
+	}
+	// A wrong password runs nothing.
+	k.password = "not-" + sshPassword()
+	if o := run("srv", password, versi, "touch "+ran+"\n", "sh", "-s"); reason(o) != "SudoPasswordWrong" || o.accepted != 0 {
+		t.Errorf("run with a wrong password = %v, accepted %d", o.err, o.accepted)
+	}
+	if _, err := os.Stat(ran); err == nil {
+		t.Error("the program ran with a wrong password")
+	}
+	// The interpreter prints the prompt of the sudo above it, which it finds in
+	// the arguments of that.
+	k.password = sshPassword()
+	leak := `p=$PPID; while [ "$p" -gt 1 ]; do m=$(tr '\0' '\n' </proc/$p/cmdline | grep -m1 '^up1x-.*:$') && break; p=$(awk '/^PPid/ {print $2}' /proc/$p/status); done; printf '%s' "$m" >&2; cat`
+	if o := run("srvrule", password, nil, lines, "sh", "-c", leak); o.err != nil || o.logs["stdout"] != lines || o.asked != 0 || !strings.Contains(o.logs["stderr"], "up1x-") {
+		t.Errorf("a program that prints the prompt = %v, logs %q, asked %d; want its input whole and no password", o.err, o.logs, o.asked)
+	}
+}
+
 func TestSSHConfigOfTheUserCannotWeakenHostKeys(t *testing.T) {
 	k := sshPlugin(t, "")
 	config := filepath.Join(os.Getenv("HOME"), ".ssh", "config")

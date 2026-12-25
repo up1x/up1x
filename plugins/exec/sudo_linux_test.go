@@ -284,6 +284,28 @@ func TestSudoShowsNoSecretInProcessArguments(t *testing.T) {
 	}
 }
 
+func TestHiddenProcessesKeepThePasswordFromEveryProgram(t *testing.T) {
+	if os.Getenv("UP1X_TEST_HIDEPID") == "" {
+		t.Skip("needs /proc with hidepid=2, as test/sudo.sh mounts it")
+	}
+	k := sudoPlugin(t, rightPassword())
+	run := func(argv ...string) outcome {
+		return k.invokeRoot("Command", "c", "run", map[string]any{"argv": argv}, nil, t.TempDir())
+	}
+	// Its rule takes no password, and it writes the prompt of sudo itself. id -u
+	// takes one.
+	for _, argv := range [][]string{{"/usr/local/bin/print-prompt"}, {"/usr/bin/id", "-u"}} {
+		o := run(argv...)
+		message, _ := o.err["message"].(string)
+		if reason(o) != "SudoFailed" || o.asked != 0 || o.logs["stdout"] != "" || !strings.Contains(message, "hidepid") {
+			t.Errorf("run %v = %v, asked %d, stdout %q; want SudoFailed that names hidepid, and no password", argv, o.err, o.asked, o.logs["stdout"])
+		}
+	}
+	if o := run("/usr/bin/id", "-un"); o.err != nil || o.logs["stdout"] != "root\n" {
+		t.Errorf("a program of a rule with NOPASSWD = %v, logs %v, want it to run", o.err, o.logs)
+	}
+}
+
 func TestSudoIsStoppedWithItsProgram(t *testing.T) {
 	k := sudoPlugin(t, rightPassword())
 	// The program ignores SIGTERM and has a child.

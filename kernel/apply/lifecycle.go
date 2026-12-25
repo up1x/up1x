@@ -464,7 +464,8 @@ type Settler struct {
 // otherwise the object keeps its name, with a condition that says why. The
 // objects to forget after it are then forgotten, or stay with it. An
 // adopt that succeeded sets status.ownership to adopted. After a converge,
-// an adopt and any Run on a Composition, however it ended, the objects that
+// an adopt, any Run on a Composition and one that changed the outputs of its
+// target, however it ended, the objects that
 // refer to the target or to a child in its tree render again with their final
 // outputs, and get their converge when due: Settle returns those Runs.
 func (s *Settler) Settle(ctx context.Context, tx *store.Tx, c run.Created) ([]string, error) {
@@ -503,11 +504,8 @@ func (s *Settler) Settle(ctx context.Context, tx *store.Tx, c run.Created) ([]st
 			return nil, fmt.Errorf("settle %s: %w", describe(rec.Object), err)
 		}
 	default:
-		// What an action of a Composition called may have changed the outputs of
-		// its children.
-		if !c.Status.Composition {
-			return nil, nil
-		}
+		// The action changed the outputs of its target or, on a Composition, may
+		// have called one that changed those of a child.
 	}
 	parent, ofParent, err := madeByParent(ctx, tx, c, rec)
 	if err != nil {

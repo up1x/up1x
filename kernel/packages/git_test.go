@@ -3,13 +3,16 @@ package packages_test
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/up1x/up1x/kernel/internal/kerneltest"
 	"github.com/up1x/up1x/kernel/packages"
@@ -563,4 +566,74 @@ func TestAnUpdateResolvesALockedItemAgain(t *testing.T) {
 	if p := g.one(item); len(p.Warnings) != 1 || !strings.Contains(p.Warnings[0], "moved from commit "+tip) {
 		t.Errorf("warnings = %q, want one that the tag moved", p.Warnings)
 	}
+}
+
+// grow commits, in repo, folder with times more copies of what it has, each in a
+// folder of its own, and tags that. The copies are the same objects, so neither the
+// repository nor the test takes long.
+func (g *gitEnv) grow(repo, folder string, times int, tag string) {
+	g.t.Helper()
+	tree := g.Git(repo, "rev-parse", "HEAD:"+folder)
+	for i := range times {
+		g.Git(repo, "read-tree", "--prefix="+folder+"/"+path.Base(tag)+strconv.Itoa(i)+"/", tree)
+	}
+	g.Git(repo, "commit", "--quiet", "--message=grow")
+	g.Git(repo, "tag", "--annotate", "--message=release", tag)
+}
+
+// wantNothingKept fails unless the cache has no Package and no temporary folder.
+func (g *gitEnv) wantNothingKept() {
+	g.t.Helper()
+	for _, pattern := range []string{"fetch-*", "packages/*/*"} {
+		if left, err := filepath.Glob(filepath.Join(g.opts.Cache, pattern)); err != nil || len(left) > 0 {
+			g.t.Errorf("the cache keeps %v, %v; want nothing", left, err)
+		}
+	}
+}
+
+func TestAPackageThatHoldsTooMuchIsNotWritten(t *testing.T) {
+	g := newGit(t)
+	files := in("many", webapp("many", "1.0.0"))
+	for i := range 20 {
+		files["many/f"+strconv.Itoa(i)] = "x"
+	}
+	maps.Copy(files, in("small", webapp("small", "1.0.0")))
+	maps.Copy(files, in("large", webapp("large", "1.0.0")))
+	files["large/blob"] = strings.Repeat("x", 30<<20)
+	g.Commit("acme/kit", files)
+	// 22 files, 22 * 22, and 22 * 22 * 22.
+	g.grow("acme/kit", "many", 21, "step")
+	g.grow("acme/kit", "many", 21, "many/v1.0.0")
+	g.grow("acme/kit", "large", 9, "large/v1.0.0")
+	g.Git("acme/kit", "tag", "--annotate", "--message=release", "small/v1.0.0")
+
+	g.fails([]string{"github.com/acme/kit//many@^1"}, "more than 10000 files")
+	g.wantNothingKept()
+	g.fails([]string{"github.com/acme/kit//large@^1"}, "more than 256 MiB")
+	g.wantNothingKept()
+	// Only its own folder counts for a Package.
+	if p := g.one("github.com/acme/kit//small@^1"); p.Name() != "small" {
+		t.Errorf("the small Package = %s", p.Name())
+	}
+}
+
+func TestAFetchThatTookTooMuchBetweenTwoLooksIsRefused(t *testing.T) {
+	g := newGit(t)
+	g.Commit("acme/webapp", webapp("webapp", "1.0.0"), "v1.0.0")
+	kerneltest.WrapGit(t, `*fetch" "--quiet*`, `"$git" "$@" && exec dd if=/dev/zero of="$GIT_DIR/objects/pack/tmp_pack" bs=1 count=1 seek=2147483648 2>/dev/null`)
+	g.fails([]string{"github.com/acme/webapp@^1"}, "more than 1024 MiB to fetch")
+	g.wantNothingKept()
+}
+
+func TestAFetchThatTakesTooMuchIsStopped(t *testing.T) {
+	g := newGit(t)
+	g.Commit("acme/webapp", webapp("webapp", "1.0.0"), "v1.0.0")
+	// A file with a hole in it takes no room, but counts.
+	kerneltest.WrapGit(t, `*fetch" "--quiet*`, `dd if=/dev/zero of="$GIT_DIR/objects/pack/tmp_pack" bs=1 count=1 seek=2147483648 2>/dev/null; exec sleep 600`)
+	begin := time.Now()
+	g.fails([]string{"github.com/acme/webapp@^1"}, "more than 1024 MiB to fetch")
+	if took := time.Since(begin); took > time.Minute {
+		t.Errorf("the fetch was stopped after %s", took)
+	}
+	g.wantNothingKept()
 }

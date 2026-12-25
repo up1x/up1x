@@ -86,13 +86,28 @@ func (c *Created) Advance(e Event, lifecycle, message string, now time.Time) err
 	if o.Phase.Final() {
 		st.FinishedAt = now.UTC().Format(time.RFC3339Nano)
 		if o.Phase != kinds.PhaseSucceeded {
-			st.Error = &kinds.RunError{Code: o.Code, Reason: o.Reason, Message: message, Retryable: o.Retryable}
+			st.Error = &kinds.RunError{Code: o.Code, Reason: o.Reason, Message: cutText(message), Retryable: o.Retryable}
 			if st.Error.Reason == "" {
 				st.Error.Reason = string(o.Phase)
 			}
 		}
 	}
 	return nil
+}
+
+// maxErrorText is the most that the message, the reason and the details of the
+// error of a Run each take, so that a page of Runs fits a message whatever their
+// plugins answered.
+const maxErrorText = 64 << 10
+
+// cutText returns text, or its first maxErrorText bytes and how many more there
+// were.
+func cutText(text string) string {
+	n := characterAt(text, maxErrorText)
+	if n == len(text) {
+		return text
+	}
+	return fmt.Sprintf("%s ... (%d more bytes left out)", text[:n], len(text)-n)
 }
 
 // Save writes the status of c within tx, and an entry of the audit log
@@ -123,7 +138,16 @@ func (c *Created) SaveAside(ctx context.Context, tx *store.Tx) error {
 	}
 	rec := c.Record
 	rec.Object.Status = st
-	if c.Status.Phase.Final() && !kinds.Phase(before).Final() && !c.Spec.DryRun && (c.Lifecycle() != "" || c.Status.Composition) {
+	ends := c.Status.Phase.Final() && !kinds.Phase(before).Final() && !c.Spec.DryRun
+	settles := c.Lifecycle() != "" || c.Status.Composition
+	if ends && !settles && c.changedOutputs() {
+		later, err := settlesLater(ctx, tx, *c)
+		if err != nil {
+			return fmt.Errorf("write run %s: %w", rec.Object.Metadata.Name, err)
+		}
+		settles = !later
+	}
+	if ends && settles {
 		// The outcome goes into the target once, through the Executor. Any
 		// Run on a Composition may have changed the outputs of its children.
 		rec.Object.Metadata.Labels = maps.Clone(rec.Object.Metadata.Labels)
@@ -222,6 +246,33 @@ func decodeInto(v map[string]any, dst any) error {
 // another Run.
 func (c Created) Lifecycle() string {
 	return c.Record.Object.Metadata.Labels[LabelLifecycle]
+}
+
+// changedOutputs reports whether c changed the outputs of its target, and what
+// reads them has not rendered again for it.
+func (c Created) changedOutputs() bool {
+	return c.Record.Object.Metadata.Labels[LabelSettle] == SettleOutputs
+}
+
+// settlesLater reports whether what reads the outputs that c changed waits for an
+// orchestrator above c that has not ended: rendered again, it would make that one
+// Stale before its next step. A Run on a Composition in between renders its children
+// with those outputs anyway, as it goes on to its next call.
+func settlesLater(ctx context.Context, tx *store.Tx, c Created) (bool, error) {
+	for at := c; at.Spec.ParentRun != ""; {
+		parent, err := Get(ctx, tx, at.Spec.ParentRun)
+		if errors.Is(err, store.ErrNotFound) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		if parent.Status.Orchestrator && !parent.Status.Phase.Final() {
+			return true, nil
+		}
+		at = parent
+	}
+	return false, nil
 }
 
 // Unsettled reports whether c has ended and its outcome has not been

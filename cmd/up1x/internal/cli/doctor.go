@@ -28,6 +28,9 @@ func cmdDoctor(ctx context.Context, s *session, f *flags) error {
 	if f.sudoers {
 		return suggestSudoers(ctx, s, f.output)
 	}
+	if f.output != "" {
+		return usage("doctor takes -o only with --sudoers")
+	}
 	var warnings []string
 	warn := func(format string, args ...any) {
 		warnings = append(warnings, sprintf(format, args...))

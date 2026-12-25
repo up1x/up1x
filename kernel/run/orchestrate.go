@@ -9,10 +9,8 @@ import (
 	"time"
 
 	"github.com/up1x/up1x/kernel/catalog"
-	"github.com/up1x/up1x/kernel/jcs"
 	"github.com/up1x/up1x/kernel/jsonrpc"
 	"github.com/up1x/up1x/kernel/kinds"
-	"github.com/up1x/up1x/kernel/object"
 	"github.com/up1x/up1x/kernel/plugin"
 	"github.com/up1x/up1x/kernel/principal"
 	"github.com/up1x/up1x/kernel/render"
@@ -345,146 +343,6 @@ func planCalls(ctx context.Context, tx *store.Tx, c *Created, rec store.Record, 
 	c.Status.Plan = plan
 	if err := c.Advance(Succeeded, "", "", now); err != nil {
 		return err
-	}
-	return c.Save(ctx, tx)
-}
-
-// learnCalls asks the plugin of the target of the Pending Run named name,
-// of an orchestrator not judged yet, for the calls of the target when the
-// kernel does not know them for its effective spec, such as for an object
-// that waited for the outputs of others or that the apply that installed
-// its Package stored. It keeps them with the target, and the digest of the
-// Run then covers them. A plugin that refuses the object fails the Run.
-func (x *Executor) learnCalls(ctx context.Context, name string) error {
-	var params plugin.ValidateParams
-	var owner string
-	err := x.opts.Store.Tx(ctx, func(tx *store.Tx) error {
-		c, err := Get(ctx, tx, name)
-		if err != nil {
-			return err
-		}
-		if s := StateOf(c.Status); !c.Status.Orchestrator || s.Phase != kinds.PhasePending || s.Condition != "" {
-			return nil
-		}
-		v, err := x.look(ctx, tx, c)
-		if err != nil || v.res == nil || v.res.CallsFor != "" || v.res.Kind.Spec == nil {
-			return err
-		}
-		owner, params = v.res.Kind.Spec.Owner.Plugin, validateParams(v)
-		return nil
-	})
-	if err != nil || owner == "" {
-		return err
-	}
-	res, err := x.opts.Invoker.Validate(ctx, owner, params)
-	if err != nil {
-		return fmt.Errorf("ask plugin %s for the calls of %s %s: %w", owner, params.Object.Kind, params.Object.Metadata.Name, err)
-	}
-	return x.opts.Store.Tx(ctx, func(tx *store.Tx) error {
-		return x.keepCalls(ctx, tx, name, params, res)
-	})
-}
-
-// validateParams returns what object/validate asks about the target of v.
-func validateParams(v view) plugin.ValidateParams {
-	obj := v.rec.Object
-	p := plugin.ValidateParams{Object: object.Object{APIVersion: obj.APIVersion, Kind: obj.Kind, Metadata: obj.Metadata, Spec: v.res.Spec}}
-	for _, ref := range v.res.References {
-		if ref.Via == render.ViaRefs || ref.Missing {
-			continue
-		}
-		r := plugin.ValidateRef{Path: ref.Path, Object: plugin.ObjectRef{APIVersion: ref.Object.APIVersion, Kind: ref.Object.Kind, Name: ref.Object.Name}}
-		if k, err := v.env.Catalog.ForObject(ref.Object.APIVersion, ref.Object.Kind); err == nil && k.Spec != nil {
-			r.Events = k.Spec.Events
-		}
-		p.Refs = append(p.Refs, r)
-	}
-	return p
-}
-
-// keepCalls writes the calls that res names for the target of the Run
-// named name, rendered as params says, into the target, and the digest
-// that covers them into the Run, unless either changed meanwhile.
-func (x *Executor) keepCalls(ctx context.Context, tx *store.Tx, name string, params plugin.ValidateParams, res plugin.ValidateResult) error {
-	now := x.opts.Now()
-	c, err := Get(ctx, tx, name)
-	if err != nil {
-		return err
-	}
-	if s := StateOf(c.Status); s.Phase != kinds.PhasePending || s.Condition != "" {
-		return nil
-	}
-	if len(res.Problems) > 0 {
-		msgs := make([]string, len(res.Problems))
-		for i, p := range res.Problems {
-			msgs[i] = strings.TrimPrefix(p.Field+": "+p.Message, ": ")
-		}
-		if err := c.Advance(SpecInvalid, "", "the plugin refuses the target: "+strings.Join(msgs, "; "), now); err != nil {
-			return err
-		}
-		return c.Save(ctx, tx)
-	}
-	v, err := x.look(ctx, tx, c)
-	if err != nil || v.res == nil || v.res.CallsFor != "" {
-		return err
-	}
-	digest, err := jcs.Digest(v.res.Spec)
-	if err != nil {
-		return err
-	}
-	if want, _ := jcs.Digest(params.Object.Spec); want != digest {
-		// The spec changed while the plugin answered: ask again.
-		return nil
-	}
-	rec := v.rec
-	calls := make([]render.Call, len(res.Calls))
-	for i, sc := range res.Calls {
-		named, err := render.Named(v.env.Catalog, render.StaticCall{APIVersion: sc.APIVersion, Kind: sc.Kind, Name: sc.Name, Action: sc.Action, Retry: sc.Retry}, sc.Target)
-		if err != nil {
-			return failInvalid(ctx, tx, &c, fmt.Errorf("call %d: %w", i, err), now)
-		}
-		calls[i] = render.Call{StaticCall: named}
-	}
-	rendered, _, err := render.ReadRendered(rec)
-	if err != nil {
-		return err
-	}
-	rendered.Calls, rendered.CallsFor = calls, digest
-	if rec.Rendered, err = toMap(rendered); err != nil {
-		return err
-	}
-	if render.IsChild(rec) {
-		// Its parent renders it, with what the store holds of it.
-		if rec, err = tx.Update(ctx, rec, nil); err != nil {
-			return fmt.Errorf("keep the calls of %s %s: %w", rec.Object.Kind, rec.Object.Metadata.Name, err)
-		}
-	}
-	// Rendered again, the target resolves the calls it now has.
-	out, err := v.env.Render(ctx, rec)
-	if err != nil {
-		return failInvalid(ctx, tx, &c, err, now)
-	}
-	if err := out.Write(&rec, now); err != nil {
-		return err
-	}
-	if _, err := tx.Update(ctx, rec, nil); err != nil {
-		return fmt.Errorf("keep the calls of %s %s: %w", rec.Object.Kind, rec.Object.Metadata.Name, err)
-	}
-	if v, err = x.look(ctx, tx, c); err != nil {
-		return err
-	}
-	if v.digest == "" {
-		return stale(ctx, tx, &c, v, now)
-	}
-	c.Status.Digest, c.Status.Traits = v.digest, v.subject.Traits
-	return c.Save(ctx, tx)
-}
-
-// failInvalid fails the Pending Run c whose target does not render with
-// err.
-func failInvalid(ctx context.Context, tx *store.Tx, c *Created, err error, now time.Time) error {
-	if aerr := c.Advance(SpecInvalid, "", "the target does not render with its calls: "+err.Error(), now); aerr != nil {
-		return aerr
 	}
 	return c.Save(ctx, tx)
 }

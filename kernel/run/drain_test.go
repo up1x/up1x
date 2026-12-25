@@ -241,11 +241,6 @@ func TestADrainRunsWhatARunThatIsRunningWaitsFor(t *testing.T) {
 		flow := strings.TrimSuffix(strings.TrimPrefix(steps("", "one:a:do"), `{"test": `), "}")
 		crew := e.objectOf("flows.example.com/Crew", "c", `{"own": {"do": "wait", "file": "`+file+`"}, "flow": `+flow+`}`)
 		name := e.submit(crew, "go", runOptions{})
-		// What the Flow calls is not known yet, so the owner approves it.
-		e.awaitPhase(name, kinds.PhaseAwaitingInput)
-		for i := range e.get(name).Status.Obligations {
-			e.approveInput(name, i)
-		}
 		e.waitFor(file + ".started")
 		e.executor.Drain()
 		e.touch(file)

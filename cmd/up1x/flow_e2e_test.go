@@ -172,6 +172,21 @@ func TestAWorkflowIsNoProgramAndTheApplyRefusesWhatWouldMakeItOne(t *testing.T) 
 	}
 }
 
+func TestTheFirstRunOfAWorkflowThatRunsOthersSucceedsRightAfterItsPackageIsInstalled(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	// The plugin names no calls in the apply that installs its Package.
+	w.write("up1x.yaml", releaseRoot+"workflows:\n"+
+		"  outer: { steps: [{ name: middle, target: workflow/middle, action: run }, { name: check, target: command/check, action: run }] }\n"+
+		"  middle: { steps: [{ name: inner, target: workflow/inner, action: run }] }\n"+
+		"  inner: { steps: [{ name: check, target: command/check, action: run }] }\n")
+	w.must("trust")
+	w.must("apply")
+	if r := w.up1x(nil, "run", "workflow/outer"); r.code != 0 {
+		t.Errorf("run = %d %q %q, want it to succeed", r.code, r.stdout, r.stderr)
+	}
+}
+
 func TestWorkflowsThatRunEachOtherEndFailedWithinTheDepthOfRuns(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -19,10 +20,14 @@ import (
 	"testing/iotest"
 	"time"
 
+	"go.yaml.in/yaml/v4"
+
 	"github.com/up1x/up1x/cmd/up1x/internal/cli"
 	"github.com/up1x/up1x/kernel/api"
 	"github.com/up1x/up1x/kernel/daemon"
+	"github.com/up1x/up1x/kernel/ids"
 	"github.com/up1x/up1x/kernel/jsonrpc"
+	"github.com/up1x/up1x/kernel/kinds"
 	"github.com/up1x/up1x/kernel/plugin"
 	"github.com/up1x/up1x/kernel/secret"
 	"github.com/up1x/up1x/kernel/store"
@@ -1053,6 +1058,108 @@ func TestRunRetryRetriesARunThatFailed(t *testing.T) {
 		if r := w.up1x(opts{}, args...); r.code != cli.ExitUsage {
 			t.Errorf("up1x %s = %d, want 2", strings.Join(args, " "), r.code)
 		}
+	}
+}
+
+func TestARunIsPrintedAloneOnStandardOutputAsAskedFor(t *testing.T) {
+	t.Parallel()
+	w := applied(t)
+	read := func(r result, format string) (name, phase string) {
+		t.Helper()
+		var o map[string]any
+		var err error
+		if format == "json" {
+			err = json.Unmarshal([]byte(r.stdout), &o)
+		} else {
+			err = yaml.Unmarshal([]byte(r.stdout), &o)
+		}
+		if err != nil || o["kind"] != "Run" {
+			t.Fatalf("stdout = %q, %v; want one Run in %s", r.stdout, err, format)
+		}
+		meta, _ := o["metadata"].(map[string]any)
+		st, _ := o["status"].(map[string]any)
+		name, _ = meta["name"].(string)
+		phase, _ = st["phase"].(string)
+		return name, phase
+	}
+	var failed string
+	for _, tc := range []struct {
+		args  []string
+		code  int
+		phase string
+		says  string
+	}{
+		{[]string{"run"}, 0, "Succeeded", "Succeeded"},
+		{[]string{"run", "--with", "do=fail"}, cli.ExitFailed, "Failed", "Failed"},
+		{[]string{"risky"}, cli.ExitAwaiting, "AwaitingInput", "up1x approve"},
+	} {
+		r := w.up1x(opts{}, append([]string{"run", "machine/m1", "-o", "json"}, tc.args...)...)
+		name, phase := read(r, "json")
+		if r.code != tc.code || phase != tc.phase || !strings.Contains(r.stderr, tc.says) {
+			t.Errorf("run %v = %d, a Run that is %s, stderr %q; want %d and %s", tc.args, r.code, phase, r.stderr, tc.code, tc.phase)
+		}
+		if phase == "Failed" {
+			failed = name
+		}
+	}
+	r := w.up1x(opts{}, "run", "retry", failed, "-o", "yaml")
+	if name, phase := read(r, "yaml"); r.code != cli.ExitFailed || phase != "Failed" || name == failed {
+		t.Errorf("retry = %d, the Run %s that is %s, want another that failed", r.code, name, phase)
+	}
+	for _, args := range [][]string{{"logs", failed}, {"adopt", "machine/m1"}, {"approve", failed}, {"cancel", failed}, {"doctor"}, {"store", "fork"}, {"schema", "sync"}, {"workspace", "list"}} {
+		if r := w.up1x(opts{}, append(args, "-o", "json")...); r.code != cli.ExitUsage || !strings.Contains(r.stderr, "-o") {
+			t.Errorf("up1x %s -o json = %d %q, want it refused", strings.Join(args, " "), r.code, r.stderr)
+		}
+	}
+}
+
+func TestRunsThatTakeMoreThanAPageAreAllListed(t *testing.T) {
+	t.Parallel()
+	w := applied(t)
+	if r := w.up1x(opts{}, "run", "machine/m1", "--with", "do=fail"); r.code != cli.ExitFailed {
+		t.Fatalf("run that fails = %d %q", r.code, r.stderr)
+	}
+	w.stopKernel()
+	s, _ := w.openStore()
+	before := 0
+	const more = 3 // of 3 MiB each, which is more than a page of 8 MiB
+	err := s.Tx(t.Context(), func(tx *store.Tx) error {
+		page, err := tx.List(t.Context(), store.ListOptions{APIVersion: kinds.APIVersion, Kind: kinds.Run})
+		if err != nil {
+			return err
+		}
+		before = len(page.Items)
+		i := slices.IndexFunc(page.Items, func(r store.Record) bool { return r.Object.Status["phase"] == "Failed" })
+		if i < 0 {
+			return errors.New("no Run failed")
+		}
+		rec := page.Items[i]
+		rec.Object.Status = maps.Clone(rec.Object.Status)
+		rec.Object.Status["error"] = map[string]any{"reason": "Long", "message": strings.Repeat("x", 3<<20)}
+		for range more {
+			rec.Object.Metadata.Name, rec.Object.Metadata.UID, rec.Object.Metadata.ResourceVersion = ids.New(), "", ""
+			if _, err := tx.Create(t.Context(), rec, nil); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err = errors.Join(err, s.Close()); err != nil {
+		t.Fatal(err)
+	}
+	var list struct{ Items []any }
+	if err := json.Unmarshal([]byte(w.must("get", "runs", "-o", "json").stdout), &list); err != nil || len(list.Items) != before+more {
+		t.Errorf("%d Runs, %v; want %d", len(list.Items), err, before+more)
+	}
+}
+
+func TestAnApplyThatNeedsAConfirmationIsAUsageErrorWithoutATerminal(t *testing.T) {
+	t.Parallel()
+	w := applied(t)
+	const pkg = "pkgs/machines/up1x-package.yaml"
+	w.write(pkg, strings.Replace(files()[pkg], "actions: true }", "actions: true }, permissions: [privileged]", 1), 0o600)
+	if r := w.up1x(opts{}, "apply"); r.code != cli.ExitUsage || !strings.Contains(r.stderr, "need a confirmation") {
+		t.Errorf("apply = %d %q %q, want 2 and the confirmation it needs", r.code, r.stdout, r.stderr)
 	}
 }
 

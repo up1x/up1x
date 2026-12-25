@@ -180,10 +180,11 @@ type PrivilegedArgvParams struct {
 
 // PrivilegedArgvResult is the answer to action/privilegedArgv: the program
 // and arguments that every Run of the action gives to sudo, the program by
-// its absolute path, or a message that says why Runs do not all give the
-// same.
+// its absolute path, and the folder it runs in, or a message that says why Runs
+// do not all give the same.
 type PrivilegedArgvResult struct {
 	Argv    []string `json:"argv,omitzero"`
+	Dir     string   `json:"dir,omitzero"`
 	Message string   `json:"message,omitzero"`
 }
 

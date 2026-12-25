@@ -267,7 +267,9 @@ instance that runs as `runAs`.
 
 The answer is `argv`, the program by its absolute path and its arguments,
 when every Run of the action on that object gives exactly these to sudo and
-passes no variables; otherwise `message` says why not. The kernel decides
+passes no variables, with `dir`, the folder it runs in, relative to the
+workspace unless it is absolute, and left out for the workspace itself;
+otherwise `message` says why not. The kernel decides
 by itself whether a rule may name that argv, and shows the message as one
 line, without control characters. The message never holds the value of a
 variable or a secret. A plugin that answers `-32601`, as the SDK does for
@@ -626,7 +628,9 @@ while the kernel does.
 Every error up1x sends carries `data` as described by
 [`error-data.schema.json`](error-data.schema.json): `reason` in CamelCase,
 `retryable`, and optional `details`. An error from a plugin's
-`action/invoke` fails the Run with its code, reason and message.
+`action/invoke` fails the Run with its code, reason and message, which the Run
+keeps up to 64 KiB each, and with details of up to 64 KiB
+([`runs.md`](../runs.md#invoking-a-run)).
 
 | Code | Name |
 | --- | --- |

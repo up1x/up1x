@@ -433,12 +433,81 @@ func TestARootRunWhosePluginIsKilledSaysItsProgramMayStillRun(t *testing.T) {
 	for !e.invoker.Cancel(t.Context(), name) {
 		time.Sleep(10 * time.Millisecond)
 	}
-	// The log says so; the Run, whose action is idempotent, runs again.
-	for deadline := time.Now().Add(patience); !strings.Contains(e.logText(name), "the Run ran as root, which may still run"); {
-		if time.Now().After(deadline) {
-			t.Fatalf("log = %q, want it to say that the program that ran as root may still run", e.logText(name))
+	// The log says so, and so does the question: though the action is idempotent, it
+	// does not run again beside that program.
+	c := e.awaitUnknown(name)
+	const says = "the Run ran as root, which may still run"
+	if log := e.logText(name); !strings.Contains(log, says) {
+		t.Errorf("log = %q, want it to say that the program that ran as root may still run", log)
+	}
+	if in := e.unknownInput(c); c.Status.Attempt != 1 || !strings.Contains(in.Spec.Prompt, says) {
+		t.Errorf("attempt %d asks %q, want the first one to ask about that program", c.Status.Attempt, in.Spec.Prompt)
+	}
+}
+
+// awaitUnknown waits until the Run named name asks what it did, and returns it.
+func (e *rootEnv) awaitUnknown(name string) run.Created {
+	e.t.Helper()
+	return e.await(name, "asking what it did", func(s run.State) bool { return s.Awaiting == run.AwaitingUnknown })
+}
+
+// unknownInput returns the Input that asks what the Run c did.
+func (e *rootEnv) unknownInput(c run.Created) run.Input {
+	e.t.Helper()
+	var in run.Input
+	err := e.store.Tx(e.t.Context(), func(tx *store.Tx) error {
+		var err error
+		in, err = run.GetInput(e.t.Context(), tx, c.Status.Obligations[0].Input)
+		return err
+	})
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return in
+}
+
+func TestOnlyARunThatWritesAsRootIsNotRunAgainByItselfOnceItsOutcomeIsUnknown(t *testing.T) {
+	// The root file makes peek, which only reads, one of root.
+	e := newRootEnv(t, "traits:\n  - { kind: Tool, action: peek, set: { privilege: root } }\n")
+	crash := func() runOptions {
+		return runOptions{inputs: map[string]any{"do": "crash", "untilAttempt": 2}}
+	}
+	for _, action := range []string{"sudo", "peek"} {
+		name := e.submit(e.object("Tool", action, `{}`), action, crash())
+		e.give(name, "pw")
+		if action == "peek" {
+			c := e.await(name, "Succeeded", func(s run.State) bool {
+				e.clock.add(time.Second)
+				return s.Phase == kinds.PhaseSucceeded
+			})
+			if c.Status.Attempt != 2 {
+				t.Errorf("a read as root ended at attempt %d, want 2", c.Status.Attempt)
+			}
+			continue
 		}
-		time.Sleep(20 * time.Millisecond)
+		c := e.awaitUnknown(name)
+		if in := e.unknownInput(c); c.Status.Attempt != 1 || !strings.Contains(in.Spec.Prompt, "may still run") {
+			t.Errorf("attempt %d asks %q, want the first one to say that a program may still run", c.Status.Attempt, in.Spec.Prompt)
+		}
+	}
+}
+
+func TestARunThatWritesAsRootAsksWhatItDidAfterTheKernelStopped(t *testing.T) {
+	e := newRootEnv(t, "")
+	name := e.submit(e.object("Tool", "t", `{}`), "sudo", runOptions{inputs: map[string]any{"do": "hang"}})
+	e.give(name, "pw")
+	e.awaitPhase(name, kinds.PhaseRunning)
+	// The kernel dies with the plugin.
+	inst, err := e.plugins.Get(t.Context(), "machines")
+	if err != nil {
+		t.Fatal(err)
+	}
+	inst.Kill("the kernel dies")
+	<-inst.Gone()
+	e.stop()
+	e.restart()
+	if c := e.awaitUnknown(name); c.Status.Attempt != 1 || e.unknownInput(c).Status.Phase != kinds.InputPending {
+		t.Errorf("run = %+v, want its first attempt to ask what it did", c.Status)
 	}
 }
 

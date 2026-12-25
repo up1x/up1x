@@ -90,7 +90,9 @@ func finishedRuns(ctx context.Context, tx *store.Tx, now time.Time) (short map[[
 			if err != nil {
 				return nil, nil, err
 			}
-			if !c.Status.Phase.Final() {
+			if !c.Status.Phase.Final() || c.Unsettled() || c.changedOutputs() {
+				// Its outcome is still to be written, as when the kernel stopped
+				// before that and starts again long after.
 				continue
 			}
 			e := entry{run: c, finished: finishedAt(c, now)}

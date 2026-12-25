@@ -50,7 +50,7 @@ Run first asks whether an answer of the caller would count (`api/answer` with
 Otherwise:
 
 - `up1x apply` of Packages that need confirming prints their table and
-  exits with 4;
+  exits with 2, as no Input or Run awaits the answer;
 - `up1x lock update` that needs confirming prints what it would change and
   exits with 2, without changing it;
 - a Run that awaits approval prints its name and the `up1x approve`
@@ -82,7 +82,11 @@ without Runs exits with 0.
 ## Output
 
 `-o json` and `-o yaml` print what the API answers, exactly; JSON keeps
-the canonical form the API sends. Without `-o`, a list is a table of
+the canonical form the API sends. `up1x run` and `up1x run retry` wait for the
+Run first and then print the Run as it is, also when it did not succeed or awaits
+an Input; what they say meanwhile, and the log, go to standard error, and the exit
+code is the same. With `--dry-run`, `up1x run` prints what `api/run` answers at
+once. A command that has nothing to print so refuses `-o`. Without `-o`, a list is a table of
 `NAME` and the `columns` of the kind. Run names are shown short: the last
 8 hex digits, longer when that is ambiguous. Every command accepts a full
 id, its last 6 or more hex digits, or a unique beginning.
@@ -195,6 +199,32 @@ An action gets no rule, and needs the password, when:
   `PATH` that sudo sets; or is not an absolute path; or up1x cannot read
   the first line, or that line is longer than 256 bytes or names no
   interpreter;
+- an argument names an absolute path that the user can change, checked as the
+  program is; for one that is not there, the nearest folder above it is checked, as
+  the user could make it there. A path is looked for in the whole argument, in what
+  begins at its first `/`, in each part between `:`, `,`, `=` and `@`, and right
+  after a flag of one letter: `-c/home/me/x.conf`, `-v /home/me/app:/app`,
+  `-d@/home/me/x`;
+- an argument, or one of those parts, names a relative path, whoever can change it
+  now, as a rule holds in any folder: it holds a `/`, also where it is the name of
+  something else, such as an image `ghcr.io/x/y`, or something of that name, or of
+  what follows a flag of one letter at once, is in the
+  folder the action runs in, as its plugin tells. Of `cp`, `mv`, `ln`, `tee`,
+  `install`, `cat`, `tar` and `rsync`, also when another program such as `nice` runs
+  them, every argument that is neither absolute nor a flag counts as relative;
+- the program runs what it is given, and its first argument is not the absolute
+  path of a file that only root can change, checked as the program is: `sh`,
+  `ash`, `bash`, `dash`, `ksh`, `mksh`, `zsh`, `fish`, `csh`, `tcsh`, `busybox`,
+  `python`, `perl`, `awk`, `gawk`, `mawk`, `ruby`, `node`, `nodejs`, `php`, `lua`, `tclsh`, `expect`,
+  `env`, `nice`, `ionice`, `nohup`, `setsid`, `stdbuf` and `timeout`, also with a
+  version at the end, such as `python3.11`. What is given to it is judged by this
+  list, the next and the rule for `cp` and the like in turn;
+- the program does what it finds in the folder it starts in, or reads from its
+  input, as a rule holds in any folder: `make`, `gmake`, `cmake`, `ninja`,
+  `just`, `rake`, `npm`, `npx`, `pnpm`, `yarn`, `bun`, `deno`, `cargo`, `go`,
+  `mvn`, `gradle`, `ant`, `composer`, `bundle`, `docker-compose`, `vagrant`,
+  `terraform`, `tofu`, `ansible-playbook`, `git` and `xargs`, and `docker` and
+  `podman` with the argument `compose`;
 - sudoers cannot name the command exactly: an argument is empty, or holds a
   space (sudo compares the arguments as one text, joined by spaces) or a
   character that cannot be printed; the first argument starts with `^` or is
@@ -213,9 +243,10 @@ up1x does not check the shared libraries that a program loads, nor where
 the dynamic linker finds them: its `RUNPATH`, and the settings of `ld.so`.
 
 A rule holds for every program that the user runs, in any folder, and says
-nothing of the files that the command reads: one for `make`, or for an
-interpreter and a script that the user can change, is as good as
-`NOPASSWD: ALL`. up1x itself still asks for the password until
+nothing of the files that the command reads. up1x knows only what the arguments
+name and the programs listed above: one for another program that reads its
+configuration, or what to run, from a place that the user can change is as good
+as `NOPASSWD: ALL`. up1x itself still asks for the password until
 `sudo.nopasswd` names the place ([`runs.md`](runs.md#privilege)); an action
 there that has no rule then fails with `SudoPasswordRequired`.
 

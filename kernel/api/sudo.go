@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"os"
+	"path/filepath"
 
 	"github.com/up1x/up1x/kernel/sudoers"
 	"github.com/up1x/up1x/kernel/userconfig"
@@ -47,6 +48,13 @@ func (s *Server) sudoRules(ctx context.Context) (SudoRules, error) {
 			rule, err := sudoers.Rule(s.Owner, os.Getuid(), a.Argv)
 			if err == nil {
 				err = sudoers.CheckProgram(a.Argv[0])
+			}
+			if err == nil {
+				dir := a.Dir
+				if !filepath.IsAbs(dir) {
+					dir = filepath.Join(s.Store.Workspace(), dir)
+				}
+				err = sudoers.CheckArgs(a.Argv, dir)
 			}
 			if err != nil {
 				sa.Reason = err.Error()

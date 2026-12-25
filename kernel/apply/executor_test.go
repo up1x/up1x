@@ -3,6 +3,7 @@ package apply_test
 import (
 	"context"
 	"encoding/json/jsontext"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -19,6 +20,9 @@ import (
 	"github.com/up1x/up1x/kernel/secret"
 	"github.com/up1x/up1x/kernel/store"
 )
+
+// mayRun are the permissions of the test plugin, for the steps of a Flow.
+var mayRun = []string{"runs:create:svc.example.com/Db", "runs:create:svc.example.com/App", "runs:create:svc.example.com/Site", "runs:create:svc.example.com/Flow"}
 
 // startExecutor runs, until the test ends, an Executor of the Runs in s
 // for what current returns as installed, whose plugin pluginName, and steps when it
@@ -38,14 +42,18 @@ func startExecutor(t *testing.T, s *store.Store, current func() *apply.Installed
 func runExecutor(t *testing.T, s *store.Store, current func() *apply.Installed, pluginName string, kindNames, actions []string, settling func(c run.Created, halt func()), change ...func(*run.ExecutorOptions)) (*run.Executor, func()) {
 	t.Helper()
 	in := current()
-	program := kerneltest.TestPlugin(t, testPlugin, map[string]any{"kinds": kindNames, "actions": actions})
+	config := map[string]any{"kinds": kindNames, "actions": actions}
+	if slices.Contains(kindNames, "Flow") {
+		config["calls"] = []any{"Flow"}
+	}
+	program := kerneltest.TestPlugin(t, testPlugin, config)
 	ctx, halt := context.WithCancel(context.Background())
 	var iv *run.Invoker
 	plugins := plugin.NewManager(plugin.ManagerOptions{
 		Launcher: plugin.NewLauncher(plugin.LauncherOptions{Wrapper: kerneltest.Self(), StateDir: t.TempDir()}),
 		Store:    s, Kernel: "0.1.0", Project: in.Project.Name,
 		Lookup: func(name string) (plugin.Spec, bool) {
-			return plugin.Spec{Name: name, Program: program, Roles: kinds.Roles{Kinds: kindNames, Actions: true}}, name == pluginName || name == "steps"
+			return plugin.Spec{Name: name, Program: program, Roles: kinds.Roles{Kinds: kindNames, Actions: true}, Permissions: mayRun}, name == pluginName || name == "steps"
 		},
 		Handler: jsonrpc.HandlerFunc(func(ctx context.Context, method string, params jsontext.Value) (any, error) {
 			return iv.Handle(ctx, method, params)
@@ -77,7 +85,10 @@ func runExecutor(t *testing.T, s *store.Store, current func() *apply.Installed, 
 		t.Fatal(err)
 	}
 	secrets := secret.New(secret.Options{Store: s, Dir: s.Workspace(), Keyring: secret.NoKeyring{}})
-	iv = run.NewInvoker(run.InvokerOptions{Store: s, Catalog: in.Catalog, Plugins: plugins, Env: env, Serve: serve, Secrets: secrets})
+	var x *run.Executor
+	iv = run.NewInvoker(run.InvokerOptions{
+		Store: s, Catalog: in.Catalog, Plugins: plugins, Env: env, Serve: serve, Secrets: secrets, Submit: func(name string) { x.Submit(name) },
+	})
 	opts := run.ExecutorOptions{
 		Store: s, Invoker: iv, Tick: 5 * time.Millisecond, Settle: func(ctx context.Context, tx *store.Tx, c run.Created) ([]string, error) {
 			if settling != nil {
@@ -99,7 +110,7 @@ func runExecutor(t *testing.T, s *store.Store, current func() *apply.Installed, 
 	for _, c := range change {
 		c(&opts)
 	}
-	x := run.NewExecutor(opts)
+	x = run.NewExecutor(opts)
 	// Before the test starts a plugin, which this would kill.
 	if err := x.Recover(ctx); err != nil {
 		halt()

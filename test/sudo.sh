@@ -45,3 +45,7 @@ for pty in '!use_pty' use_pty; do
 	(cd plugins/exec && run go test -count=1 -run Sudo .)
 	run go test -count=1 -run Sudo ./cmd/up1x
 done
+# The user no longer sees the processes of root.
+echo "== hidepid=2"
+mount -o remount,hidepid=2 /proc
+(cd plugins/exec && run env UP1X_TEST_HIDEPID=1 go test -count=1 -run HiddenProcesses .)

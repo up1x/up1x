@@ -150,8 +150,10 @@ The kernel checks more than this schema, such as references, and the items of
 
 `labelSelector` is `key=value` terms joined by commas. `fieldSelector`
 takes `metadata.name`, `metadata.namespace` and `status.phase`, each with
-`=`, `==` or `!=`. A page of `api/list` holds at most `limit` objects and
-gives `continue` for the next page; every object is listed exactly once.
+`=`, `==` or `!=`. A page of `api/list` holds at most `limit` objects, and ends
+before the one that takes it past 8 MiB, also without a `limit`; a larger object is a
+page of its own. It gives `continue` for the next page, and none on the last one;
+every object is listed exactly once.
 
 `api/watch` from a `resourceVersion` sends every change after it first,
 then each new one: `type` (`ADDED`, `MODIFIED` or `DELETED`),

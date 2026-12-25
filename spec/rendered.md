@@ -291,8 +291,10 @@ the object again, and changes the digest of a Run of the object that has
 not been invoked yet.
 
 For a child of a Composition, which no apply validates, the plugin names them
-when the first Run of the child is judged; until then its action has the
-heaviest traits. A change of what the calls name renders the Composition again,
+when the first Run that runs the child is judged ([`runs.md`](runs.md)); until
+then its action has the
+heaviest traits. The Composition keeps those of a child that is not stored yet
+in its `composed`. A change of what the calls name renders the Composition again,
 and what they name is not deleted while the Composition is there. In a delete
 of both, the Run that deletes it waits for the Composition as for a referrer
 ([`apply.md`](apply.md#delete)), unless it depends on the Composition itself. A
@@ -315,7 +317,7 @@ the Composition.
 | `calls`, `callsFor` | For an object with an orchestrating action, its resolved calls, each `{apiVersion, kind, name, action, retry, uid, digest, traits}`, and the digest of the effective spec they were named for. Left out while its plugin has named none for the spec. |
 | `stableDigest` | For a Composition, the digest of its effective spec with the values that children read from other children not known yet. |
 | `lifecycle` | For a Composition, the traits of its `converge` and its `delete`, each the heaviest of the traits of the actions that converge and delete its children. A step that none of its children has is left out. |
-| `composed` | For a Composition, its children in the order of `compose`, each `{id, object, digest}`. |
+| `composed` | For a Composition, its children in the order of `compose`, each `{id, object, digest}`, with `calls` and `callsFor`, as below but not resolved, for an orchestrator among them that is not stored yet. |
 | `refs` | The objects that the object refers to, each `{via, key, path, object, uid, digest, missing}`: first those it reads through `refs`, by key (`via` is `refs`), then those that its fields with `x-up1x-ref` name, in the order of the fields (`via` is `ref`, or `slot` for a slot, and `path` the JSON Pointer of the field within the spec). `object` is `{apiVersion, kind, name}`; `uid` and `digest` are the UID of the object and the digest of its effective spec, or `missing` is `true` when it does not exist. |
 
 Each item of `apiContribution` has one of:

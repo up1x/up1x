@@ -86,6 +86,9 @@ type Input struct {
 	// when CallsFor is set.
 	Calls    []StaticCall
 	CallsFor string
+	// Composed are the children of a Composition as its latest rendering kept
+	// them.
+	Composed []ChildEntry
 	// Files are the files and folders that the latest rendering read, as
 	// store.Record keeps them. A Renderer without a FileReader takes them
 	// from here.
@@ -109,9 +112,11 @@ type Target struct {
 	// it holds.
 	Effective map[string]any
 	Files     map[string]any
-	// Calls and CallsFor are those of Input, as its own rendering kept them.
+	// Calls, CallsFor and Composed are those of Input, as its own rendering kept
+	// them.
 	Calls    []StaticCall
 	CallsFor string
+	Composed []ChildEntry
 }
 
 // Objects finds the objects that an object refers to.

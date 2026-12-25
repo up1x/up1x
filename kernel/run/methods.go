@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -276,6 +277,15 @@ func (iv *Invoker) writeLog(ctx context.Context, b *binding, stream, text string
 	})
 }
 
+// logLongError adds the message of err, with which a plugin answered, to the stored
+// log of b when the error of the Run does not hold all of it.
+func (iv *Invoker) logLongError(ctx context.Context, b *binding, err error) {
+	e, ok := errors.AsType[*jsonrpc.Error](err)
+	if ok && len(b.masker.Text(e.Message)) > maxErrorText && b.logs != kinds.LogsEphemeral && !b.resolves {
+		_ = iv.writeLog(ctx, b, "stderr", e.Message+"\n")
+	}
+}
+
 // writeStatus writes the status a plugin wants for an object of a kind it
 // owns, keeping what the kernel owns.
 func (iv *Invoker) writeStatus(ctx context.Context, inst *plugin.Instance, p plugin.StatusParams) (any, error) {
@@ -320,7 +330,7 @@ func (iv *Invoker) writeStatus(ctx context.Context, inst *plugin.Instance, p plu
 	err = iv.opts.Store.Tx(ctx, func(tx *store.Tx) error {
 		tx.MadeBy(madeBy)
 		var err error
-		out, made, err = iv.storeStatus(ctx, tx, k, key, p, masker, held)
+		out, made, err = iv.storeStatus(ctx, tx, k, key, madeBy, p, masker, held)
 		return err
 	})
 	if err == nil && iv.opts.Submit != nil {
@@ -343,9 +353,10 @@ func (iv *Invoker) writeStatus(ctx context.Context, inst *plugin.Instance, p plu
 }
 
 // storeStatus writes, within tx, the status of p into the object of key, of the
-// kind k, masked by masker, and keeps the sensitive outputs held. It returns the
-// object and the Runs that this makes outside a Run.
-func (iv *Invoker) storeStatus(ctx context.Context, tx *store.Tx, k *catalog.Kind, key object.Key, p plugin.StatusParams, masker *secret.Masker, held heldOutputs) (store.Record, []string, error) {
+// kind k, masked by masker, and keeps the sensitive outputs held. madeBy is the
+// name of the Run that p has the token of. It returns the object and the Runs that
+// this makes outside a Run.
+func (iv *Invoker) storeStatus(ctx context.Context, tx *store.Tx, k *catalog.Kind, key object.Key, madeBy string, p plugin.StatusParams, masker *secret.Masker, held heldOutputs) (store.Record, []string, error) {
 	rec, err := tx.Get(ctx, key)
 	if err != nil {
 		return store.Record{}, nil, err
@@ -361,9 +372,16 @@ func (iv *Invoker) storeStatus(ctx context.Context, tx *store.Tx, k *catalog.Kin
 	if err := keepSecrets(ctx, tx, held.sealer, rec.Object, "/status/outputs", "", held.held); err != nil {
 		return store.Record{}, nil, err
 	}
+	before := rec.Object.Status["outputs"]
 	rec.Object.Status, rec.HeldReady = mergeStatus(rec.Object.Status, maskStatus(masker, k.StatusOutputs, p.Status))
 	out, err := tx.Update(ctx, rec, nil)
-	if err != nil || p.RunToken != "" {
+	if err != nil {
+		return store.Record{}, nil, err
+	}
+	if p.RunToken != "" {
+		if !reflect.DeepEqual(before, out.Object.Status["outputs"]) {
+			err = outputsChanged(ctx, tx, madeBy, out)
+		}
 		return out, nil, err
 	}
 	// Outputs that change outside a Run are drift: the objects that refer to
@@ -376,6 +394,23 @@ func (iv *Invoker) storeStatus(ctx context.Context, tx *store.Tx, k *catalog.Kin
 	}
 	iv.wroteReconciled(out)
 	return out, made, nil
+}
+
+// outputsChanged notes, within tx, that the Run named name changed the outputs of
+// rec, so that the objects that refer to them render again once it has ended.
+// Those of a Run of a lifecycle always do, and those of an object other than its
+// target do not.
+func outputsChanged(ctx context.Context, tx *store.Tx, name string, rec store.Record) error {
+	c, err := Get(ctx, tx, name)
+	if err != nil || c.Spec.Target.UID != rec.Object.Metadata.UID || c.Lifecycle() != "" || c.Spec.DryRun ||
+		c.Status.Phase.Final() || c.Record.Object.Metadata.Labels[LabelSettle] != "" {
+		return err
+	}
+	run := c.Record
+	run.Object.Metadata.Labels = maps.Clone(run.Object.Metadata.Labels)
+	run.Object.Metadata.Labels[LabelSettle] = SettleOutputs
+	_, err = tx.Update(ctx, run, nil)
+	return err
 }
 
 // checkPluginStatus refuses a status that writes what the kernel owns, or

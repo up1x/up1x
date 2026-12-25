@@ -62,9 +62,10 @@ export TEST
 test-linux:
 	docker run --rm --init --cpus=4 --env TEST --volume "$(CURDIR)":/src:ro --volume up1x-linux-go-cache:/cache --workdir /src golang:1.27-bookworm sh test/linux.sh
 
-# test-sudo runs the tests that need the real sudo, in a container.
+# test-sudo runs the tests that need the real sudo, in a container that may
+# hide the processes of root.
 test-sudo:
-	docker run --rm --init --volume "$(CURDIR)":/src:ro --workdir /src golang:1.27-bookworm sh test/sudo.sh
+	docker run --rm --init --cap-add SYS_ADMIN --security-opt apparmor=unconfined --volume "$(CURDIR)":/src:ro --workdir /src golang:1.27-bookworm sh test/sudo.sh
 
 # test-root runs the tests that need up1x to run as root, in a container.
 test-root:

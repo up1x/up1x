@@ -167,12 +167,20 @@ func dial(ctx context.Context, loc *storeloc.Location, h jsonrpc.Handler) (*Clie
 	if !ok {
 		return nil, errors.New("no kernel runs")
 	}
-	if err := checkSocket(in.Socket); err != nil {
-		return nil, err
+	return dialSocket(ctx, in.Socket, h)
+}
+
+// errNoAnswer reports a socket on which nothing listens.
+var errNoAnswer = errors.New("no kernel listens on the socket")
+
+// dialSocket is dial for the kernel that listens on sock.
+func dialSocket(ctx context.Context, sock string, h jsonrpc.Handler) (*Client, error) {
+	if err := checkSocket(sock); err != nil {
+		return nil, fmt.Errorf("%w: %w", errNoAnswer, err)
 	}
-	nc, err := (&net.Dialer{}).DialContext(ctx, "unix", in.Socket)
+	nc, err := (&net.Dialer{}).DialContext(ctx, "unix", sock)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", errNoAnswer, err)
 	}
 	conn := jsonrpc.New(nc, nc, jsonrpc.Options{Closer: nc, Handler: h})
 	c := &Client{Conn: conn, nc: nc, done: make(chan struct{})}

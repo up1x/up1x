@@ -110,10 +110,8 @@ func newSudoWorldOn(t *testing.T, sys sudoSystem, c SudoCommand, files ...string
 // sudoOutcome is what one invoke of the action did.
 type sudoOutcome struct {
 	code, reason string
-	// asked and accepted count the calls for the password, and askedAfter
-	// is how long after the invoke the first came.
+	// asked and accepted count the calls for the password.
 	asked, accepted int
-	askedAfter      time.Duration
 	stdout, stderr  string
 }
 
@@ -127,7 +125,6 @@ func (w *sudoWorld) invoke() sudoOutcome {
 	line = strings.Replace(line, user, `"privilege":"root"`, 1)
 	w.k.send(line[:len(line)-2] + fmt.Sprintf(`,"privilege":{"password":%t}}}`, w.given))
 	var o sudoOutcome
-	begin := time.Now()
 	for {
 		m := w.k.recv()
 		p, _ := m["params"].(map[string]any)
@@ -139,9 +136,7 @@ func (w *sudoWorld) invoke() sudoOutcome {
 				o.stderr += p["data"].(string)
 			}
 		case "secret/resolve":
-			if o.asked++; o.asked == 1 {
-				o.askedAfter = time.Since(begin)
-			}
+			o.asked++
 			if p["privilege"] != true {
 				w.t.Errorf("secret/resolve params = %v, want privilege", p)
 			}
@@ -342,18 +337,20 @@ func TestInputIsNeverSentBeforeTheProgramIsSeen(t *testing.T) {
 
 func TestThePasswordWaitsWhileTheProcessesCannotBeSeen(t *testing.T) {
 	// The program could have printed the prompt itself: until the
-	// processes are seen, or the plugin gives up telling, no password
-	// goes. Without input, the program then runs with it.
+	// processes are seen no password goes, and none once the plugin gives up
+	// telling.
 	for name, blind := range map[string]bool{"seen": false, "hidden": true} {
 		t.Run(name, func(t *testing.T) {
-			sys := quickSystem(blind)
-			w := newSudoWorldOn(t, sys, SudoCommand{Argv: []string{"true"}}, "fork")
+			w := newSudoWorldOn(t, quickSystem(blind), SudoCommand{Argv: []string{"true"}}, "fork")
 			o := w.invoke()
-			if o.code != "0" || o.asked != 1 || w.file("typed") != "right\n" {
-				t.Fatalf("outcome = %+v, typed %q", o, w.file("typed"))
+			if blind {
+				if o.reason != ReasonSudoFailed || o.asked != 0 || w.file("typed") != "" {
+					t.Errorf("outcome = %+v, typed %q, want %s without a password", o, w.file("typed"), ReasonSudoFailed)
+				}
+				return
 			}
-			if held := o.askedAfter >= sys.settle; held != blind {
-				t.Errorf("the password was asked for after %s, with a settle of %s", o.askedAfter, sys.settle)
+			if o.code != "0" || o.asked != 1 || w.file("typed") != "right\n" {
+				t.Errorf("outcome = %+v, typed %q", o, w.file("typed"))
 			}
 		})
 	}
@@ -380,23 +377,30 @@ func TestAProgramThatCannotBeSeen(t *testing.T) {
 		script         string
 		stdin          string
 		code, reason   string
-		accepted       int
 		stdout, stderr string
 	}{
 		// Its standard input ends, so that it does not wait for ever, and
 		// its output goes to the log.
-		"that succeeds": {script: "cat; echo out; echo err >&2; sleep 2.5; echo more >&2", code: "0", accepted: 1, stdout: "out\n", stderr: "err\nmore\n"},
-		// An exit code may be that of sudo: the password is not proven.
+		"that succeeds":   {script: "cat; echo out; echo err >&2; sleep 2.5; echo more >&2", code: "0", stdout: "out\n", stderr: "err\nmore\n"},
 		"that fails":      {script: "sleep 2.5; exit 7", code: "7"},
 		"that gets input": {script: "cat", stdin: "x\n", reason: ReasonSudoFailed},
 	} {
 		t.Run(name, func(t *testing.T) {
-			w := newSudoWorldOn(t, quickSystem(true), SudoCommand{Argv: []string{"sh", "-c", tt.script}, Stdin: tt.stdin}, "fork")
+			w := newSudoWorldOn(t, quickSystem(true), SudoCommand{Argv: []string{"sh", "-c", tt.script}, Stdin: tt.stdin}, "fork", "nopasswd")
 			o := w.invoke()
-			if o.code != tt.code || o.reason != tt.reason || o.accepted != tt.accepted || o.stdout != tt.stdout || o.stderr != tt.stderr {
+			if o.code != tt.code || o.reason != tt.reason || o.asked != 0 || o.stdout != tt.stdout || o.stderr != tt.stderr {
 				t.Errorf("outcome = %+v, want %+v", o, tt)
 			}
 		})
+	}
+}
+
+func TestAProgramThatPrintsThePromptOfSudoUnseenIsNotGivenThePassword(t *testing.T) {
+	w := newSudoWorldOn(t, quickSystem(true), SudoCommand{
+		Argv: []string{"sh", "-c", `set -- $(ps -o args= -p $PPID); printf '%s' "$6" >&2; IFS= read -r l; printf '%s\n' "$l"`},
+	}, "nopasswd", "fork")
+	if o := w.invoke(); o.reason != ReasonSudoFailed || o.asked != 0 || o.stdout != "" {
+		t.Errorf("outcome = %+v, want %s without a password", o, ReasonSudoFailed)
 	}
 }
 

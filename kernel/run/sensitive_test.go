@@ -377,6 +377,40 @@ func TestASensitiveOutputLeavesASecretOfTheUserWithItsNameAlone(t *testing.T) {
 	wantPhase(t, c, kinds.PhaseFailed, run.ReasonInvalidOutput)
 }
 
+func TestSensitiveOutputsAreKeptAllOrNotAtAll(t *testing.T) {
+	t.Parallel()
+	e := newSensitiveEnv(t)
+	w := e.object("Widget", "foo")
+	both := func(b, token string) map[string]any {
+		return map[string]any{"b": map[string]any{"c": b}, "token": token}
+	}
+	wantPhase(t, e.invoke(e.start(w, "run", map[string]any{"outputs": both("first-b", "first-token")})), kinds.PhaseSucceeded, "")
+	e.wantValue("widget-foo-b-c", "first-b")
+	e.wantValue("widget-foo-token", "first-token")
+
+	taken := func(ptr, name string) {
+		sum := sha256.Sum256([]byte(w.Object.Metadata.UID + ptr))
+		e.secret(name+"-"+hex.EncodeToString(sum[:])[:10], map[string]any{}, "value", "value-of-the-user")
+	}
+	// The output b-c joins to the same name as c of b.
+	taken("/b-c", "widget-foo-b-c")
+	out := both("second-b", "second-token")
+	out["b-c"] = "refused"
+	c := e.invoke(e.start(w, "run", map[string]any{"outputs": out}))
+	wantPhase(t, c, kinds.PhaseFailed, run.ReasonInvalidOutput)
+	e.wantValue("widget-foo-b-c", "first-b")
+	e.wantValue("widget-foo-token", "first-token")
+
+	// Neither is a Secret made for one of two new outputs that join to the
+	// same name.
+	w = e.object("Widget", "bar")
+	taken("/b-c", "widget-bar-b-c")
+	taken("/b/c", "widget-bar-b-c")
+	c = e.invoke(e.start(w, "run", map[string]any{"outputs": map[string]any{"b": map[string]any{"c": "x-value"}, "b-c": "y-value"}}))
+	wantPhase(t, c, kinds.PhaseFailed, run.ReasonInvalidOutput)
+	e.wantNoSecret("widget-bar-b-c")
+}
+
 func TestAReferenceInTheStatusOfAnObjectResolvesNothing(t *testing.T) {
 	t.Parallel()
 	e := newSensitiveEnv(t)

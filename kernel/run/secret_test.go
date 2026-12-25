@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/go-cmp/cmp"
 
@@ -685,4 +686,40 @@ func TestAKeyLongerThanAnySecretDeclaresIsRefused(t *testing.T) {
 		t.Errorf("calls in the audit log (-want +got):\n%s", diff)
 	}
 	wantRefused(t, e.resolve(w, ref("wide", longest+"k")), jsonrpc.CodeInvalidParams, "InvalidParams")
+}
+
+func TestALongErrorOfAPluginIsCutInTheRunAndWholeInItsLog(t *testing.T) {
+	t.Parallel()
+	e := newSecretEnv(t)
+	w := e.world()
+	const value, kib64 = "tok-0123456789", 64 << 10
+	fail := func(msg string, details any) run.Created {
+		return e.invoke(e.start(w, "run", map[string]any{
+			"do": "secret", "refs": []any{ref("api-token", "value")}, "fail": msg, "details": details,
+		}))
+	}
+
+	c := fail("it failed", map[string]any{"all": "{long}"})
+	if got := c.Status.Error; got.Message != "it failed" || got.Details != nil {
+		t.Errorf("error = %q, details %t; want the long details left out", got.Message, got.Details != nil)
+	}
+	c = fail("it failed: {long}", nil)
+	wantPhase(t, c, kinds.PhaseFailed, "FailedOnPurpose")
+	if got := c.Status.Error; !strings.HasPrefix(got.Message, "it failed: aaa") || len(got.Message) > kib64+100 || !strings.HasSuffix(got.Message, "more bytes left out)") {
+		t.Errorf("error = %.40q of %d bytes, want it cut at 64 KiB", got.Message, len(got.Message))
+	}
+	if log := e.logOf(c); !strings.HasSuffix(log, "it failed: "+strings.Repeat("a", 15<<20)+"\n") {
+		t.Errorf("the log holds %d bytes, want the whole message", len(log))
+	}
+
+	// The secret is masked before the message is cut within it.
+	c = fail(strings.Repeat("é", kib64/2-3)+"{v} and more", map[string]any{"few": "bytes"})
+	if got := c.Status.Error; strings.Contains(got.Message, value[:3]) || !utf8.ValidString(got.Message) || got.Details == nil {
+		t.Errorf("error ends in %q, details %v; want the secret masked and the details kept", got.Message[kib64-20:], got.Details)
+	}
+
+	c = fail("short", map[string]any{"few": "bytes"})
+	if got := c.Status.Error; got.Message != "short" || strings.Contains(e.logOf(c), "short") {
+		t.Errorf("error = %q, log %q; want a short message as it is, not in the log", got.Message, e.logOf(c))
+	}
 }

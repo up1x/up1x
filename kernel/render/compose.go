@@ -83,6 +83,10 @@ type ChildEntry struct {
 	ID     string    `json:"id"`
 	Object ObjectRef `json:"object"`
 	Digest string    `json:"digest"`
+	// Calls and CallsFor are those of Input for a child that is not stored yet;
+	// one that is keeps its own.
+	Calls    []StaticCall `json:"calls,omitzero"`
+	CallsFor string       `json:"callsFor,omitzero"`
 }
 
 // childOf is what the rendering of a child knows of its parent.
@@ -282,7 +286,11 @@ func (p *Prepared) renderSpec(ctx context.Context, res *Result, t *catalog.Child
 		},
 		Spec: spec,
 	}
-	cp, err := p.r.prepare(ctx, Input{Object: obj, Files: files, Calls: o.target.Calls, CallsFor: o.target.CallsFor}, &childOf{
+	in := Input{Object: obj, Files: files, Calls: o.target.Calls, CallsFor: o.target.CallsFor, Composed: o.target.Composed}
+	if i := slices.IndexFunc(p.in.Composed, func(e ChildEntry) bool { return e.Object == o.ref }); i >= 0 && !o.exists {
+		in.Calls, in.CallsFor = p.in.Composed[i].Calls, p.in.Composed[i].CallsFor
+	}
+	cp, err := p.r.prepare(ctx, in, &childOf{
 		parent: refTo(p.kind, parent.Metadata.Name), contribution: res.APIContribution, labels: labels, known: known, lasting: lasting,
 	})
 	if err != nil {
@@ -463,7 +471,11 @@ func (p *Prepared) adoptChildren(res *Result, objs []childObject) {
 			res.APIContribution = append(res.APIContribution, Contribution{Ref: new(objs[i].ref), Via: new(entry)})
 			break
 		}
-		res.Composed = append(res.Composed, ChildEntry{ID: c.ID, Object: objs[i].ref, Digest: c.Result.Digest})
+		entry := ChildEntry{ID: c.ID, Object: objs[i].ref, Digest: c.Result.Digest}
+		if !objs[i].exists {
+			entry.Calls, entry.CallsFor = staticCalls(c.Result.Calls), c.Result.CallsFor
+		}
+		res.Composed = append(res.Composed, entry)
 	}
 	for _, c := range res.Children {
 		// The children of a child are the concern of that child alone, which

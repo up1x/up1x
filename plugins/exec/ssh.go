@@ -48,7 +48,8 @@ const maxHeld = 64 << 10
 // executeRemote runs p on the remote Host h, through ssh, for the Run r:
 // as root, or as become says, for an action with privilege root, and else
 // never as root and, on Linux, with no_new_privs. Variables and the input of
-// p go on the standard input of ssh, never in its arguments.
+// p go on the standard input of ssh, and only the names of variables, for sudo,
+// in arguments on the Host.
 func executeRemote(ctx context.Context, r *sdk.Request, h *remote, p program) (*sdk.Result, error) {
 	for _, a := range p.argv {
 		if strings.ContainsRune(a, 0) {
@@ -59,12 +60,9 @@ func executeRemote(ctx context.Context, r *sdk.Request, h *remote, p program) (*
 	// The agent of this machine means nothing on the other one.
 	delete(env, "SSH_AUTH_SOCK")
 	maps.Copy(env, p.env)
-	block, err := envBlock(env)
-	if err != nil {
-		return nil, err
-	}
+	names := strings.Join(slices.Sorted(maps.Keys(env)), ",")
 	s := newSSHRun(r, h, p.argv[0])
-	s.payload = block + p.stdin
+	s.input = p.stdin
 	var script string
 	if r.Traits.Privilege == "root" {
 		if r.Privilege == nil {
@@ -78,10 +76,18 @@ func executeRemote(ctx context.Context, r *sdk.Request, h *remote, p program) (*
 		}
 		if h.method == "sudo" {
 			s.prompt = "up1x-" + rand.Text() + ":"
+			if _, ok := env["LANGUAGE"]; !ok {
+				// sudo then says in English why it fails, which SudoError reads.
+				env["LANGUAGE"] = "en"
+			}
 		}
-		script = remoteScript(scriptBecome, append([]string{s.nonce, s.prompt, h.becomeUser, h.method, scriptBecomeRun}, p.argv...)...)
+		script = remoteScript(scriptBecome, append([]string{s.nonce, s.prompt, h.becomeUser, h.method, scriptBecomeRun, names}, p.argv...)...)
 	} else {
 		script = remoteScript(scriptUser, append([]string{s.nonce}, p.argv...)...)
+	}
+	var err error
+	if s.env, err = envBlock(env); err != nil {
+		return nil, err
 	}
 	code, err := s.run(ctx, script)
 	if err != nil {
@@ -141,9 +147,9 @@ type sshRun struct {
 	nonce   string
 	// prompt is the prompt of sudo, or empty when sudo does not run.
 	prompt string
-	// payload is what the script reads, the variables, and the program
-	// gets on standard input once the script asks for the variables.
-	payload string
+	// env are the variables, which the script reads once it asks for them, and
+	// input is what the program gets on standard input once it runs.
+	env, input string
 	// stdout takes the standard output instead of the log, if set.
 	stdout io.Writer
 
@@ -152,7 +158,7 @@ type sshRun struct {
 	events chan sshEvent
 	gone   chan struct{}
 
-	// ready is set once the script asked for the variables, running once
+	// ready is set once the script asked for the variables, and running once
 	// the program is about to start.
 	ready    bool
 	running  bool
@@ -271,31 +277,35 @@ func (s *sshRun) wait(ctx context.Context) (int, error) {
 
 // stderr takes what came on standard error: what ssh, the login shell,
 // the script and sudo say until the program runs, and the output of the
-// program from then on. The prompt of sudo is looked for only until the
-// script asks for the variables, and the reports of the script only until
-// the program runs.
+// program from then on. The prompt of sudo is looked for only once the script
+// was given the variables, as sudo runs after that, and neither it nor a report
+// of the script once the program runs, which could print them.
 func (s *sshRun) stderr(ctx context.Context, data []byte) {
 	if s.running {
 		_ = s.r.Log("stderr", string(data))
 		return
 	}
 	s.held = append(s.held, data...)
-	for s.prompt != "" && s.fail == nil && !s.ready {
-		before, after, ok := bytes.Cut(s.held, []byte(s.prompt))
-		if !ok {
-			break
-		}
-		s.held = append(bytes.Clone(before), after...)
-		if err := s.asked(ctx); err != nil {
-			s.fail = err
-			// sudo reads the end of its input instead of a password, and
-			// ends without running the program.
-			_ = s.stdin.Close()
-		}
-	}
 	tag := []byte(s.nonce + " ")
 	for {
 		i := bytes.Index(s.held, tag)
+		if s.prompt != "" && s.fail == nil && s.ready {
+			// What follows a report may be of the program.
+			said, rest := s.held, []byte(nil)
+			if i >= 0 {
+				said, rest = s.held[:i], s.held[i:]
+			}
+			if before, after, ok := bytes.Cut(said, []byte(s.prompt)); ok {
+				s.held = slices.Concat(before, after, rest)
+				if err := s.asked(ctx); err != nil {
+					s.fail = err
+					// sudo reads the end of its input instead of a password, and
+					// ends without running the program.
+					_ = s.stdin.Close()
+				}
+				continue
+			}
+		}
 		if i < 0 {
 			break
 		}
@@ -305,57 +315,49 @@ func (s *sshRun) stderr(ctx context.Context, data []byte) {
 		}
 		word := string(s.held[i+len(tag) : i+j])
 		before, rest := bytes.Clone(s.held[:i]), bytes.Clone(s.held[i+j+1:])
+		if s.sent && !s.accepted {
+			// What sudo runs reports, so sudo took the password. Without it the
+			// kernel only asks for the password again next time.
+			s.accepted = true
+			_ = s.r.PrivilegeAccepted(ctx)
+		}
 		switch {
 		case word == reportRun:
 			s.started(before, rest)
 			return
 		case word == reportEnv && !s.ready:
-			s.variables(ctx)
+			s.ready = true
+			s.write(s.env, false)
 		case s.fail == nil:
 			s.fail = s.report(word)
-		}
-		if s.abort {
-			return
 		}
 		s.held = slices.Concat(before, rest)
 	}
 	s.held = s.held[max(0, len(s.held)-maxHeld):]
 }
 
-// variables sends the variables and the input of the program, which the
-// script asked for: sudo, if it ran, took the password.
-func (s *sshRun) variables(ctx context.Context) {
-	s.ready = true
-	if s.fail != nil {
-		// Its input was closed already, so it would run without it.
-		s.abort = true
-		return
-	}
-	if s.sent && !s.accepted {
-		s.accepted = true
-		// Without it the kernel only asks for the password again next time.
-		_ = s.r.PrivilegeAccepted(ctx)
-	}
-	stdin, payload := s.stdin, s.payload
-	// It ends when the program has read it all, or has ended.
+// write sends text, which the script or the program reads, and then the end of
+// the input when last is set.
+func (s *sshRun) write(text string, last bool) {
+	stdin := s.stdin
+	// It ends when it was all read, or ssh has ended.
 	go func() {
-		_, _ = io.WriteString(stdin, payload)
-		_ = stdin.Close()
+		_, _ = io.WriteString(stdin, text)
+		if last {
+			_ = stdin.Close()
+		}
 	}()
 }
 
-// started notes that the program is about to run: before is what came on
-// standard error until then, rest what came after.
+// started notes that the program is about to run, and sends its input: before is
+// what came on standard error until then, rest what came after.
 func (s *sshRun) started(before, rest []byte) {
 	s.running, s.held = true, nil
 	if s.fail != nil {
 		s.abort = true
 		return
 	}
-	if !s.ready {
-		// The probe reads nothing.
-		_ = s.stdin.Close()
-	}
+	s.write(s.input, true)
 	if text := bytes.TrimLeft(before, "\n"); len(text) > 0 {
 		_ = s.r.Log("stderr", string(text))
 	}

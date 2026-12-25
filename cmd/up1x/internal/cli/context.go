@@ -205,7 +205,7 @@ func cmdServeToken(ctx context.Context, env *Env, args []string) error {
 		}
 		printRows(env.Stdout, rows)
 		return nil
-	case sub == "revoke" && len(rest) == 1:
+	case sub == "revoke" && len(rest) == 1 && f.output == "":
 		if err := s.call(ctx, daemon.MethodRevokeToken, daemon.RevokeTokenParams{ID: rest[0]}, nil); err != nil {
 			return err
 		}

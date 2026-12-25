@@ -194,7 +194,12 @@ until then `up1x doctor` warns of a key in no backup.
 `up1x store restore <file>` restores a backup into a workspace without a
 store, before any kernel runs on it, holding the lock a kernel takes. A
 store folder that holds a database, its `-wal` or `-shm` file, or a key
-file is refused, and left as it is.
+file is refused, and left as it is. A store folder that is missing, though the
+workspace has an id, is made again for that id, with the store in it, and both
+pointers of the workspace are written; until then, and when the restore fails, the
+folder stays missing and the pointers as they were. That is refused while a kernel
+still answers on the socket of the workspace, which the removal of the folder does not
+stop; the message gives the command that stops it.
 It copies the file into the store folder and readies the copy there, so
 a restore that fails, as with a wrong passphrase, leaves no store:
 

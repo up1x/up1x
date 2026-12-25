@@ -351,22 +351,22 @@ func TestCancelBeforeInvokeCancelsTheAction(t *testing.T) {
 
 func TestPrivilegedArgvIsAnsweredOutsideARun(t *testing.T) {
 	s := newTestServer()
-	s.PrivilegedArgv("Widget", "fixed", func(_ context.Context, o Object) ([]string, string) {
-		return []string{"/bin/ls", o.Name()}, ""
+	s.PrivilegedArgv("Widget", "fixed", func(_ context.Context, o Object) (SudoCommand, string) {
+		return SudoCommand{Argv: []string{"/bin/ls", o.Name()}, Dir: "sub"}, ""
 	})
-	s.PrivilegedArgv("Widget", "varies", func(context.Context, Object) ([]string, string) {
-		return []string{"/bin/ls"}, "it varies"
+	s.PrivilegedArgv("Widget", "varies", func(context.Context, Object) (SudoCommand, string) {
+		return SudoCommand{Argv: []string{"/bin/ls"}}, "it varies"
 	})
-	s.PrivilegedArgv("Widget", "nothing", func(context.Context, Object) ([]string, string) { return nil, "" })
+	s.PrivilegedArgv("Widget", "nothing", func(context.Context, Object) (SudoCommand, string) { return SudoCommand{}, "" })
 	k := start(t, s)
 	for action, want := range map[string]string{
-		"fixed":   `{"argv":["/bin/ls","w"]}`,
+		"fixed":   `{"argv":["/bin/ls","w"],"dir":"sub"}`,
 		"varies":  `{"message":"it varies"}`,
 		"nothing": `{"message":"the action names no program"}`,
 	} {
 		k.send(`{"jsonrpc":"2.0","id":1,"method":"action/privilegedArgv","params":{"action":"` + action + `",` +
 			`"object":{"apiVersion":"test.up1x.dev/v1alpha1","kind":"Widget","metadata":{"name":"w"},"spec":{}}}}`)
-		if got, _ := jsonv2.Marshal(k.recv()["result"]); string(got) != want {
+		if got, _ := jsonv2.Marshal(k.recv()["result"], jsonv2.Deterministic(true)); string(got) != want {
 			t.Errorf("%s = %s, want %s", action, got, want)
 		}
 	}

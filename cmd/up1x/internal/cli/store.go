@@ -105,7 +105,14 @@ func (s *session) backup(ctx context.Context, path string, withKey bool) error {
 }
 
 func (s *session) restore(ctx context.Context, path string, fork bool) error {
-	if _, err := os.Lstat(s.loc.Database()); err == nil {
+	loc, missing, err := storeloc.Missing(s.entry.Dir)
+	if err == nil && !missing {
+		loc, err = storeloc.Find(s.entry.Dir)
+	}
+	if err != nil {
+		return err
+	}
+	if _, err := os.Lstat(loc.Database()); err == nil {
 		return usage("%v", daemon.ErrHasStore)
 	}
 	if !fork {
@@ -124,13 +131,13 @@ func (s *session) restore(ctx context.Context, path string, fork bool) error {
 	if err != nil {
 		return err
 	}
-	out, err := daemon.Restore(ctx, s.loc, path, daemon.RestoreOptions{
+	out, err := daemon.Restore(ctx, loc, path, daemon.RestoreOptions{
 		Fork:       fork,
 		Passphrase: func() ([]byte, error) { return s.readPassphrase(false) },
 		Keyring:    s.env.Keyring, Principal: p.String(), Surface: string(principal.CLI),
 	})
 	switch {
-	case errors.Is(err, daemon.ErrHasStore), errors.Is(err, store.ErrNotABackup), errors.Is(err, daemon.ErrStoreChanged):
+	case errors.Is(err, daemon.ErrHasStore), errors.Is(err, store.ErrNotABackup), errors.Is(err, daemon.ErrStoreChanged), errors.Is(err, daemon.ErrRunning):
 		return usage("%v", err)
 	case err != nil:
 		return err

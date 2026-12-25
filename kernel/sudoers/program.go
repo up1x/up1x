@@ -29,14 +29,31 @@ func CheckProgram(path string) error { return checkProgram(path, canChange, 0) }
 type changeFunc func(string, fs.FileInfo) (bool, error)
 
 func checkProgram(path string, changes changeFunc, scripts int) error {
+	file, err := follow(path, changes)
+	if err != nil {
+		return err
+	}
+	info, err := os.Lstat(file)
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() || info.Mode()&0o111 == 0 {
+		return fmt.Errorf("%s is not a program", path)
+	}
+	return checkInterpreter(path, file, changes, scripts)
+}
+
+// follow returns path, an absolute one, without symbolic links, or an error
+// when the user can change what is there or on the way.
+func follow(path string, changes changeFunc) (string, error) {
 	// dir is the folder reached so far, free of symbolic links.
 	dir, rest := "/", strings.Split(path, "/")
 	info, err := os.Lstat(dir)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if err := refuse(dir, info, changes); err != nil {
-		return err
+		return "", err
 	}
 	for links := 0; len(rest) > 0; {
 		name := rest[0]
@@ -50,34 +67,28 @@ func checkProgram(path string, changes changeFunc, scripts int) error {
 		}
 		p := filepath.Join(dir, name)
 		if info, err = os.Lstat(p); err != nil {
-			return err
+			return "", err
 		}
 		if info.Mode()&fs.ModeSymlink == 0 {
 			if err := refuse(p, info, changes); err != nil {
-				return err
+				return "", err
 			}
 			dir = p
 			continue
 		}
 		if links++; links > maxLinks {
-			return fmt.Errorf("%s leads through too many symbolic links", path)
+			return "", fmt.Errorf("%s leads through too many symbolic links", path)
 		}
 		to, err := os.Readlink(p)
 		if err != nil {
-			return err
+			return "", err
 		}
 		if filepath.IsAbs(to) {
 			dir = "/"
 		}
 		rest = append(strings.Split(to, "/"), rest...)
 	}
-	if info, err = os.Lstat(dir); err != nil {
-		return err
-	}
-	if !info.Mode().IsRegular() || info.Mode()&0o111 == 0 {
-		return fmt.Errorf("%s is not a program", path)
-	}
-	return checkInterpreter(path, dir, changes, scripts)
+	return dir, nil
 }
 
 // checkInterpreter checks, as checkProgram does, the interpreter that file,

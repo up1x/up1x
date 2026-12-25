@@ -51,19 +51,98 @@ type Restored struct {
 // Restore makes the backup in file the store of the workspace at loc,
 // which has none. No kernel may start on the store until it is done, and
 // nothing is left in the store folder when it fails, as when the
-// passphrase is wrong. The Runs are readied with run.Restore.
-func Restore(ctx context.Context, loc *storeloc.Location, file string, opts RestoreOptions) (_ Restored, err error) {
+// passphrase is wrong. A folder that is missing, as storeloc.Missing tells, is
+// made with the store in it, and is missing still when the restore fails. The Runs
+// are readied with run.Restore. It returns ErrRunning when a kernel runs for the
+// workspace.
+func Restore(ctx context.Context, loc *storeloc.Location, file string, opts RestoreOptions) (Restored, error) {
 	if err := store.CheckBackup(ctx, file); err != nil {
 		return Restored{}, err
 	}
+	if _, err := os.Lstat(loc.Dir); errors.Is(err, fs.ErrNotExist) {
+		return restoreFolder(ctx, loc, file, opts)
+	}
+	return restoreAt(ctx, loc, file, opts, func() error { return checkLinked(loc.Workspace, loc) })
+}
+
+// restoreFolder is Restore into a store folder that is missing. No kernel starts
+// without it, so the store is made whole beside it first.
+func restoreFolder(ctx context.Context, loc *storeloc.Location, file string, opts RestoreOptions) (_ Restored, err error) {
+	if err := checkNoKernel(ctx, loc.ID); err != nil {
+		return Restored{}, err
+	}
+	stores := filepath.Dir(loc.Dir)
+	if err := os.MkdirAll(stores, 0o700); err != nil {
+		return Restored{}, fmt.Errorf("create the store folder: %w", err)
+	}
+	tmp, err := os.MkdirTemp(stores, ".restore-*")
+	if err != nil {
+		return Restored{}, fmt.Errorf("create the store folder: %w", err)
+	}
+	defer func() {
+		if err != nil {
+			_ = os.RemoveAll(tmp)
+		}
+	}()
+	still := func() error {
+		cur, missing, err := storeloc.Missing(loc.Workspace)
+		if err == nil && (!missing || *cur != *loc) {
+			err = fmt.Errorf("%w: %s", ErrStoreChanged, loc.Workspace)
+		}
+		return err
+	}
+	at := *loc
+	at.Dir = tmp
+	out, err := restoreAt(ctx, &at, file, opts, still)
+	if err != nil {
+		return Restored{}, err
+	}
+	if err := still(); err != nil {
+		return Restored{}, err
+	}
+	if err := os.Rename(tmp, loc.Dir); err != nil {
+		return Restored{}, fmt.Errorf("restore the store: %w", err)
+	}
+	if err := loc.Link(); err != nil {
+		return Restored{}, fmt.Errorf("the store, from that with the fencing scope %s, is restored in %s, so do not restore it again, "+
+			"but the workspace does not name it yet: %w; once that can be written, up1x apply writes it", out.From, loc.Dir, err)
+	}
+	return out, nil
+}
+
+// checkNoKernel fails with ErrRunning when a kernel still answers for the workspace
+// whose id is id, though its store folder, and so the lock it holds, is gone: it would
+// go on beside one that runs on the store restored.
+func checkNoKernel(ctx context.Context, id string) error {
+	sock, err := SocketPath(id)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	c, err := dialSocket(ctx, sock, nil)
+	switch {
+	case errors.Is(err, errNoAnswer):
+		return nil
+	case err != nil:
+		return fmt.Errorf("%w, though its folder is gone, and does not say which: %w; end its process, then restore again", ErrRunning, err)
+	}
+	pid := c.Status.PID
+	_ = c.Close()
+	return fmt.Errorf("%w, though its folder is gone; stop it with kill %d, then restore again", ErrRunning, pid)
+}
+
+// restoreAt restores the backup in file into the folder of loc, unless linked,
+// called once that is locked, fails.
+func restoreAt(ctx context.Context, loc *storeloc.Location, file string, opts RestoreOptions, linked func() error) (_ Restored, err error) {
 	lock, err := lockStore(loc.Dir)
 	if err != nil {
 		return Restored{}, err
 	}
 	defer func() { err = errors.Join(err, lock.Close()) }()
-	// loc was read before the lock; a relink or fork since may have left
+	// The location was read before the lock; a relink or fork since may have left
 	// this store, and a restore must not fill a store no workspace uses.
-	if err := checkLinked(loc.Workspace, loc); err != nil {
+	if err := linked(); err != nil {
 		return Restored{}, err
 	}
 	// Checked under the lock, so no kernel makes a store meanwhile. What a

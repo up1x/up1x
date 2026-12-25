@@ -221,9 +221,10 @@ func run(ctx context.Context, env *Env) error {
 		return err
 	}
 	// relink and fork replace the pointers to the store, so they do not
-	// look for one first, which would make a new one.
-	relinking := cmd == "store" && len(f.args) > 0 && (f.args[0] == "relink" || f.args[0] == "fork")
-	s, err := open(env, f, !relinking)
+	// look for one first, which would make a new one. restore looks for it
+	// itself, as its folder may be missing.
+	pointing := cmd == "store" && len(f.args) > 0 && slices.Contains([]string{"relink", "fork", "restore"}, f.args[0])
+	s, err := open(env, f, !pointing)
 	if err != nil {
 		return err
 	}

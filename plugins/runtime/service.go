@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -15,9 +16,17 @@ import (
 // apiVersion is the apiVersion of the kinds of the plugin.
 const apiVersion = "runtime.up1x.dev/v1alpha1"
 
-// nextSuffix follows the name of a Service in that of the container that is
-// to replace the one it has. No object has a name with an underscore.
+// nextSuffix follows the name of the container of a Service in that of the one
+// that is to replace it. No object has a name with an underscore.
 const nextSuffix = "_up1x_next"
+
+// containerName returns the name of the container of the Service name of the Store
+// whose fencingScope is scope, as every workspace of a machine shares one Docker.
+//
+// shortcut: with a name of more than 54 characters it is no label that DNS takes,
+// so others reach it by the name of the Service alone; cut it with a hash once
+// someone needs outputs.host of such a Service.
+func containerName(name, scope string) string { return name + "-" + sdk.ScopeShort(scope) }
 
 // getFunc reads an object the target of a Run refers to.
 type getFunc func(ctx context.Context, ref sdk.ObjectRef) (sdk.Object, error)
@@ -128,25 +137,8 @@ func (p *plugin) ensureService(ctx context.Context, r *sdk.Request, get getFunc,
 	if err != nil {
 		return nil, err
 	}
-	name := r.Object.Name()
-	// own finds a container that the Run may change.
-	own := func(name string) (*resource, error) {
-		c, err := find(ctx, p.docker, "container", name)
-		switch {
-		case err != nil || c == nil:
-			return nil, err
-		case adopt:
-			err = adoptable(c, "container", name, r)
-		default:
-			err = owned(c, "container", name, &r.Object, scope)
-		}
-		return c, err
-	}
-	c, err := own(name)
-	if err != nil {
-		return nil, err
-	}
-	next, err := own(name + nextSuffix)
+	name := containerName(r.Object.Name(), scope)
+	c, next, mine, err := p.containers(ctx, r, scope, adopt)
 	if err != nil {
 		return nil, err
 	}
@@ -184,7 +176,7 @@ func (p *plugin) ensureService(ctx context.Context, r *sdk.Request, get getFunc,
 			return nil, err
 		}
 	}
-	if c != nil && c.labels()[configLabel] == config {
+	if c != nil && c.labels()[configLabel] == config && strings.TrimPrefix(c.Name, "/") == name {
 		if !c.State.Running {
 			if _, err := p.docker(ctx, "container", "start", "--", c.ID); err != nil {
 				return nil, err
@@ -192,16 +184,99 @@ func (p *plugin) ensureService(ctx context.Context, r *sdk.Request, get getFunc,
 		}
 		return serviceResult(name, c.ID), nil
 	}
-	return p.newContainer(ctx, name, c, append([]string{
-		"--label=" + scopeLabel + "=" + scope, "--label=" + configLabel + "=" + config,
+	return p.newContainer(ctx, name, c, mine, append([]string{
+		"--label=" + scopeLabel + "=" + scope, "--label=" + objectLabel + "=" + objectID(&r.Object), "--label=" + configLabel + "=" + config,
 	}, args...))
+}
+
+// containers returns the container that the Service of r has, or that adopt takes over,
+// and next, the one that is to replace it. mine is the one of this Store that gives way
+// to one that is adopted.
+func (p *plugin) containers(ctx context.Context, r *sdk.Request, scope string, adopt bool) (c, next, mine *resource, err error) {
+	// own finds a container that the Run may change.
+	own := func(name string) (*resource, error) {
+		c, err := find(ctx, p.docker, "container", name)
+		switch {
+		case err != nil || c == nil:
+			return nil, err
+		case adopt:
+			err = adoptable(c, "container", name, r)
+		default:
+			err = owned(c, "container", name, &r.Object, scope)
+		}
+		return c, err
+	}
+	c, next, err = pair(own, containerName(r.Object.Name(), scope))
+	if err != nil || !adopt {
+		return c, next, nil, err
+	}
+	from := r.FromScope
+	if from == "" || from == scope {
+		if c == nil {
+			// One that has the name of the Service alone.
+			c, err = own(r.Object.Name())
+		}
+		if err != nil || c != nil || next != nil || from == scope {
+			return c, next, nil, err
+		}
+		if from, err = p.otherScope(ctx, &r.Object); err != nil || from == "" {
+			return nil, nil, nil, err
+		}
+	}
+	old, oldNext, err := pair(own, containerName(r.Object.Name(), from))
+	if err != nil || old == nil && oldNext == nil {
+		return c, next, nil, err
+	}
+	// It holds the data: what an apply of this Store ran beside it since goes, and so
+	// does next, which is not whole while the old one is there.
+	taken := cmp.Or(old, oldNext)
+	for _, half := range []*resource{next, oldNext} {
+		if half == nil || half == taken {
+			continue
+		}
+		if _, err := p.docker(ctx, "container", "rm", "--force", "--", half.ID); err != nil {
+			return nil, nil, nil, err
+		}
+	}
+	return taken, nil, c, nil
+}
+
+// otherScope returns the scope of the one Store that has containers of o, or ""
+// when none has: with several it is not known which holds what o is to go on with.
+func (p *plugin) otherScope(ctx context.Context, o *sdk.Object) (string, error) {
+	out, err := p.docker(ctx, "container", "ls", "--filter=label="+objectLabel+"="+objectID(o), "--all", `--format={{.Label "`+scopeLabel+`"}}`)
+	if err != nil {
+		return "", err
+	}
+	scopes := strings.Fields(string(out))
+	slices.Sort(scopes)
+	switch scopes = slices.Compact(scopes); len(scopes) {
+	case 0:
+		return "", nil
+	case 1:
+		return scopes[0], nil
+	}
+	return "", &sdk.Error{
+		Code: sdk.CodeConflict, Reason: "SeveralScopes",
+		Message: "the stores " + strings.Join(scopes, " and ") + " each have a container of " + objectID(o) + "; name the one to take over with --from-scope",
+	}
+}
+
+// pair returns the container name and the one that is to replace it, as own finds
+// them.
+func pair(own func(name string) (*resource, error), name string) (c, next *resource, err error) {
+	if c, err = own(name); err != nil {
+		return nil, nil, err
+	}
+	next, err = own(name + nextSuffix)
+	return c, next, err
 }
 
 // newContainer runs the container name with args in place of old, nil when
 // there is none. It starts last, as old may hold its ports, and is there
 // before old goes, so that at any time a container names the anonymous
-// volumes.
-func (p *plugin) newContainer(ctx context.Context, name string, old *resource, args []string) (*sdk.Result, error) {
+// volumes. mine, when not nil, holds the name now, and goes before old.
+func (p *plugin) newContainer(ctx context.Context, name string, old, mine *resource, args []string) (*sdk.Result, error) {
 	as := name
 	if old != nil {
 		as += nextSuffix
@@ -215,6 +290,9 @@ func (p *plugin) newContainer(ctx context.Context, name string, old *resource, a
 	if old != nil {
 		// Never --volumes: the volumes of a Service outlive its container.
 		steps = [][]string{{"rm", "--force", "--", old.ID}, {"rename", "--", id, name}, {"start", "--", id}}
+	}
+	if mine != nil {
+		steps = slices.Insert(steps, 0, []string{"rm", "--force", "--", mine.ID})
 	}
 	for _, s := range steps {
 		if _, err := p.docker(ctx, append([]string{"container"}, s...)...); err != nil {
@@ -331,7 +409,7 @@ func runArgs(ctx context.Context, r *sdk.Request, get getFunc, image string) ([]
 		if err != nil {
 			return nil, err
 		}
-		args = append(args, "--network="+n)
+		args = append(args, networkArg(n, r.Object.Name()))
 	}
 	mounts, err := mountArgs(ctx, r, get)
 	if err != nil {
@@ -344,6 +422,16 @@ func runArgs(ctx context.Context, r *sdk.Request, get getFunc, image string) ([]
 		rest = append(ep[1:len(ep):len(ep)], rest...)
 	}
 	return append(append(args, "--", image), rest...), nil
+}
+
+// networkArg returns the argument that puts the container of the Service name on
+// network, where the others reach it by name. Docker takes no other name on the
+// networks that it has from the start.
+func networkArg(network, name string) string {
+	if slices.Contains([]string{"bridge", "host", "none", "default"}, network) {
+		return "--network=" + network
+	}
+	return "--network=name=" + network + ",alias=" + name
 }
 
 func healthArgs(h map[string]any) []string {
@@ -465,7 +553,8 @@ func (p *plugin) containerRemove(ctx context.Context, r *sdk.Request) (*sdk.Resu
 	if err != nil {
 		return nil, err
 	}
-	for _, name := range []string{r.Object.Name(), r.Object.Name() + nextSuffix} {
+	container := containerName(r.Object.Name(), scope)
+	for _, name := range []string{container, container + nextSuffix} {
 		c, err := find(ctx, p.docker, "container", name)
 		if err != nil {
 			return nil, err

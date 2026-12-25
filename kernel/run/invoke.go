@@ -387,6 +387,7 @@ func (iv *Invoker) Invoke(ctx context.Context, name string) (Created, error) {
 	if c.Spec.DryRun {
 		plan, callErr := iv.callPlan(ctx, b, params, timeout)
 		iv.flushLog(ctx, b)
+		iv.logLongError(ctx, b, callErr)
 		err = iv.opts.Store.Tx(ctx, func(tx *store.Tx) error {
 			var err error
 			if c, err = Get(ctx, tx, name); err != nil {
@@ -410,6 +411,7 @@ func (iv *Invoker) Invoke(ctx context.Context, name string) (Created, error) {
 	}
 	withholdLog(b)
 	iv.flushLog(ctx, b)
+	iv.logLongError(ctx, b, callErr)
 
 	var forwarded []string
 	if hostEnv {
@@ -599,6 +601,7 @@ func (iv *Invoker) Plan(ctx context.Context, name string) (*Plan, error) {
 	params.Dirs = dirs
 	plan, err := iv.callPlan(ctx, b, params, timeout)
 	iv.flushLog(ctx, b)
+	iv.logLongError(ctx, b, err)
 	if err != nil {
 		return nil, maskError(b.masker, err)
 	}
@@ -1104,12 +1107,15 @@ func failWith(ctx context.Context, tx *store.Tx, c *Created, e *jsonrpc.Error, n
 	c.Status.Error.Reason = ReasonPluginError
 	if e.Data != nil {
 		if e.Data.Reason != "" {
-			c.Status.Error.Reason = e.Data.Reason
+			c.Status.Error.Reason = cutText(e.Data.Reason)
 		}
 		c.Status.Error.Retryable = e.Data.Retryable
-		// Details the kernel cannot store as they are are left out.
+		// Details the kernel cannot store as they are, or that are too long, are
+		// left out.
 		if d := e.Data.Details; d != nil && checkNumbers(d, "") == nil {
-			c.Status.Error.Details = value.Clone(d)
+			if b, err := jcs.Marshal(d); err == nil && len(b) <= maxErrorText {
+				c.Status.Error.Details = value.Clone(d)
+			}
 		}
 	}
 	return c.Save(ctx, tx)

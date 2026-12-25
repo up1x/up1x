@@ -2,6 +2,7 @@ package cli
 
 import (
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -223,6 +224,9 @@ var commandFlags = map[string]flagSpec{
 	"secret": {values: map[string]func(*flags, string) error{"key": func(f *flags, v string) error { f.key = v; return nil }}},
 }
 
+// withoutOutput are the commands that print nothing the API answers.
+var withoutOutput = []string{"adopt", "approve", "cancel", "login", "logs", "schema", "secret", "store", "workspace"}
+
 // parseFlags reads the flags of the command cmd from args.
 func parseFlags(cmd string, args []string) (*flags, error) {
 	f := &flags{}
@@ -268,6 +272,9 @@ func parseFlags(cmd string, args []string) (*flags, error) {
 		if err := fn(f, value); err != nil {
 			return nil, err
 		}
+	}
+	if f.output != "" && slices.Contains(withoutOutput, cmd) {
+		return nil, usage("%s takes no -o", cmd)
 	}
 	if f.dashed && cmd != "run" {
 		return nil, usage("%s takes no arguments after --", cmd)

@@ -397,7 +397,34 @@ func cmdRun(ctx context.Context, s *session, f *flags) error {
 	if f.output != "" && f.dryRun {
 		return s.print(res, f.output)
 	}
-	return s.awaitAll(ctx, []string{res.Run.Metadata.Name}, f.wait)
+	return s.awaitRun(ctx, res.Run.Metadata.Name, f)
+}
+
+// awaitRun is awaitAll of the Run named name. With -o the Run is then printed as it
+// is, alone on standard output: what the command says meanwhile goes to standard
+// error.
+func (s *session) awaitRun(ctx context.Context, name string, f *flags) error {
+	if f.output == "" {
+		return s.awaitAll(ctx, []string{name}, f.wait)
+	}
+	env, terminal := s.env, s.env.terminal()
+	quiet := *env
+	quiet.Stdout, quiet.Terminal = env.Stderr, func() bool { return terminal }
+	s.env = &quiet
+	err := s.awaitAll(ctx, []string{name}, f.wait)
+	s.env = env
+	if _, ok := errors.AsType[*exitError](err); err != nil && !ok {
+		return err
+	}
+	var raw jsontext.Value
+	ref := api.Ref{APIVersion: kinds.APIVersion, Kind: kinds.Run, Name: name}
+	if err := s.call(ctx, api.MethodGet, api.GetParams{Ref: ref}, &raw); err != nil {
+		return err
+	}
+	if err := s.printRaw(raw, f.output); err != nil {
+		return err
+	}
+	return err
 }
 
 // cmdRetry makes a Run that retries a Run that ended other than Succeeded.
@@ -413,7 +440,7 @@ func cmdRetry(ctx context.Context, s *session, f *flags) error {
 	if err := s.call(ctx, api.MethodRun, api.RunParams{RetryOf: name, FromStart: f.fromStart, NoSudoCache: f.noSudoCache}, &res); err != nil {
 		return err
 	}
-	return s.awaitAll(ctx, []string{res.Run.Metadata.Name}, f.wait)
+	return s.awaitRun(ctx, res.Run.Metadata.Name, f)
 }
 
 // inputs returns the inputs that --inputs and --with give. A value of

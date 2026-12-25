@@ -16,7 +16,7 @@ spec:
       schema:
         spec:
           type: object
-          description: A program that keeps running. With backend docker it is a container named as the object, which other containers on its networks reach by that name. With launchd or systemd it is a service of that manager, which keeps running without the kernel. With process, for development, it runs only while the kernel does.
+          description: A program that keeps running. With backend docker it is a container, which other containers on its networks reach by the name of the object, or by status.outputs.host, which no other workspace of the machine shares. With launchd or systemd it is a service of that manager, which keeps running without the kernel. With process, for development, it runs only while the kernel does.
           additionalProperties: false
           required: [backend]
           properties:

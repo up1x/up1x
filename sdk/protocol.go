@@ -222,6 +222,7 @@ type privilegedArgvParams struct {
 
 type privilegedArgvResult struct {
 	Argv    []string `json:"argv,omitzero"`
+	Dir     string   `json:"dir,omitzero"`
 	Message string   `json:"message,omitzero"`
 }
 

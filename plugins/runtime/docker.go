@@ -20,9 +20,9 @@ const (
 	// configLabel holds a digest of what a container was run with, so that
 	// a converge runs it again only when that changed.
 	configLabel = "dev.up1x.config"
-	// objectLabel names the object, as <Kind>/<name>, that a network or
-	// volume was created for, so that two objects that name one resource
-	// in Docker never share it.
+	// objectLabel names the object, as <Kind>/<name>, that a network, volume or
+	// container was created for, so that two objects that name one resource
+	// in Docker never share it, and an adopt finds the containers of a Service.
 	objectLabel = "dev.up1x.object"
 )
 

@@ -13,7 +13,7 @@
 //	  "healthSeen": "/f",           // writes that file once one it never answers comes
 //	  "ignoreCancel": true,         // keeps running actions after action/cancel
 //	  "privilegedArgv": {           // by action, how it answers
-//	    "sudo": {"argv": ["/bin/ls"], "message": "why not"} // action/privilegedArgv;
+//	    "sudo": {"argv": ["/bin/ls"], "dir": "sub", "message": "why not"} // action/privilegedArgv;
 //	  }                             // "$spec" in the message is the spec of the object;
 //	}                               // with "stall": true it never answers
 //	"validate": {                   // how it answers object/validate for
@@ -72,7 +72,8 @@
 //	            inputs.status as the status of the target, and outputs
 //	            inputs.outputs,
 //	            or fails with inputs.fail as the message and
-//	            inputs.details as the details. Its dry run
+//	            inputs.details as the details, in which {long} is 15 MiB of
+//	            text too. Its dry run
 //	            writes inputs.planLines to stdout and returns inputs.plan or
 //	            fails with inputs.fail. In all these strings, keys of outputs
 //	            included, {v} is the first value resolved, {b64} and
@@ -188,6 +189,7 @@ type config struct {
 
 	PrivilegedArgv map[string]struct {
 		Argv    []string `json:"argv"`
+		Dir     string   `json:"dir"`
 		Message string   `json:"message"`
 		Stall   bool     `json:"stall"`
 	} `json:"privilegedArgv"`
@@ -237,12 +239,12 @@ func run() int {
 	}
 	for _, k := range cfg.Kinds {
 		for a, answer := range cfg.PrivilegedArgv {
-			s.PrivilegedArgv(k, a, func(ctx context.Context, o sdk.Object) ([]string, string) {
+			s.PrivilegedArgv(k, a, func(ctx context.Context, o sdk.Object) (sdk.SudoCommand, string) {
 				if answer.Stall {
 					<-ctx.Done()
 				}
 				spec, _ := jsonv2.Marshal(o.Spec)
-				return answer.Argv, strings.ReplaceAll(answer.Message, "$spec", string(spec))
+				return sdk.SudoCommand{Argv: answer.Argv, Dir: answer.Dir}, strings.ReplaceAll(answer.Message, "$spec", string(spec))
 			})
 		}
 	}
@@ -1011,7 +1013,8 @@ func useSecret(ctx context.Context, old, r *sdk.Request) (*sdk.Result, error) {
 		}
 	}
 	if msg, ok := r.Inputs["fail"].(string); ok {
-		return nil, &sdk.Error{Code: sdk.CodeInvalidInput, Reason: "FailedOnPurpose", Message: fill(msg), Details: details(r, fill, msg)}
+		long := func(s string) string { return strings.ReplaceAll(fill(s), "{long}", strings.Repeat("a", 15<<20)) }
+		return nil, &sdk.Error{Code: sdk.CodeInvalidInput, Reason: "FailedOnPurpose", Message: long(msg), Details: details(r, long, msg)}
 	}
 	out, _ := r.Inputs["outputs"].(map[string]any)
 	if out == nil {

@@ -20,7 +20,8 @@ func TestTheDataOfARealContainerOutlivesAFailedRunAgain(t *testing.T) {
 		t.Skipf("no Docker: %v", err)
 	}
 	sfx := fmt.Sprint(time.Now().UnixNano() % 1_000_000_000)
-	db, taken, net, image := "db-"+sfx, "taken-"+sfx, "net-"+sfx, "up1x-test-db:"+sfx
+	service, taken, net, image := "db-"+sfx, "taken-"+sfx, "net-"+sfx, "up1x-test-db:"+sfx
+	db := containerName(service, scope)
 	docker := func(args ...string) string {
 		t.Helper()
 		out, err := runDocker(t.Context(), args...)
@@ -32,7 +33,7 @@ func TestTheDataOfARealContainerOutlivesAFailedRunAgain(t *testing.T) {
 	var data string
 	t.Cleanup(func() {
 		for _, args := range [][]string{
-			{"container", "rm", "--force", "--volumes", db, db + nextSuffix, taken},
+			{"container", "rm", "--force", "--volumes", db, db + nextSuffix, containerName(service, "store-b"), taken},
 			{"volume", "rm", data},
 			{"network", "rm", net},
 			{"image", "rm", image},
@@ -52,7 +53,7 @@ func TestTheDataOfARealContainerOutlivesAFailedRunAgain(t *testing.T) {
 	p := &plugin{docker: runDocker}
 	spec := map[string]any{"backend": "docker", "image": image, "command": []any{"sleep", "300"}, "networks": []any{"network/" + net}}
 	apply := func() error {
-		_, err := p.ensureService(t.Context(), request("Service", db, spec), objects(request("Network", net, nil).Object), false)
+		_, err := p.ensureService(t.Context(), request("Service", service, spec), objects(request("Network", net, nil).Object), false)
 		return err
 	}
 	if err := apply(); err != nil {
@@ -77,9 +78,49 @@ func TestTheDataOfARealContainerOutlivesAFailedRunAgain(t *testing.T) {
 	if got := docker("container", "exec", db, "cat", "/data/row"); got != "kept" {
 		t.Errorf("/data/row = %q, want kept", got)
 	}
-	// Its name on the network is its own, not the one it was created with.
+	// Its names on the network are its own and that of the Service, not the one it
+	// was created with.
 	docker("container", "exec", taken, "nslookup", db+".")
-	if _, err := p.serviceRemove(t.Context(), request("Service", db, spec)); err != nil {
+	docker("container", "exec", taken, "nslookup", service+".")
+	// Another store runs a Service of the same name on the same network beside it.
+	other := request("Service", service, spec)
+	other.FencingScope = "store-b"
+	res, err := p.ensureService(t.Context(), other, objects(request("Network", net, nil).Object), false)
+	if err != nil || res.Outputs["host"] != containerName(service, "store-b") {
+		t.Fatalf("the Service of another store = %v %v", res, err)
+	}
+	if got := docker("container", "ls", "--quiet", "--filter=name="+service); len(strings.Fields(got)) != 2 {
+		t.Errorf("running containers = %q, want one of each store", got)
+	}
+	if _, err := p.serviceRemove(t.Context(), other); err != nil {
+		t.Error(err)
+	}
+	if got := docker("container", "exec", db, "cat", "/data/row"); got != "kept" {
+		t.Errorf("/data/row after the remove of another store = %q, want kept", got)
+	}
+	// The other store takes over the container after an apply ran one of its own.
+	net1 := objects(request("Network", net, nil).Object)
+	if _, err := p.ensureService(t.Context(), other, net1, false); err != nil {
+		t.Fatal(err)
+	}
+	other.FromScope = scope
+	if _, err := p.ensureService(t.Context(), other, net1, true); err != nil {
+		t.Fatal(err)
+	}
+	if got := docker("container", "exec", containerName(service, "store-b"), "cat", "/data/row"); got != "kept" {
+		t.Errorf("/data/row after the adopt = %q, want kept", got)
+	}
+	if got := docker("container", "ls", "--all", "--quiet", "--filter=name="+service); len(strings.Fields(got)) != 1 {
+		t.Errorf("containers after the adopt = %q, want that of the other store alone", got)
+	}
+	// The first store takes it back without naming the other, which its label tells.
+	if _, err := p.ensureService(t.Context(), request("Service", service, spec), net1, true); err != nil {
+		t.Fatal(err)
+	}
+	if got := docker("container", "exec", db, "cat", "/data/row"); got != "kept" {
+		t.Errorf("/data/row after the adopt back = %q, want kept", got)
+	}
+	if _, err := p.serviceRemove(t.Context(), request("Service", service, spec)); err != nil {
 		t.Error(err)
 	}
 	if got := docker("container", "ls", "--all", "--quiet", "--filter=name="+db); got != "" {

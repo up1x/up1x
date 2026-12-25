@@ -182,16 +182,18 @@ have `privilege: root`, whose `action/invoke` carries `privilege`
    writes the password the plugin looks at the processes under sudo:
    when the program runs, no password is sent, and the prompt is output
    of the program. When it cannot see them, it holds the password until
-   it gives up telling, as in rule 3; a program without input is then
-   given it, and one with input is stopped.
+   it gives up telling, as in rule 3, and then never sends it: the Run fails
+   with `SudoFailed`. A rule with `NOPASSWD`, or a user that `hidepid` lets see
+   all processes (its option `gid`), avoids that.
 3. The standard input of the program follows once the program runs, so
    that neither is read as the other. The plugin sees that in the
    processes under sudo: one with the arguments of the program, or the
    interpreter of the script it is. Any other process may be a helper that
    checks the password. When the plugin cannot tell for 15s, because the
    processes are hidden (`hidepid`) or the program is not recognized, it
-   does not guess: a program with input is stopped with `SudoFailed`, and
-   the standard input of one without is closed.
+   does not guess: a program with input, or one for which sudo asked for a
+   password, is stopped with `SudoFailed`, and the standard input of any other is
+   closed.
 4. Then it reports `privilege/accepted`. When it never saw the program
    run, it does so only if sudo ends with the exit code 0.
 5. Variables for the program go through the environment of sudo, and only
@@ -315,23 +317,29 @@ of the connection:
    mode back, as with a `/usr/local/bin` that Homebrew gave to the user
    on macOS. Unlike up1x on its own machine, which lets an entry of an
    access control list that only denies be, the code refuses every list,
-   as no portable tool tells which entries deny. The path of the folder,
+   as no portable tool tells which entries deny. Two limits remain: an `ls`
+   that root replaced is believed, as nothing in a shell can tell that it lies,
+   and a machine with `ls` in neither folder, such as NixOS, refuses every
+   program. The path of the folder,
    not where it leads, is run. Only once the prompt
-   comes on the standard error of the connection, before the code asks for
-   the variables, does it ask the kernel for the password and write it to
-   the standard input. `doas` cannot read a password there, so it is used
+   comes on the standard error of the connection, after the variables of rule 4
+   and before what sudo runs reports, does it ask the kernel for the password
+   and write it to the standard input. `doas` cannot read a password there, so it is used
    only as `doas -n`, for a rule `nopass`; it passes no variables by name,
    so a Run that has any fails with `SudoEnvDenied` before anything runs.
-3. What sudo runs is fixed code that says on standard error, with the
-   nonce, when it reads the variables; only then do the variables and the
-   input of the program follow, and only then does the plugin report
-   `privilege/accepted`. The code looks for the program with the
-   variables in place, as `exec` does, and says when it is about to start
-   it. From then on standard error is the program's. What comes on
+3. What sudo runs is fixed code that looks for the program with the
+   variables in place, as `exec` does, and says on standard error, with the
+   nonce, when it is about to start it; only then does the input of the program
+   follow, and only then does the plugin report `privilege/accepted`. From then
+   on standard error is the program's, also when it prints the prompt. What comes on
    standard error without the nonce, as from a file the login shell reads,
    counts for nothing.
-4. Variables pass on standard input, never as arguments, so sudo needs no
-   tag `SETENV` for them.
+4. Variables pass on standard input, never as arguments, before all else: the
+   code says when it reads them. The account exports them and gives sudo their
+   names with `--preserve-env`, as on this machine, so the sudoers of the Host
+   judge them: under a rule without the tag `SETENV`, such as one with
+   `NOPASSWD` for some programs, a Run that has any fails with `SudoEnvDenied`
+   and its program does not run.
 
 A Run with privilege user on another machine is checked there too: the
 account must not be root, and on Linux the program runs under
@@ -996,9 +1004,15 @@ refused, or, when the same apply installs the Package, its Run fails with
 which needs `image` or `build`; `config` is for the others, which need
 `command`; `user` is for `docker` and for `scope: system`.
 
-With `docker`, the container is named as the object, so containers on its
-Networks reach it by that name, which the output `host` holds; the output
-`container` is its id. A Service that joins no Network joins only the
+With `docker`, the container is named `<name>-<scope8>`, the name of the object
+and the last 8 characters of the `fencingScope`, as every Store of the machine
+shares the containers of a daemon. The output `host` holds that name, and the
+output `container` its id. Containers on its Networks reach it by `host`, and by
+the name of the object, which is an alias there; where two Stores share a Network
+and each has a Service of that name, only `host` tells them apart. The networks
+`bridge`, `host` and `none` that Docker has from the start take no alias. An
+`observed` Service is the container of its name as it is, or, when up1x managed it
+before, the one that `host` holds as long as that is there. A Service that joins no Network joins only the
 default bridge of Docker, where no container reaches it by name.
 
 | Field | Meaning |
@@ -1035,7 +1049,7 @@ With `docker`:
   such as those of a `VOLUME` of its image, at their paths, unless
   `volumes` mounts something there, as Compose does: changing `env` of a
   database without a Volume keeps its data. Its replacement is created as
-  `<name>_up1x_next`, then the old one is removed, and the new one gets its
+  `<host>_up1x_next`, then the old one is removed, and the new one gets its
   name and starts. When that fails on the way, the next `apply` goes on from
   what is there, with the same volumes, and `remove` removes both.
 - `remove` removes the container and never a volume, not even the
@@ -1146,7 +1160,7 @@ outside up1x is seen at the next reconcile.
 
 Of a Service with `metadata.ownership: observed` it only writes the status,
 whatever its converge, and never asks for a Run. One that no `apply` ran
-before is read only with `docker`, by the name of its container.
+before is read only with `docker`, as the container of its name.
 
 With `docker` it also writes the outputs of the container that is there, so
 `container` follows one created again. While there is none, a `managed`
@@ -1175,8 +1189,15 @@ mark of another Store fails `apply` and `remove` with `-32018`
 for another object fails them with `-32018` `OtherObject`, so two objects
 whose `name` is the same never share one. Docker cannot change the labels
 of a network, volume or container, so `adopt` of a Network or a Service
-creates it again with the mark of this Store, after `CheckAdopt`. A
-Volume has no adopt, as creating it again would lose its data: refer to
+creates it again with the mark of this Store, after `CheckAdopt`. As the
+name of a container holds the Store, `adopt` of a Service looks for the one of the
+Store of `--from-scope`, and for one that a failed `apply` there left as
+`<host>_up1x_next`. Without `--from-scope`, when this Store has none, it takes one
+named as the object alone, or else that of the one other Store that has one of the
+object, as the label `dev.up1x.object` tells; several fail with `-32018`
+`SeveralScopes`. It runs that one again under its own name, with its anonymous
+volumes, also when an `apply` of this Store ran a container there meanwhile, which is
+removed without its volumes. `apply` and `remove` look at their own name alone. A Volume has no adopt, as creating it again would lose its data: refer to
 it with `ownership: observed`.
 
 A unit of systemd carries the mark as `X-Up1x-Scope`, a file of launchd as

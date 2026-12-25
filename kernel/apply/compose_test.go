@@ -243,6 +243,12 @@ func (e *lcEnv) request(obj object.Object, action string) string {
 // tryRequest makes the Run of request, and leaves it to the caller.
 func (e *lcEnv) tryRequest(obj object.Object, action string) (string, error) {
 	e.t.Helper()
+	return e.tryRequestWith(obj, action, nil)
+}
+
+// tryRequestWith is tryRequest with inputs.
+func (e *lcEnv) tryRequestWith(obj object.Object, action string, inputs map[string]any) (string, error) {
+	e.t.Helper()
 	var name string
 	err := e.store.Tx(e.t.Context(), func(tx *store.Tx) error {
 		rec, err := tx.Get(e.t.Context(), obj.Key())
@@ -255,7 +261,7 @@ func (e *lcEnv) tryRequest(obj object.Object, action string) (string, error) {
 		}
 		res, renderErr := r.AsStored(rec.Object.Metadata.UID).Render(e.t.Context(), rec)
 		c, err := run.Create(e.t.Context(), tx, run.Request{
-			Target: rec, Render: res, RenderErr: renderErr, Action: action, Principal: upik, CreatedBy: upik.String(), Surface: principal.CLI,
+			Target: rec, Render: res, RenderErr: renderErr, Action: action, Inputs: inputs, Principal: upik, CreatedBy: upik.String(), Surface: principal.CLI,
 			Direct: true, PolicyDigest: e.applier.Policies.Digest(),
 		})
 		name = c.Record.Object.Metadata.Name

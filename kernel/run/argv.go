@@ -26,9 +26,11 @@ type RootAction struct {
 	Target string
 	Action string
 	Place  string
-	// Argv is what every Run of the action gives to sudo. Without one, Why
+	// Argv is what every Run of the action gives to sudo, in the folder Dir,
+	// which is relative to the workspace unless it is absolute. Without one, Why
 	// says why, partly in the words of the plugin.
 	Argv []string
+	Dir  string
 	Why  string
 }
 
@@ -68,7 +70,7 @@ func (x *Executor) RootActions(ctx context.Context, here []string) ([]RootAction
 			case ask.Err() != nil:
 				f.Why = spent
 			default:
-				f.Argv, f.Why = iv.privilegedArgv(ask, x.opts.ArgvTimeout, k.Spec.Owner.Plugin, f.Action, f.object)
+				f.Argv, f.Dir, f.Why = iv.privilegedArgv(ask, x.opts.ArgvTimeout, k.Spec.Owner.Plugin, f.Action, f.object)
 				if f.Argv == nil && ask.Err() != nil {
 					f.Why = spent
 				}
@@ -147,30 +149,30 @@ func effective(rec store.Record) object.Object {
 }
 
 // privilegedArgv asks the plugin named name what action gives to sudo when it
-// runs on o, and returns that or why there is no answer. The answer takes at
+// runs on o, and in which folder, and returns that or why there is no answer. The answer takes at
 // most timeout; starting the plugin is bounded by ctx alone. The instance
 // asked is never the one that keeps root.
-func (iv *Invoker) privilegedArgv(ctx context.Context, timeout time.Duration, name, action string, o object.Object) (argv []string, why string) {
+func (iv *Invoker) privilegedArgv(ctx context.Context, timeout time.Duration, name, action string, o object.Object) (argv []string, dir, why string) {
 	inst, err := iv.opts.Plugins.Get(ctx, name)
 	if err != nil {
-		return nil, "the plugin could not be started: " + err.Error()
+		return nil, "", "the plugin could not be started: " + err.Error()
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	var res plugin.PrivilegedArgvResult
 	err = inst.Call(ctx, plugin.MethodPrivilegedArgv, plugin.PrivilegedArgvParams{Action: action, Object: o}, &res)
 	if e, ok := errors.AsType[*jsonrpc.Error](err); ok && e.Code == jsonrpc.CodeMethodNotFound {
-		return nil, "its plugin does not say which program it runs as root"
+		return nil, "", "its plugin does not say which program it runs as root"
 	}
 	switch {
 	case err != nil && ctx.Err() != nil:
-		return nil, fmt.Sprintf("its plugin did not say within %s which program it runs as root", timeout)
+		return nil, "", fmt.Sprintf("its plugin did not say within %s which program it runs as root", timeout)
 	case err != nil:
-		return nil, "its plugin could not say which program it runs as root: " + err.Error()
+		return nil, "", "its plugin could not say which program it runs as root: " + err.Error()
 	case res.Message != "":
-		return nil, res.Message
+		return nil, "", res.Message
 	case len(res.Argv) == 0:
-		return nil, "its plugin names no program"
+		return nil, "", "its plugin names no program"
 	}
-	return res.Argv, ""
+	return res.Argv, res.Dir, ""
 }

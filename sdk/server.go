@@ -89,10 +89,12 @@ type ActionFunc func(ctx context.Context, r *Request) (*Result, error)
 type DryRunFunc func(ctx context.Context, r *Request) (Plan, error)
 
 // PrivilegedArgvFunc says which program an action with privilege root gives
-// to Sudo when it runs on o: argv, the program by its absolute path, when that
-// is the same for every Run, or else why it is not. It is called outside a
-// Run, so it only reads o, and nothing is resolved or changed for it.
-type PrivilegedArgvFunc func(ctx context.Context, o Object) (argv []string, why string)
+// to Sudo when it runs on o: c with the Argv, the program by its absolute path,
+// and the Dir, relative to the workspace unless it is absolute, when they are the
+// same for every Run, or else why they are not. The rest of c counts for nothing. It
+// is called outside a Run, so it only reads o, and nothing is resolved or changed
+// for it.
+type PrivilegedArgvFunc func(ctx context.Context, o Object) (c SudoCommand, why string)
 
 // ValidateFunc says what is wrong with o, an object an apply is about to
 // store, with its effective spec, given the objects it names directly
@@ -405,14 +407,14 @@ func (s *Server) privilegedArgv(ctx context.Context, params jsontext.Value) (any
 	if h == nil {
 		return nil, methodNotFound(methodPrivilegedArgv)
 	}
-	argv, why := h(ctx, p.Object)
-	if why != "" || len(argv) == 0 {
+	c, why := h(ctx, p.Object)
+	if why != "" || len(c.Argv) == 0 {
 		if why == "" {
 			why = "the action names no program"
 		}
 		return privilegedArgvResult{Message: why}, nil
 	}
-	return privilegedArgvResult{Argv: argv}, nil
+	return privilegedArgvResult{Argv: c.Argv, Dir: c.Dir}, nil
 }
 
 // validate answers object/validate.

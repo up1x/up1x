@@ -107,10 +107,10 @@ func realSystem() sudoSystem {
 // before it writes a password it looks there, as the program could print
 // the prompt: once the program runs, no password is sent. When it cannot
 // tell, as where the processes of others are hidden, it never guesses: it
-// holds the password until it gives up telling, then a command with Stdin
-// fails with ReasonSudoFailed, and one without runs, given the password
-// that sudo asked for, but its password is reported as accepted only when
-// it succeeds.
+// holds the password until it gives up telling, and then a command with Stdin,
+// or one for which sudo asked for a password, fails with ReasonSudoFailed. One
+// without either goes on. A password that sudo got while it could be seen is then
+// reported as accepted only when the program succeeds.
 //
 // In a plugin that runs as root already, the program runs without sudo,
 // with HOME, USER and PATH as sudo would set them: the home of root, root,
@@ -331,7 +331,7 @@ func (s *sudoRun) wait(ctx context.Context) (int, error) {
 			}
 			if s.look(ctx); s.heldAsk() {
 				// The processes can be seen again.
-				s.answer(ctx, true)
+				s.answer(ctx)
 			}
 			every = min(2*every, s.sys.pollMax)
 			poll.Reset(every)
@@ -348,7 +348,7 @@ func (s *sudoRun) stderr(ctx context.Context, data []byte) {
 	}
 	s.quiet = time.Now()
 	s.held = append(s.held, data...)
-	if s.answer(ctx, true); s.state == sudoRuns {
+	if s.answer(ctx); s.state == sudoRuns {
 		return
 	}
 	if s.state == sudoUnknown {
@@ -365,17 +365,17 @@ func (s *sudoRun) stderr(ctx context.Context, data []byte) {
 
 // answer answers each time sudo asked for a password in what is held.
 // The marker is an argument of sudo, which the program can read and
-// print: with check, a password goes only to a sudo that is seen not to
+// print: a password goes only to a sudo that is seen not to
 // run the program yet. When it is seen to run, what was held is the
 // program's output; when the processes cannot be seen, the marker is held
 // until they can, or until look gives up telling.
-func (s *sudoRun) answer(ctx context.Context, check bool) {
+func (s *sudoRun) answer(ctx context.Context) {
 	for s.fail == nil && s.state != sudoRuns {
 		before, after, ok := bytes.Cut(s.held, []byte(s.marker))
 		if !ok {
 			return
 		}
-		if check && s.state == sudoPending {
+		if s.state == sudoPending {
 			if s.look(ctx); s.state == sudoRuns || s.fail != nil {
 				return
 			}
@@ -458,7 +458,7 @@ func (s *sudoRun) look(ctx context.Context) {
 			s.blind = now
 		}
 		if lasts(s.blind) {
-			s.unknown(ctx, "the processes of sudo cannot be seen")
+			s.unknown("the processes of sudo cannot be seen, as where /proc is mounted with hidepid and no gid of the user")
 		}
 		return
 	}
@@ -468,25 +468,25 @@ func (s *sudoRun) look(ctx context.Context) {
 			s.seen[pid] = now
 		}
 		if lasts(s.seen[pid]) {
-			s.unknown(ctx, "sudo runs a process that is not known to be the program")
+			s.unknown("sudo runs a process that is not known to be the program")
 		}
 	}
 }
 
 // unknown gives up telling whether the program runs. Input is never sent
-// then, as sudo could read it as a password; without any, the end of the
-// input harms nobody. A password that sudo asked for and that was held
-// while the processes could not be seen is given first, as the program
-// then runs only with it.
-func (s *sudoRun) unknown(ctx context.Context, why string) {
+// then, as sudo could read it as a password, nor a password that something asked
+// for, as that could be the program; without either, the end of the input harms
+// nobody.
+func (s *sudoRun) unknown(why string) {
 	if s.state != sudoPending || s.abort {
 		return
 	}
-	if s.input != "" {
+	switch {
+	case s.input != "":
 		s.giveUp(why + ", so the program cannot safely be given its input")
 		return
-	}
-	if s.answer(ctx, false); s.fail != nil {
+	case s.heldAsk():
+		s.giveUp(why + ", so the password was not sent, as it could be the program that asks for it; let the user see them, or give the program a rule of sudoers with NOPASSWD")
 		return
 	}
 	s.state = sudoUnknown

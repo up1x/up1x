@@ -453,8 +453,9 @@ A Run that has ended is not changed (code `-32018`, reason `Finished`).
 When the kernel starts, it kills the plugin processes that a previous
 kernel left, makes the Runs that were Running Unknown and resolves them
 as below, and takes up every Run that has not ended. Finished Runs past
-their retention are removed every hour. The target of one that was invoked,
-other than a dry run, keeps that it was, which a delete reads
+their retention are removed every hour, once their outcome is settled. The
+target of one that was invoked, other than a dry run, keeps that it was, which a
+delete reads
 ([`apply.md`](apply.md#delete)). So does that of a Run that `api/delete`
 removes.
 
@@ -473,8 +474,11 @@ Run that waits only for a person does not.
 
 Runs of a converge, a delete or an adopt carry the label
 `up1x.dev/lifecycle`.
-When one of them, or any Run on a Composition, that is not a dry run ends, it gets the label
-`up1x.dev/settle: pending` in the same write, and the executor then
+A Run without it that changed `status.outputs` of its target carries
+`up1x.dev/settle: outputs`, and keeps it after it ended while an orchestrator
+above it has not; until then it is not removed, and a retry of that orchestrator
+waits for it. When one of either, or any Run on a Composition,
+that is not a dry run ends, it gets the label `up1x.dev/settle: pending` in the same write, and the executor then
 writes its outcome into its target, in one transaction that also removes
 the label; a kernel that restarts takes these up again.
 
@@ -497,7 +501,7 @@ How an invoke ends:
 | ends with `-32011 AwaitingInput` after `input/request` | AwaitingInput, until the Inputs it asked for are answered; then Running with `attempt` one higher ([`protocol/`](protocol/README.md)) |
 | answers with outputs whose numbers break the number rule, or that do not fit the `outputs` schema of the action | Failed, reason `InvalidOutput`, code `-32016`, never retried: the action may already have taken effect |
 | answers with outputs that make the answer larger than a message can be | Failed, reason `MessageTooLarge`, code `-32603`, never retried: the action may already have taken effect ([`protocol/`](protocol/README.md#messages)) |
-| answers with an error | Failed with its code, reason (`PluginError` when it names none), message, `retryable` and `details` |
+| answers with an error | Failed with its code, reason (`PluginError` when it names none), message, `retryable` and `details`. A message or a reason of more than 64 KiB is cut there, once its secrets are masked, and ends with how many bytes are left out; the whole message is in the log of the Run, stream `stderr`, when its action stores logs. Details of more than 64 KiB as JSON are left out |
 | stops after `action/cancel` with the reason `Cancelled` | Cancelled |
 | dies, times out, or is killed after `action/cancel` | Unknown |
 
@@ -536,8 +540,12 @@ ran it is gone:
   executor waits 10s before attempt 2 and 20s before attempt 3.
 - When the attempts of an action with the effect `none` or `read` run
   out, the Run fails with the reason `UnknownRetriesExhausted`.
-- Any other Run, and an idempotent `write` whose attempts ran out, waits
-  on an Input named `<run>-unknown-<attempt>` of type `choice`, whose
+- A `write` with `privilege: root` never runs again by itself, idempotent or
+  not: the program that it ran as root may still run, as a kernel that is not
+  root cannot stop it. This does not hold for a dry run, nor for a Run of an
+  orchestrator or on a Composition, whose child Runs follow it themselves.
+- Any such Run, any other one, and an idempotent `write` whose attempts ran out,
+  waits on an Input named `<run>-unknown-<attempt>` of type `choice`, whose
   schema is the enum `retry`, `assume-succeeded` and `assume-failed`.
   It expires after 7 days, failing the Run with the reason
   `UnknownUnresolved`. `retry` runs the Run again with the next attempt,
@@ -552,6 +560,14 @@ traits are the heaviest of those of its calls
 ([`rendered.md`](rendered.md#calls-of-an-orchestrator)), and its digest
 covers the calls with the digests of their targets, so a target whose spec
 changes before the Run is invoked makes it Stale.
+
+Before a Run of an orchestrator, or on a Composition, is judged, the kernel asks
+the plugins for the calls it does not know yet
+([`object/validate`](protocol/README.md)), as after the apply that installed
+their Package: those of the target, and of each orchestrator that it runs through
+others, once each. What they name counts from the start, for the Policies too. A
+plugin that refuses one of those objects fails the Run, reason `InvalidSpec`,
+before anything runs.
 
 - **Policy.** The Run is judged for a deny of a Policy only, a `when` that
   fails included: an approval that a Policy or the
