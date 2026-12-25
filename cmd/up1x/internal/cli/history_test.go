@@ -62,14 +62,14 @@ func TestRevertWaitsForItsConverge(t *testing.T) {
 	w := applied(t)
 	w.save("m2", 1)
 	w.save("m2", 2)
-	if r := w.must("revert", "m/m2", "--to", "1", "--save-only"); r.stdout != "update Machine/m2\n" {
+	if r := w.must("revert", "m/m2", "--to", "1", "--save-only"); r.stdout != "update Machine/m2\n  replace /size 1\n" {
 		t.Errorf("revert --save-only printed %q, want no Run", r.stdout)
 	}
 	r := w.must("revert", "m/m2", "--to", "2")
-	if !strings.HasPrefix(r.stdout, "update Machine/m2 (apply)\n") || !strings.Contains(r.stdout, "Succeeded") {
+	if !strings.HasPrefix(r.stdout, "update Machine/m2 (apply)\n  replace /size 2\nMachine/m2 apply Succeeded in ") || !strings.Contains(r.stdout, "Succeeded") {
 		t.Errorf("revert printed %q, want the converge Succeeded", r.stdout)
 	}
-	if out := w.must("get", "m/m2").stdout; !strings.Contains(out, "m2     2\n") {
+	if out := w.must("get", "m/m2").stdout; !strings.Contains(out, "m2     2      ") {
 		t.Errorf("after the revert, get printed\n%s\nwant size 2", out)
 	}
 	for _, args := range [][]string{

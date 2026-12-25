@@ -550,8 +550,37 @@ func (s *Server) discover() (Discovery, error) {
 	return out, nil
 }
 
+// kernelColumns are the columns of the kernel kinds, which have no Definition.
+var kernelColumns = map[string][]kinds.Column{
+	kinds.Project: {{Name: "Description", Path: ".spec.description"}},
+	kinds.Package: {{Name: "Version", Path: ".spec.version"}, {Name: "From", Path: ".status.source"}},
+	kinds.Definition: {
+		{Name: "Kind", Path: ".spec.names.kind"}, {Name: "Group", Path: ".spec.group"},
+	},
+	kinds.Run: {
+		{Name: "Kind", Path: ".spec.target.kind"},
+		{Name: "Target", Path: ".spec.target.name"},
+		{Name: "Action", Path: ".spec.action"},
+		{Name: "Phase", Path: ".status.phase"},
+		{Name: "Principal", Path: ".spec.principal"},
+	},
+	kinds.Input: {
+		{Name: "Run", Path: ".spec.runRef"}, {Name: "Type", Path: ".spec.type"}, {Name: "Phase", Path: ".status.phase"},
+	},
+	kinds.Policy:      {{Name: "Decision", Path: ".spec.decision"}, {Name: "Message", Path: ".spec.message"}},
+	kinds.Role:        {{Name: "Rules", Path: ".spec.rules"}},
+	kinds.RoleBinding: {{Name: "Role", Path: ".spec.role"}, {Name: "Subjects", Path: ".spec.subjects"}},
+	// The names of the keys: an object never holds the values.
+	kinds.Secret:  {{Name: "Keys", Path: ".spec.keys"}},
+	kinds.Overlay: {{Name: "Kind", Path: ".spec.target.kind"}, {Name: "Target", Path: ".spec.target.name"}},
+	kinds.Plugin:  {{Name: "Version", Path: ".spec.version"}, {Name: "Protocol", Path: ".status.protocolVersion"}},
+}
+
 func kindInfo(k *catalog.Kind) KindInfo {
 	info := KindInfo{APIVersion: k.APIVersion(), Names: k.Names, Origin: string(k.Origin), Abstract: k.Abstract(), Shorthand: k.Shorthand}
+	if k.Spec == nil {
+		info.Columns = kernelColumns[k.Names.Kind]
+	}
 	if k.Package != nil {
 		info.Package = k.Package.Name()
 	}

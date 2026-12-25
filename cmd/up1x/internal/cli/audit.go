@@ -7,12 +7,9 @@ import (
 	"github.com/up1x/up1x/kernel/api"
 )
 
-// cmdAudit writes the entries of the audit log that the flags select as JSON
+// cmdAuditExport writes the entries of the audit log that the flags select as JSON
 // Lines, a page at a time.
-func cmdAudit(ctx context.Context, s *session, f *flags) error {
-	if len(f.args) != 1 || f.args[0] != "export" || f.output != "" {
-		return usage("usage: up1x audit export [--since <time>] [--until <time>] [--run <run>] [--privileged]; it always writes JSON Lines and takes no -o")
-	}
+func cmdAuditExport(ctx context.Context, s *session, f *flags) error {
 	p := api.AuditParams{Since: f.since, Until: f.until, Privileged: f.privileged}
 	if f.run != "" {
 		var err error

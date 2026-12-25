@@ -14,6 +14,10 @@ spec:
     - name: v1alpha1
       served: true
       storage: true
+      columns:
+        - { name: Address, path: .spec.ssh.address }
+        - { name: User, path: .status.outputs.user }
+        - { name: OS, path: .status.outputs.os }
       schema:
         spec:
           type: object

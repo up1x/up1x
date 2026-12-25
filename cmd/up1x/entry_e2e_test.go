@@ -13,7 +13,7 @@ func TestAnApplyReadsTheEntryFileOfItsCommand(t *testing.T) {
 	w.must("trust")
 	want := func(name string) {
 		t.Helper()
-		if out := w.must("get", "commands").stdout; out != "NAME\n"+name+"\n" {
+		if out := w.must("get", "commands").stdout; strings.Count(out, "\n") != 2 || !strings.Contains(out, "\n"+name+" ") {
 			t.Errorf("the Commands are\n%s\nwant only %s", out, name)
 		}
 	}

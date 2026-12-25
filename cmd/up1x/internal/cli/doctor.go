@@ -22,9 +22,6 @@ import (
 // its kernel. It never starts a kernel. It exits with 1 when it warns. With
 // --sudoers it suggests rules of sudoers instead.
 func cmdDoctor(ctx context.Context, s *session, f *flags) error {
-	if len(f.args) > 0 {
-		return usage("doctor takes no arguments")
-	}
 	if f.sudoers {
 		return suggestSudoers(ctx, s, f.output)
 	}
@@ -93,7 +90,7 @@ func cmdDoctor(ctx context.Context, s *session, f *flags) error {
 			warn("the tools of the Packages could not be checked: %v", toolErr)
 		}
 		for _, m := range tp.Problems {
-			warn("%s", sudoers.Printable(m))
+			warn("%s", m)
 		}
 		secretWarnings(sp, secretErr, warn)
 	}
@@ -101,7 +98,7 @@ func cmdDoctor(ctx context.Context, s *session, f *flags) error {
 		warn("%s", w)
 	}
 	for _, w := range warnings {
-		say(s.env.Stdout, "warning: %s\n", w)
+		say(s.env.Stdout, "warning: %s\n", sudoers.Printable(w))
 	}
 	if len(warnings) > 0 {
 		return &exitError{code: ExitFailed}
@@ -121,7 +118,7 @@ func statusWarnings(s *session, st daemon.Status, warn func(string, ...any)) {
 		warn("the kernel could not read the PATH of your login shell; plugins get its own PATH")
 	}
 	for _, o := range st.NotReady {
-		warn("%s is not Ready (%s): %s", sudoers.Printable(o.Object), sudoers.Printable(o.Reason), sudoers.Printable(o.Message))
+		warn("%s is not Ready (%s): %s", o.Object, o.Reason, o.Message)
 	}
 	if len(st.ShortSecrets) > 0 {
 		warn("these values of Secrets are shorter than %d characters, so they are masked only where a whole string or line is the value: %s",

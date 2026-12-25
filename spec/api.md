@@ -51,7 +51,7 @@ An object is named by `apiVersion`, `kind`, `namespace` (default
 | `api/get` | the object, `subresource`, `after`, `revision` | the object, or its subresource |
 | `api/list` | `apiVersion`, `kind`, `labelSelector`, `fieldSelector`, `limit`, `continue` | `items`, `resourceVersion`, `continue` |
 | `api/watch` | `apiVersion`, `kind` (both optional), `resourceVersion` | nothing until it ends; changes come as `api/watchEvent` notifications |
-| `api/discover` | | `kinds`: `apiVersion`, `names`, `origin`, `package` (the Package that brings the kind), `owner` (`plugin`, `compose` or `data`; none for a kernel kind and an Interface), `abstract`, `shorthand`, `actions`, `defaultAction`, `lifecycle`, `columns` |
+| `api/discover` | | `kinds`: `apiVersion`, `names`, `origin`, `package` (the Package that brings the kind), `owner` (`plugin`, `compose` or `data`; none for a kernel kind and an Interface), `abstract`, `shorthand`, `actions`, `defaultAction`, `lifecycle`, `columns` (each with a `name` and the `path` of a field) |
 | `api/schema` | `apiVersion`, `kind` | the schema of the object of a kernel kind, or of the spec and status of a plugin kind |
 | `api/explain` | `apiVersion`, `kind`, `field` | what there is to know of a kind ([below](#explaining-a-kind)) |
 | `api/filesSchema` | | `schema`, one JSON Schema for each document of the files of the workspace ([below](#the-schema-of-the-files)) |

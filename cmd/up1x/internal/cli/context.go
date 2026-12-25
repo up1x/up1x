@@ -27,9 +27,6 @@ const (
 	envToken   = "UP1X_TOKEN"
 )
 
-// localCommands work on the files, the store or the kernel of this machine.
-var localCommands = []string{"doctor", "store", "schema"}
-
 // namedContext returns the context that --context or the environment names, or
 // nil without one. It takes the place of a workspace on this machine, so naming
 // one of these too leaves it open which is meant.
@@ -110,13 +107,9 @@ func (s *session) tellServer(ctx context.Context) error {
 }
 
 // cmdLogin keeps the token of a server in the keyring, once the server took it.
-func cmdLogin(ctx context.Context, env *Env, args []string) error {
-	f, err := parseFlags("login", args)
-	if err != nil {
-		return err
-	}
-	if len(f.args) != 1 || f.context != "" {
-		return usage("usage: up1x login <context>; it takes no --context")
+func cmdLogin(ctx context.Context, env *Env, f *flags) error {
+	if f.context != "" {
+		return usage("up1x login names the context as its argument; it takes no --context")
 	}
 	cfg, err := readConfig()
 	if err != nil {
@@ -155,69 +148,73 @@ func cmdLogin(ctx context.Context, env *Env, args []string) error {
 	return nil
 }
 
-// cmdServeToken manages the tokens of the server of the workspace, through its
+// cmdTokenCreate makes a token of the server of the workspace, through its
 // socket.
-func cmdServeToken(ctx context.Context, env *Env, args []string) error {
-	f, err := parseFlags("serve token", args)
-	if err != nil {
-		return err
-	}
-	const how = "usage: up1x serve token create <user:name | agent:name> [--expires 90d], up1x serve token list, or up1x serve token revoke <id>"
-	if len(f.args) == 0 {
-		return usage(how)
-	}
-	if f.context != "" {
-		return usage("up1x serve token works on the machine of the server alone, so --context cannot be given; run it there, in the folder of the workspace")
-	}
+func cmdTokenCreate(ctx context.Context, env *Env, f *flags) error {
 	s, err := openServer(ctx, env, f)
 	if err != nil {
 		return err
 	}
 	defer s.close()
-	switch sub, rest := f.args[0], f.args[1:]; {
-	case sub == "create" && len(rest) == 1:
-		var t daemon.NewToken
-		p := daemon.CreateTokenParams{Principal: rest[0]}
-		if f.expires > 0 {
-			p.Expires = f.expires.String()
-		}
-		if err := s.call(ctx, daemon.MethodCreateToken, p, &t); err != nil {
-			return err
-		}
-		if f.output != "" {
-			return s.print(t, f.output)
-		}
-		// The token alone goes to stdout, so that it can be piped on.
-		say(env.Stderr, "%s\n", msg(msgTokenMade, t.ID, t.Principal, t.Expires.Format(time.RFC3339)))
-		say(env.Stdout, "%s\n", t.Token)
-		return nil
-	case sub == "list" && len(rest) == 0:
-		var l daemon.TokenList
-		if err := s.call(ctx, daemon.MethodTokens, nil, &l); err != nil {
-			return err
-		}
-		if f.output != "" {
-			return s.print(l, f.output)
-		}
-		rows := [][]string{{"ID", "PRINCIPAL", "CREATED", "EXPIRES"}}
-		for _, t := range l.Tokens {
-			rows = append(rows, []string{t.ID, t.Principal, t.Created.Format(time.RFC3339), t.Expires.Format(time.RFC3339)})
-		}
-		printRows(env.Stdout, rows)
-		return nil
-	case sub == "revoke" && len(rest) == 1 && f.output == "":
-		if err := s.call(ctx, daemon.MethodRevokeToken, daemon.RevokeTokenParams{ID: rest[0]}, nil); err != nil {
-			return err
-		}
-		say(env.Stdout, "%s\n", msg(msgTokenRevoked, rest[0]))
-		return nil
+	var t daemon.NewToken
+	p := daemon.CreateTokenParams{Principal: f.args[0]}
+	if f.expires > 0 {
+		p.Expires = f.expires.String()
 	}
-	return usage(how)
+	if err := s.call(ctx, daemon.MethodCreateToken, p, &t); err != nil {
+		return err
+	}
+	if f.output != "" {
+		return s.print(t, f.output)
+	}
+	// The token alone goes to stdout, so that it can be piped on.
+	say(env.Stderr, "%s\n", msg(msgTokenMade, t.ID, t.Principal, t.Expires.Format(time.RFC3339)))
+	say(env.Stdout, "%s\n", t.Token)
+	return nil
+}
+
+// cmdTokenList lists the tokens of the server of the workspace.
+func cmdTokenList(ctx context.Context, env *Env, f *flags) error {
+	s, err := openServer(ctx, env, f)
+	if err != nil {
+		return err
+	}
+	defer s.close()
+	var l daemon.TokenList
+	if err := s.call(ctx, daemon.MethodTokens, nil, &l); err != nil {
+		return err
+	}
+	if f.output != "" {
+		return s.print(l, f.output)
+	}
+	rows := [][]string{{"ID", "PRINCIPAL", "CREATED", "EXPIRES"}}
+	for _, t := range l.Tokens {
+		rows = append(rows, []string{t.ID, t.Principal, t.Created.Format(time.RFC3339), t.Expires.Format(time.RFC3339)})
+	}
+	printRows(env.Stdout, rows)
+	return nil
+}
+
+// cmdTokenRevoke revokes a token of the server of the workspace.
+func cmdTokenRevoke(ctx context.Context, env *Env, f *flags) error {
+	s, err := openServer(ctx, env, f)
+	if err != nil {
+		return err
+	}
+	defer s.close()
+	if err := s.call(ctx, daemon.MethodRevokeToken, daemon.RevokeTokenParams{ID: f.args[0]}, nil); err != nil {
+		return err
+	}
+	say(env.Stdout, "%s\n", msg(msgTokenRevoked, f.args[0]))
+	return nil
 }
 
 // openServer opens a session on the socket of the server of the workspace, which
 // it never starts.
 func openServer(ctx context.Context, env *Env, f *flags) (*session, error) {
+	if f.context != "" {
+		return nil, usage("up1x serve token works on the machine of the server alone, so --context cannot be given; run it there, in the folder of the workspace")
+	}
 	cfg, err := readConfig()
 	if err != nil {
 		return nil, err

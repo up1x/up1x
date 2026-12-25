@@ -2,6 +2,7 @@ package daemon_test
 
 import (
 	"context"
+	"flag"
 	"fmt"
 	"os"
 	"os/signal"
@@ -30,7 +31,13 @@ func TestMain(m *testing.M) {
 			os.Exit(plugin.RunWrapper(os.Args[2:]))
 		case "kernel":
 			ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM)
-			err := daemon.Command(ctx, os.Args[2:], os.Getenv(versionEnv), secret.NoKeyring{}, nil, os.Stdout, os.Stderr)
+			// As Connect starts it.
+			fs := flag.NewFlagSet("kernel", flag.ExitOnError)
+			o := daemon.CommandOptions{Version: os.Getenv(versionEnv), Keyring: secret.NoKeyring{}, Stdout: os.Stdout, Stderr: os.Stderr}
+			fs.StringVar(&o.Workspace.Dir, "C", "", "")
+			fs.StringVar(&o.Workspace.File, "f", "", "")
+			_ = fs.Parse(os.Args[2:])
+			err := daemon.Command(ctx, o, false)
 			stop()
 			if err != nil {
 				fmt.Fprintln(os.Stderr, err)

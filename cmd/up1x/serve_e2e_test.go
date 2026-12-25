@@ -209,6 +209,14 @@ func TestTwoPeopleShareAServerOverTLS(t *testing.T) {
 			waiting = o.Metadata.Name
 		}
 	}
+	// joko sees the Commands and what waits for him, but not the Host.
+	if r = joko.up1x("status"); r.code != 0 || !strings.Contains(r.stdout, "Command   hello") || strings.Contains(r.stdout, "local") ||
+		!strings.Contains(r.stdout, "Command/hello   run") || !strings.Contains(r.stdout, "up1x approve "+waiting) {
+		t.Errorf("status by joko = %d %q %q, want what he may list", r.code, r.stdout, r.stderr)
+	}
+	if r = siti.up1x("status"); r.code != 0 || !strings.Contains(r.stdout, "local") {
+		t.Errorf("status by siti = %d %q %q, want the Host too", r.code, r.stdout, r.stderr)
+	}
 	if r = siti.up1x("approve", waiting); r.code != 3 {
 		t.Errorf("siti approves her own Run = %d %q, want 3", r.code, r.stderr)
 	}

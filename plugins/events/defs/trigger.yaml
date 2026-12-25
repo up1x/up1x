@@ -11,6 +11,9 @@ spec:
     - name: v1alpha1
       served: true
       storage: true
+      columns:
+        - { name: Source, path: .spec.source }
+        - { name: When, path: .spec.when }
       schema:
         spec:
           type: object

@@ -4,14 +4,7 @@ import "runtime"
 
 // cmdVersion runs up1x version. It uses no workspace, no configuration and no
 // kernel, so that it answers whatever is wrong with those.
-func cmdVersion(env *Env, args []string) error {
-	f, err := parseFlags("version", args)
-	if err != nil {
-		return err
-	}
-	if len(f.args) != 0 {
-		return usage("usage: up1x version [-o json|yaml]")
-	}
+func cmdVersion(env *Env, f *flags) error {
 	if f.output != "" {
 		return (&session{env: env}).print(struct {
 			Version string `json:"version"`

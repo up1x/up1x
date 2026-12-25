@@ -12,6 +12,9 @@ spec:
     - name: v1alpha1
       served: true
       storage: true
+      columns:
+        - { name: Timeout, path: .spec.timeout }
+        - { name: On failure, path: .spec.onFailure }
       schema:
         spec:
           type: object

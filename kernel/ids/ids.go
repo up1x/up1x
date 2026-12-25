@@ -1,10 +1,12 @@
 package ids
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 	"uuid"
 )
 
@@ -54,6 +56,16 @@ func Valid(s string) bool {
 	}
 	const version7, variantRFC = 0x70, 0x80
 	return u[6]&0xf0 == version7 && u[8]&0xc0 == variantRFC
+}
+
+// Time returns when id was made, to the millisecond, or false when id is not
+// valid.
+func Time(id string) (time.Time, bool) {
+	if !Valid(id) {
+		return time.Time{}, false
+	}
+	u := uuid.MustParse(id)
+	return time.UnixMilli(int64(binary.BigEndian.Uint64(u[:8]) >> 16)), true
 }
 
 // Resolve returns the id in set that ref refers to. A reference is a full

@@ -635,7 +635,7 @@ func TestPruningAReferredHostIsAConflict(t *testing.T) {
 func TestASecretValueIsSetButNeverShown(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
-	w.write("up1x.yaml", w.entry()+"---\napiVersion: up1x.dev/v1alpha1\nkind: Secret\nmetadata: { name: x }\nspec: {}\n")
+	w.write("up1x.yaml", w.entry()+"---\napiVersion: up1x.dev/v1alpha1\nkind: Secret\nmetadata: { name: x }\nspec: { keys: [value, other] }\n")
 	w.must("trust")
 	w.must("apply")
 	const plain = "e2e-secret-value"
@@ -643,7 +643,10 @@ func TestASecretValueIsSetButNeverShown(t *testing.T) {
 	if r.code != 0 || !strings.Contains(r.stdout, "secret/x key value set") {
 		t.Fatalf("secret set x = %d %q %q", r.code, r.stdout, r.stderr)
 	}
-	for _, args := range [][]string{{"get", "secret/x"}, {"get", "secret/x", "-o", "json"}, {"get", "secret/x", "-o", "yaml"}, {"get", "secret/x", "--rendered"}} {
+	if out := w.must("get", "secrets").stdout; !strings.Contains(out, "KEYS") || !strings.Contains(out, "value,other") {
+		t.Errorf("get secrets printed %q, want the names of the keys", out)
+	}
+	for _, args := range [][]string{{"get", "secrets"}, {"get", "secret/x"}, {"get", "secret/x", "-o", "json"}, {"get", "secret/x", "-o", "yaml"}, {"get", "secret/x", "--rendered"}} {
 		if out := w.must(args...).stdout; strings.Contains(out, plain) {
 			t.Errorf("up1x %s prints the value: %s", strings.Join(args, " "), out)
 		}

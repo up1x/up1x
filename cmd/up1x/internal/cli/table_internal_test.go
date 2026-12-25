@@ -1,0 +1,86 @@
+package cli
+
+import (
+	"bytes"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/up1x/up1x/kernel/api"
+	"github.com/up1x/up1x/kernel/ids"
+	"github.com/up1x/up1x/kernel/kinds"
+	"github.com/up1x/up1x/kernel/object"
+)
+
+// tableText returns the table of objs, whose columns have two spaces or more
+// between them, with a single bar there.
+func tableText(k *api.KindInfo, objs ...object.Object) string {
+	var out bytes.Buffer
+	printObjects(&session{env: &Env{Stdout: &out}}, k, objs)
+	return regexp.MustCompile(` {2,}`).ReplaceAllString(out.String(), "|")
+}
+
+func service(name string, spec map[string]any, conditions ...any) object.Object {
+	o := object.Object{Kind: "Service", Metadata: object.Meta{Name: name, UID: ids.New()}, Spec: spec}
+	if len(conditions) > 0 {
+		o.Status = map[string]any{"conditions": conditions}
+	}
+	return o
+}
+
+var serviceKind = &api.KindInfo{Names: kinds.Names{Kind: "Service"}, Columns: []kinds.Column{
+	{Name: "Image", Path: ".spec.image"}, {Name: "Ports", Path: ".spec.ports"}, {Name: "Build", Path: ".spec.build"},
+}}
+
+func TestATableHasTheColumnsOfItsKindReadyAndTheAge(t *testing.T) {
+	t.Parallel()
+	got := tableText(
+		serviceKind,
+		service("web", map[string]any{"image": "nginx", "ports": []any{"8080:80", "127.0.0.1:9:9"}}, map[string]any{"type": "Other", "status": "False"}, map[string]any{"type": "Ready", "status": "True"}),
+		service("db", map[string]any{"build": map[string]any{"context": "."}}, map[string]any{"type": "Ready", "status": "False"}),
+		service("new", nil),
+	)
+	want := "NAME|IMAGE|PORTS|BUILD|READY|AGE\n" +
+		"web|nginx|8080:80,127.0.0.1:9:9|-|True|0s\n" +
+		"db|-|-|{\"context\":\".\"}|False|0s\n" +
+		"new|-|-|-|-|0s\n"
+	if got != want {
+		t.Errorf("table =\n%s\nwant\n%s", got, want)
+	}
+}
+
+func TestATableOfObjectsWithoutTheConditionReadyDoesNotTellIt(t *testing.T) {
+	t.Parallel()
+	run := object.Object{Kind: kinds.Run, Metadata: object.Meta{Name: ids.New(), UID: ids.New()}, Status: map[string]any{"conditions": []any{map[string]any{"type": "WaitingForLock", "status": "True"}}}}
+	if got := tableText(&api.KindInfo{}, run); strings.Contains(got, "READY") {
+		t.Errorf("table = %q, want no READY", got)
+	}
+}
+
+func TestNothingInATableOfObjectsControlsTheTerminal(t *testing.T) {
+	t.Parallel()
+	const evil = "x\x1b[2J\r\ny\u202e"
+	got := tableText(
+		&api.KindInfo{Columns: append(serviceKind.Columns, kinds.Column{Name: "evil\x1b[31m", Path: ".spec.none"})},
+		service(evil, map[string]any{"image": evil, "ports": []any{evil}, "build": map[string]any{"context": evil}}, map[string]any{"type": "Ready", "status": evil}),
+	)
+	if strings.ContainsAny(got, "\x1b\r\u202e") || strings.Count(got, "\n") != 2 {
+		t.Errorf("table = %q, want two lines without control characters", got)
+	}
+}
+
+func TestAnAgeHasOneUnit(t *testing.T) {
+	t.Parallel()
+	for d, want := range map[time.Duration]string{
+		-time.Hour: "0s", 59 * time.Second: "59s", time.Minute: "1m", 59*time.Minute + 59*time.Second: "59m",
+		5*time.Hour + 59*time.Minute: "5h", 24 * time.Hour: "1d", 12*24*time.Hour + time.Hour: "12d", 500 * 24 * time.Hour: "500d",
+	} {
+		if got := shortDuration(d); got != want {
+			t.Errorf("shortDuration(%v) = %s, want %s", d, got, want)
+		}
+	}
+	if got := ageOfObject(object.Object{}); got != "-" {
+		t.Errorf("the age of an object without a uid = %s, want -", got)
+	}
+}

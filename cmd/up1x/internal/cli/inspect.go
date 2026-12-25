@@ -18,9 +18,6 @@ import (
 // cmdExpand writes the objects that the files of the workspace declare, each
 // in full, as the documents of one file. It never writes a file itself.
 func cmdExpand(ctx context.Context, s *session, f *flags) error {
-	if len(f.args) > 0 {
-		return usage("expand takes no arguments; -f names another entry file")
-	}
 	var raw jsontext.Value
 	if err := s.call(ctx, api.MethodExpand, api.ExpandParams{Entry: s.entry.Name}, &raw); err != nil {
 		return err
@@ -49,9 +46,6 @@ func cmdExpand(ctx context.Context, s *session, f *flags) error {
 // workspace, one line each with what to do below it. An error among them is
 // a validation error.
 func cmdCheck(ctx context.Context, s *session, f *flags) error {
-	if len(f.args) > 0 {
-		return usage("check takes no arguments; -f names another entry file")
-	}
 	layer, err := s.layer(f)
 	if err != nil {
 		return err
@@ -112,8 +106,8 @@ const watchLimit = 10 * 365 * 24 * time.Hour
 func (s *session) watch(ctx context.Context, k *api.KindInfo, name, format string) error {
 	// The changes follow the list, so none is missed once the head of the
 	// table is written.
-	var list api.List
-	if err := s.call(ctx, api.MethodList, api.ListParams{APIVersion: k.APIVersion, Kind: k.Names.Kind, Limit: 1}, &list); err != nil {
+	list, err := s.listAll(ctx, k.APIVersion, k.Names.Kind)
+	if err != nil {
 		return err
 	}
 	if name != "" {
@@ -122,7 +116,10 @@ func (s *session) watch(ctx context.Context, k *api.KindInfo, name, format strin
 			return err
 		}
 	}
-	head := append([]string{"EVENT"}, headOf(k)...)
+	t := tableOf(k, list.Items)
+	// An object that is made later may be the first with the condition.
+	t.ready = t.ready || k.Lifecycle.Converge != ""
+	head := append([]string{"EVENT"}, t.head()...)
 	widths := make([]int, len(head))
 	widths[0] = len("MODIFIED")
 	c, err := s.dial(ctx, jsonrpc.HandlerFunc(func(_ context.Context, method string, params jsontext.Value) (any, error) {
@@ -146,7 +143,7 @@ func (s *session) watch(ctx context.Context, k *api.KindInfo, name, format strin
 		if ev.Object != nil {
 			o = *ev.Object
 		}
-		printAligned(s.env.Stdout, [][]string{append([]string{ev.Type}, rowOf(k, o)...)}, widths)
+		printAligned(s.env.Stdout, [][]string{append([]string{ev.Type}, t.row(o)...)}, widths)
 		return nil, nil
 	}))
 	if err != nil {

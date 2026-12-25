@@ -13,42 +13,48 @@ import (
 	"github.com/up1x/up1x/kernel/storeloc"
 )
 
-const storeUsage = "usage: up1x store backup <file> [--with-key], up1x store restore <file> [--fork], " +
-	"up1x store relink <id>, or up1x store fork"
-
-// cmdStore runs up1x store backup <file> [--with-key], up1x store restore
-// <file> [--fork], up1x store relink <id> and up1x store fork.
-func cmdStore(ctx context.Context, s *session, f *flags) error {
-	if len(f.args) == 0 {
-		return usage(storeUsage)
-	}
-	if (f.args[0] == "fork" || f.args[0] == "relink") && s.agent {
-		// Which store a workspace uses is the owner's to change.
-		say(s.env.Stderr, "up1x: %s\n", msg(msgAgentCannotLink))
-		return &exitError{code: ExitDenied}
-	}
-	switch {
-	case f.args[0] == "fork" && len(f.args) == 1 && !f.withKey && !f.fork:
-		return s.forkStore()
-	case f.args[0] == "relink" && len(f.args) == 2 && !f.withKey && !f.fork:
-		return s.relink(ctx, f.args[1])
-	case len(f.args) != 2 || (f.args[0] != "backup" && f.args[0] != "restore"):
-		return usage(storeUsage)
-	}
-	path, err := filepath.Abs(f.args[1])
+// cmdStoreBackup runs up1x store backup <file> [--with-key].
+func cmdStoreBackup(ctx context.Context, s *session, f *flags) error {
+	path, err := filepath.Abs(f.args[0])
 	if err != nil {
 		return err
 	}
-	if f.args[0] == "backup" {
-		if f.fork {
-			return usage("--fork is a flag of up1x store restore")
-		}
-		return s.backup(ctx, path, f.withKey)
-	}
-	if f.withKey {
-		return usage("--with-key is a flag of up1x store backup")
+	return s.backup(ctx, path, f.withKey)
+}
+
+// cmdStoreRestore runs up1x store restore <file> [--fork].
+func cmdStoreRestore(ctx context.Context, s *session, f *flags) error {
+	path, err := filepath.Abs(f.args[0])
+	if err != nil {
+		return err
 	}
 	return s.restore(ctx, path, f.fork)
+}
+
+// cmdStoreRelink runs up1x store relink <id>.
+func cmdStoreRelink(ctx context.Context, s *session, f *flags) error {
+	if err := s.refuseAgent(); err != nil {
+		return err
+	}
+	return s.relink(ctx, f.args[0])
+}
+
+// cmdStoreFork runs up1x store fork.
+func cmdStoreFork(_ context.Context, s *session, _ *flags) error {
+	if err := s.refuseAgent(); err != nil {
+		return err
+	}
+	return s.forkStore()
+}
+
+// refuseAgent refuses an agent: which store a workspace uses is the owner's to
+// change.
+func (s *session) refuseAgent() error {
+	if !s.agent {
+		return nil
+	}
+	say(s.env.Stderr, "up1x: %s\n", msg(msgAgentCannotLink))
+	return &exitError{code: ExitDenied}
 }
 
 func (s *session) relink(ctx context.Context, id string) error {

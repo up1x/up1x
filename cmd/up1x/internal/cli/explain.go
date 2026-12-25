@@ -15,9 +15,6 @@ import (
 
 // cmdAPIResources lists the installed kinds.
 func cmdAPIResources(ctx context.Context, s *session, f *flags) error {
-	if len(f.args) > 0 {
-		return usage("api-resources takes no arguments")
-	}
 	var raw jsontext.Value
 	if err := s.call(ctx, api.MethodDiscover, nil, &raw); err != nil {
 		return err
@@ -55,9 +52,6 @@ func kindType(k *api.KindInfo) string {
 
 // cmdExplain describes a kind, or one field of its objects.
 func cmdExplain(ctx context.Context, s *session, f *flags) error {
-	if len(f.args) != 1 {
-		return usage("usage: up1x explain <kind>[.<field>...], such as command or command.spec.host")
-	}
 	var d api.Discovery
 	if err := s.call(ctx, api.MethodDiscover, nil, &d); err != nil {
 		return err
@@ -348,12 +342,9 @@ func typeText(n schema.Node, depth int) string {
 	return strings.Join(types, " or ")
 }
 
-// cmdSchema runs up1x schema sync, which writes the schema of the files of
+// cmdSchemaSync runs up1x schema sync, which writes the schema of the files of
 // the workspace for editors.
-func cmdSchema(ctx context.Context, s *session, f *flags) error {
-	if len(f.args) != 1 || f.args[0] != "sync" {
-		return usage("usage: up1x schema sync")
-	}
+func cmdSchemaSync(ctx context.Context, s *session, _ *flags) error {
 	var res struct {
 		Schema jsontext.Value `json:"schema"`
 	}

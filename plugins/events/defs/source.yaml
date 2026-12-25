@@ -11,6 +11,10 @@ spec:
     - name: v1alpha1
       served: true
       storage: true
+      columns:
+        - { name: Type, path: .spec.type }
+        - { name: Schedule, path: .spec.schedule }
+        - { name: Interval, path: .spec.interval }
       schema:
         spec:
           type: object

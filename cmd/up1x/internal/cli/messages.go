@@ -8,6 +8,12 @@ const (
 	msgDevMode          = "DevMode"
 	msgAwaitingApproval = "AwaitingApproval"
 	msgRunEnded         = "RunEnded"
+	msgPhaseIn          = "PhaseIn"
+	msgCreated          = "Created"
+	msgUpdated          = "Updated"
+	msgDeleted          = "Deleted"
+	msgFailed           = "Failed"
+	msgAwaiting         = "Awaiting"
 	msgRunCancelled     = "RunCancelled"
 	msgCancelRequested  = "CancelRequested"
 	msgNeedsConfirm     = "NeedsConfirmation"
@@ -21,6 +27,11 @@ const (
 	msgPackageNoRelease = "PackageNeedsNoRelease"
 	msgPackageWritten   = "PackageFileWritten"
 	msgTrusted          = "Trusted"
+	msgNotTrusted       = "NotTrusted"
+	msgStatusObjects    = "StatusObjects"
+	msgStatusRuns       = "StatusRuns"
+	msgStatusInputs     = "StatusInputs"
+	msgStatusNothing    = "StatusNothing"
 	msgNoChanges        = "NoChanges"
 	msgPrunePostponed   = "PrunePostponed"
 	msgSecretPrompt     = "SecretPrompt"
@@ -56,14 +67,20 @@ const (
 )
 
 var messages = map[string]string{ //nolint:gosec // texts of messages, not credentials
-	msgDevMode:          "warning: official plugin development mode is on (dev.officialSources: %s)",
-	msgAwaitingApproval: "%s awaits approval; run: up1x approve %s",
+	msgDevMode:          "official plugin development mode is on (dev.officialSources: %s)",
+	msgAwaitingApproval: "%s awaits approval (%s); run: up1x approve %s",
 	msgAwaitingInput:    "%s awaits an answer; run in a terminal: up1x approve %s",
 	msgInputPrompt:      "%s: ",
 	msgChoicePrompt:     "%s [%s]: ",
 	msgAdoptSkipped:     "skipped: %s",
 	msgSchemaWritten:    "wrote %s; for completion in an editor with the YAML language server, start each document of %s with this line, and those of an included file with the path from its folder:\n%s",
-	msgRunEnded:         "%s %s",
+	msgRunEnded:         "%s %s (%s)",
+	msgPhaseIn:          "%s in %s",
+	msgCreated:          "%d created",
+	msgUpdated:          "%d updated",
+	msgDeleted:          "%d deleted",
+	msgFailed:           "%d failed",
+	msgAwaiting:         "%d awaiting approval",
 	msgRunCancelled:     "%s cancelled",
 	msgCancelRequested:  "cancel of %s requested",
 	msgNeedsConfirm:     "the workspace installs Packages that need a confirmation; run up1x apply in a terminal, or up1x trust",
@@ -77,6 +94,11 @@ var messages = map[string]string{ //nolint:gosec // texts of messages, not crede
 	msgPackageNoRelease: "it has no plugin, so the tag of its version is all a release needs",
 	msgPackageWritten:   "wrote %s",
 	msgTrusted:          "the workspace %s is trusted",
+	msgNotTrusted:       "the workspace %s is not trusted on this machine; review it and run up1x trust",
+	msgStatusObjects:    "Objects:",
+	msgStatusRuns:       "Runs that have not ended:",
+	msgStatusInputs:     "Awaiting an answer:",
+	msgStatusNothing:    "nothing to show: no object of a Package, Run or Input that you may list",
 	msgNoChanges:        "no changes",
 	msgPrunePostponed:   "prune postponed: %d objects",
 	msgSecretPrompt:     "Value of %s key %s: ",

@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 	"uuid"
 
 	"github.com/up1x/up1x/kernel/ids"
@@ -243,4 +244,20 @@ func FuzzShortResolvesBack(f *testing.F) {
 			}
 		}
 	})
+}
+
+func TestTimeIsWhenTheIDWasMade(t *testing.T) {
+	before := time.Now().Truncate(time.Millisecond)
+	got, ok := ids.Time(ids.New())
+	if !ok || got.Before(before) || got.After(time.Now()) {
+		t.Errorf("Time = %v, %v, want now", got, ok)
+	}
+	if got, ok := ids.Time("017f22e2-79b0-7cc3-98c4-dc0c0c07398f"); !ok || got.UnixMilli() != 0x017f22e279b0 {
+		t.Errorf("Time = %v, %v, want the time in the id", got, ok)
+	}
+	for _, id := range []string{"", "x", "c232ab00-9414-41ec-b3c8-9f6bdeced846"} {
+		if _, ok := ids.Time(id); ok {
+			t.Errorf("Time(%q) is a time, want none", id)
+		}
+	}
 }

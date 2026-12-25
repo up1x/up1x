@@ -13,15 +13,12 @@ import (
 	"github.com/up1x/up1x/kernel/sudoers"
 )
 
-// cmdLock resolves the Packages from git again. It shows what that changes,
+// cmdLockUpdate resolves the Packages from git again. It shows what that changes,
 // as a dry run finds it, before anything is written.
-func cmdLock(ctx context.Context, s *session, f *flags) error {
-	if len(f.args) < 1 || len(f.args) > 2 || f.args[0] != "update" {
-		return usage("usage: up1x lock update [<package>] [--dry-run] [--save-only] [--no-sudo-cache]")
-	}
+func cmdLockUpdate(ctx context.Context, s *session, f *flags) error {
 	p := api.UpdateLockParams{Entry: s.entry.Name, SaveOnly: f.saveOnly, NoSudoCache: f.noSudoCache}
-	if len(f.args) == 2 {
-		p.Package = f.args[1]
+	if len(f.args) == 1 {
+		p.Package = f.args[0]
 	}
 	for {
 		p.DryRun, p.Confirm = true, ""
@@ -77,22 +74,7 @@ func printPlan(s *session, plan *apply.WorkspaceResult) {
 	if plan.NeedsConfirmation != nil {
 		printTable(s, plan.NeedsConfirmation)
 	}
-	printChanges(s, plan.Changes)
-	for _, c := range plan.Changes {
-		if c.Op == apply.OpNone && c.Converge == nil && c.Prune == nil {
-			continue
-		}
-		say(w, "%s/%s:\n", c.Target.Kind, c.Target.Name)
-		for _, op := range c.Diff {
-			say(w, "  %s %s %s\n", op.Op, sudoers.Printable(op.Path), jsonText(op.Value))
-		}
-		if c.Converge != nil {
-			say(w, "  run %s: %s\n", c.Converge.Action, traitsText(c.Converge.Traits, false))
-		}
-		if c.Prune != nil {
-			say(w, "  run %s: %s\n", c.Prune.Action, traitsText(c.Prune.Traits, false))
-		}
-	}
+	printChanges(s, plan.Changes, true)
 	if plan.PrunePostponed > 0 {
 		say(w, "%s\n", msg(msgPrunePostponed, plan.PrunePostponed))
 	}

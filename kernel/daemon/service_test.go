@@ -526,20 +526,16 @@ func TestTheServiceFileHoldsNoValueOfEnvAllow(t *testing.T) {
 	}
 }
 
-func TestTheKernelCommandRefusesWhatDoesNotGo(t *testing.T) {
+func TestAKernelServiceFailsOnAHeldStore(t *testing.T) {
 	w := newWS(t)
 	w.start(daemon.Options{})
-	for name, args := range map[string][]string{
-		"uninstall without install-service": {"--uninstall", "-C", w.dir},
-		"service with restart":              {"restart", "--service", "-C", w.dir},
-		"a kernel service on a held store":  {"--service", "-C", w.dir},
-	} {
-		t.Run(name, func(t *testing.T) {
-			var out bytes.Buffer
-			if err := daemon.Command(t.Context(), args, "1.0.0", nil, nil, &out, &out); err == nil {
-				t.Errorf("kernel %v succeeded, want an error", args)
-			}
-		})
+	var out bytes.Buffer
+	o := daemon.CommandOptions{Workspace: workspace.Query{Dir: w.dir}, Version: "1.0.0", Stdout: &out, Stderr: &out}
+	if err := daemon.Command(t.Context(), o, true); err == nil {
+		t.Error("the kernel service ended without an error, want one")
+	}
+	if err := daemon.Command(t.Context(), o, false); err != nil {
+		t.Errorf("the kernel, which another one is running for: %v", err)
 	}
 }
 

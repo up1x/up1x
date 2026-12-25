@@ -13,6 +13,10 @@ spec:
     - name: v1alpha1
       served: true
       storage: true
+      columns:
+        - { name: Backend, path: .spec.backend }
+        - { name: Image, path: .spec.image }
+        - { name: Ports, path: .spec.ports }
       schema:
         spec:
           type: object

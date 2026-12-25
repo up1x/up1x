@@ -11,16 +11,9 @@ import (
 	"github.com/up1x/up1x/kernel/packages"
 )
 
-// cmdPackage checks a Package for its author and writes the files of its
+// cmdPackageBuild checks a Package for its author and writes the files of its
 // release. It runs nothing of the Package.
-func cmdPackage(ctx context.Context, env *Env, args []string) error {
-	f, err := parseFlags("package", args)
-	if err != nil {
-		return err
-	}
-	if len(f.args) != 1 || f.args[0] != "build" {
-		return usage("usage: up1x package build [-f <manifest>] [--os <os>] [--arch <arch>] [-o <folder>]")
-	}
+func cmdPackageBuild(ctx context.Context, env *Env, f *flags) error {
 	cfg, err := readConfig()
 	if err != nil {
 		return err

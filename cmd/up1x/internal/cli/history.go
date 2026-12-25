@@ -13,9 +13,6 @@ import (
 // cmdHistory lists the revisions of the declared spec of an object, or
 // writes one of them, as YAML unless -o says otherwise.
 func cmdHistory(ctx context.Context, s *session, f *flags) error {
-	if len(f.args) != 1 {
-		return usage("usage: up1x history <kind>/<name> [--revision <n>]")
-	}
 	ref, err := s.target(ctx, f.args[0])
 	if err != nil {
 		return err
@@ -46,8 +43,8 @@ func cmdHistory(ctx context.Context, s *session, f *flags) error {
 // cmdRevert applies the declared spec of an earlier revision of an object,
 // and waits for the Runs of the converge.
 func cmdRevert(ctx context.Context, s *session, f *flags) error {
-	if len(f.args) != 1 || f.revision == 0 {
-		return usage("usage: up1x revert <kind>/<name> --to <n> [--save-only]; up1x history <kind>/<name> lists the revisions")
+	if f.revision == 0 {
+		return usage("give the revision to go back to with --to <n>; up1x history %s lists them", f.args[0])
 	}
 	ref, err := s.target(ctx, f.args[0])
 	if err != nil {
@@ -60,6 +57,6 @@ func cmdRevert(ctx context.Context, s *session, f *flags) error {
 	if f.output != "" {
 		return s.print(res, f.output)
 	}
-	printChanges(s, res.Changes)
+	printChanges(s, res.Changes, false)
 	return s.awaitAll(ctx, res.Runs, f.wait)
 }

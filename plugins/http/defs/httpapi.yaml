@@ -20,6 +20,9 @@ spec:
     - name: v1alpha1
       served: true
       storage: true
+      columns:
+        - { name: Base URL, path: .spec.baseURL }
+        - { name: Auth, path: .spec.auth.type }
       schema:
         spec:
           type: object

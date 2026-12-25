@@ -44,6 +44,13 @@ linters:
               desc: moved to cel.dev/cel-go
             - pkg: sigs.k8s.io/yaml
               desc: read YAML through go.yaml.in/yaml/v4 nodes so number text and YAML 1.1 keys stay visible
+        command-line:
+          files: ["**/kernel/**", "**/sdk/**", "**/plugins/**"]
+          deny:
+            - pkg: github.com/spf13/cobra
+              desc: only the program in cmd has a command line
+            - pkg: github.com/spf13/pflag
+              desc: only the program in cmd has a command line
     exhaustive:
       default-signifies-exhaustive: true
     forbidigo:

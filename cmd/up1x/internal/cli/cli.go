@@ -18,7 +18,6 @@ import (
 
 	"go.yaml.in/yaml/v4"
 
-	"github.com/up1x/up1x/cmd/up1x/internal/rules"
 	"github.com/up1x/up1x/kernel/api"
 	"github.com/up1x/up1x/kernel/daemon"
 	"github.com/up1x/up1x/kernel/jcs"
@@ -26,6 +25,7 @@ import (
 	"github.com/up1x/up1x/kernel/principal"
 	"github.com/up1x/up1x/kernel/secret"
 	"github.com/up1x/up1x/kernel/storeloc"
+	"github.com/up1x/up1x/kernel/sudoers"
 	"github.com/up1x/up1x/kernel/userconfig"
 	"github.com/up1x/up1x/kernel/value"
 	"github.com/up1x/up1x/kernel/workspace"
@@ -106,6 +106,24 @@ func (e *Env) terminal() bool {
 	return ok1 && ok2 && term.IsTerminal(int(in.Fd())) && term.IsTerminal(int(out.Fd()))
 }
 
+// stdoutTerminal reports whether stdout is a terminal, whatever stdin is.
+func (e *Env) stdoutTerminal() bool {
+	if e.Terminal != nil {
+		return e.Terminal()
+	}
+	out, ok := e.Stdout.(*os.File)
+	return ok && term.IsTerminal(int(out.Fd()))
+}
+
+// writingTo returns e with stdout and stderr in place of its own, which is as
+// much a terminal as e is.
+func (e *Env) writingTo(stdout, stderr io.Writer) *Env {
+	terminal := e.terminal()
+	c := *e
+	c.Stdout, c.Stderr, c.Terminal = stdout, stderr, func() bool { return terminal }
+	return &c
+}
+
 func (e *Env) stdinTerminal() bool {
 	if e.StdinTerminal != nil {
 		return e.StdinTerminal()
@@ -148,7 +166,7 @@ func report(env *Env, err error) int {
 	if ee, ok := errors.AsType[*exitError](err); ok {
 		return ee.code
 	}
-	say(env.Stderr, "up1x: %v\n", err)
+	say(env.Stderr, "up1x: %s\n", errorText(err))
 	// What the kernel tells about the error, such as the objects that keep
 	// another in use, follows as YAML.
 	if je, ok := errors.AsType[*jsonrpc.Error](err); ok && je.Data != nil && je.Data.Details != nil {
@@ -163,6 +181,24 @@ func report(env *Env, err error) int {
 		}
 	}
 	return errorCode(err)
+}
+
+// errorText returns the text of err. One of the kernel may quote an object, so
+// nothing in its lines controls the terminal.
+func errorText(err error) string {
+	if _, ok := errors.AsType[*jsonrpc.Error](err); !ok {
+		return err.Error()
+	}
+	return printableLines(err.Error())
+}
+
+// printableLines is sudoers.Printable of each line of text.
+func printableLines(text string) string {
+	lines := strings.Split(text, "\n")
+	for i, l := range lines {
+		lines[i] = sudoers.Printable(l)
+	}
+	return strings.Join(lines, "\n")
 }
 
 // errorCode returns the exit code of a command that err ended.
@@ -182,65 +218,6 @@ func errorCode(err error) int {
 	return ExitFailed
 }
 
-func run(ctx context.Context, env *Env) error {
-	if len(env.Args) == 0 {
-		return usage("usage: up1x <command> [flags]; commands: apply, get, history, revert, expand, check, explain, api-resources, schema, delete, adopt, run, logs, audit, approve, cancel, trust, lock, package, secret, store, workspace, kernel, serve, login, doctor, mcp, version")
-	}
-	cmd, args := env.Args[0], env.Args[1:]
-	if cmd == "version" || cmd == "--version" {
-		return cmdVersion(env, args)
-	}
-	if cmd == "kernel" {
-		return daemon.Command(ctx, args, env.Version, env.Keyring, rules.Official(), env.Stdout, env.Stderr)
-	}
-	if cmd == "serve" {
-		if len(args) > 0 && args[0] == "token" {
-			return cmdServeToken(ctx, env, args[1:])
-		}
-		return daemon.ServeCommand(ctx, args, env.Version, env.Keyring, rules.Official(), env.Stderr)
-	}
-	if cmd == "login" {
-		return cmdLogin(ctx, env, args)
-	}
-	if cmd == "workspace" {
-		// The list reads the summaries in the state folder, and needs no
-		// workspace and no kernel.
-		return cmdWorkspace(env, args)
-	}
-	if cmd == "package" {
-		// The author of a Package needs no workspace and no kernel.
-		return cmdPackage(ctx, env, args)
-	}
-	commands := map[string]func(context.Context, *session, *flags) error{
-		"apply": cmdApply, "get": cmdGet, "delete": cmdDelete, "adopt": cmdAdopt, "run": cmdRun, "logs": cmdLogs,
-		"approve": cmdApprove, "cancel": cmdCancel, "trust": cmdTrust, "lock": cmdLock, "doctor": cmdDoctor,
-		"secret": cmdSecret, "mcp": cmdMCP, "store": cmdStore,
-		"history": cmdHistory, "revert": cmdRevert, "audit": cmdAudit,
-		"expand": cmdExpand, "check": cmdCheck, "explain": cmdExplain, "api-resources": cmdAPIResources, "schema": cmdSchema,
-	}
-	fn, ok := commands[cmd]
-	if !ok {
-		return usage("unknown command %q", cmd)
-	}
-	f, err := parseFlags(cmd, args)
-	if err != nil {
-		return err
-	}
-	// relink and fork replace the pointers to the store, so they do not
-	// look for one first, which would make a new one. restore looks for it
-	// itself, as its folder may be missing.
-	pointing := cmd == "store" && len(f.args) > 0 && slices.Contains([]string{"relink", "fork", "restore"}, f.args[0])
-	s, err := open(env, f, !pointing)
-	if err != nil {
-		return err
-	}
-	defer s.close()
-	if s.remote != nil && slices.Contains(localCommands, cmd) {
-		return usage("%s works on this machine alone, not on the server of the context %s", cmd, s.remote.Name)
-	}
-	return fn(ctx, s, f)
-}
-
 // session is a command bound to its workspace.
 type session struct {
 	env   *Env
@@ -248,6 +225,10 @@ type session struct {
 	loc   *storeloc.Location
 	cfg   *userconfig.Config
 	agent bool
+	// styled reports that what goes to standard output may hold escapes, and
+	// screen is set while the command tells there how Runs go.
+	styled bool
+	screen *screen
 	// markers are the agent markers in the environment.
 	markers []string
 	// remote is the server that the calls go to, or nil for the kernel of the
@@ -331,17 +312,23 @@ func open(env *Env, f *flags, locate bool) (*session, error) {
 		}
 	}
 	s.agent = len(s.markers) > 0
+	s.styled = f.output == "" && env.styles(s.agent)
 	warnConfig(env, cfg)
 	return s, nil
 }
 
-// readConfig reads the configuration of the user.
-func readConfig() (*userconfig.Config, error) {
+// userFolder returns the configuration folder of the user.
+func userFolder() (*userconfig.Folder, error) {
 	dir, err := userconfig.Dir()
 	if err != nil {
 		return nil, err
 	}
-	folder, err := userconfig.Open(dir)
+	return userconfig.Open(dir)
+}
+
+// readConfig reads the configuration of the user.
+func readConfig() (*userconfig.Config, error) {
+	folder, err := userFolder()
 	if err != nil {
 		return nil, err
 	}
@@ -351,7 +338,7 @@ func readConfig() (*userconfig.Config, error) {
 // warnConfig warns of what every command tells of the configuration.
 func warnConfig(env *Env, cfg *userconfig.Config) {
 	if len(cfg.OfficialSources) > 0 {
-		say(env.Stderr, "%s\n", msg(msgDevMode, strings.Join(cfg.OfficialSources, ", ")))
+		say(env.Stderr, "warning: %s\n", msg(msgDevMode, strings.Join(cfg.OfficialSources, ", ")))
 	}
 	for _, w := range cfg.Warnings {
 		say(env.Stderr, "warning: %s\n", w)

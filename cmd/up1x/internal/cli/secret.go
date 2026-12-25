@@ -11,14 +11,11 @@ import (
 	"github.com/up1x/up1x/kernel/kinds"
 )
 
-// cmdSecret runs up1x secret set <name> [--key K]. The value comes from a
+// cmdSecretSet runs up1x secret set <name> [--key K]. The value comes from a
 // hidden prompt on a terminal, or else from standard input up to its end,
 // without one line end at the end; never from an argument.
-func cmdSecret(ctx context.Context, s *session, f *flags) error {
-	if len(f.args) != 2 || f.args[0] != "set" {
-		return usage("usage: up1x secret set <name> [--key K]; the value is read from a hidden prompt or standard input")
-	}
-	name := f.args[1]
+func cmdSecretSet(ctx context.Context, s *session, f *flags) error {
+	name := f.args[0]
 	key := f.key
 	if key == "" {
 		key = kinds.DefaultSecretKey

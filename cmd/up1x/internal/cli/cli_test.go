@@ -1,6 +1,7 @@
 package cli_test
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -198,6 +199,8 @@ func makeWS(t *testing.T) (w *ws, env []string) {
 	for _, name := range []string{"UP1X_FILE", "UP1X_AGENT", "AI_AGENT", "CLAUDECODE", "GEMINI_CLI", "CURSOR_AGENT", "UP1X_LAYER"} {
 		env = append(env, name+"=")
 	}
+	// A test that wants escapes on its terminal says so.
+	env = append(env, "TERM=dumb")
 	w = &ws{t: t, dir: filepath.Join(base, "shop")}
 	// doctor never sees the sudoers of the machine that runs the tests.
 	w.sudo("echo 'sudo: a password is required' >&2; exit 1")
@@ -383,6 +386,17 @@ func TestTrustApplyAndGet(t *testing.T) {
 	table := w.must("get", "machines")
 	if !strings.Contains(table.stdout, "NAME") || !strings.Contains(table.stdout, "SIZE") || !strings.Contains(table.stdout, "m1") {
 		t.Errorf("get machines printed %q, want a table with its columns", table.stdout)
+	}
+	// The kernel kinds have columns too, and a Run no condition Ready.
+	runs := strings.Split(w.must("get", "runs").stdout, "\n")
+	if want := []string{"NAME", "KIND", "TARGET", "ACTION", "PHASE", "PRINCIPAL", "AGE"}; !slices.Equal(strings.Fields(runs[0]), want) {
+		t.Errorf("get runs has the columns %q, want %v", runs[0], want)
+	}
+	if f := strings.Fields(runs[1]); len(f) != 7 || !strings.HasPrefix(f[0], "run/…") || !slices.Equal(f[1:5], []string{"Machine", "m1", "apply", "Succeeded"}) {
+		t.Errorf("get runs printed %q, want the converge of m1", runs[1])
+	}
+	if p := w.must("get", "packages").stdout; !strings.Contains(p, "./pkgs/machines") || !strings.Contains(p, "1.0.0") {
+		t.Errorf("get packages printed %q, want the version and the source", p)
 	}
 	// -o json is what api/get answers, exactly.
 	got := w.must("get", "m/m1", "-o", "json").stdout
@@ -850,7 +864,8 @@ func TestDevelopmentModeIsWarnedEverywhere(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(cfg, "config.yaml"), []byte("dev: { officialSources: ["+w.dir+"] }\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if r := w.up1x(opts{}, "doctor"); !strings.Contains(r.stdout, "development mode") || !strings.Contains(r.stderr, "development mode") {
+	const warning = "\nwarning: official plugin development mode is on "
+	if r := w.up1x(opts{}, "doctor"); !strings.Contains(r.stdout, warning) || !strings.Contains("\n"+r.stderr, warning) {
 		t.Errorf("doctor = %q %q, want the warning in both", r.stdout, r.stderr)
 	}
 	if r := w.up1x(opts{}, "trust"); !strings.Contains(r.stderr, "development mode") {
@@ -1122,7 +1137,7 @@ func TestRunsThatTakeMoreThanAPageAreAllListed(t *testing.T) {
 	w.stopKernel()
 	s, _ := w.openStore()
 	before := 0
-	const more = 3 // of 3 MiB each, which is more than a page of 8 MiB
+	const more = 4 // Three have 3 MiB each, which is more than a page of 8 MiB.
 	err := s.Tx(t.Context(), func(tx *store.Tx) error {
 		page, err := tx.List(t.Context(), store.ListOptions{APIVersion: kinds.APIVersion, Kind: kinds.Run})
 		if err != nil {
@@ -1136,7 +1151,11 @@ func TestRunsThatTakeMoreThanAPageAreAllListed(t *testing.T) {
 		rec := page.Items[i]
 		rec.Object.Status = maps.Clone(rec.Object.Status)
 		rec.Object.Status["error"] = map[string]any{"reason": "Long", "message": strings.Repeat("x", 3<<20)}
-		for range more {
+		for i := range more {
+			if i == more-1 {
+				// On the last page, for what a watch tells of the kind.
+				rec.Object.Status = map[string]any{"phase": "Failed", "conditions": []any{map[string]any{"type": "Ready", "status": "False"}}}
+			}
 			rec.Object.Metadata.Name, rec.Object.Metadata.UID, rec.Object.Metadata.ResourceVersion = ids.New(), "", ""
 			if _, err := tx.Create(t.Context(), rec, nil); err != nil {
 				return err
@@ -1151,6 +1170,22 @@ func TestRunsThatTakeMoreThanAPageAreAllListed(t *testing.T) {
 	if err := json.Unmarshal([]byte(w.must("get", "runs", "-o", "json").stdout), &list); err != nil || len(list.Items) != before+more {
 		t.Errorf("%d Runs, %v; want %d", len(list.Items), err, before+more)
 	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	watch := w.command(ctx, opts{}, "get", "-C", w.dir, "runs", "-w")
+	out, err := watch.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := watch.Start(); err != nil {
+		t.Fatal(err)
+	}
+	head, err := bufio.NewReader(out).ReadString('\n')
+	if err != nil || !strings.Contains(head, "READY") {
+		t.Errorf("get runs -w starts with %q, %v; want READY, which a Run on the last page has", head, err)
+	}
+	cancel()
+	_ = watch.Wait()
 }
 
 func TestAnApplyThatNeedsAConfirmationIsAUsageErrorWithoutATerminal(t *testing.T) {
@@ -1253,9 +1288,12 @@ func TestALockUpdateOnTheCommandLine(t *testing.T) {
 		t.Errorf("lock update --dry-run = %q, want the plan alone and the lock as it was", r.stdout)
 	}
 	for _, args := range [][]string{{"lock"}, {"lock", "upgrade"}, {"lock", "update", "a", "b"}} {
-		if r := w.up1x(opts{}, args...); r.code != cli.ExitUsage || !strings.Contains(r.stderr, "usage: up1x lock update") {
-			t.Errorf("%v = %d %q, want 2 and the usage", args, r.code, r.stderr)
+		if r := w.up1x(opts{}, args...); r.code != cli.ExitUsage || !strings.Contains(r.stderr, "up1x lock") {
+			t.Errorf("%v = %d %q, want 2 and which command it is", args, r.code, r.stderr)
 		}
+	}
+	if r := w.up1x(opts{terminal: true, stdin: "n\n", env: []string{"TERM=xterm", "NO_COLOR="}}, "lock", "update", "-o", "json"); r.code != cli.ExitFailed || !strings.Contains(r.stdout, "update Machine/m1") || strings.Contains(r.stdout, "\x1b") {
+		t.Errorf("lock update -o json = %d %q %q, want the plan without escapes", r.code, r.stdout, r.stderr)
 	}
 	if r := w.up1x(opts{terminal: true, stdin: "y\n"}, "lock", "update", "--save-only"); r.code != 0 || !strings.Contains(r.stdout, "up1x.lock is updated") || !strings.Contains(lock(), "version: 1.1.0") {
 		t.Errorf("lock update = %d %q %q, want the new version in the lock", r.code, r.stdout, r.stderr)

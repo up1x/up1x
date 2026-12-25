@@ -200,6 +200,19 @@ func TestTheCredentialOfAnHTTPAPINeverShows(t *testing.T) {
 		shown("the failed Run", msg)
 	}
 	shown("the output of run", r.stdout+r.stderr)
+
+	// A change of the credential shows where it comes from, never what it is.
+	w.write("up1x.yaml", strings.Replace(w.entry(), "bearer, value: { secret: api, key: value }", "bearer, value: { secret: api, key: next }", 1))
+	r = w.up1x(nil, "apply", "--dry-run")
+	if r.code != 0 || !strings.Contains(r.stdout, "update HttpApi/bearer\n  replace /auth/value/key \"next\"\n") {
+		t.Errorf("apply --dry-run of another key = %d %q %q, want the new key", r.code, r.stdout, r.stderr)
+	}
+	shown("the diff", r.stdout+r.stderr)
+	w.write("up1x.yaml", strings.Replace(w.entry(), "bearer, value: { secret: api, key: next }", "bearer, value: "+value, 1))
+	if r = w.up1x(nil, "apply", "--dry-run"); r.code != 2 {
+		t.Errorf("apply --dry-run of a credential in the file = %d %q, want 2", r.code, r.stdout)
+	}
+	shown("the refusal of a credential in the file", r.stdout+r.stderr)
 	w.wantNotKept(forms...)
 }
 

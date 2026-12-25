@@ -12,6 +12,10 @@ spec:
     - name: v1alpha1
       served: true
       storage: true
+      columns:
+        - { name: Host, path: .spec.host }
+        - { name: Privileged, path: .spec.privileged }
+        - { name: Description, path: .spec.description }
       schema:
         spec:
           type: object
