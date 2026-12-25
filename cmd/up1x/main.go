@@ -6,14 +6,12 @@ import (
 	"context"
 	"os"
 	"os/signal"
+	"runtime/debug"
 	"syscall"
 
 	"github.com/up1x/up1x/cmd/up1x/internal/cli"
 	"github.com/up1x/up1x/kernel/plugin"
 )
-
-// version is the version of up1x, set when a release is built.
-var version = "0.1.0-dev"
 
 func main() {
 	// Plugin programs start through this hidden command, before anything
@@ -32,8 +30,10 @@ func run(ctx context.Context) int {
 	if err != nil {
 		program = os.Args[0]
 	}
+	info, _ := debug.ReadBuildInfo()
+	v, c := identity(info)
 	return cli.Run(ctx, &cli.Env{
 		Args: os.Args[1:], Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr,
-		Environ: os.Environ(), Version: version, Program: program,
+		Environ: os.Environ(), Version: v, Commit: c, Program: program,
 	})
 }

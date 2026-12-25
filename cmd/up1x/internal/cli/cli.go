@@ -66,6 +66,9 @@ type Env struct {
 	Environ []string
 	// Version is the version of up1x.
 	Version string
+	// Commit is the commit that up1x was built from, or "" when that is not
+	// known.
+	Commit string
 	// Program is the path of the up1x program, which starts kernels.
 	Program string
 	// Terminal reports whether stdin and stdout are both a terminal. Nil
@@ -181,9 +184,12 @@ func errorCode(err error) int {
 
 func run(ctx context.Context, env *Env) error {
 	if len(env.Args) == 0 {
-		return usage("usage: up1x <command> [flags]; commands: apply, get, history, revert, expand, check, explain, api-resources, schema, delete, adopt, run, logs, audit, approve, cancel, trust, lock, package, secret, store, workspace, kernel, serve, login, doctor, mcp")
+		return usage("usage: up1x <command> [flags]; commands: apply, get, history, revert, expand, check, explain, api-resources, schema, delete, adopt, run, logs, audit, approve, cancel, trust, lock, package, secret, store, workspace, kernel, serve, login, doctor, mcp, version")
 	}
 	cmd, args := env.Args[0], env.Args[1:]
+	if cmd == "version" || cmd == "--version" {
+		return cmdVersion(env, args)
+	}
 	if cmd == "kernel" {
 		return daemon.Command(ctx, args, env.Version, env.Keyring, rules.Official(), env.Stdout, env.Stderr)
 	}

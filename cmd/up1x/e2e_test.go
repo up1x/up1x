@@ -24,6 +24,12 @@ import (
 // The tests here build the up1x program and the plugins of the exec, http,
 // events, flow and runtime Packages, and run them as a user would, on a copy of an example.
 
+// What the up1x program of the tests is built as, as that of a release is.
+const (
+	builtVersion = "0.1.0-alpha.1"
+	builtCommit  = "0123456789abcdef0123456789abcdef01234567"
+)
+
 // built holds the programs the tests build once.
 var built struct {
 	up1x, exec, http, events, flow, runtime string
@@ -62,7 +68,8 @@ func runTests(m *testing.M) int {
 	} {
 		// The kernel of these tests keeps the key of its store in a file,
 		// never in the keyring of the system.
-		cmd := exec.CommandContext(context.Background(), "go", "build", "-tags", "nokeyring", "-o", b.out, b.pkg)
+		cmd := exec.CommandContext(context.Background(), "go", "build", "-tags", "nokeyring",
+			"-ldflags", "-X main.version="+builtVersion+" -X main.commit="+builtCommit, "-o", b.out, b.pkg)
 		cmd.Dir = b.dir
 		if out, err := cmd.CombinedOutput(); err != nil {
 			fmt.Fprintln(os.Stderr, string(out), err)
