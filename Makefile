@@ -22,7 +22,7 @@ each = for m in $(MODULES); do (cd $$m && $(1)) || exit 1; done
 # for each of the SYSTEMS.
 read = for os in $(SYSTEMS); do $(call each,go run -exec "env GOOS=$$os" $(1)); done
 
-.PHONY: check tidy lint vet test test-cmd test-kernel test-modules test-linux test-sudo test-root test-ssh test-systemd vulncheck fmt
+.PHONY: check tidy lint vet test test-cmd test-kernel test-modules test-linux test-sudo test-root test-ssh test-systemd test-dist dist notes vulncheck fmt
 
 # check is the gate for every change: tidy modules, lint (including
 # formatting), vet, race-enabled tests, and known vulnerabilities.
@@ -81,6 +81,24 @@ test-systemd:
 	@id=$$(docker run --detach --rm --privileged --cgroupns=host --volume "$(CURDIR)":/src:ro --workdir /src golang:1.27-bookworm \
 		sh -c '(apt-get update && apt-get install -y --no-install-recommends systemd systemd-sysv dbus-user-session libpam-systemd sudo) >/dev/null && exec /lib/systemd/systemd') && \
 	trap "docker kill $$id >/dev/null" EXIT && docker exec $$id sh hack/test/systemd.sh
+
+# dist builds what a release of a component has, with the licenses of the code
+# in it, into dist/, on any of the systems: make dist COMPONENT=runtime
+# VERSION=0.1.0. A tag of the version, v<version> for up1x and
+# plugins/<name>/v<version> for a plugin, makes CI do it and publish the files.
+dist:
+	@sh hack/release/dist.sh
+
+# notes prints the notes of a release, from the changelog of the component:
+# make -s notes COMPONENT=runtime VERSION=0.1.0.
+notes:
+	@go run ./hack/release notes "$$COMPONENT" "$$VERSION"
+
+# test-dist builds the release of every component, twice, with its notes,
+# installs the plugins from the files, and publishes nothing.
+test-dist: export COMPONENTS := up1x $(patsubst plugins/%,%,$(filter plugins/%,$(MODULES)))
+test-dist:
+	@sh hack/test/dist.sh
 
 vulncheck:
 	@$(call read,$(GOVULNCHECK) ./...)

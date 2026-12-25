@@ -1,0 +1,106 @@
+name: release
+
+# The tag of a version makes the release of one component: v<version> that of
+# up1x, and plugins/<name>/v<version> that of a plugin. Push such tags one by
+# one: GitHub starts nothing for more than three at once.
+on:
+  push:
+    tags: ["v*", "plugins/*/v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  # The code of the repository runs here, without the right to write.
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      component: ${{ steps.tag.outputs.component }}
+      version: ${{ steps.tag.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The history of main, to look for the commit in it.
+          fetch-depth: 0
+      - name: The commit must be part of main
+        run: |
+          # In full, as a tag may be named origin/main.
+          git merge-base --is-ancestor HEAD refs/remotes/origin/main || {
+            echo "::error::the commit of $GITHUB_REF_NAME is not part of main"
+            exit 1
+          }
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: true
+          # A release takes nothing that another run has built.
+          cache: false
+      - name: Read the tag
+        id: tag
+        run: |
+          case $GITHUB_REF_NAME in
+          plugins/up1x/*) component= ;; # not a plugin
+          plugins/*) component=${GITHUB_REF_NAME#plugins/} component=${component%/*} ;;
+          *) component=up1x ;;
+          esac
+          version=${GITHUB_REF_NAME##*/}
+          echo "component=$component" >>"$GITHUB_OUTPUT"
+          echo "version=${version#v}" >>"$GITHUB_OUTPUT"
+      - name: Write the notes and build the files
+        env:
+          COMPONENT: ${{ steps.tag.outputs.component }}
+          VERSION: ${{ steps.tag.outputs.version }}
+          ATTESTED: ${{ !github.event.repository.private }}
+        run: |
+          make -s notes >notes.md
+          make dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: |
+            dist/
+            notes.md
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+      # A release that is there already is an error, and stays as it is.
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          COMPONENT: ${{ needs.build.outputs.component }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          set -- --verify-tag --title "$COMPONENT $VERSION" --notes-file notes.md
+          case $VERSION in *-*) set -- "$@" --prerelease ;; esac
+          [ "$COMPONENT" = up1x ] || set -- "$@" --latest=false
+          gh release create "$GITHUB_REF_NAME" "$@" dist/*
+
+  attest:
+    # Signs which workflow and commit the files come from, for gh attestation
+    # verify. GitHub does that for a public repository. When it fails, the
+    # release stays: run this job again.
+    if: ${{ !github.event.repository.private }}
+    needs: [build, publish]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/*

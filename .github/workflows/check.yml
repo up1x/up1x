@@ -77,7 +77,7 @@ jobs:
     # its store in ways that differ between Linux and macOS. The job lint
     # checks the code of both systems, so macOS, whose runners are scarce,
     # only does what needs it, and not for every branch.
-    if: github.ref == 'refs/heads/main' || github.event_name == 'pull_request'
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/next' || github.event_name == 'pull_request'
     runs-on: macos-latest
     env:
       # The runners of macOS have a session of the user, so the tests of
@@ -96,6 +96,23 @@ jobs:
             **/go.mod
             **/go.sum
       - run: make vet test
+
+  dist:
+    # What a tag would release is built, checked and installed, and not
+    # published.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: true
+          cache-dependency-path: |
+            **/go.mod
+            **/go.sum
+      - run: make test-dist
 
   sudo:
     # The way to root is tested with the real sudo, in a container.
