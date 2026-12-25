@@ -82,16 +82,22 @@ func isReady(o object.Object) string {
 // readyOf returns the status of the condition Ready of o and why it has it, its
 // message or else its reason, or nothing when it has none.
 func readyOf(o object.Object) (status, why string) {
+	c := readyCondition(o)
+	status, _ = c["status"].(string)
+	reason, _ := c["reason"].(string)
+	message, _ := c["message"].(string)
+	return status, cmp.Or(message, reason)
+}
+
+// readyCondition returns the condition Ready of o, or nil when it has none.
+func readyCondition(o object.Object) map[string]any {
 	list, _ := o.Status["conditions"].([]any)
 	for _, c := range list {
 		if m, _ := c.(map[string]any); m["type"] == "Ready" {
-			status, _ = m["status"].(string)
-			reason, _ := m["reason"].(string)
-			message, _ := m["message"].(string)
-			return status, cmp.Or(message, reason)
+			return m
 		}
 	}
-	return "", ""
+	return nil
 }
 
 // ageOfObject returns how long ago o was made, which its uid tells, or - for
@@ -126,14 +132,15 @@ func printRows(w io.Writer, rows [][]string) {
 // printAligned is printRows with columns of at least widths, which it widens
 // to those of rows.
 func printAligned(w io.Writer, rows [][]string, widths []int) {
-	for _, r := range rows {
+	safe := make([][]string, len(rows))
+	for n, r := range rows {
+		safe[n] = make([]string, len(r))
 		for i, c := range r {
-			c = sudoers.Printable(c)
-			r[i] = c
-			widths[i] = max(widths[i], len(c))
+			safe[n][i] = sudoers.Printable(c)
+			widths[i] = max(widths[i], len(safe[n][i]))
 		}
 	}
-	for _, r := range rows {
+	for _, r := range safe {
 		var b strings.Builder
 		for i, c := range r {
 			if i > 0 {

@@ -296,6 +296,14 @@ func TestAnMCPApplyTakesADiffAndThenItsID(t *testing.T) {
 		t.Errorf("up1x_apply with force = %v, want the argument refused", e)
 	}
 
+	// An agent names what it deletes, one object at a time.
+	for name, args := range map[string]map[string]any{
+		"--all": {"up1x_target": "--all"}, "a kind": {"up1x_target": "m/"}, "all": {"all": true}, "a list": {"up1x_target": []any{"m/m1", "m/m2"}},
+	} {
+		if e := c.refused("up1x_delete", args); e["code"] != -32602.0 {
+			t.Errorf("up1x_delete of %s = %v, want the arguments refused", name, e)
+		}
+	}
 	if d := c.ok("up1x_delete", map[string]any{"up1x_target": "m/m2", "up1x_dry_run": true}); at(d, "changes", "0", "prune", "action") != "remove" {
 		t.Errorf("up1x_delete as a dry run = %v", d)
 	}

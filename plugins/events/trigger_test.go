@@ -116,6 +116,9 @@ type triggerKernelFake struct {
 	statuses int
 	cursors  []string // the cursors event/watch was asked for, but system's
 	system   []string // the cursors event/watch was asked for system
+	refuse   []error  // returned by the next such event/watch, in turn
+	unsaved  []error  // returned by the next calls of object/status, in turn
+	end      string   // where the event log ends, for an event/watch that does not wait
 	// holdFirst makes the first object/status wait until another one is
 	// written, or a second passes.
 	holdFirst bool
@@ -139,6 +142,15 @@ func (k *triggerKernelFake) feed(source string) chan sdk.Events {
 
 func (k *triggerKernelFake) WatchEvents(ctx context.Context, w sdk.EventWatch) (sdk.Events, error) {
 	k.mu.Lock()
+	if w.NoWait {
+		defer k.mu.Unlock()
+		if len(k.refuse) > 0 {
+			err := k.refuse[0]
+			k.refuse = k.refuse[1:]
+			return sdk.Events{}, err
+		}
+		return sdk.Events{Cursor: k.end}, ctx.Err()
+	}
 	if w.Source != "system" {
 		k.cursors = append(k.cursors, w.Cursor)
 	} else {
@@ -204,6 +216,11 @@ func (k *triggerKernelFake) SetStatus(_ context.Context, _ sdk.ObjectRef, status
 	}
 	k.mu.Lock()
 	defer k.mu.Unlock()
+	if len(k.unsaved) > 0 {
+		err := k.unsaved[0]
+		k.unsaved = k.unsaved[1:]
+		return "", err
+	}
 	k.status = status
 	k.statuses++
 	if !first && second != nil {

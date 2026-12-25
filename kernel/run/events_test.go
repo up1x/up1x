@@ -134,6 +134,26 @@ func TestAPluginWatchesTheEventsOfAnotherPlugin(t *testing.T) {
 	}
 }
 
+func TestAWatchThatDoesNotWaitTellsWhereTheLogEnds(t *testing.T) {
+	t.Parallel()
+	e := newEventEnv(t, mayUseEvents, nil)
+	host := e.machine("ctl", "")
+	for _, id := range []string{"1", "2"} {
+		e.do(host, map[string]any{"do": "emit", "event": tick(id, nil)})
+	}
+	begun := time.Now()
+	end := e.do(host, map[string]any{"do": "watch", "source": "ticks", "noWait": true})
+	if evs, _ := end["events"].([]any); len(evs) != 0 || time.Since(begun) > 15*time.Second {
+		t.Errorf("a watch without a cursor or a wait = %v after %s, want no events at once", end, time.Since(begun))
+	}
+	// What comes after is what the cursor leaves to read.
+	e.do(host, map[string]any{"do": "emit", "event": tick("3", nil)})
+	evs := watched(t, e.do(host, map[string]any{"do": "watch", "source": "ticks", "cursor": end["cursor"], "noWait": true}))
+	if len(evs) != 1 || evs[0]["id"] != "3" {
+		t.Errorf("events after the end = %v, want tick 3 alone", evs)
+	}
+}
+
 func TestEventMethodsWithoutTheirPermissionAreDenied(t *testing.T) {
 	t.Parallel()
 	e := newEventEnv(t, mayCreate, nil)

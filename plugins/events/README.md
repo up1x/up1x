@@ -34,6 +34,9 @@ triggers:
   last: a Trigger an agent wrote makes the Runs of the agent. The same
   event read again makes no Run twice. `${...}` in `with` reads `event`;
   data from events is input, never a command.
+- `suspend: true` stops a Source or a Trigger. The times of a `cron`
+  schedule that pass meanwhile are handled as `missed` says once it goes
+  on; a Trigger passes over the events that come meanwhile.
 - `concurrency: replace` of `cron` and `batch` of a Trigger are not
   supported yet.
 - `webhook` needs `up1x serve`, and a `verify` with the Secret that the

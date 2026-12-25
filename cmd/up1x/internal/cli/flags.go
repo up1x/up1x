@@ -37,6 +37,9 @@ type flags struct {
 	dashed    bool
 	fromStart bool
 
+	// stop, start
+	all bool
+
 	// adopt
 	fromScope string
 
@@ -100,6 +103,10 @@ func (f *flags) waitFlag(fs *pflag.FlagSet) {
 		f.wait = d
 		return nil
 	})
+}
+
+func (f *flags) allFlag(fs *pflag.FlagSet) {
+	fs.BoolVar(&f.all, "all", false, "every object of the kinds from Packages")
 }
 
 func (f *flags) sudoCacheFlag(fs *pflag.FlagSet) {

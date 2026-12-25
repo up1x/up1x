@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -135,6 +136,87 @@ func (w *world) triggerRuns(target string) []map[string]any {
 		}
 	}
 	return out
+}
+
+func TestASuspendedSourceEmitsNothingAndASuspendedTriggerRunsNothing(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	declare := func(source, trigger string) {
+		t.Helper()
+		w.write("up1x.yaml", "up1x: 1\nproject: { name: clock }\npackages: [../../plugins/exec, ../../plugins/events]\n"+
+			"policies:\n  - { name: tick-runs-freely, kind: Command, action: run, if: \"object.metadata.name == 'noted'\", allow: true }\n"+
+			"commands:\n  noted: { argv: [\"true\"] }\n"+
+			"sources:\n  tick: { type: cron, schedule: \"* * * * * *\", timezone: UTC, concurrency: allow"+source+" }\n"+
+			"triggers:\n  on-tick: { source: source/tick, run: [{ target: command/noted, action: run }]"+trigger+" }\n")
+		w.must("apply")
+	}
+	w.write("up1x.yaml", "up1x: 1\nproject: { name: clock }\npackages: [../../plugins/exec, ../../plugins/events]\n")
+	w.must("trust")
+	declare("", "")
+	runs := func() int { return len(w.triggerRuns("noted")) }
+	if !eventually(func() bool { return runs() > 0 }) {
+		t.Fatal("no Run before anything is suspended")
+	}
+
+	declare("", ", suspend: true")
+	time.Sleep(time.Second)
+	was, events := runs(), len(w.tickEvents())
+	if !eventually(func() bool { return len(w.tickEvents()) >= events+3 }) || runs() != was {
+		t.Errorf("%d Runs after %d events, want still %d while the Trigger is suspended", runs(), len(w.tickEvents())-events, was)
+	}
+	skipped := w.tickEvents()
+
+	declare(", suspend: true", "")
+	time.Sleep(time.Second)
+	events = len(w.tickEvents())
+	time.Sleep(3 * time.Second)
+	if got := len(w.tickEvents()); got != events {
+		t.Errorf("%d events while the Source is suspended, want none", got-events)
+	}
+
+	declare("", "")
+	was = runs()
+	if !eventually(func() bool { return runs() > was }) {
+		t.Fatal("no Run once both go on")
+	}
+	// No Run came later for an event that the Trigger passed over.
+	made := map[string]bool{}
+	for _, r := range w.triggerRuns("noted") {
+		cause, _ := r["spec"].(map[string]any)["causedBy"].(map[string]any)
+		made[fmt.Sprint(cause["event"])] = true
+	}
+	for _, id := range skipped[len(skipped)-2:] {
+		if made["tick/"+id] {
+			t.Errorf("a Run was made for %s, which came while the Trigger was suspended", id)
+		}
+	}
+	if len(made) < 2 {
+		t.Errorf("the Runs name the events %v, want those that made them", made)
+	}
+
+	// A Source that goes on emits the time it missed, which a Trigger that goes on
+	// with it does not pass over.
+	for range 3 {
+		declare(", suspend: true", ", suspend: true")
+		time.Sleep(time.Second)
+		before := len(w.tickEvents())
+		time.Sleep(2 * time.Second)
+		declare(", missed: runOnce", "")
+		if !eventually(func() bool { return len(w.tickEvents()) > before }) {
+			t.Fatal("no event once the Source goes on")
+		}
+		first := "tick/" + w.tickEvents()[before]
+		if !eventually(func() bool {
+			for _, r := range w.triggerRuns("noted") {
+				if cause, _ := r["spec"].(map[string]any)["causedBy"].(map[string]any); cause["event"] == first {
+					return true
+				}
+			}
+			return false
+		}) {
+			t.Fatalf("no Run for %s, the first event after both went on together", first)
+		}
+	}
 }
 
 func TestACronSourceTriggersACommandOncePerTimeAsThePrincipalWhoAppliedTheTrigger(t *testing.T) {

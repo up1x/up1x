@@ -188,26 +188,6 @@ func cmdGet(ctx context.Context, s *session, f *flags) error {
 	return nil
 }
 
-func cmdDelete(ctx context.Context, s *session, f *flags) error {
-	ref, err := s.target(ctx, f.args[0])
-	if err != nil {
-		return err
-	}
-	var res apply.Result
-	p := api.DeleteParams{Targets: []render.ObjectRef{{APIVersion: ref.APIVersion, Kind: ref.Kind, Name: ref.Name}}, DryRun: f.dryRun}
-	if err := s.call(ctx, api.MethodDelete, p, &res); err != nil {
-		return err
-	}
-	if f.output != "" {
-		return s.print(res, f.output)
-	}
-	printChanges(s, res.Changes, false)
-	if f.dryRun {
-		return nil
-	}
-	return s.awaitAll(ctx, res.Runs, f.wait)
-}
-
 // cmdAdopt takes over the resources of objects that another Store marked,
 // through one Run of the adopt of each, and waits for them.
 func cmdAdopt(ctx context.Context, s *session, f *flags) error {
@@ -227,7 +207,7 @@ func cmdAdopt(ctx context.Context, s *session, f *flags) error {
 		return err
 	}
 	for _, sk := range res.Skipped {
-		say(s.env.Stdout, "%s\n", sudoers.Printable(msg(msgAdoptSkipped, sk.Message)))
+		say(s.env.Stdout, "%s\n", sudoers.Printable(msg(msgSkipped, sk.Message)))
 	}
 	return s.awaitAll(ctx, res.Runs, f.wait)
 }
@@ -413,7 +393,8 @@ func cmdCancel(ctx context.Context, s *session, f *flags) error {
 // askInputs asks the person at the terminal about each pending approval of
 // the Run named name, once. It reports whether the Run waits only for Inputs
 // that the command asked about before or that the person answered already, and
-// so for someone else. A no denies the Run, so nothing is asked after it.
+// so for someone else. An approval that the person gave with the yes to a delete is
+// not asked for again. A no denies the Run, so nothing is asked after it.
 func (s *session) askInputs(ctx context.Context, name string) (others bool, err error) {
 	pending, err := s.pendingInputs(ctx, name)
 	if err != nil {
@@ -445,15 +426,8 @@ func (s *session) askInputs(ctx context.Context, name string) (others bool, err 
 			}
 		default:
 			approval = true
-			if err := s.showApproval(ctx, name, in); err != nil {
+			if p.Value, err = s.approvalOf(ctx, name, in); err != nil {
 				return false, err
-			}
-			if in.Spec.Prompt != "" {
-				say(s.env.Stdout, "%s\n", sudoers.Printable(in.Spec.Prompt))
-			}
-			p.Value = kinds.AnswerReject
-			if s.ask(msg(msgApproveQuestion, shortID(name))) {
-				p.Value = kinds.AnswerApprove
 			}
 		}
 		counted, err := s.give(ctx, p)
@@ -465,6 +439,30 @@ func (s *session) askInputs(ctx context.Context, name string) (others bool, err 
 		}
 	}
 	return false, nil
+}
+
+// approvalOf returns the answer of the person to the approval in of the Run named
+// name: approve for one of a delete that they confirmed, while the Run is still what
+// they saw, and else what they say now.
+func (s *session) approvalOf(ctx context.Context, name string, in inputObject) (string, error) {
+	if want, ok := s.confirmed[name]; ok {
+		if is, err := s.isConfirmed(ctx, name, want); err != nil {
+			return "", err
+		} else if !is {
+			return "", errOtherDelete
+		}
+		return kinds.AnswerApprove, nil
+	}
+	if err := s.showApproval(ctx, name, in); err != nil {
+		return "", err
+	}
+	if in.Spec.Prompt != "" {
+		say(s.env.Stdout, "%s\n", sudoers.Printable(in.Spec.Prompt))
+	}
+	if s.ask(msg(msgApproveQuestion, shortID(name))) {
+		return kinds.AnswerApprove, nil
+	}
+	return kinds.AnswerReject, nil
 }
 
 // toAsk returns those of pending that the command has not asked about, and that

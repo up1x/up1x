@@ -165,6 +165,50 @@ func (t *trigger) run(ctx context.Context) {
 	t.work(ctx)
 	cancel()
 	wg.Wait()
+	if t.c.suspend {
+		t.passOver()
+	}
+}
+
+// passOverTimeout bounds how long a Trigger that is stopped takes for passOver,
+// within the 10s that the kernel gives the plugin to shut down, and passOverRetry is
+// how long it waits before it tries again.
+const (
+	passOverTimeout = 5 * time.Second
+	passOverRetry   = 200 * time.Millisecond
+)
+
+// passOver keeps the end of the event log as the cursor of a suspended Trigger that
+// is stopped: what it did not read or handle yet came while it was suspended too, and
+// is not to run once it goes on. What the kernel refuses is tried again until
+// passOverTimeout, but for a Trigger that is gone.
+func (t *trigger) passOver() {
+	ctx, cancel := context.WithTimeout(context.Background(), passOverTimeout)
+	defer cancel()
+	for {
+		err := t.toEnd(ctx)
+		if err == nil {
+			return
+		}
+		t.warn(fmt.Errorf("keep where the events end: %w", err))
+		// Any other error is of a connection that is closed.
+		e, refused := errors.AsType[*sdk.Error](err)
+		if !refused || e.Code == sdk.CodeNotFound || !sleep(ctx, passOverRetry) {
+			return
+		}
+	}
+}
+
+// toEnd moves the cursor to the end of the event log, and writes it.
+func (t *trigger) toEnd(ctx context.Context) error {
+	res, err := t.k.WatchEvents(ctx, sdk.EventWatch{Source: t.c.source, NoWait: true})
+	if err != nil {
+		return err
+	}
+	t.mu.Lock()
+	t.cursor = res.Cursor
+	t.mu.Unlock()
+	return t.write(ctx)
 }
 
 // read reads the events of the source into the queue until ctx is done.
@@ -188,6 +232,14 @@ func (t *trigger) read(ctx context.Context) {
 			t.setCondition(ctx, conditionEventsLost, true, "EventsLost", "events left the event log before the Trigger read them")
 		} else {
 			t.setCondition(ctx, conditionEventsLost, false, "EventsRead", "the Trigger read every event after its cursor")
+		}
+		if cursor == "" && len(res.Events) == 0 {
+			// Where it began is kept, so that what comes while it does not
+			// run is not missed before its first event.
+			t.mu.Lock()
+			t.cursor = res.Cursor
+			t.mu.Unlock()
+			t.save(ctx)
 		}
 		t.push(ctx, res.Events, res.Cursor)
 		cursor = res.Cursor
@@ -367,6 +419,9 @@ func (t *trigger) ignored(ctx context.Context, ev map[string]any) bool {
 
 // consider runs the Trigger for ev when it matches, after debounce.
 func (t *trigger) consider(ctx context.Context, ev map[string]any) {
+	if t.c.suspend {
+		return
+	}
 	ok, err := t.c.matches(ev)
 	if err != nil {
 		t.warn(fmt.Errorf("when, for event %v: %w", ev["id"], err))
@@ -567,10 +622,17 @@ func (t *trigger) setCondition(ctx context.Context, typ string, on bool, reason,
 // save writes the cursor and the conditions of the Trigger. While debounce
 // holds an event, the cursor written is the one before it.
 func (t *trigger) save(ctx context.Context) {
+	if err := t.write(ctx); err != nil && ctx.Err() == nil {
+		t.warn(fmt.Errorf("write the status: %w", err))
+	}
+}
+
+// write is save that returns the error.
+func (t *trigger) write(ctx context.Context) error {
 	select {
 	case t.saving <- struct{}{}:
 	case <-ctx.Done():
-		return
+		return ctx.Err()
 	}
 	defer func() { <-t.saving }()
 	t.mu.Lock()
@@ -591,14 +653,12 @@ func (t *trigger) save(ctx context.Context) {
 	}
 	t.mu.Unlock()
 	if _, err := t.k.SetStatus(ctx, t.ref, st); err != nil {
-		if ctx.Err() == nil {
-			t.warn(fmt.Errorf("write the status: %w", err))
-		}
-		return
+		return err
 	}
 	t.mu.Lock()
 	t.savedAt = time.Now()
 	t.mu.Unlock()
+	return nil
 }
 
 func (t *trigger) warn(err error) {

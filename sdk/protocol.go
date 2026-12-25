@@ -367,11 +367,13 @@ type eventEmitParams struct {
 
 // EventWatch asks for the events of the event log after Cursor, or from
 // now on when it is empty, only those of Source unless it is empty, at
-// most Limit of them (100 when zero).
+// most Limit of them (100 when zero). With NoWait the kernel does not wait for
+// one when there is none: without a Cursor, that tells where the log ends.
 type EventWatch struct {
 	Source string `json:"source,omitzero"`
 	Cursor string `json:"cursor,omitzero"`
 	Limit  int    `json:"limit,omitzero"`
+	NoWait bool   `json:"noWait,omitzero"`
 }
 
 // Events are the events that event/watch returned, oldest first, and the

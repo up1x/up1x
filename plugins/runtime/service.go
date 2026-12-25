@@ -31,18 +31,25 @@ func containerName(name, scope string) string { return name + "-" + sdk.ScopeSho
 // getFunc reads an object the target of a Run refers to.
 type getFunc func(ctx context.Context, ref sdk.ObjectRef) (sdk.Object, error)
 
+// isSuspended says whether o keeps what runs its program, with the program
+// stopped.
+func isSuspended(o *sdk.Object) bool { return o.Spec["suspend"] == true }
+
 // serviceApply runs the program of r.Object in its backend, or runs it
-// again when what it is run with changed, and starts it when it stopped.
+// again when what it is run with changed, and starts it when it stopped. One
+// that is suspended it stops.
 func (p *plugin) serviceApply(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
 	backend, system, err := checkedPlace(&r.Object)
 	if err != nil {
 		return nil, err
 	}
 	var res *sdk.Result
-	switch backend {
-	case backendLaunchd, backendSystemd:
+	switch {
+	case isSuspended(&r.Object):
+		res, err = p.serviceSuspend(ctx, r, backend, system)
+	case backend == backendLaunchd, backend == backendSystemd:
 		res, err = p.unitApply(ctx, r, backend, system)
-	case backendProcess:
+	case backend == backendProcess:
 		res, err = p.processApply(ctx, r)
 	default:
 		res, err = p.ensureService(ctx, r, r.GetObject, false)
@@ -53,9 +60,24 @@ func (p *plugin) serviceApply(ctx context.Context, r *sdk.Request) (*sdk.Result,
 	return res, writeReady(ctx, r, res)
 }
 
+// serviceSuspend stops the program of r.Object, so that only an apply without
+// suspend starts it again. What runs it stays as it is, whatever else the spec
+// says since, and is not made when it is not there.
+func (p *plugin) serviceSuspend(ctx context.Context, r *sdk.Request, backend string, system bool) (*sdk.Result, error) {
+	switch backend {
+	case backendLaunchd, backendSystemd:
+		return p.unitSuspend(ctx, r, backend, system)
+	case backendProcess:
+		p.procs.stop(r.Object.Name())
+		return &sdk.Result{Outputs: mapOf(r.Object.Status["outputs"])}, nil
+	default:
+		return p.containerSuspend(ctx, r)
+	}
+}
+
 // serviceAdopt runs the program again with the mark of this Store when
-// another Store marked it. A process carries no mark, as it ends with the
-// kernel of its Store.
+// another Store marked it, or for one that is suspended only makes what runs it.
+// A process carries no mark, as it ends with the kernel of its Store.
 func (p *plugin) serviceAdopt(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
 	backend, system, err := checkedPlace(&r.Object)
 	if err != nil {
@@ -114,17 +136,22 @@ func placeOf(m map[string]any) (backend string, system bool) {
 }
 
 // writeReady writes the condition Ready True once the program runs, as res
-// says, which the controller would otherwise write only at its next
-// reconcile, the outputs of res, which other objects read, and where it
-// runs: its backend and scope, and the name of its unit, which holds the
-// scope of the Store and so is not known outside a Run.
+// says, or False for one that is suspended, which the controller would
+// otherwise write only at its next reconcile, the outputs of res, which other
+// objects read, and where it runs: its backend and scope, and the name of its
+// unit, which holds the scope of the Store and so is not known outside a Run.
 func writeReady(ctx context.Context, r *sdk.Request, res *sdk.Result) error {
-	if res.Outputs == nil {
+	value, reason := "True", "Running"
+	if isSuspended(&r.Object) {
+		value, reason = "False", reasonSuspended
+	} else if res.Outputs == nil {
 		return nil
 	}
-	st := withReady(r.Object.Status, "True", "Running")
-	st["outputs"] = res.Outputs
-	st["backend"], st["scope"] = r.Object.Spec["backend"], r.Object.Spec["scope"]
+	st := withReady(r.Object.Status, value, reason)
+	if res.Outputs != nil {
+		st["outputs"] = res.Outputs
+		st["backend"], st["scope"] = r.Object.Spec["backend"], r.Object.Spec["scope"]
+	}
 	if u := res.Outputs["unit"]; u != nil {
 		st["unit"] = u
 	}
@@ -162,6 +189,11 @@ func (p *plugin) ensureService(ctx context.Context, r *sdk.Request, get getFunc,
 	// moved, runs the container again.
 	sum := sha256.Sum256([]byte(scope + "\x00" + id + "\x00" + strings.Join(args, "\x00")))
 	config := hex.EncodeToString(sum[:])
+	if isSuspended(&r.Object) {
+		// The digest is that of the container as it runs: suspend alone never
+		// makes another one.
+		args[slices.IndexFunc(args, func(a string) bool { return strings.HasPrefix(a, "--restart=") })] = "--restart=no"
+	}
 	switch {
 	case next == nil:
 	case c == nil:
@@ -177,16 +209,72 @@ func (p *plugin) ensureService(ctx context.Context, r *sdk.Request, get getFunc,
 		}
 	}
 	if c != nil && c.labels()[configLabel] == config && strings.TrimPrefix(c.Name, "/") == name {
-		if !c.State.Running {
-			if _, err := p.docker(ctx, "container", "start", "--", c.ID); err != nil {
-				return nil, err
-			}
+		if isSuspended(&r.Object) {
+			return serviceResult(name, c.ID), p.stopContainer(ctx, c)
+		}
+		if err := p.startContainer(ctx, c, restartPolicy(r.Object.Spec)); err != nil {
+			return nil, err
 		}
 		return serviceResult(name, c.ID), nil
 	}
-	return p.newContainer(ctx, name, c, mine, append([]string{
+	return p.newContainer(ctx, name, c, mine, !isSuspended(&r.Object), append([]string{
 		"--label=" + scopeLabel + "=" + scope, "--label=" + objectLabel + "=" + objectID(&r.Object), "--label=" + configLabel + "=" + config,
 	}, args...))
+}
+
+// startContainer starts c when it does not run, with the restart policy back
+// that a suspend took from it.
+func (p *plugin) startContainer(ctx context.Context, c *resource, policy string) error {
+	if c.policy() != policy {
+		if _, err := p.docker(ctx, "container", "update", "--restart="+policy, "--", c.ID); err != nil {
+			return err
+		}
+	}
+	if c.State.Running {
+		return nil
+	}
+	_, err := p.docker(ctx, "container", "start", "--", c.ID)
+	return err
+}
+
+// stopContainer stops c so that it stays stopped. The restart policy goes first:
+// with one, Docker starts a container that was stopped again when its daemon does.
+func (p *plugin) stopContainer(ctx context.Context, c *resource) error {
+	if c.policy() != "no" {
+		if _, err := p.docker(ctx, "container", "update", "--restart=no", "--", c.ID); err != nil {
+			return err
+		}
+	}
+	if !c.State.Running && !c.State.Restarting {
+		return nil
+	}
+	_, err := p.docker(ctx, "container", "stop", "--", c.ID)
+	return err
+}
+
+// containerSuspend stops the container of r.Object, and the one that a failed
+// apply left beside it.
+func (p *plugin) containerSuspend(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
+	scope, err := scopeOf(r)
+	if err != nil {
+		return nil, err
+	}
+	c, next, _, err := p.containers(ctx, r, scope, false)
+	if err != nil {
+		return nil, err
+	}
+	for _, half := range []*resource{c, next} {
+		if half == nil {
+			continue
+		}
+		if err := p.stopContainer(ctx, half); err != nil {
+			return nil, err
+		}
+	}
+	if c = cmp.Or(c, next); c == nil {
+		return &sdk.Result{}, nil
+	}
+	return serviceResult(containerName(r.Object.Name(), scope), c.ID), nil
 }
 
 // containers returns the container that the Service of r has, or that adopt takes over,
@@ -272,11 +360,12 @@ func pair(own func(name string) (*resource, error), name string) (c, next *resou
 	return c, next, err
 }
 
-// newContainer runs the container name with args in place of old, nil when
-// there is none. It starts last, as old may hold its ports, and is there
-// before old goes, so that at any time a container names the anonymous
-// volumes. mine, when not nil, holds the name now, and goes before old.
-func (p *plugin) newContainer(ctx context.Context, name string, old, mine *resource, args []string) (*sdk.Result, error) {
+// newContainer makes the container name with args in place of old, nil when
+// there is none, and starts it when start is set. It starts last, as old may
+// hold its ports, and is there before old goes, so that at any time a container
+// names the anonymous volumes. mine, when not nil, holds the name now, and goes
+// before old.
+func (p *plugin) newContainer(ctx context.Context, name string, old, mine *resource, start bool, args []string) (*sdk.Result, error) {
 	as := name
 	if old != nil {
 		as += nextSuffix
@@ -286,10 +375,13 @@ func (p *plugin) newContainer(ctx context.Context, name string, old, mine *resou
 		return nil, err
 	}
 	id := strings.TrimSpace(string(out))
-	steps := [][]string{{"start", "--", id}}
+	var steps [][]string
 	if old != nil {
 		// Never --volumes: the volumes of a Service outlive its container.
-		steps = [][]string{{"rm", "--force", "--", old.ID}, {"rename", "--", id, name}, {"start", "--", id}}
+		steps = [][]string{{"rm", "--force", "--", old.ID}, {"rename", "--", id, name}}
+	}
+	if start {
+		steps = append(steps, []string{"start", "--", id})
 	}
 	if mine != nil {
 		steps = slices.Insert(steps, 0, []string{"rm", "--force", "--", mine.ID})
@@ -398,11 +490,7 @@ func runArgs(ctx context.Context, r *sdk.Request, get getFunc, image string) ([]
 	if u, _ := spec["user"].(string); u != "" {
 		args = append(args, "--user="+u)
 	}
-	restart, _ := spec["restart"].(string)
-	if restart == "" || restart == "never" {
-		restart = "no"
-	}
-	args = append(args, "--restart="+restart)
+	args = append(args, "--restart="+restartPolicy(spec))
 	args = append(args, healthArgs(mapOf(spec["healthcheck"]))...)
 	for _, ref := range stringsOf(spec["networks"]) {
 		n, err := referred(ctx, get, "Network", ref)
@@ -422,6 +510,15 @@ func runArgs(ctx context.Context, r *sdk.Request, get getFunc, image string) ([]
 		rest = append(ep[1:len(ep):len(ep)], rest...)
 	}
 	return append(append(args, "--", image), rest...), nil
+}
+
+// restartPolicy returns the restart policy of the spec of a Service as Docker
+// names it.
+func restartPolicy(spec map[string]any) string {
+	if restart, _ := spec["restart"].(string); restart != "" && restart != "never" {
+		return restart
+	}
+	return "no"
 }
 
 // networkArg returns the argument that puts the container of the Service name on

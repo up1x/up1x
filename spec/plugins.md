@@ -620,6 +620,11 @@ apply.
 | `webhook` | Emits when a request comes in. Only `up1x serve` takes it; a local kernel refuses the apply. |
 | `logtail`, `mqtt`, `chat`, `email` | Refused: not supported yet. |
 
+With `suspend: true`, which every `type` takes, a Source emits nothing and leaves its
+cursor where it is. Once it goes on, `cron` handles the times that passed as `missed`
+says, `file` and `poll` compare with what they saw last, and a request to a `webhook`
+that came meanwhile was answered as one for a path that no Source has.
+
 The objects of a Package that an apply installs are not validated by
 that apply ([`apply.md`](apply.md)), so a Source of a refused type can be
 stored then; its plugin does not run it.
@@ -638,7 +643,7 @@ stored then; its plugin does not run it.
   for 02:30 in `America/New_York`); a time in the hour that the change back
   repeats comes once, the first time.
 - `missed`: what happens to the times that passed while the kernel did
-  not run. `skip`, the default: none of them; `runOnce`: the last of
+  not run, or the Source was suspended. `skip`, the default: none of them; `runOnce`: the last of
   them, once; `runAll`: each of them, the last 100 at most. A time less
   than a minute late is on time, not missed.
 - `concurrency`: what a Trigger does with the event when the Run made for
@@ -752,6 +757,9 @@ stores it; it runs only while the kernel does.
 - `debounce`: a duration. A matching event is held until that long passed
   without another, and only the last one held makes Runs.
 - `batch` is not supported yet: the apply refuses it.
+- `suspend: true`: the Trigger makes no Runs. It passes over the events that come
+  meanwhile, one that `debounce` held and one whose Runs were not all made included:
+  none waits for it to go on.
 - `run`: the actions, in order, each `{target, action, with}`. `target` is
   `<kind>/<name>`, which `run/create` resolves. `with` gives the inputs;
   its strings are kept as written (`x-up1x-template: false`), and the
@@ -799,7 +807,8 @@ left the log before it read them, or it restarted, it takes that Run as
 ended.
 
 The status of a Trigger holds `cursor`, the cursor of `event/watch` after
-the last answer it handled, and conditions:
+the last answer it handled, or, before its first event, of where it began, and
+conditions:
 
 | Condition | Status | Reason | When |
 | --- | --- | --- | --- |
@@ -1024,6 +1033,7 @@ default bridge of Docker, where no container reaches it by name.
 | `ports` | Ports to publish in the short syntax of Compose, such as `"127.0.0.1:5432:5432"` |
 | `healthcheck` | `{test, interval, timeout, startPeriod, retries}`; `test` is a shell command |
 | `restart` | `always`, `on-failure` or `never` (the default), for Docker |
+| `suspend` | `true` stops the program and keeps the rest ([below](#suspend)) |
 | `user` | The user, and group, the program runs as |
 | `labels` | Labels of the container |
 | `networks` | References `network/<name>` |
@@ -1075,6 +1085,7 @@ With `docker`:
 | `env` | Environment variables, written to the file: never a secret |
 | `config` | `{file, path}`: `file` is a file of the workspace (`up1x-file`), written where `{config}` in `command` and `env` stands for. `scope: system` needs `path`, as a daemon of the machine cannot read the folders of the user; `scope: user` takes none, and keeps the file in `services/<object>/config` in the folder of state of the plugin |
 | `restart` | `always`, `on-failure` or `never` (the default): `Restart=`, 5s after the program ended, or `KeepAlive` |
+| `suspend` | `true` stops the program and keeps the rest ([below](#suspend)) |
 | `user` | With `scope: system`, the user the program runs as; root without it |
 
 - With `scope: user` the program gets `HOME`, `USER` and `PATH` of the user,
@@ -1112,7 +1123,7 @@ The program runs in the process group of the plugin and never leaves it, so
 it ends when the kernel does, which it never keeps alive
 ([Processes](#processes)). It starts in the workspace, with the environment
 of the plugin, then `env`, and on Linux with `no_new_privs`. `command`,
-`env`, `config` and `restart` are as above; the plugin starts it again 1s
+`env`, `config`, `restart` and `suspend` are as above; the plugin starts it again 1s
 after it ended, doubled each time up to 1m. Its output goes to the file that
 the output `log` names.
 
@@ -1121,6 +1132,25 @@ writes `Ready` `False` `KernelRestarted` and asks for a Run of `apply`.
 `remove`, and an `apply` of a changed spec, send SIGTERM to the program, and
 SIGKILL 5s later; what it started itself goes on until the plugin ends, so a
 shell should `exec` the program.
+
+#### Suspend
+
+With `suspend: true`, `false` by default, `apply` only makes sure that the program does
+not run. It writes `Ready` `False` `Suspended`, and keeps the outputs that other objects
+read. It pulls and builds no image, and makes no container or service that is not there.
+What else changes in the spec waits until `suspend` is gone: `apply` then does what it
+does for any Service, and runs the same container on when nothing else changed. With
+`scope: system` it has `privilege: root`, as every `apply` there.
+
+| `backend` | What stops it, and keeps it stopped |
+| --- | --- |
+| `docker` | The restart policy of the container becomes `no`, so that the daemon does not start it again when it starts itself, and then the container is stopped. An `apply` without `suspend` gives it its restart policy back. |
+| `systemd` | `systemctl disable --now` |
+| `launchd` | Its file says `Disabled`, so that launchd does not load it when the user logs in or the machine starts, and then it is unloaded. |
+| `process` | It is stopped, and not started when the kernel starts. |
+
+Volumes and Networks stay as they are. `adopt` of a Service that is suspended takes over
+its container or service without running it, and `remove` removes both as ever.
 
 #### Reconcile
 
@@ -1149,6 +1179,10 @@ With the other backends:
 
 launchd itself starts again what `restart` keeps running, as long as it
 knows the service.
+
+Of a Service with `suspend: true` it never asks for a Run. It writes `Ready` `False`
+`Suspended`, or `RunningWhileSuspended` when the program runs all the same, as someone
+started it outside up1x; it does not stop it.
 
 It writes nothing and asks for nothing while the Service is being
 deleted or pruned (`metadata.deletionTimestamp` or

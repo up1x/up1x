@@ -40,12 +40,7 @@ func newServer() *sdk.Server {
 		defer sources.start(o.Name(), uid)()
 		return run(ctx, s, s.Kernel().HasWebhooks(), o)
 	})
-	s.Webhook(kindSource, func(o sdk.Object) *sdk.Webhook {
-		if o.Spec["type"] != typeNameWebhook {
-			return nil
-		}
-		return webhookOf(o.Spec)
-	}, func(ctx context.Context, o sdk.Object, r sdk.WebhookRequest) error { return takeWebhook(ctx, s, o, r) })
+	s.Webhook(kindSource, hookOf, func(ctx context.Context, o sdk.Object, r sdk.WebhookRequest) error { return takeWebhook(ctx, s, o, r) })
 	s.Validate(kindTrigger, func(_ context.Context, o sdk.Object, refs []sdk.ValidateRef) ([]sdk.Problem, error) {
 		return validateTrigger(o, refs), nil
 	})
@@ -73,6 +68,11 @@ func run(ctx context.Context, k kernel, webhooks bool, o sdk.Object) error {
 	// between two sources as a change: the source starts afresh instead.
 	if o.Status["cursorOf"] == src.of {
 		src.cursor, _ = o.Status["cursor"].(string)
+	}
+	if o.Spec["suspend"] == true {
+		// The cursor stays where it is, so it goes on from there later.
+		<-ctx.Done()
+		return nil
 	}
 	switch o.Spec["type"] {
 	case "cron":

@@ -49,6 +49,9 @@ services:
 - A `process` runs only while the kernel does, which stops when idle. It
   comes back when the kernel starts. Use a service manager, or `up1x
   kernel install-service`, for anything else.
+- `suspend: true` stops the program of a Service until it is taken away
+  again, and keeps its container or service, volumes and networks. It
+  stays stopped when the kernel, Docker or the machine starts again.
 - `env` is written where others can read it: never put a secret there.
 - `make test-systemd` at the top of the repository tests systemd in a
   container; the tests of launchd make one LaunchAgent of their own and

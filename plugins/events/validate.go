@@ -12,7 +12,7 @@ import (
 )
 
 // fields are the fields of each type of Source that up1x runs, besides
-// type.
+// type and suspend.
 var fields = map[string][]string{
 	"cron": {"schedule", "timezone", "missed", "concurrency"},
 	"file": {"path", "interval"},
@@ -52,7 +52,7 @@ func check(spec map[string]any, webhooks bool) []sdk.Problem {
 		out = append(out, sdk.Problem{Field: "/spec/" + field, Message: fmt.Sprintf(format, args...)})
 	}
 	for _, f := range slices.Sorted(maps.Keys(spec)) {
-		if f != "type" && !slices.Contains(allowed, f) {
+		if f != "type" && f != "suspend" && !slices.Contains(allowed, f) {
 			add(f, "%s is not a field of a Source of type %s, which has %s", f, typ, strings.Join(allowed, ", "))
 		}
 	}

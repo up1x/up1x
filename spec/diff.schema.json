@@ -99,13 +99,17 @@
             "items": {
               "type": "string"
             }
+          },
+          "started": {
+            "type": "boolean",
+            "description": "The effective spec no longer has the suspend: true with which the object was stopped."
           }
         }
       }
     },
     "digest": {
       "type": "string",
-      "description": "For a dry run of an apply of objects, and for an apply with expect, the digest of what it changes and of the objects as it leaves them. An apply that names it in expect is refused when it would no longer do the same."
+      "description": "For a dry run of an apply of objects, and for an apply with expect, the digest of what it changes and of the objects as it leaves them. For a delete, the digest of the objects that go, by UID, and of how each does. An apply or a delete that names it in expect is refused when it would no longer do the same."
     },
     "applyId": {
       "type": "string",

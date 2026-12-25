@@ -126,6 +126,9 @@ type Change struct {
 	// the apply and no longer do, because its labels changed, sorted.
 	UnmatchedPolicies []string `json:"unmatchedPolicies,omitzero"`
 	Warnings          []string `json:"warnings,omitzero"`
+	// Started reports that the effective spec no longer has the suspend: true
+	// with which the object was stopped.
+	Started bool `json:"started,omitzero"`
 	// Converge is the Run of the converge of the object that the apply
 	// made, or would make for a dry run.
 	Converge *RunRef `json:"converge,omitzero"`
@@ -143,8 +146,8 @@ type Result struct {
 	Changes []Change `json:"changes"`
 	// Digest is, for a dry run of an apply of objects and for an apply that
 	// expects one, the digest of what it changes and of the objects as it
-	// leaves them. Both have the same one, unless something else changed the
-	// objects in between.
+	// leaves them, and for a delete that of digestDelete. Both have the same
+	// one, unless something else changed the objects in between.
 	Digest string `json:"digest,omitzero"`
 	// Runs are the Runs it made, for the kernel to hand to its Executor.
 	Runs []string `json:"runs,omitzero"`
@@ -240,11 +243,12 @@ func (res *Result) digest(ctx context.Context, tx *store.Tx) error {
 	return nil
 }
 
-// item is an object of a request: what the store holds of it, and the
-// record to write.
+// item is an object of a request: what the store holds of it, that less what the
+// apply takes back of it whatever it sends (see resumed), and the record to write.
 type item struct {
-	cur *store.Record
-	rec store.Record
+	cur  *store.Record
+	from *store.Record
+	rec  store.Record
 	// held reports an object that did not render before the apply, which
 	// leaves its declaration as it was: when it does not render now either,
 	// that is no fault of the apply.
@@ -469,7 +473,7 @@ func (a *Applier) prepareAll(ctx context.Context, tx *store.Tx, req Request, now
 			return nil, nil, err
 		}
 		if req.invalid == nil {
-			if it.held, err = staysFailed(it.cur, it.rec); err != nil {
+			if it.held, err = staysFailed(it.from, it.rec); err != nil {
 				return nil, nil, err
 			}
 		}
@@ -498,14 +502,17 @@ func (a *Applier) prepare(ctx context.Context, tx *store.Tx, obj object.Object, 
 	case err != nil:
 		return item{}, nil, err
 	default:
-		it.cur = &cur
+		it.cur, it.from = &cur, &cur
+		if declares && !req.SaveOnly && ofFiles(req.FieldManager) {
+			it.from = resumed(&cur)
+		}
 	}
 	var merged object.Object
 	var owners store.Owners
 	var conflicts []Conflict
 	switch {
 	case !req.revert:
-		merged, owners, conflicts, err = merge(it.cur, obj, req.FieldManager, req.Force)
+		merged, owners, conflicts, err = merge(it.from, obj, req.FieldManager, req.Force)
 	case it.cur == nil:
 		// It was deleted since its revision was read.
 		return item{}, nil, errorf(jsonrpc.CodeNotFound, ReasonNotFound, "%s does not exist", describe(obj))
@@ -648,6 +655,7 @@ func changeOf(cur *store.Record, out store.Record) (Change, bool, error) {
 	if cur == nil {
 		return ch, true, nil
 	}
+	ch.Started = before[fieldSuspend] == true && out.Effective[fieldSuspend] != true
 	same, err := sameValue(seen(*cur), seen(out))
 	return ch, !same, err
 }

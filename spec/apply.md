@@ -36,6 +36,8 @@ sends:
    field manager that forces. An agent never forces, through any surface.
 4. A part it owns and no longer sends is removed.
 
+One field has a rule besides these, [`suspend`](#stopping).
+
 Each apply that changes the declared spec records a revision with the
 origin principal and the field manager (see [`store.md`](store.md)).
 
@@ -60,6 +62,29 @@ those that the revision does not have included, is set back:
 As an apply does, a revert declares the object: one that waits for its deletion
 no longer waits ([below](#rendering)). A kind that only the root files declare
 is refused with `KindNotApplicable`, which says the same as above.
+
+## Stopping
+
+A field `suspend` in the spec of a kind, a boolean, means the same in every kind that
+has it: while it is `true`, what the object stands for does not work, and nothing of it
+is deleted. What that is, the kind says.
+
+`suspend: true` written through the API stops an object for now, and in the files of
+the workspace for good. So an apply of the files (`api/applyWorkspace`,
+`api/updateLock`) takes back a `suspend` that neither `up1x.yaml` nor `package/<name>`
+owns from each object that the files or a Package declare, also when nothing else
+changes; the converge that this makes due starts it. The change of the object then has
+`started: true`. With `saveOnly` it is left. An object that only the API declares keeps
+its `suspend`.
+
+Nothing else takes it back: not a new start of the kernel, nor a new rendering as what
+the object refers to changed. While it is there, the object has a part that was written
+through the API, so an `allow` does not count for it ([`runs.md`](runs.md)). A
+revert to a revision that has it stops the object again.
+
+The children of a Composition take their spec from their parent alone. A Composition
+whose own spec has `suspend`, which its templates pass on, stops them through its
+converge.
 
 ## What an apply may write
 
@@ -315,7 +340,9 @@ generation; an object without a converge to wait for is ready once it has
 outputs. A Secret is never waited for: the Run reads its value when it
 resolves it. A path that ended without converging fails it with `RefsFailed`,
 without invoke. Once ready it is judged, by Policy, with the outputs that
-its target reads then.
+its target reads then. A converge that only stops its target
+([`suspend: true`](#stopping)) waits for none of them, as what is broken must not keep
+the rest from being stopped; that of a Composition does, for its children.
 
 When a converge ends, the kernel writes its outcome into the target once:
 
@@ -490,7 +517,7 @@ their traits are the heaviest of those of the children (see
 | -32010 | `ReservedLabel` | A label or an annotation under `up1x.dev/` |
 | -32010 | `ForceByAgent` | An agent forces |
 | -32018 | `FieldConflict` | Parts owned by other field managers; `data.details.conflicts` lists `{target, field, owner}`, `field` as a JSON Pointer such as `/spec/env` |
-| -32018 | `DiffChanged` | An apply with `expect` that would not do what the dry run with that digest showed |
+| -32018 | `DiffChanged` | An apply or a delete with `expect` that would not do what the dry run with that digest showed |
 | -32018 | `DeletionInProgress` | The name is held by an object being deleted; `data.details` holds `{target, run}` |
 | -32016 | `InvalidSpec` | An object that is not valid, or that is sent twice; root files or Packages with problems, listed in `data.details.problems` |
 | -32010 | `WorkspaceNotTrusted` | A workspace that the user does not trust as it is now |

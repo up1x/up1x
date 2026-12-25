@@ -94,6 +94,12 @@ func (f *fakeDocker) run(_ context.Context, args ...string) ([]byte, error) {
 	case "start":
 		f.get(what, args[len(args)-1]).State.Running = true
 		return nil, nil
+	case "stop":
+		f.get(what, args[len(args)-1]).State.Running = false
+		return nil, nil
+	case "update":
+		f.get(what, args[len(args)-1]).HostConfig.RestartPolicy.Name = strings.TrimPrefix(args[2], "--restart=")
+		return nil, nil
 	}
 	return nil, nil
 }

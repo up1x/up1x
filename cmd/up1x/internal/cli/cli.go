@@ -249,6 +249,9 @@ type session struct {
 	// asked holds the Inputs that the command asked about or answered, and
 	// shown the Runs whose approval it has shown.
 	asked, shown map[string]bool
+	// confirmed are the Runs that the person approved at once, with the yes to a
+	// delete, by name.
+	confirmed map[string]confirmedRun
 	// answered counts the answers that counted, and refused is the first
 	// refusal of one that a server did not count.
 	answered int

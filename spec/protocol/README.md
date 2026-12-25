@@ -516,7 +516,8 @@ are masked as well.
 events of `source` when it is given (`system` for the events of the
 kernel). It needs the permission `events:watch`. Without a `cursor` only
 the events from now on follow. When there is no event yet, the kernel
-waits up to 20 seconds and then answers with none; an answer holds no more than
+waits up to 20 seconds and then answers with none, or with `noWait: true` at once,
+which without a `cursor` tells where the log ends; an answer holds no more than
 8 MiB of events, but at least one; the plugin calls again
 with the `cursor` of the answer, which it keeps, for instance in the
 status of its object, to go on after a restart. When events after the
@@ -539,9 +540,14 @@ instance after the instance it ran on stopped or was replaced. The
 object carries its effective spec and the status the plugin last wrote,
 so a source goes on after the cursor it keeps there with `object/status`.
 A `source/start` for an object whose source already runs replaces it.
-`source/stop` follows when the object is deleted, its kind is no longer a
-source, or the source moves to another instance. Both answer at once; the
-source runs in the plugin until it is stopped or the plugin is shut down.
+`source/stop` comes when the object is deleted, its kind is no longer a
+source, or the source moves to another instance, and before the `source/start` for a
+new `generation`: the sources of the objects that changed together, as in one apply,
+all stop before one of them starts, so none takes, as it was, what another emits as
+it is now. `source/start` answers
+at once, and the source runs in the plugin until it is stopped or the plugin is shut
+down. `source/stop` answers only once the source has ended, with the last status that it
+writes: what starts after that relies on it.
 
 Only the instance that serves calls outside a Run gets them, never the one
 that keeps root. An active source keeps its instance from being stopped as

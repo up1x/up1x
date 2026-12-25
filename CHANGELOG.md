@@ -20,6 +20,8 @@ The first version, for Linux and macOS on amd64 and arm64.
 - Go back to an earlier revision of an object with `up1x revert`, and continue a workflow that failed with `up1x run retry`.
 - Find mistakes with `up1x check` and `up1x doctor`, read about any kind with `up1x explain`, and get completion in editors with `up1x schema sync`.
 - `up1x help` and `--help` explain every command with examples, a mistyped command gets a suggestion, and `up1x completion` completes commands and flags in bash, zsh, fish and powershell.
+- `up1x stop` stops services, sources and triggers for now and deletes nothing, and `up1x start` or the next `up1x apply` starts them again.
+- `up1x delete` takes several objects, and `--all` for everything but Secrets and Policies. It shows what goes, and what of it for good, and asks once.
 - `up1x status` shows on one screen which objects are not `Ready`, which Runs are under way, and what awaits an answer.
 - `up1x get` shows objects as a table with what matters for their kind, whether each is `Ready`, and its age.
 - Back up and restore the store of a workspace with `up1x store backup` and `up1x store restore`.

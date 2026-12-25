@@ -50,7 +50,14 @@ func (f *fakeManager) run(ctx context.Context, argv ...string) ([]byte, error) {
 	case "systemctl restart":
 		f.running[name] = true
 	case "launchctl bootstrap":
+		if data, _ := os.ReadFile(argv[len(argv)-1]); strings.Contains(string(data), "<key>Disabled</key><true/>") {
+			return nil, exec.CommandContext(ctx, "sh", "-c", "exit 5").Run()
+		}
 		f.running[strings.TrimSuffix(name, ".plist")] = true
+	case "systemctl disable":
+		if slices.Contains(argv, "--now") {
+			delete(f.running, name)
+		}
 	case "systemctl stop", "launchctl bootout":
 		if f.slow == 0 {
 			delete(f.running, name)

@@ -17,6 +17,13 @@ var kernelStatus = []string{"results", "convergedGeneration", "ownership", "dele
 // kernelConditions are the conditions that only the kernel writes.
 var kernelConditions = []string{"DeletionBlocked", "PruneDenied", "PruneRejected"}
 
+// The reasons of a Service that is suspended: its program is stopped, or runs all
+// the same, as someone started it outside up1x.
+const (
+	reasonSuspended = "Suspended"
+	reasonStillRuns = "RunningWhileSuspended"
+)
+
 // isObserved says whether up1x only reads what o describes.
 func isObserved(o *sdk.Object) bool { return o.Metadata["ownership"] == "observed" }
 
@@ -79,7 +86,8 @@ func (p *plugin) resourceReconcile(what string) sdk.ReconcileFunc {
 // controller leaves o alone while it is being removed, while its spec does not
 // render or waits for what it reads, while the converge of its spec has not succeeded, and
 // after its converge failed: the next apply tries again then. An observed object has no converge: it is always
-// read, and never repaired.
+// read, and never repaired. One that is suspended is never repaired either, nor
+// stopped when it runs all the same.
 func (p *plugin) serviceReconcile(ctx context.Context, o sdk.Object) error {
 	if isHeld(&o) {
 		return nil
@@ -95,6 +103,9 @@ func (p *plugin) serviceReconcile(ctx context.Context, o sdk.Object) error {
 	seen, err := p.observe(ctx, &o)
 	if err != nil {
 		return err
+	}
+	if isSuspended(&o) && !isObserved(&o) {
+		seen = seen.suspended()
 	}
 	if seen.outputs == nil && (!isObserved(&o) || seen.reason != containerMissing) {
 		seen.outputs = mapOf(o.Status["outputs"])
@@ -138,6 +149,16 @@ func (p *plugin) observe(ctx context.Context, o *sdk.Object) (observed, error) {
 	default:
 		return p.containerState(ctx, o)
 	}
+}
+
+// suspended returns o as seen of a Service that is suspended.
+func (o observed) suspended() observed {
+	runs := o.ready || o.pid != 0 || slices.Contains([]string{"Restarting", "Starting", "Unhealthy"}, o.reason)
+	o.ready, o.repair, o.reason = false, false, reasonSuspended
+	if runs {
+		o.reason = reasonStillRuns
+	}
+	return o
 }
 
 // status returns st with what was seen, or nil when it holds that already.

@@ -3,6 +3,7 @@ package run_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/up1x/up1x/kernel/internal/kerneltest"
+	"github.com/up1x/up1x/kernel/render"
 	"github.com/up1x/up1x/kernel/store"
 )
 
@@ -54,15 +56,29 @@ func (l *syncLog) has(s string) bool {
 	return strings.Contains(l.b.String(), s)
 }
 
+// count returns how often the log holds s.
+func (l *syncLog) count(s string) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return strings.Count(l.b.String(), s)
+}
+
 // keepLogs holds what KeepSources logs in each newEventSourceEnv, by test.
 var keepLogs sync.Map
 
 func newEventSourceEnv(t *testing.T, idle time.Duration, failStarts ...int) (*execEnv, string) {
 	t.Helper()
+	return newEventSourceEnvWith(t, idle, map[string]any{"failSourceStarts": failStarts})
+}
+
+// newEventSourceEnvWith is newEventSourceEnv whose plugin has config too.
+func newEventSourceEnvWith(t *testing.T, idle time.Duration, config map[string]any) (*execEnv, string) {
+	t.Helper()
 	log := filepath.Join(t.TempDir(), "sources.jsonl")
+	config["sources"], config["sourceLog"] = []string{"Machine"}, log
 	e := newExecEnvWith(t, execSetup{
 		files: eventSourceFiles(), kinds: []string{"Machine"}, actions: execActionNames, sources: []string{"Machine"},
-		config: map[string]any{"sources": []string{"Machine"}, "sourceLog": log, "failSourceStarts": failStarts}, idle: idle,
+		config: config, idle: idle,
 		sourceRetry: time.Minute,
 	})
 	e.start()
@@ -113,6 +129,10 @@ func TestASourceStartsForItsObjectAgainOnASpecChangeAndStopsOnceItIsGone(t *test
 		t.Fatalf("first note = %+v, want the start of ticks at generation 1", n)
 	}
 	// The cursor the source writes is a status write, not a new generation.
+	eventually(t, "the source writes its cursor", func() bool {
+		cur, err := e.store.Get(t.Context(), rec.Object.Key())
+		return err == nil && cur.Object.Status["cursor"] != nil
+	})
 	time.Sleep(50 * time.Millisecond)
 	if notes := sourceNotes(t, log, 1); len(notes) != 1 {
 		t.Fatalf("source log = %+v, want one start", notes)
@@ -313,4 +333,111 @@ func TestADeletedSourceIsStoppedAfterItsUpdateFailedToStart(t *testing.T) {
 	if len(notes) != 2 || notes[1].Op != "stop" || notes[1].Generation != "1" {
 		t.Fatalf("source log = %+v, want the source of generation 1 stopped", notes)
 	}
+}
+
+func TestSourcesThatChangeTogetherAllStopBeforeOneStarts(t *testing.T) {
+	t.Parallel()
+	e, log := newEventSourceEnv(t, 0)
+	names := []string{"a", "b", "c"}
+	for i, name := range names {
+		e.machine(name, "")
+		sourceNotes(t, log, i+1)
+	}
+	err := e.store.Tx(t.Context(), func(tx *store.Tx) error {
+		for _, name := range names {
+			obj := kerneltest.Object(t, e.ws.Catalog, "machines.example.com/Machine", name, "")
+			rec, err := tx.Get(t.Context(), obj.Key())
+			if err != nil {
+				return err
+			}
+			rec.Object.Spec = map[string]any{"size": json.Number("2")}
+			if err := e.write(t.Context(), tx, &rec, &store.Author{Principal: "user:budi", FieldManager: render.FieldManagerRootFiles}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	notes := sourceNotes(t, log, 9)[3:]
+	for i, n := range notes {
+		if want := map[bool]string{true: "stop", false: "start"}[i < 3]; n.Op != want {
+			t.Fatalf("source log = %+v, want three stops, then three starts", notes)
+		}
+	}
+}
+
+func TestAStopThatFailedIsStillOwedOnceTheObjectIsGone(t *testing.T) {
+	t.Parallel()
+	e, log := newEventSourceEnvWith(t, 0, map[string]any{"failSourceStarts": []int{2}, "unknown": []string{"source/stop"}})
+	rec := e.machine("ticks", "")
+	sourceNotes(t, log, 1)
+	kl, _ := keepLogs.Load(t.Name())
+	failed := func(n int, what string) {
+		t.Helper()
+		eventually(t, what, func() bool { return kl.(*syncLog).count("event source did not stop") >= n })
+	}
+	// The stop for the new spec fails, and so does the start after it.
+	e.resize("ticks", 3)
+	failed(1, "the stop fails")
+	eventually(t, "the start fails", func() bool { return kl.(*syncLog).has("event source did not start") })
+	n := kl.(*syncLog).count("event source did not stop")
+	err := e.store.Tx(t.Context(), func(tx *store.Tx) error {
+		cur, err := tx.Get(t.Context(), rec.Object.Key())
+		if err != nil {
+			return err
+		}
+		return tx.Delete(t.Context(), cur.Object.Key(), cur.Object.Metadata.ResourceVersion)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	failed(n+1, "the source that runs on is asked to stop once its object is gone")
+}
+
+func TestASourceThatChangedSinceItWasListedWaitsForTheOthersToStop(t *testing.T) {
+	t.Parallel()
+	e, log := newEventSourceEnv(t, 0)
+	e.machine("trigger", "")
+	sourceNotes(t, log, 1)
+	// Both change once the new one is listed and before it starts: KeepSources asks
+	// for the plugin in between.
+	changed := false
+	e.routes.mu.Lock()
+	e.routes.before = func() {
+		if changed {
+			return
+		}
+		err := e.store.Tx(context.Background(), func(tx *store.Tx) error {
+			for _, name := range []string{"cron", "trigger"} {
+				obj := kerneltest.Object(t, e.ws.Catalog, "machines.example.com/Machine", name, "")
+				rec, err := tx.Get(context.Background(), obj.Key())
+				if err != nil {
+					return err
+				}
+				rec.Object.Spec = map[string]any{"size": json.Number("2")}
+				if err := e.write(context.Background(), tx, &rec, &store.Author{Principal: "user:budi", FieldManager: render.FieldManagerRootFiles}); err != nil {
+					return err
+				}
+			}
+			changed = true
+			return nil
+		})
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			t.Error(err)
+		}
+	}
+	e.routes.mu.Unlock()
+	e.machine("cron", "")
+	// The one that ran stops before the new one starts as it is now.
+	for _, n := range sourceNotes(t, log, 4)[1:] {
+		if n.Op == "stop" && n.Name == "trigger" {
+			return
+		}
+		if n.Name == "cron" && n.Generation == "2" {
+			t.Fatalf("source log = %+v, want trigger stopped before cron starts at generation 2", sourceNotes(t, log, 4))
+		}
+	}
+	t.Fatalf("source log = %+v, want trigger stopped", sourceNotes(t, log, 4))
 }

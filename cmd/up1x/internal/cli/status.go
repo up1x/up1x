@@ -14,9 +14,9 @@ import (
 )
 
 // cmdStatus writes how the workspace is: the objects of the kinds from Packages,
-// those that are not Ready first, the Runs that have not ended, and the Inputs
-// that await an answer. It leaves out what there is none of, and on a server
-// what the caller may not list. It only reads.
+// those that are not Ready first and those that are stopped by themselves, the Runs
+// that have not ended, and the Inputs that await an answer. It leaves out what there
+// is none of, and on a server what the caller may not list. It only reads.
 func cmdStatus(ctx context.Context, s *session, _ *flags) error {
 	var d api.Discovery
 	if err := s.call(ctx, api.MethodDiscover, nil, &d); err != nil {
@@ -52,7 +52,16 @@ func cmdStatus(ctx context.Context, s *session, _ *flags) error {
 		printRows(&b, rows)
 		parts = append(parts, b.String())
 	}
-	part(msg(msgStatusObjects), objectRows(objs))
+	var running, stopped []object.Object
+	for _, o := range objs {
+		if isStopped(o) {
+			stopped = append(stopped, o)
+		} else {
+			running = append(running, o)
+		}
+	}
+	part(msg(msgStatusObjects), objectRows(running))
+	part(msg(msgStatusStopped), stoppedRows(stopped))
 	part(msg(msgStatusRuns), runRows(runs))
 	part(msg(msgStatusInputs), inputRows(inputs, runs))
 	if len(parts) == 0 {
@@ -149,6 +158,24 @@ func objectRows(objs []object.Object) [][]string {
 		rows = append(rows, row)
 	}
 	return append(rows, fine...)
+}
+
+// isStopped reports whether o is stopped as its suspend says, and nothing else is
+// wrong with it. A kind that tells whether it is Ready says so there.
+func isStopped(o object.Object) bool {
+	ready, _ := readyOf(o)
+	if ready == "" {
+		return o.Spec[fieldSuspend] == true
+	}
+	return ready != string(object.ConditionTrue) && readyCondition(o)["reason"] == reasonSuspended
+}
+
+func stoppedRows(objs []object.Object) [][]string {
+	rows := [][]string{{"KIND", "NAME", "AGE"}}
+	for _, o := range objs {
+		rows = append(rows, []string{o.Kind, o.Metadata.Name, ageOfObject(o)})
+	}
+	return rows
 }
 
 func runRows(runs []runObject) [][]string {

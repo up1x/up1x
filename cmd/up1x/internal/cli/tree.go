@@ -99,11 +99,31 @@ func (t *tree) objects() []*cobra.Command {
 			Args:    nargs(1, 1), RunE: t.in(cmdCancel),
 		},
 		with(&cobra.Command{
-			Use:     "delete <kind>/<name>",
-			Short:   "Delete an object, and what it made",
-			Example: example("up1x delete svc/web --dry-run", "up1x delete svc/web"),
-			Args:    nargs(1, 1), RunE: t.in(cmdDelete),
-		}, f.outputFlag, f.waitFlag, func(fs *pflag.FlagSet) {
+			Use:   "stop <kind>/<name>... | --all",
+			Short: "Stop objects for now, and keep all that they have",
+			Long: "Stops services, sources, triggers and whatever else has the field suspend, deletes\n" +
+				"nothing, and changes no file. It lasts until up1x start, or the next up1x apply. To\n" +
+				"stop an object for good, write suspend: true in the file.",
+			Example: example("up1x stop svc/web", "up1x stop svc/web trigger/nightly", "up1x stop --all"),
+			Args:    nargs(0, math.MaxInt), RunE: t.in(cmdStop),
+			SuggestFor: []string{"down"},
+		}, f.waitFlag, f.allFlag),
+		with(&cobra.Command{
+			Use:     "start <kind>/<name>... | --all",
+			Short:   "Start what up1x stop stopped",
+			Example: example("up1x start svc/web", "up1x start --all"),
+			Args:    nargs(0, math.MaxInt), RunE: t.in(cmdStart),
+		}, f.waitFlag, f.allFlag),
+		with(&cobra.Command{
+			Use:   "delete <kind>/<name>... | --all",
+			Short: "Delete objects, and what they made",
+			Long: "Deletes objects, and what they made. For more than one, or for one that cannot be\n" +
+				"brought back, it shows what goes and asks once for all of it. --all deletes every\n" +
+				"object of the kinds from Packages; Secrets, Policies and the history stay.",
+			SuggestFor: []string{"down", "destroy"},
+			Example:    example("up1x delete svc/web --dry-run", "up1x delete svc/web volume/data", "up1x delete --all"),
+			Args:       nargs(0, math.MaxInt), RunE: t.in(cmdDelete),
+		}, f.outputFlag, f.waitFlag, f.allFlag, func(fs *pflag.FlagSet) {
 			fs.BoolVar(&f.dryRun, "dry-run", false, "show what would change, without changing it")
 		}),
 		with(&cobra.Command{

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/up1x/up1x/kernel/catalog"
+	"github.com/up1x/up1x/kernel/jcs"
 	"github.com/up1x/up1x/kernel/jsonrpc"
 	"github.com/up1x/up1x/kernel/kinds"
 	"github.com/up1x/up1x/kernel/object"
@@ -171,6 +172,9 @@ type DeleteRequest struct {
 	Principal principal.Principal
 	Surface   principal.Surface
 	DryRun    bool
+	// Expect, when set, is the Digest of the Result of a dry run: a delete that
+	// would no longer do the same is refused.
+	Expect string
 	// NoSudoCache keeps the passwords of the privileges of the Runs out
 	// of the cache of the kernel.
 	NoSudoCache bool
@@ -208,6 +212,12 @@ func (a *Applier) Delete(ctx context.Context, req DeleteRequest) (*Result, error
 			res, err = a.delete(ctx, tx, recs, c, a.now())
 			return err
 		})
+		if err == nil && (req.DryRun || req.Expect != "") {
+			err = res.digestDelete(recs)
+		}
+		if err == nil && req.Expect != "" && req.Expect != res.Digest {
+			err = errorf(jsonrpc.CodeConflict, ReasonDiffChanged, "the objects changed since the dry run, or others are named; make the dry run again and look at what it says now")
+		}
 		if err == nil && req.DryRun {
 			return errDryRun
 		}
@@ -217,6 +227,31 @@ func (a *Applier) Delete(ctx context.Context, req DeleteRequest) (*Result, error
 		return nil, a.recordRefusal(ctx, err)
 	}
 	return res, nil
+}
+
+// digestDelete sets the Digest of res, what a delete of recs did: which objects go,
+// by UID, and how each does, by which action with which traits or only forgotten. Of
+// a Composition its children count too, which go with it.
+func (res *Result) digestDelete(recs []store.Record) error {
+	of := map[render.ObjectRef]store.Record{}
+	for _, rec := range recs {
+		of[refOf(rec.Object)] = rec
+	}
+	states := make([]any, len(res.Changes))
+	for i, ch := range res.Changes {
+		var by []any
+		if ch.Prune != nil {
+			by = []any{ch.Prune.Action, ch.Prune.Traits.Complete()}
+		}
+		rec := of[ch.Target]
+		states[i] = []any{ch.Target, rec.Object.Metadata.UID, by, ch.Warnings, rec.Rendered["composed"]}
+	}
+	d, err := jcs.Digest(states)
+	if err != nil {
+		return fmt.Errorf("digest of the delete: %w", err)
+	}
+	res.Digest = d
+	return nil
 }
 
 func (a *Applier) now() time.Time {

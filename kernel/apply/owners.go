@@ -108,11 +108,34 @@ func mergeMap[V any](cur map[string]V, owners map[string]string, in map[string]V
 	return out, own, nil
 }
 
+// fieldSuspend is the field that, when true, stops what an object stands for and
+// deletes nothing, in the spec of every kind that has it as a boolean.
+const fieldSuspend = "suspend"
+
+// ofFiles reports whether the field manager m writes what the files of the
+// workspace, or a Package they list, declare.
+func ofFiles(m string) bool {
+	return m == render.FieldManagerRootFiles || strings.HasPrefix(m, FieldManagerPackagePrefix)
+}
+
+// resumed returns rec without the suspend that a write through the API gave its
+// spec: that stops an object only until the files of the workspace, which declare
+// it, are applied again.
+func resumed(rec *store.Record) *store.Record {
+	if _, ok := rec.Object.Spec[fieldSuspend].(bool); !ok || ofFiles(rec.Owners.Spec[fieldSuspend]) {
+		return rec
+	}
+	out := *rec
+	out.Object.Spec, out.Owners.Spec = maps.Clone(rec.Object.Spec), maps.Clone(rec.Owners.Spec)
+	delete(out.Object.Spec, fieldSuspend)
+	delete(out.Owners.Spec, fieldSuspend)
+	return &out
+}
+
 // ReservedManager reports whether m is a field manager that only the kernel
 // writes as: the root files, a Package, a Composition or the kernel itself.
 func ReservedManager(m string) bool {
-	return m == render.FieldManagerRootFiles || m == render.FieldManagerComposition || m == render.FieldManagerKernel ||
-		strings.HasPrefix(m, FieldManagerPackagePrefix)
+	return ofFiles(m) || m == render.FieldManagerComposition || m == render.FieldManagerKernel
 }
 
 // revertSpec returns the declared object of cur with the spec old, which the
@@ -150,7 +173,8 @@ func revertSpec(cur store.Record, revs []store.Revision, old map[string]any, m s
 			conflicts = append(conflicts, Conflict{Field: "/spec/" + escape(k), Owner: o})
 			continue
 		}
-		if o := remover(revs, k); !has && ReservedManager(o) {
+		// An apply of the files takes back a suspend that was not its own.
+		if o := remover(revs, k); !has && k != fieldSuspend && ReservedManager(o) {
 			conflicts = append(conflicts, Conflict{Field: "/spec/" + escape(k), Owner: o})
 			continue
 		}

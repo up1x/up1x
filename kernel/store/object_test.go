@@ -542,3 +542,54 @@ func TestListFiltersAndPages(t *testing.T) {
 		}
 	}
 }
+
+func TestListEachSeesEveryKindAtOneMoment(t *testing.T) {
+	t.Parallel()
+	s := newStore(t, nil)
+	kinds := []string{"Service", "Volume"}
+	of := func(kind string, n int) store.Record {
+		return store.Record{Object: object.Object{APIVersion: "runtime.up1x.dev/v1", Kind: kind, Metadata: object.Meta{Name: "web"}, Spec: map[string]any{"n": json.Number(fmt.Sprint(n))}}}
+	}
+	for _, kind := range kinds {
+		create(t, s, of(kind, 0), alice)
+	}
+	done := make(chan error, 1)
+	go func() {
+		// Both change in one transaction, again and again.
+		var err error
+		for n := 1; n <= 200 && err == nil; n++ {
+			err = s.Tx(t.Context(), func(tx *store.Tx) error {
+				for _, kind := range kinds {
+					want := of(kind, n)
+					rec, err := tx.Get(t.Context(), want.Object.Key())
+					if err != nil {
+						return err
+					}
+					rec.Object.Spec = want.Object.Spec
+					if _, err := tx.Update(t.Context(), rec, alice); err != nil {
+						return err
+					}
+				}
+				return nil
+			})
+		}
+		done <- err
+	}()
+	for {
+		pages, err := s.ListEach(t.Context(), store.ListOptions{APIVersion: "runtime.up1x.dev/v1", Kind: "Service"}, store.ListOptions{APIVersion: "runtime.up1x.dev/v1", Kind: "Volume"})
+		if err != nil || len(pages) != 2 || len(pages[0].Items) != 1 || len(pages[1].Items) != 1 {
+			t.Fatalf("ListEach = %+v, %v; want one object of each kind", pages, err)
+		}
+		if a, b := pages[0].Items[0].Object, pages[1].Items[0].Object; a.Kind != "Service" || b.Kind != "Volume" || fmt.Sprint(a.Spec["n"]) != fmt.Sprint(b.Spec["n"]) {
+			t.Fatalf("ListEach = %s %v and %s %v, want both as one transaction left them", a.Kind, a.Spec, b.Kind, b.Spec)
+		}
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+			return
+		default:
+		}
+	}
+}

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -9,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/up1x/up1x/cmd/up1x/internal/cli"
 )
 
 // needDocker skips the test when no Docker daemon answers, unless
@@ -188,6 +191,153 @@ func TestAServiceInDockerWithANetworkAndAVolume(t *testing.T) {
 	}
 	if out, ok := docker(t, "volume", "inspect", oldName); !ok {
 		t.Errorf("the observed volume is gone: %s", out)
+	}
+}
+
+// atTerminal runs up1x with args in the test process, whose environment it sets, as
+// at a terminal where a person types typed. Such a test is not parallel.
+func (w *world) atTerminal(typed string, args ...string) result {
+	w.t.Helper()
+	for _, kv := range w.env {
+		k, v, _ := strings.Cut(kv, "=")
+		w.t.Setenv(k, v)
+	}
+	v, _ := identity(nil)
+	var out, errOut bytes.Buffer
+	code := cli.Run(w.t.Context(), &cli.Env{
+		Args: append([]string{args[0], "-C", w.ws}, args[1:]...), Stdin: strings.NewReader(typed), Stdout: &out, Stderr: &errOut,
+		Environ: w.env, Version: v, Program: built.up1x, Terminal: func() bool { return true },
+	})
+	return result{code: code, stdout: out.String(), stderr: errOut.String()}
+}
+
+func TestOneYesTakesDownAServiceItsNetworkAndItsVolume(t *testing.T) {
+	needDocker(t)
+	sfx := fmt.Sprintf("%d", time.Now().UnixNano()%1_000_000_000)
+	net, data, web := "net-"+sfx, "data-"+sfx, "web-"+sfx
+	var host string
+	t.Cleanup(func() {
+		docker(t, "container", "rm", "--force", host)
+		docker(t, "network", "rm", net)
+		docker(t, "volume", "rm", data)
+	})
+	w := newWorld(t)
+	w.write("up1x.yaml", "up1x: 1\nproject: { name: shop }\npackages: [../../plugins/runtime]\nnetworks: { "+net+": {} }\nvolumes: { "+data+": {} }\n"+
+		"services:\n  "+web+": { backend: docker, image: \"busybox:1.36\", command: [sleep, \"3600\"], restart: always, networks: [network/"+net+"], volumes: [{ volume: volume/"+data+", path: /data }] }\n")
+	w.must("trust")
+	w.must("apply")
+	host = w.host(web)
+	r := w.atTerminal("y\n", "delete", "--all")
+	if r.code != 0 || strings.Count(r.stdout, "[y/N]") != 1 || !strings.Contains(r.stdout, "3 objects will be deleted, 1 of them for good.") || !strings.Contains(r.stdout, "Remove the volume and the data it holds.") {
+		t.Errorf("delete --all = %d %q %q, want it done after one question", r.code, r.stdout, r.stderr)
+	}
+	for what, name := range map[string]string{"container": host, "network": net, "volume": data} {
+		if out, ok := docker(t, what, "inspect", name); ok {
+			t.Errorf("%s %s is still there: %s", what, name, out)
+		}
+	}
+}
+
+func TestASuspendedContainerStaysStoppedAndRunsOnWithItsData(t *testing.T) {
+	t.Parallel()
+	needDocker(t)
+	sfx := fmt.Sprintf("%d", time.Now().UnixNano()%1_000_000_000)
+	db, data, image := "db-"+sfx, "data-"+sfx, "up1x-e2e-db:"+sfx
+	var host, anon string
+	t.Cleanup(func() {
+		docker(t, "container", "rm", "--force", host)
+		docker(t, "volume", "rm", data, anon)
+		docker(t, "image", "rm", image)
+	})
+	w := newWorld(t)
+	w.write("db/Dockerfile", "FROM busybox:1.36\nVOLUME /anon\n")
+	declare := func(fields string) {
+		w.write("up1x.yaml", "up1x: 1\nproject: { name: shop }\npackages: [../../plugins/runtime]\nvolumes: { "+data+": {} }\n"+
+			"services:\n  "+db+":\n    backend: docker\n    image: "+image+"\n    build: { context: ./db }\n    command: [sleep, \"3600\"]\n    restart: always\n"+
+			"    volumes: [{ volume: volume/"+data+", path: /data }]\n"+fields)
+	}
+	// One that starts suspended builds no image and makes no container.
+	declare("    suspend: true\n")
+	w.must("trust")
+	w.must("apply")
+	if got := w.readyReason("service/" + db); got != "False Suspended" {
+		t.Errorf("Ready = %q, want False Suspended", got)
+	}
+	if out, _ := docker(t, "container", "ls", "--all", "--quiet", "--filter=name="+db); out != "" {
+		t.Errorf("containers = %q, want none", out)
+	}
+	if _, ok := docker(t, "image", "inspect", image); ok {
+		t.Error("the image was built")
+	}
+
+	declare("")
+	w.must("apply")
+	host = w.host(db)
+	state := func() string {
+		t.Helper()
+		out, _ := docker(t, "container", "inspect", "--format={{.Id}} {{.State.Running}} {{.HostConfig.RestartPolicy.Name}}", host)
+		return strings.TrimSpace(out)
+	}
+	id, _, _ := strings.Cut(state(), " ")
+	out, _ := docker(t, "container", "inspect", `--format={{range .Mounts}}{{if eq .Destination "/anon"}}{{.Name}}{{end}}{{end}}`, host)
+	anon = strings.TrimSpace(out)
+	if out, ok := docker(t, "container", "exec", host, "sh", "-c", "echo kept >/data/row; echo kept >/anon/row"); !ok {
+		t.Fatal(out)
+	}
+
+	// Suspended, it stays stopped, whatever looks at it.
+	declare("    suspend: true\n")
+	w.must("apply")
+	stopped := id + " false no"
+	if got := state(); got != stopped {
+		t.Fatalf("container = %q, want %q", got, stopped)
+	}
+	w.stopKernel()
+	w.must("get", "service/"+db)
+	w.must("apply")
+	if !eventually(func() bool { return w.readyReason("service/"+db) == "False Suspended" }) || state() != stopped {
+		t.Errorf("after a restart of the kernel: container %q, Ready %q; want %q and Suspended", state(), w.readyReason("service/"+db), stopped)
+	}
+	if n := len(w.runsOf(db, "apply")); n != 3 {
+		t.Errorf("%d Runs of apply, want one for each change", n)
+	}
+	// One started outside up1x is told, and left alone.
+	docker(t, "container", "start", host)
+	w.stopKernel()
+	w.must("get", "service/"+db)
+	if !eventually(func() bool { return w.readyReason("service/"+db) == "False RunningWhileSuspended" }) || state() != id+" true no" {
+		t.Errorf("container %q started outside up1x, Ready %q; want it told and left alone", state(), w.readyReason("service/"+db))
+	}
+
+	declare("")
+	w.must("apply")
+	if got := state(); got != id+" true always" {
+		t.Errorf("container once resumed = %q, want the same one, with its restart policy", got)
+	}
+	if out, ok := docker(t, "container", "exec", host, "cat", "/data/row", "/anon/row"); !ok || out != "kept\nkept\n" {
+		t.Errorf("rows = %q, want both volumes as they were", out)
+	}
+
+	// up1x stop does the same without the file, until up1x start or the next
+	// apply.
+	for _, on := range [][]string{{"start", "service/" + db}, {"apply"}} {
+		w.must("stop", "service/"+db)
+		w.stopKernel()
+		w.must("get", "service/"+db)
+		if !eventually(func() bool { return w.readyReason("service/"+db) == "False Suspended" }) || state() != stopped {
+			t.Errorf("after stop and a restart of the kernel: container %q, Ready %q; want %q and Suspended", state(), w.readyReason("service/"+db), stopped)
+		}
+		if out := w.must("status").stdout; !strings.Contains(out, "Stopped with suspend:\n") {
+			t.Errorf("status = %q, want the Service among the stopped", out)
+		}
+		n := len(w.runsOf(db, "apply"))
+		w.must(on...)
+		if got := state(); got != id+" true always" || len(w.runsOf(db, "apply")) != n+1 {
+			t.Errorf("container after %v = %q after %d more Runs, want the same one running after one", on, got, len(w.runsOf(db, "apply"))-n)
+		}
+	}
+	if out, ok := docker(t, "container", "exec", host, "cat", "/data/row", "/anon/row"); !ok || out != "kept\nkept\n" {
+		t.Errorf("rows after stop and start = %q, want both volumes as they were", out)
 	}
 }
 

@@ -187,6 +187,22 @@ func (s *Store) List(ctx context.Context, opts ListOptions) (page Page, err erro
 	return page, err
 }
 
+// ListEach returns a page of what each of opts selects, all as the store is at one
+// moment.
+func (s *Store) ListEach(ctx context.Context, opts ...ListOptions) (pages []Page, err error) {
+	err = s.view(ctx, func(tx *sql.Tx) error {
+		for _, o := range opts {
+			page, err := list(ctx, tx, o)
+			if err != nil {
+				return err
+			}
+			pages = append(pages, page)
+		}
+		return nil
+	})
+	return pages, err
+}
+
 // Revisions returns the revisions of the declared spec of the object with
 // key that the store still keeps, oldest first.
 func (s *Store) Revisions(ctx context.Context, key object.Key) (revs []Revision, err error) {

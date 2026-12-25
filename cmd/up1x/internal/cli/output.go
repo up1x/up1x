@@ -37,7 +37,7 @@ func (s *session) paint(c color, text string) string {
 
 // opColors are the colors of the ops of changes and of those of a diff.
 var opColors = map[string]color{
-	string(apply.OpCreate): green, string(apply.OpUpdate): yellow, string(apply.OpDelete): red,
+	string(apply.OpCreate): green, string(apply.OpUpdate): yellow, string(apply.OpDelete): red, "start": green,
 	"add": green, "replace": yellow, "remove": red,
 }
 
@@ -56,7 +56,8 @@ func phaseColor(p kinds.Phase) color {
 }
 
 // printChanges writes a line for each object that changes, with how its spec
-// changes below it: only its name for a new one, whose spec is in the files.
+// changes below it: only its name for a new one, whose spec is in the files. One
+// that no longer has the suspend it was stopped with starts.
 // As a plan, it tells the spec of a new one too, as it may come from a Package,
 // and the traits of the Runs.
 func printChanges(s *session, changes []apply.Change, plan bool) {
@@ -66,14 +67,17 @@ func printChanges(s *session, changes []apply.Change, plan bool) {
 			continue
 		}
 		shown++
-		line := " " + c.Target.Kind + "/" + c.Target.Name
-		if c.Converge != nil {
+		op, line := string(c.Op), " "+c.Target.Kind+"/"+c.Target.Name
+		switch {
+		case c.Started:
+			op, line = "start", msg(msgStarts, line)
+		case c.Converge != nil:
 			line += " (" + c.Converge.Action + ")"
 		}
 		if c.Prune != nil {
 			line += " (prune, " + string(c.Prune.Traits.Reversibility) + ")"
 		}
-		say(s.env.Stdout, "%s%s\n", s.paint(opColors[string(c.Op)], string(c.Op)), sudoers.Printable(line))
+		say(s.env.Stdout, "%s%s\n", s.paint(opColors[op], op), sudoers.Printable(line))
 		if plan || c.Op != apply.OpCreate {
 			printDiff(s, c.Diff)
 		}

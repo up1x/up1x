@@ -2,6 +2,7 @@ package run
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -108,6 +109,15 @@ func (iv *Invoker) syncSources(ctx context.Context, live map[object.Key]*liveSou
 			delete(live, key)
 		}
 	}
+	// Those of the objects that changed stop before any starts: one that read what
+	// another emits must not take, as it was, what that one emits as it is now.
+	for key, w := range wanted {
+		if ls := live[key]; ls != nil && ls.generation != w.obj.Metadata.Generation {
+			// One that did not stop is still owed its source/stop.
+			ls.started = !iv.stopSource(ctx, key, ls, log)
+			ls.release = nil
+		}
+	}
 	for key, w := range wanted {
 		inst, err := iv.opts.Plugins.Get(ctx, w.plugin)
 		if err != nil {
@@ -145,8 +155,14 @@ func (iv *Invoker) startSource(ctx context.Context, ls *liveSource, w wantedObje
 	// The source may have written its cursor since w was listed: until its
 	// instance ended, or until it was stopped.
 	rec, err := iv.opts.Store.Get(ctx, w.obj.Key())
-	if err == nil && rec.Object.Metadata.UID == ls.uid {
-		w.obj, ls.generation = rec.Object, rec.Object.Metadata.Generation
+	if errors.Is(err, store.ErrNotFound) || err == nil && (rec.Object.Metadata.UID != ls.uid || rec.Object.Metadata.Generation != ls.generation) {
+		// It changed, or went, since it was listed, and so may others have that are
+		// to stop before it starts: that is for the next look, which comes at once.
+		iv.WakeSources()
+		return
+	}
+	if err == nil {
+		w.obj = rec.Object
 		w.obj.Spec = rec.Effective
 	}
 	var res plugin.SourceStartResult
@@ -166,13 +182,13 @@ func (iv *Invoker) startSource(ctx context.Context, ls *liveSource, w wantedObje
 }
 
 // stopSource sends source/stop for key to the instance it runs on, unless
-// that instance is gone.
-func (iv *Invoker) stopSource(ctx context.Context, key object.Key, ls *liveSource, log *slog.Logger) {
+// that instance is gone, and reports whether no source runs there any more.
+func (iv *Invoker) stopSource(ctx context.Context, key object.Key, ls *liveSource, log *slog.Logger) bool {
 	if ls.release != nil {
 		defer ls.release()
 	}
 	if !ls.started {
-		return
+		return true
 	}
 	select {
 	case <-ls.inst.Gone():
@@ -180,8 +196,10 @@ func (iv *Invoker) stopSource(ctx context.Context, key object.Key, ls *liveSourc
 		ref := plugin.ObjectRef{APIVersion: key.APIVersion, Kind: key.Kind, Namespace: key.Namespace, Name: key.Name}
 		if err := ls.inst.Call(ctx, plugin.MethodSourceStop, plugin.SourceStopParams{Object: ref}, nil); err != nil {
 			log.WarnContext(ctx, "event source did not stop", "plugin", ls.plugin, "object", key.Name, "error", err)
+			return false
 		}
 	}
+	return true
 }
 
 // wantedObjects returns the objects of the kinds that served names a
@@ -194,30 +212,28 @@ func (iv *Invoker) wantedObjects(ctx context.Context, served func(*catalog.Kind)
 	if cat == nil {
 		return out, leaving, nil
 	}
+	var names []string
+	var opts []store.ListOptions
 	for _, k := range cat.Kinds() {
-		name := served(k)
-		if name == "" {
-			continue
+		if name := served(k); name != "" {
+			names = append(names, name)
+			opts = append(opts, store.ListOptions{APIVersion: k.APIVersion(), Kind: k.Names.Kind})
 		}
-		opts := store.ListOptions{APIVersion: k.APIVersion(), Kind: k.Names.Kind}
-		for {
-			page, err := iv.opts.Store.List(ctx, opts)
-			if err != nil {
-				return nil, nil, fmt.Errorf("list the objects of %s: %w", k.Name(), err)
+	}
+	// All as they are at one moment: objects of two kinds may change together.
+	pages, err := iv.opts.Store.ListEach(ctx, opts...)
+	if err != nil {
+		return nil, nil, fmt.Errorf("list the objects of the plugins: %w", err)
+	}
+	for i, page := range pages {
+		for _, rec := range page.Items {
+			obj := rec.Object
+			obj.Spec = rec.Effective
+			if _, deleting := rec.Object.Status[StatusDeletionRequested]; deleting {
+				leaving[obj.Metadata.UID] = wantedObject{obj: obj, plugin: names[i], leaving: true}
+				continue
 			}
-			for _, rec := range page.Items {
-				obj := rec.Object
-				obj.Spec = rec.Effective
-				if _, deleting := rec.Object.Status[StatusDeletionRequested]; deleting {
-					leaving[obj.Metadata.UID] = wantedObject{obj: obj, plugin: name, leaving: true}
-					continue
-				}
-				out[rec.Object.Key()] = wantedObject{obj: obj, plugin: name}
-			}
-			if page.Continue == "" {
-				break
-			}
-			opts.Continue = page.Continue
+			out[rec.Object.Key()] = wantedObject{obj: obj, plugin: names[i]}
 		}
 	}
 	return out, leaving, nil

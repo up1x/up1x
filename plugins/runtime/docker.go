@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -77,6 +78,9 @@ type mount struct {
 	Name        string `json:"Name"`
 	Destination string `json:"Destination"`
 }
+
+// policy returns the restart policy of a container.
+func (r *resource) policy() string { return cmp.Or(r.HostConfig.RestartPolicy.Name, "no") }
 
 // labels returns the labels of a network or volume, or of the config of a
 // container.

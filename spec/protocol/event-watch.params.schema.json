@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "event/watch params",
-  "description": "Reads the event log after a cursor. The kernel waits up to 20 seconds for an event when there is none yet, then answers with no events.",
+  "description": "Reads the event log after a cursor. Unless noWait is true, the kernel waits up to 20 seconds for an event when there is none yet, then answers with no events.",
   "type": "object",
   "properties": {
     "source": {
@@ -17,6 +17,10 @@
       "type": "integer",
       "description": "The most events of one answer: 100 by default, 1000 at most.",
       "minimum": 1
+    },
+    "noWait": {
+      "type": "boolean",
+      "description": "Answer at once, also when there is no event yet. Without a cursor, the answer tells where the log ends."
     }
   },
   "additionalProperties": false

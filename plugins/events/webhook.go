@@ -14,6 +14,15 @@ import (
 // typeNameWebhook is the type of a Source that takes requests.
 const typeNameWebhook = "webhook"
 
+// hookOf returns the webhook of the Source o, or nil for one that takes no
+// requests, as while it is suspended.
+func hookOf(o sdk.Object) *sdk.Webhook {
+	if o.Spec["type"] != typeNameWebhook || o.Spec["suspend"] == true {
+		return nil
+	}
+	return webhookOf(o.Spec)
+}
+
 // webhookOf returns the webhook that spec, that of a Source of type webhook,
 // asks the kernel for.
 func webhookOf(spec map[string]any) *sdk.Webhook {

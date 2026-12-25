@@ -33,18 +33,29 @@ const (
 // A converge waits for the objects that its target refers to: each until
 // its own converge path ends, with its generation converged, and one whose
 // kind has no converge, or which is observed, until it has outputs. A path
-// that ended without converging breaks the wait.
+// that ended without converging breaks the wait. One that only stops its target,
+// as suspend in the spec says, needs none of them; a Composition does, for its
+// children.
 //
 // A delete waits as CheckReferrers says.
 func CheckRefs(ctx context.Context, tx *store.Tx, target store.Record, lifecycle string, cat *catalog.Catalog) (Refs, string, error) {
 	switch lifecycle {
 	case LifecycleConverge:
+		if target.Effective["suspend"] == true && !composed(target, cat) {
+			return RefsDone, "", nil
+		}
 		return checkUpstream(ctx, tx, target, cat)
 	case LifecycleDelete:
 		return CheckReferrers(ctx, tx, target, "")
 	default:
 		return RefsDone, "", nil
 	}
+}
+
+// composed reports whether target is a Composition.
+func composed(target store.Record, cat *catalog.Catalog) bool {
+	k, err := cat.ForObject(target.Object.APIVersion, target.Object.Kind)
+	return err == nil && k.Composition() != nil
 }
 
 func checkUpstream(ctx context.Context, tx *store.Tx, target store.Record, cat *catalog.Catalog) (Refs, string, error) {

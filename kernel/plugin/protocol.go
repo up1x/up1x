@@ -521,11 +521,12 @@ type SourceStopParams struct {
 
 // EventWatchParams are the params of event/watch: the events after
 // Cursor, or from now on when it is empty, only those of Source unless it
-// is empty, at most Limit of them.
+// is empty, at most Limit of them. With NoWait it is answered at once.
 type EventWatchParams struct {
 	Source string `json:"source,omitzero"`
 	Cursor string `json:"cursor,omitzero"`
 	Limit  int    `json:"limit,omitzero"`
+	NoWait bool   `json:"noWait,omitzero"`
 }
 
 // EventWatchResult is the answer to event/watch: the events, oldest

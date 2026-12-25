@@ -99,6 +99,10 @@ spec:
               enum: [always, on-failure, never]
               default: never
               description: When the program is started again after it ends.
+            suspend:
+              type: boolean
+              default: false
+              description: "true: the program is stopped and stays so, also when the user logs in or the machine starts. Its container or service, volumes and networks stay, and what else changes in the spec waits until it runs again."
             user:
               type: string
               pattern: "^[A-Za-z0-9_][A-Za-z0-9_.:-]*$"
@@ -151,7 +155,7 @@ spec:
             unit: { type: string, description: The name of the unit of systemd or the label of launchd. }
   actions:
     - name: apply
-      description: Run the program, or run it again when its spec changed or it stopped.
+      description: Run the program, or run it again when its spec changed or it stopped. With suspend, stop it.
       outputs:
         type: object
         properties:

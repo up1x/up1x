@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -82,5 +83,21 @@ func TestAnAgeHasOneUnit(t *testing.T) {
 	}
 	if got := ageOfObject(object.Object{}); got != "-" {
 		t.Errorf("the age of an object without a uid = %s, want -", got)
+	}
+}
+
+func TestATableNeverChangesTheRowsItIsGiven(t *testing.T) {
+	t.Parallel()
+	rows := [][]string{{"NAME", "WHAT"}, {"a", "two\nlines\tand \x1b[31mred"}}
+	was := [][]string{slices.Clone(rows[0]), slices.Clone(rows[1])}
+	for range 2 {
+		var out bytes.Buffer
+		printRows(&out, rows)
+		if strings.Count(out.String(), "\n") != 2 || strings.ContainsAny(out.String(), "\t\x1b") {
+			t.Errorf("printed %q, want two lines without control characters", out.String())
+		}
+	}
+	if !slices.EqualFunc(rows, was, slices.Equal[[]string]) {
+		t.Errorf("the rows are now %q, want %q", rows, was)
 	}
 }

@@ -40,6 +40,8 @@ type compiled struct {
 	window   time.Duration
 	debounce time.Duration
 	runs     []runSpec
+	// suspend passes over every event: none waits for a later start.
+	suspend bool
 }
 
 // runSpec is one action that a Trigger runs for an event.
@@ -111,7 +113,7 @@ func compileTrigger(spec map[string]any, fc *fieldCheck) (*compiled, []sdk.Probl
 		add("/spec", "%v", err)
 		return nil, ps
 	}
-	c := &compiled{max: 1}
+	c := &compiled{max: 1, suspend: spec["suspend"] == true}
 	src, hasSource := spec["source"].(string)
 	system := spec["system"] == true
 	switch {

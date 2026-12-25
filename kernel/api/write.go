@@ -251,6 +251,9 @@ func (s *Server) trust(ctx context.Context, c Caller, p TrustParams) (*apply.Tru
 type DeleteParams struct {
 	Targets []render.ObjectRef `json:"targets"`
 	DryRun  bool               `json:"dryRun,omitzero"`
+	// Expect, when set, is the digest that a dry run returned: a delete that
+	// would no longer do the same is refused.
+	Expect string `json:"expect,omitzero"`
 }
 
 func (s *Server) delete(ctx context.Context, c Caller, p DeleteParams) (*apply.Result, error) {
@@ -261,7 +264,7 @@ func (s *Server) delete(ctx context.Context, c Caller, p DeleteParams) (*apply.R
 		return nil, err
 	}
 	a := &apply.Applier{Store: s.Store, Catalog: in.Catalog, Project: in.Project, Policies: in.Policies, Now: s.Now, Serve: s.Serve, Owner: s.Owner}
-	res, err := a.Delete(ctx, apply.DeleteRequest{Targets: p.Targets, Principal: c.Principal, Surface: c.Surface, DryRun: p.DryRun})
+	res, err := a.Delete(ctx, apply.DeleteRequest{Targets: p.Targets, Principal: c.Principal, Surface: c.Surface, DryRun: p.DryRun, Expect: p.Expect})
 	if err != nil {
 		return nil, err
 	}

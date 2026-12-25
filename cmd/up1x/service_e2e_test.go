@@ -251,6 +251,58 @@ func TestAServiceOfTheUserOutlivesTheKernelAndIsRestartedWithoutIt(t *testing.T)
 	}
 }
 
+func TestAServiceOfTheUserThatIsSuspendedStaysOffUntilItGoesOn(t *testing.T) {
+	backend := userManager(t)
+	name := fmt.Sprintf("e2e-%d", time.Now().UnixNano()%1_000_000_000)
+	fields := "    backend: " + backend + "\n    restart: always\n"
+	w, declare := serviceWorld(t, name, fields)
+	if backend == "systemd" {
+		w.env[0] = "HOME=" + userHome
+	}
+	t.Cleanup(func() { removeUnits(t, name, w.envValue("HOME")) })
+	w.must("trust")
+	w.must("apply")
+	first := w.startedTimes(1)
+	unit, file := w.unit(name)
+
+	declare(fields + "    suspend: true\n")
+	w.must("apply")
+	if alive(first) || w.readyReason("service/"+name) != "False Suspended" {
+		t.Errorf("suspended: program alive %v, Ready %q; want it stopped and Suspended", alive(first), w.readyReason("service/"+name))
+	}
+	if _, err := os.Stat(file); err != nil {
+		t.Errorf("its file: %v, want it kept", err)
+	}
+	// What a login does: launchd loads the files in the folder, and systemd
+	// starts what is enabled.
+	if backend == "launchd" {
+		if err := userServices(t.Context(), "launchctl", "bootstrap", "gui/"+strconv.Itoa(os.Getuid()), file).Run(); err == nil {
+			t.Error("launchd loads the file of the suspended service")
+		}
+	} else if out, err := userServices(t.Context(), "systemctl", "--user", "is-enabled", unit).Output(); err == nil || strings.TrimSpace(string(out)) != "disabled" {
+		t.Errorf("is-enabled = %q %v, want disabled", out, err)
+	}
+	w.stopKernel()
+	w.must("get", "service/"+name)
+	if !eventually(func() bool { return w.readyReason("service/"+name) == "False Suspended" }) || len(w.pids()) != 1 {
+		t.Errorf("after a restart of the kernel: Ready %q, %d starts; want it still stopped", w.readyReason("service/"+name), len(w.pids()))
+	}
+
+	declare(fields)
+	w.must("apply")
+	if second := w.startedTimes(2); !alive(second) {
+		t.Error("the program does not run once resumed")
+	}
+	// It goes also while it is suspended.
+	declare(fields + "    suspend: true\n")
+	w.must("apply")
+	w.write("up1x.yaml", "up1x: 1\nproject: { name: shop }\npackages: [../../plugins/runtime]\n")
+	w.must("apply")
+	if _, err := os.Stat(file); err == nil {
+		t.Error("its file is still there after the prune")
+	}
+}
+
 // removeUnits removes every unit of the Service name, which only this test
 // has, whatever the test left.
 func removeUnits(t *testing.T, name, home string) {

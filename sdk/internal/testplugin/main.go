@@ -130,7 +130,7 @@
 //	watch       reads the event log through event/watch with
 //	            inputs.source, inputs.cursor and inputs.limit, again
 //	            until it holds inputs.count events or is told that some
-//	            are lost. It outputs {"events": [...], "cursor": c, "lost": b},
+//	            are lost, or once, without a wait, with inputs.noWait. It outputs {"events": [...], "cursor": c, "lost": b},
 //	            or {"code": n, "reason": r} when the kernel refuses. With
 //	            inputs.background it watches on after the Run, outside it,
 //	            and outputs {}
@@ -552,6 +552,7 @@ func watchEvents(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
 	w := sdk.EventWatch{}
 	w.Source, _ = r.Inputs["source"].(string)
 	w.Cursor, _ = r.Inputs["cursor"].(string)
+	w.NoWait, _ = r.Inputs["noWait"].(bool)
 	if n, ok := r.Inputs["limit"].(json.Number); ok {
 		l, _ := n.Int64()
 		w.Limit = int(l)
@@ -584,6 +585,9 @@ func watchEvents(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
 		}
 		lost = lost || got.Lost
 		w.Cursor = got.Cursor
+		if w.NoWait {
+			break
+		}
 	}
 	return &sdk.Result{Outputs: map[string]any{"events": all, "cursor": w.Cursor, "lost": lost}}, nil
 }

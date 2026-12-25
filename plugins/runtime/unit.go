@@ -7,10 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -196,7 +198,7 @@ func (s unitSpec) plist(label string) []byte {
 	case "on-failure":
 		b.WriteString("\t<key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>\n")
 	}
-	b.WriteString("</dict>\n</plist>\n")
+	b.WriteString(plistEnd)
 	return b.Bytes()
 }
 
@@ -348,6 +350,29 @@ func (p *plugin) load(ctx context.Context, r *sdk.Request, u unit) error {
 		}
 	}
 	return nil
+}
+
+// plistEnd ends the file of a service of launchd, and disabledKey comes before it
+// in that of one that is suspended, which launchd then does not load by itself.
+const (
+	plistEnd    = "</dict>\n</plist>\n"
+	disabledKey = "\t<key>Disabled</key><true/>\n"
+)
+
+// suspend stops u, whose file holds data, so that the service manager does not
+// run it again either when the user logs in or the machine starts. A load, which
+// writes another file, takes that back.
+func (p *plugin) suspend(ctx context.Context, r *sdk.Request, u unit, data []byte) error {
+	if u.backend == backendSystemd {
+		return p.do(ctx, r, u, "", u.systemctl("disable", "--now", "--", u.name)...)
+	}
+	if !bytes.Contains(data, []byte(disabledKey)) {
+		off := slices.Concat(bytes.TrimSuffix(data, []byte(plistEnd)), []byte(disabledKey+plistEnd))
+		if err := p.writeUnit(ctx, r, u, off); err != nil {
+			return err
+		}
+	}
+	return p.halt(ctx, r, u)
 }
 
 // halt stops u, which launchd then forgets. A unit that the service manager
@@ -596,8 +621,9 @@ func (p *plugin) runPlan(ctx context.Context, r *sdk.Request, plan *unitPlan) (*
 			return nil, err
 		}
 	}
-	if content := u.file(s); bytes.Equal(plan.old, content) {
-		if o, err := p.unitState(ctx, u); err != nil || o.ready {
+	content := u.file(s)
+	if bytes.Equal(plan.old, content) {
+		if o, err := p.unitState(ctx, u); err != nil || o.ready && !isSuspended(&r.Object) {
 			return out, err
 		}
 	} else {
@@ -622,7 +648,28 @@ func (p *plugin) runPlan(ctx context.Context, r *sdk.Request, plan *unitPlan) (*
 			return nil, err
 		}
 	}
+	if isSuspended(&r.Object) {
+		return out, p.suspend(ctx, r, u, content)
+	}
 	return out, p.load(ctx, r, u)
+}
+
+// unitSuspend stops the unit of r.Object, and keeps its file and its config file.
+func (p *plugin) unitSuspend(ctx context.Context, r *sdk.Request, backend string, system bool) (*sdk.Result, error) {
+	u, _, data, err := p.own(r, backend, system, "")
+	if err != nil {
+		return nil, err
+	}
+	if data == nil {
+		// Its program may run on without the file.
+		return &sdk.Result{}, p.halt(ctx, r, u)
+	}
+	out := maps.Clone(mapOf(r.Object.Status["outputs"]))
+	if out == nil {
+		out = map[string]any{}
+	}
+	out["unit"] = u.name
+	return &sdk.Result{Outputs: out}, p.suspend(ctx, r, u, data)
 }
 
 // unitSpec returns what the unit u of r.Object runs, and its config file.
@@ -708,6 +755,10 @@ func (p *plugin) unitAdopt(ctx context.Context, r *sdk.Request, backend string, 
 			return nil, &sdk.Error{Code: sdk.CodeConflict, Reason: "SeveralScopes", Message: fmt.Sprintf("%s and %s are of different stores; name the one to take over with --from-scope", path, f)}
 		}
 		path, data = f, d
+	}
+	if path == "" && isSuspended(&r.Object) {
+		// That of this Store may run still.
+		return p.unitSuspend(ctx, r, backend, system)
 	}
 	if path == "" {
 		// Nothing to take over: the converge runs it.

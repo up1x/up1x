@@ -118,6 +118,10 @@ func statusWarnings(s *session, st daemon.Status, warn func(string, ...any)) {
 		warn("the kernel could not read the PATH of your login shell; plugins get its own PATH")
 	}
 	for _, o := range st.NotReady {
+		if o.Reason == reasonSuspended {
+			// Someone stopped it: nothing is wrong with it.
+			continue
+		}
 		warn("%s is not Ready (%s): %s", o.Object, o.Reason, o.Message)
 	}
 	if len(st.ShortSecrets) > 0 {

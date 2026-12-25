@@ -189,7 +189,11 @@ func (iv *Invoker) watchEvents(ctx context.Context, inst *plugin.Instance, p plu
 	}
 	wctx, cancel := context.WithTimeout(ctx, eventWait)
 	defer cancel()
-	got, lost, err := iv.opts.Store.WaitEvents(wctx, after, p.Source, limit)
+	read := iv.opts.Store.WaitEvents
+	if p.NoWait {
+		read = iv.opts.Store.EventsAfter
+	}
+	got, lost, err := read(wctx, after, p.Source, limit)
 	if err != nil {
 		return nil, err
 	}

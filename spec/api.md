@@ -171,7 +171,7 @@ list. The watch ends when the connection does.
 | `api/revert` | the object, `revision`, `saveOnly` | the diff of applying the declared spec of that revision ([`apply.md`](apply.md#reverting-an-object)) |
 | `api/updateLock` | `entry`, `package`, `confirm`, `dryRun`, `saveOnly`, `noSudoCache` | the result of applying the workspace files with the Packages from git resolved again ([`apply.md`](apply.md#updating-the-lock)) |
 | `api/trust` | `entry`, `offline` | `table`, the install table of what it trusted, `lockChanges` and `warnings` |
-| `api/delete` | `targets`, `dryRun` | the diff, with the Runs that delete |
+| `api/delete` | `targets`, `dryRun`, `expect` | the diff, with the Runs that delete, and with its `digest` for a dry run or with `expect` |
 | `api/adopt` | `targets`, `fromScope`, `noSudoCache` | `runs`, one Run of the adopt per object, and `skipped`, each `{target, message}` ([`runs.md`](runs.md#adopting)) |
 | `api/run` | `target`, `action`, `inputs`, `dryRun`, `idempotencyKey`, `noSudoCache`, `args`; or `retryOf`, `fromStart`, `noSudoCache` | `run`, and `existing` when the key named a Run already there |
 | `api/answer` | `input`, `value` or `reject`, `resourceVersion`, `dryRun` | the Input. `dryRun: true` only tells whether the caller may answer it, and an approval of theirs would count, refusing as the answer would, and records nothing. |
@@ -191,7 +191,9 @@ for the kernel and refused with `-32010`, reason `FieldManagerReserved`.
 The `digest` covers what the apply changes and the objects as it leaves them.
 An apply with the `digest` of a dry run in `expect` is refused with `-32018`,
 reason `DiffChanged`, when it would no longer do the same; the two are
-compared in the transaction that stores the objects.
+compared in the transaction that stores the objects. So it is for a delete, whose
+`digest` covers which objects go, by `uid`, how each does, with the action and the
+traits of its Run or only forgotten, and the children of a Composition.
 
 `api/setSecretValue` writes `value` to `key` of the Secret `name`; an
 empty `key` is `value`, the one key of a Secret without `keys`. A key the

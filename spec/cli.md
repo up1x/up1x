@@ -115,7 +115,9 @@ that would control the terminal are replaced. Run names are shown short: the las
 id, its last 6 or more hex digits, or a unique beginning.
 
 A change of an object is a line `<op> <Kind>/<name>`, with the action that its Run
-runs, and below it a line for each field of its effective spec that changes, `add`,
+runs, or `start <Kind>/<name> (stopped)` for one that no longer has the
+`suspend: true` it was stopped with, and below it a line for each field of its
+effective spec that changes, `add`,
 `replace` or `remove` with the JSON Pointer of the field and its new value. Of a new
 object only `up1x lock update` tells the fields. The value of a Secret is never in a
 spec, so a field that holds one shows where it comes from.
@@ -150,7 +152,7 @@ English text. While `dev.officialSources` is set, every command warns
 | `up1x apply [--dry-run] [--save-only] [--prune=false] [--retry-prune] [--layer <l> \| --no-layer] [--locked] [--offline] [--force]` | `api/applyWorkspace`. `--offline` fetches no Package ([`package.md`](package.md#fetching)). `UP1X_LAYER` stands for `--layer`; `--layer` is given at most once. It prints each object that changes, or that does not render and stays as it was, with how its spec changes and its warnings below it ([above](#output)). |
 | `up1x lock update [<package>] [--dry-run] [--save-only] [--no-sudo-cache]` | `api/updateLock` ([`apply.md`](apply.md#updating-the-lock)): resolves the Packages from git again, or only the one named. It first prints, from a dry run, how `up1x.lock` changes, the install table with the traits and permissions each Package had, how the effective spec of each object changes, and the Run of each converge with its traits. It then asks, when a Package changes, and only after that writes the lock and waits for the Runs. `--dry-run` stops before the question; `--save-only` makes no Run. An agent cannot. |
 | `up1x get <kind>[/<name>] [-o json\|yaml]` | `api/get` or `api/list`. |
-| `up1x status` | Shows how the workspace is, from `api/discover` and `api/list`: the objects of the kinds from Packages with the status of their condition `Ready` and their age, first those where it is not `True`, with its message; the Runs that have not ended, with their target, action, phase and for how long; and the Inputs that await an answer, with the `up1x approve` that gives it, or `-` for one that this command does not answer. What there is none of is left out, and so is on a server what the caller may not list. It only reads, and an agent may run it. It exits with 0 whatever the state is, also for a workspace that is not trusted or applied yet, of which it says what to run. It takes no `-o`. |
+| `up1x status` | Shows how the workspace is, from `api/discover` and `api/list`: the objects of the kinds from Packages with the status of their condition `Ready` and their age, first those where it is not `True`, with its message; by themselves, those that are stopped as their `suspend` says; the Runs that have not ended, with their target, action, phase and for how long; and the Inputs that await an answer, with the `up1x approve` that gives it, or `-` for one that this command does not answer. What there is none of is left out, and so is on a server what the caller may not list. It only reads, and an agent may run it. It exits with 0 whatever the state is, also for a workspace that is not trusted or applied yet, of which it says what to run. It takes no `-o`. |
 | `up1x get <kind>/<name> --rendered [-o json\|yaml]` | `api/get` of `rendered` ([`rendered.md`](rendered.md#rendered)), as YAML unless `-o json`: the effective spec, the effective traits and the timeout of each action, and the calls of an orchestrator. It never holds the value of a Secret. |
 | `up1x get <kind>[/<name>] -w [-o json\|yaml]` | `api/watch` from now on, until interrupted, which exits with 0: a line for each change with its type, `ADDED`, `MODIFIED` or `DELETED`, and the columns of the table that `up1x get` prints, as the object is when the line is written. `READY` is there when an object has the condition or the kind has a converge. It does not list what is there already. With `-o`, each event as the API sends it: one line of JSON, or a YAML document. When the kernel stops, the command fails. |
 | `up1x history <kind>/<name> [--revision <n>] [-o json\|yaml]` | `api/get` of `history`: the revisions of the declared spec, oldest first, with who wrote each, the field manager and the time. With `--revision`, that revision with its spec, as YAML unless `-o json`. |
@@ -160,7 +162,9 @@ English text. While `dev.officialSources` is set, every command warns
 | `up1x api-resources [-o json\|yaml]` | `api/discover`: lists the installed kinds with their short names, group, version, shorthand key, the Package that brings each, and its type: `kernel`, `plugin`, `composition`, `data` or `interface`. |
 | `up1x explain <kind>[.<field>...] [-o json\|yaml]` | `api/explain` ([`api.md`](api.md#explaining-a-kind)): the fields of the spec of a kind with their types and descriptions, its actions with the heaviest traits each may have, its lifecycle, the Interfaces it implements and its events; or, with the path of a field, such as `command.spec.host`, that field, with its `x-up1x-*` keywords, and the fields in it. Characters that would control the terminal are replaced. A kind that is not installed, or a field it does not have, is a usage error. |
 | `up1x schema sync` | `api/filesSchema`: writes the schema of the files of the workspace, with the kinds installed now, to `.up1x/schema.json`, and prints the line below, which it writes to no file. Run it again after the Packages change. |
-| `up1x delete <kind>/<name> [--dry-run]` | `api/delete`. Like `up1x apply`, it prints each change, with its warnings below it, such as for an object that is only forgotten. |
+| `up1x stop <kind>/<name>...`, `up1x stop --all` | `api/apply` of `suspend: true` alone ([`apply.md`](apply.md#stopping)), as the field manager `suspend`, so that nothing else of the objects changes, and no file does. It waits for the Runs that stop them. `--all` is every object of the kinds from Packages whose spec has `suspend`, and tells what it skips. An object that is stopped already is no change. With `--all` one that does not render (`RenderFailed`) is skipped. The command fails for an object that goes on all the same: with 2 when an Overlay sets its `suspend`, and with 1 while its spec does not render, as then it keeps the one it had. A kind without a boolean `suspend`, a child of a Composition, whose parent gives its spec, an object that is only observed and one that is about to be deleted are usage errors. So is one whose `suspend` something else writes, as a file of the workspace: the error is the `FieldConflict` of the kernel, and says where to change it. An agent may stop and start. |
+| `up1x start <kind>/<name>...`, `up1x start --all` | Takes back the `suspend` of `up1x stop`, and refuses what that does. `--all` is every object that has `suspend: true` of those. `up1x apply` starts what the files of the workspace declare too. |
+| `up1x delete <kind>/<name>... [--dry-run]`, `up1x delete --all [--dry-run]` | `api/delete` of the objects named, or of every object of the kinds from Packages. `--all` leaves out Secrets, Policies and the other kernel kinds, and the children of Compositions, which go with their parents; an agent may not use it (exit code 3). One object whose delete is not irreversible goes at once, as does one other than a Secret that is only forgotten; the command then prints each change like `up1x apply`, with its warnings below it. For any other delete it asks once first ([below](#confirming-a-delete)). At the end it names the objects that the files of the workspace still declare, which the next `up1x apply` makes again. |
 | `up1x adopt <kind>/<name>... [--from-scope <fencingScope>] [--no-sudo-cache]` | `api/adopt` ([`runs.md`](runs.md#adopting)): one Run of the adopt per object, each waited for. `--from-scope` without objects adopts every object whose kind has an adopt, and prints each object it skips. |
 | `up1x run retry <run> [--from-start] [--no-sudo-cache]` | `api/run` with `retryOf` ([`runs.md`](runs.md#retrying-a-run)): a new Run of the action and inputs of a Run that ended other than Succeeded. A Run of an orchestrator, or on a Composition, is redriven, reusing the steps that succeeded; `--from-start` runs every step. |
 | `up1x run <kind>/<name> [<action>] [--with k=v]... [--inputs file] [--dry-run] [-- args...]` | `api/run`. Without an action, the `defaultAction` of the kind. The arguments after `--` go to the input that `x-up1x-args` marks. While it waits for a Run with `ephemeral` logs, this and every other command that waits for one prints what the Run writes, as that is gone soon after ([`runs.md`](runs.md)). It prints the log of a Run of an orchestrator too, in which the kernel warns of each step that cannot be undone, and the `warnings` in the plan of a dry run. |
@@ -186,6 +190,41 @@ English text. While `dev.officialSources` is set, every command warns
 | `up1x version [-o json\|yaml]`, `up1x --version` | Prints the version of up1x, the system it was built for and, when it is known, the commit it was built from, with `-dirty` after it when the working copy had other changes; with `-o`, as `version`, `os`, `arch` and `commit`. The version is that of the release, or the one given to `go install`, without its `v`; any other build is `0.1.0-dev`. It uses no workspace and starts no kernel. |
 | `up1x doctor` | Reports that up1x runs as root, with the user `runAs` that plugins run as or why it cannot be used ([`kernel.md`](kernel.md#root)), the development mode, a store path that the environment no longer gives, the kernel and its version, the kernel service when it is installed, with linger off on Linux or no kernel running as warnings, why it has nothing installed, a login shell it could not read, Packages required with `^` at `0.0.x`, a key of the store in its key file rather than the keyring, or a key file others may read, and values of Secrets shorter than 6 characters, by Secret and key ([`secrets.md`](secrets.md)), keys of Secrets in the store that have no value, a key of the store that no backup holds ([`store.md`](store.md#backup-and-restore)), a store left behind by this workspace, as after `git clean`, with the `up1x store relink` that links it again ([`workspace.md`](workspace.md#summaries-and-stores-left-behind)), objects whose condition `Ready` is `False`, with its reason and message, such as a Host whose login shell is not a POSIX shell or whose host key is not known, and rules of sudoers that let the user run everything without a password ([below](#sudoers)). Stores left behind by other workspaces, such as one removed on purpose, are printed as notes, `note:`, with the folder to remove to forget them; they are no warning. It never starts a kernel. |
 | `up1x doctor --sudoers` | `api/sudoRules`: suggests rules of sudoers ([below](#sudoers)). It starts the kernel when it does not run. |
+
+## Confirming a delete
+
+A delete of more than one object, or of one that cannot be brought back, prints one
+table, from a dry run, in the order in which the objects go, and asks once for all of
+it:
+
+```
+KIND      NAME        REVERSIBLE   EFFECT
+Service   web         yes          Stop the program and remove its container or service. Volumes stay.
+Network   shop        yes          Remove the network. It can be created again.
+Volume    shop-data   NO           Remove the volume and the data it holds.
+
+3 objects will be deleted, 1 of them for good. Delete them all? [y/N]
+```
+
+`REVERSIBLE` is `NO` for a delete whose traits, as they are for that object, say
+`irreversible`, and for a Secret, whose values go with it. `EFFECT` is the `description`
+of the action that deletes, the parts of a Composition, or that the object is only
+forgotten.
+
+- After a no nothing is deleted, and the command exits with 1.
+- Without a terminal, or for an agent, it prints the table and exits with 2. There is no
+  flag that answers the question. `-o` goes with `--dry-run` alone.
+- After a yes it deletes only what the dry run said (`expect`,
+  [`api.md`](api.md#writes)). When an object, its action or its traits changed since,
+  nothing is deleted, and it asks again with the new table. So it is for one object
+  that goes without a question: when it cannot be brought back by then, the command
+  asks after all.
+- The yes also approves the Runs of the delete, one `api/answer` for each approval, so
+  that the audit log has each. It approves a Run only while its target, by UID, its action
+  and its traits are those of the table. At the first Run that differs the command
+  approves nothing more, prints the table of what is left, and exits with 4.
+- It answers nothing else: a password and what a plugin asks for are asked for as ever,
+  and on a server an approval that is someone else's to give waits for them.
 
 ## Completion in editors
 

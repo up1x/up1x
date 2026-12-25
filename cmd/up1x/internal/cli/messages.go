@@ -40,8 +40,29 @@ const (
 	msgAwaitingInput    = "AwaitingInput"
 	msgInputPrompt      = "InputPrompt"
 	msgChoicePrompt     = "ChoicePrompt"
-	msgAdoptSkipped     = "AdoptSkipped"
+	msgSkipped          = "Skipped"
 	msgSchemaWritten    = "SchemaWritten"
+	msgStatusStopped    = "StatusStopped"
+	msgAgentDeleteAll   = "AgentCannotDeleteAll"
+	msgForgetsSecret    = "ForgetsSecret"
+	msgRunsAction       = "RunsAction"
+	msgDeletesParts     = "DeletesParts"
+
+	msgDeleteNeedsConfirm = "DeleteNeedsConfirmation"
+	msgDeleteQuestion     = "DeleteQuestion"
+	msgDeleteChanged      = "DeleteChanged"
+	msgDeleteStopped      = "DeleteStopped"
+	msgStillDeclared      = "StillDeclared"
+	msgStarts             = "Starts"
+	msgNoSuspend          = "NoSuspend"
+	msgSuspendOfParent    = "SuspendOfParent"
+	msgSuspendObserved    = "SuspendObserved"
+	msgSuspendDeleted     = "SuspendDeleted"
+	msgSuspendOfFiles     = "SuspendOfFiles"
+	msgSuspendOfAPI       = "SuspendOfAPI"
+	msgSuspendFailed      = "SuspendFailed"
+	msgSuspendOverlay     = "SuspendOverlay"
+	msgSuspendWaits       = "SuspendWaits"
 
 	msgBackupWritten       = "BackupWritten"
 	msgBackupWithoutKey    = "BackupWithoutKey"
@@ -72,41 +93,62 @@ var messages = map[string]string{ //nolint:gosec // texts of messages, not crede
 	msgAwaitingInput:    "%s awaits an answer; run in a terminal: up1x approve %s",
 	msgInputPrompt:      "%s: ",
 	msgChoicePrompt:     "%s [%s]: ",
-	msgAdoptSkipped:     "skipped: %s",
-	msgSchemaWritten:    "wrote %s; for completion in an editor with the YAML language server, start each document of %s with this line, and those of an included file with the path from its folder:\n%s",
-	msgRunEnded:         "%s %s (%s)",
-	msgPhaseIn:          "%s in %s",
-	msgCreated:          "%d created",
-	msgUpdated:          "%d updated",
-	msgDeleted:          "%d deleted",
-	msgFailed:           "%d failed",
-	msgAwaiting:         "%d awaiting approval",
-	msgRunCancelled:     "%s cancelled",
-	msgCancelRequested:  "cancel of %s requested",
-	msgNeedsConfirm:     "the workspace installs Packages that need a confirmation; run up1x apply in a terminal, or up1x trust",
-	msgAgentNoConfirm:   "an agent cannot confirm Packages; ask the owner to run up1x trust in their own terminal",
-	msgConfirmQuestion:  "Install these Packages? [y/N] ",
-	msgNeedsConfirmLock: "the new versions need a confirmation; run up1x lock update in a terminal",
-	msgConfirmUpdate:    "Update up1x.lock and install this? [y/N] ",
-	msgLockUpdated:      "up1x.lock is updated",
-	msgApproveQuestion:  "Approve %s? [y/N] ",
-	msgPackageValid:     "Package %s %s is valid; with this release its content has the digest %s",
-	msgPackageNoRelease: "it has no plugin, so the tag of its version is all a release needs",
-	msgPackageWritten:   "wrote %s",
-	msgTrusted:          "the workspace %s is trusted",
-	msgNotTrusted:       "the workspace %s is not trusted on this machine; review it and run up1x trust",
-	msgStatusObjects:    "Objects:",
-	msgStatusRuns:       "Runs that have not ended:",
-	msgStatusInputs:     "Awaiting an answer:",
-	msgStatusNothing:    "nothing to show: no object of a Package, Run or Input that you may list",
-	msgNoChanges:        "no changes",
-	msgPrunePostponed:   "prune postponed: %d objects",
-	msgSecretPrompt:     "Value of %s key %s: ",
-	msgSecretSet:        "%s key %s set",
-	msgBackupWritten:    "wrote the backup %s",
-	msgBackupWithoutKey: "the backup holds no key: the values of Secrets and sensitive blobs in it cannot be opened; back up with --with-key to keep them",
-	msgPassphrasePrompt: "Passphrase of the key: ",
-	msgPassphraseAgain:  "The passphrase again: ",
+	msgSkipped:          "skipped: %s",
+	msgStatusStopped:    "Stopped with suspend:",
+	msgAgentDeleteAll:   "an agent cannot delete everything; ask the owner to run up1x delete --all in their own terminal",
+	msgForgetsSecret:    "Forget the Secret and its values.",
+	msgRunsAction:       "Run its action %s.",
+	msgDeletesParts:     "Delete the objects it is made of: %s.",
+
+	msgDeleteNeedsConfirm: "nothing is deleted yet: run the command in a terminal to confirm it",
+	msgDeleteQuestion:     "%s. Delete %s? [y/N] ",
+	msgDeleteChanged:      "This changed since; look again:",
+	msgDeleteStopped:      "A Run is not what the table said, so nothing more was approved. What is left now, whose Runs up1x status shows:",
+	msgStillDeclared:      "still in the files, so the next up1x apply makes them again: %s",
+	msgStarts:             "%s (stopped)",
+	msgNoSuspend:          "%s cannot be stopped or started: a %s has no field suspend",
+	msgSuspendOfParent:    "%s is part of %s, which gives its spec, so it is not stopped or started by itself",
+	msgSuspendObserved:    "%s is only read (metadata.ownership: observed), so it is not stopped or started",
+	msgSuspendDeleted:     "%s is about to be deleted",
+	msgSuspendOfFiles:     "%s: %s writes suspend, so change it there and run up1x apply",
+	msgSuspendOfAPI:       "%s: suspend was written as %s; up1x apply takes it back when the files declare the object",
+	msgSuspendFailed:      "%s does not render: %s",
+	msgSuspendOverlay:     "%s is not %s, as an Overlay sets its suspend; change that",
+	msgSuspendWaits:       "%s is not %s yet, as its spec does not render: %s",
+	msgSchemaWritten:      "wrote %s; for completion in an editor with the YAML language server, start each document of %s with this line, and those of an included file with the path from its folder:\n%s",
+	msgRunEnded:           "%s %s (%s)",
+	msgPhaseIn:            "%s in %s",
+	msgCreated:            "%d created",
+	msgUpdated:            "%d updated",
+	msgDeleted:            "%d deleted",
+	msgFailed:             "%d failed",
+	msgAwaiting:           "%d awaiting approval",
+	msgRunCancelled:       "%s cancelled",
+	msgCancelRequested:    "cancel of %s requested",
+	msgNeedsConfirm:       "the workspace installs Packages that need a confirmation; run up1x apply in a terminal, or up1x trust",
+	msgAgentNoConfirm:     "an agent cannot confirm Packages; ask the owner to run up1x trust in their own terminal",
+	msgConfirmQuestion:    "Install these Packages? [y/N] ",
+	msgNeedsConfirmLock:   "the new versions need a confirmation; run up1x lock update in a terminal",
+	msgConfirmUpdate:      "Update up1x.lock and install this? [y/N] ",
+	msgLockUpdated:        "up1x.lock is updated",
+	msgApproveQuestion:    "Approve %s? [y/N] ",
+	msgPackageValid:       "Package %s %s is valid; with this release its content has the digest %s",
+	msgPackageNoRelease:   "it has no plugin, so the tag of its version is all a release needs",
+	msgPackageWritten:     "wrote %s",
+	msgTrusted:            "the workspace %s is trusted",
+	msgNotTrusted:         "the workspace %s is not trusted on this machine; review it and run up1x trust",
+	msgStatusObjects:      "Objects:",
+	msgStatusRuns:         "Runs that have not ended:",
+	msgStatusInputs:       "Awaiting an answer:",
+	msgStatusNothing:      "nothing to show: no object of a Package, Run or Input that you may list",
+	msgNoChanges:          "no changes",
+	msgPrunePostponed:     "prune postponed: %d objects",
+	msgSecretPrompt:       "Value of %s key %s: ",
+	msgSecretSet:          "%s key %s set",
+	msgBackupWritten:      "wrote the backup %s",
+	msgBackupWithoutKey:   "the backup holds no key: the values of Secrets and sensitive blobs in it cannot be opened; back up with --with-key to keep them",
+	msgPassphrasePrompt:   "Passphrase of the key: ",
+	msgPassphraseAgain:    "The passphrase again: ",
 	msgRestoreNeedsConfirm: "restoring moves the store here, with its fencing scope, so the store backed up must no longer be used; " +
 		"run up1x store restore in a terminal to confirm, or restore with --fork for a store of its own",
 	msgRestoreQuestion:    "The store backed up will no longer be used, and this workspace takes over what it manages. Restore? [y/N] ",

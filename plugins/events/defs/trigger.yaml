@@ -28,6 +28,10 @@ spec:
             system:
               type: boolean
               description: "true: the Trigger reads the events of the kernel, such as dev.up1x.run.phase."
+            suspend:
+              type: boolean
+              default: false
+              description: "true: the Trigger runs nothing. The events that come meanwhile are passed over, not kept for later."
             when:
               type: string
               description: "A CEL expression over event that gives a bool: only the events it is true for make Runs. Every event by default."

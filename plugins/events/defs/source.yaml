@@ -24,6 +24,10 @@ spec:
             type:
               enum: [cron, file, poll, webhook, logtail, mqtt, chat, email]
               description: "cron: on a schedule. file: when a file changes. poll: when what a URL answers changes. webhook: when a request comes in, at up1x serve alone. logtail, mqtt, chat and email are not supported yet."
+            suspend:
+              type: boolean
+              default: false
+              description: "true: the source emits nothing. Once it is false again, a schedule handles the times that passed as missed says, and file and poll compare with what they saw last."
             schedule:
               type: string
               description: "cron: when, in the five fields minute hour day-of-month month day-of-week, or six with seconds first, such as 0 2 * * *."
@@ -32,7 +36,7 @@ spec:
               description: "cron: the IANA time zone of schedule, such as Europe/Amsterdam. The time zone of the machine by default."
             missed:
               enum: [skip, runOnce, runAll]
-              description: "cron: what happens to times that passed while the kernel did not run. skip (the default): none. runOnce: the last of them, once. runAll: each of them, the last 100 at most."
+              description: "cron: what happens to times that passed while the kernel did not run, or the Source was suspended. skip (the default): none. runOnce: the last of them, once. runAll: each of them, the last 100 at most."
             concurrency:
               enum: [forbid, allow, replace]
               description: "cron: what a Trigger does when the Run of the previous time still runs. forbid (the default): no new Run. allow: a new Run beside it. replace is not supported yet."
