@@ -2,17 +2,17 @@ name: check
 
 on:
   # A branch is checked before it is merged, with or without a pull request.
+  # main only moves to a commit that was checked as next, so not again there.
   push:
-    branches: ["**"]
+    branches: ["**", "!main"]
   pull_request:
 
 permissions:
   contents: read
 
-# A new push to a branch makes the run of the one before pointless. Every
-# commit pushed to main keeps its result.
+# A new push to a branch makes the run of the one before pointless.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 env:
@@ -77,7 +77,7 @@ jobs:
     # its store in ways that differ between Linux and macOS. The job lint
     # checks the code of both systems, so macOS, whose runners are scarce,
     # only does what needs it, and not for every branch.
-    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/next' || github.event_name == 'pull_request'
+    if: github.ref == 'refs/heads/next' || github.event_name == 'pull_request'
     runs-on: macos-latest
     env:
       # The runners of macOS have a session of the user, so the tests of
