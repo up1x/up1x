@@ -10,15 +10,60 @@ import (
 	"time"
 )
 
-// TestTheDataOfARealContainerOutlivesAFailedRunAgain needs a Docker daemon,
-// and skips without one unless UP1X_TEST_DOCKER is 1.
-func TestTheDataOfARealContainerOutlivesAFailedRunAgain(t *testing.T) {
+// needDocker skips the test without a Docker daemon, unless UP1X_TEST_DOCKER is 1.
+func needDocker(t *testing.T) {
+	t.Helper()
 	if err := exec.CommandContext(t.Context(), "docker", "version").Run(); err != nil {
 		if os.Getenv("UP1X_TEST_DOCKER") == "1" {
 			t.Fatalf("docker version: %v", err)
 		}
 		t.Skipf("no Docker: %v", err)
 	}
+}
+
+func TestABuildOfTheSameFolderKeepsItsRealContainer(t *testing.T) {
+	needDocker(t)
+	sfx := fmt.Sprint(time.Now().UnixNano() % 1_000_000_000)
+	service, image := "web-"+sfx, "up1x-test-web:"+sfx
+	web := containerName(service, scope)
+	t.Cleanup(func() {
+		for _, args := range [][]string{{"container", "rm", "--force", web}, {"image", "rm", image}} {
+			_ = exec.Command("docker", args...).Run() //nolint:noctx // what the test made, removed once its context ended
+		}
+	})
+	p := &plugin{docker: runDocker}
+	// Each converge gets a copy of the folder of its own.
+	apply := func(content string) string {
+		t.Helper()
+		dir := t.TempDir()
+		for name, data := range map[string]string{"Dockerfile": "FROM busybox:1.36\nCOPY page /page\nRUN date >/built\n", "page": content} {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		r := request("Service", service, map[string]any{"backend": "docker", "image": image, "command": []any{"sleep", "300"}, "build": map[string]any{"context": map[string]any{"path": "web"}}})
+		r.Dirs = map[string]string{"web": dir}
+		res, err := p.ensureService(t.Context(), r, objects(), false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fmt.Sprint(res.Outputs["container"])
+	}
+	first := apply("one")
+	for range 2 {
+		if got := apply("one"); got != first {
+			t.Fatalf("converge of the same folder runs the container %s, want %s still", got, first)
+		}
+	}
+	if got := apply("two"); got == first {
+		t.Error("converge of a changed folder keeps the old container")
+	}
+}
+
+// TestTheDataOfARealContainerOutlivesAFailedRunAgain needs a Docker daemon,
+// and skips without one unless UP1X_TEST_DOCKER is 1.
+func TestTheDataOfARealContainerOutlivesAFailedRunAgain(t *testing.T) {
+	needDocker(t)
 	sfx := fmt.Sprint(time.Now().UnixNano() % 1_000_000_000)
 	service, taken, net, image := "db-"+sfx, "taken-"+sfx, "net-"+sfx, "up1x-test-db:"+sfx
 	db := containerName(service, scope)

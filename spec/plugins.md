@@ -1051,8 +1051,10 @@ With `docker`:
 - `apply` runs the container, with the label `dev.up1x.config`, a digest
   of what it is run with and of the id of its image. A container with
   the same digest is started when it stopped and kept otherwise; one with
-  another digest is removed and run again, so an image built again or a
-  tag moved on this daemon runs it again. An image that is not on the
+  another digest is removed and run again, so a build that gives another
+  image or a tag moved on this daemon runs it again. A build of a folder that
+  did not change gives the same image, while Docker has its steps in its cache:
+  it is made without attestations, which tell when it was built. An image that is not on the
   daemon is pulled; one that is, is never pulled again. It writes the
   condition `Ready` `True` `Running`.
 - A container run again keeps the anonymous volumes of the one before,

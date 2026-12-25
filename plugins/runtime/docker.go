@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"slices"
 	"strings"
@@ -35,6 +36,9 @@ type dockerFunc func(ctx context.Context, args ...string) ([]byte, error)
 // runDocker runs the docker program found on the PATH.
 func runDocker(ctx context.Context, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, "docker", args...) //nolint:gosec // the arguments come from the plugin, each a flag=value or past --
+	// An attestation tells when the image was built, so with one each build of the
+	// same folder has an id of its own, and would make its container again.
+	cmd.Env = append(os.Environ(), "BUILDX_NO_DEFAULT_ATTESTATIONS=1")
 	var out, errOut bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errOut
 	if err := cmd.Run(); err != nil {
