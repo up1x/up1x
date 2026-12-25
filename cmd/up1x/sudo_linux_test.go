@@ -12,7 +12,7 @@ import (
 )
 
 // The tests here run the real sudo behind the real kernel, with the user
-// and the sudoers that test/sudo.sh makes.
+// and the sudoers that hack/test/sudo.sh makes.
 
 func sudoWorld(t *testing.T) *world {
 	t.Helper()

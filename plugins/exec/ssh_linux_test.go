@@ -13,7 +13,7 @@ import (
 )
 
 // The tests here use the real ssh and sshd, with the users, keys and rules
-// that test/ssh.sh makes: they log in from tester to accounts of this same
+// that hack/test/ssh.sh makes: they log in from tester to accounts of this same
 // machine.
 
 // sshPlugin starts the plugin as the kernel does, for tester. The PATH of
@@ -92,7 +92,7 @@ func TestSSHLinuxHostWithoutSetprivRunsNothing(t *testing.T) {
 	k := sshPlugin(t, "")
 	for dir := range strings.FieldsSeq(toolDirs) {
 		if _, err := os.Stat(filepath.Join(dir, "setpriv")); err == nil {
-			t.Skip("needs setpriv out of " + dir + ", as test/ssh.sh does at its end")
+			t.Skip("needs setpriv out of " + dir + ", as hack/test/ssh.sh does at its end")
 		}
 	}
 	ran := filepath.Join(shared(t), "ran")
@@ -198,7 +198,7 @@ func TestSSHLoginShellThatIsNotPOSIXRunsNothing(t *testing.T) {
 	}
 }
 
-// becomeNotes are the files where the sudo and doas that test/ssh.sh
+// becomeNotes are the files where the sudo and doas that hack/test/ssh.sh
 // plants note who ran them: in the PATH of srvrc; in /usr/local/bin, which
 // srvrc may change; through a link in /usr/local/sbin into a folder that
 // srvrc may write; and in /run/wrappers/bin, which srvrc owns with mode

@@ -22,7 +22,7 @@ import (
 
 // The tests here run the commands for remote Hosts on this machine, with
 // a stand-in for ssh that runs its command with /bin/sh, as sshd runs it
-// with a POSIX login shell. test/ssh.sh runs them with the real ssh.
+// with a POSIX login shell. hack/test/ssh.sh runs them with the real ssh.
 
 // fakeSSH starts the plugin with a stand-in for ssh, which it runs in place
 // of the ssh of the system, and one for sudo. The

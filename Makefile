@@ -60,27 +60,27 @@ test-modules:
 TEST := make test
 export TEST
 test-linux:
-	docker run --rm --init --cpus=4 --env TEST --volume "$(CURDIR)":/src:ro --volume up1x-linux-go-cache:/cache --workdir /src golang:1.27-bookworm sh test/linux.sh
+	docker run --rm --init --cpus=4 --env TEST --volume "$(CURDIR)":/src:ro --volume up1x-linux-go-cache:/cache --workdir /src golang:1.27-bookworm sh hack/test/linux.sh
 
 # test-sudo runs the tests that need the real sudo, in a container that may
 # hide the processes of root.
 test-sudo:
-	docker run --rm --init --cap-add SYS_ADMIN --security-opt apparmor=unconfined --volume "$(CURDIR)":/src:ro --workdir /src golang:1.27-bookworm sh test/sudo.sh
+	docker run --rm --init --cap-add SYS_ADMIN --security-opt apparmor=unconfined --volume "$(CURDIR)":/src:ro --workdir /src golang:1.27-bookworm sh hack/test/sudo.sh
 
 # test-root runs the tests that need up1x to run as root, in a container.
 test-root:
-	docker run --rm --init --volume "$(CURDIR)":/src:ro --workdir /src golang:1.27-bookworm sh test/root.sh
+	docker run --rm --init --volume "$(CURDIR)":/src:ro --workdir /src golang:1.27-bookworm sh hack/test/root.sh
 
 # test-ssh runs the tests that need the real ssh and sshd, in a container.
 test-ssh:
-	docker run --rm --init --volume "$(CURDIR)":/src:ro --workdir /src golang:1.27-bookworm sh test/ssh.sh
+	docker run --rm --init --volume "$(CURDIR)":/src:ro --workdir /src golang:1.27-bookworm sh hack/test/ssh.sh
 
 # test-systemd runs the tests that need a real systemd, in a container whose
 # init it is.
 test-systemd:
 	@id=$$(docker run --detach --rm --privileged --cgroupns=host --volume "$(CURDIR)":/src:ro --workdir /src golang:1.27-bookworm \
 		sh -c '(apt-get update && apt-get install -y --no-install-recommends systemd systemd-sysv dbus-user-session libpam-systemd sudo) >/dev/null && exec /lib/systemd/systemd') && \
-	trap "docker kill $$id >/dev/null" EXIT && docker exec $$id sh test/systemd.sh
+	trap "docker kill $$id >/dev/null" EXIT && docker exec $$id sh hack/test/systemd.sh
 
 vulncheck:
 	@$(call read,$(GOVULNCHECK) ./...)

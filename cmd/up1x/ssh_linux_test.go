@@ -8,7 +8,7 @@ import (
 )
 
 // The tests here reach Hosts with the real ssh and sshd, with the users,
-// keys and rules that test/ssh.sh makes: accounts of this same machine.
+// keys and rules that hack/test/ssh.sh makes: accounts of this same machine.
 
 func sshWorld(t *testing.T) *world {
 	t.Helper()

@@ -12,7 +12,7 @@ import (
 )
 
 // The tests here run the real sudo, with the user and the sudoers that
-// test/sudo.sh makes.
+// hack/test/sudo.sh makes.
 
 // sudoPlugin starts the plugin as the kernel does, with extra in its
 // environment as env.allow would name it, and gives its root actions
@@ -162,7 +162,7 @@ func TestSudoRunsTheFirstProgramOfThePATHThatTheUserCannotChange(t *testing.T) {
 
 func TestSudoGetsNoPasswordWhenTheUserCanChangeEachProgramOfThePATH(t *testing.T) {
 	planted := plantedProgram(t, "up1x-only-mine")
-	// test/sudo.sh puts it there, as root, with #!/usr/bin/env sh.
+	// hack/test/sudo.sh puts it there, as root, with #!/usr/bin/env sh.
 	const envScript = "/usr/local/bin/up1x-env-script"
 	k := sudoPlugin(t, rightPassword(), "PATH="+filepath.Dir(planted)+":/usr/local/bin:/usr/bin:/bin")
 	for program, want := range map[string]string{
@@ -286,7 +286,7 @@ func TestSudoShowsNoSecretInProcessArguments(t *testing.T) {
 
 func TestHiddenProcessesKeepThePasswordFromEveryProgram(t *testing.T) {
 	if os.Getenv("UP1X_TEST_HIDEPID") == "" {
-		t.Skip("needs /proc with hidepid=2, as test/sudo.sh mounts it")
+		t.Skip("needs /proc with hidepid=2, as hack/test/sudo.sh mounts it")
 	}
 	k := sudoPlugin(t, rightPassword())
 	run := func(argv ...string) outcome {
