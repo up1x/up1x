@@ -28,10 +28,13 @@ func commandRun(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
 		if p.argv, err = stringList(spec["interpreter"], "spec.interpreter"); err != nil {
 			return nil, err
 		}
+		if len(p.argv) == 0 {
+			p.argv = []string{"sh"}
+		}
 		p.stdin = script
 	}
 	if len(p.argv) == 0 {
-		return nil, invalid("NoProgram", "the command has no argv and no interpreter")
+		return nil, invalid("NoProgram", "the command has no argv and no script")
 	}
 	workdir, _ := spec["workdir"].(string)
 	if h != nil && workdir != "" {
@@ -48,6 +51,9 @@ func commandRun(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
 			p.env[k] = s
 		}
 	}
+	if err := addSecrets(ctx, r, p.env); err != nil {
+		return nil, err
+	}
 	for name, v := range r.Inputs {
 		s, err := inputText(v)
 		if err != nil {
@@ -56,6 +62,50 @@ func commandRun(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
 		p.env[InputEnv(name)] = s
 	}
 	return runOn(ctx, r, h, p)
+}
+
+// addSecrets adds to env the variables of spec.secrets, with the values that the
+// Secrets hold now.
+func addSecrets(ctx context.Context, r *sdk.Request, env map[string]string) error {
+	if ps := commandProblems(r.Object); len(ps) > 0 {
+		// The kernel asks no plugin about the objects of a Package that the same apply
+		// installs.
+		return invalid("InvalidSpec", ps[0].Message)
+	}
+	secrets, _ := r.Object.Spec["secrets"].(map[string]any)
+	for _, name := range slices.Sorted(maps.Keys(secrets)) {
+		ref, ok := sdk.SecretRefOf(secrets[name])
+		if !ok {
+			return invalid("InvalidSpec", "secrets."+name+" is not {secret, key}")
+		}
+		v, err := r.ResolveSecret(ctx, ref)
+		if err != nil {
+			return err
+		}
+		env[name] = v
+	}
+	return nil
+}
+
+// commandProblems says what of the spec of the Command o cannot work.
+func commandProblems(o sdk.Object) []sdk.Problem {
+	env, _ := o.Spec["env"].(map[string]any)
+	secrets, _ := o.Spec["secrets"].(map[string]any)
+	var out []sdk.Problem
+	for _, name := range slices.Sorted(maps.Keys(secrets)) {
+		if _, both := env[name]; both {
+			out = append(out, sdk.Problem{Field: "/spec/secrets/" + name, Message: name + " is in env too; write it in one of them"})
+		}
+		if strings.HasPrefix(name, InputEnv("")) {
+			// An input, also one that the schema of inputs does not name, would take its place.
+			out = append(out, sdk.Problem{Field: "/spec/secrets/" + name, Message: name + " is the name of the variable of an input; give the secret another name"})
+		}
+	}
+	return out
+}
+
+func commandValidate(_ context.Context, o sdk.Object, _ []sdk.ValidateRef) ([]sdk.Problem, error) {
+	return commandProblems(o), nil
 }
 
 // commandHost returns the remote machine that the host of the Command of

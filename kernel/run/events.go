@@ -21,8 +21,9 @@ import (
 
 // The permissions of the event methods.
 const (
-	permissionEventsEmit  = "events:emit"
-	permissionEventsWatch = "events:watch"
+	permissionEventsEmit    = "events:emit"
+	permissionEventsWatch   = "events:watch"
+	permissionSecretResolve = "secret:resolve"
 )
 
 // ReasonInvalidEvent is the reason with which event/emit refuses an event

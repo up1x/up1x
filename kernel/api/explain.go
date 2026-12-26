@@ -124,13 +124,21 @@ func fieldSchema(k *catalog.Kind, path string) (map[string]any, error) {
 	if doc == nil {
 		return nil, unknown(1)
 	}
+	// A Package describes only status.outputs of its kinds, as its schema of the status.
+	outputs := k.Spec != nil && parts[0] == SubStatus
+	switch {
+	case outputs && len(parts) == 1:
+		return map[string]any{"type": "object", "properties": map[string]any{"outputs": doc}}, nil
+	case outputs && parts[1] != "outputs":
+		return nil, unknown(2)
+	}
 	compiled, err := schema.Compile(doc)
 	if err != nil {
 		return nil, err
 	}
 	nodes := []schema.Node{compiled.Root()}
 	for i, name := range parts {
-		if i == 0 && !whole {
+		if i == 0 && !whole || i == 1 && outputs {
 			continue
 		}
 		if nodes = schema.Members(nodes, name); len(nodes) == 0 {

@@ -74,6 +74,10 @@ func (iv *Invoker) resolveSecret(ctx context.Context, inst *plugin.Instance, p p
 		}
 		return iv.resolvePrivilege(ctx, b)
 	}
+	// The password of its own Run, which the user let run as root, needs none.
+	if err := mayCall(inst, permissionSecretResolve, plugin.MethodSecretResolve); err != nil {
+		return nil, err
+	}
 	if p.Key == "" || object.CheckName(p.Secret) != nil || utf8.RuneCountInString(p.Key) > kinds.MaxSecretKey {
 		return nil, iv.refuseSecretRef(ctx, b)
 	}

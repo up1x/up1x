@@ -16,7 +16,7 @@
         "from": { "type": "array", "items": { "type": "string", "pattern": "^(user|group):.+$" } },
         "quorum": { "type": "integer", "minimum": 1 },
         "selfApprove": { "type": "boolean" },
-        "plan": { "type": "object", "description": "What an approval is about: the plan of a dry-run, as plan.schema.json describes it, or the summary of intent the kernel writes for an action that has no dry-run." },
+        "plan": { "type": "object", "description": "What an approval is about: the plan of a dry-run, as plan.schema.json describes it, or the summary of intent the kernel writes for an action that has no dry-run. In both, why lists why it is asked for." },
         "digest": { "type": "string", "description": "Binds the Input to the digest of its Run and to its plan." },
         "expiresAt": { "type": "string" }
       },

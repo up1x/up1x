@@ -227,6 +227,9 @@ func TestOneYesTakesDownAServiceItsNetworkAndItsVolume(t *testing.T) {
 	w.must("trust")
 	w.must("apply")
 	host = w.host(web)
+	if r := w.up1x(nil, "logs", "service/"+web); r.code != 2 || !strings.Contains(r.stderr, "run: docker logs "+host+"\n") {
+		t.Errorf("logs of the Service = %d %q, want what shows them", r.code, r.stderr)
+	}
 	r := w.atTerminal("y\n", "delete", "--all")
 	if r.code != 0 || strings.Count(r.stdout, "[y/N]") != 1 || !strings.Contains(r.stdout, "3 objects will be deleted, 1 of them for good.") || !strings.Contains(r.stdout, "Remove the volume and the data it holds.") {
 		t.Errorf("delete --all = %d %q %q, want it done after one question", r.code, r.stdout, r.stderr)

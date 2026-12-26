@@ -52,7 +52,11 @@ services:
 - `suspend: true` stops the program of a Service until it is taken away
   again, and keeps its container or service, volumes and networks. It
   stays stopped when the kernel, Docker or the machine starts again.
-- `env` is written where others can read it: never put a secret there.
+- `env` is written where others can read it. With `docker` and `process`, what is secret
+  goes in `secrets: { DB_PASSWORD: { secret: db, key: value } }`, whose values
+  `up1x secret set db` writes. `docker inspect` shows them, and nothing hides them in what
+  the program writes. After another value, `up1x run service/<name>` runs the program
+  again.
 - A Service that an agent wrote waits for your approval before its program runs outside a
   container, or in one that can write to a folder of the workspace
   ([`runs.md`](../../spec/runs.md#programs-from-an-agent)).

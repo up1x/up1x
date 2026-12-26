@@ -172,16 +172,16 @@ func TestRemoteArgumentsArriveAsTheyAre(t *testing.T) {
 
 func TestRemoteValuesPassOnStandardInputOnly(t *testing.T) {
 	k, dir := fakeSSH(t)
-	k.hosts = map[string]map[string]any{"server": server}
+	k.hosts, k.secrets = map[string]map[string]any{"server": server}, map[string]string{"gh/value": "hunter2"}
 	value := "line 1\nit's \"$HOME\" a=b \\ ` %s %%"
 	o := k.invoke("Command", "c", "run", map[string]any{
-		"host": "host/server", "script": "printf '%s|%s|' \"$UP1X_INPUT_VERSI\" \"$EXTRA\"; cat",
-		"interpreter": []string{"sh", "-s"}, "env": map[string]any{"EXTRA": "x=y"},
+		"host": "host/server", "script": "printf '%s|%s|%s|' \"$UP1X_INPUT_VERSI\" \"$EXTRA\" \"$TOKEN\"; cat",
+		"interpreter": []string{"sh", "-s"}, "env": map[string]any{"EXTRA": "x=y"}, "secrets": secretToken,
 	}, map[string]any{"versi": value}, t.TempDir())
-	if want := value + "|x=y|"; o.err != nil || o.logs["stdout"] != want {
+	if want := value + "|x=y|hunter2|"; o.err != nil || o.logs["stdout"] != want {
 		t.Fatalf("run = %v, stdout %q, want %q", o.err, o.logs["stdout"], want)
 	}
-	if args := strings.Join(argsOf(t, dir), "\n"); strings.Contains(args, "line 1") || strings.Contains(args, "x=y") {
+	if args := strings.Join(argsOf(t, dir), "\n"); strings.Contains(args, "line 1") || strings.Contains(args, "x=y") || strings.Contains(args, "hunter2") {
 		t.Errorf("the arguments of ssh hold a value: %q", args)
 	}
 	// A Command on a remote Host runs in the home there, not in a folder of

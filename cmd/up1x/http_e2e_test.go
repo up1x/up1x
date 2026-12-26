@@ -58,7 +58,11 @@ func TestHTTPAPIGetGivesTheDecodedBody(t *testing.T) {
 	s, _ := itemServer(t)
 	// An @ in the path of baseURL is no user.
 	w := httpWorld(t, "httpapis:\n  uji: { baseURL: \""+s.URL+"/@shop\" }\n")
-	name := runName(t, w.must("run", "httpapi/uji", "get", "--with", "path=/items/1").stderr)
+	r := w.must("run", "httpapi/uji", "get", "--with", "path=/items/1")
+	if !strings.HasPrefix(r.stdout, "body:\n") || !strings.Contains(r.stdout, "    name: pen\n") || !strings.Contains(r.stderr, "HttpApi/uji get Succeeded") {
+		t.Errorf("run = %q %q, want the answer alone on standard output", r.stdout, r.stderr)
+	}
+	name := runName(t, r.stderr)
 	st := w.runStatus(name)
 	out, _ := st["outputs"].(map[string]any)
 	body, _ := out["body"].(map[string]any)

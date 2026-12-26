@@ -397,7 +397,22 @@ lists each node of its tree, with the spec of each that an approval is asked of 
 a call of an action, the `inputs` that the call gives it; a value in them that is known
 only once the Run is under way is `{"up1x.dev/unknown": [<attribute>]}`, and a literal
 that the action marks `x-up1x-sensitive` is `***`.
-The Input holds it in `spec.plan`, and `spec.digest` binds the Input to
+In both, `why` says why the approval is asked for, as the kernel sees it: a list of
+`{id, target, agents, policy, message, contributions}`. `target` names, as `<Kind>/<name>`,
+the node of the tree of a Composition that it is about, when that is not the target of the
+Run. A client leaves out an `id` that it does not know.
+
+| `id` | Meaning |
+| --- | --- |
+| `approval.irreversible` | The action cannot be undone |
+| `approval.root` | It runs as root |
+| `approval.program` | It runs a program that comes from `agents` |
+| `approval.agent` | `agents`, the one that asks for the Run, needs a person for it |
+| `approval.policy` | The `require` of `policy`, which says `message` |
+| `approval.writer` | `agents` were the last to write the spec of the target, or of an Overlay that patches it |
+| `approval.allow` | `policy` is an `allow` that would take some of this away, but does not count, as writes through the API shaped the target in the ways of `contributions` ([`rendered.md`](rendered.md)) |
+
+The Input holds the plan in `spec.plan`, and `spec.digest` binds the Input to
 the digest of its Run and to that plan. When the specs and the inputs in it take more
 than 256 KiB together, `spec.plan` holds the start of each long text, as much as fits, and
 how many bytes are left out, or of one of too many values only how large it is. A spec that
@@ -842,7 +857,7 @@ written, or per child for its converge and delete (see
   checked once more as the retry was, with its own inputs, which an
   orchestrator may have given it otherwise than the earlier Run: it fails
   then, with the reason of that refusal.
-- A dry run of a Composition fails with `NotSupported`.
+- A dry run of a Composition is refused with `-32016`, reason `NotSupported`, and makes no Run.
 
 ## Runs that resolve a Secret
 

@@ -60,21 +60,26 @@ func (w *Workspace) Check(ctx context.Context, req CheckRequest) ([]check.Findin
 	defer func() { _ = l.root.Close() }()
 
 	c := &checking{w: w, l: l, req: req}
+	in := &check.Workspace{
+		Catalog: l.cat, Policies: l.set, Owner: req.Owner.Name, Serve: w.Serve, Expr: expr.Options{Now: w.Now},
+		AlwaysOn: w.Serve || w.AlwaysOn != nil && w.AlwaysOn(), Nested: workspace.Nested(l.root), Words: l.plainBooleans(), Rules: w.Rules,
+	}
+	var found []check.Finding
 	err = w.Store.Tx(ctx, func(tx *store.Tx) error {
 		if err := c.collect(ctx, tx); err != nil {
 			return err
 		}
+		in.Objects, in.OnlyInStore, in.Lost, in.Unjudged, in.Missing = c.objects, c.onlyInStore, c.lost, c.unjudged, c.gone
+		in.From, in.To = c.res.Layer.From, c.res.Layer.To
+		if c.refusal == nil {
+			in.Asks = c.asks(ctx, tx)
+		}
+		found = c.refused(check.Run(in))
 		return errDryRun
 	})
 	if !errors.Is(err, errDryRun) {
 		return nil, err
 	}
-	in := &check.Workspace{
-		Catalog: l.cat, Policies: l.set, Owner: req.Owner.Name, Serve: w.Serve, Expr: expr.Options{Now: w.Now},
-		Objects: c.objects, OnlyInStore: c.onlyInStore, Nested: workspace.Nested(l.root), Words: l.plainBooleans(),
-		From: c.res.Layer.From, To: c.res.Layer.To, Lost: c.lost, Unjudged: c.unjudged, Missing: c.gone, Rules: w.Rules,
-	}
-	found := c.refused(check.Run(in))
 	if l.curDigest != "" {
 		if err := l.cur.CheckOfficialSources(w.Dir, l.cfg); err != nil {
 			found = append(found, check.Finding{Level: check.LevelError, Code: ReasonInvalidSpec, Message: err.Error()})
@@ -97,6 +102,9 @@ type checking struct {
 	// it is refused for nothing else.
 	waits []string
 	places
+
+	// env judges Runs as the apply leaves the workspace, once stored set it.
+	env run.Env
 
 	objects     []check.Object
 	onlyInStore []object.Object
@@ -171,6 +179,8 @@ func (c *checking) stored(ctx context.Context, tx *store.Tx) error {
 	}
 	r = r.AsApplied()
 	env := run.Env{Policies: c.l.set, Render: r.Render, Owner: c.req.Owner.Name, Catalog: c.l.cat}
+	env.TrustAgents = !c.w.Serve && c.l.spec.ProfileOrDefault() != kinds.ProfileServe && c.w.TrustsAgents()
+	c.env = env
 	var reqs []policy.Request
 	for _, s := range principal.Surfaces {
 		for _, who := range []principal.Principal{c.req.Owner, c.req.Owner.AsAgent()} {
@@ -211,6 +221,17 @@ func (c *checking) stored(ctx context.Context, tx *store.Tx) error {
 		c.drops()
 	}
 	return nil
+}
+
+// asks is check.Workspace.Asks, for what the apply leaves in tx.
+func (c *checking) asks(ctx context.Context, tx *store.Tx) func(run.Unattended) ([]policy.Cause, bool) {
+	return func(u run.Unattended) ([]policy.Cause, bool) {
+		d, err := u.Evaluate(ctx, tx, c.env, c.req.Owner)
+		if err != nil {
+			return nil, false
+		}
+		return d.Causes, d.Denied
+	}
 }
 
 // drops gathers what the objects lose with the change of the layer.

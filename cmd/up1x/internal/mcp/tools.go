@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/up1x/up1x/cmd/up1x/internal/why"
 	"github.com/up1x/up1x/kernel/api"
 	"github.com/up1x/up1x/kernel/apply"
 	"github.com/up1x/up1x/kernel/jcs"
@@ -507,6 +508,8 @@ type runInfo struct {
 	Plan    map[string]any  `json:"plan,omitzero"`
 	Outputs map[string]any  `json:"outputs,omitzero"`
 	Error   *kinds.RunError `json:"error,omitzero"`
+	// Why says why the Run asks for an approval, for the person who gives it.
+	Why []string `json:"why,omitzero"`
 	// Next is what to do about a Run that has not ended, or whose answer is
 	// not whole.
 	Next string `json:"next,omitzero"`
@@ -522,7 +525,7 @@ func shorten(runs []runInfo) {
 			msg := []rune(r.Error.Message)
 			r.Error = &kinds.RunError{Code: r.Error.Code, Reason: r.Error.Reason, Message: string(msg[:min(len(msg), maxPackageText)]), Retryable: r.Error.Retryable}
 		}
-		r.Plan, r.Outputs = nil, nil
+		r.Plan, r.Outputs, r.Why = nil, nil, nil
 		if r.Next == "" {
 			r.Next = "The Run is made; its outputs are too long to show."
 		}
@@ -554,6 +557,23 @@ func (s *server) settle(ctx context.Context, runs []runInfo) []runInfo {
 	return runs
 }
 
+// why returns why the Run named run asks for an approval, as far as that can be read: it
+// only helps the agent tell the person.
+func (s *server) why(ctx context.Context, run string) []string {
+	var ins []object.Object
+	p := api.GetParams{APIVersion: kinds.APIVersion, Kind: kinds.Run, Name: run, Subresource: api.SubInput}
+	if err := s.Call(ctx, api.MethodGet, p, &ins); err != nil {
+		return nil
+	}
+	for _, in := range ins {
+		plan, _ := in.Spec["plan"].(map[string]any)
+		if in.Status["phase"] == string(kinds.InputPending) && plan != nil {
+			return why.Lines(plan)
+		}
+	}
+	return nil
+}
+
 // look fills in how the Run of r stands now, and reports whether there is no
 // more to wait for.
 func (s *server) look(ctx context.Context, r *runInfo) (bool, error) {
@@ -574,6 +594,9 @@ func (s *server) look(ctx context.Context, r *runInfo) (bool, error) {
 	case status.Phase.Final():
 		return true, nil
 	case status.Phase == kinds.PhaseAwaitingInput || status.Phase == kinds.PhaseUnknown:
+		if status.Phase == kinds.PhaseAwaitingInput {
+			r.Why = s.why(ctx, r.Run)
+		}
 		r.Next = "A person answers this in their own terminal: up1x approve " + r.Run + ". You cannot approve it. Read it again with up1x_get run/" + r.Run + "."
 		return true, nil
 	}

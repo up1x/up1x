@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/up1x/up1x/cmd/up1x/internal/rules"
@@ -36,6 +37,18 @@ func site(kind, plural, compose string) string {
 // newWorkspace is a trusted workspace whose entry file is entry, and a
 // function that checks it with more after that.
 func newWorkspace(t *testing.T) func(more string) []check.Finding {
+	t.Helper()
+	ws, find := openWorkspace(t)
+	// What only stops with the kernel, or waits for an approval, has tests of its own.
+	ws.AlwaysOn = func() bool { return true }
+	return func(more string) []check.Finding {
+		t.Helper()
+		return slices.DeleteFunc(find(more), func(f check.Finding) bool { return f.Code == rules.TriggerWaitsForApproval })
+	}
+}
+
+// openWorkspace is newWorkspace with what checks it, which finds all there is.
+func openWorkspace(t *testing.T) (*apply.Workspace, func(more string) []check.Finding) {
 	t.Helper()
 	dir, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
@@ -99,7 +112,7 @@ func newWorkspace(t *testing.T) func(more string) []check.Finding {
 	if _, err := ws.Trust(t.Context(), apply.TrustRequest{Principal: owner}); err != nil {
 		t.Fatalf("Trust: %v", err)
 	}
-	return func(more string) []check.Finding {
+	return ws, func(more string) []check.Finding {
 		t.Helper()
 		write(filepath.Join(dir, "up1x.yaml"), entry+more, 0o600)
 		found, err := ws.Check(t.Context(), apply.CheckRequest{Owner: owner})
@@ -116,6 +129,7 @@ func TestRulesOfTheOfficialKinds(t *testing.T) {
 	trigger := func(run string) string {
 		return "sources: { at: { type: cron, schedule: \"0 3 * * *\" } }\ntriggers:\n  t:\n    source: source/at\n    run:\n      - " + run + "\n"
 	}
+	const aSecret = "---\napiVersion: up1x.dev/v1alpha1\nkind: Secret\nmetadata: { name: db }\nspec: {}\n"
 	tests := []struct {
 		name string
 		// bad gives want alone, and good nothing.
@@ -125,6 +139,8 @@ func TestRulesOfTheOfficialKinds(t *testing.T) {
 		{"a Command that reads a key of ssh", command("argv: [cat, ~/.ssh/config]"), command("{ argv: [cat, ~/.ssh/config], logs: ephemeral }"), "warning SecretInLog up1x.yaml:11"},
 		{"a script that reads .env", command("{ interpreter: [sh], script: \"set -a; . ./.env; env\" }"), command("{ interpreter: [node], script: console.log(process.env.HOME) }"), "warning SecretInLog up1x.yaml:11"},
 		{"a script that reads .env.local", command("{ interpreter: [sh], script: \". ./.env.local\" }"), command("{ interpreter: [sh], script: \". ./env.local\" }"), "warning SecretInLog up1x.yaml:11"},
+		{"a password in env", command("{ argv: [run], env: { DB_PASSWORD: x } }"), command("{ argv: [run], env: { DB_HOST: x, MONKEYS: z, PASSWORD: \"${project.name}\" }, secrets: { DB_PASSWORD: { secret: db, key: value } } }") + aSecret, "warning SecretInSpec up1x.yaml:11"},
+		{"a key in the env of a Service", service("{ backend: docker, image: db, env: { api_key: x } }"), service("{ backend: docker, image: db, env: { API_KEY: \"\" }, secrets: { DB_PASSWORD: { secret: db, key: value } } }") + aSecret, "warning SecretInSpec up1x.yaml:11"},
 		{
 			"an event beside the word event",
 			trigger("{ target: host/local, action: exec, with: { args: [echo, \"${'event ' + event.type}\"] } }"),
@@ -192,5 +208,32 @@ func TestARoleThatLetsItsHoldersReadFromTheServerThroughASourceIsFound(t *testin
 		if got := check(rule); len(got) != 0 {
 			t.Errorf("check of %s finds %q, want nothing", rule, got)
 		}
+	}
+}
+
+func TestWhatStopsWithTheKernelIsWarnedOfOnlyWhereTheKernelStops(t *testing.T) {
+	t.Parallel()
+	ws, find := openWorkspace(t)
+	const more = "sources: { night: { type: cron, schedule: \"0 3 * * *\" }, idle: { type: cron, schedule: \"0 3 * * *\", suspend: true } }\n" +
+		"triggers: { save: { source: source/night, run: [{ target: host/local, action: probe }] }, runs: { system: true, run: [{ target: host/local, action: probe }] } }\n"
+	stops := func() (out []string) {
+		for _, f := range find(more) {
+			if f.Code == check.StopsWithKernel {
+				out = append(out, f.Object)
+			}
+		}
+		slices.Sort(out)
+		return out
+	}
+	if got := stops(); !slices.Equal(got, []string{"Source/night", "Trigger/runs"}) {
+		t.Errorf("a local kernel: %v, want the Source and the Trigger without one", got)
+	}
+	ws.AlwaysOn = func() bool { return true }
+	if got := stops(); got != nil {
+		t.Errorf("a kernel service: %v, want none", got)
+	}
+	ws.AlwaysOn, ws.Serve, ws.Owner = nil, true, "ana"
+	if got := stops(); got != nil {
+		t.Errorf("a server: %v, want none", got)
 	}
 }

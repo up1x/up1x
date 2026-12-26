@@ -68,7 +68,8 @@ string literal or a comment closes nothing, so `${"}"}` is the string `}`.
 structure; it only gives the value of the string it is in. A field whose
 schema has `x-up1x-template: false` holds no template for the kernel: its
 strings stay as written, for the plugin that owns the kind to evaluate
-([`package.md`](package.md)).
+([`package.md`](package.md)). The error for `${HOME}`, a name that no variable has here,
+also says to write `$${HOME}` for a variable of a shell.
 
 - A string that is one expression and nothing else, such as `${1}`, gives
   the value of the expression, of any type.

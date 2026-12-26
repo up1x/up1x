@@ -725,6 +725,20 @@ func TestADryRunOfAnOrchestratorShowsItsCallsWithTheirTraits(t *testing.T) {
 	}
 }
 
+func TestAPluginMakesNoDryRunOfAComposition(t *testing.T) {
+	t.Parallel()
+	files := flowFiles("")
+	files["pkgs/machines/defs/crew.yaml"] = crewDefinition("do")
+	e, _ := newFlowEnvOf(t, files)
+	e.start()
+	crew := e.objectOf("flows.example.com/Crew", "c", `{"own": {"do": "succeed"}, "flow": {}}`)
+	parent := e.submit(e.step("a", `{"do": "create", "create": {"target": {"apiVersion": "flows.example.com/v1", "kind": "Crew", "name": "c"}, "action": "go", "dryRun": true}}`), "do", runOptions{})
+	c := e.awaitPhase(parent, kinds.PhaseSucceeded)
+	if c.Status.Outputs["reason"] != run.ReasonNotSupported || len(e.children(parent)) != 0 || len(e.runsOn(crew)) != 0 {
+		t.Errorf("run/create = %v with %d children and %d Runs, want %s and none", c.Status.Outputs, len(e.children(parent)), len(e.runsOn(crew)), run.ReasonNotSupported)
+	}
+}
+
 // warnings returns the lines of the log of the Run named name that the kernel
 // wrote.
 func (e *execEnv) warnings(name string) []string {

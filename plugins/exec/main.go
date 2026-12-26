@@ -34,5 +34,6 @@ func newServer() *sdk.Server {
 	s.PrivilegedArgv(kindHost, "exec-root", hostArgv)
 	s.PrivilegedArgv(kindCommand, "run", commandArgv)
 	s.Validate(kindHost, hostValidate)
+	s.Validate(kindCommand, commandValidate)
 	return s
 }

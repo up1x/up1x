@@ -122,7 +122,7 @@ func TestApproveOfAnApplyAnswersItsApprovalsAndAsksWhatBecameOfTheOthers(t *test
 	spec, _ := w.lastRun()["spec"].(map[string]any)
 	by, _ := spec["causedBy"].(map[string]any)["apply"].(map[string]any)
 	id, _ := by["id"].(string)
-	r = w.up1x(opts{terminal: true, stdin: "assume-succeeded\n"}, "approve", "--apply", id)
+	r = w.up1x(opts{terminal: true, stdin: "assume-succeeded\ny\n"}, "approve", "--apply", id)
 	if r.code != 0 || !strings.Contains(r.stdout, "Machine/m1 apply Succeeded") || !strings.Contains(r.stdout, "Machine/m3 apply Succeeded") {
 		t.Errorf("approve --apply = %d %q %q, want both to succeed", r.code, r.stdout, r.stderr)
 	}

@@ -173,6 +173,10 @@ func (p *plugin) ensureService(ctx context.Context, r *sdk.Request, get getFunc,
 		// Nothing to take over: the converge runs it.
 		return &sdk.Result{}, nil
 	}
+	secrets, err := p.secretEnv(ctx, r)
+	if err != nil {
+		return nil, err
+	}
 	image, err := p.build(ctx, r, scope)
 	if err != nil {
 		return nil, err
@@ -186,8 +190,9 @@ func (p *plugin) ensureService(ctx context.Context, r *sdk.Request, get getFunc,
 		return nil, err
 	}
 	// The image id counts, so that an image built again, or a tag that
-	// moved, runs the container again.
-	sum := sha256.Sum256([]byte(scope + "\x00" + id + "\x00" + strings.Join(args, "\x00")))
+	// moved, runs the container again. So do the values of the secrets, of which args
+	// have the names alone.
+	sum := sha256.Sum256([]byte(scope + "\x00" + id + "\x00" + strings.Join(slices.Concat(args, secrets), "\x00")))
 	config := hex.EncodeToString(sum[:])
 	restart := func() int {
 		return slices.IndexFunc(args, func(a string) bool { return strings.HasPrefix(a, "--restart=") })
@@ -230,7 +235,7 @@ func (p *plugin) ensureService(ctx context.Context, r *sdk.Request, get getFunc,
 		args = append(keptVolumes(c, args), args...)
 		c = nil
 	}
-	return p.newContainer(ctx, name, c, mine, !isSuspended(&r.Object), append([]string{
+	return p.newContainer(withDockerEnv(ctx, secrets), name, c, mine, !isSuspended(&r.Object), append([]string{
 		"--label=" + scopeLabel + "=" + scope, "--label=" + objectLabel + "=" + objectID(&r.Object), "--label=" + configLabel + "=" + config,
 	}, args...))
 }
@@ -496,6 +501,9 @@ func runArgs(ctx context.Context, r *sdk.Request, get getFunc, image string) ([]
 	}
 	for _, k := range sortedKeys(mapOf(spec["env"])) {
 		args = append(args, "--env="+k+"="+fmt.Sprint(mapOf(spec["env"])[k]))
+	}
+	for _, k := range sortedKeys(mapOf(spec["secrets"])) {
+		args = append(args, "--env="+k)
 	}
 	for _, p := range stringsOf(spec["ports"]) {
 		args = append(args, "--publish="+p)

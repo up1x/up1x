@@ -99,6 +99,8 @@ type Workspace struct {
 	Validate ValidateFunc
 	// Rules check the objects of the kinds of Packages in Check.
 	Rules []check.Rule
+	// AlwaysOn, when set, reports that a kernel service keeps the kernel running.
+	AlwaysOn func() bool
 	// Tools checks the tools of the Packages for the install table; nil
 	// checks none.
 	Tools *tools.Checker

@@ -24,9 +24,23 @@ triggers:
     when: event.data.op != 'deleted'
     throttle: { per: event.data.path, window: 10m }
     run: [{ target: command/notify, action: run, with: { text: "${event.data.path} changed" } }]
+policies:
+  - { name: unattended, kind: Command, action: run, via: event, if: "object.metadata.name in ['backup', 'notify']", allow: true }
 ```
 
-- Sources run only while the kernel runs. Times of a `cron` schedule that
+Two things decide whether this backs up anything at night:
+
+- **The kernel has to run.** It stops 10 minutes after the last command, unless
+  `up1x kernel install-service` keeps it running, or the workspace is on `up1x serve`.
+- **Nobody is there to approve.** What a Trigger runs waits for an approval when it cannot
+  be undone or runs as root, and up1x takes a `Command` for such unless a Policy allows it,
+  as `unattended` does above for the two that the Triggers run. Without its `if` it would
+  let any event run any Command. `via: event` is what a Trigger itself runs; for the steps of
+  a Workflow that it runs, it is `via: orchestrator`.
+
+`up1x apply` and `up1x check` warn when either is missing.
+
+- Times of a `cron` schedule that
   passed while it did not are handled as `missed` says.
 - Each event has an id that is the same for the same happening, and the
   Source keeps its cursor in its status, so a restart adds no event twice.

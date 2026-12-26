@@ -32,15 +32,23 @@ Values go with their Secret: deleting the Secret deletes them.
 
 ## Resolving a value
 
-Only the plugin of a Run gets a value, with `secret/resolve`, and only of
+Only the plugin of a Run gets a value, when it has the permission
+`secret:resolve`, with the call `secret/resolve`, and only of
 a key that the target of the Run or an object it refers to directly
 refers to ([`protocol/README.md`](protocol/README.md)). On a server it is given
 only when someone who may use the Secret applied that object
 ([`rbac.md`](rbac.md#the-secrets-granted-to-an-object)). Each call, given
-or refused, is recorded in the audit log without the value. As a refused call
+or refused, is recorded in the audit log without the value, but for one that the missing
+permission refuses, which is not recorded. As a refused call
 may name anything, the Secret and the key that it names are masked there
 ([below](#masking)), and one that names no Secret or key there can be is
 recorded without them.
+
+The value reaches the plugin in the answer to that call, never in its arguments or
+its environment. A plugin may put it into the environment of the program that an
+object asks it to run, as `secrets` of a `Command` and of a `Service` do
+([`plugins.md`](plugins.md#service)). The log of a Run masks it. What the program of a
+`Service` writes later is no log of a Run, and nothing masks it there.
 
 The key that the requests for a webhook are signed with is read by the kernel
 alone ([`server.md`](server.md#webhooks)), under the same rights, and only when

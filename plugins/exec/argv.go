@@ -40,6 +40,9 @@ func commandArgv(_ context.Context, o sdk.Object) (sdk.SudoCommand, string) {
 	if vars, _ := o.Spec["env"].(map[string]any); len(vars) > 0 {
 		return sdk.SudoCommand{}, "its env passes variables" + env
 	}
+	if vars, _ := o.Spec["secrets"].(map[string]any); len(vars) > 0 {
+		return sdk.SudoCommand{}, "its secrets reach the program as environment variables" + env
+	}
 	if vars := forwarded(os.Environ()); len(vars) > 0 {
 		return sdk.SudoCommand{}, "env.allow in the user configuration passes " + strings.Join(slices.Sorted(maps.Keys(vars)), ", ") + " to every program" + env
 	}

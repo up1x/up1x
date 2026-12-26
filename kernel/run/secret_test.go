@@ -121,15 +121,20 @@ type secretEnv struct {
 
 func newSecretEnv(t *testing.T, permissions ...string) *secretEnv {
 	t.Helper()
+	return newSecretEnvWith(t, invokeOptions{permissions: permissions})
+}
+
+// newSecretEnvWith is newSecretEnv with o, whose files, actions and secrets it sets.
+func newSecretEnvWith(t *testing.T, o invokeOptions) *secretEnv {
+	t.Helper()
 	var values *secret.Values
 	dir := t.TempDir()
-	e := newInvokeEnv(t, invokeOptions{
-		files: secretFiles(), actions: []string{"run", "quiet"}, permissions: permissions,
-		secrets: func(s *store.Store) run.SecretValues {
-			values = secret.New(secret.Options{Store: s, Dir: dir, Keyring: secret.NoKeyring{}})
-			return values
-		},
-	})
+	o.files, o.actions = secretFiles(), []string{"run", "quiet"}
+	o.secrets = func(s *store.Store) run.SecretValues {
+		values = secret.New(secret.Options{Store: s, Dir: dir, Keyring: secret.NoKeyring{}})
+		return values
+	}
+	e := newInvokeEnv(t, o)
 	return &secretEnv{invokeEnv: e, values: values, dir: dir}
 }
 
@@ -193,6 +198,12 @@ func wantRefused(t *testing.T, c run.Created, code jsonrpc.Code, reason string) 
 	if c.Status.Error.Code != int(code) {
 		t.Errorf("error code = %d, want %d", c.Status.Error.Code, code)
 	}
+}
+
+func TestAPluginWithoutThePermissionGetsNoSecret(t *testing.T) {
+	t.Parallel()
+	e := newSecretEnvWith(t, invokeOptions{mayNotResolve: true})
+	wantRefused(t, e.resolve(e.world(), ref("api-token", "value")), jsonrpc.CodeDenied, run.ReasonMissingPermission)
 }
 
 func TestAPluginResolvesTheSecretsItsTargetRefersTo(t *testing.T) {

@@ -15,16 +15,40 @@ import (
 	"github.com/up1x/up1x/kernel/kinds"
 	"github.com/up1x/up1x/kernel/object"
 	"github.com/up1x/up1x/kernel/principal"
+	"github.com/up1x/up1x/kernel/render"
 	"github.com/up1x/up1x/kernel/yamlval"
 )
 
-// Message IDs of the prompts of the default obligations.
+// Message IDs of the prompts of the default obligations, and of the causes of an approval.
 const (
 	PromptIrreversible = "approval.irreversible"
 	PromptRoot         = "approval.root"
 	PromptProgram      = "approval.program"
 	PromptAgent        = "approval.agent"
+
+	// CausePolicy, CauseWriter and CauseAllow are no prompts, but other causes.
+	CausePolicy = "approval.policy"
+	CauseWriter = "approval.writer"
+	CauseAllow  = "approval.allow"
 )
+
+// Cause is why a Run asks for an approval, or something that whoever gives it has to know.
+type Cause struct {
+	// ID is one of the message IDs above.
+	ID string `json:"id"`
+	// Target is the object that it is about in the tree of a Composition, as
+	// <Kind>/<name>, and empty for the target of the Run.
+	Target string `json:"target,omitzero"`
+	// Agents are, with PromptProgram, those that the program comes from, with CauseWriter
+	// those that wrote the spec last, and with PromptAgent who asks for the Run.
+	Agents []string `json:"agents,omitzero"`
+	// Policy and Message are those of a Policy that asks, with CausePolicy, or with
+	// CauseAllow of one that would free the Run but for Contributions: the ways in which
+	// writes through the API shaped the target.
+	Policy        string                `json:"policy,omitzero"`
+	Message       string                `json:"message,omitzero"`
+	Contributions []render.Contribution `json:"contributions,omitzero"`
+}
 
 // UnknownAgent stands in Subject.Agents and Request.Agents for a writer that the store
 // does not tell. It is no principal, so that no Policy names it.
@@ -58,6 +82,8 @@ type Subject struct {
 	// object it refers to, holds anything written through the API. allow
 	// never frees such a target.
 	APIContribution bool
+	// Contributions are the ways in which that is so, as far as they are known.
+	Contributions []render.Contribution
 	// Agents are the agents that were the last to write a part of the spec of the
 	// target, or of an Overlay that patches it. For a child of a Composition they are those
 	// of the Composition at the top, and for an object in a slot also those of the
@@ -124,8 +150,10 @@ type Decision struct {
 	// Node is the node of the tree of a Composition that was denied, or
 	// empty for the Run's own target.
 	Node string
-	// Obligations are what the Run must have answered first.
+	// Obligations are what the Run must have answered first, and Causes why, in the order
+	// in which a person reads them.
 	Obligations []Obligation
+	Causes      []Cause
 	// Matched are the Policies that matched the Run, in the order of the
 	// set, each with what it decides.
 	Matched []Match
@@ -179,11 +207,45 @@ func (set *Set) evaluate(s Subject, req Request) (Decision, []*Policy, *Obligati
 	if err != nil || d.Denied {
 		return d, nil, nil, err
 	}
-	def, denied := set.defaults(s, req, allows)
+	causes, denied := set.defaults(s, req, allows)
 	if denied != "" {
 		return Decision{Denied: true, Message: denied, Matched: d.Matched}, nil, nil, nil
 	}
-	return d, requires, def, nil
+	d.Causes = set.causes(s, req, requires, causes)
+	return d, requires, set.defaultObligation(causes), nil
+}
+
+// causes returns why a Run of s asks for an approval: defaults, those of the default
+// obligation, and the Policies requires, with who wrote the spec, and the allow Policies
+// that do not count for what was written through the API.
+func (set *Set) causes(s Subject, req Request, requires []*Policy, defaults []Cause) []Cause {
+	out := slices.Clone(defaults)
+	for _, p := range requires {
+		out = append(out, Cause{ID: CausePolicy, Policy: p.Name, Message: p.Spec.Message})
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	if len(s.Agents) > 0 {
+		out = append(out, Cause{ID: CauseWriter, Agents: slices.Compact(slices.Sorted(slices.Values(s.Agents)))})
+	}
+	if !s.APIContribution {
+		return out
+	}
+	without := s
+	without.APIContribution = false
+	for _, p := range set.Policies {
+		if p.Spec.Decision != kinds.DecisionAllow {
+			continue
+		}
+		if ok, err := set.matches(p, without, req, true); err != nil || !ok {
+			continue
+		}
+		if less, _ := set.defaults(s, req, []*Policy{p}); len(less) < len(defaults) {
+			out = append(out, Cause{ID: CauseAllow, Policy: p.Name, Contributions: s.Contributions})
+		}
+	}
+	return out
 }
 
 // match judges a Run of s by the Policies alone: whether one denies it, and
@@ -279,8 +341,8 @@ func (set *Set) Frees(p *Policy, s Subject, req Request) bool {
 		return false
 	}
 	asks := func(allows ...*Policy) bool {
-		def, denied := set.defaults(s, req, allows)
-		return def != nil || denied != ""
+		causes, denied := set.defaults(s, req, allows)
+		return len(causes) > 0 || denied != ""
 	}
 	return asks() && !asks(p)
 }
@@ -470,9 +532,9 @@ func (set *Set) SelfApprove(written *bool) bool {
 	return set.Project.Profile != kinds.ProfileServe
 }
 
-// defaults returns the default obligation of the Run, or why the profile
-// denies it. allows are the allow Policies that matched.
-func (set *Set) defaults(s Subject, req Request, allows []*Policy) (*Obligation, string) {
+// defaults returns why the Run has the default obligation, nothing when it has none, or
+// why the profile denies it. allows are the allow Policies that matched.
+func (set *Set) defaults(s Subject, req Request, allows []*Policy) ([]Cause, string) {
 	jt := judged(nil, s, req)
 	t := jt.Complete()
 	names := func(p *Policy) bool {
@@ -494,12 +556,12 @@ func (set *Set) defaults(s Subject, req Request, allows []*Policy) (*Obligation,
 	// applies sees what changes; of what an agent applied, the approval tells first.
 	typed := t.Assumed && req.ByHand && !serve && !s.APIContribution && len(s.Agents) == 0
 
-	var prompts []string
+	var causes []Cause
 	if irreversible && !typed && !freed(func(p *Policy) bool { return names(p) || slices.Contains(p.traits().Reversibility, kinds.Irreversible) }) {
-		prompts = append(prompts, PromptIrreversible)
+		causes = append(causes, Cause{ID: PromptIrreversible})
 	}
 	if root && !freed(func(p *Policy) bool { return names(p) || p.namesRoot() }) {
-		prompts = append(prompts, PromptRoot)
+		causes = append(causes, Cause{ID: PromptRoot})
 	}
 	// A program does all that the user can, such as answer an approval, so one that comes
 	// from an agent is shown to a person first, whoever runs it. An allow says that it
@@ -507,7 +569,7 @@ func (set *Set) defaults(s Subject, req Request, allows []*Policy) (*Obligation,
 	// trait, if anything.
 	if from := slices.Concat(s.Agents, req.Agents); *t.RunsPrograms && len(from) > 0 &&
 		!freed(func(p *Policy) bool { return p.trusts(from) && (names(p) || p.traits().RunsPrograms != nil) }) {
-		prompts = append(prompts, PromptProgram)
+		causes = append(causes, Cause{ID: PromptProgram, Agents: slices.Compact(slices.Sorted(slices.Values(from)))})
 	}
 	if agent {
 		agentRoot := root && !freed(func(p *Policy) bool { return agentNamed(p) && p.namesRoot() })
@@ -517,25 +579,31 @@ func (set *Set) defaults(s Subject, req Request, allows []*Policy) (*Obligation,
 		case serve && s.owns(agentRoot, agentIrreversible):
 			return nil, "the serve profile denies an agent an irreversible or root action unless an allow Policy names the agent"
 		case serve && agentWrite:
-			prompts = append(prompts, PromptAgent)
+			causes = append(causes, Cause{ID: PromptAgent, Agents: []string{req.Principal.String()}})
 		case !serve && (agentRoot || agentIrreversible):
-			prompts = append(prompts, PromptAgent)
+			causes = append(causes, Cause{ID: PromptAgent, Agents: []string{req.Principal.String()}})
 		default:
 		}
 	}
-	if len(prompts) == 0 {
-		return nil, ""
+	return causes, ""
+}
+
+// defaultObligation returns the default obligation of a Run that has it for causes, or nil.
+func (set *Set) defaultObligation(causes []Cause) *Obligation {
+	if len(causes) == 0 {
+		return nil
 	}
+	serve := set.Project.Profile == kinds.ProfileServe
 	o := &Obligation{
 		From: []string{"group:owner"}, Quorum: 1, SelfApprove: !serve,
-		ExpiresIn: DefaultExpiresIn, Prompt: prompts[0],
+		ExpiresIn: DefaultExpiresIn, Prompt: causes[0].ID,
 	}
 	if serve && (o.Prompt == PromptAgent || o.Prompt == PromptProgram) {
 		// A person has to see what the agent writes, not a second person: anyone
 		// who may approve on the target answers, the user of the agent too.
 		o.From, o.SelfApprove = nil, true
 	}
-	return o, ""
+	return o
 }
 
 // trusts reports whether p names each of agents.

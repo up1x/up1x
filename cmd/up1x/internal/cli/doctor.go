@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/up1x/up1x/kernel/api"
+	"github.com/up1x/up1x/kernel/check"
 	"github.com/up1x/up1x/kernel/daemon"
 	"github.com/up1x/up1x/kernel/kinds"
 	"github.com/up1x/up1x/kernel/plugin"
@@ -72,28 +74,23 @@ func cmdDoctor(ctx context.Context, s *session, f *flags) error {
 	case err != nil:
 		ok("no kernel runs; the next command starts one")
 	default:
-		st := c.Status
-		if st.Server {
-			// A server tells the rest to someone it knows.
-			if err := s.hello(ctx, c); err != nil {
-				_ = c.Close()
-				return err
-			}
+		// A server tells the rest to someone it knows, and any kernel reads its store for one.
+		if err := s.hello(ctx, c); err != nil {
+			_ = c.Close()
+			return err
 		}
-		// What it said as this connected may be from before its controllers looked.
-		var now daemon.Status
-		if err := c.Call(ctx, daemon.MethodStatus, daemon.StatusParams{Reconciled: true}, &now); err != nil {
-			warn("the kernel does not say how its objects are: %v", err)
-		} else {
-			st = now
-		}
+		st := reconciledStatus(ctx, c, warn)
 		var tp daemon.ToolProblems
 		toolErr := c.Call(ctx, daemon.MethodToolProblems, nil, &tp)
 		var sp daemon.SecretProblems
 		secretErr := c.Call(ctx, daemon.MethodSecretProblems, nil, &sp)
+		var found api.CheckResult
+		// What keeps the files from being checked is told of below.
+		_ = c.Call(ctx, api.MethodCheck, api.CheckParams{Entry: s.entry.Name}, &found)
 		_ = c.Close()
 		ok("kernel %s runs (pid %d)", st.Version, st.PID)
 		statusWarnings(s, st, warn)
+		storeNotes(s, found)
 		if toolErr != nil {
 			warn("the tools of the Packages could not be checked: %v", toolErr)
 		}
@@ -113,6 +110,26 @@ func cmdDoctor(ctx context.Context, s *session, f *flags) error {
 		return &exitError{code: ExitFailed}
 	}
 	return nil
+}
+
+// reconciledStatus returns the status of the kernel of c once its controllers looked, which
+// what it said as c connected may be from before.
+func reconciledStatus(ctx context.Context, c *daemon.Client, warn func(string, ...any)) daemon.Status {
+	var now daemon.Status
+	if err := c.Call(ctx, daemon.MethodStatus, daemon.StatusParams{Reconciled: true}, &now); err != nil {
+		warn("the kernel does not say how its objects are: %v", err)
+		return c.Status
+	}
+	return now
+}
+
+// storeNotes notes each object that only the store holds, as found has it.
+func storeNotes(s *session, found api.CheckResult) {
+	for _, x := range found.Findings {
+		if x.Code == check.OnlyInStore {
+			say(s.env.Stdout, "note: %s\n", sudoers.Printable(x.Message+"; "+x.Suggestion))
+		}
+	}
 }
 
 // agentsNote notes that an agent at the command line counts as the user in the workspace.

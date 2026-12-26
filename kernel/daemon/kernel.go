@@ -241,6 +241,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 	})
 	k.tools = tools.New(tools.Options{Path: host.Path, Home: host.Home, Command: launcher.Command})
 	k.ws = &apply.Workspace{Store: s, Config: folder, Dir: loc.Workspace, Entry: opts.Entry, Tools: k.tools, GitEnv: host.Allowed, Releases: opts.Releases, Rules: opts.Rules, Serve: opts.Serve, Owner: owner}
+	k.ws.AlwaysOn = func() bool { return opts.Service || NewService(loc.ID, ServiceOptions{}).Installed() }
 	in, err := k.ws.Installed(ctx)
 	project := ""
 	if nie, ok := errors.AsType[*apply.NotInstalledError](err); ok {

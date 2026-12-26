@@ -7,9 +7,11 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/up1x/up1x/cmd/up1x/internal/why"
 	"github.com/up1x/up1x/kernel/api"
 	"github.com/up1x/up1x/kernel/expr"
 	"github.com/up1x/up1x/kernel/kinds"
+	kernelrun "github.com/up1x/up1x/kernel/run"
 	"github.com/up1x/up1x/kernel/value"
 )
 
@@ -29,11 +31,14 @@ func (s *session) showApproval(ctx context.Context, name string, in inputObject)
 }
 
 // printApproval writes with line what an approval of the Run r, named name, is about:
-// who asks for which action, what will run, with which inputs, and its effective
+// who asks for which action, why it is asked for, what will run, with which inputs, and its effective
 // traits. plan is the plan of the plugin or the summary of intent. UIDs and digests,
 // which tell a person nothing, are left out.
 func printApproval(line lineFunc, name string, r runObject, plan map[string]any) {
 	line("%s: %s of %s/%s, asked by %s", shortID(name), r.Spec.Action, r.Spec.Target.Kind, r.Spec.Target.Name, r.Spec.Principal)
+	for _, l := range why.Lines(plan) {
+		line("  why: %s", l)
+	}
 	if spec := plan["spec"]; spec != nil {
 		printValue(line, "  ", "spec:", spec)
 		if plan["specCut"] == true {
@@ -66,7 +71,7 @@ func printApproval(line lineFunc, name string, r runObject, plan map[string]any)
 	}
 	// What is left is the plan of the plugin.
 	for _, k := range slices.Sorted(maps.Keys(plan)) {
-		if !slices.Contains([]string{"target", "action", "spec", "nodes", "inputs", "traits", "refs", "note", "planRef", "blobs", "specCut", "inputsCut"}, k) {
+		if !slices.Contains([]string{"target", "action", "spec", "nodes", "inputs", "traits", "refs", "note", kernelrun.PlanWhy, "planRef", "blobs", "specCut", "inputsCut"}, k) {
 			printValue(line, "  ", k+":", plan[k])
 		}
 	}

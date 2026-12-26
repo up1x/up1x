@@ -13,13 +13,16 @@ import (
 	"github.com/up1x/up1x/kernel/expr"
 	"github.com/up1x/up1x/kernel/kinds"
 	"github.com/up1x/up1x/kernel/object"
+	"github.com/up1x/up1x/kernel/policy"
 	"github.com/up1x/up1x/kernel/render"
+	"github.com/up1x/up1x/kernel/run"
 	"github.com/up1x/up1x/kernel/yamlval"
 )
 
 // Codes of the checks of objects.
 const (
 	DataNearLimit           = "DataNearLimit"
+	StopsWithKernel         = "StopsWithKernel"
 	suggestionForDataLimits = "keep data this large in a database, and let a Package bring it"
 )
 
@@ -36,6 +39,58 @@ type Target struct {
 	// Position returns where the value at a JSON Pointer within the object
 	// is written. For a child it is where its Composition is.
 	Position func(ptr string) yamlval.Position
+
+	w *Workspace
+}
+
+// Find returns the object that ref, written <kind>/<name>, names, or nil. It finds no
+// child of a Composition.
+func (t *Target) Find(ref string) *Target {
+	key, ok := t.keyOf(ref)
+	if !ok {
+		return nil
+	}
+	i := slices.IndexFunc(t.w.Objects, func(o Object) bool { return o.Kind != nil && o.Object.Key() == key })
+	if i < 0 {
+		return nil
+	}
+	return t.w.target(&t.w.Objects[i])
+}
+
+// Step is an action on the object that Ref, written <kind>/<name>, names.
+type Step struct{ Ref, Action string }
+
+// Asks returns why the Run of the last of steps, which t makes for an event with nobody at a
+// terminal, waits for an approval, and whether a Policy denies it. The steps before it are
+// the orchestrators that lead to it, the outermost first. behalf is what the plugin of t
+// writes as onBehalfOf. Neither is so when it runs at once, or when that cannot be told.
+func (t *Target) Asks(behalf string, steps ...Step) (causes []policy.Cause, denied bool) {
+	u := run.Unattended{By: t.Object.Key(), OnBehalfOf: behalf}
+	for _, s := range steps {
+		key, ok := t.keyOf(s.Ref)
+		if !ok {
+			return nil, false
+		}
+		u.Steps = append(u.Steps, run.UnattendedStep{Target: key, Action: s.Action})
+	}
+	if t.w.Asks == nil {
+		return nil, false
+	}
+	return t.w.Asks(u)
+}
+
+func (t *Target) keyOf(ref string) (object.Key, bool) {
+	kind, name, _ := strings.Cut(ref, "/")
+	k, err := t.Catalog.Lookup(kind)
+	if err != nil {
+		return object.Key{}, false
+	}
+	return object.Key{APIVersion: k.APIVersion(), Kind: k.Names.Kind, Namespace: object.DefaultNamespace, Name: name}, true
+}
+
+// target returns o, whose kind is installed, for the rules.
+func (w *Workspace) target(o *Object) *Target {
+	return &Target{Catalog: w.Catalog, Kind: o.Kind, Object: o.Object, Spec: o.spec(), Result: o.Result, Position: o.at, w: w}
 }
 
 // Name returns the name of the object as a Finding writes it.
@@ -102,11 +157,12 @@ func (c *checker) object(o *Object) {
 		return
 	}
 	c.templates(o)
-	c.rules(&Target{Catalog: c.w.Catalog, Kind: o.Kind, Object: o.Object, Spec: o.spec(), Result: o.Result, Position: o.at})
+	c.rules(c.w.target(o))
 }
 
 // rules has the rules check t and the children that it renders.
 func (c *checker) rules(t *Target) {
+	c.stops(t)
 	for _, rule := range c.w.Rules {
 		c.found = append(c.found, rule(t)...)
 	}
@@ -118,10 +174,28 @@ func (c *checker) rules(t *Target) {
 			at := t.Position("")
 			c.rules(&Target{
 				Catalog: t.Catalog, Kind: ch.Result.Kind, Object: ch.Object, Spec: ch.Result.Spec, Result: ch.Result,
-				Position: func(string) yamlval.Position { return at },
+				Position: func(string) yamlval.Position { return at }, w: t.w,
 			})
 		}
 	}
+}
+
+// stops finds an event source, or what else its plugin runs outside of a Run for an object,
+// that works only as long as a command keeps the kernel running. One that reads another
+// one says nothing that this does not say.
+func (c *checker) stops(t *Target) {
+	serves := func(k *catalog.Kind) bool { return run.SourcePlugin(k) != "" }
+	if c.w.AlwaysOn || t.Spec["suspend"] == true || !serves(t.Kind) {
+		return
+	}
+	if t.Result != nil && slices.ContainsFunc(t.Result.References, func(r render.Reference) bool {
+		k, err := c.w.Catalog.ForObject(r.Object.APIVersion, r.Object.Kind)
+		return err == nil && serves(k)
+	}) {
+		return
+	}
+	c.warn(t.Position(""), StopsWithKernel, t.Name(), t.Name()+" works only while the kernel runs, which stops 10 minutes after the last command",
+		"keep it running with up1x kernel install-service")
 }
 
 // withoutZone matches a call of a function of a timestamp that is given no

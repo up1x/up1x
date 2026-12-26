@@ -110,7 +110,9 @@ table.
 With `field`, a path such as `spec.host`, it returns `apiVersion`, `names`,
 `origin`, `field` and `fieldSchema`: the schema of that field, with what
 `$ref` and `allOf` add to it; a part that shares a keyword with the rest stays
-under `allOf`. Deeper in it, a `$ref` points into the whole schema. A path
+under `allOf`. Deeper in it, a `$ref` points into the whole schema. The outputs of
+an object of a kind from a Package, which `schema.status` describes, are at
+`status.outputs`, and `status` has nothing else. A path
 goes through the elements of an array. A field that only branches of a
 schema have (`anyOf`, `oneOf`, `then`, `else`) is found in them; when they
 describe it in several ways, `fieldSchema` is the `anyOf` of those. A kind that

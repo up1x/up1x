@@ -190,6 +190,19 @@ func checkDirect(direct bool, kind, action string, lc kinds.Lifecycle) error {
 	return errorf(CodeDenied, ReasonLifecycleAction, "%s of %s is not run directly; use %s", action, kind, how)
 }
 
+// runnable returns the action of the target of req, of the kind k, and refuses one that the
+// kernel cannot run.
+func runnable(req Request, k *catalog.Kind, action string) (render.Action, error) {
+	info, ok := actionOf(req.Render, action)
+	if !ok {
+		return info, errorf(CodeInvalidInput, ReasonUnknownAction, "%s has no action %s%s", k.Name(), action, k.MeantAction(action))
+	}
+	if req.DryRun && k.Composition() != nil {
+		return info, errorf(CodeInvalidInput, ReasonNotSupported, "%s", dryRunOfComposition(action, k))
+	}
+	return info, nil
+}
+
 // Create returns the Run that req asks for. It writes a new Run, Pending,
 // within tx, unless the idempotency key of req matches one already there,
 // which it then returns as it is.
@@ -219,9 +232,9 @@ func Create(ctx context.Context, tx *store.Tx, req Request) (Created, error) {
 	if err := checkDirect(req.Direct, k.Name(), action, lc); err != nil {
 		return Created{}, err
 	}
-	info, ok := actionOf(req.Render, action)
-	if !ok {
-		return Created{}, errorf(CodeInvalidInput, ReasonUnknownAction, "%s has no action %s%s", k.Name(), action, k.MeantAction(action))
+	info, err := runnable(req, k, action)
+	if err != nil {
+		return Created{}, err
 	}
 	inSchema := req.Render.Inputs(action)
 	inputs, err := checkInputs(inSchema, req.Inputs)

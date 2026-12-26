@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json/jsontext"
 	"errors"
+	"io"
 	"slices"
 	"strings"
 	"time"
@@ -24,16 +25,21 @@ import (
 // else. With -o the log goes to standard error too, and the Run is then printed as
 // it is, alone on standard output.
 func (s *session) awaitRun(ctx context.Context, name string, f *flags) error {
-	s.program = s.env.Stdout
+	out := &written{Writer: s.env.Stdout}
 	if f.output != "" {
-		s.program = s.env.Stderr
+		out.Writer = s.env.Stderr
 	}
+	s.program = out
 	back := s.toStderr()
 	err := s.awaitAll(ctx, []string{name}, f.wait)
 	back()
 	s.program = nil
-	if f.output == "" {
+	switch {
+	case f.output != "":
+	case err != nil || out.any:
 		return err
+	default:
+		return s.printOutputs(ctx, name)
 	}
 	if _, ok := errors.AsType[*exitError](err); err != nil && !ok {
 		return err
@@ -47,6 +53,33 @@ func (s *session) awaitRun(ctx context.Context, name string, f *flags) error {
 		return err
 	}
 	return err
+}
+
+// written is a writer that knows whether anything was written to it.
+type written struct {
+	io.Writer
+	any bool
+}
+
+func (w *written) Write(b []byte) (int, error) {
+	w.any = w.any || len(b) > 0
+	return w.Writer.Write(b)
+}
+
+// printOutputs prints the outputs of the Run named name, which succeeded and whose program
+// wrote nothing to its standard output, as YAML: they are then what it gave. The exit code
+// alone says nothing.
+func (s *session) printOutputs(ctx context.Context, name string) error {
+	var r runObject
+	if err := s.call(ctx, api.MethodGet, api.GetParams{APIVersion: kinds.APIVersion, Kind: kinds.Run, Name: name}, &r); err != nil {
+		return err
+	}
+	for k := range r.Status.Outputs {
+		if k != "exitCode" {
+			return s.printYAML(r.Status.Outputs)
+		}
+	}
+	return nil
 }
 
 // toStderr makes the command say all on standard error, until the function that it

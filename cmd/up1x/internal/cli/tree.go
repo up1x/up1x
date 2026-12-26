@@ -14,11 +14,12 @@ import (
 func (t *tree) daily() []*cobra.Command {
 	f := t.f
 	run := with(&cobra.Command{
-		Use:   "run <kind>/<name> [<action>] [-- <argument>...]",
+		Use:   "run [<kind>/]<name> [<action>] [-- <argument>...]",
 		Short: "Run an action of an object, and wait for it",
 		Long: "Runs an action of an object, or its default action, and waits for the Run.\n" +
-			"What follows -- goes to the action as its arguments.",
-		Example: example("up1x run command/hello", "up1x run svc/web restart", "up1x run host/local -- df -h", "up1x run command/hello --with who=world"),
+			"What follows -- goes to the action as its arguments. The name alone is enough for what is\n" +
+			"there to be run, such as a command or a workflow, when no other has it.",
+		Example: example("up1x run hello", "up1x run svc/web", "up1x run local -- df -h", "up1x run hello --with who=world"),
 		Args:    nargs(1, 2), RunE: t.in(cmdRun),
 	}, f.outputFlag, f.waitFlag, f.sudoCacheFlag, func(fs *pflag.FlagSet) {
 		fs.BoolVar(&f.dryRun, "dry-run", false, "show what the Run would do, without doing it")

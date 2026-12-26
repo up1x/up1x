@@ -86,9 +86,9 @@ type mcpResult struct {
 }
 
 // agent starts up1x mcp in the workspace, until the test ends.
-func (w *world) agent() *mcpAgent {
+func (w *world) agent(flags ...string) *mcpAgent {
 	w.t.Helper()
-	cmd := exec.CommandContext(w.t.Context(), built.up1x, "mcp")
+	cmd := exec.CommandContext(w.t.Context(), built.up1x, append([]string{"mcp"}, flags...)...)
 	cmd.Dir, cmd.Env = w.ws, w.env
 	in, err := cmd.StdinPipe()
 	if err != nil {

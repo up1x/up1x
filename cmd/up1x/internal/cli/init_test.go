@@ -134,7 +134,7 @@ func TestFromAnEmptyFolderToTheFirstCommand(t *testing.T) {
 	}
 	state := names(t, filepath.Join(w.home(), "state"))
 	r := w.up1x(opts{env: []string{"CLAUDECODE=1"}}, "init")
-	if r.code != 0 || !strings.HasSuffix(r.stdout, "\n  up1x trust\n  up1x apply\n  up1x run command/hello\n") || r.stderr != "" {
+	if r.code != 0 || !strings.HasSuffix(r.stdout, "\n  up1x trust\n  up1x apply\n  up1x run hello\n") || r.stderr != "" {
 		t.Fatalf("init = %d %q %q, want the commands to run next", r.code, r.stdout, r.stderr)
 	}
 	if got := names(t, w.dir); len(got) != 1 || got[0] != "up1x.yaml" {

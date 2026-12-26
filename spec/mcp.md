@@ -76,7 +76,9 @@ says so.
 stands: `run`, `target`, `action`, `phase`, and `outputs`, `plan` or `error`.
 They wait up to 10 seconds for the Runs to end, and not at all for one that
 awaits an Input. Of a Run that has not ended, `next` says what to do: read it
-again, or the `up1x approve` command for the owner.
+again, or the `up1x approve` command for the owner. Of one that awaits an approval,
+`why` lists, in words, why it is asked for ([`runs.md`](runs.md#inputs)), so that the
+agent can tell the owner.
 
 Once a call has made a Run or stored an apply, its answer is never an error,
 so that an agent does not do it twice. A Run that cannot be read then has the

@@ -12,5 +12,5 @@ plugin:
     kinds: [Network, Volume, Service]
     controllers: [Network, Volume, Service]
     actions: true
-  permissions: [exec, host-env, privileged, "runs:create:runtime.up1x.dev/Service"]
+  permissions: [exec, host-env, privileged, "secret:resolve", "runs:create:runtime.up1x.dev/Service"]
 definitions: ["defs/*.yaml"]

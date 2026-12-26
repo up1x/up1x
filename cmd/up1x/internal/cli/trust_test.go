@@ -77,7 +77,7 @@ func TestATrustedAgentIsAskedAboutWhatThePersonIsAskedAbout(t *testing.T) {
 	}
 	w.write(def, d, 0o600)
 	const pkg = "pkgs/machines/up1x-package.yaml"
-	w.write(pkg, strings.Replace(files()[pkg], "actions: true }", "actions: true }, permissions: [privileged]", 1), 0o600)
+	w.write(pkg, strings.Replace(files()[pkg], "permissions: [", "permissions: [privileged, ", 1), 0o600)
 	// file declares the Machines, each with size.
 	names := []string{"m1", "asked", "denied", "of-agent", "of-trusted", "of-person"}
 	file := func(size int) {

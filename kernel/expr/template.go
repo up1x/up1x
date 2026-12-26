@@ -3,6 +3,7 @@ package expr
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -14,6 +15,9 @@ import (
 func IsTemplate(s string) bool {
 	return strings.Contains(s, "${")
 }
+
+// shellName matches what in ${...} may be meant as a variable of a shell.
+var shellName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 // Template is a string value with ${...} expressions in it, compiled.
 type Template struct {
@@ -51,7 +55,11 @@ func CompileTemplate(env *Env, s string) (*Template, error) {
 		}
 		prg, err := env.Compile(pt.text)
 		if err != nil {
-			msgs = append(msgs, fmt.Sprintf("${%s}: %v", pt.text, err))
+			text := fmt.Sprintf("${%s}: %v", pt.text, err)
+			if shellName.MatchString(pt.text) {
+				text += fmt.Sprintf("; for the variable %s of a shell, write $${%s}", pt.text, pt.text)
+			}
+			msgs = append(msgs, text)
 			continue
 		}
 		if !whole && !prg.scalar() {

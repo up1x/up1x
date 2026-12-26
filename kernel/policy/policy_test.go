@@ -826,3 +826,32 @@ func TestAProgramFromAnAgentIsOneQuestionWithWhatElseIsAsked(t *testing.T) {
 		t.Errorf("obligations of a program = %+v, want one that says so", d.Obligations)
 	}
 }
+
+func TestADecisionSaysAllItsCauses(t *testing.T) {
+	t.Parallel()
+	const policies = "policies:\n  - { name: ops, kind: Service, action: remove, approve: owner }\n" +
+		"  - { name: free, kind: Service, action: remove, allow: true }\n  - { name: other, kind: Service, action: deploy, allow: true }\n"
+	ids := func(d policy.Decision) string {
+		var out []string
+		for _, c := range d.Causes {
+			out = append(out, strings.Trim(c.ID+" "+c.Policy+strings.Join(c.Agents, " "), " "))
+		}
+		return strings.Join(out, "\n")
+	}
+	e := mustLoad(t, policies)
+	s := e.subject(t, e.service(t, "web", nil), nil, "remove")
+	if got := ids(evaluate(t, e, s, owner)); got != "approval.policy ops" {
+		t.Errorf("causes of what an allow frees but for a require =\n%s", got)
+	}
+	s.Agents, s.APIContribution, s.Traits.RunsPrograms = []string{"agent:budi", "agent:budi"}, true, new(true)
+	want := "approval.irreversible\napproval.program agent:budi\napproval.policy ops\napproval.writer agent:budi\napproval.allow free"
+	if got := ids(evaluate(t, e, s, owner)); got != want {
+		t.Errorf("causes of what an agent wrote through the API =\n%s\nwant\n%s", got, want)
+	}
+	// One that asks for nothing has none, whoever wrote it.
+	d := e.subject(t, e.service(t, "web", nil), nil, "deploy")
+	d.Agents, d.APIContribution, d.Traits.RunsPrograms = []string{"agent:budi"}, true, new(false)
+	if got := evaluate(t, e, d, owner); len(got.Obligations) != 0 || got.Causes != nil {
+		t.Errorf("decision = %+v, want no obligation and no cause", got)
+	}
+}

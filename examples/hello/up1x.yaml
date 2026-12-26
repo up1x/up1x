@@ -1,4 +1,4 @@
-# A workspace with one command on this machine, up1x run command/hello, with the
+# A workspace with one command on this machine, up1x run hello, with the
 # exec Package from this working copy. Using it needs the working copy in
 # dev.officialSources of your configuration, and the plugin built with
 # make -C plugins/exec build.

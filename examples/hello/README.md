@@ -10,7 +10,7 @@ make -C plugins/exec build
 cd examples/hello
 up1x trust
 up1x apply
-up1x run command/hello
+up1x run hello
 ```
 
 The test in `cmd/up1x` runs this workspace end to end.

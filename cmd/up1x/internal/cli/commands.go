@@ -15,8 +15,10 @@ import (
 
 	"go.yaml.in/yaml/v4"
 
+	"github.com/up1x/up1x/cmd/up1x/internal/rules"
 	"github.com/up1x/up1x/kernel/api"
 	"github.com/up1x/up1x/kernel/apply"
+	"github.com/up1x/up1x/kernel/check"
 	"github.com/up1x/up1x/kernel/ids"
 	"github.com/up1x/up1x/kernel/jcs"
 	"github.com/up1x/up1x/kernel/jsonrpc"
@@ -86,6 +88,7 @@ func (s *session) applyFiles(ctx context.Context, f *flags) (any, error) {
 		}
 		printWarnings(s, unsaid(res.Warnings, warned))
 	}
+	s.tellWaits(ctx, p, res.Changes)
 	if f.dryRun {
 		return &res, nil
 	}
@@ -95,6 +98,35 @@ func (s *session) applyFiles(ctx context.Context, f *flags) (any, error) {
 	}
 	printSummary(s, res.Changes, res.Runs, codes)
 	return &res, s.exit(codes)
+}
+
+// toldByApply are the checks whose findings an apply tells too: what it stored is there, but
+// does not do by itself what it looks like.
+var toldByApply = []string{check.StopsWithKernel, rules.TriggerWaitsForApproval, rules.ProcessBackend}
+
+// tellWaits warns of what up1x check finds, among toldByApply, in the objects that changes,
+// those of the apply p, makes or changes.
+func (s *session) tellWaits(ctx context.Context, p api.ApplyWorkspaceParams, changes []apply.Change) {
+	var names []string
+	for _, c := range changes {
+		if c.Op == apply.OpCreate || c.Op == apply.OpUpdate {
+			names = append(names, c.Target.Kind+"/"+c.Target.Name)
+		}
+	}
+	if len(names) == 0 {
+		return
+	}
+	var res api.CheckResult
+	if err := s.call(ctx, api.MethodCheck, api.CheckParams{Entry: p.Entry, Layer: p.Layer, NoLayer: p.NoLayer}, &res); err != nil {
+		return // The apply is done, and up1x check says what is wrong.
+	}
+	for _, x := range res.Findings {
+		if !slices.Contains(toldByApply, x.Code) || !slices.Contains(names, x.Object) {
+			continue
+		}
+		printWarnings(s, []string{x.Message})
+		say(s.env.Stderr, "  %s\n", sudoers.Printable(x.Suggestion))
+	}
 }
 
 // layer returns the layer that --layer or UP1X_LAYER names, or none.
@@ -186,6 +218,7 @@ func cmdGet(ctx context.Context, s *session, f *flags) error {
 	s.warnNotLoaded()
 	if hasName {
 		ref := api.Ref{APIVersion: k.APIVersion, Kind: k.Names.Kind, Name: name}
+		s.typed = append(s.typed, ref)
 		if k.Names.Kind == kinds.Run {
 			if ref.Name, err = s.runName(ctx, name); err != nil {
 				return err
@@ -250,7 +283,7 @@ func cmdAdopt(ctx context.Context, s *session, f *flags) error {
 }
 
 func cmdRun(ctx context.Context, s *session, f *flags) error {
-	ref, err := s.target(ctx, f.args[0])
+	ref, err := s.runTarget(ctx, f.args[0])
 	if err != nil {
 		return err
 	}
@@ -272,6 +305,63 @@ func cmdRun(ctx context.Context, s *session, f *flags) error {
 		return s.print(res, f.output)
 	}
 	return s.awaitRun(ctx, res.Run.Metadata.Name, f)
+}
+
+// runTarget is target for up1x run, which also takes the name alone of an object that is
+// there to be run: one of a kind whose default action does something else than converge it.
+func (s *session) runTarget(ctx context.Context, text string) (api.Ref, error) {
+	if strings.Contains(text, "/") {
+		return s.target(ctx, text)
+	}
+	var d api.Discovery
+	if err := s.call(ctx, api.MethodDiscover, nil, &d); err != nil {
+		return api.Ref{}, err
+	}
+	var names []string
+	// named returns the objects of that name of the kinds that run says, each as a person
+	// writes it.
+	named := func(run bool) (refs []api.Ref, full []string, err error) {
+		for i := range d.Kinds {
+			k := &d.Kinds[i]
+			if k.Package == "" || k.Abstract || run != (k.DefaultAction != "" && k.DefaultAction != k.Lifecycle.Converge) {
+				continue
+			}
+			objs, err := s.listMine(ctx, api.ListParams{APIVersion: k.APIVersion, Kind: k.Names.Kind})
+			if err != nil {
+				return nil, nil, err
+			}
+			for _, o := range objs {
+				if names = append(names, o.Metadata.Name); o.Metadata.Name != text {
+					continue
+				}
+				refs = append(refs, api.Ref{APIVersion: k.APIVersion, Kind: k.Names.Kind, Name: text})
+				kind := cmp.Or(k.Names.Singular, strings.ToLower(k.Names.Kind))
+				if _, err := findKind(d.Kinds, kind); err != nil {
+					kind = k.Names.Plural + "." + groupOf(k.APIVersion)
+				}
+				full = append(full, kind+"/"+text)
+			}
+		}
+		return refs, full, nil
+	}
+	refs, full, err := named(true)
+	switch {
+	case err != nil:
+		return api.Ref{}, err
+	case len(refs) == 1:
+		s.typed = append(s.typed, refs[0])
+		return refs[0], nil
+	case len(refs) > 1:
+		return api.Ref{}, usage("%s", msg(msgRunAmbiguous, text, strings.Join(full, ", ")))
+	}
+	like := similar.Suggest(text, names)
+	if _, full, err = named(false); err != nil {
+		return api.Ref{}, err
+	}
+	if len(full) > 0 {
+		return api.Ref{}, usage("%s", msg(msgRunNeedsKind, text, strings.Join(full, ", ")))
+	}
+	return api.Ref{}, usage("%s", msg(msgRunNothing, text)+like)
 }
 
 // cmdRetry makes a Run that retries a Run that ended other than Succeeded.
@@ -324,6 +414,15 @@ func (s *session) inputs(f *flags) (map[string]any, error) {
 }
 
 func cmdLogs(ctx context.Context, s *session, f *flags) error {
+	if kind, _, ok := strings.Cut(f.args[0], "/"); ok {
+		k, err := s.kind(ctx, kind)
+		if err != nil {
+			return err
+		}
+		if k.Names.Kind != kinds.Run {
+			return s.noLogOf(ctx, f.args[0])
+		}
+	}
 	name, err := s.runName(ctx, f.args[0])
 	if err != nil {
 		return err
@@ -343,6 +442,28 @@ func cmdLogs(ctx context.Context, s *session, f *flags) error {
 			}
 		}
 	}
+}
+
+// noLogOf returns the error of up1x logs for text, an object that is no Run: a log is that
+// of a Run, but what its program writes may be somewhere too.
+func (s *session) noLogOf(ctx context.Context, text string) error {
+	ref, err := s.target(ctx, text)
+	if err != nil {
+		return err
+	}
+	var o object.Object
+	if err := s.call(ctx, api.MethodGet, api.GetParams{Ref: ref}, &o); err != nil {
+		return err
+	}
+	name := sudoers.Printable(o.Kind + "/" + o.Metadata.Name)
+	out, _ := o.Status["outputs"].(map[string]any)
+	if file, _ := out["log"].(string); file != "" {
+		return usage("%s", msg(msgLogsFile, name, sudoers.Printable(file)))
+	}
+	if host, _ := out["host"].(string); host != "" && out["container"] != nil {
+		return usage("%s", msg(msgLogsDocker, name, sudoers.Printable(host)))
+	}
+	return usage("%s", msg(msgLogsRun, name))
 }
 
 // printLog prints a page of the log of the Run named name, the entries after
@@ -390,12 +511,16 @@ func cmdApprove(ctx context.Context, s *session, f *flags) error {
 		return usage("name either a Run or, with --apply, an apply; see up1x approve --help")
 	}
 	awaiting := false
+	var left []string
 	for _, name := range runs {
-		waits, err := s.answerRun(ctx, name, value, f.reject)
+		waits, declined, err := s.answerRun(ctx, name, value, f.reject)
 		if err != nil {
 			return err
 		}
 		awaiting = awaiting || waits
+		if declined {
+			left = append(left, name)
+		}
 	}
 	if awaiting {
 		return &exitError{code: ExitAwaiting}
@@ -403,13 +528,20 @@ func cmdApprove(ctx context.Context, s *session, f *flags) error {
 	if err := s.uncounted(); err != nil {
 		return err
 	}
-	if s.answered == 0 {
+	if s.answered == 0 && left == nil {
 		return usage("no Input awaits an answer")
 	}
 	if f.reject {
 		return nil
 	}
-	return s.awaitAll(ctx, runs, f.wait)
+	codes, err := s.awaitEach(ctx, slices.DeleteFunc(runs, func(name string) bool { return slices.Contains(left, name) }), f.wait)
+	if err != nil {
+		return err
+	}
+	if left != nil {
+		codes = append(codes, ExitAwaiting)
+	}
+	return s.exit(codes)
 }
 
 func cmdCancel(ctx context.Context, s *session, f *flags) error {
@@ -515,9 +647,6 @@ func (s *session) approvalOf(ctx context.Context, name string, in inputObject) (
 	if err := s.showApproval(ctx, name, in); err != nil {
 		return "", err
 	}
-	if in.Spec.Prompt != "" {
-		say(s.env.Stdout, "%s\n", sudoers.Printable(in.Spec.Prompt))
-	}
 	if s.ask(msg(msgApproveQuestion, shortID(name))) {
 		return kinds.AnswerApprove, nil
 	}
@@ -610,18 +739,17 @@ func (s *session) runEnded(ctx context.Context, name string) (bool, error) {
 // answerRun answers the pending Inputs of the Run named name as up1x
 // approve does: its approvals first, then its password, which is read
 // again once they are answered, as a rejected approval denies the Run and
-// takes its password with it. It reports whether one still waits for an answer
-// typed at a terminal.
-func (s *session) answerRun(ctx context.Context, name, value string, reject bool) (awaiting bool, err error) {
+// takes its password with it. A person at the terminal is asked once whether to approve
+// the Run, as they see only here what it is about; a no leaves it as it is, and is
+// declined. It also reports whether an Input still waits for an answer typed at a terminal.
+func (s *session) answerRun(ctx context.Context, name, value string, reject bool) (awaiting, declined bool, err error) {
+	asked := reject || !s.interactive()
 	for _, passwords := range []bool{false, true} {
 		pending, err := s.pendingInputs(ctx, name)
 		if err != nil {
-			return awaiting, err
+			return awaiting, false, err
 		}
-		for _, in := range pending {
-			if password(in) != passwords {
-				continue
-			}
+		for _, in := range slices.DeleteFunc(pending, func(in inputObject) bool { return password(in) != passwords }) {
 			if reject && unknown(in) {
 				err := usage("%s", msg(msgUnknownReject, shortID(name), ids.Short(name, nil)))
 				say(s.env.Stderr, "up1x: %s\n", err)
@@ -630,7 +758,10 @@ func (s *session) answerRun(ctx context.Context, name, value string, reject bool
 			}
 			p, ok, err := s.answerOf(ctx, name, in, value, reject)
 			if err != nil {
-				return awaiting, err
+				return awaiting, false, err
+			}
+			if no, err := s.askApproval(ctx, name, in, &asked); err != nil || no {
+				return awaiting, no, err
 			}
 			if !ok {
 				awaiting = true
@@ -638,15 +769,34 @@ func (s *session) answerRun(ctx context.Context, name, value string, reject bool
 			}
 			counted, err := s.give(ctx, p)
 			if err != nil {
-				return awaiting, err
+				return awaiting, false, err
 			}
 			if counted && reject {
 				// The Run is Denied and waits for nothing else.
-				return awaiting, nil
+				return awaiting, false, nil
 			}
 		}
 	}
-	return awaiting, nil
+	return awaiting, false, nil
+}
+
+// askApproval asks whether to approve the Run named name when in is an approval of it, unless
+// asked says that it did, and reports whether the answer was no. An approval that is not the
+// caller's to give is not asked about: it is refused, which tells why.
+func (s *session) askApproval(ctx context.Context, name string, in inputObject, asked *bool) (no bool, err error) {
+	if *asked || in.Spec.Type != kinds.InputApproval {
+		return false, nil
+	}
+	left, err := s.toAsk(ctx, []inputObject{in})
+	if err != nil || len(left) == 0 {
+		return false, err
+	}
+	*asked = true
+	if s.ask(msg(msgApproveQuestion, shortID(name))) {
+		return false, nil
+	}
+	say(s.env.Stdout, "%s\n", msg(msgNotApproved, shortID(name), ids.Short(name, nil)))
+	return true, nil
 }
 
 // answerOf returns the answer that up1x approve gives the Input in of the
@@ -876,7 +1026,38 @@ func (s *session) target(ctx context.Context, text string) (api.Ref, error) {
 	if err != nil {
 		return api.Ref{}, err
 	}
-	return api.Ref{APIVersion: k.APIVersion, Kind: k.Names.Kind, Name: name}, nil
+	ref := api.Ref{APIVersion: k.APIVersion, Kind: k.Names.Kind, Name: name}
+	s.typed = append(s.typed, ref)
+	return ref, nil
+}
+
+// meant returns err, with which a command ended, with the object that was likely meant
+// when it says that one of those that the command names is not there.
+func (s *session) meant(ctx context.Context, err error) error {
+	je, ok := errors.AsType[*jsonrpc.Error](err)
+	if !ok || je.Code != jsonrpc.CodeNotFound {
+		return err
+	}
+	for _, ref := range s.typed {
+		gerr := s.call(ctx, api.MethodGet, api.GetParams{Ref: ref}, nil)
+		if ge, ok := errors.AsType[*jsonrpc.Error](gerr); !ok || ge.Code != jsonrpc.CodeNotFound {
+			continue
+		}
+		objs, lerr := s.listMine(ctx, api.ListParams{APIVersion: ref.APIVersion, Kind: ref.Kind})
+		if lerr != nil {
+			break // The error of the command says enough.
+		}
+		var names []string
+		for _, o := range objs {
+			names = append(names, o.Metadata.Name)
+		}
+		if like := similar.Name(ref.Name, names); like != "" {
+			told := *je
+			told.Message += msg(msgMeant, strings.ToLower(ref.Kind)+"/"+like)
+			return &told
+		}
+	}
+	return err
 }
 
 // print writes v as -o asks.

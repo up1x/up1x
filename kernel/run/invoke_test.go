@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"encoding/json/jsontext"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -101,6 +102,8 @@ type invokeOptions struct {
 	// secrets, when set, gives what opens the values of Secrets in the
 	// store of the env.
 	secrets func(*store.Store) run.SecretValues
+	// mayNotResolve leaves the plugins without secret:resolve.
+	mayNotResolve bool
 	// gadgetKinds are the kinds of the plugin gadgets, Gadget by default;
 	// it serves the actions run and resolve.
 	gadgetKinds []string
@@ -138,6 +141,10 @@ func newInvokeEnv(t *testing.T, o invokeOptions) *invokeEnv {
 		gadgetKinds = []string{"Gadget"}
 	}
 	gadgets := kerneltest.TestPlugin(t, testPlugin, map[string]any{"kinds": gadgetKinds, "actions": []string{"run", "resolve"}})
+	resolves := []string{"secret:resolve"}
+	if o.mayNotResolve {
+		resolves = nil
+	}
 	var secrets run.SecretValues
 	if o.secrets != nil {
 		secrets = o.secrets(e.store)
@@ -152,9 +159,9 @@ func newInvokeEnv(t *testing.T, o invokeOptions) *invokeEnv {
 		Lookup: func(name string) (plugin.Spec, bool) {
 			switch name {
 			case "widgets":
-				return plugin.Spec{Name: name, Program: e.program, Roles: kinds.Roles{Kinds: []string{"Widget"}, Actions: true}, Permissions: o.permissions}, true
+				return plugin.Spec{Name: name, Program: e.program, Roles: kinds.Roles{Kinds: []string{"Widget"}, Actions: true}, Permissions: slices.Concat(o.permissions, resolves)}, true
 			case "gadgets":
-				return plugin.Spec{Name: name, Program: gadgets, Roles: kinds.Roles{Kinds: gadgetKinds, Actions: true}}, true
+				return plugin.Spec{Name: name, Program: gadgets, Roles: kinds.Roles{Kinds: gadgetKinds, Actions: true}, Permissions: resolves}, true
 			}
 			return plugin.Spec{}, false
 		},

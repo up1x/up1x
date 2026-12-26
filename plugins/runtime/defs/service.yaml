@@ -4,7 +4,7 @@ metadata:
   name: services.runtime.up1x.dev
 spec:
   group: runtime.up1x.dev
-  names: { kind: Service, plural: services, singular: service }
+  names: { kind: Service, plural: services, singular: service, shortNames: [svc] }
   shorthand: services
   owner: { plugin: runtime }
   defaultAction: apply
@@ -63,7 +63,15 @@ spec:
               type: object
               additionalProperties: { type: string }
               propertyNames: { pattern: "^[^=\\s]+$" }
-              description: Environment variables of the program. They are kept in the container or the file of the service, where others can read them, so a secret never goes here. {config} stands for the path of the config file.
+              description: Environment variables of the program. They are kept in the container or the file of the service, where others can read them, so what is secret goes in secrets. {config} stands for the path of the config file.
+            secrets:
+              type: object
+              propertyNames: { pattern: "^[A-Za-z_][A-Za-z0-9_]*$" }
+              additionalProperties:
+                type: object
+                x-up1x-ref: { kind: up1x.dev/Secret }
+                x-up1x-sensitive: true
+              description: Environment variables whose values Secrets hold, by name, each as {secret, key}, with backend docker or process. A name is in env or in secrets, not in both. docker inspect shows the values. Another value counts at the next run of apply.
             config:
               type: object
               additionalProperties: false

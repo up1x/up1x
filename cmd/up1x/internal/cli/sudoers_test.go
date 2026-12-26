@@ -69,7 +69,7 @@ func rootActions(t *testing.T, answers map[string]any) *ws {
 	}
 	w.write(def, files()[def]+more.String(), 0o600)
 	const pkg = "pkgs/machines/up1x-package.yaml"
-	w.write(pkg, strings.Replace(files()[pkg], "actions: true }", "actions: true }, permissions: [privileged]", 1), 0o600)
+	w.write(pkg, strings.Replace(files()[pkg], "permissions: [", "permissions: [privileged, ", 1), 0o600)
 	cfg, _ := json.Marshal(map[string]any{"kinds": []string{"Machine"}, "actions": actions, "privilegedArgv": answers})
 	w.write("pkgs/machines/bin/plugin.json", string(cfg), 0o600)
 	w.must("trust")

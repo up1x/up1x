@@ -33,12 +33,28 @@ const (
 // output.
 type dockerFunc func(ctx context.Context, args ...string) ([]byte, error)
 
+// dockerEnvKey is the key of the variables that withDockerEnv keeps in a context.
+type dockerEnvKey struct{}
+
+// withDockerEnv returns ctx with variables, as KEY=value, that the docker program gets
+// in its environment, for a --env that names one alone: in the arguments every user of
+// the machine could read the value.
+func withDockerEnv(ctx context.Context, env []string) context.Context {
+	return context.WithValue(ctx, dockerEnvKey{}, env)
+}
+
+func dockerEnv(ctx context.Context) []string {
+	env, _ := ctx.Value(dockerEnvKey{}).([]string)
+	return env
+}
+
 // runDocker runs the docker program found on the PATH.
 func runDocker(ctx context.Context, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, "docker", args...) //nolint:gosec // the arguments come from the plugin, each a flag=value or past --
 	// An attestation tells when the image was built, so with one each build of the
 	// same folder has an id of its own, and would make its container again.
 	cmd.Env = append(os.Environ(), "BUILDX_NO_DEFAULT_ATTESTATIONS=1")
+	cmd.Env = append(cmd.Env, dockerEnv(ctx)...)
 	var out, errOut bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errOut
 	if err := cmd.Run(); err != nil {

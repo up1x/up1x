@@ -259,7 +259,12 @@ func (p *plugin) processApply(ctx context.Context, r *sdk.Request) (*sdk.Result,
 	if file != nil {
 		path, sum = filepath.Join(dir, "config", file.name), file.digest
 	}
+	secrets, err := p.secretEnv(ctx, r)
+	if err != nil {
+		return nil, err
+	}
 	argv, env := command(&r.Object, path)
+	env = append(env, secrets...)
 	restart, _ := r.Object.Spec["restart"].(string)
 	pr := &process{
 		argv: argv, dir: r.Workspace, log: filepath.Join(dir, "output.log"), restart: restart,

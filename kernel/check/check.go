@@ -123,6 +123,13 @@ type Workspace struct {
 	// OnlyInStore are the objects that no file declares, among Objects or
 	// not.
 	OnlyInStore []object.Object
+	// AlwaysOn reports a kernel that runs also when no command needs it: that of a server
+	// or of a kernel service.
+	AlwaysOn bool
+	// Asks returns why a Run that nobody asked for at a terminal waits for an approval, and
+	// whether it is denied. Neither is so when it runs at once, or when that cannot be told.
+	// Nil tells nothing.
+	Asks func(run.Unattended) (causes []policy.Cause, denied bool)
 	// Nested are the entry files of the workspaces in its folders.
 	Nested []string
 	// Words are the plain words of its files that YAML 1.1 reads as

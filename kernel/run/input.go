@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -106,6 +107,10 @@ func InputDigest(runDigest string, plan map[string]any) (string, error) {
 	return jcs.Digest(map[string]any{"run": runDigest, "plan": plan})
 }
 
+// PlanWhy is the member of the plan of an approval in which the kernel says why it is
+// asked for: a list of policy.Cause.
+const PlanWhy = "why"
+
 // Judge applies the decision d of Policy to the Pending Run c within tx. A
 // deny makes it Denied. Each obligation becomes an approval Input, named
 // <run>-<index>, about plan, and the Run waits for them. Without
@@ -135,6 +140,18 @@ func Judge(ctx context.Context, tx *store.Tx, c *Created, d policy.Decision, pla
 	}
 	if err := c.Advance(PolicyObligations, "", "", now); err != nil {
 		return nil, err
+	}
+	if len(d.Causes) > 0 {
+		m, err := toMap(struct {
+			Why []policy.Cause `json:"why"`
+		}{d.Causes})
+		if err != nil {
+			return nil, err
+		}
+		if plan = maps.Clone(plan); plan == nil {
+			plan = map[string]any{}
+		}
+		plan[PlanWhy] = m["why"]
 	}
 	digest, err := InputDigest(c.Status.Digest, plan)
 	if err != nil {

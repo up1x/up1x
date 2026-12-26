@@ -265,6 +265,9 @@ type session struct {
 	// its kinds.
 	notLoaded string
 
+	// typed are the objects that the arguments of the command name.
+	typed []api.Ref
+
 	// asked holds the Inputs that the command asked about or answered, and
 	// shown the Runs whose approval it has shown.
 	asked, shown map[string]bool

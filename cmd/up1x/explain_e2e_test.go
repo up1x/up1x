@@ -22,7 +22,7 @@ func TestAPIResourcesListsTheKernelKindsAndThoseOfAPackage(t *testing.T) {
 	for _, want := range []string{
 		`(?m)^projects +up1x\.dev +v1alpha1 +Project +kernel$`,
 		`(?m)^runs .*Run +kernel$`,
-		`(?m)^commands +exec\.up1x\.dev +v1alpha1 +Command +commands +exec +plugin$`,
+		`(?m)^commands +cmd +exec\.up1x\.dev +v1alpha1 +Command +commands +exec +plugin$`,
 		`(?m)^hosts .*Host .*exec +plugin$`,
 		`(?m) interface$`,
 	} {

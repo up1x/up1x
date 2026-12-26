@@ -358,6 +358,56 @@ func TestCommandScriptReadsStdinAndInputsFromTheEnvironment(t *testing.T) {
 	}
 }
 
+// secretToken are spec.secrets with the variable TOKEN alone.
+var secretToken = map[string]any{"TOKEN": map[string]any{"secret": "gh", "key": "value"}}
+
+func TestACommandGetsTheValuesOfItsSecretsInItsEnvironment(t *testing.T) {
+	t.Parallel()
+	k := start(t)
+	file := filepath.Join(t.TempDir(), "ran")
+	spec := map[string]any{"argv": []string{"sh", "-c", `echo "$TOKEN $A"; : >"$1"`, "sh", file}, "env": map[string]any{"A": "a"}, "secrets": secretToken}
+	if o := k.invoke("Command", "c", "run", spec, nil, t.TempDir()); reason(o) != "SecretNotReferenced" {
+		t.Errorf("run without the value = %v, want the refusal of the kernel", o.err)
+	}
+	if _, err := os.Stat(file); err == nil {
+		t.Error("the program ran without its secret")
+	}
+	k.secrets = map[string]string{"gh/value": "hunter2"}
+	if o := k.invoke("Command", "c", "run", spec, nil, t.TempDir()); o.err != nil || o.logs["stdout"] != "hunter2 a\n" {
+		t.Errorf("run = %v, logs %v", o.err, o.logs)
+	}
+	if _, why := k.privilegedArgv("Command", "c", "run", map[string]any{"argv": []string{"/bin/ls"}, "secrets": secretToken}); !strings.Contains(why, "its secrets") {
+		t.Errorf("privilegedArgv says %q, want no rule for a Command with secrets", why)
+	}
+
+	spec["env"] = map[string]any{"TOKEN": "x"}
+	if o := k.invoke("Command", "c", "run", spec, nil, t.TempDir()); reason(o) != "InvalidSpec" {
+		t.Errorf("run with TOKEN in env and secrets = %v, want it refused", o.err)
+	}
+	ps, err := commandValidate(t.Context(), sdk.Object{Spec: spec}, nil)
+	if err != nil || len(ps) != 1 || ps[0].Field != "/spec/secrets/TOKEN" {
+		t.Errorf("validate = %v, %v; want TOKEN refused", ps, err)
+	}
+
+	// The input api-token has the same variable.
+	named := map[string]any{"argv": []string{"true"}, "secrets": map[string]any{"UP1X_INPUT_API_TOKEN": secretToken["TOKEN"]}}
+	ps, err = commandValidate(t.Context(), sdk.Object{Spec: named}, nil)
+	if err != nil || len(ps) != 1 || ps[0].Field != "/spec/secrets/UP1X_INPUT_API_TOKEN" {
+		t.Errorf("validate = %v, %v; want the variable of an input refused", ps, err)
+	}
+	if o := k.invoke("Command", "c", "run", named, map[string]any{"api-token": "x"}, t.TempDir()); reason(o) != "InvalidSpec" {
+		t.Errorf("run with an input in place of a secret = %v, want it refused", o.err)
+	}
+}
+
+func TestAScriptWithoutAnInterpreterIsReadBySh(t *testing.T) {
+	t.Parallel()
+	o := start(t).invoke("Command", "hi", "run", map[string]any{"script": `echo "$0 ${NONE:-none}"`}, nil, t.TempDir())
+	if o.err != nil || o.logs["stdout"] != "sh none\n" {
+		t.Errorf("run = %v, logs %v; want sh to read the script", o.err, o.logs)
+	}
+}
+
 func TestCommandArgvAndStderr(t *testing.T) {
 	t.Parallel()
 	k := start(t)

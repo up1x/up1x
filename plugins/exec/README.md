@@ -8,14 +8,38 @@ kernel, in the profile `local`. A Host with `ssh` is another machine.
   `exec-root`, which runs it as root, and `probe`, its converge, which
   writes `os`, `arch`, `hostname` and `user` into `status.outputs`, with
   the condition `Ready`.
-- `Command` names a program (`argv`) or a script with its `interpreter`,
+- `Command` names a program (`argv`) or a `script`, which its `interpreter`
+  reads from standard input, `[sh]` when none is written. It is
   run in the live workspace folder, or in `workdir` under it. Its inputs
   reach the program as `UP1X_INPUT_<NAME>` (the name in capitals, `-` as
   `_`) and are never put into the command line: a string as it is, any
   other value as JSON. `spec.env` is added to the environment of the user
   and replaces variables of the same name. Exactly one of `argv` and
-  `script` with `interpreter` is written. With `privileged: true` the
+  `script` is written. With `privileged: true` the
   command runs as root.
+- A `script` is kept as it is written: `${NAME}` in it is a variable of the
+  shell, never a template of up1x. What the Project or another object gives
+  reaches it through `env`:
+
+  ```yaml
+  commands:
+    greet:
+      env: { WHO: "${project.name}" }
+      script: |
+        for f in *.yaml; do echo "${f%.yaml} of ${WHO}"; done
+  ```
+
+  In `argv` and `env`, `${...}` is a template, and `$${NAME}` stands for the
+  text `${NAME}`.
+- `secrets` are variables whose values Secrets hold:
+  `secrets: { TOKEN: { secret: gh, key: value } }`, with the value written by
+  `up1x secret set gh`. The program gets them as it gets `env`, on this machine, as root
+  and over `ssh`, and the log of the Run has `***` in their place. A name is in `env` or
+  in `secrets`, not in both, and in `secrets` it does not start with `UP1X_INPUT_`, as
+  those of inputs do. A Run whose Secret has no value fails before the
+  program starts.
+- `cmd` is short for the kind, as in `up1x get cmd`, and `up1x run <name>` runs a Command
+  by its name alone.
 - `workdir` is relative to the workspace. An absolute `workdir`, one that
   leaves the workspace, or one that leads out of it through a symbolic
   link fails the Run with the reason `WorkdirOutsideWorkspace`; a missing
@@ -63,10 +87,10 @@ user, as `local` or `host/local`, which stand for the same machine.
 - `up1x doctor --sudoers` suggests a rule without a password for each
   privileged `Command` whose `argv` is all that sudo is given
   ([`cli.md`](../../spec/cli.md#sudoers)). `exec-root`, a `script`, a
-  Command with `inputs` or `env`, and, while `env.allow` names a variable
+  Command with `inputs`, `env` or `secrets`, and, while `env.allow` names a variable
   that is set, every Command get none, nor does a program that is not in the
   `PATH` of the user or whose path is relative.
-- `UP1X_INPUT_<NAME>`, `spec.env` and the variables that `env.allow` names
+- `UP1X_INPUT_<NAME>`, `spec.env`, `spec.secrets` and the variables that `env.allow` names
   pass through `--preserve-env`, never in arguments. sudo takes them when
   the rule is for `ALL` or has the tag `SETENV`; else the Run fails with
   `SudoEnvDenied`. The mark of a program that comes from an agent, `UP1X_AGENT=1`

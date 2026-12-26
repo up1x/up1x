@@ -58,7 +58,7 @@ func (t *tree) root() *cobra.Command {
 		Short: "Declare anything as objects in files, and make it real",
 		Long: "up1x keeps commands, services, APIs and workflows as objects in YAML files, and\n" +
 			"makes them real with up1x apply. Whatever it does is a Run, with a status and a log.",
-		Example:       example("up1x trust", "up1x apply", "up1x status", "up1x run command/hello"),
+		Example:       example("up1x trust", "up1x apply", "up1x status", "up1x run hello"),
 		SilenceErrors: true, SilenceUsage: true,
 		PersistentPreRun: func(*cobra.Command, []string) { t.began = true },
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -237,7 +237,7 @@ func (t *tree) bound(fn command, locate, local bool) func(*cobra.Command, []stri
 		if s.remote != nil && local {
 			return usage("%s works on this machine alone, not on the server of the context %s", nameOf(cmd), s.remote.Name)
 		}
-		return fn(cmd.Context(), s, t.f)
+		return s.meant(cmd.Context(), fn(cmd.Context(), s, t.f))
 	}
 }
 

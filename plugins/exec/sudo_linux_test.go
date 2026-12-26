@@ -115,15 +115,16 @@ func TestSudoPassesTheInputsOfACommand(t *testing.T) {
 
 func TestSudoRunsRootProgramsWithTheVariablesOfTheRun(t *testing.T) {
 	k := sudoPlugin(t, rightPassword(), "EDITOR=vi")
+	k.secrets = map[string]string{"s/value": "hunter2"}
 	ws := t.TempDir()
 	if o := k.execRoot("printf", "%s", "a b"); o.err != nil || o.logs["stdout"] != "a b" {
 		t.Errorf("exec-root = %v, logs %v", o.err, o.logs)
 	}
 	o := k.invokeRoot("Command", "c", "run", map[string]any{
-		"script": "read x <<E\nin\nE\necho $x $UP1X_INPUT_WHO $A $EDITOR $(id -u)", "interpreter": []string{"sh"}, "privileged": true,
-		"env": map[string]any{"A": "a"},
+		"script": "read x <<E\nin\nE\necho $x $UP1X_INPUT_WHO $A $S $EDITOR $(id -u)", "privileged": true,
+		"env": map[string]any{"A": "a"}, "secrets": map[string]any{"S": map[string]any{"secret": "s", "key": "value"}},
 	}, map[string]any{"who": "budi"}, ws)
-	if o.err != nil || o.logs["stdout"] != "in budi a vi 0\n" {
+	if o.err != nil || o.logs["stdout"] != "in budi a hunter2 vi 0\n" {
 		t.Errorf("privileged script = %v, logs %v", o.err, o.logs)
 	}
 	if o := k.invokeRoot("Command", "c", "run", map[string]any{"argv": []string{"sh", "-c", "exit 3"}}, nil, ws); reason(o) != "ExitCode" {

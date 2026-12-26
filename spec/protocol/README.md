@@ -164,13 +164,16 @@ during an invoke, and only for a reference that one of these holds:
   through a field with `x-up1x-ref`, a slot included, in such a field of
   that object. One hop only: what that object refers to does not count.
 
+The plugin needs the permission `secret:resolve`, but for the password of the
+privilege of its Run (`privilege: true`); without it the call is refused with
+`-32010`, reason `MissingPermission`, before anything is looked up or recorded.
 A Secret that no such field refers to is refused, even when it exists.
 A key of a Secret whose value a secret source keeps is resolved by a
 child Run on the source, which the call waits for
 ([`../runs.md`](../runs.md)); the errors that name the source say which
 Secret and key, and which source, they are about.
 The value is added to the mask of the Run before it is given
-([`../secrets.md`](../secrets.md)), and every call, given or refused, is
+([`../secrets.md`](../secrets.md)), and every other call, given or refused, is
 recorded in the audit log without the value ([`../store.md`](../store.md)):
 a refused one with its `secret` and `key` masked, and one with `InvalidParams`
 without them.

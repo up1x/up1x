@@ -172,7 +172,7 @@ type execSetup struct {
 	// cancelGrace the grace of the Invoker after action/cancel.
 	config      map[string]any
 	cancelGrace time.Duration
-	// permissions are those the plugin machines is granted.
+	// permissions are those the plugin machines is granted besides secret:resolve.
 	permissions []string
 	// storeClock makes the store keep the time of the clock of the test.
 	storeClock bool
@@ -231,7 +231,7 @@ func newExecEnvWith(t *testing.T, o execSetup) *execEnv {
 		Store:    e.store, Kernel: "0.1.0", Project: "shop", Capabilities: o.capabilities,
 		Lookup: func(name string) (plugin.Spec, bool) {
 			version, _ := e.version.Load().(string)
-			return plugin.Spec{Name: name, Digest: version, Program: program, Roles: kinds.Roles{Kinds: o.kinds, Actions: true, Sources: o.sources, Controllers: o.controllers}, Permissions: o.permissions}, name == "machines"
+			return plugin.Spec{Name: name, Digest: version, Program: program, Roles: kinds.Roles{Kinds: o.kinds, Actions: true, Sources: o.sources, Controllers: o.controllers}, Permissions: append([]string{"secret:resolve"}, o.permissions...)}, name == "machines"
 		},
 		Handler: jsonrpc.HandlerFunc(func(ctx context.Context, method string, params jsontext.Value) (any, error) {
 			return e.live.Load().Handle(ctx, method, params)

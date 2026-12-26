@@ -29,6 +29,8 @@ type plugin struct {
 	lookSystem func(name string) (string, error)
 	// blob returns the content of a file of the workspace by its digest.
 	blob func(ctx context.Context, r *sdk.Request, digest string) ([]byte, error)
+	// secret returns the value of a key of a Secret that the Service refers to.
+	secret func(ctx context.Context, r *sdk.Request, ref sdk.SecretRef) (string, error)
 	// home is the HOME of the user.
 	home string
 	// root stands before the folders of the machine, empty but in tests.
@@ -55,6 +57,9 @@ func newServer() (*sdk.Server, *plugin) {
 		docker: runDocker, run: runProgram, sudo: sdk.Sudo, lookSystem: sdk.SystemProgramPath, unloadTimeout: defaultUnload,
 		blob: func(ctx context.Context, r *sdk.Request, digest string) ([]byte, error) {
 			return r.ReadBlob(ctx, digest)
+		},
+		secret: func(ctx context.Context, r *sdk.Request, ref sdk.SecretRef) (string, error) {
+			return r.ResolveSecret(ctx, ref)
 		},
 		home: os.Getenv("HOME"), setStatus: s.SetStatus, createRun: s.CreateRun,
 	}

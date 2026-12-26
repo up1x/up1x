@@ -303,11 +303,45 @@ func poll(ctx context.Context, what string, done func() (bool, error)) error {
 	}
 }
 
+// maxLog is how large the log of the kernels may get before the next one starts another,
+// and keeps the old one beside it, as LogFile.1.
+const maxLog = 10 << 20
+
+// rotate moves the log at path, in the store folder dir, aside when it is large. Of
+// clients that start a kernel at the same time, one does.
+func rotate(dir, path string) error {
+	large := func() bool {
+		info, err := os.Lstat(path)
+		return err == nil && info.Size() > maxLog
+	}
+	if !large() {
+		return nil
+	}
+	d, err := os.Open(dir) //nolint:gosec // the store folder
+	if err != nil {
+		return err
+	}
+	defer func() { _ = d.Close() }()
+	if err := unix.Flock(int(d.Fd()), unix.LOCK_EX); err != nil {
+		return err
+	}
+	if !large() {
+		return nil // Another client moved it meanwhile.
+	}
+	return os.Rename(path, path+".1")
+}
+
 // start starts a kernel for the workspace at loc, detached from the
 // client in a session of its own, with what it writes going to the log
 // file in the store folder. The channel gets the outcome when it exits.
 func start(ctx context.Context, loc *storeloc.Location, opts ConnectOptions) (pid int, exited <-chan error, err error) {
-	log, err := os.OpenFile(filepath.Join(loc.Dir, LogFile), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
+	path := filepath.Join(loc.Dir, LogFile)
+	// shortcut: one that launchd keeps running has its log opened by launchd, which only
+	// grows; cut that too once a kernel service writes much.
+	if err := rotate(loc.Dir, path); err != nil {
+		return 0, nil, fmt.Errorf("put the old kernel log aside: %w", err)
+	}
+	log, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600) //nolint:gosec // a fixed name in the store folder
 	if err != nil {
 		return 0, nil, fmt.Errorf("open the kernel log: %w", err)
 	}

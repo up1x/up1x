@@ -143,7 +143,7 @@ func files() map[string]string {
 		"up1x.yaml": "up1x: 1\nproject: { name: shop }\npackages: [./pkgs/machines]\n" +
 			"---\napiVersion: machines.example.com/v1\nkind: Machine\nmetadata: { name: m1 }\nspec: { size: 1 }\n",
 		"pkgs/machines/up1x-package.yaml": "package: { name: machines, version: 1.0.0 }\n" +
-			"plugin: { type: exec, entry: bin/plugin, protocol: \"1\", roles: { kinds: [Machine], actions: true } }\n" +
+			"plugin: { type: exec, entry: bin/plugin, protocol: \"1\", roles: { kinds: [Machine], actions: true }, permissions: [\"secret:resolve\"] }\n" +
 			"definitions: [\"defs/*.yaml\"]\n",
 		"pkgs/machines/defs/machine.yaml": "apiVersion: up1x.dev/v1alpha1\nkind: Definition\nmetadata: { name: machines.machines.example.com }\nspec:\n" +
 			"  group: machines.example.com\n  names: { kind: Machine, plural: machines, singular: machine, shortNames: [m] }\n" +
@@ -824,9 +824,9 @@ func TestAnAnswerThatDoesNotCountLeavesTheOthersToGive(t *testing.T) {
 
 	// finance has to approve what the agent runs, and anyone who may.
 	agents := w.awaited(w.up1x(opts{env: []string{"CLAUDECODE=1"}}, "run", "machine/m1", "run"))
-	r := w.up1x(opts{terminal: true, in: asWritten("\n\n")}, "approve", agents)
-	if r.code != cli.ExitAwaiting || !strings.Contains(r.stderr, "NotAsked") || strings.Contains(r.stdout, "[y/N]") {
-		t.Errorf("approve = %d %q %q, want the refusal told, no question, and 4", r.code, r.stdout, r.stderr)
+	r := w.up1x(opts{terminal: true, in: asWritten("y\n\n")}, "approve", agents)
+	if r.code != cli.ExitAwaiting || !strings.Contains(r.stderr, "NotAsked") || strings.Count(r.stdout, "[y/N]") != 1 {
+		t.Errorf("approve = %d %q %q, want the refusal told, one question about the other, and 4", r.code, r.stdout, r.stderr)
 	}
 	if got := w.must("get", "inputs", "-o", "json").stdout; strings.Count(got, `"phase":"Satisfied"`) != 1 {
 		t.Errorf("the Inputs are %s, want the second answered", got)
@@ -853,8 +853,8 @@ func TestAnAnswerThatDoesNotCountLeavesTheOthersToGive(t *testing.T) {
 		t.Errorf("a second approval = %d %q %q, want the refusal and 2", r.code, r.stdout, r.stderr)
 	}
 	other := w.awaited(w.up1x(opts{}, "run", "machine/m1", "exec"))
-	if r = w.up1x(opts{terminal: true, in: asWritten("\n")}, "approve", other); r.code != cli.ExitAwaiting || strings.Contains(r.stdout, "[y/N]") {
-		t.Errorf("approve = %d %q %q, want no question about what it answered, and 4", r.code, r.stdout, r.stderr)
+	if r = w.up1x(opts{terminal: true, in: asWritten("y\n\n")}, "approve", other); r.code != cli.ExitAwaiting || strings.Count(r.stdout, "[y/N]") != 1 {
+		t.Errorf("approve = %d %q %q, want no second question about what it answered, and 4", r.code, r.stdout, r.stderr)
 	}
 	for _, name := range []string{agents, mine, other} {
 		if got := phase(name); got != "AwaitingInput" {
@@ -1249,7 +1249,7 @@ func TestAnApplyThatNeedsAConfirmationIsAUsageErrorWithoutATerminal(t *testing.T
 	t.Parallel()
 	w := applied(t)
 	const pkg = "pkgs/machines/up1x-package.yaml"
-	w.write(pkg, strings.Replace(files()[pkg], "actions: true }", "actions: true }, permissions: [privileged]", 1), 0o600)
+	w.write(pkg, strings.Replace(files()[pkg], "permissions: [", "permissions: [privileged, ", 1), 0o600)
 	if r := w.up1x(opts{}, "apply"); r.code != cli.ExitUsage || !strings.Contains(r.stderr, "need a confirmation") {
 		t.Errorf("apply = %d %q %q, want 2 and the confirmation it needs", r.code, r.stdout, r.stderr)
 	}

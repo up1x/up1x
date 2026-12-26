@@ -4,7 +4,7 @@ metadata:
   name: commands.exec.up1x.dev
 spec:
   group: exec.up1x.dev
-  names: { kind: Command, plural: commands, singular: command }
+  names: { kind: Command, plural: commands, singular: command, shortNames: [cmd] }
   shorthand: commands
   owner: { plugin: exec }
   defaultAction: run
@@ -28,12 +28,13 @@ spec:
               description: The program and its arguments, run without a shell. Write argv or script.
             script:
               type: string
-              description: A script given to interpreter on its standard input.
+              x-up1x-template: false
+              description: A script given to interpreter on its standard input, kept as it is written, so ${NAME} is a variable of the shell. Values of other objects reach it through env.
             interpreter:
               type: array
               minItems: 1
               items: { type: string }
-              description: The program that reads script, with its arguments, such as [sh] or [python3, "-"].
+              description: The program that reads script, with its arguments, such as [bash] or [python3, "-"]; [sh] when it is not written.
             inputs:
               type: object
               description: The JSON Schema of the inputs of the command. Each input reaches the program as the environment variable UP1X_INPUT_<NAME>.
@@ -49,7 +50,16 @@ spec:
             env:
               type: object
               additionalProperties: { type: string }
-              description: Environment variables added to those of the user.
+              propertyNames: { pattern: "^[^=\\s]+$" }
+              description: Environment variables added to those of the user. What is secret goes in secrets.
+            secrets:
+              type: object
+              propertyNames: { pattern: "^[A-Za-z_][A-Za-z0-9_]*$" }
+              additionalProperties:
+                type: object
+                x-up1x-ref: { kind: up1x.dev/Secret }
+                x-up1x-sensitive: true
+              description: Environment variables whose values Secrets hold, by name, each as {secret, key}. A name is in env or in secrets, not in both.
             timeout:
               type: string
               description: How long the command may run, such as 30s or 2h; at most 24h. 5m when it is not written.
@@ -62,11 +72,12 @@ spec:
               enum: [stored, ephemeral]
               default: stored
               description: Whether the output is stored with the Run or only shown to those who follow it.
-          oneOf:
-            - required: [argv]
-              not: { required: [script] }
-            - required: [script, interpreter]
-              not: { required: [argv] }
+          # Written so that the error names the field that is missing or too much.
+          if: { not: { anyOf: [{ required: [script] }, { required: [interpreter] }] } }
+          then: { required: [argv] }
+          dependentSchemas:
+            interpreter: { required: [script] }
+            script: { properties: { argv: false } }
         status:
           type: object
           properties: {}

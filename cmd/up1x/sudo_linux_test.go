@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -8,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/up1x/up1x/cmd/up1x/internal/cli"
 	"github.com/up1x/up1x/kernel/storeloc"
 )
 
@@ -118,6 +120,37 @@ func TestSudoAsksForThePasswordOnce(t *testing.T) {
 	}
 	if len(databases) != 1 {
 		t.Errorf("stores under %s = %q, want the one of the workspace", home, databases)
+	}
+}
+
+func TestSudoAsksForThePasswordOnceTheRunIsApprovedAtTheTerminal(t *testing.T) {
+	password := os.Getenv("UP1X_TEST_SUDO_PASSWORD")
+	w := sudoWorld(t)
+	for _, kv := range w.env {
+		k, v, _ := strings.Cut(kv, "=")
+		t.Setenv(k, v)
+	}
+	run := awaited(t, w.up1x(nil, "run", "host/local", "exec-root", "--", "id", "-u"))
+	v, _ := identity(nil)
+	// approve is up1x approve at a terminal where a person types answer, and then the
+	// password when it is asked for, and returns what was shown before that.
+	approve := func(answer string) (code int, before, all string) {
+		var out bytes.Buffer
+		code = cli.Run(t.Context(), &cli.Env{
+			Args: []string{"approve", "-C", w.ws, run}, Stdin: strings.NewReader(answer + "\n"), Stdout: &out, Stderr: &out,
+			Environ: w.env, Version: v, Program: built.up1x, Terminal: func() bool { return true }, StdinTerminal: func() bool { return true },
+			ReadHidden: func() ([]byte, error) {
+				before = out.String()
+				return []byte(password), nil
+			},
+		})
+		return code, before, out.String()
+	}
+	if code, before, all := approve("n"); code != 4 || before != "" || !strings.Contains(all, "why: it runs as root\n") {
+		t.Errorf("approve answered no = %d %q, want 4 and no password asked for", code, all)
+	}
+	if code, before, all := approve("y"); code != 0 || strings.Count(before, "[y/N]") != 1 || strings.Contains(all, password) {
+		t.Errorf("approve answered yes = %d %q, want the password asked for after the question, and the Run to succeed", code, all)
 	}
 }
 

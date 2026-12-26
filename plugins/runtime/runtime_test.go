@@ -24,15 +24,24 @@ type fakeDocker struct {
 	calls  []string
 	ids    int
 	builds int
+	// env are the variables that docker got besides those of the plugin, by what it was
+	// asked, such as "container create".
+	env map[string][]string
 }
 
 func newFake() *fakeDocker {
 	return &fakeDocker{res: map[string]*resource{}, images: map[string]string{}}
 }
 
-func (f *fakeDocker) run(_ context.Context, args ...string) ([]byte, error) {
+func (f *fakeDocker) run(ctx context.Context, args ...string) ([]byte, error) {
 	f.calls = append(f.calls, strings.Join(args, " "))
 	what, verb := args[0], args[1]
+	if env := dockerEnv(ctx); env != nil {
+		if f.env == nil {
+			f.env = map[string][]string{}
+		}
+		f.env[what+" "+verb] = env
+	}
 	switch verb {
 	case "ls":
 		var out []string

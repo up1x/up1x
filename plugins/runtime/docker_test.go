@@ -60,6 +60,25 @@ func TestABuildOfTheSameFolderKeepsItsRealContainer(t *testing.T) {
 	}
 }
 
+func TestARealContainerGetsTheValueOfASecret(t *testing.T) {
+	needDocker(t)
+	service := "secret-" + fmt.Sprint(time.Now().UnixNano()%1_000_000_000)
+	c := containerName(service, scope)
+	t.Cleanup(func() {
+		_ = exec.Command("docker", "container", "rm", "--force", c).Run() //nolint:noctx // what the test made, removed once its context ended
+	})
+	p, value := &plugin{docker: runDocker}, "two\nlines, a=b $HOME"
+	withSecret(p, &value)
+	r := request("Service", service, map[string]any{"backend": "docker", "image": "busybox:1.36", "command": []any{"sleep", "300"}, "secrets": secretEnvSpec})
+	if _, err := p.ensureService(t.Context(), r, objects(), false); err != nil {
+		t.Fatal(err)
+	}
+	out, err := exec.CommandContext(t.Context(), "docker", "container", "exec", c, "printenv", "DB_PASSWORD").Output()
+	if err != nil || string(out) != value+"\n" {
+		t.Errorf("DB_PASSWORD in the container = %q, %v; want %q", out, err, value)
+	}
+}
+
 // TestTheDataOfARealContainerOutlivesAFailedRunAgain needs a Docker daemon,
 // and skips without one unless UP1X_TEST_DOCKER is 1.
 func TestTheDataOfARealContainerOutlivesAFailedRunAgain(t *testing.T) {

@@ -29,6 +29,7 @@ func validate(o *sdk.Object) []sdk.Problem {
 		out = append(out, sdk.Problem{Field: "/spec/" + field, Message: why})
 	}
 	managed := backend == backendLaunchd || backend == backendSystemd
+	refuseSecrets(spec, backend, managed, refuse)
 	if system && !managed {
 		refuse("scope", "scope system needs backend launchd or systemd")
 	}
@@ -75,6 +76,23 @@ func validate(o *sdk.Object) []sdk.Problem {
 	return out
 }
 
+// refuseSecrets refuses what of the secrets of spec the backend, managed or not, does not take.
+func refuseSecrets(spec map[string]any, backend string, managed bool, refuse func(field, why string)) {
+	if _, ok := spec["secrets"]; ok && managed {
+		// The values would stay in the file of the service.
+		refuse("secrets", "backend "+backend+" does not support secrets yet; docker and process do")
+	}
+	for _, name := range sortedKeys(mapOf(spec["secrets"])) {
+		if _, both := mapOf(spec["env"])[name]; both {
+			refuse("secrets/"+name, name+" is in env too; write it in one of them")
+		}
+		if backend == backendDocker && (strings.HasPrefix(name, "DOCKER_") || name == "HOME" || name == "PATH") {
+			// The docker program gets the values in its own environment.
+			refuse("secrets/"+name, "the docker program reads "+name+" itself, so it cannot be one of secrets")
+		}
+	}
+}
+
 // configFile is the config file of a Service.
 type configFile struct {
 	// name is the name of the file in the workspace, and path where it is
@@ -99,6 +117,29 @@ func (p *plugin) readConfig(ctx context.Context, r *sdk.Request) (*configFile, e
 	}
 	dest, _ := c["path"].(string)
 	return &configFile{name: filepath.Base(path), path: dest, digest: sum, data: data}, nil
+}
+
+// secretEnv returns the variables of spec.secrets as KEY=value, sorted, with the values
+// that the Secrets hold now.
+func (p *plugin) secretEnv(ctx context.Context, r *sdk.Request) ([]string, error) {
+	secrets := mapOf(r.Object.Spec["secrets"])
+	var out []string
+	for _, name := range sortedKeys(secrets) {
+		ref, ok := sdk.SecretRefOf(secrets[name])
+		if !ok {
+			return nil, &sdk.Error{Code: sdk.CodeInvalidInput, Reason: "InvalidSpec", Message: "secrets." + name + " is not {secret, key}"}
+		}
+		v, err := p.secret(ctx, r, ref)
+		if err != nil {
+			return nil, err
+		}
+		if strings.ContainsRune(v, 0) {
+			// Before anything that runs is stopped for it.
+			return nil, &sdk.Error{Code: sdk.CodeInvalidInput, Reason: "InvalidInput", Message: "the value of " + name + " holds a NUL byte, which no environment variable can"}
+		}
+		out = append(out, name+"="+v)
+	}
+	return out, nil
 }
 
 // command returns the program of o with its arguments, and its variables as

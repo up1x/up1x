@@ -15,7 +15,7 @@ The kernel keeps these files in the store folder
 | --- | --- |
 | `kernel.lock` | An exclusive `flock` that the kernel holds while it runs, so a store never has two kernels. |
 | `kernel.json` | The discovery file: `socket` (the path of the socket), `pid` and `version` of the kernel, and of a server `server` and `address`. Written once the kernel listens, removed when it stops. |
-| `kernel.log` | What a kernel started by a client writes. |
+| `kernel.log` | What a kernel started by a client writes. One of more than 10 MiB is moved to `kernel.log.1`, in place of the one there, as the next kernel is started. |
 | `plugins/` | The state folders of the plugin instances. |
 | `service-env.json` | The values of the variables that `env.allow` names, for the kernel service ([below](#the-kernel-service)), mode `0600`. |
 

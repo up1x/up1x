@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"encoding/json/jsontext"
 	"maps"
@@ -60,6 +61,10 @@ func cmdExplain(ctx context.Context, s *session, f *flags) error {
 	if err != nil {
 		return err
 	}
+	if k.Package != "" && field == api.SubStatus {
+		// It has nothing else that a Package describes.
+		field = statusOutputs
+	}
 	p := api.ExplainParams{APIVersion: k.APIVersion, Kind: k.Names.Kind, Field: field}
 	var raw jsontext.Value
 	if err := s.call(ctx, api.MethodExplain, p, &raw); err != nil {
@@ -91,10 +96,17 @@ func cmdExplain(ctx context.Context, s *session, f *flags) error {
 	for _, n := range nodes {
 		line("")
 		printField(line, "", "FIELD: "+field, n, false)
+		if k.Package != "" && (field == statusOutputs || strings.HasPrefix(field, statusOutputs+".")) {
+			line("  read by others: ${refs[\"%s/<name>\"].%s}", cmp.Or(k.Names.Singular, k.Names.Kind), field)
+		}
 		printFields(line, n)
 	}
 	return nil
 }
+
+// statusOutputs is where the outputs of an object are, which the status schema of its
+// kind describes.
+const statusOutputs = "status.outputs"
 
 // splitField returns the kind and the path of the field that text names,
 // <kind>[.<field>...]. As a kind may be written <plural>.<group>, the longest
@@ -145,6 +157,9 @@ func fieldNodes(whole *api.Explanation, path string) ([]schema.Node, error) {
 	// The schema is that of the spec or the status, but for the kinds that the
 	// kernel alone writes, which have one of the whole object.
 	if len(whole.Schema.Object) == 0 || !slices.Contains(compiled.Root().Properties(), parts[0]) {
+		parts = parts[1:]
+	}
+	if len(whole.Schema.Object) == 0 && (path == statusOutputs || strings.HasPrefix(path, statusOutputs+".")) {
 		parts = parts[1:]
 	}
 	for _, name := range parts {

@@ -151,15 +151,24 @@ func TestACallStopsWaitingForARunThatGoesOn(t *testing.T) {
 		kinds.PhaseSucceeded: {"", false},
 	} {
 		reads := 0
-		s := fake(makes(func() (any, error) {
+		made := makes(func() (any, error) {
 			reads++
 			return runWith(map[string]any{"phase": string(phase)}), nil
-		}))
+		})
+		s := fake(func(method string, params any) (any, error) {
+			if p, ok := params.(api.GetParams); ok && p.Subresource == api.SubInput {
+				return []object.Object{{Spec: map[string]any{"plan": map[string]any{"why": []any{map[string]any{"id": "approval.root"}}}}, Status: map[string]any{"phase": "Pending"}}}, nil
+			}
+			return made(method, params)
+		})
 		s.settleTime = 3 * pollInterval / 2
 		start := time.Now()
 		body, failed := s.callForTest(t, "up1x_run", writes["up1x_run"])
 		if failed || !strings.Contains(body, `"phase":"`+string(phase)+`"`) || !strings.Contains(body, want.next) || strings.Contains(body, `"next"`) != (want.next != "") {
 			t.Errorf("a Run that is %s = %s, want next %q", phase, body, want.next)
+		}
+		if strings.Contains(body, `"why":["it runs as root"]`) != (phase == kinds.PhaseAwaitingInput) {
+			t.Errorf("a Run that is %s = %s, want why only while it waits for an approval", phase, body)
 		}
 		if (reads > 1) != want.waits || time.Since(start) > 5*time.Second {
 			t.Errorf("a Run that is %s was read %d times in %s, want waiting %t", phase, reads, time.Since(start), want.waits)

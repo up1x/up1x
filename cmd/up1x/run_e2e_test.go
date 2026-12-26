@@ -26,7 +26,7 @@ func scripted(t *testing.T, scripts map[string]string) *world {
 		if err != nil {
 			t.Fatal(err)
 		}
-		fmt.Fprintf(&b, "  %s: { script: %s, interpreter: [sh] }\n", name, quoted)
+		fmt.Fprintf(&b, "  %s: { script: %s }\n", name, quoted)
 	}
 	w.write("up1x.yaml", head+"policies: [{ name: free, kind: Command, action: run, allow: true }]\ncommands:\n"+b.String())
 	w.must("trust")

@@ -59,6 +59,7 @@ func SubjectOf(t Target, action string, implements *kinds.RunImplements) (Subjec
 		NameFromRoot:    t.Owners.Object == render.FieldManagerRootFiles || ofPackage(t.Owners.Object),
 		PackageSpec:     slices.ContainsFunc(slices.Collect(maps.Values(t.Owners.Spec)), ofPackage),
 		APIContribution: len(res.APIContribution) > 0 || t.StoredContribution,
+		Contributions:   res.APIContribution,
 		Agents:          t.Agents,
 		Action:          action,
 		Implements:      implements,
@@ -91,6 +92,9 @@ func ChildSubject(parent Subject, c *render.Child, action string) (Subject, erro
 	s.RootLabels = parent.RootLabels
 	s.RootAnnotations = nil
 	s.APIContribution = s.APIContribution || parent.APIContribution
+	if s.Contributions == nil {
+		s.Contributions = parent.Contributions
+	}
 	s.Agents = parent.Agents
 	if attrs := unknownAttributes(c.Result.Spec, "object", "spec"); len(attrs) > 0 {
 		s.Unknown = attrs
@@ -261,6 +265,7 @@ func (set *Set) EvaluateTree(nodes []Node, req Request) (TreeDecision, error) {
 	out := TreeDecision{Contexts: map[string]kinds.RunContext{}, Requires: map[string][]string{}}
 	var requires []*Policy
 	var defaults []Obligation
+	var causes []Cause
 	for i, n := range nodes {
 		s, r := n.judged(req)
 		s.own = ownTraits(nodes, i)
@@ -277,6 +282,12 @@ func (set *Set) EvaluateTree(nodes []Node, req Request) (TreeDecision, error) {
 			return TreeDecision{Decision: d}, nil
 		}
 		out.Matched = append(out.Matched, d.Matched...)
+		for _, c := range d.Causes {
+			if i > 0 {
+				c.Target = s.Object.Kind + "/" + s.Object.Metadata.Name
+			}
+			causes = append(causes, c)
+		}
 		requires = append(requires, matched...)
 		for _, p := range matched {
 			out.Requires[n.Name] = append(out.Requires[n.Name], p.Name)
@@ -304,7 +315,29 @@ func (set *Set) EvaluateTree(nodes []Node, req Request) (TreeDecision, error) {
 		}
 	}
 	out.Obligations = set.obligations(dedupe(requires), defaults)
+	out.Causes = ofTree(causes)
 	return out, nil
+}
+
+// ofTree returns causes, those of the nodes of a tree, without those of the Composition
+// at the top that it has from another node, which tells more, and with who asks for the
+// Run once, whichever nodes that is about.
+func ofTree(causes []Cause) []Cause {
+	var out []Cause
+	asked := false
+	for _, c := range causes {
+		switch {
+		case c.ID == PromptAgent:
+			if asked {
+				continue
+			}
+			asked, c.Target = true, ""
+		case c.Target == "" && slices.ContainsFunc(causes, func(o Cause) bool { return o.Target != "" && o.ID == c.ID && o.Policy == c.Policy }):
+			continue
+		}
+		out = append(out, c)
+	}
+	return out
 }
 
 // ContextDigest returns the digest of what a decision about target, rendered

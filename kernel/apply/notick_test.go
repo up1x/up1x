@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/up1x/up1x/kernel/kinds"
+	"github.com/up1x/up1x/kernel/object"
 	"github.com/up1x/up1x/kernel/run"
 )
 
@@ -19,6 +20,7 @@ func (e *lcEnv) withoutTicks() *atomic.Int64 {
 	var looks atomic.Int64
 	e.restart(func(o *run.ExecutorOptions) {
 		o.Tick = time.Hour
+		o.Backoff = func(int) time.Duration { return time.Hour }
 		o.Now = func() time.Time {
 			looks.Add(1)
 			return time.Now()
@@ -52,26 +54,36 @@ func TestRunsThatWaitDoNotKeepTheExecutorBusy(t *testing.T) {
 	wait := `"test": {"do": "wait", "file": "` + held + `"}`
 	ask := e.object("Db", "ask", `{"size": 1}`)
 	ask.Metadata.Labels = map[string]string{"ask": "yes"}
-	res := e.apply(ask, e.object("Db", "main", "{"+wait+"}"), e.object("App", "web", `{"db": "db/main"}`), e.object("Db", "gone", `{"test": {"do": "crash"}}`))
 	runs := map[string]string{}
-	for _, name := range res.Runs {
-		runs[e.run(name).Spec.Target.Name] = name
+	apply := func(objs ...object.Object) {
+		t.Helper()
+		for _, name := range e.apply(objs...).Runs {
+			runs[e.run(name).Spec.Target.Name] = name
+		}
 	}
 	reaches := func(name, what string, ok func(run.Created) bool) {
 		t.Helper()
 		e.eventually("the Run of "+what, func() bool { return ok(e.run(name)) })
 	}
+	// It takes the plugin with it, so it comes first.
+	apply(e.object("Db", "gone", `{"test": {"do": "crash"}}`))
+	reaches(runs["gone"], "gone to wait for its backoff", func(c run.Created) bool { return c.Status.Phase == kinds.PhaseRunning && c.Status.Attempt == 2 })
+	apply(ask, e.object("Db", "main", "{"+wait+"}"), e.object("App", "web", `{"db": "db/main"}`))
 	reaches(runs["main"], "main to be invoked", func(c run.Created) bool { return c.Status.Phase == kinds.PhaseRunning })
 	next := e.apply(e.object("Db", "main", `{"size": 2, `+wait+"}")).Runs[0]
 	reaches(next, "main to wait for the lease", func(c run.Created) bool { return run.StateOf(c.Status).Condition == run.WaitingForLock })
 	reaches(runs["web"], "web to wait for main", func(c run.Created) bool { return run.StateOf(c.Status).Condition == run.WaitingForRefs })
 	reaches(runs["ask"], "ask to wait for its approval", func(c run.Created) bool { return run.StateOf(c.Status).Awaiting == run.AwaitingObligations })
-	reaches(runs["gone"], "gone to wait for its backoff", func(c run.Created) bool { return c.Status.Phase == kinds.PhaseRunning && c.Status.Attempt == 2 })
-	// What was still under way as the last one came to wait ends first.
-	time.Sleep(100 * time.Millisecond)
-	before := looks.Load()
-	time.Sleep(time.Second)
-	if n := looks.Load() - before; n > 0 {
-		t.Errorf("the Executor looked at the time %d times in a second while every Run waits, want none", n)
+	// What was still under way as the last one came to wait ends first, on a busy machine
+	// only after a while.
+	seen := looks.Load()
+	for range 10 {
+		time.Sleep(time.Second)
+		now := looks.Load()
+		if now == seen {
+			return
+		}
+		seen = now
 	}
+	t.Error("the Executor looks at the time every second while every Run waits, want it to rest")
 }

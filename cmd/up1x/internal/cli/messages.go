@@ -20,6 +20,7 @@ const (
 	msgAgentNoConfirm   = "AgentCannotConfirm"
 	msgConfirmQuestion  = "ConfirmQuestion"
 	msgApproveQuestion  = "ApproveQuestion"
+	msgNotApproved      = "NotApproved"
 	msgNeedsConfirmLock = "UpdateNeedsConfirmation"
 	msgConfirmUpdate    = "ConfirmUpdateQuestion"
 	msgLockUpdated      = "LockUpdated"
@@ -36,6 +37,13 @@ const (
 	msgStatusInputs     = "StatusInputs"
 	msgStatusNothing    = "StatusNothing"
 	msgNoChanges        = "NoChanges"
+	msgMeant            = "Meant"
+	msgRunAmbiguous     = "RunAmbiguous"
+	msgRunNeedsKind     = "RunNeedsKind"
+	msgRunNothing       = "RunNothing"
+	msgLogsRun          = "LogsRun"
+	msgLogsFile         = "LogsFile"
+	msgLogsDocker       = "LogsDocker"
 	msgPrunePostponed   = "PrunePostponed"
 	msgPruneDenied      = "PruneDenied"
 	msgPruneRejected    = "PruneRejected"
@@ -111,7 +119,7 @@ var messages = map[string]string{ //nolint:gosec // texts of messages, not crede
 	msgAwaitingUnknown:  "%s was cut off, so its outcome is not known (%s); run in a terminal to say what became of it: up1x approve %s",
 	msgInputsCut:        "part of them is left out here",
 	msgSpecCut:          "part of it is left out here; up1x get %s --rendered shows all of it",
-	msgInitWritten:      "wrote %s; in its folder, run next:\n  up1x trust\n  up1x apply\n  up1x run command/hello",
+	msgInitWritten:      "wrote %s; in its folder, run next:\n  up1x trust\n  up1x apply\n  up1x run hello",
 	msgInitInside:       "this folder was in the workspace of %s, which the commands run here no longer use",
 	msgUnknownReject:    "the outcome of %s is not known, which is not a question to reject; end the Run with up1x cancel %s, or answer with up1x approve",
 	msgAwaitingInput:    "%s awaits an answer; run in a terminal: up1x approve %s",
@@ -160,6 +168,7 @@ var messages = map[string]string{ //nolint:gosec // texts of messages, not crede
 	msgConfirmUpdate:      "Update up1x.lock and install this? [y/N] ",
 	msgLockUpdated:        "up1x.lock is updated",
 	msgApproveQuestion:    "Approve %s? [y/N] ",
+	msgNotApproved:        "%s still waits; to end it: up1x approve %s --reject",
 	msgPackageValid:       "Package %s %s is valid; with this release its content has the digest %s",
 	msgPackageNoRelease:   "it has no plugin, so the tag of its version is all a release needs",
 	msgPackageWritten:     "wrote %s",
@@ -173,6 +182,13 @@ var messages = map[string]string{ //nolint:gosec // texts of messages, not crede
 	msgStatusInputs:       "Awaiting an answer:",
 	msgStatusNothing:      "nothing to show: no object of a Package, Run or Input that you may list",
 	msgNoChanges:          "no changes",
+	msgMeant:              "; did you mean %s?",
+	msgRunAmbiguous:       "%q names more than one object: %s",
+	msgRunNeedsKind:       "%q is not run by its name alone; write its kind too: %s",
+	msgRunNothing:         "nothing to run is named %q",
+	msgLogsRun:            "up1x logs shows the log of a Run, not of %s; up1x get runs lists them",
+	msgLogsFile:           "up1x logs shows the log of a Run; what the program of %s writes is in %s",
+	msgLogsDocker:         "up1x logs shows the log of a Run; for what the program of %s writes, run: docker logs %s",
 	msgPrunePostponed:     "prune postponed: %d objects",
 	msgPruneDenied:        "no file declares it any more, but the Policy %s denies its delete",
 	msgPruneRejected:      "no file declares it any more, but its delete was rejected; up1x apply --retry-prune asks again",

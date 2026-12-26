@@ -1052,7 +1052,8 @@ default bridge of Docker, where no container reaches it by name.
 | `image` | The image to run, or the tag of what `build` makes |
 | `build` | `{context, dockerfile}`: `context` is a folder of the workspace (`up1x-dir`), built from the snapshot of the apply at each converge; the tag is `image`, or `up1x-<name>-<scope8>`, with the last 8 characters of the `fencingScope`, as the images of a daemon are shared by every Store |
 | `command`, `entrypoint` | Arrays of strings, as Compose writes them: `entrypoint` replaces the program and its first arguments, `command` the arguments |
-| `env` | Environment variables, which `docker inspect` shows: never a secret |
+| `env` | Environment variables, for what is no secret |
+| `secrets` | Environment variables by name, each `{secret, key}` of a Secret ([below](#secrets-in-the-environment)) |
 | `ports` | Ports to publish in the short syntax of Compose, such as `"127.0.0.1:5432:5432"` |
 | `healthcheck` | `{test, interval, timeout, startPeriod, retries}`; `test` is a shell command |
 | `restart` | `always`, `on-failure` or `never` (the default), for Docker |
@@ -1114,7 +1115,7 @@ With `docker`:
 | Field | Meaning |
 | --- | --- |
 | `command` | The program and its arguments, without a shell. A program without a path is looked for in the `PATH` of the user when it is applied; `scope: system` needs an absolute path |
-| `env` | Environment variables, written to the file: never a secret |
+| `env` | Environment variables, written to the file: never a secret. `secrets` is refused for now |
 | `config` | `{file, path}`: `file` is a file of the workspace (`up1x-file`), written where `{config}` in `command` and `env` stands for. `scope: system` needs `path`, as a daemon of the machine cannot read the folders of the user; `scope: user` takes none, and keeps the file in `services/<object>/config` in the folder of state of the plugin |
 | `restart` | `always`, `on-failure` or `never` (the default): `Restart=`, 5s after the program ended, or `KeepAlive` |
 | `suspend` | `true` stops the program and keeps the rest ([below](#suspend)) |
@@ -1154,7 +1155,7 @@ With `docker`:
 The program runs in the process group of the plugin and never leaves it, so
 it ends when the kernel does, which it never keeps alive
 ([Processes](#processes)). It starts in the workspace, with the environment
-of the plugin, then `env`, and on Linux with `no_new_privs`. `command`,
+of the plugin, then `env` and [`secrets`](#secrets-in-the-environment), and on Linux with `no_new_privs`. `command`,
 `env`, `config`, `restart` and `suspend` are as above; the plugin starts it again 1s
 after it ended, doubled each time up to 1m. Its output goes to the file that
 the output `log` names.
@@ -1164,6 +1165,20 @@ writes `Ready` `False` `KernelRestarted` and asks for a Run of `apply`.
 `remove`, and an `apply` of a changed spec, send SIGTERM to the program, and
 SIGKILL 5s later; what it started itself goes on until the plugin ends, so a
 shell should `exec` the program.
+
+#### Secrets in the environment
+
+With `docker` and `process`, `apply` resolves each reference in `secrets` and gives the
+program the value as the variable of that name. A name is in `env` or in `secrets`, not
+in both. When one has no value, or one with a NUL byte, the Run fails before anything runs
+or is stopped.
+
+- The docker program gets the values in its environment and only their names in its
+  arguments, so `DOCKER_*`, `HOME` and `PATH`, which it reads itself, cannot be among
+  them. Whoever may use the daemon reads the values with `docker inspect`.
+- Another value of the Secret starts no Run. The next `apply`, as with
+  `up1x run service/<name>`, sees that it differs and runs the program again.
+- What the program writes goes to its log as it is: up1x masks only the logs of Runs.
 
 #### Suspend
 

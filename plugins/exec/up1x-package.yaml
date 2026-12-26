@@ -11,7 +11,7 @@ plugin:
   roles:
     kinds: [Host, Command]
     actions: true
-  permissions: [exec, host-env, privileged]
+  permissions: [exec, host-env, privileged, "secret:resolve"]
 definitions: ["defs/*.yaml"]
 objects:
   - path: objects/host-local.yaml
