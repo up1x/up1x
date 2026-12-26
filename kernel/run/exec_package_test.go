@@ -41,6 +41,11 @@ func execFiles(t *testing.T) map[string]string {
 
 func TestExecPackageRunsCommandsThroughTheKernel(t *testing.T) {
 	t.Parallel()
+	for _, module := range []string{"plugins/exec", "sdk"} {
+		if err := kerneltest.WatchModule(module); err != nil {
+			t.Fatal(err)
+		}
+	}
 	program, err := kerneltest.BuildProgram(t.Context(), "plugins/exec", ".", filepath.Join(t.TempDir(), "up1x-exec"))
 	if err != nil {
 		t.Fatal(err)

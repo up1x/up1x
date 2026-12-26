@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -79,6 +80,19 @@ func runTests(m *testing.M) int {
 	return m.Run()
 }
 
+// watchModules makes the results of the tests depend on the files of the
+// modules whose programs they build, which Go does not see. Go notes the
+// folders it reads only while tests run, so TestMain is too early for it.
+// kernel/secret has a file that only the tag nokeyring builds.
+var watchModules = sync.OnceValue(func() error {
+	for _, module := range []string{"plugins", "sdk", "kernel/secret"} {
+		if err := filepath.WalkDir(filepath.Join("..", "..", module), func(_ string, _ fs.DirEntry, err error) error { return err }); err != nil {
+			return err
+		}
+	}
+	return nil
+})
+
 // world is a home folder with a copy of the parts of the working copy the
 // example needs, and the environment of its commands.
 type world struct {
@@ -99,6 +113,9 @@ func newWorld(t *testing.T) *world {
 // example.
 func newWorldOf(t *testing.T, example string) *world {
 	t.Helper()
+	if err := watchModules(); err != nil {
+		t.Fatal(err)
+	}
 	home, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)

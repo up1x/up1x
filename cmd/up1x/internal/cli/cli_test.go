@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"os"
 	"os/exec"
@@ -16,6 +17,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"testing/iotest"
@@ -119,6 +121,18 @@ func runTests(m *testing.M) int {
 	return m.Run()
 }
 
+// watchModules makes the results of the tests depend on the files of the
+// modules whose programs they build, which Go does not see. Go notes the
+// folders it reads only while tests run, so TestMain is too early for it.
+var watchModules = sync.OnceValue(func() error {
+	for _, module := range []string{"plugins", "sdk"} {
+		if err := filepath.WalkDir(filepath.Join("..", "..", "..", "..", module), func(_ string, _ fs.DirEntry, err error) error { return err }); err != nil {
+			return err
+		}
+	}
+	return nil
+})
+
 const inputs = "{ type: object, properties: { do: { type: string }, input: { type: object }, token: { type: string, x-up1x-sensitive: true }, file: { type: string }, wait: { type: string }, succeedAt: { type: integer } } }"
 
 const argsInputs = "{ type: object, properties: { argv: { type: array, items: { type: string }, x-up1x-args: true } } }"
@@ -206,6 +220,9 @@ func makeWS(t *testing.T) (w *ws, env []string) {
 	w.sudo("echo 'sudo: a password is required' >&2; exit 1")
 	for name, content := range files() {
 		w.write(name, content, 0o600)
+	}
+	if err := watchModules(); err != nil {
+		t.Fatal(err)
 	}
 	data, err := os.ReadFile(testPlugin)
 	if err != nil {

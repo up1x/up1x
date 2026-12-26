@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sync"
 	"testing"
 )
 
@@ -38,6 +40,19 @@ func BuildProgram(ctx context.Context, module, pkg, out string) (string, error) 
 	return out, nil
 }
 
+// WatchModule makes the result of the test that calls it depend on the files of
+// the module in the folder module, relative to the root of the repository. Go
+// does not see what a program that a test builds is made of, so without it a
+// change there would leave the result cached. It reads the folders, which Go
+// notes only while tests run, so TestMain is too early for it.
+func WatchModule(module string) error {
+	return filepath.WalkDir(RepoFile(module), func(_ string, _ fs.DirEntry, err error) error { return err })
+}
+
+// watchSDK watches what the test plugin is built from, once for all the tests
+// of a package.
+var watchSDK = sync.OnceValue(func() error { return WatchModule("sdk") })
+
 // RepoFile returns the path of a file of the repository, from its root.
 func RepoFile(path string) string {
 	_, file, _, _ := runtime.Caller(0)
@@ -50,6 +65,9 @@ func RepoFile(path string) string {
 // change the program itself.
 func TestPlugin(t *testing.T, built string, cfg map[string]any) string {
 	t.Helper()
+	if err := watchSDK(); err != nil {
+		t.Fatal(err)
+	}
 	path := filepath.Join(t.TempDir(), "testplugin")
 	if runtime.GOOS == "darwin" {
 		// macOS scans each new program before it first runs, one after the

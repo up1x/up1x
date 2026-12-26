@@ -69,8 +69,12 @@ jobs:
           path: |
             ~/go/pkg/mod
             ~/.cache/go-build
-          key: test-${{ matrix.part }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('**/go.mod', '**/go.sum') }}
-      - run: make test-${{ matrix.part }}
+          # A cache never changes once it is saved, so each commit saves its
+          # own, and starts from the newest one. Go then runs only the tests
+          # of what changed since.
+          key: test-${{ matrix.part }}-${{ steps.go.outputs.go-version }}-${{ github.sha }}
+          restore-keys: test-${{ matrix.part }}-${{ steps.go.outputs.go-version }}-
+      - run: make mtimes test-${{ matrix.part }}
 
   macos:
     # The kernel reads the user at the other end of its socket and locks
@@ -84,18 +88,28 @@ jobs:
       # launchd must not be skipped there; those of systemd run in a
       # container, below.
       UP1X_TEST_SERVICES: "1"
+      # Each runner has another agent, and a test that reads the variable has
+      # its result kept for one value only.
+      SSH_AUTH_SOCK: ""
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        id: go
         with:
           go-version-file: go.mod
           check-latest: true
-          cache-dependency-path: |
-            **/go.mod
-            **/go.sum
-      - run: make vet test
+          cache: false
+      # As in the job test.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/Library/Caches/go-build
+          key: macos-${{ steps.go.outputs.go-version }}-${{ github.sha }}
+          restore-keys: macos-${{ steps.go.outputs.go-version }}-
+      - run: make mtimes vet test
 
   dist:
     # What a tag would release is built, checked and installed, and not

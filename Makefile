@@ -22,7 +22,7 @@ each = for m in $(MODULES); do (cd $$m && $(1)) || exit 1; done
 # for each of the SYSTEMS.
 read = for os in $(SYSTEMS); do $(call each,go run -exec "env GOOS=$$os" $(1)); done
 
-.PHONY: check tidy lint vet test test-cmd test-kernel test-modules test-linux test-sudo test-root test-ssh test-systemd test-dist dist notes vulncheck fmt
+.PHONY: check tidy lint vet test test-cmd test-kernel test-modules test-linux test-sudo test-root test-ssh test-systemd test-dist dist notes vulncheck fmt mtimes
 
 # check is the gate for every change: tidy modules, lint (including
 # formatting), vet, race-enabled tests, and known vulnerabilities.
@@ -52,6 +52,13 @@ test-kernel:
 test-modules: MODULES := $(filter-out .,$(MODULES))
 test-modules:
 	@$(call each,go test -race ./...)
+
+# mtimes sets the time of every file from its content, and of every folder to
+# the same time, for CI. A checkout gives them the time it ran, by which Go
+# takes the files that a test reads for changed, and runs the test again.
+mtimes:
+	@git ls-files -s | perl -ne 'if (/^10\d+ ([0-9a-f]{7})\S* 0\t(.*)/) { my $$t = 1e9 + hex $$1; utime $$t, $$t, $$2 or die "$$2: $$!\n" }'
+	@find . -path './.git/*' -prune -o -type d -exec touch -t 200001010000 {} +
 
 # test-linux runs TEST, which is every test by default, on Linux in a container
 # with as many cores as a runner of CI, so that what fails only there is found
