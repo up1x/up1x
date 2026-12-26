@@ -41,7 +41,7 @@ func (p *Prepared) actions(ctx context.Context, res *Result) error {
 			ps.add("/spec", "%v", err)
 			continue
 		}
-		out := Action{Traits: traits, Agentic: k.Agentic(a.Name), CallsUnknown: p.callsUnknown(ctx, res, a)}
+		out := Action{Traits: traits, Assumed: traits.Assumed, Agentic: k.Agentic(a.Name), CallsUnknown: p.callsUnknown(ctx, res, a)}
 		timeout, err := timeoutOf(a, res.Spec)
 		if err != nil {
 			at := "/spec"

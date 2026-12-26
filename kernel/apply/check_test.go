@@ -1,6 +1,7 @@
 package apply_test
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -478,5 +479,168 @@ func TestCheckSaysNothingOfAnObjectTakenOutThatNeverRan(t *testing.T) {
 	e.write("up1x.yaml", officialEntry)
 	if got := e.check(nil); len(got) != 0 {
 		t.Errorf("check = %+v, want nothing: Service/web does not render, but was never run", got)
+	}
+}
+
+func TestCheckAndApplyTellOfAReferenceToWhatDoesNotExist(t *testing.T) {
+	t.Parallel()
+	const toko = "networks: { toko: {} }\n"
+	tests := []struct {
+		name, entry string
+		// at is where the finding is, and like what is suggested, if anything.
+		at, ref, like string
+	}{
+		{"a field", toko + "services:\n  web:\n    backend: docker\n    image: web\n    networks:\n      - network/toko\n      - network/tidakada\n", "up1x.yaml:14", "Network/tidakada", ""},
+		{"a field with a name mistyped", toko + "services:\n  web:\n    backend: docker\n    image: web\n    networks: [network/tokoo]\n", "up1x.yaml:12", "Network/tokoo", "Network/toko"},
+		{"a field with a group", toko + "services:\n  web:\n    backend: docker\n    image: web\n    networks: [network.runtime.up1x.dev/tko]\n", "up1x.yaml:12", "Network/tko", "Network/toko"},
+		{"refs in a template", "services:\n  db: { backend: docker, image: db }\n  web:\n    backend: docker\n    image: web\n    env:\n      DB: \"${refs['service/bd'].status.outputs.host}\"\n", "up1x.yaml:13", "Service/bd", ""},
+		{"a Secret", "hosts:\n  far:\n    ssh:\n      address: far\n      identity: { secret: tokn, key: value }\n---\napiVersion: up1x.dev/v1alpha1\nkind: Secret\nmetadata: { name: token }\nspec: {}\n", "up1x.yaml:11", "Secret/tokn", "Secret/token"},
+		{"a child of a Composition", toko + "pairs:\n  one:\n    net: tidakada\n", "up1x.yaml:9", "Network/tidakada", ""},
+		{"a field beside a text of the same words", toko + "services:\n  web:\n    backend: docker\n    image: network/tokoo\n    networks: [network/tokoo]\n", "up1x.yaml:12", "Network/tokoo", "Network/toko"},
+		{"an Overlay", toko + "services:\n  web:\n    backend: docker\n    image: web\n---\napiVersion: up1x.dev/v1alpha1\nkind: Overlay\nmetadata: { name: o }\nspec:\n  target: { kind: Service, name: web }\n  patch:\n    spec:\n      networks: [network/tokoo]\n", "up1x.yaml:20", "Network/tokoo", "Network/toko"},
+		{"a template that gives the reference", toko + "services:\n  web:\n    backend: docker\n    image: web\n    networks: [\"network/${project.name}\"]\n", "up1x.yaml:12", "Network/shop", ""},
+		{"the child of another Composition", "pairs:\n  one: { net: shared }\nservices:\n  api: { backend: docker, image: api, networks: [network/shared] }\n", "", "", ""},
+		{"what exists", toko + "services:\n  web: { backend: docker, image: web, networks: [network/toko] }\n", "", "", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			e := newOfficial(t, tt.entry)
+			// An apply tells the same, before it and as it stores the objects.
+			for _, req := range []apply.WorkspaceRequest{{DryRun: true}, {SaveOnly: true}} {
+				var got []string
+				for _, ch := range e.apply(req).Changes {
+					got = append(got, ch.Warnings...)
+				}
+				var want []string
+				if tt.ref != "" {
+					want = []string{"refers to " + tt.ref + ", which does not exist"}
+					if tt.like != "" {
+						want[0] += "; did you mean " + tt.like + "?"
+					}
+				}
+				if !slices.Equal(got, want) {
+					t.Errorf("apply %+v warns %q, want %q", req, got, want)
+				}
+				found := slices.DeleteFunc(e.check(nil), func(f check.Finding) bool { return f.Code != check.MissingReference })
+				if tt.ref == "" {
+					if len(found) > 0 {
+						t.Errorf("check finds %+v, want nothing", found)
+					}
+					continue
+				}
+				if !slices.Equal(brief(found), []string{"warning MissingReference " + tt.at}) || !strings.Contains(found[0].Message, tt.ref) || tt.like != "" && !strings.Contains(found[0].Suggestion, tt.like) ||
+					tt.like == "" && strings.Contains(found[0].Suggestion, "mean") {
+					t.Errorf("check finds %+v, want %s at %s, suggesting %q", found, tt.ref, tt.at, tt.like)
+				}
+			}
+		})
+	}
+}
+
+func TestAReferenceToWhatIsOnlyInTheStoreIsNoFinding(t *testing.T) {
+	t.Parallel()
+	e := newOfficial(t, "")
+	res := e.apply(apply.WorkspaceRequest{SaveOnly: true}).Installed
+	a := &apply.Applier{Store: e.store, Catalog: res.Catalog, Project: res.Project, Policies: res.Policies, Now: e.ws.Now}
+	if _, err := a.Apply(t.Context(), apply.Request{
+		Objects:      []object.Object{{APIVersion: "runtime.up1x.dev/v1alpha1", Kind: "Network", Metadata: object.Meta{Name: "stored"}, Spec: map[string]any{}}},
+		FieldManager: "cli", Principal: owner, Surface: principal.CLI, SaveOnly: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	e.write("up1x.yaml", officialEntry+"services:\n  web: { backend: docker, image: web, networks: [network/stored] }\n")
+	if got := e.check(nil); slices.ContainsFunc(got, func(f check.Finding) bool { return f.Code == check.MissingReference }) {
+		t.Errorf("check finds %+v, want nothing missing", got)
+	}
+}
+
+func TestAnApplyTellsOfASlotThatNamesWhatDoesNotExist(t *testing.T) {
+	t.Parallel()
+	e := newLifecycleEnvWith(t, siteFiles(""))
+	channel := e.object("Channel", "ops", `{}`)
+	site := e.site(`{"dbTest": {}, "webTest": {}, "notifier": "channel/opss"}`, nil)
+	for _, serve := range []bool{false, true} {
+		a := *e.applier
+		a.Serve, a.Owner = serve, owner.Name
+		res, err := a.Apply(t.Context(), apply.Request{Objects: []object.Object{channel, site}, FieldManager: "cli", Principal: owner, Surface: principal.CLI, DryRun: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// On a server it says nothing of other objects, which the caller may not read.
+		var want []string
+		if !serve {
+			want = []string{"refers to Channel/opss, which does not exist; did you mean Channel/ops?"}
+		}
+		if len(res.Changes[0].Warnings) > 0 || !slices.Equal(res.Changes[1].Warnings, want) {
+			t.Errorf("apply on a server %t warns %+v, want %q for the Site alone", serve, res.Changes, want)
+		}
+	}
+}
+
+func TestAnErrorAboutAnObjectOfAFileSaysWhereItIsWritten(t *testing.T) {
+	t.Parallel()
+	const overlay = "---\napiVersion: up1x.dev/v1alpha1\nkind: Overlay\nmetadata: { name: o }\nspec:\n  target: { kind: Service, name: web }\n  patch:\n    spec:\n      imag: x\n"
+	const manifest = "apiVersion: runtime.up1x.dev/v1alpha1\nkind: Service\nmetadata: { name: web }\nspec:\n  backend: docker\n  image: web\n  build:\n    context: more\n    dockrfile: D\n"
+	tests := []struct {
+		name, entry string
+		files       map[string]string
+		want        string
+	}{
+		{"a field of a shorthand", "services:\n  web:\n    backend: docker\n    imag: web\n", nil, `up1x.yaml:10:5: Service/web: /spec/imag: unknown field "imag"; did you mean "image"?`},
+		{"a value of the wrong type", "services:\n  web:\n    backend: docker\n    image: web\n    ports: \"8080:80\"\n", nil, `up1x.yaml:11:5: Service/web: /spec/ports: got string, want array`},
+		{"an option", "services:\n  web:\n    backend: dokcer\n    image: web\n", nil, `up1x.yaml:9:5: Service/web: /spec/backend: value must be one of 'launchd', 'systemd', 'docker', 'process'; did you mean "docker"?`},
+		{"a field in a manifest", "---\n" + manifest, nil, `up1x.yaml:16:5: Service/web: /spec/build/dockrfile: unknown field "dockrfile"; did you mean "dockerfile"?`},
+		{"a field in an included file", "include: [more/*.yaml]\n", map[string]string{"more/web.yaml": manifest}, `more/web.yaml:9:5: Service/web: /spec/build/dockrfile: unknown field "dockrfile"; did you mean "dockerfile"?`},
+		{"a field in an array", "services:\n  web:\n    backend: docker\n    image: web\n    volumes:\n      - { bind: ., path: /a }\n      - bind: .\n        path: /b\n        readonly: true\n", nil, `up1x.yaml:15:9: Service/web: /spec/volumes/1/readonly: unknown field "readonly"; did you mean "readOnly"?`},
+		{"a value that a template gives", "services:\n  web:\n    backend: docker\n    image: web\n    ports: \"${project.name}\"\n", nil, `up1x.yaml:11:5: Service/web: /spec/ports: got string, want array`},
+		{"a field of an Overlay", "services:\n  web:\n    backend: docker\n    image: web\n" + overlay, nil, `up1x.yaml:19:7: Service/web: /spec/imag: unknown field "imag"; did you mean "image"?`},
+		{"a field of the active layer", "services:\n  web:\n    backend: docker\n    image: web\n", map[string]string{"up1x.prod.yaml": strings.TrimPrefix(overlay, "---\n")}, `up1x.prod.yaml:8:7: Service/web: /spec/imag: unknown field "imag"; did you mean "image"?`},
+		{"a shorthand key", "service:\n  web:\n    backend: docker\n    image: web\n  api:\n    backend: docker\n    image: api\n", nil, `up1x.yaml:7:1: no installed kind claims the shorthand key "service"; did you mean "services"?`},
+		{"a key of the root", "polices: { a: {} }\n", nil, `up1x.yaml:7:1: no installed kind claims the shorthand key "polices"; did you mean "policies"?`},
+		{"a kind", "---\n" + strings.Replace(manifest, "kind: Service", "kind: Servce", 1), nil, `up1x.yaml:9:1: no installed kind is named "runtime.up1x.dev/Servce"; did you mean "runtime.up1x.dev/Service"?`},
+		{"an action", "policies: [{ name: p, kind: Command, action: rnu, allow: true }]\n", nil, `no matched kind or Interface has the action "rnu"; did you mean "run"?`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			e := newOfficial(t, "")
+			for name, data := range tt.files {
+				e.write(name, data)
+			}
+			e.write("up1x.yaml", officialEntry+tt.entry)
+			req := apply.WorkspaceRequest{DryRun: true}
+			if _, ok := tt.files["up1x.prod.yaml"]; ok {
+				req.Layer = &apply.Layer{Name: "prod"}
+			}
+			_, err := e.try(req)
+			ae, ok := errors.AsType[*apply.Error](err)
+			if !ok || !strings.HasSuffix(ae.Message, tt.want) || strings.Contains(ae.Message, "\n") {
+				t.Fatalf("apply = %v, want %s alone", err, tt.want)
+			}
+			// The details have the place too, and up1x check the same.
+			d, _ := ae.Details.(apply.ProblemDetails)
+			if len(d.Problems) != 1 || !strings.HasPrefix(ae.Message, fmt.Sprintf("%s:%d:%d: ", d.Problems[0].File, d.Problems[0].Line, d.Problems[0].Column)) {
+				t.Errorf("details = %+v, want the place that the message has", ae.Details)
+			}
+			found := slices.DeleteFunc(e.check(req.Layer), func(f check.Finding) bool { return f.Level != check.LevelError })
+			if len(found) != 1 || found[0].File != d.Problems[0].File || found[0].Line != d.Problems[0].Line || found[0].Column != d.Problems[0].Column {
+				t.Errorf("check finds %+v, want one error at the same place", found)
+			}
+		})
+	}
+}
+
+func TestAnErrorAboutWhatNoFileWritesHasNoPlace(t *testing.T) {
+	t.Parallel()
+	e := newOfficial(t, "services:\n  web: { backend: docker, image: web }\n")
+	res := e.apply(apply.WorkspaceRequest{SaveOnly: true}).Installed
+	a := &apply.Applier{Store: e.store, Catalog: res.Catalog, Project: res.Project, Policies: res.Policies, Now: e.ws.Now}
+	_, err := a.Apply(t.Context(), apply.Request{
+		Objects:      []object.Object{{APIVersion: "runtime.up1x.dev/v1alpha1", Kind: "Service", Metadata: object.Meta{Name: "web"}, Spec: map[string]any{"imag": "x"}}},
+		FieldManager: "cli", Principal: owner, Surface: principal.CLI, SaveOnly: true,
+	})
+	if ae, ok := errors.AsType[*apply.Error](err); !ok || ae.Message != `Service/web: /spec/imag: unknown field "imag"; did you mean "image"?` || ae.Details != nil {
+		t.Errorf("Apply = %v, want the pointer alone", err)
 	}
 }

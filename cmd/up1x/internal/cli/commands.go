@@ -7,6 +7,7 @@ import (
 	"encoding/json/jsontext"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"slices"
 	"strings"
@@ -23,6 +24,7 @@ import (
 	"github.com/up1x/up1x/kernel/object"
 	"github.com/up1x/up1x/kernel/render"
 	kernelrun "github.com/up1x/up1x/kernel/run"
+	"github.com/up1x/up1x/kernel/similar"
 	"github.com/up1x/up1x/kernel/sudoers"
 	"github.com/up1x/up1x/kernel/value"
 )
@@ -132,6 +134,7 @@ func cmdTrust(ctx context.Context, s *session, f *flags) error {
 		where = "of the server " + s.remote.Name
 	}
 	say(s.env.Stdout, "%s\n", msg(msgTrusted, where))
+	s.hint("up1x apply")
 	return nil
 }
 
@@ -293,7 +296,7 @@ func cmdLogs(ctx context.Context, s *session, f *flags) error {
 	}
 	var after int64
 	for {
-		logs, err := s.printLog(ctx, name, &after)
+		logs, err := s.printLog(ctx, name, &after, s.env.Stdout, s.env.Stderr)
 		if err != nil {
 			return err
 		}
@@ -309,19 +312,23 @@ func cmdLogs(ctx context.Context, s *session, f *flags) error {
 }
 
 // printLog prints a page of the log of the Run named name, the entries after
-// after, and moves after to the last one.
-func (s *session) printLog(ctx context.Context, name string, after *int64) (api.Logs, error) {
+// after, and moves after to the last one. What the Run wrote to its standard error
+// goes to stderr, and the rest to stdout, as it is. What cannot be written is an
+// error, as the output of the Run is what the command is for; the Run goes on.
+func (s *session) printLog(ctx context.Context, name string, after *int64, stdout, stderr io.Writer) (api.Logs, error) {
 	var logs api.Logs
 	p := api.GetParams{APIVersion: kinds.APIVersion, Kind: kinds.Run, Name: name, Subresource: api.SubLogs, After: *after}
 	if err := s.call(ctx, api.MethodGet, p, &logs); err != nil {
 		return logs, err
 	}
 	for _, e := range logs.Entries {
-		w := s.env.Stdout
+		w := stdout
 		if e.Stream == "stderr" {
-			w = s.env.Stderr
+			w = stderr
 		}
-		say(w, "%s", e.Data)
+		if _, err := io.WriteString(w, e.Data); err != nil {
+			return logs, fmt.Errorf("print the log of %s: %w", shortID(name), err)
+		}
 	}
 	*after = logs.Next
 	return logs, nil
@@ -420,7 +427,7 @@ func (s *session) askInputs(ctx context.Context, name string) (others bool, err 
 			if p.Value, err = s.readAnswer(in); err != nil {
 				return false, err
 			}
-		case requested(in):
+		case requested(in), unknown(in):
 			if p.Value, err = s.readAnswer(in); err != nil {
 				return false, err
 			}
@@ -507,40 +514,13 @@ func (s *session) give(ctx context.Context, p api.AnswerParams) (counted bool, e
 	return true, nil
 }
 
-// showApproval writes, once, what the approvals of the Run named name are
-// about, which is the same for each of them, such as in: who asks for which
-// action, its effective traits, and the plan or the summary of intent.
-func (s *session) showApproval(ctx context.Context, name string, in inputObject) error {
-	if s.shown[name] {
-		return nil
-	}
-	s.shown[name] = true
-	var r runObject
-	if err := s.call(ctx, api.MethodGet, api.GetParams{APIVersion: kinds.APIVersion, Kind: kinds.Run, Name: name}, &r); err != nil {
-		return err
-	}
-	var n yaml.Node
-	toNode(&n, in.Spec.Plan)
-	plan, err := yaml.Marshal(&n)
-	if err != nil {
-		return err
-	}
-	line := tableLine(s)
-	line("%s: %s of %s/%s, asked by %s", shortID(name), r.Spec.Action, r.Spec.Target.Kind, r.Spec.Target.Name, r.Spec.Principal)
-	line("traits: %s", traitsText(r.Status.Traits, false))
-	for l := range strings.Lines(string(plan)) {
-		line("  %s", strings.TrimSuffix(l, "\n"))
-	}
-	return nil
-}
-
 func (s *session) pendingInputs(ctx context.Context, run string) ([]inputObject, error) {
 	var all []inputObject
 	p := api.GetParams{APIVersion: kinds.APIVersion, Kind: kinds.Run, Name: run, Subresource: api.SubInput}
 	if err := s.call(ctx, api.MethodGet, p, &all); err != nil {
 		return nil, err
 	}
-	pending := slices.DeleteFunc(all, func(in inputObject) bool { return in.Status.Phase != kinds.InputPending || !approvable(in) })
+	pending := slices.DeleteFunc(all, func(in inputObject) bool { return in.Status.Phase != kinds.InputPending })
 	// The approvals come first and the password last, on one screen.
 	slices.SortStableFunc(pending, func(a, b inputObject) int {
 		switch {
@@ -554,9 +534,10 @@ func (s *session) pendingInputs(ctx context.Context, run string) ([]inputObject,
 	return pending, nil
 }
 
-// approvable reports whether up1x approve answers the Input in.
-func approvable(in inputObject) bool {
-	return in.Spec.Type == kinds.InputApproval || requested(in) || password(in)
+// unknown reports whether the kernel asks with the Input in what became of a Run
+// whose outcome is unknown.
+func unknown(in inputObject) bool {
+	return in.Spec.Type == kinds.InputChoice && !requested(in)
 }
 
 // password reports whether the Input in asks for the password of a
@@ -589,6 +570,12 @@ func (s *session) answerRun(ctx context.Context, name, value string, reject bool
 			if password(in) != passwords {
 				continue
 			}
+			if reject && unknown(in) {
+				err := usage("%s", msg(msgUnknownReject, shortID(name), ids.Short(name, nil)))
+				say(s.env.Stderr, "up1x: %s\n", err)
+				s.refused = cmp.Or(s.refused, err)
+				continue
+			}
 			p, ok, err := s.answerOf(ctx, name, in, value, reject)
 			if err != nil {
 				return awaiting, err
@@ -612,11 +599,11 @@ func (s *session) answerRun(ctx context.Context, name, value string, reject bool
 
 // answerOf returns the answer that up1x approve gives the Input in of the
 // Run named name: value for an approval. The answer to an Input a plugin
-// asked for is typed by a person at a terminal, never given on the command
+// asked for, or to what became of a Run, is typed by a person at a terminal, never given on the command
 // line; without a terminal there is none, and ok is false.
 func (s *session) answerOf(ctx context.Context, name string, in inputObject, value string, reject bool) (p api.AnswerParams, ok bool, err error) {
 	p = api.AnswerParams{Input: in.Metadata.Name, Value: value, ResourceVersion: in.Metadata.ResourceVersion}
-	if !requested(in) && !password(in) {
+	if in.Spec.Type == kinds.InputApproval {
 		if !reject {
 			err = s.showApproval(ctx, name, in)
 		}
@@ -641,7 +628,7 @@ func requested(in inputObject) bool {
 
 // readAnswer asks the person at the terminal for the answer to the Input
 // in that a plugin asked for: a line of text, one of the options of a
-// choice, or a secret at a hidden prompt.
+// choice, of which none is the default, or a secret at a hidden prompt.
 func (s *session) readAnswer(in inputObject) (string, error) {
 	if in.Spec.Type == kinds.InputSecret {
 		if !s.env.stdinTerminal() {
@@ -658,11 +645,13 @@ func (s *session) readAnswer(in inputObject) (string, error) {
 		// cannot clear.
 		return string(b), nil
 	}
-	if enum, _ := in.Spec.Schema["enum"].([]any); in.Spec.Type == kinds.InputChoice && len(enum) > 0 {
-		opts := make([]string, len(enum))
-		for i, o := range enum {
-			opts[i] = fmt.Sprint(o)
+	var opts []string
+	if enum, _ := in.Spec.Schema["enum"].([]any); in.Spec.Type == kinds.InputChoice {
+		for _, o := range enum {
+			opts = append(opts, fmt.Sprint(o))
 		}
+	}
+	if len(opts) > 0 {
 		say(s.env.Stdout, "%s", sudoers.Printable(msg(msgChoicePrompt, in.Spec.Prompt, strings.Join(opts, "/"))))
 	} else {
 		say(s.env.Stdout, "%s", sudoers.Printable(msg(msgInputPrompt, in.Spec.Prompt)))
@@ -672,7 +661,11 @@ func (s *session) readAnswer(in inputObject) (string, error) {
 	if err != nil && line == "" {
 		return "", fmt.Errorf("read the answer: %w", err)
 	}
-	return strings.TrimRight(line, "\r\n"), nil
+	answer := strings.TrimRight(line, "\r\n")
+	if len(opts) > 0 && !slices.Contains(opts, answer) {
+		return "", usage("nothing was answered: %q is none of %s", answer, strings.Join(opts, ", "))
+	}
+	return answer, nil
 }
 
 // ask asks a yes or no question at the terminal.
@@ -767,9 +760,19 @@ func (s *session) kind(ctx context.Context, text string) (*api.KindInfo, error) 
 	}
 	k, err := findKind(d.Kinds, text)
 	if err == nil && k == nil {
-		err = usage("no kind is named %q", text)
+		err = noKind(d.Kinds, text)
 	}
 	return k, err
+}
+
+// noKind is the error for text, which names none of all.
+func noKind(all []api.KindInfo, text string) error {
+	// Both names of one kind may be as close.
+	var singular, plural []string
+	for _, k := range all {
+		singular, plural = append(singular, cmp.Or(k.Names.Singular, k.Names.Kind)), append(plural, k.Names.Plural)
+	}
+	return usage("no kind is named %q%s", text, cmp.Or(similar.Suggest(text, singular), similar.Suggest(text, plural)))
 }
 
 // findKind returns the one of all that text names, as session.kind does, or

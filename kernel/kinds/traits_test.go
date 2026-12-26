@@ -96,11 +96,42 @@ func TestWorstTakesTheHeaviestOfEachField(t *testing.T) {
 	if diff := cmp.Diff(want, kinds.Worst(a, b)); diff != "" {
 		t.Errorf("Worst (-want +got):\n%s", diff)
 	}
-	if diff := cmp.Diff((*kinds.Traits)(nil).Complete(), kinds.Worst()); diff != "" {
+	heaviest := (*kinds.Traits)(nil).Complete()
+	heaviest.Assumed = false
+	if diff := cmp.Diff(heaviest, kinds.Worst()); diff != "" {
 		t.Errorf("Worst of nothing is not the heaviest traits:\n%s", diff)
 	}
 	// An unwritten field of one counts as its heaviest value.
 	if got := kinds.Worst(a, kinds.Traits{Effect: kinds.EffectNone}); got.Privilege != kinds.PrivilegeRoot || *got.Idempotent {
 		t.Errorf("Worst with partly written traits = %+v", got)
+	}
+}
+
+func TestIrreversibleIsAssumedOnlyWhileNobodyWritesIt(t *testing.T) {
+	t.Parallel()
+	unwritten, written, reversible := kinds.Traits{Effect: kinds.EffectWrite}, kinds.Traits{Reversibility: kinds.Irreversible}, kinds.Traits{Reversibility: kinds.Reversible}
+	for name, tt := range map[string]struct {
+		got           kinds.Traits
+		reversibility kinds.Reversibility
+		assumed       bool
+	}{
+		"nothing":                      {(*kinds.Traits)(nil).Complete(), kinds.Irreversible, true},
+		"traits without reversibility": {unwritten.Complete(), kinds.Irreversible, true},
+		"irreversible":                 {written.Complete(), kinds.Irreversible, false},
+		"reversible":                   {reversible.Complete(), kinds.Reversible, false},
+		"made heavier by privilege":    {unwritten.Heavier(kinds.Traits{Privilege: kinds.PrivilegeRoot}), kinds.Irreversible, true},
+		"made irreversible":            {unwritten.Heavier(written), kinds.Irreversible, false},
+		"what was, and says no more":   {written.Heavier(unwritten), kinds.Irreversible, false},
+		"reversible, made so":          {reversible.Heavier(written), kinds.Irreversible, false},
+		"the worst of ones assumed":    {kinds.Worst(reversible, unwritten, unwritten), kinds.Irreversible, true},
+		"the worst with one written":   {kinds.Worst(unwritten, written, reversible), kinds.Irreversible, false},
+		"what is not known":            {kinds.Worst(), kinds.Irreversible, false},
+	} {
+		if tt.got.Reversibility != tt.reversibility || tt.got.Assumed != tt.assumed {
+			t.Errorf("%s: %s, assumed %t; want %s, %t", name, tt.got.Reversibility, tt.got.Assumed, tt.reversibility, tt.assumed)
+		}
+		if again := tt.got.Complete(); again.Assumed != tt.assumed {
+			t.Errorf("%s: complete again it is assumed %t, want %t", name, again.Assumed, tt.assumed)
+		}
 	}
 }

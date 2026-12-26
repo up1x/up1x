@@ -387,12 +387,12 @@ func (w *Workspace) Apply(ctx context.Context, req WorkspaceRequest) (*Workspace
 		}
 	}
 
-	ctx, check, err := w.validate(ctx, l, req, id)
+	ctx, check, err := w.validate(ctx, l, req, res)
 	if err != nil {
-		return nil, err
+		return nil, l.place(err, res)
 	}
 	if err := w.store(ctx, l, req, res, check); err != nil {
-		return nil, err
+		return nil, l.place(err, res)
 	}
 	if req.DryRun {
 		return res, nil
@@ -956,6 +956,9 @@ func (w *Workspace) applyTx(ctx context.Context, tx *store.Tx, l *loaded, req Wo
 	for i := range changes {
 		changes[i].Converge = converges[changes[i].Target]
 	}
+	if err := warnMissing(ctx, tx, changes); err != nil {
+		return err
+	}
 	res.Changes = append(res.Changes, changes...)
 	return labelChanges(ctx, tx, l, before, res.Changes)
 }
@@ -1466,7 +1469,7 @@ func dropConditionType(status map[string]any, typ string) map[string]any {
 // validate them, asks the plugins, and returns the check of the apply
 // that stores l, or nil without Validate. A Package in use is left to the
 // apply that stores l, which handles it.
-func (w *Workspace) validate(ctx context.Context, l *loaded, req WorkspaceRequest, id string) (context.Context, func(*store.Tx) error, error) {
+func (w *Workspace) validate(ctx context.Context, l *loaded, req WorkspaceRequest, res *WorkspaceResult) (context.Context, func(*store.Tx) error, error) {
 	if w.Validate == nil {
 		return ctx, nil, nil
 	}
@@ -1474,7 +1477,9 @@ func (w *Workspace) validate(ctx context.Context, l *loaded, req WorkspaceReques
 	dry := req
 	dry.DryRun = true
 	validated, err := c.first(ctx, w.Store, func(tx *store.Tx) error {
-		return w.applyTx(ctx, tx, l, dry, &WorkspaceResult{ApplyID: id})
+		tried := &WorkspaceResult{ApplyID: res.ApplyID}
+		defer func() { res.Layer = tried.Layer }()
+		return w.applyTx(ctx, tx, l, dry, tried)
 	})
 	if ae, ok := errors.AsType[*Error](err); ok && ae.Reason == ReasonPackageInUse {
 		err = nil

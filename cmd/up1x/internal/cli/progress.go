@@ -46,11 +46,14 @@ func (s *session) showProgress() (stop func()) {
 			c.width, c.most = w, max(1, min(c.most, h-1))
 		}
 	}
-	env := s.env
+	env, program := s.env, s.program
 	s.env, s.screen = env.writingTo(over{c, env.Stdout}, over{c, env.Stderr}), c
+	if program != nil {
+		s.program = over{c, program}
+	}
 	return func() {
 		c.draw(nil)
-		s.env, s.screen = env, nil
+		s.env, s.screen, s.program = env, nil, program
 	}
 }
 

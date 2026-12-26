@@ -18,7 +18,7 @@ func TestExpandWritesTheFilesInFullAndAppliesToTheSame(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
 	w.write("up1x.yaml", strings.Replace(w.entry(), "    argv: [echo, hello from up1x]\n",
-		"    argv: [echo, \"on\", \"0x1F\", \"${project.name}\"]\n    env: { \"on\": \"yes\" }\n    metadata: { labels: { team: web } }\n", 1))
+		"    argv: [echo, \"on\", \"0x1F\", \"${project.name}\"]\n    env: { \"on\": \"yes\" }\n    metadata: { labels: { team: web } }\n", 1)+"policies: [{ name: ask, kind: Command, action: run, deny: closed today }]\n")
 	w.must("trust")
 	w.must("apply")
 	before := tree(t, w.repo)
@@ -63,8 +63,8 @@ func TestExpandWritesTheFilesInFullAndAppliesToTheSame(t *testing.T) {
 	if diff := cmp.Diff(command, w.object("command/hello")); diff != "" {
 		t.Errorf("the Command after applying what expand printed (-before +after):\n%s", diff)
 	}
-	if r := w.up1x(nil, "run", "command/hello"); r.code != 0 {
-		t.Errorf("run under the expanded Policy = %d %q %q, want it to run freely", r.code, r.stdout, r.stderr)
+	if r := w.up1x(nil, "run", "command/hello"); r.code != 3 || !strings.Contains(r.stderr, "closed today") {
+		t.Errorf("run under the expanded Policy = %d %q %q, want it denied", r.code, r.stdout, r.stderr)
 	}
 }
 

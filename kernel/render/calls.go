@@ -138,9 +138,11 @@ func (p *Prepared) resolveCall(ctx context.Context, sc StaticCall) (Call, error)
 	}
 	a := k.Action(sc.Action)
 	if a == nil {
-		return Call{}, fmt.Errorf("%s has no action %s", k.Name(), sc.Action)
+		return Call{}, fmt.Errorf("%s has no action %s%s", k.Name(), sc.Action, k.MeantAction(sc.Action))
 	}
 	c := Call{StaticCall: sc, Traits: heaviestOf(a)}
+	// The root files may say more of a target that is not known.
+	c.Traits.Assumed = false
 	if sc.Name == "" {
 		return c, nil
 	}

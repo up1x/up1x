@@ -18,6 +18,7 @@ import (
 	"github.com/up1x/up1x/kernel/plugin"
 	"github.com/up1x/up1x/kernel/render"
 	"github.com/up1x/up1x/kernel/run"
+	"github.com/up1x/up1x/kernel/schema"
 	"github.com/up1x/up1x/kernel/store"
 )
 
@@ -245,6 +246,10 @@ func (c checker) ask(ctx context.Context, vs []validation) error {
 				}
 			}
 			e := invalid("%s: plugin %s refuses it: %s", what, v.plugin, strings.Join(msgs, "; "))
+			for _, p := range res.Problems {
+				e.problems = append(e.problems, schema.Problem{Pointer: p.Field, Message: p.Message})
+			}
+			e.effective = v.params.Object.Spec
 			e.Details = ValidationDetails{Target: v.target, Plugin: v.plugin, Problems: res.Problems}
 			return about(e)
 		case len(res.Calls) > 0 && !v.orchestrates:

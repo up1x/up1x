@@ -206,3 +206,19 @@ func TestAuditExportUsage(t *testing.T) {
 		}
 	}
 }
+
+func TestAnApprovalNamesTheSecretsOfASpecAndNeverTheirValues(t *testing.T) {
+	t.Parallel()
+	w := auditedWS(t)
+	const plain = "approved-secret-value"
+	if r := w.up1x(opts{stdin: plain}, "secret", "set", "plain"); r.code != 0 {
+		t.Fatalf("secret set = %d %q", r.code, r.stderr)
+	}
+	r := w.up1x(opts{terminal: true, stdin: "y\n"}, "run", "m/m1", "risky")
+	if r.code != 0 || !strings.Contains(r.stderr, "\n    token:\n      key: \"value\"\n      secret: \"plain\"\n") {
+		t.Errorf("run = %d %q, want the reference to the Secret", r.code, r.stderr)
+	}
+	if out := r.stderr + w.must("get", "inputs", "-o", "json").stdout; strings.Contains(out, plain) {
+		t.Errorf("the approval holds the value: %q", out)
+	}
+}

@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/up1x/up1x/kernel/catalog"
@@ -165,6 +167,83 @@ func (p *Prepared) references(ctx context.Context, spec map[string]any, ps *prob
 		}
 		return false
 	})
+	return out
+}
+
+// Where returns the JSON Pointers within the object of what refers to ref as it is
+// written, with the Overlays applied: the fields with x-up1x-ref that name it, then the
+// templates that read refs of it, and then, for an orchestrator whose plugin named its
+// calls, the text beside the action of each that calls it.
+func (p *Prepared) Where(ref ObjectRef) []string {
+	if p.kind.Schema == nil {
+		return nil
+	}
+	var out []string
+	spec := p.spec.Value()
+	walk(p.kind.Schema.Root(), spec, "", func(n schema.Node, v any, ptr string) bool {
+		if p.spec.Template(ptr) {
+			return false
+		}
+		d, ok := refSpec(n)
+		if !ok {
+			return true
+		}
+		for i, item := range refItems(d, v) {
+			at := ptr
+			if d.iface != "" && d.many {
+				at = appendIndex(ptr, i)
+			}
+			if is, err := p.r.resolveRef(d, item); err == nil && is == ref {
+				out = append(out, "/spec"+at)
+			}
+		}
+		return false
+	})
+	for _, ptr := range p.spec.Templates() {
+		if slices.ContainsFunc(p.spec.RefsAt(ptr), func(key string) bool {
+			t := p.refs[key]
+			return t.kind != nil && refTo(t.kind, t.name) == ref
+		}) {
+			out = append(out, "/spec"+ptr)
+		}
+	}
+	for _, c := range p.in.Calls {
+		if (ObjectRef{APIVersion: c.APIVersion, Kind: c.Kind, Name: c.Name}) == ref {
+			out = append(out, p.callAt(spec, "/spec", ref, c.Action)...)
+		}
+	}
+	return out
+}
+
+// callAt returns the JSON Pointers, from ptr on, of the texts within v that name ref
+// as a call does, <kind>/<name>, in an object that names action too. The protocol does
+// not say where a plugin read a call.
+func (p *Prepared) callAt(v any, ptr string, ref ObjectRef, action string) []string {
+	var out []string
+	switch v := v.(type) {
+	case []any:
+		for i, item := range v {
+			out = append(out, p.callAt(item, appendIndex(ptr, i), ref, action)...)
+		}
+	case map[string]any:
+		names := slices.Sorted(maps.Keys(v))
+		calls := slices.ContainsFunc(names, func(k string) bool { return v[k] == action })
+		for _, k := range names {
+			at := appendToken(ptr, k)
+			s, ok := v[k].(string)
+			if !ok {
+				out = append(out, p.callAt(v[k], at, ref, action)...)
+				continue
+			}
+			kind, name, ok := strings.Cut(s, "/")
+			if !ok || !calls || name != ref.Name {
+				continue
+			}
+			if k, err := p.r.kindByName(kind); err == nil && refTo(k, name) == ref {
+				out = append(out, at)
+			}
+		}
+	}
 	return out
 }
 

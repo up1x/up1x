@@ -12,6 +12,8 @@ import (
 	"github.com/up1x/up1x/kernel/object"
 	"github.com/up1x/up1x/kernel/packages"
 	"github.com/up1x/up1x/kernel/schema"
+	"github.com/up1x/up1x/kernel/similar"
+	"github.com/up1x/up1x/kernel/workspace"
 )
 
 // Kind is a kind that a workspace can use.
@@ -87,6 +89,19 @@ func (k *Kind) Action(name string) *kinds.Action {
 		return nil
 	}
 	return &k.Spec.Actions[i]
+}
+
+// MeantAction returns what an error about name, which is no action of the kind, ends
+// with: the action that was likely meant, as similar.Suggest writes it.
+func (k *Kind) MeantAction(name string) string {
+	if k.Spec == nil {
+		return ""
+	}
+	var names []string
+	for _, a := range k.Spec.Actions {
+		names = append(names, a.Name)
+	}
+	return similar.Suggest(name, names)
 }
 
 // Orchestrates reports whether the action of k named action runs other
@@ -179,6 +194,8 @@ type NotFoundError struct {
 	// Name is <group>/v<N> for an Interface.
 	Name      string
 	Interface bool
+	// meant is what similar.Suggest gives for the kind that was likely meant.
+	meant string
 }
 
 // Error implements the error interface.
@@ -186,7 +203,7 @@ func (e *NotFoundError) Error() string {
 	if e.Interface {
 		return "no installed Interface is " + e.Name
 	}
-	return fmt.Sprintf("no installed kind is named %q", e.Name)
+	return fmt.Sprintf("no installed kind is named %q", e.Name) + e.meant
 }
 
 // AmbiguousError reports a name that several installed kinds answer to.
@@ -208,7 +225,7 @@ func (c *Catalog) Kind(name string) (*Kind, error) {
 		if k, ok := c.byName[name]; ok {
 			return k, nil
 		}
-		return nil, &NotFoundError{Name: name}
+		return nil, &NotFoundError{Name: name, meant: c.meant(name)}
 	}
 	return c.only(name, func(k *Kind) bool { return k.Names.Kind == name })
 }
@@ -234,7 +251,7 @@ func (c *Catalog) only(name string, match func(*Kind) bool) (*Kind, error) {
 	}
 	switch len(found) {
 	case 0:
-		return nil, &NotFoundError{Name: name}
+		return nil, &NotFoundError{Name: name, meant: c.meant(name)}
 	case 1:
 		return found[0], nil
 	}
@@ -244,6 +261,29 @@ func (c *Catalog) only(name string, match func(*Kind) bool) (*Kind, error) {
 	}
 	slices.Sort(names)
 	return nil, &AmbiguousError{Name: name, Candidates: names}
+}
+
+// meant suggests a kind for name, <group>/<Kind> or a Kind alone, which is none:
+// one whose Kind is close, of the same group when that is written.
+func (c *Catalog) meant(name string) string {
+	group, kind, qualified := strings.Cut(name, "/")
+	if !qualified {
+		kind = name
+	}
+	var names []string
+	for _, k := range c.kinds {
+		if !qualified || k.Group == group {
+			names = append(names, k.Names.Kind)
+		}
+	}
+	n := similar.Name(kind, names)
+	switch {
+	case n == "":
+		return ""
+	case qualified:
+		n = group + "/" + n
+	}
+	return fmt.Sprintf("; did you mean %q?", n)
 }
 
 // Interface returns the Interface written name, as <group>/v<N>.
@@ -282,7 +322,7 @@ func (c *Catalog) ForObject(apiVersion, kind string) (*Kind, error) {
 	}
 	k, ok := c.byName[group+"/"+kind]
 	if !ok {
-		return nil, &NotFoundError{Name: group + "/" + kind}
+		return nil, &NotFoundError{Name: group + "/" + kind, meant: c.meant(group + "/" + kind)}
 	}
 	if version != k.Version {
 		return nil, fmt.Errorf("version %s of kind %s is not installed; the installed version is %s", version, k.Name(), k.Version)
@@ -301,6 +341,9 @@ func (c *Catalog) Shorthand(key string) (*Kind, error) {
 			names[i] = k.Name()
 		}
 		return nil, fmt.Errorf("shorthand key %q is claimed by %s, so it stands for none of them; write these objects as manifests with apiVersion and kind", key, strings.Join(names, " and "))
+	}
+	if meant := similar.Suggest(key, append(sortedKeys(c.shorthands), workspace.RootKeys()...)); meant != "" {
+		return nil, fmt.Errorf("no installed kind claims the shorthand key %q%s", key, meant)
 	}
 	return nil, fmt.Errorf("no installed kind claims the shorthand key %q; install the Package of its kind, or write these objects as manifests with apiVersion and kind", key)
 }

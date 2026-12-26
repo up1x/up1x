@@ -362,3 +362,23 @@ func TestKindWithoutSpecSchemaHasAnEmptySpec(t *testing.T) {
 		t.Errorf("a spec with a field: %v, want an error naming the field", err)
 	}
 }
+
+func TestWhatAnInterfaceSaysCannotBeUndoneIsNotAssumedOfItsImplementation(t *testing.T) {
+	t.Parallel()
+	const inputs = "{ required: [text], properties: { text: { type: string }, level: { enum: [info, warn, error] } } }"
+	r := install(t, notifyFiles(t, channel("{ interface: notify.up1x.dev/v1, map: { status.outputs.ready: 'true' }, actions: { send: send-message } }", "",
+		"{ name: send-message, inputs: "+inputs+", traits: { effect: write, privilege: user } }, { name: own, traits: { effect: write, privilege: user } }")), officialHere)
+	if r.err != nil {
+		t.Fatalf("Install: %v", r.err)
+	}
+	k, err := r.cat.Kind("telegram.example.dev/TelegramChannel")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for action, assumed := range map[string]bool{"send-message": false, "own": true} {
+		got, err := k.Traits(action, k.Action(action).Traits.Complete(), map[string]any{})
+		if err != nil || got.Reversibility != kinds.Irreversible || got.Assumed != assumed || got.Privilege != kinds.PrivilegeUser {
+			t.Errorf("traits of %s = %+v (%v), want irreversible, assumed %t, and else as written", action, got, err, assumed)
+		}
+	}
+}

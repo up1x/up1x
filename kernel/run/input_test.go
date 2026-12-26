@@ -1,11 +1,17 @@
 package run_test
 
 import (
+	"bytes"
+	"encoding/json/v2"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
+
+	"github.com/google/go-cmp/cmp"
 
 	"github.com/up1x/up1x/kernel/expr"
 	"github.com/up1x/up1x/kernel/internal/kerneltest"
@@ -450,7 +456,7 @@ func TestSummaryOfIntentBindsTheArgv(t *testing.T) {
 	traits := kinds.Traits{Effect: kinds.EffectWrite, Reversibility: kinds.Irreversible}
 	digestOf := func(argv ...any) (map[string]any, string) {
 		c.Spec.Inputs = map[string]any{"argv": argv}
-		s, err := run.Summary(c, traits, nil)
+		s, err := run.Summary(c, map[string]any{"image": "nginx"}, traits, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -464,6 +470,9 @@ func TestSummaryOfIntentBindsTheArgv(t *testing.T) {
 	if s["note"] != run.NoPreview || s["action"] != "deploy" {
 		t.Errorf("summary = %v", s)
 	}
+	if spec, _ := s["spec"].(map[string]any); spec["image"] != "nginx" {
+		t.Errorf("summary = %v, want the spec of the target", s)
+	}
 	argv := s["inputs"].(map[string]any)["argv"].([]any)
 	tr := s["traits"].(map[string]any)
 	if len(argv) != 2 || tr["reversibility"] != "irreversible" || tr["privilege"] != "root" {
@@ -471,6 +480,70 @@ func TestSummaryOfIntentBindsTheArgv(t *testing.T) {
 	}
 	if _, b := digestOf("rm", "-rf", "/"); a == b {
 		t.Error("another argv kept the digest of the Input")
+	}
+}
+
+func TestAnInputHoldsTheStartOfALongSpecAndTheDigestOfAllOfIt(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	long := strings.Repeat("é", 200<<10)
+	many := map[string]any{}
+	for i := range 40000 {
+		many[strconv.Itoa(i)] = "x"
+	}
+	for name, tt := range map[string]struct {
+		spec map[string]any
+		want func(shown any) bool
+	}{
+		"a long text": {map[string]any{"script": long + "a", "argv": []any{"echo"}}, func(shown any) bool {
+			spec, _ := shown.(map[string]any)
+			text, _ := spec["script"].(string)
+			return strings.HasPrefix(text, "éé") && len(text) > 100<<10 && utf8.ValidString(text) && strings.HasSuffix(text, " more bytes are left out here") && cmp.Equal(spec["argv"], []any{"echo"})
+		}},
+		"many short texts": {map[string]any{"env": many}, func(shown any) bool {
+			s, _ := shown.(string)
+			return strings.Contains(s, "too much to show")
+		}},
+	} {
+		plan := map[string]any{"spec": tt.spec, "action": "deploy", "nodes": []any{map[string]any{"name": "db", "spec": map[string]any{"script": long}}, map[string]any{"name": "web"}}}
+		before, err := json.Marshal(plan, json.Deterministic(true))
+		if err != nil {
+			t.Fatal(err)
+		}
+		c, ins := judge(t, e, "deploy", policy.Decision{Obligations: []policy.Obligation{ownerObligation("a")}}, plan)
+		in := e.input(t, ins[0].Object.Metadata.Name)
+		if want, err := run.InputDigest(c.Status.Digest, plan); err != nil || in.Spec.Digest != want {
+			t.Errorf("%s: the digest is %s, %v; want %s, of all of the plan", name, in.Spec.Digest, err, want)
+		}
+		b, err := json.Marshal(in.Spec.Plan)
+		if err != nil || len(b) > 300<<10 {
+			t.Errorf("%s: the plan of the Input takes %d bytes, %v; want it cut", name, len(b), err)
+		}
+		if !tt.want(in.Spec.Plan["spec"]) {
+			t.Errorf("%s: the Input shows %.200v", name, in.Spec.Plan["spec"])
+		}
+		node, _ := in.Spec.Plan["nodes"].([]any)[0].(map[string]any)["spec"].(map[string]any)
+		if text, _ := node["script"].(string); !strings.HasSuffix(text, "left out here") {
+			t.Errorf("%s: a node shows %.100v, want it cut too", name, node)
+		}
+		if after, _ := json.Marshal(plan, json.Deterministic(true)); !bytes.Equal(before, after) {
+			t.Errorf("%s: the plan given changed", name)
+		}
+	}
+}
+
+func TestAnInputShowsAsMuchOfASpecAsFits(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	for _, size := range []int{200 << 10, 257 << 10, 300 << 10, 5 << 20} {
+		plan := map[string]any{"spec": map[string]any{"script": strings.Repeat("x", size)}}
+		_, ins := judge(t, e, "deploy", policy.Decision{Obligations: []policy.Obligation{ownerObligation("a")}}, plan)
+		shown := e.input(t, ins[0].Object.Metadata.Name).Spec.Plan
+		text, _ := shown["spec"].(map[string]any)["script"].(string)
+		cut := size > 256<<10
+		if (shown["specCut"] == true) != cut || !cut && len(text) != size || cut && (len(text) < 255<<10 || len(text) > 256<<10) {
+			t.Errorf("a script of %d bytes shows %d, cut %v", size, len(text), shown["specCut"])
+		}
 	}
 }
 

@@ -45,7 +45,7 @@ Any other reason for which an apply refuses files ([`apply.md`](apply.md)) is
 an error with that reason as its code. When the apply is refused, also for
 `WaitsForDeletion`, the other checks read the objects as they are declared,
 without the built-in objects of Packages and the children of Compositions. So
-`AllowsAnyCommand`, `PolicyNeedsRuntimeValue` and `LayerDropsLabels` find
+`AllowsAnyCommand`, `PolicyNeedsRuntimeValue`, `MissingReference` and `LayerDropsLabels` find
 nothing then.
 
 ## Policies and Roles
@@ -66,7 +66,7 @@ take, only `ApprovalMerged` is checked, without a place.
 ## Objects
 
 The checks also look at the children of Compositions. The kernel knows no kind
-of a Package: but for `DataNearLimit`, these checks come from the `up1x`
+of a Package: but for `MissingReference` and `DataNearLimit`, these checks come from the `up1x`
 program that runs it.
 
 | Code | Level | Finds |
@@ -79,6 +79,7 @@ program that runs it.
 | `KernelInSystemService` | error | A Service with `scope: system` that runs `up1x kernel`. |
 | `UnverifiedWebhook` | warning | A Source of type `webhook` with `insecure: true`. |
 | `SourceReadsServer` | warning | A rule of a Role that grants `apply` on Sources without a `when`: one of type `file` or `poll` reads from the server ([`rbac.md`](rbac.md#sources-read-from-the-server)). |
+| `MissingReference` | warning | An object that refers to one that no file declares and the store does not have: in a field with `x-up1x-ref`, a slot or `refs` of a `${...}`, or as the target of a step of a Workflow or of a Trigger, once the plugin named those. The finding is where the reference is written, in an Overlay too, or at the object when no file writes it, as for a child of a Composition. When one object of the kind has a name that is close, it is suggested. An apply warns of the same. |
 | `DataNearLimit` | warning | A data kind with 80 % or more of the 1000 objects it may have, or an object of one whose effective spec takes 80 % or more of 64 KiB as JSON. Nothing refuses more yet. |
 
 ## Files and the store

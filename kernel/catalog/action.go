@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/up1x/up1x/kernel/expr"
 	"github.com/up1x/up1x/kernel/kinds"
@@ -96,6 +97,12 @@ func (k *Kind) Traits(action string, base kinds.Traits, self map[string]any) (ki
 	for _, o := range info.overrides {
 		out = out.Heavier(o.Traits)
 	}
+	// Who writes the Interface says it for every kind that implements it.
+	out.Assumed = out.Assumed && !slices.ContainsFunc(k.implementations, func(im *Implementation) bool {
+		return slices.ContainsFunc(im.Interface.Spec.Actions, func(ia kinds.Action) bool {
+			return im.Actions[ia.Name] == action && ia.Traits != nil && ia.Traits.Reversibility == kinds.Irreversible
+		})
+	})
 	return out, nil
 }
 

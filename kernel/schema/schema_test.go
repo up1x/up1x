@@ -301,7 +301,7 @@ func TestMessagesNameTheField(t *testing.T) {
 	want := []schema.Problem{
 		{Pointer: "", Message: `missing required field "name"`},
 		{Pointer: "/port", Message: "got number, want integer"},
-		{Pointer: "/prot", Message: `unknown field "prot"`},
+		{Pointer: "/prot", Message: `unknown field "prot"; did you mean "port"?`},
 	}
 	if diff := cmp.Diff(want, ps); diff != "" {
 		t.Errorf("(-want +got):\n%s", diff)
@@ -437,6 +437,25 @@ func TestFieldNameProblemsKeepTheirPointerAmongSiblings(t *testing.T) {
 	for _, p := range ps {
 		if p.Pointer != "/apps/Bad" && p.Pointer != "/libs/Bad" && p.Pointer != "/Bad" {
 			t.Errorf("problem %v points at no object that has the name", p)
+		}
+	}
+}
+
+func TestAProblemSuggestsTheNameThatIsClose(t *testing.T) {
+	t.Parallel()
+	const list = `{"type": "array", "items": {"type": "object", "properties": {"image": {"type": "string"}}, "additionalProperties": false}}`
+	for name, tc := range map[string]struct{ schema, instance, want string }{
+		"a field":                {`{"type": "object", "properties": {"image": {}, "env": {}}}`, `{"imag": 1}`, `/imag: unknown field "imag"; did you mean "image"?`},
+		"a field far from any":   {`{"type": "object", "properties": {"image": {}, "env": {}}}`, `{"zzz": 1}`, `/zzz: unknown field "zzz"`},
+		"two that are as close":  {`{"type": "object", "properties": {"sort": {}, "fort": {}}}`, `{"port": 1}`, `/port: unknown field "port"`},
+		"in a map of arrays":     {`{"type": "object", "additionalProperties": ` + list + `}`, `{"a": [{}, {"imgae": "x"}]}`, `/a/1/imgae: unknown field "imgae"; did you mean "image"?`},
+		"in a branch":            {`{"type": "object", "oneOf": [{"properties": {"image": {}}, "required": ["image"]}, {"properties": {"build": {}}, "required": ["build"]}]}`, `{"build": 1, "imag": 1}`, `/imag: unknown field "imag"; did you mean "image"?`},
+		"an option":              {`{"enum": ["docker", "process", 1]}`, `"dokcer"`, `did you mean "docker"?`},
+		"an option far from any": {`{"enum": ["docker", "process"]}`, `"x"`, `'process'`},
+	} {
+		err := compile(t, tc.schema).Validate(decode(t, tc.instance))
+		if err == nil || !strings.HasSuffix(err.Error(), tc.want) {
+			t.Errorf("%s: Validate = %v, want %s", name, err, tc.want)
 		}
 	}
 }

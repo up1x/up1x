@@ -53,6 +53,10 @@ type Subject struct {
 	// object it refers to, holds anything written through the API. allow
 	// never frees such a target.
 	APIContribution bool
+	// ByPerson reports a target whose spec, and that of each Overlay that patches it,
+	// a user wrote last, rather than an agent. For a child of a Composition it is about
+	// the Composition at the top.
+	ByPerson bool
 	// Action is the action, Implements the action of an Interface that it
 	// implements, and Traits its effective traits.
 	Action       string
@@ -80,12 +84,16 @@ type Request struct {
 	Depth      int
 	CreatedBy  string
 	OnBehalfOf string
+	// ByHand reports a Run that its principal asked for by itself, or a child of
+	// one: none that an apply, an event or a controller made, or whose steps an agent
+	// wrote last.
+	ByHand bool
 }
 
 // Obligation is an Input that a Run must have answered before it runs.
 type Obligation struct {
-	// Policies are the Policies whose require made it, empty for a default
-	// obligation.
+	// Policies are the Policies whose require made it, empty for one that is a
+	// default obligation alone.
 	Policies    []string
 	From        []string
 	Quorum      int
@@ -146,10 +154,11 @@ func (set *Set) Evaluate(s Subject, req Request) (Decision, error) {
 	if err != nil || d.Denied {
 		return d, err
 	}
-	d.Obligations = set.merge(requires)
+	var defaults []Obligation
 	if def != nil {
-		d.Obligations = append(d.Obligations, *def)
+		defaults = append(defaults, *def)
 	}
+	d.Obligations = set.obligations(requires, defaults)
 	return d, nil
 }
 
@@ -402,31 +411,40 @@ func (set *Set) isPrincipal(pr string, req Request) bool {
 	return slices.Contains(principal.ForCEL(req.Principal, req.Surface, req.Owner, set.Project.Groups).Groups, group)
 }
 
-// merge returns the obligations of the require Policies ps, merged per
-// from: the largest quorum, selfApprove only when all allow it, and the
-// shortest expiry.
-func (set *Set) merge(ps []*Policy) []Obligation {
-	var out []Obligation
-	index := map[string]int{}
+// obligations returns what a Run has to have answered: what the require Policies ps
+// ask, and the default obligations. Those with the same from merge: the largest
+// quorum, selfApprove only when all allow it, and the shortest expiry. A local
+// kernel has one user, who meets every from, so there they all merge into one.
+func (set *Set) obligations(ps []*Policy, defaults []Obligation) []Obligation {
+	var all []Obligation
 	for _, p := range ps {
 		in := p.Spec.Require.Input
-		from := slices.Sorted(slices.Values(in.From))
-		key := strings.Join(from, "\x00")
-		quorum := max(in.Quorum, 1)
-		self := set.SelfApprove(in.SelfApprove)
-		i, seen := index[key]
-		if !seen {
-			index[key] = len(out)
-			out = append(out, Obligation{Policies: []string{p.Name}, From: from, Quorum: quorum, SelfApprove: self, ExpiresIn: p.expiresIn, Prompt: p.Spec.Message})
+		all = append(all, Obligation{
+			Policies: []string{p.Name}, From: slices.Sorted(slices.Values(in.From)), Quorum: max(in.Quorum, 1),
+			SelfApprove: set.SelfApprove(in.SelfApprove), ExpiresIn: p.expiresIn, Prompt: p.Spec.Message,
+		})
+	}
+	var out []Obligation
+	for i, next := range append(all, defaults...) {
+		at := slices.IndexFunc(out, func(o Obligation) bool { return !set.server || slices.Equal(o.From, next.From) })
+		if at < 0 {
+			out = append(out, next)
 			continue
 		}
-		o := &out[i]
-		o.Policies = append(o.Policies, p.Name)
-		o.Quorum = max(o.Quorum, quorum)
-		o.SelfApprove = o.SelfApprove && self
-		o.ExpiresIn = min(o.ExpiresIn, p.expiresIn)
-		if p.Spec.Message != "" {
-			o.Prompt = strings.TrimPrefix(o.Prompt+"\n"+p.Spec.Message, "\n")
+		o := &out[at]
+		for _, f := range next.From {
+			if !slices.Contains(o.From, f) {
+				o.From = append(o.From, f)
+			}
+		}
+		slices.Sort(o.From)
+		o.Policies = append(o.Policies, next.Policies...)
+		o.Quorum = max(o.Quorum, next.Quorum)
+		o.SelfApprove = o.SelfApprove && next.SelfApprove
+		o.ExpiresIn = min(o.ExpiresIn, next.ExpiresIn)
+		// What a Policy says comes before the message ID of a default.
+		if next.Prompt != "" && (i < len(all) || o.Prompt == "") {
+			o.Prompt = strings.TrimPrefix(o.Prompt+"\n"+next.Prompt, "\n")
 		}
 	}
 	return out
@@ -466,8 +484,14 @@ func (set *Set) defaults(s Subject, req Request, allows []*Policy) (*Obligation,
 	agent := req.Principal.IsAgent()
 	serve := set.Project.Profile == kinds.ProfileServe
 
+	// What a person types on their own machine is their decision already, unless
+	// someone said that it cannot be undone, or an agent may have written it: through
+	// the API, or in the files as the last one to apply a change of it. A person who
+	// applies sees what changes; of what an agent applied, the approval tells first.
+	typed := t.Assumed && req.ByHand && !agent && !serve && !s.APIContribution && s.ByPerson
+
 	var prompts []string
-	if irreversible && !freed(func(p *Policy) bool { return names(p) || traitNamed(p, kinds.Irreversible, "") }) {
+	if irreversible && !typed && !freed(func(p *Policy) bool { return names(p) || traitNamed(p, kinds.Irreversible, "") }) {
 		prompts = append(prompts, PromptIrreversible)
 	}
 	if root && !freed(func(p *Policy) bool { return names(p) || traitNamed(p, "", kinds.PrivilegeRoot) }) {

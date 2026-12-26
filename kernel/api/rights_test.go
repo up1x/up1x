@@ -806,7 +806,7 @@ func TestTheProfileServeOfALocalKernelLeavesEveryApprovalToTheOwner(t *testing.T
 		{cli, "risky", 1, kinds.PhaseSucceeded},
 		{cli, "apply", 1, kinds.PhaseSucceeded},
 		{agent, "run", 1, kinds.PhaseSucceeded},
-		{agent, "apply", 2, kinds.PhaseSucceeded},
+		{agent, "apply", 1, kinds.PhaseSucceeded},
 		{agent, "risky", 0, kinds.PhaseDenied},
 	} {
 		var res api.RunResult

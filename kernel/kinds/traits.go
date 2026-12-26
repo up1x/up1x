@@ -39,6 +39,10 @@ type Traits struct {
 	Idempotent    *bool         `json:"idempotent,omitzero"`
 	DryRun        *bool         `json:"dryRun,omitzero"`
 	Privilege     Privilege     `json:"privilege,omitzero"`
+	// Assumed reports, of complete traits, that they are irreversible only as
+	// nobody wrote whether the action can be undone. It is no claim, so that it is
+	// left out wherever traits are written.
+	Assumed bool `json:"-"`
 }
 
 // Complete returns base traits with every unwritten field set to its most
@@ -52,6 +56,7 @@ func (t *Traits) Complete() Traits {
 		Idempotent:    new(false),
 		DryRun:        new(false),
 		Privilege:     PrivilegeRoot,
+		Assumed:       true,
 	}
 	if t == nil {
 		return out
@@ -60,7 +65,7 @@ func (t *Traits) Complete() Traits {
 		out.Effect = t.Effect
 	}
 	if t.Reversibility != "" {
-		out.Reversibility = t.Reversibility
+		out.Reversibility, out.Assumed = t.Reversibility, t.Assumed
 	}
 	if t.Idempotent != nil {
 		out.Idempotent = new(*t.Idempotent)
@@ -101,14 +106,19 @@ func (t *Traits) Lighter(base Traits) []string {
 
 // Heavier returns the complete traits t made heavier by the partial traits
 // set: each field that set writes with a heavier value than t takes it. A
-// lighter value in set never makes t lighter.
+// lighter value in set never makes t lighter. What is irreversible in either as
+// written is so in the result.
 func (t Traits) Heavier(set Traits) Traits {
 	out := t.Complete()
 	if set.Effect != "" && effectRank[set.Effect] > effectRank[out.Effect] {
 		out.Effect = set.Effect
 	}
-	if set.Reversibility != "" && reversibilityRank[set.Reversibility] > reversibilityRank[out.Reversibility] {
-		out.Reversibility = set.Reversibility
+	switch by := reversibilityRank[set.Reversibility] - reversibilityRank[out.Reversibility]; {
+	case set.Reversibility == "" || by < 0:
+	case by > 0:
+		out.Reversibility, out.Assumed = set.Reversibility, set.Assumed
+	default:
+		out.Assumed = out.Assumed && set.Assumed
 	}
 	if set.Idempotent != nil && !*set.Idempotent {
 		out.Idempotent = new(false)
@@ -128,7 +138,10 @@ func (t Traits) Heavier(set Traits) Traits {
 // it returns the heaviest traits of all, as for traits not written.
 func Worst(traits ...Traits) Traits {
 	if len(traits) == 0 {
-		return (*Traits)(nil).Complete()
+		// What is not known at all is taken as written.
+		out := (*Traits)(nil).Complete()
+		out.Assumed = false
+		return out
 	}
 	out := traits[0].Complete()
 	for _, t := range traits[1:] {

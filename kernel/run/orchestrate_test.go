@@ -846,11 +846,13 @@ func TestAChildBoundLongerThanAWeekIsRefused(t *testing.T) {
 func TestAnOrchestratorPastItsBoundWhileItAwaitsAnInputFails(t *testing.T) {
 	e, a := newFlowEnv(t, "")
 	e.start()
-	f := e.mustFlow(a, `{"timeout": "1s", "test": {"do": "ask", "input": {"type": "text", "prompt": "Why?"}}}`)
+	// The invoke has that long too, by the real clock, so it is no less than a slow
+	// machine needs.
+	f := e.mustFlow(a, `{"timeout": "1m", "test": {"do": "ask", "input": {"type": "text", "prompt": "Why?"}}}`)
 	parent := e.submit(f, "run", runOptions{})
 	e.awaitPhase(parent, kinds.PhaseAwaitingInput)
 	c := e.await(parent, "Failed", func(s run.State) bool {
-		e.clock.add(time.Second)
+		e.clock.add(time.Minute)
 		return s.Phase == kinds.PhaseFailed
 	})
 	if c.Status.Error.Reason != run.ReasonTimeout {

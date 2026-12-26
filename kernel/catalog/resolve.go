@@ -29,7 +29,10 @@ func (c *Catalog) Resolve(files *workspace.Files) ([]manifest.Manifest, error) {
 		s := &files.Shorthands[i]
 		k, err := c.Shorthand(s.Key)
 		if err != nil {
-			errs.Add(s.Position("/metadata/name"), err.Error())
+			// Once for all the items under the key.
+			if i == 0 || files.Shorthands[i-1].Key != s.Key {
+				errs.Add(s.KeyPosition, err.Error())
+			}
 			continue
 		}
 		m := manifest.New(object.Object{

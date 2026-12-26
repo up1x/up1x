@@ -6,9 +6,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
+
 	"github.com/up1x/up1x/kernel/apply"
+	"github.com/up1x/up1x/kernel/expr"
 	"github.com/up1x/up1x/kernel/kinds"
 	"github.com/up1x/up1x/kernel/object"
+	"github.com/up1x/up1x/kernel/principal"
 	"github.com/up1x/up1x/kernel/render"
 	"github.com/up1x/up1x/kernel/run"
 )
@@ -234,7 +238,7 @@ func TestAReferenceOutOfTheCompositionToNothingFailsBeforeAnyChildRuns(t *testin
 	e := newLifecycleEnvWith(t, estateFiles(false, "db/nowhere"))
 	parent := e.apply(e.object("Estate", "shop", `{"size": 1}`)).Runs[0]
 	c := e.settled(parent)
-	if c.Status.Phase != kinds.PhaseFailed || c.Status.Error.Reason != run.ReasonRefsFailed || !strings.Contains(c.Status.Error.Message, "nowhere") {
+	if c.Status.Phase != kinds.PhaseFailed || c.Status.Error.Reason != run.ReasonRefsFailed || !strings.Contains(c.Status.Error.Message, "Db nowhere, which it refers to, does not exist") {
 		t.Errorf("converge = %s %+v, want Failed %s for the Db nowhere", c.Status.Phase, c.Status.Error, run.ReasonRefsFailed)
 	}
 	if n := len(e.childRuns(parent)); n != 0 {
@@ -368,6 +372,114 @@ func TestAChildWhoseStoredSpecItsSchemaNoLongerTakesIsDeletedAsItRendersNow(t *t
 			}
 			if c := e.settled(res.Runs[0]); c.Status.Phase != want {
 				t.Fatalf("delete = %s %+v, want %s", c.Status.Phase, c.Status.Error, want)
+			}
+		})
+	}
+}
+
+// plan returns what the first approval of the Run named name is about.
+func (e *lcEnv) plan(name string) map[string]any {
+	e.t.Helper()
+	in, _ := e.lookup(object.Object{APIVersion: kinds.APIVersion, Kind: kinds.Input, Metadata: object.Meta{Name: name + "-0"}})
+	plan, _ := in.Object.Spec["plan"].(map[string]any)
+	return plan
+}
+
+func TestTheApprovalOfAnActionShowsTheInputsOfTheCallsItAsksAbout(t *testing.T) {
+	t.Parallel()
+	files := svcFiles()
+	files["up1x.yaml"] += "---\napiVersion: up1x.dev/v1alpha1\nkind: Policy\nmetadata: { name: look }\nspec:\n" +
+		"  match: { kinds: [svc.example.com/App], actions: [up] }\n  decision: require\n  require: { input: { type: approval, from: [group:owner] } }\n"
+	files["pkgs/svc/defs/app.yaml"] = strings.Replace(files["pkgs/svc/defs/app.yaml"], "    - name: up\n",
+		"    - name: up\n      inputs: { type: object, properties: { argv: { type: array, items: { type: string } }, host: { type: string }, token: { type: string, x-up1x-sensitive: true } } }\n", 1)
+	files["pkgs/svc/defs/crew.yaml"] = composedKind("Crew", "crews", "size: { type: integer }",
+		"    - { id: db, template: { apiVersion: svc.example.com/v1, kind: Db, spec: {} } }\n"+
+			"    - { id: web, template: { apiVersion: svc.example.com/v1, kind: App, spec: {} } }\n"+
+			"  actions:\n    - name: seed\n      inputs: { type: object, properties: { script: { type: string }, word: { type: string } } }\n"+
+			"      calls:\n        - { id: first, child: db, action: up }\n"+
+			"        - { id: second, child: web, action: up, with: { argv: [sh, -c, \"${inputs.script}\"], host: \"${calls.first.outputs.host}\", token: \"${inputs.word}\" } }\n")
+	e := newLifecycleEnvWith(t, files)
+	crew := e.object("Crew", "shop", `{}`)
+	if _, err := e.try(apply.Request{Objects: []object.Object{crew}, SaveOnly: true}); err != nil {
+		t.Fatal(err)
+	}
+	seed := func(script string) map[string]any {
+		t.Helper()
+		name, err := e.tryRequestWith(crew, "seed", map[string]any{"script": script, "word": "hunter2"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.executor.Submit(name)
+		e.awaiting(name)
+		nodes, _ := e.plan(name)["nodes"].([]any)
+		if len(nodes) != 2 {
+			t.Fatalf("the approval is about the nodes %v, want two", nodes)
+		}
+		if first, _ := nodes[0].(map[string]any); first["inputs"] != nil {
+			t.Errorf("a node that nobody asks about shows the inputs %v", first["inputs"])
+		}
+		second, _ := nodes[1].(map[string]any)
+		return second
+	}
+	want := map[string]any{"argv": []any{"sh", "-c", "rm -rf data"}, "host": map[string]any{expr.UnknownKey: []any{"calls.first"}}, "token": "***"}
+	if got := seed("rm -rf data"); !cmp.Equal(got["inputs"], any(want)) {
+		t.Errorf("the approval shows the inputs %v, want %v", got["inputs"], want)
+	}
+	// They are cut as a spec is.
+	got := seed(strings.Repeat("x", 300<<10))
+	inputs, _ := got["inputs"].(map[string]any)
+	argv, _ := inputs["argv"].([]any)
+	if len(argv) != 3 || !strings.HasSuffix(argv[2].(string), "more bytes are left out here") || got["inputsCut"] != true || got["specCut"] != nil {
+		t.Errorf("a long input shows as %.300v, cut %v", argv, got["inputsCut"])
+	}
+}
+
+func TestANodeOfATreeIsTypedWhenAPersonWroteItsObjectLast(t *testing.T) {
+	t.Parallel()
+	files := slotFiles()
+	for _, name := range []string{"db", "channel"} {
+		def := "pkgs/svc/defs/" + name + ".yaml"
+		files[def] = strings.ReplaceAll(files[def], "reversibility: reversible, ", "")
+	}
+	agent := principal.Agent(upik.Name)
+	for name, tt := range map[string]struct {
+		crew, ops principal.Principal
+		// asked are the nodes that the approval is asked for.
+		asked []string
+	}{
+		"both by a person":              {crew: upik, ops: upik},
+		"the Composition by an agent":   {crew: agent, ops: upik, asked: []string{"first"}},
+		"the object in the slot by one": {crew: upik, ops: agent, asked: []string{"second"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := newLifecycleEnvWith(t, files)
+			ops, crew := e.object("Channel", "ops", `{"chat": "x"}`), e.object("Crew", "shop", `{"netTest": {"do": "succeed"}, "notifier": "channel/ops"}`)
+			for _, w := range []struct {
+				by  principal.Principal
+				obj object.Object
+			}{{tt.ops, ops}, {tt.crew, crew}} {
+				if _, err := e.try(apply.Request{Objects: []object.Object{w.obj}, Principal: w.by, SaveOnly: true}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			run := e.request(crew, "begin")
+			if len(tt.asked) == 0 {
+				if c := e.settled(run); c.Status.Phase != kinds.PhaseSucceeded || len(c.Status.Obligations) != 0 {
+					t.Errorf("begin = %s with %d approvals, want Succeeded without one", c.Status.Phase, len(c.Status.Obligations))
+				}
+				return
+			}
+			e.awaiting(run)
+			var asked []string
+			nodes, _ := e.plan(run)["nodes"].([]any)
+			for _, n := range nodes {
+				if n, _ := n.(map[string]any); n["policies"] != nil && n["name"] != "." {
+					asked = append(asked, n["name"].(string))
+				}
+			}
+			if !cmp.Equal(asked, tt.asked) {
+				t.Errorf("the approval is about %v, want %v", asked, tt.asked)
 			}
 		})
 	}

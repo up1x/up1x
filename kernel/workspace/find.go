@@ -145,7 +145,7 @@ func notFound(dir, why string) error {
 		why = " (" + why + ")"
 	}
 	return fmt.Errorf("%w: no up1x.yaml in %s or the folders above it%s; "+
-		"use -g for the user workspace, or -C to choose a folder", ErrNoEntry, dir, why)
+		"run up1x init to write one, or use -g for the user workspace or -C to choose a folder", ErrNoEntry, dir, why)
 }
 
 // entryIn returns the entry file in dir, if there is one.

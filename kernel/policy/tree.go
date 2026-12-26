@@ -30,6 +30,8 @@ type Target struct {
 	// StoredContribution reports a child that is stored with what writes through
 	// the API gave, which Result, of its parents as they are now, may not tell.
 	StoredContribution bool
+	// ByPerson is Subject.ByPerson.
+	ByPerson bool
 }
 
 // SubjectOf returns the subject of a Run of action on t. The action is the
@@ -57,6 +59,7 @@ func SubjectOf(t Target, action string, implements *kinds.RunImplements) (Subjec
 		NameFromRoot:    t.Owners.Object == render.FieldManagerRootFiles || ofPackage(t.Owners.Object),
 		PackageSpec:     slices.ContainsFunc(slices.Collect(maps.Values(t.Owners.Spec)), ofPackage),
 		APIContribution: len(res.APIContribution) > 0 || t.StoredContribution,
+		ByPerson:        t.ByPerson,
 		Action:          action,
 		Implements:      implements,
 		Traits:          info.Traits,
@@ -74,7 +77,7 @@ func ofPackage(m string) bool { return strings.HasPrefix(m, "package/") }
 
 // ChildSubject returns the subject of a Run of action on the child c of a
 // Composition whose own subject is parent. A child takes what of its name,
-// labels and spec counts for allow from its parent, which declares it.
+// labels and spec counts for allow, and who wrote it, from its parent, which declares it.
 func ChildSubject(parent Subject, c *render.Child, action string) (Subject, error) {
 	t := Target{Object: c.Object, Result: c.Result}
 	s, err := SubjectOf(t, action, nil)
@@ -88,6 +91,7 @@ func ChildSubject(parent Subject, c *render.Child, action string) (Subject, erro
 	s.RootLabels = parent.RootLabels
 	s.RootAnnotations = nil
 	s.APIContribution = s.APIContribution || parent.APIContribution
+	s.ByPerson = parent.ByPerson
 	if attrs := unknownAttributes(c.Result.Spec, "object", "spec"); len(attrs) > 0 {
 		s.Unknown = attrs
 	}
@@ -278,13 +282,7 @@ func (set *Set) EvaluateTree(nodes []Node, req Request) (TreeDecision, error) {
 			out.Requires[n.Name] = append(out.Requires[n.Name], p.Name)
 		}
 		if def != nil {
-			// The profile may ask one approval of a node that is not that of
-			// another: both have to be met.
-			if !slices.ContainsFunc(defaults, func(o Obligation) bool {
-				return slices.Equal(o.From, def.From) && o.SelfApprove == def.SelfApprove
-			}) {
-				defaults = append(defaults, *def)
-			}
+			defaults = append(defaults, *def)
 			out.Requires[n.Name] = append(out.Requires[n.Name], "")
 		}
 		if n.Context != nil {
@@ -305,7 +303,7 @@ func (set *Set) EvaluateTree(nodes []Node, req Request) (TreeDecision, error) {
 			out.Contexts[n.Name] = kinds.RunContext{Digest: digest, Unknown: unknown}
 		}
 	}
-	out.Obligations = append(set.merge(dedupe(requires)), defaults...)
+	out.Obligations = set.obligations(dedupe(requires), defaults)
 	return out, nil
 }
 

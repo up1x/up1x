@@ -18,6 +18,7 @@ import (
 	"github.com/up1x/up1x/kernel/principal"
 	"github.com/up1x/up1x/kernel/rbac"
 	"github.com/up1x/up1x/kernel/render"
+	"github.com/up1x/up1x/kernel/secret"
 	"github.com/up1x/up1x/kernel/store"
 	"github.com/up1x/up1x/kernel/value"
 )
@@ -194,10 +195,13 @@ func orEmpty(m map[string]any) map[string]any {
 // policyTarget returns rec, rendered as res, as Policy judges a Run on it of its
 // own. A child of a Composition is judged as a Run on the Composition at the top
 // would judge it, which declares it.
-func policyTarget(ctx context.Context, tx *store.Tx, rec store.Record, res *render.Result) (policy.Target, error) {
+func policyTarget(ctx context.Context, tx *store.Tx, env Env, rec store.Record, res *render.Result) (policy.Target, error) {
 	t := policy.Target{Object: rec.Object, Result: res, Owners: rec.Owners}
 	stored, _, err := render.ReadRendered(rec)
 	if err != nil {
+		return policy.Target{}, err
+	}
+	if t.ByPerson, err = byPerson(ctx, tx, env, rec); err != nil {
 		return policy.Target{}, err
 	}
 	for digest := stored.Digest; render.IsChild(rec); {
@@ -252,7 +256,7 @@ func treeNodes(ctx context.Context, tx *store.Tx, env Env, parent policy.Subject
 			s, err = policy.ChildSubject(parent, c.child, c.action)
 		} else {
 			var target policy.Target
-			if target, err = policyTarget(ctx, tx, c.rec, c.res); err == nil {
+			if target, err = policyTarget(ctx, tx, env, c.rec, c.res); err == nil {
 				s, err = policy.SubjectOf(target, c.action, c.implements)
 			}
 		}
@@ -440,7 +444,7 @@ func refOf(o object.Object) render.ObjectRef {
 // evaluateTree judges the Run c on a Composition, whose target v holds, by
 // Policy, for all of its tree.
 func (x *Executor) evaluateTree(ctx context.Context, tx *store.Tx, c Created, v view) (policy.TreeDecision, []policy.Node, error) {
-	req, err := requestOf(c, v.env)
+	req, err := requestOf(ctx, tx, c, v.env)
 	if err != nil {
 		return policy.TreeDecision{}, nil, err
 	}
@@ -473,7 +477,7 @@ func decideTree(ctx context.Context, tx *store.Tx, env Env, target policy.Target
 // Evaluate judges by the Policies of env what req asks, a Run of action on rec,
 // rendered as res, without a Run: of a Composition for all of its tree.
 func Evaluate(ctx context.Context, tx *store.Tx, env Env, rec store.Record, res *render.Result, action string, req policy.Request) (policy.Decision, error) {
-	target, err := policyTarget(ctx, tx, rec, res)
+	target, err := policyTarget(ctx, tx, env, rec, res)
 	if err != nil {
 		return policy.Decision{}, err
 	}
@@ -543,7 +547,7 @@ func NeedRuntimeValue(ctx context.Context, tx *store.Tx, env Env, rec store.Reco
 			steps = append(steps, step)
 		}
 	}
-	target, err := policyTarget(ctx, tx, rec, res)
+	target, err := policyTarget(ctx, tx, env, rec, res)
 	if err != nil {
 		return nil, err
 	}
@@ -574,7 +578,7 @@ func NeedRuntimeValue(ctx context.Context, tx *store.Tx, env Env, rec store.Reco
 }
 
 // requestOf returns what Policy knows of the Run c besides its subject.
-func requestOf(c Created, env Env) (policy.Request, error) {
+func requestOf(ctx context.Context, tx *store.Tx, c Created, env Env) (policy.Request, error) {
 	p, err := principal.Parse(c.Spec.Principal)
 	if err != nil {
 		return policy.Request{}, fmt.Errorf("judge run %s: %w", c.Record.Object.Metadata.Name, err)
@@ -583,10 +587,96 @@ func requestOf(c Created, env Env) (policy.Request, error) {
 	if err != nil {
 		return policy.Request{}, fmt.Errorf("judge run %s: %w", c.Record.Object.Metadata.Name, err)
 	}
+	hand, err := byHand(ctx, tx, c, env)
+	if err != nil {
+		return policy.Request{}, err
+	}
 	return policy.Request{
 		Principal: p, Surface: surface, Owner: env.owner(p), DryRun: c.Spec.DryRun,
-		Inputs: c.Spec.Inputs, Depth: c.Spec.Depth, CreatedBy: c.Spec.CreatedBy, OnBehalfOf: c.Spec.OnBehalfOf,
+		Inputs: c.Spec.Inputs, Depth: c.Spec.Depth, CreatedBy: c.Spec.CreatedBy, OnBehalfOf: c.Spec.OnBehalfOf, ByHand: hand,
 	}, nil
+}
+
+// byHand returns policy.Request.ByHand of the Run c: the Run at the top of the ones
+// that made it was asked for with api/run by its principal, a user, and none of them
+// was caused by an apply, an event or a change of an object, or runs on an object that
+// a write through the API shaped or an agent wrote last, and whose steps it may so have
+// chosen. A retry takes the inputs of the Run that it retries, so that one has to be so
+// too, and a Run that is gone does not tell.
+func byHand(ctx context.Context, tx *store.Tx, c Created, env Env) (bool, error) {
+	for {
+		s := c.Spec
+		by, err := principal.Parse(s.Principal)
+		if err != nil {
+			return false, err
+		}
+		if by.IsAgent() || s.CausedBy != nil || s.OnBehalfOf != "" || c.Lifecycle() == LifecycleAdopt {
+			return false, nil
+		}
+		// A step that the kernel retries is judged by the retry of its parent.
+		from := s.ParentRun
+		if from == "" {
+			if s.CreatedBy != s.Principal || s.RetryOf == "" {
+				return s.CreatedBy == s.Principal, nil
+			}
+			from = s.RetryOf
+		}
+		next, err := Get(ctx, tx, from)
+		if errors.Is(err, store.ErrNotFound) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		if s.ParentRun == "" {
+			c = next
+			continue
+		}
+		t := next.Spec.Target
+		rec, err := tx.Get(ctx, object.Key{APIVersion: t.APIVersion, Kind: t.Kind, Namespace: object.DefaultNamespace, Name: t.Name})
+		if errors.Is(err, store.ErrNotFound) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		if r, _, err := render.ReadRendered(rec); err != nil || len(r.APIContribution) > 0 {
+			return false, err
+		}
+		if person, err := byPerson(ctx, tx, env, rec); err != nil || !person {
+			return false, err
+		}
+		c = next
+	}
+}
+
+// byPerson returns policy.Subject.ByPerson of the object rec: who applied a change of its
+// spec last, and of the spec of each Overlay that patches it. An object without a
+// revision, and a child that its Composition no longer declares, tell of nobody.
+func byPerson(ctx context.Context, tx *store.Tx, env Env, rec store.Record) (bool, error) {
+	for render.IsChild(rec) {
+		key, uid := render.ParentKey(rec)
+		parent, err := tx.Get(ctx, key)
+		if errors.Is(err, store.ErrNotFound) || err == nil && parent.Object.Metadata.UID != uid {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		rec = parent
+	}
+	wrote := []object.Key{rec.Object.Key()}
+	if env.Overlays != nil {
+		for _, name := range env.Overlays(rec.Object) {
+			wrote = append(wrote, object.Key{APIVersion: kinds.APIVersion, Kind: kinds.Overlay, Namespace: object.DefaultNamespace, Name: name})
+		}
+	}
+	for _, key := range wrote {
+		if by, _, ok, err := LastApplier(ctx, tx, key); err != nil || !ok || by.IsAgent() {
+			return false, err
+		}
+	}
+	return true, nil
 }
 
 // judgeTree judges the Pending Run c on a Composition by Policy, once for
@@ -638,23 +728,36 @@ func (x *Executor) judgeTree(ctx context.Context, tx *store.Tx, c *Created, v vi
 
 // treeSummary returns the summary of intent of the Run c on a Composition:
 // that of a single Run, with each node of its tree, its target, action and
-// traits, and the Policies that ask for an approval of it.
+// traits, and of one that an approval is asked for its spec, the inputs of the call
+// that runs it, and the Policies that ask for it.
 func treeSummary(c Created, v view, nodes []policy.Node, requires map[string][]string) (map[string]any, error) {
-	plan, err := Summary(c, c.Status.Traits, v.subject.Refs)
+	plan, err := Summary(c, v.res.Spec, c.Status.Traits, v.subject.Refs)
 	if err != nil {
 		return nil, err
 	}
 	type node struct {
-		Name     string       `json:"name"`
-		Target   string       `json:"target"`
-		Action   string       `json:"action"`
-		Traits   kinds.Traits `json:"traits"`
-		Policies []string     `json:"policies,omitzero"`
+		Name     string         `json:"name"`
+		Target   string         `json:"target"`
+		Action   string         `json:"action"`
+		Spec     map[string]any `json:"spec,omitzero"`
+		Inputs   any            `json:"inputs,omitzero"`
+		Traits   kinds.Traits   `json:"traits"`
+		Policies []string       `json:"policies,omitzero"`
 	}
 	list := make([]node, 0, len(nodes))
 	for _, n := range nodes {
 		o := n.Subject.Object
-		list = append(list, node{Name: n.Name, Target: o.Kind + "/" + o.Metadata.Name, Action: n.Subject.Action, Traits: n.Subject.Traits.Complete(), Policies: requires[n.Name]})
+		nd := node{Name: n.Name, Target: o.Kind + "/" + o.Metadata.Name, Action: n.Subject.Action, Traits: n.Subject.Traits.Complete(), Policies: requires[n.Name]}
+		// The spec of the first one, the target of the Run, is there already.
+		if len(nd.Policies) > 0 && n.Name != "." {
+			nd.Spec = o.Spec
+		}
+		if len(nd.Policies) > 0 && n.HasInputs && len(n.Inputs) > 0 {
+			if nd.Inputs, err = shownInputs(n); err != nil {
+				return nil, err
+			}
+		}
+		list = append(list, nd)
 	}
 	m, err := toMap(struct {
 		Nodes []node `json:"nodes"`
@@ -664,6 +767,21 @@ func treeSummary(c Created, v view, nodes []policy.Node, requires map[string][]s
 	}
 	plan["nodes"] = m["nodes"]
 	return plan, nil
+}
+
+// shownInputs returns the inputs of the call that runs the node n without what is
+// secret in them: the child Run keeps such a value in a Secret, but there is none yet.
+func shownInputs(n policy.Node) (any, error) {
+	s := n.Context.Inputs(n.Subject.Action)
+	if s == nil {
+		return n.Inputs, nil
+	}
+	return render.ReplaceSensitive(s.Root(), n.Inputs, func(_ string, v any) (any, error) {
+		if _, unknown := expr.Unknown(v); unknown || v == nil || v == "" || render.IsSecretRef(v) {
+			return v, nil
+		}
+		return secret.Marker, nil
+	})
 }
 
 // inherit moves on the Pending child Run c of a Run on a Composition, whose
@@ -1233,7 +1351,7 @@ func (k *keeper) renderAgain(ctx context.Context, tx *store.Tx) error {
 	rec := k.v.rec
 	var j *rbac.Judge
 	if k.v.env.Rights != nil {
-		req, err := requestOf(k.c, k.v.env)
+		req, err := requestOf(ctx, tx, k.c, k.v.env)
 		if err != nil {
 			return err
 		}

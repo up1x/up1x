@@ -82,8 +82,8 @@ func resolveUnknown(ctx context.Context, tx *store.Tx, c *Created, now time.Time
 	name := c.Record.Object.Metadata.Name
 	in := kinds.InputSpec{
 		RunRef: name, Type: kinds.InputChoice, Policies: []string{},
-		Prompt: fmt.Sprintf("The outcome of %s %s on %s/%s is unknown: the plugin stopped or timed out during the action.%s "+
-			"Check the tool, then answer %s to run it again, %s if it took effect, or %s if it did not.",
+		Prompt: fmt.Sprintf("The outcome of %s %s on %s/%s is unknown: the plugin stopped or timed out during the action, which may have taken effect all the same.%s "+
+			"Check the tool, then answer %s to run it again, %s if it took effect, which ends the Run as Succeeded, or %s if it did not, which ends it as Failed.",
 			name, c.Spec.Action, c.Spec.Target.Kind, c.Spec.Target.Name, note,
 			kinds.AnswerRetry, kinds.AnswerAssumeSucceeded, kinds.AnswerAssumeFailed),
 		Schema: map[string]any{"type": "string", "enum": []any{

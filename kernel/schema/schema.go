@@ -94,7 +94,7 @@ func Compile(doc any) (*Schema, error) {
 		var invalid *jsonschema.SchemaValidationError
 		var ve *jsonschema.ValidationError
 		if errors.As(err, &invalid) && errors.As(invalid.Err, &ve) {
-			return nil, &Error{Problems: failuresOf(ve, injected).sorted()}
+			return nil, &Error{Problems: failuresOf(ve, injected, nil).sorted()}
 		}
 		return nil, fmt.Errorf("compile schema: %w", err)
 	}
@@ -125,7 +125,7 @@ func (s *Schema) Validate(instance any) error {
 		if !errors.As(err, &ve) {
 			return fmt.Errorf("validate: %w", err)
 		}
-		return NewValidationError(failuresOf(ve, instance))
+		return NewValidationError(failuresOf(ve, instance, s.fieldsAt(instance)))
 	}
 	return nil
 }

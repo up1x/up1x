@@ -179,7 +179,10 @@ func (a *Applier) applyValid(ctx context.Context, req Request) (*Result, error) 
 		var err error
 		// What req expects is compared in the end only: until the plugins
 		// named their calls, more may seem to change.
-		if res, err = a.apply(ctx, tx, dry); err == nil && req.DryRun {
+		if res, err = a.apply(ctx, tx, dry); err == nil && !a.Serve {
+			err = warnMissing(ctx, tx, res.Changes)
+		}
+		if err == nil && req.DryRun {
 			err = res.digest(ctx, tx)
 		}
 		return err
@@ -206,6 +209,9 @@ func (a *Applier) applyOnce(ctx context.Context, req Request, check func(*store.
 		var err error
 		if res, err = a.apply(ctx, tx, req); err == nil && check != nil {
 			err = check(tx)
+		}
+		if err == nil && !a.Serve {
+			err = warnMissing(ctx, tx, res.Changes)
 		}
 		if err == nil && (req.DryRun || req.Expect != "") {
 			err = res.digest(ctx, tx)

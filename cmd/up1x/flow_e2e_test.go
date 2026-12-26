@@ -81,7 +81,7 @@ func TestTheReleaseOfTheShopAsksWaitsForApprovalAndGoesOnPastAMessageThatFailed(
 	if r.code != 4 {
 		t.Fatalf("run = %d %q %q, want 4: awaiting the notes", r.code, r.stdout, r.stderr)
 	}
-	parent := runName(t, r.stdout)
+	parent := runName(t, r.stderr)
 	parent = runNameOf(w.object("run/" + parent))
 	var ins []input
 	if !eventually(func() bool { ins = w.inputs(parent); return len(ins) == 1 }) {
@@ -273,7 +273,7 @@ func TestTheCLIWarnsOfTheStepsOfAWorkflowThatCannotBeUndone(t *testing.T) {
 	if strings.Count(r.stderr, "cannot be undone") != 1 || !strings.Contains(r.stderr, line) {
 		t.Errorf("run = %q, want it to warn of sweep once", r.stderr)
 	}
-	if logs := w.must("logs", runName(t, r.stdout)); !strings.Contains(logs.stderr, line) {
+	if logs := w.must("logs", runName(t, r.stderr)); !strings.Contains(logs.stderr, line) {
 		t.Errorf("logs = %q, want the warning", logs.stderr)
 	}
 }
@@ -303,7 +303,7 @@ func TestARedriveWhoseAnswerDiffersReusesNoStepOfAWorkflowWithinIt(t *testing.T)
 		if r.code != 4 {
 			t.Fatalf("up1x %v = %d %q %q, want 4: awaiting the customer", args, r.code, r.stdout, r.stderr)
 		}
-		name := runNameOf(w.object("run/" + runName(t, r.stdout)))
+		name := runNameOf(w.object("run/" + runName(t, r.stderr)))
 		var ins []input
 		if !eventually(func() bool { ins = w.inputs(name); return len(ins) == 1 }) {
 			t.Fatalf("Inputs = %v, want the customer", ins)
@@ -325,5 +325,29 @@ func TestARedriveWhoseAnswerDiffersReusesNoStepOfAWorkflowWithinIt(t *testing.T)
 	out, err := os.ReadFile(filepath.Join(w.ws, "invoices"))
 	if err != nil || string(out) != "anna\n" {
 		t.Errorf("invoices = %q %v, want that of anna alone", out, err)
+	}
+}
+
+func TestAStepOfAWorkflowThatNamesWhatDoesNotExistIsWarnedOf(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	entry := func(target string) string {
+		return releaseRoot + "workflows:\n  tidy:\n    steps:\n      - { name: look, target: host/local, action: probe }\n      - { name: check, action: run, target: " + target + ", with: { a: " + target + " } }\n"
+	}
+	w.write("up1x.yaml", entry("command/check"))
+	w.must("trust")
+	w.must("apply")
+	if r := w.must("check"); strings.Contains(r.stdout, "MissingReference") {
+		t.Errorf("check = %q, want nothing missing", r.stdout)
+	}
+	w.write("up1x.yaml", entry("command/chek"))
+	for _, args := range [][]string{{"apply", "--dry-run"}, {"apply"}} {
+		if r := w.must(args...); !strings.Contains(r.stdout, "warning: refers to Command/chek, which does not exist; did you mean Command/check?") {
+			t.Errorf("%v = %q, want a warning of the target", args, r.stdout)
+		}
+	}
+	lines := strings.Count(strings.Split(w.entry(), "command/chek")[0], "\n") + 1
+	if r := w.must("check"); !strings.Contains(r.stdout, fmt.Sprintf("up1x.yaml:%d:", lines)) || !strings.Contains(r.stdout, "MissingReference: Workflow/tidy refers to Command/chek") {
+		t.Errorf("check = %q, want the step at line %d", r.stdout, lines)
 	}
 }

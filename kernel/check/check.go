@@ -95,6 +95,18 @@ type Unjudged struct {
 	run.Unjudged
 }
 
+// Missing is an object that another one refers to, or calls, and that no file
+// declares and the store does not have.
+type Missing struct {
+	// Object is the one that refers to it, and Position where that is written.
+	Object   Object
+	Position yamlval.Position
+	Kind     string
+	Name     string
+	// Like is the name of the object of the kind that is likely meant, or empty.
+	Like string
+}
+
 // Workspace is what the checks read of a workspace, as an apply of its
 // files would leave it.
 type Workspace struct {
@@ -122,6 +134,8 @@ type Workspace struct {
 	Lost     []Lost
 	// Unjudged are the nodes that no Policy can judge before the Run.
 	Unjudged []Unjudged
+	// Missing is what the objects refer to that does not exist.
+	Missing []Missing
 	// Rules check the objects of kinds that Packages bring.
 	Rules []Rule
 	// Expr are the options of expressions.

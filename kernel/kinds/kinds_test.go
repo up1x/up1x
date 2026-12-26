@@ -153,7 +153,7 @@ func TestTraitsAbsentEmptyAndPartialAreDistinct(t *testing.T) {
 		t.Errorf("partial traits = %+v", partial)
 	}
 
-	worst := kinds.Traits{Effect: kinds.EffectWrite, Reversibility: kinds.Irreversible, Idempotent: new(false), DryRun: new(false), Privilege: kinds.PrivilegeRoot}
+	worst := kinds.Traits{Effect: kinds.EffectWrite, Reversibility: kinds.Irreversible, Idempotent: new(false), DryRun: new(false), Privilege: kinds.PrivilegeRoot, Assumed: true}
 	for name, tr := range map[string]*kinds.Traits{"absent": absent, "empty": empty} {
 		if diff := cmp.Diff(worst, tr.Complete()); diff != "" {
 			t.Errorf("%s Complete (-want +got):\n%s", name, diff)

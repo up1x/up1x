@@ -67,7 +67,10 @@ as `0.1`, while `0.10` is accepted because it has the same value as `0.1`.
 ## Positions
 
 Errors name the file, the line and the column of the problem, as
-`file:line:column: message`. Lines and columns count from 1, and a column
+`file:line:column: message`, also those of the schema of a kind. For a field, a
+shorthand key, a kind, an action or a value of an `enum` that is not there, the message
+ends with `did you mean "image"?` when one name is close: at most one letter of three is
+wrong, and three in all, and no other name is as close. Lines and columns count from 1, and a column
 counts characters, not bytes. A problem in a value that later checks find is
 reported at the key of a mapping member, at the item of a sequence, or, for
 a field that is missing, at the mapping that lacks it.

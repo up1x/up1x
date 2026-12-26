@@ -302,7 +302,7 @@ func TestCompositionActionsDeriveTheirTraits(t *testing.T) {
 
 	// An empty slot counts as the heaviest traits of all.
 	res := mustRender(t, r, site(t, cat, `{"image": "web:1"}`, nil))
-	if diff := cmp.Diff((*kinds.Traits)(nil).Complete(), res.Actions["deploy"].Traits); diff != "" {
+	if diff := cmp.Diff(kinds.Worst(), res.Actions["deploy"].Traits); diff != "" {
 		t.Errorf("traits of deploy with an empty slot (-want +got):\n%s", diff)
 	}
 

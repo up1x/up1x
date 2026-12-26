@@ -81,9 +81,11 @@ type Error struct {
 	Message string
 	Details any
 	// target is the one object the error is about, if it is about one, and
-	// problems are what is wrong with it.
-	target   object.Key
-	problems []schema.Problem
+	// problems are what is wrong with it. effective is the effective spec that
+	// the plugin of its kind refused, if that did.
+	target    object.Key
+	problems  []schema.Problem
+	effective map[string]any
 }
 
 func (e *Error) Error() string {
@@ -128,9 +130,9 @@ type ProblemDetails struct {
 }
 
 // Problem is a problem at a place in a file. Line and Column are zero when
-// the place within the file is not known.
+// the place within the file is not known, and File is empty when no file writes it.
 type Problem struct {
-	File    string `json:"file"`
+	File    string `json:"file,omitzero"`
 	Line    int    `json:"line,omitzero"`
 	Column  int    `json:"column,omitzero"`
 	Message string `json:"message"`
@@ -188,6 +190,10 @@ type InvalidObject struct {
 type FieldProblem struct {
 	Field   string `json:"field"`
 	Message string `json:"message"`
+	// File, Line and Column are where a file of the workspace writes the field.
+	File   string `json:"file,omitzero"`
+	Line   int    `json:"line,omitzero"`
+	Column int    `json:"column,omitzero"`
 }
 
 // invalidObjects collects stored objects that no longer fit their kinds. A

@@ -71,7 +71,7 @@ func (t *tree) daily() []*cobra.Command {
 		with(&cobra.Command{
 			Use:     "approve [<run>]",
 			Short:   "Answer what a Run asks before it goes on",
-			Long:    "Approves a Run, or every Run of an apply, and answers what its plugin asked for.\nAn agent cannot approve.",
+			Long:    "Approves a Run, or every Run of an apply, and answers what its plugin asked for,\nor what became of one that was cut off. An agent cannot approve.",
 			Example: example("up1x approve 1a2b3c4d", "up1x approve 1a2b3c4d --reject", "up1x approve --apply 5e6f7a8b"),
 			Args:    nargs(0, 1), RunE: t.in(cmdApprove),
 		}, f.waitFlag, func(fs *pflag.FlagSet) {
@@ -184,6 +184,13 @@ func (t *tree) objects() []*cobra.Command {
 func (t *tree) workspace() []*cobra.Command {
 	f := t.f
 	return []*cobra.Command{
+		{
+			Use:     "init",
+			Short:   "Write the first up1x.yaml of a workspace",
+			Long:    "Writes up1x.yaml in this folder, or in that of -C, with a command to try. It writes\nnothing else, and never changes a file that is there.",
+			Example: example("up1x init", "mkdir shop && up1x init -C shop"),
+			Args:    nargs(0, 0), RunE: t.alone(cmdInit),
+		},
 		with(&cobra.Command{
 			Use:     "trust",
 			Short:   "Confirm the Packages of the workspace",

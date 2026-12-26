@@ -76,10 +76,7 @@ func TestARestoreNeverSendsAgainWhatTheStoreBackedUpSent(t *testing.T) {
 	w := applied(t)
 	sent := filepath.Join(t.TempDir(), "sent")
 	r := w.up1x(opts{}, "run", "machine/m1", "risky", "--with", "do=flaky", "--with", "file="+sent, "--with", "succeedAt=1")
-	if r.code != cli.ExitAwaiting {
-		t.Fatalf("run risky = %d %q %q, want 4", r.code, r.stdout, r.stderr)
-	}
-	name := strings.TrimSpace(r.stdout[strings.LastIndex(r.stdout, "up1x approve ")+len("up1x approve "):])
+	name := w.awaited(r)
 	backup := filepath.Join(t.TempDir(), "store.backup")
 	b := w.up1x(opts{}, "store", "backup", backup)
 	if b.code != 0 || !strings.Contains(b.stderr, "holds no key") {

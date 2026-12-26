@@ -129,6 +129,7 @@ func (r *Renderer) AsStored(uid string) *Renderer {
 func (r *Renderer) Env(env run.Env) run.Env {
 	c := r.AsApplied()
 	env.Render, env.RenderDelete, env.Rewrite = c.Render, r.ForDelete().Render, c.Rewrite
+	env.Overlays = r.overlays.Names
 	env.Stored = func(uid string) (run.RenderFunc, run.RewriteFunc) {
 		s := r.AsStored(uid)
 		return s.Render, s.Rewrite

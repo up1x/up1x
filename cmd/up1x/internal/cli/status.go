@@ -193,13 +193,10 @@ func runRows(runs []runObject) [][]string {
 func inputRows(inputs []inputObject, runs []runObject) [][]string {
 	rows := [][]string{{"TARGET", "ACTION", "TYPE", "ANSWER WITH"}}
 	for _, in := range inputs {
-		row := []string{"-", "-", in.Spec.Type, "-"}
+		row := []string{"-", "-", in.Spec.Type, "up1x approve " + in.Spec.RunRef}
 		if i := slices.IndexFunc(runs, func(r runObject) bool { return r.Metadata.Name == in.Spec.RunRef }); i >= 0 {
 			target := runs[i].Spec.Target
 			row[0], row[1] = target.Kind+"/"+target.Name, runs[i].Spec.Action
-		}
-		if approvable(in) {
-			row[3] = "up1x approve " + in.Spec.RunRef
 		}
 		rows = append(rows, row)
 	}

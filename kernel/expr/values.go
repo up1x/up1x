@@ -136,6 +136,15 @@ func (vs *Values) UsesAt(ptr string) []string {
 	return nil
 }
 
+// RefsAt returns the keys of refs that the template at the JSON Pointer ptr uses,
+// sorted, or none when ptr is not a template.
+func (vs *Values) RefsAt(ptr string) []string {
+	if t, ok := vs.templates[ptr]; ok {
+		return t.Refs()
+	}
+	return nil
+}
+
 // Refs returns the keys of refs that the templates use, sorted.
 func (vs *Values) Refs() []string {
 	return vs.collect((*Template).Refs)

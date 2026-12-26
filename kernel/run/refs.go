@@ -76,7 +76,7 @@ func checkUpstream(ctx context.Context, tx *store.Tx, target store.Record, cat *
 		}
 		rec, err := tx.Get(ctx, key)
 		if errors.Is(err, store.ErrNotFound) {
-			return RefsBroken, fmt.Sprintf("%s %s that it refers to is gone", key.Kind, key.Name), nil
+			return RefsBroken, fmt.Sprintf("%s %s, which it refers to, does not exist", key.Kind, key.Name), nil
 		}
 		if err != nil {
 			return 0, "", err

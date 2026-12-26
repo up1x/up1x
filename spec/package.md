@@ -249,7 +249,9 @@ printed is not the one that an install gives.
    `dependencies`. A Package in a group reserved for the official Packages
    must be in an official source, as for a local Package.
 2. Each action whose traits are written without `privilege`, which counts as
-   root, gets a warning.
+   root, gets a warning. So does each action that writes without `reversibility`: it
+   counts as irreversible, but a person who runs it on their own machine is asked first
+   only when it is root ([`runs.md`](runs.md#security-profiles)).
 3. For a Package with a `plugin`, the program that `plugin.entry` names now
    is written into `<name>_<version>_<os>_<arch>.tar.gz`, alone, in the folder
    `-o`, by default `dist`. `--os` and `--arch` say which system the program

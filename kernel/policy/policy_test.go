@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
+
 	"github.com/up1x/up1x/kernel/expr"
 	"github.com/up1x/up1x/kernel/internal/kerneltest"
 	"github.com/up1x/up1x/kernel/kinds"
@@ -27,14 +29,6 @@ func evaluate(t *testing.T, e *env, s policy.Subject, req policy.Request) policy
 	return d
 }
 
-func prompts(d policy.Decision) []string {
-	var out []string
-	for _, o := range d.Obligations {
-		out = append(out, o.Prompt)
-	}
-	return out
-}
-
 func TestIrreversibleWithoutPolicyNeedsTheOwner(t *testing.T) {
 	t.Parallel()
 	e := mustLoad(t, "")
@@ -51,15 +45,69 @@ func TestIrreversibleWithoutPolicyNeedsTheOwner(t *testing.T) {
 	}
 }
 
-func TestRequireDoesNotDropTheIrreversibleDefault(t *testing.T) {
+func TestARunAsksEachPartyOnce(t *testing.T) {
 	t.Parallel()
-	e := mustLoad(t, "policies:\n  - { name: finance, kind: Service, approve: finance }\n")
-	d := evaluate(t, e, e.subject(t, e.service(t, "web", nil), nil, "remove"), owner)
-	if got := prompts(d); len(got) != 2 || got[1] != policy.PromptIrreversible {
-		t.Fatalf("prompts = %v", got)
+	type ask = policy.Obligation
+	policies := func(items ...[3]string) string {
+		out := ""
+		for _, it := range items {
+			out += "---\napiVersion: up1x.dev/v1alpha1\nkind: Policy\nmetadata: { name: " + it[0] + " }\n" +
+				"spec: { match: { kinds: [web.example.com/Service] }, decision: require, message: \"" + it[2] + "\", require: { input: { type: approval, " + it[1] + " } } }\n"
+		}
+		return out
 	}
-	if !slices.Equal(d.Obligations[0].From, []string{"group:finance"}) || !slices.Equal(d.Obligations[0].Policies, []string{"finance"}) {
-		t.Errorf("require = %+v", d.Obligations[0])
+	for name, tt := range map[string]struct {
+		policies      string
+		local, server []ask
+	}{
+		"a require of the owner and the default": {
+			policies([3]string{"mine", "from: [\"group:owner\"]"}),
+			[]ask{{Policies: []string{"mine"}, From: []string{"group:owner"}, Quorum: 1, SelfApprove: true, ExpiresIn: 24 * time.Hour, Prompt: policy.PromptIrreversible}},
+			[]ask{{Policies: []string{"mine"}, From: []string{"group:owner"}, Quorum: 1, ExpiresIn: 24 * time.Hour, Prompt: policy.PromptIrreversible}},
+		},
+		"a require of others, which does not drop the default": {
+			policies([3]string{"money", "from: [\"group:finance\"], quorum: 2, expiresIn: 1h", "This costs."}),
+			[]ask{{Policies: []string{"money"}, From: []string{"group:finance", "group:owner"}, Quorum: 2, SelfApprove: true, ExpiresIn: time.Hour, Prompt: "This costs."}},
+			[]ask{
+				{Policies: []string{"money"}, From: []string{"group:finance"}, Quorum: 2, ExpiresIn: time.Hour, Prompt: "This costs."},
+				{From: []string{"group:owner"}, Quorum: 1, ExpiresIn: 24 * time.Hour, Prompt: policy.PromptIrreversible},
+			},
+		},
+		"two requires of the owner": {
+			policies([3]string{"a", "from: [\"group:owner\"], selfApprove: true", "First."}, [3]string{"b", "from: [\"group:owner\"], expiresIn: 2h", "Second."}),
+			[]ask{{Policies: []string{"a", "b"}, From: []string{"group:owner"}, Quorum: 1, SelfApprove: true, ExpiresIn: 2 * time.Hour, Prompt: "First.\nSecond."}},
+			[]ask{{Policies: []string{"a", "b"}, From: []string{"group:owner"}, Quorum: 1, ExpiresIn: 2 * time.Hour, Prompt: "First.\nSecond."}},
+		},
+	} {
+		for _, server := range []bool{false, true} {
+			e := mustLoad(t, tt.policies)
+			want := tt.local
+			if server {
+				want = tt.server
+				if err := e.set.OnServer(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			s := e.subject(t, e.service(t, "web", nil), nil, "remove")
+			d := evaluate(t, e, s, owner)
+			if diff := cmp.Diff(want, d.Obligations); diff != "" {
+				t.Errorf("%s, on a server %t (-want +got):\n%s", name, server, diff)
+			}
+			// A tree of the one node asks the same.
+			tree, err := e.set.EvaluateTree([]policy.Node{{Name: ".", Subject: s}, {Name: "web", Subject: s}}, owner)
+			if diff := cmp.Diff(want, tree.Obligations); err != nil || diff != "" {
+				t.Errorf("%s in a tree, on a server %t: %v (-want +got):\n%s", name, server, err, diff)
+			}
+		}
+	}
+}
+
+func TestTheProfileServeOfALocalKernelAsksOnceToo(t *testing.T) {
+	t.Parallel()
+	e := mustLoad(t, "project: { name: shop, profile: serve }\npolicies:\n  - { name: finance, kind: Service, approve: finance }\n")
+	d := evaluate(t, e, e.subject(t, e.service(t, "web", nil), nil, "remove"), owner)
+	if len(d.Obligations) != 1 || !slices.Equal(d.Obligations[0].From, []string{"group:finance", "group:owner"}) || d.Obligations[0].SelfApprove {
+		t.Errorf("obligations = %+v, want one of both", d.Obligations)
 	}
 }
 
@@ -564,6 +612,9 @@ func TestATreeAsksForEachApprovalThatTheProfileWants(t *testing.T) {
 		{Name: "other", Subject: e.subject(t, kerneltest.Object(t, e.ws.Catalog, "web.example.com/Database", "other", ""), nil, "deploy")},
 		{Name: "web", Subject: e.subject(t, e.service(t, "web", nil), nil, "remove")},
 	}
+	if err := e.set.OnServer(); err != nil {
+		t.Fatal(err)
+	}
 	d, err := e.set.EvaluateTree(nodes, agent)
 	if err != nil || d.Denied || len(d.Obligations) != 2 {
 		t.Fatalf("decision = %+v (%v), want two approvals", d, err)
@@ -615,4 +666,51 @@ func TestDigestFollowsPoliciesAndProject(t *testing.T) {
 func TestAPolicyMayNameTheSurfaceOfATUI(t *testing.T) {
 	t.Parallel()
 	mustLoad(t, "policies:\n  - { name: x, kind: Service, when: write, via: tui, deny: no }\n")
+}
+
+func TestOnlyWhatAPersonTypesOnTheirMachineIsFreeOfAnAssumedApproval(t *testing.T) {
+	t.Parallel()
+	local, serve := mustLoad(t, ""), mustLoad(t, "project: { name: shop, profile: serve }\n")
+	unwritten := kinds.Traits{Effect: kinds.EffectWrite, Privilege: kinds.PrivilegeUser}
+	free := 0
+	for profile, e := range map[string]*env{"local": local, "serve": serve} {
+		for who, req := range map[string]policy.Request{"a person": owner, "an agent": agent} {
+			for _, byHand := range []bool{true, false} {
+				for traits, set := range map[string]kinds.Traits{"unwritten": {}, "irreversible": {Reversibility: kinds.Irreversible}, "root": {Privilege: kinds.PrivilegeRoot}} {
+					for writer, wrote := range map[string]struct{ viaAPI, byPerson bool }{
+						"a person": {byPerson: true}, "an agent": {}, "a person through the API": {viaAPI: true, byPerson: true},
+					} {
+						s := e.subject(t, e.service(t, "web", nil), nil, "remove")
+						s.Traits, s.APIContribution, s.ByPerson = unwritten.Heavier(set), wrote.viaAPI, wrote.byPerson
+						req.ByHand = byHand
+						d := evaluate(t, e, s, req)
+						want := profile == "local" && who == "a person" && byHand && traits == "unwritten" && writer == "a person"
+						if got := !d.Denied && len(d.Obligations) == 0; got != want {
+							t.Errorf("%s, %s, by hand %t, %s, written by %s: free %t, want %t", profile, who, byHand, traits, writer, got, want)
+						}
+						if want {
+							free++
+						}
+						// In a tree each node is judged so.
+						tree, err := e.set.EvaluateTree([]policy.Node{{Name: ".", Subject: s}, {Name: "web", Subject: s}}, req)
+						if got := !tree.Denied && len(tree.Obligations) == 0; err != nil || got != want {
+							t.Errorf("a tree, %s, %s, by hand %t, %s, written by %s: free %t (%v), want %t", profile, who, byHand, traits, writer, got, err, want)
+						}
+					}
+				}
+			}
+		}
+	}
+	if free != 1 {
+		t.Errorf("%d combinations are free, want one", free)
+	}
+	// To a Policy the action is irreversible all the same.
+	e := mustLoad(t, "policies:\n  - { name: ask, kind: Service, when: irreversible, approve: owner }\n")
+	s := e.subject(t, e.service(t, "web", nil), nil, "remove")
+	s.Traits, s.ByPerson = unwritten.Complete(), true
+	req := owner
+	req.ByHand = true
+	if d := evaluate(t, e, s, req); len(d.Obligations) != 1 || !slices.Equal(d.Obligations[0].Policies, []string{"ask"}) {
+		t.Errorf("a Policy that asks for what is irreversible gives %+v, want its approval", d)
+	}
 }

@@ -715,7 +715,7 @@ func (p *Prepared) composedTraits(ctx context.Context, res *Result, comp *catalo
 }
 
 // worstTraits are the heaviest traits of all.
-var worstTraits = (*kinds.Traits)(nil).Complete()
+var worstTraits = kinds.Worst()
 
 // callee returns what the action that the call c calls is for its target.
 func (p *Prepared) callee(ctx context.Context, res *Result, c *catalog.ComposedCall) Action {

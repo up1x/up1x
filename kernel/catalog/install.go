@@ -35,7 +35,8 @@ func Install(project *manifest.Manifest, pkgs []*packages.Package, cfg *userconf
 // Check checks the Package p as Install does, without a Project: its
 // dependencies, and what uses the kinds and Interfaces of other Packages, are
 // not checked. One of its warnings names those kinds and Interfaces, and
-// others the actions whose traits leave out privilege, which counts as root.
+// others the actions whose traits leave out privilege, which counts as root, or
+// whether what they write can be undone.
 func Check(p *packages.Package, cfg *userconfig.Config) (yamlval.Errors, error) {
 	ifaces, err := builtInInterfaces()
 	if err != nil {
@@ -131,7 +132,7 @@ func (in *installer) pkg(p *packages.Package) bool {
 			continue
 		}
 		if in.alone {
-			in.unwrittenPrivilege(k)
+			in.unwrittenTraits(k)
 		}
 		if added && p.Source.Kind == packages.Local && strings.HasSuffix(k.Group, "."+kinds.Group) {
 			official = true
@@ -148,13 +149,23 @@ func (in *installer) pkg(p *packages.Package) bool {
 	return true
 }
 
-// unwrittenPrivilege warns of each action of the kind k whose traits are
-// written without privilege. Those of a Composition and of an orchestrator
-// follow from what they call.
-func (in *installer) unwrittenPrivilege(k *Kind) {
+// unwrittenTraits warns of each action of the kind k whose traits are written
+// without privilege, and of each that writes and does not say whether that can be
+// undone. Those of a Composition and of an orchestrator follow from what they call.
+func (in *installer) unwrittenTraits(k *Kind) {
 	for i, a := range k.Spec.Actions {
-		if a.Traits != nil && a.Traits.Privilege == "" && !a.Orchestrates && !k.Spec.Owner.Compose {
-			in.warns.Add(k.Definition.Position(fmt.Sprintf("/spec/actions/%d/traits", i)), fmt.Sprintf("the traits of action %s do not say privilege, so it counts as root; write privilege: user or privilege: root", a.Name))
+		if a.Orchestrates || k.Spec.Owner.Compose {
+			continue
+		}
+		if a.Traits == nil {
+			continue // It claims nothing, and asks first as root.
+		}
+		at := k.Definition.Position(fmt.Sprintf("/spec/actions/%d/traits", i))
+		if a.Traits.Privilege == "" {
+			in.warns.Add(at, fmt.Sprintf("the traits of action %s do not say privilege, so it counts as root; write privilege: user or privilege: root", a.Name))
+		}
+		if t := a.Traits.Complete(); t.Assumed && t.Effect == kinds.EffectWrite {
+			in.warns.Add(at, fmt.Sprintf("the traits of action %s do not say whether it can be undone, so it counts as irreversible, but a person who runs it on their own machine is asked first only when it is root; write reversibility: reversible, compensable or irreversible", a.Name))
 		}
 	}
 }
@@ -391,7 +402,7 @@ func (in *installer) rootTraits(project *manifest.Manifest) {
 		}
 		a := k.Action(o.Action)
 		if a == nil {
-			in.errs.Add(at("action"), fmt.Sprintf("kind %s has no action %q", k.Name(), o.Action))
+			in.errs.Add(at("action"), fmt.Sprintf("kind %s has no action %q", k.Name(), o.Action)+k.MeantAction(o.Action))
 			continue
 		}
 		ok := true

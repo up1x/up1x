@@ -101,8 +101,10 @@ type Action struct {
 	// Traits are the effective traits: those of the Definition, made
 	// heavier by each traitsWhen whose condition holds and by the root
 	// files. They are complete.
-	Traits  kinds.Traits `json:"traits"`
-	Agentic bool         `json:"agentic,omitzero"`
+	Traits kinds.Traits `json:"traits"`
+	// Assumed is Traits.Assumed, for what reads the action from the store.
+	Assumed bool `json:"reversibilityAssumed,omitzero"`
+	Agentic bool `json:"agentic,omitzero"`
 	// CallsUnknown reports that the action runs, itself or through what it
 	// calls, an orchestrator whose plugin has not named its calls for its
 	// effective spec: Traits then hold the heaviest in their place.
@@ -184,6 +186,10 @@ func ReadRendered(rec store.Record) (Rendered, bool, error) {
 	var r Rendered
 	if err := value.UnmarshalValue(maps.Clone(rec.Rendered), &r); err != nil {
 		return Rendered{}, false, fmt.Errorf("read rendered %s: %w", describe(rec.Object), err)
+	}
+	for name, a := range r.Actions {
+		a.Traits.Assumed = a.Assumed
+		r.Actions[name] = a
 	}
 	return r, true, nil
 }

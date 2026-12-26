@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"testing"
 
@@ -271,6 +272,59 @@ func TestAnObjectItsPluginRefusesCanStillBePruned(t *testing.T) {
 			}
 			if slices.Contains(a.asked, "dev Host/web") {
 				t.Errorf("asked %v, want no question about the Host being deleted", a.asked)
+			}
+		})
+	}
+}
+
+func TestAFieldThatAPluginMissesIsPlacedWhereItWouldBeWritten(t *testing.T) {
+	t.Parallel()
+	const services = "services:\n  api: { backend: docker, image: api }\n"
+	overlay := func(spec string) string {
+		return "---\napiVersion: up1x.dev/v1alpha1\nkind: Overlay\nmetadata: { name: o }\nspec:\n  target: { kind: Service, name: web }\n  patch:\n    spec:\n      " + spec + "\n"
+	}
+	tests := map[string]struct {
+		entry, field string
+		// api is what the API writes into the spec of the Service first.
+		api  map[string]any
+		want string
+	}{
+		"a field of the spec":                  {entry: "  web:\n    backend: docker\n", field: "/spec/image", want: "up1x.yaml:9:3: "},
+		"a spec on one line":                   {entry: "  web: { backend: docker }\n", field: "/spec/image", want: "up1x.yaml:9:3: "},
+		"a field deeper in it":                 {entry: "  web:\n    backend: docker\n    build:\n      context: .\n", field: "/spec/build/target", want: "up1x.yaml:11:5: "},
+		"a field that an Overlay takes out":    {entry: "  web:\n    backend: docker\n    image: web\n" + overlay("image: null"), field: "/spec/image", want: "up1x.yaml:20:7: "},
+		"a field of what an Overlay writes":    {entry: "  web:\n    backend: docker\n" + overlay("build: { context: . }"), field: "/spec/build/target", want: "up1x.yaml:19:7: "},
+		"a field that came through the API":    {entry: "  web: { backend: docker, command: [a] }\n", field: "/spec/image", api: map[string]any{"image": "web"}},
+		"a field of what came through the API": {entry: "  web: { backend: docker, command: [a] }\n", field: "/spec/build/target", api: map[string]any{"build": map[string]any{"context": "."}}, want: "up1x.yaml:9:3: "},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := newOfficial(t, services)
+			res := e.apply(apply.WorkspaceRequest{SaveOnly: true}).Installed
+			e.ws.Current = res
+			if tt.api != nil {
+				a := &apply.Applier{Store: e.store, Catalog: res.Catalog, Project: res.Project, Policies: res.Policies, Now: e.ws.Now}
+				spec := map[string]any{"backend": "docker"}
+				maps.Copy(spec, tt.api)
+				if _, err := a.Apply(t.Context(), apply.Request{
+					Objects:      []object.Object{{APIVersion: "runtime.up1x.dev/v1alpha1", Kind: "Service", Metadata: object.Meta{Name: "web"}, Spec: spec}},
+					FieldManager: "cli", Principal: owner, Surface: principal.CLI, SaveOnly: true,
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			e.ws.Validate = (&asker{answer: func(p plugin.ValidateParams) (plugin.ValidateResult, error) {
+				if p.Object.Metadata.Name != "web" {
+					return plugin.ValidateResult{}, nil
+				}
+				return plugin.ValidateResult{Problems: []plugin.Problem{{Field: tt.field, Message: "is needed"}}}, nil
+			}}).validate
+			e.write("up1x.yaml", officialEntry+services+tt.entry)
+			_, err := e.try(apply.WorkspaceRequest{SaveOnly: true})
+			ae := refused(t, err, apply.ReasonInvalidSpec)
+			if want := tt.want + "Service/web: plugin runtime refuses it: " + tt.field + ": is needed"; ae.Message != want {
+				t.Errorf("apply = %s, want %s", ae.Message, want)
 			}
 		})
 	}

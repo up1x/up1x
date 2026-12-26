@@ -45,7 +45,7 @@ func (w *world) approvedRun(password string, args ...string) (run map[string]any
 	if r.code != 4 {
 		w.t.Fatalf("run %q = %d %q %q, want it to wait for approval", args, r.code, r.stdout, r.stderr)
 	}
-	name := strings.TrimSpace(r.stdout[strings.LastIndex(r.stdout, "up1x approve ")+len("up1x approve "):])
+	name := awaited(w.t, r)
 	for _, in := range w.inputs(name) {
 		if in.phase != "Pending" {
 			continue

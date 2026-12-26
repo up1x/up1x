@@ -50,7 +50,7 @@ func (w *Workspace) Check(ctx context.Context, req CheckRequest) ([]check.Findin
 		l, err = w.load(ctx, loadOptions{entry: req.Entry, trusted: true, offline: true, fetched: fetched})
 	}
 	if ae, ok := errors.AsType[*Error](err); ok && ae.Reason == ReasonInvalidSpec {
-		found := refusals(ae, nil)
+		found := refusals(ae, places{})
 		check.Sort(found)
 		return found, nil
 	}
@@ -72,7 +72,7 @@ func (w *Workspace) Check(ctx context.Context, req CheckRequest) ([]check.Findin
 	in := &check.Workspace{
 		Catalog: l.cat, Policies: l.set, Owner: req.Owner.Name, Serve: w.Serve, Expr: expr.Options{Now: w.Now},
 		Objects: c.objects, OnlyInStore: c.onlyInStore, Nested: workspace.Nested(l.root), Words: l.plainBooleans(),
-		From: c.res.Layer.From, To: c.res.Layer.To, Lost: c.lost, Unjudged: c.unjudged, Rules: w.Rules,
+		From: c.res.Layer.From, To: c.res.Layer.To, Lost: c.lost, Unjudged: c.unjudged, Missing: c.gone, Rules: w.Rules,
 	}
 	found := c.refused(check.Run(in))
 	if l.curDigest != "" {
@@ -96,13 +96,13 @@ type checking struct {
 	// waits names the objects to be deleted before the apply goes on, when
 	// it is refused for nothing else.
 	waits []string
-	// declared are the manifests of the root files and of the active layer.
-	declared map[object.Key]manifest.Manifest
+	places
 
 	objects     []check.Object
 	onlyInStore []object.Object
 	lost        []check.Lost
 	unjudged    []check.Unjudged
+	gone        []check.Missing
 }
 
 // collect applies the files in tx and gathers what the checks read. When
@@ -142,10 +142,7 @@ func (c *checking) declarations(before map[object.Key]store.Record) {
 		// A file that does not load is why the apply was refused.
 		overlays, _ = workspace.LoadLayer(c.l.root, name)
 	}
-	c.declared = map[object.Key]manifest.Manifest{}
-	for _, m := range slices.Concat([]manifest.Manifest{c.l.files.Project}, c.l.files.Manifests, c.l.resolved, overlays) {
-		c.declared[m.Object.Key()] = m
-	}
+	c.places = placesOf(c.l.cat, c.l, overlays)
 	keys := c.l.declarations(overlays).keys
 	for _, key := range slices.SortedFunc(maps.Keys(before), compareKeys) {
 		rec := before[key]
@@ -161,6 +158,10 @@ func (c *checking) declarations(before map[object.Key]store.Record) {
 // stored gathers the objects that the apply leaves in tx.
 func (c *checking) stored(ctx context.Context, tx *store.Tx) error {
 	after, err := listAll(ctx, tx)
+	if err != nil {
+		return err
+	}
+	present, err := presenceOf(after)
 	if err != nil {
 		return err
 	}
@@ -183,6 +184,9 @@ func (c *checking) stored(ctx context.Context, tx *store.Tx) error {
 			continue
 		}
 		o := c.object(rec.Object, rec.Owners)
+		if err := c.missing(ctx, present, r, rec, o); err != nil {
+			return err
+		}
 		if key.APIVersion != kinds.APIVersion {
 			res, err := r.Render(ctx, rec)
 			if ctx.Err() != nil {
@@ -285,7 +289,7 @@ func (c *checking) refused(found []check.Finding) []check.Finding {
 		return found
 	}
 	checked := found
-	for _, f := range refusals(c.refusal, c.declared) {
+	for _, f := range refusals(c.refusal, c.places) {
 		if !slices.ContainsFunc(checked, func(g check.Finding) bool {
 			return g.Level == check.LevelError && f.File != "" && f.File == g.File && f.Line == g.Line && f.Column == g.Column
 		}) {
@@ -297,18 +301,15 @@ func (c *checking) refused(found []check.Finding) []check.Finding {
 }
 
 // refusals returns ae, an apply that is refused, as findings: one for each
-// problem that it lists, at its place in the files when declared tells it.
-func refusals(ae *Error, declared map[object.Key]manifest.Manifest) []check.Finding {
+// problem that it lists, at its place in the files when they hold it.
+func refusals(ae *Error, in places) []check.Finding {
 	var out []check.Finding
 	add := func(key object.Key, ptr, msg string) {
 		f := check.Finding{Level: check.LevelError, Code: ae.Reason, Message: msg}
 		if key.Kind != "" {
 			f.Object = key.Kind + "/" + key.Name
 		}
-		if m, ok := declared[key]; ok {
-			f = f.At(m.Position(ptr))
-		}
-		out = append(out, f)
+		out = append(out, f.At(in.of(key, ptr)))
 	}
 	switch d := ae.Details.(type) {
 	case ProblemDetails:
@@ -335,7 +336,7 @@ func refusals(ae *Error, declared map[object.Key]manifest.Manifest) []check.Find
 			}
 		}
 	}
-	if len(out) == 0 {
+	if len(out) == 0 && ae.Details == nil {
 		for _, p := range ae.problems {
 			add(ae.target, p.Pointer, p.Pointer+": "+p.Message)
 		}

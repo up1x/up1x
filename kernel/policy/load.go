@@ -65,6 +65,8 @@ type Set struct {
 
 	opts   expr.Options
 	digest string
+	// server reports the set of a server, which many users share.
+	server bool
 }
 
 // Project is what of the Project Policy reads.
@@ -82,7 +84,7 @@ func (s *Set) Digest() string { return s.digest }
 // OnServer gives the set the profile serve, which every server has, and the
 // digest that goes with it.
 func (s *Set) OnServer() (err error) {
-	s.Project.Profile = kinds.ProfileServe
+	s.server, s.Project.Profile = true, kinds.ProfileServe
 	s.digest, err = setDigest(s)
 	return err
 }
@@ -223,11 +225,7 @@ func (l *loader) check(p *Policy, at func(string) yamlval.Position) {
 		}
 		p.kinds = append(p.kinds, k)
 	}
-	for i, a := range s.Match.Actions {
-		if !l.actionExists(p.kinds, a) {
-			l.errs.Add(at(fmt.Sprintf("/spec/match/actions/%d", i)), fmt.Sprintf("no matched kind or Interface has the action %q", a))
-		}
-	}
+	l.checkActions(p, at)
 	for i, n := range s.Match.Names {
 		t, err := l.name(n)
 		if err != nil {
@@ -256,6 +254,20 @@ func (l *loader) check(p *Policy, at func(string) yamlval.Position) {
 		default:
 			p.when = prog
 		}
+	}
+}
+
+// checkActions checks that the kinds that p matches, or an Interface, have its actions.
+func (l *loader) checkActions(p *Policy, at func(string) yamlval.Position) {
+	for i, a := range p.Spec.Match.Actions {
+		if l.actionExists(p.kinds, a) {
+			continue
+		}
+		meant := ""
+		if len(p.kinds) == 1 {
+			meant = p.kinds[0].MeantAction(a)
+		}
+		l.errs.Add(at(fmt.Sprintf("/spec/match/actions/%d", i)), fmt.Sprintf("no matched kind or Interface has the action %q", a)+meant)
 	}
 }
 

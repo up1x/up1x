@@ -79,26 +79,29 @@ func CheckPlan(plan map[string]any) error {
 }
 
 // Summary returns the summary of intent of the Run c, which an approval of
-// an action without a dry run is about: its target, its action and inputs,
-// the effective traits of its action, the objects its target refers to, and
-// the note that the plugin gives no preview.
-func Summary(c Created, traits kinds.Traits, refs []SubjectRef) (map[string]any, error) {
+// an action without a dry run is about: its target with spec, its effective spec,
+// its action and inputs, the effective traits of its action, the objects its
+// target refers to, and the note that the plugin gives no preview. A Secret is in
+// spec by its name alone.
+func Summary(c Created, spec map[string]any, traits kinds.Traits, refs []SubjectRef) (map[string]any, error) {
 	type summary struct {
 		Target kinds.ObjectRef `json:"target"`
 		Action string          `json:"action"`
+		Spec   map[string]any  `json:"spec,omitzero"`
 		Inputs map[string]any  `json:"inputs,omitzero"`
 		Traits kinds.Traits    `json:"traits"`
 		Refs   []SubjectRef    `json:"refs,omitzero"`
 		Note   string          `json:"note"`
 	}
 	return toMap(summary{
-		Target: c.Spec.Target, Action: c.Spec.Action, Inputs: c.Spec.Inputs,
+		Target: c.Spec.Target, Action: c.Spec.Action, Spec: spec, Inputs: c.Spec.Inputs,
 		Traits: traits.Complete(), Refs: refs, Note: NoPreview,
 	})
 }
 
 // InputDigest returns the digest that binds an Input to the digest of its
-// Run and to the plan or the summary of intent it is about.
+// Run and to the plan or the summary of intent it is about, with the whole of the
+// specs and the inputs that cutPlan may shorten.
 func InputDigest(runDigest string, plan map[string]any) (string, error) {
 	return jcs.Digest(map[string]any{"run": runDigest, "plan": plan})
 }
@@ -135,6 +138,10 @@ func Judge(ctx context.Context, tx *store.Tx, c *Created, d policy.Decision, pla
 	}
 	digest, err := InputDigest(c.Status.Digest, plan)
 	if err != nil {
+		return nil, err
+	}
+	// The digest is of all of the plan, also of what the Input leaves out.
+	if plan, err = cutPlan(plan); err != nil {
 		return nil, err
 	}
 	name := c.Record.Object.Metadata.Name

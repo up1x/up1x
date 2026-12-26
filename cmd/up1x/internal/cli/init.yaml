@@ -1,0 +1,18 @@
+# up1x explain command tells what a command may have, and up1x help what up1x does.
+up1x: 1
+project: { name: {{name}} }
+packages:
+  - exec@^{{exec}}
+  # - runtime@^{{runtime}}
+
+commands:
+  hello:
+    description: Say hello.
+    argv: [echo, hello from up1x]
+
+# A program that Docker keeps running. It needs runtime under packages too.
+# services:
+#   web:
+#     backend: docker
+#     image: nginx:alpine
+#     ports: ["127.0.0.1:8080:80"]

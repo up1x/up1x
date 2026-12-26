@@ -92,7 +92,7 @@ func TestExportAuditWritesEachEntryOnALine(t *testing.T) {
 	running := auditEntry(rootRun, root)
 	running.Phase = "Running"
 	// Traits that do not say otherwise ask for root.
-	unknown := auditEntry(rootRun, kinds.Traits{Effect: kinds.EffectRead})
+	unknown := auditEntry(rootRun, kinds.Traits{Effect: kinds.EffectRead, Reversibility: kinds.Irreversible})
 	unknown.Phase, unknown.Reason = "Failed", "Timeout"
 
 	stored := appendAudit(t, s, evaluated, answered, running, unknown)

@@ -68,7 +68,7 @@ func TestWhyAWorkspaceIsNotLoadedNeverControlsTheTerminal(t *testing.T) {
 	}
 }
 
-func TestStatusNamesTheCommandOnlyOfWhatItAnswers(t *testing.T) {
+func TestStatusNamesTheCommandThatAnswersEachInput(t *testing.T) {
 	t.Parallel()
 	input := func(run, typ string) inputObject {
 		return inputObject{Spec: kinds.InputSpec{RunRef: run, Type: typ}}
@@ -77,7 +77,7 @@ func TestStatusNamesTheCommandOnlyOfWhatItAnswers(t *testing.T) {
 	got := inputRows([]inputObject{input("r1", kinds.InputApproval), input("r1", kinds.InputChoice), input("r2", kinds.InputApproval)}, []runObject{run})
 	want := [][]string{
 		{"Service/web", "apply", "approval", "up1x approve r1"},
-		{"Service/web", "apply", "choice", "-"}, // What became of a Run is not told by up1x approve.
+		{"Service/web", "apply", "choice", "up1x approve r1"}, // What became of a Run.
 		{"-", "-", "approval", "up1x approve r2"},
 	}
 	if !slices.EqualFunc(got[1:], want, slices.Equal[[]string]) {

@@ -58,7 +58,7 @@ func TestHTTPAPIGetGivesTheDecodedBody(t *testing.T) {
 	s, _ := itemServer(t)
 	// An @ in the path of baseURL is no user.
 	w := httpWorld(t, "httpapis:\n  uji: { baseURL: \""+s.URL+"/@shop\" }\n")
-	name := runName(t, w.must("run", "httpapi/uji", "get", "--with", "path=/items/1").stdout)
+	name := runName(t, w.must("run", "httpapi/uji", "get", "--with", "path=/items/1").stderr)
 	st := w.runStatus(name)
 	out, _ := st["outputs"].(map[string]any)
 	body, _ := out["body"].(map[string]any)
@@ -79,8 +79,8 @@ func TestPostWaitsForTheOwnerWithoutAPolicy(t *testing.T) {
 	s, n := itemServer(t)
 	w := httpWorld(t, "httpapis:\n  uji: { baseURL: \""+s.URL+"\" }\n")
 	r := w.up1x(nil, "run", "httpapi/uji", "post", "--with", "path=/items")
-	if r.code != 4 || !strings.Contains(r.stdout, "up1x approve") {
-		t.Errorf("run post = %d %q, want it to wait for approval", r.code, r.stdout)
+	if r.code != 4 || !strings.Contains(r.stderr, "up1x approve") {
+		t.Errorf("run post = %d %q, want it to wait for approval", r.code, r.stderr)
 	}
 	if got := n.Load(); got != 0 {
 		t.Errorf("the API got %d requests before the approval", got)
@@ -114,7 +114,7 @@ func TestACompositionOverHTTPAPIOnlyReads(t *testing.T) {
 		"policies:\n  - { name: no-writes, when: write, deny: the shop is read only }\n")
 	w.must("trust")
 	w.must("apply")
-	name := runName(t, w.must("run", "shop/demo", "item", "--with", "id=1").stdout)
+	name := runName(t, w.must("run", "shop/demo", "item", "--with", "id=1").stderr)
 	st := w.runStatus(name)
 	traits, _ := st["traits"].(map[string]any)
 	if st["phase"] != "Succeeded" || traits["effect"] != "read" {
@@ -180,7 +180,7 @@ func TestTheCredentialOfAnHTTPAPINeverShows(t *testing.T) {
 		}
 	}
 	for name := range auths {
-		run := runName(t, w.must("run", "httpapi/"+name, "get", "--with", "path=/x").stdout)
+		run := runName(t, w.must("run", "httpapi/"+name, "get", "--with", "path=/x").stderr)
 		got := w.must("get", "run/"+run, "-o", "json").stdout
 		if !strings.Contains(got, "***") {
 			t.Errorf("%s: the outputs show no masked value: %s", name, got)
@@ -253,7 +253,7 @@ func TestACredentialThatAnAPIEchoesAsANameOrANumberNeverShows(t *testing.T) {
 		{"token", "/name", map[string]any{"***": true, "seen": map[string]any{"***": "1234567890123456789", "by ***": 1.0}}},
 		{"pin", "/number", map[string]any{"token": "***", "list": []any{"***", 7.0}}},
 	} {
-		run := runName(t, w.must("run", "httpapi/"+tc.api, "get", "--with", "path="+tc.path).stdout)
+		run := runName(t, w.must("run", "httpapi/"+tc.api, "get", "--with", "path="+tc.path).stderr)
 		out, _ := w.runStatus(run)["outputs"].(map[string]any)
 		if !reflect.DeepEqual(out["body"], tc.body) {
 			t.Errorf("%s: body = %v, want %v", tc.path, out["body"], tc.body)

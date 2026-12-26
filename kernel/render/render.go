@@ -15,6 +15,7 @@ import (
 	"github.com/up1x/up1x/kernel/object"
 	"github.com/up1x/up1x/kernel/overlay"
 	"github.com/up1x/up1x/kernel/schema"
+	"github.com/up1x/up1x/kernel/similar"
 	"github.com/up1x/up1x/kernel/store"
 	"github.com/up1x/up1x/kernel/value"
 )
@@ -804,8 +805,12 @@ func (r *Renderer) kindByName(name string) (*catalog.Kind, error) {
 func KindNamed(cat *catalog.Catalog, name string) (*catalog.Kind, error) {
 	singular, group, qualified := strings.Cut(name, ".")
 	var found []*catalog.Kind
+	var all []string
 	for _, k := range cat.Kinds() {
-		if k.Origin != kinds.OriginPackage || k.Abstract() || singularOf(k) != singular {
+		if k.Origin != kinds.OriginPackage || k.Abstract() {
+			continue
+		}
+		if all = append(all, singularOf(k)); singularOf(k) != singular {
 			continue
 		}
 		if qualified && k.Group != group {
@@ -815,6 +820,9 @@ func KindNamed(cat *catalog.Catalog, name string) (*catalog.Kind, error) {
 	}
 	switch len(found) {
 	case 0:
+		if meant := similar.Suggest(singular, all); meant != "" {
+			return nil, fmt.Errorf("no kind from a Package is named %q%s", name, meant)
+		}
 		return nil, fmt.Errorf("no kind from a Package is named %q; write the singular name of a kind, maybe with its group, such as service or service.runtime.example.com", name)
 	case 1:
 		return found[0], nil

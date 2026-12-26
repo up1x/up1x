@@ -62,7 +62,7 @@ func TestWhatAStoppingKernelDoesNotTakeGoesToTheNextOne(t *testing.T) {
 	if err := os.WriteFile(gate, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if r := <-done; r.code != 0 || !strings.Contains(r.stdout, "Succeeded") {
+	if r := <-done; r.code != 0 || !strings.Contains(r.stderr, "Succeeded") {
 		t.Errorf("run = %d %q %q, want 0", r.code, r.stdout, r.stderr)
 	}
 	if info, _, err := daemon.ReadInfo(loc.Dir); err != nil || info.PID == c.Status.PID {
@@ -94,7 +94,14 @@ func TestARunIsWaitedForThoughItsKernelEndsMeanwhile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(loc.Dir, daemon.InfoFile), data, 0o600); err != nil {
+	file := filepath.Join(loc.Dir, daemon.InfoFile)
+	was, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The kernel is stopped through its own socket again, before its store goes.
+	t.Cleanup(func() { _ = os.WriteFile(file, was, 0o600) })
+	if err := os.WriteFile(file, data, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	var cut atomic.Bool
@@ -125,7 +132,7 @@ func TestARunIsWaitedForThoughItsKernelEndsMeanwhile(t *testing.T) {
 		}
 	}()
 	r := w.up1x(opts{}, "run", "machine/m1", "run")
-	if r.code != 0 || !strings.Contains(r.stdout, "Succeeded") || !cut.Load() {
+	if r.code != 0 || !strings.Contains(r.stderr, "Succeeded") || !cut.Load() {
 		t.Errorf("run = %d %q %q, cut %t, want 0", r.code, r.stdout, r.stderr, cut.Load())
 	}
 }

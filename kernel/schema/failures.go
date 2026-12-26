@@ -7,6 +7,8 @@ import (
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
 	"github.com/santhosh-tekuri/jsonschema/v6/kind"
+
+	"github.com/up1x/up1x/kernel/similar"
 )
 
 // check says which kind of check found a failure.
@@ -32,10 +34,15 @@ type failure struct {
 // failure at a leaf. A member whose name is rejected gets only that
 // problem. A member that a schema evaluates and rejects is not also
 // reported as unknown: the validator drops what a failing schema evaluated,
-// so unevaluatedProperties: false sees such a member as unknown.
-func failuresOf(e *jsonschema.ValidationError, instance any) problems {
+// so unevaluatedProperties: false sees such a member as unknown. fields, when it is
+// set, gives the names of the fields that the object at an instance location may
+// have, of which a problem of an unknown one suggests the one that is close.
+func failuresOf(e *jsonschema.ValidationError, instance any, fields func(loc []string) []string) problems {
+	if fields == nil {
+		fields = func([]string) []string { return nil }
+	}
 	var fs []failure
-	collect(&fs, e, instance)
+	collect(&fs, e, instance, fields)
 	badNames := map[string]bool{}
 	rejected := map[string]bool{}
 	for _, f := range fs {
@@ -64,7 +71,7 @@ func failuresOf(e *jsonschema.ValidationError, instance any) problems {
 
 // collect appends the failures at the leaves of e to fs. Missing and
 // unknown members each become a failure of their own.
-func collect(fs *[]failure, e *jsonschema.ValidationError, instance any) {
+func collect(fs *[]failure, e *jsonschema.ValidationError, instance any, fields func(loc []string) []string) {
 	add := func(ptr, msg string, c check) {
 		*fs = append(*fs, failure{Problem{Pointer: ptr, Message: msg}, c})
 	}
@@ -77,7 +84,7 @@ func collect(fs *[]failure, e *jsonschema.ValidationError, instance any) {
 	}
 	if len(e.Causes) > 0 {
 		for _, c := range e.Causes {
-			collect(fs, c, instance)
+			collect(fs, c, instance, fields)
 		}
 		return
 	}
@@ -89,17 +96,51 @@ func collect(fs *[]failure, e *jsonschema.ValidationError, instance any) {
 		}
 	case *kind.AdditionalProperties:
 		for _, name := range k.Properties {
-			add(ptr+"/"+escape(name), "unknown field "+quote(name), checkValue)
+			add(ptr+"/"+escape(name), "unknown field "+quote(name)+similar.Suggest(name, fields(e.InstanceLocation)), checkValue)
 		}
 	case *kind.FalseSchema:
 		if loc := e.InstanceLocation; len(loc) > 0 && strings.HasSuffix(e.SchemaURL, "/unevaluatedProperties") {
-			add(ptr, "unknown field "+quote(loc[len(loc)-1]), checkUnknown)
+			name := loc[len(loc)-1]
+			add(ptr, "unknown field "+quote(name)+similar.Suggest(name, fields(loc[:len(loc)-1])), checkUnknown)
 			return
 		}
 		add(ptr, "no value is allowed here", checkValue)
+	case *kind.Enum:
+		got, _ := k.Got.(string)
+		add(ptr, message(e)+similar.Suggest(got, stringsOf(k.Want)), checkValue)
 	default:
 		add(ptr, message(e), checkValue)
 	}
+}
+
+// fieldsAt returns what gives the names of the fields that the schema has for the
+// object at a location in instance, those of its branches too.
+func (s *Schema) fieldsAt(instance any) func(loc []string) []string {
+	return func(loc []string) []string {
+		n := s.Root().WithBranches()
+		for i, tok := range loc {
+			if _, ok := lookup(instance, loc[:i]).([]any); ok {
+				at, err := strconv.Atoi(tok)
+				if err != nil {
+					return nil
+				}
+				n = n.Item(at).WithBranches()
+				continue
+			}
+			n = n.Property(tok).WithBranches()
+		}
+		return n.Properties()
+	}
+}
+
+func stringsOf(vs []any) []string {
+	var out []string
+	for _, v := range vs {
+		if s, ok := v.(string); ok {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 // nameLocation returns the pointer of the object, at the instance location

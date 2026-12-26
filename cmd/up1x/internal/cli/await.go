@@ -1,28 +1,43 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"encoding/json/jsontext"
 	"errors"
+	"slices"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/up1x/up1x/kernel/api"
+	"github.com/up1x/up1x/kernel/ids"
 	"github.com/up1x/up1x/kernel/jsonrpc"
 	"github.com/up1x/up1x/kernel/kinds"
 	"github.com/up1x/up1x/kernel/sudoers"
 )
 
-// awaitRun is awaitAll of the Run named name. With -o the Run is then printed as it
-// is, alone on standard output: what the command says meanwhile goes to standard
-// error.
+// awaitRun waits for the Run named name, whose log goes to standard output and
+// standard error as the plugin wrote it. What the command says itself goes to
+// standard error, so that standard output is what the program printed and nothing
+// else. With -o the log goes to standard error too, and the Run is then printed as
+// it is, alone on standard output.
 func (s *session) awaitRun(ctx context.Context, name string, f *flags) error {
-	if f.output == "" {
-		return s.awaitAll(ctx, []string{name}, f.wait)
+	env, styled := s.env, s.styled
+	s.program = env.Stdout
+	if f.output != "" {
+		s.program = env.Stderr
 	}
-	env := s.env
 	s.env = env.writingTo(env.Stderr, env.Stderr)
+	if !env.isTerminal(env.Stderr) {
+		// Nobody would see a question there.
+		s.env.Terminal, s.styled = func() bool { return false }, false
+	}
 	err := s.awaitAll(ctx, []string{name}, f.wait)
-	s.env = env
+	s.env, s.styled, s.program = env, styled, nil
+	if f.output == "" {
+		return err
+	}
 	if _, ok := errors.AsType[*exitError](err); err != nil && !ok {
 		return err
 	}
@@ -39,15 +54,19 @@ func (s *session) awaitRun(ctx context.Context, name string, f *flags) error {
 
 // printHeld prints what the log of the Run named name holds after what l says
 // was printed. The logs of a Run that are ephemeral are gone soon after it
-// ended.
-func (s *session) printHeld(ctx context.Context, name string, l *shownLog) error {
+// ended. Of one that ended it prints all that is left.
+func (s *session) printHeld(ctx context.Context, name string, l *shownLog, ended bool) error {
+	out := s.env.Stdout
+	if s.program != nil {
+		out = s.program
+	}
 	for !l.done {
-		logs, err := s.printLog(ctx, name, &l.after)
+		logs, err := s.printLog(ctx, name, &l.after, out, s.env.Stderr)
 		if err != nil {
 			return err
 		}
 		l.done = logs.Ended
-		if len(logs.Entries) == 0 {
+		if len(logs.Entries) == 0 && !ended {
 			break
 		}
 	}
@@ -65,9 +84,11 @@ type shownLog struct {
 	ended bool
 }
 
-// printsLog reports whether a command that waits for r prints its log.
-func printsLog(r runObject) bool {
-	return r.Status.Logs == kinds.LogsEphemeral || r.Status.Orchestrator
+// printsLog reports whether a command that waits for r prints its log: up1x run
+// always, and any other only one that is gone soon after, or that tells of the
+// steps of an orchestrator.
+func (s *session) printsLog(r runObject) bool {
+	return s.program != nil || r.Status.Logs == kinds.LogsEphemeral || r.Status.Orchestrator
 }
 
 // printWaiting prints what the Runs named names, which the command waits for
@@ -85,16 +106,78 @@ func (s *session) printWaiting(ctx context.Context, names []string, shown map[st
 			if err != nil {
 				return err
 			}
-			if l.prints = printsLog(r); !l.prints {
+			if l.prints = s.printsLog(r); !l.prints {
 				l.done = true
 				continue
 			}
 		}
-		if err := s.printHeld(ctx, name, l); err != nil {
+		if err := s.printHeld(ctx, name, l, false); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+const (
+	// tailLines is how many of the last lines of its log a command prints of a Run
+	// that failed, and tailBytes the most that they take.
+	tailLines = 20
+	tailBytes = 16 << 10
+)
+
+// printTail prints the end of the log of the Run named name, which failed, on
+// standard error. It is part of what the command says of many Runs, so nothing in
+// it controls the terminal.
+//
+// shortcut: it reads the whole log for its end; let api/get take a tail when the logs
+// of failed Runs take long to read.
+func (s *session) printTail(ctx context.Context, name string) error {
+	var tail tailWriter
+	for after, ended := int64(0), false; !ended; {
+		logs, err := s.printLog(ctx, name, &after, &tail, &tail)
+		if err != nil {
+			return err
+		}
+		ended = logs.Ended
+	}
+	// What stands in for a control character is longer than that.
+	if text := lastOf([]byte(printableLines(strings.TrimSuffix(string(tail), "\n"))), tailBytes); len(text) > 0 {
+		say(s.env.Stderr, "%s\n", text)
+	}
+	return nil
+}
+
+// tailWriter keeps the last lines of what is written to it, whole ones unless one
+// alone takes more than tailBytes.
+type tailWriter []byte
+
+func (t *tailWriter) Write(b []byte) (int, error) {
+	all := slices.Concat(*t, b)
+	from := len(all)
+	if from > 0 && all[from-1] == '\n' {
+		from--
+	}
+	for n := 0; n < tailLines && from >= 0; n++ {
+		from = bytes.LastIndexByte(all[:from], '\n')
+	}
+	*t = slices.Clone(lastOf(all[from+1:], tailBytes))
+	return len(b), nil
+}
+
+// lastOf returns the end of text, of most bytes at most: whole lines, or of one line
+// that takes more, whole characters.
+func lastOf(text []byte, most int) []byte {
+	cut := len(text) - most
+	if cut <= 0 {
+		return text
+	}
+	if i := bytes.IndexByte(text[cut:len(text)-1], '\n'); i >= 0 {
+		return text[cut+i+1:]
+	}
+	for cut < len(text) && !utf8.RuneStart(text[cut]) {
+		cut++
+	}
+	return text[cut:]
 }
 
 // awaitAll waits for each Run and returns the exit code they give.
@@ -152,9 +235,9 @@ func (s *session) uncounted() error {
 // returns its exit code. On a terminal, a person is asked to approve; an
 // agent, a command without a terminal, or a person who gave every answer
 // that is theirs to give, waits up to wait for someone else to answer. It
-// prints what each of runs with ephemeral logs, or of an orchestrator, writes
-// meanwhile, after what shown says was printed, and what the plan of a dry run
-// warns of.
+// prints what each of runs whose log printsLog says writes meanwhile, after what
+// shown says was printed, the end of the log of any other that failed, and what the
+// plan of a dry run warns of.
 func (s *session) await(ctx context.Context, runs []string, wait time.Duration, shown map[string]*shownLog) (int, error) {
 	name := runs[0]
 	deadline := time.Now().Add(wait)
@@ -174,8 +257,7 @@ func (s *session) await(ctx context.Context, runs []string, wait time.Duration, 
 		phase := r.Status.Phase
 		switch {
 		case phase.Final():
-			s.printEnd(name, r)
-			return phaseCode(phase), nil
+			return phaseCode(phase), s.printEnd(ctx, name, r, shown[name].prints)
 		case phase == kinds.PhaseUnknown:
 			s.printPhase(name, r)
 			return ExitUnknown, nil
@@ -189,8 +271,7 @@ func (s *session) await(ctx context.Context, runs []string, wait time.Duration, 
 				answered = !others
 			}
 			if others && !time.Now().Before(deadline) {
-				say(s.env.Stdout, "%s\n", msg(msgAwaitingApproval, titleOf(r), shortID(name), name))
-				return ExitAwaiting, nil
+				return ExitAwaiting, s.printAwaiting(ctx, name, r)
 			}
 		}
 		// What r says is old once an answer was given.
@@ -212,17 +293,43 @@ func (s *session) look(ctx context.Context, runs []string, shown map[string]*sho
 	if err := s.call(ctx, api.MethodGet, p, &r); err != nil {
 		return r, err
 	}
-	if printsLog(r) {
-		if err := s.printHeld(ctx, runs[0], shown[runs[0]]); err != nil {
+	if l := shown[runs[0]]; s.printsLog(r) {
+		l.prints = true
+		if err := s.printHeld(ctx, runs[0], l, r.Status.Phase.Final()); err != nil {
 			return r, err
 		}
 	}
 	return r, s.printWaiting(ctx, runs[1:], shown)
 }
 
-// printEnd prints how the Run r, named name, ended: what the plan of a dry run
-// warns of, and the error of one that did not succeed.
-func (s *session) printEnd(name string, r runObject) {
+// printAwaiting prints what answers the Inputs that the Run r, named name, awaits.
+func (s *session) printAwaiting(ctx context.Context, name string, r runObject) error {
+	pending, err := s.pendingInputs(ctx, name)
+	if err != nil {
+		return err
+	}
+	id := msgAwaitingApproval
+	if slices.ContainsFunc(pending, unknown) {
+		id = msgAwaitingUnknown
+	}
+	say(s.env.Stdout, "%s\n", msg(id, titleOf(r), shortID(name), name))
+	return nil
+}
+
+// printEnd prints how the Run r, named name, ended: the end of its log when it failed
+// and logged says that its log was not printed, what the plan of a dry run warns of, and
+// the error of one that did not succeed.
+func (s *session) printEnd(ctx context.Context, name string, r runObject, logged bool) error {
+	if phaseCode(r.Status.Phase) == ExitFailed && !logged {
+		// What a kernel that stops meanwhile did not tell is still in the log.
+		if err := s.printTail(ctx, name); err != nil && !errors.Is(err, jsonrpc.ErrClosed) {
+			return err
+		}
+	}
+	if s.screen != nil && s.screen.inLine {
+		// The program did not end its last line.
+		say(s.env.Stderr, "\n")
+	}
 	s.printPhase(name, r)
 	if r.Spec.DryRun {
 		list, _ := r.Status.Plan["warnings"].([]any)
@@ -232,7 +339,18 @@ func (s *session) printEnd(name string, r runObject) {
 		}
 	}
 	if r.Status.Error != nil && r.Status.Phase != kinds.PhaseSucceeded {
-		say(s.env.Stderr, "%s\n", sudoers.Printable(r.Status.Error.Reason+": "+r.Status.Error.Message))
+		say(s.env.Stderr, "up1x: %s\n", sudoers.Printable(r.Status.Error.Reason+": "+r.Status.Error.Message))
+	}
+	if phaseCode(r.Status.Phase) == ExitFailed && r.Status.Logs != kinds.LogsEphemeral {
+		s.hint("up1x logs " + ids.Short(name, nil))
+	}
+	return nil
+}
+
+// hint tells the person at the terminal, in one line, what to run next.
+func (s *session) hint(command string) {
+	if s.interactive() {
+		say(s.env.Stderr, "%s\n", msg(msgNext, command))
 	}
 }
 

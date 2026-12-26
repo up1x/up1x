@@ -94,7 +94,7 @@ func TestSSHNopasswdHostLetsAnAllowedAgentRunAsRoot(t *testing.T) {
 	if r.code != 0 {
 		t.Fatalf("exec-root by the agent = %d %q %q", r.code, r.stdout, r.stderr)
 	}
-	name := runName(t, r.stdout)
+	name := runName(t, r.stderr)
 	if log := strings.TrimSpace(w.must("logs", name).stdout); log != "0" {
 		t.Errorf("log = %q, want 0", log)
 	}

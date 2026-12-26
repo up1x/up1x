@@ -1,7 +1,7 @@
 # The command line
 
 `up1x` is a thin client of the kernel ([`kernel.md`](kernel.md)): every
-command other than `up1x help`, `up1x completion`, `up1x version`, `up1x package`, `up1x kernel`, `up1x store restore`, `up1x store relink`, `up1x store fork`, `up1x workspace list` and `up1x doctor` without `--sudoers` connects to the kernel
+command other than `up1x init`, `up1x help`, `up1x completion`, `up1x version`, `up1x package`, `up1x kernel`, `up1x store restore`, `up1x store relink`, `up1x store fork`, `up1x workspace list` and `up1x doctor` without `--sudoers` connects to the kernel
 of its workspace, starting it when it does not run, or a server ([below](#choosing-a-server)), and calls the API
 ([`api.md`](api.md)) with the surface `cli`, or `mcp` for `up1x mcp`.
 What a local kernel that is stopping refuses (`KernelStopping`) goes to the next
@@ -55,9 +55,14 @@ terminal.
 ## Questions
 
 A command asks `[y/N]` only when standard input and standard output are
-both terminals and it carries no agent marker. Before the first question about
-the approvals of a Run it prints, once, the action, target, principal, traits
-and plan of the Run, and `up1x approve` does so before it approves. After a no
+both terminals and it carries no agent marker; `up1x run`, which asks on standard
+error, only when that is one too. Before the first question about
+the approvals of a Run it prints, once, who asks for which action, the effective spec
+of the target or the plan of the plugin, the inputs and the traits, and `up1x approve`
+does so before it approves. A text of many lines, such as a `script`, is printed line by
+line, each behind a `|`, with the characters that would control the terminal replaced.
+Of a spec that is too large to show whole it names the `up1x get <kind>/<name> --rendered`
+that does. UIDs and digests are only in the Input itself (`up1x get input/<name> -o yaml`). After a no
 nothing more is asked about the Run. An answer that a server does not count
 ([`runs.md`](runs.md#inputs): `NotAsked`, `SelfApproval`, `AlreadyApproved`) is
 told on standard error, and the command goes on with the next Input and Run; it
@@ -79,7 +84,12 @@ Otherwise:
   input, and a `secret` at a hidden prompt on standard error. Without a
   terminal, `up1x approve` prints the command to run in one and exits with
   4, without reading standard input; `up1x approve --reject` rejects it
-  anywhere.
+  anywhere;
+- the Input about a Run whose outcome is unknown ([`runs.md`](runs.md)), as when the
+  kernel was killed while a program ran, is answered as a `choice` that a plugin asked
+  for: `retry`, `assume-succeeded` or `assume-failed`, with no default. The command
+  that waits for the Run says that its outcome is not known. It is no question to
+  reject: `up1x approve --reject` is a usage error for it that names `up1x cancel`.
 
 ## Exit codes
 
@@ -102,7 +112,7 @@ without Runs exits with 0.
 `-o json` and `-o yaml` (`--output`) print what the API answers, exactly; JSON keeps
 the canonical form the API sends. `up1x run` and `up1x run retry` wait for the
 Run first and then print the Run as it is, also when it did not succeed or awaits
-an Input; what they say meanwhile, and the log, go to standard error, and the exit
+an Input; the log of the Run then goes to standard error whole, and the exit
 code is the same. With `--dry-run`, `up1x run` prints what `api/run` answers at
 once. A command that has nothing to print so refuses `-o`. Without `-o`, `up1x
 get` prints a table: `NAME`; the `columns` of the kind, which the kernel kinds have
@@ -122,10 +132,27 @@ effective spec that changes, `add`,
 object only `up1x lock update` tells the fields. The value of a Secret is never in a
 spec, so a field that holds one shows where it comes from.
 
+`up1x run` and `up1x run retry` print the log of the Run while it runs, whatever its
+`logs` say: what the program wrote to its standard output on standard output, and
+what it wrote to its standard error there. Nothing is added to it, before a line
+or after it, so that `up1x run command/x | jq` works, and only the values of Secrets are
+replaced, as in every log: escapes for the terminal go through, as when the program is
+run by itself. All that these two commands say themselves goes to standard error.
+
+Of any other command that waits for Runs, only the log of a Run with `ephemeral` logs,
+which is gone soon after, and of one of an orchestrator is printed so. Of any other Run
+that failed the command prints the last 20 lines of the log, 16 KiB of them at most, on
+standard error, with the characters that would control the terminal replaced.
+
+A command whose standard output takes no more of a log, as on a full disk, fails and says
+so. The Run goes on.
+
 A command that waits for Runs prints a line for each when it ends, such as
-`Service/web apply Succeeded in 3.2s (run/…1a2b3c4d)`. `up1x apply` ends with the
+`Service/web apply Succeeded in 3.2s (run/…1a2b3c4d)`, and `up1x: <reason>: <message>` on
+standard error for one that did not succeed. What the kernel tells about an error of a
+command (`data.details`) follows it as YAML, unless the message holds all of it. `up1x apply` ends with the
 number of objects that it created, updated and deleted, and of its Runs that did not
-succeed (`failed`) or await an approval, without those that are zero. A dry run
+succeed (`failed`) or await an answer, without those that are zero. A dry run
 prints no such line.
 
 On a terminal, a command that waits for Runs also has a line at the end of the screen
@@ -134,9 +161,14 @@ for how long. They are written again in place, and cleared before anything else 
 printed. Such lines and colors are the only escapes that up1x writes. It writes none,
 and so neither of them, when standard output is not a terminal, `NO_COLOR` has a
 value, `TERM` is `dumb`, or the environment holds an agent marker, and none with `-o`.
-A color never tells more than the text. In all that is not the log of a Run or asked
-for with `-o`, characters of an object or a plugin that would control the terminal are
-replaced.
+A color never tells more than the text.
+
+At a terminal, and never for an agent, the command says in one line on standard error
+what to run next, such as `next: up1x logs 1a2b3c4d` after a Run that failed, or
+`next: up1x apply` after `up1x trust`.
+
+In all that is not the log of a Run or asked for with `-o`, characters of an object or
+a plugin that would control the terminal are replaced.
 
 ## Messages
 
@@ -148,11 +180,12 @@ English text. While `dev.officialSources` is set, every command warns
 
 | Command | Does |
 | --- | --- |
+| `up1x init` | Writes the first `up1x.yaml` of a workspace, in the current folder or that of `-C`: the Project, named after the folder, the Package `exec` at the version of the latest release, a Command `hello`, and a Service of `runtime` as a comment. It writes nothing else, starts no kernel, fetches nothing and trusts nothing, and prints the three commands to run next. An agent may use it. A folder with an `up1x.yaml` or `up1x.yml` is a usage error, and the file stays as it is. In a folder within another workspace it warns that the commands there no longer use that one. The name is the letters from `a` to `z` and digits of that of the folder, in lowercase, with a dash for what is between them, or `workspace` when it has none. It takes no `-f`, `-g` and `--context`. |
 | `up1x trust [--offline]` | Prints the install table, writes `up1x.lock`, and records the trust. An agent cannot. |
 | `up1x apply [--dry-run] [--save-only] [--prune=false] [--retry-prune] [--layer <l> \| --no-layer] [--locked] [--offline] [--force]` | `api/applyWorkspace`. `--offline` fetches no Package ([`package.md`](package.md#fetching)). `UP1X_LAYER` stands for `--layer`; `--layer` is given at most once. It prints each object that changes, or that does not render and stays as it was, with how its spec changes and its warnings below it ([above](#output)). |
 | `up1x lock update [<package>] [--dry-run] [--save-only] [--no-sudo-cache]` | `api/updateLock` ([`apply.md`](apply.md#updating-the-lock)): resolves the Packages from git again, or only the one named. It first prints, from a dry run, how `up1x.lock` changes, the install table with the traits and permissions each Package had, how the effective spec of each object changes, and the Run of each converge with its traits. It then asks, when a Package changes, and only after that writes the lock and waits for the Runs. `--dry-run` stops before the question; `--save-only` makes no Run. An agent cannot. |
 | `up1x get <kind>[/<name>] [-o json\|yaml]` | `api/get` or `api/list`. |
-| `up1x status` | Shows how the workspace is, from `api/discover` and `api/list`: the objects of the kinds from Packages with the status of their condition `Ready` and their age, first those where it is not `True`, with its message; by themselves, those that are stopped as their `suspend` says; the Runs that have not ended, with their target, action, phase and for how long; and the Inputs that await an answer, with the `up1x approve` that gives it, or `-` for one that this command does not answer. What there is none of is left out, and so is on a server what the caller may not list. It only reads, and an agent may run it. It exits with 0 whatever the state is, also for a workspace that is not trusted or applied yet, of which it says what to run. It takes no `-o`. |
+| `up1x status` | Shows how the workspace is, from `api/discover` and `api/list`: the objects of the kinds from Packages with the status of their condition `Ready` and their age, first those where it is not `True`, with its message; by themselves, those that are stopped as their `suspend` says; the Runs that have not ended, with their target, action, phase and for how long; and the Inputs that await an answer, with the `up1x approve` that gives it. What there is none of is left out, and so is on a server what the caller may not list. It only reads, and an agent may run it. It exits with 0 whatever the state is, also for a workspace that is not trusted or applied yet, of which it says what to run. It takes no `-o`. |
 | `up1x get <kind>/<name> --rendered [-o json\|yaml]` | `api/get` of `rendered` ([`rendered.md`](rendered.md#rendered)), as YAML unless `-o json`: the effective spec, the effective traits and the timeout of each action, and the calls of an orchestrator. It never holds the value of a Secret. |
 | `up1x get <kind>[/<name>] -w [-o json\|yaml]` | `api/watch` from now on, until interrupted, which exits with 0: a line for each change with its type, `ADDED`, `MODIFIED` or `DELETED`, and the columns of the table that `up1x get` prints, as the object is when the line is written. `READY` is there when an object has the condition or the kind has a converge. It does not list what is there already. With `-o`, each event as the API sends it: one line of JSON, or a YAML document. When the kernel stops, the command fails. |
 | `up1x history <kind>/<name> [--revision <n>] [-o json\|yaml]` | `api/get` of `history`: the revisions of the declared spec, oldest first, with who wrote each, the field manager and the time. With `--revision`, that revision with its spec, as YAML unless `-o json`. |
@@ -167,10 +200,10 @@ English text. While `dev.officialSources` is set, every command warns
 | `up1x delete <kind>/<name>... [--dry-run]`, `up1x delete --all [--dry-run]` | `api/delete` of the objects named, or of every object of the kinds from Packages. `--all` leaves out Secrets, Policies and the other kernel kinds, and the children of Compositions, which go with their parents; an agent may not use it (exit code 3). One object whose delete is not irreversible goes at once, as does one other than a Secret that is only forgotten; the command then prints each change like `up1x apply`, with its warnings below it. For any other delete it asks once first ([below](#confirming-a-delete)). At the end it names the objects that the files of the workspace still declare, which the next `up1x apply` makes again. |
 | `up1x adopt <kind>/<name>... [--from-scope <fencingScope>] [--no-sudo-cache]` | `api/adopt` ([`runs.md`](runs.md#adopting)): one Run of the adopt per object, each waited for. `--from-scope` without objects adopts every object whose kind has an adopt, and prints each object it skips. |
 | `up1x run retry <run> [--from-start] [--no-sudo-cache]` | `api/run` with `retryOf` ([`runs.md`](runs.md#retrying-a-run)): a new Run of the action and inputs of a Run that ended other than Succeeded. A Run of an orchestrator, or on a Composition, is redriven, reusing the steps that succeeded; `--from-start` runs every step. |
-| `up1x run <kind>/<name> [<action>] [--with k=v]... [--inputs file] [--dry-run] [-- args...]` | `api/run`. Without an action, the `defaultAction` of the kind. The arguments after `--` go to the input that `x-up1x-args` marks. While it waits for a Run with `ephemeral` logs, this and every other command that waits for one prints what the Run writes, as that is gone soon after ([`runs.md`](runs.md)). It prints the log of a Run of an orchestrator too, in which the kernel warns of each step that cannot be undone, and the `warnings` in the plan of a dry run. |
+| `up1x run <kind>/<name> [<action>] [--with k=v]... [--inputs file] [--dry-run] [-- args...]` | `api/run`. Without an action, the `defaultAction` of the kind. The arguments after `--` go to the input that `x-up1x-args` marks. It prints the log of the Run while it runs ([above](#output)): of an orchestrator, that is where the kernel warns of each step that cannot be undone. Of a dry run it prints the `warnings` in the plan. |
 | `up1x logs <run> [--follow]` | Prints the log of the Run; with `--follow`, until it ends. |
 | `up1x audit export [--since <time>] [--until <time>] [--run <run>] [--privileged]` | `api/audit`: writes the entries of the audit log ([`store.md`](store.md#audit-log)) to standard output as JSON Lines, one entry per line, oldest first. `--since` keeps those added at that time or later and `--until` those added before it; both take an RFC 3339 time, such as `2026-01-31T08:00:00Z`, as `at` of an entry is. Exports that each start at the `--until` of the one before repeat no entry. They miss none only when each `--until` had passed, with some time for the writes under way, when its export ran, and the clock never went back: the `at` of an entry is when its write began, and the entry can be read only once the write ended. `--run` keeps those of one Run; a Run that is no longer kept is named by its full id. `--privileged` keeps those of Runs with `privilege: root`. It takes no `-o`. An agent may export. When the output cannot be written, the command fails. |
-| `up1x approve <run> [--reject]`, `up1x approve --apply <id>` | Answers the pending approvals of a Run, or of every Run of an apply, and the Inputs its plugin asked for (`text`, `choice`, `secret`). |
+| `up1x approve <run> [--reject]`, `up1x approve --apply <id>` | Answers the pending approvals of a Run, or of every Run of an apply, the Inputs its plugin asked for (`text`, `choice`, `secret`), and what became of a Run whose outcome is unknown ([above](#questions)). |
 | `up1x cancel <run>` | `api/cancel`. Prints `<run> cancelled` when the Run is Cancelled, and `cancel of <run> requested` when it is not yet or the caller may not read it: a Run being invoked is asked to stop, and may still end otherwise. It exits 0 for both, without waiting for the Run to end. |
 | `up1x package build [-f <manifest>] [--os <os>] [--arch <arch>] [-o <folder>]` | Checks a Package for its author and writes the files of its release ([`package.md`](package.md#building-a-release)). It uses no workspace and starts no kernel. |
 | `up1x secret set <name> [--key K]` | `api/setSecretValue` ([`secrets.md`](secrets.md)). Without `--key`, the key `value`. The value never comes from an argument: when standard input is a terminal, the command prompts for it on standard error without echo; otherwise it reads standard input to its end and drops one line end (`\n` or `\r\n`) at the end. An agent is never prompted and gives the value on standard input. An empty value, or one that is not UTF-8, is refused. |

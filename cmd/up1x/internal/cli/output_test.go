@@ -57,7 +57,7 @@ func TestAnApplyShowsTheDiffAndTheResultOfEachObject(t *testing.T) {
 	}
 	for _, want := range []string{
 		"\nMachine/m1 apply Succeeded in ", "s (run/…", "\nMachine/m2 apply Denied (run/…", "\nMachine/m4 apply Failed in ",
-		"\nMachine/m3 apply awaits approval (run/…", "); run: up1x approve ", "\n3 created, 1 updated, 2 failed, 1 awaiting approval\n",
+		"\nMachine/m3 apply awaits approval (run/…", "); run: up1x approve ", "\n3 created, 1 updated, 2 failed, 1 awaiting an answer\n",
 	} {
 		if !strings.Contains(r.stdout, want) {
 			t.Errorf("apply printed %q, want %q in it", r.stdout, want)

@@ -218,9 +218,13 @@ Judging a Run:
    fails denies it too.
 2. The requires that match become obligations; those with the same `from`
    merge: the largest quorum, the shortest `expiresIn`, `selfApprove` only
-   when all allow it, and the names of all their Policies.
+   when all allow it, and the names of all their Policies. A default obligation
+   (3) merges with them in the same way. A local kernel has one user, who meets
+   every `from`, so there all obligations of a Run merge into one, whose `from`
+   holds that of each: a person is asked once about a Run.
 3. An irreversible or root action, and an agent, add a default obligation as
-   the [security profile](#security-profiles) says. Only an allow that names
+   the [security profile](#security-profiles) says, which leaves out one kind of Run
+   that a [person typed](#what-a-person-types). Else only an allow that names
    it removes it: the action, or the reversibility or privilege, and for an
    agent its principal.
 
@@ -249,14 +253,14 @@ asks for without a Policy:
 
 | | `local` | `serve` |
 | --- | --- | --- |
-| An irreversible or root action | An approval of `group:owner`, `selfApprove: true` | An approval of `group:owner`, `selfApprove: false` |
+| An irreversible or root action | An approval of `group:owner`, `selfApprove: true`, but for [what a person types](#what-a-person-types) | An approval of `group:owner`, `selfApprove: false` |
 | An agent, an action that writes | Nothing | An approval of anyone who may approve on the target, the user of the agent too: no `from`, `selfApprove: true` |
 | An agent, an irreversible action | An approval of `group:owner`, unless an allow names the agent | Denied, unless an allow names the agent |
 | An agent, a root action | An approval of `group:owner`, unless an allow names the agent and `privilege: root` | Denied, unless an allow does |
 
 An allow that names the agent takes away what is asked of agents, not the
 approval of the first row, which it has to name too. A Run on a Composition
-asks for each different approval that a node of its tree asks for. An orchestrator
+asks for what each node of its tree asks for, merged as that of one Run. An orchestrator
 in that tree is denied to an agent by a Policy only, and so is a Composition for
 traits that come from one alone: a step that the profile denies is denied when its
 turn comes, after the steps before it ran. A child that is irreversible or root
@@ -266,6 +270,41 @@ table is asked of a Run of an orchestrator itself, whose traits come from its
 steps: each step is judged, and may be denied, as a Run of its own
 ([below](#runs-of-an-orchestrator)). A `require` without `selfApprove` has
 `true` in the profile `local` and `false` in `serve`.
+
+#### What a person types
+
+In the profile `local`, an action that is irreversible only because nobody wrote its
+`reversibility` asks for no approval for that when a person runs it by hand. `make`
+does not ask either whether to do what it is told. All of this has to hold:
+
+- Neither the Definition of the kind, nor the Interface whose action it implements, nor a
+  `traitsWhen` that holds, nor the `traits` of the root files write `irreversible` for the
+  action. Of an action of a Composition or
+  an orchestrator, none of the actions that it calls does, and all of these are known.
+- The origin principal is a `user:`.
+- The Run was asked for with `api/run`, as by `up1x run`, by that principal, or is a
+  child, to any depth, of one that was. No Run on the way was made by an apply, a delete,
+  an adopt, an event or a controller, or for an agent.
+- For a retry, all of this holds for the Run that it retries too, and for the one that that
+  one retried, as the inputs are theirs: the Run of an agent or of a Trigger is asked about
+  as much when a person retries it. So is a retry of a Run that is no longer kept.
+- Nothing written through the API shaped its target, nor that of a Run on the way.
+- A `user:` was the last to apply a change of the spec of its target, and of each Overlay
+  that patches it, and so for the target of each Run on the way. A person who applies
+  sees what changes; of what an agent applied, the approval is the first to tell. A child
+  of a Composition goes by the Composition at the top, the object in a slot by itself, and
+  a built-in object of a Package counts as applied by the owner. An apply that leaves the
+  spec as it is changes nothing of this, and neither does one that takes an Overlay away.
+
+By hand means no more than that: `api/run` of a user without an agent marker. The kernel
+looks for no terminal, so a script, a cron job or a CI job of the user runs as freely.
+
+So the approval stays for an agent, for a Trigger, for a Command that came through the
+API or that an agent applied last, for `privilege: root`, for every delete, and on a
+server. The effective traits are `irreversible` all the same, for the Policies, wherever
+they are shown, and for what is derived from them; `reversibilityAssumed` says so of an
+action that nobody wrote it of
+([`rendered.md`](rendered.md#rendered)).
 
 What counts as an answer does not follow the profile: a local kernel with
 `profile: serve` still has one user, who meets it all ([Inputs](#inputs)).
@@ -278,16 +317,27 @@ confirmed as it is installed, and again when a Package changes them
 
 Each obligation becomes an Input of type `approval`, named
 `<run>-<index>` from 0. Its `policies` name the Policies it merges, and are
-empty for a default obligation, whose `prompt` is a message ID such as
+empty for a default obligation alone. Its `prompt` is what these Policies say in
+`message`, or else, for a default obligation, a message ID such as
 `approval.irreversible`, `approval.root` or `approval.agent`. It expires
 after its `expiresIn`, 24 hours unless a Policy says otherwise.
 
 An approval is about a plan: the plan of a dry run of the action, or, for
 an action without a dry run, a summary of intent that the kernel writes
-with the target, the action, its inputs, its effective traits, the objects
-it refers to, and the note that the plugin gives no preview.
+with the target and its effective spec (`spec`), the action, its inputs, its
+effective traits, the objects it refers to, and the note that the plugin gives no
+preview. So the approval of a Command holds the `argv` or the `script` that will
+run. A Secret stays the reference `{secret, key}`. For a Run on a Composition `nodes`
+lists each node of its tree, with the spec of each that an approval is asked of and, for
+a call of an action, the `inputs` that the call gives it; a value in them that is known
+only once the Run is under way is `{"up1x.dev/unknown": [<attribute>]}`, and a literal
+that the action marks `x-up1x-sensitive` is `***`.
 The Input holds it in `spec.plan`, and `spec.digest` binds the Input to
-the digest of its Run and to that plan.
+the digest of its Run and to that plan. When the specs and the inputs in it take more
+than 256 KiB together, `spec.plan` holds the start of each long text, as much as fits, and
+how many bytes are left out, or of one of too many values only how large it is. A spec that
+is shortened has `specCut: true` beside it, and inputs `inputsCut: true`; `spec.digest` is
+that of the whole.
 
 - An agent never answers an approval (−32010, reason `AgentAnswer`).
 - In local mode the owner meets every `from` and the whole quorum, may

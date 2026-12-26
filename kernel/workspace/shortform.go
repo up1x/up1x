@@ -10,6 +10,7 @@ import (
 	"github.com/up1x/up1x/kernel/kinds"
 	"github.com/up1x/up1x/kernel/manifest"
 	"github.com/up1x/up1x/kernel/object"
+	"github.com/up1x/up1x/kernel/similar"
 	"github.com/up1x/up1x/kernel/yamlval"
 )
 
@@ -30,6 +31,10 @@ func IsProjectField(k string) bool {
 // root.
 var rootFields = []string{"groups", "packages", "include", "policies", "traits"}
 
+// RootKeys returns the keys that the short form has at its root besides the
+// shorthand keys of the kinds.
+func RootKeys() []string { return slices.Concat([]string{"up1x", "project"}, rootFields) }
+
 // shortForm reads the short form in d, the first document of the entry
 // file, as the Project manifest it stands for: project.name becomes
 // metadata.name, and the other fields of project, the root fields and the
@@ -46,7 +51,7 @@ func (l *loader) shortForm(d *yamlval.Document) {
 			case slices.Contains(projectFields, k):
 				spec[k] = project[k]
 			default:
-				l.add(d.Position("/project/"+escape(k)), fmt.Sprintf("unknown field %q of project; project has name, %s", k, strings.Join(projectFields, ", ")))
+				l.add(d.Position("/project/"+escape(k)), fmt.Sprintf("unknown field %q of project; project has name, %s", k, strings.Join(projectFields, ", "))+similar.Suggest(k, append([]string{"name"}, projectFields...)))
 				ok = false
 			}
 		}

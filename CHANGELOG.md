@@ -9,20 +9,26 @@ The first version, for Linux and macOS on amd64 and arm64.
 
 ### Added
 
+- `up1x init` writes a first `up1x.yaml` with a command to try.
 - Declare commands, services, APIs and workflows as objects in YAML files, and make them real with `up1x apply`; `--dry-run` shows the changes first, field by field.
 - `up1x apply` and `up1x run` show how each Run goes while they wait, what became of it and how long it took, and `up1x apply` sums up at the end. Colors are only for a terminal, and `NO_COLOR` turns them off.
+- `up1x run` prints what the program writes while it runs, and nothing else on standard output, so that its output can go to another program. When a Run of an apply fails, the end of its log is shown.
 - Every action, also a removal, is a Run with a status, a log and an entry in the audit log, which `up1x audit export` writes as JSON Lines.
-- Policies allow, deny or ask for an approval. Without one, an action that cannot be undone or runs as root asks first.
+- Policies allow, deny or ask for an approval. Without one, an action that cannot be undone or runs as root asks first. A command that you type yourself runs at once, unless its Package says that it cannot be undone or an agent changed it last.
+- An approval shows what will run, such as the script of a command, and a Run asks once, however many Policies want it.
 - An AI agent works through `up1x mcp` or the command line under the same Policies. A caller that up1x recognizes as an agent cannot approve anything.
 - Install Packages with new kinds from a git tag or a local folder. up1x shows what they may do before the first install, and `up1x.lock` keeps their versions and checksums.
 - Build kinds of your own from others with Compositions, in a Package without code.
 - Keep the values of Secrets encrypted in the store and hidden in logs, with the key in the keyring of the system, or in a file where there is none.
 - Go back to an earlier revision of an object with `up1x revert`, and continue a workflow that failed with `up1x run retry`.
+- An error in a file names its line, and suggests the field, kind, action or value that was likely meant.
+- A reference to an object that does not exist is warned of by `up1x check` and `up1x apply`, with the name that was likely meant.
 - Find mistakes with `up1x check` and `up1x doctor`, read about any kind with `up1x explain`, and get completion in editors with `up1x schema sync`.
 - `up1x help` and `--help` explain every command with examples, a mistyped command gets a suggestion, and `up1x completion` completes commands and flags in bash, zsh, fish and powershell.
 - `up1x stop` stops services, sources and triggers for now and deletes nothing, and `up1x start` or the next `up1x apply` starts them again.
 - `up1x delete` takes several objects, and `--all` for everything but Secrets and Policies. It shows what goes, and what of it for good, and asks once.
 - `up1x status` shows on one screen which objects are not `Ready`, which Runs are under way, and what awaits an answer.
+- When a Run is cut off, as by a power failure, and may not run again by itself, `up1x approve` asks what became of it: run it again, or take it as done or failed.
 - `up1x get` shows objects as a table with what matters for their kind, whether each is `Ready`, and its age.
 - Back up and restore the store of a workspace with `up1x store backup` and `up1x store restore`.
 - Share a workspace between people with `up1x serve`, over TLS with tokens and Roles. It is experimental.

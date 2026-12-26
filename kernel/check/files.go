@@ -15,6 +15,7 @@ const (
 	WaitsForDeletion = "WaitsForDeletion"
 	OnlyInStore      = "OnlyInStore"
 	NeedsRuntime     = "PolicyNeedsRuntimeValue"
+	MissingReference = "MissingReference"
 )
 
 // files checks the files as such, and how they and the store differ.
@@ -52,6 +53,14 @@ func (c *checker) files() {
 		c.warn(u.Object.at(""), NeedsRuntime, u.Object.name(),
 			fmt.Sprintf("the Policy %s cannot judge %s of %s when %s starts: it depends on a value that is known only once the Run is under way, so the Run fails", u.Policy, u.Node, u.Object.name(), u.Action),
 			"let the Policy read only values that are known before, or use a Workflow, which judges each step as it comes")
+	}
+	for _, m := range c.w.Missing {
+		name := m.Kind + "/" + m.Name
+		suggestion := "declare it in a file, or correct the name"
+		if m.Like != "" {
+			suggestion = "did you mean " + m.Kind + "/" + m.Like + "?"
+		}
+		c.warn(m.Position, MissingReference, m.Object.name(), m.Object.name()+" refers to "+name+", which does not exist", suggestion)
 	}
 	for _, obj := range c.w.OnlyInStore {
 		name := describe(obj)

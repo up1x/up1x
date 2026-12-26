@@ -99,7 +99,9 @@ func TestNothingOfAnObjectOrARunControlsTheTerminalAlsoInColor(t *testing.T) {
 			Spec:   kinds.RunSpec{Target: kinds.ObjectRef{Kind: evil, Name: evil}, Action: evil},
 			Status: kinds.RunStatus{Phase: kinds.PhaseFailed, Error: &kinds.RunError{Reason: evil, Message: evil}},
 		}
-		s.printEnd(ids.New(), r)
+		if err := s.printEnd(t.Context(), ids.New(), r, true); err != nil {
+			t.Fatal(err)
+		}
 		screen := &screen{out: &out, width: 400, most: 10}
 		screen.draw([]string{titleOf(r)})
 		// The error of the kernel keeps its two lines.
@@ -146,7 +148,7 @@ func TestTheSummaryOfAnApplyCountsWhatIsNotZero(t *testing.T) {
 		codes   []int
 		want    string
 	}{
-		{changes, []string{"r1", "r2", "r3", "r4"}, []int{ExitSucceeded, ExitFailed, ExitAwaiting, ExitUnknown}, "2 created, 1 updated, 2 deleted, 2 failed, 1 awaiting approval\n"},
+		{changes, []string{"r1", "r2", "r3", "r4"}, []int{ExitSucceeded, ExitFailed, ExitAwaiting, ExitUnknown}, "2 created, 1 updated, 2 deleted, 2 failed, 1 awaiting an answer\n"},
 		{changes[:1], []string{"r"}, []int{ExitSucceeded}, "1 created\n"},
 		{changes[3:4], []string{"r"}, []int{ExitSucceeded}, ""},
 		{nil, []string{"r"}, []int{ExitDenied}, "1 failed\n"},

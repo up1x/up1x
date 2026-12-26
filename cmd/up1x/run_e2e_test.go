@@ -1,0 +1,207 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+// scripted is a started world with a Command for each of scripts, which runs
+// without an approval.
+func scripted(t *testing.T, scripts map[string]string) *world {
+	t.Helper()
+	w := newWorld(t)
+	head, _, _ := strings.Cut(w.entry(), "commands:")
+	var b strings.Builder
+	for name, script := range scripts {
+		quoted, err := json.Marshal(script)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fmt.Fprintf(&b, "  %s: { script: %s, interpreter: [sh] }\n", name, quoted)
+	}
+	w.write("up1x.yaml", head+"policies: [{ name: free, kind: Command, action: run, allow: true }]\ncommands:\n"+b.String())
+	w.must("trust")
+	w.must("apply")
+	return w
+}
+
+func TestRunPrintsWhatTheProgramWroteAloneOnStandardOutput(t *testing.T) {
+	t.Parallel()
+	w := scripted(t, map[string]string{
+		"hello":  "echo hello from up1x",
+		"broken": "echo out; echo err >&2; exit 3",
+		// The escapes of a program are its own, as when it is run by itself.
+		"colors": `printf '\033[31mred\033[0m\n'`,
+		"many":   "i=0; while [ $i -lt 5000 ]; do echo line $i of the output of the program; i=$((i+1)); done",
+	})
+	if r := w.must("run", "command/hello"); r.stdout != "hello from up1x\n" || !strings.Contains(r.stderr, "Command/hello run Succeeded") {
+		t.Errorf("run = %q %q, want the output of the program alone on standard output", r.stdout, r.stderr)
+	}
+	r := w.up1x(nil, "run", "command/broken")
+	if r.code != 1 || r.stdout != "out\n" || !strings.Contains(r.stderr, "\nerr\n") || !strings.Contains(r.stderr, "\nup1x: ExitCode: ") {
+		t.Errorf("run of what fails = %d %q %q, want 1, each output in its place and the error", r.code, r.stdout, r.stderr)
+	}
+	if strings.Contains(r.stderr, "next:") {
+		t.Errorf("run without a terminal printed %q, want no hint", r.stderr)
+	}
+	if again := w.up1x(nil, "run", "retry", runName(t, r.stderr)); again.code != 1 || again.stdout != "out\n" {
+		t.Errorf("run retry = %d %q %q, want the output of the program", again.code, again.stdout, again.stderr)
+	}
+	if r := w.must("run", "command/colors"); r.stdout != "\x1b[31mred\x1b[0m\n" {
+		t.Errorf("run = %q, want the output as the program wrote it", r.stdout)
+	}
+	if r := w.must("run", "command/many"); strings.Count(r.stdout, "\n") != 5000 || !strings.HasSuffix(r.stdout, "line 4999 of the output of the program\n") {
+		t.Errorf("run printed %d lines, want all 5000", strings.Count(r.stdout, "\n"))
+	}
+	r = w.must("run", "command/hello", "-o", "json")
+	var run struct{ Status struct{ Phase string } }
+	if err := json.Unmarshal([]byte(r.stdout), &run); err != nil || run.Status.Phase != "Succeeded" || !strings.Contains(r.stderr, "hello from up1x\n") {
+		t.Errorf("run -o json = %q %q, %v; want the Run alone on standard output, and the log on the other", r.stdout, r.stderr, err)
+	}
+}
+
+func TestRunPrintsWhatTheProgramWritesWhileItRuns(t *testing.T) {
+	t.Parallel()
+	gate := filepath.Join(t.TempDir(), "gate")
+	w := scripted(t, map[string]string{"slow": "echo first; while [ ! -e '" + gate + "' ]; do sleep 0.05; done; echo last"})
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, built.up1x, "run", "command/slow")
+	cmd.Dir, cmd.Env = w.ws, w.env
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	// The program ends only once its first line was seen here.
+	lines := bufio.NewScanner(out)
+	if !lines.Scan() || lines.Text() != "first" {
+		t.Errorf("run printed %q first, want the first line", lines.Text())
+	}
+	if err := os.WriteFile(gate, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !lines.Scan() || lines.Text() != "last" || lines.Scan() {
+		t.Errorf("run printed %q, want the last line and nothing after it", lines.Text())
+	}
+	if err := cmd.Wait(); err != nil {
+		t.Errorf("run = %v, want it to succeed", err)
+	}
+}
+
+func TestTheApprovalOfACommandShowsItsScriptAndIsAskedOnce(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	head, _, _ := strings.Cut(w.entry(), "commands:")
+	entry := func(script string) string {
+		return head + "policies: [{ name: ask, kind: Command, action: run, approve: owner }]\ncommands:\n" +
+			"  reset:\n    interpreter: [sh]\n    env: { WHERE: here }\n    script: |\n      echo first\n      " + script + "\n"
+	}
+	w.write("up1x.yaml", entry("echo second"))
+	w.must("trust")
+	w.must("apply")
+	run := awaited(t, w.up1x(nil, "run", "command/reset"))
+	var list struct {
+		Items []struct {
+			Spec struct {
+				Policies []string
+				Plan     map[string]any
+			}
+		}
+	}
+	if err := json.Unmarshal([]byte(w.must("get", "inputs", "-o", "json").stdout), &list); err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Items) != 1 || !slices.Equal(list.Items[0].Spec.Policies, []string{"ask"}) {
+		t.Fatalf("Inputs = %+v, want one that names the Policy", list.Items)
+	}
+	r := w.must("approve", run)
+	if !strings.Contains(r.stdout, "\n    env:\n      WHERE: \"here\"\n") || !strings.Contains(r.stdout, "\n    script:\n      | echo first\n      | echo second\n") {
+		t.Errorf("approve printed %q, want the script as it is and its environment", r.stdout)
+	}
+	// What was asked about is what runs: another script takes another approval.
+	run = awaited(t, w.up1x(nil, "run", "command/reset"))
+	w.write("up1x.yaml", entry("rm -rf data"))
+	w.must("apply")
+	if r := w.up1x(nil, "approve", run); r.code == 0 {
+		t.Errorf("approve after the script changed = 0 %q, want a refusal", r.stdout)
+	}
+	if got := phaseOf(w.object("run/" + run)); got != "Stale" {
+		t.Errorf("the Run is %s after the script changed, want Stale", got)
+	}
+}
+
+func TestAMistypedFieldIsToldOnceWithItsLine(t *testing.T) {
+	t.Parallel()
+	w := started(t)
+	w.write("up1x.yaml", w.entry()+"  wrong:\n    argv: [echo]\n    scrpt: x\n")
+	line := strings.Count(w.entry(), "\n")
+	for _, args := range [][]string{{"apply"}, {"apply", "--dry-run"}} {
+		r := w.up1x(nil, args...)
+		_, told, _ := strings.Cut(r.stderr, "\nup1x: ")
+		if want := fmt.Sprintf("InvalidInput (-32016, InvalidSpec): up1x.yaml:%d:5: Command/wrong: /spec/scrpt: unknown field \"scrpt\"; did you mean \"script\"?\n", line); r.code != 2 || told != want {
+			t.Errorf("%v = %d %q, want 2 and %q", args, r.code, told, want)
+		}
+	}
+	w.write("up1x.yaml", strings.Replace(w.entry(), "commands:", "command:", 1))
+	if r := w.up1x(nil, "apply"); r.code != 2 || strings.Count(r.stderr, "command\"; did you mean \"commands\"?") != 1 || strings.Contains(r.stderr, "problems:") {
+		t.Errorf("apply = %d %q, want the key told once", r.code, r.stderr)
+	}
+	if r := w.up1x(nil, "get", "comands"); r.code != 2 || !strings.Contains(r.stderr, "did you mean \"commands\"?") && !strings.Contains(r.stderr, "did you mean \"command\"?") {
+		t.Errorf("get of a kind mistyped = %d %q, want a suggestion", r.code, r.stderr)
+	}
+}
+
+func TestRunFailsWhenItsOutputCannotBeWritten(t *testing.T) {
+	t.Parallel()
+	w := scripted(t, map[string]string{"hello": "echo hello"})
+	// A file that is open to be read only takes no output, as a full disk does.
+	out, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = out.Close() }()
+	for _, args := range [][]string{{"run", "command/hello"}, {"logs", ""}} {
+		if args[0] == "logs" {
+			args[1] = runNameOf(w.lastRunOf("hello"))
+		}
+		cmd := exec.CommandContext(t.Context(), built.up1x, args...)
+		var told strings.Builder
+		cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr = w.ws, w.env, out, &told
+		if err := cmd.Run(); cmd.ProcessState.ExitCode() != 1 || !strings.Contains(told.String(), "up1x: print the log of run/…") {
+			t.Errorf("%v = %v %q, want 1 and why", args, err, told.String())
+		}
+	}
+	// The Run goes on without the command.
+	if !eventually(func() bool { return phaseOf(w.lastRunOf("hello")) == "Succeeded" }) {
+		t.Errorf("the Run is %s, want Succeeded", phaseOf(w.lastRunOf("hello")))
+	}
+}
+
+// lastRunOf returns the newest Run of command/<name>.
+func (w *world) lastRunOf(name string) map[string]any {
+	w.t.Helper()
+	var list struct{ Items []map[string]any }
+	if err := json.Unmarshal([]byte(w.must("get", "runs", "-o", "json").stdout), &list); err != nil {
+		w.t.Fatal(err)
+	}
+	var last map[string]any
+	for _, r := range list.Items {
+		target, _ := r["spec"].(map[string]any)["target"].(map[string]any)
+		if target["name"] == name && (last == nil || runNameOf(r) > runNameOf(last)) {
+			last = r
+		}
+	}
+	return last
+}

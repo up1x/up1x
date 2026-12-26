@@ -47,7 +47,9 @@ type Shorthand struct {
 	Metadata object.Meta
 	// Spec is the item without its metadata.
 	Spec map[string]any
-	src  manifest.Source
+	// KeyPosition is where Key is written.
+	KeyPosition yamlval.Position
+	src         manifest.Source
 }
 
 // Position returns where the value at the JSON Pointer ptr within the object
@@ -254,10 +256,11 @@ func (l *loader) shorthands() {
 		for _, name := range slices.Sorted(maps.Keys(items)) {
 			item, _ := items[name].(map[string]any)
 			s := Shorthand{
-				Key:      key,
-				Metadata: object.Meta{Name: name},
-				Spec:     map[string]any{},
-				src:      l.project.Source().Within(itemPointer("/spec/" + escape(key) + "/" + escape(name))),
+				Key:         key,
+				Metadata:    object.Meta{Name: name},
+				Spec:        map[string]any{},
+				KeyPosition: l.project.Position("/spec/" + escape(key)),
+				src:         l.project.Source().Within(itemPointer("/spec/" + escape(key) + "/" + escape(name))),
 			}
 			for k, v := range item {
 				if k != "metadata" {

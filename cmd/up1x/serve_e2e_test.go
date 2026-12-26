@@ -133,7 +133,8 @@ func (p *person) up1x(args ...string) result {
 func TestTwoPeopleShareAServerOverTLS(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
-	w.write("up1x.yaml", strings.Replace(w.entry(), "allow: true }", "allow: true }\n  - { name: ops-agree, kind: Command, action: run, approve: ops }", 1)+"groups: { ops: [\"user:joko\"] }\n"+
+	w.write("up1x.yaml", w.entry()+"policies:\n  - { name: hello-runs-freely, kind: Command, action: run, if: \"object.metadata.name == 'hello'\", allow: true }\n"+
+		"  - { name: ops-agree, kind: Command, action: run, approve: ops }\n"+"groups: { ops: [\"user:joko\"] }\n"+
 		// The Package brings the Host of this machine to a local kernel only.
 		"---\napiVersion: exec.up1x.dev/v1alpha1\nkind: Host\nmetadata: { name: local }\nspec: {}\n"+
 		"---\napiVersion: up1x.dev/v1alpha1\nkind: Role\nmetadata: { name: ops }\nspec: { rules: [{ kinds: [exec.up1x.dev/Command], verbs: [get, list, watch, approve] }] }\n"+

@@ -100,6 +100,8 @@ type Env struct {
 	// Rewrite writes into rec what Render gives, or that it does not render, as
 	// after every change of what rec depends on.
 	Rewrite RewriteFunc
+	// Overlays returns the names of the Overlays that patch an object. Nil is none.
+	Overlays func(obj object.Object) []string
 	// Owner is the name of the owner in local mode.
 	Owner string
 	// Catalog holds the kinds of the objects that Runs wait for.
@@ -722,7 +724,7 @@ func lookIn(ctx context.Context, tx *store.Tx, env Env, c Created) (view, error)
 		return v, nil
 	}
 	v.res = res
-	if v.target, err = policyTarget(ctx, tx, rec, res); err != nil {
+	if v.target, err = policyTarget(ctx, tx, env, rec, res); err != nil {
 		return view{}, err
 	}
 	if v.subject, err = SubjectOf(rec, res, c.Spec.Action, c.Spec.Inputs, c.Spec.FromScope, env.Policies.Digest()); err != nil {
@@ -862,7 +864,7 @@ func (x *Executor) judgeIn(ctx context.Context, tx *store.Tx, name string, plan 
 		return false, x.judgeTree(ctx, tx, &c, v, now)
 	default:
 	}
-	pd, err := x.evaluate(c, v)
+	pd, err := x.evaluate(ctx, tx, c, v)
 	if err != nil {
 		if _, ok := errors.AsType[*policy.Error](err); !ok {
 			return false, err
@@ -874,7 +876,7 @@ func (x *Executor) judgeIn(ctx context.Context, tx *store.Tx, name string, plan 
 	case needsDiff && !withDiff:
 		return true, nil
 	case !needsDiff:
-		if plan, err = Summary(c, c.Status.Traits, v.subject.Refs); err != nil {
+		if plan, err = Summary(c, v.res.Spec, c.Status.Traits, v.subject.Refs); err != nil {
 			return false, err
 		}
 	default:
@@ -884,23 +886,16 @@ func (x *Executor) judgeIn(ctx context.Context, tx *store.Tx, name string, plan 
 }
 
 // evaluate judges the Run c, whose target v holds, by Policy.
-func (x *Executor) evaluate(c Created, v view) (policy.Decision, error) {
+func (x *Executor) evaluate(ctx context.Context, tx *store.Tx, c Created, v view) (policy.Decision, error) {
 	s, err := policy.SubjectOf(v.target, c.Spec.Action, c.Spec.Implements)
 	if err != nil {
 		return policy.Decision{}, err
 	}
-	p, err := principal.Parse(c.Spec.Principal)
+	req, err := requestOf(ctx, tx, c, v.env)
 	if err != nil {
-		return policy.Decision{}, fmt.Errorf("judge run %s: %w", c.Record.Object.Metadata.Name, err)
+		return policy.Decision{}, err
 	}
-	surface, err := principal.ParseSurface(c.Spec.Surface)
-	if err != nil {
-		return policy.Decision{}, fmt.Errorf("judge run %s: %w", c.Record.Object.Metadata.Name, err)
-	}
-	return v.env.Policies.Evaluate(s, policy.Request{
-		Principal: p, Surface: surface, Owner: v.env.owner(p), DryRun: c.Spec.DryRun,
-		Inputs: c.Spec.Inputs, Depth: c.Spec.Depth, CreatedBy: c.Spec.CreatedBy, OnBehalfOf: c.Spec.OnBehalfOf,
-	})
+	return v.env.Policies.Evaluate(s, req)
 }
 
 // notSupported returns why the kernel cannot run c on an object of kind k

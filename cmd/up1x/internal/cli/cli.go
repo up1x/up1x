@@ -106,13 +106,14 @@ func (e *Env) terminal() bool {
 	return ok1 && ok2 && term.IsTerminal(int(in.Fd())) && term.IsTerminal(int(out.Fd()))
 }
 
-// stdoutTerminal reports whether stdout is a terminal, whatever stdin is.
-func (e *Env) stdoutTerminal() bool {
+// isTerminal reports whether w, the stdout or the stderr of e, is a terminal, whatever
+// the other and stdin are.
+func (e *Env) isTerminal(w io.Writer) bool {
 	if e.Terminal != nil {
 		return e.Terminal()
 	}
-	out, ok := e.Stdout.(*os.File)
-	return ok && term.IsTerminal(int(out.Fd()))
+	f, ok := w.(*os.File)
+	return ok && term.IsTerminal(int(f.Fd()))
 }
 
 // writingTo returns e with stdout and stderr in place of its own, which is as
@@ -171,7 +172,7 @@ func report(env *Env, err error) int {
 	// another in use, follows as YAML.
 	if je, ok := errors.AsType[*jsonrpc.Error](err); ok && je.Data != nil && je.Data.Details != nil {
 		if b, merr := jcs.Marshal(je.Data.Details); merr == nil {
-			if v, derr := value.Decode(b); derr == nil {
+			if v, derr := value.Decode(b); derr == nil && !tellsProblems(je.Message, v) {
 				var n yaml.Node
 				toNode(&n, v)
 				if out, yerr := yaml.Marshal(&n); yerr == nil {
@@ -181,6 +182,18 @@ func report(env *Env, err error) int {
 		}
 	}
 	return errorCode(err)
+}
+
+// tellsProblems reports whether text, the message of an error, holds all that details
+// tell: the problems that they list, and nothing else than what each is about.
+func tellsProblems(text string, details any) bool {
+	d, _ := details.(map[string]any)
+	list, _ := d["problems"].([]any)
+	return len(list) > 0 && !slices.ContainsFunc(list, func(p any) bool {
+		m, _ := p.(map[string]any)
+		msg, ok := m["message"].(string)
+		return !ok || !strings.Contains(text, msg)
+	})
 }
 
 // errorText returns the text of err. One of the kernel may quote an object, so
@@ -229,6 +242,9 @@ type session struct {
 	// screen is set while the command tells there how Runs go.
 	styled bool
 	screen *screen
+	// program is where the standard output of a Run goes while up1x run waits for
+	// it, and nil in any other command.
+	program io.Writer
 	// markers are the agent markers in the environment.
 	markers []string
 	// remote is the server that the calls go to, or nil for the kernel of the

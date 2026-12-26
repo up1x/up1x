@@ -107,7 +107,7 @@ func splitField(all []api.KindInfo, text string) (k *api.KindInfo, field string,
 			return k, strings.Join(parts[i:], "."), err
 		}
 	}
-	return nil, "", usage("no kind is named %q", text)
+	return nil, "", noKind(all, text)
 }
 
 // rootSchema returns the schema of e that describes field, a path that

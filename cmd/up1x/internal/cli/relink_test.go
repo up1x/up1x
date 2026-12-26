@@ -161,10 +161,7 @@ func TestTheSummaryFollowsARunAndWorkspaceListNeitherStartsAKernelNorReadsAStore
 	t.Parallel()
 	w := applied(t)
 	r := w.up1x(opts{}, "run", "machine/m1", "risky")
-	if r.code != cli.ExitAwaiting {
-		t.Fatalf("run risky = %d %q %q, want 4", r.code, r.stdout, r.stderr)
-	}
-	name := strings.TrimSpace(r.stdout[strings.LastIndex(r.stdout, "up1x approve ")+len("up1x approve "):])
+	name := w.awaited(r)
 	before := w.summary(func(s storeloc.Summary) bool { return s.ActiveRuns == 1 && s.PendingInputs == 1 })
 	w.must("approve", name, "--reject")
 	after := w.summary(func(s storeloc.Summary) bool { return s.ActiveRuns == 0 && s.PendingInputs == 0 })

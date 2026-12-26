@@ -47,6 +47,13 @@ const (
 	msgForgetsSecret    = "ForgetsSecret"
 	msgRunsAction       = "RunsAction"
 	msgDeletesParts     = "DeletesParts"
+	msgNext             = "Next"
+	msgAwaitingUnknown  = "AwaitingUnknown"
+	msgUnknownReject    = "UnknownNotRejected"
+	msgInitWritten      = "InitWritten"
+	msgSpecCut          = "SpecCut"
+	msgInputsCut        = "InputsCut"
+	msgInitInside       = "InitInsideWorkspace"
 
 	msgDeleteNeedsConfirm = "DeleteNeedsConfirmation"
 	msgDeleteQuestion     = "DeleteQuestion"
@@ -90,11 +97,18 @@ const (
 var messages = map[string]string{ //nolint:gosec // texts of messages, not credentials
 	msgDevMode:          "official plugin development mode is on (dev.officialSources: %s)",
 	msgAwaitingApproval: "%s awaits approval (%s); run: up1x approve %s",
+	msgAwaitingUnknown:  "%s was cut off, so its outcome is not known (%s); run in a terminal to say what became of it: up1x approve %s",
+	msgInputsCut:        "part of them is left out here",
+	msgSpecCut:          "part of it is left out here; up1x get %s --rendered shows all of it",
+	msgInitWritten:      "wrote %s; in its folder, run next:\n  up1x trust\n  up1x apply\n  up1x run command/hello",
+	msgInitInside:       "this folder was in the workspace of %s, which the commands run here no longer use",
+	msgUnknownReject:    "the outcome of %s is not known, which is not a question to reject; end the Run with up1x cancel %s, or answer with up1x approve",
 	msgAwaitingInput:    "%s awaits an answer; run in a terminal: up1x approve %s",
 	msgInputPrompt:      "%s: ",
 	msgChoicePrompt:     "%s [%s]: ",
 	msgSkipped:          "skipped: %s",
 	msgStatusStopped:    "Stopped with suspend:",
+	msgNext:             "next: %s",
 	msgAgentDeleteAll:   "an agent cannot delete everything; ask the owner to run up1x delete --all in their own terminal",
 	msgForgetsSecret:    "Forget the Secret and its values.",
 	msgRunsAction:       "Run its action %s.",
@@ -122,7 +136,7 @@ var messages = map[string]string{ //nolint:gosec // texts of messages, not crede
 	msgUpdated:            "%d updated",
 	msgDeleted:            "%d deleted",
 	msgFailed:             "%d failed",
-	msgAwaiting:           "%d awaiting approval",
+	msgAwaiting:           "%d awaiting an answer",
 	msgRunCancelled:       "%s cancelled",
 	msgCancelRequested:    "cancel of %s requested",
 	msgNeedsConfirm:       "the workspace installs Packages that need a confirmation; run up1x apply in a terminal, or up1x trust",

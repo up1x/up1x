@@ -195,7 +195,10 @@ the same lease.
 
 1. The kernel loads the root files and `up1x.lock`. Problems are refused
    with `InvalidSpec` and listed in `data.details.problems` as
-   `{file, line, column, message}`. A workspace that the user does not
+   `{file, line, column, message}`. So are those of an object of the files that
+   does not fit its kind, at the place of the field, which is in an Overlay when that
+   writes it. One that no file writes, as it came through the API, has a `message`
+   with the JSON Pointer alone. A workspace that the user does not
    trust as it is now, with no trust record or with a `up1x.lock` whose
    digest is not the one recorded, is refused with `WorkspaceNotTrusted`,
    before any Package is fetched or any plugin runs, also when it has no
@@ -236,7 +239,8 @@ the same lease.
    through the API; a child of a Composition is rendered by its parent alone.
    When any stored object does not fit, nothing is stored:
    `InvalidSpec`, with every such object in `data.details.objects` as
-   `{target, problems}`, each problem `{field, message}`.
+   `{target, problems}`, each problem `{field, message}`, with `file`, `line` and
+   `column` when a file writes the field.
 7. Once the transaction commits, it writes `up1x.lock` when it changed
    and records the trust of the workspace with the new lock.
 
@@ -338,7 +342,12 @@ it on once each object it refers to has no converge that has not ended,
 and none whose outcome is not written yet, and has converged its
 generation; an object without a converge to wait for is ready once it has
 outputs. A Secret is never waited for: the Run reads its value when it
-resolves it. A path that ended without converging fails it with `RefsFailed`,
+resolves it. An object that does not exist is no reason to refuse the apply, which warns
+of it on the object that refers to it (`warnings`), as it may be written through the
+API before the Run looks: one that is still not there then fails it with `RefsFailed`.
+On a server only an apply of the files of the workspace warns so, as others may not
+read which objects there are.
+A path that ended without converging fails it with `RefsFailed`,
 without invoke. Once ready it is judged, by Policy, with the outputs that
 its target reads then. A converge that only stops its target
 ([`suspend: true`](#stopping)) waits for none of them, as what is broken must not keep
@@ -532,7 +541,7 @@ their traits are the heaviest of those of the children (see
 | -32019 | `NotFound` | A delete of an object that does not exist, or a revision that the store does not have |
 | -32016 | `LayerRequired` | No layer recorded and the workspace has layer files; `data.details.layers` |
 | -32016 | `LayerNotFound` | A layer without a file; `data.details.layers` |
-| -32016 | `InvalidSpec` | Stored objects that do not fit the Packages to install; `data.details.objects` lists `{target, problems}`, each problem `{field, message}` |
+| -32016 | `InvalidSpec` | Stored objects that do not fit the Packages to install; `data.details.objects` lists `{target, problems}`, each problem `{field, message}`, with `file`, `line` and `column` when a file writes the field |
 | -32016 | `InvalidSpec` | An object its plugin refuses; `data.details` holds `{target, plugin, problems}`, each problem `{field, message}` |
 | -32015 | `ValidationFailed` | The plugin of an object did not start, failed or did not answer in time |
 | -32018 | `ValidationStale` | Objects to validate changed while their plugins validated them; apply again |

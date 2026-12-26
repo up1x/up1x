@@ -221,7 +221,7 @@ func Create(ctx context.Context, tx *store.Tx, req Request) (Created, error) {
 	}
 	info, ok := actionOf(req.Render, action)
 	if !ok {
-		return Created{}, errorf(CodeInvalidInput, ReasonUnknownAction, "%s has no action %s", k.Name(), action)
+		return Created{}, errorf(CodeInvalidInput, ReasonUnknownAction, "%s has no action %s%s", k.Name(), action, k.MeantAction(action))
 	}
 	inSchema := req.Render.Inputs(action)
 	inputs, err := checkInputs(inSchema, req.Inputs)
@@ -362,7 +362,7 @@ func resolveAction(k *catalog.Kind, name string) (string, *kinds.RunImplements, 
 		}
 	}
 	if own == "" {
-		return "", nil, errorf(CodeInvalidInput, ReasonUnknownAction, "%s has no action %s", k.Name(), name)
+		return "", nil, errorf(CodeInvalidInput, ReasonUnknownAction, "%s has no action %s%s", k.Name(), name, k.MeantAction(name))
 	}
 	return own, impl, nil
 }
@@ -572,7 +572,7 @@ func nilIfEmpty(m map[string]any) any {
 func SubjectOf(rec store.Record, res *render.Result, action string, inputs map[string]any, fromScope, policyDigest string) (Subject, error) {
 	info, ok := actionOf(res, action)
 	if !ok {
-		return Subject{}, errorf(CodeInvalidInput, ReasonUnknownAction, "%s has no action %s", res.Kind.Name(), action)
+		return Subject{}, errorf(CodeInvalidInput, ReasonUnknownAction, "%s has no action %s%s", res.Kind.Name(), action, res.Kind.MeantAction(action))
 	}
 	s := Subject{
 		TargetUID:       rec.Object.Metadata.UID,

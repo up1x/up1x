@@ -368,7 +368,7 @@ func TestTheFoundation(t *testing.T) {
 
 	// 3. The command runs without approval, and its log shows its output.
 	r := w.must("run", "command/hello")
-	name := runName(t, r.stdout)
+	name := runName(t, r.stderr)
 	if logs := w.must("logs", name); !strings.Contains(logs.stdout, "hello from up1x") {
 		t.Errorf("logs = %q, want the output of the command", logs.stdout)
 	}
@@ -384,13 +384,16 @@ func TestTheFoundation(t *testing.T) {
 // runLog runs the default action of ref and returns the log of its Run.
 func (w *world) runLog(ref string) string {
 	w.t.Helper()
-	return w.must("logs", runName(w.t, w.must("run", ref).stdout)).stdout
+	return w.must("logs", runName(w.t, w.must("run", ref).stderr)).stdout
 }
 
-// runName returns the name of the Run that a command printed, as the first
-// word of it that is an id.
+// runName returns the name of the Run that a command printed, as the last word of
+// it that is run/ with an id, or the first that is an id.
 func runName(t *testing.T, out string) string {
 	t.Helper()
+	if _, id, ok := strings.CutLast(out, "run/…"); ok {
+		return id[:8]
+	}
 	for f := range strings.FieldsSeq(out) {
 		f = strings.TrimPrefix(strings.Trim(f, ".,:()"), "run/")
 		if len(f) >= 8 && strings.Trim(f, "0123456789abcdef-…") == "" {
@@ -401,6 +404,16 @@ func runName(t *testing.T, out string) string {
 	return ""
 }
 
+// awaited returns the name of the Run that r, of up1x run, says awaits an approval.
+func awaited(t *testing.T, r result) string {
+	t.Helper()
+	_, after, ok := strings.Cut(r.stderr, "up1x approve ")
+	if !ok || r.code != 4 {
+		t.Fatalf("run = %d %q %q, want 4 and what approves it", r.code, r.stdout, r.stderr)
+	}
+	return strings.Fields(after)[0]
+}
+
 func TestInputsReachTheCommandWithTheirDefaults(t *testing.T) {
 	t.Parallel()
 	w := started(t)
@@ -409,7 +422,7 @@ func TestInputsReachTheCommandWithTheirDefaults(t *testing.T) {
 			"    inputs:\n      type: object\n      properties:\n"+
 			"        who: { type: string }\n        place: { type: string, default: up1x }\n", 1))
 	w.must("apply")
-	name := runName(t, w.must("run", "command/hello", "--with", "who=world").stdout)
+	name := runName(t, w.must("run", "command/hello", "--with", "who=world").stderr)
 	if logs := w.must("logs", name).stdout; !strings.Contains(logs, "hello world from up1x") {
 		t.Errorf("logs = %q, want the input given with --with and the default of the other", logs)
 	} // An input the command does not declare is refused before any Run.
@@ -456,7 +469,7 @@ func TestTheOutputOfAnEphemeralCommandIsPrintedAndNeverStored(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Whoever asks the next kernel is told, rather than shown nothing.
-	if r := w.must("logs", runName(t, r.stdout[strings.LastIndex(strings.TrimSpace(r.stdout), "\n")+1:])); r.stdout != "" || !strings.Contains(r.stderr, "no longer held") {
+	if r := w.must("logs", runName(t, r.stderr[strings.LastIndex(strings.TrimSpace(r.stderr), "\n")+1:])); r.stdout != "" || !strings.Contains(r.stderr, "no longer held") {
 		t.Errorf("logs after a restart = %q and %q, want a note that they are no longer held", r.stdout, r.stderr)
 	}
 }
@@ -465,10 +478,10 @@ func TestARunWithoutAllowAwaitsApproval(t *testing.T) {
 	t.Parallel()
 	w := started(t)
 	r := w.up1x(nil, "run", "host/local", "--", "true")
-	if r.code != 4 || !strings.Contains(r.stdout, "up1x approve") {
-		t.Fatalf("run host/local -- true = %d %q, want 4 and the approve command", r.code, r.stdout)
+	if r.code != 4 || !strings.Contains(r.stderr, "up1x approve") {
+		t.Fatalf("run host/local -- true = %d %q, want 4 and the approve command", r.code, r.stderr)
 	}
-	name := strings.TrimSpace(r.stdout[strings.LastIndex(r.stdout, "up1x approve ")+len("up1x approve "):])
+	name := awaited(t, r)
 	if a := w.up1x(nil, "approve", name); a.code != 0 {
 		t.Errorf("approve = %d %s %s", a.code, a.stdout, a.stderr)
 	}
@@ -481,8 +494,8 @@ func TestAnAllowThatNamesTheBuiltInHostFreesItsCommands(t *testing.T) {
 		"spec: { match: { names: [host/local], actions: [exec] }, decision: allow }\n")
 	w.must("trust")
 	w.must("apply")
-	if r := w.must("run", "host/local", "--", "true"); !strings.Contains(r.stdout, "Succeeded") {
-		t.Errorf("run printed %q, want it to succeed without an approval", r.stdout)
+	if r := w.must("run", "host/local", "--", "true"); !strings.Contains(r.stderr, "Succeeded") {
+		t.Errorf("run printed %q, want it to succeed without an approval", r.stderr)
 	}
 }
 
@@ -495,11 +508,11 @@ func TestChangingTheEnvOfACommandMakesItsWaitingRunStale(t *testing.T) {
 	}
 	w.write("up1x.yaml", command("staging"))
 	w.must("apply")
-	r := w.up1x(nil, "run", "command/deploy")
-	if r.code != 4 || !strings.Contains(r.stdout, "up1x approve") {
-		t.Fatalf("run command/deploy = %d %q, want it to wait for approval", r.code, r.stdout)
+	r := w.up1x([]string{"UP1X_AGENT=1"}, "run", "command/deploy")
+	if r.code != 4 || !strings.Contains(r.stderr, "up1x approve") {
+		t.Fatalf("run command/deploy = %d %q, want it to wait for approval", r.code, r.stderr)
 	}
-	name := strings.TrimSpace(r.stdout[strings.LastIndex(r.stdout, "up1x approve ")+len("up1x approve "):])
+	name := awaited(t, r)
 	// The approval is asked for the env it was judged with.
 	w.write("up1x.yaml", command("production"))
 	w.must("apply")

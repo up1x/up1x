@@ -86,7 +86,7 @@ func (c *checker) allowsByLabel(p *policy.Policy) {
 	}
 	slices.Sort(actions)
 	c.warn(p.Position("/spec/match/labels"), AllowsByLabel, "Policy/"+p.Name,
-		fmt.Sprintf("the Policy %s lets %s run for a label, but the traits of the action do not say what it does: every object with the label runs without approval, whatever it is", p.Name, strings.Join(actions, ", ")),
+		fmt.Sprintf("the Policy %s lets %s run for a label, but the traits of the action do not say what it does: every object with the label runs without approval, also for an agent or an event, whatever it is", p.Name, strings.Join(actions, ", ")),
 		"name the objects in match.names")
 }
 

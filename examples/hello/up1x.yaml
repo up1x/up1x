@@ -1,13 +1,10 @@
-# A workspace that runs one command on this machine with the exec Package
-# from this working copy. Using it needs the working copy in
+# A workspace with one command on this machine, up1x run command/hello, with the
+# exec Package from this working copy. Using it needs the working copy in
 # dev.officialSources of your configuration, and the plugin built with
 # make -C plugins/exec build.
 up1x: 1
 project: { name: hello }
 packages: [../../plugins/exec]
-policies:
-  # The command runs without asking.
-  - { name: hello-runs-freely, kind: Command, action: run, if: "object.metadata.name == 'hello'", allow: true }
 commands:
   hello:
     argv: [echo, hello from up1x]

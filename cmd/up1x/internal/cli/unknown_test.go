@@ -1,0 +1,129 @@
+package cli_test
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/up1x/up1x/cmd/up1x/internal/cli"
+	"github.com/up1x/up1x/kernel/daemon"
+)
+
+// newOnce is newFleet with the converge, and an action once, of a machine that may
+// not run again by itself.
+func newOnce(t *testing.T) *ws {
+	t.Helper()
+	w := newFleet(t)
+	const machine = "pkgs/machines/defs/machine.yaml"
+	data, err := os.ReadFile(filepath.Join(w.dir, machine))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const once = "traits: { effect: write, reversibility: reversible, idempotent: false, privilege: user } }\n"
+	before, apply, _ := strings.Cut(string(data), "    - { name: apply")
+	line, after, _ := strings.Cut(apply, "\n")
+	inputs, _, _ := strings.Cut(line, "traits:")
+	w.write(machine, before+"    - { name: apply"+inputs+once+after+"    - { name: once"+inputs+once, 0o600)
+	w.write("pkgs/machines/bin/plugin.json", `{"kinds": ["Machine"], "actions": ["apply", "remove", "run", "once"]}`, 0o600)
+	w.must("trust")
+	return w
+}
+
+// cutOff runs up1x with args and kills its kernel once the action of a Run holds
+// gate, as a machine that goes down does.
+func (w *ws) cutOff(gate string, args ...string) result {
+	w.t.Helper()
+	done := make(chan result, 1)
+	go func() { done <- w.up1x(opts{}, args...) }()
+	for ; ; time.Sleep(20 * time.Millisecond) {
+		if _, err := os.Stat(gate + ".started"); err == nil {
+			break
+		}
+		if len(done) > 0 {
+			w.t.Fatalf("up1x %v ended before the kernel was killed: %+v", args, <-done)
+		}
+	}
+	loc, err := w.location()
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	info, _, err := daemon.ReadInfo(loc.Dir)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	if err := syscall.Kill(info.PID, syscall.SIGKILL); err != nil {
+		w.t.Fatal(err)
+	}
+	return <-done
+}
+
+func TestApproveTellsWhatBecameOfARunWhoseKernelWasKilled(t *testing.T) {
+	t.Parallel()
+	w := newOnce(t)
+	w.fleet("m1: { size: 1 }")
+	w.must("apply")
+	agent := []string{"CLAUDECODE=1"}
+	for _, tc := range []struct {
+		answer, phase string
+		code          int
+	}{
+		{"retry", "Succeeded", cli.ExitSucceeded},
+		{"assume-succeeded", "Succeeded", cli.ExitSucceeded},
+		{"assume-failed", "Failed", cli.ExitFailed},
+	} {
+		gate := filepath.Join(t.TempDir(), "gate")
+		r := w.cutOff(gate, "run", "m/m1", "once", "--with", "do=wait", "--with", "file="+gate)
+		run := w.awaited(r)
+		if !strings.Contains(r.stderr, "outcome is not known") || strings.Contains(r.stderr, "awaits approval") {
+			t.Errorf("run printed %q, want that the outcome is not known", r.stderr)
+		}
+		// The command that status names gives the answer.
+		if out := w.must("status").stdout; !strings.Contains(out, "choice   up1x approve "+run) {
+			t.Errorf("status printed %q, want the command that answers", out)
+		}
+		for name, o := range map[string]opts{"without a terminal": {stdin: tc.answer + "\n"}, "by an agent": {terminal: true, stdin: tc.answer + "\n", env: agent}} {
+			if r := w.up1x(o, "approve", run); r.code != cli.ExitAwaiting || !strings.Contains(r.stdout, "run in a terminal: up1x approve "+run) {
+				t.Errorf("approve %s = %d %q %q, want 4 and the command to run", name, r.code, r.stdout, r.stderr)
+			}
+		}
+		if r := w.up1x(opts{terminal: true}, "approve", run, "--reject"); r.code != cli.ExitUsage || !strings.Contains(r.stderr, "up1x cancel ") {
+			t.Errorf("approve --reject = %d %q, want 2 and up1x cancel", r.code, r.stderr)
+		}
+		// No answer is the default.
+		if r := w.up1x(opts{terminal: true, stdin: "\n"}, "approve", run); r.code != cli.ExitUsage || !strings.Contains(r.stderr, "nothing was answered") {
+			t.Errorf("approve with an empty line = %d %q, want 2", r.code, r.stderr)
+		}
+		if phase, _ := w.runPhase(run); phase != "AwaitingInput" {
+			t.Fatalf("the Run is %s before it is answered", phase)
+		}
+		if err := os.WriteFile(gate, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		r = w.up1x(opts{terminal: true, stdin: tc.answer + "\n"}, "approve", run)
+		if phase, _ := w.runPhase(run); r.code != tc.code || phase != tc.phase || !strings.Contains(r.stdout, "may have taken effect all the same") ||
+			!strings.Contains(r.stdout, "[retry/assume-succeeded/assume-failed]: ") {
+			t.Errorf("approve with %s = %d %q %q and the Run is %s, want %d and %s", tc.answer, r.code, r.stdout, r.stderr, phase, tc.code, tc.phase)
+		}
+	}
+}
+
+func TestApproveOfAnApplyAnswersItsApprovalsAndAsksWhatBecameOfTheOthers(t *testing.T) {
+	t.Parallel()
+	w := newOnce(t)
+	gate := filepath.Join(t.TempDir(), "gate")
+	w.fleet("m1: { size: 1, test: { do: wait, file: "+gate+" } }", "m3: { size: 1 }")
+	r := w.cutOff(gate, "apply")
+	if r.code != cli.ExitAwaiting || !strings.Contains(r.stdout, "Machine/m1 apply was cut off") || !strings.Contains(r.stdout, "Machine/m3 apply awaits approval") {
+		t.Fatalf("apply = %d %q %q, want both Runs to wait, each for its own", r.code, r.stdout, r.stderr)
+	}
+	spec, _ := w.lastRun()["spec"].(map[string]any)
+	by, _ := spec["causedBy"].(map[string]any)["apply"].(map[string]any)
+	id, _ := by["id"].(string)
+	r = w.up1x(opts{terminal: true, stdin: "assume-succeeded\n"}, "approve", "--apply", id)
+	if r.code != 0 || !strings.Contains(r.stdout, "Machine/m1 apply Succeeded") || !strings.Contains(r.stdout, "Machine/m3 apply Succeeded") {
+		t.Errorf("approve --apply = %d %q %q, want both to succeed", r.code, r.stdout, r.stderr)
+	}
+}

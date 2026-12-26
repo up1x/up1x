@@ -22,7 +22,7 @@ const (
 // lines that tell how Runs go: to a terminal, for a person who does not turn
 // them off.
 func (e *Env) styles(agent bool) bool {
-	return !agent && e.stdoutTerminal() && e.getenv("NO_COLOR") == "" && e.getenv("TERM") != "dumb"
+	return !agent && e.isTerminal(e.Stdout) && e.getenv("NO_COLOR") == "" && e.getenv("TERM") != "dumb"
 }
 
 // paint returns text in the color c where the command may write escapes. What
