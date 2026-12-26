@@ -251,6 +251,33 @@ func TestAServiceOfTheUserOutlivesTheKernelAndIsRestartedWithoutIt(t *testing.T)
 	}
 }
 
+func TestAServiceOfTheUserThatEndedWhileNoKernelRanIsNotReadyInTheFirstStatus(t *testing.T) {
+	backend := userManager(t)
+	name := fmt.Sprintf("e2e-%d", time.Now().UnixNano()%1_000_000_000)
+	w, _ := serviceWorld(t, name, "    backend: "+backend+"\n    restart: never\n")
+	if backend == "systemd" {
+		w.env[0] = "HOME=" + userHome
+	}
+	t.Cleanup(func() { removeUnits(t, name, w.envValue("HOME")) })
+	w.must("trust")
+	w.must("apply")
+	pid := w.startedTimes(1)
+	if !eventually(func() bool { return w.readyReason("service/"+name) == "True Running" }) {
+		t.Fatalf("status = %v, want Ready", w.object("service/" + name)["status"])
+	}
+	w.stopKernel()
+	if err := syscall.Kill(pid, syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	if !eventually(func() bool { return !alive(pid) }) {
+		t.Fatal("the program does not end")
+	}
+	status := w.must("status").stdout
+	if !regexp.MustCompile(`(?m)^Service +` + name + ` +False `).MatchString(status) {
+		t.Errorf("the first status after the program ended says\n%s\nwant it not Ready", status)
+	}
+}
+
 func TestAServiceOfTheUserThatIsSuspendedStaysOffUntilItGoesOn(t *testing.T) {
 	backend := userManager(t)
 	name := fmt.Sprintf("e2e-%d", time.Now().UnixNano()%1_000_000_000)
@@ -319,6 +346,49 @@ func removeUnits(t *testing.T, name, home string) {
 		_ = userServices(ctx, "systemctl", "--user", "disable", "--now", filepath.Base(f)).Run()
 		_ = os.Remove(f)
 	}
+}
+
+func TestACompositionIsReadyAsItsServiceIsWhateverElseItHolds(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	w.write("up1x.yaml", "up1x: 1\nproject: { name: shop }\npackages: [../../plugins/exec, ../../plugins/runtime, ./pkgs/app]\napps:\n  shop: {}\n")
+	w.write("pkgs/app/up1x-package.yaml", "package: { name: app, version: 1.0.0 }\ndefinitions: [\"defs/*.yaml\"]\n")
+	w.write("pkgs/app/defs/app.yaml", `apiVersion: up1x.dev/v1alpha1
+kind: Definition
+metadata: { name: apps.app.example.com }
+spec:
+  group: app.example.com
+  names: { kind: App, plural: apps, singular: app }
+  shorthand: apps
+  owner: { compose: true }
+  versions: [{ name: v1, served: true, storage: true, schema: { spec: { type: object, properties: { suspend: { type: boolean, default: false } } } } }]
+  compose:
+    - id: web
+      template:
+        apiVersion: runtime.up1x.dev/v1alpha1
+        kind: Service
+        spec: { backend: process, restart: never, suspend: "${self.spec.suspend}", command: [/bin/sh, -c, "echo $$ >>pids; exec sleep 3600"] }
+    - id: seed
+      template: { apiVersion: exec.up1x.dev/v1alpha1, kind: Command, spec: { argv: [echo, seed] } }
+`)
+	w.must("trust")
+	w.must("apply")
+	w.startedTimes(1)
+	ready := func(want string) {
+		t.Helper()
+		if !eventually(func() bool { return w.readyReason("app/shop") == want }) {
+			t.Errorf("Ready = %q, want %q: %s", w.readyReason("app/shop"), want, w.must("status").stdout)
+		}
+	}
+	ready("True <nil>")
+	w.must("stop", "app/shop")
+	ready("False Suspended")
+	if out := w.must("status").stdout; !strings.Contains(out, "Stopped with suspend:\nKIND      NAME") || strings.Contains(out, "children not ready") {
+		t.Errorf("status of what is stopped =\n%s", out)
+	}
+	w.must("start", "app/shop")
+	w.startedTimes(2)
+	ready("True <nil>")
 }
 
 func TestAServiceOfTheMachineAwaitsApproval(t *testing.T) {

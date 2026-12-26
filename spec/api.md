@@ -51,7 +51,7 @@ An object is named by `apiVersion`, `kind`, `namespace` (default
 | `api/get` | the object, `subresource`, `after`, `revision` | the object, or its subresource |
 | `api/list` | `apiVersion`, `kind`, `labelSelector`, `fieldSelector`, `limit`, `continue` | `items`, `resourceVersion`, `continue` |
 | `api/watch` | `apiVersion`, `kind` (both optional), `resourceVersion` | nothing until it ends; changes come as `api/watchEvent` notifications |
-| `api/discover` | | `kinds`: `apiVersion`, `names`, `origin`, `package` (the Package that brings the kind), `owner` (`plugin`, `compose` or `data`; none for a kernel kind and an Interface), `abstract`, `shorthand`, `actions`, `defaultAction`, `lifecycle`, `columns` (each with a `name` and the `path` of a field) |
+| `api/discover` | | `kinds`: `apiVersion`, `names`, `origin`, `package` (the Package that brings the kind), `owner` (`plugin`, `compose` or `data`; none for a kernel kind and an Interface), `abstract`, `shorthand`, `actions`, `defaultAction`, `lifecycle`, `columns` (each with a `name` and the `path` of a field); `notLoaded`, why the kernel has nothing installed, when it has not |
 | `api/schema` | `apiVersion`, `kind` | the schema of the object of a kernel kind, or of the spec and status of a plugin kind |
 | `api/explain` | `apiVersion`, `kind`, `field` | what there is to know of a kind ([below](#explaining-a-kind)) |
 | `api/filesSchema` | | `schema`, one JSON Schema for each document of the files of the workspace ([below](#the-schema-of-the-files)) |
@@ -233,16 +233,22 @@ Every Run that a write makes is taken up at once. After
 every Run that waits.
 
 Calls that need what the workspace installs, every write but
-`api/answer`, `api/cancel` and `api/setSecretValue`, and `api/discover`, `api/schema`, `api/explain`, `api/filesSchema` and `api/sudoRules`, fail
-with `-32020`, reason `WorkspaceNotLoaded`, `retryable: true`, while the
-kernel has nothing installed, except `api/applyWorkspace` and
-`api/updateLock`, which install it.
+`api/answer`, `api/cancel` and `api/setSecretValue`, and `api/discover`, `api/schema`, `api/explain`, `api/filesSchema` and `api/sudoRules`, first load the workspace again while the
+kernel has nothing installed ([`kernel.md`](kernel.md#what-is-installed)), and fail
+with `-32020`, reason `WorkspaceNotLoaded`, `retryable: true`, when it does not
+load, except `api/applyWorkspace` and
+`api/updateLock`, which install it. `api/discover` then still gives the kinds of the
+latest apply, if there was one, and why the workspace does not load, so that what is stored can be read.
 
 `api/apply`, `api/applyWorkspace`, `api/revert`, `api/updateLock`, `api/delete`,
 `api/adopt` and `api/run` fail with `-32020`, reason `KernelStopping`,
 `retryable: true`, while the kernel waits for the Runs that are Running before it
 stops ([`kernel.md`](kernel.md#stopping)), and `api/answer` does once they have
 ended. The next kernel takes them.
+
+`api/get` of an object or its status, and `api/list`, may wait up to 3 seconds just
+after the kernel started, until the controllers have looked at the objects
+([`kernel.md`](kernel.md#after-a-start)).
 
 Errors use the codes of the protocol ([`protocol/README.md`](protocol/README.md)).
 A call before `api/hello` fails with `-32600`, reason `HelloFirst`, but for those

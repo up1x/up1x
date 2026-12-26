@@ -1,7 +1,10 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -41,5 +44,23 @@ func TestAnApplyReadsTheEntryFileOfItsCommand(t *testing.T) {
 		if r := w.up1x(nil, append(args, "-f", "bad.yaml")...); r.code == 0 || !strings.Contains(r.stderr, "bad.yaml") {
 			t.Errorf("%v -f bad.yaml = %d %q, want the error in that file", args, r.code, r.stderr)
 		}
+	}
+}
+
+func TestTheFirstCommandsThatRunAtOnceUseOneStore(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	var wg sync.WaitGroup
+	for _, args := range [][]string{{"trust"}, {"status"}, {"audit", "export"}} {
+		wg.Go(func() {
+			if r := w.up1x(nil, args...); r.code != 0 {
+				t.Errorf("up1x %s = %d\nstderr: %s", strings.Join(args, " "), r.code, r.stderr)
+			}
+		})
+	}
+	wg.Wait()
+	stores, err := os.ReadDir(filepath.Join(w.envValue("XDG_STATE_HOME"), "up1x", "stores"))
+	if err != nil || len(stores) != 1 {
+		t.Errorf("the state folder holds the stores %v, %v; want one", stores, err)
 	}
 }

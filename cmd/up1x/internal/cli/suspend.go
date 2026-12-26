@@ -19,10 +19,6 @@ import (
 // of the command line would drop what else it wrote.
 const fieldSuspend = "suspend"
 
-// reasonSuspended is the reason of the condition Ready=False of an object that is
-// stopped as suspend says.
-const reasonSuspended = "Suspended"
-
 func cmdStop(ctx context.Context, s *session, f *flags) error  { return s.suspend(ctx, f, true) }
 func cmdStart(ctx context.Context, s *session, f *flags) error { return s.suspend(ctx, f, false) }
 

@@ -10,6 +10,7 @@ import (
 	"github.com/up1x/up1x/kernel/kinds"
 	"github.com/up1x/up1x/kernel/plugin"
 	"github.com/up1x/up1x/kernel/principal"
+	"github.com/up1x/up1x/kernel/render"
 	"github.com/up1x/up1x/kernel/secret"
 	"github.com/up1x/up1x/kernel/semver"
 	"github.com/up1x/up1x/kernel/storeloc"
@@ -79,6 +80,13 @@ func cmdDoctor(ctx context.Context, s *session, f *flags) error {
 				return err
 			}
 		}
+		// What it said as this connected may be from before its controllers looked.
+		var now daemon.Status
+		if err := c.Call(ctx, daemon.MethodStatus, daemon.StatusParams{Reconciled: true}, &now); err != nil {
+			warn("the kernel does not say how its objects are: %v", err)
+		} else {
+			st = now
+		}
 		var tp daemon.ToolProblems
 		toolErr := c.Call(ctx, daemon.MethodToolProblems, nil, &tp)
 		var sp daemon.SecretProblems
@@ -129,7 +137,7 @@ func statusWarnings(s *session, st daemon.Status, warn func(string, ...any)) {
 		warn("the kernel could not read the PATH of your login shell; plugins get its own PATH")
 	}
 	for _, o := range st.NotReady {
-		if o.Reason == reasonSuspended {
+		if o.Reason == render.ReasonSuspended {
 			// Someone stopped it: nothing is wrong with it.
 			continue
 		}

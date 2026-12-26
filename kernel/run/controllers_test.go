@@ -195,6 +195,44 @@ func TestEveryObjectOfAControllerIsReconciledOnceWhenTheKernelStarts(t *testing.
 	_ = b
 }
 
+func TestTheFirstReconcilesAreAwaitedWheneverTheWorkspaceIsLoaded(t *testing.T) {
+	t.Parallel()
+	e := newControllerEnv(t, time.Hour, 0)
+	e.machine("web", "")
+	for n := range 6 {
+		if n > 0 {
+			e.stop()
+			e.restart()
+		}
+		// An object whose plugin is in its backoff, as after the restart, is not awaited.
+		for deadline := time.Now().Add(patience); ; time.Sleep(5 * time.Millisecond) {
+			if _, err := e.plugins.Get(t.Context(), "machines"); err == nil {
+				break
+			} else if time.Now().After(deadline) {
+				t.Fatal(err)
+			}
+		}
+		e.invoker.SetCatalog(nil)
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			// It looks all the time, so that the workspace is loaded within a look.
+			e.invoker.KeepControllers(ctx, time.Nanosecond, slog.New(slog.DiscardHandler))
+		}()
+		time.Sleep(time.Millisecond)
+		before := len(e.notes(0))
+		e.invoker.SetCatalog(e.ws.Catalog)
+		e.invoker.AwaitReconciled(t.Context(), "", "")
+		after := len(e.notes(0))
+		cancel()
+		<-done
+		if after == before {
+			t.Fatalf("start %d: nothing was reconciled when the first reconciles had ended", n)
+		}
+	}
+}
+
 func TestAnObjectOfAControllerIsReconciledAgainWhenItChangesOrAfterItsResync(t *testing.T) {
 	t.Parallel()
 	e := newControllerEnv(t, time.Hour, 0)

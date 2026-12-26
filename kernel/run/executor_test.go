@@ -148,6 +148,8 @@ type execEnv struct {
 	settle bool
 	// followed holds what the ephemeral Runs of the kernel write.
 	followed *run.Followed
+	// tick is that of execSetup.
+	tick time.Duration
 }
 
 func newExecEnv(t *testing.T) *execEnv {
@@ -195,6 +197,8 @@ type execSetup struct {
 	// serve makes the kernel that of a server from the start.
 	serve          bool
 	webhookTimeout time.Duration
+	// tick is the Tick of the Executor, 5 ms when zero.
+	tick time.Duration
 }
 
 func newExecEnvWith(t *testing.T, o execSetup) *execEnv {
@@ -240,6 +244,7 @@ func newExecEnvWith(t *testing.T, o execSetup) *execEnv {
 	e.resync, e.tools, e.webhookTimeout = o.resync, o.tools, o.webhookTimeout
 	e.serve.Store(o.serve)
 	e.settle = o.settle
+	e.tick = cmp.Or(o.tick, 5*time.Millisecond)
 	e.build()
 	return e
 }
@@ -282,7 +287,7 @@ func (e *execEnv) build() {
 	e.invoker = iv
 	e.live.Store(iv)
 	e.executor = run.NewExecutor(run.ExecutorOptions{
-		Store: e.store, Invoker: iv, Now: e.clock.Now, Tick: 5 * time.Millisecond,
+		Store: e.store, Invoker: iv, Now: e.clock.Now, Tick: e.tick,
 		ArgvTimeout: e.argvTimeout, ArgvTotal: e.argvTotal, Env: env, Settle: settle, Followed: e.followed,
 	})
 }
@@ -565,6 +570,17 @@ func TestARunGoesFromPendingToSucceeded(t *testing.T) {
 		t.Errorf("the lease is still held: %v", err)
 	}
 	e.awaitIdle()
+}
+
+func TestARunGoesOnWithoutATick(t *testing.T) {
+	t.Parallel()
+	e := newExecEnvWith(t, execSetup{tick: time.Hour})
+	e.start()
+	m := e.machine("m1", "")
+	// The second waits for the lease of the first.
+	a, b := e.submit(m, "run", runOptions{}), e.submit(m, "run", runOptions{})
+	e.awaitPhase(a, kinds.PhaseSucceeded)
+	e.awaitPhase(b, kinds.PhaseSucceeded)
 }
 
 // The action has ended by then, so not even an idempotent one runs again.

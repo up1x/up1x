@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/up1x/up1x/kernel/store"
@@ -267,4 +268,28 @@ func TestFindRejects(t *testing.T) {
 			t.Errorf("err = %v, want a refusal of a relative path", err)
 		}
 	})
+}
+
+func TestTheFirstCommandsOfAWorkspaceThatRunAtOnceShareOneStore(t *testing.T) {
+	ws, state := setup(t)
+	const n = 16
+	var found [n]*storeloc.Location
+	var errs [n]error
+	var wg sync.WaitGroup
+	for i := range n {
+		wg.Go(func() { found[i], errs[i] = storeloc.Find(ws) })
+	}
+	wg.Wait()
+	for i := range n {
+		if errs[i] != nil {
+			t.Fatal(errs[i])
+		}
+		if *found[i] != *found[0] {
+			t.Errorf("one command found %+v, another %+v", found[i], found[0])
+		}
+	}
+	stores, err := os.ReadDir(filepath.Join(state, "up1x", "stores"))
+	if err != nil || len(stores) != 1 {
+		t.Errorf("the state folder holds the stores %v, %v; want one", stores, err)
+	}
 }

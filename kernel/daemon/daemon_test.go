@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -669,5 +670,29 @@ func TestTheKernelReportsAnInstalledToolWhoseVersionDoesNotMatch(t *testing.T) {
 	}
 	if len(got.Problems) != 1 || !strings.Contains(got.Problems[0], "Package dev: tool oldtool@>=2") || !strings.Contains(got.Problems[0], "version 1.0.0, which does not match") {
 		t.Errorf("problems = %q, want the version of oldtool", got.Problems)
+	}
+}
+
+func TestAKernelTakesAFileThatIsFixedOnceItIsAskedForWork(t *testing.T) {
+	w := newWS(t)
+	w.apply()
+	w.write("up1x.yaml", entry+"  : [\n")
+	w.start(daemon.Options{})
+	var d api.Discovery
+	if err := w.call(api.MethodDiscover, nil, &d); err != nil || !strings.Contains(d.NotLoaded, "up1x.yaml:4") {
+		t.Fatalf("discover = %q, %v; want why the file does not load", d.NotLoaded, err)
+	}
+	i := slices.IndexFunc(d.Kinds, func(k api.KindInfo) bool { return k.Names.Kind == "Host" })
+	if i < 0 {
+		t.Fatalf("kinds = %+v, want those of the latest apply too", d.Kinds)
+	}
+	stored := d.Kinds[i]
+	w.write("up1x.yaml", entry)
+	d = api.Discovery{}
+	if err := w.call(api.MethodDiscover, nil, &d); err != nil || d.NotLoaded != "" {
+		t.Fatalf("discover once the file is fixed = %q, %v; want it loaded", d.NotLoaded, err)
+	}
+	if i = slices.IndexFunc(d.Kinds, func(k api.KindInfo) bool { return k.Names.Kind == "Host" }); i < 0 || !reflect.DeepEqual(d.Kinds[i], stored) {
+		t.Errorf("Host as installed = %+v, as stored %+v; want them the same", d.Kinds, stored)
 	}
 }

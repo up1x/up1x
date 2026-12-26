@@ -34,6 +34,7 @@ import (
 	"github.com/up1x/up1x/kernel/storeloc"
 	"github.com/up1x/up1x/kernel/tools"
 	"github.com/up1x/up1x/kernel/userconfig"
+	"github.com/up1x/up1x/kernel/value"
 )
 
 // DefaultIdle is how long a kernel with no client and no Run that keeps it
@@ -54,6 +55,14 @@ const (
 	// MethodShutdown asks the kernel to stop once no Run is Running.
 	MethodShutdown = "kernel/shutdown"
 )
+
+// StatusParams are the params of MethodStatus.
+type StatusParams struct {
+	// Reconciled asks that the kernel has reconciled the objects of its controllers
+	// once since it started, as run.Invoker.AwaitReconciled waits for, so that NotReady
+	// is not what the last kernel saw. A client that connects does not ask it.
+	Reconciled bool `json:"reconciled,omitzero"`
+}
 
 // Status is the result of MethodStatus.
 type Status struct {
@@ -132,6 +141,8 @@ type Options struct {
 	// ShutdownGrace, HealthInterval and HealthTimeout are those of
 	// plugin.ManagerOptions, and PluginIdle its IdleTimeout, for tests.
 	ShutdownGrace, HealthInterval, HealthTimeout, PluginIdle time.Duration
+	// FirstReconcile is that of run.InvokerOptions, for tests.
+	FirstReconcile time.Duration
 	// Serve is true for the kernel of a server, which many users share, and
 	// so judges the rights of each caller. It never stops for being idle.
 	Serve bool
@@ -233,12 +244,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 	in, err := k.ws.Installed(ctx)
 	project := ""
 	if nie, ok := errors.AsType[*apply.NotInstalledError](err); ok {
-		k.notLoaded = nie.Message
-		if nie.Cause != nil {
-			// The status says what failed, such as a Policy that does not
-			// load, for up1x doctor.
-			k.notLoaded += ": " + nie.Cause.Error()
-		}
+		k.setNotLoaded(nie)
 		opts.Logger.WarnContext(ctx, "nothing installed", "reason", nie.Message, "err", nie.Cause)
 	} else if err != nil {
 		return err
@@ -260,7 +266,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 	k.invoker = run.NewInvoker(run.InvokerOptions{
 		Store: s, Plugins: k.plugins, Workspace: loc.Workspace, Secrets: secrets, Env: k.env, Serve: opts.Serve,
 		OutsideRun: k.outputsChanged, Submit: func(name string) { k.executor.Submit(name) },
-		Privilege: k.privilege(cfg), Tools: k.tools, Follow: followed.Add,
+		Privilege: k.privilege(cfg), Tools: k.tools, Follow: followed.Add, FirstReconcile: opts.FirstReconcile,
 	})
 	k.ws.Validate = k.invoker.Validate
 	k.executor = run.NewExecutor(run.ExecutorOptions{
@@ -268,9 +274,10 @@ func Run(ctx context.Context, opts Options) (err error) {
 	})
 	k.api = &api.Server{
 		Store: s, Workspace: k.ws, Executor: k.executor, Owner: owner,
-		Installed: k.current, Install: k.Applied,
+		Installed: k.current, Install: k.Applied, Reload: k.reload,
 		Secrets: secrets, Passwords: k.invoker.Passwords(), Validate: k.invoker.Validate, Followed: followed,
-		Serve: opts.Serve, OpenMethods: []string{MethodStatus},
+		Reconciled: k.invoker.AwaitReconciled,
+		Serve:      opts.Serve, OpenMethods: []string{MethodStatus},
 	}
 	if in != nil {
 		k.install(in)
@@ -610,6 +617,18 @@ func (k *Kernel) handle(ctx context.Context, method string, params jsontext.Valu
 				return Status{Version: k.opts.Version, Server: k.opts.Serve, LoginShell: true}, err
 			}
 		}
+		var p StatusParams
+		if len(params) > 0 {
+			if err := value.Unmarshal(params, &p); err != nil {
+				return nil, jsonrpc.NewError(jsonrpc.CodeInvalidParams, "InvalidParams", err.Error())
+			}
+		}
+		if p.Reconciled {
+			if err := k.api.Load(ctx); err != nil {
+				return nil, err
+			}
+			k.invoker.AwaitReconciled(ctx, "", "")
+		}
 		short, err := k.secrets.ShortValues(ctx)
 		if err != nil {
 			return nil, err
@@ -702,6 +721,31 @@ func (k *Kernel) install(in *apply.Installed) {
 	k.mu.Lock()
 	k.notLoaded = ""
 	k.mu.Unlock()
+}
+
+// reload installs what the store has installed, when the files of the workspace load
+// by now, or notes why they do not.
+func (k *Kernel) reload(ctx context.Context) error {
+	in, err := k.ws.Installed(ctx)
+	if nie, ok := errors.AsType[*apply.NotInstalledError](err); ok {
+		k.setNotLoaded(nie)
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return k.Applied(ctx, in)
+}
+
+// setNotLoaded notes why nothing is installed, with what failed, such as a Policy
+// that does not load.
+func (k *Kernel) setNotLoaded(nie *apply.NotInstalledError) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.notLoaded = nie.Message
+	if nie.Cause != nil {
+		k.notLoaded += ": " + nie.Cause.Error()
+	}
 }
 
 // notLoadedError returns the error the Env gives while nothing is

@@ -83,7 +83,14 @@ func newServeFlowEnv(t *testing.T, policies string) (*execEnv, *apply.Applier) {
 
 func newFlowEnvOf(t *testing.T, files map[string]string) (*execEnv, *apply.Applier) {
 	t.Helper()
+	return newFlowEnvTicking(t, files, 0)
+}
+
+// newFlowEnvTicking is newFlowEnvOf whose Executor has the Tick tick.
+func newFlowEnvTicking(t *testing.T, files map[string]string, tick time.Duration) (*execEnv, *apply.Applier) {
+	t.Helper()
 	e := newExecEnvWith(t, execSetup{
+		tick:  tick,
 		files: files, kinds: []string{"Step", "Flow"}, actions: []string{"do", "once", "wipe", "raise", "look", "run"},
 		permissions: []string{"runs:create:flows.example.com/Step", "runs:create:flows.example.com/Flow", "runs:create:flows.example.com/Crew"}, config: map[string]any{"calls": []any{"Flow"}},
 	})
@@ -241,6 +248,21 @@ func TestAnOrchestratorGoesOnFromItsCheckpointAfterTheKernelRestarts(t *testing.
 	}
 }
 
+func TestAnOrchestratorGoesOnWithoutATick(t *testing.T) {
+	t.Parallel()
+	e, a := newFlowEnvTicking(t, flowFiles(""), time.Hour)
+	e.start()
+	for _, name := range []string{"a", "b", "c"} {
+		e.step(name, `{"do": "succeed"}`)
+	}
+	f := e.mustFlow(a, steps("", "one:a:do", "two:b:do", "three:c:do"))
+	parent := e.submit(f, "run", runOptions{})
+	e.awaitPhase(parent, kinds.PhaseSucceeded)
+	if n := len(e.children(parent)); n != 3 {
+		t.Errorf("%d steps ran, want 3", n)
+	}
+}
+
 func TestAChildRunThatIsNoneOfTheCallsOfTheOrchestratorIsDenied(t *testing.T) {
 	e, a := newFlowEnv(t, "")
 	e.start()
@@ -281,14 +303,13 @@ func TestAnOrchestratorIsJudgedOnlyForDenyAndItsChildrenForEverything(t *testing
 	e.awaitPhase(parent, kinds.PhaseSucceeded)
 }
 
-// eventuallyMade moves the clock on until the Run named name made a child.
+// eventuallyMade waits until the Run named name made a child.
 func (e *execEnv) eventuallyMade(name string) {
 	e.t.Helper()
 	for deadline := time.Now().Add(time.Minute); len(e.children(name)) == 0 && e.get(name).Status.Phase == kinds.PhaseRunning; time.Sleep(5 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			e.t.Fatalf("run %s made no child", name)
 		}
-		e.clock.add(10 * time.Millisecond)
 	}
 }
 
@@ -384,9 +405,6 @@ func TestInTheServeProfileAnAgentRunsACompositionWhoseOrchestratorIsJudgedStepBy
 				for i := range e.get(name).Status.Obligations {
 					e.approveInput(name, i)
 				}
-				// A Run on a Composition goes on a tick after it started.
-				e.awaitPhase(name, kinds.PhaseRunning)
-				e.eventuallyMade(name)
 			}
 			e.awaitPhase(name, tt.parent)
 			effects := 0

@@ -202,7 +202,8 @@ When either differs, the files fail to load, the workspace is not
 trusted, or nothing was ever applied, the kernel runs with nothing
 installed. Its status says why, and Runs that need judging or invoking
 wait with the condition `WorkspaceNotLoaded` ([`runs.md`](runs.md)).
-The next apply installs what it gives.
+The next apply installs what it gives. Before that, a call that needs what is
+installed loads the files again first, so those that were fixed count at once.
 
 ## Methods
 
@@ -210,7 +211,7 @@ Besides the API, a kernel answers on its socket:
 
 | Method | Result |
 | --- | --- |
-| `kernel/status` | `version`, `pid`, `workspace` (the real path of the workspace), `service` (true for a kernel service), `server` (true for a server), `notLoaded` (why nothing is installed, when nothing is), `loginShell` (false when the `PATH` of the login shell could not be read), `shortSecrets` (the values of Secrets shorter than 6 characters, as `<secret>/<key>`, prefixed with `<namespace>/` outside the default namespace; never a value) |
+| `kernel/status` | `version`, `pid`, `workspace` (the real path of the workspace), `service` (true for a kernel service), `server` (true for a server), `notLoaded` (why nothing is installed, when nothing is), `loginShell` (false when the `PATH` of the login shell could not be read), `shortSecrets` (the values of Secrets shorter than 6 characters, as `<secret>/<key>`, prefixed with `<namespace>/` outside the default namespace; never a value), `notReady` (the objects whose condition `Ready` is `False`, each with `object`, `reason` and `message`). With `{"reconciled": true}` it waits first, as [below](#after-a-start) |
 | `kernel/toolProblems` | `problems`: the `tools` of the installed Packages that fail their check, each as `Package <name>: <message>` ([`package.md`](package.md#tools)). Only `up1x doctor` asks, as a check may run programs. |
 | `kernel/shutdown` | `{}`. The kernel stops once no Run is Running ([Stopping](#stopping)). |
 
@@ -222,6 +223,16 @@ one that it started whatever its version, as the `up1x` program may have been
 upgraded since the client started. `up1x kernel restart` does the same for a
 kernel of any version, which reads its environment again. No client stops a
 server that way.
+
+## After a start
+
+What a program did while no kernel ran, only its controller sees
+([`plugins.md`](plugins.md)). So `api/get` and `api/list` of a kind that a
+controller serves, or of a Composition with such a child, wait until the kernel
+has reconciled every object of its controllers once since it loaded the
+workspace. They wait 3 seconds from then at most, not for an object whose plugin
+does not start, and then answer with what is stored. Any other call answers at
+once.
 
 ## Stopping
 

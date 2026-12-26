@@ -32,21 +32,28 @@ import (
 // pollInterval is how often a command looks at a Run it waits for.
 const pollInterval = 100 * time.Millisecond
 
+// cmdApply applies the files of the workspace, and waits for the Runs that this makes.
 func cmdApply(ctx context.Context, s *session, f *flags) error {
+	return s.answering(f, func() (any, error) { return s.applyFiles(ctx, f) })
+}
+
+// applyFiles is cmdApply, and returns what the API answered, or nil when nothing was
+// applied.
+func (s *session) applyFiles(ctx context.Context, f *flags) (any, error) {
 	layer, err := s.layer(f)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	p := api.ApplyWorkspaceParams{
 		Entry: s.entry.Name, Layer: layer, NoLayer: f.noLayer, Locked: f.locked, Offline: f.offline, Force: f.force, DryRun: f.dryRun,
 		SaveOnly: f.saveOnly, NoPrune: !f.prune, RetryPrune: f.retryPrune, NoSudoCache: f.noSudoCache,
 	}
 	if err := s.tellServer(ctx); err != nil {
-		return err
+		return nil, err
 	}
 	var res apply.WorkspaceResult
 	if err := s.call(ctx, api.MethodApplyWorkspace, p, &res); err != nil {
-		return err
+		return nil, err
 	}
 	var warned []string
 	// What an item stands for may change between the question and the apply,
@@ -57,38 +64,37 @@ func cmdApply(ctx context.Context, s *session, f *flags) error {
 		warned = append(warned, res.Warnings...)
 		switch {
 		case s.agent:
-			return errors.New(msg(msgAgentNoConfirm))
+			return nil, errors.New(msg(msgAgentNoConfirm))
 		case !s.interactive():
 			printTable(s, res.NeedsConfirmation)
-			return usage("%s", msg(msgNeedsConfirm))
+			return nil, usage("%s", msg(msgNeedsConfirm))
 		}
 		printTable(s, res.NeedsConfirmation)
 		if !s.ask(msg(msgConfirmQuestion)) {
-			return &exitError{code: ExitFailed}
+			return nil, &exitError{code: ExitFailed}
 		}
 		p.Confirm = res.NeedsConfirmation.Digest
 		res = apply.WorkspaceResult{}
 		if err := s.call(ctx, api.MethodApplyWorkspace, p, &res); err != nil {
-			return err
+			return nil, err
 		}
 	}
-	if f.output != "" {
-		return s.print(res, f.output)
+	if f.output == "" {
+		printChanges(s, res.Changes, false, res.Held...)
+		if res.PrunePostponed > 0 {
+			say(s.env.Stdout, "%s\n", msg(msgPrunePostponed, res.PrunePostponed))
+		}
+		printWarnings(s, unsaid(res.Warnings, warned))
 	}
-	printChanges(s, res.Changes, false)
-	if res.PrunePostponed > 0 {
-		say(s.env.Stdout, "%s\n", msg(msgPrunePostponed, res.PrunePostponed))
-	}
-	printWarnings(s, unsaid(res.Warnings, warned))
 	if f.dryRun {
-		return nil
+		return &res, nil
 	}
 	codes, err := s.awaitEach(ctx, res.Runs, f.wait)
 	if err != nil {
-		return err
+		return &res, err
 	}
 	printSummary(s, res.Changes, res.Runs, codes)
-	return s.exit(codes)
+	return &res, s.exit(codes)
 }
 
 // layer returns the layer that --layer or UP1X_LAYER names, or none.
@@ -177,6 +183,7 @@ func cmdGet(ctx context.Context, s *session, f *flags) error {
 	if err != nil {
 		return err
 	}
+	s.warnNotLoaded()
 	if hasName {
 		ref := api.Ref{APIVersion: k.APIVersion, Kind: k.Names.Kind, Name: name}
 		if k.Names.Kind == kinds.Run {
@@ -803,11 +810,20 @@ func (s *session) kind(ctx context.Context, text string) (*api.KindInfo, error) 
 	if err := s.call(ctx, api.MethodDiscover, nil, &d); err != nil {
 		return nil, err
 	}
+	s.notLoaded = d.NotLoaded
 	k, err := findKind(d.Kinds, text)
 	if err == nil && k == nil {
 		err = noKind(d.Kinds, text)
 	}
 	return k, err
+}
+
+// warnNotLoaded tells, for a command that only reads, that the kernel has nothing
+// installed and why, so that nothing keeps what it reads up to date.
+func (s *session) warnNotLoaded() {
+	if s.notLoaded != "" {
+		say(s.env.Stderr, "warning: %s\n", msg(msgNotLoaded, printableLines(s.notLoaded)))
+	}
 }
 
 // noKind is the error for text, which names none of all.

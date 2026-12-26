@@ -459,7 +459,7 @@ is no fault of the plugin.
 Event sources and controllers run only while the kernel does: they keep
 their instance alive, never the kernel. A controller reconciles each of
 its objects once when the kernel starts, whenever the object changes, and
-every 10 minutes
+every minute
 ([`protocol/`](protocol/README.md#objectreconcile)).
 
 Roles match the manifest when every kind, controller and source the
@@ -1006,7 +1006,7 @@ also `adopt: adopt`.
   ([Reconcile](#reconcile)). An `observed` one, which gets no Run, has
   outputs only while it is there, and the converge of a Service that refers
   to it waits until it has them. One created in Docker later is seen at the
-  next reconcile, within 10 minutes.
+  next reconcile, within a minute.
 - A Network or Volume that goes from `observed` to `managed` without a change
   of its spec is not converged again: when it is no longer in Docker, run its
   action `apply`.
@@ -1222,7 +1222,7 @@ deleted or pruned (`metadata.deletionTimestamp` or
 `RenderFailed`, as its spec waits for what it reads or does not render,
 while its generation is past `status.convergedGeneration`, and while `Ready` is `False`
 `ConvergeFailed`: the next apply tries again. A program stopped
-outside up1x is seen at the next reconcile.
+outside up1x is seen at the next reconcile, within a minute.
 
 Of a Service with `metadata.ownership: observed` it only writes the status,
 whatever its converge, and never asks for a Run. One that no `apply` ran

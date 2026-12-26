@@ -20,6 +20,8 @@ import (
 	"path/filepath"
 	"strings"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/up1x/up1x/kernel/ids"
 	"github.com/up1x/up1x/kernel/internal/atomicfile"
 	"github.com/up1x/up1x/kernel/internal/fileowner"
@@ -112,7 +114,7 @@ func Find(dir string) (*Location, error) {
 		return nil, err
 	}
 	if !ok {
-		return create(meta, ws)
+		return createFirst(meta, ws)
 	}
 	l, written, err := pointed(meta, ws, id)
 	if err != nil {
@@ -185,6 +187,26 @@ func Missing(dir string) (*Location, bool, error) {
 		return l, true, nil
 	}
 	return nil, false, err
+}
+
+// createFirst is create for a workspace without an id. Another command that finds none
+// at the same time waits for it, and then takes the store that it made.
+func createFirst(meta *os.Root, ws string) (*Location, error) {
+	dir, err := meta.Open(".")
+	if err != nil {
+		return nil, fmt.Errorf("open %s: %w", meta.Name(), err)
+	}
+	defer func() { _ = dir.Close() }()
+	if err := unix.Flock(int(dir.Fd()), unix.LOCK_EX); err != nil {
+		return nil, fmt.Errorf("lock %s: %w", meta.Name(), err)
+	}
+	if id, ok, err := readLine(meta, IDFile); err != nil {
+		return nil, err
+	} else if ok {
+		l, _, err := pointed(meta, ws, id)
+		return l, err
+	}
+	return create(meta, ws)
 }
 
 // create gives the workspace at ws a new id and a new store folder.

@@ -218,8 +218,6 @@ func (e *execEnv) approveUntil(parent string, phase kinds.Phase) run.Created {
 				}
 			}
 		}
-		// A Run on a Composition goes on a tick after it started.
-		e.clock.add(10 * time.Millisecond)
 		if time.Now().After(deadline) {
 			e.t.Fatalf("run %s is %s, not %s", parent, e.get(parent).Status.Phase, phase)
 		}

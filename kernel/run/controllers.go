@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -17,7 +18,10 @@ import (
 
 // DefaultResync is how long an object of a controller goes without a
 // reconcile at most, when nothing about it changes.
-const DefaultResync = 10 * time.Minute
+const DefaultResync = time.Minute
+
+// DefaultFirstReconcile is how long AwaitReconciled waits at most.
+const DefaultFirstReconcile = 3 * time.Second
 
 // liveController is an object of a controller as the kernel last
 // reconciled it.
@@ -119,6 +123,9 @@ type controllers struct {
 	mu   sync.Mutex
 	live map[object.Key]*liveController
 	runs sync.WaitGroup
+	// first counts the reconciles that the first look at the objects starts; nil at
+	// any other look.
+	first *sync.WaitGroup
 }
 
 // holds reports whether the object of key holds an instance that runs, the one that
@@ -147,6 +154,36 @@ func (iv *Invoker) WakeControllers() {
 	}
 }
 
+// AwaitReconciled waits until the kernel has reconciled once, since it started, the
+// objects of its controllers: their status may be from before. It waits only for what
+// the status of an object of kind may come from, or for all with an empty kind, no
+// longer than FirstReconcile after the kernel first looked at them, and not for an
+// object whose plugin does not start.
+func (iv *Invoker) AwaitReconciled(ctx context.Context, apiVersion, kind string) {
+	cat := iv.catalog.Load()
+	if cat == nil {
+		return
+	}
+	if kind != "" {
+		if k, err := cat.ForObject(apiVersion, kind); err != nil || !reconciled(k) {
+			return
+		}
+	}
+	select {
+	case <-iv.reconciled:
+	case <-ctx.Done():
+	}
+}
+
+// reconciled reports whether a controller writes the status of the objects of k, or
+// of children that those of a Composition derive theirs from.
+func reconciled(k *catalog.Kind) bool {
+	if comp := k.Composition(); comp != nil {
+		return slices.ContainsFunc(comp.Children, func(t *catalog.ChildTemplate) bool { return reconciled(t.Kind) })
+	}
+	return ControllerPlugin(k) != ""
+}
+
 // KeepControllers keeps the objects of the controllers reconciled, until
 // ctx ends: it sends object/reconcile, outside any Run, for every object of
 // a kind that its plugin serves as a controller, once on each instance it
@@ -166,11 +203,27 @@ func (iv *Invoker) KeepControllers(ctx context.Context, every time.Duration, log
 			lc.release()
 		}
 	}()
+	looked := false
 	t := time.NewTicker(every)
 	defer t.Stop()
 	for {
-		if err := iv.syncControllers(ctx, cs, log); err != nil && ctx.Err() == nil {
-			log.WarnContext(ctx, "keep controllers", "error", err)
+		// Nothing is known to reconcile before the workspace is loaded, which wakes this. A
+		// look that found it loaded only half way would not count as the first.
+		if iv.catalog.Load() != nil {
+			if !looked {
+				looked, cs.first = true, &sync.WaitGroup{}
+				defer time.AfterFunc(iv.opts.FirstReconcile, iv.setReconciled).Stop()
+			}
+			if err := iv.syncControllers(ctx, cs, log); err != nil && ctx.Err() == nil {
+				log.WarnContext(ctx, "keep controllers", "error", err)
+			}
+		}
+		if first := cs.first; first != nil {
+			cs.first = nil
+			cs.runs.Go(func() {
+				first.Wait()
+				iv.setReconciled()
+			})
 		}
 		select {
 		case <-ctx.Done():
@@ -238,9 +291,23 @@ func (iv *Invoker) syncControllers(ctx context.Context, cs *controllers, log *sl
 		}
 		lc.busy = true
 		cs.mu.Unlock()
-		cs.runs.Go(func() { iv.reconcile(ctx, cs, key, lc, w, log) })
+		cs.start(func() { iv.reconcile(ctx, cs, key, lc, w, log) })
 	}
 	return nil
+}
+
+// start runs reconcile, which counts among the first ones during the first look.
+func (cs *controllers) start(reconcile func()) {
+	first := cs.first
+	if first != nil {
+		first.Add(1)
+	}
+	cs.runs.Go(func() {
+		reconcile()
+		if first != nil {
+			first.Done()
+		}
+	})
 }
 
 // reconcile sends object/reconcile for w to the instance of lc, and notes

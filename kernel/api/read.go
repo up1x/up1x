@@ -18,6 +18,7 @@ import (
 	"github.com/up1x/up1x/kernel/rbac"
 	"github.com/up1x/up1x/kernel/run"
 	"github.com/up1x/up1x/kernel/store"
+	"github.com/up1x/up1x/kernel/value"
 	"github.com/up1x/up1x/spec"
 )
 
@@ -128,6 +129,9 @@ func (s *Server) get(ctx context.Context, c Caller, p GetParams) (any, error) {
 	}
 	if p.Subresource == SubValue {
 		return nil, invalid("the value of a Secret can only be written, with %s", MethodSetSecretValue)
+	}
+	if s.Reconciled != nil && (p.Subresource == "" || p.Subresource == SubStatus) {
+		s.Reconciled(ctx, p.APIVersion, p.Kind)
 	}
 	var rec store.Record
 	var related []store.Record
@@ -276,6 +280,9 @@ func (s *Server) list(ctx context.Context, c Caller, p ListParams) (List, error)
 	fields, err := parseFields(p.FieldSelector)
 	if err != nil {
 		return List{}, err
+	}
+	if s.Reconciled != nil {
+		s.Reconciled(ctx, p.APIVersion, p.Kind)
 	}
 	var page store.Page
 	err = s.Store.Tx(ctx, func(tx *store.Tx) error {
@@ -515,6 +522,9 @@ func (s *Server) event(ctx context.Context, c Caller, ch store.Change) (WatchEve
 // Discovery is the result of api/discover.
 type Discovery struct {
 	Kinds []KindInfo `json:"kinds"`
+	// NotLoaded says why the kernel has nothing installed, when it has not. Kinds are
+	// then those of the latest apply, for reading what is stored.
+	NotLoaded string `json:"notLoaded,omitzero"`
 }
 
 // KindInfo describes a kind.
@@ -538,14 +548,59 @@ type KindInfo struct {
 	Columns []kinds.Column `json:"columns,omitzero"`
 }
 
-func (s *Server) discover() (Discovery, error) {
+func (s *Server) discover(ctx context.Context) (Discovery, error) {
 	in, err := s.installed()
 	if err != nil {
-		return Discovery{}, err
+		return s.discoverStored(ctx, err)
 	}
 	out := Discovery{Kinds: []KindInfo{}}
 	for _, k := range in.Catalog.Kinds() {
 		out.Kinds = append(out.Kinds, kindInfo(k))
+	}
+	return out, nil
+}
+
+// discoverStored returns the kernel kinds and those of the Definitions in the store,
+// while the kernel has nothing installed as notLoaded, its error, says. That is the
+// answer when nothing was ever applied.
+func (s *Server) discoverStored(ctx context.Context, notLoaded error) (Discovery, error) {
+	out := Discovery{Kinds: []KindInfo{}, NotLoaded: notLoaded.Error()}
+	if je, ok := errors.AsType[*jsonrpc.Error](notLoaded); ok {
+		out.NotLoaded = je.Message
+	}
+	for _, n := range kinds.KernelNames() {
+		out.Kinds = append(out.Kinds, kindInfo(&catalog.Kind{Group: kinds.Group, Version: kinds.KernelVersion, Names: n, Origin: kinds.OriginKernel}))
+	}
+	err := s.Store.Tx(ctx, func(tx *store.Tx) error {
+		applied, err := tx.InstalledLock(ctx)
+		if err != nil {
+			return err
+		}
+		if applied == "" {
+			return notLoaded
+		}
+		defs, err := listAll(ctx, tx, store.ListOptions{APIVersion: kinds.APIVersion, Kind: kinds.Definition})
+		for _, d := range defs {
+			k := &catalog.Kind{Origin: kinds.OriginPackage, Spec: &kinds.DefinitionSpec{}}
+			if err := value.UnmarshalValue(d.Object.Spec, k.Spec); err != nil {
+				return err
+			}
+			k.Group, k.Names, k.Shorthand = k.Spec.Group, k.Spec.Names, k.Spec.Shorthand
+			for _, v := range k.Spec.Versions {
+				if v.Storage {
+					k.Version = v.Name
+				}
+			}
+			info := kindInfo(k)
+			for _, o := range d.Object.Metadata.OwnerReferences {
+				info.Package = o.Name
+			}
+			out.Kinds = append(out.Kinds, info)
+		}
+		return err
+	})
+	if err != nil {
+		return Discovery{}, err
 	}
 	return out, nil
 }

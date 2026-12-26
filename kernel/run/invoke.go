@@ -110,6 +110,8 @@ type InvokerOptions struct {
 	// Resync is how long an object of a controller goes without a
 	// reconcile at most; DefaultResync by default.
 	Resync time.Duration
+	// FirstReconcile bounds AwaitReconciled; DefaultFirstReconcile by default.
+	FirstReconcile time.Duration
 }
 
 // Invoker runs the actions of Running Runs on their plugins, and answers
@@ -139,6 +141,10 @@ type Invoker struct {
 	wakeSources chan struct{}
 	// wakeControllers asks KeepControllers to look at the objects again.
 	wakeControllers chan struct{}
+	// reconciled is closed once AwaitReconciled has nothing left to wait for.
+	reconciled chan struct{}
+	// setReconciled closes reconciled, once.
+	setReconciled func()
 	// webhooks are those that event sources take requests for.
 	webhooks webhooks
 }
@@ -205,10 +211,14 @@ func NewInvoker(opts InvokerOptions) *Invoker {
 	if opts.Resync == 0 {
 		opts.Resync = DefaultResync
 	}
+	if opts.FirstReconcile == 0 {
+		opts.FirstReconcile = DefaultFirstReconcile
+	}
 	if opts.Follow == nil {
 		opts.Follow = func(string, string, string) {}
 	}
-	iv := &Invoker{opts: opts, tokens: map[string]*binding{}, byRun: map[string]*binding{}, maskers: map[string]*secret.Masker{}, sourced: map[string]*sourced{}, reconciling: map[object.Key]*reconciling{}, passwords: NewPasswords(), wakeSources: make(chan struct{}, 1), wakeControllers: make(chan struct{}, 1), webhooks: webhooks{byPath: map[string]*webhook{}, busy: map[string]int{}}}
+	iv := &Invoker{opts: opts, tokens: map[string]*binding{}, byRun: map[string]*binding{}, maskers: map[string]*secret.Masker{}, sourced: map[string]*sourced{}, reconciling: map[object.Key]*reconciling{}, passwords: NewPasswords(), wakeSources: make(chan struct{}, 1), wakeControllers: make(chan struct{}, 1), reconciled: make(chan struct{}), webhooks: webhooks{byPath: map[string]*webhook{}, busy: map[string]int{}}}
+	iv.setReconciled = sync.OnceFunc(func() { close(iv.reconciled) })
 	iv.catalog.Store(opts.Catalog)
 	return iv
 }

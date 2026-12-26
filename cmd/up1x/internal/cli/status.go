@@ -11,6 +11,7 @@ import (
 	"github.com/up1x/up1x/kernel/jsonrpc"
 	"github.com/up1x/up1x/kernel/kinds"
 	"github.com/up1x/up1x/kernel/object"
+	"github.com/up1x/up1x/kernel/render"
 )
 
 // cmdStatus writes how the workspace is: the objects of the kinds from Packages,
@@ -34,6 +35,8 @@ func cmdStatus(ctx context.Context, s *session, _ *flags) error {
 	if notLoaded != nil {
 		return s.printNotLoaded(notLoaded)
 	}
+	s.notLoaded = d.NotLoaded
+	s.warnNotLoaded()
 	objs, err := s.objectsOfPackages(ctx, d.Kinds)
 	if err != nil {
 		return err
@@ -176,7 +179,7 @@ func isStopped(o object.Object) bool {
 	if ready == "" {
 		return o.Spec[fieldSuspend] == true
 	}
-	return ready != string(object.ConditionTrue) && readyCondition(o)["reason"] == reasonSuspended
+	return ready != string(object.ConditionTrue) && readyCondition(o)["reason"] == render.ReasonSuspended
 }
 
 func stoppedRows(objs []object.Object) [][]string {

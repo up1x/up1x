@@ -114,6 +114,10 @@ func TestACompositionOverHTTPAPIOnlyReads(t *testing.T) {
 		"policies:\n  - { name: no-writes, when: write, deny: the shop is read only }\n")
 	w.must("trust")
 	w.must("apply")
+	// An HttpApi never reports whether it is ready.
+	if got := w.readyReason("shop/demo"); !strings.HasPrefix(got, "True") {
+		t.Errorf("Ready = %s, want True", got)
+	}
 	name := runName(t, w.must("run", "shop/demo", "item", "--with", "id=1").stderr)
 	st := w.runStatus(name)
 	traits, _ := st["traits"].(map[string]any)

@@ -67,6 +67,13 @@ const ReasonStopping = "KernelStopping"
 // makesRuns are the methods that ask for Runs.
 var makesRuns = []string{MethodApply, MethodApplyWorkspace, MethodRevert, MethodUpdateLock, MethodDelete, MethodAdopt, MethodRun}
 
+// needsInstalled are the methods that need what the workspace installs, but for those
+// that install it.
+var needsInstalled = []string{
+	MethodApply, MethodRevert, MethodDelete, MethodAdopt, MethodRun,
+	MethodDiscover, MethodSchema, MethodExplain, MethodFilesSchema, MethodSudoRules,
+}
+
 func stopping() error {
 	return &jsonrpc.Error{
 		Code: jsonrpc.CodeWaiting, Message: "the kernel stops once the Runs that are Running have ended, and takes no new work until then; ask again after that",
@@ -102,11 +109,17 @@ type Server struct {
 	// Install makes in what the kernel has installed, after an apply of
 	// the workspace stored it.
 	Install func(ctx context.Context, in *apply.Installed) error
+	// Reload, when not nil, installs what the latest apply installed when that loads by
+	// now, while the kernel has nothing installed.
+	Reload func(ctx context.Context) error
 	// Now returns the current time. Nil means time.Now.
 	Now func() time.Time
 	// Validate asks plugins whether the objects an apply changes are
 	// valid; nil asks none.
 	Validate apply.ValidateFunc
+	// Reconciled waits until the status of the objects of a kind is what this kernel
+	// saw, not the one before; nil waits for nothing.
+	Reconciled func(ctx context.Context, apiVersion, kind string)
 	// Serve is true for the kernel of a server, which many users share: each
 	// call is judged by the rights that the Roles of the workspace give its
 	// caller. A local kernel, which serves one user, judges none.
@@ -134,6 +147,11 @@ func (s *Server) handle(ctx context.Context, caller Caller, method string, param
 	}
 	if slices.Contains(makesRuns, method) && s.Executor.Draining() {
 		return nil, stopping()
+	}
+	if slices.Contains(needsInstalled, method) {
+		if err := s.Load(ctx); err != nil {
+			return nil, err
+		}
 	}
 	switch method {
 	case MethodGet:
@@ -167,7 +185,7 @@ func (s *Server) handle(ctx context.Context, caller Caller, method string, param
 	case MethodCancel:
 		return callAs(ctx, caller, params, s.cancel)
 	case MethodDiscover:
-		return s.discover()
+		return s.discover(ctx)
 	case MethodSchema:
 		return call(ctx, params, s.schema)
 	case MethodExplain:
@@ -238,6 +256,21 @@ func (s *Server) installed() (*apply.Installed, error) {
 		}
 	}
 	return in, nil
+}
+
+// Load tries again to install what the latest apply installed, while the kernel has
+// nothing installed: the files that kept it from that may be fixed. It tries each
+// time that it is asked for, as only loading them tells whether they are.
+func (s *Server) Load(ctx context.Context) error {
+	if in, _ := s.Installed(); in != nil || s.Reload == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if in, _ := s.Installed(); in != nil {
+		return nil
+	}
+	return s.Reload(ctx)
 }
 
 // wireError returns err as the *jsonrpc.Error that the client gets.

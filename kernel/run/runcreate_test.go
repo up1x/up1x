@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/up1x/up1x/kernel/internal/kerneltest"
 	"github.com/up1x/up1x/kernel/kinds"
@@ -290,6 +291,72 @@ func TestAControllerGetsItsRunBackUntilItEnds(t *testing.T) {
 	third := e.create(host, req, runOptions{})
 	if third["run"] == first["run"] || third["existing"] == true {
 		t.Fatalf("run/create after the Run ended gave %v, want a new Run", third)
+	}
+}
+
+func TestAControllerRunThatDidNotSucceedIsNotMadeAgainForAWhile(t *testing.T) {
+	t.Parallel()
+	for name, tt := range map[string]struct {
+		action string
+		inputs map[string]any
+		phase  kinds.Phase
+	}{
+		"failed": {"run", map[string]any{"do": "fail"}, kinds.PhaseFailed},
+		"denied": {"free", nil, kinds.PhaseDenied},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			files := machineFiles()
+			files["up1x.yaml"] += "---\napiVersion: up1x.dev/v1alpha1\nkind: Policy\nmetadata: { name: no-free }\nspec:\n  match: { actions: [free] }\n  decision: deny\n"
+			e := newCreateEnv(t, mayCreate, files)
+			host := e.machine("ctl", "")
+			e.machine("web", `{"size": 1}`)
+			ask := func(action string) map[string]any {
+				t.Helper()
+				return e.create(host, map[string]any{"target": webRef(), "action": action, "onBehalfOf": "machine/web", "outside": true, "inputs": tt.inputs}, runOptions{})
+			}
+			first := ask(tt.action)
+			e.awaitPhase(e.made(first).Record.Object.Metadata.Name, tt.phase)
+			e.clock.add(9 * time.Minute)
+			if again := ask(tt.action); again["run"] != first["run"] || again["existing"] != true {
+				t.Errorf("9 minutes later run/create gave %v, want the Run that ended, %v", again, first["run"])
+			}
+			if other := ask("read"); other["existing"] == true {
+				t.Errorf("run/create of another action gave %v, want a new Run", other)
+			}
+			e.clock.add(2 * time.Minute)
+			second := ask(tt.action)
+			if second["existing"] == true {
+				t.Errorf("11 minutes later run/create gave %v, want a new Run", second)
+			}
+			e.awaitPhase(e.made(second).Record.Object.Metadata.Name, tt.phase)
+			e.resize("web", 2)
+			if third := ask(tt.action); third["existing"] == true {
+				t.Errorf("run/create for another generation gave %v, want a new Run", third)
+			}
+		})
+	}
+}
+
+func TestAControllerRunThatWentStaleIsMadeAgainAtOnce(t *testing.T) {
+	t.Parallel()
+	e := newCreateEnv(t, mayCreate, nil)
+	host := e.machine("ctl", "")
+	e.machine("web", `{"size": 1}`)
+	req := map[string]any{"target": webRef(), "action": "risky", "onBehalfOf": "machine/web", "outside": true}
+	first := e.create(host, req, runOptions{})
+	e.awaitPhase(first["run"].(string), kinds.PhaseAwaitingInput)
+	// Another version of its Package leaves the generation of the object as it is.
+	f := machineFiles()
+	f["pkgs/machines/bin/plugin"] = "#!/bin/sh\n# the next version\n"
+	e.upgraded.Store(kerneltest.Install(t, f).Catalog)
+	if err := e.executor.Recheck(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	e.awaitPhase(first["run"].(string), kinds.PhaseStale)
+	e.upgraded.Store(nil)
+	if second := e.create(host, req, runOptions{}); second["run"] == first["run"] || second["existing"] == true {
+		t.Errorf("run/create after the Run went stale gave %v, want a new Run", second)
 	}
 }
 

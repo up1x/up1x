@@ -28,6 +28,7 @@ const (
 	msgPackageWritten   = "PackageFileWritten"
 	msgTrusted          = "Trusted"
 	msgNotTrusted       = "NotTrusted"
+	msgNotLoaded        = "NotLoaded"
 	msgAgentsTrusted    = "AgentsTrusted"
 	msgAgentsNotTrusted = "AgentsNotTrusted"
 	msgStatusObjects    = "StatusObjects"
@@ -36,6 +37,9 @@ const (
 	msgStatusNothing    = "StatusNothing"
 	msgNoChanges        = "NoChanges"
 	msgPrunePostponed   = "PrunePostponed"
+	msgPruneDenied      = "PruneDenied"
+	msgPruneRejected    = "PruneRejected"
+	msgDroppedLabels    = "DroppedLabels"
 	msgSecretPrompt     = "SecretPrompt"
 	msgSecretSet        = "SecretSet"
 	msgSecretKeyFile    = "SecretKeyInFile"
@@ -75,6 +79,7 @@ const (
 	msgSuspendFailed      = "SuspendFailed"
 	msgSuspendOverlay     = "SuspendOverlay"
 	msgSuspendWaits       = "SuspendWaits"
+	msgUnmatchedPolicies  = "UnmatchedPolicies"
 
 	msgBackupWritten       = "BackupWritten"
 	msgBackupWithoutKey    = "BackupWithoutKey"
@@ -160,6 +165,7 @@ var messages = map[string]string{ //nolint:gosec // texts of messages, not crede
 	msgPackageWritten:     "wrote %s",
 	msgTrusted:            "the workspace %s is trusted",
 	msgNotTrusted:         "the workspace %s is not trusted on this machine; review it and run up1x trust",
+	msgNotLoaded:          "what is shown was stored before and may be old: %s",
 	msgAgentsTrusted:      "an agent at the command line counts as you in this workspace; up1x trust --agents=false stops that",
 	msgAgentsNotTrusted:   "an agent at the command line no longer counts as you in this workspace",
 	msgStatusObjects:      "Objects:",
@@ -168,6 +174,10 @@ var messages = map[string]string{ //nolint:gosec // texts of messages, not crede
 	msgStatusNothing:      "nothing to show: no object of a Package, Run or Input that you may list",
 	msgNoChanges:          "no changes",
 	msgPrunePostponed:     "prune postponed: %d objects",
+	msgPruneDenied:        "no file declares it any more, but the Policy %s denies its delete",
+	msgPruneRejected:      "no file declares it any more, but its delete was rejected; up1x apply --retry-prune asks again",
+	msgDroppedLabels:      "loses the labels: %s",
+	msgUnmatchedPolicies:  "these Policies no longer apply to it: %s",
 	msgSecretPrompt:       "Value of %s key %s: ",
 	msgSecretSet:          "%s key %s set",
 	msgBackupWritten:      "wrote the backup %s",

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/up1x/up1x/kernel/catalog"
 	"github.com/up1x/up1x/kernel/events"
@@ -255,7 +256,7 @@ func (iv *Invoker) createIn(ctx context.Context, tx *store.Tx, inst *plugin.Inst
 		return Created{}, err
 	}
 	if req.Labels[LabelController] != "" {
-		found, ok, err := controllerRun(ctx, tx, req.Labels[LabelController], target)
+		found, ok, err := controllerRun(ctx, tx, req.Labels[LabelController], target, req.Now)
 		if err != nil || ok {
 			return found, err
 		}
@@ -536,18 +537,37 @@ func convergePending(ctx context.Context, tx *store.Tx, target store.Record) err
 	return nil
 }
 
+// controllerRetry is how long a Run of a controller that ended in one of controllerHolds is
+// not made again. A controller sees the same drift at each resync, and a Run that was
+// denied, or rejected by a person, would ask again each time. One that went Stale was
+// neither refused nor tried: only what it was judged by changed.
+const controllerRetry = 10 * time.Minute
+
+var controllerHolds = []kinds.Phase{kinds.PhaseDenied, kinds.PhaseFailed, kinds.PhaseExpired, kinds.PhaseCancelled}
+
 // controllerRun returns the Run of a controller with the label hash on
-// target that has not ended, if any.
-func controllerRun(ctx context.Context, tx *store.Tx, hash string, target store.Record) (Created, bool, error) {
+// target that has not ended, if any, or else the last one when it ended in one of
+// controllerHolds for the generation of target, until controllerRetry after that.
+func controllerRun(ctx context.Context, tx *store.Tx, hash string, target store.Record, now time.Time) (Created, bool, error) {
 	runs, err := withLabels(ctx, tx, map[string]string{LabelTarget: target.Object.Metadata.UID, LabelController: hash})
 	if err != nil {
 		return Created{}, false, err
 	}
+	var last Created
 	for _, c := range runs {
 		if !c.Status.Phase.Final() {
 			c.Existing = true
 			return c, true, nil
 		}
+		// The names of Runs sort by when they were made.
+		if last.Status.Phase == "" || c.Record.Object.Metadata.Name > last.Record.Object.Metadata.Name {
+			last = c
+		}
+	}
+	ended, err := time.Parse(time.RFC3339Nano, last.Status.FinishedAt)
+	if err == nil && slices.Contains(controllerHolds, last.Status.Phase) && last.Status.Generation == target.Object.Metadata.Generation && now.Sub(ended) < controllerRetry {
+		last.Existing = true
+		return last, true, nil
 	}
 	return Created{}, false, nil
 }

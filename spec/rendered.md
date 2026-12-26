@@ -219,7 +219,12 @@ The kernel writes the status of the parent:
 
 - the condition `Ready`: `True` when `composeStatus.ready` gives `true`,
   or, without it, when each child exists and its condition `Ready` is
-  `True`; otherwise `False` with the reason `ChildrenNotReady`.
+  `True`. A child without that condition counts as ready when its kind has no
+  `lifecycle.converge`, as such a kind may never write it: `Command`, `HttpApi`,
+  `Workflow`; and one that is not there yet does when no child has a converge, as then
+  only an action of the parent writes it. Otherwise it is `False` with the reason `ChildrenNotReady`, or
+  `Suspended` when the parent has `suspend: true` and every child that is not ready
+  has that reason.
   `composeStatus.ready` reads each child with `status.conditions`
   besides; a value it reads that is not known yet counts as not ready.
 - `status.outputs`: what `composeStatus.outputs` gives, an object, or no

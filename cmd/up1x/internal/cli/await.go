@@ -24,18 +24,14 @@ import (
 // else. With -o the log goes to standard error too, and the Run is then printed as
 // it is, alone on standard output.
 func (s *session) awaitRun(ctx context.Context, name string, f *flags) error {
-	env, styled := s.env, s.styled
-	s.program = env.Stdout
+	s.program = s.env.Stdout
 	if f.output != "" {
-		s.program = env.Stderr
+		s.program = s.env.Stderr
 	}
-	s.env = env.writingTo(env.Stderr, env.Stderr)
-	if !env.isTerminal(env.Stderr) {
-		// Nobody would see a question there.
-		s.env.Terminal, s.styled = func() bool { return false }, false
-	}
+	back := s.toStderr()
 	err := s.awaitAll(ctx, []string{name}, f.wait)
-	s.env, s.styled, s.program = env, styled, nil
+	back()
+	s.program = nil
 	if f.output == "" {
 		return err
 	}
@@ -51,6 +47,36 @@ func (s *session) awaitRun(ctx context.Context, name string, f *flags) error {
 		return err
 	}
 	return err
+}
+
+// toStderr makes the command say all on standard error, until the function that it
+// returns ends that.
+func (s *session) toStderr() (back func()) {
+	env, styled := s.env, s.styled
+	s.env = env.writingTo(env.Stderr, env.Stderr)
+	if !env.isTerminal(env.Stderr) {
+		// Nobody would see a question there.
+		s.env.Terminal, s.styled = func() bool { return false }, false
+	}
+	return func() { s.env, s.styled = env, styled }
+}
+
+// answering does what a command does, with do, which returns what the API answered, or
+// nil when it did nothing, and the exit code of the Runs as an *exitError, or why it could
+// not wait for them. With -o the command then prints that answer, alone on standard
+// output, and says all else on standard error.
+func (s *session) answering(f *flags, do func() (answer any, err error)) error {
+	if f.output == "" {
+		_, err := do()
+		return err
+	}
+	back := s.toStderr()
+	answer, err := do()
+	back()
+	if answer == nil {
+		return err
+	}
+	return cmp.Or(s.print(answer, f.output), err)
 }
 
 // printHeld prints what the log of the Run named name holds after what l says

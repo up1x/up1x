@@ -2,6 +2,7 @@ package render_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -182,8 +183,9 @@ func TestCompositionRendersItsChildren(t *testing.T) {
 	if !slices.Contains(res.DependsOn, refOf(db.Object)) || !slices.Contains(res.DependsOn, refOf(web.Object)) {
 		t.Errorf("DependsOn = %v, want the children", res.DependsOn)
 	}
-	if res.Status == nil || res.Status.Ready.Status != object.ConditionFalse || res.Status.Ready.Reason != render.ReasonChildrenNotReady {
-		t.Errorf("status = %+v, want not ready while the children are not", res.Status)
+	// Neither kind has a converge, so neither child is there before an action writes it.
+	if res.Status == nil || res.Status.Ready.Status != object.ConditionTrue {
+		t.Errorf("status = %+v, want it ready", res.Status)
 	}
 	if res.Status != nil && res.Status.Outputs != nil {
 		t.Errorf("outputs = %v, want none while web has written none", res.Status.Outputs)
@@ -234,9 +236,63 @@ func TestCompositionStatusFollowsItsChildren(t *testing.T) {
 	}
 
 	// A child that is not ready keeps the parent from being ready.
-	m.putChild(t, "Service", "shop-web", map[string]any{"url": "http://shop"})
+	m.putChild(t, "Service", "shop-web", map[string]any{"url": "http://shop"}, map[string]any{"type": "Ready", "status": "False"})
 	if res := mustRender(t, r, shop); res.Status.Ready.Status != object.ConditionFalse {
 		t.Errorf("Ready = %+v, want False while web is not ready", res.Status.Ready)
+	}
+}
+
+func TestAChildThatNeverReportsDoesNotHoldItsParent(t *testing.T) {
+	t.Parallel()
+	for name, tt := range map[string]struct {
+		// converge is set when the kind of web has one, and suspend is that of the Site.
+		converge, suspend bool
+		// db and web are the conditions Ready of the children, "" for none, by status
+		// and reason, and missing leaves web out.
+		db, web string
+		missing bool
+		want    string
+	}{
+		"a kind that never reports":                    {db: "True", want: "True"},
+		"a kind that converges and has not reported":   {converge: true, db: "True", want: "False ChildrenNotReady"},
+		"a child that is not there":                    {converge: true, db: "True", missing: true, want: "False ChildrenNotReady"},
+		"a child that only an action writes":           {db: "True", missing: true, want: "True"},
+		"the other child is not ready":                 {db: "False Exited", want: "False ChildrenNotReady"},
+		"one that never converges but reports":         {db: "True", web: "False Broken", want: "False ChildrenNotReady"},
+		"stopped with its parent":                      {converge: true, suspend: true, db: "False Suspended", web: "False Suspended", want: "False Suspended"},
+		"stopped with its parent, one is broken":       {converge: true, suspend: true, db: "False Suspended", web: "False Exited", want: "False ChildrenNotReady"},
+		"stopped with its parent, one never reports":   {suspend: true, db: "False Suspended", want: "False Suspended"},
+		"stopped by itself":                            {db: "False Suspended", want: "False ChildrenNotReady"},
+		"stopped with its parent, which has not begun": {suspend: true, db: "True", want: "True"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			files := stackFiles()
+			files["pkgs/stack/defs/site.yaml"] = strings.Replace(files["pkgs/stack/defs/site.yaml"], "            image: { type: string }\n", "            image: { type: string }\n            suspend: { type: boolean }\n", 1)
+			if tt.converge {
+				const def = "pkgs/web/defs/service.yaml"
+				files[def] = strings.Replace(files[def], "  owner: { plugin: web }\n", "  owner: { plugin: web }\n  lifecycle: { converge: deploy }\n", 1)
+			}
+			cat := newCatalog(t, files)
+			m := newMemory(cat)
+			put := func(kind, name, ready string) {
+				if ready == "" {
+					m.putChild(t, kind, name, nil)
+					return
+				}
+				status, reason, _ := strings.Cut(ready, " ")
+				m.putChild(t, kind, name, nil, map[string]any{"type": "Ready", "status": status, "reason": reason})
+			}
+			put("Database", "shop-db", tt.db)
+			if !tt.missing {
+				put("Service", "shop-web", tt.web)
+			}
+			r := &render.Renderer{Catalog: cat, Project: render.Project{Name: "shop"}, Objects: m}
+			ready := mustRender(t, r, site(t, cat, fmt.Sprintf(`{"image": "web:1", "suspend": %t}`, tt.suspend), nil)).Status.Ready
+			if got := strings.TrimSpace(string(ready.Status) + " " + ready.Reason); got != tt.want {
+				t.Errorf("Ready = %s (%s), want %s", got, ready.Message, tt.want)
+			}
+		})
 	}
 }
 

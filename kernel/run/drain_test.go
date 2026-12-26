@@ -20,8 +20,6 @@ func (e *execEnv) drained() {
 			e.stop()
 			return
 		case <-time.After(5 * time.Millisecond):
-			// A Run on a Composition goes on a tick after it started.
-			e.clock.add(5 * time.Millisecond)
 		}
 		if time.Now().After(deadline) {
 			e.t.Fatal("the Executor that drains does not end")

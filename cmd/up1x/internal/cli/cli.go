@@ -261,6 +261,9 @@ type session struct {
 	// is the kernel of a server.
 	principal string
 	server    bool
+	// notLoaded is why the kernel has nothing installed, as it said when it last told
+	// its kinds.
+	notLoaded string
 
 	// asked holds the Inputs that the command asked about or answered, and
 	// shown the Runs whose approval it has shown.

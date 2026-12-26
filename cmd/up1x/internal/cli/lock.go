@@ -16,6 +16,12 @@ import (
 // cmdLockUpdate resolves the Packages from git again. It shows what that changes,
 // as a dry run finds it, before anything is written.
 func cmdLockUpdate(ctx context.Context, s *session, f *flags) error {
+	return s.answering(f, func() (any, error) { return s.updateLock(ctx, f) })
+}
+
+// updateLock is cmdLockUpdate, and returns what the API answered, or nil when nothing
+// was updated.
+func (s *session) updateLock(ctx context.Context, f *flags) (any, error) {
 	p := api.UpdateLockParams{Entry: s.entry.Name, SaveOnly: f.saveOnly, NoSudoCache: f.noSudoCache}
 	if len(f.args) == 1 {
 		p.Package = f.args[0]
@@ -24,42 +30,36 @@ func cmdLockUpdate(ctx context.Context, s *session, f *flags) error {
 		p.DryRun, p.Confirm = true, ""
 		var plan apply.WorkspaceResult
 		if err := s.call(ctx, api.MethodUpdateLock, p, &plan); err != nil {
-			return err
+			return nil, err
 		}
-		if f.dryRun && f.output != "" {
-			return s.print(plan, f.output)
-		}
-		if f.output == "" || plan.NeedsConfirmation != nil {
+		if f.output == "" || !f.dryRun && plan.NeedsConfirmation != nil {
 			printPlan(s, &plan)
 		}
 		if f.dryRun {
-			return nil
+			return &plan, nil
 		}
 		if t := plan.NeedsConfirmation; t != nil {
 			if !s.interactive() {
-				return usage("%s", msg(msgNeedsConfirmLock))
+				return nil, usage("%s", msg(msgNeedsConfirmLock))
 			}
 			if !s.ask(msg(msgConfirmUpdate)) {
-				return &exitError{code: ExitFailed}
+				return nil, &exitError{code: ExitFailed}
 			}
 			p.Confirm = t.Digest
 		}
 		p.DryRun = false
 		var res apply.WorkspaceResult
 		if err := s.call(ctx, api.MethodUpdateLock, p, &res); err != nil {
-			return err
+			return nil, err
 		}
 		if res.NeedsConfirmation != nil {
 			// A version was tagged between the question and the answer.
 			continue
 		}
-		if f.output != "" {
-			return s.print(res, f.output)
-		}
 		if len(res.LockChanges) > 0 {
 			say(s.env.Stdout, "%s\n", msg(msgLockUpdated))
 		}
-		return s.awaitAll(ctx, res.Runs, f.wait)
+		return &res, s.awaitAll(ctx, res.Runs, f.wait)
 	}
 }
 
@@ -74,7 +74,7 @@ func printPlan(s *session, plan *apply.WorkspaceResult) {
 	if plan.NeedsConfirmation != nil {
 		printTable(s, plan.NeedsConfirmation)
 	}
-	printChanges(s, plan.Changes, true)
+	printChanges(s, plan.Changes, true, plan.Held...)
 	if plan.PrunePostponed > 0 {
 		say(w, "%s\n", msg(msgPrunePostponed, plan.PrunePostponed))
 	}

@@ -41,20 +41,26 @@ type confirmedRun struct{ uid, action, traits string }
 // command shows what goes, in one table, and asks once for all of it: the yes
 // approves the Runs of the delete too.
 func cmdDelete(ctx context.Context, s *session, f *flags) error {
+	return s.answering(f, func() (any, error) { return s.delete(ctx, f) })
+}
+
+// delete is cmdDelete, and returns what the API answered, or nil when nothing was
+// deleted.
+func (s *session) delete(ctx context.Context, f *flags) (any, error) {
 	if f.all == (len(f.args) > 0) {
-		return usage("name the objects, or give --all")
+		return nil, usage("name the objects, or give --all")
 	}
 	if f.all && s.agent {
 		say(s.env.Stderr, "up1x: %s\n", msg(msgAgentDeleteAll))
-		return &exitError{code: ExitDenied}
+		return nil, &exitError{code: ExitDenied}
 	}
 	refs, err := s.toDelete(ctx, f)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if len(refs) == 0 {
 		say(s.env.Stdout, "%s\n", msg(msgNoChanges))
-		return nil
+		return &apply.Result{}, nil
 	}
 	if f.dryRun {
 		return s.dryDelete(ctx, refs, f)
@@ -64,12 +70,12 @@ func cmdDelete(ctx context.Context, s *session, f *flags) error {
 	for {
 		plan, err := s.planDelete(ctx, refs)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		asks = asks || plan.lasting > 0
 		if asks {
 			if err := s.confirmDelete(&plan, f); err != nil {
-				return err
+				return nil, err
 			}
 		}
 		// Only what the plan says: when it is no longer that, nothing is deleted,
@@ -83,30 +89,28 @@ func cmdDelete(ctx context.Context, s *session, f *flags) error {
 			continue
 		}
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if asks {
-			return s.awaitDelete(ctx, res, &plan, f)
+			return &res, s.awaitDelete(ctx, res, &plan, f)
 		}
-		if f.output != "" {
-			return s.print(res, f.output)
+		if f.output == "" {
+			printChanges(s, res.Changes, false)
 		}
-		printChanges(s, res.Changes, false)
-		return s.awaitDelete(ctx, res, nil, f)
+		return &res, s.awaitDelete(ctx, res, nil, f)
 	}
 }
 
 // dryDelete prints what the delete of refs would do.
-func (s *session) dryDelete(ctx context.Context, refs []render.ObjectRef, f *flags) error {
+func (s *session) dryDelete(ctx context.Context, refs []render.ObjectRef, f *flags) (any, error) {
 	var res apply.Result
 	if err := s.call(ctx, api.MethodDelete, api.DeleteParams{Targets: refs, DryRun: true}, &res); err != nil {
-		return err
+		return nil, err
 	}
-	if f.output != "" {
-		return s.print(res, f.output)
+	if f.output == "" {
+		printChanges(s, res.Changes, false)
 	}
-	printChanges(s, res.Changes, false)
-	return nil
+	return &res, nil
 }
 
 // toDelete returns the objects that f names, each once, or with --all every object

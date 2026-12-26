@@ -514,7 +514,9 @@ func (x *Executor) prune(ctx context.Context, now time.Time) error {
 	return x.opts.Store.Prune(ctx)
 }
 
-// see records where the Run c stands.
+// see records where the Run c stands. One that stands elsewhere than before is looked
+// at again at once, as is what waited for one that ended: its outcome to be written,
+// its parent, and the Runs that want its lease.
 func (x *Executor) see(c Created, now time.Time) {
 	name := c.Record.Object.Metadata.Name
 	x.mu.Lock()
@@ -529,16 +531,14 @@ func (x *Executor) see(c Created, now time.Time) {
 		} else if c.changedOutputs() {
 			x.unsettled[name] = c.Spec.ParentRun
 		}
-		if parent := c.Spec.ParentRun; parent != "" {
-			// The parent goes on once its child has ended.
-			if _, ok := x.active[parent]; ok {
-				x.wakeUp()
-			}
-		}
+		x.wakeUp()
 		return
 	}
 	prev := x.active[name]
 	x.active[name] = StateOf(c.Status)
+	if x.active[name] != prev {
+		x.wakeUp()
+	}
 	// A Run on a Composition that runs again touches no tool, as its child
 	// Runs are found again: it needs no backoff. Nor does a Run whose
 	// plugin asked for an Input that was just answered.
@@ -988,7 +988,9 @@ func (x *Executor) start(ctx context.Context, name string) error {
 		if err := Begin(ctx, tx, &c, lease, now); err != nil {
 			return err
 		}
-		started = true
+		// A Run on a Composition is not invoked: it makes its first child Run at the next
+		// look.
+		started = !c.Status.Composition
 		x.see(c, now)
 		return nil
 	})

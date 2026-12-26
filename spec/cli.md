@@ -121,7 +121,10 @@ the canonical form the API sends. `up1x run` and `up1x run retry` wait for the
 Run first and then print the Run as it is, also when it did not succeed or awaits
 an Input; the log of the Run then goes to standard error whole, and the exit
 code is the same. With `--dry-run`, `up1x run` prints what `api/run` answers at
-once. A command that has nothing to print so refuses `-o`. Without `-o`, `up1x
+once. `up1x apply`, `up1x delete`, `up1x lock update` and `up1x revert` wait for their
+Runs too, and then print what the API answered to the change, with the names of the
+Runs, and exit as without `-o`. All else that a command says goes to standard error, so
+that standard output holds the answer or, after an error, nothing. A command that has nothing to print so refuses `-o`. Without `-o`, `up1x
 get` prints a table: `NAME`; the `columns` of the kind, which the kernel kinds have
 too; `READY`, the status of the condition `Ready`, unless no object in the table has
 it; and `AGE`, how long ago the object was made, as its `uid` tells, in the largest
@@ -136,7 +139,11 @@ runs, or `start <Kind>/<name> (stopped)` for one that no longer has the
 `suspend: true` it was stopped with, and below it a line for each field of its
 effective spec that changes, `add`,
 `replace` or `remove` with the JSON Pointer of the field and its new value. Of a new
-object only `up1x lock update` tells the fields. The value of a Secret is never in a
+object only `up1x lock update` tells the fields. Below it are also the labels that the
+object loses, and the Policies that no longer apply to it for that, as when a layer is
+changed. An object that no file declares any more, but that stays because a Policy
+denies its delete or a person rejected it ([`apply.md`](apply.md#prune)), is a line
+`keep <Kind>/<name>: <why>`, in every apply and dry run. The value of a Secret is never in a
 spec, so a field that holds one shows where it comes from.
 
 `up1x run` and `up1x run retry` print the log of the Run while it runs, whatever its

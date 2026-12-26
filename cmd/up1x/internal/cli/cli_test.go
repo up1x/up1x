@@ -1349,8 +1349,8 @@ func TestALockUpdateOnTheCommandLine(t *testing.T) {
 			t.Errorf("%v = %d %q, want 2 and which command it is", args, r.code, r.stderr)
 		}
 	}
-	if r := w.up1x(opts{terminal: true, stdin: "n\n", env: []string{"TERM=xterm", "NO_COLOR="}}, "lock", "update", "-o", "json"); r.code != cli.ExitFailed || !strings.Contains(r.stdout, "update Machine/m1") || strings.Contains(r.stdout, "\x1b") {
-		t.Errorf("lock update -o json = %d %q %q, want the plan without escapes", r.code, r.stdout, r.stderr)
+	if r := w.up1x(opts{terminal: true, stdin: "n\n", env: []string{"TERM=xterm", "NO_COLOR="}}, "lock", "update", "-o", "json"); r.code != cli.ExitFailed || r.stdout != "" || !strings.Contains(r.stderr, "update Machine/m1") || strings.Contains(r.stderr, "\x1b") {
+		t.Errorf("lock update -o json = %d %q %q, want the plan on standard error, without escapes", r.code, r.stdout, r.stderr)
 	}
 	if r := w.up1x(opts{terminal: true, stdin: "y\n"}, "lock", "update", "--save-only"); r.code != 0 || !strings.Contains(r.stdout, "up1x.lock is updated") || !strings.Contains(lock(), "version: 1.1.0") {
 		t.Errorf("lock update = %d %q %q, want the new version in the lock", r.code, r.stdout, r.stderr)

@@ -101,7 +101,11 @@ func TestEscapesAreWrittenOnlyToATerminalOfAPersonWhoWantsThem(t *testing.T) {
 	}
 	// What the API answers is never styled.
 	for _, args := range [][]string{{"run", "machine/m1", "-o", "json"}, {"apply", "-o", "yaml"}, {"get", "machines", "-o", "json"}} {
-		if r := w.up1x(opts{terminal: true, env: []string{"TERM=xterm", "NO_COLOR="}}, args...); r.code != 0 || strings.Contains(r.stdout+r.stderr, "\x1b") {
+		want := 0
+		if args[0] == "apply" {
+			want = cli.ExitDenied // that of m2
+		}
+		if r := w.up1x(opts{terminal: true, env: []string{"TERM=xterm", "NO_COLOR="}}, args...); r.code != want || strings.Contains(r.stdout+r.stderr, "\x1b") {
 			t.Errorf("%v = %d %q %q, want no escapes", args, r.code, r.stdout, r.stderr)
 		}
 	}

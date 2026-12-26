@@ -59,9 +59,10 @@ func phaseColor(p kinds.Phase) color {
 // changes below it: only its name for a new one, whose spec is in the files. One
 // that no longer has the suspend it was stopped with starts.
 // As a plan, it tells the spec of a new one too, as it may come from a Package,
-// and the traits of the Runs.
-func printChanges(s *session, changes []apply.Change, plan bool) {
-	shown := 0
+// and the traits of the Runs. held are the objects that the files no longer declare and
+// that stay all the same.
+func printChanges(s *session, changes []apply.Change, plan bool, held ...apply.HeldPrune) {
+	shown := len(held)
 	for _, c := range changes {
 		if c.Op == apply.OpNone && c.Converge == nil && c.Prune == nil && len(c.Warnings) == 0 {
 			continue
@@ -86,9 +87,22 @@ func printChanges(s *session, changes []apply.Change, plan bool) {
 				say(s.env.Stdout, "  %s\n", sudoers.Printable("run "+r.Action+": "+traitsText(r.Traits, false)))
 			}
 		}
+		if len(c.DroppedLabels) > 0 {
+			say(s.env.Stdout, "  %s\n", sudoers.Printable(msg(msgDroppedLabels, strings.Join(c.DroppedLabels, ", "))))
+		}
+		if len(c.UnmatchedPolicies) > 0 {
+			say(s.env.Stdout, "  %s\n", sudoers.Printable(msg(msgUnmatchedPolicies, strings.Join(c.UnmatchedPolicies, ", "))))
+		}
 		for _, w := range c.Warnings {
 			say(s.env.Stdout, "  %s %s\n", s.paint(yellow, "warning:"), sudoers.Printable(w))
 		}
+	}
+	for _, h := range held {
+		why := msg(msgPruneRejected)
+		if h.Condition == apply.ConditionPruneDenied {
+			why = msg(msgPruneDenied, h.Policy)
+		}
+		say(s.env.Stdout, "%s %s\n", s.paint(yellow, "keep"), sudoers.Printable(h.Target.Kind+"/"+h.Target.Name+": "+why))
 	}
 	if shown == 0 {
 		say(s.env.Stdout, "%s\n", msg(msgNoChanges))

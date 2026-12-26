@@ -43,6 +43,10 @@ func ParentKey(rec store.Record) (object.Key, string) {
 // Composition whose children are not ready.
 const ReasonChildrenNotReady = "ChildrenNotReady"
 
+// ReasonSuspended is the reason of the condition Ready=False of an object that is
+// stopped as its suspend says.
+const ReasonSuspended = "Suspended"
+
 // Child is an object that a Composition renders for one of its children.
 type Child struct {
 	// ID is the id of the child within the Composition.
@@ -567,12 +571,27 @@ func (p *Prepared) composeStatus(comp *catalog.Composition, objs []childObject, 
 	vars, unknown := childVars(comp, objs, -1, self, true)
 	if comp.Ready == nil {
 		var waiting []string
+		spec, _ := self["spec"].(map[string]any)
+		stopped := spec["suspend"] == true
 		for i, t := range comp.Children {
-			if !objs[i].exists || !ConditionTrue(objs[i].target.Object, ConditionReady) {
-				waiting = append(waiting, t.ID)
+			ready := condition(objs[i].target.Object, ConditionReady)
+			switch {
+			case ready["status"] == string(object.ConditionTrue):
+				continue
+			case ready == nil && t.Kind.Lifecycle().Converge == "" && (objs[i].exists || p.Kind().Lifecycle().Converge == ""):
+				// A kind that nothing converges may never report, and only the first
+				// action writes the children of a Composition that nothing converges.
+				continue
 			}
+			waiting = append(waiting, t.ID)
+			stopped = stopped && ready["reason"] == ReasonSuspended
 		}
-		if len(waiting) > 0 {
+		switch {
+		case len(waiting) == 0:
+		case stopped:
+			notReady("stopped by suspend: " + strings.Join(waiting, ", "))
+			out.Ready.Reason = ReasonSuspended
+		default:
 			notReady("children not ready: " + strings.Join(waiting, ", "))
 		}
 	} else {
@@ -611,13 +630,18 @@ func (p *Prepared) composeStatus(comp *catalog.Composition, objs []childObject, 
 // ConditionTrue reports whether obj has the condition of type typ with the
 // status True.
 func ConditionTrue(obj object.Object, typ string) bool {
+	return condition(obj, typ)["status"] == string(object.ConditionTrue)
+}
+
+// condition returns the condition typ of obj, or nil.
+func condition(obj object.Object, typ string) map[string]any {
 	list, _ := obj.Status["conditions"].([]any)
 	for _, item := range list {
 		if c, ok := item.(map[string]any); ok && c["type"] == typ {
-			return c["status"] == string(object.ConditionTrue)
+			return c
 		}
 	}
-	return false
+	return nil
 }
 
 // childParent is a parent of children, as the stable digest reads it.

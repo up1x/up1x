@@ -78,7 +78,8 @@ A plugin makes Runs with `run/create`
 
 The origin principal is an agent's when an agent is among its causes. A
 controller gets back its Run of the same target, action and `onBehalfOf`
-while that Run has not ended, and gets none while the converge of the
+while that Run has not ended, or for 10 minutes after the last one ended `Denied`,
+`Failed`, `Expired` or `Cancelled` for the same generation of the target, and gets none while the converge of the
 current generation of the target has not ended (`-32012`,
 `ConvergePending`, retryable), nor any converge of a target that is
 `observed` (`-32010`, `Observed`).

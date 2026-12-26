@@ -76,11 +76,7 @@ func TestTheFirstRunOfAChainOfOrchestratorsKnowsAllItCalls(t *testing.T) {
 				}
 				return
 			}
-			c := e.await(name, "Succeeded", func(s run.State) bool {
-				// A Run on a Composition goes on a tick after it started.
-				e.clock.add(10 * time.Millisecond)
-				return s.Phase == kinds.PhaseSucceeded
-			})
+			c := e.awaitPhase(name, kinds.PhaseSucceeded)
 			if got := c.Status.Traits; got.Privilege != kinds.PrivilegeUser || got.Reversibility != kinds.Reversible {
 				t.Errorf("traits = %+v, want those of what the chain calls", got)
 			}

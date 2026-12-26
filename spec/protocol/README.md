@@ -453,7 +453,9 @@ Package; an agent stays an agent), at depth 0. It is the Run of a
 controller: surface `controller`, `causedBy: {apply: {principal,
 revision}}` of that last spec, and while a Run of the same target, action
 and `onBehalfOf` from a controller has not ended, `run/create` returns it
-with `existing: true`.
+with `existing: true`. So it does for 10 minutes after the last such Run ended `Denied`,
+`Failed`, `Expired` or `Cancelled`, but not `Stale`, unless the generation of the target changed since: a drift that stays would
+otherwise make another Run, and ask for another approval, at each reconcile.
 
 With an `event`, `<source>/<id>` of an event in the event log, the Run
 is caused by that event, as a Trigger asks for it: outside a Run only,
@@ -603,7 +605,7 @@ A plugin serves as a controller the kinds its manifest names in
 `object/reconcile`, outside any Run, for every object of such a kind: once
 when the kernel starts with what an apply installed, once on each new
 instance, whenever the object changes (its spec or its status), and again
-10 minutes after its last reconcile when nothing changed. What the
+a minute after its last reconcile when nothing changed. What the
 reconcile itself writes asks for no other. A reconcile answered with an
 error is sent again 30 seconds later, or at once when the object changes.
 Reconciles of different objects may run at the same time; an object never
@@ -616,8 +618,8 @@ A reconcile only reads the tool and writes what it found with
 `object/status`, such as the condition `Ready` `False` on a drift. No
 method writes a spec. Every change goes through a Run the plugin asks for
 with `run/create`, on behalf of the object: while that Run has not ended,
-asking again returns it, and while the converge of the generation of the
-object has not ended, it is refused with `ConvergePending`, so the
+asking again returns it, as it does for a while after one that failed
+or was refused, and while the converge of the generation of the object has not ended, it is refused with `ConvergePending`, so the
 controller corrects drifts and the converge brings in changes of spec.
 
 What a reconcile finds holds for the object as it was sent. Once the object
