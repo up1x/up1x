@@ -45,9 +45,12 @@ const (
 	msgStatusStopped    = "StatusStopped"
 	msgAgentDeleteAll   = "AgentCannotDeleteAll"
 	msgForgetsSecret    = "ForgetsSecret"
+	msgUnpatches        = "Unpatches"
 	msgRunsAction       = "RunsAction"
 	msgDeletesParts     = "DeletesParts"
 	msgNext             = "Next"
+	msgInterrupted      = "Interrupted"
+	msgInterruptedAll   = "InterruptedAll"
 	msgAwaitingUnknown  = "AwaitingUnknown"
 	msgUnknownReject    = "UnknownNotRejected"
 	msgInitWritten      = "InitWritten"
@@ -88,6 +91,7 @@ const (
 	msgAgentCannotLink     = "AgentCannotLinkStore"
 	msgNoWorkspaces        = "NoWorkspaces"
 	msgAppliesOnServer     = "AppliesOnServer"
+	msgServerGone          = "ServerGone"
 	msgTokenPrompt         = "TokenPrompt"
 	msgLoggedIn            = "LoggedIn"
 	msgTokenMade           = "TokenMade"
@@ -109,8 +113,11 @@ var messages = map[string]string{ //nolint:gosec // texts of messages, not crede
 	msgSkipped:          "skipped: %s",
 	msgStatusStopped:    "Stopped with suspend:",
 	msgNext:             "next: %s",
+	msgInterrupted:      "interrupted; %s goes on, and up1x cancel %s stops it",
+	msgInterruptedAll:   "interrupted; %d Runs go on, and up1x status shows them",
 	msgAgentDeleteAll:   "an agent cannot delete everything; ask the owner to run up1x delete --all in their own terminal",
 	msgForgetsSecret:    "Forget the Secret and its values.",
+	msgUnpatches:        "What it patches loses the patch.",
 	msgRunsAction:       "Run its action %s.",
 	msgDeletesParts:     "Delete the objects it is made of: %s.",
 
@@ -176,6 +183,7 @@ var messages = map[string]string{ //nolint:gosec // texts of messages, not crede
 	msgOtherOrphanStore:   "the store %s was last used by the workspace %s, which no longer has its id; run up1x store relink %s there to use it again, or remove the folder %s to forget it",
 	msgAgentCannotLink:    "an agent cannot relink or fork the store of a workspace; ask its owner",
 	msgAppliesOnServer:    "applying %s on the server %s (%s), as it is there",
+	msgServerGone:         "lost the server %s (%s), trying for %s to reach it again; the Run goes on there",
 	msgTokenPrompt:        "Token for %s at %s: ",
 	msgLoggedIn:           "logged in to %s (%s) as %s",
 	msgTokenMade:          "token %s for %s, until %s; it is shown this once",

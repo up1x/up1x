@@ -272,6 +272,17 @@ type session struct {
 	// refusal of one that a server did not count.
 	answered int
 	refused  error
+
+	// patience is how long a call goes on while the kernel is away. It is zero until the
+	// command waits for a Run, as a call before that is not made twice.
+	patience time.Duration
+	// missed is when the kernel was first missed, zero while it answers, and told is set
+	// once the user knows of it.
+	missed time.Time
+	told   bool
+	// unsure holds the answers of which it is not known whether they count, as the kernel
+	// went away, by the Input and the version of it that they are to.
+	unsure map[api.AnswerParams]string
 }
 
 // open opens the session of the workspace, and finds its store when
@@ -439,9 +450,71 @@ func callLimit(method string) time.Duration {
 	return 10 * time.Minute
 }
 
-// call calls method of the API. What a kernel that is stopping does not take any
-// more goes to the next one.
+// call calls method of the API. Once the command waits for a Run, what a kernel that went
+// away did not answer goes to the next one: a local kernel starts as the call is made
+// again, once, and a server has the patience of s to come back.
 func (s *session) call(ctx context.Context, method string, params, result any) error {
+	for {
+		again := !s.missed.IsZero()
+		err := s.callOnce(ctx, method, params, result)
+		// The error of a try says more than one of a try that has no time left.
+		if s.missed.IsZero() || again && s.remote == nil || sleep(ctx, pollInterval) != nil || time.Since(s.missed) >= s.patience {
+			return err
+		}
+	}
+}
+
+// callOnce is call that is not made again once a kernel went away. While a server is
+// missed, the patience of s bounds all of it, the connection included.
+func (s *session) callOnce(ctx context.Context, method string, params, result any) error {
+	if s.patience == 0 {
+		return s.send(ctx, method, params, result)
+	}
+	if s.missed.IsZero() && s.client != nil {
+		select {
+		case <-s.client.Done():
+			s.missed = time.Now()
+		default:
+		}
+	}
+	bounded := ctx
+	if s.remote != nil && !s.missed.IsZero() {
+		var cancel context.CancelFunc
+		bounded, cancel = context.WithDeadline(ctx, s.missed.Add(s.patience))
+		defer cancel()
+	}
+	err := s.send(bounded, method, params, result)
+	if ctx.Err() != nil {
+		return err // The user ended the command.
+	}
+	if !s.away(err) {
+		s.missed, s.told = time.Time{}, false
+		return err
+	}
+	if s.missed.IsZero() {
+		s.missed = time.Now()
+	}
+	if s.remote != nil && !s.told {
+		say(s.env.Stderr, "%s\n", msg(msgServerGone, s.remote.Name, s.remote.URL, s.patience))
+		s.told = true
+	}
+	return err
+}
+
+// away reports whether err says that the kernel went away before it answered a call, or
+// that a server is not there: no answer came, and not that the kernel refused.
+func (s *session) away(err error) bool {
+	if je, ok := errors.AsType[*jsonrpc.Error](err); ok {
+		// What a kernel that stops was still answering ends as a timeout.
+		return je.Code == jsonrpc.CodeTimeout || s.remote != nil && je.Reason() == api.ReasonStopping
+	}
+	_, ok := errors.AsType[*daemon.AwayError](err)
+	return ok || errors.Is(err, jsonrpc.ErrClosed)
+}
+
+// send makes one call of method. What a kernel that is stopping does not take any more
+// goes to the next one.
+func (s *session) send(ctx context.Context, method string, params, result any) error {
 	for {
 		c, err := s.connect(ctx)
 		if err != nil {

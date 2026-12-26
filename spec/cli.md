@@ -5,7 +5,10 @@ command other than `up1x init`, `up1x help`, `up1x completion`, `up1x version`, 
 of its workspace, starting it when it does not run, or a server ([below](#choosing-a-server)), and calls the API
 ([`api.md`](api.md)) with the surface `cli`, or `mcp` for `up1x mcp`.
 What a local kernel that is stopping refuses (`KernelStopping`) goes to the next
-one. The command waits up to 30s for each such kernel to stop.
+one. The command waits up to 30s for each such kernel to stop. A command that waits for
+a Run on a server and loses the connection, as when the server starts again, says so on
+standard error and tries for 30s in all to get an answer from it before it fails. The Run
+goes on all the same.
 
 ## Flags and help
 
@@ -63,7 +66,11 @@ does so before it approves. A text of many lines, such as a `script`, is printed
 line, each behind a `|`, with the characters that would control the terminal replaced.
 Of a spec that is too large to show whole it names the `up1x get <kind>/<name> --rendered`
 that does. UIDs and digests are only in the Input itself (`up1x get input/<name> -o yaml`). After a no
-nothing more is asked about the Run. An answer that a server does not count
+nothing more is asked about the Run. An answer is only to the Input as the command showed
+it: when that changed or takes none any more (`Answered`), a command that waits for the Run
+says so, looks at the Run again, and asks again if it still waits. When the connection
+breaks before the server says whether an answer counts, it looks at the Input first, and
+gives the answer again only if the same one still waits. An answer that a server does not count
 ([`runs.md`](runs.md#inputs): `NotAsked`, `SelfApproval`, `AlreadyApproved`) is
 told on standard error, and the command goes on with the next Input and Run; it
 fails with the first of these refusals when no answer counted. A Run that waits
@@ -155,6 +162,9 @@ number of objects that it created, updated and deleted, and of its Runs that did
 succeed (`failed`) or await an answer, without those that are zero. A dry run
 prints no such line.
 
+To interrupt a command that waits for Runs stops none of them. The command says that
+they go on, and exits with 1.
+
 On a terminal, a command that waits for Runs also has a line at the end of the screen
 for each of the first 10 that have not ended: the target, the action, the phase and
 for how long. They are written again in place, and cleared before anything else is
@@ -239,6 +249,7 @@ Volume    shop-data   NO           Remove the volume and the data it holds.
 3 objects will be deleted, 1 of them for good. Delete them all? [y/N]
 ```
 
+When an Overlay is among them, the changes of what it patches follow the table.
 `REVERSIBLE` is `NO` for a delete whose traits, as they are for that object, say
 `irreversible`, and for a Secret, whose values go with it. `EFFECT` is the `description`
 of the action that deletes, the parts of a Composition, or that the object is only

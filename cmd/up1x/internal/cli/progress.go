@@ -2,7 +2,6 @@ package cli
 
 import (
 	"context"
-	"errors"
 	"io"
 	"os"
 	"slices"
@@ -13,14 +12,19 @@ import (
 
 	"github.com/up1x/up1x/kernel/api"
 	"github.com/up1x/up1x/kernel/ids"
-	"github.com/up1x/up1x/kernel/jsonrpc"
 	"github.com/up1x/up1x/kernel/kinds"
 )
+
+// maxLines is how many lines a screen has at once at most.
+const maxLines = 10
 
 // screen is a terminal whose last lines tell how Runs go, one each. Whatever
 // else the command writes there takes their place.
 type screen struct {
 	out io.Writer
+	// size returns the columns and the rows of the terminal, which may change. Nil is a
+	// terminal that does not tell.
+	size func() (columns, rows int, err error)
 	// width is that of a line, and most the number of lines that it has at once.
 	width, most int
 	lines       []string
@@ -40,12 +44,11 @@ func (s *session) showProgress() (stop func()) {
 	if !s.styled {
 		return func() {}
 	}
-	c := &screen{out: s.env.Stdout, width: 80, most: 10}
+	c := &screen{out: s.env.Stdout, width: 80, most: maxLines}
 	if f, ok := s.env.Stdout.(*os.File); ok {
-		if w, h, err := term.GetSize(int(f.Fd())); err == nil && w > 0 && h > 0 {
-			c.width, c.most = w, max(1, min(c.most, h-1))
-		}
+		c.size = func() (int, int, error) { return term.GetSize(int(f.Fd())) }
 	}
+	c.fit()
 	env, program := s.env, s.program
 	s.env, s.screen = env.writingTo(over{c, env.Stdout}, over{c, env.Stderr}), c
 	if program != nil {
@@ -78,11 +81,22 @@ func (c *screen) typed() {
 	}
 }
 
+// fit takes the size that the terminal has now.
+func (c *screen) fit() {
+	if c.size == nil {
+		return
+	}
+	if columns, rows, err := c.size(); err == nil && columns > 0 && rows > 0 {
+		c.width, c.most = columns, max(1, min(maxLines, rows-1))
+	}
+}
+
 // draw puts lines, cut to the width of the screen, in place of those it has.
 func (c *screen) draw(lines []string) {
 	if c.inLine {
 		return
 	}
+	c.fit()
 	for i, l := range lines {
 		if r := []rune(l); len(r) >= c.width {
 			lines[i] = string(r[:c.width-1])
@@ -104,10 +118,10 @@ func (c *screen) draw(lines []string) {
 // tellProgress tells on the screen, if there is one, how those of runs go that
 // have not ended: first, the first of them as it is now, and the others as
 // they were in the last second.
-func (s *session) tellProgress(ctx context.Context, runs []string, first runObject, shown map[string]*shownLog) error {
+func (s *session) tellProgress(ctx context.Context, runs []string, first runObject, shown map[string]*shownLog) {
 	c := s.screen
 	if c == nil {
-		return nil
+		return
 	}
 	if time.Since(c.asked) >= time.Second {
 		c.others = nil
@@ -119,10 +133,8 @@ func (s *session) tellProgress(ctx context.Context, runs []string, first runObje
 				continue
 			}
 			var r runObject
-			if err := s.call(ctx, api.MethodGet, api.GetParams{APIVersion: kinds.APIVersion, Kind: kinds.Run, Name: name}, &r); errors.Is(err, jsonrpc.ErrClosed) {
-				break // The kernel stopped. The command goes on with the next one.
-			} else if err != nil {
-				return err
+			if err := s.callOnce(ctx, api.MethodGet, api.GetParams{APIVersion: kinds.APIVersion, Kind: kinds.Run, Name: name}, &r); err != nil {
+				break // The next look at the first of runs says what is wrong.
 			}
 			if shown[name].ended = r.Status.Phase.Final(); !shown[name].ended {
 				c.others = append(c.others, r)
@@ -132,13 +144,12 @@ func (s *session) tellProgress(ctx context.Context, runs []string, first runObje
 	}
 	var lines []string
 	for i, r := range append([]runObject{first}, c.others...) {
-		if i > 0 && r.Metadata.Name == first.Metadata.Name {
-			continue // It was one of the others until the one before it ended.
+		if i > 0 && !slices.Contains(runs[1:], r.Metadata.Name) {
+			continue // It ended since the others were asked, or is the first now.
 		}
 		lines = append(lines, titleOf(r)+" "+string(r.Status.Phase)+" "+ageOfRun(r).Truncate(time.Second).String())
 	}
 	c.draw(lines)
-	return nil
 }
 
 // ageOfRun returns how long ago the Run r began to run, or was made when it has

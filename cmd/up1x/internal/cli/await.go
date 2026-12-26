@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json/jsontext"
 	"errors"
@@ -11,8 +12,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/up1x/up1x/kernel/api"
+	"github.com/up1x/up1x/kernel/daemon"
 	"github.com/up1x/up1x/kernel/ids"
-	"github.com/up1x/up1x/kernel/jsonrpc"
 	"github.com/up1x/up1x/kernel/kinds"
 	"github.com/up1x/up1x/kernel/sudoers"
 )
@@ -190,9 +191,11 @@ func (s *session) awaitAll(ctx context.Context, runs []string, wait time.Duratio
 }
 
 // awaitEach waits for each Run and returns the exit code that each gives. On a
-// terminal it tells meanwhile how they go.
+// terminal it tells meanwhile how they go. The Runs go on without the command, so from
+// here on it outlasts a restart of the kernel.
 func (s *session) awaitEach(ctx context.Context, runs []string, wait time.Duration) ([]int, error) {
 	defer s.showProgress()()
+	s.patience, s.unsure = cmp.Or(s.patience, daemon.StartTimeout), map[api.AnswerParams]string{}
 	codes := []int{}
 	shown := map[string]*shownLog{}
 	for _, name := range runs {
@@ -200,12 +203,24 @@ func (s *session) awaitEach(ctx context.Context, runs []string, wait time.Durati
 	}
 	for i := range runs {
 		code, err := s.await(ctx, runs[i:], wait, shown)
+		if err != nil && ctx.Err() != nil {
+			return nil, interrupted(runs[i:])
+		}
 		if err != nil {
 			return nil, err
 		}
 		codes = append(codes, code)
 	}
 	return codes, nil
+}
+
+// interrupted is the error of a command that the user stopped while it waited for
+// runs, which stops none of them.
+func interrupted(runs []string) error {
+	if len(runs) == 1 {
+		return errors.New(msg(msgInterrupted, shortID(runs[0]), ids.Short(runs[0], nil)))
+	}
+	return errors.New(msg(msgInterruptedAll, len(runs)))
 }
 
 // exit ends a command whose Runs gave codes.
@@ -241,18 +256,11 @@ func (s *session) uncounted() error {
 func (s *session) await(ctx context.Context, runs []string, wait time.Duration, shown map[string]*shownLog) (int, error) {
 	name := runs[0]
 	deadline := time.Now().Add(wait)
-	cut := false
 	for {
 		r, err := s.look(ctx, runs, shown)
-		if errors.Is(err, jsonrpc.ErrClosed) && !cut {
-			// The kernel stopped before it answered. The next one goes on with the Run.
-			cut = true
-			continue
-		}
 		if err != nil {
 			return 0, err
 		}
-		cut = false
 		answered := false
 		phase := r.Status.Phase
 		switch {
@@ -276,9 +284,7 @@ func (s *session) await(ctx context.Context, runs []string, wait time.Duration, 
 		}
 		// What r says is old once an answer was given.
 		if !answered {
-			if err := s.tellProgress(ctx, runs, r, shown); err != nil {
-				return 0, err
-			}
+			s.tellProgress(ctx, runs, r, shown)
 		}
 		if err := sleep(ctx, pollInterval); err != nil {
 			return 0, err
@@ -321,8 +327,8 @@ func (s *session) printAwaiting(ctx context.Context, name string, r runObject) e
 // the error of one that did not succeed.
 func (s *session) printEnd(ctx context.Context, name string, r runObject, logged bool) error {
 	if phaseCode(r.Status.Phase) == ExitFailed && !logged {
-		// What a kernel that stops meanwhile did not tell is still in the log.
-		if err := s.printTail(ctx, name); err != nil && !errors.Is(err, jsonrpc.ErrClosed) {
+		// What a kernel that went away did not tell is still in the log.
+		if err := s.printTail(ctx, name); err != nil && !s.away(err) {
 			return err
 		}
 	}

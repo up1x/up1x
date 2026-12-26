@@ -63,6 +63,9 @@ const (
 	// ReasonObjectInUse refuses to delete objects that objects left out of
 	// the delete still refer to; InUseByDetails lists them.
 	ReasonObjectInUse = "ObjectInUse"
+	// ReasonRunNotEnded refuses to delete a Run that has not ended, or that is part of
+	// one that has not.
+	ReasonRunNotEnded = "RunNotEnded"
 	// ReasonNotFound refuses to delete or revert an object that does not
 	// exist, or a revision that the store does not have.
 	ReasonNotFound = "NotFound"

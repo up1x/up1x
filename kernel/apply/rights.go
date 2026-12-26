@@ -10,6 +10,7 @@ import (
 
 	"github.com/up1x/up1x/kernel/catalog"
 	"github.com/up1x/up1x/kernel/expr"
+	"github.com/up1x/up1x/kernel/jsonrpc"
 	"github.com/up1x/up1x/kernel/kinds"
 	"github.com/up1x/up1x/kernel/object"
 	"github.com/up1x/up1x/kernel/principal"
@@ -240,7 +241,8 @@ func (rs *rights) mayPatch(ctx context.Context, tx *store.Tx, now *Renderer, nam
 		if err != nil {
 			continue
 		}
-		// A deletion renders nothing again, so what comes back is judged here.
+		// After a deletion nothing refuses what renders again, so what comes back is
+		// judged here.
 		if err := rs.mayReadRefs(ctx, tx, now, rec, false); err != nil {
 			return err
 		}
@@ -307,42 +309,111 @@ func (rs *rights) mayTell(key object.Key) bool {
 	return rs.judge.MayOn(kinds.VerbGet, key, "", rec, err) == nil
 }
 
-// unpatching calls del, which deletes recs for req, and refuses it on a server
-// unless the principal has the right to apply each Overlay among them, and each
-// object that it patches.
-func (a *Applier) unpatching(ctx context.Context, tx *store.Tx, req DeleteRequest, recs []store.Record, del func() error) error {
-	if !a.Serve || !slices.ContainsFunc(recs, isOverlay) {
+// unpatching calls del, which deletes recs for req, and when Overlays are among them
+// renders again what they patched, whose changes and Runs it adds to the result. It
+// refuses all of it while one of them shapes what is being deleted, and on a server
+// unless the principal has the right to apply each of these Overlays, and each object that
+// it patches.
+func (a *Applier) unpatching(ctx context.Context, tx *store.Tx, req DeleteRequest, recs []store.Record, c cause, del func() (*Result, error)) (*Result, error) {
+	overlays := slices.DeleteFunc(slices.Clone(recs), func(rec store.Record) bool { return !isOverlay(rec) })
+	if len(overlays) == 0 {
 		return del()
 	}
 	rs, err := a.rightsOf(ctx, tx, Request{Principal: req.Principal, Surface: req.Surface, DryRun: req.DryRun})
 	if err != nil {
-		return err
+		return nil, err
 	}
-	for _, rec := range recs {
-		if !isOverlay(rec) {
-			continue
-		}
-		if err := rs.mayApply(ctx, rec.Object.Key(), &rec, rs.was(ctx, rec)); err != nil {
-			return err
+	if rs != nil {
+		for _, o := range overlays {
+			if err := rs.mayApply(ctx, o.Object.Key(), &o, rs.was(ctx, o)); err != nil {
+				return nil, err
+			}
 		}
 	}
-	if err := del(); err != nil {
-		return err
+	res, err := del()
+	if err != nil {
+		return nil, err
+	}
+	if err := a.mayUnpatch(ctx, tx, rs, overlays); err != nil {
+		return nil, err
+	}
+	changes, err := a.convergeAgain(ctx, tx, nil, true, c, a.now())
+	if err != nil {
+		return nil, err
+	}
+	if err := neededToGo(ctx, tx, c.judge, overlays, changes); err != nil {
+		return nil, err
+	}
+	res.Changes, res.Runs = append(res.Changes, changes...), append(res.Runs, madeBy(changes)...)
+	if rs != nil {
+		// The principal named these.
+		for _, rec := range recs {
+			rs.sent[rec.Object.Key()] = true
+		}
+	}
+	return res, rs.seen(ctx, tx, res)
+}
+
+// mayUnpatch refuses, by rs, the deletion of overlays, which tx no longer has, unless
+// the principal has the right to what mayPatch says. A local kernel refuses nothing.
+func (a *Applier) mayUnpatch(ctx context.Context, tx *store.Tx, rs *rights, overlays []store.Record) error {
+	if rs == nil {
+		return nil
 	}
 	now, err := NewRenderer(ctx, tx, a.Catalog, a.Project)
 	if err != nil {
 		return err
 	}
 	now = now.AsApplied()
-	for _, rec := range recs {
-		if !isOverlay(rec) {
-			continue
-		}
-		if err := rs.mayPatch(ctx, tx, now, rec.Object.Metadata.Name); err != nil {
+	for _, o := range overlays {
+		if err := rs.mayPatch(ctx, tx, now, o.Object.Metadata.Name); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// neededToGo refuses the deletion of overlays when an object that is being deleted, by the
+// same delete or an earlier one, changes without them, or refers to one that does: the Run
+// that deletes it was judged by what they made of these, and deletes that. changes are of
+// what renders again without them. j, nil on a local kernel, judges which of the objects
+// it may name.
+func neededToGo(ctx context.Context, tx *store.Tx, j *rbac.Judge, overlays []store.Record, changes []Change) error {
+	changed, read := map[object.Key]bool{}, map[object.Key]bool{}
+	for _, ch := range changes {
+		changed[ch.Target.Key()], read[ch.Target.Key()] = ch.Op != OpNone, ch.Read
+	}
+	recs, err := listAll(ctx, tx)
+	if err != nil {
+		return err
+	}
+	by, names, hidden := []render.ObjectRef{}, []string{}, false
+	for _, key := range slices.SortedFunc(maps.Keys(recs), compareKeys) {
+		rec := recs[key]
+		// What the children of a Composition refer to shows in what it depends on alone.
+		if !deleting(rec) || !changed[key] && !slices.ContainsFunc(rec.DependsOn, func(k object.Key) bool { return read[k] }) {
+			continue
+		}
+		if mayTarget(j, kinds.VerbGet, key, rec, nil) != nil {
+			hidden = true
+			continue
+		}
+		by, names = append(by, refOf(rec.Object)), append(names, key.Kind+" "+key.Name)
+	}
+	if hidden {
+		names = append(names, "objects that you may not read")
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	of := make([]string, len(overlays))
+	inUse := make([]ReferrerConflict, len(overlays))
+	for i, o := range overlays {
+		of[i], inUse[i] = o.Object.Metadata.Name, ReferrerConflict{Target: refOf(o.Object), Referrers: by}
+	}
+	e := errorf(jsonrpc.CodeConflict, ReasonObjectInUse, "Overlay %s shapes what is being deleted: %s; delete the Overlay once that is gone", strings.Join(of, ", "), strings.Join(names, ", "))
+	e.Details = InUseByDetails{Objects: inUse}
+	return e
 }
 
 // renderedAs returns the object of rec as r renders it, whatever the store

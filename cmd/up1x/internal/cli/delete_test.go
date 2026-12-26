@@ -206,6 +206,25 @@ func TestADeleteOfSeveralObjectsAsksOnceForAllOfThem(t *testing.T) {
 	}
 }
 
+func TestADeleteOfAnOverlayTellsWhatItPatchedAndWaitsForThat(t *testing.T) {
+	t.Parallel()
+	w := newBundle(t)
+	w.machines("web: { size: 1 }", "net: {}"+
+		"\n---\napiVersion: up1x.dev/v1alpha1\nkind: Overlay\nmetadata: { name: big }\nspec: { target: { kind: Machine, name: web }, patch: { spec: { size: 5 } } }")
+	w.must("apply", "--prune=false")
+	r := w.up1x(opts{terminal: true, stdin: "y\n"}, "delete", "overlay/big", "m/net")
+	const table = "KIND      NAME   REVERSIBLE   EFFECT\nOverlay   big    yes          What it patches loses the patch.\nMachine   net    yes          Switch it off.\n" +
+		"\nupdate Machine/web (apply)\n  replace /size 1\n\n2 objects will be deleted. Delete them all? [y/N] "
+	if r.code != 0 || !strings.HasPrefix(r.stdout, table) {
+		t.Fatalf("delete = %d %q %q, want it to start with %q", r.code, r.stdout, r.stderr, table)
+	}
+	for _, want := range []string{"Machine/net remove Succeeded", "Machine/web apply Succeeded"} {
+		if !strings.Contains(r.stdout, want) {
+			t.Errorf("delete printed %q, want %q in it", r.stdout, want)
+		}
+	}
+}
+
 func TestADeleteOfOneObjectAsksOnlyWhenItCannotBeBroughtBack(t *testing.T) {
 	t.Parallel()
 	w := newBundle(t)

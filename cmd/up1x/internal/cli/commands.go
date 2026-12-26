@@ -402,6 +402,11 @@ func cmdCancel(ctx context.Context, s *session, f *flags) error {
 // that the command asked about before or that the person answered already, and
 // so for someone else. An approval that the person gave with the yes to a delete is
 // not asked for again. A no denies the Run, so nothing is asked after it.
+//
+// An answer is only to the Input as the person saw it. When the kernel goes away before
+// it says whether one counts, the Run and its Inputs are looked at again, and the answer
+// goes again to the same Input alone, if that still waits. Once an Input changed, or takes
+// no answer any more, they are looked at again too, and the person is asked anew.
 func (s *session) askInputs(ctx context.Context, name string) (others bool, err error) {
 	pending, err := s.pendingInputs(ctx, name)
 	if err != nil {
@@ -416,36 +421,49 @@ func (s *session) askInputs(ctx context.Context, name string) (others bool, err 
 	}
 	for _, in := range left {
 		p := api.AnswerParams{Input: in.Metadata.Name, ResourceVersion: in.Metadata.ResourceVersion}
-		approval := false
-		switch {
-		case password(in):
-			// Asked after the approvals of the same screen; a rejected
-			// approval denies the Run, and its password is not asked.
-			if done, err := s.runEnded(ctx, name); err != nil || done {
-				return false, err
-			}
-			if p.Value, err = s.readAnswer(in); err != nil {
-				return false, err
-			}
-		case requested(in), unknown(in):
-			if p.Value, err = s.readAnswer(in); err != nil {
-				return false, err
-			}
-		default:
-			approval = true
-			if p.Value, err = s.approvalOf(ctx, name, in); err != nil {
+		seen := p
+		if p.Value = s.unsure[seen]; p.Value == "" {
+			var ended bool
+			if p.Value, ended, err = s.answerTo(ctx, name, in); err != nil || ended {
 				return false, err
 			}
 		}
 		counted, err := s.give(ctx, p)
-		if err != nil {
+		je, refused := errors.AsType[*jsonrpc.Error](err)
+		switch {
+		case s.away(err):
+			s.unsure[seen] = p.Value
+		case refused && je.Reason() == kernelrun.ReasonAnswered:
+			say(s.env.Stderr, "%s\n", errorText(err))
+		case err != nil || counted && p.Value == kinds.AnswerReject:
 			return false, err
+		default:
+			continue
 		}
-		if approval && p.Value == kinds.AnswerReject && counted {
-			return false, nil
-		}
+		// What they are asked next they are shown again, as it is by then.
+		s.shown[name], s.asked[p.Input] = false, false
+		return false, nil
 	}
 	return false, nil
+}
+
+// answerTo asks the person at the terminal for the answer to the pending Input in of the
+// Run named name, or reports that the Run ended, so that none is needed.
+func (s *session) answerTo(ctx context.Context, name string, in inputObject) (answer string, ended bool, err error) {
+	switch {
+	case password(in):
+		// Asked after the approvals of the same screen; a rejected
+		// approval denies the Run, and its password is not asked.
+		if ended, err = s.runEnded(ctx, name); err != nil || ended {
+			return "", ended, err
+		}
+		answer, err = s.readAnswer(in)
+	case requested(in), unknown(in):
+		answer, err = s.readAnswer(in)
+	default:
+		answer, err = s.approvalOf(ctx, name, in)
+	}
+	return answer, false, err
 }
 
 // approvalOf returns the answer of the person to the approval in of the Run named
@@ -498,7 +516,7 @@ func (s *session) toAsk(ctx context.Context, pending []inputObject) (left []inpu
 // Run waits for may still be the caller's to give.
 func (s *session) give(ctx context.Context, p api.AnswerParams) (counted bool, err error) {
 	s.asked[p.Input] = true
-	err = s.call(ctx, api.MethodAnswer, p, nil)
+	err = s.callOnce(ctx, api.MethodAnswer, p, nil)
 	if je, ok := errors.AsType[*jsonrpc.Error](err); ok {
 		switch je.Reason() {
 		case kernelrun.ReasonNotAsked, kernelrun.ReasonSelfApproval, kernelrun.ReasonAlreadyApproved:

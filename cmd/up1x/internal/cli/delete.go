@@ -22,6 +22,8 @@ var errOtherDelete = errors.New("the delete changed since it was confirmed")
 // deletePlan is what a delete would do, as a dry run tells it.
 type deletePlan struct {
 	res apply.Result
+	// others are the changes of what stays and an Overlay that goes patched.
+	others []apply.Change
 	// uids are the UIDs of the objects as they were before the dry run.
 	uids map[render.ObjectRef]string
 	// rows is the table of it, in the order in which the objects go.
@@ -153,6 +155,7 @@ func (s *session) planDelete(ctx context.Context, refs []render.ObjectRef) (dele
 	if err := s.call(ctx, api.MethodDelete, api.DeleteParams{Targets: refs, DryRun: true}, &p.res); err != nil {
 		return p, err
 	}
+	p.res.Changes, p.others = deletes(p.res.Changes)
 	about := map[string]*api.Explanation{}
 	for _, c := range p.res.Changes {
 		row, lasting, err := s.deleteRow(ctx, c, about)
@@ -167,6 +170,19 @@ func (s *session) planDelete(ctx context.Context, refs []render.ObjectRef) (dele
 	return p, nil
 }
 
+// deletes splits changes, those of a delete, into those of the objects that go and
+// those of the objects that stay.
+func deletes(changes []apply.Change) (gone, stay []apply.Change) {
+	for _, c := range changes {
+		if c.Op == apply.OpDelete {
+			gone = append(gone, c)
+		} else {
+			stay = append(stay, c)
+		}
+	}
+	return gone, stay
+}
+
 // deleteRow returns the row of the change c, of a delete, and whether the object
 // cannot be brought back. about keeps what was asked of each kind.
 func (s *session) deleteRow(ctx context.Context, c apply.Change, about map[string]*api.Explanation) (row []string, lasting bool, err error) {
@@ -176,6 +192,9 @@ func (s *session) deleteRow(ctx context.Context, c apply.Change, about map[strin
 		if c.Target.APIVersion == kinds.APIVersion && c.Target.Kind == kinds.Secret {
 			row[2], row[3] = "NO", msg(msgForgetsSecret)
 			return row, true, nil
+		}
+		if c.Target.APIVersion == kinds.APIVersion && c.Target.Kind == kinds.Overlay {
+			row[3] = msg(msgUnpatches)
 		}
 		return row, false, nil
 	}
@@ -236,6 +255,10 @@ func (s *session) confirmDelete(plan *deletePlan, f *flags) error {
 		return usage("-o goes with --dry-run for a delete that asks first")
 	}
 	printRows(s.env.Stdout, plan.rows)
+	if len(plan.others) > 0 {
+		say(s.env.Stdout, "\n")
+		printChanges(s, plan.others, false)
+	}
 	if !s.interactive() {
 		return usage("%s", msg(msgDeleteNeedsConfirm))
 	}
@@ -276,19 +299,26 @@ func (p *deletePlan) run(c apply.Change) confirmedRun {
 // what is left as it is now.
 func (s *session) awaitDelete(ctx context.Context, res apply.Result, plan *deletePlan, f *flags) error {
 	runs := res.Runs
+	gone, stay := deletes(res.Changes)
 	if plan != nil {
 		runs = nil
 		s.confirmed = map[string]confirmedRun{}
 		for _, c := range plan.res.Changes {
-			i := slices.IndexFunc(res.Changes, func(d apply.Change) bool { return d.Target == c.Target })
+			i := slices.IndexFunc(gone, func(d apply.Change) bool { return d.Target == c.Target })
 			// A delete that waited already has its Run too.
-			if i >= 0 && res.Changes[i].Prune != nil {
-				name := res.Changes[i].Prune.Name
+			if i >= 0 && gone[i].Prune != nil {
+				name := gone[i].Prune.Name
 				runs = append(runs, name)
 				s.confirmed[name] = plan.run(c)
 			}
 		}
+		for _, c := range stay {
+			if c.Converge != nil {
+				runs = append(runs, c.Converge.Name)
+			}
+		}
 	}
+	res.Changes = gone
 	codes, err := s.awaitEach(ctx, runs, f.wait)
 	if errors.Is(err, errOtherDelete) {
 		return s.showLeft(ctx, res)

@@ -18,6 +18,15 @@ import (
 // ErrToken reports a server that does not take the token of the client.
 var ErrToken = errors.New("the server does not take the token: it is wrong, expired or revoked")
 
+// AwayError is wrapped by the error of ConnectRemote when the server did not answer, or a
+// proxy did in its place: it may be there later, as one that restarts is.
+type AwayError struct{ Err error }
+
+func (e *AwayError) Error() string { return e.Err.Error() }
+
+// Unwrap returns what went wrong.
+func (e *AwayError) Unwrap() error { return e.Err }
+
 // RemoteOptions configure ConnectRemote.
 type RemoteOptions struct {
 	// URL is the address of the server, and CAFile the certificates, in PEM,
@@ -35,8 +44,9 @@ func ConnectRemote(ctx context.Context, o RemoteOptions) (*Client, error) {
 		return nil, err
 	}
 	// The connection outlives ctx, which bounds only how long it takes to make.
-	made, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	stop := context.AfterFunc(ctx, cancel)
+	made, end := context.WithCancelCause(context.WithoutCancel(ctx))
+	cancel := func() { end(nil) }
+	stop := context.AfterFunc(ctx, func() { end(context.Cause(ctx)) })
 	tr := &http.Transport{Proxy: http.ProxyFromEnvironment, TLSHandshakeTimeout: headerTime, ResponseHeaderTimeout: headerTime, TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12}}
 	tr.Protocols = new(http.Protocols)
 	tr.Protocols.SetHTTP1(true)
@@ -66,7 +76,7 @@ func ConnectRemote(ctx context.Context, o RemoteOptions) (*Client, error) {
 	hc := &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	resp, err := hc.Do(req)
 	if err != nil {
-		return fail(err)
+		return fail(&AwayError{err})
 	}
 	rw, ok := resp.Body.(io.ReadWriteCloser)
 	if resp.StatusCode != http.StatusSwitchingProtocols || resp.Header.Get("Upgrade") != RPCProtocol || !ok {
@@ -77,12 +87,12 @@ func ConnectRemote(ctx context.Context, o RemoteOptions) (*Client, error) {
 		case resp.StatusCode >= 300 && resp.StatusCode < 400:
 			return fail(fmt.Errorf("it answers with a redirect (%s), which is not followed: the token is for that address alone", resp.Status))
 		}
-		return fail(fmt.Errorf("it is no up1x server: it answers %s", resp.Status))
+		return fail(&AwayError{fmt.Errorf("it is no up1x server: it answers %s", resp.Status)})
 	}
 	if !stop() {
 		// ctx ended as the connection was made.
 		_ = rw.Close()
-		return fail(context.Cause(ctx))
+		return fail(&AwayError{context.Cause(ctx)})
 	}
 	conn := jsonrpc.New(rw, rw, jsonrpc.Options{Closer: rw, Handler: o.Handler})
 	c := &Client{Conn: conn, nc: rw, done: make(chan struct{})}

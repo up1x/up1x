@@ -241,3 +241,41 @@ func TestTwoPeopleShareAServerOverTLS(t *testing.T) {
 		t.Errorf("get by joko with a revoked token = %d %q, want a hint to log in", r.code, r.stderr)
 	}
 }
+
+func TestACommandThatWaitsForItsRunOutlastsARestartOfTheServer(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	gate := filepath.Join(t.TempDir(), "gate")
+	w.write("up1x.yaml", "up1x: 1\nproject: { name: shop }\npackages: [../../plugins/exec]\n"+
+		"policies: [{ name: runs-freely, kind: Command, action: run, allow: true }]\n"+
+		"commands:\n  slow: { argv: [sh, -c, 'touch "+gate+".started; while [ ! -e "+gate+" ]; do sleep 0.1; done; echo done'] }\n"+
+		"---\napiVersion: exec.up1x.dev/v1alpha1\nkind: Host\nmetadata: { name: local }\nspec: {}\n"+
+		"---\napiVersion: up1x.dev/v1alpha1\nkind: RoleBinding\nmetadata: { name: owners }\nspec: { role: owner, subjects: [\"user:siti\"] }\n")
+	// A command makes the store, where serve looks for the address.
+	w.must("trust")
+	address, stop := w.server()
+	w.must("trust")
+	w.must("apply")
+	siti := newPerson(t, "contexts: { team: { url: \"http://"+address+"\" } }\n", strings.TrimSpace(w.must("serve", "token", "create", "user:siti").stdout))
+	cmd := siti.command("run", "command/slow")
+	var out, errOut bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errOut
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	if !eventually(func() bool { _, err := os.Stat(gate + ".started"); return err == nil }) {
+		t.Fatal("the Run does not start")
+	}
+
+	ended := stop()
+	if err := os.WriteFile(gate, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	<-ended
+	// Whoever waits finds nobody there for a while.
+	time.Sleep(time.Second)
+	w.server("--listen", address)
+	if err := cmd.Wait(); err != nil || out.String() != "done\n" || !strings.Contains(errOut.String(), "Command/slow run Succeeded") {
+		t.Errorf("the command ended with %v, %q and %q; want what became of the Run", err, out.String(), errOut.String())
+	}
+}

@@ -325,3 +325,14 @@ func TestAnAnswerThatIsTooLongIsAnErrorThatSaysSo(t *testing.T) {
 		t.Errorf("an error with long details = %.300s %v, want it without them", b, err)
 	}
 }
+
+func TestTheToolOfAnActionSaysWhereTheInputsThatItsObjectDeclaresGo(t *testing.T) {
+	t.Parallel()
+	k := api.KindInfo{APIVersion: "a.example.com/v1", Names: kinds.Names{Kind: "Machine"}}
+	for from, want := range map[string]string{"": "", "spec.inputs": "Give each input that spec.inputs of the object declares, a JSON Schema, as an argument of this tool, beside up1x_target."} {
+		got := actionTool("machine_go", k, api.ActionInfo{Name: "go", InputsFrom: from}).Description
+		if strings.Contains(got, "beside up1x_target") != (want != "") || !strings.Contains(got, want) {
+			t.Errorf("the description with the inputs from %q is %q, want %q in it", from, got, want)
+		}
+	}
+}

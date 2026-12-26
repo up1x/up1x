@@ -119,7 +119,8 @@ func CodeOf(err error) Code {
 	return 0
 }
 
-// ErrClosed is returned by calls on a connection that has closed.
+// ErrClosed is wrapped by the errors of calls on a connection that has closed, also as
+// they write.
 var ErrClosed = errors.New("jsonrpc: connection closed")
 
 // ErrMessageTooLarge is returned by Serve when the other end sends a line

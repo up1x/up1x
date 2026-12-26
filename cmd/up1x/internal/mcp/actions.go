@@ -112,7 +112,7 @@ func actionTool(name string, k api.KindInfo, a api.ActionInfo) tool {
 	}
 	schema["type"] = "object"
 	if a.InputsFrom != "" {
-		desc += " Its inputs are the JSON Schema in " + a.InputsFrom + " of the object."
+		desc += " Give each input that " + a.InputsFrom + " of the object declares, a JSON Schema, as an argument of this tool, beside " + argTarget + "."
 	}
 	props, _ := schema["properties"].(map[string]any)
 	props = maps.Clone(props)

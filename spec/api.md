@@ -193,7 +193,9 @@ An apply with the `digest` of a dry run in `expect` is refused with `-32018`,
 reason `DiffChanged`, when it would no longer do the same; the two are
 compared in the transaction that stores the objects. So it is for a delete, whose
 `digest` covers which objects go, by `uid`, how each does, with the action and the
-traits of its Run or only forgotten, and the children of a Composition.
+traits of its Run or only forgotten, and the children of a Composition. When an Overlay
+goes it covers which others change with it too, by `uid`, how, and the action and the
+traits of their converge.
 
 `api/setSecretValue` writes `value` to `key` of the Secret `name`; an
 empty `key` is `value`, the one key of a Secret without `keys`. A key the

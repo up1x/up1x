@@ -115,3 +115,33 @@ func TestDeclaringAgainWhileTheDeletionRunsIsAConflict(t *testing.T) {
 		t.Errorf("Run that deletes is %s, want Running", c.Status.Phase)
 	}
 }
+
+func TestADeleteTakesNothingThatTheKernelOrTheFilesWrite(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	host := e.object("Host", "build", `{"image": "dev:1"}`)
+	e.apply(root, upik, host)
+	waiting := e.requestDeletion(host, false)
+	for _, tt := range []struct{ kind, name, reason string }{
+		// An agent hides no approval that a person is to give, nor what a program does.
+		{kinds.Input, waiting + "-0", apply.ReasonKindNotApplicable},
+		{kinds.Run, waiting, apply.ReasonRunNotEnded},
+		{kinds.Package, "dev", apply.ReasonKindNotApplicable},
+		{kinds.Definition, "hosts.dev.example.com", apply.ReasonKindNotApplicable},
+		{kinds.Plugin, "dev", apply.ReasonKindNotApplicable},
+		{kinds.Project, "shop", apply.ReasonKindNotApplicable},
+		{kinds.Policy, "ask", apply.ReasonKindNotApplicable},
+		{kinds.Role, "owner", apply.ReasonKindNotApplicable},
+		{kinds.RoleBinding, "owners", apply.ReasonKindNotApplicable},
+	} {
+		for _, p := range []principal.Principal{agent, upik} {
+			_, err := e.applier.Delete(t.Context(), apply.DeleteRequest{
+				Targets: []render.ObjectRef{{APIVersion: kinds.APIVersion, Kind: tt.kind, Name: tt.name}}, Principal: p, Surface: principal.MCP,
+			})
+			refused(t, err, tt.reason)
+		}
+	}
+	if c := e.run(waiting); c.Status.Phase.Final() {
+		t.Errorf("the Run is %s after the refused deletes", c.Status.Phase)
+	}
+}

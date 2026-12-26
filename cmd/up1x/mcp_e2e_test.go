@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/up1x/up1x/kernel/apply"
 )
 
 func TestAnAgentRunsAndAppliesOverStdio(t *testing.T) {
@@ -41,7 +43,10 @@ func TestAnAgentRunsAndAppliesOverStdio(t *testing.T) {
 		Result struct {
 			Tools             []struct{ Name string }
 			IsError           bool
-			StructuredContent struct{ Phase, DiffID string }
+			StructuredContent struct {
+				Run, Phase, DiffID string
+				Error              struct{ Reason string }
+			}
 		}
 		Error any
 	}
@@ -56,14 +61,18 @@ func TestAnAgentRunsAndAppliesOverStdio(t *testing.T) {
 			t.Fatal(err)
 		}
 		var a answer
-		if err := json.Unmarshal(line, &a); err != nil || a.Error != nil || a.Result.IsError {
+		if err := json.Unmarshal(line, &a); err != nil || a.Error != nil {
 			t.Fatalf("%s: %v: %s", method, err, line)
 		}
 		return a
 	}
 	call := func(tool, args string) answer {
 		t.Helper()
-		return request("tools/call", fmt.Sprintf(`,"name":%q,"arguments":%s`, tool, args))
+		a := request("tools/call", fmt.Sprintf(`,"name":%q,"arguments":%s`, tool, args))
+		if a.Result.IsError {
+			t.Fatalf("%s %s: %+v", tool, args, a.Result.StructuredContent.Error)
+		}
+		return a
 	}
 
 	if list := request("tools/list", "").Result.Tools; !slices.ContainsFunc(list, func(t struct{ Name string }) bool { return t.Name == "up1x_run" }) {
@@ -77,8 +86,19 @@ func TestAnAgentRunsAndAppliesOverStdio(t *testing.T) {
 	call("up1x_apply", fmt.Sprintf(`{%s,"diffId":%q}`, objects, id))
 	w.must("get", "command/bye")
 	// What an agent wrote through the API is freed by no Policy.
-	if r := call("up1x_run", `{"up1x_target":"command/bye"}`).Result.StructuredContent; r.Phase != "AwaitingInput" {
+	r := call("up1x_run", `{"up1x_target":"command/bye"}`).Result.StructuredContent
+	if r.Phase != "AwaitingInput" {
 		t.Errorf("up1x_run command/bye = %+v, want AwaitingInput", r)
+	}
+	// Nor does it take away what a person is to answer.
+	for target, reason := range map[string]string{"input/" + r.Run + "-0": apply.ReasonKindNotApplicable, "run/" + r.Run: apply.ReasonRunNotEnded} {
+		a := request("tools/call", fmt.Sprintf(`,"name":"up1x_delete","arguments":{"up1x_target":%q}`, target))
+		if got := a.Result.StructuredContent.Error.Reason; got != reason {
+			t.Errorf("up1x_delete %s = %q, want %s", target, got, reason)
+		}
+	}
+	if r := w.must("approve", r.Run); !strings.Contains(r.stdout, "Command/bye run Succeeded") {
+		t.Errorf("approve printed %q, want the Run to go on", r.stdout)
 	}
 
 	if err := in.Close(); err != nil {

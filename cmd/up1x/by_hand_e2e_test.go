@@ -175,6 +175,13 @@ func TestACommandThatCameThroughTheAPIIsAskedAboutWithWhatItRuns(t *testing.T) {
 	if r := w.up1x(nil, "run", "command/hello"); r.code != 4 {
 		t.Errorf("run of a Command that the API patched = %d %q, want it to wait for an approval", r.code, r.stderr)
 	}
+	// What the patch wrote goes with the Overlay, so that nobody runs it unasked.
+	if r := w.up1x([]string{"UP1X_AGENT=1"}, "delete", "overlay/theirs"); r.code != 0 || !strings.Contains(r.stdout, "update Command/hello\n  replace /argv [\"echo\",\"hello\"]\n") {
+		t.Errorf("delete of the Overlay = %d %q %q, want how the Command changes", r.code, r.stdout, r.stderr)
+	}
+	if r := w.up1x(nil, "run", "command/hello"); r.code != 0 || r.stdout != "hello\n" {
+		t.Errorf("run once the Overlay is gone = %d %q %q, want what the file declares, at once", r.code, r.stdout, r.stderr)
+	}
 }
 
 func TestTheProfileServeAsksAboutWhatAPersonTypes(t *testing.T) {

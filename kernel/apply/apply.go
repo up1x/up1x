@@ -135,6 +135,9 @@ type Change struct {
 	// Prune is the Run of the delete of the object that the apply or the
 	// delete made, or would make for a dry run.
 	Prune *RunRef `json:"prune,omitzero"`
+	// Read reports, of an object that rendered again, that what the objects that refer
+	// to it read of it changed.
+	Read bool `json:"-"`
 }
 
 // Result is what an apply did, or would do for a dry run: the objects it
@@ -432,15 +435,8 @@ func (a *Applier) check(obj object.Object, m string) error {
 	if k.Abstract() {
 		return invalid("%s: %s is an Interface, which has no objects of its own; declare an object of a kind that implements it", describe(obj), k.Name())
 	}
-	if k.Origin == kinds.OriginKernel {
-		switch obj.Kind {
-		case kinds.Package, kinds.Definition, kinds.Plugin, kinds.Run, kinds.Input:
-			return errorf(jsonrpc.CodeDenied, ReasonKindNotApplicable, "%s objects are written by the kernel only", obj.Kind)
-		case kinds.Project, kinds.Policy, kinds.Role, kinds.RoleBinding:
-			if m != render.FieldManagerRootFiles {
-				return errorf(jsonrpc.CodeDenied, ReasonKindNotApplicable, "%s objects are declared by the files of the workspace only; change the file, or git revert it", obj.Kind)
-			}
-		}
+	if err := mayWrite(obj.APIVersion, obj.Kind, m == render.FieldManagerRootFiles); err != nil {
+		return err
 	}
 	for field, keys := range map[string]map[string]string{"label": obj.Metadata.Labels, "annotation": obj.Metadata.Annotations} {
 		for key := range keys {
@@ -456,6 +452,24 @@ func (a *Applier) check(obj object.Object, m string) error {
 	}
 	if err != nil {
 		return invalidObject(obj, err)
+	}
+	return nil
+}
+
+// mayWrite refuses to write or delete an object of a kind that only the kernel writes,
+// and, unless files says that the files of the workspace do it, one that only they
+// declare.
+func mayWrite(apiVersion, kind string, files bool) error {
+	if apiVersion != kinds.APIVersion {
+		return nil
+	}
+	switch kind {
+	case kinds.Package, kinds.Definition, kinds.Plugin, kinds.Run, kinds.Input:
+		return errorf(jsonrpc.CodeDenied, ReasonKindNotApplicable, "%s objects are written by the kernel only", kind)
+	case kinds.Project, kinds.Policy, kinds.Role, kinds.RoleBinding:
+		if !files {
+			return errorf(jsonrpc.CodeDenied, ReasonKindNotApplicable, "%s objects are declared by the files of the workspace only; change the file, or git revert it", kind)
+		}
 	}
 	return nil
 }
@@ -759,11 +773,11 @@ func (a *Applier) rerender(ctx context.Context, tx *store.Tx, r *Renderer, rs *r
 		if err != nil {
 			return nil, fmt.Errorf("render %s again: %w", describe(rec.Object), err)
 		}
-		ch, _, err := changeOf(&cur, out)
+		ch, read, err := changeOf(&cur, out)
 		if err != nil {
 			return nil, err
 		}
-		if ch.Op != OpNone || len(ch.Warnings) > 0 {
+		if ch.Read = read; ch.Op != OpNone || len(ch.Warnings) > 0 {
 			changes = append(changes, ch)
 		}
 	}

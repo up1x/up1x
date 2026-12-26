@@ -268,7 +268,7 @@ func (s *Server) delete(ctx context.Context, c Caller, p DeleteParams) (*apply.R
 	if err != nil {
 		return nil, err
 	}
-	s.submit(p.DryRun, res.Runs)
+	s.submit(p.DryRun, append(slices.Clip(res.Runs), res.Hidden...))
 	return res, nil
 }
 

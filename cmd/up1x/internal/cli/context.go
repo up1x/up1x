@@ -71,7 +71,10 @@ func (e *Env) tokenOf(x userconfig.Context) (string, error) {
 	if errors.Is(err, secret.ErrNotInKeyring) || errors.Is(err, secret.ErrNoKeyring) {
 		return "", usage("no token for %s at %s is kept here; run up1x login %s, or set %s", x.Name, x.URL, x.Name, envToken)
 	}
-	return t, err
+	if err != nil {
+		return "", fmt.Errorf("%w; set %s instead", err, envToken)
+	}
+	return t, nil
 }
 
 // dialRemote is dial of a server.

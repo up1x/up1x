@@ -110,7 +110,9 @@ tools in the list.
 
 Its arguments are the inputs of the action with `up1x_target`, here only the
 name of the object, and `up1x_dry_run`; an input with one of these two names
-is given through `up1x_run`. The kernel gives the traits, at the heaviest
+is given through `up1x_run`. Where the object declares the inputs, as a Command
+does, they are arguments too, though the schema of the tool cannot name them; its
+description says so. The kernel gives the traits, at the heaviest
 they may be for an object of the kind; from them come the description and
 `readOnlyHint` (an `effect` other than `write`), `destructiveHint` (a write
 that is not `reversible`) and `idempotentHint`.

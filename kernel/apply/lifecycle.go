@@ -185,8 +185,17 @@ type DeleteRequest struct {
 // they are observed, they are data, or they do not render and no Run was
 // ever invoked on them. One without a delete that others of req refer to or
 // call is forgotten once the Runs that delete them succeeded. An object that an
-// object left out of req refers to is not deleted: that is a conflict.
+// object left out of req refers to is not deleted: that is a conflict. What an
+// Overlay patched is rendered again without it, and converges.
 func (a *Applier) Delete(ctx context.Context, req DeleteRequest) (*Result, error) {
+	for _, t := range req.Targets {
+		if t.Kind == kinds.Run {
+			continue // One that has ended may go: see forgetObject.
+		}
+		if err := mayWrite(t.APIVersion, t.Kind, false); err != nil {
+			return nil, err
+		}
+	}
 	var res *Result
 	err := a.Store.Tx(ctx, func(tx *store.Tx) error {
 		j, err := a.judge(ctx, tx, req.Principal, req.Surface)
@@ -208,12 +217,9 @@ func (a *Applier) Delete(ctx context.Context, req DeleteRequest) (*Result, error
 			recs = append(recs, rec)
 		}
 		c := cause{principal: req.Principal, surface: req.Surface, dryRun: req.DryRun, noSudoCache: req.NoSudoCache, judge: j}
-		err = a.unpatching(ctx, tx, req, recs, func() error {
-			res, err = a.delete(ctx, tx, recs, c, a.now())
-			return err
-		})
+		res, err = a.unpatching(ctx, tx, req, recs, c, func() (*Result, error) { return a.delete(ctx, tx, recs, c, a.now()) })
 		if err == nil && (req.DryRun || req.Expect != "") {
-			err = res.digestDelete(recs)
+			err = res.digestDelete(ctx, tx, recs)
 		}
 		if err == nil && req.Expect != "" && req.Expect != res.Digest {
 			err = errorf(jsonrpc.CodeConflict, ReasonDiffChanged, "the objects changed since the dry run, or others are named; make the dry run again and look at what it says now")
@@ -229,22 +235,31 @@ func (a *Applier) Delete(ctx context.Context, req DeleteRequest) (*Result, error
 	return res, nil
 }
 
-// digestDelete sets the Digest of res, what a delete of recs did: which objects go,
-// by UID, and how each does, by which action with which traits or only forgotten. Of
+// digestDelete sets the Digest of res, what a delete of recs did within tx: which objects
+// go, by UID, and how each does, by which action with which traits or only forgotten, and
+// which others change that an Overlay patched, by UID too, how, and by which converge. Of
 // a Composition its children count too, which go with it.
-func (res *Result) digestDelete(recs []store.Record) error {
+func (res *Result) digestDelete(ctx context.Context, tx *store.Tx, recs []store.Record) error {
 	of := map[render.ObjectRef]store.Record{}
 	for _, rec := range recs {
 		of[refOf(rec.Object)] = rec
 	}
 	states := make([]any, len(res.Changes))
 	for i, ch := range res.Changes {
-		var by []any
-		if ch.Prune != nil {
-			by = []any{ch.Prune.Action, ch.Prune.Traits.Complete()}
+		rec, goes := of[ch.Target]
+		if !goes {
+			var err error
+			if rec, err = tx.Get(ctx, ch.Target.Key()); err != nil {
+				return err
+			}
 		}
-		rec := of[ch.Target]
-		states[i] = []any{ch.Target, rec.Object.Metadata.UID, by, ch.Warnings, rec.Rendered["composed"]}
+		var by []any
+		for _, r := range []*RunRef{ch.Prune, ch.Converge} {
+			if r != nil {
+				by = append(by, r.Action, r.Traits.Complete())
+			}
+		}
+		states[i] = []any{ch.Target, rec.Object.Metadata.UID, by, ch.Diff, ch.Warnings, rec.Rendered["composed"]}
 	}
 	d, err := jcs.Digest(states)
 	if err != nil {
@@ -342,7 +357,9 @@ func (a *Applier) deleteOne(ctx context.Context, tx *store.Tx, r *Renderer, rec 
 	rec = cur
 	k, lc := lifecycleOf(a.Catalog, rec)
 	if a.onlyForgotten(rec) {
-		ch.Warnings = append(ch.Warnings, warnNoEffect)
+		if !isOverlay(rec) { // What it patched tells of its effect.
+			ch.Warnings = append(ch.Warnings, warnNoEffect)
+		}
 		state, by, err := run.CheckReferrers(ctx, tx, rec, "")
 		if err != nil {
 			return Change{}, "", err
@@ -425,12 +442,19 @@ func unrendered(j *rbac.Judge, rec store.Record, err error) error {
 	return fmt.Errorf("delete %s: %w", describe(rec.Object), err)
 }
 
-// forgetObject removes rec, and the records of its children, without a Run.
+// forgetObject removes rec, and the records of its children, without a Run. It
+// refuses a Run that the kernel still reads: its target would stay locked, and its
+// approval without an answer.
 func forgetObject(ctx context.Context, tx *store.Tx, rec store.Record) error {
 	if rec.Object.APIVersion == kinds.APIVersion && rec.Object.Kind == kinds.Run {
 		c, err := run.Decode(rec)
 		if err != nil {
 			return err
+		}
+		if ended, err := run.Ended(ctx, tx, c); err != nil {
+			return err
+		} else if !ended {
+			return errorf(jsonrpc.CodeConflict, ReasonRunNotEnded, "Run %s, or one above it, has not ended; up1x cancel ends it", rec.Object.Metadata.Name)
 		}
 		if err := run.KeepInvoked(ctx, tx, c); err != nil {
 			return err
@@ -765,6 +789,14 @@ func (a *Applier) convergeDependents(ctx context.Context, tx *store.Tx, rec stor
 	if err := treeKeys(ctx, tx, rec, changed); err != nil {
 		return nil, err
 	}
+	changes, err := a.convergeAgain(ctx, tx, changed, false, c, now)
+	return madeBy(changes), err
+}
+
+// convergeAgain renders again the objects that depend on those whose keys changed
+// holds, and with all every object from a Package, and makes the Runs of their converge
+// that are due. There is no apply to refuse, so one that does not render only says so.
+func (a *Applier) convergeAgain(ctx context.Context, tx *store.Tx, changed map[object.Key]bool, all bool, c cause, now time.Time) ([]Change, error) {
 	r, err := NewRenderer(ctx, tx, a.Catalog, a.Project)
 	if err != nil {
 		return nil, err
@@ -774,25 +806,31 @@ func (a *Applier) convergeDependents(ctx context.Context, tx *store.Tx, rec stor
 	if err != nil {
 		return nil, err
 	}
-	changes, err := a.rerender(ctx, tx, r, rs, changed, changed, false, true, nil, now)
+	changes, err := a.rerender(ctx, tx, r, rs, changed, changed, all, true, nil, now)
 	if err != nil {
 		return nil, err
 	}
-	var made []string
-	for _, ch := range changes {
+	for i, ch := range changes {
 		rec, err := tx.Get(ctx, ch.Target.Key())
 		if err != nil {
 			return nil, err
 		}
-		ref, err := a.converge(ctx, tx, r, rec, c, now)
-		if err != nil {
+		if changes[i].Converge, err = a.converge(ctx, tx, r, rec, c, now); err != nil {
 			return nil, err
 		}
-		if ref.made() {
-			made = append(made, ref.Name)
+	}
+	return changes, nil
+}
+
+// madeBy returns the names of the Runs of a converge that changes made.
+func madeBy(changes []Change) []string {
+	var made []string
+	for _, ch := range changes {
+		if ch.Converge.made() {
+			made = append(made, ch.Converge.Name)
 		}
 	}
-	return made, nil
+	return made
 }
 
 // treeKeys adds to keys those of the children of rec that are stored, and of

@@ -93,6 +93,41 @@ func TestRetentionKeepsTheLastHundredReadRuns(t *testing.T) {
 	}
 }
 
+func TestARunHasEndedOnceThoseAboveItHaveToo(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	web := kerneltest.Object(t, e.ws.Catalog, "web.example.com/Service", "web", `{"image": "nginx"}`)
+	at := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	parent := e.mustCreate(t, e.request(t, web, "deploy"))
+	req := e.request(t, web, "status")
+	req.ParentRun = parent.Record.Object.Metadata.Name
+	step := e.mustCreate(t, req)
+	ended := func() (ended bool) {
+		t.Helper()
+		if err := e.store.Tx(t.Context(), func(tx *store.Tx) error {
+			c, err := run.Get(t.Context(), tx, step.Record.Object.Metadata.Name)
+			if err == nil {
+				ended, err = run.Ended(t.Context(), tx, c)
+			}
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return ended
+	}
+	if ended() {
+		t.Error("a step that waits has ended")
+	}
+	finishAt(t, e, step, kinds.PhaseSucceeded, at)
+	if ended() {
+		t.Error("a step has ended before its parent, which reads it again as it goes on")
+	}
+	finishAt(t, e, parent, kinds.PhaseSucceeded, at)
+	if !ended() {
+		t.Error("a step has not ended though its parent has")
+	}
+}
+
 func TestTheRetentionOfARunIsNoChangeOfItsTarget(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)

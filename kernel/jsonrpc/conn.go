@@ -359,7 +359,7 @@ func (c *Conn) send(ctx context.Context, m any) <-chan error {
 			return
 		}
 		if _, err := c.w.Write(append(b, '\n')); err != nil {
-			sent <- fmt.Errorf("write message: %w", err)
+			sent <- fmt.Errorf("write message: %w: %w", ErrClosed, err)
 			return
 		}
 		sent <- nil

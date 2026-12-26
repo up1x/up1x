@@ -1,6 +1,8 @@
 package cli_test
 
 import (
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -90,6 +92,26 @@ func TestATokenIsKeptForTheAddressOfItsContextAlone(t *testing.T) {
 	w.config("contexts: { team: { url: \"http://localhost:" + info.Address[strings.LastIndex(info.Address, ":")+1:] + "\" } }\n")
 	if r := run("", nil, "get", "machines", "--context", "team"); r.code != cli.ExitUsage || !strings.Contains(r.stderr, "up1x login team") {
 		t.Errorf("get at another address = %d %q, want a hint to log in", r.code, r.stderr)
+	}
+}
+
+// headless is the keyring of a machine without a desktop session.
+type headless struct{ memory }
+
+func (headless) Get(string, string) (string, error) {
+	return "", errors.New("read the keyring: dial unix /run/user/1000/bus: connect: no such file or directory")
+}
+
+func TestAMachineWithoutAKeyringIsToldWhereElseATokenGoes(t *testing.T) {
+	w := newWSInProcess(t)
+	w.config("contexts: { team: { url: \"http://127.0.0.1:1\" } }\n")
+	var errOut strings.Builder
+	code := cli.Run(t.Context(), &cli.Env{
+		Args: []string{"get", "machines", "--context", "team"}, Stdin: strings.NewReader(""), Stdout: io.Discard, Stderr: &errOut, Environ: os.Environ(),
+		Version: "1.0.0", Program: "/nonexistent", Terminal: func() bool { return false }, Keyring: headless{},
+	})
+	if code != cli.ExitFailed || !strings.Contains(errOut.String(), "no such file or directory; set UP1X_TOKEN instead") {
+		t.Errorf("get = %d %q, want 1 and UP1X_TOKEN named", code, errOut.String())
 	}
 }
 

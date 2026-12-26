@@ -13,6 +13,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -538,6 +539,19 @@ func TestCallsFailOnceTheConnectionCloses(t *testing.T) {
 	}
 	if err := c.Call(t.Context(), "x", nil, nil); !errors.Is(err, jsonrpc.ErrClosed) {
 		t.Errorf("call after close = %v", err)
+	}
+}
+
+// brokenPipe is the writer of a Conn whose other end is gone.
+type brokenPipe struct{}
+
+func (brokenPipe) Write([]byte) (int, error) { return 0, syscall.EPIPE }
+
+func TestACallThatCannotBeWrittenSaysThatTheConnectionClosed(t *testing.T) {
+	silent, _ := io.Pipe()
+	c := jsonrpc.New(silent, brokenPipe{}, jsonrpc.Options{})
+	if err := c.Call(t.Context(), "x", nil, nil); !errors.Is(err, jsonrpc.ErrClosed) || !errors.Is(err, syscall.EPIPE) {
+		t.Errorf("call = %v, want ErrClosed, and why", err)
 	}
 }
 

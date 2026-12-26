@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -149,6 +150,11 @@ func TestHandlerErrorsAreStructured(t *testing.T) {
 	k.send(invoke(3, "tok3", "missing", "{}"))
 	if e = k.recv()["error"].(map[string]any); e["code"] != json.Number("-32019") {
 		t.Errorf("missing handler = %v", e)
+	}
+	// An action that is there is not told to be missing.
+	k.send(strings.Replace(invoke(4, "tok4", "go", "{}"), "action/invoke", "action/dryRun", 1))
+	if e = k.recv()["error"].(map[string]any); e["code"] != json.Number("-32019") || e["message"] != "the action go of Widget has no dry run" {
+		t.Errorf("missing dry run = %v", e)
 	}
 }
 

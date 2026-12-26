@@ -402,6 +402,23 @@ deleting fails it with `RefsFailed`. It waits for those that call it too, but no
 for one that the object itself needs, by what it refers to or calls. The same goes
 for an object that is only forgotten.
 
+What an apply may not write, a delete does not take either (`KindNotApplicable`): a kind
+that only the kernel writes, such as an Input, or that only the files of the workspace
+declare, such as a Policy. A Run is history, which may go once it has ended, and so has
+each Run above it (`RunNotEnded` before that).
+
+When an Overlay is deleted, the objects from Packages render again without it in the
+same transaction, and those that change converge, as after an apply. The result lists
+them behind the objects deleted, and has no warning that the Overlay is only forgotten.
+One that no longer renders refuses nothing: it becomes `RenderFailed`
+([`rendered.md`](rendered.md#refs)) and takes no Run.
+
+An Overlay is not deleted (`ObjectInUse`) while an object is being deleted, by the same
+delete or an earlier one, that would change without it, or that refers to one that would,
+itself or through a child. The Run that deletes the object was judged by what the Overlay
+made of them, and deletes that: delete the Overlay once the object is gone. The error names
+the objects that the caller may `get`, and says when there are others.
+
 When the Run starts, the kernel checks that the mark still names it, or
 the Run becomes `Stale` (`Redeclared`), and sets
 `metadata.deletionTimestamp`. When it ends:
@@ -522,7 +539,7 @@ their traits are the heaviest of those of the children (see
 
 | Code | Reason | When |
 | --- | --- | --- |
-| -32010 | `KindNotApplicable` | A kind that the field manager may not write |
+| -32010 | `KindNotApplicable` | A kind that the field manager may not write, or that a delete does not take |
 | -32010 | `ReservedLabel` | A label or an annotation under `up1x.dev/` |
 | -32010 | `ForceByAgent` | An agent forces |
 | -32018 | `FieldConflict` | Parts owned by other field managers; `data.details.conflicts` lists `{target, field, owner}`, `field` as a JSON Pointer such as `/spec/env` |
@@ -535,7 +552,8 @@ their traits are the heaviest of those of the children (see
 | -32018 | `WorkspaceChanged` | The root files or `up1x.lock` kept changing while Packages were fetched |
 | -32016 | `PackageNotFetched` | A check ([`check.md`](check.md)) of root files with a Package from git that the cache does not hold |
 | -32018 | `PackageInUse` | A Package removed while objects of its kinds exist; `data.details` holds `{package, objects, runs}` |
-| -32018 | `ObjectInUse` | A delete of objects that objects not deleted refer to; `data.details.objects` lists `{target, referrers}` |
+| -32018 | `ObjectInUse` | A delete of objects that objects not deleted refer to, or of an Overlay that shapes what is being deleted; `data.details.objects` lists `{target, referrers}` |
+| -32018 | `RunNotEnded` | A delete of a Run that has not ended, or that is part of one that has not |
 | -32016 | `RefsNotReady` | A delete, or a prune, of an object that was run before and that reads the outputs of others that have none; the message names the object and what it reads |
 | -32016 | `RenderFailed` | A delete, or a prune, of an object that was run before and that does not render for another reason; the message names the object, the field and what is wrong |
 | -32019 | `NotFound` | A delete of an object that does not exist, or a revision that the store does not have |

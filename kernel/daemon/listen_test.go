@@ -490,6 +490,31 @@ func TestNoRedirectOfAServerIsFollowed(t *testing.T) {
 	}
 }
 
+func TestOnlyAServerThatDoesNotAnswerMayComeBack(t *testing.T) {
+	answers := func(status int) string {
+		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(status) }))
+		t.Cleanup(s.Close)
+		return s.URL
+	}
+	gone := httptest.NewServer(nil)
+	gone.Close()
+	for name, tc := range map[string]struct {
+		o    daemon.RemoteOptions
+		away bool
+	}{
+		"nothing listens":            {daemon.RemoteOptions{URL: gone.URL}, true},
+		"a proxy answers for it":     {daemon.RemoteOptions{URL: answers(http.StatusBadGateway)}, true},
+		"it refuses the token":       {daemon.RemoteOptions{URL: answers(http.StatusUnauthorized)}, false},
+		"it moved":                   {daemon.RemoteOptions{URL: answers(http.StatusPermanentRedirect)}, false},
+		"the CA file cannot be read": {daemon.RemoteOptions{URL: gone.URL, CAFile: filepath.Join(t.TempDir(), "ca.pem")}, false},
+	} {
+		_, err := daemon.ConnectRemote(t.Context(), tc.o)
+		if _, away := errors.AsType[*daemon.AwayError](err); err == nil || away != tc.away {
+			t.Errorf("%s: connect = %v, which says that it may come back: %t, want %t", name, err, away, tc.away)
+		}
+	}
+}
+
 func TestAClientOfAServerChecksItsCertificate(t *testing.T) {
 	w := newWS(t)
 	cert, key := kerneltest.Certificate(t)

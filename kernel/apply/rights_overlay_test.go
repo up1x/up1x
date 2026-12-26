@@ -10,6 +10,8 @@ import (
 	"github.com/up1x/up1x/kernel/object"
 	"github.com/up1x/up1x/kernel/principal"
 	"github.com/up1x/up1x/kernel/render"
+	"github.com/up1x/up1x/kernel/run"
+	"github.com/up1x/up1x/kernel/store"
 )
 
 var siti = principal.User("siti")
@@ -126,6 +128,68 @@ func TestADeleteOfAnOverlayCountsWhatItLeaves(t *testing.T) {
 		t.Fatal(err)
 	}
 	forbidden(t, "a delete that takes the label away", e.deleteAs(budi, o))
+}
+
+func TestADeletedOverlayTellsOfWhatItPatchedOnlyToWhoMayGetIt(t *testing.T) {
+	t.Parallel()
+	const getCommands = `{"kinds": ["dev.example.com/Command"], "verbs": ["get"]}`
+	for name, rules := range map[string][]string{"with get": {allOverlays, applyCommands, getCommands}, "without": {allOverlays, applyCommands}} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := newRightsEnv(t, rules...)
+			job, o := e.command(""), overlay(t, "dev", `"name": "job"`, `{"spec": {"run": "patched"}}`)
+			if err := e.applyAs(siti, job, o); err != nil {
+				t.Fatal(err)
+			}
+			res, err := e.applier.Delete(t.Context(), apply.DeleteRequest{
+				Targets: []render.ObjectRef{{APIVersion: o.APIVersion, Kind: o.Kind, Name: "dev"}}, Principal: budi, Surface: principal.CLI,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := len(rules) - 1; len(res.Changes) != want || res.Changes[0].Target.Kind != kinds.Overlay {
+				t.Errorf("changes = %+v, want %d, the Overlay first", res.Changes, want)
+			}
+			if got := e.get(job).Effective["run"]; got != "true" {
+				t.Errorf("effective run = %v, want true, as it is declared", got)
+			}
+		})
+	}
+}
+
+func TestAnOverlayThatADeleteGoesByNamesThatOnlyToWhoMayGetIt(t *testing.T) {
+	t.Parallel()
+	const getCommands = `{"kinds": ["dev.example.com/Command"], "verbs": ["get"]}`
+	for name, rules := range map[string][]string{"with get": {allOverlays, applyCommands, getCommands}, "without": {allOverlays, applyCommands}} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := newRightsEnv(t, rules...)
+			job, o := e.command(""), overlay(t, "dev", `"name": "job"`, `{"spec": {"run": "patched"}}`)
+			if err := e.applyAs(siti, job, o); err != nil {
+				t.Fatal(err)
+			}
+			err := e.store.Tx(t.Context(), func(tx *store.Tx) error {
+				rec, err := tx.Get(t.Context(), job.Key())
+				if err != nil {
+					return err
+				}
+				rec.Object.Status = map[string]any{run.StatusDeletionRequested: "a-run"}
+				_, err = tx.Update(t.Context(), rec, nil)
+				return err
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ae := refused(t, e.deleteAs(budi, o), apply.ReasonObjectInUse)
+			d, _ := ae.Details.(apply.InUseByDetails)
+			if len(d.Objects) != 1 {
+				t.Fatalf("details = %+v, want one Overlay", ae.Details)
+			}
+			if told, want := strings.Contains(ae.Message, "job"), name == "with get"; told != want || len(d.Objects[0].Referrers) != len(rules)-2 {
+				t.Errorf("refused with %q for %+v, want the Command named: %t", ae.Message, d.Objects, want)
+			}
+		})
+	}
 }
 
 func TestAnObjectThatNamesASecretForAnotherNeedsUseOnIt(t *testing.T) {

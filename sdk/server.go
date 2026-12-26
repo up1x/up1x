@@ -348,11 +348,11 @@ func (s *Server) invoke(ctx context.Context, params jsontext.Value, dryRun bool)
 	key := handlerKey{p.Object.Kind, p.Action}
 	action, dry := s.actions[key], s.dryRuns[key]
 	if (!dryRun && action == nil) || (dryRun && dry == nil) {
-		return nil, &rpc.Error{
-			Code:    CodeNotFound,
-			Message: fmt.Sprintf("no handler for action %s of kind %s", p.Action, p.Object.Kind),
-			Data:    &rpc.ErrorData{Reason: "NoHandler"},
+		msg := fmt.Sprintf("no handler for action %s of kind %s", p.Action, p.Object.Kind)
+		if action != nil {
+			msg = fmt.Sprintf("the action %s of %s has no dry run", p.Action, p.Object.Kind)
 		}
+		return nil, &rpc.Error{Code: CodeNotFound, Message: msg, Data: &rpc.ErrorData{Reason: "NoHandler"}}
 	}
 	ctx, cancelDeadline := context.WithDeadline(ctx, deadline)
 	defer cancelDeadline()

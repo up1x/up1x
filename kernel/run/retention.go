@@ -3,6 +3,7 @@ package run
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -58,6 +59,25 @@ func PruneRuns(ctx context.Context, tx *store.Tx, now time.Time) (deleted int, e
 		deleted++
 	}
 	return deleted, nil
+}
+
+// Ended reports whether c has ended, and so has each Run above it, and what came of
+// them is written: until then the kernel goes by them.
+func Ended(ctx context.Context, tx *store.Tx, c Created) (bool, error) {
+	for c.Status.Phase.Final() && !c.Unsettled() && !c.changedOutputs() {
+		if c.Spec.ParentRun == "" {
+			return true, nil
+		}
+		parent, err := Get(ctx, tx, c.Spec.ParentRun)
+		if errors.Is(err, store.ErrNotFound) {
+			return true, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		c = parent
+	}
+	return false, nil
 }
 
 // KeepInvoked records on the target of c, which is about to be deleted, that

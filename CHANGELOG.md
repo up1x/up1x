@@ -31,4 +31,4 @@ The first version, for Linux and macOS on amd64 and arm64.
 - When a Run is cut off, as by a power failure, and may not run again by itself, `up1x approve` asks what became of it: run it again, or take it as done or failed.
 - `up1x get` shows objects as a table with what matters for their kind, whether each is `Ready`, and its age.
 - Back up and restore the store of a workspace with `up1x store backup` and `up1x store restore`.
-- Share a workspace between people with `up1x serve`, over TLS with tokens and Roles. It is experimental.
+- Share a workspace between people with `up1x serve`, over TLS with tokens and Roles. It is experimental. A command that waits for a Run there outlasts a restart of the server.

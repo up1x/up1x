@@ -20,6 +20,7 @@ import (
 	"github.com/up1x/up1x/kernel/kinds"
 	"github.com/up1x/up1x/kernel/render"
 	kernelrun "github.com/up1x/up1x/kernel/run"
+	"github.com/up1x/up1x/kernel/value"
 )
 
 // colors matches the escapes that paint writes.
@@ -268,6 +269,55 @@ func TestTheLinesOfAScreenGiveWayToWhateverIsWritten(t *testing.T) {
 	want("log", "Approve? [y/N] y", "", "")
 	if s.screen != nil || s.env.Stdout != &out {
 		t.Error("the screen is left after its end")
+	}
+}
+
+func TestTheLinesOfAScreenFitATerminalThatGetsNarrower(t *testing.T) {
+	t.Parallel()
+	var out bytes.Buffer
+	s := &session{env: &Env{Stdout: &out, Stderr: &out}, styled: true}
+	defer s.showProgress()()
+	width := 80
+	s.screen.size = func() (int, int, error) { return width, 4, nil }
+	s.screen.draw([]string{"a line that fits"})
+	width = 12
+	s.screen.draw([]string{"a line that does not"})
+	if got := display(t, out.String()); !slices.Equal(got, []string{"a line that"}) || s.screen.most != 3 {
+		t.Errorf("the terminal shows %q, %d lines at most; want the line cut to 12 columns, and 3", got, s.screen.most)
+	}
+}
+
+func TestARunThatEndedLeavesTheScreenAtOnce(t *testing.T) {
+	t.Parallel()
+	run := func(name string) runObject {
+		r := runObject{Spec: kinds.RunSpec{Target: kinds.ObjectRef{Kind: "Job", Name: name}, Action: "do"}, Status: kinds.RunStatus{Phase: kinds.PhaseRunning}}
+		r.Metadata.Name = name
+		return r
+	}
+	kernel := func(_ context.Context, _ string, params jsontext.Value) (any, error) {
+		var p api.GetParams
+		err := value.Unmarshal(params, &p)
+		return run(p.Name), err
+	}
+	var out bytes.Buffer
+	s := sessionOn(t, kernel, &out, true, "")
+	s.styled = true
+	defer s.showProgress()()
+	shown := map[string]*shownLog{"a": {}, "b": {}, "c": {}}
+	names := func() (names []string) {
+		for _, l := range s.screen.lines {
+			names = append(names, strings.Fields(l)[0])
+		}
+		return names
+	}
+	s.tellProgress(t.Context(), []string{"a", "b", "c"}, run("a"), shown)
+	if got := names(); !slices.Equal(got, []string{"Job/a", "Job/b", "Job/c"}) {
+		t.Fatalf("lines = %q, want one for each Run", got)
+	}
+	// The command printed how a and b ended, less than a second later.
+	s.tellProgress(t.Context(), []string{"c"}, run("c"), shown)
+	if got := names(); !slices.Equal(got, []string{"Job/c"}) {
+		t.Errorf("lines = %q, want c alone", got)
 	}
 }
 
