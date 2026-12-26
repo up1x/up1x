@@ -42,30 +42,30 @@ var execActions = `
   actions:
     - name: apply
       inputs: ` + widgetInputs + `
-      traits: { effect: write, reversibility: reversible, idempotent: true, privilege: user }
+      traits: { effect: write, reversibility: reversible, idempotent: true, privilege: user, runsPrograms: false }
     - name: run
       inputs: ` + widgetInputs + `
-      traits: { effect: write, reversibility: reversible, dryRun: true, privilege: user }
+      traits: { effect: write, reversibility: reversible, dryRun: true, privilege: user, runsPrograms: false }
     - name: free
       inputs: ` + widgetInputs + `
       concurrency: none
-      traits: { effect: write, reversibility: reversible, privilege: user }
+      traits: { effect: write, reversibility: reversible, privilege: user, runsPrograms: false }
     - name: batch
       inputs: ` + widgetInputs + `
       concurrency: kind
-      traits: { effect: write, reversibility: reversible, privilege: user }
+      traits: { effect: write, reversibility: reversible, privilege: user, runsPrograms: false }
     - name: read
       inputs: ` + widgetInputs + `
-      traits: { effect: read, reversibility: reversible, idempotent: true, privilege: user }
+      traits: { effect: read, reversibility: reversible, idempotent: true, privilege: user, runsPrograms: false }
     - name: root
       inputs: ` + widgetInputs + `
-      traits: { effect: write, reversibility: reversible, privilege: root }
+      traits: { effect: write, reversibility: reversible, privilege: root, runsPrograms: false }
     - name: risky
       inputs: ` + widgetInputs + `
-      traits: { effect: write, reversibility: irreversible, dryRun: false, privilege: user }
+      traits: { effect: write, reversibility: irreversible, dryRun: false, privilege: user, runsPrograms: false }
     - name: diffed
       inputs: ` + widgetInputs + `
-      traits: { effect: write, reversibility: irreversible, dryRun: true, privilege: user }
+      traits: { effect: write, reversibility: irreversible, dryRun: true, privilege: user, runsPrograms: false }
 `
 
 var execActionNames = []string{"apply", "run", "free", "batch", "read", "root", "risky", "diffed"}

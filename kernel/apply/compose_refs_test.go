@@ -47,9 +47,9 @@ spec:
             owner: { type: string, x-up1x-ref: { kind: svc.example.com/Person } }
   actions:
     - name: up
-      traits: { effect: write, reversibility: reversible, idempotent: true, privilege: user }
+      traits: { effect: write, reversibility: reversible, idempotent: true, privilege: user, runsPrograms: false }
     - name: down
-      traits: { effect: write, reversibility: reversible, idempotent: true, privilege: user }
+      traits: { effect: write, reversibility: reversible, idempotent: true, privilege: user, runsPrograms: false }
 `
 	files["pkgs/svc/defs/pair.yaml"] = `apiVersion: up1x.dev/v1alpha1
 kind: Definition

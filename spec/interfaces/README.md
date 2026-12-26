@@ -51,7 +51,7 @@ An object of a kind that implements it sends messages, such as to a chat.
   - Inputs: `text`, required, the text; `level`, one of `info`, `warn`
     and `error`.
   - Traits: `effect: write`, `reversibility: irreversible`,
-    `privilege: user`.
+    `privilege: user`, `runsPrograms: false`.
 
 ## secretsource.up1x.dev/v1
 
@@ -67,7 +67,8 @@ there ([`../secrets.md`](../secrets.md)).
     the key.
   - Output, required: `value`, the value as text.
   - Traits: `effect: read`, `reversibility: reversible`,
-    `idempotent: true`, `dryRun: true`, `privilege: user`. An
+    `idempotent: true`, `dryRun: true`, `privilege: user`,
+    `runsPrograms: false`. An
     implementation is never lighter, and never writes: the Run that
     resolves a value is not judged by Policy.
 
@@ -108,9 +109,9 @@ is text; a binary blob is written in base64 by its user.
   with that token.
 
 The traits of `get` are `effect: read`, `reversibility: reversible`,
-`idempotent: true`, `dryRun: true`, `privilege: user`; those of `put` and
+`idempotent: true`, `dryRun: true`, `privilege: user`, `runsPrograms: false`; those of `put` and
 `delete` are `effect: write`, `reversibility: irreversible`,
-`idempotent: true`, `privilege: user`; those of `unlock` are the same,
+`idempotent: true`, `privilege: user`, `runsPrograms: false`; those of `unlock` are the same,
 with `reversibility: reversible`; those of `lock` are those of `unlock`
 with `idempotent: false`.
 

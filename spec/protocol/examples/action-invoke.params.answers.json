@@ -24,7 +24,8 @@
     "reversibility": "reversible",
     "idempotent": true,
     "dryRun": true,
-    "privilege": "user"
+    "privilege": "user",
+    "runsPrograms": true
   },
   "inputs": {},
   "answers": {

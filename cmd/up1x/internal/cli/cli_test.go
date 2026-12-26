@@ -138,7 +138,7 @@ const inputs = "{ type: object, properties: { do: { type: string }, input: { typ
 const argsInputs = "{ type: object, properties: { argv: { type: array, items: { type: string }, x-up1x-args: true } } }"
 
 func files() map[string]string {
-	traits := "traits: { effect: write, reversibility: reversible, idempotent: true, privilege: user }"
+	traits := "traits: { effect: write, reversibility: reversible, idempotent: true, privilege: user, runsPrograms: false }"
 	return map[string]string{
 		"up1x.yaml": "up1x: 1\nproject: { name: shop }\npackages: [./pkgs/machines]\n" +
 			"---\napiVersion: machines.example.com/v1\nkind: Machine\nmetadata: { name: m1 }\nspec: { size: 1 }\n",
@@ -157,7 +157,7 @@ func files() map[string]string {
 			"    - { name: remove, inputs: " + inputs + ", " + traits + " }\n" +
 			"    - { name: run, inputs: " + inputs + ", " + traits + " }\n" +
 			"    - { name: exec, inputs: " + argsInputs + ", " + traits + " }\n" +
-			"    - { name: risky, inputs: " + inputs + ", traits: { effect: write, reversibility: irreversible, privilege: user } }\n",
+			"    - { name: risky, inputs: " + inputs + ", traits: { effect: write, reversibility: irreversible, privilege: user, runsPrograms: false } }\n",
 	}
 }
 
@@ -563,7 +563,7 @@ func TestAnEphemeralRunIsFollowedWhileItRuns(t *testing.T) {
 	w.write("up1x.yaml", strings.Replace(files()["up1x.yaml"], "spec: { size: 1 }", "spec: { size: 1, token: { secret: plain, key: value } }", 1)+
 		"---\napiVersion: up1x.dev/v1alpha1\nkind: Secret\nmetadata: { name: plain }\nspec: {}\n", 0o600)
 	w.write(machine, strings.Replace(files()[machine], "size: { type: integer } } }", "size: { type: integer }, token: { type: object, x-up1x-ref: { kind: up1x.dev/Secret } } } }", 1)+
-		"    - { name: quiet, logs: ephemeral, inputs: { type: object, additionalProperties: true }, traits: { effect: read, reversibility: reversible, idempotent: true, privilege: user } }\n", 0o600)
+		"    - { name: quiet, logs: ephemeral, inputs: { type: object, additionalProperties: true }, traits: { effect: read, reversibility: reversible, idempotent: true, privilege: user, runsPrograms: false } }\n", 0o600)
 	w.write("pkgs/machines/bin/plugin.json", `{"kinds": ["Machine"], "actions": ["apply", "remove", "run", "exec", "risky", "quiet"]}`, 0o600)
 	w.must("trust")
 	w.must("apply")
@@ -1264,7 +1264,7 @@ func TestAdoptTakesOverAMachineThatAnotherStoreMarked(t *testing.T) {
 	const def = "pkgs/machines/defs/machine.yaml"
 	d := strings.Replace(fs[def], "converge: apply, delete: remove }", "converge: apply, delete: remove, adopt: adopt }", 1)
 	d = strings.Replace(d, "properties: { size: { type: integer } }", "properties: { size: { type: integer }, test: { type: object, additionalProperties: true } }", 1)
-	w.write(def, d+"    - { name: adopt, traits: { effect: write, reversibility: reversible, idempotent: true, privilege: user } }\n", 0o600)
+	w.write(def, d+"    - { name: adopt, traits: { effect: write, reversibility: reversible, idempotent: true, privilege: user, runsPrograms: false } }\n", 0o600)
 	w.write("up1x.yaml", strings.Replace(fs["up1x.yaml"], "spec: { size: 1 }", "spec: { size: 1, test: { do: mark, file: "+mark+" } }", 1), 0o600)
 	cfg, _ := json.Marshal(map[string]any{"kinds": []string{"Machine"}, "actions": []string{"apply", "remove", "run", "exec", "risky", "adopt"}})
 	w.write("pkgs/machines/bin/plugin.json", string(cfg), 0o600)

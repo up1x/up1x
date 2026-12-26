@@ -15,6 +15,8 @@ The connection to the kernel says `surface: mcp`, so the principal of every
 call is `agent:<user>`, whatever the client says of itself. An agent never
 forces an apply, never answers an approval, and never writes the kinds of
 the root files; the kernel refuses these, and no tool asks for them.
+That the user [trusts agents](trust.md#trusting-agents) at their command line
+changes nothing here.
 
 What the client says in `clientInfo` is kept as `<name>/<version>` in
 `spec.client` of each Run the call makes and in its audit entries, without
@@ -96,8 +98,9 @@ anything between the steps. An apply of other objects, or after one of the
 objects changed, is refused with `DiffChanged`.
 
 A field that an agent writes this way keeps any Policy with `allow` from
-freeing the object from its approvals. The root files are not applied
-through MCP.
+freeing the object from its approvals, and a program that the object then runs on the
+machine waits for a person ([`runs.md`](runs.md#programs-from-an-agent)). The root files
+are not applied through MCP.
 
 ### Tools for actions
 

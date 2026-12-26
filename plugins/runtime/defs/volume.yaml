@@ -52,7 +52,7 @@ spec:
         type: object
         properties:
           name: { type: string }
-      traits: { effect: write, reversibility: reversible, idempotent: true, dryRun: false, privilege: user }
+      traits: { effect: write, reversibility: reversible, idempotent: true, dryRun: false, privilege: user, runsPrograms: false }
     - name: remove
       description: Remove the volume and the data it holds.
-      traits: { effect: write, reversibility: irreversible, idempotent: false, dryRun: false, privilege: user }
+      traits: { effect: write, reversibility: irreversible, idempotent: false, dryRun: false, privilege: user, runsPrograms: false }

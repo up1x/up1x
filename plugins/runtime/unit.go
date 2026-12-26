@@ -100,10 +100,15 @@ type unitSpec struct {
 	// configDigest the digest of what it holds, so that another content
 	// makes another unit.
 	config, configDigest string
+	// agent marks its program as one that comes from an agent.
+	agent bool
 }
 
 // file returns the content of the file of u.
 func (u unit) file(s unitSpec) []byte {
+	if s.agent {
+		s.env = ofAgent(s.env)
+	}
 	if u.backend == backendLaunchd {
 		return s.plist(u.name)
 	}
@@ -622,11 +627,15 @@ func (p *plugin) runPlan(ctx context.Context, r *sdk.Request, plan *unitPlan) (*
 		}
 	}
 	content := u.file(s)
-	if bytes.Equal(plan.old, content) {
+	same := bytes.Equal(plan.old, content)
+	other := s
+	other.agent = !s.agent
+	if same || bytes.Equal(plan.old, u.file(other)) {
 		if o, err := p.unitState(ctx, u); err != nil || o.ready && !isSuspended(&r.Object) {
 			return out, err
 		}
-	} else {
+	}
+	if !same {
 		// It stops before its file changes: an apply that fails on the way
 		// then finds it stopped, and the next one writes and runs all again.
 		// The file names the config file before that is written, so that the
@@ -680,7 +689,7 @@ func (p *plugin) unitSpec(ctx context.Context, r *sdk.Request, u unit, scope str
 	if err != nil {
 		return none, nil, err
 	}
-	s := unitSpec{object: r.Object.Name(), scope: scope, dir: "/"}
+	s := unitSpec{object: r.Object.Name(), scope: scope, dir: "/", agent: r.FromAgent}
 	s.restart, _ = spec["restart"].(string)
 	s.user, _ = spec["user"].(string)
 	dir := ""

@@ -69,6 +69,11 @@ type Request struct {
 	// Privilege is set for an action that runs with privilege root, and
 	// only for it.
 	Privilege *Privilege
+	// FromAgent reports that an agent asked for the Run, chose its inputs, or was the last
+	// to write what its target runs. A program that the action then runs on the machine gets
+	// AgentEnv=1, set after all that the spec and the inputs set, so that up1x knows it for
+	// an agent too.
+	FromAgent bool
 	// Checkpoint is the last checkpoint the Run kept with SaveCheckpoint,
 	// or nil.
 	Checkpoint map[string]any
@@ -81,6 +86,10 @@ type Request struct {
 	logMu sync.Mutex
 	cut   map[string]string
 }
+
+// AgentEnv is the environment variable that, set to 1, tells up1x that an agent runs it:
+// see Request.FromAgent.
+const AgentEnv = "UP1X_AGENT"
 
 // ActionFunc runs an action.
 type ActionFunc func(ctx context.Context, r *Request) (*Result, error)
@@ -375,7 +384,7 @@ func (s *Server) invoke(ctx context.Context, params jsontext.Value, dryRun bool)
 	r := &Request{
 		Run: p.Run, Action: p.Action, Attempt: p.Attempt, IdempotencyKey: p.IdempotencyKey,
 		FencingToken: p.FencingToken, FencingScope: p.FencingScope, FromScope: p.FromScope, Deadline: deadline,
-		Object: p.Object, Traits: p.Traits, Inputs: p.Inputs, Answers: p.Answers, Checkpoint: p.Checkpoint, ApprovedPlan: p.ApprovedPlan, Workspace: p.Workspace, Dirs: p.Dirs, Privilege: p.Privilege,
+		Object: p.Object, Traits: p.Traits, Inputs: p.Inputs, Answers: p.Answers, Checkpoint: p.Checkpoint, ApprovedPlan: p.ApprovedPlan, Workspace: p.Workspace, Dirs: p.Dirs, Privilege: p.Privilege, FromAgent: p.FromAgent,
 		token: p.RunToken, conn: conn, cut: map[string]string{},
 	}
 	defer r.endLog()

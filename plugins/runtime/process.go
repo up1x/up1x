@@ -265,6 +265,9 @@ func (p *plugin) processApply(ctx context.Context, r *sdk.Request) (*sdk.Result,
 		argv: argv, dir: r.Workspace, log: filepath.Join(dir, "output.log"), restart: restart,
 		env: slices.Concat(os.Environ(), env), config: digest(argv, env, []string{r.Workspace, restart, sum}),
 	}
+	if r.FromAgent {
+		pr.env = ofAgent(pr.env)
+	}
 	out := &sdk.Result{Outputs: map[string]any{"log": pr.log}}
 	if old := p.procs.get(name); old != nil && old.config == pr.config {
 		select {

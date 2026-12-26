@@ -16,14 +16,23 @@ import (
 // cmdStatus writes how the workspace is: the objects of the kinds from Packages,
 // those that are not Ready first and those that are stopped by themselves, the Runs
 // that have not ended, and the Inputs that await an answer. It leaves out what there
-// is none of, and on a server what the caller may not list. It only reads.
+// is none of, and on a server what the caller may not list. It says so first when an
+// agent at the command line counts as the user. It only reads.
 func cmdStatus(ctx context.Context, s *session, _ *flags) error {
 	var d api.Discovery
-	if err := s.call(ctx, api.MethodDiscover, nil, &d); err != nil {
-		if je, ok := errors.AsType[*jsonrpc.Error](err); !ok || je.Reason() != api.ReasonNotLoaded {
-			return err
-		}
-		return s.printNotLoaded(err)
+	notLoaded := s.call(ctx, api.MethodDiscover, nil, &d)
+	if je, ok := errors.AsType[*jsonrpc.Error](notLoaded); notLoaded != nil && (!ok || je.Reason() != api.ReasonNotLoaded) {
+		return notLoaded
+	}
+	trusted, err := s.agentsTrusted()
+	if err != nil {
+		return err
+	}
+	if trusted != "" {
+		say(s.env.Stdout, "%s\n\n", trusted)
+	}
+	if notLoaded != nil {
+		return s.printNotLoaded(notLoaded)
 	}
 	objs, err := s.objectsOfPackages(ctx, d.Kinds)
 	if err != nil {

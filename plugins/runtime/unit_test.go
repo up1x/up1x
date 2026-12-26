@@ -173,6 +173,47 @@ func TestAUnitIsRunAgainOnlyWhenWhatItRunsChanged(t *testing.T) {
 	}
 }
 
+func TestAUnitOfAnAgentIsMarkedAndThatAloneNeverRunsItAgain(t *testing.T) {
+	for backend, want := range map[string]struct{ again, mark, own string }{
+		backendSystemd: {"systemctl --user restart -- up1x-89abcdef-web.service", "Environment=\"UP1X_AGENT=1\"\n", "Environment=\"UP1X_AGENT=0\"\n"},
+		backendLaunchd: {"launchctl bootstrap gui/", "<key>UP1X_AGENT</key><string>1</string>", "<key>UP1X_AGENT</key><string>0</string>"},
+	} {
+		p, f := unitPlugin(t)
+		spec := map[string]any{"backend": backend, "command": []any{"/bin/web"}, "restart": "always"}
+		// apply converges it, for an agent or not, and checks how often it was run by then and
+		// whether its file has the mark.
+		apply := func(agent bool, times int, marked bool) {
+			t.Helper()
+			r := unitRequest(spec)
+			r.FromAgent = agent
+			if _, err := p.unitApply(t.Context(), r, backend, false); err != nil {
+				t.Fatal(err)
+			}
+			data, err := os.ReadFile(unitFor(backend, false, "89abcdef", "web").path(p.home))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := f.called(want.again); got != times || strings.Contains(string(data), want.mark) != marked {
+				t.Fatalf("%s, for an agent %t: run %d times, want %d; its file, to have the mark %t:\n%s", backend, agent, got, times, marked, data)
+			}
+		}
+		apply(false, 1, false)
+		apply(true, 1, false)
+		// What the spec says of the variable gives way.
+		spec["env"] = map[string]any{"UP1X_AGENT": "0"}
+		apply(true, 2, true)
+		if data, _ := os.ReadFile(unitFor(backend, false, "89abcdef", "web").path(p.home)); strings.Contains(string(data), want.own) {
+			t.Errorf("%s: the file has the variable of the spec too:\n%s", backend, data)
+		}
+		apply(false, 2, true)
+		// One that stopped is run as who has it run now says.
+		clear(f.running)
+		apply(false, 3, false)
+		clear(f.running)
+		apply(true, 4, true)
+	}
+}
+
 func TestAUnitThatAnotherStoreMarkedIsAConflictUntilAdopted(t *testing.T) {
 	for _, backend := range []string{backendSystemd, backendLaunchd} {
 		p, f := unitPlugin(t)

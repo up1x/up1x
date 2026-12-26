@@ -42,11 +42,13 @@ func sessionOn(t *testing.T, kernel jsonrpc.HandlerFunc, out *bytes.Buffer, term
 
 func TestTheYesToADeleteApprovesOnlyTheRunsOfItsTable(t *testing.T) {
 	t.Parallel()
-	light := kinds.Traits{Effect: kinds.EffectWrite, Reversibility: kinds.Reversible, Idempotent: new(true), DryRun: new(false), Privilege: kinds.PrivilegeUser}
+	light := kinds.Traits{Effect: kinds.EffectWrite, Reversibility: kinds.Reversible, Idempotent: new(true), DryRun: new(false), Privilege: kinds.PrivilegeUser, RunsPrograms: new(false)}
 	root := light
 	root.Privilege = kinds.PrivilegeRoot
 	lasting := light
 	lasting.Reversibility = kinds.Irreversible
+	runs := light
+	runs.RunsPrograms = new(true)
 	want := confirmedRun{"uid-1", "remove", traitsText(light, false)}
 	approval := kinds.InputSpec{Type: kinds.InputApproval, RunRef: "r"}
 	for name, tc := range map[string]struct {
@@ -64,6 +66,7 @@ func TestTheYesToADeleteApprovesOnlyTheRunsOfItsTable(t *testing.T) {
 		"another action":              {map[string]confirmedRun{"r": want}, "uid-1", "wipe", light, approval, nil, "", errOtherDelete},
 		"one that is for good now":    {map[string]confirmedRun{"r": want}, "uid-1", "remove", lasting, approval, nil, "", errOtherDelete},
 		"one that runs as root now":   {map[string]confirmedRun{"r": want}, "uid-1", "remove", root, approval, nil, "", errOtherDelete},
+		"one that runs a program now": {map[string]confirmedRun{"r": want}, "uid-1", "remove", runs, approval, nil, "", errOtherDelete},
 		"an object that had no UID":   {map[string]confirmedRun{"r": {"", "remove", want.traits}}, "", "remove", light, approval, nil, "", errOtherDelete},
 		"a Run that was not in it":    {map[string]confirmedRun{"other": want}, "uid-1", "remove", light, approval, nil, kinds.AnswerReject, nil},
 		"a question of the plugin":    {map[string]confirmedRun{"r": want}, "uid-1", "remove", light, kinds.InputSpec{Type: "text", Prompt: "Name"}, map[string]string{kernelrun.LabelRequested: "true"}, "typed", nil},

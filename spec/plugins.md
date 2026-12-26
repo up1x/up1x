@@ -395,6 +395,25 @@ sudo above, and these. In none of them does the program run.
 | a Command with `workdir` | -32016 | `WorkdirOnRemoteHost` |
 | `object/get` of an object the target does not refer to directly | -32010 | `ObjectNotReferenced` |
 
+## Programs of an agent
+
+A person is asked first about a program that comes from an agent
+([`runs.md`](runs.md#programs-from-an-agent)). Once it runs, it does all that the user can,
+so it is marked: for an `action/invoke` with `fromAgent: true`, a program that the plugin
+runs on a machine gets `UP1X_AGENT=1` in its environment, in place of what the spec, the
+inputs and `env.allow` say of that variable. A client of up1x that it starts is then an
+agent too ([`agent-markers.md`](agent-markers.md)), and cannot approve or trust. This is a
+second fence, not a boundary: the program can take the variable away. The Go SDK has
+`Request.FromAgent` and `AgentEnv`.
+
+- `exec` marks the program of each Run, also as root and on another machine. Where what
+  raises the privileges takes no variables, as a rule of sudoers without the tag `SETENV` or
+  `doas`, a program with no other variable runs without the mark.
+- `runtime` marks the program of a Service with each backend, in the file of a service of
+  launchd or systemd too. Whether the mark is there never makes it run a program again: one
+  that a person applied keeps running as it is when an agent converges it as it was, and
+  the other way around.
+
 ## Processes
 
 The kernel records each program it starts in the Store: PID, start time
@@ -483,6 +502,10 @@ The official Package `exec` runs programs, on this machine or on a Host with
 
 A Host that its probe reached is `Ready` `True` with the reason `Probed`.
 
+`run` of a Command, and `exec` and `exec-root` of a Host, have `runsPrograms: true`: a person
+is asked first about what comes from an agent ([`runs.md`](runs.md#programs-from-an-agent)).
+`probe` runs nothing that a spec chooses.
+
 ## The Package http
 
 The official Package `http` calls web APIs without code: the kind
@@ -524,8 +547,8 @@ A kind that wraps one API is a Composition whose calls are actions of an
 | `post` | POST | `write` | `irreversible` | false |
 | `patch` | PATCH | `write` | `irreversible` | false |
 
-All have `privilege: user` and `dryRun: false`. `get` is the default
-action.
+All have `privilege: user`, `dryRun: false` and `runsPrograms: false`. `get` is
+the default action.
 
 Inputs, all optional:
 
@@ -1045,6 +1068,13 @@ the outputs of the last `apply` or `adopt`, which other objects read, such
 as `${db.status.outputs.host}` in a Composition. It also holds `backend` and
 `scope` of the last apply, and for launchd and systemd `unit`, `state` as the
 service manager names it, `pid` and `restarts`.
+
+`apply` and `adopt` have `runsPrograms: true` with `launchd`, `systemd` and `process`, as
+the program then does what the user can, and with `docker` when an item of `volumes` binds
+a path of the workspace without `readOnly`, as the program can then change what runs from
+there. A person is asked first when such a Service comes from an agent
+([`runs.md`](runs.md#programs-from-an-agent)). `apply` with `suspend: true` runs nothing,
+so it has `runsPrograms: false`, as have `remove` and the actions of a Network and a Volume.
 
 With `docker`:
 

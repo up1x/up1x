@@ -74,6 +74,7 @@ type TraitsMatch struct {
 	Effect        []Effect        `json:"effect,omitzero"`
 	Reversibility []Reversibility `json:"reversibility,omitzero"`
 	Privilege     []Privilege     `json:"privilege,omitzero"`
+	RunsPrograms  *bool           `json:"runsPrograms,omitzero"`
 }
 
 // Require is the obligation a require Policy adds to a Run.

@@ -73,7 +73,7 @@ spec:
   actions:
     - name: send
       inputs: { type: object, required: [text], properties: { text: { type: string } } }
-      traits: { effect: write, reversibility: reversible, idempotent: true, privilege: user }
+      traits: { effect: write, reversibility: reversible, idempotent: true, privilege: user, runsPrograms: false }
 `,
 	"pkgs/svc/defs/channel.yaml": `apiVersion: up1x.dev/v1alpha1
 kind: Definition
@@ -93,7 +93,7 @@ spec:
   actions:
     - name: notify
       inputs: { type: object, required: [text], properties: { text: { type: string } } }
-      traits: { effect: write, reversibility: reversible, idempotent: true, privilege: user }
+      traits: { effect: write, reversibility: reversible, idempotent: true, privilege: user, runsPrograms: false }
 `,
 }
 
@@ -753,7 +753,7 @@ spec:
   versions: [{ name: v1, served: true, storage: true }]
   actions:
     - name: start
-      traits: { effect: write, reversibility: reversible, idempotent: true, privilege: user }
+      traits: { effect: write, reversibility: reversible, idempotent: true, privilege: user, runsPrograms: false }
 `
 	files["pkgs/svc/defs/db.yaml"] = strings.Replace(files["pkgs/svc/defs/db.yaml"], "  owner: { plugin: svc }\n",
 		"  owner: { plugin: svc }\n  implements: [{ interface: start.example.com/v1, actions: { start: up } }]\n", 1)

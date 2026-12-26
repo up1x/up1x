@@ -228,4 +228,7 @@ CREATE TABLE webhooks (
 CREATE INDEX webhooks_uid ON webhooks (uid);
 INSERT INTO counters (name, value) SELECT 'eventsBytes', COALESCE(SUM(LENGTH(event)), 0) FROM events;
 `,
+
+	// Records keep who last wrote what each field manager declares: writers.
+	``,
 }

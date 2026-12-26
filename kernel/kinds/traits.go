@@ -39,6 +39,10 @@ type Traits struct {
 	Idempotent    *bool         `json:"idempotent,omitzero"`
 	DryRun        *bool         `json:"dryRun,omitzero"`
 	Privilege     Privilege     `json:"privilege,omitzero"`
+	// RunsPrograms says whether the action runs, on the machine that the plugin works
+	// on, a program that the spec or the inputs choose. Nobody is asked about it unless
+	// the program comes from an agent.
+	RunsPrograms *bool `json:"runsPrograms,omitzero"`
 	// Assumed reports, of complete traits, that they are irreversible only as
 	// nobody wrote whether the action can be undone. It is no claim, so that it is
 	// left out wherever traits are written.
@@ -46,8 +50,8 @@ type Traits struct {
 }
 
 // Complete returns base traits with every unwritten field set to its most
-// dangerous value: write, irreversible, not idempotent, no dry run, and
-// root. A nil receiver stands for traits that are not written at all.
+// dangerous value: write, irreversible, not idempotent, no dry run, root, and
+// running programs. A nil receiver stands for traits that are not written at all.
 // Complete traits are complete again unchanged.
 func (t *Traits) Complete() Traits {
 	out := Traits{
@@ -56,6 +60,7 @@ func (t *Traits) Complete() Traits {
 		Idempotent:    new(false),
 		DryRun:        new(false),
 		Privilege:     PrivilegeRoot,
+		RunsPrograms:  new(true),
 		Assumed:       true,
 	}
 	if t == nil {
@@ -76,14 +81,18 @@ func (t *Traits) Complete() Traits {
 	if t.Privilege != "" {
 		out.Privilege = t.Privilege
 	}
+	if t.RunsPrograms != nil {
+		out.RunsPrograms = new(*t.RunsPrograms)
+	}
 	return out
 }
 
 // Lighter returns the JSON names of the fields that the partial traits t
 // writes with a value lighter than the complete traits base, in field
 // order. Heavier means write over read over none, irreversible over
-// compensable over reversible, root over user, and false over true for
-// idempotent and dryRun. Fields that t does not write are never lighter.
+// compensable over reversible, root over user, false over true for idempotent and
+// dryRun, and true over false for runsPrograms. Fields that t does not write are
+// never lighter.
 func (t *Traits) Lighter(base Traits) []string {
 	var out []string
 	if t.Effect != "" && effectRank[t.Effect] < effectRank[base.Effect] {
@@ -100,6 +109,9 @@ func (t *Traits) Lighter(base Traits) []string {
 	}
 	if t.Privilege != "" && privilegeRank[t.Privilege] < privilegeRank[base.Privilege] {
 		out = append(out, "privilege")
+	}
+	if t.RunsPrograms != nil && !*t.RunsPrograms && (base.RunsPrograms == nil || *base.RunsPrograms) {
+		out = append(out, "runsPrograms")
 	}
 	return out
 }
@@ -129,13 +141,17 @@ func (t Traits) Heavier(set Traits) Traits {
 	if set.Privilege != "" && privilegeRank[set.Privilege] > privilegeRank[out.Privilege] {
 		out.Privilege = set.Privilege
 	}
+	if set.RunsPrograms != nil && *set.RunsPrograms {
+		out.RunsPrograms = new(true)
+	}
 	return out
 }
 
 // Worst returns the complete traits that are the heaviest of each of
 // traits, field by field: the heaviest effect, reversibility and privilege,
-// and idempotent and dryRun only when every one of them is. Without traits
-// it returns the heaviest traits of all, as for traits not written.
+// idempotent and dryRun only when every one of them is, and runsPrograms when any
+// one does. Without traits it returns the heaviest traits of all, as for traits not
+// written.
 func Worst(traits ...Traits) Traits {
 	if len(traits) == 0 {
 		// What is not known at all is taken as written.

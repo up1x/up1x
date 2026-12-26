@@ -74,6 +74,10 @@ type Record struct {
 	// object. Writes through apply keep them.
 	Owners Owners `json:"owners,omitzero"`
 
+	// Writers holds, by field manager, who last changed what each one owns of the
+	// declared spec. An apply sets it. It is nil for an object that no apply wrote.
+	Writers map[string]Writer `json:"writers,omitzero"`
+
 	// Files holds the files and folders of the workspace that the effective
 	// spec holds, as render read them, by "<format>:<path>". Each value is
 	// an object with the digest of the blob of its content, or null for one that
@@ -117,6 +121,13 @@ type Owners struct {
 	Labels      map[string]string `json:"labels,omitzero"`
 	Annotations map[string]string `json:"annotations,omitzero"`
 	Ownership   string            `json:"ownership,omitzero"`
+}
+
+// Writer is the principal on whose behalf a part of a declared spec was written, and
+// the surface that it was written through.
+type Writer struct {
+	Principal string `json:"principal"`
+	Surface   string `json:"surface,omitzero"`
 }
 
 // Author is who sets the declared spec of an object in a write: the

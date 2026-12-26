@@ -82,6 +82,7 @@ type invokeParams struct {
 	Workspace      string            `json:"workspace,omitzero"`
 	Dirs           map[string]string `json:"dirs,omitzero"`
 	Privilege      *Privilege        `json:"privilege,omitzero"`
+	FromAgent      bool              `json:"fromAgent,omitzero"`
 	Checkpoint     map[string]any    `json:"checkpoint,omitzero"`
 }
 
@@ -344,6 +345,7 @@ type Traits struct {
 	Idempotent    bool   `json:"idempotent"`
 	DryRun        bool   `json:"dryRun"`
 	Privilege     string `json:"privilege"`
+	RunsPrograms  bool   `json:"runsPrograms"`
 }
 
 // Plan is what a dry run would do, in the form of spec/plan.schema.json.

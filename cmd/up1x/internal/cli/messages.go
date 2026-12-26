@@ -28,6 +28,8 @@ const (
 	msgPackageWritten   = "PackageFileWritten"
 	msgTrusted          = "Trusted"
 	msgNotTrusted       = "NotTrusted"
+	msgAgentsTrusted    = "AgentsTrusted"
+	msgAgentsNotTrusted = "AgentsNotTrusted"
 	msgStatusObjects    = "StatusObjects"
 	msgStatusRuns       = "StatusRuns"
 	msgStatusInputs     = "StatusInputs"
@@ -158,6 +160,8 @@ var messages = map[string]string{ //nolint:gosec // texts of messages, not crede
 	msgPackageWritten:     "wrote %s",
 	msgTrusted:            "the workspace %s is trusted",
 	msgNotTrusted:         "the workspace %s is not trusted on this machine; review it and run up1x trust",
+	msgAgentsTrusted:      "an agent at the command line counts as you in this workspace; up1x trust --agents=false stops that",
+	msgAgentsNotTrusted:   "an agent at the command line no longer counts as you in this workspace",
 	msgStatusObjects:      "Objects:",
 	msgStatusRuns:         "Runs that have not ended:",
 	msgStatusInputs:       "Awaiting an answer:",

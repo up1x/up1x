@@ -54,6 +54,10 @@
               "items": {
                 "enum": ["user", "root"]
               }
+            },
+            "runsPrograms": {
+              "type": "boolean",
+              "description": "Whether the action runs programs that the spec or the inputs choose."
             }
           }
         },

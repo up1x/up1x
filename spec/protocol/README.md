@@ -255,6 +255,14 @@ A key that a Secret no longer declares is refused even when the store
 still holds a value written for it. Values from a secret source arrive
 in a later version.
 
+### Programs of an agent
+
+`action/invoke` carries `fromAgent: true` when an agent asked for the Run, chose
+its inputs, or was the last to write the spec of its target or of a Run above it
+([`../runs.md`](../runs.md#programs-from-an-agent)). The plugin then marks each
+program that it runs on a machine for the Run, as
+[`../plugins.md`](../plugins.md#programs-of-an-agent) says.
+
 ### action/privilegedArgv
 
 `action/privilegedArgv` asks what an action with privilege root gives to

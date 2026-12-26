@@ -14,6 +14,7 @@ import (
 	"github.com/up1x/up1x/kernel/internal/kerneltest"
 	"github.com/up1x/up1x/kernel/kinds"
 	"github.com/up1x/up1x/kernel/object"
+	"github.com/up1x/up1x/kernel/policy"
 	"github.com/up1x/up1x/kernel/principal"
 	"github.com/up1x/up1x/kernel/render"
 	"github.com/up1x/up1x/kernel/run"
@@ -36,15 +37,15 @@ func flowFiles(policies string) map[string]string {
 		"pkgs/machines/bin/plugin":        "#!/bin/sh\n",
 		"pkgs/machines/defs/step.yaml": def("Step", "steps", "{ test: { type: object }, peer: { type: string, x-up1x-ref: { kind: flows.example.com/Step } } }", `  actions:
     - name: do
-      traits: { effect: write, reversibility: reversible, idempotent: true, privilege: user }
+      traits: { effect: write, reversibility: reversible, idempotent: true, privilege: user, runsPrograms: false }
     - name: once
-      traits: { effect: write, reversibility: reversible, idempotent: false, privilege: user }
+      traits: { effect: write, reversibility: reversible, idempotent: false, privilege: user, runsPrograms: false }
     - name: wipe
-      traits: { effect: write, reversibility: irreversible, idempotent: true, privilege: user }
+      traits: { effect: write, reversibility: irreversible, idempotent: true, privilege: user, runsPrograms: false }
     - name: raise
-      traits: { effect: write, reversibility: reversible, idempotent: true, privilege: root }
+      traits: { effect: write, reversibility: reversible, idempotent: true, privilege: root, runsPrograms: false }
     - name: look
-      traits: { effect: read, reversibility: reversible, idempotent: true, privilege: user }
+      traits: { effect: read, reversibility: reversible, idempotent: true, privilege: user, runsPrograms: false }
 `),
 		"pkgs/machines/defs/flow.yaml": def("Flow", "flows", "{ test: { type: object }, timeout: { type: string } }", `  actions:
     - name: run
@@ -445,6 +446,33 @@ func TestTheChildOfAnOrchestratorThatAnAgentAppliedIsAnAgents(t *testing.T) {
 	kids := e.children(parent)
 	if len(kids) != 1 || kids[0].Spec.Principal != "agent:budi" {
 		t.Errorf("children = %+v, want one for agent:budi", kids)
+	}
+}
+
+func TestAStepThatRunsAProgramIsAskedAboutWhenAnAgentWroteTheSteps(t *testing.T) {
+	for by, asks := range map[principal.Principal]bool{principal.User("budi"): false, principal.Agent("budi"): true} {
+		e, a := newFlowEnv(t, "traits: [{ kind: Step, action: do, set: { runsPrograms: true } }]\n")
+		e.start()
+		e.step("a", `{"do": "succeed"}`)
+		f, err := e.flow(a, by, steps("", "one:a:do"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		// A person runs it.
+		parent := e.submit(f, "run", runOptions{})
+		if asks {
+			e.await(parent, "waiting for its step", func(run.State) bool { return len(e.children(parent)) == 1 })
+			step := e.children(parent)[0].Record.Object.Metadata.Name
+			e.awaitPhase(step, kinds.PhaseAwaitingInput)
+			if in := e.input(step + "-0"); in.Spec.Prompt != policy.PromptProgram {
+				t.Errorf("the step asks with %q, want %s", in.Spec.Prompt, policy.PromptProgram)
+			}
+			e.approve(step)
+		}
+		e.awaitPhase(parent, kinds.PhaseSucceeded)
+		if kids := e.children(parent); len(kids) != 1 || len(kids[0].Status.Obligations) > 0 != asks {
+			t.Errorf("the steps that %s wrote = %+v, want one that is asked about: %t", by, kids, asks)
+		}
 	}
 }
 

@@ -551,12 +551,16 @@ func (a *Applier) prepare(ctx context.Context, tx *store.Tx, obj object.Object, 
 	}
 	if it.cur == nil {
 		it.rec = store.Record{Object: merged, Owners: owners}
-		return it, conflicts, nil
+		it.rec.Writers, err = writers(nil, it.rec, req)
+		return it, conflicts, err
 	}
 	it.rec = cur
 	it.rec.Object.Spec = merged.Spec
 	it.rec.Object.Metadata = merged.Metadata
 	it.rec.Owners = owners
+	if it.rec.Writers, err = writers(&cur, it.rec, req); err != nil {
+		return item{}, nil, err
+	}
 	if declares && len(conflicts) == 0 {
 		if err := redeclare(ctx, tx, &it.rec, now); err != nil {
 			return item{}, nil, err

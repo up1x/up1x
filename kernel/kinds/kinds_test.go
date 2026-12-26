@@ -153,7 +153,7 @@ func TestTraitsAbsentEmptyAndPartialAreDistinct(t *testing.T) {
 		t.Errorf("partial traits = %+v", partial)
 	}
 
-	worst := kinds.Traits{Effect: kinds.EffectWrite, Reversibility: kinds.Irreversible, Idempotent: new(false), DryRun: new(false), Privilege: kinds.PrivilegeRoot, Assumed: true}
+	worst := kinds.Traits{Effect: kinds.EffectWrite, Reversibility: kinds.Irreversible, Idempotent: new(false), DryRun: new(false), Privilege: kinds.PrivilegeRoot, RunsPrograms: new(true), Assumed: true}
 	for name, tr := range map[string]*kinds.Traits{"absent": absent, "empty": empty} {
 		if diff := cmp.Diff(worst, tr.Complete()); diff != "" {
 			t.Errorf("%s Complete (-want +got):\n%s", name, diff)
@@ -162,7 +162,7 @@ func TestTraitsAbsentEmptyAndPartialAreDistinct(t *testing.T) {
 	wantPartial := worst
 	wantPartial.Effect = kinds.EffectRead
 	if diff := cmp.Diff(wantPartial, partial.Complete()); diff != "" {
-		t.Errorf("partial Complete keeps root when privilege is not written (-want +got):\n%s", diff)
+		t.Errorf("partial Complete keeps root and runsPrograms when they are not written (-want +got):\n%s", diff)
 	}
 }
 

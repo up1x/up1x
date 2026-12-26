@@ -2,7 +2,6 @@ package userconfig
 
 import (
 	"cmp"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -10,6 +9,7 @@ import (
 	"time"
 
 	"go.yaml.in/yaml/v4"
+	"golang.org/x/sys/unix"
 
 	"github.com/up1x/up1x/kernel/internal/atomicfile"
 	"github.com/up1x/up1x/kernel/jcs"
@@ -34,6 +34,9 @@ type TrustRecord struct {
 	// or empty in a record of before it was kept, which is that of a local
 	// kernel.
 	Profile string
+	// Agents reports that the user has an agent at the command line judged as
+	// themselves in the workspace.
+	Agents bool
 }
 
 // trustEntry is one entry of trust.yaml.
@@ -42,6 +45,7 @@ type trustEntry struct {
 	Lock    string `json:"lock" yaml:"lock"`
 	Sources string `json:"sources" yaml:"sources"`
 	Profile string `json:"profile,omitzero" yaml:"profile,omitempty"`
+	Agents  bool   `json:"agents,omitzero" yaml:"agents,omitempty"`
 	At      string `json:"at" yaml:"at"`
 }
 
@@ -91,7 +95,7 @@ func (f *Folder) Lookup(path string) (TrustRecord, bool, error) {
 		return TrustRecord{}, false, nil
 	}
 	e := content.Workspaces[i]
-	return TrustRecord{Path: e.Path, Lock: e.Lock, Sources: e.Sources, Profile: e.Profile}, true, nil
+	return TrustRecord{Path: e.Path, Lock: e.Lock, Sources: e.Sources, Profile: e.Profile, Agents: e.Agents}, true, nil
 }
 
 // Record writes r to trust.yaml at the time at, replacing the entry for the
@@ -101,11 +105,26 @@ func (f *Folder) Record(r TrustRecord, at time.Time) error {
 	if err != nil {
 		return fmt.Errorf("resolve workspace path: %w", err)
 	}
+	// The kernel of another workspace may write its entry meanwhile. The one that comes
+	// later waits, as it would bring back what it read before.
+	root, err := os.OpenRoot(f.path)
+	if err != nil {
+		return fmt.Errorf("write %s: %w", trustFile, err)
+	}
+	defer func() { _ = root.Close() }()
+	dir, err := root.Open(".")
+	if err != nil {
+		return fmt.Errorf("write %s: %w", trustFile, err)
+	}
+	defer func() { _ = dir.Close() }()
+	if err := unix.Flock(int(dir.Fd()), unix.LOCK_EX); err != nil {
+		return fmt.Errorf("write %s: lock its folder: %w", trustFile, err)
+	}
 	content, err := f.readTrust()
 	if err != nil {
 		return err
 	}
-	e := trustEntry{Path: path, Lock: r.Lock, Sources: r.Sources, Profile: r.Profile, At: at.UTC().Format(time.RFC3339)}
+	e := trustEntry{Path: path, Lock: r.Lock, Sources: r.Sources, Profile: r.Profile, Agents: r.Agents, At: at.UTC().Format(time.RFC3339)}
 	i, ok := slices.BinarySearchFunc(content.Workspaces, path, func(e trustEntry, p string) int { return cmp.Compare(e.Path, p) })
 	if ok {
 		content.Workspaces[i] = e
@@ -116,11 +135,7 @@ func (f *Folder) Record(r TrustRecord, at time.Time) error {
 	if err != nil {
 		return fmt.Errorf("encode %s: %w", trustFile, err)
 	}
-	root, err := os.OpenRoot(f.path)
-	if err != nil {
-		return fmt.Errorf("write %s: %w", trustFile, err)
-	}
-	return errors.Join(atomicfile.Write(root, trustFile, data, 0o600), root.Close())
+	return atomicfile.Write(root, trustFile, data, 0o600)
 }
 
 // readTrust reads trust.yaml, sorted by path. A missing file has no

@@ -1,0 +1,280 @@
+package run
+
+import (
+	"context"
+	"errors"
+	"maps"
+	"slices"
+	"strings"
+
+	"github.com/up1x/up1x/kernel/kinds"
+	"github.com/up1x/up1x/kernel/object"
+	"github.com/up1x/up1x/kernel/policy"
+	"github.com/up1x/up1x/kernel/principal"
+	"github.com/up1x/up1x/kernel/render"
+	"github.com/up1x/up1x/kernel/store"
+)
+
+// byHand returns policy.Request.ByHand of the Run c: the Run at the top of the ones
+// that made it was asked for with api/run by its principal, and none of them runs for an
+// agent (forAgent), was caused by an apply, an event or a change of an object, or runs on an
+// object that a write through the API shaped or an agent wrote last, and whose steps it may
+// so have chosen. A retry takes the inputs of the Run that it retries, so that one has to be
+// so too, and a Run that is gone does not tell.
+func byHand(ctx context.Context, tx *store.Tx, c Created, env Env) (bool, error) {
+	for {
+		s := c.Spec
+		if s.CausedBy != nil || s.OnBehalfOf != "" || c.Lifecycle() == LifecycleAdopt {
+			return false, nil
+		}
+		if agent, err := forAgent(ctx, tx, c, env); err != nil || agent {
+			return false, err
+		}
+		// A step that the kernel retries is judged by the retry of its parent.
+		if s.ParentRun == "" {
+			if s.CreatedBy != s.Principal || s.RetryOf == "" {
+				return s.CreatedBy == s.Principal, nil
+			}
+			next, ok, err := runAt(ctx, tx, s.RetryOf)
+			if err != nil || !ok {
+				return false, err
+			}
+			c = next
+			continue
+		}
+		next, rec, ok, err := above(ctx, tx, c)
+		if err != nil || !ok {
+			return false, err
+		}
+		if r, _, err := render.ReadRendered(rec); err != nil || len(r.APIContribution) > 0 {
+			return false, err
+		}
+		if agents, err := agentsOf(ctx, tx, env, rec); err != nil || len(agents) > 0 {
+			return false, err
+		}
+		c = next
+	}
+}
+
+// forAgent reports whether the Run c runs for an agent, other than for one that the user
+// trusts as themselves (Env.TrustAgents). One is trusted that asked at the command line for
+// the Run at the top of those that made c. So is one for whom that runs, or c alone, as it
+// wrote an object, whose writers count by themselves. A model that an action on the way lets
+// choose is not.
+func forAgent(ctx context.Context, tx *store.Tx, c Created, env Env) (bool, error) {
+	by, err := principal.Parse(c.Spec.Principal)
+	if err != nil || !by.IsAgent() || !env.TrustAgents {
+		return by.IsAgent(), err
+	}
+	for c.Spec.ParentRun != "" {
+		next, rec, ok, err := above(ctx, tx, c)
+		if err != nil || !ok {
+			return true, err
+		}
+		if r, _, err := render.ReadRendered(rec); err != nil || r.Actions[next.Spec.Action].Agentic {
+			return true, err
+		}
+		c = next
+	}
+	if by, err = principal.Parse(c.Spec.Principal); err != nil || !by.IsAgent() {
+		return false, err
+	}
+	s := principal.Surface(c.Spec.Surface)
+	return s != principal.CLI && s != principal.Event && s != principal.Controller, nil
+}
+
+// above returns the Run that made the Run c and the target of that, and false when either
+// is gone.
+func above(ctx context.Context, tx *store.Tx, c Created) (Created, store.Record, bool, error) {
+	next, ok, err := runAt(ctx, tx, c.Spec.ParentRun)
+	if err != nil || !ok {
+		return Created{}, store.Record{}, false, err
+	}
+	rec, err := tx.Get(ctx, targetKey(next))
+	if errors.Is(err, store.ErrNotFound) {
+		return Created{}, store.Record{}, false, nil
+	}
+	return next, rec, err == nil, err
+}
+
+// runAt returns the Run named name, and false when it is gone.
+func runAt(ctx context.Context, tx *store.Tx, name string) (Created, bool, error) {
+	c, err := Get(ctx, tx, name)
+	if errors.Is(err, store.ErrNotFound) {
+		return Created{}, false, nil
+	}
+	return c, err == nil, err
+}
+
+// targetKey returns the key of the target of the Run c.
+func targetKey(c Created) object.Key {
+	t := c.Spec.Target
+	return object.Key{APIVersion: t.APIVersion, Kind: t.Kind, Namespace: object.DefaultNamespace, Name: t.Name}
+}
+
+// agentsOf returns policy.Subject.Agents of the object rec: the agents that were the last
+// to write what a field manager declares of its spec, or of that of an Overlay that patches
+// it. One that the user trusts as themselves (Env.TrustAgents) is none for what it applied
+// from the files at the command line. An object without a revision, and a child that its
+// Composition no longer declares, do not tell.
+func agentsOf(ctx context.Context, tx *store.Tx, env Env, rec store.Record) ([]string, error) {
+	for render.IsChild(rec) {
+		key, uid := render.ParentKey(rec)
+		parent, err := tx.Get(ctx, key)
+		if errors.Is(err, store.ErrNotFound) || err == nil && parent.Object.Metadata.UID != uid {
+			return []string{policy.UnknownAgent}, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		rec = parent
+	}
+	wrote := []store.Record{rec}
+	if env.Overlays != nil {
+		for _, name := range env.Overlays(rec.Object) {
+			o, err := tx.Get(ctx, object.Key{APIVersion: kinds.APIVersion, Kind: kinds.Overlay, Namespace: object.DefaultNamespace, Name: name})
+			if err != nil {
+				return nil, err
+			}
+			wrote = append(wrote, o)
+		}
+	}
+	var out []string
+	for _, w := range wrote {
+		by, err := writersOf(ctx, tx, w)
+		if err != nil {
+			return nil, err
+		}
+		if by == nil {
+			return []string{policy.UnknownAgent}, nil
+		}
+		for _, m := range slices.Sorted(maps.Keys(by)) {
+			p, err := principal.Parse(by[m].Principal)
+			if err != nil {
+				return nil, err
+			}
+			trusted := env.TrustAgents && m == render.FieldManagerRootFiles && by[m].Surface == string(principal.CLI)
+			if p.IsAgent() && !trusted {
+				out = append(out, p.String())
+			}
+		}
+	}
+	return out, nil
+}
+
+// writersOf returns store.Record.Writers of rec, or nil when nothing tells who wrote it.
+func writersOf(ctx context.Context, tx *store.Tx, rec store.Record) (map[string]store.Writer, error) {
+	if len(rec.Writers) > 0 {
+		return rec.Writers, nil
+	}
+	// It was written before the store kept them.
+	last, _, ok, err := LastApplier(ctx, tx, rec.Object.Key())
+	if err != nil || !ok {
+		return nil, err
+	}
+	return map[string]store.Writer{"": {Principal: last.String()}}, nil
+}
+
+// agentsAbove returns policy.Request.Agents of the Run c: those of the targets of the Runs
+// above it and, when it has inputs, those that chose them. That is the principal of the Run,
+// or whoever wrote the object on whose behalf it runs, and the same of the Runs above it,
+// which give it its inputs, and of one that it retries, whose inputs it takes. A Run or an
+// object that is gone does not tell.
+func agentsAbove(ctx context.Context, tx *store.Tx, c Created, env Env) ([]string, error) {
+	var out []string
+	for inputs := hasInputs(c.Spec); ; {
+		s := c.Spec
+		if inputs && hasInputs(s) {
+			agent, err := forAgent(ctx, tx, c, env)
+			if err != nil {
+				return nil, err
+			}
+			if agent {
+				out = append(out, s.Principal)
+			}
+			more, err := agentsOnBehalf(ctx, tx, env, s.OnBehalfOf)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, more...)
+		}
+		var next Created
+		var ok bool
+		var err error
+		switch {
+		case s.ParentRun != "":
+			var rec store.Record
+			if next, rec, ok, err = above(ctx, tx, c); ok {
+				var more []string
+				more, err = agentsOf(ctx, tx, env, rec)
+				out = append(out, more...)
+			}
+		case inputs && s.RetryOf != "":
+			next, ok, err = runAt(ctx, tx, s.RetryOf)
+		default:
+			return out, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			return append(out, policy.UnknownAgent), nil
+		}
+		c = next
+	}
+}
+
+// hasInputs reports whether someone may have given the inputs of a Run with spec s. One
+// that the kernel made by itself, such as a converge, has the defaults of its action alone.
+func hasInputs(s kinds.RunSpec) bool {
+	return len(s.Inputs) > 0 && (s.CreatedBy != principal.Kernel || s.ParentRun != "")
+}
+
+// agentsOnBehalf is agentsOf of the object that ref, a RunSpec.OnBehalfOf, names, or
+// nothing for a Run on behalf of none.
+func agentsOnBehalf(ctx context.Context, tx *store.Tx, env Env, ref string) ([]string, error) {
+	if ref == "" {
+		return nil, nil
+	}
+	kind, name, _ := strings.Cut(ref, "/")
+	k, err := render.KindNamed(env.Catalog, kind)
+	if err != nil {
+		return []string{policy.UnknownAgent}, nil //nolint:nilerr // A kind that is gone tells of nobody.
+	}
+	return agentsAt(ctx, tx, env, object.Key{APIVersion: k.APIVersion(), Kind: k.Names.Kind, Namespace: object.DefaultNamespace, Name: name})
+}
+
+// agentsAt is agentsOf of the object with key.
+func agentsAt(ctx context.Context, tx *store.Tx, env Env, key object.Key) ([]string, error) {
+	rec, err := tx.Get(ctx, key)
+	if errors.Is(err, store.ErrNotFound) {
+		return []string{policy.UnknownAgent}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return agentsOf(ctx, tx, env, rec)
+}
+
+// fromAgent reports whether what the Run c runs comes from an agent: one asked for the Run
+// or chose its inputs, or was the last to write the spec of its target or of that of a Run
+// above it. One that the user trusts is an agent here all the same.
+func (iv *Invoker) fromAgent(ctx context.Context, tx *store.Tx, c Created) (bool, error) {
+	if by, err := principal.Parse(c.Spec.Principal); err != nil || by.IsAgent() {
+		return true, err
+	}
+	var env Env
+	if iv.opts.Env != nil {
+		var err error
+		if env, err = iv.opts.Env(ctx, tx); err != nil {
+			return false, err
+		}
+		env.TrustAgents = false
+	}
+	agents, err := agentsAt(ctx, tx, env, targetKey(c))
+	if err != nil || len(agents) > 0 {
+		return true, err
+	}
+	agents, err = agentsAbove(ctx, tx, c, env)
+	return len(agents) > 0, err
+}

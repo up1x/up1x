@@ -236,8 +236,8 @@ For each action of the kind, render derives from the effective spec:
   as holding. For an action of a Composition, the traits of the
   Definition are the heaviest of those of the actions its `calls` call,
   each field as the heaviest, with `idempotent` and `dryRun` true only
-  when they are true for every call, made heavier by the traits it
-  writes: a call of a child has the effective traits of the action of
+  when they are true for every call, and `runsPrograms` when it is for any,
+  made heavier by the traits it writes: a call of a child has the effective traits of the action of
   that child, where a `traitsWhen` that reads a value another child gives
   counts as holding whatever that value is now, and a call of a slot those
   of the action of the object in the slot that implements the action of

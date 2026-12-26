@@ -52,10 +52,10 @@ spec:
         type: object
         properties:
           name: { type: string }
-      traits: { effect: write, reversibility: reversible, idempotent: true, dryRun: false, privilege: user }
+      traits: { effect: write, reversibility: reversible, idempotent: true, dryRun: false, privilege: user, runsPrograms: false }
     - name: remove
       description: Remove the network. It can be created again.
-      traits: { effect: write, reversibility: reversible, idempotent: true, dryRun: false, privilege: user }
+      traits: { effect: write, reversibility: reversible, idempotent: true, dryRun: false, privilege: user, runsPrograms: false }
     - name: adopt
       description: Take over a network that another store marked, by creating it again with the mark of this one.
-      traits: { effect: write, reversibility: reversible, idempotent: true, dryRun: false, privilege: user }
+      traits: { effect: write, reversibility: reversible, idempotent: true, dryRun: false, privilege: user, runsPrograms: false }

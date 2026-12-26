@@ -40,6 +40,9 @@ type flags struct {
 	// stop, start
 	all bool
 
+	// trust; nil leaves it as it is
+	agents *bool
+
 	// adopt
 	fromScope string
 
@@ -150,6 +153,17 @@ func nameFlag(fs *pflag.FlagSet, name, how, what string, at *string) {
 			return usage("--%s takes %s", name, what)
 		}
 		*at = v
+		return nil
+	})
+}
+
+func (f *flags) agentsFlag(fs *pflag.FlagSet) {
+	fs.BoolFunc("agents", "let an agent at the command line do unasked what you may, in this workspace; --agents=false stops that", func(v string) error {
+		on, err := strconv.ParseBool(v)
+		if err != nil {
+			return usage("--agents takes true or false, not %q", v)
+		}
+		f.agents = &on
 		return nil
 	})
 }

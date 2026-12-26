@@ -94,6 +94,7 @@ func cmdDoctor(ctx context.Context, s *session, f *flags) error {
 		}
 		secretWarnings(sp, secretErr, warn)
 	}
+	agentsNote(s, warn)
 	for _, w := range caretZero(s.entry) {
 		warn("%s", w)
 	}
@@ -104,6 +105,16 @@ func cmdDoctor(ctx context.Context, s *session, f *flags) error {
 		return &exitError{code: ExitFailed}
 	}
 	return nil
+}
+
+// agentsNote notes that an agent at the command line counts as the user in the workspace.
+func agentsNote(s *session, warn func(string, ...any)) {
+	trusted, err := s.agentsTrusted()
+	if err != nil {
+		warn("what you trust of the workspace could not be read: %v", err)
+	} else if trusted != "" {
+		say(s.env.Stdout, "note: %s\n", trusted)
+	}
 }
 
 // statusWarnings warns of what the status st of the running kernel says.

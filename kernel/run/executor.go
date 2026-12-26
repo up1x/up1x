@@ -109,6 +109,10 @@ type Env struct {
 	// Rights are, on a server, the Roles that the origin principal of each
 	// Run is judged by. A local kernel has none and judges none.
 	Rights *rbac.Set
+	// TrustAgents reports that the user has an agent at the command line judged as
+	// themselves: what it asks for there, and what it applied from the files. A server
+	// and the profile serve never do.
+	TrustAgents bool
 }
 
 // on returns e for a Run on the object with the UID uid that no Run on the

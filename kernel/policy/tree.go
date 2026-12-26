@@ -30,8 +30,8 @@ type Target struct {
 	// StoredContribution reports a child that is stored with what writes through
 	// the API gave, which Result, of its parents as they are now, may not tell.
 	StoredContribution bool
-	// ByPerson is Subject.ByPerson.
-	ByPerson bool
+	// Agents is Subject.Agents.
+	Agents []string
 }
 
 // SubjectOf returns the subject of a Run of action on t. The action is the
@@ -59,7 +59,7 @@ func SubjectOf(t Target, action string, implements *kinds.RunImplements) (Subjec
 		NameFromRoot:    t.Owners.Object == render.FieldManagerRootFiles || ofPackage(t.Owners.Object),
 		PackageSpec:     slices.ContainsFunc(slices.Collect(maps.Values(t.Owners.Spec)), ofPackage),
 		APIContribution: len(res.APIContribution) > 0 || t.StoredContribution,
-		ByPerson:        t.ByPerson,
+		Agents:          t.Agents,
 		Action:          action,
 		Implements:      implements,
 		Traits:          info.Traits,
@@ -91,7 +91,7 @@ func ChildSubject(parent Subject, c *render.Child, action string) (Subject, erro
 	s.RootLabels = parent.RootLabels
 	s.RootAnnotations = nil
 	s.APIContribution = s.APIContribution || parent.APIContribution
-	s.ByPerson = parent.ByPerson
+	s.Agents = parent.Agents
 	if attrs := unknownAttributes(c.Result.Spec, "object", "spec"); len(attrs) > 0 {
 		s.Unknown = attrs
 	}
@@ -198,7 +198,7 @@ func (n *Node) judged(req Request) (Subject, Request) {
 
 // lightest are the lightest traits of all.
 func lightest() kinds.Traits {
-	return kinds.Traits{Effect: kinds.EffectNone, Reversibility: kinds.Reversible, Idempotent: new(true), DryRun: new(true), Privilege: kinds.PrivilegeUser}
+	return kinds.Traits{Effect: kinds.EffectNone, Reversibility: kinds.Reversible, Idempotent: new(true), DryRun: new(true), Privilege: kinds.PrivilegeUser, RunsPrograms: new(false)}
 }
 
 // ownTraits returns Subject.own of the node i of nodes: of an orchestrator the

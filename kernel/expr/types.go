@@ -271,7 +271,7 @@ func (p *provider) principal() *types.Type {
 func (p *provider) action() *types.Type {
 	traits := p.declare(traitsTypeName, map[string]*types.Type{
 		"effect": types.StringType, "reversibility": types.StringType, "privilege": types.StringType,
-		"idempotent": types.BoolType, "dryRun": types.BoolType,
+		"idempotent": types.BoolType, "dryRun": types.BoolType, "runsPrograms": types.BoolType,
 	})
 	implements := p.declare(implementsTypeName, map[string]*types.Type{
 		"interface": types.StringType, "action": types.StringType,

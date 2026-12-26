@@ -105,7 +105,7 @@ spec:
         type: object
         properties:
           exitCode: { type: integer }
-      traits: { effect: write, reversibility: irreversible, idempotent: false, dryRun: false, privilege: user }
+      traits: { effect: write, reversibility: irreversible, idempotent: false, dryRun: false, privilege: user, runsPrograms: true }
     - name: exec-root
       description: Run a program with arguments as root, through sudo, or as become says on a Host with ssh, and without a shell.
       inputs:
@@ -122,7 +122,7 @@ spec:
         type: object
         properties:
           exitCode: { type: integer }
-      traits: { effect: write, reversibility: irreversible, idempotent: false, dryRun: false, privilege: root }
+      traits: { effect: write, reversibility: irreversible, idempotent: false, dryRun: false, privilege: root, runsPrograms: true }
     - name: probe
       description: Read the facts of the machine into the status.
       outputs:
@@ -132,4 +132,4 @@ spec:
           arch: { type: string }
           hostname: { type: string }
           user: { type: string }
-      traits: { effect: read, reversibility: reversible, idempotent: true, dryRun: false, privilege: user }
+      traits: { effect: read, reversibility: reversible, idempotent: true, dryRun: false, privilege: user, runsPrograms: false }

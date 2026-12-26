@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os/exec"
 	"os/user"
 	"slices"
@@ -25,74 +26,24 @@ func TestAnAgentRunsAndAppliesOverStdio(t *testing.T) {
 		"policies:\n  - { name: agents-run-hello, kind: Command, action: run, by: \"agent:"+u.Username+"\", if: \"object.metadata.name == 'hello'\", allow: true }\ncommands:\n", 1))
 	w.must("trust")
 	w.must("apply")
-	cmd := exec.CommandContext(t.Context(), built.up1x, "mcp")
-	cmd.Dir, cmd.Env = w.ws, w.env
-	in, err := cmd.StdinPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	out, err := cmd.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	lines := bufio.NewReader(out)
-	type answer struct {
-		Result struct {
-			Tools             []struct{ Name string }
-			IsError           bool
-			StructuredContent struct {
-				Run, Phase, DiffID string
-				Error              struct{ Reason string }
-			}
-		}
-		Error any
-	}
-	request := func(method, params string) answer {
-		t.Helper()
-		const meta = `"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}`
-		if _, err := fmt.Fprintf(in, `{"jsonrpc":"2.0","id":1,"method":%q,"params":{%s%s}}`+"\n", method, meta, params); err != nil {
-			t.Fatal(err)
-		}
-		line, err := lines.ReadBytes('\n')
-		if err != nil {
-			t.Fatal(err)
-		}
-		var a answer
-		if err := json.Unmarshal(line, &a); err != nil || a.Error != nil {
-			t.Fatalf("%s: %v: %s", method, err, line)
-		}
-		return a
-	}
-	call := func(tool, args string) answer {
-		t.Helper()
-		a := request("tools/call", fmt.Sprintf(`,"name":%q,"arguments":%s`, tool, args))
-		if a.Result.IsError {
-			t.Fatalf("%s %s: %+v", tool, args, a.Result.StructuredContent.Error)
-		}
-		return a
-	}
+	a := w.agent()
 
-	if list := request("tools/list", "").Result.Tools; !slices.ContainsFunc(list, func(t struct{ Name string }) bool { return t.Name == "up1x_run" }) {
+	if list := a.request("tools/list", "").Result.Tools; !slices.ContainsFunc(list, func(t struct{ Name string }) bool { return t.Name == "up1x_run" }) {
 		t.Errorf("tools = %v, want up1x_run", list)
 	}
-	if r := call("up1x_run", `{"up1x_target":"command/hello"}`).Result.StructuredContent; r.Phase != "Succeeded" {
+	if r := a.call("up1x_run", `{"up1x_target":"command/hello"}`); r.Phase != "Succeeded" {
 		t.Errorf("up1x_run command/hello = %+v, want Succeeded", r)
 	}
-	const objects = `"objects":[{"apiVersion":"exec.up1x.dev/v1alpha1","kind":"Command","metadata":{"name":"bye"},"spec":{"argv":["echo","bye"]}}]`
-	id := call("up1x_apply", `{`+objects+`}`).Result.StructuredContent.DiffID
-	call("up1x_apply", fmt.Sprintf(`{%s,"diffId":%q}`, objects, id))
+	a.apply(`{"apiVersion":"exec.up1x.dev/v1alpha1","kind":"Command","metadata":{"name":"bye"},"spec":{"argv":["echo","bye"]}}`)
 	w.must("get", "command/bye")
 	// What an agent wrote through the API is freed by no Policy.
-	r := call("up1x_run", `{"up1x_target":"command/bye"}`).Result.StructuredContent
+	r := a.call("up1x_run", `{"up1x_target":"command/bye"}`)
 	if r.Phase != "AwaitingInput" {
 		t.Errorf("up1x_run command/bye = %+v, want AwaitingInput", r)
 	}
 	// Nor does it take away what a person is to answer.
 	for target, reason := range map[string]string{"input/" + r.Run + "-0": apply.ReasonKindNotApplicable, "run/" + r.Run: apply.ReasonRunNotEnded} {
-		a := request("tools/call", fmt.Sprintf(`,"name":"up1x_delete","arguments":{"up1x_target":%q}`, target))
+		a := a.request("tools/call", fmt.Sprintf(`,"name":"up1x_delete","arguments":{"up1x_target":%q}`, target))
 		if got := a.Result.StructuredContent.Error.Reason; got != reason {
 			t.Errorf("up1x_delete %s = %q, want %s", target, got, reason)
 		}
@@ -101,10 +52,89 @@ func TestAnAgentRunsAndAppliesOverStdio(t *testing.T) {
 		t.Errorf("approve printed %q, want the Run to go on", r.stdout)
 	}
 
-	if err := in.Close(); err != nil {
+	if err := a.in.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := cmd.Wait(); err != nil {
+	if err := a.cmd.Wait(); err != nil {
 		t.Errorf("up1x mcp, once its input ended: %v", err)
 	}
+}
+
+// mcpAgent is an agent whose only way to up1x is up1x mcp.
+type mcpAgent struct {
+	t     *testing.T
+	cmd   *exec.Cmd
+	in    io.WriteCloser
+	lines *bufio.Reader
+}
+
+// mcpAnswer is what the tests read of an answer of up1x mcp.
+type mcpAnswer struct {
+	Result struct {
+		Tools             []struct{ Name string }
+		IsError           bool
+		StructuredContent mcpResult
+	}
+	Error any
+}
+
+// mcpResult is what the tests read of the result of a tool.
+type mcpResult struct {
+	Run, Phase, DiffID string
+	Runs               []struct{ Run, Phase string }
+	Error              struct{ Reason string }
+}
+
+// agent starts up1x mcp in the workspace, until the test ends.
+func (w *world) agent() *mcpAgent {
+	w.t.Helper()
+	cmd := exec.CommandContext(w.t.Context(), built.up1x, "mcp")
+	cmd.Dir, cmd.Env = w.ws, w.env
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		w.t.Fatal(err)
+	}
+	w.t.Cleanup(func() { _ = in.Close(); _ = cmd.Wait() })
+	return &mcpAgent{t: w.t, cmd: cmd, in: in, lines: bufio.NewReader(out)}
+}
+
+func (a *mcpAgent) request(method, params string) mcpAnswer {
+	a.t.Helper()
+	const meta = `"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}`
+	if _, err := fmt.Fprintf(a.in, `{"jsonrpc":"2.0","id":1,"method":%q,"params":{%s%s}}`+"\n", method, meta, params); err != nil {
+		a.t.Fatal(err)
+	}
+	line, err := a.lines.ReadBytes('\n')
+	if err != nil {
+		a.t.Fatal(err)
+	}
+	var out mcpAnswer
+	if err := json.Unmarshal(line, &out); err != nil || out.Error != nil {
+		a.t.Fatalf("%s: %v: %s", method, err, line)
+	}
+	return out
+}
+
+// call calls a tool that has to succeed.
+func (a *mcpAgent) call(tool, args string) mcpResult {
+	a.t.Helper()
+	out := a.request("tools/call", fmt.Sprintf(`,"name":%q,"arguments":%s`, tool, args))
+	if out.Result.IsError {
+		a.t.Fatalf("%s %s: %+v", tool, args, out.Result.StructuredContent.Error)
+	}
+	return out.Result.StructuredContent
+}
+
+// apply applies objects, JSON objects joined by commas, in the two steps of up1x_apply.
+func (a *mcpAgent) apply(objects string) mcpResult {
+	a.t.Helper()
+	id := a.call("up1x_apply", `{"objects":[`+objects+`]}`).DiffID
+	return a.call("up1x_apply", fmt.Sprintf(`{"objects":[%s],"diffId":%q}`, objects, id))
 }

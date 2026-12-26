@@ -232,6 +232,9 @@
             "user",
             "root"
           ]
+        },
+        "runsPrograms": {
+          "type": "boolean"
         }
       }
     }

@@ -31,6 +31,8 @@ func TestMain(m *testing.M) {
 		// tests can be given.
 		if fake := os.Getenv("UP1X_TEST_FAKE_SSH"); fake != "" {
 			findSSH = func() (string, error) { return fake, nil }
+			// No program that it runs is given it.
+			_ = os.Unsetenv("UP1X_TEST_FAKE_SSH")
 		}
 		os.Exit(newServer().Main())
 	}
@@ -232,6 +234,23 @@ func (k *kernel) invokeRoot(kind, name, action string, spec, inputs map[string]a
 	return o
 }
 
+// invokeFor invokes an action whose program comes from an agent, with the traits
+// privilege.
+func (k *kernel) invokeFor(privilege, kind, name, action string, spec, inputs map[string]any, workspace string) outcome {
+	k.t.Helper()
+	if inputs == nil {
+		inputs = map[string]any{}
+	}
+	p := invokeParams(kind, name, action, spec, inputs, workspace)
+	p["fromAgent"] = true
+	if privilege == "root" {
+		p["traits"].(map[string]any)["privilege"] = "root"
+		p["privilege"] = map[string]any{"password": k.password != ""}
+	}
+	_, o := k.call("action/invoke", p)
+	return o
+}
+
 func invokeParams(kind, name, action string, spec, inputs map[string]any, workspace string) map[string]any {
 	return map[string]any{
 		"runToken": "token-under-test", "run": "r1", "action": action, "attempt": 1,
@@ -345,6 +364,41 @@ func TestCommandArgvAndStderr(t *testing.T) {
 	o := k.invoke("Command", "warn", "run", map[string]any{"argv": []string{"sh", "-c", "echo oops >&2"}}, nil, t.TempDir())
 	if o.err != nil || o.logs["stderr"] != "oops\n" {
 		t.Errorf("run = %v, logs %v", o.err, o.logs)
+	}
+}
+
+// printMark prints the variable that marks the programs of an agent, and how often it is
+// in the environment.
+var printMark = []string{"sh", "-c", `printf '%s ' "$UP1X_AGENT"; env | grep -c '^UP1X_AGENT='; true`}
+
+func TestAProgramFromAnAgentIsMarkedAsItsWhateverTheSpecSays(t *testing.T) {
+	// An agent that runs the tests may be marked itself.
+	t.Setenv(sdk.AgentEnv, "")
+	if err := os.Unsetenv(sdk.AgentEnv); err != nil {
+		t.Fatal(err)
+	}
+	k := start(t)
+	ws := t.TempDir()
+	for name, env := range map[string]map[string]any{
+		"no variable of the spec":          nil,
+		"one that takes the mark away":     {"UP1X_AGENT": ""},
+		"one that says something else":     {"UP1X_AGENT": "0"},
+		"one whose name ends the name":     {"UP1X_AGENT=": "x"},
+		"one whose name holds a value too": {"UP1X_AGENT=0": "", "A": "1"},
+	} {
+		if o := k.invokeFor("user", "Command", "c", "run", map[string]any{"argv": printMark, "env": env}, nil, ws); o.err != nil || o.logs["stdout"] != "1 1\n" {
+			t.Errorf("%s: a Command of an agent sees %q (%v), want the mark once", name, o.logs["stdout"], o.err)
+		}
+	}
+	if o := k.invokeFor("user", "Host", "local", "exec", map[string]any{}, map[string]any{"args": printMark}, ws); o.err != nil || o.logs["stdout"] != "1 1\n" {
+		t.Errorf("exec of an agent sees %q (%v), want the mark once", o.logs["stdout"], o.err)
+	}
+	// What a person has it run is not marked, and what they write in the spec stays.
+	if o := k.invoke("Command", "c", "run", map[string]any{"argv": printMark}, nil, ws); o.err != nil || o.logs["stdout"] != " 0\n" {
+		t.Errorf("a Command of a person sees %q (%v), want no mark", o.logs["stdout"], o.err)
+	}
+	if o := k.invoke("Command", "c", "run", map[string]any{"argv": printMark, "env": map[string]any{"UP1X_AGENT": "0"}}, nil, ws); o.err != nil || o.logs["stdout"] != "0 1\n" {
+		t.Errorf("a Command of a person that sets the variable sees %q (%v), want its own", o.logs["stdout"], o.err)
 	}
 }
 

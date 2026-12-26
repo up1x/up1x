@@ -119,7 +119,7 @@ func printWarnings(s *session, warnings []string) {
 
 func cmdTrust(ctx context.Context, s *session, f *flags) error {
 	var res apply.TrustResult
-	if err := s.call(ctx, api.MethodTrust, api.TrustParams{Entry: s.entry.Name, Offline: f.offline}, &res); err != nil {
+	if err := s.call(ctx, api.MethodTrust, api.TrustParams{Entry: s.entry.Name, Offline: f.offline, Agents: f.agents}, &res); err != nil {
 		return err
 	}
 	if f.output != "" {
@@ -134,8 +134,35 @@ func cmdTrust(ctx context.Context, s *session, f *flags) error {
 		where = "of the server " + s.remote.Name
 	}
 	say(s.env.Stdout, "%s\n", msg(msgTrusted, where))
+	trusted, err := s.agentsTrusted()
+	switch {
+	case err != nil:
+		return err
+	case trusted != "":
+		say(s.env.Stdout, "%s\n", trusted)
+	case f.agents != nil && !*f.agents:
+		say(s.env.Stdout, "%s\n", msg(msgAgentsNotTrusted))
+	}
 	s.hint("up1x apply")
 	return nil
+}
+
+// agentsTrusted returns the line that tells that an agent at the command line counts as
+// the user in the workspace, or nothing. None does on a server, which hello tells, and with
+// the profile serve.
+func (s *session) agentsTrusted() (string, error) {
+	if s.remote != nil || s.server {
+		return "", nil
+	}
+	folder, err := userFolder()
+	if err != nil {
+		return "", err
+	}
+	rec, _, err := folder.Lookup(s.entry.Dir)
+	if err != nil || !rec.Agents || rec.Profile == string(kinds.ProfileServe) {
+		return "", err
+	}
+	return msg(msgAgentsTrusted), nil
 }
 
 func cmdGet(ctx context.Context, s *session, f *flags) error {

@@ -11,7 +11,7 @@
       {
         "name": "send",
         "inputs": {"required": ["text"], "properties": {"text": {"type": "string"}, "level": {"enum": ["info", "warn", "error"]}}},
-        "traits": {"effect": "write", "reversibility": "irreversible", "privilege": "user"}
+        "traits": {"effect": "write", "reversibility": "irreversible", "privilege": "user", "runsPrograms": false}
       }
     ]
   }

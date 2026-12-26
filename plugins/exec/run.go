@@ -28,6 +28,30 @@ type program struct {
 	stdin string
 }
 
+// runOn runs p for the Run r on the remote Host h, or on this machine without one. A
+// program that comes from an agent is marked last, so that up1x knows it for one whatever
+// the spec sets. The name of a variable of the spec may hold a =, which ends it.
+func runOn(ctx context.Context, r *sdk.Request, h *remote, p program) (*sdk.Result, error) {
+	if r.FromAgent {
+		maps.DeleteFunc(p.env, func(k, _ string) bool { return strings.HasPrefix(k, sdk.AgentEnv+"=") })
+		p.env[sdk.AgentEnv] = "1"
+	}
+	if h != nil {
+		return executeRemote(ctx, r, h, p)
+	}
+	return execute(ctx, r, p)
+}
+
+// refusedMark reports whether err says that what raises the privileges of a program takes
+// no variables, when env holds none but the mark of an agent. Nothing ran then, and it runs
+// again without the mark, rather than never under such a rule: as root it could take the
+// mark off by itself, and a person let it run as root.
+func refusedMark(err error, env map[string]string) bool {
+	e, ok := errors.AsType[*sdk.Error](err)
+	_, marked := env[sdk.AgentEnv]
+	return ok && e.Reason == sdk.ReasonSudoEnvDenied && marked && len(env) == 1
+}
+
 // execute runs p for the Run r: its output goes to the log of the Run, and
 // an exit code other than 0 fails the Run with the reason ExitCode. An
 // action with privilege root runs p as root, through sudo.
@@ -99,8 +123,12 @@ func executeRoot(ctx context.Context, r *sdk.Request, p program) (*sdk.Result, e
 	if err != nil {
 		return nil, err
 	}
-	argv := append([]string{path}, p.argv[1:]...)
-	code, err := sdk.Sudo(ctx, r, sdk.SudoCommand{Argv: argv, Dir: p.dir, Env: env, Stdin: p.stdin})
+	cmd := sdk.SudoCommand{Argv: append([]string{path}, p.argv[1:]...), Dir: p.dir, Env: env, Stdin: p.stdin}
+	code, err := sdk.Sudo(ctx, r, cmd)
+	if refusedMark(err, env) {
+		cmd.Env = nil
+		code, err = sdk.Sudo(ctx, r, cmd)
+	}
 	if err != nil {
 		return nil, err
 	}

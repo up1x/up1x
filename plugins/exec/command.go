@@ -55,10 +55,7 @@ func commandRun(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
 		}
 		p.env[InputEnv(name)] = s
 	}
-	if h != nil {
-		return executeRemote(ctx, r, h, p)
-	}
-	return execute(ctx, r, p)
+	return runOn(ctx, r, h, p)
 }
 
 // commandHost returns the remote machine that the host of the Command of

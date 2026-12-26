@@ -150,8 +150,9 @@ func (in *installer) pkg(p *packages.Package) bool {
 }
 
 // unwrittenTraits warns of each action of the kind k whose traits are written
-// without privilege, and of each that writes and does not say whether that can be
-// undone. Those of a Composition and of an orchestrator follow from what they call.
+// without privilege or runsPrograms, and of each that writes and does not say whether
+// that can be undone. Those of a Composition and of an orchestrator follow from what
+// they call.
 func (in *installer) unwrittenTraits(k *Kind) {
 	for i, a := range k.Spec.Actions {
 		if a.Orchestrates || k.Spec.Owner.Compose {
@@ -163,6 +164,9 @@ func (in *installer) unwrittenTraits(k *Kind) {
 		at := k.Definition.Position(fmt.Sprintf("/spec/actions/%d/traits", i))
 		if a.Traits.Privilege == "" {
 			in.warns.Add(at, fmt.Sprintf("the traits of action %s do not say privilege, so it counts as root; write privilege: user or privilege: root", a.Name))
+		}
+		if a.Traits.RunsPrograms == nil {
+			in.warns.Add(at, fmt.Sprintf("the traits of action %s do not say runsPrograms, so it counts as true, and a person is asked first about what an agent wrote; write runsPrograms: false, or true when it runs, on the machine of the plugin, a program that the spec or the inputs choose", a.Name))
 		}
 		if t := a.Traits.Complete(); t.Assumed && t.Effect == kinds.EffectWrite {
 			in.warns.Add(at, fmt.Sprintf("the traits of action %s do not say whether it can be undone, so it counts as irreversible, but a person who runs it on their own machine is asked first only when it is root; write reversibility: reversible, compensable or irreversible", a.Name))

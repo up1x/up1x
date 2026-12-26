@@ -60,6 +60,17 @@ func executeRemote(ctx context.Context, r *sdk.Request, h *remote, p program) (*
 	// The agent of this machine means nothing on the other one.
 	delete(env, "SSH_AUTH_SOCK")
 	maps.Copy(env, p.env)
+	res, err := runRemote(ctx, r, h, p, env)
+	if refusedMark(err, env) {
+		res, err = runRemote(ctx, r, h, p, nil)
+	}
+	return res, err
+}
+
+// runRemote runs p once with the variables vars.
+func runRemote(ctx context.Context, r *sdk.Request, h *remote, p program, vars map[string]string) (*sdk.Result, error) {
+	env := map[string]string{}
+	maps.Copy(env, vars)
 	names := strings.Join(slices.Sorted(maps.Keys(env)), ",")
 	s := newSSHRun(r, h, p.argv[0])
 	s.input = p.stdin

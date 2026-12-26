@@ -295,6 +295,10 @@
         "privilege": {
           "enum": ["user", "root"],
           "description": "Whether the action needs root. root when it is not written."
+        },
+        "runsPrograms": {
+          "type": "boolean",
+          "description": "Whether the action runs, on the machine that the plugin works on, a program that the spec or the inputs choose. true when it is not written."
         }
       }
     },

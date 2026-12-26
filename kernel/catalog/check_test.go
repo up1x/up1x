@@ -124,7 +124,7 @@ func TestAPackageAloneIsCheckedAsInstallDoes(t *testing.T) {
 	}
 }
 
-func TestTraitsWithoutPrivilegeOrReversibilityAreWarnedOf(t *testing.T) {
+func TestTraitsThatLeaveARiskOutAreWarnedOf(t *testing.T) {
 	files := webPackage()
 	files["pkgs/web/up1x-package.yaml"] = "package: { name: web, version: 1.2.0 }\ndefinitions: [\"defs/*.yaml\"]\n" +
 		"plugin: { type: exec, entry: bin/plugin, protocol: \"1\", roles: { kinds: [WebApp], actions: true }, permissions: [exec, privileged] }\n"
@@ -132,8 +132,9 @@ func TestTraitsWithoutPrivilegeOrReversibilityAreWarnedOf(t *testing.T) {
 		"    - { name: deploy, traits: { effect: write } }\n    - { name: stop }\n    - { name: show, traits: "+userTraits+" }\n"+
 		"    - { name: all, orchestrates: true }\n")
 	warns, err := check(t, files, "web")
-	if err != nil || len(warns) != 2 || !has(warns, "defs/webapp.yaml", "the traits of action deploy do not say privilege, so it counts as root") ||
-		!has(warns, "defs/webapp.yaml", "the traits of action deploy do not say whether it can be undone") {
-		t.Errorf("Check = %v, %v; want two warnings, of deploy", warns, err)
+	if err != nil || len(warns) != 3 || !has(warns, "defs/webapp.yaml", "the traits of action deploy do not say privilege, so it counts as root") ||
+		!has(warns, "defs/webapp.yaml", "the traits of action deploy do not say whether it can be undone") ||
+		!has(warns, "defs/webapp.yaml", "the traits of action deploy do not say runsPrograms, so it counts as true") {
+		t.Errorf("Check = %v, %v; want three warnings, of deploy", warns, err)
 	}
 }

@@ -334,6 +334,9 @@ type TrustResult struct {
 	Table       *InstallTable `json:"table"`
 	LockChanges []string      `json:"lockChanges,omitzero"`
 	Warnings    []string      `json:"warnings,omitzero"`
+	// Agents reports that an agent at the command line is judged as the user in
+	// the workspace.
+	Agents bool `json:"agents,omitzero"`
 }
 
 // Apply applies the root files of the workspace, one apply of the
@@ -464,6 +467,11 @@ func (w *Workspace) previous(ctx context.Context, tx *store.Tx, l *loaded) (*Ins
 // TrustRequest is a trust of the workspace.
 type TrustRequest struct {
 	Principal principal.Principal
+	// Surface is the surface of the trust.
+	Surface principal.Surface
+	// Agents, when set, changes whether an agent at the command line is judged
+	// as the user in the workspace.
+	Agents *bool
 	// Entry, Offline and Fetched are those of a WorkspaceRequest.
 	Entry   string
 	Offline bool
@@ -552,10 +560,40 @@ func (w *Workspace) Trust(ctx context.Context, req TrustRequest) (*TrustResult, 
 	for _, c := range changes {
 		res.LockChanges = append(res.LockChanges, c.String())
 	}
-	if err := w.writeLock(l); err != nil {
+	// One that cannot be read is no record without agents, which would turn it off.
+	rec, _, err := w.Config.Lookup(w.Dir)
+	if err != nil {
+		return nil, err
+	}
+	was := rec.Agents
+	if res.Agents = was; req.Agents != nil {
+		res.Agents = *req.Agents
+	}
+	l.agents = res.Agents
+	if res.Agents && l.spec.ProfileOrDefault() == kinds.ProfileServe {
+		res.Warnings = append(res.Warnings, "agents at the command line are trusted, which counts for nothing with the profile serve")
+	}
+	if err := w.Store.Tx(ctx, func(tx *store.Tx) error {
+		if res.Agents != was {
+			if _, err := tx.AppendAudit(ctx, store.AuditEntry{
+				Principal: req.Principal.String(), Surface: string(req.Surface), Trust: &store.AuditTrust{Agents: res.Agents},
+			}); err != nil {
+				return err
+			}
+		}
+		return w.writeLock(l)
+	}); err != nil {
 		return nil, err
 	}
 	return res, nil
+}
+
+// TrustsAgents reports whether the user has an agent at the command line judged
+// as themselves in the workspace, as trust.yaml says now. One that cannot be read
+// trusts nobody.
+func (w *Workspace) TrustsAgents() bool {
+	rec, _, err := w.Config.Lookup(w.Dir)
+	return err == nil && rec.Agents
 }
 
 func agentCannotTrust() *Error {
@@ -661,6 +699,9 @@ type loaded struct {
 	curDigest string
 	// shown is the security profile that the user trusted the workspace with.
 	shown kinds.Profile
+	// agents is TrustRecord.Agents of the record that the next lock is written
+	// with.
+	agents bool
 	// profile is the security profile that the files say, also on a server.
 	profile kinds.Profile
 	// previous is what Workspace.previous found, once it did.
@@ -837,7 +878,7 @@ func (w *Workspace) checkTrust(l *loaded) error {
 		return err
 	}
 	if ok && rec.Lock == l.curDigest {
-		l.shown = cmp.Or(kinds.Profile(rec.Profile), kinds.ProfileLocal)
+		l.shown, l.agents = cmp.Or(kinds.Profile(rec.Profile), kinds.ProfileLocal), rec.Agents
 		return nil
 	}
 	why := "is not trusted on this machine"
@@ -859,7 +900,7 @@ func (w *Workspace) writeLock(l *loaded) error {
 	if err != nil {
 		return err
 	}
-	return w.Config.Record(userconfig.TrustRecord{Path: w.Dir, Lock: l.lockDigest, Sources: sources, Profile: string(l.spec.ProfileOrDefault())}, w.now())
+	return w.Config.Record(userconfig.TrustRecord{Path: w.Dir, Lock: l.lockDigest, Sources: sources, Profile: string(l.spec.ProfileOrDefault()), Agents: l.agents}, w.now())
 }
 
 // applyTx installs the Packages of l and applies the objects of the

@@ -222,11 +222,12 @@ Judging a Run:
    (3) merges with them in the same way. A local kernel has one user, who meets
    every `from`, so there all obligations of a Run merge into one, whose `from`
    holds that of each: a person is asked once about a Run.
-3. An irreversible or root action, and an agent, add a default obligation as
+3. An irreversible or root action, a [program from an agent](#programs-from-an-agent),
+   and an agent, add a default obligation as
    the [security profile](#security-profiles) says, which leaves out one kind of Run
    that a [person typed](#what-a-person-types). Else only an allow that names
-   it removes it: the action, or the reversibility or privilege, and for an
-   agent its principal.
+   it removes it: the action, or the reversibility, the privilege or `runsPrograms`, and
+   for an agent, or a program from one, its principal.
 
 An allow sees only the labels and annotations that the root files own, and
 never frees a target whose spec or Overlays were written through the API. A
@@ -257,6 +258,7 @@ asks for without a Policy:
 | An agent, an action that writes | Nothing | An approval of anyone who may approve on the target, the user of the agent too: no `from`, `selfApprove: true` |
 | An agent, an irreversible action | An approval of `group:owner`, unless an allow names the agent | Denied, unless an allow names the agent |
 | An agent, a root action | An approval of `group:owner`, unless an allow names the agent and `privilege: root` | Denied, unless an allow does |
+| A [program from an agent](#programs-from-an-agent), whoever asks for the Run | An approval of `group:owner`, `selfApprove: true` | An approval of anyone who may approve on the target, as above |
 
 An allow that names the agent takes away what is asked of agents, not the
 approval of the first row, which it has to name too. A Run on a Composition
@@ -281,7 +283,9 @@ does not ask either whether to do what it is told. All of this has to hold:
   `traitsWhen` that holds, nor the `traits` of the root files write `irreversible` for the
   action. Of an action of a Composition or
   an orchestrator, none of the actions that it calls does, and all of these are known.
-- The origin principal is a `user:`.
+- The origin principal is a `user:`, or an agent that the user
+  [trusts](#an-agent-that-the-user-trusts), of which nothing is asked then for being an
+  agent either.
 - The Run was asked for with `api/run`, as by `up1x run`, by that principal, or is a
   child, to any depth, of one that was. No Run on the way was made by an apply, a delete,
   an adopt, an event or a controller, or for an agent.
@@ -289,12 +293,10 @@ does not ask either whether to do what it is told. All of this has to hold:
   one retried, as the inputs are theirs: the Run of an agent or of a Trigger is asked about
   as much when a person retries it. So is a retry of a Run that is no longer kept.
 - Nothing written through the API shaped its target, nor that of a Run on the way.
-- A `user:` was the last to apply a change of the spec of its target, and of each Overlay
-  that patches it, and so for the target of each Run on the way. A person who applies
-  sees what changes; of what an agent applied, the approval is the first to tell. A child
-  of a Composition goes by the Composition at the top, the object in a slot by itself, and
-  a built-in object of a Package counts as applied by the owner. An apply that leaves the
-  spec as it is changes nothing of this, and neither does one that takes an Overlay away.
+- No agent was the last to write a part of the spec of its target, or of an Overlay
+  that patches it, nor of the target of a Run on the way, as
+  [below](#programs-from-an-agent). A person who applies sees what changes; of what an
+  agent applied, the approval is the first to tell.
 
 By hand means no more than that: `api/run` of a user without an agent marker. The kernel
 looks for no terminal, so a script, a cron job or a CI job of the user runs as freely.
@@ -305,6 +307,68 @@ server. The effective traits are `irreversible` all the same, for the Policies, 
 they are shown, and for what is derived from them; `reversibilityAssumed` says so of an
 action that nobody wrote it of
 ([`rendered.md`](rendered.md#rendered)).
+
+#### Programs from an agent
+
+An action with `runsPrograms: true`, or that does not say, runs a program that the spec or
+the inputs choose on the machine that its plugin works on: `run` of a Command, or the
+converge of a Service with the backend `process`. Such a program does all that the user
+can, `up1x approve` included, so it would give a shell to an agent that has only `up1x mcp`.
+So a person is asked first, though the action can be undone and whoever asks for the Run,
+about one that comes from an agent:
+
+- an agent was the last to write a part of the spec of the target, or of an Overlay that
+  patches it, or of the target of a Run above it; or
+- the Run has inputs that an agent chose: an agent asked for the Run, or for one that it
+  retries, or was the last to write the object on whose behalf it runs.
+
+For what a person wrote and runs, the trait changes nothing.
+
+Each part of a spec goes by the field manager that owns it ([`apply.md`](apply.md)): the
+writer is who last changed what that declares. So a person who changes another part, or
+only stops the object and starts it, does not take for their own what an agent wrote, and a
+person who applies a change of a file does so for all that the file declares of the object.
+An apply that leaves a part as it is changes nothing of this, and neither does one that
+takes an Overlay away. A child of a Composition goes by the Composition at the top, an
+object in a slot by itself and by the Composition that calls it, and a built-in object of a
+Package counts as written by the owner. A Run or an object that is no longer there may have
+been an agent's, and counts as such.
+
+Only an allow removes it that names the action, or has `traits: { runsPrograms: true }`,
+and names in `principals` each agent that the program comes from. As any, it frees
+nothing that was written through the API. As any with `principals`, it covers only the
+Runs of those that it names: with the one below, a person who runs the Service that the
+agent applied is asked all the same.
+
+```yaml
+policies:
+  - { name: agent-services, kind: Service, action: apply, by: "agent:ana", allow: true }
+```
+
+The program is also marked as that of an agent, so that up1x takes no approval from it
+([`plugins.md`](plugins.md#programs-of-an-agent)).
+
+#### An agent that the user trusts
+
+A user who works with an agent that has their shell can have it judged as themselves in a
+workspace, with `up1x trust --agents` ([`trust.md`](trust.md#trusting-agents)). In the
+profile `local`, for what a person types and for programs from an agent, an agent at the
+command line, the surface `cli`, then counts as the user:
+
+- what it asks for with `api/run` is typed, and the inputs that it gives are the user's;
+- what it applied from the root files counts as written by the user, whoever asks for a Run
+  of it then: a person, the agent, an event or a controller.
+
+All else asks as before: an action that somebody wrote `irreversible` of, every delete
+that nobody wrote `reversibility` of, `privilege: root`, what was written through the API,
+a new Package, and a `require`. A `deny` denies. An agent through `up1x mcp` gets nothing
+of this, nor does the model of an `agentic` action, nor any agent on a server or with the
+profile `serve`. No agent answers an approval. The origin principal stays `agent:<user>`,
+for the Policies and in the audit log, and the programs keep their mark.
+
+The kernel reads the setting whenever it judges a Run, which it does once. So a Run that
+waits for an approval goes on waiting when the user turns the setting on, and one that was
+judged while it was on runs without an approval when the user turns it off meanwhile.
 
 What counts as an answer does not follow the profile: a local kernel with
 `profile: serve` still has one user, who meets it all ([Inputs](#inputs)).
@@ -319,7 +383,7 @@ Each obligation becomes an Input of type `approval`, named
 `<run>-<index>` from 0. Its `policies` name the Policies it merges, and are
 empty for a default obligation alone. Its `prompt` is what these Policies say in
 `message`, or else, for a default obligation, a message ID such as
-`approval.irreversible`, `approval.root` or `approval.agent`. It expires
+`approval.irreversible`, `approval.root`, `approval.program` or `approval.agent`. It expires
 after its `expiresIn`, 24 hours unless a Policy says otherwise.
 
 An approval is about a plan: the plan of a dry run of the action, or, for

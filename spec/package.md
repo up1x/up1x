@@ -251,7 +251,11 @@ printed is not the one that an install gives.
 2. Each action whose traits are written without `privilege`, which counts as
    root, gets a warning. So does each action that writes without `reversibility`: it
    counts as irreversible, but a person who runs it on their own machine is asked first
-   only when it is root ([`runs.md`](runs.md#security-profiles)).
+   only when it is root ([`runs.md`](runs.md#security-profiles)). So does each action
+   without `runsPrograms`: it counts as one that runs a program that its spec or its inputs
+   choose on the machine of the plugin, of which a person is asked first when an agent wrote
+   it ([`runs.md`](runs.md#programs-from-an-agent)). A dry run never runs such a program: an
+   action that would has `dryRun: false`.
 3. For a Package with a `plugin`, the program that `plugin.entry` names now
    is written into `<name>_<version>_<os>_<arch>.tar.gz`, alone, in the folder
    `-o`, by default `dist`. `--os` and `--arch` say which system the program
@@ -521,7 +525,7 @@ its line and column, all at once.
   `<group>/<Kind>`, and one of its actions, and only make the action
   heavier: write over read over none, irreversible over compensable over
   reversible, root over user, false over true for `idempotent` and
-  `dryRun`. They may add `agentic: true` and never set `agentic: false`
+  `dryRun`, and true over false for `runsPrograms`. They may add `agentic: true` and never set `agentic: false`
   for an action that says it is agentic.
 
 An action with `orchestrates: true` runs other actions as child Runs; only

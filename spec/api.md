@@ -170,7 +170,7 @@ list. The watch ends when the connection does.
 | `api/applyWorkspace` | `entry`, `layer`, `noLayer`, `locked`, `offline`, `confirm`, `force`, `dryRun`, `saveOnly`, `noPrune`, `retryPrune`, `noSudoCache` | the result of applying the workspace files, which the kernel reads itself |
 | `api/revert` | the object, `revision`, `saveOnly` | the diff of applying the declared spec of that revision ([`apply.md`](apply.md#reverting-an-object)) |
 | `api/updateLock` | `entry`, `package`, `confirm`, `dryRun`, `saveOnly`, `noSudoCache` | the result of applying the workspace files with the Packages from git resolved again ([`apply.md`](apply.md#updating-the-lock)) |
-| `api/trust` | `entry`, `offline` | `table`, the install table of what it trusted, `lockChanges` and `warnings` |
+| `api/trust` | `entry`, `offline`, and `agents`, whether the user [trusts agents](trust.md#trusting-agents), which stays as it is without it | `table`, the install table of what it trusted, `lockChanges`, `warnings`, and `agents`, whether they are trusted now |
 | `api/delete` | `targets`, `dryRun`, `expect` | the diff, with the Runs that delete, and with its `digest` for a dry run or with `expect` |
 | `api/adopt` | `targets`, `fromScope`, `noSudoCache` | `runs`, one Run of the adopt per object, and `skipped`, each `{target, message}` ([`runs.md`](runs.md#adopting)) |
 | `api/run` | `target`, `action`, `inputs`, `dryRun`, `idempotencyKey`, `noSudoCache`, `args`; or `retryOf`, `fromStart`, `noSudoCache` | `run`, and `existing` when the key named a Run already there |

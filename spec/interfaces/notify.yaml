@@ -24,4 +24,4 @@ spec:
         properties:
           text: { type: string, description: The text of the message. }
           level: { enum: [info, warn, error], description: How much the message matters. }
-      traits: { effect: write, reversibility: irreversible, privilege: user }
+      traits: { effect: write, reversibility: irreversible, privilege: user, runsPrograms: false }

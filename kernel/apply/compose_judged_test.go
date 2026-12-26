@@ -434,7 +434,7 @@ func TestTheApprovalOfAnActionShowsTheInputsOfTheCallsItAsksAbout(t *testing.T) 
 	}
 }
 
-func TestANodeOfATreeIsTypedWhenAPersonWroteItsObjectLast(t *testing.T) {
+func TestANodeOfATreeIsTypedWhenAPersonWroteItsObjectAndWhatCallsItLast(t *testing.T) {
 	t.Parallel()
 	files := slotFiles()
 	for _, name := range []string{"db", "channel"} {
@@ -448,7 +448,7 @@ func TestANodeOfATreeIsTypedWhenAPersonWroteItsObjectLast(t *testing.T) {
 		asked []string
 	}{
 		"both by a person":              {crew: upik, ops: upik},
-		"the Composition by an agent":   {crew: agent, ops: upik, asked: []string{"first"}},
+		"the Composition by an agent":   {crew: agent, ops: upik, asked: []string{"first", "second"}},
 		"the object in the slot by one": {crew: upik, ops: agent, asked: []string{"second"}},
 	} {
 		t.Run(name, func(t *testing.T) {

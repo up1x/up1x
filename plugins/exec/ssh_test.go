@@ -34,7 +34,8 @@ import (
 // folders that file names instead. The stand-in for sudo asks for a password when
 // the file ask is in that folder, and wants the password in it. What the
 // file noise holds comes on standard error first, as from a file that the
-// login shell reads. With the file noenv its sudo takes no inputs.
+// login shell reads. With the file noenv its sudo takes no inputs and no mark of an
+// agent. Its doas takes no password.
 func fakeSSH(t *testing.T) (*kernel, string) {
 	t.Helper()
 	if os.Geteuid() == 0 {
@@ -83,7 +84,7 @@ exit "$r"
 d=${0%/*}/..
 m=$4
 shift 6
-[ -e "$d/noenv" ] && case $1 in *UP1X_INPUT*)
+[ -e "$d/noenv" ] && case $1 in *UP1X_INPUT*|*UP1X_AGENT*)
 	echo "sudo: sorry, you are not allowed to set the following environment variables: ${1#*=}" >&2
 	exit 1 ;;
 esac
@@ -101,6 +102,7 @@ if [ -e "$d/ask" ]; then
 fi
 exec "$@"
 `)
+	write("sys/doas", "#!/bin/sh\nshift 4\nexec \"$@\"\n")
 	readOnly(t, filepath.Join(dir, "sys"))
 	k := startProgram(t, "PATH="+dir+":/usr/bin:/bin:/usr/sbin:/sbin", "HOME="+dir, "LANG=C", "TMPDIR="+t.TempDir(), "UP1X_TEST_FAKE_SSH="+filepath.Join(dir, "ssh"))
 	return k, dir
@@ -374,6 +376,34 @@ func TestRemoteDoasTakesNoVariables(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "args")); err == nil {
 		t.Error("ssh ran")
+	}
+}
+
+func TestAProgramFromAnAgentIsMarkedOnARemoteHostToo(t *testing.T) {
+	k, dir := fakeSSH(t)
+	sudo, doas := map[string]any{"ssh": server["ssh"]}, map[string]any{"ssh": server["ssh"], "become": map[string]any{"method": "doas", "nopasswd": true}}
+	run := func(privilege string, host, env, inputs map[string]any) outcome {
+		t.Helper()
+		k.hosts = map[string]map[string]any{"server": host}
+		return k.invokeFor(privilege, "Command", "c", "run", map[string]any{"host": "host/server", "argv": printMark, "privileged": privilege == "root", "env": env}, inputs, t.TempDir())
+	}
+	for privilege, host := range map[string]map[string]any{"user": sudo, "root": sudo} {
+		if o := run(privilege, host, map[string]any{"UP1X_AGENT": "0"}, nil); o.err != nil || o.logs["stdout"] != "1 1\n" {
+			t.Errorf("privilege %s: it sees %q (%v), want the mark once", privilege, o.logs["stdout"], o.err)
+		}
+	}
+	// What raises the privileges and takes no variables runs it without the mark, but not
+	// without another variable.
+	if err := os.WriteFile(filepath.Join(dir, "noenv"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, host := range map[string]map[string]any{"sudo without SETENV": sudo, "doas": doas} {
+		if o := run("root", host, nil, nil); o.err != nil || o.logs["stdout"] != " 0\n" {
+			t.Errorf("%s: it sees %q (%v), want it to run without the mark", name, o.logs["stdout"], o.err)
+		}
+		if o := run("root", host, nil, map[string]any{"v": "x"}); reason(o) != "SudoEnvDenied" || o.logs["stdout"] != "" {
+			t.Errorf("%s with an input: %v, stdout %q, want SudoEnvDenied", name, o.err, o.logs["stdout"])
+		}
 	}
 }
 

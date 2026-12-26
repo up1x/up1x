@@ -236,6 +236,9 @@ type TrustParams struct {
 	Entry string `json:"entry,omitzero"`
 	// Offline fetches no Package: what the cache lacks is an error.
 	Offline bool `json:"offline,omitzero"`
+	// Agents, when set, changes whether an agent at the command line is judged as
+	// the user in the workspace.
+	Agents *bool `json:"agents,omitzero"`
 }
 
 // trust reads the workspace files, writes up1x.lock, and records in the
@@ -243,7 +246,7 @@ type TrustParams struct {
 // It shows the install table of what it trusted. An agent cannot trust.
 func (s *Server) trust(ctx context.Context, c Caller, p TrustParams) (*apply.TrustResult, error) {
 	return fetchFirst(ctx, s, apply.FetchRequest{Entry: p.Entry, Principal: c.Principal, Trust: true, Offline: p.Offline}, func(found map[string]packages.Fetched) (*apply.TrustResult, error) {
-		return s.Workspace.Trust(ctx, apply.TrustRequest{Entry: p.Entry, Principal: c.Principal, Fetched: found})
+		return s.Workspace.Trust(ctx, apply.TrustRequest{Entry: p.Entry, Principal: c.Principal, Surface: c.Surface, Agents: p.Agents, Fetched: found})
 	})
 }
 

@@ -163,19 +163,25 @@ spec:
           container: { type: string, description: The id of the container. }
           unit: { type: string, description: The name of the unit of systemd or the label of launchd. }
           log: { type: string, description: The file that holds the output of the program. systemd keeps it in its journal. }
-      traits: { effect: write, reversibility: reversible, idempotent: true, dryRun: false, privilege: user }
+      traits: { effect: write, reversibility: reversible, idempotent: true, dryRun: false, privilege: user, runsPrograms: false }
       traitsWhen:
         - if: self.spec.scope == 'system'
           set: { privilege: root }
+        # Outside a container the program does what the user can, and one that writes to a
+        # folder of the workspace changes what runs from there. With suspend nothing runs.
+        - if: "!self.spec.suspend && (self.spec.backend != 'docker' || has(self.spec.volumes) && self.spec.volumes.exists(v, has(v.bind) && !v.readOnly))"
+          set: { runsPrograms: true }
     - name: remove
       description: Stop the program and remove its container or service. Volumes stay.
-      traits: { effect: write, reversibility: reversible, idempotent: true, dryRun: false, privilege: user }
+      traits: { effect: write, reversibility: reversible, idempotent: true, dryRun: false, privilege: user, runsPrograms: false }
       traitsWhen:
         - if: self.spec.scope == 'system'
           set: { privilege: root }
     - name: adopt
       description: Take over a container or service that another store marked, by running it again with the mark of this one.
-      traits: { effect: write, reversibility: reversible, idempotent: true, dryRun: false, privilege: user }
+      traits: { effect: write, reversibility: reversible, idempotent: true, dryRun: false, privilege: user, runsPrograms: false }
       traitsWhen:
         - if: self.spec.scope == 'system'
           set: { privilege: root }
+        - if: "self.spec.backend != 'docker' || has(self.spec.volumes) && self.spec.volumes.exists(v, has(v.bind) && !v.readOnly)"
+          set: { runsPrograms: true }

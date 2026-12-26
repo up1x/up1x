@@ -1,6 +1,7 @@
 package apply_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json/v2"
 	"errors"
@@ -271,6 +272,114 @@ func TestAnAgentCannotTrustAWorkspace(t *testing.T) {
 	refused(t, err, apply.ReasonAgentCannotTrust)
 	if _, ok, err := e.cfg.Lookup(e.dir); err != nil || ok {
 		t.Errorf("trust record after an agent = %v, %v, want none", ok, err)
+	}
+}
+
+func TestAPersonAloneChangesWhetherAgentsAreTrusted(t *testing.T) {
+	e := newWorkspace(t, wsFiles(devEntry))
+	// trusts returns what trust.yaml says, and checks that the Workspace says so too.
+	trusts := func(when string, want bool) {
+		t.Helper()
+		if rec, _, err := e.cfg.Lookup(e.dir); err != nil || rec.Agents != want || e.ws.TrustsAgents() != want {
+			t.Errorf("%s: the record %+v (%v) and TrustsAgents %t, want %t", when, rec, err, e.ws.TrustsAgents(), want)
+		}
+	}
+	trust := func(by principal.Principal, surface principal.Surface, agents bool) (*apply.TrustResult, error) {
+		return e.ws.Trust(t.Context(), apply.TrustRequest{Principal: by, Surface: surface, Agents: &agents})
+	}
+	trusts("before any trust", false)
+	e.trust()
+	trusts("trusted without a word of it", false)
+	for _, surface := range []principal.Surface{principal.CLI, principal.MCP} {
+		_, err := trust(agent, surface, true)
+		refused(t, err, apply.ReasonAgentCannotTrust)
+		trusts("an agent turned it on through "+string(surface), false)
+	}
+
+	if res, err := trust(owner, principal.CLI, true); err != nil || !res.Agents {
+		t.Fatalf("Trust with agents = %+v, %v", res, err)
+	}
+	trusts("a person turned it on", true)
+	// It stays as up1x writes the lock, and when the workspace is trusted again.
+	e.apply(apply.WorkspaceRequest{})
+	e.apply(apply.WorkspaceRequest{Principal: agent})
+	trusts("applied", true)
+	e.write("pkgs/dev/defs/host.yaml", strings.Replace(files["pkgs/dev/defs/host.yaml"], "workdir: { type: string }", "workdir: { type: string }\n            port: { type: integer }", 1))
+	before := e.lockFile()
+	res, err := e.try(apply.WorkspaceRequest{})
+	if err != nil || res.NeedsConfirmation == nil {
+		t.Fatalf("Apply of a changed Package = %+v, %v; want a confirmation", res, err)
+	}
+	if e.apply(apply.WorkspaceRequest{Confirm: res.NeedsConfirmation.Digest}); e.lockFile() == before {
+		t.Fatal("the apply wrote no lock")
+	}
+	trusts("an apply wrote the lock", true)
+	e.write(lock.File, strings.Replace(e.lockFile(), "version: 1.0.0", "version: 1.0.1", 1))
+	if res := e.trust(); !res.Agents {
+		t.Errorf("Trust without a word of it = %+v, want it to say that agents are trusted still", res)
+	}
+	trusts("trusted again", true)
+	_, err = trust(agent, principal.CLI, false)
+	refused(t, err, apply.ReasonAgentCannotTrust)
+	trusts("an agent turned it off", true)
+
+	if res, err := trust(owner, principal.CLI, false); err != nil || res.Agents {
+		t.Errorf("Trust without agents = %+v, %v", res, err)
+	}
+	trusts("a person turned it off", false)
+	// Each change is in the audit log, once.
+	if _, err := trust(owner, principal.CLI, false); err != nil {
+		t.Fatal(err)
+	}
+	var log bytes.Buffer
+	if err := e.store.ExportAudit(t.Context(), &log, store.AuditFilter{}); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for line := range strings.Lines(log.String()) {
+		if strings.Contains(line, `"trust":`) {
+			got = append(got, line)
+		}
+	}
+	if len(got) != 2 || !strings.Contains(got[0], `"principal":"user:upik"`) || !strings.Contains(got[0], `"surface":"cli"`) || !strings.Contains(got[0], `"trust":{"agents":true}`) || !strings.Contains(got[1], `"trust":{"agents":false}`) {
+		t.Errorf("the audit log says %q, want one entry that turned it on and one that turned it off", got)
+	}
+}
+
+func TestATrustThatCannotReadTheRecordDoesNotTurnTheTrustOfAgentsOff(t *testing.T) {
+	e := newWorkspace(t, wsFiles(devEntry))
+	if _, err := e.ws.Trust(t.Context(), apply.TrustRequest{Principal: owner, Surface: principal.CLI, Agents: new(true)}); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(e.cfg.Path(), "trust.yaml")
+	record, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write := func(data []byte) {
+		if err := os.WriteFile(file, data, 0o600); err != nil {
+			t.Error(err)
+		}
+	}
+	// It can be read again by the time that the new record is written, which asks for the time.
+	write([]byte("{"))
+	e.ws.Now = func() time.Time {
+		write(record)
+		return now
+	}
+	if res, err := e.ws.Trust(t.Context(), apply.TrustRequest{Principal: owner, Surface: principal.CLI}); err == nil {
+		t.Errorf("Trust = %+v, want the error of the record that it could not read", res)
+	}
+	if data, err := os.ReadFile(file); err != nil || string(data) != "{" {
+		t.Errorf("trust.yaml is %s (%v), want nothing written", data, err)
+	}
+}
+
+func TestTheTrustOfAgentsCountsForNothingWithTheProfileServe(t *testing.T) {
+	e := newWorkspace(t, wsFiles(strings.Replace(devEntry, "name: shop }", "name: shop, profile: serve }", 1)))
+	res, err := e.ws.Trust(t.Context(), apply.TrustRequest{Principal: owner, Surface: principal.CLI, Agents: new(true)})
+	if err != nil || !slices.ContainsFunc(res.Warnings, func(w string) bool { return strings.Contains(w, "profile serve") }) {
+		t.Errorf("Trust with agents = %+v, %v; want a warning that it counts for nothing", res, err)
 	}
 }
 

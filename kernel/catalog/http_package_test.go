@@ -1,8 +1,6 @@
 package catalog_test
 
 import (
-	"os"
-	"path/filepath"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -10,32 +8,10 @@ import (
 	"github.com/up1x/up1x/kernel/kinds"
 )
 
-// httpPackage returns a workspace that installs the Package http of
-// plugins/http, with a stand-in for its program.
-func httpPackage(t *testing.T) map[string]string {
-	t.Helper()
-	files := map[string]string{
-		"up1x.yaml":               workspaceFile("", "http"),
-		"pkgs/http/bin/up1x-http": "#!/bin/sh\n",
-	}
-	for _, f := range []string{"up1x-package.yaml", "defs/httpapi.yaml"} {
-		b, err := os.ReadFile(filepath.Join("..", "..", "plugins", "http", f))
-		if err != nil {
-			t.Fatal(err)
-		}
-		files["pkgs/http/"+f] = string(b)
-	}
-	return files
-}
-
 // installHTTP installs the Package http, from an official source.
 func installHTTP(t *testing.T) result {
 	t.Helper()
-	r := install(t, httpPackage(t), officialHere)
-	if r.err != nil {
-		t.Fatalf("Install: %v", r.err)
-	}
-	return r
+	return installOfficial(t, "http")
 }
 
 func TestTheActionsOfHTTPAPIHaveTheTraitsOfTheirMethods(t *testing.T) {
@@ -46,9 +22,9 @@ func TestTheActionsOfHTTPAPIHaveTheTraitsOfTheirMethods(t *testing.T) {
 		t.Fatal(err)
 	}
 	yes, no := true, false
-	read := kinds.Traits{Effect: kinds.EffectRead, Reversibility: kinds.Reversible, Idempotent: &yes, DryRun: &no, Privilege: kinds.PrivilegeUser}
-	idempotentWrite := kinds.Traits{Effect: kinds.EffectWrite, Reversibility: kinds.Irreversible, Idempotent: &yes, DryRun: &no, Privilege: kinds.PrivilegeUser}
-	write := kinds.Traits{Effect: kinds.EffectWrite, Reversibility: kinds.Irreversible, Idempotent: &no, DryRun: &no, Privilege: kinds.PrivilegeUser}
+	read := kinds.Traits{Effect: kinds.EffectRead, Reversibility: kinds.Reversible, Idempotent: &yes, DryRun: &no, Privilege: kinds.PrivilegeUser, RunsPrograms: &no}
+	idempotentWrite := kinds.Traits{Effect: kinds.EffectWrite, Reversibility: kinds.Irreversible, Idempotent: &yes, DryRun: &no, Privilege: kinds.PrivilegeUser, RunsPrograms: &no}
+	write := kinds.Traits{Effect: kinds.EffectWrite, Reversibility: kinds.Irreversible, Idempotent: &no, DryRun: &no, Privilege: kinds.PrivilegeUser, RunsPrograms: &no}
 	want := map[string]kinds.Traits{
 		"get": read, "head": read,
 		"put": idempotentWrite, "delete": idempotentWrite,

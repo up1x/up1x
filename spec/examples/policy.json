@@ -7,7 +7,7 @@
       "kinds": ["runtime.up1x.dev/Service"],
       "names": ["service/shop-web"],
       "actions": ["deploy", "stop"],
-      "traits": {"effect": ["write"], "reversibility": ["irreversible"], "privilege": ["root"]},
+      "traits": {"effect": ["write"], "reversibility": ["irreversible"], "privilege": ["root"], "runsPrograms": true},
       "labels": {"env": "prod"},
       "principals": ["group:dev"],
       "surfaces": ["cli", "mcp", "event"],

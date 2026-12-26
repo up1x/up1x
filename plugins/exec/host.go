@@ -35,10 +35,11 @@ func hostExec(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
 	if len(args) == 0 {
 		return nil, invalid("NoProgram", "args names no program")
 	}
-	if h != nil {
-		return executeRemote(ctx, r, h, program{argv: args})
+	p := program{argv: args, env: map[string]string{}}
+	if h == nil {
+		p.dir = r.Workspace
 	}
-	return execute(ctx, r, program{argv: args, dir: r.Workspace})
+	return runOn(ctx, r, h, p)
 }
 
 // hostProbe writes the facts of the machine into the status of the Host.

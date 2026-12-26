@@ -722,6 +722,7 @@ func (k *Kernel) env(ctx context.Context, tx *store.Tx) (run.Env, error) {
 		return run.Env{}, err
 	}
 	env := r.Env(run.Env{Policies: in.Policies, Owner: k.owner, Catalog: in.Catalog})
+	env.TrustAgents = !k.opts.Serve && in.Project.Profile != string(kinds.ProfileServe) && k.ws.TrustsAgents()
 	if k.opts.Serve {
 		if env.Rights, err = rbac.Load(ctx, tx, in.Catalog, k.owner, expr.Options{}); err != nil {
 			return run.Env{}, err

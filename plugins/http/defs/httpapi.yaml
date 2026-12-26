@@ -76,7 +76,7 @@ spec:
           status: { type: integer, description: The status code of the response. }
           headers: { type: object, additionalProperties: { type: string }, description: "The headers of the response, by name in lower case, the values of a repeated header joined with \", \"." }
           body: { description: "The content of the response, decoded when it is JSON, otherwise as text. Absent when empty." }
-      traits: { effect: read, reversibility: reversible, idempotent: true, dryRun: false, privilege: user }
+      traits: { effect: read, reversibility: reversible, idempotent: true, dryRun: false, privilege: user, runsPrograms: false }
     - name: head
       description: Read the headers of a resource with HEAD.
       inputs:
@@ -93,7 +93,7 @@ spec:
           status: { type: integer, description: The status code of the response. }
           headers: { type: object, additionalProperties: { type: string }, description: "The headers of the response, by name in lower case, the values of a repeated header joined with \", \"." }
           body: { description: "The content of the response, decoded when it is JSON, otherwise as text. Absent when empty." }
-      traits: { effect: read, reversibility: reversible, idempotent: true, dryRun: false, privilege: user }
+      traits: { effect: read, reversibility: reversible, idempotent: true, dryRun: false, privilege: user, runsPrograms: false }
     - name: put
       description: Replace a resource with PUT.
       inputs:
@@ -111,7 +111,7 @@ spec:
           status: { type: integer, description: The status code of the response. }
           headers: { type: object, additionalProperties: { type: string }, description: "The headers of the response, by name in lower case, the values of a repeated header joined with \", \"." }
           body: { description: "The content of the response, decoded when it is JSON, otherwise as text. Absent when empty." }
-      traits: { effect: write, reversibility: irreversible, idempotent: true, dryRun: false, privilege: user }
+      traits: { effect: write, reversibility: irreversible, idempotent: true, dryRun: false, privilege: user, runsPrograms: false }
     - name: delete
       description: Delete a resource with DELETE.
       inputs:
@@ -128,7 +128,7 @@ spec:
           status: { type: integer, description: The status code of the response. }
           headers: { type: object, additionalProperties: { type: string }, description: "The headers of the response, by name in lower case, the values of a repeated header joined with \", \"." }
           body: { description: "The content of the response, decoded when it is JSON, otherwise as text. Absent when empty." }
-      traits: { effect: write, reversibility: irreversible, idempotent: true, dryRun: false, privilege: user }
+      traits: { effect: write, reversibility: irreversible, idempotent: true, dryRun: false, privilege: user, runsPrograms: false }
     - name: post
       description: Send to a resource with POST.
       inputs:
@@ -146,7 +146,7 @@ spec:
           status: { type: integer, description: The status code of the response. }
           headers: { type: object, additionalProperties: { type: string }, description: "The headers of the response, by name in lower case, the values of a repeated header joined with \", \"." }
           body: { description: "The content of the response, decoded when it is JSON, otherwise as text. Absent when empty." }
-      traits: { effect: write, reversibility: irreversible, idempotent: false, dryRun: false, privilege: user }
+      traits: { effect: write, reversibility: irreversible, idempotent: false, dryRun: false, privilege: user, runsPrograms: false }
     - name: patch
       description: Change part of a resource with PATCH.
       inputs:
@@ -164,4 +164,4 @@ spec:
           status: { type: integer, description: The status code of the response. }
           headers: { type: object, additionalProperties: { type: string }, description: "The headers of the response, by name in lower case, the values of a repeated header joined with \", \"." }
           body: { description: "The content of the response, decoded when it is JSON, otherwise as text. Absent when empty." }
-      traits: { effect: write, reversibility: irreversible, idempotent: false, dryRun: false, privilege: user }
+      traits: { effect: write, reversibility: irreversible, idempotent: false, dryRun: false, privilege: user, runsPrograms: false }

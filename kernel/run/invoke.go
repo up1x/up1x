@@ -375,7 +375,7 @@ func (iv *Invoker) Invoke(ctx context.Context, name string) (Created, error) {
 	defer removeDirs()
 	params.Dirs = dirs
 	if !c.Spec.DryRun {
-		if err := iv.opts.Store.Tx(ctx, func(tx *store.Tx) error { return invokeExtras(ctx, tx, c, &params) }); err != nil {
+		if err := iv.opts.Store.Tx(ctx, func(tx *store.Tx) error { return iv.invokeExtras(ctx, tx, c, &params) }); err != nil {
 			return c, err
 		}
 	}
@@ -494,9 +494,13 @@ func (iv *Invoker) timeOut(ctx context.Context, name string, running func(Create
 
 // invokeExtras adds to params what an invoke of c carries besides the
 // Run: the answers to the Inputs the plugin asked for, after the first
-// attempt, and the digest of the planRef the Run was approved with.
-func invokeExtras(ctx context.Context, tx *store.Tx, c Created, params *plugin.InvokeParams) error {
+// attempt, the digest of the planRef the Run was approved with, and whether what it
+// runs comes from an agent.
+func (iv *Invoker) invokeExtras(ctx context.Context, tx *store.Tx, c Created, params *plugin.InvokeParams) error {
 	var err error
+	if params.FromAgent, err = iv.fromAgent(ctx, tx, c); err != nil {
+		return err
+	}
 	if c.Status.Attempt > 1 {
 		if params.Answers, err = answers(ctx, tx, c.Record.Object.Metadata.Name); err != nil {
 			return err

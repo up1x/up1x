@@ -201,7 +201,7 @@ func policyTarget(ctx context.Context, tx *store.Tx, env Env, rec store.Record, 
 	if err != nil {
 		return policy.Target{}, err
 	}
-	if t.ByPerson, err = byPerson(ctx, tx, env, rec); err != nil {
+	if t.Agents, err = agentsOf(ctx, tx, env, rec); err != nil {
 		return policy.Target{}, err
 	}
 	for digest := stored.Digest; render.IsChild(rec); {
@@ -257,6 +257,7 @@ func treeNodes(ctx context.Context, tx *store.Tx, env Env, parent policy.Subject
 		} else {
 			var target policy.Target
 			if target, err = policyTarget(ctx, tx, env, c.rec, c.res); err == nil {
+				target.Agents = slices.Concat(parent.Agents, target.Agents)
 				s, err = policy.SubjectOf(target, c.action, c.implements)
 			}
 		}
@@ -591,92 +592,14 @@ func requestOf(ctx context.Context, tx *store.Tx, c Created, env Env) (policy.Re
 	if err != nil {
 		return policy.Request{}, err
 	}
+	agents, err := agentsAbove(ctx, tx, c, env)
+	if err != nil {
+		return policy.Request{}, err
+	}
 	return policy.Request{
 		Principal: p, Surface: surface, Owner: env.owner(p), DryRun: c.Spec.DryRun,
-		Inputs: c.Spec.Inputs, Depth: c.Spec.Depth, CreatedBy: c.Spec.CreatedBy, OnBehalfOf: c.Spec.OnBehalfOf, ByHand: hand,
+		Inputs: c.Spec.Inputs, Depth: c.Spec.Depth, CreatedBy: c.Spec.CreatedBy, OnBehalfOf: c.Spec.OnBehalfOf, ByHand: hand, Agents: agents,
 	}, nil
-}
-
-// byHand returns policy.Request.ByHand of the Run c: the Run at the top of the ones
-// that made it was asked for with api/run by its principal, a user, and none of them
-// was caused by an apply, an event or a change of an object, or runs on an object that
-// a write through the API shaped or an agent wrote last, and whose steps it may so have
-// chosen. A retry takes the inputs of the Run that it retries, so that one has to be so
-// too, and a Run that is gone does not tell.
-func byHand(ctx context.Context, tx *store.Tx, c Created, env Env) (bool, error) {
-	for {
-		s := c.Spec
-		by, err := principal.Parse(s.Principal)
-		if err != nil {
-			return false, err
-		}
-		if by.IsAgent() || s.CausedBy != nil || s.OnBehalfOf != "" || c.Lifecycle() == LifecycleAdopt {
-			return false, nil
-		}
-		// A step that the kernel retries is judged by the retry of its parent.
-		from := s.ParentRun
-		if from == "" {
-			if s.CreatedBy != s.Principal || s.RetryOf == "" {
-				return s.CreatedBy == s.Principal, nil
-			}
-			from = s.RetryOf
-		}
-		next, err := Get(ctx, tx, from)
-		if errors.Is(err, store.ErrNotFound) {
-			return false, nil
-		}
-		if err != nil {
-			return false, err
-		}
-		if s.ParentRun == "" {
-			c = next
-			continue
-		}
-		t := next.Spec.Target
-		rec, err := tx.Get(ctx, object.Key{APIVersion: t.APIVersion, Kind: t.Kind, Namespace: object.DefaultNamespace, Name: t.Name})
-		if errors.Is(err, store.ErrNotFound) {
-			return false, nil
-		}
-		if err != nil {
-			return false, err
-		}
-		if r, _, err := render.ReadRendered(rec); err != nil || len(r.APIContribution) > 0 {
-			return false, err
-		}
-		if person, err := byPerson(ctx, tx, env, rec); err != nil || !person {
-			return false, err
-		}
-		c = next
-	}
-}
-
-// byPerson returns policy.Subject.ByPerson of the object rec: who applied a change of its
-// spec last, and of the spec of each Overlay that patches it. An object without a
-// revision, and a child that its Composition no longer declares, tell of nobody.
-func byPerson(ctx context.Context, tx *store.Tx, env Env, rec store.Record) (bool, error) {
-	for render.IsChild(rec) {
-		key, uid := render.ParentKey(rec)
-		parent, err := tx.Get(ctx, key)
-		if errors.Is(err, store.ErrNotFound) || err == nil && parent.Object.Metadata.UID != uid {
-			return false, nil
-		}
-		if err != nil {
-			return false, err
-		}
-		rec = parent
-	}
-	wrote := []object.Key{rec.Object.Key()}
-	if env.Overlays != nil {
-		for _, name := range env.Overlays(rec.Object) {
-			wrote = append(wrote, object.Key{APIVersion: kinds.APIVersion, Kind: kinds.Overlay, Namespace: object.DefaultNamespace, Name: name})
-		}
-	}
-	for _, key := range wrote {
-		if by, _, ok, err := LastApplier(ctx, tx, key); err != nil || !ok || by.IsAgent() {
-			return false, err
-		}
-	}
-	return true, nil
 }
 
 // judgeTree judges the Pending Run c on a Composition by Policy, once for

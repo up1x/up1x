@@ -39,7 +39,7 @@ func TestAProjectWithoutPackagesHasTheSecretSourceInterface(t *testing.T) {
 	if a == nil {
 		t.Fatal("the Interface has no action resolve")
 	}
-	want := kinds.Traits{Effect: kinds.EffectRead, Reversibility: kinds.Reversible, Idempotent: new(true), DryRun: new(true), Privilege: kinds.PrivilegeUser}
+	want := kinds.Traits{Effect: kinds.EffectRead, Reversibility: kinds.Reversible, Idempotent: new(true), DryRun: new(true), Privilege: kinds.PrivilegeUser, RunsPrograms: new(false)}
 	if diff := cmp.Diff(want, a.Traits.Complete()); diff != "" {
 		t.Errorf("traits of resolve (-want +got):\n%s", diff)
 	}

@@ -103,6 +103,9 @@
             "user",
             "root"
           ]
+        },
+        "runsPrograms": {
+          "type": "boolean"
         }
       },
       "additionalProperties": false
@@ -142,6 +145,10 @@
         "password"
       ],
       "additionalProperties": false
+    },
+    "fromAgent": {
+      "type": "boolean",
+      "description": "true when an agent asked for the Run, chose its inputs, or was the last to write the spec of its target or of a Run above it. A program that the action then runs on the machine gets UP1X_AGENT=1 in its environment, set after all that the spec and the inputs set, so that up1x knows it for an agent. Left out otherwise, and for a dry run, which runs none."
     },
     "checkpoint": {
       "type": "object",

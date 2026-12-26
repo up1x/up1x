@@ -22,8 +22,13 @@ import (
 const (
 	PromptIrreversible = "approval.irreversible"
 	PromptRoot         = "approval.root"
+	PromptProgram      = "approval.program"
 	PromptAgent        = "approval.agent"
 )
+
+// UnknownAgent stands in Subject.Agents and Request.Agents for a writer that the store
+// does not tell. It is no principal, so that no Policy names it.
+const UnknownAgent = "agent:"
 
 // ReasonPolicyNeedsRuntimeValue is the reason of a Run whose Policy decision
 // depends on a value that is not known before the Run starts.
@@ -53,10 +58,11 @@ type Subject struct {
 	// object it refers to, holds anything written through the API. allow
 	// never frees such a target.
 	APIContribution bool
-	// ByPerson reports a target whose spec, and that of each Overlay that patches it,
-	// a user wrote last, rather than an agent. For a child of a Composition it is about
-	// the Composition at the top.
-	ByPerson bool
+	// Agents are the agents that were the last to write a part of the spec of the
+	// target, or of an Overlay that patches it. For a child of a Composition they are those
+	// of the Composition at the top, and for an object in a slot also those of the
+	// Composition that calls it. One that the user trusts as themselves is none of them.
+	Agents []string
 	// Action is the action, Implements the action of an Interface that it
 	// implements, and Traits its effective traits.
 	Action       string
@@ -84,10 +90,14 @@ type Request struct {
 	Depth      int
 	CreatedBy  string
 	OnBehalfOf string
-	// ByHand reports a Run that its principal asked for by itself, or a child of
-	// one: none that an apply, an event or a controller made, or whose steps an agent
-	// wrote last.
+	// ByHand reports a Run that its principal, a user or an agent that they trust as
+	// themselves, asked for by itself, or a child of one: none that an apply, an event or
+	// a controller made, or whose steps an agent wrote last.
 	ByHand bool
+	// Agents are the agents that the Run comes from besides its target: those that were
+	// the last to write the targets of the Runs above it, and those that chose its inputs.
+	// One that the user trusts as themselves is none of them.
+	Agents []string
 }
 
 // Obligation is an Input that a Run must have answered before it runs.
@@ -208,7 +218,7 @@ func (set *Set) match(s Subject, req Request) (d Decision, allows, requires []*P
 // unless the Policy matches dry runs by name.
 func judged(p *Policy, s Subject, req Request) kinds.Traits {
 	if req.DryRun && (p == nil || p.Spec.Match.DryRun == nil || !*p.Spec.Match.DryRun) {
-		return kinds.Traits{Effect: kinds.EffectRead, Reversibility: kinds.Reversible, Privilege: kinds.PrivilegeUser}
+		return kinds.Traits{Effect: kinds.EffectRead, Reversibility: kinds.Reversible, Privilege: kinds.PrivilegeUser, RunsPrograms: new(false)}
 	}
 	return s.Traits
 }
@@ -357,7 +367,7 @@ func (set *Set) when(p *Policy, s Subject, req Request, allow bool) (bool, error
 			"name": s.Action, "orchestrates": s.Orchestrates, "agentic": s.Agentic,
 			"traits": map[string]any{
 				"effect": string(t.Effect), "reversibility": string(t.Reversibility), "privilege": string(t.Privilege),
-				"idempotent": *t.Idempotent, "dryRun": *t.DryRun,
+				"idempotent": *t.Idempotent, "dryRun": *t.DryRun, "runsPrograms": *t.RunsPrograms,
 			},
 			"implements": implementsValue(s.Implements),
 		},
@@ -395,7 +405,8 @@ func traitsMatch(m *kinds.TraitsMatch, t kinds.Traits) bool {
 	t = (&t).Complete()
 	return (len(m.Effect) == 0 || slices.Contains(m.Effect, t.Effect)) &&
 		(len(m.Reversibility) == 0 || slices.Contains(m.Reversibility, t.Reversibility)) &&
-		(len(m.Privilege) == 0 || slices.Contains(m.Privilege, t.Privilege))
+		(len(m.Privilege) == 0 || slices.Contains(m.Privilege, t.Privilege)) &&
+		(m.RunsPrograms == nil || *m.RunsPrograms == *t.RunsPrograms)
 }
 
 // isPrincipal reports whether pr, from match.principals, names the origin
@@ -469,13 +480,6 @@ func (set *Set) defaults(s Subject, req Request, allows []*Policy) (*Obligation,
 			return a == s.Action || (s.Implements != nil && a == s.Implements.Action)
 		})
 	}
-	traitNamed := func(p *Policy, rev kinds.Reversibility, priv kinds.Privilege) bool {
-		tm := p.Spec.Match.Traits
-		if tm == nil {
-			return false
-		}
-		return (rev != "" && slices.Contains(tm.Reversibility, rev)) || (priv != "" && slices.Contains(tm.Privilege, priv))
-	}
 	agentNamed := func(p *Policy) bool { return slices.Contains(p.Spec.Match.Principals, req.Principal.String()) }
 	freed := func(f func(*Policy) bool) bool { return slices.ContainsFunc(allows, f) }
 
@@ -488,18 +492,26 @@ func (set *Set) defaults(s Subject, req Request, allows []*Policy) (*Obligation,
 	// someone said that it cannot be undone, or an agent may have written it: through
 	// the API, or in the files as the last one to apply a change of it. A person who
 	// applies sees what changes; of what an agent applied, the approval tells first.
-	typed := t.Assumed && req.ByHand && !agent && !serve && !s.APIContribution && s.ByPerson
+	typed := t.Assumed && req.ByHand && !serve && !s.APIContribution && len(s.Agents) == 0
 
 	var prompts []string
-	if irreversible && !typed && !freed(func(p *Policy) bool { return names(p) || traitNamed(p, kinds.Irreversible, "") }) {
+	if irreversible && !typed && !freed(func(p *Policy) bool { return names(p) || slices.Contains(p.traits().Reversibility, kinds.Irreversible) }) {
 		prompts = append(prompts, PromptIrreversible)
 	}
-	if root && !freed(func(p *Policy) bool { return names(p) || traitNamed(p, "", kinds.PrivilegeRoot) }) {
+	if root && !freed(func(p *Policy) bool { return names(p) || p.namesRoot() }) {
 		prompts = append(prompts, PromptRoot)
 	}
+	// A program does all that the user can, such as answer an approval, so one that comes
+	// from an agent is shown to a person first, whoever runs it. An allow says that it
+	// trusts every agent that the program comes from. One that matched says true of the
+	// trait, if anything.
+	if from := slices.Concat(s.Agents, req.Agents); *t.RunsPrograms && len(from) > 0 &&
+		!freed(func(p *Policy) bool { return p.trusts(from) && (names(p) || p.traits().RunsPrograms != nil) }) {
+		prompts = append(prompts, PromptProgram)
+	}
 	if agent {
-		agentRoot := root && !freed(func(p *Policy) bool { return agentNamed(p) && traitNamed(p, "", kinds.PrivilegeRoot) })
-		agentIrreversible := irreversible && !freed(agentNamed)
+		agentRoot := root && !freed(func(p *Policy) bool { return agentNamed(p) && p.namesRoot() })
+		agentIrreversible := irreversible && !typed && !freed(agentNamed)
 		agentWrite := t.Effect == kinds.EffectWrite && !freed(agentNamed)
 		switch {
 		case serve && s.owns(agentRoot, agentIrreversible):
@@ -518,12 +530,30 @@ func (set *Set) defaults(s Subject, req Request, allows []*Policy) (*Obligation,
 		From: []string{"group:owner"}, Quorum: 1, SelfApprove: !serve,
 		ExpiresIn: DefaultExpiresIn, Prompt: prompts[0],
 	}
-	if serve && o.Prompt == PromptAgent {
+	if serve && (o.Prompt == PromptAgent || o.Prompt == PromptProgram) {
 		// A person has to see what the agent writes, not a second person: anyone
 		// who may approve on the target answers, the user of the agent too.
 		o.From, o.SelfApprove = nil, true
 	}
 	return o, ""
+}
+
+// trusts reports whether p names each of agents.
+func (p *Policy) trusts(agents []string) bool {
+	return !slices.ContainsFunc(agents, func(a string) bool { return !slices.Contains(p.Spec.Match.Principals, a) })
+}
+
+// traits returns match.traits of p, empty when it has none.
+func (p *Policy) traits() kinds.TraitsMatch {
+	if p.Spec.Match.Traits == nil {
+		return kinds.TraitsMatch{}
+	}
+	return *p.Spec.Match.Traits
+}
+
+// namesRoot reports whether p names the actions that run as root by that trait.
+func (p *Policy) namesRoot() bool {
+	return slices.Contains(p.traits().Privilege, kinds.PrivilegeRoot)
 }
 
 // owns reports whether a Run of s is root or irreversible, as root and

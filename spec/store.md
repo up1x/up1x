@@ -23,8 +23,10 @@ kernel derives when it renders the object (see [`rendered.md`](rendered.md)).
 For each object it also keeps the objects its rendering depends on, so
 that the objects that depend on one can be found when its outputs change.
 It also keeps the owner of each part of the declared object (see
-[`apply.md`](apply.md)), and, once a Run on the object that was invoked is
-deleted, that there was one (the record field
+[`apply.md`](apply.md)), who last changed what each field manager owns of the
+spec, by its principal and surface (the record field `writers`, which
+[`runs.md`](runs.md#programs-from-an-agent) reads), and, once a Run on the object that
+was invoked is deleted, that there was one (the record field
 `invoked`), which is no change of the object.
 
 ## Revisions
@@ -142,7 +144,8 @@ empty for a right on every object of the kind, and `refused` when the
 principal does not have it, with the applied object in `target`; such an entry
 names no Run and is never privileged. Nor does one of a token that was made or
 revoked, in `token`: its `id`, its `principal`, `expires`, and `revoked`
-([`server.md`](server.md#tokens)). Traits are recorded complete: a trait the
+([`server.md`](server.md#tokens)), and one of a change of whether the user trusts agents,
+in `trust.agents` ([`trust.md`](trust.md#trusting-agents)). Traits are recorded complete: a trait the
 Action leaves out is recorded as its most dangerous value. What an entry
 holds that a plugin wrote, such as the message of an error, is masked
 first.

@@ -140,7 +140,7 @@ func TestToolsNeedAProgramNameAndAValidRequirement(t *testing.T) {
 
 func TestRootTraitsOnlyMakeActionsHeavier(t *testing.T) {
 	t.Parallel()
-	agentic := definition("web.example.com", "WebApp", "webapps", "  owner: { plugin: web }\n  actions:\n    - { name: deploy, traits: "+userTraits+" }\n    - { name: assist, agentic: true, traits: "+userTraits+" }\n")
+	agentic := definition("web.example.com", "WebApp", "webapps", "  owner: { plugin: web }\n  actions:\n    - { name: deploy, traits: "+userTraits+" }\n    - { name: assist, agentic: true, traits: { effect: write, reversibility: reversible, idempotent: true, privilege: user } }\n")
 	tests := []struct {
 		name, traits, msg string
 	}{
@@ -148,6 +148,8 @@ func TestRootTraitsOnlyMakeActionsHeavier(t *testing.T) {
 		{"by group", "{ kind: web.example.com/WebApp, action: deploy, set: { dryRun: false } }", ""},
 		{"lighter effect", "{ kind: WebApp, action: deploy, set: { effect: read } }", "effect of action deploy of web.example.com/WebApp is lighter"},
 		{"lighter idempotent", "{ kind: WebApp, action: assist, set: { idempotent: true, effect: write } }", ""},
+		{"programs that it runs", "{ kind: WebApp, action: deploy, set: { runsPrograms: true } }", ""},
+		{"lighter runsPrograms", "{ kind: WebApp, action: assist, set: { runsPrograms: false } }", "runsPrograms of action assist of web.example.com/WebApp is lighter"},
 		{"missing action", "{ kind: WebApp, action: purge, set: { effect: write } }", `has no action "purge"`},
 		{"missing kind", "{ kind: Tool, action: purge, set: { effect: write } }", `no installed kind is named "Tool"`},
 		{"agentic taken away", "{ kind: WebApp, action: assist, set: { agentic: false } }", "never take it away"},

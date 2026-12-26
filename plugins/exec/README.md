@@ -69,7 +69,9 @@ user, as `local` or `host/local`, which stand for the same machine.
 - `UP1X_INPUT_<NAME>`, `spec.env` and the variables that `env.allow` names
   pass through `--preserve-env`, never in arguments. sudo takes them when
   the rule is for `ALL` or has the tag `SETENV`; else the Run fails with
-  `SudoEnvDenied`. `HOME`, `USER`, `LANG` and `PATH` are as the policy of
+  `SudoEnvDenied`. The mark of a program that comes from an agent, `UP1X_AGENT=1`
+  ([`plugins.md`](../../spec/plugins.md#programs-of-an-agent)), passes the same way, but where
+  it is the only variable such a rule runs the program without it. `HOME`, `USER`, `LANG` and `PATH` are as the policy of
   sudo sets them. The environment of sudo has `LANGUAGE=en`, unless
   `LANGUAGE` is among the variables passed, so that sudo says in a known
   language why it fails. It is not named in `--preserve-env`, but the
@@ -177,7 +179,7 @@ in the home of the user; it may not have `workdir`.
   a password fails it with `SudoPasswordRequired`. doas passes no
   variables by name, so a Run as root through doas that has any, from
   inputs, `spec.env` or `env.allow`, fails with `SudoEnvDenied` before
-  anything runs.
+  anything runs. The mark of a program that comes from an agent is left out there.
 - **Cancel.** A cancelled Run, or one that times out, closes the
   connection, and leaves no `ssh` and no agent here. A program there that
   ignores the end of its connection may go on, which the log says.

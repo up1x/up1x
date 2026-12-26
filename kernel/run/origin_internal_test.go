@@ -1,0 +1,319 @@
+package run
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/google/go-cmp/cmp"
+
+	"github.com/up1x/up1x/kernel/internal/kerneltest"
+	"github.com/up1x/up1x/kernel/kinds"
+	"github.com/up1x/up1x/kernel/object"
+	"github.com/up1x/up1x/kernel/policy"
+	"github.com/up1x/up1x/kernel/principal"
+	"github.com/up1x/up1x/kernel/render"
+	"github.com/up1x/up1x/kernel/store"
+)
+
+// gadgetFiles are a workspace with the kind Gadget.
+var gadgetFiles = map[string]string{
+	"up1x.yaml":                      "up1x: 1\nproject: { name: shop }\npackages: [./pkgs/gadgets]\n",
+	"pkgs/gadgets/bin/plugin":        "#!/bin/sh\n",
+	"pkgs/gadgets/up1x-package.yaml": "package: { name: gadgets, version: 1.0.0 }\nplugin: { type: exec, entry: bin/plugin, protocol: \"1\", roles: { kinds: [Gadget], actions: true } }\ndefinitions: [\"defs/*.yaml\"]\n",
+	"pkgs/gadgets/defs/gadget.yaml": "apiVersion: up1x.dev/v1alpha1\nkind: Definition\nmetadata: { name: gadgets.example.com }\nspec:\n  group: example.com\n" +
+		"  names: { kind: Gadget, plural: gadgets, singular: gadget }\n  owner: { plugin: gadgets }\n" +
+		"  versions: [{ name: v1, served: true, storage: true, schema: { spec: { type: object } } }]\n  actions: [{ name: run, traits: { privilege: user } }]\n",
+}
+
+const (
+	aPerson = "user:budi"
+	anAgent = "agent:budi"
+)
+
+// originStore is a store with Gadgets that people and agents wrote, an Overlay of an
+// agent that patches the one named patched, and runs, by name.
+func originStore(t *testing.T, runs map[string]kinds.RunSpec) (*store.Store, Env) {
+	t.Helper()
+	cat := kerneltest.Install(t, gadgetFiles).Catalog
+	gadget := func(name string, writers ...string) store.Record {
+		rec := store.Record{Object: kerneltest.Object(t, cat, "example.com/Gadget", name, "{}")}
+		for i, w := range writers {
+			if i == 0 {
+				rec.Writers = map[string]store.Writer{}
+			}
+			rec.Writers[[]string{render.FieldManagerRootFiles, "mcp"}[i]] = store.Writer{Principal: w}
+		}
+		return rec
+	}
+	by := func(name, manager, surface string) store.Record {
+		rec := gadget(name)
+		rec.Writers = map[string]store.Writer{manager: {Principal: anAgent, Surface: surface}}
+		return rec
+	}
+	agentic := gadget("agentic", aPerson)
+	agentic.Rendered = map[string]any{"actions": map[string]any{"run": map[string]any{"agentic": true}}}
+	childOf := func(name, parent string) store.Record {
+		rec := gadget(name)
+		rec.Owners.Object = render.FieldManagerComposition
+		rec.Object.Metadata.OwnerReferences = []object.OwnerReference{{APIVersion: rec.Object.APIVersion, Kind: "Gadget", Name: parent}}
+		return rec
+	}
+	overlay := func(name, manager, surface string) store.Record {
+		return store.Record{
+			Object:  object.Object{APIVersion: kinds.APIVersion, Kind: kinds.Overlay, Metadata: object.Meta{Name: name}},
+			Writers: map[string]store.Writer{manager: {Principal: anAgent, Surface: surface}},
+		}
+	}
+	s := kerneltest.Store(t, store.Options{})
+	err := s.Tx(t.Context(), func(tx *store.Tx) error {
+		uids := map[string]string{}
+		for _, rec := range []store.Record{
+			gadget("mine", aPerson), gadget("theirs", anAgent), gadget("mixed", aPerson, anAgent), gadget("patched", aPerson), overlay("patched", "mcp", "mcp"), gadget("unwritten"),
+			by("filed", render.FieldManagerRootFiles, "cli"), by("filed-by-mcp", render.FieldManagerRootFiles, "mcp"), by("sent", "cli", "cli"), agentic,
+			gadget("filed-patch", aPerson), overlay("filed-patch", render.FieldManagerRootFiles, "cli"),
+			childOf("of-mine", "mine"), childOf("of-theirs", "theirs"), childOf("of-gone", "gone"),
+		} {
+			if refs := rec.Object.Metadata.OwnerReferences; refs != nil {
+				refs[0].UID = uids[refs[0].Name]
+			}
+			out, err := tx.Create(t.Context(), rec, nil)
+			if err != nil {
+				return err
+			}
+			if rec.Object.Kind != kinds.Overlay {
+				uids[rec.Object.Metadata.Name] = out.Object.Metadata.UID
+			}
+		}
+		// Those that an older kernel wrote tell only by their revisions.
+		for name, by := range map[string]string{"old-mine": aPerson, "old-theirs": anAgent} {
+			if _, err := tx.Create(t.Context(), gadget(name), &store.Author{Principal: by, FieldManager: "cli"}); err != nil {
+				return err
+			}
+		}
+		for name, spec := range runs {
+			rec, err := encodeRun(name, spec, kinds.RunStatus{}, "", "")
+			if err != nil {
+				return err
+			}
+			if _, err := tx.Create(t.Context(), rec, nil); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s, Env{Catalog: cat, Overlays: func(o object.Object) []string {
+		if n := o.Metadata.Name; n == "patched" || n == "filed-patch" {
+			return []string{n}
+		}
+		return nil
+	}}
+}
+
+// inTx calls fn in a transaction of s.
+func inTx(t *testing.T, s *store.Store, fn func(ctx context.Context, tx *store.Tx) error) {
+	t.Helper()
+	if err := s.Tx(t.Context(), func(tx *store.Tx) error { return fn(t.Context(), tx) }); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestTheAgentsOfAnObjectAreThoseThatLastWroteAPartOfIt(t *testing.T) {
+	t.Parallel()
+	s, env := originStore(t, nil)
+	inTx(t, s, func(ctx context.Context, tx *store.Tx) error {
+		for name, want := range map[string][]string{
+			"mine": nil, "theirs": {anAgent}, "mixed": {anAgent}, "patched": {anAgent}, "of-mine": nil, "of-theirs": {anAgent},
+			"old-mine": nil, "old-theirs": {anAgent}, "unwritten": {policy.UnknownAgent}, "of-gone": {policy.UnknownAgent}, "gone": {policy.UnknownAgent},
+		} {
+			got, err := agentsAt(ctx, tx, env, object.Key{APIVersion: "example.com/v1", Kind: "Gadget", Namespace: object.DefaultNamespace, Name: name})
+			if diff := cmp.Diff(want, got); err != nil || diff != "" {
+				t.Errorf("%s: %v (-want +got):\n%s", name, err, diff)
+			}
+		}
+		return nil
+	})
+}
+
+func TestTheAgentsAboveARunWroteWhatMadeItOrChoseItsInputs(t *testing.T) {
+	t.Parallel()
+	on := func(target, by string, change ...func(*kinds.RunSpec)) kinds.RunSpec {
+		s := kinds.RunSpec{Target: kinds.ObjectRef{APIVersion: "example.com/v1", Kind: "Gadget", Name: target}, Principal: by, CreatedBy: by}
+		for _, c := range change {
+			c(&s)
+		}
+		return s
+	}
+	inputs := func(s *kinds.RunSpec) { s.Inputs = map[string]any{"script": "x"} }
+	retry := func(of string) func(*kinds.RunSpec) { return func(s *kinds.RunSpec) { s.RetryOf = of } }
+	child := func(of string) func(*kinds.RunSpec) { return func(s *kinds.RunSpec) { s.ParentRun = of } }
+	behalf := func(of string) func(*kinds.RunSpec) { return func(s *kinds.RunSpec) { s.OnBehalfOf = of } }
+	kernel := func(s *kinds.RunSpec) { s.CreatedBy = principal.Kernel }
+	runs := map[string]kinds.RunSpec{
+		"a-converge-for-an-agent":             on("mine", anAgent, inputs, kernel),
+		"a-persons-retry-of-a-converge":       on("mine", aPerson, inputs, retry("a-converge-for-an-agent")),
+		"a-call-for-an-agent":                 on("mine", anAgent, inputs, kernel, child("on-mine")),
+		"a-persons":                           on("mine", aPerson, inputs),
+		"an-agents":                           on("mine", anAgent),
+		"an-agents-with-inputs":               on("mine", anAgent, inputs),
+		"a-persons-retry-of-its":              on("mine", aPerson, inputs, retry("an-agents-with-inputs")),
+		"a-persons-retry-of-that":             on("mine", aPerson, inputs, retry("a-persons-retry-of-its")),
+		"a-persons-retry-of-one-without":      on("mine", aPerson, retry("an-agents")),
+		"a-persons-retry-of-one-that-is-gone": on("mine", aPerson, inputs, retry("gone")),
+		"on-theirs":                           on("theirs", aPerson),
+		"on-mine":                             on("mine", aPerson),
+		"a-step-of-theirs":                    on("mine", aPerson, child("on-theirs")),
+		"a-step-of-a-step-of-theirs":          on("mine", aPerson, child("a-step-of-theirs")),
+		"a-step-of-mine":                      on("mine", aPerson, inputs, child("on-mine")),
+		"a-step-of-the-retry":                 on("mine", aPerson, inputs, child("a-persons-retry-of-its")),
+		"a-step-of-the-retry-without-inputs":  on("mine", aPerson, child("a-persons-retry-of-its")),
+		"a-step-of-one-that-is-gone":          on("mine", aPerson, child("gone")),
+		"for-theirs-with-inputs":              on("mine", aPerson, inputs, behalf("gadget.example.com/theirs")),
+		"for-theirs":                          on("mine", aPerson, behalf("gadget.example.com/theirs")),
+		"for-mine-with-inputs":                on("mine", aPerson, inputs, behalf("gadget.example.com/mine")),
+		"for-one-that-is-gone":                on("mine", aPerson, inputs, behalf("gadget.example.com/gone")),
+		"for-a-kind-that-is-gone":             on("mine", aPerson, inputs, behalf("widget.example.com/mine")),
+	}
+	s, env := originStore(t, runs)
+	iv := &Invoker{opts: InvokerOptions{Env: func(context.Context, *store.Tx) (Env, error) { return env, nil }}}
+	unknown := []string{policy.UnknownAgent}
+	inTx(t, s, func(ctx context.Context, tx *store.Tx) error {
+		for name, want := range map[string][]string{
+			// What the kernel makes by itself has the defaults of its action alone.
+			"a-converge-for-an-agent": nil, "a-persons-retry-of-a-converge": nil, "a-call-for-an-agent": {anAgent},
+			"a-persons": nil, "an-agents": nil, "an-agents-with-inputs": {anAgent},
+			"a-persons-retry-of-its": {anAgent}, "a-persons-retry-of-that": {anAgent}, "a-persons-retry-of-one-without": nil, "a-persons-retry-of-one-that-is-gone": unknown,
+			"on-theirs": nil, "a-step-of-theirs": {anAgent}, "a-step-of-a-step-of-theirs": {anAgent}, "a-step-of-mine": nil,
+			"a-step-of-the-retry": {anAgent}, "a-step-of-the-retry-without-inputs": nil, "a-step-of-one-that-is-gone": unknown,
+			"for-theirs-with-inputs": {anAgent}, "for-theirs": nil, "for-mine-with-inputs": nil, "for-one-that-is-gone": unknown, "for-a-kind-that-is-gone": unknown,
+		} {
+			c, err := Get(ctx, tx, name)
+			if err != nil {
+				return err
+			}
+			got, err := agentsAbove(ctx, tx, c, env)
+			if diff := cmp.Diff(want, got); err != nil || diff != "" {
+				t.Errorf("%s: %v (-want +got):\n%s", name, err, diff)
+			}
+			// The programs of a Run are marked for each of them, and also for an agent
+			// that asked for the Run and for one that wrote its target.
+			marked, err := iv.fromAgent(ctx, tx, c)
+			if wantMark := want != nil || c.Spec.Principal == anAgent || c.Spec.Target.Name == "theirs"; err != nil || marked != wantMark {
+				t.Errorf("%s: marked %t (%v), want %t", name, marked, err, wantMark)
+			}
+		}
+		return nil
+	})
+}
+
+func TestAnAgentThatTheUserTrustsAtTheCommandLineCountsAsTheUser(t *testing.T) {
+	t.Parallel()
+	on := func(target, by, surface string, change ...func(*kinds.RunSpec)) kinds.RunSpec {
+		s := kinds.RunSpec{
+			Target: kinds.ObjectRef{APIVersion: "example.com/v1", Kind: "Gadget", Name: target}, Action: "run",
+			Principal: by, CreatedBy: by, Surface: surface, Inputs: map[string]any{"script": "x"},
+		}
+		for _, c := range change {
+			c(&s)
+		}
+		return s
+	}
+	retry := func(of string) func(*kinds.RunSpec) { return func(s *kinds.RunSpec) { s.RetryOf = of } }
+	step := func(of string) func(*kinds.RunSpec) {
+		return func(s *kinds.RunSpec) { s.ParentRun, s.CreatedBy, s.Surface = of, "plugin:gadgets", "orchestrator" }
+	}
+	behalf := func(of string) func(*kinds.RunSpec) {
+		return func(s *kinds.RunSpec) {
+			s.OnBehalfOf, s.CreatedBy, s.CausedBy = "gadget.example.com/"+of, "plugin:gadgets", &kinds.CausedBy{Event: "s/1"}
+		}
+	}
+	cases := map[string]struct {
+		spec kinds.RunSpec
+		// hand and agents are of the Run once the user trusts the agents, which are both
+		// as of any agent before.
+		hand   bool
+		agents []string
+	}{
+		"at-the-command-line":        {on("mine", anAgent, "cli"), true, nil},
+		"through-mcp":                {on("mine", anAgent, "mcp"), false, []string{anAgent}},
+		"a-step":                     {on("mine", anAgent, "", step("at-the-command-line")), true, nil},
+		"a-step-of-mcp":              {on("mine", anAgent, "", step("through-mcp")), false, []string{anAgent, anAgent}},
+		"a-person-on-filed":          {on("filed", aPerson, "cli"), true, nil},
+		"a-step-of-filed":            {on("mine", anAgent, "", step("a-person-on-filed")), true, nil},
+		"a-person-on-sent":           {on("sent", aPerson, "cli"), true, nil},
+		"a-step-of-sent":             {on("mine", anAgent, "", step("a-person-on-sent")), false, []string{anAgent}},
+		"a-person-on-agentic":        {on("agentic", aPerson, "cli"), true, nil},
+		"what-a-model-chose":         {on("mine", anAgent, "cli", step("a-person-on-agentic")), false, []string{anAgent}},
+		"a-step-of-that":             {on("mine", anAgent, "", step("what-a-model-chose")), false, []string{anAgent, anAgent}},
+		"a-retry-of-mcp":             {on("mine", anAgent, "cli", retry("through-mcp")), false, []string{anAgent}},
+		"a-persons-retry":            {on("mine", aPerson, "cli", retry("at-the-command-line")), true, nil},
+		"a-retry-through-mcp":        {on("mine", anAgent, "mcp", retry("at-the-command-line")), false, []string{anAgent}},
+		"for-an-event-of-filed":      {on("mine", anAgent, "event", behalf("filed")), false, nil},
+		"for-an-event-of-sent":       {on("mine", anAgent, "event", behalf("sent")), false, []string{anAgent}},
+		"a-step-for-an-event":        {on("mine", anAgent, "", step("for-an-event-of-filed")), false, nil},
+		"a-step-of-one-that-is-gone": {on("mine", anAgent, "", step("gone")), false, []string{anAgent, policy.UnknownAgent}},
+	}
+	runs := map[string]kinds.RunSpec{}
+	for name, tt := range cases {
+		runs[name] = tt.spec
+	}
+	s, env := originStore(t, runs)
+	inTx(t, s, func(ctx context.Context, tx *store.Tx) error {
+		trusting := env
+		trusting.TrustAgents = true
+		for name, want := range map[string][]string{
+			"filed": nil, "filed-patch": nil, "mine": nil, "filed-by-mcp": {anAgent}, "sent": {anAgent}, "theirs": {anAgent}, "patched": {anAgent}, "old-theirs": {anAgent},
+		} {
+			got, err := agentsAt(ctx, tx, trusting, object.Key{APIVersion: "example.com/v1", Kind: "Gadget", Namespace: object.DefaultNamespace, Name: name})
+			if diff := cmp.Diff(want, got); err != nil || diff != "" {
+				t.Errorf("%s: %v (-want +got):\n%s", name, err, diff)
+			}
+		}
+		for name, tt := range cases {
+			c, err := Get(ctx, tx, name)
+			if err != nil {
+				return err
+			}
+			hand, err := byHand(ctx, tx, c, trusting)
+			if err != nil || hand != tt.hand {
+				t.Errorf("%s: by hand %t (%v), want %t", name, hand, err, tt.hand)
+			}
+			got, err := agentsAbove(ctx, tx, c, trusting)
+			if diff := cmp.Diff(tt.agents, got); err != nil || diff != "" {
+				t.Errorf("%s: %v (-want +got):\n%s", name, err, diff)
+			}
+			// Without the trust an agent is one, and its programs are marked either way.
+			agent := c.Spec.Principal == anAgent
+			if hand, err := byHand(ctx, tx, c, env); err != nil || agent && hand {
+				t.Errorf("%s: without the trust, by hand %t (%v)", name, hand, err)
+			}
+			if got, err := agentsAbove(ctx, tx, c, env); err != nil || agent && len(got) == 0 {
+				t.Errorf("%s: without the trust, agents %v (%v)", name, got, err)
+			}
+			iv := &Invoker{opts: InvokerOptions{Env: func(context.Context, *store.Tx) (Env, error) { return trusting, nil }}}
+			if marked, err := iv.fromAgent(ctx, tx, c); err != nil || (agent || c.Spec.Target.Name == "filed") && !marked {
+				t.Errorf("%s: marked %t (%v), want the mark of an agent though it is trusted", name, marked, err)
+			}
+		}
+		return nil
+	})
+}
+
+func TestTheMarkNeedsTheWorkspace(t *testing.T) {
+	t.Parallel()
+	s, _ := originStore(t, map[string]kinds.RunSpec{"one": {Principal: aPerson, Target: kinds.ObjectRef{APIVersion: "example.com/v1", Kind: "Gadget", Name: "mine"}}})
+	iv := &Invoker{opts: InvokerOptions{Env: func(context.Context, *store.Tx) (Env, error) { return Env{}, ErrWorkspaceNotLoaded }}}
+	inTx(t, s, func(ctx context.Context, tx *store.Tx) error {
+		c, err := Get(ctx, tx, "one")
+		if err != nil {
+			return err
+		}
+		if _, err := iv.fromAgent(ctx, tx, c); !errors.Is(err, ErrWorkspaceNotLoaded) {
+			t.Errorf("fromAgent = %v, want ErrWorkspaceNotLoaded: which Overlays patch the target is not known", err)
+		}
+		return nil
+	})
+}

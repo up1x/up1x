@@ -65,6 +65,8 @@ func TestTraitsWhen(t *testing.T) {
 		{"heavier", "{ name: run, traits: " + userTraits + ", traitsWhen: [{ if: self.spec.privileged, set: { privilege: root } }] }", "needs the permission privileged"},
 		{"lighter privilege", "{ name: run, traits: " + root + ", traitsWhen: [{ if: self.spec.privileged, set: { privilege: user } }] }", "privilege of action run is lighter than its traits"},
 		{"lighter effect", "{ name: run, traits: " + userTraits + ", traitsWhen: [{ if: \"self.spec.scope == 'user'\", set: { effect: read } }] }", "effect of action run is lighter"},
+		{"lighter runsPrograms", "{ name: run, traits: { privilege: user, runsPrograms: true }, traitsWhen: [{ if: self.spec.privileged, set: { runsPrograms: false } }] }", "runsPrograms of action run is lighter"},
+		{"lighter than runsPrograms unwritten", "{ name: run, traits: { privilege: user }, traitsWhen: [{ if: self.spec.privileged, set: { runsPrograms: false } }] }", "runsPrograms of action run is lighter"},
 		{"unknown field", "{ name: run, traits: " + userTraits + ", traitsWhen: [{ if: self.spec.privilegd, set: { dryRun: false } }] }", "undefined field 'privilegd'"},
 		{"not a bool", "{ name: run, traits: " + userTraits + ", traitsWhen: [{ if: self.spec.scope, set: { dryRun: false } }] }", "gives string, not a bool"},
 		{"status is not there", "{ name: run, traits: " + userTraits + ", traitsWhen: [{ if: self.status.ready, set: { dryRun: false } }] }", "undefined field 'status'"},
@@ -120,8 +122,8 @@ func TestEffectiveTraitsFollowTheSpecAndTheRootFiles(t *testing.T) {
 		return got
 	}
 	plain := mustInstall(t, commandFiles(""))
-	if got := effective(t, plain.cat, false); got.Privilege != kinds.PrivilegeUser {
-		t.Errorf("not privileged: privilege %s, want user", got.Privilege)
+	if got := effective(t, plain.cat, false); got.Privilege != kinds.PrivilegeUser || !*got.RunsPrograms {
+		t.Errorf("not privileged: privilege %s, runs programs %t; want user, and true as the Definition does not say", got.Privilege, *got.RunsPrograms)
 	}
 	if got := effective(t, plain.cat, true); got.Privilege != kinds.PrivilegeRoot {
 		t.Errorf("privileged: privilege %s, want root", got.Privilege)

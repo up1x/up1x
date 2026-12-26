@@ -764,7 +764,7 @@ func lifecycleTraits(res *Result) map[string]kinds.Traits {
 		if c.Absent && c.Result.Kind.Lifecycle().Delete != "" {
 			// Nothing runs for it.
 			byStep[LifecycleDelete] = append(byStep[LifecycleDelete], kinds.Traits{
-				Effect: kinds.EffectNone, Reversibility: kinds.Reversible, Idempotent: new(true), DryRun: new(true), Privilege: kinds.PrivilegeUser,
+				Effect: kinds.EffectNone, Reversibility: kinds.Reversible, Idempotent: new(true), DryRun: new(true), Privilege: kinds.PrivilegeUser, RunsPrograms: new(false),
 			})
 		}
 		if c.Absent {

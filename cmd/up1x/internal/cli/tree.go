@@ -192,12 +192,15 @@ func (t *tree) workspace() []*cobra.Command {
 			Args:    nargs(0, 0), RunE: t.alone(cmdInit),
 		},
 		with(&cobra.Command{
-			Use:     "trust",
-			Short:   "Confirm the Packages of the workspace",
-			Long:    "Prints what the Packages of the workspace may do, writes up1x.lock, and records that\nyou trust them. An agent cannot.",
-			Example: example("up1x trust"),
+			Use:   "trust",
+			Short: "Confirm the Packages of the workspace",
+			Long: "Prints what the Packages of the workspace may do, writes up1x.lock, and records that\nyou trust them. An agent cannot.\n\n" +
+				"With --agents an agent that works at your command line, such as Claude Code, is judged as\n" +
+				"you are, in this workspace alone: what the files declare runs without a question. What\n" +
+				"cannot be undone or runs as root still asks, and so does what came through up1x mcp.",
+			Example: example("up1x trust", "up1x trust --agents"),
 			Args:    nargs(0, 0), RunE: t.in(cmdTrust),
-		}, f.outputFlag, func(fs *pflag.FlagSet) {
+		}, f.outputFlag, f.agentsFlag, func(fs *pflag.FlagSet) {
 			fs.BoolVar(&f.offline, "offline", false, "fetch no Package")
 		}),
 		under("lock", "Update the versions of Packages in up1x.lock", with(&cobra.Command{

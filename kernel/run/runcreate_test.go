@@ -11,6 +11,7 @@ import (
 	"github.com/up1x/up1x/kernel/internal/kerneltest"
 	"github.com/up1x/up1x/kernel/kinds"
 	"github.com/up1x/up1x/kernel/object"
+	"github.com/up1x/up1x/kernel/policy"
 	"github.com/up1x/up1x/kernel/render"
 	"github.com/up1x/up1x/kernel/run"
 	"github.com/up1x/up1x/kernel/store"
@@ -226,6 +227,48 @@ func TestAControllerRunForAnObjectAnAgentSetIsTheAgents(t *testing.T) {
 	}
 	// The default of agents asks the owner before an irreversible write.
 	e.awaitPhase(c.Record.Object.Metadata.Name, kinds.PhaseAwaitingInput)
+}
+
+func TestAProgramIsAskedAboutWhenAnAgentWroteWhatMakesTheRun(t *testing.T) {
+	t.Parallel()
+	const person, agent = "user:budi", "agent:budi"
+	for name, tt := range map[string]struct {
+		// ctl and web are who set the Machines last.
+		ctl, web string
+		// outside makes the Run as a controller of web that repairs it, and else the Run is
+		// a child of one on ctl.
+		outside, asks bool
+	}{
+		"a repair of what a person wrote":        {person, person, true, false},
+		"a repair of what an agent wrote":        {person, agent, true, true},
+		"a child of a Run on what a person set":  {person, person, false, false},
+		"a child of a Run on what an agent set":  {agent, person, false, true},
+		"a child, on what an agent wrote itself": {person, agent, false, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			files := machineFiles()
+			files["up1x.yaml"] = strings.Replace(files["up1x.yaml"], "packages:", "traits: [{ kind: Machine, action: run, set: { runsPrograms: true } }]\npackages:", 1)
+			e := newCreateEnv(t, mayCreate, files)
+			host := e.machine("ctl", "")
+			e.machine("web", "")
+			e.setBy("ctl", tt.ctl)
+			e.setBy("web", tt.web)
+			req := map[string]any{"target": webRef(), "action": "run"}
+			if tt.outside {
+				req["outside"], req["onBehalfOf"] = true, "machine/web"
+			}
+			made := e.made(e.create(host, req, runOptions{})).Record.Object.Metadata.Name
+			if !tt.asks {
+				e.awaitPhase(made, kinds.PhaseSucceeded)
+				return
+			}
+			e.awaitPhase(made, kinds.PhaseAwaitingInput)
+			if in := e.input(made + "-0"); in.Spec.Prompt != policy.PromptProgram {
+				t.Errorf("it asks with %q, want %s", in.Spec.Prompt, policy.PromptProgram)
+			}
+		})
+	}
 }
 
 func TestAControllerGetsItsRunBackUntilItEnds(t *testing.T) {

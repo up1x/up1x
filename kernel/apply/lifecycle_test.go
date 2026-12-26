@@ -40,8 +40,8 @@ func svcFiles() map[string]string {
 			"            size: { type: integer }\n            test: { type: object, additionalProperties: true }\n" + extra +
 			"        status: { type: object }\n" +
 			"  actions:\n" +
-			"    - name: up\n      traits: { effect: write, reversibility: reversible, idempotent: true, privilege: user }\n" +
-			"    - name: down\n      traits: { effect: write, reversibility: reversible, idempotent: true, privilege: user }\n"
+			"    - name: up\n      traits: { effect: write, reversibility: reversible, idempotent: true, privilege: user, runsPrograms: false }\n" +
+			"    - name: down\n      traits: { effect: write, reversibility: reversible, idempotent: true, privilege: user, runsPrograms: false }\n"
 	}
 	return map[string]string{
 		"up1x.yaml": "up1x: 1\nproject: { name: shop }\npackages: [./pkgs/svc]\n" +

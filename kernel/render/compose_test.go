@@ -43,7 +43,7 @@ spec:
   actions:
     - name: send
       inputs: { required: [text], properties: { text: { type: string } } }
-      traits: { effect: write, reversibility: reversible, privilege: user }
+      traits: { effect: write, reversibility: reversible, privilege: user, runsPrograms: false }
 `
 	files["pkgs/notify/defs/mailer.yaml"] = `apiVersion: up1x.dev/v1alpha1
 kind: Definition
@@ -309,10 +309,10 @@ func TestCompositionActionsDeriveTheirTraits(t *testing.T) {
 	// With a Mailer in the slot, deploy is as heavy as the heavier of the
 	// deploy of web and the mail of the Mailer.
 	m.putRendered(t, "Mailer", "ops", map[string]render.Action{
-		"mail": {Traits: kinds.Traits{Effect: kinds.EffectWrite, Reversibility: kinds.Irreversible, Idempotent: new(false), DryRun: new(false), Privilege: kinds.PrivilegeUser}},
+		"mail": {Traits: kinds.Traits{Effect: kinds.EffectWrite, Reversibility: kinds.Irreversible, Idempotent: new(false), DryRun: new(false), Privilege: kinds.PrivilegeUser, RunsPrograms: new(true)}},
 	})
 	res = mustRender(t, r, site(t, cat, `{"image": "web:1", "notifier": "mailer/ops"}`, nil))
-	want := kinds.Traits{Effect: kinds.EffectWrite, Reversibility: kinds.Irreversible, Idempotent: new(false), DryRun: new(false), Privilege: kinds.PrivilegeUser}
+	want := kinds.Traits{Effect: kinds.EffectWrite, Reversibility: kinds.Irreversible, Idempotent: new(false), DryRun: new(false), Privilege: kinds.PrivilegeUser, RunsPrograms: new(true)}
 	if diff := cmp.Diff(want, res.Actions["deploy"].Traits); diff != "" {
 		t.Errorf("traits of deploy (-want +got):\n%s", diff)
 	}

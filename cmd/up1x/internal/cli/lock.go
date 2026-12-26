@@ -101,6 +101,9 @@ func traitsText(t kinds.Traits, agentic bool) string {
 	if t.DryRun != nil && *t.DryRun {
 		words[3] = "dry run"
 	}
+	if t.RunsPrograms != nil && *t.RunsPrograms {
+		words = append(words, "runs programs")
+	}
 	if agentic {
 		words = append(words, "agentic")
 	}

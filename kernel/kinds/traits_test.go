@@ -16,6 +16,7 @@ func TestLighterFollowsTheOrderOfTraits(t *testing.T) {
 		Idempotent:    new(false),
 		DryRun:        new(true),
 		Privilege:     kinds.PrivilegeRoot,
+		RunsPrograms:  new(true),
 	}
 	tests := []struct {
 		name string
@@ -29,6 +30,7 @@ func TestLighterFollowsTheOrderOfTraits(t *testing.T) {
 		{"reversibility", kinds.Traits{Reversibility: kinds.Reversible}, []string{"reversibility"}},
 		{"idempotent", kinds.Traits{Idempotent: new(true)}, []string{"idempotent"}},
 		{"privilege", kinds.Traits{Privilege: kinds.PrivilegeUser}, []string{"privilege"}},
+		{"runsPrograms", kinds.Traits{RunsPrograms: new(false)}, []string{"runsPrograms"}},
 		{"several", kinds.Traits{Effect: kinds.EffectNone, Privilege: kinds.PrivilegeUser}, []string{"effect", "privilege"}},
 	}
 	for _, tt := range tests {
@@ -39,8 +41,8 @@ func TestLighterFollowsTheOrderOfTraits(t *testing.T) {
 	// Traits that are not written at all are the heaviest, so nothing is
 	// lighter than them except a written lighter value.
 	heaviest := (*kinds.Traits)(nil).Complete()
-	if got := (&kinds.Traits{DryRun: new(false)}).Lighter(heaviest); got != nil {
-		t.Errorf("dryRun false against unwritten traits: %v", got)
+	if got := (&kinds.Traits{DryRun: new(false), RunsPrograms: new(true)}).Lighter(heaviest); got != nil {
+		t.Errorf("dryRun false and runsPrograms true against unwritten traits: %v", got)
 	}
 }
 
@@ -69,6 +71,7 @@ func TestHeavierNeverMakesTraitsLighter(t *testing.T) {
 		Idempotent:    new(true),
 		DryRun:        new(true),
 		Privilege:     kinds.PrivilegeUser,
+		RunsPrograms:  new(false),
 	}
 	tests := []struct {
 		name string
@@ -77,8 +80,8 @@ func TestHeavierNeverMakesTraitsLighter(t *testing.T) {
 	}{
 		{"nothing written", kinds.Traits{}, base},
 		{"lighter values", kinds.Traits{Effect: kinds.EffectNone, Reversibility: kinds.Reversible, Idempotent: new(true)}, base},
-		{"heavier values", kinds.Traits{Effect: kinds.EffectWrite, Idempotent: new(false), DryRun: new(false), Privilege: kinds.PrivilegeRoot}, kinds.Traits{
-			Effect: kinds.EffectWrite, Reversibility: kinds.Compensable, Idempotent: new(false), DryRun: new(false), Privilege: kinds.PrivilegeRoot,
+		{"heavier values", kinds.Traits{Effect: kinds.EffectWrite, Idempotent: new(false), DryRun: new(false), Privilege: kinds.PrivilegeRoot, RunsPrograms: new(true)}, kinds.Traits{
+			Effect: kinds.EffectWrite, Reversibility: kinds.Compensable, Idempotent: new(false), DryRun: new(false), Privilege: kinds.PrivilegeRoot, RunsPrograms: new(true),
 		}},
 	}
 	for _, tt := range tests {
@@ -86,13 +89,16 @@ func TestHeavierNeverMakesTraitsLighter(t *testing.T) {
 			t.Errorf("%s: Heavier (-want +got):\n%s", tt.name, diff)
 		}
 	}
+	if got := (kinds.Traits{RunsPrograms: new(true)}).Heavier(kinds.Traits{RunsPrograms: new(false)}); !*got.RunsPrograms {
+		t.Error("runsPrograms false took back a true")
+	}
 }
 
 func TestWorstTakesTheHeaviestOfEachField(t *testing.T) {
 	t.Parallel()
-	a := kinds.Traits{Effect: kinds.EffectRead, Reversibility: kinds.Reversible, Idempotent: new(true), DryRun: new(true), Privilege: kinds.PrivilegeUser}
-	b := kinds.Traits{Effect: kinds.EffectNone, Reversibility: kinds.Irreversible, Idempotent: new(true), DryRun: new(false), Privilege: kinds.PrivilegeUser}
-	want := kinds.Traits{Effect: kinds.EffectRead, Reversibility: kinds.Irreversible, Idempotent: new(true), DryRun: new(false), Privilege: kinds.PrivilegeUser}
+	a := kinds.Traits{Effect: kinds.EffectRead, Reversibility: kinds.Reversible, Idempotent: new(true), DryRun: new(true), Privilege: kinds.PrivilegeUser, RunsPrograms: new(true)}
+	b := kinds.Traits{Effect: kinds.EffectNone, Reversibility: kinds.Irreversible, Idempotent: new(true), DryRun: new(false), Privilege: kinds.PrivilegeUser, RunsPrograms: new(false)}
+	want := kinds.Traits{Effect: kinds.EffectRead, Reversibility: kinds.Irreversible, Idempotent: new(true), DryRun: new(false), Privilege: kinds.PrivilegeUser, RunsPrograms: new(true)}
 	if diff := cmp.Diff(want, kinds.Worst(a, b)); diff != "" {
 		t.Errorf("Worst (-want +got):\n%s", diff)
 	}
@@ -102,7 +108,7 @@ func TestWorstTakesTheHeaviestOfEachField(t *testing.T) {
 		t.Errorf("Worst of nothing is not the heaviest traits:\n%s", diff)
 	}
 	// An unwritten field of one counts as its heaviest value.
-	if got := kinds.Worst(a, kinds.Traits{Effect: kinds.EffectNone}); got.Privilege != kinds.PrivilegeRoot || *got.Idempotent {
+	if got := kinds.Worst(b, kinds.Traits{Effect: kinds.EffectNone}); got.Privilege != kinds.PrivilegeRoot || *got.Idempotent || !*got.RunsPrograms {
 		t.Errorf("Worst with partly written traits = %+v", got)
 	}
 }

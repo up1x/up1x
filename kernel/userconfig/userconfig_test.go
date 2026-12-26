@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -300,6 +301,54 @@ func TestTrust(t *testing.T) {
 	}
 	if perm := info.Mode().Perm(); perm != 0o600 {
 		t.Errorf("trust.yaml mode = %04o, want 0600", perm)
+	}
+}
+
+func TestTheTrustOfAgentsIsKeptByWorkspaceAndIsOffWithoutAWord(t *testing.T) {
+	f := folder(t, "")
+	on, off := t.TempDir(), t.TempDir()
+	for path, agents := range map[string]bool{on: true, off: false} {
+		if err := f.Record(userconfig.TrustRecord{Path: path, Lock: "sha256:aa", Agents: agents}, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for path, want := range map[string]bool{on: true, off: false, t.TempDir(): false} {
+		if rec, _, err := f.Lookup(path); err != nil || rec.Agents != want {
+			t.Errorf("Lookup(%s) = %+v, %v; want agents %t", path, rec, err, want)
+		}
+	}
+	data, err := os.ReadFile(filepath.Join(f.Path(), "trust.yaml"))
+	if err != nil || strings.Count(string(data), "agents:") != 1 {
+		t.Errorf("trust.yaml = %s, %v; want agents in the entry that says it alone", data, err)
+	}
+}
+
+func TestRecordsOfSeveralKernelsAtOnceAreAllKept(t *testing.T) {
+	t.Parallel()
+	f := folder(t, "")
+	paths := make([]string, 16)
+	var wg sync.WaitGroup
+	for i := range paths {
+		paths[i] = t.TempDir()
+		wg.Go(func() {
+			// Each kernel has a Folder of its own.
+			own, err := userconfig.Open(f.Path())
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			for _, agents := range []bool{true, false} {
+				if err := own.Record(userconfig.TrustRecord{Path: paths[i], Lock: "sha256:aa", Agents: agents}, time.Now()); err != nil {
+					t.Error(err)
+				}
+			}
+		})
+	}
+	wg.Wait()
+	for _, p := range paths {
+		if rec, ok, err := f.Lookup(p); err != nil || !ok || rec.Agents {
+			t.Errorf("Lookup(%s) = %+v, %t, %v; want the last record of its kernel", p, rec, ok, err)
+		}
 	}
 }
 

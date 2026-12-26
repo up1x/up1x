@@ -7,7 +7,7 @@ caller may do; it is not a security boundary.
 
 | Variable | Counts when | Set by |
 | --- | --- | --- |
-| `UP1X_AGENT` | `1` | anyone who runs an agent and wants up1x to know |
+| `UP1X_AGENT` | `1` | anyone who runs an agent and wants up1x to know, and up1x itself for the programs it runs for one ([`plugins.md`](plugins.md#programs-of-an-agent)) |
 | `AI_AGENT` | not empty | tools that follow the generic convention |
 | `CLAUDECODE` | `1` | Claude Code, for the commands it runs |
 | `GEMINI_CLI` | `1` | Gemini CLI, for the commands its shell tool runs |

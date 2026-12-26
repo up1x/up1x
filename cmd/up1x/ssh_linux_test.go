@@ -87,7 +87,7 @@ func TestSSHNopasswdHostLetsAnAllowedAgentRunAsRoot(t *testing.T) {
 	w := sshWorld(t)
 	w.write("up1x.yaml", w.entry()+host("np", "{ ssh: { address: localhost, user: srvnp }, become: { nopasswd: true } }")+
 		"---\napiVersion: up1x.dev/v1alpha1\nkind: Policy\nmetadata: { name: agent-root }\n"+
-		"spec:\n  match: { principals: [\"agent:"+os.Getenv("USER")+"\"], traits: { privilege: [root], reversibility: [irreversible] } }\n  decision: allow\n")
+		"spec:\n  match: { principals: [\"agent:"+os.Getenv("USER")+"\"], traits: { privilege: [root], reversibility: [irreversible], runsPrograms: true } }\n  decision: allow\n")
 	w.must("trust")
 	w.must("apply")
 	r := w.up1x([]string{"UP1X_AGENT=1"}, "run", "host/np", "exec-root", "--", "id", "-u")

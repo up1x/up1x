@@ -136,6 +136,9 @@ type InvokeParams struct {
 	// Privilege is sent to an action that runs with privilege root, and
 	// only to it: whether the kernel holds a password for it.
 	Privilege *PrivilegeParams `json:"privilege,omitzero"`
+	// FromAgent reports that what the Run runs comes from an agent, so that the
+	// programs it starts are marked as those of one.
+	FromAgent bool `json:"fromAgent,omitzero"`
 	// Checkpoint is the last checkpoint the Run kept with run/checkpoint.
 	Checkpoint map[string]any `json:"checkpoint,omitzero"`
 }

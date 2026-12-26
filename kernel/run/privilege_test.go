@@ -32,13 +32,13 @@ func rootFiles(policies string) map[string]string {
   actions:
     - name: sudo
       inputs: { type: object, additionalProperties: true }
-      traits: { effect: write, reversibility: reversible, idempotent: true, privilege: root }
+      traits: { effect: write, reversibility: reversible, idempotent: true, privilege: root, runsPrograms: false }
     - name: peek
       inputs: { type: object, additionalProperties: true }
-      traits: { effect: read, reversibility: reversible, idempotent: true, privilege: user }
+      traits: { effect: read, reversibility: reversible, idempotent: true, privilege: user, runsPrograms: false }
     - name: rehearse
       inputs: { type: object, additionalProperties: true }
-      traits: { effect: write, reversibility: reversible, idempotent: true, dryRun: true, privilege: root }
+      traits: { effect: write, reversibility: reversible, idempotent: true, dryRun: true, privilege: root, runsPrograms: false }
 `
 	def := func(kind, plural, props string) string {
 		return "apiVersion: up1x.dev/v1alpha1\nkind: Definition\nmetadata: { name: " + plural + ".boxes.example.com }\nspec:\n" +

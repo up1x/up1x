@@ -671,20 +671,24 @@ func TestAPolicyMayNameTheSurfaceOfATUI(t *testing.T) {
 func TestOnlyWhatAPersonTypesOnTheirMachineIsFreeOfAnAssumedApproval(t *testing.T) {
 	t.Parallel()
 	local, serve := mustLoad(t, ""), mustLoad(t, "project: { name: shop, profile: serve }\n")
-	unwritten := kinds.Traits{Effect: kinds.EffectWrite, Privilege: kinds.PrivilegeUser}
+	unwritten := kinds.Traits{Effect: kinds.EffectWrite, Privilege: kinds.PrivilegeUser, RunsPrograms: new(false)}
 	free := 0
 	for profile, e := range map[string]*env{"local": local, "serve": serve} {
 		for who, req := range map[string]policy.Request{"a person": owner, "an agent": agent} {
 			for _, byHand := range []bool{true, false} {
 				for traits, set := range map[string]kinds.Traits{"unwritten": {}, "irreversible": {Reversibility: kinds.Irreversible}, "root": {Privilege: kinds.PrivilegeRoot}} {
-					for writer, wrote := range map[string]struct{ viaAPI, byPerson bool }{
-						"a person": {byPerson: true}, "an agent": {}, "a person through the API": {viaAPI: true, byPerson: true},
+					for writer, wrote := range map[string]struct {
+						viaAPI bool
+						agents []string
+					}{
+						"a person": {}, "an agent": {agents: []string{"agent:budi"}}, "a person through the API": {viaAPI: true},
 					} {
 						s := e.subject(t, e.service(t, "web", nil), nil, "remove")
-						s.Traits, s.APIContribution, s.ByPerson = unwritten.Heavier(set), wrote.viaAPI, wrote.byPerson
+						s.Traits, s.APIContribution, s.Agents = unwritten.Heavier(set), wrote.viaAPI, wrote.agents
 						req.ByHand = byHand
 						d := evaluate(t, e, s, req)
-						want := profile == "local" && who == "a person" && byHand && traits == "unwritten" && writer == "a person"
+						// By hand, an agent is one that the user trusts as themselves.
+						want := profile == "local" && byHand && traits == "unwritten" && writer == "a person"
 						if got := !d.Denied && len(d.Obligations) == 0; got != want {
 							t.Errorf("%s, %s, by hand %t, %s, written by %s: free %t, want %t", profile, who, byHand, traits, writer, got, want)
 						}
@@ -701,16 +705,124 @@ func TestOnlyWhatAPersonTypesOnTheirMachineIsFreeOfAnAssumedApproval(t *testing.
 			}
 		}
 	}
-	if free != 1 {
-		t.Errorf("%d combinations are free, want one", free)
+	if free != 2 {
+		t.Errorf("%d combinations are free, want one of a person and one of an agent", free)
 	}
 	// To a Policy the action is irreversible all the same.
 	e := mustLoad(t, "policies:\n  - { name: ask, kind: Service, when: irreversible, approve: owner }\n")
 	s := e.subject(t, e.service(t, "web", nil), nil, "remove")
-	s.Traits, s.ByPerson = unwritten.Complete(), true
+	s.Traits = unwritten.Complete()
 	req := owner
 	req.ByHand = true
 	if d := evaluate(t, e, s, req); len(d.Obligations) != 1 || !slices.Equal(d.Obligations[0].Policies, []string{"ask"}) {
 		t.Errorf("a Policy that asks for what is irreversible gives %+v, want its approval", d)
+	}
+}
+
+func TestAProgramFromAnAgentIsAskedAboutWhoeverRunsIt(t *testing.T) {
+	t.Parallel()
+	allow := func(match string) string {
+		return "---\napiVersion: up1x.dev/v1alpha1\nkind: Policy\nmetadata: { name: a }\nspec: { match: { " + match + " }, decision: allow }\n"
+	}
+	const byName, byTrait = "actions: [deploy]", "traits: { runsPrograms: true }"
+	budi := []string{"agent:budi"}
+	// What an approval asks for, as TestTheProfileSaysWhatARunAsksForWithoutAPolicy has it.
+	const none, theOwner, anyone = "", "group:owner self", " self"
+	for name, tt := range map[string]struct {
+		req policy.Request
+		// target are the agents that wrote it, and above those that it comes from besides.
+		target, above []string
+		traits        kinds.Traits
+		viaAPI        bool
+		allow         string
+		local, serve  string
+	}{
+		"of a person":                      {req: owner},
+		"written by an agent":              {req: owner, target: budi, local: theOwner, serve: anyone},
+		"chosen by an agent":               {req: owner, above: budi, local: theOwner, serve: anyone},
+		"written by an agent that runs it": {req: agent, target: budi, local: theOwner, serve: anyone},
+		"of a person, that an agent runs":  {req: agent, serve: anyone},
+		"no program":                       {req: owner, target: budi, above: budi, traits: kinds.Traits{RunsPrograms: new(false)}},
+		"allowed by the name of the action, to nobody by name":  {req: agent, target: budi, allow: allow(byName), local: theOwner, serve: anyone},
+		"allowed to the agent, for the kind alone":              {req: agent, target: budi, allow: allow("principals: [\"agent:budi\"], kinds: [web.example.com/Service]"), local: theOwner, serve: anyone},
+		"allowed to the agent by the name of the action":        {req: agent, target: budi, allow: allow("principals: [\"agent:budi\"], " + byName)},
+		"allowed to the agent by the trait":                     {req: agent, target: budi, allow: allow("principals: [\"agent:budi\"], " + byTrait)},
+		"allowed by what the trait is not":                      {req: agent, target: budi, allow: allow("principals: [\"agent:budi\"], traits: { runsPrograms: false }"), local: theOwner, serve: anyone},
+		"allowed to the agent, and a person runs it":            {req: owner, target: budi, allow: allow("principals: [\"agent:budi\"], " + byName), local: theOwner, serve: anyone},
+		"allowed to both, and a person runs it":                 {req: owner, target: budi, allow: allow("principals: [\"agent:budi\", \"user:budi\"], " + byName)},
+		"allowed to the agent, and another agent wrote it":      {req: agent, target: []string{"agent:budi", "agent:siti"}, allow: allow("principals: [\"agent:budi\"], " + byName), local: theOwner, serve: anyone},
+		"allowed to the agent, and another agent is above it":   {req: agent, target: budi, above: []string{"agent:siti"}, allow: allow("principals: [\"agent:budi\"], " + byName), local: theOwner, serve: anyone},
+		"allowed to the agent, and nobody knows who wrote it":   {req: agent, target: []string{policy.UnknownAgent}, allow: allow("principals: [\"agent:budi\"], " + byName), local: theOwner, serve: anyone},
+		"allowed to the agent, and written through the API":     {req: agent, target: budi, viaAPI: true, allow: allow("principals: [\"agent:budi\"], " + byName), local: theOwner, serve: anyone},
+		"allowed to the agent for one action, by another's Run": {req: agent, target: budi, allow: allow("principals: [\"agent:budi\"], actions: [status]"), local: theOwner, serve: anyone},
+	} {
+		for profile, want := range map[string]string{"local": tt.local, "serve": tt.serve} {
+			t.Run(name+", "+profile, func(t *testing.T) {
+				t.Parallel()
+				e := mustLoad(t, "project: { name: shop, profile: "+profile+" }\n"+tt.allow)
+				s := e.subject(t, e.service(t, "web", nil), nil, "deploy")
+				if s.Agents, s.APIContribution = tt.target, tt.viaAPI; tt.traits.RunsPrograms != nil {
+					s.Traits.RunsPrograms = tt.traits.RunsPrograms
+				}
+				req := tt.req
+				req.Agents = tt.above
+				d := evaluate(t, e, s, req)
+				tree, err := e.set.EvaluateTree([]policy.Node{{Name: "web", Subject: s}}, req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, d := range []policy.Decision{d, tree.Decision} {
+					got := none
+					if len(d.Obligations) == 1 {
+						o := d.Obligations[0]
+						if got = strings.Join(o.From, ","); o.SelfApprove {
+							got += " self"
+						}
+					}
+					if d.Denied || len(d.Obligations) > 1 || got != want {
+						t.Errorf("decision = %+v, want it to ask for %q", d, want)
+					}
+				}
+				req.DryRun = true
+				if d := evaluate(t, e, s, req); d.Denied || len(d.Obligations) != 0 {
+					t.Errorf("a dry run, which runs nothing, asks for %+v", d.Obligations)
+				}
+			})
+		}
+	}
+}
+
+func TestAPolicyReadsWhetherAnActionRunsPrograms(t *testing.T) {
+	t.Parallel()
+	for _, policies := range []string{
+		"---\napiVersion: up1x.dev/v1alpha1\nkind: Policy\nmetadata: { name: p }\nspec: { match: { traits: { runsPrograms: true } }, decision: deny }\n",
+		"---\napiVersion: up1x.dev/v1alpha1\nkind: Policy\nmetadata: { name: p }\nspec: { match: { kinds: [web.example.com/Service] }, when: action.traits.runsPrograms, decision: deny }\n",
+	} {
+		e := mustLoad(t, policies)
+		for _, runs := range []bool{true, false} {
+			s := e.subject(t, e.service(t, "web", nil), nil, "deploy")
+			s.Traits.RunsPrograms = new(runs)
+			if d := evaluate(t, e, s, owner); d.Denied != runs {
+				t.Errorf("%s: an action that runs programs %t is denied %t", policies, runs, d.Denied)
+			}
+		}
+	}
+}
+
+func TestAProgramFromAnAgentIsOneQuestionWithWhatElseIsAsked(t *testing.T) {
+	t.Parallel()
+	e := mustLoad(t, "policies:\n  - { name: ops, kind: Service, approve: owner }\n")
+	s := e.subject(t, e.service(t, "web", nil), nil, "tune")
+	s.Agents, s.Traits.RunsPrograms = []string{"agent:budi"}, new(true)
+	d := evaluate(t, e, s, agent)
+	if len(d.Obligations) != 1 || !slices.Equal(d.Obligations[0].Policies, []string{"ops"}) {
+		t.Errorf("obligations of a root action = %+v, want one, with the Policy", d.Obligations)
+	}
+	// Alone, it says why it asks.
+	e = mustLoad(t, "")
+	s = e.subject(t, e.service(t, "web", nil), nil, "deploy")
+	s.Agents = []string{"agent:budi"}
+	if d := evaluate(t, e, s, owner); len(d.Obligations) != 1 || d.Obligations[0].Prompt != policy.PromptProgram {
+		t.Errorf("obligations of a program = %+v, want one that says so", d.Obligations)
 	}
 }

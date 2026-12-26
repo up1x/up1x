@@ -101,8 +101,8 @@ func (s *server) runAction(ctx context.Context, a action, args map[string]any) (
 // freely follows as data.
 func actionTool(name string, k api.KindInfo, a api.ActionInfo) tool {
 	t := a.Traits.Complete()
-	desc := fmt.Sprintf("Run the action %s on an object of the kind %s of %s. Traits at their heaviest: effect %s, %s, idempotent %t, privilege %s. It does not wait for an approval.",
-		a.Name, k.Names.Kind, k.APIVersion, t.Effect, t.Reversibility, *t.Idempotent, t.Privilege)
+	desc := fmt.Sprintf("Run the action %s on an object of the kind %s of %s. Traits at their heaviest: effect %s, %s, idempotent %t, privilege %s, runs programs %t. It does not wait for an approval.",
+		a.Name, k.Names.Kind, k.APIVersion, t.Effect, t.Reversibility, *t.Idempotent, t.Privilege, *t.RunsPrograms)
 	if a.Description != "" {
 		desc += " " + packageText(a.Description)
 	}

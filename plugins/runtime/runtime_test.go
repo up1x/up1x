@@ -378,6 +378,27 @@ func TestAServiceRunsItsContainerAgainOnlyWhenItsSpecChanged(t *testing.T) {
 	}
 }
 
+func TestAContainerOfAnAgentIsMarkedAndThatAloneNeverRunsItAgain(t *testing.T) {
+	t.Parallel()
+	f := newFake()
+	p := &plugin{docker: f.run}
+	r := request("Service", "web", map[string]any{"backend": "docker", "image": "busybox", "env": map[string]any{"UP1X_AGENT": "0"}, "restart": "never"})
+	r.FromAgent = true
+	first, err := p.ensureService(t.Context(), r, objects(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(f.calls, func(c string) bool {
+		return strings.HasPrefix(c, "container create") && strings.Contains(c, "--env=UP1X_AGENT=0 --env=UP1X_AGENT=1 --restart=no")
+	}) {
+		t.Errorf("calls = %q, want the mark after the variable of the spec", f.calls)
+	}
+	r.FromAgent = false
+	if again, err := p.ensureService(t.Context(), r, objects(), false); err != nil || again.Outputs["container"] != first.Outputs["container"] {
+		t.Errorf("converge by a person = %v %v, want the same container", again, err)
+	}
+}
+
 func TestAContainerMadeOutsideUp1xIsNeverReplaced(t *testing.T) {
 	t.Parallel()
 	f := newFake()

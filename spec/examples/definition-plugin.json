@@ -28,7 +28,7 @@
         "description": "Roll out a new version",
         "inputs": {"properties": {"strategy": {"enum": ["rolling", "recreate"], "default": "rolling"}}},
         "outputs": {"properties": {"url": {"type": "string", "format": "uri"}}},
-        "traits": {"effect": "write", "reversibility": "compensable", "idempotent": true, "dryRun": true, "privilege": "user"},
+        "traits": {"effect": "write", "reversibility": "compensable", "idempotent": true, "dryRun": true, "privilege": "user", "runsPrograms": false},
         "traitsWhen": [{"if": "self.spec.scope == 'system'", "set": {"privilege": "root"}}],
         "compensate": "rollback",
         "timeout": "10m",

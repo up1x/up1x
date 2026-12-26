@@ -17,6 +17,8 @@ The first version, for Linux and macOS on amd64 and arm64.
 - Policies allow, deny or ask for an approval. Without one, an action that cannot be undone or runs as root asks first. A command that you type yourself runs at once, unless its Package says that it cannot be undone or an agent changed it last.
 - An approval shows what will run, such as the script of a command, and a Run asks once, however many Policies want it.
 - An AI agent works through `up1x mcp` or the command line under the same Policies. A caller that up1x recognizes as an agent cannot approve anything.
+- A program that an agent wrote or changed, such as a service that runs on your machine, asks first and shows what it will run, also when it can be undone. A Package says with the trait `runsPrograms` which of its actions run programs.
+- `up1x trust --agents` lets an agent at your command line, such as Claude Code, apply and run what it writes in one workspace without asking you each time. What cannot be undone or runs as root still asks, and so does all that comes through `up1x mcp`.
 - Install Packages with new kinds from a git tag or a local folder. up1x shows what they may do before the first install, and `up1x.lock` keeps their versions and checksums.
 - Build kinds of your own from others with Compositions, in a Package without code.
 - Keep the values of Secrets encrypted in the store and hidden in logs, with the key in the keyring of the system, or in a file where there is none.

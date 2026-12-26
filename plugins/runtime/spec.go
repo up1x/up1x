@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/up1x/up1x/sdk"
@@ -117,6 +118,14 @@ func command(o *sdk.Object, config string) (argv, env []string) {
 		env = append(env, k+"="+put(fmt.Sprint(vars[k])))
 	}
 	return argv, env
+}
+
+// ofAgent returns env, whose variables are KEY=value, with the mark of a program that comes
+// from an agent in place of what the spec says of that variable. It counts for nothing in
+// what tells whether a program is to run again: who has it run may change with each Run.
+func ofAgent(env []string) []string {
+	const mark = sdk.AgentEnv + "="
+	return append(slices.DeleteFunc(slices.Clone(env), func(kv string) bool { return strings.HasPrefix(kv, mark) }), mark+"1")
 }
 
 // digest returns a digest of the lists, which tells apart each list and

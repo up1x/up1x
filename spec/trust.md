@@ -43,6 +43,7 @@ workspaces:
     lock: sha256:5f2b...
     sources: sha256:9c41...
     profile: local
+    agents: true
     at: "2026-12-12T09:30:00Z"
 ```
 
@@ -52,6 +53,7 @@ workspaces:
 | `lock` | `sha256:` and the lowercase hex SHA-256 of the bytes of `up1x.lock`, or an empty string when the workspace has no lock file. |
 | `sources` | The digest of the Package sources: the items of `packages` in the root files, sorted, as a JSON array of strings, hashed as its canonical JSON (RFC 8785) with SHA-256 and written `sha256:<hex>`. The order of `packages` does not change it. |
 | `profile` | The security profile that the workspace had ([`runs.md`](runs.md#security-profiles)): `serve` on a server, and otherwise the one of the Project. An entry without it, from before up1x kept it, counts as `local`. |
+| `agents` | `true` when the user [trusts agents](#trusting-agents) at their command line in the workspace. An entry without it, such as one from before up1x kept it, does not. |
 | `at` | When the entry was written, in RFC 3339 UTC. |
 
 Entries are sorted by `path`. up1x writes the file with mode `0600`
@@ -89,3 +91,20 @@ is what is installed.
 
 An agent never trusts a workspace nor confirms its Packages, through any
 surface: both are refused with `AgentCannotTrust`.
+
+## Trusting agents
+
+With `agents: true`, an agent that works at the command line of the user, such as Claude
+Code, is judged as the user in that workspace: [`runs.md`](runs.md#an-agent-that-the-user-trusts)
+says for what, and what still asks. `up1x trust --agents` turns it on, and
+`up1x trust --agents=false` off. `up1x trust` without the flag and an apply that writes the
+lock leave it as it is.
+
+Only a person turns it on or off: an agent gets `AgentCannotTrust`, through any surface.
+No file of the workspace can say it, so it is in no repository, and a workspace copied to
+another path starts without it. Each change is in the audit log
+([`store.md`](store.md#audit-log)), and `up1x status` and `up1x doctor` tell while it is on.
+On a server and with `spec.profile: serve` it counts for nothing; `up1x trust` then warns.
+
+It is no security boundary, as an agent with the shell of the user could write `trust.yaml`
+itself. It takes away questions about an agent that the user lets work there anyway.

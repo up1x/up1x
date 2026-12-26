@@ -157,7 +157,7 @@ func definition(group, kind, plural, body string) string {
 }
 
 // userTraits are the traits of an action that a user plugin runs safely.
-const userTraits = "{ effect: write, reversibility: reversible, idempotent: true, dryRun: false, privilege: user }"
+const userTraits = "{ effect: write, reversibility: reversible, idempotent: true, dryRun: false, privilege: user, runsPrograms: false }"
 
 // webPackage returns the files of the Package web, whose plugin owns
 // web.example.com/WebApp, claimed under the shorthand key webapps, with

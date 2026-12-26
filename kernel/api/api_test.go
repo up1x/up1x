@@ -68,12 +68,12 @@ func files() map[string]string {
 			"{ type: object, additionalProperties: false, properties: { id: { type: integer }, all: { type: array } } }] } } } }\n        status: { type: object }\n" +
 			"  lifecycle: { converge: apply, delete: remove, adopt: adopt }\n" +
 			"  actions:\n" +
-			"    - { name: apply, inputs: " + inputs + ", traits: { effect: write, reversibility: reversible, idempotent: true, privilege: user } }\n" +
-			"    - { name: remove, inputs: " + inputs + ", traits: { effect: write, reversibility: reversible, idempotent: true, privilege: user } }\n" +
-			"    - { name: run, inputs: " + inputs + ", traits: { effect: write, reversibility: reversible, dryRun: true, privilege: user } }\n" +
-			"    - { name: risky, inputs: " + inputs + ", traits: { effect: write, reversibility: irreversible, privilege: user } }\n" +
-			"    - { name: quiet, logs: ephemeral, inputs: { type: object, additionalProperties: true }, traits: { effect: read, reversibility: reversible, idempotent: true, privilege: user } }\n" +
-			"    - { name: adopt, traits: { effect: write, reversibility: reversible, idempotent: true, privilege: user } }\n",
+			"    - { name: apply, inputs: " + inputs + ", traits: { effect: write, reversibility: reversible, idempotent: true, privilege: user, runsPrograms: false } }\n" +
+			"    - { name: remove, inputs: " + inputs + ", traits: { effect: write, reversibility: reversible, idempotent: true, privilege: user, runsPrograms: false } }\n" +
+			"    - { name: run, inputs: " + inputs + ", traits: { effect: write, reversibility: reversible, dryRun: true, privilege: user, runsPrograms: false } }\n" +
+			"    - { name: risky, inputs: " + inputs + ", traits: { effect: write, reversibility: irreversible, privilege: user, runsPrograms: false } }\n" +
+			"    - { name: quiet, logs: ephemeral, inputs: { type: object, additionalProperties: true }, traits: { effect: read, reversibility: reversible, idempotent: true, privilege: user, runsPrograms: false } }\n" +
+			"    - { name: adopt, traits: { effect: write, reversibility: reversible, idempotent: true, privilege: user, runsPrograms: false } }\n",
 		"pkgs/machines/defs/disk.yaml": "apiVersion: up1x.dev/v1alpha1\nkind: Definition\nmetadata: { name: disks.machines.example.com }\nspec:\n" +
 			"  group: machines.example.com\n  names: { kind: Disk, plural: disks, singular: disk }\n" +
 			"  owner: { plugin: machines }\n" +
@@ -81,7 +81,7 @@ func files() map[string]string {
 			"      schema:\n        spec: { type: object, properties: { size: { type: integer } } }\n        status: { type: object }\n" +
 			"  lifecycle: { converge: apply }\n" +
 			"  actions:\n" +
-			"    - { name: apply, traits: { effect: write, reversibility: reversible, idempotent: true, privilege: user } }\n",
+			"    - { name: apply, traits: { effect: write, reversibility: reversible, idempotent: true, privilege: user, runsPrograms: false } }\n",
 	}
 }
 

@@ -189,10 +189,17 @@ func (p *plugin) ensureService(ctx context.Context, r *sdk.Request, get getFunc,
 	// moved, runs the container again.
 	sum := sha256.Sum256([]byte(scope + "\x00" + id + "\x00" + strings.Join(args, "\x00")))
 	config := hex.EncodeToString(sum[:])
+	restart := func() int {
+		return slices.IndexFunc(args, func(a string) bool { return strings.HasPrefix(a, "--restart=") })
+	}
+	if r.FromAgent {
+		// It comes after the variables of the spec, as the last of a name counts.
+		args = slices.Insert(args, restart(), "--env="+sdk.AgentEnv+"=1")
+	}
 	if isSuspended(&r.Object) {
 		// The digest is that of the container as it runs: suspend alone never
 		// makes another one.
-		args[slices.IndexFunc(args, func(a string) bool { return strings.HasPrefix(a, "--restart=") })] = "--restart=no"
+		args[restart()] = "--restart=no"
 	}
 	switch {
 	case next == nil:

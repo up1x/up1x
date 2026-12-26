@@ -202,14 +202,14 @@ func TestTheLogDropsTheOldestEventsBeyondItsBytes(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// A store of the version before knows what its log holds.
+	// A store of the version before webhooks knows what its log holds.
 	db, err := sql.Open("sqlite", path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, q := range []string{
 		`DROP TABLE webhooks`, `DELETE FROM counters WHERE name = 'eventsBytes'`,
-		`UPDATE meta SET value = CAST(value AS INTEGER) - 1 WHERE key = 'schemaVersion'`,
+		`UPDATE meta SET value = CAST(value AS INTEGER) - 2 WHERE key = 'schemaVersion'`,
 	} {
 		if _, err := db.ExecContext(t.Context(), q); err != nil {
 			t.Fatalf("%s: %v", q, err)

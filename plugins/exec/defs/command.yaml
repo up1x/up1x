@@ -78,7 +78,7 @@ spec:
         type: object
         properties:
           exitCode: { type: integer }
-      traits: { privilege: user }
+      traits: { privilege: user, runsPrograms: true }
       traitsWhen:
         - if: self.spec.privileged
           set: { privilege: root }

@@ -85,6 +85,16 @@ type AuditEntry struct {
 	// Token records that a token of a server was made or revoked, by
 	// Principal through Surface.
 	Token *AuditToken `json:"token,omitzero"`
+
+	// Trust records that Principal changed, through Surface, what they trust of
+	// the workspace.
+	Trust *AuditTrust `json:"trust,omitzero"`
+}
+
+// AuditTrust records whether an agent at the command line is judged as the
+// user in the workspace, from then on.
+type AuditTrust struct {
+	Agents bool `json:"agents"`
 }
 
 // AuditAccess records a right that was judged, granted or refused.
@@ -201,6 +211,9 @@ func (t *Tx) AppendAudit(ctx context.Context, e AuditEntry) (AuditEntry, error) 
 	if e.Token != nil {
 		return t.appendTokenAudit(ctx, e)
 	}
+	if e.Trust != nil {
+		return t.appendTrustAudit(ctx, e)
+	}
 	if e.Run == "" && e.SecretResolve != nil {
 		return t.appendWebhookAudit(ctx, e)
 	}
@@ -273,6 +286,19 @@ func (t *Tx) appendTokenAudit(ctx context.Context, e AuditEntry) (AuditEntry, er
 	e, err := t.insertAudit(ctx, e, false)
 	if err != nil {
 		return AuditEntry{}, fmt.Errorf("append audit entry of a token: %w", err)
+	}
+	return e, nil
+}
+
+// appendTrustAudit adds e, the entry of a change of what the user trusts, to the
+// audit log. Such an entry is never privileged.
+func (t *Tx) appendTrustAudit(ctx context.Context, e AuditEntry) (AuditEntry, error) {
+	if e.Run != "" || e.Principal == "" || e.Surface == "" {
+		return AuditEntry{}, fmt.Errorf("append audit entry of a trust: principal and surface are needed, and no Run: %w", ErrInvalid)
+	}
+	e, err := t.insertAudit(ctx, e, false)
+	if err != nil {
+		return AuditEntry{}, fmt.Errorf("append audit entry of a trust: %w", err)
 	}
 	return e, nil
 }

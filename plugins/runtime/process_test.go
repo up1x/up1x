@@ -55,6 +55,34 @@ func TestAProcessRunsInTheGroupOfThePluginAndIsRunAgainOnlyWhenItChanged(t *test
 	}
 }
 
+func TestAProcessOfAnAgentIsMarkedAndThatAloneNeverRunsItAgain(t *testing.T) {
+	p, _ := unitPlugin(t)
+	t.Cleanup(p.procs.stopAll)
+	spec := map[string]any{"backend": backendProcess, "restart": "never", "env": map[string]any{"UP1X_AGENT": "0", "A": "1"}, "command": []any{"sh", "-c", `echo "mark $UP1X_AGENT"; exec sleep 300`}}
+	r := unitRequest(spec)
+	r.Workspace = t.TempDir()
+	apply := func(agent bool, want string) int {
+		t.Helper()
+		r.FromAgent = agent
+		res, err := p.processApply(t.Context(), r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		log, _ := res.Outputs["log"].(string)
+		waitFor(t, "its output "+want, func() bool {
+			data, _ := os.ReadFile(log)
+			return strings.HasSuffix(string(data), want+"\n")
+		})
+		return p.procs.get("web").state().pid
+	}
+	first := apply(true, "mark 1")
+	if again := apply(false, "mark 1"); again != first {
+		t.Errorf("the same spec, applied by a person, ran it again: %d, then %d", first, again)
+	}
+	spec["env"] = map[string]any{"UP1X_AGENT": "0", "A": "2"}
+	apply(false, "mark 0")
+}
+
 func TestAProcessThatEndsIsStartedAgainAsItsRestartPolicySays(t *testing.T) {
 	for _, c := range []struct {
 		restart, script string

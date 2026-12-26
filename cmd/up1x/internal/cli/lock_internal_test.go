@@ -10,7 +10,7 @@ import (
 )
 
 func TestTheTableShowsWhatAPackageWas(t *testing.T) {
-	light := kinds.Traits{Effect: kinds.EffectRead, Reversibility: kinds.Reversible, Idempotent: new(true), DryRun: new(true), Privilege: kinds.PrivilegeUser}
+	light := kinds.Traits{Effect: kinds.EffectRead, Reversibility: kinds.Reversible, Idempotent: new(true), DryRun: new(true), Privilege: kinds.PrivilegeUser, RunsPrograms: new(false)}
 	heavy := (*kinds.Traits)(nil).Complete()
 	action := func(name string, tr kinds.Traits) apply.InstallAction {
 		return apply.InstallAction{Name: name, Traits: tr}
@@ -32,7 +32,7 @@ func TestTheTableShowsWhatAPackageWas(t *testing.T) {
   permissions: privileged (was none)
   kind d/Host
     action same: read, reversible, idempotent, dry run, user
-    action heavier: write, irreversible, not idempotent, no dry run, root (was read, reversible, idempotent, dry run, user)
+    action heavier: write, irreversible, not idempotent, no dry run, root, runs programs (was read, reversible, idempotent, dry run, user)
     action more: read, reversible, idempotent, dry run, user (new)
     action less: removed
   kind d/New

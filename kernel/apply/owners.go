@@ -108,6 +108,43 @@ func mergeMap[V any](cur map[string]V, owners map[string]string, in map[string]V
 	return out, own, nil
 }
 
+// writers returns store.Record.Writers of rec, which req made of cur, nil for a new
+// object: the writer of what the field manager of req owns of the spec is the principal
+// of req when it changed that, and stays who it was when it did not, whatever else changed.
+// So a person who changes another part, or only stops and starts an object, does not take
+// what an agent wrote for their own.
+func writers(cur *store.Record, rec store.Record, req Request) (map[string]store.Writer, error) {
+	out := map[string]store.Writer{}
+	same := false
+	if cur != nil {
+		maps.Copy(out, cur.Writers)
+		var err error
+		if same, err = sameValue(ownedBy(*cur, req.FieldManager), ownedBy(rec, req.FieldManager)); err != nil {
+			return nil, err
+		}
+	}
+	if !same {
+		out[req.FieldManager] = store.Writer{Principal: req.Principal.String(), Surface: string(req.Surface)}
+	}
+	owners := slices.Collect(maps.Values(rec.Owners.Spec))
+	if len(owners) == 0 {
+		owners = []string{rec.Owners.Object}
+	}
+	maps.DeleteFunc(out, func(m string, _ store.Writer) bool { return !slices.Contains(owners, m) })
+	return out, nil
+}
+
+// ownedBy returns what the field manager m owns of the declared spec of rec.
+func ownedBy(rec store.Record, m string) map[string]any {
+	out := map[string]any{}
+	for k, v := range rec.Object.Spec {
+		if rec.Owners.Spec[k] == m {
+			out[k] = v
+		}
+	}
+	return out
+}
+
 // fieldSuspend is the field that, when true, stops what an object stands for and
 // deletes nothing, in the spec of every kind that has it as a boolean.
 const fieldSuspend = "suspend"
