@@ -7,10 +7,13 @@ when what a URL answers changes, and `webhook` when a request comes in at
 `up1x serve`. A Trigger reads the events of a Source,
 or of the kernel, and runs actions for those that match. Their contract,
 the fields of each type and the events they emit are in
-[`spec/plugins.md`](../../spec/official/events.md#the-package-events).
+[`spec/official/events.md`](../../spec/official/events.md#the-package-events).
 
 ```yaml
-packages: [events@^0.1.0-alpha.1]
+packages: [exec@^0.1.0-alpha.1, events@^0.1.0-alpha.1]
+commands:
+  backup: { inputs: { properties: { at: { type: string } } }, script: echo "backup of $UP1X_INPUT_AT" }
+  notify: { inputs: { properties: { text: { type: string } } }, script: echo "$UP1X_INPUT_TEXT" }
 sources:
   nightly: { type: cron, schedule: "0 2 * * *", timezone: Europe/Amsterdam, missed: runOnce }
   hosts: { type: file, path: /etc/hosts }
@@ -40,8 +43,8 @@ Two things decide whether this backs up anything at night:
 
 `up1x apply` and `up1x check` warn when either is missing.
 
-- Times of a `cron` schedule that
-  passed while it did not are handled as `missed` says.
+- Times of a `cron` schedule that passed while the kernel did not run are handled as
+  `missed` says.
 - Each event has an id that is the same for the same happening, and the
   Source keeps its cursor in its status, so a restart adds no event twice.
 - A Trigger makes its Runs on behalf of itself, as the one who applied it

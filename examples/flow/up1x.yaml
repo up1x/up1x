@@ -1,0 +1,30 @@
+# A workspace with a release in three steps: build, two checks side by side, and a
+# deploy that waits for your approval.
+up1x: 1
+project: { name: releases }
+packages: [exec@^0.1.0-alpha.1, flow@^0.1.0-alpha.1]
+
+commands:
+  build:
+    inputs: { properties: { version: { type: string } } }
+    script: echo "built $UP1X_INPUT_VERSION"
+  test:
+    argv: [echo, the tests pass]
+  lint:
+    argv: [echo, the code is clean]
+  deploy:
+    inputs: { properties: { version: { type: string } } }
+    script: echo "deployed $UP1X_INPUT_VERSION"
+
+workflows:
+  release:
+    inputs: { properties: { version: { type: string } } }
+    steps:
+      - { name: build, target: command/build, action: run, with: { version: "${inputs.version}" } }
+      - parallel:
+          - { name: test, target: command/test, action: run }
+          - { name: lint, target: command/lint, action: run }
+      - { name: deploy, target: command/deploy, action: run, with: { version: "${inputs.version}" } }
+
+policies:
+  - { name: ask-before-deploy, kind: Command, action: run, via: orchestrator, if: "object.metadata.name == 'deploy'", approve: owner }

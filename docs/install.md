@@ -1,0 +1,127 @@
+# Install up1x
+
+up1x is one program, which you put in a folder of your `PATH`. It runs on Linux and
+macOS, on amd64 and arm64. On Windows, use it in WSL.
+
+You need `curl` to install it, and `git`, with which up1x fetches Packages. A minimal
+Linux, such as that of a container, also needs the package `ca-certificates`.
+
+## Install it
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/up1x/up1x/main/install.sh | UP1X_VERSION=0.1.0-alpha.1 sh
+```
+
+The [script](../install.sh) downloads the release for your system, compares its checksum,
+and puts `up1x` into `~/.local/bin`. It never uses sudo. To choose another folder, set
+`UP1X_INSTALL_DIR` beside `UP1X_VERSION`.
+
+Check that your shell finds it:
+
+```console
+$ up1x version
+up1x 0.1.0-alpha.1 linux/arm64, commit ...
+```
+
+If it does not, add `~/.local/bin` to your `PATH`.
+
+You do not install plugins yourself. up1x fetches a plugin when your `up1x.yaml` names it
+under `packages`, and asks you first.
+
+## Other ways
+
+### From an archive
+
+Each [release](https://github.com/up1x/up1x/releases) of up1x has an archive for
+`linux_amd64`, `linux_arm64`, `darwin_amd64` and `darwin_arm64`; `darwin` is macOS.
+Download one with the checksums, and compare them:
+
+```sh
+curl -fLO https://github.com/up1x/up1x/releases/download/v0.1.0-alpha.1/up1x_0.1.0-alpha.1_darwin_arm64.tar.gz
+curl -fLO https://github.com/up1x/up1x/releases/download/v0.1.0-alpha.1/up1x_0.1.0-alpha.1_checksums.txt
+shasum -a 256 --ignore-missing -c up1x_0.1.0-alpha.1_checksums.txt
+```
+
+On Linux, the last command is `sha256sum --ignore-missing -c`. When it says `OK`, unpack
+the program:
+
+```sh
+tar -xzf up1x_0.1.0-alpha.1_darwin_arm64.tar.gz up1x
+mkdir -p ~/.local/bin
+mv up1x ~/.local/bin/
+```
+
+> [!NOTE]
+> On macOS, download with `curl` as above. Apple has not checked up1x, so macOS may refuse
+> a copy that a browser downloaded. Take the mark of the browser away with
+> `xattr -d com.apple.quarantine up1x`.
+
+### With Go
+
+Go 1.27 or later builds it from source:
+
+```sh
+go install github.com/up1x/up1x/cmd/up1x@v0.1.0-alpha.1
+```
+
+## On a server or in CI
+
+At a terminal, the first `up1x apply` in a folder asks whether you trust it. Where nobody can
+answer, say so beforehand in `~/.up1x/config.yaml`:
+
+```yaml
+trust:
+  - { name: ci, path: ~/shop, packages: ["github.com/up1x/up1x//**"], allow: true }
+```
+
+This trusts the folder `~/shop` for as long as it uses only the official Packages and those in
+the folder itself. Nobody is asked then, also when an agent adds such a Package. Commit
+`up1x.lock`, and run `up1x apply --locked`, which refuses any other version. More about these
+rules is in [`trust.md`](../spec/trust.md#trusting-by-a-rule).
+
+## Update
+
+A new version may change the store, where up1x keeps the state of a workspace, the first time
+that it runs there. An older version then refuses that store, so back it up first. Do
+this in the folder of each workspace that you want to be able to take back:
+
+```sh
+up1x store backup ~/my-site.backup
+```
+
+Add `--with-key` if you use Secrets: without it, a restore cannot read their values. Then
+install the new version as you did the first one. [The changelog](../CHANGELOG.md) says what changed.
+
+## Remove
+
+In each workspace that `up1x workspace list` shows, take away what up1x started. This deletes
+Volumes with their data too, and shows them before it asks:
+
+```sh
+up1x delete --all
+up1x kernel install-service --uninstall  # only if you installed that service
+```
+
+Then delete the program and its folder. That folder also has files that you wrote, as the
+table below says, so keep those that you still want:
+
+```sh
+rm ~/.local/bin/up1x
+rm -r ~/.up1x
+```
+
+All that up1x keeps for you is in `~/.up1x`, or in the folder that the variable `UP1X_HOME`
+names:
+
+| In `~/.up1x` | What it has |
+| --- | --- |
+| `config.yaml` | your settings; you write it |
+| `trust.yaml` | which workspaces you trust |
+| `global`, `projects` | the [workspaces](concepts.md#workspaces) without a folder of their own, with each `up1x.yaml` that you wrote |
+| `stores` | the state of each workspace, with the logs of its Runs |
+| `cache` | the plugins that up1x fetched; you may delete it at any time |
+
+A workspace itself has the folder `.up1x` and the file `up1x.lock`. If you used Secrets,
+the keyring of your system may also have an item `up1x.dev/store/<id>` for each store.
+
+Next, [get started with up1x](getting-started.md).

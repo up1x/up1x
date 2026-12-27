@@ -11,5 +11,5 @@ impact you expect.
 
 ## Supported versions
 
-up1x has no release yet. Until the first release, fixes land only on the
-`main` branch.
+up1x is in alpha. Only the latest pre-release of up1x and of each plugin gets
+fixes, in the next one.

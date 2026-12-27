@@ -98,3 +98,5 @@ kernel=
 
 # The plugins install from the archives, and run.
 UP1X_TEST_DIST=$PWD/dist go test -count=1 -run Released ./kernel/daemon
+# So does up1x, with the script.
+UP1X_TEST_DIST=$PWD/dist go test -count=1 -run WhatMakeDistMade ./hack/release

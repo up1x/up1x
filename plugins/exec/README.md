@@ -24,7 +24,8 @@ hello siti
 - `argv` is a program with its arguments, which no shell reads. A `script` goes to `sh`,
   or to the `interpreter` that you name.
 - An input such as `who` reaches the program as the variable `UP1X_INPUT_WHO`.
-- A Command runs in the folder of the workspace, or in `workdir` under it.
+- On your machine, a Command runs in the folder of the workspace, or in `workdir` under it. On
+  another one it runs in the home folder of the user there.
 - `timeout` is 5 minutes, unless you write another.
 - A program that ends with another exit code than 0 fails the Run.
 
@@ -33,7 +34,7 @@ hello siti
 ## Secrets
 
 `secrets` gives a program the value of a Secret as a variable. The log of the Run shows
-`***` in its place:
+`***` in place of one with at least six characters:
 
 ```yaml
 commands:

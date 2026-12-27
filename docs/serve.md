@@ -152,13 +152,15 @@ Update the folder on the server, such as with `git pull`, and apply it, there or
 a context. Commit `up1x.lock` with the files, as `up1x trust` writes it on your own
 machine. An apply that has to change it leaves a difference in the folder, at which the
 next `git pull` stops; `up1x apply --locked` refuses instead. After a pull that changed
-the lock, an owner runs `up1x trust` before the apply, there or through a context.
+the lock, an owner runs `up1x trust` before the apply, there or through a context. A
+[rule](install.md#on-a-server-or-in-ci) in `~/.up1x/config.yaml` of the user of the server
+gives that trust beforehand.
 
 ### Webhooks
 
 Webhooks, such as those of GitHub, come in at `https://<server>/hooks/<path>`
 without a token: they are signed with a Secret instead
-([`spec/plugins.md`](../spec/official/events.md#webhook)). For one at `/hooks/github`:
+([`spec/official/events.md`](../spec/official/events.md#webhook)). For one at `/hooks/github`:
 
 ```yaml
 sources:

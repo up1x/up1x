@@ -1,0 +1,24 @@
+# up1x explain command tells what a command may have, and up1x help what up1x does.
+up1x: 1
+project: { name: my-site }
+packages:
+  - exec@^0.1.0-alpha.1
+  - runtime@^0.1.0-alpha.1
+
+commands:
+  hello:
+    description: Say hello.
+    argv: [echo, hello from up1x]
+  reset:
+    description: Empty the database.
+    argv: [echo, the database is empty]
+
+# A program that Docker keeps running. It needs runtime under packages too.
+services:
+  web:
+    backend: docker
+    image: nginx:1.27-alpine
+    ports: ["127.0.0.1:8080:80"]
+
+policies:
+  - { name: ask-before-reset, kind: Command, action: run, if: "object.metadata.name == 'reset'", approve: owner }

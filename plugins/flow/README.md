@@ -5,7 +5,7 @@ Workflow runs steps on other objects, each as a child Run that the
 Policies judge as any Run: in the order they are written, side by side in
 a `parallel` item, after a question to a person, and past a step that may
 fail. Its contract is in
-[`spec/plugins.md`](../../spec/official/flow.md#the-package-flow).
+[`spec/official/flow.md`](../../spec/official/flow.md#the-package-flow).
 
 ```yaml
 packages: [exec@^0.1.0-alpha.1, flow@^0.1.0-alpha.1]
@@ -25,6 +25,8 @@ workflows:
     timeout: 1h
 ```
 
+- The Commands `build`, `deploy`, `tell` and `check` have to be in the files too.
+  [`examples/flow`](../../examples/flow/README.md) is a whole workspace.
 - `up1x run workflow/release --with version=v1.2` runs it; `up1x approve`
   answers the question and the approval of `deploy`.
 - Approval is a Policy on the step, never an `ask`. A question is asked

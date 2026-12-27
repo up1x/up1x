@@ -83,13 +83,14 @@ func TestTheNotesSayOnlyWhatHoldsForTheRelease(t *testing.T) {
 	first := release{Component: "exec", Version: "0.1.0-alpha.1", Label: "alpha", Changes: "- One.", Repo: "acme/up1x", URL: "https://github.com/acme/up1x", Tag: "plugins/exec/v0.1.0-alpha.1"}
 	later := release{Component: "up1x", Version: "0.2.0", Changes: "- Two.", Module: "example.com/up1x", Repo: "acme/up1x", URL: "https://github.com/acme/up1x", Tag: "v0.2.0", Previous: "v0.1.0", Attested: true}
 	only := map[string]release{
-		"> **Pre-release (alpha):**":                                                 first,
-		"You do not need to download these archives":                                 first,
-		"packages: [exec@^0.1.0-alpha.1]":                                            first,
-		"go install example.com/up1x/cmd/up1x@v0.2.0\n":                              later,
-		"/acme/up1x/releases/download/v0.2.0/up1x_0.2.0_linux_amd64.tar.gz\n":        later,
-		"gh attestation verify up1x_0.2.0_linux_amd64.tar.gz --repo acme/up1x\n":     later,
-		"**Full Changelog**: https://github.com/acme/up1x/compare/v0.1.0...v0.2.0\n": later,
+		"> **Pre-release (alpha):**":                 first,
+		"You do not need to download these archives": first,
+		"packages: [exec@^0.1.0-alpha.1]":            first,
+		"https://raw.githubusercontent.com/acme/up1x/main/install.sh | UP1X_VERSION=0.2.0 sh\n": later,
+		"go install example.com/up1x/cmd/up1x@v0.2.0\n":                                         later,
+		"/acme/up1x/releases/download/v0.2.0/up1x_0.2.0_linux_amd64.tar.gz\n":                   later,
+		"gh attestation verify up1x_0.2.0_linux_amd64.tar.gz --repo acme/up1x\n":                later,
+		"**Full Changelog**: https://github.com/acme/up1x/compare/v0.1.0...v0.2.0\n":            later,
 	}
 	for _, r := range []release{first, later} {
 		var b strings.Builder

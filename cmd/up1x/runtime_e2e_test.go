@@ -18,12 +18,20 @@ import (
 // UP1X_TEST_DOCKER is 1, as in the continuous integration on Linux.
 func needDocker(t *testing.T) {
 	t.Helper()
-	if err := exec.CommandContext(t.Context(), "docker", "version").Run(); err != nil {
-		if os.Getenv("UP1X_TEST_DOCKER") == "1" {
-			t.Fatalf("docker version: %v", err)
-		}
+	if err := dockerAnswers(t); err != nil {
 		t.Skipf("no Docker: %v", err)
 	}
+}
+
+// dockerAnswers returns why no Docker daemon answers, or nil. With UP1X_TEST_DOCKER 1,
+// that fails the test.
+func dockerAnswers(t *testing.T) error {
+	t.Helper()
+	err := exec.CommandContext(t.Context(), "docker", "version").Run()
+	if err != nil && os.Getenv("UP1X_TEST_DOCKER") == "1" {
+		t.Fatalf("docker version: %v", err)
+	}
+	return err
 }
 
 // docker runs the docker program and returns its output and whether it

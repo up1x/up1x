@@ -5,7 +5,7 @@ group `runtime.up1x.dev`. Networks and Volumes are those of Docker 25 or
 later, through the `docker` program. A Service runs in Docker, under
 launchd or systemd, or as a process of the plugin.
 The fields, the actions and their traits are in
-[`spec/plugins.md`](../../spec/official/runtime.md#the-package-runtime).
+[`spec/official/runtime.md`](../../spec/official/runtime.md#the-package-runtime).
 
 ```yaml
 packages: [runtime@^0.1.0-alpha.1]

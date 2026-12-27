@@ -1,8 +1,8 @@
 # spec
 
 What each part of up1x promises the others, in full, for those who write a plugin, a
-client, or a kernel. To use up1x, read `up1x help` and `up1x explain` instead: they say
-what a command or a field does.
+client, or a kernel. To use up1x, start with [the tutorial](../docs/getting-started.md)
+instead; what a field or a command does is in `up1x explain` and `up1x help`.
 
 ## Writing a plugin
 

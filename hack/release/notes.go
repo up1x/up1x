@@ -43,7 +43,13 @@ var notes = template.Must(template.New("notes").Parse(`
 ### Install
 
 {{if eq .Component "up1x" -}}
-Download the archive for your system, ` + "`linux` or `darwin` and `amd64` or `arm64`, and put `up1x` in a folder of your `PATH`" + `:
+On Linux or macOS, this puts ` + "`up1x` into `~/.local/bin`" + `:
+
+` + "```sh" + `
+curl -fsSL https://raw.githubusercontent.com/{{.Repo}}/main/install.sh | UP1X_VERSION={{.Version}} sh
+` + "```" + `
+
+Or download the archive for your system, ` + "`linux` or `darwin` and `amd64` or `arm64`, and put `up1x` in a folder of your `PATH`" + `:
 
 ` + "```sh" + `
 curl -fLO {{.URL}}/releases/download/{{.Tag}}/up1x_{{.Version}}_linux_amd64.tar.gz

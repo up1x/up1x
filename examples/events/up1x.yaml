@@ -1,0 +1,22 @@
+# A workspace that runs a command every minute, for as long as the kernel runs.
+up1x: 1
+project: { name: clock }
+packages: [exec@^0.1.0-alpha.1, events@^0.1.0-alpha.1]
+
+commands:
+  note:
+    description: Write down when it was due.
+    inputs: { properties: { at: { type: string } } }
+    script: echo "due at $UP1X_INPUT_AT"
+
+sources:
+  every-minute: { type: cron, schedule: "* * * * *" }
+
+triggers:
+  note-the-time:
+    source: source/every-minute
+    run: [{ target: command/note, action: run, with: { at: "${event.data.scheduledTime}" } }]
+
+# Nobody is there to approve what a schedule runs.
+policies:
+  - { name: note-runs-unattended, kind: Command, action: run, via: event, if: "object.metadata.name == 'note'", allow: true }

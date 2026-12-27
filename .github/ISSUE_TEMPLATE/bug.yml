@@ -1,0 +1,36 @@
+name: Bug report
+description: Something in up1x or one of its plugins does not work as it should
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not paste secrets: passwords, tokens, keys, or files that hold them. Read
+        `kernel.log` and the log of a Run before you paste a part of it.
+        Report a vulnerability [in private](https://github.com/up1x/up1x/security/advisories/new) instead.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce it
+      description: The smallest up1x.yaml that shows it, and the commands that you ran.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: up1x version
+      description: What `up1x version` prints.
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: up1x doctor
+      description: What `up1x doctor` prints in the folder of the workspace. Take out what you do not want to share, such as names of folders.
+      render: text

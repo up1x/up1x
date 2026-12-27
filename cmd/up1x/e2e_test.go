@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -109,8 +110,17 @@ func newWorld(t *testing.T) *world {
 	return newWorldOf(t, "hello")
 }
 
+// released is an official Package of a release in a list of packages.
+var released = regexp.MustCompile(`\b(exec|http|events|flow|runtime)@\^[0-9][-.0-9a-z]*`)
+
+// fromTheWorkingCopy returns the entry file content with the official Packages of the
+// working copy in place of those of a release, which a test cannot fetch.
+func fromTheWorkingCopy(content string) string {
+	return released.ReplaceAllString(content, "../../plugins/$1")
+}
+
 // newWorldOf makes a world whose workspace is a copy of the example named
-// example.
+// example, with the official Packages of the working copy.
 func newWorldOf(t *testing.T, example string) *world {
 	t.Helper()
 	if err := watchModules(); err != nil {
@@ -163,6 +173,7 @@ func newWorldOf(t *testing.T, example string) *world {
 		"XDG_RUNTIME_DIR=" + run, "TMPDIR=" + os.TempDir(),
 	}
 	w.config("dev: { officialSources: [" + w.repo + "] }\n")
+	w.write("up1x.yaml", fromTheWorkingCopy(w.entry()))
 	t.Cleanup(w.stopKernel)
 	return w
 }

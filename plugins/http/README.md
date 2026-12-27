@@ -3,7 +3,7 @@
 The Package `http`: the kind `HttpApi` in the group `http.up1x.dev`, a web
 API at a `baseURL`, with the actions `get`, `head`, `put`, `delete`,
 `post` and `patch`, one per HTTP method. Its contract, the inputs, the
-outputs and the limits are in [`spec/plugins.md`](../../spec/official/http.md#the-package-http).
+outputs and the limits are in [`spec/official/http.md`](../../spec/official/http.md#the-package-http).
 
 ```yaml
 packages: [http@^0.1.0-alpha.1]
@@ -19,6 +19,7 @@ spec: { keys: [token] }
 ```
 
 ```sh
+up1x apply
 up1x secret set home-assistant --key token
 up1x run httpapi/lights get --with path=/states/light.kitchen
 ```
@@ -38,6 +39,6 @@ YAML; with `-o json` it is in the Run, under `status.outputs`.
   without a Policy that allows them up1x asks before they run. An API whose
   `get` changes something is made heavier with `traits` in the root file.
 
-Wrap an API in a Composition whose actions call those of an `HttpApi`, as
-[`examples/http`](../../examples/http) does: its traits then come from the
-methods it uses.
+To give an API actions of its own, such as `on` for a lamp, [make a kind out of
+it](../../docs/packages.md): what its actions may do then comes from the methods that they
+use. [`examples/http`](../../examples/http/README.md) reads the items of a shop in that way.
