@@ -620,7 +620,7 @@ func TestDataIsStoredAndForgottenWithoutRuns(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(del.Runs) != 0 || !slices.Contains(del.Changes[0].Warnings, "no effect in the tool: the object is only forgotten") {
+	if len(del.Runs) != 0 || !slices.Contains(del.Changes[0].Warnings, "up1x only forgets it and runs nothing") {
 		t.Errorf("delete of data = %+v, runs %v; want it forgotten without a Run", del.Changes, del.Runs)
 	}
 	if _, ok := e.lookup(person); ok {

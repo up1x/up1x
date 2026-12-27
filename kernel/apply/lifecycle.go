@@ -40,11 +40,11 @@ const (
 // The warnings on an object that a delete only forgets, and on one that does
 // not render after an apply.
 const (
-	warnNoEffect = "no effect in the tool: the object is only forgotten"
+	warnNoEffect = "up1x only forgets it and runs nothing"
 	// warnLater is besides it on one that something refers to until then.
 	warnLater = "forgotten once what refers to it is deleted"
 	// warnNeverRun is that on one that does not render, but was never run.
-	warnNeverRun = "never run, " + warnNoEffect
+	warnNeverRun = "never run: " + warnNoEffect
 	warnFailed   = "it still does not render, so it stays as it was and gets no Run"
 )
 

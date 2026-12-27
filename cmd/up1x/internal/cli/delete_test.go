@@ -16,7 +16,7 @@ const (
 	machine = "---\napiVersion: machines.example.com/v1\nkind: Machine\nmetadata: { name: "
 	// readsM1 is a Machine that waits for an output of m1, which has none.
 	readsM1  = machine + "m2 }\nspec: { size: \"${refs['machine/m1'].status.outputs.size}\" }\n"
-	neverRun = "never run, no effect in the tool: the object is only forgotten"
+	neverRun = "never run: up1x only forgets it and runs nothing"
 )
 
 func TestAnObjectThatNeverRanAndWaitsForAnotherIsForgottenWithAWarning(t *testing.T) {
@@ -171,7 +171,7 @@ func TestADeleteOfSeveralObjectsAsksOnceForAllOfThem(t *testing.T) {
 		t.Fatalf("delete --all = %d %q %q, %v left; want one question and nothing left", r.code, r.stdout, r.stderr, w.objects())
 	}
 	for _, want := range []string{
-		"Site      shop   yes          Delete the objects it is made of: Machine/shop-web, Machine/shop-db.\n", "Note      n1     yes          no effect in the tool: the object is only forgotten\n",
+		"Site      shop   yes          Delete the objects it is made of: Machine/shop-web, Machine/shop-db.\n", "Note      n1     yes          up1x only forgets it and runs nothing\n",
 		"\n6 objects will be deleted, 2 of them for good. ", "still in the files, so the next up1x apply makes them again: ", "Machine/web",
 	} {
 		if !strings.Contains(r.stdout, want) {

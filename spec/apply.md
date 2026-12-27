@@ -382,7 +382,7 @@ they would make the orchestrator Stale before the next one.
 A delete of objects makes, for each, a Run of its `lifecycle.delete`, and
 records `status.deletionRequested: <run>` on the object. Objects whose
 kind has no delete, observed objects and data are only forgotten, with
-the warning "no effect in the tool": at once, unless an object of the same
+the warning "up1x only forgets it and runs nothing": at once, unless an object of the same
 delete refers to one or calls it. Then it keeps its record until the Runs that
 delete those have succeeded, and is forgotten with the outcome of the last of
 them. Until then `status.deletionRequested` names one of these Runs, and it has
@@ -392,7 +392,7 @@ a delete meanwhile: another delete of it makes its Run. Declaring it again takes
 mark away as well, and leaves those Runs as they are. An object that waits for the outputs
 of others (`RefsNotReady`) or does not render (`RenderFailed`), or a child of
 a Composition that does, cannot get such a Run. It is forgotten too, with the
-warning "never run, no effect in the tool", when no Run on it was ever
+warning "never run: up1x only forgets it and runs nothing", when no Run on it was ever
 invoked, dry runs aside. Otherwise what the Runs made may still exist, so the
 delete fails with that reason.
 An object that an object left out of the delete refers to is not deleted:

@@ -18,7 +18,7 @@ import (
 )
 
 const (
-	warnNeverRun = "never run, no effect in the tool: the object is only forgotten"
+	warnNeverRun = "never run: up1x only forgets it and runs nothing"
 	svcAPI       = "svc.example.com/v1"
 	// readsDb are a Db and an App that reads an output of it.
 	readsDb = "---\napiVersion: svc.example.com/v1\nkind: Db\nmetadata: { name: db }\nspec: { size: 1 }\n" +
