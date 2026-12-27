@@ -120,6 +120,10 @@ func TestFromAnEmptyFolderToTheFirstCommand(t *testing.T) {
 	}
 	w := newWSInProcess(t)
 	w.newEmpty("Toko Kopi")
+	// up1x keeps nothing in the folders that these name.
+	for _, name := range []string{"XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"} {
+		t.Setenv(name, filepath.Join(w.home(), "xdg"))
+	}
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	if err := os.WriteFile(filepath.Join(w.home(), ".gitconfig"), []byte("[url \"file://"+filepath.Join(w.home(), "host")+"/\"]\n\tinsteadOf = https://github.com/\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -132,16 +136,16 @@ func TestFromAnEmptyFolderToTheFirstCommand(t *testing.T) {
 	if r := w.up1x(opts{}, "status"); r.code != cli.ExitUsage || !strings.Contains(r.stderr, "no workspace found") || !strings.Contains(r.stderr, "up1x init") {
 		t.Errorf("status in an empty folder = %d %q, want up1x init named", r.code, r.stderr)
 	}
-	state := names(t, filepath.Join(w.home(), "state"))
+	state := names(t, filepath.Join(w.home(), ".up1x", "stores"))
 	r := w.up1x(opts{env: []string{"CLAUDECODE=1"}}, "init")
-	if r.code != 0 || !strings.HasSuffix(r.stdout, "\n  up1x trust\n  up1x apply\n  up1x run hello\n") || r.stderr != "" {
+	if r.code != 0 || !strings.HasSuffix(r.stdout, "\n  up1x apply\n  up1x run hello\n") || r.stderr != "" {
 		t.Fatalf("init = %d %q %q, want the commands to run next", r.code, r.stdout, r.stderr)
 	}
 	if got := names(t, w.dir); len(got) != 1 || got[0] != "up1x.yaml" {
 		t.Errorf("init wrote %q, want up1x.yaml alone", got)
 	}
-	if got := names(t, filepath.Join(w.home(), "state")); len(got) != len(state) {
-		t.Errorf("init left %q in the state folder, which had %q", got, state)
+	if got := names(t, filepath.Join(w.home(), ".up1x", "stores")); len(got) != len(state) {
+		t.Errorf("init left %q in the stores, which had %q", got, state)
 	}
 
 	// The kernel of the test takes the releases from this machine.
@@ -149,34 +153,40 @@ func TestFromAnEmptyFolderToTheFirstCommand(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	loc, err := storeloc.Find(w.dir)
-	if err != nil {
-		t.Fatal(err)
+	start := func(dir string) {
+		t.Helper()
+		loc, err := storeloc.Find(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(context.WithoutCancel(t.Context()))
+		done := make(chan error, 1)
+		go func() {
+			done <- daemon.Run(ctx, daemon.Options{Dir: dir, Entry: "up1x.yaml", Version: "1.0.0", Program: self, Keyring: secret.NoKeyring{}, Releases: releases})
+		}()
+		t.Cleanup(func() {
+			cancel()
+			if err := <-done; err != nil {
+				t.Errorf("kernel: %v", err)
+			}
+		})
+		for deadline := time.Now().Add(time.Minute); ; time.Sleep(10 * time.Millisecond) {
+			if _, ok, _ := daemon.ReadInfo(loc.Dir); ok {
+				break
+			}
+			if time.Now().After(deadline) || len(done) > 0 {
+				t.Fatal("the kernel does not start")
+			}
+		}
 	}
-	ctx, cancel := context.WithCancel(context.WithoutCancel(t.Context()))
-	done := make(chan error, 1)
-	go func() {
-		done <- daemon.Run(ctx, daemon.Options{Dir: w.dir, Entry: "up1x.yaml", Version: "1.0.0", Program: self, Keyring: secret.NoKeyring{}, Releases: releases})
-	}()
-	t.Cleanup(func() {
-		cancel()
-		if err := <-done; err != nil {
-			t.Errorf("kernel: %v", err)
-		}
-	})
-	for deadline := time.Now().Add(time.Minute); ; time.Sleep(10 * time.Millisecond) {
-		if _, ok, _ := daemon.ReadInfo(loc.Dir); ok {
-			break
-		}
-		if time.Now().After(deadline) || len(done) > 0 {
-			t.Fatal("the kernel does not start")
-		}
+	start(w.dir)
+	// Of the first apply the user is asked once, at a terminal.
+	if r := w.up1x(opts{terminal: true, stdin: "y\n"}, "apply"); r.code != 0 || !strings.Contains(r.stdout, "  exec@^") {
+		t.Fatalf("apply = %d %q %q, want it done after a yes", r.code, r.stdout, r.stderr)
 	}
-	w.must("trust")
 	if r := w.must("check"); r.stdout != "" {
 		t.Errorf("check = %q, want nothing", r.stdout)
 	}
-	w.must("apply")
 	if r := w.must("run", "command/hello"); r.stdout != "hello from up1x\n" {
 		t.Errorf("run = %q %q, want its output without an approval", r.stdout, r.stderr)
 	}
@@ -204,6 +214,25 @@ func TestFromAnEmptyFolderToTheFirstCommand(t *testing.T) {
 	}
 	if out := w.must("expand").stdout; !strings.Contains(out, "kind: Service") {
 		t.Errorf("expand = %q, want the Service", out)
+	}
+
+	// The workspace of the user starts the same way, from any folder.
+	if r := w.up1x(opts{}, "status", "-g"); r.code != cli.ExitUsage || !strings.Contains(r.stderr, "up1x -g init") {
+		t.Errorf("status -g = %d %q, want up1x -g init named", r.code, r.stderr)
+	}
+	if r := w.must("init", "-g"); !strings.HasSuffix(r.stdout, "\n  up1x -g apply\n  up1x -g run hello\n") {
+		t.Errorf("init -g = %q, want the commands to run next", r.stdout)
+	}
+	start(filepath.Join(w.home(), ".up1x", "global"))
+	w.must("trust", "-g")
+	w.must("apply", "-g")
+	if r := w.must("run", "-g", "hello"); r.stdout != "hello from up1x\n" {
+		t.Errorf("run -g = %q %q, want the output of the command", r.stdout, r.stderr)
+	}
+	for _, name := range names(t, w.home()) {
+		if name == "xdg" || name == ".config" || name == ".local" || name == ".cache" {
+			t.Errorf("up1x made %s in the home folder", name)
+		}
 	}
 }
 
@@ -238,9 +267,13 @@ func TestInitNeverChangesAnEntryFile(t *testing.T) {
 	if a, b := <-codes, <-codes; a+b != cli.ExitUsage {
 		t.Errorf("two inits = %d and %d, want one to succeed", a, b)
 	}
-	for _, args := range [][]string{{"init", "-f", "x.yaml"}, {"init", "-g"}, {"init", "--context", "team"}} {
+	for _, args := range [][]string{{"init", "-f", "x.yaml"}, {"init", "--context", "team"}} {
+		w.newEmpty("no-" + strings.TrimLeft(args[1], "-"))
 		if r := w.up1x(opts{}, args...); r.code != cli.ExitUsage || !strings.Contains(r.stderr, "cannot be given") {
 			t.Errorf("%v = %d %q, want 2", args, r.code, r.stderr)
+		}
+		if got := names(t, w.dir); len(got) > 0 {
+			t.Errorf("%v wrote %q, want nothing", args, got)
 		}
 	}
 }

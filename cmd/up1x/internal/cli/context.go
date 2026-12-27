@@ -38,8 +38,8 @@ func namedContext(env *Env, f *flags, cfg *userconfig.Config) (*userconfig.Conte
 	if name == "" {
 		return nil, nil
 	}
-	if f.dir != "" || f.file != "" || f.global {
-		return nil, usage("%s names a server, whose workspace is there, so -C, -f and -g cannot be given with it", from)
+	if f.dir != "" || f.file != "" || f.global || f.project != "" {
+		return nil, usage("%s names a server, whose workspace is there, so -C, -f, -g and -p cannot be given with it", from)
 	}
 	x, err := cfg.ContextNamed(name)
 	if err != nil {
@@ -227,7 +227,7 @@ func openServer(ctx context.Context, env *Env, f *flags) (*session, error) {
 			return nil, err
 		}
 	}
-	e, err := workspace.Find(workspace.Query{Dir: f.dir, File: f.file, Global: f.global})
+	e, err := workspace.Find(workspace.Query{Dir: f.dir, File: f.file, Global: f.global, Project: f.project})
 	if err != nil {
 		return nil, usage("%v", err)
 	}

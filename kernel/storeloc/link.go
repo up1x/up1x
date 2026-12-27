@@ -11,12 +11,12 @@ import (
 	"github.com/up1x/up1x/kernel/internal/atomicfile"
 )
 
-// ErrNoStore is returned by Locate when the state folder holds no store
+// ErrNoStore is returned by Locate when the up1x folder holds no store
 // with the id asked for.
 var ErrNoStore = errors.New("no store has that id")
 
 // Locate returns the location the workspace whose root is dir would have
-// with the store of the id id in the state folder, without writing
+// with the store of the id id in the up1x folder, without writing
 // anything. The store must exist.
 func Locate(dir, id string) (*Location, error) {
 	ws, err := realPath(dir)
@@ -26,7 +26,7 @@ func Locate(dir, id string) (*Location, error) {
 	if !ids.Valid(id) {
 		return nil, fmt.Errorf("%q is not a version 7 UUID", id)
 	}
-	storeDir, err := defaultDir(id)
+	storeDir, err := DefaultDir(id)
 	if err != nil {
 		return nil, err
 	}

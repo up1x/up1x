@@ -206,8 +206,7 @@ func makeWS(t *testing.T) (w *ws, env []string) {
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(run) })
 	env = []string{
-		"HOME=" + base, "XDG_CONFIG_HOME=" + filepath.Join(base, "cfg"), "XDG_STATE_HOME=" + filepath.Join(base, "state"),
-		"XDG_CACHE_HOME=" + filepath.Join(base, "cache"), "XDG_RUNTIME_DIR=" + run,
+		"HOME=" + base, "UP1X_HOME=", "XDG_RUNTIME_DIR=" + run,
 		"PATH=" + filepath.Join(base, "bin") + string(filepath.ListSeparator) + os.Getenv("PATH"),
 	}
 	for _, name := range []string{"UP1X_FILE", "UP1X_AGENT", "AI_AGENT", "CLAUDECODE", "GEMINI_CLI", "CURSOR_AGENT", "UP1X_LAYER"} {
@@ -914,7 +913,7 @@ func TestTwoLayersAreAUsageError(t *testing.T) {
 func TestDevelopmentModeIsWarnedEverywhere(t *testing.T) {
 	t.Parallel()
 	w := newWS(t)
-	cfg := filepath.Join(w.home(), "cfg", "up1x")
+	cfg := filepath.Join(w.home(), ".up1x")
 	if err := os.MkdirAll(cfg, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -987,7 +986,7 @@ func TestAPackageFromGitOnTheCommandLine(t *testing.T) {
 		t.Errorf("trust = %q %q, want the commit and a warning about the branch", r.stdout, r.stderr)
 	}
 	w.must("apply", "--locked", "--offline")
-	if err := os.RemoveAll(filepath.Join(w.home(), "cache", "up1x")); err != nil {
+	if err := os.RemoveAll(filepath.Join(w.home(), ".up1x", "cache")); err != nil {
 		t.Fatal(err)
 	}
 	if r := w.up1x(opts{}, "apply", "--offline"); r.code == 0 || !strings.Contains(r.stderr, id+" is not in the cache") {

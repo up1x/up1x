@@ -44,7 +44,6 @@ func TestThePluginOfAReleaseRunsOnceItIsConfirmed(t *testing.T) {
 	}
 	releases.PublishFolder("acme/mono", "plugins/dev/v1.0.0", dist)
 	w.write("up1x.yaml", strings.Replace(entry, "./pkgs/dev", "github.com/acme/mono//plugins/dev@^1", 1))
-	t.Setenv("XDG_CACHE_HOME", filepath.Join(t.TempDir(), "cache"))
 
 	w.start(daemon.Options{Releases: releases})
 	c, err := w.connect("1.0.0")

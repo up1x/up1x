@@ -21,7 +21,7 @@ func TestAKernelServiceGivesGitWhatTheInstallKept(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(w.loc.Dir, daemon.ServiceEnvFile), []byte(`{"SSH_AUTH_SOCK":"/agent"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	cfg := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "up1x")
+	cfg := os.Getenv("UP1X_HOME")
 	if err := os.MkdirAll(cfg, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -31,7 +31,6 @@ func TestAKernelServiceGivesGitWhatTheInstallKept(t *testing.T) {
 	w.write("up1x.yaml", strings.Replace(entry, "[./pkgs/dev]", `["git+ssh://git@example.com/acme/webapp@main"]`, 1))
 	seen := filepath.Join(t.TempDir(), "seen")
 	kerneltest.WrapGit(t, "*ls-remote*", `echo "$SSH_AUTH_SOCK" > '`+seen+`'; exit 1`)
-	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 
 	w.start(daemon.Options{Service: true})
 	c, err := w.connect("1.0.0")

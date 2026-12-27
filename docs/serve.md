@@ -187,8 +187,7 @@ such an address.
 
 ## On the machine of each user
 
-In `config.yaml` of the configuration folder, `~/.config/up1x` unless
-`XDG_CONFIG_HOME` says otherwise:
+In `~/.up1x/config.yaml`:
 
 ```yaml
 contexts:

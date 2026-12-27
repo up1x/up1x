@@ -200,7 +200,7 @@ the same lease.
    writes it. One that no file writes, as it came through the API, has a `message`
    with the JSON Pointer alone. A workspace that the user does not
    trust as it is now, with no trust record or with a `up1x.lock` whose
-   digest is not the one recorded, is refused with `WorkspaceNotTrusted`,
+   digest is not the one recorded, and no rule that covers it, is refused with `WorkspaceNotTrusted`,
    before any Package is fetched or any plugin runs, also when it has no
    Package (see [`trust.md`](trust.md)).
 2. It loads the Packages, fetching those that are not local and not in the
@@ -225,7 +225,8 @@ the same lease.
    and applies again with `confirm` set to its `digest`. A table that no
    longer has that digest is returned again. An agent cannot confirm:
    `AgentCannotTrust`. Removing a Package, or a change of the Policies of
-   the root files alone, needs no confirmation.
+   the root files alone, needs no confirmation, nor does anything in a
+   workspace that a rule of the user trusts ([`trust.md`](trust.md#trusting-by-a-rule)).
 6. In one transaction, the kernel stores each Package, its Definitions
    (`status.origin: Package`, owned by the Package) and its Plugin;
    applies the built-in objects of each Package for the security profile
@@ -242,7 +243,8 @@ the same lease.
    `{target, problems}`, each problem `{field, message}`, with `file`, `line` and
    `column` when a file writes the field.
 7. Once the transaction commits, it writes `up1x.lock` when it changed
-   and records the trust of the workspace with the new lock.
+   and records the trust of the workspace with the new lock, unless only a
+   rule trusts it.
 
 A Package whose kinds still have objects that the built-in objects of
 the Package do not account for cannot be removed: `PackageInUse`, with

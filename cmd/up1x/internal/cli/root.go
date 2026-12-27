@@ -13,6 +13,7 @@ import (
 
 	"github.com/up1x/up1x/cmd/up1x/internal/rules"
 	"github.com/up1x/up1x/kernel/daemon"
+	"github.com/up1x/up1x/kernel/object"
 	"github.com/up1x/up1x/kernel/workspace"
 )
 
@@ -58,9 +59,21 @@ func (t *tree) root() *cobra.Command {
 		Short: "Declare anything as objects in files, and make it real",
 		Long: "up1x keeps commands, services, APIs and workflows as objects in YAML files, and\n" +
 			"makes them real with up1x apply. Whatever it does is a Run, with a status and a log.",
-		Example:       example("up1x trust", "up1x apply", "up1x status", "up1x run hello"),
+		Example:       example("up1x init", "up1x apply", "up1x status", "up1x run hello"),
 		SilenceErrors: true, SilenceUsage: true,
-		PersistentPreRun: func(*cobra.Command, []string) { t.began = true },
+		PersistentPreRunE: func(*cobra.Command, []string) error {
+			t.began = true
+			chosen := 0
+			for _, given := range []bool{t.f.file != "", t.f.global, t.f.project != ""} {
+				if given {
+					chosen++
+				}
+			}
+			if chosen > 1 {
+				return usage("-f, -g and -p each choose the workspace; give one of them")
+			}
+			return nil
+		},
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			switch {
 			case cmd.ArgsLenAtDash() >= 0:
@@ -86,6 +99,13 @@ func (t *tree) root() *cobra.Command {
 	fs.StringVarP(&t.f.dir, "directory", "C", "", "work in the folder `dir` rather than in this one")
 	fs.StringVarP(&t.f.file, "file", "f", "", "read this entry `file` of the workspace")
 	fs.BoolVarP(&t.f.global, "global", "g", false, "use the workspace of the user")
+	fs.FuncP("project", "p", "use the workspace whose Project has this `name`", func(v string) error {
+		if err := object.CheckName(v); err != nil {
+			return usage("-p takes the name of a Project: %v", err)
+		}
+		t.f.project = v
+		return nil
+	})
 	nameFlag(fs, "context", "use the server that the context `name` of the user configuration names", "the name of a context", &t.f.context)
 	root.AddGroup(
 		&cobra.Group{ID: groupDaily, Title: "Everyday commands:"},
@@ -256,7 +276,7 @@ func (t *tree) kernel(fn func(context.Context, daemon.CommandOptions) error) fun
 			return usage("%s works on this machine alone, so --context cannot be given", nameOf(cmd))
 		}
 		return fn(cmd.Context(), daemon.CommandOptions{
-			Workspace: workspace.Query{Dir: t.f.dir, File: t.f.file, Global: t.f.global},
+			Workspace: workspace.Query{Dir: t.f.dir, File: t.f.file, Global: t.f.global, Project: t.f.project},
 			Version:   t.env.Version, Keyring: t.env.Keyring, Rules: rules.Official(), Stdout: t.env.Stdout, Stderr: t.env.Stderr,
 		})
 	}

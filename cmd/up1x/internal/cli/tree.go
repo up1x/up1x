@@ -188,8 +188,8 @@ func (t *tree) workspace() []*cobra.Command {
 		{
 			Use:     "init",
 			Short:   "Write the first up1x.yaml of a workspace",
-			Long:    "Writes up1x.yaml in this folder, or in that of -C, with a command to try. It writes\nnothing else, and never changes a file that is there.",
-			Example: example("up1x init", "mkdir shop && up1x init -C shop"),
+			Long:    "Writes up1x.yaml in this folder, or in that of -C, with a command to try. With -g it is\nthe workspace of the user, for commands that you want in any folder, and with -p a new\none that has no folder of its own yet, which up1x keeps in ~/.up1x/projects. It writes\nnothing else, and never changes a file that is there.",
+			Example: example("up1x init", "mkdir shop && up1x init -C shop", "up1x -g init", "up1x -p lamps init"),
 			Args:    nargs(0, 0), RunE: t.alone(cmdInit),
 		},
 		with(&cobra.Command{

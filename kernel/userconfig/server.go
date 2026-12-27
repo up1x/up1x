@@ -59,7 +59,7 @@ func CheckURL(s string) error {
 func (c *Config) ContextNamed(name string) (Context, error) {
 	i := slices.IndexFunc(c.Contexts, func(x Context) bool { return x.Name == name })
 	if i < 0 {
-		return Context{}, fmt.Errorf("no context is named %q; add it to contexts in %s of your up1x configuration folder", name, configFile)
+		return Context{}, fmt.Errorf("no context is named %q; add it to contexts in %s of your up1x folder, ~/.up1x unless %s says otherwise", name, configFile, EnvHome)
 	}
 	return c.Contexts[i], nil
 }

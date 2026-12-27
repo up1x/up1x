@@ -14,7 +14,7 @@ import (
 func TestLocateRefusesWhatIsNotAStore(t *testing.T) {
 	ws, state := setup(t)
 	empty := ids.New()
-	if err := os.MkdirAll(filepath.Join(state, "up1x", "stores", empty), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Join(state, "stores", empty), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	for name, tc := range map[string]struct {

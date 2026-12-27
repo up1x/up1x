@@ -47,10 +47,11 @@ no kernel answers there, it starts `up1x kernel -C <workspace> -f
 it, at most 30s.
 
 The environment of a kernel a client starts holds only `HOME`, `USER`,
-`LOGNAME`, `SHELL`, `LANG`, `PATH`, `TMPDIR`, `XDG_CONFIG_HOME`,
-`XDG_STATE_HOME`, `XDG_CACHE_HOME`, `XDG_RUNTIME_DIR`,
-`UP1X_ALLOW_ROOT`, and the variables
-`env.allow` in the user's configuration names ([`trust.md`](trust.md)). The kernel then
+`LOGNAME`, `SHELL`, `LANG`, `PATH`, `TMPDIR`, `UP1X_HOME`,
+`XDG_RUNTIME_DIR`, `UP1X_ALLOW_ROOT`, the variables `env.allow` in the
+user's configuration names ([`trust.md`](trust.md)), and `XDG_CONFIG_HOME`,
+`XDG_STATE_HOME` and `XDG_CACHE_HOME`, which only the login shell and git
+read. The kernel then
 records, for plugins with the `host-env` permission
 ([`plugins.md`](plugins.md)), the `PATH` of the user's login shell:
 `$SHELL -l -c 'printf %s "$PATH"'`, within 5s, keeping only the text after
@@ -180,11 +181,11 @@ may change ([`plugins.md`](plugins.md#starting-a-program)), and keeps the
 instance that keeps root in a folder of state under its store, which it
 and every folder above it must be one that only root may change. A store
 in the home of a user, as when `sudo` keeps the `HOME` of the user (as
-`sudo -E` does, and sudo on macOS may), or `XDG_STATE_HOME` or
+`sudo -E` does, and sudo on macOS may), or `UP1X_HOME` or
 `.up1x/store-path` leads there, so starts no instance that keeps root: a
 Run with privilege root of a plugin with `privileged` fails with
 `PluginNotStarted`, whose message names the folder and says to run the
-kernel with the `HOME` of root (`sudo -H`), without the `XDG_STATE_HOME`
+kernel with the `HOME` of root (`sudo -H`), without the `UP1X_HOME`
 of a user and with no `.up1x/store-path` into a folder of a user.
 
 ## What is installed

@@ -91,10 +91,14 @@ type AuditEntry struct {
 	Trust *AuditTrust `json:"trust,omitzero"`
 }
 
-// AuditTrust records whether an agent at the command line is judged as the
-// user in the workspace, from then on.
+// AuditTrust records one change of what the user trusts of the workspace.
 type AuditTrust struct {
-	Agents bool `json:"agents"`
+	// Agents is whether an agent at the command line is judged as the user in
+	// the workspace, from then on.
+	Agents *bool `json:"agents,omitzero"`
+	// Rule is the name of the rule in the configuration of the user that let an
+	// apply install what the user was not asked about.
+	Rule string `json:"rule,omitzero"`
 }
 
 // AuditAccess records a right that was judged, granted or refused.

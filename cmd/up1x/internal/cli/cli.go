@@ -303,7 +303,7 @@ func open(env *Env, f *flags, locate bool) (*session, error) {
 		dir = wd
 	}
 	file := f.file
-	if file == "" {
+	if file == "" && !f.global && f.project == "" {
 		file = env.getenv(workspace.EnvFile)
 	}
 	cfg, err := readConfig()
@@ -320,7 +320,7 @@ func open(env *Env, f *flags, locate bool) (*session, error) {
 		return nil, err
 	}
 	if s.remote == nil {
-		if s.entry, err = workspace.Find(workspace.Query{Dir: dir, File: file, Global: f.global}); err != nil {
+		if s.entry, err = workspace.Find(workspace.Query{Dir: dir, File: file, Global: f.global, Project: f.project}); err != nil {
 			return nil, usage("%v", err)
 		}
 		folder := s.entry.Dir
@@ -353,7 +353,7 @@ func open(env *Env, f *flags, locate bool) (*session, error) {
 	return s, nil
 }
 
-// userFolder returns the configuration folder of the user.
+// userFolder returns the up1x folder of the user.
 func userFolder() (*userconfig.Folder, error) {
 	dir, err := userconfig.Dir()
 	if err != nil {

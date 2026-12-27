@@ -66,6 +66,20 @@ func (s Source) String() string {
 	return fmt.Sprintf("Package %q", s.Item)
 }
 
+// Address returns where a Package that is not local comes from, without its
+// version, as the item writes it, or, for an official one, as the item that
+// it is short for: github.com/up1x/up1x//plugins/exec.
+func (s Source) Address() string {
+	if s.Ref != "" {
+		return "git+" + s.Repository
+	}
+	address := strings.TrimPrefix(s.Repository, "https://")
+	if s.Folder != "" {
+		address += "//" + s.Folder
+	}
+	return address
+}
+
 // FromUp1x reports whether the Package comes from a repository of up1x
 // itself, whose Packages use the groups reserved for it.
 func (s Source) FromUp1x() bool {

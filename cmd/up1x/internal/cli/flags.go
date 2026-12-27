@@ -16,6 +16,7 @@ import (
 type flags struct {
 	dir, file string
 	global    bool
+	project   string
 	context   string
 	output    string
 	wait      time.Duration

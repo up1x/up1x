@@ -9,7 +9,7 @@ import (
 )
 
 // cmdWorkspaceList runs up1x workspace list: the workspaces of the user, from
-// the summaries their kernels wrote in the state folder. It opens no store
+// the summaries their kernels wrote in the up1x folder. It opens no store
 // and starts no kernel. The global flags, such as -C, have no effect.
 func cmdWorkspaceList(_ context.Context, env *Env, _ *flags) error {
 	stores, err := storeloc.Stores()
@@ -20,10 +20,10 @@ func cmdWorkspaceList(_ context.Context, env *Env, _ *flags) error {
 		say(env.Stdout, "%s\n", msg(msgNoWorkspaces))
 		return nil
 	}
-	rows := [][]string{{"WORKSPACE", "PROJECT", "LAST ACTIVE", "PENDING INPUTS", "ACTIVE RUNS"}}
+	rows := [][]string{{"PROJECT", "WORKSPACE", "LAST ACTIVE", "PENDING INPUTS", "ACTIVE RUNS"}}
 	for _, st := range stores {
 		rows = append(rows, []string{
-			st.Workspace, st.Project, st.LastActive.Local().Format(time.DateTime),
+			st.Project, st.Workspace, st.LastActive.Local().Format(time.DateTime),
 			strconv.Itoa(st.PendingInputs), strconv.Itoa(st.ActiveRuns),
 		})
 	}

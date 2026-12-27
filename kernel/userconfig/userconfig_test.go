@@ -52,27 +52,63 @@ func configErrors(t *testing.T, f *userconfig.Folder) yamlval.Errors {
 	return list
 }
 
-func TestDirFollowsXDGConfigHome(t *testing.T) {
+func TestDirIsInTheHomeFolderUnlessUp1xHomeNamesAnother(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", "/etc/xdg-test")
 	for _, tc := range []struct {
-		name, xdg, want string
+		name, env, want string
 	}{
-		{"absolute", "/etc/xdg-test", "/etc/xdg-test/up1x"},
-		{"unset", "", filepath.Join(home, ".config", "up1x")},
-		{"relative is ignored", "relative/config", filepath.Join(home, ".config", "up1x")},
+		{"absolute", "/srv/up1x-test", "/srv/up1x-test"},
+		{"unset", "", filepath.Join(home, ".up1x")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv("XDG_CONFIG_HOME", tc.xdg)
+			t.Setenv(userconfig.EnvHome, tc.env)
 			got, err := userconfig.Dir()
 			if err != nil || got != tc.want {
 				t.Errorf("Dir() = %q, %v; want %q", got, err, tc.want)
 			}
-			ws, err := userconfig.WorkspaceDir()
-			if err != nil || ws != filepath.Join(tc.want, "workspace") {
-				t.Errorf("WorkspaceDir() = %q, %v; want it under %q", ws, err, tc.want)
+			global, err := userconfig.GlobalDir()
+			if err != nil || global != filepath.Join(tc.want, "global") {
+				t.Errorf("GlobalDir() = %q, %v; want it under %q", global, err, tc.want)
 			}
 		})
+	}
+	t.Setenv(userconfig.EnvHome, "relative/up1x")
+	if got, err := userconfig.Dir(); err == nil || !strings.Contains(err.Error(), "not an absolute path") {
+		t.Errorf("Dir() with a relative UP1X_HOME = %q, %v; want an error", got, err)
+	}
+}
+
+func TestOpenKeepsWhatUp1xWritesOutOfGit(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "up1x")
+	file := filepath.Join(dir, ".gitignore")
+	ignores := func() string {
+		if _, err := userconfig.Open(dir); err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	const want = "/stores/\n/cache/\n/trust.yaml\n"
+	if got := ignores(); got != want {
+		t.Errorf(".gitignore = %q, want %q", got, want)
+	}
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	if got := ignores(); got != want {
+		t.Errorf(".gitignore after it was removed = %q, want %q", got, want)
+	}
+	// What the user wrote there stays.
+	if err := os.WriteFile(file, []byte("*\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := ignores(); got != "*\n" {
+		t.Errorf(".gitignore = %q, want that of the user", got)
 	}
 }
 

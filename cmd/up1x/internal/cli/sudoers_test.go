@@ -166,7 +166,7 @@ func TestDoctorSuggestsRulesOfSudoers(t *testing.T) {
 		t.Errorf("doctor --sudoers suggests SETENV:\n%s", r.stdout)
 	}
 	// host/local in sudo.nopasswd stands for local too, as for the kernel.
-	cfg := filepath.Join(w.home(), "cfg", "up1x")
+	cfg := filepath.Join(w.home(), ".up1x")
 	if err := os.MkdirAll(cfg, 0o700); err != nil {
 		t.Fatal(err)
 	}

@@ -487,7 +487,7 @@ func TestUninstallRemovesTheFileEvenWhenTheManagerFails(t *testing.T) {
 
 func TestTheServiceFileHoldsNoValueOfEnvAllow(t *testing.T) {
 	w := newWS(t)
-	cfg := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "up1x")
+	cfg := os.Getenv("UP1X_HOME")
 	if err := os.MkdirAll(cfg, 0o700); err != nil {
 		t.Fatal(err)
 	}

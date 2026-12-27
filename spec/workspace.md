@@ -8,29 +8,55 @@ terminal, cron, an IDE or a non-login shell over ssh.
 
 The first of these that is given selects the entry file:
 
-1. the file given with `-f`, relative to the working folder unless
-   absolute;
-2. the file named by the environment variable `UP1X_FILE`, the same way;
-3. `-g` (`--global`): `up1x.yaml` or `up1x.yml` in the user workspace,
-   the folder `workspace` in the configuration folder of the user
-   ([`trust.md`](trust.md)), apart from `config.yaml` and `trust.yaml`;
-4. `up1x.yaml` or `up1x.yml` in the working folder or the nearest folder
+1. one of these flags, of which only one may be given:
+   - `-f` (`--file`): that file, relative to the working folder unless
+     absolute;
+   - `-g` (`--global`): `up1x.yaml` or `up1x.yml` in the user workspace,
+     the folder `global` in the up1x folder of the user
+     ([`trust.md`](trust.md)), apart from `config.yaml` and `trust.yaml`;
+   - `-p <name>` (`--project`): `up1x.yaml` or `up1x.yml` in the workspace
+     whose Project has that name ([below](#choosing-a-project-by-its-name));
+2. the file named by the environment variable `UP1X_FILE`, as with `-f`;
+3. `up1x.yaml` or `up1x.yml` in the working folder or the nearest folder
    above it.
 
-`-C <folder>` replaces the working folder. The search upward resolves
+`-C <folder>` replaces the working folder, and goes with any of them. The search upward resolves
 symbolic links first, then stops:
 
-- after the home folder of the user;
+- before the home folder of the user;
 - at a folder on another file system than the working folder;
 - before a folder that belongs to another user, which is never looked
   into.
 
 When the search finds nothing, the command fails and the message suggests
-`-g` and `-C`. up1x never falls back to the user workspace on its own.
+`-C`, `-p` and `-g`. up1x never falls back to the user workspace on its own.
+`up1x -g init` makes the user workspace.
+
+The home folder itself is never a workspace, however it is named: its entry
+file would count for every folder below it. An entry file there, and a search
+that starts there, is an error that suggests `-g`.
 
 A folder with both `up1x.yaml` and `up1x.yml` is an error. An entry file
 that is not a regular file, or that belongs to another user, is refused;
 a symbolic link is followed and the file it leads to is checked.
+
+### Choosing a Project by its name
+
+`-p <name>` looks at the workspaces of this machine, from any folder:
+
+- `projects/<name>` in the up1x folder of the user, for a Project that has no
+  folder of its own; `up1x -p <name> init` makes it;
+- every workspace whose summary has that Project
+  ([below](#summaries-and-stores-left-behind)), or whose files declare it while
+  the summary has none yet. One left behind does not count.
+
+When more than one workspace has the name, the command fails and names them
+all: up1x never chooses, as any clone may call its Project what it likes. When
+none has it, the message suggests one with a similar name, and the `init` that
+makes it. The name is a DNS-1123 label; anything else is refused before a
+folder is looked at. A Project that was applied from another file than `up1x.yaml` or
+`up1x.yml` is not opened by its name: the message gives the `-f` that chooses it, as
+those files may declare another Project. `up1x -p <name> init` refuses a name that a workspace has.
 
 ## The folder `.up1x`
 
@@ -53,11 +79,10 @@ iCloud, Dropbox or Syncthing cannot remove or damage a store.
 
 ## The store folder
 
-A new store folder is `$XDG_STATE_HOME/up1x/stores/<id>`, or
-`~/.local/state/up1x/stores/<id>` when `XDG_STATE_HOME` is not set or is
-not an absolute path, on macOS too, where `<id>` is the id of the
-workspace. It is created with mode `0700`, and the database of the store
-is the file `store.db` in it ([`store.md`](store.md)). Where the keyring
+A new store folder is `stores/<id>` in the up1x folder of the user
+([`trust.md`](trust.md)), `~/.up1x` unless `UP1X_HOME` names another, where
+`<id>` is the id of the workspace. It is created with mode `0700`, and the
+database of the store is the file `store.db` in it ([`store.md`](store.md)). Where the keyring
 of the system cannot hold the key of the store, it is the file `key` in
 it ([`secrets.md`](secrets.md)).
 
@@ -67,9 +92,9 @@ it ([`secrets.md`](secrets.md)).
 | `workspace-id` and `store-path` | uses the folder in `store-path`, whatever the environment says now |
 | `workspace-id` without `store-path` | uses the folder the environment gives for that id, and writes `store-path` |
 
-`store-path` must name a folder `<id>` in a folder `stores` in a folder
-`up1x`, where `<id>` is the id in `workspace-id`. The folder `up1x` may be
-another than the environment gives now, but `store-path` can never point
+`store-path` must name a folder `<id>` in a folder `stores`, where `<id>` is
+the id in `workspace-id`. The up1x folder it is in may be another than the
+environment gives now, but `store-path` can never point
 at a folder that is not a store folder, or at the store of another
 workspace.
 
@@ -93,7 +118,7 @@ When the kernel opens the store of a workspace at another path:
   `up1x store relink`, which moves the store to this workspace, and
   `up1x store fork`, which gives this workspace a new store.
 
-`up1x store relink <id>` makes the store folder `<id>` in the state
+`up1x store relink <id>` makes the store folder `<id>` in the up1x
 folder the environment gives the store of this workspace: after
 `git clean` removed the id, or to move a store to a copy. The store must
 exist and no kernel may hold it, nor the store this workspace points at
@@ -123,13 +148,14 @@ store and when the kernel starts:
 | --- | --- |
 | `workspace` | The real path of the workspace |
 | `project` | The name of the Project, left out when nothing is installed |
+| `entry` | The name of the entry file that it was applied from, left out with `project` |
 | `scope` | The fencing scope of the store |
 | `lastActive` | When the kernel saw the store change, or started, in RFC 3339 |
 | `pendingInputs` | How many Inputs are `Pending` |
 | `activeRuns` | How many Runs have not ended |
 
 `up1x workspace list` reads only these files, of every store folder in the
-state folder the environment gives; it opens no store and starts no
+up1x folder the environment gives; it opens no store and starts no
 kernel. A store whose kernel has not run since it was created, or since
 an up1x without summaries, is not listed.
 

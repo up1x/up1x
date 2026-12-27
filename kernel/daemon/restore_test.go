@@ -12,7 +12,7 @@ import (
 )
 
 func TestARestoreRefusesAStoreTheWorkspaceLeftMeanwhile(t *testing.T) {
-	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("UP1X_HOME", filepath.Join(t.TempDir(), "up1x"))
 	backup := filepath.Join(t.TempDir(), "store.backup")
 	s, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "store.db"), store.Options{Workspace: "/work/shop"})
 	if err != nil {

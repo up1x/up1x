@@ -67,7 +67,6 @@ func newDistWS(t *testing.T, change func(archive []byte)) *ws {
 	w.write("up1x.yaml", "up1x: 1\nproject: { name: shop }\npackages: ["+strings.Join(requires, ", ")+"]\n"+
 		"policies:\n  - { name: hello-runs-freely, kind: Command, action: run, allow: true }\n"+
 		"commands:\n  hello: { argv: [echo, hello] }\n")
-	t.Setenv("XDG_CACHE_HOME", filepath.Join(t.TempDir(), "cache"))
 	w.start(daemon.Options{Releases: releases})
 	return w
 }

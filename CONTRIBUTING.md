@@ -27,7 +27,7 @@ remove it.
 
 `make build` in the folder of a plugin writes its program to `bin/up1x-<name>`, where
 its `up1x-package.yaml` names it. To try the plugin, name the working copy in
-`~/.config/up1x/config.yaml`, and the folder of the plugin under `packages` of a
+`~/.up1x/config.yaml`, and the folder of the plugin under `packages` of a
 workspace in the working copy, such as `packages: [../../plugins/exec]`:
 
 ```yaml

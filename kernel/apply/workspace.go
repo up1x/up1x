@@ -20,6 +20,7 @@ import (
 	"github.com/up1x/up1x/kernel/check"
 	"github.com/up1x/up1x/kernel/expr"
 	"github.com/up1x/up1x/kernel/ids"
+	"github.com/up1x/up1x/kernel/jcs"
 	"github.com/up1x/up1x/kernel/jsonrpc"
 	"github.com/up1x/up1x/kernel/kinds"
 	"github.com/up1x/up1x/kernel/lock"
@@ -70,7 +71,7 @@ const statusLayer = "layer"
 // the root files and the built-in objects of the Packages.
 type Workspace struct {
 	Store *store.Store
-	// Config is the configuration folder of the user, which holds the
+	// Config is the up1x folder of the user, which holds the
 	// configuration and the trust records.
 	Config *userconfig.Folder
 	// Cache is the folder that Packages from git are kept in, that of
@@ -372,11 +373,13 @@ func (w *Workspace) Apply(ctx context.Context, req WorkspaceRequest) (*Workspace
 		e.Details = LockDetails{Changes: res.LockChanges}
 		return nil, e
 	}
-	otherObjects := l.otherObjects()
-	if otherObjects {
+	otherObjects := l.recorded && l.otherObjects()
+	asks := needsConfirmation(changes) || otherObjects
+	l.answered(asks)
+	if otherObjects && l.rule == "" {
 		res.Warnings = append(res.Warnings, fmt.Sprintf("the workspace was trusted with the security profile %s and has %s now, which brings other built-in objects of its Packages", l.shown, l.spec.ProfileOrDefault()))
 	}
-	if needsConfirmation(changes) || otherObjects {
+	if asks && l.rule == "" {
 		if req.Principal.IsAgent() {
 			return nil, agentCannotTrust()
 		}
@@ -474,6 +477,9 @@ type TrustRequest struct {
 	// Agents, when set, changes whether an agent at the command line is judged
 	// as the user in the workspace.
 	Agents *bool
+	// Expect, when set, is the Digest of the NotTrustedDetails that the user was
+	// shown: a workspace that is no longer so is refused with those of now.
+	Expect string
 	// Entry, Offline and Fetched are those of a WorkspaceRequest.
 	Entry   string
 	Offline bool
@@ -485,8 +491,10 @@ type FetchRequest struct {
 	Principal principal.Principal
 	// Entry is that of the WorkspaceRequest.
 	Entry string
-	// Trust fetches for a trust, which the workspace need not have yet.
-	Trust bool
+	// Trust fetches for a trust, which the workspace need not have yet, and
+	// Expect is that of the TrustRequest.
+	Trust  bool
+	Expect string
 	// Offline fetches nothing, and finds what the cache holds.
 	Offline bool
 	// Update is that of the WorkspaceRequest.
@@ -506,6 +514,9 @@ func (w *Workspace) Fetch(ctx context.Context, req FetchRequest) (map[string]pac
 		return nil, err
 	}
 	defer func() { _ = l.root.Close() }()
+	if err := w.expected(l, req.Expect); err != nil {
+		return nil, err
+	}
 	from, err := w.packageOptions(l, req.Offline, req.Update)
 	if err != nil {
 		return nil, err
@@ -553,6 +564,9 @@ func (w *Workspace) Trust(ctx context.Context, req TrustRequest) (*TrustResult, 
 		return nil, err
 	}
 	defer func() { _ = l.root.Close() }()
+	if err := w.expected(l, req.Expect); err != nil {
+		return nil, err
+	}
 	changes := lock.Diff(l.cur, l.lock)
 	table, err := l.table(ctx, w.Store, changes, w.Tools)
 	if err != nil {
@@ -578,7 +592,7 @@ func (w *Workspace) Trust(ctx context.Context, req TrustRequest) (*TrustResult, 
 	if err := w.Store.Tx(ctx, func(tx *store.Tx) error {
 		if res.Agents != was {
 			if _, err := tx.AppendAudit(ctx, store.AuditEntry{
-				Principal: req.Principal.String(), Surface: string(req.Surface), Trust: &store.AuditTrust{Agents: res.Agents},
+				Principal: req.Principal.String(), Surface: string(req.Surface), Trust: &store.AuditTrust{Agents: &res.Agents},
 			}); err != nil {
 				return err
 			}
@@ -610,6 +624,18 @@ func needsConfirmation(changes []lock.Change) bool {
 	return slices.ContainsFunc(changes, func(c lock.Change) bool {
 		return c.Package != "" && c.Kind != lock.Removed
 	})
+}
+
+// answered settles who trusts l, the user or a rule. asks reports whether it brings
+// something that the user has not confirmed.
+func (l *loaded) answered(asks bool) {
+	switch {
+	case l.recorded && !asks:
+		l.rule = "" // The user trusts it as it is.
+	case l.rule != "":
+		// What the rule answers for is not what the user trusted.
+		l.recorded = false
+	}
 }
 
 // otherObjects reports whether the Packages of l bring other built-in objects
@@ -699,8 +725,12 @@ type loaded struct {
 	// curDigest the digest of its bytes, empty when there is none.
 	cur       *lock.Lock
 	curDigest string
-	// shown is the security profile that the user trusted the workspace with.
-	shown kinds.Profile
+	// recorded reports that the user trusts the workspace with curDigest, and
+	// shown is the security profile that they did with.
+	recorded bool
+	shown    kinds.Profile
+	// rule is the name of the rule of the user that trusts the workspace, if one does.
+	rule string
 	// agents is TrustRecord.Agents of the record that the next lock is written
 	// with.
 	agents bool
@@ -873,30 +903,137 @@ func problems(err error) error {
 
 // checkTrust refuses a workspace that the user does not trust on this
 // machine as it is now: with no trust record, or with a lock file that
-// changed outside up1x since.
+// changed outside up1x since, and no rule under trust in the configuration.
 func (w *Workspace) checkTrust(l *loaded) error {
 	rec, ok, err := w.Config.Lookup(w.Dir)
 	if err != nil {
 		return err
 	}
+	items, err := packageItems(l.files)
+	if err != nil {
+		return err
+	}
+	cfg, err := w.Config.Config()
+	if err != nil {
+		return problems(err)
+	}
+	if l.rule, err = TrustedBy(cfg, w.Dir, l.files); err != nil {
+		return err
+	}
 	if ok && rec.Lock == l.curDigest {
-		l.shown, l.agents = cmp.Or(kinds.Profile(rec.Profile), kinds.ProfileLocal), rec.Agents
+		l.recorded, l.shown, l.agents = true, cmp.Or(kinds.Profile(rec.Profile), kinds.ProfileLocal), rec.Agents
+		return nil
+	}
+	if l.rule != "" {
 		return nil
 	}
 	why := "is not trusted on this machine"
 	if ok {
 		why = "has a " + lock.File + " that changed outside up1x since it was trusted"
 	}
-	return errorf(jsonrpc.CodeDenied, ReasonWorkspaceNotTrusted, "the workspace %s %s; review it and run up1x trust", w.Dir, why)
+	return w.notTrusted(l, items, ok, why)
+}
+
+// notTrusted refuses l, whose files list items under packages, as why says.
+// lockChanged is that of NotTrustedDetails.
+func (w *Workspace) notTrusted(l *loaded, items []string, lockChanged bool, why string) error {
+	// An item that is no source is told as loading it does: it may hold a password,
+	// which that does not repeat.
+	var errs yamlval.Errors
+	for i, item := range items {
+		if _, err := packages.ParseSource(item); err != nil {
+			errs.Add(l.files.Project.Position(fmt.Sprintf("/spec/packages/%d", i)), err.Error())
+		}
+	}
+	if len(errs) > 0 {
+		return problems(errs)
+	}
+	digest, err := trustDigest(l, items)
+	if err != nil {
+		return err
+	}
+	e := errorf(jsonrpc.CodeDenied, ReasonWorkspaceNotTrusted,
+		"the workspace %s %s; review it and run up1x trust, or let a rule under trust in config.yaml of your up1x folder say so", w.Dir, why)
+	e.Details = NotTrustedDetails{Workspace: w.Dir, LockChanged: lockChanged, Packages: slices.Concat([]string{}, items), Digest: digest}
+	return e
+}
+
+// trustDigest returns the Digest of the NotTrustedDetails of l.
+func trustDigest(l *loaded, items []string) (string, error) {
+	sources, err := userconfig.SourcesDigest(items)
+	if err != nil {
+		return "", err
+	}
+	return jcs.Digest([]string{sources, l.curDigest})
+}
+
+// TrustedBy returns the name of the rule of cfg that trusts the workspace in dir, whose
+// root files are files, or "" when none does.
+func TrustedBy(cfg *userconfig.Config, dir string, files *workspace.Files) (string, error) {
+	items, err := packageItems(files)
+	if err != nil {
+		return "", err
+	}
+	return cfg.TrustedBy(dir, addresses(items)), nil
+}
+
+// packageItems returns the items under packages in files.
+func packageItems(files *workspace.Files) ([]string, error) {
+	var spec kinds.ProjectSpec
+	if err := value.UnmarshalValue(files.Project.Object.Spec, &spec); err != nil {
+		return nil, fmt.Errorf("read the Project: %w", err)
+	}
+	return spec.Packages, nil
+}
+
+// expected refuses a trust of l unless expect, the digest of what the user was
+// shown, is empty or that of l.
+func (w *Workspace) expected(l *loaded, expect string) error {
+	if expect == "" {
+		return nil
+	}
+	items, err := packageItems(l.files)
+	if err != nil {
+		return err
+	}
+	if now, err := trustDigest(l, items); err != nil || now == expect {
+		return err
+	}
+	rec, ok, err := w.Config.Lookup(w.Dir)
+	if err != nil {
+		return err
+	}
+	return w.notTrusted(l, items, ok && rec.Lock != l.curDigest, "changed since you were asked whether you trust it")
+}
+
+// addresses returns where the items under packages of a workspace come from,
+// without their versions. A local Package is part of the workspace, and an item
+// that is no source stays as it is, as loading it says what is wrong.
+func addresses(items []string) []string {
+	var out []string
+	for _, item := range items {
+		src, err := packages.ParseSource(item)
+		switch {
+		case err != nil:
+			out = append(out, item)
+		case src.Kind != packages.Local:
+			out = append(out, src.Address())
+		}
+	}
+	return out
 }
 
 // writeLock writes the lock of l when it differs from the lock file, and
-// records that the user trusts the workspace with it.
+// records that the user trusts the workspace with it. What only a rule trusts is
+// not recorded, so that it ends with the rule, or once its Packages do not match.
 func (w *Workspace) writeLock(l *loaded) error {
 	if l.lockDigest != l.curDigest {
 		if err := lock.Write(l.root, l.lock); err != nil {
 			return err
 		}
+	}
+	if l.rule != "" && !l.recorded {
+		return nil
 	}
 	sources, err := userconfig.SourcesDigest(l.spec.Packages)
 	if err != nil {
@@ -932,7 +1069,7 @@ func (w *Workspace) applyTx(ctx context.Context, tx *store.Tx, l *loaded, req Wo
 	if err := w.install(ctx, tx, l, before, by, req, res); err != nil {
 		return err
 	}
-	recorded, err := recordInstalled(ctx, tx, l)
+	recorded, err := recordInstalled(ctx, tx, l, req)
 	if err != nil {
 		return err
 	}
@@ -1039,14 +1176,22 @@ func (w *Workspace) install(ctx context.Context, tx *store.Tx, l *loaded, before
 }
 
 // recordInstalled records the lock and the entry file of l as what the store
-// has installed, and returns the digest of the lock before.
-func recordInstalled(ctx context.Context, tx *store.Tx, l *loaded) (string, error) {
+// has installed, and returns the digest of the lock before. The audit log gets
+// the rule that let req install something else than that, if one did.
+func recordInstalled(ctx context.Context, tx *store.Tx, l *loaded, req WorkspaceRequest) (string, error) {
 	recorded, err := tx.InstalledLock(ctx)
 	if err != nil {
 		return "", err
 	}
 	if err := tx.SetInstalledLock(ctx, l.lockDigest); err != nil {
 		return "", err
+	}
+	if l.rule != "" && recorded != l.lockDigest {
+		if _, err := tx.AppendAudit(ctx, store.AuditEntry{
+			Principal: req.Principal.String(), Surface: string(req.Surface), Trust: &store.AuditTrust{Rule: l.rule},
+		}); err != nil {
+			return "", err
+		}
 	}
 	return recorded, tx.SetInstalledEntry(ctx, l.entry)
 }

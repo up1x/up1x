@@ -25,6 +25,8 @@ type Summary struct {
 	Workspace string `json:"workspace"`
 	// Project is the name of the Project, empty when nothing is installed.
 	Project string `json:"project,omitempty"`
+	// Entry is the name of the entry file that it was installed from.
+	Entry string `json:"entry,omitempty"`
 	// Scope is the fencing scope of the store.
 	Scope string `json:"scope"`
 	// LastActive is when the store last changed, or the kernel started.
@@ -88,7 +90,7 @@ func ReadSummary(dir string) (Summary, bool, error) {
 	return sum, true, nil
 }
 
-// Store is a store folder in the state folder, with its summary.
+// Store is a store folder in the up1x folder, with its summary.
 type Store struct {
 	// ID is the id of the workspace the store belongs to.
 	ID string
@@ -107,15 +109,14 @@ func (st *Store) Orphaned() (bool, error) {
 	return !still, nil
 }
 
-// Stores returns the store folders in the state folder that hold a
+// Stores returns the store folders in the up1x folder that hold a
 // summary, ordered by id. It reads only the summaries, never a database,
 // and a folder whose summary cannot be read is left out.
 func Stores() ([]Store, error) {
-	state, err := StateDir()
+	dir, err := DefaultDir("")
 	if err != nil {
 		return nil, err
 	}
-	dir := filepath.Join(state, "stores")
 	entries, err := os.ReadDir(dir)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil

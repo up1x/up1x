@@ -9,12 +9,15 @@ The first version, for Linux and macOS on amd64 and arm64.
 
 ### Added
 
-- `up1x init` writes a first `up1x.yaml` with a command to try.
+- `up1x init` writes a first `up1x.yaml` with a command to try, and `up1x -g init` one for the commands that you want in every folder.
+- `up1x -p shop` chooses the project `shop` by its name in any folder, for every command. `up1x -p lamps init` starts one that has no folder of its own, and up1x keeps it for you.
+- All that up1x keeps for you is in one folder, `~/.up1x`, or the one that `UP1X_HOME` names. Its `.gitignore` leaves what you write there for a repository of dotfiles.
 - Declare commands, services, APIs and workflows as objects in YAML files, and make them real with `up1x apply`; `--dry-run` shows the changes first, field by field.
 - `up1x apply` and `up1x run` show how each Run goes while they wait, what became of it and how long it took, and `up1x apply` sums up at the end. Colors are only for a terminal, and `NO_COLOR` turns them off.
 - `up1x run` prints what the program writes while it runs, and nothing else on standard output, so that its output can go to another program. When a Run of an apply fails, the end of its log is shown.
 - `up1x run hello` runs the command or workflow `hello` by its name alone.
 - `up1x run` prints what an action gave, such as the answer of a web API, when its program printed nothing itself.
+- `up1x apply` asks at a terminal whether you trust a workspace that is new on your machine, or whose `up1x.lock` changed, before it fetches a Package. On a server or in CI, a rule under `trust` in `~/.up1x/config.yaml` answers that for the folders and the Packages it names.
 - Every action, also a removal, is a Run with a status, a log and an entry in the audit log, which `up1x audit export` writes as JSON Lines.
 - Policies allow, deny or ask for an approval. Without one, an action that cannot be undone or runs as root asks first. A command that you type yourself runs at once, unless its Package says that it cannot be undone or an agent changed it last.
 - An approval shows what will run, such as the script of a command, and a Run asks once, however many Policies want it.

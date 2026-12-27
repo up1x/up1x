@@ -170,8 +170,10 @@ type Kernel struct {
 	netLn   net.Listener
 	remotes remotes
 	// summaryRV is the resource version of the store when the summary was
-	// last written; only watch touches it.
+	// last written, and summaryOf what was installed then, as an apply that
+	// changes no object may come from another entry file; only watch touches them.
 	summaryRV int64
+	summaryOf *apply.Installed
 
 	mu        sync.Mutex
 	notLoaded string
@@ -827,15 +829,23 @@ func (k *Kernel) lookup(name string) (plugin.Spec, bool) {
 // workspace list.
 func (k *Kernel) keepSummary(ctx context.Context) {
 	rv, err := k.store.ResourceVersion(ctx)
-	if err != nil || rv == k.summaryRV {
+	installed := k.installed.Load()
+	if err != nil || rv == k.summaryRV && installed == k.summaryOf {
 		return
 	}
 	// A failure is not tried again until the store changes, so it is
 	// logged once per change rather than every tick.
-	k.summaryRV = rv
+	k.summaryRV, k.summaryOf = rv, installed
 	sum := storeloc.Summary{Workspace: k.loc.Workspace, Scope: k.store.ID(), LastActive: time.Now().UTC()}
 	if in, err := k.current(); err == nil {
 		sum.Project = in.Project.Name
+		if err := k.store.Tx(ctx, func(tx *store.Tx) (err error) {
+			sum.Entry, err = tx.InstalledEntry(ctx)
+			return err
+		}); err != nil {
+			k.opts.Logger.WarnContext(ctx, "the entry file of the workspace could not be read", "err", err)
+			return
+		}
 	}
 	if sum.PendingInputs, sum.ActiveRuns, err = run.Active(ctx, k.store); err != nil {
 		k.opts.Logger.WarnContext(ctx, "the summary of the workspace could not be counted", "err", err)

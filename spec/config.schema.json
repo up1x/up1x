@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "User configuration",
-  "description": "config.yaml in the configuration folder of a user, which only that user writes. Its values never come from a workspace or from the environment.",
+  "description": "config.yaml in the up1x folder of a user, ~/.up1x, which only that user writes. Its values never come from a workspace or from the environment.",
   "type": "object",
   "properties": {
     "env": {
@@ -86,6 +86,40 @@
         }
       },
       "additionalProperties": false
+    },
+    "trust": {
+      "type": "array",
+      "description": "The workspaces that the user trusts without a question, whatever their up1x.lock, as up1x trust would say each time.",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The name of the rule, which the audit log records.",
+            "maxLength": 63,
+            "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
+          },
+          "path": {
+            "type": "string",
+            "description": "A pattern of the folders of the workspaces, absolute or starting with ~/, where * stands for one name and ** for any number of folders.",
+            "minLength": 1
+          },
+          "packages": {
+            "type": "array",
+            "description": "Patterns of the sources of Packages, without their versions, such as github.com/up1x/up1x//**. With them, the rule holds only while each Package of the workspace that is not local matches one.",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "allow": {
+            "description": "Always true: a rule only allows.",
+            "const": true
+          }
+        },
+        "required": ["name", "path", "allow"],
+        "additionalProperties": false
+      }
     },
     "allowRoot": {
       "type": "boolean",

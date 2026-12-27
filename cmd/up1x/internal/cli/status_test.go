@@ -60,7 +60,7 @@ func TestStatusOfAWorkspaceThatIsNotSetUpNamesTheNextCommand(t *testing.T) {
 	w := newWS(t)
 	w.write("up1x.yaml", "up1x: 1\nproject: { name: shop }\n", 0o600)
 	for _, step := range []struct{ next, want string }{
-		{"trust", "not trusted on this machine; review it and run up1x trust\n"},
+		{"trust", "not trusted on this machine yet; review it and run up1x apply, which asks at a terminal whether you trust it, or up1x trust\n"},
 		{"apply", "has not been applied yet; run up1x apply\n"},
 		{"", "nothing to show: no object of a Package, Run or Input that you may list\n"},
 	} {

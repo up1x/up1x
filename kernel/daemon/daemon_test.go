@@ -75,8 +75,7 @@ func newWS(t *testing.T) *ws {
 		t.Fatal(err)
 	}
 	t.Setenv("HOME", home)
-	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "config"))
+	t.Setenv("UP1X_HOME", filepath.Join(home, "up1x"))
 	t.Setenv("XDG_RUNTIME_DIR", "")
 	t.Setenv("SHELL", "")
 	w := &ws{t: t, dir: filepath.Join(home, "shop")}
@@ -517,9 +516,9 @@ func TestAClientOfAnotherVersionReplacesTheKernel(t *testing.T) {
 
 func TestTheKernelEnvironmentKeepsOnlyWhatIsAllowed(t *testing.T) {
 	env := daemon.KernelEnv([]string{
-		"HOME=/home/u", "PATH=/bin", "XDG_STATE_HOME=/s", "XDG_CACHE_HOME=/c", "AWS_SECRET_ACCESS_KEY=x", "EDITOR=vi", "GOPATH=/go",
+		"HOME=/home/u", "PATH=/bin", "UP1X_HOME=/u", "XDG_CONFIG_HOME=/c", "AWS_SECRET_ACCESS_KEY=x", "EDITOR=vi", "GOPATH=/go",
 	}, []string{"GOPATH"})
-	want := []string{"HOME=/home/u", "PATH=/bin", "XDG_STATE_HOME=/s", "XDG_CACHE_HOME=/c", "GOPATH=/go"}
+	want := []string{"HOME=/home/u", "PATH=/bin", "UP1X_HOME=/u", "XDG_CONFIG_HOME=/c", "GOPATH=/go"}
 	if !slices.Equal(env, want) {
 		t.Errorf("KernelEnv = %v, want %v", env, want)
 	}

@@ -239,14 +239,18 @@ type TrustParams struct {
 	// Agents, when set, changes whether an agent at the command line is judged as
 	// the user in the workspace.
 	Agents *bool `json:"agents,omitzero"`
+	// Expect, when set, is the digest in the details of the WorkspaceNotTrusted
+	// that the user was asked about: a workspace that is no longer so is refused
+	// with those of now.
+	Expect string `json:"expect,omitzero"`
 }
 
 // trust reads the workspace files, writes up1x.lock, and records in the
 // configuration of the user that the user trusts what the files install.
 // It shows the install table of what it trusted. An agent cannot trust.
 func (s *Server) trust(ctx context.Context, c Caller, p TrustParams) (*apply.TrustResult, error) {
-	return fetchFirst(ctx, s, apply.FetchRequest{Entry: p.Entry, Principal: c.Principal, Trust: true, Offline: p.Offline}, func(found map[string]packages.Fetched) (*apply.TrustResult, error) {
-		return s.Workspace.Trust(ctx, apply.TrustRequest{Entry: p.Entry, Principal: c.Principal, Surface: c.Surface, Agents: p.Agents, Fetched: found})
+	return fetchFirst(ctx, s, apply.FetchRequest{Entry: p.Entry, Principal: c.Principal, Trust: true, Expect: p.Expect, Offline: p.Offline}, func(found map[string]packages.Fetched) (*apply.TrustResult, error) {
+		return s.Workspace.Trust(ctx, apply.TrustRequest{Entry: p.Entry, Principal: c.Principal, Surface: c.Surface, Agents: p.Agents, Expect: p.Expect, Fetched: found})
 	})
 }
 

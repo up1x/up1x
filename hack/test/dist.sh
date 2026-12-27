@@ -76,7 +76,7 @@ esac
 # workspace and a user of its own. Without a Secret, nothing reaches the keyring.
 up1x() {
 	(cd "$home/shop" && env -i HOME="$home" USER="$(id -un)" LOGNAME="$(id -un)" PATH="$PATH" SHELL=/bin/sh TMPDIR="$home" \
-		XDG_CONFIG_HOME="$home/config" XDG_STATE_HOME="$home/state" XDG_CACHE_HOME="$home/cache" XDG_RUNTIME_DIR="$home" \
+		UP1X_HOME="$home/up1x" XDG_RUNTIME_DIR="$home" \
 		"$first/up1x/up1x" "$@")
 }
 mkdir "$home/shop"

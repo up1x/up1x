@@ -36,7 +36,7 @@ func (m memory) Delete(service, account string) error {
 // config writes the configuration of the user of w.
 func (w *ws) config(content string) {
 	w.t.Helper()
-	dir := filepath.Join(w.home(), "cfg", "up1x")
+	dir := filepath.Join(w.home(), ".up1x")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		w.t.Fatal(err)
 	}

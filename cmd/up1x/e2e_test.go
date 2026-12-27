@@ -156,12 +156,10 @@ func newWorldOf(t *testing.T, example string) *world {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(run) })
-	cfgHome := filepath.Join(home, "cfg")
-	w.cfg = filepath.Join(cfgHome, "up1x", "config.yaml")
+	w.cfg = filepath.Join(home, ".up1x", "config.yaml")
 	w.env = []string{
-		"HOME=" + home, "USER=" + os.Getenv("USER"), "LOGNAME=" + os.Getenv("USER"),
+		"HOME=" + home, "UP1X_HOME=", "USER=" + os.Getenv("USER"), "LOGNAME=" + os.Getenv("USER"),
 		"PATH=" + os.Getenv("PATH"), "SHELL=/bin/sh", "LANG=C",
-		"XDG_CONFIG_HOME=" + cfgHome, "XDG_STATE_HOME=" + filepath.Join(home, "state"),
 		"XDG_RUNTIME_DIR=" + run, "TMPDIR=" + os.TempDir(),
 	}
 	w.config("dev: { officialSources: [" + w.repo + "] }\n")

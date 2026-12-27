@@ -54,7 +54,7 @@ func (s *session) applyFiles(ctx context.Context, f *flags) (any, error) {
 		return nil, err
 	}
 	var res apply.WorkspaceResult
-	if err := s.call(ctx, api.MethodApplyWorkspace, p, &res); err != nil {
+	if err := s.applyTrusted(ctx, f, p, &res); err != nil {
 		return nil, err
 	}
 	var warned []string
@@ -156,22 +156,14 @@ func printWarnings(s *session, warnings []string) {
 }
 
 func cmdTrust(ctx context.Context, s *session, f *flags) error {
-	var res apply.TrustResult
-	if err := s.call(ctx, api.MethodTrust, api.TrustParams{Entry: s.entry.Name, Offline: f.offline, Agents: f.agents}, &res); err != nil {
+	res, err := s.trust(ctx, f, "")
+	if err != nil {
 		return err
 	}
 	if f.output != "" {
 		return s.print(res, f.output)
 	}
-	printWarnings(s, res.Warnings)
-	if res.Table != nil {
-		printTable(s, res.Table)
-	}
-	where := s.entry.Dir
-	if s.remote != nil {
-		where = "of the server " + s.remote.Name
-	}
-	say(s.env.Stdout, "%s\n", msg(msgTrusted, where))
+	s.tellTrust(res)
 	trusted, err := s.agentsTrusted()
 	switch {
 	case err != nil:
@@ -183,6 +175,78 @@ func cmdTrust(ctx context.Context, s *session, f *flags) error {
 	}
 	s.hint("up1x apply")
 	return nil
+}
+
+// applyTrusted makes the first call of the apply p. At a terminal it first asks whether
+// the user trusts a workspace that they do not trust as it is, again for one that changed
+// while the question waited. A trust writes up1x.lock, so an apply with --locked, or a
+// dry run, asks nothing.
+func (s *session) applyTrusted(ctx context.Context, f *flags, p api.ApplyWorkspaceParams, res *apply.WorkspaceResult) error {
+	err := s.call(ctx, api.MethodApplyWorkspace, p, res)
+	for d, ok := notTrusted(err); ok && s.interactive() && !f.dryRun && !f.locked; d, ok = notTrusted(err) {
+		say(s.env.Stdout, "%s\n", s.whyTrust(d))
+		if !s.ask(msg(msgTrustQuestion)) {
+			return &exitError{code: ExitFailed}
+		}
+		var t apply.TrustResult
+		if t, err = s.trust(ctx, f, d.Digest); err == nil {
+			s.tellTrust(t)
+			err = s.call(ctx, api.MethodApplyWorkspace, p, res)
+		}
+	}
+	return err
+}
+
+// trust trusts the workspace as it is now, unless expect, when it is not empty, is no
+// longer the digest of what the user was asked about.
+func (s *session) trust(ctx context.Context, f *flags, expect string) (res apply.TrustResult, err error) {
+	err = s.call(ctx, api.MethodTrust, api.TrustParams{Entry: s.entry.Name, Offline: f.offline, Agents: f.agents, Expect: expect}, &res)
+	return res, err
+}
+
+// tellTrust shows what the user trusts from now on, as res says.
+func (s *session) tellTrust(res apply.TrustResult) {
+	printWarnings(s, res.Warnings)
+	if res.Table != nil {
+		printTable(s, res.Table)
+	}
+	where := s.entry.Dir
+	if s.remote != nil {
+		where = "of the server " + s.remote.Name
+	}
+	say(s.env.Stdout, "%s\n", msg(msgTrusted, where))
+}
+
+// notTrusted returns what err tells, when it is that of an apply of a workspace
+// that the user does not trust.
+func notTrusted(err error) (d apply.NotTrustedDetails, ok bool) {
+	je, ok := errors.AsType[*jsonrpc.Error](err)
+	if !ok || je.Reason() != apply.ReasonWorkspaceNotTrusted || je.Data.Details == nil {
+		return d, false
+	}
+	return d, convert(je.Data.Details, &d) == nil
+}
+
+// whyTrust says why the user is asked whether they trust the workspace of d, and
+// where its Packages come from.
+func (s *session) whyTrust(d apply.NotTrustedDetails) string {
+	id := msgNeverTrusted
+	if d.LockChanged {
+		id = msgLockChanged
+	}
+	where := "this machine"
+	if s.remote != nil {
+		where = "the server " + s.remote.Name
+	}
+	text := msg(id, sudoers.Printable(d.Workspace), where)
+	if len(d.Packages) == 0 {
+		return text
+	}
+	text += "\n" + msg(msgTrustPackages, where)
+	for _, p := range d.Packages {
+		text += "\n  " + sudoers.Printable(p)
+	}
+	return text
 }
 
 // agentsTrusted returns the line that tells that an agent at the command line counts as

@@ -9,7 +9,7 @@ import (
 var configSchema []byte
 
 // ConfigSchema returns the JSON Schema of config.yaml, the configuration
-// that a user writes in their configuration folder.
+// that a user writes in their up1x folder.
 func ConfigSchema() []byte {
 	return bytes.Clone(configSchema)
 }

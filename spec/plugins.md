@@ -138,7 +138,7 @@ the instance that keeps root does not start when the store of the kernel
 lies in a folder of another user, such as the home of the user that ran
 `sudo -E`, or `sudo` on macOS that keeps `HOME`. The message says to run
 the kernel with the `HOME` of root (`sudo -H`), without the
-`XDG_STATE_HOME` of a user and with no `.up1x/store-path` into a folder
+`UP1X_HOME` of a user and with no `.up1x/store-path` into a folder
 of a user ([`kernel.md`](kernel.md#root)).
 The other variables that `env.allow` names reach it as they reach any
 plugin.

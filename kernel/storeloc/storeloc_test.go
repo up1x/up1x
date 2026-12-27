@@ -12,8 +12,8 @@ import (
 	"github.com/up1x/up1x/kernel/storeloc"
 )
 
-// setup returns a new workspace folder and points XDG_STATE_HOME at a new
-// state folder.
+// setup returns a new workspace folder and points UP1X_HOME at a new
+// up1x folder.
 func setup(t *testing.T) (ws, state string) {
 	t.Helper()
 	base, err := filepath.EvalSymlinks(t.TempDir())
@@ -25,7 +25,7 @@ func setup(t *testing.T) (ws, state string) {
 		t.Fatal(err)
 	}
 	state = filepath.Join(base, "state")
-	t.Setenv("XDG_STATE_HOME", state)
+	t.Setenv("UP1X_HOME", state)
 	return ws, state
 }
 
@@ -61,7 +61,7 @@ func mode(t *testing.T, p string) os.FileMode {
 func TestFindCreatesPrivatePointers(t *testing.T) {
 	ws, state := setup(t)
 	l := find(t, ws)
-	if want := filepath.Join(state, "up1x", "stores", l.ID); l.Dir != want {
+	if want := filepath.Join(state, "stores", l.ID); l.Dir != want {
 		t.Errorf("Dir = %s, want %s", l.Dir, want)
 	}
 	meta := filepath.Join(ws, ".up1x")
@@ -97,9 +97,9 @@ func TestFindCreatesPrivatePointers(t *testing.T) {
 func TestFindKeepsStoreWhenStateHomeChanges(t *testing.T) {
 	ws, _ := setup(t)
 	first := find(t, ws)
-	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("UP1X_HOME", t.TempDir())
 	if again := find(t, ws); *again != *first {
-		t.Errorf("Find after XDG_STATE_HOME changed = %+v, want %+v", again, first)
+		t.Errorf("Find after UP1X_HOME changed = %+v, want %+v", again, first)
 	}
 }
 
@@ -288,7 +288,7 @@ func TestTheFirstCommandsOfAWorkspaceThatRunAtOnceShareOneStore(t *testing.T) {
 			t.Errorf("one command found %+v, another %+v", found[i], found[0])
 		}
 	}
-	stores, err := os.ReadDir(filepath.Join(state, "up1x", "stores"))
+	stores, err := os.ReadDir(filepath.Join(state, "stores"))
 	if err != nil || len(stores) != 1 {
 		t.Errorf("the state folder holds the stores %v, %v; want one", stores, err)
 	}

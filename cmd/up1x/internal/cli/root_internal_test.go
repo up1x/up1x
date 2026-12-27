@@ -37,7 +37,7 @@ func nowhere(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
 	t.Setenv("HOME", dir)
-	for _, name := range []string{"XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR", "UP1X_FILE", "UP1X_CONTEXT"} {
+	for _, name := range []string{"UP1X_HOME", "XDG_RUNTIME_DIR", "UP1X_FILE", "UP1X_CONTEXT"} {
 		t.Setenv(name, "")
 	}
 	t.Chdir(dir)

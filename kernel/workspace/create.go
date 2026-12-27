@@ -12,10 +12,13 @@ import (
 // up1x.yaml, and nothing else, and returns the path of the file. It never changes an
 // entry file that is there, under either of its names. outer is the entry file of the
 // workspace that dir was in until then, or empty, which the commands run in dir no
-// longer find.
+// longer find. The home folder is never a workspace.
 func Create(dir string, content []byte) (file, outer string, err error) {
 	if dir, err = filepath.Abs(dir); err != nil {
 		return "", "", fmt.Errorf("make the workspace: %w", err)
+	}
+	if isHome(dir) {
+		return "", "", homeError(dir)
 	}
 	for _, name := range entryNames {
 		p := filepath.Join(dir, name)

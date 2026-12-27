@@ -48,7 +48,7 @@ what a command or a field does.
 | [`examples/`](examples/) | Valid manifests of the kernel kinds |
 | [`workspace.md`](workspace.md) | How a command finds the entry file of a workspace, the folder `.up1x`, and the store folder |
 | [`lock.md`](lock.md) | `up1x.lock`, described by [`lock.schema.json`](lock.schema.json) |
-| [`trust.md`](trust.md) | The configuration folder of a user: `config.yaml`, described by [`config.schema.json`](config.schema.json), the record of trusted workspaces, and the install table in [`install.schema.json`](install.schema.json) |
+| [`trust.md`](trust.md) | The up1x folder of a user, `~/.up1x`: `config.yaml`, described by [`config.schema.json`](config.schema.json), the record of trusted workspaces, and the install table in [`install.schema.json`](install.schema.json) |
 
 ## The official Packages
 

@@ -4,14 +4,17 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"os"
 	"slices"
 	"strings"
 
 	"github.com/up1x/up1x/kernel/api"
+	"github.com/up1x/up1x/kernel/apply"
 	"github.com/up1x/up1x/kernel/jsonrpc"
 	"github.com/up1x/up1x/kernel/kinds"
 	"github.com/up1x/up1x/kernel/object"
 	"github.com/up1x/up1x/kernel/render"
+	"github.com/up1x/up1x/kernel/workspace"
 )
 
 // cmdStatus writes how the workspace is: the objects of the kinds from Packages,
@@ -99,7 +102,7 @@ func (s *session) printNotLoaded(notLoaded error) error {
 		}
 		if _, trusted, err := folder.Lookup(s.entry.Dir); err != nil {
 			return err
-		} else if !trusted {
+		} else if !trusted && !s.ruleTrusts() {
 			say(s.env.Stdout, "%s\n", msg(msgNotTrusted, s.entry.Dir))
 			return nil
 		}
@@ -107,6 +110,24 @@ func (s *session) printNotLoaded(notLoaded error) error {
 	je, _ := errors.AsType[*jsonrpc.Error](notLoaded)
 	say(s.env.Stdout, "%s\n", printableLines(je.Message))
 	return nil
+}
+
+// ruleTrusts reports whether a rule of the user trusts the workspace as its files are.
+func (s *session) ruleTrusts() bool {
+	if len(s.cfg.Trust) == 0 {
+		return false
+	}
+	root, err := os.OpenRoot(s.entry.Dir)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = root.Close() }()
+	files, err := workspace.Load(root, s.entry.Name)
+	if err != nil {
+		return false
+	}
+	rule, err := apply.TrustedBy(s.cfg, s.entry.Dir, files)
+	return err == nil && rule != ""
 }
 
 // objectsOfPackages returns the objects of those of all that come from Packages.

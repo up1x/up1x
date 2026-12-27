@@ -59,8 +59,8 @@ func TestTheFirstCommandsThatRunAtOnceUseOneStore(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	stores, err := os.ReadDir(filepath.Join(w.envValue("XDG_STATE_HOME"), "up1x", "stores"))
+	stores, err := os.ReadDir(filepath.Join(w.envValue("HOME"), ".up1x", "stores"))
 	if err != nil || len(stores) != 1 {
-		t.Errorf("the state folder holds the stores %v, %v; want one", stores, err)
+		t.Errorf("the up1x folder holds the stores %v, %v; want one", stores, err)
 	}
 }

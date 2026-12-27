@@ -100,7 +100,7 @@ type person struct {
 func newPerson(t *testing.T, config, token string) *person {
 	t.Helper()
 	home := t.TempDir()
-	cfg := filepath.Join(home, "cfg", "up1x")
+	cfg := filepath.Join(home, ".up1x")
 	if err := os.MkdirAll(cfg, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -108,8 +108,7 @@ func newPerson(t *testing.T, config, token string) *person {
 		t.Fatal(err)
 	}
 	return &person{t: t, dir: home, env: []string{
-		"HOME=" + home, "PATH=" + os.Getenv("PATH"), "XDG_CONFIG_HOME=" + filepath.Dir(cfg), "XDG_STATE_HOME=" + filepath.Join(home, "state"),
-		"TMPDIR=" + os.TempDir(), "UP1X_CONTEXT=team", "UP1X_TOKEN=" + token,
+		"HOME=" + home, "UP1X_HOME=", "PATH=" + os.Getenv("PATH"), "TMPDIR=" + os.TempDir(), "UP1X_CONTEXT=team", "UP1X_TOKEN=" + token,
 	}}
 }
 

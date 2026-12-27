@@ -140,13 +140,11 @@ stopped once it has fetched more than 1 GiB; either is an error. What else the
 repository holds, such as its other folders and its history, counts only for the
 latter, and a version is fetched without its history.
 
-The files are kept in the cache folder of the user, `$XDG_CACHE_HOME/up1x`,
-or `~/.cache/up1x` when `XDG_CACHE_HOME` is not set or is not an absolute
-path, on macOS too. For root it is `/var/cache/up1x` in place of
-`~/.cache/up1x`, as the home of root is closed to the user `runAs` that a
-kernel running as root runs plugins as ([`kernel.md`](kernel.md#root)).
-`XDG_CACHE_HOME` counts for root too, and must then be a folder that `runAs`
-can pass through, with every folder above it.
+The files are kept in the folder `cache` in the up1x folder of the user
+([`trust.md`](trust.md)), `~/.up1x/cache` unless `UP1X_HOME` says otherwise.
+For root they are in `/var/cache/up1x`, whatever `UP1X_HOME` says, as the up1x
+folder is closed to the user `runAs` that a kernel running as root runs plugins
+as ([`kernel.md`](kernel.md#root)).
 
     packages/<source>/<commit>/files/
     packages/<source>/<commit>/entry.json

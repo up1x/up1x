@@ -45,7 +45,7 @@ func (w *world) allowRoot() { w.env = append(w.env, "UP1X_ALLOW_ROOT=1") }
 func (w *world) kernelRuns() bool {
 	w.t.Helper()
 	for _, kv := range w.env {
-		if k, v, _ := strings.Cut(kv, "="); strings.HasPrefix(k, "XDG_") || k == "HOME" {
+		if k, v, _ := strings.Cut(kv, "="); k == "XDG_RUNTIME_DIR" || k == "HOME" || k == "UP1X_HOME" {
 			w.t.Setenv(k, v)
 		}
 	}

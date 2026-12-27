@@ -71,6 +71,10 @@ const (
 	msgSpecCut          = "SpecCut"
 	msgInputsCut        = "InputsCut"
 	msgInitInside       = "InitInsideWorkspace"
+	msgNeverTrusted     = "NeverTrusted"
+	msgLockChanged      = "LockChanged"
+	msgTrustPackages    = "TrustPackages"
+	msgTrustQuestion    = "TrustQuestion"
 
 	msgDeleteNeedsConfirm = "DeleteNeedsConfirmation"
 	msgDeleteQuestion     = "DeleteQuestion"
@@ -119,7 +123,7 @@ var messages = map[string]string{ //nolint:gosec // texts of messages, not crede
 	msgAwaitingUnknown:  "%s was cut off, so its outcome is not known (%s); run in a terminal to say what became of it: up1x approve %s",
 	msgInputsCut:        "part of them is left out here",
 	msgSpecCut:          "part of it is left out here; up1x get %s --rendered shows all of it",
-	msgInitWritten:      "wrote %s; in its folder, run next:\n  up1x trust\n  up1x apply\n  up1x run hello",
+	msgInitWritten:      "wrote %s; %s, run next:\n  %[3]s apply\n  %[3]s run hello",
 	msgInitInside:       "this folder was in the workspace of %s, which the commands run here no longer use",
 	msgUnknownReject:    "the outcome of %s is not known, which is not a question to reject; end the Run with up1x cancel %s, or answer with up1x approve",
 	msgAwaitingInput:    "%s awaits an answer; run in a terminal: up1x approve %s",
@@ -161,8 +165,12 @@ var messages = map[string]string{ //nolint:gosec // texts of messages, not crede
 	msgAwaiting:           "%d awaiting an answer",
 	msgRunCancelled:       "%s cancelled",
 	msgCancelRequested:    "cancel of %s requested",
-	msgNeedsConfirm:       "the workspace installs Packages that need a confirmation; run up1x apply in a terminal, or up1x trust",
+	msgNeedsConfirm:       "the workspace installs Packages that need a confirmation; run up1x apply in a terminal, or up1x trust, or let a rule under trust in config.yaml of your up1x folder allow it",
 	msgAgentNoConfirm:     "an agent cannot confirm Packages; ask the owner to run up1x trust in their own terminal",
+	msgNeverTrusted:       "you have not trusted the workspace %s on %s yet",
+	msgLockChanged:        "the up1x.lock of the workspace %s on %s changed outside up1x since you trusted it",
+	msgTrustPackages:      "its files install Packages, whose programs run on %s:",
+	msgTrustQuestion:      "Trust it as it is now? [y/N] ",
 	msgConfirmQuestion:    "Install these Packages? [y/N] ",
 	msgNeedsConfirmLock:   "the new versions need a confirmation; run up1x lock update in a terminal",
 	msgConfirmUpdate:      "Update up1x.lock and install this? [y/N] ",
@@ -173,7 +181,7 @@ var messages = map[string]string{ //nolint:gosec // texts of messages, not crede
 	msgPackageNoRelease:   "it has no plugin, so the tag of its version is all a release needs",
 	msgPackageWritten:     "wrote %s",
 	msgTrusted:            "the workspace %s is trusted",
-	msgNotTrusted:         "the workspace %s is not trusted on this machine; review it and run up1x trust",
+	msgNotTrusted:         "the workspace %s is not trusted on this machine yet; review it and run up1x apply, which asks at a terminal whether you trust it, or up1x trust",
 	msgNotLoaded:          "what is shown was stored before and may be old: %s",
 	msgAgentsTrusted:      "an agent at the command line counts as you in this workspace; up1x trust --agents=false stops that",
 	msgAgentsNotTrusted:   "an agent at the command line no longer counts as you in this workspace",

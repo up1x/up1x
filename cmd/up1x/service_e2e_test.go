@@ -125,13 +125,30 @@ func TestAProcessEndsWithTheKernelAndIsConvergedAgainWhenItStarts(t *testing.T) 
 // of its world.
 var userHome, userRuntimeDir = os.Getenv("HOME"), os.Getenv("XDG_RUNTIME_DIR")
 
+// useHomeOf gives the commands of w the home folder that backend looks for units
+// in: systemd reads that of the user who runs the tests, whatever HOME says. The up1x
+// folder stays that of w, so nothing reaches the one of that user.
+func (w *world) useHomeOf(backend string) {
+	if backend != "systemd" {
+		return
+	}
+	for i, kv := range w.env {
+		switch name, _, _ := strings.Cut(kv, "="); name {
+		case "HOME":
+			w.env[i] = "HOME=" + userHome
+		case "UP1X_HOME":
+			w.env[i] = "UP1X_HOME=" + filepath.Dir(w.cfg)
+		}
+	}
+}
+
 // idleKernel stops the kernel and runs another, which no client calls,
 // until it stops by itself as idle.
 func (w *world) idleKernel() {
 	w.t.Helper()
 	w.stopKernel()
 	for _, kv := range w.env {
-		if k, v, _ := strings.Cut(kv, "="); strings.HasPrefix(k, "XDG_") || k == "HOME" {
+		if k, v, _ := strings.Cut(kv, "="); k == "XDG_RUNTIME_DIR" || k == "HOME" || k == "UP1X_HOME" {
 			w.t.Setenv(k, v)
 		}
 	}
@@ -191,9 +208,7 @@ func TestAServiceOfTheUserOutlivesTheKernelAndIsRestartedWithoutIt(t *testing.T)
 	name := fmt.Sprintf("e2e-%d", time.Now().UnixNano()%1_000_000_000)
 	fields := "    backend: " + backend + "\n    restart: always\n"
 	w, declare := serviceWorld(t, name, fields)
-	if backend == "systemd" {
-		w.env[0] = "HOME=" + userHome
-	}
+	w.useHomeOf(backend)
 	t.Cleanup(func() { removeUnits(t, name, w.envValue("HOME")) })
 	w.must("trust")
 	w.must("apply")
@@ -255,9 +270,7 @@ func TestAServiceOfTheUserThatEndedWhileNoKernelRanIsNotReadyInTheFirstStatus(t 
 	backend := userManager(t)
 	name := fmt.Sprintf("e2e-%d", time.Now().UnixNano()%1_000_000_000)
 	w, _ := serviceWorld(t, name, "    backend: "+backend+"\n    restart: never\n")
-	if backend == "systemd" {
-		w.env[0] = "HOME=" + userHome
-	}
+	w.useHomeOf(backend)
 	t.Cleanup(func() { removeUnits(t, name, w.envValue("HOME")) })
 	w.must("trust")
 	w.must("apply")
@@ -283,9 +296,7 @@ func TestAServiceOfTheUserThatIsSuspendedStaysOffUntilItGoesOn(t *testing.T) {
 	name := fmt.Sprintf("e2e-%d", time.Now().UnixNano()%1_000_000_000)
 	fields := "    backend: " + backend + "\n    restart: always\n"
 	w, declare := serviceWorld(t, name, fields)
-	if backend == "systemd" {
-		w.env[0] = "HOME=" + userHome
-	}
+	w.useHomeOf(backend)
 	t.Cleanup(func() { removeUnits(t, name, w.envValue("HOME")) })
 	w.must("trust")
 	w.must("apply")

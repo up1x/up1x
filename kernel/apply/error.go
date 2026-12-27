@@ -73,6 +73,7 @@ const (
 
 // Error is an apply that is refused, with a code of the protocol, a reason
 // and, for some reasons, details: ConflictDetails for FieldConflict,
+// NotTrustedDetails for WorkspaceNotTrusted,
 // DeletionDetails for DeletionInProgress, ProblemDetails for InvalidSpec
 // from the root files and Packages, InvalidDetails for InvalidSpec from
 // stored objects that do not fit what an apply installs, LockDetails for LockOutdated,
@@ -100,6 +101,20 @@ func (e *Error) Error() string {
 func (e *Error) Is(target error) bool {
 	t, ok := target.(*Error)
 	return ok && t.Code == e.Code && (t.Reason == "" || t.Reason == e.Reason)
+}
+
+// NotTrustedDetails are the details of a WorkspaceNotTrusted, for the question
+// whether to trust it.
+type NotTrustedDetails struct {
+	Workspace string `json:"workspace"`
+	// LockChanged reports that the user trusted the workspace, with another
+	// up1x.lock than it has now.
+	LockChanged bool `json:"lockChanged"`
+	// Packages are the items under packages in its files.
+	Packages []string `json:"packages"`
+	// Digest is that of these Packages and of up1x.lock, for the Expect of a
+	// TrustRequest.
+	Digest string `json:"digest"`
 }
 
 // Conflict is a part of an object that another field manager owns.

@@ -289,7 +289,7 @@ func (w *world) wantNotKept(forms ...string) {
 	w.t.Helper()
 	t := w.t
 	w.stopKernel()
-	state := w.envValue("XDG_STATE_HOME")
+	state := filepath.Join(w.envValue("HOME"), ".up1x")
 	waitForStoreClosed(t, state)
 	err := filepath.WalkDir(state, func(p string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
@@ -318,7 +318,7 @@ func (w *world) wantNotKept(forms ...string) {
 func waitForStoreClosed(t *testing.T, state string) {
 	t.Helper()
 	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
-		open, _ := filepath.Glob(filepath.Join(state, "up1x", "stores", "*", "store.db-*"))
+		open, _ := filepath.Glob(filepath.Join(state, "stores", "*", "store.db-*"))
 		if len(open) == 0 {
 			return
 		}

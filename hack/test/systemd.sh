@@ -35,3 +35,8 @@ run() {
 }
 (cd plugins/runtime && run go test -count=1 .)
 run go test -count=1 -v -run 'AServiceOfThe|AProcessEnds' ./cmd/up1x
+# The tests have an up1x folder of their own.
+[ ! -e "$HOME/.up1x" ] || {
+	echo "the tests wrote to $HOME/.up1x" >&2
+	exit 1
+}

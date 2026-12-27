@@ -38,7 +38,6 @@ func TestARunEndsWithTheVersionItStartedWithAfterALockUpdate(t *testing.T) {
 		return "---\napiVersion: dev.example.com/v1\nkind: Host\nmetadata: { name: " + name + " }\nspec: { test: " + test + " }\n"
 	}
 	w.write("up1x.yaml", strings.Replace(entry, "./pkgs/dev", "github.com/acme/dev@^1", 1)+host("slow", "{ do: wait, file: "+resume+" }")+host("quick", "{ do: env }"))
-	t.Setenv("XDG_CACHE_HOME", filepath.Join(t.TempDir(), "cache"))
 	w.start(daemon.Options{Releases: releases})
 	c, err := w.connect("1.0.0")
 	if err != nil {

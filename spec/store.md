@@ -145,7 +145,9 @@ principal does not have it, with the applied object in `target`; such an entry
 names no Run and is never privileged. Nor does one of a token that was made or
 revoked, in `token`: its `id`, its `principal`, `expires`, and `revoked`
 ([`server.md`](server.md#tokens)), and one of a change of whether the user trusts agents,
-in `trust.agents` ([`trust.md`](trust.md#trusting-agents)). Traits are recorded complete: a trait the
+in `trust.agents` ([`trust.md`](trust.md#trusting-agents)), and one of an apply that a rule
+let install what the user was not asked about, whose name is in `trust.rule`
+([`trust.md`](trust.md#trusting-by-a-rule)). Traits are recorded complete: a trait the
 Action leaves out is recorded as its most dangerous value. What an entry
 holds that a plugin wrote, such as the message of an error, is masked
 first.

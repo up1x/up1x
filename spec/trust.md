@@ -1,10 +1,11 @@
 # User configuration and trust
 
-up1x keeps what belongs to a user, not to a workspace, in the
-configuration folder of that user: `$XDG_CONFIG_HOME/up1x`, or
-`~/.config/up1x` when `XDG_CONFIG_HOME` is not set or is not an absolute
-path, on macOS too. Nothing in a workspace can write to this folder or
-point at it.
+up1x keeps all that belongs to a user, not to a workspace, in one folder,
+the up1x folder of that user: `~/.up1x`, or the one that `UP1X_HOME` names,
+on macOS too. An `UP1X_HOME` that is not an absolute path is an error, and
+`XDG_CONFIG_HOME`, `XDG_STATE_HOME` and `XDG_CACHE_HOME` are not read. Only
+the sockets of the kernels are elsewhere ([`kernel.md`](kernel.md#the-socket)).
+Nothing in a workspace can write to this folder or point at it.
 
 The folder is created with mode `0700`. Before any file in it is read,
 the folder must belong to the user who runs up1x and must not be open to
@@ -15,7 +16,11 @@ Otherwise up1x stops with an error that names the path.
 | --- | --- | --- |
 | `config.yaml` | the user | Settings, described by [`config.schema.json`](config.schema.json). A missing file is an empty configuration. |
 | `trust.yaml` | up1x only | The workspaces the user trusts on this machine. |
-| `workspace/` | the user | The user workspace, a workspace like any other. |
+| `global/` | the user | The user workspace, a workspace like any other ([`workspace.md`](workspace.md)). |
+| `projects/` | the user | The workspaces of Projects without a folder of their own, by name ([`workspace.md`](workspace.md#choosing-a-project-by-its-name)). |
+| `stores/` | up1x only | The store of each workspace ([`workspace.md`](workspace.md#the-store-folder)). |
+| `cache/` | up1x only | The Packages that were fetched ([`package.md`](package.md)), which may be removed at any time. |
+| `.gitignore` | up1x | Leaves out `stores/`, `cache/` and `trust.yaml`, so that the rest can go into a repository of dotfiles. up1x writes it whenever it is missing, and never changes it. |
 
 ## `config.yaml`
 
@@ -31,6 +36,9 @@ with its `url` and, for a certificate that the system does not know, `caFile`.
 `http://` is for a loopback address only. `workspaces` gives the context of a
 workspace on this machine by the absolute path of its folder. A token is never
 here ([`cli.md`](cli.md#choosing-a-server)).
+
+`trust` lists the workspaces that the user trusts without being asked
+([below](#trusting-by-a-rule)). Its names are DNS-1123 labels, each used once.
 
 ## `trust.yaml`
 
@@ -63,10 +71,29 @@ reader never sees a partial file.
 ## Trusting a workspace
 
 A workspace is trusted when `trust.yaml` has an entry for its path whose
-`lock` is the digest of `up1x.lock` as it is now. Before that, an apply
-of the workspace is refused, before any Package is fetched or any plugin
-runs, with a message that asks for `up1x trust`. A `up1x.lock` changed
-outside up1x, such as by `git pull`, needs `up1x trust` again.
+`lock` is the digest of `up1x.lock` as it is now, or when a rule covers it
+([below](#trusting-by-a-rule)). Before that, an apply of the workspace is
+refused with `WorkspaceNotTrusted`, before any Package is fetched or any
+plugin runs. A `up1x.lock` changed outside up1x, such as by `git pull`, needs
+the trust again. The details of the error say what to ask the user about:
+
+| Field | Value |
+| --- | --- |
+| `workspace` | The folder of the workspace. |
+| `lockChanged` | `true` when the user trusted the workspace with another `up1x.lock` than it has now, `false` when `trust.yaml` has no entry for it. |
+| `packages` | The items of `packages` in its files, in their order. |
+| `digest` | A digest of these items and of `up1x.lock`, for `expect` of `api/trust`. |
+
+A workspace with an item in `packages` that is no source, such as a URL with a
+password, is refused with `InvalidSpec` instead, which does not repeat the item.
+
+At a terminal, `up1x apply` shows these and asks once. A yes is the same as
+`up1x trust`, after which the apply goes on; after a no nothing is fetched or
+written. The yes is only for what was shown: with the `digest` as `expect`,
+`api/trust` refuses a workspace that changed since, before it fetches or records
+anything, with the details of now, and `up1x apply` asks again. Without a
+terminal, for an agent, with `--dry-run`, and with `--locked`, as a trust writes
+`up1x.lock`, it asks nothing and is refused. No flag gives the trust.
 
 The built-in objects of a Package may depend on the security profile, and only
 those of the profile of the entry were shown. When the workspace has another one
@@ -91,6 +118,42 @@ is what is installed.
 
 An agent never trusts a workspace nor confirms its Packages, through any
 surface: both are refused with `AgentCannotTrust`.
+
+## Trusting by a rule
+
+On a server, a CI runner or an image that is set up through files, a rule in
+`config.yaml` answers the question before it is asked:
+
+```yaml
+trust:
+  - { name: shop, path: /srv/shop, allow: true }
+  - { name: work, path: ~/work/**, packages: ["github.com/up1x/up1x//**"], allow: true }
+```
+
+| Field | Value |
+| --- | --- |
+| `name` | The name that the audit log records. |
+| `path` | A pattern of the folders of the workspaces, absolute or starting with `~/`; another one is an error at its line. `*` stands for one name and `**` for any number of folders, none included. Symbolic links before the first wildcard are resolved, as those of the path of the workspace are. |
+| `packages` | Patterns of the addresses of Packages. Without it, any Package will do. |
+| `allow` | Always `true`. |
+
+With `packages`, a rule holds only while each Package of the workspace has an
+address that one of the patterns matches. The address of a Package is its item in
+`packages` without the `@` and what follows: `github.com/budi/webapp`,
+`github.com/up1x/up1x//plugins/exec` or `git+https://example.com/tools`. That of
+an official Package, such as `exec@^0.1`, is the one it is short for,
+`github.com/up1x/up1x//plugins/exec`. A local Package is part of the workspace
+and counts for nothing here.
+
+What a rule trusts is applied without a question, new Packages included, and
+whatever `up1x.lock` says; also for an agent. No entry is written to
+`trust.yaml` for it, so the trust ends with the rule, or once a Package comes from
+elsewhere. An apply that installs something by it records its name in the audit
+log, in `trust.rule` ([`store.md`](store.md#audit-log)).
+
+Rules are read from `config.yaml` alone. A workspace that could trust itself, or
+an environment that could, would make the trust mean nothing: `trust` in a file
+of the workspace is an error.
 
 ## Trusting agents
 

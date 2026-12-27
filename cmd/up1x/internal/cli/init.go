@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	_ "embed"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/up1x/up1x/kernel/principal"
+	"github.com/up1x/up1x/kernel/userconfig"
 	"github.com/up1x/up1x/kernel/workspace"
 )
 
@@ -28,8 +30,8 @@ var initFile string
 // cmdInit writes the entry file of a new workspace, and nothing else: it starts no
 // kernel, fetches nothing and trusts nothing, so an agent may use it.
 func cmdInit(_ context.Context, env *Env, f *flags) error {
-	if f.file != "" || f.global || f.context != "" {
-		return usage("up1x init makes a workspace of this folder, or of that of -C, so -f, -g and --context cannot be given")
+	if f.file != "" || f.context != "" {
+		return usage("up1x init makes a workspace of this folder, of that of -C, or of one of its own with -g or -p, so -f and --context cannot be given")
 	}
 	cfg, err := readConfig()
 	if err != nil {
@@ -39,11 +41,28 @@ func cmdInit(_ context.Context, env *Env, f *flags) error {
 	if os.Getuid() == 0 && !cfg.AllowRoot && !principal.AllowRoot(env.getenv(principal.EnvAllowRoot)) {
 		return principal.ErrRoot
 	}
-	dir, err := filepath.Abs(f.dir)
-	if err != nil {
+	dir, where, call := f.dir, "in its folder", program
+	switch {
+	case f.global:
+		if dir, err = userconfig.GlobalDir(); err != nil {
+			return err
+		}
+		where, call = "in any folder", program+" -g"
+	case f.project != "":
+		if dir, err = workspace.NewProjectDir(f.project); err != nil {
+			return usage("%v", err)
+		}
+		where, call = "in any folder", program+" -p "+f.project
+	}
+	if where != "in its folder" {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return err
+		}
+	}
+	if dir, err = filepath.Abs(dir); err != nil {
 		return err
 	}
-	name := projectName(filepath.Base(dir))
+	name := cmp.Or(f.project, projectName(filepath.Base(dir)))
 	if parseLine("k: " + name)["k"] != any(name) {
 		name = strconv.Quote(name) // It would be read as a number, or as true.
 	}
@@ -55,7 +74,7 @@ func cmdInit(_ context.Context, env *Env, f *flags) error {
 	if outer != "" {
 		say(env.Stderr, "warning: %s\n", msg(msgInitInside, outer))
 	}
-	say(env.Stdout, "%s\n", msg(msgInitWritten, file))
+	say(env.Stdout, "%s\n", msg(msgInitWritten, file, where, call))
 	return nil
 }
 

@@ -69,6 +69,8 @@ type Config struct {
 	// of its folder.
 	Contexts   []Context
 	Workspaces map[string]string
+	// Trust are the workspaces that the user trusts without being asked.
+	Trust []TrustRule
 	// Serve are the settings of up1x serve.
 	Serve Serve
 	// Warnings are what the configuration holds that up1x accepts but
@@ -140,6 +142,7 @@ func parseConfig(name string, data []byte) (*Config, error) {
 		} `json:"contexts"`
 		Workspaces map[string]string `json:"workspaces"`
 		Serve      Serve             `json:"serve"`
+		Trust      []TrustRule       `json:"trust"`
 	}
 	if err := value.UnmarshalValue(m, &raw); err != nil {
 		return nil, fmt.Errorf("%s: %w", name, err)
@@ -150,6 +153,7 @@ func parseConfig(name string, data []byte) (*Config, error) {
 			errs.Add(d.Position(at), strings.TrimPrefix(at, "/")+": "+err.Error())
 		}
 	}
+	c.Trust = checkTrustRules(raw.Trust, add)
 	add("/serve/tlsCert", absolute(raw.Serve.TLSCert))
 	add("/serve/tlsKey", absolute(raw.Serve.TLSKey))
 	for _, name := range slices.Sorted(maps.Keys(raw.Contexts)) {

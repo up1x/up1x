@@ -3,11 +3,11 @@
 // A workspace keeps only pointers to its store, in the folder .up1x at its
 // root: workspace-id, the id of the workspace, and store-path, the absolute
 // path of the store folder. Beside them is at most a cache, the schema that
-// editors read. The store folder itself lives under the state
-// folder of the user, $XDG_STATE_HOME/up1x/stores/<id>, so cleaning or
-// syncing the workspace never touches it. store-path is written when the
-// store is created and always read first, so a command run from cron, an
-// IDE or a non-login shell, whose environment differs, finds the same store.
+// editors read. The store folder itself lives in the up1x folder of the
+// user, ~/.up1x/stores/<id>, so cleaning or syncing the workspace never
+// touches it. store-path is written when the store is created and always read
+// first, so a command run from cron, an IDE or a non-login shell, whose
+// environment differs, finds the same store.
 package storeloc
 
 import (
@@ -27,6 +27,7 @@ import (
 	"github.com/up1x/up1x/kernel/internal/fileowner"
 	"github.com/up1x/up1x/kernel/internal/rootfile"
 	"github.com/up1x/up1x/kernel/store"
+	"github.com/up1x/up1x/kernel/userconfig"
 )
 
 // Names in the workspace and in the store folder.
@@ -46,24 +47,6 @@ const (
 
 // ignoreAll is the .gitignore that keeps the meta folder out of git.
 const ignoreAll = "*\n"
-
-// StateDir returns the state folder of up1x: up1x under XDG_STATE_HOME, or
-// ~/.local/state/up1x when XDG_STATE_HOME is not set or is not an absolute
-// path, which the XDG Base Directory Specification says to ignore. macOS
-// uses the same folder.
-func StateDir() (string, error) {
-	if x := os.Getenv("XDG_STATE_HOME"); filepath.IsAbs(x) {
-		return filepath.Join(x, "up1x"), nil
-	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", fmt.Errorf("find the state folder: %w", err)
-	}
-	if !filepath.IsAbs(home) {
-		return "", fmt.Errorf("find the state folder: home folder %q is not an absolute path", home)
-	}
-	return filepath.Join(home, ".local", "state", "up1x"), nil
-}
 
 // Location is where the store of a workspace is.
 type Location struct {
@@ -144,7 +127,7 @@ func pointed(meta *os.Root, ws, id string) (*Location, bool, error) {
 	}
 	storeDir, written, err := readLine(meta, StorePathFile)
 	if err == nil && !written {
-		storeDir, err = defaultDir(id)
+		storeDir, err = DefaultDir(id)
 	}
 	if err != nil {
 		return nil, false, err
@@ -212,7 +195,7 @@ func createFirst(meta *os.Root, ws string) (*Location, error) {
 // create gives the workspace at ws a new id and a new store folder.
 func create(meta *os.Root, ws string) (*Location, error) {
 	id := ids.New()
-	storeDir, err := defaultDir(id)
+	storeDir, err := DefaultDir(id)
 	if err != nil {
 		return nil, err
 	}
@@ -230,28 +213,29 @@ func create(meta *os.Root, ws string) (*Location, error) {
 }
 
 // checkStorePath returns an error unless p is the absolute path of a store
-// folder for the id id: <state folder>/stores/<id>, where the state folder
-// is named up1x. The state folder may be another than the environment gives
-// now, but store-path can never point at a folder that is not a store
-// folder, or at the store of another workspace.
+// folder for the id id: stores/<id> in an up1x folder. That may be another
+// than the environment gives now, but store-path can never point at a folder
+// that is not a store folder, or at the store of another workspace.
 func checkStorePath(p, id string) error {
 	if !filepath.IsAbs(p) {
 		return fmt.Errorf("%q is not an absolute path", p)
 	}
 	p = filepath.Clean(p)
 	stores := filepath.Dir(p)
-	if filepath.Base(p) != id || filepath.Base(stores) != "stores" || filepath.Base(filepath.Dir(stores)) != "up1x" {
-		return fmt.Errorf("%q is not a store folder of this workspace, which ends in up1x/stores/%s", p, id)
+	if filepath.Base(p) != id || filepath.Base(stores) != "stores" {
+		return fmt.Errorf("%q is not a store folder of this workspace, which ends in stores/%s", p, id)
 	}
 	return nil
 }
 
-func defaultDir(id string) (string, error) {
-	state, err := StateDir()
+// DefaultDir returns the store folder for the id id in the up1x folder that
+// the environment gives now.
+func DefaultDir(id string) (string, error) {
+	dir, err := userconfig.Dir()
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(state, "stores", id), nil
+	return filepath.Join(dir, "stores", id), nil
 }
 
 // openMeta opens the meta folder of the workspace at ws, creating it when it

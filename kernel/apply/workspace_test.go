@@ -1301,3 +1301,26 @@ func TestNoProgramThatAPackageNamesRunsBeforeItsInstallIsConfirmed(t *testing.T)
 	// Its version, which does not match, does not stop the install.
 	e.apply(apply.WorkspaceRequest{Confirm: confirm})
 }
+
+func TestAPackageWithACompositionThatResolvesSecretsIsNotInstalled(t *testing.T) {
+	e := newWorkspace(t, map[string]string{
+		"up1x.yaml":                   "up1x: 1\nproject: { name: shop }\npackages: [./pkgs/safe]\n",
+		"pkgs/safe/up1x-package.yaml": "package: { name: safe, version: 1.0.0 }\ndefinitions: [\"defs/*.yaml\"]\n",
+		"pkgs/safe/defs/safe.yaml": "apiVersion: up1x.dev/v1alpha1\nkind: Definition\nmetadata: { name: safes.safe.example.com }\nspec:\n" +
+			"  group: safe.example.com\n  names: { kind: Safe, plural: safes, singular: safe }\n  owner: { compose: true }\n" +
+			"  versions: [{ name: v1, served: true, storage: true, schema: { spec: { type: object } } }]\n" +
+			"  implements: [{ interface: secretsource.up1x.dev/v1 }]\n  compose: []\n" +
+			"  actions: [{ name: resolve, calls: [] }]\n",
+	})
+	const want = "Safe is a Composition, which cannot implement secretsource.up1x.dev/v1 yet"
+	if res, err := e.ws.Trust(t.Context(), apply.TrustRequest{Principal: owner}); err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("Trust = %+v, %v; want %q", res, err, want)
+	}
+	e.rule("")
+	if res, err := e.try(apply.WorkspaceRequest{}); err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("Apply = %+v, %v; want %q", res, err, want)
+	}
+	if e.recorded() || len(e.keys()) > 0 {
+		t.Errorf("trust.yaml has an entry: %t, and the store %v; want nothing", e.recorded(), e.keys())
+	}
+}

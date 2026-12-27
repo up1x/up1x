@@ -62,10 +62,10 @@ cat LICENSE "$tmp/licenses" >"$dist/${COMPONENT}_${VERSION}_licenses.txt"
 go build -o "$tmp/up1x" ./cmd/up1x
 cp -R "$package" "$tmp/$COMPONENT"
 rm -rf "$tmp/$COMPONENT/bin"
-mkdir -p -m 700 "$tmp/config/up1x"
-echo "dev: { officialSources: [\"$tmp\"] }" >"$tmp/config/up1x/config.yaml"
+mkdir -p -m 700 "$tmp/home"
+echo "dev: { officialSources: [\"$tmp\"] }" >"$tmp/home/config.yaml"
 for system in $systems; do
 	os=${system%/*} arch=${system#*/}
 	(cd "$package" && GOOS=$os GOARCH=$arch go build -o "$tmp/$COMPONENT/bin/up1x-$COMPONENT" .)
-	XDG_CONFIG_HOME=$tmp/config "$tmp/up1x" package build -C "$tmp/$COMPONENT" --os "$os" --arch "$arch" -o "$dist"
+	UP1X_HOME=$tmp/home "$tmp/up1x" package build -C "$tmp/$COMPONENT" --os "$os" --arch "$arch" -o "$dist"
 done

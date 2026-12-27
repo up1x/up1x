@@ -2,8 +2,8 @@
 // files: the entry file and the files its include patterns match.
 //
 // Find picks the entry file from the command line, the environment, the
-// user workspace, or a search upward from the working folder that stops at
-// the home folder, the edge of the file system, and folders of other users.
+// user workspace, or a search upward from the working folder that stops
+// before the home folder, at the edge of the file system, and before folders of other users.
 //
 // The entry file holds the one Project of the workspace, either in the short
 // form, as its first document, or as a Project manifest, plus any other

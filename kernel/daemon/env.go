@@ -12,6 +12,7 @@ import (
 
 	"github.com/up1x/up1x/kernel/plugin"
 	"github.com/up1x/up1x/kernel/principal"
+	"github.com/up1x/up1x/kernel/userconfig"
 )
 
 // LoginShellTimeout bounds reading the PATH of the user's login shell.
@@ -20,9 +21,10 @@ const LoginShellTimeout = 5 * time.Second
 // baseEnv are the variables that a command passes on to the kernel it
 // starts, whatever env.allow says: those that locate the user and the
 // user's folders, PATH, which the kernel uses only when the login shell
-// cannot give one, and the leave to run as root.
+// cannot give one, and the leave to run as root. Of the folders of XDG, up1x
+// itself reads only the runtime one; the login shell and git read the others.
 var baseEnv = []string{
-	"HOME", "USER", "LOGNAME", "SHELL", "LANG", "PATH", "TMPDIR",
+	"HOME", "USER", "LOGNAME", "SHELL", "LANG", "PATH", "TMPDIR", userconfig.EnvHome,
 	"XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR",
 	principal.EnvAllowRoot,
 }

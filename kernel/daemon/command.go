@@ -171,7 +171,7 @@ func readConfig() (*userconfig.Config, error) {
 	return cfg, err
 }
 
-// openConfig returns the configuration folder of the user, with what is in it.
+// openConfig returns the up1x folder of the user, with what is in it.
 func openConfig() (*userconfig.Folder, *userconfig.Config, error) {
 	cfgDir, err := userconfig.Dir()
 	if err != nil {

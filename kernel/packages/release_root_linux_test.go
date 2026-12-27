@@ -3,6 +3,7 @@ package packages_test
 import (
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
@@ -15,7 +16,8 @@ func TestRootKeepsProgramsWhereTheRunAsUserReachesThem(t *testing.T) {
 		t.Skip("needs root; run make test-root")
 	}
 	g, h := newReleases(t)
-	t.Setenv("XDG_CACHE_HOME", "")
+	// Also when the user of root moves the up1x folder, which is closed to others.
+	t.Setenv("UP1X_HOME", filepath.Join(t.TempDir(), "up1x"))
 	g.opts.Cache = ""
 	defer syscall.Umask(syscall.Umask(0o077))
 	g.Commit("acme/tool", withPlugin("1.0.0"), "v1.0.0")

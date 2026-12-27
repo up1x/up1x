@@ -13,7 +13,7 @@ goes on all the same.
 ## Flags and help
 
 Flags may come after the name of the command, before its arguments or after them.
-Those that every command takes, `-C`, `-f`, `-g` and `--context`, may come before
+Those that every command takes, `-C`, `-f`, `-g`, `-p` and `--context`, may come before
 the name too. A flag of one letter has one dash, and every other two: `-o json`,
 `-ojson` and `--output json` are the same, and `-dry-run` is an error. `--` ends the
 flags, and only `up1x run` takes what follows. A flag that a command does not
@@ -29,9 +29,10 @@ only holds others, such as `up1x store`, is a usage error without one of them.
 
 ## Choosing the workspace
 
-`-C <dir>` (`--directory`), `-f <file>` (`--file`), `UP1X_FILE` and `-g`
-(`--global`) choose the entry file as
-[`workspace.md`](workspace.md) says. They are accepted by every command.
+`-C <dir>` (`--directory`), `-f <file>` (`--file`), `-g` (`--global`),
+`-p <name>` (`--project`) and `UP1X_FILE` choose the entry file as
+[`workspace.md`](workspace.md) says. They are accepted by every command, and
+giving more than one of `-f`, `-g` and `-p` is a usage error.
 `up1x package` uses no workspace: there `-f` names a Package file.
 
 ## Choosing a server
@@ -41,7 +42,7 @@ workspace on this machine when a context is named: with `--context <name>`, else
 with `UP1X_CONTEXT`, else in `workspaces` of the configuration of the user for the
 folder of the workspace. The contexts are in `contexts` there
 ([`trust.md`](trust.md)); nothing in a workspace names one. As the workspace is
-then that of the server, `-C`, `-f` and `-g` cannot be given with a context.
+then that of the server, `-C`, `-f`, `-g` and `-p` cannot be given with a context.
 
 The token for it is `UP1X_TOKEN`, or the one that `up1x login` keeps in the
 keyring as the service `up1x.dev/context/<name>` with the `url` as the account: a
@@ -83,6 +84,8 @@ Run first asks whether an answer of the caller would count (`api/answer` with
 `dryRun`), and asks nothing about an Input that is someone else's to answer.
 Otherwise:
 
+- `up1x apply` of a workspace that the user does not trust as it is now is refused with
+  `WorkspaceNotTrusted`, and exits with 3 ([`trust.md`](trust.md#trusting-a-workspace));
 - `up1x apply` of Packages that need confirming prints their table and
   exits with 2, as no Input or Run awaits the answer;
 - `up1x lock update` that needs confirming prints what it would change and
@@ -204,9 +207,9 @@ English text. While `dev.officialSources` is set, every command warns
 
 | Command | Does |
 | --- | --- |
-| `up1x init` | Writes the first `up1x.yaml` of a workspace, in the current folder or that of `-C`: the Project, named after the folder, the Package `exec` at the version of the latest release, a Command `hello`, and a Service of `runtime` as a comment. It writes nothing else, starts no kernel, fetches nothing and trusts nothing, and prints the three commands to run next. An agent may use it. A folder with an `up1x.yaml` or `up1x.yml` is a usage error, and the file stays as it is. In a folder within another workspace it warns that the commands there no longer use that one. The name is the letters from `a` to `z` and digits of that of the folder, in lowercase, with a dash for what is between them, or `workspace` when it has none. It takes no `-f`, `-g` and `--context`. |
+| `up1x init` | Writes the first `up1x.yaml` of a workspace, in the current folder, that of `-C`, or with `-g` or `-p <name>` the one that they choose, which it makes in the up1x folder of the user ([`workspace.md`](workspace.md#the-entry-file)): the Project, named after the folder, the Package `exec` at the version of the latest release, a Command `hello`, and a Service of `runtime` as a comment. It writes nothing else, starts no kernel, fetches nothing and trusts nothing, and prints the two commands to run next. An agent may use it. A folder with an `up1x.yaml` or `up1x.yml` is a usage error, and the file stays as it is. In a folder within another workspace it warns that the commands there no longer use that one. The name is the letters from `a` to `z` and digits of that of the folder, in lowercase, with a dash for what is between them, or `workspace` when it has none. It takes no `-f` and `--context`. |
 | `up1x trust [--offline] [--agents[=false]]` | Prints the install table, writes `up1x.lock`, and records the trust. With `--agents`, an agent at the command line counts as the user in the workspace from then on, and with `--agents=false` no longer ([`trust.md`](trust.md#trusting-agents)); without either that stays as it is. An agent cannot. |
-| `up1x apply [--dry-run] [--save-only] [--prune=false] [--retry-prune] [--layer <l> \| --no-layer] [--locked] [--offline] [--force]` | `api/applyWorkspace`. `--offline` fetches no Package ([`package.md`](package.md#fetching)). `UP1X_LAYER` stands for `--layer`; `--layer` is given at most once. It prints each object that changes, or that does not render and stays as it was, with how its spec changes and its warnings below it ([above](#output)). Then it warns of what will not go on by itself in the objects that it makes or changes, as `up1x check` does ([`check.md`](check.md#objects)). |
+| `up1x apply [--dry-run] [--save-only] [--prune=false] [--retry-prune] [--layer <l> \| --no-layer] [--locked] [--offline] [--force]` | `api/applyWorkspace`. `--offline` fetches no Package ([`package.md`](package.md#fetching)). `UP1X_LAYER` stands for `--layer`; `--layer` is given at most once. At a terminal, without `--dry-run` and `--locked`, it first asks about a workspace that the user does not trust as it is now, and a yes does what `up1x trust` does ([`trust.md`](trust.md#trusting-a-workspace)). It prints each object that changes, or that does not render and stays as it was, with how its spec changes and its warnings below it ([above](#output)). Then it warns of what will not go on by itself in the objects that it makes or changes, as `up1x check` does ([`check.md`](check.md#objects)). |
 | `up1x lock update [<package>] [--dry-run] [--save-only] [--no-sudo-cache]` | `api/updateLock` ([`apply.md`](apply.md#updating-the-lock)): resolves the Packages from git again, or only the one named. It first prints, from a dry run, how `up1x.lock` changes, the install table with the traits and permissions each Package had, how the effective spec of each object changes, and the Run of each converge with its traits. It then asks, when a Package changes, and only after that writes the lock and waits for the Runs. `--dry-run` stops before the question; `--save-only` makes no Run. An agent cannot. |
 | `up1x get <kind>[/<name>] [-o json\|yaml]` | `api/get` or `api/list`. |
 | `up1x status` | Shows how the workspace is, from `api/discover` and `api/list`: the objects of the kinds from Packages with the status of their condition `Ready` and their age, first those where it is not `True`, with its message; by themselves, those that are stopped as their `suspend` says; the Runs that have not ended, with their target, action, phase and for how long; and the Inputs that await an answer, with the `up1x approve` that gives it. What there is none of is left out, and so is on a server what the caller may not list. While the user [trusts agents](trust.md#trusting-agents) there, a line above it all says so. It only reads, and an agent may run it. It exits with 0 whatever the state is, also for a workspace that is not trusted or applied yet, of which it says what to run. It takes no `-o`. |
@@ -235,7 +238,7 @@ English text. While `dev.officialSources` is set, every command warns
 | `up1x store restore <file> [--fork]` | Restores a backup into a workspace without a store, without a kernel ([`store.md`](store.md#backup-and-restore)); a workspace with a store, a store folder with what a store left, or a file that is not a backup, is a usage error. Without `--fork` the store keeps the fencing scope of the store backed up, so the command asks to confirm that the store backed up is no longer used; without a terminal it exits with 2, writing nothing, and a no exits with 1. With `--fork` it prints the `up1x adopt --from-scope` that takes over the resources of the store backed up. The passphrase of a backup with the key is read as for `up1x store backup`, once; a wrong one exits with 1, writing nothing. A backup without the key warns that the values of Secrets did not come with it. |
 | `up1x store relink <id>` | Makes the store `<id>` the store of this workspace, without a kernel ([`workspace.md`](workspace.md#moved-and-copied-workspaces)). A store that is not there, or a kernel that holds it or the store the workspace has until then, is a usage error. An agent cannot relink: it exits with 3, reason `AgentCannotLinkStore`. |
 | `up1x store fork` | Gives this workspace a new id and a new, empty store, and prints the `up1x adopt --from-scope` that takes over the resources of the store it had ([`workspace.md`](workspace.md#moved-and-copied-workspaces)). A kernel that runs on that store for this workspace is a usage error; one that runs on it for the workspace this one was copied from is not. An agent cannot fork: it exits with 3, reason `AgentCannotLinkStore`. |
-| `up1x workspace list` | Lists the workspaces of the user from the summaries in the state folder: path, Project, last activity, Pending Inputs and Runs that have not ended ([`workspace.md`](workspace.md#summaries-and-stores-left-behind)). It needs no workspace, opens no store and starts no kernel. |
+| `up1x workspace list` | Lists the workspaces of the user from the summaries in the up1x folder: Project, path, last activity, Pending Inputs and Runs that have not ended ([`workspace.md`](workspace.md#summaries-and-stores-left-behind)). It needs no workspace, opens no store and starts no kernel. |
 | `up1x kernel [--service]`, `up1x kernel restart` | Runs the kernel, or replaces it. With `--service`, as a kernel service runs it, the kernel never stops for being idle ([`kernel.md`](kernel.md#the-kernel-service)). |
 | `up1x kernel install-service [--uninstall]` | Installs the kernel service of the workspace, a LaunchAgent or a unit of `systemd --user`, and waits for its kernel; installing twice changes nothing. Prints the names of the variables of `env.allow` it keeps for the service, never their values. Warns when linger is off. With `--uninstall`, removes it and stops the kernel ([`kernel.md`](kernel.md#the-kernel-service)). |
 | `up1x serve [--listen <host>:<port>] [--tls-cert <file> --tls-key <file>]` | Runs the kernel of the workspace as that of a server, in the foreground ([`server.md`](server.md)). What no flag gives comes from `serve` of the configuration of the user. |

@@ -11,8 +11,8 @@ import (
 	"github.com/up1x/up1x/kernel/userconfig"
 )
 
-// EnvFile is the environment variable that names the entry file when no file
-// is given on the command line.
+// EnvFile is the environment variable that names the entry file when the
+// command line chooses no workspace.
 const EnvFile = "UP1X_FILE"
 
 // entryNames are the names an entry file is found by.
@@ -26,7 +26,8 @@ var ownerOf = func(_ string, info fs.FileInfo) (int64, bool) { return fileowner.
 
 func self() int64 { return int64(os.Getuid()) }
 
-// Query says where Find looks for the entry file.
+// Query says where Find looks for the entry file. At most one of File, Global
+// and Project is given.
 type Query struct {
 	// File is the entry file given on the command line, relative to Dir
 	// unless absolute.
@@ -36,6 +37,8 @@ type Query struct {
 	Dir string
 	// Global selects the user workspace.
 	Global bool
+	// Project selects the workspace whose Project has this name.
+	Project string
 }
 
 // Entry is a found entry file.
@@ -47,13 +50,13 @@ type Entry struct {
 	Name string
 }
 
-// Find returns the entry file of the workspace that q selects: File, then
-// the file the UP1X_FILE environment variable names, then the user
-// workspace when Global is set, then up1x.yaml or up1x.yml in Dir or the
-// nearest folder above it. The search upward stops at the home folder, at
-// the edge of the file system Dir is on, and before a folder that belongs to
-// another user. It never falls back to the user workspace. An entry file
-// that belongs to another user is an error.
+// Find returns the entry file of the workspace that q selects: File, the
+// user workspace when Global is set, or the workspace of Project, then the
+// file the UP1X_FILE environment variable names, then up1x.yaml or up1x.yml
+// in Dir or the nearest folder above it. The search upward stops before the home folder,
+// at the edge of the file system Dir is on, and before a folder that belongs
+// to another user. It never falls back to the user workspace. An entry file
+// that belongs to another user, or that is in the home folder, is an error.
 func Find(q Query) (Entry, error) {
 	dir := q.Dir
 	if dir == "" {
@@ -68,7 +71,7 @@ func Find(q Query) (Entry, error) {
 		return Entry{}, fmt.Errorf("find the workspace: %w", err)
 	}
 	file := q.File
-	if file == "" {
+	if file == "" && !q.Global && q.Project == "" {
 		file = os.Getenv(EnvFile)
 	}
 	switch {
@@ -76,12 +79,15 @@ func Find(q Query) (Entry, error) {
 		if !filepath.IsAbs(file) {
 			file = filepath.Join(dir, file)
 		}
+		if isHome(filepath.Dir(file)) {
+			return Entry{}, homeError(filepath.Dir(file))
+		}
 		if err := checkEntry(file); err != nil {
 			return Entry{}, err
 		}
 		return Entry{Dir: filepath.Dir(file), Name: filepath.Base(file)}, nil
 	case q.Global:
-		wd, err := userconfig.WorkspaceDir()
+		wd, err := userconfig.GlobalDir()
 		if err != nil {
 			return Entry{}, err
 		}
@@ -90,31 +96,33 @@ func Find(q Query) (Entry, error) {
 			return Entry{}, err
 		}
 		if !ok {
-			return Entry{}, fmt.Errorf("%w: the user workspace %s has no up1x.yaml", ErrNoEntry, wd)
+			return Entry{}, fmt.Errorf("%w: the user workspace %s has no up1x.yaml; run up1x -g init to write one", ErrNoEntry, wd)
 		}
 		return e, nil
+	case q.Project != "":
+		return named(q.Project)
 	}
 	return search(dir)
 }
 
 // search looks for an entry file in dir and the folders above it.
 func search(dir string) (Entry, error) {
-	// Both paths are compared once symbolic links are resolved, so a
-	// workspace reached through a link stops at the same home folder.
+	// The folders above a workspace that is reached through a link are those
+	// of its real path.
 	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
 		dir = resolved
 	}
-	home, err := os.UserHomeDir()
-	if err == nil {
-		if resolved, err := filepath.EvalSymlinks(home); err == nil {
-			home = resolved
-		}
+	if isHome(dir) {
+		return Entry{}, fmt.Errorf("%w: %w", ErrNoEntry, homeError(dir))
 	}
 	start, err := os.Stat(dir)
 	if err != nil {
 		return Entry{}, fmt.Errorf("find the workspace: %w", err)
 	}
 	for d := dir; ; {
+		if isHome(d) {
+			return Entry{}, notFound(dir, "stopped before the home folder")
+		}
 		info, err := os.Stat(d)
 		if err != nil {
 			return Entry{}, fmt.Errorf("find the workspace: %w", err)
@@ -129,9 +137,6 @@ func search(dir string) (Entry, error) {
 		if err != nil || ok {
 			return e, err
 		}
-		if d == home {
-			return Entry{}, notFound(dir, "stopped at the home folder")
-		}
 		parent := filepath.Dir(d)
 		if parent == d {
 			return Entry{}, notFound(dir, "")
@@ -140,16 +145,40 @@ func search(dir string) (Entry, error) {
 	}
 }
 
+// isHome reports whether dir is the home folder of the user, whatever path
+// leads to it. That folder is never a workspace: its entry file would count
+// for every folder below it, and its .up1x is the up1x folder of the user.
+func isHome(dir string) bool {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return false
+	}
+	h, err := os.Stat(home)
+	if err != nil {
+		return false
+	}
+	info, err := os.Stat(dir) //nolint:gosec // the user names the folder; this only compares it
+	return err == nil && os.SameFile(h, info)
+}
+
+func homeError(dir string) error {
+	return fmt.Errorf("%s is the home folder, which is never a workspace; use -g for the user workspace, which up1x -g init makes, or -C to choose a folder", dir)
+}
+
 func notFound(dir, why string) error {
 	if why != "" {
 		why = " (" + why + ")"
 	}
 	return fmt.Errorf("%w: no up1x.yaml in %s or the folders above it%s; "+
-		"run up1x init to write one, or use -g for the user workspace or -C to choose a folder", ErrNoEntry, dir, why)
+		"run up1x init to write one, or choose a folder with -C, a Project by its name with -p, or the user workspace with -g", ErrNoEntry, dir, why)
 }
 
-// entryIn returns the entry file in dir, if there is one.
+// entryIn returns the entry file in dir, if there is one. The home folder is an
+// error, whatever leads to it.
 func entryIn(dir string) (Entry, bool, error) {
+	if isHome(dir) {
+		return Entry{}, false, homeError(dir)
+	}
 	var found []string
 	for _, name := range entryNames {
 		if _, err := os.Lstat(filepath.Join(dir, name)); err == nil {

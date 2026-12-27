@@ -24,6 +24,7 @@ import (
 	"github.com/up1x/up1x/kernel/internal/fileowner"
 	"github.com/up1x/up1x/kernel/manifest"
 	"github.com/up1x/up1x/kernel/semver"
+	"github.com/up1x/up1x/kernel/userconfig"
 )
 
 // Bounds of one git command: one that asks for the refs of a repository,
@@ -63,25 +64,18 @@ var gitConfig = []string{
 	"-c", "http.lowSpeedTime=30",
 }
 
-// CacheDir returns the folder that Packages from git are kept in: up1x
-// under XDG_CACHE_HOME, or ~/.cache/up1x when XDG_CACHE_HOME is not set or is
-// not an absolute path. macOS uses the same folder. For root, whose home is
-// closed to the runAs user that plugins run as, it is /var/cache/up1x instead.
+// CacheDir returns the folder that Packages from git are kept in: cache in
+// the up1x folder of the user. For root it is /var/cache/up1x, as the up1x
+// folder is closed to the runAs user that plugins run as.
 func CacheDir() (string, error) {
-	if x := os.Getenv("XDG_CACHE_HOME"); filepath.IsAbs(x) {
-		return filepath.Join(x, "up1x"), nil
-	}
 	if os.Geteuid() == 0 {
 		return "/var/cache/up1x", nil
 	}
-	home, err := os.UserHomeDir()
+	dir, err := userconfig.Dir()
 	if err != nil {
-		return "", fmt.Errorf("find the cache folder: %w", err)
+		return "", err
 	}
-	if !filepath.IsAbs(home) {
-		return "", fmt.Errorf("find the cache folder: home folder %q is not an absolute path", home)
-	}
-	return filepath.Join(home, ".cache", "up1x"), nil
+	return filepath.Join(dir, "cache"), nil
 }
 
 // checkout is the files of a Package from git, in the cache.

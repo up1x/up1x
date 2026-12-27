@@ -3,7 +3,6 @@ package cli
 import (
 	"context"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/up1x/up1x/kernel/api"
@@ -46,8 +45,8 @@ func cmdDoctor(ctx context.Context, s *session, f *flags) error {
 	if len(s.cfg.OfficialSources) > 0 {
 		warn("%s", msg(msgDevMode, strings.Join(s.cfg.OfficialSources, ", ")))
 	}
-	if state, err := storeloc.StateDir(); err == nil {
-		if env := filepath.Join(state, "stores", s.loc.ID); env != s.loc.Dir {
+	if env, err := storeloc.DefaultDir(s.loc.ID); err == nil {
+		if env != s.loc.Dir {
 			warn("the store is at %s, as store-path says, but the environment points at %s", s.loc.Dir, env)
 		} else {
 			ok("store %s", s.loc.Dir)
