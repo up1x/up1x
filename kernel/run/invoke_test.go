@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"encoding/json/jsontext"
 	"errors"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -26,7 +27,7 @@ import (
 
 // widgetInputs are the inputs every action of a Widget takes: those of the
 // test plugin.
-const widgetInputs = "{ type: object, properties: { do: { type: string }, outputs: { type: object }, object: { type: object }, status: { type: object }, lines: { type: array, items: { type: string } }, untilAttempt: { type: integer }, code: { type: integer }, reason: { type: string }, retryable: { type: boolean }, bigOutput: { type: boolean }, file: { type: string }, blob: { type: string }, digest: { type: string }, wait: { type: string }, mask: { type: string }, plain: { type: string }, tell: { type: string }, create: { type: object }, event: { type: object }, outside: { type: boolean }, source: { type: string }, cursor: { type: string }, limit: { type: integer }, count: { type: integer }, background: { type: boolean }, noWait: { type: boolean }, input: { type: object }, list: { type: boolean }, watch: { type: boolean }, from: { type: string } } }"
+const widgetInputs = "{ type: object, properties: { do: { type: string }, holdAnswer: { type: string }, outputs: { type: object }, object: { type: object }, status: { type: object }, lines: { type: array, items: { type: string } }, untilAttempt: { type: integer }, code: { type: integer }, reason: { type: string }, retryable: { type: boolean }, bigOutput: { type: boolean }, file: { type: string }, blob: { type: string }, digest: { type: string }, wait: { type: string }, mask: { type: string }, plain: { type: string }, tell: { type: string }, create: { type: object }, event: { type: object }, outside: { type: boolean }, source: { type: string }, cursor: { type: string }, limit: { type: integer }, count: { type: integer }, background: { type: boolean }, noWait: { type: boolean }, input: { type: object }, list: { type: boolean }, watch: { type: boolean }, from: { type: string } } }"
 
 var widgetActions = `
   actions:
@@ -104,6 +105,8 @@ type invokeOptions struct {
 	secrets func(*store.Store) run.SecretValues
 	// mayNotResolve leaves the plugins without secret:resolve.
 	mayNotResolve bool
+	// now, when set, is the clock of the Invoker.
+	now func() time.Time
 	// gadgetKinds are the kinds of the plugin gadgets, Gadget by default;
 	// it serves the actions run and resolve.
 	gadgetKinds []string
@@ -178,8 +181,8 @@ func newInvokeEnv(t *testing.T, o invokeOptions) *invokeEnv {
 			e.followed = append(e.followed, stream+": "+data)
 			e.mu.Unlock()
 		},
-		CancelGrace: o.cancelGrace,
-		Secrets:     secrets,
+		CancelGrace: o.cancelGrace, Now: o.now,
+		Secrets: secrets,
 		Env: func(context.Context, *store.Tx) (run.Env, error) {
 			renderRecord := func(ctx context.Context, rec store.Record) (*render.Result, error) {
 				p, err := e.renderer.Prepare(ctx, render.Input{Object: rec.Object, Owners: kerneltest.RootOwned(rec.Object)})
@@ -484,12 +487,12 @@ func TestCancelStopsTheAction(t *testing.T) {
 	t.Parallel()
 	e := newInvokeEnv(t, invokeOptions{})
 	w := e.object("Widget", "w")
-	name := e.start(w, "run", map[string]any{"do": "hang"})
+	file := filepath.Join(t.TempDir(), "never")
+	name := e.start(w, "run", map[string]any{"do": "wait", "file": file})
 	done := make(chan run.Created)
 	go func() { done <- e.invoke(name) }()
-	for !e.invoker.Cancel(t.Context(), name) {
-		time.Sleep(10 * time.Millisecond)
-	}
+	awaitFile(t, file+".started")
+	e.invoker.Cancel(t.Context(), name)
 	wantPhase(t, <-done, kinds.PhaseCancelled, "")
 }
 
@@ -497,12 +500,12 @@ func TestActionThatIgnoresCancelIsKilledAndUnknown(t *testing.T) {
 	t.Parallel()
 	e := newInvokeEnv(t, invokeOptions{config: map[string]any{"ignoreCancel": true}, cancelGrace: 300 * time.Millisecond})
 	w := e.object("Widget", "w")
-	name := e.start(w, "run", map[string]any{"do": "hang"})
+	file := filepath.Join(t.TempDir(), "never")
+	name := e.start(w, "run", map[string]any{"do": "wait", "file": file})
 	done := make(chan run.Created)
 	go func() { done <- e.invoke(name) }()
-	for !e.invoker.Cancel(t.Context(), name) {
-		time.Sleep(10 * time.Millisecond)
-	}
+	awaitFile(t, file+".started")
+	e.invoker.Cancel(t.Context(), name)
 	in := e.unknownInput(<-done)
 	if strings.Contains(in.Spec.Prompt, "as root") {
 		t.Errorf("prompt = %q, want nothing said of root for a Run without it", in.Spec.Prompt)

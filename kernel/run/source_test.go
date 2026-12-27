@@ -77,13 +77,20 @@ type sourceEnv struct {
 
 func newSourceEnv(t *testing.T, more string) *sourceEnv {
 	t.Helper()
+	return newSourceEnvWith(t, more, nil, func(v run.SecretValues) run.SecretValues { return v })
+}
+
+// newSourceEnvWith is newSourceEnv whose plugin has config too, and whose Invoker reads
+// Secrets through what wrap gives.
+func newSourceEnvWith(t *testing.T, more string, config map[string]any, wrap func(run.SecretValues) run.SecretValues) *sourceEnv {
+	t.Helper()
 	var values *secret.Values
 	dir := t.TempDir()
 	e := newInvokeEnv(t, invokeOptions{
-		files: sourceFiles(more), actions: []string{"run", "quiet"}, gadgetKinds: []string{"Gadget", "Vault"},
+		files: sourceFiles(more), config: config, actions: []string{"run", "quiet"}, gadgetKinds: []string{"Gadget", "Vault"},
 		secrets: func(s *store.Store) run.SecretValues {
 			values = secret.New(secret.Options{Store: s, Dir: dir, Keyring: secret.NoKeyring{}})
-			return values
+			return wrap(values)
 		},
 	})
 	file := filepath.Join(t.TempDir(), "value")

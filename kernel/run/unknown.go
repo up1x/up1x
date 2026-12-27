@@ -50,12 +50,13 @@ func leavesRoot(c *Created) bool {
 // starts too, for the Runs it finds Unknown, once the processes left over
 // are killed.
 func ResolveUnknown(ctx context.Context, tx *store.Tx, c *Created, now time.Time) error {
-	return resolveUnknown(ctx, tx, c, now, "")
+	return resolveUnknown(ctx, tx, c, now, true, "")
 }
 
 // resolveUnknown is ResolveUnknown, whose Input says note after why the
-// outcome is unknown.
-func resolveUnknown(ctx context.Context, tx *store.Tx, c *Created, now time.Time, note string) error {
+// outcome is unknown. Unless again is set, as for a Run that was cancelled, c
+// does not run again by itself, as though it had no attempts left.
+func resolveUnknown(ctx context.Context, tx *store.Tx, c *Created, now time.Time, again bool, note string) error {
 	if c.Status.Phase != kinds.PhaseUnknown {
 		return fmt.Errorf("resolve run %s: it is %s, not Unknown", c.Record.Object.Metadata.Name, c.Status.Phase)
 	}
@@ -64,7 +65,7 @@ func resolveUnknown(ctx context.Context, tx *store.Tx, c *Created, now time.Time
 		note = " A program that it ran as root may still run."
 	}
 	switch {
-	case !leavesRoot(c) && (mayRetry(t) || c.Status.Composition || c.Status.Orchestrator) && c.Status.Attempt < MaxAutomaticAttempts:
+	case again && !leavesRoot(c) && (mayRetry(t) || c.Status.Composition || c.Status.Orchestrator) && c.Status.Attempt < MaxAutomaticAttempts:
 		if err := c.Advance(RetryAutomatically, "", "", now); err != nil {
 			return err
 		}

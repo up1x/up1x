@@ -120,6 +120,11 @@ func (in *installer) implements(k *Kind) {
 			continue
 		}
 		first[iface] = i
+		if iface.Group == secretSourceGroup && k.Spec.Owner.Compose {
+			// The Run of a child would keep the value in its outputs.
+			in.errs.Add(at("/interface"), fmt.Sprintf("%s is a Composition, which cannot implement %s yet; only a kind of a plugin can", k.Name(), im.Interface))
+			continue
+		}
 		impl := &Implementation{Interface: iface, Actions: map[string]string{}, maps: map[string]*expr.Program{}}
 		in.outputMaps(k, im, impl, at)
 		in.actionMaps(k, im, impl, at)

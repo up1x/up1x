@@ -112,7 +112,7 @@ func TestTheTrustOfAgentsFreesNothingThatCameThroughMCP(t *testing.T) {
 		}
 		w.must("approve", run, "--reject")
 	}
-	if list := a.request("tools/list", "").Result.Tools; slices.ContainsFunc(list, func(t struct{ Name string }) bool { return strings.Contains(t.Name, "trust") }) {
+	if list := a.request("tools/list", "").Result.Tools; slices.ContainsFunc(list, func(t mcpTool) bool { return strings.Contains(t.Name, "trust") }) {
 		t.Errorf("tools = %v, want none that trusts", list)
 	}
 	r := a.call("up1x_run", `{"up1x_target":"command/hello"}`)

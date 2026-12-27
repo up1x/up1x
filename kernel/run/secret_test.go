@@ -550,7 +550,7 @@ func TestTheMaskOfARunGoesOnceItEnds(t *testing.T) {
 		return name
 	}
 	cancelled := start()
-	if err := e.invoker.Stop(t.Context(), cancelled, func(tx *store.Tx, _ bool) error {
+	if err := e.invoker.Stop(t.Context(), cancelled, func(tx *store.Tx, _ int) error {
 		c, err := run.Get(t.Context(), tx, cancelled)
 		if err != nil {
 			return err

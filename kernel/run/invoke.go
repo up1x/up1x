@@ -151,9 +151,11 @@ type Invoker struct {
 
 // binding ties a runToken to one Run and one instance.
 type binding struct {
-	token    string
-	run      string
-	runUID   string
+	token  string
+	run    string
+	runUID string
+	// attempt is the attempt of the Run that the binding is for.
+	attempt  int
 	instance *plugin.Instance
 	logs     kinds.Logs
 	// target is the target of the Run as the invoke sent it.
@@ -173,6 +175,12 @@ type binding struct {
 
 	mu        sync.Mutex
 	cancelled string // the reason sent with action/cancel, if any
+	// unwanted is set once the Run is cancelled, also when the action was asked
+	// to stop for another reason before.
+	unwanted bool
+	// gone is set once the invoke takes no cancel any more: whoever finds the
+	// binding all the same writes the Run themselves.
+	gone bool
 	// killed is set when the instance was killed as the action did not
 	// stop after action/cancel.
 	killed bool
@@ -192,6 +200,50 @@ type binding struct {
 	answered chan struct{}
 	// release lets go of the instance, which is held until unbind.
 	release func()
+}
+
+// stopping returns the reason the action was asked to stop with, if it was.
+func (b *binding) stopping() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.cancelled
+}
+
+// isUnwanted reports whether the Run was cancelled.
+func (b *binding) isUnwanted() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.unwanted
+}
+
+// cancelRun notes that the Run is cancelled, for the invoke that is under way, and returns
+// what takes that back. first reports whether the action was not asked to stop before. An
+// invoke that has ended takes no cancel: taken is false.
+func (b *binding) cancelRun() (undo func(), first, taken bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.gone {
+		return func() {}, false, false
+	}
+	reason, unwanted := b.cancelled, b.unwanted
+	b.unwanted = true
+	if first = reason == ""; first {
+		b.cancelled = plugin.ReasonCancelled
+	}
+	return func() {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		b.cancelled, b.unwanted = reason, unwanted
+	}, first, true
+}
+
+// makesNoChild returns the refusal of a child Run of the Run of b, c as it is now, once c
+// ended or is about to.
+func (b *binding) makesNoChild(c Created) error {
+	if c.Status.Phase.Final() || b.stopping() != "" {
+		return errorf(CodeConflict, ReasonParentEnding, "run %s is ending; it makes no child Run", b.run)
+	}
+	return nil
 }
 
 // NewInvoker returns an Invoker.
@@ -346,7 +398,7 @@ func (e *StartError) failure() (reason, msg string) {
 //
 // When the plugin cannot be started, nothing is invoked: Invoke returns a
 // *StartError and leaves the Run as it is.
-func (iv *Invoker) Invoke(ctx context.Context, name string) (Created, error) {
+func (iv *Invoker) Invoke(ctx context.Context, name string) (c Created, err error) {
 	running := func(c Created) error {
 		if c.Status.Phase != kinds.PhaseRunning {
 			return fmt.Errorf("invoke run %s: it is %s, not Running", name, c.Status.Phase)
@@ -368,11 +420,14 @@ func (iv *Invoker) Invoke(ctx context.Context, name string) (Created, error) {
 		}
 		return c, err
 	}
+	asked := false
 	inst, b, err := iv.open(ctx, c, tg, raisesPrivilege(c, tg.kind), running)
+	if b != nil {
+		defer func() { c, err = iv.letGo(ctx, b, asked, c, err) }()
+	}
 	if err != nil {
 		return c, err
 	}
-	defer iv.unbind(b)
 	b.privilege = g
 	// The password of the invoke is needed no longer than the invoke.
 	defer b.closePrivilege()
@@ -384,16 +439,19 @@ func (iv *Invoker) Invoke(ctx context.Context, name string) (Created, error) {
 	}
 	defer removeDirs()
 	params.Dirs = dirs
-	if !c.Spec.DryRun {
-		if err := iv.opts.Store.Tx(ctx, func(tx *store.Tx) error { return iv.invokeExtras(ctx, tx, c, &params) }); err != nil {
-			return c, err
-		}
+	if err := iv.opts.Store.Tx(ctx, func(tx *store.Tx) error { return iv.invokeExtras(ctx, tx, c, &params) }); err != nil {
+		return c, err
 	}
 	// The messages of the invoke carry the trace of the request that made
 	// the Run.
 	if c.Spec.Traceparent != "" {
 		ctx = jsonrpc.WithTraceparent(ctx, c.Spec.Traceparent)
 	}
+	// A cancel from now on reaches the plugin as action/cancel.
+	if b.stopping() != "" {
+		return c, errStopped
+	}
+	asked = true
 	if c.Spec.DryRun {
 		plan, callErr := iv.callPlan(ctx, b, params, timeout)
 		iv.flushLog(ctx, b)
@@ -443,6 +501,41 @@ func (iv *Invoker) Invoke(ctx context.Context, name string) (Created, error) {
 		// or it would be invoked again as though it never was.
 		c, err = iv.unrecorded(ctx, name, c, b, err)
 	}
+	iv.forgetEnded(c, err)
+	return c, err
+}
+
+// errStopped reports a plugin that was not asked, as the Run was cancelled before.
+var errStopped = errors.New("the Run was cancelled before its plugin was asked")
+
+// letGo unbinds b, whose invoke ended with c and err. When that was before the plugin was
+// asked for anything, and the Run was cancelled meanwhile, it makes the Run Cancelled.
+func (iv *Invoker) letGo(ctx context.Context, b *binding, asked bool, c Created, err error) (Created, error) {
+	// From here on Stop does not leave the Run to this invoke any more, even
+	// when it has found b already.
+	b.mu.Lock()
+	b.gone = true
+	unwanted := b.unwanted
+	b.mu.Unlock()
+	iv.unbind(b)
+	if err == nil || asked || !unwanted {
+		return c, err
+	}
+	// A kernel that stops still writes it, as the next one knows of no cancel.
+	ctx = context.WithoutCancel(ctx)
+	err = iv.opts.Store.Tx(ctx, func(tx *store.Tx) error {
+		var err error
+		if c, err = Get(ctx, tx, b.run); err != nil || c.Status.Phase != kinds.PhaseRunning {
+			return err
+		}
+		if err := staleInputs(ctx, tx, b.run); err != nil {
+			return err
+		}
+		if err := c.Advance(Cancel, "", "cancelled", iv.opts.Now()); err != nil {
+			return err
+		}
+		return c.Save(ctx, tx)
+	})
 	iv.forgetEnded(c, err)
 	return c, err
 }
@@ -505,8 +598,11 @@ func (iv *Invoker) timeOut(ctx context.Context, name string, running func(Create
 // invokeExtras adds to params what an invoke of c carries besides the
 // Run: the answers to the Inputs the plugin asked for, after the first
 // attempt, the digest of the planRef the Run was approved with, and whether what it
-// runs comes from an agent.
+// runs comes from an agent. A dry run carries none of them.
 func (iv *Invoker) invokeExtras(ctx context.Context, tx *store.Tx, c Created, params *plugin.InvokeParams) error {
+	if c.Spec.DryRun {
+		return nil
+	}
 	var err error
 	if params.FromAgent, err = iv.fromAgent(ctx, tx, c); err != nil {
 		return err
@@ -531,8 +627,12 @@ func (iv *Invoker) unrecorded(ctx context.Context, name string, c Created, b *bi
 		if gerr != nil || cur.Status.Phase != kinds.PhaseRunning {
 			return gerr
 		}
+		// What the plugin asked for goes with the outcome that was not recorded.
+		if serr := staleInputs(ctx, tx, name); serr != nil {
+			return serr
+		}
 		msg := b.masker.Text("the outcome of the invoke could not be recorded: " + err.Error())
-		if uerr := unkept(ctx, tx, &cur, ReasonOutcomeNotRecorded, msg, iv.opts.Now()); uerr != nil {
+		if uerr := unkept(ctx, tx, &cur, b, ReasonOutcomeNotRecorded, msg, iv.opts.Now()); uerr != nil {
 			return uerr
 		}
 		out, marked = cur, true
@@ -554,10 +654,10 @@ const ConditionOutcomeNotKept = "OutcomeNotKept"
 // the store failed to write the outcome of an invoke.
 const ReasonOutcomeNotRecorded = "OutcomeNotRecorded"
 
-// unkept makes the Running Run c Unknown, as the kernel could not keep the
+// unkept makes the Running Run c of b Unknown, as the kernel could not keep the
 // outcome of its invoke for reason, and resolves what Unknown leads to. The
 // condition ConditionOutcomeNotKept says why.
-func unkept(ctx context.Context, tx *store.Tx, c *Created, reason, msg string, now time.Time) error {
+func unkept(ctx context.Context, tx *store.Tx, c *Created, b *binding, reason, msg string, now time.Time) error {
 	m, err := toMap(object.Condition{
 		Type: ConditionOutcomeNotKept, Status: object.ConditionTrue, Reason: reason, Message: msg, LastTransitionTime: now.UTC(),
 	})
@@ -568,10 +668,24 @@ func unkept(ctx context.Context, tx *store.Tx, c *Created, reason, msg string, n
 		cm, _ := v.(map[string]any)
 		return cm["type"] == ConditionOutcomeNotKept
 	}), m)
-	if err := c.Advance(Lost, "", msg, now); err != nil {
+	return lost(ctx, tx, c, Lost, b.isUnwanted(), msg, now, "")
+}
+
+// lost makes the Running Run c Unknown through event, as msg says, and resolves what
+// Unknown leads to, whose Input says note after why. When c was cancelled, it does not
+// run again by itself, and one that changes nothing is Cancelled: nothing about it is
+// unknown.
+func lost(ctx context.Context, tx *store.Tx, c *Created, event Event, cancelled bool, msg string, now time.Time, note string) error {
+	if cancelled && c.Status.Traits.Complete().Effect != kinds.EffectWrite {
+		if err := c.Advance(Cancel, "", "cancelled", now); err != nil {
+			return err
+		}
+		return c.Save(ctx, tx)
+	}
+	if err := c.Advance(event, "", msg, now); err != nil {
 		return err
 	}
-	return ResolveUnknown(ctx, tx, c, now)
+	return resolveUnknown(ctx, tx, c, now, !cancelled, note)
 }
 
 // forgetEnded drops the Masker of the Run c once an invoke left it final.
@@ -602,10 +716,12 @@ func (iv *Invoker) Plan(ctx context.Context, name string) (*Plan, error) {
 	// serves every other call: the Run is not approved yet, so no code of
 	// the plugin runs as root for it.
 	inst, b, err := iv.open(ctx, c, tg, false, open)
+	if b != nil {
+		defer iv.unbind(b)
+	}
 	if err != nil {
 		return nil, err
 	}
-	defer iv.unbind(b)
 	params, timeout, _ := iv.params(c, tg, b, inst)
 	dirs, removeDirs, err := iv.copyDirs(ctx, tg.rec, inst)
 	if err != nil {
@@ -691,7 +807,8 @@ func (iv *Invoker) read(ctx context.Context, name string, ok func(Created) error
 // privilege root when root is set, and gives the Run its runToken. It
 // reads the Run again once it holds the token, so that a Run cancelled
 // meanwhile is not invoked: after that, Stop finds the token. One whose
-// plugin or spec changed meanwhile is not invoked either (stillJudged).
+// plugin or spec changed meanwhile is not invoked either (stillJudged). The
+// caller unbinds the binding, which comes with some errors too.
 func (iv *Invoker) open(ctx context.Context, c Created, tg target, root bool, ok func(Created) error) (*plugin.Instance, *binding, error) {
 	name := c.Record.Object.Metadata.Name
 	if p := tg.kind.Package; p != nil {
@@ -713,7 +830,7 @@ func (iv *Invoker) open(ctx context.Context, c Created, tg target, root bool, ok
 	}
 	// From here on, not only once it is called, the instance is not idle.
 	release := inst.Hold()
-	b, err := iv.bind(name, c.Record.Object.Metadata.UID, inst, tg, isResolveChild(c))
+	b, err := iv.bind(name, c.Record.Object.Metadata.UID, c.Status.Attempt, inst, tg, isResolveChild(c))
 	if err != nil {
 		release()
 		return nil, nil, err
@@ -738,8 +855,7 @@ func (iv *Invoker) open(ctx context.Context, c Created, tg target, root bool, ok
 		return now.Save(ctx, tx)
 	})
 	if err != nil {
-		iv.unbind(b)
-		return nil, nil, err
+		return nil, b, err
 	}
 	return inst, b, nil
 }
@@ -824,6 +940,9 @@ func (iv *Invoker) params(c Created, tg target, b *binding, inst *plugin.Instanc
 // is, and only its address is in the plan. The plugin has until the
 // timeout of the action.
 func (iv *Invoker) callPlan(ctx context.Context, b *binding, params plugin.InvokeParams, timeout time.Duration) (*Plan, error) {
+	if b.stopping() != "" {
+		return nil, errStopped
+	}
 	cctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	var plan map[string]any
@@ -861,10 +980,7 @@ func (iv *Invoker) callPlan(ctx context.Context, b *binding, params plugin.Invok
 
 // finishPlan writes how the dry run of c ended.
 func (iv *Invoker) finishPlan(ctx context.Context, tx *store.Tx, c *Created, b *binding, plan *Plan, callErr error) error {
-	now := iv.opts.Now()
-	b.mu.Lock()
-	cancelled := b.cancelled
-	b.mu.Unlock()
+	now, cancelled := iv.opts.Now(), b.stopping()
 	rpcErr, isRPC := errors.AsType[*jsonrpc.Error](callErr)
 	if isRPC {
 		rpcErr = maskRPC(b.masker, rpcErr)
@@ -953,11 +1069,13 @@ func (iv *Invoker) Cancel(ctx context.Context, name string) bool {
 }
 
 // Stop cancels the Run named name. write is called within a transaction, with
-// whether the plugin is being asked to run or to plan it: it writes the Run as
-// cancelled, unless it leaves that to the invoke that is under way. The plugin
-// is then asked to stop, in the background.
-func (iv *Invoker) Stop(ctx context.Context, name string, write func(tx *store.Tx, invoked bool) error) error {
+// the attempt that the plugin is being asked to run, or 0: it writes the Run as
+// cancelled, unless it leaves that to the invoke that is under way, whose
+// outcome then counts as that of a Run that was cancelled. The plugin is then
+// asked to stop, in the background.
+func (iv *Invoker) Stop(ctx context.Context, name string, write func(tx *store.Tx, attempt int) error) error {
 	var b *binding
+	undo, first := func() {}, false
 	err := iv.opts.Store.Tx(ctx, func(tx *store.Tx) error {
 		// An invoke has its binding before it reads the Run in a transaction
 		// (open), so either it is seen here, or it sees the Run cancelled. mu is
@@ -965,9 +1083,21 @@ func (iv *Invoker) Stop(ctx context.Context, name string, write func(tx *store.T
 		iv.mu.Lock()
 		b = iv.byRun[name]
 		iv.mu.Unlock()
-		return write(tx, b != nil)
+		if b == nil {
+			return write(tx, 0)
+		}
+		// The transaction that writes the outcome of the invoke comes after this
+		// one, so it knows of the cancel, however soon the plugin answers, and so
+		// does an invoke that ends before the plugin is asked (letGo).
+		var taken bool
+		if undo, first, taken = b.cancelRun(); !taken {
+			b = nil
+			return write(tx, 0)
+		}
+		return write(tx, b.attempt)
 	})
 	if err != nil {
+		undo()
 		return err
 	}
 	if b == nil {
@@ -975,20 +1105,28 @@ func (iv *Invoker) Stop(ctx context.Context, name string, write func(tx *store.T
 		iv.forgetMasker(name)
 		return nil
 	}
-	go iv.cancel(context.WithoutCancel(ctx), b, plugin.ReasonCancelled)
+	if first {
+		go iv.askToStop(context.WithoutCancel(ctx), b, plugin.ReasonCancelled)
+	}
 	return nil
 }
 
-// cancel sends action/cancel and kills the instance when the invoke has
-// not ended after the grace period.
+// cancel is askToStop, unless the action was asked already.
 func (iv *Invoker) cancel(ctx context.Context, b *binding, reason string) {
 	b.mu.Lock()
+	b.unwanted = b.unwanted || reason == plugin.ReasonCancelled
 	if b.cancelled != "" {
 		b.mu.Unlock()
 		return
 	}
 	b.cancelled = reason
 	b.mu.Unlock()
+	iv.askToStop(ctx, b, reason)
+}
+
+// askToStop sends action/cancel and kills the instance when the invoke has
+// not ended after the grace period.
+func (iv *Invoker) askToStop(ctx context.Context, b *binding, reason string) {
 	cctx, stop := context.WithTimeout(context.WithoutCancel(ctx), iv.opts.CancelGrace)
 	defer stop()
 	_ = b.instance.Call(cctx, plugin.MethodCancel, plugin.CancelParams{RunToken: b.token, Reason: reason}, nil)
@@ -1009,7 +1147,7 @@ func (iv *Invoker) cancel(ctx context.Context, b *binding, reason string) {
 func (iv *Invoker) finish(ctx context.Context, tx *store.Tx, c *Created, tg target, b *binding, res plugin.InvokeResult, held heldOutputs, callErr error) error {
 	now := iv.opts.Now()
 	b.mu.Lock()
-	cancelled, killed := b.cancelled, b.killed
+	cancelled, unwanted, killed := b.cancelled, b.unwanted, b.killed
 	b.mu.Unlock()
 	rpcErr, isRPC := errors.AsType[*jsonrpc.Error](callErr)
 	if isRPC {
@@ -1020,6 +1158,9 @@ func (iv *Invoker) finish(ctx context.Context, tx *store.Tx, c *Created, tg targ
 	stopped := isRPC && rpcErr.Data != nil && rpcErr.Data.Reason == plugin.ReasonCancelled
 	awaits := isRPC && rpcErr.Code == jsonrpc.CodeAwaitingInput && cancelled == "" && !c.Spec.DryRun
 	waits := isRPC && rpcErr.Code == jsonrpc.CodeWaiting && cancelled == "" && c.Status.Orchestrator
+	// What a cancelled Run would go on after ends it: the plugin answered, so
+	// nothing is unknown.
+	goesOn := isRPC && rpcErr.Code != jsonrpc.CodeTimeout && (rpcErr.Code == jsonrpc.CodeAwaitingInput || rpcErr.Code == jsonrpc.CodeWaiting || rpcErr.Data != nil && rpcErr.Data.Retryable)
 	if !awaits {
 		// The Inputs the plugin asked for go stale unless it waits for
 		// them.
@@ -1034,12 +1175,12 @@ func (iv *Invoker) finish(ctx context.Context, tx *store.Tx, c *Created, tg targ
 		return wait(ctx, tx, c, rpcErr, now)
 	case callErr == nil:
 		return iv.succeed(ctx, tx, c, tg, b, res, held, now)
-	case stopped && cancelled == plugin.ReasonCancelled:
+	case (stopped || goesOn) && cancelled == plugin.ReasonCancelled:
 		if err := c.Advance(Cancel, "", "cancelled", now); err != nil {
 			return err
 		}
 		return c.Save(ctx, tx)
-	case isRPC && !stopped && rpcErr.Code != jsonrpc.CodeTimeout && cancelled == "":
+	case isRPC && !stopped && rpcErr.Code != jsonrpc.CodeTimeout && cancelled != plugin.ReasonTimeout:
 		return failWith(ctx, tx, c, rpcErr, now)
 	}
 	// The instance died, the call timed out, the action was killed, or the
@@ -1052,14 +1193,11 @@ func (iv *Invoker) finish(ctx context.Context, tx *store.Tx, c *Created, tg targ
 	if cancelled == plugin.ReasonCancelled {
 		event = CancelKilled
 	}
-	if err := c.Advance(event, "", msg, now); err != nil {
-		return err
-	}
 	note := ""
 	if killed && b.privilege != nil {
 		note = " " + rootLeftNote
 	}
-	return resolveUnknown(ctx, tx, c, now, note)
+	return lost(ctx, tx, c, event, unwanted, msg, now, note)
 }
 
 // rootLeftNote says that a program of a Run with privilege root may still
@@ -1073,7 +1211,7 @@ func (iv *Invoker) succeed(ctx context.Context, tx *store.Tx, c *Created, tg tar
 	if held.err != nil {
 		// The action took effect, but its sensitive outputs cannot be
 		// kept: the plugin is not to blame.
-		return unkept(ctx, tx, c, ReasonSecretKeyUnavailable,
+		return unkept(ctx, tx, c, b, ReasonSecretKeyUnavailable,
 			b.masker.Text("the sensitive outputs cannot be kept: "+held.err.Error()), now)
 	}
 	err := checkOutputs(res.Outputs, tg.kind.Outputs(c.Spec.Action), held.refs)
@@ -1246,14 +1384,14 @@ func keepResult(ctx context.Context, tx *store.Tx, key object.Key, c *Created, n
 	return nil
 }
 
-// bind makes a new runToken for the Run named name on inst.
-func (iv *Invoker) bind(name, uid string, inst *plugin.Instance, tg target, resolves bool) (*binding, error) {
+// bind makes a new runToken for an attempt of the Run named name on inst.
+func (iv *Invoker) bind(name, uid string, attempt int, inst *plugin.Instance, tg target, resolves bool) (*binding, error) {
 	raw := make([]byte, 16)
 	if _, err := rand.Read(raw); err != nil {
 		return nil, fmt.Errorf("make run token: %w", err)
 	}
 	b := &binding{
-		token: base64.RawURLEncoding.EncodeToString(raw), run: name, runUID: uid,
+		token: base64.RawURLEncoding.EncodeToString(raw), run: name, runUID: uid, attempt: attempt,
 		instance: inst, logs: tg.action.Logs, target: tg, answered: make(chan struct{}),
 		resolves: resolves,
 	}

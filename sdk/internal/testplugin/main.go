@@ -149,6 +149,9 @@
 //	            {"code": n, "reason": r} when the kernel refuses
 //	mark        manages a resource marked with a fencingScope, as mark says
 //
+// With inputs.holdAnswer any behavior, once done, writes that file plus ".started" and
+// answers only when that file exists, even when cancelled.
+//
 // The behavior secret also emits inputs.event, filled in as its other
 // strings, within the Run.
 package main
@@ -610,6 +613,20 @@ func act(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
 	previous.r = r
 	previous.Unlock()
 	do := what(r)
+	res, err := behave(ctx, do, r, old)
+	if file, ok := r.Inputs["holdAnswer"].(string); ok {
+		if werr := os.WriteFile(file+".started", nil, 0o600); werr != nil {
+			return nil, werr
+		}
+		if _, werr := waitFor(context.WithoutCancel(ctx), file); werr != nil {
+			return nil, werr
+		}
+	}
+	return res, err
+}
+
+// behave does what do says for r; old is the Request before it.
+func behave(ctx context.Context, do string, r, old *sdk.Request) (*sdk.Result, error) {
 	switch do {
 	case "wait":
 		return wait(ctx, r)
@@ -1159,7 +1176,8 @@ func succeed(r *sdk.Request) *sdk.Result {
 }
 
 // ask asks for the Input that inputs.input describes ({type, prompt,
-// schema}) on the first attempt, and waits for it. On a later attempt it
+// schema}) on the first attempt, and waits for it, or, with inputs.outputs,
+// succeeds with those without its answer. On a later attempt it
 // gives back what it got: the attempt, the idempotency key, the answers,
 // and the value of a secret answer it resolves.
 func ask(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
@@ -1176,6 +1194,9 @@ func ask(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
 		name, err := r.RequestInput(ctx, sdk.InputRequest{Type: typ, Prompt: prompt, Schema: sch})
 		if err != nil {
 			return nil, err
+		}
+		if _, ok := r.Inputs["outputs"]; ok {
+			return succeed(r), nil
 		}
 		return nil, sdk.AwaitingInput(name)
 	}

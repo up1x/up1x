@@ -71,6 +71,9 @@ there ([`../secrets.md`](../secrets.md)).
     `runsPrograms: false`. An
     implementation is never lighter, and never writes: the Run that
     resolves a value is not judged by Policy.
+- **Not for a Composition yet.** A kind whose `owner` is `compose` cannot
+  implement it, and a Package with one is refused: the Runs below its
+  `resolve` would keep the value in their outputs.
 
 The kernel makes one Run of `resolve` for each key of a Secret it
 resolves, as a child of the Run that needs the value

@@ -48,18 +48,20 @@ func TestWhatOtherPackagesBringIsNotCheckedForAPackageAlone(t *testing.T) {
 	}
 }
 
-// resolver is a Composition body that implements the Interface of secret
-// sources, whose resolve makes calls. Its traits follow from those.
+// readTraits are those of an action that only reads.
+const readTraits = "{ effect: read, reversibility: reversible, idempotent: true, dryRun: false, privilege: user, runsPrograms: false }"
+
+// resolver is a Composition body that implements an Interface whose action
+// resolve writes. Its own makes calls and says that it reads, which holds only
+// if they do.
 func resolver(children, calls string) string {
 	return "  versions: [{ name: v1, served: true, storage: true, schema: { spec: { type: object, properties: { store: { type: string, x-up1x-ref: { interface: vault.example.com/v1 } } } } } }]\n" +
-		"  implements: [{ interface: secretsource.up1x.dev/v1 }]\n  compose: " + children + "\n  actions:\n" +
-		"    - name: resolve\n      inputs: { type: object, properties: { secret: { type: string }, key: { type: string } } }\n" +
-		"      outputs: { value: x }\n      calls: " + calls + "\n"
+		"  implements: [{ interface: ask.example.com/v1 }]\n  compose: " + children + "\n  actions:\n" +
+		"    - name: resolve\n      traits: " + readTraits + "\n      calls: " + calls + "\n"
 }
 
 func TestTheTraitsOfACompositionAloneAreNotGuessed(t *testing.T) {
 	const (
-		read   = "{ effect: read, reversibility: reversible, idempotent: true, dryRun: false, privilege: user }"
 		group  = "stack.example.com"
 		remote = "[{ id: web, template: { apiVersion: web.example.com/v1, kind: Service } }]"
 	)
@@ -67,8 +69,10 @@ func TestTheTraitsOfACompositionAloneAreNotGuessed(t *testing.T) {
 		files := map[string]string{
 			"pkgs/stack/up1x-package.yaml": pluginPackage("stack", "1.0.0", "{ kinds: [Own], actions: true }", ""),
 			"pkgs/stack/bin/plugin":        "#!/bin/sh\n",
+			"pkgs/stack/defs/asker.yaml": definition("ask.example.com", "Asker", "askers", "  abstract: true\n  versions: [{ name: v1, served: true, storage: true }]\n"+
+				"  actions: [{ name: resolve, traits: "+userTraits+" }]\n"),
 			"pkgs/stack/defs/own.yaml": definition(group, "Own", "owns", "  owner: { plugin: stack }\n  actions:\n"+
-				"    - { name: look, traits: "+read+" }\n    - { name: change, traits: "+userTraits+" }\n"),
+				"    - { name: look, traits: "+readTraits+" }\n    - { name: change, traits: "+userTraits+" }\n"),
 		}
 		for name, body := range defs {
 			files["pkgs/stack/defs/"+name+".yaml"] = definition(group, strings.ToUpper(name[:1])+name[1:], name+"s", "  owner: { compose: true }\n"+body)
@@ -86,12 +90,12 @@ func TestTheTraitsOfACompositionAloneAreNotGuessed(t *testing.T) {
 		"a slot of another Package":  {pkg(map[string]string{"site": resolver("[]", "[{ id: a, slot: store, action: read }]")}), ""},
 		"a child that has such a child": {pkg(map[string]string{
 			"site":  resolver(own("Inner"), "[{ id: a, child: it, action: look }]"),
-			"inner": "  compose: " + remote + "\n  actions: [{ name: look, calls: [{ id: a, child: web, action: look }] }]\n",
+			"inner": "  compose: " + remote + "\n  actions: [{ name: look, traits: " + readTraits + ", calls: [{ id: a, child: web, action: look }] }]\n",
 		}), ""},
-		"its own child that reads":   {pkg(map[string]string{"site": resolver(own("Own"), "[{ id: a, child: it, action: look }]")}), ""},
-		"its own child that changes": {pkg(map[string]string{"site": resolver(own("Own"), "[{ id: a, child: it, action: change }]")}), "has effect write"},
-		"a slot in another action": {pkg(map[string]string{"site": resolver(own("Own"), "[{ id: a, child: it, action: change }]") +
-			"    - { name: other, calls: [{ id: a, slot: store, action: read }] }\n"}), "has effect write"},
+		"its own child that reads":   {pkg(map[string]string{"site": resolver(own("Own"), "[{ id: a, child: it, action: look }]")}), "has a lighter effect"},
+		"its own child that changes": {pkg(map[string]string{"site": resolver(own("Own"), "[{ id: a, child: it, action: change }]")}), ""},
+		"a slot in another action": {pkg(map[string]string{"site": resolver(own("Own"), "[{ id: a, child: it, action: look }]") +
+			"    - { name: other, calls: [{ id: a, slot: store, action: read }] }\n"}), "has a lighter effect"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := check(t, c.files, "stack")

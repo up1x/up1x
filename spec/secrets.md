@@ -5,7 +5,8 @@ A Secret ([`kinds.md`](kinds.md)) declares where its value lives. With
 encrypted with the key of the store. A Secret whose source is
 `{ref: <kind>/<name>}` takes no value: an object of a kind that
 implements `secretsource.up1x.dev/v1` ([`interfaces/`](interfaces/))
-keeps them, and the kernel resolves them there.
+keeps them, and the kernel resolves them there. That is a kind of a plugin: a
+Composition cannot implement the Interface yet.
 
 ## Keys
 

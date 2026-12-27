@@ -125,6 +125,48 @@ func (k *Kind) MostTraits(action string, base kinds.Traits) kinds.Traits {
 	return out
 }
 
+// HeaviestTraits returns the heaviest traits that the action named action may
+// have for any object of the kind, as MostTraits does. Those of an action of a
+// Composition come from the actions it calls: what a slot or an orchestrator leads
+// to is not known, and counts as the heaviest of all.
+func (k *Kind) HeaviestTraits(action string) kinds.Traits {
+	return k.heaviestTraits(action, map[*kinds.Action]kinds.Traits{})
+}
+
+// heaviestTraits is HeaviestTraits. known holds what it found so far, as many
+// calls may lead to one action.
+func (k *Kind) heaviestTraits(action string, known map[*kinds.Action]kinds.Traits) kinds.Traits {
+	a := k.Action(action)
+	if a == nil {
+		return kinds.Worst()
+	}
+	if t, ok := known[a]; ok {
+		return t
+	}
+	base := a.Traits.Complete()
+	switch {
+	case a.Orchestrates:
+		base = kinds.Worst()
+	case k.composition != nil:
+		var ts []kinds.Traits
+		if ca := k.composition.Actions[action]; ca != nil {
+			for _, call := range ca.Calls {
+				t := kinds.Worst()
+				if call.Child != nil {
+					t = call.Child.Kind.heaviestTraits(call.Action, known)
+				}
+				ts = append(ts, t)
+			}
+		}
+		base = kinds.Worst(ts...)
+		if a.Traits != nil {
+			base = base.Heavier(*a.Traits)
+		}
+	}
+	known[a] = k.MostTraits(action, base)
+	return known[a]
+}
+
 // Agentic reports whether the action named action is agentic: its
 // Definition says so, or the root files add it.
 func (k *Kind) Agentic(action string) bool {

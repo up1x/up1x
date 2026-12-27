@@ -427,12 +427,11 @@ func TestADamagedBecomePasswordFailsTheRunWithAReason(t *testing.T) {
 
 func TestARootRunWhosePluginIsKilledSaysItsProgramMayStillRun(t *testing.T) {
 	e := newRootEnvWith(t, "", execSetup{config: map[string]any{"ignoreCancel": true}, cancelGrace: 300 * time.Millisecond})
-	name := e.submit(e.object("Tool", "t", `{}`), "sudo", runOptions{inputs: map[string]any{"do": "hang"}})
+	file := filepath.Join(t.TempDir(), "never")
+	name := e.submit(e.object("Tool", "t", `{}`), "sudo", runOptions{inputs: map[string]any{"do": "wait", "file": file}})
 	e.give(name, "pw")
-	e.awaitPhase(name, kinds.PhaseRunning)
-	for !e.invoker.Cancel(t.Context(), name) {
-		time.Sleep(10 * time.Millisecond)
-	}
+	awaitFile(t, file+".started")
+	e.invoker.Cancel(t.Context(), name)
 	// The log says so, and so does the question: though the action is idempotent, it
 	// does not run again beside that program.
 	c := e.awaitUnknown(name)

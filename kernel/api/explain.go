@@ -95,12 +95,8 @@ func (s *Server) explain(ctx context.Context, p ExplainParams) (Explanation, err
 		out.Implements = append(out.Implements, i.Interface)
 	}
 	for _, a := range k.Spec.Actions {
-		var base kinds.Traits
-		if a.Traits != nil {
-			base = *a.Traits
-		}
 		ai := ActionInfo{
-			Name: a.Name, Description: a.Description, Traits: k.MostTraits(a.Name, base),
+			Name: a.Name, Description: a.Description, Traits: k.HeaviestTraits(a.Name),
 			Inputs: a.Inputs, Outputs: a.Outputs, Orchestrates: a.Orchestrates, Agentic: k.Agentic(a.Name),
 		}
 		if a.InputsFrom != nil {

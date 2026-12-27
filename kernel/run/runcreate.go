@@ -390,11 +390,8 @@ func childOf(ctx context.Context, tx *store.Tx, b *binding, req *Request, key st
 	if err != nil {
 		return err
 	}
-	b.mu.Lock()
-	stopping := b.cancelled
-	b.mu.Unlock()
-	if c.Status.Phase.Final() || stopping != "" {
-		return errorf(CodeConflict, ReasonParentEnding, "run %s is ending; it makes no child Run", b.run)
+	if err := b.makesNoChild(c); err != nil {
+		return err
 	}
 	p, err := principal.Parse(c.Spec.Principal)
 	if err != nil {

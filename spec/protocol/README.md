@@ -99,7 +99,8 @@ After answering `shutdown` the plugin exits. A plugin that has not exited
 A plugin stops an action it was asked to cancel and answers its
 `action/invoke` with an error whose reason is `Cancelled`. A plugin that
 does not stop within 10 seconds of `action/cancel` is killed, and the
-outcome of the Run becomes unknown.
+outcome of the Run becomes unknown, unless the Run was cancelled and its
+action changes nothing: it is then Cancelled.
 
 ### Run tokens
 
@@ -117,7 +118,8 @@ of the Run is unknown, whatever the plugin answers. A plugin that stops
 the action at its deadline on its own and answers `Cancelled` before the
 kernel cancels has also timed out: the outcome is unknown, not failed.
 Only an answer `Cancelled` after `action/cancel` with the reason
-`Cancelled` makes the Run Cancelled.
+`Cancelled` makes the Run Cancelled, or one that asks to go on, such as
+`Waiting`, that crossed it ([`../runs.md`](../runs.md#invoking-a-run)).
 
 ### Files and folders
 
@@ -191,6 +193,7 @@ without them.
 | key without a value | -32019 | `SecretValueNotSet` |
 | secret source not found: no installed kind, or no object, of the name the Secret gives | -32019 | `SecretSourceNotFound` |
 | kind of the secret source does not implement `secretsource.up1x.dev/v1` | -32016 | `SecretSourceNotImplemented` |
+| secret source, for a Run that ended, or that is being cancelled or timed out | -32018 | `ParentEnding` |
 | secret source not `Ready`, or what it refers to not ready, retryable | -32020 | `SecretSourceNotReady` |
 | root files make `resolve` of the secret source write | -32010 | `SecretSourceNotReadOnly` |
 | root files make `resolve` of the secret source need root | -32010 | `SecretSourceNeedsRoot` |

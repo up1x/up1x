@@ -78,7 +78,7 @@ func sourceError(code jsonrpc.Code, reason string, se *secret.SourceError, forma
 // refuse with. The value goes only to the Run of b; the child keeps it
 // nowhere.
 func (iv *Invoker) fromSource(ctx context.Context, b *binding, c Created, se *secret.SourceError) (secret.Value, string, *jsonrpc.Error, error) {
-	child, refused, err := iv.makeResolveChild(ctx, c, se)
+	child, refused, err := iv.makeResolveChild(ctx, b, c, se)
 	if err != nil || refused != nil {
 		return secret.Value{}, "", refused, err
 	}
@@ -159,10 +159,10 @@ func childFailed(se *secret.SourceError, c Created) *jsonrpc.Error {
 }
 
 // makeResolveChild checks the source of se and makes, within one
-// transaction, the child Run of the Run c that resolves its key there,
+// transaction, the child Run of c, the Run of b, that resolves its key there,
 // judged as its parent was and Running, or returns the error to refuse
 // with. No child is made when it is refused.
-func (iv *Invoker) makeResolveChild(ctx context.Context, c Created, se *secret.SourceError) (Created, *jsonrpc.Error, error) {
+func (iv *Invoker) makeResolveChild(ctx context.Context, b *binding, c Created, se *secret.SourceError) (Created, *jsonrpc.Error, error) {
 	cat := iv.catalog.Load()
 	if cat == nil {
 		return Created{}, jsonrpc.NewError(jsonrpc.CodeWaiting, ConditionWorkspaceNotLoaded, ErrWorkspaceNotLoaded.Error()), nil
@@ -188,7 +188,14 @@ func (iv *Invoker) makeResolveChild(ctx context.Context, c Created, se *secret.S
 	var child Created
 	var refused *jsonrpc.Error
 	err = iv.opts.Store.Tx(ctx, func(tx *store.Tx) error {
-		var err error
+		now, err := Get(ctx, tx, b.run)
+		if err != nil {
+			return err
+		}
+		if e, ok := errors.AsType[*Error](b.makesNoChild(now)); ok {
+			refused = sourceError(jsonrpc.Code(e.Code), e.Reason, se, "%s", e.Message)
+			return nil
+		}
 		child, refused, err = iv.resolveChildIn(ctx, tx, c, se, src)
 		return err
 	})

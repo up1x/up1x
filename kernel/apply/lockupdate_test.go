@@ -446,3 +446,31 @@ func TestAnUpgradeGoesWithTheRootFilesThatFitIt(t *testing.T) {
 		t.Errorf("changes = %s, want a converge of Host local", stringOf(t, res.Changes))
 	}
 }
+
+func TestAnUpgradeShowsNoOtherTraitsOfACompositionThatStays(t *testing.T) {
+	const nested = "apiVersion: up1x.dev/v1alpha1\nkind: Definition\nmetadata: { name: farms.dev.example.com }\nspec:\n" +
+		"  group: dev.example.com\n  names: { kind: Farm, plural: farms, singular: farm }\n  owner: { compose: true }\n" +
+		"  versions: [{ name: v1, served: true, storage: true, schema: { spec: { type: object, properties: { tell: { type: string, x-up1x-ref: { interface: notify.up1x.dev/v1 } } } } } }]\n" +
+		"  compose: [{ id: it, template: { apiVersion: dev.example.com/v1, kind: Host } }]\n" +
+		"  actions:\n    - { name: up, calls: [{ id: a, child: it, action: deploy }] }\n" +
+		"    - { name: heavy, traits: { privilege: root }, calls: [{ id: a, child: it, action: deploy }] }\n" +
+		"    - { name: tell, calls: [{ id: a, child: it, action: deploy }, { id: b, slot: tell, action: send }] }\n"
+	fs := wsFiles(localDev("traits: [{ kind: Host, action: deploy, set: { idempotent: false } }, { kind: Farm, action: up, set: { reversibility: irreversible } }]\n"))
+	fs["pkgs/dev/defs/farm.yaml"] = nested
+	fs["pkgs/dev/defs/estate.yaml"] = strings.NewReplacer("farms", "estates", "farm", "estate", "Farm", "Estate", "kind: Host }", "kind: Farm }",
+		"action: deploy", "action: up").Replace(nested)
+	e := newWorkspace(t, fs)
+	e.trust()
+	e.apply(apply.WorkspaceRequest{})
+	e.write("pkgs/dev/up1x-package.yaml", strings.Replace(fs["pkgs/dev/up1x-package.yaml"], "version: 1.0.0", "version: 1.1.0", 1))
+	res, err := e.try(apply.WorkspaceRequest{DryRun: true})
+	if err != nil || res.NeedsConfirmation == nil || res.NeedsConfirmation.Packages[0].Was == nil {
+		t.Fatalf("apply = %+v, %v; want a confirmation of a change", res, err)
+	}
+	byName := func(a, b apply.InstallKind) int { return strings.Compare(a.Kind, b.Kind) }
+	p := res.NeedsConfirmation.Packages[0]
+	now, was := slices.SortedFunc(slices.Values(p.Kinds), byName), slices.SortedFunc(slices.Values(p.Was.Kinds), byName)
+	if a, b := stringOf(t, now), stringOf(t, was); a != b || !strings.Contains(a, "Estate") {
+		t.Errorf("the kinds are\n%s\nand were\n%s\nwant the same", a, b)
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/up1x/up1x/kernel/plugin"
 	"github.com/up1x/up1x/kernel/store"
 )
 
@@ -21,6 +22,45 @@ func (iv *Invoker) HasMask(name string) bool {
 	iv.mu.Lock()
 	defer iv.mu.Unlock()
 	return iv.maskers[name] != nil
+}
+
+// Rebind makes the Run named name, on an instance, look as it does from when the outcome of
+// its attempt is written until Invoke returns, and returns what ends that.
+func (iv *Invoker) Rebind(name string, inst *plugin.Instance, attempt int) (unbind func()) {
+	b := &binding{run: name, instance: inst, answered: make(chan struct{}), attempt: attempt}
+	iv.mu.Lock()
+	defer iv.mu.Unlock()
+	iv.byRun[name] = b
+	return func() { iv.unbind(b) }
+}
+
+// LetGo makes the invoke of the Run named name look as it does once it no longer takes a
+// cancel, though Stop has just found it.
+func (iv *Invoker) LetGo(name string) {
+	iv.mu.Lock()
+	defer iv.mu.Unlock()
+	iv.byRun[name].gone = true
+}
+
+// Invoking reports whether the Run named name is being invoked, or gets ready to be.
+func (iv *Invoker) Invoking(name string) bool {
+	iv.mu.Lock()
+	defer iv.mu.Unlock()
+	return iv.byRun[name] != nil
+}
+
+// Cancelling reports whether the invoke of the Run named name knows that the Run is
+// cancelled.
+func (iv *Invoker) Cancelling(name string) bool {
+	iv.mu.Lock()
+	b := iv.byRun[name]
+	iv.mu.Unlock()
+	if b == nil {
+		return false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.cancelled != ""
 }
 
 // Sweep lets go of what f holds of Runs that ended a while ago.

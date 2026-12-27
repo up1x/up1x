@@ -400,43 +400,94 @@ func (l *loaded) installedRows(ctx context.Context, st *store.Store) (map[string
 		}
 		out[key.Name] = w
 	}
-	for _, key := range slices.SortedFunc(maps.Keys(recs), compareKeys) {
-		if key.APIVersion != kinds.APIVersion || key.Kind != kinds.Definition {
-			continue
-		}
-		var spec kinds.DefinitionSpec
-		if err := value.UnmarshalValue(recs[key].Object.Spec, &spec); err != nil {
+	defs := installedKinds{l: l, specs: map[string]*kinds.DefinitionSpec{}, known: map[string]InstallAction{}}
+	keys := slices.SortedFunc(maps.Keys(recs), compareKeys)
+	keys = slices.DeleteFunc(keys, func(k object.Key) bool { return k.APIVersion != kinds.APIVersion || k.Kind != kinds.Definition })
+	specs := make([]kinds.DefinitionSpec, len(keys))
+	for i, key := range keys {
+		if err := value.UnmarshalValue(recs[key].Object.Spec, &specs[i]); err != nil {
 			return nil, fmt.Errorf("read %s: %w", describe(recs[key].Object), err)
 		}
+		defs.specs[specs[i].Group+"/"+specs[i].Names.Kind] = &specs[i]
+	}
+	for i, key := range keys {
 		for _, o := range recs[key].Object.Metadata.OwnerReferences {
-			if w := out[o.Name]; w != nil && o.Kind == kinds.Package && !spec.Abstract {
-				w.Kinds = append(w.Kinds, l.installedKind(&spec))
+			if w := out[o.Name]; w != nil && o.Kind == kinds.Package && !specs[i].Abstract {
+				w.Kinds = append(w.Kinds, defs.row(&specs[i]))
 			}
 		}
 	}
 	return out, nil
 }
 
-// installedKind returns the kind of a stored Definition as the install table
-// lists it, with the traits of the root files as they are now, so that it
-// differs from the row of the new one only by what the Package changes.
-func (l *loaded) installedKind(spec *kinds.DefinitionSpec) InstallKind {
+// installedKinds lists the kinds of stored Definitions as the install table
+// does, with the traits of the root files as they are now, so that each differs
+// from the row of the new one only by what the Package changes.
+type installedKinds struct {
+	l *loaded
+	// specs are the Definitions by the name of their kind, <group>/<Kind>, and
+	// known the actions found so far, by that name and their own.
+	specs map[string]*kinds.DefinitionSpec
+	known map[string]InstallAction
+}
+
+func (d *installedKinds) row(spec *kinds.DefinitionSpec) InstallKind {
 	ik := InstallKind{Kind: spec.Group + "/" + spec.Names.Kind}
 	for _, a := range spec.Actions {
-		ia := InstallAction{Name: a.Name, Traits: a.Traits.Complete(), Agentic: a.Agentic}
-		for _, w := range a.TraitsWhen {
-			ia.Traits = ia.Traits.Heavier(w.Set)
-		}
-		for _, o := range l.spec.Traits {
-			if k, err := l.cat.Kind(o.Kind); err != nil || k.Name() != ik.Kind || o.Action != a.Name {
-				continue
-			}
-			ia.Traits = ia.Traits.Heavier(o.Set.Traits)
-			ia.Agentic = ia.Agentic || o.Set.Agentic != nil && *o.Set.Agentic
-		}
-		ik.Actions = append(ik.Actions, ia)
+		ik.Actions = append(ik.Actions, d.action(ik.Kind, a.Name))
 	}
 	return ik
+}
+
+// action returns the action named name of kind, with its heaviest traits, as
+// catalog.Kind.HeaviestTraits finds them for a kind that is installed.
+func (d *installedKinds) action(kind, name string) InstallAction {
+	id := kind + " " + name
+	if ia, ok := d.known[id]; ok {
+		return ia
+	}
+	unknown := InstallAction{Name: name, Traits: kinds.Worst()}
+	spec := d.specs[kind]
+	if spec == nil {
+		return unknown
+	}
+	i := slices.IndexFunc(spec.Actions, func(a kinds.Action) bool { return a.Name == name })
+	if i < 0 {
+		return unknown
+	}
+	a := &spec.Actions[i]
+	ia := InstallAction{Name: name, Traits: a.Traits.Complete(), Agentic: a.Agentic}
+	switch {
+	case a.Orchestrates:
+		ia.Traits = kinds.Worst()
+	case spec.Owner.Compose:
+		var ts []kinds.Traits
+		for _, c := range a.Calls {
+			t := kinds.Worst() // of a slot, which may lead to anything
+			if j := slices.IndexFunc(spec.Compose, func(ch kinds.Child) bool { return c.Child != "" && ch.ID == c.Child }); j >= 0 {
+				of := spec.Compose[j].Template
+				group, _, _ := strings.Cut(of.APIVersion, "/")
+				t = d.action(group+"/"+of.Kind, c.Action).Traits
+			}
+			ts = append(ts, t)
+		}
+		ia.Traits = kinds.Worst(ts...)
+		if a.Traits != nil {
+			ia.Traits = ia.Traits.Heavier(*a.Traits)
+		}
+	}
+	for _, w := range a.TraitsWhen {
+		ia.Traits = ia.Traits.Heavier(w.Set)
+	}
+	for _, o := range d.l.spec.Traits {
+		if k, err := d.l.cat.Kind(o.Kind); err != nil || k.Name() != kind || o.Action != name {
+			continue
+		}
+		ia.Traits = ia.Traits.Heavier(o.Set.Traits)
+		ia.Agentic = ia.Agentic || o.Set.Agentic != nil && *o.Set.Agentic
+	}
+	d.known[id] = ia
+	return ia
 }
 
 // packageChanges returns how each Package that changes says differs from
@@ -486,11 +537,7 @@ func (l *loaded) row(p *packages.Package, change string) (InstallPackage, error)
 func kindRow(k *catalog.Kind) InstallKind {
 	ik := InstallKind{Kind: k.Name()}
 	for _, a := range k.Spec.Actions {
-		var base kinds.Traits
-		if a.Traits != nil {
-			base = *a.Traits
-		}
-		ik.Actions = append(ik.Actions, InstallAction{Name: a.Name, Traits: k.MostTraits(a.Name, base), Agentic: k.Agentic(a.Name)})
+		ik.Actions = append(ik.Actions, InstallAction{Name: a.Name, Traits: k.HeaviestTraits(a.Name), Agentic: k.Agentic(a.Name)})
 	}
 	return ik
 }

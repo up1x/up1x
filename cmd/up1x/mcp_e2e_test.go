@@ -28,7 +28,7 @@ func TestAnAgentRunsAndAppliesOverStdio(t *testing.T) {
 	w.must("apply")
 	a := w.agent()
 
-	if list := a.request("tools/list", "").Result.Tools; !slices.ContainsFunc(list, func(t struct{ Name string }) bool { return t.Name == "up1x_run" }) {
+	if list := a.request("tools/list", "").Result.Tools; !slices.ContainsFunc(list, func(t mcpTool) bool { return t.Name == "up1x_run" }) {
 		t.Errorf("tools = %v, want up1x_run", list)
 	}
 	if r := a.call("up1x_run", `{"up1x_target":"command/hello"}`); r.Phase != "Succeeded" {
@@ -68,10 +68,16 @@ type mcpAgent struct {
 	lines *bufio.Reader
 }
 
+// mcpTool is what the tests read of a tool.
+type mcpTool struct {
+	Name        string
+	Annotations struct{ ReadOnlyHint, DestructiveHint bool }
+}
+
 // mcpAnswer is what the tests read of an answer of up1x mcp.
 type mcpAnswer struct {
 	Result struct {
-		Tools             []struct{ Name string }
+		Tools             []mcpTool
 		IsError           bool
 		StructuredContent mcpResult
 	}

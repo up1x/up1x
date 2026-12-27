@@ -1,6 +1,7 @@
 package catalog_test
 
 import (
+	"fmt"
 	"strconv"
 	"strings"
 	"testing"
@@ -278,5 +279,36 @@ func TestCompositionsRenderAtMostAThousandObjects(t *testing.T) {
 	wantProblem(t, r.err, "pkgs/stack/defs/outer.yaml", "renders more than 1000 objects")
 	if has(asErrors(t, r.err), "pkgs/stack/defs/inner.yaml", "renders more than") {
 		t.Error("Inner, which renders 101 objects, is rejected")
+	}
+}
+
+func TestTheHeaviestTraitsOfACompositionAreThoseOfWhatItCalls(t *testing.T) {
+	t.Parallel()
+	files := stackFiles(siteChildren + "  actions:\n" +
+		"    - { name: up, calls: [{ id: a, child: web, action: deploy }] }\n" +
+		"    - { name: written, traits: { privilege: root }, calls: [{ id: a, child: web, action: deploy }] }\n" +
+		"    - { name: tell, calls: [{ id: a, child: web, action: deploy }, { id: b, slot: notifier, action: send }] }\n" +
+		"    - { name: none, calls: [] }\n")
+	// What a condition may add counts, and so does what the root files do.
+	files["pkgs/web/defs/service.yaml"] = strings.Replace(files["pkgs/web/defs/service.yaml"], "traits: "+userTraits+" }",
+		"traits: "+userTraits+", traitsWhen: [{ if: \"has(self.spec.host)\", set: { runsPrograms: true } }] }", 1)
+	files["pkgs/stack/defs/block.yaml"] = definition("stack.example.com", "Block", "blocks", "  owner: { compose: true }\n"+
+		"  compose: [{ id: site, template: { apiVersion: stack.example.com/v1, kind: Site } }]\n"+
+		"  actions: [{ name: up, calls: [{ id: a, child: site, action: up }, { id: b, child: site, action: up }] }]\n")
+	files["up1x.yaml"] += "traits: [{ kind: Site, action: up, set: { reversibility: irreversible } }]\n"
+	r := mustInstall(t, files)
+	for name, want := range map[string]string{
+		"Site up": "write irreversible user true", "Site written": "write reversible root true", "Site tell": "write irreversible root true",
+		"Site none": "write irreversible root true", "Block up": "write irreversible user true", "Service deploy": "write reversible user true",
+	} {
+		kind, action, _ := strings.Cut(name, " ")
+		k, err := r.cat.Kind(kind)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tr := k.HeaviestTraits(action)
+		if got := fmt.Sprint(tr.Effect, " ", tr.Reversibility, " ", tr.Privilege, " ", *tr.RunsPrograms); got != want {
+			t.Errorf("%s = %s, want %s", name, got, want)
+		}
 	}
 }

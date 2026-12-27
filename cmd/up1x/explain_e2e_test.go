@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -180,6 +181,59 @@ func TestSchemaSyncWritesASchemaThatAGeneralValidatorReads(t *testing.T) {
 	} {
 		if valid(text) == nil {
 			t.Errorf("the schema takes an unknown field:\n%s", text)
+		}
+	}
+}
+
+func TestExplainShowsWhatTheActionsOfACompositionMayDo(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	w.write("up1x.yaml", "up1x: 1\nproject: { name: home }\npackages: [../../plugins/http, ./pkgs/lamps]\n")
+	w.write("pkgs/lamps/up1x-package.yaml", "package: { name: lamps, version: 1.0.0 }\ndefinitions: [\"defs/*.yaml\"]\n")
+	w.write("pkgs/lamps/defs/lamp.yaml", `apiVersion: up1x.dev/v1alpha1
+kind: Definition
+metadata: { name: lamps.lamps.example.com }
+spec:
+  group: lamps.example.com
+  names: { kind: Lamp, plural: lamps, singular: lamp }
+  owner: { compose: true }
+  versions:
+    - name: v1
+      served: true
+      storage: true
+      schema: { spec: { type: object, properties: { tell: { type: string, x-up1x-ref: { interface: notify.up1x.dev/v1 } } } } }
+  compose:
+    - id: api
+      template: { apiVersion: http.up1x.dev/v1alpha1, kind: HttpApi, spec: { baseURL: "http://127.0.0.1:1" } }
+  actions:
+    - { name: show, calls: [{ id: state, child: api, action: get, with: { path: /state } }] }
+    - name: turn-on
+      calls:
+        - { id: state, child: api, action: get, with: { path: /state } }
+        - { id: set, child: api, action: post, with: { path: /on } }
+    - { name: tell, calls: [{ id: state, child: api, action: get }, { id: send, slot: tell, action: send, with: { text: hi } }] }
+`)
+	table := w.must("trust").stdout
+	w.must("apply")
+	explained := w.must("explain", "lamp").stdout
+	for _, want := range []string{
+		"show: read, reversible, idempotent, no dry run, user\n",
+		"turn-on: write, irreversible, not idempotent, no dry run, user\n",
+		"tell: write, irreversible, not idempotent, no dry run, root, runs programs\n",
+	} {
+		if !strings.Contains(explained, want) || !strings.Contains(table, want) {
+			t.Errorf("explain printed\n%s\nand trust\n%s\nwant %q", explained, table, want)
+		}
+	}
+	hints := map[string]string{}
+	for _, tool := range w.agent("--action-tools").request("tools/list", "").Result.Tools {
+		hints[tool.Name] = fmt.Sprintf("read only %t, destructive %t", tool.Annotations.ReadOnlyHint, tool.Annotations.DestructiveHint)
+	}
+	for name, want := range map[string]string{
+		"lamp_show": "read only true, destructive false", "lamp_turn-on": "read only false, destructive true", "lamp_tell": "read only false, destructive true",
+	} {
+		if hints[name] != want {
+			t.Errorf("the tool %s is %q, want %q, of %v", name, hints[name], want, hints)
 		}
 	}
 }

@@ -576,7 +576,12 @@ Stale, so that they can no longer be answered. When its plugin is just
 asked for the plan of its approval, that is sent `action/cancel`, and
 what it still answers is dropped. A Running Run that is
 being invoked is sent `action/cancel`, and one waiting for its next
-attempt is Cancelled. A Run in the phase Unknown, until the kernel has
+attempt or for its children is Cancelled, as is one whose plugin was not asked
+yet. Once `api/cancel` answered without an error, the Run is not invoked again
+by itself and makes no more children, those that resolve a Secret included,
+however the invoke that was under way ends ([below](#invoking-a-run)). Only the
+kernel that took the cancel knows of it until then: when that stops before the
+invoke has ended, the next one resolves the Run as any other that was Running. A Run in the phase Unknown, until the kernel has
 resolved it, is not cancelled (code `-32018`, reason `NotCancellable`).
 A Run that has ended is not changed (code `-32018`, reason `Finished`).
 
@@ -633,7 +638,8 @@ How an invoke ends:
 | answers with outputs that make the answer larger than a message can be | Failed, reason `MessageTooLarge`, code `-32603`, never retried: the action may already have taken effect ([`protocol/`](protocol/README.md#messages)) |
 | answers with an error | Failed with its code, reason (`PluginError` when it names none), message, `retryable` and `details`. A message or a reason of more than 64 KiB is cut there, once its secrets are masked, and ends with how many bytes are left out; the whole message is in the log of the Run, stream `stderr`, when its action stores logs. Details of more than 64 KiB as JSON are left out |
 | stops after `action/cancel` with the reason `Cancelled` | Cancelled |
-| dies, times out, or is killed after `action/cancel` | Unknown |
+| answers a cancelled Run with something to go on after: `-32020 Waiting`, `-32011 AwaitingInput`, or an error that is `retryable` | Cancelled, with the children it waits for |
+| dies, times out, or is killed after `action/cancel` | Unknown, or Cancelled when the Run was cancelled and its action has the effect `none` or `read` |
 
 `status.error.details` keeps the `details` of the plugin's error, such as
 the `exitCode` of a program, so that a failed Run records them too. Details
@@ -668,6 +674,10 @@ ran it is gone:
 - An action with the effect `none` or `read`, or a `write` that is
   idempotent, runs again with the next attempt, up to 3 attempts. The
   executor waits 10s before attempt 2 and 20s before attempt 3.
+- A Run that was cancelled does not run again by itself, as though its attempts
+  had run out: when its plugin did not stop and had to be killed, when it was past
+  its timeout already, or when the kernel could not keep the outcome. One with the effect `none` or `read` is
+  Cancelled instead, as nothing about it is unknown.
 - When the attempts of an action with the effect `none` or `read` run
   out, the Run fails with the reason `UnknownRetriesExhausted`.
 - A `write` with `privilege: root` never runs again by itself, idempotent or

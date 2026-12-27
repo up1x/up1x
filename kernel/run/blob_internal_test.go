@@ -74,7 +74,7 @@ func newBlobEnv(t *testing.T) *blobEnv {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if e.a, err = e.iv.bind("a", uids["a"], e.inst, target{}, false); err != nil {
+	if e.a, err = e.iv.bind("a", uids["a"], 1, e.inst, target{}, false); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { e.iv.unbind(e.a) })

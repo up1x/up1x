@@ -105,7 +105,9 @@ fetched: a Package from git that is not in the cache is an error.
 `traits`, `inputs` or `inputsFrom` (the field of the spec of each object that
 holds the schema), `outputs`, `orchestrates` and `agentic`. The traits are
 the heaviest the action may have for an object of the kind, as in the install
-table.
+table. Those of an action of a Composition come from the actions that it calls,
+each at its heaviest; what a slot or an orchestrating action leads to is not
+known for the kind, and counts as the heaviest of all.
 
 With `field`, a path such as `spec.host`, it returns `apiVersion`, `names`,
 `origin`, `field` and `fieldSchema`: the schema of that field, with what

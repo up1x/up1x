@@ -1251,7 +1251,7 @@ func (x *Executor) failStart(ctx context.Context, name string, se *StartError) (
 func (x *Executor) Cancel(ctx context.Context, name string) (Created, error) {
 	var c Created
 	var children []string
-	err := x.opts.Invoker.Stop(ctx, name, func(tx *store.Tx, invoked bool) error {
+	err := x.opts.Invoker.Stop(ctx, name, func(tx *store.Tx, attempt int) error {
 		var err error
 		if c, err = Get(ctx, tx, name); err != nil {
 			return err
@@ -1259,7 +1259,9 @@ func (x *Executor) Cancel(ctx context.Context, name string) (Created, error) {
 		if c.Status.Phase.Final() {
 			return errorf(CodeConflict, ReasonFinished, "run %s is %s already", name, c.Status.Phase)
 		}
-		if invoked && c.Status.Phase == kinds.PhaseRunning {
+		// An invoke whose outcome is written, which is about to end, leaves the Run
+		// at its next attempt, or waiting.
+		if s := StateOf(c.Status); s.Phase == kinds.PhaseRunning && s.Condition != WaitingForChildren && attempt == c.Status.Attempt {
 			return nil
 		}
 		children = waitedFor(c)
