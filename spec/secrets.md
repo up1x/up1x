@@ -47,7 +47,7 @@ recorded without them.
 The value reaches the plugin in the answer to that call, never in its arguments or
 its environment. A plugin may put it into the environment of the program that an
 object asks it to run, as `secrets` of a `Command` and of a `Service` do
-([`plugins.md`](plugins.md#service)). The log of a Run masks it. What the program of a
+([`plugins.md`](official/runtime.md#service)). The log of a Run masks it. What the program of a
 `Service` writes later is no log of a Run, and nothing masks it there.
 
 The key that the requests for a webhook are signed with is read by the kernel

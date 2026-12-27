@@ -3,7 +3,7 @@
 The Package `http`: the kind `HttpApi` in the group `http.up1x.dev`, a web
 API at a `baseURL`, with the actions `get`, `head`, `put`, `delete`,
 `post` and `patch`, one per HTTP method. Its contract, the inputs, the
-outputs and the limits are in [`spec/plugins.md`](../../spec/plugins.md#the-package-http).
+outputs and the limits are in [`spec/plugins.md`](../../spec/official/http.md#the-package-http).
 
 ```yaml
 packages: [http@^0.1.0-alpha.1]
@@ -41,5 +41,3 @@ YAML; with `-o json` it is in the Run, under `status.outputs`.
 Wrap an API in a Composition whose actions call those of an `HttpApi`, as
 [`examples/http`](../../examples/http) does: its traits then come from the
 methods it uses.
-
-Build the plugin with `make build`; it is written to `bin/up1x-http`.

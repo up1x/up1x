@@ -17,6 +17,23 @@ branch, and runs `go vet` and the tests on macOS for `main`, `next` and pull
 requests. It also builds the files of a release of every component.
 `make fmt` rewrites files with the configured formatters.
 
+Some tests run in a container, which needs Docker: `make test-sudo` with the real sudo,
+`make test-root` where up1x runs as root, `make test-ssh` with the real ssh and sshd, and
+`make test-systemd`. In the others, what needs Docker or the service manager of your user
+is skipped where there is none. The tests of launchd make a LaunchAgent of their own, and
+remove it.
+
+## Plugins
+
+`make build` in the folder of a plugin writes its program to `bin/up1x-<name>`, where
+its `up1x-package.yaml` names it. To try the plugin, name the working copy in
+`~/.config/up1x/config.yaml`, and the folder of the plugin under `packages` of a
+workspace in the working copy, such as `packages: [../../plugins/exec]`:
+
+```yaml
+dev: { officialSources: [/home/you/up1x] }
+```
+
 ## Releases
 
 up1x and each plugin have versions of their own. The tag `v<version>` releases

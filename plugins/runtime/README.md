@@ -5,7 +5,7 @@ group `runtime.up1x.dev`. Networks and Volumes are those of Docker 25 or
 later, through the `docker` program. A Service runs in Docker, under
 launchd or systemd, or as a process of the plugin.
 The fields, the actions and their traits are in
-[`spec/plugins.md`](../../spec/plugins.md#the-package-runtime).
+[`spec/plugins.md`](../../spec/official/runtime.md#the-package-runtime).
 
 ```yaml
 packages: [runtime@^0.1.0-alpha.1]
@@ -60,9 +60,6 @@ services:
 - A Service that an agent wrote waits for your approval before its program runs outside a
   container, or in one that can write to a folder of the workspace
   ([`runs.md`](../../spec/runs.md#programs-from-an-agent)).
-- `make test-systemd` at the top of the repository tests systemd in a
-  container; the tests of launchd make one LaunchAgent of their own and
-  remove it.
 
 In Docker:
 

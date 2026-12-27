@@ -158,7 +158,7 @@ the lock, an owner runs `up1x trust` before the apply, there or through a contex
 
 Webhooks, such as those of GitHub, come in at `https://<server>/hooks/<path>`
 without a token: they are signed with a Secret instead
-([`spec/plugins.md`](../spec/plugins.md#webhook)). For one at `/hooks/github`:
+([`spec/plugins.md`](../spec/official/events.md#webhook)). For one at `/hooks/github`:
 
 ```yaml
 sources:

@@ -72,7 +72,7 @@ alone.
 
 An event source may take requests from outside, such as those of GitHub when
 something is pushed: a Source of type `webhook`
-([`plugins.md`](plugins.md#webhook)), or that of another plugin
+([`plugins.md`](official/events.md#webhook)), or that of another plugin
 ([`protocol/`](protocol/README.md#sourcerequest)). They come in with
 
 ```text
@@ -100,7 +100,7 @@ does so for a while, GitHub only when someone asks it to.
 A signature says who made a request, not when. Whoever has recorded one can send it
 again. As long as its event is in the event log that adds nothing; once it has left
 it, after 24 hours or sooner when many or large events come in, it makes a new event
-([`plugins.md`](plugins.md#webhook)).
+([`plugins.md`](official/events.md#webhook)).
 
 The body of an answer is the text of its status and no more, and the kernel logs
 nothing of a request. That a value of a Secret was read to verify requests, or why

@@ -7,7 +7,7 @@ when what a URL answers changes, and `webhook` when a request comes in at
 `up1x serve`. A Trigger reads the events of a Source,
 or of the kernel, and runs actions for those that match. Their contract,
 the fields of each type and the events they emit are in
-[`spec/plugins.md`](../../spec/plugins.md#the-package-events).
+[`spec/plugins.md`](../../spec/official/events.md#the-package-events).
 
 ```yaml
 packages: [events@^0.1.0-alpha.1]
@@ -59,5 +59,3 @@ Two things decide whether this backs up anything at night:
   sha256= } }` takes requests at `/hooks/github`.
 - `logtail`, `mqtt`, `chat` and `email` are not supported yet. An apply
   refuses them, and `webhook` on a local kernel.
-
-Build the plugin with `make build`; it is written to `bin/up1x-events`.

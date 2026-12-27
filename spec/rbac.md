@@ -241,7 +241,7 @@ otherwise the Run is Denied. Its own children need nothing more.
 
 ## Sources read from the server
 
-The types `file` and `poll` of a Source ([`plugins.md`](plugins.md#the-package-events))
+The types `file` and `poll` of a Source ([`plugins.md`](official/events.md#the-package-events))
 read files and URLs from the server, and what they read goes to the event log
 without a Run that a Policy could judge. So whoever may `apply` a Source may read
 what the user of the server can, an address of its own network among it. No rule
