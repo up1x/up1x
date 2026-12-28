@@ -32,6 +32,7 @@ one plugin starts with its name.
 ### Fixed
 
 - The kernel service of a workspace whose folder is gone stops, and is not started again every few seconds. Once the folder is back, the next command there starts it.
+- A schedule in a Composition whose children all have nothing to converge, such as only a Source and a Trigger, runs after `up1x apply`. Before, its children were never stored, without a word. For a workspace that has one already, run `up1x apply` once.
 - `events`: `up1x apply` warns of a new Trigger that stops with the kernel also when its Source was there before.
 - A template can read the facts about this machine, such as `${refs['host/local'].status.outputs.os}`.
 - An answer counts only with Enter. A `y` that Ctrl+D ended was taken as a yes.

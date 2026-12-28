@@ -160,11 +160,12 @@ func (c *checker) object(o *Object) {
 		return
 	}
 	c.templates(o)
-	c.rules(c.w.target(o))
+	c.rules(c.w.target(o), false)
 }
 
-// rules has the rules check t and the children that it renders.
-func (c *checker) rules(t *Target) {
+// rules has the rules check t and the children that it renders. converged reports that a
+// Run on a Composition above t converges it, and so writes all that is in it.
+func (c *checker) rules(t *Target, converged bool) {
 	c.stops(t)
 	for _, rule := range c.w.Rules {
 		c.found = append(c.found, rule(t)...)
@@ -172,13 +173,16 @@ func (c *checker) rules(t *Target) {
 	if t.Result == nil {
 		return
 	}
+	converged = converged || t.Kind.Lifecycle().Converge != ""
 	for _, ch := range t.Result.Children {
-		if ch.Result != nil {
+		// Without such a Run nothing writes one that reads a value not known yet.
+		written := converged || ch.Result != nil && !expr.ContainsUnknown(ch.Result.Spec)
+		if ch.Result != nil && written {
 			at := t.Position("")
 			c.rules(&Target{
 				Catalog: t.Catalog, Kind: ch.Result.Kind, Object: ch.Object, Spec: ch.Result.Spec, Result: ch.Result,
 				Position: func(string) yamlval.Position { return at }, w: t.w, root: cmp.Or(t.root, t.Name()),
-			})
+			}, converged)
 		}
 	}
 }

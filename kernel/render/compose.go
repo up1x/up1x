@@ -190,7 +190,7 @@ func (p *Prepared) renderChildren(ctx context.Context, res *Result, comp *catalo
 		return err
 	}
 	p.adoptChildren(res, objs)
-	res.Status = p.composeStatus(comp, objs, self)
+	res.Status = p.composeStatus(comp, objs, res.Children, self)
 	stable, err := stableDigest(comp, childParent{name: parent.Metadata.Name, self: self}, res.Spec)
 	if err != nil {
 		return err
@@ -416,7 +416,7 @@ func (p *Prepared) childLabels(res *Result, t *catalog.ChildTemplate) map[string
 		out[k] = Entry{Value: v, Origin: origin}
 	}
 	maps.Copy(out, res.Labels)
-	out[LabelParent] = Entry{Value: singularOf(p.kind) + "/" + p.in.Object.Metadata.Name, Origin: Origin{Kernel: true}}
+	out[LabelParent] = Entry{Value: res.ParentLabel(p.in.Object.Metadata.Name), Origin: Origin{Kernel: true}}
 	return out
 }
 
@@ -562,8 +562,9 @@ func (res *Result) orderChildren() error {
 
 // composeStatus returns the status of the Composition: ready as
 // composeStatus.ready says, or when every child is ready, and the outputs
-// that composeStatus.outputs gives.
-func (p *Prepared) composeStatus(comp *catalog.Composition, objs []childObject, self map[string]any) *Status {
+// that composeStatus.outputs gives. One that nothing converges is not ready while
+// one of children reads a value not known yet, as that one is not written.
+func (p *Prepared) composeStatus(comp *catalog.Composition, objs []childObject, children []*Child, self map[string]any) *Status {
 	out := &Status{Ready: object.Condition{Type: ConditionReady, Status: object.ConditionTrue}}
 	notReady := func(msg string) {
 		out.Ready = object.Condition{Type: ConditionReady, Status: object.ConditionFalse, Reason: ReasonChildrenNotReady, Message: msg}
@@ -579,8 +580,8 @@ func (p *Prepared) composeStatus(comp *catalog.Composition, objs []childObject, 
 			case ready["status"] == string(object.ConditionTrue):
 				continue
 			case ready == nil && t.Kind.Lifecycle().Converge == "" && (objs[i].exists || p.Kind().Lifecycle().Converge == ""):
-				// A kind that nothing converges may never report, and only the first
-				// action writes the children of a Composition that nothing converges.
+				// A kind that nothing converges may never report. The children of a
+				// Composition that nothing converges are written with it.
 				continue
 			}
 			waiting = append(waiting, t.ID)
@@ -605,6 +606,9 @@ func (p *Prepared) composeStatus(comp *catalog.Composition, objs []childObject, 
 			notReady("composeStatus.ready is false")
 		}
 	}
+	if unwritten := p.unwritten(children); len(unwritten) > 0 {
+		notReady("children that read a value not known yet, and are not written until it is: " + strings.Join(unwritten, ", "))
+	}
 	out.Outputs = map[string]any{}
 	if comp.Outputs != nil {
 		v, err := comp.Outputs.Eval(vars, unknown...)
@@ -625,6 +629,28 @@ func (p *Prepared) composeStatus(comp *catalog.Composition, objs []childObject, 
 		}
 	}
 	return out
+}
+
+// unwritten returns the ids of children, those of the Composition p, that are not
+// written as they render, because they read a value not known yet and no Run gives
+// it to them.
+func (p *Prepared) unwritten(children []*Child) []string {
+	if p.Kind().Lifecycle().Converge != "" {
+		return nil
+	}
+	var out []string
+	for _, c := range children {
+		if expr.ContainsUnknown(c.Result.Spec) {
+			out = append(out, c.ID)
+		}
+	}
+	return out
+}
+
+// ParentLabel returns the value of LabelParent of the children of the object
+// rendered as res, whose name is name.
+func (res *Result) ParentLabel(name string) string {
+	return singularOf(res.Kind) + "/" + name
 }
 
 // ConditionTrue reports whether obj has the condition of type typ with the

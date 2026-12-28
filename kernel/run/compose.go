@@ -908,7 +908,7 @@ func (x *Executor) composeIn(ctx context.Context, tx *store.Tx, name string, kep
 		return "", err
 	}
 	outputs := map[string]map[string]any{}
-	k := &keeper{c: c, v: v, now: now, kept: kept, stale: map[render.ObjectRef]bool{}}
+	k := &keeper{c: c, v: v, by: c.Spec.Principal, now: now, kept: kept, stale: map[render.ObjectRef]bool{}}
 	var cs []call
 	for i := 0; ; i++ {
 		// The steps of the lifecycle take no outputs, so their calls stay.
@@ -1082,15 +1082,25 @@ func (x *Executor) makeChild(ctx context.Context, tx *store.Tx, c Created, v vie
 	return child, false, err
 }
 
-// keeper writes the children of the Composition of a Run that have no converge,
-// and with them their own children, which then have none either. What reads or
+// keeper writes the children of a Composition that have no converge, for a Run of
+// its converge or, when none of its children has one, for KeepChildren, and with
+// them their own children, which then have none either. What reads or
 // refers to one that it wrote has to render again first, so it writes, in one
 // pass, all but those, and the next pass has a keeper of its own.
 type keeper struct {
-	// c is the Run, and v holds the Composition.
-	c   Created
-	v   view
-	now time.Time
+	// c is the Run, or nothing with direct set, and v holds the Composition.
+	c Created
+	v view
+	// direct writes without a Run, so nothing was judged. A child that reads a value
+	// not known yet is then left as it is.
+	direct bool
+	// by is the principal that writes, and judge, on a server, is by what it is
+	// judged with direct set.
+	by    string
+	judge *rbac.Judge
+	now   time.Time
+	// wrote are the children that this pass wrote.
+	wrote []object.Key
 	// kept holds those that a pass before wrote or found as they are: each is
 	// written at most once, even when two never agree on what they hold.
 	kept map[render.ObjectRef]bool
@@ -1172,13 +1182,18 @@ func (k *keeper) keep(ctx context.Context, tx *store.Tx, c *render.Child, path s
 		k.leave(c)
 		return nil
 	}
-	if err := k.judged(c, path); err != nil {
-		return err
+	if !k.direct {
+		if err := k.judged(c, path); err != nil {
+			return err
+		}
 	}
 	if expr.ContainsUnknown(c.Result.Spec) {
 		if len(k.stale) > 0 {
 			// Another may give it once it renders again.
 			k.leave(c)
+			return nil
+		}
+		if k.direct {
 			return nil
 		}
 		return errorf(CodeInvalidInput, ReasonCallFailed, "it reads a value that another child has not given")
@@ -1190,19 +1205,11 @@ func (k *keeper) keep(ctx context.Context, tx *store.Tx, c *render.Child, path s
 	before := rec.Object.Metadata.ResourceVersion
 	if !k.kept[ref] {
 		k.kept[ref] = true
-		if rec, err = writeChild(ctx, tx, c, parent, k.c.Spec.Principal, k.now); err != nil {
+		if rec, err = writeChild(ctx, tx, c, parent, k.by, k.now); err != nil {
 			return err
 		}
 		if rec.Object.Metadata.ResourceVersion != before {
-			k.stale[ref] = true
-			for i, o := range above {
-				if len(k.inner) == i {
-					k.inner = append(k.inner, nil)
-				}
-				if !slices.Contains(k.inner[i], o) {
-					k.inner[i] = append(k.inner[i], o)
-				}
-			}
+			k.noteWritten(rec, above)
 		}
 	}
 	if c.Result.Kind.Composition() == nil {
@@ -1220,6 +1227,20 @@ func (k *keeper) keep(ctx context.Context, tx *store.Tx, c *render.Child, path s
 		}
 	}
 	return nil
+}
+
+// noteWritten notes that this pass wrote rec, a child within the Compositions above.
+func (k *keeper) noteWritten(rec store.Record, above []render.ObjectRef) {
+	k.stale[refOf(rec.Object)] = true
+	k.wrote = append(k.wrote, rec.Object.Key())
+	for i, o := range above {
+		if len(k.inner) == i {
+			k.inner = append(k.inner, nil)
+		}
+		if !slices.Contains(k.inner[i], o) {
+			k.inner[i] = append(k.inner[i], o)
+		}
+	}
 }
 
 // leave leaves c and its own children to the next pass.
@@ -1272,8 +1293,8 @@ func (k *keeper) renderAgain(ctx context.Context, tx *store.Tx) error {
 		}
 	}
 	rec := k.v.rec
-	var j *rbac.Judge
-	if k.v.env.Rights != nil {
+	j := k.judge
+	if !k.direct && k.v.env.Rights != nil {
 		req, err := requestOf(ctx, tx, k.c, k.v.env)
 		if err != nil {
 			return err
@@ -1289,6 +1310,63 @@ func (k *keeper) renderAgain(ctx context.Context, tx *store.Tx) error {
 		return fmt.Errorf("render %s again: %w", describe(rec), err)
 	}
 	return k.c.raised(ctx, tx, rec, before)
+}
+
+// Kept is what KeepChildren did.
+type Kept struct {
+	// Result is the Composition as it renders with its children, or nil when it
+	// does not render.
+	Result *render.Result
+	// Wrote are the children that it wrote.
+	Wrote []object.Key
+}
+
+// KeepsChildren reports whether rec, of a kind that cat holds, is a Composition
+// that no Run converges, as none of its children has a converge. One that is a
+// child itself is left to the Composition that it is in.
+func KeepsChildren(rec store.Record, cat *catalog.Catalog) bool {
+	k, err := cat.ForObject(rec.Object.APIVersion, rec.Object.Kind)
+	return err == nil && k.Composition() != nil && k.Lifecycle().Converge == "" && !render.IsChild(rec)
+}
+
+// KeepChildren writes the children of rec, for which KeepsChildren holds, and
+// theirs in turn, as rec renders them now, and rec again with what they give it. by
+// is the principal that writes, and j, nil on a local kernel, judges the Secrets
+// that rec comes to use by it. It leaves a child that reads a value not known yet
+// as it is, and all of them when rec does not render.
+func KeepChildren(ctx context.Context, tx *store.Tx, env Env, rec store.Record, by principal.Principal, j *rbac.Judge, now time.Time) (Kept, error) {
+	var out Kept
+	kept := map[render.ObjectRef]bool{}
+	for {
+		res, err := env.Render(ctx, rec)
+		if render.Reason(err) != "" {
+			return out, nil
+		}
+		if err != nil {
+			return out, err
+		}
+		t := &childTree{tree: policy.Tree{}, called: map[render.ObjectRef]bool{}, converges: true}
+		if err := t.add(refOf(rec.Object), res, true, nil); err != nil {
+			return out, err
+		}
+		k := &keeper{v: view{env: env, rec: rec, res: res}, direct: true, by: by.String(), judge: j, now: now, kept: kept, stale: map[render.ObjectRef]bool{}, tree: t.tree}
+		for _, c := range res.ChildOrder() {
+			if err := k.keep(ctx, tx, c, c.ID, rec, nil); err != nil {
+				return out, err
+			}
+		}
+		out.Wrote = append(out.Wrote, k.wrote...)
+		if len(k.stale) == 0 {
+			out.Result = res
+			return out, nil
+		}
+		if err := k.renderAgain(ctx, tx); err != nil {
+			return out, err
+		}
+		if rec, err = tx.Get(ctx, rec.Object.Key()); err != nil {
+			return out, err
+		}
+	}
 }
 
 // Raised tells the Run that made the child Run child that rec, the Composition

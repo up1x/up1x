@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/up1x/up1x/kernel/daemon"
 	"github.com/up1x/up1x/kernel/storeloc"
@@ -441,6 +442,113 @@ spec:
 	w.write("up1x.yaml", head)
 	if screen := w.asksNothing(); !strings.Contains(screen, left) {
 		t.Errorf("deleting the Composition says\n%s\nwant %q", screen, left)
+	}
+}
+
+func TestAScheduleOfACompositionThatNothingConvergesRunsAfterTheApply(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	w.withStandIn()
+	w.write("pkgs/alarm/up1x-package.yaml", "package: { name: alarm, version: 1.0.0 }\ndefinitions: [\"defs/*.yaml\"]\n")
+	definition := func(more string) {
+		w.write("pkgs/alarm/defs/alarm.yaml", `apiVersion: up1x.dev/v1alpha1
+kind: Definition
+metadata: { name: alarms.alarm.example.com }
+spec:
+  group: alarm.example.com
+  names: { kind: Alarm, plural: alarms, singular: alarm }
+  shorthand: alarms
+  owner: { compose: true }
+  versions: [{ name: v1, served: true, storage: true, schema: { spec: { type: object, properties: { suspend: { type: boolean, default: false } } } } }]
+  compose:
+    - { id: tick, template: { apiVersion: events.up1x.dev/v1alpha1, kind: Source, metadata: { name: tick }, spec: { type: cron, schedule: "* * * * * *", timezone: UTC, suspend: "${self.spec.suspend}" } } }
+`+more)
+	}
+	const ring = `    - { id: ring, template: { apiVersion: events.up1x.dev/v1alpha1, kind: Trigger, metadata: { name: ring }, spec: { source: source/tick, suspend: "${self.spec.suspend}", run: [{ target: command/note, action: run }] } } }
+`
+	definition(ring)
+	const head = "up1x: 1\nproject: { name: clock }\npackages: [./pkgs/alarm]\ncommands: { note: { argv: [\"true\"] } }\n"
+	w.write("up1x.yaml", head+"alarms: { wake: {} }\n")
+	w.answers("Source/tick", "n\n")
+	if !eventually(func() bool { return len(w.triggerRuns("note")) > 0 }) {
+		t.Fatal("the schedule made no Run")
+	}
+	quiet := func(when string) {
+		t.Helper()
+		// One that was due by then may still come.
+		if !eventually(func() bool {
+			n := len(w.triggerRuns("note"))
+			time.Sleep(2500 * time.Millisecond)
+			return len(w.triggerRuns("note")) == n
+		}) {
+			t.Errorf("the schedule goes on once %s", when)
+		}
+	}
+	w.write("up1x.yaml", head+"alarms: { wake: { suspend: true } }\n")
+	w.asksNothing()
+	quiet("its Composition is suspended")
+
+	n := len(w.triggerRuns("note"))
+	w.write("up1x.yaml", head+"alarms: { wake: {} }\n")
+	w.answers("Source/tick", "n\n")
+	if !eventually(func() bool { return len(w.triggerRuns("note")) > n }) {
+		t.Fatal("the schedule made no Run once its Composition is no longer suspended")
+	}
+
+	definition("")
+	w.must("apply")
+	if r := w.up1x(nil, "get", "trigger/ring"); r.code == 0 {
+		t.Errorf("the Trigger that the Definition no longer has is still there: %s", r.stdout)
+	}
+	quiet("the Definition has no Trigger")
+
+	w.write("up1x.yaml", head)
+	w.asksNothing()
+	quiet("its Composition is gone")
+	if r := w.up1x(nil, "get", "source/tick"); r.code == 0 {
+		t.Errorf("the Source is there without its Composition: %s", r.stdout)
+	}
+}
+
+func TestTheRunOfATriggerInACompositionOfAnAgentIsNotAllowedByAPolicy(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	w.write("pkgs/alarm/up1x-package.yaml", "package: { name: alarm, version: 1.0.0 }\ndefinitions: [\"defs/*.yaml\"]\n")
+	w.write("pkgs/alarm/defs/alarm.yaml", `apiVersion: up1x.dev/v1alpha1
+kind: Definition
+metadata: { name: alarms.alarm.example.com }
+spec:
+  group: alarm.example.com
+  names: { kind: Alarm, plural: alarms, singular: alarm }
+  shorthand: alarms
+  owner: { compose: true }
+  versions: [{ name: v1, served: true, storage: true, schema: { spec: { type: object, properties: { target: { type: string } } } } }]
+  compose:
+    - { id: tick, template: { apiVersion: events.up1x.dev/v1alpha1, kind: Source, spec: { type: cron, schedule: "* * * * * *", timezone: UTC } } }
+    - { id: ring, template: { apiVersion: events.up1x.dev/v1alpha1, kind: Trigger, spec: { source: "source/${self.metadata.name}-tick", run: [{ target: "${self.spec.target}", action: run }] } } }
+`)
+	w.write("up1x.yaml", `up1x: 1
+project: { name: clock }
+packages: [./pkgs/alarm]
+commands: { mine: { argv: ["true"] }, theirs: { argv: ["true"] } }
+alarms: { own: { target: command/mine } }
+policies:
+  - { name: notes, kind: Command, action: run, via: event, allow: true }
+`)
+	w.must("apply")
+	w.agent().apply(`{"apiVersion":"alarm.example.com/v1","kind":"Alarm","metadata":{"name":"agents"},"spec":{"target":"command/theirs"}}`)
+	phase := func(target string) string {
+		runs := w.triggerRuns(target)
+		if len(runs) == 0 {
+			return ""
+		}
+		return phaseOf(runs[0])
+	}
+	if !eventually(func() bool { return phase("mine") == "Succeeded" }) {
+		t.Errorf("the Run of the Trigger of the files is %q, want Succeeded", phase("mine"))
+	}
+	if !eventually(func() bool { return phase("theirs") == "AwaitingInput" }) {
+		t.Errorf("the Run of the Trigger of the agent is %q, want it to wait for an approval", phase("theirs"))
 	}
 }
 

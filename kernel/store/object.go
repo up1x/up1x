@@ -318,7 +318,9 @@ func (t *Tx) Create(ctx context.Context, rec Record, by *Author) (Record, error)
 		return Record{}, fmt.Errorf("create %s: %w", describe(key), err)
 	}
 	meta := &rec.Object.Metadata
-	meta.UID = ids.New()
+	if meta.UID = uidOf(ctx, key); meta.UID == "" {
+		meta.UID = ids.New()
+	}
 	meta.Generation = 1
 	meta.ResourceVersion = formatRV(rv)
 	rec.Revision = 0
@@ -814,4 +816,18 @@ func (s *Store) CountPhases(ctx context.Context, apiVersion, kind string) (map[s
 		return nil, fmt.Errorf("count %s: %w", kind, err)
 	}
 	return out, nil
+}
+
+type uidsKey struct{}
+
+// WithUIDs returns ctx with the UIDs, by key, that Create gives new objects. They are those
+// that a transaction which was rolled back gave, so that what is computed from them is the
+// same in the one that stores the objects.
+func WithUIDs(ctx context.Context, uids map[object.Key]string) context.Context {
+	return context.WithValue(ctx, uidsKey{}, uids)
+}
+
+func uidOf(ctx context.Context, key object.Key) string {
+	uids, _ := ctx.Value(uidsKey{}).(map[object.Key]string)
+	return uids[key]
 }

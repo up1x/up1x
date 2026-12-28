@@ -222,8 +222,9 @@ The kernel writes the status of the parent:
   or, without it, when each child exists and its condition `Ready` is
   `True`. A child without that condition counts as ready when its kind has no
   `lifecycle.converge`, as such a kind may never write it: `Command`, `HttpApi`,
-  `Workflow`; and one that is not there yet does when no child has a converge, as then
-  only an action of the parent writes it. Otherwise it is `False` with the reason `ChildrenNotReady`, or
+  `Workflow`. When no child has a converge, a child whose spec reads a value that is not
+  known yet is not written ([`apply.md`](apply.md#compositions)), and the condition is
+  `False` with a message that names it, also with `composeStatus.ready`. Otherwise it is `False` with the reason `ChildrenNotReady`, or
   `Suspended` when the parent has `suspend: true` and every child that is not ready
   has that reason.
   `composeStatus.ready` reads each child with `status.conditions`
@@ -296,9 +297,9 @@ something the object depends on: a change of its effective spec renders
 the object again, and changes the digest of a Run of the object that has
 not been invoked yet.
 
-For a child of a Composition, which no apply validates, the plugin names them
-when the first Run that runs the child is judged ([`runs.md`](runs.md)); until
-then its action has the
+For a child of a Composition the plugin names them
+when the first Run that runs the child is judged ([`runs.md`](runs.md)), not in an
+apply; until then its action has the
 heaviest traits. The Composition keeps those of a child that is not stored yet
 in its `composed`. A change of what the calls name renders the Composition again,
 and what they name is not deleted while the Composition is there. In a delete

@@ -3,6 +3,8 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -12,9 +14,9 @@ import (
 
 // unattended are the findings of up1x check about what does not go on by itself, each as
 // its code and message.
-func (w *world) unattended(env ...string) (out []check.Finding) {
+func (w *world) unattended() (out []check.Finding) {
 	w.t.Helper()
-	r := w.up1x(env, "check", "-o", "json")
+	r := w.up1x(nil, "check", "-o", "json")
 	var res struct{ Findings []check.Finding }
 	if err := json.Unmarshal([]byte(r.stdout), &res); err != nil {
 		w.t.Fatalf("check = %d %s %s: %v", r.code, r.stdout, r.stderr, err)
@@ -137,5 +139,123 @@ func TestThePolicyThatACheckSuggestsLetsItsTargetRunAlone(t *testing.T) {
 		return len(rs) > 0 && phaseOf(rs[0]) == "Succeeded"
 	}) {
 		t.Errorf("Runs of command/backup = %v, want one that Succeeded", w.runsOf("backup", "run"))
+	}
+}
+
+func TestAScheduleThatWaitsForAValueIsNotWarnedOf(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	w.write("pkgs/alarm/bin/plugin", "#!/bin/sh\nexit 1\n")
+	if err := os.Chmod(filepath.Join(w.ws, "pkgs/alarm/bin/plugin"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	w.write("pkgs/alarm/up1x-package.yaml", `package: { name: alarm, version: 1.0.0 }
+plugin: { type: exec, entry: bin/plugin, protocol: "1", roles: { actions: true } }
+---
+apiVersion: up1x.dev/v1alpha1
+kind: Definition
+metadata: { name: zones.alarm.example.com }
+spec:
+  group: alarm.example.com
+  names: { kind: Zone, plural: zones, singular: zone }
+  owner: { plugin: alarm }
+  versions: [{ name: v1, schema: { spec: { type: object }, status: { type: object } } }]
+  actions: [{ name: find, traits: { privilege: user } }]
+---
+apiVersion: up1x.dev/v1alpha1
+kind: Definition
+metadata: { name: alarms.alarm.example.com }
+spec:
+  group: alarm.example.com
+  names: { kind: Alarm, plural: alarms, singular: alarm }
+  shorthand: alarms
+  owner: { compose: true }
+  versions: [{ name: v1, schema: { spec: { type: object } } }]
+  compose:
+    - { id: zone, template: { apiVersion: alarm.example.com/v1, kind: Zone, spec: {} } }
+    - { id: first, template: { apiVersion: events.up1x.dev/v1alpha1, kind: Source, spec: { type: cron, schedule: "0 3 * * *", timezone: UTC } } }
+    - { id: second, template: { apiVersion: events.up1x.dev/v1alpha1, kind: Source, spec: { type: cron, schedule: "0 3 * * *", timezone: "${zone.status.outputs.name}" } } }
+`)
+	w.write("up1x.yaml", "up1x: 1\nproject: { name: shop }\npackages: [./pkgs/alarm]\nalarms: { wake: {} }\n")
+	if found := w.unattended(); len(found) != 1 || found[0].Object != "Source/wake-first" {
+		t.Errorf("check finds %+v, want Source/wake-first alone to stop with the kernel", found)
+	}
+	w.must("apply")
+	if r := w.must("get", "sources"); !strings.Contains(r.stdout, "wake-first") || strings.Contains(r.stdout, "wake-second") {
+		t.Errorf("sources = %s, want wake-first alone", r.stdout)
+	}
+	if r := w.must("get", "alarm/wake", "-o", "json"); !strings.Contains(r.stdout, "until it is: second") {
+		t.Errorf("the Alarm says %s, want that second waits", r.stdout)
+	}
+}
+
+// alarmPackage is a Package of the Composition Alarm, whose children, those of compose, are
+// all without a converge, and of the Definitions of more.
+func alarmPackage(compose, more string) string {
+	return `package: { name: alarm, version: 1.0.0 }
+---
+apiVersion: up1x.dev/v1alpha1
+kind: Definition
+metadata: { name: alarms.alarm.example.com }
+spec:
+  group: alarm.example.com
+  names: { kind: Alarm, plural: alarms, singular: alarm }
+  shorthand: alarms
+  owner: { compose: true }
+  versions: [{ name: v1, schema: { spec: { type: object, properties: { zone: { type: string } } } } }]
+  compose:
+` + compose + more
+}
+
+func TestAScheduleThatReadsTheUIDOfItsCompositionIsStoredAndWarnedOf(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	w.write("pkgs/alarm/up1x-package.yaml", alarmPackage(
+		"    - { id: at, template: { apiVersion: events.up1x.dev/v1alpha1, kind: Source, spec: { type: file, path: \"${self.spec.zone}/${self.metadata.uid}\" } } }\n"+
+			"    - { id: note, template: { apiVersion: exec.up1x.dev/v1alpha1, kind: Command, spec: { argv: [echo, \"${self.metadata.uid}\"] } } }\n", ""))
+	const root = "up1x: 1\nproject: { name: shop }\npackages: [./pkgs/alarm]\ncommands: { note: { argv: [\"true\"] } }\n"
+	// The plugins validate no object of what the same apply installs.
+	w.write("up1x.yaml", root)
+	w.must("apply")
+	w.write("up1x.yaml", root+"alarms: { wake: { zone: nowhere } }\n")
+	if r := w.up1x(nil, "apply"); r.code != 2 || !strings.Contains(r.stderr, "Source/wake-at: plugin events refuses it") {
+		t.Errorf("a path that is not absolute = %d %q, want the plugin to refuse it", r.code, r.stderr)
+	}
+	w.write("up1x.yaml", root+"alarms: { wake: { zone: /nowhere } }\n")
+	if found := w.unattended(); !slices.ContainsFunc(found, func(f check.Finding) bool { return f.Code == "StopsWithKernel" && f.Object == "Source/wake-at" }) {
+		t.Errorf("check finds %+v, want that Source/wake-at stops with the kernel", found)
+	}
+	r := w.must("apply")
+	if !strings.Contains(r.stderr, "Source/wake-at works only while the kernel runs") {
+		t.Errorf("the apply says %q, want the warning of Source/wake-at", r.stderr)
+	}
+	uid, _ := w.object("alarm/wake")["metadata"].(map[string]any)["uid"].(string)
+	if out := w.must("get", "command/wake-note", "-o", "json").stdout; uid == "" || !strings.Contains(out, uid) {
+		t.Errorf("the Command is %s, want the UID %q of its Alarm", out, uid)
+	}
+}
+
+func TestAScheduleWithinWhatConvergesIsWarnedOfThoughItWaitsForAValue(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	w.write("pkgs/alarm/up1x-package.yaml", alarmPackage(
+		"    - { id: at, template: { apiVersion: events.up1x.dev/v1alpha1, kind: Source, spec: { type: cron, schedule: \"0 3 * * *\", timezone: \"${self.spec.zone}\" } } }\n",
+		`---
+apiVersion: up1x.dev/v1alpha1
+kind: Definition
+metadata: { name: sites.alarm.example.com }
+spec:
+  group: alarm.example.com
+  names: { kind: Site, plural: sites, singular: site }
+  shorthand: sites
+  owner: { compose: true }
+  versions: [{ name: v1, schema: { spec: { type: object } } }]
+  compose:
+    - { id: web, template: { apiVersion: runtime.up1x.dev/v1alpha1, kind: Service, spec: { backend: process, restart: never, command: [sleep, "3600"] } } }
+    - { id: alarm, template: { apiVersion: alarm.example.com/v1, kind: Alarm, spec: { zone: "${web.status.outputs.host == 'x' ? 'UTC' : 'UTC'}" } } }
+`))
+	w.write("up1x.yaml", "up1x: 1\nproject: { name: shop }\npackages: [./pkgs/alarm]\nsites: { blog: {} }\n")
+	if found := w.unattended(); len(found) != 1 || found[0].Object != "Source/blog-alarm-at" {
+		t.Errorf("check finds %+v, want that Source/blog-alarm-at stops with the kernel", found)
 	}
 }

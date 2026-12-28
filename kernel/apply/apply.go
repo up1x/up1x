@@ -178,7 +178,7 @@ func (a *Applier) applyValid(ctx context.Context, req Request) (*Result, error) 
 	dry := req
 	dry.DryRun = true
 	var res *Result
-	validated, err := c.first(ctx, a.Store, func(tx *store.Tx) error {
+	ctx, validated, err := c.first(ctx, a.Store, func(tx *store.Tx) error {
 		var err error
 		// What req expects is compared in the end only: until the plugins
 		// named their calls, more may seem to change.
@@ -191,9 +191,6 @@ func (a *Applier) applyValid(ctx context.Context, req Request) (*Result, error) 
 		return err
 	})
 	if err != nil {
-		return nil, err
-	}
-	if ctx, err = withNamed(ctx, validated); err != nil {
 		return nil, err
 	}
 	if req.DryRun && !slices.ContainsFunc(validated, func(v validation) bool { return v.calls != nil }) {
@@ -336,6 +333,9 @@ func (a *Applier) apply(ctx context.Context, tx *store.Tx, req Request) (*Result
 	if req.invalid.err() != nil {
 		return res, nil
 	}
+	if err := a.keepApplied(ctx, tx, r, rs, req, items, renderAll, res, now); err != nil || req.invalid.err() != nil {
+		return res, err
+	}
 	if err := rs.check(ctx, tx, r, res.Changes, len(items)); err != nil {
 		return nil, err
 	}
@@ -346,8 +346,7 @@ func (a *Applier) apply(ctx context.Context, tx *store.Tx, req Request) (*Result
 }
 
 // rerenderOthers is rerender after the objects of req, items, rendered, and adds
-// the changes to res, whose changes are those of items. One of an item, which
-// rendered again too, is then that of both of its renderings.
+// the changes to res, whose changes are those of items.
 func (a *Applier) rerenderOthers(ctx context.Context, tx *store.Tx, r *Renderer, rs *rights, req Request, items []item, sent, changed map[object.Key]bool, all bool, res *Result, now time.Time) error {
 	if req.alone {
 		return nil
@@ -356,8 +355,44 @@ func (a *Applier) rerenderOthers(ctx context.Context, tx *store.Tx, r *Renderer,
 	if err != nil {
 		return err
 	}
+	return addAgain(ctx, tx, items, again, res)
+}
+
+// keepApplied writes the children of the Compositions that the apply rendered and that no
+// Run converges, and adds to res, as rerenderOthers does, what rendered again with them.
+func (a *Applier) keepApplied(ctx context.Context, tx *store.Tx, r *Renderer, rs *rights, req Request, items []item, all bool, res *Result, now time.Time) error {
+	if req.alone {
+		return nil
+	}
+	var keys []object.Key
+	for _, ch := range res.Changes {
+		keys = append(keys, ch.Target.Key())
+	}
+	if all {
+		stored, err := listAll(ctx, tx)
+		if err != nil {
+			return err
+		}
+		keys = slices.SortedFunc(maps.Keys(stored), compareKeys)
+	}
+	again, err := a.keepChildren(ctx, tx, r, rs, keys, false, req.invalid, now)
+	if err != nil {
+		return err
+	}
+	return addAgain(ctx, tx, items, again, res)
+}
+
+// addAgain adds to res, whose first changes are those of items, the changes again of
+// objects that rendered again. One of an item is then that of all of its renderings.
+func addAgain(ctx context.Context, tx *store.Tx, items []item, again []Change, res *Result) error {
 	for _, ch := range again {
-		i := slices.IndexFunc(res.Changes[:len(items)], func(c Change) bool { return c.Target == ch.Target })
+		i := slices.IndexFunc(res.Changes, func(c Change) bool { return c.Target == ch.Target })
+		if i >= len(items) {
+			ch.Diff = slices.Concat(res.Changes[i].Diff, ch.Diff)
+			ch.Read = ch.Read || res.Changes[i].Read
+			res.Changes[i] = ch
+			continue
+		}
 		if i < 0 {
 			res.Changes = append(res.Changes, ch)
 			continue

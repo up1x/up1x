@@ -17,6 +17,7 @@ import (
 	"github.com/up1x/up1x/kernel/jsonrpc"
 	"github.com/up1x/up1x/kernel/kinds"
 	"github.com/up1x/up1x/kernel/object"
+	"github.com/up1x/up1x/kernel/plugin"
 	"github.com/up1x/up1x/kernel/policy"
 	"github.com/up1x/up1x/kernel/principal"
 	"github.com/up1x/up1x/kernel/render"
@@ -686,5 +687,35 @@ func TestAnObjectWaitsWhileWhatItReadsIsGoneAndNoLonger(t *testing.T) {
 		if got := condition(rec, "Ready")["reason"]; got != c.want {
 			t.Errorf("Ready of the App with outputs %v of the Db has the reason %v, want %v", c.outputs, got, c.want)
 		}
+	}
+}
+
+func TestAnObjectThatGoesWhileItsPluginValidatesItIsAnotherOneThatConverges(t *testing.T) {
+	t.Parallel()
+	e := newLifecycleEnv(t)
+	db := func(size string) object.Object { return e.object("Db", "main", `{"size": `+size+`}`) }
+	e.converge(db("1"))
+	was, _ := e.lookup(db("1"))
+	gone := false
+	e.applier.Validate = func(ctx context.Context, _ string, _ plugin.ValidateParams) (plugin.ValidateResult, error) {
+		if gone {
+			return plugin.ValidateResult{}, nil
+		}
+		gone = true
+		// The Run that deletes it ends meanwhile.
+		return plugin.ValidateResult{}, e.store.Tx(ctx, func(tx *store.Tx) error {
+			return tx.Delete(ctx, was.Object.Key(), was.Object.Metadata.ResourceVersion)
+		})
+	}
+	res := e.apply(db("2"))
+	is, _ := e.lookup(db("2"))
+	if !gone || is.Object.Metadata.UID == was.Object.Metadata.UID {
+		t.Errorf("the new Db has the UID %s of the one that is gone", is.Object.Metadata.UID)
+	}
+	if len(res.Runs) != 1 {
+		t.Fatalf("Runs = %v, want the converge of the new Db", res.Runs)
+	}
+	if c := e.settled(res.Runs[0]); c.Status.Phase != kinds.PhaseSucceeded || c.Spec.Target.UID != is.Object.Metadata.UID {
+		t.Errorf("converge = %s of %s %+v, want Succeeded of the new Db", c.Status.Phase, c.Spec.Target.UID, c.Status.Error)
 	}
 }

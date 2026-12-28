@@ -183,9 +183,9 @@ func TestCompositionRendersItsChildren(t *testing.T) {
 	if !slices.Contains(res.DependsOn, refOf(db.Object)) || !slices.Contains(res.DependsOn, refOf(web.Object)) {
 		t.Errorf("DependsOn = %v, want the children", res.DependsOn)
 	}
-	// Neither kind has a converge, so neither child is there before an action writes it.
-	if res.Status == nil || res.Status.Ready.Status != object.ConditionTrue {
-		t.Errorf("status = %+v, want it ready", res.Status)
+	// Neither kind has a converge, so web is not written before db gives the host.
+	if res.Status == nil || res.Status.Ready.Status != object.ConditionFalse || !strings.HasSuffix(res.Status.Ready.Message, ": web") {
+		t.Errorf("status = %+v, want it to wait for web", res.Status)
 	}
 	if res.Status != nil && res.Status.Outputs != nil {
 		t.Errorf("outputs = %v, want none while web has written none", res.Status.Outputs)
@@ -248,15 +248,17 @@ func TestAChildThatNeverReportsDoesNotHoldItsParent(t *testing.T) {
 		// converge is set when the kind of web has one, and suspend is that of the Site.
 		converge, suspend bool
 		// db and web are the conditions Ready of the children, "" for none, by status
-		// and reason, and missing leaves web out.
-		db, web string
-		missing bool
-		want    string
+		// and reason, missing leaves web out, and unknown the host that db gives it.
+		db, web          string
+		missing, unknown bool
+		want             string
 	}{
 		"a kind that never reports":                    {db: "True", want: "True"},
 		"a kind that converges and has not reported":   {converge: true, db: "True", want: "False ChildrenNotReady"},
 		"a child that is not there":                    {converge: true, db: "True", missing: true, want: "False ChildrenNotReady"},
-		"a child that only an action writes":           {db: "True", missing: true, want: "True"},
+		"a child that is not written yet":              {db: "True", missing: true, want: "True"},
+		"a child that waits for a value":               {db: "True", unknown: true, missing: true, want: "False ChildrenNotReady"},
+		"a stored child that waits for a value":        {db: "True", unknown: true, want: "False ChildrenNotReady"},
 		"the other child is not ready":                 {db: "False Exited", want: "False ChildrenNotReady"},
 		"one that never converges but reports":         {db: "True", web: "False Broken", want: "False ChildrenNotReady"},
 		"stopped with its parent":                      {converge: true, suspend: true, db: "False Suspended", web: "False Suspended", want: "False Suspended"},
@@ -275,17 +277,21 @@ func TestAChildThatNeverReportsDoesNotHoldItsParent(t *testing.T) {
 			}
 			cat := newCatalog(t, files)
 			m := newMemory(cat)
-			put := func(kind, name, ready string) {
+			put := func(kind, name string, outputs map[string]any, ready string) {
 				if ready == "" {
-					m.putChild(t, kind, name, nil)
+					m.putChild(t, kind, name, outputs)
 					return
 				}
 				status, reason, _ := strings.Cut(ready, " ")
-				m.putChild(t, kind, name, nil, map[string]any{"type": "Ready", "status": status, "reason": reason})
+				m.putChild(t, kind, name, outputs, map[string]any{"type": "Ready", "status": status, "reason": reason})
 			}
-			put("Database", "shop-db", tt.db)
+			host := map[string]any{"host": "db.local"}
+			if tt.unknown {
+				host = nil
+			}
+			put("Database", "shop-db", host, tt.db)
 			if !tt.missing {
-				put("Service", "shop-web", tt.web)
+				put("Service", "shop-web", nil, tt.web)
 			}
 			r := &render.Renderer{Catalog: cat, Project: render.Project{Name: "shop"}, Objects: m}
 			ready := mustRender(t, r, site(t, cat, fmt.Sprintf(`{"image": "web:1", "suspend": %t}`, tt.suspend), nil)).Status.Ready

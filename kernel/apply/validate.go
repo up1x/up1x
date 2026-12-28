@@ -78,12 +78,33 @@ type checker struct {
 // first runs dry, the apply as a dry run, in a transaction that it rolls
 // back, then asks the plugins about the objects it wrote, outside the
 // transaction: starting a plugin writes to the store. It returns what it
-// asked, for check.
-func (c checker) first(ctx context.Context, st *store.Store, dry func(tx *store.Tx) error) ([]validation, error) {
+// asked, for check, and ctx for the transaction that stores the objects: with the calls
+// that the plugins named, and the UIDs of the objects that dry made, which a child
+// of a Composition may read.
+func (c checker) first(ctx context.Context, st *store.Store, dry func(tx *store.Tx) error) (context.Context, []validation, error) {
 	var vs []validation
+	uids := map[object.Key]string{}
 	err := st.Tx(ctx, func(tx *store.Tx) error {
 		if err := dry(tx); err != nil {
 			return err
+		}
+		for _, key := range tx.Written() {
+			rec, err := tx.Get(ctx, key)
+			if errors.Is(err, store.ErrNotFound) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			// st does not show the writes of tx. The UID of an object that it holds is never
+			// given again: that object may be gone by the time of the other transaction.
+			cur, err := st.Get(ctx, key)
+			if err != nil && !errors.Is(err, store.ErrNotFound) {
+				return err
+			}
+			if uid := rec.Object.Metadata.UID; err != nil || cur.Object.Metadata.UID != uid {
+				uids[key] = uid
+			}
 		}
 		var err error
 		if vs, err = c.collect(ctx, tx); err != nil {
@@ -92,9 +113,13 @@ func (c checker) first(ctx context.Context, st *store.Store, dry func(tx *store.
 		return errDryRun
 	})
 	if !errors.Is(err, errDryRun) {
-		return nil, err
+		return nil, nil, err
 	}
-	return vs, c.ask(ctx, vs)
+	if err := c.ask(ctx, vs); err != nil {
+		return nil, nil, err
+	}
+	ctx, err = withNamed(store.WithUIDs(ctx, uids), vs)
+	return ctx, vs, err
 }
 
 // check refuses, within the transaction tx of st that the apply stores with, an

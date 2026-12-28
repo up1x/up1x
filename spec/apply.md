@@ -482,7 +482,8 @@ deleted, through the action `delete`, when one of them has a delete;
 their traits are the heaviest of those of the children (see
 [`rendered.md`](rendered.md)).
 
-- **Records of children.** An apply writes only the parent. The kernel
+- **Records of children.** An apply writes only the parent, unless none of its
+  children has a converge (see "Without a converge" below). The kernel
   writes the record of a child in a Run of its parent, just before the
   first child Run on it: its effective spec as the parent renders it
   then, with no value left unknown, its labels, and `ownerReferences` to
@@ -505,9 +506,7 @@ their traits are the heaviest of those of the children (see
   `RenderFailed`, as with the outputs that a child Run writes. One that is
   not what it was when the Run was judged is not written,
   and fails the Run once what refers to it, or reads its outputs, had its
-  turn and went stale. An action of the parent does not write it. A Composition none of
-  whose children has a converge gets no Run either, so nothing writes them.
-  The delete of a parent deletes each child that has a delete in the reverse
+  turn and went stale. An action of the parent does not write it. The delete of a parent deletes each child that has a delete in the reverse
   order, and skips a child that was never written. It is judged by, and
   gives the plugin, the effective spec that the record of each child holds,
   which is what there is to delete, and not one that the parent, changed
@@ -516,6 +515,17 @@ their traits are the heaviest of those of the children (see
   parent renders the child now, and written so before its plugin is asked.
   A child that has no record is not judged. A parent that does not render
   is refused as any object is, whatever its records hold.
+- **Without a converge.** A Composition none of whose children has a converge, such as
+  one of a Source and a Trigger, gets no Run of its own from an apply. The
+  transaction that stores its effective spec writes the records of its children too,
+  and of theirs in turn, as it does for objects that are written directly: for every
+  apply, a revert and `--save-only`, but not for `--dry-run`. The author is
+  whoever set the spec of the Composition last, whatever else made it render again. A child that is no longer rendered is
+  forgotten there, unless its kind has a delete and a Run was invoked on it. A
+  child whose spec holds a value that is not known yet is not written, and
+  the parent has `Ready=False` with a message that names it; once the value is known,
+  the change that gave it writes the child. The changes of the apply do not
+  list the children.
 - **Outcome.** A child Run that ends writes its outcome into the child as
   any converge or delete does, and the parent then renders again, which
   may raise its `generation`. This makes no Run of its converge while

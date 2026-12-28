@@ -810,6 +810,17 @@ func (a *Applier) convergeAgain(ctx context.Context, tx *store.Tx, changed map[o
 	if err != nil {
 		return nil, err
 	}
+	keys := slices.Collect(maps.Keys(changed))
+	for _, ch := range changes {
+		keys = append(keys, ch.Target.Key())
+	}
+	slices.SortFunc(keys, compareKeys)
+	// What a child that no Run writes reads may have changed.
+	again, err := a.keepChildren(ctx, tx, r, rs, keys, true, nil, now)
+	if err != nil {
+		return nil, err
+	}
+	changes = append(changes, again...)
 	for i, ch := range changes {
 		rec, err := tx.Get(ctx, ch.Target.Key())
 		if err != nil {

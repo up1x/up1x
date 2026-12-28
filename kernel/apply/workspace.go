@@ -1892,22 +1892,18 @@ func (w *Workspace) validate(ctx context.Context, l *loaded, req WorkspaceReques
 	}}
 	dry := req
 	dry.DryRun = true
-	validated, err := c.first(ctx, w.Store, func(tx *store.Tx) error {
+	named, validated, err := c.first(ctx, w.Store, func(tx *store.Tx) error {
 		tried := &WorkspaceResult{ApplyID: res.ApplyID}
 		defer func() { res.Layer = tried.Layer }()
 		return w.applyTx(ctx, tx, l, dry, tried)
 	})
 	if ae, ok := errors.AsType[*Error](err); ok && ae.Reason == ReasonPackageInUse {
-		err = nil
+		named, err = ctx, nil
 	}
 	if err != nil {
 		return nil, nil, err
 	}
-	ctx, err = withNamed(ctx, validated)
-	if err != nil {
-		return nil, nil, err
-	}
-	return ctx, func(tx *store.Tx) error { return c.check(ctx, w.Store, tx, validated) }, nil
+	return named, func(tx *store.Tx) error { return c.check(ctx, w.Store, tx, validated) }, nil
 }
 
 // fresh reports whether an apply installs p or changes it: the kernel has
