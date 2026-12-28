@@ -84,17 +84,32 @@ rules is in [`trust.md`](../spec/trust.md#trusting-by-a-rule).
 
 ## Update
 
+Install the new version as you did the first one. Its plugins are new too, in every workspace.
+Yours go on with it, and one that does not fit it says so in `up1x status`.
+[The changelog](../CHANGELOG.md) says what changed.
+
+### Go back to the version before
+
 A new version may change the store, where up1x keeps the state of a workspace, the first time
-that it runs there. An older version then refuses that store, so back it up first. Do
-this in the folder of each workspace that you want to be able to take back:
+that it runs there. An older version then refuses that store. The new one keeps a copy of the
+store as it was, the file `before-upgrade.db` next to it, until the next such change.
 
-```sh
-up1x store backup ~/my-site.backup
-```
+What happened in the workspace since then is lost when you go back: Runs, logs and new values
+of Secrets. What the Runs did stays done.
 
-Add `--with-key` if you use Secrets: without it, a restore cannot read their values. Then
-install the new version as you did the first one. Its plugins are new too, in every workspace.
-Yours go on with it, and one that does not fit it says so in `up1x status`. [The changelog](../CHANGELOG.md) says what changed.
+1. If you installed the kernel service, remove it with `up1x kernel install-service --uninstall`.
+2. Install the older version, and put back the `up1x.yaml` and `up1x.lock` that you had with it.
+3. Run `up1x status` in the folder of the workspace. It ends the newer kernel, and fails as the
+   store is newer.
+4. Put the copy in the place of the store, from the same folder:
+
+   ```sh
+   cd "$(cat .up1x/store-path)"
+   cp before-upgrade.db store.db && rm -f store.db-wal store.db-shm
+   ```
+
+5. Run `up1x apply` in the folder of the workspace. Do 3 to 5 in each workspace that you used
+   with the newer version.
 
 ## Remove
 

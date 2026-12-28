@@ -5,8 +5,10 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
 
 	"github.com/up1x/up1x/kernel/ids"
@@ -21,6 +23,10 @@ const (
 	// backup at least once.
 	metaKeyBackedUp = "keyBackedUp"
 )
+
+// BeforeUpgrade is the file, in the folder of a store, that holds the store as it was
+// before the latest upgrade of its schema.
+const BeforeUpgrade = "before-upgrade.db"
 
 // ErrNotABackup is wrapped by the error of a file that is not a backup of a
 // store.
@@ -63,6 +69,44 @@ func (s *Store) Backup(ctx context.Context, path, sealedKey string) (err error) 
 		return fmt.Errorf("back up the store to %s: %w", path, err)
 	}
 	return s.Tx(ctx, func(t *Tx) error { return t.setMeta(ctx, metaKeyBackedUp, "true") })
+}
+
+// keepOld copies the store to BeforeUpgrade, in the place of the copy that an earlier
+// upgrade left, which stays when this one fails. The caller holds the write lock of the
+// store and has written nothing, so the copy is what it is about to upgrade.
+func (s *Store) keepOld(ctx context.Context) (err error) {
+	dir := filepath.Dir(s.path)
+	path := filepath.Join(dir, BeforeUpgrade)
+	tmp := path + ".tmp"
+	// An upgrade that was cut off leaves one; the write lock says that nobody writes it.
+	if err := os.Remove(tmp); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if err := s.Backup(ctx, tmp, ""); err != nil {
+		return err
+	}
+	defer func() {
+		if err != nil {
+			_ = os.Remove(tmp)
+		}
+	}()
+	// The copy is on disk before the upgrade is.
+	if err := syncPath(tmp); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		return err
+	}
+	return syncPath(dir)
+}
+
+// syncPath writes what the system still holds of the file or folder at path to disk.
+func syncPath(path string) error {
+	f, err := os.Open(path) //nolint:gosec // in the folder of the store
+	if err != nil {
+		return err
+	}
+	return errors.Join(f.Sync(), f.Close())
 }
 
 // setFileMeta records sealedKey, and that the key was backed up, in the

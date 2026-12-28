@@ -1,0 +1,92 @@
+# up1x.lock is written by up1x. Do not edit it by hand.
+schemaVersion: 1
+policies: sha256:b3f1393f94811c5a1e0ce458a555a283629adba353db9d2f1ee81563366f6b2a
+interfaces:
+  - name: connections.connection.up1x.dev
+    schema: sha256:7772f8b0cba19698f5da106fb7e2c70963538236fca06d909dc77003e047cbc5
+  - name: notifiers.notify.up1x.dev
+    schema: sha256:c6d278bc4df13c099a58e529f48466a91d59cda8b5d2ad61eecf9ffce2889fa9
+  - name: secretsources.secretsource.up1x.dev
+    schema: sha256:8fe531b5acf2d046b6832b4cff231e9205a67e4c62d045699c5104ca80cd6c67
+  - name: statestores.statestore.up1x.dev
+    schema: sha256:c5bd86674ad9002c252e104d956ac5d49d7e0e62fe83f1fec6e59c31b1a4ec06
+packages:
+  - name: events
+    source: events@^0.1.0-alpha.1
+    version: 0.1.0-alpha.1
+    commit: d6dc239c0a4c91abc168b31b371f9e6de902a2b4
+    digest: sha256:02c39cc4e5a489dce41351e8766d2076bff4e500f8d979f90bcaa33ae34ff7f9
+    binaries:
+      - name: events_0.1.0-alpha.1_darwin_amd64.tar.gz
+        digest: sha256:9986781829f5a87db29a6273060e14385301ff428da79882f8b394c5ffccf83a
+      - name: events_0.1.0-alpha.1_darwin_arm64.tar.gz
+        digest: sha256:ea89f029ce8da6d60fb1ccb242cae8cc4ec069584e12cb01ca627aad705f188d
+      - name: events_0.1.0-alpha.1_linux_amd64.tar.gz
+        digest: sha256:5763b67c0caaf8240b587ca221d2aca756225607e8d7f0bae1709f1b0afa659e
+      - name: events_0.1.0-alpha.1_linux_arm64.tar.gz
+        digest: sha256:b91c9b7b6a20fcbefa7037da0028686642a4d88214c47720905e2c19daab1ce6
+    definitions:
+      - name: sources.events.up1x.dev
+        schema: sha256:6898c08c19d02d60524062e351d2133be102d131737b5ac7cd63f8ca40bb7423
+      - name: triggers.events.up1x.dev
+        schema: sha256:19272c94c697df0a8ee905661f9ddeb1251a95ae8475faaf56b3c0fcc150d36f
+  - name: exec
+    source: exec@^0.1.0-alpha.1
+    version: 0.1.0-alpha.1
+    commit: d6dc239c0a4c91abc168b31b371f9e6de902a2b4
+    digest: sha256:6af677a852a11df0872830069283c814afd3f4a108814408fd8b13e922092c83
+    binaries:
+      - name: exec_0.1.0-alpha.1_darwin_amd64.tar.gz
+        digest: sha256:13795b07d9335f2bce56c78836f2b6d19ef239c9985f8dc0a3797eb51b2e5c24
+      - name: exec_0.1.0-alpha.1_darwin_arm64.tar.gz
+        digest: sha256:a5100200267eb17181b967a4229bcced7fbbf8264bdfbe32d14ba4d062903036
+      - name: exec_0.1.0-alpha.1_linux_amd64.tar.gz
+        digest: sha256:392b7d1ae882b41386c1e10d8cd89ae9ccb878052df7e681fb9dd29f433455fa
+      - name: exec_0.1.0-alpha.1_linux_arm64.tar.gz
+        digest: sha256:1d9aa39ca0e8e503d0ddc58d2512c8935785409da8510f5c8c9f56fed6d8095e
+    definitions:
+      - name: commands.exec.up1x.dev
+        schema: sha256:266f76427bb46224b3e2f0ae1337c04134b1ff8de75e5c8ae3b548729afdfc7f
+      - name: hosts.exec.up1x.dev
+        schema: sha256:04af658e061058dea322c739fdafd2c1887c7771fa16ec82c8dc2bf3d6b7298b
+  - name: flow
+    source: flow@^0.1.0-alpha.1
+    version: 0.1.0-alpha.1
+    commit: d6dc239c0a4c91abc168b31b371f9e6de902a2b4
+    digest: sha256:a3b29b2abc921a02798591a8728c16be314e256f95f5fb88d94ce318185c16a6
+    binaries:
+      - name: flow_0.1.0-alpha.1_darwin_amd64.tar.gz
+        digest: sha256:842e839df23748def80400f278ec6b90eee35895e9fe1ab6688cfbd0aa2a139a
+      - name: flow_0.1.0-alpha.1_darwin_arm64.tar.gz
+        digest: sha256:34af2673f45e3033cfdb07890fa79aafa9e48741079e176f3eb3544b02f0a25b
+      - name: flow_0.1.0-alpha.1_linux_amd64.tar.gz
+        digest: sha256:11427573c46b2c147f5e9984364b60a856088c951af83fc4ff2052eb9ec113f5
+      - name: flow_0.1.0-alpha.1_linux_arm64.tar.gz
+        digest: sha256:516c43ca74e348253fc2c7e3e3d3a1b866e10d49001a831327cdf704bf9d2d93
+    definitions:
+      - name: workflows.flow.up1x.dev
+        schema: sha256:4be1a2ea2417eb51be32c12cf14d7e436a895e7647756f7c2ca7735f1872a5fd
+  - name: http
+    source: http@^0.1.0-alpha.1
+    version: 0.1.0-alpha.1
+    commit: d6dc239c0a4c91abc168b31b371f9e6de902a2b4
+    digest: sha256:5c8a66eb48ec539bfa7fa1ba6eb95956ef58039005ad40178d5714aac641aa6b
+    binaries:
+      - name: http_0.1.0-alpha.1_darwin_amd64.tar.gz
+        digest: sha256:3420ad7a5f05447e6e991d3d49ed8b64681ca0fb8f7c07ae0cec15509d2f4777
+      - name: http_0.1.0-alpha.1_darwin_arm64.tar.gz
+        digest: sha256:1bc5a35fb0bda2d8d8ae64c8411945d097aaa0a6693543158df4f367e364f2ac
+      - name: http_0.1.0-alpha.1_linux_amd64.tar.gz
+        digest: sha256:51bc49f46c5e26a7cd10f1d5a41b8fdbcbd0f3c61787d9e3b3c0b2b78284226f
+      - name: http_0.1.0-alpha.1_linux_arm64.tar.gz
+        digest: sha256:a91fe075d6c3d58a776ca136a83eb293c3ca579cf037b7d3ede52bca7fa8d095
+    definitions:
+      - name: httpapis.http.up1x.dev
+        schema: sha256:2821ab59f8ff768a5ee84775d8a48aeab5db738e6606f160dd11c31838ef8476
+  - name: lamp
+    source: ./pkgs/lamp
+    version: 0.1.0
+    digest: sha256:24cdc2cec8c90b6536ef9ff1bf41e71745bf8f6e727fcee412c826e9c6bbb0c6
+    definitions:
+      - name: lamps.lamp.example.com
+        schema: sha256:5f9a70ecd0ca2c283ccae755cb66d80fdd75d52bd9913628760f5840a7a665d4

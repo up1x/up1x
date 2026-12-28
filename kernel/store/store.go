@@ -68,6 +68,10 @@ type Options struct {
 	// MaxEventBytes is how many bytes the events of the event log take at
 	// most. Zero means MaxEventBytes.
 	MaxEventBytes int64
+
+	// NoCopy upgrades the schema of an older store without a copy of it in
+	// BeforeUpgrade, for a store that is a copy itself.
+	NoCopy bool
 }
 
 // Store is an open store. It is safe for concurrent use.
@@ -87,9 +91,10 @@ type Store struct {
 }
 
 // Open opens the store in the SQLite file at path, creating it with a new
-// store id when it does not exist, and brings its schema up to date. A store
-// whose schema is newer than this binary knows is not opened; the error is a
-// *SchemaVersionError.
+// store id when it does not exist, and brings its schema up to date. An older
+// store is copied to BeforeUpgrade first, and stays as it is when that fails. A
+// store whose schema is newer than this binary knows is not opened; the error
+// is a *SchemaVersionError.
 func Open(ctx context.Context, path string, opts Options) (_ *Store, err error) {
 	s := &Store{path: path, now: opts.Now, changed: make(chan struct{}), maxEventBytes: cmp.Or(opts.MaxEventBytes, MaxEventBytes)}
 	if s.now == nil {
@@ -122,7 +127,7 @@ func Open(ctx context.Context, path string, opts Options) (_ *Store, err error) 
 	s.w.SetMaxOpenConns(1)
 	s.w.SetConnMaxLifetime(0)
 	s.w.SetConnMaxIdleTime(0)
-	if err := s.migrate(ctx, opts.Workspace); err != nil {
+	if err := s.migrate(ctx, opts.Workspace, opts.NoCopy); err != nil {
 		return nil, fmt.Errorf("open store %s: %w", path, err)
 	}
 	s.r, err = sql.Open("sqlite", dsn(path, url.Values{
@@ -371,23 +376,25 @@ func (t *Tx) next(ctx context.Context, name string) (int64, error) {
 }
 
 // migrate brings the schema of the store up to date and reads its id. A new
-// store gets a new id and records workspace.
-func (s *Store) migrate(ctx context.Context, workspace string) error {
+// store gets a new id and records workspace; an older one is copied first,
+// unless noCopy.
+func (s *Store) migrate(ctx context.Context, workspace string, noCopy bool) error {
 	return s.Tx(ctx, func(t *Tx) error {
 		if _, err := t.tx.ExecContext(ctx,
 			`CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT`); err != nil {
 			return fmt.Errorf("create meta table: %w", err)
 		}
-		version := 0
-		if v, ok, err := t.meta(ctx, "schemaVersion"); err != nil {
+		version, err := t.schemaVersion(ctx)
+		if err != nil {
 			return err
-		} else if ok {
-			if version, err = strconv.Atoi(v); err != nil || version < 1 {
-				return fmt.Errorf("schema version %q is not a positive number", v)
-			}
 		}
 		if version > len(migrations) {
 			return &SchemaVersionError{Path: s.path, Version: version, Supported: len(migrations)}
+		}
+		if version > 0 && version < len(migrations) && !noCopy {
+			if err := s.keepOld(ctx); err != nil {
+				return fmt.Errorf("copy the store before its upgrade, so it is not upgraded: %w", err)
+			}
 		}
 		for i := version; i < len(migrations); i++ {
 			if _, err := t.tx.ExecContext(ctx, migrations[i]); err != nil {
@@ -395,17 +402,13 @@ func (s *Store) migrate(ctx context.Context, workspace string) error {
 			}
 		}
 		if version == 0 {
-			if err := t.setMeta(ctx, "id", ids.New()); err != nil {
-				return err
-			}
-			if err := t.setMeta(ctx, "workspace", workspace); err != nil {
+			if err := errors.Join(t.setMeta(ctx, "id", ids.New()), t.setMeta(ctx, "workspace", workspace)); err != nil {
 				return err
 			}
 		}
 		if err := t.setMeta(ctx, "schemaVersion", strconv.Itoa(len(migrations))); err != nil {
 			return err
 		}
-		var err error
 		if s.id, _, err = t.meta(ctx, "id"); err != nil {
 			return err
 		}
@@ -416,6 +419,19 @@ func (s *Store) migrate(ctx context.Context, workspace string) error {
 		s.workspace.Store(&ws)
 		return err
 	})
+}
+
+// schemaVersion returns the version of the schema of the store, or 0 for a new one.
+func (t *Tx) schemaVersion(ctx context.Context) (int, error) {
+	v, ok, err := t.meta(ctx, "schemaVersion")
+	if err != nil || !ok {
+		return 0, err
+	}
+	version, err := strconv.Atoi(v)
+	if err != nil || version < 1 {
+		return 0, fmt.Errorf("schema version %q is not a positive number", v)
+	}
+	return version, nil
 }
 
 func (t *Tx) meta(ctx context.Context, key string) (string, bool, error) {

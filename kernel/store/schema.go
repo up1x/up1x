@@ -231,4 +231,10 @@ INSERT INTO counters (name, value) SELECT 'eventsBytes', COALESCE(SUM(LENGTH(eve
 
 	// Records keep who last wrote what each field manager declares: writers.
 	``,
+
+	// Records, Runs and audit entries keep the folder that a Run is asked for from:
+	// callerDir. The meta entry installedContent takes the place of installedLock, and
+	// installedUp1x says which up1x installed the workspace. This is the first change
+	// since the store of 0.1.0-alpha.1.
+	``,
 }

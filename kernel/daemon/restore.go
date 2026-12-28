@@ -209,7 +209,8 @@ func restoreInto(ctx context.Context, loc *storeloc.Location, tmp string, opts R
 	if now == nil {
 		now = time.Now
 	}
-	s, err := store.Open(ctx, tmp, store.Options{Workspace: loc.Workspace, Now: now})
+	// The person has the backup itself, so an older one needs no copy.
+	s, err := store.Open(ctx, tmp, store.Options{Workspace: loc.Workspace, Now: now, NoCopy: true})
 	if err != nil {
 		return Restored{}, nil, err
 	}

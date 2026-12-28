@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -184,6 +185,52 @@ func TestOpenRefusesNewerSchemaVersion(t *testing.T) {
 	}
 	if sv.Version != 999 {
 		t.Errorf("Version = %d, want 999", sv.Version)
+	}
+	if !strings.Contains(err.Error(), "upgrade up1x") {
+		t.Errorf("Open = %v, want what to do", err)
+	}
+}
+
+// firstAlphaStore returns the path of a copy of the store that up1x 0.1.0-alpha.1 left,
+// in a folder of its own.
+func firstAlphaStore(t *testing.T) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("..", "..", "cmd", "up1x", "testdata", "alpha1", "store", "store.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "store.db")
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// schemaVersion returns the schema version of the store at path, which is what an up1x
+// compares with the newest one that it knows.
+func schemaVersion(t *testing.T, path string) (v int) {
+	t.Helper()
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	if err := db.QueryRowContext(t.Context(), `SELECT value FROM meta WHERE key = 'schemaVersion'`).Scan(&v); err != nil {
+		t.Fatal(err)
+	}
+	return v
+}
+
+func TestAStoreOfTheFirstAlphaIsNoLongerOneThatItOpens(t *testing.T) {
+	t.Parallel()
+	path := firstAlphaStore(t)
+	first := schemaVersion(t, path)
+	s := open(t, path, store.Options{})
+	if now := schemaVersion(t, path); now <= first {
+		t.Errorf("the schema version is %d, want one that the first alpha, which knows %d, refuses", now, first)
+	}
+	if s.Workspace() != "/home/dev/shop" {
+		t.Errorf("Workspace() = %q", s.Workspace())
 	}
 }
 

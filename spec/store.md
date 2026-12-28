@@ -7,7 +7,9 @@ is stored before any plugin is called for it.
 
 A store has an id, a version 7 UUID chosen when the store is created. A
 store written by a newer up1x, whose schema version this up1x does not
-know, is not opened.
+know, is not opened. One written by an older up1x is brought to the schema version
+of this one as it is opened, after a copy of it is made
+([Before an upgrade](#before-an-upgrade)).
 
 ## Objects
 
@@ -233,3 +235,25 @@ a restore that fails, as with a wrong passphrase, leaves no store:
    scope of the store backed up, `scope`, that of the store restored, and
    `fork`; a restore without `fork` is one whose person confirmed that the
    store backed up is no longer used.
+
+## Before an upgrade
+
+Before up1x changes the schema version of a store, it copies the store to the file
+`before-upgrade.db` in the store folder:
+
+- The copy is made with SQLite `VACUUM INTO` while the upgrade holds the write lock, so it
+  has all that was in the store and nothing of the upgrade. It has mode 0600, and the
+  schema version that the store had.
+- There is one, that of the latest upgrade. It takes the place of the one before only once
+  it is whole.
+- When it cannot be made, as when the disk is full, the store is not upgraded and not
+  opened, and stays as it was.
+- It does not hold the key of the store, and its values of Secrets stay sealed with that
+  key, which stays where it is ([`secrets.md`](secrets.md#the-key-of-the-store)).
+- A new store has none, nor has one that `up1x store restore` makes from an older backup:
+  that backup is the copy.
+
+An older up1x opens the copy once it is `store.db`, without the files `store.db-wal` and
+`store.db-shm` of the newer store, while no kernel runs. [Install up1x](../docs/install.md#go-back-to-the-version-before)
+has the steps. Unlike a restore, this forgets nothing and changes no fencing token: the
+store goes on from the upgrade as if nothing had happened since.

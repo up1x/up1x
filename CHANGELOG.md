@@ -8,6 +8,10 @@ one plugin starts with its name.
 ### Upgrade notes
 
 - `exec`, `runtime`, `events`, `flow` and `http` are part of up1x now. Take them out of `packages` in each `up1x.yaml`, and run `up1x apply`, which writes `up1x.lock` anew or removes it. A Package that names one of them under `dependencies` writes the lowest version it needs, such as `http@>=0.1.0`.
+- Until that `up1x apply`, a workspace of 0.1.0-alpha.1 starts no new Run and `up1x status` names the lines to correct. Afterwards its schedules and services go on, with the Runs, logs and values of Secrets that were there. A Run of a Command that still awaited an approval becomes `Stale`: start it again.
+- A kind of your own with the name or the short form of one that comes with up1x, such as `Service` and `services`, clashes with it now also where you did not list that Package. Write its objects as manifests with `apiVersion` and `kind`, and name them with their group: `up1x get services.svc.example.com/web`.
+- up1x 0.1.0-alpha.1 cannot open a store that this version has opened, nor apply an `up1x.yaml` without those Packages. Update every machine that shares the files of a workspace.
+- The first time that this version opens a store, it keeps a copy of it as it was, `before-upgrade.db` in the folder that `.up1x/store-path` names. To go back, install 0.1.0-alpha.1, put back your old `up1x.yaml` and `up1x.lock`, and put the copy in the place of `store.db`, as [the install page](https://github.com/up1x/up1x/blob/main/docs/install.md#go-back-to-the-version-before) says. What happened since is lost then.
 - Run `up1x kernel install-service` again where you installed the kernel service. Until then a service whose folder is gone is started again and again.
 
 ### Added

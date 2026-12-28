@@ -209,7 +209,7 @@ func TestTheLogDropsTheOldestEventsBeyondItsBytes(t *testing.T) {
 	}
 	for _, q := range []string{
 		`DROP TABLE webhooks`, `DELETE FROM counters WHERE name = 'eventsBytes'`,
-		`UPDATE meta SET value = CAST(value AS INTEGER) - 2 WHERE key = 'schemaVersion'`,
+		`UPDATE meta SET value = '11' WHERE key = 'schemaVersion'`,
 	} {
 		if _, err := db.ExecContext(t.Context(), q); err != nil {
 			t.Fatalf("%s: %v", q, err)

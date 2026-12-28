@@ -86,7 +86,8 @@ iCloud, Dropbox or Syncthing cannot remove or damage a store.
 A new store folder is `stores/<id>` in the up1x folder of the user
 ([`trust.md`](trust.md)), `~/.up1x` unless `UP1X_HOME` names another, where
 `<id>` is the id of the workspace. It is created with mode `0700`, and the
-database of the store is the file `store.db` in it ([`store.md`](store.md)). Where the keyring
+database of the store is the file `store.db` in it ([`store.md`](store.md)), beside the copy that an upgrade
+leaves, `before-upgrade.db` ([`store.md`](store.md#before-an-upgrade)). Where the keyring
 of the system cannot hold the key of the store, it is the file `key` in
 it ([`secrets.md`](secrets.md)).
 
