@@ -2,7 +2,6 @@
 # deploy that waits for your approval.
 up1x: 1
 project: { name: releases }
-packages: [exec@^0.1.0-alpha.1, flow@^0.1.0-alpha.1]
 
 commands:
   build:

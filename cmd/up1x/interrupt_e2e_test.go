@@ -256,6 +256,7 @@ func TestAnInterruptBeforeAHiddenPromptReadsLeavesTheEchoOn(t *testing.T) {
 func TestASecondInterruptEndsACommandThatDoesNotLook(t *testing.T) {
 	t.Parallel()
 	w := started(t)
+	w.config("dev: { officialSources: [" + w.repo + "] }\n")
 	cmd := exec.CommandContext(t.Context(), built.up1x, "secret", "set", "db")
 	cmd.Dir, cmd.Env = w.ws, w.env
 	in, err := cmd.StdinPipe() // which stays open

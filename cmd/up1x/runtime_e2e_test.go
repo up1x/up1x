@@ -107,7 +107,7 @@ func TestAServiceInDockerWithANetworkAndAVolume(t *testing.T) {
 		t.Fatalf("docker volume create: %s", out)
 	}
 	w := newWorld(t)
-	head := "up1x: 1\nproject: { name: shop }\npackages: [../../plugins/runtime]\n"
+	head := "up1x: 1\nproject: { name: shop }\n"
 	volumes := "volumes:\n  " + data + ": {}\n  " + old + ": { name: " + oldName + ", metadata: { ownership: observed } }\n"
 	services := "services:\n  " + web + ":\n    backend: docker\n    image: busybox:1.36\n    command: [sleep, \"3600\"]\n    restart: always\n" +
 		"    networks: [network/" + net + "]\n    volumes: [{ volume: volume/" + data + ", path: /data }, { volume: volume/" + old + ", path: /old }]\n"
@@ -230,7 +230,7 @@ func TestOneYesTakesDownAServiceItsNetworkAndItsVolume(t *testing.T) {
 		docker(t, "volume", "rm", data)
 	})
 	w := newWorld(t)
-	w.write("up1x.yaml", "up1x: 1\nproject: { name: shop }\npackages: [../../plugins/runtime]\nnetworks: { "+net+": {} }\nvolumes: { "+data+": {} }\n"+
+	w.write("up1x.yaml", "up1x: 1\nproject: { name: shop }\nnetworks: { "+net+": {} }\nvolumes: { "+data+": {} }\n"+
 		"services:\n  "+web+": { backend: docker, image: \"busybox:1.36\", command: [sleep, \"3600\"], restart: always, networks: [network/"+net+"], volumes: [{ volume: volume/"+data+", path: /data }] }\n")
 	w.must("trust")
 	w.must("apply")
@@ -239,7 +239,7 @@ func TestOneYesTakesDownAServiceItsNetworkAndItsVolume(t *testing.T) {
 		t.Errorf("logs of the Service = %d %q, want what shows them", r.code, r.stderr)
 	}
 	r := w.atTerminal("y\n", "delete", "--all")
-	if r.code != 0 || strings.Count(r.stdout, "[y/N]") != 1 || !strings.Contains(r.stdout, "3 objects will be deleted, 1 of them for good.") || !strings.Contains(r.stdout, "Remove the volume and the data it holds.") {
+	if r.code != 0 || strings.Count(r.stdout, "[y/N]") != 1 || !strings.Contains(r.stdout, "4 objects will be deleted, 1 of them for good.") || !strings.Contains(r.stdout, "Remove the volume and the data it holds.") {
 		t.Errorf("delete --all = %d %q %q, want it done after one question", r.code, r.stdout, r.stderr)
 	}
 	for what, name := range map[string]string{"container": host, "network": net, "volume": data} {
@@ -263,7 +263,7 @@ func TestASuspendedContainerStaysStoppedAndRunsOnWithItsData(t *testing.T) {
 	w := newWorld(t)
 	w.write("db/Dockerfile", "FROM busybox:1.36\nVOLUME /anon\n")
 	declare := func(fields string) {
-		w.write("up1x.yaml", "up1x: 1\nproject: { name: shop }\npackages: [../../plugins/runtime]\nvolumes: { "+data+": {} }\n"+
+		w.write("up1x.yaml", "up1x: 1\nproject: { name: shop }\nvolumes: { "+data+": {} }\n"+
 			"services:\n  "+db+":\n    backend: docker\n    image: "+image+"\n    build: { context: ./db }\n    command: [sleep, \"3600\"]\n    restart: always\n"+
 			"    volumes: [{ volume: volume/"+data+", path: /data }]\n"+fields)
 	}
@@ -392,7 +392,7 @@ spec:
           networks: ["network/${self.metadata.name}-net"]
           env: { DB: "${db.status.outputs.host}", ID: "${db.status.outputs.container}", NET: "${net.status.outputs.name}", DATA: "${data.status.outputs.name}" }
 `)
-	w.write("up1x.yaml", "up1x: 1\nproject: { name: shop }\npackages: [../../plugins/runtime, ./pkgs/site]\nsites: { "+name+": {} }\n")
+	w.write("up1x.yaml", "up1x: 1\nproject: { name: shop }\npackages: [./pkgs/site]\nsites: { "+name+": {} }\n")
 	w.must("trust")
 	w.must("apply")
 

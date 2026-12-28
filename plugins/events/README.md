@@ -10,7 +10,6 @@ the fields of each type and the events they emit are in
 [`spec/official/events.md`](../../spec/official/events.md#the-package-events).
 
 ```yaml
-packages: [exec@^0.1.0-alpha.1, events@^0.1.0-alpha.1]
 commands:
   backup: { inputs: { properties: { at: { type: string } } }, script: echo "backup of $UP1X_INPUT_AT" }
   notify: { inputs: { properties: { text: { type: string } } }, script: echo "$UP1X_INPUT_TEXT" }

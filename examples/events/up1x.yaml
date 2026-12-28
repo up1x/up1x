@@ -1,7 +1,6 @@
 # A workspace that runs a command every minute, for as long as the kernel runs.
 up1x: 1
 project: { name: clock }
-packages: [exec@^0.1.0-alpha.1, events@^0.1.0-alpha.1]
 
 commands:
   note:

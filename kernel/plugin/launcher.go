@@ -1,6 +1,7 @@
 package plugin
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -43,8 +44,12 @@ const (
 type Program struct {
 	// Plugin is the name of the plugin, which names its folder of state.
 	Plugin string
-	// Path is the absolute path of the program.
+	// Path is the absolute path of the program, and Args its arguments.
 	Path string
+	Args []string
+	// Dir is the folder that the program runs in: that of its state when
+	// empty.
+	Dir string
 	// Permissions are the permissions the plugin was granted.
 	Permissions []string
 	// Root asks for the instance that keeps root in a kernel that runs as
@@ -176,6 +181,8 @@ func (l *Launcher) Start(ctx context.Context, p Program) (*Process, error) {
 		}
 		args = append(args, "--", p.Path)
 	}
+	args = append(args, p.Args...)
+	p.Dir = cmp.Or(p.Dir, filepath.Dir(home))
 	proc, err := l.exec(ctx, p, name, args, env, cred != nil, cleanup)
 	if err != nil {
 		if cleanup != "" {
@@ -291,7 +298,7 @@ func (l *Launcher) exec(ctx context.Context, p Program, name string, args, env [
 	// The process outlives ctx: it is stopped by Kill or shutdown.
 	cmd := exec.CommandContext(context.WithoutCancel(ctx), name, args...) //nolint:gosec // the program of an installed plugin
 	cmd.Env = env
-	cmd.Dir = filepath.Dir(p.Path)
+	cmd.Dir = p.Dir
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	proc := &Process{cmd: cmd, done: make(chan struct{})}
 	var err error

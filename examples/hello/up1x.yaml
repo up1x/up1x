@@ -1,7 +1,6 @@
 # A workspace with one command on this machine, up1x run hello.
 up1x: 1
 project: { name: hello }
-packages: [exec@^0.1.0-alpha.1]
 commands:
   hello:
     argv: [echo, hello from up1x]

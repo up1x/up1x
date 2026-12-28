@@ -31,7 +31,6 @@ import (
 // its webhooks. A developer may apply Sources of type webhook alone.
 const webhookEntry = `up1x: 1
 project: { name: hooks }
-packages: [../../plugins/exec, ../../plugins/events]
 policies:
   - { name: hooks-run-freely, kind: Command, action: run, allow: true }
 commands:
@@ -189,7 +188,7 @@ func TestAServerThatIsStoppedEndsWithItsLastRunThoughWebhooksKeepComing(t *testi
 	t.Parallel()
 	w := newWorld(t)
 	gate := filepath.Join(t.TempDir(), "gate")
-	w.write("up1x.yaml", "up1x: 1\nproject: { name: hooks }\npackages: [../../plugins/exec, ../../plugins/events]\n"+
+	w.write("up1x.yaml", "up1x: 1\nproject: { name: hooks }\n"+
 		"policies: [{ name: hooks-run-freely, kind: Command, action: run, allow: true }]\n"+
 		"commands:\n  slow: { argv: [sh, -c, 'touch "+gate+".started; while [ ! -e "+gate+" ]; do sleep 0.1; done'] }\n  pushed: { argv: [sleep, \"1\"] }\n"+
 		"sources:\n  any: { type: webhook, path: any, insecure: true }\n"+

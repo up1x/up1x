@@ -28,6 +28,17 @@ func identity(info *debug.BuildInfo) (string, string) {
 	return cmp.Or(v, "0.1.0-dev"), c
 }
 
+// build returns what tells this build of up1x from another: its version, and for one
+// that is no release the commit it was built from too, as SemVer writes the
+// metadata of a build.
+func build(info *debug.BuildInfo) string {
+	v, c := identity(info)
+	if version != "" || c == "" {
+		return v
+	}
+	return v + "+" + c
+}
+
 // revision returns the commit in the settings of a build, with -dirty after it
 // when the working copy had other changes.
 func revision(settings []debug.BuildSetting) string {

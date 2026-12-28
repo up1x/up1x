@@ -20,9 +20,8 @@ var fence = regexp.MustCompile("(?ms)^```([a-z]+)\n(.*?)^```$")
 // section is a key at the top level of a YAML file with what it holds.
 var section = regexp.MustCompile(`(?m)^([a-z]+):.*\n(?: .*\n)*`)
 
-// commented is a line of the Service that up1x init leaves out as a comment, or of its
-// Package.
-var commented = regexp.MustCompile(`(?m)^(  )?# (services:|  .*|- runtime@.*)$`)
+// commented is a line of the Service that up1x init leaves out as a comment.
+var commented = regexp.MustCompile(`(?m)^# (services:|  .*)$`)
 
 // edit returns the YAML file with the sections of block in place of its own, and those
 // that it does not have at its end.
@@ -66,15 +65,15 @@ func TestTheTutorialEndsWithItsExample(t *testing.T) {
 	}
 	noDocker := dockerAnswers(t)
 	ports := freePorts(t)
-	// The copy of the test differs from the file of the reader where that would need a
-	// release, or a port that may be taken.
+	// The copy of the test differs from the file of the reader in the ports, which may be
+	// taken.
 	freed := strings.NewReplacer(":8080:", ":"+ports[0]+":", ":8090:", ":"+ports[1]+":")
 	inDocker := regexp.MustCompile(`backend: docker\n    image: .*\n    ports: \["127.0.0.1:(\d+):80"\]`)
 	inTest := func(file string) string {
 		if noDocker != nil {
 			file = inDocker.ReplaceAllString(file, "backend: process\n    command: [sleep, \"$1\"]")
 		}
-		return freed.Replace(fromTheWorkingCopy(file))
+		return freed.Replace(file)
 	}
 	var container string
 	t.Cleanup(func() {
@@ -96,7 +95,7 @@ func TestTheTutorialEndsWithItsExample(t *testing.T) {
 
 	w := newWorldOf(t, "runtime")
 	w.env = append(w.env, "NO_COLOR=1")
-	w.ws = filepath.Join(w.repo, "examples", "my-site") // the paths of the Packages lead from there
+	w.ws = filepath.Join(w.repo, "examples", "my-site")
 	var file, before, asked string
 	steps := []struct {
 		command string
@@ -114,7 +113,7 @@ func TestTheTutorialEndsWithItsExample(t *testing.T) {
 		}},
 		{command: "up1x apply", typed: "y\n", want: "Trust it as it is now? [y/N]"},
 		{command: "up1x run hello", want: "hello from up1x"},
-		{command: "up1x apply", typed: "y\n", want: "Install these Packages? [y/N]", after: serves(0)},
+		{command: "up1x apply", want: "create Service/web (apply)", after: serves(0)},
 		{command: "up1x apply --dry-run", want: "update Service/web (apply)", after: serves(0)},
 		{command: "up1x apply", want: "Service/web apply Succeeded", after: serves(1)},
 		{command: "up1x apply", undo: true, want: "Service/web apply Succeeded", after: serves(0)},
@@ -130,7 +129,7 @@ func TestTheTutorialEndsWithItsExample(t *testing.T) {
 		case "yaml":
 			// The page tells the reader to take the comment signs away.
 			if !strings.Contains(file, block[2]) {
-				file = commented.ReplaceAllString(file, "$1$2")
+				file = commented.ReplaceAllString(file, "$1")
 			}
 			before, file = file, edit(file, block[2])
 			w.write("up1x.yaml", inTest(file))

@@ -11,7 +11,7 @@ func TestACommandAndAServiceGetSecretsThatNothingElseShows(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
 	entry := func(value string) string {
-		return "up1x: 1\nproject: { name: shop }\npackages: [../../plugins/exec, ../../plugins/runtime]\n" +
+		return "up1x: 1\nproject: { name: shop }\n" +
 			"commands:\n  show:\n    argv: [sh, -c, 'echo \"got $DB_PASSWORD\"']\n    secrets: { DB_PASSWORD: { secret: db, key: value } }\n" +
 			"services:\n  db:\n    backend: process\n    command: [sh, -c, 'echo \"$DB_PASSWORD\" >>pids; exec sleep 3600']\n    secrets: { DB_PASSWORD: { secret: db, key: " + value + " } }\n" +
 			"---\napiVersion: up1x.dev/v1alpha1\nkind: Secret\nmetadata: { name: db }\nspec: {}\n"

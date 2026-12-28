@@ -17,7 +17,7 @@
         },
         "entry": {
           "type": "string",
-          "description": "The program of the plugin, relative to the Package."
+          "description": "The program of the plugin, relative to the Package. A plugin of up1x has none: up1x itself runs it."
         },
         "permissions": {
           "type": "array",
@@ -28,8 +28,7 @@
         }
       },
       "required": [
-        "package",
-        "entry"
+        "package"
       ],
       "additionalProperties": false
     },

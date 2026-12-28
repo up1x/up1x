@@ -8,7 +8,7 @@ import (
 func TestRunTakesTheNameAloneOfWhatIsThereToBeRun(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
-	w.write("up1x.yaml", "up1x: 1\nproject: { name: shop }\npackages: [../../plugins/exec, ../../plugins/flow, ../../plugins/runtime]\n"+
+	w.write("up1x.yaml", "up1x: 1\nproject: { name: shop }\n"+
 		"policies: [{ name: free, kind: Host, action: exec, allow: true }]\n"+
 		"commands:\n  hello:\n    argv: [sh, -c, 'echo \"hello $UP1X_INPUT_WHO\"']\n    inputs: { type: object, properties: { who: { type: string, default: you } } }\n"+
 		"  web: { argv: [echo, the command] }\n  twice: { argv: [echo, one] }\n  retry: { argv: [echo, again] }\n"+

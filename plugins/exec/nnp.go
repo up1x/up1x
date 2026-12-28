@@ -1,4 +1,4 @@
-package main
+package exec
 
 import (
 	"fmt"
@@ -8,14 +8,16 @@ import (
 	"syscall"
 )
 
-// noNewPrivsCommand is the hidden command of up1x-exec that sets
-// no_new_privs and replaces itself with a program:
-// up1x-exec noNewPrivsCommand -- program args...
+// noNewPrivsCommand is what the plugin gives itself to set no_new_privs and
+// replace itself with a program: noNewPrivsCommand -- program args...
 const noNewPrivsCommand = "__no-new-privs"
+
+// ownArgs are the arguments with which the program that holds the plugin starts it.
+var ownArgs = []string{"__plugin", "exec"}
 
 func runNoNewPrivs(args []string) int {
 	if len(args) < 2 || args[0] != "--" {
-		fmt.Fprintln(os.Stderr, "usage: up1x-exec "+noNewPrivsCommand+" -- program [args]")
+		fmt.Fprintln(os.Stderr, "usage: "+noNewPrivsCommand+" -- program [args]")
 		return 2
 	}
 	argv := args[1:]

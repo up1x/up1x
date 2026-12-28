@@ -6,7 +6,6 @@ API at a `baseURL`, with the actions `get`, `head`, `put`, `delete`,
 outputs and the limits are in [`spec/official/http.md`](../../spec/official/http.md#the-package-http).
 
 ```yaml
-packages: [http@^0.1.0-alpha.1]
 httpapis:
   lights:
     baseURL: http://homeassistant.local:8123/api

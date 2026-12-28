@@ -277,7 +277,7 @@ func (t *tree) kernel(fn func(context.Context, daemon.CommandOptions) error) fun
 		}
 		return fn(cmd.Context(), daemon.CommandOptions{
 			Workspace: workspace.Query{Dir: t.f.dir, File: t.f.file, Global: t.f.global, Project: t.f.project},
-			Version:   t.env.Version, Keyring: t.env.Keyring, Rules: rules.Official(), Stdout: t.env.Stdout, Stderr: t.env.Stderr,
+			Version:   t.env.Version, Build: t.env.Build, Bundles: t.env.Bundles, Keyring: t.env.Keyring, Rules: rules.Official(), Stdout: t.env.Stdout, Stderr: t.env.Stderr,
 		})
 	}
 }

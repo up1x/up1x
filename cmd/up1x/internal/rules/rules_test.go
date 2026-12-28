@@ -7,9 +7,11 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/up1x/up1x/cmd/up1x/internal/bundled"
 	"github.com/up1x/up1x/cmd/up1x/internal/rules"
 	"github.com/up1x/up1x/kernel/apply"
 	"github.com/up1x/up1x/kernel/check"
+	"github.com/up1x/up1x/kernel/packages"
 	"github.com/up1x/up1x/kernel/principal"
 	"github.com/up1x/up1x/kernel/store"
 	"github.com/up1x/up1x/kernel/userconfig"
@@ -17,13 +19,13 @@ import (
 
 // entry starts the entry file of a workspace. It has eight lines, so that
 // what follows starts at line 9.
-const entry = `# A workspace with the official Packages.
+const entry = `# A workspace with a Package of its own. The kinds that
+# the rules are about come with up1x, so no line under
+# packages names what brings them, and the Package site
+# uses some of them too.
 up1x: 1
 project: { name: shop }
 packages:
-  - ./plugins/exec
-  - ./plugins/runtime
-  - ./plugins/events
   - ./pkgs/site
 `
 
@@ -79,36 +81,21 @@ func openWorkspace(t *testing.T) (*apply.Workspace, func(more string) []check.Fi
 	} {
 		write(filepath.Join(dir, name), content, 0o600)
 	}
-	for _, name := range []string{"exec", "runtime", "events"} {
-		from, to := filepath.Join("..", "..", "..", "..", "plugins", name), filepath.Join(dir, "plugins", name)
-		write(filepath.Join(to, "bin", "up1x-"+name), "#!/bin/sh\n", 0o700)
-		data, err := os.ReadFile(filepath.Join(from, "up1x-package.yaml"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		write(filepath.Join(to, "up1x-package.yaml"), string(data), 0o600)
-		for _, sub := range []string{"defs", "objects"} {
-			if _, err := os.Stat(filepath.Join(from, sub)); err != nil {
-				continue
-			}
-			if err := os.CopyFS(filepath.Join(to, sub), os.DirFS(filepath.Join(from, sub))); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-
 	cfg, err := userconfig.Open(filepath.Join(t.TempDir(), "up1x"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	write(filepath.Join(cfg.Path(), "config.yaml"), "dev: { officialSources: ["+dir+"] }\n", 0o600)
+	own, err := packages.LoadBundled(t.Context(), bundled.Packages(), "0.1.0", "")
+	if err != nil {
+		t.Fatal(err)
+	}
 	s, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "state.db"), store.Options{Workspace: dir})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = s.Close() })
 	owner := principal.User("ana")
-	ws := &apply.Workspace{Store: s, Config: cfg, Dir: dir, Rules: rules.Official()}
+	ws := &apply.Workspace{Store: s, Config: cfg, Dir: dir, Bundled: own, Rules: rules.Official()}
 	if _, err := ws.Trust(t.Context(), apply.TrustRequest{Principal: owner}); err != nil {
 		t.Fatalf("Trust: %v", err)
 	}

@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/up1x/up1x/cmd/up1x/internal/bundled"
 	"github.com/up1x/up1x/kernel/daemon"
 	"github.com/up1x/up1x/kernel/secret"
 )
@@ -26,7 +27,7 @@ func serviceWorld(t *testing.T, name, fields string) (w *world, declare func(fie
 	t.Helper()
 	w = newWorld(t)
 	declare = func(fields string) {
-		w.write("up1x.yaml", "up1x: 1\nproject: { name: shop }\npackages: [../../plugins/runtime]\nservices:\n  "+name+":\n"+
+		w.write("up1x.yaml", "up1x: 1\nproject: { name: shop }\nservices:\n  "+name+":\n"+
 			"    command: [/bin/sh, -c, 'echo $$ >>\"$0\"; exec sleep 3600', "+filepath.Join(w.ws, "pids")+"]\n"+fields)
 	}
 	declare(fields)
@@ -114,7 +115,7 @@ func TestAProcessEndsWithTheKernelAndIsConvergedAgainWhenItStarts(t *testing.T) 
 	w.must("get", "service/web")
 	fourth := w.startedTimes(4)
 	// Its removal stops it.
-	w.write("up1x.yaml", "up1x: 1\nproject: { name: shop }\npackages: [../../plugins/runtime]\n")
+	w.write("up1x.yaml", "up1x: 1\nproject: { name: shop }\n")
 	w.must("apply")
 	if alive(fourth) {
 		t.Errorf("process %d is still there after the prune", fourth)
@@ -154,7 +155,7 @@ func (w *world) idleKernel() {
 	}
 	var err error
 	if !eventually(func() bool {
-		err = daemon.Run(w.t.Context(), daemon.Options{Dir: w.ws, Entry: "up1x.yaml", Program: built.up1x, Idle: 2 * time.Second, Keyring: secret.NoKeyring{}})
+		err = daemon.Run(w.t.Context(), daemon.Options{Dir: w.ws, Entry: "up1x.yaml", Version: builtVersion, Bundles: bundled.Packages(), Program: built.up1x, Idle: 2 * time.Second, Keyring: secret.NoKeyring{}})
 		return !errors.Is(err, daemon.ErrRunning) // the kernel that stopped may still hold the store
 	}) || err != nil {
 		w.t.Fatal(err)
@@ -259,7 +260,7 @@ func TestAServiceOfTheUserOutlivesTheKernelAndIsRestartedWithoutIt(t *testing.T)
 		t.Fatal(err)
 	}
 
-	w.write("up1x.yaml", "up1x: 1\nproject: { name: shop }\npackages: [../../plugins/runtime]\n")
+	w.write("up1x.yaml", "up1x: 1\nproject: { name: shop }\n")
 	w.must("apply")
 	if _, err := os.Stat(file); err == nil || alive(third) {
 		t.Errorf("after the prune: file %v, program alive %v", err, alive(third))
@@ -334,7 +335,7 @@ func TestAServiceOfTheUserThatIsSuspendedStaysOffUntilItGoesOn(t *testing.T) {
 	// It goes also while it is suspended.
 	declare(fields + "    suspend: true\n")
 	w.must("apply")
-	w.write("up1x.yaml", "up1x: 1\nproject: { name: shop }\npackages: [../../plugins/runtime]\n")
+	w.write("up1x.yaml", "up1x: 1\nproject: { name: shop }\n")
 	w.must("apply")
 	if _, err := os.Stat(file); err == nil {
 		t.Error("its file is still there after the prune")
@@ -362,7 +363,7 @@ func removeUnits(t *testing.T, name, home string) {
 func TestACompositionIsReadyAsItsServiceIsWhateverElseItHolds(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
-	w.write("up1x.yaml", "up1x: 1\nproject: { name: shop }\npackages: [../../plugins/exec, ../../plugins/runtime, ./pkgs/app]\napps:\n  shop: {}\n")
+	w.write("up1x.yaml", "up1x: 1\nproject: { name: shop }\npackages: [./pkgs/app]\napps:\n  shop: {}\n")
 	w.write("pkgs/app/up1x-package.yaml", "package: { name: app, version: 1.0.0 }\ndefinitions: [\"defs/*.yaml\"]\n")
 	w.write("pkgs/app/defs/app.yaml", `apiVersion: up1x.dev/v1alpha1
 kind: Definition

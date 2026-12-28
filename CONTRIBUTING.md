@@ -14,7 +14,7 @@ tidy, then runs golangci-lint (which also checks formatting), `go vet`, the
 tests with the race detector, and govulncheck. golangci-lint and govulncheck
 read the code for both Linux and macOS. CI does the same on Linux for every
 branch, and runs `go vet` and the tests on macOS for `main`, `next` and pull
-requests. It also builds the files of a release of every component.
+requests. It also builds the files of a release.
 `make fmt` rewrites files with the configured formatters.
 
 Some tests run in a container, which needs Docker: `make test-sudo` with the real sudo,
@@ -25,14 +25,10 @@ remove it.
 
 ## Plugins
 
-`make build` in the folder of a plugin writes its program to `bin/up1x-<name>`, where
-its `up1x-package.yaml` names it. To try the plugin, name the working copy in
-`~/.up1x/config.yaml`, and the folder of the plugin under `packages` of a
-workspace in the working copy, such as `packages: [../../plugins/exec]`:
-
-```yaml
-dev: { officialSources: [/home/you/up1x] }
-```
+The plugins in `plugins/` are part of the program: `go build ./cmd/up1x` makes an up1x
+that has those of the working copy, in every workspace. The kernel starts each as a
+process of its own, `up1x __plugin <name>`. A plugin imports `sdk` and nothing of
+`kernel/`, and `kernel/` knows none of them by name.
 
 ## Releases
 

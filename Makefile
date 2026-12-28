@@ -12,7 +12,7 @@ GOVULNCHECK := golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION)
 SYSTEMS := linux darwin
 
 # Directory of every Go module in the repository.
-MODULES := . sdk plugins/exec plugins/http plugins/events plugins/flow plugins/runtime
+MODULES := . sdk
 
 # each runs a command in every module directory and stops at the first
 # failure.
@@ -91,10 +91,9 @@ test-systemd:
 		sh -c '(apt-get update && apt-get install -y --no-install-recommends systemd systemd-sysv dbus-user-session libpam-systemd sudo) >/dev/null && exec /lib/systemd/systemd') && \
 	trap "docker kill $$id >/dev/null" EXIT && docker exec $$id sh hack/test/systemd.sh
 
-# dist builds what a release of a component has, with the licenses of the code
-# in it, into dist/, on any of the systems: make dist COMPONENT=runtime
-# VERSION=0.1.0. A tag of the version, v<version> for up1x and
-# plugins/<name>/v<version> for a plugin, makes CI do it and publish the files.
+# dist builds what a release has, with the licenses of the code in it, into
+# dist/, on any of the systems: make dist VERSION=0.1.0. The tag v<version> makes
+# CI do it and publish the files.
 dist:
 	@sh hack/release/dist.sh
 
@@ -103,9 +102,8 @@ dist:
 notes:
 	@go run ./hack/release notes "$$COMPONENT" "$$VERSION"
 
-# test-dist builds the release of every component, twice, with its notes,
-# installs the plugins from the files, and publishes nothing.
-test-dist: export COMPONENTS := up1x $(patsubst plugins/%,%,$(filter plugins/%,$(MODULES)))
+# test-dist builds a release twice, with its notes, runs up1x from its files, and
+# publishes nothing.
 test-dist:
 	@sh hack/test/dist.sh
 

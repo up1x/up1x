@@ -13,6 +13,7 @@ import (
 	"github.com/up1x/up1x/kernel/internal/kerneltest"
 	"github.com/up1x/up1x/kernel/plugin"
 	"github.com/up1x/up1x/kernel/secret"
+	"github.com/up1x/up1x/plugins"
 )
 
 // testPlugin is the program of the test plugin, built once for the tests
@@ -29,6 +30,8 @@ func TestMain(m *testing.M) {
 		switch os.Args[1] {
 		case plugin.WrapperCommand:
 			os.Exit(plugin.RunWrapper(os.Args[2:]))
+		case plugins.Command:
+			os.Exit(plugins.Run("1.0.0", os.Args[2:], os.Stderr))
 		case "kernel":
 			ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM)
 			// As Connect starts it.

@@ -8,7 +8,6 @@ The fields, the actions and their traits are in
 [`spec/official/runtime.md`](../../spec/official/runtime.md#the-package-runtime).
 
 ```yaml
-packages: [runtime@^0.1.0-alpha.1]
 networks:
   shop: {}
 volumes:

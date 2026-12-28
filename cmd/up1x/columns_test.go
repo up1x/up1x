@@ -38,6 +38,10 @@ func TestTheColumnsOfTheOfficialPackagesAreFieldsOfTheirSchemas(t *testing.T) {
 				}
 				for _, c := range v.Columns {
 					part, path, _ := strings.Cut(strings.TrimPrefix(c.Path, "."), ".")
+					if part == "status" {
+						// The schema of the status is that of its outputs.
+						path = strings.TrimPrefix(path, "outputs.")
+					}
 					doc := map[string]map[string]any{"spec": v.Schema.Spec, "status": v.Schema.Status}[part]
 					if doc == nil {
 						t.Errorf("%s: the column %s shows %s, which is neither in the spec nor in the status", name, c.Name, c.Path)

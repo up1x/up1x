@@ -1,4 +1,4 @@
-// Command up1x-http is the plugin of the Package http: it calls web APIs
+// Package http is the plugin of the Package http: it calls web APIs
 // for the kind HttpApi, one action per HTTP method.
 //
 // Every request goes to the origin of the baseURL of its HttpApi: a path
@@ -6,17 +6,19 @@
 // is followed only within the same origin, so the credential never reaches
 // another host.
 // TLS certificates are always verified with the root CAs of the system.
-package main
+package http
 
 import (
+	"embed"
 	"net/http"
-	"os"
 
 	"github.com/up1x/up1x/sdk"
 )
 
-// version is the version of the Package.
-const version = "0.1.0-alpha.1"
+// Files are the files of the Package.
+//
+//go:embed up1x-package.yaml defs
+var Files embed.FS
 
 // kindHTTPAPI is the kind the plugin serves.
 const kindHTTPAPI = "HttpApi"
@@ -31,11 +33,11 @@ var methods = map[string]string{
 	"patch":  http.MethodPatch,
 }
 
-func main() {
-	os.Exit(newServer().Main())
-}
+// Main serves the plugin as version on standard input and output until the
+// kernel stops it, and returns the exit code of the program.
+func Main(version string, _ []string) int { return newServer(version).Main() }
 
-func newServer() *sdk.Server {
+func newServer(version string) *sdk.Server {
 	s := sdk.NewServer(sdk.Info{Name: "http", Version: version, Kinds: []string{kindHTTPAPI}})
 	for action := range methods {
 		s.Action(kindHTTPAPI, action, call)

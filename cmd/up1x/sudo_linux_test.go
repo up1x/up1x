@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -189,10 +190,23 @@ func TestSudoAsksEveryTimeWithoutACache(t *testing.T) {
 	w.wantRoot(password, true)
 }
 
+func TestSudoInACommandWithoutPrivilegesGetsNone(t *testing.T) {
+	w := sudoWorld(t)
+	w.write("up1x.yaml", w.entry()+"  climb: { argv: [sudo, -n, id, -un] }\n")
+	w.must("apply")
+	// The rules of the user let this program run without a password.
+	if out, err := exec.CommandContext(t.Context(), "sudo", "-n", "id", "-un").Output(); err != nil || strings.TrimSpace(string(out)) != "root" {
+		t.Fatalf("sudo -n id -un = %q, %v; want root", out, err)
+	}
+	if r := w.up1x(nil, "run", "climb"); r.code != 1 || !strings.Contains(r.stderr, "no new privileges") {
+		t.Errorf("run = %d %q %q, want sudo refused, as no_new_privs is set", r.code, r.stdout, r.stderr)
+	}
+}
+
 func TestSudoTakesNoPasswordWhereTheUserSaysSo(t *testing.T) {
 	w := sudoWorld(t)
 	w.stopKernel()
-	w.config("dev: { officialSources: [" + w.repo + "] }\nsudo: { nopasswd: [local] }\n")
+	w.config("sudo: { nopasswd: [local] }\n")
 	if run, asked, log := w.root("", "id", "-un"); failure(run) != "" || asked || strings.TrimSpace(log) != "root" {
 		t.Errorf("a NOPASSWD rule: failure %q, asked %t, log %q", failure(run), asked, log)
 	}

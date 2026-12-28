@@ -4,7 +4,6 @@ The Package `exec` runs programs: on your machine, as root, or on another machin
 `ssh`. A `Command` is a program with a name, and a `Host` a machine.
 
 ```yaml
-packages: [exec@^0.1.0-alpha.1]
 commands:
   test:
     description: Run the tests of one package.

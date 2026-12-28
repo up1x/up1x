@@ -50,8 +50,9 @@ spec:
       outputs: { lit: "${calls.turn.outputs.body.lit}" }
 ```
 
-The first document is the Package. Its `dependencies` names the Packages whose kinds you
-use, here `http`, which calls web APIs. After the line `---` comes the kind, as a Definition:
+The first document is the Package. Its kind `Lamp` is made of a kind that comes with
+up1x, the `HttpApi` of `http`, which calls web APIs. `dependencies` says from which version of
+up1x on. After the line `---` comes the kind, as a Definition:
 
 - `group` is a domain name of yours, so that your kind never clashes with that of another.
 - `shorthand` is the key under which `up1x.yaml` lists the lamps.
@@ -74,7 +75,7 @@ In the folder `lamps`, write an `up1x.yaml` that lists the Package and two lamps
 ```yaml
 up1x: 1
 project: { name: lamps }
-packages: [http@^0.1.0-alpha.1, ./pkgs/lamp]
+packages: [./pkgs/lamp]
 lamps:
   kitchen: { url: "http://127.0.0.1:8000/kitchen" }
   desk: { url: "http://127.0.0.1:8000/desk" }
@@ -149,7 +150,7 @@ and `lamp_on`.
 ## Wrap a tool with a command line
 
 A Command takes the place of the `HttpApi`. For a program `lampctl <lamp> on`, name `exec` in
-place of `http` in both files with Packages, and give a lamp an `id` in place of the `url`.
+place of `http` under `dependencies`, and give a lamp an `id` in place of the `url`.
 Write `defaultAction: on`, and at the end:
 
 ```yaml
@@ -181,7 +182,6 @@ repository, with the versions that they accept:
 
 ```yaml
 packages:
-  - http@^0.1.0-alpha.1
   - github.com/you/lamp@^0.1
 ```
 

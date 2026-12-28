@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -23,8 +22,8 @@ import (
 	"github.com/up1x/up1x/kernel/storeloc"
 )
 
-// The tests here build the up1x program and the plugins of the exec, http,
-// events, flow and runtime Packages, and run them as a user would, on a copy of an example.
+// The tests here build the up1x program and run it as a user would, on a copy of an
+// example.
 
 // What the up1x program of the tests is built as, as that of a release is.
 const (
@@ -32,11 +31,12 @@ const (
 	builtCommit  = "0123456789abcdef0123456789abcdef01234567"
 )
 
-// built holds the programs the tests build once.
-var built struct {
-	up1x, exec, http, events, flow, runtime string
-	err                                     error
-}
+// nextVersion is the version of built.next.
+const nextVersion = "0.1.0-alpha.2"
+
+// built holds the programs the tests build once: up1x, and next, which is the
+// same but for its version.
+var built struct{ up1x, next string }
 
 func TestMain(m *testing.M) {
 	os.Exit(runTests(m))
@@ -54,25 +54,13 @@ func runTests(m *testing.M) int {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
-	built.up1x = filepath.Join(dir, "up1x")
-	built.exec = filepath.Join(dir, "up1x-exec")
-	built.http = filepath.Join(dir, "up1x-http")
-	built.events = filepath.Join(dir, "up1x-events")
-	built.flow = filepath.Join(dir, "up1x-flow")
-	built.runtime = filepath.Join(dir, "up1x-runtime")
-	for _, b := range []struct{ dir, out, pkg string }{
-		{root, built.up1x, "./cmd/up1x"},
-		{filepath.Join(root, "plugins", "exec"), built.exec, "."},
-		{filepath.Join(root, "plugins", "http"), built.http, "."},
-		{filepath.Join(root, "plugins", "events"), built.events, "."},
-		{filepath.Join(root, "plugins", "flow"), built.flow, "."},
-		{filepath.Join(root, "plugins", "runtime"), built.runtime, "."},
-	} {
+	built.up1x, built.next = filepath.Join(dir, "up1x"), filepath.Join(dir, "next", "up1x")
+	for out, version := range map[string]string{built.up1x: builtVersion, built.next: nextVersion} {
 		// The kernel of these tests keeps the key of its store in a file,
 		// never in the keyring of the system.
 		cmd := exec.CommandContext(context.Background(), "go", "build", "-tags", "nokeyring",
-			"-ldflags", "-X main.version="+builtVersion+" -X main.commit="+builtCommit, "-o", b.out, b.pkg)
-		cmd.Dir = b.dir
+			"-ldflags", "-X main.version="+version+" -X main.commit="+builtCommit, "-o", out, "./cmd/up1x")
+		cmd.Dir = root
 		if out, err := cmd.CombinedOutput(); err != nil {
 			fmt.Fprintln(os.Stderr, string(out), err)
 			return 1
@@ -102,6 +90,8 @@ type world struct {
 	ws   string // examples/hello in it
 	env  []string
 	cfg  string // config.yaml
+	// program is the up1x program that its commands run.
+	program string
 }
 
 // newWorld is newWorldOf the hello example.
@@ -110,17 +100,8 @@ func newWorld(t *testing.T) *world {
 	return newWorldOf(t, "hello")
 }
 
-// released is an official Package of a release in a list of packages.
-var released = regexp.MustCompile(`\b(exec|http|events|flow|runtime)@\^[0-9][-.0-9a-z]*`)
-
-// fromTheWorkingCopy returns the entry file content with the official Packages of the
-// working copy in place of those of a release, which a test cannot fetch.
-func fromTheWorkingCopy(content string) string {
-	return released.ReplaceAllString(content, "../../plugins/$1")
-}
-
 // newWorldOf makes a world whose workspace is a copy of the example named
-// example, with the official Packages of the working copy.
+// example.
 func newWorldOf(t *testing.T, example string) *world {
 	t.Helper()
 	if err := watchModules(); err != nil {
@@ -134,27 +115,9 @@ func newWorldOf(t *testing.T, example string) *world {
 	if err != nil {
 		t.Fatal(err)
 	}
-	w := &world{t: t, repo: filepath.Join(home, "up1x")}
+	w := &world{t: t, repo: filepath.Join(home, "up1x"), program: built.up1x}
 	w.ws = filepath.Join(w.repo, "examples", example)
 	copyTree(t, filepath.Join(src, "examples", example), w.ws)
-	copyTree(t, filepath.Join(src, "plugins", "exec", "defs"), filepath.Join(w.repo, "plugins", "exec", "defs"))
-	copyTree(t, filepath.Join(src, "plugins", "exec", "objects"), filepath.Join(w.repo, "plugins", "exec", "objects"))
-	copyFile(t, filepath.Join(src, "plugins", "exec", "up1x-package.yaml"), filepath.Join(w.repo, "plugins", "exec", "up1x-package.yaml"), 0o600)
-	copyTree(t, filepath.Join(src, "plugins", "http", "defs"), filepath.Join(w.repo, "plugins", "http", "defs"))
-	copyFile(t, filepath.Join(src, "plugins", "http", "up1x-package.yaml"), filepath.Join(w.repo, "plugins", "http", "up1x-package.yaml"), 0o600)
-	copyTree(t, filepath.Join(src, "plugins", "events", "defs"), filepath.Join(w.repo, "plugins", "events", "defs"))
-	copyFile(t, filepath.Join(src, "plugins", "events", "up1x-package.yaml"), filepath.Join(w.repo, "plugins", "events", "up1x-package.yaml"), 0o600)
-	copyTree(t, filepath.Join(src, "plugins", "flow", "defs"), filepath.Join(w.repo, "plugins", "flow", "defs"))
-	copyFile(t, filepath.Join(src, "plugins", "flow", "up1x-package.yaml"), filepath.Join(w.repo, "plugins", "flow", "up1x-package.yaml"), 0o600)
-	copyTree(t, filepath.Join(src, "plugins", "runtime", "defs"), filepath.Join(w.repo, "plugins", "runtime", "defs"))
-	copyFile(t, filepath.Join(src, "plugins", "runtime", "up1x-package.yaml"), filepath.Join(w.repo, "plugins", "runtime", "up1x-package.yaml"), 0o600)
-	// Other users may execute the plugins, as programs that go build makes,
-	// though their folders are closed to them.
-	copyFile(t, built.exec, filepath.Join(w.repo, "plugins", "exec", "bin", "up1x-exec"), 0o755)
-	copyFile(t, built.http, filepath.Join(w.repo, "plugins", "http", "bin", "up1x-http"), 0o755)
-	copyFile(t, built.events, filepath.Join(w.repo, "plugins", "events", "bin", "up1x-events"), 0o755)
-	copyFile(t, built.flow, filepath.Join(w.repo, "plugins", "flow", "bin", "up1x-flow"), 0o755)
-	copyFile(t, built.runtime, filepath.Join(w.repo, "plugins", "runtime", "bin", "up1x-runtime"), 0o755)
 	// Local Packages outside the workspace are found within its git
 	// repository, as in the working copy.
 	if out, err := exec.CommandContext(t.Context(), "git", "init", "-q", w.repo).CombinedOutput(); err != nil {
@@ -172,8 +135,6 @@ func newWorldOf(t *testing.T, example string) *world {
 		"PATH=" + os.Getenv("PATH"), "SHELL=/bin/sh", "LANG=C",
 		"XDG_RUNTIME_DIR=" + run, "TMPDIR=" + os.TempDir(),
 	}
-	w.config("dev: { officialSources: [" + w.repo + "] }\n")
-	w.write("up1x.yaml", fromTheWorkingCopy(w.entry()))
 	t.Cleanup(w.stopKernel)
 	return w
 }
@@ -265,7 +226,7 @@ func (w *world) up1xWithStdin(extra []string, stdin string, args ...string) resu
 	w.t.Helper()
 	ctx, cancel := context.WithTimeout(w.t.Context(), 2*time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, built.up1x, args...)
+	cmd := exec.CommandContext(ctx, w.program, args...)
 	cmd.Dir = w.ws
 	cmd.Stdin = strings.NewReader(stdin)
 	cmd.Env = append(append([]string{}, w.env...), extra...)
@@ -557,7 +518,14 @@ func TestChangingTheEnvOfACommandMakesItsWaitingRunStale(t *testing.T) {
 
 func TestAnOfficialSourceNeedsDevelopmentMode(t *testing.T) {
 	t.Parallel()
-	w := started(t)
+	w := newWorld(t)
+	for name, content := range notes {
+		w.write(name, strings.ReplaceAll(content, "notes.example.com", "notes.up1x.dev"))
+	}
+	w.write("up1x.yaml", strings.Replace(w.entry(), "commands:", "packages: [./pkgs/notes]\ncommands:", 1))
+	w.config("dev: { officialSources: [" + w.repo + "] }\n")
+	w.must("trust")
+	w.must("apply")
 	w.config("")
 	r := w.up1x(nil, "apply", "--locked")
 	if r.code == 0 || !strings.Contains(r.stderr, "dev.officialSources") {
@@ -597,15 +565,11 @@ func TestTrust(t *testing.T) {
 		w.write(name, content)
 	}
 	entry := w.entry()
-	w.write("up1x.yaml", strings.Replace(entry, "packages: [../../plugins/exec]", "packages: [../../plugins/exec, ./pkgs/notes]", 1))
+	w.write("up1x.yaml", strings.Replace(entry, "commands:", "packages: [./pkgs/notes]\ncommands:", 1))
 	if r := w.up1x(agent, "apply"); r.code == 0 || !strings.Contains(r.stderr, "up1x trust") {
 		t.Errorf("apply of a new Package by an agent = %d %q, want a failure naming up1x trust", r.code, r.stderr)
 	}
 	w.must("trust")
-	w.must("apply")
-
-	// Another order of the same Packages needs no trust again.
-	w.write("up1x.yaml", strings.Replace(entry, "packages: [../../plugins/exec]", "packages: [./pkgs/notes, ../../plugins/exec]", 1))
 	w.must("apply")
 }
 
@@ -615,7 +579,7 @@ func TestADataObjectMakesNoRun(t *testing.T) {
 	for name, content := range notes {
 		w.write(name, content)
 	}
-	w.write("up1x.yaml", strings.Replace(w.entry(), "packages: [../../plugins/exec]", "packages: [../../plugins/exec, ./pkgs/notes]", 1))
+	w.write("up1x.yaml", strings.Replace(w.entry(), "commands:", "packages: [./pkgs/notes]\ncommands:", 1))
 	w.must("trust")
 	w.must("apply")
 	before := w.runs()
@@ -731,7 +695,7 @@ func TestDoctorSuggestsRulesForCommandsWithFixedArguments(t *testing.T) {
 	w := newWorld(t)
 	// The login shell of the user puts a folder of theirs into PATH.
 	home := filepath.Dir(w.repo)
-	copyFile(t, built.exec, filepath.Join(home, "bin", "up1x-my-tool"), 0o700)
+	copyFile(t, built.up1x, filepath.Join(home, "bin", "up1x-my-tool"), 0o700)
 	if err := os.WriteFile(filepath.Join(home, ".profile"), []byte("PATH=/usr/bin:/bin:$HOME/bin\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -792,12 +756,12 @@ func TestDoctorSuggestsRulesForCommandsWithFixedArguments(t *testing.T) {
 		t.Errorf("doctor --sudoers names this machine other than once as local for sudo.nopasswd:\n%s", out)
 	}
 	w.stopKernel()
-	w.config("dev: { officialSources: [" + w.repo + "] }\nsudo: { nopasswd: [local] }\n")
+	w.config("sudo: { nopasswd: [local] }\n")
 	if out := w.must("doctor", "--sudoers").stdout; strings.Contains(out, "sudo.nopasswd") {
 		t.Errorf("with sudo.nopasswd [local], doctor --sudoers still asks for host/local:\n%s", out)
 	}
 	w.stopKernel()
-	w.config("dev: { officialSources: [" + w.repo + "] }\n")
+	w.config("")
 	// hello runs with privilege user.
 	if strings.Contains(out, "command/hello") || strings.Contains(out, "e2e-env-value") || strings.Contains(out, "SETENV") {
 		t.Errorf("doctor --sudoers prints what it must not:\n%s", out)
@@ -806,7 +770,7 @@ func TestDoctorSuggestsRulesForCommandsWithFixedArguments(t *testing.T) {
 	// Variables that env.allow passes reach every program, which no rule
 	// without a password takes.
 	w.stopKernel()
-	w.config("dev: { officialSources: [" + w.repo + "] }\nenv: { allow: [E2E_TOKEN] }\n")
+	w.config("env: { allow: [E2E_TOKEN] }\n")
 	w.env = append(w.env, "E2E_TOKEN=e2e-env-value")
 	out = w.must("doctor", "--sudoers").stdout
 	if strings.Contains(out, "NOPASSWD") || !strings.Contains(out, "# command/update run: env.allow in the user configuration passes E2E_TOKEN") || strings.Contains(out, "e2e-env-value") {
@@ -866,23 +830,17 @@ func (w *world) answer(in, value string) {
 func TestAMissingToolIsWarnedOfByTrustAndDoctor(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
-	pkg := filepath.Join(w.repo, "plugins", "exec", "up1x-package.yaml")
-	data, err := os.ReadFile(pkg)
-	if err != nil {
-		t.Fatal(err)
+	for name, content := range notes {
+		w.write(name, content)
 	}
-	if err := os.WriteFile(pkg, append(data, "tools: [up1x-no-such-tool]\n"...), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	w.write("pkgs/notes/up1x-package.yaml", notes["pkgs/notes/up1x-package.yaml"]+"tools: [up1x-no-such-tool]\n")
+	w.write("up1x.yaml", strings.Replace(w.entry(), "commands:", "packages: [./pkgs/notes]\ncommands:", 1))
 	const warning = "tool up1x-no-such-tool is not on PATH"
 	if out := w.must("trust").stdout; !strings.Contains(out, warning) {
 		t.Errorf("trust = %q, want %q", out, warning)
 	}
-	// The converge of host/local fails before the plugin runs it.
-	if r := w.up1x(nil, "apply"); !strings.Contains(r.stdout+r.stderr, "ToolMissing") {
-		t.Errorf("apply = %d %q %q, want ToolMissing", r.code, r.stdout, r.stderr)
-	}
-	if r := w.up1x(nil, "doctor"); r.code != 1 || !strings.Contains(r.stdout, "warning: Package exec: "+warning) {
+	w.must("apply")
+	if r := w.up1x(nil, "doctor"); r.code != 1 || !strings.Contains(r.stdout, "warning: Package notes: "+warning) {
 		t.Errorf("doctor = %d %q, want a warning of the tool", r.code, r.stdout)
 	}
 }

@@ -80,6 +80,17 @@ func newWorkspace(t *testing.T, files map[string]string) *wsEnv {
 	return e
 }
 
+// config makes config.yaml of the user hold text.
+func (e *wsEnv) config(text string) {
+	e.t.Helper()
+	if err := os.MkdirAll(e.cfg.Path(), 0o700); err != nil {
+		e.t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(e.cfg.Path(), "config.yaml"), []byte(text), 0o600); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
 func (e *wsEnv) write(name, content string) {
 	e.t.Helper()
 	p := filepath.Join(e.dir, name)

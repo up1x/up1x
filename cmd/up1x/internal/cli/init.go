@@ -14,15 +14,8 @@ import (
 	"github.com/up1x/up1x/kernel/workspace"
 )
 
-// The versions of the official Packages that a new workspace asks for: those of the
-// latest release. A test keeps them the same as in plugins.
-const (
-	initExec    = "0.1.0-alpha.1"
-	initRuntime = "0.1.0-alpha.1"
-)
-
 // initFile is the entry file of a new workspace, with {{name}} for the name of its
-// Project and {{exec}} and {{runtime}} for the versions above.
+// Project.
 //
 //go:embed init.yaml
 var initFile string
@@ -66,7 +59,7 @@ func cmdInit(_ context.Context, env *Env, f *flags) error {
 	if parseLine("k: " + name)["k"] != any(name) {
 		name = strconv.Quote(name) // It would be read as a number, or as true.
 	}
-	content := strings.NewReplacer("{{name}}", name, "{{exec}}", initExec, "{{runtime}}", initRuntime).Replace(initFile)
+	content := strings.ReplaceAll(initFile, "{{name}}", name)
 	file, outer, err := workspace.Create(dir, []byte(content))
 	if err != nil {
 		return usage("%v", err)

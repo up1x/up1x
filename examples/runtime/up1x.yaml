@@ -1,9 +1,6 @@
 # up1x explain command tells what a command may have, and up1x help what up1x does.
 up1x: 1
 project: { name: my-site }
-packages:
-  - exec@^0.1.0-alpha.1
-  - runtime@^0.1.0-alpha.1
 
 commands:
   hello:
@@ -13,7 +10,7 @@ commands:
     description: Empty the database.
     argv: [echo, the database is empty]
 
-# A program that Docker keeps running. It needs runtime under packages too.
+# A program that Docker keeps running.
 services:
   web:
     backend: docker

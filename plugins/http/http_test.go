@@ -1,4 +1,4 @@
-package main
+package http
 
 import (
 	"bufio"
@@ -34,7 +34,7 @@ func start(t *testing.T) *kernel {
 	inR, inW := io.Pipe()
 	outR, outW := io.Pipe()
 	go func() {
-		_ = newServer().Serve(t.Context(), inR, outW)
+		_ = newServer("test").Serve(t.Context(), inR, outW)
 		_ = outW.Close()
 	}()
 	t.Cleanup(func() { _ = inW.Close() })

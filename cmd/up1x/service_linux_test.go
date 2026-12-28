@@ -19,9 +19,9 @@ func TestAServiceOfTheMachineRunsAsRootOnceApproved(t *testing.T) {
 	}
 	const conf = "/etc/up1x-e2e/web.conf"
 	w := newWorld(t)
-	w.config("dev: { officialSources: [" + w.repo + "] }\nsudo: { nopasswd: [local] }\n")
+	w.config("sudo: { nopasswd: [local] }\n")
 	w.write("web.conf", "hello\n")
-	head := "up1x: 1\nproject: { name: shop }\npackages: [../../plugins/runtime]\n"
+	head := "up1x: 1\nproject: { name: shop }\n"
 	w.write("up1x.yaml", head+"services:\n  web:\n    backend: systemd\n    scope: system\n    restart: always\n"+
 		"    config: { file: web.conf, path: "+conf+" }\n    command: [/bin/sh, -c, 'exec sleep 3600 <\"$0\"', \"{config}\"]\n")
 	w.must("trust")

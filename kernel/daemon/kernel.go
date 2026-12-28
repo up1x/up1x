@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"encoding/json/jsontext"
 	"errors"
@@ -118,8 +119,12 @@ type Options struct {
 	// Dir is the root of the workspace and Entry its entry file, relative
 	// to Dir.
 	Dir, Entry string
-	// Version is the version of this kernel.
-	Version string
+	// Version is the version of this kernel, and Build what tells apart two
+	// builds of one version: Version when empty.
+	Version, Build string
+	// Bundles are the Packages that are part of the up1x program, whose plugins
+	// it runs itself.
+	Bundles []packages.Bundle
 	// Program is the absolute path of the up1x program, which plugin
 	// programs start through.
 	Program string
@@ -190,6 +195,11 @@ func Run(ctx context.Context, opts Options) (err error) {
 	if opts.Idle == 0 {
 		opts.Idle = DefaultIdle
 	}
+	opts.Build = cmp.Or(opts.Build, opts.Version)
+	bundled, err := packages.LoadBundled(ctx, opts.Bundles, opts.Version, opts.Build)
+	if err != nil {
+		return err
+	}
 	if opts.Tick == 0 {
 		opts.Tick = time.Second
 	}
@@ -242,7 +252,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 		Wrapper: opts.Program, StateDir: filepath.Join(loc.Dir, "plugins"), Host: host, RunAs: runAs,
 	})
 	k.tools = tools.New(tools.Options{Path: host.Path, Home: host.Home, Command: launcher.Command})
-	k.ws = &apply.Workspace{Store: s, Config: folder, Dir: loc.Workspace, Entry: opts.Entry, Tools: k.tools, GitEnv: host.Allowed, Releases: opts.Releases, Rules: opts.Rules, Serve: opts.Serve, Owner: owner}
+	k.ws = &apply.Workspace{Store: s, Config: folder, Dir: loc.Workspace, Entry: opts.Entry, Bundled: bundled, Tools: k.tools, GitEnv: host.Allowed, Releases: opts.Releases, Rules: opts.Rules, Serve: opts.Serve, Owner: owner}
 	k.ws.AlwaysOn = func() bool { return opts.Service || NewService(loc.ID, ServiceOptions{}).Installed() }
 	in, err := k.ws.Installed(ctx)
 	project := ""
@@ -815,10 +825,16 @@ func (k *Kernel) lookup(name string) (plugin.Spec, bool) {
 	}
 	for _, p := range in.Packages {
 		if pl := p.Spec.Plugin; pl != nil && p.Name() == name {
-			return plugin.Spec{
-				Name: name, Digest: p.Digest, Program: p.Program,
+			s := plugin.Spec{
+				Name: name, Digest: p.Digest, Program: p.Program, Args: p.Args,
 				Roles: pl.Roles, Permissions: pl.Permissions,
-			}, true
+			}
+			if p.Source.Kind == packages.Bundled {
+				s.Program = k.opts.Program
+			} else {
+				s.Dir = filepath.Dir(p.Program)
+			}
+			return s, true
 		}
 	}
 	return plugin.Spec{}, false

@@ -57,7 +57,7 @@ func (w *world) tickEvents() []string {
 func TestACronSourceEmitsOnItsScheduleAndARestartedKernelEmitsNothingTwice(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
-	root := "up1x: 1\nproject: { name: clock }\npackages: [../../plugins/events]\nsources:\n  tick: "
+	root := "up1x: 1\nproject: { name: clock }\nsources:\n  tick: "
 
 	cron := root + "{ type: cron, schedule: \"* * * * * *\", timezone: UTC }\n"
 	w.write("up1x.yaml", cron)
@@ -143,14 +143,14 @@ func TestASuspendedSourceEmitsNothingAndASuspendedTriggerRunsNothing(t *testing.
 	w := newWorld(t)
 	declare := func(source, trigger string) {
 		t.Helper()
-		w.write("up1x.yaml", "up1x: 1\nproject: { name: clock }\npackages: [../../plugins/exec, ../../plugins/events]\n"+
+		w.write("up1x.yaml", "up1x: 1\nproject: { name: clock }\n"+
 			"policies:\n  - { name: tick-runs-freely, kind: Command, action: run, if: \"object.metadata.name == 'noted'\", allow: true }\n"+
 			"commands:\n  noted: { argv: [\"true\"] }\n"+
 			"sources:\n  tick: { type: cron, schedule: \"* * * * * *\", timezone: UTC, concurrency: allow"+source+" }\n"+
 			"triggers:\n  on-tick: { source: source/tick, run: [{ target: command/noted, action: run }]"+trigger+" }\n")
 		w.must("apply")
 	}
-	w.write("up1x.yaml", "up1x: 1\nproject: { name: clock }\npackages: [../../plugins/exec, ../../plugins/events]\n")
+	w.write("up1x.yaml", "up1x: 1\nproject: { name: clock }\n")
 	w.must("trust")
 	declare("", "")
 	runs := func() int { return len(w.triggerRuns("noted")) }
@@ -222,7 +222,7 @@ func TestASuspendedSourceEmitsNothingAndASuspendedTriggerRunsNothing(t *testing.
 func TestACronSourceTriggersACommandOncePerTimeAsThePrincipalWhoAppliedTheTrigger(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
-	entry := "up1x: 1\nproject: { name: clock }\npackages: [../../plugins/exec, ../../plugins/events]\n" +
+	entry := "up1x: 1\nproject: { name: clock }\n" +
 		"policies:\n  - { name: tick-runs-freely, kind: Command, action: run, if: \"object.metadata.name == 'tick'\", allow: true }\n" +
 		"commands:\n  tick:\n    argv: [sh, -c, 'echo \"tick at $UP1X_INPUT_AT\"']\n" +
 		"    inputs: { type: object, properties: { at: { type: string } } }\n" +
@@ -321,7 +321,7 @@ func eventually(ok func() bool) bool {
 func TestAKernelServiceKeepsACronSourceMakingRunsWithNoClient(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
-	w.write("up1x.yaml", "up1x: 1\nproject: { name: clock }\npackages: [../../plugins/exec, ../../plugins/events]\n"+
+	w.write("up1x.yaml", "up1x: 1\nproject: { name: clock }\n"+
 		"policies:\n  - { name: tick-runs-freely, kind: Command, action: run, if: \"object.metadata.name == 'tock'\", allow: true }\n"+
 		"commands:\n  tock: { argv: [\"true\"] }\n"+
 		"sources:\n  every-second: { type: cron, schedule: \"* * * * * *\", timezone: UTC, concurrency: allow }\n"+

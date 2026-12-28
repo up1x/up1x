@@ -8,7 +8,7 @@ import (
 func TestAScriptBelongsToTheShell(t *testing.T) {
 	t.Parallel()
 	const (
-		head   = "up1x: 1\nproject: { name: shop }\npackages: [../../plugins/exec, ./pkgs/app]\n"
+		head   = "up1x: 1\nproject: { name: shop }\npackages: [./pkgs/app]\n"
 		script = `NAME=me
 for f in a.yaml b.yaml; do echo "${f%.yaml} of ${NAME} and ${WHO}"; done
 echo '$${X} ${refs["command/x"]}'

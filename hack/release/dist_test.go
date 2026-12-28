@@ -14,7 +14,7 @@ import (
 
 // maxProgram is the most bytes that the archive of up1x for linux/amd64 has. Without a
 // limit, nobody sees what makes every download larger.
-const maxProgram = 13_000_000
+const maxProgram = 14_000_000
 
 // TestWhatMakeDistMadeHasNoSymbols looks into the archives for Linux in the folder
 // UP1X_TEST_DIST, as make dist wrote them.

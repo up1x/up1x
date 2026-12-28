@@ -203,7 +203,7 @@ func (in *installer) actionMaps(k *Kind, im kinds.Implements, impl *Implementati
 		}
 		impl.Actions[ia.Name] = name
 		msgs := fits(k, a, iface, ia)
-		if !in.alone || k.traitsKnown(name, map[*Kind]bool{}) {
+		if in.alone == nil || k.traitsKnown(name, map[*Kind]bool{}) {
 			msgs = append(msgs, fitsTraits(k, a, iface, ia)...)
 		}
 		for _, msg := range msgs {

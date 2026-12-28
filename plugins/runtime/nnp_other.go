@@ -1,6 +1,6 @@
 //go:build !linux
 
-package main
+package runtime
 
 import "os/exec"
 

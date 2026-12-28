@@ -21,16 +21,20 @@ func TestTheVersionOfABuildThatIsNoRelease(t *testing.T) {
 		name            string
 		info            *debug.BuildInfo
 		version, commit string
+		build           string
 	}{
-		{"installed with go install", &debug.BuildInfo{Main: debug.Module{Version: "v0.1.0-alpha.1", Sum: "h1:x"}}, "0.1.0-alpha.1", ""},
-		{"built in a working copy with a tag", &debug.BuildInfo{Main: debug.Module{Version: "v0.1.0-alpha.1"}, Settings: vcs}, "0.1.0-dev", "abc123"},
-		{"built in a changed working copy", &debug.BuildInfo{Main: debug.Module{Version: "(devel)"}, Settings: changed}, "0.1.0-dev", "abc123-dirty"},
-		{"no build info", nil, "0.1.0-dev", ""},
+		{"installed with go install", &debug.BuildInfo{Main: debug.Module{Version: "v0.1.0-alpha.1", Sum: "h1:x"}}, "0.1.0-alpha.1", "", "0.1.0-alpha.1"},
+		{"built in a working copy with a tag", &debug.BuildInfo{Main: debug.Module{Version: "v0.1.0-alpha.1"}, Settings: vcs}, "0.1.0-dev", "abc123", "0.1.0-dev+abc123"},
+		{"built in a changed working copy", &debug.BuildInfo{Main: debug.Module{Version: "(devel)"}, Settings: changed}, "0.1.0-dev", "abc123-dirty", "0.1.0-dev+abc123-dirty"},
+		{"no build info", nil, "0.1.0-dev", "", "0.1.0-dev"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			if v, commit := identity(c.info); v != c.version || commit != c.commit {
 				t.Errorf("identity = %q, %q; want %q, %q", v, commit, c.version, c.commit)
+			}
+			if got := build(c.info); got != c.build {
+				t.Errorf("build = %q, want %q", got, c.build)
 			}
 		})
 	}

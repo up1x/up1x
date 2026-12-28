@@ -5,7 +5,7 @@ a dangerous command ask you first. At the end you remove everything again.
 
 You need:
 
-- up1x and `git` on Linux or macOS ([how to install up1x](install.md));
+- up1x on Linux or macOS ([how to install up1x](install.md));
 - Docker 25 or later, from step 2 on.
 
 ## 1. Run a command
@@ -63,13 +63,7 @@ Command/hello run Succeeded in 0s (run/…b251114b)
 ## 2. Start a web server
 
 The end of `up1x.yaml` has a web server as a comment. Remove the `# ` in front of its
-lines, and in front of `- runtime`, the Package that runs services. The file then has:
-
-```yaml
-packages:
-  - exec@^0.1.0-alpha.1
-  - runtime@^0.1.0-alpha.1
-```
+lines. The file then has:
 
 ```yaml
 services:
@@ -82,14 +76,11 @@ services:
 Without Docker, use `backend: process`, and a `command` of yours in place of `image` and
 `ports`.
 
-Apply the file. It has a new Package, so up1x shows what that may do, and asks:
+Apply the file:
 
 ```console
 $ up1x apply
-...
-Install these Packages? [y/N] y
 update Project/my-site
-  replace /packages ["exec@^0.1.0-alpha.1","runtime@^0.1.0-alpha.1"]
   add /services {"web":{"backend":"docker","image":"nginx:1.27-alpine","ports":["127.0.0.1:8080:80"]}}
 create Service/web (apply)
 Service/web apply Succeeded in 300ms (run/…24828f9b)

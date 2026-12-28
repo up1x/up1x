@@ -11,7 +11,7 @@ import (
 )
 
 // programsRoot starts the file of a workspace whose Services run programs on this machine.
-const programsRoot = "up1x: 1\nproject: { name: shop }\npackages: [../../plugins/exec, ../../plugins/runtime]\n"
+const programsRoot = "up1x: 1\nproject: { name: shop }\n"
 
 // writes is the command of a Service whose program adds word to the file ran of the
 // workspace, once it did more, and stays.

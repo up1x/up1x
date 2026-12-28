@@ -122,7 +122,7 @@ func (co *checkout) head(src Source) *Package {
 	}
 	defer func() { _ = r.Close() }()
 	l := &loader{}
-	pl := l.folder(r, &Package{Source: src}, co, yamlval.Position{})
+	pl := l.disk(r, &Package{Source: src}, co, yamlval.Position{})
 	if !pl.head() {
 		return nil
 	}

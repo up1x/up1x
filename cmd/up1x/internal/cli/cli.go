@@ -22,6 +22,7 @@ import (
 	"github.com/up1x/up1x/kernel/daemon"
 	"github.com/up1x/up1x/kernel/jcs"
 	"github.com/up1x/up1x/kernel/jsonrpc"
+	"github.com/up1x/up1x/kernel/packages"
 	"github.com/up1x/up1x/kernel/principal"
 	"github.com/up1x/up1x/kernel/secret"
 	"github.com/up1x/up1x/kernel/storeloc"
@@ -69,6 +70,9 @@ type Env struct {
 	// Commit is the commit that up1x was built from, or "" when that is not
 	// known.
 	Commit string
+	// Build and Bundles are those of daemon.Options.
+	Build   string
+	Bundles []packages.Bundle
 	// Program is the path of the up1x program, which starts kernels.
 	Program string
 	// Terminal reports whether stdin and stdout are both a terminal. Nil

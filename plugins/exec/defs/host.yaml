@@ -78,16 +78,12 @@ spec:
                   description: Whether sudo or doas on the machine takes no password. A sudo that asks for one anyway fails the Run with SudoPasswordRequired.
         status:
           type: object
+          description: Facts about the machine, written by probe.
           properties:
-            outputs:
-              type: object
-              description: Facts about the machine, written by probe.
-              properties:
-                os: { type: string, description: "The operating system, as Go names it: linux, darwin." }
-                arch: { type: string, description: "The processor architecture, as Go names it: amd64, arm64." }
-                hostname: { type: string }
-                user: { type: string, description: The user the programs run as. }
-            conditions: { type: array, items: { type: object } }
+            os: { type: string, description: "The operating system, as Go names it: linux, darwin." }
+            arch: { type: string, description: "The processor architecture, as Go names it: amd64, arm64." }
+            hostname: { type: string }
+            user: { type: string, description: The user the programs run as. }
   actions:
     - name: exec
       description: Run a program with arguments, without a shell.

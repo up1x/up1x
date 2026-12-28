@@ -41,7 +41,6 @@ where they are:
 ```yaml
 up1x: 1
 project: { name: my-site }
-packages: [exec@^0.1.0-alpha.1]
 include: ["manifests/*.yaml"]
 ```
 
@@ -71,8 +70,12 @@ workspaces in `~/.up1x`, which you use from anywhere:
 
 ## Packages
 
-up1x itself knows no Commands and no Services. The Packages that you list under `packages`
-bring them: `exec` has the kind Command, and `runtime` the kind Service.
+Kinds come in Packages. Five are part of up1x, so their kinds are there in every workspace:
+[`exec`](../plugins/exec/README.md) has the kind Command, [`runtime`](../plugins/runtime/README.md)
+the kind Service, and [`events`](../plugins/events/README.md), [`flow`](../plugins/flow/README.md)
+and [`http`](../plugins/http/README.md) have those for schedules, workflows and web APIs. Others you
+list under `packages`: a folder of your own, such as [`./pkgs/lamp`](packages.md), or a git
+repository.
 
 Most Packages have a plugin, a program that does the work on your machine. So up1x asks
 whether you trust a workspace that is new on your machine, and shows what each new Package

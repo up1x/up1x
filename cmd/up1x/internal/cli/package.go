@@ -34,7 +34,11 @@ func cmdPackageBuild(ctx context.Context, env *Env, f *flags) error {
 	if err != nil {
 		return usage("%v", err)
 	}
-	warns, err := catalog.Check(p, cfg)
+	own, err := packages.LoadBundled(ctx, env.Bundles, env.Version, env.Build)
+	if err != nil {
+		return err
+	}
+	warns, err := catalog.Check(p, own, cfg)
 	for _, w := range p.Warnings {
 		say(env.Stderr, "warning: %s\n", w)
 	}

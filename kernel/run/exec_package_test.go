@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"encoding/json/jsontext"
 	"os"
-	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -13,44 +12,31 @@ import (
 	"github.com/up1x/up1x/kernel/internal/kerneltest"
 	"github.com/up1x/up1x/kernel/jsonrpc"
 	"github.com/up1x/up1x/kernel/kinds"
+	"github.com/up1x/up1x/kernel/packages"
 	"github.com/up1x/up1x/kernel/plugin"
 	"github.com/up1x/up1x/kernel/policy"
 	"github.com/up1x/up1x/kernel/render"
 	"github.com/up1x/up1x/kernel/run"
 	"github.com/up1x/up1x/kernel/store"
+	"github.com/up1x/up1x/plugins"
 )
-
-// execFiles are the files of a workspace that installs the Package exec of
-// plugins/exec, with a stand-in for its program.
-func execFiles(t *testing.T) map[string]string {
-	t.Helper()
-	files := map[string]string{
-		"up1x.yaml":               "up1x: 1\nproject: { name: shop }\npackages: [./pkgs/exec]\n",
-		"pkgs/exec/bin/up1x-exec": "#!/bin/sh\n",
-		"scripts/hello.txt":       "hello\n",
-	}
-	for _, f := range []string{"up1x-package.yaml", "defs/host.yaml", "defs/command.yaml", "objects/host-local.yaml"} {
-		b, err := os.ReadFile(kerneltest.RepoFile(filepath.Join("plugins/exec", f)))
-		if err != nil {
-			t.Fatal(err)
-		}
-		files["pkgs/exec/"+f] = string(b)
-	}
-	return files
-}
 
 func TestExecPackageRunsCommandsThroughTheKernel(t *testing.T) {
 	t.Parallel()
-	for _, module := range []string{"plugins/exec", "sdk"} {
-		if err := kerneltest.WatchModule(module); err != nil {
-			t.Fatal(err)
+	var bundles []packages.Bundle
+	for _, p := range plugins.All() {
+		if p.Name == "exec" {
+			bundles = append(bundles, packages.Bundle{Name: p.Name, Files: p.Files, Args: p.Args()})
 		}
 	}
-	program, err := kerneltest.BuildProgram(t.Context(), "plugins/exec", ".", filepath.Join(t.TempDir(), "up1x-exec"))
+	bundled, err := packages.LoadBundled(t.Context(), bundles, "0.1.0", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	ws := kerneltest.Install(t, execFiles(t))
+	ws := kerneltest.Install(t, map[string]string{
+		"up1x.yaml":         "up1x: 1\nproject: { name: shop }\n",
+		"scripts/hello.txt": "hello\n",
+	}, bundled...)
 	objs := kerneltest.NewObjects(ws.Catalog)
 	e := &invokeEnv{
 		t: t, ws: ws, set: &policy.Set{}, objects: objs,
@@ -67,7 +53,7 @@ func TestExecPackageRunsCommandsThroughTheKernel(t *testing.T) {
 		Lookup: func(name string) (plugin.Spec, bool) {
 			for _, p := range ws.Packages {
 				if p.Name() == name && p.Spec.Plugin != nil {
-					return plugin.Spec{Name: name, Program: program, Roles: p.Spec.Plugin.Roles, Permissions: p.Spec.Plugin.Permissions}, true
+					return plugin.Spec{Name: name, Program: kerneltest.Self(), Args: p.Args, Roles: p.Spec.Plugin.Roles, Permissions: p.Spec.Plugin.Permissions}, true
 				}
 			}
 			return plugin.Spec{}, false

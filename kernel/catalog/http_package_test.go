@@ -8,7 +8,7 @@ import (
 	"github.com/up1x/up1x/kernel/kinds"
 )
 
-// installHTTP installs the Package http, from an official source.
+// installHTTP installs the Package http.
 func installHTTP(t *testing.T) result {
 	t.Helper()
 	return installOfficial(t, "http")

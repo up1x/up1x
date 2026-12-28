@@ -47,7 +47,7 @@ func TestRunPrintsWhatTheProgramWroteAloneOnStandardOutput(t *testing.T) {
 		t.Errorf("run = %q %q, want the output of the program alone on standard output", r.stdout, r.stderr)
 	}
 	r := w.up1x(nil, "run", "command/broken")
-	if r.code != 1 || r.stdout != "out\n" || !strings.Contains(r.stderr, "\nerr\n") || !strings.Contains(r.stderr, "\nup1x: ExitCode: ") {
+	if r.code != 1 || r.stdout != "out\n" || !strings.HasPrefix(r.stderr, "err\n") || !strings.Contains(r.stderr, "\nup1x: ExitCode: ") {
 		t.Errorf("run of what fails = %d %q %q, want 1, each output in its place and the error", r.code, r.stdout, r.stderr)
 	}
 	if strings.Contains(r.stderr, "next:") {
@@ -149,7 +149,7 @@ func TestAMistypedFieldIsToldOnceWithItsLine(t *testing.T) {
 	line := strings.Count(w.entry(), "\n")
 	for _, args := range [][]string{{"apply"}, {"apply", "--dry-run"}} {
 		r := w.up1x(nil, args...)
-		_, told, _ := strings.Cut(r.stderr, "\nup1x: ")
+		told := strings.TrimPrefix(r.stderr, "up1x: ")
 		if want := fmt.Sprintf("InvalidInput (-32016, InvalidSpec): up1x.yaml:%d:5: Command/wrong: /spec/scrpt: unknown field \"scrpt\"; did you mean \"script\"?\n", line); r.code != 2 || told != want {
 			t.Errorf("%v = %d %q, want 2 and %q", args, r.code, told, want)
 		}

@@ -41,8 +41,11 @@ type Spec struct {
 	Name string
 	// Digest is the digest of the content of that Package.
 	Digest string
-	// Program is the absolute path of the program.
+	// Program is the absolute path of the program, Args are its arguments, and
+	// Dir is the folder it runs in: that of its state when empty.
 	Program string
+	Args    []string
+	Dir     string
 	// Roles are the roles the manifest of the Package declares.
 	Roles kinds.Roles
 	// Permissions are the permissions the plugin was granted.
@@ -418,7 +421,7 @@ func (m *Manager) start(ctx context.Context, key instanceKey) (*Instance, error)
 	if !ok {
 		return nil, fmt.Errorf("start plugin %s: %w", name, ErrNoSuchPlugin)
 	}
-	proc, err := m.opts.Launcher.Start(ctx, Program{Plugin: name, Path: spec.Program, Permissions: spec.Permissions, Root: key.root})
+	proc, err := m.opts.Launcher.Start(ctx, Program{Plugin: name, Path: spec.Program, Args: spec.Args, Dir: spec.Dir, Permissions: spec.Permissions, Root: key.root})
 	if notStartable(err) {
 		// The runAs user, the program and the permissions are the kernel's
 		// and the user's to fix, not a fault of the plugin: the next call

@@ -88,7 +88,7 @@ func TestExplainAKindWhoseNamesAndSchemaAreUnusual(t *testing.T) {
 	for name, content := range checks {
 		w.write(name, content)
 	}
-	w.write("up1x.yaml", strings.Replace(w.entry(), "packages: [../../plugins/exec]", "packages: [../../plugins/exec, ./pkgs/checks]", 1))
+	w.write("up1x.yaml", strings.Replace(w.entry(), "commands:", "packages: [./pkgs/checks]\ncommands:", 1))
 	w.must("trust")
 	w.must("apply")
 	if out := w.must("api-resources").stdout; strings.Contains(out, "\x1b") || !strings.Contains(out, "che\uFFFD[31mcks") {
@@ -188,7 +188,7 @@ func TestSchemaSyncWritesASchemaThatAGeneralValidatorReads(t *testing.T) {
 func TestExplainShowsWhatTheActionsOfACompositionMayDo(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
-	w.write("up1x.yaml", "up1x: 1\nproject: { name: home }\npackages: [../../plugins/http, ./pkgs/lamps]\n")
+	w.write("up1x.yaml", "up1x: 1\nproject: { name: home }\npackages: [./pkgs/lamps]\n")
 	w.write("pkgs/lamps/up1x-package.yaml", "package: { name: lamps, version: 1.0.0 }\ndefinitions: [\"defs/*.yaml\"]\n")
 	w.write("pkgs/lamps/defs/lamp.yaml", `apiVersion: up1x.dev/v1alpha1
 kind: Definition

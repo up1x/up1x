@@ -1,24 +1,16 @@
 package cli_test
 
 import (
-	"archive/tar"
-	"bytes"
-	"compress/gzip"
 	"context"
-	"crypto/sha256"
 	"errors"
 	"fmt"
-	"io"
-	"net/http"
-	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/up1x/up1x/cmd/up1x/internal/bundled"
 	"github.com/up1x/up1x/cmd/up1x/internal/cli"
 	"github.com/up1x/up1x/kernel/daemon"
 	"github.com/up1x/up1x/kernel/secret"
@@ -49,88 +41,13 @@ func names(t *testing.T, dir string) []string {
 	return out
 }
 
-// officialReleases stands in for the releases of the official Packages, by the path
-// of each asset.
-type officialReleases map[string][]byte
-
-func (r officialReleases) RoundTrip(req *http.Request) (*http.Response, error) {
-	res := &http.Response{StatusCode: http.StatusNotFound, ProtoMajor: 1, ProtoMinor: 1, Header: http.Header{}, Body: http.NoBody, Request: req}
-	if data, ok := r[req.URL.EscapedPath()]; ok {
-		res.StatusCode, res.Body, res.ContentLength = http.StatusOK, io.NopCloser(bytes.NewReader(data)), int64(len(data))
-	}
-	return res, nil
-}
-
-// officialVersion is the version of the official Packages that release gives them.
-const officialVersion = "0.1.0-alpha.1"
-
-// release puts the Package name of this working copy, whose program is at program, in
-// the repository of the official Packages, to which the git of the user leads, and in r.
-func (w *ws) release(r officialReleases, name, program string) {
-	w.t.Helper()
-	repo := filepath.Join(w.home(), "host", "up1x", "up1x")
-	folder := filepath.Join(repo, "plugins", name)
-	from := filepath.Join("..", "..", "..", "..", "plugins", name)
-	for _, sub := range []string{"up1x-package.yaml", "defs", "objects"} {
-		if _, err := os.Stat(filepath.Join(from, sub)); errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-		if err := os.MkdirAll(folder, 0o700); err != nil {
-			w.t.Fatal(err)
-		}
-		if out, err := exec.CommandContext(w.t.Context(), "cp", "-R", filepath.Join(from, sub), folder).CombinedOutput(); err != nil {
-			w.t.Fatalf("cp: %v %s", err, out)
-		}
-	}
-	tag := "plugins/" + name + "/v" + officialVersion
-	for _, args := range [][]string{{"init", "--quiet", "--initial-branch=main"}, {"add", "--all"}, {"commit", "--quiet", "--message=release"}, {"tag", tag}} {
-		cmd := exec.CommandContext(w.t.Context(), "git", append([]string{"-c", "user.name=Test", "-c", "user.email=test@example.com"}, args...)...)
-		cmd.Dir = repo
-		if out, err := cmd.CombinedOutput(); err != nil {
-			w.t.Fatalf("git %v: %v %s", args, err, out)
-		}
-	}
-	data, err := os.ReadFile(program)
-	if err != nil {
-		w.t.Fatal(err)
-	}
-	var archive bytes.Buffer
-	z := gzip.NewWriter(&archive)
-	a := tar.NewWriter(z)
-	err = a.WriteHeader(&tar.Header{Name: "bin/up1x-" + name, Typeflag: tar.TypeReg, Mode: 0o755, Size: int64(len(data))})
-	if err == nil {
-		_, err = a.Write(data)
-	}
-	if err := errors.Join(err, a.Close(), z.Close()); err != nil {
-		w.t.Fatal(err)
-	}
-	base := "/up1x/up1x/releases/download/" + url.PathEscape(tag) + "/" + name + "_" + officialVersion + "_"
-	asset := runtime.GOOS + "_" + runtime.GOARCH + ".tar.gz"
-	r[base+asset] = archive.Bytes()
-	r[base+"checksums.txt"] = fmt.Appendf(nil, "%x  %s_%s_%s\n", sha256.Sum256(archive.Bytes()), name, officialVersion, asset)
-}
-
 func TestFromAnEmptyFolderToTheFirstCommand(t *testing.T) {
-	// Built before the HOME of the test takes the place of the one with the modules.
-	program := filepath.Join(t.TempDir(), "up1x-exec")
-	build := exec.CommandContext(t.Context(), "go", "build", "-o", program, ".")
-	build.Dir = filepath.Join("..", "..", "..", "..", "plugins", "exec")
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("go build: %v %s", err, out)
-	}
 	w := newWSInProcess(t)
 	w.newEmpty("Toko Kopi")
 	// up1x keeps nothing in the folders that these name.
 	for _, name := range []string{"XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"} {
 		t.Setenv(name, filepath.Join(w.home(), "xdg"))
 	}
-	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-	if err := os.WriteFile(filepath.Join(w.home(), ".gitconfig"), []byte("[url \"file://"+filepath.Join(w.home(), "host")+"/\"]\n\tinsteadOf = https://github.com/\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	releases := officialReleases{}
-	w.release(releases, "exec", program)
-	w.release(releases, "runtime", testPlugin)
 
 	// Without a workspace the commands name init.
 	if r := w.up1x(opts{}, "status"); r.code != cli.ExitUsage || !strings.Contains(r.stderr, "no workspace found") || !strings.Contains(r.stderr, "up1x init") {
@@ -148,7 +65,6 @@ func TestFromAnEmptyFolderToTheFirstCommand(t *testing.T) {
 		t.Errorf("init left %q in the stores, which had %q", got, state)
 	}
 
-	// The kernel of the test takes the releases from this machine.
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -162,7 +78,7 @@ func TestFromAnEmptyFolderToTheFirstCommand(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.WithoutCancel(t.Context()))
 		done := make(chan error, 1)
 		go func() {
-			done <- daemon.Run(ctx, daemon.Options{Dir: dir, Entry: "up1x.yaml", Version: "1.0.0", Program: self, Keyring: secret.NoKeyring{}, Releases: releases})
+			done <- daemon.Run(ctx, daemon.Options{Dir: dir, Entry: "up1x.yaml", Version: "1.0.0", Program: self, Keyring: secret.NoKeyring{}, Bundles: bundled.Packages()})
 		}()
 		t.Cleanup(func() {
 			cancel()
@@ -181,7 +97,7 @@ func TestFromAnEmptyFolderToTheFirstCommand(t *testing.T) {
 	}
 	start(w.dir)
 	// Of the first apply the user is asked once, at a terminal.
-	if r := w.up1x(opts{terminal: true, stdin: "y\n"}, "apply"); r.code != 0 || !strings.Contains(r.stdout, "  exec@^") {
+	if r := w.up1x(opts{terminal: true, stdin: "y\n"}, "apply"); r.code != 0 {
 		t.Fatalf("apply = %d %q %q, want it done after a yes", r.code, r.stdout, r.stderr)
 	}
 	if r := w.must("check"); r.stdout != "" {
@@ -201,7 +117,7 @@ func TestFromAnEmptyFolderToTheFirstCommand(t *testing.T) {
 	if !ok {
 		t.Fatalf("up1x.yaml is\n%s\nwant a Service as a comment", data)
 	}
-	text := strings.Replace(head, "  # - runtime@", "  - runtime@", 1) + "services:\n"
+	text := head + "services:\n"
 	for line := range strings.Lines(example) {
 		text += strings.TrimPrefix(line, "# ")
 	}

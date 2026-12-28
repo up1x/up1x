@@ -12,7 +12,7 @@ import (
 func TestADryRunOfACompositionMakesNoRun(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
-	w.write("up1x.yaml", "up1x: 1\nproject: { name: shop }\npackages: [../../plugins/exec, ./pkgs/app]\napps: { shop: {} }\n")
+	w.write("up1x.yaml", "up1x: 1\nproject: { name: shop }\npackages: [./pkgs/app]\napps: { shop: {} }\n")
 	w.write("pkgs/app/up1x-package.yaml", "package: { name: app, version: 1.0.0 }\ndefinitions: [\"defs/*.yaml\"]\n")
 	w.write("pkgs/app/defs/app.yaml", `apiVersion: up1x.dev/v1alpha1
 kind: Definition
@@ -59,7 +59,7 @@ func TestDoctorNotesWhatOnlyTheStoreHolds(t *testing.T) {
 func processes(t *testing.T) *world {
 	t.Helper()
 	w := newWorld(t)
-	w.write("up1x.yaml", "up1x: 1\nproject: { name: shop }\npackages: [../../plugins/exec, ../../plugins/runtime]\n"+
+	w.write("up1x.yaml", "up1x: 1\nproject: { name: shop }\n"+
 		"commands: { hello: { argv: [echo, hello] } }\nservices: { web: { backend: process, command: [sleep, \"3600\"] } }\n")
 	w.must("trust")
 	w.must("apply")

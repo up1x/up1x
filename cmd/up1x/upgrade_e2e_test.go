@@ -1,11 +1,6 @@
 package main
 
-import (
-	"os"
-	"path/filepath"
-	"strings"
-	"testing"
-)
+import "testing"
 
 func TestAnUpgradedPluginTakesOverWhatTheOldOneRan(t *testing.T) {
 	t.Parallel()
@@ -13,16 +8,8 @@ func TestAnUpgradedPluginTakesOverWhatTheOldOneRan(t *testing.T) {
 	w.must("trust")
 	w.must("apply")
 	first := w.startedTimes(1)
-	// Another content of the Package is another version of it, with the
-	// kernel running on.
-	manifest := filepath.Join(w.repo, "plugins", "runtime", "up1x-package.yaml")
-	data, err := os.ReadFile(manifest)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(manifest, []byte(strings.Replace(string(data), "description: ", "description: Upgraded. ", 1)), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	// Another up1x brings another version of its plugins.
+	w.program = built.next
 	w.must("trust")
 	w.must("apply")
 	// The old plugin ends, with its process; the controller of the new one

@@ -19,7 +19,7 @@ func check(t *testing.T, files map[string]string, name string) (yamlval.Errors, 
 	if err != nil {
 		t.Fatal(err)
 	}
-	return catalog.Check(p, nil)
+	return catalog.Check(p, nil, nil)
 }
 
 func TestWhatOtherPackagesBringIsNotCheckedForAPackageAlone(t *testing.T) {

@@ -44,8 +44,10 @@ type Package struct {
 	// Package from git, one for each system, sorted by name.
 	Binaries []Binary
 	// Program is the absolute path of the program of its plugin for this
-	// system, empty without a plugin.
+	// system, empty without a plugin and for a Bundled Package, whose program is
+	// up1x itself, run with Args.
 	Program string
+	Args    []string
 	// Warnings are what the user should know of its source.
 	Warnings []string
 	// Manifest is the Package manifest, written in the Package file as a
@@ -265,16 +267,25 @@ func (l *loader) local(ctx context.Context, src Source, pos yamlval.Position) *P
 		return nil
 	}
 	defer func() { _ = r.Close() }()
-	return l.folder(r, &Package{Source: src, Dir: resolved}, nil, pos).load(ctx)
+	return l.disk(r, &Package{Source: src, Dir: resolved}, nil, pos).load(ctx)
 }
 
-// folder returns the loader of p, at pos, whose folder is r. co is the
-// checkout of a Package from git, nil for a local one.
-func (l *loader) folder(r *os.Root, p *Package, co *checkout, pos yamlval.Position) *pkgLoader {
+// disk is folder for the folder r of a disk, whose files may be anything: only a
+// regular file is read, and no path or symbolic link leads out of r.
+func (l *loader) disk(r *os.Root, p *Package, co *checkout, pos yamlval.Position) *pkgLoader {
+	pl := l.folder(r.FS(), p, co, pos)
+	pl.open = func(name string) (fs.File, error) { return rootfile.Open(r, name) }
+	return pl
+}
+
+// folder returns the loader of p, at pos, whose files are files. co is the
+// checkout of a Package from git, nil for any other.
+func (l *loader) folder(files fs.FS, p *Package, co *checkout, pos yamlval.Position) *pkgLoader {
 	p.hashes = map[string]string{}
 	pl := &pkgLoader{
 		loader: l,
-		root:   r,
+		files:  files,
+		open:   files.Open,
 		pos:    pos,
 		before: len(l.errs),
 		p:      p,
@@ -313,7 +324,7 @@ func (l *loader) git(ctx context.Context, src Source, pos yamlval.Position) *Pac
 		return nil
 	}
 	defer func() { _ = r.Close() }()
-	p := l.folder(r, &Package{Source: src, Dir: co.dir, Commit: co.commit, Warnings: co.warnings}, co, pos).load(ctx)
+	p := l.disk(r, &Package{Source: src, Dir: co.dir, Commit: co.commit, Warnings: co.warnings}, co, pos).load(ctx)
 	if p != nil && !pin.Update && pin.Commit == co.commit && pin.Digest != p.Digest {
 		l.errs.Add(pos, fmt.Sprintf("the content of commit %s of %s does not have the digest that up1x.lock records; remove %s to fetch it again, and if that does not help, up1x.lock was changed by something other than up1x", co.commit, src, co.dir))
 		return nil
@@ -333,7 +344,9 @@ func (l *loader) outside(item, how string) string {
 // pkgLoader loads one Package.
 type pkgLoader struct {
 	*loader
-	root *os.Root
+	// files are the files of the Package, and open opens one to read it.
+	files fs.FS
+	open  func(name string) (fs.File, error)
 	// pos is the position of the item that names the Package.
 	pos yamlval.Position
 	// before is the number of problems before the Package was loaded.
@@ -344,6 +357,8 @@ type pkgLoader struct {
 	// skipped are the files that the folder leaves out, as their names do
 	// not work on every system.
 	skipped []string
+	// version is the version of a Bundled Package.
+	version string
 	// named is the name of the Package file, when it is not one of fileYAML
 	// and fileYML.
 	named string
@@ -408,10 +423,15 @@ func (pl *pkgLoader) head() bool {
 // file returns the path of the file name of the Package relative to the
 // workspace, for positions.
 func (pl *pkgLoader) file(name string) string {
-	if pl.p.Source.Kind != Local {
-		return pl.p.Source.Item + "/" + name
+	src := pl.p.Source
+	switch src.Kind {
+	case Local:
+		return path.Join(src.Item, name)
+	case Bundled:
+		return path.Join(src.Item, src.Folder, name)
+	case Official, Git:
 	}
-	return path.Join(pl.p.Source.Item, name)
+	return src.Item + "/" + name
 }
 
 // findFile returns the name of the Package file.
@@ -426,7 +446,7 @@ func (pl *pkgLoader) findFile() (string, bool) {
 			pl.errs.Add(pl.pos, fmt.Sprintf("%s of %s cannot be used: %s", n, src, notPortable))
 			return "", false
 		}
-		_, err := pl.root.Lstat(n)
+		_, err := fs.Lstat(pl.files, n)
 		switch {
 		case err == nil:
 			names = append(names, n)
@@ -473,6 +493,9 @@ func (pl *pkgLoader) readManifest() (manifest.Manifest, bool) {
 	} else {
 		m, errs = shortForm(d)
 	}
+	if len(errs) == 0 && pl.version != "" {
+		m.Object.Spec["version"] = pl.version
+	}
 	if len(errs) == 0 {
 		errs = m.Validate()
 	}
@@ -484,7 +507,7 @@ func (pl *pkgLoader) readManifest() (manifest.Manifest, bool) {
 // and returns its documents.
 func (pl *pkgLoader) parse(name string) ([]yamlval.Document, bool) {
 	file := pl.file(name)
-	data, err := rootfile.Read(pl.root, name)
+	data, err := pl.read(name)
 	if err != nil {
 		pl.errs.Add(yamlval.Position{File: file}, "cannot read the file: "+rootfile.Cause(err))
 		return nil, false
@@ -503,10 +526,20 @@ func (pl *pkgLoader) parse(name string) ([]yamlval.Document, bool) {
 	return docs, true
 }
 
+// read returns the content of the file name of the Package.
+func (pl *pkgLoader) read(name string) ([]byte, error) {
+	f, err := pl.open(name)
+	if err != nil {
+		return nil, err
+	}
+	data, err := io.ReadAll(f)
+	return data, errors.Join(err, f.Close())
+}
+
 // hash adds the file name of the Package to the content without reading it
 // as YAML, and returns the file information.
 func (pl *pkgLoader) hash(name string) (fs.FileInfo, error) {
-	f, err := rootfile.Open(pl.root, name)
+	f, err := pl.open(name)
 	if err != nil {
 		return nil, err
 	}
@@ -527,6 +560,9 @@ func (pl *pkgLoader) hash(name string) (fs.FileInfo, error) {
 // of a Package. No clean path of a file starts with it.
 const releasePath = "release://"
 
+// programPath stands for the up1x program in the content of a Bundled Package.
+const programPath = releasePath + "up1x"
+
 // entryProblem returns why name cannot be the entry of a plugin, or "".
 func entryProblem(name string) string {
 	switch {
@@ -546,6 +582,12 @@ func (pl *pkgLoader) entry() {
 	}
 	m := &pl.p.Manifest
 	at := m.Position("/spec/plugin/entry")
+	if pl.p.Source.Kind == Bundled {
+		if plugin.Entry != "" {
+			pl.errs.Add(at, "the program of a plugin of up1x is up1x, so it has no entry")
+		}
+		return
+	}
 	if msg := entryProblem(plugin.Entry); msg != "" {
 		if plugin.Entry == "" {
 			at = m.Position("/spec/plugin")

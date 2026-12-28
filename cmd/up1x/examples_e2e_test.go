@@ -156,7 +156,7 @@ func TestTheReadmeShowsAWorkspaceThatWorks(t *testing.T) {
 	}
 	s, turned := lampServer(t)
 	w := newWorldOf(t, "lamp")
-	w.write("up1x.yaml", strings.NewReplacer("http://127.0.0.1:8000", s.URL, inDocker, `backend: process, command: [sleep, "600"]`).Replace(fromTheWorkingCopy(file)))
+	w.write("up1x.yaml", strings.NewReplacer("http://127.0.0.1:8000", s.URL, inDocker, `backend: process, command: [sleep, "600"]`).Replace(file))
 	n := 0
 	for line := range strings.Lines(commands) {
 		command, _, _ := strings.Cut(line, "#")

@@ -25,7 +25,7 @@ func (w *world) unattended(env ...string) (out []check.Finding) {
 func TestAScheduleThatWillNotRunByItselfIsWarnedOf(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
-	const root = "up1x: 1\nproject: { name: shop }\npackages: [../../plugins/exec, ../../plugins/events, ../../plugins/flow]\n" +
+	const root = "up1x: 1\nproject: { name: shop }\n" +
 		"commands:\n  backup: { argv: [\"true\"] }\n  tidy: { argv: [\"true\"] }\n" +
 		"workflows:\n  night:\n    steps:\n      - { name: look, target: host/local, action: probe }\n      - parallel:\n          - { name: clean, target: command/tidy, action: run }\n" +
 		"sources:\n  nightly: { type: cron, schedule: \"0 2 * * *\" }\n"
@@ -98,7 +98,7 @@ func TestThePolicyThatACheckSuggestsLetsItsTargetRunAlone(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
 	long := "a" + strings.Repeat("-long", 12)
-	root := "up1x: 1\nproject: { name: shop }\npackages: [../../plugins/exec, ../../plugins/events, ../../plugins/flow]\n" +
+	root := "up1x: 1\nproject: { name: shop }\n" +
 		"commands:\n  backup: { argv: [\"true\"] }\n  tidy: { argv: [\"true\"] }\n  " + long + ": { argv: [\"true\"] }\n" +
 		"workflows:\n  night: { steps: [{ name: clean, target: command/tidy, action: run }] }\n" +
 		"sources:\n  second: { type: cron, schedule: \"* * * * * *\" }\n" +

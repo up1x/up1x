@@ -1,4 +1,4 @@
-package main
+package exec
 
 import (
 	"context"
@@ -61,11 +61,8 @@ func execute(ctx context.Context, r *sdk.Request, p program) (*sdk.Result, error
 	}
 	name, args := p.argv[0], p.argv[1:]
 	if noNewPrivsSupported {
-		self, err := os.Executable()
-		if err != nil {
-			return nil, fmt.Errorf("find own program: %w", err)
-		}
-		name, args = self, append([]string{noNewPrivsCommand, "--"}, p.argv...)
+		// Not its path, which is that of another up1x, or of nothing, once up1x was updated.
+		name, args = "/proc/self/exe", slices.Concat(ownArgs, []string{noNewPrivsCommand, "--"}, p.argv)
 	}
 	cmd := exec.CommandContext(ctx, name, args...) //nolint:gosec // the program the Run names, without a shell
 	cmd.Dir = p.dir

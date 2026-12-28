@@ -37,12 +37,14 @@ func Install(project *manifest.Manifest, pkgs []*packages.Package, cfg *userconf
 // not checked. One of its warnings names those kinds and Interfaces, and
 // others the actions whose traits leave out privilege, which counts as root, or
 // whether what they write can be undone.
-func Check(p *packages.Package, cfg *userconfig.Config) (yamlval.Errors, error) {
+//
+// bundled are the Packages that are part of up1x, which every workspace has.
+func Check(p *packages.Package, bundled []*packages.Package, cfg *userconfig.Config) (yamlval.Errors, error) {
 	ifaces, err := builtInInterfaces()
 	if err != nil {
 		return nil, err
 	}
-	_, warns, err := install(&installer{cfg: cfg, alone: true}, nil, []*packages.Package{p}, ifaces)
+	_, warns, err := install(&installer{cfg: cfg, alone: p}, nil, append(slices.Clone(bundled), p), ifaces)
 	return warns, err
 }
 
@@ -85,7 +87,7 @@ func install(in *installer, project *manifest.Manifest, pkgs []*packages.Package
 	in.rootTraits(project)
 	if len(in.missing) > 0 {
 		slices.Sort(in.missing)
-		in.warns.Add(pkgs[0].Manifest.Position("/metadata/name"), fmt.Sprintf("what uses %s of other Packages is checked only when a workspace installs them all", strings.Join(slices.Compact(in.missing), ", ")))
+		in.warns.Add(in.alone.Manifest.Position("/metadata/name"), fmt.Sprintf("what uses %s of other Packages is checked only when a workspace installs them all", strings.Join(slices.Compact(in.missing), ", ")))
 	}
 	in.warns.Sort()
 	if len(in.errs) > 0 {
@@ -99,9 +101,10 @@ func install(in *installer, project *manifest.Manifest, pkgs []*packages.Package
 type installer struct {
 	c   *Catalog
 	cfg *userconfig.Config
-	// alone is set to check one Package without the others it needs, and
-	// missing are the kinds and Interfaces of those that it uses.
-	alone   bool
+	// alone is set to check one Package without the others it needs, but for
+	// those of up1x, and missing are the kinds and Interfaces of those that it
+	// uses.
+	alone   *packages.Package
 	missing []string
 	// names maps each Package name to its Package.
 	names map[string]*packages.Package
@@ -131,7 +134,7 @@ func (in *installer) pkg(p *packages.Package) bool {
 		if k == nil {
 			continue
 		}
-		if in.alone {
+		if in.alone == p {
 			in.unwrittenTraits(k)
 		}
 		if added && p.Source.Kind == packages.Local && strings.HasSuffix(k.Group, "."+kinds.Group) {
@@ -178,7 +181,7 @@ func (in *installer) unwrittenTraits(k *Kind) {
 // Package that is not here, as a Package is checked alone, and notes it.
 func (in *installer) elsewhere(err error) bool {
 	nf, ok := errors.AsType[*NotFoundError](err)
-	if !ok || !in.alone {
+	if !ok || in.alone == nil {
 		return false
 	}
 	group, _, ok := strings.Cut(nf.Name, "/")
@@ -343,7 +346,7 @@ func (in *installer) dependencies(p *packages.Package) {
 		in.deps[p] = append(in.deps[p], name)
 		q, ok := in.names[name]
 		if !ok {
-			if in.alone {
+			if in.alone != nil {
 				continue
 			}
 			in.errs.Add(at, fmt.Sprintf("dependency %s is not met: list a Package named %s whose version matches %s under packages; dependencies are never fetched on their own", dep, name, reqText))

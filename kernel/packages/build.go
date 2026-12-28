@@ -41,7 +41,7 @@ func LoadFile(ctx context.Context, dir, file string) (*Package, error) {
 	defer func() { _ = r.Close() }()
 	l := &loader{}
 	p := &Package{Source: Source{Item: filepath.ToSlash(dir), Kind: Local}, Dir: resolved}
-	pl := l.folder(r, p, nil, yamlval.Position{})
+	pl := l.disk(r, p, nil, yamlval.Position{})
 	pl.named = file
 	if file != "" && file != fileYAML && file != fileYML {
 		p.Warnings = append(p.Warnings, fmt.Sprintf("an install from git reads %s or %s alone, not %s, so the digest of the content is not the one it gives", fileYAML, fileYML, file))

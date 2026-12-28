@@ -15,7 +15,6 @@ object; labels under `dev.up1x.` are its own and a spec cannot write
 them.
 
 ```yaml
-packages: [runtime@^0.1.0-alpha.1]
 networks:
   shop: {}
 volumes:

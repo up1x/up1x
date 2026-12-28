@@ -17,7 +17,7 @@ func TestAWorkspaceWhoseFileDoesNotLoadIsReadAndGoesOnOnceItIsFixed(t *testing.T
 
 	declare("    backend: process\n    env: { A: [ }\n")
 	w.stopKernel()
-	const where = "up1x.yaml:8:"
+	const where = "up1x.yaml:7:"
 	for _, args := range [][]string{{"get", "services"}, {"get", "service/web"}, {"status"}, {"history", "service/web"}} {
 		if r := w.must(args...); strings.TrimSpace(r.stdout) == "" || strings.Count(r.stderr, "may be old") != 1 || !strings.Contains(r.stderr, where) {
 			t.Errorf("up1x %s =\n%s\n%s\nwant what is stored and one warning that names %s", strings.Join(args, " "), r.stdout, r.stderr, where)
@@ -41,7 +41,10 @@ func TestAWorkspaceWhoseFileDoesNotLoadIsReadAndGoesOnOnceItIsFixed(t *testing.T
 	w.must("start", "service/web")
 
 	// A Package that no apply installed is not used, and the files say so.
-	w.write("up1x.yaml", strings.Replace(w.entry(), "[../../plugins/runtime]", "[../../plugins/runtime, ../../plugins/http]", 1))
+	for name, content := range notes {
+		w.write(name, content)
+	}
+	w.write("up1x.yaml", strings.Replace(w.entry(), "services:", "packages: [./pkgs/notes]\nservices:", 1))
 	w.stopKernel()
 	w.must("get", "services")
 	if r := w.up1x(nil, "run", "service/web"); r.code == 0 || !strings.Contains(r.stderr, "run up1x apply") {

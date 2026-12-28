@@ -8,8 +8,8 @@ objects; its manifest is described in [`kinds.md`](kinds.md).
 
 | Form | Example | Source |
 | --- | --- | --- |
-| `./<path>` or `../<path>` | `./plugins/exec` | A local Package: a folder near the workspace |
-| `<name>@<requirement>` | `runtime@^0.1.0-alpha.1` | An official Package |
+| `./<path>` or `../<path>` | `./pkgs/webapp` | A local Package: a folder near the workspace |
+| `<name>@<requirement>` | `acme@^1.2` | An official Package that is not part of up1x |
 | `<host>/<path>@<requirement>` | `github.com/acme/webapp@^1.2` | A Package in the git repository `https://<host>/<path>`; `//<folder>` before the `@` names a folder in it. `@v1.2.3` is the tag of that version alone |
 | `git+<url>@<ref>` | `git+https://gitlab.com/x/y.git@main` | A Package in a git repository at a URL, at a branch or tag |
 
@@ -18,6 +18,19 @@ form: it starts with `./` or `../` (or is `.` or `..`), and has no `//`,
 no `.` or `..` after its leading `../` parts, and no trailing `/`. It has
 no `@`, because a local Package declares its own version. An item listed
 twice, or two items that lead to the same folder, are an error.
+
+## The Packages of up1x
+
+The Packages `events`, `exec`, `flow`, `http` and `runtime` are part of the up1x
+program and installed in every workspace, without an item in `packages`: one that
+names one of them, such as `exec@^0.1`, is an error. Each has the version of up1x,
+and nothing is fetched for it. Its plugin is a process like any other
+([`plugins.md`](plugins.md)), which starts when it is first needed. `up1x get
+packages` shows them with the source `built-in`.
+
+The program of the plugin is up1x itself, so its manifest has no `plugin.entry`.
+The digest of the content covers, in place of a program, the version of up1x, and
+for a build that is no release the commit too.
 
 ## Local Packages
 
@@ -39,8 +52,8 @@ whose first document is the short form of a Package or a manifest of kind
 `objects`) are its spec:
 
 ```yaml
-package: { name: exec, version: 0.1.0-alpha.1 }
-plugin: { type: exec, entry: bin/up1x-exec, protocol: "1" }
+package: { name: webapp, version: 1.2.0 }
+plugin: { type: exec, entry: bin/webapp, protocol: "1" }
 definitions: ["defs/*.yaml"]
 ```
 
@@ -290,7 +303,7 @@ of an array with one object per file of the content, sorted by path in
 byte order:
 
 ```json
-[{"path": "bin/up1x-exec", "sha256": "<hex>"}, {"path": "defs/service.yaml", "sha256": "<hex>"}]
+[{"path": "bin/webapp", "sha256": "<hex>"}, {"path": "defs/service.yaml", "sha256": "<hex>"}]
 ```
 
 - `path` is relative to the folder of the Package, with `/` between
@@ -298,7 +311,8 @@ byte order:
 - `sha256` is the lowercase hex SHA-256 of the bytes of the file. For a
   symbolic link it is that of the file the link leads to.
 - An archive of a release has the `path` `release://<asset>`, and its
-  checksum as `sha256`.
+  checksum as `sha256`. For a Package of up1x, `release://up1x` stands for the
+  program.
 
 ## Tools
 

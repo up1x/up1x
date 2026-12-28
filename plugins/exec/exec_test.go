@@ -1,4 +1,4 @@
-package main
+package exec
 
 import (
 	"bufio"
@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -22,9 +23,9 @@ const serveCommand = "__serve"
 
 func TestMain(m *testing.M) {
 	// Programs of user actions run through the test binary on Linux, as
-	// they do through up1x-exec.
-	if len(os.Args) > 1 && os.Args[1] == noNewPrivsCommand {
-		os.Exit(runNoNewPrivs(os.Args[2:]))
+	// they do through up1x.
+	if len(os.Args) > len(ownArgs) && slices.Equal(os.Args[1:1+len(ownArgs)], ownArgs) {
+		os.Exit(Main("test", os.Args[1+len(ownArgs):]))
 	}
 	if len(os.Args) > 1 && os.Args[1] == serveCommand {
 		// The stand-in for ssh of fakeSSH, which no plugin outside the
@@ -34,7 +35,7 @@ func TestMain(m *testing.M) {
 			// No program that it runs is given it.
 			_ = os.Unsetenv("UP1X_TEST_FAKE_SSH")
 		}
-		os.Exit(newServer().Main())
+		os.Exit(newServer("test").Main())
 	}
 	os.Exit(m.Run())
 }
@@ -62,7 +63,7 @@ func start(t *testing.T) *kernel {
 	inR, inW := io.Pipe()
 	outR, outW := io.Pipe()
 	go func() {
-		_ = newServer().Serve(t.Context(), inR, outW)
+		_ = newServer("test").Serve(t.Context(), inR, outW)
 		_ = outW.Close()
 	}()
 	return handshake(t, inW, outR)
@@ -484,6 +485,53 @@ func TestExitCodeFailsTheRun(t *testing.T) {
 	d := o.err["data"].(map[string]any)["details"].(map[string]any)
 	if d["exitCode"] != json.Number("3") || !strings.Contains(o.err["message"].(string), "exit code 3") {
 		t.Errorf("error = %v", o.err)
+	}
+}
+
+// TestACommandRunsOnceTheProgramOfThePluginIsGone runs itself from a copy of the test
+// program, which goes once the plugin runs, as when up1x is updated.
+func TestACommandRunsOnceTheProgramOfThePluginIsGone(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS != "linux" {
+		t.Skip("the plugin runs itself for a Command only on Linux")
+	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const mark = "UP1X_TEST_COPY"
+	if os.Getenv(mark) == "" {
+		data, err := os.ReadFile(self)
+		if err != nil {
+			t.Fatal(err)
+		}
+		program := filepath.Join(t.TempDir(), "exec.test")
+		if err := os.WriteFile(program, data, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.CommandContext(t.Context(), program, "-test.run=^"+t.Name()+"$")
+		cmd.Env = append(os.Environ(), mark+"=1")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Errorf("%v\n%s", err, out)
+		}
+		return
+	}
+	k := start(t)
+	for name, change := range map[string]func() error{
+		"another program": func() error {
+			if err := os.WriteFile(self+".new", []byte("#!/bin/sh\necho the new one\n"), 0o700); err != nil {
+				return err
+			}
+			return os.Rename(self+".new", self)
+		},
+		"none": func() error { return os.RemoveAll(self) },
+	} {
+		if err := change(); err != nil {
+			t.Fatal(err)
+		}
+		if o := k.invoke("Command", "c", "run", map[string]any{"argv": []string{"grep", "NoNewPrivs", "/proc/self/status"}}, nil, t.TempDir()); o.err != nil || !strings.Contains(o.logs["stdout"], "NoNewPrivs:\t1") {
+			t.Errorf("with %s in its place: %v %s", name, o.err, o.logs["stdout"])
+		}
 	}
 }
 

@@ -3,8 +3,6 @@ package apply_test
 import (
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -12,17 +10,20 @@ import (
 	"github.com/up1x/up1x/kernel/apply"
 	"github.com/up1x/up1x/kernel/check"
 	"github.com/up1x/up1x/kernel/object"
+	"github.com/up1x/up1x/kernel/packages"
 	"github.com/up1x/up1x/kernel/principal"
 	"github.com/up1x/up1x/kernel/store"
+	"github.com/up1x/up1x/plugins"
 )
 
-// officialEntry starts an entry file of a workspace with official Packages
-// and one with a data kind and a Composition. It has six lines, so that what follows starts at line 7.
-const officialEntry = `up1x: 1
+// officialEntry starts an entry file of a workspace that has, besides the Packages of
+// up1x, one with a data kind and a Composition. It has six lines, so that what
+// follows starts at line 7.
+const officialEntry = `# A shop.
+up1x: 1
 project: { name: shop }
+
 packages:
-  - ./plugins/exec
-  - ./plugins/runtime
   - ./pkgs/site
 `
 
@@ -37,9 +38,8 @@ func composition(kind, more string) string {
 
 // officialFiles are the files of the workspace of officialEntry with more
 // in the entry file.
-func officialFiles(t *testing.T, more string) map[string]string {
-	t.Helper()
-	out := map[string]string{
+func officialFiles(more string) map[string]string {
+	return map[string]string{
 		"up1x.yaml":                   officialEntry + more,
 		"pkgs/site/up1x-package.yaml": "package: { name: site, version: 1.0.0 }\ndefinitions: [\"defs/*.yaml\"]\n",
 		"pkgs/site/defs/note.yaml": "apiVersion: up1x.dev/v1alpha1\nkind: Definition\nmetadata: { name: notes.site.example.com }\nspec:\n" +
@@ -50,40 +50,27 @@ func officialFiles(t *testing.T, more string) map[string]string {
 			"    - { id: db, template: { apiVersion: runtime.up1x.dev/v1alpha1, kind: Service, spec: { backend: docker, image: db, networks: [network/shared] } } }\n"+
 			"    - { id: web, template: { apiVersion: runtime.up1x.dev/v1alpha1, kind: Service, spec: { backend: docker, image: web, networks: [\"network/${self.spec.net}\"], env: { DB: \"${db.status.outputs.host}\" } } } }\n"),
 	}
-	for _, name := range []string{"exec", "runtime"} {
-		dir := filepath.Join("..", "..", "plugins", name)
-		out["plugins/"+name+"/bin/up1x-"+name] = "#!/bin/sh\n"
-		for _, pattern := range []string{"up1x-package.yaml", "defs/*.yaml", "objects/*.yaml"} {
-			paths, err := filepath.Glob(filepath.Join(dir, pattern))
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, p := range paths {
-				data, err := os.ReadFile(p)
-				if err != nil {
-					t.Fatal(err)
-				}
-				rel, err := filepath.Rel(dir, p)
-				if err != nil {
-					t.Fatal(err)
-				}
-				out["plugins/"+name+"/"+filepath.ToSlash(rel)] = string(data)
-			}
-		}
+}
+
+// bundled returns the Packages of the plugins of up1x of the version version.
+func bundled(t *testing.T, version string) []*packages.Package {
+	t.Helper()
+	var bundles []packages.Bundle
+	for _, p := range plugins.All() {
+		bundles = append(bundles, packages.Bundle{Name: p.Name, Files: p.Files})
 	}
-	return out
+	pkgs, err := packages.LoadBundled(t.Context(), bundles, version, version)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pkgs
 }
 
 // newOfficial is a trusted workspace of officialFiles.
 func newOfficial(t *testing.T, more string) *wsEnv {
 	t.Helper()
-	e := newWorkspace(t, officialFiles(t, more))
-	if err := os.MkdirAll(e.cfg.Path(), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(e.cfg.Path(), "config.yaml"), []byte("dev: { officialSources: ["+e.dir+"] }\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	e := newWorkspace(t, officialFiles(more))
+	e.ws.Bundled = bundled(t, "0.1.0")
 	e.trust()
 	return e
 }
@@ -327,13 +314,13 @@ func TestCheckPlacesAProblemOfAFile(t *testing.T) {
 }
 
 func TestCheckTellsThatAnApplyRefusesAnOfficialSource(t *testing.T) {
-	e := newOfficial(t, "")
-	if err := os.WriteFile(filepath.Join(e.cfg.Path(), "config.yaml"), nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	// The lock file still has the Packages that the entry file no longer
-	// lists.
-	e.write("up1x.yaml", "up1x: 1\nproject: { name: shop }\n")
+	files := officialFiles("")
+	files["pkgs/site/defs/note.yaml"] = strings.ReplaceAll(files["pkgs/site/defs/note.yaml"], "site.example.com", "site.up1x.dev")
+	delete(files, "pkgs/site/defs/pair.yaml")
+	e := newWorkspace(t, files)
+	e.config("dev: { officialSources: [" + e.dir + "] }\n")
+	e.trust()
+	e.config("")
 	if _, err := e.try(apply.WorkspaceRequest{SaveOnly: true}); reasonOf(err) != apply.ReasonInvalidSpec {
 		t.Fatalf("Apply = %v, want InvalidSpec", err)
 	}
@@ -401,16 +388,16 @@ func TestCheckTellsOfAFieldConflictAndChecksTheRest(t *testing.T) {
 }
 
 func TestCheckOfAPackageThatIsTakenOut(t *testing.T) {
-	const without = "up1x: 1\nproject: { name: shop }\npackages: [./plugins/runtime, ./pkgs/site]\n"
-	t.Run("while a Command of the user exists", func(t *testing.T) {
-		e := newOfficial(t, "commands:\n  show: { argv: [echo] }\n")
+	const without = "up1x: 1\nproject: { name: shop }\n"
+	t.Run("while an object of the user exists", func(t *testing.T) {
+		e := newOfficial(t, "notes:\n  todo: { text: milk }\n")
 		e.apply(apply.WorkspaceRequest{SaveOnly: true})
 		e.write("up1x.yaml", without)
 		got := e.check(nil)
 		if !slices.ContainsFunc(got, func(f check.Finding) bool {
-			return f.Level == check.LevelError && f.Code == apply.ReasonPackageInUse && strings.Contains(f.Message, "Command/show")
+			return f.Level == check.LevelError && f.Code == apply.ReasonPackageInUse && strings.Contains(f.Message, "Note/todo")
 		}) {
-			t.Errorf("check = %+v, want an error that names Command/show", got)
+			t.Errorf("check = %+v, want an error that names Note/todo", got)
 		}
 	})
 	t.Run("while only its own objects exist", func(t *testing.T) {
@@ -424,10 +411,13 @@ func TestCheckOfAPackageThatIsTakenOut(t *testing.T) {
 	})
 	t.Run("while only its own objects exist, which go without a Run", func(t *testing.T) {
 		e := newOfficial(t, "")
+		e.write("pkgs/site/up1x-package.yaml", officialFiles("")["pkgs/site/up1x-package.yaml"]+"objects: [{ path: note.yaml }]\n")
+		e.write("pkgs/site/note.yaml", "apiVersion: site.example.com/v1\nkind: Note\nmetadata: { name: todo }\n")
+		e.trust()
 		e.apply(apply.WorkspaceRequest{SaveOnly: true})
 		e.write("up1x.yaml", without)
 		if got := e.check(nil); len(got) != 0 {
-			t.Errorf("check = %+v, want nothing: the apply forgets Host/local", got)
+			t.Errorf("check = %+v, want nothing: the apply forgets Note/todo", got)
 		}
 	})
 }

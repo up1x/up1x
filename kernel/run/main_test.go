@@ -8,6 +8,7 @@ import (
 
 	"github.com/up1x/up1x/kernel/internal/kerneltest"
 	"github.com/up1x/up1x/kernel/plugin"
+	"github.com/up1x/up1x/plugins"
 )
 
 // testPlugin is the program of the test plugin, built once for the tests
@@ -16,8 +17,13 @@ var testPlugin string
 
 func TestMain(m *testing.M) {
 	// The tests run their own binary as the Launcher's wrapper.
-	if len(os.Args) > 1 && os.Args[1] == plugin.WrapperCommand {
-		os.Exit(plugin.RunWrapper(os.Args[2:]))
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case plugin.WrapperCommand:
+			os.Exit(plugin.RunWrapper(os.Args[2:]))
+		case plugins.Command:
+			os.Exit(plugins.Run("0.1.0", os.Args[2:], os.Stderr))
+		}
 	}
 	os.Exit(runTests(m))
 }

@@ -18,7 +18,7 @@ import (
 // The tests here run up1x as root, as in a container that has only root,
 // so they run only in the container of make test-root.
 
-// rootWorld is a world of root whose workspace and plugin program other
+// rootWorld is a world of root whose workspace and up1x program other
 // users may reach, as plugins and actions with privilege user run as
 // nobody.
 func rootWorld(t *testing.T) *world {
@@ -27,7 +27,10 @@ func rootWorld(t *testing.T) *world {
 		t.Skip("needs root in the container of make test-root")
 	}
 	w := newWorld(t)
-	for _, from := range []string{w.ws, filepath.Join(w.repo, "plugins", "exec", "bin")} {
+	// The plugins of up1x are up1x itself, so others have to reach that.
+	w.program = filepath.Join(t.TempDir(), "bin", "up1x")
+	copyFile(t, built.up1x, w.program, 0o755)
+	for _, from := range []string{w.ws, filepath.Dir(w.program)} {
 		for d := from; d != filepath.Dir(d) && d != os.TempDir(); d = filepath.Dir(d) {
 			if err := os.Chmod(d, 0o755); err != nil {
 				t.Fatal(err)
@@ -85,7 +88,7 @@ func TestRootKernelNeedsLeaveFromTheUser(t *testing.T) {
 		t.Error("a kernel runs")
 	}
 	// The configuration of the user does.
-	w.config("dev: { officialSources: [" + w.repo + "] }\nallowRoot: true\n")
+	w.config("allowRoot: true\n")
 	w.must("trust")
 	if r := w.must("apply"); !strings.Contains(r.stdout, "Succeeded") {
 		t.Errorf("apply printed %q, want the converge Succeeded", r.stdout)
@@ -107,7 +110,7 @@ func TestRootKernelRunsActionsWithPrivilegeUserAsRunAs(t *testing.T) {
 	}
 	// Even when env.allow names it, the leave to run as root never reaches
 	// a plugin.
-	w.config("dev: { officialSources: [" + w.repo + "] }\nenv: { allow: [UP1X_ALLOW_ROOT] }\n")
+	w.config("env: { allow: [UP1X_ALLOW_ROOT] }\n")
 	w.must("trust")
 	if r := w.must("apply"); !strings.Contains(r.stdout, "Succeeded") {
 		t.Errorf("apply printed %q, want the converge Succeeded", r.stdout)
@@ -180,7 +183,7 @@ func TestRootKernelRefusesAnActionWhenRunAsCannotBeUsed(t *testing.T) {
 	w.must("trust")
 	w.must("apply")
 	w.stopKernel()
-	w.config("dev: { officialSources: [" + w.repo + "] }\nrunAs: up1x-no-such-user\n")
+	w.config("runAs: up1x-no-such-user\n")
 	ran := filepath.Join(t.TempDir(), "ran")
 	run, _, log := w.approved("exec", "", "touch", ran)
 	if failure(run) != "PrivilegeDropFailed" || !strings.Contains(fmt.Sprint(run["status"]), "privilege: root with traits in the root file") {
@@ -192,6 +195,19 @@ func TestRootKernelRefusesAnActionWhenRunAsCannotBeUsed(t *testing.T) {
 	r := w.up1x(nil, "doctor")
 	if r.code != 1 || !strings.Contains(r.stdout, "up1x-no-such-user") {
 		t.Errorf("doctor = %d %q, want a warning that runAs cannot be used", r.code, r.stdout)
+	}
+}
+
+func TestRootKernelTellsOfAnUp1xThatRunAsCannotReach(t *testing.T) {
+	w := rootWorld(t)
+	w.allowRoot()
+	if err := os.Chmod(filepath.Dir(w.program), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	w.must("trust")
+	r := w.up1x(nil, "apply")
+	if want := "the folder " + filepath.Dir(w.program) + ", mode 0700, is closed to user nobody"; r.code == 0 || !strings.Contains(r.stdout+r.stderr, want) {
+		t.Errorf("apply = %d %q %q, want the probe to fail with %q", r.code, r.stdout, r.stderr, want)
 	}
 }
 

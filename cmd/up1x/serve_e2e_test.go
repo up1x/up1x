@@ -245,7 +245,7 @@ func TestACommandThatWaitsForItsRunOutlastsARestartOfTheServer(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
 	gate := filepath.Join(t.TempDir(), "gate")
-	w.write("up1x.yaml", "up1x: 1\nproject: { name: shop }\npackages: [../../plugins/exec]\n"+
+	w.write("up1x.yaml", "up1x: 1\nproject: { name: shop }\n"+
 		"policies: [{ name: runs-freely, kind: Command, action: run, allow: true }]\n"+
 		"commands:\n  slow: { argv: [sh, -c, 'touch "+gate+".started; while [ ! -e "+gate+" ]; do sleep 0.1; done; echo done'] }\n"+
 		"---\napiVersion: exec.up1x.dev/v1alpha1\nkind: Host\nmetadata: { name: local }\nspec: {}\n"+

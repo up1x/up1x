@@ -2,50 +2,40 @@ package catalog_test
 
 import (
 	"maps"
-	"os"
-	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/up1x/up1x/kernel/catalog"
+	"github.com/up1x/up1x/kernel/packages"
+	"github.com/up1x/up1x/plugins"
 )
 
-// officialPackages are the Packages of plugins/.
-var officialPackages = []string{"events", "exec", "flow", "http", "runtime"}
-
-// installOfficial installs those Packages of plugins/, from an official source and
-// with a stand-in for the program of each.
+// installOfficial installs the Packages of plugins/ that names gives, or all of
+// them.
 func installOfficial(t *testing.T, names ...string) result {
 	t.Helper()
-	files := map[string]string{"up1x.yaml": workspaceFile("", names...)}
-	for _, name := range names {
-		dir := filepath.Join("..", "..", "plugins", name)
-		found, err := filepath.Glob(filepath.Join(dir, "*", "*.yaml"))
-		if err != nil || len(found) == 0 {
-			t.Fatalf("Definitions of %s = %v, %v", name, found, err)
+	var bundles []packages.Bundle
+	for _, p := range plugins.All() {
+		if len(names) == 0 || slices.Contains(names, p.Name) {
+			bundles = append(bundles, packages.Bundle{Name: p.Name, Files: p.Files})
 		}
-		for _, f := range append(found, filepath.Join(dir, "up1x-package.yaml")) {
-			b, err := os.ReadFile(f)
-			if err != nil {
-				t.Fatal(err)
-			}
-			rel, err := filepath.Rel(dir, f)
-			if err != nil {
-				t.Fatal(err)
-			}
-			files["pkgs/"+name+"/"+filepath.ToSlash(rel)] = string(b)
-		}
-		files["pkgs/"+name+"/bin/up1x-"+name] = "#!/bin/sh\n"
 	}
-	r := install(t, files, officialHere)
-	if r.err != nil {
-		t.Fatalf("Install: %v", r.err)
+	pkgs, err := packages.LoadBundled(t.Context(), bundles, "0.1.0", "")
+	if err != nil {
+		t.Fatal(err)
 	}
-	return r
+	cat, warns, err := catalog.Install(nil, pkgs, nil)
+	if err != nil || len(warns) > 0 {
+		t.Fatalf("Install: %v, %v", err, warns)
+	}
+	return result{cat: cat}
 }
 
 func TestEveryOfficialActionSaysWhetherItRunsPrograms(t *testing.T) {
 	t.Parallel()
 	n := 0
-	for _, k := range installOfficial(t, officialPackages...).cat.Kinds() {
+	for _, k := range installOfficial(t).cat.Kinds() {
 		if k.Spec == nil || k.Package == nil {
 			continue
 		}

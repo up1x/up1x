@@ -1,22 +1,25 @@
-// Command up1x-runtime is the plugin of the Package runtime: Networks and
+// Package runtime is the plugin of the Package runtime: Networks and
 // Volumes in Docker, through the docker program, and Services in Docker,
 // under launchd or systemd, or, for development, as its own processes.
 //
 // Every network, volume, container and unit it creates carries a mark with
 // the fencingScope of the Store, and it changes only what carries the mark
 // of its own Store. Removing a Service never removes a volume.
-package main
+package runtime
 
 import (
 	"context"
+	"embed"
 	"os"
 	"time"
 
 	"github.com/up1x/up1x/sdk"
 )
 
-// version is the version of the Package.
-const version = "0.1.0-alpha.1"
+// Files are the files of the Package.
+//
+//go:embed up1x-package.yaml defs
+var Files embed.FS
 
 // plugin holds what the handlers reach beyond their request, so that tests
 // can stand in for Docker and the kernel.
@@ -44,14 +47,15 @@ type plugin struct {
 	createRun func(ctx context.Context, n sdk.NewRun) (sdk.CreatedRun, error)
 }
 
-func main() {
-	s, p := newServer()
-	code := s.Main()
-	p.procs.stopAll()
-	os.Exit(code)
+// Main serves the plugin as version on standard input and output until the
+// kernel stops it, and returns the exit code of the program.
+func Main(version string, _ []string) int {
+	s, p := newServer(version)
+	defer p.procs.stopAll()
+	return s.Main()
 }
 
-func newServer() (*sdk.Server, *plugin) {
+func newServer(version string) (*sdk.Server, *plugin) {
 	s := sdk.NewServer(sdk.Info{Name: "runtime", Version: version, Kinds: []string{"Network", "Volume", "Service"}})
 	p := &plugin{
 		docker: runDocker, run: runProgram, sudo: sdk.Sudo, lookSystem: sdk.SystemProgramPath, unloadTimeout: defaultUnload,

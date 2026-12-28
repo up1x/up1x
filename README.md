@@ -19,7 +19,7 @@ This `up1x.yaml` has a command, a web server in a container, and a lamp with a w
 ```yaml
 up1x: 1
 project: { name: home }
-packages: [exec@^0.1.0-alpha.1, runtime@^0.1.0-alpha.1, http@^0.1.0-alpha.1, ./pkgs/lamp]
+packages: [./pkgs/lamp]
 
 commands:
   disk: { argv: [df, -h, /] }
@@ -37,7 +37,7 @@ up1x knows no lamps. `Lamp` is a kind of your own, which
 is used like the rest:
 
 ```sh
-up1x apply            # starts the web server, after you said yes to the Packages
+up1x apply            # starts the web server
 up1x run disk         # runs the command
 up1x run kitchen      # asks the lamp whether it is lit
 up1x run kitchen on   # turns it on, once you approved it
@@ -58,8 +58,8 @@ curl -fsSL https://raw.githubusercontent.com/up1x/up1x/main/install.sh | UP1X_VE
 This puts the program into `~/.local/bin`. [Install up1x](docs/install.md) has what you
 need first, other ways, and how to update and remove it.
 
-[Releases](https://github.com/up1x/up1x/releases) has a release for up1x and one for each
-plugin. You only need the one of up1x: it fetches a plugin when your file names it.
+That one program is all there is: the plugins that run commands, services, schedules,
+workflows and web APIs are in it.
 
 ## Read more
 

@@ -5,17 +5,24 @@ plugin has a changelog of its own, in `plugins/<name>/CHANGELOG.md`.
 
 ## Unreleased
 
+### Upgrade notes
+
+- `exec`, `runtime`, `events`, `flow` and `http` are part of up1x now. Take them out of `packages` in each `up1x.yaml`, and run `up1x apply`.
+
 ### Added
 
 - A Package with a small kind is one file: write its Definitions in `up1x-package.yaml` after the Package, each after a line `---`. `definitions` still names files for more. A Definition in `up1x.yaml` is refused with where it goes.
 
 ### Changed
 
+- The five plugins of up1x come with the program and have its version. Their kinds are there in every workspace, without a line under `packages`, a download or `git`, and `up1x apply` works offline. Each still runs as a process of its own.
+- `host/local`, this machine, is there in every local workspace, also in one that runs no command.
 - The download of up1x is half as large, without what only a debugger reads.
 - `up1x check` and `up1x apply` compare the parts and the calls of a kind that you built from others with the kinds that they use: a field that is not there, a value or an expression of another type, and a required field that is left out are told with their line. Before, you found out when you used the kind.
 
 ### Fixed
 
+- A template can read the facts about this machine, such as `${refs['host/local'].status.outputs.os}`.
 - An answer counts only with Enter. A `y` that Ctrl+D ended was taken as a yes.
 - A schema whose default holds itself no longer ends the kernel.
 - `up1x get` knows a kind whose Definition does not say `storage: true` also while the workspace file does not load.

@@ -11,7 +11,7 @@ import (
 func TestAnApprovalSaysWhyItIsAskedFor(t *testing.T) {
 	const freed = "policies:\n  - { name: free, kind: Command, action: run, allow: true }\n"
 	w := newWorld(t)
-	w.write("up1x.yaml", strings.Replace(byHandRoot, "../../plugins/events]", "../../plugins/events, ./pkgs/app]", 1)+freed+"apps:\n  shop: {}\n")
+	w.write("up1x.yaml", strings.Replace(byHandRoot, "project: { name: shop }\n", "project: { name: shop }\npackages: [./pkgs/app]\n", 1)+freed+"apps:\n  shop: {}\n")
 	w.write("pkgs/app/up1x-package.yaml", "package: { name: app, version: 1.0.0 }\ndefinitions: [\"defs/*.yaml\"]\n")
 	w.write("pkgs/app/defs/app.yaml", `apiVersion: up1x.dev/v1alpha1
 kind: Definition

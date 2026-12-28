@@ -73,7 +73,10 @@ the program is taken for such a failure. The kernel takes that, too, as
 `PrivilegeDropFailed`. Neither case is a fault of the plugin: a later call
 tries again at once, without the wait after a fault.
 
-The working folder of the program is the folder of its `plugin.entry`.
+The working folder of the program is the folder of its `plugin.entry`. The program
+of a plugin that is part of up1x ([`package.md`](package.md#the-packages-of-up1x)) is
+up1x itself, run as `up1x __plugin <name>`, and its working folder is that of its
+state.
 
 ### Environment
 

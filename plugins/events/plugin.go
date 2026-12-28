@@ -1,4 +1,4 @@
-// Command up1x-events is the plugin of the Package events: the kind Source,
+// Package events is the plugin of the Package events: the kind Source,
 // whose objects are sources of events from outside up1x. A Source of type
 // cron emits on a schedule, one of type file when a file changes, one of type
 // poll when what a URL answers changes, and one of type webhook when a request
@@ -9,27 +9,29 @@
 // Each event gets an id that is the same for the same happening, so that
 // a source that starts again after a restart, from the cursor it keeps in
 // the status of its Source, adds no event twice.
-package main
+package events
 
 import (
 	"context"
+	"embed"
 	"fmt"
-	"os"
 
 	"github.com/up1x/up1x/sdk"
 )
 
-// version is the version of the Package.
-const version = "0.1.0-alpha.1"
+// Files are the files of the Package.
+//
+//go:embed up1x-package.yaml defs
+var Files embed.FS
 
 // kindSource is the kind the plugin serves.
 const kindSource = "Source"
 
-func main() {
-	os.Exit(newServer().Main())
-}
+// Main serves the plugin as version on standard input and output until the
+// kernel stops it, and returns the exit code of the program.
+func Main(version string, _ []string) int { return newServer(version).Main() }
 
-func newServer() *sdk.Server {
+func newServer(version string) *sdk.Server {
 	s := sdk.NewServer(sdk.Info{Name: "events", Version: version, Kinds: []string{kindSource, kindTrigger}})
 	s.Validate(kindSource, func(_ context.Context, o sdk.Object, _ []sdk.ValidateRef) ([]sdk.Problem, error) {
 		return check(o.Spec, s.Kernel().HasWebhooks()), nil

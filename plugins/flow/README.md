@@ -8,7 +8,6 @@ fail. Its contract is in
 [`spec/official/flow.md`](../../spec/official/flow.md#the-package-flow).
 
 ```yaml
-packages: [exec@^0.1.0-alpha.1, flow@^0.1.0-alpha.1]
 policies:
   - { name: release-needs-approval, kind: Command, action: run, via: orchestrator, if: "object.metadata.name == 'deploy'", approve: owner }
 workflows:

@@ -138,7 +138,7 @@ func (pl *pkgLoader) walk(ctx context.Context, patterns []pattern) []string {
 		return nil
 	}
 	var entries []string
-	err := fs.WalkDir(pl.root.FS(), ".", func(p string, d fs.DirEntry, err error) error {
+	err := fs.WalkDir(pl.files, ".", func(p string, d fs.DirEntry, err error) error {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return ctxErr
 		}
@@ -156,7 +156,7 @@ func (pl *pkgLoader) walk(ctx context.Context, patterns []pattern) []string {
 			return nil
 		}
 		if d.Type()&fs.ModeSymlink != 0 {
-			if info, err := pl.root.Stat(p); err == nil && info.IsDir() {
+			if info, err := fs.Stat(pl.files, p); err == nil && info.IsDir() {
 				return nil
 			}
 		}

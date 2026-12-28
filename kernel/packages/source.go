@@ -27,6 +27,9 @@ const (
 	// <host>/<path>@<version>, with //<folder> before the @ for a Package
 	// in a folder of the repository, or git+<url>@<ref>.
 	Git
+	// Bundled is a Package that is part of the up1x program. No item names it,
+	// and Folder is its name.
+	Bundled
 )
 
 // officialRepository holds the official Packages, each in plugins/<name>.
@@ -60,8 +63,12 @@ func (s Source) matches(v semver.Version) bool {
 
 // String names the Package of the source in a message.
 func (s Source) String() string {
-	if s.Kind == Local {
+	switch s.Kind {
+	case Local:
 		return fmt.Sprintf("local Package %q", s.Item)
+	case Bundled:
+		return fmt.Sprintf("Package %q of up1x", s.Folder)
+	case Official, Git:
 	}
 	return fmt.Sprintf("Package %q", s.Item)
 }
@@ -80,9 +87,12 @@ func (s Source) Address() string {
 	return address
 }
 
-// FromUp1x reports whether the Package comes from a repository of up1x
-// itself, whose Packages use the groups reserved for it.
+// FromUp1x reports whether the Package is part of up1x or comes from a
+// repository of up1x itself, whose Packages use the groups reserved for it.
 func (s Source) FromUp1x() bool {
+	if s.Kind == Bundled {
+		return true
+	}
 	u, err := url.Parse(s.Repository)
 	return err == nil && u.Scheme != "file" && u.Host == "github.com" && strings.HasPrefix(u.Path, "/up1x/")
 }

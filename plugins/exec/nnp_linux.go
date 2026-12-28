@@ -1,4 +1,4 @@
-package main
+package exec
 
 import "golang.org/x/sys/unix"
 

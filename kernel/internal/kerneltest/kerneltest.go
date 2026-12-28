@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -32,9 +33,10 @@ type Workspace struct {
 }
 
 // Install writes files, keyed by path, under a new folder, loads the
-// workspace whose entry is up1x.yaml and installs its Packages. The folder
-// is an official source, so that Packages may bring groups under up1x.dev.
-func Install(t *testing.T, files map[string]string) *Workspace {
+// workspace whose entry is up1x.yaml and installs its Packages, after bundled,
+// those of up1x. The folder is an official source, so that Packages may bring
+// groups under up1x.dev.
+func Install(t *testing.T, files map[string]string, bundled ...*packages.Package) *Workspace {
 	t.Helper()
 	top, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
@@ -66,6 +68,7 @@ func Install(t *testing.T, files map[string]string) *Workspace {
 	if err != nil {
 		t.Fatalf("load the Packages: %v", err)
 	}
+	pkgs = slices.Concat(bundled, pkgs)
 	cat, _, err := catalog.Install(&ws.Project, pkgs, &userconfig.Config{OfficialSources: []string{top}})
 	if err != nil {
 		t.Fatalf("Install: %v", err)

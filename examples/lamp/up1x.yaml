@@ -2,7 +2,7 @@
 # makes from the kind HttpApi of the Package http. Each lamp has to answer at its url.
 up1x: 1
 project: { name: lamps }
-packages: [http@^0.1.0-alpha.1, ./pkgs/lamp]
+packages: [./pkgs/lamp]
 lamps:
   kitchen: { url: "http://127.0.0.1:8000/kitchen" }
   desk: { url: "http://127.0.0.1:8000/desk" }

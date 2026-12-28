@@ -13,7 +13,7 @@ import (
 
 // releaseRoot is a workspace with the commands that the release of the shop
 // runs, which only deploy needs approving for, when a Workflow runs it.
-const releaseRoot = "up1x: 1\nproject: { name: shop }\npackages: [../../plugins/exec, ../../plugins/flow]\n" +
+const releaseRoot = "up1x: 1\nproject: { name: shop }\n" +
 	"policies:\n" +
 	"  - { name: steps-run-freely, kind: Command, action: run, if: \"object.metadata.name != 'deploy'\", allow: true }\n" +
 	"  - { name: release-needs-approval, kind: Command, action: run, via: orchestrator, if: \"object.metadata.name == 'deploy'\", approve: owner }\n" +

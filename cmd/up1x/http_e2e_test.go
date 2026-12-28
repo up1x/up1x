@@ -22,7 +22,7 @@ import (
 func httpWorld(t *testing.T, more string) *world {
 	t.Helper()
 	w := newWorld(t)
-	w.write("up1x.yaml", "up1x: 1\nproject: { name: api }\npackages: [../../plugins/http]\n"+more)
+	w.write("up1x.yaml", "up1x: 1\nproject: { name: api }\n"+more)
 	w.must("trust")
 	w.must("apply")
 	return w
@@ -136,7 +136,7 @@ func TestACompositionOverHTTPAPIOnlyReads(t *testing.T) {
 func TestALiteralCredentialOfAnHTTPAPIIsRefused(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
-	w.write("up1x.yaml", "up1x: 1\nproject: { name: api }\npackages: [../../plugins/http]\n"+
+	w.write("up1x.yaml", "up1x: 1\nproject: { name: api }\n"+
 		"httpapis:\n  uji: { baseURL: \"https://api.example.com\", auth: { type: bearer, value: tok-literal } }\n")
 	w.must("trust")
 	r := w.up1x(nil, "apply")

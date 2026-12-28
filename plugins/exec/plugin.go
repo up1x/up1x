@@ -1,4 +1,4 @@
-// Command up1x-exec is the plugin of the Package exec: it runs programs on
+// Package exec is the plugin of the Package exec: it runs programs on
 // the machine of the kernel, for the kinds Host and Command.
 //
 // Programs run from an argv, never through a shell; a script reaches its
@@ -6,25 +6,30 @@
 // log of the Run. On Linux, a program run for an action with the privilege
 // user cannot gain privileges (no_new_privs); one run for an action with the
 // privilege root runs as root, through sudo.
-package main
+package exec
 
 import (
-	"os"
+	"embed"
 
 	"github.com/up1x/up1x/sdk"
 )
 
-// version is the version of the Package.
-const version = "0.1.0-alpha.1"
+// Files are the files of the Package.
+//
+//go:embed up1x-package.yaml defs objects
+var Files embed.FS
 
-func main() {
-	if len(os.Args) > 1 && os.Args[1] == noNewPrivsCommand {
-		os.Exit(runNoNewPrivs(os.Args[2:]))
+// Main serves the plugin as version on standard input and output until the
+// kernel stops it, and returns the exit code of the program. With args it is
+// the program that sets no_new_privs instead: see runNoNewPrivs.
+func Main(version string, args []string) int {
+	if len(args) > 0 && args[0] == noNewPrivsCommand {
+		return runNoNewPrivs(args[1:])
 	}
-	os.Exit(newServer().Main())
+	return newServer(version).Main()
 }
 
-func newServer() *sdk.Server {
+func newServer(version string) *sdk.Server {
 	s := sdk.NewServer(sdk.Info{Name: "exec", Version: version, Kinds: []string{kindHost, kindCommand}})
 	s.Action(kindHost, "exec", hostExec)
 	s.Action(kindHost, "exec-root", hostExec)

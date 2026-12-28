@@ -19,8 +19,9 @@ type PluginSpec struct {
 	Package string `json:"package"`
 	// Version is the version of that Package.
 	Version string `json:"version,omitzero"`
-	// Entry is the program of the plugin, relative to the Package.
-	Entry string `json:"entry"`
+	// Entry is the program of the plugin, relative to the Package, and empty for
+	// a plugin of up1x, which up1x itself runs.
+	Entry string `json:"entry,omitzero"`
 	// Permissions are the permissions the manifest of the Package asks
 	// for.
 	Permissions []string `json:"permissions,omitzero"`

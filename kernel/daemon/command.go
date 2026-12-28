@@ -15,6 +15,7 @@ import (
 	"syscall"
 
 	"github.com/up1x/up1x/kernel/check"
+	"github.com/up1x/up1x/kernel/packages"
 	"github.com/up1x/up1x/kernel/secret"
 	"github.com/up1x/up1x/kernel/storeloc"
 	"github.com/up1x/up1x/kernel/userconfig"
@@ -25,8 +26,9 @@ import (
 type CommandOptions struct {
 	// Workspace chooses the workspace.
 	Workspace workspace.Query
-	// Version is the version of up1x.
-	Version string
+	// Version, Build and Bundles are those of Options.
+	Version, Build string
+	Bundles        []packages.Bundle
 	// Keyring is where the kernel keeps the key of its store; nil means the
 	// keyring of the system.
 	Keyring secret.Keyring
@@ -47,6 +49,11 @@ func (o *CommandOptions) find() (e workspace.Entry, program string, err error) {
 	return e, program, nil
 }
 
+// options returns the Options of a kernel of e that program runs.
+func (o *CommandOptions) options(e workspace.Entry, program string, logger *slog.Logger) Options {
+	return Options{Dir: e.Dir, Entry: e.Name, Version: o.Version, Build: o.Build, Bundles: o.Bundles, Program: program, Logger: logger, Keyring: o.Keyring, Rules: o.Rules}
+}
+
 // Command runs the kernel in the foreground, as up1x kernel does. As a
 // kernel service, which service says it is, it never stops for being idle.
 //
@@ -57,7 +64,9 @@ func Command(ctx context.Context, o CommandOptions, service bool) error {
 		return err
 	}
 	logger := slog.New(slog.NewTextHandler(o.Stderr, nil))
-	err = Run(ctx, Options{Dir: e.Dir, Entry: e.Name, Version: o.Version, Program: program, Logger: logger, Keyring: o.Keyring, Service: service, Rules: o.Rules})
+	opts := o.options(e, program, logger)
+	opts.Service = service
+	err = Run(ctx, opts)
 	// A kernel service that still finds the store held after a moment fails, so
 	// that its manager starts it again.
 	if errors.Is(err, ErrRunning) && !service {
@@ -114,9 +123,9 @@ func ServeCommand(ctx context.Context, o CommandOptions, listen ListenOptions) e
 	logger := slog.New(slog.NewTextHandler(o.Stderr, nil))
 	// The first signal lets the Runs end; another one ends the server at once.
 	defer context.AfterFunc(ctx, func() { signal.Reset(os.Interrupt, syscall.SIGTERM) })()
-	run := func() error {
-		return Run(ctx, Options{Dir: e.Dir, Entry: e.Name, Version: o.Version, Program: program, Logger: logger, Keyring: o.Keyring, Rules: o.Rules, Serve: true, Listen: &listen})
-	}
+	opts := o.options(e, program, logger)
+	opts.Serve, opts.Listen = true, &listen
+	run := func() error { return Run(ctx, opts) }
 	if err = run(); !errors.Is(err, ErrRunning) {
 		return err
 	}

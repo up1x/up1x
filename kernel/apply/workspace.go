@@ -82,6 +82,9 @@ type Workspace struct {
 	GitEnv map[string]string
 	// Releases is that of packages.Options, for tests.
 	Releases http.RoundTripper
+	// Bundled are the Packages that are part of up1x, which every workspace has
+	// installed.
+	Bundled []*packages.Package
 	// Dir is the workspace folder.
 	Dir string
 	// Entry is the path of the entry file relative to Dir, up1x.yaml when
@@ -772,6 +775,9 @@ func (w *Workspace) read(entry string, trusted bool) (_ *loaded, err error) {
 	if l.files, err = workspace.Load(root, l.entry); err != nil {
 		return nil, problems(err)
 	}
+	if err := w.checkItems(l); err != nil {
+		return nil, err
+	}
 	if err := w.readLock(l); err != nil {
 		return nil, err
 	}
@@ -781,6 +787,30 @@ func (w *Workspace) read(entry string, trusted bool) (_ *loaded, err error) {
 		}
 	}
 	return l, nil
+}
+
+// checkItems refuses the items under packages that name a Package that is part of
+// up1x, before anything is fetched for one.
+func (w *Workspace) checkItems(l *loaded) error {
+	items, err := packageItems(l.files)
+	if err != nil {
+		return err
+	}
+	var errs yamlval.Errors
+	for i, item := range items {
+		src, err := packages.ParseSource(item)
+		if err != nil || src.Kind != packages.Official {
+			continue // Loading it says what is wrong.
+		}
+		name := strings.TrimPrefix(src.Folder, "plugins/")
+		if slices.ContainsFunc(w.Bundled, func(p *packages.Package) bool { return p.Name() == name }) {
+			errs.Add(l.files.Project.Position(fmt.Sprintf("/spec/packages/%d", i)), fmt.Sprintf("%s is part of up1x, so it is not listed under packages; remove %q", name, item))
+		}
+	}
+	if len(errs) > 0 {
+		return problems(errs)
+	}
+	return nil
 }
 
 // load reads the root files of the workspace and the Packages they list,
@@ -821,6 +851,7 @@ func (w *Workspace) loadFiles(ctx context.Context, l *loaded, opts loadOptions) 
 	if err != nil {
 		return problems(err)
 	}
+	l.pkgs = slices.Concat(w.Bundled, l.pkgs)
 	for _, p := range l.pkgs {
 		l.warnings = append(l.warnings, p.Warnings...)
 	}

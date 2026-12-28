@@ -13,7 +13,7 @@ import (
 
 // byHandRoot is a workspace without a Policy. Nothing says whether run of a Command
 // can be undone, and exec of a Host says that it cannot.
-const byHandRoot = "up1x: 1\nproject: { name: shop }\npackages: [../../plugins/exec, ../../plugins/flow, ../../plugins/events]\n" +
+const byHandRoot = "up1x: 1\nproject: { name: shop }\n" +
 	"commands:\n" +
 	"  hello: { argv: [echo, hello] }\n" +
 	"  broken: { argv: [sh, -c, \"exit 3\"] }\n" +

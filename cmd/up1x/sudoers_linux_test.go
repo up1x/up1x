@@ -116,7 +116,7 @@ func TestSudoRunsTheSuggestedRulesWithoutAPassword(t *testing.T) {
 	}
 	// The user has said that raising privileges here takes no password.
 	w.stopKernel()
-	w.config("dev: { officialSources: [" + w.repo + "] }\nsudo: { nopasswd: [local, host/local] }\n")
+	w.config("sudo: { nopasswd: [local, host/local] }\n")
 	w.must("apply")
 
 	for name, c := range special {
