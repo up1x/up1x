@@ -132,6 +132,10 @@
       "type": "string",
       "description": "The absolute path of the live workspace folder. Sent only to plugins with the host-env permission."
     },
+    "callerDir": {
+      "type": "string",
+      "description": "The absolute path of the folder that the Run was asked for from. Sent only when the object, or something that an orchestrator calls, asks for it with x-up1x-caller-dir."
+    },
     "privilege": {
       "type": "object",
       "description": "Sent to an action that runs with privilege root, and only to it.",

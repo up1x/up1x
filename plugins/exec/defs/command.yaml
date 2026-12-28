@@ -19,7 +19,7 @@ spec:
       schema:
         spec:
           type: object
-          description: A named command that runs in the live workspace folder.
+          description: A named command that runs on this machine, in the live workspace folder unless runIn says otherwise, or on a Host.
           properties:
             argv:
               type: array
@@ -46,7 +46,12 @@ spec:
               x-up1x-privilege-scope: true
             workdir:
               type: string
-              description: The folder to run in, relative to the workspace. It may not leave the workspace.
+              description: The folder to run in, relative to the workspace, or to the folder that runIn names. It may not leave that folder.
+            runIn:
+              enum: [workspace, caller]
+              default: workspace
+              x-up1x-caller-dir: caller
+              description: Where the command runs, in the folder of the workspace, or with caller in the folder where up1x is called, or that of -C. A Trigger, a server and a Host over ssh have no such folder, so the Run fails there.
             env:
               type: object
               additionalProperties: { type: string }

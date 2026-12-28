@@ -51,6 +51,9 @@ type AuditEntry struct {
 	Target AuditTarget  `json:"target"`
 	Action string       `json:"action,omitzero"`
 	Traits kinds.Traits `json:"traits,omitzero"`
+	// CallerDir is the folder that the Run was asked for from, for a target that asks
+	// for it.
+	CallerDir string `json:"callerDir,omitzero"`
 
 	// Phase is the phase the Run entered and Reason why, for an entry that
 	// records a change of phase.

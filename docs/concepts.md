@@ -65,6 +65,9 @@ workspaces in `~/.up1x`, which you use from anywhere:
 | commands that you want everywhere | `up1x -g init` | `up1x -g apply`, `up1x -g run hello` |
 | a project such as your lamps | `up1x -p lamps init` | `up1x -p lamps apply`, `up1x -p lamps run hello` |
 
+A command runs in the folder of its workspace. With `runIn: caller` it runs where you are, so
+one `format` in the workspace of `-g` does for every folder.
+
 `-p` finds every project on your machine by its name, also one in a folder of its own.
 `up1x workspace list` shows them.
 

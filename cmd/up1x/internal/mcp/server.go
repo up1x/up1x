@@ -53,6 +53,9 @@ type Options struct {
 	Kind func(ctx context.Context, text string) (*api.KindInfo, error)
 	// RunName returns the full name of the Run that a short id names.
 	RunName func(ctx context.Context, ref string) (string, error)
+	// CallerDir returns the folder that the server was started in, for the Runs that ask
+	// for it, or nothing when the kernel is on another machine.
+	CallerDir func(ctx context.Context) (string, error)
 	// ActionTools adds a tool for each action of each installed kind.
 	ActionTools bool
 }

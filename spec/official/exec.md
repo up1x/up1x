@@ -11,6 +11,10 @@ Runs fail with these reasons, besides those of
 | the program ended with an exit code other than 0, which is in `details.exitCode` | -32603 | `ExitCode` |
 | `workdir` is absolute, or leads out of the workspace | -32016 | `WorkdirOutsideWorkspace` |
 | `workdir` does not exist | -32016 | `WorkdirNotFound` |
+| with `runIn: caller`, `workdir` is absolute, or leads out of the folder of the caller | -32016 | `WorkdirOutsideCallerDir` |
+| `runIn: caller` on a Host with `ssh` | -32016 | `CallerDirOnRemoteHost` |
+| the folder of the caller is another one since the Run was made, through a symbolic link | -32016 | `FolderChanged` |
+| the folder that it runs in is gone | -32016 | `FolderNotFound` |
 | a variable has a name that a shell cannot export, on a Host with `ssh` | -32016 | `InvalidEnvName` |
 
 A Host that its probe reached is `Ready` `True` with the reason `Probed`.
@@ -61,6 +65,10 @@ is asked first about what comes from an agent ([`runs.md`](../runs.md#programs-f
   leaves the workspace, or one that leads out of it through a symbolic
   link fails the Run with the reason `WorkdirOutsideWorkspace`; a missing
   one with `WorkdirNotFound`.
+- With `runIn: caller` a Command runs in the folder that it is called from
+  ([`runs.md`](../runs.md#the-folder-of-the-caller)) rather than in the workspace, and `workdir` is
+  relative to that and may not leave it: `WorkdirOutsideCallerDir`. On a Host with `ssh` it fails with
+  `CallerDirOnRemoteHost` before the program starts, and for a Trigger or on a server with `NoCallerDir`.
 - A Host other than `host/local` without `ssh` fails the Run with the
   reason `UnsupportedHost`; `host/local` with `ssh` with `InvalidHost`.
 

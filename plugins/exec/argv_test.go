@@ -89,6 +89,9 @@ func TestPrivilegedArgvSaysWhyItIsNotFixed(t *testing.T) {
 	if _, dir, message := plain.privilegedArgvIn("Command", "c", "run", map[string]any{"argv": []string{"/bin/ls"}, "workdir": "sub"}); dir != "sub" || message != "" {
 		t.Errorf("a workdir: dir %q, message %q", dir, message)
 	}
+	if got, message := plain.privilegedArgv("Command", "c", "run", map[string]any{"argv": []string{"/bin/ls"}, "runIn": "caller"}); got != nil || !strings.Contains(message, "called from") {
+		t.Errorf("runIn: caller: argv %q, message %q; want none and why", got, message)
+	}
 	// An env without variables passes none.
 	if got, message := plain.privilegedArgv("Command", "c", "run", map[string]any{"argv": []string{"/bin/ls"}, "env": map[string]any{}}); !slices.Equal(got, []string{"/bin/ls"}) {
 		t.Errorf("an empty env: argv %q, message %q", got, message)

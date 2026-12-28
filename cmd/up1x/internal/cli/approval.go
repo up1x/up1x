@@ -69,9 +69,12 @@ func printApproval(line lineFunc, name string, r runObject, plan map[string]any)
 			line("    traits: %s", traitsText(t, false))
 		}
 	}
+	if dir := r.Spec.CallerDir; dir != "" {
+		line("  runs from: %s", jsonText(dir))
+	}
 	// What is left is the plan of the plugin.
 	for _, k := range slices.Sorted(maps.Keys(plan)) {
-		if !slices.Contains([]string{"target", "action", "spec", "nodes", "inputs", "traits", "refs", "note", kernelrun.PlanWhy, "planRef", "blobs", "specCut", "inputsCut"}, k) {
+		if !slices.Contains([]string{"target", "action", "spec", "nodes", "inputs", "traits", "refs", "note", kernelrun.PlanWhy, "planRef", "blobs", "specCut", "inputsCut", "callerDir"}, k) {
 			printValue(line, "  ", k+":", plan[k])
 		}
 	}

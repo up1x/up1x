@@ -65,7 +65,10 @@ type RunSpec struct {
 	Action     string         `json:"action"`
 	Implements *RunImplements `json:"implements,omitzero"`
 	Inputs     map[string]any `json:"inputs,omitzero"`
-	DryRun     bool           `json:"dryRun,omitzero"`
+	// CallerDir is the folder that the Run was asked for from, when its target asks for
+	// it: an absolute path without symbolic links.
+	CallerDir string `json:"callerDir,omitzero"`
+	DryRun    bool   `json:"dryRun,omitzero"`
 	// IdempotencyKey is the key that the caller gave, or that the kernel
 	// chose for a Run it created.
 	IdempotencyKey string `json:"idempotencyKey,omitzero"`

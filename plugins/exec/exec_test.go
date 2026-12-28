@@ -475,6 +475,51 @@ func TestWorkdirMayNotLeaveTheWorkspace(t *testing.T) {
 	}
 }
 
+func TestACommandRunsInTheFolderThatItIsCalledFrom(t *testing.T) {
+	t.Parallel()
+	k := start(t)
+	parent, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws, caller, outside := filepath.Join(parent, "ws"), filepath.Join(parent, "caller"), filepath.Join(parent, "outside")
+	for _, d := range []string{ws, filepath.Join(caller, "sub"), outside} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(outside, filepath.Join(caller, "link")); err != nil {
+		t.Fatal(err)
+	}
+	invoke := func(callerDir, workdir, runIn string) outcome {
+		p := invokeParams("Command", "c", "run", map[string]any{"argv": []string{"pwd", "-P"}, "workdir": workdir, "runIn": runIn}, map[string]any{}, ws)
+		p["callerDir"] = callerDir
+		_, o := k.call("action/invoke", p)
+		return o
+	}
+	for _, tt := range []struct{ callerDir, workdir, runIn, want string }{
+		{caller, "", "caller", caller},
+		{caller, "sub", "caller", filepath.Join(caller, "sub")},
+		{caller, "", "workspace", ws},
+	} {
+		if o := invoke(tt.callerDir, tt.workdir, tt.runIn); o.err != nil || o.logs["stdout"] != tt.want+"\n" {
+			t.Errorf("runIn %s with workdir %q = %q %v, want %s", tt.runIn, tt.workdir, o.logs["stdout"], o.err, tt.want)
+		}
+	}
+	for _, workdir := range []string{"../outside", outside, "link"} {
+		if o := invoke(caller, workdir, "caller"); reason(o) != "WorkdirOutsideCallerDir" {
+			t.Errorf("workdir %s = %v, want it refused", workdir, o.err)
+		}
+	}
+	// The folder is without links when it is approved, so one that is a link was changed since.
+	if o := invoke(filepath.Join(caller, "link"), "", "caller"); reason(o) != "FolderChanged" {
+		t.Errorf("a folder that is a link now = %q %v, want it refused", o.logs["stdout"], o.err)
+	}
+	if o := invoke(filepath.Join(parent, "gone"), "", "caller"); reason(o) != "FolderNotFound" {
+		t.Errorf("a folder that is gone = %v", o.err)
+	}
+}
+
 func TestExitCodeFailsTheRun(t *testing.T) {
 	t.Parallel()
 	k := start(t)

@@ -206,7 +206,7 @@ func (c *Created) auditEntry() store.AuditEntry {
 		Principal: c.Spec.Principal, CreatedBy: c.Spec.CreatedBy, Surface: c.Spec.Surface,
 		Traceparent: c.Spec.Traceparent, Client: c.Spec.Client,
 		Target: store.AuditTarget{APIVersion: c.Spec.Target.APIVersion, Kind: c.Spec.Target.Kind, Name: c.Spec.Target.Name},
-		Action: c.Spec.Action, Traits: c.Status.Traits,
+		Action: c.Spec.Action, CallerDir: c.Spec.CallerDir, Traits: c.Status.Traits,
 		Phase: string(c.Status.Phase),
 	}
 	switch s := StateOf(c.Status); {

@@ -279,8 +279,12 @@ func (s *server) run(ctx context.Context, a runArgs) (any, error) {
 }
 
 func (s *server) runOn(ctx context.Context, ref api.Ref, action string, inputs map[string]any, dryRun bool) (any, error) {
+	dir, err := s.CallerDir(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var res api.RunResult
-	if err := s.Call(ctx, api.MethodRun, api.RunParams{Target: ref, Action: action, Inputs: inputs, DryRun: dryRun}, &res); err != nil {
+	if err := s.Call(ctx, api.MethodRun, api.RunParams{Target: ref, Action: action, Inputs: inputs, DryRun: dryRun, CallerDir: dir}, &res); err != nil {
 		return nil, err
 	}
 	first := runInfo{Run: res.Run.Metadata.Name, Target: ref.Kind + "/" + ref.Name, Action: action, DryRun: dryRun}

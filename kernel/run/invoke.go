@@ -961,6 +961,7 @@ func (iv *Invoker) params(c Created, tg target, b *binding, inst *plugin.Instanc
 		Inputs:     c.Spec.Inputs,
 		Checkpoint: c.Status.Checkpoint,
 		FromScope:  c.Spec.FromScope,
+		CallerDir:  c.Spec.CallerDir,
 	}
 	if params.Inputs == nil {
 		params.Inputs = map[string]any{}

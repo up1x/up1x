@@ -189,6 +189,10 @@ func TestRemoteValuesPassOnStandardInputOnly(t *testing.T) {
 	if o := k.invoke("Command", "c", "run", map[string]any{"host": "host/server", "argv": []string{"true"}, "workdir": "sub"}, nil, t.TempDir()); reason(o) != ReasonWorkdirOnRemoteHost {
 		t.Errorf("workdir on a remote Host = %v", o.err)
 	}
+	calls := len(argsOf(t, dir))
+	if o := k.invoke("Command", "c", "run", map[string]any{"host": "host/server", "argv": []string{"true"}, "runIn": "caller"}, nil, t.TempDir()); reason(o) != ReasonCallerDirOnRemoteHost || len(argsOf(t, dir)) != calls {
+		t.Errorf("runIn: caller on a remote Host = %v, want it refused before ssh runs", o.err)
+	}
 	// A Host the kernel does not give is not reached.
 	if o := k.invoke("Command", "c", "run", map[string]any{"host": "host/other", "argv": []string{"true"}}, nil, t.TempDir()); reason(o) != "ObjectNotReferenced" {
 		t.Errorf("a Host the kernel refuses = %v", o.err)

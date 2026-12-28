@@ -109,6 +109,10 @@ type Action struct {
 	// calls, an orchestrator whose plugin has not named its calls for its
 	// effective spec: Traits then hold the heaviest in their place.
 	CallsUnknown bool `json:"callsUnknown,omitzero"`
+	// CallerDir reports that a Run of the action carries the folder that it is asked for
+	// from: the object asks for that (see WantsCallerDir), or something that the action
+	// calls does, or may, as what it calls is not known yet.
+	CallerDir bool `json:"callerDir,omitzero"`
 	// TimeoutMs is the timeout of one invoke, in milliseconds.
 	TimeoutMs int64 `json:"timeoutMs"`
 	// TotalTimeoutMs bounds a Run of an orchestrating action from when it

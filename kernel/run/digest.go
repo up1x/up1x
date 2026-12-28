@@ -50,6 +50,8 @@ type Subject struct {
 	PolicyDigest string `json:"policyDigest"`
 	// FromScope is the fencingScope that a Run of the adopt takes over.
 	FromScope string `json:"fromScope,omitzero"`
+	// CallerDir is that of the Run.
+	CallerDir string `json:"callerDir,omitzero"`
 }
 
 // SubjectRef is an object that the target refers to.

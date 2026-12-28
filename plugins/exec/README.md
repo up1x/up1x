@@ -25,6 +25,9 @@ hello siti
 - An input such as `who` reaches the program as the variable `UP1X_INPUT_WHO`.
 - On your machine, a Command runs in the folder of the workspace, or in `workdir` under it. On
   another one it runs in the home folder of the user there.
+- With `runIn: caller` it runs in the folder where you type `up1x run`, so a command of `up1x -g`
+  works on any folder: `format: { argv: [prettier, --write, .], runIn: caller }`. A Trigger has
+  no such folder, so its Run fails.
 - `timeout` is 5 minutes, unless you write another.
 - A program that ends with another exit code than 0 fails the Run.
 

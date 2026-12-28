@@ -66,6 +66,9 @@ type Request struct {
 	// Workspace is the live workspace folder, sent only to plugins with the
 	// host-env permission.
 	Workspace string
+	// CallerDir is the absolute path of the folder that the Run was asked for from. It is
+	// set only for an object that asks for it with x-up1x-caller-dir.
+	CallerDir string
 	// Privilege is set for an action that runs with privilege root, and
 	// only for it.
 	Privilege *Privilege
@@ -384,7 +387,7 @@ func (s *Server) invoke(ctx context.Context, params jsontext.Value, dryRun bool)
 	r := &Request{
 		Run: p.Run, Action: p.Action, Attempt: p.Attempt, IdempotencyKey: p.IdempotencyKey,
 		FencingToken: p.FencingToken, FencingScope: p.FencingScope, FromScope: p.FromScope, Deadline: deadline,
-		Object: p.Object, Traits: p.Traits, Inputs: p.Inputs, Answers: p.Answers, Checkpoint: p.Checkpoint, ApprovedPlan: p.ApprovedPlan, Workspace: p.Workspace, Dirs: p.Dirs, Privilege: p.Privilege, FromAgent: p.FromAgent,
+		Object: p.Object, Traits: p.Traits, Inputs: p.Inputs, Answers: p.Answers, Checkpoint: p.Checkpoint, ApprovedPlan: p.ApprovedPlan, Workspace: p.Workspace, CallerDir: p.CallerDir, Dirs: p.Dirs, Privilege: p.Privilege, FromAgent: p.FromAgent,
 		token: p.RunToken, conn: conn, cut: map[string]string{},
 	}
 	defer r.endLog()

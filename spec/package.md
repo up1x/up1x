@@ -454,8 +454,12 @@ its line and column, all at once.
     `boolean` and only that. The value `true` in the object where an action
     raises its privileges says that raising them there takes no password
     ([`runs.md`](runs.md)).
+  - `x-up1x-caller-dir` is a text that a field of the spec may hold, such as
+    `caller`. The Runs of an object that holds it there carry the folder that they
+    are called from ([`runs.md`](runs.md#the-folder-of-the-caller)).
   - `x-up1x-ref`, `x-up1x-sensitive`, `x-up1x-privilege-scope`,
-    `x-up1x-privilege-secret` and `x-up1x-privilege-nopasswd` apply to
+    `x-up1x-privilege-secret`, `x-up1x-privilege-nopasswd` and
+    `x-up1x-caller-dir` apply to
     every value of a field, so they are
     written in the schema of a field or in one that it reaches through
     `properties`, `patternProperties`, `additionalProperties`, `items`,

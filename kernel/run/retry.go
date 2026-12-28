@@ -68,7 +68,7 @@ func (r *Request) Retry(ctx context.Context, tx *store.Tx, env Env, old Created,
 			return err
 		}
 	}
-	r.Action, r.Inputs, r.DryRun = old.Spec.Action, old.Spec.Inputs, old.Spec.DryRun
+	r.Action, r.Inputs, r.DryRun, r.CallerDir = old.Spec.Action, old.Spec.Inputs, old.Spec.DryRun, old.Spec.CallerDir
 	r.Key, r.Internal, r.RetryOf, r.FromStart = "", key, name, fromStart
 	return nil
 }
@@ -303,6 +303,8 @@ func redrivableCall(ctx context.Context, tx *store.Tx, env Env, parent store.Rec
 	if err != nil {
 		return changed
 	}
+	// The new Run has the folder of the caller of the one that it retries.
+	s.CallerDir = c.Spec.CallerDir
 	if d, err := s.Digest(); err != nil || d != c.Status.Digest {
 		return cmp.Or(err, changed)
 	}

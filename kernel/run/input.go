@@ -90,12 +90,14 @@ func Summary(c Created, spec map[string]any, traits kinds.Traits, refs []Subject
 		Action string          `json:"action"`
 		Spec   map[string]any  `json:"spec,omitzero"`
 		Inputs map[string]any  `json:"inputs,omitzero"`
-		Traits kinds.Traits    `json:"traits"`
-		Refs   []SubjectRef    `json:"refs,omitzero"`
-		Note   string          `json:"note"`
+		// CallerDir is where the Run was asked for, for a target that asks for that.
+		CallerDir string       `json:"callerDir,omitzero"`
+		Traits    kinds.Traits `json:"traits"`
+		Refs      []SubjectRef `json:"refs,omitzero"`
+		Note      string       `json:"note"`
 	}
 	return toMap(summary{
-		Target: c.Spec.Target, Action: c.Spec.Action, Spec: spec, Inputs: c.Spec.Inputs,
+		Target: c.Spec.Target, Action: c.Spec.Action, Spec: spec, Inputs: c.Spec.Inputs, CallerDir: c.Spec.CallerDir,
 		Traits: traits.Complete(), Refs: refs, Note: NoPreview,
 	})
 }

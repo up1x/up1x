@@ -35,7 +35,8 @@ func fake(answer func(method string, params any) (any, error)) *server {
 	}
 	return &server{
 		ActionTools: true, Kind: kind,
-		RunName: func(_ context.Context, ref string) (string, error) { return ref, nil },
+		CallerDir: func(context.Context) (string, error) { return "/work/shop", nil },
+		RunName:   func(_ context.Context, ref string) (string, error) { return ref, nil },
 		Call: func(_ context.Context, method string, params, result any) error {
 			v, err := answer(method, params)
 			if err != nil {

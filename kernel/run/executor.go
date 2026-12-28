@@ -776,6 +776,7 @@ func lookIn(ctx context.Context, tx *store.Tx, env Env, c Created) (view, error)
 		v.changed = err.Error()
 		return v, nil
 	}
+	v.subject.CallerDir = c.Spec.CallerDir
 	if v.digest, err = v.subject.Digest(); err != nil {
 		return view{}, err
 	}
@@ -911,6 +912,13 @@ func (x *Executor) judgeIn(ctx context.Context, tx *store.Tx, name string, plan 
 		if err := c.Advance(NotSupported, "", msg, now); err != nil {
 			return false, err
 		}
+		return false, c.Save(ctx, tx)
+	}
+	if msg := noCallerDir(c, v.res); msg != "" {
+		if err := c.Advance(PlanFailed, "", msg, now); err != nil {
+			return false, err
+		}
+		c.Status.Error.Code, c.Status.Error.Reason = CodeInvalidInput, ReasonNoCallerDir
 		return false, c.Save(ctx, tx)
 	}
 	// A Run that raises its privileges asks for the password with its

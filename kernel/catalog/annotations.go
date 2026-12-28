@@ -55,6 +55,9 @@ const (
 	// the object where an action raises its privileges, says that raising
 	// them there takes no password.
 	KeywordPrivilegeNopasswd = "x-up1x-privilege-nopasswd"
+	// KeywordCallerDir names the value of a field of the spec with which an object
+	// has the Runs of its actions carry the folder that they are asked for from.
+	KeywordCallerDir = "x-up1x-caller-dir"
 	// KeywordTemplate set to false marks a field of the spec whose strings
 	// the kernel keeps as they are written: their ${...} are for the plugin
 	// that owns the kind, which checks and evaluates them.
@@ -73,7 +76,7 @@ const refShape = "x-up1x-ref is {kind: <group>/<Kind>} or {interface: <group>/v<
 // kind k: x-up1x-ref names an installed kind or Interface; the other ones
 // are true or false; x-up1x-privilege-scope marks a reference and
 // x-up1x-privilege-secret a reference to a Secret; x-up1x-privilege-nopasswd
-// marks a boolean field; and x-up1x-args marks at
+// marks a boolean field; x-up1x-caller-dir names a value of its field; and x-up1x-args marks at
 // most one input of an action, which is an array of strings.
 func (in *installer) annotations(k *Kind) {
 	for _, w := range k.schemas {
@@ -99,6 +102,28 @@ func (in *installer) annotations(k *Kind) {
 			in.args(w, at)
 		}
 		in.templates(w, at)
+		in.callerDirs(w, at)
+	}
+}
+
+// callerDirs checks each use of x-up1x-caller-dir in the schema w: it is a text that a
+// field of the spec may hold, written where it applies to every value of the field.
+func (in *installer) callerDirs(w written, at func(string) yamlval.Position) {
+	for _, u := range w.schema.Uses(KeywordCallerDir) {
+		value, _ := u.Value.(string)
+		n := w.schema.At(parent(u.Pointer))
+		values, limited := n.Enum()
+		types, typed := n.Types()
+		switch {
+		case value == "":
+			in.errs.Add(at(u.Pointer), KeywordCallerDir+" is the text that asks for the folder, such as caller")
+		case w.role != roleSpec:
+			in.errs.Add(at(u.Pointer), KeywordCallerDir+" marks a field of the spec, in the schema of the spec")
+		case !w.schema.Placed(parent(u.Pointer)):
+			in.errs.Add(at(u.Pointer), fmt.Sprintf(unplaced, KeywordCallerDir))
+		case limited && !slices.Contains(values, any(value)), typed && !slices.Contains(types, "string"):
+			in.errs.Add(at(u.Pointer), fmt.Sprintf("%s is %s, which the field never holds", KeywordCallerDir, value))
+		}
 	}
 }
 

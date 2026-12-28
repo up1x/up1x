@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os"
+	"path/filepath"
 	"slices"
 
 	"github.com/up1x/up1x/kernel/apply"
@@ -339,6 +341,9 @@ type RunParams struct {
 	// those that succeeded.
 	RetryOf   string `json:"retryOf,omitzero"`
 	FromStart bool   `json:"fromStart,omitzero"`
+	// CallerDir is the absolute path of the folder that the client works in, for a
+	// target that asks for it; any other Run leaves it out. A server takes none.
+	CallerDir string `json:"callerDir,omitzero"`
 }
 
 // RunResult is the result of api/run and api/cancel.
@@ -356,6 +361,9 @@ func (s *Server) run(ctx context.Context, c Caller, p RunParams) (RunResult, err
 	}
 	if p.FromStart {
 		return RunResult{}, invalid("fromStart goes with retryOf")
+	}
+	if p.CallerDir != "" && s.Serve {
+		return RunResult{}, invalid("callerDir is a folder of the machine of the kernel, which a server runs nothing in for its callers")
 	}
 	key, err := p.Target.key()
 	if err != nil {
@@ -423,8 +431,14 @@ func (s *Server) createRun(ctx context.Context, tx *store.Tx, c Caller, in *appl
 	if p.Inputs, err = withArgs(k, res, p); err != nil {
 		return err
 	}
+	if res != nil && p.CallerDir != "" && res.Actions[run.ActionName(k, p.Action)].CallerDir {
+		if p.CallerDir, err = callerDir(p.CallerDir); err != nil {
+			return err
+		}
+	}
 	*created, err = run.Create(ctx, tx, run.Request{
-		Target: target, Render: res, RenderErr: renderErr, Action: p.Action, Inputs: p.Inputs,
+		CallerDir: p.CallerDir,
+		Target:    target, Render: res, RenderErr: renderErr, Action: p.Action, Inputs: p.Inputs,
 		DryRun: p.DryRun, Key: p.IdempotencyKey, NoSudoCache: p.NoSudoCache,
 		Principal: c.Principal, CreatedBy: c.Principal.String(), Surface: c.Surface,
 		Direct: true, PolicyDigest: in.Policies.Digest(), Now: s.now(), Sealer: sealer,
@@ -436,10 +450,26 @@ func (s *Server) createRun(ctx context.Context, tx *store.Tx, c Caller, in *appl
 	return err
 }
 
+// callerDir returns the folder at dir without symbolic links, so that it stays the one that
+// an approval shows.
+func callerDir(dir string) (string, error) {
+	if !filepath.IsAbs(dir) {
+		return "", invalid("callerDir %q is not an absolute path", dir)
+	}
+	resolved, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return "", invalid("callerDir: %v", err)
+	}
+	if info, err := os.Stat(resolved); err != nil || !info.IsDir() {
+		return "", invalid("callerDir %q is not a folder", dir)
+	}
+	return resolved, nil
+}
+
 // retry makes the Run that retries the Run p.RetryOf.
 func (s *Server) retry(ctx context.Context, c Caller, p RunParams) (RunResult, error) {
-	if p.Target != (Ref{}) || p.Action != "" || p.Inputs != nil || p.Args != nil || p.DryRun || p.IdempotencyKey != "" {
-		return RunResult{}, invalid("a retry takes the target, action and inputs of the Run it retries")
+	if p.Target != (Ref{}) || p.Action != "" || p.Inputs != nil || p.Args != nil || p.DryRun || p.IdempotencyKey != "" || p.CallerDir != "" {
+		return RunResult{}, invalid("a retry takes the target, action, inputs and folder of the Run it retries")
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()

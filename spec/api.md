@@ -177,7 +177,7 @@ list. The watch ends when the connection does.
 | `api/trust` | `entry`, `offline`, `expect`, the digest of what the user was asked about ([`trust.md`](trust.md#trusting-a-workspace)), and `agents`, whether the user [trusts agents](trust.md#trusting-agents), which stays as it is without it | `table`, the install table of what it trusted, `lockChanges`, `warnings`, and `agents`, whether they are trusted now |
 | `api/delete` | `targets`, `dryRun`, `expect` | the diff, with the Runs that delete, and with its `digest` for a dry run or with `expect` |
 | `api/adopt` | `targets`, `fromScope`, `noSudoCache` | `runs`, one Run of the adopt per object, and `skipped`, each `{target, message}` ([`runs.md`](runs.md#adopting)) |
-| `api/run` | `target`, `action`, `inputs`, `dryRun`, `idempotencyKey`, `noSudoCache`, `args`; or `retryOf`, `fromStart`, `noSudoCache` | `run`, and `existing` when the key named a Run already there |
+| `api/run` | `target`, `action`, `inputs`, `dryRun`, `idempotencyKey`, `noSudoCache`, `args`, `callerDir`; or `retryOf`, `fromStart`, `noSudoCache` | `run`, and `existing` when the key named a Run already there |
 | `api/answer` | `input`, `value` or `reject`, `resourceVersion`, `dryRun` | the Input. `dryRun: true` only tells whether the caller may answer it, and an approval of theirs would count, refusing as the answer would, and records nothing. |
 | `api/cancel` | `run` | `run`, the Run |
 | `api/setSecretValue` | `name`, `namespace`, `key`, `value` | `secret` and `key`, never the value |
@@ -220,6 +220,10 @@ file where the caller says.
 `api/run` with `retryOf` retries that Run ([`runs.md`](runs.md#retrying-a-run))
 and takes none of `target`, `action`, `inputs`, `args`, `dryRun` and
 `idempotencyKey`; `fromStart` without `retryOf` is refused with `-32602`.
+`callerDir` is the folder that the client works in, an absolute path of a folder that is there.
+A local client sends it with every `api/run`, and only a Run whose target asks for it keeps it
+([`runs.md`](runs.md#the-folder-of-the-caller)). A server refuses it.
+
 `api/run` refuses the delete and the adopt of a target, with a hint to
 `up1x delete` or `up1x adopt` ([`runs.md`](runs.md)). An agent answering
 an approval is denied ([`runs.md`](runs.md)). `reject: true` rejects an

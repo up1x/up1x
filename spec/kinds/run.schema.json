@@ -56,6 +56,10 @@
           "type": "object",
           "description": "The inputs, with the defaults of their schema filled in."
         },
+        "callerDir": {
+          "type": "string",
+          "description": "The folder that the Run was asked for from, as an absolute path without symbolic links, for a target that asks for it."
+        },
         "dryRun": {
           "type": "boolean"
         },

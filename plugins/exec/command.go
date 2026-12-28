@@ -13,7 +13,10 @@ import (
 	"github.com/up1x/up1x/sdk"
 )
 
-// commandRun runs a Command in the live workspace folder.
+// runInCaller is the runIn of a Command that runs in the folder that it is called from.
+const runInCaller = "caller"
+
+// commandRun runs a Command in the live workspace folder, or in the one that it is called from.
 func commandRun(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
 	spec := r.Object.Spec
 	h, err := commandHost(ctx, r)
@@ -37,11 +40,24 @@ func commandRun(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
 		return nil, invalid("NoProgram", "the command has no argv and no script")
 	}
 	workdir, _ := spec["workdir"].(string)
+	fromCaller := spec["runIn"] == runInCaller
+	if h != nil && fromCaller {
+		return nil, invalid(ReasonCallerDirOnRemoteHost, "runIn: caller runs the command in the folder of this machine that it is called from, which "+h.name+" does not have")
+	}
 	if h != nil && workdir != "" {
 		return nil, invalid(ReasonWorkdirOnRemoteHost, "workdir is a folder of the workspace, which "+h.name+" does not have; the command runs in the home of the user there")
 	}
 	if h == nil {
-		if p.dir, err = inWorkspace(r.Workspace, workdir); err != nil {
+		if fromCaller {
+			// The kernel gives it without links, as it was approved.
+			if now, lerr := filepath.EvalSymlinks(r.CallerDir); lerr == nil && now != r.CallerDir {
+				return nil, invalid("FolderChanged", "the folder that the command was called from, "+r.CallerDir+", is another one now, "+now)
+			}
+			p.dir, err = inFolder(r.CallerDir, "folder it is called from", "WorkdirOutsideCallerDir", workdir)
+		} else {
+			p.dir, err = inWorkspace(r.Workspace, workdir)
+		}
+		if err != nil {
 			return nil, err
 		}
 	}
@@ -148,23 +164,34 @@ func withEnv(env []string, extra map[string]string) []string {
 	return out
 }
 
-// inWorkspace returns the folder workdir names under the workspace, and
-// refuses one that is absolute or leaves the workspace, also through a
-// symbolic link.
+// inWorkspace is inFolder for the workspace.
 func inWorkspace(workspace, workdir string) (string, error) {
 	if workspace == "" {
 		return "", errors.New("the kernel sent no workspace; the plugin needs the permission host-env")
 	}
-	if filepath.IsAbs(workdir) {
-		return "", invalid("WorkdirOutsideWorkspace", "workdir "+workdir+" is absolute; write it relative to the workspace")
+	return inFolder(workspace, "workspace", "WorkdirOutsideWorkspace", workdir)
+}
+
+// inFolder returns the folder that workdir names under folder, which what names, and
+// refuses with the reason outside one that is absolute or leaves it, also through a
+// symbolic link.
+func inFolder(folder, what, outside, workdir string) (string, error) {
+	if folder == "" {
+		return "", errors.New("the kernel sent no " + what)
 	}
-	root, err := filepath.EvalSymlinks(workspace)
+	if filepath.IsAbs(workdir) {
+		return "", invalid(outside, "workdir "+workdir+" is absolute; write it relative to the "+what)
+	}
+	root, err := filepath.EvalSymlinks(folder)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", invalid("FolderNotFound", "the "+what+", "+folder+", does not exist any more")
+	}
 	if err != nil {
-		return "", fmt.Errorf("read workspace: %w", err)
+		return "", fmt.Errorf("read the %s: %w", what, err)
 	}
 	dir := filepath.Join(root, workdir)
 	if !within(root, dir) {
-		return "", invalid("WorkdirOutsideWorkspace", "workdir "+workdir+" leaves the workspace")
+		return "", invalid(outside, "workdir "+workdir+" leaves the "+what)
 	}
 	resolved, err := filepath.EvalSymlinks(dir)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -174,7 +201,7 @@ func inWorkspace(workspace, workdir string) (string, error) {
 		return "", fmt.Errorf("read workdir %s: %w", workdir, err)
 	}
 	if !within(root, resolved) {
-		return "", invalid("WorkdirOutsideWorkspace", "workdir "+workdir+" leads out of the workspace")
+		return "", invalid(outside, "workdir "+workdir+" leads out of the "+what)
 	}
 	return resolved, nil
 }

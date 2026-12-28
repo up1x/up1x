@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -382,6 +383,9 @@ func cmdRun(ctx context.Context, s *session, f *flags) error {
 		return err
 	}
 	p := api.RunParams{Target: ref, DryRun: f.dryRun, NoSudoCache: f.noSudoCache}
+	if p.CallerDir, err = s.callerDir(ctx, f); err != nil {
+		return err
+	}
 	if len(f.args) == 2 {
 		p.Action = f.args[1]
 	}
@@ -399,6 +403,22 @@ func cmdRun(ctx context.Context, s *session, f *flags) error {
 		return s.print(res, f.output)
 	}
 	return s.awaitRun(ctx, res.Run.Metadata.Name, f)
+}
+
+// callerDir returns the folder that the command works in, for a Run whose target asks for
+// it, or nothing for a server, which is on another machine or takes none.
+func (s *session) callerDir(ctx context.Context, f *flags) (string, error) {
+	if s.remote != nil {
+		return "", nil
+	}
+	if _, err := s.connect(ctx); err != nil || s.server {
+		return "", err
+	}
+	dir, err := filepath.Abs(f.dir)
+	if err != nil {
+		return "", nil //nolint:nilerr // The folder is gone; a Run that asks for it says so.
+	}
+	return dir, nil
 }
 
 // runTarget is target for up1x run, which also takes the name alone of an object that is

@@ -347,6 +347,26 @@ func HasPrivilegeSecret(k *catalog.Kind) bool {
 	return false
 }
 
+// WantsCallerDir reports whether spec, an effective spec of the kind k, holds in a field
+// the value that x-up1x-caller-dir names there: the Runs of the actions of the object carry
+// the folder that they are asked for from.
+func WantsCallerDir(k *catalog.Kind, spec map[string]any) bool {
+	if !mayWantCallerDir(k) {
+		return false
+	}
+	found := false
+	walk(k.Schema.Root(), spec, "", func(n schema.Node, v any, _ string) bool {
+		found = found || slices.Contains(n.Keyword(catalog.KeywordCallerDir), v)
+		return !found
+	})
+	return found
+}
+
+// mayWantCallerDir reports whether WantsCallerDir may hold for a spec of the kind k.
+func mayWantCallerDir(k *catalog.Kind) bool {
+	return k != nil && k.Schema != nil && len(k.Schema.Uses(catalog.KeywordCallerDir)) > 0
+}
+
 // PrivilegeNopasswd reports whether spec, an effective spec of the kind k,
 // holds true in a field marked x-up1x-privilege-nopasswd: raising
 // privileges in the object takes no password.

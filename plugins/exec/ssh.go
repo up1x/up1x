@@ -34,6 +34,9 @@ const (
 	ReasonRemoteToolNotFound  = "RemoteToolNotFound"
 	ReasonInvalidIdentity     = "InvalidIdentity"
 	ReasonWorkdirOnRemoteHost = "WorkdirOnRemoteHost"
+	// ReasonCallerDirOnRemoteHost: a Command with runIn: caller names a remote
+	// Host, which does not have the folder that it is called from.
+	ReasonCallerDirOnRemoteHost = "CallerDirOnRemoteHost"
 )
 
 // findSSH returns the path of ssh, which gets the password of become, the

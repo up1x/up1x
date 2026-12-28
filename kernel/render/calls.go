@@ -55,8 +55,9 @@ type Call struct {
 	UID    string       `json:"uid,omitzero"`
 	Digest string       `json:"digest,omitzero"`
 	Traits kinds.Traits `json:"traits"`
-	// unknown is Action.CallsUnknown of its action.
-	unknown bool
+	// unknown is Action.CallsUnknown of its action, and callerDir Action.CallerDir, which
+	// also holds for a target that is not known and may ask for it.
+	unknown, callerDir bool
 }
 
 // staticCalls returns the static calls of calls, as Input takes them.
@@ -140,7 +141,7 @@ func (p *Prepared) resolveCall(ctx context.Context, sc StaticCall) (Call, error)
 	if a == nil {
 		return Call{}, fmt.Errorf("%s has no action %s%s", k.Name(), sc.Action, k.MeantAction(sc.Action))
 	}
-	c := Call{StaticCall: sc, Traits: heaviestOf(a)}
+	c := Call{StaticCall: sc, Traits: heaviestOf(a), callerDir: a.Orchestrates || k.Composition() != nil || mayWantCallerDir(k)}
 	// The root files may say more of a target that is not known.
 	c.Traits.Assumed = false
 	if sc.Name == "" {
@@ -152,7 +153,7 @@ func (p *Prepared) resolveCall(ctx context.Context, sc StaticCall) (Call, error)
 	}
 	c.UID, c.Digest = t.Object.Metadata.UID, t.Digest
 	if ta, ok := t.Actions[sc.Action]; ok {
-		c.Traits, c.unknown = ta.Traits, ta.CallsUnknown
+		c.Traits, c.unknown, c.callerDir = ta.Traits, ta.CallsUnknown, ta.CallerDir
 	}
 	return c, nil
 }
@@ -189,4 +190,20 @@ func (p *Prepared) callsUnknown(ctx context.Context, res *Result, a *kinds.Actio
 		return ca != nil && slices.ContainsFunc(ca.Calls, func(c *catalog.ComposedCall) bool { return p.callee(ctx, res, c).CallsUnknown })
 	}
 	return a.Orchestrates && (res.CallsFor == "" || slices.ContainsFunc(res.Calls, func(c Call) bool { return c.unknown }))
+}
+
+// callerDir returns Action.CallerDir of the action a of res. A step of the lifecycle never
+// has it, as the kernel asks for its Runs.
+func (p *Prepared) callerDir(ctx context.Context, res *Result, a *kinds.Action) bool {
+	if lc := p.kind.Lifecycle(); a.Name == lc.Converge || a.Name == lc.Delete || a.Name == lc.Adopt {
+		return false
+	}
+	if WantsCallerDir(p.kind, res.Spec) {
+		return true
+	}
+	if comp := p.kind.Composition(); comp != nil {
+		ca := comp.Actions[a.Name]
+		return ca != nil && slices.ContainsFunc(ca.Calls, func(c *catalog.ComposedCall) bool { return p.callee(ctx, res, c).CallerDir })
+	}
+	return a.Orchestrates && (res.CallsFor == "" || slices.ContainsFunc(res.Calls, func(c Call) bool { return c.callerDir }))
 }

@@ -133,6 +133,9 @@ type InvokeParams struct {
 	// Workspace is the path of the live workspace folder, sent only to
 	// plugins with the host-env permission.
 	Workspace string `json:"workspace,omitzero"`
+	// CallerDir is the absolute path of the folder that the Run was asked for from, sent
+	// only when the object asks for it with x-up1x-caller-dir.
+	CallerDir string `json:"callerDir,omitzero"`
 	// Privilege is sent to an action that runs with privilege root, and
 	// only to it: whether the kernel holds a password for it.
 	Privilege *PrivilegeParams `json:"privilege,omitzero"`

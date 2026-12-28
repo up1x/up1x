@@ -1,6 +1,7 @@
 package run
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -80,7 +81,10 @@ type Request struct {
 	// action of an Interface that the kind implements.
 	Action string
 	Inputs map[string]any
-	DryRun bool
+	// CallerDir is the folder that the Run is asked for from, or empty: a Run whose
+	// target does not ask for it leaves it out, and a child has that of its parent.
+	CallerDir string
+	DryRun    bool
 	// NoSudoCache keeps the password of the privilege of the Run out of
 	// the cache of the kernel.
 	NoSudoCache bool
@@ -191,8 +195,8 @@ func checkDirect(direct bool, kind, action string, lc kinds.Lifecycle) error {
 }
 
 // runnable returns the action of the target of req, of the kind k, and refuses one that the
-// kernel cannot run.
-func runnable(req Request, k *catalog.Kind, action string) (render.Action, error) {
+// kernel cannot run. It leaves in req the folder of the caller that the Run is to have.
+func runnable(ctx context.Context, tx *store.Tx, req *Request, k *catalog.Kind, action string) (render.Action, error) {
 	info, ok := actionOf(req.Render, action)
 	if !ok {
 		return info, errorf(CodeInvalidInput, ReasonUnknownAction, "%s has no action %s%s", k.Name(), action, k.MeantAction(action))
@@ -200,7 +204,9 @@ func runnable(req Request, k *catalog.Kind, action string) (render.Action, error
 	if req.DryRun && k.Composition() != nil {
 		return info, errorf(CodeInvalidInput, ReasonNotSupported, "%s", dryRunOfComposition(action, k))
 	}
-	return info, nil
+	var err error
+	req.CallerDir, err = callerDirOf(ctx, tx, *req, info)
+	return info, err
 }
 
 // Create returns the Run that req asks for. It writes a new Run, Pending,
@@ -232,7 +238,7 @@ func Create(ctx context.Context, tx *store.Tx, req Request) (Created, error) {
 	if err := checkDirect(req.Direct, k.Name(), action, lc); err != nil {
 		return Created{}, err
 	}
-	info, err := runnable(req, k, action)
+	info, err := runnable(ctx, tx, &req, k, action)
 	if err != nil {
 		return Created{}, err
 	}
@@ -247,12 +253,14 @@ func Create(ctx context.Context, tx *store.Tx, req Request) (Created, error) {
 		return Created{}, err
 	}
 	spec := kinds.RunSpec{
-		Target:         kinds.ObjectRef{APIVersion: req.Target.Object.APIVersion, Kind: req.Target.Object.Kind, Name: req.Target.Object.Metadata.Name, UID: req.Target.Object.Metadata.UID},
-		Action:         action,
-		Implements:     impl,
-		Inputs:         inputs,
-		DryRun:         req.DryRun,
-		IdempotencyKey: key,
+		Target:     kinds.ObjectRef{APIVersion: req.Target.Object.APIVersion, Kind: req.Target.Object.Kind, Name: req.Target.Object.Metadata.Name, UID: req.Target.Object.Metadata.UID},
+		Action:     action,
+		Implements: impl,
+		Inputs:     inputs,
+		CallerDir:  req.CallerDir,
+		DryRun:     req.DryRun,
+		// A Run without a key is its own: its key is its name.
+		IdempotencyKey: cmp.Or(key, name),
 		Principal:      req.Principal.String(),
 		CreatedBy:      req.CreatedBy,
 		Surface:        string(req.Surface),
@@ -286,10 +294,6 @@ func Create(ctx context.Context, tx *store.Tx, req Request) (Created, error) {
 			return Created{}, err
 		}
 	}
-	if spec.IdempotencyKey == "" {
-		// A Run without a key is its own: its key is its name.
-		spec.IdempotencyKey = name
-	}
 	status, err := newStatus(req, digest, info.Traits, action)
 	if err != nil {
 		return Created{}, err
@@ -311,6 +315,31 @@ func Create(ctx context.Context, tx *store.Tx, req Request) (Created, error) {
 		return Created{}, err
 	}
 	return c, nil
+}
+
+// callerDirOf returns the RunSpec.CallerDir of the Run of the action info that req asks for.
+func callerDirOf(ctx context.Context, tx *store.Tx, req Request, info render.Action) (string, error) {
+	if !info.CallerDir {
+		return "", nil
+	}
+	if req.ParentRun == "" {
+		return req.CallerDir, nil
+	}
+	parent, ok, err := runAt(ctx, tx, req.ParentRun)
+	if err != nil || !ok {
+		return "", err
+	}
+	return parent.Spec.CallerDir, nil
+}
+
+// noCallerDir returns why the Run c, whose target is rendered as res, cannot start without
+// the folder that the target asks for, or an empty message.
+func noCallerDir(c Created, res *render.Result) string {
+	if c.Spec.CallerDir != "" || !res.Actions[c.Spec.Action].CallerDir || !render.WantsCallerDir(res.Kind, res.Spec) {
+		return ""
+	}
+	return fmt.Sprintf("%s %s runs in the folder that it is called from, and nobody called this Run from a folder of this machine: "+
+		"an event, a controller or a server has none", c.Spec.Target.Kind, c.Spec.Target.Name)
 }
 
 // afterCreate gives the new Run c the blobs of the files of its target,
@@ -391,6 +420,7 @@ func runDigest(req Request, action string, inputs map[string]any) (string, error
 	if err != nil {
 		return "", err
 	}
+	subject.CallerDir = req.CallerDir
 	return subject.Digest()
 }
 
@@ -513,12 +543,19 @@ func existing(ctx context.Context, tx *store.Tx, req Request, spec kinds.RunSpec
 	if err != nil {
 		return Created{}, false, err
 	}
+	if best.Spec.CallerDir != spec.CallerDir {
+		return Created{}, false, errorf(CodeConflict, ReasonInputsChanged, "idempotency key %q belongs to Run %s, which was asked for from another folder", spec.IdempotencyKey, best.Record.Object.Metadata.Name)
+	}
 	if !same {
 		return Created{}, false, errorf(CodeConflict, ReasonInputsChanged, "idempotency key %q belongs to Run %s, which has other inputs", spec.IdempotencyKey, best.Record.Object.Metadata.Name)
 	}
 	best.Existing = true
 	return *best, true, nil
 }
+
+// ReasonNoCallerDir fails a Run whose target asks for the folder that it is called from,
+// which nobody gave.
+const ReasonNoCallerDir = "NoCallerDir"
 
 // ReasonRetryNotIdempotent refuses a retry of a child Run of an orchestrator
 // whose action is not idempotent.

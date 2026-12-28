@@ -164,6 +164,24 @@ obligations of its own; its key is `retry/<run>/from-start`. A Run whose
 sensitive inputs the kernel held for it alone retries with references to
 temporary Secrets that are gone, and fails when it resolves them.
 
+### The folder of the caller
+
+An object asks for the folder that its Runs are called from with a field that
+`x-up1x-caller-dir` marks ([`package.md`](package.md)), such as `runIn: caller` of a
+Command. A Run of one of its actions, but for the converge, the delete and the adopt, then
+has it in `spec.callerDir`, without symbolic links: the working folder of `up1x run`, or that of
+`-C`, and through `up1x mcp` the folder that this was started in, which an agent cannot
+choose. No other Run has it.
+
+- A child Run has that of its parent, whatever calls it. So a Run of an orchestrator, or on a
+  Composition, has it too when something that it calls asks for it, or may do so as that is
+  not known yet.
+- It is part of the digest, and an approval and the audit log show it. The same idempotency
+  key from another folder is a conflict, as with other inputs. A retry has the folder of the Run
+  that it retries.
+- A Run on an object that asks for it, made without one, fails before it is judged with
+  `-32016`, reason `NoCallerDir`: one for an event or a controller, or on a server.
+
 ### Digest
 
 `status.digest` is the SHA-256, written `sha256:<hex>`, of the JCS form of:
@@ -173,7 +191,7 @@ annotations with the field manager or Overlay each comes from, and whether
 anything of it was written through the API; the path, UID and digest of
 each object it refers to; the effective traits and timeout of the action;
 the version and schema digest of its kind; the digest of the Package of its
-plugin, and for a Composition those of the kinds of all of its children; the digest of the set of Policies; and, for an adopt,
+plugin, and for a Composition those of the kinds of all of its children; the digest of the set of Policies; `spec.callerDir`; and, for an adopt,
 `spec.fromScope`. A Run whose digest changes before it starts goes stale.
 
 A Run on a child of a Composition that no Run on that Composition made, be it

@@ -80,6 +80,7 @@ type invokeParams struct {
 	Answers        map[string]any    `json:"answers,omitzero"`
 	ApprovedPlan   string            `json:"approvedPlan,omitzero"`
 	Workspace      string            `json:"workspace,omitzero"`
+	CallerDir      string            `json:"callerDir,omitzero"`
 	Dirs           map[string]string `json:"dirs,omitzero"`
 	Privilege      *Privilege        `json:"privilege,omitzero"`
 	FromAgent      bool              `json:"fromAgent,omitzero"`

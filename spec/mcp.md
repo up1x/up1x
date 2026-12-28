@@ -58,6 +58,9 @@ never through the connection of the agent.
 | `up1x_apply` | `objects`, `diffId` | `api/apply`, in two steps |
 | `up1x_delete` | `up1x_target`, `up1x_dry_run` | `api/delete` |
 
+A Run has the folder that `up1x mcp` was started in as
+[that of its caller](runs.md#the-folder-of-the-caller); no argument names another one.
+
 `up1x_target` is `<kind>/<name>`, with any name of the kind that the command
 line takes. An argument that a tool does not have is refused.
 
