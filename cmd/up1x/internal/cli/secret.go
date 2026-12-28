@@ -20,7 +20,7 @@ func cmdSecretSet(ctx context.Context, s *session, f *flags) error {
 	if key == "" {
 		key = kinds.DefaultSecretKey
 	}
-	v, err := s.readSecretValue(name, key)
+	v, err := s.readSecretValue(ctx, name, key)
 	if err != nil {
 		return err
 	}
@@ -33,7 +33,7 @@ func cmdSecretSet(ctx context.Context, s *session, f *flags) error {
 }
 
 // readSecretValue reads the value for key of the Secret name.
-func (s *session) readSecretValue(name, key string) (string, error) {
+func (s *session) readSecretValue(ctx context.Context, name, key string) (string, error) {
 	var b []byte
 	defer func() { clear(b[:cap(b)]) }()
 	if s.env.stdinTerminal() {
@@ -42,7 +42,7 @@ func (s *session) readSecretValue(name, key string) (string, error) {
 		}
 		say(s.env.Stderr, "%s", msg(msgSecretPrompt, "secret/"+name, key))
 		var err error
-		b, err = s.env.readHidden()
+		b, err = s.env.readHidden(ctx)
 		say(s.env.Stderr, "\n")
 		if err != nil {
 			return "", err

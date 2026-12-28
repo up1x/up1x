@@ -182,6 +182,10 @@ prints no such line.
 To interrupt a command that waits for Runs stops none of them. The command says that
 they go on, and exits with 1.
 
+To interrupt a command at a question, with Ctrl+C or `SIGTERM`, answers nothing: the
+command changes nothing after that and exits with 1. A Run whose approval was asked for
+still awaits it. A second signal ends any command at once.
+
 On a terminal, a command that waits for Runs also has a line at the end of the screen
 for each of the first 10 that have not ended: the target, the action, the phase and
 for how long. They are written again in place, and cleared before anything else is

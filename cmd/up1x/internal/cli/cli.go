@@ -133,15 +133,58 @@ func (e *Env) stdinTerminal() bool {
 	return ok && term.IsTerminal(int(in.Fd()))
 }
 
-func (e *Env) readHidden() ([]byte, error) {
+// errInterrupted ends a command that the user stopped while it waited for their answer.
+var errInterrupted = errors.New("interrupted")
+
+// typed returns what read reads from the terminal, or errInterrupted as soon as ctx ends.
+// Nothing ends a read of a terminal, so that one goes on until the program ends.
+func typed[T any](ctx context.Context, read func() (T, error)) (T, error) {
+	type answer struct {
+		value T
+		err   error
+	}
+	got := make(chan answer, 1)
+	go func() {
+		v, err := read()
+		got <- answer{v, err}
+	}()
+	select {
+	case a := <-got:
+		if ctx.Err() == nil {
+			return a.value, a.err
+		}
+	case <-ctx.Done():
+	}
+	var none T
+	return none, errInterrupted
+}
+
+func (e *Env) readHidden(ctx context.Context) ([]byte, error) {
 	if e.ReadHidden != nil {
-		return e.ReadHidden()
+		return typed(ctx, e.ReadHidden)
 	}
 	in, ok := e.Stdin.(*os.File)
 	if !ok {
 		return nil, errors.New("standard input is not a terminal")
 	}
-	return term.ReadPassword(int(in.Fd()))
+	fd := int(in.Fd())
+	before, err := term.GetState(fd)
+	if err != nil {
+		return nil, err
+	}
+	b, err := typed(ctx, func() ([]byte, error) { return term.ReadPassword(fd) })
+	if errors.Is(err, errInterrupted) {
+		// ReadPassword still waits, so it does not turn echo on again. It may not even have
+		// turned it off yet, and would after the Restore.
+		for range 10 {
+			if now, serr := term.GetState(fd); serr != nil || *now != *before {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		return nil, errors.Join(err, term.Restore(fd, before))
+	}
+	return b, err
 }
 
 // usageError is a mistake in how up1x was called: exit code 2.

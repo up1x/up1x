@@ -92,7 +92,7 @@ func (s *session) forkStore() error {
 func (s *session) backup(ctx context.Context, path string, withKey bool) error {
 	p := api.BackupParams{Path: path}
 	if withKey {
-		pass, err := s.readPassphrase(true)
+		pass, err := s.readPassphrase(ctx, true)
 		if err != nil {
 			return err
 		}
@@ -125,7 +125,9 @@ func (s *session) restore(ctx context.Context, path string, fork bool) error {
 		if !s.interactive() {
 			return usage("%s", msg(msgRestoreNeedsConfirm))
 		}
-		if !s.ask(msg(msgRestoreQuestion)) {
+		if yes, err := s.ask(ctx, msg(msgRestoreQuestion)); err != nil {
+			return err
+		} else if !yes {
 			return &exitError{code: ExitFailed}
 		}
 	}
@@ -139,7 +141,7 @@ func (s *session) restore(ctx context.Context, path string, fork bool) error {
 	}
 	out, err := daemon.Restore(ctx, loc, path, daemon.RestoreOptions{
 		Fork:       fork,
-		Passphrase: func() ([]byte, error) { return s.readPassphrase(false) },
+		Passphrase: func() ([]byte, error) { return s.readPassphrase(ctx, false) },
 		Keyring:    s.env.Keyring, Principal: p.String(), Surface: string(principal.CLI),
 	})
 	switch {
@@ -161,7 +163,7 @@ func (s *session) restore(ctx context.Context, path string, fork bool) error {
 // readPassphrase reads the passphrase of the key of a backup: at a hidden
 // prompt on a terminal, twice when it is new, or else from standard input
 // to its end, without one line end at the end.
-func (s *session) readPassphrase(confirm bool) ([]byte, error) {
+func (s *session) readPassphrase(ctx context.Context, confirm bool) ([]byte, error) {
 	if !s.env.stdinTerminal() || s.agent {
 		b, err := readAllClearing(s.env.Stdin)
 		if err != nil {
@@ -174,7 +176,7 @@ func (s *session) readPassphrase(confirm bool) ([]byte, error) {
 		return b, nil
 	}
 	say(s.env.Stderr, "%s", msg(msgPassphrasePrompt))
-	b, err := s.env.readHidden()
+	b, err := s.env.readHidden(ctx)
 	say(s.env.Stderr, "\n")
 	if err != nil {
 		return nil, err
@@ -186,7 +188,7 @@ func (s *session) readPassphrase(confirm bool) ([]byte, error) {
 		return b, nil
 	}
 	say(s.env.Stderr, "%s", msg(msgPassphraseAgain))
-	again, err := s.env.readHidden()
+	again, err := s.env.readHidden(ctx)
 	say(s.env.Stderr, "\n")
 	defer clear(again)
 	if err != nil {

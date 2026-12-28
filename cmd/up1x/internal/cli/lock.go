@@ -42,7 +42,9 @@ func (s *session) updateLock(ctx context.Context, f *flags) (any, error) {
 			if !s.interactive() {
 				return nil, usage("%s", msg(msgNeedsConfirmLock))
 			}
-			if !s.ask(msg(msgConfirmUpdate)) {
+			if yes, err := s.ask(ctx, msg(msgConfirmUpdate)); err != nil {
+				return nil, err
+			} else if !yes {
 				return nil, &exitError{code: ExitFailed}
 			}
 			p.Confirm = t.Digest

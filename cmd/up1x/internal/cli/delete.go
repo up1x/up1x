@@ -74,7 +74,7 @@ func (s *session) delete(ctx context.Context, f *flags) (any, error) {
 		}
 		asks = asks || plan.lasting > 0
 		if asks {
-			if err := s.confirmDelete(&plan, f); err != nil {
+			if err := s.confirmDelete(ctx, &plan, f); err != nil {
 				return nil, err
 			}
 		}
@@ -254,7 +254,7 @@ func (s *session) partsOf(ctx context.Context, ref render.ObjectRef) (string, er
 }
 
 // confirmDelete shows the table of plan and asks for a yes to all of it.
-func (s *session) confirmDelete(plan *deletePlan, f *flags) error {
+func (s *session) confirmDelete(ctx context.Context, plan *deletePlan, f *flags) error {
 	if f.output != "" {
 		return usage("-o goes with --dry-run for a delete that asks first")
 	}
@@ -267,7 +267,9 @@ func (s *session) confirmDelete(plan *deletePlan, f *flags) error {
 		return usage("%s", msg(msgDeleteNeedsConfirm))
 	}
 	say(s.env.Stdout, "\n")
-	if !s.ask(plan.question()) {
+	if yes, err := s.ask(ctx, plan.question()); err != nil {
+		return err
+	} else if !yes {
 		return &exitError{code: ExitFailed}
 	}
 	return nil

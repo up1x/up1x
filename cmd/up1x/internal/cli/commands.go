@@ -72,7 +72,9 @@ func (s *session) applyFiles(ctx context.Context, f *flags) (any, error) {
 			return nil, usage("%s", msg(msgNeedsConfirm))
 		}
 		printTable(s, res.NeedsConfirmation)
-		if !s.ask(msg(msgConfirmQuestion)) {
+		if yes, err := s.ask(ctx, msg(msgConfirmQuestion)); err != nil {
+			return nil, err
+		} else if !yes {
 			return nil, &exitError{code: ExitFailed}
 		}
 		p.Confirm = res.NeedsConfirmation.Digest
@@ -185,7 +187,9 @@ func (s *session) applyTrusted(ctx context.Context, f *flags, p api.ApplyWorkspa
 	err := s.call(ctx, api.MethodApplyWorkspace, p, res)
 	for d, ok := notTrusted(err); ok && s.interactive() && !f.dryRun && !f.locked; d, ok = notTrusted(err) {
 		say(s.env.Stdout, "%s\n", s.whyTrust(d))
-		if !s.ask(msg(msgTrustQuestion)) {
+		if yes, err := s.ask(ctx, msg(msgTrustQuestion)); err != nil {
+			return err
+		} else if !yes {
 			return &exitError{code: ExitFailed}
 		}
 		var t apply.TrustResult
@@ -687,9 +691,9 @@ func (s *session) answerTo(ctx context.Context, name string, in inputObject) (an
 		if ended, err = s.runEnded(ctx, name); err != nil || ended {
 			return "", ended, err
 		}
-		answer, err = s.readAnswer(in)
+		answer, err = s.readAnswer(ctx, in)
 	case requested(in), unknown(in):
-		answer, err = s.readAnswer(in)
+		answer, err = s.readAnswer(ctx, in)
 	default:
 		answer, err = s.approvalOf(ctx, name, in)
 	}
@@ -711,7 +715,11 @@ func (s *session) approvalOf(ctx context.Context, name string, in inputObject) (
 	if err := s.showApproval(ctx, name, in); err != nil {
 		return "", err
 	}
-	if s.ask(msg(msgApproveQuestion, shortID(name))) {
+	yes, err := s.ask(ctx, msg(msgApproveQuestion, shortID(name)))
+	switch {
+	case err != nil:
+		return "", err
+	case yes:
 		return kinds.AnswerApprove, nil
 	}
 	return kinds.AnswerReject, nil
@@ -856,8 +864,8 @@ func (s *session) askApproval(ctx context.Context, name string, in inputObject, 
 		return false, err
 	}
 	*asked = true
-	if s.ask(msg(msgApproveQuestion, shortID(name))) {
-		return false, nil
+	if yes, err := s.ask(ctx, msg(msgApproveQuestion, shortID(name))); err != nil || yes {
+		return false, err
 	}
 	say(s.env.Stdout, "%s\n", msg(msgNotApproved, shortID(name), ids.Short(name, nil)))
 	return true, nil
@@ -883,7 +891,7 @@ func (s *session) answerOf(ctx context.Context, name string, in inputObject, val
 		say(s.env.Stdout, "%s\n", msg(msgAwaitingInput, shortID(name), name))
 		return p, false, nil
 	}
-	p.Value, err = s.readAnswer(in)
+	p.Value, err = s.readAnswer(ctx, in)
 	return p, err == nil, err
 }
 
@@ -895,13 +903,13 @@ func requested(in inputObject) bool {
 // readAnswer asks the person at the terminal for the answer to the Input
 // in that a plugin asked for: a line of text, one of the options of a
 // choice, of which none is the default, or a secret at a hidden prompt.
-func (s *session) readAnswer(in inputObject) (string, error) {
+func (s *session) readAnswer(ctx context.Context, in inputObject) (string, error) {
 	if in.Spec.Type == kinds.InputSecret {
 		if !s.env.stdinTerminal() {
 			return "", usage("a secret is answered at a hidden prompt; run up1x approve in a terminal")
 		}
 		say(s.env.Stderr, "%s", sudoers.Printable(msg(msgInputPrompt, in.Spec.Prompt)))
-		b, err := s.env.readHidden()
+		b, err := s.env.readHidden(ctx)
 		defer clear(b)
 		say(s.env.Stderr, "\n")
 		if err != nil {
@@ -922,9 +930,11 @@ func (s *session) readAnswer(in inputObject) (string, error) {
 	} else {
 		say(s.env.Stdout, "%s", sudoers.Printable(msg(msgInputPrompt, in.Spec.Prompt)))
 	}
-	line, err := bufio.NewReader(s.env.Stdin).ReadString('\n')
-	s.screen.typed()
-	if err != nil && line == "" {
+	line, err := s.readLine(ctx)
+	if errors.Is(err, errInterrupted) {
+		return "", err
+	}
+	if err != nil {
 		return "", fmt.Errorf("read the answer: %w", err)
 	}
 	answer := strings.TrimRight(line, "\r\n")
@@ -934,13 +944,26 @@ func (s *session) readAnswer(in inputObject) (string, error) {
 	return answer, nil
 }
 
-// ask asks a yes or no question at the terminal.
-func (s *session) ask(question string) bool {
+// ask asks a yes or no question at the terminal. The end of the input is a no, whatever
+// was typed before it, and an interrupt is an error, as it answers nothing.
+func (s *session) ask(ctx context.Context, question string) (bool, error) {
 	say(s.env.Stdout, "%s", question)
-	line, _ := bufio.NewReader(s.env.Stdin).ReadString('\n')
-	s.screen.typed()
+	line, err := s.readLine(ctx)
+	if errors.Is(err, errInterrupted) {
+		return false, err
+	}
 	a := strings.ToLower(strings.TrimSpace(line))
-	return a == "y" || a == "yes"
+	return err == nil && (a == "y" || a == "yes"), nil
+}
+
+// readLine reads the line that the person types after a question on standard output.
+func (s *session) readLine(ctx context.Context) (string, error) {
+	line, err := typed(ctx, func() (string, error) { return bufio.NewReader(s.env.Stdin).ReadString('\n') })
+	s.screen.typed()
+	if errors.Is(err, errInterrupted) {
+		say(s.env.Stdout, "\n")
+	}
+	return line, err
 }
 
 // runsOfApply returns the Runs that the apply whose id ref names made.

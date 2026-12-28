@@ -126,7 +126,7 @@ func cmdLogin(ctx context.Context, env *Env, f *flags) error {
 	defer func() { clear(b[:cap(b)]) }()
 	if env.stdinTerminal() {
 		say(env.Stderr, "%s", msg(msgTokenPrompt, x.Name, x.URL))
-		b, err = env.readHidden()
+		b, err = env.readHidden(ctx)
 		say(env.Stderr, "\n")
 	} else if b, err = readAllClearing(env.Stdin); err == nil {
 		b = trimLineEnd(b)

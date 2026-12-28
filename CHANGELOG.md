@@ -3,6 +3,13 @@
 What changes in up1x, the program with the command line and the kernel. Each
 plugin has a changelog of its own, in `plugins/<name>/CHANGELOG.md`.
 
+## Unreleased
+
+### Fixed
+
+- An answer counts only with Enter. A `y` that Ctrl+D ended was taken as a yes.
+- Ctrl+C ends a command that asks you something, such as whether you trust a workspace or for the value of a Secret. It did nothing there. A second Ctrl+C ends any command at once.
+
 ## 0.1.0-alpha.1
 
 The first version, for Linux and macOS on amd64 and arm64. Start with
