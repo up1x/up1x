@@ -55,12 +55,15 @@ mv up1x ~/.local/bin/
 > a copy that a browser downloaded. Take the mark of the browser away with
 > `xattr -d com.apple.quarantine up1x`.
 
-### With Go
+### From source
 
-Go 1.27 or later builds it from source:
+With `git` and Go 1.27 or later:
 
 ```sh
-go install github.com/up1x/up1x/cmd/up1x@v0.1.0-alpha.1
+git clone --depth 1 --branch v0.1.0-alpha.1 https://github.com/up1x/up1x
+cd up1x
+mkdir -p ~/.local/bin
+go build -o ~/.local/bin/up1x ./cmd/up1x
 ```
 
 ## On a server or in CI

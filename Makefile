@@ -97,10 +97,9 @@ test-systemd:
 dist:
 	@sh hack/release/dist.sh
 
-# notes prints the notes of a release, from the changelog of the component:
-# make -s notes COMPONENT=runtime VERSION=0.1.0.
+# notes prints the notes of a release, from the changelog: make -s notes VERSION=0.1.0.
 notes:
-	@go run ./hack/release notes "$$COMPONENT" "$$VERSION"
+	@go run ./hack/release notes "$$VERSION"
 
 # test-dist builds a release twice, with its notes, runs up1x from its files, and
 # publishes nothing.

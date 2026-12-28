@@ -20,7 +20,7 @@ kernel=
 trap 'if [ -n "$kernel" ]; then kill "$kernel"; fi; rm -rf "$first" "$home"' EXIT
 # The settings of Go of the second build, which must change nothing.
 printf 'GOARM64=v9.0\nGOEXPERIMENT=nogreenteagc\n' >"$first/goenv"
-COMPONENT=up1x VERSION=$version make notes
+VERSION=$version make notes
 VERSION=$version make dist
 mv dist/up1x_* "$first"
 GOAMD64=v3 GOENV=$first/goenv VERSION=$version make dist

@@ -8,7 +8,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"path"
 	"runtime/debug"
 	"strings"
 	"text/template"
@@ -18,14 +17,11 @@ import (
 
 // release is what the notes of a release are made from.
 type release struct {
-	// Component is up1x or the name of a plugin.
-	Component, Version string
+	Version string
 	// Label is the kind of a pre-release, such as alpha.
 	Label string
 	// Changes is the section of the version in the changelog.
 	Changes string
-	// Module is the path of the module of up1x.
-	Module string
 	// Repo is the repository, <owner>/<name>, and URL where it is.
 	Repo, URL string
 	// Tag is that of the release, and Previous the one its changes are since,
@@ -42,7 +38,6 @@ var notes = template.Must(template.New("notes").Parse(`
 
 ### Install
 
-{{if eq .Component "up1x" -}}
 On Linux or macOS, this puts ` + "`up1x` into `~/.local/bin`" + `:
 
 ` + "```sh" + `
@@ -56,33 +51,20 @@ curl -fLO {{.URL}}/releases/download/{{.Tag}}/up1x_{{.Version}}_linux_amd64.tar.
 tar -xzf up1x_{{.Version}}_linux_amd64.tar.gz up1x
 ` + "```" + `
 
-Or build it with Go:
-
-` + "```sh" + `
-go install {{.Module}}/cmd/up1x@{{.Tag}}
-` + "```" + `
-{{- else -}}
-You do not need to download these archives: up1x fetches the plugin when ` + "`packages:`" + ` of a workspace names it, and asks you before it installs it.
-
-` + "```yaml" + `
-packages: [{{.Component}}@^{{.Version}}]
-` + "```" + `
-{{- end}}
-
 ### Verify
 
-{{if ne .Component "up1x"}}up1x checks the archive itself. {{end}}To check files that you downloaded, with the checksum file beside them:
+To check files that you downloaded, with the checksum file beside them:
 
 ` + "```sh" + `
-sha256sum --ignore-missing -c {{.Component}}_{{.Version}}_checksums.txt      # Linux
-shasum -a 256 --ignore-missing -c {{.Component}}_{{.Version}}_checksums.txt  # macOS
+sha256sum --ignore-missing -c up1x_{{.Version}}_checksums.txt      # Linux
+shasum -a 256 --ignore-missing -c up1x_{{.Version}}_checksums.txt  # macOS
 ` + "```" + `
 {{- if .Attested}}
 
 To check that they were built from this repository, with the GitHub CLI:
 
 ` + "```sh" + `
-gh attestation verify {{.Component}}_{{.Version}}_linux_amd64.tar.gz --repo {{.Repo}}
+gh attestation verify up1x_{{.Version}}_linux_amd64.tar.gz --repo {{.Repo}}
 ` + "```" + `
 {{- end}}
 {{- if .Previous}}
@@ -91,25 +73,21 @@ gh attestation verify {{.Component}}_{{.Version}}_linux_amd64.tar.gz --repo {{.R
 {{- end}}
 `))
 
-// writeNotes writes the notes of the release of component at version to out,
-// from its changelog in the working copy and the tags there. In CI, the
+// writeNotes writes the notes of the release of up1x at version to out,
+// from the changelog in the working copy and the tags there. In CI, the
 // variables of GitHub say which repository it is, and ATTESTED whether the
 // files are attested.
-func writeNotes(ctx context.Context, out io.Writer, component, version string) error {
+func writeNotes(ctx context.Context, out io.Writer, version string) error {
 	v, err := semver.Parse(version)
 	if err != nil {
 		return err
 	}
-	folder := path.Join("plugins", component)
-	if component == "up1x" {
-		folder = ""
-	}
-	file, prefix := path.Join(folder, "CHANGELOG.md"), path.Join(folder, "v")
-	changelog, err := os.ReadFile(file) //nolint:gosec // a file of the working copy
+	const file = "CHANGELOG.md"
+	changelog, err := os.ReadFile(file)
 	if err != nil {
 		return err
 	}
-	r := release{Component: component, Version: version, Tag: prefix + version, Attested: os.Getenv("ATTESTED") == "true"}
+	r := release{Version: version, Tag: "v" + version, Attested: os.Getenv("ATTESTED") == "true"}
 	r.Label, _, _ = strings.Cut(v.Pre, ".")
 	if r.Changes, err = section(string(changelog), version); err != nil {
 		return fmt.Errorf("%s: %w", file, err)
@@ -118,15 +96,14 @@ func writeNotes(ctx context.Context, out io.Writer, component, version string) e
 	if !ok {
 		return errors.New("the program has no build info")
 	}
-	r.Module = info.Main.Path
-	host, repo, _ := strings.Cut(r.Module, "/")
+	host, repo, _ := strings.Cut(info.Main.Path, "/")
 	r.Repo = cmp.Or(os.Getenv("GITHUB_REPOSITORY"), repo)
 	r.URL = cmp.Or(os.Getenv("GITHUB_SERVER_URL"), "https://"+host) + "/" + r.Repo
 	tags, err := exec.CommandContext(ctx, "git", "tag", "--list").Output()
 	if err != nil {
 		return fmt.Errorf("list the tags: %w", err)
 	}
-	r.Previous = previous(strings.Fields(string(tags)), prefix, v)
+	r.Previous = previous(strings.Fields(string(tags)), v)
 	return notes.Execute(out, r)
 }
 
@@ -154,14 +131,14 @@ func section(changelog, version string) (string, error) {
 	return strings.TrimSpace(strings.Join(lines, "\n")), nil
 }
 
-// previous returns the tag of tags with prefix whose version comes right before
+// previous returns the tag of tags of the version of up1x that comes right before
 // v, or "" when there is none. A version that is no pre-release follows the
 // last one like it, as its changes are those since then.
-func previous(tags []string, prefix string, v semver.Version) string {
+func previous(tags []string, v semver.Version) string {
 	var last semver.Version
 	tag := ""
 	for _, t := range tags {
-		text, ok := strings.CutPrefix(t, prefix)
+		text, ok := strings.CutPrefix(t, "v")
 		if !ok {
 			continue
 		}

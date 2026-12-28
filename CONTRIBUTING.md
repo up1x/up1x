@@ -32,19 +32,17 @@ process of its own, `up1x __plugin <name>`. A plugin imports `sdk` and nothing o
 
 ## Releases
 
-up1x and each plugin have versions of their own. The tag `v<version>` releases
-up1x, and `plugins/<name>/v<version>` a plugin, whose `package.version` and
-`version` in `main.go` must be that version. The tag must be on a commit of
-`main`. CI then builds the archives with `make dist` and publishes them with
+The tag `v<version>` releases up1x with its plugins, which have its version. The
+tag must be on a commit of `main`. CI then builds the archives with `make dist` and publishes them with
 notes from the changelog, which `make -s notes` prints. A published version is
 never replaced: fix it with the next one. That holds too when the workflow fails
 after the tag was pushed: release the next version, and never move the tag or use
 it again. Until that version is out, a new install that chooses the tag fails.
 
-A change that users notice goes into `CHANGELOG.md`, or that of the plugin in
-`plugins/<name>/`, in the same commit: under `## Unreleased`, in one of the
+A change that users notice goes into `CHANGELOG.md` in the same commit: under `## Unreleased`, in one of the
 sections Upgrade notes, Added, Changed, Fixed and Security, as one line that
-says what it means for them. The release replaces `Unreleased` with the version.
+says what it means for them, and starts with the name of the plugin if it is
+about one alone. The release replaces `Unreleased` with the version.
 Refactoring, tests and CI do not go in.
 
 ## Commits and pull requests

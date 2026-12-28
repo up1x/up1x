@@ -1,7 +1,7 @@
 # Changelog
 
-What changes in up1x, the program with the command line and the kernel. Each
-plugin has a changelog of its own, in `plugins/<name>/CHANGELOG.md`.
+What changes in up1x: the command line, the kernel and the plugins. A line about
+one plugin starts with its name.
 
 ## Unreleased
 
@@ -70,3 +70,29 @@ The first version, for Linux and macOS on amd64 and arm64. Start with
 - `up1x help` and `--help` explain every command with examples, a mistyped command gets a suggestion, and `up1x completion` completes commands and flags in bash, zsh, fish and powershell.
 - Back up and restore the store of a workspace with `up1x store backup` and `up1x store restore`.
 - Share a workspace between people with `up1x serve`, over TLS with tokens and Roles. It is experimental. A command that waits for a Run there outlasts a restart of the server.
+- `exec`: `Command` runs a program or a script in the folder of the workspace, with typed inputs that reach it as environment variables, never through a shell.
+- `exec`: `up1x run <name>` runs a Command by its name alone, and `cmd` is short for its kind.
+- `exec`: The `script` of a Command belongs to the shell: `${NAME}` in it is a variable of the shell, and values of other objects reach it through `env`. `sh` reads it, unless you write another `interpreter`.
+- `exec`: `secrets` gives a Command values that Secrets hold, as environment variables, also as root and over `ssh`.
+- `exec`: `Host` stands for this machine, or for another one over `ssh`, where programs and Commands run too.
+- `exec`: Run as root through `sudo`, after an approval. up1x asks for the password and gives it to `sudo` alone.
+- `exec`: A program that an agent has it run gets `UP1X_AGENT=1`, so that up1x takes no approval from it.
+- `runtime`: `Service` keeps a program running in Docker, under launchd or systemd, or as a process while you develop.
+- `runtime`: `svc` is short for `service`, as in `up1x stop svc/web`.
+- `runtime`: `secrets` gives the program of a Service, in Docker or as a process, values that Secrets hold.
+- `runtime`: `Network` and `Volume` make those of Docker, before the Services that use them.
+- `runtime`: A Service that is gone, or stopped against its restart policy, runs again, and its condition `Ready` says how it is.
+- `runtime`: Removing a Service keeps its volumes; removing a Volume asks first.
+- `runtime`: `suspend: true` stops a Service and keeps all that it has, until it is taken away again.
+- `runtime`: A Service that an agent wrote or changed runs its program outside a container, or in one that can write to your workspace, only once you approved it. The program gets `UP1X_AGENT=1`, so that up1x takes no approval from it.
+- `events`: `Source` emits events on a cron schedule, when a file changes, when the answer of a URL changes, and for webhooks that reach `up1x serve`.
+- `events`: `Trigger` runs actions for the events that match, with a filter, a throttle and inputs from the event.
+- `events`: `suspend: true` stops a Source or a Trigger until it is taken away again.
+- `events`: A restart of up1x neither repeats an event nor runs an action twice for one.
+- `flow`: `Workflow` runs steps on other objects, one after the other or in parallel, and passes the outputs of a step to later ones.
+- `flow`: Ask a person a question between steps, retry a step, and go on past one that may fail.
+- `flow`: `up1x run retry` continues a Workflow that failed, without the steps that succeeded.
+- `http`: `HttpApi` calls a web API with the methods GET, HEAD, POST, PUT, PATCH and DELETE, without code.
+- `http`: Send the credential from a Secret as a bearer token, basic authentication, a header, a query parameter or a part of the path. It never reaches another host.
+- `http`: GET and HEAD run freely; the other methods ask first unless a Policy allows them.
+- `events` and `runtime`: Sources, Triggers and Services with the backend `process` work only while the kernel of the workspace runs, and it stops after 10 minutes with no client and no Run. `up1x kernel install-service` keeps it running.
