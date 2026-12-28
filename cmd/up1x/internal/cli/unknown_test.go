@@ -85,7 +85,7 @@ func TestApproveTellsWhatBecameOfARunWhoseKernelWasKilled(t *testing.T) {
 			t.Errorf("status printed %q, want the command that answers", out)
 		}
 		for name, o := range map[string]opts{"without a terminal": {stdin: tc.answer + "\n"}, "by an agent": {terminal: true, stdin: tc.answer + "\n", env: agent}} {
-			if r := w.up1x(o, "approve", run); r.code != cli.ExitAwaiting || !strings.Contains(r.stdout, "run in a terminal: up1x approve "+run) {
+			if r := w.up1x(o, "approve", run); r.code != cli.ExitAwaiting || !strings.Contains(r.stderr, "run in a terminal: up1x approve "+run) {
 				t.Errorf("approve %s = %d %q %q, want 4 and the command to run", name, r.code, r.stdout, r.stderr)
 			}
 		}
@@ -103,8 +103,8 @@ func TestApproveTellsWhatBecameOfARunWhoseKernelWasKilled(t *testing.T) {
 			t.Fatal(err)
 		}
 		r = w.up1x(opts{terminal: true, stdin: tc.answer + "\n"}, "approve", run)
-		if phase, _ := w.runPhase(run); r.code != tc.code || phase != tc.phase || !strings.Contains(r.stdout, "may have taken effect all the same") ||
-			!strings.Contains(r.stdout, "[retry/assume-succeeded/assume-failed]: ") {
+		if phase, _ := w.runPhase(run); r.code != tc.code || phase != tc.phase || !strings.Contains(r.stderr, "may have taken effect all the same") ||
+			!strings.Contains(r.stderr, "[retry/assume-succeeded/assume-failed]: ") {
 			t.Errorf("approve with %s = %d %q %q and the Run is %s, want %d and %s", tc.answer, r.code, r.stdout, r.stderr, phase, tc.code, tc.phase)
 		}
 	}

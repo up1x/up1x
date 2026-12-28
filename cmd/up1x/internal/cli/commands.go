@@ -402,7 +402,7 @@ func cmdRun(ctx context.Context, s *session, f *flags) error {
 	if f.output != "" && f.dryRun {
 		return s.print(res, f.output)
 	}
-	return s.awaitRun(ctx, res.Run.Metadata.Name, f)
+	return s.awaitRun(ctx, res.Run.Metadata.Name, f, false)
 }
 
 // callerDir returns the folder that the command works in, for a Run whose target asks for
@@ -488,7 +488,7 @@ func cmdRetry(ctx context.Context, s *session, f *flags) error {
 	if err := s.call(ctx, api.MethodRun, api.RunParams{RetryOf: name, FromStart: f.fromStart, NoSudoCache: f.noSudoCache}, &res); err != nil {
 		return err
 	}
-	return s.awaitRun(ctx, res.Run.Metadata.Name, f)
+	return s.awaitRun(ctx, res.Run.Metadata.Name, f, false)
 }
 
 // inputs returns the inputs that --inputs and --with give. A value of
@@ -624,29 +624,29 @@ func cmdApprove(ctx context.Context, s *session, f *flags) error {
 	default:
 		return usage("name either a Run or, with --apply, an apply; see up1x approve --help")
 	}
-	awaiting := false
-	var left []string
-	for _, name := range runs {
-		waits, declined, err := s.answerRun(ctx, name, value, f.reject)
-		if err != nil {
+	// Of one Run that no apply made, standard output is what up1x run would write there.
+	alone, back := false, func() {}
+	if f.applyID == "" && !f.reject {
+		var r runObject
+		if err := s.call(ctx, api.MethodGet, api.GetParams{APIVersion: kinds.APIVersion, Kind: kinds.Run, Name: runs[0]}, &r); err != nil {
 			return err
 		}
-		awaiting = awaiting || waits
-		if declined {
-			left = append(left, name)
-		}
+		alone = r.Spec.CausedBy == nil || r.Spec.CausedBy.Apply == nil
 	}
-	if awaiting {
-		return &exitError{code: ExitAwaiting}
+	// A question that would go to a file is asked where the person sees it.
+	onStdout := s.interactive() && !s.env.isTerminal(s.env.Stderr)
+	if alone && !onStdout {
+		back = s.toStderr()
 	}
-	if err := s.uncounted(); err != nil {
+	left, err := s.answerRuns(ctx, runs, value, f.reject)
+	back()
+	switch {
+	case err != nil:
 		return err
-	}
-	if s.answered == 0 && left == nil {
-		return usage("no Input awaits an answer")
-	}
-	if f.reject {
+	case f.reject:
 		return nil
+	case alone && left == nil:
+		return s.awaitRun(ctx, runs[0], f, onStdout)
 	}
 	codes, err := s.awaitEach(ctx, slices.DeleteFunc(runs, func(name string) bool { return slices.Contains(left, name) }), f.wait)
 	if err != nil {
@@ -656,6 +656,33 @@ func cmdApprove(ctx context.Context, s *session, f *flags) error {
 		codes = append(codes, ExitAwaiting)
 	}
 	return s.exit(codes)
+}
+
+// answerRuns gives each of runs the answer value, or rejects it, as up1x approve does, and
+// returns those that the person at the terminal left as they are. It fails when an Input
+// still waits for an answer typed at a terminal, or no answer counted.
+func (s *session) answerRuns(ctx context.Context, runs []string, value string, reject bool) (left []string, err error) {
+	awaiting := false
+	for _, name := range runs {
+		waits, declined, err := s.answerRun(ctx, name, value, reject)
+		if err != nil {
+			return nil, err
+		}
+		awaiting = awaiting || waits
+		if declined {
+			left = append(left, name)
+		}
+	}
+	if awaiting {
+		return nil, &exitError{code: ExitAwaiting}
+	}
+	if err := s.uncounted(); err != nil {
+		return nil, err
+	}
+	if s.answered == 0 && left == nil {
+		return nil, usage("no Input awaits an answer")
+	}
+	return left, nil
 }
 
 func cmdCancel(ctx context.Context, s *session, f *flags) error {

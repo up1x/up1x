@@ -1,11 +1,10 @@
 package run_test
 
 import (
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/up1x/up1x/kernel/internal/kerneltest"
 	"github.com/up1x/up1x/kernel/kinds"
 	"github.com/up1x/up1x/kernel/run"
 	"github.com/up1x/up1x/kernel/tools"
@@ -17,10 +16,7 @@ func toolsEnv(t *testing.T, list, version string) *execEnv {
 	t.Helper()
 	dir := t.TempDir()
 	if version != "" {
-		script := "#!/bin/sh\necho 'Docker version " + version + ", build ce12230'\n"
-		if err := os.WriteFile(filepath.Join(dir, "docker"), []byte(script), 0o755); err != nil {
-			t.Fatal(err)
-		}
+		kerneltest.Script(t, dir, "docker", "#!/bin/sh\necho 'Docker version "+version+", build ce12230'\n")
 	}
 	f := machineFiles()
 	if list != "" {

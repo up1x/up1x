@@ -526,6 +526,16 @@ their traits are the heaviest of those of the children (see
   the parent has `Ready=False` with a message that names it; once the value is known,
   the change that gave it writes the child. The changes of the apply do not
   list the children.
+- **A child that its parent no longer renders.** Its record stays, as after a new
+  version of the Definition: always under a parent that has a converge, and otherwise as
+  said above. It stays too when that parent is deleted. No Run is made for it on its
+  own. A delete of the child makes a Run of the delete of its kind, or only forgets a
+  child whose kind has none. That Run is judged by, and gives the plugin, the effective
+  spec and the labels that the record holds, as they are: a new version of its kind adds
+  no default to that spec and refuses nothing in it, except a value written as it is where
+  the kind now wants the key of a Secret (`x-up1x-sensitive`). A `traitsWhen` that cannot
+  be told from that spec counts as holding. The same goes for the children of such a child
+  that is a Composition. No other Run can be made on such a child (`RenderFailed`).
 - **Outcome.** A child Run that ends writes its outcome into the child as
   any converge or delete does, and the parent then renders again, which
   may raise its `generation`. This makes no Run of its converge while
@@ -540,7 +550,7 @@ their traits are the heaviest of those of the children (see
   before: a child whose converge succeeded gave its outputs
   even when a later one failed. The same holds for a Run of another action of
   the parent, whose calls may converge a child. A delete of the parent that succeeds
-  removes it and the records of its children that are left.
+  removes it and the records of the children it renders that are left.
 - **Drift.** A plugin that writes the status of a child outside a Run
   makes its parent render again, and converge when its `generation`
   rises, with the principal that last set the spec of the child and

@@ -106,6 +106,8 @@ type Target struct {
 	// Contribution is how writes through the API shaped it, as its own
 	// rendering found.
 	Contribution []Contribution
+	// Labels are its labels with their origins, as its own rendering found.
+	Labels map[string]Entry
 	// Actions holds what its actions are for it, as its own rendering
 	// found.
 	Actions map[string]Action
@@ -299,7 +301,7 @@ func (r *Renderer) prepare(ctx context.Context, in Input, child *childOf) (*Prep
 		spec = map[string]any{}
 	}
 	if child != nil {
-		p.spec = expr.PlainValues(k.Schema.Normalize(spec, isUnknown))
+		p.spec = expr.PlainValues(p.normalize(spec))
 	} else {
 		env := expr.Spec(expr.Options{}, func(key string) (*schema.Schema, error) { return p.refType(ctx, key) })
 		v := k.Schema.Normalize(spec, nil)
@@ -460,7 +462,7 @@ func (p *Prepared) Render(ctx context.Context) (*Result, error) {
 	// The values of the templates are normalized as the declared spec was:
 	// a null that the schema does not accept is dropped, and the defaults
 	// inside them are filled in.
-	res.Spec, _ = k.Schema.Normalize(spec, isUnknown).(map[string]any)
+	res.Spec, _ = p.normalize(spec).(map[string]any)
 	var ps problems
 	p.validate(res.Spec, &ps)
 	refs := p.references(ctx, res.Spec, &ps)
@@ -511,6 +513,15 @@ func (p *Prepared) Render(ctx context.Context) (*Result, error) {
 	return res, p.digest(res)
 }
 
+// normalize returns the spec v with the defaults of the schema filled in and the nulls
+// it does not accept dropped, unless p is a child that is left, whose spec stays as it is.
+func (p *Prepared) normalize(v any) any {
+	if p.left() {
+		return v
+	}
+	return p.kind.Schema.Normalize(v, isUnknown)
+}
+
 // refTargets reads the objects that the keys of refs name. It returns the
 // keys whose objects do not exist or have no outputs yet, sorted.
 func (p *Prepared) refTargets(ctx context.Context) (map[string]Target, []string, error) {
@@ -552,7 +563,8 @@ func refValue(obj object.Object) map[string]any {
 
 // validate validates the effective spec against the schema of the kind,
 // and checks that each value marked x-up1x-sensitive is a reference to a
-// Secret. A value that is not known yet is not validated.
+// Secret. A value that is not known yet is not validated, and of a child that is left
+// only the values with that mark are.
 func (p *Prepared) validate(spec map[string]any, ps *problems) {
 	// skip holds the values whose problems the schema need not report: those
 	// not known yet, and sensitive values written as they are, which are
@@ -570,6 +582,9 @@ func (p *Prepared) validate(spec map[string]any, ps *problems) {
 		}
 		return true
 	})
+	if p.left() {
+		return
+	}
 	err := p.kind.Schema.Validate(spec)
 	if err == nil {
 		return

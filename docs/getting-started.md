@@ -182,6 +182,7 @@ run/…d0b8a9b9: run of Command/reset, asked by agent:dev
   why: the Policy ask-before-reset asks first
   ...
 Approve run/…d0b8a9b9? [y/N] y
+the database is empty
 Command/reset run Succeeded in 0s (run/…d0b8a9b9)
 ```
 

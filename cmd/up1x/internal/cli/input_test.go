@@ -82,7 +82,7 @@ func TestApproveAnswersASecretOnlyAtAHiddenPrompt(t *testing.T) {
 	// Without a terminal, approve does not wait and reads nothing.
 	const piped = "piped-secret-never-read"
 	r = w.up1x(opts{stdin: piped + "\n"}, "approve", id)
-	if r.code != cli.ExitAwaiting || !strings.Contains(r.stdout, "up1x approve") {
+	if r.code != cli.ExitAwaiting || !strings.Contains(r.stderr, "up1x approve") {
 		t.Errorf("approve without a terminal = %d %q %q, want %d and the approve command", r.code, r.stdout, r.stderr, cli.ExitAwaiting)
 	}
 	if out := w.must("get", "run/"+id, "-o", "json").stdout; !strings.Contains(out, `"AwaitingInput"`) {
@@ -115,7 +115,7 @@ func TestApproveAnswersATextAtAPrompt(t *testing.T) {
 	}
 	id := name(w.lastRun())
 	r = w.up1x(opts{terminal: true, stdin: "shop-eu\n"}, "approve", id)
-	if r.code != cli.ExitSucceeded || !strings.Contains(r.stdout, "Name: ") {
+	if r.code != cli.ExitSucceeded || !strings.Contains(r.stderr, "Name: ") {
 		t.Fatalf("approve a text = %d %q %q", r.code, r.stdout, r.stderr)
 	}
 	if out := w.must("get", "run/"+id, "-o", "json").stdout; !strings.Contains(out, "shop-eu") {

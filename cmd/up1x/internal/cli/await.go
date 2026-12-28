@@ -23,14 +23,19 @@ import (
 // standard error as the plugin wrote it. What the command says itself goes to
 // standard error, so that standard output is what the program printed and nothing
 // else. With -o the log goes to standard error too, and the Run is then printed as
-// it is, alone on standard output.
-func (s *session) awaitRun(ctx context.Context, name string, f *flags) error {
+// it is, alone on standard output. With questions, which up1x approve asked on standard
+// output as standard error is no terminal, all goes to standard output, and what is asked
+// next is asked there too.
+func (s *session) awaitRun(ctx context.Context, name string, f *flags, questions bool) error {
 	out := &written{Writer: s.env.Stdout}
 	if f.output != "" {
 		out.Writer = s.env.Stderr
 	}
 	s.program = out
-	back := s.toStderr()
+	back := func() {}
+	if !questions {
+		back = s.toStderr()
+	}
 	err := s.awaitAll(ctx, []string{name}, f.wait)
 	back()
 	s.program = nil
@@ -308,13 +313,14 @@ func (s *session) uncounted() error {
 // await waits for the first of runs to end, or to await an Input, and
 // returns its exit code. On a terminal, a person is asked to approve; an
 // agent, a command without a terminal, or a person who gave every answer
-// that is theirs to give, waits up to wait for someone else to answer. It
-// prints what each of runs whose log printsLog says writes meanwhile, after what
+// that is theirs to give, waits up to wait for someone else to answer, from when
+// it first sees each question. It prints what each of runs whose log printsLog says writes meanwhile, after what
 // shown says was printed, the end of the log of any other that failed, and what the
 // plan of a dry run warns of.
 func (s *session) await(ctx context.Context, runs []string, wait time.Duration, shown map[string]*shownLog) (int, error) {
 	name := runs[0]
-	deadline := time.Now().Add(wait)
+	var deadline time.Time
+	seen := map[string]bool{}
 	for {
 		r, err := s.look(ctx, runs, shown)
 		if err != nil {
@@ -337,8 +343,19 @@ func (s *session) await(ctx context.Context, runs []string, wait time.Duration, 
 				}
 				answered = !others
 			}
-			if others && !time.Now().Before(deadline) {
-				return ExitAwaiting, s.printAwaiting(ctx, name, r)
+			if !others {
+				break
+			}
+			pending, err := s.pendingInputs(ctx, name)
+			if err != nil {
+				return 0, err
+			}
+			if anew := addNew(seen, pending); anew || deadline.IsZero() {
+				deadline = time.Now().Add(wait)
+			}
+			if !time.Now().Before(deadline) {
+				s.printAwaiting(pending, name, r)
+				return ExitAwaiting, nil
 			}
 		}
 		// What r says is old once an answer was given.
@@ -367,18 +384,22 @@ func (s *session) look(ctx context.Context, runs []string, shown map[string]*sho
 	return r, s.printWaiting(ctx, runs[1:], shown)
 }
 
-// printAwaiting prints what answers the Inputs that the Run r, named name, awaits.
-func (s *session) printAwaiting(ctx context.Context, name string, r runObject) error {
-	pending, err := s.pendingInputs(ctx, name)
-	if err != nil {
-		return err
+// addNew adds the names of inputs to seen, and reports whether one was not there.
+func addNew(seen map[string]bool, inputs []inputObject) bool {
+	before := len(seen)
+	for _, in := range inputs {
+		seen[in.Metadata.Name] = true
 	}
+	return len(seen) > before
+}
+
+// printAwaiting prints what answers pending, the Inputs that the Run r, named name, awaits.
+func (s *session) printAwaiting(pending []inputObject, name string, r runObject) {
 	id := msgAwaitingApproval
 	if slices.ContainsFunc(pending, unknown) {
 		id = msgAwaitingUnknown
 	}
 	say(s.env.Stdout, "%s\n", msg(id, titleOf(r), shortID(name), name))
-	return nil
 }
 
 // printEnd prints how the Run r, named name, ended: the end of its log when it failed

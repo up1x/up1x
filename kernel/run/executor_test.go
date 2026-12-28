@@ -296,22 +296,38 @@ func (e *execEnv) build() {
 // previous ones, and runs them; the previous Executor must be stopped.
 func (e *execEnv) restart() {
 	e.t.Helper()
+	previous := e.routes.given()
 	e.build()
 	// Recover kills the plugin of the previous kernel, which the Manager, whose
 	// clock is the real one, starts again only after a backoff.
 	e.clock.add(time.Minute)
-	e.start()
+	e.recover()
+	if previous != nil {
+		// The Manager, which outlives the kernel here, gives it out until it notices, and
+		// a Run invoked on it then waits for a backoff of the clock of the test.
+		select {
+		case <-previous.Gone():
+		case <-time.After(patience):
+			e.t.Fatal("the plugin of the previous kernel goes on")
+		}
+	}
+	e.run()
 }
 
 // start runs the Executor until the test ends.
 func (e *execEnv) start() {
 	e.t.Helper()
-	// As the kernel does, before anything starts a plugin: it would kill that
-	// as one that a previous kernel left.
+	e.recover()
+	e.run()
+}
+
+// recover does what the kernel does before anything starts a plugin: it would kill that as
+// one that a previous kernel left.
+func (e *execEnv) recover() {
+	e.t.Helper()
 	if err := e.executor.Recover(context.Background()); err != nil {
 		e.t.Fatal(err)
 	}
-	e.run()
 }
 
 // run runs the Executor, which recovered, until the test ends.
@@ -486,7 +502,7 @@ func (e *execEnv) await(name, what string, ok func(run.State) bool) run.Created 
 			return c
 		}
 		if time.Now().After(deadline) {
-			e.t.Fatalf("run %s is %+v, not %s (error %+v)", name, run.StateOf(c.Status), what, c.Status.Error)
+			e.t.Fatalf("run %s is %+v at attempt %d, not %s (error %+v)", name, run.StateOf(c.Status), c.Status.Attempt, what, c.Status.Error)
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
@@ -1100,6 +1116,25 @@ type routes struct {
 	unchecked *bool
 	// broken, when set, is a plugin that does not start.
 	broken string
+	// last is the instance that was given out last.
+	last *plugin.Instance
+}
+
+// given returns the instance that was given out last, or nil.
+func (r *routes) given() *plugin.Instance {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.last
+}
+
+// give notes that i was given out.
+func (r *routes) give(i *plugin.Instance, err error) (*plugin.Instance, error) {
+	if err == nil {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.last = i
+	}
+	return i, err
 }
 
 func (r *routes) Get(ctx context.Context, name string) (*plugin.Instance, error) {
@@ -1116,7 +1151,7 @@ func (r *routes) Get(ctx context.Context, name string) (*plugin.Instance, error)
 	if err != nil {
 		return nil, err
 	}
-	return r.Manager.Get(ctx, name)
+	return r.give(r.Manager.Get(ctx, name))
 }
 
 func (r *routes) GetRoot(ctx context.Context, name string) (*plugin.Instance, error) {
@@ -1127,7 +1162,7 @@ func (r *routes) GetRoot(ctx context.Context, name string) (*plugin.Instance, er
 	if errors.Is(err, plugin.ErrReplaced) {
 		return nil, err
 	}
-	return r.Manager.GetRoot(ctx, name)
+	return r.give(r.Manager.GetRoot(ctx, name))
 }
 
 func (r *routes) Unchecked(string, bool) bool {

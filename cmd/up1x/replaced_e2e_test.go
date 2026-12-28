@@ -154,14 +154,32 @@ func (w *world) asService() (codes chan int, start func()) {
 	return codes, func() {
 		cmd := exec.CommandContext(context.WithoutCancel(w.t.Context()), w.program, "kernel", "--service")
 		cmd.Dir, cmd.Env = w.ws, w.env
-		if err := cmd.Start(); err != nil {
-			w.t.Fatal(err)
-		}
-		go func() {
-			_ = cmd.Wait()
-			codes <- cmd.ProcessState.ExitCode()
-		}()
+		w.startService(cmd, codes)
 	}
+}
+
+// startService starts cmd, a kernel as a service manager runs it, and sends the code that
+// it exits with to codes. It ends with the test.
+func (w *world) startService(cmd *exec.Cmd, codes chan<- int) {
+	w.t.Helper()
+	if err := cmd.Start(); err != nil {
+		w.t.Fatal(err)
+	}
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		_ = cmd.Wait()
+		codes <- cmd.ProcessState.ExitCode()
+	}()
+	w.t.Cleanup(func() {
+		// A test that stopped midway may leave it before it can be asked to stop, or with
+		// a Run that never ends.
+		if !w.t.Failed() {
+			w.stopKernel()
+		}
+		_ = cmd.Process.Kill()
+		<-ended
+	})
 }
 
 // serves returns what reports that a kernel of version runs.

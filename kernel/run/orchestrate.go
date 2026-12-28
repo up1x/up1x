@@ -148,6 +148,12 @@ func (x *Executor) resume(ctx context.Context, name string) error {
 		if err != nil || !ready {
 			return err
 		}
+		if x.Draining() {
+			// Drain may have come after the Executor looked whether it did.
+			if left, err := nothingWaits(ctx, tx, c); err != nil || left {
+				return err
+			}
+		}
 		if err := c.Advance(Wake, "", "", now); err != nil {
 			return err
 		}

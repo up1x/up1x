@@ -28,6 +28,7 @@ one plugin starts with its name.
 - After an update of up1x, schedules and services go on without an `up1x apply`. A workspace that does not fit the new version waits instead: `up1x status` says which object or line, and how to go on, and `up1x workspace list` marks it.
 - A kernel service or `up1x serve` whose program was updated takes the new version up by itself, once no Run is running.
 - `host/local`, this machine, is there in every local workspace, also in one that runs no command.
+- `up1x approve <run>` prints what the program prints, as `up1x run` does. Before, you had to ask `up1x logs` for it. What up1x itself says there, such as what you approve, now goes to standard error.
 - The download of up1x is half as large, without what only a debugger reads.
 - `up1x check` and `up1x apply` compare the parts and the calls of a kind that you built from others with the kinds that they use: a field that is not there, a value or an expression of another type, and a required field that is left out are told with their line. Before, you found out when you used the kind.
 
@@ -35,8 +36,11 @@ one plugin starts with its name.
 
 - The kernel service of a workspace whose folder is gone stops, and is not started again every few seconds. Once the folder is back, the next command there starts it.
 - A schedule in a Composition whose children all have nothing to converge, such as only a Source and a Trigger, runs after `up1x apply`. Before, its children were never stored, without a word. For a workspace that has one already, run `up1x apply` once.
+- `up1x delete` deletes a part of a kind that you built from others also when a new version of that kind no longer has it, or when the whole is gone, with the values that it was made with. Before, it was refused with `RenderFailed`, and the part stayed for good.
 - `events`: `up1x apply` warns of a new Trigger that stops with the kernel also when its Source was there before.
 - A template can read the facts about this machine, such as `${refs['host/local'].status.outputs.os}`.
+- `--wait` counts the time from when a Run asks. Before, a Run that asked later than that ended the command at once, with exit code 4.
+- A command that waits for a Run while you update up1x goes on with the kernel of the new version. Before, it could end that kernel, and another command then failed with `connection closed`.
 - An answer counts only with Enter. A `y` that Ctrl+D ended was taken as a yes.
 - A schema whose default holds itself no longer ends the kernel.
 - `up1x get` knows a kind whose Definition does not say `storage: true` also while the workspace file does not load.

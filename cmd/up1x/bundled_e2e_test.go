@@ -281,13 +281,28 @@ func watched(ran string) map[string]string {
 	}
 }
 
+// runOnce runs program, which writes the file left, and removes that. macOS looks at a new
+// program before it first runs, which may take longer than the kernel waits for one that
+// only tells it something.
+func runOnce(t *testing.T, program, left string) {
+	t.Helper()
+	if !eventually(func() bool { return exec.CommandContext(t.Context(), program).Run() == nil }) {
+		t.Fatalf("%s does not run", program)
+	}
+	if err := os.Remove(left); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestLookingAtAWorkspaceRunsNoProgramOfItsPackages(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
 	ran, asked, bin := filepath.Join(t.TempDir(), "ran"), filepath.Join(t.TempDir(), "asked"), t.TempDir()
-	if err := os.WriteFile(filepath.Join(bin, "watched-tool"), []byte("#!/bin/sh\ntouch '"+asked+"'\necho 1.0.0\n"), 0o700); err != nil {
+	tool := filepath.Join(bin, "watched-tool")
+	if err := os.WriteFile(tool, []byte("#!/bin/sh\ntouch '"+asked+"'\necho 1.0.0\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
+	runOnce(t, tool, asked)
 	// Without a login shell, the kernel takes the PATH from here.
 	w.env = append(w.env, "SHELL=", "PATH="+bin+string(filepath.ListSeparator)+os.Getenv("PATH"))
 	for name, content := range watched(ran) {

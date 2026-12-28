@@ -273,7 +273,8 @@ waits until `kernel.json` is gone or is that of another kernel, and starts a
 kernel of its own version when none runs. Another client may start one at the
 same time: a client looks at the version of each kernel it finds, but takes the
 one that it started whatever its version, as the `up1x` program may have been
-upgraded since the client started. `up1x kernel restart` does the same for a
+upgraded since the client started. So does a command that waits for a Run when its
+kernel goes away meanwhile: it goes on with whichever kernel runs then. `up1x kernel restart` does the same for a
 kernel of any version, which reads its environment again. No client stops a
 server that way.
 

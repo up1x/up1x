@@ -422,6 +422,61 @@ func TestWhatACommandTellsOfItsRunOutlastsARestartOfTheServer(t *testing.T) {
 	}
 }
 
+func TestTheTimeToAnswerBeginsWithTheQuestion(t *testing.T) {
+	t.Parallel()
+	const (
+		name = "01a2b0d9-2424-7b3b-b295-881fe9b241ef"
+		wait = time.Second
+	)
+	for what, tc := range map[string]struct {
+		// asks is how long after the start the Run asks, next how long after that it asks
+		// something else, and answered how long after its last question someone answers;
+		// zero is never.
+		asks, next, answered time.Duration
+		code                 int
+	}{
+		"a Run that asks late":                         {asks: wait + wait/5, answered: wait / 5, code: ExitSucceeded},
+		"a Run that asks late and gets no answer":      {asks: wait / 2, code: ExitAwaiting},
+		"a second question":                            {next: wait * 7 / 10, answered: wait / 2, code: ExitSucceeded},
+		"a second question to which nobody has a word": {next: wait / 2, code: ExitAwaiting},
+	} {
+		t.Run(what, func(t *testing.T) {
+			t.Parallel()
+			start := time.Now()
+			last := tc.asks + tc.next // when the last question comes
+			x := serverOn(t, func(_ context.Context, _ string, params jsontext.Value) (any, error) {
+				var p api.GetParams
+				if err := value.Unmarshal(params, &p); err != nil {
+					return nil, err
+				}
+				now := time.Since(start)
+				if p.Subresource == api.SubInput {
+					in := inputObject{Metadata: object.Meta{Name: name + "-0"}, Spec: kinds.InputSpec{Type: kinds.InputApproval}, Status: kinds.InputStatus{Phase: kinds.InputPending}}
+					if tc.next > 0 && now >= last {
+						in.Metadata.Name = name + "-1"
+					}
+					return []inputObject{in}, nil
+				}
+				phase := kinds.PhaseAwaitingInput
+				switch {
+				case now < tc.asks:
+					phase = kinds.PhaseRunning
+				case tc.answered > 0 && now >= last+tc.answered:
+					phase = kinds.PhaseSucceeded
+				}
+				return runObject{Metadata: object.Meta{Name: name}, Status: kinds.RunStatus{Phase: phase}}, nil
+			})
+			var out bytes.Buffer
+			s := x.client(&out, false, strings.NewReader(""))
+			defer s.close()
+			code := report(s.env, s.awaitAll(t.Context(), []string{name}, wait))
+			if took := time.Since(start) - last; code != tc.code || code == ExitAwaiting && took < wait {
+				t.Errorf("the command ends with %d, %s after the last question, want %d, and not before %s without an answer\n%s", code, took, tc.code, wait, out.String())
+			}
+		})
+	}
+}
+
 func TestOutputThatCannotBeWrittenIsNoLostServer(t *testing.T) {
 	t.Parallel()
 	x := serverOn(t, func(_ context.Context, _ string, params jsontext.Value) (any, error) {

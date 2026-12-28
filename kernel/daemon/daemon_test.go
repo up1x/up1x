@@ -514,6 +514,27 @@ func TestAClientOfAnotherVersionReplacesTheKernel(t *testing.T) {
 	}
 }
 
+func TestAClientThatTakesAnyVersionLeavesTheKernelToOthers(t *testing.T) {
+	w := newWS(t)
+	w.start(daemon.Options{Version: "2.0.0"})
+	other, err := w.connect("2.0.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = other.Close() }()
+	c, err := daemon.Connect(t.Context(), w.loc, daemon.ConnectOptions{Version: "1.0.0", Program: "/nonexistent", AnyVersion: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	if c.Status.Version != "2.0.0" {
+		t.Errorf("the kernel is of version %s, want that which runs, 2.0.0", c.Status.Version)
+	}
+	if err := other.Call(t.Context(), daemon.MethodStatus, nil, nil); err != nil {
+		t.Errorf("a call of the client that started it = %v", err)
+	}
+}
+
 func TestTheKernelEnvironmentKeepsOnlyWhatIsAllowed(t *testing.T) {
 	env := daemon.KernelEnv([]string{
 		"HOME=/home/u", "PATH=/bin", "UP1X_HOME=/u", "XDG_CONFIG_HOME=/c", "AWS_SECRET_ACCESS_KEY=x", "EDITOR=vi", "GOPATH=/go",
@@ -526,17 +547,12 @@ func TestTheKernelEnvironmentKeepsOnlyWhatIsAllowed(t *testing.T) {
 
 func TestTheLoginShellGivesThePath(t *testing.T) {
 	dir := t.TempDir()
-	shell := filepath.Join(dir, "sh")
-	if err := os.WriteFile(shell, []byte("#!/bin/sh\necho 'message of the day'\nprintf %s /login/bin:/usr/bin\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	shell := kerneltest.Script(t, dir, "sh", "#!/bin/sh\necho 'message of the day'\nprintf %s /login/bin:/usr/bin\n")
 	t.Setenv("SHELL", shell)
 	if p, ok := daemon.LoginPath(t.Context()); !ok || p != "/login/bin:/usr/bin" {
 		t.Errorf("LoginPath = %q, %v; want /login/bin:/usr/bin", p, ok)
 	}
-	if err := os.WriteFile(shell, []byte("#!/bin/sh\nexit 1\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	kerneltest.Script(t, dir, "sh", "#!/bin/sh\nexit 1\n")
 	if _, ok := daemon.LoginPath(t.Context()); ok {
 		t.Error("LoginPath of a failing shell is ok")
 	}
@@ -653,8 +669,9 @@ func TestAKernelStopsThoughItsPluginDoesNotRead(t *testing.T) {
 
 func TestTheKernelReportsAnInstalledToolWhoseVersionDoesNotMatch(t *testing.T) {
 	w := newWS(t)
-	w.write("bin/oldtool", "#!/bin/sh\necho 'oldtool 1.0.0'\n")
-	t.Setenv("PATH", filepath.Join(w.dir, "bin")+string(os.PathListSeparator)+os.Getenv("PATH"))
+	bin := t.TempDir()
+	kerneltest.Script(t, bin, "oldtool", "#!/bin/sh\necho 'oldtool 1.0.0'\n")
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	w.write("pkgs/dev/up1x-package.yaml", files["pkgs/dev/up1x-package.yaml"]+"tools: [oldtool@>=2]\n")
 	w.apply()
 	w.start(daemon.Options{})

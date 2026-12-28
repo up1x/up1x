@@ -47,8 +47,8 @@ func TestAnAgentRunsAndAppliesOverStdio(t *testing.T) {
 			t.Errorf("up1x_delete %s = %q, want %s", target, got, reason)
 		}
 	}
-	if r := w.must("approve", r.Run); !strings.Contains(r.stdout, "Command/bye run Succeeded") {
-		t.Errorf("approve printed %q, want the Run to go on", r.stdout)
+	if r := w.must("approve", r.Run); !strings.Contains(r.stderr, "Command/bye run Succeeded") {
+		t.Errorf("approve printed %q, want the Run to go on", r.stderr)
 	}
 
 	if err := a.in.Close(); err != nil {

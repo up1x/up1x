@@ -69,6 +69,8 @@ type sudoSystem struct {
 	settle time.Duration
 	// stopGrace is how long a stopped program has to end.
 	stopGrace time.Duration
+	// stopLook is how long stop looks at the processes, each of two times.
+	stopLook time.Duration
 	// sudo returns the path of sudo.
 	sudo func() (string, error)
 }
@@ -83,7 +85,7 @@ const stopGrace = time.Second
 func realSystem() sudoSystem {
 	return sudoSystem{
 		processes: processes, pollFirst: 10 * time.Millisecond, pollMax: 250 * time.Millisecond,
-		settle: 15 * time.Second, stopGrace: stopGrace,
+		settle: 15 * time.Second, stopGrace: stopGrace, stopLook: stopGrace / 2,
 		sudo: func() (string, error) { return SystemProgram("sudo") },
 	}
 }
@@ -694,7 +696,7 @@ func groupEnds(pgid int, d time.Duration) bool {
 // PID. It is called while sudo is still a child of the plugin, which makes
 // the group that of this Run.
 func (s *sudoRun) members(ctx context.Context) map[int]string {
-	procs, err := s.processesWithin(ctx, s.sys.stopGrace/2)
+	procs, err := s.processesWithin(ctx, s.sys.stopLook)
 	pid := s.cmd.Process.Pid
 	if err != nil || !slices.ContainsFunc(procs, func(p process) bool { return p.pid == pid && p.ppid == os.Getpid() }) {
 		return nil
@@ -712,7 +714,7 @@ func (s *sudoRun) members(ctx context.Context) map[int]string {
 // The id of a group is taken as long as a process is in it, so the group is
 // then the one that members were found in.
 func (s *sudoRun) sameGroup(ctx context.Context, members map[int]string) bool {
-	procs, err := s.processesWithin(ctx, s.sys.stopGrace/2)
+	procs, err := s.processesWithin(ctx, s.sys.stopLook)
 	return err == nil && slices.ContainsFunc(procs, func(p process) bool {
 		start, ok := members[p.pid]
 		return ok && p.start == start && p.pgid == s.cmd.Process.Pid

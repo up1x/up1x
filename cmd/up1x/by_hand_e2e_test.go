@@ -138,7 +138,7 @@ func TestTheStepsOfAWorkflowThatAPersonTypesAreAskedAboutAsTyped(t *testing.T) {
 	theirs := object.Object{APIVersion: "flow.up1x.dev/v1alpha1", Kind: "Workflow", Metadata: object.Meta{Name: "theirs"}, Spec: map[string]any{
 		"steps": []any{map[string]any{"name": "a", "target": "command/hello", "action": "run"}},
 	}}
-	if err := c.Call(t.Context(), api.MethodApply, api.ApplyParams{Objects: []object.Object{theirs}}, nil); err != nil {
+	if err := w.caller("web").Call(t.Context(), api.MethodApply, api.ApplyParams{Objects: []object.Object{theirs}}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := c.Call(t.Context(), api.MethodRun, api.RunParams{Target: api.Ref{APIVersion: "flow.up1x.dev/v1alpha1", Kind: "Workflow", Name: "theirs"}}, &res); err != nil {
@@ -161,8 +161,8 @@ func TestACommandThatCameThroughTheAPIIsAskedAboutWithWhatItRuns(t *testing.T) {
 	if r.code != 4 {
 		t.Fatalf("run of the Command of an agent = %d %q, want it to wait for an approval", r.code, r.stderr)
 	}
-	if r := w.must("approve", awaited(t, r)); !strings.Contains(r.stdout, `argv: ["echo","from the agent"]`) {
-		t.Errorf("approve printed %q, want what the agent wrote", r.stdout)
+	if r := w.must("approve", awaited(t, r)); !strings.Contains(r.stderr, `argv: ["echo","from the agent"]`) {
+		t.Errorf("approve printed %q, want what the agent wrote", r.stderr)
 	}
 	// So is one of the files that an Overlay from the API patches.
 	patch := object.Object{APIVersion: "up1x.dev/v1alpha1", Kind: "Overlay", Metadata: object.Meta{Name: "theirs"}, Spec: map[string]any{

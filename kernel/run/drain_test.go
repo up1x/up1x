@@ -208,6 +208,36 @@ func TestADrainLeavesAnOrchestratorThatWaitsToTheNextKernel(t *testing.T) {
 			t.Errorf("the steps ran %d and %d times, want once each", len(ones), len(twos))
 		}
 	})
+	t.Run("asked right before it goes on", func(t *testing.T) {
+		e, a := newFlowEnv(t, "")
+		e.start()
+		file := filepath.Join(t.TempDir(), "go")
+		e.step("a", `{"do": "wait", "file": "`+file+`"}`)
+		second := e.step("b", `{"do": "succeed"}`)
+		parent := e.submit(e.mustFlow(a, steps("", "one:a:do", "two:b:do")), "run", runOptions{})
+		e.waitFor(file + ".started")
+		e.waiting(parent)
+		e.executor.Drain()
+		e.touch(file)
+		e.drained()
+		// As an Executor does that looked whether it drains just before Drain.
+		if err := e.executor.Resume(t.Context(), parent); err != nil {
+			t.Fatal(err)
+		}
+		if s := run.StateOf(e.get(parent).Status); s.Condition != run.WaitingForChildren {
+			t.Errorf("the orchestrator is %+v, want it to wait for the next kernel", s)
+		}
+		if runs := e.runsOn(second); len(runs) != 0 {
+			t.Errorf("the orchestrator went on to %+v while the kernel stopped", runs)
+		}
+		e.restart()
+		if c := e.awaitPhase(parent, kinds.PhaseSucceeded); c.Status.Attempt != 1 {
+			t.Errorf("attempt = %d, want 1: nothing of it was invoked when the kernel stopped", c.Status.Attempt)
+		}
+		if runs := e.runsOn(second); len(runs) != 1 {
+			t.Errorf("the second step ran %d times, want once", len(runs))
+		}
+	})
 	t.Run("while its child awaits an approval", func(t *testing.T) {
 		e, a := newFlowEnv(t, "---\napiVersion: up1x.dev/v1alpha1\nkind: Policy\nmetadata: { name: ask }\nspec:\n"+
 			"  match: { kinds: [flows.example.com/Step], actions: [do] }\n  decision: require\n  require: { input: { type: approval, from: [group:owner] } }\n")

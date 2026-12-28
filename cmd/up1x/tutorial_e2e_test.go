@@ -121,7 +121,7 @@ func TestTheTutorialEndsWithItsExample(t *testing.T) {
 		{command: "up1x run reset", typed: "y\n", want: "why: the Policy ask-before-reset asks first"},
 		{command: "UP1X_AGENT=1 up1x run reset", code: 4, want: "Command/reset run awaits approval"},
 		{command: "UP1X_AGENT=1 up1x approve", code: 3, want: "AgentAnswer"},
-		{command: "up1x approve", typed: "y\n", want: "Command/reset run Succeeded"},
+		{command: "up1x approve", typed: "y\n", want: "the database is empty\n"},
 		{command: "up1x delete --all", typed: "y\n", want: "4 objects will be deleted. Delete them all? [y/N]"},
 	}
 	for _, block := range fence.FindAllStringSubmatch(string(page), -1) {

@@ -590,12 +590,10 @@ func TestTheLoginShellOfAKernelServiceStartsInTheWorkspace(t *testing.T) {
 	if err := os.WriteFile(shell, []byte("#!/bin/sh\npwd >"+seen+"\nprintf %s \"$PATH\"\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
+	runOnce(t, shell, seen)
 	cmd := exec.CommandContext(context.WithoutCancel(t.Context()), w.program, "kernel", "--service", "-C", w.ws)
 	cmd.Dir, cmd.Env = "/", append(slices.Clone(w.env), "SHELL="+shell)
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { w.stopKernel(); _ = cmd.Wait() })
+	w.startService(cmd, make(chan int, 1))
 	if !eventually(w.serves(builtVersion)) {
 		t.Fatal("the kernel service does not run")
 	}

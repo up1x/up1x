@@ -132,6 +132,10 @@ func (r *Renderer) resolveRef(d refDecl, item any) (ObjectRef, error) {
 // references returns the objects that the fields with x-up1x-ref of the
 // effective spec refer to, as they are now, in the order of the fields.
 func (p *Prepared) references(ctx context.Context, spec map[string]any, ps *problems) []Reference {
+	if p.left() {
+		// What is no reference by now is none.
+		ps = new(problems)
+	}
 	var out []Reference
 	walk(p.kind.Schema.Root(), spec, "", func(n schema.Node, v any, ptr string) bool {
 		d, ok := refSpec(n)

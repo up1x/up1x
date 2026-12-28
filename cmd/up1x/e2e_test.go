@@ -300,10 +300,12 @@ func (w *world) stopKernel() {
 	if err != nil {
 		return
 	}
+	pid := c.Status.PID
 	_ = c.Call(ctx, daemon.MethodShutdown, nil, nil)
 	_ = c.Close()
 	for {
-		if _, ok, _ := daemon.ReadInfo(loc.Dir); !ok {
+		// It writes to the folder of its store until it has ended.
+		if errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) {
 			return
 		}
 		if ctx.Err() != nil {

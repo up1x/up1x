@@ -474,6 +474,8 @@ func (s *session) dial(ctx context.Context, handler jsonrpc.Handler) (*daemon.Cl
 	} else {
 		c, err = daemon.Connect(ctx, s.loc, daemon.ConnectOptions{
 			Version: s.env.Version, Program: s.env.Program, Entry: s.entry.Name, Allow: s.cfg.EnvAllow, Handler: handler,
+			// The command waits for Runs: the kernel it had went away, perhaps for a newer up1x.
+			AnyVersion: s.patience != 0,
 		})
 	}
 	if err != nil {

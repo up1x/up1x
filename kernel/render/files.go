@@ -44,8 +44,13 @@ const unknownPath = "the path of a file or folder is read when the spec is appli
 // readFiles replaces each path in the effective spec of res that a field
 // with the format up1x-file or up1x-dir names by what the file or folder
 // holds now, as the Renderer reads it, or, without a FileReader, as Input
-// holds it. A path that cannot be read is a problem of the spec.
+// holds it. A path that cannot be read is a problem of the spec. The spec of a child that
+// is left holds what they held already.
 func (p *Prepared) readFiles(ctx context.Context, res *Result, ps *problems) error {
+	if p.left() {
+		res.Files = maps.Clone(p.in.Files)
+		return nil
+	}
 	match := func(n schema.Node, v any) bool { return fileFormat(n, v) != "" }
 	formats := map[string]string{}
 	bad := false

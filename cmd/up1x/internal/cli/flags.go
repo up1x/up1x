@@ -102,7 +102,7 @@ func (f *flags) outputFlag(fs *pflag.FlagSet) {
 
 // waitFlag registers --wait, for a command that waits for Runs.
 func (f *flags) waitFlag(fs *pflag.FlagSet) {
-	fs.Func("wait", "wait this `duration`, such as 5m, for someone else to answer a Run that awaits approval", func(v string) error {
+	fs.Func("wait", "wait this `duration`, such as 5m, for someone else to answer each question of a Run", func(v string) error {
 		d, err := time.ParseDuration(v)
 		if err != nil || d < 0 {
 			return usage("--wait takes a duration such as 5m, not %q", v)

@@ -50,8 +50,14 @@ func openTerminal(t *testing.T) (master, terminal *os.File) {
 // onTerminal starts up1x in the workspace, at a terminal of its own.
 func (w *world) onTerminal(args ...string) *typist {
 	w.t.Helper()
+	return w.typing(exec.CommandContext(w.t.Context(), built.up1x, args...))
+}
+
+// typing starts cmd in the workspace, at a terminal of its own.
+func (w *world) typing(cmd *exec.Cmd) *typist {
+	w.t.Helper()
 	master, terminal := openTerminal(w.t)
-	p := &typist{t: w.t, cmd: exec.CommandContext(w.t.Context(), built.up1x, args...), master: master}
+	p := &typist{t: w.t, cmd: cmd, master: master}
 	p.cmd.Dir, p.cmd.Env = w.ws, w.env
 	p.cmd.Stdin, p.cmd.Stdout, p.cmd.Stderr = terminal, terminal, terminal
 	p.cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true}
@@ -197,6 +203,32 @@ func TestAnInterruptAtAnApprovalLeavesTheRunWaiting(t *testing.T) {
 	}
 	if got := phaseOf(w.object("run/" + run)); got != "AwaitingInput" {
 		t.Errorf("the Run is %s, want AwaitingInput", got)
+	}
+}
+
+func TestApproveGoesOnAskingAtATerminalWhileStandardErrorGoesToAFile(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	w.write("up1x.yaml", strings.Replace(w.entry(), "commands:", "policies: [{ name: ask, kind: Command, action: run, approve: owner }]\n"+
+		"workflows:\n  two:\n    steps:\n      - { name: a, ask: { type: text, prompt: \"First\" } }\n      - { name: b, ask: { type: text, prompt: \"Second\" } }\ncommands:", 1))
+	w.must("apply")
+	approve := func(run string) *typist {
+		return w.typing(exec.CommandContext(t.Context(), "sh", "-c", `exec "$0" approve "$1" 2>errors`, built.up1x, run))
+	}
+	p := approve(awaited(t, w.up1x(nil, "run", "workflow/two")))
+	for _, question := range []string{"First: ", "Second: "} {
+		p.sees(question)
+		p.types("answer\n")
+	}
+	if code := p.ends(); code != 0 {
+		t.Errorf("approve of the Workflow = %d, want 0\n%s", code, p.screen())
+	}
+	// What the program prints comes there too, after the argv that is approved.
+	p = approve(awaited(t, w.up1x(nil, "run", "command/hello")))
+	p.sees("[y/N]")
+	p.types("y\n")
+	if code := p.ends(); code != 0 || strings.Count(p.screen(), "hello from up1x") != 2 {
+		t.Errorf("approve of the Command = %d, want 0 and its output\n%s", code, p.screen())
 	}
 }
 

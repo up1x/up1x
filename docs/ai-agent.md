@@ -23,7 +23,7 @@ Command/reset run awaits approval (run/…d0b8a9b9); run: up1x approve 01a2b75a-
 ```
 
 You run that `up1x approve` in your own terminal. It shows what will run and why it asks, and
-then you answer. `up1x status` lists all that waits.
+then you answer. After a yes it prints what the command prints. `up1x status` lists all that waits.
 
 ### Let it run what it writes
 

@@ -305,10 +305,11 @@ func TestACancelledRunStopsTheProgram(t *testing.T) {
 }
 
 // quickSystem waits less than the helper and the prompts of the fake sudo
-// last. When blind, it sees no processes.
+// last, but as long as it takes for the processes, which a busy machine lists slowly.
+// When blind, it sees no processes.
 func quickSystem(blind bool) sudoSystem {
 	sys := realSystem()
-	sys.settle, sys.stopGrace = 1500*time.Millisecond, time.Second
+	sys.settle, sys.stopGrace, sys.stopLook = 1500*time.Millisecond, time.Second, time.Minute
 	if blind {
 		sys.processes = func(context.Context) ([]process, error) { return nil, nil }
 	}
@@ -396,8 +397,10 @@ func TestAProgramThatCannotBeSeen(t *testing.T) {
 }
 
 func TestAProgramThatPrintsThePromptOfSudoUnseenIsNotGivenThePassword(t *testing.T) {
+	// Its input ends without a line, also when it prints that so late that the plugin has
+	// closed it.
 	w := newSudoWorldOn(t, quickSystem(true), SudoCommand{
-		Argv: []string{"sh", "-c", `set -- $(ps -o args= -p $PPID); printf '%s' "$6" >&2; IFS= read -r l; printf '%s\n' "$l"`},
+		Argv: []string{"sh", "-c", `set -- $(ps -o args= -p $PPID); printf '%s' "$6" >&2; IFS= read -r l && printf '%s\n' "$l"`},
 	}, "nopasswd", "fork")
 	if o := w.invoke(); o.reason != ReasonSudoFailed || o.asked != 0 || o.stdout != "" {
 		t.Errorf("outcome = %+v, want %s without a password", o, ReasonSudoFailed)
@@ -480,10 +483,11 @@ func TestTheLogSaysWhyAProgramWasNotKilledAsRoot(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			// The program lets go of the output of sudo, so that sudo is seen
 			// to end, and it is left alone in its group, as it would be as
-			// root.
+			// root. It ends with the folder of the test, and by itself when the test
+			// was killed.
 			running := filepath.Join(t.TempDir(), "running")
 			w := newSudoWorldOn(t, quickSystem(false), SudoCommand{Argv: []string{
-				"sh", "-c", `trap '' TERM; exec >/dev/null 2>&1 </dev/null; touch "$0"; while :; do sleep 0.1; done`, running,
+				"sh", "-c", `trap '' TERM; exec >/dev/null 2>&1 </dev/null; touch "$0"; i=0; while [ -e "$0" ] && [ $i -lt 1200 ]; do sleep 0.1; i=$((i + 1)); done`, running,
 			}}, tt.files...)
 			go func() {
 				for _, err := os.Stat(running); err != nil; _, err = os.Stat(running) {
@@ -495,12 +499,6 @@ func TestTheLogSaysWhyAProgramWasNotKilledAsRoot(t *testing.T) {
 				w.k.send(`{"jsonrpc":"2.0","method":"action/cancel","params":{"runToken":"tok","reason":"stop"}}`)
 			}()
 			o := w.invoke()
-			_, after, _ := strings.Cut(o.stderr, "its process group is ")
-			// The program goes on, as it would as root; the test ends it.
-			var pgid int
-			if _, err := fmt.Sscanf(after, "%d", &pgid); err == nil && pgid > 0 {
-				_ = syscall.Kill(-pgid, syscall.SIGKILL)
-			}
 			if o.reason != ReasonCancelled || !strings.Contains(o.stderr, "did not end when it was stopped") || !strings.Contains(o.stderr, tt.why) {
 				t.Errorf("outcome = %+v, want the log to say %q", o, tt.why)
 			}

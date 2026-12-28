@@ -103,7 +103,16 @@ type childOf struct {
 	// known is the spec of the child as knownSpec gives it, and lasting the
 	// same with the UID of a parent that is a child itself never known.
 	known, lasting map[string]any
+	// left is set for a child that no template gives any more, or that is one of such a
+	// Composition. It is rendered for its delete alone, with what the store holds as it is,
+	// whatever its schema says by now, and contributed is how writes through the API shaped
+	// that when it was stored.
+	left        bool
+	contributed []Contribution
 }
+
+// left reports whether p is such a child: see childOf.left.
+func (p *Prepared) left() bool { return p.child != nil && p.child.left }
 
 // Child returns the child of the Composition res that is the object of
 // apiVersion, kind and name, or nil.
@@ -191,6 +200,10 @@ func (p *Prepared) renderChildren(ctx context.Context, res *Result, comp *catalo
 	}
 	p.adoptChildren(res, objs)
 	res.Status = p.composeStatus(comp, objs, res.Children, self)
+	if p.left() {
+		// Nothing converges it, and its templates may read what is not stored.
+		return nil
+	}
 	stable, err := stableDigest(comp, childParent{name: parent.Metadata.Name, self: self}, res.Spec)
 	if err != nil {
 		return err
@@ -207,12 +220,12 @@ func (p *Prepared) renderOne(ctx context.Context, res *Result, comp *catalog.Com
 	if o.exists && o.target.Object.Metadata.UID == p.r.Stored {
 		return p.renderStored(ctx, res, t, o)
 	}
-	if p.r.ForDelete {
+	if p.r.ForDelete || p.left() {
 		if !o.exists {
 			return &Child{ID: t.ID, Object: object.Object{APIVersion: o.ref.APIVersion, Kind: o.ref.Kind, Metadata: object.Meta{Name: o.ref.Name}}, Result: &Result{Kind: t.Kind}, Absent: true}, nil
 		}
 		c, err := p.renderEffective(ctx, res, t, o)
-		if _, ok := errors.AsType[*Error](err); !ok {
+		if _, ok := errors.AsType[*Error](err); !ok || p.left() {
 			return c, err
 		}
 		// Its schema no longer takes what is stored, as after an upgrade. The
@@ -242,9 +255,12 @@ func (p *Prepared) renderOne(ctx context.Context, res *Result, comp *catalog.Com
 // renderEffective renders the child t, which is o, with the effective spec that
 // the store holds.
 func (p *Prepared) renderEffective(ctx context.Context, res *Result, t *catalog.ChildTemplate, o childObject) (*Child, error) {
-	spec, err := filePaths(t.Kind, o.target.Effective)
-	if err != nil {
-		return nil, err
+	spec := o.target.Effective
+	if !p.left() {
+		var err error
+		if spec, err = filePaths(t.Kind, spec); err != nil {
+			return nil, err
+		}
 	}
 	return p.renderSpec(ctx, res, t, o, o.target.Files, spec, spec, spec)
 }
@@ -279,6 +295,9 @@ func (p *Prepared) renderStored(ctx context.Context, res *Result, t *catalog.Chi
 func (p *Prepared) renderSpec(ctx context.Context, res *Result, t *catalog.ChildTemplate, o childObject, files, spec, known, lasting map[string]any) (*Child, error) {
 	parent := p.in.Object
 	labels := p.childLabels(res, t)
+	if p.left() {
+		labels = o.target.Labels
+	}
 	obj := object.Object{
 		APIVersion: t.Kind.APIVersion(),
 		Kind:       t.Kind.Names.Kind,
@@ -296,6 +315,7 @@ func (p *Prepared) renderSpec(ctx context.Context, res *Result, t *catalog.Child
 	}
 	cp, err := p.r.prepare(ctx, in, &childOf{
 		parent: refTo(p.kind, parent.Metadata.Name), contribution: res.APIContribution, labels: labels, known: known, lasting: lasting,
+		left: p.left(), contributed: o.target.Contribution,
 	})
 	if err != nil {
 		return nil, err
@@ -304,12 +324,46 @@ func (p *Prepared) renderSpec(ctx context.Context, res *Result, t *catalog.Child
 	if err != nil {
 		return nil, err
 	}
+	cp.keepContributed(cres)
 	obj.Spec = cres.Spec
 	judged, err := cp.judgedTraits(ctx, cres)
 	if err != nil {
 		return nil, err
 	}
 	return &Child{ID: t.ID, Object: obj, Result: cres, Pending: expr.UnknownPaths(known), Given: expr.UnknownPaths(lasting), Judged: judged}, nil
+}
+
+// RenderLeft renders rec, the record of a child that its Composition no longer has,
+// for its delete: with the effective spec and the labels that the store holds, as
+// there is no template that gives them. That spec is not made to fit a schema that has
+// changed since: nothing could store another one, so the child could never be deleted.
+func (r *Renderer) RenderLeft(ctx context.Context, rec store.Record) (*Result, error) {
+	stored, _, err := ReadRendered(rec)
+	if err != nil {
+		return nil, err
+	}
+	key, _ := ParentKey(rec)
+	of := &childOf{
+		parent: ObjectRef{APIVersion: key.APIVersion, Kind: key.Kind, Name: key.Name}, labels: stored.Labels,
+		known: rec.Effective, lasting: rec.Effective, left: true, contributed: stored.APIContribution,
+	}
+	for _, c := range stored.APIContribution {
+		if c.Ref != nil && *c.Ref == of.parent && c.Via != nil {
+			of.contribution = append(of.contribution, *c.Via)
+		}
+	}
+	obj := rec.Object
+	obj.Spec, obj.Status = rec.Effective, nil
+	p, err := r.prepare(ctx, Input{Object: obj, Files: rec.Files, Calls: staticCalls(stored.Calls), CallsFor: stored.CallsFor, Composed: stored.Composed}, of)
+	if err != nil {
+		return nil, err
+	}
+	res, err := p.Render(ctx)
+	if err != nil {
+		return nil, err
+	}
+	p.keepContributed(res)
+	return res, nil
 }
 
 // childObjects returns the objects that the children of comp are now. A
@@ -440,13 +494,30 @@ func (p *Prepared) judgedTraits(ctx context.Context, res *Result) (map[string]ki
 	out := map[string]kinds.Traits{}
 	for i := range p.kind.Spec.Actions {
 		a := &p.kind.Spec.Actions[i]
-		t, err := p.kind.Traits(a.Name, p.baseTraits(ctx, res, a), self)
+		t, err := p.traits(ctx, res, a, self)
 		if err != nil {
 			return nil, err
 		}
 		out[a.Name] = t
 	}
 	return out, nil
+}
+
+// keepContributed adds to res, of a child that is left, each way in which writes through
+// the API shaped what is stored of it that no longer shows: a field that refers to an object
+// may not be one by now, and that object may be gone. It does nothing to another child.
+func (p *Prepared) keepContributed(res *Result) {
+	if !p.left() {
+		return
+	}
+	for _, c := range p.child.contributed {
+		if c.Ref == nil || res.Child(c.Ref.APIVersion, c.Ref.Kind, c.Ref.Name) != nil ||
+			slices.ContainsFunc(res.References, func(r Reference) bool { return !r.Missing && r.Object == *c.Ref }) ||
+			slices.ContainsFunc(res.APIContribution, func(have Contribution) bool { return have.Ref != nil && *have.Ref == *c.Ref }) {
+			continue
+		}
+		res.APIContribution = append(res.APIContribution, c)
+	}
 }
 
 // adoptChildren makes what the rendering of the children depends on count

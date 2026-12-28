@@ -333,7 +333,9 @@ Each item of `apiContribution` has one of:
   API;
 - `field` and `fieldManager`: a top-level field of the declared spec that
   a field manager of the API owns;
-- `overlay`: an Overlay written through the API that patches the object;
+- `overlay`: an Overlay that patches the object and was written through the
+  API: one that the root files do not declare, or of whose `spec` they no
+  longer own each field, as after `up1x apply -f --force`;
 - `ref` and `via`: an object that the object reads or refers to, and the
   first item of its own `apiContribution`, so that the chain of objects
   that leads to the write shows.

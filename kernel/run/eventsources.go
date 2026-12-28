@@ -165,6 +165,8 @@ func (iv *Invoker) startSource(ctx context.Context, ls *liveSource, w wantedObje
 		w.obj = rec.Object
 		w.obj.Spec = rec.Effective
 	}
+	// Held from before the call: between it and a later hold the instance would be idle.
+	release := ls.inst.Hold()
 	var res plugin.SourceStartResult
 	if err == nil {
 		err = ls.inst.Call(ctx, plugin.MethodSourceStart, plugin.SourceStartParams{Object: w.obj}, &res)
@@ -174,11 +176,12 @@ func (iv *Invoker) startSource(ctx context.Context, ls *liveSource, w wantedObje
 		err = iv.openWebhook(ctx, ls, w, res.Webhook)
 	}
 	if err != nil {
+		release()
 		ls.retryAt = iv.opts.Now().Add(iv.opts.SourceRetry)
 		log.WarnContext(ctx, "event source did not start", "plugin", w.plugin, "kind", w.obj.Kind, "object", w.obj.Metadata.Name, "error", err, "retryIn", iv.opts.SourceRetry)
 		return
 	}
-	ls.release = ls.inst.Hold()
+	ls.release = release
 }
 
 // stopSource sends source/stop for key to the instance it runs on, unless

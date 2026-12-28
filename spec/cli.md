@@ -67,7 +67,9 @@ error, only when that is one too. Before the first question about
 the approvals of a Run it prints, once, who asks for which action, a line `why:` for each
 reason to ask ([`runs.md`](runs.md#inputs)), the effective spec
 of the target or the plan of the plugin, the inputs and the traits. `up1x approve`
-prints it too, and then asks `[y/N]` once for each Run, also with `--apply`: a no leaves
+prints it too (on standard error, unless an apply made the Run, or the command asks and
+that is no terminal: then all of it is on standard output, with what the Run asks later
+and what its program prints there), and then asks `[y/N]` once for each Run, also with `--apply`: a no leaves
 the Run waiting, which the command says along with the `--reject` that ends it, and exits
 with 4. Without a terminal the command is itself the answer, and approves at once. A text of many lines, such as a `script`, is printed line by
 line, each behind a `|`, with the characters that would control the terminal replaced.
@@ -94,7 +96,9 @@ Otherwise:
   exits with 2, without changing it;
 - a Run that awaits approval prints its target, its action, its name and the
   `up1x approve` command, and exits with 4. `--wait <duration>` waits that long for an
-  answer from elsewhere first.
+  answer from elsewhere first. The time begins when the command first sees the Run await an
+  answer that it cannot ask for itself, however long the Run ran before, and begins again with
+  each Input that is new. A command with many Runs waits for one after the other;
 - an Input that a plugin asked for is answered only at a terminal: a
   `text` or `choice` at a prompt on standard output, read from standard
   input, and a `secret` at a hidden prompt on standard error. Without a
@@ -238,7 +242,7 @@ English text. While `dev.officialSources` is set, every command warns
 | `up1x run [<kind>/]<name> [<action>] [--with k=v]... [--inputs file] [--dry-run] [-- args...]` | `api/run`. Without an action, the `defaultAction` of the kind. The name alone stands for the object of that name whose kind has a `defaultAction` other than the converge of its lifecycle, such as a Command, a Workflow, a Host, an `HttpApi`, or a Composition that names one. When there are several, or only one of another kind, such as `service/db`, the command is a usage error that names each in full. An object named `retry` needs its kind. The arguments after `--` go to the input that `x-up1x-args` marks. It prints the log of the Run while it runs ([above](#output)): of an orchestrator, that is where the kernel warns of each step that cannot be undone. Of a dry run it prints the `warnings` in the plan. |
 | `up1x logs <run> [--follow]` | Prints the log of the Run; with `--follow`, until it ends. An object other than a Run is a usage error, which says where the program of a Service writes. |
 | `up1x audit export [--since <time>] [--until <time>] [--run <run>] [--privileged]` | `api/audit`: writes the entries of the audit log ([`store.md`](store.md#audit-log)) to standard output as JSON Lines, one entry per line, oldest first. `--since` keeps those added at that time or later and `--until` those added before it; both take an RFC 3339 time, such as `2026-01-31T08:00:00Z`, as `at` of an entry is. Exports that each start at the `--until` of the one before repeat no entry. They miss none only when each `--until` had passed, with some time for the writes under way, when its export ran, and the clock never went back: the `at` of an entry is when its write began, and the entry can be read only once the write ended. `--run` keeps those of one Run; a Run that is no longer kept is named by its full id. `--privileged` keeps those of Runs with `privilege: root`. It takes no `-o`. An agent may export. When the output cannot be written, the command fails. |
-| `up1x approve <run> [--reject]`, `up1x approve --apply <id>` | Answers the pending approvals of a Run, or of every Run of an apply, the Inputs its plugin asked for (`text`, `choice`, `secret`), and what became of a Run whose outcome is unknown ([above](#questions)). |
+| `up1x approve <run> [--reject]`, `up1x approve --apply <id>` | Answers the pending approvals of a Run, or of every Run of an apply, the Inputs its plugin asked for (`text`, `choice`, `secret`), and what became of a Run whose outcome is unknown ([above](#questions)). `up1x approve <run>` then waits for the Run and prints what `up1x run` would: its log, or else its outputs, with all that the command itself says on standard error, where [it asks](#questions) too. Of a Run that an apply made, and with `--apply`, it prints what `up1x apply` would say of its Runs, on standard output. After a no, or with `--reject`, it prints nothing of the Run. |
 | `up1x cancel <run>` | `api/cancel`. Prints `<run> cancelled` when the Run is Cancelled, and `cancel of <run> requested` when it is not yet or the caller may not read it: a Run being invoked is asked to stop, and may still end otherwise. It exits 0 for both, without waiting for the Run to end. |
 | `up1x package build [-f <manifest>] [--os <os>] [--arch <arch>] [-o <folder>]` | Checks a Package for its author and writes the files of its release ([`package.md`](package.md#building-a-release)). It uses no workspace and starts no kernel. |
 | `up1x secret set <name> [--key K]` | `api/setSecretValue` ([`secrets.md`](secrets.md)). Without `--key`, the key `value`. The value never comes from an argument: when standard input is a terminal, the command prompts for it on standard error without echo; otherwise it reads standard input to its end and drops one line end (`\n` or `\r\n`) at the end. An agent is never prompted and gives the value on standard input. An empty value, or one that is not UTF-8, is refused. |

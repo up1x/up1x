@@ -1252,9 +1252,7 @@ func TestTheInstallTableWarnsOfAMissingToolButItsDigestDoesNot(t *testing.T) {
 
 func TestNoProgramThatAPackageNamesRunsBeforeItsInstallIsConfirmed(t *testing.T) {
 	path, ran := t.TempDir(), filepath.Join(t.TempDir(), "ran")
-	if err := os.WriteFile(filepath.Join(path, "shell"), []byte("#!/bin/sh\n: > \"$1\"\necho 'shell 1.0.0'\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	kerneltest.Script(t, path, "shell", "#!/bin/sh\n: > \"$1\"\necho 'shell 1.0.0'\n")
 	f := wsFiles(devEntry)
 	f[toolPkg] += "tools: [{ name: shell, version: \">=2\", versionArgs: [\"" + ran + "\"] }]\n"
 	e := newFromGit(t, f)

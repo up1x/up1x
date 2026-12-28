@@ -329,10 +329,7 @@ func TestAKernelServiceKeepsACronSourceMakingRunsWithNoClient(t *testing.T) {
 	// it.
 	cmd := exec.CommandContext(context.WithoutCancel(t.Context()), built.up1x, "kernel", "--service")
 	cmd.Dir, cmd.Env = w.ws, w.env
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { w.stopKernel(); _ = cmd.Wait() })
+	w.startService(cmd, make(chan int, 1))
 	var loc *storeloc.Location
 	if !eventually(func() bool {
 		var err error

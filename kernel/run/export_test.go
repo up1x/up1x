@@ -14,6 +14,10 @@ func (x *Executor) JudgeUntilDrain(ctx context.Context, name string, draining bo
 	return x.judgeUntilDrain(ctx, name, draining)
 }
 
+// Resume moves on the Run named name, of an orchestrator that waits, as the Executor does
+// after it looked at it.
+func (x *Executor) Resume(ctx context.Context, name string) error { return x.resume(ctx, name) }
+
 // Backoff is the wait of x before the automatic retry of an attempt.
 func (x *Executor) Backoff(attempt int) time.Duration { return x.opts.Backoff(attempt) }
 

@@ -36,7 +36,7 @@ func (p *Prepared) actions(ctx context.Context, res *Result) error {
 	var ps problems
 	for i := range k.Spec.Actions {
 		a := &k.Spec.Actions[i]
-		traits, err := k.Traits(a.Name, p.baseTraits(ctx, res, a), self)
+		traits, err := p.traits(ctx, res, a, self)
 		if err != nil {
 			ps.add("/spec", "%v", err)
 			continue
@@ -77,7 +77,22 @@ func (p *Prepared) actions(ctx context.Context, res *Result) error {
 		}
 		res.Actions[a.Name] = out
 	}
+	if p.left() {
+		// A field that the kind reads otherwise by now counts as one that is not set.
+		return nil
+	}
 	return ps.err()
+}
+
+// traits returns the effective traits of the action a for self. Of a child that is left,
+// each traitsWhen counts as holding when one cannot be told from what is stored.
+func (p *Prepared) traits(ctx context.Context, res *Result, a *kinds.Action, self map[string]any) (kinds.Traits, error) {
+	base := p.baseTraits(ctx, res, a)
+	t, err := p.kind.Traits(a.Name, base, self)
+	if err != nil && p.left() {
+		return p.kind.MostTraits(a.Name, base), nil
+	}
+	return t, err
 }
 
 // baseTraits returns the traits of the action a as its Definition writes

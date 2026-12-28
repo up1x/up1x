@@ -39,12 +39,22 @@ type ConnectOptions struct {
 	// Restart asks a running kernel of the same version to stop and starts
 	// a new one, as up1x kernel restart does.
 	Restart bool
+	// AnyVersion takes the kernel as it runs, whatever its version. It is for a client that
+	// goes on after its kernel made way for another: to replace that one in turn would cut
+	// off whoever asked for it.
+	AnyVersion bool
 	// Service runs the service manager, when a kernel service is installed
 	// for the workspace; nil means ExecRunner.
 	Service ServiceRunner
 	// Handler answers what the kernel sends, such as the notifications of
 	// api/watch; nil answers nothing.
 	Handler jsonrpc.Handler
+}
+
+// takes reports whether the client goes on with the running kernel st, rather than
+// replace it.
+func (o ConnectOptions) takes(st Status) bool {
+	return !o.Restart && (o.AnyVersion || st.Version == o.Version)
 }
 
 // Client is a connection to the kernel of a workspace.
@@ -84,7 +94,7 @@ func Connect(ctx context.Context, loc *storeloc.Location, opts ConnectOptions) (
 			case c.Status.Server && opts.Restart:
 				_ = c.Close()
 				return nil, errors.New("the kernel of this workspace is that of up1x serve; restart that")
-			case c.Status.Server, c.Status.PID == own.pid, c.Status.Version == opts.Version && !opts.Restart:
+			case c.Status.Server, c.Status.PID == own.pid, opts.takes(c.Status):
 				// No client replaces a server, which others use, nor the kernel that
 				// it started: the program may be of another version by now.
 				return c, nil
@@ -218,7 +228,7 @@ func replace(ctx context.Context, c *Client, loc *storeloc.Location, successor s
 // installing again.
 func connectService(ctx context.Context, loc *storeloc.Location, svc *Service, opts ConnectOptions) (*Client, error) {
 	c, err := serviceKernel(ctx, loc, svc, opts.Handler)
-	if err != nil || c.Status.Version == opts.Version && !opts.Restart {
+	if err != nil || opts.takes(c.Status) {
 		return c, err
 	}
 	if err := stopService(ctx, c, loc, opts.Version); err != nil {

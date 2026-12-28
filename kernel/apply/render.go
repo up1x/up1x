@@ -73,8 +73,9 @@ func (r *Renderer) cause(err error) error {
 }
 
 // NewRenderer returns a Renderer for the objects of the kinds of cat in the
-// store as tx sees it, with the Overlays stored there. An Overlay declared
-// by the root files counts as theirs, any other as written through the API.
+// store as tx sees it, with the Overlays stored there. An Overlay that
+// the root files declare counts as theirs while they own each field of its spec,
+// any other as written through the API.
 // It reads the files and folders that specs name from the workspace of the
 // store, as an apply does, within tx (see files.Reader for that shortcut).
 func NewRenderer(ctx context.Context, tx *store.Tx, cat *catalog.Catalog, project render.Project) (*Renderer, error) {
@@ -108,7 +109,8 @@ func (r *Renderer) ForDelete() *Renderer {
 
 // withCycles returns a copy of r, as AsApplied does, that also renders a
 // Composition whose children depend on each other in a cycle: what there is of it
-// can be deleted all the same.
+// can be deleted all the same. So can a child that its parent no longer has: see
+// renderChild.
 func (r *Renderer) withCycles() *Renderer {
 	c := r.AsApplied()
 	c.r.Cycles = true
@@ -146,9 +148,9 @@ func storedOverlays(ctx context.Context, tx *store.Tx, cat *catalog.Catalog) (*o
 			return nil, fmt.Errorf("list overlays: %w", err)
 		}
 		for _, rec := range page.Items {
-			origin := overlay.OriginAPI
-			if rec.Owners.Object == render.FieldManagerRootFiles {
-				origin = overlay.OriginRootFile
+			origin := overlay.OriginRootFile
+			if rec.Owners.Object != render.FieldManagerRootFiles || ownsAnyOther(store.Owners{Spec: rec.Owners.Spec}, render.FieldManagerRootFiles) {
+				origin = overlay.OriginAPI
 			}
 			obj := rec.Object
 			obj.Metadata = object.Meta{Name: obj.Metadata.Name, Namespace: obj.Metadata.Namespace}
@@ -422,11 +424,19 @@ func failure(rec store.Record) string {
 
 // renderChild renders rec, the record of a child of a Composition, as its
 // parent renders it: a child is never rendered on its own, since its labels
-// and what it depends on come from its parent.
+// and what it depends on come from its parent. Only for a delete, one that its
+// parent no longer has, or whose parent is gone, renders as it is stored.
 func (r *Renderer) renderChild(ctx context.Context, rec store.Record) (*render.Result, error) {
+	left := func() (*render.Result, error) {
+		res, err := r.r.RenderLeft(ctx, rec)
+		return res, r.cause(err)
+	}
 	key, uid := render.ParentKey(rec)
 	parent, err := r.tx.Get(ctx, key)
 	if errors.Is(err, store.ErrNotFound) || (err == nil && parent.Object.Metadata.UID != uid) {
+		if r.r.Cycles {
+			return left()
+		}
 		return nil, problem("its parent %s %s is gone", key.Kind, key.Name)
 	}
 	if err != nil {
@@ -438,6 +448,9 @@ func (r *Renderer) renderChild(ctx context.Context, rec store.Record) (*render.R
 	}
 	c := res.Child(rec.Object.APIVersion, rec.Object.Kind, rec.Object.Metadata.Name)
 	if c == nil {
+		if r.r.Cycles {
+			return left()
+		}
 		return nil, problem("its parent %s %s no longer has it", key.Kind, key.Name)
 	}
 	return c.Result, nil

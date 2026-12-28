@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/up1x/up1x/kernel/internal/kerneltest"
 	"github.com/up1x/up1x/kernel/kinds"
 	"github.com/up1x/up1x/kernel/tools"
 )
@@ -16,12 +17,7 @@ import (
 // program writes a program named name into dir that prints out.
 func program(t *testing.T, dir, name, out string) string {
 	t.Helper()
-	p := filepath.Join(dir, name)
-	script := "#!/bin/sh\nprintf '%s\\n' '" + out + "'\n"
-	if err := os.WriteFile(p, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	return p
+	return kerneltest.Script(t, dir, name, "#!/bin/sh\nprintf '%s\\n' '"+out+"'\n")
 }
 
 // checker returns a Checker over path, with path as HOME.
@@ -104,9 +100,7 @@ func mustGetwd(t *testing.T) string {
 func TestAToolThatFailsButPrintsItsVersionMatches(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "tool"), []byte("#!/bin/sh\necho 'tool 3.1.0'\nexit 1\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	kerneltest.Script(t, dir, "tool", "#!/bin/sh\necho 'tool 3.1.0'\nexit 1\n")
 	if p := problem(t, checker(dir), kinds.Tool{Name: "tool", Version: "^3.1"}); p != nil {
 		t.Fatalf("problem = %+v, want none", p)
 	}
@@ -117,11 +111,7 @@ func TestAToolRunsByTheNameItIsFoundAt(t *testing.T) {
 	// One program that answers by the name it runs as, as rustup does
 	// for cargo.
 	dir := t.TempDir()
-	multi := filepath.Join(dir, "multi")
-	script := "#!/bin/sh\ncase \"$0\" in */cargo) echo 'cargo 1.80.0' ;; *) echo 'multi 9.0.0' ;; esac\n"
-	if err := os.WriteFile(multi, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	multi := kerneltest.Script(t, dir, "multi", "#!/bin/sh\ncase \"$0\" in */cargo) echo 'cargo 1.80.0' ;; *) echo 'multi 9.0.0' ;; esac\n")
 	if err := os.Symlink(multi, filepath.Join(dir, "cargo")); err != nil {
 		t.Fatal(err)
 	}
@@ -161,11 +151,7 @@ func TestAToolWithoutARequirementIsOnlyLookedUp(t *testing.T) {
 func TestAToolPrintsItsVersionWithTheArgumentsItNames(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	p := filepath.Join(dir, "go")
-	script := "#!/bin/sh\n[ \"$*\" = version ] || exit 2\necho 'go version go1.27.0 darwin/arm64'\n"
-	if err := os.WriteFile(p, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	kerneltest.Script(t, dir, "go", "#!/bin/sh\n[ \"$*\" = version ] || exit 2\necho 'go version go1.27.0 darwin/arm64'\n")
 	c := checker(dir)
 	if p := problem(t, c, kinds.Tool{Name: "go", Version: ">=1.27", VersionArgs: []string{"version"}}); p != nil {
 		t.Fatalf("problem = %+v, want none", p)
@@ -261,11 +247,7 @@ func TestTheFirstVersionIsCompletedToThreeNumbers(t *testing.T) {
 func TestOneProgramUnderSeveralNamesIsReadByEachOfThem(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	multi := filepath.Join(dir, "multi")
-	script := "#!/bin/sh\ncase \"$0\" in */cargo) echo 'cargo 1.80.0' ;; *) echo 'rustc 1.70.0' ;; esac\n"
-	if err := os.WriteFile(multi, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	multi := kerneltest.Script(t, dir, "multi", "#!/bin/sh\ncase \"$0\" in */cargo) echo 'cargo 1.80.0' ;; *) echo 'rustc 1.70.0' ;; esac\n")
 	for _, name := range []string{"cargo", "rustc"} {
 		if err := os.Symlink(multi, filepath.Join(dir, name)); err != nil {
 			t.Fatal(err)

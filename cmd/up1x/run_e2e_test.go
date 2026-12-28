@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -99,6 +100,61 @@ func TestRunPrintsWhatTheProgramWritesWhileItRuns(t *testing.T) {
 	}
 }
 
+func TestApprovePrintsWhatRunPrints(t *testing.T) {
+	t.Parallel()
+	w := scripted(t, map[string]string{
+		"works":  "echo out; echo err >&2",
+		"broken": "echo out; echo err >&2; exit 3",
+	})
+	agent := []string{"UP1X_AGENT=1"}
+	// ended is what the command says at the end of a Run, whose name and time differ.
+	ended := func(r result) string {
+		_, after, _ := strings.Cut(r.stderr, "err\n")
+		return regexp.MustCompile(`in [0-9.]+m?s|run/…[0-9a-f]+`).ReplaceAllString(after, "")
+	}
+	for _, name := range []string{"works", "broken"} {
+		ran := w.up1x(nil, "run", "command/"+name)
+		if ran.stdout != "out\n" || !strings.HasPrefix(ran.stderr, "err\n") {
+			t.Fatalf("run %s = %d %q %q", name, ran.code, ran.stdout, ran.stderr)
+		}
+		run := awaited(t, w.up1x(agent, "run", "command/"+name))
+		if r := w.up1x(agent, "approve", run); r.code != 3 || strings.Contains(r.stdout+r.stderr, "err\n") {
+			t.Errorf("approve by an agent = %d %q %q, want a refusal", r.code, r.stdout, r.stderr)
+		}
+		r := w.up1x(nil, "approve", run)
+		if r.code != ran.code || r.stdout != ran.stdout || !strings.Contains(r.stderr, "err\n") || ended(r) != ended(ran) {
+			t.Errorf("approve %s = %d %q %q, want what run gave: %d %q %q", name, r.code, r.stdout, r.stderr, ran.code, ran.stdout, ran.stderr)
+		}
+
+		run = awaited(t, w.up1x(agent, "run", "command/"+name))
+		p := w.onTerminal("approve", run)
+		p.sees("[y/N]")
+		p.types("n\n")
+		if code := p.ends(); code != 4 || strings.Contains(p.screen(), "out\r\n") {
+			t.Errorf("approve %s answered with a no = %d, want 4 and nothing of the program:\n%s", name, code, p.screen())
+		}
+		p = w.onTerminal("approve", run)
+		p.sees("[y/N]")
+		p.types("y\n")
+		p.sees("Command/" + name + " run")
+		if code := p.ends(); code != ran.code || !strings.Contains(p.screen(), "out\r\n") || !strings.Contains(p.screen(), "err\r\n") {
+			t.Errorf("approve %s at a terminal = %d, want %d and the output:\n%s", name, code, ran.code, p.screen())
+		}
+	}
+}
+
+func TestApproveAsksAlsoWhenItsStandardErrorIsAFile(t *testing.T) {
+	t.Parallel()
+	w := scripted(t, map[string]string{"works": "echo out"})
+	run := awaited(t, w.up1x([]string{"UP1X_AGENT=1"}, "run", "command/works"))
+	p := w.typing(exec.CommandContext(t.Context(), "sh", "-c", `"$0" approve "$1" 2>/dev/null`, built.up1x, run))
+	p.sees("[y/N]")
+	p.types("n\n")
+	if code, phase := p.ends(), phaseOf(w.object("run/"+run)); code != 4 || phase != "AwaitingInput" {
+		t.Errorf("approve answered with a no = %d and the Run is %s, want 4 and that it waits:\n%s", code, phase, p.screen())
+	}
+}
+
 func TestTheApprovalOfACommandShowsItsScriptAndIsAskedOnce(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
@@ -125,8 +181,8 @@ func TestTheApprovalOfACommandShowsItsScriptAndIsAskedOnce(t *testing.T) {
 		t.Fatalf("Inputs = %+v, want one that names the Policy", list.Items)
 	}
 	r := w.must("approve", run)
-	if !strings.Contains(r.stdout, "\n    env:\n      WHERE: \"here\"\n") || !strings.Contains(r.stdout, "\n    script:\n      | echo first\n      | echo second\n") {
-		t.Errorf("approve printed %q, want the script as it is and its environment", r.stdout)
+	if !strings.Contains(r.stderr, "\n    env:\n      WHERE: \"here\"\n") || !strings.Contains(r.stderr, "\n    script:\n      | echo first\n      | echo second\n") {
+		t.Errorf("approve printed %q, want the script as it is and its environment", r.stderr)
 	}
 	// What was asked about is what runs: another script takes another approval.
 	run = awaited(t, w.up1x(nil, "run", "command/reset"))

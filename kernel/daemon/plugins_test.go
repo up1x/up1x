@@ -217,7 +217,6 @@ func TestAControllerThatHangsHoldsUpAListForAWhileOnly(t *testing.T) {
 	if took := time.Since(begin); took < limit {
 		t.Errorf("the list came %s after the start, want it to wait %s for the controller that hangs", took, limit)
 	}
-	if _, err := os.Stat(hold + ".started"); err != nil {
-		t.Errorf("the controller was not asked: %v", err)
-	}
+	// The plugin may take longer than that to start.
+	w.await("the controller to be asked", func() bool { _, err := os.Stat(hold + ".started"); return err == nil })
 }

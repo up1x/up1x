@@ -522,10 +522,12 @@ func TestAnOrchestratorPastTheBoundOfItsWholeRunFailsAndCancelsItsChild(t *testi
 	e, a := newFlowEnv(t, "")
 	e.start()
 	b := e.step("b", `{"do": "hang"}`)
-	f := e.mustFlow(a, strings.Replace(steps("", "one:b:do"), `{"test"`, `{"timeout": "1s", "test"`, 1))
+	// An invoke ends by the real clock, which must not reach the bound: only that of the
+	// test does.
+	f := e.mustFlow(a, strings.Replace(steps("", "one:b:do"), `{"test"`, `{"timeout": "1h", "test"`, 1))
 	parent := e.submit(f, "run", runOptions{})
 	e.waiting(parent)
-	e.clock.add(2 * time.Second)
+	e.clock.add(2 * time.Hour)
 	c := e.awaitPhase(parent, kinds.PhaseFailed)
 	if c.Status.Error.Reason != run.ReasonTimeout {
 		t.Errorf("error = %+v, want %s", c.Status.Error, run.ReasonTimeout)
@@ -615,18 +617,24 @@ func TestAStepThatWentStaleIsRunAgainUnlessItMayHaveTakenEffect(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if !tt.invoked {
-				inTx(func(tx *store.Tx) error {
-					_, err := tx.Acquire(t.Context(), lease, "someone", 0)
-					return err
-				})
+			// The step starts only once its orchestrator waits: the plugin, which crashes
+			// in it, serves both.
+			inTx(func(tx *store.Tx) error {
+				_, err := tx.Acquire(t.Context(), lease, "someone", 0)
+				return err
+			})
+			release := func() {
+				inTx(func(tx *store.Tx) error { return tx.Release(t.Context(), lease, "someone") })
 			}
 			e.start()
 			parent := e.submit(e.mustFlow(a, steps(`"cheat": true`, "one:a:"+tt.action)), "run", runOptions{})
 			child := e.waiting(parent).Status.Waiting.Runs[0]
+			e.awaitLock(child)
+			if tt.invoked {
+				release()
+			}
 			switch {
 			case !tt.invoked:
-				e.awaitLock(child)
 			case tt.denied:
 				e.await(child, "a question about its outcome", func(s run.State) bool { return s.Awaiting == run.AwaitingUnknown })
 			default:
@@ -637,7 +645,7 @@ func TestAStepThatWentStaleIsRunAgainUnlessItMayHaveTakenEffect(t *testing.T) {
 			e.respec("peer", map[string]any{"test": map[string]any{"do": "fail"}})
 			switch {
 			case !tt.invoked:
-				inTx(func(tx *store.Tx) error { return tx.Release(t.Context(), lease, "someone") })
+				release()
 			case tt.denied:
 				question := e.get(child).Status.Obligations[0].Input
 				inTx(func(tx *store.Tx) error {
