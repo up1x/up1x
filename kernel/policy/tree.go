@@ -30,6 +30,8 @@ type Target struct {
 	// StoredContribution reports a child that is stored with what writes through
 	// the API gave, which Result, of its parents as they are now, may not tell.
 	StoredContribution bool
+	// FromCommandLine is Subject.FromCommandLine.
+	FromCommandLine bool
 	// Agents is Subject.Agents.
 	Agents []string
 }
@@ -60,6 +62,7 @@ func SubjectOf(t Target, action string, implements *kinds.RunImplements) (Subjec
 		PackageSpec:     slices.ContainsFunc(slices.Collect(maps.Values(t.Owners.Spec)), ofPackage),
 		APIContribution: len(res.APIContribution) > 0 || t.StoredContribution,
 		Contributions:   res.APIContribution,
+		FromCommandLine: t.FromCommandLine,
 		Agents:          t.Agents,
 		Action:          action,
 		Implements:      implements,

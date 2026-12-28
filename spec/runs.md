@@ -311,7 +311,9 @@ does not ask either whether to do what it is told. All of this has to hold:
 - For a retry, all of this holds for the Run that it retries too, and for the one that that
   one retried, as the inputs are theirs: the Run of an agent or of a Trigger is asked about
   as much when a person retries it. So is a retry of a Run that is no longer kept.
-- Nothing written through the API shaped its target, nor that of a Run on the way.
+- Nothing written through the API shaped its target, nor that of a Run on the way, but for
+  what was applied [at the command line](#what-a-person-applied-with--f) when the origin
+  principal is a `user:`.
 - No agent was the last to write a part of the spec of its target, or of an Overlay
   that patches it, nor of the target of a Run on the way, as
   [below](#programs-from-an-agent). A person who applies sees what changes; of what an
@@ -321,11 +323,33 @@ By hand means no more than that: `api/run` of a user without an agent marker. Th
 looks for no terminal, so a script, a cron job or a CI job of the user runs as freely.
 
 So the approval stays for an agent, for a Trigger, for a Command that came through the
-API or that an agent applied last, for `privilege: root`, for every delete, and on a
-server. The effective traits are `irreversible` all the same, for the Policies, wherever
+API other than from a person at the command line, or that an agent applied last, for
+`privilege: root`, for every delete, and on a server. The effective traits are `irreversible` all the same, for the Policies, wherever
 they are shown, and for what is derived from them; `reversibilityAssumed` says so of an
 action that nobody wrote it of
 ([`rendered.md`](rendered.md#rendered)).
+
+##### What a person applied with `-f`
+
+`up1x apply -f` writes through the API, and yet what a person applies with it is theirs as
+what is in the files is. So a contribution through the API
+([`rendered.md`](rendered.md#rendered)) does not count there when it is a field of the
+declared spec of the object itself, or its declaration, whose field manager is `cli`, and the
+last write as that field manager came through the surface `cli`. Every contribution has to be
+such a one. These count as before:
+
+- a field of any other field manager, such as `mcp`, `web` or `suspend`, or one written as
+  `cli` through another surface;
+- an Overlay written through the API, whoever wrote it;
+- what came by way of an object that the target refers to, or, for a child, of its
+  Composition;
+- one of which the store does not tell the surface.
+
+A revert counts as a write by whoever runs it, whoever wrote the revision that it goes back
+to: what a person reverts to is theirs, and what an agent reverts to is not a person's.
+
+It frees nothing for an agent, also not for one that the user trusts, and no `allow` counts
+for such a target.
 
 #### Programs from an agent
 

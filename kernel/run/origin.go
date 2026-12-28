@@ -19,8 +19,9 @@ import (
 // that made it was asked for with api/run by its principal, and none of them runs for an
 // agent (forAgent), was caused by an apply, an event or a change of an object, or runs on an
 // object that a write through the API shaped or an agent wrote last, and whose steps it may
-// so have chosen. A retry takes the inputs of the Run that it retries, so that one has to be
-// so too, and a Run that is gone does not tell.
+// so have chosen. What a person applied at the command line does not count as such a write
+// for a Run of a person. A retry takes the inputs of the Run that it retries, so that one
+// has to be so too, and a Run that is gone does not tell.
 func byHand(ctx context.Context, tx *store.Tx, c Created, env Env) (bool, error) {
 	for {
 		s := c.Spec
@@ -46,14 +47,39 @@ func byHand(ctx context.Context, tx *store.Tx, c Created, env Env) (bool, error)
 		if err != nil || !ok {
 			return false, err
 		}
-		if r, _, err := render.ReadRendered(rec); err != nil || len(r.APIContribution) > 0 {
-			return false, err
-		}
-		if agents, err := agentsOf(ctx, tx, env, rec); err != nil || len(agents) > 0 {
+		if own, err := shapedByHand(ctx, tx, env, s.Principal, rec); err != nil || !own {
 			return false, err
 		}
 		c = next
 	}
+}
+
+// shapedByHand reports whether no agent wrote rec last, and no write through the API shaped
+// it but, for a Run whose principal by is a person, what a person applied at the command line.
+func shapedByHand(ctx context.Context, tx *store.Tx, env Env, by string, rec store.Record) (bool, error) {
+	r, _, err := render.ReadRendered(rec)
+	if err != nil {
+		return false, err
+	}
+	if len(r.APIContribution) > 0 {
+		if p, err := principal.Parse(by); err != nil || p.IsAgent() || !fromCommandLine(rec, r.APIContribution) {
+			return false, err
+		}
+	}
+	agents, err := agentsOf(ctx, tx, env, rec)
+	return err == nil && len(agents) == 0, err
+}
+
+// fromCommandLine returns policy.Subject.FromCommandLine of the object rec, which writes
+// through the API shaped as cs says: each of cs is a field of rec, or its declaration, that
+// up1x apply -f wrote. Any client may write as that field manager, so the surface of its
+// last write has to be the command line too, which an object from before the store kept it
+// does not tell. Whether an agent wrote it is for agentsOf to say.
+func fromCommandLine(rec store.Record, cs []render.Contribution) bool {
+	const cli = string(principal.CLI)
+	return len(cs) > 0 && !slices.ContainsFunc(cs, func(c render.Contribution) bool {
+		return c.DeclaredBy != cli && (c.Field == "" || c.FieldManager != cli || rec.Writers[cli].Surface != cli)
+	})
 }
 
 // forAgent reports whether the Run c runs for an agent, other than for one that the user

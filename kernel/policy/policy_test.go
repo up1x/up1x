@@ -298,7 +298,7 @@ func siteTreeOf(t *testing.T, e *env, by string) []policy.Node {
 	if err != nil {
 		t.Fatalf("render the Site: %v", err)
 	}
-	parent, err := policy.SubjectOf(policy.Target{Object: site, Result: res, Owners: kerneltest.OwnedBy(site, by)}, render.LifecycleConverge, nil)
+	parent, err := policy.SubjectOf(policy.Target{Object: site, Result: res, Owners: kerneltest.OwnedBy(site, by), FromCommandLine: by == "cli"}, render.LifecycleConverge, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -678,17 +678,20 @@ func TestOnlyWhatAPersonTypesOnTheirMachineIsFreeOfAnAssumedApproval(t *testing.
 			for _, byHand := range []bool{true, false} {
 				for traits, set := range map[string]kinds.Traits{"unwritten": {}, "irreversible": {Reversibility: kinds.Irreversible}, "root": {Privilege: kinds.PrivilegeRoot}} {
 					for writer, wrote := range map[string]struct {
-						viaAPI bool
-						agents []string
+						viaAPI, cli bool
+						agents      []string
 					}{
 						"a person": {}, "an agent": {agents: []string{"agent:budi"}}, "a person through the API": {viaAPI: true},
+						"a person at the command line": {viaAPI: true, cli: true}, "an agent at the command line": {viaAPI: true, cli: true, agents: []string{"agent:budi"}},
 					} {
 						s := e.subject(t, e.service(t, "web", nil), nil, "remove")
-						s.Traits, s.APIContribution, s.Agents = unwritten.Heavier(set), wrote.viaAPI, wrote.agents
+						s.Traits, s.APIContribution, s.FromCommandLine, s.Agents = unwritten.Heavier(set), wrote.viaAPI, wrote.cli, wrote.agents
 						req.ByHand = byHand
 						d := evaluate(t, e, s, req)
-						// By hand, an agent is one that the user trusts as themselves.
-						want := profile == "local" && byHand && traits == "unwritten" && writer == "a person"
+						// By hand, an agent is one that the user trusts as themselves, for
+						// what the files declare alone.
+						want := profile == "local" && byHand && traits == "unwritten" &&
+							(writer == "a person" || writer == "a person at the command line" && who == "a person")
 						if got := !d.Denied && len(d.Obligations) == 0; got != want {
 							t.Errorf("%s, %s, by hand %t, %s, written by %s: free %t, want %t", profile, who, byHand, traits, writer, got, want)
 						}
@@ -705,8 +708,8 @@ func TestOnlyWhatAPersonTypesOnTheirMachineIsFreeOfAnAssumedApproval(t *testing.
 			}
 		}
 	}
-	if free != 2 {
-		t.Errorf("%d combinations are free, want one of a person and one of an agent", free)
+	if free != 3 {
+		t.Errorf("%d combinations are free, want two of a person and one of an agent", free)
 	}
 	// To a Policy the action is irreversible all the same.
 	e := mustLoad(t, "policies:\n  - { name: ask, kind: Service, when: irreversible, approve: owner }\n")
@@ -716,6 +719,34 @@ func TestOnlyWhatAPersonTypesOnTheirMachineIsFreeOfAnAssumedApproval(t *testing.
 	req.ByHand = true
 	if d := evaluate(t, e, s, req); len(d.Obligations) != 1 || !slices.Equal(d.Obligations[0].Policies, []string{"ask"}) {
 		t.Errorf("a Policy that asks for what is irreversible gives %+v, want its approval", d)
+	}
+}
+
+func TestAChildOfWhatAPersonAppliedAtTheCommandLineIsNotTheirsToType(t *testing.T) {
+	t.Parallel()
+	nodes := siteTreeOf(t, mustLoad(t, ""), "cli")
+	if s := nodes[0].Subject; !s.APIContribution || !s.FromCommandLine {
+		t.Errorf("the Composition = %t, %t, want it from the command line", s.APIContribution, s.FromCommandLine)
+	}
+	for _, n := range nodes[1:] {
+		if s := n.Subject; !s.APIContribution || s.FromCommandLine {
+			t.Errorf("the child %s = %t, %t, want it shaped by its parent, not by fields of its own", n.Name, s.APIContribution, s.FromCommandLine)
+		}
+	}
+}
+
+func TestAnAllowFreesNothingFromTheCommandLine(t *testing.T) {
+	t.Parallel()
+	e := mustLoad(t, "policies:\n  - { name: free, kind: Service, action: remove, allow: true }\n")
+	s := e.subject(t, e.service(t, "web", nil), nil, "remove")
+	req := owner
+	req.ByHand = true
+	if d := evaluate(t, e, s, req); len(d.Obligations) != 0 {
+		t.Errorf("of the files = %+v, want it allowed", d)
+	}
+	s.APIContribution, s.FromCommandLine = true, true
+	if d := evaluate(t, e, s, req); len(d.Obligations) != 1 {
+		t.Errorf("from the command line = %+v, want an approval of what is irreversible", d)
 	}
 }
 

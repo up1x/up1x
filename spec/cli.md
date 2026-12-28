@@ -273,8 +273,9 @@ a context. `-f -` reads manifests from standard input.
 
 - The objects are written as those of the surface `cli` ([`apply.md`](apply.md)): a field that the files of the
   workspace set to another value is a conflict, which `--force` takes over, but not for an
-  agent. An `allow` does not count for such an object, and a Run on a Command asks for an approval
-  also when a person types it.
+  agent. An `allow` does not count for such an object. A Command or a Workflow that a person
+  applied so asks for no more than one of the files when a person
+  [types](runs.md#what-a-person-types) its Run.
 - Nothing is pruned. An object that is no longer in the file stays until `up1x delete`, and an
   apply of the workspace leaves it alone.
 - The workspace has to be applied once before: until then the kernel knows no kinds, and refuses the

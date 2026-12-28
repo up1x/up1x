@@ -196,7 +196,7 @@ func orEmpty(m map[string]any) map[string]any {
 // own. A child of a Composition is judged as a Run on the Composition at the top
 // would judge it, which declares it.
 func policyTarget(ctx context.Context, tx *store.Tx, env Env, rec store.Record, res *render.Result) (policy.Target, error) {
-	t := policy.Target{Object: rec.Object, Result: res, Owners: rec.Owners}
+	t := policy.Target{Object: rec.Object, Result: res, Owners: rec.Owners, FromCommandLine: fromCommandLine(rec, res.APIContribution)}
 	stored, _, err := render.ReadRendered(rec)
 	if err != nil {
 		return policy.Target{}, err

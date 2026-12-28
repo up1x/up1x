@@ -15,19 +15,6 @@ func commandManifest(name string) string {
 	return "apiVersion: exec.up1x.dev/v1alpha1\nkind: Command\nmetadata: { name: " + name + " }\nspec: { argv: [echo, ran-" + name + "] }\n"
 }
 
-// ranOnceApproved runs the Command name, which waits for an approval as it did not come
-// from the files of the workspace, approves that, and returns the log of the Run.
-func (w *world) ranOnceApproved(name string) string {
-	w.t.Helper()
-	run := awaited(w.t, w.up1x(nil, "run", name))
-	w.must("approve", run)
-	var log string
-	if !eventually(func() bool { log = w.up1x(nil, "logs", run).stdout; return log != "" }) {
-		w.t.Errorf("the Run of %s has no log", name)
-	}
-	return log
-}
-
 func TestAFileOfManifestsIsAppliedNextToTheFilesOfTheWorkspace(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
@@ -47,9 +34,7 @@ func TestAFileOfManifestsIsAppliedNextToTheFilesOfTheWorkspace(t *testing.T) {
 	if n := strings.Count(r.stdout, "only in the store"); n != 1 || !strings.Contains(r.stdout, "Command/job, Command/other;") || !strings.Contains(r.stdout, "include") {
 		t.Errorf("the apply prints %q, want one line that both are only in the store", r.stdout)
 	}
-	if log := w.ranOnceApproved("job"); !strings.Contains(log, "ran-job") {
-		t.Errorf("run job prints %q", log)
-	}
+	w.wantPrints("applied from its file", nil, "ran-job\n", "run", "job")
 	if after := w.object("command/old")["metadata"]; !equalJSON(t, before, after) {
 		t.Errorf("metadata of the other Command = %v, want %v", after, before)
 	}
@@ -187,9 +172,7 @@ func TestAFileOfManifestsGoesToTheWorkspaceThatIsChosen(t *testing.T) {
 	if r := w.from(below, "apply", "-f", "job.yaml"); r.code != 0 {
 		t.Fatalf("apply below = %d %q", r.code, r.stderr)
 	}
-	if log := w.ranOnceApproved("below"); !strings.Contains(log, "the folder of the workspace") {
-		t.Errorf("run below prints %q", log)
-	}
+	w.wantPrints("applied from below", nil, "the folder of the workspace\n", "run", "below")
 	w.must("apply", "-C", "below", "-f", "job.yaml")
 
 	if r := w.must("-g", "apply", "-f", "job.yaml"); !strings.Contains(r.stdout, "Command/above") {

@@ -84,6 +84,10 @@ type Subject struct {
 	APIContribution bool
 	// Contributions are the ways in which that is so, as far as they are known.
 	Contributions []render.Contribution
+	// FromCommandLine reports a target that has an APIContribution, all of which an apply
+	// at the command line gave the object itself. It counts for what a person types alone,
+	// never for an allow.
+	FromCommandLine bool
 	// Agents are the agents that were the last to write a part of the spec of the
 	// target, or of an Overlay that patches it. For a child of a Composition they are those
 	// of the Composition at the top, and for an object in a slot also those of the
@@ -553,8 +557,11 @@ func (set *Set) defaults(s Subject, req Request, allows []*Policy) ([]Cause, str
 	// What a person types on their own machine is their decision already, unless
 	// someone said that it cannot be undone, or an agent may have written it: through
 	// the API, or in the files as the last one to apply a change of it. A person who
-	// applies sees what changes; of what an agent applied, the approval tells first.
-	typed := t.Assumed && req.ByHand && !serve && !s.APIContribution && len(s.Agents) == 0
+	// applies sees what changes; of what an agent applied, the approval tells first. What
+	// they applied at the command line is theirs as what is in the files is, but for an
+	// agent that they trust, which has the files alone.
+	theirs := !s.APIContribution || s.FromCommandLine && !agent
+	typed := t.Assumed && req.ByHand && !serve && theirs && len(s.Agents) == 0
 
 	var causes []Cause
 	if irreversible && !typed && !freed(func(p *Policy) bool { return names(p) || slices.Contains(p.traits().Reversibility, kinds.Irreversible) }) {

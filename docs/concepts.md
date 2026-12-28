@@ -73,8 +73,8 @@ one `format` in the workspace of `-g` does for every folder.
 
 An object need not be in a file of the workspace. `up1x apply -f job.yaml` stores what the
 manifests in `job.yaml` declare, also with `-g` or `-p`, and takes nothing away; `up1x delete`
-does. It is then only in the store, and a command among them asks for your approval each time it
-runs. To keep it for good, name the file under `include`.
+does. It is then only in the store. You run a command among them as one of your files, but an
+`allow` does not count for it. To keep it for good, name the file under `include`.
 
 ## Packages
 

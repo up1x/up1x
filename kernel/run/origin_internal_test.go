@@ -51,6 +51,14 @@ func originStore(t *testing.T, runs map[string]kinds.RunSpec) (*store.Store, Env
 		rec.Writers = map[string]store.Writer{manager: {Principal: anAgent, Surface: surface}}
 		return rec
 	}
+	// manifest is a Gadget that a person applied as the field manager cli from surface, and
+	// that more shaped too.
+	manifest := func(name, surface string, more ...any) store.Record {
+		rec := gadget(name)
+		rec.Writers = map[string]store.Writer{"cli": {Principal: aPerson, Surface: surface}}
+		rec.Rendered = map[string]any{"apiContribution": append([]any{map[string]any{"declaredBy": "cli"}, map[string]any{"field": "size", "fieldManager": "cli"}}, more...)}
+		return rec
+	}
 	agentic := gadget("agentic", aPerson)
 	agentic.Rendered = map[string]any{"actions": map[string]any{"run": map[string]any{"agentic": true}}}
 	childOf := func(name, parent string) store.Record {
@@ -71,6 +79,7 @@ func originStore(t *testing.T, runs map[string]kinds.RunSpec) (*store.Store, Env
 		for _, rec := range []store.Record{
 			gadget("mine", aPerson), gadget("theirs", anAgent), gadget("mixed", aPerson, anAgent), gadget("patched", aPerson), overlay("patched", "mcp", "mcp"), gadget("unwritten"),
 			by("filed", render.FieldManagerRootFiles, "cli"), by("filed-by-mcp", render.FieldManagerRootFiles, "mcp"), by("sent", "cli", "cli"), agentic,
+			manifest("typed", "cli"), manifest("typed-in-a-browser", "web"), manifest("typed-and-patched", "cli", map[string]any{"overlay": "theirs"}),
 			gadget("filed-patch", aPerson), overlay("filed-patch", render.FieldManagerRootFiles, "cli"),
 			childOf("of-mine", "mine"), childOf("of-theirs", "theirs"), childOf("of-gone", "gone"),
 		} {
@@ -255,6 +264,17 @@ func TestAnAgentThatTheUserTrustsAtTheCommandLineCountsAsTheUser(t *testing.T) {
 		"for-an-event-of-sent":       {on("mine", anAgent, "event", behalf("sent")), false, []string{anAgent}},
 		"a-step-for-an-event":        {on("mine", anAgent, "", step("for-an-event-of-filed")), false, nil},
 		"a-step-of-one-that-is-gone": {on("mine", anAgent, "", step("gone")), false, []string{anAgent, policy.UnknownAgent}},
+
+		// What a person applied with up1x apply -f is theirs, but not for the agent.
+		"a-person-on-typed":                    {on("typed", aPerson, "cli"), true, nil},
+		"a-persons-step-of-typed":              {on("mine", aPerson, "", step("a-person-on-typed")), true, nil},
+		"a-persons-step-of-that":               {on("mine", aPerson, "", step("a-persons-step-of-typed")), true, nil},
+		"an-agent-on-typed":                    {on("typed", anAgent, "cli"), true, nil},
+		"an-agents-step-of-typed":              {on("mine", anAgent, "", step("an-agent-on-typed")), false, nil},
+		"a-person-on-typed-in-a-browser":       {on("typed-in-a-browser", aPerson, "cli"), true, nil},
+		"a-persons-step-of-typed-in-a-browser": {on("mine", aPerson, "", step("a-person-on-typed-in-a-browser")), false, nil},
+		"a-person-on-typed-and-patched":        {on("typed-and-patched", aPerson, "cli"), true, nil},
+		"a-persons-step-of-typed-and-patched":  {on("mine", aPerson, "", step("a-person-on-typed-and-patched")), false, nil},
 	}
 	runs := map[string]kinds.RunSpec{}
 	for name, tt := range cases {
@@ -300,6 +320,38 @@ func TestAnAgentThatTheUserTrustsAtTheCommandLineCountsAsTheUser(t *testing.T) {
 		}
 		return nil
 	})
+}
+
+func TestOnlyTheOwnFieldsOfAnObjectComeFromTheCommandLine(t *testing.T) {
+	t.Parallel()
+	at := func(surface string) map[string]store.Writer {
+		return map[string]store.Writer{"cli": {Principal: aPerson, Surface: surface}}
+	}
+	declared, field := render.Contribution{DeclaredBy: "cli"}, render.Contribution{Field: "argv", FieldManager: "cli"}
+	ref := &render.ObjectRef{APIVersion: "example.com/v1", Kind: "Gadget", Name: "other"}
+	for name, tt := range map[string]struct {
+		writers map[string]store.Writer
+		cs      []render.Contribution
+		want    bool
+	}{
+		"declared there":                       {at("cli"), []render.Contribution{declared, field}, true},
+		"a field of an object of the files":    {at("cli"), []render.Contribution{field}, true},
+		"declared there, all of it from files": {nil, []render.Contribution{declared}, true},
+		"nothing that is known":                {at("cli"), nil, false},
+		"what nobody knows":                    {at("cli"), []render.Contribution{declared, field, {}}, false},
+		"a field without a field manager":      {at("cli"), []render.Contribution{declared, {Field: "argv"}}, false},
+		"a field of another field manager":     {at("cli"), []render.Contribution{declared, field, {Field: "env", FieldManager: "mcp"}}, false},
+		"declared by another field manager":    {at("cli"), []render.Contribution{{DeclaredBy: "web"}, field}, false},
+		"an Overlay":                           {at("cli"), []render.Contribution{declared, field, {Overlay: "loud"}}, false},
+		"by way of another object":             {at("cli"), []render.Contribution{declared, field, {Ref: ref, Via: &field}}, false},
+		"a child of a Composition":             {at("cli"), []render.Contribution{{Ref: ref, Via: &declared}}, false},
+		"written as cli from a browser":        {at("web"), []render.Contribution{declared, field}, false},
+		"written before the store kept who":    {nil, []render.Contribution{declared, field}, false},
+	} {
+		if got := fromCommandLine(store.Record{Writers: tt.writers}, tt.cs); got != tt.want {
+			t.Errorf("%s: %t, want %t", name, got, tt.want)
+		}
+	}
 }
 
 func TestTheMarkNeedsTheWorkspace(t *testing.T) {
