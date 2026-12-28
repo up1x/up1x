@@ -377,7 +377,7 @@ func TestAnUpgradeMayDropAChildOfAComposition(t *testing.T) {
 	e.confirm()
 
 	// A Site that does not fit is told once, not again for each child.
-	e.write("pkgs/svc/defs/site.yaml", strings.Replace(dropped, "dbTest: { type: object, additionalProperties: true }", "dbTest: { type: string }", 1))
+	e.write("pkgs/svc/defs/site.yaml", strings.Replace(dropped, "dbTest: { type: object, additionalProperties: true }", "dbTest: { type: object, required: [size], additionalProperties: true }", 1))
 	before, keys := e.lockFile(), e.keys()
 	_, err := e.try(apply.WorkspaceRequest{DryRun: true})
 	ae := refused(t, err, apply.ReasonInvalidSpec)
@@ -454,7 +454,7 @@ func TestAnUpgradeShowsNoOtherTraitsOfACompositionThatStays(t *testing.T) {
 		"  compose: [{ id: it, template: { apiVersion: dev.example.com/v1, kind: Host } }]\n" +
 		"  actions:\n    - { name: up, calls: [{ id: a, child: it, action: deploy }] }\n" +
 		"    - { name: heavy, traits: { privilege: root }, calls: [{ id: a, child: it, action: deploy }] }\n" +
-		"    - { name: tell, calls: [{ id: a, child: it, action: deploy }, { id: b, slot: tell, action: send }] }\n"
+		"    - { name: tell, calls: [{ id: a, child: it, action: deploy }, { id: b, slot: tell, action: send, with: { text: done } }] }\n"
 	fs := wsFiles(localDev("traits: [{ kind: Host, action: deploy, set: { idempotent: false } }, { kind: Farm, action: up, set: { reversibility: irreversible } }]\n"))
 	fs["pkgs/dev/defs/farm.yaml"] = nested
 	fs["pkgs/dev/defs/estate.yaml"] = strings.NewReplacer("farms", "estates", "farm", "estate", "Farm", "Estate", "kind: Host }", "kind: Farm }",

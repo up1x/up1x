@@ -116,6 +116,12 @@ func Digest(doc any) (string, error) {
 // whose value a 64-bit float does not hold exactly never matches, and the
 // schema is then not evaluated at all.
 func (s *Schema) Validate(instance any) error {
+	return s.validate(instance, nil)
+}
+
+// validate is Validate, without the failures that certain, when it is set, does not
+// report as certain.
+func (s *Schema) validate(instance any, certain func(*jsonschema.ValidationError) bool) error {
 	var ps problems
 	if checkNumbers(instance, "", ps.add); len(ps) > 0 {
 		return NewValidationError(ps)
@@ -124,6 +130,11 @@ func (s *Schema) Validate(instance any) error {
 		var ve *jsonschema.ValidationError
 		if !errors.As(err, &ve) {
 			return fmt.Errorf("validate: %w", err)
+		}
+		if certain != nil {
+			if ve = prune(ve, certain); ve == nil {
+				return nil
+			}
 		}
 		return NewValidationError(failuresOf(ve, instance, s.fieldsAt(instance)))
 	}

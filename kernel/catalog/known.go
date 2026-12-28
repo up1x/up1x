@@ -1,0 +1,109 @@
+package catalog
+
+import (
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/up1x/up1x/kernel/expr"
+	"github.com/up1x/up1x/kernel/kinds"
+	"github.com/up1x/up1x/kernel/schema"
+)
+
+// unread returns the value of vs with each value that a template reads not known yet. A
+// template that fails then fails whatever it reads.
+func unread(vs *expr.Values) (any, error) {
+	var unknown []expr.Attribute
+	for _, name := range vs.Uses() {
+		unknown = append(unknown, expr.Attribute{name})
+	}
+	return vs.Eval(nil, unknown...)
+}
+
+// isUnknown reports whether v stands for a value that is not known yet.
+func isUnknown(v any) bool {
+	_, ok := expr.Unknown(v)
+	return ok
+}
+
+// checkKnown checks v, what the templates vs at ptr give as far as it is known, against
+// the schema s of what, such as a child. What depends on a value that is not known yet is
+// left to the rendering, but for a template whose type s takes in no case.
+func checkKnown(s *schema.Schema, v any, vs *expr.Values, ptr, what string, fail func(string, string, ...any)) {
+	// A sensitive value may be a reference to a Secret in place of what the schema says.
+	unknown := func(n schema.Node, v any) bool { return isUnknown(v) || n.Flag(KeywordSensitive) }
+	if err := s.ValidateKnown(v, unknown); err != nil {
+		ve, ok := errors.AsType[*schema.ValidationError](err)
+		if !ok {
+			fail(ptr, "%s: %v", what, err)
+			return
+		}
+		for _, p := range ve.Problems {
+			fail(ptr+p.Pointer, "%s: %s", what, p.Message)
+		}
+	}
+	walk(s.Root(), v, "", func(n schema.Node, v any, at string) bool {
+		if n.Flag(KeywordSensitive) || !isUnknown(v) {
+			return !n.Flag(KeywordSensitive)
+		}
+		// A null may count as missing.
+		if t, ok := vs.JSONType(at); ok && t != "null" && !mayTake(n, t) {
+			ts, _ := n.Types()
+			fail(ptr+at, "%s: the expression gives %s, want %s", what, t, strings.Join(ts, " or "))
+		}
+		return false
+	})
+}
+
+// mayTake reports whether n allows some value of the JSON type t. A number may be an
+// integer.
+func mayTake(n schema.Node, t string) bool {
+	return allowsType(n, t) || t == "number" && allowsType(n, "integer")
+}
+
+// checkInputs checks the inputs that the call gives, with at ptr and those of the action a
+// of the Composition k that the called action takes by the same name.
+func (cc *ComposedCall) checkInputs(k *Kind, a *kinds.Action, ptr string, fail func(string, string, ...any)) {
+	callee, what := cc.Interface, "Interface"
+	if cc.Child != nil {
+		callee, what = cc.Child.Kind, "kind"
+	}
+	what = fmt.Sprintf("action %s of %s %s", cc.Action, what, callee.Name())
+	vs := cc.With
+	if vs == nil {
+		vs = expr.PlainValues(map[string]any{})
+	}
+	v, err := unread(vs)
+	if err != nil {
+		valueProblems(err, ptr, fail)
+		return
+	}
+	inputs, _ := v.(map[string]any)
+	s := callee.Inputs(cc.Action)
+	if s == nil {
+		if called := callee.Action(cc.Action); len(inputs) > 0 && called.Inputs == nil && called.InputsFrom == nil {
+			fail(ptr, "%s takes no inputs", what)
+		}
+		return
+	}
+	own := root(k.Inputs(a.Name))
+	may := own.WithBranches()
+	for _, name := range s.Root().Properties() {
+		if _, ok := inputs[name]; ok {
+			continue
+		}
+		given := own.Property(name)
+		if a.InputsFrom == nil && (!may.Known() || given.Never() || may.Closed() && !may.Property(name).Known()) {
+			continue
+		}
+		inputs[name] = map[string]any{expr.UnknownKey: []any{"inputs"}}
+		n := s.Root().Property(name)
+		ts, typed := given.Types()
+		if typed && len(ts) > 0 && !n.Flag(KeywordSensitive) && !slices.ContainsFunc(ts, func(t string) bool { return mayTake(n, t) }) {
+			want, _ := n.Types()
+			fail(ptr, "%s: the input %s of action %s is %s, want %s", what, name, a.Name, strings.Join(ts, " or "), strings.Join(want, " or "))
+		}
+	}
+	checkKnown(s, inputs, vs, ptr, what, fail)
+}

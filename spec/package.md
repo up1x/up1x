@@ -488,6 +488,13 @@ its line and column, all at once.
     naming a field of the spec that refers to one object through an
     Interface; the `action` of a call is an action of that child or of that
     Interface;
+  - writes in each template a `spec` that the schema of the kind of the child takes, and
+    in each call a `with` that the inputs of the called action take, with those inputs of
+    its own action that the call passes on by name. A value whose template reads something
+    is not known yet: only the type of its expression counts, when it has one. What such a
+    value decides, as in `if`, `anyOf` or `oneOf`, is checked when an object is rendered,
+    as everything is then. An action without `inputs` takes no `with`, and one with
+    `inputsFrom` is not checked here;
   - nests at most 10 Compositions deep, its own included, in no cycle;
   - renders at most 1000 objects with its children, to any depth, its own
     object included.

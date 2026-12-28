@@ -312,3 +312,156 @@ func TestTheHeaviestTraitsOfACompositionAreThoseOfWhatItCalls(t *testing.T) {
 		}
 	}
 }
+
+// apiFiles are a workspace with the Package api, whose plugin owns Api, with an if like
+// that of a real one, and the Package stack, whose Composition Site has body as its
+// compose and actions.
+func apiFiles(body string) map[string]string {
+	return map[string]string{
+		"up1x.yaml":                  workspaceFile("", "api", "stack"),
+		"pkgs/api/up1x-package.yaml": pluginPackage("api", "1.0.0", "{ kinds: [Api], actions: true }", ""),
+		"pkgs/api/bin/plugin":        "#!/bin/sh\n",
+		"pkgs/api/defs/api.yaml": definition("api.example.com", "Api", "apis", `  owner: { plugin: api }
+  versions:
+    - name: v1
+      schema:
+        spec:
+          type: object
+          required: [baseURL]
+          properties:
+            baseURL: { type: string }
+            retries: { type: integer }
+            labels: { type: object, additionalProperties: { type: string } }
+            token: { type: string, x-up1x-ref: { kind: up1x.dev/Secret }, x-up1x-sensitive: true }
+            auth:
+              type: object
+              required: [type]
+              properties: { type: { enum: [bearer, header] }, name: { type: string } }
+              if: { properties: { type: { const: header } } }
+              then: { required: [name] }
+              else: { not: { required: [name] } }
+            check:
+              oneOf:
+                - { type: object, required: [port], properties: { kind: { const: tcp }, port: { type: integer } } }
+                - { type: object, required: [path], properties: { kind: { const: http }, path: { type: string } } }
+            inputs: { type: object }
+            next: { $ref: "#/$defs/next" }
+          $defs: { next: { type: object, properties: { next: { $ref: "#/$defs/next", default: {} } } } }
+  actions:
+    - { name: get, traits: `+userTraits+`, inputs: { type: object, required: [path], properties: { path: { type: string }, limit: { type: integer }, key: { type: string, x-up1x-sensitive: true } } } }
+    - { name: ping, traits: `+userTraits+` }
+    - { name: call, traits: `+userTraits+`, inputsFrom: { path: spec.inputs } }
+`),
+		"pkgs/stack/up1x-package.yaml": "package: { name: stack, version: 1.0.0 }\ndefinitions: [\"defs/*.yaml\"]\n",
+		"pkgs/stack/defs/site.yaml": definition("stack.example.com", "Site", "sites", `  owner: { compose: true }
+  versions: [{ name: v1, schema: { spec: { type: object, properties: { url: { type: string }, port: { type: integer }, size: { type: number }, auth: { enum: [bearer, header] }, any: {} } } } }]
+`+body),
+	}
+}
+
+// siteOf is the compose of a Site whose child api has the spec, each on a line of its own.
+func siteOf(spec string) string {
+	return "  compose:\n    - id: api\n      template:\n        apiVersion: api.example.com/v1\n        kind: Api\n        spec: " + spec + "\n"
+}
+
+func TestAChildIsCheckedAgainstTheSchemaOfItsKind(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct{ spec, msg string }{
+		"a field that is not there":           {`{ baseURL: x, baseUrl: y }`, `child api of kind api.example.com/Api: unknown field "baseUrl"; did you mean "baseURL"?`},
+		"one that an expression gives":        {`{ baseURL: x, baseUrl: "${self.spec.url}" }`, `unknown field "baseUrl"; did you mean "baseURL"?`},
+		"a value of another type":             {`{ baseURL: 5 }`, `child api of kind api.example.com/Api: got number, want string`},
+		"a required field left out":           {`{}`, `missing required field "baseURL"`},
+		"an expression of another type":       {`{ baseURL: "${self.spec.port}" }`, `child api of kind api.example.com/Api: the expression gives integer, want string`},
+		"text for an integer":                 {`{ baseURL: x, retries: "${self.spec.port}0" }`, `the expression gives string, want integer`},
+		"an expression that reads nothing":    {`{ baseURL: "${1 + 1}" }`, `got number, want string`},
+		"a type beside an unknown value":      {`{ baseURL: "${self.spec.url}", retries: many }`, `got string, want integer`},
+		"a value that a branch rejects":       {`{ baseURL: "${self.spec.url}", auth: { type: header } }`, `missing required field "name"`},
+		"a value that no branch takes":        {`{ baseURL: "${self.spec.url}", check: { kind: tcp } }`, `missing required field "port"`},
+		"a field of an object with an if":     {`{ baseURL: x, auth: { type: "${self.spec.auth}", nam: y } }`, `unknown field "nam"; did you mean "name"?`},
+		"a free field of another type":        {`{ baseURL: x, labels: { a: "${self.spec.port}" } }`, `the expression gives integer, want string`},
+		"an expression that always fails":     {`{ baseURL: "${string(1 / 0)}", retries: "${[1][5]}" }`, `division by zero`},
+		"a member that the expression misses": {`{ baseURL: x, auth: { name: "${self.spec.url}" } }`, `missing required field "type"`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := install(t, apiFiles(siteOf(tc.spec)), nil)
+			wantProblem(t, r.err, siteFile, tc.msg)
+			for _, e := range asErrors(t, r.err) {
+				if e.Pos.Line != 14 {
+					t.Errorf("problem %v, want all on line 14, that of the spec", e)
+				}
+			}
+		})
+	}
+	for name, spec := range map[string]string{
+		"if with an unknown value":            `{ baseURL: x, auth: { type: "${self.spec.auth}" } }`,
+		"else with an unknown value":          `{ baseURL: x, auth: { type: "${self.spec.auth}", name: y } }`,
+		"oneOf with an unknown value":         `{ baseURL: x, check: { kind: http, path: "${self.spec.url}" } }`,
+		"oneOf that an unknown value chooses": `{ baseURL: x, check: { kind: "${self.spec.url}", path: y } }`,
+		"free fields":                         `{ baseURL: x, labels: { a: b, c: "${self.spec.url}" } }`,
+		"an expression that may fail":         `{ baseURL: "${has(self.spec.url) ? self.spec.url : string(1 / 0)}", retries: "${self.spec.port > 1 || 1 / 0 > 1 ? 1 : 2}" }`,
+		"defaults that hold themselves":       `{ baseURL: x, next: {} }`,
+		"an expression of any type":           `{ baseURL: "${self.spec.any}", labels: "${self.spec.any}" }`,
+		"a number for an integer":             `{ baseURL: x, retries: "${self.spec.size}" }`,
+		"a Secret for a sensitive value":      `{ baseURL: x, token: { secret: api, key: "${self.spec.url}" } }`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			mustInstall(t, apiFiles(siteOf(spec)))
+		})
+	}
+}
+
+func TestTheInputsOfACallAreCheckedAgainstItsAction(t *testing.T) {
+	t.Parallel()
+	site := func(inputs, call string) map[string]string {
+		return apiFiles(siteOf("{ baseURL: x }") + "  actions:\n    - name: show\n      inputs: " + inputs + "\n      calls:\n        - " + call + "\n")
+	}
+	for name, tc := range map[string]struct{ inputs, call, msg string }{
+		"an input that is not there":             {"{}", `{ id: a, child: api, action: get, with: { path: /, limt: 5 } }`, `action get of kind api.example.com/Api: unknown field "limt"; did you mean "limit"?`},
+		"a value of another type":                {"{}", `{ id: a, child: api, action: get, with: { path: 5 } }`, `action get of kind api.example.com/Api: got number, want string`},
+		"an expression of another type":          {"{ properties: { num: { type: integer } } }", `{ id: a, child: api, action: get, with: { path: "${inputs.num}" } }`, `the expression gives integer, want string`},
+		"a required input left out":              {"{ properties: { num: { type: integer } } }", `{ id: a, child: api, action: get }`, `missing required field "path"`},
+		"an input that the parent does not take": {"{ type: object, additionalProperties: false }", `{ id: a, child: api, action: get }`, `missing required field "path"`},
+		"an input of the parent of another type": {"{ properties: { path: { type: integer } } }", `{ id: a, child: api, action: get }`, `action get of kind api.example.com/Api: the input path of action show is integer, want string`},
+		"an expression that always fails":        {"{}", `{ id: a, child: api, action: ping, with: { path: "${string(1 / 0)}" } }`, `division by zero`},
+		"inputs to an action with none":          {"{}", `{ id: a, child: api, action: ping, with: { path: / } }`, `action ping of kind api.example.com/Api takes no inputs`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := install(t, site(tc.inputs, tc.call), nil)
+			wantProblem(t, r.err, siteFile, tc.msg)
+			if errs := asErrors(t, r.err); len(errs) != 1 || errs[0].Pos.Line != 19 {
+				t.Errorf("problems = %v, want one on line 19, that of the call", errs)
+			}
+		})
+	}
+	for name, tc := range map[string]struct{ inputs, call string }{
+		"a number of the parent for an integer":   {"{ properties: { path: { type: string }, limit: { type: number } } }", `{ id: a, child: api, action: get }`},
+		"an input of the parent by the same name": {"{ properties: { path: { type: string } } }", `{ id: a, child: api, action: get }`},
+		"inputs that come from the spec":          {"{}", `{ id: a, child: api, action: call, with: { any: 5 } }`},
+		"a Secret for a sensitive input":          {"{}", `{ id: a, child: api, action: get, with: { path: /, key: { secret: a, key: b } } }`},
+		"no inputs to an action with none":        {"{}", `{ id: a, child: api, action: ping, with: {} }`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			mustInstall(t, site(tc.inputs, tc.call))
+		})
+	}
+}
+
+func TestTheInputsOfACallToASlotAreCheckedAgainstTheInterface(t *testing.T) {
+	t.Parallel()
+	r := install(t, stackFiles(siteChildren+"  actions: [{ name: tell, calls: [{ id: a, slot: notifier, action: send, with: { txt: hi } }] }]\n"), nil)
+	wantProblem(t, r.err, siteFile, `action send of Interface notify.example.com/Notifier: unknown field "txt"; did you mean "text"?`)
+}
+
+func TestACompositionOfCompositionsIsCheckedAtEachLevel(t *testing.T) {
+	t.Parallel()
+	files := apiFiles(siteOf("{ baseUrl: x }"))
+	files["pkgs/stack/defs/block.yaml"] = definition("stack.example.com", "Block", "blocks",
+		"  owner: { compose: true }\n  compose: [{ id: site, template: { apiVersion: stack.example.com/v1, kind: Site, spec: { urll: x } } }]\n")
+	r := install(t, files, nil)
+	wantProblem(t, r.err, siteFile, `unknown field "baseUrl"`)
+	wantProblem(t, r.err, "pkgs/stack/defs/block.yaml", `child site of kind stack.example.com/Site: unknown field "urll"; did you mean "url"?`)
+}

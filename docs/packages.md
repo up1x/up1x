@@ -70,6 +70,9 @@ spec:
 - `actions` is what one can do with a lamp. `show` calls the action `get` of the `HttpApi`,
   and `on` calls `post`. `defaultAction` is what runs when you name none.
 
+up1x compares what you write in `compose` and `with` with the kinds that you use, so a
+mistyped `baseURL` or `path` is an error with its line.
+
 ## 3. Use it
 
 In the folder `lamps`, write an `up1x.yaml` that lists the Package and two lamps:

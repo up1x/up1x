@@ -125,25 +125,32 @@ func (in *installer) templates(w written, at func(string) yamlval.Position) {
 // strings are text to the kernel.
 func PlainFields(n schema.Node, v any) []string {
 	var out []string
-	var walk func(n schema.Node, v any, ptr string)
-	walk = func(n schema.Node, v any, ptr string) {
-		if slices.Contains(n.Keyword(KeywordTemplate), any(false)) {
+	walk(n, v, "", func(n schema.Node, _ any, ptr string) bool {
+		plain := slices.Contains(n.Keyword(KeywordTemplate), any(false))
+		if plain {
 			out = append(out, ptr)
-			return
 		}
-		switch x := v.(type) {
-		case map[string]any:
-			for _, k := range slices.Sorted(maps.Keys(x)) {
-				walk(n.Property(k), x[k], string(jsontext.Pointer(ptr).AppendToken(k)))
-			}
-		case []any:
-			for i, e := range x {
-				walk(n.Item(i), e, ptr+"/"+strconv.Itoa(i))
-			}
+		return !plain
+	})
+	return out
+}
+
+// walk calls visit for v, a value at the JSON Pointer ptr that n describes, and while
+// visit returns true, for each value in it.
+func walk(n schema.Node, v any, ptr string, visit func(n schema.Node, v any, ptr string) bool) {
+	if !visit(n, v, ptr) {
+		return
+	}
+	switch x := v.(type) {
+	case map[string]any:
+		for _, k := range slices.Sorted(maps.Keys(x)) {
+			walk(n.Property(k), x[k], string(jsontext.Pointer(ptr).AppendToken(k)), visit)
+		}
+	case []any:
+		for i, e := range x {
+			walk(n.Item(i), e, ptr+"/"+strconv.Itoa(i), visit)
 		}
 	}
-	walk(n, v, "")
-	return out
 }
 
 // flags checks each use of the flag kw in the schema w: it is true or

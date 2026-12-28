@@ -1,6 +1,7 @@
 package schema_test
 
 import (
+	"encoding/json"
 	"errors"
 	"strings"
 	"sync"
@@ -456,6 +457,29 @@ func TestAProblemSuggestsTheNameThatIsClose(t *testing.T) {
 		err := compile(t, tc.schema).Validate(decode(t, tc.instance))
 		if err == nil || !strings.HasSuffix(err.Error(), tc.want) {
 			t.Errorf("%s: Validate = %v, want %s", name, err, tc.want)
+		}
+	}
+}
+
+func TestADefaultThatHoldsItselfIsFilledOnce(t *testing.T) {
+	t.Parallel()
+	for doc, want := range map[string]map[string]any{
+		`{"properties": {"next": {"$ref": "#", "default": {}}, "size": {"default": 1}}}`: {
+			"size": json.Number("1"), "next": map[string]any{"size": json.Number("1")},
+		},
+		`{"properties": {"a": {"properties": {"b": {"$ref": "#", "default": {}}}, "default": {}}}}`: {
+			"a": map[string]any{"b": map[string]any{}},
+		},
+		`{"properties": {"list": {"items": {"$ref": "#"}, "default": [{}]}}}`: {
+			"list": []any{map[string]any{}},
+		},
+		// Two fields with one schema are not within each other.
+		`{"$defs": {"s": {"properties": {"on": {"default": true}}, "default": {}}}, "properties": {"a": {"$ref": "#/$defs/s"}, "b": {"$ref": "#/$defs/s"}}}`: {
+			"a": map[string]any{"on": true}, "b": map[string]any{"on": true},
+		},
+	} {
+		if diff := cmp.Diff(any(want), compile(t, doc).Normalize(map[string]any{}, nil)); diff != "" {
+			t.Errorf("%s (-want +got):\n%s", doc, diff)
 		}
 	}
 }

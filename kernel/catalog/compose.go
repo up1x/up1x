@@ -235,6 +235,13 @@ func (in *installer) childSpec(k *Kind, c *Composition, t *ChildTemplate, ptr st
 		return
 	}
 	t.Spec = vs
+	if s := t.Kind.Schema; s != nil {
+		if v, err := unread(vs); err != nil {
+			valueProblems(err, ptr, fail)
+		} else {
+			checkKnown(s, s.Normalize(v, isUnknown), vs, ptr, "child "+t.ID+" of kind "+t.Kind.Name(), fail)
+		}
+	}
 	for _, name := range vs.Uses() {
 		if name != "self" {
 			t.After = append(t.After, name)
@@ -379,13 +386,14 @@ func (in *installer) composedAction(k *Kind, c *Composition, i int, fail func(st
 			continue
 		}
 		env := expr.New(expr.Options{}, false, expr.Inputs(k.Inputs(a.Name)), expr.Calls(maps.Clone(callOutputs)))
+		var err error
 		if call.With != nil {
-			vs, err := expr.CompileValues(env, call.With)
-			if err != nil {
+			if cc.With, err = expr.CompileValues(env, call.With); err != nil {
 				valueProblems(err, cptr+"/with", fail)
-			} else {
-				cc.With = vs
 			}
+		}
+		if err == nil {
+			cc.checkInputs(k, a, cptr+"/with", fail)
 		}
 		callOutputs[call.ID] = cc.outputsSchema()
 		ca.Calls = append(ca.Calls, cc)

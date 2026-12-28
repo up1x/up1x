@@ -16,7 +16,8 @@ spec after these steps, in this order:
    `null` in an array is kept. Only the schemas that always apply to a
    value count: those at its place and those that `$ref`, `$dynamicRef`
    and `allOf` add; a default inside `anyOf`, `oneOf`, `not`, `if`,
-   `then`, `else` or `dependentSchemas` is never filled in.
+   `then`, `else` or `dependentSchemas` is never filled in. A
+   default within itself is left out.
 3. Each string value that is a `${...}` template is replaced by its value,
    with the variables `refs` and `project` (see
    [`expressions.md`](expressions.md)). Step 2 is then applied to the
