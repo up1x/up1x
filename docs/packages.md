@@ -10,7 +10,7 @@ is of a lamp at `http://127.0.0.1:8000/kitchen`. A `GET` of it gives `{"lit": fa
 
 The finished files are in [`examples/lamp`](../examples/lamp/README.md).
 
-## 1. Make a Package
+## 1. Define the kind
 
 Kinds come in a [Package](concepts.md#packages), a folder with a file `up1x-package.yaml`.
 Make a folder `lamps` for your workspace, and in it `pkgs/lamp/up1x-package.yaml`:
@@ -18,30 +18,18 @@ Make a folder `lamps` for your workspace, and in it `pkgs/lamp/up1x-package.yaml
 ```yaml
 package: { name: lamp, version: 0.1.0 }
 dependencies: ["http@>=0.1.0-alpha.1"]
-definitions: ["defs/*.yaml"]
-```
-
-`dependencies` names the Packages whose kinds you use, here `http`, which calls web APIs.
-`definitions` says where your own kinds are.
-
-## 2. Define the kind
-
-A Definition describes one kind. This one goes into `pkgs/lamp/defs/lamp.yaml`:
-
-```yaml
+---
 apiVersion: up1x.dev/v1alpha1
 kind: Definition
 metadata: { name: lamps.lamp.example.com }
 spec:
   group: lamp.example.com
-  names: { kind: Lamp, plural: lamps, singular: lamp }
+  names: { kind: Lamp, plural: lamps }
   shorthand: lamps
   owner: { compose: true }
   defaultAction: show
   versions:
     - name: v1
-      served: true
-      storage: true
       schema:
         spec:
           type: object
@@ -62,6 +50,9 @@ spec:
       outputs: { lit: "${calls.turn.outputs.body.lit}" }
 ```
 
+The first document is the Package. Its `dependencies` names the Packages whose kinds you
+use, here `http`, which calls web APIs. After the line `---` comes the kind, as a Definition:
+
 - `group` is a domain name of yours, so that your kind never clashes with that of another.
 - `shorthand` is the key under which `up1x.yaml` lists the lamps.
 - `schema` says what a lamp may have. up1x refuses anything else.
@@ -73,7 +64,10 @@ spec:
 up1x compares what you write in `compose` and `with` with the kinds that you use, so a
 mistyped `baseURL` or `path` is an error with its line.
 
-## 3. Use it
+A second kind goes after another `---`. When the file gets long, put Definitions in files of
+their own, and name those with `definitions: ["defs/*.yaml"]` in the first document.
+
+## 2. Use it
 
 In the folder `lamps`, write an `up1x.yaml` that lists the Package and two lamps:
 
@@ -121,7 +115,7 @@ lit: true
 The lamps are now in `up1x get lamps` and `up1x status`, `up1x explain lamp` describes them,
 and each time that one was turned on is in `up1x get runs`.
 
-## 4. Say who needs no question
+## 3. Say who needs no question
 
 A lamp is harmless, so let people turn it on at once. Add a Policy to `up1x.yaml`, and apply
 it. It names `HttpApi` and `post` too, as the call inside `on` counts as well, and so frees

@@ -309,7 +309,11 @@ func TestPackageFile(t *testing.T) {
 		{"manifest of another kind", map[string]file{"pkgs/exec/up1x-package.yaml": {content: "apiVersion: up1x.dev/v1alpha1\nkind: Project\nmetadata: { name: exec }\n"}}, "../pkgs/exec/up1x-package.yaml", "of kind Project"},
 		{"name at the root", map[string]file{"pkgs/exec/up1x-package.yaml": {content: packageFile + "license: MIT\n"}}, "../pkgs/exec/up1x-package.yaml", `"license" is a field of package`},
 		{"values", map[string]file{"pkgs/exec/up1x-package.yaml": {content: packageFile + "values: { port: 80 }\n"}}, "../pkgs/exec/up1x-package.yaml", "not supported yet"},
-		{"two documents", map[string]file{"pkgs/exec/up1x-package.yaml": {content: packageFile + "---\n" + packageFile}}, "../pkgs/exec/up1x-package.yaml", "one document"},
+		{"two documents", map[string]file{"pkgs/exec/up1x-package.yaml": {content: packageFile + "---\n" + packageFile}}, "../pkgs/exec/up1x-package.yaml", "each Package is in a folder of its own"},
+		{"a Package after another as a manifest", map[string]file{"pkgs/exec/up1x-package.yaml": {content: packageFile + "---\n" + packageManifest}}, "../pkgs/exec/up1x-package.yaml", "kind Package, which is in a folder of its own"},
+		{"a Policy after the Package", map[string]file{"pkgs/exec/up1x-package.yaml": {content: packageFile + "---\napiVersion: up1x.dev/v1alpha1\nkind: Policy\nmetadata: { name: p }\n"}}, "../pkgs/exec/up1x-package.yaml", "kind Policy, which goes in a file that policies matches"},
+		{"an object after the Package", map[string]file{"pkgs/exec/up1x-package.yaml": {content: packageFile + "---\napiVersion: exec.up1x.dev/v1alpha1\nkind: Command\nmetadata: { name: c }\n"}}, "../pkgs/exec/up1x-package.yaml", "kind Command, which goes in a file that the path of an item of objects matches"},
+		{"a Definition first", map[string]file{"pkgs/exec/up1x-package.yaml": {content: lampDefinition("Lamp") + "---\n" + packageFile}}, "../pkgs/exec/up1x-package.yaml", "the first document of up1x-package.yaml is the Package; this manifest is of kind Definition"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -566,5 +570,73 @@ func TestParseSource(t *testing.T) {
 		case tt.msg != "" && (err == nil || !strings.Contains(err.Error(), tt.msg)):
 			t.Errorf("ParseSource(%q) error = %v, want one containing %q", tt.item, err, tt.msg)
 		}
+	}
+}
+
+// lampDefinition returns the Definition of the kind.
+func lampDefinition(kind string) string {
+	plural := strings.ToLower(kind) + "s"
+	return "apiVersion: up1x.dev/v1alpha1\nkind: Definition\nmetadata: { name: " + plural + ".lamp.example.com }\nspec:\n  group: lamp.example.com\n" +
+		"  names: { kind: " + kind + ", plural: " + plural + " }\n  owner: { compose: true }\n  versions: [{ name: v1, schema: { spec: { type: object } } }]\n"
+}
+
+// lampPackage is a Package with two Definitions in its file, and one in a file that
+// definitions matches, as it does its own file.
+func lampPackage() map[string]string {
+	return map[string]string{
+		"up1x-package.yaml": "package: { name: lamp, version: 1.0.0 }\ndefinitions: [\"*.yaml\"]\n---\n" + lampDefinition("Lamp") + "---\n" + lampDefinition("Desk"),
+		"more.yaml":         lampDefinition("Room"),
+	}
+}
+
+func TestThePackageFileHoldsDefinitionsFromEverySource(t *testing.T) {
+	g := newGit(t)
+	files := map[string]file{"up1x.yaml": workspaceFile("./lamp")}
+	for name, content := range lampPackage() {
+		files["lamp/"+name] = file{content: content}
+	}
+	dir := tree(t, files)
+	local := mustLoad(t, dir, dir)[0]
+	g.Commit("acme/lamp", lampPackage(), "v1.0.0")
+	const item = "github.com/acme/lamp@^1"
+	remote := g.one(item)
+	built, err := packages.LoadFile(t.Context(), filepath.Join(dir, "lamp"), "up1x-package.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for from, p := range map[string]*packages.Package{"a folder": local, "git": remote, "up1x package build": built} {
+		var names []string
+		for _, d := range p.Definitions {
+			names = append(names, d.Object.Metadata.Name)
+		}
+		if diff := cmp.Diff([]string{"lamps.lamp.example.com", "desks.lamp.example.com", "rooms.lamp.example.com"}, names); diff != "" {
+			t.Errorf("Definitions from %s (-want +got):\n%s", from, diff)
+		}
+		if p.Digest != local.Digest {
+			t.Errorf("digest from %s = %s, want %s", from, p.Digest, local.Digest)
+		}
+	}
+
+	// The digest that the lock file has covers the Definitions too.
+	g.pin(remote)
+	name := filepath.Join(remote.Dir, "up1x-package.yaml")
+	data, err := os.ReadFile(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, name, file{content: strings.Replace(string(data), "kind: Desk", "kind: Sofa", 1)})
+	g.fails([]string{item}, "does not have the digest that up1x.lock records")
+}
+
+func TestAProblemAfterThePackageIsAtItsDocument(t *testing.T) {
+	t.Parallel()
+	dir := tree(t, map[string]file{
+		"up1x.yaml":              workspaceFile("./lamp"),
+		"lamp/up1x-package.yaml": {content: "package: { name: lamp, version: 1.0.0 }\n---\napiVersion: up1x.dev/v1alpha1\nkind: Policy\nmetadata: { name: p }\n---\npackage: { name: other, version: 1.0.0 }\n"},
+	})
+	_, err := load(t, dir, dir)
+	list, _ := errors.AsType[yamlval.Errors](err)
+	if len(list) != 2 || list[0].Pos.Line != 4 || list[1].Pos.Line != 7 {
+		t.Errorf("Load = %v, want a problem on line 4 and one on line 7", err)
 	}
 }

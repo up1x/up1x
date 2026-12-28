@@ -183,11 +183,11 @@ func TestTheReadmeShowsAWorkspaceThatWorks(t *testing.T) {
 func TestTheGuideOfPackagesShowsItsExample(t *testing.T) {
 	t.Parallel()
 	shown := blocks(t, "docs/packages.md", "yaml")
-	if len(shown) < 4 {
-		t.Fatalf("the page shows %d files, want at least 4", len(shown))
+	if len(shown) < 3 {
+		t.Fatalf("the page shows %d files, want at least 3", len(shown))
 	}
 	for name, want := range map[string]string{
-		"pkgs/lamp/up1x-package.yaml": shown[0], "pkgs/lamp/defs/lamp.yaml": shown[1], "up1x.yaml": edit(shown[2], shown[3]),
+		"pkgs/lamp/up1x-package.yaml": shown[0], "up1x.yaml": edit(shown[1], shown[2]),
 	} {
 		data, err := os.ReadFile(filepath.Join("../../examples/lamp", name))
 		if err != nil {
@@ -205,5 +205,30 @@ func TestTheGuideOfPackagesShowsItsExample(t *testing.T) {
 	w := newWorldOf(t, "lamp")
 	if r := w.must("package", "build", "-C", "pkgs/lamp"); !strings.Contains(r.stdout, "it has no plugin, so the tag of its version is all a release needs") {
 		t.Errorf("up1x package build = %q %q, want it valid", r.stdout, r.stderr)
+	}
+}
+
+func TestCheckComparesAComposedKindWithTheKindsThatItUses(t *testing.T) {
+	t.Parallel()
+	w := newWorldOf(t, "lamp")
+	w.must("trust")
+	const name = "pkgs/lamp/up1x-package.yaml"
+	data, err := os.ReadFile(filepath.Join(w.ws, name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ old, wrong, want string }{
+		{"baseURL:", "baseUrl:", `unknown field "baseUrl"; did you mean "baseURL"?`},
+		{`"${self.spec.url}"`, "5", "got number, want string"},
+		{`{ baseURL: "${self.spec.url}" }`, "{}", `missing required field "baseURL"`},
+		{"url: { type: string", "url: { type: integer", "the expression gives integer, want string"},
+		{"path: /on", "pathh: /on", `unknown field "pathh"; did you mean "path"?`},
+		{"path: /on", "path: 5", "got number, want string"},
+	} {
+		w.write(name, strings.Replace(string(data), tc.old, tc.wrong, 1))
+		r := w.up1x(nil, "check")
+		if out := r.stdout + r.stderr; r.code == 0 || !strings.Contains(out, name+":") || !strings.Contains(out, tc.want) {
+			t.Errorf("check with %s = %d %q, want %q", tc.wrong, r.code, out, tc.want)
+		}
 	}
 }

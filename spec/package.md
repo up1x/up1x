@@ -31,11 +31,12 @@ workspace with a `.git` entry, as a `core.worktree` setting can make it,
 is not trusted: the workspace folder is used instead.
 
 The folder holds exactly one `up1x-package.yaml` or `up1x-package.yml`,
-with one document: the short form of a Package or a manifest of kind
-`Package`. In the short form, `package.name` is the name of the Package,
-the other fields of `package` (`version`, `description`, `license`,
-`repository`) and the other root keys (`plugin`, `dependencies`, `tools`,
-`definitions`, `policies`, `assets`, `objects`) are its spec:
+whose first document is the short form of a Package or a manifest of kind
+`Package`. Each document after it is a Definition. In the short form,
+`package.name` is the name of the Package, the other fields of `package`
+(`version`, `description`, `license`, `repository`) and the other root keys
+(`plugin`, `dependencies`, `tools`, `definitions`, `policies`, `assets`,
+`objects`) are its spec:
 
 ```yaml
 package: { name: exec, version: 0.1.0-alpha.1 }
@@ -54,6 +55,8 @@ never read.
   `**` matches any number of folders. The walk does not enter symbolic
   links to folders. Each pattern must match at least one file, and a file
   of built-in objects belongs to one item of `objects`.
+- The Definitions of a Package are those in the Package file and those in the files that
+  `definitions` match. When a pattern matches the Package file too, it is read once.
 - The files that `definitions` match hold Definition manifests only, and
   the files that `policies` match hold Policy manifests only, each with
   `decision` `deny` or `require`. The files that `objects` match hold
@@ -232,8 +235,8 @@ tag.
     GOOS=linux GOARCH=amd64 go build -o bin/up1x-tool .
     up1x package build --os linux --arch amd64
 
-`-f` names the Package file, in the short form or as a manifest of kind
-`Package`, under any name; the Package is then in the folder of that file.
+`-f` names the Package file, with the same documents, under any name; the
+Package is then in the folder of that file.
 Without it, the Package is in the current folder, or that of `-C`. An install
 from git only reads `up1x-package.yaml` or `up1x-package.yml`, so a release
 needs one of them in the repository; another name gets a warning, as the digest

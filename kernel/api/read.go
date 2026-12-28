@@ -586,10 +586,8 @@ func (s *Server) discoverStored(ctx context.Context, notLoaded error) (Discovery
 				return err
 			}
 			k.Group, k.Names, k.Shorthand = k.Spec.Group, k.Spec.Names, k.Spec.Shorthand
-			for _, v := range k.Spec.Versions {
-				if v.Storage {
-					k.Version = v.Name
-				}
+			if len(k.Spec.Versions) > 0 { // one, as install checked
+				k.Version = k.Spec.Versions[0].Name
 			}
 			info := kindInfo(k)
 			for _, o := range d.Object.Metadata.OwnerReferences {

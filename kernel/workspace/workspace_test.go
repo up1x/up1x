@@ -402,10 +402,10 @@ func TestKindsThatFilesCannotDeclare(t *testing.T) {
 	}{
 		{"short form in an included file", "app/a.yaml", "up1x: 1\nproject: { name: other }\n", "holds manifests only", 1, 1},
 		{"Project in an included file", "app/a.yaml", doc("up1x.dev/v1alpha1", "Project"), "only in the entry file", 2, 1},
-		{"Definition in an included file", "app/a.yaml", doc("up1x.dev/v1alpha1", "Definition"), "Definitions come only from Packages", 2, 1},
+		{"Definition in an included file", "app/a.yaml", doc("up1x.dev/v1alpha1", "Definition"), `after the lines "package: { name: <name>, version: 0.1.0 }" and "---"`, 2, 1},
 		{"Run in an included file", "app/a.yaml", doc("up1x.dev/v1alpha1", "Run"), "written by the kernel", 2, 1},
 		{"Package in an included file", "app/a.yaml", doc("up1x.dev/v1alpha1", "Package"), "up1x-package.yaml", 2, 1},
-		{"Definition in the entry file", "up1x.yaml", entry + "---\n" + doc("up1x.dev/v1alpha1", "Definition"), "Definitions come only from Packages", 6, 1},
+		{"Definition in the entry file", "up1x.yaml", entry + "---\n" + doc("up1x.dev/v1alpha1", "Definition"), `after the lines "package: { name: <name>, version: 0.1.0 }" and "---"`, 6, 1},
 		{"Run in the entry file", "up1x.yaml", entry + "---\n" + doc("up1x.dev/v1alpha1", "Run"), "written by the kernel", 6, 1},
 		{"Input in the entry file", "up1x.yaml", entry + "---\n" + doc("up1x.dev/v1alpha1", "Input"), "written by the kernel", 6, 1},
 		{"Plugin in the entry file", "up1x.yaml", entry + "---\n" + doc("up1x.dev/v1alpha1", "Plugin"), "written by the kernel", 6, 1},

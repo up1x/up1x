@@ -3,14 +3,12 @@ kind: Definition
 metadata: { name: shops.shop.example.com }
 spec:
   group: shop.example.com
-  names: { kind: Shop, plural: shops, singular: shop }
+  names: { kind: Shop, plural: shops }
   shorthand: shops
   owner: { compose: true }
   defaultAction: item
   versions:
     - name: v1
-      served: true
-      storage: true
       schema:
         spec:
           type: object

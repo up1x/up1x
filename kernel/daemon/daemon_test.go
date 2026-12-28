@@ -674,6 +674,8 @@ func TestTheKernelReportsAnInstalledToolWhoseVersionDoesNotMatch(t *testing.T) {
 
 func TestAKernelTakesAFileThatIsFixedOnceItIsAskedForWork(t *testing.T) {
 	w := newWS(t)
+	// The kind is known without served and storage too.
+	w.write("pkgs/dev/defs/host.yaml", strings.Replace(files["pkgs/dev/defs/host.yaml"], "      served: true\n      storage: true\n", "", 1))
 	w.apply()
 	w.write("up1x.yaml", entry+"  : [\n")
 	w.start(daemon.Options{})

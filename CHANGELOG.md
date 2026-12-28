@@ -5,6 +5,10 @@ plugin has a changelog of its own, in `plugins/<name>/CHANGELOG.md`.
 
 ## Unreleased
 
+### Added
+
+- A Package with a small kind is one file: write its Definitions in `up1x-package.yaml` after the Package, each after a line `---`. `definitions` still names files for more. A Definition in `up1x.yaml` is refused with where it goes.
+
 ### Changed
 
 - `up1x check` and `up1x apply` compare the parts and the calls of a kind that you built from others with the kinds that they use: a field that is not there, a value or an expression of another type, and a required field that is left out are told with their line. Before, you found out when you used the kind.
@@ -13,6 +17,7 @@ plugin has a changelog of its own, in `plugins/<name>/CHANGELOG.md`.
 
 - An answer counts only with Enter. A `y` that Ctrl+D ended was taken as a yes.
 - A schema whose default holds itself no longer ends the kernel.
+- `up1x get` knows a kind whose Definition does not say `storage: true` also while the workspace file does not load.
 - Ctrl+C ends a command that asks you something, such as whether you trust a workspace or for the value of a Secret. It did nothing there. A second Ctrl+C ends any command at once.
 
 ## 0.1.0-alpha.1

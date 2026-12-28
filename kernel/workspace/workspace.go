@@ -184,7 +184,7 @@ func (l *loader) manifest(d *yamlval.Document, inEntry bool) {
 		l.setProject(m)
 		return
 	case kinds.Definition:
-		l.add(m.Position("/kind"), "Definitions come only from Packages; declare a kind of the workspace in a local Package")
+		l.add(m.Position("/kind"), "Definitions come only from Packages; put this one in the up1x-package.yaml of a folder, after the lines \"package: { name: <name>, version: 0.1.0 }\" and \"---\", and list the folder under packages")
 		return
 	case kinds.Package:
 		l.add(m.Position("/kind"), "a Package is declared in its own up1x-package.yaml; list it under packages to use it")

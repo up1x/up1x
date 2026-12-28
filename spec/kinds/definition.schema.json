@@ -132,11 +132,11 @@
           },
           "served": {
             "type": "boolean",
-            "description": "Whether the API serves the version."
+            "description": "Whether the API serves the version, which it does when this is left out."
           },
           "storage": {
             "type": "boolean",
-            "description": "Whether objects are stored in the version."
+            "description": "Whether objects are stored in the version, which they are when this is left out."
           },
           "deprecated": {
             "type": "boolean",

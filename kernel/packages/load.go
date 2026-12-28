@@ -55,8 +55,8 @@ type Package struct {
 	Spec kinds.PackageSpec
 	// Version is the version of the Package.
 	Version semver.Version
-	// Definitions are the Definitions in the files that the definitions
-	// patterns match, in path order.
+	// Definitions are the Definitions in the Package file, and those in the
+	// files that the definitions patterns match, in path order.
 	Definitions []manifest.Manifest
 	// Policies are the policy proposals in the files that the policies
 	// patterns match, in path order.
@@ -347,6 +347,10 @@ type pkgLoader struct {
 	// named is the name of the Package file, when it is not one of fileYAML
 	// and fileYML.
 	named string
+	// name is the name of the Package file once it is read, and more are its
+	// documents after the Package.
+	name string
+	more []yamlval.Document
 	// seen maps each object the Package declares to the position of its
 	// name.
 	seen map[object.Key]yamlval.Position
@@ -443,7 +447,7 @@ func (pl *pkgLoader) findFile() (string, bool) {
 }
 
 // readManifest reads the Package file and returns the valid Package
-// manifest in it.
+// manifest in it, its first document. It keeps the others for content.
 func (pl *pkgLoader) readManifest() (manifest.Manifest, bool) {
 	name, ok := pl.findFile()
 	if !ok {
@@ -453,21 +457,18 @@ func (pl *pkgLoader) readManifest() (manifest.Manifest, bool) {
 	if !ok {
 		return manifest.Manifest{}, false
 	}
-	switch {
-	case len(docs) == 0:
+	if len(docs) == 0 {
 		pl.errs.Add(yamlval.Position{File: pl.file(name)}, "the Package file is empty; write the short form, with package.name and package.version, or a Package manifest")
 		return manifest.Manifest{}, false
-	case len(docs) > 1:
-		pl.errs.Add(docs[1].Position(""), fmt.Sprintf("%s holds one document, the Package", name))
-		return manifest.Manifest{}, false
 	}
+	pl.name, pl.more = name, docs[1:]
 	d := &docs[0]
 	var m manifest.Manifest
 	var errs yamlval.Errors
 	if manifest.Is(d.Value) {
 		m, errs = manifest.Decode(d)
 		if len(errs) == 0 && m.Object.Kind != kinds.Package {
-			errs.Add(m.Position("/kind"), fmt.Sprintf("%s declares a Package; this manifest is of kind %s", name, m.Object.Kind))
+			errs.Add(m.Position("/kind"), fmt.Sprintf("the first document of %s is the Package; this manifest is of kind %s", name, m.Object.Kind))
 		}
 	} else {
 		m, errs = shortForm(d)

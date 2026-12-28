@@ -49,8 +49,14 @@ func (pl *pkgLoader) content(ctx context.Context) {
 			return ok
 		})
 	}
+	pl.definitions(pl.more, "after the Package, "+pl.name)
 	for _, f := range pl.match(entries, defs) {
-		pl.definitions(f)
+		if f == pl.name {
+			continue
+		}
+		if docs, ok := pl.parse(f); ok {
+			pl.definitions(docs, "a file of definitions")
+		}
 	}
 	for _, f := range pl.match(entries, pols) {
 		pl.policies(f)
@@ -204,11 +210,20 @@ func (pl *pkgLoader) manifests(f, what string) []manifest.Manifest {
 	if !ok {
 		return nil
 	}
+	return pl.decode(docs, what)
+}
+
+// decode returns the manifests in docs, as manifests does.
+func (pl *pkgLoader) decode(docs []yamlval.Document, what string) []manifest.Manifest {
 	var out []manifest.Manifest
 	for i := range docs {
 		d := &docs[i]
 		if !manifest.Is(d.Value) {
-			pl.errs.Add(d.Position(""), fmt.Sprintf("%s holds manifests only; this document has no apiVersion and kind", what))
+			msg := what + " holds manifests only; this document has no apiVersion and kind"
+			if _, ok := d.Value["package"]; ok {
+				msg = what + " holds no other Package; each Package is in a folder of its own"
+			}
+			pl.errs.Add(d.Position(""), msg)
 			continue
 		}
 		m, errs := manifest.Decode(d)
@@ -221,11 +236,18 @@ func (pl *pkgLoader) manifests(f, what string) []manifest.Manifest {
 	return out
 }
 
-// definitions reads the Definitions in the file f.
-func (pl *pkgLoader) definitions(f string) {
-	for _, m := range pl.manifests(f, "a file of definitions") {
-		if m.Object.Kind != kinds.Definition {
-			pl.errs.Add(m.Position("/kind"), "a file of definitions holds Definitions only; this manifest is of kind "+m.Object.Kind)
+// definitions reads the Definitions in docs, which what names for problems.
+func (pl *pkgLoader) definitions(docs []yamlval.Document, what string) {
+	for _, m := range pl.decode(docs, what) {
+		if kind := m.Object.Kind; kind != kinds.Definition {
+			place := "goes in a file that the path of an item of objects matches"
+			switch kind {
+			case kinds.Policy:
+				place = "goes in a file that policies matches"
+			case kinds.Package:
+				place = "is in a folder of its own"
+			}
+			pl.errs.Add(m.Position("/kind"), fmt.Sprintf("%s holds Definitions only; this manifest is of kind %s, which %s", what, kind, place))
 			continue
 		}
 		if pl.valid(&m) && pl.declare(&m) {
