@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/up1x/up1x/kernel/kinds"
+	"github.com/up1x/up1x/kernel/plugin"
 	"github.com/up1x/up1x/kernel/run"
 	"github.com/up1x/up1x/kernel/store"
 )
@@ -199,14 +200,23 @@ func TestTheFirstReconcilesAreAwaitedWheneverTheWorkspaceIsLoaded(t *testing.T) 
 	t.Parallel()
 	e := newControllerEnv(t, time.Hour, 0)
 	e.machine("web", "")
+	var inst *plugin.Instance
 	for n := range 6 {
 		if n > 0 {
 			e.stop()
 			e.restart()
+			// The restart killed it, which the Manager, that of the kernel before too, may
+			// not know yet: it would give the dead one once more.
+			select {
+			case <-inst.Gone():
+			case <-time.After(patience):
+				t.Fatalf("start %d: the plugin of the kernel before goes on", n)
+			}
 		}
 		// An object whose plugin is in its backoff, as after the restart, is not awaited.
 		for deadline := time.Now().Add(patience); ; time.Sleep(5 * time.Millisecond) {
-			if _, err := e.plugins.Get(t.Context(), "machines"); err == nil {
+			var err error
+			if inst, err = e.plugins.Get(t.Context(), "machines"); err == nil {
 				break
 			} else if time.Now().After(deadline) {
 				t.Fatal(err)

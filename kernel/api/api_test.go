@@ -251,7 +251,8 @@ func (e *env) dial() *client {
 	}()
 	c := &client{t: e.t, events: make(chan api.WatchEvent, 100)}
 	c.conn = jsonrpc.New(near, near, jsonrpc.Options{
-		Closer: near, Timeout: 30 * time.Second,
+		// Only for a server that hangs: a large message takes long with the race detector.
+		Closer: near, Timeout: 2 * time.Minute,
 		Handler: jsonrpc.HandlerFunc(func(_ context.Context, method string, params jsontext.Value) (any, error) {
 			if method == api.MethodWatchEvent {
 				var ev api.WatchEvent
