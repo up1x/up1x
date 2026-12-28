@@ -21,6 +21,10 @@ const (
 	msgConfirmQuestion  = "ConfirmQuestion"
 	msgApproveQuestion  = "ApproveQuestion"
 	msgNotApproved      = "NotApproved"
+	msgServiceQuestion  = "ServiceQuestion"
+	msgServiceLater     = "ServiceLater"
+	msgServiceFailed    = "ServiceFailed"
+	msgServiceLeft      = "ServiceLeft"
 	msgNeedsConfirmLock = "UpdateNeedsConfirmation"
 	msgConfirmUpdate    = "ConfirmUpdateQuestion"
 	msgLockUpdated      = "LockUpdated"
@@ -177,6 +181,10 @@ var messages = map[string]string{ //nolint:gosec // texts of messages, not crede
 	msgLockUpdated:        "up1x.lock is updated",
 	msgApproveQuestion:    "Approve %s? [y/N] ",
 	msgNotApproved:        "%s still waits; to end it: up1x approve %s --reject",
+	msgServiceQuestion:    "Keep the kernel running as a service of your user, so that %s goes on? [y/N] ",
+	msgServiceLater:       "to do that later: up1x kernel install-service",
+	msgServiceFailed:      "the kernel service could not be set up: %s; to try again: up1x kernel install-service; to remove what there is of it: up1x kernel install-service --uninstall",
+	msgServiceLeft:        "no %s is active any more, and the kernel service of this workspace is still installed; if nothing else needs it, remove it with up1x kernel install-service --uninstall",
 	msgPackageValid:       "Package %s %s is valid; with this release its content has the digest %s",
 	msgPackageNoRelease:   "it has no plugin, so the tag of its version is all a release needs",
 	msgPackageWritten:     "wrote %s",

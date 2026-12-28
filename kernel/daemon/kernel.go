@@ -640,6 +640,14 @@ func (k *Kernel) watch(ctx context.Context) {
 		case <-t.C:
 		}
 		k.keepSummary(ctx)
+		if k.opts.Service && !k.executor.Draining() {
+			// It would go on with what the folder declared, also for another workspace that
+			// takes its place.
+			if _, err := os.Stat(k.loc.Workspace); errors.Is(err, os.ErrNotExist) {
+				k.opts.Logger.ErrorContext(ctx, serviceGone, "err", err)
+				k.executor.Drain()
+			}
+		}
 		now := time.Now()
 		k.mu.Lock()
 		if k.clients > 0 || k.executor.Busy() {

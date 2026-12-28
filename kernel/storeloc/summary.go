@@ -141,3 +141,39 @@ func Stores() ([]Store, error) {
 	}
 	return out, nil
 }
+
+// At returns the locations of the stores whose summary says that their workspace is, or
+// was, the folder dir, which need not exist.
+func At(dir string) ([]*Location, error) {
+	dir, err := filepath.Abs(dir)
+	if err != nil {
+		return nil, err
+	}
+	dir = RealPath(dir)
+	stores, err := Stores()
+	if err != nil {
+		return nil, err
+	}
+	var out []*Location
+	for _, st := range stores {
+		if st.Workspace == dir {
+			out = append(out, &Location{Workspace: st.Workspace, ID: st.ID, Dir: st.Dir})
+		}
+	}
+	return out, nil
+}
+
+// RealPath returns the absolute path p without symbolic links in the part of it that
+// exists, as a summary has the path of a workspace.
+func RealPath(p string) string {
+	for dir, rest := p, ""; ; {
+		if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+			return filepath.Join(resolved, rest)
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return p
+		}
+		dir, rest = parent, filepath.Join(filepath.Base(dir), rest)
+	}
+}

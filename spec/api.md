@@ -56,7 +56,7 @@ An object is named by `apiVersion`, `kind`, `namespace` (default
 | `api/explain` | `apiVersion`, `kind`, `field` | what there is to know of a kind ([below](#explaining-a-kind)) |
 | `api/filesSchema` | | `schema`, one JSON Schema for each document of the files of the workspace ([below](#the-schema-of-the-files)) |
 | `api/expand` | `entry` | `objects`, what the files of the workspace declare, in full ([below](#expanding-the-files)) |
-| `api/check` | `entry`, `layer`, `noLayer` | `findings`, each with `level`, `code`, `message`, `suggestion`, `file`, `line`, `column` and `object` ([`check.md`](check.md)) |
+| `api/check` | `entry`, `layer`, `noLayer` | `findings`, each with `level`, `code`, `message`, `suggestion`, `file`, `line`, `column`, `object` and `related` ([`check.md`](check.md)) |
 | `api/audit` | `since`, `until`, `run`, `privileged`, `after` | `entries`, `next` ([below](#the-audit-log)) |
 | `api/sudoRules` | | `user`, the owner, and `actions`: for every action with `privilege: root` of an object, `target` (`<kind>/<name>`), `action`, `place`, and either `rule`, a rule of sudoers, or `reason`, why there is none; an object that has not been rendered yet has one entry with empty `action` and `place` and a `reason` ([`cli.md`](cli.md#sudoers)) |
 

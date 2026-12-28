@@ -453,6 +453,10 @@ An object that a held one refers to or calls, itself or through others, is held
 with it, listed with the same condition and Policy, and proposed again with it.
 Any other prune of the same apply goes on.
 
+`noneActive` of the result names the kinds that a plugin serves as event sources, such as
+`Trigger`, of which the apply deleted or suspended the last active object. The children of a
+Composition count as it declares them now, though they change only with its Run.
+
 A Package that cannot be removed because of built-in objects that only
 it declares gets them deleted first, by its kinds as the store has them
 installed. When none of them needs a Run for that, the same apply forgets

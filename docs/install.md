@@ -103,8 +103,11 @@ Volumes with their data too, and shows them before it asks:
 
 ```sh
 up1x delete --all
-up1x kernel install-service --uninstall  # only if you installed that service
+up1x kernel install-service --uninstall  # only if SERVICE in the list is not empty
 ```
+
+If the list says `folder missing`, give the path from it:
+`up1x kernel install-service --uninstall -C <path>`.
 
 Then delete the program and its folder. That folder also has files that you wrote, as the
 table below says, so keep those that you still want:

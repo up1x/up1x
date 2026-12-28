@@ -53,7 +53,7 @@ func (i *InstallService) Do(ctx context.Context) error {
 		return ErrNoService
 	}
 	if i.Uninstall {
-		return i.uninstall(ctx, loc, svc)
+		return i.uninstall(ctx, loc)
 	}
 	if err := refuseServerStore(ctx, loc); err != nil {
 		return err
@@ -72,10 +72,10 @@ func (i *InstallService) Do(ctx context.Context) error {
 		return err
 	}
 	spec := ServiceSpec{
-		Args: []string{i.Program, "kernel", "--service", "-C", loc.Workspace, "-f", i.Entry.Name},
-		Env:  KernelEnv(os.Environ(), nil),
-		Dir:  loc.Workspace,
-		Log:  filepath.Join(loc.Dir, LogFile),
+		Args:      []string{i.Program, "kernel", "--service", "-C", loc.Workspace, "-f", i.Entry.Name},
+		Env:       KernelEnv(os.Environ(), nil),
+		Workspace: loc.Workspace,
+		Log:       filepath.Join(loc.Dir, LogFile),
 	}
 	stop := func() error { return stopKernelIf(ctx, loc, func(Status) bool { return true }) }
 	if _, err := svc.Install(ctx, spec, stop); err != nil {
@@ -134,25 +134,59 @@ func refuseServerStore(ctx context.Context, loc *storeloc.Location) error {
 	return errors.Join(claim(ctx, s, false), s.Close())
 }
 
-func (i *InstallService) uninstall(ctx context.Context, loc *storeloc.Location, svc *Service) error {
-	if !svc.Installed() {
+// uninstall removes the service of the workspace at loc, and those of other stores that
+// belonged to a workspace in the same folder, as before it was made anew.
+func (i *InstallService) uninstall(ctx context.Context, loc *storeloc.Location) error {
+	stores, err := storeloc.At(loc.Workspace)
+	if err != nil {
+		return err
+	}
+	locs := []*storeloc.Location{loc}
+	for _, l := range stores {
+		if l.ID != loc.ID {
+			locs = append(locs, l)
+		}
+	}
+	return i.remove(ctx, locs)
+}
+
+// remove removes the services of the stores at locs, also when one of them fails, and
+// names each.
+func (i *InstallService) remove(ctx context.Context, locs []*storeloc.Location) error {
+	var errs []error
+	found := false
+	for _, loc := range locs {
+		svc := NewService(loc.ID, i.Service)
+		if svc.Path == "" {
+			return ErrNoService
+		}
+		if !svc.Installed() {
+			continue
+		}
+		found = true
+		if err := removeService(ctx, loc, svc); err != nil {
+			errs = append(errs, fmt.Errorf("remove the kernel service %s: %w", svc.Name, err))
+			continue
+		}
+		if _, err := fmt.Fprintf(i.Stdout, "kernel service %s removed\n", svc.Name); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if !found {
 		_, err := fmt.Fprintln(i.Stdout, "no kernel service is installed for this workspace")
 		return err
 	}
+	return errors.Join(errs...)
+}
+
+func removeService(ctx context.Context, loc *storeloc.Location, svc *Service) error {
 	err := svc.Uninstall(ctx)
 	if rerr := os.Remove(filepath.Join(loc.Dir, ServiceEnvFile)); rerr != nil && !errors.Is(rerr, fs.ErrNotExist) {
 		err = errors.Join(err, rerr)
 	}
 	// A kernel the manager did not stop, and the one it did, until it let
 	// go of the store.
-	if serr := stopKernelIf(ctx, loc, func(Status) bool { return true }); serr != nil {
-		err = errors.Join(err, serr)
-	}
-	if err != nil {
-		return fmt.Errorf("remove the kernel service %s: %w", svc.Name, err)
-	}
-	_, err = fmt.Fprintf(i.Stdout, "kernel service %s removed\n", svc.Name)
-	return err
+	return errors.Join(err, stopKernelIf(ctx, loc, func(Status) bool { return true }))
 }
 
 // LingerWarning says that systemd stops the services of the user when the

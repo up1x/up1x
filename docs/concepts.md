@@ -120,6 +120,16 @@ hello from up1x
 
 `PRINCIPAL` says who asked for it: you, or an agent of yours.
 
+## Schedules and the kernel
+
+The kernel is the program behind the commands. A command starts it, and it stops 10 minutes
+after the last one. A schedule or a [Trigger](../plugins/events/README.md) works only while it
+runs, so `up1x apply` offers to keep it running as a service of your user. `up1x kernel
+install-service` does the same, and with `--uninstall` removes the service.
+
+Each workspace has its own kernel. Put small schedules of your own in the workspace for
+commands that you want everywhere (`up1x -g`): one service is then enough.
+
 ## Policies and approval
 
 Without a Policy, up1x asks you before it does something that cannot be undone, such as

@@ -83,8 +83,10 @@ system.
 | macOS | a LaunchAgent in the `gui/<uid>` domain | `~/Library/LaunchAgents/up1x-kernel-<hash>.plist` |
 | Linux | a unit of `systemd --user`, enabled under `default.target` | `~/.config/systemd/user/up1x-kernel-<hash>.service` |
 
-The service runs `<up1x> kernel --service -C <workspace> -f <entry>` in
-the workspace folder. `<up1x>` is the path the user called the program
+The service runs `<up1x> kernel --service -C <workspace> -f <entry>`. Its
+file names no working folder, as a service manager tries again and again to
+start a program in a folder that is gone; the kernel itself goes to the folder of the
+workspace. `<up1x>` is the path the user called the program
 by, a link included, so that an upgrade that moves the link is followed;
 any other path that is not the running program gives way to the program.
 The service file holds the base variables a client would start the kernel
@@ -99,7 +101,11 @@ values stay as they are until the service is installed again.
 
 The service is started at login, and again only when the kernel fails: a
 kernel that stops cleanly was asked to. One whose program was replaced fails
-for this ([below](#a-program-that-was-replaced)). On macOS what the kernel writes
+for this ([below](#a-program-that-was-replaced)). A kernel service whose
+workspace folder, or the entry file in it, is not there when it starts logs one
+line and stops cleanly too, and so does one whose folder goes while it runs, once
+no Run is Running: the folder may be on a disk that is not mounted. Once it is
+back, the next command there has the manager start the service. On macOS what the kernel writes
 goes to `kernel.log`; on Linux to the journal. A kernel service that
 still finds the store held after 2 seconds fails, so that the manager
 starts it again.
@@ -130,7 +136,13 @@ enable-linger`.
 `up1x kernel install-service --uninstall` stops the service (`launchctl
 bootout`; `systemctl --user disable --now`), removes its file and
 `service-env.json` even when the manager fails to stop it, then says why,
-and asks any kernel that still runs to stop, waiting until it has.
+and asks any kernel that still runs to stop, waiting until it has. It does the
+same for the service of every other store whose summary
+([`workspace.md`](workspace.md#summaries-and-stores-left-behind)) names the same folder, as
+when the workspace there was deleted and made anew. When the folder of `-C` is gone or
+has no workspace, it finds the stores by those summaries alone; in a folder below a
+workspace it goes on to that workspace when none of these stores has a service. It names each service
+that it removes, and leaves the stores.
 
 ## Root
 

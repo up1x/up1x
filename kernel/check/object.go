@@ -1,6 +1,7 @@
 package check
 
 import (
+	"cmp"
 	"encoding/json/v2"
 	"fmt"
 	"maps"
@@ -41,6 +42,8 @@ type Target struct {
 	Position func(ptr string) yamlval.Position
 
 	w *Workspace
+	// root is the name of the outermost Composition that renders it, or empty.
+	root string
 }
 
 // Find returns the object that ref, written <kind>/<name>, names, or nil. It finds no
@@ -174,7 +177,7 @@ func (c *checker) rules(t *Target) {
 			at := t.Position("")
 			c.rules(&Target{
 				Catalog: t.Catalog, Kind: ch.Result.Kind, Object: ch.Object, Spec: ch.Result.Spec, Result: ch.Result,
-				Position: func(string) yamlval.Position { return at }, w: t.w,
+				Position: func(string) yamlval.Position { return at }, w: t.w, root: cmp.Or(t.root, t.Name()),
 			})
 		}
 	}
@@ -182,17 +185,28 @@ func (c *checker) rules(t *Target) {
 
 // stops finds an event source, or what else its plugin runs outside of a Run for an object,
 // that works only as long as a command keeps the kernel running. One that reads another
-// one says nothing that this does not say.
+// one says nothing that this does not say, and is noted as related to it.
 func (c *checker) stops(t *Target) {
 	serves := func(k *catalog.Kind) bool { return run.SourcePlugin(k) != "" }
 	if c.w.AlwaysOn || t.Spec["suspend"] == true || !serves(t.Kind) {
 		return
 	}
-	if t.Result != nil && slices.ContainsFunc(t.Result.References, func(r render.Reference) bool {
-		k, err := c.w.Catalog.ForObject(r.Object.APIVersion, r.Object.Kind)
-		return err == nil && serves(k)
-	}) {
+	var sources []string
+	if t.Result != nil {
+		for _, r := range t.Result.References {
+			if k, err := c.w.Catalog.ForObject(r.Object.APIVersion, r.Object.Kind); err == nil && serves(k) {
+				sources = append(sources, r.Object.Kind+"/"+r.Object.Name)
+			}
+		}
+	}
+	for _, name := range sources {
+		c.stopWith[name] = append(c.stopWith[name], cmp.Or(t.root, t.Name()))
+	}
+	if len(sources) > 0 {
 		return
+	}
+	if t.root != "" {
+		c.stopWith[t.Name()] = append(c.stopWith[t.Name()], t.root)
 	}
 	c.warn(t.Position(""), StopsWithKernel, t.Name(), t.Name()+" works only while the kernel runs, which stops 10 minutes after the last command",
 		"keep it running with up1x kernel install-service")

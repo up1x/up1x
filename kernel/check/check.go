@@ -45,6 +45,10 @@ type Finding struct {
 	Column int    `json:"column,omitzero"`
 	// Object is the object the finding is about, as <Kind>/<name>.
 	Object string `json:"object,omitzero"`
+	// Related are other objects that it holds for too, sorted, which have no finding of
+	// their own for it: with StopsWithKernel, those that refer to the object, such as the
+	// Triggers of a Source, and the outermost Composition of any of these that is a child.
+	Related []string `json:"related,omitzero"`
 }
 
 // At returns f with the position pos.
@@ -151,13 +155,18 @@ type Workspace struct {
 
 // Run returns what the checks find in w, sorted.
 func Run(w *Workspace) []Finding {
-	c := &checker{w: w}
+	c := &checker{w: w, stopWith: map[string][]string{}}
 	c.policies()
 	c.data()
 	for i := range w.Objects {
 		c.object(&w.Objects[i])
 	}
 	c.files()
+	for i := range c.found {
+		if f := &c.found[i]; f.Code == StopsWithKernel {
+			f.Related = slices.Compact(slices.Sorted(slices.Values(c.stopWith[f.Object])))
+		}
+	}
 	Sort(c.found)
 	return c.found
 }
@@ -179,6 +188,8 @@ func Sort(fs []Finding) {
 type checker struct {
 	w     *Workspace
 	found []Finding
+	// stopWith holds what Related has for StopsWithKernel, by the name of the object.
+	stopWith map[string][]string
 }
 
 func (c *checker) warn(pos yamlval.Position, code, obj, msg, suggestion string) {

@@ -6,11 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"os"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -54,16 +56,31 @@ func (o *CommandOptions) options(e workspace.Entry, program string, logger *slog
 	return Options{Dir: e.Dir, Entry: e.Name, Version: o.Version, Build: o.Build, Bundles: o.Bundles, Program: program, Logger: logger, Keyring: o.Keyring, Rules: o.Rules}
 }
 
+// serviceGone is what a kernel service without its workspace logs as it ends.
+const serviceGone = "the workspace of this kernel service is not there, so the service stops; once it is back, the next up1x command in it starts the service"
+
 // Command runs the kernel in the foreground, as up1x kernel does. As a
 // kernel service, which service says it is, it never stops for being idle.
 //
-// The kernel exits without error when another kernel holds the store.
+// The kernel exits without error when another kernel holds the store, and a kernel
+// service also when its workspace is not there.
 func Command(ctx context.Context, o CommandOptions, service bool) error {
+	logger := slog.New(slog.NewTextHandler(o.Stderr, nil))
 	e, program, err := o.find()
+	if service && errors.Is(err, fs.ErrNotExist) {
+		// Its manager starts one that fails again and again, and does not start one that
+		// succeeds.
+		logger.ErrorContext(ctx, serviceGone, "err", err)
+		return nil
+	}
 	if err != nil {
 		return err
 	}
-	logger := slog.New(slog.NewTextHandler(o.Stderr, nil))
+	if service {
+		// Where a command starts a kernel, as what the profile of the login shell says may
+		// depend on it. The service runs elsewhere all the same.
+		_ = os.Chdir(e.Dir)
+	}
 	opts := o.options(e, program, logger)
 	opts.Service = service
 	err = Run(ctx, opts)
@@ -92,14 +109,39 @@ func RestartCommand(ctx context.Context, o CommandOptions) error {
 }
 
 // InstallServiceCommand runs the kernel of the workspace as a service of the
-// user, or removes that service, as up1x kernel install-service does.
+// user, or removes that service, as up1x kernel install-service does. It removes also the
+// services of a workspace that is no longer in its folder, or whose folder is gone.
 func InstallServiceCommand(ctx context.Context, o CommandOptions, uninstall bool) error {
 	e, program, err := o.find()
+	svc := InstallService{Entry: e, Version: o.Version, Program: calledAs(program), Uninstall: uninstall, Stdout: o.Stdout, Stderr: o.Stderr}
+	if uninstall {
+		locs, lerr := o.left(e, err)
+		if lerr != nil {
+			return lerr
+		}
+		// Without a service of theirs, the workspace further up is meant.
+		if len(locs) > 0 && (err != nil || slices.ContainsFunc(locs, func(l *storeloc.Location) bool { return NewService(l.ID, svc.Service).Installed() })) {
+			return svc.remove(ctx, locs)
+		}
+	}
 	if err != nil {
 		return err
 	}
-	svc := InstallService{Entry: e, Version: o.Version, Program: calledAs(program), Uninstall: uninstall, Stdout: o.Stdout, Stderr: o.Stderr}
 	return svc.Do(ctx)
+}
+
+// left returns the stores of the workspaces that were in the folder of the command, when it
+// holds none any more: found is what find found instead, further up, with its error.
+func (o *CommandOptions) left(found workspace.Entry, err error) ([]*storeloc.Location, error) {
+	q := o.Workspace
+	if q.File != "" || q.Global || q.Project != "" || os.Getenv(workspace.EnvFile) != "" {
+		return nil, nil // It names a workspace, not a folder.
+	}
+	dir, aerr := filepath.Abs(q.Dir)
+	if aerr != nil || err == nil && storeloc.RealPath(dir) == found.Dir {
+		return nil, aerr
+	}
+	return storeloc.At(dir)
 }
 
 // ServeCommand runs the kernel of the workspace in the foreground as that of a

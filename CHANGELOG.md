@@ -8,10 +8,14 @@ one plugin starts with its name.
 ### Upgrade notes
 
 - `exec`, `runtime`, `events`, `flow` and `http` are part of up1x now. Take them out of `packages` in each `up1x.yaml`, and run `up1x apply`, which writes `up1x.lock` anew or removes it. A Package that names one of them under `dependencies` writes the lowest version it needs, such as `http@>=0.1.0`.
+- Run `up1x kernel install-service` again where you installed the kernel service. Until then a service whose folder is gone is started again and again.
 
 ### Added
 
 - A Package with a small kind is one file: write its Definitions in `up1x-package.yaml` after the Package, each after a line `---`. `definitions` still names files for more. A Definition in `up1x.yaml` is refused with where it goes.
+- `events`: at a terminal, `up1x apply` offers to keep a schedule or Trigger that you add, or start again, going: with a yes it installs the kernel service, so that it runs after your last command and after a login too. When the last one goes, `up1x apply` says how to remove the service.
+- `up1x workspace list` shows the kernel service of each workspace, `running` or `stopped`, and marks a workspace whose folder is missing.
+- `up1x kernel install-service --uninstall -C <path>` removes the service also when the folder is gone.
 
 ### Changed
 
@@ -27,6 +31,8 @@ one plugin starts with its name.
 
 ### Fixed
 
+- The kernel service of a workspace whose folder is gone stops, and is not started again every few seconds. Once the folder is back, the next command there starts it.
+- `events`: `up1x apply` warns of a new Trigger that stops with the kernel also when its Source was there before.
 - A template can read the facts about this machine, such as `${refs['host/local'].status.outputs.os}`.
 - An answer counts only with Enter. A `y` that Ctrl+D ended was taken as a yes.
 - A schema whose default holds itself no longer ends the kernel.

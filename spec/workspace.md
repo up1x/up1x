@@ -157,7 +157,9 @@ store and when the kernel starts:
 
 `up1x workspace list` reads only these files, of every store folder in the
 up1x folder the environment gives; it opens no store and starts no
-kernel. A store whose kernel has not run since it was created, or since
+kernel. It looks whether the folder of each workspace is there, and asks the
+service manager whether an installed [kernel service](kernel.md#the-kernel-service)
+runs (`launchctl print`; `systemctl --user is-active`). A store whose kernel has not run since it was created, or since
 an up1x without summaries, is not listed.
 
 A store whose summary names a workspace that no longer exists, or no

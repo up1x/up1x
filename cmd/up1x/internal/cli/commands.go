@@ -90,15 +90,22 @@ func (s *session) applyFiles(ctx context.Context, f *flags) (any, error) {
 		}
 		printWarnings(s, unsaid(res.Warnings, warned))
 	}
-	s.tellWaits(ctx, p, res.Changes)
+	stop := s.tellWaits(ctx, p, res.Changes)
 	if f.dryRun {
 		return &res, nil
 	}
+	s.tellServiceLeft(res.NoneActive)
 	codes, err := s.awaitEach(ctx, res.Runs, f.wait)
 	if err != nil {
 		return &res, err
 	}
 	printSummary(s, res.Changes, res.Runs, codes)
+	if f.output == "" {
+		// The kernel stops for it, so no Run is waited for any more.
+		if err := s.offerService(ctx, stop); err != nil {
+			return &res, err
+		}
+	}
 	return &res, s.exit(codes)
 }
 
@@ -107,28 +114,34 @@ func (s *session) applyFiles(ctx context.Context, f *flags) (any, error) {
 var toldByApply = []string{check.StopsWithKernel, rules.TriggerWaitsForApproval, rules.ProcessBackend}
 
 // tellWaits warns of what up1x check finds, among toldByApply, in the objects that changes,
-// those of the apply p, makes or changes.
-func (s *session) tellWaits(ctx context.Context, p api.ApplyWorkspaceParams, changes []apply.Change) {
-	var names []string
+// those of the apply p, makes or changes. It returns those that stop with the kernel, and
+// that the apply made or started again, or that such an object needs.
+func (s *session) tellWaits(ctx context.Context, p api.ApplyWorkspaceParams, changes []apply.Change) (stop []string) {
+	started := map[string]bool{} // by the name of each object, whether it is new or goes on again
 	for _, c := range changes {
 		if c.Op == apply.OpCreate || c.Op == apply.OpUpdate {
-			names = append(names, c.Target.Kind+"/"+c.Target.Name)
+			started[c.Target.Kind+"/"+c.Target.Name] = c.Op == apply.OpCreate || c.Started
 		}
 	}
-	if len(names) == 0 {
-		return
+	if len(started) == 0 {
+		return nil
 	}
 	var res api.CheckResult
 	if err := s.call(ctx, api.MethodCheck, api.CheckParams{Entry: p.Entry, Layer: p.Layer, NoLayer: p.NoLayer}, &res); err != nil {
-		return // The apply is done, and up1x check says what is wrong.
+		return nil // The apply is done, and up1x check says what is wrong.
 	}
 	for _, x := range res.Findings {
-		if !slices.Contains(toldByApply, x.Code) || !slices.Contains(names, x.Object) {
+		of := slices.DeleteFunc(append(x.Related, x.Object), func(name string) bool { _, changed := started[name]; return !changed })
+		if !slices.Contains(toldByApply, x.Code) || len(of) == 0 {
 			continue
 		}
 		printWarnings(s, []string{x.Message})
 		say(s.env.Stderr, "  %s\n", sudoers.Printable(x.Suggestion))
+		if x.Code == check.StopsWithKernel && slices.ContainsFunc(of, func(name string) bool { return started[name] }) {
+			stop = append(stop, x.Object)
+		}
 	}
+	return stop
 }
 
 // layer returns the layer that --layer or UP1X_LAYER names, or none.

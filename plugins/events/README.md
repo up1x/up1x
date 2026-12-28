@@ -32,8 +32,9 @@ policies:
 
 Two things decide whether this backs up anything at night:
 
-- **The kernel has to run.** It stops 10 minutes after the last command, unless
-  `up1x kernel install-service` keeps it running, or the workspace is on `up1x serve`.
+- **The kernel has to run.** It stops 10 minutes after the last command, unless it runs as a
+  service of your user, or the workspace is on `up1x serve`. `up1x apply` offers that service,
+  and `up1x kernel install-service` installs it too.
 - **Nobody is there to approve.** What a Trigger runs waits for an approval when it cannot
   be undone or runs as root, and up1x takes a `Command` for such unless a Policy allows it,
   as `unattended` does above for the two that the Triggers run. Without its `if` it would

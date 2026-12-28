@@ -189,6 +189,9 @@ type WorkspaceResult struct {
 	PrunePostponed int `json:"prunePostponed,omitzero"`
 	// Held are the prunes that are not proposed, with why.
 	Held []HeldPrune `json:"held,omitzero"`
+	// NoneActive are the kinds whose objects their plugin serves as event sources, such as
+	// Trigger, of which the apply deleted or suspended the last active object, sorted.
+	NoneActive []string `json:"noneActive,omitzero"`
 	// Runs are the Runs it made, for the kernel to hand to its Executor.
 	Runs []string `json:"runs,omitzero"`
 	// LockChanges describe how the lock changes.
@@ -1257,11 +1260,95 @@ func (w *Workspace) applyTx(ctx context.Context, tx *store.Tx, l *loaded, req Wo
 	for i := range changes {
 		changes[i].Converge = converges[changes[i].Target]
 	}
+	return finish(ctx, tx, a, l, before, changes, res)
+}
+
+// finish adds changes, those of an apply of a that found the records before, to res, with
+// what to tell of them.
+func finish(ctx context.Context, tx *store.Tx, a *Applier, l *loaded, before map[object.Key]store.Record, changes []Change, res *WorkspaceResult) error {
 	if err := warnMissing(ctx, tx, changes); err != nil {
 		return err
 	}
 	res.Changes = append(res.Changes, changes...)
+	var err error
+	if res.NoneActive, err = noneActive(ctx, tx, a, before); err != nil {
+		return err
+	}
 	return labelChanges(ctx, tx, l, before, res.Changes)
+}
+
+// noneActive returns WorkspaceResult.NoneActive of an apply of a that found the records
+// before and wrote what tx sees.
+func noneActive(ctx context.Context, tx *store.Tx, a *Applier, before map[object.Key]store.Record) ([]string, error) {
+	was := map[string]bool{}
+	for key, rec := range before {
+		if !deleting(rec) && a.activeSource(key, rec.Effective) {
+			was[key.Kind] = true
+		}
+	}
+	if len(was) == 0 {
+		return nil, nil
+	}
+	after, err := listAll(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	r, err := NewRenderer(ctx, tx, a.Catalog, a.Project)
+	if err != nil {
+		return nil, err
+	}
+	r = r.AsApplied()
+	for key, rec := range after {
+		if !was[key.Kind] || deleting(rec) || !a.activeSource(key, rec.Effective) {
+			continue
+		}
+		if !render.IsChild(rec) || a.staysActive(ctx, r, after, rec) {
+			delete(was, key.Kind)
+		}
+	}
+	return slices.Sorted(maps.Keys(was)), ctx.Err()
+}
+
+// activeSource reports whether the plugin of the object at key, whose effective spec is
+// spec, serves it as an event source, and it is not suspended.
+func (a *Applier) activeSource(key object.Key, spec map[string]any) bool {
+	k, err := a.Catalog.ForObject(key.APIVersion, key.Kind)
+	return err == nil && run.SourcePlugin(k) != "" && spec[fieldSuspend] != true
+}
+
+// staysActive reports whether rec, an active child of a Composition, is still one once the
+// Run on the Composition did what recs, the records that the apply leaves, declare: it
+// changes only then.
+func (a *Applier) staysActive(ctx context.Context, r *Renderer, recs map[object.Key]store.Record, rec store.Record) bool {
+	root := rec
+	for render.IsChild(root) {
+		key, uid := render.ParentKey(root)
+		parent, ok := recs[key]
+		if !ok || parent.Object.Metadata.UID != uid || deleting(parent) {
+			return false
+		}
+		root = parent
+	}
+	res, err := r.Render(ctx, root)
+	if err != nil {
+		return true // It stays as it is, and so do its children.
+	}
+	active := false
+	eachChild(res, func(o object.Object, spec map[string]any) {
+		active = active || o.Key() == rec.Object.Key() && a.activeSource(o.Key(), spec)
+	})
+	return active
+}
+
+// eachChild calls fn with each child that res renders, and its effective spec, those of
+// Compositions within it too.
+func eachChild(res *render.Result, fn func(o object.Object, spec map[string]any)) {
+	for _, ch := range res.Children {
+		if ch.Result != nil {
+			fn(ch.Object, ch.Result.Spec)
+			eachChild(ch.Result, fn)
+		}
+	}
 }
 
 // install is the function install that first forgets, in tx, the built-in

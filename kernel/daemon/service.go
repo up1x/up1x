@@ -96,14 +96,29 @@ func (s *Service) Installed() bool {
 	return err == nil
 }
 
+// Running reports whether the kernel of the service runs, as the service manager says. It
+// starts nothing. A manager that does not answer runs none.
+func (s *Service) Running(ctx context.Context) bool {
+	if s.goos != "darwin" {
+		// It fails for a unit in any other state than active.
+		_, err := s.run(ctx, "systemctl", "--user", "is-active", "--quiet", s.unit())
+		return err == nil
+	}
+	// One tab indents the fields of the service itself.
+	out, err := s.run(ctx, "launchctl", "print", s.target())
+	return err == nil && strings.Contains("\n"+string(out), "\n\tstate = running\n")
+}
+
 // ServiceSpec is what the service runs.
 type ServiceSpec struct {
 	// Args are the program and its arguments.
 	Args []string
 	// Env is the environment, as KEY=value.
 	Env []string
-	// Dir is the working folder.
-	Dir string
+	// Workspace is the folder of the workspace, which a person sees in what the manager
+	// tells. It is not the working folder: a manager cannot start a program in a folder
+	// that is gone, and tries again and again. Neither manager needs one named.
+	Workspace string
 	// Log is the file that receives what the kernel writes, on macOS; on
 	// Linux it goes to the journal.
 	Log string
@@ -244,7 +259,7 @@ func (s *Service) domain() string { return "gui/" + strconv.Itoa(os.Getuid()) }
 func (s *Service) target() string { return s.domain() + "/" + s.Name }
 
 func (s *Service) file(spec ServiceSpec) ([]byte, error) {
-	for _, v := range slices.Concat(spec.Args, spec.Env, []string{spec.Dir, spec.Log}) {
+	for _, v := range slices.Concat(spec.Args, spec.Env, []string{spec.Workspace, spec.Log}) {
 		if strings.ContainsAny(v, "\n\r\x00") {
 			return nil, fmt.Errorf("the kernel service cannot hold %q: it has a line end or NUL", v)
 		}
@@ -287,9 +302,6 @@ func plist(label string, spec ServiceSpec) []byte {
 		str(v)
 	}
 	b.WriteString("</dict>\n")
-	key("WorkingDirectory")
-	str(spec.Dir)
-	b.WriteString("\n")
 	key("StandardOutPath")
 	str(spec.Log)
 	b.WriteString("\n")
@@ -297,7 +309,7 @@ func plist(label string, spec ServiceSpec) []byte {
 	str(spec.Log)
 	b.WriteString("\n")
 	// Started at login, and again only when it fails: a kernel that stops
-	// cleanly was asked to.
+	// cleanly was asked to, or has no workspace any more.
 	b.WriteString("\t<key>RunAtLoad</key><true/>\n")
 	b.WriteString("\t<key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>\n")
 	b.WriteString("</dict>\n</plist>\n")
@@ -310,14 +322,13 @@ func systemdUnit(spec ServiceSpec) []byte {
 	for i, a := range spec.Args {
 		quoted[i] = systemdQuote(strings.ReplaceAll(a, "$", "$$"))
 	}
-	b.WriteString("[Unit]\nDescription=up1x kernel of " + strings.ReplaceAll(spec.Dir, "%", "%%") + "\n\n[Service]\n")
+	b.WriteString("[Unit]\nDescription=up1x kernel of " + strings.ReplaceAll(spec.Workspace, "%", "%%") + "\n\n[Service]\n")
 	b.WriteString("ExecStart=" + strings.Join(quoted, " ") + "\n")
-	b.WriteString("WorkingDirectory=" + strings.ReplaceAll(spec.Dir, "%", "%%") + "\n")
 	for _, kv := range spec.Env {
 		b.WriteString("Environment=" + systemdQuote(kv) + "\n")
 	}
 	// Started again only when it fails: a kernel that stops cleanly was
-	// asked to.
+	// asked to, or has no workspace any more.
 	b.WriteString("Restart=on-failure\nRestartSec=5\n\n[Install]\nWantedBy=default.target\n")
 	return []byte(b.String())
 }

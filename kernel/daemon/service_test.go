@@ -186,6 +186,9 @@ func TestInstallingTheKernelServiceTwiceChangesNothing(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			if strings.Contains(string(first), "WorkingDirectory") {
+				t.Errorf("the service starts in a folder that may be gone:\n%s", first)
+			}
 			for _, s := range append(want, w.loc.Workspace) {
 				if !strings.Contains(string(first), s) {
 					t.Errorf("service file lacks %q:\n%s", s, first)
@@ -559,5 +562,41 @@ func TestAKernelServiceWaitsOutAClientHoldingTheLockForAMoment(t *testing.T) {
 	cancel()
 	if err := <-done; err != nil {
 		t.Errorf("kernel service: %v", err)
+	}
+}
+
+func TestAKernelServiceWithoutItsWorkspaceEndsWithoutAnError(t *testing.T) {
+	w := newWS(t)
+	k := w.start(daemon.Options{Service: true})
+	away := w.dir + ".away"
+	if err := os.Rename(w.dir, away); err != nil {
+		t.Fatal(err)
+	}
+	if err := k.stopped(t); err != nil {
+		t.Errorf("the kernel service whose folder went ended with %v, want no error", err)
+	}
+	command := func(service bool) (string, error) {
+		var log bytes.Buffer
+		err := daemon.Command(t.Context(), daemon.CommandOptions{
+			Workspace: workspace.Query{Dir: w.dir, File: "up1x.yaml"}, Version: "1.0.0", Stdout: &log, Stderr: &log,
+		}, service)
+		return log.String(), err
+	}
+	for name, make := range map[string]func() error{
+		"no folder":       func() error { return nil },
+		"an empty folder": func() error { return os.Mkdir(w.dir, 0o700) }, // as that of a disk that is not mounted
+	} {
+		if err := make(); err != nil {
+			t.Fatal(err)
+		}
+		if log, err := command(true); err != nil || strings.Count(log, "\n") != 1 || !strings.Contains(log, "is not there") {
+			t.Errorf("%s: the kernel service ended with %v and logged %q, want no error and one line", name, err, log)
+		}
+		if _, err := command(false); err == nil {
+			t.Errorf("%s: a kernel that is no service ended without an error", name)
+		}
+		if _, err := os.Stat(filepath.Join(w.dir, ".up1x")); err == nil {
+			t.Errorf("%s: the kernel made a workspace of it", name)
+		}
 	}
 }

@@ -75,6 +75,9 @@ func openWorkspace(t *testing.T) (*apply.Workspace, func(more string) []check.Fi
 			"    - { id: net, template: { apiVersion: runtime.up1x.dev/v1alpha1, kind: Network, metadata: { name: shared }, spec: {} } }\n"+
 				"    - { id: db, template: { "+docker+", image: db, networks: [network/shared] } } }\n"+
 				"    - { id: web, template: { "+docker+", image: web, networks: [\"network/${self.spec.net}\"], env: { DB: \"${db.status.outputs.host}\" } } } }\n"),
+		"pkgs/site/defs/alarm.yaml": site("Alarm", "alarms",
+			"    - { id: at, template: { apiVersion: events.up1x.dev/v1alpha1, kind: Source, metadata: { name: at }, spec: { type: cron, schedule: \"0 3 * * *\" } } }\n"+
+				"    - { id: ring, template: { apiVersion: events.up1x.dev/v1alpha1, kind: Trigger, metadata: { name: ring }, spec: { source: source/at, run: [{ target: host/local, action: probe }] } } }\n"),
 		"pkgs/site/defs/disk.yaml": site("Disk", "disks",
 			"    - { id: data, template: { apiVersion: runtime.up1x.dev/v1alpha1, kind: Service, spec: { backend: launchd, command: [run] } } }\n"+
 				"    - { id: app, template: { "+docker+", image: app, volumes: [\"${ {'bind': 'pkgs', 'path': data.status.outputs.log} }\"] } } }\n"),
@@ -201,19 +204,19 @@ func TestARoleThatLetsItsHoldersReadFromTheServerThroughASourceIsFound(t *testin
 func TestWhatStopsWithTheKernelIsWarnedOfOnlyWhereTheKernelStops(t *testing.T) {
 	t.Parallel()
 	ws, find := openWorkspace(t)
-	const more = "sources: { night: { type: cron, schedule: \"0 3 * * *\" }, idle: { type: cron, schedule: \"0 3 * * *\", suspend: true } }\n" +
-		"triggers: { save: { source: source/night, run: [{ target: host/local, action: probe }] }, runs: { system: true, run: [{ target: host/local, action: probe }] } }\n"
+	const more = "alarms: { wake: {} }\nsources: { night: { type: cron, schedule: \"0 3 * * *\" }, idle: { type: cron, schedule: \"0 3 * * *\", suspend: true } }\n" +
+		"triggers: { save: { source: source/night, run: [{ target: host/local, action: probe }] }, paused: { suspend: true, source: source/night, run: [{ target: host/local, action: probe }] }, runs: { system: true, run: [{ target: host/local, action: probe }] } }\n"
 	stops := func() (out []string) {
 		for _, f := range find(more) {
 			if f.Code == check.StopsWithKernel {
-				out = append(out, f.Object)
+				out = append(out, fmt.Sprintf("%s with %v", f.Object, f.Related))
 			}
 		}
 		slices.Sort(out)
 		return out
 	}
-	if got := stops(); !slices.Equal(got, []string{"Source/night", "Trigger/runs"}) {
-		t.Errorf("a local kernel: %v, want the Source and the Trigger without one", got)
+	if got := stops(); !slices.Equal(got, []string{"Source/at with [Alarm/wake]", "Source/night with [Trigger/save]", "Trigger/runs with []"}) {
+		t.Errorf("a local kernel: %v, want each Source, with its Trigger or its Composition, and the Trigger without one", got)
 	}
 	ws.AlwaysOn = func() bool { return true }
 	if got := stops(); got != nil {

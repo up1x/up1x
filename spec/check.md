@@ -26,6 +26,7 @@ Each finding has:
 | `suggestion` | What to do instead |
 | `file`, `line`, `column` | Where it is written. Absent for an object that no file of the workspace declares. A finding about a child of a Composition is at the Composition. |
 | `object` | The object, as `<Kind>/<name>` |
+| `related` | With `StopsWithKernel`, the other objects that stop with it, as `<Kind>/<name>`: those that refer to it, such as the Triggers of a Source, and the outermost Composition of any of these that is a child |
 
 A new check gets a row here and a test of a file that has it and one that does
 not.
@@ -78,7 +79,7 @@ program that runs it.
 | `InvalidVolume` | error | An item of `volumes` of a Service with neither `volume` nor `bind`. One that a template gives and that is not known yet is no finding. |
 | `ServicesWithoutNetwork` | warning | A child Service with `backend: docker` that reads the outputs of another one, while the two have no Network in common. |
 | `ProcessBackend` | warning | Each Service with `backend: process`. |
-| `StopsWithKernel` | warning | An object of a kind that its plugin serves as an event source, a Source or a Trigger, on a local kernel without a kernel service: it works only while the kernel runs ([`kernel.md`](kernel.md#stopping)). One with `suspend: true` is no finding, nor is one that refers to another such object, as a Trigger does to its Source. |
+| `StopsWithKernel` | warning | An object of a kind that its plugin serves as an event source, a Source or a Trigger, on a local kernel without a kernel service: it works only while the kernel runs ([`kernel.md`](kernel.md#stopping)). One with `suspend: true` is no finding, nor is one that refers to another such object, as a Trigger does to its Source, which has it as `related`. |
 | `TriggerWaitsForApproval` | warning | An item of `run` of a Trigger whose Run waits for an approval each time, as the Policies are, since nobody asks for it at a terminal. When it runs a Workflow, the steps of that count, and of the Workflows that it runs in turn, and the finding names the step. What a Policy decides by the inputs, which only the event gives, is not told, and neither is an action that the Policies deny. |
 | `KernelInSystemService` | error | A Service with `scope: system` that runs `up1x kernel`. |
 | `UnverifiedWebhook` | warning | A Source of type `webhook` with `insecure: true`. |
@@ -87,7 +88,8 @@ program that runs it.
 | `DataNearLimit` | warning | A data kind with 80 % or more of the 1000 objects it may have, or an object of one whose effective spec takes 80 % or more of 64 KiB as JSON. Nothing refuses more yet. |
 
 `up1x apply` also warns of `StopsWithKernel`, `TriggerWaitsForApproval` and `ProcessBackend` in
-the objects that it makes or changes.
+the objects that it makes or changes, or whose `related` it does. For `StopsWithKernel` it
+offers the kernel service at a terminal ([`cli.md`](cli.md#offering-the-kernel-service)).
 
 ## Files and the store
 
