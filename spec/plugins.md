@@ -448,6 +448,7 @@ is no fault of the plugin.
 
 | What | When |
 | --- | --- |
+| A plugin of up1x answers `initialize` with another version than that of the kernel | The instance is killed, and the kernel stops for the up1x that replaced it ([`kernel.md`](kernel.md#a-program-that-was-replaced)); no fault |
 | The roles in `initialize` go beyond those of the Package manifest | The instance is killed: a fault |
 | No call, no Run, no active source and no object of a controller, also one whose deletion waits, held the instance for 5m | `shutdown` |
 | The instance did not exit 10s after `shutdown` | Its process group is killed |

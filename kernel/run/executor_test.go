@@ -1095,6 +1095,9 @@ type routes struct {
 	refuse error
 	// before, when set, is called before an instance is given out.
 	before func()
+	// unchecked, when set, is what Unchecked reports: else whether refuse is
+	// plugin.ErrReplaced.
+	unchecked *bool
 	// broken, when set, is a plugin that does not start.
 	broken string
 }
@@ -1119,8 +1122,21 @@ func (r *routes) Get(ctx context.Context, name string) (*plugin.Instance, error)
 func (r *routes) GetRoot(ctx context.Context, name string) (*plugin.Instance, error) {
 	r.mu.Lock()
 	r.root++
+	err := r.refuse
 	r.mu.Unlock()
+	if errors.Is(err, plugin.ErrReplaced) {
+		return nil, err
+	}
 	return r.Manager.GetRoot(ctx, name)
+}
+
+func (r *routes) Unchecked(string, bool) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.unchecked != nil {
+		return *r.unchecked
+	}
+	return errors.Is(r.refuse, plugin.ErrReplaced)
 }
 
 // roots returns how often the instance for Runs with privilege root was

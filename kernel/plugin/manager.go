@@ -39,6 +39,9 @@ const (
 type Spec struct {
 	// Name is the name of the plugin, which is the name of its Package.
 	Name string
+	// Version, for a plugin that is part of up1x, is the one it has to answer in
+	// initialize, that of the kernel.
+	Version string
 	// Digest is the digest of the content of that Package.
 	Digest string
 	// Program is the absolute path of the program, Args are its arguments, and
@@ -72,7 +75,9 @@ type ManagerOptions struct {
 	// running actions: a crash, failed health checks or a kill. It is not
 	// told about an instance that was shut down.
 	Lost func(*Instance)
-	Now  func() time.Time
+	// Replaced is told that a plugin was not used, for ErrReplaced.
+	Replaced func()
+	Now      func() time.Time
 	// Logger gets what plugins write to stderr and why instances stop.
 	Logger *slog.Logger
 
@@ -120,6 +125,10 @@ type restart struct {
 	delay time.Duration
 	at    time.Time
 }
+
+// ErrReplaced reports a plugin of up1x whose program is of another version than
+// the kernel, as the file of up1x was replaced since the kernel started.
+var ErrReplaced = errors.New("the up1x program is of another version than the running kernel, which another one takes over from")
 
 // BackoffError reports a plugin that stopped for a fault and may not start
 // again before Until.
@@ -312,6 +321,19 @@ func (m *Manager) GetRoot(ctx context.Context, name string) (*Instance, error) {
 	return m.get(ctx, instanceKey{name: name, root: m.opts.Launcher.DropsPrivileges()})
 }
 
+// Unchecked reports whether a call of the plugin named name, with root for the
+// instance of GetRoot, would start its program and only then learn whether that is
+// still of the version of the kernel.
+func (m *Manager) Unchecked(name string, root bool) bool {
+	spec, ok := m.opts.Lookup(name)
+	if !ok || spec.Version == "" {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.live[instanceKey{name: name, root: root && m.opts.Launcher.DropsPrivileges()}] == nil
+}
+
 // answers reports whether i can be called. When it cannot, answers returns once
 // watch has recorded why, so that the plugin starts again or waits out its
 // backoff.
@@ -471,14 +493,20 @@ func (m *Manager) start(ctx context.Context, key instanceKey) (*Instance, error)
 
 	if err := m.handshake(ctx, i); err != nil {
 		fault := ""
-		if ctx.Err() != nil {
+		switch {
+		case errors.Is(err, ErrReplaced):
+			// No fault of the plugin: the kernel is what is out of date.
+		case ctx.Err() != nil:
 			err = context.Cause(ctx)
-		} else {
+		default:
 			err = i.ended(ctx, err)
 			fault = err.Error()
 		}
 		i.Kill(fault)
 		<-i.gone
+		if errors.Is(err, ErrReplaced) && m.opts.Replaced != nil {
+			m.opts.Replaced()
+		}
 		if why := proc.dropFailed(); why != "" {
 			return nil, &DropError{Plugin: name, RunAs: m.opts.Launcher.opts.RunAs, Err: errors.New(why)}
 		}
@@ -538,6 +566,9 @@ func (m *Manager) handshake(ctx context.Context, i *Instance) error {
 	}
 	if err := i.conn.Call(ctx, MethodInitialize, params, &i.result); err != nil {
 		return fmt.Errorf("initialize: %w", err)
+	}
+	if v := i.result.Plugin.Version; i.spec.Version != "" && v != i.spec.Version {
+		return fmt.Errorf("initialize: the plugin is of up1x %s, the kernel of %s: %w", v, i.spec.Version, ErrReplaced)
 	}
 	if i.result.ProtocolVersion != ProtocolVersion {
 		return fmt.Errorf("initialize: plugin chose protocol version %q, the kernel speaks %q", i.result.ProtocolVersion, ProtocolVersion)

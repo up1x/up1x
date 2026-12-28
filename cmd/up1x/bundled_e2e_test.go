@@ -3,6 +3,8 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -35,8 +37,23 @@ func runsEveryPlugin(t *testing.T, w *world) {
 	t.Helper()
 	s, _ := itemServer(t)
 	w.write("up1x.yaml", ofEveryPlugin(s.URL))
-	// No git in the PATH, and no way to another machine.
-	w.env = append(w.env, "PATH="+t.TempDir(), "HTTPS_PROXY=http://127.0.0.1:1", "HTTP_PROXY=http://127.0.0.1:1")
+	// Without a login shell, the kernel takes the PATH from here: it has what the Commands
+	// run, and no git. A request to another machine goes to a proxy that tells of it.
+	bin := t.TempDir()
+	echo, err := exec.LookPath("echo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(echo, filepath.Join(bin, "echo")); err != nil {
+		t.Fatal(err)
+	}
+	proxy := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		t.Errorf("%s %s went to the network", r.Method, r.Host)
+		rw.WriteHeader(http.StatusBadGateway)
+	}))
+	t.Cleanup(proxy.Close)
+	w.config("env: { allow: [HTTPS_PROXY, HTTP_PROXY] }\n")
+	w.env = append(w.env, "SHELL=", "PATH="+bin, "HTTPS_PROXY="+proxy.URL, "HTTP_PROXY="+proxy.URL)
 	w.must("apply")
 	if r := w.must("run", "hello"); r.stdout != "hello\n" {
 		t.Errorf("run hello = %q %q, want its output", r.stdout, r.stderr)
@@ -188,6 +205,33 @@ func TestAnApprovalOfBeforeAnotherUp1xIsStale(t *testing.T) {
 	run := awaited(t, w.up1x(nil, "run", "hello"))
 	w.program = built.next
 	w.must("apply")
+	if r := w.up1x(nil, "approve", run); r.code == 0 {
+		t.Errorf("approve = 0 %q, want it refused", r.stdout)
+	}
+	if got := phaseOf(w.object("run/" + run)); got != "Stale" {
+		t.Errorf("the Run is %s, want Stale", got)
+	}
+}
+
+// A Composition of a local Package, whose digest another up1x leaves as it is, runs a
+// Command through another Composition in it.
+func TestAnApprovalOfACompositionOfBeforeAnotherUp1xIsStale(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	kind := func(name, child string) string {
+		return "---\napiVersion: up1x.dev/v1alpha1\nkind: Definition\nmetadata: { name: " + name + "s.app.example.com }\nspec:\n" +
+			"  group: app.example.com\n  names: { kind: " + strings.ToUpper(name[:1]) + name[1:] + ", plural: " + name + "s }\n  shorthand: " + name + "s\n" +
+			"  owner: { compose: true }\n  versions: [{ name: v1, schema: { spec: { type: object } } }]\n" +
+			"  compose: [{ id: in, template: " + child + " }]\n"
+	}
+	w.write("pkgs/app/up1x-package.yaml", "package: { name: app, version: 1.0.0 }\n"+
+		kind("inner", "{ apiVersion: exec.up1x.dev/v1alpha1, kind: Command, spec: { argv: [echo, hi] } }")+"  actions: [{ name: go, calls: [{ id: it, child: in, action: run }] }]\n"+
+		kind("outer", "{ apiVersion: app.example.com/v1, kind: Inner, spec: {} }")+"  actions: [{ name: go, calls: [{ id: it, child: in, action: go }] }]\n")
+	w.write("up1x.yaml", "up1x: 1\nproject: { name: shop }\npackages: [./pkgs/app]\npolicies: [{ name: ask, kind: Outer, action: go, approve: owner }]\nouters: { shop: {} }\n")
+	w.must("apply")
+	run := awaited(t, w.up1x(nil, "run", "outer/shop", "go"))
+	w.stopKernel()
+	w.program = built.next
 	if r := w.up1x(nil, "approve", run); r.code == 0 {
 		t.Errorf("approve = 0 %q, want it refused", r.stdout)
 	}

@@ -58,6 +58,9 @@ type Plugins interface {
 	Get(ctx context.Context, name string) (*plugin.Instance, error)
 	// GetRoot returns the instance that serves a Run with privilege root.
 	GetRoot(ctx context.Context, name string) (*plugin.Instance, error)
+	// Unchecked reports whether only a start would tell that the plugin is of
+	// another up1x than the kernel. root asks of the instance of GetRoot.
+	Unchecked(name string, root bool) bool
 }
 
 // Follower gets what an ephemeral Run writes, instead of the Store: its
@@ -858,6 +861,46 @@ func (iv *Invoker) open(ctx context.Context, c Created, tg target, root bool, ok
 		return nil, b, err
 	}
 	return inst, b, nil
+}
+
+// errUnchecked reports a Run whose plugin has to start before the Run may.
+var errUnchecked = errors.New("the plugin has not started")
+
+// kindOf returns the kind of the target of c when a plugin runs c, else nil.
+func (iv *Invoker) kindOf(c Created) *catalog.Kind {
+	cat := iv.catalog.Load()
+	if cat == nil || c.Status.Composition {
+		return nil
+	}
+	k, err := cat.ForObject(c.Spec.Target.APIVersion, c.Spec.Target.Kind)
+	if err != nil || k.Spec == nil || k.Spec.Owner.Plugin == "" {
+		return nil
+	}
+	return k
+}
+
+// unchecked reports whether the plugin that c needs may be of another up1x than the
+// kernel, which only its start tells.
+func (iv *Invoker) unchecked(c Created) bool {
+	k := iv.kindOf(c)
+	return k != nil && iv.opts.Plugins.Unchecked(k.Spec.Owner.Plugin, raisesPrivilege(c, k))
+}
+
+// startPlugin starts the plugin that c needs. The error is that of its invoke.
+func (iv *Invoker) startPlugin(ctx context.Context, c Created) error {
+	k := iv.kindOf(c)
+	if k == nil {
+		return nil
+	}
+	get := iv.opts.Plugins.Get
+	if raisesPrivilege(c, k) {
+		get = iv.opts.Plugins.GetRoot
+	}
+	_, err := get(ctx, k.Spec.Owner.Plugin)
+	if err == nil {
+		return nil
+	}
+	return &StartError{Run: c.Record.Object.Metadata.Name, Root: c.Status.Traits.Complete().Privilege == kinds.PrivilegeRoot, Err: err}
 }
 
 // changedError reports a Run that is not what it was judged as any more.

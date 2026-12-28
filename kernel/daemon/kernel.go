@@ -65,6 +65,14 @@ type StatusParams struct {
 	Reconciled bool `json:"reconciled,omitzero"`
 }
 
+// ShutdownParams are the params of MethodShutdown.
+type ShutdownParams struct {
+	// Successor is the version of the kernel that the caller wants to go on after this
+	// one. When it is another version, a kernel service ends with ErrReplaced, so that its
+	// manager starts the next kernel also when the caller no longer waits for that.
+	Successor string `json:"successor,omitzero"`
+}
+
 // Status is the result of MethodStatus.
 type Status struct {
 	Version string `json:"version"`
@@ -179,13 +187,18 @@ type Kernel struct {
 	// changes no object may come from another entry file; only watch touches them.
 	summaryRV int64
 	summaryOf *apply.Installed
+	// summaryWhy is the notLoaded of the summary.
+	summaryWhy string
 
 	mu        sync.Mutex
 	notLoaded string
-	clients   int
-	lastSeen  time.Time
-	stop      chan struct{}
-	stopOnce  sync.Once
+	// replaced is set once the kernel makes way for that of another up1x, whose
+	// program took the place of its own or whose command asked for that.
+	replaced bool
+	clients  int
+	lastSeen time.Time
+	stop     chan struct{}
+	stopOnce sync.Once
 }
 
 // Run runs the kernel of the workspace until ctx ends, it has been idle for
@@ -252,21 +265,15 @@ func Run(ctx context.Context, opts Options) (err error) {
 		Wrapper: opts.Program, StateDir: filepath.Join(loc.Dir, "plugins"), Host: host, RunAs: runAs,
 	})
 	k.tools = tools.New(tools.Options{Path: host.Path, Home: host.Home, Command: launcher.Command})
-	k.ws = &apply.Workspace{Store: s, Config: folder, Dir: loc.Workspace, Entry: opts.Entry, Bundled: bundled, Tools: k.tools, GitEnv: host.Allowed, Releases: opts.Releases, Rules: opts.Rules, Serve: opts.Serve, Owner: owner}
+	k.ws = &apply.Workspace{Store: s, Config: folder, Dir: loc.Workspace, Entry: opts.Entry, Bundled: bundled, Build: opts.Build, Tools: k.tools, GitEnv: host.Allowed, Releases: opts.Releases, Rules: opts.Rules, Serve: opts.Serve, Owner: owner}
 	k.ws.AlwaysOn = func() bool { return opts.Service || NewService(loc.ID, ServiceOptions{}).Installed() }
-	in, err := k.ws.Installed(ctx)
-	project := ""
-	if nie, ok := errors.AsType[*apply.NotInstalledError](err); ok {
-		k.setNotLoaded(nie)
-		opts.Logger.WarnContext(ctx, "nothing installed", "reason", nie.Message, "err", nie.Cause)
-	} else if err != nil {
+	in, project, err := k.load(ctx)
+	if err != nil {
 		return err
-	} else {
-		project = in.Project.Name
 	}
 	k.plugins = plugin.NewManager(plugin.ManagerOptions{
 		Launcher: launcher, Capabilities: capabilities(opts.Serve),
-		Store: s, Kernel: opts.Version, Project: project, Lookup: k.lookup,
+		Store: s, Kernel: opts.Version, Project: project, Lookup: k.lookup, Replaced: k.makeWay,
 		Handler: jsonrpc.HandlerFunc(func(ctx context.Context, method string, params jsontext.Value) (any, error) {
 			return k.invoker.Handle(ctx, method, params)
 		}),
@@ -292,10 +299,39 @@ func Run(ctx context.Context, opts Options) (err error) {
 		Reconciled: k.invoker.AwaitReconciled,
 		Serve:      opts.Serve, OpenMethods: []string{MethodStatus},
 	}
-	if in != nil {
-		k.install(in)
+	return k.recoverAndServe(ctx, in)
+}
+
+// load returns what the store has installed, with the name of its Project, or nil when
+// there is nothing, or nothing that the files of the workspace still give.
+func (k *Kernel) load(ctx context.Context) (in *apply.Installed, project string, err error) {
+	in, err = k.ws.Installed(ctx)
+	if nie, ok := errors.AsType[*apply.NotInstalledError](err); ok {
+		k.setNotLoaded(nie)
+		k.opts.Logger.WarnContext(ctx, "nothing installed", "reason", nie.Message, "err", nie.Cause)
+		return nil, "", nil
 	}
-	return k.recoverAndServe(ctx)
+	if err != nil {
+		return nil, "", err
+	}
+	return in, in.Project.Name, nil
+}
+
+// ErrReplaced reports a kernel that stopped for another up1x to go on, whose program
+// took the place of its own.
+var ErrReplaced = errors.New("the up1x program was replaced by another version; the kernel stopped for one of that version to go on")
+
+// makeWay makes the kernel stop once no Run is Running, as its program is that of
+// another up1x now.
+func (k *Kernel) makeWay() {
+	k.mu.Lock()
+	told := k.replaced
+	k.replaced = true
+	k.mu.Unlock()
+	if !told {
+		k.opts.Logger.InfoContext(context.Background(), "stopping once no Run is Running, as the up1x program is of another version now")
+	}
+	k.executor.Drain()
 }
 
 // capabilities returns what the kernel announces to plugins: that of a server
@@ -432,14 +468,25 @@ func (k *Kernel) notReady(ctx context.Context) ([]NotReady, error) {
 
 // recoverAndServe recovers what the previous kernel left, before a client, a
 // controller or a source can start a plugin, and then serves.
-func (k *Kernel) recoverAndServe(ctx context.Context) error {
+func (k *Kernel) recoverAndServe(ctx context.Context, in *apply.Installed) error {
+	if in != nil {
+		k.install(in)
+	}
 	if err := k.executor.Recover(ctx); err != nil {
 		if ctx.Err() != nil {
 			return nil
 		}
 		return err
 	}
-	return k.serve(ctx)
+	if err := k.serve(ctx); err != nil || ctx.Err() != nil {
+		return err
+	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.replaced {
+		return ErrReplaced
+	}
+	return nil
 }
 
 // serve runs the Executor and the socket until the kernel stops.
@@ -662,6 +709,16 @@ func (k *Kernel) handle(ctx context.Context, method string, params jsontext.Valu
 	case MethodSecretProblems:
 		return k.secretProblems(ctx)
 	case MethodShutdown:
+		var p ShutdownParams
+		if len(params) > 0 {
+			if err := value.Unmarshal(params, &p); err != nil {
+				return nil, jsonrpc.NewError(jsonrpc.CodeInvalidParams, "InvalidParams", err.Error())
+			}
+		}
+		if p.Successor != "" && p.Successor != k.opts.Version {
+			k.makeWay()
+			return struct{}{}, nil
+		}
 		k.executor.Drain()
 		return struct{}{}, nil
 	default:
@@ -830,7 +887,7 @@ func (k *Kernel) lookup(name string) (plugin.Spec, bool) {
 				Roles: pl.Roles, Permissions: pl.Permissions,
 			}
 			if p.Source.Kind == packages.Bundled {
-				s.Program = k.opts.Program
+				s.Program, s.Version = k.opts.Program, k.opts.Build
 			} else {
 				s.Dir = filepath.Dir(p.Program)
 			}
@@ -846,22 +903,30 @@ func (k *Kernel) lookup(name string) (plugin.Spec, bool) {
 func (k *Kernel) keepSummary(ctx context.Context) {
 	rv, err := k.store.ResourceVersion(ctx)
 	installed := k.installed.Load()
-	if err != nil || rv == k.summaryRV && installed == k.summaryOf {
+	k.mu.Lock()
+	why := k.notLoaded
+	k.mu.Unlock()
+	if err != nil || rv == k.summaryRV && installed == k.summaryOf && why == k.summaryWhy {
 		return
 	}
 	// A failure is not tried again until the store changes, so it is
 	// logged once per change rather than every tick.
-	k.summaryRV, k.summaryOf = rv, installed
-	sum := storeloc.Summary{Workspace: k.loc.Workspace, Scope: k.store.ID(), LastActive: time.Now().UTC()}
-	if in, err := k.current(); err == nil {
-		sum.Project = in.Project.Name
-		if err := k.store.Tx(ctx, func(tx *store.Tx) (err error) {
-			sum.Entry, err = tx.InstalledEntry(ctx)
+	k.summaryRV, k.summaryOf, k.summaryWhy = rv, installed, why
+	sum := storeloc.Summary{Workspace: k.loc.Workspace, Scope: k.store.ID(), LastActive: time.Now().UTC(), NotLoaded: why}
+	if err := k.store.Tx(ctx, func(tx *store.Tx) error {
+		// Also when it is not loaded, by what the latest apply stored.
+		page, err := tx.List(ctx, store.ListOptions{APIVersion: kinds.APIVersion, Kind: kinds.Project})
+		if err != nil {
 			return err
-		}); err != nil {
-			k.opts.Logger.WarnContext(ctx, "the entry file of the workspace could not be read", "err", err)
-			return
 		}
+		for _, rec := range page.Items {
+			sum.Project = rec.Object.Metadata.Name
+		}
+		sum.Entry, err = tx.InstalledEntry(ctx)
+		return err
+	}); err != nil {
+		k.opts.Logger.WarnContext(ctx, "the Project of the workspace could not be read", "err", err)
+		return
 	}
 	if sum.PendingInputs, sum.ActiveRuns, err = run.Active(ctx, k.store); err != nil {
 		k.opts.Logger.WarnContext(ctx, "the summary of the workspace could not be counted", "err", err)

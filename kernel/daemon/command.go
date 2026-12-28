@@ -69,6 +69,11 @@ func Command(ctx context.Context, o CommandOptions, service bool) error {
 	err = Run(ctx, opts)
 	// A kernel service that still finds the store held after a moment fails, so
 	// that its manager starts it again.
+	if errors.Is(err, ErrReplaced) && !service {
+		// The next command starts the one that goes on.
+		logger.InfoContext(ctx, err.Error())
+		return nil
+	}
 	if errors.Is(err, ErrRunning) && !service {
 		logger.InfoContext(ctx, "another kernel holds the store of this workspace")
 		return nil
@@ -140,7 +145,7 @@ func ServeCommand(ctx context.Context, o CommandOptions, listen ListenOptions) e
 		return errors.New("up1x serve runs for this workspace already")
 	}
 	logger.InfoContext(ctx, "stopping the local kernel of this workspace")
-	if err := stopService(stopCtx, c, loc); err != nil {
+	if err := stopService(stopCtx, c, loc, ""); err != nil {
 		return err
 	}
 	return run()

@@ -90,7 +90,8 @@ up1x store backup ~/my-site.backup
 ```
 
 Add `--with-key` if you use Secrets: without it, a restore cannot read their values. Then
-install the new version as you did the first one. [The changelog](../CHANGELOG.md) says what changed.
+install the new version as you did the first one. Its plugins are new too, in every workspace.
+Yours go on with it, and one that does not fit it says so in `up1x status`. [The changelog](../CHANGELOG.md) says what changed.
 
 ## Remove
 

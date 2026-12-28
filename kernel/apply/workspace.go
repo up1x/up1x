@@ -83,6 +83,8 @@ type Workspace struct {
 	// Bundled are the Packages that are part of up1x, which every workspace has
 	// installed.
 	Bundled []*packages.Package
+	// Build tells the up1x that Bundled are part of from any other one.
+	Build string
 	// Dir is the workspace folder.
 	Dir string
 	// Entry is the path of the entry file relative to Dir, up1x.yaml when
@@ -265,52 +267,44 @@ func (e *NotInstalledError) Unwrap() error { return e.Cause }
 // what they install only when its digest is the one that apply recorded, they
 // make the same traits heavier and the profile is the same, which that digest
 // leaves out.
-// The Project is the one in the store. Nothing is fetched. Otherwise the error is a
-// *NotInstalledError.
+// The Project is the one in the store. Nothing is fetched. When another up1x installed
+// it, the Packages of this one take the place of those, unless something does not
+// fit them. Otherwise the error is a *NotInstalledError.
 func (w *Workspace) Installed(ctx context.Context) (*Installed, error) {
-	var recorded, entry string
-	var applied bool
-	var project *store.Record
-	err := w.Store.Tx(ctx, func(tx *store.Tx) error {
-		var err error
-		if recorded, applied, err = tx.InstalledContent(ctx); err != nil {
-			return err
-		}
-		if entry, err = tx.InstalledEntry(ctx); err != nil {
-			return err
-		}
-		page, err := tx.List(ctx, store.ListOptions{APIVersion: kinds.APIVersion, Kind: kinds.Project})
-		if err != nil {
-			return err
-		}
-		if len(page.Items) == 1 {
-			project = &page.Items[0]
-		}
-		return nil
-	})
+	latest, project, err := w.latest(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if !applied || project == nil {
+	if !latest.applied || project == nil {
 		return nil, &NotInstalledError{Message: "the workspace has not been applied yet; run up1x apply"}
 	}
 	changed := func(cause error) error {
+		if latest.content == "" {
+			return &NotInstalledError{Message: "the workspace was applied with an older up1x, which did not record what it installed; run up1x apply", Cause: cause}
+		}
 		return &NotInstalledError{Message: "the workspace files changed since the latest apply; run up1x apply", Cause: cause}
 	}
-	found, err := w.Fetch(ctx, FetchRequest{Entry: entry, Offline: true})
+	found, err := w.Fetch(ctx, FetchRequest{Entry: latest.entry, Offline: true})
 	if err != nil {
 		return nil, changed(err)
 	}
 	if packages.NotCached(found) {
-		_, err := w.load(ctx, loadOptions{entry: entry, trusted: true, fetched: found})
+		_, err := w.load(ctx, loadOptions{entry: latest.entry, trusted: true, fetched: found})
 		return nil, &NotInstalledError{Message: "a Package from git is no longer in the cache; run up1x apply to fetch it again", Cause: err}
 	}
-	l, err := w.load(ctx, loadOptions{entry: entry, trusted: true, fetched: found})
+	up1x, err := w.up1x()
+	if err != nil {
+		return nil, err
+	}
+	l, err := w.load(ctx, loadOptions{entry: latest.entry, trusted: true, fetched: found})
+	if ae, ok := errors.AsType[*Error](err); ok && ae.Reason == ReasonInvalidSpec && latest.content != "" && latest.up1x != up1x {
+		return nil, unfit(latest.up1x, up1x, err)
+	}
 	if err != nil {
 		return nil, changed(err)
 	}
 	defer func() { _ = l.root.Close() }()
-	if l.digest != recorded {
+	if l.digest != latest.content {
 		return nil, changed(nil)
 	}
 	var spec kinds.ProjectSpec
@@ -326,7 +320,44 @@ func (w *Workspace) Installed(ctx context.Context) (*Installed, error) {
 		return nil, &NotInstalledError{Message: fmt.Sprintf("the latest apply was that of a kernel with the profile %s, and this one has %s; run up1x apply", stored, now)}
 	}
 	p := render.Project{Name: project.Object.Metadata.Name, Timezone: spec.Timezone, Profile: string(spec.ProfileOrDefault())}
+	if latest.up1x != up1x {
+		if err := w.adopt(ctx, l, latest.up1x, up1x); err != nil {
+			return nil, err
+		}
+	}
 	return &Installed{Catalog: l.cat, Policies: l.set, Packages: l.pkgs, Project: p, PrivilegeCache: spec.PrivilegeCache()}, nil
+}
+
+// latest is what the store records of the latest apply of the workspace.
+type latest struct {
+	// content is the digest of what it installed, entry its entry file, and up1x the
+	// one that did it. applied is false when there was none.
+	content, entry string
+	up1x           store.Up1x
+	applied        bool
+}
+
+// latest returns what the store records of the latest apply, and its Project, nil when
+// there is none.
+func (w *Workspace) latest(ctx context.Context) (of latest, project *store.Record, err error) {
+	err = w.Store.Tx(ctx, func(tx *store.Tx) error {
+		var err error
+		if of.content, of.applied, err = tx.InstalledContent(ctx); err != nil {
+			return err
+		}
+		if of.entry, err = tx.InstalledEntry(ctx); err != nil {
+			return err
+		}
+		if of.up1x, err = tx.InstalledUp1x(ctx); err != nil {
+			return err
+		}
+		page, err := tx.List(ctx, store.ListOptions{APIVersion: kinds.APIVersion, Kind: kinds.Project})
+		if err == nil && len(page.Items) == 1 {
+			project = &page.Items[0]
+		}
+		return err
+	})
+	return of, project, err
 }
 
 // TrustResult is what trusting a workspace showed and wrote.
@@ -797,6 +828,9 @@ func (w *Workspace) read(entry string, trusted bool) (_ *loaded, err error) {
 	if err := w.checkItems(l); err != nil {
 		return nil, err
 	}
+	if l.outside, err = OutsideItems(l.files); err != nil {
+		return nil, err
+	}
 	if err := w.readLock(l); err != nil {
 		return nil, err
 	}
@@ -914,11 +948,15 @@ func (w *Workspace) loadFiles(ctx context.Context, l *loaded, opts loadOptions) 
 	return nil
 }
 
-// contentDigest returns the digest of what a workspace installs: the content of
-// each of pkgs, and the Policies set.
+// contentDigest returns the digest of what the files of a workspace install: the
+// content of each of pkgs, but for those of up1x, which up1x tells, and the
+// Policies set.
 func contentDigest(pkgs []*packages.Package, set *policy.Set) (string, error) {
 	list := make([]any, 0, len(pkgs))
 	for _, p := range slices.SortedFunc(slices.Values(pkgs), func(a, b *packages.Package) int { return cmp.Compare(a.Name(), b.Name()) }) {
+		if p.Source.Kind == packages.Bundled {
+			continue
+		}
 		list = append(list, map[string]any{"name": p.Name(), "source": p.Source.Item, "digest": p.Digest})
 	}
 	return jcs.Digest(map[string]any{"packages": list, "policies": set.Digest()})
@@ -984,9 +1022,6 @@ func problems(err error) error {
 func (w *Workspace) checkTrust(l *loaded) error {
 	rec, ok, err := w.Config.Lookup(w.Dir)
 	if err != nil {
-		return err
-	}
-	if l.outside, err = OutsideItems(l.files); err != nil {
 		return err
 	}
 	cfg, err := w.Config.Config()
@@ -1082,10 +1117,6 @@ func (w *Workspace) expected(l *loaded, expect string) error {
 	if expect == "" {
 		return nil
 	}
-	var err error
-	if l.outside, err = OutsideItems(l.files); err != nil {
-		return err
-	}
 	if now, err := trustDigest(l); err != nil || now == expect {
 		return err
 	}
@@ -1125,11 +1156,7 @@ func (w *Workspace) writeLock(l *loaded) error {
 	if l.rule != "" && !l.recorded {
 		return nil
 	}
-	outside, err := OutsideItems(l.files)
-	if err != nil {
-		return err
-	}
-	sources, err := userconfig.SourcesDigest(outside)
+	sources, err := userconfig.SourcesDigest(l.outside)
 	if err != nil {
 		return err
 	}
@@ -1163,7 +1190,7 @@ func (w *Workspace) applyTx(ctx context.Context, tx *store.Tx, l *loaded, req Wo
 	if err := w.install(ctx, tx, l, before, by, req, res); err != nil {
 		return err
 	}
-	recorded, err := recordInstalled(ctx, tx, l, req)
+	other, err := w.recordInstalled(ctx, tx, l, before, req)
 	if err != nil {
 		return err
 	}
@@ -1172,7 +1199,7 @@ func (w *Workspace) applyTx(ctx context.Context, tx *store.Tx, l *loaded, req Wo
 	// digest does not tell a server from a local kernel, whose profile templates
 	// read; the Project of the latest apply does.
 	var bad *invalidObjects
-	if recorded != l.digest || before[l.files.Project.Object.Key()].Object.Spec["profile"] != l.files.Project.Object.Spec["profile"] {
+	if other || before[l.files.Project.Object.Key()].Object.Spec["profile"] != l.files.Project.Object.Spec["profile"] {
 		bad = &invalidObjects{}
 	}
 
@@ -1270,24 +1297,41 @@ func (w *Workspace) install(ctx context.Context, tx *store.Tx, l *loaded, before
 }
 
 // recordInstalled records the digest and the entry file of l as what the store
-// has installed, and returns the digest before. The audit log gets
-// the rule that let req install something else than that, if one did.
-func recordInstalled(ctx context.Context, tx *store.Tx, l *loaded, req WorkspaceRequest) (string, error) {
+// has installed, and reports whether that is something else than before. The audit log
+// gets the rule that let req install something else, if one did.
+func (w *Workspace) recordInstalled(ctx context.Context, tx *store.Tx, l *loaded, before map[object.Key]store.Record, req WorkspaceRequest) (bool, error) {
 	recorded, _, err := tx.InstalledContent(ctx)
 	if err != nil {
-		return "", err
+		return false, err
+	}
+	was, err := tx.InstalledUp1x(ctx)
+	if err != nil {
+		return false, err
+	}
+	up1x, err := w.up1x()
+	if err != nil {
+		return false, err
+	}
+	if was != up1x {
+		added := w.addedPermissions(before)
+		if len(added) > 0 && req.Principal.IsAgent() && l.spec.ProfileOrDefault() == kinds.ProfileServe {
+			return false, errorf(jsonrpc.CodeDenied, ReasonAgentCannotTrust, "this up1x gives %s, which an agent cannot agree to; ask the owner to run up1x apply in their own terminal", tellPermissions(added))
+		}
+		if err := recordUp1x(ctx, tx, up1x, added, req.Principal, req.Surface); err != nil {
+			return false, err
+		}
 	}
 	if err := tx.SetInstalledContent(ctx, l.digest); err != nil {
-		return "", err
+		return false, err
 	}
 	if l.rule != "" && recorded != l.digest {
 		if _, err := tx.AppendAudit(ctx, store.AuditEntry{
 			Principal: req.Principal.String(), Surface: string(req.Surface), Trust: &store.AuditTrust{Rule: l.rule},
 		}); err != nil {
-			return "", err
+			return false, err
 		}
 	}
-	return recorded, tx.SetInstalledEntry(ctx, l.entry)
+	return recorded != l.digest || was != up1x, tx.SetInstalledEntry(ctx, l.entry)
 }
 
 // declarations are the objects that the root files and the Packages of a

@@ -182,6 +182,9 @@ type Executor struct {
 	// active holds the Runs that have not ended, as last seen.
 	active   map[string]State
 	inflight map[string]bool
+	// left holds those that are the next kernel's to go on with, as they need a plugin
+	// that is of another up1x than this one, and those that wait for them.
+	left map[string]bool
 	// notBefore holds when a Run that waits for a backoff may go on.
 	notBefore map[string]time.Time
 	// unsettled holds the Runs that ended and whose outcome Settle has not
@@ -233,7 +236,7 @@ func NewExecutor(opts ExecutorOptions) *Executor {
 	}
 	return &Executor{
 		opts: opts, wake: make(chan struct{}, 1), drain: make(chan struct{}),
-		active: map[string]State{}, inflight: map[string]bool{}, notBefore: map[string]time.Time{}, unsettled: map[string]string{},
+		active: map[string]State{}, inflight: map[string]bool{}, left: map[string]bool{}, notBefore: map[string]time.Time{}, unsettled: map[string]string{},
 	}
 }
 
@@ -359,7 +362,8 @@ func (x *Executor) recoverRun(ctx context.Context, tx *store.Tx, rec store.Recor
 	if isResolveChild(c) {
 		return endResolveChild(ctx, tx, &c, Cancel, "", "the kernel stopped while the Run resolved a value", now)
 	}
-	if c.Status.Phase == kinds.PhaseRunning && StateOf(c.Status).Condition != WaitingForChildren {
+	// Nothing of a Run on a Composition itself was invoked: it finds its child Runs again.
+	if c.Status.Phase == kinds.PhaseRunning && StateOf(c.Status).Condition != WaitingForChildren && !c.Status.Composition {
 		if err := c.Advance(Lost, "", "the kernel stopped during the invoke", now); err != nil {
 			return err
 		}
@@ -423,7 +427,8 @@ func (x *Executor) Busy() bool {
 // Running reports whether a Run is being invoked or is Running, so that a
 // kernel asked to stop waits for it. An orchestrator that waits for its children
 // is not among them, as nothing of it is invoked then, nor is any Run that would
-// be invoked while the workspace is not loaded, which only an apply changes.
+// be invoked while the workspace is not loaded, which only an apply changes, or that
+// was left to the next kernel.
 func (x *Executor) Running() bool {
 	x.mu.Lock()
 	defer x.mu.Unlock()
@@ -433,8 +438,8 @@ func (x *Executor) Running() bool {
 	if x.notLoaded {
 		return false
 	}
-	for _, s := range x.active {
-		if s.running() {
+	for name, s := range x.active {
+		if s.running() && !x.left[name] {
 			return true
 		}
 	}
@@ -565,11 +570,15 @@ func (x *Executor) step(ctx context.Context, name string) error {
 		}
 		return err
 	}
-	if x.waits(name, now) {
+	draining, left := x.Draining(), false
+	waits := x.waits(name, now)
+	x.mu.Lock()
+	skip := x.left[name] || x.inflight[name]
+	x.mu.Unlock()
+	if skip || waits && !draining {
 		return nil
 	}
 	var c Created
-	draining, left := x.Draining(), false
 	if err := x.opts.Store.Tx(ctx, func(tx *store.Tx) error {
 		var err error
 		if c, err = Get(ctx, tx, name); err == nil && draining {
@@ -590,6 +599,13 @@ func (x *Executor) step(ctx context.Context, name string) error {
 		return nil
 	}
 	s := StateOf(c.Status)
+	if waits {
+		if s.Phase == kinds.PhasePending {
+			// Its plugin waits for a backoff, which may take minutes: the next kernel's.
+			return x.leave(ctx, c)
+		}
+		return nil
+	}
 	var err error
 	switch {
 	case s.Phase == kinds.PhasePending && s.Condition == WaitingForRefs:
@@ -613,10 +629,35 @@ func (x *Executor) step(ctx context.Context, name string) error {
 	default:
 		return nil
 	}
+	if errors.Is(err, plugin.ErrReplaced) {
+		err = x.leave(ctx, c)
+	}
 	if errors.Is(err, ErrWorkspaceNotLoaded) {
 		err = x.markNotLoaded(ctx, name, err)
 	}
 	return errors.Join(err, x.refresh(ctx, name))
+}
+
+// leave leaves c, and the Runs that wait for it, to the next kernel, which
+// plugin.ErrReplaced makes this one stop for.
+func (x *Executor) leave(ctx context.Context, c Created) error {
+	for {
+		x.mu.Lock()
+		x.left[c.Record.Object.Metadata.Name] = true
+		x.mu.Unlock()
+		if c.Spec.ParentRun == "" {
+			return nil
+		}
+		if err := x.opts.Store.Tx(ctx, func(tx *store.Tx) (err error) {
+			c, err = Get(ctx, tx, c.Spec.ParentRun)
+			return err
+		}); err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				return nil
+			}
+			return err
+		}
+	}
 }
 
 // nothingWaits reports whether neither c nor a Run it descends from is Running, so
@@ -778,7 +819,7 @@ func (x *Executor) judgeUntilDrain(ctx context.Context, name string, draining bo
 		}
 	}()
 	err := x.judge(jctx, name)
-	if jctx.Err() != nil && ctx.Err() == nil {
+	if jctx.Err() != nil && ctx.Err() == nil && !errors.Is(err, plugin.ErrReplaced) {
 		return nil
 	}
 	return err
@@ -793,10 +834,23 @@ func (x *Executor) judge(ctx context.Context, name string) error {
 		return err
 	}
 	var needDiff bool
-	err := x.opts.Store.Tx(ctx, func(tx *store.Tx) error {
-		var err error
-		needDiff, err = x.judgeIn(ctx, tx, name, nil, false)
-		return err
+	err := x.withPlugin(ctx, func(check func(Created) error, unstarted error) error {
+		err := x.opts.Store.Tx(ctx, func(tx *store.Tx) error {
+			var err error
+			if needDiff, err = x.judgeIn(ctx, tx, name, nil, false); err != nil || needDiff {
+				return err
+			}
+			// Judged by a kernel of one up1x, it would be Stale for that of another.
+			c, err := Get(ctx, tx, name)
+			if err != nil || StateOf(c.Status).Condition != WaitingForLock {
+				return err
+			}
+			return check(c)
+		})
+		if err != nil || unstarted == nil {
+			return err
+		}
+		return x.startChecked(ctx, name, check, unstarted)
 	})
 	if err != nil || !needDiff {
 		return err
@@ -807,6 +861,9 @@ func (x *Executor) judge(ctx context.Context, name string) error {
 		x.notBefore[name] = be.Until
 		x.mu.Unlock()
 		return nil
+	}
+	if errors.Is(planErr, plugin.ErrReplaced) {
+		return planErr // The next kernel judges it.
 	}
 	return x.opts.Store.Tx(ctx, func(tx *store.Tx) error {
 		if planErr != nil {
@@ -956,9 +1013,51 @@ func (x *Executor) failDiff(ctx context.Context, tx *store.Tx, name string, plan
 	return c.Save(ctx, tx)
 }
 
+// withPlugin runs write, which lets the Run named name go on, after the plugin of the
+// Run has started when only that tells whether it is of the same up1x as the kernel:
+// write gets a function that says so, whose error it returns to store nothing. When
+// the plugin is of another one, the Run stays as it is and the error is
+// plugin.ErrReplaced. When it waits for a backoff, so does the Run, as it is. When it does
+// not start, write gets why, to fail the Run without another start.
+func (x *Executor) withPlugin(ctx context.Context, write func(check func(Created) error, unstarted error) error) error {
+	var c Created
+	err := write(func(cur Created) error {
+		if x.opts.Invoker.unchecked(cur) {
+			c = cur
+			return errUnchecked
+		}
+		return nil
+	}, nil)
+	if !errors.Is(err, errUnchecked) {
+		return err
+	}
+	unstarted := x.opts.Invoker.startPlugin(ctx, c)
+	if errors.Is(unstarted, plugin.ErrReplaced) {
+		return unstarted
+	}
+	if ctx.Err() != nil {
+		return nil
+	}
+	if be, ok := errors.AsType[*plugin.BackoffError](unstarted); ok {
+		x.mu.Lock()
+		x.notBefore[c.Record.Object.Metadata.Name] = be.Until
+		x.mu.Unlock()
+		return nil
+	}
+	return write(func(Created) error { return nil }, unstarted)
+}
+
 // start takes the lease of the Run named name, which waits for it, checks
 // its digest again, and starts it.
 func (x *Executor) start(ctx context.Context, name string) error {
+	return x.withPlugin(ctx, func(check func(Created) error, unstarted error) error {
+		return x.startChecked(ctx, name, check, unstarted)
+	})
+}
+
+// startChecked is start, unless check refuses once the Run has its lease. With
+// unstarted, why its plugin did not start just now, the Run fails for that.
+func (x *Executor) startChecked(ctx context.Context, name string, check func(Created) error, unstarted error) error {
 	now := x.opts.Now()
 	started := false
 	err := x.opts.Store.Tx(ctx, func(tx *store.Tx) error {
@@ -987,6 +1086,9 @@ func (x *Executor) start(ctx context.Context, name string) error {
 		if err != nil || !ok {
 			return err
 		}
+		if err := check(c); err != nil {
+			return err
+		}
 		if deleting {
 			if err := markDeleting(ctx, tx, v.rec, now); err != nil {
 				return err
@@ -1001,10 +1103,20 @@ func (x *Executor) start(ctx context.Context, name string) error {
 		x.see(c, now)
 		return nil
 	})
-	if err == nil && started {
-		x.invoke(ctx, name)
+	if err != nil || !started {
+		return err
 	}
-	return err
+	return x.first(ctx, name, unstarted)
+}
+
+// first invokes the Run named name, which just started, or fails it for unstarted.
+func (x *Executor) first(ctx context.Context, name string, unstarted error) error {
+	if se, ok := errors.AsType[*StartError](unstarted); ok {
+		_, err := x.failStart(ctx, name, se)
+		return err
+	}
+	x.invoke(ctx, name)
+	return nil
 }
 
 // redeclared makes the delete c Stale: its object is declared again.
@@ -1202,6 +1314,9 @@ func (x *Executor) invoke(ctx context.Context, name string) {
 				return
 			}
 			c, err = x.failStart(ctx, name, se)
+			if err == nil && errors.Is(se, plugin.ErrReplaced) && !c.Status.Phase.Final() {
+				err = x.leave(ctx, c)
+			}
 		}
 		if err != nil {
 			if ctx.Err() == nil {
@@ -1217,17 +1332,29 @@ func (x *Executor) invoke(ctx context.Context, name string) {
 }
 
 // failStart fails the Running Run named name, whose plugin could not be
-// started, or makes it Stale when it is not what it was judged as any more.
-// It returns the Run as written.
+// started, or makes it Stale when it is not what it was judged as any more. For
+// plugin.ErrReplaced, an orchestrator waits for the next kernel to go on with it, and
+// any other Run becomes Stale. It returns the Run as written.
 func (x *Executor) failStart(ctx context.Context, name string, se *StartError) (c Created, err error) {
 	err = x.opts.Store.Tx(ctx, func(tx *store.Tx) error {
 		if c, err = Get(ctx, tx, name); err != nil || c.Status.Phase != kinds.PhaseRunning {
 			return err
 		}
+		changed := ""
 		if ce, ok := errors.AsType[*changedError](se); ok {
-			why := "nothing was invoked: " + ce.why + " before the plugin was asked"
+			changed = ce.why
+		} else if errors.Is(se, plugin.ErrReplaced) {
+			if c.Status.Orchestrator {
+				return waitForNext(ctx, tx, &c, x.opts.Now())
+			}
+			changed = "up1x was updated"
+		}
+		if changed != "" {
+			why := "nothing was invoked: " + changed + " before the plugin was asked"
 			if c.Status.Attempt > 1 {
-				why = fmt.Sprintf("it was not invoked again after attempt %d: %s", c.Status.Attempt-1, ce.why)
+				why = fmt.Sprintf("it was not invoked again after attempt %d: %s", c.Status.Attempt-1, changed)
+			} else if c.Status.Invoked {
+				why = "it was not invoked again: " + changed
 			}
 			return staleContext(ctx, tx, &c, why, x.opts.Now())
 		}

@@ -98,7 +98,8 @@ prints the names it kept, never their values. Both the file and the
 values stay as they are until the service is installed again.
 
 The service is started at login, and again only when the kernel fails: a
-kernel that stops cleanly was asked to. On macOS what the kernel writes
+kernel that stops cleanly was asked to. One whose program was replaced fails
+for this ([below](#a-program-that-was-replaced)). On macOS what the kernel writes
 goes to `kernel.log`; on Linux to the journal. A kernel service that
 still finds the store held after 2 seconds fails, so that the manager
 starts it again.
@@ -192,11 +193,12 @@ of a user and with no `.up1x/store-path` into a folder of a user.
 
 Every stored apply of the workspace records, in the meta of the store,
 the digest of what it installed and the entry file it read. The digest covers
-every Package, also those of up1x and the local ones that `up1x.lock` leaves
+every Package but those of up1x, also the local ones that `up1x.lock` leaves
 out, by its name, its source and the digest of its content, and the Policies
-with what of the Project they read. A kernel that starts loads the workspace files from that entry
+with what of the Project they read. Beside it is which up1x installed it: its
+version, that of the build, and the digest of its Packages. A kernel that starts loads the workspace files from that entry
 file, whichever one it was started with, as an apply does, trust check
-included, without writing anything. It uses the catalog, Policies and
+included, without writing anything unless up1x is [another one](#another-up1x). It uses the catalog, Policies and
 plugins they give only when their digest is the recorded
 one and their `traits` are those of the Project object in the store, which
 is the Project it uses.
@@ -208,6 +210,42 @@ wait with the condition `WorkspaceNotLoaded` ([`runs.md`](runs.md)).
 The next apply installs what it gives. Before that, a call that needs what is
 installed loads the files again first, so those that were fixed count at once.
 
+### Another up1x
+
+A kernel of another up1x than the one that installed what the store has installed, by
+its version or by the digest of its Packages, checks first that the workspace fits it:
+the kinds of the other Packages against those of up1x, as an install does, and every
+stored object against its kind, as `up1x lock update` does. One that did not render
+before either stays `RenderFailed`, and keeps nothing from going on.
+
+- When all fits, it goes on without an apply. In one transaction it writes the Package,
+  Definition and Plugin objects of up1x, renders every object, and records itself. It makes
+  no Run: an object whose effective spec changed converges at the next apply. A Run that
+  waits to be judged or for a lease goes on, unless what it is about changed, and so do
+  orchestrators and Runs on a Composition that are under way. One that awaits an approval,
+  or got one and has not started, becomes `Stale`, as with a new version of any Package:
+  the approval was for the plugins of then, those of the children of a Composition
+  included. So does one that would be invoked again after an attempt whose outcome was lost.
+- When something does not fit, it has nothing installed and changes nothing, so that the
+  up1x before goes on when it is installed again. Its status names each object and field,
+  or the file and line, both versions, and the two ways out: correct the files and run
+  `up1x apply`, or install the version before.
+- When a plugin of up1x has permissions that it did not have, that is recorded in the
+  audit log ([`store.md`](store.md#audit-log)). With the profile `serve` it counts as what
+  does not fit, until an owner, and no agent, runs `up1x apply`.
+
+### A program that was replaced
+
+The file of up1x may be replaced while its kernel runs. A plugin of up1x answers
+`initialize` with its version, which has to be that of the build of the kernel. When it is
+not, that is no fault of the plugin: its program ends, and the kernel stops as when it is
+asked to, once no Run is Running ([Stopping](#stopping)). This is found out before a Run is
+judged and again before it is Running, so a Run that needs the plugin stays `Pending` and
+the next kernel takes it up, as it does a Run on a Composition that waits for such a Run and
+an orchestrator that would be invoked again. Any other Run that would be invoked again
+becomes `Stale`. A kernel service and a server then exit with 7, a failure, so
+that their manager starts the new program.
+
 ## Methods
 
 Besides the API, a kernel answers on its socket:
@@ -216,7 +254,7 @@ Besides the API, a kernel answers on its socket:
 | --- | --- |
 | `kernel/status` | `version`, `pid`, `workspace` (the real path of the workspace), `service` (true for a kernel service), `server` (true for a server), `notLoaded` (why nothing is installed, when nothing is), `loginShell` (false when the `PATH` of the login shell could not be read), `shortSecrets` (the values of Secrets shorter than 6 characters, as `<secret>/<key>`, prefixed with `<namespace>/` outside the default namespace; never a value), `notReady` (the objects whose condition `Ready` is `False`, each with `object`, `reason` and `message`). With `{"reconciled": true}` it waits first, as [below](#after-a-start) |
 | `kernel/toolProblems` | `problems`: the `tools` of the installed Packages that fail their check, each as `Package <name>: <message>` ([`package.md`](package.md#tools)). Only `up1x doctor` asks, as a check may run programs. |
-| `kernel/shutdown` | `{}`. The kernel stops once no Run is Running ([Stopping](#stopping)). |
+| `kernel/shutdown` | `{}`. The kernel stops once no Run is Running ([Stopping](#stopping)). With `successor`, the version of the up1x whose kernel the caller wants next, a kernel service of another version then exits with 7, so that its manager starts the next one also when the caller waits no longer. |
 
 A client of another version than the kernel calls `kernel/shutdown`,
 waits until `kernel.json` is gone or is that of another kernel, and starts a

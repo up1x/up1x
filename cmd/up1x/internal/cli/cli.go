@@ -41,6 +41,10 @@ const (
 	ExitAwaiting  = 4
 	ExitUnknown   = 5
 	ExitEnded     = 6 // Stale, Expired or Cancelled
+	// ExitReplaced is that of a kernel service or a server that stopped for another
+	// up1x to go on, whose program took the place of its own: a failure, so that the
+	// service manager starts it again.
+	ExitReplaced = 7
 )
 
 // exitPriority orders the exit codes of a command that makes many Runs:
@@ -265,6 +269,9 @@ func printableLines(text string) string {
 func errorCode(err error) int {
 	if _, ok := errors.AsType[*usageError](err); ok {
 		return ExitUsage
+	}
+	if errors.Is(err, daemon.ErrReplaced) {
+		return ExitReplaced
 	}
 	if je, ok := errors.AsType[*jsonrpc.Error](err); ok {
 		switch je.Code {

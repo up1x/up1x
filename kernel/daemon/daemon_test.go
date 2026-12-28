@@ -185,7 +185,7 @@ func (w *ws) startIn(ctx context.Context, opts daemon.Options) *kernel {
 		cancel()
 		select {
 		case err := <-k.done:
-			if err != nil {
+			if err != nil && !errors.Is(err, daemon.ErrReplaced) {
 				w.t.Errorf("kernel: %v", err)
 			}
 		case <-time.After(30 * time.Second):
@@ -506,8 +506,8 @@ func TestAClientOfAnotherVersionReplacesTheKernel(t *testing.T) {
 			return !held
 		})
 	})
-	if err := old.stopped(t); err != nil {
-		t.Fatalf("the old kernel = %v", err)
+	if err := old.stopped(t); !errors.Is(err, daemon.ErrReplaced) {
+		t.Fatalf("the old kernel = %v, want that it stopped for another version", err)
 	}
 	if c.Status.Version != "2.0.0" || c.Status.PID == os.Getpid() {
 		t.Errorf("status = %+v, want a new kernel of version 2.0.0", c.Status)

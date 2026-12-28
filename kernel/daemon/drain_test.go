@@ -146,8 +146,8 @@ func TestTwoClientsThatReplaceTheKernelAtOnceReachTheSameNewOne(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	if err := old.stopped(t); err != nil {
-		t.Fatalf("the old kernel = %v", err)
+	if err := old.stopped(t); !errors.Is(err, daemon.ErrReplaced) {
+		t.Fatalf("the old kernel = %v, want that it stopped for another version", err)
 	}
 	if t.Failed() {
 		return

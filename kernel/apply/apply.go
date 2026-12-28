@@ -735,8 +735,8 @@ func (a *Applier) order(ctx context.Context, r *Renderer, items []item, all []in
 // whose keys sent holds, rendered already: they are left out, unless they
 // depend on one that renders again; so are those that bad takes. One that no
 // longer renders is an error, which refuses an apply that would break it; with
-// keep, and when it did not render before either, it only notes that (see
-// Renderer.fail) and the others go on. It refuses, by rs, one that comes to
+// keep, and when it did not render before either, unless bad takes that too, it only
+// notes that (see Renderer.fail) and the others go on. It refuses, by rs, one that comes to
 // read an object that the principal may not get, or outside an apply grants, by
 // rs, the Secrets that each comes to use.
 func (a *Applier) rerender(ctx context.Context, tx *store.Tx, r *Renderer, rs *rights, sent, changed map[object.Key]bool, all, keep bool, bad *invalidObjects, now time.Time) ([]Change, error) {
@@ -759,7 +759,7 @@ func (a *Applier) rerender(ctx context.Context, tx *store.Tx, r *Renderer, rs *r
 			return nil, err
 		}
 		err = r.write(ctx, &rec, now)
-		if err != nil && bad == nil && (keep || failure(cur) != "") {
+		if err != nil && !bad.refuses(cur, keep) {
 			err = r.fail(ctx, &rec, err, now)
 		}
 		if err != nil {

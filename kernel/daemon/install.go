@@ -168,7 +168,7 @@ func stopKernelIf(ctx context.Context, loc *storeloc.Location, stop func(Status)
 		if !stop(c.Status) {
 			return c.Close()
 		}
-		if err := stopService(ctx, c, loc); err != nil {
+		if err := stopService(ctx, c, loc, ""); err != nil {
 			return err
 		}
 	}

@@ -20,11 +20,15 @@ func cmdWorkspaceList(_ context.Context, env *Env, _ *flags) error {
 		say(env.Stdout, "%s\n", msg(msgNoWorkspaces))
 		return nil
 	}
-	rows := [][]string{{"PROJECT", "WORKSPACE", "LAST ACTIVE", "PENDING INPUTS", "ACTIVE RUNS"}}
+	rows := [][]string{{"PROJECT", "WORKSPACE", "LAST ACTIVE", "PENDING INPUTS", "ACTIVE RUNS", "STATE"}}
 	for _, st := range stores {
+		state := "loaded"
+		if st.NotLoaded != "" {
+			state = "not loaded"
+		}
 		rows = append(rows, []string{
 			st.Project, st.Workspace, st.LastActive.Local().Format(time.DateTime),
-			strconv.Itoa(st.PendingInputs), strconv.Itoa(st.ActiveRuns),
+			strconv.Itoa(st.PendingInputs), strconv.Itoa(st.ActiveRuns), state,
 		})
 	}
 	printRows(env.Stdout, rows)

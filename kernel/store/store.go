@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"database/sql"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"net/url"
@@ -194,6 +195,36 @@ func (t *Tx) InstalledContent(ctx context.Context) (digest string, applied bool,
 // workspace installed.
 func (t *Tx) SetInstalledContent(ctx context.Context, digest string) error {
 	return t.setMeta(ctx, "installedContent", digest)
+}
+
+// Up1x is the up1x that installed what a store has installed.
+type Up1x struct {
+	// Version is its version, that of the build.
+	Version string `json:"version"`
+	// Bundled is the digest of the Packages that are part of it.
+	Bundled string `json:"bundled"`
+}
+
+// InstalledUp1x returns the up1x whose Packages the store has installed, zero when
+// none is recorded.
+func (t *Tx) InstalledUp1x(ctx context.Context) (u Up1x, err error) {
+	v, ok, err := t.meta(ctx, "installedUp1x")
+	if err != nil || !ok {
+		return Up1x{}, err
+	}
+	if err := json.Unmarshal([]byte(v), &u); err != nil {
+		return Up1x{}, fmt.Errorf("read which up1x installed the workspace: %w", err)
+	}
+	return u, nil
+}
+
+// SetInstalledUp1x records u as the up1x whose Packages the store has installed.
+func (t *Tx) SetInstalledUp1x(ctx context.Context, u Up1x) error {
+	v, err := json.Marshal(u)
+	if err != nil {
+		return err
+	}
+	return t.setMeta(ctx, "installedUp1x", string(v))
 }
 
 // InstalledEntry returns the entry file that the latest apply of the

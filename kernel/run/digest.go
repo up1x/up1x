@@ -42,6 +42,9 @@ type Subject struct {
 	// PluginDigest is the digest of the content of the Package that brings
 	// the kind.
 	PluginDigest string `json:"pluginDigest,omitzero"`
+	// ChildPlugins are the same digests of the Packages of the children of a
+	// Composition, and of theirs, by Package: their plugins do what is approved.
+	ChildPlugins map[string]string `json:"childPlugins,omitzero"`
 	// PolicyDigest is the digest of the set of Policies, with the values of
 	// the Project that Policies read.
 	PolicyDigest string `json:"policyDigest"`
@@ -66,6 +69,17 @@ func (s Subject) Digest() (string, error) {
 		return "", fmt.Errorf("digest run: %w", err)
 	}
 	return d, nil
+}
+
+// addChildPlugins adds to in the digests of the Packages of the kinds of the children
+// below res, by name.
+func addChildPlugins(in map[string]string, res *render.Result) {
+	for _, c := range res.Children {
+		if p := c.Result.Kind.Package; p != nil {
+			in[p.Name()] = p.Digest
+		}
+		addChildPlugins(in, c.Result)
+	}
 }
 
 // refsOf returns the objects that rendered says a target refers to through

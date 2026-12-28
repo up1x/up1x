@@ -32,7 +32,7 @@ func (w *world) serve(args ...string) string {
 // does, which gives what is closed once it has ended.
 func (w *world) server(args ...string) (address string, stop func() <-chan struct{}) {
 	w.t.Helper()
-	cmd := exec.CommandContext(context.WithoutCancel(w.t.Context()), built.up1x, append([]string{"serve", "--listen", "127.0.0.1:0"}, args...)...)
+	cmd := exec.CommandContext(context.WithoutCancel(w.t.Context()), w.program, append([]string{"serve", "--listen", "127.0.0.1:0"}, args...)...)
 	cmd.Dir, cmd.Env = w.ws, w.env
 	var log bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &log, &log

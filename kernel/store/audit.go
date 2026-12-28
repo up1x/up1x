@@ -99,6 +99,9 @@ type AuditTrust struct {
 	// Rule is the name of the rule in the configuration of the user that let an
 	// apply install what the user was not asked about.
 	Rule string `json:"rule,omitzero"`
+	// Permissions are those that the plugins of up1x got with another up1x, by
+	// plugin.
+	Permissions map[string][]string `json:"permissions,omitzero"`
 }
 
 // AuditAccess records a right that was judged, granted or refused.

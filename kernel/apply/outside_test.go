@@ -10,6 +10,7 @@ import (
 
 	"github.com/up1x/up1x/kernel/apply"
 	"github.com/up1x/up1x/kernel/lock"
+	"github.com/up1x/up1x/kernel/store"
 	"github.com/up1x/up1x/kernel/userconfig"
 )
 
@@ -30,7 +31,7 @@ func TestAWorkspaceWithNothingFromOutsideIsAppliedWithoutTrust(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			e := newWorkspace(t, tt)
-			e.ws.Bundled = bundled(t, "0.1.0")
+			e.ws.Bundled = bundled(t)
 			e.apply(apply.WorkspaceRequest{Locked: true})
 			e.noLock()
 			if !e.recorded() {
@@ -72,7 +73,7 @@ func TestAPackageFromOutsideIsAskedAboutAlone(t *testing.T) {
 	for name, content := range wsFiles(devEntry) {
 		e.write(name, content)
 	}
-	e.ws.Bundled = bundled(t, "0.1.0")
+	e.ws.Bundled = bundled(t)
 	e.apply(apply.WorkspaceRequest{SaveOnly: true})
 	e.write("up1x.yaml", strings.Replace(devEntry, "[./pkgs/dev]", "[./pkgs/dev, \""+webappItem+"\"]", 1))
 	res, err := e.try(apply.WorkspaceRequest{SaveOnly: true})
@@ -150,7 +151,7 @@ func TestAWorkspaceOfTheFirstAlphaGoesOn(t *testing.T) {
 		lock.File: "# up1x.lock is written by up1x. Do not edit it by hand.\nschemaVersion: 1\npolicies: " + digest + "\ninterfaces: [{ name: notifiers.notify.up1x.dev, schema: " + digest + " }]\n" +
 			"packages:\n  - name: exec\n    source: exec@^0.1.0-alpha.1\n    version: 0.1.0-alpha.1\n    commit: 0123456789abcdef0123456789abcdef01234567\n    digest: " + digest + "\n",
 	})
-	e.ws.Bundled = bundled(t, "0.1.0")
+	e.ws.Bundled = bundled(t)
 	root, err := os.OpenRoot(e.dir)
 	if err != nil {
 		t.Fatal(err)
@@ -175,5 +176,30 @@ func TestAWorkspaceOfTheFirstAlphaGoesOn(t *testing.T) {
 	e.noLock()
 	if !e.ws.TrustsAgents() {
 		t.Error("the trust of agents is gone")
+	}
+}
+
+func TestTheFirstApplyOfTheOwnerCountsAlsoWhereARuleAppliesAlready(t *testing.T) {
+	t.Parallel()
+	e := newWorkspace(t, wsFiles(devEntry))
+	e.rule("")
+	e.apply(apply.WorkspaceRequest{})
+	if !e.recorded() {
+		t.Error("trust.yaml has no entry for a workspace that its owner applied")
+	}
+	e.config("")
+	e.apply(apply.WorkspaceRequest{Principal: agent})
+}
+
+func TestAStoreOfTheFirstAlphaIsToldToBeAppliedAgain(t *testing.T) {
+	t.Parallel()
+	e := newWorkspace(t, wsFiles(devEntry))
+	e.apply(apply.WorkspaceRequest{SaveOnly: true})
+	// It recorded no digest of what it installed, nor which up1x that was.
+	if err := e.store.Tx(t.Context(), func(tx *store.Tx) error { return tx.SetInstalledContent(t.Context(), "") }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.ws.Installed(t.Context()); err == nil || !strings.Contains(err.Error(), "applied with an older up1x") || !strings.Contains(err.Error(), "run up1x apply") {
+		t.Errorf("Installed = %v, want that an older up1x applied it", err)
 	}
 }

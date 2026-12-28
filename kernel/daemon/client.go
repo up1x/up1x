@@ -89,7 +89,7 @@ func Connect(ctx context.Context, loc *storeloc.Location, opts ConnectOptions) (
 				// it started: the program may be of another version by now.
 				return c, nil
 			}
-			if err := replace(ctx, c, loc); err != nil {
+			if err := replace(ctx, c, loc, opts.Version); err != nil {
 				return nil, err
 			}
 			// The one that is found next is new, whoever started it.
@@ -197,8 +197,9 @@ func dialSocket(ctx context.Context, sock string, h jsonrpc.Handler) (*Client, e
 
 // replace asks the kernel of c to stop, and waits until its discovery file is
 // gone, or is that of another kernel, which another client started since.
-func replace(ctx context.Context, c *Client, loc *storeloc.Location) error {
-	err := c.Call(ctx, MethodShutdown, nil, nil)
+// successor is that of ShutdownParams.
+func replace(ctx context.Context, c *Client, loc *storeloc.Location, successor string) error {
+	err := c.Call(ctx, MethodShutdown, ShutdownParams{Successor: successor}, nil)
 	_ = c.Close()
 	// A kernel that another client asked before may close the connection first.
 	if _, answered := errors.AsType[*jsonrpc.Error](err); answered {
@@ -220,7 +221,7 @@ func connectService(ctx context.Context, loc *storeloc.Location, svc *Service, o
 	if err != nil || c.Status.Version == opts.Version && !opts.Restart {
 		return c, err
 	}
-	if err := stopService(ctx, c, loc); err != nil {
+	if err := stopService(ctx, c, loc, opts.Version); err != nil {
 		return nil, err
 	}
 	if c, err = serviceKernel(ctx, loc, svc, opts.Handler); err != nil {
@@ -237,9 +238,9 @@ func connectService(ctx context.Context, loc *storeloc.Location, svc *Service, o
 // stopService asks the kernel of c to stop and waits until its process is
 // gone: the store is let go of just before, and a manager asked to start
 // the service in between does nothing, as it still runs.
-func stopService(ctx context.Context, c *Client, loc *storeloc.Location) error {
+func stopService(ctx context.Context, c *Client, loc *storeloc.Location, successor string) error {
 	pid := c.Status.PID
-	if err := replace(ctx, c, loc); err != nil {
+	if err := replace(ctx, c, loc, successor); err != nil {
 		return err
 	}
 	return poll(ctx, "the kernel to exit", func() (bool, error) { return !alive(pid), nil })

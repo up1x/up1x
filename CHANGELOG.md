@@ -19,6 +19,8 @@ plugin has a changelog of its own, in `plugins/<name>/CHANGELOG.md`.
 - up1x asks for trust only for Packages from git, before it fetches them. Your own files and the Packages in the folder of a workspace are applied without a question, as you type `up1x apply` yourself. In a folder of somebody else, look first with `up1x check` and `up1x apply --dry-run`, which run nothing of it.
 - An AI agent cannot be the first to apply a workspace: you run `up1x apply` there once.
 - `up1x.lock` holds only Packages from git, and there is none without them.
+- After an update of up1x, schedules and services go on without an `up1x apply`. A workspace that does not fit the new version waits instead: `up1x status` says which object or line, and how to go on, and `up1x workspace list` marks it.
+- A kernel service or `up1x serve` whose program was updated takes the new version up by itself, once no Run is running.
 - `host/local`, this machine, is there in every local workspace, also in one that runs no command.
 - The download of up1x is half as large, without what only a debugger reads.
 - `up1x check` and `up1x apply` compare the parts and the calls of a kind that you built from others with the kinds that they use: a field that is not there, a value or an expression of another type, and a required field that is left out are told with their line. Before, you found out when you used the kind.

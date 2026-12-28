@@ -221,6 +221,9 @@ type FieldProblem struct {
 // invalidObjects collects stored objects that no longer fit their kinds. A
 // nil one takes none.
 type invalidObjects struct {
+	// newOnly leaves out those that did not render before either: they stay noted as
+	// that, and the others go on.
+	newOnly  bool
 	objects  []InvalidObject
 	messages []string
 }
@@ -243,6 +246,13 @@ func (b *invalidObjects) add(cur *store.Record, err error) bool {
 	}
 	b.objects, b.messages = append(b.objects, o), append(b.messages, ae.Message)
 	return true
+}
+
+// refuses reports whether an object that the store holds as cur, and that does not
+// render now, is an error rather than noted as that. keep says that there is no apply to
+// refuse.
+func (b *invalidObjects) refuses(cur store.Record, keep bool) bool {
+	return b != nil && !b.newOnly || !keep && failure(cur) == ""
 }
 
 // err returns the error that lists what b took, or nil.

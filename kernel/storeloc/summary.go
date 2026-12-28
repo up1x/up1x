@@ -23,10 +23,13 @@ const SummaryFile = "summary.json"
 type Summary struct {
 	// Workspace is the real path of the workspace.
 	Workspace string `json:"workspace"`
-	// Project is the name of the Project, empty when nothing is installed.
+	// Project is the name of the Project, empty before the first apply.
 	Project string `json:"project,omitempty"`
 	// Entry is the name of the entry file that it was installed from.
 	Entry string `json:"entry,omitempty"`
+	// NotLoaded says why the kernel has nothing installed, when it has not: no Run
+	// goes on then.
+	NotLoaded string `json:"notLoaded,omitempty"`
 	// Scope is the fencing scope of the store.
 	Scope string `json:"scope"`
 	// LastActive is when the store last changed, or the kernel started.

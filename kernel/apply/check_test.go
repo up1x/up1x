@@ -3,10 +3,12 @@ package apply_test
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"slices"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	"github.com/up1x/up1x/kernel/apply"
 	"github.com/up1x/up1x/kernel/check"
@@ -53,12 +55,33 @@ func officialFiles(more string) map[string]string {
 	}
 }
 
-// bundled returns the Packages of the plugins of up1x of the version version.
-func bundled(t *testing.T, version string) []*packages.Package {
+// bundled returns the Packages of the plugins of up1x 0.1.0.
+func bundled(t *testing.T) []*packages.Package {
+	t.Helper()
+	return bundledWith(t, "0.1.0", nil)
+}
+
+// bundledWith is bundled of an up1x of the version version in which change[<plugin>/<file>] made that file
+// what it returns.
+func bundledWith(t *testing.T, version string, change map[string]func(string) string) []*packages.Package {
 	t.Helper()
 	var bundles []packages.Bundle
 	for _, p := range plugins.All() {
-		bundles = append(bundles, packages.Bundle{Name: p.Name, Files: p.Files})
+		files := fstest.MapFS{}
+		if err := fs.WalkDir(p.Files, ".", func(name string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return err
+			}
+			data, err := fs.ReadFile(p.Files, name)
+			if fn := change[p.Name+"/"+name]; fn != nil {
+				data = []byte(fn(string(data)))
+			}
+			files[name] = &fstest.MapFile{Data: data, Mode: 0o444}
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		bundles = append(bundles, packages.Bundle{Name: p.Name, Files: files})
 	}
 	pkgs, err := packages.LoadBundled(t.Context(), bundles, version, version)
 	if err != nil {
@@ -71,7 +94,7 @@ func bundled(t *testing.T, version string) []*packages.Package {
 func newOfficial(t *testing.T, more string) *wsEnv {
 	t.Helper()
 	e := newWorkspace(t, officialFiles(more))
-	e.ws.Bundled = bundled(t, "0.1.0")
+	e.ws.Bundled = bundled(t)
 	e.trust()
 	return e
 }

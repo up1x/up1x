@@ -173,7 +173,7 @@ annotations with the field manager or Overlay each comes from, and whether
 anything of it was written through the API; the path, UID and digest of
 each object it refers to; the effective traits and timeout of the action;
 the version and schema digest of its kind; the digest of the Package of its
-plugin; the digest of the set of Policies; and, for an adopt,
+plugin, and for a Composition those of the kinds of all of its children; the digest of the set of Policies; and, for an adopt,
 `spec.fromScope`. A Run whose digest changes before it starts goes stale.
 
 A Run on a child of a Composition that no Run on that Composition made, be it
@@ -772,8 +772,8 @@ before anything runs.
   cancelled, whether it ran already or not; one whose outcome is unknown
   is resolved first.
 - **Unknown.** An Unknown Run of an orchestrator runs again by itself, up
-  to 3 attempts, as a Run on a Composition does: its children are found
-  again by their keys. It may ask for an Input with `input/request`.
+  to 3 attempts, and finds its children again by their keys. A Run on a
+  Composition is never Unknown for a kernel that stopped, and does the same. It may ask for an Input with `input/request`.
 
 ## Runs on a Composition
 

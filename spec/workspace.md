@@ -147,12 +147,13 @@ store and when the kernel starts:
 | Field | Value |
 | --- | --- |
 | `workspace` | The real path of the workspace |
-| `project` | The name of the Project, left out when nothing is installed |
+| `project` | The name of the Project, left out before the first apply |
 | `entry` | The name of the entry file that it was applied from, left out with `project` |
 | `scope` | The fencing scope of the store |
 | `lastActive` | When the kernel saw the store change, or started, in RFC 3339 |
 | `pendingInputs` | How many Inputs are `Pending` |
 | `activeRuns` | How many Runs have not ended |
+| `notLoaded` | Why the kernel has nothing installed, so that no Run goes on ([`kernel.md`](kernel.md#what-is-installed)); left out when it has |
 
 `up1x workspace list` reads only these files, of every store folder in the
 up1x folder the environment gives; it opens no store and starts no

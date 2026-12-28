@@ -72,8 +72,10 @@ reader never sees a partial file.
 
 Who types `up1x apply` agrees to what the folder holds: the root files, the
 Packages of up1x and the local ones are never asked about, also not once they
-changed. Only a Package from outside, that is from git, needs trust, before it is
-fetched and before its plugin runs. An apply in a workspace of somebody else
+changed. Only a Package from outside, that is from git, needs trust. In a workspace that
+is not trusted, nothing is fetched before the question. One added to a workspace that
+is trusted is fetched, to show what it may do, and confirmed before it is installed and
+its plugin runs. An apply in a workspace of somebody else
 so runs what is in it, as `make` does. `up1x check`, `up1x expand` and `up1x apply
 --dry-run` show it before that, and run no program of a local Package while
 `trust.yaml` has no entry for the workspace.

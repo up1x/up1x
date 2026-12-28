@@ -614,6 +614,10 @@ func SubjectOf(rec store.Record, res *render.Result, action string, inputs map[s
 	if res.Kind.Package != nil {
 		s.PluginDigest = res.Kind.Package.Digest
 	}
+	if len(res.Children) > 0 {
+		s.ChildPlugins = map[string]string{}
+		addChildPlugins(s.ChildPlugins, res)
+	}
 	return s, nil
 }
 

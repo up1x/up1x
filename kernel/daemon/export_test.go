@@ -31,7 +31,7 @@ func Held(dir string) (bool, error) {
 
 // Replace asks the kernel of c to stop, as a client that needs another one does.
 func Replace(ctx context.Context, c *Client, loc *storeloc.Location) error {
-	return replace(ctx, c, loc)
+	return replace(ctx, c, loc, "")
 }
 
 // WriteInfo writes the discovery file in the store folder dir.

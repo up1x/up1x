@@ -266,6 +266,17 @@ func (x *Executor) cancelAll(ctx context.Context, names []string) {
 	}
 }
 
+// waitForNext makes the Running Run c of an orchestrator, which was not invoked now, wait
+// for nothing but the next kernel, which goes on with the same attempt.
+func waitForNext(ctx context.Context, tx *store.Tx, c *Created, now time.Time) error {
+	invoked := c.Status.Invoked
+	if err := c.Advance(Waits, "", "", now); err != nil {
+		return err
+	}
+	c.Status.Invoked = invoked
+	return c.Save(ctx, tx)
+}
+
 // woken reports whether what w waits for came at now: one of its Runs
 // ended or is gone, or its time to wake passed.
 func woken(ctx context.Context, tx *store.Tx, w *kinds.RunWaiting, now time.Time) (bool, error) {
