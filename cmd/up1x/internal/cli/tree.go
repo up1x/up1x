@@ -37,10 +37,13 @@ func (t *tree) daily() []*cobra.Command {
 	}))
 	return []*cobra.Command{
 		with(&cobra.Command{
-			Use:     "apply",
-			Short:   "Make real what the files of the workspace declare",
-			Long:    "Stores the objects that the files of the workspace declare, and waits for the Runs\nthat make the changes real or remove what is no longer declared.",
-			Example: example("up1x apply --dry-run", "up1x apply", "up1x apply --layer prod", "up1x apply --prune=false"),
+			Use:   "apply",
+			Short: "Make real what the files of the workspace declare",
+			Long: "Stores the objects that the files of the workspace declare, and waits for the Runs\n" +
+				"that make the changes real or remove what is no longer declared.\n\n" +
+				"With -f and a file of manifests without a Project, or - for standard input, it stores\n" +
+				"those objects in the workspace instead, next to what its files declare, and removes nothing.",
+			Example: example("up1x apply --dry-run", "up1x apply", "up1x apply --layer prod", "up1x apply --prune=false", "up1x apply -f job.yaml", "up1x -g apply -f job.yaml"),
 			Args:    nargs(0, 0), RunE: t.in(cmdApply),
 		}, f.outputFlag, f.waitFlag, f.sudoCacheFlag, f.layerFlags, func(fs *pflag.FlagSet) {
 			fs.BoolVar(&f.dryRun, "dry-run", false, "show what would change, without changing it")

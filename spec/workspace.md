@@ -20,6 +20,10 @@ The first of these that is given selects the entry file:
 3. `up1x.yaml` or `up1x.yml` in the working folder or the nearest folder
    above it.
 
+The exception is `up1x apply -f` with a file of manifests without a Project: it selects no
+entry file, and the workspace is chosen as without `-f`
+([`cli.md`](cli.md#applying-manifests)).
+
 `-C <folder>` replaces the working folder, and goes with any of them. The search upward resolves
 symbolic links first, then stops:
 

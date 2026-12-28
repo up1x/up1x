@@ -14,6 +14,7 @@ one plugin starts with its name.
 
 - A Package with a small kind is one file: write its Definitions in `up1x-package.yaml` after the Package, each after a line `---`. `definitions` still names files for more. A Definition in `up1x.yaml` is refused with where it goes.
 - `events`: at a terminal, `up1x apply` offers to keep a schedule or Trigger that you add, or start again, going: with a yes it installs the kernel service, so that it runs after your last command and after a login too. When the last one goes, `up1x apply` says how to remove the service.
+- `up1x apply -f job.yaml` stores the objects of a file of manifests without a Project in the workspace, next to what its files declare and without removing anything, also with `-g` or `-p`. `-f -` reads them from standard input. An entry file after `-f` works as before.
 - `up1x workspace list` shows the kernel service of each workspace, `running` or `stopped`, and marks a workspace whose folder is missing.
 - `up1x kernel install-service --uninstall -C <path>` removes the service also when the folder is gone.
 

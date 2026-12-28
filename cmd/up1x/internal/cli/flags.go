@@ -9,6 +9,7 @@ import (
 	"github.com/spf13/pflag"
 
 	"github.com/up1x/up1x/kernel/daemon"
+	"github.com/up1x/up1x/kernel/object"
 )
 
 // flags are the flags and arguments of a command. Flags may come before or
@@ -30,6 +31,8 @@ type flags struct {
 	// apply
 	dryRun, saveOnly, prune, retryPrune, noLayer, locked, offline, force, noSudoCache bool
 	layers                                                                            []string
+	// manifests are the objects of the file of -f, when that is no entry file.
+	manifests []object.Object
 
 	// run
 	with      []string

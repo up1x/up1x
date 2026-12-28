@@ -36,6 +36,8 @@ type ApplyParams struct {
 	// Expect, when set, is the digest that a dry run returned: an apply that
 	// would no longer do the same is refused.
 	Expect string `json:"expect,omitzero"`
+	// NoSudoCache is that of ApplyWorkspaceParams.
+	NoSudoCache bool `json:"noSudoCache,omitzero"`
 }
 
 func (s *Server) apply(ctx context.Context, c Caller, p ApplyParams) (*apply.Result, error) {
@@ -55,7 +57,7 @@ func (s *Server) apply(ctx context.Context, c Caller, p ApplyParams) (*apply.Res
 	a := &apply.Applier{Store: s.Store, Catalog: in.Catalog, Project: in.Project, Policies: in.Policies, Now: s.Now, Serve: s.Serve, Owner: s.Owner, Validate: s.Validate}
 	res, err := a.Apply(ctx, apply.Request{
 		Objects: p.Objects, FieldManager: fm, Principal: c.Principal, Surface: c.Surface,
-		Force: p.Force, DryRun: p.DryRun, SaveOnly: p.SaveOnly, Expect: p.Expect,
+		Force: p.Force, DryRun: p.DryRun, SaveOnly: p.SaveOnly, Expect: p.Expect, NoSudoCache: p.NoSudoCache,
 	})
 	if err != nil {
 		return nil, err

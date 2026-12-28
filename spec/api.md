@@ -170,7 +170,7 @@ list. The watch ends when the connection does.
 
 | Method | Params | Result |
 | --- | --- | --- |
-| `api/apply` | `objects`, `fieldManager`, `force`, `dryRun`, `saveOnly`, `expect` | the diff of the apply ([`apply.md`](apply.md)), with its `digest` for a dry run or with `expect` |
+| `api/apply` | `objects`, `fieldManager`, `force`, `dryRun`, `saveOnly`, `expect`, `noSudoCache` | the diff of the apply ([`apply.md`](apply.md)), with its `digest` for a dry run or with `expect` |
 | `api/applyWorkspace` | `entry`, `layer`, `noLayer`, `locked`, `offline`, `confirm`, `force`, `dryRun`, `saveOnly`, `noPrune`, `retryPrune`, `noSudoCache` | the result of applying the workspace files, which the kernel reads itself |
 | `api/revert` | the object, `revision`, `saveOnly` | the diff of applying the declared spec of that revision ([`apply.md`](apply.md#reverting-an-object)) |
 | `api/updateLock` | `entry`, `package`, `confirm`, `dryRun`, `saveOnly`, `noSudoCache` | the result of applying the workspace files with the Packages from git resolved again ([`apply.md`](apply.md#updating-the-lock)) |

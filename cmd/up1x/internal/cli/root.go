@@ -61,8 +61,13 @@ func (t *tree) root() *cobra.Command {
 			"makes them real with up1x apply. Whatever it does is a Run, with a status and a log.",
 		Example:       example("up1x init", "up1x apply", "up1x status", "up1x run hello"),
 		SilenceErrors: true, SilenceUsage: true,
-		PersistentPreRunE: func(*cobra.Command, []string) error {
+		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
 			t.began = true
+			if cmd.CommandPath() == program+" apply" {
+				if err := t.f.readManifests(cmd.Flags(), t.env); err != nil {
+					return err
+				}
+			}
 			chosen := 0
 			for _, given := range []bool{t.f.file != "", t.f.global, t.f.project != ""} {
 				if given {

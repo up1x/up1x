@@ -49,6 +49,8 @@ const (
 	msgLogsFile         = "LogsFile"
 	msgLogsDocker       = "LogsDocker"
 	msgPrunePostponed   = "PrunePostponed"
+	msgOnlyInStore      = "OnlyInStore"
+	msgSetByFiles       = "SetByFiles"
 	msgPruneDenied      = "PruneDenied"
 	msgPruneRejected    = "PruneRejected"
 	msgDroppedLabels    = "DroppedLabels"
@@ -206,6 +208,8 @@ var messages = map[string]string{ //nolint:gosec // texts of messages, not crede
 	msgLogsFile:           "up1x logs shows the log of a Run; what the program of %s writes is in %s",
 	msgLogsDocker:         "up1x logs shows the log of a Run; for what the program of %s writes, run: docker logs %s",
 	msgPrunePostponed:     "prune postponed: %d objects",
+	msgOnlyInStore:        "only in the store, as no file of the workspace declares it: %s; to keep it in a file, name that under include in up1x.yaml",
+	msgSetByFiles:         "the files of the workspace set these fields, so change them there",
 	msgPruneDenied:        "no file declares it any more, but the Policy %s denies its delete",
 	msgPruneRejected:      "no file declares it any more, but its delete was rejected; up1x apply --retry-prune asks again",
 	msgDroppedLabels:      "loses the labels: %s",

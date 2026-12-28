@@ -34,9 +34,15 @@ import (
 // pollInterval is how often a command looks at a Run it waits for.
 const pollInterval = 100 * time.Millisecond
 
-// cmdApply applies the files of the workspace, and waits for the Runs that this makes.
+// cmdApply applies the files of the workspace, or the manifests of -f, and waits for the
+// Runs that this makes.
 func cmdApply(ctx context.Context, s *session, f *flags) error {
-	return s.answering(f, func() (any, error) { return s.applyFiles(ctx, f) })
+	return s.answering(f, func() (any, error) {
+		if f.manifests != nil {
+			return s.applyManifests(ctx, f)
+		}
+		return s.applyFiles(ctx, f)
+	})
 }
 
 // applyFiles is cmdApply, and returns what the API answered, or nil when nothing was
@@ -90,23 +96,29 @@ func (s *session) applyFiles(ctx context.Context, f *flags) (any, error) {
 		}
 		printWarnings(s, unsaid(res.Warnings, warned))
 	}
-	stop := s.tellWaits(ctx, p, res.Changes)
+	stop, _ := s.tellWaits(ctx, api.CheckParams{Entry: p.Entry, Layer: p.Layer, NoLayer: p.NoLayer}, res.Changes)
 	if f.dryRun {
 		return &res, nil
 	}
 	s.tellServiceLeft(res.NoneActive)
-	codes, err := s.awaitEach(ctx, res.Runs, f.wait)
+	return &res, s.awaitApply(ctx, f, res.Changes, res.Runs, stop)
+}
+
+// awaitApply waits for runs, the Runs of an apply that made changes, sums it up, and offers
+// the kernel service for stop, what tellWaits returned.
+func (s *session) awaitApply(ctx context.Context, f *flags, changes []apply.Change, runs, stop []string) error {
+	codes, err := s.awaitEach(ctx, runs, f.wait)
 	if err != nil {
-		return &res, err
+		return err
 	}
-	printSummary(s, res.Changes, res.Runs, codes)
+	printSummary(s, changes, runs, codes)
 	if f.output == "" {
 		// The kernel stops for it, so no Run is waited for any more.
 		if err := s.offerService(ctx, stop); err != nil {
-			return &res, err
+			return err
 		}
 	}
-	return &res, s.exit(codes)
+	return s.exit(codes)
 }
 
 // toldByApply are the checks whose findings an apply tells too: what it stored is there, but
@@ -114,9 +126,10 @@ func (s *session) applyFiles(ctx context.Context, f *flags) (any, error) {
 var toldByApply = []string{check.StopsWithKernel, rules.TriggerWaitsForApproval, rules.ProcessBackend}
 
 // tellWaits warns of what up1x check finds, among toldByApply, in the objects that changes,
-// those of the apply p, makes or changes. It returns those that stop with the kernel, and
-// that the apply made or started again, or that such an object needs.
-func (s *session) tellWaits(ctx context.Context, p api.ApplyWorkspaceParams, changes []apply.Change) (stop []string) {
+// those of an apply, makes or changes, for the files that p names. It returns those that stop with the kernel, and
+// that the apply made or started again, or that such an object needs, and all that the check
+// found, which is nothing when no object changed.
+func (s *session) tellWaits(ctx context.Context, p api.CheckParams, changes []apply.Change) (stop []string, found []check.Finding) {
 	started := map[string]bool{} // by the name of each object, whether it is new or goes on again
 	for _, c := range changes {
 		if c.Op == apply.OpCreate || c.Op == apply.OpUpdate {
@@ -124,11 +137,11 @@ func (s *session) tellWaits(ctx context.Context, p api.ApplyWorkspaceParams, cha
 		}
 	}
 	if len(started) == 0 {
-		return nil
+		return nil, nil
 	}
 	var res api.CheckResult
-	if err := s.call(ctx, api.MethodCheck, api.CheckParams{Entry: p.Entry, Layer: p.Layer, NoLayer: p.NoLayer}, &res); err != nil {
-		return nil // The apply is done, and up1x check says what is wrong.
+	if err := s.call(ctx, api.MethodCheck, p, &res); err != nil {
+		return nil, nil // The apply is done, and up1x check says what is wrong.
 	}
 	for _, x := range res.Findings {
 		of := slices.DeleteFunc(append(x.Related, x.Object), func(name string) bool { _, changed := started[name]; return !changed })
@@ -141,7 +154,7 @@ func (s *session) tellWaits(ctx context.Context, p api.ApplyWorkspaceParams, cha
 			stop = append(stop, x.Object)
 		}
 	}
-	return stop
+	return stop, res.Findings
 }
 
 // layer returns the layer that --layer or UP1X_LAYER names, or none.

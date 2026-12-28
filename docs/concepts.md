@@ -68,6 +68,11 @@ workspaces in `~/.up1x`, which you use from anywhere:
 `-p` finds every project on your machine by its name, also one in a folder of its own.
 `up1x workspace list` shows them.
 
+An object need not be in a file of the workspace. `up1x apply -f job.yaml` stores what the
+manifests in `job.yaml` declare, also with `-g` or `-p`, and takes nothing away; `up1x delete`
+does. It is then only in the store, and a command among them asks for your approval each time it
+runs. To keep it for good, name the file under `include`.
+
 ## Packages
 
 Kinds come in Packages. Five are part of up1x, so their kinds are there in every workspace:

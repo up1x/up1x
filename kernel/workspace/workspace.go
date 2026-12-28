@@ -95,6 +95,46 @@ func Load(root *os.Root, entry string) (*Files, error) {
 	return &l.files, nil
 }
 
+// Manifests reads data, the content of the file name, as the manifests of objects that
+// are sent to a workspace rather than declared in its files. It reports whether the file
+// is an entry file instead, as it holds the short form or a Project, and then reads
+// nothing more of it. The problems are returned together as those of Load.
+func Manifests(name string, data []byte) (objs []object.Object, entry bool, err error) {
+	docs, err := yamlval.Parse(name, data)
+	if err != nil {
+		return nil, false, err
+	}
+	l := &loader{entry: name, declared: map[object.Key]yamlval.Position{}}
+	if len(docs) == 0 {
+		l.add(yamlval.Position{File: name}, "the file declares no object")
+	}
+	for i := range docs {
+		v := docs[i].Value
+		api, _ := v["apiVersion"].(string)
+		if !manifest.Is(v) || v["kind"] == kinds.Project && strings.HasPrefix(api, kinds.Group+"/") {
+			return nil, true, nil
+		}
+	}
+	for i := range docs {
+		l.manifest(&docs[i], false)
+	}
+	for i := range l.files.Manifests {
+		m := &l.files.Manifests[i]
+		objs = append(objs, m.Object)
+		if strings.HasPrefix(m.Object.APIVersion, kinds.Group+"/") {
+			switch k := m.Object.Kind; k {
+			case kinds.Policy, kinds.Role, kinds.RoleBinding:
+				l.add(m.Position("/kind"), k+" objects count only in the files of the workspace; put this one in up1x.yaml, or in a file that its include names")
+			}
+		}
+	}
+	if len(l.errs) > 0 {
+		l.errs.Sort()
+		return nil, false, l.errs
+	}
+	return objs, false, nil
+}
+
 // loader holds what Load has read so far.
 type loader struct {
 	root  *os.Root

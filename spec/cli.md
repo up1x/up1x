@@ -32,7 +32,8 @@ only holds others, such as `up1x store`, is a usage error without one of them.
 `-C <dir>` (`--directory`), `-f <file>` (`--file`), `-g` (`--global`),
 `-p <name>` (`--project`) and `UP1X_FILE` choose the entry file as
 [`workspace.md`](workspace.md) says. They are accepted by every command, and
-giving more than one of `-f`, `-g` and `-p` is a usage error.
+giving more than one of `-f`, `-g` and `-p` is a usage error, unless `-f` is a file of
+manifests ([below](#applying-manifests)).
 `up1x package` uses no workspace: there `-f` names a Package file.
 
 ## Choosing a server
@@ -42,7 +43,8 @@ workspace on this machine when a context is named: with `--context <name>`, else
 with `UP1X_CONTEXT`, else in `workspaces` of the configuration of the user for the
 folder of the workspace. The contexts are in `contexts` there
 ([`trust.md`](trust.md)); nothing in a workspace names one. As the workspace is
-then that of the server, `-C`, `-f`, `-g` and `-p` cannot be given with a context.
+then that of the server, `-C`, `-f`, `-g` and `-p` cannot be given with a context, but for
+`-f` with a file of manifests.
 
 The token for it is `UP1X_TOKEN`, or the one that `up1x login` keeps in the
 keyring as the service `up1x.dev/context/<name>` with the `url` as the account: a
@@ -215,6 +217,7 @@ English text. While `dev.officialSources` is set, every command warns
 | `up1x init` | Writes the first `up1x.yaml` of a workspace, in the current folder, that of `-C`, or with `-g` or `-p <name>` the one that they choose, which it makes in the up1x folder of the user ([`workspace.md`](workspace.md#the-entry-file)): the Project, named after the folder, the Package `exec` at the version of the latest release, a Command `hello`, and a Service of `runtime` as a comment. It writes nothing else, starts no kernel, fetches nothing and trusts nothing, and prints the two commands to run next. An agent may use it. A folder with an `up1x.yaml` or `up1x.yml` is a usage error, and the file stays as it is. In a folder within another workspace it warns that the commands there no longer use that one. The name is the letters from `a` to `z` and digits of that of the folder, in lowercase, with a dash for what is between them, or `workspace` when it has none. It takes no `-f` and `--context`. |
 | `up1x trust [--offline] [--agents[=false]]` | Prints the install table of the Packages from git, writes `up1x.lock`, and records the trust. With `--agents`, an agent at the command line counts as the user in the workspace from then on, and with `--agents=false` no longer ([`trust.md`](trust.md#trusting-agents)); without either that stays as it is. An agent cannot. |
 | `up1x apply [--dry-run] [--save-only] [--prune=false] [--retry-prune] [--layer <l> \| --no-layer] [--locked] [--offline] [--force]` | `api/applyWorkspace`. `--offline` fetches no Package ([`package.md`](package.md#fetching)). `UP1X_LAYER` stands for `--layer`; `--layer` is given at most once. At a terminal, without `--dry-run` and `--locked`, it first asks about a workspace that the user does not trust as it is now, and a yes does what `up1x trust` does ([`trust.md`](trust.md#trusting-a-workspace)). It prints each object that changes, or that does not render and stays as it was, with how its spec changes and its warnings below it ([above](#output)). Then it warns of what will not go on by itself in the objects that it makes or changes, as `up1x check` does ([`check.md`](check.md#objects)). At the end it may offer the kernel service ([below](#offering-the-kernel-service)). |
+| `up1x apply -f <file> [--dry-run] [--save-only] [--force]` | With a file of manifests without a Project, `api/apply` of its objects ([below](#applying-manifests)). |
 | `up1x lock update [<package>] [--dry-run] [--save-only] [--no-sudo-cache]` | `api/updateLock` ([`apply.md`](apply.md#updating-the-lock)): resolves the Packages from git again, or only the one named. It first prints, from a dry run, how `up1x.lock` changes, the install table with the traits and permissions each Package had, how the effective spec of each object changes, and the Run of each converge with its traits. It then asks, when a Package changes, and only after that writes the lock and waits for the Runs. `--dry-run` stops before the question; `--save-only` makes no Run. An agent cannot. |
 | `up1x get <kind>[/<name>] [-o json\|yaml]` | `api/get` or `api/list`. |
 | `up1x status` | Shows how the workspace is, from `api/discover` and `api/list`: the objects of the kinds from Packages with the status of their condition `Ready` and their age, first those where it is not `True`, with its message; by themselves, those that are stopped as their `suspend` says; the Runs that have not ended, with their target, action, phase and for how long; and the Inputs that await an answer, with the `up1x approve` that gives it. What there is none of is left out, and so is on a server what the caller may not list. While the user [trusts agents](trust.md#trusting-agents) there, a line above it all says so. It only reads, and an agent may run it. It exits with 0 whatever the state is, also for a workspace that is not trusted or applied yet, of which it says what to run. It takes no `-o`. |
@@ -255,6 +258,31 @@ English text. While `dev.officialSources` is set, every command warns
 | `up1x version [-o json\|yaml]`, `up1x --version` | Prints the version of up1x, the system it was built for and, when it is known, the commit it was built from, with `-dirty` after it when the working copy had other changes; with `-o`, as `version`, `os`, `arch` and `commit`. The version is that of the release, or the one given to `go install`, without its `v`; any other build is `0.1.0-dev`. It uses no workspace and starts no kernel. |
 | `up1x doctor` | Reports that up1x runs as root, with the user `runAs` that plugins run as or why it cannot be used ([`kernel.md`](kernel.md#root)), the development mode, a store path that the environment no longer gives, the kernel and its version, the kernel service when it is installed, with linger off on Linux or no kernel running as warnings, why it has nothing installed, a login shell it could not read, Packages required with `^` at `0.0.x`, a key of the store in its key file rather than the keyring, or a key file others may read, and values of Secrets shorter than 6 characters, by Secret and key ([`secrets.md`](secrets.md)), keys of Secrets in the store that have no value, a key of the store that no backup holds ([`store.md`](store.md#backup-and-restore)), a store left behind by this workspace, as after `git clean`, with the `up1x store relink` that links it again ([`workspace.md`](workspace.md#summaries-and-stores-left-behind)), objects whose condition `Ready` is `False`, with its reason and message, such as a Host whose login shell is not a POSIX shell or whose host key is not known, and rules of sudoers that let the user run everything without a password ([below](#sudoers)). Stores left behind by other workspaces, such as one removed on purpose, are printed as notes, `note:`, with the folder to remove to forget them; they are no warning. So is, when a kernel runs, each object that only the store holds, as no file of the workspace declares it: it is lost with the store. So is that the user [trusts agents](trust.md#trusting-agents) in the workspace. It never starts a kernel. |
 | `up1x doctor --sudoers` | `api/sudoRules`: suggests rules of sudoers ([below](#sudoers)). It starts the kernel when it does not run. |
+
+## Applying manifests
+
+`up1x apply -f <file>` reads the file first, relative to the working folder or the one of
+`-C`. When it holds the short form or a manifest of a Project, it is an entry file, as for every
+other command. When each of its documents is a manifest and none is a Project, the command
+sends the objects to the workspace that it finds as without `-f`, also with `-g`, `-p` or
+a context. `-f -` reads manifests from standard input.
+
+- The objects are written as those of the surface `cli` ([`apply.md`](apply.md)): a field that the files of the
+  workspace set to another value is a conflict, which `--force` takes over, but not for an
+  agent. An `allow` does not count for such an object, and a Run on a Command asks for an approval
+  also when a person types it.
+- Nothing is pruned. An object that is no longer in the file stays until `up1x delete`, and an
+  apply of the workspace leaves it alone.
+- The workspace has to be applied once before: until then the kernel knows no kinds, and refuses the
+  objects with a hint to `up1x apply`, also for its owner.
+- Paths in the manifests, such as those of `up1x-file`, are relative to the workspace.
+- Policy, Role, RoleBinding, Definition, Package, Plugin, Run and Input are refused, and nothing
+  of the file is stored then. So are a file that cannot be read and one without an object.
+- `--dry-run`, `--save-only`, `--force`, `--no-sudo-cache`, `--wait` and `-o` do what they do for
+  the workspace. `--prune`, `--retry-prune`, `--layer`, `--no-layer`, `--locked` and `--offline`
+  are usage errors.
+- It prints, warns, waits, offers the kernel service and exits as an apply of the workspace. When
+  something changed, and it is no dry run, it also names, in one line, the objects of the file that no file of the workspace declares.
 
 ## Offering the kernel service
 
