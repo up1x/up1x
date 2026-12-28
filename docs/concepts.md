@@ -77,9 +77,11 @@ and [`http`](../plugins/http/README.md) have those for schedules, workflows and 
 list under `packages`: a folder of your own, such as [`./pkgs/lamp`](packages.md), or a git
 repository.
 
-Most Packages have a plugin, a program that does the work on your machine. So up1x asks
-whether you trust a workspace that is new on your machine, and shows what each new Package
-may do. `up1x.lock` keeps the exact versions; commit it with `up1x.yaml`.
+A Package from a git repository may have a plugin, a program that does the work on your
+machine. So up1x asks whether you trust it, and shows what it may do. `up1x.lock` keeps the
+exact versions of those Packages; commit it with `up1x.yaml`. What is in the folder itself
+needs no trust, as with `make`: you say yes by typing `up1x apply`. In a folder of somebody
+else, look first with `up1x check` and `up1x apply --dry-run`, which run nothing of it.
 
 ## Actions and their traits
 

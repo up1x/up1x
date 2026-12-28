@@ -4,11 +4,12 @@
 not what its author wants, and for what an apply would refuse. It reads the
 files as they are now, installs them and applies them in a transaction of the
 store that is always rolled back, and looks at the result. It writes neither
-the store nor `up1x.lock`, makes no Run, fetches nothing and starts no plugin.
+the store nor `up1x.lock`, makes no Run, fetches nothing and starts no plugin, so a
+workspace of somebody else can be looked at before the first apply.
 So it does not find what only a plugin finds when it validates an object. An
 agent may run it.
 
-The workspace must be trusted, and Packages from git must be in the cache:
+Packages from git must be trusted and in the cache:
 `WorkspaceNotTrusted` and `PackageNotFetched`. A store without a record of the
 active layer needs `--layer` or `--no-layer` when the workspace has layer
 files, as for an apply. These are errors of the command, not findings. Files

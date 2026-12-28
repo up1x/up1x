@@ -2,12 +2,15 @@ package catalog_test
 
 import (
 	"maps"
+	"os"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/up1x/up1x/kernel/catalog"
 	"github.com/up1x/up1x/kernel/packages"
+	"github.com/up1x/up1x/kernel/workspace"
+	"github.com/up1x/up1x/kernel/yamlval"
 	"github.com/up1x/up1x/plugins"
 )
 
@@ -116,4 +119,82 @@ func TestWhatRunsAProgramThatTheSpecOrTheInputsChooseSaysSo(t *testing.T) {
 			}
 		})
 	}
+}
+
+// installWithBundled installs files after the Packages of plugins/, as up1x of the
+// version version has them.
+func installWithBundled(t *testing.T, version string, files map[string]string) (*catalog.Catalog, *workspace.Files, yamlval.Errors, error) {
+	t.Helper()
+	var bundles []packages.Bundle
+	for _, p := range plugins.All() {
+		bundles = append(bundles, packages.Bundle{Name: p.Name, Files: p.Files})
+	}
+	own, err := packages.LoadBundled(t.Context(), bundles, version, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	top := writeFiles(t, files)
+	root, err := os.OpenRoot(top)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = root.Close() })
+	ws, err := workspace.Load(root, "up1x.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkgs, err := packages.Load(t.Context(), &ws.Project, top, top, packages.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cat, warns, err := catalog.Install(&ws.Project, slices.Concat(own, pkgs), nil)
+	return cat, ws, warns, err
+}
+
+func TestADependencyOnAPackageOfUp1xIsItsLowestVersion(t *testing.T) {
+	t.Parallel()
+	for name, tt := range map[string]struct{ version, deps, want string }{
+		"met":                        {"0.2.0", "[http@>=0.1.0]", ""},
+		"met by a later major":       {"1.0.0", "[http@>=0.1.0-alpha.1]", ""},
+		"met by a pre-release":       {"0.2.0-alpha.1", "[http@>=0.1.0]", ""},
+		"not written":                {"0.1.0", "[]", ""},
+		"a later one":                {"0.1.0", "[http@>=0.2.0]", "dependency http@>=0.2.0 is not met by up1x 0.1.0; update up1x"},
+		"a requirement with a caret": {"0.1.0", "[http@^0.1]", "write the lowest version of up1x that has what the Package uses, such as http@>=0.1.0"},
+		"two requirements":           {"0.1.0", "[\"http@>=0.1.0, <0.2.0\"]", "write the lowest version"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			// It uses a kind of up1x in a composition and as a built-in object.
+			_, _, _, err := installWithBundled(t, tt.version, map[string]string{
+				"up1x.yaml":                   workspaceFile("", "shop"),
+				"pkgs/shop/up1x-package.yaml": "package: { name: shop, version: 1.0.0 }\ndependencies: " + tt.deps + "\ndefinitions: [\"defs/*.yaml\"]\nobjects: [{ path: objects/*.yaml }]\n",
+				"pkgs/shop/defs/shop.yaml":    definition("shop.example.com", "Shop", "shops", "  owner: { compose: true }\n  compose: [{ id: api, template: { apiVersion: http.up1x.dev/v1alpha1, kind: HttpApi, spec: { baseURL: \"http://a\" } } }]\n"),
+				"pkgs/shop/objects/a.yaml":    "apiVersion: http.up1x.dev/v1alpha1\nkind: HttpApi\nmetadata: { name: a }\nspec: { baseURL: \"http://a\" }\n",
+			})
+			if tt.want == "" {
+				if err != nil {
+					t.Errorf("Install: %v", err)
+				}
+				return
+			}
+			wantProblem(t, err, "pkgs/shop/up1x-package.yaml", tt.want)
+		})
+	}
+}
+
+func TestAKeyOfUp1xThatAPackageClaimsStandsForNeither(t *testing.T) {
+	t.Parallel()
+	cat, files, warns, err := installWithBundled(t, "0.1.0", map[string]string{
+		"up1x.yaml":                  workspaceFile("services:\n  web: { backend: process, command: [run] }\n", "svc"),
+		"pkgs/svc/up1x-package.yaml": "package: { name: svc, version: 1.0.0 }\ndefinitions: [\"defs/*.yaml\"]\n",
+		"pkgs/svc/defs/svc.yaml":     definition("svc.example.com", "Unit", "units", "  shorthand: services\n  owner: { data: true }\n"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !has(warns, "pkgs/svc/defs/svc.yaml", `shorthand key "services" is claimed by`) {
+		t.Errorf("warnings = %v, want the key", warns)
+	}
+	_, err = cat.Resolve(files)
+	wantProblem(t, err, "up1x.yaml", "write these objects as manifests")
 }

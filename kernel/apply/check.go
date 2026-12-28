@@ -37,8 +37,8 @@ type CheckRequest struct {
 // the store of the workspace, as an apply would leave it: it applies the
 // files in a transaction that it always rolls back. What an apply would
 // refuse the files for is among the findings, as an error. It stores,
-// fetches and writes nothing, and asks no plugin. A workspace that the user
-// does not trust is an error, once its files are valid, as are a Package that
+// fetches and writes nothing, and asks no plugin. A workspace with a Package from
+// outside that the user does not trust is an error, once its files are valid, as are a Package that
 // is not fetched and a layer that is not chosen or not found.
 func (w *Workspace) Check(ctx context.Context, req CheckRequest) ([]check.Finding, error) {
 	var l *loaded
@@ -79,11 +79,6 @@ func (w *Workspace) Check(ctx context.Context, req CheckRequest) ([]check.Findin
 	})
 	if !errors.Is(err, errDryRun) {
 		return nil, err
-	}
-	if l.curDigest != "" {
-		if err := l.cur.CheckOfficialSources(w.Dir, l.cfg); err != nil {
-			found = append(found, check.Finding{Level: check.LevelError, Code: ReasonInvalidSpec, Message: err.Error()})
-		}
 	}
 	return found, nil
 }

@@ -14,7 +14,7 @@
       "roles": {"kinds": ["Service"], "actions": true, "controllers": ["Service"], "sources": ["timer"]},
       "permissions": ["exec", "net:listen"]
     },
-    "dependencies": ["events@^0.1"],
+    "dependencies": ["events@>=0.1.0"],
     "tools": ["docker@>=24"],
     "definitions": ["defs/*.yaml"],
     "policies": ["policies/*.yaml"],

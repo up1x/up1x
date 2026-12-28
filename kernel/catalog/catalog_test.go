@@ -48,8 +48,8 @@ func TestLookupFindsKindsByEveryName(t *testing.T) {
 		if k.Origin != kinds.OriginPackage || k.Package.Name() != "web" || k.APIVersion() != "web.example.com/v1" || k.Shorthand != "webapps" {
 			t.Errorf("kind %s: origin %s, Package %s, apiVersion %s, shorthand %q", k.Name(), k.Origin, k.Package.Name(), k.APIVersion(), k.Shorthand)
 		}
-		if !strings.HasPrefix(k.SchemaDigest, "sha256:") || r.cat.OfficialSource(k.Package) {
-			t.Errorf("kind %s: schema digest %q, official source %v", k.Name(), k.SchemaDigest, r.cat.OfficialSource(k.Package))
+		if !strings.HasPrefix(k.SchemaDigest, "sha256:") {
+			t.Errorf("kind %s: schema digest %q", k.Name(), k.SchemaDigest)
 		}
 	}
 	if _, err := r.cat.Kind("webapp"); !errors.As(err, new(*catalog.NotFoundError)) {
@@ -145,8 +145,8 @@ func TestReservedGroupsNeedAnOfficialSource(t *testing.T) {
 	if !has(r.warns, "pkgs/exec/up1x-package.yaml", "development mode for the official plugins") {
 		t.Errorf("warnings:\n%v\nwant the development mode", r.warns)
 	}
-	if k, err := r.cat.Kind("exec.up1x.dev/Tool"); err != nil || !r.cat.OfficialSource(k.Package) {
-		t.Errorf("the Package of exec.up1x.dev/Tool is not marked as accepted through an official source: %v", err)
+	if k, err := r.cat.Kind("exec.up1x.dev/Tool"); err != nil || k.Package == nil {
+		t.Errorf("exec.up1x.dev/Tool is not installed: %v", err)
 	}
 
 	elsewhere := func(string) *userconfig.Config { return &userconfig.Config{OfficialSources: []string{t.TempDir()}} }

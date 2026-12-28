@@ -30,7 +30,7 @@ func FuzzEncodeReadsBack(f *testing.F) {
 			}
 		}
 		l := &lock.Lock{SchemaVersion: 1, Packages: []lock.Package{{
-			Name: name, Source: source, Version: version, Digest: digest,
+			Name: name, Source: source, Version: version, Commit: commit, Digest: digest,
 			Definitions: []lock.Definition{{Name: version, Schema: digest}},
 		}}}
 		data, err := lock.Encode(l)

@@ -935,6 +935,8 @@ func TestDevelopmentModeIsWarnedEverywhere(t *testing.T) {
 func TestApplyNeedsTrustWithoutATerminal(t *testing.T) {
 	t.Parallel()
 	w := newWS(t)
+	w.gitPackage("blog", "1.0.0")
+	w.list(blog)
 	r := w.up1x(opts{}, "apply")
 	if r.code != cli.ExitDenied || !strings.Contains(r.stderr, "up1x trust") {
 		t.Errorf("apply of an untrusted workspace = %d %q, want 3 naming up1x trust", r.code, r.stderr)
@@ -947,8 +949,8 @@ func TestApplyNeedsTrustWithoutATerminal(t *testing.T) {
 
 // gitPackage makes a repository of the Package name, which the .gitconfig of
 // the HOME of the test puts in place of github.com/acme/<name>, with the tag
-// of version, and returns its commit.
-func (w *ws) gitPackage(name, version string) string {
+// of version, and returns its commit. more is what its file has besides.
+func (w *ws) gitPackage(name, version string, more ...string) string {
 	w.t.Helper()
 	dir := filepath.Join(w.home(), "host", "acme", name)
 	config := "[user]\n\tname = Test\n\temail = test@example.com\n" +
@@ -959,7 +961,7 @@ func (w *ws) gitPackage(name, version string) string {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		w.t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "up1x-package.yaml"), []byte("package: { name: "+name+", version: "+version+" }\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "up1x-package.yaml"), []byte("package: { name: "+name+", version: "+version+" }\n"+strings.Join(more, "")), 0o600); err != nil {
 		w.t.Fatal(err)
 	}
 	var out []byte
@@ -972,6 +974,15 @@ func (w *ws) gitPackage(name, version string) string {
 		}
 	}
 	return strings.TrimSpace(string(out))
+}
+
+// blog is a Package from git that gitPackage made, for the entry file.
+const blog = "github.com/acme/blog@^1"
+
+// list makes the entry file list the Packages items besides the local one.
+func (w *ws) list(items ...string) {
+	w.t.Helper()
+	w.write("up1x.yaml", strings.Replace(files()["up1x.yaml"], "[./pkgs/machines]", "["+strings.Join(append([]string{"./pkgs/machines"}, items...), ", ")+"]", 1), 0o600)
 }
 
 func TestAPackageFromGitOnTheCommandLine(t *testing.T) {
@@ -1250,8 +1261,8 @@ func TestRunsThatTakeMoreThanAPageAreAllListed(t *testing.T) {
 func TestAnApplyThatNeedsAConfirmationIsAUsageErrorWithoutATerminal(t *testing.T) {
 	t.Parallel()
 	w := applied(t)
-	const pkg = "pkgs/machines/up1x-package.yaml"
-	w.write(pkg, strings.Replace(files()[pkg], "permissions: [", "permissions: [privileged, ", 1), 0o600)
+	w.gitPackage("blog", "1.0.0")
+	w.list(blog)
 	if r := w.up1x(opts{}, "apply"); r.code != cli.ExitUsage || !strings.Contains(r.stderr, "need a confirmation") {
 		t.Errorf("apply = %d %q %q, want 2 and the confirmation it needs", r.code, r.stdout, r.stderr)
 	}
@@ -1300,9 +1311,26 @@ func TestAdoptTakesOverAMachineThatAnotherStoreMarked(t *testing.T) {
 	}
 }
 
+// crews is what the file of a Package has besides its name, with a kind whose
+// objects each have a Machine.
+const crews = "---\napiVersion: up1x.dev/v1alpha1\nkind: Definition\nmetadata: { name: crews.crews.example.com }\nspec:\n" +
+	"  group: crews.example.com\n  names: { kind: Crew, plural: crews }\n  owner: { compose: true }\n" +
+	"  versions: [{ name: v1, schema: { spec: { type: object, properties: { size: { type: integer } } } } }]\n" +
+	"  compose: [{ id: m, template: { apiVersion: machines.example.com/v1, kind: Machine, spec: { size: \"${self.spec.size}\" } } }]\n" +
+	"  actions: [{ name: go, calls: [{ id: a, child: m, action: run }] }]\n"
+
 func TestALockUpdateOnTheCommandLine(t *testing.T) {
 	t.Parallel()
-	w := applied(t)
+	w := newWS(t)
+	w.gitPackage("crews", "1.0.0", crews)
+	w.list("github.com/acme/crews@^1")
+	data, err := os.ReadFile(filepath.Join(w.dir, "up1x.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.write("up1x.yaml", string(data)+"---\napiVersion: crews.example.com/v1\nkind: Crew\nmetadata: { name: c1 }\nspec: { size: 1 }\n", 0o600)
+	w.must("trust")
+	w.must("apply")
 	lock := func() string {
 		data, err := os.ReadFile(filepath.Join(w.dir, "up1x.lock"))
 		if err != nil {
@@ -1314,11 +1342,8 @@ func TestALockUpdateOnTheCommandLine(t *testing.T) {
 	if r := w.must("lock", "update"); !strings.Contains(r.stdout, "no changes") {
 		t.Errorf("lock update without changes = %q", r.stdout)
 	}
-	manifest := strings.Replace(files()["pkgs/machines/up1x-package.yaml"], "1.0.0", "1.1.0", 1)
-	w.write("pkgs/machines/up1x-package.yaml", manifest, 0o600)
-	def := files()["pkgs/machines/defs/machine.yaml"]
-	def = strings.Replace(def, "size: { type: integer }", "size: { type: integer }, color: { type: string, default: red }", 1)
-	w.write("pkgs/machines/defs/machine.yaml", strings.Replace(def, "reversibility: reversible", "reversibility: irreversible", 1), 0o600)
+	w.gitPackage("crews", "1.1.0", strings.NewReplacer("size: { type: integer }", "size: { type: integer }, color: { type: string, default: red }",
+		"size: \"${self.spec.size}\"", "size: 5", "action: run", "action: risky").Replace(crews))
 
 	r := w.up1x(opts{}, "lock", "update")
 	if r.code != cli.ExitUsage || !strings.Contains(r.stderr, "lock update in a terminal") {
@@ -1326,9 +1351,8 @@ func TestALockUpdateOnTheCommandLine(t *testing.T) {
 	}
 	for _, want := range []string{
 		`version changes from "1.0.0" to "1.1.0"`, "  was: 1.0.0\n",
-		"action apply: write, irreversible, idempotent, no dry run, user (was write, reversible, idempotent, no dry run, user)",
-		"action remove: write, reversible, idempotent, no dry run, user\n",
-		"update Machine/m1 (apply)", `add /color "red"`, "run apply: write, irreversible,",
+		"action go: write, irreversible, not idempotent, no dry run, user (was write, reversible, idempotent, no dry run, user)",
+		"update Crew/c1 (converge)", `add /color "red"`, "run converge: write, reversible,",
 	} {
 		if !strings.Contains(r.stdout, want) {
 			t.Errorf("lock update = %s\nwant it to contain %q", r.stdout, want)
@@ -1351,7 +1375,7 @@ func TestALockUpdateOnTheCommandLine(t *testing.T) {
 			t.Errorf("%v = %d %q, want 2 and which command it is", args, r.code, r.stderr)
 		}
 	}
-	if r := w.up1x(opts{terminal: true, stdin: "n\n", env: []string{"TERM=xterm", "NO_COLOR="}}, "lock", "update", "-o", "json"); r.code != cli.ExitFailed || r.stdout != "" || !strings.Contains(r.stderr, "update Machine/m1") || strings.Contains(r.stderr, "\x1b") {
+	if r := w.up1x(opts{terminal: true, stdin: "n\n", env: []string{"TERM=xterm", "NO_COLOR="}}, "lock", "update", "-o", "json"); r.code != cli.ExitFailed || r.stdout != "" || !strings.Contains(r.stderr, "update Crew/c1") || strings.Contains(r.stderr, "\x1b") {
 		t.Errorf("lock update -o json = %d %q %q, want the plan on standard error, without escapes", r.code, r.stdout, r.stderr)
 	}
 	if r := w.up1x(opts{terminal: true, stdin: "y\n"}, "lock", "update", "--save-only"); r.code != 0 || !strings.Contains(r.stdout, "up1x.lock is updated") || !strings.Contains(lock(), "version: 1.1.0") {

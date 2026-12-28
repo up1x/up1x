@@ -31,7 +31,6 @@ func TestEveryExampleIsApplied(t *testing.T) {
 				needDocker(t)
 				w.write("up1x.yaml", strings.Replace(w.entry(), ":8080:", ":"+freePorts(t)[0]+":", 1))
 			}
-			w.must("trust")
 			w.must("check")
 			w.must("apply")
 			if docks {
@@ -87,7 +86,6 @@ func TestAnAgentReadsALampAndWaitsToTurnItOn(t *testing.T) {
 	s, turned := lampServer(t)
 	w := newWorldOf(t, "lamp")
 	w.write("up1x.yaml", strings.ReplaceAll(w.entry(), "http://127.0.0.1:8000", s.URL))
-	w.must("trust")
 	w.must("apply")
 	agent := []string{"UP1X_AGENT=1"}
 	if r := w.up1x(agent, "run", "kitchen"); r.code != 0 || r.stdout != "lit: false\n" {
@@ -116,7 +114,6 @@ func TestTheReleaseOfTheExampleWaitsForTheApprovalOfItsDeploy(t *testing.T) {
 		t.Fatalf("the README has the commands %q, want an apply and a run", commands)
 	}
 	w := newWorldOf(t, "flow")
-	w.must("trust")
 	w.must(commands[0]...)
 	ended := make(chan result, 1)
 	go func() { ended <- w.up1x(nil, commands[1]...) }()
@@ -211,7 +208,6 @@ func TestTheGuideOfPackagesShowsItsExample(t *testing.T) {
 func TestCheckComparesAComposedKindWithTheKindsThatItUses(t *testing.T) {
 	t.Parallel()
 	w := newWorldOf(t, "lamp")
-	w.must("trust")
 	const name = "pkgs/lamp/up1x-package.yaml"
 	data, err := os.ReadFile(filepath.Join(w.ws, name))
 	if err != nil {

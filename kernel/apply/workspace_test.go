@@ -170,7 +170,7 @@ func (e *wsEnv) lockFile() string {
 }
 
 func TestApplyWorkspaceRefusesAnUntrustedWorkspace(t *testing.T) {
-	e := newWorkspace(t, wsFiles(devEntry))
+	e := newFromGit(t, wsFiles(devEntry))
 	_, err := e.try(apply.WorkspaceRequest{})
 	ae := refused(t, err, apply.ReasonWorkspaceNotTrusted)
 	if !strings.Contains(ae.Message, "up1x trust") {
@@ -185,7 +185,7 @@ func TestApplyWorkspaceRefusesAnUntrustedWorkspace(t *testing.T) {
 }
 
 func TestTrustWritesTheLockAndAnApplyInstallsTheWorkspace(t *testing.T) {
-	e := newWorkspace(t, wsFiles(devEntry))
+	e := newFromGit(t, wsFiles(devEntry))
 	tr := e.trust()
 	if len(tr.Table.Packages) != 1 || tr.Table.Packages[0].Name != "dev" || tr.Table.Packages[0].Change != apply.InstallAdded {
 		t.Fatalf("table = %+v, want the dev Package, added", tr.Table.Packages)
@@ -230,11 +230,11 @@ func TestTrustWritesTheLockAndAnApplyInstallsTheWorkspace(t *testing.T) {
 }
 
 func TestApplyWorkspaceConfirmsANewPackage(t *testing.T) {
-	e := newWorkspace(t, wsFiles(devEntry))
+	e := newFromGit(t, wsFiles(devEntry))
 	e.trust()
 	e.apply(apply.WorkspaceRequest{})
 	lockBefore := e.lockFile()
-	e.write("up1x.yaml", "up1x: 1\nproject: { name: shop }\npackages: [./pkgs/dev, ./pkgs/tool]\n")
+	e.write("up1x.yaml", inGit("up1x: 1\nproject: { name: shop }\npackages: [./pkgs/dev, ./pkgs/tool]\n"))
 
 	res, err := e.try(apply.WorkspaceRequest{})
 	if err != nil {
@@ -287,7 +287,7 @@ func TestAnAgentCannotTrustAWorkspace(t *testing.T) {
 }
 
 func TestAPersonAloneChangesWhetherAgentsAreTrusted(t *testing.T) {
-	e := newWorkspace(t, wsFiles(devEntry))
+	e := newFromGit(t, wsFiles(devEntry))
 	// trusts returns what trust.yaml says, and checks that the Workspace says so too.
 	trusts := func(when string, want bool) {
 		t.Helper()
@@ -315,17 +315,17 @@ func TestAPersonAloneChangesWhetherAgentsAreTrusted(t *testing.T) {
 	e.apply(apply.WorkspaceRequest{})
 	e.apply(apply.WorkspaceRequest{Principal: agent})
 	trusts("applied", true)
-	e.write("pkgs/dev/defs/host.yaml", strings.Replace(files["pkgs/dev/defs/host.yaml"], "workdir: { type: string }", "workdir: { type: string }\n            port: { type: integer }", 1))
+	e.tag("dev", "1.1.0", map[string]string{"defs/host.yaml": strings.Replace(files["pkgs/dev/defs/host.yaml"], "workdir: { type: string }", "workdir: { type: string }\n            port: { type: integer }", 1)})
 	before := e.lockFile()
-	res, err := e.try(apply.WorkspaceRequest{})
+	res, err := e.try(apply.WorkspaceRequest{Update: &apply.Update{}})
 	if err != nil || res.NeedsConfirmation == nil {
 		t.Fatalf("Apply of a changed Package = %+v, %v; want a confirmation", res, err)
 	}
-	if e.apply(apply.WorkspaceRequest{Confirm: res.NeedsConfirmation.Digest}); e.lockFile() == before {
+	if e.apply(apply.WorkspaceRequest{Update: &apply.Update{}, Confirm: res.NeedsConfirmation.Digest}); e.lockFile() == before {
 		t.Fatal("the apply wrote no lock")
 	}
 	trusts("an apply wrote the lock", true)
-	e.write(lock.File, strings.Replace(e.lockFile(), "version: 1.0.0", "version: 1.0.1", 1))
+	e.write(lock.File, e.lockFile()+"# merged\n")
 	if res := e.trust(); !res.Agents {
 		t.Errorf("Trust without a word of it = %+v, want it to say that agents are trusted still", res)
 	}
@@ -395,10 +395,10 @@ func TestTheTrustOfAgentsCountsForNothingWithTheProfileServe(t *testing.T) {
 }
 
 func TestALockChangedOutsideUp1xNeedsTrustAgain(t *testing.T) {
-	e := newWorkspace(t, wsFiles(devEntry))
+	e := newFromGit(t, wsFiles(devEntry))
 	e.trust()
 	e.apply(apply.WorkspaceRequest{})
-	e.write(lock.File, strings.Replace(e.lockFile(), "version: 1.0.0", "version: 1.0.1", 1))
+	e.write(lock.File, e.lockFile()+"# merged\n")
 	_, err := e.try(apply.WorkspaceRequest{})
 	ae := refused(t, err, apply.ReasonWorkspaceNotTrusted)
 	if !strings.Contains(ae.Message, "changed outside up1x") {
@@ -409,11 +409,12 @@ func TestALockChangedOutsideUp1xNeedsTrustAgain(t *testing.T) {
 }
 
 func TestALockedApplyRefusesALockThatWouldChange(t *testing.T) {
-	e := newWorkspace(t, wsFiles(devEntry))
+	e := newFromGit(t, wsFiles(devEntry))
 	e.trust()
 	e.apply(apply.WorkspaceRequest{})
 	before := e.keys()
-	e.write("pkgs/dev/defs/host.yaml", strings.Replace(files["pkgs/dev/defs/host.yaml"], "workdir: { type: string }", "workdir: { type: string }\n            port: { type: integer }", 1))
+	e.tag("dev", "2.0.0", map[string]string{"defs/host.yaml": strings.Replace(files["pkgs/dev/defs/host.yaml"], "workdir: { type: string }", "workdir: { type: string }\n            port: { type: integer }", 1)})
+	e.write("up1x.yaml", strings.Replace(inGit(devEntry), "@^1", "@^2", 1))
 
 	_, err := e.try(apply.WorkspaceRequest{Locked: true})
 	ae := refused(t, err, apply.ReasonLockOutdated)
@@ -546,7 +547,7 @@ func TestAServerHasTheProfileServeWhateverItsFilesSay(t *testing.T) {
 func TestAnotherProfileIsConfirmedOnlyForOtherBuiltInObjects(t *testing.T) {
 	owners := "---\napiVersion: up1x.dev/v1alpha1\nkind: RoleBinding\nmetadata: { name: owners }\nspec: { role: owner, subjects: [\"" + owner.String() + "\"] }\n"
 	entry := func(profile string) string {
-		return "up1x: 1\nproject: { name: shop" + profile + " }\npackages: [./pkgs/dev]\n" + owners
+		return inGit("up1x: 1\nproject: { name: shop"+profile+" }\npackages: [./pkgs/dev]\n") + owners
 	}
 	serve := map[string]func(e *wsEnv){
 		"a server":              func(e *wsEnv) { e.ws.Serve = true },
@@ -557,10 +558,10 @@ func TestAnotherProfileIsConfirmedOnlyForOtherBuiltInObjects(t *testing.T) {
 			t.Run(how+" and an object with "+profiles, func(t *testing.T) {
 				files := wsFiles(entry(""))
 				files["pkgs/dev/up1x-package.yaml"] = strings.Replace(files["pkgs/dev/up1x-package.yaml"], "profiles: [local]", profiles, 1)
-				e := newWorkspace(t, files)
+				e := newFromGit(t, files)
 				e.trust()
 				e.apply(apply.WorkspaceRequest{})
-				change(e)
+				change(e.wsEnv)
 				res, err := e.try(apply.WorkspaceRequest{})
 				if err != nil {
 					t.Fatal(err)
@@ -586,7 +587,7 @@ func TestAnotherProfileIsConfirmedOnlyForOtherBuiltInObjects(t *testing.T) {
 }
 
 func TestATrustOfBeforeTheProfileWasKeptIsThatOfALocalKernel(t *testing.T) {
-	e := newWorkspace(t, wsFiles(devEntry))
+	e := newFromGit(t, wsFiles(devEntry))
 	e.trust()
 	rec, _, err := e.cfg.Lookup(e.dir)
 	if err != nil || rec.Profile != "local" {
@@ -597,7 +598,7 @@ func TestATrustOfBeforeTheProfileWasKeptIsThatOfALocalKernel(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.apply(apply.WorkspaceRequest{})
-	e.write("up1x.yaml", strings.Replace(devEntry, "name: shop", "name: shop, profile: serve", 1))
+	e.write("up1x.yaml", strings.Replace(inGit(devEntry), "name: shop", "name: shop, profile: serve", 1))
 	res, err := e.try(apply.WorkspaceRequest{})
 	if err != nil || res.NeedsConfirmation == nil {
 		t.Errorf("apply with the profile serve = %+v (%v), want a confirmation", res, err)
@@ -642,15 +643,13 @@ func TestAKernelOfTheOtherProfileInstallsTheStoreAnew(t *testing.T) {
 }
 
 func TestMorePermissionsOfAPluginAreConfirmedAgain(t *testing.T) {
-	const manifest = "pkgs/dev/up1x-package.yaml"
 	for _, profile := range []string{"local", "serve"} {
 		t.Run(profile, func(t *testing.T) {
-			e := newWorkspace(t, wsFiles("up1x: 1\nproject: { name: shop, profile: "+profile+" }\npackages: [./pkgs/dev]\n"))
+			e := newFromGit(t, wsFiles("up1x: 1\nproject: { name: shop, profile: "+profile+" }\npackages: [./pkgs/dev]\n"))
 			e.trust()
 			e.apply(apply.WorkspaceRequest{SaveOnly: true})
-			more := strings.Replace(wsFiles(devEntry)[manifest], "actions: true }", "actions: true }, permissions: [host-env]", 1)
-			e.write(manifest, more)
-			res, err := e.try(apply.WorkspaceRequest{SaveOnly: true})
+			e.tag("dev", "1.1.0", map[string]string{"up1x-package.yaml": strings.Replace(e.pkgs["dev"]["up1x-package.yaml"], "actions: true }", "actions: true }, permissions: [host-env]", 1)})
+			res, err := e.try(apply.WorkspaceRequest{SaveOnly: true, Update: &apply.Update{}})
 			if err != nil || res.NeedsConfirmation == nil {
 				t.Fatalf("Apply = %+v, %v, want a confirmation", res, err)
 			}
@@ -658,9 +657,9 @@ func TestMorePermissionsOfAPluginAreConfirmedAgain(t *testing.T) {
 			if p := table.Packages[0]; !slices.Equal(p.Permissions, []string{"host-env"}) || p.Was == nil || len(p.Was.Permissions) != 0 {
 				t.Errorf("table = %+v, want host-env added", p)
 			}
-			_, err = e.try(apply.WorkspaceRequest{Principal: agent, SaveOnly: true, Confirm: table.Digest})
+			_, err = e.try(apply.WorkspaceRequest{Principal: agent, SaveOnly: true, Update: &apply.Update{}, Confirm: table.Digest})
 			refused(t, err, apply.ReasonAgentCannotTrust)
-			e.apply(apply.WorkspaceRequest{SaveOnly: true, Confirm: table.Digest})
+			e.apply(apply.WorkspaceRequest{SaveOnly: true, Update: &apply.Update{}, Confirm: table.Digest})
 			rec, err := e.record(kinds.APIVersion, kinds.Plugin, "dev")
 			if err != nil || !strings.Contains(fmt.Sprint(rec.Object.Spec["permissions"]), "host-env") {
 				t.Errorf("the Plugin is %+v (%v), want host-env", rec.Object.Spec, err)
@@ -810,7 +809,7 @@ func TestTheInstallTableAndTheDiffMatchTheirSchemas(t *testing.T) {
 	files := wsFiles(layeredEntry)
 	files["up1x.prod.yaml"] = prodLayer
 	files["pkgs/dev/up1x-package.yaml"] += "tools: [missing-tool, { name: go, version: \">=1.27\", versionArgs: [version] }]\n"
-	e := newWorkspace(t, files)
+	e := newFromGit(t, files)
 	path := t.TempDir()
 	e.ws.Tools = tools.New(tools.Options{Path: path, Home: path})
 	tr := e.trust()
@@ -824,20 +823,27 @@ func TestTheInstallTableAndTheDiffMatchTheirSchemas(t *testing.T) {
 	matchesSchema(t, spec.DiffSchema(), apply.Result{Changes: res.Changes})
 }
 
-func TestAChangedPolicyRewritesTheLockWithoutConfirmation(t *testing.T) {
+func TestAChangedPolicyNeedsNoConfirmationAndNoLock(t *testing.T) {
 	e := newWorkspace(t, wsFiles(layeredEntry))
-	e.trust()
 	e.apply(apply.WorkspaceRequest{})
-	before := e.lockFile()
 	e.write("up1x.yaml", strings.Replace(layeredEntry, "decision: deny", "decision: deny\n  message: no removal in prod", 1))
-	res := e.apply(apply.WorkspaceRequest{})
-	if res.NeedsConfirmation != nil || len(res.LockChanges) != 1 {
-		t.Fatalf("result = %+v, want one lock change and no confirmation", res)
+	// The kernel sees that the files are not what is installed.
+	if _, err := e.ws.Installed(t.Context()); err == nil || !strings.Contains(err.Error(), "changed since the latest apply") {
+		t.Errorf("Installed = %v, want the change of the Policy noticed", err)
 	}
-	if e.lockFile() == before {
-		t.Error("the lock is unchanged after the Policy changed")
+	res := e.apply(apply.WorkspaceRequest{Locked: true})
+	if res.NeedsConfirmation != nil || len(res.LockChanges) != 0 {
+		t.Fatalf("result = %+v, want no lock change and no confirmation", res)
 	}
-	e.apply(apply.WorkspaceRequest{})
+	if !slices.ContainsFunc(res.Changes, func(c apply.Change) bool { return c.Target.Name == "prod-approval" && c.Op == apply.OpUpdate }) {
+		t.Errorf("changes = %s, want that of the Policy", stringOf(t, res.Changes))
+	}
+	if _, err := os.Stat(filepath.Join(e.dir, lock.File)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("%s: %v, want none", lock.File, err)
+	}
+	if _, err := e.ws.Installed(t.Context()); err != nil {
+		t.Errorf("Installed after the apply: %v", err)
+	}
 }
 
 // endPrune ends the delete Run that the prune of the Host named name made
@@ -1215,55 +1221,13 @@ func isNotInstalled(err error) bool {
 	return ok
 }
 
-// A lock written by an up1x whose Interface of the kernel had another
-// contract: a locked apply refuses it, and an apply writes it again
-// without asking to confirm the Packages.
-func TestALockedApplyRefusesAChangedInterfaceOfTheKernel(t *testing.T) {
-	e := newWorkspace(t, wsFiles(devEntry))
-	e.trust()
-	e.apply(apply.WorkspaceRequest{})
-	old := e.lockFile()
-	i := strings.Index(old, "  - name: secretsources.secretsource.up1x.dev\n    schema: sha256:")
-	if i < 0 {
-		t.Fatalf("the lock lacks the Interface of the kernel:\n%s", old)
-	}
-	at := i + len("  - name: secretsources.secretsource.up1x.dev\n    schema: sha256:")
-	e.write(lock.File, old[:at]+strings.Repeat("0", 64)+old[at+64:])
-	// The owner trusted that lock, as the older up1x wrote it.
-	rec, ok, err := e.cfg.Lookup(e.ws.Dir)
-	if err != nil || !ok {
-		t.Fatalf("trust record = %v, %v", ok, err)
-	}
-	root, err := os.OpenRoot(e.ws.Dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = root.Close() }()
-	if rec.Lock, err = lock.FileDigest(root); err != nil {
-		t.Fatal(err)
-	}
-	if err := e.cfg.Record(rec, time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	_, err = e.try(apply.WorkspaceRequest{Locked: true})
-	ae := refused(t, err, apply.ReasonLockOutdated)
-	d, ok := ae.Details.(apply.LockDetails)
-	if !ok || len(d.Changes) != 1 || !strings.Contains(d.Changes[0], "Interface secretsources.secretsource.up1x.dev of the kernel") {
-		t.Errorf("details = %#v, want the change of the Interface", ae.Details)
-	}
-	e.apply(apply.WorkspaceRequest{})
-	if e.lockFile() != old {
-		t.Errorf("lock = %s, want it written as before", e.lockFile())
-	}
-}
-
 func TestTheInstallTableWarnsOfAMissingToolButItsDigestDoesNot(t *testing.T) {
 	f := wsFiles(devEntry)
 	f[toolPkg] += "tools: [missing-tool]\n"
-	e := newWorkspace(t, f)
+	e := newFromGit(t, f)
 	e.trust()
 	e.apply(apply.WorkspaceRequest{})
-	e.write("up1x.yaml", "up1x: 1\nproject: { name: shop }\npackages: [./pkgs/dev, ./pkgs/tool]\n")
+	e.write("up1x.yaml", inGit("up1x: 1\nproject: { name: shop }\npackages: [./pkgs/dev, ./pkgs/tool]\n"))
 	path := t.TempDir()
 	e.ws.Tools = tools.New(tools.Options{Path: path, Home: path})
 	res, err := e.try(apply.WorkspaceRequest{})
@@ -1293,11 +1257,11 @@ func TestNoProgramThatAPackageNamesRunsBeforeItsInstallIsConfirmed(t *testing.T)
 	}
 	f := wsFiles(devEntry)
 	f[toolPkg] += "tools: [{ name: shell, version: \">=2\", versionArgs: [\"" + ran + "\"] }]\n"
-	e := newWorkspace(t, f)
+	e := newFromGit(t, f)
 	e.ws.Tools = tools.New(tools.Options{Path: path, Home: path})
 	e.trust()
 	e.apply(apply.WorkspaceRequest{})
-	e.write("up1x.yaml", "up1x: 1\nproject: { name: shop }\npackages: [./pkgs/dev, ./pkgs/tool]\n")
+	e.write("up1x.yaml", inGit("up1x: 1\nproject: { name: shop }\npackages: [./pkgs/dev, ./pkgs/tool]\n"))
 	var confirm string
 	for _, dry := range []bool{true, false} {
 		res, err := e.try(apply.WorkspaceRequest{DryRun: dry})

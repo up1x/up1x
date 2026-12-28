@@ -18,7 +18,7 @@ import (
 // A policy that a Package proposes stays the reference it is.
 //
 // It stores and fetches nothing, so a Package from git that is not in the
-// cache is an error, as is a workspace that the user does not trust.
+// cache is an error, as is one that the user does not trust.
 func (w *Workspace) Expand(ctx context.Context, entry string) ([]object.Object, error) {
 	l, err := w.load(ctx, loadOptions{entry: entry, trusted: true, offline: true})
 	if err != nil {

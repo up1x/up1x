@@ -30,18 +30,10 @@ commands:
     argv: [echo, hello from up1x]
 ```
 
-It also lists the Package `exec`, the plugin that runs commands. up1x runs no plugin
-before you trust the folder, so the first `up1x apply` asks. Answer `y`: it fetches the
-Package, shows what it may do on your machine, and makes real what the file says.
+`up1x apply` makes real what the file says:
 
 ```console
 $ up1x apply
-you have not trusted the workspace /home/dev/my-site on this machine yet
-its files install Packages, whose programs run on this machine:
-  exec@^0.1.0-alpha.1
-Trust it as it is now? [y/N] y
-added exec 0.1.0-alpha.1 (exec@^0.1.0-alpha.1)
-  ...
 create Host/local (probe)
 create Project/my-site
 create Command/hello

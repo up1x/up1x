@@ -39,7 +39,6 @@ func TestSSHRunsOnAHostAndAsRootWithThePasswordOfBecome(t *testing.T) {
 	w.write("up1x.yaml", w.entry()+
 		"---\napiVersion: up1x.dev/v1alpha1\nkind: Secret\nmetadata: { name: srv-sudo }\nspec: {}\n"+
 		host("server", "{ ssh: { address: localhost, user: srv }, become: { password: { secret: srv-sudo, key: value } } }"))
-	w.must("trust")
 	w.must("apply")
 	if r := w.up1xWithStdin(nil, password+"\n", "secret", "set", "srv-sudo"); r.code != 0 {
 		t.Fatalf("secret set = %d %q", r.code, r.stderr)
@@ -66,7 +65,6 @@ func TestSSHAsksAgainOnceTheAddressOfTheHostChanges(t *testing.T) {
 	w := sshWorld(t)
 	entry := w.entry()
 	w.write("up1x.yaml", entry+host("server", "{ ssh: { address: localhost, user: srv } }"))
-	w.must("trust")
 	w.must("apply")
 	root := func(wantAsked bool) {
 		t.Helper()
@@ -88,7 +86,6 @@ func TestSSHNopasswdHostLetsAnAllowedAgentRunAsRoot(t *testing.T) {
 	w.write("up1x.yaml", w.entry()+host("np", "{ ssh: { address: localhost, user: srvnp }, become: { nopasswd: true } }")+
 		"---\napiVersion: up1x.dev/v1alpha1\nkind: Policy\nmetadata: { name: agent-root }\n"+
 		"spec:\n  match: { principals: [\"agent:"+os.Getenv("USER")+"\"], traits: { privilege: [root], reversibility: [irreversible], runsPrograms: true } }\n  decision: allow\n")
-	w.must("trust")
 	w.must("apply")
 	r := w.up1x([]string{"UP1X_AGENT=1"}, "run", "host/np", "exec-root", "--", "id", "-u")
 	if r.code != 0 {
@@ -110,7 +107,6 @@ func TestSSHRootKernelReachesAHostOnlyAsRoot(t *testing.T) {
 	}
 	w.allowRoot()
 	w.write("up1x.yaml", w.entry()+host("np", "{ ssh: { address: localhost, user: srvnp }, become: { nopasswd: true } }"))
-	w.must("trust")
 	// The probe, with privilege user, fails as the exec below does.
 	w.up1x(nil, "apply")
 	run, _, log := w.approvedRun("", "host/np", "--", "id", "-u")
@@ -126,7 +122,6 @@ func TestSSHRootKernelReachesAHostOnlyAsRoot(t *testing.T) {
 func TestSSHDoctorNamesAHostWhoseLoginShellIsNotPOSIX(t *testing.T) {
 	w := sshWorld(t)
 	w.write("up1x.yaml", w.entry()+host("fish", "{ ssh: { address: localhost, user: srvfish } }"))
-	w.must("trust")
 	if r := w.up1x(nil, "apply"); r.code == 0 {
 		t.Errorf("apply of a Host whose login shell is fish = 0 %q", r.stdout)
 	}

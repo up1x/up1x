@@ -198,11 +198,12 @@ the same lease.
    `{file, line, column, message}`. So are those of an object of the files that
    does not fit its kind, at the place of the field, which is in an Overlay when that
    writes it. One that no file writes, as it came through the API, has a `message`
-   with the JSON Pointer alone. A workspace that the user does not
-   trust as it is now, with no trust record or with a `up1x.lock` whose
+   with the JSON Pointer alone. A workspace with a Package from git that the user
+   does not trust as it is now, with no trust record or with a `up1x.lock` whose
    digest is not the one recorded, and no rule that covers it, is refused with `WorkspaceNotTrusted`,
-   before any Package is fetched or any plugin runs, also when it has no
-   Package (see [`trust.md`](trust.md)).
+   before any Package is fetched or any plugin runs. An apply by an agent, but for a
+   dry run, to a workspace without a trust record and without such a rule is refused with
+   `OwnerAppliesFirst` (see [`trust.md`](trust.md)).
 2. It loads the Packages, fetching those that are not local and not in the
    cache ([`package.md`](package.md#packages-from-git)). The fetch comes
    before the lease and holds up nothing else; when the root files or
@@ -215,7 +216,7 @@ the same lease.
 4. A locked apply whose lock would change is refused with
    `LockOutdated`; `data.details.changes` describes each change in one
    line. Nothing is stored.
-5. A lock that adds a Package or changes one (its source, version,
+5. A lock that adds a Package from git or changes one (its source, version,
    commit, content, the archives of its release, the schema of a Definition,
    or a policy proposal the root files refer to) needs the user to confirm the install table, described by
    [`install.schema.json`](install.schema.json). For a Package that changes,
@@ -224,8 +225,8 @@ the same lease.
    table in `needsConfirmation` and stores nothing; the client shows it
    and applies again with `confirm` set to its `digest`. A table that no
    longer has that digest is returned again. An agent cannot confirm:
-   `AgentCannotTrust`. Removing a Package, or a change of the Policies of
-   the root files alone, needs no confirmation, nor does anything in a
+   `AgentCannotTrust`. Removing a Package, or a change of what is in the folder of the workspace,
+   such as its Policies and its local Packages, needs no confirmation, nor does anything in a
    workspace that a rule of the user trusts ([`trust.md`](trust.md#trusting-by-a-rule)).
 6. In one transaction, the kernel stores each Package, its Definitions
    (`status.origin: Package`, owned by the Package) and its Plugin;
@@ -234,17 +235,18 @@ the same lease.
    the owner; then applies the objects of the root files and of the active
    layer with the field manager `up1x.yaml`. It records the active layer
    in the status of the Project, `status.layer`: `{}` for no layer,
-   `{name}` for one. When the lock is not the one that the store last
-   installed, every object of a kind from a Package renders again and is
+   `{name}` for one. When what is installed, by its digest
+   ([`kernel.md`](kernel.md#what-is-installed)), is not what the store last installed, every object of a kind from a Package renders again and is
    validated against the schema of its kind, also one that was written
    through the API; a child of a Composition is rendered by its parent alone.
    When any stored object does not fit, nothing is stored:
    `InvalidSpec`, with every such object in `data.details.objects` as
    `{target, problems}`, each problem `{field, message}`, with `file`, `line` and
    `column` when a file writes the field.
-7. Once the transaction commits, it writes `up1x.lock` when it changed
-   and records the trust of the workspace with the new lock, unless only a
-   rule trusts it.
+7. Once the transaction commits, it writes `up1x.lock` when it changed, or removes it
+   when no Package is from git, and records the trust of the workspace with the new
+   lock, unless only a rule trusts it. The first apply of the owner makes that record,
+   also without a Package from git.
 
 A Package whose kinds still have objects that the built-in objects of
 the Package do not account for cannot be removed: `PackageInUse`, with
@@ -464,7 +466,7 @@ new version of a Package drops.
 A kernel that started after the files changed has nothing installed. It then
 loads what the latest apply installed, for the deletes and their Runs, from the
 Project and the Policies in the store, the cache of Packages from git and the
-folders of local ones. When those no longer give the lock that apply recorded,
+folders of local ones. When those are no longer what that apply recorded,
 the apply makes no Run, and the message of `PackageInUse` says so: put the
 Package back in the files as it was, apply, and take it out again.
 
@@ -548,7 +550,8 @@ their traits are the heaviest of those of the children (see
 | -32018 | `DiffChanged` | An apply or a delete with `expect` that would not do what the dry run with that digest showed |
 | -32018 | `DeletionInProgress` | The name is held by an object being deleted; `data.details` holds `{target, run}` |
 | -32016 | `InvalidSpec` | An object that is not valid, or that is sent twice; root files or Packages with problems, listed in `data.details.problems` |
-| -32010 | `WorkspaceNotTrusted` | A workspace that the user does not trust as it is now |
+| -32010 | `WorkspaceNotTrusted` | A workspace with Packages from git that the user does not trust as it is now |
+| -32010 | `OwnerAppliesFirst` | An agent applies a workspace that its owner has not applied yet |
 | -32010 | `AgentCannotTrust` | An agent trusts a workspace or confirms its Packages |
 | -32018 | `LockOutdated` | A locked apply whose lock would change; `data.details.changes` |
 | -32018 | `WorkspaceChanged` | The root files or `up1x.lock` kept changing while Packages were fetched |

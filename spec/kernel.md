@@ -191,15 +191,17 @@ of a user and with no `.up1x/store-path` into a folder of a user.
 ## What is installed
 
 Every stored apply of the workspace records, in the meta of the store,
-the digest of the `up1x.lock` it gives ([`lock.md`](lock.md)) and the entry
-file it read. A kernel that starts loads the workspace files from that entry
+the digest of what it installed and the entry file it read. The digest covers
+every Package, also those of up1x and the local ones that `up1x.lock` leaves
+out, by its name, its source and the digest of its content, and the Policies
+with what of the Project they read. A kernel that starts loads the workspace files from that entry
 file, whichever one it was started with, as an apply does, trust check
 included, without writing anything. It uses the catalog, Policies and
-plugins they give only when the digest of their lock is the recorded
+plugins they give only when their digest is the recorded
 one and their `traits` are those of the Project object in the store, which
 is the Project it uses.
 
-When either differs, the files fail to load, the workspace is not
+When either differs, the files fail to load, a Package from git is not
 trusted, or nothing was ever applied, the kernel runs with nothing
 installed. Its status says why, and Runs that need judging or invoking
 wait with the condition `WorkspaceNotLoaded` ([`runs.md`](runs.md)).

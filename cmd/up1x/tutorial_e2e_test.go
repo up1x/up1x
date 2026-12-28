@@ -111,7 +111,7 @@ func TestTheTutorialEndsWithItsExample(t *testing.T) {
 			file = w.entry()
 			w.write("up1x.yaml", inTest(file))
 		}},
-		{command: "up1x apply", typed: "y\n", want: "Trust it as it is now? [y/N]"},
+		{command: "up1x apply", want: "create Command/hello"},
 		{command: "up1x run hello", want: "hello from up1x"},
 		{command: "up1x apply", want: "create Service/web (apply)", after: serves(0)},
 		{command: "up1x apply --dry-run", want: "update Service/web (apply)", after: serves(0)},

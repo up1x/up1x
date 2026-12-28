@@ -23,7 +23,6 @@ func httpWorld(t *testing.T, more string) *world {
 	t.Helper()
 	w := newWorld(t)
 	w.write("up1x.yaml", "up1x: 1\nproject: { name: api }\n"+more)
-	w.must("trust")
 	w.must("apply")
 	return w
 }
@@ -116,7 +115,6 @@ func TestACompositionOverHTTPAPIOnlyReads(t *testing.T) {
 	w := newWorldOf(t, "http")
 	w.write("up1x.yaml", strings.Replace(w.entry(), "http://127.0.0.1:8080", s.URL, 1)+
 		"policies:\n  - { name: no-writes, when: write, deny: the shop is read only }\n")
-	w.must("trust")
 	w.must("apply")
 	// An HttpApi never reports whether it is ready.
 	if got := w.readyReason("shop/demo"); !strings.HasPrefix(got, "True") {
@@ -138,7 +136,6 @@ func TestALiteralCredentialOfAnHTTPAPIIsRefused(t *testing.T) {
 	w := newWorld(t)
 	w.write("up1x.yaml", "up1x: 1\nproject: { name: api }\n"+
 		"httpapis:\n  uji: { baseURL: \"https://api.example.com\", auth: { type: bearer, value: tok-literal } }\n")
-	w.must("trust")
 	r := w.up1x(nil, "apply")
 	if r.code == 0 || !strings.Contains(r.stderr, "use {secret, key}") {
 		t.Errorf("apply = %d %q, want a refusal that says use {secret, key}", r.code, r.stderr)

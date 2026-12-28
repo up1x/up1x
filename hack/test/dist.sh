@@ -57,7 +57,6 @@ up1x() {
 mkdir "$home/shop"
 echo 'up1x: 1
 project: { name: shop }' >"$home/shop/up1x.yaml"
-up1x trust
 up1x apply
 said=$(up1x kernel restart)
 kernel=$(echo "$said" | sed -n "s/^kernel $version started (pid \([0-9]*\))\$/\1/p")

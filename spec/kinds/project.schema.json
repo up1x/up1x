@@ -76,7 +76,7 @@
     },
     "packages": {
       "type": "array",
-      "description": "The Packages the project uses, each written <source>@<requirement>, such as runtime@^0.1.",
+      "description": "The Packages the project uses besides those of up1x: folders such as ./pkgs/lamp, and Packages from git, each written <source>@<requirement>, such as github.com/acme/webapp@^1.2.",
       "items": {
         "type": "string"
       }

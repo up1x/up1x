@@ -101,16 +101,24 @@ func TestACommandThatStopsWaitingStillPrintsTheAnswer(t *testing.T) {
 
 func TestWhatIsNoAnswerNeverGoesToStandardOutput(t *testing.T) {
 	t.Parallel()
-	w := applied(t)
-	manifest := strings.Replace(files()["pkgs/machines/up1x-package.yaml"], "1.0.0", "1.1.0", 1)
-	w.write("pkgs/machines/up1x-package.yaml", manifest, 0o600)
-	for _, args := range [][]string{{"lock", "update", "-o", "json"}, {"apply", "-o", "json"}} {
+	w := newWS(t)
+	w.gitPackage("blog", "1.0.0")
+	w.gitPackage("more", "1.0.0")
+	w.list(blog)
+	w.must("trust")
+	w.must("apply")
+	w.gitPackage("blog", "1.1.0")
+	refused := func(want string, args ...string) {
+		t.Helper()
 		r := w.up1x(opts{}, args...)
-		if r.code != cli.ExitUsage || r.stdout != "" || !strings.Contains(r.stderr, "was: 1.0.0") {
+		if r.code != cli.ExitUsage || r.stdout != "" || !strings.Contains(r.stderr, want) {
 			t.Errorf("up1x %v = %d %q %q, want 2 with the table on standard error alone", args, r.code, r.stdout, r.stderr)
 		}
 	}
+	refused("was: 1.0.0", "lock", "update", "-o", "json")
 	wantAnswer(t, "lock update --dry-run", w.up1x(opts{}, "lock", "update", "--dry-run", "-o", "json"), cli.ExitSucceeded, 0)
+	w.list(blog, "github.com/acme/more@^1")
+	refused("added more 1.0.0", "apply", "-o", "json")
 }
 
 func TestAnApplyNamesWhatItKeepsThoughNoFileDeclaresIt(t *testing.T) {

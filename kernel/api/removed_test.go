@@ -31,9 +31,8 @@ func TestTheRunsThatDeleteTheBuiltInsOfAPackageGoOnWhenAnInstallFails(t *testing
 	}
 	write("pkgs/machines/up1x-package.yaml", files()["pkgs/machines/up1x-package.yaml"]+"objects: [{ path: objects/*.yaml, profiles: [local] }]\n")
 	write("pkgs/machines/objects/m.yaml", "apiVersion: machines.example.com/v1\nkind: Machine\nmetadata: { name: builtin }\nspec: { size: 1 }\n")
-	var plan, res apply.WorkspaceResult
-	c.must(api.MethodApplyWorkspace, api.ApplyWorkspaceParams{}, &plan)
-	c.must(api.MethodApplyWorkspace, api.ApplyWorkspaceParams{Confirm: plan.NeedsConfirmation.Digest}, &res)
+	var res apply.WorkspaceResult
+	c.must(api.MethodApplyWorkspace, api.ApplyWorkspaceParams{}, &res)
 	e.await(res.Runs[0], kinds.PhaseSucceeded)
 
 	// A kernel that started since has nothing installed, and what it installs for

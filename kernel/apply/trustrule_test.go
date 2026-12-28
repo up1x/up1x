@@ -59,7 +59,7 @@ func (e *wsEnv) recorded() bool {
 }
 
 func TestARuleTrustsAWorkspaceWithoutAQuestion(t *testing.T) {
-	e := newWorkspace(t, wsFiles(devEntry))
+	e := newFromGit(t, wsFiles(devEntry))
 	e.rule("")
 	if res := e.apply(apply.WorkspaceRequest{DryRun: true}); len(res.Changes) == 0 {
 		t.Error("the dry run shows nothing")
@@ -73,9 +73,9 @@ func TestARuleTrustsAWorkspaceWithoutAQuestion(t *testing.T) {
 	}
 	// Neither a lock file that changed outside up1x nor a new Package is asked about,
 	// also when an agent applies.
-	e.write(lock.File, strings.Replace(e.lockFile(), "version: 1.0.0", "version: 1.0.1", 1))
+	e.write(lock.File, e.lockFile()+"# merged\n")
 	e.apply(apply.WorkspaceRequest{})
-	e.write("up1x.yaml", "up1x: 1\nproject: { name: shop }\npackages: [./pkgs/dev, ./pkgs/tool]\n")
+	e.write("up1x.yaml", inGit("up1x: 1\nproject: { name: shop }\npackages: [./pkgs/dev, ./pkgs/tool]\n"))
 	if res, err := e.try(apply.WorkspaceRequest{Principal: agent}); err != nil || res.NeedsConfirmation != nil {
 		t.Errorf("the apply of an agent = %+v, %v; want it done", res, err)
 	}
@@ -144,21 +144,21 @@ func TestARuleOnlyTrustsThePackagesItNames(t *testing.T) {
 
 func TestAWorkspaceCannotTrustItself(t *testing.T) {
 	rule := func(dir string) string { return "trust: [{ name: me, path: '" + dir + "', allow: true }]\n" }
-	for name, change := range map[string]func(e *wsEnv){
-		"entry file": func(e *wsEnv) { e.write("up1x.yaml", devEntry+rule(e.dir)) },
-		"Project": func(e *wsEnv) {
+	for name, change := range map[string]func(e *fromGit){
+		"entry file": func(e *fromGit) { e.write("up1x.yaml", inGit(devEntry)+rule(e.dir)) },
+		"Project": func(e *fromGit) {
 			e.write("up1x.yaml", "apiVersion: up1x.dev/v1alpha1\nkind: Project\nmetadata: { name: shop }\nspec:\n  "+rule(e.dir))
 		},
-		"included file": func(e *wsEnv) {
-			e.write("up1x.yaml", devEntry+"include: [\"more/*.yaml\"]\n")
+		"included file": func(e *fromGit) {
+			e.write("up1x.yaml", inGit(devEntry)+"include: [\"more/*.yaml\"]\n")
 			e.write("more/trust.yaml", rule(e.dir))
 		},
-		"config.yaml in the workspace": func(e *wsEnv) {
+		"config.yaml in the workspace": func(e *fromGit) {
 			e.write(".up1x/config.yaml", rule(e.dir))
 			e.write("config.yaml", rule(e.dir))
 		},
 	} {
-		e := newWorkspace(t, wsFiles(devEntry))
+		e := newFromGit(t, wsFiles(devEntry))
 		change(e)
 		if res, err := e.try(apply.WorkspaceRequest{}); err == nil {
 			t.Errorf("%s: Apply = %+v, want it refused", name, res)
@@ -173,7 +173,7 @@ func TestAWorkspaceCannotTrustItself(t *testing.T) {
 		}
 	}
 	// Nor in a layer.
-	e := newWorkspace(t, wsFiles(devEntry))
+	e := newFromGit(t, wsFiles(devEntry))
 	e.write("up1x.prod.yaml", rule(e.dir))
 	if res, err := e.try(apply.WorkspaceRequest{Layer: &apply.Layer{Name: "prod"}}); err == nil {
 		t.Errorf("layer: Apply = %+v, want it refused", res)
@@ -185,8 +185,8 @@ func TestAWorkspaceCannotTrustItself(t *testing.T) {
 }
 
 func TestWhatARuleInstallsInATrustedWorkspaceEndsWithTheRule(t *testing.T) {
-	const two = "up1x: 1\nproject: { name: shop }\npackages: [./pkgs/dev, ./pkgs/tool]\n"
-	e := newWorkspace(t, wsFiles(devEntry))
+	two := inGit("up1x: 1\nproject: { name: shop }\npackages: [./pkgs/dev, ./pkgs/tool]\n")
+	e := newFromGit(t, wsFiles(devEntry))
 	e.trust()
 	e.apply(apply.WorkspaceRequest{})
 	rec, _, err := e.cfg.Lookup(e.dir)
@@ -206,7 +206,7 @@ func TestWhatARuleInstallsInATrustedWorkspaceEndsWithTheRule(t *testing.T) {
 	_, err = e.try(apply.WorkspaceRequest{})
 	refused(t, err, apply.ReasonWorkspaceNotTrusted)
 	// What the user trusted themselves stays trusted.
-	e.write("up1x.yaml", devEntry)
+	e.write("up1x.yaml", inGit(devEntry))
 	e.trust()
 	e.apply(apply.WorkspaceRequest{})
 }

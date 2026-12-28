@@ -146,7 +146,6 @@ func (in *installer) pkg(p *packages.Package) bool {
 	}
 	in.roles(p, own)
 	if official {
-		in.c.official[p] = true
 		in.warns.Add(p.Manifest.Position("/metadata/name"), fmt.Sprintf("Package %q uses a group reserved for up1x from the official source %s: development mode for the official plugins", name, p.Dir))
 	}
 	return true
@@ -329,13 +328,18 @@ func (in *installer) shorthands() {
 }
 
 // dependencies checks that each dependency of the Package p is met by a
-// Package that the Project lists, in a version that matches.
+// Package that the Project lists, in a version that matches, or by one that is
+// part of up1x, of which it may name the lowest version alone.
 func (in *installer) dependencies(p *packages.Package) {
 	for i, dep := range p.Spec.Dependencies {
 		at := p.Manifest.Position(fmt.Sprintf("/spec/dependencies/%d", i))
 		name, reqText, ok := strings.Cut(dep, "@")
 		if !ok || object.CheckName(name) != nil {
-			in.errs.Add(at, fmt.Sprintf("dependency %q must be written <package>@<requirement>, such as events@^0.1", dep))
+			in.errs.Add(at, fmt.Sprintf("dependency %q must be written <package>@<requirement>, such as webapp@^1.2", dep))
+			continue
+		}
+		if q := in.names[name]; q != nil && q.Source.Kind == packages.Bundled {
+			in.bundledDependency(at, dep, reqText, q)
 			continue
 		}
 		req, err := semver.ParseReq(reqText)
@@ -358,8 +362,22 @@ func (in *installer) dependencies(p *packages.Package) {
 	}
 }
 
+// bundledDependency checks the dependency dep, whose requirement is req, on the
+// Package q, which is part of up1x. A requirement with an upper bound would refuse
+// a later up1x in which nothing that the Package uses is different.
+func (in *installer) bundledDependency(at yamlval.Position, dep, req string, q *packages.Package) {
+	text, ok := strings.CutPrefix(req, ">=")
+	least, err := semver.Parse(strings.TrimSpace(text))
+	switch {
+	case !ok || err != nil:
+		in.errs.Add(at, fmt.Sprintf("dependency %q: %s is part of up1x, so write the lowest version of up1x that has what the Package uses, such as %s@>=%s", dep, q.Name(), q.Name(), q.Version))
+	case semver.Compare(q.Version, least) < 0:
+		in.errs.Add(at, fmt.Sprintf("dependency %s is not met by up1x %s; update up1x", dep, q.Version))
+	}
+}
+
 // builtIns checks that the built-in objects of the Package p are of its own
-// kinds or of the kinds of the Packages it depends on.
+// kinds, of those that come with up1x, or of the kinds of the Packages it depends on.
 func (in *installer) builtIns(p *packages.Package) {
 	for _, b := range p.BuiltIns {
 		m := &b.Manifest
@@ -381,8 +399,8 @@ func (in *installer) builtIns(p *packages.Package) {
 			in.errs.Add(m.Position("/kind"), fmt.Sprintf("%s is an Interface, which has no objects of its own", k.Name()))
 			continue
 		}
-		if k.Package != p && !slices.Contains(in.deps[p], k.Package.Name()) {
-			in.errs.Add(m.Position("/kind"), fmt.Sprintf("kind %s belongs to Package %q, which Package %q does not depend on; a Package brings objects of its own kinds or of the kinds of its dependencies", k.Name(), k.Package.Name(), p.Name()))
+		if k.Package != p && k.Package.Source.Kind != packages.Bundled && !slices.Contains(in.deps[p], k.Package.Name()) {
+			in.errs.Add(m.Position("/kind"), fmt.Sprintf("kind %s belongs to Package %q, which Package %q does not depend on; a Package brings objects of its own kinds, of those of up1x, or of the kinds of its dependencies", k.Name(), k.Package.Name(), p.Name()))
 		}
 	}
 }

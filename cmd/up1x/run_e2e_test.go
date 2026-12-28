@@ -29,7 +29,6 @@ func scripted(t *testing.T, scripts map[string]string) *world {
 		fmt.Fprintf(&b, "  %s: { script: %s }\n", name, quoted)
 	}
 	w.write("up1x.yaml", head+"policies: [{ name: free, kind: Command, action: run, allow: true }]\ncommands:\n"+b.String())
-	w.must("trust")
 	w.must("apply")
 	return w
 }
@@ -109,7 +108,6 @@ func TestTheApprovalOfACommandShowsItsScriptAndIsAskedOnce(t *testing.T) {
 			"  reset:\n    interpreter: [sh]\n    env: { WHERE: here }\n    script: |\n      echo first\n      " + script + "\n"
 	}
 	w.write("up1x.yaml", entry("echo second"))
-	w.must("trust")
 	w.must("apply")
 	run := awaited(t, w.up1x(nil, "run", "command/reset"))
 	var list struct {

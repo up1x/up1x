@@ -82,7 +82,6 @@ func (w *world) readyReason(ref string) string {
 
 func TestAProcessEndsWithTheKernelAndIsConvergedAgainWhenItStarts(t *testing.T) {
 	w, _ := serviceWorld(t, "web", "    backend: process\n")
-	w.must("trust")
 	w.must("apply")
 	first := w.startedTimes(1)
 	w.must("apply")
@@ -211,7 +210,6 @@ func TestAServiceOfTheUserOutlivesTheKernelAndIsRestartedWithoutIt(t *testing.T)
 	w, declare := serviceWorld(t, name, fields)
 	w.useHomeOf(backend)
 	t.Cleanup(func() { removeUnits(t, name, w.envValue("HOME")) })
-	w.must("trust")
 	w.must("apply")
 	first := w.startedTimes(1)
 	_, file := w.unit(name)
@@ -273,7 +271,6 @@ func TestAServiceOfTheUserThatEndedWhileNoKernelRanIsNotReadyInTheFirstStatus(t 
 	w, _ := serviceWorld(t, name, "    backend: "+backend+"\n    restart: never\n")
 	w.useHomeOf(backend)
 	t.Cleanup(func() { removeUnits(t, name, w.envValue("HOME")) })
-	w.must("trust")
 	w.must("apply")
 	pid := w.startedTimes(1)
 	if !eventually(func() bool { return w.readyReason("service/"+name) == "True Running" }) {
@@ -299,7 +296,6 @@ func TestAServiceOfTheUserThatIsSuspendedStaysOffUntilItGoesOn(t *testing.T) {
 	w, declare := serviceWorld(t, name, fields)
 	w.useHomeOf(backend)
 	t.Cleanup(func() { removeUnits(t, name, w.envValue("HOME")) })
-	w.must("trust")
 	w.must("apply")
 	first := w.startedTimes(1)
 	unit, file := w.unit(name)
@@ -383,7 +379,6 @@ spec:
     - id: seed
       template: { apiVersion: exec.up1x.dev/v1alpha1, kind: Command, spec: { argv: [echo, seed] } }
 `)
-	w.must("trust")
 	w.must("apply")
 	w.startedTimes(1)
 	ready := func(want string) {
@@ -410,7 +405,6 @@ func TestAServiceOfTheMachineAwaitsApproval(t *testing.T) {
 		backend = "systemd"
 	}
 	w, _ := serviceWorld(t, "web", "    backend: "+backend+"\n    scope: system\n")
-	w.must("trust")
 	w.up1x(nil, "apply")
 	rs := w.runsOf("web", "apply")
 	if len(rs) != 1 || phaseOf(rs[0]) != "AwaitingInput" {

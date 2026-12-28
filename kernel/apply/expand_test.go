@@ -31,10 +31,7 @@ func TestExpandWritesPoliciesInFull(t *testing.T) {
 	files["ops/rules.yaml"] = policy("rule", ", labels: { team: ops }")
 	files["more/p.yaml"] = policy("written", ", labels: { team: dev }")
 	e := newWorkspace(t, files)
-	if _, err := e.ws.Expand(t.Context(), ""); err == nil || !strings.Contains(err.Error(), "up1x trust") {
-		t.Errorf("Expand before trust = %v, want an error naming up1x trust", err)
-	}
-	e.trust()
+	// Nobody has applied or trusted it yet.
 	objs, err := e.ws.Expand(t.Context(), "")
 	if err != nil {
 		t.Fatal(err)

@@ -211,7 +211,7 @@ func put(ctx context.Context, tx *store.Tx, obj object.Object, by *store.Author)
 	return rec, nil
 }
 
-// InstallTable is what installing the Packages of a workspace brings, as
+// InstallTable is what installing the Packages of a workspace from outside brings, as
 // the user confirms it: spec/install.schema.json describes it.
 type InstallTable struct {
 	Packages []InstallPackage `json:"packages"`
@@ -232,14 +232,13 @@ type InstallPackage struct {
 	Name    string `json:"name"`
 	Source  string `json:"source"`
 	Version string `json:"version"`
-	// Commit is the git commit of a Package that is not local.
-	Commit string `json:"commit,omitzero"`
+	// Commit is the git commit of the Package.
+	Commit string `json:"commit"`
 	Digest string `json:"digest"`
 	// Change is how the Package differs from the lock file.
-	Change         string       `json:"change"`
-	OfficialSource bool         `json:"officialSource,omitzero"`
-	Permissions    []string     `json:"permissions,omitzero"`
-	Tools          []kinds.Tool `json:"tools,omitzero"`
+	Change      string       `json:"change"`
+	Permissions []string     `json:"permissions,omitzero"`
+	Tools       []kinds.Tool `json:"tools,omitzero"`
 	// ToolProblems are the tools that are not on PATH, which only warn
 	// here and which the digest leaves out: a program installed after the
 	// table was shown changes nothing to confirm.
@@ -312,7 +311,8 @@ func (l *loaded) table(ctx context.Context, st *store.Store, changes []lock.Chan
 		}
 	}
 	t := &InstallTable{Packages: []InstallPackage{}}
-	for _, p := range l.pkgs {
+	outside := slices.DeleteFunc(slices.Clone(l.pkgs), func(p *packages.Package) bool { return !p.Source.Outside() })
+	for _, p := range outside {
 		row, err := l.row(p, cmp.Or(change[p.Name()], InstallUnchanged))
 		if err != nil {
 			return nil, err
@@ -339,7 +339,7 @@ func (l *loaded) table(ctx context.Context, st *store.Store, changes []lock.Chan
 	if t.Digest, err = jcs.Digest(v); err != nil {
 		return nil, fmt.Errorf("digest the install table: %w", err)
 	}
-	for i, p := range l.pkgs {
+	for i, p := range outside {
 		// Nothing that a Package names runs before its install is confirmed.
 		for _, e := range check.Missing(p.Spec.Tools) {
 			t.Packages[i].ToolProblems = append(t.Packages[i].ToolProblems, e.Msg)
@@ -497,7 +497,6 @@ func packageChanges(changes []lock.Change) map[string]string {
 	for _, c := range changes {
 		whole := c.Definition == "" && c.Proposal == "" && c.Archive == ""
 		switch {
-		case c.Package == "":
 		case whole && c.Kind == lock.Added:
 			out[c.Package] = InstallAdded
 		case whole && c.Kind == lock.Removed:
@@ -513,7 +512,7 @@ func packageChanges(changes []lock.Change) map[string]string {
 func (l *loaded) row(p *packages.Package, change string) (InstallPackage, error) {
 	ip := InstallPackage{
 		Name: p.Name(), Source: p.Source.Item, Version: p.Version.String(), Commit: p.Commit, Digest: p.Digest,
-		Change: change, OfficialSource: l.cat.OfficialSource(p), Tools: p.Spec.Tools,
+		Change: change, Tools: p.Spec.Tools,
 	}
 	if p.Spec.Plugin != nil {
 		ip.Permissions = p.Spec.Plugin.Permissions

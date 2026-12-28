@@ -17,7 +17,6 @@ func TestACommandAndAServiceGetSecretsThatNothingElseShows(t *testing.T) {
 			"---\napiVersion: up1x.dev/v1alpha1\nkind: Secret\nmetadata: { name: db }\nspec: {}\n"
 	}
 	w.write("up1x.yaml", entry("value"))
-	w.must("trust")
 	// Without a value nothing runs, and the error names the Secret and its key.
 	if r := w.up1x(nil, "apply"); r.code != 1 || !strings.Contains(r.stderr, "SecretValueNotSet") || !strings.Contains(r.stderr, "db") {
 		t.Fatalf("apply = %d %q, want the Service to fail for the value of db", r.code, r.stderr)

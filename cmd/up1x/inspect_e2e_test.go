@@ -19,7 +19,6 @@ func TestExpandWritesTheFilesInFullAndAppliesToTheSame(t *testing.T) {
 	w := newWorld(t)
 	w.write("up1x.yaml", strings.Replace(w.entry(), "    argv: [echo, hello from up1x]\n",
 		"    argv: [echo, \"on\", \"0x1F\", \"${project.name}\"]\n    env: { \"on\": \"yes\" }\n    metadata: { labels: { team: web } }\n", 1)+"policies: [{ name: ask, kind: Command, action: run, deny: closed today }]\n")
-	w.must("trust")
 	w.must("apply")
 	before := tree(t, w.repo)
 	out := w.must("expand").stdout
@@ -72,7 +71,6 @@ func TestGetRenderedShowsTheEffectiveSpec(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
 	w.write("up1x.yaml", strings.Replace(w.entry(), "hello from up1x]", "\"I am ${project.name} \\e[31m\"]\n    timeout: 90s", 1))
-	w.must("trust")
 	w.must("apply")
 	out := w.must("get", "command/hello", "--rendered").stdout
 	for _, want := range []string{"I am hello ", "timeoutMs: 90000", "reversibility: irreversible", "host: host/local"} {
@@ -97,7 +95,6 @@ func TestGetRenderedShowsTheEffectiveSpec(t *testing.T) {
 func TestCheckTellsWhatToLookAtAndFailsOnAnError(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
-	w.must("trust")
 	w.must("apply")
 	if r := w.must("check"); r.stdout != "" {
 		t.Errorf("check of the example printed\n%s\nwant nothing", r.stdout)

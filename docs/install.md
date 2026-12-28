@@ -3,8 +3,8 @@
 up1x is one program, which you put in a folder of your `PATH`. It runs on Linux and
 macOS, on amd64 and arm64. On Windows, use it in WSL.
 
-You need `curl` to install it, and `git`, with which up1x fetches Packages. A minimal
-Linux, such as that of a container, also needs the package `ca-certificates`.
+You need `curl` to install it. A minimal Linux, such as that of a container, also needs
+the package `ca-certificates`. `git` is only for Packages of others, which up1x fetches.
 
 ## Install it
 
@@ -25,8 +25,7 @@ up1x 0.1.0-alpha.1 linux/arm64, commit ...
 
 If it does not, add `~/.local/bin` to your `PATH`.
 
-You do not install plugins yourself. up1x fetches a plugin when your `up1x.yaml` names it
-under `packages`, and asks you first.
+The plugins that run commands, services, schedules, workflows and web APIs are in it.
 
 ## Other ways
 
@@ -66,16 +65,17 @@ go install github.com/up1x/up1x/cmd/up1x@v0.1.0-alpha.1
 
 ## On a server or in CI
 
-At a terminal, the first `up1x apply` in a folder asks whether you trust it. Where nobody can
-answer, say so beforehand in `~/.up1x/config.yaml`:
+`up1x apply` asks nothing about what is in the folder. At a terminal, it asks whether you trust
+a [Package](concepts.md#packages) from a git repository. Where nobody can answer, say so
+beforehand in `~/.up1x/config.yaml`:
 
 ```yaml
 trust:
-  - { name: ci, path: ~/shop, packages: ["github.com/up1x/up1x//**"], allow: true }
+  - { name: ci, path: ~/shop, packages: ["github.com/acme/**"], allow: true }
 ```
 
-This trusts the folder `~/shop` for as long as it uses only the official Packages and those in
-the folder itself. Nobody is asked then, also when an agent adds such a Package. Commit
+This trusts the folder `~/shop` for as long as its Packages come from there or from the folder
+itself. Nobody is asked then, also when an agent adds such a Package. Commit
 `up1x.lock`, and run `up1x apply --locked`, which refuses any other version. More about these
 rules is in [`trust.md`](../spec/trust.md#trusting-by-a-rule).
 
@@ -116,12 +116,12 @@ names:
 | In `~/.up1x` | What it has |
 | --- | --- |
 | `config.yaml` | your settings; you write it |
-| `trust.yaml` | which workspaces you trust |
+| `trust.yaml` | which workspaces you applied or trust |
 | `global`, `projects` | the [workspaces](concepts.md#workspaces) without a folder of their own, with each `up1x.yaml` that you wrote |
 | `stores` | the state of each workspace, with the logs of its Runs |
-| `cache` | the plugins that up1x fetched; you may delete it at any time |
+| `cache` | the Packages that up1x fetched; you may delete it at any time |
 
-A workspace itself has the folder `.up1x` and the file `up1x.lock`. If you used Secrets,
+A workspace itself has the folder `.up1x`, and the file `up1x.lock` if it uses Packages from git. If you used Secrets,
 the keyring of your system may also have an item `up1x.dev/store/<id>` for each store.
 
 Next, [get started with up1x](getting-started.md).

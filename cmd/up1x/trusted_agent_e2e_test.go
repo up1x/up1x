@@ -49,8 +49,9 @@ func TestAnAgentThatAPersonTrustsWritesAppliesAndRunsUnasked(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
 	agent := []string{"CLAUDECODE=1"}
+	w.write("up1x.yaml", programsRoot)
+	w.must("apply")
 	w.write("up1x.yaml", agentsRoot("one"))
-	w.must("trust")
 	w.wantAsked("before", agent, "apply")
 	w.wantAsked("before", agent, "run", "command/hello")
 
@@ -188,7 +189,6 @@ func TestTheTrustOfAgentsCountsForNothingOnAServer(t *testing.T) {
 	w.wantRan("applied by the trusted agent", "one")
 
 	w.serve()
-	w.must("trust")
 	w.must("apply")
 	if !strings.Contains(w.trustFile(), "agents: true") {
 		t.Errorf("trust.yaml is %s, want the trust of agents kept", w.trustFile())

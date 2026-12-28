@@ -146,6 +146,7 @@ func TestAnInterruptAtTheTrustQuestionEndsTheApply(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			w := newWorld(t)
+			w.fromOutside()
 			p := w.onTerminal("apply")
 			p.sees("[y/N]")
 			stop(p)
@@ -184,7 +185,6 @@ func TestAnInterruptAtAnApprovalLeavesTheRunWaiting(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
 	w.write("up1x.yaml", strings.Replace(w.entry(), "commands:", "policies: [{ name: ask, kind: Command, action: run, approve: owner }]\ncommands:", 1))
-	w.must("trust")
 	w.must("apply")
 	run := awaited(t, w.up1x(nil, "run", "command/hello"))
 	for _, args := range [][]string{{"approve", run}, {"run", "command/hello"}} {

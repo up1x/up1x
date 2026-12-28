@@ -14,7 +14,6 @@ func TestRunTakesTheNameAloneOfWhatIsThereToBeRun(t *testing.T) {
 		"  web: { argv: [echo, the command] }\n  twice: { argv: [echo, one] }\n  retry: { argv: [echo, again] }\n"+
 		"workflows:\n  twice: { steps: [{ name: one, target: command/twice, action: run }] }\n"+
 		"services:\n  web: { backend: process, command: [sleep, \"3600\"] }\n  db: { backend: process, command: [sleep, \"3600\"] }\n")
-	w.must("trust")
 	w.must("apply")
 	for args, want := range map[string]string{
 		"hello":                 "hello you\n",

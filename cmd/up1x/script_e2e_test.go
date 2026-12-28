@@ -40,7 +40,6 @@ spec:
           env: { WHO: "${self.metadata.name}" }
           script: |
 `+indented("            "))
-	w.must("trust")
 	w.must("apply")
 	want := func(who string) string {
 		return "a of me and " + who + "\nb of me and " + who + "\n$${X} ${refs[\"command/x\"]}\n"

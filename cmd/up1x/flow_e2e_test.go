@@ -74,7 +74,6 @@ func TestTheReleaseOfTheShopAsksWaitsForApprovalAndGoesOnPastAMessageThatFailed(
 	t.Parallel()
 	w := newWorld(t)
 	w.write("up1x.yaml", releaseRoot+release)
-	w.must("trust")
 	w.must("apply")
 
 	r := w.up1x(nil, "run", "workflow/release", "--with", "version=v1.2")
@@ -146,7 +145,6 @@ func TestAWorkflowIsNoProgramAndTheApplyRefusesWhatWouldMakeItOne(t *testing.T) 
 	step := "      - { name: a, target: command/check, action: run }\n"
 	wf := func(lines string) string { return releaseRoot + "workflows:\n  bad:\n" + lines }
 	w.write("up1x.yaml", wf("    steps:\n"+step))
-	w.must("trust")
 	w.must("apply")
 	for lines, want := range map[string]string{
 		// No loop, no variable, no jump.
@@ -180,7 +178,6 @@ func TestTheFirstRunOfAWorkflowThatRunsOthersSucceedsRightAfterItsPackageIsInsta
 		"  outer: { steps: [{ name: middle, target: workflow/middle, action: run }, { name: check, target: command/check, action: run }] }\n"+
 		"  middle: { steps: [{ name: inner, target: workflow/inner, action: run }] }\n"+
 		"  inner: { steps: [{ name: check, target: command/check, action: run }] }\n")
-	w.must("trust")
 	w.must("apply")
 	if r := w.up1x(nil, "run", "workflow/outer"); r.code != 0 {
 		t.Errorf("run = %d %q %q, want it to succeed", r.code, r.stdout, r.stderr)
@@ -193,7 +190,6 @@ func TestWorkflowsThatRunEachOtherEndFailedWithinTheDepthOfRuns(t *testing.T) {
 	w.write("up1x.yaml", releaseRoot+"workflows:\n"+
 		"  ping: { steps: [{ name: pong, target: workflow/pong, action: run }] }\n"+
 		"  pong: { steps: [{ name: ping, target: workflow/ping, action: run }] }\n")
-	w.must("trust")
 	w.must("apply")
 	r := w.up1x(nil, "run", "workflow/ping")
 	parent := runNameOf(w.object("run/" + runName(t, r.stdout+r.stderr)))
@@ -237,7 +233,6 @@ func TestAWorkflowThatRetriesAnotherTakesAChangeOfItWhileItsStepsAreIdempotent(t
 			}
 			// The plugin names no calls in the apply that installs its Package.
 			w.write("up1x.yaml", releaseRoot)
-			w.must("trust")
 			w.must("apply")
 			with("first", probe)
 			w.must("apply")
@@ -263,7 +258,6 @@ func TestTheCLIWarnsOfTheStepsOfAWorkflowThatCannotBeUndone(t *testing.T) {
 	w := newWorld(t)
 	w.write("up1x.yaml", releaseRoot+"workflows:\n"+
 		"  tidy: { steps: [{ name: look, target: host/local, action: probe }, { name: sweep, target: command/check, action: run }] }\n")
-	w.must("trust")
 	w.must("apply")
 	if r := w.must("run", "workflow/tidy", "--dry-run"); strings.Count(r.stderr, "cannot be undone") != 1 || !strings.Contains(r.stderr, "warning: run of command/check cannot be undone\n") {
 		t.Errorf("dry run = %q, want a warning of sweep alone", r.stderr)
@@ -283,7 +277,6 @@ func TestARedriveWhoseAnswerDiffersReusesNoStepOfAWorkflowWithinIt(t *testing.T)
 	w := newWorld(t)
 	// The plugin names no calls in the apply that installs its Package.
 	w.write("up1x.yaml", releaseRoot)
-	w.must("trust")
 	w.must("apply")
 	customer := "inputs: { type: object, properties: { customer: { type: string } } }"
 	w.write("up1x.yaml", releaseRoot+
@@ -335,7 +328,6 @@ func TestAStepOfAWorkflowThatNamesWhatDoesNotExistIsWarnedOf(t *testing.T) {
 		return releaseRoot + "workflows:\n  tidy:\n    steps:\n      - { name: look, target: host/local, action: probe }\n      - { name: check, action: run, target: " + target + ", with: { a: " + target + " } }\n"
 	}
 	w.write("up1x.yaml", entry("command/check"))
-	w.must("trust")
 	w.must("apply")
 	if r := w.must("check"); strings.Contains(r.stdout, "MissingReference") {
 		t.Errorf("check = %q, want nothing missing", r.stdout)

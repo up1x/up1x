@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Install table",
-  "description": "What installing the Packages of a workspace brings, as the user confirms it before a new or changed Package is installed, and as up1x trust shows it.",
+  "description": "What installing the Packages of a workspace from git brings, as the user confirms it before a new or changed Package is installed, and as up1x trust shows it.",
   "type": "object",
   "required": [
     "packages",
@@ -11,7 +11,7 @@
   "properties": {
     "packages": {
       "type": "array",
-      "description": "The Packages in the order of packages, then the Packages that the lock file has and the root files no longer list.",
+      "description": "The Packages from git in the order of packages, then the Packages that the lock file has and the root files no longer list.",
       "items": {
         "$ref": "#/$defs/package"
       }
@@ -50,7 +50,7 @@
         "commit": {
           "type": "string",
           "pattern": "^[0-9a-f]{40}$",
-          "description": "The git commit of a Package that is not local."
+          "description": "The git commit of the Package."
         },
         "digest": {
           "$ref": "#/$defs/digest",
@@ -64,10 +64,6 @@
             "removed"
           ],
           "description": "How the Package differs from the lock file."
-        },
-        "officialSource": {
-          "const": true,
-          "description": "The Package uses a group reserved for the official Packages of up1x."
         },
         "permissions": {
           "type": "array",

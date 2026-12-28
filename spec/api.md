@@ -93,8 +93,8 @@ with those of the files they name, are Policies whose `match.kinds` are written
 `include` and the policies written out; an item `package: <package>/<name>`
 stays as it is. Defaults are not filled in and templates not resolved: the
 subresource `rendered` shows those. A kind that is ambiguous or not installed
-is an error, as for an apply. The workspace must be trusted, and nothing is
-fetched: a Package from git that is not in the cache is an error.
+is an error, as for an apply. Nothing is fetched: a Package from git that the user
+does not trust, or that is not in the cache, is an error.
 
 ### Explaining a kind
 

@@ -572,11 +572,11 @@ func (s *Server) discoverStored(ctx context.Context, notLoaded error) (Discovery
 		out.Kinds = append(out.Kinds, kindInfo(&catalog.Kind{Group: kinds.Group, Version: kinds.KernelVersion, Names: n, Origin: kinds.OriginKernel}))
 	}
 	err := s.Store.Tx(ctx, func(tx *store.Tx) error {
-		applied, err := tx.InstalledLock(ctx)
+		_, applied, err := tx.InstalledContent(ctx)
 		if err != nil {
 			return err
 		}
-		if applied == "" {
+		if !applied {
 			return notLoaded
 		}
 		defs, err := listAll(ctx, tx, store.ListOptions{APIVersion: kinds.APIVersion, Kind: kinds.Definition})

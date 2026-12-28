@@ -3,8 +3,6 @@ package apply
 import (
 	"cmp"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -67,8 +65,8 @@ const statusLayer = "layer"
 
 // Workspace applies the root files of the workspace in a folder to a
 // store: it loads them and the Packages they list, checks that the user
-// trusts the workspace, installs the Packages, and applies the objects of
-// the root files and the built-in objects of the Packages.
+// trusts those from outside the workspace, installs the Packages, and applies
+// the objects of the root files and the built-in objects of the Packages.
 type Workspace struct {
 	Store *store.Store
 	// Config is the up1x folder of the user, which holds the
@@ -264,17 +262,18 @@ func (e *NotInstalledError) Unwrap() error { return e.Cause }
 // Installed returns what the store has installed, for a kernel that starts:
 // it loads the files of the workspace as an apply does, from the entry file
 // that the latest stored apply read, without writing anything, and returns
-// what they install only when the digest of their lock is the one that apply
-// recorded, they make the same traits heavier and the profile is the same, which
-// the lock leaves out.
+// what they install only when its digest is the one that apply recorded, they
+// make the same traits heavier and the profile is the same, which that digest
+// leaves out.
 // The Project is the one in the store. Nothing is fetched. Otherwise the error is a
 // *NotInstalledError.
 func (w *Workspace) Installed(ctx context.Context) (*Installed, error) {
 	var recorded, entry string
+	var applied bool
 	var project *store.Record
 	err := w.Store.Tx(ctx, func(tx *store.Tx) error {
 		var err error
-		if recorded, err = tx.InstalledLock(ctx); err != nil {
+		if recorded, applied, err = tx.InstalledContent(ctx); err != nil {
 			return err
 		}
 		if entry, err = tx.InstalledEntry(ctx); err != nil {
@@ -292,7 +291,7 @@ func (w *Workspace) Installed(ctx context.Context) (*Installed, error) {
 	if err != nil {
 		return nil, err
 	}
-	if recorded == "" || project == nil {
+	if !applied || project == nil {
 		return nil, &NotInstalledError{Message: "the workspace has not been applied yet; run up1x apply"}
 	}
 	changed := func(cause error) error {
@@ -311,12 +310,7 @@ func (w *Workspace) Installed(ctx context.Context) (*Installed, error) {
 		return nil, changed(err)
 	}
 	defer func() { _ = l.root.Close() }()
-	if l.curDigest != "" {
-		if err := l.cur.CheckOfficialSources(w.Dir, l.cfg); err != nil {
-			return nil, changed(err)
-		}
-	}
-	if l.lockDigest != recorded {
+	if l.digest != recorded {
 		return nil, changed(nil)
 	}
 	var spec kinds.ProjectSpec
@@ -360,16 +354,12 @@ func (w *Workspace) Apply(ctx context.Context, req WorkspaceRequest) (*Workspace
 	}
 	defer func() { _ = l.root.Close() }()
 
-	if l.curDigest != "" {
-		if err := l.cur.CheckOfficialSources(w.Dir, l.cfg); err != nil {
-			return nil, invalid("%v", err)
-		}
+	if err := l.first(req); err != nil {
+		return nil, err
 	}
 	res := &WorkspaceResult{ApplyID: id, Warnings: l.warnings}
 	changes := lock.Diff(l.cur, l.lock)
-	for _, c := range changes {
-		res.LockChanges = append(res.LockChanges, c.String())
-	}
+	res.LockChanges = l.lockChanges(changes)
 	lockChanges := l.lockDigest != l.curDigest
 	if req.Locked && lockChanges {
 		e := errorf(jsonrpc.CodeConflict, ReasonLockOutdated, "%s would change, and the apply is locked; run up1x lock update to update it", lock.File)
@@ -380,7 +370,7 @@ func (w *Workspace) Apply(ctx context.Context, req WorkspaceRequest) (*Workspace
 	asks := needsConfirmation(changes) || otherObjects
 	l.answered(asks)
 	if otherObjects && l.rule == "" {
-		res.Warnings = append(res.Warnings, fmt.Sprintf("the workspace was trusted with the security profile %s and has %s now, which brings other built-in objects of its Packages", l.shown, l.spec.ProfileOrDefault()))
+		res.Warnings = append(res.Warnings, fmt.Sprintf("the workspace was trusted with the security profile %s and has %s now, which brings other built-in objects of its Packages from outside", l.shown, l.spec.ProfileOrDefault()))
 	}
 	if asks && l.rule == "" {
 		if req.Principal.IsAgent() {
@@ -408,13 +398,42 @@ func (w *Workspace) Apply(ctx context.Context, req WorkspaceRequest) (*Workspace
 	if req.DryRun {
 		return res, nil
 	}
-	if lockChanges || l.shown != l.spec.ProfileOrDefault() {
+	if lockChanges || !l.known || l.shown != l.spec.ProfileOrDefault() {
 		if err := w.writeLock(l); err != nil {
 			return nil, err
 		}
 	}
 	res.Installed = l.installed()
 	return res, nil
+}
+
+// first refuses the first apply of a workspace to an agent, unless a rule of the
+// user trusts the workspace: what the folder holds runs from then on, which
+// the user says by applying it once.
+func (l *loaded) first(req WorkspaceRequest) error {
+	switch {
+	case l.known || req.DryRun:
+		return nil
+	case !req.Principal.IsAgent():
+		if len(l.outside) == 0 {
+			// The user trusts it, not the rule.
+			l.rule, l.recorded = "", true
+		}
+		return nil
+	case l.rule != "":
+		return nil
+	}
+	return errorf(jsonrpc.CodeDenied, ReasonOwnerAppliesFirst, "an agent does not apply a workspace that its owner has not applied yet; ask the owner to look at it and to run up1x apply once in their own terminal")
+}
+
+// lockChanges describes how the lock file changes: what it no longer records, and
+// changes.
+func (l *loaded) lockChanges(changes []lock.Change) []string {
+	out := slices.Clone(l.cur.Left)
+	for _, c := range changes {
+		out = append(out, c.String())
+	}
+	return out
 }
 
 // installed returns what l installs.
@@ -425,7 +444,7 @@ func (l *loaded) installed() *Installed {
 // previous returns what the latest stored apply installed, for an apply of l,
 // whose files changed since, to delete what they no longer have. It takes the
 // Project and the Policies from the store as tx sees it, and the Packages from
-// the cache and the workspace, and fails unless these give the very lock that
+// the cache and the workspace, and fails unless these are the very content that
 // apply recorded.
 func (w *Workspace) previous(ctx context.Context, tx *store.Tx, l *loaded) (*Installed, error) {
 	if w.Current != nil {
@@ -434,7 +453,7 @@ func (w *Workspace) previous(ctx context.Context, tx *store.Tx, l *loaded) (*Ins
 	if l.previous != nil {
 		return l.previous, nil
 	}
-	recorded, err := tx.InstalledLock(ctx)
+	recorded, _, err := tx.InstalledContent(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -454,8 +473,8 @@ func (w *Workspace) previous(ctx context.Context, tx *store.Tx, l *loaded) (*Ins
 		}
 	}
 	if w.Serve {
-		// The store has the profile of the server, and the lock that of the
-		// files.
+		// The store has the profile of the server, and the digest is that of
+		// the files.
 		p := &was.files.Project.Object
 		spec := map[string]any{}
 		maps.Copy(spec, p.Spec)
@@ -465,7 +484,7 @@ func (w *Workspace) previous(ctx context.Context, tx *store.Tx, l *loaded) (*Ins
 	if err := w.loadFiles(ctx, was, loadOptions{offline: true}); err != nil {
 		return nil, err
 	}
-	if was.lockDigest != recorded {
+	if was.digest != recorded {
 		return nil, errors.New("the Packages or the files of Policies that it listed changed since")
 	}
 	l.previous = was.installed()
@@ -575,10 +594,7 @@ func (w *Workspace) Trust(ctx context.Context, req TrustRequest) (*TrustResult, 
 	if err != nil {
 		return nil, err
 	}
-	res := &TrustResult{Table: table, Warnings: l.warnings}
-	for _, c := range changes {
-		res.LockChanges = append(res.LockChanges, c.String())
-	}
+	res := &TrustResult{Table: table, Warnings: l.warnings, LockChanges: l.lockChanges(changes)}
 	// One that cannot be read is no record without agents, which would turn it off.
 	rec, _, err := w.Config.Lookup(w.Dir)
 	if err != nil {
@@ -620,13 +636,9 @@ func agentCannotTrust() *Error {
 }
 
 // needsConfirmation reports whether the lock changes bring a Package, or
-// something of one, that the user has not confirmed: anything but a removal,
-// a change of the Policies of the root files, or a change of an Interface
-// that the kernel brings.
+// something of one, that the user has not confirmed: anything but a removal.
 func needsConfirmation(changes []lock.Change) bool {
-	return slices.ContainsFunc(changes, func(c lock.Change) bool {
-		return c.Package != "" && c.Kind != lock.Removed
-	})
+	return slices.ContainsFunc(changes, func(c lock.Change) bool { return c.Kind != lock.Removed })
 }
 
 // answered settles who trusts l, the user or a rule. asks reports whether it brings
@@ -641,13 +653,13 @@ func (l *loaded) answered(asks bool) {
 	}
 }
 
-// otherObjects reports whether the Packages of l bring other built-in objects
+// otherObjects reports whether the Packages of l from outside bring other built-in objects
 // under the security profile of the workspace than under the one that the user
 // was shown them for.
 func (l *loaded) otherObjects() bool {
 	now := l.spec.ProfileOrDefault()
 	return l.shown != now && slices.ContainsFunc(l.pkgs, func(p *packages.Package) bool {
-		return !slices.EqualFunc(p.Objects(l.shown), p.Objects(now), func(a, b manifest.Manifest) bool { return reflect.DeepEqual(a.Object, b.Object) })
+		return p.Source.Outside() && !slices.EqualFunc(p.Objects(l.shown), p.Objects(now), func(a, b manifest.Manifest) bool { return reflect.DeepEqual(a.Object, b.Object) })
 	})
 }
 
@@ -719,19 +731,26 @@ type loaded struct {
 	resolved []manifest.Manifest
 	set      *policy.Set
 	warnings []string
-	// lock is the lock of what is loaded, lockData its bytes and
-	// lockDigest their digest.
+	// digest is that of what is loaded: every Package and the Policies.
+	digest string
+	// lock is the lock of what is loaded, and lockDigest the digest of its
+	// bytes, empty when it has no Package.
 	lock       *lock.Lock
-	lockData   []byte
 	lockDigest string
-	// cur is the lock file as it is, empty when there is none, and
-	// curDigest the digest of its bytes, empty when there is none.
+	// cur is the lock file as it is, without what is part of up1x now, empty when
+	// there is none, and curDigest the digest of its bytes, empty when there is
+	// none.
 	cur       *lock.Lock
 	curDigest string
-	// recorded reports that the user trusts the workspace with curDigest, and
-	// shown is the security profile that they did with.
+	// outside are the items under packages that come from outside the workspace.
+	outside []string
+	// known reports that trust.yaml has the workspace, which its owner has then
+	// applied or trusted, and shown is the security profile that it has there.
+	known bool
+	shown kinds.Profile
+	// recorded reports that the user trusts the workspace as it is now: with
+	// curDigest, or with nothing from outside.
 	recorded bool
-	shown    kinds.Profile
 	// rule is the name of the rule of the user that trusts the workspace, if one does.
 	rule string
 	// agents is TrustRecord.Agents of the record that the next lock is written
@@ -803,7 +822,7 @@ func (w *Workspace) checkItems(l *loaded) error {
 			continue // Loading it says what is wrong.
 		}
 		name := strings.TrimPrefix(src.Folder, "plugins/")
-		if slices.ContainsFunc(w.Bundled, func(p *packages.Package) bool { return p.Name() == name }) {
+		if w.bundles(name) {
 			errs.Add(l.files.Project.Position(fmt.Sprintf("/spec/packages/%d", i)), fmt.Sprintf("%s is part of up1x, so it is not listed under packages; remove %q", name, item))
 		}
 	}
@@ -878,18 +897,31 @@ func (w *Workspace) loadFiles(ctx context.Context, l *loaded, opts loadOptions) 
 	}
 
 	l.lock = lock.Compute(cat, l.pkgs, l.set)
-	if l.lockData, err = lock.Encode(l.lock); err != nil {
+	data, err := lock.Encode(l.lock)
+	if err != nil {
 		return err
 	}
-	sum := sha256.Sum256(l.lockData)
-	l.lockDigest = "sha256:" + hex.EncodeToString(sum[:])
+	l.lockDigest = lock.Digest(data)
+	if l.digest, err = contentDigest(l.pkgs, l.set); err != nil {
+		return err
+	}
 	if w.Serve {
-		// The lock is that of the files, which local kernels share.
+		// The digest is that of the files, which local kernels share.
 		if err := l.onServer(); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// contentDigest returns the digest of what a workspace installs: the content of
+// each of pkgs, and the Policies set.
+func contentDigest(pkgs []*packages.Package, set *policy.Set) (string, error) {
+	list := make([]any, 0, len(pkgs))
+	for _, p := range slices.SortedFunc(slices.Values(pkgs), func(a, b *packages.Package) int { return cmp.Compare(a.Name(), b.Name()) }) {
+		list = append(list, map[string]any{"name": p.Name(), "source": p.Source.Item, "digest": p.Digest})
+	}
+	return jcs.Digest(map[string]any{"packages": list, "policies": set.Digest()})
 }
 
 // onServer gives the Project of l the profile serve, whatever its files say.
@@ -912,8 +944,21 @@ func (w *Workspace) readLock(l *loaded) (err error) {
 	case err != nil:
 		return problems(err)
 	}
+	l.cur.Packages = slices.DeleteFunc(l.cur.Packages, func(p lock.Package) bool {
+		src, err := packages.ParseSource(p.Source)
+		if err != nil || src.Kind != packages.Official || !w.bundles(p.Name) {
+			return false
+		}
+		l.cur.Left = append(l.cur.Left, fmt.Sprintf("Package %s is part of up1x now, so %s no longer records it", p.Name, lock.File))
+		return true
+	})
 	l.curDigest, err = lock.FileDigest(l.root)
 	return err
+}
+
+// bundles reports whether the Package named name is part of up1x.
+func (w *Workspace) bundles(name string) bool {
+	return slices.ContainsFunc(w.Bundled, func(p *packages.Package) bool { return p.Name() == name })
 }
 
 // problems returns err as an apply refused for an invalid spec, with the
@@ -932,16 +977,16 @@ func problems(err error) error {
 	return e
 }
 
-// checkTrust refuses a workspace that the user does not trust on this
-// machine as it is now: with no trust record, or with a lock file that
-// changed outside up1x since, and no rule under trust in the configuration.
+// checkTrust refuses a workspace with Packages from outside that the user does not
+// trust on this machine as it is now: with no trust record, or with a lock file that
+// changed outside up1x since, and no rule under trust in the configuration. What is
+// in the folder of the workspace itself needs no trust: the user applies it.
 func (w *Workspace) checkTrust(l *loaded) error {
 	rec, ok, err := w.Config.Lookup(w.Dir)
 	if err != nil {
 		return err
 	}
-	items, err := packageItems(l.files)
-	if err != nil {
+	if l.outside, err = OutsideItems(l.files); err != nil {
 		return err
 	}
 	cfg, err := w.Config.Config()
@@ -951,25 +996,28 @@ func (w *Workspace) checkTrust(l *loaded) error {
 	if l.rule, err = TrustedBy(cfg, w.Dir, l.files); err != nil {
 		return err
 	}
-	if ok && rec.Lock == l.curDigest {
-		l.recorded, l.shown, l.agents = true, cmp.Or(kinds.Profile(rec.Profile), kinds.ProfileLocal), rec.Agents
-		return nil
+	if ok {
+		l.known, l.shown, l.agents = true, cmp.Or(kinds.Profile(rec.Profile), kinds.ProfileLocal), rec.Agents
+		l.recorded = len(l.outside) == 0 || rec.Lock == l.curDigest
 	}
-	if l.rule != "" {
+	if l.recorded || l.rule != "" || len(l.outside) == 0 {
 		return nil
 	}
 	why := "is not trusted on this machine"
 	if ok {
 		why = "has a " + lock.File + " that changed outside up1x since it was trusted"
 	}
-	return w.notTrusted(l, items, ok, why)
+	return w.notTrusted(l, ok, why)
 }
 
-// notTrusted refuses l, whose files list items under packages, as why says.
-// lockChanged is that of NotTrustedDetails.
-func (w *Workspace) notTrusted(l *loaded, items []string, lockChanged bool, why string) error {
+// notTrusted refuses l as why says. lockChanged is that of NotTrustedDetails.
+func (w *Workspace) notTrusted(l *loaded, lockChanged bool, why string) error {
 	// An item that is no source is told as loading it does: it may hold a password,
 	// which that does not repeat.
+	items, err := packageItems(l.files)
+	if err != nil {
+		return err
+	}
 	var errs yamlval.Errors
 	for i, item := range items {
 		if _, err := packages.ParseSource(item); err != nil {
@@ -979,19 +1027,19 @@ func (w *Workspace) notTrusted(l *loaded, items []string, lockChanged bool, why 
 	if len(errs) > 0 {
 		return problems(errs)
 	}
-	digest, err := trustDigest(l, items)
+	digest, err := trustDigest(l)
 	if err != nil {
 		return err
 	}
 	e := errorf(jsonrpc.CodeDenied, ReasonWorkspaceNotTrusted,
 		"the workspace %s %s; review it and run up1x trust, or let a rule under trust in config.yaml of your up1x folder say so", w.Dir, why)
-	e.Details = NotTrustedDetails{Workspace: w.Dir, LockChanged: lockChanged, Packages: slices.Concat([]string{}, items), Digest: digest}
+	e.Details = NotTrustedDetails{Workspace: w.Dir, LockChanged: lockChanged, Packages: slices.Concat([]string{}, l.outside), Digest: digest}
 	return e
 }
 
 // trustDigest returns the Digest of the NotTrustedDetails of l.
-func trustDigest(l *loaded, items []string) (string, error) {
-	sources, err := userconfig.SourcesDigest(items)
+func trustDigest(l *loaded) (string, error) {
+	sources, err := userconfig.SourcesDigest(l.outside)
 	if err != nil {
 		return "", err
 	}
@@ -1017,24 +1065,35 @@ func packageItems(files *workspace.Files) ([]string, error) {
 	return spec.Packages, nil
 }
 
+// OutsideItems returns the items under packages in files that come from outside the
+// workspace, which the user has to trust: all but local Packages. An item that is
+// no source is among them, as loading it says what is wrong.
+func OutsideItems(files *workspace.Files) ([]string, error) {
+	items, err := packageItems(files)
+	return slices.DeleteFunc(items, func(item string) bool {
+		src, err := packages.ParseSource(item)
+		return err == nil && !src.Outside()
+	}), err
+}
+
 // expected refuses a trust of l unless expect, the digest of what the user was
 // shown, is empty or that of l.
 func (w *Workspace) expected(l *loaded, expect string) error {
 	if expect == "" {
 		return nil
 	}
-	items, err := packageItems(l.files)
-	if err != nil {
+	var err error
+	if l.outside, err = OutsideItems(l.files); err != nil {
 		return err
 	}
-	if now, err := trustDigest(l, items); err != nil || now == expect {
+	if now, err := trustDigest(l); err != nil || now == expect {
 		return err
 	}
 	rec, ok, err := w.Config.Lookup(w.Dir)
 	if err != nil {
 		return err
 	}
-	return w.notTrusted(l, items, ok && rec.Lock != l.curDigest, "changed since you were asked whether you trust it")
+	return w.notTrusted(l, ok && rec.Lock != l.curDigest, "changed since you were asked whether you trust it")
 }
 
 // addresses returns where the items under packages of a workspace come from,
@@ -1066,7 +1125,11 @@ func (w *Workspace) writeLock(l *loaded) error {
 	if l.rule != "" && !l.recorded {
 		return nil
 	}
-	sources, err := userconfig.SourcesDigest(l.spec.Packages)
+	outside, err := OutsideItems(l.files)
+	if err != nil {
+		return err
+	}
+	sources, err := userconfig.SourcesDigest(outside)
 	if err != nil {
 		return err
 	}
@@ -1106,10 +1169,10 @@ func (w *Workspace) applyTx(ctx context.Context, tx *store.Tx, l *loaded, req Wo
 	}
 	// What is installed changed, so every object renders against it, also
 	// one that nobody sends, and every one that it no longer fits is told. The
-	// lock does not tell a server from a local kernel, whose profile templates
+	// digest does not tell a server from a local kernel, whose profile templates
 	// read; the Project of the latest apply does.
 	var bad *invalidObjects
-	if recorded != l.lockDigest || before[l.files.Project.Object.Key()].Object.Spec["profile"] != l.files.Project.Object.Spec["profile"] {
+	if recorded != l.digest || before[l.files.Project.Object.Key()].Object.Spec["profile"] != l.files.Project.Object.Spec["profile"] {
 		bad = &invalidObjects{}
 	}
 
@@ -1206,18 +1269,18 @@ func (w *Workspace) install(ctx context.Context, tx *store.Tx, l *loaded, before
 	}
 }
 
-// recordInstalled records the lock and the entry file of l as what the store
-// has installed, and returns the digest of the lock before. The audit log gets
+// recordInstalled records the digest and the entry file of l as what the store
+// has installed, and returns the digest before. The audit log gets
 // the rule that let req install something else than that, if one did.
 func recordInstalled(ctx context.Context, tx *store.Tx, l *loaded, req WorkspaceRequest) (string, error) {
-	recorded, err := tx.InstalledLock(ctx)
+	recorded, _, err := tx.InstalledContent(ctx)
 	if err != nil {
 		return "", err
 	}
-	if err := tx.SetInstalledLock(ctx, l.lockDigest); err != nil {
+	if err := tx.SetInstalledContent(ctx, l.digest); err != nil {
 		return "", err
 	}
-	if l.rule != "" && recorded != l.lockDigest {
+	if l.rule != "" && recorded != l.digest {
 		if _, err := tx.AppendAudit(ctx, store.AuditEntry{
 			Principal: req.Principal.String(), Surface: string(req.Surface), Trust: &store.AuditTrust{Rule: l.rule},
 		}); err != nil {
@@ -1692,7 +1755,10 @@ func (w *Workspace) validate(ctx context.Context, l *loaded, req WorkspaceReques
 	if w.Validate == nil {
 		return ctx, nil, nil
 	}
-	c := checker{cat: l.cat, validate: w.Validate, fresh: w.fresh}
+	c := checker{cat: l.cat, validate: w.Validate, fresh: func(p *packages.Package) bool {
+		// Before its owner applies the workspace, nothing of its folder runs.
+		return w.fresh(p) || req.DryRun && !l.known && l.rule == "" && p.Source.Kind == packages.Local
+	}}
 	dry := req
 	dry.DryRun = true
 	validated, err := c.first(ctx, w.Store, func(tx *store.Tx) error {

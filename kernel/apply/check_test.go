@@ -3,6 +3,7 @@ package apply_test
 import (
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -264,15 +265,19 @@ func TestCheckListsWhatIsOnlyInTheStore(t *testing.T) {
 	}
 }
 
-func TestCheckWritesNeitherTheStoreNorTheLock(t *testing.T) {
+func TestCheckWritesNeitherTheStoreNorAFile(t *testing.T) {
 	e := newOfficial(t, "commands:\n  show: { argv: [echo] }\n")
 	e.apply(apply.WorkspaceRequest{SaveOnly: true})
-	// The next apply changes objects, prunes one and changes the lock.
+	// The next apply changes objects and prunes one.
 	e.write("up1x.yaml", officialEntry+"services:\n  web: { backend: process, command: [run] }\npolicies: [{ name: p, kind: Service, approve: ops }]\n")
 	dump := func() string {
 		t.Helper()
 		var b strings.Builder
-		b.WriteString(e.lockFile())
+		entries, err := os.ReadDir(e.dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fmt.Fprintln(&b, entries)
 		page, err := e.store.List(t.Context(), store.ListOptions{})
 		if err != nil {
 			t.Fatal(err)
@@ -288,18 +293,28 @@ func TestCheckWritesNeitherTheStoreNorTheLock(t *testing.T) {
 		t.Errorf("check = %v, want what the new file has", got)
 	}
 	if after := dump(); after != before {
-		t.Errorf("check changed the store or the lock from\n%s\nto\n%s", before, after)
+		t.Errorf("check changed the store or the folder from\n%s\nto\n%s", before, after)
 	}
 }
 
-func TestCheckNeedsATrustedWorkspace(t *testing.T) {
-	e := newWorkspace(t, wsFiles(devEntry))
+func TestCheckNeedsTrustForWhatComesFromOutsideAlone(t *testing.T) {
+	e := newFromGit(t, wsFiles(devEntry))
 	if _, err := e.ws.Check(t.Context(), apply.CheckRequest{Owner: owner}); reasonOf(err) != apply.ReasonWorkspaceNotTrusted {
 		t.Errorf("Check = %v, want WorkspaceNotTrusted", err)
+	}
+	if _, err := e.ws.Expand(t.Context(), ""); reasonOf(err) != apply.ReasonWorkspaceNotTrusted {
+		t.Errorf("Expand = %v, want WorkspaceNotTrusted", err)
 	}
 	e.trust()
 	if got := e.check(nil); len(got) != 0 {
 		t.Errorf("check = %+v, want nothing", got)
+	}
+	local := newWorkspace(t, wsFiles(devEntry))
+	if got := local.check(nil); len(got) != 0 {
+		t.Errorf("check of a workspace that nobody applied = %+v, want nothing", got)
+	}
+	if local.recorded() {
+		t.Error("a check wrote to trust.yaml")
 	}
 }
 

@@ -194,8 +194,8 @@ func (t *tree) workspace() []*cobra.Command {
 		},
 		with(&cobra.Command{
 			Use:   "trust",
-			Short: "Confirm the Packages of the workspace",
-			Long: "Prints what the Packages of the workspace may do, writes up1x.lock, and records that\nyou trust them. An agent cannot.\n\n" +
+			Short: "Confirm the Packages of the workspace from git",
+			Long: "Prints what the Packages of the workspace from git may do, writes up1x.lock, and records\nthat you trust them. What is in the folder itself needs no trust. An agent cannot.\n\n" +
 				"With --agents an agent that works at your command line, such as Claude Code, is judged as\n" +
 				"you are, in this workspace alone: what the files declare runs without a question. What\n" +
 				"cannot be undone or runs as root still asks, and so does what came through up1x mcp.",

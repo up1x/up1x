@@ -80,7 +80,11 @@ func official(top string) *userconfig.Config {
 	return &userconfig.Config{OfficialSources: []string{top}}
 }
 
-// compute loads and installs the workspace at top and returns its lock.
+// commit is the commit of the Packages of compute.
+const commit = "0123456789abcdef0123456789abcdef01234567"
+
+// compute loads and installs the workspace at top and returns its lock, as if its
+// Packages came from git.
 func compute(t *testing.T, top string, root *os.Root) *lock.Lock {
 	t.Helper()
 	files, err := workspace.Load(root, "up1x.yaml")
@@ -95,6 +99,9 @@ func compute(t *testing.T, top string, root *os.Root) *lock.Lock {
 	if err != nil {
 		t.Fatalf("Install: %v", err)
 	}
+	for _, p := range pkgs {
+		p.Source.Kind, p.Commit = packages.Git, commit
+	}
 	return lock.Compute(cat, pkgs, nil)
 }
 
@@ -106,50 +113,73 @@ func TestComputeRecordsPackagesAndDefinitions(t *testing.T) {
 		t.Fatalf("lock = %+v", l)
 	}
 	data, exec := l.Packages[0], l.Packages[1]
-	if data.Name != "data" || data.Source != "./pkgs/data" || data.Version != "1.0.0" || data.OfficialSource {
+	if data.Name != "data" || data.Source != "./pkgs/data" || data.Version != "1.0.0" || data.Commit != commit {
 		t.Errorf("data = %+v", data)
 	}
-	if exec.Name != "exec" || exec.Version != "0.1.0-alpha.1" || !exec.OfficialSource {
+	if exec.Name != "exec" || exec.Version != "0.1.0-alpha.1" {
 		t.Errorf("exec = %+v", exec)
 	}
 	if len(exec.Definitions) != 1 || exec.Definitions[0].Name != "tools.exec.up1x.dev" || !strings.HasPrefix(exec.Definitions[0].Schema, "sha256:") {
 		t.Errorf("Definitions of exec = %+v", exec.Definitions)
 	}
-	// The Interfaces of the kernel are locked too, by the digest of their
-	// spec, without a Package.
-	want := []string{"connections.connection.up1x.dev", "notifiers.notify.up1x.dev", "secretsources.secretsource.up1x.dev", "statestores.statestore.up1x.dev"}
-	if len(l.Interfaces) != len(want) {
-		t.Fatalf("Interfaces = %+v, want %v", l.Interfaces, want)
-	}
-	for i, d := range l.Interfaces {
-		if d.Name != want[i] || !strings.HasPrefix(d.Schema, "sha256:") {
-			t.Errorf("Interface %d = %+v, want %s with a digest", i, d, want[i])
-		}
-	}
 }
 
-func TestDiffListsChangedInterfacesOfTheKernel(t *testing.T) {
+func TestWhatIsPartOfTheWorkspaceIsNotLocked(t *testing.T) {
 	t.Parallel()
-	old := &lock.Lock{SchemaVersion: 1, Interfaces: []lock.Definition{{Name: "a.up1x.dev", Schema: "sha256:1"}, {Name: "gone.up1x.dev", Schema: "sha256:g"}}}
-	updated := &lock.Lock{SchemaVersion: 1, Interfaces: []lock.Definition{{Name: "a.up1x.dev", Schema: "sha256:2"}, {Name: "new.up1x.dev", Schema: "sha256:n"}}}
-	var got []string
-	for _, c := range lock.Diff(old, updated) {
-		got = append(got, c.String())
-	}
-	want := []string{
-		`Interface a.up1x.dev of the kernel: schema changes from "sha256:1" to "sha256:2"`,
-		"Interface gone.up1x.dev of the kernel is removed",
-		"Interface new.up1x.dev of the kernel is added",
-	}
-	if diff := cmp.Diff(want, got); diff != "" {
-		t.Errorf("changes (-want +got):\n%s", diff)
-	}
-	data, err := lock.Encode(updated)
+	top, root := newWorkspace(t)
+	files, err := workspace.Load(root, "up1x.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(data), "interfaces:\n  - name: a.up1x.dev\n    schema: sha256:2\n") {
-		t.Errorf("encoded lock lacks the Interfaces:\n%s", data)
+	pkgs, err := packages.Load(t.Context(), &files.Project, top, top, packages.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cat, _, err := catalog.Install(&files.Project, pkgs, official(top))
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := lock.Compute(cat, pkgs, nil)
+	if len(l.Packages) != 0 {
+		t.Errorf("lock = %+v, want none of the local Packages", l)
+	}
+	// A lock with nothing in it takes the file away, and is none.
+	if err := lock.Write(root, compute(t, top, root)); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := lock.Write(root, l); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(top, lock.File)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("up1x.lock: %v, want none", err)
+	}
+}
+
+func TestALockOfTheFirstAlphaIsReadWithoutWhatIsNoLongerLocked(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	const old = "schemaVersion: 1\npolicies: " + zeroDigest + "\ninterfaces:\n  - { name: notifiers.notify.up1x.dev, schema: " + zeroDigest + " }\npackages:\n" +
+		"  - { name: dev, source: ./plugins/dev, version: 1.0.0, digest: " + zeroDigest + ", officialSource: true }\n" +
+		"  - { name: web, source: github.com/acme/web@^1, version: 1.0.0, commit: " + commit + ", digest: " + zeroDigest + " }\n"
+	if err := os.WriteFile(filepath.Join(dir, lock.File), []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	l, err := lock.Read(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(l.Packages) != 1 || l.Packages[0].Name != "web" || len(l.Pins()) != 1 {
+		t.Errorf("Packages = %+v, want web alone", l.Packages)
+	}
+	if left := strings.Join(l.Left, "\n"); !strings.Contains(left, "policies") || !strings.Contains(left, "interfaces") || !strings.Contains(left, "Package dev is part of the workspace") {
+		t.Errorf("Left = %q, want the policies, the interfaces and the local Package", l.Left)
 	}
 }
 
@@ -226,7 +256,7 @@ func TestDiffListsAddedRemovedAndChangedPackages(t *testing.T) {
 	}}
 	updated := &lock.Lock{SchemaVersion: 1, Packages: []lock.Package{
 		{Name: "c", Source: "./c", Version: "1.0.0", Digest: "sha256:3"},
-		{Name: "b", Source: "./b2", Version: "1.1.0", Digest: "sha256:2", OfficialSource: true, Definitions: []lock.Definition{{Name: "zs.b.example.com", Schema: "sha256:z"}, {Name: "ys.b.example.com", Schema: "sha256:y"}}},
+		{Name: "b", Source: "./b2", Version: "1.1.0", Digest: "sha256:2", Definitions: []lock.Definition{{Name: "zs.b.example.com", Schema: "sha256:z"}, {Name: "ys.b.example.com", Schema: "sha256:y"}}},
 	}}
 	var got []string
 	for _, c := range lock.Diff(old, updated) {
@@ -236,7 +266,6 @@ func TestDiffListsAddedRemovedAndChangedPackages(t *testing.T) {
 		"Package a is removed",
 		`Package b: source changes from "./b" to "./b2"`,
 		`Package b: version changes from "1.0.0" to "1.1.0"`,
-		`Package b: officialSource changes from "false" to "true"`,
 		"Definition xs.b.example.com of Package b is removed",
 		"Definition zs.b.example.com of Package b is added",
 		"Package c is added",
@@ -257,12 +286,12 @@ func TestReadRejects(t *testing.T) {
 		{"newer format", "schemaVersion: 2\npackages: [{ name: x, futureField: 1 }]\n", "format version 2, newer than version 1 that this up1x reads; update up1x"},
 		{"no format", "packages: []\n", `missing required field "schemaVersion"`},
 		{"unknown field", "schemaVersion: 1\nextra: 1\n", "extra"},
-		{"bad digest", "schemaVersion: 1\npackages: [{ name: x, source: ./x, version: 1.0.0, digest: md5:1 }]\n", "pattern"},
+		{"bad digest", "schemaVersion: 1\npackages: [{ name: x, source: y/x@^1, version: 1.0.0, commit: " + commit + ", digest: md5:1 }]\n", "pattern"},
 		{"bad commit", "schemaVersion: 1\npackages: [{ name: x, source: y/x@^1, version: 1.0.0, commit: ../../x, digest: " + zeroDigest + " }]\n", "pattern"},
 		{"two documents", "schemaVersion: 1\n---\nschemaVersion: 1\n", "one document"},
-		{"package twice", "schemaVersion: 1\npackages:\n  - { name: x, source: ./x, version: 1.0.0, digest: " + zeroDigest + " }\n  - { name: x, source: ./y, version: 1.0.0, digest: " + zeroDigest + " }\n", "up1x.lock:4:7: Package x is listed twice"},
-		{"definition twice", "schemaVersion: 1\npackages:\n  - name: x\n    source: ./x\n    version: 1.0.0\n    digest: " + zeroDigest + "\n    definitions: [{ name: as.x.dev, schema: " + zeroDigest + " }, { name: as.x.dev, schema: " + zeroDigest + " }]\n", "Definition as.x.dev of Package x is listed twice"},
-		{"archive twice", "schemaVersion: 1\npackages:\n  - name: x\n    source: github.com/y/x@^1\n    version: 1.0.0\n    digest: " + zeroDigest + "\n    binaries: [{ name: a.tar.gz, digest: " + zeroDigest + " }, { name: a.tar.gz, digest: sha256:" + strings.Repeat("1", 64) + " }]\n", "archive a.tar.gz of Package x is listed twice"},
+		{"package twice", "schemaVersion: 1\npackages:\n  - { name: x, source: y/x@^1, version: 1.0.0, commit: " + commit + ", digest: " + zeroDigest + " }\n  - { name: x, source: y/y@^1, version: 1.0.0, commit: " + commit + ", digest: " + zeroDigest + " }\n", "up1x.lock:4:7: Package x is listed twice"},
+		{"definition twice", "schemaVersion: 1\npackages:\n  - name: x\n    source: y/x@^1\n    version: 1.0.0\n    commit: " + commit + "\n    digest: " + zeroDigest + "\n    definitions: [{ name: as.x.dev, schema: " + zeroDigest + " }, { name: as.x.dev, schema: " + zeroDigest + " }]\n", "Definition as.x.dev of Package x is listed twice"},
+		{"archive twice", "schemaVersion: 1\npackages:\n  - name: x\n    source: github.com/y/x@^1\n    version: 1.0.0\n    commit: " + commit + "\n    digest: " + zeroDigest + "\n    binaries: [{ name: a.tar.gz, digest: " + zeroDigest + " }, { name: a.tar.gz, digest: sha256:" + strings.Repeat("1", 64) + " }]\n", "archive a.tar.gz of Package x is listed twice"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -319,21 +348,6 @@ func TestFileDigestFollowsTheBytes(t *testing.T) {
 	}
 }
 
-func TestLockedOfficialSourceNeedsTheSameConfiguration(t *testing.T) {
-	t.Parallel()
-	top, root := newWorkspace(t)
-	l := compute(t, top, root)
-	if err := l.CheckOfficialSources(top, official(top)); err != nil {
-		t.Errorf("with the official source: %v", err)
-	}
-	for _, cfg := range []*userconfig.Config{nil, {}, official(t.TempDir())} {
-		err := l.CheckOfficialSources(top, cfg)
-		if err == nil || !strings.Contains(err.Error(), "dev.officialSources") || !strings.Contains(err.Error(), "Package exec") {
-			t.Errorf("with %+v: error %v, want one naming dev.officialSources and Package exec", cfg, err)
-		}
-	}
-}
-
 func TestAddingASpecSchemaChangesTheSchemaDigest(t *testing.T) {
 	t.Parallel()
 	top, root := newWorkspace(t)
@@ -353,12 +367,12 @@ func TestAddingASpecSchemaChangesTheSchemaDigest(t *testing.T) {
 	}
 }
 
-func TestDiffListsPolicyAndProposalChanges(t *testing.T) {
+func TestDiffListsProposalChanges(t *testing.T) {
 	t.Parallel()
-	old := &lock.Lock{SchemaVersion: 1, Policies: "sha256:p1", Packages: []lock.Package{
+	old := &lock.Lock{SchemaVersion: 1, Packages: []lock.Package{
 		{Name: "a", Source: "./a", Version: "1.0.0", Digest: "sha256:1", Proposals: []lock.Proposal{{Name: "no-root", Digest: "sha256:r1"}, {Name: "gone", Digest: "sha256:g"}}},
 	}}
-	updated := &lock.Lock{SchemaVersion: 1, Policies: "sha256:p2", Packages: []lock.Package{
+	updated := &lock.Lock{SchemaVersion: 1, Packages: []lock.Package{
 		{Name: "a", Source: "./a", Version: "1.0.0", Digest: "sha256:1", Proposals: []lock.Proposal{{Name: "no-root", Digest: "sha256:r2"}, {Name: "new", Digest: "sha256:n"}}},
 	}}
 	var got []string
@@ -366,7 +380,6 @@ func TestDiffListsPolicyAndProposalChanges(t *testing.T) {
 		got = append(got, c.String())
 	}
 	want := []string{
-		`the Policies of the workspace: policies changes from "sha256:p1" to "sha256:p2"`,
 		"policy proposal gone of Package a is removed",
 		"policy proposal new of Package a is added",
 		`policy proposal no-root of Package a: digest changes from "sha256:r1" to "sha256:r2"`,
@@ -378,8 +391,8 @@ func TestDiffListsPolicyAndProposalChanges(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(data), "policies: sha256:p2\n") || !strings.Contains(string(data), "proposals:\n") {
-		t.Errorf("encoded lock lacks the Policies:\n%s", data)
+	if !strings.Contains(string(data), "proposals:\n") {
+		t.Errorf("encoded lock lacks the proposals:\n%s", data)
 	}
 }
 

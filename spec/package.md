@@ -492,10 +492,13 @@ its line and column, all at once.
 - **Dependencies.** Each item of `dependencies`, written
   `<package>@<requirement>`, is met by a Package that the Project lists
   under `packages`, whose version matches the requirement. Dependencies
-  are never fetched on their own.
-- **Built-in objects** are of the kinds of the Package itself or of the
-  Packages it depends on, in their installed version, never of a kernel
-  kind or an Interface.
+  are never fetched on their own. One on a Package of up1x is only the lowest
+  version of up1x that will do, `http@>=0.1.0`: a requirement with an upper
+  bound would refuse a later up1x in which nothing that the Package uses is
+  different. The kinds of up1x may be used without it.
+- **Built-in objects** are of the kinds of the Package itself, of those of
+  up1x or of the Packages it depends on, in their installed version, never
+  of a kernel kind or an Interface.
 - **Compositions.** A kind whose owner is `compose`:
   - writes the `apiVersion` and `kind` of each template of `compose`
     literally, naming an installed kind that is not an Interface, and an

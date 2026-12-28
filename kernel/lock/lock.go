@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -23,7 +22,6 @@ import (
 	"github.com/up1x/up1x/kernel/packages"
 	"github.com/up1x/up1x/kernel/policy"
 	"github.com/up1x/up1x/kernel/schema"
-	"github.com/up1x/up1x/kernel/userconfig"
 	"github.com/up1x/up1x/kernel/value"
 	"github.com/up1x/up1x/kernel/yamlval"
 	"github.com/up1x/up1x/spec"
@@ -51,35 +49,30 @@ var lockSchema = sync.OnceValues(func() (*schema.Schema, error) {
 	return s, nil
 })
 
-// Lock is what a workspace has installed.
+// Lock is what a workspace has installed from outside: neither what is part of
+// up1x nor what is in the folder of the workspace.
 type Lock struct {
 	SchemaVersion int `json:"schemaVersion" yaml:"schemaVersion"`
-	// Policies is the digest of the Policies of the workspace, or empty
-	// when no set of Policies was given.
-	Policies string `json:"policies,omitzero" yaml:"policies,omitempty"`
-	// Interfaces are the Interfaces that the kernel brings to every
-	// Project, sorted by name.
-	Interfaces []Definition `json:"interfaces,omitzero" yaml:"interfaces,omitempty"`
 	// Packages are sorted by name.
 	Packages []Package `json:"packages,omitzero" yaml:"packages,omitempty"`
+	// Left says what a file of up1x 0.1.0-alpha.1 has that a lock no longer
+	// records, one line for each.
+	Left []string `json:"-" yaml:"-"`
 }
 
-// Package is an installed Package.
+// Package is an installed Package from outside.
 type Package struct {
 	Name string `json:"name" yaml:"name"`
 	// Source is the item of packages that names the Package, as written.
 	Source  string `json:"source" yaml:"source"`
 	Version string `json:"version" yaml:"version"`
-	// Commit is the git commit of a Package that is not local.
-	Commit string `json:"commit,omitzero" yaml:"commit,omitempty"`
+	// Commit is the git commit of the Package.
+	Commit string `json:"commit" yaml:"commit"`
 	// Digest is the digest of the content of the Package.
 	Digest string `json:"digest" yaml:"digest"`
 	// Binaries are the archives that hold the program of the plugin of a
 	// Package from git, sorted by name.
 	Binaries []packages.Binary `json:"binaries,omitzero" yaml:"binaries,omitempty"`
-	// OfficialSource marks a Package accepted through an official source of
-	// the user configuration.
-	OfficialSource bool `json:"officialSource,omitzero" yaml:"officialSource,omitempty"`
 	// Definitions are sorted by name.
 	Definitions []Definition `json:"definitions,omitzero" yaml:"definitions,omitempty"`
 	// Proposals are the policy proposals of the Package that the root files
@@ -95,23 +88,20 @@ type Proposal struct {
 	Digest string `json:"digest" yaml:"digest"`
 }
 
-// Definition is a Definition of an installed Package, or of an Interface
-// that the kernel brings.
+// Definition is a Definition of an installed Package.
 type Definition struct {
 	Name string `json:"name" yaml:"name"`
-	// Schema is the digest of the schema of its version; for an Interface
-	// that the kernel brings, of its whole spec.
+	// Schema is the digest of the schema of its version.
 	Schema string `json:"schema" yaml:"schema"`
 }
 
-// Compute returns the lock of the Packages pkgs, which Install has made the
-// catalog cat of, and of the Policies set loaded against it. A nil set
-// leaves the Policies out.
+// Compute returns the lock of those of the Packages pkgs that come from outside.
+// Install has made the catalog cat of pkgs, and the Policies set was loaded
+// against it. A nil set leaves the proposals out.
 func Compute(cat *catalog.Catalog, pkgs []*packages.Package, set *policy.Set) *Lock {
 	l := &Lock{SchemaVersion: SchemaVersion}
 	proposals := map[string][]Proposal{}
 	if set != nil {
-		l.Policies = set.Digest()
 		for ref, digest := range set.Proposals {
 			pkg, name, _ := strings.Cut(ref, "/")
 			proposals[pkg] = append(proposals[pkg], Proposal{Name: name, Digest: digest})
@@ -119,27 +109,23 @@ func Compute(cat *catalog.Catalog, pkgs []*packages.Package, set *policy.Set) *L
 	}
 	defs := map[*packages.Package][]Definition{}
 	for _, k := range cat.Kinds() {
-		def := func() Definition {
-			return Definition{Name: k.Definition.Object.Metadata.Name, Schema: k.SchemaDigest}
-		}
-		switch {
-		case k.Package != nil:
-			defs[k.Package] = append(defs[k.Package], def())
-		case k.BuiltIn():
-			l.Interfaces = append(l.Interfaces, def())
+		if k.Package != nil {
+			defs[k.Package] = append(defs[k.Package], Definition{Name: k.Definition.Object.Metadata.Name, Schema: k.SchemaDigest})
 		}
 	}
 	for _, p := range pkgs {
+		if !p.Source.Outside() {
+			continue
+		}
 		l.Packages = append(l.Packages, Package{
-			Name:           p.Name(),
-			Source:         p.Source.Item,
-			Version:        p.Version.String(),
-			Commit:         p.Commit,
-			Digest:         p.Digest,
-			Binaries:       p.Binaries,
-			OfficialSource: cat.OfficialSource(p),
-			Definitions:    defs[p],
-			Proposals:      proposals[p.Name()],
+			Name:        p.Name(),
+			Source:      p.Source.Item,
+			Version:     p.Version.String(),
+			Commit:      p.Commit,
+			Digest:      p.Digest,
+			Binaries:    p.Binaries,
+			Definitions: defs[p],
+			Proposals:   proposals[p.Name()],
 		})
 	}
 	l.sort()
@@ -150,17 +136,13 @@ func Compute(cat *catalog.Catalog, pkgs []*packages.Package, set *policy.Set) *L
 func (l *Lock) Pins() map[string]packages.Pin {
 	pins := map[string]packages.Pin{}
 	for _, p := range l.Packages {
-		if p.Commit != "" {
-			pins[p.Source] = packages.Pin{Version: p.Version, Commit: p.Commit, Digest: p.Digest, Binaries: p.Binaries}
-		}
+		pins[p.Source] = packages.Pin{Version: p.Version, Commit: p.Commit, Digest: p.Digest, Binaries: p.Binaries}
 	}
 	return pins
 }
 
-// sort puts the Interfaces, the Packages and their Definitions in name
-// order.
+// sort puts the Packages and their Definitions in name order.
 func (l *Lock) sort() {
-	slices.SortFunc(l.Interfaces, func(a, b Definition) int { return cmp.Compare(a.Name, b.Name) })
 	slices.SortFunc(l.Packages, func(a, b Package) int { return cmp.Compare(a.Name, b.Name) })
 	for i := range l.Packages {
 		slices.SortFunc(l.Packages[i].Definitions, func(a, b Definition) int { return cmp.Compare(a.Name, b.Name) })
@@ -204,7 +186,7 @@ func Read(root *os.Root) (*Lock, error) {
 		}
 		return nil, errs
 	}
-	l := &Lock{}
+	l := &Lock{Left: former(d.Value)}
 	if err := value.UnmarshalValue(d.Value, l); err != nil {
 		return nil, fmt.Errorf("read %s: %w", File, err)
 	}
@@ -212,6 +194,34 @@ func Read(root *os.Root) (*Lock, error) {
 		return nil, errs
 	}
 	return l, nil
+}
+
+// former takes out of v, a valid lock file, what up1x 0.1.0-alpha.1 recorded
+// and a lock no longer does, and says what that was.
+func former(v map[string]any) []string {
+	var left []string
+	for _, field := range []string{"policies", "interfaces"} {
+		if _, ok := v[field]; ok {
+			left = append(left, File+" no longer records the "+field+" of the workspace")
+			delete(v, field)
+		}
+	}
+	items, _ := v["packages"].([]any)
+	items = slices.DeleteFunc(items, func(item any) bool {
+		p, _ := item.(map[string]any)
+		delete(p, "officialSource")
+		_, fromGit := p["commit"]
+		if !fromGit {
+			left = append(left, fmt.Sprintf("Package %v is part of the workspace, so %s no longer records it", p["name"], File))
+		}
+		return !fromGit
+	})
+	if len(items) > 0 {
+		v["packages"] = items
+	} else {
+		delete(v, "packages")
+	}
+	return left
 }
 
 // duplicates returns a problem for each Package of l, read from d, whose
@@ -244,9 +254,12 @@ func duplicates(d *yamlval.Document, l *Lock) yamlval.Errors {
 	return errs
 }
 
-// Encode returns the lock file of l. The same lock always gives the same
-// bytes.
+// Encode returns the lock file of l, or nothing when it has no Package. The same
+// lock always gives the same bytes.
 func Encode(l *Lock) ([]byte, error) {
+	if len(l.Packages) == 0 {
+		return nil, nil
+	}
 	c := *l
 	c.Packages = slices.Clone(l.Packages)
 	for i := range c.Packages {
@@ -267,8 +280,15 @@ func Encode(l *Lock) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-// Write replaces the lock file of the workspace at root with l.
+// Write replaces the lock file of the workspace at root with l, or removes it
+// when l has no Package.
 func Write(root *os.Root, l *Lock) error {
+	if len(l.Packages) == 0 {
+		if err := root.Remove(File); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("remove %s: %w", File, err)
+		}
+		return nil
+	}
 	data, err := Encode(l)
 	if err != nil {
 		return err
@@ -287,24 +307,15 @@ func FileDigest(root *os.Root) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("read %s: %w", File, err)
 	}
-	sum := sha256.Sum256(data)
-	return "sha256:" + hex.EncodeToString(sum[:]), nil
+	return Digest(data), nil
 }
 
-// CheckOfficialSources returns an error, naming dev.officialSources, for
-// each Package of l that was accepted through an official source when the
-// user configuration cfg does not cover its folder. dir is the workspace
-// folder, which local sources are relative to.
-func (l *Lock) CheckOfficialSources(dir string, cfg *userconfig.Config) error {
-	var errs []error
-	for _, p := range l.Packages {
-		if !p.OfficialSource {
-			continue
-		}
-		if cfg != nil && cfg.OfficialSource(filepath.Join(dir, filepath.FromSlash(p.Source))) {
-			continue
-		}
-		errs = append(errs, fmt.Errorf("%s installs Package %s from %s as an official source of up1x, but dev.officialSources in the user configuration does not cover that folder; add the working copy of up1x to dev.officialSources", File, p.Name, p.Source))
+// Digest returns the digest of data, the bytes of a lock file, or an empty string
+// when there are none.
+func Digest(data []byte) string {
+	if len(data) == 0 {
+		return ""
 	}
-	return errors.Join(errs...)
+	sum := sha256.Sum256(data)
+	return "sha256:" + hex.EncodeToString(sum[:])
 }

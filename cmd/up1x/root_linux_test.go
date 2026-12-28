@@ -89,7 +89,6 @@ func TestRootKernelNeedsLeaveFromTheUser(t *testing.T) {
 	}
 	// The configuration of the user does.
 	w.config("allowRoot: true\n")
-	w.must("trust")
 	if r := w.must("apply"); !strings.Contains(r.stdout, "Succeeded") {
 		t.Errorf("apply printed %q, want the converge Succeeded", r.stdout)
 	}
@@ -111,7 +110,6 @@ func TestRootKernelRunsActionsWithPrivilegeUserAsRunAs(t *testing.T) {
 	// Even when env.allow names it, the leave to run as root never reaches
 	// a plugin.
 	w.config("env: { allow: [UP1X_ALLOW_ROOT] }\n")
-	w.must("trust")
 	if r := w.must("apply"); !strings.Contains(r.stdout, "Succeeded") {
 		t.Errorf("apply printed %q, want the converge Succeeded", r.stdout)
 	}
@@ -180,7 +178,6 @@ func TestRootKernelRunsActionsWithPrivilegeUserAsRunAs(t *testing.T) {
 func TestRootKernelRefusesAnActionWhenRunAsCannotBeUsed(t *testing.T) {
 	w := rootWorld(t)
 	w.allowRoot()
-	w.must("trust")
 	w.must("apply")
 	w.stopKernel()
 	w.config("runAs: up1x-no-such-user\n")
@@ -204,7 +201,6 @@ func TestRootKernelTellsOfAnUp1xThatRunAsCannotReach(t *testing.T) {
 	if err := os.Chmod(filepath.Dir(w.program), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	w.must("trust")
 	r := w.up1x(nil, "apply")
 	if want := "the folder " + filepath.Dir(w.program) + ", mode 0700, is closed to user nobody"; r.code == 0 || !strings.Contains(r.stdout+r.stderr, want) {
 		t.Errorf("apply = %d %q %q, want the probe to fail with %q", r.code, r.stdout, r.stderr, want)

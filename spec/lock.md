@@ -1,10 +1,15 @@
 # up1x.lock
 
 `up1x.lock` sits at the root of a workspace, next to its entry file, and
-is committed with it. It records what the workspace has installed, so a
-machine that checks out the workspace installs the same thing, and so a
-change to any Package is seen before it is used. up1x writes the file;
-it is never edited by hand.
+is committed with it. It records the Packages that the workspace has
+installed from outside, that is from git, so a machine that checks out the
+workspace installs the same ones, and so a change to any of them is seen
+before it is used. up1x writes the file; it is never edited by hand.
+
+What is part of up1x goes with its version, and what is in the folder of the
+workspace, its local Packages and its Policies, is there already, so neither is
+in the file. A workspace without a Package from git has no `up1x.lock`: up1x
+writes none, and removes the one that is there once its last Package is gone.
 
 The file is YAML in the subset of [`yaml.md`](yaml.md), described by
 [`lock.schema.json`](lock.schema.json):
@@ -12,28 +17,7 @@ The file is YAML in the subset of [`yaml.md`](yaml.md), described by
 ```yaml
 # up1x.lock is written by up1x. Do not edit it by hand.
 schemaVersion: 1
-policies: sha256:<hex>
-interfaces:
-  - name: connections.connection.up1x.dev
-    schema: sha256:<hex>
-  - name: notifiers.notify.up1x.dev
-    schema: sha256:<hex>
-  - name: secretsources.secretsource.up1x.dev
-    schema: sha256:<hex>
-  - name: statestores.statestore.up1x.dev
-    schema: sha256:<hex>
 packages:
-  - name: exec
-    source: ./plugins/exec
-    version: 0.1.0-alpha.1
-    digest: sha256:<hex>
-    officialSource: true
-    definitions:
-      - name: tools.exec.example.com
-        schema: sha256:<hex>
-    proposals:
-      - name: no-root
-        digest: sha256:<hex>
   - name: webapp
     source: github.com/acme/webapp@^1.2
     version: 1.3.0
@@ -44,39 +28,28 @@ packages:
         digest: sha256:<hex>
       - name: webapp_1.3.0_linux_amd64.tar.gz
         digest: sha256:<hex>
+    definitions:
+      - name: webapps.webapp.example.com
+        schema: sha256:<hex>
+    proposals:
+      - name: no-root
+        digest: sha256:<hex>
 ```
 
 - `schemaVersion` is the version of the format. A file with a version
   newer than the one an up1x reads is rejected with a message that asks
   for a newer up1x.
-- `policies` is the digest of the Policies of the workspace: those the
-  root files declare and the proposals they refer to, with what of the
-  Project they read. Any change that might change a decision changes it.
-  A server counts the profile that the files say, not the profile `serve`
-  that it has, so it shares the lock with local kernels.
-- `interfaces` are the Interfaces that the kernel brings to every
-  Project ([`interfaces/`](interfaces/)), sorted by name. `schema` is
-  `sha256:` followed by the lowercase hex SHA-256 of the canonical JSON of
-  the `spec` of the Definition of the Interface, as written: its status
-  schema and the inputs, outputs and traits of its actions. They come
-  with up1x: a new up1x that changes one changes the lock, and `--locked`
-  fails, but the install table asks no confirmation for it.
-- `packages` are the installed Packages, sorted by name. `source` is the
+- `packages` are the installed Packages from git, sorted by name. `source` is the
   item of `packages` that names the Package, as written, `version` its
   version, and `digest` the digest of its content (see
   [`package.md`](package.md)).
-- `commit` is the git commit of a Package that is not local. While the item
+- `commit` is the git commit of the Package. While the item
   stays as `source` says, up1x installs that commit and no newer one, until
   `up1x lock update` (see [`package.md`](package.md#versions)).
 - `binaries` are the archives of the release of a Package from git that has
   a plugin, for every system, sorted by name. `digest` is the checksum that
   the release gave when the Package was locked or last updated, and the one
   its program must have from then on (see [`package.md`](package.md#plugins)).
-- `officialSource: true` marks a Package that uses a group reserved for
-  the official Packages of up1x, accepted because its folder is under an
-  official source of the user configuration (`dev.officialSources`). On a
-  machine whose user configuration does not cover that folder, the lock
-  is rejected with a message that names `dev.officialSources`.
 - `definitions` are the Definitions of a Package, sorted by name. `schema`
   is the digest of the schema of the version of a Definition: `sha256:`
   followed by the lowercase hex SHA-256 of the canonical JSON
@@ -88,6 +61,11 @@ packages:
   `sha256:` followed by the lowercase hex SHA-256 of the canonical JSON of
   the proposal as written. A proposal that the root files do not refer
   to is not listed.
+
+A file that up1x 0.1.0-alpha.1 wrote is read too. It has besides `policies`, the
+digest of the Policies, `interfaces`, those that the kernel brings, local Packages,
+which have no `commit`, `officialSource`, and Packages that are part of up1x now.
+None of them counts any more, and the next apply writes the file without them.
 
 up1x writes the file the same way every time: the members in the order
 above, lists sorted, two spaces of indentation, and the comment on the

@@ -89,7 +89,6 @@ func TestExplainAKindWhoseNamesAndSchemaAreUnusual(t *testing.T) {
 		w.write(name, content)
 	}
 	w.write("up1x.yaml", strings.Replace(w.entry(), "commands:", "packages: [./pkgs/checks]\ncommands:", 1))
-	w.must("trust")
 	w.must("apply")
 	if out := w.must("api-resources").stdout; strings.Contains(out, "\x1b") || !strings.Contains(out, "che\uFFFD[31mcks") {
 		t.Errorf("api-resources printed %q, want no escape sequence", out)
@@ -213,7 +212,6 @@ spec:
         - { id: set, child: api, action: post, with: { path: /on } }
     - { name: tell, calls: [{ id: state, child: api, action: get }, { id: send, slot: tell, action: send, with: { text: hi } }] }
 `)
-	table := w.must("trust").stdout
 	w.must("apply")
 	explained := w.must("explain", "lamp").stdout
 	for _, want := range []string{
@@ -221,8 +219,8 @@ spec:
 		"turn-on: write, irreversible, not idempotent, no dry run, user\n",
 		"tell: write, irreversible, not idempotent, no dry run, root, runs programs\n",
 	} {
-		if !strings.Contains(explained, want) || !strings.Contains(table, want) {
-			t.Errorf("explain printed\n%s\nand trust\n%s\nwant %q", explained, table, want)
+		if !strings.Contains(explained, want) {
+			t.Errorf("explain printed\n%s\nwant %q", explained, want)
 		}
 	}
 	hints := map[string]string{}

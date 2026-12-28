@@ -318,7 +318,6 @@ func (w *world) stopKernel() {
 func started(t *testing.T) *world {
 	t.Helper()
 	w := newWorld(t)
-	w.must("trust")
 	w.must("apply")
 	return w
 }
@@ -327,16 +326,13 @@ func TestTheFoundation(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
 
-	// 1. Without a terminal, an untrusted workspace is not applied.
-	if r := w.up1x(nil, "apply"); r.code == 0 || !strings.Contains(r.stderr, "up1x trust") {
-		t.Fatalf("apply before trust = %d %q, want a failure naming up1x trust", r.code, r.stderr)
+	// 1. An agent is not the first to apply it.
+	if r := w.up1x([]string{"UP1X_AGENT=1"}, "apply"); r.code != 3 || !strings.Contains(r.stderr, "run up1x apply once") {
+		t.Fatalf("apply by an agent = %d %q, want what the owner does first", r.code, r.stderr)
 	}
 
-	// 2. trust, then apply: the kernel starts, host/local is made, and its
-	// converge probe succeeds without an Input.
-	if r := w.must("trust"); !strings.Contains(r.stdout, "exec") {
-		t.Errorf("trust printed %q, want the table with the exec Package", r.stdout)
-	}
+	// 2. Without a terminal and without a question the kernel starts, host/local is
+	// made, and its converge probe succeeds without an Input. Nothing is locked.
 	if r := w.must("apply"); !strings.Contains(r.stdout, "Succeeded") {
 		t.Errorf("apply printed %q, want the converge Succeeded", r.stdout)
 	}
@@ -351,6 +347,10 @@ func TestTheFoundation(t *testing.T) {
 		if s, _ := outputs[k].(string); s == "" {
 			t.Errorf("outputs of host/local = %v, want %s", outputs, k)
 		}
+	}
+
+	if _, err := os.Stat(filepath.Join(w.ws, "up1x.lock")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("up1x.lock: %v, want none", err)
 	}
 
 	// 3. The command runs without approval, and its log shows its output.
@@ -428,7 +428,6 @@ func TestTheOutputOfAnEphemeralCommandIsPrintedAndNeverStored(t *testing.T) {
 	// The words that it prints are nowhere in the workspace.
 	w.write("up1x.yaml", strings.Replace(w.entry(), "    argv: [echo, hello from up1x]\n",
 		"    argv: [sh, -c, 'echo \"printed $((40+2)) times\"; echo \"warned $((40+2)) times\" >&2']\n    logs: ephemeral\n", 1))
-	w.must("trust")
 	w.must("apply")
 	r := w.must("run", "command/hello")
 	if !strings.Contains(r.stdout, "printed 42 times\n") || !strings.Contains(r.stderr, "warned 42 times\n") {
@@ -479,7 +478,6 @@ func TestAnAllowThatNamesTheBuiltInHostFreesItsCommands(t *testing.T) {
 	w := newWorld(t)
 	w.write("up1x.yaml", w.entry()+"---\napiVersion: up1x.dev/v1alpha1\nkind: Policy\nmetadata: { name: this-machine }\n"+
 		"spec: { match: { names: [host/local], actions: [exec] }, decision: allow }\n")
-	w.must("trust")
 	w.must("apply")
 	if r := w.must("run", "host/local", "--", "true"); !strings.Contains(r.stderr, "Succeeded") {
 		t.Errorf("run printed %q, want it to succeed without an approval", r.stderr)
@@ -524,7 +522,6 @@ func TestAnOfficialSourceNeedsDevelopmentMode(t *testing.T) {
 	}
 	w.write("up1x.yaml", strings.Replace(w.entry(), "commands:", "packages: [./pkgs/notes]\ncommands:", 1))
 	w.config("dev: { officialSources: [" + w.repo + "] }\n")
-	w.must("trust")
 	w.must("apply")
 	w.config("")
 	r := w.up1x(nil, "apply", "--locked")
@@ -542,6 +539,35 @@ var notes = map[string]string{
 		"      schema:\n        spec: { type: object, properties: { text: { type: string } } }\n",
 }
 
+// fromOutside lists the Package notes in the entry file, from a repository that
+// takes the place of one of github.com.
+func (w *world) fromOutside() {
+	w.t.Helper()
+	home := filepath.Dir(w.repo)
+	repo := filepath.Join(home, "host", "acme", "notes")
+	for name, content := range notes {
+		p := filepath.Join(repo, strings.TrimPrefix(name, "pkgs/notes/"))
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			w.t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+			w.t.Fatal(err)
+		}
+	}
+	config := "[user]\n\tname = Test\n\temail = test@example.com\n[url \"file://" + home + "/host/\"]\n\tinsteadOf = https://github.com/\n"
+	if err := os.WriteFile(filepath.Join(home, ".gitconfig"), []byte(config), 0o600); err != nil {
+		w.t.Fatal(err)
+	}
+	for _, args := range [][]string{{"init", "--quiet"}, {"add", "--all"}, {"commit", "--quiet", "--message=first"}, {"tag", "v1.0.0"}} {
+		cmd := exec.CommandContext(w.t.Context(), "git", args...)
+		cmd.Dir, cmd.Env = repo, w.env
+		if out, err := cmd.CombinedOutput(); err != nil {
+			w.t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	w.write("up1x.yaml", strings.Replace(w.entry(), "commands:", "packages: [github.com/acme/notes@^1]\ncommands:", 1))
+}
+
 func TestTrust(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
@@ -554,23 +580,21 @@ func TestTrust(t *testing.T) {
 	if _, err := os.Stat(trustFile); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("trust by an agent wrote %s: %v", trustFile, err)
 	}
-	// Without a terminal, trust records the trust and prints the table.
-	if r := w.must("trust"); !strings.Contains(r.stdout, "exec") {
-		t.Errorf("trust printed %q, want the table", r.stdout)
-	}
 	w.must("apply")
-
-	// A new Package needs the owner, never an agent.
-	for name, content := range notes {
-		w.write(name, content)
+	if _, err := os.Stat(trustFile); err != nil {
+		t.Errorf("the first apply of the owner left no %s: %v", trustFile, err)
 	}
-	entry := w.entry()
-	w.write("up1x.yaml", strings.Replace(entry, "commands:", "packages: [./pkgs/notes]\ncommands:", 1))
+
+	// A new Package from outside needs the owner, never an agent.
+	w.fromOutside()
 	if r := w.up1x(agent, "apply"); r.code == 0 || !strings.Contains(r.stderr, "up1x trust") {
 		t.Errorf("apply of a new Package by an agent = %d %q, want a failure naming up1x trust", r.code, r.stderr)
 	}
-	w.must("trust")
-	w.must("apply")
+	// Without a terminal, trust records the trust and prints the table.
+	if r := w.must("trust"); !strings.Contains(r.stdout, "added notes 1.0.0") || strings.Contains(r.stdout, "exec") {
+		t.Errorf("trust printed %q, want the table with notes alone", r.stdout)
+	}
+	w.must("apply", "--locked")
 }
 
 func TestADataObjectMakesNoRun(t *testing.T) {
@@ -580,7 +604,6 @@ func TestADataObjectMakesNoRun(t *testing.T) {
 		w.write(name, content)
 	}
 	w.write("up1x.yaml", strings.Replace(w.entry(), "commands:", "packages: [./pkgs/notes]\ncommands:", 1))
-	w.must("trust")
 	w.must("apply")
 	before := w.runs()
 	w.write("up1x.yaml", w.entry()+"---\napiVersion: notes.example.com/v1\nkind: Note\nmetadata: { name: todo }\nspec: { text: buy milk }\n")
@@ -599,7 +622,6 @@ func TestLayers(t *testing.T) {
 	w := newWorld(t)
 	w.write("up1x.prod.yaml", "apiVersion: up1x.dev/v1alpha1\nkind: Overlay\nmetadata: { name: prod }\n"+
 		"spec:\n  target: { kind: Command, name: hello }\n  patch: { spec: { argv: [echo, hello from prod] } }\n")
-	w.must("trust")
 	// A new store with a layer file needs a choice.
 	if r := w.up1x(nil, "apply"); r.code == 0 || !strings.Contains(r.stderr, "--layer") {
 		t.Fatalf("apply without a layer = %d %q, want a refusal naming --layer", r.code, r.stderr)
@@ -624,11 +646,7 @@ func TestPruningAReferredHostIsAConflict(t *testing.T) {
 	t.Parallel()
 	w := started(t)
 	w.write("up1x.yaml", strings.Replace(w.entry(), "project: { name: hello }", "project: { name: hello, profile: serve }", 1))
-	// It brings no host/local, so the user is asked about the Packages again.
-	if r := w.up1x(nil, "apply"); r.code != 2 || strings.Contains(r.stderr, "ObjectInUse") || !strings.Contains(r.stderr, "security profile") {
-		t.Errorf("apply with another profile = %d %q, want a question first", r.code, r.stderr)
-	}
-	w.must("trust")
+	// It has no host/local, and nobody is asked about what comes with up1x.
 	r := w.up1x(nil, "apply")
 	if r.code != 2 || !strings.Contains(r.stderr, "ObjectInUse") || !strings.Contains(r.stderr, "kind: Command") || !strings.Contains(r.stderr, "name: hello") {
 		t.Errorf("apply that prunes host/local = %d %q, want a Conflict naming the Command", r.code, r.stderr)
@@ -639,7 +657,6 @@ func TestASecretValueIsSetButNeverShown(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
 	w.write("up1x.yaml", w.entry()+"---\napiVersion: up1x.dev/v1alpha1\nkind: Secret\nmetadata: { name: x }\nspec: { keys: [value, other] }\n")
-	w.must("trust")
 	w.must("apply")
 	const plain = "e2e-secret-value"
 	r := w.up1xWithStdin(nil, plain+"\n", "secret", "set", "x")
@@ -709,7 +726,6 @@ func TestDoctorSuggestsRulesForCommandsWithFixedArguments(t *testing.T) {
 		command("scripted", "script: id, interpreter: [sh]")+
 		command("asks", "argv: [ls, /etc], inputs: { type: object, properties: { dir: { type: string } } }")+
 		command("env", "argv: [ls, /etc], env: { TOKEN: e2e-env-value }")+"\n")
-	w.must("trust")
 	w.must("apply")
 
 	ls := "/usr/bin/ls"
@@ -827,7 +843,7 @@ func (w *world) answer(in, value string) {
 	}
 }
 
-func TestAMissingToolIsWarnedOfByTrustAndDoctor(t *testing.T) {
+func TestAMissingToolIsWarnedOfByDoctor(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
 	for name, content := range notes {
@@ -836,9 +852,6 @@ func TestAMissingToolIsWarnedOfByTrustAndDoctor(t *testing.T) {
 	w.write("pkgs/notes/up1x-package.yaml", notes["pkgs/notes/up1x-package.yaml"]+"tools: [up1x-no-such-tool]\n")
 	w.write("up1x.yaml", strings.Replace(w.entry(), "commands:", "packages: [./pkgs/notes]\ncommands:", 1))
 	const warning = "tool up1x-no-such-tool is not on PATH"
-	if out := w.must("trust").stdout; !strings.Contains(out, warning) {
-		t.Errorf("trust = %q, want %q", out, warning)
-	}
 	w.must("apply")
 	if r := w.up1x(nil, "doctor"); r.code != 1 || !strings.Contains(r.stdout, "warning: Package notes: "+warning) {
 		t.Errorf("doctor = %d %q, want a warning of the tool", r.code, r.stdout)

@@ -11,7 +11,6 @@ func TestAWorkspaceWhoseFileDoesNotLoadIsReadAndGoesOnOnceItIsFixed(t *testing.T
 	if r := w.up1x(nil, "get", "services"); r.code == 0 || !strings.Contains(r.stderr, "has not been applied yet; run up1x apply") {
 		t.Errorf("get before the first apply = %d %s, want that there is none", r.code, r.stderr)
 	}
-	w.must("trust")
 	w.must("apply")
 	w.startedTimes(1)
 

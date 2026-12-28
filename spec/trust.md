@@ -42,8 +42,8 @@ here ([`cli.md`](cli.md#choosing-a-server)).
 
 ## `trust.yaml`
 
-A workspace is trusted on a machine when `trust.yaml` holds an entry for
-it whose digests match the workspace as it is now:
+`trust.yaml` holds an entry for each workspace that its owner has applied or
+trusted on this machine:
 
 ```yaml
 workspaces:
@@ -58,8 +58,8 @@ workspaces:
 | Field | Value |
 | --- | --- |
 | `path` | The path of the workspace folder, with every symbolic link resolved. One entry per path. |
-| `lock` | `sha256:` and the lowercase hex SHA-256 of the bytes of `up1x.lock`, or an empty string when the workspace has no lock file. |
-| `sources` | The digest of the Package sources: the items of `packages` in the root files, sorted, as a JSON array of strings, hashed as its canonical JSON (RFC 8785) with SHA-256 and written `sha256:<hex>`. The order of `packages` does not change it. |
+| `lock` | `sha256:` and the lowercase hex SHA-256 of the bytes of `up1x.lock`, or an empty string when the workspace has no lock file, as one without a Package from git. |
+| `sources` | The digest of the Package sources: the items of `packages` in the root files that are not local, sorted, as a JSON array of strings, hashed as its canonical JSON (RFC 8785) with SHA-256 and written `sha256:<hex>`. The order of `packages` does not change it. |
 | `profile` | The security profile that the workspace had ([`runs.md`](runs.md#security-profiles)): `serve` on a server, and otherwise the one of the Project. An entry without it, from before up1x kept it, counts as `local`. |
 | `agents` | `true` when the user [trusts agents](#trusting-agents) at their command line in the workspace. An entry without it, such as one from before up1x kept it, does not. |
 | `at` | When the entry was written, in RFC 3339 UTC. |
@@ -70,18 +70,31 @@ reader never sees a partial file.
 
 ## Trusting a workspace
 
-A workspace is trusted when `trust.yaml` has an entry for its path whose
-`lock` is the digest of `up1x.lock` as it is now, or when a rule covers it
-([below](#trusting-by-a-rule)). Before that, an apply of the workspace is
-refused with `WorkspaceNotTrusted`, before any Package is fetched or any
-plugin runs. A `up1x.lock` changed outside up1x, such as by `git pull`, needs
-the trust again. The details of the error say what to ask the user about:
+Who types `up1x apply` agrees to what the folder holds: the root files, the
+Packages of up1x and the local ones are never asked about, also not once they
+changed. Only a Package from outside, that is from git, needs trust, before it is
+fetched and before its plugin runs. An apply in a workspace of somebody else
+so runs what is in it, as `make` does. `up1x check`, `up1x expand` and `up1x apply
+--dry-run` show it before that, and run no program of a local Package while
+`trust.yaml` has no entry for the workspace.
+
+The first apply by its owner writes that entry, also without a Package from git. An
+agent is never the first: its apply to a workspace without an entry, but for a dry
+run, is refused with `OwnerAppliesFirst`, unless a rule covers the workspace
+([below](#trusting-by-a-rule)).
+
+A workspace with a Package from git is trusted when `trust.yaml` has an entry for its
+path whose `lock` is the digest of `up1x.lock` as it is now, or when a rule covers it.
+Before that, an apply of the workspace is refused with `WorkspaceNotTrusted`, before
+any Package is fetched or any plugin runs, and so are a check and an expand. A
+`up1x.lock` changed outside up1x, such as by `git pull`, needs the trust again. The
+details of the error say what to ask the user about:
 
 | Field | Value |
 | --- | --- |
 | `workspace` | The folder of the workspace. |
 | `lockChanged` | `true` when the user trusted the workspace with another `up1x.lock` than it has now, `false` when `trust.yaml` has no entry for it. |
-| `packages` | The items of `packages` in its files, in their order. |
+| `packages` | The items of `packages` in its files that are not local, in their order. |
 | `digest` | A digest of these items and of `up1x.lock`, for `expect` of `api/trust`. |
 
 A workspace with an item in `packages` that is no source, such as a URL with a
@@ -97,7 +110,7 @@ terminal, for an agent, with `--dry-run`, and with `--locked`, as a trust writes
 
 The built-in objects of a Package may depend on the security profile, and only
 those of the profile of the entry were shown. When the workspace has another one
-now, as when a server opens it or `spec.profile` changed, and a Package brings
+now, as when a server opens it or `spec.profile` changed, and a Package from git brings
 other built-in objects with it, an apply asks for a confirmation of the install
 table, or for `up1x trust`, before it makes any Run. An apply records the new
 profile. When the objects are the same, nothing is asked.
@@ -108,7 +121,7 @@ records the trust at once: running it is the consent, so it also runs
 without a terminal. Each time up1x writes the lock, it records the trust
 with the new digest.
 
-The install table lists each Package with its source, version, commit,
+The install table lists each Package from git with its source, version, commit,
 digest, how it differs from the lock file, its permissions and tools, the
 heaviest traits of each action of its kinds, and the built-in objects it
 creates under the security profile of the Project. Its `digest` is
@@ -140,10 +153,10 @@ trust:
 With `packages`, a rule holds only while each Package of the workspace has an
 address that one of the patterns matches. The address of a Package is its item in
 `packages` without the `@` and what follows: `github.com/budi/webapp`,
-`github.com/up1x/up1x//plugins/exec` or `git+https://example.com/tools`. That of
-an official Package, such as `exec@^0.1`, is the one it is short for,
-`github.com/up1x/up1x//plugins/exec`. A local Package is part of the workspace
-and counts for nothing here.
+`github.com/up1x/up1x//plugins/acme` or `git+https://example.com/tools`. That of
+an official Package, such as `acme@^0.1`, is the one it is short for,
+`github.com/up1x/up1x//plugins/acme`. A local Package is part of the workspace
+and counts for nothing here, as do those of up1x.
 
 What a rule trusts is applied without a question, new Packages included, and
 whatever `up1x.lock` says; also for an agent. No entry is written to

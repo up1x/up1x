@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "up1x.lock",
-  "description": "What a workspace has installed: each Interface the kernel brings with the digest of its spec, each Package with its source, version and the digest of its content, and each of its Definitions with the digest of its schema. up1x writes this file; it is committed with the workspace and never edited by hand.",
+  "description": "What a workspace has installed from git: each Package with its source, version, commit and the digest of its content, and each of its Definitions with the digest of its schema. up1x writes this file; it is committed with the workspace and never edited by hand.",
   "type": "object",
   "required": ["schemaVersion"],
   "properties": {
@@ -11,11 +11,11 @@
     },
     "policies": {
       "$ref": "#/$defs/digest",
-      "description": "The digest of the Policies of the workspace."
+      "description": "The digest of the Policies of the workspace. Only up1x 0.1.0-alpha.1 wrote it, and it is read and left out."
     },
     "interfaces": {
       "type": "array",
-      "description": "The Interfaces that the kernel brings to every Project, sorted by name.",
+      "description": "The Interfaces that the kernel brings to every Project, sorted by name. Only up1x 0.1.0-alpha.1 wrote them, and they are read and left out.",
       "items": {
         "type": "object",
         "required": ["name", "schema"],
@@ -53,7 +53,7 @@
           "commit": {
             "type": "string",
             "pattern": "^[0-9a-f]{40}$",
-            "description": "The git commit of a Package that is not local."
+            "description": "The git commit of the Package. Only up1x 0.1.0-alpha.1 wrote Packages without one, local ones, and they are read and left out."
           },
           "digest": {
             "$ref": "#/$defs/digest",
@@ -79,7 +79,7 @@
           },
           "officialSource": {
             "const": true,
-            "description": "The Package uses a group reserved for the official Packages of up1x and was accepted because its folder is under an official source of the user configuration."
+            "description": "The Package uses a group reserved for the official Packages of up1x and was accepted because its folder is under an official source of the user configuration. Only up1x 0.1.0-alpha.1 wrote it, for a local Package."
           },
           "definitions": {
             "type": "array",

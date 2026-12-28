@@ -11,7 +11,7 @@
     "timezone": "Asia/Makassar",
     "profile": "local",
     "groups": {"finance": ["user:alex"]},
-    "packages": ["runtime@^0.1.0-alpha.1", "github.com/example/webapp@^1.2"],
+    "packages": ["./pkgs/lamp", "github.com/example/webapp@^1.2"],
     "include": ["app/**/*.yaml"],
     "policies": [
       {"name": "prod-needs-approval", "when": "write", "kind": "Service", "labels": {"env": "prod"}, "approve": "owner"},

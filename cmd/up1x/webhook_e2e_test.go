@@ -77,9 +77,8 @@ func TestSignedWebhooksRunTheActionsOfTheirTriggersOnce(t *testing.T) {
 	w := newWorld(t)
 	w.write("up1x.yaml", webhookEntry)
 	// A command makes the store, where serve looks for the address.
-	w.must("trust")
+	w.must("status")
 	address := w.serve()
-	w.must("trust")
 	w.must("apply")
 	const key = "a key of the sender"
 	if r := w.up1xWithStdin(nil, key, "secret", "set", "hook"); r.code != 0 {
@@ -195,9 +194,8 @@ func TestAServerThatIsStoppedEndsWithItsLastRunThoughWebhooksKeepComing(t *testi
 		"triggers:\n  on-any: { source: source/any, run: [{ target: command/pushed, action: run }] }\n"+
 		"---\napiVersion: exec.up1x.dev/v1alpha1\nkind: Host\nmetadata: { name: local }\nspec: {}\n")
 	// A command makes the store, where serve looks for the address.
-	w.must("trust")
+	w.must("status")
 	address, stop := w.server()
-	w.must("trust")
 	w.must("apply")
 
 	// Each delivery is a Run of a second, and ten come each second.
@@ -287,9 +285,8 @@ func TestARoleThatGrantsWebhooksAloneGrantsNoSourceThatReadsTheServer(t *testing
 	w := newWorld(t)
 	w.write("up1x.yaml", webhookEntry)
 	// A command makes the store, where serve looks for the address.
-	w.must("trust")
+	w.must("status")
 	address := w.serve()
-	w.must("trust")
 	w.must("apply")
 	token := strings.TrimSpace(w.must("serve", "token", "create", "user:dewi").stdout)
 	dewi, err := daemon.ConnectRemote(t.Context(), daemon.RemoteOptions{URL: "http://" + address, Token: token})

@@ -12,7 +12,8 @@ Nothing needs to be set up for Claude Code, Gemini CLI and Cursor: up1x recogniz
 a variable that they set. For another agent, set `UP1X_AGENT=1` in its environment;
 [this list](../spec/agent-markers.md) shows how for Codex.
 
-The agent may read everything, change `up1x.yaml` and apply it. An Action that only reads,
+The agent may read everything, change `up1x.yaml` and apply it, once you applied the workspace
+yourself for the first time. An Action that only reads,
 such as asking [a lamp](packages.md) whether it is lit, runs at once. When it runs a command,
 or a service of its own outside a container, the Run waits, and `up1x` exits with code 4:
 
@@ -27,8 +28,8 @@ then you answer. `up1x status` lists all that waits.
 ### Let it run what it writes
 
 Answering every question of an agent that you sit next to is tiresome. In your own terminal,
-in the folder of the workspace, say that you trust it. That trusts the files and Packages of
-the workspace as they are too, so look first at what the agent changed:
+in the folder of the workspace, say that you trust it. That trusts the Packages that it has
+from git as they are too, so look first at what the agent changed:
 
 ```console
 $ up1x trust --agents
@@ -43,7 +44,7 @@ for:
 - what a Policy with `approve` guards;
 - what is known to be impossible to undo, such as removing a Volume with its data;
 - what runs as root;
-- a new Package.
+- a new Package from git.
 
 ## Without a shell
 

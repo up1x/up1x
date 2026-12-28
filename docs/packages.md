@@ -4,7 +4,7 @@ In this guide you make a kind `Lamp` out of the web API of a lamp. Then you read
 and turn it on with the commands that you know from [the tutorial](getting-started.md), and
 so can an AI agent. You write no program, only YAML.
 
-You need up1x and `git` ([how to install up1x](install.md)), and an API to call. The one here
+You need up1x ([how to install it](install.md)), and an API to call. The one here
 is of a lamp at `http://127.0.0.1:8000/kitchen`. A `GET` of it gives `{"lit": false}`, and a
 `POST` to `/on` below it turns the lamp on. Put your own API in its place, or read along.
 
@@ -81,20 +81,16 @@ lamps:
   desk: { url: "http://127.0.0.1:8000/desk" }
 ```
 
-Apply it. After the question about trust, up1x shows what your new kind can do:
+Apply it, and ask the lamp in the kitchen:
 
 ```console
 $ up1x apply
-...
-added lamp 0.1.0 (./pkgs/lamp)
-  kind lamp.example.com/Lamp
-    action show: read, reversible, idempotent, no dry run, user
-    action on: write, irreversible, not idempotent, no dry run, user
-the workspace /home/dev/lamps is trusted
+create Host/local (probe)
 create Project/lamps
 create Lamp/desk
 create Lamp/kitchen
-3 created
+Host/local probe Succeeded in 100ms (run/…2f0c4b1e)
+4 created
 $ up1x run kitchen
 Lamp/kitchen show Succeeded in 100ms (run/…188be99d)
 lit: false
@@ -184,6 +180,9 @@ repository, with the versions that they accept:
 packages:
   - github.com/you/lamp@^0.1
 ```
+
+A Package from elsewhere may bring programs, so up1x asks each of them once whether they
+trust it, and shows what it may do.
 
 For a new version, change `version` in `up1x-package.yaml`, and push the tag of that version.
 

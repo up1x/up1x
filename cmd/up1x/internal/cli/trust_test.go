@@ -126,12 +126,12 @@ func TestATrustedAgentIsAskedAboutWhatThePersonIsAskedAbout(t *testing.T) {
 	as("person", nil, cli.ExitSucceeded)
 
 	// It confirms no Package either.
-	w.write("pkgs/more/up1x-package.yaml", "package: { name: more, version: 1.0.0 }\n", 0o600)
+	w.gitPackage("blog", "1.0.0")
 	data, err := os.ReadFile(filepath.Join(w.dir, "up1x.yaml"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	w.write("up1x.yaml", strings.Replace(string(data), "[./pkgs/machines]", "[./pkgs/machines, ./pkgs/more]", 1), 0o600)
+	w.write("up1x.yaml", strings.Replace(string(data), "[./pkgs/machines]", "[./pkgs/machines, "+blog+"]", 1), 0o600)
 	if r := w.up1x(opts{env: agent}, "apply"); r.code != cli.ExitDenied || !strings.Contains(r.stderr, "AgentCannotTrust") {
 		t.Errorf("apply of a new Package by a trusted agent = %d %q, want it refused", r.code, r.stderr)
 	}
@@ -171,6 +171,8 @@ func TestARunThatWaitsForAnApprovalKeepsWaitingOnceAgentsAreTrusted(t *testing.T
 func TestAnApplyAtATerminalAsksWhetherToTrustTheWorkspace(t *testing.T) {
 	t.Parallel()
 	w := newWS(t)
+	w.gitPackage("blog", "1.0.0")
+	w.list(blog)
 	record, lock := filepath.Join(w.home(), ".up1x", "trust.yaml"), filepath.Join(w.dir, "up1x.lock")
 	read := func(file string) string {
 		t.Helper()
@@ -194,11 +196,11 @@ func TestAnApplyAtATerminalAsksWhetherToTrustTheWorkspace(t *testing.T) {
 	} {
 		r := w.up1x(tc.o, tc.args...)
 		if r.code != cli.ExitDenied || strings.Contains(r.stdout+r.stderr, question) || !strings.Contains(r.stderr, "WorkspaceNotTrusted") ||
-			!strings.Contains(r.stderr, "run up1x trust") || !strings.Contains(r.stderr, "a rule under trust in config.yaml") || !strings.Contains(r.stderr, "- ./pkgs/machines\n") {
+			!strings.Contains(r.stderr, "run up1x trust") || !strings.Contains(r.stderr, "a rule under trust in config.yaml") || !strings.Contains(r.stderr, "- "+blog+"\n") {
 			t.Errorf("%v with %+v = %d %q %q, want it refused with both ways to trust it", tc.args, tc.o, r.code, r.stdout, r.stderr)
 		}
 	}
-	never := "you have not trusted the workspace " + w.dir + " on this machine yet\nits files install Packages, whose programs run on this machine:\n  ./pkgs/machines\n" + question
+	never := "you have not trusted the workspace " + w.dir + " on this machine yet\nits files install Packages, whose programs run on this machine:\n  " + blog + "\n" + question
 	if r := w.up1x(opts{terminal: true, stdin: "n\n"}, "apply"); r.code != cli.ExitFailed || r.stdout != never {
 		t.Errorf("apply answered with no = %d %q %q, want the question alone", r.code, r.stdout, r.stderr)
 	}
@@ -217,7 +219,7 @@ func TestAnApplyAtATerminalAsksWhetherToTrustTheWorkspace(t *testing.T) {
 		t.Errorf("the next apply = %d %q %q, want no question", r.code, r.stdout, r.stderr)
 	}
 
-	w.write("up1x.lock", strings.Replace(read(lock), "version: 1.0.0", "version: 1.0.1", 1), 0o600)
+	w.write("up1x.lock", read(lock)+"# merged\n", 0o600)
 	changed := "the up1x.lock of the workspace " + w.dir + " on this machine changed outside up1x since you trusted it\n"
 	if r := w.up1x(opts{terminal: true, stdin: "\n"}, "apply"); r.code != cli.ExitFailed || !strings.HasPrefix(r.stdout, changed) || read(record) != trusted {
 		t.Errorf("apply with a changed lock = %d %q %q, want the question and trust.yaml as it was", r.code, r.stdout, r.stderr)
@@ -230,6 +232,8 @@ func TestAnApplyAtATerminalAsksWhetherToTrustTheWorkspace(t *testing.T) {
 func TestALockedApplyNeverAsksForTrust(t *testing.T) {
 	t.Parallel()
 	w := newWS(t)
+	w.gitPackage("blog", "1.0.0")
+	w.list(blog)
 	lock, record := filepath.Join(w.dir, "up1x.lock"), filepath.Join(w.home(), ".up1x", "trust.yaml")
 	refused := func(when string) {
 		t.Helper()
@@ -250,27 +254,25 @@ func TestALockedApplyNeverAsksForTrust(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	w.write("up1x.lock", strings.Replace(string(data), "version: 1.0.0", "version: 0.9.0", 1), 0o600)
-	refused("with one that is out of date")
+	w.write("up1x.lock", string(data)+"# merged\n", 0o600)
+	refused("with one that changed")
 }
 
 func TestAWorkspaceThatChangesDuringTheQuestionIsAskedAboutAgain(t *testing.T) {
 	w := newWSInProcess(t)
-	w.write("pkgs/more/up1x-package.yaml", "package: { name: more, version: 1.0.0 }\n", 0o600)
-	entry := files()["up1x.yaml"]
-	change := func(to string) {
-		w.write("up1x.yaml", strings.Replace(entry, "[./pkgs/machines]", to, 1), 0o600)
-	}
-	const both = "[./pkgs/machines, ./pkgs/more]"
+	w.gitPackage("blog", "1.0.0")
+	w.gitPackage("more", "1.0.0")
+	const more = "github.com/acme/more@^1"
+	w.list(blog)
 	record := filepath.Join(w.home(), ".up1x", "trust.yaml")
-	r := w.up1x(opts{terminal: true, in: &answers{func() string { change(both); return "y" }, func() string { return "n" }}}, "apply")
-	if r.code != cli.ExitFailed || strings.Count(r.stdout, "[y/N]") != 2 || !strings.HasSuffix(r.stdout, "\n  ./pkgs/machines\n  ./pkgs/more\nTrust it as it is now? [y/N] ") {
+	r := w.up1x(opts{terminal: true, in: &answers{func() string { w.list(blog, more); return "y" }, func() string { return "n" }}}, "apply")
+	if r.code != cli.ExitFailed || strings.Count(r.stdout, "[y/N]") != 2 || !strings.HasSuffix(r.stdout, "\n  "+blog+"\n  "+more+"\nTrust it as it is now? [y/N] ") {
 		t.Errorf("apply = %d %q %q, want the second question to show both Packages", r.code, r.stdout, r.stderr)
 	}
 	if _, err := os.Stat(record); err == nil {
 		t.Error("trust.yaml is there after a no")
 	}
-	if r := w.up1x(opts{terminal: true, in: &answers{func() string { change("[./pkgs/machines]"); return "y" }, func() string { return "y" }}}, "apply"); r.code != 0 || strings.Count(r.stdout, "[y/N]") != 2 {
+	if r := w.up1x(opts{terminal: true, in: &answers{func() string { w.list(blog); return "y" }, func() string { return "y" }}}, "apply"); r.code != 0 || strings.Count(r.stdout, "[y/N]") != 2 {
 		t.Errorf("apply = %d %q %q, want it done after the second yes", r.code, r.stdout, r.stderr)
 	}
 }
@@ -278,6 +280,8 @@ func TestAWorkspaceThatChangesDuringTheQuestionIsAskedAboutAgain(t *testing.T) {
 func TestAWorkspaceThatARuleTrustsNeedsNoTerminal(t *testing.T) {
 	t.Parallel()
 	w := newWS(t)
+	w.gitPackage("blog", "1.0.0")
+	w.list(blog)
 	if r := w.must("status"); !strings.Contains(r.stdout, "is not trusted on this machine yet") {
 		t.Errorf("status = %q, want it to say that the workspace is not trusted", r.stdout)
 	}
@@ -289,7 +293,7 @@ func TestAWorkspaceThatARuleTrustsNeedsNoTerminal(t *testing.T) {
 	}{
 		{"trust:\n  - { name: home, path: shop, allow: true }\n", cli.ExitFailed, "config.yaml:2:"},
 		{"trust: [{ name: home, path: ~/other/**, allow: true }]\n", cli.ExitDenied, "WorkspaceNotTrusted"},
-		{"trust: [{ name: home, path: ~/*, packages: [], allow: true }]\n", cli.ExitSucceeded, ""},
+		{"trust: [{ name: home, path: ~/*, packages: [\"github.com/acme/*\"], allow: true }]\n", cli.ExitSucceeded, ""},
 	} {
 		if err := os.WriteFile(config, []byte(tc.config), 0o600); err != nil {
 			t.Fatal(err)
@@ -309,7 +313,7 @@ func TestStatusCountsARuleOnlyForThePackagesItNames(t *testing.T) {
 	const not = "is not trusted on this machine yet"
 	w.config("trust: [{ name: home, path: ~/**, packages: [\"github.com/acme/**\"], allow: true }]\n")
 	if r := w.must("status"); strings.Contains(r.stdout, not) {
-		t.Errorf("status = %q, want the rule to count for a workspace with local Packages", r.stdout)
+		t.Errorf("status = %q, want nothing about trust for a workspace with local Packages", r.stdout)
 	}
 	entry := files()["up1x.yaml"]
 	w.write("up1x.yaml", strings.Replace(entry, "[./pkgs/machines]", "[github.com/evil/tool@^1]", 1), 0o600)
@@ -317,8 +321,8 @@ func TestStatusCountsARuleOnlyForThePackagesItNames(t *testing.T) {
 		t.Errorf("status = %q, want it to say that the workspace is not trusted", r.stdout)
 	}
 	w.write("up1x.yaml", "up1x: [\n", 0o600)
-	if r := w.up1x(opts{}, "status"); !strings.Contains(r.stdout, not) {
-		t.Errorf("status = %d %q %q with files that cannot be read, want it to say that the workspace is not trusted", r.code, r.stdout, r.stderr)
+	if r := w.up1x(opts{}, "status"); !strings.Contains(r.stdout, "has not been applied yet") {
+		t.Errorf("status = %d %q %q with files that cannot be read, want it to say that the workspace is not applied", r.code, r.stdout, r.stderr)
 	}
 }
 

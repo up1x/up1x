@@ -27,7 +27,6 @@ spec:
     - id: cmd
       template: { apiVersion: exec.up1x.dev/v1alpha1, kind: Command, spec: { argv: [echo, "${self.spec.word}"] } }
 `)
-	w.must("trust")
 	w.must("apply")
 	me := strings.TrimPrefix(w.envValue("USER"), "user:")
 	theirs := func(kind, apiVersion, name string, spec map[string]any) {

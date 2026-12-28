@@ -61,7 +61,6 @@ func TestACronSourceEmitsOnItsScheduleAndARestartedKernelEmitsNothingTwice(t *te
 
 	cron := root + "{ type: cron, schedule: \"* * * * * *\", timezone: UTC }\n"
 	w.write("up1x.yaml", cron)
-	w.must("trust")
 	w.must("apply")
 
 	// A webhook needs up1x serve, and logtail is not supported yet: the
@@ -151,7 +150,6 @@ func TestASuspendedSourceEmitsNothingAndASuspendedTriggerRunsNothing(t *testing.
 		w.must("apply")
 	}
 	w.write("up1x.yaml", "up1x: 1\nproject: { name: clock }\n")
-	w.must("trust")
 	declare("", "")
 	runs := func() int { return len(w.triggerRuns("noted")) }
 	if !eventually(func() bool { return runs() > 0 }) {
@@ -230,7 +228,6 @@ func TestACronSourceTriggersACommandOncePerTimeAsThePrincipalWhoAppliedTheTrigge
 	trigger := "triggers:\n  on-tick:\n    source: source/every-second\n" +
 		"    run: [{ target: command/tick, action: run, with: { at: \"${event.data.scheduledTime}\" } }]\n"
 	w.write("up1x.yaml", entry+trigger)
-	w.must("trust")
 	w.must("apply")
 
 	// What is not supported yet, a when on a field the events of the Source
@@ -326,7 +323,6 @@ func TestAKernelServiceKeepsACronSourceMakingRunsWithNoClient(t *testing.T) {
 		"commands:\n  tock: { argv: [\"true\"] }\n"+
 		"sources:\n  every-second: { type: cron, schedule: \"* * * * * *\", timezone: UTC, concurrency: allow }\n"+
 		"triggers:\n  on-tick:\n    source: source/every-second\n    run: [{ target: command/tock, action: run }]\n")
-	w.must("trust")
 	w.stopKernel()
 	// The kernel runs as its service manager would run it. The context of the
 	// test ends before its cleanup, and would kill the kernel while that stops

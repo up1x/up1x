@@ -28,7 +28,6 @@ func byHand(t *testing.T, more string) *world {
 	t.Helper()
 	w := newWorld(t)
 	w.write("up1x.yaml", byHandRoot+more)
-	w.must("trust")
 	w.must("apply")
 	return w
 }
@@ -188,7 +187,6 @@ func TestTheProfileServeAsksAboutWhatAPersonTypes(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
 	w.write("up1x.yaml", strings.Replace(byHandRoot, "name: shop }", "name: shop, profile: serve }", 1))
-	w.must("trust")
 	w.must("apply")
 	if r := w.up1x(nil, "run", "command/hello"); r.code != 4 {
 		t.Errorf("run = %d %q, want it to wait for an approval", r.code, r.stderr)

@@ -92,17 +92,17 @@ var finalPhases = []kinds.Phase{
 }
 
 // printNotLoaded says what to do for a kernel that has nothing installed, as
-// notLoaded, its error, tells: a workspace that the user does not trust yet is
-// trusted before it is applied.
+// notLoaded, its error, tells: a workspace with Packages from outside that the user
+// does not trust yet is trusted before it is applied.
 func (s *session) printNotLoaded(notLoaded error) error {
 	if s.remote == nil {
 		folder, err := userFolder()
 		if err != nil {
 			return err
 		}
-		if _, trusted, err := folder.Lookup(s.entry.Dir); err != nil {
+		if _, known, err := folder.Lookup(s.entry.Dir); err != nil {
 			return err
-		} else if !trusted && !s.ruleTrusts() {
+		} else if !known && s.needsTrust() {
 			say(s.env.Stdout, "%s\n", msg(msgNotTrusted, s.entry.Dir))
 			return nil
 		}
@@ -112,11 +112,9 @@ func (s *session) printNotLoaded(notLoaded error) error {
 	return nil
 }
 
-// ruleTrusts reports whether a rule of the user trusts the workspace as its files are.
-func (s *session) ruleTrusts() bool {
-	if len(s.cfg.Trust) == 0 {
-		return false
-	}
+// needsTrust reports whether the files of the workspace, which trust.yaml does not
+// have, list a Package from outside that no rule of the user trusts.
+func (s *session) needsTrust() bool {
 	root, err := os.OpenRoot(s.entry.Dir)
 	if err != nil {
 		return false
@@ -126,8 +124,12 @@ func (s *session) ruleTrusts() bool {
 	if err != nil {
 		return false
 	}
+	items, err := apply.OutsideItems(files)
+	if err != nil || len(items) == 0 {
+		return false
+	}
 	rule, err := apply.TrustedBy(s.cfg, s.entry.Dir, files)
-	return err == nil && rule != ""
+	return err == nil && rule == ""
 }
 
 // objectsOfPackages returns the objects of those of all that come from Packages.

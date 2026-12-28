@@ -179,17 +179,21 @@ func (s *Store) Workspace() string {
 // the transaction began.
 func (t *Tx) Workspace() string { return t.workspace }
 
-// InstalledLock returns the digest of the lock of what the latest apply
-// of the workspace installed, or "" when no apply has been stored.
-func (t *Tx) InstalledLock(ctx context.Context) (string, error) {
-	v, _, err := t.meta(ctx, "installedLock")
-	return v, err
+// InstalledContent returns the digest of what the latest apply of the workspace
+// installed, and whether an apply has been stored. One of up1x 0.1.0-alpha.1
+// recorded no such digest, which is then empty.
+func (t *Tx) InstalledContent(ctx context.Context) (digest string, applied bool, err error) {
+	digest, applied, err = t.meta(ctx, "installedContent")
+	if err == nil && !applied {
+		_, applied, err = t.meta(ctx, "installedLock")
+	}
+	return digest, applied, err
 }
 
-// SetInstalledLock records digest as the digest of the lock of what an
-// apply of the workspace installed.
-func (t *Tx) SetInstalledLock(ctx context.Context, digest string) error {
-	return t.setMeta(ctx, "installedLock", digest)
+// SetInstalledContent records digest as the digest of what an apply of the
+// workspace installed.
+func (t *Tx) SetInstalledContent(ctx context.Context, digest string) error {
+	return t.setMeta(ctx, "installedContent", digest)
 }
 
 // InstalledEntry returns the entry file that the latest apply of the

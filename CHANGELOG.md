@@ -7,7 +7,7 @@ plugin has a changelog of its own, in `plugins/<name>/CHANGELOG.md`.
 
 ### Upgrade notes
 
-- `exec`, `runtime`, `events`, `flow` and `http` are part of up1x now. Take them out of `packages` in each `up1x.yaml`, and run `up1x apply`.
+- `exec`, `runtime`, `events`, `flow` and `http` are part of up1x now. Take them out of `packages` in each `up1x.yaml`, and run `up1x apply`, which writes `up1x.lock` anew or removes it. A Package that names one of them under `dependencies` writes the lowest version it needs, such as `http@>=0.1.0`.
 
 ### Added
 
@@ -16,6 +16,9 @@ plugin has a changelog of its own, in `plugins/<name>/CHANGELOG.md`.
 ### Changed
 
 - The five plugins of up1x come with the program and have its version. Their kinds are there in every workspace, without a line under `packages`, a download or `git`, and `up1x apply` works offline. Each still runs as a process of its own.
+- up1x asks for trust only for Packages from git, before it fetches them. Your own files and the Packages in the folder of a workspace are applied without a question, as you type `up1x apply` yourself. In a folder of somebody else, look first with `up1x check` and `up1x apply --dry-run`, which run nothing of it.
+- An AI agent cannot be the first to apply a workspace: you run `up1x apply` there once.
+- `up1x.lock` holds only Packages from git, and there is none without them.
 - `host/local`, this machine, is there in every local workspace, also in one that runs no command.
 - The download of up1x is half as large, without what only a debugger reads.
 - `up1x check` and `up1x apply` compare the parts and the calls of a kind that you built from others with the kinds that they use: a field that is not there, a value or an expression of another type, and a required field that is left out are told with their line. Before, you found out when you used the kind.

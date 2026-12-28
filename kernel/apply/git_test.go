@@ -222,8 +222,8 @@ func TestOnlyARepositoryOfUp1xUsesItsGroups(t *testing.T) {
 	}
 	h.Commit("up1x/up1x", official, "plugins/motd/v0.1.0")
 	e.write("up1x.yaml", gitEntry("motd@^0.1"))
-	if p := e.trust().Table.Packages[0]; p.OfficialSource {
-		t.Errorf("table = %+v, want no development mode for a released Package", p)
+	if table := e.trust().Table.Packages; len(table) != 1 || table[0].Name != "motd" {
+		t.Errorf("table = %+v, want the released Package", table)
 	}
 }
 

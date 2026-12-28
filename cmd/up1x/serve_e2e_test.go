@@ -140,11 +140,9 @@ func TestTwoPeopleShareAServerOverTLS(t *testing.T) {
 		"---\napiVersion: up1x.dev/v1alpha1\nkind: RoleBinding\nmetadata: { name: ops }\nspec: { role: ops, subjects: [\"user:joko\"] }\n"+
 		"---\napiVersion: up1x.dev/v1alpha1\nkind: RoleBinding\nmetadata: { name: owners }\nspec: { role: owner, subjects: [\"user:siti\"] }\n")
 	// The operator tried it on a local kernel, which gives way to the server.
-	w.must("trust")
 	w.must("apply", "--save-only")
 	cert, key := certificate(t)
 	address := w.serve("--tls-cert", cert, "--tls-key", key)
-	w.must("trust")
 	w.must("apply", "--save-only")
 	config := "contexts: { team: { url: \"https://" + address + "\", caFile: " + cert + " } }\n"
 	token := func(who string) string { return strings.TrimSpace(w.must("serve", "token", "create", who).stdout) }
@@ -251,9 +249,8 @@ func TestACommandThatWaitsForItsRunOutlastsARestartOfTheServer(t *testing.T) {
 		"---\napiVersion: exec.up1x.dev/v1alpha1\nkind: Host\nmetadata: { name: local }\nspec: {}\n"+
 		"---\napiVersion: up1x.dev/v1alpha1\nkind: RoleBinding\nmetadata: { name: owners }\nspec: { role: owner, subjects: [\"user:siti\"] }\n")
 	// A command makes the store, where serve looks for the address.
-	w.must("trust")
+	w.must("status")
 	address, stop := w.server()
-	w.must("trust")
 	w.must("apply")
 	siti := newPerson(t, "contexts: { team: { url: \"http://"+address+"\" } }\n", strings.TrimSpace(w.must("serve", "token", "create", "user:siti").stdout))
 	cmd := siti.command("run", "command/slow")

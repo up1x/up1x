@@ -41,7 +41,6 @@ func TestAScheduleThatWillNotRunByItselfIsWarnedOf(t *testing.T) {
 	}
 	const stops = "Source/nightly works only while the kernel runs, which stops 10 minutes after the last command"
 	w.write("up1x.yaml", root)
-	w.must("trust")
 	for name, tt := range map[string]struct{ more, message, suggestion string }{
 		"a Command": {
 			trigger("command/backup", "run"),
@@ -105,7 +104,6 @@ func TestThePolicyThatACheckSuggestsLetsItsTargetRunAlone(t *testing.T) {
 		"triggers:\n  save:\n    source: source/second\n    throttle: { per: \"'all'\", window: 1h }\n" +
 		"    run: [{ target: command/backup, action: run }, { target: command/tidy, action: run }, { target: workflow/night, action: run }, { target: command/" + long + ", action: run }]\n"
 	w.write("up1x.yaml", root)
-	w.must("trust")
 	names := map[string]bool{}
 	policies := "policies:\n"
 	found := w.unattended()

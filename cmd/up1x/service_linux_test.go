@@ -24,7 +24,6 @@ func TestAServiceOfTheMachineRunsAsRootOnceApproved(t *testing.T) {
 	head := "up1x: 1\nproject: { name: shop }\n"
 	w.write("up1x.yaml", head+"services:\n  web:\n    backend: systemd\n    scope: system\n    restart: always\n"+
 		"    config: { file: web.conf, path: "+conf+" }\n    command: [/bin/sh, -c, 'exec sleep 3600 <\"$0\"', \"{config}\"]\n")
-	w.must("trust")
 	// approve approves the Run of action that the apply makes.
 	approve := func(action string) {
 		t.Helper()

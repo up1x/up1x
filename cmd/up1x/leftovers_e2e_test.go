@@ -28,7 +28,6 @@ spec:
     - id: cmd
       template: { apiVersion: exec.up1x.dev/v1alpha1, kind: Command, spec: { argv: [echo, a] } }
 `)
-	w.must("trust")
 	w.must("apply")
 	runs := w.runs()
 	if r := w.up1x(nil, "run", "app/shop", "go", "--dry-run"); r.code != 2 || !strings.Contains(r.stderr, "NotSupported") || !strings.Contains(r.stderr, "Composition") {
@@ -61,7 +60,6 @@ func processes(t *testing.T) *world {
 	w := newWorld(t)
 	w.write("up1x.yaml", "up1x: 1\nproject: { name: shop }\n"+
 		"commands: { hello: { argv: [echo, hello] } }\nservices: { web: { backend: process, command: [sleep, \"3600\"] } }\n")
-	w.must("trust")
 	w.must("apply")
 	return w
 }

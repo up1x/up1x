@@ -53,6 +53,10 @@ type Source struct {
 	Exact string
 }
 
+// Outside reports whether the Package comes from outside the workspace and up1x:
+// from git, as an official one that is not part of up1x does too.
+func (s Source) Outside() bool { return s.Kind == Official || s.Kind == Git }
+
 // matches reports whether the source takes version v.
 func (s Source) matches(v semver.Version) bool {
 	if s.Exact != "" {
@@ -123,7 +127,7 @@ func ParseSource(item string) (Source, error) {
 	}
 	at := strings.LastIndexByte(item, '@')
 	if at <= 0 || at == len(item)-1 {
-		return Source{}, fmt.Errorf("the Package source %q must be a local path starting with ./ or ../, or be written <source>@<version>, such as runtime@^0.1.0-alpha.1", item)
+		return Source{}, fmt.Errorf("the Package source %q must be a local path starting with ./ or ../, or be written <source>@<version>, such as github.com/acme/webapp@^1.2", item)
 	}
 	from, version := item[:at], item[at+1:]
 	src := Source{Item: item, Kind: Git}

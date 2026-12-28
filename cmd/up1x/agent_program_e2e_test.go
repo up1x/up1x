@@ -61,7 +61,6 @@ func TestAnAgentWithoutAShellGetsNoneFromAService(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
 	w.write("up1x.yaml", programsRoot+"commands: { reset: { argv: [touch, reset] } }\n")
-	w.must("trust")
 	w.must("apply")
 	a := w.agent()
 	reset := a.call("up1x_run", `{"up1x_target":"command/reset"}`)
@@ -116,7 +115,6 @@ func TestTheProgramOfAServiceIsAskedAboutWhileAnAgentWroteItLast(t *testing.T) {
 	}
 	// What a person writes in the file runs at once.
 	w.write("up1x.yaml", webService(writes("mine", "")))
-	w.must("trust")
 	applyAs(nil, 0)
 	w.wantRan("applied by a person", "mine")
 
@@ -157,11 +155,12 @@ func TestAnAllowThatNamesTheAgentFreesTheProgramsOfTheFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	w := newWorld(t)
+	w.write("up1x.yaml", programsRoot)
+	w.must("apply")
 	allow := func(by string) string {
 		return "policies: [{ name: a, kind: Service, action: apply, allow: true" + by + " }]\n"
 	}
 	w.write("up1x.yaml", webService(writes("one", ""))+allow(""))
-	w.must("trust")
 	if r := w.up1x([]string{"UP1X_AGENT=1"}, "apply"); r.code != 4 {
 		t.Fatalf("apply of an agent with an allow for anyone = %d %q, want it to wait for an approval", r.code, r.stderr)
 	}
@@ -187,7 +186,6 @@ func TestWhatAnAgentStopsOrRunsInAContainerIsNotAskedAbout(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
 	w.write("up1x.yaml", webService(writes("mine", "")))
-	w.must("trust")
 	w.must("apply")
 	w.wantRan("applied by a person", "mine")
 	if r := w.up1x([]string{"UP1X_AGENT=1"}, "stop", "service/web"); r.code != 0 {

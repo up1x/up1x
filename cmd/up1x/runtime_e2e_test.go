@@ -112,7 +112,6 @@ func TestAServiceInDockerWithANetworkAndAVolume(t *testing.T) {
 	services := "services:\n  " + web + ":\n    backend: docker\n    image: busybox:1.36\n    command: [sleep, \"3600\"]\n    restart: always\n" +
 		"    networks: [network/" + net + "]\n    volumes: [{ volume: volume/" + data + ", path: /data }, { volume: volume/" + old + ", path: /old }]\n"
 	w.write("up1x.yaml", head+"networks:\n  "+net+": {}\n"+volumes+services)
-	w.must("trust")
 	w.must("apply")
 
 	container = w.host(web)
@@ -232,7 +231,6 @@ func TestOneYesTakesDownAServiceItsNetworkAndItsVolume(t *testing.T) {
 	w := newWorld(t)
 	w.write("up1x.yaml", "up1x: 1\nproject: { name: shop }\nnetworks: { "+net+": {} }\nvolumes: { "+data+": {} }\n"+
 		"services:\n  "+web+": { backend: docker, image: \"busybox:1.36\", command: [sleep, \"3600\"], restart: always, networks: [network/"+net+"], volumes: [{ volume: volume/"+data+", path: /data }] }\n")
-	w.must("trust")
 	w.must("apply")
 	host = w.host(web)
 	if r := w.up1x(nil, "logs", "service/"+web); r.code != 2 || !strings.Contains(r.stderr, "run: docker logs "+host+"\n") {
@@ -269,7 +267,6 @@ func TestASuspendedContainerStaysStoppedAndRunsOnWithItsData(t *testing.T) {
 	}
 	// One that starts suspended builds no image and makes no container.
 	declare("    suspend: true\n")
-	w.must("trust")
 	w.must("apply")
 	if got := w.readyReason("service/" + db); got != "False Suspended" {
 		t.Errorf("Ready = %q, want False Suspended", got)
@@ -393,7 +390,6 @@ spec:
           env: { DB: "${db.status.outputs.host}", ID: "${db.status.outputs.container}", NET: "${net.status.outputs.name}", DATA: "${data.status.outputs.name}" }
 `)
 	w.write("up1x.yaml", "up1x: 1\nproject: { name: shop }\npackages: [./pkgs/site]\nsites: { "+name+": {} }\n")
-	w.must("trust")
 	w.must("apply")
 
 	webHost, dbHost = w.host(web), w.host(db)

@@ -137,8 +137,6 @@ type Catalog struct {
 	shorthands map[string]*Kind
 	// contested maps each shorthand key that several kinds claim to them.
 	contested map[string][]*Kind
-	// official holds the Packages accepted through an official source.
-	official map[*packages.Package]bool
 	// builtIn holds the groups of the Interfaces that the kernel brings.
 	builtIn map[string]bool
 }
@@ -149,7 +147,6 @@ func newCatalog() *Catalog {
 		byName:     map[string]*Kind{},
 		shorthands: map[string]*Kind{},
 		contested:  map[string][]*Kind{},
-		official:   map[*packages.Package]bool{},
 		builtIn:    map[string]bool{},
 	}
 	for _, n := range kinds.KernelNames() {
@@ -180,13 +177,6 @@ func (c *Catalog) Kinds() []*Kind {
 		return cmp.Compare(a.Name(), b.Name())
 	})
 	return out
-}
-
-// OfficialSource reports whether the Package p was accepted through an
-// official source of the user configuration, which it needs because it
-// uses a group reserved for the official Packages of up1x.
-func (c *Catalog) OfficialSource(p *packages.Package) bool {
-	return c.official[p]
 }
 
 // NotFoundError reports a name that no installed kind or Interface answers to.

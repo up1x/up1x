@@ -327,22 +327,12 @@ func localDev(more string) string {
 	return devEntry + more
 }
 
-// confirm applies the workspace and confirms its Packages.
-func (e *wsEnv) confirm() *apply.WorkspaceResult {
-	e.t.Helper()
-	res, err := e.try(apply.WorkspaceRequest{})
-	if err != nil || res.NeedsConfirmation == nil {
-		e.t.Fatalf("apply = %+v, %v; want a confirmation", res, err)
-	}
-	return e.apply(apply.WorkspaceRequest{Confirm: res.NeedsConfirmation.Digest})
-}
-
 func TestWhatAPackageWasHasTheTraitsOfTheRootFiles(t *testing.T) {
-	e := newWorkspace(t, wsFiles(localDev("traits: [{ kind: Host, action: deploy, set: { reversibility: irreversible, agentic: true } }]\n")))
+	e := newFromGit(t, wsFiles(localDev("traits: [{ kind: Host, action: deploy, set: { reversibility: irreversible, agentic: true } }]\n")))
 	e.trust()
 	e.apply(apply.WorkspaceRequest{})
-	e.write("pkgs/dev/defs/host.yaml", strings.Replace(files["pkgs/dev/defs/host.yaml"], "idempotent: true, dryRun: true", "idempotent: false, dryRun: true", 1))
-	res, err := e.try(apply.WorkspaceRequest{DryRun: true})
+	e.tag("dev", "1.1.0", map[string]string{"defs/host.yaml": strings.Replace(files["pkgs/dev/defs/host.yaml"], "idempotent: true, dryRun: true", "idempotent: false, dryRun: true", 1)})
+	res, err := e.try(apply.WorkspaceRequest{DryRun: true, Update: &apply.Update{}})
 	if err != nil || res.NeedsConfirmation == nil || res.NeedsConfirmation.Packages[0].Was == nil {
 		t.Fatalf("apply = %+v, %v; want a confirmation of a change", res, err)
 	}
@@ -374,18 +364,18 @@ func TestAnUpgradeMayDropAChildOfAComposition(t *testing.T) {
 	dropped := head + "  actions:\n" + actions
 	dropped = strings.Replace(dropped, "        - { id: second, child: web, action: up }\n", "", 1)
 	e.write("pkgs/svc/defs/site.yaml", dropped)
-	e.confirm()
+	e.apply(apply.WorkspaceRequest{})
 
 	// A Site that does not fit is told once, not again for each child.
 	e.write("pkgs/svc/defs/site.yaml", strings.Replace(dropped, "dbTest: { type: object, additionalProperties: true }", "dbTest: { type: object, required: [size], additionalProperties: true }", 1))
-	before, keys := e.lockFile(), e.keys()
+	keys := e.keys()
 	_, err := e.try(apply.WorkspaceRequest{DryRun: true})
 	ae := refused(t, err, apply.ReasonInvalidSpec)
 	if d, ok := ae.Details.(apply.InvalidDetails); !ok || len(d.Objects) != 1 || d.Objects[0].Target.Kind != "Site" {
 		t.Errorf("details = %+v, want the Site alone", ae.Details)
 	}
-	if e.lockFile() != before || !slices.Equal(e.keys(), keys) {
-		t.Error("a refused apply changed the lock or the store")
+	if !slices.Equal(e.keys(), keys) {
+		t.Error("a refused apply changed the store")
 	}
 }
 
@@ -396,10 +386,9 @@ func TestAnUpgradeThatDropsTheKindOfABuiltInPlansItsDeleteFirst(t *testing.T) {
 	e.write("pkgs/dev/defs/host.yaml", "")
 	e.write("pkgs/dev/defs/command.yaml", strings.Replace(files["pkgs/dev/defs/command.yaml"], ", x-up1x-ref: { kind: dev.example.com/Host }", "", 1))
 	e.write("pkgs/dev/up1x-package.yaml", strings.Replace(files["pkgs/dev/up1x-package.yaml"], "[Host, Command]", "[Command]", 1))
-	before := e.lockFile()
-	plan, err := e.try(apply.WorkspaceRequest{Update: &apply.Update{}, DryRun: true})
-	if err != nil || plan.NeedsConfirmation == nil {
-		t.Fatalf("plan = %+v, %v; want a confirmation", plan, err)
+	plan, err := e.try(apply.WorkspaceRequest{DryRun: true})
+	if err != nil {
+		t.Fatal(err)
 	}
 	if len(plan.Changes) != 1 || plan.Changes[0].Target != hostRef("local") || plan.Changes[0].Prune == nil || len(plan.Warnings) != 1 {
 		t.Errorf("plan = %s %q, want the delete of Host local and a warning", stringOf(t, plan.Changes), plan.Warnings)
@@ -407,9 +396,9 @@ func TestAnUpgradeThatDropsTheKindOfABuiltInPlansItsDeleteFirst(t *testing.T) {
 	if rec, _ := e.host("local"); rec.Object.Status["deletionRequested"] != nil {
 		t.Error("the dry run asked for the delete")
 	}
-	_, err = e.try(apply.WorkspaceRequest{Update: &apply.Update{}, Confirm: plan.NeedsConfirmation.Digest})
-	if d, ok := refused(t, err, apply.ReasonPackageInUse).Details.(apply.InUseDetails); !ok || len(d.Runs) != 1 || e.lockFile() != before {
-		t.Errorf("update = %v, want one Run and the lock as it was", err)
+	_, err = e.try(apply.WorkspaceRequest{})
+	if d, ok := refused(t, err, apply.ReasonPackageInUse).Details.(apply.InUseDetails); !ok || len(d.Runs) != 1 {
+		t.Errorf("apply = %v, want one Run", err)
 	}
 
 	// An object that is not a built-in one still blocks the plan.
@@ -430,18 +419,18 @@ func TestAnUpgradeGoesWithTheRootFilesThatFitIt(t *testing.T) {
 	e.apply(apply.WorkspaceRequest{})
 	e.write("pkgs/dev/objects/local.yaml", "apiVersion: dev.example.com/v1\nkind: Host\nmetadata: { name: local }\nspec: { image: newer }\n")
 	e.write("pkgs/dev/defs/command.yaml", strings.Replace(files["pkgs/dev/defs/command.yaml"], "run: { type: string }", "text: { type: string }", 1))
-	before, keys := e.lockFile(), e.keys()
+	keys := e.keys()
 
 	// The root files still write the old field.
 	_, err := e.try(apply.WorkspaceRequest{DryRun: true})
 	if d, ok := refused(t, err, apply.ReasonInvalidSpec).Details.(apply.InvalidDetails); !ok || len(d.Objects) != 1 || d.Objects[0].Target.Name != "c" {
 		t.Errorf("error = %v, want Command c once", err)
 	}
-	if e.lockFile() != before || !slices.Equal(e.keys(), keys) {
-		t.Error("a refused apply changed the lock or the store")
+	if !slices.Equal(e.keys(), keys) {
+		t.Error("a refused apply changed the store")
 	}
 	e.write("up1x.yaml", command("text"))
-	res := e.confirm()
+	res := e.apply(apply.WorkspaceRequest{})
 	if !slices.ContainsFunc(res.Changes, func(c apply.Change) bool { return c.Target == hostRef("local") && c.Converge != nil }) {
 		t.Errorf("changes = %s, want a converge of Host local", stringOf(t, res.Changes))
 	}
@@ -459,11 +448,11 @@ func TestAnUpgradeShowsNoOtherTraitsOfACompositionThatStays(t *testing.T) {
 	fs["pkgs/dev/defs/farm.yaml"] = nested
 	fs["pkgs/dev/defs/estate.yaml"] = strings.NewReplacer("farms", "estates", "farm", "estate", "Farm", "Estate", "kind: Host }", "kind: Farm }",
 		"action: deploy", "action: up").Replace(nested)
-	e := newWorkspace(t, fs)
+	e := newFromGit(t, fs)
 	e.trust()
 	e.apply(apply.WorkspaceRequest{})
-	e.write("pkgs/dev/up1x-package.yaml", strings.Replace(fs["pkgs/dev/up1x-package.yaml"], "version: 1.0.0", "version: 1.1.0", 1))
-	res, err := e.try(apply.WorkspaceRequest{DryRun: true})
+	e.tag("dev", "1.1.0", nil)
+	res, err := e.try(apply.WorkspaceRequest{DryRun: true, Update: &apply.Update{}})
 	if err != nil || res.NeedsConfirmation == nil || res.NeedsConfirmation.Packages[0].Was == nil {
 		t.Fatalf("apply = %+v, %v; want a confirmation of a change", res, err)
 	}

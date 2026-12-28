@@ -37,12 +37,15 @@ const (
 	// ReasonInvalidSpec refuses an object that is not valid, or root files
 	// and Packages with problems, which ProblemDetails then lists.
 	ReasonInvalidSpec = "InvalidSpec"
-	// ReasonWorkspaceNotTrusted refuses a workspace that the user does not
-	// trust as it is now.
+	// ReasonWorkspaceNotTrusted refuses a workspace with Packages from outside
+	// that the user does not trust as it is now.
 	ReasonWorkspaceNotTrusted = "WorkspaceNotTrusted"
 	// ReasonAgentCannotTrust refuses trust, or the confirmation of new
 	// Packages, from an agent.
 	ReasonAgentCannotTrust = "AgentCannotTrust"
+	// ReasonOwnerAppliesFirst refuses an apply by an agent to a workspace that its
+	// owner has not applied yet.
+	ReasonOwnerAppliesFirst = "OwnerAppliesFirst"
 	// ReasonLockOutdated refuses a locked apply whose lock would change;
 	// LockDetails lists the changes.
 	ReasonLockOutdated = "LockOutdated"
@@ -110,7 +113,8 @@ type NotTrustedDetails struct {
 	// LockChanged reports that the user trusted the workspace, with another
 	// up1x.lock than it has now.
 	LockChanged bool `json:"lockChanged"`
-	// Packages are the items under packages in its files.
+	// Packages are the items under packages in its files that come from outside the
+	// workspace.
 	Packages []string `json:"packages"`
 	// Digest is that of these Packages and of up1x.lock, for the Expect of a
 	// TrustRequest.

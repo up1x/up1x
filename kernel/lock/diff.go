@@ -26,13 +26,8 @@ const (
 // Change is one difference between two locks.
 type Change struct {
 	Kind ChangeKind
-	// Package is the name of the Package the change is about, or empty
-	// for a change of the Policies of the workspace or of an Interface that
-	// the kernel brings.
+	// Package is the name of the Package the change is about.
 	Package string
-	// Interface is the name of the Definition of the Interface that the
-	// kernel brings that the change is about.
-	Interface string
 	// Definition is the name of the Definition the change is about, or
 	// empty for a change of the Package itself.
 	Definition string
@@ -52,10 +47,6 @@ type Change struct {
 func (c Change) String() string {
 	what := "Package " + c.Package
 	switch {
-	case c.Interface != "":
-		what = "Interface " + c.Interface + " of the kernel"
-	case c.Package == "":
-		what = "the Policies of the workspace"
 	case c.Definition != "":
 		what = "Definition " + c.Definition + " of Package " + c.Package
 	case c.Proposal != "":
@@ -80,31 +71,12 @@ func quoted(s string) string {
 	return strconv.Quote(s)
 }
 
-// Diff returns the changes from the lock from to the lock to: first the
-// change of the Policies of the workspace, then the changes of the
-// Interfaces of the kernel sorted by name, then the changes sorted by
+// Diff returns the changes from the lock from to the lock to: sorted by
 // Package, then by archive, Definition and proposal after the changes of
 // the Package itself. The archives of another version are not compared: each
 // has another name. The order of the Packages in either lock does not matter.
 func Diff(from, to *Lock) []Change {
 	var out []Change
-	if from.Policies != to.Policies {
-		out = append(out, Change{Kind: Changed, Field: "policies", Old: from.Policies, New: to.Policies})
-	}
-	oldIfaces := byName(from.Interfaces, func(d Definition) string { return d.Name })
-	newIfaces := byName(to.Interfaces, func(d Definition) string { return d.Name })
-	for _, name := range union(oldIfaces, newIfaces) {
-		a, inOld := oldIfaces[name]
-		b, inNew := newIfaces[name]
-		switch {
-		case !inOld:
-			out = append(out, Change{Kind: Added, Interface: name})
-		case !inNew:
-			out = append(out, Change{Kind: Removed, Interface: name})
-		case a.Schema != b.Schema:
-			out = append(out, Change{Kind: Changed, Interface: name, Field: "schema", Old: a.Schema, New: b.Schema})
-		}
-	}
 	before := byName(from.Packages, func(p Package) string { return p.Name })
 	after := byName(to.Packages, func(p Package) string { return p.Name })
 	for _, name := range union(before, after) {
@@ -135,7 +107,6 @@ func packageChanges(o, n Package) []Change {
 	field("version", o.Version, n.Version)
 	field("commit", o.Commit, n.Commit)
 	field("digest", o.Digest, n.Digest)
-	field("officialSource", strconv.FormatBool(o.OfficialSource), strconv.FormatBool(n.OfficialSource))
 	if o.Version == n.Version {
 		out = append(out, archiveChanges(o, n)...)
 	}

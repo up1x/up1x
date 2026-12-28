@@ -131,7 +131,6 @@ As the user of the server, in the folder of the workspace:
 ```sh
 sudo -iu up1x
 cd shop
-up1x trust
 up1x apply
 up1x serve token create user:siti --expires 30d
 ```
@@ -149,10 +148,10 @@ reaches the server through its socket.
 ### Changing the workspace
 
 Update the folder on the server, such as with `git pull`, and apply it, there or through
-a context. Commit `up1x.lock` with the files, as `up1x trust` writes it on your own
-machine. An apply that has to change it leaves a difference in the folder, at which the
-next `git pull` stops; `up1x apply --locked` refuses instead. After a pull that changed
-the lock, an owner runs `up1x trust` before the apply, there or through a context. A
+a context. If the workspace has Packages from git, commit `up1x.lock` with the files, as `up1x trust`
+writes it on your own machine. An apply that has to change it leaves a difference in the
+folder, at which the next `git pull` stops; `up1x apply --locked` refuses instead. After a
+pull that changed the lock, an owner runs `up1x trust` before the apply, there or through a context. A
 [rule](install.md#on-a-server-or-in-ci) in `~/.up1x/config.yaml` of the user of the server
 gives that trust beforehand.
 

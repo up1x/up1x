@@ -37,7 +37,6 @@ func runsEveryPlugin(t *testing.T, w *world) {
 	w.write("up1x.yaml", ofEveryPlugin(s.URL))
 	// No git in the PATH, and no way to another machine.
 	w.env = append(w.env, "PATH="+t.TempDir(), "HTTPS_PROXY=http://127.0.0.1:1", "HTTP_PROXY=http://127.0.0.1:1")
-	w.must("trust")
 	w.must("apply")
 	if r := w.must("run", "hello"); r.stdout != "hello\n" {
 		t.Errorf("run hello = %q %q, want its output", r.stdout, r.stderr)
@@ -91,7 +90,6 @@ func TestAPluginOfUp1xThatNothingUsesNeverStarts(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
 	w.write("up1x.yaml", "up1x: 1\nproject: { name: empty }\n")
-	w.must("trust")
 	w.must("apply")
 	var list struct {
 		Items []struct {
@@ -123,7 +121,6 @@ func TestAPluginOfUp1xThatIsKilledTakesNothingElseDown(t *testing.T) {
 	w := newWorld(t)
 	w.write("up1x.yaml", "up1x: 1\nproject: { name: shop }\ncommands:\n  slow: { script: 'echo $PPID >pid; exec sleep 600', timeout: 20m }\n"+
 		"services:\n  web: { backend: process, command: [/bin/sleep, \"3600\"] }\n")
-	w.must("trust")
 	w.must("apply")
 	if !eventually(func() bool { return w.readyReason("service/web") == "True Running" }) {
 		t.Fatalf("status = %v, want Ready", w.object("service/web")["status"])
@@ -170,7 +167,6 @@ func TestThisMachineIsThereForAProjectThatRunsNoCommand(t *testing.T) {
 	s, _ := itemServer(t)
 	w := newWorld(t)
 	w.write("up1x.yaml", "up1x: 1\nproject: { name: api }\nhttpapis:\n  items: { baseURL: \""+s.URL+"/${refs['host/local'].status.outputs.os}\" }\n")
-	w.must("trust")
 	w.must("apply")
 	if r := w.atTerminal("y\n", "run", "host/local", "--", "echo", "a"); r.code != 0 || !strings.Contains(r.stdout, "a\n") {
 		t.Errorf("run host/local = %d %q %q, want the output of the program", r.code, r.stdout, r.stderr)
@@ -188,11 +184,9 @@ func TestAnApprovalOfBeforeAnotherUp1xIsStale(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
 	w.write("up1x.yaml", strings.Replace(w.entry(), "commands:", "policies: [{ name: ask, kind: Command, action: run, approve: owner }]\ncommands:", 1))
-	w.must("trust")
 	w.must("apply")
 	run := awaited(t, w.up1x(nil, "run", "hello"))
 	w.program = built.next
-	w.must("trust")
 	w.must("apply")
 	if r := w.up1x(nil, "approve", run); r.code == 0 {
 		t.Errorf("approve = 0 %q, want it refused", r.stdout)
@@ -206,7 +200,6 @@ func TestKindsOfUp1xArePatchedAndDeletedAsThoseOfAPackage(t *testing.T) {
 	w := newWorld(t)
 	w.write("up1x.yaml", "up1x: 1\nproject: { name: shop }\nservices:\n  web: { backend: process, command: [/bin/sleep, \"3600\"] }\n"+
 		"---\napiVersion: up1x.dev/v1alpha1\nkind: Overlay\nmetadata: { name: longer }\nspec:\n  target: { kind: Service, name: web }\n  patch: { spec: { command: [/bin/sleep, \"7200\"] } }\n")
-	w.must("trust")
 	w.must("apply")
 	if out := w.must("get", "service/web", "--rendered").stdout; !strings.Contains(out, "7200") {
 		t.Errorf("get --rendered = %s, want the patch of the Overlay", out)
@@ -228,4 +221,91 @@ func (w *world) kernelPID() int {
 		w.t.Fatalf("no kernel runs: %v", err)
 	}
 	return in.PID
+}
+
+// watched is a local Package whose plugin leaves the file ran, and that needs the tool
+// watched-tool.
+func watched(ran string) map[string]string {
+	return map[string]string{
+		"pkgs/watched/up1x-package.yaml": "package: { name: watched, version: 1.0.0 }\nplugin: { type: exec, entry: bin/run, protocol: \"1\", roles: { kinds: [Thing], actions: true } }\ndefinitions: [\"defs/*.yaml\"]\n" +
+			"tools: [{ name: watched-tool, version: \">=1\" }]\n",
+		"pkgs/watched/bin/run": "#!/bin/sh\ntouch '" + ran + "'\n",
+		"pkgs/watched/defs/thing.yaml": "apiVersion: up1x.dev/v1alpha1\nkind: Definition\nmetadata: { name: things.watched.example.com }\nspec:\n" +
+			"  group: watched.example.com\n  names: { kind: Thing, plural: things }\n  shorthand: things\n  owner: { plugin: watched }\n" +
+			"  versions: [{ name: v1, schema: { spec: { type: object } } }]\n  lifecycle: { converge: make }\n" +
+			"  actions: [{ name: make, traits: { effect: write, reversibility: reversible, privilege: user, runsPrograms: false } }]\n",
+	}
+}
+
+func TestLookingAtAWorkspaceRunsNoProgramOfItsPackages(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	ran, asked, bin := filepath.Join(t.TempDir(), "ran"), filepath.Join(t.TempDir(), "asked"), t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "watched-tool"), []byte("#!/bin/sh\ntouch '"+asked+"'\necho 1.0.0\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// Without a login shell, the kernel takes the PATH from here.
+	w.env = append(w.env, "SHELL=", "PATH="+bin+string(filepath.ListSeparator)+os.Getenv("PATH"))
+	for name, content := range watched(ran) {
+		w.write(name, content)
+	}
+	if err := os.Chmod(filepath.Join(w.ws, "pkgs/watched/bin/run"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	w.write("up1x.yaml", "up1x: 1\nproject: { name: shop }\npackages: [./pkgs/watched]\nthings: { one: {} }\n")
+	for _, args := range [][]string{{"check"}, {"expand"}, {"apply", "--dry-run"}} {
+		if r := w.must(args...); args[0] != "check" && !strings.Contains(r.stdout, "one") {
+			t.Errorf("up1x %v = %q, want the Thing", args, r.stdout)
+		}
+	}
+	for _, file := range []string{ran, asked} {
+		if _, err := os.Stat(file); err == nil {
+			t.Fatalf("a program of a local Package left %s before the first apply", file)
+		}
+	}
+	// The apply runs both, and fails as the first is no plugin.
+	w.up1x(nil, "apply")
+	for _, file := range []string{ran, asked} {
+		if _, err := os.Stat(file); err != nil {
+			t.Errorf("the apply ran no program: %v", err)
+		}
+	}
+}
+
+func TestAnApprovalOfBeforeAChangedLocalPackageIsStale(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	const def = "pkgs/app/up1x-package.yaml"
+	app := func(word string) string {
+		return `package: { name: app, version: 1.0.0 }
+---
+apiVersion: up1x.dev/v1alpha1
+kind: Definition
+metadata: { name: apps.app.example.com }
+spec:
+  group: app.example.com
+  names: { kind: App, plural: apps }
+  shorthand: apps
+  owner: { compose: true }
+  versions: [{ name: v1, schema: { spec: { type: object } } }]
+  compose:
+    - id: cmd
+      template: { apiVersion: exec.up1x.dev/v1alpha1, kind: Command, spec: { argv: [echo, ` + word + `] } }
+  actions: [{ name: go, calls: [{ id: it, child: cmd, action: run }] }]
+`
+	}
+	w.write(def, app("one"))
+	w.write("up1x.yaml", "up1x: 1\nproject: { name: shop }\npackages: [./pkgs/app]\npolicies: [{ name: ask, kind: App, action: go, approve: owner }]\napps: { shop: {} }\n")
+	w.must("apply")
+	run := awaited(t, w.up1x(nil, "run", "app/shop", "go"))
+	w.write(def, app("two"))
+	if r := w.must("apply"); strings.Contains(r.stdout, "[y/N]") || !strings.Contains(r.stdout, "update App/shop") {
+		t.Errorf("apply of a changed local Package = %q, want the change without a question", r.stdout)
+	}
+	if r := w.up1x(nil, "approve", run); r.code == 0 {
+		t.Errorf("approve = 0 %q, want it refused", r.stdout)
+	}
+	if got := phaseOf(w.object("run/" + run)); got != "Stale" {
+		t.Errorf("the Run is %s, want Stale", got)
+	}
 }
