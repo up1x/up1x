@@ -157,6 +157,52 @@ func TestOpenAssignsIDAndKeepsItAcrossReopen(t *testing.T) {
 	}
 }
 
+func TestWhatFollowsACommitRunsBeforeTheNextWrite(t *testing.T) {
+	t.Parallel()
+	s := open(t, filepath.Join(t.TempDir(), "store.db"), store.Options{Workspace: "/work/shop"})
+	refused := errors.New("refused")
+	memory := 0
+	if err := s.Tx(t.Context(), func(tx *store.Tx) error {
+		tx.OnCommit(func() { memory = -1 })
+		return refused
+	}); !errors.Is(err, refused) || memory != 0 {
+		t.Fatalf("Tx = %v, and OnCommit left %d; want it not called", err, memory)
+	}
+
+	var others sync.WaitGroup
+	for range 20 {
+		others.Go(func() {
+			if err := s.Tx(t.Context(), func(tx *store.Tx) error {
+				rec, err := tx.Get(t.Context(), key("web"))
+				if errors.Is(err, store.ErrNotFound) {
+					if memory != 0 {
+						t.Errorf("memory = %d before the commit", memory)
+					}
+					return nil
+				}
+				if err == nil && memory != 1 {
+					t.Errorf("memory = %d once %s is stored, want 1", memory, rec.Object.Metadata.Name)
+				}
+				return err
+			}); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	if err := s.Tx(t.Context(), func(tx *store.Tx) error {
+		tx.OnCommit(func() {
+			// Whoever waits to write gets the chance.
+			time.Sleep(20 * time.Millisecond)
+			memory = 1
+		})
+		_, err := tx.Create(t.Context(), service("web", nil), alice)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	others.Wait()
+}
+
 func TestOpenRefusesNewerSchemaVersion(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "store.db")

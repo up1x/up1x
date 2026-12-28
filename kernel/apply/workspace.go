@@ -101,6 +101,10 @@ type Workspace struct {
 	// whether the objects of those kinds that an apply changes are valid,
 	// before anything is stored.
 	Validate ValidateFunc
+	// Stored, when set, takes what an apply installed as soon as it is stored, before
+	// anything else is written: that would go by what was installed before. It must not
+	// use the store.
+	Stored func(*Installed)
 	// Rules check the objects of the kinds of Packages in Check.
 	Rules []check.Rule
 	// AlwaysOn, when set, reports that a kernel service keeps the kernel running.
@@ -202,8 +206,8 @@ type WorkspaceResult struct {
 	// by its digest, before the Packages are installed. Nothing is stored
 	// while it is set, except for a dry run, which goes on.
 	NeedsConfirmation *InstallTable `json:"needsConfirmation,omitzero"`
-	// Installed is what the apply installed, which the kernel uses once it
-	// succeeds. It is nil when nothing was stored.
+	// Installed is what the apply installed, which Workspace.Stored got too. It is
+	// nil when nothing was stored.
 	Installed *Installed `json:"-"`
 }
 
@@ -437,7 +441,6 @@ func (w *Workspace) Apply(ctx context.Context, req WorkspaceRequest) (*Workspace
 			return nil, err
 		}
 	}
-	res.Installed = l.installed()
 	return res, nil
 }
 
@@ -1929,6 +1932,10 @@ func (w *Workspace) store(ctx context.Context, l *loaded, req WorkspaceRequest, 
 		}
 		if req.DryRun {
 			return errDryRun
+		}
+		res.Installed = l.installed()
+		if w.Stored != nil {
+			tx.OnCommit(func() { w.Stored(res.Installed) })
 		}
 		return nil
 	})

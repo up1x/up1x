@@ -302,7 +302,12 @@ type Tx struct {
 	firstRV       int64  // the resource version of the first change of t
 	written       []object.Key
 	wrote         map[object.Key]struct{} // the keys of written
+	committed     []func()                // what OnCommit was given
 }
+
+// OnCommit calls fn once t has committed, before another write transaction begins, for
+// what is kept in memory of the store to change with it. fn must not use the store.
+func (t *Tx) OnCommit(fn func()) { t.committed = append(t.committed, fn) }
 
 // MadeBy records that the writes of t, before and after the call, are made
 // for the Run named run, so that their changes name it. The first Run named
@@ -318,7 +323,13 @@ func (t *Tx) MadeBy(run string) {
 // must not start another one. Reads through the Store from within fn do not
 // see the writes of fn; read through the Tx instead.
 func (s *Store) Tx(ctx context.Context, fn func(*Tx) error) (err error) {
-	sqlTx, err := s.w.BeginTx(ctx, nil)
+	// The only connection is kept until what t.committed holds has run.
+	conn, err := s.w.Conn(ctx)
+	if err != nil {
+		return fmt.Errorf("begin store transaction: %w", err)
+	}
+	defer func() { _ = conn.Close() }()
+	sqlTx, err := conn.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin store transaction: %w", err)
 	}
@@ -343,6 +354,9 @@ func (s *Store) Tx(ctx context.Context, fn func(*Tx) error) (err error) {
 		return fmt.Errorf("commit store transaction: %w", err)
 	}
 	committed = true
+	for _, fn := range t.committed {
+		fn()
+	}
 	if t.changed {
 		s.notify()
 	}

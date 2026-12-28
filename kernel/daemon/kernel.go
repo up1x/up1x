@@ -288,7 +288,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 		OutsideRun: k.outputsChanged, Submit: func(name string) { k.executor.Submit(name) },
 		Privilege: k.privilege(cfg), Tools: k.tools, Follow: followed.Add, FirstReconcile: opts.FirstReconcile,
 	})
-	k.ws.Validate = k.invoker.Validate
+	k.ws.Validate, k.ws.Stored = k.invoker.Validate, k.install
 	k.executor = run.NewExecutor(run.ExecutorOptions{
 		Store: s, Invoker: k.invoker, Env: k.env, Settle: k.settle, Logger: opts.Logger, Followed: followed,
 	})
@@ -782,7 +782,8 @@ func (k *Kernel) Applied(ctx context.Context, in *apply.Installed) error {
 
 // install makes in what the kernel has installed. The plugin of a Package
 // that changed or is gone is taken out of use: what calls it next gets the
-// new version, and the old one stops once no Run uses it.
+// new version, and the old one stops once no Run uses it. An apply calls it while its
+// transaction ends, so it must not use the store.
 func (k *Kernel) install(in *apply.Installed) {
 	old := k.installed.Swap(in)
 	if old != nil {

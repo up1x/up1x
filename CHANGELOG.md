@@ -41,6 +41,7 @@ one plugin starts with its name.
 - The kernel service of a workspace whose folder is gone stops, and is not started again every few seconds. Once the folder is back, the next command there starts it.
 - A schedule in a Composition whose children all have nothing to converge, such as only a Source and a Trigger, runs after `up1x apply`. Before, its children were never stored, without a word. For a workspace that has one already, run `up1x apply` once.
 - `up1x delete` deletes a part of a kind that you built from others also when a new version of that kind no longer has it, or when the whole is gone, with the values that it was made with. Before, it was refused with `RenderFailed`, and the part stayed for good.
+- A part that you take out of a kind that you built from others, such as a Trigger, does not come back when something else of the workspace changes at the moment that `up1x apply` stores that. Before, its schedule could go on until the next `up1x apply`.
 - `events`: `up1x apply` warns of a new Trigger that stops with the kernel also when its Source was there before.
 - A template can read the facts about this machine, such as `${refs['host/local'].status.outputs.os}`.
 - `--wait` counts the time from when a Run asks. Before, a Run that asked later than that ended the command at once, with exit code 4.
