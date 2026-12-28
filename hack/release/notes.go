@@ -29,6 +29,8 @@ type release struct {
 	Tag, Previous string
 	// Attested reports that the build of the files is attested.
 	Attested bool
+	// Module is the path of the SDK when the release is one of it, which has no files.
+	Module string
 }
 
 var notes = template.Must(template.New("notes").Parse(`
@@ -37,6 +39,14 @@ var notes = template.Must(template.New("notes").Parse(`
 {{end}}{{.Changes}}
 
 ### Install
+{{- if .Module}}
+
+In the module of your plugin:
+
+` + "```sh" + `
+go get {{.Module}}@v{{.Version}}
+` + "```" + `
+{{- else}}
 
 On Linux or macOS, this puts ` + "`up1x` into `~/.local/bin`" + `:
 
@@ -67,6 +77,7 @@ To check that they were built from this repository, with the GitHub CLI:
 gh attestation verify up1x_{{.Version}}_linux_amd64.tar.gz --repo {{.Repo}}
 ` + "```" + `
 {{- end}}
+{{- end}}
 {{- if .Previous}}
 
 **Full Changelog**: {{.URL}}/compare/{{.Previous}}...{{.Tag}}
@@ -74,15 +85,20 @@ gh attestation verify up1x_{{.Version}}_linux_amd64.tar.gz --repo {{.Repo}}
 `))
 
 // writeNotes writes the notes of the release of up1x at version to out,
-// from the changelog in the working copy and the tags there. In CI, the
+// from the changelog in the working copy and the tags there. The version
+// sdk/v<version>, as its tag is, is that of the SDK. In CI, the
 // variables of GitHub say which repository it is, and ATTESTED whether the
 // files are attested.
 func writeNotes(ctx context.Context, out io.Writer, version string) error {
+	file := "CHANGELOG.md"
+	version, sdk := strings.CutPrefix(version, "sdk/v")
+	if sdk {
+		file = "sdk/CHANGELOG.md"
+	}
 	v, err := semver.Parse(version)
 	if err != nil {
 		return err
 	}
-	const file = "CHANGELOG.md"
 	changelog, err := os.ReadFile(file)
 	if err != nil {
 		return err
@@ -95,6 +111,10 @@ func writeNotes(ctx context.Context, out io.Writer, version string) error {
 	info, ok := debug.ReadBuildInfo()
 	if !ok {
 		return errors.New("the program has no build info")
+	}
+	if sdk {
+		r.Module = info.Main.Path + "/sdk"
+		return notes.Execute(out, r)
 	}
 	host, repo, _ := strings.Cut(info.Main.Path, "/")
 	r.Repo = cmp.Or(os.Getenv("GITHUB_REPOSITORY"), repo)

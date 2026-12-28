@@ -6,6 +6,10 @@ on:
   push:
     branches: ["**", "!main"]
   pull_request:
+  # Once a week main is checked again, for vulnerabilities that were published since.
+  # Not at the start of an hour, when GitHub may drop a scheduled run.
+  schedule:
+    - cron: "23 4 * * 1"
 
 permissions:
   contents: read

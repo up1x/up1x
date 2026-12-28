@@ -21,6 +21,12 @@ trap 'if [ -n "$kernel" ]; then kill "$kernel"; fi; rm -rf "$first" "$home"' EXI
 # The settings of Go of the second build, which must change nothing.
 printf 'GOARM64=v9.0\nGOEXPERIMENT=nogreenteagc\n' >"$first/goenv"
 VERSION=$version make notes
+# The SDK has a changelog of its own, and nothing but notes.
+VERSION=sdk/v$(sed -n 's/^## \([0-9].*\)/\1/p' sdk/CHANGELOG.md | head -n 1) make -s notes >"$first/sdk.md"
+cat "$first/sdk.md"
+grep -q '^go get github.com/up1x/up1x/sdk@v[0-9]' "$first/sdk.md" || fail "the notes of the SDK do not say how to get it"
+if grep -E 'install\.sh|\.tar\.gz' "$first/sdk.md"; then fail "the notes of the SDK have what is of the program"; fi
+if VERSION=sdk/v0.0.0 make -s notes; then fail "make notes took a version that the SDK does not have"; fi
 VERSION=$version make dist
 mv dist/up1x_* "$first"
 GOAMD64=v3 GOENV=$first/goenv VERSION=$version make dist

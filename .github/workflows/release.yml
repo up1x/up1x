@@ -1,9 +1,10 @@
 name: release
 
-# The tag v<version> makes the release of up1x, with its plugins.
+# The tag v<version> makes the release of up1x, with its plugins, and sdk/v<version> that
+# of the SDK, which is notes without files: the tag itself is what Go fetches.
 on:
   push:
-    tags: ["v*"]
+    tags: ["v*", "sdk/v*"]
 
 permissions:
   contents: read
@@ -35,6 +36,7 @@ jobs:
           cache: false
       - name: Read the tag
         id: tag
+        # That of the SDK stays sdk/v<version>, which make notes knows.
         run: echo "version=${GITHUB_REF_NAME#v}" >>"$GITHUB_OUTPUT"
       - name: Write the notes and build the files
         env:
@@ -42,7 +44,7 @@ jobs:
           ATTESTED: ${{ !github.event.repository.private }}
         run: |
           make -s notes >notes.md
-          make dist
+          case $VERSION in sdk/*) ;; *) make dist ;; esac
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release
@@ -68,15 +70,20 @@ jobs:
           GH_REPO: ${{ github.repository }}
           VERSION: ${{ needs.build.outputs.version }}
         run: |
-          set -- --verify-tag --title "up1x $VERSION" --notes-file notes.md
+          set -- --verify-tag --notes-file notes.md
           case $VERSION in *-*) set -- "$@" --prerelease ;; esac
-          gh release create "$GITHUB_REF_NAME" "$@" dist/*
+          # The latest release is the one of the program.
+          case $VERSION in
+          sdk/v*) set -- "$@" --title "up1x SDK ${VERSION#sdk/v}" --latest=false ;;
+          *) set -- "$@" --title "up1x $VERSION" dist/* ;;
+          esac
+          gh release create "$GITHUB_REF_NAME" "$@"
 
   attest:
     # Signs which workflow and commit the files come from, for gh attestation
     # verify. GitHub does that for a public repository. When it fails, the
     # release stays: run this job again.
-    if: ${{ !github.event.repository.private }}
+    if: ${{ !github.event.repository.private && !startsWith(github.ref_name, 'sdk/') }}
     needs: [build, publish]
     runs-on: ubuntu-latest
     permissions:

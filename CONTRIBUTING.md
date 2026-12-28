@@ -39,10 +39,14 @@ never replaced: fix it with the next one. That holds too when the workflow fails
 after the tag was pushed: release the next version, and never move the tag or use
 it again. Until that version is out, a new install that chooses the tag fails.
 
+The tag `sdk/v<version>` releases the SDK, when `sdk/` changed. Its release has no files, only the
+notes that `make -s notes VERSION=sdk/v<version>` prints.
+
 A change that users notice goes into `CHANGELOG.md` in the same commit: under `## Unreleased`, in one of the
 sections Upgrade notes, Added, Changed, Fixed and Security, as one line that
 says what it means for them, and starts with the name of the plugin if it is
-about one alone. The release replaces `Unreleased` with the version.
+about one alone. What the authors of plugins notice in the SDK goes into `sdk/CHANGELOG.md` in the same way.
+The release replaces `Unreleased` with the version.
 Refactoring, tests and CI do not go in.
 
 ## Commits and pull requests

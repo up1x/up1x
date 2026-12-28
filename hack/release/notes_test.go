@@ -1,6 +1,9 @@
 package main
 
 import (
+	"bytes"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -100,5 +103,45 @@ func TestTheNotesSayOnlyWhatHoldsForTheRelease(t *testing.T) {
 		if strings.Contains(b.String(), "\n\n\n") || !strings.HasSuffix(b.String(), "\n") {
 			t.Errorf("%s: the paragraphs are not apart by one line:\n%s", r.Version, b.String())
 		}
+	}
+}
+
+// The changelogs name different versions, so that a version of the other one is missing.
+func TestTheNotesOfTheSDKComeFromItsOwnChangelog(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "sdk"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for name, text := range map[string]string{
+		"CHANGELOG.md":     changelog,
+		"sdk/CHANGELOG.md": "# Changelog\n\n## 0.3.0-alpha.1\n\n### Added\n\n- A field.\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Chdir(dir)
+	var out bytes.Buffer
+	for _, version := range []string{"sdk/v0.2.0", "sdk/v0.3.0", "sdk/0.3.0-alpha.1", "sdk/vnext"} {
+		if err := run(t.Context(), []string{"notes", version}, &out); err == nil || out.Len() != 0 {
+			t.Errorf("notes %s = %q, %v; want only an error", version, out.String(), err)
+		}
+	}
+	if err := run(t.Context(), []string{"notes", "sdk/v0.3.0-alpha.1"}, &out); err != nil {
+		t.Fatal(err)
+	}
+	got := out.String()
+	for _, want := range []string{"> **Pre-release (alpha):**", "\n- A field.\n", "\ngo get github.com/up1x/up1x/sdk@v0.3.0-alpha.1\n"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("the notes lack %q:\n%s", want, got)
+		}
+	}
+	for _, other := range []string{"install.sh", "curl", ".tar.gz", "checksums", "attestation"} {
+		if strings.Contains(got, other) {
+			t.Errorf("the notes have %q, which is of the program:\n%s", other, got)
+		}
+	}
+	if strings.Contains(got, "\n\n\n") || !strings.HasSuffix(got, "```\n") {
+		t.Errorf("the paragraphs are not apart by one line:\n%s", got)
 	}
 }

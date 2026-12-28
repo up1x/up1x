@@ -14,9 +14,7 @@ is.
 The module has no dependencies. Its protocol types are written by hand and
 tested against the schemas in `spec/protocol`.
 
-Until the tag `sdk/v0.1.0` exists, a plugin module in `plugins/<name>`
-uses it through
-
-    replace github.com/up1x/up1x/sdk => ../../sdk
+The plugins in [`../plugins`](../plugins) use the SDK of the working copy. For one of your
+own, [the changelog](CHANGELOG.md) names the versions and what changed in each.
 
 `internal/testplugin` is the plugin the kernel's tests run.

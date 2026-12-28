@@ -97,12 +97,13 @@ test-systemd:
 dist:
 	@sh hack/release/dist.sh
 
-# notes prints the notes of a release, from the changelog: make -s notes VERSION=0.1.0.
+# notes prints the notes of a release, from the changelog: make -s notes VERSION=0.1.0,
+# or VERSION=sdk/v0.1.0 for those of the SDK, from its own.
 notes:
 	@go run ./hack/release notes "$$VERSION"
 
-# test-dist builds a release twice, with its notes, runs up1x from its files, and
-# publishes nothing.
+# test-dist builds a release twice, with its notes and those of the SDK, runs up1x from
+# its files, and publishes nothing.
 test-dist:
 	@sh hack/test/dist.sh
 

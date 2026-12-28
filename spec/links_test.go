@@ -74,7 +74,7 @@ func broken(t *testing.T, file string) (bad []string, n int) {
 
 func TestTheLinksOfTheDocumentationLeadSomewhere(t *testing.T) {
 	files := []string{"../README.md", "../CONTRIBUTING.md", "../SECURITY.md"}
-	for _, dir := range []string{"../docs", "../examples", "../spec", "../plugins"} {
+	for _, dir := range []string{"../docs", "../examples", "../spec", "../plugins", "../sdk"} {
 		err := filepath.WalkDir(dir, func(name string, d fs.DirEntry, err error) error {
 			if err == nil && d.Type().IsRegular() && filepath.Ext(name) == ".md" {
 				files = append(files, name)
