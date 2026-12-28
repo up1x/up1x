@@ -38,6 +38,9 @@ GOPROXY=$(go env GOPROXY)
 export GOPROXY GOENV=off GOWORK=off GOFLAGS="-trimpath -buildvcs=false"
 export CGO_ENABLED=0 GOAMD64=v1 GOARM64=v8.0 GOFIPS140=off GOEXPERIMENT=
 commit=$(git describe --always --dirty --abbrev=40 --exclude='*')
+# Without what only a debugger reads, a download is half as large. A panic still names its
+# lines.
+strip="-s -w"
 systems="linux/amd64 linux/arm64 darwin/amd64 darwin/arm64"
 
 if [ "$COMPONENT" = up1x ]; then
@@ -45,7 +48,7 @@ if [ "$COMPONENT" = up1x ]; then
 	go run ./hack/release licenses cmd/up1x $systems >"$tmp/THIRD_PARTY_LICENSES"
 	for system in $systems; do
 		os=${system%/*} arch=${system#*/}
-		GOOS=$os GOARCH=$arch go build -ldflags "-X main.version=$VERSION -X main.commit=$commit" -o "$tmp/up1x" ./cmd/up1x
+		GOOS=$os GOARCH=$arch go build -ldflags "$strip -X main.version=$VERSION -X main.commit=$commit" -o "$tmp/up1x" ./cmd/up1x
 		go run ./hack/release archive "$dist/up1x_${VERSION}_${os}_$arch.tar.gz" "$tmp/up1x" LICENSE README.md "$tmp/THIRD_PARTY_LICENSES"
 	done
 	cd "$dist"
@@ -66,6 +69,6 @@ mkdir -p -m 700 "$tmp/home"
 echo "dev: { officialSources: [\"$tmp\"] }" >"$tmp/home/config.yaml"
 for system in $systems; do
 	os=${system%/*} arch=${system#*/}
-	(cd "$package" && GOOS=$os GOARCH=$arch go build -o "$tmp/$COMPONENT/bin/up1x-$COMPONENT" .)
+	(cd "$package" && GOOS=$os GOARCH=$arch go build -ldflags "$strip" -o "$tmp/$COMPONENT/bin/up1x-$COMPONENT" .)
 	UP1X_HOME=$tmp/home "$tmp/up1x" package build -C "$tmp/$COMPONENT" --os "$os" --arch "$arch" -o "$dist"
 done

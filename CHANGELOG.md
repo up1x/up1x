@@ -11,6 +11,7 @@ plugin has a changelog of its own, in `plugins/<name>/CHANGELOG.md`.
 
 ### Changed
 
+- The download of up1x is half as large, without what only a debugger reads.
 - `up1x check` and `up1x apply` compare the parts and the calls of a kind that you built from others with the kinds that they use: a field that is not there, a value or an expression of another type, and a required field that is left out are told with their line. Before, you found out when you used the kind.
 
 ### Fixed

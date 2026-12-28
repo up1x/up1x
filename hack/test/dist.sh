@@ -68,7 +68,7 @@ tar -xzf "dist/up1x_${up1x}_$(go env GOOS)_$(go env GOARCH).tar.gz" -C "$first/u
 grep -q "^modernc.org/sqlite .*: LICENSE$" "$first/up1x/THIRD_PARTY_LICENSES" || fail "THIRD_PARTY_LICENSES lacks that of modernc.org/sqlite"
 said=$("$first/up1x/up1x" version)
 case $said in
-"up1x $up1x "*) ;;
+"up1x $up1x "*", commit $(git describe --always --dirty --abbrev=40 --exclude='*')") ;;
 *) fail "up1x version says $said" ;;
 esac
 
@@ -98,5 +98,5 @@ kernel=
 
 # The plugins install from the archives, and run.
 UP1X_TEST_DIST=$PWD/dist go test -count=1 -run Released ./kernel/daemon
-# So does up1x, with the script.
+# So does up1x, with the script. No program has what only a debugger reads.
 UP1X_TEST_DIST=$PWD/dist go test -count=1 -run WhatMakeDistMade ./hack/release
