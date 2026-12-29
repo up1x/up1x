@@ -18,6 +18,7 @@
       "properties": {
         "runs": { "description": "Waiting: the child Runs the action waits for." },
         "wakeAt": { "description": "Waiting: when to invoke the action again at the latest." },
+        "ended": { "description": "Timeout: true when the action ran past its deadline and nothing of it runs any more." },
         "exitCode": { "description": "ExitCode: the exit code of the program." },
         "failed": { "description": "StepFailed: the steps that failed." },
         "succeeded": { "description": "StepFailed: the steps that succeeded." },

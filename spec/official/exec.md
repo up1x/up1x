@@ -9,6 +9,7 @@ Runs fail with these reasons, besides those of
 | Case | Code | Reason |
 | --- | --- | --- |
 | the program ended with an exit code other than 0, which is in `details.exitCode` | -32603 | `ExitCode` |
+| the program ran longer than its timeout, `spec.timeout` for a Command and 5m without it, and was stopped | -32017 | `Timeout` |
 | `workdir` is absolute, or leads out of the workspace | -32016 | `WorkdirOutsideWorkspace` |
 | `workdir` does not exist | -32016 | `WorkdirNotFound` |
 | with `runIn: caller`, `workdir` is absolute, or leads out of the folder of the caller | -32016 | `WorkdirOutsideCallerDir` |
@@ -81,7 +82,10 @@ The Run ends with its program: a process that this left in the background goes o
 Run waits at most a second for the rest of the output. What such a process writes later is not in
 the log, which says so on `stderr`, and fails with `EPIPE` or `SIGPIPE`, so its output belongs in
 a file. When the Run is cancelled or times out while the program runs, the process group of
-the program is killed. On Linux, programs run for actions with the privilege `user`
+the program is killed. A Run that timed out so is Failed with the reason `Timeout`, and the object
+is free at once. Its outcome is unknown instead, and a person is asked, when the program ran on
+a Host with `ssh`, where it may go on, or as root and had to be killed, or when a process that it
+started left the group, as a daemon does, and still holds its output, which the log then says. On Linux, programs run for actions with the privilege `user`
 cannot gain privileges, as with sudo.
 
 ## Programs that run as root

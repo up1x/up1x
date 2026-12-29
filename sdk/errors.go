@@ -25,6 +25,34 @@ const (
 // with.
 const ReasonCancelled = "Cancelled"
 
+// ReasonTimeout is the reason of the error that Ended returns for an action
+// that ran past its deadline.
+const ReasonTimeout = "Timeout"
+
+// stopError is why the kernel stopped an action, as the cause of its context.
+type stopError string
+
+func (r stopError) Error() string { return string(r) }
+
+// Ended returns the error of an action that stopped because ctx, the context
+// its handler was called with, is done, and of which surely nothing runs any
+// more, such as a program whose end the handler has seen and whose output no
+// process that it started still holds. When the deadline of
+// the action has passed, the Run then fails with ReasonTimeout and lets go of
+// its object. A handler that only knows that it gave up, as on a request that it
+// sent to another machine, returns ctx.Err() instead: the outcome of the Run is
+// unknown then, and a person is asked what became of it.
+func Ended(ctx context.Context) error {
+	cause := context.Cause(ctx)
+	if !errors.Is(cause, context.DeadlineExceeded) && !errors.Is(cause, stopError(ReasonTimeout)) {
+		return &Error{Reason: ReasonCancelled, Message: "action cancelled"}
+	}
+	return &Error{
+		Code: CodeTimeout, Reason: ReasonTimeout, Message: "the action ran past its deadline and was stopped",
+		Details: map[string]any{"ended": true},
+	}
+}
+
 // Error is a structured error a handler returns. The kernel fails the Run
 // with its code, reason and message; Retryable says whether the same call
 // may succeed later.

@@ -220,6 +220,13 @@ func (k *kernel) invoke(kind, name, action string, spec, inputs map[string]any, 
 	return o
 }
 
+// ended reports whether the error of o says that nothing of the action runs any more.
+func ended(o outcome) bool {
+	data, _ := o.err["data"].(map[string]any)
+	details, _ := data["details"].(map[string]any)
+	return details["ended"] == true
+}
+
 // invokeRoot invokes an action whose effective traits have the privilege
 // root.
 func (k *kernel) invokeRoot(kind, name, action string, spec, inputs map[string]any, workspace string) outcome {
@@ -587,8 +594,13 @@ func TestACommandThatIsCancelledTakesWhatItStartedAlong(t *testing.T) {
 			}
 			_, o := k.call("action/invoke", p)
 			pid := startedBy(t, o.logs["stdout"])
-			if reason(o) != "Cancelled" || o.logs["stderr"] != "" {
-				t.Errorf("run = %v, logs %v; want it cancelled", o.err, o.logs)
+			// The plugin saw the program end, so it says so of one that ran out of time.
+			want := "Cancelled"
+			if how == "timeout" {
+				want = "Timeout"
+			}
+			if reason(o) != want || ended(o) != (how == "timeout") || o.logs["stderr"] != "" {
+				t.Errorf("run = %v, logs %v; want %s", o.err, o.logs, want)
 			}
 			// It is gone once whoever took it over has read how it ended.
 			for end := time.Now().Add(time.Minute); syscall.Kill(pid, 0) == nil; time.Sleep(10 * time.Millisecond) {
@@ -598,6 +610,56 @@ func TestACommandThatIsCancelledTakesWhatItStartedAlong(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestACommandWhoseProcessGoesOnPastItsTimeoutIsNotSaidToHaveEnded(t *testing.T) {
+	t.Parallel()
+	k := start(t)
+	k.onLog = func(stream, _ string) {
+		if stream == "stdout" {
+			k.send(map[string]any{"jsonrpc": "2.0", "method": "action/cancel", "params": map[string]any{"runToken": "token-under-test", "reason": "Timeout"}})
+		}
+	}
+	// With -m each job has a process group of its own, as a program that goes on as a daemon has.
+	o := k.invoke("Command", "migrate", "run", map[string]any{"argv": []any{"bash", "-c", "set -m; sleep 60 & echo $!; wait"}}, nil, t.TempDir())
+	pid := startedBy(t, o.logs["stdout"])
+	t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
+	if err := syscall.Kill(pid, 0); err != nil {
+		t.Fatalf("the process that left the group is gone: %v", err)
+	}
+	if reason(o) != "Cancelled" || ended(o) {
+		t.Errorf("run = %v, want Cancelled, without a word that it ended", o.err)
+	}
+	if log := o.logs["stderr"]; !strings.Contains(log, "still runs") || strings.Count(log, "\n") != 1 {
+		t.Errorf("stderr = %q, want one line about the process that goes on", log)
+	}
+}
+
+func TestACommandThatSucceededBeforeItWasStoppedSucceeds(t *testing.T) {
+	t.Parallel()
+	k := start(t)
+	var left int
+	k.onLog = func(stream, data string) {
+		if stream != "stdout" {
+			return
+		}
+		// The script ends at once, and what it left holds its output for a second more.
+		var script int
+		if _, err := fmt.Sscan(data, &script, &left); err != nil {
+			t.Errorf("stdout = %q: %v", data, err)
+		}
+		for syscall.Kill(script, 0) == nil {
+			time.Sleep(time.Millisecond)
+		}
+		k.send(map[string]any{"jsonrpc": "2.0", "method": "action/cancel", "params": map[string]any{"runToken": "token-under-test", "reason": "Timeout"}})
+	}
+	o := k.invoke("Command", "bg", "run", map[string]any{"script": "sleep 60 &\necho $$ $!\n"}, nil, t.TempDir())
+	if left > 1 {
+		_ = syscall.Kill(left, syscall.SIGKILL)
+	}
+	if o.err != nil {
+		t.Errorf("run = %v, want it succeeded", o.err)
 	}
 }
 

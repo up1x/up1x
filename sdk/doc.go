@@ -15,7 +15,9 @@
 //
 // A handler's context is cancelled when the kernel sends action/cancel and
 // when the deadline of the invoke passes. A handler that returns the
-// context's error answers with the reason Cancelled.
+// context's error answers with the reason Cancelled. One that knows that nothing
+// of the action runs any more returns Ended instead, so that an action that ran
+// out of time fails its Run rather than leaves the outcome unknown.
 //
 // Numbers in inputs, specs and outputs are json.Number. The kernel refuses
 // outputs whose numbers are not safe integers or do not keep their value in

@@ -113,11 +113,26 @@ attempt of the same Run gets a new token.
 ### Deadlines
 
 `deadline` is when the timeout of the action ends. At that time the
-kernel sends `action/cancel` with the reason `Timeout`, and the outcome
-of the Run is unknown, whatever the plugin answers. A plugin that stops
-the action at its deadline on its own and answers `Cancelled` before the
-kernel cancels has also timed out: the outcome is unknown, not failed.
-Only an answer `Cancelled` after `action/cancel` with the reason
+kernel sends `action/cancel` with the reason `Timeout`. The plugin stops
+the action, then or at its deadline on its own, and answers in one of two
+ways:
+
+- `-32017`, with the reason `Timeout` and `details` of `{"ended": true}`,
+  when it knows that nothing of the action runs any more, as when it saw
+  its program end and nothing holds the output of it any more. The Run is
+  Failed with the reason `Timeout`, or
+  Cancelled when it was cancelled too. Its message is the kernel's, which
+  names the timeout.
+- `Cancelled`, when it does not know, as after a request to another
+  machine that it gave up. The outcome of the Run is unknown, not failed,
+  and so it is after any other error that comes later than
+  `action/cancel` with the reason `Timeout`, and after a `-32017`
+  without `ended`.
+
+An answer without an error counts as it is only when it comes before
+`action/cancel` with the reason `Timeout`. After that the outcome of the
+Run is unknown, also when the action succeeded. Only an answer
+`Cancelled` after `action/cancel` with the reason
 `Cancelled` makes the Run Cancelled, or one that asks to go on, such as
 `Waiting`, that crossed it ([`../runs.md`](../runs.md#invoking-a-run)).
 

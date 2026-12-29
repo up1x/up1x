@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -69,6 +70,44 @@ func invoke(id int, token, action, inputs string) string {
 }
 
 func itoa(i int) string { b, _ := jsonv2.Marshal(i); return string(b) }
+
+func TestAnActionThatEndedSaysSoOnlyAtItsDeadline(t *testing.T) {
+	t.Parallel()
+	cancel := func(reason string) string {
+		return `{"jsonrpc":"2.0","method":"action/cancel","params":{"runToken":"tok","reason":"` + reason + `"}}`
+	}
+	past := regexp.MustCompile(`"deadline":"[^"]*"`).ReplaceAllString(invoke(1, "tok", "run", `{}`), `"deadline":"2020-01-01T00:00:00Z"`)
+	for name, tt := range map[string]struct {
+		lines  []string
+		reason string
+	}{
+		"the deadline passes":             {[]string{past}, ReasonTimeout},
+		"the kernel stops it for that":    {[]string{invoke(1, "tok", "run", `{}`), cancel("Timeout")}, ReasonTimeout},
+		"the kernel was earlier":          {[]string{cancel("Timeout"), invoke(1, "tok", "run", `{}`)}, ReasonTimeout},
+		"the Run is cancelled":            {[]string{invoke(1, "tok", "run", `{}`), cancel("Cancelled")}, ReasonCancelled},
+		"the Run was cancelled before it": {[]string{cancel("Cancelled"), invoke(1, "tok", "run", `{}`)}, ReasonCancelled},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := NewServer(Info{Name: "test", Kinds: []string{"Widget"}})
+			s.Action("Widget", "run", func(ctx context.Context, _ *Request) (*Result, error) {
+				<-ctx.Done()
+				return nil, Ended(ctx)
+			})
+			k := start(t, s)
+			for _, l := range tt.lines {
+				k.send(l)
+			}
+			e, _ := k.recv()["error"].(map[string]any)
+			data, _ := e["data"].(map[string]any)
+			details, _ := data["details"].(map[string]any)
+			timedOut := tt.reason == ReasonTimeout
+			if data["reason"] != tt.reason || (fmt.Sprint(e["code"]) == "-32017") != timedOut || (details["ended"] == true) != timedOut {
+				t.Errorf("error = %v, want %s", e, tt.reason)
+			}
+		})
+	}
+}
 
 func TestATraceparentReachesTheHandlerAndLeavesTheParams(t *testing.T) {
 	const tp = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"

@@ -176,18 +176,23 @@ func (a callee) store(ctx context.Context, tx *store.Tx, seen map[calledAction]b
 	if was.CallsUnknown == is.CallsUnknown && reflect.DeepEqual(was.Traits, is.Traits) {
 		return nil
 	}
-	return write(ctx, tx, rec, res, now)
+	return write(ctx, tx, a.env, rec, res, now)
 }
 
 // write stores res as the rendering of rec, unless rec is a child that its
 // Composition gives another spec since: its converge, or a Run on it, writes that.
-func write(ctx context.Context, tx *store.Tx, rec store.Record, res *render.Result, now time.Time) error {
+func write(ctx context.Context, tx *store.Tx, env Env, rec store.Record, res *render.Result, now time.Time) error {
 	if render.IsChild(rec) {
 		was, err := jcs.Digest(rec.Effective)
 		if err != nil {
 			return err
 		}
 		if is, err := jcs.Digest(res.Spec); err != nil || was != is {
+			return err
+		}
+	} else if env.Overlays != nil {
+		var err error
+		if rec.OverlayWriters, err = env.Overlays(ctx, rec); err != nil {
 			return err
 		}
 	}
@@ -364,7 +369,7 @@ func (a callee) keep(ctx context.Context, tx *store.Tx, calls []render.Call, dig
 	if err != nil {
 		return err
 	}
-	return write(ctx, tx, rec, res, now)
+	return write(ctx, tx, a.env, rec, res, now)
 }
 
 // storeCalls writes what the actions of the target of c, which v holds, and of

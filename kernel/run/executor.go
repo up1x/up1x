@@ -100,8 +100,9 @@ type Env struct {
 	// Rewrite writes into rec what Render gives, or that it does not render, as
 	// after every change of what rec depends on.
 	Rewrite RewriteFunc
-	// Overlays returns the names of the Overlays that patch an object. Nil is none.
-	Overlays func(obj object.Object) []string
+	// Overlays returns who wrote the Overlays that patch rec as Render gives it, as
+	// store.Record.OverlayWriters, or nil when nothing tells. A nil func is none.
+	Overlays func(ctx context.Context, rec store.Record) (map[string]map[string]store.Writer, error)
 	// Owner is the name of the owner in local mode.
 	Owner string
 	// Catalog holds the kinds of the objects that Runs wait for.

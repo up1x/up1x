@@ -377,6 +377,11 @@ object in a slot by itself and by the Composition that calls it, and a built-in 
 Package counts as written by the owner. A Run or an object that is no longer there may have
 been an agent's, and counts as such.
 
+An object that is being deleted goes by the Overlays that it was made with, since its delete
+takes what they made of it: also by one that someone else wrote anew since, or that is gone,
+such as one that left the files together with the object. When the store does not tell who
+wrote them, as for an object whose deletion an older up1x began, they count as an agent's.
+
 Only an allow removes it that names the action, or has `traits: { runsPrograms: true }`,
 and names in `principals` each agent that the program comes from. As any, it frees
 nothing that was written through the API. As any with `principals`, it covers only the
@@ -681,7 +686,8 @@ How an invoke ends:
 | answers with an error | Failed with its code, reason (`PluginError` when it names none), message, `retryable` and `details`. A message or a reason of more than 64 KiB is cut there, once its secrets are masked, and ends with how many bytes are left out; the whole message is in the log of the Run, stream `stderr`, when its action stores logs. Details of more than 64 KiB as JSON are left out |
 | stops after `action/cancel` with the reason `Cancelled` | Cancelled |
 | answers a cancelled Run with something to go on after: `-32020 Waiting`, `-32011 AwaitingInput`, or an error that is `retryable` | Cancelled, with the children it waits for |
-| dies, times out, or is killed after `action/cancel` | Unknown, or Cancelled when the Run was cancelled and its action has the effect `none` or `read` |
+| says that it stopped the action at its timeout and that nothing of it runs any more ([`protocol/`](protocol/README.md#deadlines)), as `exec` does of a program on this machine | Failed, reason `Timeout`, code `-32017`, never retried by itself; the message names the timeout and the field that sets it. Cancelled when the Run was cancelled too |
+| dies, times out without saying so, also when it answers with outputs after that, or is killed after `action/cancel` | Unknown, or Cancelled when the Run was cancelled and its action has the effect `none` or `read` |
 
 `status.error.details` keeps the `details` of the plugin's error, such as
 the `exitCode` of a program, so that a failed Run records them too. Details
@@ -728,7 +734,9 @@ ran it is gone:
   orchestrator or on a Composition, whose child Runs follow it themselves.
 - Any such Run, any other one, and an idempotent `write` whose attempts ran out,
   waits on an Input named `<run>-unknown-<attempt>` of type `choice`, whose
-  schema is the enum `retry`, `assume-succeeded` and `assume-failed`.
+  schema is the enum `retry`, `assume-succeeded` and `assume-failed`. When the
+  timeout passed, its prompt says so, as does the message of the condition
+  `AwaitingInput` of the Run.
   It expires after 7 days, failing the Run with the reason
   `UnknownUnresolved`. `retry` runs the Run again with the next attempt,
   `assume-succeeded` makes it Succeeded, and `assume-failed` makes it

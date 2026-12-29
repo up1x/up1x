@@ -163,6 +163,10 @@ type binding struct {
 	logs     kinds.Logs
 	// target is the target of the Run as the invoke sent it.
 	target target
+	// timeout is how long the invoke may take, and timeoutBy what sets that, or ""
+	// when only the Definition does.
+	timeout   time.Duration
+	timeoutBy string
 	// masker masks the secrets of the Run in all it writes.
 	masker *secret.Masker
 	// resolves is set for a child Run that resolves the value of a Secret
@@ -671,14 +675,14 @@ func unkept(ctx context.Context, tx *store.Tx, c *Created, b *binding, reason, m
 		cm, _ := v.(map[string]any)
 		return cm["type"] == ConditionOutcomeNotKept
 	}), m)
-	return lost(ctx, tx, c, Lost, b.isUnwanted(), msg, now, "")
+	return lost(ctx, tx, c, Lost, b.isUnwanted(), msg, now, "", "")
 }
 
 // lost makes the Running Run c Unknown through event, as msg says, and resolves what
-// Unknown leads to, whose Input says note after why. When c was cancelled, it does not
+// Unknown leads to, whose Input says why and note. When c was cancelled, it does not
 // run again by itself, and one that changes nothing is Cancelled: nothing about it is
 // unknown.
-func lost(ctx context.Context, tx *store.Tx, c *Created, event Event, cancelled bool, msg string, now time.Time, note string) error {
+func lost(ctx context.Context, tx *store.Tx, c *Created, event Event, cancelled bool, msg string, now time.Time, why, note string) error {
 	if cancelled && c.Status.Traits.Complete().Effect != kinds.EffectWrite {
 		if err := c.Advance(Cancel, "", "cancelled", now); err != nil {
 			return err
@@ -688,7 +692,7 @@ func lost(ctx context.Context, tx *store.Tx, c *Created, event Event, cancelled 
 	if err := c.Advance(event, "", msg, now); err != nil {
 		return err
 	}
-	return resolveUnknown(ctx, tx, c, now, !cancelled, note)
+	return resolveUnknown(ctx, tx, c, now, !cancelled, why, note)
 }
 
 // forgetEnded drops the Masker of the Run c once an invoke left it final.
@@ -938,20 +942,51 @@ func (iv *Invoker) stillJudged(ctx context.Context, tx *store.Tx, c Created, ins
 	return &StartError{Run: c.Record.Object.Metadata.Name, Err: &changedError{v.changed}}
 }
 
+// timeoutOf returns how long one invoke of c on tg may take, and what sets that, or "" when
+// only the Definition does.
+func timeoutOf(c Created, tg target) (d time.Duration, by string) {
+	d = time.Duration(tg.action.TimeoutMs) * time.Millisecond
+	if d <= 0 {
+		d = kinds.DefaultTimeout
+	}
+	if own := time.Duration(c.Spec.TimeoutMs) * time.Millisecond; own > 0 && own < d {
+		if c.Spec.ParentRun == "" {
+			return own, "the plugin that started it"
+		}
+		return own, "the step that started it"
+	}
+	// The field of an orchestrator bounds its whole Run instead.
+	if a := tg.kind.Action(c.Spec.Action); a != nil && a.TimeoutFrom != nil && !a.Orchestrates {
+		by = a.TimeoutFrom.Path
+	}
+	return d, by
+}
+
+// late says that the invoke of b took longer than its timeout, with more after that, and
+// what sets another.
+func (b *binding) late(more string) string {
+	limit := b.timeout.String()
+	for _, zero := range []string{"m0s", "h0m"} {
+		if strings.HasSuffix(limit, zero) {
+			limit = limit[:len(limit)-2]
+		}
+	}
+	text := "ran longer than its timeout of " + limit + more
+	if b.timeoutBy != "" {
+		text += "; " + b.timeoutBy + " sets another"
+	}
+	return text
+}
+
 // params returns the params of action/invoke or action/dryRun for the Run
 // c, its timeout, and whether the plugin gets the user's environment.
 func (iv *Invoker) params(c Created, tg target, b *binding, inst *plugin.Instance) (plugin.InvokeParams, time.Duration, bool) {
-	timeout := time.Duration(tg.action.TimeoutMs) * time.Millisecond
-	if timeout <= 0 {
-		timeout = kinds.DefaultTimeout
-	}
-	if c.Spec.TimeoutMs > 0 {
-		timeout = min(timeout, time.Duration(c.Spec.TimeoutMs)*time.Millisecond)
-	}
+	timeout, by := timeoutOf(c, tg)
 	if c.Status.Orchestrator {
 		// No invoke runs past the bound of the whole Run.
 		timeout = min(timeout, remaining(c, tg.action.TotalTimeoutMs, iv.opts.Now()))
 	}
+	b.timeout, b.timeoutBy = timeout, by
 	deadline := iv.opts.Now().Add(timeout)
 	params := plugin.InvokeParams{
 		RunToken: b.token, Run: b.run, Action: c.Spec.Action, Attempt: c.Status.Attempt,
@@ -1200,6 +1235,8 @@ func (iv *Invoker) finish(ctx context.Context, tx *store.Tx, c *Created, tg targ
 	// A plugin that stopped at the deadline of the invoke, before the
 	// kernel sent action/cancel, also answers Cancelled: that is a timeout.
 	stopped := isRPC && rpcErr.Data != nil && rpcErr.Data.Reason == plugin.ReasonCancelled
+	late := cancelled == plugin.ReasonTimeout || stopped && cancelled == "" && !errors.Is(callErr, context.Canceled)
+	ended := endedLate(callErr)
 	awaits := isRPC && rpcErr.Code == jsonrpc.CodeAwaitingInput && cancelled == "" && !c.Spec.DryRun
 	waits := isRPC && rpcErr.Code == jsonrpc.CodeWaiting && cancelled == "" && c.Status.Orchestrator
 	// What a cancelled Run would go on after ends it: the plugin answered, so
@@ -1219,13 +1256,18 @@ func (iv *Invoker) finish(ctx context.Context, tx *store.Tx, c *Created, tg targ
 		return wait(ctx, tx, c, rpcErr, now)
 	case callErr == nil:
 		return iv.succeed(ctx, tx, c, tg, b, res, held, now)
-	case (stopped || goesOn) && cancelled == plugin.ReasonCancelled:
+	case (stopped || goesOn) && cancelled == plugin.ReasonCancelled, ended && unwanted:
 		if err := c.Advance(Cancel, "", "cancelled", now); err != nil {
 			return err
 		}
 		return c.Save(ctx, tx)
 	case isRPC && !stopped && rpcErr.Code != jsonrpc.CodeTimeout && cancelled != plugin.ReasonTimeout:
 		return failWith(ctx, tx, c, rpcErr, now)
+	case ended:
+		if err := c.Advance(TimedOut, "", "the action "+b.late(" and was stopped"), now); err != nil {
+			return err
+		}
+		return c.Save(ctx, tx)
 	}
 	// The instance died, the call timed out, the action was killed, or the
 	// kernel is stopping: nobody knows what the action did.
@@ -1237,11 +1279,26 @@ func (iv *Invoker) finish(ctx context.Context, tx *store.Tx, c *Created, tg targ
 	if cancelled == plugin.ReasonCancelled {
 		event = CancelKilled
 	}
-	note := ""
+	why, note := "", ""
+	if late {
+		why = "it " + b.late("")
+	}
 	if killed && b.privilege != nil {
 		note = " " + rootLeftNote
 	}
-	return lost(ctx, tx, c, event, unwanted, msg, now, note)
+	return lost(ctx, tx, c, event, unwanted, msg, now, why, note)
+}
+
+// endedLate reports whether err, the answer of a plugin to an invoke, says that the action
+// ran past its deadline and that nothing of it runs any more. The end of a call of the
+// plugin or the kernel that timed out has the same code, without that detail.
+func endedLate(err error) bool {
+	e, ok := errors.AsType[*jsonrpc.Error](err)
+	if !ok || e.Code != jsonrpc.CodeTimeout || e.Data == nil {
+		return false
+	}
+	details, _ := e.Data.Details.(map[string]any)
+	return details["ended"] == true
 }
 
 // rootLeftNote says that a program of a Run with privilege root may still

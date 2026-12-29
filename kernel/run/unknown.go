@@ -50,13 +50,15 @@ func leavesRoot(c *Created) bool {
 // starts too, for the Runs it finds Unknown, once the processes left over
 // are killed.
 func ResolveUnknown(ctx context.Context, tx *store.Tx, c *Created, now time.Time) error {
-	return resolveUnknown(ctx, tx, c, now, true, "")
+	return resolveUnknown(ctx, tx, c, now, true, "", "")
 }
 
 // resolveUnknown is ResolveUnknown, whose Input says note after why the
-// outcome is unknown. Unless again is set, as for a Run that was cancelled, c
+// outcome is unknown. why, when it is known better than that the plugin stopped or timed
+// out, such as "it ran longer than its timeout of 5m", is also the message of the condition
+// that says what the Run awaits. Unless again is set, as for a Run that was cancelled, c
 // does not run again by itself, as though it had no attempts left.
-func resolveUnknown(ctx context.Context, tx *store.Tx, c *Created, now time.Time, again bool, note string) error {
+func resolveUnknown(ctx context.Context, tx *store.Tx, c *Created, now time.Time, again bool, why, note string) error {
 	if c.Status.Phase != kinds.PhaseUnknown {
 		return fmt.Errorf("resolve run %s: it is %s, not Unknown", c.Record.Object.Metadata.Name, c.Status.Phase)
 	}
@@ -72,20 +74,26 @@ func resolveUnknown(ctx context.Context, tx *store.Tx, c *Created, now time.Time
 		return c.Save(ctx, tx)
 	case mayRetry(t) && t.Effect != kinds.EffectWrite && !c.Status.Composition:
 		msg := fmt.Sprintf("the outcome of %d attempts is unknown", c.Status.Attempt)
+		if why != "" {
+			msg += ": " + why
+		}
 		if err := c.Advance(RetriesExhausted, "", msg, now); err != nil {
 			return err
 		}
 		return c.Save(ctx, tx)
 	}
-	if err := c.Advance(AskUnknown, "", "", now); err != nil {
+	if err := c.Advance(AskUnknown, "", why, now); err != nil {
 		return err
+	}
+	if why == "" {
+		why = "the plugin stopped or timed out during the action"
 	}
 	name := c.Record.Object.Metadata.Name
 	in := kinds.InputSpec{
 		RunRef: name, Type: kinds.InputChoice, Policies: []string{},
-		Prompt: fmt.Sprintf("The outcome of %s %s on %s/%s is unknown: the plugin stopped or timed out during the action, which may have taken effect all the same.%s "+
+		Prompt: fmt.Sprintf("The outcome of %s %s on %s/%s is unknown: %s. It may have taken effect all the same.%s "+
 			"Check the tool, then answer %s to run it again, %s if it took effect, which ends the Run as Succeeded, or %s if it did not, which ends it as Failed.",
-			name, c.Spec.Action, c.Spec.Target.Kind, c.Spec.Target.Name, note,
+			name, c.Spec.Action, c.Spec.Target.Kind, c.Spec.Target.Name, why, note,
 			kinds.AnswerRetry, kinds.AnswerAssumeSucceeded, kinds.AnswerAssumeFailed),
 		Schema: map[string]any{"type": "string", "enum": []any{
 			kinds.AnswerRetry, kinds.AnswerAssumeSucceeded, kinds.AnswerAssumeFailed,

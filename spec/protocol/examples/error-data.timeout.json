@@ -1,0 +1,5 @@
+{
+  "reason": "Timeout",
+  "retryable": false,
+  "details": { "ended": true }
+}

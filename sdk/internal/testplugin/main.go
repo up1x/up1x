@@ -52,7 +52,8 @@
 //	            inputs.orphan it first starts a process that leaves its group
 //	            and holds its stderr for 5s; with inputs.lingerMs it closes
 //	            its output that long before it exits
-//	hang        waits until cancelled
+//	hang        waits until cancelled; with inputs.ended it says then that nothing of it
+//	            runs any more
 //	stuck       never ends, though its deadline passed or it was cancelled
 //	bignumber   outputs {"n": 9007199254740993}
 //	bigmessage  outputs a string larger than a message
@@ -644,7 +645,11 @@ func behave(ctx context.Context, do string, r, old *sdk.Request) (*sdk.Result, e
 	case "crash":
 		return crash(r), nil
 	case "hang":
-		return nil, hang(ctx)
+		err := hang(ctx)
+		if r.Inputs["ended"] == true {
+			err = sdk.Ended(ctx)
+		}
+		return nil, err
 	case "stuck":
 		return nil, hang(context.WithoutCancel(ctx))
 	case "bignumber", "bigmessage":

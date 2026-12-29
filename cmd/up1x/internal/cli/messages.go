@@ -128,7 +128,7 @@ const (
 var messages = map[string]string{ //nolint:gosec // texts of messages, not credentials
 	msgDevMode:          "official plugin development mode is on (dev.officialSources: %s)",
 	msgAwaitingApproval: "%s awaits approval (%s); run: up1x approve %s",
-	msgAwaitingUnknown:  "%s was cut off, so its outcome is not known (%s); run in a terminal to say what became of it: up1x approve %s",
+	msgAwaitingUnknown:  "%s was cut off, so its outcome is not known (%s)%s; run in a terminal to say what became of it: up1x approve %s",
 	msgInputsCut:        "part of them is left out here",
 	msgSpecCut:          "part of it is left out here; up1x get %s --rendered shows all of it",
 	msgInitWritten:      "wrote %s; %s, run next:\n  %[3]s apply\n  %[3]s run hello",

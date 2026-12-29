@@ -371,12 +371,13 @@ func TestARunThatIsCancelledMakesNoRunThatResolvesASecret(t *testing.T) {
 	}
 }
 
-func TestARunThatTimedOutStaysUnknownWhenItIsCancelledToo(t *testing.T) {
-	t.Parallel()
-	e := newInvokeEnv(t, invokeOptions{})
-	dir := t.TempDir()
-	file, hold := filepath.Join(dir, "never"), filepath.Join(dir, "go")
-	name := e.start(e.object("Widget", "w"), "slow", map[string]any{"do": "wait", "file": file, "holdAnswer": hold})
+// timedOutAndCancelled returns the Run of an action that stopped at its timeout, as inputs
+// say, and that was cancelled before its plugin said so.
+func timedOutAndCancelled(t *testing.T, e *invokeEnv, inputs map[string]any) run.Created {
+	t.Helper()
+	hold := filepath.Join(t.TempDir(), "go")
+	inputs["holdAnswer"] = hold
+	name := e.start(e.object("Widget", "w"), "slow", inputs)
 	done := make(chan run.Created, 1)
 	go func() { done <- e.invoke(name) }()
 	// The action stopped at its timeout of 1s, which its plugin says only later.
@@ -392,11 +393,23 @@ func TestARunThatTimedOutStaysUnknownWhenItIsCancelledToo(t *testing.T) {
 	if err := os.WriteFile(hold, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	c := <-done
+	return <-done
+}
+
+func TestARunThatTimedOutStaysUnknownWhenItIsCancelledToo(t *testing.T) {
+	t.Parallel()
+	e := newInvokeEnv(t, invokeOptions{})
+	c := timedOutAndCancelled(t, e, map[string]any{"do": "wait", "file": filepath.Join(t.TempDir(), "never")})
 	e.unknownInput(c)
 	if c.Status.Attempt != 1 {
 		t.Errorf("attempt = %d, want 1", c.Status.Attempt)
 	}
+}
+
+func TestARunThatIsCancelledAsItRunsOutOfTimeIsCancelledOnceItSurelyEnded(t *testing.T) {
+	t.Parallel()
+	c := timedOutAndCancelled(t, newInvokeEnv(t, invokeOptions{}), map[string]any{"do": "hang", "ended": true})
+	wantPhase(t, c, kinds.PhaseCancelled, "")
 }
 
 func TestACancelThatMeetsAnInvokeThatCannotStartIsKept(t *testing.T) {

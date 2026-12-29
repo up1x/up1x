@@ -27,8 +27,10 @@ that the objects that depend on one can be found when its outputs change.
 It also keeps the owner of each part of the declared object (see
 [`apply.md`](apply.md)), who last changed what each field manager owns of the
 spec, by its principal and surface (the record field `writers`, which
-[`runs.md`](runs.md#programs-from-an-agent) reads), and, once a Run on the object that
-was invoked is deleted, that there was one (the record field
+[`runs.md`](runs.md#programs-from-an-agent) reads), and the same of each Overlay that
+patched the object as its effective spec was rendered (the record field
+`overlayWriters`, by the name of the Overlay). Once a Run on the object that
+was invoked is deleted, it keeps that there was one (the record field
 `invoked`), which is no change of the object.
 
 ## Revisions

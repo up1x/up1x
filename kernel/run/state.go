@@ -45,7 +45,7 @@ func StateOf(st kinds.RunStatus) State {
 
 // Advance moves the Run c on e, in memory: it changes the phase, the
 // conditions and, for a final phase, finishedAt and the error. message
-// explains a final phase other than Succeeded. lifecycle is as for
+// explains a final phase other than Succeeded, or what the Run waits for. lifecycle is as for
 // Transition.
 func (c *Created) Advance(e Event, lifecycle, message string, now time.Time) error {
 	o, err := Transition(StateOf(c.Status), e, lifecycle)
@@ -67,7 +67,7 @@ func (c *Created) Advance(e Event, lifecycle, message string, now time.Time) err
 		cond = &object.Condition{Type: ConditionAwaitingInput, Status: object.ConditionTrue, Reason: o.Awaiting}
 	}
 	if cond != nil {
-		cond.LastTransitionTime = now.UTC()
+		cond.LastTransitionTime, cond.Message = now.UTC(), cutText(message)
 		m, err := toMap(cond)
 		if err != nil {
 			return err
@@ -93,6 +93,17 @@ func (c *Created) Advance(e Event, lifecycle, message string, now time.Time) err
 		}
 	}
 	return nil
+}
+
+// ConditionMessage returns the message of the condition typ of st, or "".
+func ConditionMessage(st kinds.RunStatus, typ string) string {
+	for _, c := range st.Conditions {
+		if m, _ := c.(map[string]any); m["type"] == typ {
+			text, _ := m["message"].(string)
+			return text
+		}
+	}
+	return ""
 }
 
 // maxErrorText is the most that the message, the reason and the details of the

@@ -16,6 +16,7 @@ import (
 	"github.com/up1x/up1x/kernel/daemon"
 	"github.com/up1x/up1x/kernel/ids"
 	"github.com/up1x/up1x/kernel/kinds"
+	kernelrun "github.com/up1x/up1x/kernel/run"
 	"github.com/up1x/up1x/kernel/sudoers"
 )
 
@@ -395,11 +396,15 @@ func addNew(seen map[string]bool, inputs []inputObject) bool {
 
 // printAwaiting prints what answers pending, the Inputs that the Run r, named name, awaits.
 func (s *session) printAwaiting(pending []inputObject, name string, r runObject) {
-	id := msgAwaitingApproval
-	if slices.ContainsFunc(pending, unknown) {
-		id = msgAwaitingUnknown
+	if !slices.ContainsFunc(pending, unknown) {
+		say(s.env.Stdout, "%s\n", msg(msgAwaitingApproval, titleOf(r), shortID(name), name))
+		return
 	}
-	say(s.env.Stdout, "%s\n", msg(id, titleOf(r), shortID(name), name))
+	why := kernelrun.ConditionMessage(r.Status, kernelrun.ConditionAwaitingInput)
+	if why != "" {
+		why = ": " + sudoers.Printable(why)
+	}
+	say(s.env.Stdout, "%s\n", msg(msgAwaitingUnknown, titleOf(r), shortID(name), why, name))
 }
 
 // printEnd prints how the Run r, named name, ended: the end of its log when it failed

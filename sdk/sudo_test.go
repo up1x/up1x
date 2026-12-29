@@ -304,6 +304,31 @@ func TestACancelledRunStopsTheProgram(t *testing.T) {
 	}
 }
 
+func TestOnlyAProgramOfRootThatSurelyEndedAtItsTimeoutIsSaidToHaveEnded(t *testing.T) {
+	const ignores = `trap '' TERM; while :; do sleep 0.1; done`
+	for name, tt := range map[string]struct {
+		argv []string
+		why  string
+		want string
+	}{
+		"it ends with SIGTERM":  {[]string{"sleep", "600"}, "Timeout", ReasonTimeout},
+		"it has to be killed":   {[]string{"sh", "-c", ignores}, "Timeout", ReasonCancelled},
+		"a person cancelled it": {[]string{"sleep", "600"}, "Cancelled", ReasonCancelled},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newSudoWorldOn(t, quickSystem(false), SudoCommand{Argv: tt.argv}, "fork")
+			w.onAccepted = func() {
+				// The trap is set by then.
+				time.Sleep(200 * time.Millisecond)
+				w.k.send(`{"jsonrpc":"2.0","method":"action/cancel","params":{"runToken":"tok","reason":"` + tt.why + `"}}`)
+			}
+			if o := w.invoke(); o.reason != tt.want {
+				t.Errorf("outcome = %+v, want %s", o, tt.want)
+			}
+		})
+	}
+}
+
 // quickSystem waits less than the helper and the prompts of the fake sudo
 // last, but as long as it takes for the processes, which a busy machine lists slowly.
 // When blind, it sees no processes.
@@ -532,7 +557,10 @@ func TestAStopKeepsItsTimeWhenListingTheProcessesIsSlow(t *testing.T) {
 }
 
 func TestWhatSudoSaidIsLoggedWhenItIsStopped(t *testing.T) {
-	w := newSudoWorldOn(t, quickSystem(true), SudoCommand{Argv: []string{"sh", "-c", "echo last words >&2; sleep 600"}, Stdin: "x\n"}, "fork", "nopasswd")
+	// The words have to come before Sudo gives up, which a busy machine may take long for.
+	sys := quickSystem(true)
+	sys.settle = 5 * time.Second
+	w := newSudoWorldOn(t, sys, SudoCommand{Argv: []string{"sh", "-c", "echo last words >&2; sleep 600"}, Stdin: "x\n"}, "fork", "nopasswd")
 	o := w.invoke()
 	if o.reason != ReasonSudoFailed || o.stderr != "last words\n" {
 		t.Errorf("outcome = %+v, want what was held of standard error, without prompt and password", o)

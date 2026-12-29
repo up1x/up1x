@@ -140,9 +140,10 @@ func targetKey(c Created) object.Key {
 
 // agentsOf returns policy.Subject.Agents of the object rec: the agents that were the last
 // to write what a field manager declares of its spec, or of that of an Overlay that patches
-// it. One that the user trusts as themselves (Env.TrustAgents) is none for what it applied
-// from the files at the command line. An object without a revision, and a child that its
-// Composition no longer declares, do not tell.
+// it as it renders (Env.Overlays). One that the user trusts as themselves (Env.TrustAgents)
+// is none for what it applied from the files at the command line. An object without a
+// revision, one of whose Overlays nothing tells, and a child that its Composition no longer
+// declares, do not tell.
 func agentsOf(ctx context.Context, tx *store.Tx, env Env, rec store.Record) ([]string, error) {
 	for render.IsChild(rec) {
 		key, uid := render.ParentKey(rec)
@@ -155,23 +156,26 @@ func agentsOf(ctx context.Context, tx *store.Tx, env Env, rec store.Record) ([]s
 		}
 		rec = parent
 	}
-	wrote := []store.Record{rec}
-	if env.Overlays != nil {
-		for _, name := range env.Overlays(rec.Object) {
-			o, err := tx.Get(ctx, object.Key{APIVersion: kinds.APIVersion, Kind: kinds.Overlay, Namespace: object.DefaultNamespace, Name: name})
-			if err != nil {
-				return nil, err
-			}
-			wrote = append(wrote, o)
-		}
+	own, err := WritersOf(ctx, tx, rec)
+	if err != nil {
+		return nil, err
 	}
-	var out []string
-	for _, w := range wrote {
-		by, err := writersOf(ctx, tx, w)
+	wrote := []map[string]store.Writer{own}
+	if env.Overlays != nil {
+		overlays, err := env.Overlays(ctx, rec)
 		if err != nil {
 			return nil, err
 		}
-		if by == nil {
+		if overlays == nil {
+			return []string{policy.UnknownAgent}, nil
+		}
+		for _, name := range slices.Sorted(maps.Keys(overlays)) {
+			wrote = append(wrote, overlays[name])
+		}
+	}
+	var out []string
+	for _, by := range wrote {
+		if len(by) == 0 {
 			return []string{policy.UnknownAgent}, nil
 		}
 		for _, m := range slices.Sorted(maps.Keys(by)) {
@@ -188,8 +192,8 @@ func agentsOf(ctx context.Context, tx *store.Tx, env Env, rec store.Record) ([]s
 	return out, nil
 }
 
-// writersOf returns store.Record.Writers of rec, or nil when nothing tells who wrote it.
-func writersOf(ctx context.Context, tx *store.Tx, rec store.Record) (map[string]store.Writer, error) {
+// WritersOf returns store.Record.Writers of rec, or nil when nothing tells who wrote it.
+func WritersOf(ctx context.Context, tx *store.Tx, rec store.Record) (map[string]store.Writer, error) {
 	if len(rec.Writers) > 0 {
 		return rec.Writers, nil
 	}

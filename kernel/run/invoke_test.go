@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"encoding/json/jsontext"
 	"errors"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -27,7 +28,7 @@ import (
 
 // widgetInputs are the inputs every action of a Widget takes: those of the
 // test plugin.
-const widgetInputs = "{ type: object, properties: { do: { type: string }, holdAnswer: { type: string }, outputs: { type: object }, object: { type: object }, status: { type: object }, lines: { type: array, items: { type: string } }, untilAttempt: { type: integer }, code: { type: integer }, reason: { type: string }, retryable: { type: boolean }, bigOutput: { type: boolean }, file: { type: string }, blob: { type: string }, digest: { type: string }, wait: { type: string }, mask: { type: string }, plain: { type: string }, tell: { type: string }, create: { type: object }, event: { type: object }, outside: { type: boolean }, source: { type: string }, cursor: { type: string }, limit: { type: integer }, count: { type: integer }, background: { type: boolean }, noWait: { type: boolean }, input: { type: object }, list: { type: boolean }, watch: { type: boolean }, from: { type: string } } }"
+const widgetInputs = "{ type: object, properties: { do: { type: string }, ended: { type: boolean }, holdAnswer: { type: string }, outputs: { type: object }, object: { type: object }, status: { type: object }, lines: { type: array, items: { type: string } }, untilAttempt: { type: integer }, code: { type: integer }, reason: { type: string }, retryable: { type: boolean }, bigOutput: { type: boolean }, file: { type: string }, blob: { type: string }, digest: { type: string }, wait: { type: string }, mask: { type: string }, plain: { type: string }, tell: { type: string }, create: { type: object }, event: { type: object }, outside: { type: boolean }, source: { type: string }, cursor: { type: string }, limit: { type: integer }, count: { type: integer }, background: { type: boolean }, noWait: { type: boolean }, input: { type: object }, list: { type: boolean }, watch: { type: boolean }, from: { type: string } } }"
 
 var widgetActions = `
   actions:
@@ -480,7 +481,45 @@ func TestActionPastItsTimeoutIsCancelledAndUnknown(t *testing.T) {
 	if d := time.Since(start); d < time.Second || d > 8*time.Second {
 		t.Errorf("invoke took %s for a timeout of 1s", d)
 	}
-	e.unknownInput(c)
+	// The question says why nobody knows.
+	const why = "it ran longer than its timeout of 1s"
+	if in := e.unknownInput(c); !strings.Contains(in.Spec.Prompt, " is unknown: "+why+". It may ") {
+		t.Errorf("prompt = %q, want %q", in.Spec.Prompt, why)
+	}
+	if m, _ := c.Status.Conditions[0].(map[string]any); len(c.Status.Conditions) != 1 || m["type"] != run.ConditionAwaitingInput || m["message"] != why {
+		t.Errorf("conditions = %v, want the message %q", c.Status.Conditions, why)
+	}
+}
+
+func TestActionThatSurelyEndedAtItsTimeoutFailsTheRun(t *testing.T) {
+	t.Parallel()
+	e := newInvokeEnv(t, invokeOptions{})
+	w := e.object("Widget", "w")
+	c := e.invoke(e.start(w, "slow", map[string]any{"do": "hang", "ended": true}))
+	wantPhase(t, c, kinds.PhaseFailed, run.ReasonTimeout)
+	if err := c.Status.Error; err.Code != int(jsonrpc.CodeTimeout) || err.Retryable || err.Message != "the action ran longer than its timeout of 1s and was stopped" || c.Status.Attempt != 1 {
+		t.Errorf("error = %+v at attempt %d, want what stopped it, at the first", err, c.Status.Attempt)
+	}
+	// The lease is free: another Run takes it.
+	wantPhase(t, e.invoke(e.start(w, "run", map[string]any{"do": "succeed"})), kinds.PhaseSucceeded, "")
+}
+
+func TestActionThatSucceedsPastItsTimeoutIsUnknown(t *testing.T) {
+	t.Parallel()
+	e := newInvokeEnv(t, invokeOptions{})
+	// The plugin has the outputs at once, and answers with them once the timeout passed.
+	file := filepath.Join(t.TempDir(), "answer")
+	name := e.start(e.object("Widget", "w"), "slow", map[string]any{"do": "succeed", "holdAnswer": file})
+	done := make(chan run.Created)
+	go func() { done <- e.invoke(name) }()
+	awaitFile(t, file+".started")
+	time.Sleep(1500 * time.Millisecond)
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if in := e.unknownInput(<-done); !strings.Contains(in.Spec.Prompt, "it ran longer than its timeout of 1s") {
+		t.Errorf("prompt = %q, want its timeout", in.Spec.Prompt)
+	}
 }
 
 func TestCancelStopsTheAction(t *testing.T) {
@@ -522,7 +561,9 @@ func TestAPluginWhoseActionDoesNotStopAtItsTimeoutIsKilled(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			e.unknownInput(e.invoke(name))
+			if in := e.unknownInput(e.invoke(name)); !strings.Contains(in.Spec.Prompt, "longer than its timeout of 1s") {
+				t.Errorf("prompt = %q, want its timeout", in.Spec.Prompt)
+			}
 			select {
 			case <-inst.Process().Done():
 			case <-time.After(5 * time.Second):

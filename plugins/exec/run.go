@@ -78,17 +78,23 @@ func execute(ctx context.Context, r *sdk.Request, p program) (*sdk.Result, error
 		return nil, &sdk.Error{Code: sdk.CodeInvalidInput, Reason: "StartFailed", Message: "start " + p.argv[0] + ": " + err.Error()}
 	}
 	err := cmd.Wait()
-	if ctx.Err() != nil {
-		return nil, ctx.Err()
+	left := stdout.cut || stderr.cut
+	if left {
+		_ = r.Log("stderr", "up1x: a process that "+p.argv[0]+" started still runs; what it writes from now on is not in this log, and may end it, so send its output to a file\n")
+	}
+	// One that succeeded just before it was to be stopped has done its work.
+	if ctx.Err() != nil && !cmd.ProcessState.Success() {
+		if left {
+			// It was not killed with the program, such as one in a process group of its own.
+			return nil, ctx.Err()
+		}
+		return nil, sdk.Ended(ctx)
 	}
 	code := 0
 	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
 		code = exitErr.ExitCode()
-	} else if err != nil && !errors.Is(err, exec.ErrWaitDelay) {
+	} else if err != nil && !errors.Is(err, exec.ErrWaitDelay) && ctx.Err() == nil {
 		return nil, fmt.Errorf("run %s: %w", p.argv[0], err)
-	}
-	if stdout.cut || stderr.cut {
-		_ = r.Log("stderr", "up1x: a process that "+p.argv[0]+" started still runs; what it writes from now on is not in this log, and may end it, so send its output to a file\n")
 	}
 	return exited(p, code)
 }

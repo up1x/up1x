@@ -35,6 +35,7 @@ one plugin starts with its name.
 - A kernel service or `up1x serve` whose program was updated takes the new version up by itself, once no Run is running.
 - `host/local`, this machine, is there in every local workspace, also in one that runs no command.
 - `up1x approve <run>` prints what the program prints, as `up1x run` does. Before, you had to ask `up1x logs` for it. What up1x itself says there, such as what you approve, now goes to standard error.
+- `exec`: a program that runs longer than its timeout fails its Run with `Timeout`, which names the timeout and `spec.timeout`, and you can run it again at once. Before, up1x asked what became of it, without a word about a timeout, and the Command was held until you answered. It still asks about a program on another machine, one that left a process running, such as a daemon, and one that runs as root and had to be killed, and says which timeout passed.
 - The download of up1x is half as large, without what only a debugger reads.
 - `up1x check` and `up1x apply` compare the parts and the calls of a kind that you built from others with the kinds that they use: a field that is not there, a value or an expression of another type, and a required field that is left out are told with their line. Before, you found out when you used the kind.
 
@@ -53,7 +54,7 @@ one plugin starts with its name.
 - `up1x run` of a command to which an Overlay in `up1x.yaml` adds a field, such as `env`, asks for no approval because of that, and an `allow` counts for it. Before, up1x took such a field for one written through the API.
 - A Trigger that is a part of a kind that you built from others runs for whoever wrote the whole. Before, once someone else, or an agent, ran an action that changed an output which the Trigger reads, it ran for them and with their rights.
 - `up1x apply`, `stop` and `delete` that you repeat wait for the Run of the first time while it awaits an approval or runs, ask for the same approval, and exit as it does. Before, they exited with 0 at once, as if all was done.
-- Taking a service out of `up1x.yaml` together with the Overlay that patches it deletes it as it runs. Before, up1x first started it once without the Overlay, with a program that had maybe never run. An Overlay or a layer that you change while a delete waits for your approval no longer starts the service again, and the approved delete goes on.
+- Taking a service out of `up1x.yaml` together with the Overlay that patches it deletes it as it runs. Before, up1x first started it once without the Overlay, with a program that had maybe never run. An Overlay or a layer that you change while a delete waits for your approval no longer starts the service again, and the approved delete goes on. When an agent wrote that Overlay and the delete runs a program, it asks first, as it does while the Overlay is still there.
 - An answer counts only with Enter. A `y` that Ctrl+D ended was taken as a yes.
 - A schema whose default holds itself no longer ends the kernel.
 - `up1x get` knows a kind whose Definition does not say `storage: true` also while the workspace file does not load.

@@ -28,7 +28,9 @@ hello siti
 - With `runIn: caller` it runs in the folder where you type `up1x run`, so a command of `up1x -g`
   works on any folder: `format: { argv: [prettier, --write, .], runIn: caller }`. A Trigger has
   no such folder, so its Run fails.
-- `timeout` is 5 minutes, unless you write another.
+- `timeout` is 5 minutes, unless you write another. A program that runs longer is stopped,
+  and the Run fails with `Timeout`. On another machine it may go on, as may a daemon that it
+  started, so up1x asks you what became of it.
 - A program that ends with another exit code than 0 fails the Run.
 
 `up1x explain command` and `up1x explain host` have every field.

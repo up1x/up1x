@@ -296,7 +296,7 @@ func (s *Server) handle(ctx context.Context, method string, params jsontext.Valu
 		}
 		s.mu.Unlock()
 		if cancel != nil {
-			cancel(errors.New(p.Reason))
+			cancel(stopError(p.Reason))
 		}
 		return empty{}, nil
 	}
@@ -377,7 +377,7 @@ func (s *Server) invoke(ctx context.Context, params jsontext.Value, dryRun bool)
 	delete(s.early, p.RunToken)
 	s.mu.Unlock()
 	if early {
-		cancel(errors.New(reason))
+		cancel(stopError(reason))
 	}
 	defer func() {
 		s.mu.Lock()

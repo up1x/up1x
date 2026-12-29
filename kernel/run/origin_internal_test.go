@@ -3,6 +3,7 @@ package run
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -31,8 +32,8 @@ const (
 	anAgent = "agent:budi"
 )
 
-// originStore is a store with Gadgets that people and agents wrote, an Overlay of an
-// agent that patches the one named patched, and runs, by name.
+// originStore is a store with Gadgets that people and agents wrote, and runs, by name. An
+// Overlay of an agent patches the Gadget named patched.
 func originStore(t *testing.T, runs map[string]kinds.RunSpec) (*store.Store, Env) {
 	t.Helper()
 	cat := kerneltest.Install(t, gadgetFiles).Catalog
@@ -67,20 +68,14 @@ func originStore(t *testing.T, runs map[string]kinds.RunSpec) (*store.Store, Env
 		rec.Object.Metadata.OwnerReferences = []object.OwnerReference{{APIVersion: rec.Object.APIVersion, Kind: "Gadget", Name: parent}}
 		return rec
 	}
-	overlay := func(name, manager, surface string) store.Record {
-		return store.Record{
-			Object:  object.Object{APIVersion: kinds.APIVersion, Kind: kinds.Overlay, Metadata: object.Meta{Name: name}},
-			Writers: map[string]store.Writer{manager: {Principal: anAgent, Surface: surface}},
-		}
-	}
 	s := kerneltest.Store(t, store.Options{})
 	err := s.Tx(t.Context(), func(tx *store.Tx) error {
 		uids := map[string]string{}
 		for _, rec := range []store.Record{
-			gadget("mine", aPerson), gadget("theirs", anAgent), gadget("mixed", aPerson, anAgent), gadget("patched", aPerson), overlay("patched", "mcp", "mcp"), gadget("unwritten"),
+			gadget("mine", aPerson), gadget("theirs", anAgent), gadget("mixed", aPerson, anAgent), gadget("patched", aPerson), gadget("untold", aPerson), gadget("patched-by-who", aPerson), gadget("unwritten"),
 			by("filed", render.FieldManagerRootFiles, "cli"), by("filed-by-mcp", render.FieldManagerRootFiles, "mcp"), by("sent", "cli", "cli"), agentic,
 			manifest("typed", "cli"), manifest("typed-in-a-browser", "web"), manifest("typed-and-patched", "cli", map[string]any{"overlay": "theirs"}),
-			gadget("filed-patch", aPerson), overlay("filed-patch", render.FieldManagerRootFiles, "cli"),
+			gadget("filed-patch", aPerson),
 			childOf("of-mine", "mine"), childOf("of-theirs", "theirs"), childOf("of-gone", "gone"),
 		} {
 			if refs := rec.Object.Metadata.OwnerReferences; refs != nil {
@@ -90,9 +85,7 @@ func originStore(t *testing.T, runs map[string]kinds.RunSpec) (*store.Store, Env
 			if err != nil {
 				return err
 			}
-			if rec.Object.Kind != kinds.Overlay {
-				uids[rec.Object.Metadata.Name] = out.Object.Metadata.UID
-			}
+			uids[rec.Object.Metadata.Name] = out.Object.Metadata.UID
 		}
 		// Those that an older kernel wrote tell only by their revisions.
 		for name, by := range map[string]string{"old-mine": aPerson, "old-theirs": anAgent} {
@@ -114,12 +107,23 @@ func originStore(t *testing.T, runs map[string]kinds.RunSpec) (*store.Store, Env
 	if err != nil {
 		t.Fatal(err)
 	}
-	return s, Env{Catalog: cat, Overlays: func(o object.Object) []string {
-		if n := o.Metadata.Name; n == "patched" || n == "filed-patch" {
-			return []string{n}
-		}
-		return nil
+	return s, Env{Catalog: cat, Overlays: func(_ context.Context, rec store.Record) (map[string]map[string]store.Writer, error) {
+		return map[string]map[string]map[string]store.Writer{
+			"patched":        {"a": {"mcp": {Principal: aPerson}}, "b": {"mcp": {Principal: anAgent, Surface: "mcp"}}},
+			"filed-patch":    {"a": {render.FieldManagerRootFiles: {Principal: anAgent, Surface: "cli"}}},
+			"patched-by-who": {"a": nil},
+			"untold":         nil,
+			"":               {},
+		}[overlaid(rec)], nil
 	}}
+}
+
+// overlaid returns the name of rec when originStore has something to tell of its Overlays.
+func overlaid(rec store.Record) string {
+	if n := rec.Object.Metadata.Name; slices.Contains([]string{"patched", "filed-patch", "patched-by-who", "untold"}, n) {
+		return n
+	}
+	return ""
 }
 
 // inTx calls fn in a transaction of s.
@@ -136,7 +140,7 @@ func TestTheAgentsOfAnObjectAreThoseThatLastWroteAPartOfIt(t *testing.T) {
 	inTx(t, s, func(ctx context.Context, tx *store.Tx) error {
 		for name, want := range map[string][]string{
 			"mine": nil, "theirs": {anAgent}, "mixed": {anAgent}, "patched": {anAgent}, "of-mine": nil, "of-theirs": {anAgent},
-			"old-mine": nil, "old-theirs": {anAgent}, "unwritten": {policy.UnknownAgent}, "of-gone": {policy.UnknownAgent}, "gone": {policy.UnknownAgent},
+			"old-mine": nil, "old-theirs": {anAgent}, "unwritten": {policy.UnknownAgent}, "untold": {policy.UnknownAgent}, "patched-by-who": {policy.UnknownAgent}, "of-gone": {policy.UnknownAgent}, "gone": {policy.UnknownAgent},
 		} {
 			got, err := agentsAt(ctx, tx, env, object.Key{APIVersion: "example.com/v1", Kind: "Gadget", Namespace: object.DefaultNamespace, Name: name})
 			if diff := cmp.Diff(want, got); err != nil || diff != "" {

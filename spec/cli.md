@@ -108,7 +108,8 @@ Otherwise:
 - the Input about a Run whose outcome is unknown ([`runs.md`](runs.md)), as when the
   kernel was killed while a program ran, is answered as a `choice` that a plugin asked
   for: `retry`, `assume-succeeded` or `assume-failed`, with no default. The command
-  that waits for the Run says that its outcome is not known. It is no question to
+  that waits for the Run says that its outcome is not known, and which timeout passed when
+  that is why. It is no question to
   reject: `up1x approve --reject` is a usage error for it that names `up1x cancel`.
 
 ## Exit codes

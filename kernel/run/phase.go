@@ -54,8 +54,8 @@ const (
 	ReasonHeldByAncestor = "HeldByAncestor"
 	ReasonExpired        = "Expired"
 	ReasonCancelled      = "Cancelled"
-	// ReasonTimeout fails a Run of an orchestrator that ran past the bound
-	// of the whole Run.
+	// ReasonTimeout fails a Run whose action was stopped at its timeout and surely
+	// ended, and one of an orchestrator that ran past the bound of the whole Run.
 	ReasonTimeout = "Timeout"
 	// ReasonNotSupported fails a Run that the kernel cannot run yet, such
 	// as one whose action needs root. The kernel may give a more precise
@@ -135,7 +135,7 @@ const (
 	PasswordNeeded Event = "PasswordNeeded"
 	InputAnswered  Event = "InputAnswered"
 	// Lost: the kernel or the plugin died during the invoke, or the call
-	// timed out.
+	// timed out and what it ran may still run.
 	Lost Event = "Lost"
 	// RetryAutomatically: an Unknown Run of an action that may run again
 	// is retried.
@@ -154,7 +154,8 @@ const (
 	Waits Event = "Waits"
 	// Wake: what an orchestrator waits for came.
 	Wake Event = "Wake"
-	// TimedOut: an orchestrator ran past the bound of the whole Run.
+	// TimedOut: the action was stopped at its timeout and nothing of it runs any
+	// more, or an orchestrator ran past the bound of the whole Run.
 	TimedOut Event = "TimedOut"
 )
 

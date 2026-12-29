@@ -147,12 +147,31 @@ func (r *Renderer) AsStored(uid string) *Renderer {
 func (r *Renderer) Env(env run.Env) run.Env {
 	c := r.AsApplied()
 	env.Render, env.RenderDelete, env.Rewrite = c.Render, r.ForDelete().Render, c.Rewrite
-	env.Overlays = r.overlays.Names
+	env.Overlays = r.overlayWriters
 	env.Stored = func(uid string) (run.RenderFunc, run.RewriteFunc) {
 		s := r.AsStored(uid)
 		return s.Render, s.Rewrite
 	}
 	return env
+}
+
+// overlayWriters returns store.Record.OverlayWriters of rec as r renders it: those of the
+// Overlays of now or, for one that renders as it is stored, those that it was made with.
+func (r *Renderer) overlayWriters(ctx context.Context, rec store.Record) (map[string]map[string]store.Writer, error) {
+	if r.goes(rec) {
+		return rec.OverlayWriters, nil
+	}
+	out := map[string]map[string]store.Writer{}
+	for _, name := range r.overlays.Names(rec.Object) {
+		o, err := r.tx.Get(ctx, object.Key{APIVersion: kinds.APIVersion, Kind: kinds.Overlay, Namespace: object.DefaultNamespace, Name: name})
+		if err != nil {
+			return nil, err
+		}
+		if out[name], err = run.WritersOf(ctx, r.tx, o); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }
 
 func storedOverlays(ctx context.Context, tx *store.Tx, cat *catalog.Catalog) (*overlay.Set, error) {
@@ -276,6 +295,11 @@ func (r *Renderer) write(ctx context.Context, rec *store.Record, now time.Time) 
 	}
 	if err != nil {
 		return r.cause(err)
+	}
+	if rec.Object.APIVersion != kinds.APIVersion {
+		if rec.OverlayWriters, err = r.overlayWriters(ctx, *rec); err != nil {
+			return err
+		}
 	}
 	if err := res.Write(rec, now); err != nil {
 		return err

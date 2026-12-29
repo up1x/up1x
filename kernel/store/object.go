@@ -78,6 +78,11 @@ type Record struct {
 	// declared spec. An apply sets it. It is nil for an object that no apply wrote.
 	Writers map[string]Writer `json:"writers,omitzero"`
 
+	// OverlayWriters holds, by the name of each Overlay that patched the object as its
+	// effective spec was rendered, the Writers of that Overlay then. It is empty when none
+	// did, and nil for an object that was not rendered since the store keeps it.
+	OverlayWriters map[string]map[string]Writer `json:"overlayWriters,omitzero"`
+
 	// Files holds the files and folders of the workspace that the effective
 	// spec holds, as render read them, by "<format>:<path>". Each value is
 	// an object with the digest of the blob of its content, or null for one that

@@ -123,7 +123,9 @@ func realSystem() sudoSystem {
 // runs as root: sudo passes SIGTERM on, and what still runs then is killed
 // through sudo with the password the Run was given. Without one, or when
 // what is left is not surely of this Run, it goes on, which the log of the
-// Run says.
+// Run says. The error is that of Ended when the program surely ended: sudo
+// waited for it after the SIGTERM, and left nothing. It is ctx.Err() otherwise,
+// also when the program had to be killed, as sudo may run it out of its reach.
 func Sudo(ctx context.Context, r *Request, c SudoCommand) (int, error) {
 	return runSudo(ctx, r, c, realSystem())
 }
@@ -316,7 +318,9 @@ func (s *sudoRun) wait(ctx context.Context) (int, error) {
 		}
 		select {
 		case <-ctx.Done():
-			s.stop(ctx)
+			if s.stop(ctx) {
+				return 0, Ended(ctx)
+			}
 			return 0, ctx.Err()
 		case e := <-s.events:
 			switch {
@@ -604,8 +608,9 @@ func SudoError(text, program string) *Error {
 }
 
 // stop stops sudo and the program, and returns once they have ended or
-// cannot be stopped.
-func (s *sudoRun) stop(ctx context.Context) {
+// cannot be stopped. It reports whether the program surely ended: sudo itself
+// did, which waits for it, and nothing is left of their group.
+func (s *sudoRun) stop(ctx context.Context) bool {
 	ctx = context.WithoutCancel(ctx)
 	pid := s.cmd.Process.Pid
 	members := s.members(ctx)
@@ -621,6 +626,7 @@ func (s *sudoRun) stop(ctx context.Context) {
 		wait = 0 // it has had its time
 	}
 	left := !groupEnds(pid, wait)
+	gone := !left
 	if left && !s.sameGroup(ctx, members) {
 		_ = s.r.Log("stderr", fmt.Sprintf("\nprocess group %d is not surely that of %s any more, so it was not killed as root; see whether the program still runs\n", pid, s.argv[0]))
 		left = false
@@ -635,7 +641,10 @@ func (s *sudoRun) stop(ctx context.Context) {
 		_ = syscall.Kill(-pid, syscall.SIGKILL)
 		s.drain(s.sys.stopGrace)
 	}
-	if left && !groupEnds(pid, s.sys.stopGrace) {
+	if left {
+		gone = groupEnds(pid, s.sys.stopGrace)
+	}
+	if left && !gone {
 		msg := fmt.Sprintf("\n%s runs as root and did not end when it was stopped; its process group is %d", s.argv[0], pid)
 		if why != "" {
 			msg += "; " + why
@@ -653,6 +662,7 @@ func (s *sudoRun) stop(ctx context.Context) {
 		_ = c.Close()
 	}
 	_ = s.stdin.Close()
+	return ended && gone
 }
 
 // drain logs the output that is left until sudo has ended, for at most d,

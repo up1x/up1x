@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"
@@ -430,6 +431,17 @@ func TestRemoteNoiseBeforeTheScriptSendsNothing(t *testing.T) {
 	}
 	if !strings.Contains(o.logs["stderr"], "up1x-AAAAAAAAAAAAAAAAAAAAAAAAAA run") {
 		t.Errorf("the noise is not in the log as it is: %q", o.logs["stderr"])
+	}
+}
+
+func TestARemoteProgramThatRunsOutOfTimeIsNotSaidToHaveEnded(t *testing.T) {
+	t.Parallel()
+	k, _ := fakeSSH(t)
+	p := invokeParams("Host", "server", "exec", server, map[string]any{"args": []string{"sh", "-c", "echo started; exec sleep 600"}}, t.TempDir())
+	p["deadline"] = time.Now().Add(5 * time.Second).UTC().Format(time.RFC3339)
+	_, o := k.call("action/invoke", p)
+	if reason(o) != "Cancelled" || ended(o) || !strings.Contains(o.logs["stderr"], "may still run") {
+		t.Errorf("exec = %v, logs %v; want Cancelled, without a word that it ended", o.err, o.logs)
 	}
 }
 

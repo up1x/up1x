@@ -10,6 +10,7 @@ import (
 
 	"github.com/up1x/up1x/cmd/up1x/internal/cli"
 	"github.com/up1x/up1x/kernel/daemon"
+	"github.com/up1x/up1x/kernel/ids"
 )
 
 // newOnce is newFleet with the converge, and an action once, of a machine that may
@@ -125,5 +126,23 @@ func TestApproveOfAnApplyAnswersItsApprovalsAndAsksWhatBecameOfTheOthers(t *test
 	r = w.up1x(opts{terminal: true, stdin: "assume-succeeded\ny\n"}, "approve", "--apply", id)
 	if r.code != 0 || !strings.Contains(r.stdout, "Machine/m1 apply Succeeded") || !strings.Contains(r.stdout, "Machine/m3 apply Succeeded") {
 		t.Errorf("approve --apply = %d %q %q, want both to succeed", r.code, r.stdout, r.stderr)
+	}
+}
+
+func TestRunSaysThatTheOutcomeIsNotKnownAsTheTimeoutPassed(t *testing.T) {
+	t.Parallel()
+	w := newOnce(t)
+	const machine = "pkgs/machines/defs/machine.yaml"
+	data, err := os.ReadFile(filepath.Join(w.dir, machine))
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.write(machine, strings.Replace(string(data), "{ name: once", "{ name: once, timeout: 1s", 1), 0o600)
+	w.must("trust")
+	w.fleet("m1: { size: 1 }")
+	w.must("apply")
+	r := w.up1x(opts{}, "run", "m/m1", "once", "--with", "do=hang")
+	if run := w.awaited(r); r.code != cli.ExitAwaiting || !strings.Contains(r.stderr, "its outcome is not known (run/…"+ids.Short(run, nil)+"): it ran longer than its timeout of 1s; run in a terminal") {
+		t.Errorf("run = %d %q %q, want 4 and its timeout", r.code, r.stdout, r.stderr)
 	}
 }

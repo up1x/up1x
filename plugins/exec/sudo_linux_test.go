@@ -307,6 +307,23 @@ func TestHiddenProcessesKeepThePasswordFromEveryProgram(t *testing.T) {
 	}
 }
 
+func TestSudoSaysThatItsProgramEndedAtItsTimeoutOnlyWhenItSurelyDid(t *testing.T) {
+	for script, want := range map[string]string{
+		"echo started; exec sleep 600":                                "Timeout",
+		"trap '' TERM; echo started; while :; do sleep 1; done; true": "Cancelled",
+	} {
+		k := sudoPlugin(t, rightPassword())
+		k.onLog = func(stream, _ string) {
+			if stream == "stdout" {
+				k.send(map[string]any{"jsonrpc": "2.0", "method": "action/cancel", "params": map[string]any{"runToken": "token-under-test", "reason": "Timeout"}})
+			}
+		}
+		if o := k.execRoot("sh", "-c", script); reason(o) != want || ended(o) != (want == "Timeout") || o.logs["stdout"] != "started\n" {
+			t.Errorf("%s = %v, logs %v; want %s", script, o.err, o.logs, want)
+		}
+	}
+}
+
 func TestSudoIsStoppedWithItsProgram(t *testing.T) {
 	k := sudoPlugin(t, rightPassword())
 	// The program ignores SIGTERM and has a child.
