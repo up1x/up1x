@@ -77,6 +77,8 @@ const (
 	msgSpecCut          = "SpecCut"
 	msgInputsCut        = "InputsCut"
 	msgInitInside       = "InitInsideWorkspace"
+	msgInitIncludes     = "InitIncludes"
+	msgInitGroups       = "InitGroups"
 	msgNeverTrusted     = "NeverTrusted"
 	msgLockChanged      = "LockChanged"
 	msgTrustPackages    = "TrustPackages"
@@ -131,6 +133,8 @@ var messages = map[string]string{ //nolint:gosec // texts of messages, not crede
 	msgSpecCut:          "part of it is left out here; up1x get %s --rendered shows all of it",
 	msgInitWritten:      "wrote %s; %s, run next:\n  %[3]s apply\n  %[3]s run hello",
 	msgInitInside:       "this folder was in the workspace of %s, which the commands run here no longer use",
+	msgInitIncludes:     "wrote %s, which includes %s; %s, run next:\n  %s apply",
+	msgInitGroups:       "the included files also hold objects of %s, whose Package does not come with up1x; add it to packages in up1x.yaml before you apply",
 	msgUnknownReject:    "the outcome of %s is not known, which is not a question to reject; end the Run with up1x cancel %s, or answer with up1x approve",
 	msgAwaitingInput:    "%s awaits an answer; run in a terminal: up1x approve %s",
 	msgInputPrompt:      "%s: ",

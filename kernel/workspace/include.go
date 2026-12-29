@@ -12,6 +12,7 @@ import (
 	"github.com/bmatcuk/doublestar/v4"
 
 	"github.com/up1x/up1x/kernel/internal/rootfile"
+	"github.com/up1x/up1x/kernel/object"
 	"github.com/up1x/up1x/kernel/yamlval"
 )
 
@@ -183,4 +184,48 @@ func Nested(root *os.Root) []string {
 		return nil
 	})
 	return out
+}
+
+// globEscaper writes the name of a file as the include pattern that matches it alone.
+var globEscaper = strings.NewReplacer(`\`, `\\`, `*`, `\*`, `?`, `\?`, `[`, `\[`, `]`, `\]`, `{`, `\{`, `}`, `\}`)
+
+// Includable returns the include patterns, one for each and sorted, of the files that lie
+// directly in dir and that a workspace there could include: the .yaml and .yml files that
+// hold nothing but manifests, at least one of them of a group that known reports. groups
+// are the other groups of their manifests, sorted. Any other file, also one that cannot be
+// read, is left out.
+func Includable(dir string, known func(group string) bool) (patterns, groups []string, err error) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, nil, fmt.Errorf("look for manifests: %w", err)
+	}
+	defer func() { _ = root.Close() }()
+	entries, err := fs.ReadDir(root.FS(), ".")
+	if err != nil {
+		return nil, nil, fmt.Errorf("look for manifests: %w", err)
+	}
+	for _, e := range entries {
+		name := e.Name()
+		l := &loader{root: root, declared: map[object.Key]yamlval.Position{}}
+		if ext := path.Ext(name); ext != ".yaml" && ext != ".yml" || l.neverIncluded(name) {
+			continue
+		}
+		data, err := rootfile.Read(root, name)
+		if err != nil {
+			continue
+		}
+		l.loadInclude(name, data)
+		var others []string
+		for i := range l.files.Manifests {
+			if group, _, _ := strings.Cut(l.files.Manifests[i].Object.APIVersion, "/"); !known(group) {
+				others = append(others, group)
+			}
+		}
+		if len(l.errs) > 0 || len(others) == len(l.files.Manifests) {
+			continue
+		}
+		patterns, groups = append(patterns, globEscaper.Replace(name)), append(groups, others...)
+	}
+	slices.Sort(groups)
+	return patterns, slices.Compact(groups), nil
 }

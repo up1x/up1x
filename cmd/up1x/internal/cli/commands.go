@@ -421,6 +421,12 @@ func (s *session) callerDir(ctx context.Context, f *flags) (string, error) {
 	return dir, nil
 }
 
+// runsByName reports whether objects of k, a kind from a Package, are there to be run: its
+// default action does something else than converge them.
+func runsByName(k *api.KindInfo) bool {
+	return k.Package != "" && !k.Abstract && k.DefaultAction != "" && k.DefaultAction != k.Lifecycle.Converge
+}
+
 // runTarget is target for up1x run, which also takes the name alone of an object that is
 // there to be run: one of a kind whose default action does something else than converge it.
 func (s *session) runTarget(ctx context.Context, text string) (api.Ref, error) {
@@ -437,7 +443,7 @@ func (s *session) runTarget(ctx context.Context, text string) (api.Ref, error) {
 	named := func(run bool) (refs []api.Ref, full []string, err error) {
 		for i := range d.Kinds {
 			k := &d.Kinds[i]
-			if k.Package == "" || k.Abstract || run != (k.DefaultAction != "" && k.DefaultAction != k.Lifecycle.Converge) {
+			if k.Package == "" || k.Abstract || run != runsByName(k) {
 				continue
 			}
 			objs, err := s.listMine(ctx, api.ListParams{APIVersion: k.APIVersion, Kind: k.Names.Kind})

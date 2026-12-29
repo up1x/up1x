@@ -19,3 +19,13 @@ func TestTheNameOfAProjectComesFromItsFolder(t *testing.T) {
 		}
 	}
 }
+
+func TestTheNameOfAFileIsReadBackFromTheListThatInitWrites(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"job.yaml", "my job.yaml", "a #b.yaml", "a: b.yaml", "- a.yaml", "? a.yaml", "? a: b.yaml", "&a.yaml", "*a.yaml", "!a.yaml", "'a.yaml", `\[a\].yaml`, "a\nb.yaml", " a.yaml", "@a.yaml", "%a.yaml", "|a.yaml", "é.yaml", "---a.yaml", "a\u0085b.yaml"} {
+		list, _ := parseLine("include:\n  - " + quoted(name) + "\n")["include"].([]any)
+		if len(list) != 1 || list[0] != any(name) {
+			t.Errorf("%q is written %s and read as %q", name, quoted(name), list)
+		}
+	}
+}

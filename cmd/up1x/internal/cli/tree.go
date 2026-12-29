@@ -20,7 +20,7 @@ func (t *tree) daily() []*cobra.Command {
 			"What follows -- goes to the action as its arguments. The name alone is enough for what is\n" +
 			"there to be run, such as a command or a workflow, when no other has it.",
 		Example: example("up1x run hello", "up1x run svc/web", "up1x run local -- df -h", "up1x run hello --with who=world"),
-		Args:    nargs(1, 2), RunE: t.in(cmdRun),
+		Args:    nargs(1, 2), RunE: t.in(cmdRun), ValidArgsFunction: t.objectNames(1),
 	}, f.outputFlag, f.waitFlag, f.sudoCacheFlag, func(fs *pflag.FlagSet) {
 		fs.BoolVar(&f.dryRun, "dry-run", false, "show what the Run would do, without doing it")
 		fs.StringArrayVar(&f.with, "with", nil, "give the action the input `key=value`, whose value is read as YAML; may be repeated")
@@ -58,7 +58,7 @@ func (t *tree) daily() []*cobra.Command {
 			Use:     "get <kind>[/<name>]",
 			Short:   "Show the objects of a kind, or one object",
 			Example: example("up1x get services", "up1x get svc/web -o yaml", "up1x get runs -w", "up1x get svc/web --rendered"),
-			Args:    nargs(1, 1), RunE: t.in(cmdGet),
+			Args:    nargs(1, 1), RunE: t.in(cmdGet), ValidArgsFunction: t.objectNames(1),
 		}, f.outputFlag, func(fs *pflag.FlagSet) {
 			fs.BoolVar(&f.rendered, "rendered", false, "show the spec and the traits that are in effect")
 			fs.BoolVarP(&f.watch, "watch", "w", false, "show each change from now on, until interrupted")
@@ -109,14 +109,14 @@ func (t *tree) objects() []*cobra.Command {
 				"nothing, and changes no file. It lasts until up1x start, or the next up1x apply. To\n" +
 				"stop an object for good, write suspend: true in the file.",
 			Example: example("up1x stop svc/web", "up1x stop svc/web trigger/nightly", "up1x stop --all"),
-			Args:    nargs(0, math.MaxInt), RunE: t.in(cmdStop),
+			Args:    nargs(0, math.MaxInt), RunE: t.in(cmdStop), ValidArgsFunction: t.objectNames(math.MaxInt),
 			SuggestFor: []string{"down"},
 		}, f.waitFlag, f.allFlag),
 		with(&cobra.Command{
 			Use:     "start <kind>/<name>... | --all",
 			Short:   "Start what up1x stop stopped",
 			Example: example("up1x start svc/web", "up1x start --all"),
-			Args:    nargs(0, math.MaxInt), RunE: t.in(cmdStart),
+			Args:    nargs(0, math.MaxInt), RunE: t.in(cmdStart), ValidArgsFunction: t.objectNames(math.MaxInt),
 		}, f.waitFlag, f.allFlag),
 		with(&cobra.Command{
 			Use:   "delete <kind>/<name>... | --all",
@@ -126,7 +126,7 @@ func (t *tree) objects() []*cobra.Command {
 				"object of the kinds from Packages; Secrets, Policies and the history stay.",
 			SuggestFor: []string{"down", "destroy"},
 			Example:    example("up1x delete svc/web --dry-run", "up1x delete svc/web volume/data", "up1x delete --all"),
-			Args:       nargs(0, math.MaxInt), RunE: t.in(cmdDelete),
+			Args:       nargs(0, math.MaxInt), RunE: t.in(cmdDelete), ValidArgsFunction: t.objectNames(math.MaxInt),
 		}, f.outputFlag, f.waitFlag, f.allFlag, func(fs *pflag.FlagSet) {
 			fs.BoolVar(&f.dryRun, "dry-run", false, "show what would change, without changing it")
 		}),
@@ -143,7 +143,7 @@ func (t *tree) objects() []*cobra.Command {
 			Use:     "history <kind>/<name>",
 			Short:   "Show the revisions of an object",
 			Example: example("up1x history svc/web", "up1x history svc/web --revision 3"),
-			Args:    nargs(1, 1), RunE: t.in(cmdHistory),
+			Args:    nargs(1, 1), RunE: t.in(cmdHistory), ValidArgsFunction: t.objectNames(1),
 		}, f.outputFlag, func(fs *pflag.FlagSet) {
 			f.revisionFlag(fs, "revision", "show the revision `n` with its spec")
 		}),
@@ -191,7 +191,7 @@ func (t *tree) workspace() []*cobra.Command {
 		{
 			Use:     "init",
 			Short:   "Write the first up1x.yaml of a workspace",
-			Long:    "Writes up1x.yaml in this folder, or in that of -C, with a command to try. With -g it is\nthe workspace of the user, for commands that you want in any folder, and with -p a new\none that has no folder of its own yet, which up1x keeps in ~/.up1x/projects. It writes\nnothing else, and never changes a file that is there.",
+			Long:    "Writes up1x.yaml in this folder, or in that of -C, with a command to try, or, when\nthe folder has files of manifests, with those included. With -g it is the workspace of the\nuser, for commands that you want in any folder, and with -p a new one that has no folder of\nits own yet, which up1x keeps in ~/.up1x/projects. It writes nothing else, and never changes\na file that is there.",
 			Example: example("up1x init", "mkdir shop && up1x init -C shop", "up1x -g init", "up1x -p lamps init"),
 			Args:    nargs(0, 0), RunE: t.alone(cmdInit),
 		},
@@ -414,7 +414,8 @@ func (t *tree) program() []*cobra.Command {
 			Use:   "completion <shell>",
 			Short: "Print the script that completes up1x in a shell",
 			Long: "Prints the script that completes the commands and flags of up1x in bash, zsh, fish or\n" +
-				"powershell. Load it in the file that your shell starts with.",
+				"powershell, and the names of the objects in the files of the workspace, for up1x run,\n" +
+				"get, delete, stop, start and history. Load it in the file that your shell starts with.",
 			Example:   example("source <(up1x completion bash)", "source <(up1x completion zsh)", "up1x completion fish | source"),
 			ValidArgs: []string{"bash", "zsh", "fish", "powershell"},
 			Args:      cobra.MatchAll(nargs(1, 1), cobra.OnlyValidArgs),

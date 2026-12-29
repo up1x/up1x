@@ -6,10 +6,13 @@ import (
 	_ "embed"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
+	"github.com/up1x/up1x/kernel/api"
 	"github.com/up1x/up1x/kernel/principal"
+	"github.com/up1x/up1x/kernel/sudoers"
 	"github.com/up1x/up1x/kernel/userconfig"
 	"github.com/up1x/up1x/kernel/workspace"
 )
@@ -21,8 +24,9 @@ import (
 var initFile string
 
 // cmdInit writes the entry file of a new workspace, and nothing else: it starts no
-// kernel, fetches nothing and trusts nothing, so an agent may use it.
-func cmdInit(_ context.Context, env *Env, f *flags) error {
+// kernel, fetches nothing and trusts nothing, so an agent may use it. In a folder with
+// manifests the file includes those, and otherwise it has an example.
+func cmdInit(ctx context.Context, env *Env, f *flags) error {
 	if f.file != "" || f.context != "" {
 		return usage("up1x init makes a workspace of this folder, of that of -C, or of one of its own with -g or -p, so -f and --context cannot be given")
 	}
@@ -55,11 +59,24 @@ func cmdInit(_ context.Context, env *Env, f *flags) error {
 	if dir, err = filepath.Abs(dir); err != nil {
 		return err
 	}
-	name := cmp.Or(f.project, projectName(filepath.Base(dir)))
-	if parseLine("k: " + name)["k"] != any(name) {
-		name = strconv.Quote(name) // It would be read as a number, or as true.
+	own, err := ownKinds(ctx, env)
+	if err != nil {
+		return err
 	}
+	include, groups, err := workspace.Includable(dir, func(group string) bool {
+		return slices.ContainsFunc(own, func(k api.KindInfo) bool { return groupOf(k.APIVersion) == group })
+	})
+	if err != nil {
+		return usage("%v", err)
+	}
+	name := quoted(cmp.Or(f.project, projectName(filepath.Base(dir))))
 	content := strings.ReplaceAll(initFile, "{{name}}", name)
+	if len(include) > 0 {
+		content = "up1x: 1\nproject: { name: " + name + " }\ninclude:\n"
+		for _, pattern := range include {
+			content += "  - " + quoted(pattern) + "\n"
+		}
+	}
 	file, outer, err := workspace.Create(dir, []byte(content))
 	if err != nil {
 		return usage("%v", err)
@@ -67,8 +84,24 @@ func cmdInit(_ context.Context, env *Env, f *flags) error {
 	if outer != "" {
 		say(env.Stderr, "warning: %s\n", msg(msgInitInside, outer))
 	}
-	say(env.Stdout, "%s\n", msg(msgInitWritten, file, where, call))
+	if len(include) == 0 {
+		say(env.Stdout, "%s\n", msg(msgInitWritten, file, where, call))
+		return nil
+	}
+	if len(groups) > 0 {
+		say(env.Stderr, "warning: %s\n", sudoers.Printable(msg(msgInitGroups, strings.Join(groups, ", "))))
+	}
+	say(env.Stdout, "%s\n", msg(msgInitIncludes, file, sudoers.Printable(strings.Join(include, ", ")), where, call))
 	return nil
+}
+
+// quoted returns text as a value in YAML, in quotes when it would be read as something
+// else, such as a number.
+func quoted(text string) string {
+	if parseLine("k: " + text)["k"] == any(text) {
+		return text
+	}
+	return strconv.Quote(text)
 }
 
 // projectName returns the name of the Project of a folder named folder: its letters
