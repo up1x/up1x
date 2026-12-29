@@ -791,6 +791,72 @@ func TestARunThatWaitsTooLongForItsLockFails(t *testing.T) {
 	}
 }
 
+func TestARunThatWaitsForItsLockNamesWhoHoldsIt(t *testing.T) {
+	e := newExecEnv(t)
+	e.start()
+	m := e.machine("m1", "")
+	says := func(name, want string) {
+		t.Helper()
+		var got string
+		for end := time.Now().Add(patience); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+			if got = run.WaitsFor(e.get(name).Status); got == want {
+				return
+			}
+		}
+		t.Fatalf("the Run says that it %q, want %q", got, want)
+	}
+	cancel := func(name string) {
+		t.Helper()
+		if _, err := e.executor.Cancel(t.Context(), name); err != nil {
+			t.Fatal(err)
+		}
+		e.awaitPhase(name, kinds.PhaseCancelled)
+	}
+	first := e.submit(m, "apply", hang())
+	e.awaitPhase(first, kinds.PhaseRunning)
+	both := []string{e.submit(m, "run", hang()), e.submit(m, "run", hang())}
+	for _, name := range both {
+		says(name, "waits for run/"+first+", which runs on the same object")
+	}
+	// Whichever gets the lease next, the other one names it.
+	cancel(first)
+	var running, waiting string
+	for end := time.Now().Add(patience); running == ""; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("neither Run started")
+		}
+		for i, name := range both {
+			if e.get(name).Status.Phase == kinds.PhaseRunning {
+				running, waiting = name, both[1-i]
+			}
+		}
+	}
+	since := func() any { return e.get(waiting).Status.Conditions[0].(map[string]any)["lastTransitionTime"] }
+	before := since()
+	says(waiting, "waits for run/"+running+", which runs on the same object")
+	if after := since(); after != before {
+		t.Errorf("it waits since %v, want still %v", after, before)
+	}
+	cancel(running)
+	if c := e.awaitPhase(waiting, kinds.PhaseRunning); run.WaitsFor(c.Status) != "" {
+		t.Errorf("a Run that started says that it %q", run.WaitsFor(c.Status))
+	}
+	cancel(waiting)
+
+	batch := e.submit(m, "batch", hang())
+	e.awaitPhase(batch, kinds.PhaseRunning)
+	other := e.submit(e.machine("m2", ""), "batch", runOptions{})
+	says(other, "waits for run/"+batch+", which runs on Machine/m1, and this action runs on one Machine at a time")
+	// It says so once, not at each look.
+	version := e.get(other).Record.Object.Metadata.ResourceVersion
+	time.Sleep(200 * time.Millisecond)
+	if now := e.get(other).Record.Object.Metadata.ResourceVersion; now != version {
+		t.Errorf("the Run that waits was written again: resourceVersion %s, then %s", version, now)
+	}
+	cancel(batch)
+	e.awaitPhase(other, kinds.PhaseSucceeded)
+}
+
 func TestCancellingARunThatAwaitsInput(t *testing.T) {
 	e := newExecEnv(t)
 	e.start()

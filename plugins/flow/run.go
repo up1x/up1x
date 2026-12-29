@@ -92,7 +92,8 @@ type runner struct {
 	toAsk   []*step   // the steps whose question is to be asked
 	asked   []string  // the Inputs asked for and not answered
 	failed  []string  // the steps that failed and stop the Workflow
-	errs    []string  // why steps failed without a phase of a Run
+	// why says why each of failed did.
+	why map[string]string
 }
 
 // runWorkflow runs the Workflow of r: each step whose steps before it
@@ -112,7 +113,7 @@ func runWorkflow(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
 // awaiting Inputs, never both.
 func (x *runner) do(ctx context.Context, wf *workflow, checkpoint map[string]any) (*sdk.Result, error) {
 	x.cp = readCheckpoint(checkpoint)
-	x.done = map[string]map[string]any{}
+	x.done, x.why = map[string]map[string]any{}, map[string]string{}
 	for _, start := range []bool{false, true} {
 		if start && len(x.failed) > 0 {
 			break
@@ -154,10 +155,11 @@ func (x *runner) failure(wf *workflow) error {
 			ok = append(ok, s.name)
 		}
 	}
-	msg := fmt.Sprintf("step %s failed", strings.Join(x.failed, ", "))
-	if len(x.errs) > 0 {
-		msg += " (" + strings.Join(x.errs, "; ") + ")"
+	each := make([]string, len(x.failed))
+	for i, name := range x.failed {
+		each[i] = fmt.Sprintf("step %s failed: %s", name, x.why[name])
 	}
+	msg := strings.Join(each, "; ")
 	if len(ok) > 0 {
 		msg += fmt.Sprintf("; the steps that succeeded: %v", ok)
 	}
@@ -298,10 +300,7 @@ func (x *runner) actionStep(ctx context.Context, s *step, vars map[string]any, s
 				return err
 			}
 		default:
-			x.end(s, phase, nil)
-			if !s.continueOnError {
-				x.failed = append(x.failed, s.name)
-			}
+			x.stop(s, phase, whyEnded(child.Run.Status))
 			return nil
 		}
 	}
@@ -332,11 +331,28 @@ func (x *runner) retryLater(ctx context.Context, s *step, try int) (bool, error)
 // fail records that s failed, with no Run or after its Run was refused,
 // because of err in field: the Workflow stops unless the step may fail.
 func (x *runner) fail(s *step, field string, err error) {
-	x.end(s, "Failed", nil)
-	x.errs = append(x.errs, fmt.Sprintf("%s: %s: %v", s.name, field, err))
+	x.stop(s, "Failed", fmt.Sprintf("%s: %v", field, err))
+}
+
+// stop records that s ended in phase, other than phaseSucceeded, because of why, which
+// stops the Workflow unless the step may fail.
+func (x *runner) stop(s *step, phase, why string) {
+	x.end(s, phase, nil)
 	if !s.continueOnError {
 		x.failed = append(x.failed, s.name)
+		x.why[s.name] = why
 	}
+}
+
+// whyEnded says why a Run with the status st ended other than Succeeded.
+func whyEnded(st map[string]any) string {
+	e, _ := st["error"].(map[string]any)
+	for _, v := range []any{e["message"], e["reason"], st["phase"]} {
+		if text, _ := v.(string); text != "" {
+			return text
+		}
+	}
+	return ""
 }
 
 // end records that s ended in phase with outputs.

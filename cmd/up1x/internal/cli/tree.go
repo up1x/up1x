@@ -57,18 +57,20 @@ func (t *tree) daily() []*cobra.Command {
 		with(&cobra.Command{
 			Use:     "get <kind>[/<name>]",
 			Short:   "Show the objects of a kind, or one object",
-			Example: example("up1x get services", "up1x get svc/web -o yaml", "up1x get runs -w", "up1x get svc/web --rendered"),
+			Example: example("up1x get services", "up1x get svc/web -o yaml", "up1x get runs -w", "up1x get svc/web --rendered", "up1x get cmd/backup --runs"),
 			Args:    nargs(1, 1), RunE: t.in(cmdGet), ValidArgsFunction: t.objectNames(1),
 		}, f.outputFlag, func(fs *pflag.FlagSet) {
 			fs.BoolVar(&f.rendered, "rendered", false, "show the spec and the traits that are in effect")
 			fs.BoolVarP(&f.watch, "watch", "w", false, "show each change from now on, until interrupted")
+			fs.BoolVar(&f.runs, "runs", false, "show the Runs on the object, or the steps of a Run")
 		}),
 		run,
 		with(&cobra.Command{
-			Use:     "logs <run>",
-			Short:   "Print the log of a Run",
-			Example: example("up1x logs 1a2b3c4d", "up1x logs 1a2b3c4d --follow"),
-			Args:    nargs(1, 1), RunE: t.in(cmdLogs),
+			Use:     "logs <run> | [<kind>/]<name>",
+			Short:   "Print the log of a Run, or of the last Run on an object",
+			Long:    "Prints the log of a Run, and then those of its steps. Of an object it takes the last Run\nthat was no dry run, and says which that is.",
+			Example: example("up1x logs backup", "up1x logs workflow/release --follow", "up1x logs 1a2b3c4d"),
+			Args:    nargs(1, 1), RunE: t.in(cmdLogs), ValidArgsFunction: t.objectNames(1),
 		}, func(fs *pflag.FlagSet) {
 			fs.BoolVar(&f.follow, "follow", false, "print what comes until the Run ends")
 		}),
@@ -415,7 +417,7 @@ func (t *tree) program() []*cobra.Command {
 			Short: "Print the script that completes up1x in a shell",
 			Long: "Prints the script that completes the commands and flags of up1x in bash, zsh, fish or\n" +
 				"powershell, and the names of the objects in the files of the workspace, for up1x run,\n" +
-				"get, delete, stop, start and history. Load it in the file that your shell starts with.",
+				"get, logs, delete, stop, start and history. Load it in the file that your shell starts with.",
 			Example:   example("source <(up1x completion bash)", "source <(up1x completion zsh)", "up1x completion fish | source"),
 			ValidArgs: []string{"bash", "zsh", "fish", "powershell"},
 			Args:      cobra.MatchAll(nargs(1, 1), cobra.OnlyValidArgs),

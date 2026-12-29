@@ -208,7 +208,7 @@ func TestTheLogDropsTheOldestEventsBeyondItsBytes(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, q := range []string{
-		`DROP TABLE webhooks`, `DELETE FROM counters WHERE name = 'eventsBytes'`,
+		`DROP TABLE webhooks`, `DROP INDEX objects_child_of`, `DROP INDEX objects_target`, `DELETE FROM counters WHERE name = 'eventsBytes'`,
 		`UPDATE meta SET value = '11' WHERE key = 'schemaVersion'`,
 	} {
 		if _, err := db.ExecContext(t.Context(), q); err != nil {

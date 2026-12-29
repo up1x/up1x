@@ -235,7 +235,20 @@ INSERT INTO counters (name, value) SELECT 'eventsBytes', COALESCE(SUM(LENGTH(eve
 	// Records, Runs and audit entries keep the folder that a Run is asked for from:
 	// callerDir. The meta entry installedContent takes the place of installedLock, and
 	// installedUp1x says which up1x installed the workspace. Records keep who wrote the
-	// Overlays that patched an object: overlayWriters. This is the first change since the
+	// Overlays that patched an object: overlayWriters, and which of the calls of an
+	// orchestrator nobody wrote a reversibility for: reversibilityAssumed. This is the first change since the
 	// store of 0.1.0-alpha.1.
-	``,
+	//
+	// A client that waits for a Run lists its children again and again, among all the Runs that
+	// are kept, and the Runs on an object are listed by a label too. The indexes begin
+	// with the kind and end with the name, as SQLite else prefers the key of the table,
+	// which gives that order.
+	`
+CREATE INDEX objects_child_of ON objects
+	(api_version, kind, json_extract(record, '$.object.metadata.labels."up1x.dev/child-of"'), namespace, name)
+	WHERE json_extract(record, '$.object.metadata.labels."up1x.dev/child-of"') IS NOT NULL;
+CREATE INDEX objects_target ON objects
+	(api_version, kind, json_extract(record, '$.object.metadata.labels."up1x.dev/target"'), namespace, name)
+	WHERE json_extract(record, '$.object.metadata.labels."up1x.dev/target"') IS NOT NULL;
+`,
 }

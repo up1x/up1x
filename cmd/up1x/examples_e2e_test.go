@@ -100,9 +100,9 @@ func TestAnAgentReadsALampAndWaitsToTurnItOn(t *testing.T) {
 	}
 }
 
-// TestTheReleaseOfTheExampleWaitsForTheApprovalOfItsDeploy runs what the README of
-// examples/flow says, and approves the step that waits.
-func TestTheReleaseOfTheExampleWaitsForTheApprovalOfItsDeploy(t *testing.T) {
+// TestTheReleaseOfTheExampleAsksForTheApprovalOfItsDeploy runs what the README of
+// examples/flow says at a terminal, and answers what it asks there.
+func TestTheReleaseOfTheExampleAsksForTheApprovalOfItsDeploy(t *testing.T) {
 	t.Parallel()
 	var commands [][]string
 	for line := range strings.Lines(blocks(t, "examples/flow/README.md", "sh")[0]) {
@@ -115,31 +115,14 @@ func TestTheReleaseOfTheExampleWaitsForTheApprovalOfItsDeploy(t *testing.T) {
 	}
 	w := newWorldOf(t, "flow")
 	w.must(commands[0]...)
-	ended := make(chan result, 1)
-	go func() { ended <- w.up1x(nil, commands[1]...) }()
-	var id string
-	if !eventually(func() bool {
-		_, after, ok := strings.Cut(w.up1x(nil, "status").stdout, "up1x approve ")
-		if ok {
-			id = strings.Fields(after)[0]
-		}
-		return ok
-	}) {
-		t.Fatal("up1x status shows nothing that waits")
+	p := w.onTerminal(commands[1]...)
+	p.sees("[y/N]")
+	if !strings.Contains(p.screen(), ": run of Command/deploy, asked by ") {
+		t.Errorf("the question is not about deploy:\n%s", p.screen())
 	}
-	if got := w.runStatus(id); got["phase"] != "AwaitingInput" {
-		t.Errorf("status of the Run that waits = %v", got)
-	}
-	select {
-	case r := <-ended:
-		t.Fatalf("the release ended before its approval: %d %q %q", r.code, r.stdout, r.stderr)
-	default:
-	}
-	if r := w.must("approve", id); !strings.Contains(r.stdout+r.stderr, "Command/deploy") {
-		t.Errorf("approve = %q %q, want it to be about deploy", r.stdout, r.stderr)
-	}
-	if r := <-ended; r.code != 0 || !strings.Contains(r.stderr, "Workflow/release run Succeeded") {
-		t.Errorf("the release = %d %q %q, want it to succeed", r.code, r.stdout, r.stderr)
+	p.types("y\n")
+	if code := p.ends(); code != 0 || !strings.Contains(p.screen(), "Workflow/release run \x1b[32mSucceeded") {
+		t.Errorf("the release = %d, want it to succeed:\n%s", code, p.screen())
 	}
 }
 

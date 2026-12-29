@@ -17,6 +17,7 @@ import (
 	"go.yaml.in/yaml/v4"
 
 	"github.com/up1x/up1x/cmd/up1x/internal/rules"
+	"github.com/up1x/up1x/cmd/up1x/internal/steps"
 	"github.com/up1x/up1x/kernel/api"
 	"github.com/up1x/up1x/kernel/apply"
 	"github.com/up1x/up1x/kernel/check"
@@ -306,6 +307,9 @@ func cmdGet(ctx context.Context, s *session, f *flags) error {
 	if f.rendered && (f.watch || !hasName) {
 		return usage("usage: up1x get <kind>/<name> --rendered")
 	}
+	if f.runs && (f.watch || f.rendered || !hasName) {
+		return usage("usage: up1x get <kind>/<name> --runs")
+	}
 	k, err := s.kind(ctx, kindText)
 	if err != nil {
 		return err
@@ -324,6 +328,9 @@ func cmdGet(ctx context.Context, s *session, f *flags) error {
 		}
 		if f.rendered {
 			return s.rendered(ctx, ref, f.output)
+		}
+		if f.runs {
+			return s.runsOf(ctx, ref, f.output)
 		}
 		var raw jsontext.Value
 		if err := s.call(ctx, api.MethodGet, api.GetParams{Ref: ref}, &raw); err != nil {
@@ -531,59 +538,6 @@ func (s *session) inputs(f *flags) (map[string]any, error) {
 	}
 	var out map[string]any
 	return out, value.Unmarshal(b, &out)
-}
-
-func cmdLogs(ctx context.Context, s *session, f *flags) error {
-	if kind, _, ok := strings.Cut(f.args[0], "/"); ok {
-		k, err := s.kind(ctx, kind)
-		if err != nil {
-			return err
-		}
-		if k.Names.Kind != kinds.Run {
-			return s.noLogOf(ctx, f.args[0])
-		}
-	}
-	name, err := s.runName(ctx, f.args[0])
-	if err != nil {
-		return err
-	}
-	var after int64
-	for {
-		logs, err := s.printLog(ctx, name, &after, s.env.Stdout, s.env.Stderr)
-		if err != nil {
-			return err
-		}
-		if logs.Ended || (!f.follow && len(logs.Entries) == 0) {
-			return nil
-		}
-		if len(logs.Entries) == 0 {
-			if err := sleep(ctx, pollInterval); err != nil {
-				return err
-			}
-		}
-	}
-}
-
-// noLogOf returns the error of up1x logs for text, an object that is no Run: a log is that
-// of a Run, but what its program writes may be somewhere too.
-func (s *session) noLogOf(ctx context.Context, text string) error {
-	ref, err := s.target(ctx, text)
-	if err != nil {
-		return err
-	}
-	var o object.Object
-	if err := s.call(ctx, api.MethodGet, api.GetParams{Ref: ref}, &o); err != nil {
-		return err
-	}
-	name := sudoers.Printable(o.Kind + "/" + o.Metadata.Name)
-	out, _ := o.Status["outputs"].(map[string]any)
-	if file, _ := out["log"].(string); file != "" {
-		return usage("%s", msg(msgLogsFile, name, sudoers.Printable(file)))
-	}
-	if host, _ := out["host"].(string); host != "" && out["container"] != nil {
-		return usage("%s", msg(msgLogsDocker, name, sudoers.Printable(host)))
-	}
-	return usage("%s", msg(msgLogsRun, name))
 }
 
 // printLog prints a page of the log of the Run named name, the entries after
@@ -1280,13 +1234,7 @@ func sleep(ctx context.Context, d time.Duration) error {
 }
 
 // runObject is a Run as the API gives it.
-type runObject struct {
-	APIVersion string          `json:"apiVersion"`
-	Kind       string          `json:"kind"`
-	Metadata   object.Meta     `json:"metadata"`
-	Spec       kinds.RunSpec   `json:"spec"`
-	Status     kinds.RunStatus `json:"status"`
-}
+type runObject = steps.Run
 
 // inputObject is an Input as the API gives it.
 type inputObject struct {

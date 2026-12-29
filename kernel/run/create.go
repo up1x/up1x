@@ -48,6 +48,10 @@ const (
 	// LabelParentRun holds the name of the parent of a child Run of a Run
 	// on a Composition.
 	LabelParentRun = "up1x.dev/parent-run"
+	// LabelChildOf holds the name of the parent of any child Run, as
+	// spec.parentRun does: clients find by it what a Run made. The kernel
+	// alone sets it.
+	LabelChildOf = "up1x.dev/child-of"
 	// LabelResolvesFor holds the name of the Run for which a child Run
 	// resolves the value of a Secret from a secret source.
 	LabelResolvesFor = "up1x.dev/resolves-for"
@@ -658,9 +662,12 @@ func SubjectOf(rec store.Record, res *render.Result, action string, inputs map[s
 	return s, nil
 }
 
-// markParent labels rec, a child Run of a Run on a Composition or a child
-// Run that resolves a Secret, that req asks for, with its parent.
+// markParent labels rec, when it is a child Run, that req asks for, with its parent, and
+// one of a Run on a Composition or that resolves a Secret also as that.
 func markParent(rec *store.Record, req Request, key string) error {
+	if req.ParentRun != "" {
+		rec.Object.Metadata.Labels[LabelChildOf] = req.ParentRun
+	}
 	if !req.Composed && !req.Resolves {
 		return nil
 	}

@@ -54,8 +54,9 @@ workflows:
 - `outputs` are the outputs of the Run of the Workflow. `timeout` bounds
   the whole Run (`timeoutFrom`). `onFailure: stop`, the default: a step
   that fails stops the Workflow once the steps already running end; it
-  fails with the reason `StepFailed`, and the details `{failed,
-  succeeded}` name the steps. A step fails too when an expression of it
+  fails with the reason `StepFailed`, a message that says why each step that
+  stopped it failed, such as `step test failed: sh exited with exit code 3`, and the
+  details `{failed, succeeded}` that name the steps. A step fails too when an expression of it
   fails, or `run/create` or `input/request` refuses it. Each invoke
   learns how the steps already started went before it starts another, so
   no step starts after a failure it could know of. `onFailure: compensate` and `forEach` are

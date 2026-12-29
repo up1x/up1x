@@ -1,6 +1,7 @@
 package run
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -1032,8 +1033,16 @@ func followChild(ctx context.Context, tx *store.Tx, c *Created, id string, child
 		outputs[id] = child.Status.Outputs
 		return true, nil
 	default:
-		return false, failCompose(ctx, tx, c, id, fmt.Sprintf("call %s: Run %s is %s", id, child.Record.Object.Metadata.Name, child.Status.Phase), now)
+		return false, failCompose(ctx, tx, c, id, fmt.Sprintf("call %s failed: %s", id, whyEnded(child.Status)), now)
 	}
+}
+
+// whyEnded says why a Run with the status st ended other than Succeeded.
+func whyEnded(st kinds.RunStatus) string {
+	if e := st.Error; e != nil {
+		return cmp.Or(e.Message, e.Reason)
+	}
+	return string(st.Phase)
 }
 
 // makeChild makes the child Run of the call cl of the Run c on a

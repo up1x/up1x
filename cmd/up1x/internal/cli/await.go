@@ -7,11 +7,13 @@ import (
 	"encoding/json/jsontext"
 	"errors"
 	"io"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"github.com/up1x/up1x/cmd/up1x/internal/steps"
 	"github.com/up1x/up1x/kernel/api"
 	"github.com/up1x/up1x/kernel/daemon"
 	"github.com/up1x/up1x/kernel/ids"
@@ -61,14 +63,17 @@ func (s *session) awaitRun(ctx context.Context, name string, f *flags, questions
 	return err
 }
 
-// written is a writer that knows whether anything was written to it.
+// written is a writer that knows whether anything was written to it, and whether that ended
+// within a line.
 type written struct {
 	io.Writer
-	any bool
+	any, inLine bool
 }
 
 func (w *written) Write(b []byte) (int, error) {
-	w.any = w.any || len(b) > 0
+	if len(b) > 0 {
+		w.any, w.inLine = true, b[len(b)-1] != '\n'
+	}
 	return w.Writer.Write(b)
 }
 
@@ -315,58 +320,213 @@ func (s *session) uncounted() error {
 // returns its exit code. On a terminal, a person is asked to approve; an
 // agent, a command without a terminal, or a person who gave every answer
 // that is theirs to give, waits up to wait for someone else to answer, from when
-// it first sees each question. It prints what each of runs whose log printsLog says writes meanwhile, after what
-// shown says was printed, the end of the log of any other that failed, and what the
-// plan of a dry run warns of.
+// it first sees each question. The questions of the steps of the Run are asked and waited
+// for in the same way, as long as nothing else of it goes on. It prints what each of runs whose log printsLog says writes meanwhile, after what
+// shown says was printed, how its steps ended, as tellEnded says, the end of the log of any
+// other that failed, and what the plan of a dry run warns of.
 func (s *session) await(ctx context.Context, runs []string, wait time.Duration, shown map[string]*shownLog) (int, error) {
 	name := runs[0]
-	var deadline time.Time
-	seen := map[string]bool{}
+	var q queue
+	own := answerWait{seen: map[string]bool{}}
+	below := stepsWait{seen: map[string]bool{}, queues: map[string]*queue{}}
 	for {
 		r, err := s.look(ctx, runs, shown)
+		if err == nil {
+			err = s.lookBelow(ctx, r, &below)
+		}
 		if err != nil {
 			return 0, err
 		}
-		answered := false
+		var answered, over bool
 		phase := r.Status.Phase
 		switch {
 		case phase.Final():
-			return phaseCode(phase), s.printEnd(ctx, name, r, shown[name].prints)
+			if err := s.printEnd(ctx, name, r, shown[name].prints); err != nil {
+				return 0, err
+			}
+			s.hintLog(r, below.failed)
+			return phaseCode(phase), nil
 		case phase == kinds.PhaseUnknown:
 			s.printPhase(name, r)
 			return ExitUnknown, nil
 		case phase == kinds.PhaseAwaitingInput:
-			others := true
-			if s.interactive() {
-				var err error
-				if others, err = s.askInputs(ctx, name); err != nil {
-					return 0, err
-				}
-				answered = !others
-			}
-			if !others {
-				break
-			}
-			pending, err := s.pendingInputs(ctx, name)
-			if err != nil {
+			if answered, over, err = s.askOwn(ctx, name, r, &own, wait); err != nil {
 				return 0, err
 			}
-			if anew := addNew(seen, pending); anew || deadline.IsZero() {
-				deadline = time.Now().Add(wait)
+			if over {
+				return ExitAwaiting, nil
 			}
-			if !time.Now().Before(deadline) {
-				s.printAwaiting(pending, name, r)
+		default:
+			if answered, over, err = s.askSteps(ctx, &below, wait); err != nil {
+				return 0, err
+			}
+			if over {
+				s.printPhase(name, r)
 				return ExitAwaiting, nil
 			}
 		}
+		q.tell(s, r)
 		// What r says is old once an answer was given.
 		if !answered {
-			s.tellProgress(ctx, runs, r, shown)
+			s.tellProgress(ctx, runs, append([]runObject{r}, below.open...), shown)
 		}
 		if err := sleep(ctx, pollInterval); err != nil {
 			return 0, err
 		}
 	}
+}
+
+// answerWait is the Inputs that await saw, and until when it waits for an answer to them.
+type answerWait struct {
+	seen     map[string]bool
+	deadline time.Time
+}
+
+// askOwn asks the person at the terminal what the Run r, named name, asks itself. It reports
+// whether an answer was given, so that r is old, and whether the wait for one of someone
+// else, whom it then tells how to give it, is over.
+func (s *session) askOwn(ctx context.Context, name string, r runObject, w *answerWait, wait time.Duration) (answered, over bool, err error) {
+	if s.interactive() {
+		if others, err := s.askInputs(ctx, name); err != nil || !others {
+			return err == nil, false, err
+		}
+	}
+	pending, err := s.pendingInputs(ctx, name)
+	if err != nil {
+		return false, false, err
+	}
+	if anew := addNew(w.seen, pending); anew || w.deadline.IsZero() {
+		w.deadline = time.Now().Add(wait)
+	}
+	if time.Now().Before(w.deadline) {
+		return false, false, nil
+	}
+	s.printAwaiting(pending, name, r)
+	return false, true, nil
+}
+
+// stepsWait is what await knows of the steps of the Run that it waits for: their Inputs, and
+// how long each waits for another Run.
+type stepsWait struct {
+	answerWait
+	queues map[string]*queue
+	// open are the steps that have not ended, and rests is set when all of them await an
+	// answer, as steps.Open says.
+	open  []runObject
+	rests bool
+	ended steps.Ended
+	// failed is the last step that failed, rather than one that runs it.
+	failed *runObject
+}
+
+// lookBelow reads into w the steps of the Run r as they are now, and tells of those that
+// ended.
+func (s *session) lookBelow(ctx context.Context, r runObject, w *stepsWait) (err error) {
+	w.open, w.rests = nil, false
+	if !r.Status.Phase.Final() {
+		if w.open, w.rests, err = steps.Open(ctx, s.call, r); err != nil {
+			return err
+		}
+	}
+	return s.tellEnded(ctx, r, w)
+}
+
+// tellEnded prints how each step of the Run r ended, once it did, when the command waits for
+// that Run alone, and else those that did not succeed, once r did not either.
+func (s *session) tellEnded(ctx context.Context, r runObject, w *stepsWait) error {
+	all, phase := s.program != nil, r.Status.Phase
+	if !all && (!phase.Final() || phase == kinds.PhaseSucceeded) {
+		return nil
+	}
+	for _, above := range append(slices.Clone(w.open), r) {
+		ended, err := w.ended.Below(ctx, s.call, above)
+		if err != nil {
+			return err
+		}
+		for _, step := range ended {
+			if !all && step.Status.Phase == kinds.PhaseSucceeded {
+				continue
+			}
+			if err := s.printEnd(ctx, step.Metadata.Name, step, false); err != nil {
+				return err
+			}
+			if phaseCode(step.Status.Phase) == ExitFailed && (w.failed == nil || !steps.Has(step)) {
+				w.failed = &step
+			}
+		}
+	}
+	return nil
+}
+
+// askSteps asks the person at the terminal what the steps that w holds ask, and tells once of
+// each question that is left to someone else, and of each Run that waits for another one.
+// It reports whether an answer was given, so that w is old, and whether nothing goes on
+// without an answer and the wait for that is over.
+func (s *session) askSteps(ctx context.Context, w *stepsWait, wait time.Duration) (answered, over bool, err error) {
+	rests := w.rests
+	for _, step := range w.open {
+		name := step.Metadata.Name
+		if step.Status.Phase != kinds.PhaseAwaitingInput {
+			if w.queues[name] == nil {
+				w.queues[name] = &queue{}
+			}
+			w.queues[name].tell(s, step)
+			continue
+		}
+		pending, err := s.pendingInputs(ctx, name)
+		switch {
+		case steps.Refused(err):
+			// That it waits is all that the caller may know.
+			pending = []inputObject{{Metadata: step.Metadata}}
+		case err != nil:
+			return false, false, err
+		case len(pending) == 0:
+			// Answered since, so it goes on.
+			rests = false
+		case s.interactive():
+			others, err := s.askInputs(ctx, name)
+			if err != nil || !others {
+				return err == nil, false, err
+			}
+		}
+		if addNew(w.seen, pending) {
+			w.deadline = time.Now().Add(wait)
+			s.printAwaiting(pending, name, step)
+		}
+	}
+	return false, rests && !time.Now().Before(w.deadline), nil
+}
+
+// queueQuiet is how long a Run waits for another before the command says so.
+const queueQuiet = time.Second
+
+// queue is how long a Run was seen to wait for another one, and whether that was told.
+type queue struct {
+	since time.Time
+	told  bool
+}
+
+// tell says once, on standard error, which Run r waits for when it does for longer than
+// queueQuiet.
+func (q *queue) tell(s *session, r runObject) {
+	why := kernelrun.WaitsFor(r.Status)
+	switch {
+	case why == "" || q.told:
+		q.since = time.Time{}
+	case q.since.IsZero():
+		q.since = time.Now()
+	case time.Since(q.since) >= queueQuiet:
+		q.told = true
+		say(s.env.Stderr, "%s\n", msg(msgWaitsFor, titleOf(r), shortRuns(sudoers.Printable(why))))
+	}
+}
+
+// runNames matches the whole names of Runs in a text of the kernel.
+var runNames = regexp.MustCompile(`\brun/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b`)
+
+// shortRuns returns text with the names of Runs as a command writes them.
+func shortRuns(text string) string {
+	return runNames.ReplaceAllStringFunc(text, func(name string) string { return shortID(strings.TrimPrefix(name, "run/")) })
 }
 
 // look returns the first of runs as it is now, and prints what they wrote
@@ -413,7 +573,7 @@ func (s *session) printAwaiting(pending []inputObject, name string, r runObject)
 func (s *session) printEnd(ctx context.Context, name string, r runObject, logged bool) error {
 	if phaseCode(r.Status.Phase) == ExitFailed && !logged {
 		// What a kernel that went away did not tell is still in the log.
-		if err := s.printTail(ctx, name); err != nil && !s.away(err) {
+		if err := s.printTail(ctx, name); err != nil && !s.away(err) && !steps.Refused(err) {
 			return err
 		}
 	}
@@ -432,10 +592,20 @@ func (s *session) printEnd(ctx context.Context, name string, r runObject, logged
 	if r.Status.Error != nil && r.Status.Phase != kinds.PhaseSucceeded {
 		say(s.env.Stderr, "up1x: %s\n", sudoers.Printable(r.Status.Error.Reason+": "+r.Status.Error.Message))
 	}
-	if phaseCode(r.Status.Phase) == ExitFailed && r.Status.Logs != kinds.LogsEphemeral {
-		s.hint("up1x logs " + ids.Short(name, nil))
-	}
 	return nil
+}
+
+// hintLog tells where the log of the Run r is when it failed, or that of its step failed.
+func (s *session) hintLog(r runObject, failed *runObject) {
+	if phaseCode(r.Status.Phase) != ExitFailed {
+		return
+	}
+	if failed != nil {
+		r = *failed
+	}
+	if r.Status.Logs != kinds.LogsEphemeral {
+		s.hint("up1x logs " + ids.Short(r.Metadata.Name, nil))
+	}
 }
 
 // hint tells the person at the terminal, in one line, what to run next.

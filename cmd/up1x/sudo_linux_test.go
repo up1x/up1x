@@ -218,3 +218,54 @@ func TestSudoTakesNoPasswordWhereTheUserSaysSo(t *testing.T) {
 		t.Error("the program ran")
 	}
 }
+
+// TestSudoForAPartOfACompositionIsAskedForAtTheCommandThatWaitsForTheWhole runs an action
+// that needs root through a kind that is built from others: the approval is that of the
+// whole, and the password that of the part.
+func TestSudoForAPartOfACompositionIsAskedForAtTheCommandThatWaitsForTheWhole(t *testing.T) {
+	password := os.Getenv("UP1X_TEST_SUDO_PASSWORD")
+	w := sudoWorld(t)
+	w.write("pkgs/site/up1x-package.yaml", `package: { name: site, version: 1.0.0 }
+---
+apiVersion: up1x.dev/v1alpha1
+kind: Definition
+metadata: { name: sites.site.example.com }
+spec:
+  group: site.example.com
+  names: { kind: Site, plural: sites, singular: site }
+  shorthand: sites
+  owner: { compose: true }
+  versions: [{ name: v1, schema: { spec: { type: object } } }]
+  compose:
+    - { id: whoami, template: { apiVersion: exec.up1x.dev/v1alpha1, kind: Command, spec: { argv: [id, -u], privileged: true } } }
+  actions:
+    - { name: look, calls: [{ id: whoami, child: whoami, action: run }] }
+`)
+	w.write("up1x.yaml", "up1x: 1\nproject: { name: shop }\npackages: [./pkgs/site]\nsites: { blog: {} }\n")
+	w.must("apply")
+
+	// Without a terminal the command ends once only the password is missing.
+	whole := awaited(t, w.up1x(nil, "run", "site/blog", "look"))
+	r := w.up1x(nil, "approve", whole)
+	part := awaited(t, r)
+	if part == whole || !strings.Contains(r.stderr, "Site/blog look Running (run/…") {
+		t.Fatalf("approve = %d %q %q, want it to end with the part that awaits the password", r.code, r.stdout, r.stderr)
+	}
+	w.must("cancel", whole)
+
+	for _, kv := range w.env {
+		k, v, _ := strings.Cut(kv, "=")
+		t.Setenv(k, v)
+	}
+	v, _ := identity(nil)
+	var out bytes.Buffer
+	hidden := 0
+	code := cli.Run(t.Context(), &cli.Env{
+		Args: []string{"run", "-C", w.ws, "site/blog", "look"}, Stdin: strings.NewReader("y\n"), Stdout: &out, Stderr: &out,
+		Environ: w.env, Version: v, Program: built.up1x, Terminal: func() bool { return true }, StdinTerminal: func() bool { return true },
+		ReadHidden: func() ([]byte, error) { hidden++; return []byte(password), nil },
+	})
+	if code != 0 || hidden != 1 || strings.Contains(out.String(), password) || !strings.Contains(out.String(), "Site/blog look \x1b[32mSucceeded") {
+		t.Errorf("run at a terminal = %d %q, want the password asked for once and the Run to succeed", code, out.String())
+	}
+}

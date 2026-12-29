@@ -316,8 +316,8 @@ func isFinished(err error) bool {
 
 // planCalls finishes the dry run of the orchestrator c, whose target rec
 // holds its calls: its plan lists each call with the effective traits of
-// its action, with a warning for each that cannot be undone, and no plugin is
-// asked.
+// its action, with a warning for each that is said to be irreversible, and no
+// plugin is asked.
 func planCalls(ctx context.Context, tx *store.Tx, c *Created, rec store.Record, cat *catalog.Catalog, now time.Time) error {
 	r, _, err := render.ReadRendered(rec)
 	if err != nil {
@@ -338,7 +338,7 @@ func planCalls(ctx context.Context, tx *store.Tx, c *Created, rec store.Record, 
 		if call.Retry {
 			summary += ", retried when it fails"
 		}
-		if call.Traits.Reversibility == kinds.Irreversible {
+		if call.Traits.Reversibility == kinds.Irreversible && !call.Assumed {
 			warnings = append(warnings, fmt.Sprintf("%s of %s/%s cannot be undone", call.Action, kind, name))
 		}
 		traits, err := toMap(call.Traits)

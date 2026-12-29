@@ -9,6 +9,7 @@ const (
 	msgAwaitingApproval = "AwaitingApproval"
 	msgRunEnded         = "RunEnded"
 	msgPhaseIn          = "PhaseIn"
+	msgPhaseAgo         = "PhaseAgo"
 	msgCreated          = "Created"
 	msgUpdated          = "Updated"
 	msgDeleted          = "Deleted"
@@ -45,7 +46,7 @@ const (
 	msgRunAmbiguous     = "RunAmbiguous"
 	msgRunNeedsKind     = "RunNeedsKind"
 	msgRunNothing       = "RunNothing"
-	msgLogsRun          = "LogsRun"
+	msgLogsNone         = "LogsNone"
 	msgLogsFile         = "LogsFile"
 	msgLogsDocker       = "LogsDocker"
 	msgPrunePostponed   = "PrunePostponed"
@@ -72,6 +73,7 @@ const (
 	msgInterrupted      = "Interrupted"
 	msgInterruptedAll   = "InterruptedAll"
 	msgAwaitingUnknown  = "AwaitingUnknown"
+	msgWaitsFor         = "WaitsFor"
 	msgUnknownReject    = "UnknownNotRejected"
 	msgInitWritten      = "InitWritten"
 	msgSpecCut          = "SpecCut"
@@ -129,6 +131,7 @@ var messages = map[string]string{ //nolint:gosec // texts of messages, not crede
 	msgDevMode:          "official plugin development mode is on (dev.officialSources: %s)",
 	msgAwaitingApproval: "%s awaits approval (%s); run: up1x approve %s",
 	msgAwaitingUnknown:  "%s was cut off, so its outcome is not known (%s)%s; run in a terminal to say what became of it: up1x approve %s",
+	msgWaitsFor:         "%s %s",
 	msgInputsCut:        "part of them is left out here",
 	msgSpecCut:          "part of it is left out here; up1x get %s --rendered shows all of it",
 	msgInitWritten:      "wrote %s; %s, run next:\n  %[3]s apply\n  %[3]s run hello",
@@ -168,6 +171,7 @@ var messages = map[string]string{ //nolint:gosec // texts of messages, not crede
 	msgSchemaWritten:      "wrote %s; for completion in an editor with the YAML language server, start each document of %s with this line, and those of an included file with the path from its folder:\n%s",
 	msgRunEnded:           "%s %s (%s)",
 	msgPhaseIn:            "%s in %s",
+	msgPhaseAgo:           "%s %s ago",
 	msgCreated:            "%d created",
 	msgUpdated:            "%d updated",
 	msgDeleted:            "%d deleted",
@@ -208,7 +212,7 @@ var messages = map[string]string{ //nolint:gosec // texts of messages, not crede
 	msgRunAmbiguous:       "%q names more than one object: %s",
 	msgRunNeedsKind:       "%q is not run by its name alone; write its kind too: %s",
 	msgRunNothing:         "nothing to run is named %q",
-	msgLogsRun:            "up1x logs shows the log of a Run, not of %s; up1x get runs lists them",
+	msgLogsNone:           "%s has no Run whose log is kept",
 	msgLogsFile:           "up1x logs shows the log of a Run; what the program of %s writes is in %s",
 	msgLogsDocker:         "up1x logs shows the log of a Run; for what the program of %s writes, run: docker logs %s",
 	msgPrunePostponed:     "prune postponed: %d objects",

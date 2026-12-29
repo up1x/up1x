@@ -1,8 +1,11 @@
 package apply_test
 
 import (
+	"encoding/json"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -20,6 +23,7 @@ func (e *lcEnv) withoutTicks() *atomic.Int64 {
 	var looks atomic.Int64
 	e.restart(func(o *run.ExecutorOptions) {
 		o.Tick = time.Hour
+		o.Logger = slog.New(slog.NewTextHandler(e.t.Output(), nil))
 		o.Backoff = func(int) time.Duration { return time.Hour }
 		o.Now = func() time.Time {
 			looks.Add(1)
@@ -55,6 +59,16 @@ func TestRunsThatWaitDoNotKeepTheExecutorBusy(t *testing.T) {
 	ask := e.object("Db", "ask", `{"size": 1}`)
 	ask.Metadata.Labels = map[string]string{"ask": "yes"}
 	runs := map[string]string{}
+	defer func() {
+		if !t.Failed() {
+			return
+		}
+		for of, name := range runs {
+			status, err := json.Marshal(e.run(name).Status)
+			t.Logf("the Run of %s: %s %v", of, status, err)
+		}
+		t.Logf("the Executor is busy: %t, and looked at the time %d times", e.executor.Busy(), looks.Load())
+	}()
 	apply := func(objs ...object.Object) {
 		t.Helper()
 		for _, name := range e.apply(objs...).Runs {
@@ -69,9 +83,18 @@ func TestRunsThatWaitDoNotKeepTheExecutorBusy(t *testing.T) {
 	apply(e.object("Db", "gone", `{"test": {"do": "crash"}}`))
 	reaches(runs["gone"], "gone to wait for its backoff", func(c run.Created) bool { return c.Status.Phase == kinds.PhaseRunning && c.Status.Attempt == 2 })
 	apply(ask, e.object("Db", "main", "{"+wait+"}"), e.object("App", "web", `{"db": "db/main"}`))
-	reaches(runs["main"], "main to be invoked", func(c run.Created) bool { return c.Status.Phase == kinds.PhaseRunning })
+	// It is Running a moment before the plugin is asked, and a change until then makes it
+	// Stale. The plugin starts again only after a backoff, which a tick ends otherwise.
+	e.eventually("the plugin to be asked for main", func() bool {
+		e.executor.Submit(runs["main"])
+		_, err := os.Stat(held + ".started")
+		return err == nil
+	})
 	next := e.apply(e.object("Db", "main", `{"size": 2, `+wait+"}")).Runs[0]
-	reaches(next, "main to wait for the lease", func(c run.Created) bool { return run.StateOf(c.Status).Condition == run.WaitingForLock })
+	runs["main, the second time"] = next
+	reaches(next, "main to wait for the lease, and to say who has it", func(c run.Created) bool {
+		return run.StateOf(c.Status).Condition == run.WaitingForLock && strings.Contains(run.WaitsFor(c.Status), runs["main"])
+	})
 	reaches(runs["web"], "web to wait for main", func(c run.Created) bool { return run.StateOf(c.Status).Condition == run.WaitingForRefs })
 	reaches(runs["ask"], "ask to wait for its approval", func(c run.Created) bool { return run.StateOf(c.Status).Awaiting == run.AwaitingObligations })
 	// What was still under way as the last one came to wait ends first, on a busy machine

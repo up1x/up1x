@@ -55,7 +55,7 @@ type flags struct {
 	applyID string
 
 	// get
-	rendered, watch bool
+	rendered, watch, runs bool
 
 	// history: the revision to show; revert: the one to go back to
 	revision int64

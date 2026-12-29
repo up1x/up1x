@@ -253,25 +253,6 @@ func TestAWorkflowThatRetriesAnotherTakesAChangeOfItWhileItsStepsAreIdempotent(t
 	}
 }
 
-func TestTheCLIWarnsOfTheStepsOfAWorkflowThatCannotBeUndone(t *testing.T) {
-	t.Parallel()
-	w := newWorld(t)
-	w.write("up1x.yaml", releaseRoot+"workflows:\n"+
-		"  tidy: { steps: [{ name: look, target: host/local, action: probe }, { name: sweep, target: command/check, action: run }] }\n")
-	w.must("apply")
-	if r := w.must("run", "workflow/tidy", "--dry-run"); strings.Count(r.stderr, "cannot be undone") != 1 || !strings.Contains(r.stderr, "warning: run of command/check cannot be undone\n") {
-		t.Errorf("dry run = %q, want a warning of sweep alone", r.stderr)
-	}
-	const line = "up1x: step sweep asks to run run of Command check, which cannot be undone\n"
-	r := w.must("run", "workflow/tidy")
-	if strings.Count(r.stderr, "cannot be undone") != 1 || !strings.Contains(r.stderr, line) {
-		t.Errorf("run = %q, want it to warn of sweep once", r.stderr)
-	}
-	if logs := w.must("logs", runName(t, r.stderr)); !strings.Contains(logs.stderr, line) {
-		t.Errorf("logs = %q, want the warning", logs.stderr)
-	}
-}
-
 func TestARedriveWhoseAnswerDiffersReusesNoStepOfAWorkflowWithinIt(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)

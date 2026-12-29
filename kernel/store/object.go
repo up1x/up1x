@@ -550,8 +550,9 @@ func get(ctx context.Context, tx *sql.Tx, key object.Key) (Record, error) {
 
 func list(ctx context.Context, tx *sql.Tx, opts ListOptions) (Page, error) {
 	var page Page
-	if (opts.APIVersion == "") != (opts.Kind == "") || opts.Limit < 0 {
-		return page, fmt.Errorf("list objects: give both apiVersion and kind or neither, and a limit of at least zero: %w", ErrInvalid)
+	q, args, err := listQuery(opts)
+	if err != nil {
+		return page, fmt.Errorf("list objects: %w", err)
 	}
 	var rv int64
 	if err := tx.QueryRowContext(ctx,
@@ -560,32 +561,7 @@ func list(ctx context.Context, tx *sql.Tx, opts ListOptions) (Page, error) {
 	}
 	page.ResourceVersion = formatRV(rv)
 
-	var q strings.Builder
-	var args []any
-	q.WriteString(`SELECT record FROM objects WHERE true`)
-	if opts.Kind != "" {
-		q.WriteString(` AND api_version = ? AND kind = ?`)
-		args = append(args, opts.APIVersion, opts.Kind)
-	}
-	for _, k := range slices.Sorted(maps.Keys(opts.Labels)) {
-		q.WriteString(` AND EXISTS (SELECT 1 FROM json_each(record, '$.object.metadata.labels') WHERE key = ? AND type = 'text' AND value = ?)`)
-		args = append(args, k, opts.Labels[k])
-	}
-	if opts.Continue != "" {
-		after, err := parseContinue(opts.Continue)
-		if err != nil {
-			return page, fmt.Errorf("list objects: %w", err)
-		}
-		q.WriteString(` AND (api_version, kind, namespace, name) > (?, ?, ?, ?)`)
-		args = append(args, after.APIVersion, after.Kind, after.Namespace, after.Name)
-	}
-	q.WriteString(` ORDER BY api_version, kind, namespace, name`)
-	if opts.Limit > 0 {
-		q.WriteString(` LIMIT ?`)
-		args = append(args, opts.Limit+1)
-	}
-
-	err := eachRow(ctx, tx, q.String(), args, func(rows *sql.Rows) error {
+	err = eachRow(ctx, tx, q, args, func(rows *sql.Rows) error {
 		var data []byte
 		if err := rows.Scan(&data); err != nil {
 			return err
@@ -605,6 +581,48 @@ func list(ctx context.Context, tx *sql.Tx, opts ListOptions) (Page, error) {
 		page.Continue = formatContinue(page.Items[opts.Limit-1].Object.Key())
 	}
 	return page, nil
+}
+
+// indexedLabels are the labels that the schema has an index on, which SQLite uses only for
+// the expression that the index was made with.
+var indexedLabels = []string{"up1x.dev/child-of", "up1x.dev/target"}
+
+// listQuery returns the query that gives the records that opts selects, and one more than its
+// limit, with its arguments.
+func listQuery(opts ListOptions) (string, []any, error) {
+	if (opts.APIVersion == "") != (opts.Kind == "") || opts.Limit < 0 {
+		return "", nil, fmt.Errorf("give both apiVersion and kind or neither, and a limit of at least zero: %w", ErrInvalid)
+	}
+	var q strings.Builder
+	var args []any
+	q.WriteString(`SELECT record FROM objects WHERE true`)
+	if opts.Kind != "" {
+		q.WriteString(` AND api_version = ? AND kind = ?`)
+		args = append(args, opts.APIVersion, opts.Kind)
+	}
+	for _, k := range slices.Sorted(maps.Keys(opts.Labels)) {
+		if slices.Contains(indexedLabels, k) {
+			q.WriteString(` AND json_extract(record, '$.object.metadata.labels."` + k + `"') = ?`)
+			args = append(args, opts.Labels[k])
+			continue
+		}
+		q.WriteString(` AND EXISTS (SELECT 1 FROM json_each(record, '$.object.metadata.labels') WHERE key = ? AND type = 'text' AND value = ?)`)
+		args = append(args, k, opts.Labels[k])
+	}
+	if opts.Continue != "" {
+		after, err := parseContinue(opts.Continue)
+		if err != nil {
+			return "", nil, err
+		}
+		q.WriteString(` AND (api_version, kind, namespace, name) > (?, ?, ?, ?)`)
+		args = append(args, after.APIVersion, after.Kind, after.Namespace, after.Name)
+	}
+	q.WriteString(` ORDER BY api_version, kind, namespace, name`)
+	if opts.Limit > 0 {
+		q.WriteString(` LIMIT ?`)
+		args = append(args, opts.Limit+1)
+	}
+	return q.String(), args, nil
 }
 
 func revisions(ctx context.Context, tx *sql.Tx, key object.Key) ([]Revision, error) {

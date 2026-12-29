@@ -88,6 +88,8 @@ type mcpResult struct {
 	Run, Phase, DiffID string
 	Runs               []struct{ Run, Phase string }
 	Error              struct{ Reason string }
+	Next               string
+	Why                []string
 }
 
 // agent starts up1x mcp in the workspace, until the test ends.

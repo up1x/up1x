@@ -78,10 +78,14 @@ says so.
 `up1x_run`, `up1x_apply` and `up1x_delete` answer how each Run they made
 stands: `run`, `target`, `action`, `phase`, and `outputs`, `plan` or `error`.
 They wait up to 10 seconds for the Runs to end, and not at all for one that
-awaits an Input. Of a Run that has not ended, `next` says what to do: read it
-again, or the `up1x approve` command for the owner. Of one that awaits an approval,
+awaits an Input, or of whose steps all that is left await one. Of a Run that has not ended, `next` says what to do: read it
+again, or the `up1x approve` command for the owner. It names the Run that has the object
+when the Run waits for that one to end. For a step of a Workflow, or a part of a
+Composition, that awaits an answer or another Run, `next` names that step, and the
+`up1x approve` command is that of the step. Of what awaits an approval,
 `why` lists, in words, why it is asked for ([`runs.md`](runs.md#inputs)), so that the
-agent can tell the owner.
+agent can tell the owner. `up1x_get` of a Run that has not ended adds the same `next` and
+`why` to the object, as a step often asks only after `up1x_run` answered.
 
 Once a call has made a Run or stored an apply, its answer is never an error,
 so that an agent does not do it twice. A Run that cannot be read then has the

@@ -10,18 +10,19 @@ up1x apply
 up1x run release --with version=1.2.0
 ```
 
-The command waits at `deploy`. In another terminal, `up1x status` shows how to approve it:
+At `deploy` the command shows what will run and why it asks, and waits for your answer:
 
 ```console
-$ up1x status
+Command/build run Succeeded in 0s (run/…1f88f091)
+Command/test run Succeeded in 0s (run/…7663a2b1)
+Command/lint run Succeeded in 0s (run/…4e6f107c)
+run/…b2a9c26c: run of Command/deploy, asked by user:dev
+  why: the Policy ask-before-deploy asks first
 ...
-Awaiting an answer:
-TARGET           ACTION   TYPE       ANSWER WITH
-Command/deploy   run      approval   up1x approve 01a2b75c-c757-706d-8977-f3565ff98c1f
+Approve run/…b2a9c26c? [y/N] y
+Command/deploy run Succeeded in 0s (run/…b2a9c26c)
+Workflow/release run Succeeded in 6.3s (run/…eb041965)
 ```
 
-Once you did, the first one ends:
-
-```console
-Workflow/release run Succeeded in 6.3s (run/…00fa47cc)
-```
+In a script, where nobody can answer, it prints the `up1x approve` command for `deploy` and
+exits with code 4. The release goes on once you ran that.

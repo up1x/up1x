@@ -94,7 +94,7 @@ func TestLogsOfAnObjectSaysWhereItsProgramWrites(t *testing.T) {
 	}
 	for arg, want := range map[string]string{
 		"service/web":   "what the program of Service/web writes is in " + file,
-		"command/hello": "up1x logs shows the log of a Run, not of Command/hello",
+		"command/hello": "Command/hello has no Run whose log is kept",
 		"service/wbe":   "did you mean service/web?",
 	} {
 		if r := w.up1x(nil, "logs", arg); r.code != 2 || !strings.Contains(r.stderr, want) {

@@ -310,12 +310,12 @@ func TestARunThatEndedLeavesTheScreenAtOnce(t *testing.T) {
 		}
 		return names
 	}
-	s.tellProgress(t.Context(), []string{"a", "b", "c"}, run("a"), shown)
+	s.tellProgress(t.Context(), []string{"a", "b", "c"}, []runObject{run("a")}, shown)
 	if got := names(); !slices.Equal(got, []string{"Job/a", "Job/b", "Job/c"}) {
 		t.Fatalf("lines = %q, want one for each Run", got)
 	}
 	// The command printed how a and b ended, less than a second later.
-	s.tellProgress(t.Context(), []string{"c"}, run("c"), shown)
+	s.tellProgress(t.Context(), []string{"c"}, []runObject{run("c")}, shown)
 	if got := names(); !slices.Equal(got, []string{"Job/c"}) {
 		t.Errorf("lines = %q, want c alone", got)
 	}

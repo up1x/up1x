@@ -4,7 +4,9 @@ import (
 	"testing"
 
 	"github.com/up1x/up1x/kernel/internal/kerneltest"
+	"github.com/up1x/up1x/kernel/kinds"
 	"github.com/up1x/up1x/kernel/object"
+	"github.com/up1x/up1x/kernel/render"
 	"github.com/up1x/up1x/kernel/run"
 	"github.com/up1x/up1x/kernel/store"
 )
@@ -93,5 +95,27 @@ func TestEmptyInputsAreNoInputs(t *testing.T) {
 	s.Inputs = map[string]any{}
 	if b, _ := s.Digest(); a != b {
 		t.Error("{} inputs differ from none")
+	}
+}
+
+// A Run that waits while up1x is updated keeps its digest, and so its approval.
+func TestTheDigestLeavesOutThatNobodyWroteAReversibility(t *testing.T) {
+	t.Parallel()
+	call := render.Call{Kind: "Command", Name: "hello", Action: "run", Traits: (*kinds.Traits)(nil).Complete()}
+	digest := func(assumed bool) string {
+		t.Helper()
+		call.Assumed = assumed
+		s := run.Subject{TargetUID: "u", Action: "a", Effective: map[string]any{}, PolicyDigest: "p", Calls: []render.Call{call}}
+		d, err := s.Digest()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s.Calls[0].Assumed != assumed {
+			t.Error("Digest changed the calls that it was given")
+		}
+		return d
+	}
+	if digest(true) != digest(false) {
+		t.Error("the digest covers what is no claim about the action")
 	}
 }

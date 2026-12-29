@@ -55,6 +55,8 @@ type Call struct {
 	UID    string       `json:"uid,omitzero"`
 	Digest string       `json:"digest,omitzero"`
 	Traits kinds.Traits `json:"traits"`
+	// Assumed is Traits.Assumed, as in Action.
+	Assumed bool `json:"reversibilityAssumed,omitzero"`
 	// unknown is Action.CallsUnknown of its action, and callerDir Action.CallerDir, which
 	// also holds for a target that is not known and may ask for it.
 	unknown, callerDir bool
@@ -153,7 +155,7 @@ func (p *Prepared) resolveCall(ctx context.Context, sc StaticCall) (Call, error)
 	}
 	c.UID, c.Digest = t.Object.Metadata.UID, t.Digest
 	if ta, ok := t.Actions[sc.Action]; ok {
-		c.Traits, c.unknown, c.callerDir = ta.Traits, ta.CallsUnknown, ta.CallerDir
+		c.Traits, c.Assumed, c.unknown, c.callerDir = ta.Traits, ta.Traits.Assumed, ta.CallsUnknown, ta.CallerDir
 	}
 	return c, nil
 }

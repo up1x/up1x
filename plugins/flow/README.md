@@ -26,8 +26,14 @@ workflows:
 
 - The Commands `build`, `deploy`, `tell` and `check` have to be in the files too.
   [`examples/flow`](../../examples/flow/README.md) is a whole workspace.
-- `up1x run workflow/release --with version=v1.2` runs it; `up1x approve`
-  answers the question and the approval of `deploy`.
+- `up1x run workflow/release --with version=v1.2` runs it. At a terminal it asks
+  the question, and later for the approval of `deploy`, in place. Elsewhere it
+  prints the `up1x approve` command that answers, and exits with 4 once nothing
+  else runs.
+- A line tells how each step ended. Of one that failed it also shows the end of the log and
+  the error, and `next:` names the `up1x logs` of that step.
+- Before a step that is written as `irreversible`, in its Package or under `traits` in
+  `up1x.yaml`, a line in the log warns that it cannot be undone.
 - Approval is a Policy on the step, never an `ask`. A question is asked
   only while no other step runs: an `ask` in a `parallel` item waits for
   the steps beside it.

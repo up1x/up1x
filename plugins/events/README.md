@@ -43,6 +43,9 @@ Two things decide whether this backs up anything at night:
 
 `up1x apply` and `up1x check` warn when either is missing.
 
+The next morning `up1x logs backup` shows what it printed, and when it ran. `up1x get
+command/backup --runs` lists every time that it did.
+
 - Times of a `cron` schedule that passed while the kernel did not run are handled as
   `missed` says.
 - Each event has an id that is the same for the same happening, and the

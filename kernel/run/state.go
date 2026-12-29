@@ -106,6 +106,11 @@ func ConditionMessage(st kinds.RunStatus, typ string) string {
 	return ""
 }
 
+// WaitsFor returns what a Run with the status st waits for before it starts, to follow its
+// name in a sentence, such as "waits for run/<name>, which runs on the same object". It is
+// "" for a Run that waits for no other.
+func WaitsFor(st kinds.RunStatus) string { return ConditionMessage(st, WaitingForLock) }
+
 // maxErrorText is the most that the message, the reason and the details of the
 // error of a Run each take, so that a page of Runs fits a message whatever their
 // plugins answered.

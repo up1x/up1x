@@ -137,9 +137,9 @@ func (iv *Invoker) createRun(ctx context.Context, inst *plugin.Instance, p plugi
 
 // stepWarning returns the line for the log of the orchestrator of b that says
 // that its new child Run child, which no Policy has judged yet, cannot be undone,
-// or "" when it can, was there already, or b is no orchestrator.
+// or "" when nobody wrote that, it was there already, or b is no orchestrator.
 func stepWarning(ctx context.Context, tx *store.Tx, b *binding, child Created) (string, error) {
-	if b == nil || child.Existing || child.Spec.DryRun || child.Status.Traits.Reversibility != kinds.Irreversible {
+	if t := child.Status.Traits; b == nil || child.Existing || child.Spec.DryRun || t.Reversibility != kinds.Irreversible || t.Assumed {
 		return "", nil
 	}
 	if c, err := Get(ctx, tx, b.run); err != nil || !c.Status.Orchestrator {
@@ -147,7 +147,7 @@ func stepWarning(ctx context.Context, tx *store.Tx, b *binding, child Created) (
 	}
 	step, _ := stepOf(child.Spec)
 	t := child.Spec.Target
-	return b.masker.Text(fmt.Sprintf("up1x: step %s asks to run %s of %s %s, which cannot be undone\n", step, child.Spec.Action, t.Kind, t.Name)), nil
+	return b.masker.Text(fmt.Sprintf("up1x: step %s runs %s of %s %s, which cannot be undone\n", step, child.Spec.Action, t.Kind, t.Name)), nil
 }
 
 // targetKind returns the kind of the target t of run/create. A target

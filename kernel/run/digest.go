@@ -2,6 +2,7 @@ package run
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/up1x/up1x/kernel/jcs"
 	"github.com/up1x/up1x/kernel/kinds"
@@ -65,6 +66,11 @@ type SubjectRef struct {
 func (s Subject) Digest() (string, error) {
 	if len(s.Inputs) == 0 {
 		s.Inputs = nil
+	}
+	// It is no claim about the action, and Traits leave it out too.
+	s.Calls = slices.Clone(s.Calls)
+	for i := range s.Calls {
+		s.Calls[i].Assumed = false
 	}
 	d, err := jcs.Digest(s)
 	if err != nil {

@@ -1167,7 +1167,7 @@ func (x *Executor) take(ctx context.Context, tx *store.Tx, c *Created, k *catalo
 }
 
 // locked fails c once it has waited for its lease, held by holder, for
-// longer than the Executor waits.
+// longer than the Executor waits. Until then c says whom it waits for.
 func (x *Executor) locked(ctx context.Context, tx *store.Tx, c *Created, holder string, now time.Time) error {
 	ancestor, err := heldByAncestor(ctx, tx, *c, holder)
 	if err != nil {
@@ -1187,11 +1187,40 @@ func (x *Executor) locked(ctx context.Context, tx *store.Tx, c *Created, holder 
 		since = x.began
 	}
 	if since.IsZero() || now.Sub(since) < x.opts.LockWait {
-		return nil
+		return sayHolder(ctx, tx, c, holder)
 	}
 	msg := fmt.Sprintf("waited %s for the lease on %s %s, held by %s", x.opts.LockWait, c.Spec.Target.Kind, c.Spec.Target.Name, holder)
 	if err := c.Advance(LockTimeout, "", msg, now); err != nil {
 		return err
+	}
+	return c.Save(ctx, tx)
+}
+
+// sayHolder writes into the condition of c, which waits for its lease, that holder has it.
+// It writes only when that is another one than before, as c is looked at again whenever
+// something else moves.
+func sayHolder(ctx context.Context, tx *store.Tx, c *Created, holder string) error {
+	waits := "waits for " + holder + ", "
+	if strings.HasPrefix(ConditionMessage(c.Status, WaitingForLock), waits) {
+		return nil
+	}
+	what := "which runs on the same object"
+	if name, ok := strings.CutPrefix(holder, HolderPrefix); ok {
+		by, err := Get(ctx, tx, name)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+		if t := by.Spec.Target; err == nil && t.UID != c.Spec.Target.UID {
+			what = fmt.Sprintf("which runs on %s/%s, and this action runs on one %s at a time", t.Kind, t.Name, t.Kind)
+		}
+	}
+	c.Status.Conditions = slices.Clone(c.Status.Conditions)
+	for i, cond := range c.Status.Conditions {
+		if m, _ := cond.(map[string]any); m["type"] == WaitingForLock {
+			m = maps.Clone(m)
+			m["message"] = waits + what
+			c.Status.Conditions[i] = m
+		}
 	}
 	return c.Save(ctx, tx)
 }

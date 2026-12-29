@@ -19,6 +19,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/up1x/up1x/kernel/api"
@@ -55,6 +56,41 @@ func TestOnlyWhatNoKernelAnsweredIsCalledAgain(t *testing.T) {
 		if away := (&session{remote: tc.remote}).away(tc.err); away != tc.away {
 			t.Errorf("%s is away: %t, want %t", name, away, tc.away)
 		}
+	}
+}
+
+func TestARunIsSaidToWaitForAnotherOnceItDidForASecond(t *testing.T) {
+	t.Parallel()
+	waiting := runObject{Spec: kinds.RunSpec{Target: kinds.ObjectRef{Kind: "Command", Name: "slow"}, Action: "run"}, Status: kinds.RunStatus{
+		Phase:      kinds.PhasePending,
+		Conditions: []any{map[string]any{"type": kernelrun.WaitingForLock, "message": "waits for run/01a2b0d9-2424-7b3b-b295-881fe9b241ef, which runs on the same object"}},
+	}}
+	const line = "Command/slow run waits for run/…e9b241ef, which runs on the same object\n"
+	for _, tc := range []struct {
+		what  string
+		waits time.Duration
+		want  string
+	}{
+		{"it starts within a second", 900 * time.Millisecond, ""},
+		{"it waits for longer", 5 * time.Second, line},
+	} {
+		t.Run(tc.what, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var out bytes.Buffer
+				var q queue
+				s := &session{env: &Env{Stderr: &out}}
+				// Twice in a row, neither wait counts for the other.
+				for range 2 {
+					for begin := time.Now(); time.Since(begin) < tc.waits; time.Sleep(pollInterval) {
+						q.tell(s, waiting)
+					}
+					q.tell(s, runObject{Status: kinds.RunStatus{Phase: kinds.PhaseRunning}})
+				}
+				if out.String() != tc.want {
+					t.Errorf("it says %q, want %q", out.String(), tc.want)
+				}
+			})
+		})
 	}
 }
 

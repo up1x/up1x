@@ -23,6 +23,10 @@ type typist struct {
 	t      *testing.T
 	cmd    *exec.Cmd
 	master *os.File
+	// terminal is the end of the program, and read is closed once all that came on the
+	// screen is in out.
+	terminal *os.File
+	read     chan struct{}
 
 	mu  sync.Mutex
 	out strings.Builder
@@ -57,7 +61,7 @@ func (w *world) onTerminal(args ...string) *typist {
 func (w *world) typing(cmd *exec.Cmd) *typist {
 	w.t.Helper()
 	master, terminal := openTerminal(w.t)
-	p := &typist{t: w.t, cmd: cmd, master: master}
+	p := &typist{t: w.t, cmd: cmd, master: master, terminal: terminal, read: make(chan struct{})}
 	p.cmd.Dir, p.cmd.Env = w.ws, w.env
 	p.cmd.Stdin, p.cmd.Stdout, p.cmd.Stderr = terminal, terminal, terminal
 	p.cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true}
@@ -65,9 +69,8 @@ func (w *world) typing(cmd *exec.Cmd) *typist {
 		w.t.Fatal(err)
 	}
 	// What a program wrote is read all the time, as one that ends waits for that on macOS.
-	read := make(chan struct{})
 	go func() {
-		defer close(read)
+		defer close(p.read)
 		b := make([]byte, 4096)
 		for {
 			n, err := master.Read(b)
@@ -82,7 +85,7 @@ func (w *world) typing(cmd *exec.Cmd) *typist {
 	w.t.Cleanup(func() {
 		_ = terminal.Close()
 		_ = master.Close()
-		<-read
+		<-p.read
 	})
 	return p
 }
@@ -122,7 +125,8 @@ func (p *typist) types(text string) {
 	}
 }
 
-// ends waits for the command and returns its exit code.
+// ends waits for the command, and for all that it wrote to be on the screen, and returns
+// its exit code. The terminal takes nothing more after that.
 func (p *typist) ends() int {
 	p.t.Helper()
 	late := time.AfterFunc(time.Minute, func() { _ = p.cmd.Process.Kill() })
@@ -132,6 +136,13 @@ func (p *typist) ends() int {
 	}
 	if _, ok := errors.AsType[*exec.ExitError](err); err != nil && !ok {
 		p.t.Fatal(err)
+	}
+	// The reader comes to the end once nobody has the end of the program open.
+	_ = p.terminal.Close()
+	select {
+	case <-p.read:
+	case <-time.After(time.Minute):
+		p.t.Fatalf("something still holds the terminal:\n%s", p.screen())
 	}
 	return p.cmd.ProcessState.ExitCode()
 }

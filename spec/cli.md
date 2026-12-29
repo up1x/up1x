@@ -99,6 +99,15 @@ Otherwise:
   answer from elsewhere first. The time begins when the command first sees the Run await an
   answer that it cannot ask for itself, however long the Run ran before, and begins again with
   each Input that is new. A command with many Runs waits for one after the other;
+- a step of a Workflow, or a part of a Composition, however deep, that awaits an answer is
+  told in the same words as soon as the command that waits for the whole sees it, and asked
+  about in place at a terminal, as `up1x approve` of that step asks. The command goes on
+  while anything else of the whole runs, waits for another Run, or is to be tried again.
+  Once all that is left awaits an answer, and `--wait` is over, it prints the phase of the
+  whole, such as `Workflow/release run Running (run/…1a2b3c4d)`, and exits with 4; the whole
+  goes on when the step is answered. On a server, a step whose target the caller may not
+  `list` is not told, and the command waits for it; of one that they may not `get`,
+  only that it awaits an answer;
 - an Input that a plugin asked for is answered only at a terminal: a
   `text` or `choice` at a prompt on standard output, read from standard
   input, and a `secret` at a hidden prompt on standard error. Without a
@@ -171,6 +180,16 @@ Run succeeded and wrote nothing to its standard output, they print its `outputs`
 YAML, such as the answer of an `HttpApi`, unless there is no more than an `exitCode`. A
 sensitive output is the reference `{secret, key}` to its value.
 
+While they wait for the Run of a Workflow or of a Composition, `up1x run`, `up1x run retry` and
+`up1x approve <run>` also print a line for each step below it, at any depth, once it ended,
+such as `Command/test run Succeeded in 100ms (run/…1a2b3c4d)`. What a step that succeeded
+wrote is not printed. A step that a retry reuses has no line, as it did not run. Any command
+that waits for Runs prints that line for the steps that did not succeed, once the whole
+did not succeed either. Below what failed comes why: the end of its log above the line, as
+of any Run that failed, and its error. On a server, a step that the caller may not `list`
+has no line, and the log of one that they may not `get` is left out; the error of the whole
+says why its step failed to all who may read that.
+
 Of any other command that waits for Runs, only the log of a Run with `ephemeral` logs,
 which is gone soon after, and of one of an orchestrator is printed so. Of any other Run
 that failed the command prints the last 20 lines of the log, 16 KiB of them at most, on
@@ -187,6 +206,11 @@ number of objects that it created, updated and deleted, and of its Runs that did
 succeed (`failed`) or await an answer, without those that are zero. A dry run
 prints no such line.
 
+When a Run that a command waits for has waited a second for another Run to let go of the
+object, the command says once, on standard error, for which:
+`Command/build run waits for run/…4f5e859d, which runs on the same object`. It says the same
+of a step below that Run.
+
 To interrupt a command that waits for Runs stops none of them. The command says that
 they go on, and exits with 1.
 
@@ -196,15 +220,16 @@ still awaits it. A second signal ends any command at once.
 
 On a terminal, a command that waits for Runs also has a line at the end of the screen
 for each of the first 10 that have not ended: the target, the action, the phase and
-for how long. They are written again in place, and cleared before anything else is
+for how long. Below the Run that it waits for first are those of its steps that have not
+ended, indented, within the same 10. They are written again in place, and cleared before anything else is
 printed. Such lines and colors are the only escapes that up1x writes. It writes none,
 and so neither of them, when standard output is not a terminal, `NO_COLOR` has a
 value, `TERM` is `dumb`, or the environment holds an agent marker, and none with `-o`.
 A color never tells more than the text.
 
 At a terminal, and never for an agent, the command says in one line on standard error
-what to run next, such as `next: up1x logs 1a2b3c4d` after a Run that failed, or
-`next: up1x apply` after `up1x trust`.
+what to run next, such as `next: up1x logs 1a2b3c4d` after a Run that failed, which names
+the step that failed when it has some, or `next: up1x apply` after `up1x trust`.
 
 In all that is not the log of a Run or asked for with `-o`, characters of an object or
 a plugin that would control the terminal are replaced.
@@ -227,6 +252,7 @@ English text. While `dev.officialSources` is set, every command warns
 | `up1x get <kind>[/<name>] [-o json\|yaml]` | `api/get` or `api/list`. |
 | `up1x status` | Shows how the workspace is, from `api/discover` and `api/list`: the objects of the kinds from Packages with the status of their condition `Ready` and their age, first those where it is not `True`, with its message; by themselves, those that are stopped as their `suspend` says; the Runs that have not ended, with their target, action, phase and for how long; and the Inputs that await an answer, with the `up1x approve` that gives it. What there is none of is left out, and so is on a server what the caller may not list. While the user [trusts agents](trust.md#trusting-agents) there, a line above it all says so. It only reads, and an agent may run it. It exits with 0 whatever the state is, also for a workspace that is not trusted or applied yet, of which it says what to run. It takes no `-o`. |
 | `up1x get <kind>/<name> --rendered [-o json\|yaml]` | `api/get` of `rendered` ([`rendered.md`](rendered.md#rendered)), as YAML unless `-o json`: the effective spec, the effective traits and the timeout of each action, and the calls of an orchestrator. It never holds the value of a Secret. |
+| `up1x get <kind>/<name> --runs [-o json\|yaml]` | `api/list` of the Runs on the object, dry runs too, or, for a Run, of its steps, oldest first: the table of `up1x get runs`. |
 | `up1x get <kind>[/<name>] -w [-o json\|yaml]` | `api/watch` from now on, until interrupted, which exits with 0: a line for each change with its type, `ADDED`, `MODIFIED` or `DELETED`, and the columns of the table that `up1x get` prints, as the object is when the line is written. `READY` is there when an object has the condition or the kind has a converge. It does not list what is there already. With `-o`, each event as the API sends it: one line of JSON, or a YAML document. When the kernel stops, the command fails. |
 | `up1x history <kind>/<name> [--revision <n>] [-o json\|yaml]` | `api/get` of `history`: the revisions of the declared spec, oldest first, with who wrote each, the field manager and the time. With `--revision`, that revision with its spec, as YAML unless `-o json`. |
 | `up1x revert <kind>/<name> --to <n> [--save-only]` | `api/revert` ([`apply.md`](apply.md#reverting-an-object)): applies the spec of that revision and waits for the converge; `--save-only` makes no Run. A field that the files of the workspace own is not reverted: the command exits with 2 and says to change the file or git revert it. So it does for a Project, Policy, Role or RoleBinding, which only the files declare, but exits with 3. |
@@ -240,8 +266,8 @@ English text. While `dev.officialSources` is set, every command warns
 | `up1x delete <kind>/<name>... [--dry-run]`, `up1x delete --all [--dry-run]` | `api/delete` of the objects named, or of every object of the kinds from Packages. `--all` leaves out Secrets, Policies and the other kernel kinds, and the children of Compositions, which go with their parents; an agent may not use it (exit code 3). One object whose delete is not irreversible goes at once, as does one other than a Secret that is only forgotten; the command then prints each change like `up1x apply`, with its warnings below it. For any other delete it asks once first ([below](#confirming-a-delete)). At the end it names the objects that the files of the workspace still declare, which the next `up1x apply` makes again. |
 | `up1x adopt <kind>/<name>... [--from-scope <fencingScope>] [--no-sudo-cache]` | `api/adopt` ([`runs.md`](runs.md#adopting)): one Run of the adopt per object, each waited for. `--from-scope` without objects adopts every object whose kind has an adopt, and prints each object it skips. |
 | `up1x run retry <run> [--from-start] [--no-sudo-cache]` | `api/run` with `retryOf` ([`runs.md`](runs.md#retrying-a-run)): a new Run of the action and inputs of a Run that ended other than Succeeded. A Run of an orchestrator, or on a Composition, is redriven, reusing the steps that succeeded; `--from-start` runs every step. |
-| `up1x run [<kind>/]<name> [<action>] [--with k=v]... [--inputs file] [--dry-run] [-- args...]` | `api/run`. Without an action, the `defaultAction` of the kind. The name alone stands for the object of that name whose kind has a `defaultAction` other than the converge of its lifecycle, such as a Command, a Workflow, a Host, an `HttpApi`, or a Composition that names one. When there are several, or only one of another kind, such as `service/db`, the command is a usage error that names each in full. An object named `retry` needs its kind. The arguments after `--` go to the input that `x-up1x-args` marks. It prints the log of the Run while it runs ([above](#output)): of an orchestrator, that is where the kernel warns of each step that cannot be undone. Of a dry run it prints the `warnings` in the plan. |
-| `up1x logs <run> [--follow]` | Prints the log of the Run; with `--follow`, until it ends. An object other than a Run is a usage error, which says where the program of a Service writes. |
+| `up1x run [<kind>/]<name> [<action>] [--with k=v]... [--inputs file] [--dry-run] [-- args...]` | `api/run`. Without an action, the `defaultAction` of the kind. The name alone stands for the object of that name whose kind has a `defaultAction` other than the converge of its lifecycle, such as a Command, a Workflow, a Host, an `HttpApi`, or a Composition that names one. When there are several, or only one of another kind, such as `service/db`, the command is a usage error that names each in full. An object named `retry` needs its kind. The arguments after `--` go to the input that `x-up1x-args` marks. It prints the log of the Run while it runs ([above](#output)): of an orchestrator, that is where the kernel warns of each step that is written as `irreversible` ([`runs.md`](runs.md#runs-of-an-orchestrator)). Of a dry run it prints the `warnings` in the plan. |
+| `up1x logs <run> [--follow]`, `up1x logs [<kind>/]<name> [--follow]` | Prints the log of the Run; with `--follow`, until it ends, also when a step of it goes on or awaits an answer. After the log of a Run that has steps come those of its steps, in the order they were made and at any depth, each after a line on standard error such as `Command/backup run Succeeded 3h ago (run/…1a2b3c4d)`, without `ago` for one that has not ended. A step that the Run reused from an earlier one is not among them, and the log of one that the caller may not `get` on a server is left out. An object stands for the last Run on it that was no dry run, which such a line names first. The name alone is that of an object as for `up1x run`, unless it is the id of a Run. An object without such a Run is a usage error, and so is a Service whose program writes elsewhere; the error says where. |
 | `up1x audit export [--since <time>] [--until <time>] [--run <run>] [--privileged]` | `api/audit`: writes the entries of the audit log ([`store.md`](store.md#audit-log)) to standard output as JSON Lines, one entry per line, oldest first. `--since` keeps those added at that time or later and `--until` those added before it; both take an RFC 3339 time, such as `2026-01-31T08:00:00Z`, as `at` of an entry is. Exports that each start at the `--until` of the one before repeat no entry. They miss none only when each `--until` had passed, with some time for the writes under way, when its export ran, and the clock never went back: the `at` of an entry is when its write began, and the entry can be read only once the write ended. `--run` keeps those of one Run; a Run that is no longer kept is named by its full id. `--privileged` keeps those of Runs with `privilege: root`. It takes no `-o`. An agent may export. When the output cannot be written, the command fails. |
 | `up1x approve <run> [--reject]`, `up1x approve --apply <id>` | Answers the pending approvals of a Run, or of every Run of an apply, the Inputs its plugin asked for (`text`, `choice`, `secret`), and what became of a Run whose outcome is unknown ([above](#questions)). `up1x approve <run>` then waits for the Run and prints what `up1x run` would: its log, or else its outputs, with all that the command itself says on standard error, where [it asks](#questions) too. Of a Run that an apply made, and with `--apply`, it prints what `up1x apply` would say of its Runs, on standard output. After a no, or with `--reject`, it prints nothing of the Run. |
 | `up1x cancel <run>` | `api/cancel`. Prints `<run> cancelled` when the Run is Cancelled, and `cancel of <run> requested` when it is not yet or the caller may not read it: a Run being invoked is asked to stop, and may still end otherwise. It exits 0 for both, without waiting for the Run to end. |
@@ -259,7 +285,7 @@ English text. While `dev.officialSources` is set, every command warns
 | `up1x login <context>` | Reads the token of a context, at a hidden prompt when standard input is a terminal and otherwise from standard input, and keeps it in the keyring once the server took it ([above](#choosing-a-server)). |
 | `up1x mcp [--action-tools]` | Serves the workspace to an AI agent over the Model Context Protocol on standard input and output, with the surface `mcp` ([`mcp.md`](mcp.md)). It takes no `-o` and no `--wait`. |
 | `up1x help [<command>]` | Prints the help of up1x, or of a command ([above](#flags-and-help)). |
-| `up1x completion <shell>` | Prints the script that completes the commands and flags of up1x in `bash`, `zsh`, `fish` or `powershell`. It starts no kernel, and neither does the script. The script also completes the objects that the files of the workspace declare: `up1x run` the names of what it runs by its name alone, and `up1x get`, `delete`, `stop`, `start` and `history`, as `up1x run` after a `/`, `<kind>/<name>`. It knows the kinds of the kernel and of the plugins that come with up1x. `-C`, `-f`, `-g` and `-p` choose the workspace. For that it reads files alone: it uses no network, asks nothing and writes nothing, and offers nothing for a workspace that does not load or with a context. |
+| `up1x completion <shell>` | Prints the script that completes the commands and flags of up1x in `bash`, `zsh`, `fish` or `powershell`. It starts no kernel, and neither does the script. The script also completes the objects that the files of the workspace declare: `up1x run` the names of what it runs by its name alone, and `up1x get`, `logs`, `delete`, `stop`, `start` and `history`, as `up1x run` after a `/`, `<kind>/<name>`. It knows the kinds of the kernel and of the plugins that come with up1x. `-C`, `-f`, `-g` and `-p` choose the workspace. For that it reads files alone: it uses no network, asks nothing and writes nothing, and offers nothing for a workspace that does not load or with a context. |
 | `up1x version [-o json\|yaml]`, `up1x --version` | Prints the version of up1x, the system it was built for and, when it is known, the commit it was built from, with `-dirty` after it when the working copy had other changes; with `-o`, as `version`, `os`, `arch` and `commit`. The version is that of the release, or the one given to `go install`, without its `v`; any other build is `0.1.0-dev`. It uses no workspace and starts no kernel. |
 | `up1x doctor` | Reports that up1x runs as root, with the user `runAs` that plugins run as or why it cannot be used ([`kernel.md`](kernel.md#root)), the development mode, a store path that the environment no longer gives, the kernel and its version, the kernel service when it is installed, with linger off on Linux or no kernel running as warnings, why it has nothing installed, a login shell it could not read, Packages required with `^` at `0.0.x`, a key of the store in its key file rather than the keyring, or a key file others may read, and values of Secrets shorter than 6 characters, by Secret and key ([`secrets.md`](secrets.md)), keys of Secrets in the store that have no value, a key of the store that no backup holds ([`store.md`](store.md#backup-and-restore)), a store left behind by this workspace, as after `git clean`, with the `up1x store relink` that links it again ([`workspace.md`](workspace.md#summaries-and-stores-left-behind)), objects whose condition `Ready` is `False`, with its reason and message, such as a Host whose login shell is not a POSIX shell or whose host key is not known, and rules of sudoers that let the user run everything without a password ([below](#sudoers)). Stores left behind by other workspaces, such as one removed on purpose, are printed as notes, `note:`, with the folder to remove to forget them; they are no warning. So is, when a kernel runs, each object that only the store holds, as no file of the workspace declares it: it is lost with the store. So is that the user [trusts agents](trust.md#trusting-agents) in the workspace. It never starts a kernel. |
 | `up1x doctor --sudoers` | `api/sudoRules`: suggests rules of sudoers ([below](#sudoers)). It starts the kernel when it does not run. |

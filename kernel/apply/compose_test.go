@@ -128,7 +128,7 @@ func (e *lcEnv) childRuns(parent string) []run.Created {
 	e.t.Helper()
 	var out []run.Created
 	err := e.store.Tx(e.t.Context(), func(tx *store.Tx) error {
-		page, err := tx.List(e.t.Context(), store.ListOptions{APIVersion: kinds.APIVersion, Kind: kinds.Run, Labels: map[string]string{run.LabelParentRun: parent}})
+		page, err := tx.List(e.t.Context(), store.ListOptions{APIVersion: kinds.APIVersion, Kind: kinds.Run, Labels: map[string]string{run.LabelParentRun: parent, run.LabelChildOf: parent}})
 		if err != nil {
 			return err
 		}

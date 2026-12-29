@@ -246,6 +246,11 @@ func TestAnOrchestratorGoesOnFromItsCheckpointAfterTheKernelRestarts(t *testing.
 	if twos := e.runsOn(second); len(twos) != 1 || twos[0].Status.Phase != kinds.PhaseSucceeded {
 		t.Errorf("runs of step two = %+v, want one Run that succeeded", twos)
 	}
+	for _, c := range append(ones, e.get(parent)) {
+		if got := c.Record.Object.Metadata.Labels[run.LabelChildOf]; got != c.Spec.ParentRun {
+			t.Errorf("Run %s is labelled a child of %q, want %q", c.Record.Object.Metadata.Name, got, c.Spec.ParentRun)
+		}
+	}
 }
 
 func TestAnOrchestratorGoesOnWithoutATick(t *testing.T) {
@@ -780,7 +785,7 @@ func TestTheLogOfAnOrchestratorWarnsBeforeAStepThatCannotBeUndone(t *testing.T) 
 			name := e.submit(e.mustFlow(a, steps("", "one:a:do", "two:b:wipe", "three:c:once")), "run", runOptions{})
 			// The tool of the second step runs, with nobody asked.
 			e.waitFor(file + ".started")
-			want := []string{"up1x: step two asks to run wipe of Step b, which cannot be undone"}
+			want := []string{"up1x: step two runs wipe of Step b, which cannot be undone"}
 			if got := e.warnings(name); !slices.Equal(got, want) {
 				t.Errorf("warnings while the step runs = %q, want %q", got, want)
 			}

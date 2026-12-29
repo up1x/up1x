@@ -195,6 +195,9 @@ func ReadRendered(rec store.Record) (Rendered, bool, error) {
 		a.Traits.Assumed = a.Assumed
 		r.Actions[name] = a
 	}
+	for i := range r.Calls {
+		r.Calls[i].Traits.Assumed = r.Calls[i].Assumed
+	}
 	return r, true, nil
 }
 

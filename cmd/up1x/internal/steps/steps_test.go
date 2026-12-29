@@ -1,0 +1,147 @@
+package steps_test
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/up1x/up1x/cmd/up1x/internal/steps"
+	"github.com/up1x/up1x/kernel/api"
+	"github.com/up1x/up1x/kernel/jcs"
+	"github.com/up1x/up1x/kernel/jsonrpc"
+	"github.com/up1x/up1x/kernel/kinds"
+	"github.com/up1x/up1x/kernel/object"
+	"github.com/up1x/up1x/kernel/run"
+	"github.com/up1x/up1x/kernel/value"
+)
+
+func named(name string, st kinds.RunStatus) steps.Run {
+	return steps.Run{APIVersion: kinds.APIVersion, Kind: kinds.Run, Metadata: object.Meta{Name: name}, Status: st}
+}
+
+// workflow is a Run of an orchestrator that waits for runs and, unless it is empty, until
+// wakeAt.
+func workflow(name, wakeAt string, runs ...string) steps.Run {
+	return named(name, kinds.RunStatus{Phase: kinds.PhaseRunning, Orchestrator: true, Waiting: &kinds.RunWaiting{Runs: runs, WakeAt: wakeAt}})
+}
+
+func composition(name string) steps.Run {
+	return named(name, kinds.RunStatus{Phase: kinds.PhaseRunning, Composition: true})
+}
+
+// kernel answers api/list with the Runs below each Run, in pages of one.
+func kernel(below map[string][]steps.Run, err error) steps.Call {
+	return func(_ context.Context, method string, params, result any) error {
+		p, _ := params.(api.ListParams)
+		parent, ok := strings.CutPrefix(p.LabelSelector, run.LabelChildOf+"=")
+		if method != api.MethodList || p.Kind != kinds.Run || !ok {
+			return errors.New("not a list of child Runs")
+		}
+		if err != nil {
+			return err
+		}
+		page := map[string]any{"items": []any{}, "resourceVersion": "1"}
+		all := below[parent]
+		i := slices.IndexFunc(all, func(r steps.Run) bool { return r.Metadata.Name == p.Continue }) + 1
+		if i < len(all) {
+			page["items"] = all[i : i+1]
+		}
+		if i+1 < len(all) {
+			page["continue"] = all[i].Metadata.Name
+		}
+		b, err := jcs.Marshal(page)
+		if err != nil {
+			return err
+		}
+		return value.Unmarshal(b, result)
+	}
+}
+
+func TestARunRestsOnceAllThatIsLeftBelowItAwaitsAnAnswer(t *testing.T) {
+	t.Parallel()
+	asks := func(name string) steps.Run { return named(name, kinds.RunStatus{Phase: kinds.PhaseAwaitingInput}) }
+	runs := func(name string) steps.Run { return named(name, kinds.RunStatus{Phase: kinds.PhaseRunning}) }
+	denied := jsonrpc.NewError(jsonrpc.CodeDenied, "Forbidden", "no")
+	for name, tc := range map[string]struct {
+		run   steps.Run
+		below map[string][]steps.Run
+		err   error
+		open  string
+		rests bool
+	}{
+		"a Run without steps":               {run: runs("w"), below: map[string][]steps.Run{"w": {asks("a")}}},
+		"a Workflow before its first step":  {run: workflow("w", "")},
+		"a step that asks":                  {run: workflow("w", "", "a"), below: map[string][]steps.Run{"w": {asks("a")}}, open: "a", rests: true},
+		"two that ask":                      {run: workflow("w", "", "a", "b"), below: map[string][]steps.Run{"w": {asks("a"), asks("b")}}, open: "a b", rests: true},
+		"one that asks and one that runs":   {run: workflow("w", "", "a", "b"), below: map[string][]steps.Run{"w": {asks("a"), runs("b")}}, open: "a b"},
+		"one that is tried again later":     {run: workflow("w", "2026-12-29T00:00:00Z", "a"), below: map[string][]steps.Run{"w": {asks("a")}}, open: "a"},
+		"one that ended since":              {run: workflow("w", "", "a", "b"), below: map[string][]steps.Run{"w": {asks("a")}}, open: "a"},
+		"a Workflow that is invoked":        {run: named("w", kinds.RunStatus{Phase: kinds.PhaseRunning, Orchestrator: true}), below: map[string][]steps.Run{"w": {asks("a")}}, open: "a"},
+		"a step of a Workflow in it":        {run: workflow("w", "", "v"), below: map[string][]steps.Run{"w": {workflow("v", "", "a")}, "v": {asks("a")}}, open: "v a", rests: true},
+		"a Workflow in it that goes on":     {run: workflow("w", "", "v"), below: map[string][]steps.Run{"w": {workflow("v", "", "a", "b")}, "v": {asks("a"), runs("b")}}, open: "v a b"},
+		"a Workflow in it without a step":   {run: workflow("w", "", "v"), below: map[string][]steps.Run{"w": {workflow("v", "")}}, open: "v"},
+		"a part of a Composition":           {run: composition("c"), below: map[string][]steps.Run{"c": {asks("a")}}, open: "a", rests: true},
+		"a part of a Composition that runs": {run: composition("c"), below: map[string][]steps.Run{"c": {runs("a")}}, open: "a"},
+		"a Workflow in a Composition":       {run: composition("c"), below: map[string][]steps.Run{"c": {workflow("w", "", "a")}, "w": {asks("a")}}, open: "w a", rests: true},
+		"steps that the caller may not see": {run: workflow("w", "", "a"), below: map[string][]steps.Run{"w": {asks("a")}}, err: denied},
+	} {
+		open, rests, err := steps.Open(t.Context(), kernel(tc.below, tc.err), tc.run)
+		var got []string
+		for _, r := range open {
+			got = append(got, r.Metadata.Name)
+		}
+		if err != nil || strings.Join(got, " ") != tc.open || rests != tc.rests {
+			t.Errorf("%s: Open = %q %t %v, want %q %t", name, got, rests, err, tc.open, tc.rests)
+		}
+	}
+	if _, _, err := steps.Open(t.Context(), kernel(nil, jsonrpc.ErrClosed), workflow("w", "", "a")); !errors.Is(err, jsonrpc.ErrClosed) {
+		t.Errorf("Open without a kernel = %v, want its error", err)
+	}
+}
+
+func TestARunBelowAnotherIsGivenOnceItEnded(t *testing.T) {
+	t.Parallel()
+	is := func(r steps.Run, version string, phase kinds.Phase) steps.Run {
+		r.Metadata.ResourceVersion, r.Status.Phase = version, phase
+		return r
+	}
+	done := func(name string) steps.Run { return named(name, kinds.RunStatus{Phase: kinds.PhaseSucceeded}) }
+	secret := done("s")
+	secret.Metadata.Labels = map[string]string{run.LabelResolvesFor: "w"}
+	below, asked := map[string][]steps.Run{"w": {done("a"), secret}}, 0
+	call := func(ctx context.Context, method string, params, result any) error {
+		asked++
+		return kernel(below, nil)(ctx, method, params, result)
+	}
+	var e steps.Ended
+	given := func(r steps.Run) string {
+		t.Helper()
+		var names []string
+		ended, err := e.Below(t.Context(), call, r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range ended {
+			names = append(names, r.Metadata.Name)
+		}
+		return strings.Join(names, " ")
+	}
+	w := workflow("w", "")
+	if got := given(is(w, "1", kinds.PhaseRunning)); got != "a" {
+		t.Errorf("ended = %q, want a alone", got)
+	}
+	was := asked
+	if got := given(is(w, "1", kinds.PhaseRunning)); got != "" || asked != was {
+		t.Errorf("ended = %q after %d more lists, want none while the Run is the same", got, asked-was)
+	}
+	below["w"] = append(below["w"], is(workflow("v", ""), "7", kinds.PhaseFailed))
+	below["v"] = []steps.Run{done("b"), done("c")}
+	if got := given(is(w, "2", kinds.PhaseFailed)); got != "b c v" {
+		t.Errorf("ended = %q, want what a Workflow in it ran before it, and a no more", got)
+	}
+	if got := given(done("a")); got != "" {
+		t.Errorf("ended = %q, want none below a Run without steps", got)
+	}
+}

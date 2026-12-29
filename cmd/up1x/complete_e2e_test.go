@@ -63,7 +63,7 @@ func TestTabCompletesTheNamesOfWhatTheFilesDeclare(t *testing.T) {
 	w.wantCompletes([]string{"cmd/held", "cmd/hello\tSay hello."}, "run", "cmd/he")
 	w.wantCompletes([]string{"command/retry"}, "run", "command/r")
 	w.wantCompletes([]string{""}, "run", "we")
-	for _, command := range []string{"get", "delete", "stop", "start", "history"} {
+	for _, command := range []string{"get", "logs", "delete", "stop", "start", "history"} {
 		w.wantCompletes([]string{"service/db", "service/web"}, command, "service/")
 		w.wantCompletes([]string{"service/db", "service/web"}, command, "se")
 	}

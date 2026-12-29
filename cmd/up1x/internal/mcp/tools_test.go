@@ -177,6 +177,18 @@ func TestACallStopsWaitingForARunThatGoesOn(t *testing.T) {
 	}
 }
 
+func TestARunThatWaitsForAnotherSaysWhichOne(t *testing.T) {
+	t.Parallel()
+	const why = "waits for run/0193b2c4-8a2f-7c3d-9f2b-5a8e3f9c2e7b, which runs on the same object"
+	s := fake(makes(func() (any, error) {
+		return runWith(map[string]any{"phase": "Pending", "conditions": []any{map[string]any{"type": "WaitingForLock", "status": "True", "message": why}}}), nil
+	}))
+	s.settleTime = 0
+	if body, failed := s.callForTest(t, "up1x_run", writes["up1x_run"]); failed || !strings.Contains(body, `"next":"The Run `+why+`. Read it again with up1x_get run/`+runID) {
+		t.Errorf("up1x_run = %s, want next to name the other Run", body)
+	}
+}
+
 func TestALongLogComesInPartsThatGoOn(t *testing.T) {
 	t.Parallel()
 	all := []api.LogEntry{

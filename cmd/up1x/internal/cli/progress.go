@@ -116,9 +116,9 @@ func (c *screen) draw(lines []string) {
 }
 
 // tellProgress tells on the screen, if there is one, how those of runs go that
-// have not ended: first, the first of them as it is now, and the others as
-// they were in the last second.
-func (s *session) tellProgress(ctx context.Context, runs []string, first runObject, shown map[string]*shownLog) {
+// have not ended: first, the first of them as it is now with its steps, and the
+// others as they were in the last second.
+func (s *session) tellProgress(ctx context.Context, runs []string, first []runObject, shown map[string]*shownLog) {
 	c := s.screen
 	if c == nil {
 		return
@@ -143,13 +143,23 @@ func (s *session) tellProgress(ctx context.Context, runs []string, first runObje
 		c.asked = time.Now()
 	}
 	var lines []string
-	for i, r := range append([]runObject{first}, c.others...) {
-		if i > 0 && !slices.Contains(runs[1:], r.Metadata.Name) {
-			continue // It ended since the others were asked, or is the first now.
-		}
-		lines = append(lines, titleOf(r)+" "+string(r.Status.Phase)+" "+ageOfRun(r).Truncate(time.Second).String())
+	line := func(r runObject) string {
+		return titleOf(r) + " " + string(r.Status.Phase) + " " + ageOfRun(r).Truncate(time.Second).String()
 	}
-	c.draw(lines)
+	for i, r := range first {
+		if i == 0 {
+			lines = append(lines, line(r))
+		} else {
+			lines = append(lines, "  "+line(r))
+		}
+	}
+	for _, r := range c.others {
+		// Any other ended since the others were asked, or is the first now.
+		if slices.Contains(runs[1:], r.Metadata.Name) {
+			lines = append(lines, line(r))
+		}
+	}
+	c.draw(lines[:min(len(lines), c.most)])
 }
 
 // ageOfRun returns how long ago the Run r began to run, or was made when it has

@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"cmp"
 	"context"
 	"encoding/json/jsontext"
 	"errors"
@@ -9,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/up1x/up1x/cmd/up1x/internal/steps"
 	"github.com/up1x/up1x/cmd/up1x/internal/why"
 	"github.com/up1x/up1x/kernel/api"
 	"github.com/up1x/up1x/kernel/apply"
@@ -80,7 +82,7 @@ var tools = []tool{
 	},
 	{
 		Name:        "up1x_get",
-		Description: "Read an object or a part of it. For a Run, the name may be the last 8 characters of its id.",
+		Description: "Read an object or a part of it. For a Run, the name may be the last 8 characters of its id, and next says what to do while it has not ended.",
 		InputSchema: inputs([]string{"up1x_target"}, map[string]any{
 			"up1x_target": targetText,
 			"subresource": map[string]any{
@@ -326,7 +328,28 @@ func (s *server) get(ctx context.Context, a getArgs) (any, error) {
 			APIVersion: kinds.APIVersion, Kind: kinds.Run, LabelSelector: run.LabelTarget + "=" + o.Metadata.UID, Limit: a.Limit, Continue: a.Continue,
 		})
 	}
-	return s.read(ctx, p)
+	v, err := s.read(ctx, p)
+	if m, ok := v.(map[string]any); ok && isRun(ref) && a.Subresource == "" {
+		s.addNext(ctx, m)
+	}
+	return v, err
+}
+
+// addNext adds to obj, a Run as the API gives it, the next and the why that the tools that
+// make Runs answer, unless it ended. It only helps, so what cannot be read adds nothing.
+func (s *server) addNext(ctx context.Context, obj map[string]any) {
+	var r steps.Run
+	if err := value.UnmarshalValue(value.Clone(obj), &r); err != nil || r.Status.Phase.Final() {
+		return
+	}
+	next, why, _, err := s.next(ctx, r)
+	if err != nil {
+		return
+	}
+	obj["next"] = next
+	if len(why) > 0 {
+		obj["why"] = why
+	}
 }
 
 // logs returns a part of the log of a Run, no longer than maxLogText.
@@ -581,29 +604,51 @@ func (s *server) why(ctx context.Context, run string) []string {
 // look fills in how the Run of r stands now, and reports whether there is no
 // more to wait for.
 func (s *server) look(ctx context.Context, r *runInfo) (bool, error) {
-	var o object.Object
+	var o steps.Run
 	if err := s.Call(ctx, api.MethodGet, api.GetParams{APIVersion: kinds.APIVersion, Kind: kinds.Run, Name: r.Run}, &o); err != nil {
 		return false, err
 	}
-	var spec kinds.RunSpec
-	var status kinds.RunStatus
-	if err := errors.Join(value.UnmarshalValue(o.Spec, &spec), value.UnmarshalValue(o.Status, &status)); err != nil {
-		return false, err
-	}
 	*r = runInfo{
-		Run: r.Run, Target: spec.Target.Kind + "/" + spec.Target.Name, Action: spec.Action, Phase: status.Phase,
-		DryRun: spec.DryRun, Plan: status.Plan, Outputs: status.Outputs, Error: status.Error,
+		Run: r.Run, Target: o.Spec.Target.Kind + "/" + o.Spec.Target.Name, Action: o.Spec.Action, Phase: o.Status.Phase,
+		DryRun: o.Spec.DryRun, Plan: o.Status.Plan, Outputs: o.Status.Outputs, Error: o.Status.Error,
 	}
-	switch {
-	case status.Phase.Final():
+	if o.Status.Phase.Final() {
 		return true, nil
-	case status.Phase == kinds.PhaseAwaitingInput || status.Phase == kinds.PhaseUnknown:
-		if status.Phase == kinds.PhaseAwaitingInput {
-			r.Why = s.why(ctx, r.Run)
+	}
+	var rests bool
+	var err error
+	r.Next, r.Why, rests, err = s.next(ctx, o)
+	return rests, err
+}
+
+// next says what to do about r, a Run that has not ended, and why it or its steps ask for an
+// approval. It reports whether nothing of r goes on until a person answers.
+func (s *server) next(ctx context.Context, r steps.Run) (next string, why []string, rests bool, err error) {
+	name := r.Metadata.Name
+	again := " Read it again with up1x_get run/" + name + "."
+	const cannot = " You cannot approve it."
+	if p := r.Status.Phase; p == kinds.PhaseAwaitingInput || p == kinds.PhaseUnknown {
+		if p == kinds.PhaseAwaitingInput {
+			why = s.why(ctx, name)
 		}
-		r.Next = "A person answers this in their own terminal: up1x approve " + r.Run + ". You cannot approve it. Read it again with up1x_get run/" + r.Run + "."
-		return true, nil
+		return "A person answers this in their own terminal: up1x approve " + name + "." + cannot + again, why, true, nil
 	}
-	r.Next = "The Run goes on. Read it again with up1x_get run/" + r.Run + "."
-	return false, nil
+	open, rests, err := steps.Open(ctx, s.Call, r)
+	if err != nil {
+		return "", nil, false, err
+	}
+	goes := cmp.Or(run.WaitsFor(r.Status), "goes on")
+	for _, step := range open {
+		title := step.Spec.Target.Kind + "/" + step.Spec.Target.Name + " " + step.Spec.Action
+		if step.Status.Phase == kinds.PhaseAwaitingInput {
+			next += "A person answers its step " + title + " in their own terminal: up1x approve " + step.Metadata.Name + ". "
+			why = append(why, s.why(ctx, step.Metadata.Name)...)
+		} else if w := run.WaitsFor(step.Status); w != "" {
+			goes = "goes on, and its step " + title + " " + w
+		}
+	}
+	if next != "" {
+		return strings.TrimSpace(next) + cannot + again, why, rests, nil
+	}
+	return "The Run " + goes + "." + again, nil, false, nil
 }

@@ -1,11 +1,14 @@
 package store_test
 
 import (
+	"database/sql"
 	"encoding/json"
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -541,6 +544,48 @@ func TestListFiltersAndPages(t *testing.T) {
 			t.Errorf("%s: List = %v, want ErrInvalid", name, err)
 		}
 	}
+}
+
+func TestTheRunsBelowAnotherAreListedAlsoFromAStoreWithoutTheIndexOnThem(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "store.db")
+	s := open(t, path, store.Options{})
+	const parent, target = "up1x.dev/child-of", "up1x.dev/target"
+	for name, labels := range map[string]map[string]string{
+		"c": {parent: "p", target: "1"}, "a": {parent: "p", target: "2"}, "b": {parent: "q", target: "1"}, "d": {target: "1"}, "e": nil,
+	} {
+		rec := service(name, nil)
+		rec.Object.Metadata.Labels = labels
+		create(t, s, rec, alice)
+	}
+	check := func() {
+		t.Helper()
+		for want, labels := range map[string]map[string]string{
+			"a c": {parent: "p"}, "b c d": {target: "1"}, "c": {parent: "p", target: "1"}, "": {parent: "e"},
+		} {
+			p, err := s.List(t.Context(), store.ListOptions{APIVersion: "runtime.up1x.dev/v1", Kind: "Service", Labels: labels})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, r := range p.Items {
+				got = append(got, r.Object.Metadata.Name)
+			}
+			if strings.Join(got, " ") != want {
+				t.Errorf("objects with %v = %q, want %q", labels, got, want)
+			}
+		}
+	}
+	check()
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	if _, err := db.ExecContext(t.Context(), "DROP INDEX objects_child_of; DROP INDEX objects_target"); err != nil {
+		t.Fatal(err)
+	}
+	check()
 }
 
 func TestListEachSeesEveryKindAtOneMoment(t *testing.T) {

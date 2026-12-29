@@ -209,7 +209,9 @@ The web server is gone, and you can delete the folder. The log of what ran stays
 ## When something goes wrong
 
 - `up1x status` shows what is not ready and why, and what waits for your answer.
-- `up1x logs <run>` shows the log of a Run, such as `up1x logs b251114b`.
+- `up1x logs <name>` shows what a command or a workflow printed the last time, such as
+  `up1x logs hello`. For one before that, `up1x get command/hello --runs` lists them all, and
+  `up1x logs b251114b` shows the one with that id.
 - `up1x check` finds likely mistakes in your files.
 - `up1x doctor` finds what may be wrong with the workspace and your machine.
 

@@ -402,6 +402,8 @@ func TestAPluginResolvesAValueThatItsOwnSourceKindKeeps(t *testing.T) {
 	}
 	if children := e.children(c); len(children) != 1 || children[0].Status.Phase != kinds.PhaseSucceeded {
 		t.Errorf("child Runs = %+v, want one that succeeded", children)
+	} else if got := children[0].Record.Object.Metadata.Labels[run.LabelChildOf]; got != c.Record.Object.Metadata.Name {
+		t.Errorf("the child Run is labelled a child of %q, want that of its parent", got)
 	}
 }
 

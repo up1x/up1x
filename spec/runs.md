@@ -210,7 +210,11 @@ Run `up1x.dev/target: <uid>`, and a Run that takes part in deduplication
 `up1x.dev/dedup: <hash>`, a hash of its key scope that never shows the key.
 A Run that a plugin made outside a Run without an event, a controller's,
 is labelled `up1x.dev/controller: <hash>`, a hash of its target, action
-and `onBehalfOf`.
+and `onBehalfOf`. Every child Run, a step of an orchestrator, a call of a Composition or one
+that resolves a Secret, is labelled `up1x.dev/child-of: <parentRun>`, the name in its
+`spec.parentRun`: a client lists by it what a Run made, one level at a time. Only the
+kernel writes the labels of a Run, so no key, manifest or plugin makes another Run look like
+a step. A child Run that up1x 0.1.0-alpha.1 made has no such label.
 `status.traits` holds the effective traits of the action, frozen when the
 Run was created; the retention reads them.
 
@@ -589,7 +593,9 @@ The executor of the kernel moves every Run that has not ended:
    - A dry run, and a Run of an action that only reads, take no lease.
    - A Run that has waited 5m for its lease fails with code `-32012`,
      reason `Locked`, `retryable: true`. The time before the kernel started
-     does not count.
+     does not count. Until then the message of its condition `WaitingForLock` names
+     the Run that has the lease, such as `waits for run/<name>, which runs on the same
+     object`, and changes only when another Run has it.
    - Leases are not reentrant: a Run whose lease is held by a Run it
      descends from, through `spec.parentRun`, fails at once with code
      `-32012`, reason `HeldByAncestor`, `retryable: false`.
@@ -769,7 +775,7 @@ before anything runs.
   every other node. A dry run is not invoked: its plan lists
   each call, `op: call` on `<kind>/<name>` (`*` for a target that is not
   literal), with the effective traits of its action. `warnings` has an entry
-  for each call whose action is irreversible.
+  for each call whose action is written as `irreversible`, as the warning below says.
 - **Children.** A child is at depth one more, for the origin principal of
   its parent, an agent when an agent set the spec of the target last, on
   the surface `orchestrator`, with the key `<parentRun>/<step>`, which
@@ -780,10 +786,14 @@ before anything runs.
   (`status.invoked`), a new child of the same parent on them, whatever its
   key, is refused (`RetryNotIdempotent`) unless their traits are idempotent.
   One that went stale before it was invoked may run again.
-- **Warning.** When the kernel makes a child whose effective traits are
-  irreversible, it writes a line to the log of the parent, in the stream
-  `stderr`, before the child is invoked: `up1x: step <step> asks to run
-  <action> of <kind> <name>, which cannot be undone`. A Policy may deny the
+- **Warning.** When the kernel makes a child whose action is written as
+  `irreversible`, it writes a line to the log of the parent, in the stream
+  `stderr`, before the child is invoked: `up1x: step <step> runs
+  <action> of <kind> <name>, which cannot be undone`. Written means in the
+  Definition, a `traitsWhen` or the `traits` of the root files, of the action or of
+  any that it calls. One that is irreversible only because nobody wrote a
+  `reversibility`, as of a `Command`, is not warned of, but one whose target is not
+  known is. A Policy may deny the
   step after that; one that lets it run without an approval does not silence
   the line. A child that is replayed, or
   reused in a redrive, adds none.
@@ -886,8 +896,8 @@ written, or per child for its converge and delete (see
   The object in a slot starts a tree of its own, and its context holds its
   `apiVersion`, `kind`, name and UID besides: another object in the slot,
   or one made again with the same name, changes it.
-- **Child Runs.** A child Run has the key `<parentRun>/<id>`, the label
-  `up1x.dev/parent-run`, `spec.parentRun`, the depth of its parent, its
+- **Child Runs.** A child Run has the key `<parentRun>/<id>`, the labels
+  `up1x.dev/parent-run` and [`up1x.dev/child-of`](#target-and-labels), `spec.parentRun`, the depth of its parent, its
   origin principal, surface and `onBehalfOf`, and `createdBy: kernel`.
   It is not judged again: where it would be judged, again as it takes its
   lease, and before each attempt, the kernel computes the context of its
@@ -899,7 +909,8 @@ written, or per child for its converge and delete (see
   `outputs` of the action map the outputs of the calls onto those of the
   parent. `status.calls` lists each child Run, `{id, run, phase}`.
 - **Failure.** A child Run that ends other than Succeeded fails the
-  parent with the reason `CallFailed`, and `error.details` holds
+  parent with the reason `CallFailed`. The message says why, such as
+  `call tell failed: sh exited with exit code 7`, and `error.details` holds
   `succeeded`, the ids of the calls that succeeded, and `failed`, the id
   of the call that did not. The calls after it never run. A Composition that
   no longer renders, as with an output that a child just wrote, fails the
