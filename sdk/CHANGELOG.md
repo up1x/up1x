@@ -6,14 +6,16 @@ has the rest.
 
 ## Unreleased
 
+A handler can say that what it stopped has ended, and learn the folder that a Run was called from.
+
 ### Added
 
-- `Request.CallerDir` is the absolute path of the folder that a Run was called from. It is set only when the object asks for it, or something that it calls as an orchestrator: mark a field of its schema with `x-up1x-caller-dir`, as [the format of a Package](https://github.com/up1x/up1x/blob/main/spec/package.md) says. Otherwise it is empty.
-- `Ended` is the error of a handler that stopped its action as its context was done, and that knows that nothing of the action runs any more. A Run that ran out of time then fails with the reason `Timeout`, and its object is free at once. With the error of the context, as before, the outcome of the Run is unknown and a person is asked.
+- `Ended` is the error of a handler that stopped its action at the deadline and left nothing running. The Run then fails with the reason `Timeout`.
+- `Request.CallerDir` is the folder that a Run was called from, for an object whose schema asks for it with [`x-up1x-caller-dir`](https://github.com/up1x/up1x/blob/main/spec/package.md).
 
 ### Changed
 
-- `Sudo` returns the error of `Ended` when the program ended as it was asked to. When it had to be killed, or may still run, the error is that of the context, as before.
+- `Sudo` returns the error of `Ended` when the program ended as it was asked to.
 
 ## 0.1.0-alpha.1
 

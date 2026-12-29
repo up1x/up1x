@@ -45,7 +45,11 @@ notes that `make -s notes VERSION=sdk/v<version>` prints.
 A change that users notice goes into `CHANGELOG.md` in the same commit: under `## Unreleased`, in one of the
 sections Upgrade notes, Added, Changed, Fixed and Security, as one line that
 says what it means for them, and starts with the name of the plugin if it is
-about one alone. What the authors of plugins notice in the SDK goes into `sdk/CHANGELOG.md` in the same way.
+about one alone. Write one sentence of at most about 25 words, and a second one only
+for what they have to do or watch out for. How it was before, how it works inside and
+rare cases belong in the commit message, `docs/` or `spec/`. Put changes that belong
+together in one line, and leave out the fix of what no release had. One sentence under the
+title of the version sums it up. What the authors of plugins notice in the SDK goes into `sdk/CHANGELOG.md` in the same way.
 The release replaces `Unreleased` with the version.
 Refactoring, tests and CI do not go in.
 
