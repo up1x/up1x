@@ -13,6 +13,7 @@ import (
 	"github.com/up1x/up1x/kernel/jsonrpc"
 	"github.com/up1x/up1x/kernel/kinds"
 	"github.com/up1x/up1x/kernel/object"
+	"github.com/up1x/up1x/kernel/overlay"
 	"github.com/up1x/up1x/kernel/policy"
 	"github.com/up1x/up1x/kernel/principal"
 	"github.com/up1x/up1x/kernel/rbac"
@@ -58,13 +59,14 @@ type RunRef struct {
 	// target.
 	WaitingForRefs bool `json:"waitingForRefs,omitzero"`
 
-	// existing reports a Run that was there already.
-	existing bool
+	// existing reports a Run that was there already, and ended one that has ended.
+	existing, ended bool
 }
 
-// made reports whether ref names a Run that was just made.
-func (ref *RunRef) made() bool {
-	return ref != nil && ref.Name != "" && !ref.existing
+// open reports whether ref names a Run that has not ended, whether it was just made or was
+// there already: whoever asked for the change waits for it.
+func (ref *RunRef) open() bool {
+	return ref != nil && ref.Name != "" && !ref.ended
 }
 
 // cause is why the kernel makes a Run of the lifecycle of an object.
@@ -78,6 +80,11 @@ type cause struct {
 	noSudoCache bool
 	// judge, when set, judges what the principal may be told.
 	judge *rbac.Judge
+	// overlays, when set, are those of before the apply that deletes: with these, not with
+	// what it leaves of them, has an object to render to be deleted.
+	overlays *overlay.Set
+	// unpatched is Renderer.unpatched of what renders again after a delete.
+	unpatched func(object.Object) bool
 }
 
 // lifecycleOf returns the lifecycle of the kind of rec, or nil.
@@ -93,9 +100,9 @@ func lifecycleOf(cat *catalog.Catalog, rec store.Record) (*catalog.Kind, *kinds.
 // converge makes the Run of the converge of rec when its generation is
 // past the one converged, after making Stale every converge of an older
 // generation that has not been invoked. It returns the Run, nil when none
-// is due.
+// is due, as for one that is being deleted.
 func (a *Applier) converge(ctx context.Context, tx *store.Tx, r *Renderer, rec store.Record, c cause, now time.Time) (*RunRef, error) {
-	if !run.MustConverge(rec, a.Catalog) {
+	if !run.MustConverge(rec, a.Catalog) || deleting(rec) || r.pruned[rec.Object.Key()] {
 		return nil, nil
 	}
 	gen := rec.Object.Metadata.Generation
@@ -152,7 +159,7 @@ func (a *Applier) converge(ctx context.Context, tx *store.Tx, r *Renderer, rec s
 }
 
 func (a *Applier) runRef(c run.Created, dryRun bool) *RunRef {
-	ref := &RunRef{Action: c.Spec.Action, Traits: c.Status.Traits, WaitingForRefs: run.StateOf(c.Status).Condition == run.WaitingForRefs, existing: c.Existing}
+	ref := &RunRef{Action: c.Spec.Action, Traits: c.Status.Traits, WaitingForRefs: run.StateOf(c.Status).Condition == run.WaitingForRefs, existing: c.Existing, ended: c.Status.Phase.Final()}
 	if !dryRun {
 		ref.Name = c.Record.Object.Metadata.Name
 	}
@@ -332,6 +339,9 @@ func (a *Applier) delete(ctx context.Context, tx *store.Tx, recs []store.Record,
 		return nil, err
 	}
 	r = r.AsApplied()
+	if c.overlays != nil {
+		r.overlays = c.overlays
+	}
 	res := &Result{}
 	for _, i := range order {
 		ch, name, err := a.deleteOne(ctx, tx, r, recs[i], c, now)
@@ -347,7 +357,7 @@ func (a *Applier) delete(ctx context.Context, tx *store.Tx, recs []store.Record,
 }
 
 // deleteOne deletes rec through a Run, or forgets it, and returns the
-// change and the name of a Run it made.
+// change and the name of the Run, which an earlier delete may have made.
 func (a *Applier) deleteOne(ctx context.Context, tx *store.Tx, r *Renderer, rec store.Record, c cause, now time.Time) (Change, string, error) {
 	ch := Change{Target: refOf(rec.Object), Op: OpDelete}
 	cur, err := tx.Get(ctx, rec.Object.Key())
@@ -355,7 +365,7 @@ func (a *Applier) deleteOne(ctx context.Context, tx *store.Tx, r *Renderer, rec 
 		return Change{}, "", err
 	}
 	rec = cur
-	k, lc := lifecycleOf(a.Catalog, rec)
+	_, lc := lifecycleOf(a.Catalog, rec)
 	if a.onlyForgotten(rec) {
 		if !isOverlay(rec) { // What it patched tells of its effect.
 			ch.Warnings = append(ch.Warnings, warnNoEffect)
@@ -378,13 +388,14 @@ func (a *Applier) deleteOne(ctx context.Context, tx *store.Tx, r *Renderer, rec 
 		// One of another object is what rec was to be forgotten after, before its
 		// kind had a delete.
 		if err == nil && !open.Status.Phase.Final() && open.Spec.Target.UID == rec.Object.Metadata.UID {
-			ch.Prune = a.runRef(open, c.dryRun)
-			return ch, "", nil
+			// Someone else may have made it.
+			ch.Prune = a.runRef(open, c.dryRun || mayTarget(c.judge, kinds.VerbGet, rec.Object.Key(), rec, nil) != nil)
+			return ch, ch.Prune.Name, nil
 		}
 	}
 	res, err := r.withCycles().Render(ctx, rec)
-	if err == nil && k.Composition() != nil {
-		// One that does not render is not deleted, though what is stored of its
+	if err == nil {
+		// One that does not render is not deleted, though what is stored of it and of its
 		// children, which its delete takes, may render.
 		res, err = r.ForDelete().Render(ctx, rec)
 	}
@@ -427,10 +438,7 @@ func (a *Applier) deleteOne(ctx context.Context, tx *store.Tx, r *Renderer, rec 
 		return Change{}, "", fmt.Errorf("mark %s for deletion: %w", describe(rec.Object), err)
 	}
 	ch.Prune = a.runRef(created, c.dryRun)
-	if !ch.Prune.made() {
-		return ch, "", nil
-	}
-	return ch, name, nil
+	return ch, ch.Prune.Name, nil
 }
 
 // unrendered returns err, for which rec does not render and so cannot be
@@ -790,7 +798,7 @@ func (a *Applier) convergeDependents(ctx context.Context, tx *store.Tx, rec stor
 		return nil, err
 	}
 	changes, err := a.convergeAgain(ctx, tx, changed, false, c, now)
-	return madeBy(changes), err
+	return openRuns(changes), err
 }
 
 // convergeAgain renders again the objects that depend on those whose keys changed
@@ -802,6 +810,7 @@ func (a *Applier) convergeAgain(ctx context.Context, tx *store.Tx, changed map[o
 		return nil, err
 	}
 	r = r.AsApplied()
+	r.unpatched = c.unpatched
 	rs, err := a.laterRights(ctx, tx, c)
 	if err != nil {
 		return nil, err
@@ -833,15 +842,16 @@ func (a *Applier) convergeAgain(ctx context.Context, tx *store.Tx, changed map[o
 	return changes, nil
 }
 
-// madeBy returns the names of the Runs of a converge that changes made.
-func madeBy(changes []Change) []string {
-	var made []string
+// openRuns returns the names of the Runs of a converge that changes name and that have not
+// ended.
+func openRuns(changes []Change) []string {
+	var names []string
 	for _, ch := range changes {
-		if ch.Converge.made() {
-			made = append(made, ch.Converge.Name)
+		if ch.Converge.open() {
+			names = append(names, ch.Converge.Name)
 		}
 	}
-	return made
+	return names
 }
 
 // treeKeys adds to keys those of the children of rec that are stored, and of

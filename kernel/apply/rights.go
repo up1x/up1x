@@ -330,11 +330,19 @@ func (a *Applier) unpatching(ctx context.Context, tx *store.Tx, req DeleteReques
 			}
 		}
 	}
+	// What is being deleted renders as it is stored, so what they shape of it shows only
+	// when it does not.
+	c.unpatched = func(object.Object) bool { return true }
+	if old, err := NewRenderer(ctx, tx, a.Catalog, a.Project); err == nil {
+		c.unpatched = func(obj object.Object) bool {
+			return slices.ContainsFunc(overlays, func(o store.Record) bool { return old.overlays.Targets(o.Object.Metadata.Name, obj) })
+		}
+	}
 	res, err := del()
 	if err != nil {
 		return nil, err
 	}
-	if err := a.mayUnpatch(ctx, tx, rs, overlays); err != nil {
+	if err := a.mayUnpatch(ctx, tx, rs, overlays, c); err != nil {
 		return nil, err
 	}
 	changes, err := a.convergeAgain(ctx, tx, nil, true, c, a.now())
@@ -344,7 +352,7 @@ func (a *Applier) unpatching(ctx context.Context, tx *store.Tx, req DeleteReques
 	if err := neededToGo(ctx, tx, c.judge, overlays, changes); err != nil {
 		return nil, err
 	}
-	res.Changes, res.Runs = append(res.Changes, changes...), append(res.Runs, madeBy(changes)...)
+	res.Changes, res.Runs = append(res.Changes, changes...), append(res.Runs, openRuns(changes)...)
 	if rs != nil {
 		// The principal named these.
 		for _, rec := range recs {
@@ -355,8 +363,9 @@ func (a *Applier) unpatching(ctx context.Context, tx *store.Tx, req DeleteReques
 }
 
 // mayUnpatch refuses, by rs, the deletion of overlays, which tx no longer has, unless
-// the principal has the right to what mayPatch says. A local kernel refuses nothing.
-func (a *Applier) mayUnpatch(ctx context.Context, tx *store.Tx, rs *rights, overlays []store.Record) error {
+// the principal has the right to what mayPatch says. c is what deletes them. A local kernel
+// refuses nothing.
+func (a *Applier) mayUnpatch(ctx context.Context, tx *store.Tx, rs *rights, overlays []store.Record, c cause) error {
 	if rs == nil {
 		return nil
 	}
@@ -365,6 +374,7 @@ func (a *Applier) mayUnpatch(ctx context.Context, tx *store.Tx, rs *rights, over
 		return err
 	}
 	now = now.AsApplied()
+	now.unpatched = c.unpatched
 	for _, o := range overlays {
 		if err := rs.mayPatch(ctx, tx, now, o.Object.Metadata.Name); err != nil {
 			return err

@@ -73,7 +73,6 @@ Apply the file:
 ```console
 $ up1x apply
 update Project/my-site
-  add /services {"web":{"backend":"docker","image":"nginx:1.27-alpine","ports":["127.0.0.1:8080:80"]}}
 create Service/web (apply)
 Service/web apply Succeeded in 300ms (run/…24828f9b)
 1 created, 1 updated
@@ -99,7 +98,6 @@ With `--dry-run`, `up1x apply` only shows what it would do. Without it, it does 
 ```console
 $ up1x apply --dry-run
 update Project/my-site
-  replace /services/web/ports ["127.0.0.1:8090:80"]
 update Service/web (apply)
   replace /ports ["127.0.0.1:8090:80"]
 $ up1x apply

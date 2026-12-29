@@ -117,8 +117,10 @@ func TestATrustedAgentIsAskedAboutWhatThePersonIsAskedAbout(t *testing.T) {
 		// Nobody says that what goes can be brought back.
 		names = slices.DeleteFunc(names, func(n string) bool { return n == "of-"+who })
 		file(size)
-		ends(cli.ExitAwaiting, "apply")
+		prune := w.awaited(w.up1x(opts{env: env}, "apply"))
 		w.must("get", "machine/of-"+who)
+		// The next apply would wait for it.
+		w.must("approve", prune, "--reject")
 	}
 	as("agent", agent, cli.ExitAwaiting)
 	w.must("trust", "--agents")

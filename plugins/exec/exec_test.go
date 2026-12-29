@@ -11,7 +11,9 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -517,6 +519,94 @@ func TestACommandRunsInTheFolderThatItIsCalledFrom(t *testing.T) {
 	}
 	if o := invoke(filepath.Join(parent, "gone"), "", "caller"); reason(o) != "FolderNotFound" {
 		t.Errorf("a folder that is gone = %v", o.err)
+	}
+}
+
+// leaves is a script that leaves sleep in the background, tells its process id on
+// standard output, and then does more.
+func leaves(more string) map[string]any {
+	return map[string]any{"script": "sleep 60 &\necho $!\n" + more}
+}
+
+// startedBy returns the process whose id stdout, of a script of leaves, tells first.
+func startedBy(t *testing.T, stdout string) int {
+	t.Helper()
+	line, _, _ := strings.Cut(stdout, "\n")
+	pid, err := strconv.Atoi(line)
+	if err != nil || pid <= 1 {
+		t.Fatalf("stdout = %q, want the id of a process", stdout)
+	}
+	return pid
+}
+
+func TestACommandEndsWithItsProgramAndLeavesWhatThatStarted(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct{ name, more, reason string }{
+		{"it succeeds", "echo started", ""},
+		{"it fails", "echo started; exit 3", "ExitCode"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			begin := time.Now()
+			o := start(t).invoke("Command", "bg", "run", leaves(tt.more), nil, t.TempDir())
+			took := time.Since(begin)
+			pid := startedBy(t, o.logs["stdout"])
+			t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
+			if took > 30*time.Second {
+				t.Errorf("the Command ended after %s, want about a second", took)
+			}
+			if reason(o) != tt.reason || !strings.HasSuffix(o.logs["stdout"], "\nstarted\n") {
+				t.Fatalf("run = %v, logs %v; want the reason %q", o.err, o.logs, tt.reason)
+			}
+			if tt.reason != "" && o.err["data"].(map[string]any)["details"].(map[string]any)["exitCode"] != json.Number("3") {
+				t.Errorf("error = %v, want the exit code 3", o.err)
+			}
+			if err := syscall.Kill(pid, 0); err != nil {
+				t.Errorf("the process that it left is gone: %v", err)
+			}
+			if log := o.logs["stderr"]; !strings.Contains(log, "still runs") || strings.Count(log, "\n") != 1 {
+				t.Errorf("stderr = %q, want one line about the process that it left", log)
+			}
+		})
+	}
+}
+
+func TestACommandThatIsCancelledTakesWhatItStartedAlong(t *testing.T) {
+	t.Parallel()
+	for _, how := range []string{"cancel", "timeout"} {
+		t.Run(how, func(t *testing.T) {
+			t.Parallel()
+			k := start(t)
+			p := invokeParams("Command", "bg", "run", leaves("wait"), map[string]any{}, t.TempDir())
+			if how == "timeout" {
+				p["deadline"] = time.Now().Add(5 * time.Second).UTC().Format(time.RFC3339)
+			} else {
+				k.onLog = func(string, string) {
+					k.send(map[string]any{"jsonrpc": "2.0", "method": "action/cancel", "params": map[string]any{"runToken": "token-under-test", "reason": "stop"}})
+				}
+			}
+			_, o := k.call("action/invoke", p)
+			pid := startedBy(t, o.logs["stdout"])
+			if reason(o) != "Cancelled" || o.logs["stderr"] != "" {
+				t.Errorf("run = %v, logs %v; want it cancelled", o.err, o.logs)
+			}
+			// It is gone once whoever took it over has read how it ended.
+			for end := time.Now().Add(time.Minute); syscall.Kill(pid, 0) == nil; time.Sleep(10 * time.Millisecond) {
+				if time.Now().After(end) {
+					_ = syscall.Kill(pid, syscall.SIGKILL)
+					t.Fatal("the process that it started still runs")
+				}
+			}
+		})
+	}
+}
+
+func TestTheLogHasAllThatAProgramWritesBeforeItEnds(t *testing.T) {
+	t.Parallel()
+	const size = 5_000_000
+	o := start(t).invoke("Host", "local", "exec", nil, map[string]any{"args": []string{"sh", "-c", "head -c 5000000 /dev/zero | tr '\\0' x; echo end >&2"}}, t.TempDir())
+	if o.err != nil || o.logs["stdout"] != strings.Repeat("x", size) || o.logs["stderr"] != "end\n" {
+		t.Errorf("exec = %v, %d bytes and %q; want %d and only its own line", o.err, len(o.logs["stdout"]), o.logs["stderr"], size)
 	}
 }
 

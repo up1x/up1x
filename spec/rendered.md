@@ -332,7 +332,8 @@ Each item of `apiContribution` has one of:
 - `declaredBy`: the field manager that declared the object through the
   API;
 - `field` and `fieldManager`: a top-level field of the declared spec that
-  a field manager of the API owns;
+  a field manager of the API owns. One that only an Overlay adds has none, and
+  counts as the Overlay does;
 - `overlay`: an Overlay that patches the object and was written through the
   API: one that the root files do not declare, or of whose `spec` they no
   longer own each field, as after `up1x apply -f --force`;

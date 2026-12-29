@@ -15,12 +15,11 @@ import (
 	"github.com/up1x/up1x/kernel/packages"
 )
 
-func TestThePluginOfAReleaseRunsOnceItIsConfirmed(t *testing.T) {
-	w := newWS(t)
-	// The program is a script that leaves a trace and runs the test plugin,
-	// which keeps its settings next to itself.
-	ran := filepath.Join(t.TempDir(), "ran")
-	script := "#!/bin/sh\necho ran >> '" + ran + "'\nexec '" + filepath.Join(w.dir, "pkgs/dev/bin/plugin") + "' \"$@\"\n"
+// released puts the Package dev of w in git, with script as the program of its release, and
+// returns the host of that.
+func (w *ws) released(script string) *kerneltest.ReleaseHost {
+	t := w.t
+	t.Helper()
 	git, releases := kerneltest.NewGitHost(t), kerneltest.NewReleaseHost(t)
 	pkg := map[string]string{}
 	for name, content := range files {
@@ -44,6 +43,15 @@ func TestThePluginOfAReleaseRunsOnceItIsConfirmed(t *testing.T) {
 	}
 	releases.PublishFolder("acme/mono", "plugins/dev/v1.0.0", dist)
 	w.write("up1x.yaml", strings.Replace(entry, "./pkgs/dev", "github.com/acme/mono//plugins/dev@^1", 1))
+	return releases
+}
+
+func TestThePluginOfAReleaseRunsOnceItIsConfirmed(t *testing.T) {
+	w := newWS(t)
+	// The program is a script that leaves a trace and runs the test plugin,
+	// which keeps its settings next to itself.
+	ran := filepath.Join(t.TempDir(), "ran")
+	releases := w.released("#!/bin/sh\necho ran >> '" + ran + "'\nexec '" + filepath.Join(w.dir, "pkgs/dev/bin/plugin") + "' \"$@\"\n")
 
 	w.start(daemon.Options{Releases: releases})
 	c, err := w.connect("1.0.0")

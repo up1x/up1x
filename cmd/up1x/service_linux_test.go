@@ -8,11 +8,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/up1x/up1x/kernel/daemon"
+	"github.com/up1x/up1x/kernel/storeloc"
 )
 
 // TestAServiceOfTheMachineRunsAsRootOnceApproved writes units of the
@@ -74,13 +76,15 @@ func TestAServiceOfTheMachineRunsAsRootOnceApproved(t *testing.T) {
 	}
 }
 
-// TestAServiceOfTheKernelEndsForGoodOnceItsFolderIsGone installs a unit of the user, so it
-// runs only in the container of make test-systemd.
-func TestAServiceOfTheKernelEndsForGoodOnceItsFolderIsGone(t *testing.T) {
+// kernelService is a world that has been applied, with its kernel as a service of the
+// systemd of the user and an up1x folder that UP1X_HOME names. It installs a unit of the
+// user, so it runs only in the container of make test-systemd.
+func kernelService(t *testing.T) (w *world, loc *storeloc.Location, svc *daemon.Service) {
+	t.Helper()
 	if os.Getenv("UP1X_TEST_SERVICES") != "1" {
 		t.Skip("needs the container of make test-systemd")
 	}
-	w := newWorld(t)
+	w = newWorld(t)
 	w.useHomeOf("systemd")
 	for i, kv := range w.env {
 		if strings.HasPrefix(kv, "XDG_RUNTIME_DIR=") {
@@ -93,12 +97,54 @@ func TestAServiceOfTheKernelEndsForGoodOnceItsFolderIsGone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	svc := daemon.NewService(loc.ID, daemon.ServiceOptions{Home: userHome})
-	unit := svc.Name + ".service"
+	svc = daemon.NewService(loc.ID, daemon.ServiceOptions{Home: userHome})
 	t.Cleanup(func() {
-		_ = userServices(context.WithoutCancel(t.Context()), "systemctl", "--user", "disable", "--now", unit).Run()
+		_ = userServices(context.WithoutCancel(t.Context()), "systemctl", "--user", "disable", "--now", svc.Name+".service").Run()
 		_ = os.Remove(svc.Path)
 	})
+	return w, loc, svc
+}
+
+func TestAServiceOfTheKernelUsesTheStoreOfTheCommandsThatUP1XHOMENames(t *testing.T) {
+	w, loc, svc := kernelService(t)
+	if want := filepath.Join(w.envValue("UP1X_HOME"), "stores", loc.ID); w.envValue("UP1X_HOME") == "" || loc.Dir != want {
+		t.Fatalf("the store of the commands is %s, want %s", loc.Dir, want)
+	}
+	unit := svc.Name + ".service"
+	name := runName(t, w.must("run", "command/hello").stderr)
+	// Without this file the kernel finds its store by its environment alone, which is what
+	// the unit gives it.
+	if err := userServices(t.Context(), "systemctl", "--user", "stop", unit).Run(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(w.ws, storeloc.MetaFolder, storeloc.StorePathFile)); err != nil {
+		t.Fatal(err)
+	}
+	if err := userServices(t.Context(), "systemctl", "--user", "start", unit).Run(); err != nil {
+		t.Fatal(err)
+	}
+	var pid string
+	var info daemon.Info
+	if !eventually(func() bool {
+		out, _ := userServices(t.Context(), "systemctl", "--user", "show", "--property=MainPID", "--value", unit).Output()
+		pid = strings.TrimSpace(string(out))
+		info, _, _ = daemon.ReadInfo(loc.Dir)
+		return pid != "0" && strconv.Itoa(info.PID) == pid
+	}) {
+		log, _ := userServices(t.Context(), "journalctl", "--user", "-n", "20", "-u", unit).CombinedOutput()
+		t.Fatalf("the kernel of the store %s is process %d, want %s, that of systemd\n%s", loc.Dir, info.PID, pid, log)
+	}
+	if logs := w.must("logs", name).stdout; !strings.Contains(logs, "hello from up1x") {
+		t.Errorf("logs = %q, want those of the Run before", logs)
+	}
+	if info, _, err := daemon.ReadInfo(loc.Dir); err != nil || strconv.Itoa(info.PID) != pid {
+		t.Errorf("the command was answered by process %d, %v; want %s, that of systemd", info.PID, err, pid)
+	}
+}
+
+func TestAServiceOfTheKernelEndsForGoodOnceItsFolderIsGone(t *testing.T) {
+	w, _, svc := kernelService(t)
+	unit := svc.Name + ".service"
 	show := func() string {
 		out, err := userServices(t.Context(), "systemctl", "--user", "show", "--property=ActiveState,NRestarts,Result,ExecMainStatus", unit).Output()
 		if err != nil {

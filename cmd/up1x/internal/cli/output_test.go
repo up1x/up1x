@@ -68,7 +68,7 @@ func TestAnApplyShowsTheDiffAndTheResultOfEachObject(t *testing.T) {
 	}
 	// An apply that only removes an object.
 	w.fleet("m2: { size: 1 }", "m3: { size: 1 }", "m4: { size: 1 }")
-	if r := w.up1x(opts{}, "apply"); !strings.Contains(r.stdout, "\nMachine/m1 remove Succeeded in ") || !strings.Contains(r.stdout, "\n1 updated, 1 deleted, 1 failed\n") {
+	if r := w.up1x(opts{}, "apply"); !strings.Contains(r.stdout, "\nMachine/m1 remove Succeeded in ") || !strings.Contains(r.stdout, "\n1 updated, 1 deleted, 1 failed, 1 awaiting an answer\n") {
 		t.Errorf("apply = %q, want m1 deleted", r.stdout)
 	}
 }

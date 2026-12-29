@@ -12,4 +12,6 @@ id nobody >/dev/null
 
 export UP1X_TEST_ROOT=1 GOFLAGS=-buildvcs=false
 go test -count=1 -run Root ./kernel/packages ./kernel/plugin ./kernel/principal ./cmd/up1x
+# On its own: a test of kernel/plugin opens /tmp to all for a moment, which holds the program here.
+go test -count=1 -run RootKernel ./kernel/daemon
 (cd sdk && go test -count=1 -run Root .)

@@ -89,6 +89,9 @@ type Request struct {
 	// request changes an Overlay: Overlays were removed before it, or what
 	// is installed changed.
 	renderAll bool
+	// pruned holds the objects that the caller deletes after it, in the same
+	// transaction: they stay as they are.
+	pruned map[object.Key]bool
 	// alone renders no object but those of the request: a request with
 	// renderAll follows in the same transaction.
 	alone bool
@@ -152,7 +155,8 @@ type Result struct {
 	// leaves them, and for a delete that of digestDelete. Both have the same
 	// one, unless something else changed the objects in between.
 	Digest string `json:"digest,omitzero"`
-	// Runs are the Runs it made, for the kernel to hand to its Executor.
+	// Runs are the Runs of its changes that have not ended, those it made and
+	// those that were there already, for the kernel to hand to its Executor.
 	Runs []string `json:"runs,omitzero"`
 	// Hidden are more of these, of objects that the principal may not get.
 	Hidden []string `json:"-"`
@@ -296,7 +300,7 @@ func (a *Applier) apply(ctx context.Context, tx *store.Tx, req Request) (*Result
 	if err != nil {
 		return nil, err
 	}
-	r.rights = rs
+	r.rights, r.pruned = rs, req.pruned
 	renderAll := req.renderAll
 	var fromPackages []int
 	for i, it := range items {
@@ -315,7 +319,7 @@ func (a *Applier) apply(ctx context.Context, tx *store.Tx, req Request) (*Result
 		if r, err = NewRenderer(ctx, tx, a.Catalog, a.Project); err != nil {
 			return nil, err
 		}
-		r.rights = rs
+		r.rights, r.pruned = rs, req.pruned
 	}
 	order, err := a.order(ctx, r, items, fromPackages, req.invalid)
 	if err != nil {
@@ -427,7 +431,7 @@ func (a *Applier) convergeChanges(ctx context.Context, tx *store.Tx, r *Renderer
 			return err
 		}
 		res.Changes[i].Converge = ref
-		if ref.made() {
+		if ref.open() {
 			res.Runs = append(res.Runs, ref.Name)
 		}
 	}
@@ -771,7 +775,8 @@ func (a *Applier) order(ctx context.Context, r *Renderer, items []item, all []in
 // depend on one that renders again; so are those that bad takes. One that no
 // longer renders is an error, which refuses an apply that would break it; with
 // keep, and when it did not render before either, unless bad takes that too, it only
-// notes that (see Renderer.fail) and the others go on. It refuses, by rs, one that comes to
+// notes that (see Renderer.fail) and the others go on. One that is being deleted keeps its
+// spec: see Renderer.goes. It refuses, by rs, one that comes to
 // read an object that the principal may not get, or outside an apply grants, by
 // rs, the Secrets that each comes to use.
 func (a *Applier) rerender(ctx context.Context, tx *store.Tx, r *Renderer, rs *rights, sent, changed map[object.Key]bool, all, keep bool, bad *invalidObjects, now time.Time) ([]Change, error) {
@@ -793,7 +798,10 @@ func (a *Applier) rerender(ctx context.Context, tx *store.Tx, r *Renderer, rs *r
 		if err := rs.mayReadRefs(ctx, tx, r, rec, false); err != nil {
 			return nil, err
 		}
-		err = r.write(ctx, &rec, now)
+		same, err := r.writeGoing(ctx, &rec, now)
+		if same {
+			continue
+		}
 		if err != nil && !bad.refuses(cur, keep) {
 			err = r.fail(ctx, &rec, err, now)
 		}
@@ -821,6 +829,16 @@ func (a *Applier) rerender(ctx context.Context, tx *store.Tx, r *Renderer, rs *r
 		}
 	}
 	return changes, nil
+}
+
+// writeGoing is write, and reports whether rec, which is being deleted, stays as it is:
+// only the defaults of another version of its kind are something to store.
+func (r *Renderer) writeGoing(ctx context.Context, rec *store.Record, now time.Time) (bool, error) {
+	cur := *rec
+	if err := r.write(ctx, rec, now); err != nil || !r.goes(cur) {
+		return false, err
+	}
+	return sameValue(cur.Effective, rec.Effective)
 }
 
 // renderOrder returns the keys of recs in the order of their dependencies. With

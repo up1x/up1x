@@ -267,35 +267,36 @@ func (r *Renderer) filesOf(rec store.Record) render.FileReader {
 
 // seen leaves out of res what it says of objects that the principal may not
 // get, as they were or as they are now: another object as a whole, and of one
-// that it sent, but does not know, what changes in it. The Runs it made of
-// those are kept in Hidden.
+// that it sent, but does not know, what changes in it. The Runs of those, and one that was
+// there already of an object that it may not get, are kept in Hidden.
 func (rs *rights) seen(ctx context.Context, tx *store.Tx, res *Result) error {
 	if rs == nil {
 		return nil
 	}
 	var changes []Change
 	hidden := map[string]bool{}
-	for i, ch := range res.Changes {
+	for _, ch := range res.Changes {
 		key := ch.Target.Key()
-		tell := rs.sent[key]
-		if !tell {
-			rec, err := tx.Get(ctx, key)
-			err = rs.judge.MayOn(kinds.VerbGet, key, "", rec, err)
-			if _, ok := errors.AsType[*rbac.Error](err); err != nil && !ok {
-				return err
-			}
-			tell = err == nil && rs.mayTell(key)
+		rec, err := tx.Get(ctx, key)
+		err = rs.judge.MayOn(kinds.VerbGet, key, "", rec, err)
+		if _, ok := errors.AsType[*rbac.Error](err); err != nil && !ok {
+			return err
+		}
+		if err != nil && ch.Converge.open() && ch.Converge.existing {
+			hidden[ch.Converge.Name] = true
+			ref := *ch.Converge
+			ref.Name, ch.Converge = "", &ref
 		}
 		switch _, sent := rs.sent[key]; {
-		case tell:
-			changes = append(changes, res.Changes[i])
+		case rs.sent[key] || err == nil && rs.mayTell(key):
+			changes = append(changes, ch)
 		case sent:
 			c := Change{Target: ch.Target, Op: ch.Op, Converge: ch.Converge, Prune: ch.Prune}
 			if len(ch.Warnings) > 0 {
 				c.Warnings = []string{warnFailed}
 			}
 			changes = append(changes, c)
-		case ch.Converge.made():
+		case ch.Converge.open():
 			hidden[ch.Converge.Name] = true
 		}
 	}

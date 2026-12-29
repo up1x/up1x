@@ -319,7 +319,7 @@ func TestAPrunePutsWhatARejectedOneRefersToOffToo(t *testing.T) {
 	}
 	x.awaiting(res.Runs[0])
 	// Nothing changes while it waits.
-	if again := e.applied(x); len(again.Runs) != 0 || again.Changes[0].Prune.Name != res.Runs[0] {
+	if again := e.applied(x); !slices.Equal(again.Runs, res.Runs) || again.Changes[0].Prune.Name != res.Runs[0] {
 		t.Errorf("apply while the prune waits = %+v, want the same prunes", again.Changes)
 	}
 	if err := x.answer(res.Runs[0], kinds.AnswerReject); err != nil {

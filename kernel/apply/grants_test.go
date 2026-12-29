@@ -2,8 +2,10 @@ package apply_test
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -23,13 +25,20 @@ import (
 // prod-key and dev-key, whose label team has the part before the dash. siti is
 // an owner, and budi has the Role dev, whose rules are rules. A Db may refer to
 // a Secret in its field key, and the Composition Duo renders the App web, whose
-// Secret is the one that the output ref of its Db names, and Unit the App web,
-// whose Secret is the one that it names itself.
+// Secret is the one that the output ref of its Db names, Pool the same with a Db
+// whose action notify gives ref, and Unit the App web, whose Secret is the one that
+// it names itself.
 func newGrantEnv(t *testing.T, rules ...string) *lcEnv {
 	t.Helper()
 	files := fileSvcFiles()
 	files["pkgs/svc/defs/db.yaml"] = strings.Replace(files["pkgs/svc/defs/db.yaml"], "            size: { type: integer }\n",
 		"            size: { type: integer }\n            key: { type: object, x-up1x-ref: { kind: up1x.dev/Secret } }\n", 1)
+	files["pkgs/svc/defs/db.yaml"] += "    - name: notify\n      inputs: { type: object, additionalProperties: true }\n" +
+		"      traits: { effect: write, reversibility: reversible, idempotent: true, privilege: user, runsPrograms: false }\n"
+	files["pkgs/svc/defs/pool.yaml"] = composedKind("Pool", "pools", "size: { type: integer }",
+		"    - { id: db, template: { apiVersion: svc.example.com/v1, kind: Db, spec: {} } }\n"+
+			"    - { id: web, template: { apiVersion: svc.example.com/v1, kind: App, spec: { token: \"${db.status.outputs.ref}\", "+
+			"test: { do: secret, refs: [\"${db.status.outputs.ref}\"] } } } }\n")
 	files["pkgs/svc/defs/duo.yaml"] = composedKind("Duo", "duos", "name: { type: string }",
 		"    - { id: db, template: { apiVersion: svc.example.com/v1, kind: Db, spec: { test: { do: status, status: { outputs: { ref: { secret: \"${self.spec.name}\", key: value } } } } } } }\n"+
 			"    - { id: web, template: { apiVersion: svc.example.com/v1, kind: App, spec: { token: \"${db.status.outputs.ref}\", "+
@@ -248,6 +257,45 @@ func TestTheSecretsOfACompositionAreGrantedForItsChildren(t *testing.T) {
 	}
 	_, err := e.try(apply.Request{Objects: []object.Object{e.object("Duo", "shop", `{"name": "dev-key"}`)}, FieldManager: "cli", Principal: budi})
 	forbidden(t, "a change of a Composition whose child holds a Secret", err)
+}
+
+func TestASecretThatAnOutputGivesAChildIsJudgedForWhoeverChangedTheOutput(t *testing.T) {
+	t.Parallel()
+	e := newGrantEnv(t, applySvc, `{"kinds": ["svc.example.com/Pool"], "verbs": ["apply"]}`, useOwn, readSvc)
+	pool := e.object("Pool", "shop", `{}`)
+	// Someone who may not use each Secret writes none that an output chooses, so nobody
+	// else gives them one through it.
+	_, err := e.by(budi, pool)
+	forbidden(t, "a Composition whose child has the Secret that an output names", err)
+
+	e.must(siti, pool)
+	db, _ := e.child("Db", "db")
+	names := func(p principal.Principal, name string) run.Created {
+		t.Helper()
+		made, err := e.tryRequestBy(p, db.Object, "notify", map[string]any{"do": "secret", "status": map[string]any{
+			"outputs": map[string]any{"ref": map[string]any{"secret": name, "key": "value"}},
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.executor.Submit(made)
+		wantRun(t, e.settled(made), "")
+		all := e.runs(pool, run.LifecycleConverge)
+		return e.settled(all[len(all)-1].Record.Object.Metadata.Name)
+	}
+	wantRun(t, names(siti, "dev-key"), "")
+
+	// siti wrote the Pool and may use prod-key. budi, who may not, does not have it used.
+	if c := names(budi, "prod-key"); c.Status.Phase != kinds.PhaseFailed || c.Spec.Principal != budi.String() {
+		t.Errorf("converge = %s for %s, want Failed for budi", c.Status.Phase, c.Spec.Principal)
+	}
+	web, _ := e.child("App", "web")
+	wantRun(t, e.settled(e.request(web.Object, "up")), run.ReasonSecretNotGranted)
+	if given, _ := e.given("prod-key"); given != 0 {
+		t.Fatalf("the value was given %d times, want never", given)
+	}
+	e.must(siti, pool)
+	wantRun(t, e.settled(e.request(web.Object, "up")), "")
 }
 
 func TestAChildKeepsTheSecretItIsStoredWithUntilItsParentConverges(t *testing.T) {
@@ -531,6 +579,66 @@ func TestAnApplyTellsOfOtherObjectsOnlyToWhoMayGetThem(t *testing.T) {
 				t.Errorf("told %t: %s", told, msg)
 			}
 		})
+	}
+}
+
+func TestAnApplyNamesTheRunThatIsThereOnlyToWhoMayGetItsObject(t *testing.T) {
+	t.Parallel()
+	const readAll = `{"kinds": ["svc.example.com/App", "up1x.dev/Overlay"], "verbs": ["get"]}`
+	const deleteApps = `{"kinds": ["svc.example.com/App"], "verbs": ["delete"]}`
+	for told, rules := range map[bool][]string{false: {applySvc, deleteApps}, true: {applySvc, deleteApps, readAll}} {
+		e := newGrantEnv(t, rules...)
+		hidden := e.object("App", "hidden", `{}`)
+		hidden.Metadata.Labels = map[string]string{"ask": "yes"}
+		first, err := e.by(siti, hidden)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.awaiting(first.Runs[0])
+		// The Overlay leaves the spec as it is, so the converge that waits is the one that is due.
+		spy := object.Object{APIVersion: kinds.APIVersion, Kind: kinds.Overlay, Metadata: object.Meta{Name: "spy"}, Spec: kerneltest.Map(t,
+			`{"target": {"kind": "App", "name": "hidden"}, "patch": {"metadata": {"labels": {"tier": "web"}}}}`)}
+		res, err := e.by(budi, spy)
+		if err != nil {
+			t.Fatal(err)
+		}
+		shown := fmt.Sprintf("%+v %v", res.Changes, res.Runs)
+		for _, ch := range res.Changes {
+			shown += fmt.Sprintf(" %+v", ch.Converge)
+		}
+		if strings.Contains(shown, first.Runs[0]) != told || slices.Contains(res.Runs, first.Runs[0]) != told {
+			t.Errorf("told %t: %s", told, shown)
+		}
+		if slices.Contains(res.Hidden, first.Runs[0]) == told {
+			t.Errorf("told %t: hidden %v", told, res.Hidden)
+		}
+
+		// Nor by sending it as it is, or by a delete that waits already.
+		res, err = e.try(apply.Request{Objects: []object.Object{hidden}, FieldManager: "cli", Principal: budi})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(res.Changes) != 1 || res.Changes[0].Converge == nil || (res.Changes[0].Converge.Name != "") != told || (len(res.Runs) == 1) != told {
+			t.Errorf("told %t: the same object again = %+v with the Runs %v", told, res.Changes, res.Runs)
+		}
+		goes := e.object("App", "goes", `{}`)
+		goes.Metadata.Labels = map[string]string{"hold": "yes"}
+		e.must(siti, goes)
+		del := func(p principal.Principal) *apply.Result {
+			t.Helper()
+			res, err := e.applier.Delete(t.Context(), apply.DeleteRequest{Targets: []render.ObjectRef{{APIVersion: goes.APIVersion, Kind: goes.Kind, Name: "goes"}}, Principal: p, Surface: principal.CLI})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return res
+		}
+		waits := del(siti).Runs
+		if again := del(siti).Runs; len(waits) != 1 || !slices.Equal(again, waits) {
+			t.Errorf("Runs of the delete = %v, and again %v; want the same one", waits, again)
+		}
+		if res := del(budi); (res.Changes[0].Prune.Name != "") != told || (len(res.Runs) == 1) != told {
+			t.Errorf("told %t: the delete again = %+v with the Runs %v", told, res.Changes[0].Prune, res.Runs)
+		}
 	}
 }
 

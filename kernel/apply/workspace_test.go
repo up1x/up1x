@@ -881,6 +881,18 @@ func (e *wsEnv) endPrune(name string, events ...run.Event) {
 	}
 }
 
+// pruneRuns returns the Runs of res that delete what it prunes: a converge that an earlier
+// apply made is among its Runs too as long as nothing runs it.
+func pruneRuns(res *apply.WorkspaceResult) []string {
+	var out []string
+	for _, ch := range res.Changes {
+		if ch.Prune != nil && slices.Contains(res.Runs, ch.Prune.Name) {
+			out = append(out, ch.Prune.Name)
+		}
+	}
+	return out
+}
+
 func TestNoPrunePutsThePruneOff(t *testing.T) {
 	e := newWorkspace(t, wsFiles(layeredEntry))
 	e.trust()
@@ -888,11 +900,11 @@ func TestNoPrunePutsThePruneOff(t *testing.T) {
 	e.write("up1x.yaml", devEntry)
 	for _, req := range []apply.WorkspaceRequest{{NoPrune: true}, {SaveOnly: true}} {
 		res := e.apply(req)
-		if res.PrunePostponed != 1 || len(res.Runs) != 0 {
+		if res.PrunePostponed != 1 || len(pruneRuns(res)) != 0 {
 			t.Errorf("%+v: postponed %d, runs %v; want 1 and none", req, res.PrunePostponed, res.Runs)
 		}
 	}
-	if res := e.apply(apply.WorkspaceRequest{}); len(res.Runs) != 1 {
+	if res := e.apply(apply.WorkspaceRequest{}); len(pruneRuns(res)) != 1 {
 		t.Errorf("runs of the next apply = %v, want the delete of Host web", res.Runs)
 	}
 }
@@ -906,10 +918,10 @@ func TestRejectedPruneWaitsForRetryPrune(t *testing.T) {
 	e.endPrune("web", run.PolicyObligations, run.InputRejected)
 	res := e.apply(apply.WorkspaceRequest{})
 	want := []apply.HeldPrune{{Target: hostRef("web"), Condition: apply.ConditionPruneRejected}}
-	if !slices.Equal(res.Held, want) || len(res.Runs) != 0 {
+	if !slices.Equal(res.Held, want) || len(pruneRuns(res)) != 0 {
 		t.Errorf("held %+v, runs %v; want %+v and no Run", res.Held, res.Runs, want)
 	}
-	if res := e.apply(apply.WorkspaceRequest{RetryPrune: true}); len(res.Held) != 0 || len(res.Runs) != 1 {
+	if res := e.apply(apply.WorkspaceRequest{RetryPrune: true}); len(res.Held) != 0 || len(pruneRuns(res)) != 1 {
 		t.Errorf("with RetryPrune: held %+v, runs %v; want the delete proposed again", res.Held, res.Runs)
 	}
 }
@@ -925,12 +937,12 @@ func TestDeniedPruneIsJudgedAgainOnEachApply(t *testing.T) {
 	e.endPrune("web", run.PolicyDenied)
 	res := e.apply(apply.WorkspaceRequest{})
 	want := []apply.HeldPrune{{Target: hostRef("web"), Condition: apply.ConditionPruneDenied, Policy: "keep-prod"}}
-	if !slices.Equal(res.Held, want) || len(res.Runs) != 0 {
+	if !slices.Equal(res.Held, want) || len(pruneRuns(res)) != 0 {
 		t.Errorf("held %+v, runs %v; want %+v and no Run", res.Held, res.Runs, want)
 	}
 	// Once the Policy is gone, the prune is proposed again.
 	e.write("up1x.yaml", devEntry)
-	if res := e.apply(apply.WorkspaceRequest{}); len(res.Held) != 0 || len(res.Runs) != 1 {
+	if res := e.apply(apply.WorkspaceRequest{}); len(res.Held) != 0 || len(pruneRuns(res)) != 1 {
 		t.Errorf("without the Policy: held %+v, runs %v; want the delete proposed", res.Held, res.Runs)
 	}
 }

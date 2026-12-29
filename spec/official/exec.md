@@ -77,8 +77,11 @@ Run as it comes. The outputs of `exec` and `run` are `{exitCode}`. An exit
 code other than 0 fails the Run with the reason `ExitCode`; the error's
 `details` carry `exitCode`, which the Run keeps in `status.error.details`.
 A program that cannot start fails the Run with the reason `StartFailed`.
-When the Run is cancelled or times out, the process group of the program
-is killed. On Linux, programs run for actions with the privilege `user`
+The Run ends with its program: a process that this left in the background goes on, and the
+Run waits at most a second for the rest of the output. What such a process writes later is not in
+the log, which says so on `stderr`, and fails with `EPIPE` or `SIGPIPE`, so its output belongs in
+a file. When the Run is cancelled or times out while the program runs, the process group of
+the program is killed. On Linux, programs run for actions with the privilege `user`
 cannot gain privileges, as with sudo.
 
 ## Programs that run as root

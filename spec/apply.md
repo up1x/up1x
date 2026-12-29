@@ -318,9 +318,11 @@ when the active layer changes.
 
 Every effect outside the store comes from a Run of the lifecycle of an
 object, made in the transaction of the apply or the delete. The names of
-the Runs made are returned in `runs`, for the kernel to hand to its
-executor; each change names its Run in `converge` or `prune`. A dry run
-makes no Run and names none.
+these Runs are returned in `runs`; each change names its Run in `converge` or
+`prune`. A change whose Run an earlier apply or delete made makes no other one: `runs`
+holds that one, as long as it has not ended, so that a client which waits for `runs` ends
+as it does. On a server a caller that may not `get` the object is not told its name. A dry
+run makes no Run and names none.
 
 ### Converge
 
@@ -411,6 +413,16 @@ that only the kernel writes, such as an Input, or that only the files of the wor
 declare, such as a Policy. A Run is history, which may go once it has ended, and so has
 each Run above it (`RunNotEnded` before that).
 
+A delete judges, and gives the plugin, the effective spec, labels and annotations that the
+store holds: what the object was made with. While the object is being deleted
+(`status.deletionRequested`), an Overlay, a layer or an output that changes leaves it as it
+is: only a default that its kind gets meanwhile is added. It gets no converge, and its
+delete does not become `Stale` for that. The same goes for
+an object that is pruned by the apply that changes or removes the Overlay, also when
+`saveOnly` or `noPrune` puts the prune off. Other objects that the Overlay patches render
+again as usual. An object that stays, as its delete did not succeed or is held, takes the
+Overlays as they are when an apply next sends it or renders it again.
+
 When an Overlay is deleted, the objects from Packages render again without it in the
 same transaction, and those that change converge, as after an apply. The result lists
 them behind the objects deleted, and has no warning that the Overlay is only forgotten.
@@ -487,8 +499,10 @@ their traits are the heaviest of those of the children (see
   writes the record of a child in a Run of its parent, just before the
   first child Run on it: its effective spec as the parent renders it
   then, with no value left unknown, its labels, and `ownerReferences` to
-  its parent. The field manager `composition` owns every part of it, and
-  the origin principal of the parent's Run is its author. A child is
+  its parent. The field manager `composition` owns every part of it. Its
+  author is whoever set the spec of the Composition at the top last, and not
+  the origin principal of the Run, who may only have changed an output: a
+  Trigger among the children has Runs made with the rights of its author. A child is
   never rendered on its own, never pruned by an apply, and never gets a
   Run of its converge from an apply: its parent renders it, and the
   converge of its parent converges it.

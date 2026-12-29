@@ -231,3 +231,40 @@ func TestAnOverlayOfTheFilesThatWasChangedThroughTheAPIIsNoLongerTheirs(t *testi
 		})
 	}
 }
+
+func TestAFieldThatAnOverlayOfTheFilesAddsAsksForNoApproval(t *testing.T) {
+	t.Parallel()
+	adds := func(name, word string) string {
+		return "apiVersion: up1x.dev/v1alpha1\nkind: Overlay\nmetadata: { name: " + name + " }\nspec:\n" +
+			"  target: { kind: exec.up1x.dev/Command, name: say }\n  patch: { spec: { env: { WORD: " + word + " } } }\n"
+	}
+	const say = "---\napiVersion: exec.up1x.dev/v1alpha1\nkind: Command\nmetadata: { name: say }\nspec: { argv: [sh, -c, 'echo \"$WORD\"'] }\n"
+	for name, more := range map[string]string{
+		"as a person types it": "",
+		// Only the allow frees one that the files say cannot be undone.
+		"with an allow": "---\napiVersion: up1x.dev/v1alpha1\nkind: Policy\nmetadata: { name: free }\n" +
+			"spec: { match: { names: [command/say], actions: [run] }, decision: allow }\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			traits := ""
+			if more != "" {
+				traits = "traits: [{ kind: Command, action: run, set: { reversibility: irreversible } }]\n"
+			}
+			w := byHand(t, traits+say+"---\n"+adds("word", "ours")+more)
+			w.wantPrints("with the env of an Overlay of the files", nil, "ours\n", "run", "say")
+
+			w.applies([]string{"UP1X_AGENT=1"}, adds("agents", "theirs"))
+			w.wantAsked("with an Overlay of an agent besides", nil, "run", "say")
+			if r := w.up1x(nil, "delete", "overlay/agents"); r.code != 0 {
+				t.Fatalf("delete of the Overlay = %d %q", r.code, r.stderr)
+			}
+			w.wantPrints("once that Overlay is gone", nil, "ours\n", "run", "say")
+
+			w.applies(nil, adds("word", "mine"), "--force")
+			w.wantAsked("with the Overlay changed through the API", nil, "run", "say")
+			w.must("apply", "--force")
+			w.wantPrints("once the files have it back", nil, "ours\n", "run", "say")
+		})
+	}
+}

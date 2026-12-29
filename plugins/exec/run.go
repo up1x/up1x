@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 
@@ -71,31 +70,25 @@ func execute(ctx context.Context, r *sdk.Request, p program) (*sdk.Result, error
 	// The program and its children are stopped together.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
-	cmd.WaitDelay = 5 * time.Second
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return nil, err
-	}
-	stderr, err := cmd.StderrPipe()
-	if err != nil {
-		return nil, err
-	}
+	// A process that the program left behind may hold its output open for good.
+	cmd.WaitDelay = time.Second
+	stdout, stderr := &output{req: r, stream: "stdout"}, &output{req: r, stream: "stderr"}
+	cmd.Stdout, cmd.Stderr = stdout, stderr
 	if err := cmd.Start(); err != nil {
 		return nil, &sdk.Error{Code: sdk.CodeInvalidInput, Reason: "StartFailed", Message: "start " + p.argv[0] + ": " + err.Error()}
 	}
-	var wg sync.WaitGroup
-	wg.Go(func() { forward(r, "stdout", stdout) })
-	wg.Go(func() { forward(r, "stderr", stderr) })
-	wg.Wait()
-	err = cmd.Wait()
+	err := cmd.Wait()
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
 	code := 0
 	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
 		code = exitErr.ExitCode()
-	} else if err != nil {
+	} else if err != nil && !errors.Is(err, exec.ErrWaitDelay) {
 		return nil, fmt.Errorf("run %s: %w", p.argv[0], err)
+	}
+	if stdout.cut || stderr.cut {
+		_ = r.Log("stderr", "up1x: a process that "+p.argv[0]+" started still runs; what it writes from now on is not in this log, and may end it, so send its output to a file\n")
 	}
 	return exited(p, code)
 }
@@ -194,16 +187,23 @@ func forwarded(env []string) map[string]string {
 	return out
 }
 
-// forward sends what r reads to the log of the Run, as it comes.
-func forward(req *sdk.Request, stream string, r io.Reader) {
-	buf := make([]byte, 32<<10)
-	for {
-		n, err := r.Read(buf)
-		if n > 0 {
-			_ = req.Log(stream, string(buf[:n]))
-		}
-		if err != nil {
-			return
-		}
-	}
+// output sends what a program writes to the log of its Run, as it comes.
+type output struct {
+	req    *sdk.Request
+	stream string
+	// cut reports that a process still held the output when it was closed.
+	cut bool
+}
+
+func (o *output) Write(b []byte) (int, error) {
+	_ = o.req.Log(o.stream, string(b))
+	return len(b), nil
+}
+
+// ReadFrom is how exec.Cmd copies the output. It alone sees that the output was closed
+// before its end: Cmd.Wait does not say so of a program that failed.
+func (o *output) ReadFrom(r io.Reader) (int64, error) {
+	n, err := io.Copy(struct{ io.Writer }{o}, r)
+	o.cut = errors.Is(err, os.ErrClosed)
+	return n, err
 }

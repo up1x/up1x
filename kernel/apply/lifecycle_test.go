@@ -487,8 +487,8 @@ func TestReplacedUpstreamConvergeLetsTheDownstreamGoOnOnce(t *testing.T) {
 	if c := e.run(first); c.Status.Phase != kinds.PhaseStale || c.Status.Error.Reason != run.ReasonSuperseded {
 		t.Fatalf("first converge of the Db = %s %+v, want Stale Superseded", c.Status.Phase, c.Status.Error)
 	}
-	if len(more.Runs) != 1 {
-		t.Fatalf("apply of the new Db made Runs %v, want its replacement", more.Runs)
+	if len(more.Runs) != 2 || more.Runs[1] != down {
+		t.Fatalf("Runs of the apply of the new Db = %v, want its replacement, and the converge of the App that waits", more.Runs)
 	}
 	e.awaiting(more.Runs[0])
 	if s := run.StateOf(e.run(down).Status); s.Phase != kinds.PhasePending || s.Condition != run.WaitingForRefs {

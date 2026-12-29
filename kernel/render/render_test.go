@@ -362,6 +362,55 @@ func TestAPIContributionSpreadsThroughReferences(t *testing.T) {
 	}
 }
 
+func TestAFieldThatAnOverlayAddsIsJudgedByWhereTheOverlayIsWritten(t *testing.T) {
+	t.Parallel()
+	cat := newCatalog(t, testFiles)
+	r := &render.Renderer{Catalog: cat, Objects: newMemory(cat)}
+	web := newObject(t, cat, "Service", "web", `{"image": "web:1"}`)
+	patched := newObject(t, cat, "Service", "web", `{"image": "web:1", "env": {"A": "1"}}`)
+	adds := func(name string, origin overlay.Origin) overlay.Applied {
+		return overlay.Applied{Name: name, Origin: origin, Spec: []string{"env"}}
+	}
+	written := func(manager string) store.Owners {
+		o := rootOwned(web)
+		o.Spec["env"] = manager
+		return o
+	}
+	files := adds("files", overlay.OriginRootFile)
+	for name, tt := range map[string]struct {
+		owners   store.Owners
+		overlays []overlay.Applied
+		want     []render.Contribution
+	}{
+		"an Overlay of the files":  {rootOwned(web), []overlay.Applied{files}, nil},
+		"an Overlay from the API":  {rootOwned(web), []overlay.Applied{adds("agents", overlay.OriginAPI)}, []render.Contribution{{Overlay: "agents"}}},
+		"one of each":              {rootOwned(web), []overlay.Applied{adds("agents", overlay.OriginAPI), files}, []render.Contribution{{Overlay: "agents"}}},
+		"over a field of the API":  {written("mcp"), []overlay.Applied{files}, []render.Contribution{{Field: "env", FieldManager: "mcp"}}},
+		"over an unknown writer":   {written(""), []overlay.Applied{files}, []render.Contribution{{Field: "env"}}},
+		"no Overlay and no writer": {rootOwned(web), nil, []render.Contribution{{Field: "env"}}},
+		"an Overlay of another field": {
+			rootOwned(web),
+			[]overlay.Applied{{Name: "files", Origin: overlay.OriginRootFile, Spec: []string{"image"}}},
+			[]render.Contribution{{Field: "env"}},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			p, err := r.Prepare(t.Context(), render.Input{Object: patched, Owners: tt.owners, Overlays: tt.overlays})
+			if err != nil {
+				t.Fatal(err)
+			}
+			res, err := p.Render(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if diff := cmp.Diff(tt.want, res.APIContribution); diff != "" {
+				t.Errorf("contribution (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
 func TestReferenceCyclesAreRejected(t *testing.T) {
 	t.Parallel()
 	cat := newCatalog(t, testFiles)

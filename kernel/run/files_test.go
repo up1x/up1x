@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -166,13 +167,19 @@ func TestChangingOneByteConvergesAndChangingAnIgnoredFileDoesNot(t *testing.T) {
 	e, a := fileEnv(t, map[string]string{"page.txt": "a", "site/i.html": "i", "site/.gitignore": "*.log\n", "site/x.log": "1"})
 	spec := `{"page": "page.txt", "site": "site"}`
 	key := object.Key{APIVersion: "machines.example.com/v1", Kind: "Machine", Name: "m1"}
+	// Nothing runs the converges, so each apply names the last one again.
+	last := ""
 	applied := func(what string) (int64, int) {
 		t.Helper()
 		res, err := e.applyMachine(a, "m1", spec, true)
 		if err != nil {
 			t.Fatalf("%s: %v", what, err)
 		}
-		return e.objectRecord(key).Object.Metadata.Generation, len(res.Runs)
+		runs := slices.DeleteFunc(res.Runs, func(name string) bool { return name == last })
+		if len(runs) > 0 {
+			last = runs[0]
+		}
+		return e.objectRecord(key).Object.Metadata.Generation, len(runs)
 	}
 	if g, runs := applied("first apply"); g != 1 || runs != 1 {
 		t.Fatalf("first apply: generation %d, %d Runs", g, runs)

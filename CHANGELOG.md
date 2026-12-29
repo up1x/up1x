@@ -38,6 +38,8 @@ one plugin starts with its name.
 
 ### Fixed
 
+- `up1x apply` and `--dry-run` print a change of a service, command or another object once, under that object. Before, the same change was also under `Project`.
+- `exec`: a Command whose script starts a program in the background with `&` ends about a second after the script itself. Before, `up1x run` waited until that program ended, or until the timeout. The program goes on, but what it writes from then on is not in the log: send its output to a file.
 - The kernel service of a workspace whose folder is gone stops, and is not started again every few seconds. Once the folder is back, the next command there starts it.
 - A schedule in a Composition whose children all have nothing to converge, such as only a Source and a Trigger, runs after `up1x apply`. Before, its children were never stored, without a word. For a workspace that has one already, run `up1x apply` once.
 - `up1x delete` deletes a part of a kind that you built from others also when a new version of that kind no longer has it, or when the whole is gone, with the values that it was made with. Before, it was refused with `RenderFailed`, and the part stayed for good.
@@ -46,6 +48,10 @@ one plugin starts with its name.
 - A template can read the facts about this machine, such as `${refs['host/local'].status.outputs.os}`.
 - `--wait` counts the time from when a Run asks. Before, a Run that asked later than that ended the command at once, with exit code 4.
 - A command that waits for a Run while you update up1x goes on with the kernel of the new version. Before, it could end that kernel, and another command then failed with `connection closed`.
+- `up1x run` of a command to which an Overlay in `up1x.yaml` adds a field, such as `env`, asks for no approval because of that, and an `allow` counts for it. Before, up1x took such a field for one written through the API.
+- A Trigger that is a part of a kind that you built from others runs for whoever wrote the whole. Before, once someone else, or an agent, ran an action that changed an output which the Trigger reads, it ran for them and with their rights.
+- `up1x apply`, `stop` and `delete` that you repeat wait for the Run of the first time while it awaits an approval or runs, ask for the same approval, and exit as it does. Before, they exited with 0 at once, as if all was done.
+- Taking a service out of `up1x.yaml` together with the Overlay that patches it deletes it as it runs. Before, up1x first started it once without the Overlay, with a program that had maybe never run. An Overlay or a layer that you change while a delete waits for your approval no longer starts the service again, and the approved delete goes on.
 - An answer counts only with Enter. A `y` that Ctrl+D ended was taken as a yes.
 - A schema whose default holds itself no longer ends the kernel.
 - `up1x get` knows a kind whose Definition does not say `storage: true` also while the workspace file does not load.

@@ -24,6 +24,7 @@ import (
 	"github.com/up1x/up1x/kernel/lock"
 	"github.com/up1x/up1x/kernel/manifest"
 	"github.com/up1x/up1x/kernel/object"
+	"github.com/up1x/up1x/kernel/overlay"
 	"github.com/up1x/up1x/kernel/packages"
 	"github.com/up1x/up1x/kernel/policy"
 	"github.com/up1x/up1x/kernel/principal"
@@ -196,7 +197,7 @@ type WorkspaceResult struct {
 	// NoneActive are the kinds whose objects their plugin serves as event sources, such as
 	// Trigger, of which the apply deleted or suspended the last active object, sorted.
 	NoneActive []string `json:"noneActive,omitzero"`
-	// Runs are the Runs it made, for the kernel to hand to its Executor.
+	// Runs are those of Result.
 	Runs []string `json:"runs,omitzero"`
 	// LockChanges describe how the lock changes.
 	LockChanges []string    `json:"lockChanges,omitzero"`
@@ -1212,6 +1213,11 @@ func (w *Workspace) applyTx(ctx context.Context, tx *store.Tx, l *loaded, req Wo
 	d := l.declarations(overlays)
 	forget, prune, release := classify(before, d.keys)
 	res.Prune = prune
+	// What the apply deletes goes as it is, with the Overlays of before it.
+	pruned, was, err := w.pruning(ctx, tx, a, req, prune)
+	if err != nil {
+		return err
+	}
 	overlaysForgotten, err := forgetAll(ctx, tx, forget, res)
 	if err != nil {
 		return err
@@ -1226,7 +1232,7 @@ func (w *Workspace) applyTx(ctx context.Context, tx *store.Tx, l *loaded, req Wo
 		}
 		r, err := a.apply(ctx, tx, Request{
 			Objects: objs, FieldManager: FieldManagerPackagePrefix + p.Name(), Principal: req.Owner,
-			Surface: req.Surface, SaveOnly: req.SaveOnly, DryRun: req.DryRun, NoSudoCache: req.NoSudoCache, applyID: res.ApplyID, alone: bad != nil, invalid: bad, rights: rs,
+			Surface: req.Surface, SaveOnly: req.SaveOnly, DryRun: req.DryRun, NoSudoCache: req.NoSudoCache, applyID: res.ApplyID, alone: bad != nil, pruned: pruned, invalid: bad, rights: rs,
 		})
 		if err != nil {
 			return err
@@ -1238,7 +1244,7 @@ func (w *Workspace) applyTx(ctx context.Context, tx *store.Tx, l *loaded, req Wo
 	// again once without the Overlays forgotten.
 	r, err := a.apply(ctx, tx, Request{
 		Objects: d.root, FieldManager: render.FieldManagerRootFiles, Principal: req.Principal, Force: req.Force,
-		release: release, renderAll: overlaysForgotten || bad != nil,
+		release: release, renderAll: overlaysForgotten || bad != nil, pruned: pruned,
 		Surface: req.Surface, SaveOnly: req.SaveOnly, DryRun: req.DryRun, NoSudoCache: req.NoSudoCache, applyID: res.ApplyID, invalid: bad, rights: rs,
 	})
 	if err != nil {
@@ -1249,7 +1255,7 @@ func (w *Workspace) applyTx(ctx context.Context, tx *store.Tx, l *loaded, req Wo
 	}
 	touched = appendTargets(touched, converges, r.Changes)
 	res.Runs = append(res.Runs, r.Runs...)
-	if err := w.prune(ctx, tx, a, req, res); err != nil {
+	if err := w.prune(ctx, tx, a, req, res, was); err != nil {
 		return err
 	}
 
@@ -1748,11 +1754,39 @@ func labelsOf(rec store.Record) (map[string]string, error) {
 	return out, nil
 }
 
+// pruning returns the keys of the objects of prune that the apply deletes, or the next one
+// for SaveOnly and NoPrune, and the Overlays that tx has. When these do not load, they are
+// nil, and the keys are those of all of prune.
+func (w *Workspace) pruning(ctx context.Context, tx *store.Tx, a *Applier, req WorkspaceRequest, prune []Prune) (map[object.Key]bool, *overlay.Set, error) {
+	if len(prune) == 0 {
+		return nil, nil, nil
+	}
+	keys := map[object.Key]bool{}
+	r, err := NewRenderer(ctx, tx, a.Catalog, a.Project)
+	if _, invalid := errors.AsType[*Error](err); invalid {
+		for _, p := range prune {
+			keys[p.Target.Key()] = true
+		}
+		return keys, nil, nil
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	recs, err := a.proposed(ctx, tx, req, &WorkspaceResult{Prune: prune})
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, rec := range recs {
+		keys[rec.Object.Key()] = true
+	}
+	return keys, r.overlays, nil
+}
+
 // prune deletes, through Runs caused by the apply, the objects of
 // res.Prune, except those held: a prune that a person rejected waits for
 // RetryPrune, and one that a Policy denied stays while the Policy, judged
-// again without a Run, still denies it.
-func (w *Workspace) prune(ctx context.Context, tx *store.Tx, a *Applier, req WorkspaceRequest, res *WorkspaceResult) error {
+// again without a Run, still denies it. was are the Overlays of before the apply.
+func (w *Workspace) prune(ctx context.Context, tx *store.Tx, a *Applier, req WorkspaceRequest, res *WorkspaceResult, was *overlay.Set) error {
 	if len(res.Prune) == 0 {
 		return nil
 	}
@@ -1760,35 +1794,12 @@ func (w *Workspace) prune(ctx context.Context, tx *store.Tx, a *Applier, req Wor
 		res.PrunePostponed = len(res.Prune)
 		return nil
 	}
-	r, err := NewRenderer(ctx, tx, a.Catalog, a.Project)
-	if err != nil {
-		return err
-	}
-	r = r.ForDelete()
-	var recs []store.Record
-	for _, p := range res.Prune {
-		rec, err := tx.Get(ctx, p.Target.Key())
-		if errors.Is(err, store.ErrNotFound) {
-			continue
-		}
-		if err != nil {
-			return err
-		}
-		held, err := a.held(ctx, tx, r, rec, req)
-		if err != nil {
-			return err
-		}
-		if held != nil {
-			res.Held = append(res.Held, *held)
-			continue
-		}
-		recs = append(recs, rec)
-	}
-	if recs, err = holdReferred(ctx, tx, recs, res); err != nil || len(recs) == 0 {
+	recs, err := a.proposed(ctx, tx, req, res)
+	if err != nil || len(recs) == 0 {
 		return err
 	}
 	c := cause{
-		principal: req.Principal, surface: req.Surface, dryRun: req.DryRun, noSudoCache: req.NoSudoCache,
+		principal: req.Principal, surface: req.Surface, dryRun: req.DryRun, noSudoCache: req.NoSudoCache, overlays: was,
 		causedBy: &kinds.CausedBy{Apply: &kinds.ApplyCause{ID: res.ApplyID, Principal: req.Principal.String()}},
 	}
 	out, err := a.delete(ctx, tx, recs, c, w.now())
@@ -1798,6 +1809,36 @@ func (w *Workspace) prune(ctx context.Context, tx *store.Tx, a *Applier, req Wor
 	res.Changes = append(res.Changes, out.Changes...)
 	res.Runs = append(res.Runs, out.Runs...)
 	return nil
+}
+
+// proposed returns the records of res.Prune whose prune is proposed, and adds to res those
+// that are held.
+func (a *Applier) proposed(ctx context.Context, tx *store.Tx, req WorkspaceRequest, res *WorkspaceResult) ([]store.Record, error) {
+	r, err := NewRenderer(ctx, tx, a.Catalog, a.Project)
+	if err != nil {
+		return nil, err
+	}
+	r = r.ForDelete()
+	var recs []store.Record
+	for _, p := range res.Prune {
+		rec, err := tx.Get(ctx, p.Target.Key())
+		if errors.Is(err, store.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		held, err := a.held(ctx, tx, r, rec, req)
+		if err != nil {
+			return nil, err
+		}
+		if held != nil {
+			res.Held = append(res.Held, *held)
+			continue
+		}
+		recs = append(recs, rec)
+	}
+	return holdReferred(ctx, tx, recs, res)
 }
 
 // holdReferred returns recs, whose prune is proposed, without those that an object

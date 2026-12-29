@@ -94,6 +94,11 @@ type Input struct {
 	// store.Record keeps them. A Renderer without a FileReader takes them
 	// from here.
 	Files map[string]any
+	// Stored, when set, is what the latest rendering derived, and the spec, labels and
+	// annotations of Object are those that it gave: they render as they are, but for the
+	// defaults of a schema that changed since, whatever the object is declared as and
+	// whichever Overlays target it by now.
+	Stored *Rendered
 }
 
 // Target is an object that another one refers to, as render reads it.
@@ -300,9 +305,14 @@ func (r *Renderer) prepare(ctx context.Context, in Input, child *childOf) (*Prep
 	if spec == nil {
 		spec = map[string]any{}
 	}
-	if child != nil {
+	switch {
+	case in.Stored != nil:
+		if err := p.restore(spec); err != nil {
+			return nil, err
+		}
+	case child != nil:
 		p.spec = expr.PlainValues(p.normalize(spec))
-	} else {
+	default:
 		env := expr.Spec(expr.Options{}, func(key string) (*schema.Schema, error) { return p.refType(ctx, key) })
 		v := k.Schema.Normalize(spec, nil)
 		if p.spec, err = expr.CompileValues(env, v, catalog.PlainFields(k.Schema.Root(), v)...); err != nil {
@@ -333,6 +343,27 @@ func (r *Renderer) prepare(ctx context.Context, in Input, child *childOf) (*Prep
 	})
 	p.dependsOn = slices.SortedFunc(maps.Keys(deps), compareRefs)
 	return p, nil
+}
+
+// restore takes spec, the effective spec of the latest rendering, as that of p, with the
+// objects whose outputs its templates read then.
+func (p *Prepared) restore(spec map[string]any) error {
+	spec, err := filePaths(p.kind, spec)
+	if err != nil {
+		return err
+	}
+	p.spec = expr.PlainValues(p.normalize(spec))
+	for _, ref := range p.in.Stored.References {
+		if ref.Via != ViaRefs {
+			continue
+		}
+		k, err := p.r.Catalog.ForObject(ref.Object.APIVersion, ref.Object.Kind)
+		if err != nil {
+			return &Error{Problems: []schema.Problem{{Message: err.Error()}}}
+		}
+		p.refs[ref.Key] = keyTarget{kind: k, name: ref.Object.Name}
+	}
+	return nil
 }
 
 // specError returns err, an error about the templates of a spec, with its
@@ -674,6 +705,9 @@ func (p *Prepared) origins() (labels, annotations map[string]Entry) {
 	if p.child != nil {
 		return maps.Clone(p.child.labels), map[string]Entry{}
 	}
+	if s := p.in.Stored; s != nil {
+		return maps.Clone(s.Labels), maps.Clone(s.Annotations)
+	}
 	meta := p.in.Object.Metadata
 	labels = map[string]Entry{}
 	for k, v := range meta.Labels {
@@ -706,6 +740,11 @@ func (p *Prepared) origins() (labels, annotations map[string]Entry) {
 // itself: for a child of a Composition, as they shaped its parent, and for
 // another object, as they shaped its declaration.
 func (p *Prepared) ownContribution() []Contribution {
+	if s := p.in.Stored; s != nil {
+		// An Overlay that wrote it through the API may be gone by now. What it refers to
+		// adds its own as it is now.
+		return slices.DeleteFunc(slices.Clone(s.APIContribution), func(c Contribution) bool { return c.Ref != nil })
+	}
 	if p.child == nil {
 		return p.declaredContribution()
 	}
@@ -781,7 +820,12 @@ func (p *Prepared) declaredContribution() []Contribution {
 		out = append(out, Contribution{DeclaredBy: m})
 	}
 	for _, field := range slices.Sorted(maps.Keys(p.in.Object.Spec)) {
-		if m := p.in.Owners.Spec[field]; fromAPI(m) {
+		m, declared := p.in.Owners.Spec[field]
+		if !declared && slices.ContainsFunc(p.in.Overlays, func(a overlay.Applied) bool { return slices.Contains(a.Spec, field) }) {
+			// The Overlays that add it count by where they are written.
+			continue
+		}
+		if fromAPI(m) {
 			out = append(out, Contribution{Field: field, FieldManager: m})
 		}
 	}

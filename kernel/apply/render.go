@@ -35,6 +35,22 @@ type Renderer struct {
 	// rights, when set, say which files an apply on a server may read for an
 	// object, and what it is told of the Overlays that target it.
 	rights *rights
+	// pruned holds the objects that the apply is about to delete: see goes.
+	pruned map[object.Key]bool
+	// unpatched, when set, reports whether an object that is being deleted renders as it
+	// is declared all the same, to see what it would be.
+	unpatched func(object.Object) bool
+}
+
+// goes reports whether rec renders as it is stored, rather than as it is declared, with the
+// Overlays of now: it is being deleted, and that takes what up1x made last. One that waits
+// or fails was not rendered as it is stored.
+func (r *Renderer) goes(rec store.Record) bool {
+	if rec.Object.APIVersion == kinds.APIVersion || rec.Rendered == nil || render.Waits(rec) {
+		return false
+	}
+	return r.r.ForDelete || r.pruned[rec.Object.Key()] ||
+		deleting(rec) && (r.unpatched == nil || !r.unpatched(rec.Object))
 }
 
 // reads are the objects of the store, with the first error of reading one, or
@@ -99,8 +115,8 @@ func (r *Renderer) AsApplied() *Renderer {
 	return &c
 }
 
-// ForDelete returns a copy of r, as AsApplied does, that renders the children of
-// a Composition as they are stored: a delete judges and deletes what there is.
+// ForDelete returns a copy of r, as AsApplied does, that renders objects, and the children
+// of a Composition, as they are stored: a delete judges and deletes what there is.
 func (r *Renderer) ForDelete() *Renderer {
 	c := r.withCycles()
 	c.r.ForDelete = true
@@ -186,15 +202,23 @@ func (r *Renderer) prepare(ctx context.Context, rec store.Record) (*render.Prepa
 	if err := withCalls(ctx, rec, &in); err != nil {
 		return nil, err
 	}
-	if k, err := r.r.Catalog.ForObject(obj.APIVersion, obj.Kind); err == nil && k.Origin == kinds.OriginPackage {
+	rr := r.r
+	rr.Files = r.filesOf(rec)
+	if r.goes(rec) {
+		stored, _, err := render.ReadRendered(rec)
+		if err != nil {
+			return nil, err
+		}
+		in.Stored, in.Object.Spec = &stored, rec.Effective
+		in.Object.Metadata.Labels, in.Object.Metadata.Annotations = render.PlainValues(stored.Labels), render.PlainValues(stored.Annotations)
+		rr.Files = nil
+	} else if k, err := r.r.Catalog.ForObject(obj.APIVersion, obj.Kind); err == nil && k.Origin == kinds.OriginPackage {
 		res, _, err := r.overlays.Apply([]object.Object{obj})
 		if err != nil {
 			return nil, problem("%v", r.rights.patchable(r, obj, err))
 		}
 		in.Object, in.Overlays = res[0].Object, res[0].Overlays
 	}
-	rr := r.r
-	rr.Files = r.filesOf(rec)
 	p, err := rr.Prepare(ctx, in)
 	return p, r.cause(err)
 }

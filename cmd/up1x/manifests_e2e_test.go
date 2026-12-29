@@ -195,10 +195,8 @@ func TestAFileOfManifestsGoesToTheWorkspaceThatIsChosen(t *testing.T) {
 	}
 }
 
-func TestAFileThatAManifestNamesIsReadFromTheWorkspace(t *testing.T) {
-	t.Parallel()
-	w := newWorld(t)
-	w.write("pkgs/site/up1x-package.yaml", `package: { name: site, version: 1.0.0 }
+// sitePackage is a Package with the data kind Page, whose body names a file.
+const sitePackage = `package: { name: site, version: 1.0.0 }
 ---
 apiVersion: up1x.dev/v1alpha1
 kind: Definition
@@ -208,7 +206,12 @@ spec:
   names: { kind: Page, plural: pages, singular: page }
   owner: { data: true }
   versions: [{ name: v1, schema: { spec: { type: object, properties: { body: { type: string, format: up1x-file } } } } }]
-`)
+`
+
+func TestAFileThatAManifestNamesIsReadFromTheWorkspace(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	w.write("pkgs/site/up1x-package.yaml", sitePackage)
 	w.write("up1x.yaml", "up1x: 1\nproject: { name: shop }\npackages: [./pkgs/site]\n")
 	w.write("body.txt", "of the workspace")
 	w.write("below/body.txt", "beside the manifest")
@@ -220,6 +223,47 @@ spec:
 	digest := func(text string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(text))) }
 	if out := w.must("get", "page/home", "--rendered", "-o", "json").stdout; !strings.Contains(out, digest("of the workspace")) || strings.Contains(out, digest("beside the manifest")) {
 		t.Errorf("the rendered Page is %s, want the file of the workspace", out)
+	}
+}
+
+func TestAFileThatAGlobalManifestNamesIsNeverTheUserConfiguration(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	user := filepath.Dir(w.cfg)
+	global := *w
+	global.ws = filepath.Join(user, "global")
+	w.config("env: { allow: [E2E_NAME] }\n")
+	global.write("pkgs/site/up1x-package.yaml", sitePackage)
+	global.write("up1x.yaml", "up1x: 1\nproject: { name: mine }\npackages: [./pkgs/site]\n")
+	global.write("body.txt", "of the workspace")
+	page := func(body string) string {
+		return "apiVersion: site.example.com/v1\nkind: Page\nmetadata: { name: home }\nspec: { body: " + body + " }\n"
+	}
+	global.write("page.yaml", page("body.txt"))
+	w.must("-g", "apply")
+	t.Cleanup(global.stopKernel)
+	// A file of the workspace is read, so only where the others lead refuses them.
+	w.must("-g", "apply", "-f", filepath.Join(global.ws, "page.yaml"))
+	for link, target := range map[string]string{"config-link": "../config.yaml", "trust-link": filepath.Join(user, "trust.yaml"), "up": ".."} {
+		if err := os.Symlink(target, filepath.Join(global.ws, link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"config.yaml", "trust.yaml"} {
+		if _, err := os.Stat(filepath.Join(user, name)); err != nil {
+			t.Fatal(err)
+		}
+		link := strings.TrimSuffix(name, ".yaml") + "-link"
+		for body, want := range map[string]string{
+			"../" + name: "the path leads out of the workspace",
+			link:         link + " leads out of the workspace through a symbolic link",
+			"up/" + name: "up/" + name + " leads out of the workspace through a symbolic link",
+		} {
+			global.write("page.yaml", page(body))
+			if r := w.up1x(nil, "-g", "apply", "-f", filepath.Join(global.ws, "page.yaml")); r.code == 0 || !strings.Contains(r.stderr, want) {
+				t.Errorf("a Page of %s = %d %q %q, want %q", body, r.code, r.stdout, r.stderr, want)
+			}
+		}
 	}
 }
 

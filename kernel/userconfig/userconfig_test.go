@@ -144,6 +144,15 @@ func TestOpenRejectsFolderOpenToOthersBeforeReading(t *testing.T) {
 	}
 }
 
+func TestOpenRejectsTheFolderOfAnotherUser(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("the root folder is that of the user")
+	}
+	if _, err := userconfig.Open("/"); err == nil || !strings.Contains(err.Error(), "/ belongs to user 0") {
+		t.Fatalf("Open of a folder of root = %v, want an error about its owner", err)
+	}
+}
+
 func TestConfig(t *testing.T) {
 	src := t.TempDir()
 	f := folder(t, "env:\n  allow: [SSH_AUTH_SOCK, http_proxy]\ndev:\n  officialSources: ["+src+"]\n")

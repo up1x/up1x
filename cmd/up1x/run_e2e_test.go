@@ -259,3 +259,38 @@ func (w *world) lastRunOf(name string) map[string]any {
 	}
 	return last
 }
+
+func TestAnApplyPrintsAChangeOnceUnderTheObjectThatItMakes(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	w.write("pkgs/notes/up1x-package.yaml", "package: { name: notes, version: 1.0.0 }\n")
+	const head, web = "up1x: 1\nproject: { name: shop }\n", "services: { web: { backend: process, command: [sleep, \"3600\"] } }\n"
+	w.write("up1x.yaml", head)
+	w.must("apply")
+	const changed = "update Service/web (apply)\n  replace /command [\"sleep\",\"3601\"]\n"
+	for _, step := range []struct {
+		name, file string
+		plan       string // what a dry run prints
+	}{
+		{"a new service", head + web, "update Project/shop\ncreate Service/web (apply)\n"},
+		{"another command", head + strings.Replace(web, "3600", "3601", 1), "update Project/shop\n" + changed},
+		{
+			"another command and a description", strings.Replace(head, "shop", "shop, description: Sells", 1) + web,
+			"update Project/shop\n  add /description \"Sells\"\n" + strings.Replace(changed, "3601", "3600", 1),
+		},
+		{"no service", head, "delete Service/web (prune, reversible)\nupdate Project/shop\n  remove /description\n"},
+		{
+			"a policy", head + "policies: [{ name: closed, kind: Command, action: run, deny: closed }]\n",
+			"update Project/shop\n  add /policies [{\"action\":\"run\",\"deny\":\"closed\",\"kind\":\"Command\",\"name\":\"closed\"}]\n",
+		},
+		{"a package", head + "packages: [./pkgs/notes]\n", "  add /packages [\"./pkgs/notes\"]\n"},
+	} {
+		w.write("up1x.yaml", step.file)
+		for _, args := range [][]string{{"apply", "--dry-run"}, {"apply"}} {
+			r := w.must(args...)
+			if !strings.Contains(r.stdout, step.plan) || strings.Contains(r.stdout, "/services") {
+				t.Errorf("%s: %v printed\n%s\nwant\n%s", step.name, args, r.stdout, step.plan)
+			}
+		}
+	}
+}

@@ -206,7 +206,7 @@ func TestAnObjectPrunedWithItsFolderIsDeletedThroughARun(t *testing.T) {
 		t.Fatal(err)
 	}
 	res := e.apply(apply.WorkspaceRequest{})
-	if len(res.Prune) != 1 || res.Prune[0].Target.Name != "web" || len(res.Runs) != 1 {
+	if len(res.Prune) != 1 || res.Prune[0].Target.Name != "web" || len(pruneRuns(res)) != 1 {
 		t.Errorf("prune = %+v, Runs %v, want web pruned through one Run", res.Prune, res.Runs)
 	}
 }

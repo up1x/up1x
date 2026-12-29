@@ -908,7 +908,11 @@ func (x *Executor) composeIn(ctx context.Context, tx *store.Tx, name string, kep
 		return "", err
 	}
 	outputs := map[string]map[string]any{}
-	k := &keeper{c: c, v: v, by: c.Spec.Principal, now: now, kept: kept, stale: map[render.ObjectRef]bool{}}
+	by, err := authorOf(ctx, tx, c, v.rec)
+	if err != nil {
+		return "", err
+	}
+	k := &keeper{c: c, v: v, by: by, now: now, kept: kept, stale: map[render.ObjectRef]bool{}}
 	var cs []call
 	for i := 0; ; i++ {
 		// The steps of the lifecycle take no outputs, so their calls stay.
@@ -926,11 +930,8 @@ func (x *Executor) composeIn(ctx context.Context, tx *store.Tx, name string, kep
 		if len(k.stale) > 0 {
 			return x.composeAgain(ctx, tx, k)
 		}
-		if i >= len(cs) && k.notJudged != "" {
-			return "", failCompose(ctx, tx, &c, k.notJudged, fmt.Sprintf("child %s changed after the decision of the Run, so it was not stored", k.notJudged), now)
-		}
 		if i >= len(cs) {
-			return "", x.finishCompose(ctx, tx, &c, v, outputs, now)
+			return "", x.finishCompose(ctx, tx, &c, v, k.notJudged, outputs, now)
 		}
 		cs[i].retryOf = earlier[cs[i].id]
 		if made, next, err := x.runCall(ctx, tx, &c, v, cs[i], children, outputs, now); err != nil || !next {
@@ -1061,8 +1062,11 @@ func (x *Executor) makeChild(ctx context.Context, tx *store.Tx, c Created, v vie
 		if expr.ContainsUnknown(res.Spec) {
 			return Created{}, false, errorf(CodeInvalidInput, ReasonCallFailed, "child %s reads a value that another child has not given", cl.id)
 		}
-		var err error
-		if rec, err = writeChild(ctx, tx, cl.child, v.rec, c.Spec.Principal, now); err != nil {
+		by, err := authorOf(ctx, tx, c, v.rec)
+		if err != nil {
+			return Created{}, false, err
+		}
+		if rec, err = writeChild(ctx, tx, cl.child, v.rec, by, now); err != nil {
 			return Created{}, false, err
 		}
 		if res, err = withUID(ctx, v.env, cl.child, rec); err != nil {
@@ -1469,8 +1473,12 @@ func noteCall(c *Created, id string, child Created) {
 
 // finishCompose ends the Run c on a Composition, whose target v holds and
 // all of whose calls gave outputs: an action maps them onto its own
-// outputs. A converge keeps the generation that Raised gave it.
-func (x *Executor) finishCompose(ctx context.Context, tx *store.Tx, c *Created, v view, outputs map[string]map[string]any, now time.Time) error {
+// outputs. A converge keeps the generation that Raised gave it. It fails c when
+// notJudged is a child that changed after the decision, and so was not stored.
+func (x *Executor) finishCompose(ctx context.Context, tx *store.Tx, c *Created, v view, notJudged string, outputs map[string]map[string]any, now time.Time) error {
+	if notJudged != "" {
+		return failCompose(ctx, tx, c, notJudged, fmt.Sprintf("child %s changed after the decision of the Run, so it was not stored", notJudged), now)
+	}
 	if ca := v.res.Kind.Composition().Actions[c.Spec.Action]; ca != nil && ca.Outputs != nil {
 		done := map[string]any{}
 		for id, o := range outputs {
@@ -1563,6 +1571,22 @@ func childRecord(ctx context.Context, tx *store.Tx, c *render.Child, parent stor
 		return store.Record{}, false, errorf(CodeConflict, ReasonCallFailed, "%s %s is a child of another object", rec.Object.Kind, rec.Object.Metadata.Name)
 	}
 	return rec, true, nil
+}
+
+// authorOf returns the principal on whose behalf the Run c writes the children of the
+// Composition rec: whoever set the spec of the one at its top last, as for KeepChildren,
+// and not whoever caused c, since a Trigger among the children has Runs made with the
+// rights of its author. The store may record none, and then it is the principal of c.
+func authorOf(ctx context.Context, tx *store.Tx, c Created, rec store.Record) (string, error) {
+	top, err := TopParent(ctx, tx, rec)
+	if err != nil {
+		return "", err
+	}
+	by, _, ok, err := LastApplier(ctx, tx, top.Object.Key())
+	if err != nil || !ok {
+		return c.Spec.Principal, err
+	}
+	return by.String(), nil
 }
 
 // writeChild writes the record of the child c of the Composition parent as

@@ -77,8 +77,8 @@ func TestARunEndsWithTheVersionItStartedWithAfterALockUpdate(t *testing.T) {
 		t.Error("the new version ran before it was confirmed")
 	}
 	call(api.MethodUpdateLock, api.UpdateLockParams{Package: "dev", Confirm: plan.NeedsConfirmation.Digest}, &done)
-	if len(done.Runs) != 0 {
-		t.Errorf("update made %v, want no Run while no effective spec changes", done.Runs)
+	if !slices.Equal(done.Runs, []string{slow}) {
+		t.Errorf("Runs of the update = %v, want the one that still runs alone while no effective spec changes", done.Runs)
 	}
 
 	var quick api.RunResult

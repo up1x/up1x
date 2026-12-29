@@ -60,7 +60,8 @@ func phaseColor(p kinds.Phase) color {
 // that no longer has the suspend it was stopped with starts.
 // As a plan, it tells the spec of a new one too, as it may come from a Package,
 // and the traits of the Runs. held are the objects that the files no longer declare and
-// that stay all the same.
+// that stay all the same. What the Project holds in a short form, such as services, is
+// told only under the object that it makes.
 func printChanges(s *session, changes []apply.Change, plan bool, held ...apply.HeldPrune) {
 	shown := len(held)
 	for _, c := range changes {
@@ -80,7 +81,7 @@ func printChanges(s *session, changes []apply.Change, plan bool, held ...apply.H
 		}
 		say(s.env.Stdout, "%s%s\n", s.paint(opColors[op], op), sudoers.Printable(line))
 		if plan || c.Op != apply.OpCreate {
-			printDiff(s, c.Diff)
+			printDiff(s, shownDiff(c))
 		}
 		for _, r := range []*apply.RunRef{c.Converge, c.Prune} {
 			if plan && r != nil {
@@ -107,6 +108,18 @@ func printChanges(s *session, changes []apply.Change, plan bool, held ...apply.H
 	if shown == 0 {
 		say(s.env.Stdout, "%s\n", msg(msgNoChanges))
 	}
+}
+
+// shownDiff returns the diff of c without what a Project holds in a short form, which is
+// told under the object that it makes.
+func shownDiff(c apply.Change) []apply.PatchOp {
+	if c.Target.APIVersion != kinds.APIVersion || c.Target.Kind != kinds.Project {
+		return c.Diff
+	}
+	return slices.DeleteFunc(slices.Clone(c.Diff), func(op apply.PatchOp) bool {
+		field, _, _ := strings.Cut(strings.TrimPrefix(op.Path, "/"), "/")
+		return !kinds.IsReservedKey(field)
+	})
 }
 
 // printDiff writes a line for each field that changes, with its new value.
