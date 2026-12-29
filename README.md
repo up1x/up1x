@@ -52,7 +52,7 @@ waits for you before it turns it on.
 ## Install
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/up1x/up1x/main/install.sh | UP1X_VERSION=0.1.0-alpha.1 sh
+curl -fsSL https://raw.githubusercontent.com/up1x/up1x/main/install.sh | UP1X_VERSION=0.1.0-alpha.2 sh
 ```
 
 This puts the program into `~/.local/bin`. [Install up1x](docs/install.md) has what you

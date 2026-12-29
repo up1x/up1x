@@ -9,7 +9,7 @@ the package `ca-certificates`. `git` is only for Packages of others, which up1x 
 ## Install it
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/up1x/up1x/main/install.sh | UP1X_VERSION=0.1.0-alpha.1 sh
+curl -fsSL https://raw.githubusercontent.com/up1x/up1x/main/install.sh | UP1X_VERSION=0.1.0-alpha.2 sh
 ```
 
 The [script](../install.sh) downloads the release for your system, compares its checksum,
@@ -20,7 +20,7 @@ Check that your shell finds it:
 
 ```console
 $ up1x version
-up1x 0.1.0-alpha.1 linux/arm64, commit ...
+up1x 0.1.0-alpha.2 linux/arm64, commit ...
 ```
 
 If it does not, add `~/.local/bin` to your `PATH`.
@@ -36,16 +36,16 @@ Each [release](https://github.com/up1x/up1x/releases) of up1x has an archive for
 Download one with the checksums, and compare them:
 
 ```sh
-curl -fLO https://github.com/up1x/up1x/releases/download/v0.1.0-alpha.1/up1x_0.1.0-alpha.1_darwin_arm64.tar.gz
-curl -fLO https://github.com/up1x/up1x/releases/download/v0.1.0-alpha.1/up1x_0.1.0-alpha.1_checksums.txt
-shasum -a 256 --ignore-missing -c up1x_0.1.0-alpha.1_checksums.txt
+curl -fLO https://github.com/up1x/up1x/releases/download/v0.1.0-alpha.2/up1x_0.1.0-alpha.2_darwin_arm64.tar.gz
+curl -fLO https://github.com/up1x/up1x/releases/download/v0.1.0-alpha.2/up1x_0.1.0-alpha.2_checksums.txt
+shasum -a 256 --ignore-missing -c up1x_0.1.0-alpha.2_checksums.txt
 ```
 
 On Linux, the last command is `sha256sum --ignore-missing -c`. When it says `OK`, unpack
 the program:
 
 ```sh
-tar -xzf up1x_0.1.0-alpha.1_darwin_arm64.tar.gz up1x
+tar -xzf up1x_0.1.0-alpha.2_darwin_arm64.tar.gz up1x
 mkdir -p ~/.local/bin
 mv up1x ~/.local/bin/
 ```
@@ -60,7 +60,7 @@ mv up1x ~/.local/bin/
 With `git` and Go 1.27 or later:
 
 ```sh
-git clone --depth 1 --branch v0.1.0-alpha.1 https://github.com/up1x/up1x
+git clone --depth 1 --branch v0.1.0-alpha.2 https://github.com/up1x/up1x
 cd up1x
 mkdir -p ~/.local/bin
 go build -o ~/.local/bin/up1x ./cmd/up1x

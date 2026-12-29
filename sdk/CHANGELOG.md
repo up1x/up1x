@@ -4,7 +4,7 @@ What changes in the Go SDK for up1x plugins, `github.com/up1x/up1x/sdk`, for tho
 write one. [The changelog of up1x](https://github.com/up1x/up1x/blob/main/CHANGELOG.md)
 has the rest.
 
-## Unreleased
+## 0.1.0-alpha.2
 
 A handler can say that what it stopped has ended, and learn the folder that a Run was called from.
 

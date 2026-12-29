@@ -1,7 +1,7 @@
 #!/bin/sh
 # Installs the version UP1X_VERSION of the up1x program, for Linux and macOS:
 #
-#   curl -fsSL https://raw.githubusercontent.com/up1x/up1x/main/install.sh | UP1X_VERSION=0.1.0-alpha.1 sh
+#   curl -fsSL https://raw.githubusercontent.com/up1x/up1x/main/install.sh | UP1X_VERSION=0.1.0-alpha.2 sh
 #
 # It goes into ~/.local/bin, or into the folder UP1X_INSTALL_DIR, without sudo.
 set -eu
@@ -19,7 +19,7 @@ main() {
 	version=${version#v}
 	# Only pre-releases exist, and GitHub calls none of them the latest.
 	[ -n "$version" ] || fail "UP1X_VERSION does not say which version to install. Run:
-  curl -fsSL https://raw.githubusercontent.com/up1x/up1x/main/install.sh | UP1X_VERSION=0.1.0-alpha.1 sh"
+  curl -fsSL https://raw.githubusercontent.com/up1x/up1x/main/install.sh | UP1X_VERSION=0.1.0-alpha.2 sh"
 	case $version in
 	*[!0-9A-Za-z.-]*) fail "$version is not a version such as 0.1.0-alpha.1" ;;
 	esac

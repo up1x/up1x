@@ -3,7 +3,7 @@
 What changes in up1x: the command line, the kernel and the plugins. A line about
 one plugin starts with its name.
 
-## Unreleased
+## 0.1.0-alpha.2
 
 The five plugins now come with up1x, up1x no longer asks for trust in your own files, and a Run that waits or fails says why.
 

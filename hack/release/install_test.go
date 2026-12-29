@@ -208,7 +208,7 @@ func TestTheInstallScriptInstallsNothingThatIsNotRight(t *testing.T) {
 		{name: "no archive", version: version, want: "cannot download " + archiveOf(version), change: func(f map[string][]byte) { delete(f, archiveOf(version)) }},
 		{name: "a version that does not exist", version: "9.9.9", want: "cannot download up1x_9.9.9_checksums.txt"},
 		{name: "a version that is a path", version: "../v" + version, want: "is not a version"},
-		{name: "no version", want: "| UP1X_VERSION=" + version + " sh"},
+		{name: "no version", want: "install.sh | UP1X_VERSION="},
 		{name: "Windows", version: version, uname: "MINGW64_NT-10.0", want: "WSL"},
 		{name: "another system", version: version, uname: "FreeBSD", want: "only on Linux and macOS"},
 	} {
