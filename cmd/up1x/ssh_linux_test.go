@@ -130,3 +130,13 @@ func TestSSHDoctorNamesAHostWhoseLoginShellIsNotPOSIX(t *testing.T) {
 		t.Errorf("doctor = %d %q", r.code, r.stdout)
 	}
 }
+
+func TestSSHCommandGetsItsArgumentsAndSecretInput(t *testing.T) {
+	for _, root := range []bool{false, true} {
+		w := sshWorld(t)
+		w.write("up1x.yaml", strings.TrimRight(w.entry(), "\n")+deep+"    host: host/server\n    privileged: "+fmt.Sprint(root)+"\n"+
+			host("server", "{ ssh: { address: localhost, user: srv } }"))
+		w.must("apply")
+		w.wantDeep(os.Getenv("UP1X_TEST_SSH"), root)
+	}
+}

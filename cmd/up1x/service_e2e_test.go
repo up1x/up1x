@@ -203,6 +203,35 @@ func (w *world) unit(name string) (unit, file string) {
 	return unit, filepath.Join(home, ".config", "systemd", "user", unit)
 }
 
+func TestAServiceOfTheUserStaysWhenItsWorkspaceIsRemovedByForce(t *testing.T) {
+	backend := userManager(t)
+	name := fmt.Sprintf("e2e-%d", time.Now().UnixNano()%1_000_000_000)
+	w, _ := serviceWorld(t, name, "    backend: "+backend+"\n")
+	w.useHomeOf(backend)
+	t.Cleanup(func() { removeUnits(t, name, w.envValue("HOME")) })
+	w.must("apply")
+	pid := w.startedTimes(1)
+	loc, err := w.location()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := w.up1x(nil, "workspace", "remove"); r.code != 2 || !strings.Contains(r.stderr, "Service/"+name) {
+		t.Errorf("workspace remove = %d %q %q, want it refused with the Service", r.code, r.stdout, r.stderr)
+	}
+	p := w.onTerminal("workspace", "remove", "--force")
+	p.sees("Remove it for good? [y/N] ")
+	p.types("y\n")
+	if code := p.ends(); code != 0 || !strings.Contains(p.screen(), "Service/"+name) {
+		t.Errorf("workspace remove --force = %d\n%s\nwant it to name the Service", code, p.screen())
+	}
+	if _, err := os.Stat(loc.Dir); !os.IsNotExist(err) {
+		t.Errorf("the store is left: %v", err)
+	}
+	if !alive(pid) {
+		t.Error("the program of the Service ended")
+	}
+}
+
 func TestAServiceOfTheUserOutlivesTheKernelAndIsRestartedWithoutIt(t *testing.T) {
 	backend := userManager(t)
 	name := fmt.Sprintf("e2e-%d", time.Now().UnixNano()%1_000_000_000)

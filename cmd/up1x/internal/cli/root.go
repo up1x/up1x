@@ -260,10 +260,15 @@ func (t *tree) bound(fn command, locate, local bool) func(*cobra.Command, []stri
 		}
 		defer s.close()
 		if s.remote != nil && local {
-			return usage("%s works on this machine alone, not on the server of the context %s", nameOf(cmd), s.remote.Name)
+			return notThere(nameOf(cmd), s.remote.Name)
 		}
 		return s.meant(cmd.Context(), fn(cmd.Context(), s, t.f))
 	}
+}
+
+// notThere refuses the command called name on the server of the context called context.
+func notThere(name, context string) error {
+	return usage("%s works on this machine alone, not on the server of the context %s", name, context)
 }
 
 // alone runs fn, which needs no workspace or looks for it itself.
@@ -280,10 +285,15 @@ func (t *tree) kernel(fn func(context.Context, daemon.CommandOptions) error) fun
 		if t.f.context != "" {
 			return usage("%s works on this machine alone, so --context cannot be given", nameOf(cmd))
 		}
-		return fn(cmd.Context(), daemon.CommandOptions{
-			Workspace: workspace.Query{Dir: t.f.dir, File: t.f.file, Global: t.f.global, Project: t.f.project},
-			Version:   t.env.Version, Build: t.env.Build, Bundles: t.env.Bundles, Keyring: t.env.Keyring, Rules: rules.Official(), Stdout: t.env.Stdout, Stderr: t.env.Stderr,
-		})
+		return fn(cmd.Context(), kernelOptions(t.env, t.f))
+	}
+}
+
+// kernelOptions returns what a command about the kernel of the workspace runs with.
+func kernelOptions(env *Env, f *flags) daemon.CommandOptions {
+	return daemon.CommandOptions{
+		Workspace: workspace.Query{Dir: f.dir, File: f.file, Global: f.global, Project: f.project},
+		Version:   env.Version, Build: env.Build, Bundles: env.Bundles, Keyring: env.Keyring, Rules: rules.Official(), Stdout: env.Stdout, Stderr: env.Stderr,
 	}
 }
 

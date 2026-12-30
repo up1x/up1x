@@ -315,5 +315,11 @@ A signal, SIGINT or SIGTERM, stops a local kernel without waiting for its Runs:
 the outcome of one that is being invoked is then unknown. It asks the kernel of a
 server the same as `kernel/shutdown`, and another signal ends that server at once.
 
+`up1x kernel stop` calls `kernel/shutdown` and waits, up to 30s, until the process of
+the kernel is gone, and so its hold on the store. When a Run takes longer, the
+command fails, and the kernel still stops once that ends. It refuses a kernel
+service, which `up1x kernel install-service --uninstall` stops, and the kernel of
+a server. The next command that needs a kernel starts one.
+
 When it stops, a kernel ends its connections, stops every plugin instance
 ([`plugins.md`](plugins.md#instances)) and removes `kernel.json` and the socket.

@@ -113,6 +113,19 @@ func TestSudoPassesTheInputsOfACommand(t *testing.T) {
 	}
 }
 
+func TestSudoPassesTheArgumentsAndTheSecretInputsOfACommand(t *testing.T) {
+	k := sudoPlugin(t, rightPassword())
+	k.secrets = map[string]string{kept + "/value": "hunter2-value"}
+	spec, inputs := secretAndArgs(nil)
+	if o := k.invokeRoot("Command", "c", "run", spec, inputs, t.TempDir()); o.err != nil || o.logs["stdout"] != printed {
+		t.Errorf("run = %v, stdout %q, want %q", o.err, o.logs["stdout"], printed)
+	}
+	script := map[string]any{"script": `for a in "$@"; do printf '%s\000' "$a"; done`, "inputs": takesArgs}
+	if o := k.invokeRoot("Command", "c", "run", script, map[string]any{"args": awkward}, t.TempDir()); o.err != nil || o.logs["stdout"] != strings.Join(awkward, "\x00")+"\x00" {
+		t.Errorf("script = %v, stdout %q, want its arguments", o.err, o.logs["stdout"])
+	}
+}
+
 func TestSudoRunsRootProgramsWithTheVariablesOfTheRun(t *testing.T) {
 	k := sudoPlugin(t, rightPassword(), "EDITOR=vi")
 	k.secrets = map[string]string{"s/value": "hunter2"}
@@ -279,7 +292,12 @@ func TestSudoShowsNoSecretInProcessArguments(t *testing.T) {
 			}
 		})
 	}
-	o := k.invokeRoot("Command", "c", "run", map[string]any{"argv": []string{"sh", "-c", "echo started; sleep 2"}}, map[string]any{"v": value}, t.TempDir())
+	// v is a secret input, whose value the kernel gives.
+	k.secrets = map[string]string{kept + "/value": value}
+	o := k.invokeRoot("Command", "c", "run", map[string]any{
+		"argv":   []string{"sh", "-c", `[ "$UP1X_INPUT_V" = ` + value[:5] + `"${UP1X_INPUT_V#?????}" ] && echo started; sleep 2`},
+		"inputs": map[string]any{"properties": map[string]any{"v": map[string]any{"x-up1x-sensitive": true}}},
+	}, map[string]any{"v": refTo(kept)}, t.TempDir())
 	if o.err != nil || seen == 0 {
 		t.Errorf("run = %v, sudo seen %d times", o.err, seen)
 	}

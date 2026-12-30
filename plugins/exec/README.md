@@ -6,9 +6,10 @@ The Package `exec` runs programs: on your machine, as root, or on another machin
 ```yaml
 commands:
   test:
-    description: Run the tests of one package.
-    argv: [go, test]
+    description: Run the tests, or those that -run names.
+    argv: [go, test, ./...]
     env: { CGO_ENABLED: "0" }
+    inputs: { properties: { args: { type: array, items: { type: string }, x-up1x-args: true } } }
   greet:
     inputs: { properties: { who: { type: string, default: world } } }
     script: |
@@ -23,6 +24,10 @@ hello siti
 - `argv` is a program with its arguments, which no shell reads. A `script` goes to `sh`,
   or to the `interpreter` that you name.
 - An input such as `who` reaches the program as the variable `UP1X_INPUT_WHO`.
+  One of `type: string` gets the text as you type it, also `--with who=1.0`.
+- With an input that has `x-up1x-args: true`, a Command takes arguments: `up1x run test -- -run TestX`
+  runs that test alone. A `script` has them in `$1` and `$@`. A Policy that allows an agent to run
+  such a Command allows it with any arguments, and `go test -exec` runs another program.
 - On your machine, a Command runs in the folder of the workspace, or in `workdir` under it. On
   another one it runs in the home folder of the user there.
 - With `runIn: caller` it runs in the folder where you type `up1x run`, so a command of `up1x -g`
@@ -53,6 +58,18 @@ spec: {}
 ```
 
 After `up1x apply`, `up1x secret set gh` asks for the value.
+
+An input that you mark `x-up1x-sensitive: true` is a secret too, for one Run:
+
+```yaml
+commands:
+  login:
+    inputs: { properties: { password: { type: string, x-up1x-sensitive: true } } }
+    argv: [./login.sh] # It reads UP1X_INPUT_PASSWORD.
+```
+
+`up1x run login --inputs login.yaml` reads it from a file. What you write after `--with` may stay in
+the history of your shell.
 
 ## As root
 

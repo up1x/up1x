@@ -167,7 +167,7 @@ func at(v any, path ...string) any {
 	return v
 }
 
-var generalTools = []string{"up1x_run", "up1x_get", "up1x_list", "up1x_explain", "up1x_apply", "up1x_delete"}
+var generalTools = []string{"up1x_run", "up1x_get", "up1x_list", "up1x_explain", "up1x_apply", "up1x_delete", "up1x_cancel"}
 
 func TestAnMCPClientWithoutInitializeCallsTools(t *testing.T) {
 	t.Parallel()

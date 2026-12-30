@@ -2,6 +2,7 @@ package policy_test
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -761,19 +762,22 @@ func TestAProgramFromAnAgentIsAskedAboutWhoeverRunsIt(t *testing.T) {
 	const none, theOwner, anyone = "", "group:owner self", " self"
 	for name, tt := range map[string]struct {
 		req policy.Request
-		// target are the agents that wrote it, and above those that it comes from besides.
-		target, above []string
-		traits        kinds.Traits
-		viaAPI        bool
-		allow         string
-		local, serve  string
+		// target are the agents that wrote it, above those that wrote what makes the Run, and
+		// inputs those that chose its inputs.
+		target, above, inputs []string
+		traits                kinds.Traits
+		viaAPI                bool
+		allow                 string
+		local, serve          string
 	}{
-		"of a person":                      {req: owner},
-		"written by an agent":              {req: owner, target: budi, local: theOwner, serve: anyone},
-		"chosen by an agent":               {req: owner, above: budi, local: theOwner, serve: anyone},
-		"written by an agent that runs it": {req: agent, target: budi, local: theOwner, serve: anyone},
-		"of a person, that an agent runs":  {req: agent, serve: anyone},
-		"no program":                       {req: owner, target: budi, above: budi, traits: kinds.Traits{RunsPrograms: new(false)}},
+		"of a person":                                           {req: owner},
+		"written by an agent":                                   {req: owner, target: budi, local: theOwner, serve: anyone},
+		"made by what an agent wrote":                           {req: owner, above: budi, local: theOwner, serve: anyone},
+		"chosen by an agent":                                    {req: owner, inputs: budi, local: theOwner, serve: anyone},
+		"chosen by an agent that runs it":                       {req: agent, inputs: budi, local: theOwner, serve: anyone},
+		"written by an agent that runs it":                      {req: agent, target: budi, local: theOwner, serve: anyone},
+		"of a person, that an agent runs":                       {req: agent, serve: anyone},
+		"no program":                                            {req: owner, target: budi, above: budi, inputs: budi, traits: kinds.Traits{RunsPrograms: new(false)}},
 		"allowed by the name of the action, to nobody by name":  {req: agent, target: budi, allow: allow(byName), local: theOwner, serve: anyone},
 		"allowed to the agent, for the kind alone":              {req: agent, target: budi, allow: allow("principals: [\"agent:budi\"], kinds: [web.example.com/Service]"), local: theOwner, serve: anyone},
 		"allowed to the agent by the name of the action":        {req: agent, target: budi, allow: allow("principals: [\"agent:budi\"], " + byName)},
@@ -783,6 +787,9 @@ func TestAProgramFromAnAgentIsAskedAboutWhoeverRunsIt(t *testing.T) {
 		"allowed to both, and a person runs it":                 {req: owner, target: budi, allow: allow("principals: [\"agent:budi\", \"user:budi\"], " + byName)},
 		"allowed to the agent, and another agent wrote it":      {req: agent, target: []string{"agent:budi", "agent:siti"}, allow: allow("principals: [\"agent:budi\"], " + byName), local: theOwner, serve: anyone},
 		"allowed to the agent, and another agent is above it":   {req: agent, target: budi, above: []string{"agent:siti"}, allow: allow("principals: [\"agent:budi\"], " + byName), local: theOwner, serve: anyone},
+		"allowed to the agent, which chose the inputs":          {req: agent, inputs: budi, allow: allow("principals: [\"agent:budi\"], " + byName)},
+		"allowed to the agent, and another chose the inputs":    {req: agent, target: budi, inputs: []string{"agent:siti"}, allow: allow("principals: [\"agent:budi\"], " + byName), local: theOwner, serve: anyone},
+		"allowed by the name of the action, with its inputs":    {req: agent, inputs: budi, allow: allow(byName), local: theOwner, serve: anyone},
 		"allowed to the agent, and nobody knows who wrote it":   {req: agent, target: []string{policy.UnknownAgent}, allow: allow("principals: [\"agent:budi\"], " + byName), local: theOwner, serve: anyone},
 		"allowed to the agent, and written through the API":     {req: agent, target: budi, viaAPI: true, allow: allow("principals: [\"agent:budi\"], " + byName), local: theOwner, serve: anyone},
 		"allowed to the agent for one action, by another's Run": {req: agent, target: budi, allow: allow("principals: [\"agent:budi\"], actions: [status]"), local: theOwner, serve: anyone},
@@ -796,7 +803,7 @@ func TestAProgramFromAnAgentIsAskedAboutWhoeverRunsIt(t *testing.T) {
 					s.Traits.RunsPrograms = tt.traits.RunsPrograms
 				}
 				req := tt.req
-				req.Agents = tt.above
+				req.Agents, req.InputAgents = tt.above, tt.inputs
 				d := evaluate(t, e, s, req)
 				tree, err := e.set.EvaluateTree([]policy.Node{{Name: "web", Subject: s}}, req)
 				if err != nil {
@@ -856,6 +863,12 @@ func TestAProgramFromAnAgentIsOneQuestionWithWhatElseIsAsked(t *testing.T) {
 	if d := evaluate(t, e, s, owner); len(d.Obligations) != 1 || d.Obligations[0].Prompt != policy.PromptProgram {
 		t.Errorf("obligations of a program = %+v, want one that says so", d.Obligations)
 	}
+	req := owner
+	req.InputAgents = s.Agents
+	s.Agents = nil
+	if d := evaluate(t, e, s, req); len(d.Obligations) != 1 || d.Obligations[0].Prompt != policy.PromptInputs {
+		t.Errorf("obligations of inputs = %+v, want one that says so", d.Obligations)
+	}
 }
 
 func TestADecisionSaysAllItsCauses(t *testing.T) {
@@ -878,6 +891,25 @@ func TestADecisionSaysAllItsCauses(t *testing.T) {
 	want := "approval.irreversible\napproval.program agent:budi\napproval.policy ops\napproval.writer agent:budi\napproval.allow free"
 	if got := ids(evaluate(t, e, s, owner)); got != want {
 		t.Errorf("causes of what an agent wrote through the API =\n%s\nwant\n%s", got, want)
+	}
+	// In a tree, who chose the inputs of the Run is told once, and what is written of the
+	// Composition besides what is only assumed of a child.
+	assumed := s
+	assumed.Traits.Reversibility = ""
+	req := owner
+	req.InputAgents = []string{"agent:siti"}
+	tree, err := e.set.EvaluateTree([]policy.Node{{Name: ".", Subject: s}, {Name: "one", Subject: assumed}, {Name: "two", Subject: assumed}}, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var told []string
+	for _, c := range tree.Causes {
+		if c.ID == policy.PromptInputs || c.ID == policy.PromptIrreversible {
+			told = append(told, strings.TrimSpace(fmt.Sprint(c.ID, " ", c.Target, " ", c.Assumed)))
+		}
+	}
+	if diff := cmp.Diff([]string{"approval.irreversible  false", "approval.inputs  false", "approval.irreversible Service/web true", "approval.irreversible Service/web true"}, told); diff != "" {
+		t.Errorf("causes of a tree (-want +got):\n%s", diff)
 	}
 	// One that asks for nothing has none, whoever wrote it.
 	d := e.subject(t, e.service(t, "web", nil), nil, "deploy")

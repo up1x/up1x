@@ -85,6 +85,11 @@ func TestNodeTypesEnumAndNull(t *testing.T) {
 			t.Errorf("%s: NullAllowed = %v, want %v", name, got, want)
 		}
 	}
+	for name, want := range map[string]bool{"n": false, "ni": false, "s": true, "e": true, "c": true, "ec": true, "any": true, "strict": false, "closed": false, "nope": false} {
+		if got := root.Property(name).OnlyStrings(); got != want {
+			t.Errorf("%s: OnlyStrings = %v, want %v", name, got, want)
+		}
+	}
 	if !root.Property("closed").Closed() || root.Property("open").Closed() {
 		t.Error("Closed is wrong for closed or open")
 	}

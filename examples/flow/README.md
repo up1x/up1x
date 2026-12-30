@@ -19,7 +19,7 @@ Command/lint run Succeeded in 0s (run/…4e6f107c)
 run/…b2a9c26c: run of Command/deploy, asked by user:dev
   why: the Policy ask-before-deploy asks first
 ...
-Approve run/…b2a9c26c? [y/N] y
+Approve run/…b2a9c26c? [y = yes, n = reject, Enter = later] y
 Command/deploy run Succeeded in 0s (run/…b2a9c26c)
 Workflow/release run Succeeded in 6.3s (run/…eb041965)
 ```

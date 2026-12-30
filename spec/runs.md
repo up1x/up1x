@@ -387,7 +387,7 @@ such as one that left the files together with the object. When the store does no
 wrote them, as for an object whose deletion an older up1x began, they count as an agent's.
 
 Only an allow removes it that names the action, or has `traits: { runsPrograms: true }`,
-and names in `principals` each agent that the program comes from. As any, it frees
+and names in `principals` each agent that the program or its inputs come from. As any, it frees
 nothing that was written through the API. As any with `principals`, it covers only the
 Runs of those that it names: with the one below, a person who runs the Service that the
 agent applied is asked all the same.
@@ -435,7 +435,8 @@ Each obligation becomes an Input of type `approval`, named
 `<run>-<index>` from 0. Its `policies` name the Policies it merges, and are
 empty for a default obligation alone. Its `prompt` is what these Policies say in
 `message`, or else, for a default obligation, a message ID such as
-`approval.irreversible`, `approval.root`, `approval.program` or `approval.agent`. It expires
+`approval.irreversible`, `approval.root`, `approval.program`, `approval.inputs` or
+`approval.agent`. It expires
 after its `expiresIn`, 24 hours unless a Policy says otherwise.
 
 An approval is about a plan: the plan of a dry run of the action, or, for
@@ -449,15 +450,16 @@ a call of an action, the `inputs` that the call gives it; a value in them that i
 only once the Run is under way is `{"up1x.dev/unknown": [<attribute>]}`, and a literal
 that the action marks `x-up1x-sensitive` is `***`.
 In both, `why` says why the approval is asked for, as the kernel sees it: a list of
-`{id, target, agents, policy, message, contributions}`. `target` names, as `<Kind>/<name>`,
+`{id, target, assumed, agents, policy, message, contributions}`. `target` names, as `<Kind>/<name>`,
 the node of the tree of a Composition that it is about, when that is not the target of the
 Run. A client leaves out an `id` that it does not know.
 
 | `id` | Meaning |
 | --- | --- |
-| `approval.irreversible` | The action cannot be undone |
+| `approval.irreversible` | The action cannot be undone. With `assumed: true` nobody wrote its `reversibility`, so it only counts as such |
 | `approval.root` | It runs as root |
-| `approval.program` | It runs a program that comes from `agents` |
+| `approval.program` | It runs a program that comes from `agents`: they were the last to write the target, or the target of a Run above it |
+| `approval.inputs` | It runs a program, and its inputs come from `agents`, who may not have written the program. In the tree of a Composition it is about the Run, without `target` |
 | `approval.agent` | `agents`, the one that asks for the Run, needs a person for it |
 | `approval.policy` | The `require` of `policy`, which says `message` |
 | `approval.writer` | `agents` were the last to write the spec of the target, or of an Overlay that patches it |

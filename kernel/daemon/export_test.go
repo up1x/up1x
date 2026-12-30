@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io/fs"
 
+	"github.com/up1x/up1x/kernel/secret"
 	"github.com/up1x/up1x/kernel/storeloc"
 )
 
@@ -52,4 +53,16 @@ func Lock(dir string) (release func() error, err error) {
 		return nil, err
 	}
 	return f.Close, nil
+}
+
+// CutOff does the first n steps of Remove, and reports whether these are all of them.
+func (r *Removal) CutOff(kr secret.Keyring, n int) (all bool, err error) {
+	var keyStays bool
+	steps := r.steps(kr, &keyStays)
+	for _, step := range steps[:n] {
+		if err := step(); err != nil {
+			return false, err
+		}
+	}
+	return n == len(steps), nil
 }

@@ -12,8 +12,10 @@ func TestEachCauseIsALineAndAnUnknownOneIsNone(t *testing.T) {
 	t.Parallel()
 	list := []any{
 		map[string]any{"id": "approval.irreversible"},
+		map[string]any{"id": "approval.irreversible", "assumed": true},
 		map[string]any{"id": "approval.root", "target": "App/a-web"},
 		map[string]any{"id": "approval.program", "agents": []any{"agent:", "agent:budi"}},
+		map[string]any{"id": "approval.inputs", "agents": []any{"agent:budi"}},
 		map[string]any{"id": "approval.agent", "agents": []any{"agent:budi"}},
 		map[string]any{"id": "approval.writer", "agents": []any{"agent:budi"}},
 		map[string]any{"id": "approval.policy", "policy": "pay", "message": "ask finance"},
@@ -27,8 +29,10 @@ func TestEachCauseIsALineAndAnUnknownOneIsNone(t *testing.T) {
 	}
 	want := []string{
 		"it cannot be undone",
+		"nothing says that it can be undone",
 		"App/a-web: it runs as root",
 		"it runs a program that comes from an agent and agent:budi",
+		"agent:budi chose its inputs",
 		"agent:budi asks for it",
 		"agent:budi wrote its spec last",
 		"the Policy pay asks first: ask finance",

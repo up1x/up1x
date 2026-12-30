@@ -481,19 +481,24 @@ func (n Node) Branches() bool {
 // NullAllowed reports whether a member whose value is null may be valid
 // where the Node describes it. A Node without schemas allows it, so that
 // validation reports the member itself.
-func (n Node) NullAllowed() bool {
-	for _, p := range n.ptrs {
-		if !n.s.allowsNull(p, map[string]bool{}) {
-			return false
-		}
-	}
-	return true
+func (n Node) NullAllowed() bool { return n.allows("null") }
+
+// OnlyStrings reports whether a string may be valid where the Node describes it, and
+// no other value than null.
+func (n Node) OnlyStrings() bool {
+	return n.allows("string") && !slices.ContainsFunc([]string{"boolean", "number", "array", "object"}, n.allows)
 }
 
-// allowsNull reports whether the schema at ptr alone may accept null, by its
-// type, const and enum and by the branches of its anyOf and oneOf. It errs
-// towards true; validation decides in the end.
-func (s *Schema) allowsNull(ptr string, seen map[string]bool) bool {
+// allows reports whether a value of the JSON type typ, where number stands for integer
+// too, may be valid where the Node describes it.
+func (n Node) allows(typ string) bool {
+	return all(n.ptrs, func(p string) bool { return n.s.allows(p, typ, map[string]bool{}) })
+}
+
+// allows reports whether the schema at ptr alone may accept a value of the
+// JSON type typ, by its type, const and enum and by the branches of its anyOf
+// and oneOf. It errs towards true; validation decides in the end.
+func (s *Schema) allows(ptr, typ string, seen map[string]bool) bool {
 	if seen[ptr] {
 		return true
 	}
@@ -502,13 +507,13 @@ func (s *Schema) allowsNull(ptr string, seen map[string]bool) bool {
 	case bool:
 		return v
 	case map[string]any:
-		if t, ok := v["type"]; ok && !typeAllowsNull(t) {
+		if t, ok := v["type"]; ok && !typeAllows(t, typ) {
 			return false
 		}
-		if hasKey(v, "const") && v["const"] != nil {
+		if hasKey(v, "const") && typeOf(v["const"]) != typ {
 			return false
 		}
-		if e, ok := v["enum"].([]any); ok && !slices.Contains(e, nil) {
+		if e, ok := v["enum"].([]any); ok && !slices.ContainsFunc(e, func(v any) bool { return typeOf(v) == typ }) {
 			return false
 		}
 		for _, k := range []string{"anyOf", "oneOf"} {
@@ -519,7 +524,7 @@ func (s *Schema) allowsNull(ptr string, seen map[string]bool) bool {
 			some := false
 			for i := range branches {
 				b := s.node([]string{ptr + "/" + k + "/" + strconv.Itoa(i)})
-				if all(b.ptrs, func(p string) bool { return s.allowsNull(p, seen) }) {
+				if all(b.ptrs, func(p string) bool { return s.allows(p, typ, seen) }) {
 					some = true
 					break
 				}
@@ -532,14 +537,30 @@ func (s *Schema) allowsNull(ptr string, seen map[string]bool) bool {
 	return true
 }
 
-func typeAllowsNull(t any) bool {
-	switch v := t.(type) {
-	case string:
-		return v == "null"
-	case []any:
-		return slices.Contains(v, any("null"))
+// typeAllows reports whether t, the value of the keyword type, names typ.
+func typeAllows(t any, typ string) bool {
+	names, ok := t.([]any)
+	if !ok {
+		names = []any{t}
 	}
-	return true
+	return slices.Contains(names, any(typ)) || typ == "number" && slices.Contains(names, any("integer"))
+}
+
+// typeOf returns the JSON type of v, a value in the value model.
+func typeOf(v any) string {
+	switch v.(type) {
+	case nil:
+		return "null"
+	case bool:
+		return "boolean"
+	case string:
+		return "string"
+	case []any:
+		return "array"
+	case map[string]any:
+		return "object"
+	}
+	return "number"
 }
 
 func all(ptrs []string, f func(string) bool) bool {

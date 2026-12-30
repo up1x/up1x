@@ -72,6 +72,7 @@ func TestPrivilegedArgvSaysWhyItIsNotFixed(t *testing.T) {
 		"on another Host":    {plain, "Command", "c", "run", map[string]any{"argv": argv, "host": "host/server"}, "runs on host/server, not on this machine"},
 		"a script":           {plain, "Command", "c", "run", map[string]any{"script": "id\n", "interpreter": []string{"/bin/sh"}}, "a script"},
 		"inputs":             {plain, "Command", "c", "run", map[string]any{"argv": argv, "inputs": map[string]any{"type": "object"}}, "inputs"},
+		"arguments":          {plain, "Command", "c", "run", map[string]any{"argv": argv, "inputs": takesArgs}, "its arguments come from each Run"},
 		"env":                {plain, "Command", "c", "run", map[string]any{"argv": argv, "env": map[string]any{"A": "secret-value"}}, "its env"},
 		"env.allow":          {forwards, "Command", "c", "run", map[string]any{"argv": argv}, "env.allow in the user configuration passes EDITOR, TOKEN"},
 		"a relative program": {plain, "Command", "c", "run", map[string]any{"argv": []string{"./deploy"}}, "relative"},

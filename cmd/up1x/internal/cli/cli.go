@@ -18,6 +18,7 @@ import (
 
 	"go.yaml.in/yaml/v4"
 
+	"github.com/up1x/up1x/cmd/up1x/internal/steps"
 	"github.com/up1x/up1x/kernel/api"
 	"github.com/up1x/up1x/kernel/daemon"
 	"github.com/up1x/up1x/kernel/jcs"
@@ -143,6 +144,9 @@ func (e *Env) stdinTerminal() bool {
 
 // errInterrupted ends a command that the user stopped while it waited for their answer.
 var errInterrupted = errors.New("interrupted")
+
+// errLater is the answer of a person who leaves a question for later, so that it still waits.
+var errLater = errors.New("left for later")
 
 // typed returns what read reads from the terminal, or errInterrupted as soon as ctx ends.
 // Nothing ends a read of a terminal, so that one goes on until the program ends.
@@ -332,6 +336,20 @@ type session struct {
 	// refusal of one that a server did not count.
 	answered int
 	refused  error
+	// postponed are the Runs of which the person left a question for later.
+	postponed map[string]bool
+
+	// ended gives the steps of the Runs waited for once they ended, and passed is how far
+	// the logs of these had come before the command asked anything.
+	ended  steps.Ended
+	passed map[string]int64
+	// tellsSteps makes the command tell how each step ended, as up1x run does, also when it
+	// waits for many Runs.
+	tellsSteps bool
+	// follows is set while up1x approve waits for a step whose whole it waits for next, and
+	// failed is that step, or the one below it, that failed.
+	follows bool
+	failed  *runObject
 
 	// patience is how long a call goes on while the kernel is away. It is zero until the
 	// command waits for a Run, as a call before that is not made twice.
@@ -343,6 +361,25 @@ type session struct {
 	// unsure holds the answers of which it is not known whether they count, as the kernel
 	// went away, by the Input and the version of it that they are to.
 	unsure map[api.AnswerParams]string
+}
+
+// begin returns a session without a workspace yet, whose remote is the server that --context
+// or the environment names, if any.
+func begin(env *Env, f *flags) (*session, error) {
+	cfg, err := readConfig()
+	if err != nil {
+		return nil, err
+	}
+	// Root is refused before the workspace is looked for, so that sudo up1x
+	// says what to do rather than that the workspace is another user's.
+	if os.Getuid() == 0 && !cfg.AllowRoot && !principal.AllowRoot(env.getenv(principal.EnvAllowRoot)) {
+		return nil, principal.ErrRoot
+	}
+	s := &session{env: env, cfg: cfg, markers: principal.Markers(env.Environ), asked: map[string]bool{}, shown: map[string]bool{}}
+	s.agent = len(s.markers) > 0
+	s.styled = f.output == "" && env.styles(s.agent)
+	s.remote, err = namedContext(env, f, cfg)
+	return s, err
 }
 
 // open opens the session of the workspace, and finds its store when
@@ -360,19 +397,11 @@ func open(env *Env, f *flags, locate bool) (*session, error) {
 	if file == "" && !f.global && f.project == "" {
 		file = env.getenv(workspace.EnvFile)
 	}
-	cfg, err := readConfig()
+	s, err := begin(env, f)
 	if err != nil {
 		return nil, err
 	}
-	// Root is refused before the workspace is looked for, so that sudo up1x
-	// says what to do rather than that the workspace is another user's.
-	if os.Getuid() == 0 && !cfg.AllowRoot && !principal.AllowRoot(env.getenv(principal.EnvAllowRoot)) {
-		return nil, principal.ErrRoot
-	}
-	s := &session{env: env, cfg: cfg, markers: principal.Markers(env.Environ), asked: map[string]bool{}, shown: map[string]bool{}}
-	if s.remote, err = namedContext(env, f, cfg); err != nil {
-		return nil, err
-	}
+	cfg := s.cfg
 	if s.remote == nil {
 		if s.entry, err = workspace.Find(workspace.Query{Dir: dir, File: file, Global: f.global, Project: f.project}); err != nil {
 			return nil, usage("%v", err)
@@ -401,8 +430,6 @@ func open(env *Env, f *flags, locate bool) (*session, error) {
 			return nil, err
 		}
 	}
-	s.agent = len(s.markers) > 0
-	s.styled = f.output == "" && env.styles(s.agent)
 	warnConfig(env, cfg)
 	return s, nil
 }

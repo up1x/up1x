@@ -23,9 +23,12 @@ Command/reset run awaits approval (run/…d0b8a9b9); run: up1x approve 01a2b75a-
 ```
 
 You run that `up1x approve` in your own terminal. It shows what will run and why it asks, and
-then you answer. After a yes it prints what the command prints. `up1x status` lists all that waits.
-When a step of a Workflow waits, the agent gets the `up1x approve` of that step, and the
-Workflow goes on by itself after your yes.
+then you answer: `y` runs it, `n` rejects it, and Enter leaves it waiting. After a yes it prints
+what the command prints. `up1x status` lists all that waits, and `up1x approve` without an id
+asks you about each of these, the oldest first.
+When a step of a Workflow waits, the agent gets the `up1x approve` of that step. After your
+yes the command stays with the Workflow and asks you about its next steps too. If you leave
+it, the Workflow goes on by itself until a step waits again.
 
 ### Let it run what it writes
 
@@ -65,11 +68,16 @@ place of `"-C"` and the folder. The agent then has these tools:
 | --- | --- |
 | `up1x_list`, `up1x_get`, `up1x_explain` | Read Objects, Runs, logs and kinds |
 | `up1x_run` | Run an Action, such as a Command |
+| `up1x_cancel` | Stop a Run |
 | `up1x_apply` | Add or change an Object, after it saw the difference |
 | `up1x_delete` | Delete an Object |
 
 With `up1x mcp --action-tools` it also gets a tool for each Action, such as
 `command_run`, or `lamp_on` for a kind of your own.
+
+The agent gets what a command printed with the answer. Of a Workflow it gets each step, and what
+a step that failed printed. For a Run that takes long it calls `up1x_get` with `wait`, which
+answers once the Run ends or needs you.
 
 An Object that the agent adds is only in the store, not in your files. What a file says of an
 Object, the agent cannot change. It can add to it, or delete the Object until your next
@@ -97,12 +105,16 @@ ask you:
   "run": "01a2b76d-6cbb-7a39-a497-be5c7c174f8f",
   "target": "Command/reset",
   "why": [
-    "it cannot be undone",
+    "nothing says that it can be undone",
     "agent:dev asks for it",
     "the Policy ask-before-reset asks first"
   ]
 }
 ```
+
+When the agent gives a command of yours an input, `why` also says `agent:dev chose its inputs`:
+check the inputs. When it says `it runs a program that comes from agent:dev`, the agent wrote
+the command itself, or a workflow that runs it: read all of it.
 
 Such a Policy covers only what your files declare. A command that the agent wrote itself asks
 first, also when you are the one who runs it.

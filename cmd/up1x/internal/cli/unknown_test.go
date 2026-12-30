@@ -93,9 +93,12 @@ func TestApproveTellsWhatBecameOfARunWhoseKernelWasKilled(t *testing.T) {
 		if r := w.up1x(opts{terminal: true}, "approve", run, "--reject"); r.code != cli.ExitUsage || !strings.Contains(r.stderr, "up1x cancel ") {
 			t.Errorf("approve --reject = %d %q, want 2 and up1x cancel", r.code, r.stderr)
 		}
-		// No answer is the default.
-		if r := w.up1x(opts{terminal: true, stdin: "\n"}, "approve", run); r.code != cli.ExitUsage || !strings.Contains(r.stderr, "nothing was answered") {
-			t.Errorf("approve with an empty line = %d %q, want 2", r.code, r.stderr)
+		// No answer is the default, and one that is none is asked for again.
+		for typed, asked := range map[string]int{"\n": 1, "": 1, tc.answer: 1, "retyr\n\n": 2} {
+			r := w.up1x(opts{terminal: true, stdin: typed}, "approve", run)
+			if r.code != cli.ExitAwaiting || strings.Count(r.stderr, "[retry/assume-succeeded/assume-failed]: ") != asked || !strings.Contains(r.stderr, "outcome is not known") || !strings.HasSuffix(r.stderr, "up1x approve "+run+"\n") {
+				t.Errorf("approve answered %q = %d %q, want 4 after %d questions, and the command that answers", typed, r.code, r.stderr, asked)
+			}
 		}
 		if phase, _ := w.runPhase(run); phase != "AwaitingInput" {
 			t.Fatalf("the Run is %s before it is answered", phase)
@@ -107,6 +110,31 @@ func TestApproveTellsWhatBecameOfARunWhoseKernelWasKilled(t *testing.T) {
 		if phase, _ := w.runPhase(run); r.code != tc.code || phase != tc.phase || !strings.Contains(r.stderr, "may have taken effect all the same") ||
 			!strings.Contains(r.stderr, "[retry/assume-succeeded/assume-failed]: ") {
 			t.Errorf("approve with %s = %d %q %q and the Run is %s, want %d and %s", tc.answer, r.code, r.stdout, r.stderr, phase, tc.code, tc.phase)
+		}
+	}
+}
+
+func TestApproveWithoutANameAsksWhatBecameOfARun(t *testing.T) {
+	t.Parallel()
+	w := newOnce(t)
+	w.fleet("m1: { size: 1 }")
+	w.must("apply")
+	gate := filepath.Join(t.TempDir(), "gate")
+	run := w.awaited(w.cutOff(gate, "run", "m/m1", "once", "--with", "do=wait", "--with", "file="+gate))
+	if err := os.WriteFile(gate, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const asks = "[retry/assume-succeeded/assume-failed]: "
+	for _, tc := range []struct {
+		typed, phase string
+		code         int
+	}{
+		{"\n", "AwaitingInput", cli.ExitAwaiting},
+		{"retry\n", "Succeeded", cli.ExitSucceeded},
+	} {
+		r := w.up1x(opts{terminal: true, stdin: tc.typed}, "approve")
+		if phase, _ := w.runPhase(run); r.code != tc.code || phase != tc.phase || strings.Count(r.stderr, asks) != 1 {
+			t.Errorf("approve answered %q = %d %q %q and the Run is %s, want one question, %d and %s", tc.typed, r.code, r.stdout, r.stderr, phase, tc.code, tc.phase)
 		}
 	}
 }

@@ -116,7 +116,7 @@ func TestTheReleaseOfTheExampleAsksForTheApprovalOfItsDeploy(t *testing.T) {
 	w := newWorldOf(t, "flow")
 	w.must(commands[0]...)
 	p := w.onTerminal(commands[1]...)
-	p.sees("[y/N]")
+	p.sees(question)
 	if !strings.Contains(p.screen(), ": run of Command/deploy, asked by ") {
 		t.Errorf("the question is not about deploy:\n%s", p.screen())
 	}

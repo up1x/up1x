@@ -834,6 +834,9 @@ func TestARunThatWaitsForItsLockNamesWhoHoldsIt(t *testing.T) {
 	since := func() any { return e.get(waiting).Status.Conditions[0].(map[string]any)["lastTransitionTime"] }
 	before := since()
 	says(waiting, "waits for run/"+running+", which runs on the same object")
+	if got := run.WaitsForRun(e.get(waiting).Status); got != running {
+		t.Errorf("it waits for the Run %q, want %s", got, running)
+	}
 	if after := since(); after != before {
 		t.Errorf("it waits since %v, want still %v", after, before)
 	}

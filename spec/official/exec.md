@@ -34,8 +34,8 @@ is asked first about what comes from an agent ([`runs.md`](../runs.md#programs-f
   reads from standard input, `[sh]` when none is written. It is
   run in the live workspace folder, or in `workdir` under it. Its inputs
   reach the program as `UP1X_INPUT_<NAME>` (the name in capitals, `-` as
-  `_`) and are never put into the command line: a string as it is, any
-  other value as JSON. `spec.env` is added to the environment of the user
+  `_`): a string as it is, any
+  other value as JSON. Only the input for arguments (below) is put into the command line. `spec.env` is added to the environment of the user
   and replaces variables of the same name. Exactly one of `argv` and
   `script` is written. With `privileged: true` the
   command runs as root.
@@ -53,6 +53,26 @@ is asked first about what comes from an agent ([`runs.md`](../runs.md#programs-f
 
   In `argv` and `env`, `${...}` is a template, and `$${NAME}` stands for the
   text `${NAME}`.
+- **Arguments.** The input that the schema `inputs` marks `x-up1x-args: true` right in its
+  `properties`, not through `$ref` or `allOf`, a list of strings, holds arguments of the
+  program, which `up1x run <name> -- <arguments>` gives. They come
+  after those of `argv`, one for each string, and no shell reads them. Its variable is
+  there too. Without such an input `--` is refused, and more than one refuses the apply. An empty
+  list, or none, leaves the command line as it is.
+
+  Those of a `script` come after `interpreter`. When that is not written, or is `sh`, `bash`,
+  `dash`, `ksh` or `zsh` alone, also by its path, the shell runs as `sh -s -- <arguments>`, so
+  the script has them in `$1` and `$@`. Any other interpreter says itself that it reads the script
+  from standard input, or it takes the first argument for the name of a file:
+  `[bash, -e, -s, --]`, or `[python3, "-"]`, which has them in `sys.argv`.
+- **Secret inputs.** The program gets the value of an input that the schema marks
+  `x-up1x-sensitive: true` ([`runs.md`](../runs.md#sensitive-inputs)), also of one inside an
+  object or a list, there always as text. The Run and its log do not show it. A reference
+  `{secret, key}` in place of the value works for one that `spec.secrets` of the Command holds
+  too; any other, also one of its Host, fails the Run with `SecretNotReferenced` before the program starts. So does
+  a retry of a Run that was given the value itself, which is not kept, and a step of a Workflow that
+  passes on a secret input of the Workflow. An input for arguments never holds a secret: the Run
+  fails with `InvalidInput` before the program starts.
 - `secrets` are variables whose values Secrets hold:
   `secrets: { TOKEN: { secret: gh, key: value } }`, with the value written by
   `up1x secret set gh`. The program gets them as it gets `env`, on this machine, as root

@@ -3,6 +3,35 @@
 What changes in up1x: the command line, the kernel and the plugins. A line about
 one plugin starts with its name.
 
+## Unreleased
+
+### Added
+
+- `up1x approve` without an id asks in a terminal about all that waits, one Run after the other.
+- An agent over MCP gets the end of the log of a Run with the answer, and its steps with why each failed.
+- MCP: `up1x_get` of a Run waits up to 50 seconds for its end with `wait`, and lists its steps with the subresource `runs`.
+- MCP: `up1x_cancel` cancels a Run.
+- `up1x kernel stop` stops the kernel of the workspace once no Run is Running.
+- `up1x workspace remove` forgets one workspace, with its store, and leaves your own files.
+- `exec`: a Command with an input marked `x-up1x-args: true` takes arguments, such as `up1x run test -- -run TestX`.
+
+### Changed
+
+- `up1x approve` of a step of a Workflow then stays with that Workflow in a terminal, and asks about its next steps in place.
+- `y` approves, `n` rejects and Enter leaves an approval for later, in every command that asks. In `up1x approve`, `n` left the Run waiting until now.
+- Enter leaves a question of a Workflow for later, and up1x asks again after a mistyped choice.
+- A command whose Run waits for one that awaits an answer names the `up1x approve` for it and exits with 4; MCP also answers at once.
+- An approval tells a program that an agent wrote from one whose inputs it chose, and says when nobody wrote whether an action can be undone.
+- `up1x workspace list` shows in the column KERNEL whether each kernel runs, in place of STATE, and in PROBLEM what does not load or whose folder is missing.
+- MCP names the arguments that a tool takes when it gets a wrong one.
+- `up1x run --with tag=1.0` gives an input that takes only text what you typed, without quotes for YAML.
+- `up1x run` without a required input, or with an action that is not there, prints the command that gives the input.
+- After a rejection up1x tells how to go on, and `up1x approve --reject` prints how the Run ended.
+
+### Fixed
+
+- `exec`: a Command gets the value of an input marked `x-up1x-sensitive`, in place of the name of the Secret that keeps it.
+
 ## 0.1.0-alpha.2
 
 The five plugins now come with up1x, up1x no longer asks for trust in your own files, and a Run that waits or fails says why.

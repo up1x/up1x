@@ -77,6 +77,17 @@ func TestSSHArgumentsArriveAsTheyAreOnTheHost(t *testing.T) {
 	}
 }
 
+func TestSSHCommandsGetTheirArgumentsAndSecretInputs(t *testing.T) {
+	k := sshPlugin(t, sshPassword())
+	k.hosts, k.secrets = map[string]map[string]any{"server": on("srv", "localhost", nil)}, map[string]string{kept + "/value": "hunter2-value"}
+	spec, inputs := secretAndArgs(map[string]any{"host": "host/server"})
+	for name, invoke := range map[string]func(string, string, string, map[string]any, map[string]any, string) outcome{"user": k.invoke, "root": k.invokeRoot} {
+		if o := invoke("Command", "c", "run", spec, inputs, t.TempDir()); o.err != nil || o.logs["stdout"] != printed {
+			t.Errorf("%s: run = %v, stdout %q, want %q", name, o.err, o.logs["stdout"], printed)
+		}
+	}
+}
+
 func TestSSHAccountOfRootRunsNothingWithPrivilegeUser(t *testing.T) {
 	k := sshPlugin(t, "")
 	ran := filepath.Join(shared(t), "ran")
@@ -533,14 +544,17 @@ func TestSSHValuesAreInNoProcessArguments(t *testing.T) {
 		})
 	}
 	k.hosts = map[string]map[string]any{"server": on("srv", "localhost", nil)}
+	// v is a secret input, whose value the kernel gives.
+	k.secrets = map[string]string{kept + "/value": value}
+	secretV := map[string]any{"properties": map[string]any{"v": map[string]any{"x-up1x-sensitive": true}}}
 	for _, root := range []bool{false, true} {
 		once = sync.Once{}
-		spec := map[string]any{"host": "host/server", "argv": []string{"sh", "-c", `printf '%s' "$UP1X_INPUT_V"; echo; sleep 2`}, "privileged": root}
+		spec := map[string]any{"host": "host/server", "argv": []string{"sh", "-c", `printf '%s' "$UP1X_INPUT_V"; echo; sleep 2`}, "privileged": root, "inputs": secretV}
 		var o outcome
 		if root {
-			o = k.invokeRoot("Command", "c", "run", spec, map[string]any{"v": value}, t.TempDir())
+			o = k.invokeRoot("Command", "c", "run", spec, map[string]any{"v": refTo(kept)}, t.TempDir())
 		} else {
-			o = k.invoke("Command", "c", "run", spec, map[string]any{"v": value}, t.TempDir())
+			o = k.invoke("Command", "c", "run", spec, map[string]any{"v": refTo(kept)}, t.TempDir())
 		}
 		if o.err != nil || o.logs["stdout"] != value+"\n" {
 			t.Errorf("root %t: run = %v, stdout %q", root, o.err, o.logs["stdout"])

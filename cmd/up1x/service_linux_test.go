@@ -179,9 +179,9 @@ func TestAServiceOfTheKernelEndsForGoodOnceItsFolderIsGone(t *testing.T) {
 	if got := show(); !strings.Contains(got, "ActiveState=active") {
 		t.Errorf("the service of the folder that is back is %s, want it active", got)
 	}
-	w.lists("with the folder back", "loaded running")
+	w.lists("with the folder back", "running running")
 	move(w.ws, away)
-	w.lists("without the folder", "folder missing stopped")
+	w.lists("without the folder", "stopped stopped folder missing")
 	if r := w.from(w.repo, "kernel", "install-service", "--uninstall", "-C", w.ws); r.code != 0 || svc.Installed() {
 		t.Errorf("uninstall = %d %q %q, file there %v", r.code, r.stdout, r.stderr, svc.Installed())
 	}

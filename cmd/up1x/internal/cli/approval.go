@@ -7,11 +7,15 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/up1x/up1x/cmd/up1x/internal/steps"
 	"github.com/up1x/up1x/cmd/up1x/internal/why"
 	"github.com/up1x/up1x/kernel/api"
 	"github.com/up1x/up1x/kernel/expr"
+	"github.com/up1x/up1x/kernel/ids"
 	"github.com/up1x/up1x/kernel/kinds"
+	"github.com/up1x/up1x/kernel/render"
 	kernelrun "github.com/up1x/up1x/kernel/run"
+	"github.com/up1x/up1x/kernel/sudoers"
 	"github.com/up1x/up1x/kernel/value"
 )
 
@@ -28,6 +32,67 @@ func (s *session) showApproval(ctx context.Context, name string, in inputObject)
 	}
 	printApproval(tableLine(s), name, r, in.Spec.Plan)
 	return nil
+}
+
+// askApproval shows what the approval in of the Run named name is about and asks for it. It
+// returns approve, reject, or errLater, whichever command asks.
+func (s *session) askApproval(ctx context.Context, name string, in inputObject) (string, error) {
+	if err := s.showApproval(ctx, name, in); err != nil {
+		return "", err
+	}
+	return s.askFor(ctx, msg(msgApproveQuestion, shortID(name)), func(line string) (string, bool) {
+		switch strings.ToLower(strings.TrimSpace(line)) {
+		case "y", "yes":
+			return kinds.AnswerApprove, true
+		case "n", "no":
+			return kinds.AnswerReject, true
+		}
+		return "", false
+	})
+}
+
+// leave keeps the command from asking for the answers to pending, which the person left for
+// later.
+func (s *session) leave(pending []inputObject) {
+	if s.postponed == nil {
+		s.postponed = map[string]bool{}
+	}
+	for _, in := range pending {
+		s.postponed[in.Spec.RunRef] = true
+		s.asked[in.Metadata.Name] = true
+	}
+}
+
+// rejects reports whether the answer p rejects the Input in, which denies its Run.
+func rejects(in inputObject, p api.AnswerParams) bool {
+	return p.Reject || in.Spec.Type == kinds.InputApproval && p.Value == kinds.AnswerReject
+}
+
+// tellRejected tells what follows from the rejection of the Input in of the Run named name,
+// where the end of that Run does not show it, and how to go on. What the caller may not read
+// is left out.
+func (s *session) tellRejected(ctx context.Context, name string, in inputObject) {
+	r, err := s.run(ctx, name)
+	if err != nil {
+		return
+	}
+	if t := r.Spec.Target; r.Spec.ParentRun == "" && r.Metadata.Labels[kernelrun.LabelLifecycle] == render.LifecycleDelete &&
+		r.Spec.CausedBy != nil && r.Spec.CausedBy.Apply != nil {
+		say(s.env.Stdout, "%s\n", msg(msgPruneStays, sudoers.Printable(t.Kind+"/"+t.Name)))
+		return
+	}
+	// A step is run again with the whole that it is of.
+	top, err := s.topOf(ctx, r)
+	if err != nil {
+		return
+	}
+	switch id := ids.Short(top.Metadata.Name, nil); {
+	case !steps.Has(top):
+	case top.Metadata.Name != name:
+		say(s.env.Stdout, "%s\n", msg(msgStepRejected, titleOf(top), id))
+	case requested(in):
+		say(s.env.Stdout, "%s\n", msg(msgAskRejected, id))
+	}
 }
 
 // printApproval writes with line what an approval of the Run r, named name, is about:

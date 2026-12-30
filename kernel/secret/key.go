@@ -63,6 +63,15 @@ const keyringAccount = "key"
 // key of the store with the id storeID.
 func KeyringService(storeID string) string { return "up1x.dev/store/" + storeID }
 
+// ForgetKey removes the key of the store with the id storeID from kr, where it need
+// not be. Nil is the keyring of the system.
+func ForgetKey(kr Keyring, storeID string) error {
+	if kr == nil {
+		kr = SystemKeyring()
+	}
+	return kr.Delete(KeyringService(storeID), keyringAccount)
+}
+
 // KeyError is the error of a key of a store that cannot be read. Values of
 // Secrets cannot be written or opened without it, and no new key is made
 // in its place.

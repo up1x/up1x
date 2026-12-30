@@ -46,12 +46,12 @@ func TestAScheduleThatWillNotRunByItselfIsWarnedOf(t *testing.T) {
 	for name, tt := range map[string]struct{ more, message, suggestion string }{
 		"a Command": {
 			trigger("command/backup", "run"),
-			"the Run of command/backup that Trigger/save makes waits for an approval each time: it cannot be undone",
+			"the Run of command/backup that Trigger/save makes waits for an approval each time: nothing says that it can be undone",
 			`{ name: command-backup-run-event, kind: Command, action: run, via: event, if: "object.metadata.name == 'backup'", allow: true }`,
 		},
 		"a Command that a Policy allows":                 {trigger("command/backup", "run") + allow("event"), "", ""},
 		"an action that reads":                           {trigger("host/local", "probe"), "", ""},
-		"a Workflow":                                     {trigger("workflow/night", "run"), "the step clean of workflow/night, which Trigger/save runs, waits for an approval each time: it cannot be undone", `via: orchestrator, if: "object.metadata.name == 'tidy'", allow: true }`},
+		"a Workflow":                                     {trigger("workflow/night", "run"), "the step clean of workflow/night, which Trigger/save runs, waits for an approval each time: nothing says that it can be undone", `via: orchestrator, if: "object.metadata.name == 'tidy'", allow: true }`},
 		"a Workflow whose step a Policy allows":          {trigger("workflow/night", "run") + allow("orchestrator"), "", ""},
 		"a Command that a Policy allows for the Trigger": {trigger("command/backup", "run") + allowIf("event", "plugin:events", 0), "", ""},
 		"a Workflow whose step a Policy allows for it":   {trigger("workflow/night", "run") + allowIf("orchestrator", "plugin:flow", 1), "", ""},
@@ -59,7 +59,7 @@ func TestAScheduleThatWillNotRunByItselfIsWarnedOf(t *testing.T) {
 		"a Trigger that is stopped":                      {strings.Replace(trigger("command/backup", "run"), "{ source:", "{ suspend: true, source:", 1), "", ""},
 		"a Command that a Policy has a person see": {
 			trigger("command/backup", "run") + "policies: [{ name: look, kind: Command, action: run, approve: owner }]\n",
-			"the Run of command/backup that Trigger/save makes waits for an approval each time: it cannot be undone, and the Policy look asks first", "change what asks for it",
+			"the Run of command/backup that Trigger/save makes waits for an approval each time: nothing says that it can be undone, and the Policy look asks first", "change what asks for it",
 		},
 	} {
 		w.write("up1x.yaml", root+tt.more)

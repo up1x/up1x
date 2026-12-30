@@ -20,8 +20,12 @@ const (
 	msgNeedsConfirm     = "NeedsConfirmation"
 	msgAgentNoConfirm   = "AgentCannotConfirm"
 	msgConfirmQuestion  = "ConfirmQuestion"
+	msgApproveNothing   = "ApproveNothing"
+	msgApproveUnnamed   = "ApproveUnnamed"
 	msgApproveQuestion  = "ApproveQuestion"
-	msgNotApproved      = "NotApproved"
+	msgPruneStays       = "PruneStays"
+	msgStepRejected     = "StepRejected"
+	msgAskRejected      = "AskRejected"
 	msgServiceQuestion  = "ServiceQuestion"
 	msgServiceLater     = "ServiceLater"
 	msgServiceFailed    = "ServiceFailed"
@@ -46,6 +50,9 @@ const (
 	msgRunAmbiguous     = "RunAmbiguous"
 	msgRunNeedsKind     = "RunNeedsKind"
 	msgRunNothing       = "RunNothing"
+	msgRunActions       = "RunActions"
+	msgRunGiveInput     = "RunGiveInput"
+	msgRunMissing       = "RunMissingInputs"
 	msgLogsNone         = "LogsNone"
 	msgLogsFile         = "LogsFile"
 	msgLogsDocker       = "LogsDocker"
@@ -73,7 +80,9 @@ const (
 	msgInterrupted      = "Interrupted"
 	msgInterruptedAll   = "InterruptedAll"
 	msgAwaitingUnknown  = "AwaitingUnknown"
+	msgAwaitingAnswer   = "AwaitingAnswer"
 	msgWaitsFor         = "WaitsFor"
+	msgWaitsForAnswer   = "WaitsForAnswer"
 	msgUnknownReject    = "UnknownNotRejected"
 	msgInitWritten      = "InitWritten"
 	msgSpecCut          = "SpecCut"
@@ -119,6 +128,20 @@ const (
 	msgOtherOrphanStore    = "OtherOrphanStore"
 	msgAgentCannotLink     = "AgentCannotLinkStore"
 	msgNoWorkspaces        = "NoWorkspaces"
+	msgAgentCannotRemove   = "AgentCannotRemoveWorkspace"
+	msgNothingKept         = "NothingKept"
+	msgRemovesWorkspace    = "RemovesWorkspace"
+	msgRemovesNoStore      = "RemovesWorkspaceWithoutStore"
+	msgRemoveUnnamed       = "RemovesStoreFoundByPath"
+	msgRemoveBackup        = "RemovesSecrets"
+	msgRemoveLeft          = "RemoveLeavesObjects"
+	msgRemoveForced        = "RemoveForced"
+	msgRemoveMissing       = "RemoveMissingStore"
+	msgRemoveNeedsConfirm  = "RemoveNeedsConfirmation"
+	msgRemoveQuestion      = "RemoveQuestion"
+	msgRemoved             = "WorkspaceRemoved"
+	msgRemovedFilesStay    = "WorkspaceFilesStay"
+	msgRemovedKeyStays     = "WorkspaceKeyStays"
 	msgAppliesOnServer     = "AppliesOnServer"
 	msgServerGone          = "ServerGone"
 	msgTokenPrompt         = "TokenPrompt"
@@ -130,8 +153,10 @@ const (
 var messages = map[string]string{ //nolint:gosec // texts of messages, not credentials
 	msgDevMode:          "official plugin development mode is on (dev.officialSources: %s)",
 	msgAwaitingApproval: "%s awaits approval (%s); run: up1x approve %s",
+	msgAwaitingAnswer:   "%s awaits an answer (%s); run in a terminal: up1x approve %s",
 	msgAwaitingUnknown:  "%s was cut off, so its outcome is not known (%s)%s; run in a terminal to say what became of it: up1x approve %s",
 	msgWaitsFor:         "%s %s",
+	msgWaitsForAnswer:   "%s waits for %s, which awaits an answer; run: up1x approve %s",
 	msgInputsCut:        "part of them is left out here",
 	msgSpecCut:          "part of it is left out here; up1x get %s --rendered shows all of it",
 	msgInitWritten:      "wrote %s; %s, run next:\n  %[3]s apply\n  %[3]s run hello",
@@ -189,8 +214,12 @@ var messages = map[string]string{ //nolint:gosec // texts of messages, not crede
 	msgNeedsConfirmLock:   "the new versions need a confirmation; run up1x lock update in a terminal",
 	msgConfirmUpdate:      "Update up1x.lock and install this? [y/N] ",
 	msgLockUpdated:        "up1x.lock is updated",
-	msgApproveQuestion:    "Approve %s? [y/N] ",
-	msgNotApproved:        "%s still waits; to end it: up1x approve %s --reject",
+	msgApproveNothing:     "nothing awaits your answer",
+	msgApproveUnnamed:     "name the Run or, with --apply, the apply; only up1x approve alone, in a terminal, asks about all that waits",
+	msgApproveQuestion:    "Approve %s? [y = yes, n = reject, Enter = later] ",
+	msgPruneStays:         "%s stays, though no file declares it any more; up1x apply --retry-prune asks again",
+	msgStepRejected:       "without it %s may fail; up1x run retry %s then asks again",
+	msgAskRejected:        "up1x run retry %s asks again",
 	msgServiceQuestion:    "Keep the kernel running as a service of your user, so that %s goes on? [y/N] ",
 	msgServiceLater:       "to do that later: up1x kernel install-service",
 	msgServiceFailed:      "the kernel service could not be set up: %s; to try again: up1x kernel install-service; to remove what there is of it: up1x kernel install-service --uninstall",
@@ -212,6 +241,9 @@ var messages = map[string]string{ //nolint:gosec // texts of messages, not crede
 	msgRunAmbiguous:       "%q names more than one object: %s",
 	msgRunNeedsKind:       "%q is not run by its name alone; write its kind too: %s",
 	msgRunNothing:         "nothing to run is named %q",
+	msgRunActions:         "; its actions: %s",
+	msgRunGiveInput:       "; to give an input, run: %s",
+	msgRunMissing:         "; run: %s",
 	msgLogsNone:           "%s has no Run whose log is kept",
 	msgLogsFile:           "up1x logs shows the log of a Run; what the program of %s writes is in %s",
 	msgLogsDocker:         "up1x logs shows the log of a Run; for what the program of %s writes, run: docker logs %s",
@@ -246,6 +278,20 @@ var messages = map[string]string{ //nolint:gosec // texts of messages, not crede
 	msgLoggedIn:           "logged in to %s (%s) as %s",
 	msgTokenMade:          "token %s for %s, until %s; it is shown this once",
 	msgTokenRevoked:       "token %s is revoked, and the connections made with it have ended",
+	msgAgentCannotRemove:  "an agent cannot remove a workspace; ask its owner to run up1x workspace remove in their own terminal",
+	msgNothingKept:        "up1x keeps nothing of this workspace",
+	msgRemovesWorkspace:   "workspace %s (%s): its store %s goes, with %d Runs and %d Secrets",
+	msgRemovesNoStore:     "workspace %s: its store %s is missing already",
+	msgRemoveUnnamed:      "the store was found by the path it was last used from; if you moved the workspace, run up1x status in its new folder first, or it loses its store",
+	msgRemoveBackup:       "the values of its Secrets go too, and the key of the store in the keyring, which a store restored under another UP1X_HOME may still need; up1x store backup <file> --with-key keeps both",
+	msgRemoveLeft:         "up1x made what these objects of %s stand for, and can no longer delete it without the store: %s; delete them first with up1x delete --all, or leave them behind with --force",
+	msgRemoveForced:       "what up1x made for these stays, and up1x can no longer delete it: %s",
+	msgRemoveMissing:      "the store %s of %s is missing, so up1x cannot tell what it made that is still there; put it back, or go on with --force",
+	msgRemoveNeedsConfirm: "run up1x workspace remove in a terminal to confirm; nothing was removed",
+	msgRemoveQuestion:     "Remove it for good? [y/N] ",
+	msgRemoved:            "removed the workspace %s from up1x",
+	msgRemovedFilesStay:   "your own files in %s stay as they are",
+	msgRemovedKeyStays:    "the key of the store stays in the keyring, as another store may use it too: %s",
 	msgNoWorkspaces:       "no workspace has a store with a summary yet",
 	msgSecretKeyFile:      "the key of the store is in the file %s, as the keyring of the system could not hold it; whoever reads that file can open the values of Secrets",
 }

@@ -69,7 +69,7 @@ func TestTheYesToADeleteApprovesOnlyTheRunsOfItsTable(t *testing.T) {
 		"one that runs a program now": {map[string]confirmedRun{"r": want}, "uid-1", "remove", runs, approval, nil, "", errOtherDelete},
 		"an object that had no UID":   {map[string]confirmedRun{"r": {"", "remove", want.traits}}, "", "remove", light, approval, nil, "", errOtherDelete},
 		"a Run that was not in it":    {map[string]confirmedRun{"other": want}, "uid-1", "remove", light, approval, nil, kinds.AnswerReject, nil},
-		"a question of the plugin":    {map[string]confirmedRun{"r": want}, "uid-1", "remove", light, kinds.InputSpec{Type: "text", Prompt: "Name"}, map[string]string{kernelrun.LabelRequested: "true"}, "typed", nil},
+		"a question of the plugin":    {map[string]confirmedRun{"r": want}, "uid-1", "remove", light, kinds.InputSpec{Type: "text", Prompt: "Name"}, map[string]string{kernelrun.LabelRequested: "true"}, "n", nil},
 		"the password of a privilege": {map[string]confirmedRun{"r": want}, "uid-1", "remove", light, kinds.InputSpec{Type: kinds.InputSecret, Purpose: kinds.PurposePrivilege}, nil, "hidden", nil},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -98,7 +98,7 @@ func TestTheYesToADeleteApprovesOnlyTheRunsOfItsTable(t *testing.T) {
 				return r, nil
 			})
 			var out bytes.Buffer
-			s := sessionOn(t, kernel, &out, true, "typed\n")
+			s := sessionOn(t, kernel, &out, true, "n\n")
 			s.confirmed = tc.confirmed
 			_, err := s.askInputs(t.Context(), "r")
 			if !errors.Is(err, tc.err) || strings.Join(given, " ") != tc.value {

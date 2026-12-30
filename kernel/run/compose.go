@@ -593,13 +593,13 @@ func requestOf(ctx context.Context, tx *store.Tx, c Created, env Env) (policy.Re
 	if err != nil {
 		return policy.Request{}, err
 	}
-	agents, err := agentsAbove(ctx, tx, c, env)
+	wrote, chose, err := agentsAbove(ctx, tx, c, env)
 	if err != nil {
 		return policy.Request{}, err
 	}
 	return policy.Request{
 		Principal: p, Surface: surface, Owner: env.owner(p), DryRun: c.Spec.DryRun,
-		Inputs: c.Spec.Inputs, Depth: c.Spec.Depth, CreatedBy: c.Spec.CreatedBy, OnBehalfOf: c.Spec.OnBehalfOf, ByHand: hand, Agents: agents,
+		Inputs: c.Spec.Inputs, Depth: c.Spec.Depth, CreatedBy: c.Spec.CreatedBy, OnBehalfOf: c.Spec.OnBehalfOf, ByHand: hand, Agents: wrote, InputAgents: chose,
 	}, nil
 }
 

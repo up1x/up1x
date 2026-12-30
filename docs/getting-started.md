@@ -152,10 +152,13 @@ run/…c79705ee: run of Command/reset, asked by user:dev
   spec:
     argv: ["echo","the database is empty"]
     ...
-Approve run/…c79705ee? [y/N] y
+Approve run/…c79705ee? [y = yes, n = reject, Enter = later] y
 the database is empty
 Command/reset run Succeeded in 0s (run/…c79705ee)
 ```
+
+`n` rejects the Run, and nothing runs. With Enter alone it goes on waiting, and up1x prints the
+`up1x approve` command that answers it later.
 
 ## 5. Let an agent ask, and approve it yourself
 
@@ -175,14 +178,16 @@ $ UP1X_AGENT=1 up1x approve 01a2b75a-d3f6-702b-9361-1b94d0b8a9b9
 up1x: Denied (-32010, AgentAnswer): an agent never answers an approval; the owner answers with up1x approve from their own terminal
 $ up1x approve 01a2b75a-d3f6-702b-9361-1b94d0b8a9b9
 run/…d0b8a9b9: run of Command/reset, asked by agent:dev
-  why: it cannot be undone
+  why: nothing says that it can be undone
   why: agent:dev asks for it
   why: the Policy ask-before-reset asks first
   ...
-Approve run/…d0b8a9b9? [y/N] y
+Approve run/…d0b8a9b9? [y = yes, n = reject, Enter = later] y
 the database is empty
 Command/reset run Succeeded in 0s (run/…d0b8a9b9)
 ```
+
+`up1x approve` without an id asks about all that waits, one Run after the other.
 
 An agent waits like this for every command, also for `hello`. After
 `up1x trust --agents`, agents run `hello` at once in this folder, and `reset` still asks

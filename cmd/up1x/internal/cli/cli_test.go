@@ -520,12 +520,12 @@ func TestAnAgentIsNeverAskedOnATerminal(t *testing.T) {
 	t.Parallel()
 	w := applied(t)
 	r := w.up1x(opts{terminal: true, stdin: "y\n", env: []string{"CLAUDECODE=1"}}, "run", "machine/m1", "risky")
-	if r.code != cli.ExitAwaiting || strings.Contains(r.stderr, "[y/N]") {
+	if r.code != cli.ExitAwaiting || strings.Contains(r.stderr, question) {
 		t.Errorf("an agent on a terminal = %d %q, want 4 without a question", r.code, r.stderr)
 	}
 	// A person on a terminal is asked, and approves.
 	p := w.up1x(opts{terminal: true, stdin: "y\n"}, "run", "machine/m1", "risky")
-	if p.code != 0 || !strings.Contains(p.stderr, "[y/N]") {
+	if p.code != 0 || !strings.Contains(p.stderr, question) {
 		t.Errorf("a person on a terminal = %d %q, want the question and 0", p.code, p.stderr)
 	}
 }
@@ -741,14 +741,14 @@ func TestAnApprovalShowsWhatItIsAboutOnce(t *testing.T) {
 				}
 			}
 			r := w.up1x(opts{terminal: true, stdin: "y\n"}, "run", "machine/m1", "risky")
-			if r.code != 0 || strings.Count(r.stderr, "[y/N]") != 1 || strings.Index(r.stderr, "note:") > strings.Index(r.stderr, "[y/N]") {
+			if r.code != 0 || strings.Count(r.stderr, question) != 1 || strings.Index(r.stderr, "note:") > strings.Index(r.stderr, question) {
 				t.Errorf("a person on a terminal = %d %q %q, want the summary, then one question for the Policy and the default, and 0", r.code, r.stdout, r.stderr)
 			}
 			shown("the questions", r.stderr)
 			shown("approve", w.must("approve", w.awaited(w.up1x(opts{}, "run", "machine/m1", "risky"))).stderr)
 
 			// One no denies the Run, so nothing else is asked or answered.
-			if r = w.up1x(opts{terminal: true, stdin: "n\ny\n"}, "run", "machine/m1", "risky"); r.code != cli.ExitDenied || strings.Count(r.stderr, "[y/N]") != 1 {
+			if r = w.up1x(opts{terminal: true, stdin: "n\ny\n"}, "run", "machine/m1", "risky"); r.code != cli.ExitDenied || strings.Count(r.stderr, question) != 1 {
 				t.Errorf("a no = %d %q %q, want one question and 3", r.code, r.stdout, r.stderr)
 			}
 			w.must("approve", "--reject", w.awaited(w.up1x(opts{}, "run", "machine/m1", "risky")))
@@ -829,7 +829,7 @@ func TestAnAnswerThatDoesNotCountLeavesTheOthersToGive(t *testing.T) {
 	// finance has to approve what the agent runs, and anyone who may.
 	agents := w.awaited(w.up1x(opts{env: []string{"CLAUDECODE=1"}}, "run", "machine/m1", "run"))
 	r := w.up1x(opts{terminal: true, in: asWritten("y\n\n")}, "approve", agents)
-	if r.code != cli.ExitAwaiting || !strings.Contains(r.stderr, "NotAsked") || strings.Count(r.stderr, "[y/N]") != 1 {
+	if r.code != cli.ExitAwaiting || !strings.Contains(r.stderr, "NotAsked") || strings.Count(r.stderr, question) != 1 {
 		t.Errorf("approve = %d %q %q, want the refusal told, one question about the other, and 4", r.code, r.stdout, r.stderr)
 	}
 	if got := w.must("get", "inputs", "-o", "json").stdout; strings.Count(got, `"phase":"Satisfied"`) != 1 {
@@ -843,21 +843,21 @@ func TestAnAnswerThatDoesNotCountLeavesTheOthersToGive(t *testing.T) {
 	// At a terminal, run asks nothing that is someone else's to answer: a mere
 	// Enter would have denied the Run.
 	r = w.up1x(opts{terminal: true, in: asWritten("\n")}, "run", "machine/m1", "run")
-	if theirs := w.awaited(r); r.code != cli.ExitAwaiting || strings.Contains(r.stderr, "[y/N]") || phase(theirs) != "AwaitingInput" {
+	if theirs := w.awaited(r); r.code != cli.ExitAwaiting || strings.Contains(r.stderr, question) || phase(theirs) != "AwaitingInput" {
 		t.Errorf("run = %d %q %q, want no question, 4 and the Run waiting", r.code, r.stdout, r.stderr)
 	}
 
 	// The question comes once, though the quorum leaves the Input Pending.
 	r = w.up1x(opts{terminal: true, in: asWritten("y\n\n")}, "run", "machine/m1", "exec")
 	mine := w.awaited(r)
-	if strings.Count(r.stderr, "[y/N]") != 1 {
+	if strings.Count(r.stderr, question) != 1 {
 		t.Errorf("run printed %q, want one question", r.stderr)
 	}
-	if r = w.up1x(opts{terminal: true, in: asWritten("\n")}, "approve", mine); r.code != cli.ExitUsage || !strings.Contains(r.stderr, "AlreadyApproved") || strings.Contains(r.stderr, "[y/N]") {
+	if r = w.up1x(opts{terminal: true, in: asWritten("\n")}, "approve", mine); r.code != cli.ExitUsage || !strings.Contains(r.stderr, "AlreadyApproved") || strings.Contains(r.stderr, question) {
 		t.Errorf("a second approval = %d %q %q, want the refusal and 2", r.code, r.stdout, r.stderr)
 	}
 	other := w.awaited(w.up1x(opts{}, "run", "machine/m1", "exec"))
-	if r = w.up1x(opts{terminal: true, in: asWritten("y\n\n")}, "approve", other); r.code != cli.ExitAwaiting || strings.Count(r.stderr, "[y/N]") != 1 {
+	if r = w.up1x(opts{terminal: true, in: asWritten("y\n\n")}, "approve", other); r.code != cli.ExitAwaiting || strings.Count(r.stderr, question) != 1 {
 		t.Errorf("approve = %d %q %q, want no second question about what it answered, and 4", r.code, r.stdout, r.stderr)
 	}
 	for _, name := range []string{agents, mine, other} {

@@ -94,6 +94,34 @@ func TestARunIsSaidToWaitForAnotherOnceItDidForASecond(t *testing.T) {
 	}
 }
 
+func TestAnAnswerThatARunWaitsForIsToldEachTimeItIsAnother(t *testing.T) {
+	t.Parallel()
+	r := runObject{Spec: kinds.RunSpec{Target: kinds.ObjectRef{Kind: "Workflow", Name: "release"}, Action: "run"}, Status: kinds.RunStatus{
+		Phase:      kinds.PhasePending,
+		Conditions: []any{map[string]any{"type": kernelrun.WaitingForLock, "message": "waits for run/01a2b0d9-2424-7b3b-b295-881fe9b241ef, which runs on the same object"}},
+	}}
+	const waits = "Workflow/release run waits for run/…e9b241ef, which awaits an answer; run: up1x approve "
+	var out bytes.Buffer
+	var q queue
+	s := &session{env: &Env{Stderr: &out}}
+	for _, tc := range []struct {
+		behind []string
+		want   string
+	}{
+		{[]string{"a"}, waits + "a\n"},
+		{[]string{"a"}, ""},
+		{[]string{"b", "c"}, waits + "b and up1x approve c\n"},
+		{nil, ""},
+		{[]string{"b", "c"}, waits + "b and up1x approve c\n"}, // asked anew
+	} {
+		out.Reset()
+		r.Behind = tc.behind
+		if anew := q.tell(s, r); out.String() != tc.want || anew != (tc.want != "") {
+			t.Errorf("behind %q it says %q and reports %t, want %q", tc.behind, out.String(), anew, tc.want)
+		}
+	}
+}
+
 func TestACommandWaitsForAServerThatStaysAwayUntilItsPatienceEnds(t *testing.T) {
 	t.Parallel()
 	const patience = 300 * time.Millisecond
@@ -402,7 +430,7 @@ func TestAnAnswerOutlastsARestartOfTheServer(t *testing.T) {
 				t.Errorf("the command ends with %d after the answers %q, want %d after %q\n%s", code, got, tc.code, tc.sent, out.String())
 			}
 			// Each question comes with what it is about, as that is by then.
-			if asked, showed, want := strings.Count(out.String(), "[y/N]"), strings.Count(out.String(), "asked by"), strings.Count(tc.typed, "\n"); asked != want || showed != want {
+			if asked, showed, want := strings.Count(out.String(), "Enter = later]"), strings.Count(out.String(), "asked by"), strings.Count(tc.typed, "\n"); asked != want || showed != want {
 				t.Errorf("it asked %d times and showed %d approvals, want %d\n%s", asked, showed, want, out.String())
 			}
 			if told := strings.Count(out.String(), "lost the server team"); (told == 1) != (tc.typing || tc.answering) || told > 1 {

@@ -37,7 +37,7 @@ spec:
               description: The program that reads script, with its arguments, such as [bash] or [python3, "-"]; [sh] when it is not written.
             inputs:
               type: object
-              description: The JSON Schema of the inputs of the command. Each input reaches the program as the environment variable UP1X_INPUT_<NAME>.
+              description: The JSON Schema of the inputs of the command. Each input reaches the program as the environment variable UP1X_INPUT_<NAME>. The one with x-up1x-args, a list of strings, is also the arguments after those of argv, or those of the script; up1x run gives it what follows --. One with x-up1x-sensitive is kept in a Secret, and only the program gets its value.
             host:
               type: string
               default: host/local

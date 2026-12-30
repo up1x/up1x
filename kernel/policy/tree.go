@@ -324,18 +324,21 @@ func (set *Set) EvaluateTree(nodes []Node, req Request) (TreeDecision, error) {
 
 // ofTree returns causes, those of the nodes of a tree, without those of the Composition
 // at the top that it has from another node, which tells more, and with who asks for the
-// Run once, whichever nodes that is about.
+// Run and who chose its inputs once, whichever nodes that is about.
 func ofTree(causes []Cause) []Cause {
 	var out []Cause
-	asked := false
 	for _, c := range causes {
 		switch {
-		case c.ID == PromptAgent:
-			if asked {
+		case c.ID == PromptAgent || c.ID == PromptInputs:
+			if slices.ContainsFunc(out, func(o Cause) bool { return o.ID == c.ID }) {
 				continue
 			}
-			asked, c.Target = true, ""
-		case c.Target == "" && slices.ContainsFunc(causes, func(o Cause) bool { return o.Target != "" && o.ID == c.ID && o.Policy == c.Policy }):
+			c.Target = ""
+		case c.Target == "" && slices.ContainsFunc(causes, func(o Cause) bool {
+			// That an action below is only assumed to be irreversible does not tell what is
+			// written of the one at the top.
+			return o.Target != "" && o.ID == c.ID && o.Policy == c.Policy && (c.Assumed || !o.Assumed)
+		}):
 			continue
 		}
 		out = append(out, c)

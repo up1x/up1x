@@ -24,6 +24,7 @@ const (
 	PromptIrreversible = "approval.irreversible"
 	PromptRoot         = "approval.root"
 	PromptProgram      = "approval.program"
+	PromptInputs       = "approval.inputs"
 	PromptAgent        = "approval.agent"
 
 	// CausePolicy, CauseWriter and CauseAllow are no prompts, but other causes.
@@ -39,8 +40,12 @@ type Cause struct {
 	// Target is the object that it is about in the tree of a Composition, as
 	// <Kind>/<name>, and empty for the target of the Run.
 	Target string `json:"target,omitzero"`
-	// Agents are, with PromptProgram, those that the program comes from, with CauseWriter
-	// those that wrote the spec last, and with PromptAgent who asks for the Run.
+	// Assumed reports, with PromptIrreversible, that nobody wrote whether the action can be
+	// undone (kinds.Traits.Assumed).
+	Assumed bool `json:"assumed,omitzero"`
+	// Agents are, with PromptProgram, those that the program comes from, with PromptInputs
+	// those that chose the inputs of the Run, with CauseWriter those that wrote the spec last,
+	// and with PromptAgent who asks for the Run.
 	Agents []string `json:"agents,omitzero"`
 	// Policy and Message are those of a Policy that asks, with CausePolicy, or with
 	// CauseAllow of one that would free the Run but for Contributions: the ways in which
@@ -50,8 +55,8 @@ type Cause struct {
 	Contributions []render.Contribution `json:"contributions,omitzero"`
 }
 
-// UnknownAgent stands in Subject.Agents and Request.Agents for a writer that the store
-// does not tell. It is no principal, so that no Policy names it.
+// UnknownAgent stands in Subject.Agents, Request.Agents and Request.InputAgents for a
+// writer that the store does not tell. It is no principal, so that no Policy names it.
 const UnknownAgent = "agent:"
 
 // ReasonPolicyNeedsRuntimeValue is the reason of a Run whose Policy decision
@@ -124,10 +129,10 @@ type Request struct {
 	// themselves, asked for by itself, or a child of one: none that an apply, an event or
 	// a controller made, or whose steps an agent wrote last.
 	ByHand bool
-	// Agents are the agents that the Run comes from besides its target: those that were
-	// the last to write the targets of the Runs above it, and those that chose its inputs.
-	// One that the user trusts as themselves is none of them.
-	Agents []string
+	// Agents are the agents that were the last to write the targets of the Runs above it,
+	// and InputAgents those that chose its inputs. One that the user trusts as themselves is
+	// none of them.
+	Agents, InputAgents []string
 }
 
 // Obligation is an Input that a Run must have answered before it runs.
@@ -565,18 +570,24 @@ func (set *Set) defaults(s Subject, req Request, allows []*Policy) ([]Cause, str
 
 	var causes []Cause
 	if irreversible && !typed && !freed(func(p *Policy) bool { return names(p) || slices.Contains(p.traits().Reversibility, kinds.Irreversible) }) {
-		causes = append(causes, Cause{ID: PromptIrreversible})
+		causes = append(causes, Cause{ID: PromptIrreversible, Assumed: t.Assumed})
 	}
 	if root && !freed(func(p *Policy) bool { return names(p) || p.namesRoot() }) {
 		causes = append(causes, Cause{ID: PromptRoot})
 	}
 	// A program does all that the user can, such as answer an approval, so one that comes
 	// from an agent is shown to a person first, whoever runs it. An allow says that it
-	// trusts every agent that the program comes from. One that matched says true of the
-	// trait, if anything.
-	if from := slices.Concat(s.Agents, req.Agents); *t.RunsPrograms && len(from) > 0 &&
+	// trusts every agent that the program comes from, or that chose its inputs, as they may
+	// be a program too. One that matched says true of the trait, if anything.
+	wrote := slices.Concat(s.Agents, req.Agents)
+	if from := slices.Concat(wrote, req.InputAgents); *t.RunsPrograms &&
 		!freed(func(p *Policy) bool { return p.trusts(from) && (names(p) || p.traits().RunsPrograms != nil) }) {
-		causes = append(causes, Cause{ID: PromptProgram, Agents: slices.Compact(slices.Sorted(slices.Values(from)))})
+		if len(wrote) > 0 {
+			causes = append(causes, Cause{ID: PromptProgram, Agents: slices.Compact(slices.Sorted(slices.Values(wrote)))})
+		}
+		if len(req.InputAgents) > 0 {
+			causes = append(causes, Cause{ID: PromptInputs, Agents: slices.Compact(slices.Sorted(slices.Values(req.InputAgents)))})
+		}
 	}
 	if agent {
 		agentRoot := root && !freed(func(p *Policy) bool { return agentNamed(p) && p.namesRoot() })
@@ -605,8 +616,8 @@ func (set *Set) defaultObligation(causes []Cause) *Obligation {
 		From: []string{"group:owner"}, Quorum: 1, SelfApprove: !serve,
 		ExpiresIn: DefaultExpiresIn, Prompt: causes[0].ID,
 	}
-	if serve && (o.Prompt == PromptAgent || o.Prompt == PromptProgram) {
-		// A person has to see what the agent writes, not a second person: anyone
+	if serve && (o.Prompt == PromptAgent || o.Prompt == PromptProgram || o.Prompt == PromptInputs) {
+		// A person has to see what the agent writes or chooses, not a second person: anyone
 		// who may approve on the target answers, the user of the agent too.
 		o.From, o.SelfApprove = nil, true
 	}

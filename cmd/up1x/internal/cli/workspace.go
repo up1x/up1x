@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/up1x/up1x/kernel/daemon"
@@ -13,9 +14,9 @@ import (
 )
 
 // cmdWorkspaceList runs up1x workspace list: the workspaces of the user, from
-// the summaries their kernels wrote in the up1x folder, and with what the service manager
-// says of their kernel services. It opens no store and starts no kernel. The global flags,
-// such as -C, have no effect.
+// the summaries their kernels wrote in the up1x folder, with whether each kernel runs, and
+// with what the service manager says of their kernel services. It opens no store and starts
+// no kernel. The global flags, such as -C, have no effect.
 func cmdWorkspaceList(ctx context.Context, env *Env, _ *flags) error {
 	stores, err := storeloc.Stores()
 	if err != nil {
@@ -25,14 +26,18 @@ func cmdWorkspaceList(ctx context.Context, env *Env, _ *flags) error {
 		say(env.Stdout, "%s\n", msg(msgNoWorkspaces))
 		return nil
 	}
-	rows := [][]string{{"PROJECT", "WORKSPACE", "LAST ACTIVE", "PENDING INPUTS", "ACTIVE RUNS", "STATE", "SERVICE"}}
+	rows := [][]string{{"PROJECT", "WORKSPACE", "LAST ACTIVE", "PENDING INPUTS", "ACTIVE RUNS", "KERNEL", "SERVICE", "PROBLEM"}}
 	for _, st := range stores {
-		state := "loaded"
+		kernel := "stopped"
+		if daemon.Runs(ctx, st.Dir) {
+			kernel = "running"
+		}
+		problem := ""
 		if st.NotLoaded != "" {
-			state = "not loaded"
+			problem = "does not load"
 		}
 		if _, err := os.Stat(st.Workspace); errors.Is(err, fs.ErrNotExist) {
-			state = "folder missing"
+			problem = "folder missing"
 		}
 		service := ""
 		if svc := daemon.NewService(st.ID, daemon.ServiceOptions{}); svc.Installed() {
@@ -43,9 +48,115 @@ func cmdWorkspaceList(ctx context.Context, env *Env, _ *flags) error {
 		}
 		rows = append(rows, []string{
 			st.Project, st.Workspace, st.LastActive.Local().Format(time.DateTime),
-			strconv.Itoa(st.PendingInputs), strconv.Itoa(st.ActiveRuns), state, service,
+			strconv.Itoa(st.PendingInputs), strconv.Itoa(st.ActiveRuns), kernel, service, problem,
 		})
 	}
 	printRows(env.Stdout, rows)
 	return nil
+}
+
+// cmdWorkspaceRemove runs up1x workspace remove: it forgets a workspace, also one that is no
+// longer in its folder, and never touches the files of the user.
+func cmdWorkspaceRemove(ctx context.Context, env *Env, f *flags) error {
+	const name = "workspace remove"
+	s, err := begin(env, f)
+	if err != nil {
+		return err
+	}
+	if s.agent {
+		say(env.Stderr, "up1x: %s\n", msg(msgAgentCannotRemove))
+		return &exitError{code: ExitDenied}
+	}
+	if s.remote != nil {
+		return notThere(name, s.remote.Name)
+	}
+	o := kernelOptions(env, f)
+	locs, err := o.ToRemove()
+	if err != nil {
+		return usage("%v", err)
+	}
+	if len(locs) == 0 {
+		say(env.Stdout, "%s\n", msg(msgNothingKept))
+		return nil
+	}
+	var rs []*daemon.Removal
+	defer func() {
+		for _, r := range rs {
+			_ = r.Close()
+		}
+	}()
+	for _, loc := range locs {
+		if on, ok := s.cfg.Workspaces[loc.Workspace]; ok {
+			return notThere(name, on)
+		}
+		r, err := daemon.PrepareRemoval(ctx, loc)
+		if err != nil {
+			return usage("%v", err)
+		}
+		rs = append(rs, r)
+	}
+	if err := s.confirmRemove(ctx, rs, f.force); err != nil {
+		return err
+	}
+	for _, r := range rs {
+		keyStays, err := r.Remove(env.Keyring)
+		if keyStays {
+			say(env.Stdout, "%s\n", msg(msgRemovedKeyStays, r.KeyItem()))
+		}
+		if err != nil {
+			return err
+		}
+		say(env.Stdout, "%s\n", msg(msgRemoved, r.Location.Workspace))
+	}
+	// They are all in the same folder.
+	if dir := locs[0].Workspace; exists(dir) {
+		say(env.Stdout, "%s\n", msg(msgRemovedFilesStay, dir))
+	}
+	return nil
+}
+
+func exists(p string) bool { _, err := os.Stat(p); return err == nil }
+
+// confirmRemove shows what goes with rs, and asks once for all of it. Without force it
+// refuses what leaves something behind that up1x made.
+func (s *session) confirmRemove(ctx context.Context, rs []*daemon.Removal, force bool) error {
+	for _, r := range rs {
+		if force {
+			continue
+		}
+		if r.Missing {
+			return usage("%s", msg(msgRemoveMissing, r.Location.Dir, r.Location.Workspace))
+		}
+		if len(r.Left) > 0 {
+			return usage("%s", msg(msgRemoveLeft, r.Location.Workspace, strings.Join(r.Left, ", ")))
+		}
+	}
+	for _, r := range rs {
+		if r.Missing {
+			say(s.env.Stdout, "%s\n", msg(msgRemovesNoStore, r.Location.Workspace, r.Location.Dir))
+			continue
+		}
+		project := "no Project yet"
+		if r.Project != "" {
+			project = "Project " + r.Project
+		}
+		say(s.env.Stdout, "%s\n", msg(msgRemovesWorkspace, r.Location.Workspace, project, r.Location.Dir, r.Runs, r.Secrets))
+		if r.Unnamed {
+			say(s.env.Stdout, "%s\n", msg(msgRemoveUnnamed))
+		}
+		if r.Values {
+			say(s.env.Stdout, "%s\n", msg(msgRemoveBackup))
+		}
+		if len(r.Left) > 0 {
+			say(s.env.Stdout, "%s\n", msg(msgRemoveForced, strings.Join(r.Left, ", ")))
+		}
+	}
+	if !s.interactive() {
+		return usage("%s", msg(msgRemoveNeedsConfirm))
+	}
+	yes, err := s.ask(ctx, msg(msgRemoveQuestion))
+	if err == nil && !yes {
+		err = &exitError{code: ExitFailed}
+	}
+	return err
 }

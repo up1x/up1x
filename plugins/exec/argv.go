@@ -36,6 +36,9 @@ func commandArgv(_ context.Context, o sdk.Object) (sdk.SudoCommand, string) {
 	if o.Spec["runIn"] == runInCaller {
 		return sdk.SudoCommand{}, "it runs in the folder that it is called from, which is another one each time"
 	}
+	if len(argsInputs(o.Spec)) > 0 {
+		return sdk.SudoCommand{}, "its arguments come from each Run"
+	}
 	const env = ", which a rule of sudoers without a password refuses"
 	if _, ok := o.Spec["inputs"]; ok {
 		return sdk.SudoCommand{}, "its inputs reach the program as environment variables" + env

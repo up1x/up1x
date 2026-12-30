@@ -157,6 +157,9 @@ func TestACallStopsWaitingForARunThatGoesOn(t *testing.T) {
 			return runWith(map[string]any{"phase": string(phase)}), nil
 		})
 		s := fake(func(method string, params any) (any, error) {
+			if p, ok := params.(api.GetParams); ok && p.Subresource == api.SubLogs {
+				return api.Logs{Entries: []api.LogEntry{}, Ended: true}, nil
+			}
 			if p, ok := params.(api.GetParams); ok && p.Subresource == api.SubInput {
 				return []object.Object{{Spec: map[string]any{"plan": map[string]any{"why": []any{map[string]any{"id": "approval.root"}}}}, Status: map[string]any{"phase": "Pending"}}}, nil
 			}

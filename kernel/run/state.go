@@ -111,6 +111,13 @@ func ConditionMessage(st kinds.RunStatus, typ string) string {
 // "" for a Run that waits for no other.
 func WaitsFor(st kinds.RunStatus) string { return ConditionMessage(st, WaitingForLock) }
 
+// WaitsForRun returns the name of the Run in WaitsFor, or "".
+func WaitsForRun(st kinds.RunStatus) string {
+	rest, _ := strings.CutPrefix(WaitsFor(st), "waits for "+HolderPrefix)
+	name, _, _ := strings.Cut(rest, ",")
+	return name
+}
+
 // maxErrorText is the most that the message, the reason and the details of the
 // error of a Run each take, so that a page of Runs fits a message whatever their
 // plugins answered.

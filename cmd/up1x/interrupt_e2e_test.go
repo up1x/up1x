@@ -206,7 +206,7 @@ func TestAnInterruptAtAnApprovalLeavesTheRunWaiting(t *testing.T) {
 	run := awaited(t, w.up1x(nil, "run", "command/hello"))
 	for _, args := range [][]string{{"approve", run}, {"run", "command/hello"}} {
 		p := w.onTerminal(args...)
-		p.sees("[y/N]")
+		p.sees(question)
 		p.types(ctrlC)
 		if code := p.ends(); code != 1 {
 			t.Errorf("%s: exit code = %d, want 1\n%s", args[0], code, p.screen())
@@ -236,7 +236,7 @@ func TestApproveGoesOnAskingAtATerminalWhileStandardErrorGoesToAFile(t *testing.
 	}
 	// What the program prints comes there too, after the argv that is approved.
 	p = approve(awaited(t, w.up1x(nil, "run", "command/hello")))
-	p.sees("[y/N]")
+	p.sees(question)
 	p.types("y\n")
 	if code := p.ends(); code != 0 || strings.Count(p.screen(), "hello from up1x") != 2 {
 		t.Errorf("approve of the Command = %d, want 0 and its output\n%s", code, p.screen())

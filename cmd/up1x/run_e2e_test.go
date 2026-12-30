@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -128,13 +129,13 @@ func TestApprovePrintsWhatRunPrints(t *testing.T) {
 
 		run = awaited(t, w.up1x(agent, "run", "command/"+name))
 		p := w.onTerminal("approve", run)
-		p.sees("[y/N]")
-		p.types("n\n")
+		p.sees(question)
+		p.types("\n")
 		if code := p.ends(); code != 4 || strings.Contains(p.screen(), "out\r\n") {
-			t.Errorf("approve %s answered with a no = %d, want 4 and nothing of the program:\n%s", name, code, p.screen())
+			t.Errorf("approve %s left for later = %d, want 4 and nothing of the program:\n%s", name, code, p.screen())
 		}
 		p = w.onTerminal("approve", run)
-		p.sees("[y/N]")
+		p.sees(question)
 		p.types("y\n")
 		p.sees("Command/" + name + " run")
 		if code := p.ends(); code != ran.code || !strings.Contains(p.screen(), "out\r\n") || !strings.Contains(p.screen(), "err\r\n") {
@@ -148,10 +149,45 @@ func TestApproveAsksAlsoWhenItsStandardErrorIsAFile(t *testing.T) {
 	w := scripted(t, map[string]string{"works": "echo out"})
 	run := awaited(t, w.up1x([]string{"UP1X_AGENT=1"}, "run", "command/works"))
 	p := w.typing(exec.CommandContext(t.Context(), "sh", "-c", `"$0" approve "$1" 2>/dev/null`, built.up1x, run))
-	p.sees("[y/N]")
+	p.sees(question)
 	p.types("n\n")
-	if code, phase := p.ends(), phaseOf(w.object("run/"+run)); code != 4 || phase != "AwaitingInput" {
-		t.Errorf("approve answered with a no = %d and the Run is %s, want 4 and that it waits:\n%s", code, phase, p.screen())
+	if code, phase := p.ends(), phaseOf(w.object("run/"+run)); code != 3 || phase != "Denied" {
+		t.Errorf("approve answered with a no = %d and the Run is %s, want 3 and Denied:\n%s", code, phase, p.screen())
+	}
+}
+
+func TestAProgramThatIsNotApprovedNeverRuns(t *testing.T) {
+	t.Parallel()
+	ran := filepath.Join(t.TempDir(), "ran")
+	w := scripted(t, map[string]string{"marks": "touch '" + ran + "'"})
+	agent := []string{"UP1X_AGENT=1"}
+	for typed, want := range map[string]struct {
+		code  int
+		phase string
+	}{"n\n": {3, "Denied"}, "\n": {4, "AwaitingInput"}, ctrlD: {4, "AwaitingInput"}, "y" + ctrlD + ctrlD: {4, "AwaitingInput"}} {
+		run := awaited(t, w.up1x(agent, "run", "command/marks"))
+		p := w.onTerminal("approve", run)
+		p.sees(question)
+		p.types(typed)
+		if code, phase := p.ends(), phaseOf(w.object("run/"+run)); code != want.code || phase != want.phase {
+			t.Errorf("approve answered %q = %d and the Run is %s, want %d and %s:\n%s", typed, code, phase, want.code, want.phase, p.screen())
+		}
+		if _, err := os.Stat(ran); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("the program ran after the answer %q", typed)
+		}
+	}
+}
+
+func TestARunApprovedElsewhereWhileTheQuestionIsOpenIsFollowed(t *testing.T) {
+	t.Parallel()
+	w := scripted(t, map[string]string{"works": "echo out"})
+	run := awaited(t, w.up1x([]string{"UP1X_AGENT=1"}, "run", "command/works"))
+	p := w.onTerminal("approve", run)
+	p.sees(question)
+	w.must("approve", run)
+	p.types("\n")
+	if code := p.ends(); code != 0 || !strings.Contains(p.screen(), "Command/works run \x1b[32mSucceeded") || strings.Contains(p.screen(), "awaits approval") {
+		t.Errorf("approve left for later = %d, want how the Run ended meanwhile:\n%s", code, p.screen())
 	}
 }
 

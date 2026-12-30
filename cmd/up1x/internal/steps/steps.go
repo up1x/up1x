@@ -4,9 +4,11 @@
 package steps
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"slices"
+	"unicode/utf8"
 
 	"github.com/up1x/up1x/kernel/api"
 	"github.com/up1x/up1x/kernel/jsonrpc"
@@ -22,10 +24,29 @@ type Run struct {
 	Metadata   object.Meta     `json:"metadata"`
 	Spec       kinds.RunSpec   `json:"spec"`
 	Status     kinds.RunStatus `json:"status"`
+	// Behind is what the function Behind gives, for a Run that Open returned.
+	Behind []string `json:"-"`
 }
 
 // Call calls a method of the API.
 type Call func(ctx context.Context, method string, params, result any) error
+
+// LogEnd returns the end of text, a log, of most bytes at most: whole lines, or of one line
+// that takes more, whole characters.
+func LogEnd(text []byte, most int) []byte {
+	cut := len(text) - most
+	if cut <= 0 {
+		return text
+	}
+	// A line may begin right at the cut.
+	if i := bytes.IndexByte(text[cut-1:len(text)-1], '\n'); i >= 0 {
+		return text[cut+i:]
+	}
+	for cut < len(text) && !utf8.RuneStart(text[cut]) {
+		cut++
+	}
+	return text[cut:]
+}
 
 // notEnded selects the Runs that have not ended.
 const notEnded = "status.phase!=Succeeded,status.phase!=Failed,status.phase!=Cancelled,status.phase!=Denied," +
@@ -38,10 +59,59 @@ const hasEnded = "status.phase!=Pending,status.phase!=AwaitingInput,status.phase
 func Has(r Run) bool { return r.Status.Orchestrator || r.Status.Composition }
 
 // Open returns the Runs below r, at any depth, that have not ended, in the order they were
-// made, each before those below it. It reports whether they all await an answer, so
-// that nothing of r goes on until somebody gives one. What the caller may not list is left
-// out, and r then counts as going on.
+// made, each before those below it. It reports whether they all await an answer, or wait
+// Behind a Run that does, so that nothing of r goes on until somebody gives one. What the
+// caller may not list is left out, and r then counts as going on.
 func Open(ctx context.Context, call Call, r Run) (open []Run, rests bool, err error) {
+	return openBelow(ctx, call, r, []string{r.Metadata.Name})
+}
+
+// Behind returns the names of the Runs whose answers r waits for, as the Run that has the
+// lease r waits for does not go on without them. It returns none when that one goes on, or
+// when the caller may not read enough to know.
+func Behind(ctx context.Context, call Call, r Run) ([]string, error) {
+	return behind(ctx, call, r, []string{r.Metadata.Name})
+}
+
+// behind is Behind for a Run that was come to from the Runs named path. Two that wait for
+// each other wait for no answer.
+func behind(ctx context.Context, call Call, r Run, path []string) ([]string, error) {
+	name := run.WaitsForRun(r.Status)
+	if name == "" || slices.Contains(path, name) {
+		return nil, nil
+	}
+	var holder Run
+	err := call(ctx, api.MethodGet, api.GetParams{APIVersion: kinds.APIVersion, Kind: kinds.Run, Name: name}, &holder)
+	if je, ok := errors.AsType[*jsonrpc.Error](err); ok && (je.Code == jsonrpc.CodeDenied || je.Code == jsonrpc.CodeNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if holder.Status.Phase == kinds.PhaseAwaitingInput {
+		return []string{name}, nil
+	}
+	open, rests, err := openBelow(ctx, call, holder, append(slices.Clip(path), name))
+	if err != nil || !rests {
+		return nil, err
+	}
+	var asks []string
+	for _, step := range open {
+		names := step.Behind
+		if step.Status.Phase == kinds.PhaseAwaitingInput {
+			names = []string{step.Metadata.Name}
+		}
+		for _, n := range names {
+			if !slices.Contains(asks, n) {
+				asks = append(asks, n)
+			}
+		}
+	}
+	return asks, nil
+}
+
+// openBelow is Open for a Run that was come to from the Runs named path, itself the last.
+func openBelow(ctx context.Context, call Call, r Run, path []string) (open []Run, rests bool, err error) {
 	if !Has(r) {
 		return nil, false, nil
 	}
@@ -53,11 +123,14 @@ func Open(ctx context.Context, call Call, r Run) (open []Run, rests bool, err er
 	var resting []string
 	rests = len(children) > 0
 	for _, c := range children {
+		if c.Behind, err = behind(ctx, call, c, path); err != nil {
+			return nil, false, err
+		}
 		open = append(open, c)
-		rest := c.Status.Phase == kinds.PhaseAwaitingInput
+		rest := c.Status.Phase == kinds.PhaseAwaitingInput || len(c.Behind) > 0
 		if !rest {
 			var below []Run
-			if below, rest, err = Open(ctx, call, c); err != nil {
+			if below, rest, err = openBelow(ctx, call, c, append(slices.Clip(path), c.Metadata.Name)); err != nil {
 				return nil, false, err
 			}
 			open = append(open, below...)
@@ -86,7 +159,8 @@ type Ended struct {
 // Below returns the Runs below r, as it is now, that ended and that e has not given yet, in
 // the order they were made, each after those below it. Those below a Run that has not ended
 // are only found by asking about that one. An orchestrator and a Composition change with each
-// step that ends, so that nothing is read while r is the same.
+// step that ends, so that nothing is read while r is the same. With an error it returns those
+// that it found until then, which it does not give again.
 func (e *Ended) Below(ctx context.Context, call Call, r Run) ([]Run, error) {
 	name, version := r.Metadata.Name, r.Metadata.ResourceVersion
 	if !Has(r) || version != "" && e.read[name] == version {
@@ -97,23 +171,33 @@ func (e *Ended) Below(ctx context.Context, call Call, r Run) ([]Run, error) {
 		return nil, err
 	}
 	children = slices.DeleteFunc(children, noStep)
-	if e.given == nil {
-		e.given, e.read = map[string]bool{}, map[string]string{}
-	}
+	e.init()
 	var out []Run
 	for _, c := range children {
 		if e.given[c.Metadata.Name] {
 			continue
 		}
 		below, err := e.Below(ctx, call, c)
-		if err != nil {
-			return nil, err
+		if out = append(out, below...); err != nil {
+			return out, err
 		}
-		out = append(append(out, below...), c)
+		out = append(out, c)
 		e.given[c.Metadata.Name] = true
 	}
 	e.read[name] = version
 	return out, nil
+}
+
+// Skip makes e not give the Run named name, nor any below it.
+func (e *Ended) Skip(name string) {
+	e.init()
+	e.given[name] = true
+}
+
+func (e *Ended) init() {
+	if e.given == nil {
+		e.given, e.read = map[string]bool{}, map[string]string{}
+	}
 }
 
 // noStep reports whether r, a child Run, reads a Secret for its parent and is no step of it.

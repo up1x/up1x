@@ -21,6 +21,7 @@ func TestTheEndOfALogTakesNoMoreThanItsBoundOnceItIsPrintable(t *testing.T) {
 		"control characters in lines":    strings.Repeat(strings.Repeat("\x01", 1000)+"\n", 30),
 		"characters of many bytes":       "a" + strings.Repeat("日", 20<<10),
 		"what fits":                      strings.Repeat("line\n", 30),
+		"a cut between two lines":        "first\n" + strings.Repeat(strings.Repeat("l", 1023)+"\n", 16),
 	} {
 		near, far := net.Pipe()
 		answer := jsonrpc.HandlerFunc(func(context.Context, string, jsontext.Value) (any, error) {
@@ -41,6 +42,9 @@ func TestTheEndOfALogTakesNoMoreThanItsBoundOnceItIsPrintable(t *testing.T) {
 		}
 		if name == "what fits" && got != strings.Repeat("line\n", tailLines) {
 			t.Errorf("printed %q, want the last lines", got)
+		}
+		if name == "a cut between two lines" && strings.Count(got, "\n") != 16 {
+			t.Errorf("%s: printed %d lines, want the 16 that fit", name, strings.Count(got, "\n"))
 		}
 	}
 }

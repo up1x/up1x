@@ -166,55 +166,64 @@ func TestTheAgentsAboveARunWroteWhatMadeItOrChoseItsInputs(t *testing.T) {
 	behalf := func(of string) func(*kinds.RunSpec) { return func(s *kinds.RunSpec) { s.OnBehalfOf = of } }
 	kernel := func(s *kinds.RunSpec) { s.CreatedBy = principal.Kernel }
 	runs := map[string]kinds.RunSpec{
-		"a-converge-for-an-agent":             on("mine", anAgent, inputs, kernel),
-		"a-persons-retry-of-a-converge":       on("mine", aPerson, inputs, retry("a-converge-for-an-agent")),
-		"a-call-for-an-agent":                 on("mine", anAgent, inputs, kernel, child("on-mine")),
-		"a-persons":                           on("mine", aPerson, inputs),
-		"an-agents":                           on("mine", anAgent),
-		"an-agents-with-inputs":               on("mine", anAgent, inputs),
-		"a-persons-retry-of-its":              on("mine", aPerson, inputs, retry("an-agents-with-inputs")),
-		"a-persons-retry-of-that":             on("mine", aPerson, inputs, retry("a-persons-retry-of-its")),
-		"a-persons-retry-of-one-without":      on("mine", aPerson, retry("an-agents")),
-		"a-persons-retry-of-one-that-is-gone": on("mine", aPerson, inputs, retry("gone")),
-		"on-theirs":                           on("theirs", aPerson),
-		"on-mine":                             on("mine", aPerson),
-		"a-step-of-theirs":                    on("mine", aPerson, child("on-theirs")),
-		"a-step-of-a-step-of-theirs":          on("mine", aPerson, child("a-step-of-theirs")),
-		"a-step-of-mine":                      on("mine", aPerson, inputs, child("on-mine")),
-		"a-step-of-the-retry":                 on("mine", aPerson, inputs, child("a-persons-retry-of-its")),
-		"a-step-of-the-retry-without-inputs":  on("mine", aPerson, child("a-persons-retry-of-its")),
-		"a-step-of-one-that-is-gone":          on("mine", aPerson, child("gone")),
-		"for-theirs-with-inputs":              on("mine", aPerson, inputs, behalf("gadget.example.com/theirs")),
-		"for-theirs":                          on("mine", aPerson, behalf("gadget.example.com/theirs")),
-		"for-mine-with-inputs":                on("mine", aPerson, inputs, behalf("gadget.example.com/mine")),
-		"for-one-that-is-gone":                on("mine", aPerson, inputs, behalf("gadget.example.com/gone")),
-		"for-a-kind-that-is-gone":             on("mine", aPerson, inputs, behalf("widget.example.com/mine")),
+		"a-converge-for-an-agent":              on("mine", anAgent, inputs, kernel),
+		"a-persons-retry-of-a-converge":        on("mine", aPerson, inputs, retry("a-converge-for-an-agent")),
+		"a-call-for-an-agent":                  on("mine", anAgent, inputs, kernel, child("on-mine")),
+		"a-persons":                            on("mine", aPerson, inputs),
+		"an-agents":                            on("mine", anAgent),
+		"an-agents-with-inputs":                on("mine", anAgent, inputs),
+		"a-persons-retry-of-its":               on("mine", aPerson, inputs, retry("an-agents-with-inputs")),
+		"a-persons-retry-of-that":              on("mine", aPerson, inputs, retry("a-persons-retry-of-its")),
+		"a-persons-retry-of-one-without":       on("mine", aPerson, retry("an-agents")),
+		"a-persons-retry-of-one-that-is-gone":  on("mine", aPerson, inputs, retry("gone")),
+		"on-theirs":                            on("theirs", aPerson),
+		"on-mine":                              on("mine", aPerson),
+		"a-step-of-theirs":                     on("mine", aPerson, child("on-theirs")),
+		"a-step-of-a-step-of-theirs":           on("mine", aPerson, child("a-step-of-theirs")),
+		"an-agents-step-of-theirs":             on("mine", anAgent, inputs, child("on-theirs")),
+		"a-persons-step-of-theirs-with-inputs": on("mine", aPerson, inputs, child("on-theirs")),
+		"a-persons-retry-of-that-step":         on("mine", aPerson, inputs, retry("a-persons-step-of-theirs-with-inputs")),
+		"a-step-of-that-retry":                 on("mine", aPerson, inputs, child("a-persons-retry-of-that-step")),
+		"a-step-of-mine":                       on("mine", aPerson, inputs, child("on-mine")),
+		"a-step-of-the-retry":                  on("mine", aPerson, inputs, child("a-persons-retry-of-its")),
+		"a-step-of-the-retry-without-inputs":   on("mine", aPerson, child("a-persons-retry-of-its")),
+		"a-step-of-one-that-is-gone":           on("mine", aPerson, child("gone")),
+		"for-theirs-with-inputs":               on("mine", aPerson, inputs, behalf("gadget.example.com/theirs")),
+		"for-theirs":                           on("mine", aPerson, behalf("gadget.example.com/theirs")),
+		"for-mine-with-inputs":                 on("mine", aPerson, inputs, behalf("gadget.example.com/mine")),
+		"for-one-that-is-gone":                 on("mine", aPerson, inputs, behalf("gadget.example.com/gone")),
+		"for-a-kind-that-is-gone":              on("mine", aPerson, inputs, behalf("widget.example.com/mine")),
 	}
 	s, env := originStore(t, runs)
 	iv := &Invoker{opts: InvokerOptions{Env: func(context.Context, *store.Tx) (Env, error) { return env, nil }}}
-	unknown := []string{policy.UnknownAgent}
 	inTx(t, s, func(ctx context.Context, tx *store.Tx) error {
-		for name, want := range map[string][]string{
+		type from struct{ wrote, chose []string }
+		wrote, chose := func(by ...string) from { return from{wrote: by} }, func(by ...string) from { return from{chose: by} }
+		for name, want := range map[string]from{
 			// What the kernel makes by itself has the defaults of its action alone.
-			"a-converge-for-an-agent": nil, "a-persons-retry-of-a-converge": nil, "a-call-for-an-agent": {anAgent},
-			"a-persons": nil, "an-agents": nil, "an-agents-with-inputs": {anAgent},
-			"a-persons-retry-of-its": {anAgent}, "a-persons-retry-of-that": {anAgent}, "a-persons-retry-of-one-without": nil, "a-persons-retry-of-one-that-is-gone": unknown,
-			"on-theirs": nil, "a-step-of-theirs": {anAgent}, "a-step-of-a-step-of-theirs": {anAgent}, "a-step-of-mine": nil,
-			"a-step-of-the-retry": {anAgent}, "a-step-of-the-retry-without-inputs": nil, "a-step-of-one-that-is-gone": unknown,
-			"for-theirs-with-inputs": {anAgent}, "for-theirs": nil, "for-mine-with-inputs": nil, "for-one-that-is-gone": unknown, "for-a-kind-that-is-gone": unknown,
+			"a-converge-for-an-agent": {}, "a-persons-retry-of-a-converge": {}, "a-call-for-an-agent": chose(anAgent),
+			"a-persons": {}, "an-agents": {}, "an-agents-with-inputs": chose(anAgent),
+			"a-persons-retry-of-its": chose(anAgent), "a-persons-retry-of-that": chose(anAgent), "a-persons-retry-of-one-without": {}, "a-persons-retry-of-one-that-is-gone": chose(policy.UnknownAgent),
+			"on-theirs": {}, "a-step-of-theirs": wrote(anAgent), "a-step-of-a-step-of-theirs": wrote(anAgent), "a-step-of-mine": {},
+			"an-agents-step-of-theirs": {wrote: []string{anAgent}, chose: []string{anAgent}},
+			// What gave the retried Run its inputs does not make the retry.
+			"a-persons-step-of-theirs-with-inputs": wrote(anAgent), "a-persons-retry-of-that-step": chose(anAgent), "a-step-of-that-retry": chose(anAgent),
+			"a-step-of-the-retry": chose(anAgent), "a-step-of-the-retry-without-inputs": {}, "a-step-of-one-that-is-gone": wrote(policy.UnknownAgent),
+			"for-theirs-with-inputs": chose(anAgent), "for-theirs": {}, "for-mine-with-inputs": {}, "for-one-that-is-gone": chose(policy.UnknownAgent), "for-a-kind-that-is-gone": chose(policy.UnknownAgent),
 		} {
 			c, err := Get(ctx, tx, name)
 			if err != nil {
 				return err
 			}
-			got, err := agentsAbove(ctx, tx, c, env)
-			if diff := cmp.Diff(want, got); err != nil || diff != "" {
+			var got from
+			got.wrote, got.chose, err = agentsAbove(ctx, tx, c, env)
+			if diff := cmp.Diff(want, got, cmp.AllowUnexported(from{})); err != nil || diff != "" {
 				t.Errorf("%s: %v (-want +got):\n%s", name, err, diff)
 			}
 			// The programs of a Run are marked for each of them, and also for an agent
 			// that asked for the Run and for one that wrote its target.
 			marked, err := iv.fromAgent(ctx, tx, c)
-			if wantMark := want != nil || c.Spec.Principal == anAgent || c.Spec.Target.Name == "theirs"; err != nil || marked != wantMark {
+			if wantMark := want.wrote != nil || want.chose != nil || c.Spec.Principal == anAgent || c.Spec.Target.Name == "theirs"; err != nil || marked != wantMark {
 				t.Errorf("%s: marked %t (%v), want %t", name, marked, err, wantMark)
 			}
 		}
@@ -305,8 +314,8 @@ func TestAnAgentThatTheUserTrustsAtTheCommandLineCountsAsTheUser(t *testing.T) {
 			if err != nil || hand != tt.hand {
 				t.Errorf("%s: by hand %t (%v), want %t", name, hand, err, tt.hand)
 			}
-			got, err := agentsAbove(ctx, tx, c, trusting)
-			if diff := cmp.Diff(tt.agents, got); err != nil || diff != "" {
+			wrote, chose, err := agentsAbove(ctx, tx, c, trusting)
+			if diff := cmp.Diff(tt.agents, slices.Concat(chose, wrote)); err != nil || diff != "" {
 				t.Errorf("%s: %v (-want +got):\n%s", name, err, diff)
 			}
 			// Without the trust an agent is one, and its programs are marked either way.
@@ -314,8 +323,8 @@ func TestAnAgentThatTheUserTrustsAtTheCommandLineCountsAsTheUser(t *testing.T) {
 			if hand, err := byHand(ctx, tx, c, env); err != nil || agent && hand {
 				t.Errorf("%s: without the trust, by hand %t (%v)", name, hand, err)
 			}
-			if got, err := agentsAbove(ctx, tx, c, env); err != nil || agent && len(got) == 0 {
-				t.Errorf("%s: without the trust, agents %v (%v)", name, got, err)
+			if wrote, chose, err := agentsAbove(ctx, tx, c, env); err != nil || agent && len(wrote)+len(chose) == 0 {
+				t.Errorf("%s: without the trust, agents %v and %v (%v)", name, wrote, chose, err)
 			}
 			iv := &Invoker{opts: InvokerOptions{Env: func(context.Context, *store.Tx) (Env, error) { return trusting, nil }}}
 			if marked, err := iv.fromAgent(ctx, tx, c); err != nil || (agent || c.Spec.Target.Name == "filed") && !marked {

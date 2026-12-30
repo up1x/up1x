@@ -303,13 +303,13 @@ func (w *world) lists(when string, want ...string) {
 	}
 }
 
-// listed returns the state and the service that up1x workspace list, run in another folder,
+// listed returns the kernel, the service and the problem that up1x workspace list, run in another folder,
 // has for each store of the workspace, sorted.
 func (w *world) listed() (out []string) {
 	w.t.Helper()
 	r := w.from(w.repo, "workspace", "list")
 	head, rows, _ := strings.Cut(r.stdout, "\n")
-	at := strings.Index(head, "STATE")
+	at := strings.Index(head, "KERNEL")
 	if r.code != 0 || at < 0 {
 		w.t.Fatalf("workspace list = %d %q %q", r.code, r.stdout, r.stderr)
 	}
@@ -327,13 +327,69 @@ func TestTheListOfWorkspacesShowsWhichHaveAKernelService(t *testing.T) {
 	w := newWorld(t)
 	m := w.withStandIn()
 	w.must("apply")
-	w.lists("without a service", "loaded")
+	w.lists("without a service", "running")
 	w.must("kernel", "install-service")
-	w.lists("with one", "loaded running")
+	w.lists("with one", "running running")
 	w.stopKernel()
-	w.lists("with one that stopped", "loaded stopped")
+	w.lists("with one that stopped", "stopped stopped")
 	if _, runs := m.installed(); runs {
 		t.Error("the list started the kernel")
+	}
+}
+
+func TestStoppingTheKernelLeavesThatOfAServiceToItsManager(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	m := w.withStandIn()
+	w.must("apply")
+	w.must("kernel", "install-service")
+	r := w.up1x(nil, "kernel", "stop")
+	if r.code != 1 || !strings.Contains(r.stderr, "up1x kernel install-service --uninstall") {
+		t.Errorf("kernel stop = %d %q %q, want it refused with what removes the service", r.code, r.stdout, r.stderr)
+	}
+	if file, runs := m.installed(); !file || !runs {
+		t.Errorf("after the refusal the service is there: %v, runs: %v", file, runs)
+	}
+	w.must("kernel", "install-service", "--uninstall")
+	if r := w.must("kernel", "stop"); !strings.Contains(r.stdout, "no kernel runs") {
+		t.Errorf("kernel stop after the uninstall says %q", r.stdout)
+	}
+}
+
+func TestAWorkspaceWithAKernelServiceIsNotRemoved(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	m := w.withStandIn()
+	w.must("apply")
+	w.must("kernel", "install-service")
+	loc, err := w.location()
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused := func(when string) {
+		t.Helper()
+		if r := w.up1x(nil, "workspace", "remove", "--force"); r.code != 2 || !strings.Contains(r.stderr, "up1x kernel install-service --uninstall") {
+			t.Errorf("%s: workspace remove = %d %q %q, want it refused with what removes the service", when, r.code, r.stdout, r.stderr)
+		}
+		if _, err := os.Stat(loc.Database()); err != nil {
+			t.Errorf("%s: %v", when, err)
+		}
+	}
+	refused("with a service that runs")
+	if file, runs := m.installed(); !file || !runs {
+		t.Errorf("after the refusal the service is there: %v, runs: %v", file, runs)
+	}
+	w.stopKernel()
+	refused("with one that stopped")
+	w.must("kernel", "install-service", "--uninstall")
+	p := w.onTerminal("workspace", "remove")
+	p.sees("Remove it for good? [y/N] ")
+	p.types("y\n")
+	if code := p.ends(); code != 0 {
+		t.Errorf("workspace remove = %d\n%s", code, p.screen())
+	}
+	if _, err := os.Stat(loc.Dir); !os.IsNotExist(err) {
+		t.Errorf("the store is left: %v", err)
 	}
 }
 
@@ -364,7 +420,7 @@ func TestTheKernelServicesOfAFolderThatIsGoneAreRemovedByItsPath(t *testing.T) {
 		if err := os.RemoveAll(w.ws); err != nil {
 			t.Fatal(err)
 		}
-		w.lists("without the folder", slices.Repeat([]string{"folder missing stopped"}, n)...)
+		w.lists("without the folder", slices.Repeat([]string{"stopped stopped folder missing"}, n)...)
 	}
 	names := installed()
 	r := w.from(w.repo, "kernel", "install-service", "--uninstall", "-C", w.ws)
@@ -377,7 +433,7 @@ func TestTheKernelServicesOfAFolderThatIsGoneAreRemovedByItsPath(t *testing.T) {
 		}
 	}
 	// The stores stay, without a service.
-	w.lists("after the uninstall", "folder missing", "folder missing")
+	w.lists("after the uninstall", "stopped folder missing", "stopped folder missing")
 	if r := w.from(w.repo, "kernel", "install-service", "--uninstall", "-C", w.ws); r.code != 0 || !strings.Contains(r.stdout, "no kernel service is installed") {
 		t.Errorf("a second uninstall = %d %q %q", r.code, r.stdout, r.stderr)
 	}
@@ -404,7 +460,7 @@ func TestAnUninstallAlsoRemovesTheServiceOfTheWorkspaceThatWasInTheFolderBefore(
 	if r := w.must("kernel", "install-service", "--uninstall"); strings.Count(r.stdout, " removed\n") != 1 {
 		t.Errorf("uninstall says %q, want the service of before removed", r.stdout)
 	}
-	w.lists("after the uninstall", "loaded", "loaded")
+	w.lists("after the uninstall", "running", "stopped")
 }
 
 func TestAScheduleWithinACompositionThatGoesLeavesTheKernelService(t *testing.T) {

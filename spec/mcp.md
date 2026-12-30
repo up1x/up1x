@@ -52,17 +52,19 @@ never through the connection of the agent.
 | Tool | Arguments | Does |
 | --- | --- | --- |
 | `up1x_run` | `up1x_target`, `action`, `inputs`, `up1x_dry_run` | `api/run` |
-| `up1x_get` | `up1x_target`, `subresource`, `after`, `limit`, `continue` | `api/get`; `after` goes with `logs`, and `limit` (50) and `continue` with `runs`, which come in pages |
+| `up1x_get` | `up1x_target`, `subresource`, `after`, `limit`, `continue`, `wait` | `api/get`; `after` goes with `logs`, `limit` (50) and `continue` with `runs`, which come in pages, and `wait` with [a Run](#runs). The `runs` of a Run are its steps |
 | `up1x_list` | `kind`, `labelSelector`, `fieldSelector`, `limit` (50), `continue` | `api/list` |
 | `up1x_explain` | `kind`, `field` | `api/explain` |
 | `up1x_apply` | `objects`, `diffId` | `api/apply`, in two steps |
 | `up1x_delete` | `up1x_target`, `up1x_dry_run` | `api/delete` |
+| `up1x_cancel` | `up1x_target` | `api/cancel` of a Run, with the rights that `up1x cancel` needs |
 
 A Run has the folder that `up1x mcp` was started in as
 [that of its caller](runs.md#the-folder-of-the-caller); no argument names another one.
 
 `up1x_target` is `<kind>/<name>`, with any name of the kind that the command
-line takes. An argument that a tool does not have is refused.
+line takes. An argument that a tool does not have is refused, with those that it has in
+the message.
 
 The answer is in `structuredContent`, and as the same JSON in `content`. A
 list without names is in `items`. A `limit` is from 1 to 500. What goes wrong within a tool, a refusal
@@ -77,15 +79,43 @@ says so.
 
 `up1x_run`, `up1x_apply` and `up1x_delete` answer how each Run they made
 stands: `run`, `target`, `action`, `phase`, and `outputs`, `plan` or `error`.
-They wait up to 10 seconds for the Runs to end, and not at all for one that
-awaits an Input, or of whose steps all that is left await one. Of a Run that has not ended, `next` says what to do: read it
+`up1x_get` of a Run and `up1x_cancel` answer the object. Both forms also have these:
+
+| Member | Is |
+| --- | --- |
+| `log` | The end of what the Run printed, as one string: at most 16 KiB, from the start of a line. Of a single line that is longer, it is the end of that line. It is absent when the Run printed nothing, or when the caller may not read it. |
+| `steps` | The Runs that this one made, such as the steps of a Workflow or the calls of a Composition, in that order: `run`, `target`, `action`, `phase`, and `steps` of its own. One that failed, or ended in any other way than `Succeeded`, also has `error` and `log`. Those that the caller may not list are absent. |
+| `next` | What to do about a Run that has not ended, and how to read what the answer leaves out. A step has its own. |
+
+A log is what the kernel gives in the subresource `logs`: secrets are masked, and nothing
+else is changed. That of a step with `ephemeral` logs that fails while a call waits is read at
+once, before the kernel lets go of it.
+
+One answer has at most 500 steps and 256 KiB of logs, counted as JSON. Those that failed come
+before the others, and `next` says how to read the rest. When the
+answer of a tool that makes Runs is longer than 1 MiB all the same, it leaves out all of `log`
+and `steps`, and `next` says how to read them. Reading them takes at most 5 seconds.
+Steps that cannot be read make no call fail and end no wait: `next` says how to ask again.
+
+The tools that make Runs wait up to 10 seconds for them to end, and not at all for one that
+awaits an Input, of whose steps all that is left await one, or that waits for the object
+behind such a Run. Of a Run that has not ended, `next` says what to do: read it
 again, or the `up1x approve` command for the owner. It names the Run that has the object
-when the Run waits for that one to end. For a step of a Workflow, or a part of a
+when the Run waits for that one to end, and when that one awaits an answer, also the
+`up1x approve` command that gives it. For a step of a Workflow, or a part of a
 Composition, that awaits an answer or another Run, `next` names that step, and the
 `up1x approve` command is that of the step. Of what awaits an approval,
 `why` lists, in words, why it is asked for ([`runs.md`](runs.md#inputs)), so that the
 agent can tell the owner. `up1x_get` of a Run that has not ended adds the same `next` and
 `why` to the object, as a step often asks only after `up1x_run` answered.
+
+With `wait`, from 0 to 50 seconds, `up1x_get` of a Run answers once that ended or, as above,
+waits for a person, or else after that time. A longer wait, or one for another object, is
+refused with `-32602`: clients often give up on a call after 60 seconds.
+
+`up1x_cancel` waits up to 10 seconds for the Run and its steps to end. A target that is no Run
+is refused with `-32602`, and a Run that has ended with the reason `Finished`. Once the cancel
+is taken, the answer is never an error: when the Run cannot be read, `next` says so.
 
 Once a call has made a Run or stored an apply, its answer is never an error,
 so that an agent does not do it twice. A Run that cannot be read then has the

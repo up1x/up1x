@@ -87,9 +87,16 @@ type mcpAnswer struct {
 type mcpResult struct {
 	Run, Phase, DiffID string
 	Runs               []struct{ Run, Phase string }
-	Error              struct{ Reason string }
+	Error              struct{ Reason, Message string }
 	Next               string
 	Why                []string
+	Target, Log        string
+	Steps              []mcpResult
+	// Of an object.
+	Status struct{ Phase string }
+	Items  []struct {
+		Metadata struct{ Name string }
+	}
 }
 
 // agent starts up1x mcp in the workspace, until the test ends.
@@ -97,19 +104,25 @@ func (w *world) agent(flags ...string) *mcpAgent {
 	w.t.Helper()
 	cmd := exec.CommandContext(w.t.Context(), built.up1x, append([]string{"mcp"}, flags...)...)
 	cmd.Dir, cmd.Env = w.ws, w.env
+	return startAgent(w.t, cmd)
+}
+
+// startAgent starts cmd, an up1x mcp, until the test ends.
+func startAgent(t *testing.T, cmd *exec.Cmd) *mcpAgent {
+	t.Helper()
 	in, err := cmd.StdinPipe()
 	if err != nil {
-		w.t.Fatal(err)
+		t.Fatal(err)
 	}
 	out, err := cmd.StdoutPipe()
 	if err != nil {
-		w.t.Fatal(err)
+		t.Fatal(err)
 	}
 	if err := cmd.Start(); err != nil {
-		w.t.Fatal(err)
+		t.Fatal(err)
 	}
-	w.t.Cleanup(func() { _ = in.Close(); _ = cmd.Wait() })
-	return &mcpAgent{t: w.t, cmd: cmd, in: in, lines: bufio.NewReader(out)}
+	t.Cleanup(func() { _ = in.Close(); _ = cmd.Wait() })
+	return &mcpAgent{t: t, cmd: cmd, in: in, lines: bufio.NewReader(out)}
 }
 
 func (a *mcpAgent) request(method, params string) mcpAnswer {
@@ -137,6 +150,16 @@ func (a *mcpAgent) call(tool, args string) mcpResult {
 		a.t.Fatalf("%s %s: %+v", tool, args, out.Result.StructuredContent.Error)
 	}
 	return out.Result.StructuredContent
+}
+
+// refused calls a tool that has to fail, and returns the reason and the message.
+func (a *mcpAgent) refused(tool, args string) (reason, message string) {
+	a.t.Helper()
+	out := a.request("tools/call", fmt.Sprintf(`,"name":%q,"arguments":%s`, tool, args))
+	if !out.Result.IsError {
+		a.t.Fatalf("%s %s = %+v, want it refused", tool, args, out.Result.StructuredContent)
+	}
+	return out.Result.StructuredContent.Error.Reason, out.Result.StructuredContent.Error.Message
 }
 
 // apply applies objects, JSON objects joined by commas, in the two steps of up1x_apply.

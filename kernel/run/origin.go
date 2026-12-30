@@ -205,28 +205,29 @@ func WritersOf(ctx context.Context, tx *store.Tx, rec store.Record) (map[string]
 	return map[string]store.Writer{"": {Principal: last.String()}}, nil
 }
 
-// agentsAbove returns policy.Request.Agents of the Run c: those of the targets of the Runs
-// above it and, when it has inputs, those that chose them. That is the principal of the Run,
-// or whoever wrote the object on whose behalf it runs, and the same of the Runs above it,
-// which give it its inputs, and of one that it retries, whose inputs it takes. A Run or an
-// object that is gone does not tell.
-func agentsAbove(ctx context.Context, tx *store.Tx, c Created, env Env) ([]string, error) {
-	var out []string
+// agentsAbove returns policy.Request.Agents and InputAgents of the Run c: wrote are those of
+// the targets of the Runs above it, and chose, when it has inputs, those that chose them.
+// That is the principal of the Run, or whoever wrote the object on whose behalf it runs, and
+// the same of the Runs above it, which give it its inputs, and of one that it retries, whose
+// inputs it takes. What made the retried Run gave it those inputs alone, not what runs now.
+// A Run or an object that is gone does not tell.
+func agentsAbove(ctx context.Context, tx *store.Tx, c Created, env Env) (wrote, chose []string, err error) {
+	made := &wrote // what the targets of the Runs further up count as
 	for inputs := hasInputs(c.Spec); ; {
 		s := c.Spec
 		if inputs && hasInputs(s) {
 			agent, err := forAgent(ctx, tx, c, env)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			if agent {
-				out = append(out, s.Principal)
+				chose = append(chose, s.Principal)
 			}
 			more, err := agentsOnBehalf(ctx, tx, env, s.OnBehalfOf)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
-			out = append(out, more...)
+			chose = append(chose, more...)
 		}
 		var next Created
 		var ok bool
@@ -237,18 +238,20 @@ func agentsAbove(ctx context.Context, tx *store.Tx, c Created, env Env) ([]strin
 			if next, rec, ok, err = above(ctx, tx, c); ok {
 				var more []string
 				more, err = agentsOf(ctx, tx, env, rec)
-				out = append(out, more...)
+				*made = append(*made, more...)
 			}
 		case inputs && s.RetryOf != "":
+			made = &chose
 			next, ok, err = runAt(ctx, tx, s.RetryOf)
 		default:
-			return out, nil
+			return wrote, chose, nil
 		}
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if !ok {
-			return append(out, policy.UnknownAgent), nil
+			*made = append(*made, policy.UnknownAgent)
+			return wrote, chose, nil
 		}
 		c = next
 	}
@@ -305,6 +308,6 @@ func (iv *Invoker) fromAgent(ctx context.Context, tx *store.Tx, c Created) (bool
 	if err != nil || len(agents) > 0 {
 		return true, err
 	}
-	agents, err = agentsAbove(ctx, tx, c, env)
-	return len(agents) > 0, err
+	wrote, chose, err := agentsAbove(ctx, tx, c, env)
+	return len(wrote)+len(chose) > 0, err
 }

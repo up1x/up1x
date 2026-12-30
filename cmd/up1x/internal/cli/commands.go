@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -396,7 +395,7 @@ func cmdRun(ctx context.Context, s *session, f *flags) error {
 	if len(f.args) == 2 {
 		p.Action = f.args[1]
 	}
-	if p.Inputs, err = s.inputs(f); err != nil {
+	if p.Inputs, err = s.inputs(ctx, f, p); err != nil {
 		return err
 	}
 	if f.dashed {
@@ -404,7 +403,7 @@ func cmdRun(ctx context.Context, s *session, f *flags) error {
 	}
 	var res api.RunResult
 	if err := s.call(ctx, api.MethodRun, p, &res); err != nil {
-		return err
+		return s.howToRun(ctx, err, f, p)
 	}
 	if f.output != "" && f.dryRun {
 		return s.print(res, f.output)
@@ -504,42 +503,6 @@ func cmdRetry(ctx context.Context, s *session, f *flags) error {
 	return s.awaitRun(ctx, res.Run.Metadata.Name, f, false)
 }
 
-// inputs returns the inputs that --inputs and --with give. A value of
-// --with is read as YAML, so --with n=3 gives a number.
-func (s *session) inputs(f *flags) (map[string]any, error) {
-	in := map[string]any{}
-	if f.inputs != "" {
-		data, err := os.ReadFile(f.inputs)
-		if err != nil {
-			return nil, usage("read %s: %v", f.inputs, err)
-		}
-		if err := yaml.Unmarshal(data, &in); err != nil {
-			return nil, usage("read %s: %v", f.inputs, err)
-		}
-	}
-	for _, kv := range f.with {
-		k, v, ok := strings.Cut(kv, "=")
-		if !ok || k == "" {
-			return nil, usage("--with takes key=value, not %q", kv)
-		}
-		var parsed any
-		if err := yaml.Unmarshal([]byte(v), &parsed); err != nil || parsed == nil {
-			parsed = v
-		}
-		in[k] = parsed
-	}
-	if len(in) == 0 {
-		return nil, nil
-	}
-	// The inputs travel as JSON values.
-	b, err := jcs.Marshal(in)
-	if err != nil {
-		return nil, usage("inputs: %v", err)
-	}
-	var out map[string]any
-	return out, value.Unmarshal(b, &out)
-}
-
 // printLog prints a page of the log of the Run named name, the entries after
 // after, and moves after to the last one. What the Run wrote to its standard error
 // goes to stderr, and the rest to stdout, as it is. What cannot be written is an
@@ -568,69 +531,71 @@ func cmdApprove(ctx context.Context, s *session, f *flags) error {
 	if f.reject {
 		value = kinds.AnswerReject
 	}
-	var runs []string
-	switch {
-	case f.applyID != "" && len(f.args) == 0:
-		var err error
-		if runs, err = s.runsOfApply(ctx, f.applyID); err != nil {
-			return err
-		}
-	case f.applyID == "" && len(f.args) == 1:
-		name, err := s.runName(ctx, f.args[0])
-		if err != nil {
-			return err
-		}
-		runs = []string{name}
-	default:
-		return usage("name either a Run or, with --apply, an apply; see up1x approve --help")
+	runs, err := s.toApprove(ctx, f)
+	if err != nil || len(runs) == 0 {
+		return err
 	}
 	// Of one Run that no apply made, standard output is what up1x run would write there.
 	alone, back := false, func() {}
-	if f.applyID == "" && !f.reject {
-		var r runObject
-		if err := s.call(ctx, api.MethodGet, api.GetParams{APIVersion: kinds.APIVersion, Kind: kinds.Run, Name: runs[0]}, &r); err != nil {
+	if f.applyID == "" && len(runs) == 1 {
+		r, err := s.run(ctx, runs[0])
+		if err != nil {
 			return err
 		}
 		alone = r.Spec.CausedBy == nil || r.Spec.CausedBy.Apply == nil
+	}
+	// The whole that each Run is a step of is followed only where the person can answer what
+	// it asks next.
+	var wholes map[string]string
+	if f.applyID == "" && !f.reject && s.interactive() {
+		if wholes, err = s.wholesOf(ctx, runs); err != nil {
+			return err
+		}
 	}
 	// A question that would go to a file is asked where the person sees it.
 	onStdout := s.interactive() && !s.env.isTerminal(s.env.Stderr)
 	if alone && !onStdout {
 		back = s.toStderr()
 	}
-	left, err := s.answerRuns(ctx, runs, value, f.reject)
+	rejected, err := s.answerRuns(ctx, runs, value, f.reject)
 	back()
-	switch {
-	case err != nil:
-		return err
-	case f.reject:
-		return nil
-	case alone && left == nil:
-		return s.awaitRun(ctx, runs[0], f, onStdout)
-	}
-	codes, err := s.awaitEach(ctx, slices.DeleteFunc(runs, func(name string) bool { return slices.Contains(left, name) }), f.wait)
 	if err != nil {
 		return err
 	}
-	if left != nil {
-		codes = append(codes, ExitAwaiting)
+	switch {
+	case f.reject:
+		runs = rejected
+	case wholes != nil && len(runs) > 1:
+		s.tellsSteps, runs = true, s.toFollow(runs, rejected, wholes)
 	}
-	return s.exit(codes)
+	switch {
+	case !alone:
+		err = s.awaitAll(ctx, runs, f.wait)
+	case len(rejected) == 0 && wholes[runs[0]] != "":
+		err = s.awaitStep(ctx, runs[0], wholes[runs[0]], f, onStdout)
+	default:
+		err = s.awaitRun(ctx, runs[0], f, onStdout)
+	}
+	if _, ended := errors.AsType[*exitError](err); f.reject && ended {
+		// That they are Denied is what was asked for.
+		return nil
+	}
+	return err
 }
 
 // answerRuns gives each of runs the answer value, or rejects it, as up1x approve does, and
-// returns those that the person at the terminal left as they are. It fails when an Input
-// still waits for an answer typed at a terminal, or no answer counted.
-func (s *session) answerRuns(ctx context.Context, runs []string, value string, reject bool) (left []string, err error) {
+// returns those that were rejected. It fails when an Input still waits for an answer typed
+// at a terminal, or no answer counted and the person left none for later.
+func (s *session) answerRuns(ctx context.Context, runs []string, value string, reject bool) (rejected []string, err error) {
 	awaiting := false
 	for _, name := range runs {
-		waits, declined, err := s.answerRun(ctx, name, value, reject)
+		waits, no, err := s.answerRun(ctx, name, value, reject)
 		if err != nil {
 			return nil, err
 		}
 		awaiting = awaiting || waits
-		if declined {
-			left = append(left, name)
+		if no {
+			rejected = append(rejected, name)
 		}
 	}
 	if awaiting {
@@ -639,10 +604,10 @@ func (s *session) answerRuns(ctx context.Context, runs []string, value string, r
 	if err := s.uncounted(); err != nil {
 		return nil, err
 	}
-	if s.answered == 0 && left == nil {
+	if s.answered == 0 && len(s.postponed) == 0 {
 		return nil, usage("no Input awaits an answer")
 	}
-	return left, nil
+	return rejected, nil
 }
 
 func cmdCancel(ctx context.Context, s *session, f *flags) error {
@@ -668,7 +633,8 @@ func cmdCancel(ctx context.Context, s *session, f *flags) error {
 // the Run named name, once. It reports whether the Run waits only for Inputs
 // that the command asked about before or that the person answered already, and
 // so for someone else. An approval that the person gave with the yes to a delete is
-// not asked for again. A no denies the Run, so nothing is asked after it.
+// not asked for again. A no denies the Run, so nothing is asked after it, and nor is once
+// the person left a question for later: the Run then waits as for someone else.
 //
 // An answer is only to the Input as the person saw it. When the kernel goes away before
 // it says whether one counts, the Run and its Inputs are looked at again, and the answer
@@ -691,7 +657,13 @@ func (s *session) askInputs(ctx context.Context, name string) (others bool, err 
 		seen := p
 		if p.Value = s.unsure[seen]; p.Value == "" {
 			var ended bool
-			if p.Value, ended, err = s.answerTo(ctx, name, in); err != nil || ended {
+			p.Value, ended, err = s.answerTo(ctx, name, in)
+			if errors.Is(err, errLater) {
+				// Somebody else may have answered while the question was open.
+				s.leave(left)
+				return false, nil
+			}
+			if err != nil || ended {
 				return false, err
 			}
 		}
@@ -702,8 +674,11 @@ func (s *session) askInputs(ctx context.Context, name string) (others bool, err 
 			s.unsure[seen] = p.Value
 		case refused && je.Reason() == kernelrun.ReasonAnswered:
 			say(s.env.Stderr, "%s\n", errorText(err))
-		case err != nil || counted && p.Value == kinds.AnswerReject:
+		case err != nil:
 			return false, err
+		case counted && rejects(in, p):
+			s.tellRejected(ctx, name, in)
+			return false, nil
 		default:
 			continue
 		}
@@ -745,17 +720,7 @@ func (s *session) approvalOf(ctx context.Context, name string, in inputObject) (
 		}
 		return kinds.AnswerApprove, nil
 	}
-	if err := s.showApproval(ctx, name, in); err != nil {
-		return "", err
-	}
-	yes, err := s.ask(ctx, msg(msgApproveQuestion, shortID(name)))
-	switch {
-	case err != nil:
-		return "", err
-	case yes:
-		return kinds.AnswerApprove, nil
-	}
-	return kinds.AnswerReject, nil
+	return s.askApproval(ctx, name, in)
 }
 
 // toAsk returns those of pending that the command has not asked about, and that
@@ -845,28 +810,33 @@ func (s *session) runEnded(ctx context.Context, name string) (bool, error) {
 // approve does: its approvals first, then its password, which is read
 // again once they are answered, as a rejected approval denies the Run and
 // takes its password with it. A person at the terminal is asked once whether to approve
-// the Run, as they see only here what it is about; a no leaves it as it is, and is
-// declined. It also reports whether an Input still waits for an answer typed at a terminal.
-func (s *session) answerRun(ctx context.Context, name, value string, reject bool) (awaiting, declined bool, err error) {
+// the Run, as they see only here what it is about, and nothing more once they leave a
+// question for later. It reports whether an Input still waits for an answer typed at a
+// terminal, and whether the Run was rejected.
+func (s *session) answerRun(ctx context.Context, name, value string, reject bool) (awaiting, rejected bool, err error) {
 	asked := reject || !s.interactive()
 	for _, passwords := range []bool{false, true} {
 		pending, err := s.pendingInputs(ctx, name)
 		if err != nil {
 			return awaiting, false, err
 		}
-		for _, in := range slices.DeleteFunc(pending, func(in inputObject) bool { return password(in) != passwords }) {
+		for _, in := range pending {
+			if password(in) != passwords {
+				continue
+			}
 			if reject && unknown(in) {
 				err := usage("%s", msg(msgUnknownReject, shortID(name), ids.Short(name, nil)))
 				say(s.env.Stderr, "up1x: %s\n", err)
 				s.refused = cmp.Or(s.refused, err)
 				continue
 			}
-			p, ok, err := s.answerOf(ctx, name, in, value, reject)
+			p, ok, err := s.answerOf(ctx, name, in, &value, reject, &asked)
+			if errors.Is(err, errLater) {
+				s.leave(pending)
+				return awaiting, false, nil
+			}
 			if err != nil {
 				return awaiting, false, err
-			}
-			if no, err := s.askApproval(ctx, name, in, &asked); err != nil || no {
-				return awaiting, no, err
 			}
 			if !ok {
 				awaiting = true
@@ -876,47 +846,39 @@ func (s *session) answerRun(ctx context.Context, name, value string, reject bool
 			if err != nil {
 				return awaiting, false, err
 			}
-			if counted && reject {
+			if counted && rejects(in, p) {
 				// The Run is Denied and waits for nothing else.
-				return awaiting, false, nil
+				s.tellRejected(ctx, name, in)
+				return awaiting, true, nil
 			}
 		}
 	}
 	return awaiting, false, nil
 }
 
-// askApproval asks whether to approve the Run named name when in is an approval of it, unless
-// asked says that it did, and reports whether the answer was no. An approval that is not the
-// caller's to give is not asked about: it is refused, which tells why.
-func (s *session) askApproval(ctx context.Context, name string, in inputObject, asked *bool) (no bool, err error) {
-	if *asked || in.Spec.Type != kinds.InputApproval {
-		return false, nil
-	}
-	left, err := s.toAsk(ctx, []inputObject{in})
-	if err != nil || len(left) == 0 {
-		return false, err
-	}
-	*asked = true
-	if yes, err := s.ask(ctx, msg(msgApproveQuestion, shortID(name))); err != nil || yes {
-		return false, err
-	}
-	say(s.env.Stdout, "%s\n", msg(msgNotApproved, shortID(name), ids.Short(name, nil)))
-	return true, nil
-}
-
 // answerOf returns the answer that up1x approve gives the Input in of the
-// Run named name: value for an approval. The answer to an Input a plugin
+// Run named name: value for an approval, which becomes what the person at the terminal says
+// unless asked tells that they were asked, or the approval is not theirs to give: it is
+// refused, which tells why. The answer to an Input a plugin
 // asked for, or to what became of a Run, is typed by a person at a terminal, never given on the command
 // line; without a terminal there is none, and ok is false.
-func (s *session) answerOf(ctx context.Context, name string, in inputObject, value string, reject bool) (p api.AnswerParams, ok bool, err error) {
-	p = api.AnswerParams{Input: in.Metadata.Name, Value: value, ResourceVersion: in.Metadata.ResourceVersion}
+func (s *session) answerOf(ctx context.Context, name string, in inputObject, value *string, reject bool, asked *bool) (p api.AnswerParams, ok bool, err error) {
+	p = api.AnswerParams{Input: in.Metadata.Name, ResourceVersion: in.Metadata.ResourceVersion}
 	if in.Spec.Type == kinds.InputApproval {
 		if !reject {
 			err = s.showApproval(ctx, name, in)
 		}
+		if err == nil && !*asked {
+			var mine []inputObject
+			if mine, err = s.toAsk(ctx, []inputObject{in}); len(mine) > 0 {
+				*asked = true
+				*value, err = s.askApproval(ctx, name, in)
+			}
+		}
+		p.Value = *value
 		return p, true, err
 	}
-	p.Value, p.Reject = "", reject
+	p.Reject = reject
 	if reject {
 		return p, true, nil
 	}
@@ -935,7 +897,8 @@ func requested(in inputObject) bool {
 
 // readAnswer asks the person at the terminal for the answer to the Input
 // in that a plugin asked for: a line of text, one of the options of a
-// choice, of which none is the default, or a secret at a hidden prompt.
+// choice, of which none is the default, or a secret at a hidden prompt. A text or a choice
+// may be left for later (errLater).
 func (s *session) readAnswer(ctx context.Context, in inputObject) (string, error) {
 	if in.Spec.Type == kinds.InputSecret {
 		if !s.env.stdinTerminal() {
@@ -958,23 +921,37 @@ func (s *session) readAnswer(ctx context.Context, in inputObject) (string, error
 			opts = append(opts, fmt.Sprint(o))
 		}
 	}
+	question := msg(msgInputPrompt, in.Spec.Prompt)
 	if len(opts) > 0 {
-		say(s.env.Stdout, "%s", sudoers.Printable(msg(msgChoicePrompt, in.Spec.Prompt, strings.Join(opts, "/"))))
-	} else {
-		say(s.env.Stdout, "%s", sudoers.Printable(msg(msgInputPrompt, in.Spec.Prompt)))
+		question = msg(msgChoicePrompt, in.Spec.Prompt, strings.Join(opts, "/"))
 	}
-	line, err := s.readLine(ctx)
-	if errors.Is(err, errInterrupted) {
-		return "", err
+	return s.askFor(ctx, sudoers.Printable(question), func(line string) (string, bool) {
+		return line, len(opts) == 0 || slices.Contains(opts, line)
+	})
+}
+
+// askFor asks question at the terminal until parse takes the line that the person typed. An
+// empty line and the end of the input, whatever was typed before it, are errLater.
+func (s *session) askFor(ctx context.Context, question string, parse func(line string) (answer string, ok bool)) (string, error) {
+	for {
+		say(s.env.Stdout, "%s", question)
+		line, err := s.readLine(ctx)
+		switch {
+		case errors.Is(err, errInterrupted):
+			return "", err
+		case errors.Is(err, io.EOF):
+			say(s.env.Stdout, "\n")
+			return "", errLater
+		case err != nil:
+			return "", fmt.Errorf("read the answer: %w", err)
+		}
+		if line = strings.TrimRight(line, "\r\n"); line == "" {
+			return "", errLater
+		}
+		if answer, ok := parse(line); ok {
+			return answer, nil
+		}
 	}
-	if err != nil {
-		return "", fmt.Errorf("read the answer: %w", err)
-	}
-	answer := strings.TrimRight(line, "\r\n")
-	if len(opts) > 0 && !slices.Contains(opts, answer) {
-		return "", usage("nothing was answered: %q is none of %s", answer, strings.Join(opts, ", "))
-	}
-	return answer, nil
 }
 
 // ask asks a yes or no question at the terminal. The end of the input is a no, whatever

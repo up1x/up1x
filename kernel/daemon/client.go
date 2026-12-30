@@ -180,6 +180,24 @@ func dial(ctx context.Context, loc *storeloc.Location, h jsonrpc.Handler) (*Clie
 	return dialSocket(ctx, in.Socket, h)
 }
 
+// Runs reports whether a kernel listens on the socket that the discovery file in the store
+// folder dir names. A kernel that was killed leaves that file. It never takes the lock of
+// the store, which a kernel that starts just then would find held.
+func Runs(ctx context.Context, dir string) bool {
+	in, ok, err := ReadInfo(dir)
+	if err != nil || !ok {
+		return false
+	}
+	// One that listens and does not answer, as it is busy, runs too.
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	c, err := dialSocket(ctx, in.Socket, nil)
+	if err == nil {
+		_ = c.Close()
+	}
+	return !errors.Is(err, errNoAnswer)
+}
+
 // errNoAnswer reports a socket on which nothing listens.
 var errNoAnswer = errors.New("no kernel listens on the socket")
 

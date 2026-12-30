@@ -30,6 +30,8 @@ workflows:
   the question, and later for the approval of `deploy`, in place. Elsewhere it
   prints the `up1x approve` command that answers, and exits with 4 once nothing
   else runs.
+- `up1x approve <step>` at a terminal goes on with the whole workflow after a yes, and
+  asks about its next steps in place.
 - A line tells how each step ended. Of one that failed it also shows the end of the log and
   the error, and `next:` names the `up1x logs` of that step.
 - Before a step that is written as `irreversible`, in its Package or under `traits` in

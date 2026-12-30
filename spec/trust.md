@@ -66,7 +66,8 @@ workspaces:
 
 Entries are sorted by `path`. up1x writes the file with mode `0600`
 through a temporary file in the same folder that is then renamed, so a
-reader never sees a partial file.
+reader never sees a partial file. `up1x workspace remove` takes the entry of its
+workspace out ([`workspace.md`](workspace.md#removing-a-workspace)).
 
 ## Trusting a workspace
 

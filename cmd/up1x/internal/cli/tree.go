@@ -18,12 +18,14 @@ func (t *tree) daily() []*cobra.Command {
 		Short: "Run an action of an object, and wait for it",
 		Long: "Runs an action of an object, or its default action, and waits for the Run.\n" +
 			"What follows -- goes to the action as its arguments. The name alone is enough for what is\n" +
-			"there to be run, such as a command or a workflow, when no other has it.",
+			"there to be run, such as a command or a workflow, when no other has it.\n\n" +
+			"An input is given with --with <name>=<value>. The value is read as YAML, so 3 is a number and\n" +
+			"[a, b] a list, but for an input that takes only text it is the text as you type it.",
 		Example: example("up1x run hello", "up1x run svc/web", "up1x run local -- df -h", "up1x run hello --with who=world"),
 		Args:    nargs(1, 2), RunE: t.in(cmdRun), ValidArgsFunction: t.objectNames(1),
 	}, f.outputFlag, f.waitFlag, f.sudoCacheFlag, func(fs *pflag.FlagSet) {
 		fs.BoolVar(&f.dryRun, "dry-run", false, "show what the Run would do, without doing it")
-		fs.StringArrayVar(&f.with, "with", nil, "give the action the input `key=value`, whose value is read as YAML; may be repeated")
+		fs.StringArrayVar(&f.with, "with", nil, "give the action the input `key=value`, read as YAML unless it takes only text; may be repeated")
 		fs.StringVar(&f.inputs, "inputs", "", "read the inputs of the action from this YAML `file`")
 	})
 	run.AddCommand(with(&cobra.Command{
@@ -77,8 +79,8 @@ func (t *tree) daily() []*cobra.Command {
 		with(&cobra.Command{
 			Use:     "approve [<run>]",
 			Short:   "Answer what a Run asks before it goes on",
-			Long:    "Approves a Run, or every Run of an apply, and answers what its plugin asked for,\nor what became of one that was cut off. An agent cannot approve.",
-			Example: example("up1x approve 1a2b3c4d", "up1x approve 1a2b3c4d --reject", "up1x approve --apply 5e6f7a8b"),
+			Long:    "Approves a Run, or every Run of an apply, and answers what its plugin asked for,\nor what became of one that was cut off. In a terminal it then goes on with the workflow\nthat the Run is a step of, and without a name it asks about all that waits, one after\nthe other. An agent cannot approve.",
+			Example: example("up1x approve", "up1x approve 1a2b3c4d", "up1x approve 1a2b3c4d --reject", "up1x approve --apply 5e6f7a8b"),
 			Args:    nargs(0, 1), RunE: t.in(cmdApprove),
 		}, f.waitFlag, func(fs *pflag.FlagSet) {
 			fs.BoolVar(&f.reject, "reject", false, "reject it instead")
@@ -252,7 +254,19 @@ func (t *tree) workspace() []*cobra.Command {
 			Short:   "List your workspaces, and what waits in each",
 			Example: example("up1x workspace list"),
 			Args:    nargs(0, 0), RunE: t.alone(cmdWorkspaceList),
-		}),
+		}, with(&cobra.Command{
+			Use:   "remove",
+			Short: "Forget the workspace, and leave its files",
+			Long: "Stops the kernel, shows what up1x keeps of the workspace, and asks before it removes that:\n" +
+				"the store with its history and Secrets, the files of up1x in .up1x, what trust.yaml has of\n" +
+				"it, and the key in the keyring. Your own files stay. Delete first what up1x made, with\n" +
+				"up1x delete --all. A workspace whose folder is gone is named by its path, with -C. An agent\n" +
+				"cannot remove one.",
+			Example: example("up1x delete --all && up1x workspace remove", "up1x workspace remove -C ~/old/shop"),
+			Args:    nargs(0, 0), RunE: t.alone(cmdWorkspaceRemove),
+		}, func(fs *pflag.FlagSet) {
+			fs.BoolVar(&f.force, "force", false, "leave behind what up1x made, which it can no longer delete then")
+		})),
 		with(&cobra.Command{
 			Use:     "doctor",
 			Short:   "Find what may be wrong with the workspace and this machine",
@@ -308,7 +322,7 @@ func (t *tree) server() []*cobra.Command {
 		Use:     "kernel",
 		Short:   "Run the kernel of the workspace in the foreground",
 		Long:    "Runs the kernel of the workspace in the foreground. The other commands start it on\ntheir own when it does not run.",
-		Example: example("up1x kernel", "up1x kernel restart"),
+		Example: example("up1x kernel", "up1x kernel stop"),
 		Args:    nargs(0, 0),
 		RunE: t.kernel(func(ctx context.Context, o daemon.CommandOptions) error {
 			return daemon.Command(ctx, o, f.service)
@@ -321,6 +335,12 @@ func (t *tree) server() []*cobra.Command {
 		Short:   "Stop the kernel, and start a new one",
 		Example: example("up1x kernel restart"),
 		Args:    nargs(0, 0), RunE: t.kernel(daemon.RestartCommand),
+	}, &cobra.Command{
+		Use:     "stop",
+		Short:   "Stop the kernel once no Run is Running",
+		Long:    "Stops the kernel of the workspace, once no Run is Running. The next command that\nneeds one starts it again.",
+		Example: example("up1x kernel stop"),
+		Args:    nargs(0, 0), RunE: t.kernel(daemon.StopCommand),
 	}, with(&cobra.Command{
 		Use:     "install-service",
 		Short:   "Keep the kernel running, as a service of your user",

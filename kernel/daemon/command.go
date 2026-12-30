@@ -108,6 +108,101 @@ func RestartCommand(ctx context.Context, o CommandOptions) error {
 	return restartKernel(ctx, e, o.Version, program, o.Stdout)
 }
 
+// StopCommand stops the kernel of the workspace, as up1x kernel stop does, also that of a
+// workspace that is no longer in its folder, or lost its .up1x folder. It makes no store and
+// starts no kernel.
+func StopCommand(ctx context.Context, o CommandOptions) error {
+	locs, err := o.stores()
+	if err != nil {
+		return err
+	}
+	none := true
+	for _, loc := range locs {
+		st, stopped, err := Stop(ctx, loc)
+		if err != nil {
+			return err
+		}
+		if !stopped {
+			continue
+		}
+		none = false
+		if _, err := fmt.Fprintf(o.Stdout, "kernel %s stopped (pid %d)\n", st.Version, st.PID); err != nil {
+			return err
+		}
+	}
+	if none {
+		_, err = fmt.Fprintln(o.Stdout, "no kernel runs for this workspace")
+	}
+	return err
+}
+
+// stores returns the store that the pointers of the workspace name, or without them, as
+// after git clean, those last used from its folder; and when no workspace is found, those of
+// the workspaces that were in the folder of the command. It makes none.
+func (o *CommandOptions) stores() ([]*storeloc.Location, error) {
+	e, _, err := o.find()
+	if err != nil {
+		locs, lerr := o.left(e, err)
+		if len(locs) == 0 {
+			return nil, errors.Join(err, lerr)
+		}
+		return locs, nil
+	}
+	loc, ok, err := storeloc.Current(e.Dir)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return storeloc.At(e.Dir)
+	}
+	return []*storeloc.Location{loc}, nil
+}
+
+// Stop asks the kernel of the workspace at loc to stop once no Run is Running, and waits
+// until its process is gone, and so its hold on the store. It returns what the kernel said
+// about itself, and false when none runs. It refuses the kernel of a server, that of a
+// kernel service, and that of a workspace that loc is a copy of.
+func Stop(ctx context.Context, loc *storeloc.Location) (st Status, stopped bool, err error) {
+	ctx, cancel := context.WithTimeout(ctx, StartTimeout)
+	defer cancel()
+	var c *Client
+	if err := poll(ctx, "the kernel to answer", func() (bool, error) {
+		var err error
+		if c, err = Dial(ctx, loc); err == nil {
+			return true, nil
+		}
+		// One that holds the store and does not answer is starting or stopping.
+		free, err := unlocked(loc.Dir)
+		if errors.Is(err, fs.ErrNotExist) {
+			return true, nil // The store folder is missing.
+		}
+		return free, err
+	}); err != nil || c == nil {
+		return Status{}, false, err
+	}
+	st = c.Status
+	if err := stoppable(loc, st); err != nil {
+		_ = c.Close()
+		return st, false, err
+	}
+	err = stopService(ctx, c, loc, "")
+	if errors.Is(err, context.DeadlineExceeded) {
+		err = fmt.Errorf("%w; it was asked to, and stops once no Run is Running", err)
+	}
+	return st, err == nil, err
+}
+
+// stoppable returns why up1x kernel stop does not stop the kernel of loc that says st.
+func stoppable(loc *storeloc.Location, st Status) error {
+	if st.Server {
+		return errors.New("the kernel of this workspace is that of up1x serve; stop that where it runs")
+	}
+	if st.Service || NewService(loc.ID, ServiceOptions{}).Installed() {
+		return errors.New("the kernel of this workspace runs as a service, which starts it again; remove that with up1x kernel install-service --uninstall")
+	}
+	return loc.CheckCopied(st.Workspace)
+}
+
 // InstallServiceCommand runs the kernel of the workspace as a service of the
 // user, or removes that service, as up1x kernel install-service does. It removes also the
 // services of a workspace that is no longer in its folder, or whose folder is gone.

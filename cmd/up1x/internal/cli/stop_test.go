@@ -17,9 +17,11 @@ import (
 	"github.com/up1x/up1x/kernel/daemon"
 )
 
-func TestWhatAStoppingKernelDoesNotTakeGoesToTheNextOne(t *testing.T) {
-	t.Parallel()
-	w := applied(t)
+// waitingRun asks the kernel of w for a Run of m1 that ends once the file gate is there, and
+// returns when the plugin has it. No client waits for it.
+func (w *ws) waitingRun() (gate, name string) {
+	t := w.t
+	t.Helper()
 	loc, err := w.location()
 	if err != nil {
 		t.Fatal(err)
@@ -29,26 +31,41 @@ func TestWhatAStoppingKernelDoesNotTakeGoesToTheNextOne(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = c.Close() }()
-	call := func(method string, params, result any) {
-		t.Helper()
-		if err := c.Call(t.Context(), method, params, result); err != nil {
-			t.Fatalf("%s: %v", method, err)
-		}
+	if err := c.Call(t.Context(), api.MethodHello, api.HelloParams{Surface: "cli"}, nil); err != nil {
+		t.Fatal(err)
 	}
-	call(api.MethodHello, api.HelloParams{Surface: "cli"}, nil)
-	gate := filepath.Join(t.TempDir(), "gate")
-	call(api.MethodRun, api.RunParams{
+	gate = filepath.Join(t.TempDir(), "gate")
+	// A kernel does not stop before the Run ends, also in a test that failed.
+	t.Cleanup(func() { _ = os.WriteFile(gate, nil, 0o600) })
+	var res api.RunResult
+	if err := c.Call(t.Context(), api.MethodRun, api.RunParams{
 		Target: api.Ref{APIVersion: "machines.example.com/v1", Kind: "Machine", Name: "m1"}, Action: "run", Inputs: map[string]any{"do": "wait", "file": gate},
-	}, nil)
+	}, &res); err != nil {
+		t.Fatal(err)
+	}
 	for deadline := time.Now().Add(time.Minute); ; time.Sleep(20 * time.Millisecond) {
 		if _, err := os.Stat(gate + ".started"); err == nil {
-			break
+			return gate, res.Run.Metadata.Name
 		}
 		if time.Now().After(deadline) {
 			t.Fatal("the Run does not start")
 		}
 	}
-	call(daemon.MethodShutdown, nil, nil)
+}
+
+func TestWhatAStoppingKernelDoesNotTakeGoesToTheNextOne(t *testing.T) {
+	t.Parallel()
+	w := applied(t)
+	loc, info, _ := w.kernelInfo()
+	gate, _ := w.waitingRun()
+	c, err := daemon.Dial(t.Context(), loc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	if err := c.Call(t.Context(), daemon.MethodShutdown, nil, nil); err != nil {
+		t.Fatal(err)
+	}
 
 	done := make(chan result, 1)
 	go func() { done <- w.up1x(opts{}, "run", "machine/m1", "run") }()
@@ -65,8 +82,8 @@ func TestWhatAStoppingKernelDoesNotTakeGoesToTheNextOne(t *testing.T) {
 	if r := <-done; r.code != 0 || !strings.Contains(r.stderr, "Succeeded") {
 		t.Errorf("run = %d %q %q, want 0", r.code, r.stdout, r.stderr)
 	}
-	if info, _, err := daemon.ReadInfo(loc.Dir); err != nil || info.PID == c.Status.PID {
-		t.Errorf("the kernel is still %+v (%v), want the next one", info, err)
+	if next, _, err := daemon.ReadInfo(loc.Dir); err != nil || next.PID == info.PID {
+		t.Errorf("the kernel is still %+v (%v), want the next one", next, err)
 	}
 }
 

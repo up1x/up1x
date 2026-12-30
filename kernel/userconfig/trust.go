@@ -75,7 +75,7 @@ func (f *Folder) Trusted(r TrustRecord) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	i, ok := slices.BinarySearchFunc(content.Workspaces, path, func(e trustEntry, p string) int { return cmp.Compare(e.Path, p) })
+	i, ok := find(content, path)
 	return ok && content.Workspaces[i].Lock == r.Lock && content.Workspaces[i].Sources == r.Sources, nil
 }
 
@@ -90,7 +90,7 @@ func (f *Folder) Lookup(path string) (TrustRecord, bool, error) {
 	if err != nil {
 		return TrustRecord{}, false, err
 	}
-	i, ok := slices.BinarySearchFunc(content.Workspaces, resolved, func(e trustEntry, p string) int { return cmp.Compare(e.Path, p) })
+	i, ok := find(content, resolved)
 	if !ok {
 		return TrustRecord{}, false, nil
 	}
@@ -105,6 +105,37 @@ func (f *Folder) Record(r TrustRecord, at time.Time) error {
 	if err != nil {
 		return fmt.Errorf("resolve workspace path: %w", err)
 	}
+	e := trustEntry{Path: path, Lock: r.Lock, Sources: r.Sources, Profile: r.Profile, Agents: r.Agents, At: at.UTC().Format(time.RFC3339)}
+	return f.changeTrust(func(content *trustFileContent) bool {
+		i, ok := find(content, path)
+		if ok {
+			content.Workspaces[i] = e
+		} else {
+			content.Workspaces = slices.Insert(content.Workspaces, i, e)
+		}
+		return true
+	})
+}
+
+// Forget removes the entry for the workspace at path from trust.yaml, if there is one. The
+// folder may be gone, so path is the one without symbolic links that the entry has.
+func (f *Folder) Forget(path string) error {
+	return f.changeTrust(func(content *trustFileContent) bool {
+		i, ok := find(content, path)
+		if ok {
+			content.Workspaces = slices.Delete(content.Workspaces, i, i+1)
+		}
+		return ok
+	})
+}
+
+// find returns where content has the entry for the workspace at path, or where it goes.
+func find(content *trustFileContent, path string) (int, bool) {
+	return slices.BinarySearchFunc(content.Workspaces, path, func(e trustEntry, p string) int { return cmp.Compare(e.Path, p) })
+}
+
+// changeTrust writes trust.yaml as change makes it, unless that reports no change.
+func (f *Folder) changeTrust(change func(*trustFileContent) bool) error {
 	// The kernel of another workspace may write its entry meanwhile. The one that comes
 	// later waits, as it would bring back what it read before.
 	root, err := os.OpenRoot(f.path)
@@ -124,12 +155,8 @@ func (f *Folder) Record(r TrustRecord, at time.Time) error {
 	if err != nil {
 		return err
 	}
-	e := trustEntry{Path: path, Lock: r.Lock, Sources: r.Sources, Profile: r.Profile, Agents: r.Agents, At: at.UTC().Format(time.RFC3339)}
-	i, ok := slices.BinarySearchFunc(content.Workspaces, path, func(e trustEntry, p string) int { return cmp.Compare(e.Path, p) })
-	if ok {
-		content.Workspaces[i] = e
-	} else {
-		content.Workspaces = slices.Insert(content.Workspaces, i, e)
+	if !change(content) {
+		return nil
 	}
 	data, err := yaml.Marshal(content)
 	if err != nil {

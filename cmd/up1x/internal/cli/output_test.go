@@ -142,7 +142,7 @@ func TestTheProgressOfRunsIsGoneBeforeAnApprovalIsAsked(t *testing.T) {
 	if err := os.WriteFile(gate, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	read("[y/N] ")
+	read(question)
 	shown := printed.String()
 	last := max(strings.LastIndex(shown, "Machine/m1 apply Running "), strings.LastIndex(shown, "Machine/m3 apply AwaitingInput "))
 	if cleared := strings.LastIndex(shown, "\r\x1b[K"); cleared < last || !strings.Contains(shown[cleared:], "Machine/m3, asked by") {

@@ -147,11 +147,39 @@ func TestSudoAsksForThePasswordOnceTheRunIsApprovedAtTheTerminal(t *testing.T) {
 		})
 		return code, before, out.String()
 	}
-	if code, before, all := approve("n"); code != 4 || before != "" || !strings.Contains(all, "why: it runs as root\n") {
-		t.Errorf("approve answered no = %d %q, want 4 and no password asked for", code, all)
+	if code, before, all := approve(""); code != 4 || before != "" || !strings.Contains(all, "why: it runs as root\n") {
+		t.Errorf("approve left for later = %d %q, want 4 and no password asked for", code, all)
 	}
-	if code, before, all := approve("y"); code != 0 || strings.Count(before, "[y/N]") != 1 || strings.Contains(all, password) {
+	if code, before, all := approve("y"); code != 0 || strings.Count(before, question) != 1 || strings.Contains(all, password) {
 		t.Errorf("approve answered yes = %d %q, want the password asked for after the question, and the Run to succeed", code, all)
+	}
+}
+
+func TestSudoAsksForThePasswordThatIsLeftWhenApproveNamesNoRun(t *testing.T) {
+	password := os.Getenv("UP1X_TEST_SUDO_PASSWORD")
+	w := sudoWorld(t)
+	run := awaited(t, w.up1x(nil, "run", "host/local", "exec-root", "--", "id", "-u"))
+	// Without a terminal the approval is given, and the password is left.
+	if r := w.up1x(nil, "approve", run); r.code != 4 {
+		t.Fatalf("approve without a terminal = %d %q %q, want 4 as the password is missing", r.code, r.stdout, r.stderr)
+	}
+	for _, kv := range w.env {
+		k, v, _ := strings.Cut(kv, "=")
+		t.Setenv(k, v)
+	}
+	v, _ := identity(nil)
+	var out bytes.Buffer
+	hidden := 0
+	code := cli.Run(t.Context(), &cli.Env{
+		Args: []string{"approve", "-C", w.ws}, Stdin: strings.NewReader(""), Stdout: &out, Stderr: &out,
+		Environ: w.env, Version: v, Program: built.up1x, Terminal: func() bool { return true }, StdinTerminal: func() bool { return true },
+		ReadHidden: func() ([]byte, error) { hidden++; return []byte(password), nil },
+	})
+	if code != 0 || hidden != 1 || strings.Contains(out.String(), question) || strings.Contains(out.String(), password) {
+		t.Errorf("approve = %d after %d passwords %q, want 0 after one, and no other question", code, hidden, out.String())
+	}
+	if got := phaseOf(w.object("run/" + run)); got != "Succeeded" {
+		t.Errorf("the Run is %s, want Succeeded", got)
 	}
 }
 
@@ -268,4 +296,41 @@ spec:
 	if code != 0 || hidden != 1 || strings.Contains(out.String(), password) || !strings.Contains(out.String(), "Site/blog look \x1b[32mSucceeded") {
 		t.Errorf("run at a terminal = %d %q, want the password asked for once and the Run to succeed", code, out.String())
 	}
+}
+
+func TestSudoGivesACommandItsArgumentsAndSecretInput(t *testing.T) {
+	w := sudoWorld(t)
+	w.write("up1x.yaml", strings.TrimRight(w.entry(), "\n")+deep+"    privileged: true\n")
+	w.must("apply")
+	w.wantDeep(os.Getenv("UP1X_TEST_SUDO_PASSWORD"), true)
+}
+
+// deep is a Command that prints its arguments, whether it got the password hunter2-value,
+// and leaked when an argument of any program holds it.
+const deep = `
+  deep:
+    inputs: { properties: { args: { type: array, items: { type: string }, x-up1x-args: true }, password: { type: string, x-up1x-sensitive: true } } }
+    script: |
+      printf '<%s>' "$@"
+      [ "$UP1X_INPUT_PASSWORD" = "hunter2-""value" ] && echo right
+      case $(cat /proc/[0-9]*/cmdline 2>/dev/null | tr '\000' ' ') in *"$UP1X_INPUT_PASSWORD"*) echo leaked;; esac
+`
+
+// wantDeep runs deep, which typed gives the password of sudo, or nothing when it runs as
+// the user, and checks what it printed and that only the program got its secret input.
+func (w *world) wantDeep(typed string, root bool) {
+	w.t.Helper()
+	w.write("in.yaml", "password: hunter2-value\nargs: [\"it's\", \"$(id)\", \"a\\nb\"]\n")
+	log := ""
+	if root {
+		var run map[string]any
+		run, _, log = w.approvedRun(typed, "deep", "--inputs", "in.yaml")
+		log = w.logOf(run, log)
+	} else {
+		log = strings.TrimSpace(w.must("run", "deep", "--inputs", "in.yaml").stdout)
+	}
+	if want := "<it's><$(id)><a\nb>right"; log != want {
+		w.t.Errorf("the Command printed %q, want %q", log, want)
+	}
+	w.wantNotKept("hunter2-value")
 }

@@ -42,7 +42,7 @@ func TestRunPrintsWhatARunGaveWhenItsProgramPrintedNothing(t *testing.T) {
 			run := w.awaited(w.up1x(opts{}, "run", "machine/m1", "risky", "--with", given, "--with", "lines=[hi]"))
 			r := w.up1x(opts{terminal: terminal, stdin: "y\n"}, "approve", run)
 			if r.code != 0 || !strings.HasSuffix(r.stdout, want) || strings.HasPrefix(r.stdout, "token:\n") != strings.HasPrefix(given, "outputs") ||
-				strings.Contains(r.stdout, "hunter2") || !strings.Contains(r.stderr, "Machine/m1 risky Succeeded") || strings.Contains(r.stderr, "[y/N]") != terminal {
+				strings.Contains(r.stdout, "hunter2") || !strings.Contains(r.stderr, "Machine/m1 risky Succeeded") || strings.Contains(r.stderr, question) != terminal {
 				t.Errorf("approve of %s, at a terminal %t = %d %q %q, want %q alone on standard output", given, terminal, r.code, r.stdout, r.stderr, want)
 			}
 		}

@@ -4,6 +4,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
+
+	"github.com/up1x/up1x/cmd/up1x/internal/why"
 	"github.com/up1x/up1x/kernel/api"
 	"github.com/up1x/up1x/kernel/object"
 )
@@ -62,14 +65,14 @@ spec:
 
 	theirs("Command", command, "hello", map[string]any{"env": map[string]any{"A": "1"}})
 	asks([]string{"run", "command/hello"},
-		"it cannot be undone", "it runs a program that comes from "+who, who+" wrote its spec last",
+		"nothing says that it can be undone", "it runs a program that comes from "+who, who+" wrote its spec last",
 		"the Policy free, which would allow it, does not count: its field env was written through mcp")
 
 	theirs("Overlay", "up1x.dev/v1alpha1", "patch", map[string]any{
 		"target": map[string]any{"kind": "exec.up1x.dev/Command", "name": "broken"}, "patch": map[string]any{"spec": map[string]any{"env": map[string]any{"B": "1"}}},
 	})
 	asks([]string{"run", "command/broken"},
-		"it cannot be undone", "it runs a program that comes from "+who, who+" wrote its spec last",
+		"nothing says that it can be undone", "it runs a program that comes from "+who, who+" wrote its spec last",
 		"the Policy free, which would allow it, does not count: the Overlay patch, written through the API, patches it")
 
 	// The Command itself is as the files have it, but the Host it runs on is not.
@@ -77,11 +80,55 @@ spec:
 	w.write("up1x.yaml", w.entry()+"---\napiVersion: exec.up1x.dev/v1alpha1\nkind: Command\nmetadata: { name: away }\nspec: { argv: [id], host: host/far }\n")
 	w.must("apply")
 	asks([]string{"run", "command/away"},
-		"it cannot be undone", "the Policy free, which would allow it, does not count: it refers to Host/far, and there the object was written through mcp")
+		"nothing says that it can be undone", "the Policy free, which would allow it, does not count: it refers to Host/far, and there the object was written through mcp")
 
 	// The child of a Composition is named.
 	theirs("App", "app.example.com/v1", "shop", map[string]any{"word": "theirs"})
 	asks([]string{"run", "app/shop", "go"},
-		"Command/shop-cmd: it cannot be undone", "Command/shop-cmd: it runs a program that comes from "+who, "Command/shop-cmd: "+who+" wrote its spec last",
+		"Command/shop-cmd: nothing says that it can be undone", "Command/shop-cmd: it runs a program that comes from "+who, "Command/shop-cmd: "+who+" wrote its spec last",
 		"Command/shop-cmd: the Policy free, which would allow it, does not count: it refers to App/shop, and there its field word was written through mcp")
+}
+
+func TestAnApprovalTellsAProgramOfAnAgentFromInputsThatItChose(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	const root = "up1x: 1\nproject: { name: shop }\n"
+	mine := func(more string) string {
+		return root + more + "commands:\n" +
+			"  plain: { argv: [echo, plain] }\n" +
+			"  publish: { script: 'echo \"$UP1X_INPUT_VERSION\"', inputs: { type: object, properties: { version: { type: string } } } }\n"
+	}
+	const theirs = "  made: { script: 'echo \"$UP1X_INPUT_VERSION\"', inputs: { type: object, properties: { version: { type: string } } } }\n" +
+		"workflows:\n  night:\n    steps:\n      - { name: one, target: command/plain, action: run }\n"
+	w.write("up1x.yaml", mine(""))
+	w.must("apply")
+	agent := []string{"UP1X_AGENT=1"}
+	w.write("up1x.yaml", mine("")+theirs)
+	if r := w.up1x(agent, "apply"); r.code != 0 {
+		t.Fatalf("apply of an agent = %d %q %q", r.code, r.stdout, r.stderr)
+	}
+	who := "agent:" + strings.TrimPrefix(w.envValue("USER"), "user:")
+	const assumed, written = "nothing says that it can be undone", "it cannot be undone"
+	program, inputs, asks, wrote := "it runs a program that comes from "+who, who+" chose its inputs", who+" asks for it", who+" wrote its spec last"
+	check := func(name string, by, args []string, want ...string) {
+		t.Helper()
+		run := awaited(t, w.up1x(by, append([]string{"run"}, args...)...))
+		spec, _ := w.object("input/" + run + "-0")["spec"].(map[string]any)
+		plan, _ := spec["plan"].(map[string]any)
+		got := why.Lines(plan)
+		if diff := cmp.Diff(want, got); diff != "" {
+			t.Errorf("%s says why (-want +got):\n%s", name, diff)
+		}
+	}
+	check("a Command of the files, for an agent", agent, []string{"command/plain"}, assumed, asks)
+	check("the same with an input", agent, []string{"command/publish", "--with", "version=1.0.1"}, assumed, inputs, asks)
+	check("a Command of an agent, for a person", nil, []string{"command/made", "--with", "version=1.0.1"}, assumed, program, wrote)
+	check("a Command of an agent, for it", agent, []string{"command/made"}, assumed, program, asks, wrote)
+	check("the same with an input", agent, []string{"command/made", "--with", "version=1.0.1"}, assumed, program, inputs, asks, wrote)
+	check("a Command of a person in a Workflow of an agent", nil, []string{"workflow/night"}, assumed, program, asks)
+
+	w.write("up1x.yaml", mine("traits: [{ kind: Command, action: run, set: { reversibility: irreversible } }]\n")+theirs)
+	w.must("apply")
+	check("what the files say cannot be undone, for a person", nil, []string{"command/plain"}, written)
+	check("the same for an agent, with an input", agent, []string{"command/publish", "--with", "version=1.0.1"}, written, inputs, asks)
 }

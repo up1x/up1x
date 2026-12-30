@@ -162,7 +162,11 @@ store and when the kernel starts:
 
 `up1x workspace list` reads only these files, of every store folder in the
 up1x folder the environment gives; it opens no store and starts no
-kernel. It looks whether the folder of each workspace is there, and asks the
+kernel. It takes a kernel for `running` when one listens on the socket that
+`kernel.json` names, as that file stays behind when a kernel is killed. So one that
+is still starting, or ending its plugins, is `stopped`. It never takes the lock of
+the store, which a starting kernel needs. Its connection counts as that of a client,
+so it puts off that the kernel [stops for being idle](kernel.md#stopping). It looks whether the folder of each workspace is there, and asks the
 service manager whether an installed [kernel service](kernel.md#the-kernel-service)
 runs (`launchctl print`; `systemctl --user is-active`). A store whose kernel has not run since it was created, or since
 an up1x without summaries, is not listed.
@@ -173,3 +177,33 @@ longer has the id of the store, as after `git clean`, is left behind.
 `up1x store relink` that links it again, and notes the others, with the
 path their workspace last had and the folder to remove to forget them. A
 summary whose `workspace` is not an absolute path is not read.
+
+## Removing a workspace
+
+`up1x workspace remove` takes away what up1x keeps of a workspace, and no file of the
+user. The store is the one that `workspace-id` and `store-path` name, or without a
+`workspace-id` every store whose summary names the folder, which may be gone. The store
+folder must be `stores/<id>` in the up1x folder that the environment gives, and neither it
+nor `.up1x` may be a symbolic link. A store that records another path which still holds a
+workspace with this id is that of the original of a copy, and is refused.
+
+The command stops the kernel and holds the lock of the store until it ends, so no kernel
+starts on it. It reads the store itself, by the Definitions installed there, so the
+Packages of the workspace may be gone too. An object whose kind has a `lifecycle.delete`,
+or no Definition, keeps the workspace unless `--force` is given: without the store up1x
+can no longer delete what it made. So does a store folder that is missing, as nothing
+tells then what was made. Once the user said yes, it removes in this order:
+
+1. the entry in `trust.yaml` ([`trust.md`](trust.md#trustyaml));
+2. the key of the store in the keyring ([`secrets.md`](secrets.md)), unless the summary of
+   another store has the same fencing scope, or another store has no summary to tell. Only
+   the stores of this up1x folder are looked at: one that `up1x store restore` made under
+   another `UP1X_HOME` loses the key too, so the command says that the key goes before it
+   asks;
+3. `store-path`, `schema.json`, the `.gitignore` that up1x wrote and `workspace-id`, and
+   then `.up1x` if nothing else is in it;
+4. the store folder, with `summary.json` last.
+
+It first writes the path of the workspace into the summary, so a removal that was cut off
+is still in `up1x workspace list`, and the same command finishes it. It removes nothing
+when the workspace got another store while the question was open.

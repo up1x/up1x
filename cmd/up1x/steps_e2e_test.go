@@ -41,7 +41,10 @@ func stepsRoot(gate string) string {
 		"  outer:\n    steps:\n" +
 		"      - { name: release, target: workflow/release, action: run }\n" +
 		"  held:\n    steps:\n" +
-		"      - { name: slow, target: command/slow, action: run }\n"
+		"      - { name: slow, target: command/slow, action: run }\n" +
+		"  later:\n    steps:\n" +
+		"      - { name: slow, target: command/slow, action: run }\n" +
+		"      - { name: deploy, target: command/deploy, action: run }\n"
 }
 
 // withSteps is a world of stepsRoot, applied, and its gate.
@@ -89,6 +92,9 @@ func TestAStepThatAwaitsAnApprovalEndsTheRunOfItsWorkflowWithoutATerminal(t *tes
 	}
 }
 
+// question is what a command asks at the end about an approval.
+const question = "? [y = yes, n = reject, Enter = later] "
+
 func TestAPersonAtTheTerminalIsAskedAboutAStepInPlace(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
@@ -96,25 +102,149 @@ func TestAPersonAtTheTerminalIsAskedAboutAStepInPlace(t *testing.T) {
 		code             int
 		want             string
 	}{
-		"yes":                     {"release", "y\n", 0, "Workflow/release run \x1b[32mSucceeded"},
-		"no":                      {"release", "n\n", 1, "Workflow/release run \x1b[31mFailed"},
-		"yes, two Workflows down": {"outer", "y\n", 0, "Workflow/outer run \x1b[32mSucceeded"},
+		"yes":                       {"release", "y\n", 0, "Workflow/release run \x1b[32mSucceeded"},
+		"no":                        {"release", "n\n", 1, "Workflow/release run \x1b[31mFailed"},
+		"later":                     {"release", "\n", 4, "Workflow/release run Running"},
+		"yes, two Workflows down":   {"outer", "y\n", 0, "Workflow/outer run \x1b[32mSucceeded"},
+		"no, two Workflows down":    {"outer", "n\n", 1, "Workflow/outer run \x1b[31mFailed"},
+		"later, two Workflows down": {"outer", ctrlD, 4, "Workflow/outer run Running"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			w, _ := withSteps(t)
 			p := w.onTerminal("run", tc.workflow)
-			p.sees("[y/N]")
+			p.sees(question)
 			for _, want := range []string{"run of Command/deploy, asked by ", "why: the Policy ask asks first", `argv: ["echo","deployed"]`} {
 				if !strings.Contains(p.screen(), want) {
 					t.Errorf("the question has no %q:\n%s", want, p.screen())
 				}
 			}
 			p.types(tc.answer)
-			if code := p.ends(); code != tc.code || !strings.Contains(p.screen(), tc.want) || strings.Count(p.screen(), "[y/N]") != 1 || strings.Contains(p.screen(), "awaits approval") {
+			if code := p.ends(); code != tc.code || !strings.Contains(p.screen(), tc.want) || strings.Count(p.screen(), question) != 1 {
 				t.Errorf("run = %d, want %d after one question, and %q:\n%s", code, tc.code, tc.want, p.screen())
 			}
+			if later := strings.Contains(p.screen(), "\r\n"+stepAwaits); later != (tc.code == 4) {
+				t.Errorf("the command says that the step waits: %t\n%s", later, p.screen())
+			}
+			switch tc.code {
+			case 4:
+				// The whole goes on once the step is answered.
+				w.must("approve", w.deployStep())
+			case 1:
+				_, retry, ok := strings.Cut(p.screen(), "up1x run retry ")
+				if !ok {
+					t.Fatalf("the command does not say how to go on:\n%s", p.screen())
+				}
+				again := w.onTerminal("run", "retry", retry[:8])
+				again.sees(question)
+				again.types("y\n")
+				if code := again.ends(); code != 0 || strings.Contains(again.screen(), "tested") {
+					t.Errorf("run retry = %d, want the step that was rejected alone:\n%s", code, again.screen())
+				}
+				return
+			}
+			if !eventually(func() bool { return phaseOf(w.lastRunOf(tc.workflow)) == "Succeeded" }) {
+				t.Errorf("the Workflow is %s, want Succeeded", phaseOf(w.lastRunOf(tc.workflow)))
+			}
 		})
+	}
+}
+
+func TestAStepRejectedWithApproveSaysHowItsWorkflowIsRunAgain(t *testing.T) {
+	t.Parallel()
+	w, _ := withSteps(t)
+	for _, reject := range []bool{false, true} {
+		r := w.up1x(nil, "run", "outer")
+		step := awaited(t, r)
+		want := "without it Workflow/outer run may fail; up1x run retry " + runName(t, r.stderr) + " then asks again"
+		said, code, denied := "", 0, 3
+		if reject {
+			denied = 0
+			a := w.up1x(nil, "approve", step, "--reject")
+			said, code = a.stderr, a.code
+		} else {
+			p := w.onTerminal("approve", step)
+			p.sees(question)
+			p.types("n\n")
+			code, said = p.ends(), p.screen()
+		}
+		if code != denied || strings.Count(said, want) != 1 {
+			t.Errorf("approve that rejects = %d, want %d and %q:\n%s", code, denied, want, said)
+		}
+	}
+}
+
+func TestARunWhoseOutputGoesToAFileHasNoQuestionInIt(t *testing.T) {
+	t.Parallel()
+	w, _ := withSteps(t)
+	out := filepath.Join(t.TempDir(), "stdout")
+	p := w.typing(exec.CommandContext(t.Context(), "sh", "-c", `exec "$0" run release >"$1"`, built.up1x, out))
+	code := p.ends()
+	stdout, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code != 4 || len(stdout) > 0 || strings.Contains(p.screen(), question) || !strings.Contains(p.screen(), stepAwaits) {
+		t.Errorf("run = %d with the output %q, want 4, none, and what approves the step on the terminal:\n%s", code, stdout, p.screen())
+	}
+}
+
+func TestAQuestionOfAWorkflowIsLeftForLater(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	w.write("up1x.yaml", "up1x: 1\nproject: { name: shop }\nworkflows:\n  release:\n    steps:\n"+
+		"      - { name: where, ask: { type: choice, prompt: Where, options: [staging, prod] } }\n"+
+		"      - { name: note, ask: { type: text, prompt: Note } }\n")
+	w.must("apply")
+	const waits = "Workflow/release run awaits an answer (run/…"
+	r := w.up1x(nil, "run", "release")
+	run := awaited(t, r)
+	if !strings.Contains(r.stderr, waits) {
+		t.Errorf("run without a terminal printed %q, want that it awaits an answer", r.stderr)
+	}
+	const where = "Where [staging/prod]: "
+	for _, tc := range []struct {
+		typed []string
+		asked string // the last question
+		code  int
+	}{
+		{[]string{"\n"}, where, 4},
+		{[]string{ctrlD}, where, 4},
+		{[]string{"stagin\n", "\n"}, where, 4},
+		{[]string{"stagin\n", "staging\n", "\n"}, "Note: ", 4},
+		{[]string{"fine\n"}, "Note: ", 0},
+	} {
+		p := w.onTerminal("approve", run)
+		for i, text := range tc.typed {
+			if !eventually(func() bool {
+				return strings.Count(p.screen(), where)+strings.Count(p.screen(), "Note: ") == i+1
+			}) {
+				t.Fatalf("question %d does not come:\n%s", i+1, p.screen())
+			}
+			p.types(text)
+		}
+		code := p.ends()
+		later := strings.Contains(p.screen(), "\r\n"+waits) && strings.Contains(p.screen(), "run in a terminal: up1x approve "+run)
+		if code != tc.code || later != (tc.code == 4) || !strings.Contains(p.screen(), tc.asked) {
+			t.Errorf("approve answered %q = %d, want %d after %q:\n%s", tc.typed, code, tc.code, tc.asked, p.screen())
+		}
+	}
+	// up1x run asks and leaves it in the same way.
+	p := w.onTerminal("run", "release")
+	p.sees(where)
+	p.types("\n")
+	if code := p.ends(); code != 4 || !strings.Contains(p.screen(), waits) {
+		t.Errorf("run = %d, want 4 and how to answer later:\n%s", code, p.screen())
+	}
+	// A question that is rejected ends the Workflow, which asks it again in a retry.
+	_, run, _ = strings.CutLast(p.screen(), "up1x approve ")
+	run = strings.Fields(run)[0]
+	a := w.up1x(nil, "approve", run, "--reject")
+	if want := "up1x run retry " + run[len(run)-8:] + " asks again\n"; a.code != 0 || !strings.Contains(a.stderr, want) || !strings.Contains(a.stderr, "Workflow/release run Denied in ") {
+		t.Errorf("approve --reject = %d %q, want 0, how it ended and %q", a.code, a.stderr, want)
+	}
+	if r := w.up1x(nil, "run", "retry", run); r.code != 4 || !strings.Contains(r.stderr, waits) {
+		t.Errorf("run retry = %d %q, want the question again", r.code, r.stderr)
 	}
 }
 
@@ -123,7 +253,7 @@ func TestAnAgentAtATerminalIsNeverAskedAboutAStep(t *testing.T) {
 	w, _ := withSteps(t)
 	w.env = append(w.env, "UP1X_AGENT=1")
 	p := w.onTerminal("run", "release")
-	if code := p.ends(); code != 4 || strings.Contains(p.screen(), "[y/N]") || !strings.Contains(p.screen(), " run awaits approval (run/…") {
+	if code := p.ends(); code != 4 || strings.Contains(p.screen(), question) || !strings.Contains(p.screen(), " run awaits approval (run/…") {
 		t.Errorf("run = %d, want 4, what approves the step, and no question:\n%s", code, p.screen())
 	}
 }
@@ -268,13 +398,13 @@ func TestOnAServerAStepIsToldOnlyToWhoMaySeeItsTarget(t *testing.T) {
 	w := newWorld(t)
 	role := func(who, rules string) string {
 		return "---\napiVersion: up1x.dev/v1alpha1\nkind: Role\nmetadata: { name: " + who + " }\nspec: { rules: [" + rules + "] }\n" +
-			"---\napiVersion: up1x.dev/v1alpha1\nkind: RoleBinding\nmetadata: { name: " + who + " }\nspec: { role: " + who + ", subjects: [\"user:" + who + "\"] }\n"
+			"---\napiVersion: up1x.dev/v1alpha1\nkind: RoleBinding\nmetadata: { name: " + who + " }\nspec: { role: " + who + ", subjects: [\"user:" + who + "\", \"agent:" + who + "\"] }\n"
 	}
 	const runsWorkflows = "{ kinds: [flow.up1x.dev/Workflow], verbs: [get, list, run] }, { kinds: [exec.up1x.dev/Command], verbs: [run%s] }"
 	w.write("up1x.yaml", stepsRoot("none")+
 		"---\napiVersion: exec.up1x.dev/v1alpha1\nkind: Host\nmetadata: { name: local }\nspec: {}\n"+
 		role("joko", fmt.Sprintf(runsWorkflows, ""))+role("ani", fmt.Sprintf(runsWorkflows, ", list"))+
-		"---\napiVersion: up1x.dev/v1alpha1\nkind: RoleBinding\nmetadata: { name: owners }\nspec: { role: owner, subjects: [\"user:siti\"] }\n")
+		"---\napiVersion: up1x.dev/v1alpha1\nkind: RoleBinding\nmetadata: { name: owners }\nspec: { role: owner, subjects: [\"user:siti\", \"agent:siti\"] }\n")
 	w.must("apply", "--save-only")
 	cert, key := certificate(t)
 	address := w.serve("--tls-cert", cert, "--tls-key", key)
@@ -305,6 +435,38 @@ func TestOnAServerAStepIsToldOnlyToWhoMaySeeItsTarget(t *testing.T) {
 		t.Errorf("run by ani = %d %q %q, want that the step waits, and nothing more", r.code, r.stdout, r.stderr)
 	}
 
+	// That Workflow waits still. Who runs it again learns that it does so for an answer only
+	// when they may know of the step that asks.
+	step = awaited(t, r)
+	again := ani.up1x("run", "release")
+	if got := awaited(t, again); got != step || !strings.Contains(again.stderr, "Workflow/release run waits for run/…") {
+		t.Errorf("run by ani behind that = %d %q %q, want that it waits for the answer to %s", again.code, again.stdout, again.stderr, step)
+	}
+	said := filepath.Join(t.TempDir(), "stderr")
+	stderr, err := os.Create(said)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = stderr.Close() }()
+	last := joko.command("run", "release")
+	last.Stderr = stderr
+	if err := last.Start(); err != nil {
+		t.Fatal(err)
+	}
+	told := func() string { data, _ := os.ReadFile(said); return string(data) }
+	if !eventually(func() bool { return strings.Contains(told(), " waits for ") }) {
+		t.Fatalf("the command of joko does not say which Run it waits for: %q", told())
+	}
+	for range 3 {
+		step = w.deployStep()
+		if r := siti.up1x("approve", step); r.code != 0 {
+			t.Fatalf("approve by siti = %d %q %q", r.code, r.stdout, r.stderr)
+		}
+	}
+	if err := last.Wait(); err != nil || strings.Contains(told(), "awaits") || strings.Contains(told(), "up1x approve") || !strings.Contains(told(), ", which runs on the same object\n") {
+		t.Errorf("run by joko behind that = %v %q, want the Run it waits for and nothing of its step", err, told())
+	}
+
 	// Nor does the log of a step that failed show, which only who may read the Command sees.
 	for who, tc := range map[string]struct {
 		up1x      func(args ...string) result
@@ -318,5 +480,29 @@ func TestOnAServerAStepIsToldOnlyToWhoMaySeeItsTarget(t *testing.T) {
 	}
 	if r := ani.up1x("logs", "breaks"); r.code != 0 || !strings.Contains(r.stderr, "Command/broken run Failed ") || strings.Contains(r.stdout+r.stderr, "hidden") {
 		t.Errorf("logs by ani = %d %q %q, want the step without its log", r.code, r.stdout, r.stderr)
+	}
+
+	// Over MCP an agent of each is told as much, and stops only what they may cancel.
+	if r := siti.up1x("run", "release"); r.code != 4 {
+		t.Fatalf("run by siti = %d %q %q, want 4", r.code, r.stdout, r.stderr)
+	}
+	waits := runNameOf(w.lastRunOf("release"))
+	for who, tc := range map[string]struct {
+		command   func(args ...string) *exec.Cmd
+		step, log bool
+	}{"joko": {joko.command, false, false}, "ani": {ani.command, true, false}, "siti": {siti.command, true, true}} {
+		a := startAgent(t, tc.command("mcp"))
+		r := a.call("up1x_get", `{"up1x_target":"run/`+runNameOf(w.lastRunOf("breaks"))+`"}`)
+		if (len(r.Steps) == 1) != tc.step || tc.step && (r.Steps[0].Log == "hidden\n") != tc.log || strings.Contains(fmt.Sprint(r), "hidden") != tc.log {
+			t.Errorf("up1x_get by an agent of %s = %+v, want the step told: %t, and its log: %t", who, r, tc.step, tc.log)
+		}
+		if who != "siti" {
+			if reason, _ := a.refused("up1x_cancel", `{"up1x_target":"run/`+waits+`"}`); reason != "Forbidden" {
+				t.Errorf("up1x_cancel by an agent of %s = %s, want Forbidden", who, reason)
+			}
+		}
+	}
+	if got := phaseOf(w.object("run/" + waits)); got != "Running" {
+		t.Errorf("the Run that nobody could cancel is %s", got)
 	}
 }

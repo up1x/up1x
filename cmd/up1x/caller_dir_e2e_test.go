@@ -94,7 +94,7 @@ func TestTheFolderOfTheCallerIsPartOfWhatIsApproved(t *testing.T) {
 	}
 	p := w.onTerminal("approve", run)
 	p.sees("runs from: \"" + shop + "\"")
-	p.sees("[y/N]")
+	p.sees(question)
 	p.types("y\n")
 	p.ends()
 	sub := filepath.Join(shop, "sub")

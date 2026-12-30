@@ -727,6 +727,7 @@ func TestDoctorSuggestsRulesForCommandsWithFixedArguments(t *testing.T) {
 		command("mine", "argv: [up1x-my-tool, x]")+
 		command("scripted", "script: id, interpreter: [sh]")+
 		command("asks", "argv: [ls, /etc], inputs: { type: object, properties: { dir: { type: string } } }")+
+		command("args", "argv: [ls], inputs: "+takesArgs)+
 		command("env", "argv: [ls, /etc], env: { TOKEN: e2e-env-value }")+"\n")
 	w.must("apply")
 
@@ -753,6 +754,7 @@ func TestDoctorSuggestsRulesForCommandsWithFixedArguments(t *testing.T) {
 		"# command/mine run: up1x-my-tool is in the PATH of the user only where the user can change what would run as root: ",
 		"# command/scripted run: it runs a script, which sudo does not see\n",
 		"# command/asks run: its inputs reach the program as environment variables",
+		"# command/args run: its arguments come from each Run\n",
 		"# command/env run: its env passes variables",
 	} {
 		if !strings.Contains(rest, reason) {

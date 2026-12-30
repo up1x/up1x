@@ -635,7 +635,11 @@ func withArgs(k *catalog.Kind, res *render.Result, p RunParams) (map[string]any,
 		}
 	}
 	if name == "" {
-		return nil, invalid("action %s of %s takes no arguments after --", p.Action, k.Name())
+		allow := ""
+		if a := k.Action(p.Action); a != nil && a.InputsFrom != nil {
+			allow = fmt.Sprintf("; to allow them, add an input to %s, such as args: { type: array, items: { type: string }, %s: true }", a.InputsFrom.Path, catalog.KeywordArgs)
+		}
+		return nil, invalid("action %s of %s takes no arguments after --%s", p.Action, k.Name(), allow)
 	}
 	if _, ok := p.Inputs[name]; ok {
 		return nil, invalid("input %s is given both with the inputs and after --", name)

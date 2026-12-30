@@ -104,7 +104,7 @@ $ up1x run kitchen on
 run/…7bf76d1c: on of Lamp/kitchen, asked by user:dev
   why: HttpApi/kitchen-api: it cannot be undone
   ...
-Approve run/…7bf76d1c? [y/N] y
+Approve run/…7bf76d1c? [y = yes, n = reject, Enter = later] y
 Lamp/kitchen on Succeeded in 100ms (run/…7bf76d1c)
 lit: true
 ```

@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/up1x/up1x/cmd/up1x/internal/steps"
 	"github.com/up1x/up1x/kernel/api"
@@ -212,7 +211,7 @@ func (s *session) printTail(ctx context.Context, name string) error {
 		ended = logs.Ended
 	}
 	// What stands in for a control character is longer than that.
-	if text := lastOf([]byte(printableLines(strings.TrimSuffix(string(tail), "\n"))), tailBytes); len(text) > 0 {
+	if text := steps.LogEnd([]byte(printableLines(strings.TrimSuffix(string(tail), "\n"))), tailBytes); len(text) > 0 {
 		say(s.env.Stderr, "%s\n", text)
 	}
 	return nil
@@ -231,24 +230,8 @@ func (t *tailWriter) Write(b []byte) (int, error) {
 	for n := 0; n < tailLines && from >= 0; n++ {
 		from = bytes.LastIndexByte(all[:from], '\n')
 	}
-	*t = slices.Clone(lastOf(all[from+1:], tailBytes))
+	*t = slices.Clone(steps.LogEnd(all[from+1:], tailBytes))
 	return len(b), nil
-}
-
-// lastOf returns the end of text, of most bytes at most: whole lines, or of one line
-// that takes more, whole characters.
-func lastOf(text []byte, most int) []byte {
-	cut := len(text) - most
-	if cut <= 0 {
-		return text
-	}
-	if i := bytes.IndexByte(text[cut:len(text)-1], '\n'); i >= 0 {
-		return text[cut+i+1:]
-	}
-	for cut < len(text) && !utf8.RuneStart(text[cut]) {
-		cut++
-	}
-	return text[cut:]
 }
 
 // awaitAll waits for each Run and returns the exit code they give.
@@ -269,7 +252,7 @@ func (s *session) awaitEach(ctx context.Context, runs []string, wait time.Durati
 	codes := []int{}
 	shown := map[string]*shownLog{}
 	for _, name := range runs {
-		shown[name] = &shownLog{}
+		shown[name] = &shownLog{after: s.passed[name]}
 	}
 	for i := range runs {
 		code, err := s.await(ctx, runs[i:], wait, shown)
@@ -308,9 +291,9 @@ func (s *session) exit(codes []int) error {
 }
 
 // uncounted fails the command with the first refusal of an answer when none
-// counted. Each refusal has been told.
+// counted, and the person left none for later. Each refusal has been told.
 func (s *session) uncounted() error {
-	if s.answered > 0 || s.refused == nil {
+	if s.answered > 0 || len(s.postponed) > 0 || s.refused == nil {
 		return nil
 	}
 	return &exitError{code: errorCode(s.refused)}
@@ -319,20 +302,20 @@ func (s *session) uncounted() error {
 // await waits for the first of runs to end, or to await an Input, and
 // returns its exit code. On a terminal, a person is asked to approve; an
 // agent, a command without a terminal, or a person who gave every answer
-// that is theirs to give, waits up to wait for someone else to answer, from when
+// that is theirs to give or left one for later, waits up to wait for someone else to answer, from when
 // it first sees each question. The questions of the steps of the Run are asked and waited
-// for in the same way, as long as nothing else of it goes on. It prints what each of runs whose log printsLog says writes meanwhile, after what
+// for in the same way, as long as nothing else of it goes on, and so is a Run that waits for
+// one that awaits an answer. It prints what each of runs whose log printsLog says writes meanwhile, after what
 // shown says was printed, how its steps ended, as tellEnded says, the end of the log of any
 // other that failed, and what the plan of a dry run warns of.
 func (s *session) await(ctx context.Context, runs []string, wait time.Duration, shown map[string]*shownLog) (int, error) {
 	name := runs[0]
-	var q queue
 	own := answerWait{seen: map[string]bool{}}
 	below := stepsWait{seen: map[string]bool{}, queues: map[string]*queue{}}
 	for {
 		r, err := s.look(ctx, runs, shown)
 		if err == nil {
-			err = s.lookBelow(ctx, r, &below)
+			err = s.lookBelow(ctx, &r, &below)
 		}
 		if err != nil {
 			return 0, err
@@ -345,6 +328,7 @@ func (s *session) await(ctx context.Context, runs []string, wait time.Duration, 
 				return 0, err
 			}
 			s.hintLog(r, below.failed)
+			s.ended.Skip(name)
 			return phaseCode(phase), nil
 		case phase == kinds.PhaseUnknown:
 			s.printPhase(name, r)
@@ -357,7 +341,7 @@ func (s *session) await(ctx context.Context, runs []string, wait time.Duration, 
 				return ExitAwaiting, nil
 			}
 		default:
-			if answered, over, err = s.askSteps(ctx, &below, wait); err != nil {
+			if answered, over, err = s.askSteps(ctx, r, &below, wait); err != nil {
 				return 0, err
 			}
 			if over {
@@ -365,7 +349,6 @@ func (s *session) await(ctx context.Context, runs []string, wait time.Duration, 
 				return ExitAwaiting, nil
 			}
 		}
-		q.tell(s, r)
 		// What r says is old once an answer was given.
 		if !answered {
 			s.tellProgress(ctx, runs, append([]runObject{r}, below.open...), shown)
@@ -406,40 +389,43 @@ func (s *session) askOwn(ctx context.Context, name string, r runObject, w *answe
 }
 
 // stepsWait is what await knows of the steps of the Run that it waits for: their Inputs, and
-// how long each waits for another Run.
+// how long each, and that Run itself, waits for another Run.
 type stepsWait struct {
 	answerWait
 	queues map[string]*queue
 	// open are the steps that have not ended, and rests is set when all of them await an
-	// answer, as steps.Open says.
+	// answer, as steps.Open says, or when the Run itself is behind one.
 	open  []runObject
 	rests bool
-	ended steps.Ended
 	// failed is the last step that failed, rather than one that runs it.
 	failed *runObject
 }
 
-// lookBelow reads into w the steps of the Run r as they are now, and tells of those that
-// ended.
-func (s *session) lookBelow(ctx context.Context, r runObject, w *stepsWait) (err error) {
+// lookBelow reads into w the steps of the Run r as they are now, and into r whose answers it
+// is behind, and tells of the steps that ended.
+func (s *session) lookBelow(ctx context.Context, r *runObject, w *stepsWait) (err error) {
 	w.open, w.rests = nil, false
 	if !r.Status.Phase.Final() {
-		if w.open, w.rests, err = steps.Open(ctx, s.call, r); err != nil {
+		if w.open, w.rests, err = steps.Open(ctx, s.call, *r); err != nil {
 			return err
 		}
+		if r.Behind, err = steps.Behind(ctx, s.call, *r); err != nil {
+			return err
+		}
+		w.rests = w.rests || len(r.Behind) > 0
 	}
-	return s.tellEnded(ctx, r, w)
+	return s.tellEnded(ctx, *r, w)
 }
 
 // tellEnded prints how each step of the Run r ended, once it did, when the command waits for
-// that Run alone, and else those that did not succeed, once r did not either.
+// that Run alone or tellsSteps is set, and else those that did not succeed, once r did not either.
 func (s *session) tellEnded(ctx context.Context, r runObject, w *stepsWait) error {
-	all, phase := s.program != nil, r.Status.Phase
+	all, phase := s.program != nil || s.tellsSteps, r.Status.Phase
 	if !all && (!phase.Final() || phase == kinds.PhaseSucceeded) {
 		return nil
 	}
 	for _, above := range append(slices.Clone(w.open), r) {
-		ended, err := w.ended.Below(ctx, s.call, above)
+		ended, err := s.ended.Below(ctx, s.call, above)
 		if err != nil {
 			return err
 		}
@@ -459,18 +445,21 @@ func (s *session) tellEnded(ctx context.Context, r runObject, w *stepsWait) erro
 }
 
 // askSteps asks the person at the terminal what the steps that w holds ask, and tells once of
-// each question that is left to someone else, and of each Run that waits for another one.
+// each question that is left to someone else, and of r, the Run above them, and each step that
+// waits for another Run.
 // It reports whether an answer was given, so that w is old, and whether nothing goes on
 // without an answer and the wait for that is over.
-func (s *session) askSteps(ctx context.Context, w *stepsWait, wait time.Duration) (answered, over bool, err error) {
+func (s *session) askSteps(ctx context.Context, r runObject, w *stepsWait, wait time.Duration) (answered, over bool, err error) {
 	rests := w.rests
-	for _, step := range w.open {
+	for _, step := range append([]runObject{r}, w.open...) {
 		name := step.Metadata.Name
 		if step.Status.Phase != kinds.PhaseAwaitingInput {
 			if w.queues[name] == nil {
 				w.queues[name] = &queue{}
 			}
-			w.queues[name].tell(s, step)
+			if w.queues[name].tell(s, step) {
+				w.deadline = time.Now().Add(wait)
+			}
 			continue
 		}
 		pending, err := s.pendingInputs(ctx, name)
@@ -500,15 +489,27 @@ func (s *session) askSteps(ctx context.Context, w *stepsWait, wait time.Duration
 // queueQuiet is how long a Run waits for another before the command says so.
 const queueQuiet = time.Second
 
-// queue is how long a Run was seen to wait for another one, and whether that was told.
+// queue is how long a Run was seen to wait for another one, whether that was told, and whose
+// answers it was last told to be behind.
 type queue struct {
-	since time.Time
-	told  bool
+	since  time.Time
+	told   bool
+	behind []string
 }
 
 // tell says once, on standard error, which Run r waits for when it does for longer than
-// queueQuiet.
-func (q *queue) tell(s *session, r runObject) {
+// queueQuiet. When that one awaits an answer it says at once how to give it, and reports that
+// it did: nothing else ends the wait.
+func (q *queue) tell(s *session, r runObject) (asks bool) {
+	was := q.behind
+	if q.behind = r.Behind; len(r.Behind) > 0 {
+		if slices.Equal(was, r.Behind) {
+			return false
+		}
+		q.told = true
+		say(s.env.Stderr, "%s\n", msg(msgWaitsForAnswer, titleOf(r), shortID(kernelrun.WaitsForRun(r.Status)), strings.Join(r.Behind, " and up1x approve ")))
+		return true
+	}
 	why := kernelrun.WaitsFor(r.Status)
 	switch {
 	case why == "" || q.told:
@@ -519,6 +520,7 @@ func (q *queue) tell(s *session, r runObject) {
 		q.told = true
 		say(s.env.Stderr, "%s\n", msg(msgWaitsFor, titleOf(r), shortRuns(sudoers.Printable(why))))
 	}
+	return false
 }
 
 // runNames matches the whole names of Runs in a text of the kernel.
@@ -557,7 +559,11 @@ func addNew(seen map[string]bool, inputs []inputObject) bool {
 // printAwaiting prints what answers pending, the Inputs that the Run r, named name, awaits.
 func (s *session) printAwaiting(pending []inputObject, name string, r runObject) {
 	if !slices.ContainsFunc(pending, unknown) {
-		say(s.env.Stdout, "%s\n", msg(msgAwaitingApproval, titleOf(r), shortID(name), name))
+		id := msgAwaitingApproval
+		if slices.ContainsFunc(pending, requested) {
+			id = msgAwaitingAnswer
+		}
+		say(s.env.Stdout, "%s\n", msg(id, titleOf(r), shortID(name), name))
 		return
 	}
 	why := kernelrun.ConditionMessage(r.Status, kernelrun.ConditionAwaitingInput)
@@ -595,11 +601,17 @@ func (s *session) printEnd(ctx context.Context, name string, r runObject, logged
 	return nil
 }
 
-// hintLog tells where the log of the Run r is when it failed, or that of its step failed.
+// hintLog tells where the log of the Run r is when it failed, or that of its step failed. Of
+// a step whose whole is followed that is told once the whole ended.
 func (s *session) hintLog(r runObject, failed *runObject) {
 	if phaseCode(r.Status.Phase) != ExitFailed {
 		return
 	}
+	if s.follows {
+		s.failed = cmp.Or(failed, &r)
+		return
+	}
+	failed = cmp.Or(failed, s.failed)
 	if failed != nil {
 		r = *failed
 	}

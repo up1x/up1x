@@ -1,7 +1,7 @@
 # The command line
 
 `up1x` is a thin client of the kernel ([`kernel.md`](kernel.md)): every
-command other than `up1x init`, `up1x help`, `up1x completion`, `up1x version`, `up1x package`, `up1x kernel`, `up1x store restore`, `up1x store relink`, `up1x store fork`, `up1x workspace list` and `up1x doctor` without `--sudoers` connects to the kernel
+command other than `up1x init`, `up1x help`, `up1x completion`, `up1x version`, `up1x package`, `up1x kernel`, `up1x store restore`, `up1x store relink`, `up1x store fork`, `up1x workspace list`, `up1x workspace remove` and `up1x doctor` without `--sudoers` connects to the kernel
 of its workspace, starting it when it does not run, or a server ([below](#choosing-a-server)), and calls the API
 ([`api.md`](api.md)) with the surface `cli`, or `mcp` for `up1x mcp`.
 What a local kernel that is stopping refuses (`KernelStopping`) goes to the next
@@ -61,7 +61,7 @@ terminal.
 
 ## Questions
 
-A command asks `[y/N]` only when standard input and standard output are
+A command asks only when standard input and standard output are
 both terminals and it carries no agent marker; `up1x run`, which asks on standard
 error, only when that is one too. Before the first question about
 the approvals of a Run it prints, once, who asks for which action, a line `why:` for each
@@ -69,24 +69,71 @@ reason to ask ([`runs.md`](runs.md#inputs)), the effective spec
 of the target or the plan of the plugin, the inputs and the traits. `up1x approve`
 prints it too (on standard error, unless an apply made the Run, or the command asks and
 that is no terminal: then all of it is on standard output, with what the Run asks later
-and what its program prints there), and then asks `[y/N]` once for each Run, also with `--apply`: a no leaves
-the Run waiting, which the command says along with the `--reject` that ends it, and exits
-with 4. Without a terminal the command is itself the answer, and approves at once. A text of many lines, such as a `script`, is printed line by
-line, each behind a `|`, with the characters that would control the terminal replaced.
+and what its program prints there), and then asks once for each Run, also with `--apply`.
+Without a terminal the command is itself the answer, and approves at once. A text of many
+lines, such as a `script`, is printed line by line, each behind a `|`, with the characters that would control the terminal replaced.
 Of a spec that is too large to show whole it names the `up1x get <kind>/<name> --rendered`
-that does. UIDs and digests are only in the Input itself (`up1x get input/<name> -o yaml`). After a no
-nothing more is asked about the Run. An answer is only to the Input as the command showed
-it: when that changed or takes none any more (`Answered`), a command that waits for the Run
+that does. UIDs and digests are only in the Input itself (`up1x get input/<name> -o yaml`).
+An answer is only to the Input as the command showed it: when that changed or takes none any more (`Answered`), a command that waits for the Run
 says so, looks at the Run again, and asks again if it still waits. When the connection
 breaks before the server says whether an answer counts, it looks at the Input first, and
 gives the answer again only if the same one still waits. An answer that a server does not count
 ([`runs.md`](runs.md#inputs): `NotAsked`, `SelfApproval`, `AlreadyApproved`) is
 told on standard error, and the command goes on with the next Input and Run; it
-fails with the first of these refusals when no answer counted. A Run that waits
+fails with the first of these refusals when no answer counted and none was left for
+later. A Run that waits
 only for others is one without a question. On a server a command that waits for a
 Run first asks whether an answer of the caller would count (`api/answer` with
 `dryRun`), and asks nothing about an Input that is someone else's to answer.
-Otherwise:
+
+The question about an approval is the same in every command, also about a step of a
+Workflow, and names its three answers:
+
+```
+Approve run/…39c6c88e? [y = yes, n = reject, Enter = later]
+```
+
+| Typed | Effect | Exit code |
+| --- | --- | --- |
+| `y` or `yes` | Approves the Run. | That of the Run |
+| `n` or `no` | Rejects it, as `up1x approve --reject` does: the Run is `Denied` (`Rejected`), and nothing more is asked about it. | 3 |
+| An empty line, or the end of the input (Ctrl+D), whatever was typed before it | Leaves it waiting. | 4 |
+| Anything else | The question comes again. | - |
+
+The letters may be upper case. What is left waiting the command does not ask about again. It goes
+on as if the answer were someone else's: it prints the `up1x approve` command, waits for
+`--wait`, and exits with 4. A `text` or `choice` that a plugin asked for, and the question what
+became of a Run, are left in the same way, and a line that is none of the choices is asked
+for again. An interrupt (Ctrl+C) answers nothing and ends the command with 1.
+
+After a rejection the command also tells what follows from it. The object of a prune stays,
+and `up1x apply --retry-prune` asks again. A Workflow whose step was rejected fails, unless
+that step may fail (`continueOnError`), and `up1x run retry <run>` asks again. The exit code of
+`up1x run` is then that of the Workflow. `up1x approve --reject` prints the same
+as a no does, and exits with 0.
+
+At a terminal, `up1x approve <run>` of a step of a Workflow, or of a part of a Composition,
+waits for that Run and prints its output, and then waits for the whole, the Run at the top,
+as `up1x run` does: it tells how each further step ended, asks about the next one in place,
+and exits with the code of the whole. The steps that ended, and what the whole wrote to its
+log, before the command began are not printed. The command does not go on to the whole after a
+no to its first question, when the step still awaits an answer, or when the whole has
+ended or the caller may not read it. Enter and Ctrl+C stop none of the Runs.
+
+`up1x approve` alone, at a terminal, asks about all that awaits an answer in the workspace,
+the oldest first, each as when its Run is named. On a server it leaves out what is someone
+else's to answer. Enter leaves that one Run and goes on to the next. After the last question
+it waits for the Runs as `up1x approve <run>` does, one after the other, and once for several
+steps of one whole. With more than one it prints how each Run and step ended, but not their
+output, and exits as [a command with many Runs](#exit-codes). When nothing awaits an answer it
+says so and exits with 0. Without a terminal, for an agent, or with `--reject`, a Run or an
+apply has to be named: the command lists what awaits an answer, exits with 2, and answers
+nothing. Without a terminal, `up1x approve <run>` waits for that Run alone.
+
+Every other question, such as that of a delete, of trust or of a Package, is asked with `[y/N]`. There
+anything but `y` or `yes` is a no: nothing happens, and nothing is left waiting.
+
+When a command does not ask:
 
 - `up1x apply` of a workspace with a Package from git that the user does not trust as it is now is refused with
   `WorkspaceNotTrusted`, and exits with 3 ([`trust.md`](trust.md#trusting-a-workspace));
@@ -95,14 +142,15 @@ Otherwise:
 - `up1x lock update` that needs confirming prints what it would change and
   exits with 2, without changing it;
 - a Run that awaits approval prints its target, its action, its name and the
-  `up1x approve` command, and exits with 4. `--wait <duration>` waits that long for an
+  `up1x approve` command, and exits with 4. One that awaits the answer to a question of a
+  plugin says `awaits an answer`. `--wait <duration>` waits that long for an
   answer from elsewhere first. The time begins when the command first sees the Run await an
   answer that it cannot ask for itself, however long the Run ran before, and begins again with
   each Input that is new. A command with many Runs waits for one after the other;
 - a step of a Workflow, or a part of a Composition, however deep, that awaits an answer is
   told in the same words as soon as the command that waits for the whole sees it, and asked
   about in place at a terminal, as `up1x approve` of that step asks. The command goes on
-  while anything else of the whole runs, waits for another Run, or is to be tried again.
+  while anything else of the whole runs, waits for another Run that goes on, or is to be tried again.
   Once all that is left awaits an answer, and `--wait` is over, it prints the phase of the
   whole, such as `Workflow/release run Running (run/…1a2b3c4d)`, and exits with 4; the whole
   goes on when the step is answered. On a server, a step whose target the caller may not
@@ -186,7 +234,8 @@ such as `Command/test run Succeeded in 100ms (run/…1a2b3c4d)`. What a step tha
 wrote is not printed. A step that a retry reuses has no line, as it did not run. Any command
 that waits for Runs prints that line for the steps that did not succeed, once the whole
 did not succeed either. Below what failed comes why: the end of its log above the line, as
-of any Run that failed, and its error. On a server, a step that the caller may not `list`
+of any Run that failed, and its error. `up1x approve` alone prints these lines too when it waits for more than
+one Run. On a server, a step that the caller may not `list`
 has no line, and the log of one that they may not `get` is left out; the error of the whole
 says why its step failed to all who may read that.
 
@@ -210,6 +259,14 @@ When a Run that a command waits for has waited a second for another Run to let g
 object, the command says once, on standard error, for which:
 `Command/build run waits for run/…4f5e859d, which runs on the same object`. It says the same
 of a step below that Run.
+
+When that other Run awaits an answer, or all that is left of its steps does, the command says
+which `up1x approve` gives it, also when that begins only later:
+`Workflow/release run waits for run/…4f5e859d, which awaits an answer; run: up1x approve <run>`.
+It then waits no longer than `--wait`, as for a step that awaits an answer, prints the phase of
+its own Run, such as `Workflow/release run Pending (run/…1a2b3c4d)`, and exits with 4. That Run
+goes on by itself when the answer comes before it has [waited 5m](runs.md#moving-a-run-on) for the object. On a server, a
+caller who may not read the other Run, or `list` its step that asks, is told only which Run it is.
 
 To interrupt a command that waits for Runs stops none of them. The command says that
 they go on, and exits with 1.
@@ -266,10 +323,10 @@ English text. While `dev.officialSources` is set, every command warns
 | `up1x delete <kind>/<name>... [--dry-run]`, `up1x delete --all [--dry-run]` | `api/delete` of the objects named, or of every object of the kinds from Packages. `--all` leaves out Secrets, Policies and the other kernel kinds, and the children of Compositions, which go with their parents; an agent may not use it (exit code 3). One object whose delete is not irreversible goes at once, as does one other than a Secret that is only forgotten; the command then prints each change like `up1x apply`, with its warnings below it. For any other delete it asks once first ([below](#confirming-a-delete)). At the end it names the objects that the files of the workspace still declare, which the next `up1x apply` makes again. |
 | `up1x adopt <kind>/<name>... [--from-scope <fencingScope>] [--no-sudo-cache]` | `api/adopt` ([`runs.md`](runs.md#adopting)): one Run of the adopt per object, each waited for. `--from-scope` without objects adopts every object whose kind has an adopt, and prints each object it skips. |
 | `up1x run retry <run> [--from-start] [--no-sudo-cache]` | `api/run` with `retryOf` ([`runs.md`](runs.md#retrying-a-run)): a new Run of the action and inputs of a Run that ended other than Succeeded. A Run of an orchestrator, or on a Composition, is redriven, reusing the steps that succeeded; `--from-start` runs every step. |
-| `up1x run [<kind>/]<name> [<action>] [--with k=v]... [--inputs file] [--dry-run] [-- args...]` | `api/run`. Without an action, the `defaultAction` of the kind. The name alone stands for the object of that name whose kind has a `defaultAction` other than the converge of its lifecycle, such as a Command, a Workflow, a Host, an `HttpApi`, or a Composition that names one. When there are several, or only one of another kind, such as `service/db`, the command is a usage error that names each in full. An object named `retry` needs its kind. The arguments after `--` go to the input that `x-up1x-args` marks. It prints the log of the Run while it runs ([above](#output)): of an orchestrator, that is where the kernel warns of each step that is written as `irreversible` ([`runs.md`](runs.md#runs-of-an-orchestrator)). Of a dry run it prints the `warnings` in the plan. |
+| `up1x run [<kind>/]<name> [<action>] [--with k=v]... [--inputs file] [--dry-run] [-- args...]` | `api/run`. Without an action, the `defaultAction` of the kind. The name alone stands for the object of that name whose kind has a `defaultAction` other than the converge of its lifecycle, such as a Command, a Workflow, a Host, an `HttpApi`, or a Composition that names one. When there are several, or only one of another kind, such as `service/db`, the command is a usage error that names each in full. An object named `retry` needs its kind. A value of `--with` is read as YAML, so `n=3` gives a number. When YAML reads something else than a string and the schema of the action takes no other value than a string (or null) for that input, the text is given as it was typed, such as `1.0`, `007` or `true`; a reference `{secret, key}` stays one. The schema is that of `api/explain`, or of `/rendered` for an action with `inputsFrom`; a caller who may not `get` the object, or who names the action as an Interface does, gets the value as YAML reads it. The arguments after `--` go to the input that `x-up1x-args` marks. When a required input is missing, or the kind has no such action, the error also has the command that gives the input, and for the latter the actions that `up1x run` takes; it never repeats the value of another `--with`. It prints the log of the Run while it runs ([above](#output)): of an orchestrator, that is where the kernel warns of each step that is written as `irreversible` ([`runs.md`](runs.md#runs-of-an-orchestrator)). Of a dry run it prints the `warnings` in the plan. |
 | `up1x logs <run> [--follow]`, `up1x logs [<kind>/]<name> [--follow]` | Prints the log of the Run; with `--follow`, until it ends, also when a step of it goes on or awaits an answer. After the log of a Run that has steps come those of its steps, in the order they were made and at any depth, each after a line on standard error such as `Command/backup run Succeeded 3h ago (run/…1a2b3c4d)`, without `ago` for one that has not ended. A step that the Run reused from an earlier one is not among them, and the log of one that the caller may not `get` on a server is left out. An object stands for the last Run on it that was no dry run, which such a line names first. The name alone is that of an object as for `up1x run`, unless it is the id of a Run. An object without such a Run is a usage error, and so is a Service whose program writes elsewhere; the error says where. |
 | `up1x audit export [--since <time>] [--until <time>] [--run <run>] [--privileged]` | `api/audit`: writes the entries of the audit log ([`store.md`](store.md#audit-log)) to standard output as JSON Lines, one entry per line, oldest first. `--since` keeps those added at that time or later and `--until` those added before it; both take an RFC 3339 time, such as `2026-01-31T08:00:00Z`, as `at` of an entry is. Exports that each start at the `--until` of the one before repeat no entry. They miss none only when each `--until` had passed, with some time for the writes under way, when its export ran, and the clock never went back: the `at` of an entry is when its write began, and the entry can be read only once the write ended. `--run` keeps those of one Run; a Run that is no longer kept is named by its full id. `--privileged` keeps those of Runs with `privilege: root`. It takes no `-o`. An agent may export. When the output cannot be written, the command fails. |
-| `up1x approve <run> [--reject]`, `up1x approve --apply <id>` | Answers the pending approvals of a Run, or of every Run of an apply, the Inputs its plugin asked for (`text`, `choice`, `secret`), and what became of a Run whose outcome is unknown ([above](#questions)). `up1x approve <run>` then waits for the Run and prints what `up1x run` would: its log, or else its outputs, with all that the command itself says on standard error, where [it asks](#questions) too. Of a Run that an apply made, and with `--apply`, it prints what `up1x apply` would say of its Runs, on standard output. After a no, or with `--reject`, it prints nothing of the Run. |
+| `up1x approve [<run>] [--reject]`, `up1x approve --apply <id>` | Answers the pending approvals of a Run, of every Run of an apply, or at a terminal, when none is named, [of all that waits](#questions), the Inputs its plugin asked for (`text`, `choice`, `secret`), and what became of a Run whose outcome is unknown ([above](#questions)). `up1x approve <run>` then waits for the Run and prints what `up1x run` would: its log, or else its outputs, with all that the command itself says on standard error, where [it asks](#questions) too. Of a Run that an apply made, and with `--apply`, it prints what `up1x apply` would say of its Runs, on standard output. After a no, or with `--reject`, it prints nothing of the Run. |
 | `up1x cancel <run>` | `api/cancel`. Prints `<run> cancelled` when the Run is Cancelled, and `cancel of <run> requested` when it is not yet or the caller may not read it: a Run being invoked is asked to stop, and may still end otherwise. It exits 0 for both, without waiting for the Run to end. |
 | `up1x package build [-f <manifest>] [--os <os>] [--arch <arch>] [-o <folder>]` | Checks a Package for its author and writes the files of its release ([`package.md`](package.md#building-a-release)). It uses no workspace and starts no kernel. |
 | `up1x secret set <name> [--key K]` | `api/setSecretValue` ([`secrets.md`](secrets.md)). Without `--key`, the key `value`. The value never comes from an argument: when standard input is a terminal, the command prompts for it on standard error without echo; otherwise it reads standard input to its end and drops one line end (`\n` or `\r\n`) at the end. An agent is never prompted and gives the value on standard input. An empty value, or one that is not UTF-8, is refused. |
@@ -277,8 +334,10 @@ English text. While `dev.officialSources` is set, every command warns
 | `up1x store restore <file> [--fork]` | Restores a backup into a workspace without a store, without a kernel ([`store.md`](store.md#backup-and-restore)); a workspace with a store, a store folder with what a store left, or a file that is not a backup, is a usage error. Without `--fork` the store keeps the fencing scope of the store backed up, so the command asks to confirm that the store backed up is no longer used; without a terminal it exits with 2, writing nothing, and a no exits with 1. With `--fork` it prints the `up1x adopt --from-scope` that takes over the resources of the store backed up. The passphrase of a backup with the key is read as for `up1x store backup`, once; a wrong one exits with 1, writing nothing. A backup without the key warns that the values of Secrets did not come with it. |
 | `up1x store relink <id>` | Makes the store `<id>` the store of this workspace, without a kernel ([`workspace.md`](workspace.md#moved-and-copied-workspaces)). A store that is not there, or a kernel that holds it or the store the workspace has until then, is a usage error. An agent cannot relink: it exits with 3, reason `AgentCannotLinkStore`. |
 | `up1x store fork` | Gives this workspace a new id and a new, empty store, and prints the `up1x adopt --from-scope` that takes over the resources of the store it had ([`workspace.md`](workspace.md#moved-and-copied-workspaces)). A kernel that runs on that store for this workspace is a usage error; one that runs on it for the workspace this one was copied from is not. An agent cannot fork: it exits with 3, reason `AgentCannotLinkStore`. |
-| `up1x workspace list` | Lists the workspaces of the user from the summaries in the up1x folder: Project, path, last activity, Pending Inputs, Runs that have not ended, whether its kernel has it `loaded` or `not loaded`, or `folder missing` when its folder is not there, and its kernel service: `running`, `stopped`, or nothing when none is installed ([`workspace.md`](workspace.md#summaries-and-stores-left-behind)). It needs no workspace, opens no store and starts no kernel. |
+| `up1x workspace list` | Lists the workspaces of the user from the summaries in the up1x folder: Project, path, last activity, Pending Inputs, Runs that have not ended, whether its kernel is `running` or `stopped`, its kernel service: `running`, `stopped`, or nothing when none is installed, and as its problem `folder missing` when its folder is not there, or `does not load` when nothing of it was installed as its kernel last looked ([`workspace.md`](workspace.md#summaries-and-stores-left-behind)). It needs no workspace, opens no store and starts no kernel. |
+| `up1x workspace remove [--force]` | Forgets the workspace, without a kernel ([`workspace.md`](workspace.md#removing-a-workspace)). It stops the kernel as `up1x kernel stop` does, prints the path, the Project, the store and how many Runs and Secrets go, asks once, and prints which files stay. It works also with the `-C` of a folder that is gone. While objects are left whose delete runs an action, it names them and exits with 2; `--force` leaves behind what they made. A kernel service, a server that runs and the store of the original of a copied workspace are refused. Without a terminal it exits with 2 after what it prints, and a no exits with 1; both remove nothing. An agent cannot remove a workspace: it exits with 3, reason `AgentCannotRemoveWorkspace`. |
 | `up1x kernel [--service]`, `up1x kernel restart` | Runs the kernel, or replaces it. With `--service`, as a kernel service runs it, the kernel never stops for being idle ([`kernel.md`](kernel.md#the-kernel-service)). |
+| `up1x kernel stop` | Stops the kernel of the workspace once no Run is Running, waits up to 30s until its process is gone, and starts no other ([`kernel.md`](kernel.md#stopping)). It works also with the `-C` of a folder that is gone, and in one that lost its `.up1x`, as after `git clean`. That no kernel runs is no error. A kernel service, the kernel of a server, and in a copied workspace the kernel of the original are refused. |
 | `up1x kernel install-service [--uninstall]` | Installs the kernel service of the workspace, a LaunchAgent or a unit of `systemd --user`, and waits for its kernel; installing twice changes nothing. Prints the names of the variables of `env.allow` it keeps for the service, never their values. Warns when linger is off. With `--uninstall`, removes it and stops the kernel, also with the `-C` of a folder that is gone ([`kernel.md`](kernel.md#the-kernel-service)). |
 | `up1x serve [--listen <host>:<port>] [--tls-cert <file> --tls-key <file>]` | Runs the kernel of the workspace as that of a server, in the foreground ([`server.md`](server.md)). What no flag gives comes from `serve` of the configuration of the user. |
 | `up1x serve token create <user:name \| agent:name> [--expires <duration>]`, `up1x serve token list`, `up1x serve token revoke <id>` | Manages the tokens of the server of the workspace, through its socket ([`server.md`](server.md#tokens)). `create` prints the token alone on standard output, this once, and the rest on standard error; a duration is written `30d` or `720h`. An agent cannot. |

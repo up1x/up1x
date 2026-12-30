@@ -106,7 +106,7 @@ func TestATriggerGoesOnWithAnotherUp1xWithoutAnApply(t *testing.T) {
 	if out := w.must("get", "trigger/often", "-o", "json", "--rendered").stdout; !strings.Contains(out, `"note":"none"`) {
 		t.Errorf("the rendered Trigger is %s, want the default of the new up1x", out)
 	}
-	if out := w.must("workspace", "list").stdout; strings.Contains(out, "not loaded") {
+	if out := w.must("workspace", "list").stdout; strings.Contains(out, "does not load") {
 		t.Errorf("workspace list = %q, want it loaded", out)
 	}
 }
@@ -130,7 +130,7 @@ func TestAWorkspaceThatDoesNotFitAnotherUp1xSaysSoAndGoesOnWithTheOldOne(t *test
 	}
 	if !eventually(func() bool {
 		out := w.must("workspace", "list").stdout
-		return strings.Contains(out, "shop") && strings.Contains(out, "not loaded")
+		return strings.Contains(out, "shop") && strings.Contains(out, "does not load")
 	}) {
 		t.Errorf("workspace list = %q, want shop marked", w.must("workspace", "list").stdout)
 	}

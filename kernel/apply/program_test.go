@@ -235,8 +235,12 @@ func TestAProgramOfAnAgentIsAskedAboutUntilAPersonWritesIt(t *testing.T) {
 				t.Error("the program ran before the approval")
 			}
 			input, _ := e.lookup(object.Object{APIVersion: kinds.APIVersion, Kind: kinds.Input, Metadata: object.Meta{Name: name + "-0"}})
-			if input.Object.Spec["prompt"] != policy.PromptProgram {
-				t.Errorf("the approval says %v, want %s", input.Object.Spec["prompt"], policy.PromptProgram)
+			want := policy.PromptProgram
+			if in["script"] == "theirs" {
+				want = policy.PromptInputs
+			}
+			if input.Object.Spec["prompt"] != want {
+				t.Errorf("the approval says %v, want %s", input.Object.Spec["prompt"], want)
 			}
 			e.approve(name)
 			e.succeeded(name)

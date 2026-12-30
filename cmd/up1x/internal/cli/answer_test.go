@@ -133,14 +133,25 @@ func TestAnApplyNamesWhatItKeepsThoughNoFileDeclaresIt(t *testing.T) {
 	w.must("apply")
 	w.write("up1x.yaml", entry+policies, 0o600)
 	// The one is denied and the other rejected.
-	if r := w.up1x(opts{terminal: true, stdin: "n\n"}, "apply"); r.code != cli.ExitDenied {
-		t.Fatalf("apply = %d %q %q, want 3", r.code, r.stdout, r.stderr)
+	const stays = "Machine/m2 stays, though no file declares it any more; up1x apply --retry-prune asks again\n"
+	if r := w.up1x(opts{terminal: true, stdin: "n\n"}, "apply"); r.code != cli.ExitDenied || strings.Count(r.stdout, stays) != 1 {
+		t.Fatalf("apply = %d %q %q, want 3 and what asks again", r.code, r.stdout, r.stderr)
 	}
 	want := "keep Machine/m1: no file declares it any more, but the Policy keep-m1 denies its delete\n" +
 		"keep Machine/m2: no file declares it any more, but its delete was rejected; up1x apply --retry-prune asks again\n"
 	for _, args := range [][]string{{"apply"}, {"apply", "--dry-run"}} {
 		if r := w.must(args...); r.stdout != want {
 			t.Errorf("up1x %v printed %q, want %q", args, r.stdout, want)
+		}
+	}
+	if m2 := w.must("get", "machine/m2", "-o", "json").stdout; !strings.Contains(m2, `"PruneRejected"`) {
+		t.Errorf("Machine/m2 = %s, want the condition PruneRejected", m2)
+	}
+	// The same no says so in up1x approve, as does --reject.
+	for _, args := range [][]string{{"approve"}, {"approve", "--reject"}} {
+		prune := w.awaited(w.up1x(opts{}, "apply", "--retry-prune"))
+		if r := w.up1x(opts{terminal: true, stdin: "n\n"}, append(args, prune)...); strings.Count(r.stdout, stays) != 1 {
+			t.Errorf("up1x %v = %d %q %q, want %q", args, r.code, r.stdout, r.stderr, stays)
 		}
 	}
 }

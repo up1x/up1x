@@ -122,3 +122,35 @@ func TestApproveAnswersATextAtAPrompt(t *testing.T) {
 		t.Errorf("the Run after the answer: %s, want the answer in its outputs", out)
 	}
 }
+
+// TestATextInputOfAKindWithInputsOfItsOwnIsWhatWasTyped gives the inputs that the
+// Definition of a kind declares, rather than the object.
+func TestATextInputOfAKindWithInputsOfItsOwnIsWhatWasTyped(t *testing.T) {
+	t.Parallel()
+	w := machines(t)
+	for typed, want := range map[string]any{"file=1.0": "1.0", "file=007": "007", "succeedAt=3": 3.0} {
+		w.must("run", "m/m1", "--with", typed)
+		spec, _ := w.lastRun()["spec"].(map[string]any)
+		in, _ := spec["inputs"].(map[string]any)
+		key, _, _ := strings.Cut(typed, "=")
+		if in[key] != want {
+			t.Errorf("--with %s gave the inputs %v, want %v", typed, in, want)
+		}
+	}
+	// The value of a Secret that is there already may be named in place of a text.
+	w.write("up1x.yaml", files()["up1x.yaml"]+"---\napiVersion: up1x.dev/v1alpha1\nkind: Secret\nmetadata: { name: gh }\nspec: {}\n", 0o600)
+	w.must("apply")
+	if r := w.up1x(opts{stdin: "s3cret-value"}, "secret", "set", "gh"); r.code != cli.ExitSucceeded {
+		t.Fatalf("secret set = %d %q", r.code, r.stderr)
+	}
+	w.must("run", "m/m1", "--with", "token={secret: gh, key: value}")
+	spec, _ := w.lastRun()["spec"].(map[string]any)
+	in, _ := spec["inputs"].(map[string]any)
+	if ref, _ := in["token"].(map[string]any); ref["secret"] != "gh" {
+		t.Errorf("--with token={secret: gh, key: value} gave the inputs %v, want the reference", in)
+	}
+	r := w.up1x(opts{}, "run", "m/m1", "nope")
+	if want := "its actions: apply, run, exec, risky; to give an input, run: up1x -C " + w.dir + " run m/m1 --with <name>=<value>"; r.code != cli.ExitUsage || !strings.Contains(r.stderr, want) {
+		t.Errorf("run m/m1 nope = %d %q, want %q", r.code, r.stderr, want)
+	}
+}

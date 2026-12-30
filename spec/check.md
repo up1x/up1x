@@ -75,7 +75,7 @@ program that runs it.
 | --- | --- | --- |
 | `SecretInLog` | warning | A Command that names `.ssh`, `.aws`, `.env` or `.env.<name>` as a part of a path in `argv`, `script`, `env` or `workdir`, without `logs: ephemeral`. |
 | `SecretInSpec` | warning | A variable in `env` of a Command or a Service whose name has `PASSWORD`, `TOKEN` or `SECRET` in it or ends in `_KEY`, in any case, with a value that is written there: neither empty nor a `${...}`. |
-| `EventInArguments` | warning | A Trigger that puts a `${...}` over `event` in the input of an action that is the arguments of a command, the one marked `x-up1x-args`. An event that reaches them through the inputs of a Workflow is not found. |
+| `EventInArguments` | warning | A Trigger that puts a `${...}` over `event` in the input of an action that is the arguments of a command, the one marked `x-up1x-args`. An event that reaches them through the inputs of a Workflow, or in the `inputs` that a Command marks itself, is not found. |
 | `InvalidVolume` | error | An item of `volumes` of a Service with neither `volume` nor `bind`. One that a template gives and that is not known yet is no finding. |
 | `ServicesWithoutNetwork` | warning | A child Service with `backend: docker` that reads the outputs of another one, while the two have no Network in common. |
 | `ProcessBackend` | warning | Each Service with `backend: process`. |

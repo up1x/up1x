@@ -27,7 +27,8 @@ func commandRun(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
 	if p.argv, err = stringList(spec["argv"], "spec.argv"); err != nil {
 		return nil, err
 	}
-	if script, ok := spec["script"].(string); ok {
+	script, isScript := spec["script"].(string)
+	if isScript {
 		if p.argv, err = stringList(spec["interpreter"], "spec.interpreter"); err != nil {
 			return nil, err
 		}
@@ -38,6 +39,9 @@ func commandRun(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
 	}
 	if len(p.argv) == 0 {
 		return nil, invalid("NoProgram", "the command has no argv and no script")
+	}
+	if err := addArgs(&p, spec, r.Inputs, isScript); err != nil {
+		return nil, err
 	}
 	workdir, _ := spec["workdir"].(string)
 	fromCaller := spec["runIn"] == runInCaller
@@ -70,14 +74,24 @@ func commandRun(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
 	if err := addSecrets(ctx, r, p.env); err != nil {
 		return nil, err
 	}
-	for name, v := range r.Inputs {
-		s, err := inputText(v)
-		if err != nil {
-			return nil, err
-		}
-		p.env[InputEnv(name)] = s
+	if err := addInputs(ctx, r, p.env); err != nil {
+		return nil, err
 	}
 	return runOn(ctx, r, h, p)
+}
+
+// addInputs adds to env the variables of the inputs of r, with the values of the secret ones.
+func addInputs(ctx context.Context, r *sdk.Request, env map[string]string) error {
+	inputs, err := secretInputs(ctx, r)
+	if err != nil {
+		return err
+	}
+	for name, v := range inputs {
+		if env[InputEnv(name)], err = inputText(v); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // addSecrets adds to env the variables of spec.secrets, with the values that the
@@ -108,6 +122,9 @@ func commandProblems(o sdk.Object) []sdk.Problem {
 	env, _ := o.Spec["env"].(map[string]any)
 	secrets, _ := o.Spec["secrets"].(map[string]any)
 	var out []sdk.Problem
+	if names := argsInputs(o.Spec); len(names) > 1 {
+		out = append(out, sdk.Problem{Field: "/spec/inputs", Message: keywordArgs + " marks at most one input; here it marks " + strings.Join(names, ", ")})
+	}
 	for _, name := range slices.Sorted(maps.Keys(secrets)) {
 		if _, both := env[name]; both {
 			out = append(out, sdk.Problem{Field: "/spec/secrets/" + name, Message: name + " is in env too; write it in one of them"})

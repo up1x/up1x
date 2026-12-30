@@ -328,18 +328,28 @@ func (l *Location) Bind(ctx context.Context, s *store.Store) error {
 	if recorded == l.Workspace {
 		return nil
 	}
-	// The same folder under another spelling, such as after a rename that
-	// changes only case on a file system that ignores it, has moved.
-	if recorded != "" && !sameFolder(recorded, l.Workspace) {
-		still, err := holds(recorded, l.ID)
-		if err != nil {
-			return err
-		}
-		if still {
-			return &CopiedError{ID: l.ID, Recorded: recorded, Workspace: l.Workspace}
-		}
+	if err := l.CheckCopied(recorded); err != nil {
+		return err
 	}
 	return s.SetWorkspace(ctx, l.Workspace)
+}
+
+// CheckCopied returns a *CopiedError when the workspace at l is a copy of the one at
+// recorded, the path that its store or the kernel of that has, or the other way around.
+func (l *Location) CheckCopied(recorded string) error {
+	// The same folder under another spelling, such as after a rename that
+	// changes only case on a file system that ignores it, has moved.
+	if recorded == "" || recorded == l.Workspace || sameFolder(recorded, l.Workspace) {
+		return nil
+	}
+	still, err := holds(recorded, l.ID)
+	if err != nil {
+		return err
+	}
+	if still {
+		return &CopiedError{ID: l.ID, Recorded: recorded, Workspace: l.Workspace}
+	}
+	return nil
 }
 
 // sameFolder reports whether the paths a and b lead to the same folder.

@@ -59,7 +59,7 @@ func TestAnApplyAgainOnATerminalAsksForTheSameApproval(t *testing.T) {
 	w.fleet("m3: { size: 1 }")
 	w.awaited(w.up1x(opts{}, "apply"))
 	r := w.up1x(opts{terminal: true, stdin: "y\n"}, "apply")
-	if r.code != cli.ExitSucceeded || strings.Count(r.stdout+r.stderr, "[y/N]") != 1 || !strings.Contains(r.stdout, "Machine/m3 apply Succeeded") {
+	if r.code != cli.ExitSucceeded || strings.Count(r.stdout+r.stderr, question) != 1 || !strings.Contains(r.stdout, "Machine/m3 apply Succeeded") {
 		t.Errorf("apply again = %d %q %q, want one question, and 0", r.code, r.stdout, r.stderr)
 	}
 	if n := len(w.runsOf("m3", "apply")); n != 1 {

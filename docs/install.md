@@ -113,16 +113,28 @@ of Secrets. What the Runs did stays done.
 
 ## Remove
 
-In each workspace that `up1x workspace list` shows, take away what up1x started. This deletes
-Volumes with their data too, and shows them before it asks:
+### One workspace
+
+In the folder of the workspace, first take away what up1x started. This deletes Volumes with
+their data too, and shows them before it asks. Then let up1x forget the workspace:
 
 ```sh
 up1x delete --all
-up1x kernel install-service --uninstall  # only if SERVICE in the list is not empty
+up1x kernel install-service --uninstall  # only if SERVICE in up1x workspace list is not empty
+up1x workspace remove
 ```
 
-If the list says `folder missing`, give the path from it:
-`up1x kernel install-service --uninstall -C <path>`.
+The last command shows what goes and asks: the Runs, the logs and the values of Secrets, which
+`up1x store backup <file> --with-key` keeps. Your `up1x.yaml` and your other files stay, and so
+do the other workspaces. The next `up1x apply` starts anew.
+
+If the list says `folder missing`, give the path from it to the last two commands:
+`up1x workspace remove -C <path>`. It names what up1x made that is still there, which
+`--force` leaves behind.
+
+### All of up1x
+
+Do the above in each workspace that `up1x workspace list` shows.
 
 Then delete the program and its folder. That folder also has files that you wrote, as the
 table below says, so keep those that you still want:
@@ -144,6 +156,7 @@ names:
 | `cache` | the Packages that up1x fetched; you may delete it at any time |
 
 A workspace itself has the folder `.up1x`, and the file `up1x.lock` if it uses Packages from git. If you used Secrets,
-the keyring of your system may also have an item `up1x.dev/store/<id>` for each store.
+the keyring of your system may also have an item `up1x.dev/store/<id>` for each store that you
+did not remove with `up1x workspace remove`.
 
 Next, [get started with up1x](getting-started.md).

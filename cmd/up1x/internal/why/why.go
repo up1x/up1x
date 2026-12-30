@@ -36,11 +36,16 @@ func Lines(plan map[string]any) []string {
 func Text(c policy.Cause) string {
 	switch c.ID {
 	case policy.PromptIrreversible:
+		if c.Assumed {
+			return "nothing says that it can be undone"
+		}
 		return "it cannot be undone"
 	case policy.PromptRoot:
 		return "it runs as root"
 	case policy.PromptProgram:
 		return "it runs a program that comes from " + agents(c.Agents)
+	case policy.PromptInputs:
+		return agents(c.Agents) + " chose its inputs"
 	case policy.PromptAgent:
 		return agents(c.Agents) + " asks for it"
 	case policy.CauseWriter:
