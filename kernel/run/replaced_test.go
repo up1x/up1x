@@ -108,10 +108,13 @@ func TestARunThatWouldRetryOnAnotherUp1xIsStaleAndTellsOfItsAttempt(t *testing.T
 	inst.Kill("the plugin dies")
 	<-inst.Gone()
 	e.await(name, "a retry", func(run.State) bool { e.clock.add(time.Second); return e.get(name).Status.Attempt == 2 })
-	e.clock.add(time.Minute)
 	e.executor.Drain()
+	c := e.await(name, "an end", func(s run.State) bool {
+		// The Executor may not have seen yet that the attempt needs a backoff.
+		e.clock.add(time.Second)
+		return s.Phase.Final()
+	})
 	e.drained()
-	c := e.get(name)
 	if c.Status.Phase != kinds.PhaseStale || !strings.Contains(c.Status.Error.Message, "not invoked again after attempt 1: up1x was updated") {
 		t.Errorf("the Run is %s %+v, want it Stale after its attempt 1", c.Status.Phase, c.Status.Error)
 	}
