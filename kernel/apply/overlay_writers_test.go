@@ -5,14 +5,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/google/go-cmp/cmp"
-
 	"github.com/up1x/up1x/kernel/apply"
 	"github.com/up1x/up1x/kernel/kinds"
 	"github.com/up1x/up1x/kernel/object"
 	"github.com/up1x/up1x/kernel/policy"
 	"github.com/up1x/up1x/kernel/principal"
-	"github.com/up1x/up1x/kernel/store"
 )
 
 const (
@@ -260,76 +257,5 @@ func TestTheCallsOfAnOrchestratorAreKeptWithTheAgentWhoseOverlayChoseThem(t *tes
 	}
 	if by := rec.OverlayWriters["steps"][root]; by.Principal != agent.String() {
 		t.Errorf("the store says %+v wrote what patched it, want %s", rec.OverlayWriters, agent)
-	}
-}
-
-// forgetOverlayWriters has the store hold the Db main as one of before it kept who wrote
-// the Overlays of an object.
-func (e *wsEnv) forgetOverlayWriters() {
-	e.t.Helper()
-	rec := e.db("main")
-	if rec.OverlayWriters == nil {
-		e.t.Fatal("the store does not tell who wrote the Overlays of the Db")
-	}
-	rec.OverlayWriters = nil
-	if err := e.store.Tx(e.t.Context(), func(tx *store.Tx) error {
-		_, err := tx.Update(e.t.Context(), rec, nil)
-		return err
-	}); err != nil {
-		e.t.Fatal(err)
-	}
-}
-
-func TestADeleteAsksWhenTheStoreDoesNotTellWhoWroteTheOverlays(t *testing.T) {
-	t.Parallel()
-	for name, overlay := range map[string]string{"without one": "", "with one": fmt.Sprintf(works, byName1)} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			files := withTraits(down, "runsPrograms: false", "runsPrograms: true")
-			delete(files, "up1x.yaml")
-			e, x, without := patchedEnv(t, dbOfSize1+overlay, files, nil)
-			e.forgetOverlayWriters()
-			e.write("up1x.yaml", without)
-			goes := e.applied(x).Runs
-			if got := x.prompts(goes[0]); got != policy.PromptProgram {
-				t.Errorf("the delete asks about %s, want %s", got, policy.PromptProgram)
-			}
-			x.approve(goes[0])
-			x.succeed(goes...)
-		})
-	}
-}
-
-func TestAnotherUp1xTellsWhoWroteTheOverlaysOfAnOlderStore(t *testing.T) {
-	t.Parallel()
-	files := withTraits(down, "runsPrograms: false", "runsPrograms: true")
-	e := newWorkspace(t, files)
-	e.trust()
-	without := files["up1x.yaml"]
-	e.write("up1x.yaml", without+dbOfSize1)
-	e.up1xIs("0.1.0", nil)
-	e.applied(nil)
-	e.write("up1x.yaml", without+dbOfSize1+fmt.Sprintf(works, byName1))
-	e.apply(apply.WorkspaceRequest{Principal: agent})
-	e.forgetOverlayWriters()
-	// The Overlay is of before the store kept who wrote it: its revisions tell.
-	patch, err := e.record(kinds.APIVersion, kinds.Overlay, "works")
-	if err != nil {
-		t.Fatal(err)
-	}
-	patch.Writers = nil
-	if err := e.store.Tx(t.Context(), func(tx *store.Tx) error {
-		_, err := tx.Update(t.Context(), patch, nil)
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
-	e.up1xIs("0.2.0", nil)
-	if _, err := e.ws.Installed(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	want := map[string]map[string]store.Writer{"works": {"": {Principal: agent.String()}}}
-	if diff := cmp.Diff(want, e.db("main").OverlayWriters); diff != "" {
-		t.Errorf("who wrote the Overlays of the Db (-want +got):\n%s", diff)
 	}
 }

@@ -231,7 +231,7 @@ func waitsForApproval(t *check.Target, i int, ref, action string) []check.Findin
 		do := "approve each Run, or change what asks for it"
 		if kind, name, _ := strings.Cut(w.ref, "/"); allows {
 			if k, err := t.Catalog.Lookup(kind); err == nil {
-				do = fmt.Sprintf("to let it run, add this to policies: { name: %s, kind: %s, action: %s, via: %s, if: \"object.metadata.name == '%s'\", allow: true }",
+				do = fmt.Sprintf("to let it run, add this to policies: { name: %s, kind: %s, action: %s, via: %s, when: \"object.metadata.name == '%s'\", allow: true }",
 					allowName(strings.ToLower(k.Names.Kind), name, w.action, string(w.via)), k.Names.Kind, w.action, w.via, name)
 			}
 		}

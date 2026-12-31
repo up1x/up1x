@@ -60,7 +60,7 @@ workspaces:
 | `path` | The path of the workspace folder, with every symbolic link resolved. One entry per path. |
 | `lock` | `sha256:` and the lowercase hex SHA-256 of the bytes of `up1x.lock`, or an empty string when the workspace has no lock file, as one without a Package from git. |
 | `sources` | The digest of the Package sources: the items of `packages` in the root files that are not local, sorted, as a JSON array of strings, hashed as its canonical JSON (RFC 8785) with SHA-256 and written `sha256:<hex>`. The order of `packages` does not change it. |
-| `profile` | The security profile that the workspace had ([`runs.md`](runs.md#security-profiles)): `serve` on a server, and otherwise the one of the Project. An entry without it, from before up1x kept it, counts as `local`. |
+| `profile` | The security profile that the workspace had ([`runs.md`](runs.md#security-profiles)): `serve` on a server, and otherwise the one of the Project. |
 | `agents` | `true` when the user [trusts agents](#trusting-agents) at their command line in the workspace. An entry without it, such as one from before up1x kept it, does not. |
 | `at` | When the entry was written, in RFC 3339 UTC. |
 

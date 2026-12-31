@@ -83,8 +83,8 @@ func TestATrustedAgentIsAskedAboutWhatThePersonIsAskedAbout(t *testing.T) {
 	file := func(size int) {
 		t.Helper()
 		out := "up1x: 1\nproject: { name: shop }\npackages: [./pkgs/machines]\npolicies:\n" +
-			"  - { name: asks, kind: Machine, action: run, if: \"object.metadata.name == 'asked'\", approve: owner }\n" +
-			"  - { name: denies, kind: Machine, action: run, if: \"object.metadata.name == 'denied'\", deny: never }\n"
+			"  - { name: asks, kind: Machine, action: run, when: \"object.metadata.name == 'asked'\", approve: owner }\n" +
+			"  - { name: denies, kind: Machine, action: run, when: \"object.metadata.name == 'denied'\", deny: never }\n"
 		for _, name := range names {
 			out += fmt.Sprintf("%s%s }\nspec: { size: %d }\n", machine, name, size)
 		}

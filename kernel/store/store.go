@@ -36,24 +36,32 @@ const (
 	counterAudit = "auditSeq"
 )
 
+// The meta entries that a store of any schema version has. Identify reads them of one that
+// this up1x does not open, so they keep their names and their meaning.
+const (
+	metaID            = "id"
+	metaWorkspace     = "workspace"
+	metaSchemaVersion = "schemaVersion"
+	// metaSecretKey records where the key that seals the values of Secrets was put when
+	// it was made.
+	metaSecretKey = "secretKey"
+)
+
 // ErrInvalid is wrapped by the error for a request that the store cannot
 // carry out as asked, such as an object without a name or an update without
 // a resource version.
 var ErrInvalid = errors.New("invalid store request")
 
-// SchemaVersionError reports a store written by a newer up1x, whose schema
-// this binary does not know.
+// SchemaVersionError reports a store or a backup that another up1x wrote, whose schema
+// version is not SchemaVersion.
 type SchemaVersionError struct {
-	Path string
-	// Version is the schema version of the store; Supported is the newest
-	// version this binary knows.
-	Version, Supported int
+	// Version is the schema version that it has.
+	Version int
 }
 
 // Error implements the error interface.
 func (e *SchemaVersionError) Error() string {
-	return fmt.Sprintf("store %s has schema version %d, newer than %d known to this up1x; upgrade up1x to open it",
-		e.Path, e.Version, e.Supported)
+	return fmt.Sprintf("its schema version is %d, and this up1x opens only version %d", e.Version, SchemaVersion)
 }
 
 // Options configure Open.
@@ -68,10 +76,6 @@ type Options struct {
 	// MaxEventBytes is how many bytes the events of the event log take at
 	// most. Zero means MaxEventBytes.
 	MaxEventBytes int64
-
-	// NoCopy upgrades the schema of an older store without a copy of it in
-	// BeforeUpgrade, for a store that is a copy itself.
-	NoCopy bool
 }
 
 // Store is an open store. It is safe for concurrent use.
@@ -91,10 +95,9 @@ type Store struct {
 }
 
 // Open opens the store in the SQLite file at path, creating it with a new
-// store id when it does not exist, and brings its schema up to date. An older
-// store is copied to BeforeUpgrade first, and stays as it is when that fails. A
-// store whose schema is newer than this binary knows is not opened; the error
-// is a *SchemaVersionError.
+// store id when it does not exist. A store of another schema version than
+// SchemaVersion is not opened, and stays as it is; the error is a
+// *SchemaVersionError.
 func Open(ctx context.Context, path string, opts Options) (_ *Store, err error) {
 	s := &Store{path: path, now: opts.Now, changed: make(chan struct{}), maxEventBytes: cmp.Or(opts.MaxEventBytes, MaxEventBytes)}
 	if s.now == nil {
@@ -127,7 +130,7 @@ func Open(ctx context.Context, path string, opts Options) (_ *Store, err error) 
 	s.w.SetMaxOpenConns(1)
 	s.w.SetConnMaxLifetime(0)
 	s.w.SetConnMaxIdleTime(0)
-	if err := s.migrate(ctx, opts.Workspace, opts.NoCopy); err != nil {
+	if err := s.prepare(ctx, opts.Workspace); err != nil {
 		return nil, fmt.Errorf("open store %s: %w", path, err)
 	}
 	s.r, err = sql.Open("sqlite", dsn(path, url.Values{
@@ -186,14 +189,9 @@ func (s *Store) Workspace() string {
 func (t *Tx) Workspace() string { return t.workspace }
 
 // InstalledContent returns the digest of what the latest apply of the workspace
-// installed, and whether an apply has been stored. One of up1x 0.1.0-alpha.1
-// recorded no such digest, which is then empty.
+// installed, and whether an apply has been stored.
 func (t *Tx) InstalledContent(ctx context.Context) (digest string, applied bool, err error) {
-	digest, applied, err = t.meta(ctx, "installedContent")
-	if err == nil && !applied {
-		_, applied, err = t.meta(ctx, "installedLock")
-	}
-	return digest, applied, err
+	return t.meta(ctx, "installedContent")
 }
 
 // SetInstalledContent records digest as the digest of what an apply of the
@@ -248,7 +246,7 @@ func (t *Tx) SetInstalledEntry(ctx context.Context, entry string) error {
 // SetWorkspace records path as the real path of the workspace, after the
 // workspace has moved.
 func (s *Store) SetWorkspace(ctx context.Context, path string) error {
-	err := s.Tx(ctx, func(t *Tx) error { return t.setMeta(ctx, "workspace", path) })
+	err := s.Tx(ctx, func(t *Tx) error { return t.setMeta(ctx, metaWorkspace, path) })
 	if err != nil {
 		return fmt.Errorf("record the workspace path: %w", err)
 	}
@@ -389,10 +387,9 @@ func (t *Tx) next(ctx context.Context, name string) (int64, error) {
 	return v, nil
 }
 
-// migrate brings the schema of the store up to date and reads its id. A new
-// store gets a new id and records workspace; an older one is copied first,
-// unless noCopy.
-func (s *Store) migrate(ctx context.Context, workspace string, noCopy bool) error {
+// prepare makes the tables of a new store, which gets a new id and records workspace, and
+// reads the id of the store.
+func (s *Store) prepare(ctx context.Context, workspace string) error {
 	return s.Tx(ctx, func(t *Tx) error {
 		if _, err := t.tx.ExecContext(ctx,
 			`CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT`); err != nil {
@@ -402,34 +399,26 @@ func (s *Store) migrate(ctx context.Context, workspace string, noCopy bool) erro
 		if err != nil {
 			return err
 		}
-		if version > len(migrations) {
-			return &SchemaVersionError{Path: s.path, Version: version, Supported: len(migrations)}
-		}
-		if version > 0 && version < len(migrations) && !noCopy {
-			if err := s.keepOld(ctx); err != nil {
-				return fmt.Errorf("copy the store before its upgrade, so it is not upgraded: %w", err)
+		switch version {
+		case SchemaVersion:
+		case 0:
+			if _, err := t.tx.ExecContext(ctx, schema); err != nil {
+				return fmt.Errorf("create the tables: %w", err)
 			}
-		}
-		for i := version; i < len(migrations); i++ {
-			if _, err := t.tx.ExecContext(ctx, migrations[i]); err != nil {
-				return fmt.Errorf("migrate schema to version %d: %w", i+1, err)
-			}
-		}
-		if version == 0 {
-			if err := errors.Join(t.setMeta(ctx, "id", ids.New()), t.setMeta(ctx, "workspace", workspace)); err != nil {
+			if err := errors.Join(t.setMeta(ctx, metaID, ids.New()), t.setMeta(ctx, metaWorkspace, workspace),
+				t.setMeta(ctx, metaSchemaVersion, strconv.Itoa(SchemaVersion))); err != nil {
 				return err
 			}
+		default:
+			return &SchemaVersionError{Version: version}
 		}
-		if err := t.setMeta(ctx, "schemaVersion", strconv.Itoa(len(migrations))); err != nil {
-			return err
-		}
-		if s.id, _, err = t.meta(ctx, "id"); err != nil {
+		if s.id, _, err = t.meta(ctx, metaID); err != nil {
 			return err
 		}
 		if !ids.Valid(s.id) {
 			return fmt.Errorf("store id %q is not a version 7 UUID", s.id)
 		}
-		ws, _, err := t.meta(ctx, "workspace")
+		ws, _, err := t.meta(ctx, metaWorkspace)
 		s.workspace.Store(&ws)
 		return err
 	})
@@ -437,7 +426,7 @@ func (s *Store) migrate(ctx context.Context, workspace string, noCopy bool) erro
 
 // schemaVersion returns the version of the schema of the store, or 0 for a new one.
 func (t *Tx) schemaVersion(ctx context.Context) (int, error) {
-	v, ok, err := t.meta(ctx, "schemaVersion")
+	v, ok, err := t.meta(ctx, metaSchemaVersion)
 	if err != nil || !ok {
 		return 0, err
 	}

@@ -333,7 +333,9 @@ case. `calls` name, for an object of a kind with an orchestrating
 action, the actions it may run as child Runs (see
 [`../rendered.md`](../rendered.md#calls-of-an-orchestrator)); for any
 other object they refuse the apply with `InvalidSpec`, as does a call
-with `retry: true` to a literal target whose action is not idempotent.
+with `retry: true` to a literal target whose action is not idempotent, and
+one whose `timeoutMs` is longer than the `maxTimeout` of its action. With
+`field`, the JSON Pointer of the call, the error names its place.
 The SDK answers with no problems
 for a kind without a validate handler, and the kernel takes a plugin that
 answers `-32601` (method not found) the same way: the object is valid.
@@ -446,10 +448,10 @@ not exist, is `NotFound`. The target is not a reference of the object of
 `runs:create:*`. The kernel, never the plugin, fills in who the Run is
 for, its surface, its depth and its cause; `createdBy` is
 `plugin:<name>`. `timeoutMs`, from 1 to 604800000 (168 hours), bounds
-each invoke of the Run more tightly
-than the timeout of its action, as the timeout of a step of an
-orchestrator does; the Run keeps it in `spec.timeoutMs`, and a longer
-bound changes nothing. The Run is judged by Policy as its origin principal, like
+each invoke of the Run in place of the timeout of its action, as the
+timeout of a step of an orchestrator does, and may be longer, up to the
+`maxTimeout` of the action ([`../package.md`](../package.md)); the Run
+keeps it in `spec.timeoutMs`. The Run is judged by Policy as its origin principal, like
 any Run, and the plugin gains no right through it.
 
 With a `runToken`, the new Run is a child of that Run: the origin
@@ -503,10 +505,11 @@ a kernel of one user, the origin principal sees the object of every event.
 | target or `onBehalfOf` not found | -32019 | `NotFound` |
 | no one recorded as setting the spec of `onBehalfOf` | -32016 | `NoApplier` |
 | a Run deeper than 5 | -32010 | `DepthExceeded` |
+| `timeoutMs` is longer than the `maxTimeout` of the action | -32016 | `TimeoutTooLong` |
 | the delete or the adopt of the lifecycle of the target, as `api/run` | -32010 | `LifecycleAction` |
 | a controller's Run while the converge of the generation of the target has not ended, retryable | -32012 | `ConvergePending` |
 | a controller's Run on behalf of an object that changed since the reconcile of it that is under way was sent | -32018 | `ObjectChanged` |
-| a controller's Run, not a dry run, of the converge of a target with `ownership: observed` | -32010 | `Observed` |
+| a controller's Run, not a dry run, of the converge of a target with the annotation `up1x.dev/ownership: observed` | -32010 | `Observed` |
 | sensitive inputs (not supported yet) | -32016 | `InvalidInputs` |
 | a child of an orchestrator that is none of its calls | -32010 | `CallNotListed` |
 | a child of an orchestrator whose key does not start with `<parentRun>/` | -32016 | `InvalidKey` |

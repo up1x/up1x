@@ -129,10 +129,8 @@ func checkMeta(kind string, m object.Meta, ps *problems) {
 			ps.add("/metadata/"+f.name, f.name+" is written by the kernel, never in a manifest")
 		}
 	}
-	switch m.Ownership {
-	case "", object.Managed, object.Observed:
-	default:
-		ps.add("/metadata/ownership", fmt.Sprintf("ownership must be %q or %q", object.Managed, object.Observed))
+	if v, ok := m.Annotations[object.AnnotationOwnership]; ok && v != string(object.Managed) && v != string(object.Observed) {
+		ps.add("/metadata/annotations/"+escapeToken(object.AnnotationOwnership), fmt.Sprintf("%s must be %q or %q", object.AnnotationOwnership, object.Managed, object.Observed))
 	}
 }
 
@@ -240,6 +238,11 @@ func checkDurations(s any, ps *problems) {
 			if a.TimeoutFrom != nil {
 				check(at+"/timeoutFrom/max", a.TimeoutFrom.Max)
 			}
+			check(at+"/maxTimeout", a.MaxTimeout)
+			longest, err := a.LongestTimeout()
+			if own, ownErr := a.TimeoutOrDefault(); a.MaxTimeout != "" && err == nil && ownErr == nil && longest < own {
+				ps.add(at+"/maxTimeout", fmt.Sprintf("maxTimeout %s is shorter than the timeout of action %s, %s", a.MaxTimeout, a.Name, DurationText(own)))
+			}
 		}
 	case *PolicySpec:
 		if s.Require != nil {
@@ -262,13 +265,13 @@ func checkVersion(s any, ps *problems) {
 }
 
 // reservedPrefix starts the label and annotation keys that only the kernel
-// writes.
+// writes, but for object.AnnotationOwnership, which an object says of itself.
 const reservedPrefix = Group + "/"
 
 // checkOverlay adds the problems of the spec m of an Overlay that its
 // schema cannot express: the target names objects by exactly one of name
 // and labelSelector, the patch never removes a label, and it writes no key
-// that only the kernel writes.
+// under up1x.dev/.
 func checkOverlay(m map[string]any, ps *problems) {
 	target, _ := m["target"].(map[string]any)
 	_, byName := target["name"]
@@ -283,7 +286,7 @@ func checkOverlay(m map[string]any, ps *problems) {
 		for _, k := range slices.Sorted(maps.Keys(values)) {
 			ptr := "/spec/patch/metadata/" + field + "/" + escapeToken(k)
 			if strings.HasPrefix(k, reservedPrefix) {
-				ps.add(ptr, fmt.Sprintf("%s %q starts with %s, which only the kernel writes", strings.TrimSuffix(field, "s"), k, reservedPrefix))
+				ps.add(ptr, fmt.Sprintf("%s %q starts with %s, which no Overlay writes", strings.TrimSuffix(field, "s"), k, reservedPrefix))
 			}
 			if field == "labels" && values[k] == nil {
 				ps.add(ptr, fmt.Sprintf("an Overlay only adds labels; null would remove label %q", k))

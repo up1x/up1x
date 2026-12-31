@@ -142,7 +142,7 @@ func TestAnObjectThatGoesAsItsKindGetsADefaultIsDeletedWithIt(t *testing.T) {
 	e, x, without := patchedEnv(t, fmt.Sprintf(dbBase, "")+fmt.Sprintf(works, byName1), nil, nil)
 	main := e.db("main")
 	e.write(def, strings.NewReplacer("size: { type: integer }", "size: { type: integer }\n            forever: { type: boolean, default: false }",
-		"    - name: down\n", "    - name: down\n      traitsWhen: [{ if: self.spec.forever, set: { reversibility: irreversible } }]\n").Replace(svcFiles()[def]))
+		"    - name: down\n", "    - name: down\n      traitsWhen: [{ when: self.spec.forever, set: { reversibility: irreversible } }]\n").Replace(svcFiles()[def]))
 	e.write("up1x.yaml", without)
 	res := e.applied(nil)
 	if c := e.db("main").Effective; fmt.Sprint(c["forever"]) != "false" || fmt.Sprint(c["test"]) != "map[do:succeed]" {

@@ -157,32 +157,6 @@ func TestWhatIsPartOfTheWorkspaceIsNotLocked(t *testing.T) {
 	}
 }
 
-func TestALockOfTheFirstAlphaIsReadWithoutWhatIsNoLongerLocked(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	const old = "schemaVersion: 1\npolicies: " + zeroDigest + "\ninterfaces:\n  - { name: notifiers.notify.up1x.dev, schema: " + zeroDigest + " }\npackages:\n" +
-		"  - { name: dev, source: ./plugins/dev, version: 1.0.0, digest: " + zeroDigest + ", officialSource: true }\n" +
-		"  - { name: web, source: github.com/acme/web@^1, version: 1.0.0, commit: " + commit + ", digest: " + zeroDigest + " }\n"
-	if err := os.WriteFile(filepath.Join(dir, lock.File), []byte(old), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	root, err := os.OpenRoot(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = root.Close() }()
-	l, err := lock.Read(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(l.Packages) != 1 || l.Packages[0].Name != "web" || len(l.Pins()) != 1 {
-		t.Errorf("Packages = %+v, want web alone", l.Packages)
-	}
-	if left := strings.Join(l.Left, "\n"); !strings.Contains(left, "policies") || !strings.Contains(left, "interfaces") || !strings.Contains(left, "Package dev is part of the workspace") {
-		t.Errorf("Left = %q, want the policies, the interfaces and the local Package", l.Left)
-	}
-}
-
 func TestWriteIsDeterministicAndReadsBack(t *testing.T) {
 	t.Parallel()
 	top, root := newWorkspace(t)

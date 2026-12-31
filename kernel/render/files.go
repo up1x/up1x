@@ -140,7 +140,7 @@ func (p *Prepared) WaitingFiles(ctx context.Context) (map[string]any, error) {
 		return nil, err
 	}
 	if comp := p.kind.Composition(); comp != nil {
-		spec, err := p.spec.Eval(map[string]any{"project": p.r.Project.value(), "refs": map[string]any{}}, expr.Attribute{"refs"})
+		spec, err := p.spec.Eval(p.kind.Schema, map[string]any{"project": p.r.Project.value(), "refs": map[string]any{}}, expr.Attribute{"refs"})
 		if err != nil {
 			return nil, specError(err)
 		}
@@ -163,7 +163,7 @@ func (p *Prepared) childFiles(ctx context.Context, comp *catalog.Composition, pa
 		unknown = append(unknown, expr.Attribute{t.ID})
 	}
 	for _, t := range comp.Children {
-		v, err := t.Spec.Eval(map[string]any{"self": parent.self}, unknown...)
+		v, err := t.Spec.Eval(t.Kind.Schema, map[string]any{"self": parent.self}, unknown...)
 		if err != nil {
 			childProblems(ps, t.ID, specError(err))
 			continue

@@ -777,6 +777,32 @@ func TestExpressionsCompareNumbersAcrossTypesAndKeepBigIntegers(t *testing.T) {
 	})
 }
 
+func TestExpressionsOfATriggerHaveTheFunctionsOnText(t *testing.T) {
+	t.Parallel()
+	c, ps := compileTrigger(map[string]any{
+		"source": "source/hosts", "when": "event.data.path.split('/')[0].upperAscii() == 'SITE'",
+		"run": []any{map[string]any{"target": "command/notify", "action": "run", "with": map[string]any{"name": "${event.data.path.replace('/', '-')}"}}},
+	}, nil)
+	if len(ps) > 0 {
+		t.Fatal(ps)
+	}
+	e := ev("u/1", map[string]any{"path": "site/a"})
+	if ok, err := c.matches(e); !ok || err != nil {
+		t.Errorf("matches = %t, %v, want true", ok, err)
+	}
+	if in, err := inputs(c.runs[0], e); err != nil || in["name"] != "site-a" {
+		t.Errorf("inputs = %v, %v, want the name site-a", in, err)
+	}
+
+	c, ps = compileTrigger(map[string]any{"source": "source/hosts", "when": "event.data.path.replace('a', event.data.path) != ''", "run": runOne()}, nil)
+	if len(ps) > 0 {
+		t.Fatal(ps)
+	}
+	if _, err := c.matches(ev("u/2", map[string]any{"path": strings.Repeat("a", 200_000)})); err == nil || !strings.Contains(err.Error(), "cost limit exceeded") {
+		t.Errorf("matches = %v, want the cost limit", err)
+	}
+}
+
 func TestAnEventPassedOverByForbidTakesNoSlotOfThrottle(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {

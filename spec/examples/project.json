@@ -14,7 +14,7 @@
     "packages": ["./pkgs/lamp", "github.com/example/webapp@^1.2"],
     "include": ["app/**/*.yaml"],
     "policies": [
-      {"name": "prod-needs-approval", "when": "write", "kind": "Service", "labels": {"env": "prod"}, "approve": "owner"},
+      {"name": "prod-needs-approval", "effect": "write", "kind": "Service", "labels": {"env": "prod"}, "approve": "owner"},
       {"file": "ops/rules.yaml"}
     ],
     "traits": [

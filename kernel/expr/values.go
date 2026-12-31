@@ -1,8 +1,10 @@
 package expr
 
 import (
+	"encoding/json"
 	"encoding/json/jsontext"
 	"errors"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -176,12 +178,17 @@ func (vs *Values) JSONType(ptr string) (string, bool) {
 
 // Eval returns a copy of the value with each template replaced by the value
 // it gives with vars, as Template.Eval gives it, the values under unknown
-// not known yet. Templates that fail to evaluate give a *ValueError.
-func (vs *Values) Eval(vars map[string]any, unknown ...Attribute) (any, error) {
+// not known yet. Where into, the schema of the value or nil, takes only text,
+// a whole number or a bool that a template gives becomes its text. Templates
+// that fail to evaluate give a *ValueError.
+func (vs *Values) Eval(into *schema.Schema, vars map[string]any, unknown ...Attribute) (any, error) {
 	values := make(map[string]any, len(vs.templates))
 	var ps []schema.Problem
 	for _, ptr := range vs.Templates() {
 		v, err := vs.templates[ptr].Eval(vars, unknown...)
+		if err == nil {
+			v, err = vs.fit(into, ptr, v)
+		}
 		if err != nil {
 			ps = append(ps, schema.Problem{Pointer: ptr, Message: err.Error()})
 			continue
@@ -192,6 +199,36 @@ func (vs *Values) Eval(vars map[string]any, unknown ...Attribute) (any, error) {
 		return nil, err
 	}
 	return replaceAt(vs.value, "", values), nil
+}
+
+// fit returns v, the value that the template at the JSON Pointer ptr gives, as
+// into takes it there.
+func (vs *Values) fit(into *schema.Schema, ptr string, v any) (any, error) {
+	num, isNumber := v.(json.Number)
+	if _, isBool := v.(bool); into == nil || !isNumber && !isBool {
+		return v, nil
+	}
+	n, at := into.Root(), vs.value
+	for tok := range jsontext.Pointer(ptr).Tokens() {
+		switch x := at.(type) {
+		case map[string]any:
+			n, at = n.Property(tok), x[tok]
+		case []any:
+			i, err := strconv.Atoi(tok)
+			if err != nil {
+				return nil, err
+			}
+			n, at = n.Item(i), x[i]
+		}
+	}
+	if !n.OnlyStrings() {
+		return v, nil
+	}
+	// A double has no one text: 1.0 is also 1.
+	if t, _ := vs.JSONType(ptr); isNumber && (t == "number" || !isIntegerText(string(num))) {
+		return nil, fmt.Errorf("the expression gives the number %s, and only a whole number becomes text by itself; write string(...) around it", num)
+	}
+	return textOf(v)
 }
 
 // replaceAt returns a copy of v with the value at each JSON Pointer of

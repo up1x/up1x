@@ -108,7 +108,7 @@ func TestAServiceInDockerWithANetworkAndAVolume(t *testing.T) {
 	}
 	w := newWorld(t)
 	head := "up1x: 1\nproject: { name: shop }\n"
-	volumes := "volumes:\n  " + data + ": {}\n  " + old + ": { name: " + oldName + ", metadata: { ownership: observed } }\n"
+	volumes := "volumes:\n  " + data + ": {}\n  " + old + ": { name: " + oldName + ", metadata: { annotations: { up1x.dev/ownership: observed } } }\n"
 	services := "services:\n  " + web + ":\n    backend: docker\n    image: busybox:1.36\n    command: [sleep, \"3600\"]\n    restart: always\n" +
 		"    networks: [network/" + net + "]\n    volumes: [{ volume: volume/" + data + ", path: /data }, { volume: volume/" + old + ", path: /old }]\n"
 	w.write("up1x.yaml", head+"networks:\n  "+net+": {}\n"+volumes+services)

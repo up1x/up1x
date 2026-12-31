@@ -125,7 +125,7 @@ func (r *Renderer) childUses(ctx context.Context, comp *catalog.Composition, par
 	}
 	for _, t := range comp.Children {
 		ptr := appendToken(at, t.ID)
-		v, err := t.Spec.Eval(map[string]any{"self": parent.self}, unknown...)
+		v, err := t.Spec.Eval(t.Kind.Schema, map[string]any{"self": parent.self}, unknown...)
 		if err != nil {
 			// The rendering tells what is wrong with it, once the values are
 			// known.
@@ -365,7 +365,7 @@ func (p *Prepared) Known() (object.Object, error) {
 }
 
 func (p *Prepared) known() (any, error) {
-	spec, err := p.spec.Eval(map[string]any{"project": p.r.Project.value(), "refs": map[string]any{}}, expr.Attribute{"refs"})
+	spec, err := p.spec.Eval(p.kind.Schema, map[string]any{"project": p.r.Project.value(), "refs": map[string]any{}}, expr.Attribute{"refs"})
 	if err != nil {
 		return nil, specError(err)
 	}

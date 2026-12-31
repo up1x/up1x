@@ -19,7 +19,7 @@ networks:
   shop: {}
 volumes:
   db-data: {}
-  legacy: { name: compose_legacy, metadata: { ownership: observed } }
+  legacy: { name: compose_legacy, metadata: { annotations: { up1x.dev/ownership: observed } } }
 services:
   db:
     backend: docker
@@ -61,8 +61,8 @@ also `adopt: adopt`.
   Volume shows `(irreversible)` and asks for approval under the default
   Policies.
 - A Volume made outside up1x, such as by `docker compose`, is written
-  with `metadata.ownership: observed` and `name`: a Service can mount it,
-  and a prune only forgets it. A Network works the same way.
+  with the annotation `up1x.dev/ownership: observed` and `name`: a Service
+  can mount it, and a prune only forgets it. A Network works the same way.
 - Both outputs are `{name}`, the name in Docker. `apply` also writes them to
   `status.outputs`, with `Ready` `True` `Found`.
 - The plugin is the controller of Networks and Volumes. Its reconcile writes
@@ -307,7 +307,7 @@ while its generation is past `status.convergedGeneration`, and while `Ready` is 
 `ConvergeFailed`: the next apply tries again. A program stopped
 outside up1x is seen at the next reconcile, within a minute.
 
-Of a Service with `metadata.ownership: observed` it only writes the status,
+Of a Service with the annotation `up1x.dev/ownership: observed` it only writes the status,
 whatever its converge, and never asks for a Run. One that no `apply` ran
 before is read only with `docker`, as the container of its name.
 
@@ -341,13 +341,12 @@ of a network, volume or container, so `adopt` of a Network or a Service
 creates it again with the mark of this Store, after `CheckAdopt`. As the
 name of a container holds the Store, `adopt` of a Service looks for the one of the
 Store of `--from-scope`, and for one that a failed `apply` there left as
-`<host>_up1x_next`. Without `--from-scope`, when this Store has none, it takes one
-named as the object alone, or else that of the one other Store that has one of the
-object, as the label `dev.up1x.object` tells; several fail with `-32018`
+`<host>_up1x_next`. Without `--from-scope`, when this Store has none, it takes
+that of the one other Store that has one of the object, as the label `dev.up1x.object` tells; several fail with `-32018`
 `SeveralScopes`. It runs that one again under its own name, with its anonymous
 volumes, also when an `apply` of this Store ran a container there meanwhile, which is
 removed without its volumes. `apply` and `remove` look at their own name alone. A Volume has no adopt, as creating it again would lose its data: refer to
-it with `ownership: observed`.
+it with the annotation `up1x.dev/ownership: observed`.
 
 A unit of systemd carries the mark as `X-Up1x-Scope`, a file of launchd as
 the key `Up1xScope`. A file with the mark of another Store, or with none, at

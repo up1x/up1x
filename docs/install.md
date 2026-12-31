@@ -88,28 +88,20 @@ Install the new version as you did the first one. Its plugins are new too, in ev
 Yours go on with it, and one that does not fit it says so in `up1x status`.
 [The changelog](../CHANGELOG.md) says what changed.
 
-### Go back to the version before
+During the alpha, a new version may refuse the store where up1x keeps the state of a workspace.
+The next command there then says so, and nothing is lost yet: the version before still opens it.
+To go on with the new version, make the store anew in the folder of each such workspace:
 
-A new version may change the store, where up1x keeps the state of a workspace, the first time
-that it runs there. An older version then refuses that store. The new one keeps a copy of the
-store as it was, the file `before-upgrade.db` next to it, until the next such change.
+```sh
+up1x workspace remove --force
+up1x apply
+```
 
-What happened in the workspace since then is lost when you go back: Runs, logs and new values
-of Secrets. What the Runs did stays done.
-
-1. If you installed the kernel service, remove it with `up1x kernel install-service --uninstall`.
-2. Install the older version, and put back the `up1x.yaml` and `up1x.lock` that you had with it.
-3. Run `up1x status` in the folder of the workspace. It ends the newer kernel, and fails as the
-   store is newer.
-4. Put the copy in the place of the store, from the same folder:
-
-   ```sh
-   cd "$(cat .up1x/store-path)"
-   cp before-upgrade.db store.db && rm -f store.db-wal store.db-shm
-   ```
-
-5. Run `up1x apply` in the folder of the workspace. Do 3 to 5 in each workspace that you used
-   with the newer version.
+The first command shows what goes, and asks: the Runs, the logs and the values of Secrets.
+It also prints the `up1x adopt --from-scope` that takes over what up1x made there, such as
+containers, once you applied. If you installed the kernel service, run
+`up1x kernel install-service --uninstall` first. Set the values of your Secrets again with
+`up1x secret set`.
 
 ## Remove
 

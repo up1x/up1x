@@ -4,6 +4,21 @@ What changes in the Go SDK for up1x plugins, `github.com/up1x/up1x/sdk`, for tho
 write one. [The changelog of up1x](https://github.com/up1x/up1x/blob/main/CHANGELOG.md)
 has the rest.
 
+## Unreleased
+
+### Upgrade notes
+
+- Read whether up1x only reads an object from its annotation `up1x.dev/ownership`, in place of `Metadata["ownership"]`: [the values](https://github.com/up1x/up1x/blob/main/spec/kinds.md#ownership).
+
+### Added
+
+- `SudoCommand.Stdout` takes what the program writes on standard output, in place of the log.
+- `StaticCall.TimeoutMs` tells the kernel the timeout that a step gives its action, and `StaticCall.Field` where the step is written, for an error about it.
+
+### Changed
+
+- `NewRun.Timeout` may be longer than the timeout of the action, up to its [`maxTimeout`](https://github.com/up1x/up1x/blob/main/spec/package.md). One that is longer is refused.
+
 ## 0.1.0-alpha.2
 
 A handler can say that what it stopped has ended, and learn the folder that a Run was called from.

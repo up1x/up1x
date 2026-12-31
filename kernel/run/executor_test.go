@@ -372,7 +372,8 @@ func (e *execEnv) objectOf(kind, name, spec string) store.Record {
 	var rec store.Record
 	err := e.store.Tx(ctx, func(tx *store.Tx) error {
 		var err error
-		rec, err = tx.Create(ctx, store.Record{Object: obj, Owners: kerneltest.RootOwned(obj)}, &store.Author{Principal: "user:budi", FieldManager: render.FieldManagerRootFiles})
+		by := map[string]store.Writer{render.FieldManagerRootFiles: {Principal: "user:budi"}}
+		rec, err = tx.Create(ctx, store.Record{Object: obj, Owners: kerneltest.RootOwned(obj), Writers: by}, &store.Author{Principal: "user:budi", FieldManager: render.FieldManagerRootFiles})
 		if err != nil {
 			return err
 		}
@@ -401,6 +402,9 @@ func (e *execEnv) write(ctx context.Context, tx *store.Tx, rec *store.Record, au
 	}
 	if err := res.Write(rec, time.Now()); err != nil {
 		return err
+	}
+	if author != nil {
+		rec.Writers = map[string]store.Writer{author.FieldManager: {Principal: author.Principal}}
 	}
 	*rec, err = tx.Update(ctx, *rec, author)
 	return err
@@ -432,6 +436,7 @@ type runOptions struct {
 	// user is who asks for the Run, budi when empty.
 	user        string
 	noSudoCache bool
+	timeoutMs   int64
 }
 
 // submit creates a Run of action on target and hands it to the Executor.
@@ -459,7 +464,7 @@ func (e *execEnv) submit(target store.Record, action string, o runOptions) strin
 			p = p.AsAgent()
 		}
 		c, err := run.Create(ctx, tx, run.Request{
-			Target: cur, Render: res, Action: action, Inputs: o.inputs, DryRun: o.dryRun, NoSudoCache: o.noSudoCache,
+			Target: cur, Render: res, Action: action, Inputs: o.inputs, DryRun: o.dryRun, NoSudoCache: o.noSudoCache, TimeoutMs: o.timeoutMs,
 			Principal: p, CreatedBy: p.String(), Surface: principal.CLI,
 			Direct: true, PolicyDigest: e.set.Digest(),
 		})

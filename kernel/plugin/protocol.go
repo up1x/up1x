@@ -226,7 +226,8 @@ type Problem struct {
 
 // StaticCall is an action that an action that runs other actions may call.
 // Target, when set, names the target <kind>/<name> as a reference does, in
-// place of APIVersion, Kind and Name.
+// place of APIVersion, Kind and Name. TimeoutMs is the timeout that the call gives the
+// child Run, or 0, and Field the JSON Pointer of the call within the object, or "".
 type StaticCall struct {
 	APIVersion string `json:"apiVersion,omitzero"`
 	Kind       string `json:"kind,omitzero"`
@@ -234,6 +235,8 @@ type StaticCall struct {
 	Target     string `json:"target,omitzero"`
 	Action     string `json:"action"`
 	Retry      bool   `json:"retry,omitzero"`
+	TimeoutMs  int64  `json:"timeoutMs,omitzero"`
+	Field      string `json:"field,omitzero"`
 }
 
 // InvokeResult is the outcome of an action that succeeded.

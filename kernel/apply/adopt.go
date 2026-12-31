@@ -15,8 +15,8 @@ import (
 	"github.com/up1x/up1x/kernel/store"
 )
 
-// StatusOwnership is the member of the status of an object that an adopt
-// that succeeded sets to adopted.
+// StatusOwnership is the member of the status of an object that an adopt that
+// succeeded sets to adopted, and that is observed while the object says so.
 const StatusOwnership = "ownership"
 
 // ReasonNoAdopt refuses to adopt an object whose kind has no adopt in its
@@ -159,7 +159,7 @@ func (a *Applier) noAdopt(rec store.Record) string {
 	switch {
 	case lc == nil || lc.Adopt == "":
 		return fmt.Sprintf("%s has no adopt in its lifecycle", describe(rec.Object))
-	case rec.Object.Metadata.Ownership == object.Observed:
+	case rec.Object.Metadata.Observed():
 		return fmt.Sprintf("%s is observed: up1x only reads it", describe(rec.Object))
 	case render.IsChild(rec):
 		parent, _ := render.ParentKey(rec)

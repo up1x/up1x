@@ -19,7 +19,7 @@ spec:
       schema:
         spec:
           type: object
-          description: A Docker volume that keeps data. Removing a Service never removes its volumes; a volume made outside up1x is written with metadata.ownership observed, so that it is referred to and never removed.
+          description: A Docker volume that keeps data. Removing a Service never removes its volumes; a volume made outside up1x is written with the annotation up1x.dev/ownership set to observed, so that it is referred to and never removed.
           additionalProperties: false
           properties:
             name:

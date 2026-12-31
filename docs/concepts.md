@@ -149,8 +149,8 @@ a question (`allow`):
 
 ```yaml
 policies:
-  - { name: ask-before-reset, kind: Command, action: run, if: "object.metadata.name == 'reset'", approve: owner }
-  - { name: agents-never-deploy, kind: Command, action: run, by: "agent:dev", if: "object.metadata.name == 'deploy'", deny: only a person deploys }
+  - { name: ask-before-reset, kind: Command, action: run, when: "object.metadata.name == 'reset'", approve: owner }
+  - { name: agents-never-deploy, kind: Command, action: run, by: "agent:dev", when: "object.metadata.name == 'deploy'", deny: only a person deploys }
 ```
 
 When a Run asks, `up1x status` shows it and `up1x approve` answers it. The approval is for

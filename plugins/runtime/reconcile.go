@@ -25,7 +25,10 @@ const (
 )
 
 // isObserved says whether up1x only reads what o describes.
-func isObserved(o *sdk.Object) bool { return o.Metadata["ownership"] == "observed" }
+func isObserved(o *sdk.Object) bool {
+	annotations, _ := o.Metadata["annotations"].(map[string]any)
+	return annotations["up1x.dev/ownership"] == "observed"
+}
 
 // isHeld says whether o is no concern of its controller now: a Run removes
 // it, or is about to, or the kernel says that its spec does not render, or

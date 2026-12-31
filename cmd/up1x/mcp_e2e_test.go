@@ -23,7 +23,7 @@ func TestAnAgentRunsAndAppliesOverStdio(t *testing.T) {
 	}
 	// An allow frees an agent only when it names the agent.
 	w.write("up1x.yaml", strings.Replace(w.entry(), "commands:\n",
-		"policies:\n  - { name: agents-run-hello, kind: Command, action: run, by: \"agent:"+u.Username+"\", if: \"object.metadata.name == 'hello'\", allow: true }\ncommands:\n", 1))
+		"policies:\n  - { name: agents-run-hello, kind: Command, action: run, by: \"agent:"+u.Username+"\", when: \"object.metadata.name == 'hello'\", allow: true }\ncommands:\n", 1))
 	w.must("apply")
 	a := w.agent()
 

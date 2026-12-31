@@ -25,6 +25,26 @@ type program struct {
 	// env are the variables added to those of the user.
 	env   map[string]string
 	stdin string
+	// stdout, when set, takes what the program writes on standard output, in place of
+	// the log.
+	stdout *captured
+}
+
+// maxCaptured is the most that captured keeps, 1 MiB.
+const maxCaptured = 1 << 20
+
+// captured keeps the start of what a program writes, however much that is.
+type captured struct {
+	b []byte
+	// more reports that the program wrote more than b holds.
+	more bool
+}
+
+func (c *captured) Write(b []byte) (int, error) {
+	n := min(len(b), maxCaptured-len(c.b))
+	c.b = append(c.b, b[:n]...)
+	c.more = c.more || n < len(b)
+	return len(b), nil
 }
 
 // runOn runs p for the Run r on the remote Host h, or on this machine without one. A
@@ -72,7 +92,7 @@ func execute(ctx context.Context, r *sdk.Request, p program) (*sdk.Result, error
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	// A process that the program left behind may hold its output open for good.
 	cmd.WaitDelay = time.Second
-	stdout, stderr := &output{req: r, stream: "stdout"}, &output{req: r, stream: "stderr"}
+	stdout, stderr := &output{req: r, stream: "stdout", to: p.stdout}, &output{req: r, stream: "stderr"}
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	if err := cmd.Start(); err != nil {
 		return nil, &sdk.Error{Code: sdk.CodeInvalidInput, Reason: "StartFailed", Message: "start " + p.argv[0] + ": " + err.Error()}
@@ -120,6 +140,9 @@ func executeRoot(ctx context.Context, r *sdk.Request, p program) (*sdk.Result, e
 		return nil, err
 	}
 	cmd := sdk.SudoCommand{Argv: append([]string{path}, p.argv[1:]...), Dir: p.dir, Env: env, Stdin: p.stdin}
+	if p.stdout != nil {
+		cmd.Stdout = p.stdout
+	}
 	code, err := sdk.Sudo(ctx, r, cmd)
 	if refusedMark(err, env) {
 		cmd.Env = nil
@@ -193,15 +216,20 @@ func forwarded(env []string) map[string]string {
 	return out
 }
 
-// output sends what a program writes to the log of its Run, as it comes.
+// output sends what a program writes to the log of its Run, as it comes, or to to when
+// that is set.
 type output struct {
 	req    *sdk.Request
 	stream string
+	to     *captured
 	// cut reports that a process still held the output when it was closed.
 	cut bool
 }
 
 func (o *output) Write(b []byte) (int, error) {
+	if o.to != nil {
+		return o.to.Write(b)
+	}
 	_ = o.req.Log(o.stream, string(b))
 	return len(b), nil
 }

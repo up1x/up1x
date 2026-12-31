@@ -12,7 +12,7 @@ import (
 )
 
 // byHandRoot is a workspace without a Policy. Nothing says whether run of a Command
-// can be undone, and exec of a Host says that it cannot.
+// can be undone, and post of an HttpApi says that it cannot.
 const byHandRoot = "up1x: 1\nproject: { name: shop }\n" +
 	"commands:\n" +
 	"  hello: { argv: [echo, hello] }\n" +
@@ -21,7 +21,8 @@ const byHandRoot = "up1x: 1\nproject: { name: shop }\n" +
 	"  ticked: { argv: [echo, ticked] }\n" +
 	"workflows:\n  both:\n    steps:\n" +
 	"      - { name: typed, target: command/hello, action: run }\n" +
-	"      - { name: lasting, target: host/local, action: exec, with: { args: [\"true\"] } }\n"
+	"      - { name: lasting, target: httpapi/till, action: post }\n" +
+	"httpapis:\n  till: { baseURL: \"http://127.0.0.1:9\" }\n"
 
 // byHand is a world of byHandRoot, trusted and applied.
 func byHand(t *testing.T, more string) *world {
@@ -103,7 +104,7 @@ func TestACommandThatAPersonTypesIsNotAskedAbout(t *testing.T) {
 		"by an agent":                      w.up1x([]string{"UP1X_AGENT=1"}, "run", "command/hello"),
 		"a retry by an agent":              w.up1x([]string{"UP1X_AGENT=1"}, "run", "retry", runName(t, r.stderr)),
 		"as root":                          w.up1x(nil, "run", "command/asroot"),
-		"what its Definition says to last": w.up1x(nil, "run", "host/local", "--", "true"),
+		"what its Definition says to last": w.up1x(nil, "run", "httpapi/till", "post"),
 	} {
 		if r.code != 4 || r.stdout != "" {
 			t.Errorf("run %s = %d %q %q, want it to wait for an approval", name, r.code, r.stdout, r.stderr)
@@ -126,7 +127,7 @@ func TestTheStepsOfAWorkflowThatAPersonTypesAreAskedAboutAsTyped(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The step that lasts is reached only once the one before it ran.
-	w.asks("local")
+	w.asks("till")
 	if got := phaseOf(w.childRuns(res.Run.Metadata.Name)["hello"]); got != "Succeeded" {
 		t.Errorf("the step command/hello is %s, want Succeeded without an approval", got)
 	}
@@ -247,10 +248,10 @@ func TestARetryIsTypedByAPersonOnlyWhenWhatItRetriesWas(t *testing.T) {
 
 	// Those of one that the person ran are free again, as they were.
 	mine := start(person, both)
-	reject("local")
+	reject("till")
 	ended(mine)
 	again = start(person, api.RunParams{RetryOf: mine, FromStart: true})
-	reject("local")
+	reject("till")
 	if got := phaseOf(w.childRuns(again)["hello"]); got != "Succeeded" {
 		t.Errorf("the step command/hello of the retry is %s, want Succeeded without an approval", got)
 	}

@@ -282,7 +282,7 @@ func (c checker) ask(ctx context.Context, vs []validation) error {
 		case v.orchestrates:
 			v.calls = make([]render.StaticCall, len(res.Calls))
 			for j, sc := range res.Calls {
-				named, err := render.Named(c.cat, render.StaticCall{APIVersion: sc.APIVersion, Kind: sc.Kind, Name: sc.Name, Action: sc.Action, Retry: sc.Retry}, sc.Target)
+				named, err := render.Named(c.cat, render.StaticCall{APIVersion: sc.APIVersion, Kind: sc.Kind, Name: sc.Name, Action: sc.Action, Retry: sc.Retry, TimeoutMs: sc.TimeoutMs, Field: sc.Field}, sc.Target)
 				if err != nil {
 					return about(invalid("%s: plugin %s names call %d: %v", what, v.plugin, j, err))
 				}

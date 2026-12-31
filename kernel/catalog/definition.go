@@ -246,7 +246,7 @@ func (d *definition) schemas() {
 		}
 		if d.kind.Schema != nil {
 			if ptr, ok := d.kind.Schema.RootProperties()["metadata"]; ok {
-				d.add("/spec/versions/0/schema/spec"+ptr, "the spec of a kind has no member named metadata, which the short form keeps for labels, annotations and ownership")
+				d.add("/spec/versions/0/schema/spec"+ptr, "the spec of a kind has no member named metadata, which the short form keeps for labels and annotations")
 			}
 		}
 		if v.Status != nil {

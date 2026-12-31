@@ -86,8 +86,7 @@ iCloud, Dropbox or Syncthing cannot remove or damage a store.
 A new store folder is `stores/<id>` in the up1x folder of the user
 ([`trust.md`](trust.md)), `~/.up1x` unless `UP1X_HOME` names another, where
 `<id>` is the id of the workspace. It is created with mode `0700`, and the
-database of the store is the file `store.db` in it ([`store.md`](store.md)), beside the copy that an upgrade
-leaves, `before-upgrade.db` ([`store.md`](store.md#before-an-upgrade)). Where the keyring
+database of the store is the file `store.db` in it ([`store.md`](store.md)). Where the keyring
 of the system cannot hold the key of the store, it is the file `key` in
 it ([`secrets.md`](secrets.md)).
 
@@ -192,7 +191,16 @@ starts on it. It reads the store itself, by the Definitions installed there, so 
 Packages of the workspace may be gone too. An object whose kind has a `lifecycle.delete`,
 or no Definition, keeps the workspace unless `--force` is given: without the store up1x
 can no longer delete what it made. So does a store folder that is missing, as nothing
-tells then what was made. Once the user said yes, it removes in this order:
+tells then what was made.
+
+A store that cannot be opened or read, as when another up1x wrote it or its file is
+damaged, needs `--force` too. Of such a store the command reads only what each version has
+([`store.md`](store.md)), or `summary.json` when the file is damaged. It removes the key from
+the keyring by the id of the store, and prints the `up1x adopt --from-scope` with that id for
+what the store made. When the file does not tell where the key is, and there is no key file,
+the key stays in the keyring if it was there, and the command names its item.
+
+Once the user said yes, it removes in this order:
 
 1. the entry in `trust.yaml` ([`trust.md`](trust.md#trustyaml));
 2. the key of the store in the keyring ([`secrets.md`](secrets.md)), unless the summary of

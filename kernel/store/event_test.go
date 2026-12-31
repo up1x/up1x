@@ -2,7 +2,6 @@ package store_test
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"path/filepath"
 	"slices"
@@ -158,15 +157,7 @@ func TestReadingEventsStopsBeforeTheyFillAMessage(t *testing.T) {
 func TestTheLogDropsTheOldestEventsBeyondItsBytes(t *testing.T) {
 	t.Parallel()
 	c := newClock()
-	path := filepath.Join(t.TempDir(), "state.db")
-	open := func(limit int64) *store.Store {
-		t.Helper()
-		s, err := store.Open(t.Context(), path, store.Options{Workspace: "/srv/shop", Now: c.Now, MaxEventBytes: limit})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return s
-	}
+	s := open(t, filepath.Join(t.TempDir(), "state.db"), store.Options{Workspace: "/srv/shop", Now: c.Now, MaxEventBytes: 1000})
 	add := func(s *store.Store, id string, size int) {
 		t.Helper()
 		if err := s.Tx(t.Context(), func(tx *store.Tx) error {
@@ -183,7 +174,6 @@ func TestTheLogDropsTheOldestEventsBeyondItsBytes(t *testing.T) {
 			t.Fatalf("events = %v, lost %v (%v), want %v, lost %v", got, gotLost, err, want, lost)
 		}
 	}
-	s := open(1000)
 	for _, id := range []string{"a", "b", "c"} {
 		add(s, id, 300)
 	}
@@ -198,28 +188,4 @@ func TestTheLogDropsTheOldestEventsBeyondItsBytes(t *testing.T) {
 	add(s, "f", 900)
 	add(s, "g", 100)
 	want(s, true, "hook/f", "hook/g")
-	if err := s.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	// A store of the version before webhooks knows what its log holds.
-	db, err := sql.Open("sqlite", path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, q := range []string{
-		`DROP TABLE webhooks`, `DROP INDEX objects_child_of`, `DROP INDEX objects_target`, `DELETE FROM counters WHERE name = 'eventsBytes'`,
-		`UPDATE meta SET value = '11' WHERE key = 'schemaVersion'`,
-	} {
-		if _, err := db.ExecContext(t.Context(), q); err != nil {
-			t.Fatalf("%s: %v", q, err)
-		}
-	}
-	if err := db.Close(); err != nil {
-		t.Fatal(err)
-	}
-	s = open(1000)
-	defer func() { _ = s.Close() }()
-	add(s, "h", 1)
-	want(s, true, "hook/g", "hook/h")
 }

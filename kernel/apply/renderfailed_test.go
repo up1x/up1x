@@ -128,7 +128,7 @@ func TestAnOutputThatTheSchemaOfAReaderRefusesIsKept(t *testing.T) {
 	before, _ := e.lookup(app)
 
 	for range 2 {
-		if made := e.outputs(db, map[string]any{"host": int64(5)}); len(made) != 0 {
+		if made := e.outputs(db, map[string]any{"host": []any{"db.local"}}); len(made) != 0 {
 			t.Errorf("runs = %v, want none", made)
 		}
 		if rec, _ := e.lookup(db); rec.Object.Status["outputs"] == nil {

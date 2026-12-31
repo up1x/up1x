@@ -15,6 +15,7 @@ import (
 	"cel.dev/cel-go/common/types/ref"
 	"cel.dev/cel-go/interpreter"
 
+	"github.com/up1x/up1x/internal/celtext"
 	"github.com/up1x/up1x/kernel/schema"
 
 	// Time zones such as Asia/Makassar resolve the same on every system.
@@ -71,7 +72,7 @@ func New(opts Options, now bool, vars ...Var) *Env {
 	return &Env{opts: opts, vars: vars, now: now}
 }
 
-// Policy returns the environment of the when and if of a Policy: action,
+// Policy returns the environment of the when of a Policy: action,
 // object, run, principal, project and now(). The spec and status.outputs
 // of object follow spec and outputs, which may be nil.
 func Policy(opts Options, spec, outputs *schema.Schema) *Env {
@@ -90,7 +91,7 @@ func Spec(opts Options, refs RefTypes) *Env {
 	return New(opts, false, Refs(refs), Project())
 }
 
-// TraitsWhen returns the environment of the if of a traitsWhen: self, the
+// TraitsWhen returns the environment of the when of a traitsWhen: self, the
 // object with the effective spec that spec describes.
 func TraitsWhen(opts Options, spec *schema.Schema) *Env {
 	return New(opts, false, Self(spec))
@@ -193,6 +194,18 @@ var parseEnv = sync.OnceValues(func() (*cel.Env, error) {
 	return cel.NewEnv(cel.OptionalTypes(), cel.EnableIdentifierEscapeSyntax())
 })
 
+// baseEnv is what the environments of all expressions have, made once, as the
+// functions on text take longer than the rest of an environment.
+var baseEnv = sync.OnceValues(func() (*cel.Env, error) {
+	return cel.NewEnv(
+		cel.OptionalTypes(),
+		cel.EnableIdentifierEscapeSyntax(),
+		cel.CrossTypeNumericComparisons(true),
+		cel.DefaultUTCTimeZone(true),
+		celtext.Functions(CostLimit),
+	)
+})
+
 // CompileError lists what is wrong with an expression.
 type CompileError struct {
 	Messages []string
@@ -223,14 +236,7 @@ func (e *Env) Compile(src string) (*Program, error) {
 		return nil, err
 	}
 	prg := &Program{p: p, vars: map[string]*types.Type{}}
-	opts := []cel.EnvOption{
-		cel.CustomTypeProvider(p),
-		cel.OptionalTypes(),
-		cel.EnableIdentifierEscapeSyntax(),
-		cel.CrossTypeNumericComparisons(true),
-		cel.DefaultUTCTimeZone(true),
-		cel.EagerlyValidateDeclarations(true),
-	}
+	opts := []cel.EnvOption{cel.CustomTypeProvider(p), cel.EagerlyValidateDeclarations(true)}
 	for _, v := range e.vars {
 		var t *types.Type
 		if v.refs != nil {
@@ -246,7 +252,11 @@ func (e *Env) Compile(src string) (*Program, error) {
 	if e.now {
 		opts = append(opts, nowFunction(e.opts.Now))
 	}
-	env, err := cel.NewEnv(opts...)
+	base, err := baseEnv()
+	if err != nil {
+		return nil, err
+	}
+	env, err := base.Extend(opts...)
 	if err != nil {
 		return nil, fmt.Errorf("environment: %w", err)
 	}

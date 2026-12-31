@@ -47,8 +47,11 @@ type Action struct {
 	Compensate  string       `json:"compensate,omitzero"`
 	Timeout     string       `json:"timeout,omitzero"`
 	TimeoutFrom *TimeoutFrom `json:"timeoutFrom,omitzero"`
-	Concurrency Concurrency  `json:"concurrency,omitzero"`
-	KeepResult  bool         `json:"keepResult,omitzero"`
+	// MaxTimeout is the longest timeout that a step, or a plugin, may give a Run
+	// of the Action in place of its own: see LongestTimeout.
+	MaxTimeout  string      `json:"maxTimeout,omitzero"`
+	Concurrency Concurrency `json:"concurrency,omitzero"`
+	KeepResult  bool        `json:"keepResult,omitzero"`
 	// Orchestrates marks an Action that runs other Actions as child Runs.
 	Orchestrates bool `json:"orchestrates,omitzero"`
 	// Agentic claims that the Action lets an AI model choose other Actions.
@@ -62,11 +65,11 @@ type Action struct {
 	Calls []Call `json:"calls,omitzero"`
 }
 
-// TraitsWhen makes an Action's traits heavier when If, a CEL expression
+// TraitsWhen makes an Action's traits heavier when When, a CEL expression
 // over the target object, is true.
 type TraitsWhen struct {
-	If  string `json:"if"`
-	Set Traits `json:"set"`
+	When string `json:"when"`
+	Set  Traits `json:"set"`
 }
 
 // TimeoutFrom takes an Action's timeout from a field of the object's spec,
@@ -138,6 +141,19 @@ func (a *Action) TimeoutOrDefault() (time.Duration, error) {
 	return ParseDuration(a.Timeout)
 }
 
+// LongestTimeout returns the longest timeout that what starts a Run of the Action may
+// give it: MaxTimeout, or without it the longest that a field of the object may give, or
+// else the timeout of the Action.
+func (a *Action) LongestTimeout() (time.Duration, error) {
+	switch {
+	case a.MaxTimeout != "":
+		return ParseDuration(a.MaxTimeout)
+	case a.TimeoutFrom != nil:
+		return ParseDuration(a.TimeoutFrom.Max)
+	}
+	return a.TimeoutOrDefault()
+}
+
 // ConcurrencyOrDefault returns the concurrency, object when none is written.
 func (a *Action) ConcurrencyOrDefault() Concurrency {
 	if a.Concurrency == "" {
@@ -152,6 +168,17 @@ func (a *Action) LogsOrDefault() Logs {
 		return LogsStored
 	}
 	return a.Logs
+}
+
+// DurationText writes d as ParseDuration reads it, such as 10m rather than 10m0s.
+func DurationText(d time.Duration) string {
+	s := d.String()
+	for _, zero := range []string{"m0s", "h0m"} {
+		if strings.HasSuffix(s, zero) {
+			s = s[:len(s)-2]
+		}
+	}
+	return s
 }
 
 // ParseDuration parses a duration such as 10m or 1h30m. The kind schemas

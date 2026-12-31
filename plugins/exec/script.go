@@ -23,6 +23,13 @@ import (
 // "<nonce> run" that the program is about to start and reads its input; from
 // then on what comes is its own.
 
+// A nonce that begins with nonceOut has the script also write it, as a line of its own, on
+// standard output before the program runs, which tells the output of the program from what
+// came before it.
+
+// nonceOut starts such a nonce.
+const nonceOut = "up1x-out-"
+
 // remoteCommand is the command that ssh gives the login shell.
 const remoteCommand = "exec /bin/sh"
 
@@ -132,6 +139,7 @@ while IFS= read -r up1x_l && [ -n "$up1x_l" ]; do up1x_v=$(printf "${up1x_l#* }x
 // exec looks for it.
 const scriptRun = `up1x_n=$1 up1x_s=$2; shift 2
 command -v "$1" >/dev/null 2>&1 || { printf '%s notfound\n' "$up1x_n" >&2; exit 127; }
+case $up1x_n in ` + nonceOut + `*) printf '%s\n' "$up1x_n";; esac
 printf '%s run\n' "$up1x_n" >&2
 if [ -n "$up1x_s" ]; then exec "$up1x_s" --no-new-privs -- "$@"; fi
 exec "$@"

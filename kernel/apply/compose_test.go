@@ -1,6 +1,7 @@
 package apply_test
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -469,6 +470,30 @@ func TestParentWaitsForAChildThatWasRunningWhenTheKernelStopped(t *testing.T) {
 	}
 	if n := e.inputsOf(parent); n != 0 {
 		t.Errorf("the parent asked %d Inputs, want none", n)
+	}
+}
+
+func TestAWholeNumberIsTextToASlotWhoseInterfaceTakesText(t *testing.T) {
+	t.Parallel()
+	files := siteFiles("")
+	files["pkgs/svc/defs/site.yaml"] = strings.Replace(siteDefinition, "    - name: announce\n      calls:\n        - { id: tell, slot: notifier, action: send, with: { text: \"deployed\" } }\n",
+		"    - name: announce\n      inputs: { type: object, properties: { count: { type: integer } } }\n      calls:\n        - { id: tell, slot: notifier, action: send, with: { text: \"${inputs.count}\" } }\n", 1)
+	e := newLifecycleEnvWith(t, files)
+	site := e.site(`{"dbTest": {}, "webTest": {}, "notifier": "channel/ops"}`, nil)
+	if _, err := e.try(apply.Request{Objects: []object.Object{e.object("Channel", "ops", `{"chat": "ops"}`), site}, SaveOnly: true}); err != nil {
+		t.Fatal(err)
+	}
+	name, err := e.tryRequestWith(site, "announce", map[string]any{"count": json.Number("3")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.executor.Submit(name)
+	c := e.settled(name)
+	if c.Status.Phase != kinds.PhaseSucceeded || len(c.Status.Calls) != 1 {
+		t.Fatalf("announce = %s %+v, want Succeeded", c.Status.Phase, c.Status.Error)
+	}
+	if got := e.run(c.Status.Calls[0].Run).Spec.Inputs["text"]; got != "3" {
+		t.Errorf("text = %#v, want the text 3", got)
 	}
 }
 

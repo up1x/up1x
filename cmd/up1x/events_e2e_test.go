@@ -143,7 +143,7 @@ func TestASuspendedSourceEmitsNothingAndASuspendedTriggerRunsNothing(t *testing.
 	declare := func(source, trigger string) {
 		t.Helper()
 		w.write("up1x.yaml", "up1x: 1\nproject: { name: clock }\n"+
-			"policies:\n  - { name: tick-runs-freely, kind: Command, action: run, if: \"object.metadata.name == 'noted'\", allow: true }\n"+
+			"policies:\n  - { name: tick-runs-freely, kind: Command, action: run, when: \"object.metadata.name == 'noted'\", allow: true }\n"+
 			"commands:\n  noted: { argv: [\"true\"] }\n"+
 			"sources:\n  tick: { type: cron, schedule: \"* * * * * *\", timezone: UTC, concurrency: allow"+source+" }\n"+
 			"triggers:\n  on-tick: { source: source/tick, run: [{ target: command/noted, action: run }]"+trigger+" }\n")
@@ -221,7 +221,7 @@ func TestACronSourceTriggersACommandOncePerTimeAsThePrincipalWhoAppliedTheTrigge
 	t.Parallel()
 	w := newWorld(t)
 	entry := "up1x: 1\nproject: { name: clock }\n" +
-		"policies:\n  - { name: tick-runs-freely, kind: Command, action: run, if: \"object.metadata.name == 'tick'\", allow: true }\n" +
+		"policies:\n  - { name: tick-runs-freely, kind: Command, action: run, when: \"object.metadata.name == 'tick'\", allow: true }\n" +
 		"commands:\n  tick:\n    argv: [sh, -c, 'echo \"tick at $UP1X_INPUT_AT\"']\n" +
 		"    inputs: { type: object, properties: { at: { type: string } } }\n" +
 		"sources:\n  every-second: { type: cron, schedule: \"* * * * * *\", timezone: UTC, concurrency: allow }\n"
@@ -319,7 +319,7 @@ func TestAKernelServiceKeepsACronSourceMakingRunsWithNoClient(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
 	w.write("up1x.yaml", "up1x: 1\nproject: { name: clock }\n"+
-		"policies:\n  - { name: tick-runs-freely, kind: Command, action: run, if: \"object.metadata.name == 'tock'\", allow: true }\n"+
+		"policies:\n  - { name: tick-runs-freely, kind: Command, action: run, when: \"object.metadata.name == 'tock'\", allow: true }\n"+
 		"commands:\n  tock: { argv: [\"true\"] }\n"+
 		"sources:\n  every-second: { type: cron, schedule: \"* * * * * *\", timezone: UTC, concurrency: allow }\n"+
 		"triggers:\n  on-tick:\n    source: source/every-second\n    run: [{ target: command/tock, action: run }]\n")

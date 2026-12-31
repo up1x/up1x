@@ -5,11 +5,19 @@ database in WAL mode with `synchronous=FULL`, which only the kernel
 process opens. A write is on disk before the kernel goes on, so a Run
 is stored before any plugin is called for it.
 
-A store has an id, a version 7 UUID chosen when the store is created. A
-store written by a newer up1x, whose schema version this up1x does not
-know, is not opened. One written by an older up1x is brought to the schema version
-of this one as it is opened, after a copy of it is made
-([Before an upgrade](#before-an-upgrade)).
+A store has an id, a version 7 UUID chosen when the store is created. It
+also has a schema version, which goes up with each change of what it holds.
+
+During the alpha, an up1x opens only the stores of its own schema version. It
+refuses an older or a newer one, and leaves it as it was. The message names both
+versions and how to make the store anew: `up1x workspace remove --force`
+([`workspace.md`](workspace.md#removing-a-workspace)), then `up1x apply`. The up1x that
+wrote the store still opens it.
+
+Whatever its schema version, a store has the table `meta` with the text columns `key` and
+`value`, and in it `id`, `schemaVersion`, `workspace`, the path of its workspace, and
+`secretKey`, where its key is: `keyring`, `file`, or no entry without a key. That is all
+that up1x reads of a store of another version.
 
 ## Objects
 
@@ -210,6 +218,8 @@ pointers of the workspace are written; until then, and when the restore fails, t
 folder stays missing and the pointers as they were. That is refused while a kernel
 still answers on the socket of the workspace, which the removal of the folder does not
 stop; the message gives the command that stops it.
+A backup of another schema version than that of this up1x is refused too, before
+anything is written: only the up1x that made it restores it.
 It copies the file into the store folder and readies the copy there, so
 a restore that fails, as with a wrong passphrase, leaves no store:
 
@@ -237,25 +247,3 @@ a restore that fails, as with a wrong passphrase, leaves no store:
    scope of the store backed up, `scope`, that of the store restored, and
    `fork`; a restore without `fork` is one whose person confirmed that the
    store backed up is no longer used.
-
-## Before an upgrade
-
-Before up1x changes the schema version of a store, it copies the store to the file
-`before-upgrade.db` in the store folder:
-
-- The copy is made with SQLite `VACUUM INTO` while the upgrade holds the write lock, so it
-  has all that was in the store and nothing of the upgrade. It has mode 0600, and the
-  schema version that the store had.
-- There is one, that of the latest upgrade. It takes the place of the one before only once
-  it is whole.
-- When it cannot be made, as when the disk is full, the store is not upgraded and not
-  opened, and stays as it was.
-- It does not hold the key of the store, and its values of Secrets stay sealed with that
-  key, which stays where it is ([`secrets.md`](secrets.md#the-key-of-the-store)).
-- A new store has none, nor has one that `up1x store restore` makes from an older backup:
-  that backup is the copy.
-
-An older up1x opens the copy once it is `store.db`, without the files `store.db-wal` and
-`store.db-shm` of the newer store, while no kernel runs. [Install up1x](../docs/install.md#go-back-to-the-version-before)
-has the steps. Unlike a restore, this forgets nothing and changes no fencing token: the
-store goes on from the upgrade as if nothing had happened since.

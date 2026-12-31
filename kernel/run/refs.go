@@ -214,7 +214,7 @@ func anyOpen(runs []Created) bool {
 // holds, gets Runs of its converge: its kind has one, it is not observed,
 // and it is not a child of a Composition, which converges its children.
 func MustConverge(rec store.Record, cat *catalog.Catalog) bool {
-	if rec.Object.Metadata.Ownership == object.Observed {
+	if rec.Object.Metadata.Observed() {
 		return false
 	}
 	k, err := cat.ForObject(rec.Object.APIVersion, rec.Object.Kind)

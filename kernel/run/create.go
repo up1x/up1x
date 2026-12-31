@@ -92,7 +92,7 @@ type Request struct {
 	// NoSudoCache keeps the password of the privilege of the Run out of
 	// the cache of the kernel.
 	NoSudoCache bool
-	// TimeoutMs, when set, bounds each invoke of the Run more tightly than
+	// TimeoutMs, when set, bounds each invoke of the Run in place of
 	// the timeout of its action.
 	TimeoutMs int64
 	// Key is an idempotency key that the caller gave. Internal is one that
@@ -206,7 +206,10 @@ func runnable(ctx context.Context, tx *store.Tx, req *Request, k *catalog.Kind, 
 		return info, errorf(CodeInvalidInput, ReasonUnknownAction, "%s has no action %s%s", k.Name(), action, k.MeantAction(action))
 	}
 	if req.DryRun && k.Composition() != nil {
-		return info, errorf(CodeInvalidInput, ReasonNotSupported, "%s", dryRunOfComposition(action, k))
+		return info, errorf(CodeInvalidInput, ReasonNotSupported, "a dry run of %s of %s, a Composition, is not supported yet", action, k.Name())
+	}
+	if err := k.CheckTimeout(action, req.TimeoutMs); err != nil {
+		return info, errorf(CodeInvalidInput, ReasonTimeoutTooLong, "%v", err)
 	}
 	var err error
 	req.CallerDir, err = callerDirOf(ctx, tx, *req, info)
@@ -247,7 +250,7 @@ func Create(ctx context.Context, tx *store.Tx, req Request) (Created, error) {
 		return Created{}, err
 	}
 	inSchema := req.Render.Inputs(action)
-	inputs, err := checkInputs(inSchema, req.Inputs)
+	inputs, err := checkInputs(inSchema, req.Inputs, k.TypedOutputs(action))
 	if err != nil {
 		return Created{}, err
 	}
@@ -462,8 +465,8 @@ func holdInputs(s *schema.Schema, inputs map[string]any, name string, sealer *se
 }
 
 // checkInputs checks inputs against s and fills in the defaults of s. An
-// empty map is the same as none.
-func checkInputs(s *schema.Schema, inputs map[string]any) (map[string]any, error) {
+// empty map is the same as none. typed is the Kind.TypedOutputs of the action.
+func checkInputs(s *schema.Schema, inputs map[string]any, typed map[string]string) (map[string]any, error) {
 	if len(inputs) == 0 {
 		inputs = nil
 	}
@@ -484,7 +487,7 @@ func checkInputs(s *schema.Schema, inputs map[string]any) (map[string]any, error
 	if len(out) == 0 {
 		return nil, nil
 	}
-	return out, nil
+	return out, checkTypes(typed, out)
 }
 
 // readOnly reports whether a Run of an action with traits t is never
@@ -560,6 +563,9 @@ func existing(ctx context.Context, tx *store.Tx, req Request, spec kinds.RunSpec
 // ReasonNoCallerDir fails a Run whose target asks for the folder that it is called from,
 // which nobody gave.
 const ReasonNoCallerDir = "NoCallerDir"
+
+// ReasonTimeoutTooLong refuses a Run with a timeout that is longer than the action takes.
+const ReasonTimeoutTooLong = "TimeoutTooLong"
 
 // ReasonRetryNotIdempotent refuses a retry of a child Run of an orchestrator
 // whose action is not idempotent.

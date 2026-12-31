@@ -15,8 +15,8 @@ import (
 // runs, which only deploy needs approving for, when a Workflow runs it.
 const releaseRoot = "up1x: 1\nproject: { name: shop }\n" +
 	"policies:\n" +
-	"  - { name: steps-run-freely, kind: Command, action: run, if: \"object.metadata.name != 'deploy'\", allow: true }\n" +
-	"  - { name: release-needs-approval, kind: Command, action: run, via: orchestrator, if: \"object.metadata.name == 'deploy'\", approve: owner }\n" +
+	"  - { name: steps-run-freely, kind: Command, action: run, when: \"object.metadata.name != 'deploy'\", allow: true }\n" +
+	"  - { name: release-needs-approval, kind: Command, action: run, via: orchestrator, when: \"object.metadata.name == 'deploy'\", approve: owner }\n" +
 	"commands:\n" +
 	"  build: { argv: [sh, -c, 'echo \"build $UP1X_INPUT_TAG\"'], inputs: { type: object, properties: { tag: { type: string } } } }\n" +
 	"  deploy: { argv: [sh, -c, 'echo \"deploy $UP1X_INPUT_IMAGE\"'], inputs: { type: object, properties: { image: { type: string } } } }\n" +
@@ -31,7 +31,7 @@ const release = "workflows:\n  release:\n" +
 	"      - { name: build, target: command/build, action: run, with: { tag: \"${inputs.version}\" } }\n" +
 	"      - { name: notes, ask: { type: text, prompt: \"Notes for ${inputs.version}?\" } }\n" +
 	"      - { name: deploy, target: command/deploy, action: run, with: { image: \"shop:${inputs.version}-${steps.build.outputs.exitCode}\" } }\n" +
-	"      - { name: never, target: command/check, action: run, if: false }\n" +
+	"      - { name: never, target: command/check, action: run, when: false }\n" +
 	"      - parallel:\n" +
 	"          - { name: tell, target: command/tell, action: run, with: { text: \"Release ${inputs.version}: ${steps.notes.outputs.value}\" }, continueOnError: true }\n" +
 	"          - { name: check, target: command/check, action: run }\n" +
@@ -113,7 +113,7 @@ func TestTheReleaseOfTheShopAsksWaitsForApprovalAndGoesOnPastAMessageThatFailed(
 	}
 
 	// Each step is a child Run of its own, judged and recorded as any Run;
-	// the step whose if is false has none.
+	// the step whose when is false has none.
 	children := w.childRuns(parent)
 	names := make([]string, 0, len(children))
 	for n := range children {

@@ -31,6 +31,13 @@ linters:
           deny:
             - pkg: github.com/up1x/up1x/kernel
               desc: sdk and plugins talk to the kernel over JSON-RPC only
+        internal:
+          files: ["${config-path}/internal/**"]
+          deny:
+            - pkg: github.com/up1x/up1x/kernel
+              desc: the kernel and the plugins share internal, which depends on neither
+            - pkg: github.com/up1x/up1x/plugins
+              desc: the kernel and the plugins share internal, which depends on neither
         kernel:
           files: ["**/kernel/**", "**/cmd/**"]
           deny:

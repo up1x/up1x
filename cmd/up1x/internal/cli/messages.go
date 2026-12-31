@@ -137,11 +137,15 @@ const (
 	msgRemoveLeft          = "RemoveLeavesObjects"
 	msgRemoveForced        = "RemoveForced"
 	msgRemoveMissing       = "RemoveMissingStore"
+	msgRemoveUnread        = "RemoveUnreadStore"
+	msgRemovesUnread       = "RemovesUnreadStore"
 	msgRemoveNeedsConfirm  = "RemoveNeedsConfirmation"
 	msgRemoveQuestion      = "RemoveQuestion"
 	msgRemoved             = "WorkspaceRemoved"
 	msgRemovedFilesStay    = "WorkspaceFilesStay"
 	msgRemovedKeyStays     = "WorkspaceKeyStays"
+	msgRemovedKeyMayStay   = "WorkspaceKeyMayStay"
+	msgRemovedAdopt        = "WorkspaceRemovedAdopt"
 	msgAppliesOnServer     = "AppliesOnServer"
 	msgServerGone          = "ServerGone"
 	msgTokenPrompt         = "TokenPrompt"
@@ -186,7 +190,7 @@ var messages = map[string]string{ //nolint:gosec // texts of messages, not crede
 	msgStarts:             "%s (stopped)",
 	msgNoSuspend:          "%s cannot be stopped or started: a %s has no field suspend",
 	msgSuspendOfParent:    "%s is part of %s, which gives its spec, so it is not stopped or started by itself",
-	msgSuspendObserved:    "%s is only read (metadata.ownership: observed), so it is not stopped or started",
+	msgSuspendObserved:    "%s is only read (annotation up1x.dev/ownership: observed), so it is not stopped or started",
 	msgSuspendDeleted:     "%s is about to be deleted",
 	msgSuspendOfFiles:     "%s: %s writes suspend, so change it there and run up1x apply",
 	msgSuspendOfAPI:       "%s: suspend was written as %s; up1x apply takes it back when the files declare the object",
@@ -287,11 +291,15 @@ var messages = map[string]string{ //nolint:gosec // texts of messages, not crede
 	msgRemoveLeft:         "up1x made what these objects of %s stand for, and can no longer delete it without the store: %s; delete them first with up1x delete --all, or leave them behind with --force",
 	msgRemoveForced:       "what up1x made for these stays, and up1x can no longer delete it: %s",
 	msgRemoveMissing:      "the store %s of %s is missing, so up1x cannot tell what it made that is still there; put it back, or go on with --force",
+	msgRemoveUnread:       "up1x cannot read the store of %s, and so cannot tell what it made that is still there: %v; go on with --force",
+	msgRemovesUnread:      "workspace %s (%s): its store %s goes, with its Runs, logs and values of Secrets, which up1x cannot read: %v",
 	msgRemoveNeedsConfirm: "run up1x workspace remove in a terminal to confirm; nothing was removed",
 	msgRemoveQuestion:     "Remove it for good? [y/N] ",
 	msgRemoved:            "removed the workspace %s from up1x",
 	msgRemovedFilesStay:   "your own files in %s stay as they are",
 	msgRemovedKeyStays:    "the key of the store stays in the keyring, as another store may use it too: %s",
+	msgRemovedKeyMayStay:  "the store did not tell where its key is; if it was in the keyring, it stays there as the item %s",
+	msgRemovedAdopt:       "what the store made stays; after the next up1x apply, take it over with: up1x adopt --from-scope %s",
 	msgNoWorkspaces:       "no workspace has a store with a summary yet",
 	msgSecretKeyFile:      "the key of the store is in the file %s, as the keyring of the system could not hold it; whoever reads that file can open the values of Secrets",
 }

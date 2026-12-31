@@ -20,7 +20,8 @@ const (
 	// another field manager.
 	ReasonKindNotApplicable = "KindNotApplicable"
 	// ReasonReservedLabel refuses a label or an annotation whose key starts
-	// with up1x.dev/, which only the kernel writes.
+	// with up1x.dev/, which only the kernel writes, but for
+	// object.AnnotationOwnership, which a child that its Composition has does not take.
 	ReasonReservedLabel = "ReservedLabel"
 	// ReasonForceByAgent refuses force from an agent.
 	ReasonForceByAgent = "ForceByAgent"

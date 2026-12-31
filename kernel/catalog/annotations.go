@@ -58,6 +58,10 @@ const (
 	// KeywordCallerDir names the value of a field of the spec with which an object
 	// has the Runs of its actions carry the folder that they are asked for from.
 	KeywordCallerDir = "x-up1x-caller-dir"
+	// KeywordTypeFrom names, for an output of an action, the input in which the
+	// caller writes the type of that output: the name of a JSON type, or a JSON Schema.
+	// Without the input, the action does not give the output.
+	KeywordTypeFrom = "x-up1x-type-from"
 	// KeywordTemplate set to false marks a field of the spec whose strings
 	// the kernel keeps as they are written: their ${...} are for the plugin
 	// that owns the kind, which checks and evaluates them.
@@ -76,7 +80,8 @@ const refShape = "x-up1x-ref is {kind: <group>/<Kind>} or {interface: <group>/v<
 // kind k: x-up1x-ref names an installed kind or Interface; the other ones
 // are true or false; x-up1x-privilege-scope marks a reference and
 // x-up1x-privilege-secret a reference to a Secret; x-up1x-privilege-nopasswd
-// marks a boolean field; x-up1x-caller-dir names a value of its field; and x-up1x-args marks at
+// marks a boolean field; x-up1x-caller-dir names a value of its field; x-up1x-type-from marks an output of
+// an action and names an input of it; and x-up1x-args marks at
 // most one input of an action, which is an array of strings.
 func (in *installer) annotations(k *Kind) {
 	for _, w := range k.schemas {
@@ -103,6 +108,40 @@ func (in *installer) annotations(k *Kind) {
 		}
 		in.templates(w, at)
 		in.callerDirs(w, at)
+		in.typesFrom(k, w, at)
+	}
+}
+
+// typesFrom checks each use of x-up1x-type-from in the schema w of the kind k: it marks
+// an output, at the top of the outputs of an action, and names an input of that action.
+func (in *installer) typesFrom(k *Kind, w written, at func(string) yamlval.Position) {
+	uses := w.schema.Uses(KeywordTypeFrom)
+	if len(uses) == 0 {
+		return
+	}
+	action := ""
+	for i, a := range k.Spec.Actions {
+		if w.ptr == fmt.Sprintf("/spec/actions/%d/outputs", i) {
+			action = a.Name
+		}
+	}
+	outputs := map[string]bool{}
+	for _, name := range w.schema.Root().Properties() {
+		for _, p := range w.schema.Root().Property(name).Pointers() {
+			outputs[p] = true
+		}
+	}
+	for _, u := range uses {
+		input, _ := u.Value.(string)
+		s := k.Inputs(action)
+		switch {
+		case action == "":
+			in.errs.Add(at(u.Pointer), KeywordTypeFrom+" marks an output of an action, in the schema of its outputs")
+		case !outputs[parent(u.Pointer)]:
+			in.errs.Add(at(u.Pointer), KeywordTypeFrom+" marks an output at the top of the outputs of the action, not a field inside one")
+		case s == nil || !slices.Contains(s.Root().Properties(), input):
+			in.errs.Add(at(u.Pointer), fmt.Sprintf("%s names the input of action %s in which the caller writes the type of the output; it has no input %v", KeywordTypeFrom, action, u.Value))
+		}
 	}
 }
 

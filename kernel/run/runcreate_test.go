@@ -488,7 +488,7 @@ func TestAControllerConvergesNoObservedObject(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		rec.Object.Metadata.Ownership = object.Observed
+		rec.Object.Metadata.Annotations = map[string]string{object.AnnotationOwnership: string(object.Observed)}
 		_, err = tx.Update(ctx, rec, nil)
 		return err
 	}); err != nil {

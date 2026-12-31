@@ -77,6 +77,9 @@ func runRemote(ctx context.Context, r *sdk.Request, h *remote, p program, vars m
 	names := strings.Join(slices.Sorted(maps.Keys(env)), ",")
 	s := newSSHRun(r, h, p.argv[0])
 	s.input = p.stdin
+	if p.stdout != nil {
+		s.nonce, s.stdout = nonceOut+rand.Text(), p.stdout
+	}
 	var script string
 	if r.Traits.Privilege == "root" {
 		if r.Privilege == nil {
@@ -104,6 +107,11 @@ func runRemote(ctx context.Context, r *sdk.Request, h *remote, p program, vars m
 		return nil, err
 	}
 	code, err := s.run(ctx, script)
+	if p.stdout != nil {
+		// What a file the login shell reads printed comes before the nonce.
+		// shortcut: that counts within maxCaptured; count from the nonce once a shell prints that much.
+		_, p.stdout.b, _ = bytes.Cut(p.stdout.b, []byte(s.nonce+"\n"))
+	}
 	if err != nil {
 		return nil, err
 	}

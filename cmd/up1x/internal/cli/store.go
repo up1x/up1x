@@ -144,8 +144,9 @@ func (s *session) restore(ctx context.Context, path string, fork bool) error {
 		Passphrase: func() ([]byte, error) { return s.readPassphrase(ctx, false) },
 		Keyring:    s.env.Keyring, Principal: p.String(), Surface: string(principal.CLI),
 	})
+	_, another := errors.AsType[*store.SchemaVersionError](err)
 	switch {
-	case errors.Is(err, daemon.ErrHasStore), errors.Is(err, store.ErrNotABackup), errors.Is(err, daemon.ErrStoreChanged), errors.Is(err, daemon.ErrRunning):
+	case another, errors.Is(err, daemon.ErrHasStore), errors.Is(err, store.ErrNotABackup), errors.Is(err, daemon.ErrStoreChanged), errors.Is(err, daemon.ErrRunning):
 		return usage("%v", err)
 	case err != nil:
 		return err

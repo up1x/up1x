@@ -409,7 +409,7 @@ func (e *lcEnv) planOf(name string) map[string]any {
 func TestTheDeleteOfAChildLeftAsksWhenItsKindJudgesItByWhatIsNotStored(t *testing.T) {
 	t.Parallel()
 	down := "    - name: down\n"
-	e, _ := leaveFor(t, nil, stepOf(down, down+"      traitsWhen: [{ if: \"self.spec.region == 'production'\", set: { reversibility: irreversible } }]\n",
+	e, _ := leaveFor(t, nil, stepOf(down, down+"      traitsWhen: [{ when: \"self.spec.region == 'production'\", set: { reversibility: irreversible } }]\n",
 		stepHosts, stepHosts+"            region: { type: string }\n", "          type: object\n          properties:\n", "          type: object\n          required: [region]\n          properties:\n"))
 	ran, _ := e.child("Step", "ran")
 	res, err := e.delete(ran.Object)

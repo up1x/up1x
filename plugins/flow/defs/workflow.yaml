@@ -35,7 +35,7 @@ spec:
                 target: { type: string, description: "The object to run the action on, written literally as <kind>/<name>, such as command/build." }
                 action: { type: string, minLength: 1, description: The action to run on target. }
                 with: { type: object, description: "The inputs of the action. ${...} in its strings is CEL over inputs and steps." }
-                if:
+                when:
                   type: [boolean, string]
                   description: "A CEL expression over inputs and steps, or a bool, that gives whether the step runs. A step that does not run is Skipped, with no Run."
                 retry:
@@ -46,7 +46,7 @@ spec:
                   properties:
                     max: { type: integer, minimum: 1, maximum: 10, description: How many times at most. }
                     backoff: { type: string, description: "How long to wait before each new try, such as 30s." }
-                timeout: { type: string, description: "Bounds each invoke of the action more tightly than its own timeout, such as 10m." }
+                timeout: { type: string, description: "How long the action may take, such as 10m, in place of its own timeout and up to its maxTimeout: 24h for a Command, and for exec of a Host." }
                 continueOnError: { type: boolean, description: "true: the Workflow goes on when the step fails." }
                 ask:
                   type: object

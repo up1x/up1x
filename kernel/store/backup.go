@@ -5,10 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"io/fs"
 	"net/url"
 	"os"
-	"path/filepath"
 	"strconv"
 
 	"github.com/up1x/up1x/kernel/ids"
@@ -23,10 +21,6 @@ const (
 	// backup at least once.
 	metaKeyBackedUp = "keyBackedUp"
 )
-
-// BeforeUpgrade is the file, in the folder of a store, that holds the store as it was
-// before the latest upgrade of its schema.
-const BeforeUpgrade = "before-upgrade.db"
 
 // ErrNotABackup is wrapped by the error of a file that is not a backup of a
 // store.
@@ -71,44 +65,6 @@ func (s *Store) Backup(ctx context.Context, path, sealedKey string) (err error) 
 	return s.Tx(ctx, func(t *Tx) error { return t.setMeta(ctx, metaKeyBackedUp, "true") })
 }
 
-// keepOld copies the store to BeforeUpgrade, in the place of the copy that an earlier
-// upgrade left, which stays when this one fails. The caller holds the write lock of the
-// store and has written nothing, so the copy is what it is about to upgrade.
-func (s *Store) keepOld(ctx context.Context) (err error) {
-	dir := filepath.Dir(s.path)
-	path := filepath.Join(dir, BeforeUpgrade)
-	tmp := path + ".tmp"
-	// An upgrade that was cut off leaves one; the write lock says that nobody writes it.
-	if err := os.Remove(tmp); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
-	if err := s.Backup(ctx, tmp, ""); err != nil {
-		return err
-	}
-	defer func() {
-		if err != nil {
-			_ = os.Remove(tmp)
-		}
-	}()
-	// The copy is on disk before the upgrade is.
-	if err := syncPath(tmp); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		return err
-	}
-	return syncPath(dir)
-}
-
-// syncPath writes what the system still holds of the file or folder at path to disk.
-func syncPath(path string) error {
-	f, err := os.Open(path) //nolint:gosec // in the folder of the store
-	if err != nil {
-		return err
-	}
-	return errors.Join(f.Sync(), f.Close())
-}
-
 // setFileMeta records sealedKey, and that the key was backed up, in the
 // backup at path, which no Store has open.
 func setFileMeta(ctx context.Context, path, sealedKey string) (err error) {
@@ -129,29 +85,50 @@ func (s *Store) KeyBackedUp(ctx context.Context) (bool, error) {
 	return v != "", err
 }
 
-// CheckBackup returns an error wrapping ErrNotABackup unless the SQLite
-// file at path is a store that this up1x can open.
-func CheckBackup(ctx context.Context, path string) (err error) {
+// CheckBackup returns an error unless the SQLite file at path is a store that this up1x
+// can open. It wraps ErrNotABackup for one that is no store, and is a *SchemaVersionError
+// for one that another up1x wrote.
+func CheckBackup(ctx context.Context, path string) error {
 	if _, err := os.Stat(path); err != nil {
 		return fmt.Errorf("read backup: %w", err)
 	}
-	db, err := sql.Open("sqlite", dsn(path, url.Values{"mode": {"ro"}}))
+	is, err := Identify(ctx, path)
 	if err != nil {
-		return fmt.Errorf("read backup %s: %w", path, err)
-	}
-	defer func() { err = errors.Join(err, db.Close()) }()
-	var id, version string
-	err = db.QueryRowContext(ctx, `SELECT
-		(SELECT value FROM meta WHERE key = 'id'), (SELECT value FROM meta WHERE key = 'schemaVersion')`).Scan(&id, &version)
-	if err != nil || !ids.Valid(id) {
 		return fmt.Errorf("%s: %w", path, ErrNotABackup)
 	}
-	if v, err := strconv.Atoi(version); err != nil || v < 1 {
-		return fmt.Errorf("%s: %w", path, ErrNotABackup)
-	} else if v > len(migrations) {
-		return &SchemaVersionError{Path: path, Version: v, Supported: len(migrations)}
+	if is.SchemaVersion != SchemaVersion {
+		return fmt.Errorf("read backup %s: %w; only the up1x that made it restores it", path, &SchemaVersionError{Version: is.SchemaVersion})
 	}
 	return nil
+}
+
+// Identity is what a store tells of itself, whatever its schema version.
+type Identity struct {
+	// ID is that of Store.ID, and Workspace that of Store.Workspace.
+	ID, Workspace string
+	SchemaVersion int
+	// KeyPlace is that of Store.SecretKeyPlace.
+	KeyPlace string
+}
+
+// Identify reads the Identity of the store in the SQLite file at path, also of one that
+// Open refuses. It writes nothing, and fails when that is no store.
+func Identify(ctx context.Context, path string) (is Identity, err error) {
+	db, err := sql.Open("sqlite", dsn(path, url.Values{"mode": {"ro"}, "_pragma": {"busy_timeout(10000)"}}))
+	if err != nil {
+		return Identity{}, fmt.Errorf("identify store %s: %w", path, err)
+	}
+	defer func() { err = errors.Join(err, db.Close()) }()
+	const value = `IFNULL((SELECT value FROM meta WHERE key = ?), '')`
+	var version string
+	if err := db.QueryRowContext(ctx, `SELECT `+value+`, `+value+`, `+value+`, `+value, metaID, metaWorkspace, metaSchemaVersion, metaSecretKey).
+		Scan(&is.ID, &is.Workspace, &version, &is.KeyPlace); err != nil {
+		return Identity{}, fmt.Errorf("identify store %s: %w", path, err)
+	}
+	if is.SchemaVersion, err = strconv.Atoi(version); err != nil || is.SchemaVersion < 1 || !ids.Valid(is.ID) {
+		return Identity{}, fmt.Errorf("identify store %s: it has the id %q and the schema version %q", path, is.ID, version)
+	}
+	return is, nil
 }
 
 // RestoreOptions say how a store restored from a backup differs from the
@@ -202,7 +179,7 @@ func (s *Store) Restored(ctx context.Context, opts RestoreOptions) error {
 				return err
 			}
 		}
-		if err := t.setMeta(ctx, "id", id); err != nil {
+		if err := t.setMeta(ctx, metaID, id); err != nil {
 			return err
 		}
 		e := opts.Audit

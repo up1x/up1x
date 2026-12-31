@@ -136,7 +136,7 @@ func TestStopLastsUntilStartOrTheNextApply(t *testing.T) {
 func TestStopAndStartRefuseWhatTheyCannotDo(t *testing.T) {
 	t.Parallel()
 	w := newStoppable(t)
-	w.machines("m1: { size: 1, suspend: true }", "m2: { size: 1 }")
+	w.machines("m1: { size: 1, suspend: true }", "m2: { size: 1 }\n---\napiVersion: machines.example.com/v1\nkind: Machine\nmetadata: { name: seen, annotations: { up1x.dev/ownership: observed } }\nspec: { size: 1 }")
 	w.must("apply")
 	if out := w.must("apply").stdout; out != "no changes\n" || !w.suspended("machine/m1") {
 		t.Errorf("apply printed %q, want m1 left stopped, as its file says", out)
@@ -151,6 +151,7 @@ func TestStopAndStartRefuseWhatTheyCannotDo(t *testing.T) {
 		{[]string{"stop", "note/n1"}, []string{"a Note has no field suspend"}},
 		{[]string{"stop", "secret/x"}, []string{"a Secret has no field suspend"}},
 		{[]string{"stop", "m/shop-db"}, []string{"Machine/shop-db is part of site/shop"}},
+		{[]string{"stop", "m/seen"}, []string{"Machine/seen is only read (annotation up1x.dev/ownership: observed)"}},
 		{[]string{"stop", "m/none"}, []string{"not found"}},
 		{[]string{"stop"}, []string{"name the objects, or give --all"}},
 		{[]string{"start", "m/m1", "--all"}, []string{"name the objects, or give --all"}},
@@ -289,5 +290,20 @@ func TestAnAgentStopsAndStartsInItsOwnName(t *testing.T) {
 	by := w.runsOf("m1", "apply")
 	if len(by) != 3 || !strings.HasPrefix(by[1], "agent:") || !strings.HasPrefix(by[2], "agent:") {
 		t.Errorf("the converges are of %v, want the last two of the agent", by)
+	}
+}
+
+func TestAManifestCannotSayThatAChildThatItsCompositionHasIsObserved(t *testing.T) {
+	t.Parallel()
+	w := newStoppable(t)
+	for _, says := range []string{"observed", "managed"} {
+		w.write("child.yaml", "apiVersion: machines.example.com/v1\nkind: Machine\nmetadata: { name: shop-db, annotations: { up1x.dev/ownership: "+says+" } }\nspec: {}\n", 0o600)
+		r := w.up1x(opts{}, "apply", "-f", "child.yaml")
+		if r.code == 0 || !strings.Contains(r.stderr, "it is a child of Site/shop") {
+			t.Errorf("apply -f of a child that says %s = %+v, want it refused with its parent", says, r)
+		}
+	}
+	if out := w.must("get", "m/shop-db", "-o", "json").stdout; strings.Contains(out, "ownership") {
+		t.Errorf("shop-db = %s, want it without the annotation", out)
 	}
 }

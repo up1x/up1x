@@ -93,7 +93,7 @@ func TestPostWaitsForTheOwnerWithoutAPolicy(t *testing.T) {
 func TestTraitsOverrideMakesGetAWrite(t *testing.T) {
 	t.Parallel()
 	s, n := itemServer(t)
-	const api = "httpapis:\n  uji: { baseURL: \"%s\" }\npolicies:\n  - { name: no-writes, when: write, deny: this API is read only }\n"
+	const api = "httpapis:\n  uji: { baseURL: \"%s\" }\npolicies:\n  - { name: no-writes, effect: write, deny: this API is read only }\n"
 	w := httpWorld(t, fmt.Sprintf(api, s.URL)+"traits:\n  - { kind: HttpApi, action: get, set: { effect: write } }\n")
 	r := w.up1x(nil, "run", "httpapi/uji", "get", "--with", "path=/items/1")
 	if r.code == 0 {
@@ -114,7 +114,7 @@ func TestACompositionOverHTTPAPIOnlyReads(t *testing.T) {
 	s, n := itemServer(t)
 	w := newWorldOf(t, "http")
 	w.write("up1x.yaml", strings.Replace(w.entry(), "http://127.0.0.1:8080", s.URL, 1)+
-		"policies:\n  - { name: no-writes, when: write, deny: the shop is read only }\n")
+		"policies:\n  - { name: no-writes, effect: write, deny: the shop is read only }\n")
 	w.must("apply")
 	// An HttpApi never reports whether it is ready.
 	if got := w.readyReason("shop/demo"); !strings.HasPrefix(got, "True") {

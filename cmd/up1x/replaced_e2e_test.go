@@ -147,6 +147,53 @@ func TestAWorkspaceThatDoesNotFitAnotherUp1xSaysSoAndGoesOnWithTheOldOne(t *test
 	w.must("run", "tidy")
 }
 
+func TestARunOfTheKernelBeforeEndsWhenACommandOfTheNewUp1xReplacesIt(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	gate := filepath.Join(t.TempDir(), "gate")
+	entry := "up1x: 1\nproject: { name: shop }\ncommands:\n" +
+		"  slow: { script: 'touch " + gate + ".started; while [ ! -e " + gate + " ]; do sleep 0.1; done; echo slow is done' }\n" +
+		"  asks: { argv: [echo, asked] }\n" +
+		"policies: [{ name: ask, kind: Command, action: run, when: \"object.metadata.name == 'asks'\", approve: owner }]\n"
+	w.program = filepath.Join(t.TempDir(), "up1x")
+	copyFile(t, built.up1x, w.program, 0o700)
+	w.write("up1x.yaml", entry)
+	w.must("apply")
+	awaits := awaited(t, w.up1x(nil, "run", "asks"))
+
+	var out strings.Builder
+	slow := exec.CommandContext(t.Context(), w.program, "run", "slow")
+	slow.Dir, slow.Env, slow.Stdout, slow.Stderr = w.ws, w.env, &out, &out
+	if err := slow.Start(); err != nil {
+		t.Fatal(err)
+	}
+	if !eventually(func() bool { _, err := os.Stat(gate + ".started"); return err == nil }) {
+		t.Fatal("the Command does not run")
+	}
+	w.replaceProgram()
+	time.AfterFunc(2*time.Second, func() { _ = os.WriteFile(gate, nil, 0o600) })
+	// The next command waits for the Run, and is answered by a kernel of its own version.
+	w.must("status")
+	if !w.serves(nextVersion)() {
+		t.Error("the kernel is not that of the new up1x")
+	}
+	if err := slow.Wait(); err != nil || !strings.Contains(out.String(), "slow is done") {
+		t.Errorf("run slow = %v %q, want its output", err, out.String())
+	}
+	if runs := w.runsOf("slow", "run"); len(runs) != 1 || phaseOf(runs[0]) != "Succeeded" {
+		t.Errorf("Runs of slow = %v, want one that succeeded", runs)
+	}
+	if st := w.runStatus(awaits); st["phase"] != "AwaitingInput" {
+		data, _ := json.Marshal(st)
+		t.Errorf("the Run that awaits an approval is %s", data)
+	}
+	w.write("up1x.yaml", entry)
+	w.must("apply")
+	if r := w.up1x(nil, "run", "asks"); r.code != 4 {
+		t.Errorf("run asks = %d %q, want it to ask again", r.code, r.stderr)
+	}
+}
+
 // asService returns what starts the kernel as a service manager does, and the codes that
 // each kernel exits with, by which such a manager starts the next.
 func (w *world) asService() (codes chan int, start func()) {

@@ -220,6 +220,14 @@ func TestSudoLogsACharacterThatTheProgramWritesInTwoPieces(t *testing.T) {
 	}
 }
 
+func TestSudoGivesTheOutputToWhoAsksForIt(t *testing.T) {
+	var out strings.Builder
+	w := newSudoWorld(t, SudoCommand{Argv: []string{"/bin/sh", "-c", "cat; echo err >&2"}, Stdin: "in", Stdout: &out})
+	if o := w.invoke(); o.code != "0" || out.String() != "in" || o.stdout != "" || !strings.Contains(o.stderr, "err\n") {
+		t.Errorf("Sudo = %+v and %q, want standard output alone out of the log", o, out.String())
+	}
+}
+
 func TestSudoWithoutAPasswordLeavesTheInputWhole(t *testing.T) {
 	w := newSudoWorld(t, SudoCommand{Argv: []string{"cat"}, Stdin: "first line\nsecond\n"}, "nopasswd")
 	o := w.invoke()

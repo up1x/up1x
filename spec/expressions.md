@@ -1,10 +1,10 @@
 # Expressions
 
 Expressions are written in [CEL](https://cel.dev), as `cel.dev/cel-go`
-implements it, with its standard library and optional types. A `when` or
-`if` is a CEL expression that gives a bool. The string values of a spec,
-of the template of a child of a Composition, and of the outputs of a
-Composition hold CEL inside `${...}` templates.
+implements it, with its standard library and optional types. A `when`
+is a CEL expression that gives a bool. The string values of a spec, of the
+template of a child of a Composition, and of the outputs of a Composition
+hold CEL inside `${...}` templates.
 
 ## Variables and their types
 
@@ -39,7 +39,7 @@ that implements an Interface. It has no labels and no annotations, so what
 `traitsWhen`, the templates of a Composition and `map` give follows from
 the spec alone, never from labels that writes through the API may add.
 `object` and `oldObject` of a Policy or a Role have their labels and
-annotations.
+annotations, but for [`up1x.dev/ownership`](kinds.md#ownership).
 
 `refs` is indexed with a string literal only, `refs["service/db"]`, so the
 objects an expression refers to are known before it runs. `refs.name` is
@@ -59,6 +59,31 @@ not have, is an error. Optional types are on, so
 `object.metadata.labels[?'env'].orValue('')` reads a key that may be
 missing, and so do `has()` and `in`.
 
+## Functions on text
+
+Besides the standard library, every expression has the functions of the
+[strings extension](https://github.com/cel-expr/cel-spec/blob/master/doc/extensions/strings.md)
+of CEL. Positions count characters from 0, and one outside the text is an
+error.
+
+| Function | Gives |
+| --- | --- |
+| `s.split(sep)`, `s.split(sep, n)` | the list of the parts of `s` between each `sep`, at most `n` |
+| `list.join()`, `list.join(sep)` | the texts of the list as one, with `sep` between them |
+| `s.trim()` | `s` without the white space around it |
+| `s.replace(old, new)`, `s.replace(old, new, n)` | `s` with each `old` as `new`, the first `n` only |
+| `s.substring(from)`, `s.substring(from, to)` | the part of `s` from `from`, up to `to` |
+| `s.charAt(i)` | the character at `i`, and `""` at the end of `s` |
+| `s.indexOf(t)`, `s.indexOf(t, from)` | where `t` first starts, from `from` on, or `-1` |
+| `s.lastIndexOf(t)`, `s.lastIndexOf(t, from)` | where `t` last starts, at or before `from`, or `-1` |
+| `s.lowerAscii()`, `s.upperAscii()` | `s` with its ASCII letters in that case |
+| `s.reverse()` | the characters of `s` in reverse |
+| `s.format(list)` | `s` with `%s`, `%d`, `%f`, `%e`, `%b`, `%x`, `%X` and `%o` as the values of the list, and `%%` as `%` |
+| `strings.quote(s)` | `s` in double quotes, with escapes |
+
+So `steps.size.outputs.value.trim().split(' ')[0]` is the first word that a
+program printed.
+
 ## Templates
 
 A `${` in a string value starts an expression, and the `}` that closes it
@@ -77,6 +102,23 @@ also says to write `$${HOME}` for a variable of a shell.
   string, a number or a bool. A string is inserted as it is, a number in
   its canonical JSON form (RFC 8785), and a bool as `true` or `false`.
   `null`, a list or a map inside other text is an error.
+
+Where the schema of a value takes only a string, a whole number or a bool
+that a string of one expression gives becomes its text, as inside other
+text: with a `port` of 8080, `argv: [serve, "${self.spec.port}"]` gives
+`"8080"`. This holds for the spec of an object, for the template of a child
+and the inputs of a call of a Composition, and for the outputs of a
+Composition. As for the types of variables, only the schemas that always
+apply say what a value takes. Nothing else changes:
+
+- A number that is not of the type `int` is an error there, as its text is
+  not certain: `1.0` is also `1`. `string(...)` around it gives a text.
+- A number or a bool written without an expression is an error there, as in
+  `argv: [serve, 8080]`: YAML reads `1.10` as `1.1` before up1x sees it.
+- A place that also takes a number or a bool gets that.
+- The `with` of a step of a Workflow and of a Trigger is evaluated by their
+  plugins, which do not know what the target takes: write `string(...)`
+  there.
 
 ## Values not known yet
 
@@ -101,6 +143,8 @@ value not known yet is not known as a whole.
 Each evaluation of an expression is bounded to a cost of 1,000,000 in the
 runtime cost model of `cel-go`, which counts about one unit per operation
 and per element that a function or a macro visits. An expression that
-goes over it is an error. The bound leaves room for expressions over
-objects with thousands of labels, conditions or list elements, and stops
-nested loops over them.
+goes over it is an error. A function on text costs a unit for each
+character that it builds, and one that would go over the bound by itself is
+not started. The bound leaves room for expressions over objects with
+thousands of labels, conditions or list elements, and stops nested loops
+over them.

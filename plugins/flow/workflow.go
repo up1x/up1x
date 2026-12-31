@@ -39,7 +39,7 @@ type step struct {
 	target, action  string
 	with            any         // the inputs, each template string as a tmpl
 	when            cel.Program // nil: it runs, unless skip
-	skip            bool        // if: false
+	skip            bool        // when: false
 	retries         int
 	backoff         time.Duration
 	timeout         time.Duration
@@ -156,11 +156,11 @@ func (c *compiler) step(m map[string]any, ptr string, before []string, self stri
 		c.add(ptr+"/forEach", "forEach is not supported yet")
 	}
 	s.with = c.value(m["with"], ptr+"/with", refs)
-	switch w := m["if"].(type) {
+	switch w := m["when"].(type) {
 	case bool:
 		s.skip = !w
 	case string:
-		s.when = c.expr(w, ptr+"/if", refs)
+		s.when = c.expr(w, ptr+"/when", refs)
 	}
 	if r, ok := m["retry"].(map[string]any); ok {
 		if s.ask != nil {
@@ -283,7 +283,7 @@ func calls(o sdk.Object) []sdk.StaticCall {
 	var out []sdk.StaticCall
 	for _, s := range wf.steps {
 		if s.ask == nil {
-			out = append(out, sdk.StaticCall{Target: s.target, Action: s.action, Retry: s.retries > 0})
+			out = append(out, sdk.StaticCall{Target: s.target, Action: s.action, Retry: s.retries > 0, TimeoutMs: s.timeout.Milliseconds(), Field: s.ptr})
 		}
 	}
 	return out

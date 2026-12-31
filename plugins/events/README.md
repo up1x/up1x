@@ -27,7 +27,7 @@ triggers:
     throttle: { per: event.data.path, window: 10m }
     run: [{ target: command/notify, action: run, with: { text: "${event.data.path} changed" } }]
 policies:
-  - { name: unattended, kind: Command, action: run, via: event, if: "object.metadata.name in ['backup', 'notify']", allow: true }
+  - { name: unattended, kind: Command, action: run, via: event, when: "object.metadata.name in ['backup', 'notify']", allow: true }
 ```
 
 Two things decide whether this backs up anything at night:
@@ -37,7 +37,7 @@ Two things decide whether this backs up anything at night:
   and `up1x kernel install-service` installs it too.
 - **Nobody is there to approve.** What a Trigger runs waits for an approval when it cannot
   be undone or runs as root, and up1x takes a `Command` for such unless a Policy allows it,
-  as `unattended` does above for the two that the Triggers run. Without its `if` it would
+  as `unattended` does above for the two that the Triggers run. Without its `when` it would
   let any event run any Command. `via: event` is what a Trigger itself runs; for the steps of
   a Workflow that it runs, it is `via: orchestrator`.
 

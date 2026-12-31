@@ -125,8 +125,8 @@ func TestAnApplyNamesWhatItKeepsThoughNoFileDeclaresIt(t *testing.T) {
 	t.Parallel()
 	w := newFleet(t)
 	policies := "policies:\n" +
-		"  - { name: keep-m1, kind: Machine, action: remove, if: \"object.metadata.name == 'm1'\", deny: it stays }\n" +
-		"  - { name: ask-m2, kind: Machine, action: remove, if: \"object.metadata.name == 'm2'\", approve: owner }\n"
+		"  - { name: keep-m1, kind: Machine, action: remove, when: \"object.metadata.name == 'm1'\", deny: it stays }\n" +
+		"  - { name: ask-m2, kind: Machine, action: remove, when: \"object.metadata.name == 'm2'\", approve: owner }\n"
 	entry, machines, _ := strings.Cut(files()["up1x.yaml"], "---\n")
 	machines = "---\n" + machines
 	w.write("up1x.yaml", entry+policies+machines+strings.Replace(machines, "name: m1", "name: m2", 1), 0o600)

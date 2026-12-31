@@ -586,25 +586,6 @@ func TestAnotherProfileIsConfirmedOnlyForOtherBuiltInObjects(t *testing.T) {
 	}
 }
 
-func TestATrustOfBeforeTheProfileWasKeptIsThatOfALocalKernel(t *testing.T) {
-	e := newFromGit(t, wsFiles(devEntry))
-	e.trust()
-	rec, _, err := e.cfg.Lookup(e.dir)
-	if err != nil || rec.Profile != "local" {
-		t.Fatalf("record = %+v (%v), want the profile local", rec, err)
-	}
-	rec.Profile = ""
-	if err := e.cfg.Record(rec, now); err != nil {
-		t.Fatal(err)
-	}
-	e.apply(apply.WorkspaceRequest{})
-	e.write("up1x.yaml", strings.Replace(inGit(devEntry), "name: shop", "name: shop, profile: serve", 1))
-	res, err := e.try(apply.WorkspaceRequest{})
-	if err != nil || res.NeedsConfirmation == nil {
-		t.Errorf("apply with the profile serve = %+v (%v), want a confirmation", res, err)
-	}
-}
-
 func TestAKernelOfTheOtherProfileInstallsTheStoreAnew(t *testing.T) {
 	entry := devEntry + "---\napiVersion: up1x.dev/v1alpha1\nkind: RoleBinding\nmetadata: { name: owners }\nspec: { role: owner, subjects: [\"" + owner.String() + "\"] }\n"
 	e := newWorkspace(t, wsFiles(entry))

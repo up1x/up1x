@@ -167,9 +167,7 @@ func (r *Renderer) overlayWriters(ctx context.Context, rec store.Record) (map[st
 		if err != nil {
 			return nil, err
 		}
-		if out[name], err = run.WritersOf(ctx, r.tx, o); err != nil {
-			return nil, err
-		}
+		out[name] = o.Writers
 	}
 	return out, nil
 }
@@ -473,7 +471,8 @@ func failure(rec store.Record) string {
 // renderChild renders rec, the record of a child of a Composition, as its
 // parent renders it: a child is never rendered on its own, since its labels
 // and what it depends on come from its parent. Only for a delete, one that its
-// parent no longer has, or whose parent is gone, renders as it is stored.
+// parent no longer has, or whose parent is gone, renders as it is stored; else that is a
+// *leftError.
 func (r *Renderer) renderChild(ctx context.Context, rec store.Record) (*render.Result, error) {
 	left := func() (*render.Result, error) {
 		res, err := r.r.RenderLeft(ctx, rec)
@@ -485,7 +484,7 @@ func (r *Renderer) renderChild(ctx context.Context, rec store.Record) (*render.R
 		if r.r.Cycles {
 			return left()
 		}
-		return nil, problem("its parent %s %s is gone", key.Kind, key.Name)
+		return nil, &leftError{problem("its parent %s %s is gone", key.Kind, key.Name)}
 	}
 	if err != nil {
 		return nil, err
@@ -499,9 +498,21 @@ func (r *Renderer) renderChild(ctx context.Context, rec store.Record) (*render.R
 		if r.r.Cycles {
 			return left()
 		}
-		return nil, problem("its parent %s %s no longer has it", key.Kind, key.Name)
+		return nil, &leftError{problem("its parent %s %s no longer has it", key.Kind, key.Name)}
 	}
 	return c.Result, nil
+}
+
+// leftError is why a child of a Composition does not render: its parent no longer has it,
+// or is gone.
+type leftError struct{ error }
+
+func (e *leftError) Unwrap() error { return e.error }
+
+// isLeft reports whether err is, or wraps, a *leftError.
+func isLeft(err error) bool {
+	_, ok := errors.AsType[*leftError](err)
+	return ok
 }
 
 // dropNotReady removes the condition Ready=False with the reason
@@ -528,14 +539,14 @@ func dropNotReady(status map[string]any) map[string]any {
 }
 
 // declared returns the declared parts of obj: its identity, labels,
-// annotations, ownership and spec.
+// annotations and spec.
 func declared(obj object.Object) object.Object {
 	m := obj.Metadata
 	return object.Object{
 		APIVersion: obj.APIVersion, Kind: obj.Kind, Spec: obj.Spec,
 		Metadata: object.Meta{
 			Name: m.Name, Namespace: m.Namespace, UID: m.UID,
-			Labels: m.Labels, Annotations: m.Annotations, Ownership: m.Ownership,
+			Labels: m.Labels, Annotations: m.Annotations,
 		},
 	}
 }
@@ -583,6 +594,9 @@ func invalid(format string, args ...any) *Error {
 func invalidObject(obj object.Object, err error) *Error {
 	e := invalid("%s: %v", describe(obj), err)
 	e.target = obj.Key()
+	if ve, ok := errors.AsType[*schema.ValidationError](err); ok {
+		e.problems = ve.Problems
+	}
 	return e
 }
 

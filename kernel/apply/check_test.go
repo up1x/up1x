@@ -12,6 +12,7 @@ import (
 
 	"github.com/up1x/up1x/kernel/apply"
 	"github.com/up1x/up1x/kernel/check"
+	"github.com/up1x/up1x/kernel/kinds"
 	"github.com/up1x/up1x/kernel/object"
 	"github.com/up1x/up1x/kernel/packages"
 	"github.com/up1x/up1x/kernel/principal"
@@ -137,11 +138,11 @@ func TestCheckFindsWhatAFileLikelyDoesNotWant(t *testing.T) {
 		want      string
 	}{
 		{"an allow of any command on this machine", policy("kind: Host, action: exec, allow: true"), policy("kind: Host, action: probe, allow: true"), "warning AllowsAnyCommand up1x.yaml:8"},
-		{"an allow of irreversible actions of any kind", policy("when: irreversible, allow: true"), policy("when: read, allow: true"), "warning AllowsAnyCommand up1x.yaml:8"},
+		{"an allow of irreversible actions of any kind", policy("reversibility: irreversible, allow: true"), policy("effect: read, allow: true"), "warning AllowsAnyCommand up1x.yaml:8"},
 		{
 			"an allow of the Host of this machine by its name",
-			policy("kind: Host, action: exec-root, if: \"object.metadata.name == 'local'\", allow: true"),
-			policy("kind: Host, action: exec-root, if: \"object.metadata.name == 'local' && run.inputs[?'args'].orValue([]) == ['uptime']\", allow: true"),
+			policy("kind: Host, action: exec-root, when: \"object.metadata.name == 'local'\", allow: true"),
+			policy("kind: Host, action: exec-root, when: \"object.metadata.name == 'local' && run.inputs[?'args'].orValue([]) == ['uptime']\", allow: true"),
 			"warning AllowsAnyCommand up1x.yaml:8",
 		},
 		{
@@ -152,8 +153,8 @@ func TestCheckFindsWhatAFileLikelyDoesNotWant(t *testing.T) {
 		},
 		{
 			"an allow by a label of a kind without traits",
-			policy("kind: Command, action: run, if: \"object.metadata.labels[?'safe'].orValue('') == 'yes'\", allow: true"),
-			policy("kind: Command, action: run, if: \"object.metadata.name == 'show'\", allow: true"),
+			policy("kind: Command, action: run, when: \"object.metadata.labels[?'safe'].orValue('') == 'yes'\", allow: true"),
+			policy("kind: Command, action: run, when: \"object.metadata.name == 'show'\", allow: true"),
 			"warning AllowsByLabel up1x.yaml:8",
 		},
 		{
@@ -173,22 +174,22 @@ func TestCheckFindsWhatAFileLikelyDoesNotWant(t *testing.T) {
 		{"a large object of a data kind", "notes:\n  big:\n    text: " + strings.Repeat("x", 60<<10) + "\n", "notes:\n  big:\n    text: " + strings.Repeat("x", 40<<10) + "\n", "warning DataNearLimit up1x.yaml:8"},
 		{
 			"an hour without a zone in a Policy",
-			policy("kind: Command, if: \"now().getHours() < 6\", deny: at night"), policy("kind: Command, if: \"now().getHours(project.timezone) < 6\", deny: at night"),
+			policy("kind: Command, when: \"now().getHours() < 6\", deny: at night"), policy("kind: Command, when: \"now().getHours(project.timezone) < 6\", deny: at night"),
 			"warning TimeWithoutZone up1x.yaml:8",
 		},
 		{"an hour without a zone in a template", command("{ argv: [env], env: { H: \"at ${timestamp('2026-12-22T03:00:00Z').getHours()}\" } }"), command("{ argv: [env], env: { H: \"at ${timestamp('2026-12-22T03:00:00Z').getHours('UTC')}\" } }"), "warning TimeWithoutZone up1x.yaml:9"},
 		{"an hour without a zone in a Role", role("now().getHours() < 6"), role("now().getHours(project.timezone) < 6"), "warning TimeWithoutZone up1x.yaml:15"},
 		{
 			"a key of a map in a Policy",
-			policy("kind: Command, if: \"object.metadata.labels.env == 'prod'\", deny: not in prod"),
-			policy("kind: Command, if: \"'env' in object.metadata.labels && object.metadata.labels.env == 'prod'\", deny: not in prod"),
+			policy("kind: Command, when: \"object.metadata.labels.env == 'prod'\", deny: not in prod"),
+			policy("kind: Command, when: \"'env' in object.metadata.labels && object.metadata.labels.env == 'prod'\", deny: not in prod"),
 			"warning UnguardedMapKey up1x.yaml:8",
 		},
 		{"a key of a map in a Role", role("object.metadata.labels['env'] == 'dev'"), role("has(object.metadata.labels.env) && object.metadata.labels['env'] == 'dev'"), "warning UnguardedMapKey up1x.yaml:15"},
 		{
 			"a Policy over a value of the Run",
-			"pairs:\n  one: { net: shared }\n" + policy("kind: Service, if: \"object.spec.env[?'DB'].orValue('') == 'x'\", deny: not x"),
-			"pairs:\n  one: { net: shared }\n" + policy("kind: Service, if: \"object.spec.image == 'x'\", deny: not x"),
+			"pairs:\n  one: { net: shared }\n" + policy("kind: Service, when: \"object.spec.env[?'DB'].orValue('') == 'x'\", deny: not x"),
+			"pairs:\n  one: { net: shared }\n" + policy("kind: Service, when: \"object.spec.image == 'x'\", deny: not x"),
 			"warning PolicyNeedsRuntimeValue up1x.yaml:8",
 		},
 		{"a word without quotes", command("{ argv: [echo], env: { DEBUG: yes } }"), command("{ argv: [echo], env: { DEBUG: \"yes\" } }"), "warning UnquotedBoolean up1x.yaml:9"},
@@ -370,7 +371,7 @@ func TestCheckTellsThatAnApplyRefusesAnOfficialSource(t *testing.T) {
 
 func TestCheckNamesOnlyTheActionsThatAnAllowFrees(t *testing.T) {
 	e := newOfficial(t, "")
-	e.write("up1x.yaml", officialEntry+"policies: [{ name: p, when: irreversible, allow: true }]\n")
+	e.write("up1x.yaml", officialEntry+"policies: [{ name: p, reversibility: irreversible, allow: true }]\n")
 	got := e.check(nil)
 	if len(got) != 1 || got[0].Code != check.AllowsAnyCommand || !strings.Contains(got[0].Message, "lets exec of Host/local") {
 		t.Errorf("check = %+v, want exec alone, since exec-root still asks for root", got)
@@ -379,7 +380,7 @@ func TestCheckNamesOnlyTheActionsThatAnAllowFrees(t *testing.T) {
 
 func TestCheckTellsOfEveryPolicyThatNeedsARuntimeValue(t *testing.T) {
 	e := newOfficial(t, "")
-	const when = "kind: Service, if: \"object.spec.env[?'DB'].orValue('') == 'x'\", "
+	const when = "kind: Service, when: \"object.spec.env[?'DB'].orValue('') == 'x'\", "
 	e.write("up1x.yaml", officialEntry+"pairs:\n  one: { net: shared }\npolicies:\n  - { name: a, "+when+"deny: not x }\n  - { name: b, "+when+"approve: owner }\n")
 	got := map[string]bool{}
 	for _, f := range e.check(nil) {
@@ -628,6 +629,15 @@ func TestAnErrorAboutAnObjectOfAFileSaysWhereItIsWritten(t *testing.T) {
 		{"a key of the root", "polices: { a: {} }\n", nil, `up1x.yaml:7:1: no installed kind claims the shorthand key "polices"; did you mean "policies"?`},
 		{"a kind", "---\n" + strings.Replace(manifest, "kind: Service", "kind: Servce", 1), nil, `up1x.yaml:9:1: no installed kind is named "runtime.up1x.dev/Servce"; did you mean "runtime.up1x.dev/Service"?`},
 		{"an action", "policies: [{ name: p, kind: Command, action: rnu, allow: true }]\n", nil, `no matched kind or Interface has the action "rnu"; did you mean "run"?`},
+		{"an effect where a Policy has its condition", "policies:\n  - name: p\n    kind: Command\n    when: write\n    deny: no\n", nil, `up1x.yaml:10:5: undeclared reference to 'write'`},
+		{"an ownership that a shorthand may not say", "volumes:\n  data:\n    metadata:\n      annotations:\n        up1x.dev/ownership: adopted\n", nil, `up1x.yaml:11:9: value must be one of 'managed', 'observed'`},
+		{"an ownership that a manifest may not say", "---\napiVersion: runtime.up1x.dev/v1alpha1\nkind: Volume\nmetadata:\n  name: data\n  annotations:\n    up1x.dev/ownership: adopted\n", nil, `up1x.yaml:13:5: Volume/data: /metadata/annotations/up1x.dev~1ownership: up1x.dev/ownership must be "managed" or "observed"`},
+		{"an annotation of the kernel in a shorthand", "volumes:\n  data:\n    metadata:\n      annotations:\n        up1x.dev/note: x\n", nil, `up1x.yaml:11:9: Volume/data: /metadata/annotations/up1x.dev~1note: the annotation "up1x.dev/note" starts with up1x.dev/, which only the kernel writes`},
+		{"a label of the kernel in a manifest", "---\napiVersion: runtime.up1x.dev/v1alpha1\nkind: Volume\nmetadata:\n  name: data\n  labels:\n    up1x.dev/ownership: observed\n", nil, `up1x.yaml:13:5: Volume/data: /metadata/labels/up1x.dev~1ownership: the label "up1x.dev/ownership" starts with up1x.dev/, which only the kernel writes`},
+		{"the ownership in an Overlay", "volumes: { data: {} }\n---\napiVersion: up1x.dev/v1alpha1\nkind: Overlay\nmetadata: { name: o }\nspec:\n  target: { kind: Volume, name: data }\n  patch:\n    metadata:\n      annotations:\n        up1x.dev/ownership: observed\n", nil, `up1x.yaml:17:9: annotation "up1x.dev/ownership" starts with up1x.dev/, which no Overlay writes`},
+		{"ownership as a field of a shorthand", "volumes:\n  data:\n    metadata:\n      ownership: observed\n", nil, `up1x.yaml:10:7: unknown field "ownership"`},
+		{"ownership as a field of a manifest", "---\napiVersion: runtime.up1x.dev/v1alpha1\nkind: Volume\nmetadata:\n  name: data\n  ownership: observed\n", nil, `up1x.yaml:12:3: unknown field "ownership"`},
+		{"a key that no Policy has", "policies:\n  - name: p\n    kind: Command\n    if: \"true\"\n    deny: no\n", nil, `up1x.yaml:10:5: unknown key "if"`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -651,11 +661,27 @@ func TestAnErrorAboutAnObjectOfAFileSaysWhereItIsWritten(t *testing.T) {
 			if len(d.Problems) != 1 || !strings.HasPrefix(ae.Message, fmt.Sprintf("%s:%d:%d: ", d.Problems[0].File, d.Problems[0].Line, d.Problems[0].Column)) {
 				t.Errorf("details = %+v, want the place that the message has", ae.Details)
 			}
+			req.DryRun = false
+			if _, err := e.try(req); err == nil {
+				t.Error("the apply that is no dry-run is not refused")
+			}
+			if _, err := e.record(kinds.APIVersion, kinds.Project, "shop"); !errors.Is(err, store.ErrNotFound) {
+				t.Errorf("the refused apply stored the Project: %v", err)
+			}
 			found := slices.DeleteFunc(e.check(req.Layer), func(f check.Finding) bool { return f.Level != check.LevelError })
 			if len(found) != 1 || found[0].File != d.Problems[0].File || found[0].Line != d.Problems[0].Line || found[0].Column != d.Problems[0].Column {
 				t.Errorf("check finds %+v, want one error at the same place", found)
 			}
 		})
+	}
+}
+
+func TestAStepWithAKeyThatNoStepHasIsRefusedWhereItIsWritten(t *testing.T) {
+	t.Parallel()
+	e := newOfficial(t, "")
+	e.write("up1x.yaml", officialEntry+"workflows:\n  w:\n    steps:\n      - name: a\n        target: command/a\n        action: run\n        if: false\n")
+	if _, err := e.try(apply.WorkspaceRequest{}); err == nil || !strings.Contains(err.Error(), `up1x.yaml:13:9: Workflow/w: /spec/steps/0/if: unknown field "if"`) {
+		t.Errorf("apply = %v, want the key if refused", err)
 	}
 }
 

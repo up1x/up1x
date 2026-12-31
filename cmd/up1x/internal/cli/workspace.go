@@ -107,6 +107,12 @@ func cmdWorkspaceRemove(ctx context.Context, env *Env, f *flags) error {
 			return err
 		}
 		say(env.Stdout, "%s\n", msg(msgRemoved, r.Location.Workspace))
+		if r.KeyMayStay {
+			say(env.Stdout, "%s\n", msg(msgRemovedKeyMayStay, r.KeyItem()))
+		}
+		if r.Unread != nil && r.Scope != "" {
+			say(env.Stdout, "%s\n", msg(msgRemovedAdopt, r.Scope))
+		}
 	}
 	// They are all in the same folder.
 	if dir := locs[0].Workspace; exists(dir) {
@@ -127,6 +133,9 @@ func (s *session) confirmRemove(ctx context.Context, rs []*daemon.Removal, force
 		if r.Missing {
 			return usage("%s", msg(msgRemoveMissing, r.Location.Dir, r.Location.Workspace))
 		}
+		if r.Unread != nil {
+			return usage("%s", msg(msgRemoveUnread, r.Location.Workspace, r.Unread))
+		}
 		if len(r.Left) > 0 {
 			return usage("%s", msg(msgRemoveLeft, r.Location.Workspace, strings.Join(r.Left, ", ")))
 		}
@@ -140,7 +149,11 @@ func (s *session) confirmRemove(ctx context.Context, rs []*daemon.Removal, force
 		if r.Project != "" {
 			project = "Project " + r.Project
 		}
-		say(s.env.Stdout, "%s\n", msg(msgRemovesWorkspace, r.Location.Workspace, project, r.Location.Dir, r.Runs, r.Secrets))
+		if r.Unread != nil {
+			say(s.env.Stdout, "%s\n", msg(msgRemovesUnread, r.Location.Workspace, project, r.Location.Dir, r.Unread))
+		} else {
+			say(s.env.Stdout, "%s\n", msg(msgRemovesWorkspace, r.Location.Workspace, project, r.Location.Dir, r.Runs, r.Secrets))
+		}
 		if r.Unnamed {
 			say(s.env.Stdout, "%s\n", msg(msgRemoveUnnamed))
 		}

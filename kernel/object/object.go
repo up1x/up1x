@@ -33,13 +33,18 @@ type Meta struct {
 
 	// DeletionTimestamp is set when the Run that deletes the object starts.
 	DeletionTimestamp *time.Time `json:"deletionTimestamp,omitzero"`
-
-	// Ownership is Managed or Observed. Empty means Managed. Adopted is
-	// only ever reported in the status.
-	Ownership Ownership `json:"ownership,omitzero"`
 }
 
-// Ownership says whether up1x creates and deletes what an object describes.
+// AnnotationOwnership is the annotation that says, with Managed or Observed, whether
+// up1x creates and deletes what an object describes. Without it up1x does. It is the only
+// key under up1x.dev/ that users write.
+const AnnotationOwnership = "up1x.dev/ownership"
+
+// Observed reports whether up1x only reads what the object of m describes.
+func (m Meta) Observed() bool { return m.Annotations[AnnotationOwnership] == string(Observed) }
+
+// Ownership says whether up1x creates and deletes what an object describes: a value of
+// AnnotationOwnership, or of status.ownership, which alone may be Adopted.
 type Ownership string
 
 const (

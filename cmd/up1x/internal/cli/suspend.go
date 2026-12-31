@@ -165,7 +165,7 @@ func notSuspendable(o object.Object) string {
 	switch {
 	case o.Metadata.Labels[render.LabelParent] != "":
 		return msg(msgSuspendOfParent, name, o.Metadata.Labels[render.LabelParent])
-	case o.Metadata.Ownership == object.Observed:
+	case o.Metadata.Observed():
 		return msg(msgSuspendObserved, name)
 	case o.Status[kernelrun.StatusDeletionRequested] != nil:
 		return msg(msgSuspendDeleted, name)

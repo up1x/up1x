@@ -129,7 +129,7 @@ func refuseServerStore(ctx context.Context, loc *storeloc.Location) error {
 	}
 	s, err := store.Open(ctx, loc.Database(), store.Options{Workspace: loc.Workspace})
 	if err != nil {
-		return err
+		return sayRemake(loc, err)
 	}
 	return errors.Join(claim(ctx, s, false), s.Close())
 }

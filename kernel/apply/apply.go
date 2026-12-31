@@ -19,6 +19,7 @@ import (
 	"github.com/up1x/up1x/kernel/principal"
 	"github.com/up1x/up1x/kernel/render"
 	"github.com/up1x/up1x/kernel/run"
+	"github.com/up1x/up1x/kernel/schema"
 	"github.com/up1x/up1x/kernel/store"
 	"github.com/up1x/up1x/kernel/value"
 )
@@ -243,7 +244,7 @@ func (res *Result) digest(ctx context.Context, tx *store.Tx) error {
 			return err
 		}
 		meta := rec.Object.Metadata
-		states[i] = []any{ch.Target, ch.Op, ch.Diff, rec.Object.Spec, meta.Labels, meta.Annotations, meta.Ownership, rec.Effective}
+		states[i] = []any{ch.Target, ch.Op, ch.Diff, rec.Object.Spec, meta.Labels, meta.Annotations, rec.Effective}
 	}
 	d, err := jcs.Digest(states)
 	if err != nil {
@@ -263,6 +264,8 @@ type item struct {
 	// leaves its declaration as it was: when it does not render now either,
 	// that is no fault of the apply.
 	held bool
+	// says reports that the request says whether the object is observed.
+	says bool
 }
 
 func (a *Applier) apply(ctx context.Context, tx *store.Tx, req Request) (*Result, error) {
@@ -479,9 +482,10 @@ func (a *Applier) check(obj object.Object, m string) error {
 	}
 	for field, keys := range map[string]map[string]string{"label": obj.Metadata.Labels, "annotation": obj.Metadata.Annotations} {
 		for key := range keys {
-			if strings.HasPrefix(key, kinds.Group+"/") {
-				return errorf(jsonrpc.CodeDenied, ReasonReservedLabel, "%s: the %s %q starts with %s/, which only the kernel writes", describe(obj), field, key, kinds.Group)
+			if !strings.HasPrefix(key, kinds.Group+"/") || field == "annotation" && key == object.AnnotationOwnership {
+				continue
 			}
+			return reserved(obj, field, key, fmt.Sprintf("the %s %q starts with %s/, which only the kernel writes", field, key, kinds.Group))
 		}
 	}
 	if k.Origin == kinds.OriginKernel {
@@ -493,6 +497,48 @@ func (a *Applier) check(obj object.Object, m string) error {
 		return invalidObject(obj, err)
 	}
 	return nil
+}
+
+// reserved refuses the key key of a field of the metadata of obj, label or annotation, as
+// msg says.
+func reserved(obj object.Object, field, key, msg string) error {
+	e := errorf(jsonrpc.CodeDenied, ReasonReservedLabel, "%s: %s", describe(obj), msg)
+	e.target, e.problems = obj.Key(), []schema.Problem{{Pointer: "/metadata/" + field + "s/" + escape(key), Message: msg}}
+	return e
+}
+
+// checkOwnership refuses it when the request says whether it is observed and it is a child
+// that its Composition has: that converges and deletes its children whatever they say. A
+// Composition that does not render counts as one that has it.
+func (it item) checkOwnership(ctx context.Context, r *Renderer) error {
+	if !it.says || !render.IsChild(it.rec) {
+		return nil
+	}
+	_, err := r.renderChild(ctx, it.rec)
+	if isLeft(err) {
+		return nil
+	}
+	if err != nil && render.Reason(err) == "" {
+		return err
+	}
+	parent, _ := render.ParentKey(it.rec)
+	return reserved(it.rec.Object, "annotation", object.AnnotationOwnership, fmt.Sprintf(
+		"it is a child of %s/%s, which converges and deletes it, so it does not take the annotation %s", parent.Kind, parent.Name, object.AnnotationOwnership))
+}
+
+// onlyOwnership reports whether rec differs from cur, nil for a new object, at most in what
+// says whether it is observed.
+func onlyOwnership(cur *store.Record, rec store.Record) (bool, error) {
+	if cur == nil || !maps.Equal(cur.Object.Metadata.Labels, rec.Object.Metadata.Labels) {
+		return false, nil
+	}
+	was, is := maps.Clone(cur.Object.Metadata.Annotations), maps.Clone(rec.Object.Metadata.Annotations)
+	delete(was, object.AnnotationOwnership)
+	delete(is, object.AnnotationOwnership)
+	if !maps.Equal(was, is) {
+		return false, nil
+	}
+	return sameValue(cur.Object.Spec, rec.Object.Spec)
 }
 
 // mayWrite refuses to write or delete an object of a kind that only the kernel writes,
@@ -536,6 +582,7 @@ func (a *Applier) prepareAll(ctx context.Context, tx *store.Tx, req Request, now
 				return nil, nil, err
 			}
 		}
+		_, it.says = obj.Metadata.Annotations[object.AnnotationOwnership]
 		items[i] = it
 		conflicts = append(conflicts, cs...)
 	}
@@ -660,8 +707,7 @@ func staysFailed(cur *store.Record, rec store.Record) (bool, error) {
 		return false, nil
 	}
 	was, is := cur.Object, rec.Object
-	if !maps.Equal(was.Metadata.Labels, is.Metadata.Labels) || !maps.Equal(was.Metadata.Annotations, is.Metadata.Annotations) ||
-		effectiveOwnership(was.Metadata.Ownership) != effectiveOwnership(is.Metadata.Ownership) {
+	if !maps.Equal(was.Metadata.Labels, is.Metadata.Labels) || !maps.Equal(was.Metadata.Annotations, is.Metadata.Annotations) {
 		return false, nil
 	}
 	return sameValue(was.Spec, is.Spec)
@@ -674,9 +720,17 @@ func (a *Applier) store(ctx context.Context, tx *store.Tx, r *Renderer, rs *righ
 	if err := rs.mayReadRefs(ctx, tx, r, rec, true); err != nil {
 		return Change{}, false, err
 	}
+	mirrorOwnership(&rec.Object)
 	err := r.write(ctx, &rec, now)
 	if err != nil && it.held {
 		err = r.fail(ctx, &rec, err, now)
+	}
+	if isLeft(err) {
+		// Nothing renders it any more. It stays as it was made, and may say that up1x only
+		// reads it, so that its delete only forgets it.
+		if only, serr := onlyOwnership(it.cur, rec); only || serr != nil {
+			err = serr
+		}
 	}
 	if err != nil {
 		return Change{}, false, renderError(rec.Object, err)
@@ -692,6 +746,20 @@ func (a *Applier) store(ctx context.Context, tx *store.Tx, r *Renderer, rs *righ
 	}
 	it.rec = out
 	return changeOf(it.cur, out)
+}
+
+// mirrorOwnership writes into the status of obj whether it is observed.
+func mirrorOwnership(obj *object.Object) {
+	was, is := obj.Status[StatusOwnership] == string(object.Observed), obj.Metadata.Observed()
+	if is == was {
+		return
+	}
+	obj.Status = cloneStatus(obj.Status)
+	if is {
+		obj.Status[StatusOwnership] = string(object.Observed)
+	} else if delete(obj.Status, StatusOwnership); len(obj.Status) == 0 {
+		obj.Status = nil
+	}
 }
 
 // changeOf returns the change from cur, nil for a new object, to out, and
@@ -735,12 +803,16 @@ func seen(rec store.Record) any {
 }
 
 // order returns the indexes of the objects from Packages among items, in
-// the order of their dependencies, without those that bad takes.
+// the order of their dependencies, without those that bad takes. It refuses
+// what checkOwnership does.
 func (a *Applier) order(ctx context.Context, r *Renderer, items []item, all []int, bad *invalidObjects) ([]int, error) {
 	var idx []int
 	var refs []render.ObjectRef
 	var deps, calls [][]render.ObjectRef
 	for _, i := range all {
+		if err := items[i].checkOwnership(ctx, r); err != nil {
+			return nil, err
+		}
 		p, err := r.Prepare(ctx, items[i].rec)
 		if bad.add(items[i].cur, err) {
 			continue

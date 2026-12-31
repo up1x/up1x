@@ -18,7 +18,7 @@ var (
 	// decisionKeys are the keys of which an item writes exactly one.
 	decisionKeys = []string{"approve", "deny", "allow", "file", "package"}
 	// matchKeys are the keys that select the Runs of an item.
-	matchKeys = []string{"name", "when", "kind", "action", "labels", "by", "via", "dryRun", "if"}
+	matchKeys = []string{"name", "effect", "reversibility", "kind", "action", "labels", "by", "via", "dryRun", "when"}
 	// approveKeys are the keys of approve written as an object.
 	approveKeys = []string{"from", "quorum", "expiresIn"}
 )
@@ -41,7 +41,7 @@ func (l *loader) item(item map[string]any, at func(string) yamlval.Position) {
 	for _, k := range slices.Sorted(maps.Keys(item)) {
 		switch {
 		case k == "on":
-			l.errs.Add(at("/on"), "on is not a key of a policy; write a CEL condition under if")
+			l.errs.Add(at("/on"), "on is not a key of a policy; write a CEL condition under when")
 		case slices.Contains(decisionKeys, k):
 			if decision != "" {
 				l.errs.Add(at("/"+k), fmt.Sprintf("an item writes exactly one of approve, deny, allow, file and package, not both %s and %s", decision, k))
@@ -90,7 +90,12 @@ func (l *loader) item(item map[string]any, at func(string) yamlval.Position) {
 		l.errs.Add(at(""), err.Error())
 		return
 	}
-	l.add(obj.Metadata, "", spec, func(string) yamlval.Position { return at("") })
+	l.add(obj.Metadata, "", spec, func(ptr string) yamlval.Position {
+		if ptr == "/spec/when" {
+			return at("/when")
+		}
+		return at("")
+	})
 }
 
 // expand returns the name and the full form of an item that writes
@@ -114,15 +119,12 @@ func (l *loader) expand(item map[string]any, decision string, at func(string) ya
 // expandMatch writes the match of the item of the short form item, and its
 // condition, into spec.
 func (l *loader) expandMatch(item map[string]any, spec *kinds.PolicySpec, fail func(ptr, msg string), at func(string) yamlval.Position, ok *bool) {
-	if v, has := item["when"]; has {
-		switch v {
-		case "irreversible":
-			spec.Match.Traits = &kinds.TraitsMatch{Reversibility: []kinds.Reversibility{kinds.Irreversible}}
-		case string(kinds.EffectNone), string(kinds.EffectRead), string(kinds.EffectWrite):
-			spec.Match.Traits = &kinds.TraitsMatch{Effect: []kinds.Effect{kinds.Effect(v.(string))}}
-		default:
-			fail("/when", fmt.Sprintf("when is none, read, write or irreversible, not %v", v))
-		}
+	effects, good := strings1(item, "effect", at, l)
+	*ok = *ok && good
+	reversibilities, good := strings1(item, "reversibility", at, l)
+	*ok = *ok && good
+	if effects != nil || reversibilities != nil {
+		spec.Match.Traits = &kinds.TraitsMatch{Effect: listOf[kinds.Effect](effects), Reversibility: listOf[kinds.Reversibility](reversibilities)}
 	}
 	kindsList, good := strings1(item, "kind", at, l)
 	*ok = *ok && good
@@ -142,9 +144,7 @@ func (l *loader) expandMatch(item map[string]any, spec *kinds.PolicySpec, fail f
 	spec.Match.Principals = qualify(by)
 	via, good := strings1(item, "via", at, l)
 	*ok = *ok && good
-	for _, s := range via {
-		spec.Match.Surfaces = append(spec.Match.Surfaces, kinds.Surface(s))
-	}
+	spec.Match.Surfaces = listOf[kinds.Surface](via)
 	if v, has := item["labels"]; has {
 		m, isMap := v.(map[string]any)
 		if !isMap {
@@ -169,10 +169,10 @@ func (l *loader) expandMatch(item map[string]any, spec *kinds.PolicySpec, fail f
 		}
 		spec.Match.DryRun = &b
 	}
-	if v, has := item["if"]; has {
+	if v, has := item["when"]; has {
 		s, isString := v.(string)
 		if !isString || s == "" {
-			fail("/if", "if is a CEL condition")
+			fail("/when", "when is a CEL condition")
 		}
 		spec.When = s
 	}
@@ -280,6 +280,15 @@ func stringOrList(v any) ([]string, bool) {
 		return out, true
 	}
 	return nil, false
+}
+
+// listOf returns names as values of T, and nil for none.
+func listOf[T ~string](names []string) []T {
+	var out []T
+	for _, n := range names {
+		out = append(out, T(n))
+	}
+	return out
 }
 
 // qualify reads each name without a prefix as a group.

@@ -9,7 +9,7 @@ fail. Its contract is in
 
 ```yaml
 policies:
-  - { name: release-needs-approval, kind: Command, action: run, via: orchestrator, if: "object.metadata.name == 'deploy'", approve: owner }
+  - { name: release-needs-approval, kind: Command, action: run, via: orchestrator, when: "object.metadata.name == 'deploy'", approve: owner }
 workflows:
   release:
     inputs: { properties: { version: { type: string } } }
@@ -34,6 +34,10 @@ workflows:
   asks about its next steps in place.
 - A line tells how each step ended. Of one that failed it also shows the end of the log and
   the error, and `next:` names the `up1x logs` of that step.
+- `exec` of [`host/local`](../exec/README.md#a-value-from-a-program) runs a program and gives
+  what it writes to the next steps, as a number or an object too.
+- `timeout` of a step replaces that of its action, and may be longer: up to 24h for a
+  Command and for `exec` of a Host.
 - Before a step that is written as `irreversible`, in its Package or under `traits` in
   `up1x.yaml`, a line in the log warns that it cannot be undone.
 - Approval is a Policy on the step, never an `ask`. A question is asked

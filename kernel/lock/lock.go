@@ -55,9 +55,6 @@ type Lock struct {
 	SchemaVersion int `json:"schemaVersion" yaml:"schemaVersion"`
 	// Packages are sorted by name.
 	Packages []Package `json:"packages,omitzero" yaml:"packages,omitempty"`
-	// Left says what a file of up1x 0.1.0-alpha.1 has that a lock no longer
-	// records, one line for each.
-	Left []string `json:"-" yaml:"-"`
 }
 
 // Package is an installed Package from outside.
@@ -186,7 +183,7 @@ func Read(root *os.Root) (*Lock, error) {
 		}
 		return nil, errs
 	}
-	l := &Lock{Left: former(d.Value)}
+	l := &Lock{}
 	if err := value.UnmarshalValue(d.Value, l); err != nil {
 		return nil, fmt.Errorf("read %s: %w", File, err)
 	}
@@ -194,34 +191,6 @@ func Read(root *os.Root) (*Lock, error) {
 		return nil, errs
 	}
 	return l, nil
-}
-
-// former takes out of v, a valid lock file, what up1x 0.1.0-alpha.1 recorded
-// and a lock no longer does, and says what that was.
-func former(v map[string]any) []string {
-	var left []string
-	for _, field := range []string{"policies", "interfaces"} {
-		if _, ok := v[field]; ok {
-			left = append(left, File+" no longer records the "+field+" of the workspace")
-			delete(v, field)
-		}
-	}
-	items, _ := v["packages"].([]any)
-	items = slices.DeleteFunc(items, func(item any) bool {
-		p, _ := item.(map[string]any)
-		delete(p, "officialSource")
-		_, fromGit := p["commit"]
-		if !fromGit {
-			left = append(left, fmt.Sprintf("Package %v is part of the workspace, so %s no longer records it", p["name"], File))
-		}
-		return !fromGit
-	})
-	if len(items) > 0 {
-		v["packages"] = items
-	} else {
-		delete(v, "packages")
-	}
-	return left
 }
 
 // duplicates returns a problem for each Package of l, read from d, whose

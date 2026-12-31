@@ -446,23 +446,3 @@ func TestARedriveChecksWhatItReusesAgainAfterItsApproval(t *testing.T) {
 		t.Errorf("the retry made %d child Runs, want none", n)
 	}
 }
-
-func TestARetryOfARunOnACompositionThatDoesNotTellItsSpecRunsFromTheStart(t *testing.T) {
-	t.Parallel()
-	e := newLifecycleEnvWith(t, siteFiles(""))
-	site := e.brittleSite("2")
-	old := e.request(site, "deploy")
-	c := e.settled(old)
-	rec, _ := e.lookup(site)
-	// As one that an older kernel made, of the generation there is.
-	if err := e.store.Tx(t.Context(), func(tx *store.Tx) error {
-		c.Status.EffectiveDigest, c.Status.Generation = "", rec.Object.Metadata.Generation
-		return c.Save(t.Context(), tx)
-	}); err != nil {
-		t.Fatal(err)
-	}
-	_, err := e.retry(old, false)
-	wantConflict(t, err, run.ReasonSpecChanged)
-	e.wantRetried(old, true, kinds.PhaseSucceeded)
-	e.wantInvoked(2, 2)
-}

@@ -21,8 +21,8 @@ import (
 func stepsRoot(gate string) string {
 	return "up1x: 1\nproject: { name: shop }\n" +
 		"policies:\n" +
-		"  - { name: free, kind: Command, action: run, if: \"object.metadata.name != 'deploy'\", allow: true }\n" +
-		"  - { name: ask, kind: Command, action: run, via: orchestrator, if: \"object.metadata.name == 'deploy'\", approve: owner }\n" +
+		"  - { name: free, kind: Command, action: run, when: \"object.metadata.name != 'deploy'\", allow: true }\n" +
+		"  - { name: ask, kind: Command, action: run, via: orchestrator, when: \"object.metadata.name == 'deploy'\", approve: owner }\n" +
 		"commands:\n" +
 		"  test: { argv: [echo, tested] }\n" +
 		"  deploy: { argv: [echo, deployed] }\n" +

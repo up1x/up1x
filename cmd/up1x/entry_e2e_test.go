@@ -12,7 +12,7 @@ func TestAnApplyReadsTheEntryFileOfItsCommand(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
 	w.write("other.yaml", strings.NewReplacer("  hello:", "  other:",
-		"commands:\n", "policies:\n  - { name: extra, kind: Command, action: run, if: \"object.metadata.name == 'nobody'\", deny: no }\ncommands:\n").Replace(w.entry()))
+		"commands:\n", "policies:\n  - { name: extra, kind: Command, action: run, when: \"object.metadata.name == 'nobody'\", deny: no }\ncommands:\n").Replace(w.entry()))
 	want := func(name string) {
 		t.Helper()
 		if out := w.must("get", "commands").stdout; strings.Count(out, "\n") != 2 || !strings.Contains(out, "\n"+name+" ") {

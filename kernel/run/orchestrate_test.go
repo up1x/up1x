@@ -91,7 +91,7 @@ func newFlowEnvTicking(t *testing.T, files map[string]string, tick time.Duration
 	t.Helper()
 	e := newExecEnvWith(t, execSetup{
 		tick:  tick,
-		files: files, kinds: []string{"Step", "Flow"}, actions: []string{"do", "once", "wipe", "raise", "look", "run"},
+		files: files, kinds: []string{"Step", "Flow"}, actions: []string{"do", "once", "wipe", "raise", "look", "brief", "run"},
 		permissions: []string{"runs:create:flows.example.com/Step", "runs:create:flows.example.com/Flow", "runs:create:flows.example.com/Crew"}, config: map[string]any{"calls": []any{"Flow"}},
 	})
 	a := &apply.Applier{Store: e.store, Catalog: e.ws.Catalog, Project: render.Project{Name: "shop"}, Policies: e.set, Validate: e.invoker.Validate}

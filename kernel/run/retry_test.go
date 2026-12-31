@@ -101,6 +101,22 @@ func TestARetryOfAnOrchestratorWhoseSpecChangedIsAConflictAndIssuesNothingAgain(
 	}
 }
 
+func TestARetryHasTheTimeoutThatTheRunItRetriesWasGiven(t *testing.T) {
+	e, a := newFlowEnv(t, "")
+	e.start()
+	f, _, _, _ := invoiceFlow(t, e, a, "2")
+	old := e.awaitPhase(e.submit(f, "run", runOptions{timeoutMs: 60000}), kinds.PhaseFailed).Record.Object.Metadata.Name
+	for _, fromStart := range []bool{false, true} {
+		c, err := e.retry(old, fromStart)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c = e.awaitPhase(c.Record.Object.Metadata.Name, kinds.PhaseSucceeded); c.Spec.TimeoutMs != 60000 {
+			t.Errorf("timeoutMs of a retry with fromStart %t = %d, want the 60000 of the Run it retries", fromStart, c.Spec.TimeoutMs)
+		}
+	}
+}
+
 func TestARedriveReusesTheStepsThatSucceededAndRunsTheOneThatFailed(t *testing.T) {
 	e, a := newFlowEnv(t, "")
 	e.start()

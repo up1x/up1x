@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -51,19 +52,28 @@ type Removal struct {
 	Left []string
 	// Missing reports that the store folder is not there, so that nothing above is known.
 	Missing bool
+	// Unread is why the store cannot be opened or read, as when another up1x wrote it, so that
+	// Runs, Secrets, Values and Left say nothing.
+	Unread error
+	// KeyMayStay reports an Unread store that does not tell where its key is, so that Remove
+	// leaves the one that the keyring may have.
+	KeyMayStay bool
 	// Unnamed reports that no pointer in the folder of the workspace names the store, which
 	// was found by the path that it was last used from.
 	Unnamed bool
 
-	// scope is the fencing scope of the store when its key is in the keyring.
-	scope string
-	lock  *os.File
+	// Scope is the fencing scope of the store, empty when that is not known.
+	Scope string
+
+	// inKeyring reports that its key is in the keyring.
+	inKeyring bool
+	lock      *os.File
 }
 
 // PrepareRemoval stops the kernel of the workspace at loc, which storeloc.Stored returned,
 // takes hold of its store, and tells what is in it. It refuses a workspace with a kernel
 // service, one whose server runs, and one that is a copy, whose store is that of the
-// original. It removes nothing.
+// original. It removes nothing. One that cannot be read is no error: see Unread.
 func PrepareRemoval(ctx context.Context, loc *storeloc.Location) (_ *Removal, err error) {
 	if svc := NewService(loc.ID, ServiceOptions{}); svc.Installed() {
 		return nil, fmt.Errorf("the kernel service %s of workspace %s is installed; remove it first with up1x kernel install-service --uninstall", svc.Name, loc.Workspace)
@@ -100,24 +110,34 @@ func PrepareRemoval(ctx context.Context, loc *storeloc.Location) (_ *Removal, er
 		return r, nil
 	}
 	s, err := store.Open(ctx, loc.Database(), store.Options{Workspace: loc.Workspace})
+	if err == nil {
+		if err := loc.CheckCopied(s.Workspace()); err != nil {
+			return nil, errors.Join(err, s.Close())
+		}
+		err = errors.Join(r.read(ctx, s), s.Close())
+	}
+	if err == nil {
+		return r, nil
+	}
+	if ctx.Err() != nil {
+		return nil, err
+	}
+	return r, r.identify(ctx, err)
+}
+
+// identify fills in r for a store that cannot be read for cause, by what a store of any
+// version tells or else by its summary. It refuses the store of the original of a copy.
+func (r *Removal) identify(ctx context.Context, cause error) error {
+	r.Unread, r.Runs, r.Secrets, r.Values, r.Left = cause, 0, 0, false, nil
+	is, err := store.Identify(ctx, r.Location.Database())
 	if err != nil {
-		return nil, err
+		sum, _, _ := storeloc.ReadSummary(r.Location.Dir)
+		is = store.Identity{ID: sum.Scope, Workspace: sum.Workspace}
+		_, inFile, _ := secret.StatKeyFile(r.Location.Dir)
+		r.KeyMayStay = !inFile
 	}
-	defer func() { err = errors.Join(err, s.Close()) }()
-	if err := loc.CheckCopied(s.Workspace()); err != nil {
-		return nil, err
-	}
-	place, err := s.SecretKeyPlace(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if place == secret.PlaceKeyring {
-		r.scope = s.ID()
-	}
-	if r.Values, err = s.HasSecretValues(ctx); err != nil {
-		return nil, err
-	}
-	return r, r.read(ctx, s)
+	r.Scope, r.inKeyring = is.ID, is.KeyPlace == secret.PlaceKeyring
+	return r.Location.CheckCopied(is.Workspace)
 }
 
 // Close lets go of the store.
@@ -131,11 +151,19 @@ func (r *Removal) Close() error {
 }
 
 // KeyItem returns the name of the item of the keyring that has the key of the store.
-func (r *Removal) KeyItem() string { return secret.KeyringService(r.scope) }
+func (r *Removal) KeyItem() string { return secret.KeyringService(cmp.Or(r.Scope, "<id>")) }
 
-// read counts what s has, and finds the objects whose delete runs an action. The kinds are
-// those that s has installed, as the files of the workspace may be gone.
+// read counts what s has, and finds its key and the objects whose delete runs an action. The
+// kinds are those that s has installed, as the files of the workspace may be gone.
 func (r *Removal) read(ctx context.Context, s *store.Store) error {
+	place, err := s.SecretKeyPlace(ctx)
+	if err != nil {
+		return err
+	}
+	r.Scope, r.inKeyring = s.ID(), place == secret.PlaceKeyring
+	if r.Values, err = s.HasSecretValues(ctx); err != nil {
+		return err
+	}
 	defs, err := s.List(ctx, store.ListOptions{APIVersion: kinds.APIVersion, Kind: kinds.Definition})
 	if err != nil {
 		return err
@@ -224,13 +252,13 @@ func (r *Removal) steps(kr secret.Keyring, keyStays *bool) []func() error {
 			return folder.Forget(r.Location.Workspace)
 		},
 		func() (err error) {
-			if r.scope == "" {
+			if !r.inKeyring {
 				return nil
 			}
-			if *keyStays, err = r.Location.ScopeElsewhere(r.scope); err != nil || *keyStays {
+			if *keyStays, err = r.Location.ScopeElsewhere(r.Scope); err != nil || *keyStays {
 				return err
 			}
-			if err := secret.ForgetKey(kr, r.scope); err != nil {
+			if err := secret.ForgetKey(kr, r.Scope); err != nil {
 				return fmt.Errorf("remove the key of the store, the item %s, from the keyring: %w", r.KeyItem(), err)
 			}
 			return nil

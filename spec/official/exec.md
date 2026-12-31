@@ -9,27 +9,58 @@ Runs fail with these reasons, besides those of
 | Case | Code | Reason |
 | --- | --- | --- |
 | the program ended with an exit code other than 0, which is in `details.exitCode` | -32603 | `ExitCode` |
-| the program ran longer than its timeout, `spec.timeout` for a Command and 5m without it, and was stopped | -32017 | `Timeout` |
+| the program ran longer than its timeout, that of the step that started it, or else `spec.timeout` for a Command, or else 5m, and was stopped | -32017 | `Timeout` |
 | `workdir` is absolute, or leads out of the workspace | -32016 | `WorkdirOutsideWorkspace` |
 | `workdir` does not exist | -32016 | `WorkdirNotFound` |
 | with `runIn: caller`, `workdir` is absolute, or leads out of the folder of the caller | -32016 | `WorkdirOutsideCallerDir` |
 | `runIn: caller` on a Host with `ssh` | -32016 | `CallerDirOnRemoteHost` |
 | the folder of the caller is another one since the Run was made, through a symbolic link | -32016 | `FolderChanged` |
 | the folder that it runs in is gone | -32016 | `FolderNotFound` |
+| `dir` of a Host is absolute, or leads out of the workspace | -32016 | `WorkdirOutsideWorkspace` |
+| `dir` of a Host does not exist | -32016 | `WorkdirNotFound` |
+| `dir` for a Host with `ssh`, which has no folder of the workspace | -32016 | `WorkdirOnRemoteHost` |
+| the program wrote more than the 1 MiB that `output` takes | -32603 | `InvalidOutput` |
+| what the program wrote is not of the type that `output` says | -32016 | `InvalidOutput` |
+| `write` could not write the file | -32603 | `WriteFailed` |
+| `write` on a Host with `ssh` | -32016 | `NotSupported` |
 | a variable has a name that a shell cannot export, on a Host with `ssh` | -32016 | `InvalidEnvName` |
 
 A Host that its probe reached is `Ready` `True` with the reason `Probed`.
 
 `run` of a Command, and `exec` and `exec-root` of a Host, have `runsPrograms: true`: a person
 is asked first about what comes from an agent ([`runs.md`](../runs.md#programs-from-an-agent)).
-`probe` runs nothing that a spec chooses.
+`probe` and `write` run nothing that a spec chooses. `exec` and `write` do not say whether they
+can be undone, as a Command does not, so a person who types one in a local workspace is not
+asked ([`runs.md`](../runs.md)); `exec-root` is written `irreversible`.
 
 ## Host and Command
 
 - `Host` has the actions `exec`, which runs a program from `args`,
-  `exec-root`, which runs it as root, and `probe`, its converge, which
+  `exec-root`, which runs it as root, `write`, which writes a file, and
+  `probe`, its converge, which
   writes `os`, `arch`, `hostname` and `user` into `status.outputs`, with
   the condition `Ready`.
+- `exec` and `exec-root` also take:
+  - `output`, the type of what the program writes: `string`, `integer`, `number`,
+    `boolean`, `object`, `array` or a JSON Schema. What comes on standard output is then the
+    output `value`, and not in the log. For `string`, or a schema whose `type` is that, it is
+    the text without the line breaks at its end. For any other, `type: [string, "null"]`
+    included, it is read as JSON; what is no JSON stays a text, which only fits a schema that
+    takes one. The kernel checks `value` against the
+    type, and the error shows its first 200 characters, with the secrets of the Run masked.
+    The program may write 1 MiB; more fails the Run once the program has ended. When the
+    program fails, what it wrote goes to the log, unless it is more than that;
+  - `env`, variables added to those of the user;
+  - `stdin`, what the program reads: a text as it is, any other value as JSON;
+  - `dir`, a folder of the workspace to run in, by the rules of `workdir` below. A Host with
+    `ssh` takes none.
+- `exec`, `exec-root` and `write` have `concurrency: none`, so those of one Host run side by
+  side. Each fails with `Locked` while the Host is being probed ([`runs.md`](../runs.md)).
+- `exec` and `exec-root` last 5m, and with the `timeout` of a step up to 24h (`maxTimeout`).
+- `write` writes `content`, a text as it is and any other value as JSON, to `path`, relative
+  to the workspace or absolute, and gives the absolute `path`. It makes the folders on the way,
+  for the user alone, and a new file with the mode 0600; one that is there keeps its mode.
+  A Host with `ssh` does not take it yet.
 - `Command` names a program (`argv`) or a `script`, which its `interpreter`
   reads from standard input, `[sh]` when none is written. It is
   run in the live workspace folder, or in `workdir` under it. Its inputs
@@ -94,7 +125,7 @@ is asked first about what comes from an agent ([`runs.md`](../runs.md#programs-f
   reason `UnsupportedHost`; `host/local` with `ssh` with `InvalidHost`.
 
 Programs never run through a shell. Their output goes to the log of the
-Run as it comes. The outputs of `exec` and `run` are `{exitCode}`. An exit
+Run as it comes. The outputs of `exec` and `run` are `{exitCode}`, and `value` for `exec` with `output`. An exit
 code other than 0 fails the Run with the reason `ExitCode`; the error's
 `details` carry `exitCode`, which the Run keeps in `status.error.details`.
 A program that cannot start fails the Run with the reason `StartFailed`.

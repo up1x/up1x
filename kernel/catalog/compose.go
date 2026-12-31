@@ -236,7 +236,7 @@ func (in *installer) childSpec(k *Kind, c *Composition, t *ChildTemplate, ptr st
 	}
 	t.Spec = vs
 	if s := t.Kind.Schema; s != nil {
-		if v, err := unread(vs); err != nil {
+		if v, err := unread(s, vs); err != nil {
 			valueProblems(err, ptr, fail)
 		} else {
 			checkKnown(s, s.Normalize(v, isUnknown), vs, ptr, "child "+t.ID+" of kind "+t.Kind.Name(), fail)
@@ -355,7 +355,7 @@ func composedOutputs(vs *expr.Values, ptr string, outputs schema.Node, fail func
 			fail(at, "%s is not an output that the schema allows", name)
 			continue
 		}
-		if t, ok := vs.JSONType("/" + escapeToken(name)); ok && outputs.Known() && !allowsType(outputs.Property(name), t) {
+		if t, ok := vs.JSONType("/" + escapeToken(name)); ok && outputs.Known() && !takes(outputs.Property(name), t) {
 			fail(at, "%s gives %s, which the schema of the output does not take", name, t)
 		}
 	}

@@ -401,10 +401,8 @@ func TestARestoreIsRefusedWhileTheKernelOfTheFolderThatIsGoneStillRuns(t *testin
 	w := applied(t)
 	backup := filepath.Join(t.TempDir(), "store.backup")
 	w.must("store", "backup", backup)
-	loc, err := w.location()
-	if err != nil {
-		t.Fatal(err)
-	}
+	loc, info, _ := w.kernelInfo()
+	w.killLeft(info.PID)
 	if err := os.RemoveAll(loc.Dir); err != nil {
 		t.Fatal(err)
 	}

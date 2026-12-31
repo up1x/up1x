@@ -457,6 +457,12 @@ its line and column, all at once.
   - `x-up1x-caller-dir` is a text that a field of the spec may hold, such as
     `caller`. The Runs of an object that holds it there carry the folder that they
     are called from ([`runs.md`](runs.md#the-folder-of-the-caller)).
+  - `x-up1x-type-from` marks an output at the top of the `outputs` of an action, and
+    is the name of an input of that action, in which the caller writes the type of the
+    output: the name of a JSON type, such as `integer`, or a JSON Schema. A value there
+    that is neither refuses the Run (`InvalidInputs`). With the input, the action gives
+    the output, and the kernel checks it against that type before the Run is Succeeded
+    ([`runs.md`](runs.md)). Without the input there is no such output.
   - `x-up1x-ref`, `x-up1x-sensitive`, `x-up1x-privilege-scope`,
     `x-up1x-privilege-secret`, `x-up1x-privilege-nopasswd` and
     `x-up1x-caller-dir` apply to
@@ -476,7 +482,11 @@ its line and column, all at once.
   `logsFrom.path` and `inputsFrom.path` are written `spec.<field>`, with
   more fields after dots, and name a field of the spec schema. An action
   with `inputsFrom` has no `inputs`.
-- **traitsWhen.** Each `if` is a CEL expression over `self`, the object
+- **maxTimeout.** The longest timeout that a step, or a plugin with `run/create`, may
+  give a Run of the action in place of the timeout that the action has. It is not
+  shorter than `timeout`. When it is not written, it is `timeoutFrom.max`, or
+  `timeout` for an action without that.
+- **traitsWhen.** Each `when` is a CEL expression over `self`, the object
   with its effective spec (see [`expressions.md`](expressions.md)), that
   gives a bool, and each `set` only makes the traits of the action
   heavier.

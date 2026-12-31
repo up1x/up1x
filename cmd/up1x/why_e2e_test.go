@@ -61,7 +61,7 @@ spec:
 	}
 	const command = "exec.up1x.dev/v1alpha1"
 	who := "agent:" + me
-	asks([]string{"run", "host/local", "--", "uname"}, "it cannot be undone")
+	asks([]string{"run", "httpapi/till", "post"}, "it cannot be undone")
 
 	theirs("Command", command, "hello", map[string]any{"env": map[string]any{"A": "1"}})
 	asks([]string{"run", "command/hello"},

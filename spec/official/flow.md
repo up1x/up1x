@@ -41,14 +41,15 @@ workflows:
   steps beside it to end. `input/request` takes no idempotency key, so a
   plugin that stops between asking and keeping the Input in its
   checkpoint asks the same question again on its next invoke.
-- `if`: a bool, or a CEL expression that gives one; a step whose `if` is
+- `when`: a bool, or a CEL expression that gives one; a step whose `when` is
   false is `Skipped`, with no Run.
 - `retry: {max, backoff}` runs a step that failed, was cancelled or
   expired again, up to `max` times, after `backoff`, with the key
   `<run>/<name>/<try>`; the kernel allows it only for an idempotent
-  action. `timeout`, whole milliseconds up to 168 hours, bounds each
-  invoke of the child Run more tightly than the timeout of its action
-  (`timeoutMs` of `run/create`).
+  action. `timeout`, in whole milliseconds, bounds each invoke of the
+  child Run in place of the timeout of its action (`timeoutMs` of
+  `run/create`), and may be longer: up to the `maxTimeout` of the action,
+  such as 24h for `exec` of a Host. A longer one refuses the apply.
 - `continueOnError: true`: the Workflow goes on when the step fails, and
   `steps.<name>.phase` tells how it ended.
 - `outputs` are the outputs of the Run of the Workflow. `timeout` bounds
@@ -62,7 +63,7 @@ workflows:
   no step starts after a failure it could know of. `onFailure: compensate` and `forEach` are
   not supported yet: the apply refuses them.
 
-Expressions in `with`, `if`, `ask.prompt` and `outputs` are CEL, kept as
+Expressions in `with`, `when`, `ask.prompt` and `outputs` are CEL, kept as
 written (`x-up1x-template: false`) and evaluated by the plugin as the
 kernel evaluates its own ([`expressions.md`](../expressions.md)). They read
 only `inputs`, the inputs of the Run, and `steps.<name>.outputs` and

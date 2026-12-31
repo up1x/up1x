@@ -352,7 +352,7 @@ var ErrServerStore = errors.New("up1x serve opened the store of this workspace, 
 func openStore(ctx context.Context, loc *storeloc.Location, serve bool) (*store.Store, error) {
 	s, err := store.Open(ctx, loc.Database(), store.Options{Workspace: loc.Workspace})
 	if err != nil {
-		return nil, err
+		return nil, sayRemake(loc, err)
 	}
 	// The store is bound before anything else reads or writes it, so a
 	// copied workspace never runs on the store of the original.
@@ -363,6 +363,16 @@ func openStore(ctx context.Context, loc *storeloc.Location, serve bool) (*store.
 		return nil, errors.Join(err, s.Close())
 	}
 	return s, nil
+}
+
+// sayRemake adds to err, of opening the store of the workspace at loc, how to go on when
+// another up1x wrote that store.
+func sayRemake(loc *storeloc.Location, err error) error {
+	if _, ok := errors.AsType[*store.SchemaVersionError](err); !ok {
+		return err
+	}
+	return fmt.Errorf("%w; to give up its Runs, logs and values of Secrets for a new store, run up1x workspace remove --force in %s, then up1x apply; "+
+		"to keep them, install the up1x that wrote it again", err, loc.Workspace)
 }
 
 // claim marks s as the store of a server, for one, and refuses it to a local

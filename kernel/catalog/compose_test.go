@@ -189,7 +189,7 @@ func TestCallInputsAreNotKnownUntilEarlierCallsGiveThem(t *testing.T) {
 	}
 	deploy := k.Composition().Actions["deploy"]
 	vars := map[string]any{"inputs": map[string]any{"note": "shop"}}
-	with, err := deploy.Calls[1].With.Eval(vars, expr.Attribute{"calls", "up", "outputs"})
+	with, err := deploy.Calls[1].With.Eval(nil, vars, expr.Attribute{"calls", "up", "outputs"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -198,14 +198,14 @@ func TestCallInputsAreNotKnownUntilEarlierCallsGiveThem(t *testing.T) {
 		t.Errorf("text = %v, want a value not known yet that depends on calls.up.outputs", with)
 	}
 	vars["calls"] = map[string]any{"up": map[string]any{"outputs": map[string]any{"url": "http://shop"}}}
-	with, err = deploy.Calls[1].With.Eval(vars)
+	with, err = deploy.Calls[1].With.Eval(nil, vars)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if diff := cmp.Diff(map[string]any{"text": "shop at http://shop"}, with); diff != "" {
 		t.Errorf("with once up has run (-want +got):\n%s", diff)
 	}
-	out, err := deploy.Outputs.Eval(vars)
+	out, err := deploy.Outputs.Eval(nil, vars)
 	if err != nil || out.(map[string]any)["url"] != "http://shop" {
 		t.Errorf("outputs = %v, %v", out, err)
 	}
@@ -291,7 +291,7 @@ func TestTheHeaviestTraitsOfACompositionAreThoseOfWhatItCalls(t *testing.T) {
 		"    - { name: none, calls: [] }\n")
 	// What a condition may add counts, and so does what the root files do.
 	files["pkgs/web/defs/service.yaml"] = strings.Replace(files["pkgs/web/defs/service.yaml"], "traits: "+userTraits+" }",
-		"traits: "+userTraits+", traitsWhen: [{ if: \"has(self.spec.host)\", set: { runsPrograms: true } }] }", 1)
+		"traits: "+userTraits+", traitsWhen: [{ when: \"has(self.spec.host)\", set: { runsPrograms: true } }] }", 1)
 	files["pkgs/stack/defs/block.yaml"] = definition("stack.example.com", "Block", "blocks", "  owner: { compose: true }\n"+
 		"  compose: [{ id: site, template: { apiVersion: stack.example.com/v1, kind: Site } }]\n"+
 		"  actions: [{ name: up, calls: [{ id: a, child: site, action: up }, { id: b, child: site, action: up }] }]\n")
@@ -371,14 +371,16 @@ func TestAChildIsCheckedAgainstTheSchemaOfItsKind(t *testing.T) {
 		"one that an expression gives":        {`{ baseURL: x, baseUrl: "${self.spec.url}" }`, `unknown field "baseUrl"; did you mean "baseURL"?`},
 		"a value of another type":             {`{ baseURL: 5 }`, `child api of kind api.example.com/Api: got number, want string`},
 		"a required field left out":           {`{}`, `missing required field "baseURL"`},
-		"an expression of another type":       {`{ baseURL: "${self.spec.port}" }`, `child api of kind api.example.com/Api: the expression gives integer, want string`},
+		"a number for text":                   {`{ baseURL: "${self.spec.size}" }`, `child api of kind api.example.com/Api: the expression gives number, want string; write string(...) around it`},
+		"a whole number mixed with text":      {`{ baseURL: x, retries: "0${self.spec.port}" }`, `the expression gives string, want integer`},
+		"a list for text":                     {`{ baseURL: "${[self.spec.port]}" }`, `the expression gives array, want string`},
 		"text for an integer":                 {`{ baseURL: x, retries: "${self.spec.port}0" }`, `the expression gives string, want integer`},
-		"an expression that reads nothing":    {`{ baseURL: "${1 + 1}" }`, `got number, want string`},
+		"an expression that reads nothing":    {`{ baseURL: "${1.5}" }`, `the expression gives the number 1.5, and only a whole number becomes text by itself; write string(...) around it`},
 		"a type beside an unknown value":      {`{ baseURL: "${self.spec.url}", retries: many }`, `got string, want integer`},
 		"a value that a branch rejects":       {`{ baseURL: "${self.spec.url}", auth: { type: header } }`, `missing required field "name"`},
 		"a value that no branch takes":        {`{ baseURL: "${self.spec.url}", check: { kind: tcp } }`, `missing required field "port"`},
 		"a field of an object with an if":     {`{ baseURL: x, auth: { type: "${self.spec.auth}", nam: y } }`, `unknown field "nam"; did you mean "name"?`},
-		"a free field of another type":        {`{ baseURL: x, labels: { a: "${self.spec.port}" } }`, `the expression gives integer, want string`},
+		"a free field of another type":        {`{ baseURL: x, labels: { a: "${self.spec.size}" } }`, `the expression gives number, want string`},
 		"an expression that always fails":     {`{ baseURL: "${string(1 / 0)}", retries: "${[1][5]}" }`, `division by zero`},
 		"a member that the expression misses": {`{ baseURL: x, auth: { name: "${self.spec.url}" } }`, `missing required field "type"`},
 	} {
@@ -400,6 +402,8 @@ func TestAChildIsCheckedAgainstTheSchemaOfItsKind(t *testing.T) {
 		"oneOf that an unknown value chooses": `{ baseURL: x, check: { kind: "${self.spec.url}", path: y } }`,
 		"free fields":                         `{ baseURL: x, labels: { a: b, c: "${self.spec.url}" } }`,
 		"an expression that may fail":         `{ baseURL: "${has(self.spec.url) ? self.spec.url : string(1 / 0)}", retries: "${self.spec.port > 1 || 1 / 0 > 1 ? 1 : 2}" }`,
+		"a whole number for text":             `{ baseURL: "${self.spec.port}", labels: { a: "${self.spec.port}", b: "${1 + 1}" } }`,
+		"a bool for text":                     `{ baseURL: "${self.spec.port > 1}" }`,
 		"defaults that hold themselves":       `{ baseURL: x, next: {} }`,
 		"an expression of any type":           `{ baseURL: "${self.spec.any}", labels: "${self.spec.any}" }`,
 		"a number for an integer":             `{ baseURL: x, retries: "${self.spec.size}" }`,
@@ -420,7 +424,7 @@ func TestTheInputsOfACallAreCheckedAgainstItsAction(t *testing.T) {
 	for name, tc := range map[string]struct{ inputs, call, msg string }{
 		"an input that is not there":             {"{}", `{ id: a, child: api, action: get, with: { path: /, limt: 5 } }`, `action get of kind api.example.com/Api: unknown field "limt"; did you mean "limit"?`},
 		"a value of another type":                {"{}", `{ id: a, child: api, action: get, with: { path: 5 } }`, `action get of kind api.example.com/Api: got number, want string`},
-		"an expression of another type":          {"{ properties: { num: { type: integer } } }", `{ id: a, child: api, action: get, with: { path: "${inputs.num}" } }`, `the expression gives integer, want string`},
+		"an expression of another type":          {"{ properties: { num: { type: number } } }", `{ id: a, child: api, action: get, with: { path: "${inputs.num}" } }`, `the expression gives number, want string`},
 		"a required input left out":              {"{ properties: { num: { type: integer } } }", `{ id: a, child: api, action: get }`, `missing required field "path"`},
 		"an input that the parent does not take": {"{ type: object, additionalProperties: false }", `{ id: a, child: api, action: get }`, `missing required field "path"`},
 		"an input of the parent of another type": {"{ properties: { path: { type: integer } } }", `{ id: a, child: api, action: get }`, `action get of kind api.example.com/Api: the input path of action show is integer, want string`},
@@ -439,6 +443,7 @@ func TestTheInputsOfACallAreCheckedAgainstItsAction(t *testing.T) {
 	for name, tc := range map[string]struct{ inputs, call string }{
 		"a number of the parent for an integer":   {"{ properties: { path: { type: string }, limit: { type: number } } }", `{ id: a, child: api, action: get }`},
 		"an input of the parent by the same name": {"{ properties: { path: { type: string } } }", `{ id: a, child: api, action: get }`},
+		"a whole number for text":                 {"{ properties: { num: { type: integer } } }", `{ id: a, child: api, action: get, with: { path: "${inputs.num}" } }`},
 		"inputs that come from the spec":          {"{}", `{ id: a, child: api, action: call, with: { any: 5 } }`},
 		"a Secret for a sensitive input":          {"{}", `{ id: a, child: api, action: get, with: { path: /, key: { secret: a, key: b } } }`},
 		"no inputs to an action with none":        {"{}", `{ id: a, child: api, action: ping, with: {} }`},

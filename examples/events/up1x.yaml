@@ -18,4 +18,4 @@ triggers:
 
 # Nobody is there to approve what a schedule runs.
 policies:
-  - { name: note-runs-unattended, kind: Command, action: run, via: event, if: "object.metadata.name == 'note'", allow: true }
+  - { name: note-runs-unattended, kind: Command, action: run, via: event, when: "object.metadata.name == 'note'", allow: true }

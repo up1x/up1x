@@ -29,7 +29,7 @@ func ofEveryPlugin(api string) string {
 		"triggers:\n  often: { source: source/often, run: [{ target: command/tick, action: run }] }\n" +
 		"workflows:\n  both: { steps: [{ name: hello, target: command/hello, action: run }] }\n" +
 		"httpapis:\n  items: { baseURL: \"" + api + "\" }\n" +
-		"policies:\n  - { name: tick-runs-freely, kind: Command, action: run, if: \"object.metadata.name == 'tick'\", allow: true }\n"
+		"policies:\n  - { name: tick-runs-freely, kind: Command, action: run, when: \"object.metadata.name == 'tick'\", allow: true }\n"
 }
 
 // runsEveryPlugin applies a workspace of ofEveryPlugin and has each plugin do what it is for.
@@ -185,7 +185,7 @@ func TestThisMachineIsThereForAProjectThatRunsNoCommand(t *testing.T) {
 	w := newWorld(t)
 	w.write("up1x.yaml", "up1x: 1\nproject: { name: api }\nhttpapis:\n  items: { baseURL: \""+s.URL+"/${refs['host/local'].status.outputs.os}\" }\n")
 	w.must("apply")
-	if r := w.atTerminal("y\n", "run", "host/local", "--", "echo", "a"); r.code != 0 || !strings.Contains(r.stdout, "a\n") {
+	if r := w.atTerminal("", "run", "host/local", "--", "echo", "a"); r.code != 0 || !strings.Contains(r.stdout, "a\n") {
 		t.Errorf("run host/local = %d %q %q, want the output of the program", r.code, r.stdout, r.stderr)
 	}
 	outputs, _ := w.object("host/local")["status"].(map[string]any)["outputs"].(map[string]any)

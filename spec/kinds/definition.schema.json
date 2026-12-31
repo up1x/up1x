@@ -342,9 +342,9 @@
           "description": "Traits that make the action heavier when a condition on the object holds.",
           "items": {
             "type": "object",
-            "required": ["if", "set"],
+            "required": ["when", "set"],
             "properties": {
-              "if": {
+              "when": {
                 "type": "string",
                 "description": "A CEL expression over the object, as self."
               },
@@ -377,6 +377,10 @@
               "description": "The longest timeout the field may give, such as 24h."
             }
           }
+        },
+        "maxTimeout": {
+          "$ref": "#/$defs/duration",
+          "description": "The longest timeout that a step may give a Run of the action in place of its own, such as 24h. timeoutFrom.max when it is not written, or without that the timeout of the action."
         },
         "concurrency": {
           "enum": ["object", "kind", "none"],

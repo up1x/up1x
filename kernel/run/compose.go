@@ -19,6 +19,7 @@ import (
 	"github.com/up1x/up1x/kernel/principal"
 	"github.com/up1x/up1x/kernel/rbac"
 	"github.com/up1x/up1x/kernel/render"
+	"github.com/up1x/up1x/kernel/schema"
 	"github.com/up1x/up1x/kernel/secret"
 	"github.com/up1x/up1x/kernel/store"
 	"github.com/up1x/up1x/kernel/value"
@@ -100,11 +101,7 @@ func calls(ctx context.Context, tx *store.Tx, env Env, res *render.Result, actio
 		} else if err := slotCall(ctx, tx, env, res, cc, &c); err != nil {
 			return nil, err
 		}
-		var target *catalog.Kind
-		if r := c.result(); r != nil {
-			target = r.Kind
-		}
-		in, err := callInputs(cc, ca.Calls, target, c.action, inputs, outputs)
+		in, err := callInputs(cc, ca.Calls, c.result(), c.action, inputs, outputs)
 		if err != nil {
 			return nil, fmt.Errorf("%w of call %s: %w", errCallInputs, cc.ID, err)
 		}
@@ -146,13 +143,13 @@ func slotCall(ctx context.Context, tx *store.Tx, env Env, res *render.Result, cc
 	return nil
 }
 
-// callInputs returns the inputs of the call cc of the action of a target
-// of kind k: the inputs of the parent that the action takes by the same
-// name, and those that with sets.
-func callInputs(cc *catalog.ComposedCall, all []*catalog.ComposedCall, k *catalog.Kind, action string, inputs map[string]any, outputs map[string]map[string]any) (map[string]any, error) {
+// callInputs returns the inputs of the call cc of the action of the target
+// rendered as res, or nil for one that is missing: the inputs of the parent
+// that the action takes by the same name, and those that with sets.
+func callInputs(cc *catalog.ComposedCall, all []*catalog.ComposedCall, res *render.Result, action string, inputs map[string]any, outputs map[string]map[string]any) (map[string]any, error) {
 	out := map[string]any{}
-	if k != nil {
-		if s := k.Inputs(action); s != nil {
+	if res != nil {
+		if s := res.Kind.Inputs(action); s != nil {
 			for _, name := range s.Root().Properties() {
 				if v, ok := inputs[name]; ok {
 					out[name] = value.Clone(v)
@@ -173,7 +170,14 @@ func callInputs(cc *catalog.ComposedCall, all []*catalog.ComposedCall, k *catalo
 				unknown = append(unknown, expr.Attribute{"calls", other.ID})
 			}
 		}
-		v, err := cc.With.Eval(vars, unknown...)
+		// What a slot takes is what its Interface says, whichever object fills it.
+		var takes *schema.Schema
+		if cc.Interface != nil {
+			takes = cc.Interface.Inputs(cc.Action)
+		} else if res != nil {
+			takes = res.Inputs(action)
+		}
+		v, err := cc.With.Eval(takes, vars, unknown...)
 		if err != nil {
 			return nil, err
 		}
@@ -1493,7 +1497,7 @@ func (x *Executor) finishCompose(ctx context.Context, tx *store.Tx, c *Created, 
 		for id, o := range outputs {
 			done[id] = map[string]any{"outputs": orEmpty(o)}
 		}
-		out, err := ca.Outputs.Eval(map[string]any{"inputs": orEmpty(c.Spec.Inputs), "calls": done})
+		out, err := ca.Outputs.Eval(v.res.Kind.Outputs(c.Spec.Action), map[string]any{"inputs": orEmpty(c.Spec.Inputs), "calls": done})
 		if err != nil {
 			return failCompose(ctx, tx, c, "", "outputs: "+err.Error(), now)
 		}

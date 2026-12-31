@@ -316,7 +316,7 @@ func (x *Executor) keepCalls(ctx context.Context, tx *store.Tx, name string, ask
 	}
 	calls := make([]render.Call, len(res.Calls))
 	for i, sc := range res.Calls {
-		named, err := render.Named(at.env.Catalog, render.StaticCall{APIVersion: sc.APIVersion, Kind: sc.Kind, Name: sc.Name, Action: sc.Action, Retry: sc.Retry}, sc.Target)
+		named, err := render.Named(at.env.Catalog, render.StaticCall{APIVersion: sc.APIVersion, Kind: sc.Kind, Name: sc.Name, Action: sc.Action, Retry: sc.Retry, TimeoutMs: sc.TimeoutMs, Field: sc.Field}, sc.Target)
 		if err != nil {
 			return failInvalid(ctx, tx, &c, what, fmt.Errorf("call %d: %w", i, err), now)
 		}

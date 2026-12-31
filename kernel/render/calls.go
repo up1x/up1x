@@ -1,6 +1,7 @@
 package render
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"maps"
@@ -15,13 +16,16 @@ import (
 // StaticCall is an action that an orchestrating action of an object may
 // run as a child Run, as the plugin of its kind names it from the spec. Name
 // is empty when the target is not written literally. Retry marks a call
-// that the orchestrator may run again after it fails.
+// that the orchestrator may run again after it fails, TimeoutMs is the timeout that it
+// gives the child Run, or 0, and Field the JSON Pointer of the call within the object.
 type StaticCall struct {
 	APIVersion string `json:"apiVersion"`
 	Kind       string `json:"kind"`
 	Name       string `json:"name,omitzero"`
 	Action     string `json:"action"`
 	Retry      bool   `json:"retry,omitzero"`
+	TimeoutMs  int64  `json:"timeoutMs,omitzero"`
+	Field      string `json:"field,omitzero"`
 }
 
 // Named returns sc, a static call as a plugin named it, with its target
@@ -108,15 +112,16 @@ func (p *Prepared) calls(ctx context.Context, res *Result, ps *problems) error {
 		deps[ref] = true
 	}
 	for i, sc := range p.in.Calls {
+		at := cmp.Or(sc.Field, "/spec")
 		c, err := p.resolveCall(ctx, sc)
 		if err != nil {
-			ps.add("/spec", "call %d: %v", i, err)
+			ps.add(at, "call %d: %v", i, err)
 			continue
 		}
 		// While what it calls is not known, its traits say nothing: the plugins
 		// name that before an apply stores it, or else a Run is not retried.
 		if sc.Retry && !c.unknown && (c.Traits.Idempotent == nil || !*c.Traits.Idempotent) {
-			ps.add("/spec", "call %d retries action %s of %s %q, which is not idempotent; only an idempotent action is retried", i, sc.Action, sc.Kind, sc.Name)
+			ps.add(at, "call %d retries action %s of %s %q, which is not idempotent; only an idempotent action is retried", i, sc.Action, sc.Kind, sc.Name)
 		}
 		res.Calls = append(res.Calls, c)
 	}
@@ -142,6 +147,9 @@ func (p *Prepared) resolveCall(ctx context.Context, sc StaticCall) (Call, error)
 	a := k.Action(sc.Action)
 	if a == nil {
 		return Call{}, fmt.Errorf("%s has no action %s%s", k.Name(), sc.Action, k.MeantAction(sc.Action))
+	}
+	if err := k.CheckTimeout(sc.Action, sc.TimeoutMs); err != nil {
+		return Call{}, err
 	}
 	c := Call{StaticCall: sc, Traits: heaviestOf(a), callerDir: a.Orchestrates || k.Composition() != nil || mayWantCallerDir(k)}
 	// The root files may say more of a target that is not known.

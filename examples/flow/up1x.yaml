@@ -26,4 +26,4 @@ workflows:
       - { name: deploy, target: command/deploy, action: run, with: { version: "${inputs.version}" } }
 
 policies:
-  - { name: ask-before-deploy, kind: Command, action: run, via: orchestrator, if: "object.metadata.name == 'deploy'", approve: owner }
+  - { name: ask-before-deploy, kind: Command, action: run, via: orchestrator, when: "object.metadata.name == 'deploy'", approve: owner }

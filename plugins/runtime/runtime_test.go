@@ -241,8 +241,8 @@ func TestAVolumeMadeOutsideUp1xIsAConflictOnConvergeAndRemove(t *testing.T) {
 	f.add("volume", "data", "")
 	p := &plugin{docker: f.run}
 	r := request("Volume", "data", map[string]any{"driver": "local"})
-	if _, err := p.volumeApply(t.Context(), r); reasonOf(err) != "NotCreatedByUp1x" {
-		t.Errorf("converge = %v, want NotCreatedByUp1x", err)
+	if _, err := p.volumeApply(t.Context(), r); reasonOf(err) != "NotCreatedByUp1x" || !strings.Contains(err.Error(), "annotation up1x.dev/ownership: observed") {
+		t.Errorf("converge = %v, want NotCreatedByUp1x, which tells how to refer to it", err)
 	}
 	if _, err := p.volumeRemove(t.Context(), r); reasonOf(err) != "NotCreatedByUp1x" {
 		t.Errorf("remove = %v, want NotCreatedByUp1x", err)
@@ -434,22 +434,14 @@ func TestAContainerNamedAsTheServiceIsLeftBesideItAndNeverAdopted(t *testing.T) 
 	f := newFake()
 	f.add("container", "db", "")
 	p := &plugin{docker: f.run}
-	if _, err := p.ensureService(t.Context(), svc, objects(), true); reasonOf(err) != "NotCreatedByUp1x" {
-		t.Errorf("adopt = %v, want NotCreatedByUp1x", err)
+	if res, err := p.ensureService(t.Context(), svc, objects(), true); err != nil || res.Outputs != nil {
+		t.Errorf("adopt = %v %v, want nothing taken over", res, err)
 	}
 	if _, err := p.ensureService(t.Context(), svc, objects(), false); err != nil {
 		t.Errorf("converge = %v, want a container of its own", err)
 	}
 	if _, err := p.serviceRemove(t.Context(), svc); err != nil || f.get("container", "db") == nil || len(f.res) != 1 {
 		t.Errorf("remove = %v, left %v; want db of the other tool alone", err, f.res)
-	}
-
-	// One that this Store marked under that name is run again under its own.
-	f = newFake()
-	f.add("container", "db", scope)
-	p = &plugin{docker: f.run}
-	if res, err := p.ensureService(t.Context(), svc, objects(), true); err != nil || res.Outputs["host"] != dbContainer || len(f.res) != 1 || f.get("container", dbContainer) == nil {
-		t.Errorf("adopt = %v %v, left %v; want %s alone", res, err, f.res, dbContainer)
 	}
 }
 
@@ -504,7 +496,7 @@ func TestAServiceThatIsOnlyObservedNowKeepsItsContainer(t *testing.T) {
 	f := newFake()
 	k := &kernelFake{}
 	o := service(nil)
-	o.Metadata["ownership"], o.Spec["backend"] = "observed", backendDocker
+	o.Metadata["annotations"], o.Spec["backend"] = ownership("observed"), backendDocker
 	c := f.add("container", webContainer, scope)
 	c.State.Running = true
 	o.Status["outputs"] = map[string]any{"host": webContainer, "container": c.ID}
@@ -1079,6 +1071,9 @@ func TestTheHealthOfAContainerIsItsReadiness(t *testing.T) {
 	}
 }
 
+// ownership returns the annotations of an object that says it is managed or observed.
+func ownership(says string) map[string]any { return map[string]any{"up1x.dev/ownership": says} }
+
 func TestAnObservedServiceIsOnlyRead(t *testing.T) {
 	t.Parallel()
 	// It was managed until the last apply, or has never been.
@@ -1091,7 +1086,7 @@ func TestAnObservedServiceIsOnlyRead(t *testing.T) {
 		o        sdk.Object
 		statuses int
 	}{"managed before": {was, 1}, "never managed": {never, 1}, "a unit nobody knows": {unit, 0}} {
-		c.o.Metadata["ownership"] = "observed"
+		c.o.Metadata["annotations"] = ownership("observed")
 		f := newFake()
 		stopped(f, "web", "always", 137)
 		k := &kernelFake{}
@@ -1112,7 +1107,7 @@ func TestAnObservedVolumeOrNetworkHasOutputsOnlyWhileItIsThere(t *testing.T) {
 		p := k.plugin(f)
 		reconcile := p.resourceReconcile(strings.ToLower(kind))
 		o := request(kind, "legacy", map[string]any{"name": "compose_legacy"}).Object
-		o.Metadata["ownership"] = "observed"
+		o.Metadata["annotations"] = ownership("observed")
 		step := reconciled(t, k, reconcile, &o)
 		if st := step(); readyOf(st)["status"] != "False" || readyOf(st)["reason"] != kind+"Missing" || st["outputs"] != nil {
 			t.Errorf("status of a missing %s = %v", kind, st)
@@ -1211,7 +1206,7 @@ func TestAnObjectThatWaitsForWhatItReadsIsReadyAgainOnlyOnceItIsThere(t *testing
 		k := &kernelFake{}
 		p := k.plugin(f)
 		o, reconcile := service(nil), p.serviceReconcile
-		o.Metadata["ownership"], o.Spec["backend"] = c[1], backendDocker
+		o.Metadata["annotations"], o.Spec["backend"] = ownership(c[1]), backendDocker
 		if kind != "Service" {
 			o.Kind, reconcile = kind, p.resourceReconcile(strings.ToLower(kind))
 			f.add(strings.ToLower(kind), "web", scope)
@@ -1243,47 +1238,47 @@ func TestAnObjectThatWaitsForWhatItReadsIsReadyAgainOnlyOnceItIsThere(t *testing
 
 func TestTheOutputsOfAServiceFollowItsContainer(t *testing.T) {
 	t.Parallel()
-	for _, ownership := range []string{"managed", "observed"} {
+	for _, says := range []string{"managed", "observed"} {
 		f := newFake()
-		name := map[string]string{"managed": webContainer, "observed": "web"}[ownership]
+		name := map[string]string{"managed": webContainer, "observed": "web"}[says]
 		k := &kernelFake{}
 		o := service(nil)
-		o.Metadata["ownership"], o.Spec["backend"] = ownership, backendDocker
+		o.Metadata["annotations"], o.Spec["backend"] = ownership(says), backendDocker
 		step := reconciled(t, k, k.plugin(f).serviceReconcile, &o)
 		for _, id := range []string{"first", "second"} {
 			c := f.add("container", name, scope)
 			c.ID, c.State.Running = id, true
 			if out := mapOf(step()["outputs"]); out["host"] != name || out["container"] != id {
-				t.Errorf("%s: outputs = %v, want host %s and container %s", ownership, out, name, id)
+				t.Errorf("%s: outputs = %v, want host %s and container %s", says, out, name, id)
 			}
 			if st := step(); st != nil {
-				t.Errorf("%s: the same container wrote the status again: %v", ownership, st)
+				t.Errorf("%s: the same container wrote the status again: %v", says, st)
 			}
 		}
 		f.res = map[string]*resource{}
 		st := step()
-		if out := mapOf(st["outputs"]); readyOf(st)["reason"] != "ContainerMissing" || (out["container"] == "second") != (ownership == "managed") || (st["outputs"] == nil) != (ownership == "observed") {
-			t.Errorf("%s: status without its container = %v, want its outputs kept only when managed", ownership, st)
+		if out := mapOf(st["outputs"]); readyOf(st)["reason"] != "ContainerMissing" || (out["container"] == "second") != (says == "managed") || (st["outputs"] == nil) != (says == "observed") {
+			t.Errorf("%s: status without its container = %v, want its outputs kept only when managed", says, st)
 		}
 		if st := step(); st != nil {
-			t.Errorf("%s: the same missing container wrote the status again: %v", ownership, st)
+			t.Errorf("%s: the same missing container wrote the status again: %v", says, st)
 		}
 	}
 }
 
 func TestAContainerMadeByAnotherToolGivesAManagedServiceNoOutputs(t *testing.T) {
 	t.Parallel()
-	for _, ownership := range []string{"managed", "observed"} {
+	for _, says := range []string{"managed", "observed"} {
 		f := newFake()
-		name := map[string]string{"managed": webContainer, "observed": "web"}[ownership]
+		name := map[string]string{"managed": webContainer, "observed": "web"}[says]
 		k := &kernelFake{}
 		o := service(nil)
-		o.Metadata["ownership"], o.Spec["backend"] = ownership, backendDocker
+		o.Metadata["annotations"], o.Spec["backend"] = ownership(says), backendDocker
 		o.Status["outputs"] = map[string]any{"host": name, "container": "ours"}
 		f.add("container", name, "").State.Running = true
-		want := map[string]string{"managed": "ours", "observed": "outside-web"}[ownership]
+		want := map[string]string{"managed": "ours", "observed": "outside-web"}[says]
 		if out := mapOf(reconciled(t, k, k.plugin(f).serviceReconcile, &o)()["outputs"]); out["container"] != want {
-			t.Errorf("%s: outputs = %v, want the container %s", ownership, out, want)
+			t.Errorf("%s: outputs = %v, want the container %s", says, out, want)
 		}
 	}
 }

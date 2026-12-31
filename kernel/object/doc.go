@@ -3,7 +3,7 @@
 //
 // An object has an apiVersion, a kind, metadata, a spec and a status. The
 // metadata has the JSON shape of Kubernetes ObjectMeta, restricted to the
-// fields the kernel uses, plus ownership. Spec and status are kept in the
+// fields the kernel uses. Spec and status are kept in the
 // value model of package value, so numbers keep their text.
 //
 // Metadata has no creationTimestamp: the uid is a version 7 UUID, which

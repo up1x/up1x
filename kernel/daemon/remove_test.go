@@ -2,6 +2,7 @@ package daemon_test
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -9,9 +10,12 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	_ "modernc.org/sqlite"
 
 	"github.com/up1x/up1x/kernel/daemon"
 	kernelfiles "github.com/up1x/up1x/kernel/files"
@@ -435,5 +439,167 @@ func TestARemovalRefusesTheStoreOfAServerThatRuns(t *testing.T) {
 	}
 	if !daemon.Runs(t.Context(), w.loc.Dir) {
 		t.Error("the server stopped")
+	}
+}
+
+// ofVersion makes the store in the file path one of the schema version version.
+func ofVersion(t *testing.T, path string, version int) {
+	t.Helper()
+	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(10000)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.ExecContext(t.Context(), `UPDATE meta SET value = ? WHERE key = 'schemaVersion'`, strconv.Itoa(version))
+	if err := errors.Join(err, db.Close()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// withoutObjects drops the table of the objects in the store in the file path, which opens all
+// the same.
+func withoutObjects(t *testing.T, path string) {
+	t.Helper()
+	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(10000)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.ExecContext(t.Context(), `DROP TABLE objects`)
+	if err := errors.Join(err, db.Close()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func damage(t *testing.T, u *used) {
+	t.Helper()
+	if err := os.WriteFile(u.loc.Database(), []byte(strings.Repeat("no database", 1000)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAStoreThatCannotBeOpenedIsRemovedByWhatItStillTells(t *testing.T) {
+	for name, tt := range map[string]struct {
+		change func(t *testing.T, u *used)
+		// unknown is a store whose scope nothing tells, and stays one whose key nobody looks for.
+		unknown, stays, mayStay bool
+	}{
+		"an older one":                      {change: func(t *testing.T, u *used) { ofVersion(t, u.loc.Database(), 1) }},
+		"a newer one":                       {change: func(t *testing.T, u *used) { ofVersion(t, u.loc.Database(), store.SchemaVersion+1) }},
+		"one that opens and cannot be read": {change: func(t *testing.T, u *used) { withoutObjects(t, u.loc.Database()) }},
+		"a damaged one":                     {change: damage, stays: true, mayStay: true},
+		"a damaged one with a key file": {change: func(t *testing.T, u *used) {
+			damage(t, u)
+			if err := os.WriteFile(filepath.Join(u.loc.Dir, secret.KeyFile), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}, stays: true},
+		"a damaged one without a summary": {change: func(t *testing.T, u *used) {
+			damage(t, u)
+			if err := storeloc.RemoveSummary(u.loc.Dir); err != nil {
+				t.Fatal(err)
+			}
+		}, unknown: true, stays: true, mayStay: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir, kr := home(t), keyring{}
+			other, u := use(t, filepath.Join(dir, "other"), kr), use(t, filepath.Join(dir, "shop"), kr)
+			others := tree(t, other.loc.Dir, other.loc.Workspace)
+			tt.change(t, u)
+			before := tree(t, dir)
+			r := toRemove(t, u.loc.Workspace)
+			scope := u.scope
+			if tt.unknown {
+				scope = ""
+			}
+			if r.Unread == nil || r.Scope != scope || r.KeyMayStay != tt.mayStay || r.Runs+r.Secrets+len(r.Left) > 0 || r.Values {
+				t.Errorf("PrepareRemoval = %+v, want it unread with the scope %q", r, scope)
+			}
+			after := tree(t, dir)
+			for _, name := range []string{daemon.LockFile, storeloc.DatabaseFile + "-wal", storeloc.DatabaseFile + "-shm"} {
+				delete(after, filepath.Join(u.loc.Dir, name)) // Whoever looks makes them.
+			}
+			same(t, "before the removal", before, after)
+
+			if _, err := r.Remove(kr); err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := kr[u.item]; ok != tt.stays {
+				t.Errorf("the key is in the keyring: %t, want %t", ok, tt.stays)
+			}
+			delete(kr, u.item)
+			u.gone(kr)
+			same(t, "the other workspace", others, tree(t, other.loc.Dir, other.loc.Workspace))
+			if _, ok := kr[other.item]; !ok {
+				t.Error("the key of the other workspace is gone")
+			}
+		})
+	}
+}
+
+func TestACopyDoesNotRemoveTheStoreOfTheOriginalThatCannotBeOpened(t *testing.T) {
+	for name, change := range map[string]func(t *testing.T, u *used){
+		"another version": func(t *testing.T, u *used) {
+			ofVersion(t, u.loc.Database(), 1)
+			if err := storeloc.RemoveSummary(u.loc.Dir); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"one that opens and cannot be read": func(t *testing.T, u *used) { withoutObjects(t, u.loc.Database()) },
+		"a damaged one":                     damage,
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := home(t)
+			u := use(t, filepath.Join(dir, "shop"), keyring{})
+			change(t, u)
+			copied := filepath.Join(dir, "copy")
+			if err := os.CopyFS(copied, os.DirFS(u.loc.Workspace)); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(filepath.Join(copied, storeloc.MetaFolder), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			o := daemon.CommandOptions{Workspace: workspace.Query{Dir: copied}}
+			locs, err := o.ToRemove()
+			if err != nil || len(locs) != 1 || locs[0].Dir != u.loc.Dir {
+				t.Fatalf("ToRemove = %v %v, want the store of the original", locs, err)
+			}
+			_, err = daemon.PrepareRemoval(t.Context(), locs[0])
+			if _, ok := errors.AsType[*storeloc.CopiedError](err); !ok {
+				t.Errorf("PrepareRemoval = %v, want a *CopiedError", err)
+			}
+			if held, err := daemon.Held(u.loc.Dir); err != nil || held {
+				t.Errorf("the refused removal holds the store: %v %v", held, err)
+			}
+		})
+	}
+}
+
+func TestARemovalOfAStoreThatCannotBeOpenedWaitsForTheKernelOnIt(t *testing.T) {
+	w := newWS(t)
+	defer daemon.SetAlive(func(int) bool { held, err := daemon.Held(w.loc.Dir); return held || err != nil })()
+	converges := w.apply()
+	k := w.start(daemon.Options{Keyring: secret.NoKeyring{}})
+	w.awaitSucceeded(converges...)
+	ofVersion(t, w.loc.Database(), 1)
+	r, err := daemon.PrepareRemoval(t.Context(), w.loc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := k.stopped(t); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Close(); err != nil || r.Unread == nil {
+		t.Errorf("PrepareRemoval = %+v, want the store unread (%v)", r, err)
+	}
+
+	// One that holds the store and does not answer keeps it.
+	release, err := daemon.Lock(w.loc.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = release() }()
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	if _, err := daemon.PrepareRemoval(ctx, w.loc); err == nil {
+		t.Error("PrepareRemoval took a store that a kernel holds")
 	}
 }

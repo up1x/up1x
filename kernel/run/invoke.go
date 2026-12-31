@@ -851,15 +851,7 @@ func (iv *Invoker) open(ctx context.Context, c Created, tg target, root bool, ok
 		if err := ok(now); err != nil {
 			return err
 		}
-		if err := iv.stillJudged(ctx, tx, now, inst); err != nil {
-			return err
-		}
-		if b.logs != kinds.LogsEphemeral || now.Status.Logs == b.logs {
-			return nil
-		}
-		// A kernel that did not note this yet made the Run.
-		now.Status.Logs = b.logs
-		return now.Save(ctx, tx)
+		return iv.stillJudged(ctx, tx, now, inst)
 	})
 	if err != nil {
 		return nil, b, err
@@ -945,15 +937,16 @@ func (iv *Invoker) stillJudged(ctx context.Context, tx *store.Tx, c Created, ins
 // timeoutOf returns how long one invoke of c on tg may take, and what sets that, or "" when
 // only the Definition does.
 func timeoutOf(c Created, tg target) (d time.Duration, by string) {
-	d = time.Duration(tg.action.TimeoutMs) * time.Millisecond
-	if d <= 0 {
-		d = kinds.DefaultTimeout
-	}
-	if own := time.Duration(c.Spec.TimeoutMs) * time.Millisecond; own > 0 && own < d {
+	if own := time.Duration(c.Spec.TimeoutMs) * time.Millisecond; own > 0 {
+		// It was held against the longest one that the action takes when the Run was made.
 		if c.Spec.ParentRun == "" {
 			return own, "the plugin that started it"
 		}
 		return own, "the step that started it"
+	}
+	d = time.Duration(tg.action.TimeoutMs) * time.Millisecond
+	if d <= 0 {
+		d = kinds.DefaultTimeout
 	}
 	// The field of an orchestrator bounds its whole Run instead.
 	if a := tg.kind.Action(c.Spec.Action); a != nil && a.TimeoutFrom != nil && !a.Orchestrates {
@@ -965,13 +958,7 @@ func timeoutOf(c Created, tg target) (d time.Duration, by string) {
 // late says that the invoke of b took longer than its timeout, with more after that, and
 // what sets another.
 func (b *binding) late(more string) string {
-	limit := b.timeout.String()
-	for _, zero := range []string{"m0s", "h0m"} {
-		if strings.HasSuffix(limit, zero) {
-			limit = limit[:len(limit)-2]
-		}
-	}
-	text := "ran longer than its timeout of " + limit + more
+	text := "ran longer than its timeout of " + kinds.DurationText(b.timeout) + more
 	if b.timeoutBy != "" {
 		text += "; " + b.timeoutBy + " sets another"
 	}
@@ -1316,6 +1303,9 @@ func (iv *Invoker) succeed(ctx context.Context, tx *store.Tx, c *Created, tg tar
 			b.masker.Text("the sensitive outputs cannot be kept: "+held.err.Error()), now)
 	}
 	err := checkOutputs(res.Outputs, tg.kind.Outputs(c.Spec.Action), held.refs)
+	if err == nil {
+		err = checkTyped(b.masker, tg.kind.TypedOutputs(c.Spec.Action), c.Spec.Inputs, res.Outputs)
+	}
 	if err == nil {
 		if err = checkGivenRefs(ctx, tx, tg.kind, tg.rec, held.given); err == nil {
 			err = keepSecrets(ctx, tx, held.sealer, tg.rec.Object, "/outputs", "", held.held)

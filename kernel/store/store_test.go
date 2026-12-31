@@ -1,11 +1,14 @@
 package store_test
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -203,80 +206,50 @@ func TestWhatFollowsACommitRunsBeforeTheNextWrite(t *testing.T) {
 	others.Wait()
 }
 
-func TestOpenRefusesNewerSchemaVersion(t *testing.T) {
+func TestAStoreOrABackupOfAnotherSchemaVersionIsRefusedAsItIs(t *testing.T) {
 	t.Parallel()
-	path := filepath.Join(t.TempDir(), "store.db")
-	s, err := store.Open(t.Context(), path, store.Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Close(); err != nil {
-		t.Fatal(err)
-	}
-	db, err := sql.Open("sqlite", path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.ExecContext(t.Context(), `UPDATE meta SET value = '999' WHERE key = 'schemaVersion'`); err != nil {
-		t.Fatal(err)
-	}
-	if err := db.Close(); err != nil {
-		t.Fatal(err)
-	}
+	for _, version := range []int{1, store.SchemaVersion - 1, store.SchemaVersion + 1} {
+		path := filepath.Join(t.TempDir(), "store.db")
+		s := open(t, path, store.Options{Workspace: "/work/shop"})
+		id := s.ID()
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
+		setSchemaVersion(t, path, version)
+		before, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
 
-	_, err = store.Open(t.Context(), path, store.Options{})
-	var sv *store.SchemaVersionError
-	if !errors.As(err, &sv) {
-		t.Fatalf("Open = %v, want a *SchemaVersionError", err)
-	}
-	if sv.Version != 999 {
-		t.Errorf("Version = %d, want 999", sv.Version)
-	}
-	if !strings.Contains(err.Error(), "upgrade up1x") {
-		t.Errorf("Open = %v, want what to do", err)
+		_, err = store.Open(t.Context(), path, store.Options{})
+		for what, err := range map[string]error{"Open": err, "CheckBackup": store.CheckBackup(t.Context(), path)} {
+			sv, ok := errors.AsType[*store.SchemaVersionError](err)
+			if !ok || sv.Version != version {
+				t.Fatalf("%s of version %d = %v, want a *SchemaVersionError", what, version, err)
+			}
+			if want := fmt.Sprintf("schema version is %d, and this up1x opens only version %d", version, store.SchemaVersion); !strings.Contains(err.Error(), want) {
+				t.Errorf("%s = %v, want %q", what, err, want)
+			}
+		}
+		if after, err := os.ReadFile(path); err != nil || !bytes.Equal(before, after) {
+			t.Errorf("the refused store of version %d changed: %v", version, err)
+		}
+		// What every version tells is what up1x workspace remove needs.
+		if got, err := store.Identify(t.Context(), path); err != nil || got != (store.Identity{ID: id, Workspace: "/work/shop", SchemaVersion: version}) {
+			t.Errorf("Identify = %+v, %v", got, err)
+		}
 	}
 }
 
-// firstAlphaStore returns the path of a copy of the store that up1x 0.1.0-alpha.1 left,
-// in a folder of its own.
-func firstAlphaStore(t *testing.T) string {
-	t.Helper()
-	data, err := os.ReadFile(filepath.Join("..", "..", "cmd", "up1x", "testdata", "alpha1", "store", "store.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(t.TempDir(), "store.db")
-	if err := os.WriteFile(path, data, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	return path
-}
-
-// schemaVersion returns the schema version of the store at path, which is what an up1x
-// compares with the newest one that it knows.
-func schemaVersion(t *testing.T, path string) (v int) {
+func setSchemaVersion(t *testing.T, path string, version int) {
 	t.Helper()
 	db, err := sql.Open("sqlite", path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = db.Close() }()
-	if err := db.QueryRowContext(t.Context(), `SELECT value FROM meta WHERE key = 'schemaVersion'`).Scan(&v); err != nil {
+	_, err = db.ExecContext(t.Context(), `UPDATE meta SET value = ? WHERE key = 'schemaVersion'`, strconv.Itoa(version))
+	if err := errors.Join(err, db.Close()); err != nil {
 		t.Fatal(err)
-	}
-	return v
-}
-
-func TestAStoreOfTheFirstAlphaIsNoLongerOneThatItOpens(t *testing.T) {
-	t.Parallel()
-	path := firstAlphaStore(t)
-	first := schemaVersion(t, path)
-	s := open(t, path, store.Options{})
-	if now := schemaVersion(t, path); now <= first {
-		t.Errorf("the schema version is %d, want one that the first alpha, which knows %d, refuses", now, first)
-	}
-	if s.Workspace() != "/home/dev/shop" {
-		t.Errorf("Workspace() = %q", s.Workspace())
 	}
 }
 

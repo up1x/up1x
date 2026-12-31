@@ -9,10 +9,6 @@ import (
 	"github.com/up1x/up1x/kernel/kinds"
 )
 
-// metaSecretKey is the meta entry that records where the key that seals
-// the values of Secrets was put when it was made.
-const metaSecretKey = "secretKey"
-
 // SecretKeyPlace returns where the key that seals the values of Secrets
 // was put when it was made, or "" when no key has been made for the store.
 func (s *Store) SecretKeyPlace(ctx context.Context) (string, error) {

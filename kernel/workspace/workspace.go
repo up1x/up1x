@@ -42,8 +42,8 @@ type Files struct {
 type Shorthand struct {
 	// Key is the shorthand key, such as webapps.
 	Key string
-	// Metadata holds the name of the item and the labels, annotations and
-	// ownership it writes under its reserved key metadata.
+	// Metadata holds the name of the item and the labels and annotations it
+	// writes under its reserved key metadata.
 	Metadata object.Meta
 	// Spec is the item without its metadata.
 	Spec map[string]any
@@ -311,7 +311,6 @@ func (l *loader) shorthands() {
 				var reserved struct {
 					Labels      map[string]string `json:"labels"`
 					Annotations map[string]string `json:"annotations"`
-					Ownership   object.Ownership  `json:"ownership"`
 				}
 				// The schema of the Project has checked the shape.
 				if err := value.UnmarshalValue(meta, &reserved); err != nil {
@@ -320,7 +319,6 @@ func (l *loader) shorthands() {
 				}
 				s.Metadata.Labels = reserved.Labels
 				s.Metadata.Annotations = reserved.Annotations
-				s.Metadata.Ownership = reserved.Ownership
 			}
 			l.files.Shorthands = append(l.files.Shorthands, s)
 		}

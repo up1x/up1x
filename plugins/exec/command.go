@@ -57,9 +57,9 @@ func commandRun(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
 			if now, lerr := filepath.EvalSymlinks(r.CallerDir); lerr == nil && now != r.CallerDir {
 				return nil, invalid("FolderChanged", "the folder that the command was called from, "+r.CallerDir+", is another one now, "+now)
 			}
-			p.dir, err = inFolder(r.CallerDir, "folder it is called from", "WorkdirOutsideCallerDir", workdir)
+			p.dir, err = inFolder(r.CallerDir, "folder it is called from", "WorkdirOutsideCallerDir", "workdir", workdir)
 		} else {
-			p.dir, err = inWorkspace(r.Workspace, workdir)
+			p.dir, err = inWorkspace(r.Workspace, "workdir", workdir)
 		}
 		if err != nil {
 			return nil, err
@@ -182,22 +182,23 @@ func withEnv(env []string, extra map[string]string) []string {
 }
 
 // inWorkspace is inFolder for the workspace.
-func inWorkspace(workspace, workdir string) (string, error) {
+func inWorkspace(workspace, field, dir string) (string, error) {
 	if workspace == "" {
 		return "", errors.New("the kernel sent no workspace; the plugin needs the permission host-env")
 	}
-	return inFolder(workspace, "workspace", "WorkdirOutsideWorkspace", workdir)
+	return inFolder(workspace, "workspace", "WorkdirOutsideWorkspace", field, dir)
 }
 
-// inFolder returns the folder that workdir names under folder, which what names, and
-// refuses with the reason outside one that is absolute or leaves it, also through a
+// inFolder returns the folder that dir, which was given as field, names under folder, which
+// what names, and refuses with the reason outside one that is absolute or leaves it, also through a
 // symbolic link.
-func inFolder(folder, what, outside, workdir string) (string, error) {
+func inFolder(folder, what, outside, field, dir string) (string, error) {
 	if folder == "" {
 		return "", errors.New("the kernel sent no " + what)
 	}
-	if filepath.IsAbs(workdir) {
-		return "", invalid(outside, "workdir "+workdir+" is absolute; write it relative to the "+what)
+	named := field + " " + dir
+	if filepath.IsAbs(dir) {
+		return "", invalid(outside, named+" is absolute; write it relative to the "+what)
 	}
 	root, err := filepath.EvalSymlinks(folder)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -206,19 +207,19 @@ func inFolder(folder, what, outside, workdir string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("read the %s: %w", what, err)
 	}
-	dir := filepath.Join(root, workdir)
+	dir = filepath.Join(root, dir)
 	if !within(root, dir) {
-		return "", invalid(outside, "workdir "+workdir+" leaves the "+what)
+		return "", invalid(outside, named+" leaves the "+what)
 	}
 	resolved, err := filepath.EvalSymlinks(dir)
 	if errors.Is(err, fs.ErrNotExist) {
-		return "", invalid("WorkdirNotFound", "workdir "+workdir+" does not exist")
+		return "", invalid("WorkdirNotFound", named+" does not exist")
 	}
 	if err != nil {
-		return "", fmt.Errorf("read workdir %s: %w", workdir, err)
+		return "", fmt.Errorf("read %s: %w", named, err)
 	}
 	if !within(root, resolved) {
-		return "", invalid(outside, "workdir "+workdir+" leads out of the "+what)
+		return "", invalid(outside, named+" leads out of the "+what)
 	}
 	return resolved, nil
 }

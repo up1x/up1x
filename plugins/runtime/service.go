@@ -318,12 +318,8 @@ func (p *plugin) containers(ctx context.Context, r *sdk.Request, scope string, a
 	}
 	from := r.FromScope
 	if from == "" || from == scope {
-		if c == nil {
-			// One that has the name of the Service alone.
-			c, err = own(r.Object.Name())
-		}
-		if err != nil || c != nil || next != nil || from == scope {
-			return c, next, nil, err
+		if c != nil || next != nil || from == scope {
+			return c, next, nil, nil
 		}
 		if from, err = p.otherScope(ctx, &r.Object); err != nil || from == "" {
 			return nil, nil, nil, err

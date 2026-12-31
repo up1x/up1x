@@ -198,29 +198,3 @@ func TestWhatAnEphemeralRunWritesAsItPlansIsFollowedToo(t *testing.T) {
 		t.Errorf("log after a restart = %q, want the note alone", got)
 	}
 }
-
-// A Run may wait for its approval while the kernel is upgraded from one that did
-// not note in its status that its logs are ephemeral.
-func TestARunOfAnOlderKernelSaysThatItsLogsAreEphemeralOnceItRuns(t *testing.T) {
-	t.Parallel()
-	e := ephemeralEnv(t)
-	e.start()
-	name := e.planned("m1")
-	if err := e.store.Tx(t.Context(), func(tx *store.Tx) error {
-		c, err := run.Get(t.Context(), tx, name)
-		if err != nil {
-			return err
-		}
-		if c.Status.Logs != kinds.LogsEphemeral {
-			t.Errorf("logs = %q, want %s", c.Status.Logs, kinds.LogsEphemeral)
-		}
-		c.Status.Logs = ""
-		return c.Save(t.Context(), tx)
-	}); err != nil {
-		t.Fatal(err)
-	}
-	e.approve(name)
-	if c := e.awaitPhase(name, kinds.PhaseSucceeded); c.Status.Logs != kinds.LogsEphemeral {
-		t.Errorf("logs of the Run that ran = %q, want %s", c.Status.Logs, kinds.LogsEphemeral)
-	}
-}

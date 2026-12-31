@@ -232,7 +232,7 @@ func (p *Prepared) renderOne(ctx context.Context, res *Result, comp *catalog.Com
 		// Run on it stores what is judged instead, before its plugin gets it.
 	}
 	vars, unknown := childVars(comp, objs, i, self, false)
-	v, err := t.Spec.Eval(vars, unknown...)
+	v, err := t.Spec.Eval(t.Kind.Schema, vars, unknown...)
 	if err != nil {
 		return nil, specError(err)
 	}
@@ -682,7 +682,7 @@ func (p *Prepared) composeStatus(comp *catalog.Composition, objs []childObject, 
 	}
 	out.Outputs = map[string]any{}
 	if comp.Outputs != nil {
-		v, err := comp.Outputs.Eval(vars, unknown...)
+		v, err := comp.Outputs.Eval(p.kind.StatusOutputs, vars, unknown...)
 		m, _ := v.(map[string]any)
 		switch {
 		case err != nil:
@@ -787,7 +787,7 @@ func knownSpec(t *catalog.ChildTemplate, self map[string]any) (map[string]any, e
 	for _, other := range t.After {
 		unknown = append(unknown, expr.Attribute{other})
 	}
-	v, err := t.Spec.Eval(map[string]any{"self": self}, unknown...)
+	v, err := t.Spec.Eval(t.Kind.Schema, map[string]any{"self": self}, unknown...)
 	if err != nil {
 		return nil, err
 	}

@@ -62,17 +62,17 @@ func TestTraitsWhen(t *testing.T) {
 	tests := []struct {
 		name, action, msg string
 	}{
-		{"heavier", "{ name: run, traits: " + userTraits + ", traitsWhen: [{ if: self.spec.privileged, set: { privilege: root } }] }", "needs the permission privileged"},
-		{"lighter privilege", "{ name: run, traits: " + root + ", traitsWhen: [{ if: self.spec.privileged, set: { privilege: user } }] }", "privilege of action run is lighter than its traits"},
-		{"lighter effect", "{ name: run, traits: " + userTraits + ", traitsWhen: [{ if: \"self.spec.scope == 'user'\", set: { effect: read } }] }", "effect of action run is lighter"},
-		{"lighter runsPrograms", "{ name: run, traits: { privilege: user, runsPrograms: true }, traitsWhen: [{ if: self.spec.privileged, set: { runsPrograms: false } }] }", "runsPrograms of action run is lighter"},
-		{"lighter than runsPrograms unwritten", "{ name: run, traits: { privilege: user }, traitsWhen: [{ if: self.spec.privileged, set: { runsPrograms: false } }] }", "runsPrograms of action run is lighter"},
-		{"unknown field", "{ name: run, traits: " + userTraits + ", traitsWhen: [{ if: self.spec.privilegd, set: { dryRun: false } }] }", "undefined field 'privilegd'"},
-		{"not a bool", "{ name: run, traits: " + userTraits + ", traitsWhen: [{ if: self.spec.scope, set: { dryRun: false } }] }", "gives string, not a bool"},
-		{"status is not there", "{ name: run, traits: " + userTraits + ", traitsWhen: [{ if: self.status.ready, set: { dryRun: false } }] }", "undefined field 'status'"},
+		{"heavier", "{ name: run, traits: " + userTraits + ", traitsWhen: [{ when: self.spec.privileged, set: { privilege: root } }] }", "needs the permission privileged"},
+		{"lighter privilege", "{ name: run, traits: " + root + ", traitsWhen: [{ when: self.spec.privileged, set: { privilege: user } }] }", "privilege of action run is lighter than its traits"},
+		{"lighter effect", "{ name: run, traits: " + userTraits + ", traitsWhen: [{ when: \"self.spec.scope == 'user'\", set: { effect: read } }] }", "effect of action run is lighter"},
+		{"lighter runsPrograms", "{ name: run, traits: { privilege: user, runsPrograms: true }, traitsWhen: [{ when: self.spec.privileged, set: { runsPrograms: false } }] }", "runsPrograms of action run is lighter"},
+		{"lighter than runsPrograms unwritten", "{ name: run, traits: { privilege: user }, traitsWhen: [{ when: self.spec.privileged, set: { runsPrograms: false } }] }", "runsPrograms of action run is lighter"},
+		{"unknown field", "{ name: run, traits: " + userTraits + ", traitsWhen: [{ when: self.spec.privilegd, set: { dryRun: false } }] }", "undefined field 'privilegd'"},
+		{"not a bool", "{ name: run, traits: " + userTraits + ", traitsWhen: [{ when: self.spec.scope, set: { dryRun: false } }] }", "gives string, not a bool"},
+		{"status is not there", "{ name: run, traits: " + userTraits + ", traitsWhen: [{ when: self.status.ready, set: { dryRun: false } }] }", "undefined field 'status'"},
 		// What traitsWhen gives follows from the spec, never from labels that
 		// writes through the API may add.
-		{"labels are not there", "{ name: run, traits: " + userTraits + ", traitsWhen: [{ if: \"!('safe' in self.metadata.labels)\", set: { privilege: root } }] }", "undefined field 'labels'"},
+		{"labels are not there", "{ name: run, traits: " + userTraits + ", traitsWhen: [{ when: \"!('safe' in self.metadata.labels)\", set: { privilege: root } }] }", "undefined field 'labels'"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -94,7 +94,7 @@ func commandFiles(more string) map[string]string {
 		"pkgs/tools/defs/command.yaml": definition("tools.example.com", "Command", "commands",
 			"  owner: { plugin: tools }\n"+
 				"  versions: [{ name: v1, served: true, storage: true, schema: { spec: { type: object, properties: { argv: { type: array, items: { type: string } }, privileged: { type: boolean, default: false } } } } }]\n"+
-				"  actions:\n    - name: run\n      traits: { effect: write, reversibility: irreversible, privilege: user }\n      traitsWhen: [{ if: self.spec.privileged, set: { privilege: root } }]\n"),
+				"  actions:\n    - name: run\n      traits: { effect: write, reversibility: irreversible, privilege: user }\n      traitsWhen: [{ when: self.spec.privileged, set: { privilege: root } }]\n"),
 	}
 }
 
@@ -173,6 +173,8 @@ func TestSchemaAnnotations(t *testing.T) {
 		{"caller-dir that is no text", "{ runIn: { type: string, x-up1x-caller-dir: true } }", "{}", "x-up1x-caller-dir is the text that asks for the folder"},
 		{"caller-dir under a branch", "{ runIn: { anyOf: [{ type: string, x-up1x-caller-dir: caller }] } }", "{}", "x-up1x-caller-dir applies to every value of a field"},
 		{"caller-dir on an input", "{}", "{ properties: { runIn: { type: string, x-up1x-caller-dir: caller } } }", "marks a field of the spec"},
+		{"type-from on an input", "{}", "{ properties: { a: { type: string, x-up1x-type-from: a } } }", "x-up1x-type-from marks an output of an action"},
+		{"type-from in the spec", "{ a: { type: string, x-up1x-type-from: a } }", "{}", "x-up1x-type-from marks an output of an action"},
 		{"nopasswd flag on a string", "{ nopasswd: { type: string, x-up1x-privilege-nopasswd: true } }", "{}", "marks a field of the spec of type boolean"},
 		{"nopasswd flag without a type", "{ nopasswd: { x-up1x-privilege-nopasswd: true } }", "{}", "marks a field of the spec of type boolean"},
 		{"nopasswd flag that is not a bool", "{ nopasswd: { type: boolean, x-up1x-privilege-nopasswd: yes } }", "{}", "x-up1x-privilege-nopasswd is true or false"},
@@ -404,6 +406,63 @@ func TestWhatAnInterfaceSaysCannotBeUndoneIsNotAssumedOfItsImplementation(t *tes
 		got, err := k.Traits(action, k.Action(action).Traits.Complete(), map[string]any{})
 		if err != nil || got.Reversibility != kinds.Irreversible || got.Assumed != assumed || got.Privilege != kinds.PrivilegeUser {
 			t.Errorf("traits of %s = %+v (%v), want irreversible, assumed %t, and else as written", action, got, err, assumed)
+		}
+	}
+}
+
+func TestAnOutputTakesItsTypeFromAnInputOfItsAction(t *testing.T) {
+	t.Parallel()
+	const inputs = ", inputs: { properties: { output: { type: string } } }"
+	for name, tt := range map[string]struct{ inputs, outputs, msg string }{
+		"an input":                 {inputs, "{ value: { x-up1x-type-from: output } }", ""},
+		"an input of another":      {"", "{ value: { x-up1x-type-from: output } }", "it has no input output"},
+		"no name":                  {inputs, "{ value: { x-up1x-type-from: true } }", "it has no input true"},
+		"a field of an output":     {inputs, "{ value: { type: object, properties: { a: { x-up1x-type-from: output } } } }", "not a field inside one"},
+		"some values of an output": {inputs, "{ value: { anyOf: [{ x-up1x-type-from: output }] } }", "at the top of the outputs of the action"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			def := webApp("{}", "  actions:\n    - { name: other"+inputs+", traits: "+userTraits+" }\n    - { name: deploy"+tt.inputs+", outputs: { properties: "+tt.outputs+" }, traits: "+userTraits+" }\n")
+			r := install(t, webWith(def), nil)
+			if tt.msg != "" {
+				wantProblem(t, r.err, defFile, tt.msg)
+				return
+			}
+			if r.err != nil {
+				t.Fatal(r.err)
+			}
+			k, _ := r.cat.Kind("web.example.com/WebApp")
+			if got := k.TypedOutputs("deploy"); len(got) != 1 || got["value"] != "output" || k.TypedOutputs("other") != nil {
+				t.Errorf("TypedOutputs = %v, want value from output", got)
+			}
+		})
+	}
+}
+
+func TestTheLongestTimeoutOfAnAction(t *testing.T) {
+	t.Parallel()
+	const from = ", timeoutFrom: { path: spec.wait, max: 2h }"
+	for fields, want := range map[string]string{
+		"":                              "5m",
+		", timeout: 1h":                 "1h",
+		from:                            "2h",
+		", maxTimeout: 24h":             "24h",
+		from + ", maxTimeout: 30m":      "30m",
+		", timeout: 1m, maxTimeout: 2m": "2m",
+	} {
+		k, err := mustInstall(t, webWith(webApp("{ wait: { type: string } }", "  actions: [{ name: deploy"+fields+", traits: "+userTraits+" }]\n"))).cat.Kind("web.example.com/WebApp")
+		if err != nil {
+			t.Fatal(err)
+		}
+		d, err := kinds.ParseDuration(want)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := k.CheckTimeout("deploy", d.Milliseconds()); err != nil {
+			t.Errorf("%s: %v, want %s taken", fields, err, want)
+		}
+		if err := k.CheckTimeout("deploy", d.Milliseconds()+1000); err == nil || !strings.Contains(err.Error(), "is longer than "+want+", the longest that action deploy of web.example.com/WebApp takes") {
+			t.Errorf("%s: %v, want what is longer than %s refused", fields, err, want)
 		}
 	}
 }

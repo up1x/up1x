@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -23,13 +25,12 @@ const fullObject = `{
     "generation": 3,
     "resourceVersion": "812",
     "labels": {"env": "prod"},
-    "annotations": {"note": "free text"},
+    "annotations": {"note": "free text", "up1x.dev/ownership": "observed"},
     "ownerReferences": [
       {"apiVersion": "web.example.com/v1", "kind": "WebApp", "name": "toko", "uid": "019b2f3a-77aa-7bbb-9ccc-0000deadbeef"}
     ],
     "finalizers": ["up1x.dev/children"],
-    "deletionTimestamp": "2026-12-12T10:00:00Z",
-    "ownership": "observed"
+    "deletionTimestamp": "2026-12-12T10:00:00Z"
   },
   "spec": {"image": "ghcr.io/budi/toko:2.0", "ratio": 0.10, "replicas": 9007199254740991},
   "status": {
@@ -44,13 +45,26 @@ const fullObject = `{
   }
 }`
 
+func TestMetadataHasOnlyFieldsOfObjectMeta(t *testing.T) {
+	t.Parallel()
+	of := []string{
+		"name", "generateName", "namespace", "selfLink", "uid", "resourceVersion", "generation", "creationTimestamp",
+		"deletionTimestamp", "deletionGracePeriodSeconds", "labels", "annotations", "ownerReferences", "finalizers", "managedFields",
+	}
+	for f := range reflect.TypeFor[object.Meta]().Fields() {
+		if name, _, _ := strings.Cut(f.Tag.Get("json"), ","); !slices.Contains(of, name) {
+			t.Errorf("metadata.%s is no field of ObjectMeta, so Kubernetes would refuse the object", name)
+		}
+	}
+}
+
 func TestObjectRoundTripsEveryEnvelopeField(t *testing.T) {
 	t.Parallel()
 	var o object.Object
 	if err := value.Unmarshal([]byte(fullObject), &o); err != nil {
 		t.Fatal(err)
 	}
-	if o.Metadata.Ownership != object.Observed || o.Metadata.Generation != 3 || o.Metadata.DeletionTimestamp == nil {
+	if !o.Metadata.Observed() || o.Metadata.Generation != 3 || o.Metadata.DeletionTimestamp == nil {
 		t.Errorf("metadata = %+v", o.Metadata)
 	}
 	out, err := jsonv2.Marshal(&o, jsonv2.Deterministic(true))

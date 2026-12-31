@@ -100,8 +100,7 @@ func TestAnAdoptFromAScopeSkipsWhatCannotBeAdoptedAndAdoptsTheRest(t *testing.T)
 	e := newLifecycleEnvWith(t, adoptFiles())
 	db := e.object("Db", "nohost", `{}`)
 	late := e.object("App", "late", `{"host": "${refs['db/nohost'].status.outputs.host}"}`)
-	seen := e.object("Db", "seen", `{}`)
-	seen.Metadata.Ownership = object.Observed
+	seen := observed(e.object("Db", "seen", `{}`))
 	gone := e.object("Db", "gone", `{}`)
 	for _, name := range e.apply(db, late, seen, gone).Runs {
 		e.settled(name)

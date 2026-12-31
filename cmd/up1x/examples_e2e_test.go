@@ -200,7 +200,7 @@ func TestCheckComparesAComposedKindWithTheKindsThatItUses(t *testing.T) {
 		{"baseURL:", "baseUrl:", `unknown field "baseUrl"; did you mean "baseURL"?`},
 		{`"${self.spec.url}"`, "5", "got number, want string"},
 		{`{ baseURL: "${self.spec.url}" }`, "{}", `missing required field "baseURL"`},
-		{"url: { type: string", "url: { type: integer", "the expression gives integer, want string"},
+		{"url: { type: string", "url: { type: number", "the expression gives number, want string"},
 		{"path: /on", "pathh: /on", `unknown field "pathh"; did you mean "path"?`},
 		{"path: /on", "path: 5", "got number, want string"},
 	} {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -82,6 +83,22 @@ func TestSudoLogsWhatIsNotWholeUTF8(t *testing.T) {
 	k := sudoPlugin(t, rightPassword())
 	if o := k.execRoot("sh", "-c", brokenText); o.err != nil || o.logs["stdout"] != brokenLog {
 		t.Errorf("exec-root = %v, stdout %q, want %q", o.err, o.logs["stdout"], brokenLog)
+	}
+}
+
+func TestSudoGivesWhatTheProgramWritesAsAValue(t *testing.T) {
+	k := sudoPlugin(t, rightPassword())
+	ws := t.TempDir()
+	if err := os.Mkdir(filepath.Join(ws, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	o := k.invokeRoot("Host", "local", "exec-root", nil, map[string]any{
+		"args": []string{"sh", "-c", `printf '{"who": "%s", "env": "%s", "in": %s, "dir": "%s"}' "$(id -u)" "$GREETING" "$(cat)" "$(basename "$PWD")"; echo err >&2`},
+		"env":  map[string]any{"GREETING": "hi"}, "stdin": []any{1}, "dir": "sub", "output": "object",
+	}, ws)
+	want := map[string]any{"who": "0", "env": "hi", "in": []any{json.Number("1")}, "dir": "sub"}
+	if got := valueIn(o); o.err != nil || !reflect.DeepEqual(got, want) || o.logs["stdout"] != "" || !strings.Contains(o.logs["stderr"], "err\n") {
+		t.Errorf("exec-root = %v, value %v, logs %v; want %v", o.err, got, o.logs, want)
 	}
 }
 

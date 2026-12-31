@@ -136,7 +136,7 @@ wait for the approval of the owner, which is you:
 
 ```yaml
 policies:
-  - { name: ask-before-reset, kind: Command, action: run, if: "object.metadata.name == 'reset'", approve: owner }
+  - { name: ask-before-reset, kind: Command, action: run, when: "object.metadata.name == 'reset'", approve: owner }
 ```
 
 Now up1x shows what will run, and why it asks:

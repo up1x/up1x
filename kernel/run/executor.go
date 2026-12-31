@@ -971,21 +971,10 @@ func (x *Executor) evaluate(ctx context.Context, tx *store.Tx, c Created, v view
 // notSupported returns why the kernel cannot run c on an object of kind k
 // yet, or an empty message.
 func notSupported(c Created, k *catalog.Kind) string {
-	composed := k.Composition() != nil
-	if composed && c.Spec.DryRun {
-		// Create refuses it since; an older kernel made this one.
-		return dryRunOfComposition(c.Spec.Action, k)
-	}
-	if k.Spec == nil || (k.Spec.Owner.Plugin == "" && !composed) {
+	if k.Spec == nil || (k.Spec.Owner.Plugin == "" && k.Composition() == nil) {
 		return fmt.Sprintf("running %s of %s, which no plugin runs, is not supported yet", c.Spec.Action, k.Name())
 	}
 	return ""
-}
-
-// dryRunOfComposition says that the kernel cannot tell what action of k, a Composition,
-// would do.
-func dryRunOfComposition(action string, k *catalog.Kind) string {
-	return fmt.Sprintf("a dry run of %s of %s, a Composition, is not supported yet", action, k.Name())
 }
 
 // failDiff fails the Run named name, Pending, whose plugin did not give the

@@ -162,7 +162,7 @@ func TestAStoppedObjectThatDoesNotRenderHoldsUpNoApply(t *testing.T) {
 		e.settled(name)
 	}
 	stop(app, true)
-	e.outputs(db, map[string]any{"host": 5})
+	e.outputs(db, map[string]any{"host": []any{"db.local"}})
 	e.failsToRender(app, "/spec/host")
 	res, err := e.try(apply.Request{Objects: []object.Object{db, app}})
 	if err != nil || len(res.Changes[1].Warnings) != 1 {
@@ -195,7 +195,7 @@ func TestADeleteDoesOnlyWhatTheDryRunSaid(t *testing.T) {
 	t.Parallel()
 	files := svcFiles()
 	const file = "pkgs/svc/defs/db.yaml"
-	files[file] = strings.Replace(files[file], "    - name: down\n", "    - name: down\n      traitsWhen: [{ if: \"has(self.spec.size) && self.spec.size > 5\", set: { reversibility: irreversible } }]\n", 1)
+	files[file] = strings.Replace(files[file], "    - name: down\n", "    - name: down\n      traitsWhen: [{ when: \"has(self.spec.size) && self.spec.size > 5\", set: { reversibility: irreversible } }]\n", 1)
 	// Nothing asks before a delete.
 	files["up1x.yaml"] += "---\napiVersion: up1x.dev/v1alpha1\nkind: Policy\nmetadata: { name: free }\nspec: { match: { kinds: [svc.example.com/Db], actions: [down] }, decision: allow }\n"
 	for name, change := range map[string]func(e *lcEnv, db object.Object){

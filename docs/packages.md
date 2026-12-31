@@ -58,7 +58,9 @@ up1x on. After the line `---` comes the kind, as a Definition:
 - `shorthand` is the key under which `up1x.yaml` lists the lamps.
 - `schema` says what a lamp may have. up1x refuses anything else.
 - `compose` lists the Objects that a `Lamp` is made of, here one `HttpApi`. `${self.spec.url}`
-  is the `url` that you write for a lamp.
+  is the `url` that you write for a lamp. Such an expression may cut text too, as in
+  `${self.spec.url.split('/')[2]}`, and a whole number becomes text where a field takes text;
+  [`expressions.md`](../spec/expressions.md#functions-on-text) lists the functions.
 - `actions` is what one can do with a lamp. `show` calls the action `get` of the `HttpApi`,
   and `on` calls `post`. `defaultAction` is what runs when you name none.
 

@@ -11,14 +11,14 @@ import (
 	"github.com/up1x/up1x/kernel/schema"
 )
 
-// unread returns the value of vs with each value that a template reads not known yet. A
-// template that fails then fails whatever it reads.
-func unread(vs *expr.Values) (any, error) {
+// unread returns the value of vs, which s describes, with each value that a template reads
+// not known yet. A template that fails then fails whatever it reads.
+func unread(s *schema.Schema, vs *expr.Values) (any, error) {
 	var unknown []expr.Attribute
 	for _, name := range vs.Uses() {
 		unknown = append(unknown, expr.Attribute{name})
 	}
-	return vs.Eval(nil, unknown...)
+	return vs.Eval(s, nil, unknown...)
 }
 
 // isUnknown reports whether v stands for a value that is not known yet.
@@ -48,9 +48,13 @@ func checkKnown(s *schema.Schema, v any, vs *expr.Values, ptr, what string, fail
 			return !n.Flag(KeywordSensitive)
 		}
 		// A null may count as missing.
-		if t, ok := vs.JSONType(at); ok && t != "null" && !mayTake(n, t) {
+		if t, ok := vs.JSONType(at); ok && t != "null" && !takes(n, t) {
 			ts, _ := n.Types()
-			fail(ptr+at, "%s: the expression gives %s, want %s", what, t, strings.Join(ts, " or "))
+			hint := ""
+			if t == "number" && n.OnlyStrings() {
+				hint = "; write string(...) around it"
+			}
+			fail(ptr+at, "%s: the expression gives %s, want %s%s", what, t, strings.Join(ts, " or "), hint)
 		}
 		return false
 	})
@@ -60,6 +64,12 @@ func checkKnown(s *schema.Schema, v any, vs *expr.Values, ptr, what string, fail
 // integer.
 func mayTake(n schema.Node, t string) bool {
 	return allowsType(n, t) || t == "number" && allowsType(n, "integer")
+}
+
+// takes reports whether n allows some value that a template of the JSON type t gives: a whole
+// number and a bool become text where n takes only text.
+func takes(n schema.Node, t string) bool {
+	return mayTake(n, t) || (t == "integer" || t == "boolean") && n.OnlyStrings()
 }
 
 // checkInputs checks the inputs that the call gives, with at ptr and those of the action a
@@ -74,13 +84,13 @@ func (cc *ComposedCall) checkInputs(k *Kind, a *kinds.Action, ptr string, fail f
 	if vs == nil {
 		vs = expr.PlainValues(map[string]any{})
 	}
-	v, err := unread(vs)
+	s := callee.Inputs(cc.Action)
+	v, err := unread(s, vs)
 	if err != nil {
 		valueProblems(err, ptr, fail)
 		return
 	}
 	inputs, _ := v.(map[string]any)
-	s := callee.Inputs(cc.Action)
 	if s == nil {
 		if called := callee.Action(cc.Action); len(inputs) > 0 && called.Inputs == nil && called.InputsFrom == nil {
 			fail(ptr, "%s takes no inputs", what)

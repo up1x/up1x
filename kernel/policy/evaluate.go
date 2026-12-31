@@ -653,9 +653,12 @@ func (s Subject) owns(root, irreversible bool) bool {
 // ObjectValue returns obj as the variable object of an expression, whose spec
 // and labels are the effective ones.
 func ObjectValue(obj object.Object) map[string]any {
+	annotations := stringsValue(obj.Metadata.Annotations)
+	// It tells the kernel what to do with the object, and no rule goes by it.
+	delete(annotations, object.AnnotationOwnership)
 	meta := map[string]any{
 		"name": obj.Metadata.Name, "uid": obj.Metadata.UID,
-		"labels": stringsValue(obj.Metadata.Labels), "annotations": stringsValue(obj.Metadata.Annotations),
+		"labels": stringsValue(obj.Metadata.Labels), "annotations": annotations,
 	}
 	out := map[string]any{
 		"apiVersion": obj.APIVersion, "kind": obj.Kind, "metadata": meta,

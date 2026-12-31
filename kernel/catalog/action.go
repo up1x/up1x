@@ -3,6 +3,7 @@ package catalog
 import (
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/up1x/up1x/kernel/expr"
 	"github.com/up1x/up1x/kernel/kinds"
@@ -58,6 +59,45 @@ func (k *Kind) Inputs(action string) *schema.Schema {
 func (k *Kind) Outputs(action string) *schema.Schema {
 	if info := k.actions[action]; info != nil {
 		return info.outputs
+	}
+	return nil
+}
+
+// TypedOutputs returns the outputs of the action named action whose types the caller
+// writes, each with the name of the input that holds the type.
+func (k *Kind) TypedOutputs(action string) map[string]string {
+	s := k.Outputs(action)
+	if s == nil {
+		return nil
+	}
+	var out map[string]string
+	for _, name := range s.Root().Properties() {
+		for _, v := range s.Root().Property(name).Keyword(KeywordTypeFrom) {
+			if input, ok := v.(string); ok {
+				if out == nil {
+					out = map[string]string{}
+				}
+				out[name] = input
+			}
+		}
+	}
+	return out
+}
+
+// CheckTimeout refuses ms, the timeout in milliseconds that what starts a Run of the
+// action named action gives it, when that is longer than the action takes. An action of
+// a Composition runs no plugin, so none bounds it.
+func (k *Kind) CheckTimeout(action string, ms int64) error {
+	a := k.Action(action)
+	if a == nil || ms == 0 || k.composition != nil {
+		return nil
+	}
+	longest, err := a.LongestTimeout()
+	if err != nil {
+		return err
+	}
+	if ms > longest.Milliseconds() {
+		return fmt.Errorf("timeout %s is longer than %s, the longest that action %s of %s takes", kinds.DurationText(time.Duration(ms)*time.Millisecond), kinds.DurationText(longest), a.Name, k.Name())
 	}
 	return nil
 }
@@ -201,13 +241,13 @@ func (d *definition) traitsWhen() {
 				d.add(at+"/set/"+f, fmt.Sprintf("traitsWhen makes an action heavier, never lighter; %s of action %s is lighter than its traits", f, a.Name))
 				ok = false
 			}
-			p, err := env.Compile(w.If)
+			p, err := env.Compile(w.When)
 			switch {
 			case err != nil:
-				d.add(at+"/if", fmt.Sprintf("condition of traitsWhen: %v", err))
+				d.add(at+"/when", fmt.Sprintf("condition of traitsWhen: %v", err))
 				continue
 			case !p.ReturnsBool():
-				d.add(at+"/if", fmt.Sprintf("the condition of traitsWhen gives %s, not a bool", p.OutputType()))
+				d.add(at+"/when", fmt.Sprintf("the condition of traitsWhen gives %s, not a bool", p.OutputType()))
 				continue
 			case !ok:
 				continue

@@ -80,7 +80,7 @@ type Record struct {
 
 	// OverlayWriters holds, by the name of each Overlay that patched the object as its
 	// effective spec was rendered, the Writers of that Overlay then. It is empty when none
-	// did, and nil for an object that was not rendered since the store keeps it.
+	// did, and nil for an object that was not rendered.
 	OverlayWriters map[string]map[string]Writer `json:"overlayWriters,omitzero"`
 
 	// Files holds the files and folders of the workspace that the effective
@@ -114,9 +114,9 @@ type Record struct {
 }
 
 // Owners says which field manager owns each part of a declared object:
-// the object itself, each top-level field of its spec, each key of its
-// labels and annotations, and metadata.ownership. A part without an owner
-// counts as written through the API.
+// the object itself, each top-level field of its spec, and each key of its
+// labels and annotations. A part without an owner counts as written through
+// the API.
 type Owners struct {
 	// Object is the field manager that declared the object: the root files,
 	// a Package for its built-in objects, or one that writes through the
@@ -125,7 +125,6 @@ type Owners struct {
 	Spec        map[string]string `json:"spec,omitzero"`
 	Labels      map[string]string `json:"labels,omitzero"`
 	Annotations map[string]string `json:"annotations,omitzero"`
-	Ownership   string            `json:"ownership,omitzero"`
 }
 
 // Writer is the principal on whose behalf a part of a declared spec was written, and

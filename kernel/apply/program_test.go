@@ -42,6 +42,9 @@ func TestTheStoreKeepsWhoLastWroteEachPartOfASpec(t *testing.T) {
 		{"the person changes the file", upik, root, `{"image": "d"}`, false, map[string]store.Writer{root: person, mcp: byAPI}},
 		{"the person takes the field of the agent", upik, root, `{"image": "d", "env": {"A": "2"}}`, true, map[string]store.Writer{root: person}},
 		{"the agent removes a field of the file", agent, root, `{"env": {"A": "2"}}`, false, map[string]store.Writer{root: byFile}},
+		{"the person takes all of it", upik, "web", `{"env": {"A": "3"}}`, true, map[string]store.Writer{"web": person}},
+		{"the person leaves nothing of it", upik, "web", `{}`, false, map[string]store.Writer{"web": person}},
+		{"the agent applies nothing as it is", agent, root, `{}`, false, map[string]store.Writer{"web": person}},
 	} {
 		surface := principal.CLI
 		if step.manager == mcp {

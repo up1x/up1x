@@ -78,12 +78,18 @@ func TestClosedEnumsAndShapesAreChecked(t *testing.T) {
 		{"zero timeout", definition(`{"name": "a", "timeout": "0m"}`), "/spec/actions/0/timeout", "does not match pattern"},
 		{"expiry in days", manifest("Policy", "p", `{"decision": "require", "require": {"input": {"type": "approval", "expiresIn": "1d"}}}`), "/spec/require/input/expiresIn", "does not match pattern"},
 		{"timeout too long", definition(`{"name": "a", "timeout": "9999999999h"}`), "/spec/actions/0/timeout", "invalid duration"},
+		{"maxTimeout in days", definition(`{"name": "a", "maxTimeout": "7d"}`), "/spec/actions/0/maxTimeout", "does not match pattern"},
+		{"maxTimeout too long", definition(`{"name": "a", "maxTimeout": "9999999999h"}`), "/spec/actions/0/maxTimeout", "invalid duration"},
+		{"maxTimeout shorter than the timeout", definition(`{"name": "a", "timeout": "1h30m", "maxTimeout": "1h"}`), "/spec/actions/0/maxTimeout", "maxTimeout 1h is shorter than the timeout of action a, 1h30m"},
+		{"maxTimeout shorter than the default timeout", definition(`{"name": "a", "maxTimeout": "1m"}`), "/spec/actions/0/maxTimeout", "shorter than the timeout of action a, 5m"},
 		{"unknown field", manifest("Secret", "s", `{"keys": ["a"], "value": "hunter2"}`), "/spec/value", "unknown field"},
+		{"traitsWhen without its condition", definition(`{"name": "a", "traitsWhen": [{"if": "true", "set": {"privilege": "root"}}]}`), "/spec/actions/0/traitsWhen/0/if", "unknown field"},
 		{"missing field", manifest("RoleBinding", "b", `{"role": "r"}`), "/spec", `missing required field "subjects"`},
 		{"policy item not an object", manifest("Project", "p", `{"policies": ["deny all"]}`), "/spec/policies/0", "want object"},
 		{"project name in spec", manifest("Project", "p", `{"name": "shop"}`), "/spec/name", "not allowed"},
 		{"shorthand item name", manifest("Project", "p", `{"webapps": {"Shop": {}}}`), "/spec/webapps/Shop", "field name"},
-		{"shorthand item ownership", manifest("Project", "p", `{"webapps": {"shop": {"metadata": {"ownership": "adopted"}}}}`), "/spec/webapps/shop/metadata/ownership", "must be one of"},
+		{"shorthand item ownership", manifest("Project", "p", `{"webapps": {"shop": {"metadata": {"annotations": {"up1x.dev/ownership": "adopted"}}}}}`), "/spec/webapps/shop/metadata/annotations/up1x.dev~1ownership", "must be one of"},
+		{"shorthand item ownership outside the annotations", manifest("Project", "p", `{"webapps": {"shop": {"metadata": {"ownership": "observed"}}}}`), "/spec/webapps/shop/metadata/ownership", `unknown field "ownership"`},
 		{"package nested under spec", manifest("Package", "p", `{"package": {"version": "1.0.0"}}`), "/spec/package", "unknown field"},
 		{"package without version", manifest("Package", "p", `{"license": "MIT"}`), "/spec", `missing required field "version"`},
 		{"package version with v", manifest("Package", "p", `{"version": "v1.0.0"}`), "/spec/version", "v1.0.0"},
@@ -94,8 +100,10 @@ func TestClosedEnumsAndShapesAreChecked(t *testing.T) {
 		{"overlay patching the name", manifest("Overlay", "o", `{"target": {"kind": "WebApp", "name": "a"}, "patch": {"metadata": {"name": "b"}}}`), "/spec/patch/metadata/name", "unknown field"},
 		{"overlay patching the status", manifest("Overlay", "o", `{"target": {"kind": "WebApp", "name": "a"}, "patch": {"status": {}}}`), "/spec/patch/status", "unknown field"},
 		{"overlay removing a label", manifest("Overlay", "o", `{"target": {"kind": "WebApp", "name": "a"}, "patch": {"metadata": {"labels": {"env": null}}}}`), "/spec/patch/metadata/labels/env", `null would remove label "env"`},
-		{"overlay label of the kernel", manifest("Overlay", "o", `{"target": {"kind": "WebApp", "name": "a"}, "patch": {"metadata": {"labels": {"up1x.dev/parent": "x"}}}}`), "/spec/patch/metadata/labels/up1x.dev~1parent", "only the kernel writes"},
-		{"overlay annotation of the kernel", manifest("Overlay", "o", `{"target": {"kind": "WebApp", "name": "a"}, "patch": {"metadata": {"annotations": {"up1x.dev/note": null}}}}`), "/spec/patch/metadata/annotations/up1x.dev~1note", "only the kernel writes"},
+		{"overlay label of the kernel", manifest("Overlay", "o", `{"target": {"kind": "WebApp", "name": "a"}, "patch": {"metadata": {"labels": {"up1x.dev/parent": "x"}}}}`), "/spec/patch/metadata/labels/up1x.dev~1parent", "no Overlay writes"},
+		{"overlay annotation of the kernel", manifest("Overlay", "o", `{"target": {"kind": "WebApp", "name": "a"}, "patch": {"metadata": {"annotations": {"up1x.dev/note": null}}}}`), "/spec/patch/metadata/annotations/up1x.dev~1note", "no Overlay writes"},
+		{"overlay ownership", manifest("Overlay", "o", `{"target": {"kind": "WebApp", "name": "a"}, "patch": {"metadata": {"annotations": {"up1x.dev/ownership": "managed"}}}}`), "/spec/patch/metadata/annotations/up1x.dev~1ownership", "no Overlay writes"},
+		{"overlay taking the ownership away", manifest("Overlay", "o", `{"target": {"kind": "WebApp", "name": "a"}, "patch": {"metadata": {"annotations": {"up1x.dev/ownership": null}}}}`), "/spec/patch/metadata/annotations/up1x.dev~1ownership", "no Overlay writes"},
 		{"overlay label that is not a string", manifest("Overlay", "o", `{"target": {"kind": "WebApp", "name": "a"}, "patch": {"metadata": {"labels": {"replicas": 3}}}}`), "/spec/patch/metadata/labels/replicas", "want"},
 	}
 	for _, tt := range tests {
@@ -109,7 +117,7 @@ func TestClosedEnumsAndShapesAreChecked(t *testing.T) {
 func TestDurationsOfWholeUnitsAreAccepted(t *testing.T) {
 	t.Parallel()
 	for _, d := range []string{"10m", "24h", "1h30m", "90s", "1h1m1s"} {
-		if ps := validate(t, definition(`{"name": "a", "timeout": "`+d+`", "timeoutFrom": {"path": "spec.timeout", "max": "`+d+`"}}`)); ps != nil {
+		if ps := validate(t, definition(`{"name": "a", "timeout": "`+d+`", "timeoutFrom": {"path": "spec.timeout", "max": "`+d+`"}, "maxTimeout": "`+d+`"}`)); ps != nil {
 			t.Errorf("timeout %s: %v", d, ps)
 		}
 	}
@@ -129,7 +137,7 @@ func TestMetadataAManifestMayNotWrite(t *testing.T) {
 		{"owner references", secret(`{"name": "s", "ownerReferences": []}`), "/metadata/ownerReferences", "written by the kernel"},
 		{"finalizers", secret(`{"name": "s", "finalizers": ["x"]}`), "/metadata/finalizers", "written by the kernel"},
 		{"deletion timestamp", secret(`{"name": "s", "deletionTimestamp": "2026-12-12T00:00:00Z"}`), "/metadata/deletionTimestamp", "written by the kernel"},
-		{"adopted", secret(`{"name": "s", "ownership": "adopted"}`), "/metadata/ownership", "ownership must be"},
+		{"adopted", secret(`{"name": "s", "annotations": {"up1x.dev/ownership": "adopted"}}`), "/metadata/annotations/up1x.dev~1ownership", `must be "managed" or "observed"`},
 		{"namespace", secret(`{"name": "s", "namespace": "prod"}`), "/metadata/namespace", "not supported"},
 		{"uppercase name", secret(`{"name": "Shop"}`), "/metadata/name", "lowercase"},
 		{"dotted name", secret(`{"name": "a.b"}`), "/metadata/name", "lowercase"},
@@ -144,8 +152,8 @@ func TestMetadataAManifestMayNotWrite(t *testing.T) {
 		})
 	}
 	valid := []string{
-		secret(`{"name": "s", "namespace": "default", "ownership": "observed", "labels": {"env": "prod"}, "annotations": {"note": "x"}}`),
-		secret(`{"name": "s", "ownership": "managed"}`),
+		secret(`{"name": "s", "namespace": "default", "labels": {"env": "prod"}, "annotations": {"note": "x", "up1x.dev/ownership": "observed"}}`),
+		secret(`{"name": "s", "annotations": {"up1x.dev/ownership": "managed"}}`),
 		manifest("Definition", "things.example.dev", `{"group": "example.dev", "names": {"kind": "Thing", "plural": "things"}, "versions": [{"name": "v1"}]}`),
 		manifest("Package", "p", `{"version": "0.1.0-alpha.1+build.5", "plugin": {"type": "exec", "entry": "bin/p"}}`),
 	}

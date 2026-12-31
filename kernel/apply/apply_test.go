@@ -155,6 +155,10 @@ func TestReservedLabelIsRefusedFromTheFiles(t *testing.T) {
 	secret.Metadata.Annotations = map[string]string{run.AnnotationSecretField: "/outputs/token"}
 	_, err = e.try(apply.Request{FieldManager: root, Principal: upik, Objects: []object.Object{secret}})
 	refused(t, err, apply.ReasonReservedLabel)
+	// So is a label with the key of the one annotation that users write.
+	host.Metadata.Labels = map[string]string{object.AnnotationOwnership: "observed"}
+	_, err = e.try(apply.Request{FieldManager: "mcp", Principal: agent, Objects: []object.Object{host}})
+	refused(t, err, apply.ReasonReservedLabel)
 }
 
 func TestRevisionRecordsThePrincipalAndTheFieldManager(t *testing.T) {

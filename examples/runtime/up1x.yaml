@@ -18,4 +18,4 @@ services:
     ports: ["127.0.0.1:8080:80"]
 
 policies:
-  - { name: ask-before-reset, kind: Command, action: run, if: "object.metadata.name == 'reset'", approve: owner }
+  - { name: ask-before-reset, kind: Command, action: run, when: "object.metadata.name == 'reset'", approve: owner }

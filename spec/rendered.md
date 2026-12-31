@@ -237,9 +237,9 @@ The kernel writes the status of the parent:
 For each action of the kind, render derives from the effective spec:
 
 - **Traits:** the traits of the Definition, each unwritten one as its most
-  dangerous value, made heavier by each `traitsWhen` whose `if` holds for
+  dangerous value, made heavier by each `traitsWhen` whose `when` holds for
   `self` and then by the `traits` of the root files. They are written
-  complete. A `traitsWhen` whose `if` reads a value not known yet counts
+  complete. A `traitsWhen` whose `when` reads a value not known yet counts
   as holding. For an action of a Composition, the traits of the
   Definition are the heaviest of those of the actions its `calls` call,
   each field as the heaviest, with `idempotent` and `dryRun` true only
@@ -259,7 +259,8 @@ For each action of the kind, render derives from the effective spec:
   `timeoutFrom.max`, fails render. For an orchestrating action the
   timeout is that of one invoke, its `timeout` or 5m, and the value of the
   field that `timeoutFrom` names, when it is set, is `totalTimeoutMs`, the
-  bound of the whole Run.
+  bound of the whole Run. A Run that a step gives another timeout has
+  that one instead (`spec.timeoutMs`).
 - **Logs:** the value of the field that `logsFrom.path` names, `stored` or
   `ephemeral`, when it is not empty, or else the `logs` of the action, or
   `stored`. An action whose `logs` is `ephemeral` stays ephemeral. Another
@@ -276,8 +277,8 @@ A field is empty when the spec does not have it or its value is `null`.
 The plugin of a kind with an orchestrating action names, when it
 validates an object ([`apply.md`](apply.md#validation-by-plugins)), the
 actions that the object may run as child Runs: `calls`, each
-`{apiVersion, kind, name, action, retry}`, `name` empty for a target the
-spec does not write literally, or `{target, action, retry}` with the
+`{apiVersion, kind, name, action, retry, timeoutMs, field}`, `name` empty for a target the
+spec does not write literally, or `{target, action, retry, timeoutMs, field}` with the
 target written `<kind>/<name>`, which the kernel resolves as it resolves
 a reference when it takes the calls; one it cannot resolve refuses the
 object. The kernel keeps them with the digest of
@@ -321,7 +322,7 @@ the Composition.
 | `waiting` | `true` while the object waits for the outputs of others or does not render (`RenderFailed`): the other members, `spec` among them, are those of its last rendering. Left out otherwise. |
 | `failed` | For an object that is `RenderFailed`, why it does not render, also while its plugin has written another condition `Ready`. Left out otherwise. |
 | `actions` | Each action of the kind mapped to `{traits, reversibilityAssumed, agentic, callsUnknown, callerDir, timeoutMs, totalTimeoutMs, logs, inputs}`: its effective traits, whether its Runs carry [the folder of the caller](runs.md#the-folder-of-the-caller) (`callerDir`), whether the traits are `irreversible` only because nobody wrote a `reversibility` ([`runs.md`](runs.md#what-a-person-types)), whether it is agentic, whether they are the heaviest because the calls of an orchestrator it runs are not known, its timeout in milliseconds, the bound of a whole Run of an orchestrating action, its logs, and the JSON Schema of its inputs for an action with `inputsFrom`. |
-| `calls`, `callsFor` | For an object with an orchestrating action, its resolved calls, each `{apiVersion, kind, name, action, retry, uid, digest, traits, reversibilityAssumed}`, the last as in `actions`, and the digest of the effective spec they were named for. Left out while its plugin has named none for the spec. |
+| `calls`, `callsFor` | For an object with an orchestrating action, its resolved calls, each `{apiVersion, kind, name, action, retry, timeoutMs, field, uid, digest, traits, reversibilityAssumed}`, the last as in `actions`, and the digest of the effective spec they were named for. Left out while its plugin has named none for the spec. |
 | `stableDigest` | For a Composition, the digest of its effective spec with the values that children read from other children not known yet. |
 | `lifecycle` | For a Composition, the traits of its `converge` and its `delete`, each the heaviest of the traits of the actions that converge and delete its children. A step that none of its children has is left out. |
 | `composed` | For a Composition, its children in the order of `compose`, each `{id, object, digest}`, with `calls` and `callsFor`, as below but not resolved, for an orchestrator among them that is not stored yet. |

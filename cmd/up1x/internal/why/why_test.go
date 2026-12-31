@@ -43,6 +43,6 @@ func TestEachCauseIsALineAndAnUnknownOneIsNone(t *testing.T) {
 		t.Errorf("Lines (-want +got):\n%s", diff)
 	}
 	if got := why.Lines(map[string]any{"spec": nil}); got != nil {
-		t.Errorf("Lines of the plan of an older kernel = %q, want none", got)
+		t.Errorf("Lines of a plan without causes = %q, want none", got)
 	}
 }

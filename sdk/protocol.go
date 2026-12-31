@@ -193,9 +193,10 @@ type NewRun struct {
 	// given, starts with <name>/<source>/<id>/, the name of the object of
 	// OnBehalfOf and the event.
 	Event string
-	// Timeout, when set, bounds each invoke of the Run more tightly than
-	// the timeout of its action, such as the timeout of a step of an
-	// orchestrator. It counts in whole milliseconds.
+	// Timeout, when set, bounds each invoke of the Run in place of the
+	// timeout of its action, such as the timeout of a step of an
+	// orchestrator. It may be longer, up to the maxTimeout of the action. It
+	// counts in whole milliseconds.
 	Timeout time.Duration
 }
 
@@ -252,7 +253,10 @@ type validateResult struct {
 // after it fails, which the kernel allows only for an idempotent action.
 // Target, when set, names the target <kind>/<name>, such as command/hello,
 // in place of APIVersion, Kind and Name, and the kernel resolves it as a
-// reference.
+// reference. TimeoutMs is the timeout that the orchestrator gives the child
+// Run, or 0 when it gives none; the kernel refuses one that is longer than the
+// action takes. Field, when set, is the JSON Pointer of the call within the
+// object, where the kernel puts what is wrong with it.
 type StaticCall struct {
 	APIVersion string `json:"apiVersion,omitzero"`
 	Kind       string `json:"kind,omitzero"`
@@ -260,6 +264,8 @@ type StaticCall struct {
 	Target     string `json:"target,omitzero"`
 	Action     string `json:"action"`
 	Retry      bool   `json:"retry,omitzero"`
+	TimeoutMs  int64  `json:"timeoutMs,omitzero"`
+	Field      string `json:"field,omitzero"`
 }
 
 // ValidateRef is an object that the object to validate names in the field

@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/up1x/up1x/kernel/object"
 	"github.com/up1x/up1x/kernel/render"
 	"github.com/up1x/up1x/kernel/run"
 	"github.com/up1x/up1x/kernel/store"
@@ -15,7 +14,7 @@ import (
 // it is observed, or it is data.
 func (a *Applier) onlyForgotten(rec store.Record) bool {
 	k, lc := lifecycleOf(a.Catalog, rec)
-	return lc == nil || lc.Delete == "" || rec.Object.Metadata.Ownership == object.Observed || (k != nil && k.Spec != nil && k.Spec.Owner.Data)
+	return lc == nil || lc.Delete == "" || rec.Object.Metadata.Observed() || (k != nil && k.Spec != nil && k.Spec.Owner.Data)
 }
 
 // goesFirst adds d, which is deleted with rec, to deps when it refers to rec, and

@@ -10,8 +10,6 @@ import (
 
 	"github.com/up1x/up1x/kernel/apply"
 	"github.com/up1x/up1x/kernel/lock"
-	"github.com/up1x/up1x/kernel/store"
-	"github.com/up1x/up1x/kernel/userconfig"
 )
 
 // noLock checks that the workspace has no lock file.
@@ -143,39 +141,13 @@ func TestAnAgentIsNotTheFirstToApplyAWorkspace(t *testing.T) {
 	ruled.apply(apply.WorkspaceRequest{Principal: agent})
 }
 
-func TestAWorkspaceOfTheFirstAlphaGoesOn(t *testing.T) {
+func TestAPackageOfUp1xIsNotListed(t *testing.T) {
 	t.Parallel()
-	const digest = "sha256:0000000000000000000000000000000000000000000000000000000000000000"
-	e := newWorkspace(t, map[string]string{
-		"up1x.yaml": "up1x: 1\nproject: { name: shop }\npackages: [exec@^0.1.0-alpha.1]\ncommands: { hello: { argv: [echo, hi] } }\n",
-		lock.File: "# up1x.lock is written by up1x. Do not edit it by hand.\nschemaVersion: 1\npolicies: " + digest + "\ninterfaces: [{ name: notifiers.notify.up1x.dev, schema: " + digest + " }]\n" +
-			"packages:\n  - name: exec\n    source: exec@^0.1.0-alpha.1\n    version: 0.1.0-alpha.1\n    commit: 0123456789abcdef0123456789abcdef01234567\n    digest: " + digest + "\n",
-	})
+	e := newWorkspace(t, map[string]string{"up1x.yaml": "up1x: 1\nproject: { name: shop }\npackages: [exec@^0.1]\n"})
 	e.ws.Bundled = bundled(t)
-	root, err := os.OpenRoot(e.dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = root.Close() }()
-	locked, err := lock.FileDigest(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := e.cfg.Record(userconfig.TrustRecord{Path: e.dir, Lock: locked, Sources: digest, Profile: "local", Agents: true}, now); err != nil {
-		t.Fatal(err)
-	}
-	_, err = e.try(apply.WorkspaceRequest{})
-	if ae := refused(t, err, apply.ReasonInvalidSpec); !strings.Contains(ae.Message, `up1x.yaml:3:12: exec is part of up1x, so it is not listed under packages; remove "exec@^0.1.0-alpha.1"`) {
+	_, err := e.try(apply.WorkspaceRequest{})
+	if ae := refused(t, err, apply.ReasonInvalidSpec); !strings.Contains(ae.Message, `up1x.yaml:3:12: exec is part of up1x, so it is not listed under packages; remove "exec@^0.1"`) {
 		t.Errorf("message = %q, want the item with its line", ae.Message)
-	}
-	e.write("up1x.yaml", "up1x: 1\nproject: { name: shop }\ncommands: { hello: { argv: [echo, hi] } }\n")
-	res := e.apply(apply.WorkspaceRequest{})
-	if !slices.ContainsFunc(res.LockChanges, func(c string) bool { return strings.Contains(c, "Package exec is part of up1x now") }) {
-		t.Errorf("lock changes = %q, want that exec is part of up1x now", res.LockChanges)
-	}
-	e.noLock()
-	if !e.ws.TrustsAgents() {
-		t.Error("the trust of agents is gone")
 	}
 }
 
@@ -189,17 +161,4 @@ func TestTheFirstApplyOfTheOwnerCountsAlsoWhereARuleAppliesAlready(t *testing.T)
 	}
 	e.config("")
 	e.apply(apply.WorkspaceRequest{Principal: agent})
-}
-
-func TestAStoreOfTheFirstAlphaIsToldToBeAppliedAgain(t *testing.T) {
-	t.Parallel()
-	e := newWorkspace(t, wsFiles(devEntry))
-	e.apply(apply.WorkspaceRequest{SaveOnly: true})
-	// It recorded no digest of what it installed, nor which up1x that was.
-	if err := e.store.Tx(t.Context(), func(tx *store.Tx) error { return tx.SetInstalledContent(t.Context(), "") }); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := e.ws.Installed(t.Context()); err == nil || !strings.Contains(err.Error(), "applied with an older up1x") || !strings.Contains(err.Error(), "run up1x apply") {
-		t.Errorf("Installed = %v, want that an older up1x applied it", err)
-	}
 }

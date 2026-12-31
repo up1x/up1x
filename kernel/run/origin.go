@@ -73,8 +73,8 @@ func shapedByHand(ctx context.Context, tx *store.Tx, env Env, by string, rec sto
 // fromCommandLine returns policy.Subject.FromCommandLine of the object rec, which writes
 // through the API shaped as cs says: each of cs is a field of rec, or its declaration, that
 // up1x apply -f wrote. Any client may write as that field manager, so the surface of its
-// last write has to be the command line too, which an object from before the store kept it
-// does not tell. Whether an agent wrote it is for agentsOf to say.
+// last write has to be the command line too. Whether an agent wrote it is for agentsOf to
+// say.
 func fromCommandLine(rec store.Record, cs []render.Contribution) bool {
 	const cli = string(principal.CLI)
 	return len(cs) > 0 && !slices.ContainsFunc(cs, func(c render.Contribution) bool {
@@ -142,7 +142,7 @@ func targetKey(c Created) object.Key {
 // to write what a field manager declares of its spec, or of that of an Overlay that patches
 // it as it renders (Env.Overlays). One that the user trusts as themselves (Env.TrustAgents)
 // is none for what it applied from the files at the command line. An object without a
-// revision, one of whose Overlays nothing tells, and a child that its Composition no longer
+// writer, one of whose Overlays nothing tells, and a child that its Composition no longer
 // declares, do not tell.
 func agentsOf(ctx context.Context, tx *store.Tx, env Env, rec store.Record) ([]string, error) {
 	for render.IsChild(rec) {
@@ -156,11 +156,7 @@ func agentsOf(ctx context.Context, tx *store.Tx, env Env, rec store.Record) ([]s
 		}
 		rec = parent
 	}
-	own, err := WritersOf(ctx, tx, rec)
-	if err != nil {
-		return nil, err
-	}
-	wrote := []map[string]store.Writer{own}
+	wrote := []map[string]store.Writer{rec.Writers}
 	if env.Overlays != nil {
 		overlays, err := env.Overlays(ctx, rec)
 		if err != nil {
@@ -190,19 +186,6 @@ func agentsOf(ctx context.Context, tx *store.Tx, env Env, rec store.Record) ([]s
 		}
 	}
 	return out, nil
-}
-
-// WritersOf returns store.Record.Writers of rec, or nil when nothing tells who wrote it.
-func WritersOf(ctx context.Context, tx *store.Tx, rec store.Record) (map[string]store.Writer, error) {
-	if len(rec.Writers) > 0 {
-		return rec.Writers, nil
-	}
-	// It was written before the store kept them.
-	last, _, ok, err := LastApplier(ctx, tx, rec.Object.Key())
-	if err != nil || !ok {
-		return nil, err
-	}
-	return map[string]store.Writer{"": {Principal: last.String()}}, nil
 }
 
 // agentsAbove returns policy.Request.Agents and InputAgents of the Run c: wrote are those of

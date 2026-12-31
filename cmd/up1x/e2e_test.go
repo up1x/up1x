@@ -464,10 +464,11 @@ func TestTheOutputOfAnEphemeralCommandIsPrintedAndNeverStored(t *testing.T) {
 
 func TestARunWithoutAllowAwaitsApproval(t *testing.T) {
 	t.Parallel()
-	w := started(t)
-	r := w.up1x(nil, "run", "host/local", "--", "true")
+	s, _ := itemServer(t)
+	w := httpWorld(t, "httpapis:\n  uji: { baseURL: \""+s.URL+"\" }\n")
+	r := w.up1x(nil, "run", "httpapi/uji", "post", "--with", "path=/items/1")
 	if r.code != 4 || !strings.Contains(r.stderr, "up1x approve") {
-		t.Fatalf("run host/local -- true = %d %q, want 4 and the approve command", r.code, r.stderr)
+		t.Fatalf("run httpapi/uji post = %d %q, want 4 and the approve command", r.code, r.stderr)
 	}
 	name := awaited(t, r)
 	if a := w.up1x(nil, "approve", name); a.code != 0 {
@@ -481,7 +482,14 @@ func TestAnAllowThatNamesTheBuiltInHostFreesItsCommands(t *testing.T) {
 	w.write("up1x.yaml", w.entry()+"---\napiVersion: up1x.dev/v1alpha1\nkind: Policy\nmetadata: { name: this-machine }\n"+
 		"spec: { match: { names: [host/local], actions: [exec] }, decision: allow }\n")
 	w.must("apply")
-	if r := w.must("run", "host/local", "--", "true"); !strings.Contains(r.stderr, "Succeeded") {
+	// An agent is the one to ask, as a person who types it is not asked.
+	agent := []string{"UP1X_AGENT=1"}
+	if r := w.up1x(agent, "run", "host/local", "--", "true"); r.code != 4 {
+		t.Errorf("run by an agent = %d %q, want it to wait for an approval, as the Policy does not name the agent", r.code, r.stderr)
+	}
+	w.write("up1x.yaml", strings.Replace(w.entry(), "match: { names: [host/local]", "match: { principals: [\"agent:"+strings.TrimPrefix(w.envValue("USER"), "user:")+"\"], names: [host/local]", 1))
+	w.must("apply")
+	if r := w.up1x(agent, "run", "host/local", "--", "true"); r.code != 0 || !strings.Contains(r.stderr, "Succeeded") {
 		t.Errorf("run printed %q, want it to succeed without an approval", r.stderr)
 	}
 }

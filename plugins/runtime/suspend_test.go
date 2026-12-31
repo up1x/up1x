@@ -276,7 +276,7 @@ func TestTheControllerNeverRunsNorStopsASuspendedService(t *testing.T) {
 	f.add("container", webContainer, scope).State.Running = true
 	k := &kernelFake{}
 	o := service(nil)
-	o.Metadata["ownership"], o.Spec["backend"], o.Spec["suspend"] = "observed", backendDocker, true
+	o.Metadata["annotations"], o.Spec["backend"], o.Spec["suspend"] = ownership("observed"), backendDocker, true
 	if err := k.plugin(f).serviceReconcile(t.Context(), o); err != nil || readyOf(k.statuses[0])["reason"] != "Running" {
 		t.Errorf("reconcile of an observed one = %v, statuses %v; want Running", err, k.statuses)
 	}

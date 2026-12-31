@@ -3,8 +3,10 @@ package exec
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -84,6 +86,23 @@ func TestSSHCommandsGetTheirArgumentsAndSecretInputs(t *testing.T) {
 	for name, invoke := range map[string]func(string, string, string, map[string]any, map[string]any, string) outcome{"user": k.invoke, "root": k.invokeRoot} {
 		if o := invoke("Command", "c", "run", spec, inputs, t.TempDir()); o.err != nil || o.logs["stdout"] != printed {
 			t.Errorf("%s: run = %v, stdout %q, want %q", name, o.err, o.logs["stdout"], printed)
+		}
+	}
+}
+
+func TestSSHGivesWhatTheProgramWritesAsAValue(t *testing.T) {
+	k := sshPlugin(t, sshPassword())
+	inputs := func(args ...string) map[string]any {
+		return map[string]any{"args": args, "env": map[string]any{"GREETING": "hi"}, "stdin": map[string]any{"a": 1}, "output": "object"}
+	}
+	script := []string{"sh", "-c", `printf '{"who": "%s", "env": "%s", "in": %s}' "$(id -un)" "$GREETING" "$(cat)"; echo err >&2`}
+	for name, o := range map[string]outcome{
+		"srv":  k.invoke("Host", "server", "exec", on("srv", "localhost", nil), inputs(script...), t.TempDir()),
+		"root": k.invokeRoot("Host", "server", "exec-root", on("srv", "localhost", nil), inputs(script...), t.TempDir()),
+	} {
+		want := map[string]any{"who": name, "env": "hi", "in": map[string]any{"a": json.Number("1")}}
+		if got := valueIn(o); o.err != nil || !reflect.DeepEqual(got, want) || o.logs["stdout"] != "" || !strings.Contains(o.logs["stderr"], "err\n") {
+			t.Errorf("%s: %v, value %v, logs %v; want %v", name, o.err, got, o.logs, want)
 		}
 	}
 }

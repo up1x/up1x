@@ -72,7 +72,7 @@
     "timeoutMs": {
       "type": "integer",
       "minimum": 1,
-      "description": "Bounds each invoke of the Run more tightly than the timeout of its action, in milliseconds, such as the timeout of a step of an orchestrator. A longer bound changes nothing.",
+      "description": "Bounds each invoke of the Run in place of the timeout of its action, in milliseconds, such as the timeout of a step of an orchestrator. One longer than the maxTimeout of the action is refused.",
       "maximum": 604800000
     }
   },

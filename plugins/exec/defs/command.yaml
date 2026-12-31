@@ -96,7 +96,7 @@ spec:
           exitCode: { type: integer }
       traits: { privilege: user, runsPrograms: true }
       traitsWhen:
-        - if: self.spec.privileged
+        - when: self.spec.privileged
           set: { privilege: root }
       timeoutFrom: { path: spec.timeout, max: 24h }
       logsFrom: { path: spec.logs }

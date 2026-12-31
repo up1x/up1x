@@ -97,11 +97,27 @@ spec:
             items: { type: string }
             x-up1x-args: true
             description: The program and its arguments.
+          output:
+            anyOf:
+              - enum: [string, integer, number, boolean, object, array]
+              - type: object
+            description: "The type of what the program writes on standard output, as the name of a JSON type or a JSON Schema. That is then the output value, and not in the log: for string, or a schema with type: string, a text without its last line breaks, and for any other read as JSON."
+          env:
+            type: object
+            additionalProperties: { type: string }
+            propertyNames: { pattern: "^[^=\\s]+$" }
+            description: Environment variables added to those of the user. They are not secret.
+          stdin: { description: "What the program reads on standard input: a text as it is, any other value as JSON." }
+          dir: { type: string, description: "The folder to run in, relative to the workspace. A Host with ssh has none." }
       outputs:
         type: object
         properties:
           exitCode: { type: integer }
-      traits: { effect: write, reversibility: irreversible, idempotent: false, dryRun: false, privilege: user, runsPrograms: true }
+          value: { x-up1x-type-from: output, description: "What the program wrote, of the type that output says. Only with output." }
+      # What a program does is not known here, so reversibility is not written, as for a Command.
+      traits: { privilege: user, runsPrograms: true }
+      concurrency: none
+      maxTimeout: 24h
     - name: exec-root
       description: Run a program with arguments as root, through sudo, or as become says on a Host with ssh, and without a shell.
       inputs:
@@ -114,11 +130,40 @@ spec:
             items: { type: string }
             x-up1x-args: true
             description: The program and its arguments.
+          output:
+            anyOf:
+              - enum: [string, integer, number, boolean, object, array]
+              - type: object
+            description: "The type of what the program writes on standard output, as the name of a JSON type or a JSON Schema. That is then the output value, and not in the log: for string, or a schema with type: string, a text without its last line breaks, and for any other read as JSON."
+          env:
+            type: object
+            additionalProperties: { type: string }
+            propertyNames: { pattern: "^[^=\\s]+$" }
+            description: Environment variables added to those of the user. They are not secret.
+          stdin: { description: "What the program reads on standard input: a text as it is, any other value as JSON." }
+          dir: { type: string, description: "The folder to run in, relative to the workspace. A Host with ssh has none." }
       outputs:
         type: object
         properties:
           exitCode: { type: integer }
+          value: { x-up1x-type-from: output, description: "What the program wrote, of the type that output says. Only with output." }
       traits: { effect: write, reversibility: irreversible, idempotent: false, dryRun: false, privilege: root, runsPrograms: true }
+      concurrency: none
+      maxTimeout: 24h
+    - name: write
+      description: Write a file. A Host with ssh does not do that yet.
+      inputs:
+        type: object
+        required: [path, content]
+        properties:
+          path: { type: string, minLength: 1, description: "The file, relative to the workspace or absolute. The folders on the way are made." }
+          content: { description: "What the file then holds: a text as it is, any other value as JSON." }
+      outputs:
+        type: object
+        properties:
+          path: { type: string, description: The absolute path of the file. }
+      traits: { effect: write, idempotent: true, dryRun: false, privilege: user, runsPrograms: false }
+      concurrency: none
     - name: probe
       description: Read the facts of the machine into the status.
       outputs:

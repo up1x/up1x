@@ -502,10 +502,10 @@ func TestEntryFileThatCannotBeRead(t *testing.T) {
 	}
 }
 
-func TestShorthandOwnershipAndAnnotations(t *testing.T) {
+func TestShorthandAnnotations(t *testing.T) {
 	t.Parallel()
 	files := mustLoad(t, tree(t, map[string]string{
-		"up1x.yaml": "up1x: 1\nproject: { name: shop }\ndatabases:\n  main:\n    size: 10\n    metadata: { ownership: observed, annotations: { note: x } }\n  b: {}\n",
+		"up1x.yaml": "up1x: 1\nproject: { name: shop }\ndatabases:\n  main:\n    size: 10\n    metadata: { annotations: { note: x, up1x.dev/ownership: observed } }\n  b: {}\n",
 	}))
 	if len(files.Shorthands) != 2 {
 		t.Fatalf("Shorthands = %+v", files.Shorthands)
@@ -514,7 +514,7 @@ func TestShorthandOwnershipAndAnnotations(t *testing.T) {
 	if b.Metadata.Name != "b" || len(b.Spec) != 0 {
 		t.Errorf("first shorthand = %+v, want b", b)
 	}
-	wantMeta := object.Meta{Name: "main", Annotations: map[string]string{"note": "x"}, Ownership: object.Observed}
+	wantMeta := object.Meta{Name: "main", Annotations: map[string]string{"note": "x", object.AnnotationOwnership: "observed"}}
 	if diff := cmp.Diff(wantMeta, main.Metadata); diff != "" {
 		t.Errorf("metadata (-want +got):\n%s", diff)
 	}

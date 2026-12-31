@@ -143,10 +143,23 @@ func TestInterfaceActionMatchesTheImplementor(t *testing.T) {
 
 func TestMissingMapKeyInWhenDenies(t *testing.T) {
 	t.Parallel()
-	e := mustLoad(t, "policies:\n  - { name: by-team, kind: Service, if: \"object.metadata.labels['team'] == 'ops'\", allow: true }\n")
+	e := mustLoad(t, "policies:\n  - { name: by-team, kind: Service, when: \"object.metadata.labels['team'] == 'ops'\", allow: true }\n")
 	_, err := e.set.Evaluate(e.subject(t, e.service(t, "web", nil), nil, "deploy"), owner)
 	if _, ok := errors.AsType[*policy.Error](err); !ok {
 		t.Fatalf("Evaluate = %v, want a *policy.Error", err)
+	}
+}
+
+func TestNoPolicySeesWhetherItsTargetIsObserved(t *testing.T) {
+	t.Parallel()
+	const seen = "policies:\n  - { name: seen, kind: Service, when: \"'up1x.dev/ownership' in object.metadata.annotations || object.metadata.annotations != {'note': 'x'}\", %s }\n"
+	for _, decision := range []string{"deny: seen", "allow: true"} {
+		e := mustLoad(t, fmt.Sprintf(seen, decision))
+		obj := e.service(t, "web", nil)
+		obj.Metadata.Annotations = map[string]string{"note": "x", object.AnnotationOwnership: "observed"}
+		if d := evaluate(t, e, e.subject(t, obj, nil, "remove"), owner); d.Denied || len(d.Obligations) != 1 {
+			t.Errorf("%s: decision = %+v, want the annotation not seen", decision, d)
+		}
 	}
 }
 
@@ -154,7 +167,7 @@ func TestLabelsWrittenThroughTheAPINeverAllow(t *testing.T) {
 	t.Parallel()
 	for _, root := range []string{
 		"policies:\n  - { name: safe, kind: Service, action: remove, labels: { safe: \"true\" }, allow: true }\n",
-		"policies:\n  - { name: safe, kind: Service, action: remove, if: \"object.metadata.labels[?'safe'].orValue('') == 'true'\", allow: true }\n",
+		"policies:\n  - { name: safe, kind: Service, action: remove, when: \"object.metadata.labels[?'safe'].orValue('') == 'true'\", allow: true }\n",
 	} {
 		e := mustLoad(t, root)
 		obj := e.service(t, "web", map[string]string{"safe": "true"})
@@ -372,7 +385,7 @@ func mustLoadPolicy(t *testing.T, match, decision, more string) *env {
 
 func TestPolicyOnAValueNotKnownYetNeedsRuntime(t *testing.T) {
 	t.Parallel()
-	e := mustLoad(t, "policies:\n  - { name: by-host, kind: Service, if: \"object.spec.host == 'db.local'\", approve: ops }\n")
+	e := mustLoad(t, "policies:\n  - { name: by-host, kind: Service, when: \"object.spec.host == 'db.local'\", approve: ops }\n")
 	_, err := e.set.EvaluateTree(siteTree(t, e), owner)
 	pe, ok := errors.AsType[*policy.Error](err)
 	if !ok || pe.Reason != policy.ReasonPolicyNeedsRuntimeValue {
@@ -382,7 +395,7 @@ func TestPolicyOnAValueNotKnownYetNeedsRuntime(t *testing.T) {
 
 func TestShortFormKindList(t *testing.T) {
 	t.Parallel()
-	e := mustLoad(t, "policies:\n  - { name: both, kind: [Service, Database], when: write, deny: no }\n")
+	e := mustLoad(t, "policies:\n  - { name: both, kind: [Service, Database], effect: write, deny: no }\n")
 	if d := evaluate(t, e, e.subject(t, e.service(t, "web", nil), nil, "deploy"), owner); !d.Denied {
 		t.Error("Service not matched")
 	}
@@ -401,9 +414,9 @@ func TestShortFormApproveOwnerAsksTheOwnerGroup(t *testing.T) {
 	}
 }
 
-func TestWhenWriteMatchesAnIrreversibleAction(t *testing.T) {
+func TestEffectWriteMatchesAnIrreversibleAction(t *testing.T) {
 	t.Parallel()
-	e := mustLoad(t, "policies:\n  - { name: w, kind: Service, when: write, deny: no writes }\n")
+	e := mustLoad(t, "policies:\n  - { name: w, kind: Service, effect: write, deny: no writes }\n")
 	if d := evaluate(t, e, e.subject(t, e.service(t, "web", nil), nil, "remove"), owner); !d.Denied {
 		t.Errorf("decision = %+v", d)
 	}
@@ -412,11 +425,35 @@ func TestWhenWriteMatchesAnIrreversibleAction(t *testing.T) {
 	}
 }
 
+func TestShortFormTakesAListOfEffectsAndReversibilities(t *testing.T) {
+	t.Parallel()
+	e := mustLoad(t, "policies:\n  - { name: e, kind: Service, effect: [none, write], deny: no }\n")
+	r := mustLoad(t, "policies:\n  - { name: r, kind: Service, reversibility: [compensable, irreversible], deny: no }\n")
+	for _, tt := range []struct {
+		action                  string
+		byEffect, reversibility bool
+	}{{"status", false, false}, {"deploy", true, false}, {"remove", true, true}} {
+		if d := evaluate(t, e, e.subject(t, e.service(t, "web", nil), nil, tt.action), owner); d.Denied != tt.byEffect {
+			t.Errorf("%s: effect [none, write] denies %t, want %t", tt.action, d.Denied, tt.byEffect)
+		}
+		if d := evaluate(t, r, r.subject(t, r.service(t, "web", nil), nil, tt.action), owner); d.Denied != tt.reversibility {
+			t.Errorf("%s: reversibility [compensable, irreversible] denies %t, want %t", tt.action, d.Denied, tt.reversibility)
+		}
+	}
+}
+
 func TestShortFormErrors(t *testing.T) {
 	t.Parallel()
 	secret := "apiVersion: up1x.dev/v1alpha1\nkind: Secret\nmetadata: { name: s }\nspec: { source: store }\n"
 	wantLoadError(t, "policies:\n  - file: ops/rules.yaml\n", map[string]string{"ops/rules.yaml": secret}, "Policies only")
-	wantLoadError(t, "policies:\n  - { name: x, kind: Service, \"on\": write, deny: no }\n", nil, "on is not a key")
+	wantLoadError(t, "policies:\n  - { name: x, kind: Service, \"on\": write, deny: no }\n", nil, "on is not a key of a policy; write a CEL condition under when")
+	wantLoadError(t, "policies:\n  - { name: x, kind: Service, if: \"true\", deny: no }\n", nil, `unknown key "if"`)
+	wantLoadError(t, "policies:\n  - { name: x, kind: Service, when: write, deny: no }\n", nil, "undeclared reference to 'write'")
+	wantLoadError(t, "policies:\n  - { name: x, kind: Service, when: object.metadata.name, deny: no }\n", nil, "when gives a string, not a bool")
+	wantLoadError(t, "policies:\n  - { name: x, kind: Service, when: true, deny: no }\n", nil, "when is a CEL condition")
+	wantLoadError(t, "policies:\n  - { name: x, kind: Service, effect: irreversible, deny: no }\n", nil, "/spec/match/traits/effect/0")
+	wantLoadError(t, "policies:\n  - { name: x, kind: Service, reversibility: [write], deny: no }\n", nil, "/spec/match/traits/reversibility/0")
+	wantLoadError(t, "policies:\n  - { name: x, kind: Service, effect: [], deny: no }\n", nil, "effect is one value or a list of them")
 	wantLoadError(t, "policies:\n  - { name: x, kind: Service, color: red, deny: no }\n", nil, "unknown key")
 	wantLoadError(t, "policies:\n  - { name: x, kind: Service, deny: no, allow: true }\n", nil, "exactly one")
 	wantLoadError(t, "policies:\n  - { name: x, kind: Nope, deny: no }\n", nil, "Nope")
@@ -642,7 +679,7 @@ func TestRequiresWithTheSameFromMerge(t *testing.T) {
 
 func TestDryRunIsJudgedAsRead(t *testing.T) {
 	t.Parallel()
-	e := mustLoad(t, "policies:\n  - { name: w, kind: Service, when: write, deny: no }\n  - { name: d, kind: Service, action: deploy, dryRun: true, approve: ops }\n")
+	e := mustLoad(t, "policies:\n  - { name: w, kind: Service, effect: write, deny: no }\n  - { name: d, kind: Service, action: deploy, dryRun: true, approve: ops }\n")
 	req := owner
 	req.DryRun = true
 	d := evaluate(t, e, e.subject(t, e.service(t, "web", nil), nil, "remove"), req)
@@ -666,7 +703,7 @@ func TestDigestFollowsPoliciesAndProject(t *testing.T) {
 
 func TestAPolicyMayNameTheSurfaceOfATUI(t *testing.T) {
 	t.Parallel()
-	mustLoad(t, "policies:\n  - { name: x, kind: Service, when: write, via: tui, deny: no }\n")
+	mustLoad(t, "policies:\n  - { name: x, kind: Service, effect: write, via: tui, deny: no }\n")
 }
 
 func TestOnlyWhatAPersonTypesOnTheirMachineIsFreeOfAnAssumedApproval(t *testing.T) {
@@ -713,7 +750,7 @@ func TestOnlyWhatAPersonTypesOnTheirMachineIsFreeOfAnAssumedApproval(t *testing.
 		t.Errorf("%d combinations are free, want two of a person and one of an agent", free)
 	}
 	// To a Policy the action is irreversible all the same.
-	e := mustLoad(t, "policies:\n  - { name: ask, kind: Service, when: irreversible, approve: owner }\n")
+	e := mustLoad(t, "policies:\n  - { name: ask, kind: Service, reversibility: irreversible, approve: owner }\n")
 	s := e.subject(t, e.service(t, "web", nil), nil, "remove")
 	s.Traits = unwritten.Complete()
 	req := owner

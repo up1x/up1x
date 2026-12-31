@@ -50,6 +50,9 @@ type SudoCommand struct {
 	Env map[string]string
 	// Stdin is what the program reads on its standard input.
 	Stdin string
+	// Stdout, when set, gets what the program writes on its standard output, in
+	// place of the log of the Run.
+	Stdout io.Writer
 }
 
 // maxHeld bounds what is held back of standard error, and is more than sudo
@@ -92,7 +95,7 @@ func realSystem() sudoSystem {
 
 // Sudo runs c as root, for an action that runs with privilege root, and
 // returns the exit code of the program. Its output goes to the log of the
-// Run.
+// Run, that on standard output to c.Stdout when that is set.
 //
 // It runs the sudo of SystemProgram, never one of PATH, once, with -k, so
 // that sudo neither uses nor fills its own cache of credentials: the one
@@ -142,7 +145,7 @@ func runSudo(ctx context.Context, r *Request, c SudoCommand, sys sudoSystem) (in
 			return 0, &Error{Code: CodeInvalidInput, Reason: "InvalidEnvName", Message: fmt.Sprintf("%q cannot name an environment variable", name)}
 		}
 	}
-	s := &sudoRun{sys: sys, r: r, argv: c.Argv, input: c.Stdin, events: make(chan sudoEvent), gone: make(chan struct{}), seen: map[int]time.Time{}}
+	s := &sudoRun{sys: sys, r: r, argv: c.Argv, input: c.Stdin, stdout: c.Stdout, events: make(chan sudoEvent), gone: make(chan struct{}), seen: map[int]time.Time{}}
 	defer close(s.gone)
 	if err := s.start(ctx, c); err != nil {
 		return 0, err
@@ -170,6 +173,8 @@ type sudoRun struct {
 	r     *Request
 	argv  []string
 	input string
+	// stdout is SudoCommand.Stdout.
+	stdout io.Writer
 
 	// path is the program sudo, or empty when the program runs without it.
 	path   string
@@ -327,7 +332,7 @@ func (s *sudoRun) wait(ctx context.Context) (int, error) {
 			case e.ended:
 				return s.finish(ctx, e.err)
 			case e.stream == "stdout":
-				_ = s.r.Log("stdout", string(e.data))
+				s.out(e.data)
 			default:
 				s.stderr(ctx, e.data)
 			}
@@ -343,6 +348,15 @@ func (s *sudoRun) wait(ctx context.Context) (int, error) {
 			poll.Reset(every)
 		}
 	}
+}
+
+// out takes what the program wrote on standard output.
+func (s *sudoRun) out(data []byte) {
+	if s.stdout != nil {
+		_, _ = s.stdout.Write(data)
+		return
+	}
+	_ = s.r.Log("stdout", string(data))
 }
 
 // stderr takes what came on standard error: what sudo asks and says until
@@ -679,6 +693,8 @@ func (s *sudoRun) drain(d time.Duration) bool {
 			case e.stream == "stderr" && s.state != sudoRuns:
 				s.held = append(s.held, e.data...)
 				s.held = s.held[max(0, len(s.held)-2*maxHeld):]
+			case e.stream == "stdout":
+				s.out(e.data)
 			default:
 				_ = s.r.Log(e.stream, string(e.data))
 			}

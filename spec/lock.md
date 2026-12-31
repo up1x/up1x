@@ -62,11 +62,6 @@ packages:
   the proposal as written. A proposal that the root files do not refer
   to is not listed.
 
-A file that up1x 0.1.0-alpha.1 wrote is read too. It has besides `policies`, the
-digest of the Policies, `interfaces`, those that the kernel brings, local Packages,
-which have no `commit`, `officialSource`, and Packages that are part of up1x now.
-None of them counts any more, and the next apply writes the file without them.
-
 up1x writes the file the same way every time: the members in the order
 above, lists sorted, two spaces of indentation, and the comment on the
 first line. The same content always gives the same bytes, so a lock that

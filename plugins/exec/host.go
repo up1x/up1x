@@ -5,9 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/user"
+	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 
 	"github.com/up1x/up1x/sdk"
@@ -18,11 +21,15 @@ const (
 	kindCommand = "Command"
 	// hostAPIVersion is the apiVersion of Host.
 	hostAPIVersion = "exec.up1x.dev/v1alpha1"
+	// ReasonInvalidOutput is that of a program that wrote more than the output value takes.
+	// The kernel says the same of one that is not of its type.
+	ReasonInvalidOutput = "InvalidOutput"
 )
 
 // hostExec runs the program of inputs.args in the workspace, for the
 // actions exec and exec-root: the traits of the Run say whether it runs as
-// root.
+// root. With inputs.output, what the program writes becomes the output value, of the type
+// that it says, in place of the log. The kernel checks that type.
 func hostExec(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
 	h, err := hostOf(r.Object)
 	if err != nil {
@@ -36,10 +43,97 @@ func hostExec(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
 		return nil, invalid("NoProgram", "args names no program")
 	}
 	p := program{argv: args, env: map[string]string{}}
-	if h == nil {
+	dir, _ := r.Inputs["dir"].(string)
+	switch {
+	case h == nil && dir == "":
 		p.dir = r.Workspace
+	case h == nil:
+		if p.dir, err = inWorkspace(r.Workspace, "dir", dir); err != nil {
+			return nil, err
+		}
+	case dir != "":
+		return nil, invalid(ReasonWorkdirOnRemoteHost, "dir is a folder of the workspace, which "+h.name+" does not have; the program runs in the home of the user there")
 	}
-	return runOn(ctx, r, h, p)
+	env, _ := r.Inputs["env"].(map[string]any)
+	for k, v := range env {
+		p.env[k], _ = v.(string)
+	}
+	if in, ok := r.Inputs["stdin"]; ok {
+		if p.stdin, err = inputText(in); err != nil {
+			return nil, err
+		}
+	}
+	typ, typed := r.Inputs["output"]
+	if !typed {
+		return runOn(ctx, r, h, p)
+	}
+	p.stdout = &captured{}
+	res, err := runOn(ctx, r, h, p)
+	text := strings.ToValidUTF8(string(p.stdout.b), "\uFFFD")
+	if err == nil && p.stdout.more {
+		err = sdk.Errorf(ReasonInvalidOutput, fmt.Sprintf("%s wrote more than %d KiB, the most that output takes; have it write to a file", args[0], maxCaptured>>10))
+	}
+	if err != nil {
+		// It has no value then, and what it wrote may say why. What was cut may end within a
+		// secret, which the kernel would not know to mask.
+		if p.stdout.more {
+			text = fmt.Sprintf("up1x: what %s wrote is not in this log, as it is more than %d KiB\n", args[0], maxCaptured>>10)
+		}
+		_ = r.Log("stdout", text)
+		return nil, err
+	}
+	res.Outputs["value"] = valueOf(typ, text)
+	return res, nil
+}
+
+// valueOf reads text, what a program wrote, as typ says: as a text for string, and else as
+// JSON. What is no JSON stays a text, for the kernel to say that it is not of the type.
+func valueOf(typ any, text string) any {
+	text = strings.TrimRight(text, "\r\n")
+	if s, ok := typ.(map[string]any); ok {
+		typ = s["type"]
+	}
+	if typ == "string" {
+		return text
+	}
+	d := json.NewDecoder(strings.NewReader(text))
+	d.UseNumber()
+	var v any
+	if err := d.Decode(&v); err != nil {
+		return text
+	}
+	if _, err := d.Token(); !errors.Is(err, io.EOF) {
+		return text
+	}
+	return v
+}
+
+// hostWrite writes a file on this machine. One that is new is for its owner alone, and one
+// that is there keeps who may read it.
+func hostWrite(_ context.Context, r *sdk.Request) (*sdk.Result, error) {
+	h, err := hostOf(r.Object)
+	if err != nil {
+		return nil, err
+	}
+	if h != nil {
+		return nil, invalid("NotSupported", "write is not supported yet on "+h.name+", a Host with ssh; run a program there that writes the file, with stdin")
+	}
+	path, _ := r.Inputs["path"].(string)
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(r.Workspace, path)
+	}
+	text, err := inputText(r.Inputs["content"])
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, sdk.Errorf("WriteFailed", err.Error())
+	}
+	// shortcut: a write that is cut off loses what the file held; write beside it and rename once a file matters that much.
+	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+		return nil, sdk.Errorf("WriteFailed", err.Error())
+	}
+	return &sdk.Result{Outputs: map[string]any{"path": path}}, nil
 }
 
 // hostProbe writes the facts of the machine into the status of the Host.
@@ -129,9 +223,12 @@ func inputText(v any) (string, error) {
 	if s, ok := v.(string); ok {
 		return s, nil
 	}
-	b, err := json.Marshal(v)
-	if err != nil {
+	var b strings.Builder
+	e := json.NewEncoder(&b)
+	// A person may read it, so & stays &.
+	e.SetEscapeHTML(false)
+	if err := e.Encode(v); err != nil {
 		return "", fmt.Errorf("encode input: %w", err)
 	}
-	return string(b), nil
+	return strings.TrimSuffix(b.String(), "\n"), nil
 }

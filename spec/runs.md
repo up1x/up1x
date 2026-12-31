@@ -105,7 +105,7 @@ action and the key:
 ### Retrying a Run
 
 `up1x run retry <run>` (`api/run` with `retryOf`) makes a new Run with
-`spec.retryOf`: the target, action, inputs and dry run of the Run it
+`spec.retryOf`: the target, action, inputs, dry run and `timeoutMs` of the Run it
 retries, for the caller, judged as any Run. Only a Run that failed, was
 denied, cancelled, expired or went stale is retried; another is refused
 with `-32018`, reason `NotRetryable`, as is one whose target is another
@@ -124,8 +124,7 @@ Run ran, so it is refused before any step runs, with `-32018` and a hint to
 - `SpecChanged`: the effective spec of the target is not the one the
   earlier Run ran with (`status.effectiveDigest`). That of a Composition
   covers its children, without the values that one reads from another,
-  which the Run may have changed itself. A Run on a Composition without
-  that digest, which an older kernel made, is refused too.
+  which the Run may have changed itself.
 - `RetryChainGone`: a Run of that chain is gone, or, for a Composition,
   the Run of a call.
 - `StepChanged`: a call of a Composition that succeeded would run with
@@ -214,7 +213,7 @@ and `onBehalfOf`. Every child Run, a step of an orchestrator, a call of a Compos
 that resolves a Secret, is labelled `up1x.dev/child-of: <parentRun>`, the name in its
 `spec.parentRun`: a client lists by it what a Run made, one level at a time. Only the
 kernel writes the labels of a Run, so no key, manifest or plugin makes another Run look like
-a step. A child Run that up1x 0.1.0-alpha.1 made has no such label.
+a step.
 `status.traits` holds the effective traits of the action, frozen when the
 Run was created; the retention reads them.
 
@@ -227,10 +226,10 @@ Packages that items of the form `package: <package>/<name>` refer to, which
 only deny or require. A Policy that is not valid fails the whole load.
 
 An item of the short form has exactly one of `approve`, `deny`,
-`allow: true`, `file` and `package`. `kind`, `action`, `by` and `via` take
-one value or a list; a name without a prefix in `approve` and `by` is a
-group. `when: irreversible` matches the reversibility; `when: none`, `read`
-and `write` match the effect. A condition is written `if:`.
+`allow: true`, `file` and `package`. The rest selects its Runs, as `match`
+and `when` of a Policy do: `effect`, `reversibility`, `kind`, `action`, `by`
+and `via`, which take one value or a list, `labels`, `dryRun`, and the CEL
+condition `when`. A name without a prefix in `approve` and `by` is a group.
 
 A require asks only for an `approval`, and only from `user:<name>` and
 `group:<name>`.
@@ -384,7 +383,7 @@ been an agent's, and counts as such.
 An object that is being deleted goes by the Overlays that it was made with, since its delete
 takes what they made of it: also by one that someone else wrote anew since, or that is gone,
 such as one that left the files together with the object. When the store does not tell who
-wrote them, as for an object whose deletion an older up1x began, they count as an agent's.
+wrote them, they count as an agent's.
 
 Only an allow removes it that names the action, or has `traits: { runsPrograms: true }`,
 and names in `principals` each agent that the program or its inputs come from. As any, it frees
@@ -689,7 +688,7 @@ How an invoke ends:
 | answers with outputs that fit | Succeeded, with `status.outputs`; sensitive outputs are references to Secrets ([`secrets.md`](secrets.md)) |
 | answers with outputs the kernel cannot keep: the key of the store cannot be read for a sensitive output, or the store fails to write the outcome | Unknown, with the condition `OutcomeNotKept` whose reason is `SecretKeyUnavailable` or `OutcomeNotRecorded`; the action took effect, so the plugin is not blamed |
 | ends with `-32011 AwaitingInput` after `input/request` | AwaitingInput, until the Inputs it asked for are answered; then Running with `attempt` one higher ([`protocol/`](protocol/README.md)) |
-| answers with outputs whose numbers break the number rule, or that do not fit the `outputs` schema of the action | Failed, reason `InvalidOutput`, code `-32016`, never retried: the action may already have taken effect |
+| answers with outputs whose numbers break the number rule, that do not fit the `outputs` schema of the action, or whose output marked `x-up1x-type-from` is not of the type that the caller wrote | Failed, reason `InvalidOutput`, code `-32016`, never retried: the action may already have taken effect |
 | answers with outputs that make the answer larger than a message can be | Failed, reason `MessageTooLarge`, code `-32603`, never retried: the action may already have taken effect ([`protocol/`](protocol/README.md#messages)) |
 | answers with an error | Failed with its code, reason (`PluginError` when it names none), message, `retryable` and `details`. A message or a reason of more than 64 KiB is cut there, once its secrets are masked, and ends with how many bytes are left out; the whole message is in the log of the Run, stream `stderr`, when its action stores logs. Details of more than 64 KiB as JSON are left out |
 | stops after `action/cancel` with the reason `Cancelled` | Cancelled |

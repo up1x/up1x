@@ -25,14 +25,12 @@ func merge(cur *store.Record, in object.Object, m string, force bool) (object.Ob
 	var owners store.Owners
 	var curSpec map[string]any
 	var curLabels, curAnnotations map[string]string
-	var curOwnership object.Ownership
 	if cur != nil {
 		out.Metadata = cur.Object.Metadata
 		owners = cur.Owners
 		curSpec = cur.Object.Spec
 		curLabels = cur.Object.Metadata.Labels
 		curAnnotations = cur.Object.Metadata.Annotations
-		curOwnership = cur.Object.Metadata.Ownership
 	} else {
 		owners.Object = m
 	}
@@ -49,18 +47,6 @@ func merge(cur *store.Record, in object.Object, m string, force bool) (object.Ob
 	}
 	out.Metadata.Labels, owners.Labels, _ = mergeMap(curLabels, owners.Labels, in.Metadata.Labels, m, force, sameString, add("/metadata/labels/"))
 	out.Metadata.Annotations, owners.Annotations, _ = mergeMap(curAnnotations, owners.Annotations, in.Metadata.Annotations, m, force, sameString, add("/metadata/annotations/"))
-
-	// metadata.ownership is one part, sent when it is set.
-	switch o := owners.Ownership; {
-	case in.Metadata.Ownership == "":
-		if o == m {
-			out.Metadata.Ownership, owners.Ownership = "", ""
-		}
-	case o == "" || o == m || force:
-		out.Metadata.Ownership, owners.Ownership = in.Metadata.Ownership, m
-	case effectiveOwnership(curOwnership) != effectiveOwnership(in.Metadata.Ownership):
-		conflicts = append(conflicts, Conflict{Field: "/metadata/ownership", Owner: o})
-	}
 	return out, owners, conflicts, nil
 }
 
@@ -112,7 +98,8 @@ func mergeMap[V any](cur map[string]V, owners map[string]string, in map[string]V
 // object: the writer of what the field manager of req owns of the spec is the principal
 // of req when it changed that, and stays who it was when it did not, whatever else changed.
 // So a person who changes another part, or only stops and starts an object, does not take
-// what an agent wrote for their own.
+// what an agent wrote for their own. Of a spec that nobody declares anything of any more,
+// who took the last of it away stays the writer.
 func writers(cur *store.Record, rec store.Record, req Request) (map[string]store.Writer, error) {
 	out := map[string]store.Writer{}
 	same := false
@@ -123,15 +110,22 @@ func writers(cur *store.Record, rec store.Record, req Request) (map[string]store
 			return nil, err
 		}
 	}
+	by := store.Writer{Principal: req.Principal.String(), Surface: string(req.Surface)}
 	if !same {
-		out[req.FieldManager] = store.Writer{Principal: req.Principal.String(), Surface: string(req.Surface)}
+		out[req.FieldManager] = by
 	}
 	owners := slices.Collect(maps.Values(rec.Owners.Spec))
 	if len(owners) == 0 {
 		owners = []string{rec.Owners.Object}
 	}
 	maps.DeleteFunc(out, func(m string, _ store.Writer) bool { return !slices.Contains(owners, m) })
-	return out, nil
+	switch {
+	case len(out) > 0:
+		return out, nil
+	case same:
+		return cur.Writers, nil
+	}
+	return map[string]store.Writer{req.FieldManager: by}, nil
 }
 
 // ownedBy returns what the field manager m owns of the declared spec of rec.
@@ -241,13 +235,6 @@ func remover(revs []store.Revision, k string) string {
 		}
 	}
 	return ""
-}
-
-func effectiveOwnership(o object.Ownership) object.Ownership {
-	if o == "" {
-		return object.Managed
-	}
-	return o
 }
 
 // sameValue reports whether a and b, values of the value model, are the

@@ -219,6 +219,33 @@ func TestChildOutputsDoNotChangeTheStableDigest(t *testing.T) {
 	}
 }
 
+func TestATemplateGivesTextToAChildAndAnOutputThatTakeText(t *testing.T) {
+	t.Parallel()
+	files := stackFiles()
+	site := strings.NewReplacer(
+		`image: "${self.spec.image}"`, `image: "${self.spec.size}", env: { DB: "${db.status.outputs.port}", TAG: "${self.spec.image.split(':')[1]}" }`,
+		`url: "${web.status.outputs.url}"`, `url: "${db.status.outputs.port}"`,
+	).Replace(files["pkgs/stack/defs/site.yaml"])
+	files["pkgs/stack/defs/site.yaml"] = site
+	cat := newCatalog(t, files)
+	m := newMemory(cat)
+	r := &render.Renderer{Catalog: cat, Project: render.Project{Name: "shop"}, Objects: m}
+	shop := newObject(t, cat, "Site", "shop", `{"image": "web:v1", "size": 3}`)
+	before := mustRender(t, r, shop)
+	m.putChild(t, "Database", "shop-db", map[string]any{"host": "db.local", "port": json.Number("5432")})
+	res := mustRender(t, r, shop)
+	spec := child(t, res, "web").Result.Spec
+	if diff := cmp.Diff(map[string]any{"DB": "5432", "TAG": "v1"}, spec["env"]); diff != "" || spec["image"] != "3" {
+		t.Errorf("spec of web = %v, want text", spec)
+	}
+	if got := res.Status.Outputs["url"]; got != "5432" {
+		t.Errorf("output url = %v, want the text 5432", got)
+	}
+	if before.StableDigest != res.StableDigest {
+		t.Error("the stable digest changed when db wrote its outputs")
+	}
+}
+
 func TestCompositionStatusFollowsItsChildren(t *testing.T) {
 	t.Parallel()
 	cat := newCatalog(t, stackFiles())

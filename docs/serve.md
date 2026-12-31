@@ -48,7 +48,7 @@ it. Have two owners, or free what needs no second look with a Policy:
 
 ```yaml
 policies:
-  - { name: runs-freely, kind: Command, action: run, if: "object.metadata.name in ['hello', 'backup']", allow: true }
+  - { name: runs-freely, kind: Command, action: run, when: "object.metadata.name in ['hello', 'backup']", allow: true }
 ```
 
 The Package `exec` brings `host/local`, where Commands run by default, only to a

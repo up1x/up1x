@@ -41,7 +41,7 @@ const (
 )
 
 // Retry fills in r, whose Target and Render are set, for a Run that
-// retries old: the same action, inputs and dry run, with the internal key
+// retries old: the same action, inputs, dry run and timeout, with the internal key
 // retry/<old>, so that asking again before the new Run ends returns it. A
 // retry of a Run of an orchestrator, or on a Composition, reuses the steps
 // that succeeded in old unless fromStart, and then needs the effective spec
@@ -69,7 +69,7 @@ func (r *Request) Retry(ctx context.Context, tx *store.Tx, env Env, old Created,
 		}
 	}
 	r.Action, r.Inputs, r.DryRun, r.CallerDir = old.Spec.Action, old.Spec.Inputs, old.Spec.DryRun, old.Spec.CallerDir
-	r.Key, r.Internal, r.RetryOf, r.FromStart = "", key, name, fromStart
+	r.TimeoutMs, r.Key, r.Internal, r.RetryOf, r.FromStart = old.Spec.TimeoutMs, "", key, name, fromStart
 	return nil
 }
 
@@ -161,19 +161,11 @@ func redrivable(ctx context.Context, tx *store.Tx, env Env, rec store.Record, re
 		return nil
 	}
 	name, t := old.Record.Object.Metadata.Name, rec.Object
-	changed := t.Metadata.Generation != old.Status.Generation
-	if old.Status.EffectiveDigest != "" {
-		d, err := effectiveDigest(res)
-		if err != nil {
-			return err
-		}
-		changed = d != old.Status.EffectiveDigest
+	d, err := effectiveDigest(res)
+	if err != nil {
+		return err
 	}
-	if old.Status.Composition && old.Status.EffectiveDigest == "" {
-		return errorf(CodeConflict, ReasonSpecChanged,
-			"Run %s, of an older kernel, does not tell the spec of %s %s that it ran with; retry it with --from-start, or run the action anew", name, t.Kind, t.Metadata.Name)
-	}
-	if changed {
+	if d != old.Status.EffectiveDigest {
 		return errorf(CodeConflict, ReasonSpecChanged,
 			"the spec of %s %s changed since Run %s, whose steps a retry reuses; retry it with --from-start, or run the action anew", t.Kind, t.Metadata.Name, name)
 	}
@@ -292,7 +284,7 @@ func redrivableCall(ctx context.Context, tx *store.Tx, env Env, parent store.Rec
 	if res == nil || rec.Object.Metadata.UID != c.Spec.Target.UID || cl.action != c.Spec.Action {
 		return changed
 	}
-	inputs, err := checkInputs(res.Inputs(cl.action), cl.inputs)
+	inputs, err := checkInputs(res.Inputs(cl.action), cl.inputs, res.Kind.TypedOutputs(cl.action))
 	if err != nil {
 		return changed
 	}

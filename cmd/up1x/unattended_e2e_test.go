@@ -39,7 +39,7 @@ func TestAScheduleThatWillNotRunByItselfIsWarnedOf(t *testing.T) {
 	}
 	// allowIf is allow for the Runs that the plugin by makes at depth for the Trigger.
 	allowIf := func(via, by string, depth int) string {
-		return strings.Replace(allow(via), "allow: true", fmt.Sprintf(`if: "run.createdBy == '%s' && run.depth == %d && run.onBehalfOf == 'trigger.events.up1x.dev/save'", allow: true`, by, depth), 1)
+		return strings.Replace(allow(via), "allow: true", fmt.Sprintf(`when: "run.createdBy == '%s' && run.depth == %d && run.onBehalfOf == 'trigger.events.up1x.dev/save'", allow: true`, by, depth), 1)
 	}
 	const stops = "Source/nightly works only while the kernel runs, which stops 10 minutes after the last command"
 	w.write("up1x.yaml", root)
@@ -47,11 +47,11 @@ func TestAScheduleThatWillNotRunByItselfIsWarnedOf(t *testing.T) {
 		"a Command": {
 			trigger("command/backup", "run"),
 			"the Run of command/backup that Trigger/save makes waits for an approval each time: nothing says that it can be undone",
-			`{ name: command-backup-run-event, kind: Command, action: run, via: event, if: "object.metadata.name == 'backup'", allow: true }`,
+			`{ name: command-backup-run-event, kind: Command, action: run, via: event, when: "object.metadata.name == 'backup'", allow: true }`,
 		},
 		"a Command that a Policy allows":                 {trigger("command/backup", "run") + allow("event"), "", ""},
 		"an action that reads":                           {trigger("host/local", "probe"), "", ""},
-		"a Workflow":                                     {trigger("workflow/night", "run"), "the step clean of workflow/night, which Trigger/save runs, waits for an approval each time: nothing says that it can be undone", `via: orchestrator, if: "object.metadata.name == 'tidy'", allow: true }`},
+		"a Workflow":                                     {trigger("workflow/night", "run"), "the step clean of workflow/night, which Trigger/save runs, waits for an approval each time: nothing says that it can be undone", `via: orchestrator, when: "object.metadata.name == 'tidy'", allow: true }`},
 		"a Workflow whose step a Policy allows":          {trigger("workflow/night", "run") + allow("orchestrator"), "", ""},
 		"a Command that a Policy allows for the Trigger": {trigger("command/backup", "run") + allowIf("event", "plugin:events", 0), "", ""},
 		"a Workflow whose step a Policy allows for it":   {trigger("workflow/night", "run") + allowIf("orchestrator", "plugin:flow", 1), "", ""},

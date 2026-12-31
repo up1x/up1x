@@ -29,7 +29,7 @@ func TestTheTimeoutOfARunSaysWhereItComesFrom(t *testing.T) {
 		"the field bounds more":        {orchestrates, time.Minute, kinds.RunSpec{}, "1m"},
 		"a step":                       {from, time.Minute, kinds.RunSpec{TimeoutMs: 2000, ParentRun: "p"}, "2s; the step that started it sets another"},
 		"a plugin":                     {from, time.Minute, kinds.RunSpec{TimeoutMs: 2000}, "2s; the plugin that started it sets another"},
-		"a step that gives more of it": {from, time.Minute, kinds.RunSpec{TimeoutMs: 120000, ParentRun: "p"}, "1m; spec.timeout sets another"},
+		"a step that gives more of it": {from, time.Minute, kinds.RunSpec{TimeoutMs: 120000, ParentRun: "p"}, "2m; the step that started it sets another"},
 	} {
 		tt.spec.Action = "run"
 		tg := target{kind: &catalog.Kind{Spec: &kinds.DefinitionSpec{Actions: []kinds.Action{tt.action}}}, action: render.Action{TimeoutMs: tt.timeout.Milliseconds()}}

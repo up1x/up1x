@@ -486,7 +486,7 @@ func (p *Prepared) Render(ctx context.Context) (*Result, error) {
 		refsVar[key] = refValue(t.Object)
 	}
 	vars["refs"] = refsVar
-	spec, err := p.spec.Eval(vars)
+	spec, err := p.spec.Eval(p.kind.Schema, vars)
 	if err != nil {
 		return nil, specError(err)
 	}

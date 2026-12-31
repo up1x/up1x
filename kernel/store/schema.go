@@ -1,20 +1,21 @@
 package store
 
-// migrations bring a store from one schema version to the next: entry i
-// moves it from version i to version i+1. Entries are only ever appended, so
-// a store created by an older binary can be brought up to date. A change to
-// the JSON of a stored record appends an entry too, even an empty one, so
-// that an older binary refuses the store instead of misreading it. Times are
-// Unix nanoseconds.
-var migrations = []string{
-	// Objects, the revisions of their declared specs, and the change log.
-	`
+// SchemaVersion is the version of what a store holds, which is the only one that this up1x
+// opens. It goes up with each change of schema or of the JSON of a stored record, so that
+// another up1x refuses the store instead of misreading it.
+const SchemaVersion = 15
+
+// schema makes the tables of a new store beside meta. Times are Unix nanoseconds.
+const schema = `
 CREATE TABLE counters (
 	name  TEXT PRIMARY KEY,
 	value INTEGER NOT NULL
 ) STRICT;
-INSERT INTO counters (name, value) VALUES ('resourceVersion', 0), ('compactedThrough', 0);
+INSERT INTO counters (name, value) VALUES
+	('resourceVersion', 0), ('compactedThrough', 0), ('fencingToken', 0), ('auditSeq', 0),
+	('eventsDroppedThrough', 0), ('systemEventsThrough', 0), ('eventsBytes', 0);
 
+-- Objects and the revisions of their declared specs.
 CREATE TABLE objects (
 	uid              TEXT PRIMARY KEY,
 	api_version      TEXT NOT NULL,
@@ -36,6 +37,23 @@ CREATE TABLE revisions (
 	PRIMARY KEY (uid, number)
 ) STRICT;
 
+-- A client that waits for a Run lists its children again and again, among all the Runs that
+-- are kept, and the Runs on an object are listed by a label too. The indexes begin
+-- with the kind and end with the name, as SQLite else prefers the key of the table,
+-- which gives that order.
+CREATE INDEX objects_child_of ON objects
+	(api_version, kind, json_extract(record, '$.object.metadata.labels."up1x.dev/child-of"'), namespace, name)
+	WHERE json_extract(record, '$.object.metadata.labels."up1x.dev/child-of"') IS NOT NULL;
+CREATE INDEX objects_target ON objects
+	(api_version, kind, json_extract(record, '$.object.metadata.labels."up1x.dev/target"'), namespace, name)
+	WHERE json_extract(record, '$.object.metadata.labels."up1x.dev/target"') IS NOT NULL;
+
+-- The objects that go with another one and are deleted with it, such as the Secrets the
+-- kernel keeps for the sensitive values of an object.
+CREATE INDEX objects_delete_with ON objects (json_extract(record, '$.deleteWith'))
+	WHERE json_extract(record, '$.deleteWith') IS NOT NULL;
+
+-- The change log, with the Run that made each change, if any.
 CREATE TABLE changes (
 	resource_version INTEGER PRIMARY KEY,
 	type             TEXT NOT NULL,
@@ -44,14 +62,12 @@ CREATE TABLE changes (
 	kind             TEXT NOT NULL,
 	namespace        TEXT NOT NULL,
 	name             TEXT NOT NULL,
-	at               INTEGER NOT NULL
+	at               INTEGER NOT NULL,
+	run              TEXT NOT NULL DEFAULT ''
 ) STRICT;
 CREATE INDEX changes_at ON changes (at);
-`,
-	// Leases. A lease without an expiry lasts until it is released.
-	`
-INSERT INTO counters (name, value) VALUES ('fencingToken', 0);
 
+-- Leases. A lease without an expiry lasts until it is released.
 CREATE TABLE leases (
 	key     TEXT PRIMARY KEY,
 	holder  TEXT NOT NULL,
@@ -59,13 +75,8 @@ CREATE TABLE leases (
 	granted INTEGER NOT NULL,
 	expires INTEGER
 ) STRICT;
-`,
-	// The audit log, blobs and the logs of Runs. A blob is unreferenced
-	// since a time exactly when nothing refers to it. A log entry holds its
-	// data or names the blob that does.
-	`
-INSERT INTO counters (name, value) VALUES ('auditSeq', 0);
 
+-- The audit log.
 CREATE TABLE audit (
 	seq        INTEGER PRIMARY KEY,
 	at         INTEGER NOT NULL,
@@ -87,6 +98,8 @@ BEGIN
 	SELECT RAISE(ABORT, 'audit entries can only be added after the last one');
 END;
 
+-- Blobs and the logs of Runs. A blob is unreferenced since a time exactly when nothing
+-- refers to it. A log entry holds its data or names the blob that does.
 CREATE TABLE blobs (
 	id                 INTEGER PRIMARY KEY,
 	digest             TEXT UNIQUE,
@@ -130,52 +143,29 @@ CREATE TABLE logs (
 ) STRICT;
 
 CREATE INDEX logs_blob ON logs (blob);
-`,
 
-	// Records keep what render derives: rendered, dependsOn and composed.
-	``,
-
-	// The plugin processes the kernel started, so that the next kernel can
-	// stop those left over.
-	`
+-- The plugin processes the kernel started, so that the next kernel can stop those left over.
 CREATE TABLE processes (
 	pid     INTEGER PRIMARY KEY,
 	start   INTEGER NOT NULL,
 	plugin  TEXT NOT NULL,
 	started INTEGER NOT NULL
 );
-`,
 
-	// The values of Secrets, sealed with the key of the store, which the
-	// store itself never holds. A value goes with its Secret.
-	`
+-- The values of Secrets, sealed with the key of the store, which the store itself never
+-- holds. A value goes with its Secret. It is short when it has fewer characters than a
+-- secret needs to be masked inside other text. Neither the value nor its length is kept.
 CREATE TABLE secret_values (
 	secret TEXT NOT NULL REFERENCES objects (uid) ON DELETE CASCADE,
 	key    TEXT NOT NULL,
 	sealed BLOB NOT NULL,
+	short  INTEGER NOT NULL DEFAULT 0,
 	PRIMARY KEY (secret, key)
 ) STRICT;
-`,
 
-	// Whether a value of a Secret is short: fewer characters than a
-	// secret needs to be masked inside other text. Neither the value nor
-	// its length is kept.
-	`
-ALTER TABLE secret_values ADD COLUMN short INTEGER NOT NULL DEFAULT 0;
-`,
-
-	// The objects that go with another one and are deleted with it, such
-	// as the Secrets the kernel keeps for the sensitive values of an
-	// object.
-	`
-CREATE INDEX objects_delete_with ON objects (json_extract(record, '$.deleteWith'))
-	WHERE json_extract(record, '$.deleteWith') IS NOT NULL;
-`,
-
-	// Sensitive blobs, such as a plan a plugin can run exactly, sealed with
-	// the key of the store. Each belongs to the object that wrote it, which
-	// is a Run, and goes when the Run ends or is deleted.
-	`
+-- Sensitive blobs, such as a plan a plugin can run exactly, sealed with
+-- the key of the store. Each belongs to the object that wrote it, which
+-- is a Run, and goes when the Run ends or is deleted.
 CREATE TABLE sensitive_blobs (
 	owner  TEXT NOT NULL REFERENCES objects (uid) ON DELETE CASCADE,
 	digest TEXT NOT NULL,
@@ -183,14 +173,9 @@ CREATE TABLE sensitive_blobs (
 	sealed BLOB NOT NULL,
 	PRIMARY KEY (owner, digest)
 ) STRICT;
-`,
 
-	// The event log, and the Run that made each change, if any. An event
-	// is kept as the JSON of its CloudEvent; source and id are unique.
-	// depth is that of the Run the event was born from, if any.
-	`
-ALTER TABLE changes ADD COLUMN run TEXT NOT NULL DEFAULT '';
-
+-- The event log. An event is kept as the JSON of its CloudEvent; source and id are unique.
+-- depth is that of the Run the event was born from, if any.
 CREATE TABLE events (
 	seq    INTEGER PRIMARY KEY AUTOINCREMENT,
 	source TEXT NOT NULL,
@@ -201,12 +186,8 @@ CREATE TABLE events (
 	UNIQUE (source, id)
 ) STRICT;
 CREATE INDEX events_at ON events (at);
-INSERT INTO counters (name, value) VALUES ('eventsDroppedThrough', 0), ('systemEventsThrough', 0);
-`,
 
-	// The tokens of the clients of a server, by the SHA-256 of each. Records
-	// keep the Secrets granted to an object: granted.
-	`
+-- The tokens of the clients of a server, by the SHA-256 of each.
 CREATE TABLE tokens (
 	id        TEXT PRIMARY KEY,
 	hash      BLOB NOT NULL UNIQUE,
@@ -214,41 +195,11 @@ CREATE TABLE tokens (
 	created   INTEGER NOT NULL,
 	expires   INTEGER NOT NULL
 ) STRICT;
-`,
 
-	// The paths of webhooks, each with the object that has it, and how many
-	// bytes the event log holds. Records keep the condition Ready of a plugin
-	// while the kernel writes its own: heldReady, and what the orchestrators in a
-	// Composition call: calls.
-	`
+-- The paths of webhooks, each with the object that has it.
 CREATE TABLE webhooks (
 	path TEXT PRIMARY KEY,
 	uid  TEXT NOT NULL REFERENCES objects (uid) ON DELETE CASCADE
 ) STRICT;
 CREATE INDEX webhooks_uid ON webhooks (uid);
-INSERT INTO counters (name, value) SELECT 'eventsBytes', COALESCE(SUM(LENGTH(event)), 0) FROM events;
-`,
-
-	// Records keep who last wrote what each field manager declares: writers.
-	``,
-
-	// Records, Runs and audit entries keep the folder that a Run is asked for from:
-	// callerDir. The meta entry installedContent takes the place of installedLock, and
-	// installedUp1x says which up1x installed the workspace. Records keep who wrote the
-	// Overlays that patched an object: overlayWriters, and which of the calls of an
-	// orchestrator nobody wrote a reversibility for: reversibilityAssumed. This is the first change since the
-	// store of 0.1.0-alpha.1.
-	//
-	// A client that waits for a Run lists its children again and again, among all the Runs that
-	// are kept, and the Runs on an object are listed by a label too. The indexes begin
-	// with the kind and end with the name, as SQLite else prefers the key of the table,
-	// which gives that order.
-	`
-CREATE INDEX objects_child_of ON objects
-	(api_version, kind, json_extract(record, '$.object.metadata.labels."up1x.dev/child-of"'), namespace, name)
-	WHERE json_extract(record, '$.object.metadata.labels."up1x.dev/child-of"') IS NOT NULL;
-CREATE INDEX objects_target ON objects
-	(api_version, kind, json_extract(record, '$.object.metadata.labels."up1x.dev/target"'), namespace, name)
-	WHERE json_extract(record, '$.object.metadata.labels."up1x.dev/target"') IS NOT NULL;
-`,
-}
+`

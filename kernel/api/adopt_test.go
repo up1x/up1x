@@ -3,6 +3,7 @@ package api_test
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -112,12 +113,34 @@ func TestAPolicyThatDeniesTheAdoptDeniesTheRunAndLeavesTheMark(t *testing.T) {
 	}
 }
 
+func TestTheAPITellsThatAnObjectIsObserved(t *testing.T) {
+	e := newEnv(t)
+	e.applyWorkspace()
+	c := e.connect("cli")
+	m := machine("m1")
+	m.Metadata.Annotations = map[string]string{object.AnnotationOwnership: string(object.Observed)}
+	var res apply.Result
+	c.must(api.MethodApply, api.ApplyParams{Objects: []object.Object{m}}, &res)
+	if len(res.Runs) != 0 {
+		t.Errorf("api/apply of an observed Machine made the Runs %v, want none", res.Runs)
+	}
+	var o object.Object
+	c.must(api.MethodGet, api.GetParams{APIVersion: machineAPI, Kind: "Machine", Name: "m1"}, &o)
+	if !o.Metadata.Observed() || o.Status[apply.StatusOwnership] != "observed" {
+		t.Errorf("api/get = %+v with the status %v, want it observed", o.Metadata, o.Status)
+	}
+	old := map[string]any{"apiVersion": machineAPI, "kind": "Machine", "metadata": map[string]any{"name": "m2", "ownership": "observed"}, "spec": map[string]any{}}
+	if err := c.call(api.MethodApply, map[string]any{"objects": []any{old}}, &res); err == nil || !strings.Contains(err.Error(), "ownership") {
+		t.Errorf("api/apply with metadata.ownership = %v, want an unknown field", err)
+	}
+}
+
 func TestOwnershipAdoptedCannotBeWrittenAndComesOnlyFromAnAdopt(t *testing.T) {
 	e := newEnv(t)
 	e.applyWorkspace()
 	c := e.connect("cli")
 	m := machine("m1")
-	m.Metadata.Ownership = object.Adopted
+	m.Metadata.Annotations = map[string]string{object.AnnotationOwnership: string(object.Adopted)}
 	if err := c.call(api.MethodApply, api.ApplyParams{Objects: []object.Object{m}}, &apply.Result{}); code(err) != jsonrpc.CodeInvalidInput {
 		t.Errorf("api/apply with ownership adopted = %v, want invalid input", err)
 	}

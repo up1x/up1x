@@ -109,7 +109,7 @@ func TestPluginThatCanRunAsRootNeedsPrivileged(t *testing.T) {
 	}{
 		{"no traits", "[{ name: deploy }]", "since privilege is root unless its traits say user"},
 		{"traits without privilege", "[{ name: deploy, traits: { effect: read } }]", "since privilege is root unless its traits say user"},
-		{"traitsWhen", `[{ name: deploy, traits: ` + userTraits + `, traitsWhen: [{ if: "self.spec.image == 'root'", set: { privilege: root } }] }]`, "runs as root when this condition holds"},
+		{"traitsWhen", `[{ name: deploy, traits: ` + userTraits + `, traitsWhen: [{ when: "self.spec.image == 'root'", set: { privilege: root } }] }]`, "runs as root when this condition holds"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

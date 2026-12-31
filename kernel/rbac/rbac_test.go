@@ -2,6 +2,7 @@ package rbac_test
 
 import (
 	"errors"
+	"fmt"
 	"maps"
 	"testing"
 
@@ -141,6 +142,18 @@ func TestAWhenReadsTheObjectBeforeTheApplyAndWhoApplies(t *testing.T) {
 		if got := j.May(ask(kinds.VerbApply, "", is, was)) == nil; got != want.update {
 			t.Errorf("%s: an update is granted %t, want %t", when, got, want.update)
 		}
+	}
+}
+
+func TestNoWhenSeesWhetherAnObjectIsObserved(t *testing.T) {
+	t.Parallel()
+	obj := service(nil)
+	obj.Metadata.Annotations = map[string]string{"note": "x", object.AnnotationOwnership: "observed"}
+	const unseen = "%[1]s.metadata.annotations == {'note': 'x'} && !('up1x.dev/ownership' in %[1]s.metadata.annotations)"
+	when := fmt.Sprintf(unseen, "object") + " && " + fmt.Sprintf(unseen, "oldObject")
+	set := load(t, map[string][]any{"dev": list(rule(list("apply"), map[string]any{"when": when}))}, map[string][]any{"dev": list("user:ani")})
+	if err := set.For(principal.User("ani"), principal.Web).May(ask(kinds.VerbApply, "", obj, obj)); err != nil {
+		t.Errorf("an apply is not granted (%v), want the annotation not seen", err)
 	}
 }
 

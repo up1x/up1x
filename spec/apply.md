@@ -9,8 +9,7 @@ Each part of a declared object has exactly one owner, the field manager
 that wrote it:
 
 - each top-level field of `spec`;
-- each key of `metadata.labels` and `metadata.annotations`;
-- `metadata.ownership`.
+- each key of `metadata.labels` and `metadata.annotations`.
 
 An array or a nested object is owned whole. The object itself also
 records the field manager that declared it first.
@@ -45,8 +44,8 @@ origin principal and the field manager (see [`store.md`](store.md)).
 
 A revert applies the declared spec of an earlier revision of an object, as a
 write through the API whose field manager is the surface of the caller. The
-result is a new revision, and the converge follows as for any apply. Labels,
-annotations and `metadata.ownership` are not part of a revision and stay.
+result is a new revision, and the converge follows as for any apply. Labels
+and annotations are not part of a revision and stay.
 
 A field that has the value of the revision keeps its owner. Each other field,
 those that the revision does not have included, is set back:
@@ -119,9 +118,8 @@ or waited, before.
 
 One that was `RenderFailed` before the apply
 ([`rendered.md`](rendered.md#refs)) refuses nothing when the apply does not
-send it, or sends it with the spec, labels, annotations and
-`metadata.ownership` that it has: what it reads can thus be repaired while it
-fails. It stays `RenderFailed` and gets no Run, and its change, also with the
+send it, or sends it with the spec, labels and annotations that it has: what it
+reads can thus be repaired while it fails. It stays `RenderFailed` and gets no Run, and its change, also with the
 `op` `none`, has a warning that says why it does not render, without the
 reason for a principal that may not get it. A file or folder that it names is
 read again, and one that cannot be read is among the reasons. An apply that
@@ -549,7 +547,8 @@ their traits are the heaviest of those of the children (see
   no default to that spec and refuses nothing in it, except a value written as it is where
   the kind now wants the key of a Secret (`x-up1x-sensitive`). A `traitsWhen` that cannot
   be told from that spec counts as holding. The same goes for the children of such a child
-  that is a Composition. No other Run can be made on such a child (`RenderFailed`).
+  that is a Composition. No other Run can be made on such a child (`RenderFailed`), and an
+  apply of it may only change whether it is [`observed`](kinds.md#ownership).
 - **Outcome.** A child Run that ends writes its outcome into the child as
   any converge or delete does, and the parent then renders again, which
   may raise its `generation`. This makes no Run of its converge while
@@ -582,7 +581,7 @@ their traits are the heaviest of those of the children (see
 | Code | Reason | When |
 | --- | --- | --- |
 | -32010 | `KindNotApplicable` | A kind that the field manager may not write, or that a delete does not take |
-| -32010 | `ReservedLabel` | A label or an annotation under `up1x.dev/` |
+| -32010 | `ReservedLabel` | A label or an annotation under `up1x.dev/`, but for the annotation [`up1x.dev/ownership`](kinds.md#ownership), which a child that its Composition has does not take either |
 | -32010 | `ForceByAgent` | An agent forces |
 | -32018 | `FieldConflict` | Parts owned by other field managers; `data.details.conflicts` lists `{target, field, owner}`, `field` as a JSON Pointer such as `/spec/env` |
 | -32018 | `DiffChanged` | An apply or a delete with `expect` that would not do what the dry run with that digest showed |

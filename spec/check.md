@@ -59,7 +59,7 @@ nothing then.
 | `ApprovalMerged` | warning | A `require` with a `from` other than the owner, a `quorum` over 1 or `selfApprove: false`, as written or as the profile `serve` gives it: in local mode the owner alone answers it. |
 | `RoleNotInForce` | warning | Each Role and RoleBinding, which only `up1x serve` judges. On a server neither this nor `ApprovalMerged` is a finding. |
 | `TimeWithoutZone` | warning | A call such as `getHours()` on a timestamp without a time zone, in a Policy, a Role or a `${...}` of a spec. `getSeconds` and `getMilliseconds` depend on no zone. |
-| `UnguardedMapKey` | warning | A key of a map that the `when` or `if` of a Policy, or the `when` of a Role, reads without testing it with `has()` or `in` somewhere in the expression, reading it as an optional, or taking it from a macro over the same map. A `${...}` of a spec needs no check: an apply evaluates it. |
+| `UnguardedMapKey` | warning | A key of a map that the `when` of a Policy or a Role, reads without testing it with `has()` or `in` somewhere in the expression, reading it as an optional, or taking it from a macro over the same map. A `${...}` of a spec needs no check: an apply evaluates it. |
 | `PolicyNeedsRuntimeValue` | warning | A Composition whose converge, delete or action has a node that a Policy cannot judge before the Run, for the owner or an agent of theirs ([`runs.md`](runs.md)). An action whose calls cannot be told without its inputs is left out. |
 
 The Policies are those of the root files. Of a proposal of a Package that they

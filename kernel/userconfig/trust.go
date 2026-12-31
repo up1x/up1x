@@ -30,9 +30,7 @@ type TrustRecord struct {
 	Lock string
 	// Sources is the SourcesDigest of the packages of the workspace.
 	Sources string
-	// Profile is the security profile whose built-in objects the user was shown,
-	// or empty in a record of before it was kept, which is that of a local
-	// kernel.
+	// Profile is the security profile whose built-in objects the user was shown.
 	Profile string
 	// Agents reports that the user has an agent at the command line judged as
 	// themselves in the workspace.

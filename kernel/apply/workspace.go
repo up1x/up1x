@@ -287,9 +287,6 @@ func (w *Workspace) Installed(ctx context.Context) (*Installed, error) {
 		return nil, &NotInstalledError{Message: "the workspace has not been applied yet; run up1x apply"}
 	}
 	changed := func(cause error) error {
-		if latest.content == "" {
-			return &NotInstalledError{Message: "the workspace was applied with an older up1x, which did not record what it installed; run up1x apply", Cause: cause}
-		}
 		return &NotInstalledError{Message: "the workspace files changed since the latest apply; run up1x apply", Cause: cause}
 	}
 	found, err := w.Fetch(ctx, FetchRequest{Entry: latest.entry, Offline: true})
@@ -305,7 +302,7 @@ func (w *Workspace) Installed(ctx context.Context) (*Installed, error) {
 		return nil, err
 	}
 	l, err := w.load(ctx, loadOptions{entry: latest.entry, trusted: true, fetched: found})
-	if ae, ok := errors.AsType[*Error](err); ok && ae.Reason == ReasonInvalidSpec && latest.content != "" && latest.up1x != up1x {
+	if ae, ok := errors.AsType[*Error](err); ok && ae.Reason == ReasonInvalidSpec && latest.up1x != up1x {
 		return nil, unfit(latest.up1x, up1x, err)
 	}
 	if err != nil {
@@ -398,7 +395,7 @@ func (w *Workspace) Apply(ctx context.Context, req WorkspaceRequest) (*Workspace
 	}
 	res := &WorkspaceResult{ApplyID: id, Warnings: l.warnings}
 	changes := lock.Diff(l.cur, l.lock)
-	res.LockChanges = l.lockChanges(changes)
+	res.LockChanges = tellChanges(changes)
 	lockChanges := l.lockDigest != l.curDigest
 	if req.Locked && lockChanges {
 		e := errorf(jsonrpc.CodeConflict, ReasonLockOutdated, "%s would change, and the apply is locked; run up1x lock update to update it", lock.File)
@@ -464,10 +461,9 @@ func (l *loaded) first(req WorkspaceRequest) error {
 	return errorf(jsonrpc.CodeDenied, ReasonOwnerAppliesFirst, "an agent does not apply a workspace that its owner has not applied yet; ask the owner to look at it and to run up1x apply once in their own terminal")
 }
 
-// lockChanges describes how the lock file changes: what it no longer records, and
-// changes.
-func (l *loaded) lockChanges(changes []lock.Change) []string {
-	out := slices.Clone(l.cur.Left)
+// tellChanges describes changes of the lock file.
+func tellChanges(changes []lock.Change) []string {
+	var out []string
 	for _, c := range changes {
 		out = append(out, c.String())
 	}
@@ -632,7 +628,7 @@ func (w *Workspace) Trust(ctx context.Context, req TrustRequest) (*TrustResult, 
 	if err != nil {
 		return nil, err
 	}
-	res := &TrustResult{Table: table, Warnings: l.warnings, LockChanges: l.lockChanges(changes)}
+	res := &TrustResult{Table: table, Warnings: l.warnings, LockChanges: tellChanges(changes)}
 	// One that cannot be read is no record without agents, which would turn it off.
 	rec, _, err := w.Config.Lookup(w.Dir)
 	if err != nil {
@@ -989,14 +985,6 @@ func (w *Workspace) readLock(l *loaded) (err error) {
 	case err != nil:
 		return problems(err)
 	}
-	l.cur.Packages = slices.DeleteFunc(l.cur.Packages, func(p lock.Package) bool {
-		src, err := packages.ParseSource(p.Source)
-		if err != nil || src.Kind != packages.Official || !w.bundles(p.Name) {
-			return false
-		}
-		l.cur.Left = append(l.cur.Left, fmt.Sprintf("Package %s is part of up1x now, so %s no longer records it", p.Name, lock.File))
-		return true
-	})
 	l.curDigest, err = lock.FileDigest(l.root)
 	return err
 }
@@ -1039,7 +1027,7 @@ func (w *Workspace) checkTrust(l *loaded) error {
 		return err
 	}
 	if ok {
-		l.known, l.shown, l.agents = true, cmp.Or(kinds.Profile(rec.Profile), kinds.ProfileLocal), rec.Agents
+		l.known, l.shown, l.agents = true, kinds.Profile(rec.Profile), rec.Agents
 		l.recorded = len(l.outside) == 0 || rec.Lock == l.curDigest
 	}
 	if l.recorded || l.rule != "" || len(l.outside) == 0 {
@@ -1669,7 +1657,7 @@ func ownsAny(o store.Owners, m string) bool {
 			}
 		}
 	}
-	return o.Ownership == m
+	return false
 }
 
 // partsOf returns the parts that field managers other than m own, sorted.
@@ -1684,9 +1672,6 @@ func partsOf(o store.Owners, m string) []Part {
 	}
 	add("/metadata/annotations/", o.Annotations)
 	add("/metadata/labels/", o.Labels)
-	if o.Ownership != "" && o.Ownership != m {
-		out = append(out, Part{Field: "/metadata/ownership", Owner: o.Ownership})
-	}
 	add("/spec/", o.Spec)
 	return out
 }

@@ -13,7 +13,7 @@ import (
 )
 
 // Phases of a step as expressions read them in steps.<name>.phase: the
-// phase of its child Run, or Skipped for one whose if was false.
+// phase of its child Run, or Skipped for one whose when was false.
 const (
 	phaseSucceeded = "Succeeded"
 	phaseSkipped   = "Skipped"
@@ -190,12 +190,12 @@ func (x *runner) step(ctx context.Context, s *step, start bool) error {
 	if run && s.when != nil {
 		v, err := eval(s.when, vars)
 		if err != nil {
-			x.fail(s, "if", err)
+			x.fail(s, "when", err)
 			return nil
 		}
 		b, ok := v.(bool)
 		if !ok {
-			x.fail(s, "if", fmt.Errorf("gives %T, not a bool", v))
+			x.fail(s, "when", fmt.Errorf("gives %T, not a bool", v))
 			return nil
 		}
 		run = b

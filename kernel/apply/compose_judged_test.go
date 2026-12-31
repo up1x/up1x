@@ -24,7 +24,7 @@ func modeFiles() map[string]string {
 	files := pairFiles(byName)
 	node := strings.Replace(files["pkgs/svc/defs/node.yaml"], "            hosts:", "            mode: { type: string }\n            hosts:", 1)
 	files["pkgs/svc/defs/node.yaml"] = strings.Replace(node, "    - name: up\n",
-		"    - name: up\n      traitsWhen: [{ if: \"has(self.spec.mode) && self.spec.mode == 'apply'\", set: { reversibility: irreversible } }]\n", 1)
+		"    - name: up\n      traitsWhen: [{ when: \"has(self.spec.mode) && self.spec.mode == 'apply'\", set: { reversibility: irreversible } }]\n", 1)
 	files["pkgs/svc/defs/crew.yaml"] = composedKind("Crew", "crews", "mode: { type: string }",
 		"    - { id: db, template: { apiVersion: svc.example.com/v1, kind: Db, spec: { test: { do: status, status: { outputs: { mode: \"${self.spec.mode}\" } } } } } }\n"+
 			"    - { id: app, template: { apiVersion: svc.example.com/v1, kind: Node, spec: { mode: \"${db.status.outputs.mode}\" } } }\n")

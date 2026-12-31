@@ -34,8 +34,8 @@ import (
 // for sudo, id and the like, or, when the file dirs is in it, with the
 // folders that file names instead. The stand-in for sudo asks for a password when
 // the file ask is in that folder, and wants the password in it. What the
-// file noise holds comes on standard error first, as from a file that the
-// login shell reads. With the file noenv its sudo takes no inputs and no mark of an
+// file noise holds comes on standard error first, and what motd holds on standard
+// output, as from a file that the login shell reads. With the file noenv its sudo takes no inputs and no mark of an
 // agent. Its doas takes no password.
 func fakeSSH(t *testing.T) (*kernel, string) {
 	t.Helper()
@@ -57,6 +57,7 @@ printf '%s\n' "$@" >"$d/args"
 for c; do :; done
 [ "$c" = "exec /bin/sh" ] || exit 99
 [ -e "$d/noise" ] && cat "$d/noise" >&2
+[ -e "$d/motd" ] && cat "$d/motd"
 s=
 while IFS= read -r l; do
 	case $l in "for d in "*)

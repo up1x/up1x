@@ -492,7 +492,7 @@ func onBehalf(ctx context.Context, tx *store.Tx, req *Request, k *catalog.Kind, 
 	if p.DryRun {
 		return nil
 	}
-	if req.Target.Object.Metadata.Ownership == object.Observed {
+	if req.Target.Object.Metadata.Observed() {
 		if action, _, err := resolveAction(k, req.Action); err == nil && action == k.Lifecycle().Converge {
 			return errorf(CodeDenied, ReasonObserved, "%s is observed: up1x only reads it", describe(req.Target))
 		}

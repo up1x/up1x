@@ -32,8 +32,8 @@ func (w *ws) fleet(specs ...string) {
 	w.t.Helper()
 	entry, _, _ := strings.Cut(files()["up1x.yaml"], "---\n")
 	entry += "policies:\n" +
-		"  - { name: no-m2, kind: Machine, action: apply, if: \"object.metadata.name == 'm2'\", deny: \"m2 is \\e[31mclosed\" }\n" +
-		"  - { name: ask-m3, kind: Machine, action: apply, if: \"object.metadata.name == 'm3'\", approve: owner }\n"
+		"  - { name: no-m2, kind: Machine, action: apply, when: \"object.metadata.name == 'm2'\", deny: \"m2 is \\e[31mclosed\" }\n" +
+		"  - { name: ask-m3, kind: Machine, action: apply, when: \"object.metadata.name == 'm3'\", approve: owner }\n"
 	for _, s := range specs {
 		name, spec, _ := strings.Cut(s, ": ")
 		entry += fmt.Sprintf("---\napiVersion: machines.example.com/v1\nkind: Machine\nmetadata: { name: %s }\nspec: %s\n", name, spec)

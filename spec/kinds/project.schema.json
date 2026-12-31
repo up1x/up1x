@@ -148,13 +148,15 @@
             "annotations": {
               "type": "object",
               "description": "Annotations of the object.",
+              "properties": {
+                "up1x.dev/ownership": {
+                  "enum": ["managed", "observed"],
+                  "description": "managed, the default, if up1x creates and deletes what the object describes; observed if up1x only reads it."
+                }
+              },
               "additionalProperties": {
                 "type": "string"
               }
-            },
-            "ownership": {
-              "enum": ["managed", "observed"],
-              "description": "managed, the default, if up1x creates and deletes what the object describes; observed if up1x only reads it."
             }
           }
         }

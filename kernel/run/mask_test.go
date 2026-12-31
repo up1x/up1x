@@ -56,6 +56,10 @@ spec:
           tags: { type: object, additionalProperties: { type: string } }
           free: {}
       traits: { effect: read, reversibility: reversible, idempotent: true, privilege: user }
+    - name: typed
+      inputs: { type: object, additionalProperties: true, properties: { output: {} } }
+      outputs: { type: object, properties: { value: { x-up1x-type-from: output } } }
+      traits: { effect: read, reversibility: reversible, idempotent: true, privilege: user }
     - name: wait
       orchestrates: true
       inputs: { type: object }
@@ -63,7 +67,7 @@ spec:
 	var values *secret.Values
 	dir := t.TempDir()
 	e := &secretEnv{dir: dir, invokeEnv: newInvokeEnv(t, invokeOptions{
-		files: files, actions: []string{"run", "wait"},
+		files: files, actions: []string{"run", "typed", "wait"},
 		secrets: func(s *store.Store) run.SecretValues {
 			values = secret.New(secret.Options{Store: s, Dir: dir, Keyring: secret.NoKeyring{}})
 			return values

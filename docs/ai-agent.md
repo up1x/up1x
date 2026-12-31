@@ -90,7 +90,7 @@ that names it, `agent:` and your user name:
 
 ```yaml
 policies:
-  - { name: agents-run-test, kind: Command, action: run, by: "agent:dev", if: "object.metadata.name == 'test'", allow: true }
+  - { name: agents-run-test, kind: Command, action: run, by: "agent:dev", when: "object.metadata.name == 'test'", allow: true }
 ```
 
 `up1x_run` on `command/test` then answers at once. For another command, here `reset` of

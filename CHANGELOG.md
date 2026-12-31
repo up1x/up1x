@@ -5,6 +5,14 @@ one plugin starts with its name.
 
 ## Unreleased
 
+### Upgrade notes
+
+- The store of a workspace from 0.1.0-alpha.2 or before is refused: [make it anew](https://github.com/up1x/up1x/blob/main/docs/install.md#update) with `up1x workspace remove --force`, then `up1x apply`. Its Runs, logs and values of Secrets are lost.
+- A backup from 0.1.0-alpha.2 or before cannot be restored any more.
+- Write `when` in place of `if` in `policies`, in the steps of a Workflow and in `traitsWhen` of a Definition.
+- In `policies`, write `effect: write` in place of `when: write`, also for `none` and `read`, and `reversibility: irreversible` in place of `when: irreversible`.
+- Write `metadata: { annotations: { up1x.dev/ownership: observed } }` in place of `metadata: { ownership: observed }`, for what up1x only reads.
+
 ### Added
 
 - `up1x approve` without an id asks in a terminal about all that waits, one Run after the other.
@@ -13,6 +21,13 @@ one plugin starts with its name.
 - MCP: `up1x_cancel` cancels a Run.
 - `up1x kernel stop` stops the kernel of the workspace once no Run is Running.
 - `up1x workspace remove` forgets one workspace, with its store, and leaves your own files.
+- Expressions have functions on text, such as `split`, `trim`, `replace` and `lowerAscii`: [the list](https://github.com/up1x/up1x/blob/main/spec/expressions.md#functions-on-text).
+- A whole number or a bool from `${...}` becomes text where only text fits, as in `argv`. In the `with` of a step or a Trigger, write `string(...)`.
+- An item of `policies` matches one or more values of `effect` and `reversibility`, also both at once.
+- `exec`: with `output: integer`, or another type, `exec` of a Host gives what the program writes to the next steps of a Workflow, as the output `value`.
+- `exec`: `exec` and `exec-root` of a Host take `env`, `stdin` and `dir`, and `write` writes a file.
+- An action with `maxTimeout` lets a step of a Workflow give it more time than it has by itself: 24h for a Command and for `exec` of a Host.
+- An output marked `x-up1x-type-from` has the type that the caller writes in an input of the action.
 - `exec`: a Command with an input marked `x-up1x-args: true` takes arguments, such as `up1x run test -- -run TestX`.
 
 ### Changed
@@ -26,11 +41,17 @@ one plugin starts with its name.
 - MCP names the arguments that a tool takes when it gets a wrong one.
 - `up1x run --with tag=1.0` gives an input that takes only text what you typed, without quotes for YAML.
 - `up1x run` without a required input, or with an action that is not there, prints the command that gives the input.
+- `exec`: up1x no longer asks about `up1x run host/local -- <program>` that you type yourself, only about that of an agent or a Trigger.
+- `exec`: programs on one Host run side by side, in place of one after the other.
+- A `timeout` of a step that is longer than the `maxTimeout` of its action, by default its `timeout`, refuses the apply. It had no effect until now.
+- The annotation `up1x.dev/ownership` is refused on a child of a Composition, which converges and deletes it all the same.
 - After a rejection up1x tells how to go on, and `up1x approve --reject` prints how the Run ended.
 
 ### Fixed
 
 - `exec`: a Command gets the value of an input marked `x-up1x-sensitive`, in place of the name of the Secret that keeps it.
+- A converge that waits for an approval, or for its turn, no longer starts once up1x only reads its object.
+- `up1x run retry` keeps the timeout that a plugin gave the Run.
 
 ## 0.1.0-alpha.2
 
@@ -40,7 +61,7 @@ The five plugins now come with up1x, up1x no longer asks for trust in your own f
 
 - Take `exec`, `runtime`, `events`, `flow` and `http` out of `packages` in each `up1x.yaml`, then run `up1x apply`. Until then the workspace starts no new Run.
 - Update every machine that shares the files of a workspace: 0.1.0-alpha.1 cannot apply an `up1x.yaml` without those Packages.
-- The store of a workspace is upgraded, and 0.1.0-alpha.1 cannot open it any more. A copy is kept for you to [go back](https://github.com/up1x/up1x/blob/main/docs/install.md#go-back-to-the-version-before).
+- The store of a workspace is upgraded, and 0.1.0-alpha.1 cannot open it any more. A copy is kept for you to [go back](https://github.com/up1x/up1x/blob/v0.1.0-alpha.2/docs/install.md#go-back-to-the-version-before).
 - Start each Run of a Command again that awaited an approval during the update: it becomes `Stale`.
 - Run `up1x kernel install-service` again where you installed the kernel service.
 - A kind of your own may now clash with one of up1x, such as `Service`. Write its objects as manifests, and name them with their group: `up1x get services.svc.example.com/web`.

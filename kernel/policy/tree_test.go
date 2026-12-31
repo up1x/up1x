@@ -102,7 +102,7 @@ func TestContextDigestChangesWithWhatNoOtherRunChecks(t *testing.T) {
 
 func TestAPendingValueIsNotJudgedAndStaysInTheObject(t *testing.T) {
 	t.Parallel()
-	e := mustLoad(t, "policies:\n  - { name: by-env, kind: Service, if: \"object.spec.env['0'] == 'old'\", approve: ops }\n")
+	e := mustLoad(t, "policies:\n  - { name: by-env, kind: Service, when: \"object.spec.env['0'] == 'old'\", approve: ops }\n")
 	obj := kerneltest.Object(t, e.ws.Catalog, "web.example.com/Service", "web", `{"image": "nginx", "env": {"0": "old"}}`)
 	s := e.subject(t, obj, nil, "deploy")
 	if d, err := e.set.EvaluateTree([]policy.Node{{Name: "web", Subject: s}}, owner); err != nil || len(d.Obligations) != 1 {

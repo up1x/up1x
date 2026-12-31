@@ -16,6 +16,7 @@ import (
 	"cel.dev/cel-go/common/types/ref"
 	"cel.dev/cel-go/common/types/traits"
 
+	"github.com/up1x/up1x/internal/celtext"
 	"github.com/up1x/up1x/sdk/template"
 )
 
@@ -44,6 +45,7 @@ func newEnv() (*cel.Env, error) {
 		cel.EnableIdentifierEscapeSyntax(),
 		cel.CrossTypeNumericComparisons(true),
 		cel.DefaultUTCTimeZone(true),
+		celtext.Functions(costLimit),
 	)
 }
 

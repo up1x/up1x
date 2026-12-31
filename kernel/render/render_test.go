@@ -102,6 +102,39 @@ func TestRefsKeyWithANameAlone(t *testing.T) {
 	mustRender(t, r, newObject(t, cat, "Service", "api", `{"host": "${refs['database/toko-web'].status.outputs.host}"}`))
 }
 
+func TestAnExpressionGivesTextToASpecThatTakesText(t *testing.T) {
+	t.Parallel()
+	cat := newCatalog(t, testFiles)
+	m := newMemory(cat)
+	m.put(t, "Database", "db", map[string]any{"host": " DB.local ", "port": json.Number("5432")})
+	r := &render.Renderer{Catalog: cat, Project: render.Project{Name: "shop"}, Objects: m}
+	obj := newObject(t, cat, "Service", "web", `{"image": "${refs['database/db'].status.outputs.port}", "port": "${refs['database/db'].status.outputs.port}",
+		"host": "${refs['database/db'].status.outputs.host.trim().lowerAscii()}", "env": {"ON": "${1 < 2}", "AT": "${refs['database/db'].status.outputs.port}:80"}}`)
+	res := mustRender(t, r, obj)
+	want := decodeMap(t, `{"image": "5432", "port": 5432, "host": "db.local", "env": {"ON": "true", "AT": "5432:80"}, "privileged": false}`)
+	if diff := cmp.Diff(want, res.Spec); diff != "" {
+		t.Errorf("spec (-want +got):\n%s", diff)
+	}
+	// What is stored of it renders as it is.
+	obj.Spec = res.Spec
+	p, err := r.Prepare(t.Context(), render.Input{Object: obj, Owners: rootOwned(obj), Stored: &res.Rendered})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again, err := p.Render(t.Context()); err != nil || again.Digest != res.Digest {
+		t.Errorf("the stored object renders as %+v, %v, want the digest %s", again, err, res.Digest)
+	}
+
+	for spec, msg := range map[string]string{
+		`{"image": "${1.5}"}`: "write string(...) around it",
+		`{"image": 8080}`:     "got number, want string",
+		`{"image": true}`:     "got boolean, want string",
+	} {
+		_, err := renderObject(t, r, newObject(t, cat, "Service", "web", spec))
+		wantProblem(t, err, "/spec/image", msg)
+	}
+}
+
 func TestDataObjectStatus(t *testing.T) {
 	t.Parallel()
 	cat := newCatalog(t, testFiles)

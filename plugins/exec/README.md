@@ -40,6 +40,37 @@ hello siti
 
 `up1x explain command` and `up1x explain host` have every field.
 
+## A value from a program
+
+`host/local` is your machine, and `up1x run host/local -- df -h` runs a program on it without
+a `Command`. With `output`, what the program writes becomes the output `value`, which the next
+step of a [Workflow](../flow/README.md) reads:
+
+```yaml
+workflows:
+  tidy:
+    steps:
+      - name: used
+        target: host/local
+        action: exec
+        with: { args: [sh, -c, "df -P / | awk 'NR == 2 { print int($5) }'"], output: integer }
+      - name: prune
+        when: steps.used.outputs.value > 80
+        target: host/local
+        action: exec
+        with: { args: [docker, system, prune, --force] }
+        timeout: 1h
+```
+
+- `output` is `string`, `integer`, `number`, `boolean`, `object` or `array`, or a JSON Schema.
+  All but a string is read as JSON. What does not fit fails the Run with `InvalidOutput`.
+- `env`, `stdin` and `dir` give the program variables, its input, and a folder of the
+  workspace to run in.
+- `write` writes a file: `with: { path: out/report.json, content: { ok: true } }`.
+- As for a Command, you are not asked about a program that you type yourself. up1x asks
+  about one of an agent or a Trigger, and about `exec-root`.
+- Programs on one Host run side by side.
+
 ## Secrets
 
 `secrets` gives a program the value of a Secret as a variable. The log of the Run shows

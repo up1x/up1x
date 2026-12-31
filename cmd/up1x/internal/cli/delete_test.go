@@ -93,7 +93,7 @@ func (w *ws) bundled() {
 		"size: { type: integer }, suspend: { type: boolean }, data: { type: boolean, default: false }, token: { type: object, x-up1x-ref: { kind: up1x.dev/Secret } }, "+
 			"needs: { type: array, items: { type: string, x-up1x-ref: { kind: machines.example.com/Machine } } } } }", 1)
 	def = strings.ReplaceAll(def, "properties: { do:", "properties: { refs: { type: array }, do:")
-	def = strings.Replace(def, "{ name: remove, ", "{ name: remove, description: Switch it off., traitsWhen: [{ if: \"self.spec.data\", set: { reversibility: irreversible } }], ", 1)
+	def = strings.Replace(def, "{ name: remove, ", "{ name: remove, description: Switch it off., traitsWhen: [{ when: \"self.spec.data\", set: { reversibility: irreversible } }], ", 1)
 	w.write(file, def, 0o600)
 	w.bundle("data: { data: true }")
 	w.must("trust")
@@ -332,7 +332,7 @@ func TestADeleteOnAServerLeavesTheApprovalOfOthersToThem(t *testing.T) {
 	}
 	me := "user:" + u.Username
 	w.write("up1x.yaml", strings.Replace(files()["up1x.yaml"], "name: shop }", "name: shop }\ngroups: { finance: [\"user:siti\"] }\npolicies:\n"+
-		"  - { name: keep, kind: Machine, action: remove, if: \"object.metadata.name == 'm1'\", approve: finance }", 1)+
+		"  - { name: keep, kind: Machine, action: remove, when: \"object.metadata.name == 'm1'\", approve: finance }", 1)+
 		"---\napiVersion: machines.example.com/v1\nkind: Machine\nmetadata: { name: m2 }\nspec: { size: 1 }\n"+
 		"---\napiVersion: up1x.dev/v1alpha1\nkind: RoleBinding\nmetadata: { name: owners }\nspec: { role: owner, subjects: [\""+me+"\"] }\n", 0o600)
 	w.serve()

@@ -58,7 +58,7 @@ spec:
   actions:
     - name: deploy
       traits: { effect: write, reversibility: reversible, idempotent: true, dryRun: true, privilege: user }
-      traitsWhen: [{ if: self.spec.privileged, set: { privilege: root } }]
+      traitsWhen: [{ when: self.spec.privileged, set: { privilege: root } }]
       timeoutFrom: { path: spec.timeout, max: 1h }
       logsFrom: { path: spec.logs }
     - name: run

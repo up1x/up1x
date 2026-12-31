@@ -67,7 +67,7 @@ func TestAnUnchangedReaderRecoversWithWhatItReadsThroughAnObjectNobodySends(t *t
 	first, mid, solo := e.chain(`{"email": "old@example.com"}`)
 	e.settled(e.apply(first, mid, solo).Runs[0])
 	// The host of an App is a string.
-	e.outputs(mid, map[string]any{"email": 5})
+	e.outputs(mid, map[string]any{"email": []any{"new@example.com"}})
 	e.failsToRender(solo, "/spec/host")
 
 	first, _, _ = e.chain(`{"email": "new@example.com"}`)

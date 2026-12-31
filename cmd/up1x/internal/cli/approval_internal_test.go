@@ -57,7 +57,6 @@ func TestAnApprovalShowsWhatWillRun(t *testing.T) {
 			nil,
 			"  changes:\n    -\n      op: \"delete\"\n      target: \"table a\"\n" + tail,
 		},
-		"an Input of an older kernel": {map[string]any{"action": "run", "note": "no preview"}, nil, tail + "  note: no preview\n"},
 		"a spec that is shortened": {
 			map[string]any{"spec": map[string]any{"argv": "a"}, "specCut": true, "nodes": []any{map[string]any{"name": "db", "target": "Db/a", "action": "apply", "policies": []any{""}, "spec": map[string]any{"s": "b"}, "specCut": true, "traits": map[string]any{"effect": "read", "reversibility": "reversible", "privilege": "user"}}}},
 			nil,

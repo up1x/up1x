@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -33,8 +34,8 @@ func (w *world) root(password string, argv ...string) (run map[string]any, asked
 	return w.approved("exec-root", password, argv...)
 }
 
-// approved runs argv with the action of host/local, which waits for
-// approval, approves the Run and types password when the kernel asks for
+// approved runs argv with the action of host/local, approves the Run, but for exec, which
+// a person is not asked about, and types password when the kernel asks for
 // one. It returns the ended Run, whether the kernel asked, and the log.
 func (w *world) approved(action, password string, argv ...string) (run map[string]any, asked bool, log string) {
 	w.t.Helper()
@@ -45,8 +46,13 @@ func (w *world) approved(action, password string, argv ...string) (run map[strin
 func (w *world) approvedRun(password string, args ...string) (run map[string]any, asked bool, log string) {
 	w.t.Helper()
 	r := w.up1x(nil, append([]string{"run"}, args...)...)
-	if r.code != 4 {
-		w.t.Fatalf("run %q = %d %q %q, want it to wait for approval", args, r.code, r.stdout, r.stderr)
+	typed := strings.HasPrefix(args[0], "host/") && !slices.Contains(args, "exec-root")
+	if (r.code == 4) == typed {
+		w.t.Fatalf("run %q = %d %q %q, want it to wait for approval: %t", args, r.code, r.stdout, r.stderr, !typed)
+	}
+	if typed {
+		name := runName(w.t, r.stderr)
+		return w.object("run/" + name), false, w.must("logs", name).stdout
 	}
 	name := awaited(w.t, r)
 	for _, in := range w.inputs(name) {

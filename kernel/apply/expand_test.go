@@ -8,6 +8,7 @@ import (
 	"github.com/google/go-cmp/cmp"
 
 	"github.com/up1x/up1x/kernel/object"
+	"github.com/up1x/up1x/kernel/value"
 )
 
 // other is a Package with another kind called Command.
@@ -20,7 +21,7 @@ var other = map[string]string{
 
 func TestExpandWritesPoliciesInFull(t *testing.T) {
 	files := wsFiles("up1x: 1\nproject: { name: shop, description: a shop }\npackages: [./pkgs/dev]\ninclude: [\"more/*.yaml\"]\npolicies:\n" +
-		"  - { name: ask, kind: [Host, Command], action: deploy, by: dev, approve: { from: owner, quorum: 2 } }\n  - { name: any, when: write, deny: no writes }\n" +
+		"  - { name: ask, kind: [Host, Command], action: deploy, by: dev, approve: { from: owner, quorum: 2 } }\n  - { name: any, effect: write, deny: no writes }\n" +
 		"  - { file: ops/rules.yaml }\n  - { package: dev/no-remove }\n")
 	files["pkgs/dev/up1x-package.yaml"] += "policies: [\"policies/*.yaml\"]\n"
 	policy := func(name, labels string) string {
@@ -61,6 +62,48 @@ func TestExpandWritesPoliciesInFull(t *testing.T) {
 		if l := got["Policy/"+name].Metadata.Labels["team"]; l != team {
 			t.Errorf("label team of Policy %s = %q, want %q", name, l, team)
 		}
+	}
+}
+
+func TestExpandOfTheShortForm(t *testing.T) {
+	const host = `"kinds": ["dev.example.com/Host"]`
+	const input = `"type": "approval", "from": `
+	tests := map[string]struct{ item, want string }{
+		"no effect":           {"effect: none, deny: no", `{"match": {"traits": {"effect": ["none"]}}, "decision": "deny", "message": "no"}`},
+		"an effect of a kind": {"kind: Host, effect: read, allow: true", `{"match": {` + host + `, "traits": {"effect": ["read"]}}, "decision": "allow"}`},
+		"a list of effects":   {"effect: [read, write], deny: no", `{"match": {"traits": {"effect": ["read", "write"]}}, "decision": "deny", "message": "no"}`},
+		"irreversible":        {"kind: Host, reversibility: irreversible, approve: owner", `{"match": {` + host + `, "traits": {"reversibility": ["irreversible"]}}, "decision": "require", "require": {"input": {` + input + `["group:owner"]}}}`},
+		"a list of reversibilities": {
+			"reversibility: [compensable, irreversible], deny: no",
+			`{"match": {"traits": {"reversibility": ["compensable", "irreversible"]}}, "decision": "deny", "message": "no"}`,
+		},
+		"reversible": {"reversibility: reversible, allow: true", `{"match": {"traits": {"reversibility": ["reversible"]}}, "decision": "allow"}`},
+		"a condition": {
+			`kind: Host, action: remove, when: "object.metadata.name == 'web'", allow: true`,
+			`{"match": {` + host + `, "actions": ["remove"]}, "when": "object.metadata.name == 'web'", "decision": "allow"}`,
+		},
+		"all of them": {
+			`kind: Host, effect: write, reversibility: irreversible, when: "now().getHours() >= 22", approve: { from: [group:owner, lead], quorum: 2, expiresIn: 2h }`,
+			`{"match": {` + host + `, "traits": {"effect": ["write"], "reversibility": ["irreversible"]}}, "when": "now().getHours() >= 22", "decision": "require",
+				"require": {"input": {` + input + `["group:owner", "group:lead"], "quorum": 2, "expiresIn": "2h"}}}`,
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			e := newWorkspace(t, wsFiles(devEntry+"policies:\n  - { name: p, "+tt.item+" }\n"))
+			objs, err := e.ws.Expand(t.Context(), "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			want, err := value.Decode([]byte(tt.want))
+			if err != nil {
+				t.Fatal(err)
+			}
+			i := slices.IndexFunc(objs, func(o object.Object) bool { return o.Kind == "Policy" })
+			if diff := cmp.Diff(want, any(objs[i].Spec)); diff != "" {
+				t.Errorf("Policy (-want +got):\n%s", diff)
+			}
+		})
 	}
 }
 

@@ -180,6 +180,100 @@ func TestCostLimit(t *testing.T) {
 	}
 }
 
+func TestFunctionsOnText(t *testing.T) {
+	t.Parallel()
+	env := expr.New(expr.Options{}, false)
+	for src, want := range map[string]any{
+		`'12 kB'.split(' ')[0]`:             "12",
+		`['a', 'b'].join('/')`:              "a/b",
+		`' v1.2\n'.trim()`:                  "v1.2",
+		`'v1.2'.replace('.', '-')`:          "v1-2",
+		`'v1.2'.substring(1)`:               "1.2",
+		`'a=b'.indexOf('=')`:                json.Number("1"),
+		`'Shop'.lowerAscii()`:               "shop",
+		`'Shop'.upperAscii()`:               "SHOP",
+		`'%s has %d'.format(['shop', 2])`:   "shop has 2",
+		`int('12 kB'.split(' ')[0]) > 10`:   true,
+		`strings.quote('a "b"')`:            `"a \"b\""`,
+		`'abc'.reverse() + 'abc'.charAt(0)`: "cbaa",
+	} {
+		if got := mustEval(t, mustCompile(t, env, src), nil); got != want {
+			t.Errorf("%s = %v, want %v", src, got, want)
+		}
+	}
+}
+
+func TestFunctionsOnTextStayWithinTheCostLimit(t *testing.T) {
+	t.Parallel()
+	env := expr.New(expr.Options{}, false, expr.Inputs(compileSchema(t, `{"type": "object", "properties": {"text": {"type": "string"}}}`)))
+	vars := map[string]any{"inputs": map[string]any{"text": strings.Repeat("a", 200_000)}}
+	for _, src := range []string{
+		`inputs.text.replace('a', inputs.text)`,
+		`'%s'.format([inputs.text.split('').map(c, inputs.text)])`,
+		`inputs.text.split('').join(inputs.text)`,
+	} {
+		if _, err := mustCompile(t, env, src).Eval(vars); !errors.Is(err, expr.ErrCostLimit) {
+			t.Errorf("%s: %v, want ErrCostLimit", src, err)
+		}
+	}
+	if got := mustEval(t, mustCompile(t, env, `inputs.text.replace('a', 'bc').size()`), vars); got != json.Number("400000") {
+		t.Errorf("size = %v, want 400000", got)
+	}
+}
+
+func TestAnExpressionGivesTextWhereOnlyTextIsTaken(t *testing.T) {
+	t.Parallel()
+	into := compileSchema(t, `{"type": "object", "properties": {
+		"text": {"type": "string"}, "nullable": {"type": ["string", "null"]}, "one": {"enum": ["1", "2"]},
+		"list": {"type": "array", "prefixItems": [{"type": "integer"}], "items": {"type": "string"}},
+		"env": {"type": "object", "additionalProperties": {"type": "string"}},
+		"either": {"type": ["string", "integer"]}, "branches": {"anyOf": [{"type": "string"}, {"type": "boolean"}, {"type": "integer"}]},
+		"num": {"type": "integer"}, "flag": {"type": "boolean"}, "any": {}}}`)
+	env := expr.New(expr.Options{}, false, expr.Inputs(compileSchema(t, `{"type": "object", "properties": {"port": {"type": "integer"}, "on": {"type": "boolean"}, "size": {"type": "number"}, "free": {}}}`)))
+	inputs := map[string]any{"inputs": map[string]any{"port": json.Number("8080"), "on": true, "size": json.Number("2"), "free": json.Number("7")}}
+	for name, tt := range map[string]struct{ v, want string }{
+		"text":                      {`{"text": "${inputs.port}", "env": {"ON": "${inputs.on}"}, "one": "${1}"}`, `{"text": "8080", "env": {"ON": "true"}, "one": "1"}`},
+		"text or null":              {`{"nullable": "${inputs.port}"}`, `{"nullable": "8080"}`},
+		"items by their place":      {`{"list": ["${inputs.port}", "${inputs.port}", "x"]}`, `{"list": [8080, "8080", "x"]}`},
+		"mixed with text":           {`{"text": "${inputs.port}:80", "env": {"A": "is ${inputs.on}"}}`, `{"text": "8080:80", "env": {"A": "is true"}}`},
+		"a value of no one type":    {`{"text": "${inputs.free}"}`, `{"text": "7"}`},
+		"more than text":            {`{"either": "${inputs.port}", "branches": "${inputs.on}", "any": "${inputs.port}"}`, `{"either": 8080, "branches": true, "any": 8080}`},
+		"no text":                   {`{"num": "${inputs.port}", "flag": "${inputs.on}"}`, `{"num": 8080, "flag": true}`},
+		"what an expression builds": {`{"list": "${[1, inputs.port]}"}`, `{"list": [1, 8080]}`},
+		"literals":                  {`{"text": 8080, "env": {"ON": true}}`, `{"text": 8080, "env": {"ON": true}}`},
+	} {
+		vs, err := expr.CompileValues(env, decode(t, tt.v))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := vs.Eval(into, inputs)
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		if diff := cmp.Diff(decode(t, tt.want), got); diff != "" {
+			t.Errorf("%s (-want +got):\n%s", name, diff)
+		}
+	}
+	for _, src := range []string{"${1.5}", "${2.0}", "${inputs.size}", "${double(inputs.free) / 2.0}"} {
+		vs, err := expr.CompileValues(env, map[string]any{"env": map[string]any{"A": src}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = vs.Eval(into, inputs)
+		if ve, ok := errors.AsType[*expr.ValueError](err); !ok || ve.Problems[0].Pointer != "/env/A" || !strings.Contains(err.Error(), "write string(...) around it") {
+			t.Errorf("%s: %v, want an error at /env/A", src, err)
+		}
+	}
+	vs, err := expr.CompileValues(env, map[string]any{"text": "${inputs.port}"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := vs.Eval(into, nil, expr.Attribute{"inputs"}); err != nil || !expr.ContainsUnknown(got) {
+		t.Errorf("a value not known yet = %v, %v, want it still not known", got, err)
+	}
+}
+
 func TestPartialEvaluation(t *testing.T) {
 	t.Parallel()
 	outputs := compileSchema(t, `{"type": "object", "properties": {"url": {"type": "string"}}}`)

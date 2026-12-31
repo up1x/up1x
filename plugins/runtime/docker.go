@@ -203,7 +203,7 @@ func marked(r *resource, what, name string) error {
 	}
 	return &sdk.Error{
 		Code: sdk.CodeConflict, Reason: "NotCreatedByUp1x",
-		Message: fmt.Sprintf("docker %s %s exists and up1x did not create it; refer to it with metadata.ownership observed, or remove it", what, name),
+		Message: fmt.Sprintf("docker %s %s exists and up1x did not create it; refer to it with the annotation up1x.dev/ownership: observed, or remove it", what, name),
 	}
 }
 

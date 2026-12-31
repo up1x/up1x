@@ -97,7 +97,7 @@ func callingFiles(lifecycle, flowLifecycle string) map[string]string {
 	files["pkgs/svc/up1x-package.yaml"] = strings.Replace(files["pkgs/svc/up1x-package.yaml"], "[Db, App]", "[Db, App, Flow, Step]", 1)
 	files["pkgs/svc/defs/flow.yaml"] = plain("Flow", "flows", " step: { type: string } ", "orchestrates: true, ", "")
 	files["pkgs/svc/defs/step.yaml"] = plain("Step", "steps", " host: { type: string }, box: { type: string, x-up1x-ref: { kind: svc.example.com/Db } } ", "",
-		", traitsWhen: [{ if: \"has(self.spec.host) && self.spec.host == 'prod'\", set: { reversibility: irreversible } }]")
+		", traitsWhen: [{ when: \"has(self.spec.host) && self.spec.host == 'prod'\", set: { reversibility: irreversible } }]")
 	files["pkgs/svc/defs/crew.yaml"] = composedKind("Crew", "crews", "size: { type: integer }",
 		"    - { id: db, template: { apiVersion: svc.example.com/v1, kind: Db, spec: { size: \"${self.spec.size}\", test: { do: status, status: { outputs: { host: db.local } } } } } }\n"+
 			"    - { id: flow, template: { apiVersion: svc.example.com/v1, kind: Flow, spec: { step: migrate } } }\n") +

@@ -87,12 +87,6 @@ func originStore(t *testing.T, runs map[string]kinds.RunSpec) (*store.Store, Env
 			}
 			uids[rec.Object.Metadata.Name] = out.Object.Metadata.UID
 		}
-		// Those that an older kernel wrote tell only by their revisions.
-		for name, by := range map[string]string{"old-mine": aPerson, "old-theirs": anAgent} {
-			if _, err := tx.Create(t.Context(), gadget(name), &store.Author{Principal: by, FieldManager: "cli"}); err != nil {
-				return err
-			}
-		}
 		for name, spec := range runs {
 			rec, err := encodeRun(name, spec, kinds.RunStatus{}, "", "")
 			if err != nil {
@@ -140,7 +134,7 @@ func TestTheAgentsOfAnObjectAreThoseThatLastWroteAPartOfIt(t *testing.T) {
 	inTx(t, s, func(ctx context.Context, tx *store.Tx) error {
 		for name, want := range map[string][]string{
 			"mine": nil, "theirs": {anAgent}, "mixed": {anAgent}, "patched": {anAgent}, "of-mine": nil, "of-theirs": {anAgent},
-			"old-mine": nil, "old-theirs": {anAgent}, "unwritten": {policy.UnknownAgent}, "untold": {policy.UnknownAgent}, "patched-by-who": {policy.UnknownAgent}, "of-gone": {policy.UnknownAgent}, "gone": {policy.UnknownAgent},
+			"unwritten": {policy.UnknownAgent}, "untold": {policy.UnknownAgent}, "patched-by-who": {policy.UnknownAgent}, "of-gone": {policy.UnknownAgent}, "gone": {policy.UnknownAgent},
 		} {
 			got, err := agentsAt(ctx, tx, env, object.Key{APIVersion: "example.com/v1", Kind: "Gadget", Namespace: object.DefaultNamespace, Name: name})
 			if diff := cmp.Diff(want, got); err != nil || diff != "" {
@@ -298,7 +292,7 @@ func TestAnAgentThatTheUserTrustsAtTheCommandLineCountsAsTheUser(t *testing.T) {
 		trusting := env
 		trusting.TrustAgents = true
 		for name, want := range map[string][]string{
-			"filed": nil, "filed-patch": nil, "mine": nil, "filed-by-mcp": {anAgent}, "sent": {anAgent}, "theirs": {anAgent}, "patched": {anAgent}, "old-theirs": {anAgent},
+			"filed": nil, "filed-patch": nil, "mine": nil, "filed-by-mcp": {anAgent}, "sent": {anAgent}, "theirs": {anAgent}, "patched": {anAgent},
 		} {
 			got, err := agentsAt(ctx, tx, trusting, object.Key{APIVersion: "example.com/v1", Kind: "Gadget", Namespace: object.DefaultNamespace, Name: name})
 			if diff := cmp.Diff(want, got); err != nil || diff != "" {
@@ -359,7 +353,7 @@ func TestOnlyTheOwnFieldsOfAnObjectComeFromTheCommandLine(t *testing.T) {
 		"by way of another object":             {at("cli"), []render.Contribution{declared, field, {Ref: ref, Via: &field}}, false},
 		"a child of a Composition":             {at("cli"), []render.Contribution{{Ref: ref, Via: &declared}}, false},
 		"written as cli from a browser":        {at("web"), []render.Contribution{declared, field}, false},
-		"written before the store kept who":    {nil, []render.Contribution{declared, field}, false},
+		"without a writer":                     {nil, []render.Contribution{declared, field}, false},
 	} {
 		if got := fromCommandLine(store.Record{Writers: tt.writers}, tt.cs); got != tt.want {
 			t.Errorf("%s: %t, want %t", name, got, tt.want)

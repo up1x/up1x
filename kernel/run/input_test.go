@@ -328,7 +328,7 @@ func TestAnAnswerNeedsARunThatWaitsForIt(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 	c, ins := judge(t, e, "deploy", policy.Decision{Obligations: []policy.Obligation{ownerObligation("a")}}, plan)
-	// A store of before kept an Input Pending though its Run had ended.
+	// The Input is Pending still, though its Run ended.
 	if err := e.store.Tx(t.Context(), func(tx *store.Tx) error {
 		cur, err := run.Get(t.Context(), tx, c.Record.Object.Metadata.Name)
 		if err != nil {

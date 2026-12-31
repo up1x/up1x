@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -52,13 +53,17 @@ func TestAWorkflowNamesACallForEachStepThatRunsAnAction(t *testing.T) {
 	t.Parallel()
 	got := calls(spec(t, release))
 	want := []sdk.StaticCall{
-		{Target: "command/build", Action: "run", Retry: true},
-		{Target: "command/deploy", Action: "run"},
-		{Target: "command/tell", Action: "run"},
-		{Target: "command/check", Action: "run"},
+		{Target: "command/build", Action: "run", Retry: true, Field: "/spec/steps/0"},
+		{Target: "command/deploy", Action: "run", Field: "/spec/steps/2"},
+		{Target: "command/tell", Action: "run", Field: "/spec/steps/3/parallel/0"},
+		{Target: "command/check", Action: "run", Field: "/spec/steps/3/parallel/1"},
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("calls = %v, want %v", got, want)
+	}
+	got = calls(spec(t, `{"steps": [{"name": "a", "target": "command/a", "action": "run", "timeout": "2h"}]}`))
+	if len(got) != 1 || got[0].TimeoutMs != 7200000 {
+		t.Errorf("calls = %v, want the timeout of the step, which the kernel holds against its action", got)
 	}
 }
 
@@ -217,13 +222,13 @@ func TestTheReleaseAsksWaitsAndGoesOnPastAStepThatMayFail(t *testing.T) {
 	}
 }
 
-func TestAStepWhoseIfIsFalseIsSkippedWithoutARun(t *testing.T) {
+func TestAStepWhoseWhenIsFalseIsSkippedWithoutARun(t *testing.T) {
 	t.Parallel()
 	k := &fakeKernel{}
 	o := spec(t, `{"steps": [
-		{"name": "a", "target": "command/a", "action": "run", "if": false},
-		{"name": "b", "target": "command/b", "action": "run", "if": "steps.a.phase == 'Skipped'"},
-		{"name": "c", "target": "command/c", "action": "run", "if": "steps.b.phase != 'Succeeded'"}],
+		{"name": "a", "target": "command/a", "action": "run", "when": false},
+		{"name": "b", "target": "command/b", "action": "run", "when": "steps.a.phase == 'Skipped'"},
+		{"name": "c", "target": "command/c", "action": "run", "when": "steps.b.phase != 'Succeeded'"}],
 		"outputs": {"a": "${steps.a.phase}"}}`)
 	res, err := k.invoke(t, o, nil, nil)
 	if err != nil {
@@ -328,6 +333,30 @@ func TestAStepWhoseExpressionOrRunFailsFailsOnceTheOthersEnd(t *testing.T) {
 	}
 }
 
+func TestExpressionsOfStepsHaveTheFunctionsOnText(t *testing.T) {
+	t.Parallel()
+	k := &fakeKernel{outputs: map[string]map[string]any{"r/a": {"value": " 12 kB\n"}}}
+	o := spec(t, `{"steps": [
+		{"name": "a", "target": "command/a", "action": "run"},
+		{"name": "b", "target": "command/b", "action": "run", "when": "steps.a.outputs.value.trim().split(' ')[1].lowerAscii() == 'kb'",
+			"with": {"size": "${steps.a.outputs.value.trim().split(' ')[0]}", "name": "${inputs.name.replace('.', '-')}"}}],
+		"outputs": {"b": "${steps.b.outputs}"}}`)
+	res, err := k.invoke(t, o, map[string]any{"name": "v1.2"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := fmt.Sprint(res.Outputs["b"]); got != "map[in:map[name:v1-2 size:12]]" {
+		t.Errorf("step b ran with %s", got)
+	}
+
+	k = &fakeKernel{}
+	_, err = k.invoke(t, spec(t, `{"steps": [{"name": "a", "target": "command/a", "action": "run", "with": {"x": "${inputs.text.replace('a', inputs.text)}"}}]}`),
+		map[string]any{"text": strings.Repeat("a", 200_000)}, nil)
+	if e := wantCode(t, err, sdk.CodeInternalError); !strings.Contains(e.Message, "cost limit exceeded") || len(k.created) > 0 {
+		t.Errorf("error = %v and runs = %v, want the cost limit and no Run", e, k.created)
+	}
+}
+
 func TestAQuestionIsAskedOnlyWhenNothingElseRuns(t *testing.T) {
 	t.Parallel()
 	k := &fakeKernel{phases: map[string]string{"r/b": "Running"}}
@@ -384,7 +413,7 @@ func TestAWorkflowEndsAsItsStepsWentInTheOrderTheyStarted(t *testing.T) {
 			want{nil, nil, []string{"r/a", "r/a/1", "r/b"}},
 		},
 		{
-			"needs a skipped step", `[{"name": "a", "target": "command/a", "action": "run", "if": false}, {"name": "b", "target": "command/b", "action": "run", "needs": ["a"]}]`,
+			"needs a skipped step", `[{"name": "a", "target": "command/a", "action": "run", "when": false}, {"name": "b", "target": "command/b", "action": "run", "needs": ["a"]}]`,
 			nil,
 			want{nil, nil, []string{"r/b"}},
 		},

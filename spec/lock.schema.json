@@ -9,34 +9,12 @@
       "const": 1,
       "description": "The version of the format of this file."
     },
-    "policies": {
-      "$ref": "#/$defs/digest",
-      "description": "The digest of the Policies of the workspace. Only up1x 0.1.0-alpha.1 wrote it, and it is read and left out."
-    },
-    "interfaces": {
-      "type": "array",
-      "description": "The Interfaces that the kernel brings to every Project, sorted by name. Only up1x 0.1.0-alpha.1 wrote them, and they are read and left out.",
-      "items": {
-        "type": "object",
-        "required": ["name", "schema"],
-        "properties": {
-          "name": {
-            "type": "string",
-            "description": "The name of the Definition of the Interface, <plural>.<group>."
-          },
-          "schema": {
-            "$ref": "#/$defs/digest",
-            "description": "The digest of the spec of the Definition of the Interface."
-          }
-        }
-      }
-    },
     "packages": {
       "type": "array",
       "description": "The installed Packages, sorted by name.",
       "items": {
         "type": "object",
-        "required": ["name", "source", "version", "digest"],
+        "required": ["name", "source", "version", "commit", "digest"],
         "properties": {
           "name": {
             "type": "string",
@@ -53,7 +31,7 @@
           "commit": {
             "type": "string",
             "pattern": "^[0-9a-f]{40}$",
-            "description": "The git commit of the Package. Only up1x 0.1.0-alpha.1 wrote Packages without one, local ones, and they are read and left out."
+            "description": "The git commit of the Package."
           },
           "digest": {
             "$ref": "#/$defs/digest",
@@ -76,10 +54,6 @@
                 }
               }
             }
-          },
-          "officialSource": {
-            "const": true,
-            "description": "The Package uses a group reserved for the official Packages of up1x and was accepted because its folder is under an official source of the user configuration. Only up1x 0.1.0-alpha.1 wrote it, for a local Package."
           },
           "definitions": {
             "type": "array",
