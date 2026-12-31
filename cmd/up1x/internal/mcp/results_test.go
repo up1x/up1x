@@ -262,6 +262,18 @@ func TestACancelWhoseRunCannotBeToldIsNoError(t *testing.T) {
 	}
 }
 
+func TestACancelOfARunWhoseFinallyRunsAnswersHowItStands(t *testing.T) {
+	t.Parallel()
+	f := &family{top: runWith(map[string]any{"phase": "Running", "composition": true, "cancelling": true}), log: func(string, int64) (api.Logs, error) { return printed(), nil }}
+	f.below = []object.Object{step(1, map[string]any{"phase": "Cancelled"}), step(2, map[string]any{"phase": "Running"})}
+	s := fake(f.answer)
+	s.settleTime = pollInterval
+	body, failed := s.callForTest(t, "up1x_cancel", map[string]any{"up1x_target": "run/" + runID})
+	if failed || !strings.Contains(body, `"cancelling":true`) || !strings.Contains(body, "The Run is cancelled, and ends once ") || !strings.Contains(body, f.below[1].Metadata.Name) {
+		t.Errorf("up1x_cancel = failed %t %s, want the Run Running, cancelled, with its steps", failed, body)
+	}
+}
+
 func TestTheRunThatReadsASecretIsNoStep(t *testing.T) {
 	t.Parallel()
 	f := &family{top: runWith(map[string]any{"phase": "Succeeded", "orchestrator": true}), log: func(string, int64) (api.Logs, error) { return printed(), nil }}

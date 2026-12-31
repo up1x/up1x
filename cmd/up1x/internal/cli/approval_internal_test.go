@@ -49,8 +49,19 @@ func TestAnApprovalShowsWhatWillRun(t *testing.T) {
 				"inputs": map[string]any{"args": []any{"rm", "-rf"}, "script": "a\nb", "to": map[string]any{expr.UnknownKey: []any{"calls.first"}}}, "traits": map[string]any{"effect": "read", "reversibility": "reversible", "privilege": "user"},
 			}}},
 			nil,
-			"  exec of Host/a-db:\n    spec: {}\n    inputs:\n      args: [\"rm\",\"-rf\"]\n      script:\n        | a\n        | b\n      to: known only once the Run is under way, from calls.first\n" +
+			"  exec of Host/a-db:\n    inputs:\n      args: [\"rm\",\"-rf\"]\n      script:\n        | a\n        | b\n      to: known only once the Run is under way, from calls.first\n" +
 				"      part of them is left out here\n    traits: read, reversible, not idempotent, no dry run, user\n" + tail,
+		},
+		"the steps of an action": {
+			map[string]any{"spec": map[string]any{}, "nodes": []any{
+				map[string]any{"name": "size", "step": "size", "target": "Host/a", "action": "exec", "inputs": map[string]any{"args": []any{"ls"}}, "traits": map[string]any{"effect": "read", "reversibility": "reversible", "privilege": "user"}},
+				map[string]any{"name": "up/tell", "step": "tell", "when": "steps.size.outputs.value > 0 \x1b[2J", "target": "Host/a", "action": "exec", "spec": map[string]any{}, "policies": []any{"look"}, "traits": map[string]any{"effect": "read", "reversibility": "reversible", "privilege": "user"}},
+				map[string]any{"name": "tidy", "step": "tidy", "finally": true, "target": "Host/a", "action": "exec", "policies": []any{""}, "traits": map[string]any{"effect": "read", "reversibility": "reversible", "privilege": "user"}},
+			}},
+			nil,
+			"  step size: exec of Host/a:\n    inputs:\n      args: [\"ls\"]\n    traits: read, reversible, not idempotent, no dry run, user\n" +
+				"  step up/tell: exec of Host/a:\n    when: \"steps.size.outputs.value > 0 \\u001b[2J\"\n    traits: read, reversible, not idempotent, no dry run, user\n" +
+				"  finally tidy: exec of Host/a:\n    traits: read, reversible, not idempotent, no dry run, user\n" + tail,
 		},
 		"the plan of a plugin": {
 			map[string]any{"changes": []any{map[string]any{"op": "delete", "target": "table a"}}, "planRef": map[string]any{"digest": "sha256:1"}},

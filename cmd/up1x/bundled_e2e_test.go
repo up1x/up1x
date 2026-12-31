@@ -225,8 +225,8 @@ func TestAnApprovalOfACompositionOfBeforeAnotherUp1xIsStale(t *testing.T) {
 			"  compose: [{ id: in, template: " + child + " }]\n"
 	}
 	w.write("pkgs/app/up1x-package.yaml", "package: { name: app, version: 1.0.0 }\n"+
-		kind("inner", "{ apiVersion: exec.up1x.dev/v1alpha1, kind: Command, spec: { argv: [echo, hi] } }")+"  actions: [{ name: go, calls: [{ id: it, child: in, action: run }] }]\n"+
-		kind("outer", "{ apiVersion: app.example.com/v1, kind: Inner, spec: {} }")+"  actions: [{ name: go, calls: [{ id: it, child: in, action: go }] }]\n")
+		kind("inner", "{ apiVersion: exec.up1x.dev/v1alpha1, kind: Command, spec: { argv: [echo, hi] } }")+"  actions: [{ name: go, steps: [{ name: it, target: compose/in, action: run }] }]\n"+
+		kind("outer", "{ apiVersion: app.example.com/v1, kind: Inner, spec: {} }")+"  actions: [{ name: go, steps: [{ name: it, target: compose/in, action: go }] }]\n")
 	w.write("up1x.yaml", "up1x: 1\nproject: { name: shop }\npackages: [./pkgs/app]\npolicies: [{ name: ask, kind: Outer, action: go, approve: owner }]\nouters: { shop: {} }\n")
 	w.must("apply")
 	run := awaited(t, w.up1x(nil, "run", "outer/shop", "go"))
@@ -350,7 +350,7 @@ spec:
   compose:
     - id: cmd
       template: { apiVersion: exec.up1x.dev/v1alpha1, kind: Command, spec: { argv: [echo, ` + word + `] } }
-  actions: [{ name: go, calls: [{ id: it, child: cmd, action: run }] }]
+  actions: [{ name: go, steps: [{ name: it, target: compose/cmd, action: run }] }]
 `
 	}
 	w.write(def, app("one"))

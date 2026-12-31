@@ -19,20 +19,19 @@ import (
 	"github.com/up1x/up1x/kernel/principal"
 	"github.com/up1x/up1x/kernel/rbac"
 	"github.com/up1x/up1x/kernel/render"
-	"github.com/up1x/up1x/kernel/schema"
 	"github.com/up1x/up1x/kernel/secret"
 	"github.com/up1x/up1x/kernel/store"
 	"github.com/up1x/up1x/kernel/value"
 )
 
 // call is one child Run that a Run on a Composition makes: on a child of
-// the Composition, or on the object in a slot of its spec.
+// the Composition, or on another object that a step names.
 type call struct {
-	// id is the id of the call, or of the child for a converge or a
+	// id is that of the step, or of the child for a converge or a
 	// delete.
 	id string
 	// child is the child, as the Composition renders it now, or nil for a
-	// call of a slot, whose target is the object of rec, rendered as res.
+	// target that is none, the object of rec, rendered as res.
 	child *render.Child
 	rec   store.Record
 	res   *render.Result
@@ -42,14 +41,30 @@ type call struct {
 	// writes.
 	action     string
 	implements *kinds.RunImplements
-	// inputs are the inputs of a call; values not known yet are marked as
+	// inputs are the inputs of a step; values not known yet are marked as
 	// expr.Unknown marks them.
 	inputs map[string]any
-	// missing reports a call that the Composition cannot make: an empty
+	// missing reports a call that the Composition cannot make, as of an empty
 	// slot, with why.
 	missing string
 	// retryOf is the Run that the child Run redrives, or empty.
 	retryOf string
+	// step marks a step, and timeoutMs is the timeout that it sets, or 0. claim is the
+	// progress.claim of the action with it, when its when, unless that is known, finally
+	// marks one of finally, and chosen one whose target the spec names, not the Definition.
+	step            bool
+	timeoutMs       int64
+	claim           kinds.Traits
+	when            string
+	finally, chosen bool
+}
+
+// what names the call c, whose path in the tree that is judged, or id, is name.
+func (c call) what(name string) string {
+	if c.step {
+		return "step " + name
+	}
+	return "call " + name
 }
 
 // result returns the rendering of the target of c.
@@ -60,134 +75,71 @@ func (c call) result() *render.Result {
 	return c.res
 }
 
-// errCallInputs starts the error of a call whose inputs cannot be told.
-var errCallInputs = errors.New("inputs")
-
-// calls returns the calls of a Run of action, with inputs, on the
-// Composition rendered as res: the converge of each child that has one, or
-// its write, in the order of its graph; the delete of each child that has one, in
-// the reverse order; or the calls of an action, in the order they are
-// written, whose inputs take the outputs that the calls before them gave,
-// by id, and values not known yet for the calls that have none.
-func calls(ctx context.Context, tx *store.Tx, env Env, res *render.Result, action string, inputs map[string]any, outputs map[string]map[string]any) ([]call, error) {
-	k := res.Kind
-	comp := k.Composition()
-	lc := k.Lifecycle()
-	switch {
-	case composedStep(k, action) && action == lc.Converge:
-		var out []call
+// lifecycleCalls returns the calls of a Run of action, the converge or the delete of the
+// Composition rendered as res that its children derive: the converge of each child that has
+// one, or its write, in the order of its graph; or the delete of each child that has one, in
+// the reverse order.
+func lifecycleCalls(res *render.Result, action string) []call {
+	var out []call
+	switch lc := res.Kind.Lifecycle(); action {
+	case lc.Converge:
 		for _, c := range res.ChildOrder() {
 			out = append(out, call{id: c.ID, child: c, action: c.Result.Kind.Lifecycle().Converge})
 		}
-		return out, nil
-	case composedStep(k, action) && action == lc.Delete:
-		var out []call
+	case lc.Delete:
 		for _, c := range slices.Backward(res.ChildOrder()) {
 			if step := c.Result.Kind.Lifecycle().Delete; step != "" {
 				out = append(out, call{id: c.ID, child: c, action: step})
 			}
 		}
-		return out, nil
+	default:
 	}
-	ca := comp.Actions[action]
-	if ca == nil {
-		return nil, fmt.Errorf("%s has no calls for action %s", k.Name(), action)
-	}
-	out := make([]call, 0, len(ca.Calls))
-	for _, cc := range ca.Calls {
-		c := call{id: cc.ID, action: cc.Action}
-		if cc.Child != nil {
-			c.child = res.ChildByID(cc.Child.ID)
-		} else if err := slotCall(ctx, tx, env, res, cc, &c); err != nil {
-			return nil, err
-		}
-		in, err := callInputs(cc, ca.Calls, c.result(), c.action, inputs, outputs)
-		if err != nil {
-			return nil, fmt.Errorf("%w of call %s: %w", errCallInputs, cc.ID, err)
-		}
-		c.inputs = in
-		out = append(out, c)
-	}
-	return out, nil
+	return out
 }
 
-// slotCall finds the target of the call cc of a slot of res, and the
-// action of its kind that implements the action of the Interface.
-func slotCall(ctx context.Context, tx *store.Tx, env Env, res *render.Result, cc *catalog.ComposedCall, c *call) error {
-	ref, ok := res.Slot(cc.Slot)
+// otherCall finds the target of the call cc of res that is no child of it: the object that
+// a step names, or that a field of the spec refers to, and in a slot the action of its kind
+// that implements the action of the Interface.
+func otherCall(ctx context.Context, tx *store.Tx, env Env, res *render.Result, cc *catalog.ComposedCall, c *call) error {
+	where := "its target is"
+	switch {
+	case cc.Interface != nil:
+		where = "slot " + cc.Slot + " names"
+	case cc.Slot != "":
+		where = "field " + cc.Slot + " names"
+	default:
+	}
+	ref, ok := res.Target(cc)
 	if !ok {
-		c.missing = fmt.Sprintf("slot %s is empty", cc.Slot)
+		c.missing = strings.TrimSuffix(where, " names") + " is empty"
 		return nil
 	}
+	where += " " + ref.Kind + " " + ref.Name
 	rec, err := tx.Get(ctx, ref.Key())
 	if errors.Is(err, store.ErrNotFound) {
-		c.missing = fmt.Sprintf("slot %s names %s %s, which does not exist", cc.Slot, ref.Kind, ref.Name)
+		c.missing = where + ", which does not exist"
 		return nil
 	}
 	if err != nil {
 		return err
 	}
+	c.rec = rec
 	r, err := env.on(rec.Object.Metadata.UID).Render(ctx, rec)
 	if err != nil {
-		c.missing = fmt.Sprintf("slot %s names %s %s, which does not render: %v", cc.Slot, ref.Kind, ref.Name, err)
+		c.missing = fmt.Sprintf("%s, which does not render: %v", where, err)
 		return nil
 	}
-	im := r.Kind.Implementation(cc.Interface)
-	if im == nil {
-		c.missing = fmt.Sprintf("slot %s names %s %s, whose kind does not implement %s", cc.Slot, ref.Kind, ref.Name, cc.Interface.Name())
-		return nil
+	if cc.Interface != nil {
+		im := r.Kind.Implementation(cc.Interface)
+		if im == nil {
+			c.missing = fmt.Sprintf("%s, whose kind does not implement %s", where, cc.Interface.Name())
+			return nil
+		}
+		c.action = im.Actions[cc.Action]
+		c.implements = &kinds.RunImplements{Interface: interfaceName(cc.Interface), Action: cc.Action}
 	}
-	c.rec, c.res = rec, r
-	c.action = im.Actions[cc.Action]
-	c.implements = &kinds.RunImplements{Interface: interfaceName(cc.Interface), Action: cc.Action}
+	c.res = r
 	return nil
-}
-
-// callInputs returns the inputs of the call cc of the action of the target
-// rendered as res, or nil for one that is missing: the inputs of the parent
-// that the action takes by the same name, and those that with sets.
-func callInputs(cc *catalog.ComposedCall, all []*catalog.ComposedCall, res *render.Result, action string, inputs map[string]any, outputs map[string]map[string]any) (map[string]any, error) {
-	out := map[string]any{}
-	if res != nil {
-		if s := res.Kind.Inputs(action); s != nil {
-			for _, name := range s.Root().Properties() {
-				if v, ok := inputs[name]; ok {
-					out[name] = value.Clone(v)
-				}
-			}
-		}
-	}
-	if cc.With != nil {
-		vars := map[string]any{"inputs": orEmpty(inputs)}
-		done := map[string]any{}
-		var unknown []expr.Attribute
-		for id, o := range outputs {
-			done[id] = map[string]any{"outputs": orEmpty(o)}
-		}
-		vars["calls"] = done
-		for _, other := range all {
-			if _, ok := outputs[other.ID]; !ok {
-				unknown = append(unknown, expr.Attribute{"calls", other.ID})
-			}
-		}
-		// What a slot takes is what its Interface says, whichever object fills it.
-		var takes *schema.Schema
-		if cc.Interface != nil {
-			takes = cc.Interface.Inputs(cc.Action)
-		} else if res != nil {
-			takes = res.Inputs(action)
-		}
-		v, err := cc.With.Eval(takes, vars, unknown...)
-		if err != nil {
-			return nil, err
-		}
-		with, _ := v.(map[string]any)
-		maps.Copy(out, with)
-	}
-	if len(out) == 0 {
-		return nil, nil
-	}
-	return out, nil
 }
 
 func orEmpty(m map[string]any) map[string]any {
@@ -236,12 +188,20 @@ func policyTarget(ctx context.Context, tx *store.Tx, env Env, rec store.Record, 
 // treeNodes returns the nodes of the tree of a Run of action, with inputs,
 // on the Composition of t, whose own subject is parent: one for each call,
 // and for each call of a Composition among them in turn, named by its path
-// from the top. The children are in tree, and the object in a slot starts a
-// tree of its own.
-func treeNodes(ctx context.Context, tx *store.Tx, env Env, parent policy.Subject, res *render.Result, action string, inputs map[string]any, prefix string, tree policy.Tree) ([]policy.Node, error) {
-	cs, err := calls(ctx, tx, env, res, action, inputs, nil)
-	if err != nil {
-		return nil, err
+// from the top. The children are in tree, and an object that is no child starts a
+// tree of its own. above holds the actions on the way from the top, the last one the
+// parent of these: one of them again would never end.
+func treeNodes(ctx context.Context, tx *store.Tx, env Env, parent policy.Subject, res *render.Result, action string, inputs map[string]any, prefix string, tree policy.Tree, above []calledAction) ([]policy.Node, error) {
+	above = append(slices.Clip(above), calledAction{refOf(parent.Object), action})
+	steps := stepsOf(res.Kind, action)
+	var cs []call
+	if steps == nil {
+		cs = lifecycleCalls(res, action)
+	} else {
+		var err error
+		if cs, err = newProgress(tx, env, parent.Object, res, action, inputs).judgedSteps(ctx, tx, env, res, prefix); err != nil {
+			return nil, err
+		}
 	}
 	var out []policy.Node
 	for _, c := range cs {
@@ -251,49 +211,74 @@ func treeNodes(ctx context.Context, tx *store.Tx, env Env, parent policy.Subject
 		}
 		name := prefix + c.id
 		if c.missing != "" {
-			return nil, errorf(CodeInvalidInput, ReasonCallFailed, "call %s: %s", name, c.missing)
+			return nil, errorf(CodeInvalidInput, ReasonCallFailed, "%s: %s", c.what(name), c.missing)
 		}
 		if c.child == nil && c.res == nil {
-			return nil, errorf(CodeInvalidInput, ReasonCallFailed, "call %s: the Composition does not render child %s", name, c.id)
+			return nil, errorf(CodeInvalidInput, ReasonCallFailed, "%s: the Composition does not render its child", c.what(name))
 		}
-		var s policy.Subject
-		if c.child != nil {
-			s, err = policy.ChildSubject(parent, c.child, c.action)
-		} else {
-			var target policy.Target
-			if target, err = policyTarget(ctx, tx, env, c.rec, c.res); err == nil {
-				target.Agents = slices.Concat(parent.Agents, target.Agents)
-				s, err = policy.SubjectOf(target, c.action, c.implements)
-			}
-		}
+		n, err := nodeOf(ctx, tx, env, parent, c, name, tree)
 		if err != nil {
 			return nil, err
 		}
-		_, isCall := res.Kind.Composition().Actions[action]
-		n := policy.Node{Name: name, Subject: s, Context: c.result(), Inputs: c.inputs, HasInputs: isCall && !composedStep(res.Kind, action), Slot: c.child == nil}
-		if c.child != nil {
-			n.Pending, n.Tree = c.child.Pending, tree
-		} else if n.Tree, err = treeOf(c.rec.Object, c.res, c.action); err != nil {
+		out = append(out, n)
+		if c.result().Kind.Composition() == nil {
+			continue
+		}
+		if o := n.Subject.Object; slices.Contains(above, calledAction{refOf(o), c.action}) {
+			return nil, errorf(CodeInvalidInput, ReasonCallFailed, "%s: %s of %s %s runs it, so it would never end", c.what(name), c.action, o.Kind, o.Metadata.Name)
+		}
+		more, err := treeNodes(ctx, tx, env, n.Subject, c.result(), c.action, c.inputs, name+"/", n.Tree, above)
+		if err != nil {
 			return nil, err
 		}
-		out = append(out, n)
-		if c.result().Kind.Composition() != nil {
-			more, err := treeNodes(ctx, tx, env, s, c.result(), c.action, c.inputs, name+"/", n.Tree)
-			if err != nil {
+		out = append(out, more...)
+		if c.child == nil {
+			if err := fillTree(n.Tree, c.rec.Object, c.res, c.action, name+"/", more); err != nil {
 				return nil, err
 			}
-			out = append(out, more...)
 		}
 	}
 	return out, nil
 }
 
+// nodeOf returns the node name of the call c of a Composition whose own subject is parent,
+// and whose children are in tree. A target that is no child starts a tree, still empty.
+func nodeOf(ctx context.Context, tx *store.Tx, env Env, parent policy.Subject, c call, name string, tree policy.Tree) (policy.Node, error) {
+	n := policy.Node{Name: name, Context: c.result(), Step: c.step, Inputs: c.inputs, When: c.when, Finally: c.finally, Slot: c.child == nil, Chosen: c.chosen, Tree: tree}
+	var err error
+	if c.child != nil {
+		n.Pending = c.child.Pending
+		n.Subject, err = policy.ChildSubject(parent, c.child, c.action)
+		n.Subject.Traits = n.Subject.Traits.Filled(c.claim)
+		return n, err
+	}
+	n.Tree = policy.Tree{}
+	target, err := policyTarget(ctx, tx, env, c.rec, c.res)
+	if err != nil {
+		return n, err
+	}
+	target.Agents = slices.Concat(parent.Agents, target.Agents)
+	n.Subject, err = policy.SubjectOf(target, c.action, c.implements)
+	n.Subject.Traits = n.Subject.Traits.Filled(c.claim)
+	return n, err
+}
+
+// fillTree puts what treeOf returns into tree, for the nodes nodes below the Composition root.
+func fillTree(tree policy.Tree, root object.Object, res *render.Result, action, prefix string, nodes []policy.Node) error {
+	t, err := treeOf(root, res, action, prefix, func(path string) bool {
+		return slices.ContainsFunc(nodes, func(n policy.Node) bool { return n.Name == path })
+	})
+	maps.Copy(tree, t)
+	return err
+}
+
 // treeOf returns the children in the tree of the Composition root, rendered as
 // res, for a Run of action on it. Those that the Run calls are the nodes it
-// was judged by, besides itself.
-func treeOf(root object.Object, res *render.Result, action string) (policy.Tree, error) {
+// was judged by, besides itself. isNode tells of a step, by its path, which begins with
+// prefix, whether it was judged: one that is skipped is not.
+func treeOf(root object.Object, res *render.Result, action, prefix string, isNode func(path string) bool) (policy.Tree, error) {
 	t := &childTree{tree: policy.Tree{}, called: map[render.ObjectRef]bool{}, converges: composedStep(res.Kind, action) && action == res.Kind.Lifecycle().Converge}
-	calledChildren(res, action, t.called)
+	calledChildren(res, action, prefix, isNode, t.called)
 	if err := t.add(refOf(root), res, true, nil); err != nil {
 		return nil, err
 	}
@@ -343,22 +328,22 @@ func shapeTree(tree policy.Tree, res *render.Result) error {
 
 // calledChildren adds to called the children that a Run of action on the
 // Composition rendered as res calls, and those that their Runs call in turn, as
-// calls gives them.
-func calledChildren(res *render.Result, action string, called map[render.ObjectRef]bool) {
+// treeOf has them.
+func calledChildren(res *render.Result, action, prefix string, isNode func(path string) bool, called map[render.ObjectRef]bool) {
 	comp := res.Kind.Composition()
 	if comp == nil {
 		return
 	}
-	call := func(id, step string) {
+	call := func(call, id, step string) {
 		if c := res.ChildByID(id); c != nil && step != "" {
 			called[refOf(c.Object)] = true
-			calledChildren(c.Result, step, called)
+			calledChildren(c.Result, step, prefix+call+"/", isNode, called)
 		}
 	}
 	if ca := comp.Actions[action]; ca != nil {
 		for _, cc := range ca.Calls {
-			if cc.Child != nil {
-				call(cc.Child.ID, cc.Action)
+			if cc.Child != nil && isNode(prefix+cc.ID) {
+				call(cc.ID, cc.Child.ID, cc.Action)
 			}
 		}
 		return
@@ -368,7 +353,7 @@ func calledChildren(res *render.Result, action string, called map[render.ObjectR
 		if action == res.Kind.Lifecycle().Delete {
 			step = t.Kind.Lifecycle().Delete
 		}
-		call(t.ID, step)
+		call(t.ID, t.ID, step)
 	}
 }
 
@@ -464,15 +449,15 @@ func decideTree(ctx context.Context, tx *store.Tx, env Env, target policy.Target
 	if err != nil {
 		return policy.TreeDecision{}, nil, err
 	}
-	tree, err := treeOf(target.Object, target.Result, action)
+	tree := policy.Tree{}
+	nodes, err := treeNodes(ctx, tx, env, top, target.Result, action, req.Inputs, "", tree, nil)
 	if err != nil {
 		return policy.TreeDecision{}, nil, err
 	}
-	nodes, err := treeNodes(ctx, tx, env, top, target.Result, action, req.Inputs, "", tree)
-	if err != nil {
+	if err := fillTree(tree, target.Object, target.Result, action, "", nodes); err != nil {
 		return policy.TreeDecision{}, nil, err
 	}
-	if d, denied, err := slotsDenied(env, nodes, req); err != nil || denied {
+	if d, denied, err := chosenDenied(env, nodes, req); err != nil || denied {
 		return d, nodes, err
 	}
 	all := append([]policy.Node{{Name: ".", Subject: top}}, nodes...)
@@ -498,17 +483,18 @@ func Evaluate(ctx context.Context, tx *store.Tx, env Env, rec store.Record, res 
 	return env.Policies.Evaluate(s, req)
 }
 
-// slotsDenied denies, on a server, a Run whose tree calls an object that
-// fills a slot when the origin principal may not run that action of it: the
-// object is not part of the Composition, whose own children come with the
-// right on it.
-func slotsDenied(env Env, nodes []policy.Node, req policy.Request) (policy.TreeDecision, bool, error) {
+// chosenDenied denies, on a server, a Run whose tree runs an action of an object that the
+// spec of a Composition names, in a slot or another field, when the origin principal may not
+// run that action of it: whoever wrote the spec chose it. The children of a Composition, and
+// an object that a step names, come with the right on the Composition, as its Definition says
+// what runs on them.
+func chosenDenied(env Env, nodes []policy.Node, req policy.Request) (policy.TreeDecision, bool, error) {
 	if env.Rights == nil {
 		return policy.TreeDecision{}, false, nil
 	}
 	j := env.Rights.For(req.Principal, req.Surface)
 	for _, n := range nodes {
-		if !n.Slot {
+		if !n.Chosen {
 			continue
 		}
 		obj := n.Subject.Object
@@ -539,7 +525,7 @@ type Unjudged struct {
 // PolicyNeedsRuntimeValue: for its converge, its delete and each of its
 // actions, as each of reqs asks. It judges nothing else and stores nothing.
 //
-// shortcut: an action whose calls cannot be told without its own inputs is
+// shortcut: an action whose steps cannot be told without its own inputs is
 // left out; take the inputs as values not known yet when one is missed.
 func NeedRuntimeValue(ctx context.Context, tx *store.Tx, env Env, rec store.Record, res *render.Result, reqs ...policy.Request) ([]Unjudged, error) {
 	k := res.Kind
@@ -563,11 +549,11 @@ func NeedRuntimeValue(ctx context.Context, tx *store.Tx, env Env, rec store.Reco
 		if err != nil {
 			continue
 		}
-		nodes, err := treeNodes(ctx, tx, env, top, res, action, nil, "", nil)
+		nodes, err := treeNodes(ctx, tx, env, top, res, action, nil, "", nil, nil)
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		if _, ok := errors.AsType[*Error](err); err != nil && !ok && !errors.Is(err, errCallInputs) {
+		if _, ok := errors.AsType[*Error](err); err != nil && !ok {
 			return nil, err
 		}
 		for i := range nodes {
@@ -639,7 +625,7 @@ func (x *Executor) judgeTree(ctx context.Context, tx *store.Tx, c *Created, v vi
 		pd.Message = fmt.Sprintf("%s: %s", pd.Node, pd.Message)
 	}
 	c.Status.Contexts = td.Contexts
-	if !pd.Denied && c.Lifecycle() == LifecycleConverge {
+	if !pd.Denied && v.res.Kind.ConvergesChildren() && c.Lifecycle() == LifecycleConverge {
 		if err := keptContexts(v.rec.Object, v.res, c.Status.Contexts); err != nil {
 			return err
 		}
@@ -656,8 +642,8 @@ func (x *Executor) judgeTree(ctx context.Context, tx *store.Tx, c *Created, v vi
 
 // treeSummary returns the summary of intent of the Run c on a Composition:
 // that of a single Run, with each node of its tree, its target, action and
-// traits, and of one that an approval is asked for its spec, the inputs of the call
-// that runs it, and the Policies that ask for it.
+// traits, of a step its inputs, its when unless that is known, and whether it is one of
+// finally, and of one that an approval is asked for its spec and the Policies that ask for it.
 func treeSummary(c Created, v view, nodes []policy.Node, requires map[string][]string) (map[string]any, error) {
 	plan, err := Summary(c, v.res.Spec, c.Status.Traits, v.subject.Refs)
 	if err != nil {
@@ -665,6 +651,9 @@ func treeSummary(c Created, v view, nodes []policy.Node, requires map[string][]s
 	}
 	type node struct {
 		Name     string         `json:"name"`
+		Step     string         `json:"step,omitzero"`
+		When     string         `json:"when,omitzero"`
+		Finally  bool           `json:"finally,omitzero"`
 		Target   string         `json:"target"`
 		Action   string         `json:"action"`
 		Spec     map[string]any `json:"spec,omitzero"`
@@ -677,12 +666,15 @@ func treeSummary(c Created, v view, nodes []policy.Node, requires map[string][]s
 		o := n.Subject.Object
 		nd := node{Name: n.Name, Target: o.Kind + "/" + o.Metadata.Name, Action: n.Subject.Action, Traits: n.Subject.Traits.Complete(), Policies: requires[n.Name]}
 		// The spec of the first one, the target of the Run, is there already.
-		if len(nd.Policies) > 0 && n.Name != "." {
+		if len(nd.Policies) > 0 && n.Name != "." && len(o.Spec) > 0 {
 			nd.Spec = o.Spec
 		}
-		if len(nd.Policies) > 0 && n.HasInputs && len(n.Inputs) > 0 {
-			if nd.Inputs, err = shownInputs(n); err != nil {
-				return nil, err
+		if n.Step {
+			nd.Step, nd.When, nd.Finally = n.Name[strings.LastIndexByte(n.Name, '/')+1:], n.When, n.Finally
+			if len(n.Inputs) > 0 {
+				if nd.Inputs, err = shownInputs(n); err != nil {
+					return nil, err
+				}
 			}
 		}
 		list = append(list, nd)
@@ -764,6 +756,10 @@ func contextChanged(ctx context.Context, tx *store.Tx, c Created, v view) (strin
 	if !ok {
 		return fmt.Sprintf("Run %s judged no node %s", top.Record.Object.Metadata.Name, path), nil
 	}
+	rootPath, _, _, err := nodePath(ctx, tx, v.env, root)
+	if err != nil {
+		return "", err
+	}
 	if v.res == nil {
 		return v.changed, nil
 	}
@@ -774,7 +770,7 @@ func contextChanged(ctx context.Context, tx *store.Tx, c Created, v view) (strin
 	if rv.res == nil {
 		return rv.changed, nil
 	}
-	tree, err := treeOf(rv.rec.Object, rv.res, root.Spec.Action)
+	tree, err := treeOf(rv.rec.Object, rv.res, root.Spec.Action, prefixOf(rootPath), judgedIn(top))
 	if err != nil {
 		return "", err
 	}
@@ -791,6 +787,19 @@ func contextChanged(ctx context.Context, tx *store.Tx, c Created, v view) (strin
 		return fmt.Sprintf("what the decision of Run %s about %s depended on changed", top.Record.Object.Metadata.Name, path), nil
 	}
 	return "", nil
+}
+
+// judgedIn returns the isNode of treeOf for what the Run top, at the top, froze.
+func judgedIn(top Created) func(path string) bool {
+	return func(path string) bool { _, ok := top.Status.Contexts[path]; return ok }
+}
+
+// prefixOf returns what the paths of the nodes below the one at path begin with.
+func prefixOf(path string) string {
+	if path == "" {
+		return ""
+	}
+	return path + "/"
 }
 
 // nodePath returns the path of the child Run c in the tree of the Run at
@@ -874,21 +883,44 @@ func childRuns(ctx context.Context, tx *store.Tx, parent string) (map[string]Cre
 // that starts again goes on from the first call: the child Runs already
 // there are found again by their keys and are not made twice.
 func (x *Executor) compose(ctx context.Context, name string) error {
-	var made string
+	err := x.composeWith(ctx, name, nil)
+	if !errors.Is(err, ErrNeedsSealer) {
+		return err
+	}
+	// A step gives a sensitive input what an earlier one gave.
+	sealer, err := x.opts.Invoker.sealer(ctx)
+	if err != nil {
+		return err
+	}
+	return x.composeWith(ctx, name, sealer)
+}
+
+// composeWith is compose, with sealer for what the child Runs keep in Secrets.
+func (x *Executor) composeWith(ctx context.Context, name string, sealer *secret.Sealer) error {
+	var made, unwanted string
 	err := x.opts.Store.Tx(ctx, func(tx *store.Tx) error {
 		var err error
-		made, err = x.composeIn(ctx, tx, name, map[render.ObjectRef]bool{})
+		if unwanted, err = x.unwantedStep(ctx, tx, name); err != nil || unwanted != "" {
+			return err
+		}
+		made, err = x.composeIn(ctx, tx, name, map[render.ObjectRef]bool{}, sealer)
 		return err
 	})
-	if err == nil && made != "" {
+	if err != nil {
+		return err
+	}
+	if made != "" {
 		x.Submit(made)
 	}
-	return err
+	if unwanted != "" {
+		x.cancelAll(ctx, []string{unwanted})
+	}
+	return nil
 }
 
 // composeIn moves on the Run named name, as compose does, within tx, and
 // returns the child Run it made. kept is that of its keepers.
-func (x *Executor) composeIn(ctx context.Context, tx *store.Tx, name string, kept map[render.ObjectRef]bool) (string, error) {
+func (x *Executor) composeIn(ctx context.Context, tx *store.Tx, name string, kept map[render.ObjectRef]bool, sealer *secret.Sealer) (string, error) {
 	now := x.opts.Now()
 	c, err := Get(ctx, tx, name)
 	if err != nil || c.Status.Phase != kinds.PhaseRunning || !c.Status.Composition {
@@ -898,11 +930,12 @@ func (x *Executor) composeIn(ctx context.Context, tx *store.Tx, name string, kep
 	if err != nil {
 		return "", err
 	}
+	v.sealer = sealer
 	children, err := childRuns(ctx, tx, name)
 	if err != nil {
 		return "", err
 	}
-	if v.res == nil {
+	if v.res == nil && (c.Status.Judged == nil || len(children) == 0) {
 		return "", failUnrendered(ctx, tx, &c, children, v.changed, now)
 	}
 	earlier, err := redrivenCalls(ctx, tx, c, v, children)
@@ -912,37 +945,40 @@ func (x *Executor) composeIn(ctx context.Context, tx *store.Tx, name string, kep
 	if err != nil {
 		return "", err
 	}
-	outputs := map[string]map[string]any{}
+	if c.Status.Judged != nil || stepsOf(v.res.Kind, c.Spec.Action) != nil {
+		return x.writtenSteps(ctx, tx, &c, v, children, earlier, kept, now)
+	}
 	by, err := authorOf(ctx, tx, c, v.rec)
 	if err != nil {
 		return "", err
 	}
 	k := &keeper{c: c, v: v, by: by, now: now, kept: kept, stale: map[render.ObjectRef]bool{}}
-	var cs []call
-	for i := 0; ; i++ {
-		// The steps of the lifecycle take no outputs, so their calls stay.
-		if i == 0 || !composedStep(v.res.Kind, c.Spec.Action) {
-			if cs, err = calls(ctx, tx, v.env, v.res, c.Spec.Action, c.Spec.Inputs, outputs); err != nil {
-				return "", failCompose(ctx, tx, &c, "", err.Error(), now)
-			}
-		}
-		if i < len(cs) && cs[i].child != nil && cs[i].action == "" {
-			if err := k.keepCall(ctx, tx, cs[i]); err != nil {
-				return "", failCall(ctx, tx, &c, cs[i].id, err, now)
+	for _, cl := range lifecycleCalls(v.res, c.Spec.Action) {
+		if cl.action == "" {
+			if err := k.keepCall(ctx, tx, cl); err != nil {
+				return "", failCall(ctx, tx, &c, cl, err, now)
 			}
 			continue
 		}
 		if len(k.stale) > 0 {
 			return x.composeAgain(ctx, tx, k)
 		}
-		if i >= len(cs) {
-			return "", x.finishCompose(ctx, tx, &c, v, k.notJudged, outputs, now)
-		}
-		cs[i].retryOf = earlier[cs[i].id]
-		if made, next, err := x.runCall(ctx, tx, &c, v, cs[i], children, outputs, now); err != nil || !next {
+		cl.retryOf = earlier[cl.id]
+		if made, next, err := x.runCall(ctx, tx, &c, v, cl, children, now); err != nil || !next {
 			return made, err
 		}
 	}
+	if len(k.stale) > 0 {
+		return x.composeAgain(ctx, tx, k)
+	}
+	if n := k.notJudged; n != "" {
+		return "", failCompose(ctx, tx, &c, n, fmt.Sprintf("child %s changed after the decision of the Run, so it was not stored", n), now)
+	}
+	// A converge keeps the generation that Raised gave it.
+	if err := c.Advance(Succeeded, "", "", now); err != nil {
+		return "", err
+	}
+	return "", c.Save(ctx, tx)
 }
 
 // failRedrive fails the Run c on a Composition, before it made a child, as a retry
@@ -1001,21 +1037,21 @@ func (x *Executor) composeAgain(ctx context.Context, tx *store.Tx, k *keeper) (s
 	if err := k.renderAgain(ctx, tx); err != nil {
 		return "", err
 	}
-	return x.composeIn(ctx, tx, k.c.Record.Object.Metadata.Name, k.kept)
+	return x.composeIn(ctx, tx, k.c.Record.Object.Metadata.Name, k.kept, k.v.sealer)
 }
 
 // runCall finds the child Run of the call cl of the Run c among children, by key,
 // or makes it and returns its name. It reports whether c goes on to its next
 // call at once, as followChild does.
-func (x *Executor) runCall(ctx context.Context, tx *store.Tx, c *Created, v view, cl call, children map[string]Created, outputs map[string]map[string]any, now time.Time) (string, bool, error) {
+func (x *Executor) runCall(ctx context.Context, tx *store.Tx, c *Created, v view, cl call, children map[string]Created, now time.Time) (string, bool, error) {
 	key := c.Record.Object.Metadata.Name + "/" + cl.id
 	if child, ok := children[key]; ok {
-		next, err := followChild(ctx, tx, c, cl.id, child, outputs, now)
+		next, err := followChild(ctx, tx, c, cl, child, now)
 		return "", next, err
 	}
 	child, skip, err := x.makeChild(ctx, tx, *c, v, cl, key, now)
 	if err != nil {
-		return "", false, failCall(ctx, tx, c, cl.id, err, now)
+		return "", false, failCall(ctx, tx, c, cl, err, now)
 	}
 	if skip {
 		return "", true, nil
@@ -1024,20 +1060,18 @@ func (x *Executor) runCall(ctx context.Context, tx *store.Tx, c *Created, v view
 	return child.Record.Object.Metadata.Name, false, c.Save(ctx, tx)
 }
 
-// followChild records the child Run child of the call id in c, and reports
-// whether c goes on to its next call: it does once child succeeded, and
-// its outputs are then in outputs. It waits while child runs, and fails c
-// once child ended otherwise.
-func followChild(ctx context.Context, tx *store.Tx, c *Created, id string, child Created, outputs map[string]map[string]any, now time.Time) (bool, error) {
-	noteCall(c, id, child)
+// followChild records the child Run child of the call cl in c, and reports
+// whether c goes on to its next call: it does once child succeeded. It waits while child
+// runs, and fails c once child ended otherwise.
+func followChild(ctx context.Context, tx *store.Tx, c *Created, cl call, child Created, now time.Time) (bool, error) {
+	noteCall(c, cl.id, child)
 	switch {
 	case !child.Status.Phase.Final() || child.Unsettled():
 		return false, c.Save(ctx, tx)
 	case child.Status.Phase == kinds.PhaseSucceeded:
-		outputs[id] = child.Status.Outputs
 		return true, nil
 	default:
-		return false, failCompose(ctx, tx, c, id, fmt.Sprintf("call %s failed: %s", id, whyEnded(child.Status)), now)
+		return false, failCompose(ctx, tx, c, cl.id, fmt.Sprintf("%s failed: %s", cl.what(cl.id), whyEnded(child.Status)), now)
 	}
 }
 
@@ -1059,7 +1093,7 @@ func (x *Executor) makeChild(ctx context.Context, tx *store.Tx, c Created, v vie
 		return Created{}, false, errorf(CodeInvalidInput, ReasonCallFailed, "%s", cl.missing)
 	}
 	if expr.ContainsUnknown(cl.inputs) {
-		return Created{}, false, errorf(CodeInvalidInput, ReasonCallFailed, "its inputs read a value that no call gave")
+		return Created{}, false, errorf(CodeInvalidInput, ReasonCallFailed, "its inputs read a value that no step gave")
 	}
 	rec, res := cl.rec, cl.res
 	if cl.child != nil {
@@ -1090,11 +1124,15 @@ func (x *Executor) makeChild(ctx context.Context, tx *store.Tx, c Created, v vie
 	if err != nil {
 		return Created{}, false, err
 	}
+	step := ""
+	if cl.step {
+		step = cl.id
+	}
 	child, err := Create(ctx, tx, Request{
-		Target: rec, Render: res, Action: cl.action, Inputs: cl.inputs,
-		Internal: key, ParentRun: c.Record.Object.Metadata.Name, Composed: true, RetryOf: cl.retryOf,
+		Target: rec, Render: res, Step: step, Claim: cl.claim, Action: cl.action, Inputs: cl.inputs,
+		Internal: key, ParentRun: c.Record.Object.Metadata.Name, Composed: true, RetryOf: cl.retryOf, TimeoutMs: cl.timeoutMs,
 		Principal: p, CreatedBy: principal.Kernel, Surface: principal.Surface(c.Spec.Surface), OnBehalfOf: c.Spec.OnBehalfOf,
-		Depth: ChildDepth(c.Spec.Depth, true), PolicyDigest: v.env.Policies.Digest(), Now: now,
+		Depth: ChildDepth(c.Spec.Depth, true), PolicyDigest: v.env.Policies.Digest(), Now: now, Sealer: v.sealer,
 	})
 	return child, false, err
 }
@@ -1150,7 +1188,7 @@ func (k *keeper) open(ctx context.Context, tx *store.Tx) error {
 	}
 	v := k.v
 	if path != "" {
-		k.prefix = path + "/"
+		k.prefix = prefixOf(path)
 		if v, err = lookIn(ctx, tx, v.env, top); err != nil {
 			return err
 		}
@@ -1163,7 +1201,7 @@ func (k *keeper) open(ctx context.Context, tx *store.Tx) error {
 		}
 		k.sameRoot = d == k.contexts[rootContext].Digest
 	}
-	k.tree, err = treeOf(k.v.rec.Object, k.v.res, k.c.Spec.Action)
+	k.tree, err = treeOf(k.v.rec.Object, k.v.res, k.c.Spec.Action, k.prefix, judgedIn(top))
 	return err
 }
 
@@ -1339,11 +1377,11 @@ type Kept struct {
 }
 
 // KeepsChildren reports whether rec, of a kind that cat holds, is a Composition
-// that no Run converges, as none of its children has a converge. One that is a
+// whose children no Run converges, as none of them has a converge. One that is a
 // child itself is left to the Composition that it is in.
 func KeepsChildren(rec store.Record, cat *catalog.Catalog) bool {
 	k, err := cat.ForObject(rec.Object.APIVersion, rec.Object.Kind)
-	return err == nil && k.Composition() != nil && k.Lifecycle().Converge == "" && !render.IsChild(rec)
+	return err == nil && k.Composition() != nil && !k.ConvergesChildren() && !render.IsChild(rec)
 }
 
 // KeepChildren writes the children of rec, for which KeepsChildren holds, and
@@ -1443,6 +1481,10 @@ func keptContexts(root object.Object, res *render.Result, contexts map[string]ki
 				}
 				contexts[prefix+c.ID] = kinds.RunContext{Digest: d, Unknown: unknown}
 			}
+			if c.Result.Kind.ConvergesBySteps() {
+				// What is below it are its steps, and its own Run writes its children.
+				continue
+			}
 			if err := add(c.Result, prefix+c.ID+"/"); err != nil {
 				return err
 			}
@@ -1484,35 +1526,6 @@ func noteCall(c *Created, id string, child Created) {
 	c.Status.Calls[i] = entry
 }
 
-// finishCompose ends the Run c on a Composition, whose target v holds and
-// all of whose calls gave outputs: an action maps them onto its own
-// outputs. A converge keeps the generation that Raised gave it. It fails c when
-// notJudged is a child that changed after the decision, and so was not stored.
-func (x *Executor) finishCompose(ctx context.Context, tx *store.Tx, c *Created, v view, notJudged string, outputs map[string]map[string]any, now time.Time) error {
-	if notJudged != "" {
-		return failCompose(ctx, tx, c, notJudged, fmt.Sprintf("child %s changed after the decision of the Run, so it was not stored", notJudged), now)
-	}
-	if ca := v.res.Kind.Composition().Actions[c.Spec.Action]; ca != nil && ca.Outputs != nil {
-		done := map[string]any{}
-		for id, o := range outputs {
-			done[id] = map[string]any{"outputs": orEmpty(o)}
-		}
-		out, err := ca.Outputs.Eval(v.res.Kind.Outputs(c.Spec.Action), map[string]any{"inputs": orEmpty(c.Spec.Inputs), "calls": done})
-		if err != nil {
-			return failCompose(ctx, tx, c, "", "outputs: "+err.Error(), now)
-		}
-		m, _ := out.(map[string]any)
-		if err := checkOutputs(m, v.res.Kind.Outputs(c.Spec.Action), nil); err != nil {
-			return failCompose(ctx, tx, c, "", "outputs: "+err.Error(), now)
-		}
-		c.Status.Outputs = m
-	}
-	if err := c.Advance(Succeeded, "", "", now); err != nil {
-		return err
-	}
-	return c.Save(ctx, tx)
-}
-
 // failCompose fails the Run c on a Composition at the call failed, or
 // before any call when failed is empty, with the calls that succeeded and
 // those that did not run in its details.
@@ -1535,11 +1548,11 @@ func failCompose(ctx context.Context, tx *store.Tx, c *Created, failed, msg stri
 	return c.Save(ctx, tx)
 }
 
-// failCall fails c at its call id for err, when that says what is wrong with the
+// failCall fails c at its call cl for err, when that says what is wrong with the
 // call; another err it returns.
-func failCall(ctx context.Context, tx *store.Tx, c *Created, id string, err error, now time.Time) error {
+func failCall(ctx context.Context, tx *store.Tx, c *Created, cl call, err error, now time.Time) error {
 	if e, ok := errors.AsType[*Error](err); ok {
-		return failCompose(ctx, tx, c, id, fmt.Sprintf("call %s: %s", id, e.Message), now)
+		return failCompose(ctx, tx, c, cl.id, fmt.Sprintf("%s: %s", cl.what(cl.id), e.Message), now)
 	}
 	return err
 }

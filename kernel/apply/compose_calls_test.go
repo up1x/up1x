@@ -102,7 +102,7 @@ func callingFiles(lifecycle, flowLifecycle string) map[string]string {
 		"    - { id: db, template: { apiVersion: svc.example.com/v1, kind: Db, spec: { size: \"${self.spec.size}\", test: { do: status, status: { outputs: { host: db.local } } } } } }\n"+
 			"    - { id: flow, template: { apiVersion: svc.example.com/v1, kind: Flow, spec: { step: migrate } } }\n") +
 		"  composeStatus: { outputs: { host: \"${db.status.outputs.host}\" } }\n" +
-		"  actions:\n    - { name: go, calls: [{ id: flow, child: flow, action: run }] }\n"
+		"  actions:\n    - { name: go, steps: [{ name: flow, target: compose/flow, action: run }] }\n"
 	files["pkgs/svc/defs/step.yaml"] = strings.Replace(files["pkgs/svc/defs/step.yaml"], "  owner: { plugin: svc }\n", "  owner: { plugin: svc }\n"+lifecycle, 1)
 	files["pkgs/svc/defs/flow.yaml"] = strings.Replace(files["pkgs/svc/defs/flow.yaml"], "  owner: { plugin: svc }\n", "  owner: { plugin: svc }\n"+flowLifecycle, 1)
 	files["pkgs/svc/defs/db.yaml"] = strings.Replace(files["pkgs/svc/defs/db.yaml"], "            size: { type: integer }\n", "            size: { type: integer }\n            page: { type: string }\n", 1)

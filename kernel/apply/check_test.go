@@ -326,7 +326,7 @@ func TestCheckNeedsTrustForWhatComesFromOutsideAlone(t *testing.T) {
 	if _, err := e.ws.Check(t.Context(), apply.CheckRequest{Owner: owner}); reasonOf(err) != apply.ReasonWorkspaceNotTrusted {
 		t.Errorf("Check = %v, want WorkspaceNotTrusted", err)
 	}
-	if _, err := e.ws.Expand(t.Context(), ""); reasonOf(err) != apply.ReasonWorkspaceNotTrusted {
+	if _, _, err := e.ws.Expand(t.Context(), ""); reasonOf(err) != apply.ReasonWorkspaceNotTrusted {
 		t.Errorf("Expand = %v, want WorkspaceNotTrusted", err)
 	}
 	e.trust()

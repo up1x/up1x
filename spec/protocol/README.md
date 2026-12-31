@@ -179,7 +179,17 @@ during an invoke, and only for a reference that one of these holds:
   `x-up1x-ref` is the kind Secret;
 - the effective spec of an object that the target refers to directly
   through a field with `x-up1x-ref`, a slot included, in such a field of
-  that object. One hop only: what that object refers to does not count.
+  that object. One hop only: what that object refers to does not count;
+- the inputs of the Run or the answers to its Inputs, for a temporary Secret of that Run;
+- for a step, a sensitive input that passes on a reference of the object or of
+  the Run whose step it is, or of a sensitive output of a step before it ([`../secrets.md`](../secrets.md#secrets-of-steps)).
+
+A reference that an input marked `x-up1x-sensitive` holds is not looked for in the
+objects that the target refers to, nor as the password of a privilege: whoever asks for a
+Run would get the key that a plugin logs in to a Host with. So a plugin resolves each
+reference in such an input, and leaves it to the kernel which ones the Run may have. The
+target itself still counts: a plugin whose own objects hold what is not for the
+caller refuses that itself, as `exec` does.
 
 The plugin needs the permission `secret:resolve`, but for the password of the
 privilege of its Run (`privilege: true`); without it the call is refused with

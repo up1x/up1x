@@ -16,7 +16,8 @@ import (
 )
 
 // cmdExpand writes the objects that the files of the workspace declare, each
-// in full, as the documents of one file. It never writes a file itself.
+// in full, as the documents of one file, and then the Definitions of its local
+// Packages. It never writes a file itself.
 func cmdExpand(ctx context.Context, s *session, f *flags) error {
 	var raw jsontext.Value
 	if err := s.call(ctx, api.MethodExpand, api.ExpandParams{Entry: s.entry.Name}, &raw); err != nil {
@@ -26,12 +27,13 @@ func cmdExpand(ctx context.Context, s *session, f *flags) error {
 		return s.printRaw(raw, f.output)
 	}
 	var res struct {
-		Objects []any `json:"objects"`
+		Objects     []any `json:"objects"`
+		Definitions []any `json:"definitions"`
 	}
 	if err := value.Unmarshal(raw, &res); err != nil {
 		return err
 	}
-	for i, o := range res.Objects {
+	for i, o := range append(res.Objects, res.Definitions...) {
 		if i > 0 {
 			say(s.env.Stdout, "---\n")
 		}

@@ -142,12 +142,16 @@ func (a *Applier) converge(ctx context.Context, tx *store.Tx, r *Renderer, rec s
 	if err != nil {
 		return nil, err
 	}
-	state, _, err := run.CheckRefs(ctx, tx, rec, run.LifecycleConverge, a.Catalog)
+	state, _, err := run.CheckRefs(ctx, tx, a.env(r), rec, res, run.LifecycleConverge)
 	if err != nil {
 		return nil, err
 	}
+	var labels map[string]string
+	if by := c.causedBy; by != nil && by.Run != "" {
+		labels = map[string]string{run.LabelCausedBy: by.Run}
+	}
 	created, err := run.Create(ctx, tx, run.Request{
-		Target: rec, Render: res, Action: res.Kind.Lifecycle().Converge,
+		Target: rec, Render: res, Action: res.Kind.Lifecycle().Converge, Labels: labels,
 		Internal:  fmt.Sprintf("converge/%s/%d", rec.Object.Metadata.UID, gen),
 		Principal: c.principal, CreatedBy: principal.Kernel, Surface: c.surface, CausedBy: c.causedBy,
 		PolicyDigest: a.policyDigest(), WaitForRefs: state != run.RefsDone, NoSudoCache: c.noSudoCache, Now: now,
@@ -164,6 +168,11 @@ func (a *Applier) runRef(c run.Created, dryRun bool) *RunRef {
 		ref.Name = c.Record.Object.Metadata.Name
 	}
 	return ref
+}
+
+// env returns the run.Env in which the Runs that a makes see what r renders.
+func (a *Applier) env(r *Renderer) run.Env {
+	return r.Env(run.Env{Policies: a.Policies, Catalog: a.Catalog, Owner: a.Owner})
 }
 
 func (a *Applier) policyDigest() string {
@@ -404,17 +413,22 @@ func (a *Applier) deleteOne(ctx context.Context, tx *store.Tx, r *Renderer, rec 
 		if ierr != nil {
 			return Change{}, "", ierr
 		}
+		before := ", which was run before"
 		if !invoked {
-			ch.Warnings = append(ch.Warnings, warnNeverRun)
-			return ch, "", forgetObject(ctx, tx, rec)
+			// Its children may have been run by themselves.
+			if !render.IsObservedChild(err) {
+				ch.Warnings = append(ch.Warnings, warnNeverRun)
+				return ch, "", forgetObject(ctx, tx, rec)
+			}
+			before = ""
 		}
-		e := errorf(jsonrpc.CodeInvalidInput, reason, "cannot delete %s, which was run before: %v", describe(rec.Object), err)
+		e := errorf(jsonrpc.CodeInvalidInput, reason, "cannot delete %s%s: %v", describe(rec.Object), before, err)
 		e.target, err = rec.Object.Key(), e
 	}
 	if err != nil {
 		return Change{}, "", unrendered(c.judge, rec, err)
 	}
-	state, _, err := run.CheckRefs(ctx, tx, rec, run.LifecycleDelete, a.Catalog)
+	state, _, err := run.CheckRefs(ctx, tx, a.env(r), rec, res, run.LifecycleDelete)
 	if err != nil {
 		return Change{}, "", err
 	}

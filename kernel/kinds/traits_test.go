@@ -1,6 +1,7 @@
 package kinds_test
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -94,6 +95,37 @@ func TestHeavierNeverMakesTraitsLighter(t *testing.T) {
 	}
 }
 
+func TestFilledTakesOnlyWhatNobodyWrote(t *testing.T) {
+	t.Parallel()
+	open := kinds.Traits{Effect: kinds.EffectWrite, Privilege: kinds.PrivilegeUser}
+	light := kinds.Traits{Effect: kinds.EffectNone, Reversibility: kinds.Reversible, Idempotent: new(true), DryRun: new(true), Privilege: kinds.PrivilegeUser, RunsPrograms: new(false)}
+	written := kinds.Traits{Effect: kinds.EffectWrite, Reversibility: kinds.Irreversible, Idempotent: new(false), Privilege: kinds.PrivilegeRoot}
+	for name, tt := range map[string]struct {
+		traits, claim kinds.Traits
+		want          string
+	}{
+		"both open":                   {open, light, "write reversible true false user true"},
+		"both written":                {written, light, "write irreversible false false root true"},
+		"what is written as both are": {open, written, "write irreversible false false user true"},
+		"nothing by either":           {open, open, "write irreversible false false user true"},
+		"made heavier as written":     {open.Heavier(kinds.Traits{Reversibility: kinds.Irreversible, Idempotent: new(false)}), light, "write irreversible false false user true"},
+		"one of several, the other of which is written": {kinds.Worst(open, kinds.Traits{Reversibility: kinds.Irreversible, Idempotent: new(false)}), light, "write irreversible false false root true"},
+		"one of several, the other of which is lighter": {kinds.Worst(light, open), light, "write reversible true false user true"},
+		"what is not known at all":                      {kinds.Worst(), light, "write irreversible false false root true"},
+	} {
+		got := tt.traits.Filled(tt.claim)
+		if s := fmt.Sprint(got.Effect, " ", got.Reversibility, " ", *got.Idempotent, " ", *got.DryRun, " ", got.Privilege, " ", *got.RunsPrograms); s != tt.want {
+			t.Errorf("%s: Filled = %s, want %s", name, s, tt.want)
+		}
+	}
+	if got := open.Filled(light); got.Assumed || got.IdempotentAssumed {
+		t.Error("what was filled in still counts as open")
+	}
+	if got := open.Filled(open); !got.Assumed || !got.IdempotentAssumed {
+		t.Error("what nobody wrote no longer counts as open")
+	}
+}
+
 func TestWorstTakesTheHeaviestOfEachField(t *testing.T) {
 	t.Parallel()
 	a := kinds.Traits{Effect: kinds.EffectRead, Reversibility: kinds.Reversible, Idempotent: new(true), DryRun: new(true), Privilege: kinds.PrivilegeUser, RunsPrograms: new(true)}
@@ -103,7 +135,7 @@ func TestWorstTakesTheHeaviestOfEachField(t *testing.T) {
 		t.Errorf("Worst (-want +got):\n%s", diff)
 	}
 	heaviest := (*kinds.Traits)(nil).Complete()
-	heaviest.Assumed = false
+	heaviest.Assumed, heaviest.IdempotentAssumed = false, false
 	if diff := cmp.Diff(heaviest, kinds.Worst()); diff != "" {
 		t.Errorf("Worst of nothing is not the heaviest traits:\n%s", diff)
 	}

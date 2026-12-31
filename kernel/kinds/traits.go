@@ -47,6 +47,8 @@ type Traits struct {
 	// nobody wrote whether the action can be undone. It is no claim, so that it is
 	// left out wherever traits are written.
 	Assumed bool `json:"-"`
+	// IdempotentAssumed is the same for traits that are not idempotent.
+	IdempotentAssumed bool `json:"-"`
 }
 
 // Complete returns base traits with every unwritten field set to its most
@@ -62,6 +64,8 @@ func (t *Traits) Complete() Traits {
 		Privilege:     PrivilegeRoot,
 		RunsPrograms:  new(true),
 		Assumed:       true,
+
+		IdempotentAssumed: true,
 	}
 	if t == nil {
 		return out
@@ -73,7 +77,7 @@ func (t *Traits) Complete() Traits {
 		out.Reversibility, out.Assumed = t.Reversibility, t.Assumed
 	}
 	if t.Idempotent != nil {
-		out.Idempotent = new(*t.Idempotent)
+		out.Idempotent, out.IdempotentAssumed = new(*t.Idempotent), t.IdempotentAssumed
 	}
 	if t.DryRun != nil {
 		out.DryRun = new(*t.DryRun)
@@ -133,6 +137,7 @@ func (t Traits) Heavier(set Traits) Traits {
 		out.Assumed = out.Assumed && set.Assumed
 	}
 	if set.Idempotent != nil && !*set.Idempotent {
+		out.IdempotentAssumed = set.IdempotentAssumed && (out.IdempotentAssumed || *out.Idempotent)
 		out.Idempotent = new(false)
 	}
 	if set.DryRun != nil && !*set.DryRun {
@@ -147,6 +152,27 @@ func (t Traits) Heavier(set Traits) Traits {
 	return out
 }
 
+// Filled returns the complete traits t of an action that a step runs, with what nobody wrote
+// of them, whether it can be undone and whether it is idempotent, as claim has it, the traits
+// of the action with that step: who wrote that one knows what the step does. What nobody
+// wrote in claim either stays as it is, and so does all that is written in t.
+func (t Traits) Filled(claim Traits) Traits {
+	out, claim := t.Complete(), claim.Complete()
+	if out.Assumed && !claim.Assumed {
+		out.Reversibility, out.Assumed = claim.Reversibility, false
+	}
+	if out.IdempotentAssumed && !claim.IdempotentAssumed {
+		out.Idempotent, out.IdempotentAssumed = claim.Idempotent, false
+	}
+	return out
+}
+
+// Written returns t as though somebody wrote all of it, so that Filled leaves it alone.
+func (t Traits) Written() Traits {
+	t.Assumed, t.IdempotentAssumed = false, false
+	return t
+}
+
 // Worst returns the complete traits that are the heaviest of each of
 // traits, field by field: the heaviest effect, reversibility and privilege,
 // idempotent and dryRun only when every one of them is, and runsPrograms when any
@@ -155,9 +181,7 @@ func (t Traits) Heavier(set Traits) Traits {
 func Worst(traits ...Traits) Traits {
 	if len(traits) == 0 {
 		// What is not known at all is taken as written.
-		out := (*Traits)(nil).Complete()
-		out.Assumed = false
-		return out
+		return (*Traits)(nil).Complete().Written()
 	}
 	out := traits[0].Complete()
 	for _, t := range traits[1:] {

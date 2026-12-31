@@ -929,8 +929,8 @@ func TestADecisionSaysAllItsCauses(t *testing.T) {
 	if got := ids(evaluate(t, e, s, owner)); got != want {
 		t.Errorf("causes of what an agent wrote through the API =\n%s\nwant\n%s", got, want)
 	}
-	// In a tree, who chose the inputs of the Run is told once, and what is written of the
-	// Composition besides what is only assumed of a child.
+	// In a tree, each cause is told once, as who chose the inputs of the Run is, and what is
+	// written of the Composition besides what is only assumed of a child.
 	assumed := s
 	assumed.Traits.Reversibility = ""
 	req := owner
@@ -945,7 +945,7 @@ func TestADecisionSaysAllItsCauses(t *testing.T) {
 			told = append(told, strings.TrimSpace(fmt.Sprint(c.ID, " ", c.Target, " ", c.Assumed)))
 		}
 	}
-	if diff := cmp.Diff([]string{"approval.irreversible  false", "approval.inputs  false", "approval.irreversible Service/web true", "approval.irreversible Service/web true"}, told); diff != "" {
+	if diff := cmp.Diff([]string{"approval.irreversible  false", "approval.inputs  false", "approval.irreversible Service/web true"}, told); diff != "" {
 		t.Errorf("causes of a tree (-want +got):\n%s", diff)
 	}
 	// One that asks for nothing has none, whoever wrote it.

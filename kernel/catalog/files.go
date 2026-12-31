@@ -32,15 +32,9 @@ func (c *Catalog) FilesSchema() (map[string]any, error) {
 	// installed kinds.
 	generic := member(project, "additionalProperties")
 	itemMeta := member(generic, "additionalProperties", "properties", "metadata")
-	manifestMeta := maps.Clone(itemMeta)
-	manifestMeta["required"] = []any{"name"}
-	manifestMeta["properties"] = merged(member(itemMeta, "properties"), map[string]any{
-		"name":      nameSchema("The name of the object."),
-		"namespace": map[string]any{"const": object.DefaultNamespace, "description": "The namespace of the object."},
-	})
 	defs := map[string]any{
-		"metadata": manifestMeta,
-		"template": map[string]any{"type": "string", "pattern": `\$\{`, "description": "A ${...} template, whose value the object gets."},
+		"metadata": manifestMeta(itemMeta, nameSchema("The name of the object.")),
+		"template": templateSchema("A ${...} template, whose value the object gets."),
 	}
 	project["additionalProperties"] = false
 	fields := maps.Clone(member(project, "properties"))
@@ -78,6 +72,22 @@ func (c *Catalog) FilesSchema() (map[string]any, error) {
 		"oneOf":       documents,
 		"$defs":       defs,
 	}, nil
+}
+
+// manifestMeta returns the schema of the metadata of a manifest: itemMeta, that of an object
+// of the short form, with its name and its namespace.
+func manifestMeta(itemMeta, name map[string]any) map[string]any {
+	return merged(itemMeta, map[string]any{
+		"required": []any{"name"},
+		"properties": merged(member(itemMeta, "properties"), map[string]any{
+			"name":      name,
+			"namespace": map[string]any{"const": object.DefaultNamespace, "description": "The namespace of the object."},
+		}),
+	})
+}
+
+func templateSchema(description string) map[string]any {
+	return map[string]any{"type": "string", "pattern": `\$\{`, "description": description}
 }
 
 // kernelSpec returns the schema of the spec of a kernel kind for the

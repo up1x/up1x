@@ -54,8 +54,8 @@ An object is named by `apiVersion`, `kind`, `namespace` (default
 | `api/discover` | | `kinds`: `apiVersion`, `names`, `origin`, `package` (the Package that brings the kind), `owner` (`plugin`, `compose` or `data`; none for a kernel kind and an Interface), `abstract`, `shorthand`, `actions`, `defaultAction`, `lifecycle`, `columns` (each with a `name` and the `path` of a field); `notLoaded`, why the kernel has nothing installed, when it has not |
 | `api/schema` | `apiVersion`, `kind` | the schema of the object of a kernel kind, or of the spec and status of a plugin kind |
 | `api/explain` | `apiVersion`, `kind`, `field` | what there is to know of a kind ([below](#explaining-a-kind)) |
-| `api/filesSchema` | | `schema`, one JSON Schema for each document of the files of the workspace ([below](#the-schema-of-the-files)) |
-| `api/expand` | `entry` | `objects`, what the files of the workspace declare, in full ([below](#expanding-the-files)) |
+| `api/filesSchema` | | `schema`, one JSON Schema for each document of the files of the workspace, and `packageSchema`, one for each document of the files of a Package ([below](#the-schema-of-the-files)) |
+| `api/expand` | `entry` | `objects`, what the files of the workspace declare, and `definitions`, those of its local Packages, in full ([below](#expanding-the-files)) |
 | `api/check` | `entry`, `layer`, `noLayer` | `findings`, each with `level`, `code`, `message`, `suggestion`, `file`, `line`, `column`, `object` and `related` ([`check.md`](check.md)) |
 | `api/audit` | `since`, `until`, `run`, `privileged`, `after` | `entries`, `next` ([below](#the-audit-log)) |
 | `api/sudoRules` | | `user`, the owner, and `actions`: for every action with `privilege: root` of an object, `target` (`<kind>/<name>`), `action`, `place`, and either `rule`, a rule of sudoers, or `reason`, why there is none; an object that has not been rendered yet has one entry with empty `action` and `place` and a `reason` ([`cli.md`](cli.md#sudoers)) |
@@ -95,6 +95,10 @@ stays as it is. Defaults are not filled in and templates not resolved: the
 subresource `rendered` shows those. A kind that is ambiguous or not installed
 is an error, as for an apply. Nothing is fetched: a Package from git that the user
 does not trust, or that is not in the cache, is an error.
+
+`definitions` are the Definitions of the local Packages, as manifests too, with what
+[the short form](package.md#definitions-in-the-short-form) leaves out. It is absent
+when there are none.
 
 ### Explaining a kind
 
@@ -152,6 +156,21 @@ The kernel checks more than this schema, such as references, and the items of
   with `propertyNames`, `patternProperties` or `maxProperties`. Such an object
   is written as a manifest.
 
+`packageSchema` describes the documents of the Package file and of the files that its
+`definitions` match ([`package.md`](package.md#local-packages)): the short form or a manifest of
+the Package, and a Definition in the [short form](package.md#definitions-in-the-short-form) or in
+full. Of a [step](package.md#steps) it knows the kinds that are installed now:
+
+- `target` offers the built-in objects of the Packages, `<kind>/` for each kind with actions,
+  `compose/` and `${self.spec.` (`examples`);
+- after a `target` of an installed kind, `action` is one of its actions, whose description says
+  what the action does and which outputs it gives, and `with` fits its inputs. A template may
+  stand for any value there, and anything for an input marked `x-up1x-sensitive`;
+- after `compose/<id>`, `${self.spec.<field>}` or a kind that is not installed, `action` offers
+  the actions of all kinds and takes any other, and `with` is not checked.
+
+The kernel checks more here too, such as the expressions and the names of the steps.
+
 `labelSelector` is `key=value` terms joined by commas. `fieldSelector`
 takes `metadata.name`, `metadata.namespace` and `status.phase`, each with
 `=`, `==` or `!=`. A page of `api/list` holds at most `limit` objects, and ends
@@ -181,7 +200,7 @@ list. The watch ends when the connection does.
 | `api/answer` | `input`, `value` or `reject`, `resourceVersion`, `dryRun` | the Input. `dryRun: true` only tells whether the caller may answer it, and an approval of theirs would count, refusing as the answer would, and records nothing. |
 | `api/cancel` | `run` | `run`, the Run |
 | `api/setSecretValue` | `name`, `namespace`, `key`, `value` | `secret` and `key`, never the value |
-| `api/backup` | `path`, `passphrase` | `path`, and `withKey` when the backup holds the key ([`store.md`](store.md#backup-and-restore)) |
+| `api/backup` | `path`, `passphrase` | `path`, `withKey` when the backup holds the key, and `folders`, each `{path, size}`, the [folders of objects](store.md#folders-of-objects) that hold something and are not in it ([`store.md`](store.md#backup-and-restore)) |
 
 `entry` is the path of the entry file to read, relative to the workspace;
 one outside it is refused. Without it, the kernel reads the entry file it was
@@ -232,7 +251,8 @@ only from the surface `cli` and kept in a temporary Secret, never in the
 Input. `api/run` and `api/answer` read, or make, the key of the store when
 they keep a sensitive value, and fail with `-32603`, reason
 `SecretKeyUnavailable`, when it cannot be read. `api/cancel` of a Run that
-has ended fails, and the Run stays as it was.
+has ended fails, and the Run stays as it was. Its answer has the Run as it stands then, which
+may still be Running ([`runs.md`](runs.md#moving-a-run-on)).
 
 `api/applyWorkspace`, `api/updateLock` and `api/revert` go one at a time.
 

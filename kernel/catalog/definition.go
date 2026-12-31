@@ -189,11 +189,9 @@ func (d *definition) actions() {
 			first[a.Name] = i
 		}
 		if a.Orchestrates && s.Owner.Compose {
-			d.add(at+"/orchestrates", fmt.Sprintf("action %q of a Composition orchestrates; its calls run its children already", a.Name))
+			d.add(at+"/orchestrates", fmt.Sprintf("action %q of a Composition orchestrates; its steps run other actions already", a.Name))
 		}
-		if len(a.Calls) > 0 && !s.Owner.Compose && !s.Abstract {
-			d.add(at+"/calls", fmt.Sprintf("action %q has calls, which only an action of a Composition has", a.Name))
-		}
+		d.steps(&a, at)
 	}
 	if s.Abstract || d.p == nil {
 		return
@@ -214,6 +212,29 @@ func (d *definition) actions() {
 			if w.Set.Privilege == kinds.PrivilegeRoot {
 				d.add(fmt.Sprintf("%s/traitsWhen/%d/set/privilege", at, j), fmt.Sprintf("action %q runs as root when this condition holds, so the plugin of Package %q needs the permission %s", a.Name, d.p.Name(), permissionPrivileged))
 			}
+		}
+	}
+}
+
+// steps checks what goes with the steps of the action a, written at at.
+func (d *definition) steps(a *kinds.Action, at string) {
+	list := "steps"
+	switch {
+	case len(a.Steps) == 0 && len(a.Finally) == 0:
+		return
+	case len(a.Steps) == 0:
+		list = "finally"
+		d.add(at+"/finally", fmt.Sprintf("action %q has finally without steps; what runs last goes in steps", a.Name))
+	}
+	if !d.spec.Owner.Compose && !d.spec.Abstract {
+		d.add(at+"/"+list, fmt.Sprintf("action %q has steps, which only a kind with owner: { compose: true } has", a.Name))
+	}
+	for _, f := range []struct {
+		name string
+		set  bool
+	}{{"timeout", a.Timeout != ""}, {"timeoutFrom", a.TimeoutFrom != nil}, {"maxTimeout", a.MaxTimeout != ""}} {
+		if f.set {
+			d.add(at+"/"+f.name, fmt.Sprintf("action %q has steps, each of which has a timeout of its own, so it has no %s", a.Name, f.name))
 		}
 	}
 }
@@ -259,7 +280,7 @@ func (d *definition) schemas() {
 			info.inputs = d.compile(fmt.Sprintf("/spec/actions/%d/inputs", i), a.Inputs, roleInputs)
 		}
 		// The outputs of an action of a Composition map output names to
-		// templates over its calls, which install checks with the calls.
+		// templates over its steps, which install checks with the steps.
 		if a.Outputs != nil && !s.Owner.Compose {
 			info.outputs = d.compile(fmt.Sprintf("/spec/actions/%d/outputs", i), a.Outputs, roleOutputs)
 		}

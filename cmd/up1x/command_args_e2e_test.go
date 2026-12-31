@@ -155,12 +155,12 @@ func TestASecretInputReachesTheCommandAndNothingElse(t *testing.T) {
 
 	// A Secret that the Command does not name is not given to it.
 	for _, in := range []string{"password={secret: other, key: value}", "login={pin: {secret: other, key: value}}"} {
-		if r := w.up1x(nil, "run", "login", "--with", in); r.code != 1 || !strings.Contains(r.stderr, "of Secret other, which is not in secrets of the Command") {
+		if r := w.up1x(nil, "run", "login", "--with", in); r.code != 1 || !strings.Contains(r.stderr, "of Secret other, which the spec of command/login does not") {
 			t.Errorf("up1x run login --with %s = %d %q, want it to fail and say why", in, r.code, r.stderr)
 		}
 	}
 	// The value that the kernel keeps for the Run of a Workflow is not that of its steps.
-	if r := w.up1x(nil, "run", "passes", "--with", "password=hunter2-value"); r.code != 1 || !strings.Contains(r.stderr, "is not kept for this one") {
+	if r := w.up1x(nil, "run", "passes", "--with", "password=hunter2-value"); r.code != 1 || !strings.Contains(r.stderr, "which the spec of command/login does not, nor, for a step, the object or the Run whose step it is") {
 		t.Errorf("a secret input of a Workflow passed on = %d %q, want it to fail and say why", r.code, r.stderr)
 	}
 	if got := w.got(); got != strings.Repeat("right\n", ran) {

@@ -158,6 +158,7 @@ func Run(w *Workspace) []Finding {
 	c := &checker{w: w, stopWith: map[string][]string{}}
 	c.policies()
 	c.data()
+	c.steps()
 	for i := range w.Objects {
 		c.object(&w.Objects[i])
 	}

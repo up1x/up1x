@@ -313,6 +313,7 @@ func TestPackageFile(t *testing.T) {
 		{"a Package after another as a manifest", map[string]file{"pkgs/exec/up1x-package.yaml": {content: packageFile + "---\n" + packageManifest}}, "../pkgs/exec/up1x-package.yaml", "kind Package, which is in a folder of its own"},
 		{"a Policy after the Package", map[string]file{"pkgs/exec/up1x-package.yaml": {content: packageFile + "---\napiVersion: up1x.dev/v1alpha1\nkind: Policy\nmetadata: { name: p }\n"}}, "../pkgs/exec/up1x-package.yaml", "kind Policy, which goes in a file that policies matches"},
 		{"an object after the Package", map[string]file{"pkgs/exec/up1x-package.yaml": {content: packageFile + "---\napiVersion: exec.up1x.dev/v1alpha1\nkind: Command\nmetadata: { name: c }\n"}}, "../pkgs/exec/up1x-package.yaml", "kind Command, which goes in a file that the path of an item of objects matches"},
+		{"a Definition without apiVersion first", map[string]file{"pkgs/exec/up1x-package.yaml": {content: strings.Replace(lampDefinition("Lamp"), "apiVersion: up1x.dev/v1alpha1\n", "", 1) + "---\n" + packageFile}}, "../pkgs/exec/up1x-package.yaml", "the first document of up1x-package.yaml is the Package; this manifest is of kind Definition"},
 		{"a Definition first", map[string]file{"pkgs/exec/up1x-package.yaml": {content: lampDefinition("Lamp") + "---\n" + packageFile}}, "../pkgs/exec/up1x-package.yaml", "the first document of up1x-package.yaml is the Package; this manifest is of kind Definition"},
 	}
 	for _, tt := range tests {
@@ -580,12 +581,18 @@ func lampDefinition(kind string) string {
 		"  names: { kind: " + kind + ", plural: " + plural + " }\n  owner: { compose: true }\n  versions: [{ name: v1, schema: { spec: { type: object } } }]\n"
 }
 
+// shortLamp returns the Definition of the kind in the short form.
+func shortLamp(kind string) string {
+	plural := strings.ToLower(kind) + "s"
+	return "kind: Definition\nmetadata: { name: " + plural + ".lamp.example.com }\nspec:\n  names: { kind: " + kind + ", plural: " + plural + " }\n  owner: { compose: true }\n  schema: {}\n"
+}
+
 // lampPackage is a Package with two Definitions in its file, and one in a file that
-// definitions matches, as it does its own file.
+// definitions matches, as it does its own file. Two of them are in the short form.
 func lampPackage() map[string]string {
 	return map[string]string{
-		"up1x-package.yaml": "package: { name: lamp, version: 1.0.0 }\ndefinitions: [\"*.yaml\"]\n---\n" + lampDefinition("Lamp") + "---\n" + lampDefinition("Desk"),
-		"more.yaml":         lampDefinition("Room"),
+		"up1x-package.yaml": "package: { name: lamp, version: 1.0.0 }\ndefinitions: [\"*.yaml\"]\n---\n" + lampDefinition("Lamp") + "---\n" + shortLamp("Desk"),
+		"more.yaml":         shortLamp("Room"),
 	}
 }
 

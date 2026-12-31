@@ -41,6 +41,8 @@ const (
 	// SchemaFile is the JSON Schema of the files of the workspace, a cache
 	// for editors.
 	SchemaFile = "schema.json"
+	// PackageSchemaFile is that of the files of a Package.
+	PackageSchemaFile = "package-schema.json"
 	// DatabaseFile is the SQLite database in the store folder.
 	DatabaseFile = "store.db"
 )
@@ -63,16 +65,16 @@ func (l *Location) Database() string {
 	return filepath.Join(l.Dir, DatabaseFile)
 }
 
-// WriteSchema writes data as the schema file in the meta folder of the
-// workspace, and returns its path.
-func (l *Location) WriteSchema(data []byte) (string, error) {
+// WriteSchema writes data as the schema file name, SchemaFile or PackageSchemaFile, in the
+// meta folder of the workspace, and returns its path.
+func (l *Location) WriteSchema(name string, data []byte) (string, error) {
 	meta, err := openMeta(l.Workspace)
 	if err != nil {
 		return "", err
 	}
 	defer func() { _ = meta.Close() }()
-	p := metaPath(l.Workspace, SchemaFile)
-	if err := atomicfile.Write(meta, SchemaFile, data, 0o600); err != nil {
+	p := metaPath(l.Workspace, name)
+	if err := atomicfile.Write(meta, name, data, 0o600); err != nil {
 		return "", fmt.Errorf("write %s: %w", p, err)
 	}
 	return p, nil

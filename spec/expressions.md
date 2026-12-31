@@ -3,8 +3,8 @@
 Expressions are written in [CEL](https://cel.dev), as `cel.dev/cel-go`
 implements it, with its standard library and optional types. A `when`
 is a CEL expression that gives a bool. The string values of a spec, of the
-template of a child of a Composition, and of the outputs of a Composition
-hold CEL inside `${...}` templates.
+template of a child of a Composition, of the `with` of a step, and of the outputs of a
+Composition or of an action with steps hold CEL inside `${...}` templates.
 
 ## Variables and their types
 
@@ -37,7 +37,10 @@ Definition types no `status.outputs` gives a map from `string` to `dyn`.
 metadata: {name, uid}, spec}`, and with its `status` in the `map` of a kind
 that implements an Interface. It has no labels and no annotations, so what
 `traitsWhen`, the templates of a Composition and `map` give follows from
-the spec alone, never from labels that writes through the API may add.
+the spec alone, never from labels that writes through the API may add. In
+`traitsWhen` and the templates of a Composition, a field with the format
+`up1x-file` or `up1x-dir` is still its path, which a template may pass on to
+such a field of a child.
 `object` and `oldObject` of a Policy or a Role have their labels and
 annotations, but for [`up1x.dev/ownership`](kinds.md#ownership).
 
@@ -45,6 +48,26 @@ annotations, but for [`up1x.dev/ownership`](kinds.md#ownership).
 objects an expression refers to are known before it runs. `refs.name` is
 the same as `refs["name"]`, also for a name with dashes: `refs.toko-web`
 is read as `refs["toko-web"]`, outside string literals.
+
+In an action with steps ([`package.md`](package.md#steps)):
+
+- `steps` holds the steps before, by name, as `{phase, outputs}`. It is indexed with a
+  string literal only, and `steps.name` is the same as `steps["name"]`, also for a name
+  with dashes. The type of `outputs` comes from the outputs of the action that the step
+  runs. An output marked `x-up1x-type-from` has the type that the step writes in the
+  input it names, and without that input there is none.
+- A field of `self.spec` with the format `up1x-file` is `{path, digest, size}`, and one with
+  `up1x-dir` is `{path, digest, files, size}`, as
+  [the effective spec](rendered.md#files-and-folders) holds them, so a change of the content
+  changes what the steps read. `path` is as the spec writes it, relative to the workspace,
+  and that is where `exec` of `host/local` runs a program without `dir`. The program finds there
+  what the workspace holds by then, the ignored files too, and not the snapshot of the apply.
+  A Host with `ssh` does not have it.
+- `self` also has `dir`, the path of [the folder that up1x keeps for the
+  object](store.md#folders-of-objects).
+
+The error for a field that an object does not have names the one that was likely meant,
+or those that it has.
 
 ## Values
 
@@ -107,9 +130,10 @@ Where the schema of a value takes only a string, a whole number or a bool
 that a string of one expression gives becomes its text, as inside other
 text: with a `port` of 8080, `argv: [serve, "${self.spec.port}"]` gives
 `"8080"`. This holds for the spec of an object, for the template of a child
-and the inputs of a call of a Composition, and for the outputs of a
-Composition. As for the types of variables, only the schemas that always
-apply say what a value takes. Nothing else changes:
+and the `with` of a step of a kind, for the outputs of a
+Composition, and for those of a converge by steps with a `schema.status`. As
+for the types of variables, only the schemas that always apply say what a
+value takes. Nothing else changes:
 
 - A number that is not of the type `int` is an error there, as its text is
   not certain: `1.0` is also `1`. `string(...)` around it gives a text.

@@ -31,10 +31,10 @@ func rootFiles(policies string) map[string]string {
 	actions := `
   actions:
     - name: sudo
-      inputs: { type: object, additionalProperties: true }
+      inputs: { type: object, additionalProperties: true, properties: { secret: { type: string, x-up1x-sensitive: true } } }
       traits: { effect: write, reversibility: reversible, idempotent: true, privilege: root, runsPrograms: false }
     - name: peek
-      inputs: { type: object, additionalProperties: true }
+      inputs: { type: object, additionalProperties: true, properties: { secret: { type: string, x-up1x-sensitive: true } } }
       traits: { effect: read, reversibility: reversible, idempotent: true, privilege: user, runsPrograms: false }
     - name: rehearse
       inputs: { type: object, additionalProperties: true }
@@ -54,7 +54,7 @@ func rootFiles(policies string) map[string]string {
 			"definitions: [\"defs/*.yaml\"]\n",
 		"pkgs/machines/bin/plugin": "#!/bin/sh\n",
 		"pkgs/machines/defs/box.yaml": def("Box", "boxes",
-			"            address: { type: string }\n"+
+			"            address: { type: string }\n            identity: { type: object, x-up1x-ref: { kind: up1x.dev/Secret } }\n"+
 				"            become:\n              type: object\n              properties:\n"+
 				"                password: { type: object, x-up1x-ref: { kind: up1x.dev/Secret }, x-up1x-privilege-secret: true }\n"+
 				"                nopasswd: { type: boolean, x-up1x-privilege-nopasswd: true }\n"),
@@ -403,6 +403,36 @@ func TestTheBecomePasswordIsRefusedToRunsOfOtherPlacesOrWithoutRoot(t *testing.T
 	c = e.awaitFinal(root)
 	if c.Status.Error == nil || c.Status.Error.Reason != run.ReasonPrivilegeSecret || c.Status.Error.Code != int(jsonrpc.CodeDenied) {
 		t.Errorf("a root Run of another place resolved the become.password: %+v", c.Status.Error)
+	}
+}
+
+func TestASensitiveInputGetsNoSecretOfWhatItsTargetRefersTo(t *testing.T) {
+	e := newRootEnv(t, "")
+	e.secret("server-key", "the-key-of-the-server")
+	e.secret("server-sudo", "from-the-secret")
+	e.object("Box", "server", `{"identity": {"secret": "server-key", "key": "value"}, "become": {"password": {"secret": "server-sudo", "key": "value"}}}`)
+	job := e.object("Job", "backup", `{"host": "box/server"}`)
+	for action, name := range map[string]string{"peek": "server-key", "sudo": "server-sudo"} {
+		ref := map[string]any{"secret": name, "key": "value"}
+		// The plugin gets it for itself, and not for whoever asks for the Run.
+		for want, in := range map[string]map[string]any{
+			"":                            {"do": "secret", "refs": []any{ref}},
+			run.ReasonSecretNotReferenced: {"do": "secret", "secret": ref, "refs": []any{[]any{"secret"}}},
+		} {
+			asked := e.submit(job, action, runOptions{inputs: in})
+			if action == "sudo" {
+				e.awaitPhase(asked, kinds.PhaseAwaitingInput)
+				e.approveAll(asked)
+			}
+			c := e.awaitFinal(asked)
+			got := ""
+			if c.Status.Error != nil {
+				got = c.Status.Error.Reason
+			}
+			if got != want {
+				t.Errorf("%s with %v = %s %+v, want the reason %q", action, in, c.Status.Phase, c.Status.Error, want)
+			}
+		}
 	}
 }
 

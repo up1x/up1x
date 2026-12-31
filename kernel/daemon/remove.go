@@ -50,6 +50,8 @@ type Removal struct {
 	// Left are the objects whose delete runs an action, as <Kind>/<name>: what they made
 	// stays, and up1x can no longer delete it.
 	Left []string
+	// Folders are the folders of objects that hold what steps keep, which goes with the store.
+	Folders []store.ObjectFolder
 	// Missing reports that the store folder is not there, so that nothing above is known.
 	Missing bool
 	// Unread is why the store cannot be opened or read, as when another up1x wrote it, so that
@@ -105,6 +107,7 @@ func PrepareRemoval(ctx context.Context, loc *storeloc.Location) (_ *Removal, er
 	if sum, ok, _ := storeloc.ReadSummary(loc.Dir); ok {
 		r.Project = sum.Project
 	}
+	r.Folders = store.ObjectFolders(loc.Dir)
 	// Opening it would make one.
 	if _, err := os.Lstat(loc.Database()); errors.Is(err, fs.ErrNotExist) {
 		return r, nil

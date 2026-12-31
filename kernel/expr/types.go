@@ -19,6 +19,14 @@ import (
 type provider struct {
 	*types.Registry
 	objects map[string]map[string]*types.Type
+	// lacks says, by the name of an object type and a dot and a field, why the type
+	// does not have that field.
+	lacks map[string]string
+	// secrets has, named the same way, the fields whose value is a reference to a Secret.
+	secrets map[string]bool
+	// files makes a field with the format of a file or a folder what the effective spec
+	// holds for it, in place of its path.
+	files bool
 }
 
 func newProvider() (*provider, error) {
@@ -26,7 +34,7 @@ func newProvider() (*provider, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &provider{Registry: reg, objects: map[string]map[string]*types.Type{}}, nil
+	return &provider{Registry: reg, objects: map[string]map[string]*types.Type{}, lacks: map[string]string{}, secrets: map[string]bool{}}, nil
 }
 
 // declare adds the object type name with fields, unless it exists, and
@@ -107,6 +115,12 @@ func (p *provider) typeOf(prefix string, n schema.Node) *types.Type {
 		return types.DynType
 	}
 	ts, typed := n.Types()
+	if t := p.fileType(n); t != nil {
+		if slices.Equal(ts, []string{"string"}) {
+			return t
+		}
+		return types.DynType
+	}
 	if !typed {
 		switch {
 		case len(n.Properties()) > 0 || n.Closed():
@@ -160,6 +174,63 @@ func (p *provider) typeOf(prefix string, n schema.Node) *types.Type {
 	return t
 }
 
+// fileType returns the type of what the effective spec holds where n has the format of a file
+// or a folder, or nil when it has none or files is not set.
+func (p *provider) fileType(n schema.Node) *types.Type {
+	fields := map[string]*types.Type{"path": types.StringType, "digest": types.StringType, "size": types.IntType}
+	switch formats := n.Keyword("format"); {
+	case !p.files:
+	case slices.Contains(formats, any(schema.FormatFile)):
+		return p.declare(fileTypeName, fields)
+	case slices.Contains(formats, any(schema.FormatDir)):
+		fields["files"] = types.IntType
+		return p.declare(folderTypeName, fields)
+	}
+	return nil
+}
+
+// schemaOf returns a JSON Schema that typeOf gives t for, as Program.schema does. within
+// are the object types around t, in which one that refers back to itself is any value.
+func (p *provider) schemaOf(t *types.Type, within []string) map[string]any {
+	name := ""
+	out := map[string]any{}
+	switch t.Kind() {
+	case types.NullTypeKind:
+		return map[string]any{"type": "null"}
+	case types.BoolKind:
+		name = "boolean"
+	case types.StringKind:
+		name = "string"
+	case types.IntKind, types.UintKind:
+		name = "integer"
+	case types.DoubleKind:
+		name = "number"
+	case types.ListKind:
+		return map[string]any{"type": "array", "items": p.schemaOf(t.Parameters()[0], within)}
+	case types.MapKind:
+		return map[string]any{"type": "object", "additionalProperties": p.schemaOf(t.Parameters()[1], within)}
+	case types.StructKind:
+		fields := p.fields(t)
+		if fields == nil || slices.Contains(within, t.TypeName()) {
+			return out
+		}
+		props := map[string]any{}
+		for k, f := range fields {
+			props[k] = p.schemaOf(f, append(slices.Clip(within), t.TypeName()))
+			if p.secrets[t.TypeName()+"."+k] {
+				props[k].(map[string]any)[keywordSensitive] = true
+			}
+		}
+		return map[string]any{"type": "object", "properties": props}
+	default:
+		return out
+	}
+	if out["type"] = name; t.IsAssignableType(types.NullType) {
+		out["type"] = []any{name, "null"}
+	}
+	return out
+}
+
 func (p *provider) objectOf(prefix string, n schema.Node) *types.Type {
 	if n.Closed() {
 		name := prefix + n.Pointer()
@@ -171,6 +242,9 @@ func (p *provider) objectOf(prefix string, n schema.Node) *types.Type {
 		p.objects[name] = fields
 		for _, k := range n.Properties() {
 			fields[k] = p.typeOf(prefix, n.Property(k))
+			if holdsSecret(n.Property(k)) {
+				p.secrets[name+"."+k] = true
+			}
 		}
 		return types.NewObjectType(name)
 	}
@@ -178,6 +252,18 @@ func (p *provider) objectOf(prefix string, n schema.Node) *types.Type {
 		return types.NewMapType(types.StringType, p.typeOf(prefix, ap))
 	}
 	return types.NewMapType(types.StringType, types.DynType)
+}
+
+// keywordSensitive marks, in a schema, a value that is kept in a Secret, to which it holds a
+// reference.
+const keywordSensitive = "x-up1x-sensitive"
+
+// holdsSecret reports whether n describes a reference to a Secret, whatever its type says.
+func holdsSecret(n schema.Node) bool {
+	return n.Flag(keywordSensitive) || slices.ContainsFunc(n.Keyword("x-up1x-ref"), func(v any) bool {
+		m, _ := v.(map[string]any)
+		return m["kind"] == "up1x.dev/Secret"
+	})
 }
 
 // schemaType returns the type of the values that s describes, or a map from
@@ -235,6 +321,8 @@ const (
 	actionTypeName      = "up1x.Action"
 	runTypeName         = "up1x.Run"
 	projectTypeName     = "up1x.Project"
+	fileTypeName        = "up1x.File"
+	folderTypeName      = "up1x.Folder"
 )
 
 var (

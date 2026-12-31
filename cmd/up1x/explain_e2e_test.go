@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -184,6 +185,63 @@ func TestSchemaSyncWritesASchemaThatAGeneralValidatorReads(t *testing.T) {
 	}
 }
 
+func TestSchemaSyncChecksTheStepsOfAPackageWithTheKindsInstalledNow(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	w.write("up1x.yaml", toolsRoot)
+	w.write("pkgs/tools/up1x-package.yaml", toolsPackage)
+	w.must("apply")
+	const name = "pkgs/tools/up1x-package.yaml"
+	// valid reports whether the schema that the printed line names takes each document of text.
+	valid := func(text string) bool {
+		t.Helper()
+		lines := strings.Split(strings.TrimSpace(w.must("schema", "sync").stdout), "\n")
+		schema, ok := strings.CutPrefix(lines[len(lines)-1], "# yaml-language-server: $schema=")
+		if !ok || !strings.Contains(lines[len(lines)-2], "Package file in ./pkgs/tools ") {
+			t.Fatalf("schema sync printed %q, want the line of the Package last", lines)
+		}
+		s, err := jsonschema.NewCompiler().Compile(filepath.Join(w.ws, filepath.Dir(name), schema))
+		if err != nil {
+			t.Fatal(err)
+		}
+		docs, err := yamlval.Parse(name, []byte(text))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return !slices.ContainsFunc(docs, func(d yamlval.Document) bool { return s.Validate(d.Value) != nil })
+	}
+	const plant = `---
+kind: Definition
+metadata: { name: plants.tools.example.com }
+spec:
+  names: { kind: Plant, plural: plants }
+  actions: [{ name: water, steps: [{ target: host/local, action: exec, with: { args: [echo, wet] } }] }]
+`
+	const garden = `---
+kind: Definition
+metadata: { name: gardens.tools.example.com }
+spec: { names: { kind: Garden, plural: gardens }, actions: [{ name: tend, steps: [{ target: plant/rose, action: %s }] }] }
+`
+	if !valid(toolsPackage + plant) {
+		t.Error("the schema refuses a Package that the kernel takes")
+	}
+	if valid(strings.Replace(toolsPackage, "action: exec", "action: exek", 1)) {
+		t.Error("the schema takes an action that a Host does not have")
+	}
+	wrong := toolsPackage + plant + fmt.Sprintf(garden, "cut")
+	if !valid(wrong) {
+		t.Error("the schema refuses an action of a kind that is not installed yet")
+	}
+	w.write(name, toolsPackage+plant)
+	w.must("apply")
+	if valid(wrong) {
+		t.Error("the schema takes an action that the new kind does not have")
+	}
+	if !valid(toolsPackage + plant + fmt.Sprintf(garden, "water")) {
+		t.Error("the schema refuses the action of the new kind")
+	}
+}
+
 func TestExplainShowsWhatTheActionsOfACompositionMayDo(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
@@ -205,12 +263,12 @@ spec:
     - id: api
       template: { apiVersion: http.up1x.dev/v1alpha1, kind: HttpApi, spec: { baseURL: "http://127.0.0.1:1" } }
   actions:
-    - { name: show, calls: [{ id: state, child: api, action: get, with: { path: /state } }] }
+    - { name: show, steps: [{ name: state, target: compose/api, action: get, with: { path: /state } }] }
     - name: turn-on
-      calls:
-        - { id: state, child: api, action: get, with: { path: /state } }
-        - { id: set, child: api, action: post, with: { path: /on } }
-    - { name: tell, calls: [{ id: state, child: api, action: get }, { id: send, slot: tell, action: send, with: { text: hi } }] }
+      steps:
+        - { name: state, target: compose/api, action: get, with: { path: /state } }
+        - { name: set, target: compose/api, action: post, with: { path: /on } }
+    - { name: tell, steps: [{ name: state, target: compose/api, action: get }, { name: send, target: "${self.spec.tell}", action: send, with: { text: hi } }] }
 `)
 	w.must("apply")
 	explained := w.must("explain", "lamp").stdout

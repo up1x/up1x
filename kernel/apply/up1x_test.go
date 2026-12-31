@@ -198,17 +198,17 @@ func TestAKindThatUsesWhatAnotherUp1xLacksKeepsTheWorkspaceFromLoading(t *testin
 	}{
 		"a field": {
 			"{ id: c, template: { apiVersion: exec.up1x.dev/v1alpha1, kind: Command, spec: { argv: [ls], workdir: src } } }",
-			"{ name: go, calls: [{ id: a, child: c, action: run }] }",
+			"{ name: go, steps: [{ name: a, target: compose/c, action: run }] }",
 			"exec/defs/command.yaml", workdirDef, "            folder:\n              type: string\n", "workdir",
 		},
 		"an action": {
 			"{ id: c, template: { apiVersion: http.up1x.dev/v1alpha1, kind: HttpApi, spec: { baseURL: \"http://a\" } } }",
-			"{ name: go, calls: [{ id: a, child: c, action: head }] }",
+			"{ name: go, steps: [{ name: a, target: compose/c, action: head }] }",
 			"http/defs/httpapi.yaml", "- name: head\n", "- name: peek\n", "head",
 		},
 		"an output": {
 			"{ id: c, template: { apiVersion: exec.up1x.dev/v1alpha1, kind: Command, spec: { argv: [ls] } } }",
-			"{ name: go, calls: [{ id: a, child: c, action: run }], outputs: { code: \"${calls.a.outputs.exitCode}\" } }",
+			"{ name: go, steps: [{ name: a, target: compose/c, action: run }], outputs: { code: \"${steps.a.outputs.exitCode}\" } }",
 			"exec/defs/command.yaml", "exitCode: { type: integer }", "code: { type: integer }", "exitCode",
 		},
 	} {

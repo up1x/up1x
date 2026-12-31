@@ -169,17 +169,25 @@ type RunStatus struct {
 	// user's environment that the plugin of a host-env Run received.
 	ForwardedEnv []string `json:"forwardedEnv,omitzero"`
 	// Composition reports a Run on a Composition, which runs no plugin: it
-	// makes a child Run for each call, or for each child it converges or
+	// makes a child Run for each step, or for each child it converges or
 	// deletes.
 	Composition bool `json:"composition,omitzero"`
 	// Contexts holds, for a Run on a Composition that is not the child of
 	// another, the context of the decision of each node of its tree, by the
-	// path of the node: the ids of its calls or children from the top,
+	// path of the node: the names of its steps or ids of its children from the top,
 	// joined by /. A child Run checks it again before it is invoked.
 	Contexts map[string]RunContext `json:"contexts,omitzero"`
 	// Calls are the child Runs of a Run on a Composition, in the order they
 	// were made.
 	Calls []RunCall `json:"calls,omitzero"`
+	// Cancelling reports a Running Run of an action with steps that was cancelled: the
+	// step that runs is stopped, those after it are skipped, and those of finally run
+	// before it ends.
+	Cancelling bool `json:"cancelling,omitzero"`
+	// Judged is, while a Run runs of an action with finally, or with a step on a child
+	// whose action has it, what the target was as the Run started. Those of finally go by
+	// it, whatever became of the target since.
+	Judged *RunJudged `json:"judged,omitzero"`
 	// Orchestrator reports a Run of an action that runs other actions as
 	// child Runs.
 	Orchestrator bool `json:"orchestrator,omitzero"`
@@ -204,9 +212,18 @@ type RunContext struct {
 	Unknown []string `json:"unknown,omitzero"`
 }
 
+// RunJudged is what the target of a Run was as it was judged.
+type RunJudged struct {
+	// Spec is the effective spec.
+	Spec map[string]any `json:"spec"`
+	// Rendered holds, as the record of the object does, the labels and the annotations,
+	// each with its origin, and how writes through the API shaped it.
+	Rendered map[string]any `json:"rendered"`
+}
+
 // RunCall is a child Run of a Run on a Composition.
 type RunCall struct {
-	// ID is the id of the call, or of the child for a converge or a delete.
+	// ID is the name of the step, or step-<n> without one, or the id of the child for a converge or a delete.
 	ID    string `json:"id"`
 	Run   string `json:"run"`
 	Phase Phase  `json:"phase"`

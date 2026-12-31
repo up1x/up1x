@@ -100,11 +100,15 @@ func (s *session) tellRejected(ctx context.Context, name string, in inputObject)
 // traits. plan is the plan of the plugin or the summary of intent. UIDs and digests,
 // which tell a person nothing, are left out.
 func printApproval(line lineFunc, name string, r runObject, plan map[string]any) {
-	line("%s: %s of %s/%s, asked by %s", shortID(name), r.Spec.Action, r.Spec.Target.Kind, r.Spec.Target.Name, r.Spec.Principal)
+	step := ""
+	if n := r.Metadata.Labels[kernelrun.LabelStep]; n != "" {
+		step = n + ": "
+	}
+	line("%s: %s%s of %s/%s, asked by %s", shortID(name), step, r.Spec.Action, r.Spec.Target.Kind, r.Spec.Target.Name, r.Spec.Principal)
 	for _, l := range why.Lines(plan) {
 		line("  why: %s", l)
 	}
-	if spec := plan["spec"]; spec != nil {
+	if spec := plan["spec"]; !isEmpty(spec) {
 		printValue(line, "  ", "spec:", spec)
 		if plan["specCut"] == true {
 			line("    %s", msg(msgSpecCut, strings.ToLower(r.Spec.Target.Kind)+"/"+r.Spec.Target.Name))
@@ -113,11 +117,14 @@ func printApproval(line lineFunc, name string, r runObject, plan map[string]any)
 	nodes, _ := plan["nodes"].([]any)
 	for _, n := range nodes {
 		n, _ := n.(map[string]any)
-		if n["name"] == "." || n["policies"] == nil {
+		if n["name"] == "." || n["policies"] == nil && n["step"] == nil {
 			continue
 		}
-		line("  %v of %v:", n["action"], n["target"])
-		if n["spec"] != nil {
+		line("  %s%v of %v:", stepHead(n), n["action"], n["target"])
+		if when, _ := n["when"].(string); when != "" {
+			printValue(line, "    ", "when:", when)
+		}
+		if !isEmpty(n["spec"]) {
 			printValue(line, "    ", "spec:", n["spec"])
 		}
 		if kind, name, ok := strings.Cut(fmt.Sprint(n["target"]), "/"); ok && n["specCut"] == true {
@@ -150,6 +157,24 @@ func printApproval(line lineFunc, name string, r runObject, plan map[string]any)
 	if note, _ := plan["note"].(string); note != "" {
 		line("  note: %s", note)
 	}
+}
+
+// stepHead returns what the line of the node n begins with when that is a step: its path, and
+// whether it runs once the others ended.
+func stepHead(n map[string]any) string {
+	switch {
+	case n["step"] == nil:
+		return ""
+	case n["finally"] == true:
+		return fmt.Sprintf("finally %v: ", n["name"])
+	}
+	return fmt.Sprintf("step %v: ", n["name"])
+}
+
+// isEmpty reports whether v is no value, or a map of nothing.
+func isEmpty(v any) bool {
+	m, isMap := v.(map[string]any)
+	return v == nil || isMap && len(m) == 0
 }
 
 // printValue writes v after label with line: each field on a line of its

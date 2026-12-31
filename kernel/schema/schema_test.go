@@ -349,6 +349,36 @@ func TestEachFieldIsReportedOnceForWhatIsWrongWithIt(t *testing.T) {
 	}
 }
 
+func TestAMissingFieldDoesNotMakeTheOthersUnknown(t *testing.T) {
+	t.Parallel()
+	sch := compile(t, `{
+		"properties": {"a": {"$ref": "#/$defs/x"}},
+		"$defs": {"x": {"type": "object", "required": ["name"], "properties": {"name": {"type": "string"}, "size": {"type": "integer"}}}}
+	}`)
+	want := []schema.Problem{
+		{Pointer: "/a", Message: `missing required field "name"`},
+		{Pointer: "/a/nam", Message: `unknown field "nam"; did you mean "name"?`},
+	}
+	if diff := cmp.Diff(want, problems(t, sch, `{"a": {"nam": "x", "size": 1}}`)); diff != "" {
+		t.Errorf("(-want +got):\n%s", diff)
+	}
+}
+
+func TestAnUnknownFieldDoesNotMakeThoseAboveItUnknown(t *testing.T) {
+	t.Parallel()
+	sch := compile(t, `{
+		"properties": {"actions": {"type": "array", "items": {"$ref": "#/$defs/action"}}},
+		"$defs": {
+			"action": {"type": "object", "properties": {"name": {"type": "string"}, "steps": {"type": "array", "items": {"$ref": "#/$defs/step"}}}},
+			"step": {"type": "object", "properties": {"name": {"type": "string"}, "target": {"type": "string"}}}
+		}
+	}`)
+	want := []schema.Problem{{Pointer: "/actions/0/steps/0/tagret", Message: `unknown field "tagret"; did you mean "target"?`}}
+	if diff := cmp.Diff(want, problems(t, sch, `{"actions": [{"name": "a", "steps": [{"name": "b", "tagret": "c"}]}]}`)); diff != "" {
+		t.Errorf("(-want +got):\n%s", diff)
+	}
+}
+
 func TestNewValidationErrorSortsAndDropsDuplicates(t *testing.T) {
 	t.Parallel()
 	if err := schema.NewValidationError(nil); err != nil {

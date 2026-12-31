@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"slices"
@@ -147,7 +148,7 @@ func (s *session) printLogs(ctx context.Context, name, until string, out *writte
 		if ended || over {
 			return nil
 		}
-		if err := sleep(ctx, pollInterval); err != nil {
+		if err := sleep(ctx); err != nil {
 			return err
 		}
 	}
@@ -188,6 +189,15 @@ func (s *session) runsOf(ctx context.Context, ref api.Ref, format string) error 
 	if err != nil {
 		return err
 	}
-	printObjects(s, k, list.Items)
+	if o.Kind != kinds.Run {
+		printObjects(s, k, list.Items)
+		return nil
+	}
+	t := tableOf(k, list.Items)
+	rows := [][]string{slices.Insert(t.head(), 1, "STEP")}
+	for _, o := range list.Items {
+		rows = append(rows, slices.Insert(t.row(o), 1, cmp.Or(o.Metadata.Labels[kernelrun.LabelStep], "-")))
+	}
+	printRows(s.env.Stdout, rows)
 	return nil
 }

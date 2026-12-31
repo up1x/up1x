@@ -167,42 +167,30 @@ var shells = []string{"sh", "bash", "dash", "ksh", "zsh"}
 
 // secretInputs returns the inputs of r with the value of each secret in place of the
 // reference to it: those that the schema marks, and those that the kernel keeps for the
-// Run, whichever way the schema marks them.
+// Run, whichever way the schema marks them. The kernel says which ones the Run may have.
 func secretInputs(ctx context.Context, r *sdk.Request) (map[string]any, error) {
 	n := inputsOf(r.Object.Spec)
 	out := make(map[string]any, len(r.Inputs))
 	for name, v := range r.Inputs {
 		var err error
-		if out[name], err = resolveInput(ctx, r, n.member(name), name, v); err != nil {
+		if out[name], err = resolveInput(ctx, r, n.member(name), v); err != nil {
 			return nil, err
 		}
 	}
 	return out, nil
 }
 
-// resolveInput is secretInputs for v, a value in the input name, that n describes. A
-// reference that the Run was given stands for a Secret only when the Command names it: the
-// kernel also gives those of its Host, which are not for its programs.
-func resolveInput(ctx context.Context, r *sdk.Request, n inputNode, name string, v any) (any, error) {
-	if ref, ok := sdk.SecretRefOf(v); ok {
-		kept := strings.HasPrefix(ref.Secret, r.Run+"-input-")
-		switch {
-		case kept, n.flag(keywordSensitive) && namesSecret(r.Object.Spec, ref):
-			return r.ResolveSecret(ctx, ref)
-		case n.flag(keywordSensitive):
-			return nil, &sdk.Error{
-				Code: sdk.CodeDenied, Reason: "SecretNotReferenced",
-				Message: "input " + name + " refers to the key " + ref.Key + " of Secret " + ref.Secret +
-					", which is not in secrets of the Command; name it there, or give the value itself: that of another Run is not kept for this one",
-			}
-		}
+// resolveInput is secretInputs for v, a value in an input, that n describes.
+func resolveInput(ctx context.Context, r *sdk.Request, n inputNode, v any) (any, error) {
+	if ref, ok := sdk.SecretRefOf(v); ok && (n.flag(keywordSensitive) || strings.HasPrefix(ref.Secret, r.Run+"-input-")) {
+		return r.ResolveSecret(ctx, ref)
 	}
 	var err error
 	switch v := v.(type) {
 	case map[string]any:
 		out := make(map[string]any, len(v))
 		for k, item := range v {
-			if out[k], err = resolveInput(ctx, r, n.member(k), name, item); err != nil {
+			if out[k], err = resolveInput(ctx, r, n.member(k), item); err != nil {
 				return nil, err
 			}
 		}
@@ -210,22 +198,11 @@ func resolveInput(ctx context.Context, r *sdk.Request, n inputNode, name string,
 	case []any:
 		out := make([]any, len(v))
 		for i, item := range v {
-			if out[i], err = resolveInput(ctx, r, n.item(i), name, item); err != nil {
+			if out[i], err = resolveInput(ctx, r, n.item(i), item); err != nil {
 				return nil, err
 			}
 		}
 		return out, nil
 	}
 	return v, nil
-}
-
-// namesSecret reports whether spec.secrets of a Command holds ref.
-func namesSecret(spec map[string]any, ref sdk.SecretRef) bool {
-	secrets, _ := spec["secrets"].(map[string]any)
-	for _, v := range secrets {
-		if named, ok := sdk.SecretRefOf(v); ok && named == ref {
-			return true
-		}
-	}
-	return false
 }

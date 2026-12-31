@@ -52,7 +52,7 @@ func TestCompositionIsCompiledAtInstall(t *testing.T) {
 	t.Parallel()
 	r := mustInstall(t, stackFiles(siteChildren+
 		"  composeStatus:\n    ready: \"web.status.conditions.exists(c, c.type == 'Ready' && c.status == 'True')\"\n    outputs: { url: \"${web.status.outputs.url}\" }\n"+
-		"  actions:\n    - name: deploy\n      calls:\n        - { id: up, child: web, action: deploy }\n        - { id: tell, slot: notifier, action: send, with: { text: \"up at ${calls.up.outputs.url}\" } }\n"))
+		"  actions:\n    - name: deploy\n      steps:\n        - { name: up, target: compose/web, action: deploy }\n        - { name: tell, target: \"${self.spec.notifier}\", action: send, with: { text: \"up at ${steps.up.outputs.url}\" } }\n"))
 	k, err := r.cat.Kind("Site")
 	if err != nil {
 		t.Fatal(err)
@@ -112,13 +112,12 @@ func TestCompositionRules(t *testing.T) {
 		{"child id twice", "  compose:\n" + child("db", "Database", "{}") + child("db", "Database", "{}"), "child db is declared twice"},
 		{"same name twice", "  compose:\n    - { id: a, template: { apiVersion: web.example.com/v1, kind: Database, metadata: { name: main } } }\n    - { id: b, template: { apiVersion: web.example.com/v1, kind: Database, metadata: { name: main } } }\n", "children a and b are both"},
 		{"kernel label", "  compose:\n    - { id: db, template: { apiVersion: web.example.com/v1, kind: Database, metadata: { labels: { up1x.dev/parent: x } } } }\n", "which the kernel keeps for its own labels"},
-		{"slot with many objects", siteChildren + "  actions: [{ name: tell, calls: [{ id: a, slot: notifiers, action: send }] }]\n", "slot notifiers holds many objects"},
-		{"call names no child", siteChildren + "  actions: [{ name: deploy, calls: [{ id: a, child: cache, action: deploy }] }]\n", `child names no child of the Composition: "cache"`},
-		{"call of an action the child lacks", siteChildren + "  actions: [{ name: deploy, calls: [{ id: a, child: db, action: deploy }] }]\n", `has no action "deploy"`},
-		{"call names child and slot", siteChildren + "  actions: [{ name: deploy, calls: [{ id: a, child: web, slot: notifier, action: deploy }] }]\n", "exactly one of child and slot"},
-		{"call of a field that is no slot", siteChildren + "  actions: [{ name: deploy, calls: [{ id: a, slot: image, action: send }] }]\n", "field image is not a slot"},
-		{"call id twice", siteChildren + "  actions: [{ name: deploy, calls: [{ id: a, child: web, action: deploy }, { id: a, child: db, action: create }] }]\n", "call a is declared twice"},
-		{"with reads a later call", siteChildren + "  actions: [{ name: deploy, calls: [{ id: a, child: web, action: deploy, with: { x: \"${calls.b.outputs.url}\" } }, { id: b, child: web, action: deploy }] }]\n", "undefined field 'b'"},
+		{"slot with many objects", siteChildren + "  actions: [{ name: tell, steps: [{ name: a, target: \"${self.spec.notifiers}\", action: send }] }]\n", "slot notifiers holds many objects"},
+		{"step names no child", siteChildren + "  actions: [{ name: deploy, steps: [{ name: a, target: compose/cache, action: deploy }] }]\n", `compose has no child "cache"`},
+		{"step with an action the child lacks", siteChildren + "  actions: [{ name: deploy, steps: [{ name: a, target: compose/db, action: deploy }] }]\n", `has no action "deploy"`},
+		{"step on a field that is no slot", siteChildren + "  actions: [{ name: deploy, steps: [{ name: a, target: \"${self.spec.image}\", action: send }] }]\n", "field image refers to no object"},
+		{"step name twice", siteChildren + "  actions: [{ name: deploy, steps: [{ name: a, target: compose/web, action: deploy }, { name: a, target: compose/db, action: create }] }]\n", "two steps of action deploy are named a"},
+		{"with reads a later step", siteChildren + "  actions: [{ name: deploy, steps: [{ name: a, target: compose/web, action: deploy, with: { x: \"${steps.b.outputs.url}\" } }, { name: b, target: compose/web, action: deploy }] }]\n", "undefined field 'b'"},
 		{"ready is not a bool", siteChildren + "  composeStatus: { ready: \"'yes'\" }\n", "composeStatus.ready gives string"},
 		{"output the schema lacks", siteChildren + "  composeStatus: { outputs: { port: \"${web.status.outputs.url}\" } }\n", "port is not an output that the schema allows"},
 	}
@@ -134,15 +133,6 @@ func TestCompositionRules(t *testing.T) {
 func TestComposeStatusReadsTheConditionsOfChildren(t *testing.T) {
 	t.Parallel()
 	mustInstall(t, stackFiles(siteChildren+"  composeStatus:\n    ready: \"web.status.conditions.exists(c, c.type == 'Ready' && c.status == 'True')\"\n"))
-}
-
-func TestCallsOnlyBelongToCompositions(t *testing.T) {
-	t.Parallel()
-	files := stackFiles(siteChildren)
-	files["pkgs/web/defs/database.yaml"] = strings.Replace(files["pkgs/web/defs/database.yaml"],
-		"actions: [{ name: create, traits: "+userTraits+" }]", "actions: [{ name: create, calls: [{ id: a, child: x }], traits: "+userTraits+" }]", 1)
-	r := install(t, files, nil)
-	wantProblem(t, r.err, "pkgs/web/defs/database.yaml", "which only an action of a Composition has")
 }
 
 func TestCompositionsDoNotContainEachOther(t *testing.T) {
@@ -176,28 +166,28 @@ func TestCompositionsNestAtMostTenDeep(t *testing.T) {
 	}
 }
 
-func TestCallInputsAreNotKnownUntilEarlierCallsGiveThem(t *testing.T) {
+func TestStepInputsAreNotKnownUntilEarlierStepsGiveThem(t *testing.T) {
 	t.Parallel()
 	r := mustInstall(t, stackFiles(siteChildren+
-		"  actions:\n    - name: deploy\n      inputs: { properties: { note: { type: string } } }\n      calls:\n"+
-		"        - { id: up, child: web, action: deploy }\n"+
-		"        - { id: tell, slot: notifier, action: send, with: { text: \"${inputs.note} at ${calls.up.outputs.url}\" } }\n"+
-		"      outputs: { url: \"${calls.up.outputs.url}\" }\n"))
+		"  actions:\n    - name: deploy\n      inputs: { properties: { note: { type: string } } }\n      steps:\n"+
+		"        - { name: up, target: compose/web, action: deploy }\n"+
+		"        - { name: tell, target: \"${self.spec.notifier}\", action: send, with: { text: \"${inputs.note} at ${steps.up.outputs.url}\" } }\n"+
+		"      outputs: { url: \"${steps.up.outputs.url}\" }\n"))
 	k, err := r.cat.Kind("Site")
 	if err != nil {
 		t.Fatal(err)
 	}
 	deploy := k.Composition().Actions["deploy"]
 	vars := map[string]any{"inputs": map[string]any{"note": "shop"}}
-	with, err := deploy.Calls[1].With.Eval(nil, vars, expr.Attribute{"calls", "up", "outputs"})
+	with, err := deploy.Calls[1].With.Eval(nil, vars, expr.Attribute{"steps", "up", "outputs"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	attrs, unknown := expr.Unknown(with.(map[string]any)["text"])
-	if !unknown || !cmp.Equal(attrs, []string{"calls.up.outputs"}) {
-		t.Errorf("text = %v, want a value not known yet that depends on calls.up.outputs", with)
+	if !unknown || !cmp.Equal(attrs, []string{"steps.up.outputs"}) {
+		t.Errorf("text = %v, want a value not known yet that depends on steps.up.outputs", with)
 	}
-	vars["calls"] = map[string]any{"up": map[string]any{"outputs": map[string]any{"url": "http://shop"}}}
+	vars["steps"] = map[string]any{"up": map[string]any{"outputs": map[string]any{"url": "http://shop"}}}
 	with, err = deploy.Calls[1].With.Eval(nil, vars)
 	if err != nil {
 		t.Fatal(err)
@@ -211,11 +201,11 @@ func TestCallInputsAreNotKnownUntilEarlierCallsGiveThem(t *testing.T) {
 	}
 }
 
-func TestCompositionImplementsAnInterfaceWithTheTraitsOfItsCalls(t *testing.T) {
+func TestCompositionImplementsAnInterfaceWithTheTraitsOfItsSteps(t *testing.T) {
 	t.Parallel()
 	site := func(traits string) map[string]string {
 		files := stackFiles(siteChildren + "  implements: [{ interface: notify.example.com/v1 }]\n" +
-			"  actions:\n    - { name: send, inputs: { properties: { text: { type: string } } }, calls: [{ id: up, child: web, action: deploy }]" + traits + " }\n")
+			"  actions:\n    - { name: send, inputs: { properties: { text: { type: string } } }, steps: [{ name: up, target: compose/web, action: deploy }]" + traits + " }\n")
 		files["pkgs/notify/defs/notifier.yaml"] = strings.Replace(files["pkgs/notify/defs/notifier.yaml"], "reversibility: reversible", "reversibility: irreversible", 1)
 		return files
 	}
@@ -285,16 +275,16 @@ func TestCompositionsRenderAtMostAThousandObjects(t *testing.T) {
 func TestTheHeaviestTraitsOfACompositionAreThoseOfWhatItCalls(t *testing.T) {
 	t.Parallel()
 	files := stackFiles(siteChildren + "  actions:\n" +
-		"    - { name: up, calls: [{ id: a, child: web, action: deploy }] }\n" +
-		"    - { name: written, traits: { privilege: root }, calls: [{ id: a, child: web, action: deploy }] }\n" +
-		"    - { name: tell, calls: [{ id: a, child: web, action: deploy }, { id: b, slot: notifier, action: send }] }\n" +
-		"    - { name: none, calls: [] }\n")
+		"    - { name: up, steps: [{ name: a, target: compose/web, action: deploy }] }\n" +
+		"    - { name: written, traits: { privilege: root }, steps: [{ name: a, target: compose/web, action: deploy }] }\n" +
+		"    - { name: tell, steps: [{ name: a, target: compose/web, action: deploy }, { name: b, target: \"${self.spec.notifier}\", action: send }] }\n" +
+		"    - { name: none }\n")
 	// What a condition may add counts, and so does what the root files do.
 	files["pkgs/web/defs/service.yaml"] = strings.Replace(files["pkgs/web/defs/service.yaml"], "traits: "+userTraits+" }",
 		"traits: "+userTraits+", traitsWhen: [{ when: \"has(self.spec.host)\", set: { runsPrograms: true } }] }", 1)
 	files["pkgs/stack/defs/block.yaml"] = definition("stack.example.com", "Block", "blocks", "  owner: { compose: true }\n"+
 		"  compose: [{ id: site, template: { apiVersion: stack.example.com/v1, kind: Site } }]\n"+
-		"  actions: [{ name: up, calls: [{ id: a, child: site, action: up }, { id: b, child: site, action: up }] }]\n")
+		"  actions: [{ name: up, steps: [{ name: a, target: compose/site, action: up }, { name: b, target: compose/site, action: up }] }]\n")
 	files["up1x.yaml"] += "traits: [{ kind: Site, action: up, set: { reversibility: irreversible } }]\n"
 	r := mustInstall(t, files)
 	for name, want := range map[string]string{
@@ -416,37 +406,34 @@ func TestAChildIsCheckedAgainstTheSchemaOfItsKind(t *testing.T) {
 	}
 }
 
-func TestTheInputsOfACallAreCheckedAgainstItsAction(t *testing.T) {
+func TestTheInputsOfAStepOnAChildAreCheckedAgainstItsAction(t *testing.T) {
 	t.Parallel()
 	site := func(inputs, call string) map[string]string {
-		return apiFiles(siteOf("{ baseURL: x }") + "  actions:\n    - name: show\n      inputs: " + inputs + "\n      calls:\n        - " + call + "\n")
+		return apiFiles(siteOf("{ baseURL: x }") + "  actions:\n    - name: show\n      inputs: " + inputs + "\n      steps:\n        - " + call + "\n")
 	}
 	for name, tc := range map[string]struct{ inputs, call, msg string }{
-		"an input that is not there":             {"{}", `{ id: a, child: api, action: get, with: { path: /, limt: 5 } }`, `action get of kind api.example.com/Api: unknown field "limt"; did you mean "limit"?`},
-		"a value of another type":                {"{}", `{ id: a, child: api, action: get, with: { path: 5 } }`, `action get of kind api.example.com/Api: got number, want string`},
-		"an expression of another type":          {"{ properties: { num: { type: number } } }", `{ id: a, child: api, action: get, with: { path: "${inputs.num}" } }`, `the expression gives number, want string`},
-		"a required input left out":              {"{ properties: { num: { type: integer } } }", `{ id: a, child: api, action: get }`, `missing required field "path"`},
-		"an input that the parent does not take": {"{ type: object, additionalProperties: false }", `{ id: a, child: api, action: get }`, `missing required field "path"`},
-		"an input of the parent of another type": {"{ properties: { path: { type: integer } } }", `{ id: a, child: api, action: get }`, `action get of kind api.example.com/Api: the input path of action show is integer, want string`},
-		"an expression that always fails":        {"{}", `{ id: a, child: api, action: ping, with: { path: "${string(1 / 0)}" } }`, `division by zero`},
-		"inputs to an action with none":          {"{}", `{ id: a, child: api, action: ping, with: { path: / } }`, `action ping of kind api.example.com/Api takes no inputs`},
+		"an input that is not there":      {"{}", `{ name: a, target: compose/api, action: get, with: { path: /, limt: 5 } }`, `action get of kind api.example.com/Api: unknown field "limt"; did you mean "limit"?`},
+		"a value of another type":         {"{}", `{ name: a, target: compose/api, action: get, with: { path: 5 } }`, `action get of kind api.example.com/Api: got number, want string`},
+		"an expression of another type":   {"{ properties: { num: { type: number } } }", `{ name: a, target: compose/api, action: get, with: { path: "${inputs.num}" } }`, `the expression gives number, want string`},
+		"a required input left out":       {"{ properties: { num: { type: integer } } }", `{ name: a, target: compose/api, action: get }`, `missing required field "path"`},
+		"one that only the parent has":    {"{ properties: { path: { type: string } } }", `{ name: a, target: compose/api, action: get }`, `missing required field "path"`},
+		"an expression that always fails": {"{}", `{ name: a, target: compose/api, action: ping, with: { path: "${string(1 / 0)}" } }`, `division by zero`},
+		"inputs to an action with none":   {"{}", `{ name: a, target: compose/api, action: ping, with: { path: / } }`, `action ping of kind api.example.com/Api takes no inputs`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			r := install(t, site(tc.inputs, tc.call), nil)
 			wantProblem(t, r.err, siteFile, tc.msg)
 			if errs := asErrors(t, r.err); len(errs) != 1 || errs[0].Pos.Line != 19 {
-				t.Errorf("problems = %v, want one on line 19, that of the call", errs)
+				t.Errorf("problems = %v, want one on line 19, that of the step", errs)
 			}
 		})
 	}
 	for name, tc := range map[string]struct{ inputs, call string }{
-		"a number of the parent for an integer":   {"{ properties: { path: { type: string }, limit: { type: number } } }", `{ id: a, child: api, action: get }`},
-		"an input of the parent by the same name": {"{ properties: { path: { type: string } } }", `{ id: a, child: api, action: get }`},
-		"a whole number for text":                 {"{ properties: { num: { type: integer } } }", `{ id: a, child: api, action: get, with: { path: "${inputs.num}" } }`},
-		"inputs that come from the spec":          {"{}", `{ id: a, child: api, action: call, with: { any: 5 } }`},
-		"a Secret for a sensitive input":          {"{}", `{ id: a, child: api, action: get, with: { path: /, key: { secret: a, key: b } } }`},
-		"no inputs to an action with none":        {"{}", `{ id: a, child: api, action: ping, with: {} }`},
+		"a whole number for text":          {"{ properties: { num: { type: integer } } }", `{ name: a, target: compose/api, action: get, with: { path: "${inputs.num}" } }`},
+		"inputs that come from the spec":   {"{}", `{ name: a, target: compose/api, action: call, with: { any: 5 } }`},
+		"a Secret for a sensitive input":   {"{}", `{ name: a, target: compose/api, action: get, with: { path: /, key: { secret: a, key: b } } }`},
+		"no inputs to an action with none": {"{}", `{ name: a, target: compose/api, action: ping, with: {} }`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -455,9 +442,9 @@ func TestTheInputsOfACallAreCheckedAgainstItsAction(t *testing.T) {
 	}
 }
 
-func TestTheInputsOfACallToASlotAreCheckedAgainstTheInterface(t *testing.T) {
+func TestTheInputsOfAStepOnASlotAreCheckedAgainstTheInterface(t *testing.T) {
 	t.Parallel()
-	r := install(t, stackFiles(siteChildren+"  actions: [{ name: tell, calls: [{ id: a, slot: notifier, action: send, with: { txt: hi } }] }]\n"), nil)
+	r := install(t, stackFiles(siteChildren+"  actions: [{ name: tell, steps: [{ name: a, target: \"${self.spec.notifier}\", action: send, with: { txt: hi } }] }]\n"), nil)
 	wantProblem(t, r.err, siteFile, `action send of Interface notify.example.com/Notifier: unknown field "txt"; did you mean "text"?`)
 }
 

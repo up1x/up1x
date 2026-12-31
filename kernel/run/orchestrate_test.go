@@ -63,7 +63,7 @@ func crewDefinition(first string) string {
 		"  versions: [{ name: v1, served: true, storage: true, schema: { spec: { type: object, properties: { flow: { type: object }, own: { type: object } } } } }]\n" +
 		"  compose:\n    - { id: own, template: { apiVersion: flows.example.com/v1, kind: Step, spec: { test: \"${self.spec.own}\" } } }\n" +
 		"    - { id: flow, template: { apiVersion: flows.example.com/v1, kind: Flow, spec: { test: \"${self.spec.flow}\" } } }\n" +
-		"  actions:\n    - { name: go, calls: [{ id: first, child: own, action: " + first + " }, { id: second, child: flow, action: run }] }\n"
+		"  actions:\n    - { name: go, steps: [{ name: first, target: compose/own, action: " + first + " }, { name: second, target: compose/flow, action: run }] }\n"
 }
 
 // newFlowEnv runs flowFiles on the test plugin, which names the calls of a

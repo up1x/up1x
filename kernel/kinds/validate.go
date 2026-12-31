@@ -243,6 +243,12 @@ func checkDurations(s any, ps *problems) {
 			if own, ownErr := a.TimeoutOrDefault(); a.MaxTimeout != "" && err == nil && ownErr == nil && longest < own {
 				ps.add(at+"/maxTimeout", fmt.Sprintf("maxTimeout %s is shorter than the timeout of action %s, %s", a.MaxTimeout, a.Name, DurationText(own)))
 			}
+			for j, step := range a.Steps {
+				check(fmt.Sprintf("%s/steps/%d/timeout", at, j), step.Timeout)
+			}
+			for j, step := range a.Finally {
+				check(fmt.Sprintf("%s/finally/%d/timeout", at, j), step.Timeout)
+			}
 		}
 	case *PolicySpec:
 		if s.Require != nil {

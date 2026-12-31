@@ -3,13 +3,16 @@ package cli
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
+	"math"
 	"os"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/up1x/up1x/kernel/daemon"
+	"github.com/up1x/up1x/kernel/store"
 	"github.com/up1x/up1x/kernel/storeloc"
 )
 
@@ -121,6 +124,22 @@ func cmdWorkspaceRemove(ctx context.Context, env *Env, f *flags) error {
 	return nil
 }
 
+// folderList returns the paths of folders, each with its size.
+func folderList(folders []store.ObjectFolder) string {
+	list := make([]string, len(folders))
+	for i, f := range folders {
+		size, unit := float64(f.Size), "B"
+		for _, next := range []string{"KiB", "MiB", "GiB"} {
+			if size < 1024 {
+				break
+			}
+			size, unit = size/1024, next
+		}
+		list[i] = fmt.Sprintf("%s (%s %s)", f.Path, strconv.FormatFloat(math.Round(size*10)/10, 'f', -1, 64), unit)
+	}
+	return strings.Join(list, ", ")
+}
+
 func exists(p string) bool { _, err := os.Stat(p); return err == nil }
 
 // confirmRemove shows what goes with rs, and asks once for all of it. Without force it
@@ -138,6 +157,9 @@ func (s *session) confirmRemove(ctx context.Context, rs []*daemon.Removal, force
 		}
 		if len(r.Left) > 0 {
 			return usage("%s", msg(msgRemoveLeft, r.Location.Workspace, strings.Join(r.Left, ", ")))
+		}
+		if len(r.Folders) > 0 {
+			return usage("%s", msg(msgRemoveFolders, r.Location.Workspace, folderList(r.Folders)))
 		}
 	}
 	for _, r := range rs {
@@ -162,6 +184,9 @@ func (s *session) confirmRemove(ctx context.Context, rs []*daemon.Removal, force
 		}
 		if len(r.Left) > 0 {
 			say(s.env.Stdout, "%s\n", msg(msgRemoveForced, strings.Join(r.Left, ", ")))
+		}
+		if len(r.Folders) > 0 {
+			say(s.env.Stdout, "%s\n", msg(msgRemovesFolders, folderList(r.Folders)))
 		}
 	}
 	if !s.interactive() {

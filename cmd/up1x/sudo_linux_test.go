@@ -273,7 +273,7 @@ spec:
   compose:
     - { id: whoami, template: { apiVersion: exec.up1x.dev/v1alpha1, kind: Command, spec: { argv: [id, -u], privileged: true } } }
   actions:
-    - { name: look, calls: [{ id: whoami, child: whoami, action: run }] }
+    - { name: look, steps: [{ name: whoami, target: compose/whoami, action: run }] }
 `)
 	w.write("up1x.yaml", "up1x: 1\nproject: { name: shop }\npackages: [./pkgs/site]\nsites: { blog: {} }\n")
 	w.must("apply")

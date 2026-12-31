@@ -31,7 +31,8 @@ func SecretRefOf(v any) (SecretRef, bool) {
 
 // ResolveSecret returns the value of the key of a Secret. The kernel gives
 // it only for a reference that the effective spec of the target holds, or
-// that of an object the target refers to directly; it refuses any other
+// that of an object the target refers to directly, or for one in an input marked
+// x-up1x-sensitive that the Run may have; it refuses any other
 // with an *Error. From then on the kernel masks the value in all the Run
 // writes: its log, progress, outputs, statuses and errors. Keep the value
 // out of anything else.

@@ -5,6 +5,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -30,7 +31,13 @@ type result struct {
 // is executable.
 func install(t *testing.T, files map[string]string, cfg func(top string) *userconfig.Config) result {
 	t.Helper()
-	top := writeFiles(t, files)
+	return installAt(t, writeFiles(t, files), nil, cfg)
+}
+
+// installAt is install for the files that are in the folder top, with the Packages bundled
+// too. The schema for editors has to take each Package file that installs.
+func installAt(t *testing.T, top string, bundled []*packages.Package, cfg func(top string) *userconfig.Config) result {
+	t.Helper()
 	root, err := os.OpenRoot(top)
 	if err != nil {
 		t.Fatal(err)
@@ -48,7 +55,20 @@ func install(t *testing.T, files map[string]string, cfg func(top string) *userco
 	if cfg != nil {
 		c = cfg(top)
 	}
-	cat, warns, err := catalog.Install(&ws.Project, pkgs, c)
+	all := slices.Concat(bundled, pkgs)
+	cat, warns, err := catalog.Install(&ws.Project, all, c)
+	if err == nil {
+		s := packageSchema(t, cat, all)
+		for _, p := range pkgs {
+			files := map[string]bool{p.Manifest.Position("").File: true}
+			for _, d := range p.Definitions {
+				files[d.Position("").File] = true
+			}
+			for name := range files {
+				takes(t, s, os.DirFS(top), name)
+			}
+		}
+	}
 	return result{cat: cat, files: ws, warns: warns, err: err, top: top}
 }
 

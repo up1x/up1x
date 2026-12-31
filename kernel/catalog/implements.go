@@ -203,7 +203,7 @@ func (in *installer) actionMaps(k *Kind, im kinds.Implements, impl *Implementati
 		}
 		impl.Actions[ia.Name] = name
 		msgs := fits(k, a, iface, ia)
-		if in.alone == nil || k.traitsKnown(name, map[*Kind]bool{}) {
+		if in.alone == nil || k.traitsKnown(name, map[*kinds.Action]bool{}) {
 			msgs = append(msgs, fitsTraits(k, a, iface, ia)...)
 		}
 		for _, msg := range msgs {
@@ -252,7 +252,7 @@ func fitsTraits(k *Kind, a *kinds.Action, iface *Kind, ia *kinds.Action) []strin
 	var out []string
 	traits := a.Traits.Complete()
 	if comp := k.Composition(); comp != nil {
-		traits = comp.leastTraits(a, map[*Kind]bool{})
+		traits = comp.leastTraits(a, map[*kinds.Action]bool{})
 	}
 	for _, f := range traits.Lighter(ia.Traits.Complete()) {
 		out = append(out, "has a lighter "+f+" than the Interface, whose traits are the least an implementation has")

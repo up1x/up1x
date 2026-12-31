@@ -17,6 +17,7 @@ import (
 
 	"github.com/up1x/up1x/internal/celtext"
 	"github.com/up1x/up1x/kernel/schema"
+	"github.com/up1x/up1x/kernel/similar"
 
 	// Time zones such as Asia/Makassar resolve the same on every system.
 	_ "time/tzdata"
@@ -59,6 +60,9 @@ type Var struct {
 	// refs resolves the keys of refs, the one variable whose type depends
 	// on the expression.
 	refs RefTypes
+	// keyed marks a variable whose keys are names, which may have dashes, and are
+	// written as literals: refs and steps.
+	keyed bool
 }
 
 // RefTypes returns the schema of the status.outputs of the object that the
@@ -135,12 +139,24 @@ func Object(name string, spec, outputs *schema.Schema) Var {
 }
 
 // Self is the variable self: the object with its effective spec, which spec
-// describes, and without its status. Its metadata has its name and UID
-// only: what self gives follows from the spec, and never from labels or
+// describes, with the path of each file and folder, as those are read later, and without its
+// status. Its metadata has its name and UID only: what self gives follows from the spec, and never from labels or
 // annotations, which writes through the API may add.
 func Self(spec *schema.Schema) Var {
 	return Var{name: "self", typ: func(p *provider) *types.Type {
 		return p.object("up1x.self", spec, nil, false, false)
+	}}
+}
+
+// SelfWithDir is the variable self of a step: Self, with each file and folder of the spec as
+// the effective spec holds it, and dir, the path of the folder that up1x keeps for the object.
+func SelfWithDir(spec *schema.Schema) Var {
+	self := Self(spec)
+	return Var{name: self.name, typ: func(p *provider) *types.Type {
+		p.files = true
+		t := self.typ(p)
+		p.fields(t)["dir"] = types.StringType
+		return t
 	}}
 }
 
@@ -169,24 +185,56 @@ func Inputs(s *schema.Schema) Var {
 	}}
 }
 
-// Calls is the variable calls of an Action of a Composition: for the id of
-// each earlier call, the outputs of its Run, which outputs[id] describes.
-func Calls(outputs map[string]*schema.Schema) Var {
-	return Var{name: "calls", typ: func(p *provider) *types.Type {
+// Step is what Steps knows of a step.
+type Step struct {
+	// Outputs describes the outputs of the Run of the step. Without it, they may be
+	// anything.
+	Outputs *schema.Schema
+	// Typed describes the outputs whose type the step chooses itself, nil for one that
+	// may be anything, and Lacks says why the step gives no such output.
+	Typed map[string]*schema.Schema
+	Lacks map[string]string
+}
+
+// Steps is the variable steps of an action with steps: for the name of each of steps,
+// those that ran before, its phase and its outputs. later are the names of those that
+// did not.
+func Steps(steps map[string]Step, later ...string) Var {
+	return Var{name: "steps", keyed: true, typ: func(p *provider) *types.Type {
+		const name = "up1x.steps"
 		fields := map[string]*types.Type{}
-		for _, id := range sortedKeys(outputs) {
-			fields[id] = p.declare("up1x.calls."+id, map[string]*types.Type{
-				"outputs": p.schemaType("up1x.calls."+id+".outputs", outputs[id]),
-			})
+		for _, id := range sortedKeys(steps) {
+			fields[id] = p.step(name+"."+id, steps[id])
 		}
-		return p.declare("up1x.calls", fields)
+		for _, id := range later {
+			p.lacks[name+"."+id] = "the step " + id + " runs later, and a step reads only those before it"
+		}
+		return p.declare(name, fields)
 	}}
+}
+
+// step returns the type of what steps gives of s, named after prefix.
+func (p *provider) step(prefix string, s Step) *types.Type {
+	outputs := p.schemaType(prefix+".outputs", s.Outputs)
+	if fields := p.fields(outputs); fields != nil {
+		for _, name := range sortedKeys(s.Typed) {
+			fields[name] = types.DynType
+			if t := s.Typed[name]; t != nil {
+				fields[name] = p.typeOf(prefix+".typed."+name, t.Root())
+			}
+		}
+		for name, why := range s.Lacks {
+			delete(fields, name)
+			p.lacks[outputs.TypeName()+"."+name] = why
+		}
+	}
+	return p.declare(prefix, map[string]*types.Type{"phase": types.StringType, "outputs": outputs})
 }
 
 // Refs is the variable refs: the objects that the expression refers to,
 // each by its key, as resolve gives their types.
 func Refs(resolve RefTypes) Var {
-	return Var{name: "refs", refs: resolve}
+	return Var{name: "refs", refs: resolve, keyed: true}
 }
 
 // parseEnv parses expressions. It declares nothing, so it only parses.
@@ -219,9 +267,10 @@ func (e *CompileError) Error() string {
 // Compile parses and checks the expression src: it must use only the
 // variables of the environment, as their types allow.
 func (e *Env) Compile(src string) (*Program, error) {
-	refs := e.refsVar()
-	if refs != nil {
-		src = rewriteRefs(src)
+	for _, v := range e.vars {
+		if v.keyed {
+			src = rewriteKeys(src, v.name)
+		}
 	}
 	pe, err := parseEnv()
 	if err != nil {
@@ -239,8 +288,14 @@ func (e *Env) Compile(src string) (*Program, error) {
 	opts := []cel.EnvOption{cel.CustomTypeProvider(p), cel.EagerlyValidateDeclarations(true)}
 	for _, v := range e.vars {
 		var t *types.Type
+		var keys []string
+		if v.keyed {
+			if keys, err = selectKeys(ast.NativeRep(), v.name); err != nil {
+				return nil, err
+			}
+		}
 		if v.refs != nil {
-			if t, err = prg.refsType(ast.NativeRep(), v.refs); err != nil {
+			if t, err = prg.refsType(keys, v.refs); err != nil {
 				return nil, err
 			}
 		} else {
@@ -262,7 +317,11 @@ func (e *Env) Compile(src string) (*Program, error) {
 	}
 	checked, iss := env.Check(ast)
 	if iss.Err() != nil {
-		return nil, issuesError(iss)
+		var msgs []string
+		for _, e := range iss.Errors() {
+			msgs = append(msgs, e.Message+prg.fieldHint(ast.NativeRep(), e.ExprID))
+		}
+		return nil, &CompileError{Messages: msgs}
 	}
 	prg.ast = checked.NativeRep()
 	prg.out = checked.OutputType()
@@ -272,15 +331,6 @@ func (e *Env) Compile(src string) (*Program, error) {
 		return nil, fmt.Errorf("program: %w", err)
 	}
 	return prg, nil
-}
-
-func (e *Env) refsVar() RefTypes {
-	for _, v := range e.vars {
-		if v.refs != nil {
-			return v.refs
-		}
-	}
-	return nil
 }
 
 func issuesError(iss *cel.Issues) error {
@@ -301,38 +351,38 @@ func nowFunction(now func() time.Time) cel.EnvOption {
 		})))
 }
 
-// refsType returns the type of refs for the expression e: an object type
-// with one field for each key that e uses. It makes every refs[<key>] a
-// select of the field, since an index of an object type does not check.
-// refs may only be indexed with a string literal, so that the objects an
-// expression refers to are known before it runs.
-func (p *Program) refsType(ast *celast.AST, resolve RefTypes) (*types.Type, error) {
+// selectKeys returns the keys of the variable name that the expression uses, sorted. It
+// makes every <name>[<key>] a select of a field, since an index of an object type does
+// not check. The variable may only be indexed with a string literal, so that what an
+// expression reads is known before it runs.
+func selectKeys(ast *celast.AST, name string) ([]string, error) {
+	example := map[string]string{"refs": `refs["service/db"]`, "steps": `steps["build"]`}[name]
 	var msgs []string
 	keys := map[string]bool{}
 	fac := celast.NewExprFactory()
 	visit(ast.Expr(), nil, func(e celast.Expr, bound map[string]bool) bool {
-		if bound["refs"] {
+		if bound[name] {
 			return true
 		}
 		switch e.Kind() {
 		case celast.IdentKind:
-			if e.AsIdent() == "refs" {
-				msgs = append(msgs, `refs is used only with the key of an object, such as refs["service/db"]`)
+			if e.AsIdent() == name {
+				msgs = append(msgs, fmt.Sprintf("%s is used only with a key, such as %s", name, example))
 			}
 		case celast.SelectKind:
 			s := e.AsSelect()
-			if isIdent(s.Operand(), "refs") {
+			if isIdent(s.Operand(), name) {
 				keys[s.FieldName()] = true
 				return false
 			}
 		case celast.CallKind:
 			c := e.AsCall()
-			if (c.FunctionName() != operators.Index && c.FunctionName() != operators.OptIndex) || len(c.Args()) != 2 || !isIdent(c.Args()[0], "refs") {
+			if (c.FunctionName() != operators.Index && c.FunctionName() != operators.OptIndex) || len(c.Args()) != 2 || !isIdent(c.Args()[0], name) {
 				return true
 			}
 			key, ok := stringLiteral(c.Args()[1])
 			if !ok || c.FunctionName() == operators.OptIndex {
-				msgs = append(msgs, `the key of refs is a string literal, such as refs["service/db"]`)
+				msgs = append(msgs, fmt.Sprintf("the key of %s is a string literal, such as %s", name, example))
 				return false
 			}
 			keys[key] = true
@@ -342,8 +392,18 @@ func (p *Program) refsType(ast *celast.AST, resolve RefTypes) (*types.Type, erro
 		}
 		return true
 	})
+	if len(msgs) > 0 {
+		return nil, &CompileError{Messages: slices.Compact(msgs)}
+	}
+	return sortedKeys(keys), nil
+}
+
+// refsType returns the type of refs for an expression that uses keys: an object type
+// with one field for each.
+func (p *Program) refsType(keys []string, resolve RefTypes) (*types.Type, error) {
+	var msgs []string
 	fields := map[string]*types.Type{}
-	for _, k := range sortedKeys(keys) {
+	for _, k := range keys {
 		outputs, err := resolve(k)
 		if err != nil {
 			msgs = append(msgs, fmt.Sprintf("refs[%q]: %v", k, err))
@@ -353,9 +413,42 @@ func (p *Program) refsType(ast *celast.AST, resolve RefTypes) (*types.Type, erro
 		p.refs = append(p.refs, k)
 	}
 	if len(msgs) > 0 {
-		return nil, &CompileError{Messages: slices.Compact(msgs)}
+		return nil, &CompileError{Messages: msgs}
 	}
 	return p.p.declare("up1x.refs", fields), nil
+}
+
+// fieldHint returns what the error about the expression id ends with when that reads a
+// field that an object does not have: why it does not, or the fields that it has.
+func (p *Program) fieldHint(ast *celast.AST, id int64) string {
+	hint := ""
+	visit(ast.Expr(), nil, func(e celast.Expr, bound map[string]bool) bool {
+		if e.ID() != id || e.Kind() != celast.SelectKind {
+			return true
+		}
+		at := pathOf(e.AsSelect().Operand())
+		if at == nil || bound[at[0]] {
+			return false
+		}
+		t := p.vars[at[0]]
+		for _, name := range at[1:] {
+			t = p.p.fields(t)[name]
+		}
+		fields, field := sortedKeys(p.p.fields(t)), e.AsSelect().FieldName()
+		switch {
+		case p.p.fields(t) == nil || slices.Contains(fields, field):
+		case p.p.lacks[t.TypeName()+"."+field] != "":
+			hint = "; " + p.p.lacks[t.TypeName()+"."+field]
+		case len(fields) == 0:
+			hint = "; there is none here"
+		default:
+			if hint = similar.Suggest(field, fields); hint == "" {
+				hint = "; there is " + strings.Join(fields, ", ")
+			}
+		}
+		return false
+	})
+	return hint
 }
 
 // visit calls f for e and, while f returns true, for each expression in
@@ -502,6 +595,52 @@ func (p *Program) JSONType() (string, bool) {
 		return "null", true
 	default:
 		return "", false
+	}
+}
+
+// schema returns a JSON Schema of the values that the expression gives, as far as its
+// type tells. That of any value is empty.
+func (p *Program) schema() map[string]any {
+	s := p.p.schemaOf(p.out, nil)
+	if p.givesSecret(p.ast.Expr()) {
+		s[keywordSensitive] = true
+	}
+	return s
+}
+
+// givesSecret reports whether what e gives may be the reference to a Secret that a field
+// holds, and not only a value made with it.
+func (p *Program) givesSecret(e celast.Expr) bool {
+	field := func(of celast.Expr, name string) bool {
+		t := p.ast.GetType(of.ID())
+		if t.Kind() == types.OpaqueKind && t.TypeName() == "optional_type" {
+			t = t.Parameters()[0]
+		}
+		return p.p.secrets[t.TypeName()+"."+name]
+	}
+	switch e.Kind() {
+	case celast.SelectKind:
+		s := e.AsSelect()
+		return !s.IsTestOnly() && field(s.Operand(), s.FieldName())
+	case celast.CallKind:
+		c := e.AsCall()
+		args := c.Args()
+		if c.IsMemberFunction() {
+			args = append([]celast.Expr{c.Target()}, args...)
+		}
+		switch c.FunctionName() {
+		case operators.OptSelect:
+			name, ok := stringLiteral(args[1])
+			return ok && field(args[0], name)
+		case operators.Conditional:
+			args = args[1:]
+		case "or", "orValue", "value", "dyn", "optional.of", "optional.ofNonZeroValue":
+		default:
+			return false
+		}
+		return slices.ContainsFunc(args, p.givesSecret)
+	default:
+		return false
 	}
 }
 

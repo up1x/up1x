@@ -47,7 +47,7 @@ spec:
   owner: { compose: true }
   versions: [{ name: v1, served: true, storage: true, schema: { spec: { type: object } } }]
   actions:
-    - { name: go, calls: [{ id: tell, child: cmd, action: run }] }
+    - { name: go, steps: [{ name: tell, target: compose/cmd, action: run }] }
   compose:
     - id: cmd
       template:
@@ -72,8 +72,8 @@ spec:
   owner: { compose: true }
   versions: [{ name: v1, served: true, storage: true, schema: { spec: { type: object } } }]
   actions:
-    - { name: show, calls: [{ id: it, child: cmd, action: run }] }
-    - { name: wipe, traits: { reversibility: irreversible }, calls: [{ id: it, child: cmd, action: run }] }
+    - { name: show, steps: [{ name: it, target: compose/cmd, action: run }] }
+    - { name: wipe, traits: { reversibility: irreversible }, steps: [{ name: it, target: compose/cmd, action: run }] }
   compose:
     - { id: cmd, template: { apiVersion: exec.up1x.dev/v1alpha1, kind: Command, spec: { argv: [echo, done] } } }
 `
@@ -102,8 +102,8 @@ func TestRunTellsHowEachStepEnded(t *testing.T) {
 	t.Parallel()
 	w := withFailing(t)
 	r := w.up1x(nil, "run", "ci")
-	const want = "Command/test run Succeeded in T\n" +
-		"kaput ***\nCommand/broken run Failed in T\nup1x: ExitCode: sh exited with exit code 3\n" +
+	const want = "test: Command/test run Succeeded in T\n" +
+		"kaput ***\nbroken: Command/broken run Failed in T\nup1x: ExitCode: sh exited with exit code 3\n" +
 		"Workflow/ci run Failed in T\nup1x: StepFailed: step broken failed: sh exited with exit code 3; the steps that succeeded: [test]\n"
 	if got := steady(r.stderr); r.code != 1 || r.stdout != "" || got != want {
 		t.Errorf("run = %d %q %q, want 1 and\n%q", r.code, r.stdout, got, want)
@@ -138,7 +138,7 @@ func TestATerminalShowsTheStepThatRuns(t *testing.T) {
 	w, gate := withSteps(t)
 	p := w.onTerminal("run", "held")
 	p.sees("Workflow/held run Running ")
-	p.sees("  Command/slow run Running ")
+	p.sees("  slow: Command/slow run Running ")
 	if err := os.WriteFile(gate, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -151,9 +151,9 @@ func TestTheEndOfAWorkflowOfAWorkflowNamesTheDeepestStepThatFailed(t *testing.T)
 	t.Parallel()
 	w := withFailing(t)
 	r := w.up1x(nil, "run", "outer")
-	const want = "Command/test run Succeeded in T\n" +
-		"kaput ***\nCommand/broken run Failed in T\nup1x: ExitCode: sh exited with exit code 3\n" +
-		"Workflow/ci run Failed in T\nup1x: StepFailed: step broken failed: sh exited with exit code 3; the steps that succeeded: [test]\n" +
+	const want = "test: Command/test run Succeeded in T\n" +
+		"kaput ***\nbroken: Command/broken run Failed in T\nup1x: ExitCode: sh exited with exit code 3\n" +
+		"ci: Workflow/ci run Failed in T\nup1x: StepFailed: step broken failed: sh exited with exit code 3; the steps that succeeded: [test]\n" +
 		"Workflow/outer run Failed in T\nup1x: StepFailed: step ci failed: step broken failed: sh exited with exit code 3; the steps that succeeded: [test]\n"
 	if got := steady(r.stderr); r.code != 1 || r.stdout != "" || got != want {
 		t.Errorf("run = %d %q %q, want 1 and\n%q", r.code, r.stdout, got, want)
@@ -166,8 +166,8 @@ func TestEachOfTwoStepsThatFailSideBySideIsTold(t *testing.T) {
 	r := w.up1x(nil, "run", "both")
 	got := steady(r.stderr)
 	for _, want := range []string{
-		"kaput ***\nCommand/broken run Failed in T\nup1x: ExitCode: sh exited with exit code 3\n",
-		"worse\nCommand/worse run Failed in T\nup1x: ExitCode: sh exited with exit code 4\n",
+		"kaput ***\nbroken: Command/broken run Failed in T\nup1x: ExitCode: sh exited with exit code 3\n",
+		"worse\nworse: Command/worse run Failed in T\nup1x: ExitCode: sh exited with exit code 4\n",
 		"up1x: StepFailed: step broken failed: sh exited with exit code 3; step worse failed: sh exited with exit code 4\n",
 	} {
 		if r.code != 1 || strings.Count(got, want) != 1 {
@@ -188,8 +188,8 @@ func TestAPartOfACompositionThatFailsIsToldByRunAndByApply(t *testing.T) {
 		t.Errorf("apply = %d %q %q, want why the Service failed", r.code, stdout, r.stderr)
 	}
 	r = w.up1x(nil, "run", "app/shop", "go")
-	const want = "kaput\nCommand/shop-cmd run Failed in T\nup1x: ExitCode: sh exited with exit code 7\n" +
-		"App/shop go Failed in T\nup1x: CallFailed: call tell failed: sh exited with exit code 7\n"
+	const want = "kaput\ntell: Command/shop-cmd run Failed in T\nup1x: ExitCode: sh exited with exit code 7\n" +
+		"App/shop go Failed in T\nup1x: CallFailed: step tell failed: sh exited with exit code 7\n"
 	if got := steady(r.stderr); r.code != 1 || r.stdout != "" || got != want {
 		t.Errorf("run = %d %q %q, want why the Command failed", r.code, r.stdout, got)
 	}
@@ -203,7 +203,7 @@ func TestASecretInTheErrorOfAStepIsShownNowhere(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := w.up1x(nil, "run", "tells")
-	const want = "kaput ***\nCommand/leaks run Failed in T\nup1x: ExitCode: ./*** exited with exit code 6\n" +
+	const want = "kaput ***\nleaks: Command/leaks run Failed in T\nup1x: ExitCode: ./*** exited with exit code 6\n" +
 		"Workflow/tells run Failed in T\nup1x: StepFailed: step leaks failed: ./*** exited with exit code 6\n"
 	if got := steady(r.stderr); r.code != 1 || r.stdout != "" || got != want {
 		t.Errorf("run = %d %q %q, want 1 and\n%q", r.code, r.stdout, got, want)
@@ -226,7 +226,7 @@ func TestARetryTellsOnlyOfTheStepsThatItRuns(t *testing.T) {
 	}
 	w.write("mended", "")
 	r = w.must("run", "retry", runName(t, r.stderr))
-	if got := steady(r.stderr); got != "Command/again run Succeeded in T\nWorkflow/mends run Succeeded in T\n" || r.stdout != "again: Succeeded\n" {
+	if got := steady(r.stderr); got != "again: Command/again run Succeeded in T\nWorkflow/mends run Succeeded in T\n" || r.stdout != "again: Succeeded\n" {
 		t.Errorf("retry = %q %q, want the step that ran alone, and the outputs of the Workflow", r.stdout, got)
 	}
 }

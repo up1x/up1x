@@ -28,13 +28,17 @@ const (
 type failure struct {
 	Problem
 	check check
+	// has reports, for checkUnknown, a member that the schema has all the same.
+	has bool
 }
 
 // failuresOf returns the problems of the validation error e, one per
 // failure at a leaf. A member whose name is rejected gets only that
 // problem. A member that a schema evaluates and rejects is not also
 // reported as unknown: the validator drops what a failing schema evaluated,
-// so unevaluatedProperties: false sees such a member as unknown. fields, when it is
+// so unevaluatedProperties: false sees such a member as unknown, and with a $ref that
+// fails, for want of a field or for an unknown one deeper down, every other member of the
+// object too. fields, when it is
 // set, gives the names of the fields that the object at an instance location may
 // have, of which a problem of an unknown one suggests the one that is close.
 func failuresOf(e *jsonschema.ValidationError, instance any, fields func(loc []string) []string) problems {
@@ -44,16 +48,21 @@ func failuresOf(e *jsonschema.ValidationError, instance any, fields func(loc []s
 	var fs []failure
 	collect(&fs, e, instance, fields)
 	badNames := map[string]bool{}
-	rejected := map[string]bool{}
+	// wrong are the values with a problem of their own in them, which a field that the
+	// schema has is none of.
+	rejected, wrong := map[string]bool{}, map[string]bool{}
 	for _, f := range fs {
 		switch f.check {
 		case checkName:
 			badNames[f.Pointer] = true
 		case checkValue:
 			for p := range selfAndAncestors(f.Pointer) {
-				rejected[p] = true
+				rejected[p], wrong[p] = true, true
 			}
 		case checkUnknown:
+			for p := range selfAndAncestors(f.Pointer) {
+				wrong[p] = wrong[p] || !f.has
+			}
 		}
 	}
 	var ps problems
@@ -61,7 +70,7 @@ func failuresOf(e *jsonschema.ValidationError, instance any, fields func(loc []s
 		if f.check != checkName && hasAncestorIn(f.Pointer, badNames) {
 			continue
 		}
-		if f.check == checkUnknown && rejected[f.Pointer] {
+		if f.check == checkUnknown && (rejected[f.Pointer] || f.has && wrong[f.Pointer[:strings.LastIndexByte(f.Pointer, '/')]]) {
 			continue
 		}
 		ps = append(ps, f.Problem)
@@ -73,7 +82,7 @@ func failuresOf(e *jsonschema.ValidationError, instance any, fields func(loc []s
 // unknown members each become a failure of their own.
 func collect(fs *[]failure, e *jsonschema.ValidationError, instance any, fields func(loc []string) []string) {
 	add := func(ptr, msg string, c check) {
-		*fs = append(*fs, failure{Problem{Pointer: ptr, Message: msg}, c})
+		*fs = append(*fs, failure{Pointer: ptr, Message: msg, check: c})
 	}
 	if k, ok := e.ErrorKind.(*kind.PropertyNames); ok {
 		ptr := nameLocation(instance, e.InstanceLocation, k.Property) + "/" + escape(k.Property)
@@ -101,7 +110,8 @@ func collect(fs *[]failure, e *jsonschema.ValidationError, instance any, fields 
 	case *kind.FalseSchema:
 		if loc := e.InstanceLocation; len(loc) > 0 && strings.HasSuffix(e.SchemaURL, "/unevaluatedProperties") {
 			name := loc[len(loc)-1]
-			add(ptr, "unknown field "+quote(name)+similar.Suggest(name, fields(loc[:len(loc)-1])), checkUnknown)
+			known := fields(loc[:len(loc)-1])
+			*fs = append(*fs, failure{Problem{ptr, "unknown field " + quote(name) + similar.Suggest(name, known)}, checkUnknown, slices.Contains(known, name)})
 			return
 		}
 		add(ptr, "no value is allowed here", checkValue)

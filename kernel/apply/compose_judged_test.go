@@ -61,7 +61,7 @@ func slotFiles() map[string]string {
 	files["pkgs/svc/defs/crew.yaml"] = composedKind("Crew", "crews",
 		"netTest: { type: object, additionalProperties: true }, notifier: { type: string, x-up1x-ref: { interface: notify.example.com/v1 } }",
 		"    - { id: wait, template: "+waits+" }\n"+
-			"  actions:\n    - { name: begin, calls: [{ id: first, child: wait, action: up }, { id: second, slot: notifier, action: send, with: { text: hi } }] }\n")
+			"  actions:\n    - { name: begin, steps: [{ name: first, target: compose/wait, action: up }, { name: second, target: \"${self.spec.notifier}\", action: send, with: { text: hi } }] }\n")
 	return files
 }
 
@@ -69,12 +69,14 @@ func TestASlotThatHoldsAnotherObjectAfterTheJudgementIsNeverInvoked(t *testing.T
 	t.Parallel()
 	tests := map[string]struct {
 		target string
+		// steps is how many steps began: none does once the spec of the Crew is another.
+		steps  int
 		change func(e *lcEnv, save func(objs ...object.Object), crew func(notifier string) object.Object)
 	}{
-		"another object just like it": {target: "audit", change: func(_ *lcEnv, save func(...object.Object), crew func(string) object.Object) {
+		"another object just like it": {target: "audit", steps: 1, change: func(_ *lcEnv, save func(...object.Object), crew func(string) object.Object) {
 			save(crew(`, "notifier": "channel/audit"`))
 		}},
-		"the object, deleted and made again": {target: "ops", change: func(e *lcEnv, save func(...object.Object), crew func(string) object.Object) {
+		"the object, deleted and made again": {target: "ops", steps: 2, change: func(e *lcEnv, save func(...object.Object), crew func(string) object.Object) {
 			ops := e.object("Channel", "ops", `{"chat": "x"}`)
 			save(crew(""))
 			if _, err := e.delete(ops); err != nil {
@@ -98,11 +100,14 @@ func TestASlotThatHoldsAnotherObjectAfterTheJudgementIsNeverInvoked(t *testing.T
 			}
 			save(e.object("Channel", "ops", `{"chat": "x"}`), e.object("Channel", "audit", `{"chat": "x"}`), crew(`, "notifier": "channel/ops"`))
 			c := e.settled(e.whileWaiting(crew(""), file, func() { tt.change(e, save, crew) }))
-			if c.Status.Phase != kinds.PhaseFailed || len(c.Status.Calls) != 2 {
-				t.Fatalf("begin = %s calls %+v, want Failed at the slot", c.Status.Phase, c.Status.Calls)
+			if c.Status.Phase != kinds.PhaseFailed || len(c.Status.Calls) != tt.steps {
+				t.Fatalf("begin = %s steps %+v, want Failed at the slot", c.Status.Phase, c.Status.Calls)
 			}
-			if tell := e.run(c.Status.Calls[1].Run); tell.Status.Phase != kinds.PhaseStale || tell.Status.StartedAt != "" {
-				t.Errorf("call of the slot = %s started %q, want Stale, never invoked", tell.Status.Phase, tell.Status.StartedAt)
+			for _, rc := range c.Status.Calls[1:] {
+				tell := e.run(rc.Run)
+				if tell.Status.Phase != kinds.PhaseStale || tell.Status.StartedAt != "" {
+					t.Errorf("step of the slot = %s started %q, want Stale, never invoked", tell.Status.Phase, tell.Status.StartedAt)
+				}
 			}
 			rec, _ := e.lookup(e.object("Channel", tt.target, `{}`))
 			if n := e.invoked(rec); n != 0 {
@@ -385,7 +390,7 @@ func (e *lcEnv) plan(name string) map[string]any {
 	return plan
 }
 
-func TestTheApprovalOfAnActionShowsTheInputsOfTheCallsItAsksAbout(t *testing.T) {
+func TestTheApprovalOfAnActionShowsTheInputsOfTheStepsItAsksAbout(t *testing.T) {
 	t.Parallel()
 	files := svcFiles()
 	files["up1x.yaml"] += "---\napiVersion: up1x.dev/v1alpha1\nkind: Policy\nmetadata: { name: look }\nspec:\n" +
@@ -396,8 +401,8 @@ func TestTheApprovalOfAnActionShowsTheInputsOfTheCallsItAsksAbout(t *testing.T) 
 		"    - { id: db, template: { apiVersion: svc.example.com/v1, kind: Db, spec: {} } }\n"+
 			"    - { id: web, template: { apiVersion: svc.example.com/v1, kind: App, spec: {} } }\n"+
 			"  actions:\n    - name: seed\n      inputs: { type: object, properties: { script: { type: string }, word: { type: string } } }\n"+
-			"      calls:\n        - { id: first, child: db, action: up }\n"+
-			"        - { id: second, child: web, action: up, with: { argv: [sh, -c, \"${inputs.script}\"], host: \"${calls.first.outputs.host}\", token: \"${inputs.word}\" } }\n")
+			"      steps:\n        - { name: first, target: compose/db, action: up }\n"+
+			"        - { name: second, target: compose/web, action: up, with: { argv: [sh, -c, \"${inputs.script}\"], host: \"${steps.first.outputs.host}\", token: \"${inputs.word}\" } }\n")
 	e := newLifecycleEnvWith(t, files)
 	crew := e.object("Crew", "shop", `{}`)
 	if _, err := e.try(apply.Request{Objects: []object.Object{crew}, SaveOnly: true}); err != nil {
@@ -421,7 +426,7 @@ func TestTheApprovalOfAnActionShowsTheInputsOfTheCallsItAsksAbout(t *testing.T) 
 		second, _ := nodes[1].(map[string]any)
 		return second
 	}
-	want := map[string]any{"argv": []any{"sh", "-c", "rm -rf data"}, "host": map[string]any{expr.UnknownKey: []any{"calls.first"}}, "token": "***"}
+	want := map[string]any{"argv": []any{"sh", "-c", "rm -rf data"}, "host": map[string]any{expr.UnknownKey: []any{"steps.first"}}, "token": "***"}
 	if got := seed("rm -rf data"); !cmp.Equal(got["inputs"], any(want)) {
 		t.Errorf("the approval shows the inputs %v, want %v", got["inputs"], want)
 	}

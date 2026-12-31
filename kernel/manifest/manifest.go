@@ -75,11 +75,12 @@ func (s Source) Within(f func(string) string) Source {
 }
 
 // Is reports whether the document v is a manifest, which has both
-// apiVersion and kind, rather than a short form, which has neither.
+// apiVersion and kind, rather than a short form, which has neither. A
+// Definition may leave out its apiVersion.
 func Is(v map[string]any) bool {
 	_, api := v["apiVersion"]
 	_, kind := v["kind"]
-	return api && kind
+	return kind && (api || v["kind"] == kinds.Definition)
 }
 
 // Decode decodes the document d as a manifest. A member of the wrong type or
@@ -90,6 +91,9 @@ func Decode(d *yamlval.Document) (Manifest, yamlval.Errors) {
 	if err := value.UnmarshalValue(d.Value, &obj); err != nil {
 		ptr, msg := decodeProblem(err)
 		return Manifest{}, yamlval.Errors{d.ErrorAt(ptr, msg)}
+	}
+	if _, ok := d.Value["apiVersion"]; !ok && obj.Kind == kinds.Definition {
+		obj.APIVersion = kinds.APIVersion
 	}
 	return New(obj, NewSource(d, nil)), nil
 }

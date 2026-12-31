@@ -547,7 +547,7 @@ func (s *session) call(ctx context.Context, method string, params, result any) e
 		again := !s.missed.IsZero()
 		err := s.callOnce(ctx, method, params, result)
 		// The error of a try says more than one of a try that has no time left.
-		if s.missed.IsZero() || again && s.remote == nil || sleep(ctx, pollInterval) != nil || time.Since(s.missed) >= s.patience {
+		if s.missed.IsZero() || again && s.remote == nil || sleep(ctx) != nil || time.Since(s.missed) >= s.patience {
 			return err
 		}
 	}

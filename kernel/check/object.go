@@ -24,6 +24,7 @@ import (
 const (
 	DataNearLimit           = "DataNearLimit"
 	StopsWithKernel         = "StopsWithKernel"
+	ConvergeAsks            = "ConvergeAsks"
 	suggestionForDataLimits = "keep data this large in a database, and let a Package bring it"
 )
 
@@ -139,6 +140,25 @@ func (c *checker) data() {
 	}
 }
 
+// steps finds the kinds of which nobody wrote whether what converges them, by its steps, can
+// be undone, so that an apply asks for an approval each time that it converges one.
+func (c *checker) steps() {
+	for _, k := range c.w.Catalog.Kinds() {
+		if k.Composition() == nil {
+			continue
+		}
+		converge := k.Spec.Lifecycle.Converge
+		step := k.OpenStep(converge)
+		if step == "" {
+			continue
+		}
+		i := slices.IndexFunc(k.Spec.Actions, func(a kinds.Action) bool { return a.Name == converge })
+		c.warn(k.Definition.Position(fmt.Sprintf("/spec/actions/%d", i)), ConvergeAsks, describe(k.Definition.Object),
+			fmt.Sprintf("each apply that changes a %s asks for an approval: nobody wrote whether what the step %s of %s does can be undone", k.Names.Kind, step, converge),
+			"write reversibility in the traits of the action that has the step, such as traits: { reversibility: reversible }")
+	}
+}
+
 // spec returns the effective spec of o, or the declared one when it does not
 // render.
 func (o *Object) spec() map[string]any {
@@ -173,7 +193,7 @@ func (c *checker) rules(t *Target, converged bool) {
 	if t.Result == nil {
 		return
 	}
-	converged = converged || t.Kind.Lifecycle().Converge != ""
+	converged = converged || t.Kind.ConvergesChildren()
 	for _, ch := range t.Result.Children {
 		// Without such a Run nothing writes one that reads a value not known yet.
 		written := converged || ch.Result != nil && !expr.ContainsUnknown(ch.Result.Spec)

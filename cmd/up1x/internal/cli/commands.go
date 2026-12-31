@@ -102,17 +102,19 @@ func (s *session) applyFiles(ctx context.Context, f *flags) (any, error) {
 		return &res, nil
 	}
 	s.tellServiceLeft(res.NoneActive)
-	return &res, s.awaitApply(ctx, f, res.Changes, res.Runs, stop)
+	return &res, s.awaitApply(ctx, f, res.Changes, &res.Runs, stop)
 }
 
-// awaitApply waits for runs, the Runs of an apply that made changes, sums it up, and offers
-// the kernel service for stop, what tellWaits returned.
-func (s *session) awaitApply(ctx context.Context, f *flags, changes []apply.Change, runs, stop []string) error {
-	codes, err := s.awaitEach(ctx, runs, f.wait)
+// awaitApply waits for runs, the Runs of an apply that made changes, and for those that follow
+// from them, which it adds to runs. It sums the apply up, and offers the kernel service for
+// stop, what tellWaits returned.
+func (s *session) awaitApply(ctx context.Context, f *flags, changes []apply.Change, runs *[]string, stop []string) error {
+	all, codes, err := s.awaitWith(ctx, *runs, f.wait, true)
 	if err != nil {
 		return err
 	}
-	printSummary(s, changes, runs, codes)
+	*runs = all
+	printSummary(s, changes, all, codes)
 	if f.output == "" {
 		// The kernel stops for it, so no Run is waited for any more.
 		if err := s.offerService(ctx, stop); err != nil {
@@ -461,7 +463,7 @@ func (s *session) runTarget(ctx context.Context, text string) (api.Ref, error) {
 					continue
 				}
 				refs = append(refs, api.Ref{APIVersion: k.APIVersion, Kind: k.Names.Kind, Name: text})
-				kind := cmp.Or(k.Names.Singular, strings.ToLower(k.Names.Kind))
+				kind := k.Names.AsSingular()
 				if _, err := findKind(d.Kinds, kind); err != nil {
 					kind = k.Names.Plural + "." + groupOf(k.APIVersion)
 				}
@@ -621,11 +623,13 @@ func cmdCancel(ctx context.Context, s *session, f *flags) error {
 	}
 	// A Run being invoked is only asked to stop, and one the caller may not
 	// read has no status.
-	id := msgCancelRequested
+	text := msg(msgCancelRequested, shortID(name))
 	if res.Run.Status["phase"] == string(kinds.PhaseCancelled) {
-		id = msgRunCancelled
+		text = msg(msgRunCancelled, shortID(name))
+	} else if res.Run.Status["cancelling"] == true {
+		text = msg(msgCancelFinally, shortID(name), ids.Short(name, nil))
 	}
-	say(s.env.Stdout, "%s\n", msg(id, shortID(name)))
+	say(s.env.Stdout, "%s\n", text)
 	return nil
 }
 
@@ -1199,8 +1203,9 @@ func convert(from, to any) error {
 	return value.Unmarshal(b, to)
 }
 
-func sleep(ctx context.Context, d time.Duration) error {
-	t := time.NewTimer(d)
+// sleep waits for pollInterval, or until ctx is done.
+func sleep(ctx context.Context) error {
+	t := time.NewTimer(pollInterval)
 	defer t.Stop()
 	select {
 	case <-ctx.Done():

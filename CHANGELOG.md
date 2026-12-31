@@ -11,6 +11,7 @@ one plugin starts with its name.
 - A backup from 0.1.0-alpha.2 or before cannot be restored any more.
 - Write `when` in place of `if` in `policies`, in the steps of a Workflow and in `traitsWhen` of a Definition.
 - In `policies`, write `effect: write` in place of `when: write`, also for `none` and `read`, and `reversibility: irreversible` in place of `when: irreversible`.
+- In an action of a kind that you compose, write `steps` in place of `calls`: `{ name: up, target: compose/<child>, action: up }`. Give the inputs of a step in its `with`.
 - Write `metadata: { annotations: { up1x.dev/ownership: observed } }` in place of `metadata: { ownership: observed }`, for what up1x only reads.
 
 ### Added
@@ -22,16 +23,28 @@ one plugin starts with its name.
 - `up1x kernel stop` stops the kernel of the workspace once no Run is Running.
 - `up1x workspace remove` forgets one workspace, with its store, and leaves your own files.
 - Expressions have functions on text, such as `split`, `trim`, `replace` and `lowerAscii`: [the list](https://github.com/up1x/up1x/blob/main/spec/expressions.md#functions-on-text).
-- A whole number or a bool from `${...}` becomes text where only text fits, as in `argv`. In the `with` of a step or a Trigger, write `string(...)`.
+- A whole number or a bool from `${...}` becomes text where only text fits, as in `argv`. In the `with` of a Trigger or of a step of a Workflow, write `string(...)`.
 - An item of `policies` matches one or more values of `effect` and `reversibility`, also both at once.
 - `exec`: with `output: integer`, or another type, `exec` of a Host gives what the program writes to the next steps of a Workflow, as the output `value`.
-- `exec`: `exec` and `exec-root` of a Host take `env`, `stdin` and `dir`, and `write` writes a file.
+- `exec`: `exec` and `exec-root` of a Host take `env`, `secrets`, `stdin` and `dir`, and `write` writes a file.
+- [Make your own kind](https://github.com/up1x/up1x/blob/main/docs/kinds.md) out of any tool: its actions are `steps`, which run programs and actions of other objects, and read what the steps before gave.
+- A step is skipped when its `when` does not hold, and the steps under `finally` clean up, also when one failed or you cancel the Run.
+- `lifecycle` of such a kind may name actions with steps, which `up1x apply` and `up1x delete` run, and `refs` reads the outputs of the converge.
+- A step passes on Secrets, secret inputs and secret outputs to inputs marked `x-up1x-sensitive`, and what an action gives of them stays in a Secret.
+- Steps keep files, such as the state of a tool, in `self.dir`, a folder that outlives the object. No backup has it, and `up1x workspace remove` deletes it only with `--force`: [the rules](https://github.com/up1x/up1x/blob/main/spec/store.md#folders-of-objects).
+- The `traits` of an action with steps say whether they can be undone, where nobody else does; `up1x check` warns of a converge that asks at each apply without it.
+- One `allow` of an action of a kind frees its steps too, but for those of root, and an approval shows each step with its inputs and its `when`.
+- On a server, the right to run an action of a kind covers the objects that its steps name.
+- A Definition may leave out `apiVersion`, `group`, `versions`, `owner` and `defaultAction` where they follow from the rest: [the short form](https://github.com/up1x/up1x/blob/main/spec/package.md#definitions-in-the-short-form), which `up1x expand` prints in full.
+- `up1x schema sync` gives completion in the files of a Package too: the targets of a step, their actions with what they give, and their inputs.
 - An action with `maxTimeout` lets a step of a Workflow give it more time than it has by itself: 24h for a Command and for `exec` of a Host.
 - An output marked `x-up1x-type-from` has the type that the caller writes in an input of the action.
 - `exec`: a Command with an input marked `x-up1x-args: true` takes arguments, such as `up1x run test -- -run TestX`.
 
 ### Changed
 
+- `up1x apply` also waits for the objects that read the outputs of what it applied, and its exit code tells how these ended.
+- What up1x prints of a step, also in `up1x logs`, `up1x get <run> --runs` and over MCP, begins with its name: `build: Command/build run Succeeded`.
 - `up1x approve` of a step of a Workflow then stays with that Workflow in a terminal, and asks about its next steps in place.
 - `y` approves, `n` rejects and Enter leaves an approval for later, in every command that asks. In `up1x approve`, `n` left the Run waiting until now.
 - Enter leaves a question of a Workflow for later, and up1x asks again after a mistyped choice.
@@ -44,14 +57,20 @@ one plugin starts with its name.
 - `exec`: up1x no longer asks about `up1x run host/local -- <program>` that you type yourself, only about that of an agent or a Trigger.
 - `exec`: programs on one Host run side by side, in place of one after the other.
 - A `timeout` of a step that is longer than the `maxTimeout` of its action, by default its `timeout`, refuses the apply. It had no effect until now.
-- The annotation `up1x.dev/ownership` is refused on a child of a Composition, which converges and deletes it all the same.
+- The annotation `up1x.dev/ownership` is refused on a child of a Composition. One that still has it from before keeps the Composition from being applied or deleted.
 - After a rejection up1x tells how to go on, and `up1x approve --reject` prints how the Run ended.
+- An error about a field that an expression reads and that is not there names the one that was likely meant, or those that are.
 
 ### Fixed
 
+- `up1x apply` is no longer refused with `ValidationStale` when a Run gives a new output at that moment.
+- A converge no longer waits forever for an object that it refers to and that never has outputs, such as a Command.
+- One `up1x apply` is enough when an object refers to one that itself reads the outputs of a third. It exited with 1 although all succeeded in the end.
 - `exec`: a Command gets the value of an input marked `x-up1x-sensitive`, in place of the name of the Secret that keeps it.
 - A converge that waits for an approval, or for its turn, no longer starts once up1x only reads its object.
+- A Run that goes on in a workspace opened again after 90 days does not repeat what it did already.
 - `up1x run retry` keeps the timeout that a plugin gave the Run.
+- A Workflow that reads an output which one of its steps changes goes on, in place of ending as Stale.
 
 ## 0.1.0-alpha.2
 

@@ -370,9 +370,31 @@
           "type": "boolean",
           "description": "A Run on a Composition, which runs no plugin: it makes a child Run for each call, or for each child it converges or deletes."
         },
+        "cancelling": {
+          "type": "boolean",
+          "description": "A Running Run of an action with steps was cancelled: the step that runs is stopped, those after it are skipped, and those of finally run before it ends."
+        },
+        "judged": {
+          "type": "object",
+          "description": "What the target was as the Run started, which the steps of finally go by. Set while a Run runs of an action with finally, or with a step on a child whose action has it.",
+          "properties": {
+            "spec": {
+              "type": "object",
+              "description": "The effective spec."
+            },
+            "rendered": {
+              "type": "object",
+              "description": "The labels, the annotations and the contributions through the API, as rendered.md has them."
+            }
+          },
+          "required": [
+            "spec",
+            "rendered"
+          ]
+        },
         "contexts": {
           "type": "object",
-          "description": "For a Run on a Composition that is not the child of another: the context of the decision about each node of its tree, by the path of the node, the ids of its calls or children from the top joined by /. A child Run checks it again before it is invoked. A converge also has the content of itself, as ., and of each child that it writes without a Run.",
+          "description": "For a Run on a Composition that is not the child of another: the context of the decision about each node of its tree, by the path of the node, the names of its steps or ids of its children from the top joined by /. A child Run checks it again before it is invoked. A converge also has the content of itself, as ., and of each child that it writes without a Run.",
           "additionalProperties": {
             "type": "object",
             "properties": {
@@ -400,7 +422,7 @@
             "properties": {
               "id": {
                 "type": "string",
-                "description": "The id of the call, or of the child for a converge or a delete."
+                "description": "The name of the step, or step-<n> without one, or the id of the child for a converge or a delete."
               },
               "run": {
                 "type": "string"

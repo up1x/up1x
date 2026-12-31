@@ -362,7 +362,7 @@ func TestAnUpgradeMayDropAChildOfAComposition(t *testing.T) {
 	head, rest, _ := strings.Cut(site, "    - id: web\n")
 	_, actions, _ := strings.Cut(rest, "  actions:\n")
 	dropped := head + "  actions:\n" + actions
-	dropped = strings.Replace(dropped, "        - { id: second, child: web, action: up }\n", "", 1)
+	dropped = strings.Replace(dropped, "        - { name: second, target: compose/web, action: up }\n", "", 1)
 	e.write("pkgs/svc/defs/site.yaml", dropped)
 	e.apply(apply.WorkspaceRequest{})
 
@@ -441,9 +441,9 @@ func TestAnUpgradeShowsNoOtherTraitsOfACompositionThatStays(t *testing.T) {
 		"  group: dev.example.com\n  names: { kind: Farm, plural: farms, singular: farm }\n  owner: { compose: true }\n" +
 		"  versions: [{ name: v1, served: true, storage: true, schema: { spec: { type: object, properties: { tell: { type: string, x-up1x-ref: { interface: notify.up1x.dev/v1 } } } } } }]\n" +
 		"  compose: [{ id: it, template: { apiVersion: dev.example.com/v1, kind: Host } }]\n" +
-		"  actions:\n    - { name: up, calls: [{ id: a, child: it, action: deploy }] }\n" +
-		"    - { name: heavy, traits: { privilege: root }, calls: [{ id: a, child: it, action: deploy }] }\n" +
-		"    - { name: tell, calls: [{ id: a, child: it, action: deploy }, { id: b, slot: tell, action: send, with: { text: done } }] }\n"
+		"  actions:\n    - { name: up, steps: [{ name: a, target: compose/it, action: deploy }] }\n" +
+		"    - { name: heavy, traits: { privilege: root }, steps: [{ name: a, target: compose/it, action: deploy }] }\n" +
+		"    - { name: tell, steps: [{ name: a, target: compose/it, action: deploy }, { name: b, target: \"${self.spec.tell}\", action: send, with: { text: done } }] }\n"
 	fs := wsFiles(localDev("traits: [{ kind: Host, action: deploy, set: { idempotent: false } }, { kind: Farm, action: up, set: { reversibility: irreversible } }]\n"))
 	fs["pkgs/dev/defs/farm.yaml"] = nested
 	fs["pkgs/dev/defs/estate.yaml"] = strings.NewReplacer("farms", "estates", "farm", "estate", "Farm", "Estate", "kind: Host }", "kind: Farm }",

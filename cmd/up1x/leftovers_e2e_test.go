@@ -23,7 +23,7 @@ spec:
   shorthand: apps
   owner: { compose: true }
   versions: [{ name: v1, served: true, storage: true, schema: { spec: { type: object } } }]
-  actions: [{ name: go, calls: [{ id: it, child: cmd, action: run }] }]
+  actions: [{ name: go, steps: [{ name: it, target: compose/cmd, action: run }] }]
   compose:
     - id: cmd
       template: { apiVersion: exec.up1x.dev/v1alpha1, kind: Command, spec: { argv: [echo, a] } }

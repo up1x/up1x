@@ -175,7 +175,7 @@ func (iv *Invoker) makeResolveChild(ctx context.Context, b *binding, c Created, 
 		return Created{}, nil, fmt.Errorf("resolve from a secret source: %w", err)
 	}
 	kindName, objName, _ := strings.Cut(se.Source, "/")
-	k, err := render.KindNamed(cat, kindName)
+	k, err := cat.Referred(kindName)
 	if err != nil {
 		return Created{}, sourceError(jsonrpc.CodeNotFound, ReasonSecretSourceNotFound, se, "%v", err), nil
 	}

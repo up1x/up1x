@@ -90,10 +90,10 @@ func exprEnd(s string, i int) (int, bool) {
 	return 0, false
 }
 
-// rewriteRefs writes each refs.<name> whose name has a dash as
-// refs["<name>"], outside string literals and comments, so that CEL does not
-// read the dashes of an object name as minus signs.
-func rewriteRefs(src string) string {
+// rewriteKeys writes each <variable>.<name> whose name has a dash as
+// <variable>["<name>"], outside string literals and comments, so that CEL does not
+// read the dashes of the name of an object or a step as minus signs.
+func rewriteKeys(src, variable string) string {
 	var b strings.Builder
 	last := 0
 	for i := 0; i < len(src); {
@@ -103,13 +103,13 @@ func rewriteRefs(src string) string {
 			i = end
 			continue
 		}
-		name, n := dashedRef(src, i)
+		name, n := dashedKey(src, i, variable+".")
 		if n == 0 {
 			i++
 			continue
 		}
 		b.WriteString(src[last:i])
-		b.WriteString(`refs["` + name + `"]`)
+		b.WriteString(variable + `["` + name + `"]`)
 		i += n
 		last = i
 	}
@@ -120,10 +120,9 @@ func rewriteRefs(src string) string {
 	return b.String()
 }
 
-// dashedRef returns the name of the refs.<name> at src[i] and its length,
-// when the name is an object name with a dash in it, or a length of zero.
-func dashedRef(src string, i int) (name string, n int) {
-	const prefix = "refs."
+// dashedKey returns the name of the <prefix><name> at src[i] and its length,
+// when the name is that of an object with a dash in it, or a length of zero.
+func dashedKey(src string, i int, prefix string) (name string, n int) {
 	if !strings.HasPrefix(src[i:], prefix) || (i > 0 && (isIdentChar(src[i-1]) || src[i-1] == '.')) {
 		return "", 0
 	}

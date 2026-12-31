@@ -23,7 +23,7 @@ import (
 
 // mayRun are the permissions of the test plugin, for the steps of a Flow and the values
 // of Secrets.
-var mayRun = []string{"secret:resolve", "runs:create:svc.example.com/Db", "runs:create:svc.example.com/App", "runs:create:svc.example.com/Site", "runs:create:svc.example.com/Flow"}
+var mayRun = []string{"secret:resolve", "runs:create:svc.example.com/Db", "runs:create:svc.example.com/App", "runs:create:svc.example.com/Site", "runs:create:svc.example.com/Flow", "runs:create:svc.example.com/Job"}
 
 // startExecutor runs, until the test ends, an Executor of the Runs in s
 // for what current returns as installed, whose plugin pluginName, and steps when it

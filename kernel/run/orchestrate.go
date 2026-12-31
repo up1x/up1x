@@ -222,9 +222,10 @@ func remaining(c Created, totalMs int64, now time.Time) time.Duration {
 }
 
 // orphaned reports whether the Run named name is a child of an orchestrator,
-// or of one of its children, whose parent ended, or is gone, while it did
-// not: it is to be cancelled, whether it ran already or not. One whose
-// outcome is unknown is left to be resolved first.
+// or of one of its children, or a step, whose parent ended, or is gone, while it did
+// not: it is to be cancelled, whether it ran already or not. One that was cancelled
+// goes on, as its finally steps still run. One whose outcome is unknown is left to be
+// resolved first.
 func (x *Executor) orphaned(ctx context.Context, name string) (bool, error) {
 	var orphan bool
 	err := x.opts.Store.Tx(ctx, func(tx *store.Tx) error {
@@ -236,8 +237,9 @@ func (x *Executor) orphaned(ctx context.Context, name string) (bool, error) {
 			return err
 		}
 		s := StateOf(c.Status)
-		if c.Spec.ParentRun == "" || c.Spec.Surface != string(principal.Orchestrator) || s.Phase.Final() ||
-			s.Phase == kinds.PhaseUnknown || s.Awaiting == AwaitingUnknown {
+		below := c.Spec.Surface == string(principal.Orchestrator) || c.Record.Object.Metadata.Labels[LabelStep] != ""
+		if c.Spec.ParentRun == "" || !below || s.Phase.Final() ||
+			s.Phase == kinds.PhaseUnknown || s.Awaiting == AwaitingUnknown || c.Status.Cancelling {
 			return nil
 		}
 		parent, err := Get(ctx, tx, c.Spec.ParentRun)
@@ -265,8 +267,13 @@ func waitedFor(c Created) []string {
 // cancelAll cancels the Runs named names that have not ended, the children
 // that an orchestrator waited for when it ended.
 func (x *Executor) cancelAll(ctx context.Context, names []string) {
+	x.cancelEach(ctx, names, cancelFollows)
+}
+
+// cancelEach is cancelAll by who.
+func (x *Executor) cancelEach(ctx context.Context, names []string, who cancelBy) {
 	for _, child := range names {
-		if _, err := x.Cancel(ctx, child); err != nil && !isFinished(err) {
+		if _, err := x.cancel(ctx, child, who); err != nil && !isFinished(err) {
 			x.opts.Logger.ErrorContext(ctx, "cancel child run", "run", child, "err", err)
 		}
 	}

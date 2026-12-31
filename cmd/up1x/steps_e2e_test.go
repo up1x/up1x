@@ -123,7 +123,7 @@ func TestAPersonAtTheTerminalIsAskedAboutAStepInPlace(t *testing.T) {
 			if code := p.ends(); code != tc.code || !strings.Contains(p.screen(), tc.want) || strings.Count(p.screen(), question) != 1 {
 				t.Errorf("run = %d, want %d after one question, and %q:\n%s", code, tc.code, tc.want, p.screen())
 			}
-			if later := strings.Contains(p.screen(), "\r\n"+stepAwaits); later != (tc.code == 4) {
+			if later := strings.Contains(p.screen(), "\r\ndeploy: "+stepAwaits); later != (tc.code == 4) {
 				t.Errorf("the command says that the step waits: %t\n%s", later, p.screen())
 			}
 			switch tc.code {

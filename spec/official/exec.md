@@ -51,6 +51,12 @@ asked ([`runs.md`](../runs.md)); `exec-root` is written `irreversible`.
     The program may write 1 MiB; more fails the Run once the program has ended. When the
     program fails, what it wrote goes to the log, unless it is more than that;
   - `env`, variables added to those of the user;
+  - `secrets`, variables whose values are secret, by name:
+    `secrets: { PGPASSWORD: "${self.spec.password}" }`. Each is a reference `{secret, key}` that a
+    step passes on ([`secrets.md`](../secrets.md#secrets-of-steps)); any other fails the Run with
+    `SecretNotReferenced`, as does the key that up1x logs in to the Host with, before the program
+    starts. A name that `env` has too fails it with `InvalidInput`. The program gets them as it gets
+    `env`, also as root and over `ssh`, and the log and `value` have `***` in their place;
   - `stdin`, what the program reads: a text as it is, any other value as JSON;
   - `dir`, a folder of the workspace to run in, by the rules of `workdir` below. A Host with
     `ssh` takes none.
@@ -100,7 +106,8 @@ asked ([`runs.md`](../runs.md)); `exec-root` is written `irreversible`.
   `x-up1x-sensitive: true` ([`runs.md`](../runs.md#sensitive-inputs)), also of one inside an
   object or a list, there always as text. The Run and its log do not show it. A reference
   `{secret, key}` in place of the value works for one that `spec.secrets` of the Command holds
-  too; any other, also one of its Host, fails the Run with `SecretNotReferenced` before the program starts. So does
+  too, and for one that a step of a kind passes on
+  ([`secrets.md`](../secrets.md#secrets-of-steps)); any other, also one of its Host, fails the Run with `SecretNotReferenced` before the program starts. So does
   a retry of a Run that was given the value itself, which is not kept, and a step of a Workflow that
   passes on a secret input of the Workflow. An input for arguments never holds a secret: the Run
   fails with `InvalidInput` before the program starts.

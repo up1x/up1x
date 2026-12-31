@@ -253,7 +253,7 @@ func agentsOnBehalf(ctx context.Context, tx *store.Tx, env Env, ref string) ([]s
 		return nil, nil
 	}
 	kind, name, _ := strings.Cut(ref, "/")
-	k, err := render.KindNamed(env.Catalog, kind)
+	k, err := env.Catalog.Referred(kind)
 	if err != nil {
 		return []string{policy.UnknownAgent}, nil //nolint:nilerr // A kind that is gone tells of nobody.
 	}

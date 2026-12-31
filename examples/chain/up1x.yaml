@@ -1,0 +1,7 @@
+up1x: 1
+project: { name: my-pages }
+packages: [./pkgs/web]
+bundles:
+  pages: { folder: pages }
+sites:
+  blog: { bundle: "${refs['bundle/pages'].status.outputs.file}" }

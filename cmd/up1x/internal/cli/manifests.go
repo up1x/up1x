@@ -80,7 +80,7 @@ func (s *session) applyManifests(ctx context.Context, f *flags) (any, error) {
 		return &res, nil
 	}
 	s.tellOnlyInStore(found, f.manifests)
-	return &res, s.awaitApply(ctx, f, res.Changes, res.Runs, stop)
+	return &res, s.awaitApply(ctx, f, res.Changes, &res.Runs, stop)
 }
 
 // tellOnlyInStore names those of objs of which found says that no file declares them.

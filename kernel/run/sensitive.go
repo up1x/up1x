@@ -7,7 +7,9 @@ import (
 	"encoding/json/jsontext"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/up1x/up1x/kernel/catalog"
@@ -384,9 +386,9 @@ func dropTemporarySecrets(ctx context.Context, tx *store.Tx, run string) error {
 }
 
 // temporarySecret reports whether the Secret named name is a temporary
-// Secret of the Run of b, and returns the JSON Pointer of the field, within
-// the params of the invoke, that holds the reference to it.
-func temporarySecret(ctx context.Context, tx *store.Tx, b *binding, name string) (string, bool, error) {
+// Secret of the Run named run, whose UID is uid, and returns the JSON Pointer of
+// the field, within the params of its invoke, that holds the reference to it.
+func temporarySecret(ctx context.Context, tx *store.Tx, run, uid, name string) (string, bool, error) {
 	rec, err := tx.Get(ctx, object.Key{APIVersion: kinds.APIVersion, Kind: kinds.Secret, Namespace: object.DefaultNamespace, Name: name})
 	if errors.Is(err, store.ErrNotFound) {
 		return "", false, nil
@@ -394,8 +396,8 @@ func temporarySecret(ctx context.Context, tx *store.Tx, b *binding, name string)
 	if err != nil {
 		return "", false, err
 	}
-	ok := rec.Owners.Object == render.FieldManagerKernel && rec.DeleteWith == b.runUID &&
-		rec.Object.Metadata.Labels[LabelRun] == b.run
+	ok := rec.Owners.Object == render.FieldManagerKernel && rec.DeleteWith == uid &&
+		rec.Object.Metadata.Labels[LabelRun] == run
 	return rec.Object.Metadata.Annotations[AnnotationSecretField], ok, nil
 }
 
@@ -446,6 +448,29 @@ func givenRefs(n schema.Node, v map[string]any) []givenRef {
 		return v, nil
 	})
 	return out
+}
+
+// refIn returns the JSON Pointer of a value in v, itself at ptr, that is one of refs, and
+// whether there is one.
+func refIn(v any, refs []render.SecretRef, ptr string) (string, bool) {
+	switch x := v.(type) {
+	case map[string]any:
+		if render.IsSecretRef(x) && slices.ContainsFunc(refs, func(r render.SecretRef) bool { return x["secret"] == r.Secret && x["key"] == r.Key }) {
+			return ptr, true
+		}
+		for _, k := range slices.Sorted(maps.Keys(x)) {
+			if at, ok := refIn(x[k], refs, string(jsontext.Pointer(ptr).AppendToken(k))); ok {
+				return at, true
+			}
+		}
+	case []any:
+		for i, item := range x {
+			if at, ok := refIn(item, refs, ptr+"/"+strconv.Itoa(i)); ok {
+				return at, true
+			}
+		}
+	}
+	return "", false
 }
 
 // checkGivenRefs refuses a reference a plugin gave for a sensitive output

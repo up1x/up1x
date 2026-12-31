@@ -50,12 +50,12 @@ spec:
       template: { apiVersion: svc.example.com/v1, kind: App, spec: { test: "${self.spec.webTest}", host: "${db.status.outputs.host}" } }
   actions:
     - name: deploy
-      calls:
-        - { id: first, child: db, action: up }
-        - { id: second, child: web, action: up }
+      steps:
+        - { name: first, target: compose/db, action: up }
+        - { name: second, target: compose/web, action: up }
     - name: announce
-      calls:
-        - { id: tell, slot: notifier, action: send, with: { text: "deployed" } }
+      steps:
+        - { name: tell, target: "${self.spec.notifier}", action: send, with: { text: "deployed" } }
 `
 
 // notifyFiles are a Package notify with the Interface Notifier, whose action
@@ -256,8 +256,12 @@ func (e *lcEnv) tryRequestWith(obj object.Object, action string, inputs map[stri
 // tryRequestBy is tryRequestWith for the principal p.
 func (e *lcEnv) tryRequestBy(p principal.Principal, obj object.Object, action string, inputs map[string]any) (string, error) {
 	e.t.Helper()
+	sealer, err := e.secrets().Sealer(e.t.Context())
+	if err != nil {
+		e.t.Fatal(err)
+	}
 	var name string
-	err := e.store.Tx(e.t.Context(), func(tx *store.Tx) error {
+	err = e.store.Tx(e.t.Context(), func(tx *store.Tx) error {
 		rec, err := tx.Get(e.t.Context(), obj.Key())
 		if err != nil {
 			return err
@@ -269,7 +273,7 @@ func (e *lcEnv) tryRequestBy(p principal.Principal, obj object.Object, action st
 		res, renderErr := r.AsStored(rec.Object.Metadata.UID).Render(e.t.Context(), rec)
 		c, err := run.Create(e.t.Context(), tx, run.Request{
 			Target: rec, Render: res, RenderErr: renderErr, Action: action, Inputs: inputs, Principal: p, CreatedBy: p.String(), Surface: principal.CLI,
-			Direct: true, PolicyDigest: e.applier.Policies.Digest(),
+			Direct: true, PolicyDigest: e.applier.Policies.Digest(), Sealer: sealer,
 		})
 		name = c.Record.Object.Metadata.Name
 		return err
@@ -476,8 +480,8 @@ func TestParentWaitsForAChildThatWasRunningWhenTheKernelStopped(t *testing.T) {
 func TestAWholeNumberIsTextToASlotWhoseInterfaceTakesText(t *testing.T) {
 	t.Parallel()
 	files := siteFiles("")
-	files["pkgs/svc/defs/site.yaml"] = strings.Replace(siteDefinition, "    - name: announce\n      calls:\n        - { id: tell, slot: notifier, action: send, with: { text: \"deployed\" } }\n",
-		"    - name: announce\n      inputs: { type: object, properties: { count: { type: integer } } }\n      calls:\n        - { id: tell, slot: notifier, action: send, with: { text: \"${inputs.count}\" } }\n", 1)
+	files["pkgs/svc/defs/site.yaml"] = strings.Replace(siteDefinition, "    - name: announce\n      steps:\n        - { name: tell, target: \"${self.spec.notifier}\", action: send, with: { text: \"deployed\" } }\n",
+		"    - name: announce\n      inputs: { type: object, properties: { count: { type: integer } } }\n      steps:\n        - { name: tell, target: \"${self.spec.notifier}\", action: send, with: { text: \"${inputs.count}\" } }\n", 1)
 	e := newLifecycleEnvWith(t, files)
 	site := e.site(`{"dbTest": {}, "webTest": {}, "notifier": "channel/ops"}`, nil)
 	if _, err := e.try(apply.Request{Objects: []object.Object{e.object("Channel", "ops", `{"chat": "ops"}`), site}, SaveOnly: true}); err != nil {
@@ -789,7 +793,7 @@ spec:
 	files["pkgs/svc/defs/db.yaml"] = strings.Replace(files["pkgs/svc/defs/db.yaml"], "  owner: { plugin: svc }\n",
 		"  owner: { plugin: svc }\n  implements: [{ interface: start.example.com/v1, actions: { start: up } }]\n", 1)
 	site := strings.Replace(siteDefinition, "            notifier: ", "            source: { type: string, x-up1x-ref: { interface: start.example.com/v1 } }\n            notifier: ", 1)
-	files["pkgs/svc/defs/site.yaml"] = site + "    - { name: restart, calls: [{ id: again, slot: source, action: start }] }\n"
+	files["pkgs/svc/defs/site.yaml"] = site + "    - { name: restart, steps: [{ name: again, target: \"${self.spec.source}\", action: start }] }\n"
 	return files
 }
 

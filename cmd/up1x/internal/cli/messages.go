@@ -17,6 +17,7 @@ const (
 	msgAwaiting         = "Awaiting"
 	msgRunCancelled     = "RunCancelled"
 	msgCancelRequested  = "CancelRequested"
+	msgCancelFinally    = "CancelFinally"
 	msgNeedsConfirm     = "NeedsConfirmation"
 	msgAgentNoConfirm   = "AgentCannotConfirm"
 	msgConfirmQuestion  = "ConfirmQuestion"
@@ -70,6 +71,7 @@ const (
 	msgChoicePrompt     = "ChoicePrompt"
 	msgSkipped          = "Skipped"
 	msgSchemaWritten    = "SchemaWritten"
+	msgSchemaOfPackage  = "SchemaOfPackage"
 	msgStatusStopped    = "StatusStopped"
 	msgAgentDeleteAll   = "AgentCannotDeleteAll"
 	msgForgetsSecret    = "ForgetsSecret"
@@ -113,6 +115,7 @@ const (
 	msgUnmatchedPolicies  = "UnmatchedPolicies"
 
 	msgBackupWritten       = "BackupWritten"
+	msgBackupFolders       = "BackupWithoutObjectFolders"
 	msgBackupWithoutKey    = "BackupWithoutKey"
 	msgPassphrasePrompt    = "PassphrasePrompt"
 	msgPassphraseAgain     = "PassphraseAgain"
@@ -136,6 +139,8 @@ const (
 	msgRemoveBackup        = "RemovesSecrets"
 	msgRemoveLeft          = "RemoveLeavesObjects"
 	msgRemoveForced        = "RemoveForced"
+	msgRemoveFolders       = "RemoveObjectFolders"
+	msgRemovesFolders      = "RemovesObjectFolders"
 	msgRemoveMissing       = "RemoveMissingStore"
 	msgRemoveUnread        = "RemoveUnreadStore"
 	msgRemovesUnread       = "RemovesUnreadStore"
@@ -198,6 +203,7 @@ var messages = map[string]string{ //nolint:gosec // texts of messages, not crede
 	msgSuspendOverlay:     "%s is not %s, as an Overlay sets its suspend; change that",
 	msgSuspendWaits:       "%s is not %s yet, as its spec does not render: %s",
 	msgSchemaWritten:      "wrote %s; for completion in an editor with the YAML language server, start each document of %s with this line, and those of an included file with the path from its folder:\n%s",
+	msgSchemaOfPackage:    "wrote %s; start each document of the Package file in %s with this line, and those of the files of its definitions with the path from their folder:\n%s",
 	msgRunEnded:           "%s %s (%s)",
 	msgPhaseIn:            "%s in %s",
 	msgPhaseAgo:           "%s %s ago",
@@ -208,6 +214,7 @@ var messages = map[string]string{ //nolint:gosec // texts of messages, not crede
 	msgAwaiting:           "%d awaiting an answer",
 	msgRunCancelled:       "%s cancelled",
 	msgCancelRequested:    "cancel of %s requested",
+	msgCancelFinally:      "cancel of %s requested; it ends once the step that runs stopped and its finally steps, if any, ran; to end it at once: up1x cancel %s",
 	msgNeedsConfirm:       "the workspace installs Packages that need a confirmation; run up1x apply in a terminal, or up1x trust, or let a rule under trust in config.yaml of your up1x folder allow it",
 	msgAgentNoConfirm:     "an agent cannot confirm Packages; ask the owner to run up1x trust in their own terminal",
 	msgNeverTrusted:       "you have not trusted the workspace %s on %s yet",
@@ -261,6 +268,7 @@ var messages = map[string]string{ //nolint:gosec // texts of messages, not crede
 	msgSecretPrompt:       "Value of %s key %s: ",
 	msgSecretSet:          "%s key %s set",
 	msgBackupWritten:      "wrote the backup %s",
+	msgBackupFolders:      "the backup does not have the files that actions keep in the store; copy these folders yourself: %s",
 	msgBackupWithoutKey:   "the backup holds no key: the values of Secrets and sensitive blobs in it cannot be opened; back up with --with-key to keep them",
 	msgPassphrasePrompt:   "Passphrase of the key: ",
 	msgPassphraseAgain:    "The passphrase again: ",
@@ -290,6 +298,8 @@ var messages = map[string]string{ //nolint:gosec // texts of messages, not crede
 	msgRemoveBackup:       "the values of its Secrets go too, and the key of the store in the keyring, which a store restored under another UP1X_HOME may still need; up1x store backup <file> --with-key keeps both",
 	msgRemoveLeft:         "up1x made what these objects of %s stand for, and can no longer delete it without the store: %s; delete them first with up1x delete --all, or leave them behind with --force",
 	msgRemoveForced:       "what up1x made for these stays, and up1x can no longer delete it: %s",
+	msgRemoveFolders:      "actions keep files in the store of %s, such as a backup or the state of a tool, which would go with it: %s; copy what you still need, then go on with --force",
+	msgRemovesFolders:     "the files that actions keep in the store go too: %s",
 	msgRemoveMissing:      "the store %s of %s is missing, so up1x cannot tell what it made that is still there; put it back, or go on with --force",
 	msgRemoveUnread:       "up1x cannot read the store of %s, and so cannot tell what it made that is still there: %v; go on with --force",
 	msgRemovesUnread:      "workspace %s (%s): its store %s goes, with its Runs, logs and values of Secrets, which up1x cannot read: %v",

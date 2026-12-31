@@ -42,7 +42,7 @@ func Named(cat *catalog.Catalog, sc StaticCall, target string) (StaticCall, erro
 	if !ok || name == "" || strings.Contains(name, "/") {
 		return sc, fmt.Errorf("a target is <kind>/<name>, such as command/hello, not %s", target)
 	}
-	k, err := KindNamed(cat, kindName)
+	k, err := cat.Referred(kindName)
 	if err != nil {
 		return sc, fmt.Errorf("target %s: %w", target, err)
 	}
@@ -89,10 +89,35 @@ func (r *Renderer) callTargets(in Input) []ObjectRef {
 	return out
 }
 
+// stepTargets returns the objects that the steps of the actions of k name as
+// <kind>/<name>, sorted.
+func stepTargets(k *catalog.Kind) []ObjectRef {
+	comp := k.Composition()
+	if comp == nil {
+		return nil
+	}
+	var out []ObjectRef
+	for _, a := range comp.Actions {
+		for _, c := range a.Calls {
+			if c.TargetName != "" {
+				out = append(out, refTo(c.Target, c.TargetName))
+			}
+		}
+	}
+	slices.SortFunc(out, compareRefs)
+	return slices.Compact(out)
+}
+
 // calls resolves the static calls of an orchestrator into res: they hold
 // only when the plugin named them for the effective spec res has. A call
 // that may be retried must call an idempotent action.
 func (p *Prepared) calls(ctx context.Context, res *Result, ps *problems) error {
+	for _, ref := range stepTargets(p.kind) {
+		if !slices.Contains(res.DependsOn, ref) {
+			// A converge waits only for those that its own steps run on, which run.CheckRefs tells.
+			res.Called = append(res.Called, ref)
+		}
+	}
 	if !p.kind.Orchestrates("") || p.in.CallsFor == "" {
 		return nil
 	}
@@ -153,7 +178,7 @@ func (p *Prepared) resolveCall(ctx context.Context, sc StaticCall) (Call, error)
 	}
 	c := Call{StaticCall: sc, Traits: heaviestOf(a), callerDir: a.Orchestrates || k.Composition() != nil || mayWantCallerDir(k)}
 	// The root files may say more of a target that is not known.
-	c.Traits.Assumed = false
+	c.Traits = c.Traits.Written()
 	if sc.Name == "" {
 		return c, nil
 	}

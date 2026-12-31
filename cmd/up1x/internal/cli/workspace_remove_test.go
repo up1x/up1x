@@ -273,6 +273,46 @@ func TestTheValuesOfSecretsAreNamedBeforeTheyGo(t *testing.T) {
 	}
 }
 
+func TestTheFilesThatActionsKeepGoOnlyWithForce(t *testing.T) {
+	t.Parallel()
+	w := applied(t)
+	store, _ := w.here()
+	state := filepath.Join(store, "objects", "stacks.example.com", "net", "state.json")
+	if err := os.MkdirAll(filepath.Join(filepath.Dir(state), "..", "empty"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(state), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(state, []byte(strings.Repeat("a", 1600)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// It holds them back also when nothing else does.
+	w.emptied()
+	folder := filepath.Dir(state) + " (1.6 KiB)"
+	if r := w.removes("y"); r.code != cli.ExitUsage || !strings.Contains(r.stderr, folder) || !strings.Contains(r.stderr, "--force") || strings.Contains(r.stderr, "empty") {
+		t.Errorf("workspace remove = %+v, want it refused with the folder", r)
+	}
+	if _, err := os.Stat(state); err != nil {
+		t.Error(err)
+	}
+	// A backup does not have them, and says so.
+	if r := w.up1x(opts{}, "store", "backup", filepath.Join(t.TempDir(), "backup")); r.code != 0 || !strings.Contains(r.stderr, "the backup does not have") || !strings.Contains(r.stderr, folder) {
+		t.Errorf("store backup = %+v, want a warning that names the folder", r)
+	}
+	r := w.removes("n", "--force")
+	if r.code != cli.ExitFailed || !strings.Contains(r.stdout, "go too: "+folder) {
+		t.Errorf("workspace remove --force = %+v, want it to show the folder and to ask", r)
+	}
+	if _, err := os.Stat(state); err != nil {
+		t.Error(err)
+	}
+	if r := w.removes("y", "--force"); r.code != 0 {
+		t.Errorf("workspace remove --force = %+v", r)
+	}
+	missing(t, store)
+}
+
 func TestAWorkspaceOfAServerIsNotRemovedHere(t *testing.T) {
 	t.Parallel()
 	w := applied(t)

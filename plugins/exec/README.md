@@ -102,6 +102,9 @@ commands:
 `up1x run login --inputs login.yaml` reads it from a file. What you write after `--with` may stay in
 the history of your shell.
 
+In a kind of your own, a step of `exec` takes
+[`secrets`](../../docs/kinds.md#4-skip-a-step-pass-on-a-password-and-clean-up) too.
+
 ## As root
 
 With `privileged: true`, a Command runs through sudo. up1x asks for your approval and for

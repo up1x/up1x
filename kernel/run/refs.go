@@ -28,23 +28,28 @@ const (
 )
 
 // CheckRefs returns how the objects that a Run of the step lifecycle on
-// target waits for stand, with why when it fails, cat giving their kinds.
+// target, which renders as res, or as nil when it does not render, waits for
+// stand, with why when it fails, env giving their kinds.
 //
-// A converge waits for the objects that its target refers to: each until
+// A converge waits for the objects that its target refers to, and for those that its
+// steps run on, as stepUpstream has them: each until
 // its own converge path ends, with its generation converged, and one whose
-// kind has no converge, or which is observed, until it has outputs. A path
-// that ended without converging breaks the wait. One that only stops its target,
+// kind has no converge, or which is observed, until it has outputs, unless
+// nothing gives it any or only a step runs on it. One that does not render yet
+// has no converge path, so it waits for those that may let it render, as rendersLater
+// has them. A path that ended without converging breaks the wait, and so does one that
+// still does not render then. One that only stops its target,
 // as suspend in the spec says, needs none of them; a Composition does, for its
 // children.
 //
 // A delete waits as CheckReferrers says.
-func CheckRefs(ctx context.Context, tx *store.Tx, target store.Record, lifecycle string, cat *catalog.Catalog) (Refs, string, error) {
+func CheckRefs(ctx context.Context, tx *store.Tx, env Env, target store.Record, res *render.Result, lifecycle string) (Refs, string, error) {
 	switch lifecycle {
 	case LifecycleConverge:
-		if target.Effective["suspend"] == true && !composed(target, cat) {
+		if target.Effective["suspend"] == true && !composed(target, env.Catalog) {
 			return RefsDone, "", nil
 		}
-		return checkUpstream(ctx, tx, target, cat)
+		return checkUpstream(ctx, tx, env, target, res)
 	case LifecycleDelete:
 		return CheckReferrers(ctx, tx, target, "")
 	default:
@@ -58,54 +63,177 @@ func composed(target store.Record, cat *catalog.Catalog) bool {
 	return err == nil && k.Composition() != nil
 }
 
-func checkUpstream(ctx context.Context, tx *store.Tx, target store.Record, cat *catalog.Catalog) (Refs, string, error) {
-	out := RefsDone
+func checkUpstream(ctx context.Context, tx *store.Tx, env Env, target store.Record, res *render.Result) (Refs, string, error) {
 	own, err := childKeys(target)
 	if err != nil {
 		return 0, "", err
 	}
-	for _, key := range target.DependsOn {
-		if own[key] {
-			// A Composition converges its own children in its Run.
+	steps, err := stepUpstream(ctx, tx, env, target, res)
+	if err != nil {
+		return 0, "", err
+	}
+	out := RefsDone
+	for i, key := range slices.Concat(target.DependsOn, steps) {
+		if own[key] || isSecret(key) {
+			// A Composition converges its own children in its Run. A Secret has no
+			// outputs: the Run reads its value when it resolves it.
 			continue
 		}
-		if key.APIVersion == kinds.APIVersion && key.Kind == kinds.Secret {
-			// A Secret has no outputs: the Run reads its value when it
-			// resolves it.
-			continue
+		state, why, err := upstream(ctx, tx, env.Catalog, target, key, i < len(target.DependsOn))
+		if err != nil || state == RefsBroken {
+			return state, why, err
 		}
-		rec, err := tx.Get(ctx, key)
-		if errors.Is(err, store.ErrNotFound) {
-			return RefsBroken, fmt.Sprintf("%s %s, which it refers to, does not exist", key.Kind, key.Name), nil
-		}
-		if err != nil {
-			return 0, "", err
-		}
-		runs, err := ForTarget(ctx, tx, rec.Object.Metadata.UID, LifecycleConverge)
-		if err != nil {
-			return 0, "", err
-		}
-		if anyOpen(runs) {
-			out = RefsWait
-			continue
-		}
-		if !MustConverge(rec, cat) {
-			if rec.Object.Status["outputs"] == nil {
-				out = RefsWait
-			}
-			continue
-		}
-		if ConvergedGeneration(rec) >= rec.Object.Metadata.Generation {
-			continue
-		}
-		why := fmt.Sprintf("%s %s that it refers to is not converged", key.Kind, key.Name)
-		if len(runs) > 0 {
-			last := runs[len(runs)-1]
-			why = fmt.Sprintf("the converge of %s %s, which it refers to, ended %s (Run %s)", key.Kind, key.Name, last.Status.Phase, last.Record.Object.Metadata.Name)
-		}
-		return RefsBroken, why, nil
+		out = max(out, state)
 	}
 	return out, "", nil
+}
+
+func isSecret(key object.Key) bool {
+	return key.APIVersion == kinds.APIVersion && key.Kind == kinds.Secret
+}
+
+// upstream returns how the object of key, which the converge of target waits for, stands,
+// with why when it breaks that. Only with outputs does target read its outputs: a step only
+// runs on it.
+func upstream(ctx context.Context, tx *store.Tx, cat *catalog.Catalog, target store.Record, key object.Key, outputs bool) (Refs, string, error) {
+	rec, err := tx.Get(ctx, key)
+	if errors.Is(err, store.ErrNotFound) {
+		return RefsBroken, fmt.Sprintf("%s %s, which it refers to, does not exist", key.Kind, key.Name), nil
+	}
+	if err != nil {
+		return 0, "", err
+	}
+	runs, err := ForTarget(ctx, tx, rec.Object.Metadata.UID, LifecycleConverge)
+	if err != nil {
+		return 0, "", err
+	}
+	if anyOpen(runs) {
+		return RefsWait, "", nil
+	}
+	waits, why := render.Waits(rec), ""
+	if waits {
+		later := false
+		if later, why, err = rendersLater(ctx, tx, cat, target, rec); err != nil || later {
+			return RefsWait, "", err
+		}
+	}
+	must := MustConverge(rec, cat)
+	switch {
+	case must && ConvergedGeneration(rec) >= rec.Object.Metadata.Generation:
+		return RefsDone, "", nil
+	case !must && outputs && (rec.Object.Status["outputs"] != nil || !givesOutputs(rec, cat)):
+		return RefsDone, "", nil
+	case waits:
+		return RefsBroken, fmt.Sprintf("%s %s, which it refers to, does not render%s", key.Kind, key.Name, why), nil
+	case must && len(runs) > 0:
+		return RefsBroken, fmt.Sprintf("the converge of %s %s, which it refers to, %s", key.Kind, key.Name, endedAs(runs)), nil
+	case must:
+		return RefsBroken, fmt.Sprintf("%s %s that it refers to is not converged", key.Kind, key.Name), nil
+	case outputs:
+		return RefsWait, "", nil
+	}
+	return RefsDone, "", nil
+}
+
+// rendersLater reports whether rec, which does not render, may once a converge ended that is
+// under way: that of an object whose outputs it reads, itself or through others, or a Run that
+// changed such outputs and that rec has not rendered again for yet. An object that needs target
+// itself does not count, as it waits for target in turn. Without one, it returns why rec does
+// not render, as the end of a sentence.
+func rendersLater(ctx context.Context, tx *store.Tx, cat *catalog.Catalog, target, rec store.Record) (bool, string, error) {
+	why := ""
+	seen := map[object.Key]bool{}
+	for queue := slices.Clone(rec.DependsOn); len(queue) > 0; queue = queue[1:] {
+		key := queue[0]
+		if seen[key] || isSecret(key) {
+			continue
+		}
+		seen[key] = true
+		of, err := tx.Get(ctx, key)
+		if errors.Is(err, store.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return false, "", err
+		}
+		back, err := needs(ctx, tx, of, target.Object.Key(), true)
+		if err != nil {
+			return false, "", err
+		}
+		if back {
+			continue
+		}
+		runs, err := ForTarget(ctx, tx, of.Object.Metadata.UID, LifecycleConverge)
+		if err != nil {
+			return false, "", err
+		}
+		settles, err := withLabels(ctx, tx, map[string]string{LabelTarget: of.Object.Metadata.UID, LabelSettle: SettleOutputs})
+		if err != nil {
+			return false, "", err
+		}
+		if anyOpen(runs) || len(settles) > 0 {
+			return true, "", nil
+		}
+		if why == "" && len(runs) > 0 && MustConverge(of, cat) && ConvergedGeneration(of) < of.Object.Metadata.Generation {
+			why = fmt.Sprintf(", as the converge of %s %s %s", key.Kind, key.Name, endedAs(runs))
+		}
+		queue = append(queue, of.DependsOn...)
+		if render.IsChild(of) {
+			// Its converge is that of its parent.
+			parent, _ := render.ParentKey(of)
+			queue = append(queue, parent)
+		}
+	}
+	if why == "" {
+		why = ": " + render.WhyNot(rec)
+	}
+	return false, why, nil
+}
+
+// endedAs returns how the last one of runs ended.
+func endedAs(runs []Created) string {
+	last := runs[len(runs)-1]
+	return fmt.Sprintf("ended %s (Run %s)", last.Status.Phase, last.Record.Object.Metadata.Name)
+}
+
+// stepUpstream returns the keys of the objects that the steps of the converge of target,
+// rendered as res, run on and that it does not refer to, without those that wait for
+// target in turn: the converge of these comes after its own.
+func stepUpstream(ctx context.Context, tx *store.Tx, env Env, target store.Record, res *render.Result) ([]object.Key, error) {
+	if res == nil || res.Kind.Composition() == nil {
+		return nil, nil
+	}
+	var on []store.Record
+	if err := runsOn(ctx, tx, env, target.Object, res, res.Kind.Lifecycle().Converge, nil, nil, &on); err != nil {
+		return nil, err
+	}
+	var out []object.Key
+	for _, rec := range on {
+		// What converges a child is the converge of the Composition at the top.
+		for render.IsChild(rec) {
+			key, uid := render.ParentKey(rec)
+			parent, err := tx.Get(ctx, key)
+			if errors.Is(err, store.ErrNotFound) || err == nil && parent.Object.Metadata.UID != uid {
+				break
+			}
+			if err != nil {
+				return nil, err
+			}
+			rec = parent
+		}
+		key := rec.Object.Key()
+		if slices.Contains(target.DependsOn, key) || slices.Contains(out, key) {
+			continue
+		}
+		back, err := needs(ctx, tx, rec, target.Object.Key(), true)
+		if err != nil {
+			return nil, err
+		}
+		if !back {
+			out = append(out, key)
+		}
+	}
+	return out, nil
 }
 
 // CheckReferrers returns how the objects that refer to target, which is to be
@@ -176,8 +304,25 @@ func deletionOf(ctx context.Context, tx *store.Tx, rec store.Record, ended strin
 // Needs reports whether rec depends on or calls the object of key, directly or
 // through others.
 func Needs(ctx context.Context, tx *store.Tx, rec store.Record, key object.Key) (bool, error) {
+	return needs(ctx, tx, rec, key, false)
+}
+
+// needs is Needs. With above, a child of a Composition also needs that, which converges it,
+// and an object needs itself.
+func needs(ctx context.Context, tx *store.Tx, rec store.Record, key object.Key, above bool) (bool, error) {
 	seen := map[object.Key]bool{}
-	queue := slices.Concat(rec.DependsOn, rec.Calls)
+	of := func(rec store.Record) []object.Key {
+		out := slices.Concat(rec.DependsOn, rec.Calls)
+		if above && render.IsChild(rec) {
+			parent, _ := render.ParentKey(rec)
+			out = append(out, parent)
+		}
+		return out
+	}
+	queue := of(rec)
+	if above {
+		queue = append(queue, rec.Object.Key())
+	}
 	for len(queue) > 0 {
 		k := queue[0]
 		queue = queue[1:]
@@ -195,7 +340,7 @@ func Needs(ctx context.Context, tx *store.Tx, rec store.Record, key object.Key) 
 		if err != nil {
 			return false, err
 		}
-		queue = slices.Concat(queue, next.DependsOn, next.Calls)
+		queue = append(queue, of(next)...)
 	}
 	return false, nil
 }
@@ -222,6 +367,18 @@ func MustConverge(rec store.Record, cat *catalog.Catalog) bool {
 		return false
 	}
 	return k.Lifecycle().Converge != "" && !render.IsChild(rec)
+}
+
+// givesOutputs reports whether something writes the status.outputs of the object of rec, of a
+// kind that cat holds: its converge, the kernel, or the plugin of a kind that types them. A
+// Command, say, never has any, and what reads the outputs of one does not render.
+func givesOutputs(rec store.Record, cat *catalog.Catalog) bool {
+	k, err := cat.ForObject(rec.Object.APIVersion, rec.Object.Kind)
+	if err != nil || k.Spec == nil || k.ConvergesBySteps() && rec.Object.Metadata.Observed() {
+		return false
+	}
+	return k.Lifecycle().Converge != "" || k.Spec.Owner.Plugin == "" ||
+		k.StatusOutputs != nil && len(k.StatusOutputs.Root().Properties()) > 0
 }
 
 // ConvergedGeneration returns status.convergedGeneration of rec, or zero.

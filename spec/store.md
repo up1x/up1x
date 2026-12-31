@@ -139,6 +139,8 @@ granted or refused, adds an entry of that Run with `secretResolve`: the
 Secret and key, the field of the target that holds the reference or, for
 a reference one hop away, the field of the target in `viaField`, the
 object it refers to in `via` and the field of that object in `field`,
+for one that a step passes on the input of the step in `viaField`, the object or the Run that
+holds it in `via` and the field there in `field`,
 for a Secret whose value a secret source keeps the source in `source`
 and the child Run that resolved it there in `sourceRun`, and `refused`
 with the reason when no value was given. A call for the password of the
@@ -186,14 +188,31 @@ The kernel keeps a summary of its workspace in the store folder, for
 another workspace. Its format is in
 [`workspace.md`](workspace.md#summaries-and-stores-left-behind).
 
+## Folders of objects
+
+Each object of a kind with [steps](package.md#steps) may have a folder for files and the state of
+a tool: `objects/<plural>.<group>/<name>` in the store folder, on the machine of the kernel.
+`self.dir` is its path. The kernel makes it, mode 0700, before the first step that reads `self.dir`,
+or as the Run ends when only the outputs of the action do, and puts nothing in it. It reaches no
+Host with `ssh`.
+
+It stays when the object is deleted, and an object of the same kind made again with that name
+finds it. A kind that wants it gone removes what is in it in a step of its `lifecycle.delete`.
+
+A backup does not have these folders, and `up1x store backup` names each that holds something.
+`up1x store restore`, `relink` and `fork` do not move them either: they stay in the store folder that
+they were made in. To take them along, copy `objects` from there into the store folder that
+`.up1x/store-path` names, while no kernel runs (`up1x kernel stop`). `up1x workspace remove` deletes
+them, and only with `--force` when one holds something.
+
 ## Backup and restore
 
 `up1x store backup <file>` asks the kernel (`api/backup`) for a copy of the
 store as it stands at one point in time, made with SQLite `VACUUM INTO`
 while Runs go on. The file is new, has mode 0600, and is itself a store:
 objects, revisions, changes, Runs, logs, blobs (the content of
-`up1x-file` and `up1x-dir`), the audit log and the event log. It is a
-private copy of the workspace, not something to share.
+`up1x-file` and `up1x-dir`), the audit log and the event log, but not the
+[folders of objects](#folders-of-objects). It is a private copy of the workspace, not something to share.
 
 Without `--with-key` the values of Secrets and the sensitive blobs in the
 backup stay sealed with a key it does not hold. With `--with-key` the meta

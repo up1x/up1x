@@ -182,8 +182,7 @@ func TestACommandGetsTheValueOfASecretInput(t *testing.T) {
 func TestASecretInputThatTheCommandMayNotReadRunsNothing(t *testing.T) {
 	t.Parallel()
 	k := start(t)
-	// The kernel gives those of the Host too.
-	k.secrets = map[string]string{kept + "/value": "hunter2", "other/value": "hunter2"}
+	k.secrets = map[string]string{kept + "/value": "hunter2"}
 	ws := t.TempDir()
 	secret := map[string]any{"type": "string", "x-up1x-sensitive": true}
 	spec := map[string]any{"argv": []string{"touch", "ran"}, "inputs": map[string]any{"properties": map[string]any{
@@ -191,8 +190,8 @@ func TestASecretInputThatTheCommandMayNotReadRunsNothing(t *testing.T) {
 	}}}
 	for _, inputs := range []map[string]any{{"password": refTo("other")}, {"login": map[string]any{"pin": refTo("other")}}} {
 		o := k.invoke("Command", "c", "run", spec, inputs, ws)
-		if message, _ := o.err["message"].(string); reason(o) != "SecretNotReferenced" || !strings.Contains(message, "in secrets of the Command") {
-			t.Errorf("run with %v = %v, want it refused, and how to allow it", inputs, o.err)
+		if reason(o) != "SecretNotReferenced" {
+			t.Errorf("run with %v = %v, want it refused as the kernel does", inputs, o.err)
 		}
 	}
 	// A secret never goes to the arguments, though the Command may read it.
@@ -224,6 +223,46 @@ func secretAndArgs(more map[string]any) (spec, inputs map[string]any) {
 
 // printed is what secretAndArgs prints when the password is hunter2-value.
 var printed = "own\x00" + strings.Join(awkward, "\x00") + "\x00hunter2-value"
+
+func TestExecGetsSecretsAsVariables(t *testing.T) {
+	k, dir := fakeSSH(t)
+	keyed := maps.Clone(server)
+	keyed["ssh"] = map[string]any{"address": "10.0.0.9", "identity": refTo("key")}
+	k.secrets = map[string]string{"s/value": "hunter2-value", "key/value": "hunter2-key"}
+	inputs := func(script string, secrets, env map[string]any) map[string]any {
+		return map[string]any{"args": []any{"sh", "-c", script}, "secrets": secrets, "env": env}
+	}
+	for name, tt := range map[string]struct {
+		host   string
+		spec   map[string]any
+		invoke func(string, string, string, map[string]any, map[string]any, string) outcome
+	}{"on this machine": {"local", nil, k.invoke}, "over ssh": {"server", server, k.invoke}, "over ssh, as root": {"server", server, k.invokeRoot}} {
+		if o := tt.invoke("Host", tt.host, "exec", tt.spec, inputs(`printf %s "$TOKEN"`, map[string]any{"TOKEN": refTo("s")}, nil), t.TempDir()); o.err != nil || o.logs["stdout"] != "hunter2-value" {
+			t.Errorf("%s: exec = %v, stdout %q, want the value", name, o.err, o.logs["stdout"])
+		}
+		if tt.host != "local" && strings.Contains(strings.Join(argsOf(t, dir), "\n"), "hunter2") {
+			t.Errorf("%s: the arguments of ssh hold the value", name)
+		}
+	}
+	for name, tt := range map[string]struct {
+		host    string
+		spec    map[string]any
+		secrets map[string]any
+		env     map[string]any
+		reason  string
+	}{
+		"one that the kernel does not give": {"local", nil, map[string]any{"TOKEN": refTo("other")}, nil, "SecretNotReferenced"},
+		"the key of the Host":               {"server", keyed, map[string]any{"TOKEN": refTo("key")}, nil, "SecretNotReferenced"},
+		"a name that env has too":           {"local", nil, map[string]any{"TOKEN": refTo("s")}, map[string]any{"TOKEN": "x"}, "InvalidInput"},
+		"a value itself":                    {"local", nil, map[string]any{"TOKEN": "x"}, nil, "InvalidInput"},
+	} {
+		ws := t.TempDir()
+		if o := k.invoke("Host", tt.host, "exec", tt.spec, inputs("touch ran", tt.secrets, tt.env), ws); reason(o) != tt.reason {
+			t.Errorf("%s = %v, want %s", name, o.err, tt.reason)
+		}
+		wantNoFile(t, filepath.Join(ws, "ran"))
+	}
+}
 
 func TestRemoteCommandsGetTheirArgumentsAndSecretInputs(t *testing.T) {
 	k, dir := fakeSSH(t)

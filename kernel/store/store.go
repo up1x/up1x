@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -288,6 +289,7 @@ func (s *Store) view(ctx context.Context, fn func(*sql.Tx) error) (err error) {
 // function given to Store.Tx.
 type Tx struct {
 	tx    *sql.Tx
+	dir   string // the folder of the store
 	now   time.Time
 	scope string // the id of the store
 	// workspace is the real path of the workspace as the store has it
@@ -302,6 +304,10 @@ type Tx struct {
 	wrote         map[object.Key]struct{} // the keys of written
 	committed     []func()                // what OnCommit was given
 }
+
+// ObjectsDir returns the folder for the files that the steps of objects keep: each object
+// has the folder <plural>.<group>/<name> in it.
+func (t *Tx) ObjectsDir() string { return ObjectsDir(t.dir) }
 
 // OnCommit calls fn once t has committed, before another write transaction begins, for
 // what is kept in memory of the store to change with it. fn must not use the store.
@@ -331,7 +337,7 @@ func (s *Store) Tx(ctx context.Context, fn func(*Tx) error) (err error) {
 	if err != nil {
 		return fmt.Errorf("begin store transaction: %w", err)
 	}
-	t := &Tx{tx: sqlTx, now: s.now(), scope: s.id, workspace: s.Workspace(), maxEventBytes: s.maxEventBytes}
+	t := &Tx{tx: sqlTx, dir: filepath.Dir(s.path), now: s.now(), scope: s.id, workspace: s.Workspace(), maxEventBytes: s.maxEventBytes}
 	committed := false
 	defer func() {
 		if !committed {

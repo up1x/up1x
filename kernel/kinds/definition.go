@@ -1,5 +1,10 @@
 package kinds
 
+import (
+	"cmp"
+	"strings"
+)
+
 // DefinitionSpec declares a kind: its names, owner, schema, Actions and,
 // for a Composition, its children. An Interface is a Definition with
 // Abstract set.
@@ -29,6 +34,12 @@ type Names struct {
 	Singular   string   `json:"singular,omitzero"`
 	ShortNames []string `json:"shortNames,omitzero"`
 	Categories []string `json:"categories,omitzero"`
+}
+
+// AsSingular returns the singular name of the kind, as a reference <kind>/<name> and a key
+// of refs write it, such as host in host/local: the one written, or the Kind in lowercase.
+func (n Names) AsSingular() string {
+	return cmp.Or(n.Singular, strings.ToLower(n.Kind))
 }
 
 // Owner says who writes the status of a kind and runs its Actions: a

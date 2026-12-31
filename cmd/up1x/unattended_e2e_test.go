@@ -30,7 +30,8 @@ func TestAScheduleThatWillNotRunByItselfIsWarnedOf(t *testing.T) {
 	const root = "up1x: 1\nproject: { name: shop }\n" +
 		"commands:\n  backup: { argv: [\"true\"] }\n  tidy: { argv: [\"true\"] }\n" +
 		"workflows:\n  night:\n    steps:\n      - { name: look, target: host/local, action: probe }\n      - parallel:\n          - { name: clean, target: command/tidy, action: run }\n" +
-		"sources:\n  nightly: { type: cron, schedule: \"0 2 * * *\" }\n"
+		"sources:\n  nightly: { type: cron, schedule: \"0 2 * * *\" }\npackages: [./pkgs/site]\nsites: { blog: {} }\n"
+	w.write("pkgs/site/up1x-package.yaml", publishPackage)
 	trigger := func(target, action string) string {
 		return "triggers:\n  save: { source: source/nightly, run: [{ target: " + target + ", action: " + action + " }] }\n"
 	}
@@ -56,7 +57,17 @@ func TestAScheduleThatWillNotRunByItselfIsWarnedOf(t *testing.T) {
 		"a Command that a Policy allows for the Trigger": {trigger("command/backup", "run") + allowIf("event", "plugin:events", 0), "", ""},
 		"a Workflow whose step a Policy allows for it":   {trigger("workflow/night", "run") + allowIf("orchestrator", "plugin:flow", 1), "", ""},
 		"a Workflow that a Policy denies":                {trigger("workflow/night", "run") + "policies: [{ name: no, kind: Workflow, action: run, deny: not at night }]\n", "", ""},
-		"a Trigger that is stopped":                      {strings.Replace(trigger("command/backup", "run"), "{ source:", "{ suspend: true, source:", 1), "", ""},
+		"steps of a kind": {
+			trigger("site/blog", "publish"),
+			"the Run of site/blog that Trigger/save makes waits for an approval each time: Host/local: nothing says that it can be undone",
+			`{ name: site-blog-publish-event, kind: Site, action: publish, via: event, when: "object.metadata.name == 'blog'", allow: true }`,
+		},
+		"steps of a kind that a Policy allows": {trigger("site/blog", "publish") + "policies: [{ name: free, kind: Site, action: publish, via: event, allow: true }]\n", "", ""},
+		"steps of a kind that says it":         {trigger("site/blog", "check"), "", ""},
+		"steps of a kind, one of them of root": {
+			trigger("site/blog", "install"), "the Run of site/blog that Trigger/save makes waits for an approval each time: Host/local: it cannot be undone, and Host/local: it runs as root", "change what asks for it",
+		},
+		"a Trigger that is stopped": {strings.Replace(trigger("command/backup", "run"), "{ source:", "{ suspend: true, source:", 1), "", ""},
 		"a Command that a Policy has a person see": {
 			trigger("command/backup", "run") + "policies: [{ name: look, kind: Command, action: run, approve: owner }]\n",
 			"the Run of command/backup that Trigger/save makes waits for an approval each time: nothing says that it can be undone, and the Policy look asks first", "change what asks for it",
@@ -94,6 +105,28 @@ func TestAScheduleThatWillNotRunByItselfIsWarnedOf(t *testing.T) {
 		t.Errorf("an apply of something else says %q", r.stderr)
 	}
 }
+
+// publishPackage has the kind Site, whose actions have steps: publish, of which nobody says that
+// it can be undone, with an input that only the event gives, check, of which the kind does,
+// and install, which runs as root.
+const publishPackage = `package: { name: site, version: 1.0.0 }
+---
+apiVersion: up1x.dev/v1alpha1
+kind: Definition
+metadata: { name: sites.site.example.com }
+spec:
+  group: site.example.com
+  names: { kind: Site, plural: sites, singular: site }
+  shorthand: sites
+  owner: { compose: true }
+  versions: [{ name: v1, schema: { spec: { type: object } } }]
+  actions:
+    - name: publish
+      inputs: { type: object, required: [note], properties: { note: { type: string } } }
+      steps: [{ target: host/local, action: exec, when: inputs.note != 'no', with: { args: [echo, "${inputs.note}"] } }]
+    - { name: check, traits: { reversibility: reversible }, steps: [{ target: host/local, action: exec, with: { args: [echo, ok] } }] }
+    - { name: install, traits: { reversibility: reversible }, steps: [{ target: host/local, action: exec-root, with: { args: [echo, ok] } }] }
+`
 
 func TestThePolicyThatACheckSuggestsLetsItsTargetRunAlone(t *testing.T) {
 	t.Parallel()

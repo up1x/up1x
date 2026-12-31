@@ -66,7 +66,8 @@ workflows and web APIs are in it.
 | I want to ... | Read ... |
 | --- | --- |
 | try up1x step by step | [Get started](docs/getting-started.md) |
-| use a web API or a tool of my own with it | [Make a kind of your own](docs/packages.md) |
+| use a tool of my own with it | [Make your own kind](docs/kinds.md) |
+| use a web API with it | [Turn a web API into a kind](docs/packages.md) |
 | install, update or remove up1x | [Install](docs/install.md) |
 | understand its words, such as Object, Run and Policy | [How up1x works](docs/concepts.md) |
 | use it from an AI agent | [Use up1x from an AI agent](docs/ai-agent.md) |

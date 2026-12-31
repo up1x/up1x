@@ -2,7 +2,6 @@ package catalog
 
 import (
 	"fmt"
-	"slices"
 	"time"
 
 	"github.com/up1x/up1x/kernel/expr"
@@ -89,7 +88,7 @@ func (k *Kind) TypedOutputs(action string) map[string]string {
 // a Composition runs no plugin, so none bounds it.
 func (k *Kind) CheckTimeout(action string, ms int64) error {
 	a := k.Action(action)
-	if a == nil || ms == 0 || k.composition != nil {
+	if a == nil || ms == 0 || k.Spec.Owner.Compose {
 		return nil
 	}
 	longest, err := a.LongestTimeout()
@@ -138,11 +137,14 @@ func (k *Kind) Traits(action string, base kinds.Traits, self map[string]any) (ki
 		out = out.Heavier(o.Traits)
 	}
 	// Who writes the Interface says it for every kind that implements it.
-	out.Assumed = out.Assumed && !slices.ContainsFunc(k.implementations, func(im *Implementation) bool {
-		return slices.ContainsFunc(im.Interface.Spec.Actions, func(ia kinds.Action) bool {
-			return im.Actions[ia.Name] == action && ia.Traits != nil && ia.Traits.Reversibility == kinds.Irreversible
-		})
-	})
+	for _, im := range k.implementations {
+		for _, ia := range im.Interface.Spec.Actions {
+			if im.Actions[ia.Name] == action && ia.Traits != nil {
+				out.Assumed = out.Assumed && ia.Traits.Reversibility != kinds.Irreversible
+				out.IdempotentAssumed = out.IdempotentAssumed && (ia.Traits.Idempotent == nil || *ia.Traits.Idempotent)
+			}
+		}
+	}
 	return out, nil
 }
 
@@ -168,7 +170,7 @@ func (k *Kind) MostTraits(action string, base kinds.Traits) kinds.Traits {
 // HeaviestTraits returns the heaviest traits that the action named action may
 // have for any object of the kind, as MostTraits does. Those of an action of a
 // Composition come from the actions it calls: what a slot or an orchestrator leads
-// to is not known, and counts as the heaviest of all.
+// to is not known, and counts as the heaviest of all, whatever the action says of its steps.
 func (k *Kind) HeaviestTraits(action string) kinds.Traits {
 	return k.heaviestTraits(action, map[*kinds.Action]kinds.Traits{})
 }
@@ -183,6 +185,8 @@ func (k *Kind) heaviestTraits(action string, known map[*kinds.Action]kinds.Trait
 	if t, ok := known[a]; ok {
 		return t
 	}
+	// What leads back to the action is not known either.
+	known[a] = kinds.Worst()
 	base := a.Traits.Complete()
 	switch {
 	case a.Orchestrates:
@@ -190,10 +194,11 @@ func (k *Kind) heaviestTraits(action string, known map[*kinds.Action]kinds.Trait
 	case k.composition != nil:
 		var ts []kinds.Traits
 		if ca := k.composition.Actions[action]; ca != nil {
+			claim := k.MostTraits(action, a.Traits.Complete())
 			for _, call := range ca.Calls {
 				t := kinds.Worst()
-				if call.Child != nil {
-					t = call.Child.Kind.heaviestTraits(call.Action, known)
+				if call.Interface == nil {
+					t = call.Callee().heaviestTraits(call.Action, known).Filled(claim)
 				}
 				ts = append(ts, t)
 			}
@@ -205,6 +210,36 @@ func (k *Kind) heaviestTraits(action string, known map[*kinds.Action]kinds.Trait
 	}
 	known[a] = k.MostTraits(action, base)
 	return known[a]
+}
+
+// OpenStep returns the path of the first step, or of one below it, of the action named action
+// of which nobody wrote whether it can be undone: neither its action, nor the action that has
+// the step. It is empty when there is none.
+func (k *Kind) OpenStep(action string) string {
+	return k.openStep(action, map[*kinds.Action]bool{})
+}
+
+// openStep is OpenStep. seen holds the actions that it looked at.
+func (k *Kind) openStep(action string, seen map[*kinds.Action]bool) string {
+	a := k.Action(action)
+	if a == nil || k.composition == nil || k.composition.Actions[action] == nil || seen[a] {
+		return ""
+	}
+	seen[a] = true
+	claim := k.MostTraits(action, a.Traits.Complete())
+	for _, call := range k.composition.Actions[action].Calls {
+		if call.Interface != nil {
+			continue
+		}
+		to := call.Callee()
+		if below := to.openStep(call.Action, seen); below != "" {
+			return call.ID + "/" + below
+		}
+		if t := to.HeaviestTraits(call.Action).Filled(claim); t.Assumed && t.Effect == kinds.EffectWrite {
+			return call.ID
+		}
+	}
+	return ""
 }
 
 // Agentic reports whether the action named action is agentic: its

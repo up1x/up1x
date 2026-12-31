@@ -85,6 +85,7 @@ type mcpAnswer struct {
 
 // mcpResult is what the tests read of the result of a tool.
 type mcpResult struct {
+	Step               string
 	Run, Phase, DiffID string
 	Runs               []struct{ Run, Phase string }
 	Error              struct{ Reason, Message string }
@@ -96,6 +97,15 @@ type mcpResult struct {
 	Status struct{ Phase string }
 	Items  []struct {
 		Metadata struct{ Name string }
+		// Spec is that of an Input.
+		Spec struct {
+			Plan struct {
+				Nodes []struct {
+					Step, When string
+					Finally    bool
+				}
+			}
+		}
 	}
 }
 

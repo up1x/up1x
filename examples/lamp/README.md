@@ -1,6 +1,6 @@
 # lamp
 
-The workspace at the end of [the guide to a kind of your own](../../docs/packages.md):
+The workspace at the end of [the guide to a kind for a web API](../../docs/packages.md):
 the local Package `lamp` makes the kind `Lamp` from the web API of a lamp, without a
 program. Its action `show` reads, so it never asks; `on` runs at once for you, by the
 Policy, and an AI agent waits for your approval.

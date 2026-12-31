@@ -1,0 +1,32 @@
+package: { name: archive, version: 0.1.0 }
+---
+kind: Definition
+metadata: { name: archives.archive.example.com }
+spec:
+  names: { kind: Archive, plural: archives }
+  shorthand: archives
+  schema:
+    required: [folder]
+    properties:
+      folder: { type: string, description: The folder to pack. }
+      token: { type: object, x-up1x-ref: { kind: up1x.dev/Secret }, description: The token that send.sh needs. }
+  actions:
+    - name: make
+      description: Pack the folder, and send the archive when there is a token.
+      traits: { reversibility: reversible, idempotent: true }
+      steps:
+        - target: host/local
+          action: exec
+          with: { args: [tar, -czf, "${self.dir}/new.tgz", "${self.spec.folder}"] }
+        - name: size
+          target: host/local
+          action: exec
+          with: { args: [sh, -c, 'wc -c < "$0"', "${self.dir}/new.tgz"], output: integer }
+        - name: send
+          when: has(self.spec.token) && steps.size.outputs.value < 1000000
+          target: host/local
+          action: exec
+          with: { args: [sh, send.sh, "${self.dir}/new.tgz"], secrets: { TOKEN: "${self.spec.token}" } }
+      finally:
+        - { target: host/local, action: exec, with: { args: [rm, -f, "${self.dir}/new.tgz"] } }
+      outputs: { bytes: "${steps.size.outputs.value}" }

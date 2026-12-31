@@ -30,6 +30,11 @@ import (
 // it names itself.
 func newGrantEnv(t *testing.T, rules ...string) *lcEnv {
 	t.Helper()
+	return newGrantEnvWith(t, grantFiles(), rules...)
+}
+
+// grantFiles are the files of newGrantEnv.
+func grantFiles() map[string]string {
 	files := fileSvcFiles()
 	files["pkgs/svc/defs/db.yaml"] = strings.Replace(files["pkgs/svc/defs/db.yaml"], "            size: { type: integer }\n",
 		"            size: { type: integer }\n            key: { type: object, x-up1x-ref: { kind: up1x.dev/Secret } }\n", 1)
@@ -46,6 +51,12 @@ func newGrantEnv(t *testing.T, rules ...string) *lcEnv {
 	files["pkgs/svc/defs/unit.yaml"] = composedKind("Unit", "units", "name: { type: string }",
 		"    - { id: web, template: { apiVersion: svc.example.com/v1, kind: App, spec: { token: { secret: \"${self.spec.name}\", key: value }, "+
 			"test: { do: secret, refs: [{ secret: \"${self.spec.name}\", key: value }] } } } }\n")
+	return files
+}
+
+// newGrantEnvWith is newGrantEnv for the workspace of files.
+func newGrantEnvWith(t *testing.T, files map[string]string, rules ...string) *lcEnv {
+	t.Helper()
 	e, stop := newStoppableEnv(t, files, nil)
 	kernel := func(kind, name, spec string) object.Object {
 		return object.Object{APIVersion: kinds.APIVersion, Kind: kind, Metadata: object.Meta{Name: name}, Spec: kerneltest.Map(t, spec)}
@@ -55,7 +66,6 @@ func newGrantEnv(t *testing.T, rules ...string) *lcEnv {
 		kernel(kinds.RoleBinding, "dev", `{"role": "dev", "subjects": ["user:budi"]}`),
 		kernel(kinds.RoleBinding, "owner", `{"role": "owner", "subjects": ["user:siti", "user:upik"]}`),
 	}
-	values := secret.New(secret.Options{Store: e.store, Dir: e.store.Workspace(), Keyring: secret.NoKeyring{}})
 	for _, team := range []string{"prod", "dev"} {
 		s := kernel(kinds.Secret, team+"-key", `{}`)
 		s.Metadata.Labels = map[string]string{"team": team}
@@ -63,15 +73,26 @@ func newGrantEnv(t *testing.T, rules ...string) *lcEnv {
 	}
 	e.apply(objs...)
 	for _, team := range []string{"prod", "dev"} {
-		err := values.Set(t.Context(), secret.SetRequest{Secret: object.Key{Name: team + "-key"}, Value: secret.NewValue([]byte("the value of " + team)), Principal: upik, Surface: principal.CLI})
-		if err != nil {
-			t.Fatal(err)
-		}
+		e.setSecret(team+"-key", "the value of "+team)
 	}
 	e.applier.Serve = true
 	stop()
 	e.restart()
 	return e
+}
+
+// secrets returns the values of the Secrets of the store of e.
+func (e *lcEnv) secrets() *secret.Values {
+	return secret.New(secret.Options{Store: e.store, Dir: e.store.Workspace(), Keyring: secret.NoKeyring{}})
+}
+
+// setSecret writes the value of the Secret named name.
+func (e *lcEnv) setSecret(name, val string) {
+	e.t.Helper()
+	err := e.secrets().Set(e.t.Context(), secret.SetRequest{Secret: object.Key{Name: name}, Value: secret.NewValue([]byte(val)), Principal: upik, Surface: principal.CLI})
+	if err != nil {
+		e.t.Fatal(err)
+	}
 }
 
 const (

@@ -84,6 +84,7 @@ func (c *Created) Advance(e Event, lifecycle, message string, now time.Time) err
 		st.Waiting = nil
 	}
 	if o.Phase.Final() {
+		st.Cancelling, st.Judged = false, nil
 		st.FinishedAt = now.UTC().Format(time.RFC3339Nano)
 		if o.Phase != kinds.PhaseSucceeded {
 			st.Error = &kinds.RunError{Code: o.Code, Reason: o.Reason, Message: cutText(message), Retryable: o.Retryable}
@@ -277,10 +278,11 @@ func (c Created) changedOutputs() bool {
 	return c.Record.Object.Metadata.Labels[LabelSettle] == SettleOutputs
 }
 
-// settlesLater reports whether what reads the outputs that c changed waits for an
-// orchestrator above c that has not ended: rendered again, it would make that one
-// Stale before its next step. A Run on a Composition in between renders its children
-// with those outputs anyway, as it goes on to its next call.
+// settlesLater reports whether what reads the outputs that c changed waits for a Run above c
+// that has not ended, of an orchestrator or of an action with steps: rendered again, it would
+// stop that one before its next step, or make the step Stale. A Run on a Composition that
+// converges or deletes its children renders them with those outputs anyway, as it goes on to
+// the next one.
 func settlesLater(ctx context.Context, tx *store.Tx, c Created) (bool, error) {
 	for at := c; at.Spec.ParentRun != ""; {
 		parent, err := Get(ctx, tx, at.Spec.ParentRun)
@@ -290,7 +292,9 @@ func settlesLater(ctx context.Context, tx *store.Tx, c Created) (bool, error) {
 		if err != nil {
 			return false, err
 		}
-		if parent.Status.Orchestrator && !parent.Status.Phase.Final() {
+		labels := at.Record.Object.Metadata.Labels
+		ofSteps := parent.Status.Orchestrator || labels[LabelParentRun] != "" && labels[LabelStep] != ""
+		if ofSteps && !parent.Status.Phase.Final() {
 			return true, nil
 		}
 		at = parent

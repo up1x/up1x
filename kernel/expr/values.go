@@ -152,6 +152,17 @@ func (vs *Values) Refs() []string {
 	return vs.collect((*Template).Refs)
 }
 
+// Reads reports whether a template reads the member of a variable that path names, as
+// Program.Reads does.
+func (vs *Values) Reads(path ...string) bool {
+	for _, t := range vs.templates {
+		if slices.ContainsFunc(t.parts, func(pt part) bool { return pt.prg != nil && pt.prg.Reads(path...) }) {
+			return true
+		}
+	}
+	return false
+}
+
 func (vs *Values) collect(f func(*Template) []string) []string {
 	var out []string
 	for _, t := range vs.templates {
@@ -174,6 +185,58 @@ func (vs *Values) JSONType(ptr string) (string, bool) {
 		return "string", true
 	}
 	return t.parts[0].prg.JSONType()
+}
+
+// Schema returns a JSON Schema of what Eval gives with into, as far as the types of the
+// templates tell.
+func (vs *Values) Schema(into *schema.Schema) map[string]any {
+	var n schema.Node
+	if into != nil {
+		n = into.Root()
+	}
+	return vs.schemaAt(n, vs.value, "")
+}
+
+func (vs *Values) schemaAt(n schema.Node, v any, ptr string) map[string]any {
+	if t, ok := vs.templates[ptr]; ok && len(t.parts) == 1 && t.parts[0].prg != nil {
+		s := t.parts[0].prg.schema()
+		// As fit does; the type of one that may be null besides comes first.
+		if ts, nullable := s["type"].([]any); nullable && becomesText(ts[0]) && n.OnlyStrings() {
+			ts[0] = "string"
+		} else if becomesText(s["type"]) && n.OnlyStrings() {
+			s["type"] = "string"
+		}
+		return s
+	}
+	switch x := v.(type) {
+	case string:
+		return map[string]any{"type": "string"}
+	case map[string]any:
+		props := map[string]any{}
+		for k, item := range x {
+			props[k] = vs.schemaAt(n.Property(k), item, string(jsontext.Pointer(ptr).AppendToken(k)))
+		}
+		return map[string]any{"type": "object", "properties": props}
+	}
+	return map[string]any{}
+}
+
+// becomesText reports whether a value of the JSON type t becomes its text where a schema takes
+// only text.
+func becomesText(t any) bool { return t == "integer" || t == "boolean" }
+
+// Only returns vs, whose value is an object, with no member but name, for a caller that
+// goes on when that one fails to evaluate.
+func (vs *Values) Only(name string) *Values {
+	m, _ := vs.value.(map[string]any)
+	out := &Values{value: map[string]any{name: m[name]}, templates: map[string]*Template{}}
+	at := string(jsontext.Pointer("").AppendToken(name))
+	for ptr, t := range vs.templates {
+		if ptr == at || strings.HasPrefix(ptr, at+"/") {
+			out.templates[ptr] = t
+		}
+	}
+	return out
 }
 
 // Eval returns a copy of the value with each template replaced by the value

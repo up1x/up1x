@@ -36,12 +36,12 @@ func (p *Prepared) actions(ctx context.Context, res *Result) error {
 	var ps problems
 	for i := range k.Spec.Actions {
 		a := &k.Spec.Actions[i]
-		traits, err := p.traits(ctx, res, a, self)
+		traits, claim, err := p.traits(ctx, res, a, self)
 		if err != nil {
 			ps.add("/spec", "%v", err)
 			continue
 		}
-		out := Action{Traits: traits, Assumed: traits.Assumed, Agentic: k.Agentic(a.Name), CallsUnknown: p.callsUnknown(ctx, res, a), CallerDir: p.callerDir(ctx, res, a)}
+		out := Action{Traits: traits, Assumed: traits.Assumed, IdempotentAssumed: traits.IdempotentAssumed, Claim: claim, Agentic: k.Agentic(a.Name), CallsUnknown: p.callsUnknown(ctx, res, a), CallerDir: p.callerDir(ctx, res, a)}
 		timeout, err := timeoutOf(a, res.Spec)
 		if err != nil {
 			at := "/spec"
@@ -84,27 +84,29 @@ func (p *Prepared) actions(ctx context.Context, res *Result) error {
 	return ps.err()
 }
 
-// traits returns the effective traits of the action a for self. Of a child that is left,
-// each traitsWhen counts as holding when one cannot be told from what is stored.
-func (p *Prepared) traits(ctx context.Context, res *Result, a *kinds.Action, self map[string]any) (kinds.Traits, error) {
-	base := p.baseTraits(ctx, res, a)
-	t, err := p.kind.Traits(a.Name, base, self)
-	if err != nil && p.left() {
-		return p.kind.MostTraits(a.Name, base), nil
+// traits returns the effective traits of the action a for self and, for one with steps, its
+// Action.Claim: the same of what its Definition writes alone. Of a child that is left, each
+// traitsWhen counts as holding when one cannot be told from what is stored.
+func (p *Prepared) traits(ctx context.Context, res *Result, a *kinds.Action, self map[string]any) (traits, claim kinds.Traits, err error) {
+	heavier := func(base kinds.Traits) (kinds.Traits, error) {
+		t, err := p.kind.Traits(a.Name, base, self)
+		if err != nil && p.left() {
+			return p.kind.MostTraits(a.Name, base), nil
+		}
+		return t, err
 	}
-	return t, err
-}
-
-// baseTraits returns the traits of the action a as its Definition writes
-// them, or, for an action of a Composition, as its calls derive them.
-func (p *Prepared) baseTraits(ctx context.Context, res *Result, a *kinds.Action) kinds.Traits {
+	if claim, err = heavier(a.Traits.Complete()); err != nil {
+		return claim, claim, err
+	}
 	if comp := p.kind.Composition(); comp != nil {
-		return p.composedTraits(ctx, res, comp, a)
+		traits, err = heavier(p.composedTraits(ctx, res, comp, a, claim))
+		return traits, claim, err
 	}
 	if a.Orchestrates {
-		return orchestratedTraits(res, a)
+		traits, err = heavier(orchestratedTraits(res, a))
+		return traits, kinds.Traits{}, err
 	}
-	return a.Traits.Complete()
+	return claim, kinds.Traits{}, nil
 }
 
 // fromPath returns the path of the timeoutFrom of a, or "" without one.

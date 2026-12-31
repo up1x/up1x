@@ -88,7 +88,7 @@ func (a callee) composed(ctx context.Context, tx *store.Tx, calls []*catalog.Com
 	for _, cc := range calls {
 		if cc.Child == nil {
 			var c call
-			if err := slotCall(ctx, tx, a.env, a.res, cc, &c); err != nil {
+			if err := otherCall(ctx, tx, a.env, a.res, cc, &c); err != nil {
 				return nil, err
 			}
 			if c.missing == "" {

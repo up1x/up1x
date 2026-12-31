@@ -1276,7 +1276,7 @@ func TestAPackageWithACompositionThatResolvesSecretsIsNotInstalled(t *testing.T)
 			"  group: safe.example.com\n  names: { kind: Safe, plural: safes, singular: safe }\n  owner: { compose: true }\n" +
 			"  versions: [{ name: v1, served: true, storage: true, schema: { spec: { type: object } } }]\n" +
 			"  implements: [{ interface: secretsource.up1x.dev/v1 }]\n  compose: []\n" +
-			"  actions: [{ name: resolve, calls: [] }]\n",
+			"  actions: [{ name: resolve }]\n",
 	})
 	const want = "Safe is a Composition, which cannot implement secretsource.up1x.dev/v1 yet"
 	if res, err := e.ws.Trust(t.Context(), apply.TrustRequest{Principal: owner}); err == nil || !strings.Contains(err.Error(), want) {

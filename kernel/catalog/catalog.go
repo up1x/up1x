@@ -79,6 +79,11 @@ func (k *Kind) Abstract() bool {
 	return k.Spec != nil && k.Spec.Abstract
 }
 
+// Singular returns Names.AsSingular of the kind.
+func (k *Kind) Singular() string {
+	return k.Names.AsSingular()
+}
+
 // Action returns the action of the kind named name, or nil.
 func (k *Kind) Action(name string) *kinds.Action {
 	if k.Spec == nil {
@@ -181,17 +186,22 @@ func (c *Catalog) Kinds() []*Kind {
 
 // NotFoundError reports a name that no installed kind or Interface answers to.
 type NotFoundError struct {
-	// Name is <group>/v<N> for an Interface.
-	Name      string
-	Interface bool
+	// Name is <group>/v<N> for an Interface, and <singular> or <singular>.<group> for the
+	// kind of a Reference.
+	Name                 string
+	Interface, Reference bool
 	// meant is what similar.Suggest gives for the kind that was likely meant.
 	meant string
 }
 
 // Error implements the error interface.
 func (e *NotFoundError) Error() string {
-	if e.Interface {
+	switch {
+	case e.Interface:
 		return "no installed Interface is " + e.Name
+	case e.Reference:
+		return fmt.Sprintf("no kind from a Package is named %q", e.Name) +
+			cmp.Or(e.meant, "; write the singular name of a kind, maybe with its group, such as service or service.runtime.example.com")
 	}
 	return fmt.Sprintf("no installed kind is named %q", e.Name) + e.meant
 }
@@ -274,6 +284,38 @@ func (c *Catalog) meant(name string) string {
 		n = group + "/" + n
 	}
 	return fmt.Sprintf("; did you mean %q?", n)
+}
+
+// Referred returns the kind from a Package, not an Interface, that the kind part of a
+// reference <kind>/<name> names: <singular> or <singular>.<group>.
+func (c *Catalog) Referred(name string) (*Kind, error) {
+	singular, group, qualified := strings.Cut(name, ".")
+	var found []*Kind
+	var all []string
+	for _, k := range c.Kinds() {
+		if k.Origin != kinds.OriginPackage || k.Abstract() {
+			continue
+		}
+		if all = append(all, k.Singular()); k.Singular() != singular {
+			continue
+		}
+		if qualified && k.Group != group {
+			continue
+		}
+		found = append(found, k)
+	}
+	switch len(found) {
+	case 0:
+		return nil, &NotFoundError{Name: name, Reference: true, meant: similar.Suggest(singular, all)}
+	case 1:
+		return found[0], nil
+	}
+	forms := make([]string, len(found))
+	for i, k := range found {
+		forms[i] = k.Singular() + "." + k.Group
+	}
+	slices.Sort(forms)
+	return nil, fmt.Errorf("%q may be any of %s; write the kind with its group", name, strings.Join(forms, ", "))
 }
 
 // Interface returns the Interface written name, as <group>/v<N>.

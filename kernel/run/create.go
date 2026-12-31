@@ -52,9 +52,16 @@ const (
 	// spec.parentRun does: clients find by it what a Run made. The kernel
 	// alone sets it.
 	LabelChildOf = "up1x.dev/child-of"
+	// LabelCausedBy holds the name of the Run that made a converge due, as it changed an
+	// output that the target of the converge reads: clients find by it what follows from a Run.
+	LabelCausedBy = "up1x.dev/caused-by"
 	// LabelResolvesFor holds the name of the Run for which a child Run
 	// resolves the value of a Secret from a secret source.
 	LabelResolvesFor = "up1x.dev/resolves-for"
+	// LabelStep holds the name of the step that a child Run is, or step-<n> of one of an
+	// action of a Composition without a name. Clients show it, as many steps have the same
+	// target and action.
+	LabelStep = "up1x.dev/step"
 	// LabelSettle is SettlePending on a Run of the lifecycle of its target, on
 	// a Composition or that was SettleOutputs, that has ended, whose outcome the
 	// kernel has not written into the target yet.
@@ -62,8 +69,8 @@ const (
 )
 
 // The values of LabelSettle. SettleOutputs is that of another Run that changed
-// status.outputs of its target, until it has ended and so has every orchestrator
-// above it: what reads those outputs renders again then, not under its next step.
+// status.outputs of its target, until it has ended and so has every Run above it whose step
+// it is part of: what reads those outputs renders again then, not under the next step.
 const (
 	SettlePending = "pending"
 	SettleOutputs = "outputs"
@@ -112,7 +119,7 @@ type Request struct {
 	OnBehalfOf string
 	ParentRun  string
 	RetryOf    string
-	// FromStart, with RetryOf, runs every step of an orchestrator, or call of a
+	// FromStart, with RetryOf, runs every step of an orchestrator, or of a
 	// Composition, again.
 	FromStart bool
 	// FromScope, for a Run of the adopt of the lifecycle, takes over only
@@ -127,6 +134,11 @@ type Request struct {
 	// Composed reports a child Run of a Run on a Composition, whose key is
 	// <parentRun>/<id>: it inherits the decision of its parent.
 	Composed bool
+	// Step is the name of the step of the action of a Composition that a child Run is, or
+	// empty for a child that its converge or its delete runs, and Claim what that action says
+	// of its steps, for what the action of the target leaves open.
+	Step  string
+	Claim kinds.Traits
 	// Orchestrated reports a child of an orchestrator, whose key is
 	// <parentRun>/<step>.
 	Orchestrated bool
@@ -249,6 +261,7 @@ func Create(ctx context.Context, tx *store.Tx, req Request) (Created, error) {
 	if err != nil {
 		return Created{}, err
 	}
+	info.Traits = info.Traits.Filled(req.Claim)
 	inSchema := req.Render.Inputs(action)
 	inputs, err := checkInputs(inSchema, req.Inputs, k.TypedOutputs(action))
 	if err != nil {
@@ -427,7 +440,7 @@ func runDigest(req Request, action string, inputs map[string]any) (string, error
 	if err != nil {
 		return "", err
 	}
-	subject.CallerDir = req.CallerDir
+	subject.CallerDir, subject.Traits = req.CallerDir, subject.Traits.Filled(req.Claim)
 	return subject.Digest()
 }
 
@@ -573,24 +586,27 @@ const ReasonRetryNotIdempotent = "RetryNotIdempotent"
 
 // prior returns the Run that the key of req matches, as existing does, or
 // the child that an earlier Run that its parent redrives reused, as
-// redriven does with digest, or refuses a new child of an orchestrator,
-// with traits, that noRetry refuses.
+// redriven does with digest, or refuses a new child of an orchestrator or of a
+// Composition, with traits, that noRetry refuses.
 func prior(ctx context.Context, tx *store.Tx, req Request, spec kinds.RunSpec, dedup, digest string, traits kinds.Traits) (Created, bool, error) {
 	found, ok, err := existing(ctx, tx, req, spec, dedup)
 	if err != nil || ok {
 		return found, ok, err
 	}
-	if found, ok, err = redriven(ctx, tx, req, spec, digest); err != nil || ok || !req.Orchestrated || mayRetry(traits) {
+	if found, ok, err = redriven(ctx, tx, req, spec, digest); err != nil || ok || !req.Orchestrated && !req.Composed || mayRetry(traits) {
 		return found, ok, err
 	}
-	return Created{}, false, noRetry(ctx, tx, spec)
+	return Created{}, false, noRetry(ctx, tx, spec, req.Composed)
 }
 
-// noRetry refuses a new child Run of an orchestrator, spec, on an action
+// noRetry refuses a new child Run, spec, on an action
 // that is not idempotent, when an earlier child of the same parent on the
 // same target and action failed, was cancelled or expired, or went stale after
-// it was invoked: whatever its key, the new one would run the action again.
-func noRetry(ctx context.Context, tx *store.Tx, spec kinds.RunSpec) error {
+// it was invoked. A plugin that orchestrates writes the key as it likes, so the new
+// one would run the action again whatever its key. The kernel writes that of a child of a
+// Composition, composed, so there only the same step again is.
+func noRetry(ctx context.Context, tx *store.Tx, spec kinds.RunSpec, composed bool) error {
+	step, _ := stepOf(spec)
 	runs, err := withLabels(ctx, tx, map[string]string{LabelTarget: spec.Target.UID})
 	if err != nil {
 		return err
@@ -599,6 +615,9 @@ func noRetry(ctx context.Context, tx *store.Tx, spec kinds.RunSpec) error {
 		p := c.Status.Phase
 		if c.Spec.ParentRun != spec.ParentRun || c.Spec.Action != spec.Action || c.Spec.DryRun ||
 			(p != kinds.PhaseFailed && p != kinds.PhaseCancelled && p != kinds.PhaseExpired && (p != kinds.PhaseStale || !c.Status.Invoked)) {
+			continue
+		}
+		if other, _ := stepOf(c.Spec); composed && other != step {
 			continue
 		}
 		return errorf(CodeDenied, ReasonRetryNotIdempotent,
@@ -668,17 +687,26 @@ func SubjectOf(rec store.Record, res *render.Result, action string, inputs map[s
 	return s, nil
 }
 
-// markParent labels rec, when it is a child Run, that req asks for, with its parent, and
+// markParent labels rec, when it is a child Run, that req asks for, with its parent and the
+// step that it is, and
 // one of a Run on a Composition or that resolves a Secret also as that.
 func markParent(rec *store.Record, req Request, key string) error {
 	if req.ParentRun != "" {
 		rec.Object.Metadata.Labels[LabelChildOf] = req.ParentRun
 	}
+	step := req.Step
+	if req.Orchestrated {
+		step, _ = stepOf(kinds.RunSpec{IdempotencyKey: key, ParentRun: req.ParentRun})
+	}
+	// A plugin may name its step as no label can.
+	if object.CheckName(step) == nil {
+		rec.Object.Metadata.Labels[LabelStep] = step
+	}
 	if !req.Composed && !req.Resolves {
 		return nil
 	}
 	if req.Composed && req.Resolves {
-		return errors.New("create run: a child either resolves a Secret or runs a call of a Composition")
+		return errors.New("create run: a child either resolves a Secret or is a step of a Composition")
 	}
 	if req.ParentRun == "" || !strings.HasPrefix(key, req.ParentRun+"/") {
 		return errors.New("create run: a child Run needs its parent and the key <parentRun>/<id>")

@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -52,7 +54,9 @@ const (
 type secretFound struct {
 	// via and viaField are the object that the target refers to and holds
 	// the reference, and the field of the target that refers to it; via is
-	// nil when the target holds the reference itself.
+	// nil when the target holds the reference itself. For a step that got it from
+	// the Run that made it, via is the object or the Run that holds it, or the Run of the
+	// step that gave it, and viaField the input of the step.
 	via      *store.AuditTarget
 	viaField string
 	field    string
@@ -157,7 +161,10 @@ func (iv *Invoker) refuseSecretRef(ctx context.Context, b *binding) error {
 // fields with x-up1x-ref, slots included. The references these objects
 // hold to further objects are not followed. The temporary Secrets of the
 // Run itself, which its sensitive inputs and secret Inputs made, are found
-// too. It returns the Run, where the
+// too, and what a step got from the Run that made it (passedOn). One that a
+// sensitive input holds is not found in another object, nor as the password of
+// a privilege: whoever chose the input would get what is there for up1x alone,
+// such as the key of a Host. It returns the Run, where the
 // reference was found, and the error to refuse with when it may not be
 // resolved.
 func (iv *Invoker) findSecretRef(ctx context.Context, b *binding, name, key string) (Created, secretFound, *jsonrpc.Error, error) {
@@ -174,18 +181,24 @@ func (iv *Invoker) findSecretRef(ctx context.Context, b *binding, name, key stri
 			return err
 		}
 		m := refMatcher{name: name, key: key}
-		if b.privilege != nil {
+		tg := b.target
+		input, err := iv.inputWith(ctx, tx, c, &m)
+		if err != nil {
+			return err
+		}
+		if b.privilege != nil && input == "" {
 			m.placeUID = b.privilege.placeUID
 		}
-		tg := b.target
 		if field, ok := m.match(tg.kind, tg.rec.Effective, tg.rec.Object.Metadata.UID); ok {
 			found = secretFound{field: field}
 			refused, err = iv.notGranted(ctx, tx, tg.rec, tg.holder, nil, name)
 			return err
 		}
 		var ok bool
-		if found, ok, err = oneHop(ctx, tx, cat, tg.rec, &m); err != nil {
-			return err
+		if input == "" {
+			if found, ok, err = oneHop(ctx, tx, cat, tg.rec, &m); err != nil {
+				return err
+			}
 		}
 		if ok {
 			refused, err = iv.notGranted(ctx, tx, tg.rec, tg.holder, found.via, name)
@@ -194,19 +207,187 @@ func (iv *Invoker) findSecretRef(ctx context.Context, b *binding, name, key stri
 		// The temporary Secrets of the Run: those of its sensitive inputs
 		// and of the answers to its secret Inputs.
 		if key == kinds.DefaultSecretKey {
-			field, own, err := temporarySecret(ctx, tx, b, name)
+			field, own, err := temporarySecret(ctx, tx, b.run, b.runUID, name)
 			if err != nil || own {
 				found = secretFound{field: field}
 				return err
 			}
 		}
+		if found, refused, ok, err = iv.passedOn(ctx, tx, c, input, &m); err != nil || ok {
+			return err
+		}
 		refused = m.refusal(tg)
+		if input != "" && !m.privileged {
+			refused = jsonrpc.NewError(jsonrpc.CodeDenied, ReasonSecretNotReferenced,
+				fmt.Sprintf("input %s refers to key %s of Secret %s, which the spec of %s/%s does not, nor, for a step, the object or the Run whose step it is, nor a secret output of a step before it; refer to it there, or give the value itself",
+					input, key, name, strings.ToLower(tg.kind.Names.Kind), tg.rec.Object.Metadata.Name))
+		}
 		return nil
 	})
 	if err != nil {
 		return Created{}, secretFound{}, nil, fmt.Errorf("secret/resolve of run %s: %w", b.run, err)
 	}
 	return c, found, refused, nil
+}
+
+// inputWith returns the JSON Pointer of the sensitive input of the Run c that is the
+// reference of m, or "".
+func (iv *Invoker) inputWith(ctx context.Context, tx *store.Tx, c Created, m *refMatcher) (string, error) {
+	at, ok := refIn(c.Spec.Inputs, []render.SecretRef{{Secret: m.name, Key: m.key}}, "")
+	if !ok || iv.opts.Env == nil {
+		return "", nil
+	}
+	env, err := iv.opts.Env(ctx, tx)
+	if err != nil {
+		return "", err
+	}
+	v, err := lookIn(ctx, tx, env, c)
+	if err != nil || v.res == nil {
+		// Its target changed since, so nothing tells whether the input is a sensitive one.
+		return at, err
+	}
+	s := v.res.Inputs(c.Spec.Action)
+	if s == nil {
+		return "", nil
+	}
+	for _, g := range givenRefs(s.Root(), c.Spec.Inputs) {
+		if g.secret == m.name && g.key == m.key {
+			return g.ptr, nil
+		}
+	}
+	return "", nil
+}
+
+// passedOn looks for the reference of m where the Run c, whose sensitive input at input
+// holds it unless that is "", got it from when c is a step: in the effective spec of the object
+// whose action has the step, as the step read it, as the temporary Secret of a sensitive
+// input of the Run of that action, or among what an earlier step of that Run gave (heldBy).
+// That Run may in turn be a step that got it so. The password
+// of a privilege is not passed on. It returns where it was found, the error to refuse with,
+// and whether it was found.
+func (iv *Invoker) passedOn(ctx context.Context, tx *store.Tx, c Created, input string, m *refMatcher) (secretFound, *jsonrpc.Error, bool, error) {
+	none := func(err error) (secretFound, *jsonrpc.Error, bool, error) { return secretFound{}, nil, false, err }
+	found := secretFound{viaField: "/spec/inputs" + input}
+	above := refMatcher{name: m.name, key: m.key}
+	defer func() { m.privileged = m.privileged || above.privileged }()
+	for input != "" && isStep(c) {
+		var err error
+		if c, err = Get(ctx, tx, c.Spec.ParentRun); err != nil {
+			return none(err)
+		}
+		env, err := iv.opts.Env(ctx, tx)
+		if err != nil {
+			return none(err)
+		}
+		v, err := lookIn(ctx, tx, env, c)
+		if err != nil {
+			return none(err)
+		}
+		if v, err = judgedView(ctx, tx, c, v); err != nil || v.res == nil {
+			return none(err)
+		}
+		if field, ok := above.match(v.res.Kind, v.res.Spec, ""); ok {
+			found.via, found.field = auditTargetOf(v.rec.Object), field
+			holder, err := TopParent(ctx, tx, v.rec)
+			if err != nil {
+				return none(err)
+			}
+			refused, err := iv.notGranted(ctx, tx, v.rec, holder, nil, m.name)
+			return found, refused, true, err
+		}
+		if in, refused, ok, err := iv.heldBy(ctx, tx, env.Catalog, c, m); err != nil || ok {
+			found.via, found.field = in.via, in.field
+			return found, refused, ok, err
+		}
+		if input, err = iv.inputWith(ctx, tx, c, m); err != nil {
+			return none(err)
+		}
+	}
+	return none(nil)
+}
+
+// heldBy looks for the reference of m in the Run c of an action with steps: as the temporary
+// Secret of a sensitive input of c, and among the sensitive outputs of the steps of c
+// that succeeded, those that c reuses of the Runs it retries too. One in any other output may be
+// what a program wrote, so it does not count. The Secret that the kernel keeps for such an output
+// was made by the step, and takes no grant; one that the target of the step refers to itself is
+// one granted to that target. It returns where it was found, the error to refuse with, and
+// whether it was found.
+func (iv *Invoker) heldBy(ctx context.Context, tx *store.Tx, cat *catalog.Catalog, c Created, m *refMatcher) (secretFound, *jsonrpc.Error, bool, error) {
+	none := func(err error) (secretFound, *jsonrpc.Error, bool, error) { return secretFound{}, nil, false, err }
+	if run := c.Record.Object; m.key == kinds.DefaultSecretKey {
+		field, own, err := temporarySecret(ctx, tx, run.Metadata.Name, run.Metadata.UID, m.name)
+		if err != nil {
+			return none(err)
+		}
+		if own && strings.HasPrefix(field, "/spec/inputs/") {
+			return secretFound{via: auditTargetOf(run), field: field}, nil, true, nil
+		}
+	}
+	chain, err := redrives(ctx, tx, c)
+	if err != nil {
+		return none(err)
+	}
+	steps, err := earlierCalls(ctx, tx, append([]string{c.Record.Object.Metadata.Name}, chain...))
+	if err != nil {
+		return none(err)
+	}
+	for _, id := range slices.Sorted(maps.Keys(steps)) {
+		step := steps[id]
+		if step.Status.Phase != kinds.PhaseSucceeded || !isStep(step) {
+			continue
+		}
+		given := givenOutputs(cat, step)
+		i := slices.IndexFunc(given, func(g givenRef) bool { return g.secret == m.name && g.key == m.key })
+		if i < 0 {
+			continue
+		}
+		t := step.Spec.Target
+		rec, err := tx.Get(ctx, object.Key{APIVersion: t.APIVersion, Kind: t.Kind, Namespace: object.DefaultNamespace, Name: t.Name})
+		if errors.Is(err, store.ErrNotFound) || err == nil && rec.Object.Metadata.UID != t.UID {
+			continue
+		}
+		if err != nil {
+			return none(err)
+		}
+		found := secretFound{via: auditTargetOf(step.Record.Object), field: "/status/outputs" + given[i].ptr}
+		if m.key == kinds.DefaultSecretKey {
+			if kept, _, err := keepsOutput(ctx, tx, rec.Object, given[i].ptr, m.name); err != nil || kept {
+				return found, nil, kept, err
+			}
+		}
+		holder, err := TopParent(ctx, tx, rec)
+		if err != nil {
+			return none(err)
+		}
+		refused, err := iv.notGranted(ctx, tx, rec, holder, nil, m.name)
+		return found, refused, true, err
+	}
+	return none(nil)
+}
+
+// givenOutputs returns the references to Secrets among the sensitive outputs of the Run c, of
+// a kind that cat holds.
+func givenOutputs(cat *catalog.Catalog, c Created) []givenRef {
+	k, err := cat.ForObject(c.Spec.Target.APIVersion, c.Spec.Target.Kind)
+	if err != nil {
+		return nil
+	}
+	s := k.Outputs(c.Spec.Action)
+	if s == nil {
+		return nil
+	}
+	return givenRefs(s.Root(), c.Status.Outputs)
+}
+
+// auditTargetOf returns how the audit log names o.
+func auditTargetOf(o object.Object) *store.AuditTarget {
+	return &store.AuditTarget{APIVersion: o.APIVersion, Kind: o.Kind, Name: o.Metadata.Name}
+}
+
+// isStep reports whether c is a step of a Run on a Composition.
+func isStep(c Created) bool {
+	return isComposedChild(c) && c.Record.Object.Metadata.Labels[LabelStep] != ""
 }
 
 // notGranted returns the error with which a server refuses the Secret named name

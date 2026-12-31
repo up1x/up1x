@@ -30,12 +30,12 @@ func directFiles() map[string]string {
 	files["pkgs/svc/defs/crew.yaml"] = composedKind("Crew", "crews", props,
 		"    - { id: db, template: { apiVersion: svc.example.com/v1, kind: Db, spec: {} } }\n"+
 			"    - { id: app, template: { apiVersion: svc.example.com/v1, kind: Channel, spec: { chat: \"${self.spec.chat}\", test: \"${self.spec.test}\" } } }\n"+
-			"  actions:\n    - { name: ping, calls: [{ id: first, child: app, action: notify }] }\n")
+			"  actions:\n    - { name: ping, steps: [{ name: first, target: compose/app, action: notify }] }\n")
 	files["pkgs/svc/defs/fleet.yaml"] = composedKind("Fleet", "fleets", props,
 		"    - { id: crew, template: { apiVersion: svc.example.com/v1, kind: Crew, spec: { chat: \"${self.spec.chat}\", test: \"${self.spec.test}\" } } }\n")
 	files["pkgs/svc/defs/desk.yaml"] = composedKind("Desk", "desks", "notifier: { type: string, x-up1x-ref: { interface: notify.example.com/v1 } }",
 		"    - { id: db, template: { apiVersion: svc.example.com/v1, kind: Db, spec: {} } }\n"+
-			"  actions:\n    - { name: announce, calls: [{ id: tell, slot: notifier, action: send }] }\n")
+			"  actions:\n    - { name: announce, steps: [{ name: tell, target: \"${self.spec.notifier}\", action: send }] }\n")
 	return files
 }
 

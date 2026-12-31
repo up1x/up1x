@@ -18,6 +18,17 @@ import (
 // them.
 func installOfficial(t *testing.T, names ...string) result {
 	t.Helper()
+	pkgs := officialPackages(t, names...)
+	cat, warns, err := catalog.Install(nil, pkgs, nil)
+	if err != nil || len(warns) > 0 {
+		t.Fatalf("Install: %v, %v", err, warns)
+	}
+	return result{cat: cat}
+}
+
+// officialPackages loads the Packages of plugins/ that names gives, or all of them.
+func officialPackages(t *testing.T, names ...string) []*packages.Package {
+	t.Helper()
 	var bundles []packages.Bundle
 	for _, p := range plugins.All() {
 		if len(names) == 0 || slices.Contains(names, p.Name) {
@@ -28,11 +39,7 @@ func installOfficial(t *testing.T, names ...string) result {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cat, warns, err := catalog.Install(nil, pkgs, nil)
-	if err != nil || len(warns) > 0 {
-		t.Fatalf("Install: %v, %v", err, warns)
-	}
-	return result{cat: cat}
+	return pkgs
 }
 
 func TestEveryOfficialActionSaysWhetherItRunsPrograms(t *testing.T) {

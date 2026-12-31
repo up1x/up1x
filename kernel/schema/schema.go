@@ -82,7 +82,7 @@ func Compile(doc any) (*Schema, error) {
 	c.DefaultDraft(jsonschema.Draft2020)
 	c.AssertFormat()
 	c.UseLoader(noLoader{})
-	for _, name := range []string{formatFile, formatDir} {
+	for _, name := range []string{FormatFile, FormatDir} {
 		c.RegisterFormat(&jsonschema.Format{Name: name, Validate: checkPath})
 	}
 	injected := d.inject(doc)

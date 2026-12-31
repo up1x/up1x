@@ -5,6 +5,7 @@ import (
 	"maps"
 	"slices"
 
+	"github.com/up1x/up1x/kernel/catalog"
 	"github.com/up1x/up1x/kernel/jcs"
 	"github.com/up1x/up1x/kernel/schema"
 	"github.com/up1x/up1x/kernel/secret"
@@ -12,15 +13,6 @@ import (
 
 // maxShown is how many characters of an output of the wrong type its error shows.
 const maxShown = 200
-
-// typeOf compiles v, the type that a caller writes in an input for an output: the name of
-// a JSON type, or a JSON Schema.
-func typeOf(v any) (*schema.Schema, error) {
-	if name, ok := v.(string); ok {
-		v = map[string]any{"type": name}
-	}
-	return schema.Compile(v)
-}
 
 // checkTypes refuses inputs that hold no type where typed, as Kind.TypedOutputs gives
 // it, says that one is, so that nothing runs for a result that nobody can check.
@@ -31,7 +23,7 @@ func checkTypes(typed map[string]string, inputs map[string]any) error {
 		if !ok {
 			continue
 		}
-		if _, err := typeOf(v); err != nil {
+		if _, err := catalog.OutputType(v); err != nil {
 			return errorf(CodeInvalidInput, ReasonInvalidInputs, "input %s is not the type of output %s, the name of a JSON type or a JSON Schema: %v", input, output, err)
 		}
 	}
@@ -47,7 +39,7 @@ func checkTyped(m *secret.Masker, typed map[string]string, inputs, outputs map[s
 		if !ok {
 			continue
 		}
-		s, err := typeOf(t)
+		s, err := catalog.OutputType(t)
 		if err != nil {
 			return err
 		}

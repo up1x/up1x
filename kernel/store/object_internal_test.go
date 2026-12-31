@@ -16,7 +16,7 @@ func TestRunsAreFoundByTheirTargetAndTheirParentWithoutReadingTheOthers(t *testi
 		t.Fatal(err)
 	}
 	defer func() { _ = s.Close() }()
-	for index, label := range map[string]string{"objects_child_of": "up1x.dev/child-of", "objects_target": "up1x.dev/target"} {
+	for index, label := range map[string]string{"objects_caused_by": "up1x.dev/caused-by", "objects_child_of": "up1x.dev/child-of", "objects_target": "up1x.dev/target"} {
 		opts := ListOptions{APIVersion: "up1x.dev/v1alpha1", Kind: "Run", Labels: map[string]string{label: "x"}}
 		next := opts
 		next.Limit, next.Continue = 100, formatContinue(object.Key{APIVersion: opts.APIVersion, Kind: opts.Kind, Name: "a"})

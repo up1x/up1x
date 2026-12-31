@@ -172,7 +172,9 @@ type AuditSecretResolve struct {
 	Privilege string `json:"privilege,omitzero"`
 	// Via is the object that the target refers to and whose spec holds
 	// the reference, and ViaField the field of the target that refers to
-	// it. Both are empty when the target holds the reference itself.
+	// it. Both are empty when the target holds the reference itself. For a
+	// step that passes one on, Via is the object or the Run that holds it, and
+	// ViaField the input of the step.
 	Via      *AuditTarget `json:"via,omitzero"`
 	ViaField string       `json:"viaField,omitzero"`
 	// Field is the JSON Pointer of the field that holds the reference, in
@@ -236,7 +238,7 @@ func (t *Tx) AppendAudit(ctx context.Context, e AuditEntry) (AuditEntry, error) 
 			"append audit entry of run %s: principal, createdBy, surface, target and action are all needed: %w",
 			e.Run, ErrInvalid)
 	}
-	e.Traits = e.Traits.Complete()
+	e.Traits = e.Traits.Complete().Written()
 	stored, err := t.insertAudit(ctx, e, e.Traits.Privilege == kinds.PrivilegeRoot)
 	if err != nil {
 		return AuditEntry{}, fmt.Errorf("append audit entry of run %s: %w", e.Run, err)

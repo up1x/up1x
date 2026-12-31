@@ -57,15 +57,31 @@ func (s *Server) apply(ctx context.Context, c Caller, p ApplyParams) (*apply.Res
 		return nil, err
 	}
 	a := &apply.Applier{Store: s.Store, Catalog: in.Catalog, Project: in.Project, Policies: in.Policies, Now: s.Now, Serve: s.Serve, Owner: s.Owner, Validate: s.Validate}
-	res, err := a.Apply(ctx, apply.Request{
-		Objects: p.Objects, FieldManager: fm, Principal: c.Principal, Surface: c.Surface,
-		Force: p.Force, DryRun: p.DryRun, SaveOnly: p.SaveOnly, Expect: p.Expect, NoSudoCache: p.NoSudoCache,
+	res, err := whileStale(func() (*apply.Result, error) {
+		return a.Apply(ctx, apply.Request{
+			Objects: p.Objects, FieldManager: fm, Principal: c.Principal, Surface: c.Surface,
+			Force: p.Force, DryRun: p.DryRun, SaveOnly: p.SaveOnly, Expect: p.Expect, NoSudoCache: p.NoSudoCache,
+		})
 	})
 	if err != nil {
 		return nil, err
 	}
 	s.submit(p.DryRun, append(slices.Clip(res.Runs), res.Hidden...))
 	return res, nil
+}
+
+// maxStale bounds how often a call applies what changes each time that plugins validate it.
+const maxStale = 3
+
+// whileStale calls do, an apply, again when objects changed while their plugins validated
+// them, as when a Run that goes on gives an output that they read.
+func whileStale[R any](do func() (R, error)) (R, error) {
+	for n := 1; ; n++ {
+		res, err := do()
+		if ae, ok := errors.AsType[*apply.Error](err); !ok || ae.Reason != apply.ReasonValidationStale || n == maxStale {
+			return res, err
+		}
+	}
 }
 
 // RevertParams are the params of api/revert.
@@ -91,8 +107,10 @@ func (s *Server) revert(ctx context.Context, c Caller, p RevertParams) (*apply.R
 		return nil, err
 	}
 	a := &apply.Applier{Store: s.Store, Catalog: in.Catalog, Project: in.Project, Policies: in.Policies, Now: s.Now, Serve: s.Serve, Owner: s.Owner, Validate: s.Validate}
-	res, err := a.Revert(ctx, apply.RevertRequest{
-		Target: key, Revision: p.Revision, Principal: c.Principal, Surface: c.Surface, SaveOnly: p.SaveOnly,
+	res, err := whileStale(func() (*apply.Result, error) {
+		return a.Revert(ctx, apply.RevertRequest{
+			Target: key, Revision: p.Revision, Principal: c.Principal, Surface: c.Surface, SaveOnly: p.SaveOnly,
+		})
 	})
 	if err != nil {
 		return nil, err
@@ -205,7 +223,7 @@ func fetchFirst[R any](ctx context.Context, s *Server, req apply.FetchRequest, d
 // applyFetched applies the workspace, with s.mu held: applies go one at a
 // time, each with what the previous one installed.
 func (s *Server) applyFetched(ctx context.Context, req apply.WorkspaceRequest) (*apply.WorkspaceResult, error) {
-	res, err := s.Workspace.Apply(ctx, req)
+	res, err := whileStale(func() (*apply.WorkspaceResult, error) { return s.Workspace.Apply(ctx, req) })
 	if err != nil {
 		// The Runs that delete the built-in objects of a Package are stored
 		// though the apply waits for them.

@@ -102,14 +102,14 @@ func TestARunBehindOneThatAwaitsAnAnswerIsLeftToGoOnByItself(t *testing.T) {
 		t.Errorf("run at a terminal = %d, want 4 and %q:\n%s", code, want, p.screen())
 	}
 	// So is a Workflow whose step waits.
-	if r := w.up1x(nil, "run", "outer"); r.code != 4 || !strings.HasPrefix(r.stderr, want+"Workflow/outer run Running (run/…") {
+	if r := w.up1x(nil, "run", "outer"); r.code != 4 || !strings.HasPrefix(r.stderr, "release: "+want+"Workflow/outer run Running (run/…") {
 		t.Errorf("run of a Workflow whose step waits = %d %q %q, want 4, %q and that it is Running", r.code, r.stdout, r.stderr, want)
 	}
 	a := w.agent()
 	outer := runNameOf(w.lastRunOf("outer"))
 	for what, tc := range map[string]struct{ tool, target, next string }{
 		"a Run":             {"up1x_run", "workflow/release", "The Run waits for run/" + holder},
-		"a Run with a step": {"up1x_get", "run/" + outer, "Its step Workflow/release run waits for run/" + holder},
+		"a Run with a step": {"up1x_get", "run/" + outer, "Its step release: Workflow/release run waits for run/" + holder},
 		"a Run behind that": {"up1x_run", "workflow/outer", "The Run waits for run/" + outer},
 	} {
 		from := time.Now()

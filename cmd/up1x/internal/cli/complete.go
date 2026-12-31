@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"cmp"
 	"os"
 	"slices"
 	"strings"
@@ -53,7 +52,7 @@ func (t *tree) objectNames(most int) cobra.CompletionFunc {
 			case full:
 				text = kindText + "/" + text
 			case cmd.Name() != "run":
-				text = cmp.Or(k.Names.Singular, strings.ToLower(k.Names.Kind)) + "/" + text
+				text = k.Names.AsSingular() + "/" + text
 			case !runsByName(k) || slices.ContainsFunc(cmd.Commands(), func(c *cobra.Command) bool { return c.Name() == text }):
 				continue
 			}

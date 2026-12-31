@@ -74,7 +74,7 @@ func (r *Request) Retry(ctx context.Context, tx *store.Tx, env Env, old Created,
 }
 
 // hasSteps reports whether the Run c runs others: the steps of an
-// orchestrator, or the calls of a Composition.
+// orchestrator, or those of a Composition.
 func (c Created) hasSteps() bool {
 	return c.Status.Orchestrator || c.Status.Composition
 }
@@ -150,7 +150,7 @@ func familyOf(runs []Created, name string) (retries, family map[string]bool) {
 
 // redrivable refuses a redrive of old, a Run that has steps on the object rec,
 // rendered as res, before it has any effect: when the effective spec of rec is
-// not the one old ran with, when a call of a Composition that succeeded cannot be
+// not the one old ran with, when a step of a Composition that succeeded cannot be
 // told to be what it would run now, and so in turn for each step that did not
 // succeed and has steps of its own, which are redriven too. inputs are those of
 // the new Run, which an orchestrator may give a step otherwise than before, and
@@ -225,34 +225,30 @@ func redrivableCalls(ctx context.Context, tx *store.Tx, env Env, rec store.Recor
 	if err != nil {
 		return err
 	}
-	outputs := map[string]map[string]any{}
-	for i := 0; ; i++ {
-		// The inputs of a call may read what those before it gave.
-		cs, err := calls(ctx, tx, env, res, old.Spec.Action, inputs, outputs)
-		if errors.Is(err, errCallInputs) {
-			return errorf(CodeConflict, ReasonStepChanged, "a call of Run %s would run otherwise now: %v; retry with --from-start, or run the action anew", old.Record.Object.Metadata.Name, err)
-		}
-		if err != nil {
+	if stepsOf(res.Kind, old.Spec.Action) != nil {
+		if err := redrivableSteps(ctx, tx, env, rec, res, old, inputs, earlier, runs); err != nil {
 			return err
 		}
-		if i >= len(cs) {
-			break
-		}
-		c, ok := earlier[cs[i].id]
+		return notMade(earlier)
+	}
+	for _, cl := range lifecycleCalls(res, old.Spec.Action) {
+		c, ok := earlier[cl.id]
 		if !ok {
 			continue
 		}
-		if err := redrivableCall(ctx, tx, env, rec, cs[i], c, runs); err != nil {
+		if err := redrivableCall(ctx, tx, env, rec, cl, c, runs); err != nil {
 			return err
 		}
-		delete(earlier, cs[i].id)
-		if c.Status.Phase == kinds.PhaseSucceeded {
-			outputs[cs[i].id] = c.Status.Outputs
-		}
+		delete(earlier, cl.id)
 	}
+	return notMade(earlier)
+}
+
+// notMade refuses a redrive of the child Runs earlier, which the Composition would no
+// longer make, when one of them succeeded or has steps to go on with.
+func notMade(earlier map[string]Created) error {
 	for id, c := range earlier {
 		if c.Status.Phase == kinds.PhaseSucceeded || c.hasSteps() {
-			// The Composition no longer makes the call.
 			return stepChanged(id, c.Spec.ParentRun)
 		}
 	}
@@ -262,7 +258,7 @@ func redrivableCalls(ctx context.Context, tx *store.Tx, env Env, rec store.Recor
 // redrivableCall is redrivable for the child Run c of the call cl of the
 // Composition parent: when c succeeded, one that cl makes now has the same digest.
 //
-// shortcut: a call of a Composition whose own children read an output that this
+// shortcut: a step on a Composition whose own children read an output that this
 // call changed counts as changed; keep its digest without those to reuse it too.
 func redrivableCall(ctx context.Context, tx *store.Tx, env Env, parent store.Record, cl call, c Created, runs []Created) error {
 	if c.Status.Phase != kinds.PhaseSucceeded && !c.hasSteps() {
@@ -296,7 +292,7 @@ func redrivableCall(ctx context.Context, tx *store.Tx, env Env, parent store.Rec
 		return changed
 	}
 	// The new Run has the folder of the caller of the one that it retries.
-	s.CallerDir = c.Spec.CallerDir
+	s.CallerDir, s.Traits = c.Spec.CallerDir, s.Traits.Filled(cl.claim)
 	if d, err := s.Digest(); err != nil || d != c.Status.Digest {
 		return cmp.Or(err, changed)
 	}

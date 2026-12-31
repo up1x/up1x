@@ -1,0 +1,45 @@
+package: { name: web, version: 0.1.0 }
+---
+kind: Definition
+metadata: { name: bundles.web.example.com }
+spec:
+  names: { kind: Bundle, plural: bundles }
+  shorthand: bundles
+  lifecycle: { converge: pack }
+  schema:
+    required: [folder]
+    properties:
+      folder: { type: string, format: up1x-dir, description: The folder to pack. }
+  actions:
+    - name: pack
+      description: Pack the folder into one file.
+      traits: { reversibility: reversible, idempotent: true }
+      steps:
+        - target: host/local
+          action: exec
+          with: { args: [tar, -cf, "${self.dir}/${self.spec.folder.digest}.tar", -C, "${self.spec.folder.path}", .] }
+      outputs: { file: "${self.dir}/${self.spec.folder.digest}.tar" }
+---
+kind: Definition
+metadata: { name: sites.web.example.com }
+spec:
+  names: { kind: Site, plural: sites }
+  shorthand: sites
+  lifecycle: { converge: publish, delete: remove }
+  schema:
+    required: [bundle]
+    properties:
+      bundle: { type: string, description: The file of a Bundle. }
+  actions:
+    - name: publish
+      description: Unpack the bundle into public/<name>.
+      traits: { reversibility: reversible, idempotent: true }
+      steps:
+        - { target: host/local, action: exec, with: { args: [mkdir, -p, "public/${self.metadata.name}"] } }
+        - { target: host/local, action: exec, with: { args: [tar, -xf, "${self.spec.bundle}", -C, "public/${self.metadata.name}"] } }
+      outputs: { folder: "public/${self.metadata.name}" }
+    - name: remove
+      description: Take public/<name> away.
+      traits: { reversibility: reversible, idempotent: true }
+      steps:
+        - { target: host/local, action: exec, with: { args: [rm, -rf, "public/${self.metadata.name}"] } }

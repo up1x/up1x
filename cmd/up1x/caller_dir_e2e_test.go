@@ -133,7 +133,7 @@ spec:
   compose:
     - { id: format, template: { apiVersion: exec.up1x.dev/v1alpha1, kind: Command, spec: { argv: [pwd, -P], runIn: caller } } }
   actions:
-    - { name: tidy, calls: [{ id: format, child: format, action: run }] }
+    - { name: tidy, steps: [{ name: format, target: compose/format, action: run }] }
 `)
 	w.write("up1x.yaml", strings.Replace(callerRoot, "commands:", "packages: [./pkgs/site]\nsites: { blog: {} }\ncommands:", 1))
 	w.must("apply")
@@ -187,7 +187,7 @@ spec:
     - { id: build, `+command+`argv: [touch, built] } } }
     - { id: push, `+command+`argv: [test, -e, done] } } }
   actions:
-    - { name: ship, calls: [{ id: build, child: build, action: run }, { id: push, child: push, action: run }] }
+    - { name: ship, steps: [{ name: build, target: compose/build, action: run }, { name: push, target: compose/push, action: run }] }
 `)
 	w.write("up1x.yaml", "up1x: 1\nproject: { name: tools }\npackages: [./pkgs/site]\nsites: { blog: {} }\n")
 	w.must("apply")

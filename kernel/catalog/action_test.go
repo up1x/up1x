@@ -360,8 +360,8 @@ func TestSecretSourceResolvesWithoutWriting(t *testing.T) {
 		"  compose: [{ id: it, template: { apiVersion: vault.example.com/v1, kind: Vault } }]\n"+
 		"  actions:\n    - name: resolve\n"+
 		"      inputs: { type: object, required: [secret, key], properties: { secret: { type: string }, key: { type: string } } }\n"+
-		"      calls: [{ id: a, child: it, action: resolve, with: { secret: \"${inputs.secret}\", key: \"${inputs.key}\" } }]\n"+
-		"      outputs: { value: \"${calls.a.outputs.value}\" }\n")
+		"      steps: [{ name: a, target: compose/it, action: resolve, with: { secret: \"${inputs.secret}\", key: \"${inputs.key}\" } }]\n"+
+		"      outputs: { value: \"${steps.a.outputs.value}\" }\n")
 	files["pkgs/vault/defs/vault.yaml"] = strings.Replace(files["pkgs/vault/defs/vault.yaml"], "dryRun: false", "dryRun: true", 1)
 	r = install(t, files, nil)
 	wantProblem(t, r.err, "pkgs/vault/defs/safe.yaml", "vault.example.com/Safe is a Composition, which cannot implement secretsource.up1x.dev/v1 yet")

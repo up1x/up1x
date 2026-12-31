@@ -3,6 +3,7 @@ package run
 import (
 	"context"
 
+	"github.com/up1x/up1x/kernel/expr"
 	"github.com/up1x/up1x/kernel/object"
 	"github.com/up1x/up1x/kernel/policy"
 	"github.com/up1x/up1x/kernel/principal"
@@ -27,7 +28,9 @@ type UnattendedStep struct {
 }
 
 // Evaluate judges the Run by the Policies of env, without making it. Its depth is that for
-// an event born from no Run. owner is the owner of the workspace.
+// an event born from no Run. owner is the owner of the workspace. The inputs of an action
+// with steps count as not known yet, as the event gives them: a step whose when reads one
+// counts as a step that runs.
 //
 // shortcut: it leaves out the agents that chose the inputs of the Run; take them once a
 // check misses an approval for them.
@@ -81,6 +84,12 @@ func (u Unattended) Evaluate(ctx context.Context, tx *store.Tx, env Env, owner p
 	res, err := env.Render(ctx, rec)
 	if err != nil {
 		return policy.Decision{}, err
+	}
+	if in := res.Inputs(last.Action); in != nil && stepsOf(res.Kind, last.Action) != nil {
+		req.Inputs = map[string]any{}
+		for _, name := range in.Root().Properties() {
+			req.Inputs[name] = map[string]any{expr.UnknownKey: []any{"inputs." + name}}
+		}
 	}
 	return Evaluate(ctx, tx, env, rec, res, last.Action, req)
 }

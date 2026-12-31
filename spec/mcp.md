@@ -84,7 +84,7 @@ stands: `run`, `target`, `action`, `phase`, and `outputs`, `plan` or `error`.
 | Member | Is |
 | --- | --- |
 | `log` | The end of what the Run printed, as one string: at most 16 KiB, from the start of a line. Of a single line that is longer, it is the end of that line. It is absent when the Run printed nothing, or when the caller may not read it. |
-| `steps` | The Runs that this one made, such as the steps of a Workflow or the calls of a Composition, in that order: `run`, `target`, `action`, `phase`, and `steps` of its own. One that failed, or ended in any other way than `Succeeded`, also has `error` and `log`. Those that the caller may not list are absent. |
+| `steps` | The Runs that this one made, the steps of a Workflow or of a Composition, in that order: `run`, `step`, its name, `target`, `action`, `phase`, and `steps` of its own. One that failed, or ended in any other way than `Succeeded`, also has `error` and `log`. Those that the caller may not list are absent. |
 | `next` | What to do about a Run that has not ended, and how to read what the answer leaves out. A step has its own. |
 
 A log is what the kernel gives in the subresource `logs`: secrets are masked, and nothing
@@ -113,7 +113,8 @@ With `wait`, from 0 to 50 seconds, `up1x_get` of a Run answers once that ended o
 waits for a person, or else after that time. A longer wait, or one for another object, is
 refused with `-32602`: clients often give up on a call after 60 seconds.
 
-`up1x_cancel` waits up to 10 seconds for the Run and its steps to end. A target that is no Run
+`up1x_cancel` waits up to 10 seconds for the Run and its steps to end, and then answers with the
+phase of the Run as it is. A target that is no Run
 is refused with `-32602`, and a Run that has ended with the reason `Finished`. Once the cancel
 is taken, the answer is never an error: when the Run cannot be read, `next` says so.
 

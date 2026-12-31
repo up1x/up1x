@@ -1319,7 +1319,7 @@ const crews = "---\napiVersion: up1x.dev/v1alpha1\nkind: Definition\nmetadata: {
 	"  group: crews.example.com\n  names: { kind: Crew, plural: crews }\n  owner: { compose: true }\n" +
 	"  versions: [{ name: v1, schema: { spec: { type: object, properties: { size: { type: integer } } } } }]\n" +
 	"  compose: [{ id: m, template: { apiVersion: machines.example.com/v1, kind: Machine, spec: { size: \"${self.spec.size}\" } } }]\n" +
-	"  actions: [{ name: go, calls: [{ id: a, child: m, action: run }] }]\n"
+	"  actions: [{ name: go, steps: [{ name: a, target: compose/m, action: run }] }]\n"
 
 func TestALockUpdateOnTheCommandLine(t *testing.T) {
 	t.Parallel()

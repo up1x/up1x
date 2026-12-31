@@ -11,11 +11,9 @@ import (
 	"github.com/up1x/up1x/kernel/catalog"
 	"github.com/up1x/up1x/kernel/expr"
 	"github.com/up1x/up1x/kernel/jcs"
-	"github.com/up1x/up1x/kernel/kinds"
 	"github.com/up1x/up1x/kernel/object"
 	"github.com/up1x/up1x/kernel/overlay"
 	"github.com/up1x/up1x/kernel/schema"
-	"github.com/up1x/up1x/kernel/similar"
 	"github.com/up1x/up1x/kernel/store"
 	"github.com/up1x/up1x/kernel/value"
 )
@@ -189,6 +187,8 @@ func compareRefs(a, b ObjectRef) int {
 // Pointer of the value it is about within the object, such as /spec/image.
 type Error struct {
 	Problems []schema.Problem
+	// observedChild is what IsObservedChild reports.
+	observedChild bool
 }
 
 // Error implements the error interface.
@@ -265,8 +265,8 @@ func (p *Prepared) Kind() *catalog.Kind {
 }
 
 // DependsOn returns the objects that the object depends on as far as its
-// declared spec shows, sorted: those whose outputs its templates read and
-// those its fields with x-up1x-ref name literally.
+// declared spec shows, sorted: those whose outputs its templates read, those its
+// fields with x-up1x-ref name literally, and those that the steps of its kind name.
 func (p *Prepared) DependsOn() []ObjectRef {
 	return slices.Clone(p.dependsOn)
 }
@@ -323,7 +323,7 @@ func (r *Renderer) prepare(ctx context.Context, in Input, child *childOf) (*Prep
 	for _, t := range p.refs {
 		deps[refTo(t.kind, t.name)] = true
 	}
-	for _, ref := range r.callTargets(in) {
+	for _, ref := range slices.Concat(r.callTargets(in), stepTargets(k)) {
 		deps[ref] = true
 	}
 	walk(k.Schema.Root(), p.spec.Value(), "", func(n schema.Node, v any, ptr string) bool {
@@ -405,7 +405,7 @@ type Result struct {
 	// whose outputs the templates read, and those that fields with
 	// x-up1x-ref name.
 	DependsOn []ObjectRef
-	// Called holds, sorted, the objects outside a Composition that the
+	// Called holds, sorted, the objects outside a Composition that its steps and the
 	// orchestrators in it call, and that nothing in it refers to.
 	Called []ObjectRef
 	// Status is the status that the kernel writes for an object of a kind
@@ -837,65 +837,8 @@ func (p *Prepared) declaredContribution() []Contribution {
 	return out
 }
 
-// SingularOf returns the singular name of the kind k, as a reference
-// <kind>/<name> writes it, such as host in host/local.
-func SingularOf(k *catalog.Kind) string { return singularOf(k) }
-
-// singularOf returns the singular name of the kind k, as keys of refs and
-// fields with x-up1x-ref write it: names.singular, or the Kind in lowercase
-// when the Definition writes no singular.
-func singularOf(k *catalog.Kind) string {
-	if k.Names.Singular != "" {
-		return k.Names.Singular
-	}
-	return strings.ToLower(k.Names.Kind)
-}
-
-// kindByName returns the kind from a Package, not an Interface, that the
-// kind part of a key or a reference names: <singular> or
-// <singular>.<group>.
-func (r *Renderer) kindByName(name string) (*catalog.Kind, error) {
-	return KindNamed(r.Catalog, name)
-}
-
-// KindNamed returns the kind from a Package of cat, not an Interface, that
-// the kind part of a reference <kind>/<name> names: <singular> or
-// <singular>.<group>.
-func KindNamed(cat *catalog.Catalog, name string) (*catalog.Kind, error) {
-	singular, group, qualified := strings.Cut(name, ".")
-	var found []*catalog.Kind
-	var all []string
-	for _, k := range cat.Kinds() {
-		if k.Origin != kinds.OriginPackage || k.Abstract() {
-			continue
-		}
-		if all = append(all, singularOf(k)); singularOf(k) != singular {
-			continue
-		}
-		if qualified && k.Group != group {
-			continue
-		}
-		found = append(found, k)
-	}
-	switch len(found) {
-	case 0:
-		if meant := similar.Suggest(singular, all); meant != "" {
-			return nil, fmt.Errorf("no kind from a Package is named %q%s", name, meant)
-		}
-		return nil, fmt.Errorf("no kind from a Package is named %q; write the singular name of a kind, maybe with its group, such as service or service.runtime.example.com", name)
-	case 1:
-		return found[0], nil
-	}
-	forms := make([]string, len(found))
-	for i, k := range found {
-		forms[i] = singularOf(k) + "." + k.Group
-	}
-	slices.Sort(forms)
-	return nil, fmt.Errorf("%q may be any of %s; write the kind with its group", name, strings.Join(forms, ", "))
-}
-
 // resolveKey returns the kind and name of the object that the key of refs
-// names: <kind>/<name>, with the kind as kindByName reads it, or a name
+// names: <kind>/<name>, with the kind as Catalog.Referred reads it, or a name
 // alone that exactly one object of a kind from a Package has.
 func (r *Renderer) resolveKey(ctx context.Context, key string) (*catalog.Kind, string, error) {
 	kindName, name, qualified := strings.Cut(key, "/")
@@ -906,7 +849,7 @@ func (r *Renderer) resolveKey(ctx context.Context, key string) (*catalog.Kind, s
 		return nil, "", fmt.Errorf("the key of refs is <kind>/<name> or <name>: %w", err)
 	}
 	if qualified {
-		k, err := r.kindByName(kindName)
+		k, err := r.Catalog.Referred(kindName)
 		return k, name, err
 	}
 	ks, err := r.Objects.Kinds(ctx, name)
@@ -921,7 +864,7 @@ func (r *Renderer) resolveKey(ctx context.Context, key string) (*catalog.Kind, s
 	}
 	forms := make([]string, len(ks))
 	for i, k := range ks {
-		forms[i] = singularOf(k) + "/" + name
+		forms[i] = k.Singular() + "/" + name
 	}
 	slices.Sort(forms)
 	return nil, "", fmt.Errorf("objects of several kinds are named %q: %s; write the key with its kind", name, strings.Join(forms, ", "))

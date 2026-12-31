@@ -222,8 +222,8 @@ The web server is gone, and you can delete the folder. The log of what ran stays
 
 ## Where to go next
 
-- [Make a kind of your own](packages.md) out of a web API or a tool that you use, such as
-  a lamp, and run it with the same commands.
+- [Make your own kind](kinds.md) out of a tool that you use, or [out of a web API](packages.md), and
+  run it with the same commands.
 - [How up1x works](concepts.md) explains Policies, Secrets, and commands that you can run
   from any folder.
 - `up1x explain command` and `up1x explain service` list what each may have.

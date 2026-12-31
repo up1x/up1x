@@ -78,6 +78,65 @@ never read.
 - `plugin.entry` is a regular file with an execute permission bit set.
   up1x runs it as it is and never builds a local Package.
 
+### Definitions in the short form
+
+In the files of a Package, from any source, a Definition may leave out what follows from
+the rest of it:
+
+| Left out | Stands for |
+| --- | --- |
+| `apiVersion` | `up1x.dev/v1alpha1` |
+| `spec.group` | what follows the first `.` of `metadata.name` |
+| `spec.versions` | `[{name: v1, schema: {spec: <spec.schema>}}]`, where `type: object` is added to a `spec.schema` without a `type`; without `spec.schema`, `[{name: v1}]` |
+| `spec.owner` | `{compose: true}`, when there is `compose` or an action has `steps` or `finally` |
+| `spec.defaultAction` | the action, when there is only one and `lifecycle` does not name it |
+
+Each may be left out by itself. This kind has all of them:
+
+```yaml
+kind: Definition
+metadata: { name: backups.backup.example.com }
+spec:
+  names: { kind: Backup, plural: backups }
+  schema:
+    required: [folder]
+    properties: { folder: { type: string } }
+  actions:
+    - name: make
+      steps: [{ target: host/local, action: exec, with: { args: [tar, -czf, "${self.dir}/all.tgz", "${self.spec.folder}"] } }]
+```
+
+It is the same as this one, which up1x stores, checks and takes the digest of its schema from:
+
+```yaml
+apiVersion: up1x.dev/v1alpha1
+kind: Definition
+metadata: { name: backups.backup.example.com }
+spec:
+  group: backup.example.com
+  names: { kind: Backup, plural: backups }
+  owner: { compose: true }
+  defaultAction: make
+  versions:
+    - name: v1
+      schema:
+        spec:
+          type: object
+          required: [folder]
+          properties: { folder: { type: string } }
+  actions:
+    - name: make
+      steps: [{ target: host/local, action: exec, with: { args: [tar, -czf, "${self.dir}/all.tgz", "${self.spec.folder}"] } }]
+```
+
+- `spec.schema` stands only in the files of a Package. With `spec.versions` it is an error.
+  A version of another name, a status schema and columns are written in `spec.versions`.
+- A kind of a plugin and one that holds data write their `owner`. An Interface gets neither
+  an `owner` nor a `defaultAction`.
+- A problem in what is written is reported at its line and column, whatever the form.
+- `up1x expand` prints the Definitions of the local Packages in full
+  ([`api.md`](api.md#expanding-the-files)).
+
 ## Packages from git
 
 Every source that is not local is a git repository, which up1x reads with
@@ -517,18 +576,12 @@ its line and column, all at once.
   - writes the `apiVersion` and `kind` of each template of `compose`
     literally, naming an installed kind that is not an Interface, and an
     `id` that no other child has;
-  - has calls, in each action, with an `id` that no other call of the
-    action has, and exactly one of `child`, naming a child, and `slot`,
-    naming a field of the spec that refers to one object through an
-    Interface; the `action` of a call is an action of that child or of that
-    Interface;
-  - writes in each template a `spec` that the schema of the kind of the child takes, and
-    in each call a `with` that the inputs of the called action take, with those inputs of
-    its own action that the call passes on by name. A value whose template reads something
+  - writes in each template a `spec` that the schema of the kind of the child takes. A value
+    whose template reads something
     is not known yet: only the type of its expression counts, when it has one. What such a
     value decides, as in `if`, `anyOf` or `oneOf`, is checked when an object is rendered,
-    as everything is then. An action without `inputs` takes no `with`, and one with
-    `inputsFrom` is not checked here;
+    as everything is then;
+  - writes what each action does as `steps`, and maybe `finally`, as [below](#steps);
   - nests at most 10 Compositions deep, its own included, in no cycle;
   - renders at most 1000 objects with its children, to any depth, its own
     object included.
@@ -550,11 +603,11 @@ its line and column, all at once.
   - has traits no lighter than those of the Interface.
 
   The traits of an action of a Composition that implements an action of
-  an Interface are the least that its calls give: the traits that the
-  Definition of each child writes for the action it calls, or that a
-  Composition derives in turn, and those of the Interface action of each
-  slot it calls, the heaviest of each, made heavier by the traits that the
-  action writes.
+  an Interface are the least that its steps give: the traits that the
+  Definition of the target of each writes for the action it runs, or that a
+  Composition derives in turn, and of a step on a slot those of the Interface
+  action, the heaviest of each, with [what they leave open](#steps) as the action says,
+  and made heavier by the traits that the action writes.
 
   The action `resolve` of an implementation of the Interface
   `secretsource.up1x.dev/v1` has effect `read`: its traits are no lighter
@@ -576,3 +629,80 @@ permission `privileged` for them.
 Not supported yet: the formats `up1x-file` and `up1x-dir`
 outside the spec schema of a kind (see
 [`rendered.md`](rendered.md#files-and-folders)).
+
+### Steps
+
+An action of a kind whose owner is `compose`, which may have no `compose`, is
+written as steps. They are checked when the kind is installed, and by
+`up1x check`. How they run is in [`runs.md`](runs.md#runs-on-a-composition). An apply
+runs those that [`lifecycle`](#a-lifecycle-by-steps) names.
+
+```yaml
+actions:
+  - name: publish
+    steps:
+      - name: size
+        target: host/local
+        action: exec
+        with: { args: [sh, -c, "cat ${self.spec.folder}/* | wc -c"], output: integer }
+      - target: "${self.spec.host}"
+        action: exec
+        when: self.spec.compress && steps.size.outputs.value > 1000
+        with: { args: [gzip, -kf, "${self.dir}/index.html"] }
+        timeout: 30m
+    finally:
+      - { target: host/local, action: exec, with: { args: [rm, -rf, "${self.dir}/tmp"] } }
+    outputs: { size: "${steps.size.outputs.value}" }
+```
+
+- **target** names one object, in one of three forms: `<kind>/<name>`, with the kind
+  written as a key of `refs` writes it; `compose/<id>`, a child of `compose` (a kind
+  whose singular name is `compose` is written with its group); and
+  `${self.spec.<field>}`, the object that a field at the top of the spec refers to, one
+  with `x-up1x-ref` to a kind, or to an Interface without `many`. **action** is an action
+  of that kind or Interface.
+- **with** gives the inputs, and nothing else does: those of the action that holds the step
+  are not passed on by name. They are checked as the `spec` of a template is. An input that
+  the action requires is written, and an action without `inputs` takes no `with`. One with
+  `inputsFrom` is not checked here. A Secret of the spec or a sensitive input goes only to an
+  input marked `x-up1x-sensitive` ([`secrets.md`](secrets.md#secrets-of-steps)).
+- **when** is a CEL expression that gives a bool, without `${...}`, or `true` or `false`.
+- **timeout** takes the place of the timeout of the action, and is at most its
+  `maxTimeout`. For a slot that is checked when a Run is judged, of the action that fills it. The action that holds the steps has no
+  `timeout`, `timeoutFrom` or `maxTimeout`.
+- **traits** of the action that holds the steps make it heavier, as everywhere. Its
+  `reversibility` and `idempotent` also hold for each of its steps whose own action does not say
+  them, such as `exec` of a Host: who writes the kind knows what the program does. What that
+  action, its Interface, a `traitsWhen` that holds or the root files say stays, and so do the
+  `effect`, `privilege` and `runsPrograms` of the step. They do not reach the steps of what a
+  step runs in turn, of which that kind says it. A `traitsWhen` and the root files make what the
+  action says heavier here too.
+- **name** is unique in the action, `finally` included. A step without one is named after its
+  place in its list, `step-2` or `finally-1`, which no other step may be named, and which
+  no expression reads.
+- **finally** is a second list of steps, which run once those of `steps` ended, however they
+  did ([`runs.md`](runs.md#finally)).
+- **Expressions** read `inputs`, `steps`, `self`, with `self.dir`, and `project`
+  ([`expressions.md`](expressions.md#variables-and-their-types)). A step reads the steps
+  written before it. One of `finally` reads all of `steps`, and `outputs` reads every step.
+- **outputs** maps names to templates. Each output has the type of its expression, for the
+  steps that run the action and, for the action that `lifecycle.converge` names, for
+  `refs["<kind>/<name>"].status.outputs` of its objects, unless `schema.status` is written:
+  that schema then takes them. What it never takes is refused when the kind is installed, and a
+  whole number or a bool becomes text where it takes only text. One that gives a secret is
+  kept in a Secret ([`secrets.md`](secrets.md#secrets-the-kernel-keeps)).
+
+A kind is checked after the kinds that its steps run. Of kinds whose steps run each other, one
+takes the outputs of the other as anything. An object depends on each `<kind>/<name>` that a step
+of its kind names, so objects whose steps lead back to them are refused as a cycle.
+
+### A lifecycle by steps
+
+`lifecycle.converge` and `lifecycle.delete` of a kind whose owner is `compose` may each name an
+action with steps, in place of what the children derive. An apply then runs them as those of any
+kind ([`apply.md`](apply.md#converge)), a converge once the objects that its steps run on converged. The kernel writes the status: once the converge succeeded,
+`Ready=True` and, as `status.outputs`, the outputs of that action. So there is no `composeStatus`
+beside `lifecycle.converge`.
+
+Not supported yet: such a `lifecycle` together with a child in `compose` whose kind has a converge
+or a delete, and `lifecycle.adopt`.

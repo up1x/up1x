@@ -124,6 +124,30 @@ func filePaths(k *catalog.Kind, spec map[string]any) (map[string]any, error) {
 	return paths, err
 }
 
+// heldFiles returns read, files and folders by files.Key, with those that readFiles put into
+// spec, an effective spec of the kind k.
+func heldFiles(k *catalog.Kind, spec, read map[string]any) map[string]any {
+	out := maps.Clone(read)
+	if k.Schema == nil {
+		return out
+	}
+	walk(k.Schema.Root(), spec, "", func(n schema.Node, v any, _ string) bool {
+		format := formatOf(n)
+		if format == "" {
+			return true
+		}
+		held, _ := v.(map[string]any)
+		if path, ok := held["path"].(string); ok {
+			if out == nil {
+				out = map[string]any{}
+			}
+			out[files.Key(format, path)] = held
+		}
+		return false
+	})
+	return out
+}
+
 // WaitingFiles returns the files and folders, by files.Key, that the object
 // and its children name, though it does not render, or waits for the outputs of
 // other objects. An error about some of them comes with the others.

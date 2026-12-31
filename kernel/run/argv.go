@@ -117,7 +117,7 @@ func (iv *Invoker) rootActionsOf(ctx context.Context, cat *catalog.Catalog, k *c
 // object of kind k, or, when it has not been rendered yet and k has actions,
 // one entry that says so.
 func rootActionsOfObject(ctx context.Context, tx *store.Tx, cat *catalog.Catalog, k *catalog.Kind, rec store.Record) ([]rootAction, error) {
-	target := render.SingularOf(k) + "/" + rec.Object.Metadata.Name
+	target := k.Singular() + "/" + rec.Object.Metadata.Name
 	rendered, ok, err := render.ReadRendered(rec)
 	switch {
 	case err != nil:

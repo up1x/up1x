@@ -1,4 +1,4 @@
-# Make a kind of your own
+# Turn a web API into a kind
 
 In this guide you make a kind `Lamp` out of the web API of a lamp. Then you read the lamp
 and turn it on with the commands that you know from [the tutorial](getting-started.md), and
@@ -19,50 +19,46 @@ Make a folder `lamps` for your workspace, and in it `pkgs/lamp/up1x-package.yaml
 package: { name: lamp, version: 0.1.0 }
 dependencies: ["http@>=0.1.0-alpha.1"]
 ---
-apiVersion: up1x.dev/v1alpha1
 kind: Definition
 metadata: { name: lamps.lamp.example.com }
 spec:
-  group: lamp.example.com
   names: { kind: Lamp, plural: lamps }
   shorthand: lamps
-  owner: { compose: true }
   defaultAction: show
-  versions:
-    - name: v1
-      schema:
-        spec:
-          type: object
-          required: [url]
-          properties:
-            url: { type: string, description: The address of the lamp. }
+  schema:
+    required: [url]
+    properties:
+      url: { type: string, description: The address of the lamp. }
   compose:
     - id: api
       template: { apiVersion: http.up1x.dev/v1alpha1, kind: HttpApi, spec: { baseURL: "${self.spec.url}" } }
   actions:
     - name: show
       description: Say whether the lamp is lit.
-      calls: [{ id: ask, child: api, action: get }]
-      outputs: { lit: "${calls.ask.outputs.body.lit}" }
+      steps: [{ name: ask, target: compose/api, action: get }]
+      outputs: { lit: "${steps.ask.outputs.body.lit}" }
     - name: on
       description: Turn the lamp on.
-      calls: [{ id: turn, child: api, action: post, with: { path: /on } }]
-      outputs: { lit: "${calls.turn.outputs.body.lit}" }
+      steps: [{ name: turn, target: compose/api, action: post, with: { path: /on } }]
+      outputs: { lit: "${steps.turn.outputs.body.lit}" }
 ```
 
 The first document is the Package. Its kind `Lamp` is made of a kind that comes with
 up1x, the `HttpApi` of `http`, which calls web APIs. `dependencies` says from which version of
 up1x on. After the line `---` comes the kind, as a Definition:
 
-- `group` is a domain name of yours, so that your kind never clashes with that of another.
+- The `name` is the plural, and after it a domain name of yours, so that your kind never
+  clashes with that of another.
 - `shorthand` is the key under which `up1x.yaml` lists the lamps.
-- `schema` says what a lamp may have. up1x refuses anything else.
+- `schema` says what a lamp may have, as a JSON Schema. up1x refuses anything else.
 - `compose` lists the Objects that a `Lamp` is made of, here one `HttpApi`. `${self.spec.url}`
   is the `url` that you write for a lamp. Such an expression may cut text too, as in
   `${self.spec.url.split('/')[2]}`, and a whole number becomes text where a field takes text;
   [`expressions.md`](../spec/expressions.md#functions-on-text) lists the functions.
-- `actions` is what one can do with a lamp. `show` calls the action `get` of the `HttpApi`,
-  and `on` calls `post`. `defaultAction` is what runs when you name none.
+- `actions` is what one can do with a lamp. Each has `steps`, and a step runs an action of
+  one Object, as `up1x run` does. `show` runs `get` of the `HttpApi`, its child `api`, and `on`
+  runs `post`. What a step gives is in `steps.<name>.outputs`. `defaultAction` is what runs
+  when you name none.
 
 up1x compares what you write in `compose` and `with` with the kinds that you use, so a
 mistyped `baseURL` or `path` is an error with its line.
@@ -94,11 +90,12 @@ create Lamp/kitchen
 Host/local probe Succeeded in 100ms (run/…2f0c4b1e)
 4 created
 $ up1x run kitchen
+ask: HttpApi/kitchen-api get Succeeded in 100ms (run/…5b0c7e42)
 Lamp/kitchen show Succeeded in 100ms (run/…188be99d)
 lit: false
 ```
 
-You never wrote that `show` only reads. up1x knows it from the `get` that it calls, and so it
+You never wrote that `show` only reads. up1x knows it from the `get` that it runs, and so it
 runs without a question. A `post` may do anything, so `on` asks first:
 
 ```console
@@ -107,6 +104,7 @@ run/…7bf76d1c: on of Lamp/kitchen, asked by user:dev
   why: HttpApi/kitchen-api: it cannot be undone
   ...
 Approve run/…7bf76d1c? [y = yes, n = reject, Enter = later] y
+turn: HttpApi/kitchen-api post Succeeded in 100ms (run/…91d3a6f0)
 Lamp/kitchen on Succeeded in 100ms (run/…7bf76d1c)
 lit: true
 ```
@@ -117,16 +115,16 @@ and each time that one was turned on is in `up1x get runs`.
 ## 3. Say who needs no question
 
 A lamp is harmless, so let people turn it on at once. Add a Policy to `up1x.yaml`, and apply
-it. It names `HttpApi` and `post` too, as the call inside `on` counts as well, and so frees
-every other `post` of an `HttpApi` in this workspace:
+it. It frees `on` with the steps inside it, and no other `post` of an `HttpApi`:
 
 ```yaml
 policies:
-  - { name: people-turn-lamps-on, kind: [Lamp, HttpApi], action: [on, post], allow: true }
+  - { name: people-turn-lamps-on, kind: Lamp, action: on, allow: true }
 ```
 
 ```console
 $ up1x run desk on
+turn: HttpApi/desk-api post Succeeded in 100ms (run/…c81f2b7a)
 Lamp/desk on Succeeded in 100ms (run/…ecb16c94)
 lit: true
 ```
@@ -136,6 +134,7 @@ does not name it:
 
 ```console
 $ UP1X_AGENT=1 up1x run desk
+ask: HttpApi/desk-api get Succeeded in 0s (run/…0e47d9c5)
 Lamp/desk show Succeeded in 0s (run/…58decb08)
 lit: true
 $ UP1X_AGENT=1 up1x run desk on
@@ -147,27 +146,8 @@ and `lamp_on`.
 
 ## Wrap a tool with a command line
 
-A Command takes the place of the `HttpApi`. For a program `lampctl <lamp> on`, name `exec` in
-place of `http` under `dependencies`, and give a lamp an `id` in place of the `url`.
-Write `defaultAction: on`, and at the end:
-
-```yaml
-  compose:
-    - id: cli
-      template:
-        apiVersion: exec.up1x.dev/v1alpha1
-        kind: Command
-        spec:
-          inputs: { properties: { state: { type: string } } }
-          env: { LAMP: "${self.spec.id}" }
-          script: lampctl "$LAMP" "$UP1X_INPUT_STATE"
-  actions:
-    - name: on
-      calls: [{ id: turn, child: cli, action: run, with: { state: "on" } }]
-```
-
-What the program prints is in the log of its own Run, which `up1x get runs` lists as one of
-`kitchen-cli`.
+A step may also run a program on your machine. [Make your own kind](kinds.md) shows how, and what
+else steps can do: skip one, pass on a password, clean up, and run with `up1x apply`.
 
 > [!NOTE]
 > A kind made of other kinds cannot be a [source of Secrets](../spec/secrets.md) yet.
@@ -190,9 +170,11 @@ For a new version, change `version` in `up1x-package.yaml`, and push the tag of 
 
 ## Where to go next
 
+- [Make your own kind](kinds.md) wraps programs, step by step.
 - [The README of `http`](../plugins/http/README.md) shows how to call an API that needs a
   password or a token.
 - [How up1x works](concepts.md#compositions) shows a kind that people can stop.
-- `up1x explain definition` lists everything that a Definition may have. The exact rules are in
-  [`package.md`](../spec/package.md). A Package with a program of its own, a plugin, starts at
-  [`plugins.md`](../spec/plugins.md).
+- `up1x explain definition` lists everything that a Definition may have, and `up1x expand` prints
+  yours with what it leaves out. The exact rules are in
+  [`package.md`](../spec/package.md#definitions-in-the-short-form). A Package with a program
+  of its own, a plugin, starts at [`plugins.md`](../spec/plugins.md).

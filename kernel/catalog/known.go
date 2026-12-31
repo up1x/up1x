@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/up1x/up1x/kernel/expr"
-	"github.com/up1x/up1x/kernel/kinds"
 	"github.com/up1x/up1x/kernel/schema"
 )
 
@@ -60,6 +59,31 @@ func checkKnown(s *schema.Schema, v any, vs *expr.Values, ptr, what string, fail
 	})
 }
 
+// checkTypes checks typed, the types of a value of what at ptr, against n, which takes it,
+// those of the elements of a list and of the fields of an object too.
+func checkTypes(n, typed schema.Node, ptr, what string, fail func(string, string, ...any)) {
+	ts, ok := typed.Types()
+	if ok && !slices.ContainsFunc(ts, func(t string) bool { return mayTake(n, t) }) {
+		want, _ := n.Types()
+		fail(ptr, "%s: the expression gives %s, want %s", what, strings.Join(ts, " or "), strings.Join(want, " or "))
+		return
+	}
+	for _, elements := range []func(schema.Node) (schema.Node, bool){schema.Node.Items, schema.Node.AdditionalProperties} {
+		if of, ok := elements(typed); ok {
+			if want, ok := elements(n); ok {
+				checkTypes(want, of, ptr, "each element of "+what, fail)
+			}
+		}
+	}
+	for _, name := range typed.Properties() {
+		if n.Closed() && !n.WithBranches().Property(name).Known() {
+			fail(ptr, "%s: the expression gives an object with a field %s, which the schema does not allow", what, name)
+			continue
+		}
+		checkTypes(n.Property(name), typed.Property(name), ptr+"/"+escapeToken(name), what, fail)
+	}
+}
+
 // mayTake reports whether n allows some value of the JSON type t. A number may be an
 // integer.
 func mayTake(n schema.Node, t string) bool {
@@ -72,18 +96,14 @@ func takes(n schema.Node, t string) bool {
 	return mayTake(n, t) || (t == "integer" || t == "boolean") && n.OnlyStrings()
 }
 
-// checkInputs checks the inputs that the call gives, with at ptr and those of the action a
-// of the Composition k that the called action takes by the same name.
-func (cc *ComposedCall) checkInputs(k *Kind, a *kinds.Action, ptr string, fail func(string, string, ...any)) {
-	callee, what := cc.Interface, "Interface"
-	if cc.Child != nil {
-		callee, what = cc.Child.Kind, "kind"
+// checkInputs checks the inputs that the step gives, with at ptr.
+func (cc *ComposedCall) checkInputs(ptr string, fail func(string, string, ...any)) {
+	callee, what := cc.Callee(), "kind"
+	if cc.Interface != nil {
+		what = "Interface"
 	}
 	what = fmt.Sprintf("action %s of %s %s", cc.Action, what, callee.Name())
 	vs := cc.With
-	if vs == nil {
-		vs = expr.PlainValues(map[string]any{})
-	}
 	s := callee.Inputs(cc.Action)
 	v, err := unread(s, vs)
 	if err != nil {
@@ -96,24 +116,6 @@ func (cc *ComposedCall) checkInputs(k *Kind, a *kinds.Action, ptr string, fail f
 			fail(ptr, "%s takes no inputs", what)
 		}
 		return
-	}
-	own := root(k.Inputs(a.Name))
-	may := own.WithBranches()
-	for _, name := range s.Root().Properties() {
-		if _, ok := inputs[name]; ok {
-			continue
-		}
-		given := own.Property(name)
-		if a.InputsFrom == nil && (!may.Known() || given.Never() || may.Closed() && !may.Property(name).Known()) {
-			continue
-		}
-		inputs[name] = map[string]any{expr.UnknownKey: []any{"inputs"}}
-		n := s.Root().Property(name)
-		ts, typed := given.Types()
-		if typed && len(ts) > 0 && !n.Flag(KeywordSensitive) && !slices.ContainsFunc(ts, func(t string) bool { return mayTake(n, t) }) {
-			want, _ := n.Types()
-			fail(ptr, "%s: the input %s of action %s is %s, want %s", what, name, a.Name, strings.Join(ts, " or "), strings.Join(want, " or "))
-		}
 	}
 	checkKnown(s, inputs, vs, ptr, what, fail)
 }

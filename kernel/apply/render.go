@@ -40,6 +40,12 @@ type Renderer struct {
 	// unpatched, when set, reports whether an object that is being deleted renders as it
 	// is declared all the same, to see what it would be.
 	unpatched func(object.Object) bool
+	// judged holds, by UID, the objects that render as they were as a Run on them was
+	// judged.
+	judged map[string]*kinds.RunJudged
+	// forRuns renders an object that reads outputs which a Run changed, and that waits to
+	// render again for them, as it is stored: see waitsForRun.
+	forRuns bool
 }
 
 // goes reports whether rec renders as it is stored, rather than as it is declared, with the
@@ -51,6 +57,31 @@ func (r *Renderer) goes(rec store.Record) bool {
 	}
 	return r.r.ForDelete || r.pruned[rec.Object.Key()] ||
 		deleting(rec) && (r.unpatched == nil || !r.unpatched(rec.Object))
+}
+
+// waitsForRun reports whether rec reads outputs that a Run changed, and renders again for
+// them only once that has ended, and each Run above it whose steps it is one of. Until then
+// Runs see rec as it is stored, so that a step does not change what the next one was judged by.
+func (r *Renderer) waitsForRun(ctx context.Context, rec store.Record) (bool, error) {
+	if !r.forRuns || render.IsChild(rec) || rec.Rendered == nil || render.Waits(rec) {
+		return false, nil
+	}
+	stored, _, err := render.ReadRendered(rec)
+	if err != nil {
+		return false, err
+	}
+	for _, ref := range stored.References {
+		if ref.Via != render.ViaRefs {
+			continue
+		}
+		page, err := r.tx.List(ctx, store.ListOptions{
+			APIVersion: kinds.APIVersion, Kind: kinds.Run, Limit: 1, Labels: map[string]string{run.LabelTarget: ref.UID, run.LabelSettle: run.SettleOutputs},
+		})
+		if err != nil || len(page.Items) > 0 {
+			return err == nil, err
+		}
+	}
+	return false, nil
 }
 
 // reads are the objects of the store, with the first error of reading one, or
@@ -136,21 +167,28 @@ func (r *Renderer) withCycles() *Renderer {
 // AsStored returns a copy of r, as AsApplied does, that renders the object with
 // the UID uid, when it is a child of a Composition, as it is stored: what a Run
 // on it is judged by is what its plugin gets, though its parent changed and has
-// not converged since.
+// not converged since. So does an object that waitsForRun.
 func (r *Renderer) AsStored(uid string) *Renderer {
 	c := r.AsApplied()
-	c.r.Stored = uid
+	c.r.Stored, c.forRuns = uid, true
 	return c
 }
 
 // Env returns env with what renders in it: r, as its Runs see it.
 func (r *Renderer) Env(env run.Env) run.Env {
-	c := r.AsApplied()
-	env.Render, env.RenderDelete, env.Rewrite = c.Render, r.ForDelete().Render, c.Rewrite
+	r = r.AsApplied()
+	r.forRuns = true
+	env.Render, env.RenderDelete, env.Rewrite = r.Render, r.ForDelete().Render, r.Rewrite
 	env.Overlays = r.overlayWriters
 	env.Stored = func(uid string) (run.RenderFunc, run.RewriteFunc) {
 		s := r.AsStored(uid)
 		return s.Render, s.Rewrite
+	}
+	env.Judged = func(was map[string]*kinds.RunJudged) run.Env {
+		j := *r
+		j.judged = maps.Clone(was)
+		maps.Copy(j.judged, r.judged)
+		return j.Env(env)
 	}
 	return env
 }
@@ -221,7 +259,11 @@ func (r *Renderer) prepare(ctx context.Context, rec store.Record) (*render.Prepa
 	}
 	rr := r.r
 	rr.Files = r.filesOf(rec)
-	if r.goes(rec) {
+	waits, err := r.waitsForRun(ctx, rec)
+	if err != nil {
+		return nil, err
+	}
+	if waits || r.goes(rec) {
 		stored, _, err := render.ReadRendered(rec)
 		if err != nil {
 			return nil, err
@@ -244,6 +286,14 @@ func (r *Renderer) prepare(ctx context.Context, rec store.Record) (*render.Prepa
 // render.Prepared.Render do. render.Reason tells whether an error is about the
 // object.
 func (r *Renderer) Render(ctx context.Context, rec store.Record) (*render.Result, error) {
+	if j := r.judged[rec.Object.Metadata.UID]; j != nil {
+		was, _, err := render.ReadRendered(store.Record{Rendered: j.Rendered})
+		if err != nil {
+			return nil, err
+		}
+		res, err := r.r.RenderAs(ctx, rec, was, j.Spec)
+		return res, r.cause(err)
+	}
 	if render.IsChild(rec) {
 		return r.renderChild(ctx, rec)
 	}
@@ -299,6 +349,7 @@ func (r *Renderer) write(ctx context.Context, rec *store.Record, now time.Time) 
 			return err
 		}
 	}
+	waited, digest := render.Waits(*rec), rec.Rendered["digest"]
 	if err := res.Write(rec, now); err != nil {
 		return err
 	}
@@ -307,6 +358,10 @@ func (r *Renderer) write(ctx context.Context, rec *store.Record, now time.Time) 
 		// kernel takes back only the one it wrote while the object did not
 		// render.
 		rec.Object.Status = dropNotReady(rec.Object.Status)
+		if waited && res.Kind.ConvergesBySteps() && res.Digest == digest && run.ConvergedGeneration(*rec) >= rec.Object.Metadata.Generation {
+			// It is what its last converge made of it, and no other one says so again.
+			rec.Object.Status = object.SetCondition(rec.Object.Status, object.Condition{Type: render.ConditionReady, Status: object.ConditionTrue}, now)
+		}
 	}
 	return nil
 }

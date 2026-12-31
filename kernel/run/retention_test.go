@@ -128,6 +128,33 @@ func TestARunHasEndedOnceThoseAboveItHaveToo(t *testing.T) {
 	}
 }
 
+func TestTheStepsOfARunThatHasNotEndedAreKept(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	web := kerneltest.Object(t, e.ws.Catalog, "web.example.com/Service", "web", `{"image": "nginx"}`)
+	at := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	under := func(parent run.Created, action string) run.Created {
+		req := e.request(t, web, action)
+		req.ParentRun = parent.Record.Object.Metadata.Name
+		return e.mustCreate(t, req)
+	}
+	top := e.mustCreate(t, e.request(t, web, "deploy"))
+	step := under(top, "deploy")
+	finishAt(t, e, step, kinds.PhaseSucceeded, at)
+	finishAt(t, e, under(step, "deploy"), kinds.PhaseSucceeded, at)
+	for range run.ShortKeep + 1 {
+		finishAt(t, e, under(top, "status"), kinds.PhaseSucceeded, at)
+	}
+	later := at.Add(2 * run.LongRetention)
+	if n := prune(t, e, later); n != 0 {
+		t.Errorf("pruned %d Runs below one that goes on, want none", n)
+	}
+	finishAt(t, e, top, kinds.PhaseSucceeded, later)
+	if n := prune(t, e, later); n != 3 {
+		t.Errorf("pruned %d Runs once it ended, want the two that wrote and one that read", n)
+	}
+}
+
 func TestTheRetentionOfARunIsNoChangeOfItsTarget(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)

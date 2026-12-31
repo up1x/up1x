@@ -257,7 +257,7 @@ func TestACompositionOfAnAgentIsAskedAboutForTheProgramsOfItsChildren(t *testing
 	maps.Copy(files, map[string]string{"pkgs/svc/defs/crew.yaml": composedKind("Crew", "crews",
 		"note: { type: string }, notifier: { type: string, x-up1x-ref: { interface: notify.example.com/v1 } }",
 		"    - { id: db, template: { apiVersion: svc.example.com/v1, kind: Db, spec: { test: { do: succeed, note: \"${self.spec.note}\" } } } }\n"+
-			"  actions:\n    - { name: tell, calls: [{ id: say, slot: notifier, action: send, with: { text: hi } }] }\n")})
+			"  actions:\n    - { name: tell, steps: [{ name: say, target: \"${self.spec.notifier}\", action: send, with: { text: hi } }] }\n")})
 	for _, f := range []string{"pkgs/svc/defs/channel.yaml", "pkgs/notify/defs/notifier.yaml"} {
 		files[f] = strings.Replace(files[f], "runsPrograms: false", "runsPrograms: true", 1)
 	}

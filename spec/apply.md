@@ -153,8 +153,10 @@ plugins too.
 
 When an object to validate, its effective spec, labels, annotations or what
 it refers to is not as a plugin validated it, nor as it was before the apply,
-by the time the apply stores it, because another write came in between, the
-apply is refused with `ValidationStale`; applying again validates it anew.
+by the time the apply stores it, because another write came in between, such as
+the outputs of a Run that ended, nothing is stored, and the kernel does the apply
+again, which validates it anew. After the third time it is refused with
+`ValidationStale`.
 
 The answer for an object of a kind with an orchestrating action also names
 its calls, which the apply keeps with the object
@@ -345,15 +347,32 @@ is made `Pending` with the condition `WaitingForRefs`. The executor moves
 it on once each object it refers to has no converge that has not ended,
 and none whose outcome is not written yet, and has converged its
 generation; an object without a converge to wait for is ready once it has
-outputs. A Secret is never waited for: the Run reads its value when it
+outputs, or at once when nothing gives it any: its kind has no converge and is of a plugin that
+types no outputs in `schema.status`, as a Command. A Secret is never waited for: the Run reads its value when it
 resolves it. An object that does not exist is no reason to refuse the apply, which warns
 of it on the object that refers to it (`warnings`), as it may be written through the
 API before the Run looks: one that is still not there then fails it with `RefsFailed`.
 On a server only an apply of the files of the workspace warns so, as others may not
 read which objects there are.
 A path that ended without converging fails it with `RefsFailed`,
-without invoke. Once ready it is judged, by Policy, with the outputs that
-its target reads then. A converge that only stops its target
+without invoke.
+
+An object that does not render yet, such as one that reads the outputs of another object of
+the same apply (`RefsNotReady`), has no converge path. A converge that needs it waits as long
+as an object that it reads from or refers to, itself or through others, has one under way, or
+a Run that changed such outputs still has to end. Once there is none and the object still does
+not render, the converge fails with `RefsFailed` and a message that says why. So one apply is
+enough for a machine, a Host that reads its address, and what runs on that Host.
+
+Once ready it is judged, by Policy, with the outputs that
+its target reads then. A converge by [steps](package.md#a-lifecycle-by-steps), its own or that of a child, waits in the same way for the objects
+that these steps run on, those of `finally` too, and that the actions with steps which they run do in turn. It waits for the
+converge of such an object, or of the Composition that it is a child of, and not for its outputs, which a step
+does not read: an observed Host is ready at once. It does not wait for
+what only another action of the kind runs on, for the target of a step that its `when` is known to skip, nor for an object
+that itself waits for the target of the converge, by what it refers to or calls. A target of a step that does not
+exist fails the Run once it is judged, with the step.
+A converge that only stops its target
 ([`suspend: true`](#stopping)) waits for none of them, as what is broken must not keep
 the rest from being stopped; that of a Composition does, for its children.
 
@@ -365,6 +384,10 @@ When a converge ends, the kernel writes its outcome into the target once:
 | `Failed` | `Ready=False`, reason `ConvergeFailed` |
 | Other | Nothing; an apply proposes it again |
 
+For a kind that converges [by steps](package.md#a-lifecycle-by-steps), the transaction that ends the
+Run as `Succeeded` writes `Ready=True` and `status.outputs` as well, which are the outputs of the
+Run, or `{}`. After any other outcome the outputs stay as they were.
+
 A target that is `RenderFailed` stays so after both, whatever its plugin wrote
 during the Run.
 
@@ -374,10 +397,12 @@ outputs, and get their converge, caused by the Run, with the surface
 ([`rendered.md`](rendered.md#refs)) and gets none; the outcome is written and
 the others converge all the same. The same holds once any other Run of the
 target has ended, however it did, when `object/status` changed
-`status.outputs` of the target during it. When an orchestrator made that Run,
-itself or through others, they render once every orchestrator above it has ended
-too, however it did, with the outputs as they are then: rendered between two steps,
-they would make the orchestrator Stale before the next one.
+`status.outputs` of the target during it. When that Run is a step, of an orchestrator or of
+an [action with steps](package.md#steps), itself or through others, they render once every
+such Run above it has ended too, however it did, with the outputs as they are then: rendered
+between two steps, they would end the Run above before the next one. Until then every Run on
+an object that reads such an output, that Run above too, goes by the effective spec that the
+store holds. The next steps read the new value from the outputs of the step.
 
 ### Delete
 
@@ -395,7 +420,7 @@ mark away as well, and leaves those Runs as they are. An object that waits for t
 of others (`RefsNotReady`) or does not render (`RenderFailed`), or a child of
 a Composition that does, cannot get such a Run. It is forgotten too, with the
 warning "never run: up1x only forgets it and runs nothing", when no Run on it was ever
-invoked, dry runs aside. Otherwise what the Runs made may still exist, so the
+invoked, dry runs aside, and none of its children is [`observed`](kinds.md#ownership). Otherwise what the Runs made may still exist, so the
 delete fails with that reason.
 An object that an object left out of the delete refers to is not deleted:
 the delete fails with `ObjectInUse`.
@@ -486,7 +511,12 @@ Package back in the files as it was, apply, and take it out again.
 
 ## Compositions
 
-A Composition has no `lifecycle` of its own. It converges, through the
+A Composition whose kind names a [`lifecycle` by steps](package.md#a-lifecycle-by-steps) converges and
+is deleted by these actions, and its children, none of which has a converge or a delete, are
+written as below, "Without a converge". Inside another Composition, the Run that converges it
+writes them, before its first step.
+
+Any other one has no `lifecycle` of its own. It converges, through the
 action `converge`, when one of its children has a converge, and is
 deleted, through the action `delete`, when one of them has a delete;
 their traits are the heaviest of those of the children (see
@@ -525,7 +555,8 @@ their traits are the heaviest of those of the children (see
   since its last converge, would render now. Only a record that the schema
   of its kind no longer takes, as after an upgrade, is rendered as the
   parent renders the child now, and written so before its plugin is asked.
-  A child that has no record is not judged. A parent that does not render
+  A child that has no record is not judged. The same goes for a delete by steps, and for what
+  its steps run on the children: one on a child without a record is skipped. A parent that does not render
   is refused as any object is, whatever its records hold.
 - **Without a converge.** A Composition none of whose children has a converge, such as
   one of a Source and a Trigger, gets no Run of its own from an apply. The
@@ -533,7 +564,8 @@ their traits are the heaviest of those of the children (see
   and of theirs in turn, as it does for objects that are written directly: for every
   apply, a revert and `--save-only`, but not for `--dry-run`. The author is
   whoever set the spec of the Composition last, whatever else made it render again. A child that is no longer rendered is
-  forgotten there, unless its kind has a delete and a Run was invoked on it. A
+  forgotten there, unless its kind has a delete and a Run was invoked on it, or it is
+  [`observed`](kinds.md#ownership) or has a child that is. A
   child whose spec holds a value that is not known yet is not written, and
   the parent has `Ready=False` with a message that names it; once the value is known,
   the change that gave it writes the child. The changes of the apply do not
@@ -548,7 +580,9 @@ their traits are the heaviest of those of the children (see
   the kind now wants the key of a Secret (`x-up1x-sensitive`). A `traitsWhen` that cannot
   be told from that spec counts as holding. The same goes for the children of such a child
   that is a Composition. No other Run can be made on such a child (`RenderFailed`), and an
-  apply of it may only change whether it is [`observed`](kinds.md#ownership).
+  apply of it may only change whether it is [`observed`](kinds.md#ownership). A parent that has
+  a child again that is `observed` does not render until that child no longer is, and
+  neither an apply nor a delete of it is taken.
 - **Outcome.** A child Run that ends writes its outcome into the child as
   any converge or delete does, and the parent then renders again, which
   may raise its `generation`. This makes no Run of its converge while
@@ -604,6 +638,6 @@ their traits are the heaviest of those of the children (see
 | -32016 | `InvalidSpec` | Stored objects that do not fit the Packages to install; `data.details.objects` lists `{target, problems}`, each problem `{field, message}`, with `file`, `line` and `column` when a file writes the field |
 | -32016 | `InvalidSpec` | An object its plugin refuses; `data.details` holds `{target, plugin, problems}`, each problem `{field, message}` |
 | -32015 | `ValidationFailed` | The plugin of an object did not start, failed or did not answer in time |
-| -32018 | `ValidationStale` | Objects to validate changed while their plugins validated them; apply again |
+| -32018 | `ValidationStale` | Objects to validate changed while their plugins validated them, three times in a row; apply again |
 
 An apply that fails stores nothing.

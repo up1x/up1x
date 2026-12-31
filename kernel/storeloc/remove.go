@@ -102,7 +102,7 @@ func (l *Location) RemoveFiles() error {
 	if id, ok, err := readLine(meta, IDFile); err != nil || ok && id != l.ID {
 		return err
 	}
-	for _, name := range []string{StorePathFile, SchemaFile, ".gitignore", IDFile} {
+	for _, name := range []string{StorePathFile, SchemaFile, PackageSchemaFile, ".gitignore", IDFile} {
 		info, err := meta.Lstat(name)
 		if errors.Is(err, fs.ErrNotExist) || err == nil && !info.Mode().IsRegular() {
 			continue

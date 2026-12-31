@@ -914,7 +914,11 @@ func wait(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
 	if err := os.WriteFile(file+".started", nil, 0o600); err != nil {
 		return nil, err
 	}
-	return waitFor(ctx, file)
+	res, err := waitFor(ctx, file)
+	if err != nil || r.Inputs["status"] == nil {
+		return res, err
+	}
+	return writeStatus(ctx, r)
 }
 
 func waitFor(ctx context.Context, file string) (*sdk.Result, error) {
@@ -970,7 +974,7 @@ func resolveAll(ctx context.Context, r *sdk.Request) ([]string, error) {
 		if len(out) > 0 {
 			first = out[0]
 		}
-		fill := strings.NewReplacer("{v}", first, "{long}", strings.Repeat("a", 15<<20)).Replace
+		fill := func(s string) string { return withLong(strings.ReplaceAll(s, "{v}", first)) }
 		ref.Secret, ref.Key = fill(ref.Secret), fill(ref.Key)
 		v, err := r.ResolveSecret(ctx, ref)
 		if err != nil {
@@ -979,6 +983,14 @@ func resolveAll(ctx context.Context, r *sdk.Request) ([]string, error) {
 		out = append(out, v)
 	}
 	return out, nil
+}
+
+// withLong returns s with 15 MiB of text for {long}, which is made only for an s that has it.
+func withLong(s string) string {
+	if !strings.Contains(s, "{long}") {
+		return s
+	}
+	return strings.ReplaceAll(s, "{long}", strings.Repeat("a", 15<<20))
 }
 
 // environment outputs the environment of the plugin and the workspace it
@@ -1039,7 +1051,7 @@ func useSecret(ctx context.Context, old, r *sdk.Request) (*sdk.Result, error) {
 		}
 	}
 	if msg, ok := r.Inputs["fail"].(string); ok {
-		long := func(s string) string { return strings.ReplaceAll(fill(s), "{long}", strings.Repeat("a", 15<<20)) }
+		long := func(s string) string { return withLong(fill(s)) }
 		return nil, &sdk.Error{Code: sdk.CodeInvalidInput, Reason: "FailedOnPurpose", Message: long(msg), Details: details(r, long, msg)}
 	}
 	out, _ := r.Inputs["outputs"].(map[string]any)

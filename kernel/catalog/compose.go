@@ -3,7 +3,6 @@ package catalog
 import (
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 
@@ -23,7 +22,7 @@ const maxComposeDepth = 10
 const maxComposeSize = 1000
 
 // Composition is what install compiled for a kind whose owner is compose:
-// the templates of its children, its status and the calls of its actions.
+// the templates of its children, its status and the steps of its actions.
 type Composition struct {
 	// Children are the children, in the order of compose.
 	Children []*ChildTemplate
@@ -32,7 +31,7 @@ type Composition struct {
 	Ready *expr.Program
 	// Outputs holds the templates of composeStatus.outputs, by output.
 	Outputs *expr.Values
-	// Actions holds the calls of each action, by action.
+	// Actions holds the steps of each action, by action.
 	Actions map[string]*ComposedAction
 	// Order lists the indexes of Children in an order in which each child
 	// comes after the children whose outputs its template reads.
@@ -57,29 +56,55 @@ type ChildTemplate struct {
 	After []string
 }
 
-// ComposedAction is an action of a Composition: its calls and its outputs.
+// ComposedAction is an action of a Composition: its steps and its outputs.
 type ComposedAction struct {
+	// Calls are what the steps call, in the order written, those of finally last.
 	Calls []*ComposedCall
-	// Outputs holds the templates of the outputs of the action, over the
-	// outputs of its calls.
+	// Outputs holds the templates of the outputs of the action, over what its steps gave.
 	Outputs *expr.Values
 }
 
-// ComposedCall is a call of an action of a Composition.
+// ComposedCall is what a step of an action of a Composition calls.
 type ComposedCall struct {
+	// ID is the name of the step, or step-<n> or finally-<n> of one without a name.
 	ID string
-	// Child is the child that the call calls, or nil for a call of a slot.
+	// Child is the child that the step names, or nil.
 	Child *ChildTemplate
-	// Slot is the field of the spec, and Interface the Interface of the
-	// slot, of a call of a slot.
+	// Slot is the field of the spec that the step names, and Interface the Interface of
+	// that when it is a slot.
 	Slot      string
 	Interface *Kind
-	// Action is the action of the child, or of the Interface of the slot.
+	// Target is the kind of an object outside the Composition that a step names, by
+	// TargetName, or by the field Slot of the spec, which then refers to that kind.
+	Target     *Kind
+	TargetName string
+	// Action is the action of that object, or of the Interface.
 	Action string
-	// With holds the inputs that the call sets, with their templates
-	// compiled over the inputs of the parent's Run and the outputs of the
-	// calls before it.
+	// With holds the inputs that the step sets, with their templates compiled.
 	With *expr.Values
+	// Step is the step as it was written. When is
+	// its when, nil for one that is a bool or not written, and Finally marks a step of
+	// finally.
+	Step    *kinds.Step
+	When    *expr.Program
+	Finally bool
+}
+
+// Callee returns the kind whose action the call calls: that of the child or of the
+// target, or the Interface of the slot.
+func (cc *ComposedCall) Callee() *Kind {
+	switch {
+	case cc.Child != nil:
+		return cc.Child.Kind
+	case cc.Target != nil:
+		return cc.Target
+	}
+	return cc.Interface
+}
+
+// ReadsDir reports whether the step reads self.dir, the folder of the object that has it.
+func (cc *ComposedCall) ReadsDir() bool {
+	return cc.With.Reads("self", "dir") || cc.When != nil && cc.When.Reads("self", "dir")
 }
 
 // Composition returns what install compiled for the kind, or nil when its
@@ -89,7 +114,7 @@ func (k *Kind) Composition() *Composition {
 }
 
 // compositions checks the kinds whose owner is compose, once every kind is
-// known: their children, status and calls, how deep they nest, and the
+// known: their children, status and steps, how deep they nest, and the
 // traits of their actions.
 func (in *installer) compositions() {
 	var composed []*Kind
@@ -98,13 +123,51 @@ func (in *installer) compositions() {
 			composed = append(composed, k)
 		}
 	}
-	for _, k := range composed {
+	// What a kind reads of another one, such as the outputs of an action with steps, is
+	// known once that one is compiled. Of kinds that lead to each other, the first one
+	// takes it as anything.
+	seen := map[*Kind]bool{}
+	var compile func(k *Kind)
+	compile = func(k *Kind) {
+		if seen[k] || !slices.Contains(composed, k) {
+			return
+		}
+		seen[k] = true
+		in.uses(k, compile)
 		in.composition(k)
+	}
+	for _, k := range composed {
+		compile(k)
 	}
 	shapes := map[*Kind]composeShape{}
 	for _, k := range composed {
 		if k.composition != nil {
 			in.composeDepth(k, shapes)
+		}
+	}
+}
+
+// uses calls fn with each kind that the children and the steps of the Composition k name.
+func (in *installer) uses(k *Kind, fn func(*Kind)) {
+	for _, child := range k.Spec.Compose {
+		if used, err := in.c.ForObject(child.Template.APIVersion, child.Template.Kind); err == nil {
+			fn(used)
+		}
+	}
+	for _, a := range k.Spec.Actions {
+		for _, s := range slices.Concat(a.Steps, a.Finally) {
+			t, err := s.ParseTarget()
+			cc := &ComposedCall{Slot: t.Field}
+			switch {
+			case err != nil:
+			case t.Kind != "":
+				cc.Target, err = in.c.Referred(t.Kind)
+			case t.Field != "":
+				err = in.fieldTarget(k, cc)
+			}
+			if err == nil && cc.Target != nil {
+				fn(cc.Target)
+			}
 		}
 	}
 }
@@ -158,12 +221,35 @@ func (in *installer) composition(k *Kind) {
 		return
 	}
 	c.Order = childOrder(c, fail)
+	ownLifecycle(k, c, fail)
 	in.composeStatus(k, c, fail)
 	for i := range k.Spec.Actions {
-		in.composedAction(k, c, i, fail)
+		if ca := in.stepsAction(k, c, i, fail); ca != nil {
+			c.Actions[k.Spec.Actions[i].Name] = ca
+		}
 	}
 	if ok {
 		k.composition = c
+	}
+}
+
+// ownLifecycle checks the lifecycle that the Composition k writes itself.
+func ownLifecycle(k *Kind, c *Composition, fail func(string, string, ...any)) {
+	lc := k.Spec.Lifecycle
+	if lc.Adopt != "" {
+		fail("/spec/lifecycle/adopt", "an adopt by steps is not supported yet")
+	}
+	if lc == (kinds.Lifecycle{}) {
+		return
+	}
+	for _, t := range c.Children {
+		if child := t.Kind.Lifecycle(); child.Converge != "" || child.Delete != "" {
+			fail("/spec/lifecycle", "a lifecycle by steps is not supported yet together with a child that has one of its own, such as %s, a %s", t.ID, t.Kind.Names.Kind)
+			break
+		}
+	}
+	if lc.Converge != "" && k.Spec.ComposeStatus != nil {
+		fail("/spec/composeStatus", "the outputs of action %s, which converges the objects, are those of their status, so there is no composeStatus", lc.Converge)
 	}
 }
 
@@ -361,119 +447,6 @@ func composedOutputs(vs *expr.Values, ptr string, outputs schema.Node, fail func
 	}
 }
 
-// composedAction checks the calls of the action i of the Composition k.
-func (in *installer) composedAction(k *Kind, c *Composition, i int, fail func(string, string, ...any)) {
-	a := &k.Spec.Actions[i]
-	ptr := fmt.Sprintf("/spec/actions/%d", i)
-	ca := &ComposedAction{}
-	callOutputs := map[string]*schema.Schema{}
-	ids := map[string]bool{}
-	for j, call := range a.Calls {
-		cptr := fmt.Sprintf("%s/calls/%d", ptr, j)
-		missing := len(in.missing)
-		cc := in.composedCall(k, c, a, call, cptr, fail)
-		if len(in.missing) > missing {
-			// What reads the outputs of the call cannot be checked.
-			return
-		}
-		if err := object.CheckName(call.ID); err != nil {
-			fail(cptr+"/id", "id of a call: %v", err)
-		} else if ids[call.ID] {
-			fail(cptr+"/id", "call %s is declared twice in action %s", call.ID, a.Name)
-		}
-		ids[call.ID] = true
-		if cc == nil {
-			continue
-		}
-		env := expr.New(expr.Options{}, false, expr.Inputs(k.Inputs(a.Name)), expr.Calls(maps.Clone(callOutputs)))
-		var err error
-		if call.With != nil {
-			if cc.With, err = expr.CompileValues(env, call.With); err != nil {
-				valueProblems(err, cptr+"/with", fail)
-			}
-		}
-		if err == nil {
-			cc.checkInputs(k, a, cptr+"/with", fail)
-		}
-		callOutputs[call.ID] = cc.outputsSchema()
-		ca.Calls = append(ca.Calls, cc)
-	}
-	if a.Outputs != nil {
-		env := expr.New(expr.Options{}, false, expr.Inputs(k.Inputs(a.Name)), expr.Calls(callOutputs))
-		vs, err := expr.CompileValues(env, a.Outputs)
-		if err != nil {
-			valueProblems(err, ptr+"/outputs", fail)
-		} else {
-			ca.Outputs = vs
-		}
-	}
-	c.Actions[a.Name] = ca
-}
-
-// outputsSchema returns the schema of the outputs of the Run of the call.
-func (cc *ComposedCall) outputsSchema() *schema.Schema {
-	if cc.Child != nil {
-		return cc.Child.Kind.Outputs(cc.Action)
-	}
-	return cc.Interface.Outputs(cc.Action)
-}
-
-// composedCall checks the call of the action a of the Composition k and
-// returns it, or nil.
-func (in *installer) composedCall(k *Kind, c *Composition, a *kinds.Action, call kinds.Call, ptr string, fail func(string, string, ...any)) *ComposedCall {
-	if (call.Child == "") == (call.Slot == "") {
-		fail(ptr, "a call names exactly one of child and slot")
-		return nil
-	}
-	cc := &ComposedCall{ID: call.ID, Action: call.Action}
-	if call.Child != "" {
-		i := slices.IndexFunc(c.Children, func(t *ChildTemplate) bool { return t.ID == call.Child })
-		if i < 0 {
-			fail(ptr+"/child", "child names no child of the Composition: %q", call.Child)
-			return nil
-		}
-		cc.Child = c.Children[i]
-		if cc.Action == "" {
-			cc.Action = a.Name
-		}
-		if cc.Child.Kind.Action(cc.Action) == nil {
-			fail(ptr+"/action", "kind %s of child %s has no action %q", cc.Child.Kind.Name(), call.Child, cc.Action)
-			return nil
-		}
-		return cc
-	}
-	slot := root(k.Schema).Property(call.Slot)
-	d, ok := slotOf(slot)
-	switch {
-	case !slot.Known():
-		fail(ptr+"/slot", "slot names no field of the spec schema: %q", call.Slot)
-		return nil
-	case !ok:
-		fail(ptr+"/slot", "field %s is not a slot; a slot has x-up1x-ref: {interface: <group>/v<N>}", call.Slot)
-		return nil
-	case d.many:
-		fail(ptr+"/slot", "slot %s holds many objects, and a call calls one; calls to each object of a slot are not supported yet", call.Slot)
-		return nil
-	}
-	iface, err := in.c.Interface(d.iface)
-	if in.elsewhere(err) {
-		return nil
-	}
-	if err != nil {
-		fail(ptr+"/slot", "%v", err)
-		return nil
-	}
-	cc.Slot, cc.Interface = call.Slot, iface
-	if cc.Action == "" {
-		cc.Action = a.Name
-	}
-	if iface.Action(cc.Action) == nil {
-		fail(ptr+"/action", "Interface %s of slot %s has no action %q", d.iface, call.Slot, cc.Action)
-		return nil
-	}
-	return cc
-}
-
 // slotDecl is the x-up1x-ref of a slot.
 type slotDecl struct {
 	iface string
@@ -496,17 +469,21 @@ func slotOf(n schema.Node) (slotDecl, bool) {
 // leastTraits returns the lightest traits that the action a of the
 // Composition may have once rendered: the heaviest of the least traits of
 // the actions that its calls call, made heavier by the traits that a
-// writes. A call of a child has at least the traits that the Definition of
-// the child writes for the action, or that a Composition derives for it in
-// turn; a call of a slot has at least the traits of the action of its
-// Interface, which implementations never make lighter. seen holds the
-// Compositions on the way, so that a cycle, which install rejects, counts
-// as the heaviest traits.
-func (c *Composition) leastTraits(a *kinds.Action, seen map[*Kind]bool) kinds.Traits {
+// writes. A call of a child or of another object has at least the traits that
+// the Definition of its kind writes for the action, or that a Composition derives
+// for it in turn; a call of a slot has at least the traits of the action of its
+// Interface, which implementations never make lighter. What those leave open is as a says.
+// seen holds the
+// actions on the way: one that leads back to itself adds nothing to its own.
+func (c *Composition) leastTraits(a *kinds.Action, seen map[*kinds.Action]bool) kinds.Traits {
+	seen[a] = true
+	defer delete(seen, a)
 	var ts []kinds.Traits
 	if ca := c.Actions[a.Name]; ca != nil {
 		for _, call := range ca.Calls {
-			ts = append(ts, call.leastTraits(seen))
+			if k := call.Callee(); k == nil || !seen[k.Action(call.Action)] {
+				ts = append(ts, call.leastTraits(seen).Filled(a.Traits.Complete()))
+			}
 		}
 	}
 	out := kinds.Worst(ts...)
@@ -516,13 +493,29 @@ func (c *Composition) leastTraits(a *kinds.Action, seen map[*Kind]bool) kinds.Tr
 	return out
 }
 
+func (cc *ComposedCall) leastTraits(seen map[*kinds.Action]bool) kinds.Traits {
+	k := cc.Callee()
+	if k == nil {
+		return kinds.Worst()
+	}
+	a := k.Action(cc.Action)
+	switch comp := k.Composition(); {
+	case a == nil:
+		return kinds.Worst()
+	case comp != nil:
+		return comp.leastTraits(a, seen)
+	}
+	return a.Traits.Complete()
+}
+
 // traitsKnown reports whether the traits of the action of the kind k follow
 // from what the Package that is checked alone holds. They do not when the
 // action, or one that it calls, calls an action of another Package, which
 // leaves the Composition or the action uncompiled, as a problem does that is
-// reported already. seen holds the Compositions on the way.
-func (k *Kind) traitsKnown(action string, seen map[*Kind]bool) bool {
-	if !k.Spec.Owner.Compose || seen[k] {
+// reported already. seen holds the actions on the way.
+func (k *Kind) traitsKnown(action string, seen map[*kinds.Action]bool) bool {
+	a := k.Action(action)
+	if !k.Spec.Owner.Compose || seen[a] {
 		return true
 	}
 	if k.composition == nil {
@@ -532,39 +525,10 @@ func (k *Kind) traitsKnown(action string, seen map[*Kind]bool) bool {
 	if ca == nil {
 		return false
 	}
-	seen[k] = true
-	defer delete(seen, k)
+	seen[a] = true
 	return !slices.ContainsFunc(ca.Calls, func(c *ComposedCall) bool {
-		return c.Child != nil && !c.Child.Kind.traitsKnown(c.Action, seen)
+		return c.Interface == nil && !c.Callee().traitsKnown(c.Action, seen)
 	})
-}
-
-func (cc *ComposedCall) leastTraits(seen map[*Kind]bool) kinds.Traits {
-	worst := kinds.Worst()
-	if cc.Child == nil {
-		if cc.Interface == nil {
-			return worst
-		}
-		if ia := cc.Interface.Action(cc.Action); ia != nil {
-			return ia.Traits.Complete()
-		}
-		return worst
-	}
-	k := cc.Child.Kind
-	a := k.Action(cc.Action)
-	if a == nil {
-		return worst
-	}
-	comp := k.Composition()
-	if comp == nil {
-		return a.Traits.Complete()
-	}
-	if seen[k] {
-		return worst
-	}
-	seen[k] = true
-	defer delete(seen, k)
-	return comp.leastTraits(a, seen)
 }
 
 // composeShape is how deep a Composition nests and how many objects it
@@ -630,17 +594,35 @@ func (in *installer) composeDepth(k *Kind, shapes map[*Kind]composeShape) {
 }
 
 // Lifecycle returns the actions that converge, delete and adopt the objects
-// of the kind. A Composition has none of its own: it converges when one of
-// its children has a converge, through the action LifecycleConverge, and
-// deletes when one of them has a delete, through LifecycleDelete.
+// of the kind. A Composition that names none, by their steps, has those of
+// its children: it converges when one of them has a converge, through the
+// action LifecycleConverge, and deletes when one of them has a delete,
+// through LifecycleDelete.
 func (k *Kind) Lifecycle() kinds.Lifecycle {
 	if k.Spec == nil {
 		return kinds.Lifecycle{}
 	}
-	c := k.composition
-	if c == nil {
+	if k.composition == nil || k.Spec.Lifecycle != (kinds.Lifecycle{}) {
 		return k.Spec.Lifecycle
 	}
+	return k.composition.lifecycle()
+}
+
+// ConvergesChildren reports whether the converge of the Composition k is that of its
+// children, whose Run also writes those that have none. Without, what writes k writes its
+// children.
+func (k *Kind) ConvergesChildren() bool {
+	return k.composition != nil && k.Lifecycle().Converge != "" && k.Spec.Lifecycle.Converge == ""
+}
+
+// ConvergesBySteps reports whether the converge of the objects of k is an action with steps,
+// whose outputs the kernel writes into their status.
+func (k *Kind) ConvergesBySteps() bool {
+	return k.composition != nil && k.Spec.Lifecycle.Converge != ""
+}
+
+// lifecycle returns the lifecycle that the children of c derive.
+func (c *Composition) lifecycle() kinds.Lifecycle {
 	var lc kinds.Lifecycle
 	for _, t := range c.Children {
 		child := t.Kind.Lifecycle()

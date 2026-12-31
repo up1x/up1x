@@ -44,6 +44,9 @@ CREATE TABLE revisions (
 CREATE INDEX objects_child_of ON objects
 	(api_version, kind, json_extract(record, '$.object.metadata.labels."up1x.dev/child-of"'), namespace, name)
 	WHERE json_extract(record, '$.object.metadata.labels."up1x.dev/child-of"') IS NOT NULL;
+CREATE INDEX objects_caused_by ON objects
+	(api_version, kind, json_extract(record, '$.object.metadata.labels."up1x.dev/caused-by"'), namespace, name)
+	WHERE json_extract(record, '$.object.metadata.labels."up1x.dev/caused-by"') IS NOT NULL;
 CREATE INDEX objects_target ON objects
 	(api_version, kind, json_extract(record, '$.object.metadata.labels."up1x.dev/target"'), namespace, name)
 	WHERE json_extract(record, '$.object.metadata.labels."up1x.dev/target"') IS NOT NULL;

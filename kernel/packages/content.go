@@ -226,7 +226,7 @@ func (pl *pkgLoader) decode(docs []yamlval.Document, what string) []manifest.Man
 			pl.errs.Add(d.Position(""), msg)
 			continue
 		}
-		m, errs := manifest.Decode(d)
+		m, errs := decodeInFull(d)
 		if len(errs) > 0 {
 			pl.errs = append(pl.errs, errs...)
 			continue

@@ -30,7 +30,7 @@ spec:
   shorthand: apps
   owner: { compose: true }
   versions: [{ name: v1, served: true, storage: true, schema: { spec: { type: object, properties: {} } } }]
-  actions: [{ name: go, calls: [{ id: it, child: cmd, action: run }] }]
+  actions: [{ name: go, steps: [{ name: it, target: compose/cmd, action: run }] }]
   compose:
     - id: cmd
       template:

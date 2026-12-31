@@ -25,7 +25,7 @@ const (
 
 // PruneRuns deletes, within tx, the finished Runs that are past their
 // retention at now, and records on the target of one that was invoked that it
-// was. A Run that has not finished is always kept.
+// was. A Run that has not finished is always kept, and so are those below it.
 func PruneRuns(ctx context.Context, tx *store.Tx, now time.Time) (deleted int, err error) {
 	short, long, err := finishedRuns(ctx, tx, now)
 	if err != nil {
@@ -49,6 +49,13 @@ func PruneRuns(ctx context.Context, tx *store.Tx, now time.Time) (deleted int, e
 		return cmp.Compare(a.Record.Object.Metadata.Name, b.Record.Object.Metadata.Name)
 	})
 	for _, c := range drop {
+		// One above it that goes on, as after a kernel that stopped long ago, tells by it
+		// which steps ran.
+		if ended, err := Ended(ctx, tx, c); err != nil {
+			return deleted, fmt.Errorf("prune runs: %w", err)
+		} else if !ended {
+			continue
+		}
 		if err := KeepInvoked(ctx, tx, c); err != nil {
 			return deleted, fmt.Errorf("prune runs: %w", err)
 		}

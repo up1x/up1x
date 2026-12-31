@@ -9,6 +9,7 @@ import (
 
 	"github.com/up1x/up1x/kernel/jsonrpc"
 	"github.com/up1x/up1x/kernel/secret"
+	"github.com/up1x/up1x/kernel/store"
 )
 
 // ReasonAgentCannotBackUp refuses an agent a backup: the kernel writes it
@@ -30,6 +31,9 @@ type BackupResult struct {
 	Path string `json:"path"`
 	// WithKey reports that the backup holds the key of the store.
 	WithKey bool `json:"withKey,omitzero"`
+	// Folders are the folders of objects that hold something, which the backup does not
+	// have.
+	Folders []store.ObjectFolder `json:"folders,omitzero"`
 }
 
 func (s *Server) backup(ctx context.Context, c Caller, p BackupParams) (BackupResult, error) {
@@ -67,5 +71,5 @@ func (s *Server) backup(ctx context.Context, c Caller, p BackupParams) (BackupRe
 	if err != nil {
 		return BackupResult{}, err
 	}
-	return BackupResult{Path: p.Path, WithKey: sealed != ""}, nil
+	return BackupResult{Path: p.Path, WithKey: sealed != "", Folders: s.Store.ObjectFolders()}, nil
 }

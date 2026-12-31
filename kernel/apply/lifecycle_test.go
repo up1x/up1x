@@ -114,8 +114,8 @@ func newEnvOn(t *testing.T, s *store.Store, files map[string]string, settling fu
 
 // The kinds and the actions that the plugin svc runs.
 var (
-	svcKinds   = []string{"Db", "App", "Channel", "Node", "Step", "Flow"}
-	svcActions = []string{"up", "down", "notify"}
+	svcKinds   = []string{"Db", "App", "Channel", "Node", "Step", "Flow", "Vault"}
+	svcActions = []string{"up", "down", "notify", "exec", "grow", "wipe", "exec-root", "resolve"}
 )
 
 // restart starts another Executor of the Runs of e, as a kernel that starts

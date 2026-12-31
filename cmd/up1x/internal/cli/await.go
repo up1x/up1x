@@ -247,24 +247,83 @@ func (s *session) awaitAll(ctx context.Context, runs []string, wait time.Duratio
 // terminal it tells meanwhile how they go. The Runs go on without the command, so from
 // here on it outlasts a restart of the kernel.
 func (s *session) awaitEach(ctx context.Context, runs []string, wait time.Duration) ([]int, error) {
+	_, codes, err := s.awaitWith(ctx, runs, wait, false)
+	return codes, err
+}
+
+// awaitWith is awaitEach, and with follow waits too for what follows from each Run that ended,
+// as steps.Caused says, and for what follows from that in turn. It returns all the Runs that it
+// waited for, with the code of each.
+func (s *session) awaitWith(ctx context.Context, runs []string, wait time.Duration, follow bool) ([]string, []int, error) {
 	defer s.showProgress()()
 	s.patience, s.unsure = cmp.Or(s.patience, daemon.StartTimeout), map[api.AnswerParams]string{}
-	codes := []int{}
+	codes, ended := []int{}, []runObject{}
 	shown := map[string]*shownLog{}
 	for _, name := range runs {
 		shown[name] = &shownLog{after: s.passed[name]}
 	}
-	for i := range runs {
+	for i := 0; i < len(runs); i++ {
 		code, err := s.await(ctx, runs[i:], wait, shown)
+		if err == nil && follow {
+			var r runObject
+			var caused []string
+			r, caused, err = s.causedBy(ctx, runs[i])
+			ended = append(ended, r)
+			for _, name := range caused {
+				if !slices.Contains(runs, name) {
+					runs, shown[name] = append(slices.Clip(runs), name), &shownLog{}
+				}
+			}
+		}
 		if err != nil && ctx.Err() != nil {
-			return nil, interrupted(runs[i:])
+			return nil, nil, interrupted(runs[i:])
 		}
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		codes = append(codes, code)
 	}
-	return codes, nil
+	for i, r := range ended {
+		if replaced(r, ended) {
+			codes[i] = ExitSucceeded
+		}
+	}
+	return runs, codes, nil
+}
+
+// causedBy returns the Run named name, which await waited for, and once it ended the names of
+// the Runs that follow from it.
+func (s *session) causedBy(ctx context.Context, name string) (runObject, []string, error) {
+	for {
+		r, err := s.run(ctx, name)
+		if err != nil || !r.Status.Phase.Final() {
+			return r, nil, err
+		}
+		caused, all, err := steps.Caused(ctx, s.call, r)
+		if err != nil {
+			return r, nil, err
+		}
+		if all {
+			var names []string
+			for _, c := range caused {
+				names = append(names, c.Metadata.Name)
+			}
+			return r, names, nil
+		}
+		if err := sleep(ctx); err != nil {
+			return r, nil, err
+		}
+	}
+}
+
+// replaced reports whether a later one of runs took the place of r before r did anything, as
+// an output that its target reads changed once more: how that one ends is what counts.
+func replaced(r runObject, runs []runObject) bool {
+	return r.Status.Error != nil && r.Status.Error.Reason == kernelrun.ReasonSuperseded &&
+		slices.ContainsFunc(runs, func(o runObject) bool {
+			// The name of a Run begins with the time it was made at.
+			return o.Spec.Target.UID == r.Spec.Target.UID && o.Metadata.Name > r.Metadata.Name
+		})
 }
 
 // interrupted is the error of a command that the user stopped while it waited for
@@ -353,7 +412,7 @@ func (s *session) await(ctx context.Context, runs []string, wait time.Duration, 
 		if !answered {
 			s.tellProgress(ctx, runs, append([]runObject{r}, below.open...), shown)
 		}
-		if err := sleep(ctx, pollInterval); err != nil {
+		if err := sleep(ctx); err != nil {
 			return 0, err
 		}
 	}
@@ -639,9 +698,9 @@ func (s *session) printPhase(name string, r runObject) {
 	say(s.env.Stdout, "%s\n", msg(msgRunEnded, titleOf(r), phase, shortID(name)))
 }
 
-// titleOf returns the target and the action of the Run r.
+// titleOf returns steps.Title of the Run r as one line.
 func titleOf(r runObject) string {
-	return sudoers.Printable(r.Spec.Target.Kind + "/" + r.Spec.Target.Name + " " + r.Spec.Action)
+	return sudoers.Printable(steps.Title(r))
 }
 
 // tookText returns how long something took, such as 3.2s or 1m5s.

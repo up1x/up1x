@@ -1,5 +1,5 @@
 // Package steps reads, for the clients of the kernel, the Runs below another one: the
-// steps of an orchestrator, such as a Workflow, the calls of a Composition, and what these
+// steps of an orchestrator, such as a Workflow, or of a Composition, and what these
 // run in turn.
 package steps
 
@@ -26,6 +26,15 @@ type Run struct {
 	Status     kinds.RunStatus `json:"status"`
 	// Behind is what the function Behind gives, for a Run that Open returned.
 	Behind []string `json:"-"`
+}
+
+// Title returns the target and the action of r, after the name of the step that it is.
+func Title(r Run) string {
+	title := r.Spec.Target.Kind + "/" + r.Spec.Target.Name + " " + r.Spec.Action
+	if step := r.Metadata.Labels[run.LabelStep]; step != "" {
+		return step + ": " + title
+	}
+	return title
 }
 
 // Call calls a method of the API.
@@ -140,7 +149,7 @@ func openBelow(ctx context.Context, call Call, r Run, path []string) (open []Run
 			resting = append(resting, c.Metadata.Name)
 		}
 	}
-	// A Composition makes its calls one after the other. An orchestrator goes on by itself
+	// A Composition runs its steps one after the other. An orchestrator goes on by itself
 	// while it is invoked, once a time comes, and once a Run it waits for ended.
 	if w := r.Status.Waiting; r.Status.Orchestrator {
 		rests = rests && w != nil && w.WakeAt == "" &&
@@ -211,6 +220,36 @@ func Of(ctx context.Context, call Call, r Run) ([]Run, error) {
 	}
 	children, err := childrenOf(ctx, call, r.Metadata.Name, "")
 	return slices.DeleteFunc(children, noStep), err
+}
+
+// Caused returns the Runs that follow from r, which has ended: the converges of the objects
+// that read what r, or a Run below it, gave. It reports whether these are all, as the kernel
+// makes them a moment after the end of r. What the caller may not list is left out.
+func Caused(ctx context.Context, call Call, r Run) (caused []Run, all bool, err error) {
+	if r.Metadata.Labels[run.LabelSettle] != "" {
+		return nil, false, nil
+	}
+	if caused, err = List(ctx, call, run.LabelCausedBy+"="+r.Metadata.Name, ""); err != nil {
+		if Refused(err) {
+			return nil, true, nil
+		}
+		return nil, false, err
+	}
+	below, err := Of(ctx, call, r)
+	if err != nil {
+		return nil, false, err
+	}
+	for _, b := range below {
+		if !b.Status.Phase.Final() {
+			continue // r was cancelled, and ends without it.
+		}
+		more, all, err := Caused(ctx, call, b)
+		if err != nil || !all {
+			return nil, false, err
+		}
+		caused = append(caused, more...)
+	}
+	return caused, true, nil
 }
 
 // childrenOf returns the child Runs of the Run named parent that fields selects, in the

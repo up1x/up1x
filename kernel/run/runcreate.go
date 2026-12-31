@@ -164,7 +164,7 @@ func targetKind(cat *catalog.Catalog, t *plugin.RunTarget) (*catalog.Kind, error
 	if !ok || name == "" {
 		return nil, jsonrpc.NewError(jsonrpc.CodeInvalidParams, "InvalidParams", "a target is <kind>/<name>, such as command/hello, not "+t.Ref)
 	}
-	k, err := render.KindNamed(cat, kindName)
+	k, err := cat.Referred(kindName)
 	if err != nil {
 		return nil, jsonrpc.NewError(jsonrpc.CodeNotFound, "NotFound", fmt.Sprintf("target %s: %v", t.Ref, err))
 	}
@@ -179,7 +179,7 @@ func ownedObject(cat *catalog.Catalog, owner, ref string) (object.Key, error) {
 	if !ok || name == "" {
 		return object.Key{}, jsonrpc.NewError(jsonrpc.CodeInvalidParams, "InvalidParams", "onBehalfOf is <kind>/<name>, not "+ref)
 	}
-	k, err := render.KindNamed(cat, kindName)
+	k, err := cat.Referred(kindName)
 	if err != nil {
 		return object.Key{}, jsonrpc.NewError(jsonrpc.CodeNotFound, "NotFound", err.Error())
 	}

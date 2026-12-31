@@ -60,6 +60,11 @@ func definition(action string) string {
 	return manifest("Definition", "things.example.dev", `{"group": "example.dev", "names": {"kind": "Thing", "plural": "things"}, "versions": [{"name": "v1"}], "actions": [`+action+`]}`)
 }
 
+// step returns a Definition whose action has one step with more.
+func step(more string) string {
+	return definition(`{"name": "a", "steps": [{"target": "host/local", "action": "exec", ` + more + `}]}`)
+}
+
 func TestClosedEnumsAndShapesAreChecked(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -82,6 +87,17 @@ func TestClosedEnumsAndShapesAreChecked(t *testing.T) {
 		{"maxTimeout too long", definition(`{"name": "a", "maxTimeout": "9999999999h"}`), "/spec/actions/0/maxTimeout", "invalid duration"},
 		{"maxTimeout shorter than the timeout", definition(`{"name": "a", "timeout": "1h30m", "maxTimeout": "1h"}`), "/spec/actions/0/maxTimeout", "maxTimeout 1h is shorter than the timeout of action a, 1h30m"},
 		{"maxTimeout shorter than the default timeout", definition(`{"name": "a", "maxTimeout": "1m"}`), "/spec/actions/0/maxTimeout", "shorter than the timeout of action a, 5m"},
+		{"step without a target", definition(`{"name": "a", "steps": [{"action": "b"}]}`), "/spec/actions/0/steps/0", `missing required field "target"`},
+		{"step without an action", definition(`{"name": "a", "finally": [{"target": "host/local"}]}`), "/spec/actions/0/finally/0", `missing required field "action"`},
+		{"no steps", definition(`{"name": "a", "steps": []}`), "/spec/actions/0/steps", "minItems"},
+		{"step with if", step(`"if": "true"`), "/spec/actions/0/steps/0/if", "unknown field"},
+		{"step with needs", step(`"needs": ["x"]`), "/spec/actions/0/steps/0/needs", "unknown field"},
+		{"step with a number as when", step(`"when": 1`), "/spec/actions/0/steps/0/when", "want"},
+		{"step with an empty when", step(`"when": ""`), "/spec/actions/0/steps/0/when", "minLength"},
+		{"step timeout in days", step(`"timeout": "7d"`), "/spec/actions/0/steps/0/timeout", "does not match pattern"},
+		{"step timeout too long", step(`"timeout": "9999999999h"`), "/spec/actions/0/steps/0/timeout", "invalid duration"},
+		{"calls", definition(`{"name": "a", "calls": [{"id": "b", "child": "c"}]}`), "/spec/actions/0/calls", "unknown field"},
+		{"steps from the spec", definition(`{"name": "a", "stepsFrom": {"path": "spec.steps"}}`), "/spec/actions/0/stepsFrom", "unknown field"},
 		{"unknown field", manifest("Secret", "s", `{"keys": ["a"], "value": "hunter2"}`), "/spec/value", "unknown field"},
 		{"traitsWhen without its condition", definition(`{"name": "a", "traitsWhen": [{"if": "true", "set": {"privilege": "root"}}]}`), "/spec/actions/0/traitsWhen/0/if", "unknown field"},
 		{"missing field", manifest("RoleBinding", "b", `{"role": "r"}`), "/spec", `missing required field "subjects"`},

@@ -18,7 +18,8 @@ and `plugin`/`plugins`.
 
 ## Envelope
 
-- `apiVersion` is `up1x.dev/v1alpha1`.
+- `apiVersion` is `up1x.dev/v1alpha1`. Only a Definition may
+  [leave it out](package.md#definitions-in-the-short-form).
 - `metadata` has the shape of `ObjectMeta` of Kubernetes, and may only hold
   `name`, `namespace`, `labels` and `annotations`.
   - `name` is required. The name of a Definition is a DNS-1123 subdomain, at
@@ -50,14 +51,19 @@ The `object` and `oldObject` of a Policy or a Role do not have it.
 A child of a Composition does not take the annotation, with either value: the Composition
 converges and deletes it, so the apply is refused and names the parent. A child that its
 parent [no longer renders](apply.md#compositions) takes it, and a delete then only forgets it.
+When the parent has such a child again, as a new version of its Definition may, the parent
+does not render (`RenderFailed`) for as long as the child is `observed`, nor does a
+Composition that the parent is in: nothing converges or deletes any of them, and a delete is
+refused. The error names the child. An apply of the child without the annotation, by the
+field manager that wrote it, makes up1x manage it again; `managed` is refused as above.
 
 `status.ownership` is `observed` while the annotation is, and `adopted` after an
 [adopt](runs.md#adopting); otherwise the object has none.
 
 ## Values
 
-- **Durations** (`timeout`, `maxTimeout` and `timeoutFrom.max` of an action, `expiresIn`
-  of a required Input) are whole positive numbers of hours, minutes and
+- **Durations** (`timeout`, `maxTimeout` and `timeoutFrom.max` of an action, `timeout` of a
+  step, `expiresIn` of a required Input) are whole positive numbers of hours, minutes and
   seconds, in that order and each at most once: `10m`, `24h`, `1h30m`, `90s`.
   There is no unit for days. `7d`, `10`, `0m` and `1.5h` are rejected, and so
   is a duration too long to represent.

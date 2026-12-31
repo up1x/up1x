@@ -278,13 +278,13 @@ func TestPartialEvaluation(t *testing.T) {
 	t.Parallel()
 	outputs := compileSchema(t, `{"type": "object", "properties": {"url": {"type": "string"}}}`)
 	inputs := compileSchema(t, `{"type": "object", "properties": {"n": {"type": "integer"}}}`)
-	env := expr.New(expr.Options{}, false, expr.Inputs(inputs), expr.Calls(map[string]*schema.Schema{"first": outputs}))
+	env := expr.New(expr.Options{}, false, expr.Inputs(inputs), expr.Steps(map[string]expr.Step{"first": {Outputs: outputs}}))
 	vars := map[string]any{"inputs": map[string]any{"n": json.Number("1")}}
-	unknown := expr.Attribute{"calls", "first", "outputs"}
+	unknown := expr.Attribute{"steps", "first", "outputs"}
 	for src, known := range map[string]bool{
-		`calls.first.outputs.url`:                        false,
-		`inputs.n == 2 || calls.first.outputs.url == ''`: false,
-		`inputs.n == 1 || calls.first.outputs.url == ''`: true,
+		`steps.first.outputs.url`:                        false,
+		`inputs.n == 2 || steps.first.outputs.url == ''`: false,
+		`inputs.n == 1 || steps.first.outputs.url == ''`: true,
 		`inputs.n + 1`: true,
 	} {
 		got := mustEval(t, mustCompile(t, env, src), vars, unknown)
@@ -292,8 +292,8 @@ func TestPartialEvaluation(t *testing.T) {
 		if isUnknown == known {
 			t.Errorf("%s = %v; want known %v", src, got, known)
 		}
-		if isUnknown && !cmp.Equal(attrs, []string{"calls.first.outputs"}) {
-			t.Errorf("%s depends on %v, want calls.first.outputs", src, attrs)
+		if isUnknown && !cmp.Equal(attrs, []string{"steps.first.outputs"}) {
+			t.Errorf("%s depends on %v, want steps.first.outputs", src, attrs)
 		}
 	}
 }

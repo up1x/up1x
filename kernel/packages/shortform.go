@@ -13,9 +13,9 @@ import (
 	"github.com/up1x/up1x/kernel/yamlval"
 )
 
-// packageFields are the fields of a Package that the short form writes under
+// HeadFields are the fields of a Package that the short form writes under
 // package, besides its name.
-var packageFields = []string{"version", "description", "license", "repository"}
+var HeadFields = []string{"version", "description", "license", "repository"}
 
 // shortForm reads the short form in d as the Package manifest it stands
 // for: package.name becomes metadata.name, and the other fields of package
@@ -29,7 +29,7 @@ func shortForm(d *yamlval.Document) (manifest.Manifest, yamlval.Errors) {
 		at := d.Position(string(jsontext.Pointer("").AppendToken(k)))
 		switch {
 		case k == "package":
-		case k == "name" || slices.Contains(packageFields, k):
+		case k == "name" || slices.Contains(HeadFields, k):
 			errs.Add(at, fmt.Sprintf("%q is a field of package; write it under package", k))
 		case k == "apiVersion" || k == "kind":
 			errs.Add(at, "a manifest needs both apiVersion and kind; a document without them is the short form")
@@ -72,10 +72,10 @@ func packageName(d *yamlval.Document, spec map[string]any, errs *yamlval.Errors)
 				continue
 			}
 			name = s
-		case slices.Contains(packageFields, k):
+		case slices.Contains(HeadFields, k):
 			spec[k] = pkg[k]
 		default:
-			errs.Add(at, fmt.Sprintf("unknown field %q of package; package has name, %s", k, strings.Join(packageFields, ", ")))
+			errs.Add(at, fmt.Sprintf("unknown field %q of package; package has name, %s", k, strings.Join(HeadFields, ", ")))
 		}
 	}
 	if _, ok := pkg["name"]; !ok {
@@ -95,7 +95,7 @@ func shortFormPointer(ptr string) string {
 	case strings.HasPrefix(ptr, "/spec/"):
 		rest := strings.TrimPrefix(ptr, "/spec")
 		key, _, _ := strings.Cut(rest[1:], "/")
-		if slices.Contains(packageFields, key) {
+		if slices.Contains(HeadFields, key) {
 			return "/package" + rest
 		}
 		return rest

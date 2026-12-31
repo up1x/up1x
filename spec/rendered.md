@@ -216,7 +216,8 @@ that outputs that children write later do not change it.
 The objects that the children depend on, and the children themselves,
 count as what the parent depends on.
 
-The kernel writes the status of the parent:
+The kernel writes the status of the parent, here unless its kind converges it by an action of its
+own, whose Run then does ([`apply.md`](apply.md#compositions)):
 
 - the condition `Ready`: `True` when `composeStatus.ready` gives `true`,
   or, without it, when each child exists and its condition `Ready` is
@@ -241,15 +242,18 @@ For each action of the kind, render derives from the effective spec:
   `self` and then by the `traits` of the root files. They are written
   complete. A `traitsWhen` whose `when` reads a value not known yet counts
   as holding. For an action of a Composition, the traits of the
-  Definition are the heaviest of those of the actions its `calls` call,
+  Definition are the heaviest of those of the actions its steps run, those of `finally` too,
   each field as the heaviest, with `idempotent` and `dryRun` true only
-  when they are true for every call, and `runsPrograms` when it is for any,
-  made heavier by the traits it writes: a call of a child has the effective traits of the action of
+  when they are true for every step, and `runsPrograms` when it is for any,
+  made heavier by the traits it writes: a step on a child has the effective traits of the action of
   that child, where a `traitsWhen` that reads a value another child gives
-  counts as holding whatever that value is now, and a call of a slot those
+  counts as holding whatever that value is now, and a step on a slot those
   of the action of the object in the slot that implements the action of
   the Interface, or the most dangerous traits when the slot is empty or
-  that object has not been rendered. For an orchestrating action they are
+  that object has not been rendered. A step on another object has the
+  effective traits of the action of that object, or the heaviest traits that
+  its Definition allows while there is none. What the action of a step leaves open is as the
+  action with the steps [says](package.md#steps). For an orchestrating action they are
   the heaviest of the traits of its `calls` (below), made heavier by the
   traits it writes, or the most dangerous traits while its calls are not
   known.
@@ -271,6 +275,11 @@ For each action of the kind, render derives from the effective spec:
   inputs of a Run are validated and their defaults filled in with it.
 
 A field is empty when the spec does not have it or its value is `null`.
+
+A step that names its target as `<kind>/<name>` makes the object depend on that target: a
+change of the traits of its action renders the object again, and the target is not deleted
+while the object is there. A converge of the object waits for it when a step of that converge
+runs on it ([`apply.md`](apply.md#converge)).
 
 ## Calls of an orchestrator
 
@@ -321,10 +330,10 @@ the Composition.
 | `apiContribution` | How writes through the API shaped the object; see below. Left out when none did. |
 | `waiting` | `true` while the object waits for the outputs of others or does not render (`RenderFailed`): the other members, `spec` among them, are those of its last rendering. Left out otherwise. |
 | `failed` | For an object that is `RenderFailed`, why it does not render, also while its plugin has written another condition `Ready`. Left out otherwise. |
-| `actions` | Each action of the kind mapped to `{traits, reversibilityAssumed, agentic, callsUnknown, callerDir, timeoutMs, totalTimeoutMs, logs, inputs}`: its effective traits, whether its Runs carry [the folder of the caller](runs.md#the-folder-of-the-caller) (`callerDir`), whether the traits are `irreversible` only because nobody wrote a `reversibility` ([`runs.md`](runs.md#what-a-person-types)), whether it is agentic, whether they are the heaviest because the calls of an orchestrator it runs are not known, its timeout in milliseconds, the bound of a whole Run of an orchestrating action, its logs, and the JSON Schema of its inputs for an action with `inputsFrom`. |
+| `actions` | Each action of the kind mapped to `{traits, reversibilityAssumed, idempotentAssumed, agentic, callsUnknown, callerDir, timeoutMs, totalTimeoutMs, logs, inputs}`: its effective traits, whether its Runs carry [the folder of the caller](runs.md#the-folder-of-the-caller) (`callerDir`), whether the traits are `irreversible` only because nobody wrote a `reversibility` ([`runs.md`](runs.md#what-a-person-types)), and not idempotent only because nobody wrote that (`idempotentAssumed`), whether it is agentic, whether they are the heaviest because the calls of an orchestrator it runs are not known, its timeout in milliseconds, the bound of a whole Run of an orchestrating action, its logs, and the JSON Schema of its inputs for an action with `inputsFrom`. |
 | `calls`, `callsFor` | For an object with an orchestrating action, its resolved calls, each `{apiVersion, kind, name, action, retry, timeoutMs, field, uid, digest, traits, reversibilityAssumed}`, the last as in `actions`, and the digest of the effective spec they were named for. Left out while its plugin has named none for the spec. |
 | `stableDigest` | For a Composition, the digest of its effective spec with the values that children read from other children not known yet. |
-| `lifecycle` | For a Composition, the traits of its `converge` and its `delete`, each the heaviest of the traits of the actions that converge and delete its children. A step that none of its children has is left out. |
+| `lifecycle` | For a Composition, the traits of its `converge` and its `delete`, each the heaviest of the traits of the actions that converge and delete its children. A step that none of its children has is left out, and so are those that its kind [names itself](package.md#a-lifecycle-by-steps), which are among `actions`. |
 | `composed` | For a Composition, its children in the order of `compose`, each `{id, object, digest}`, with `calls` and `callsFor`, as below but not resolved, for an orchestrator among them that is not stored yet. |
 | `refs` | The objects that the object refers to, each `{via, key, path, object, uid, digest, missing}`: first those it reads through `refs`, by key (`via` is `refs`), then those that its fields with `x-up1x-ref` name, in the order of the fields (`via` is `ref`, or `slot` for a slot, and `path` the JSON Pointer of the field within the spec). `object` is `{apiVersion, kind, name}`; `uid` and `digest` are the UID of the object and the digest of its effective spec, or `missing` is `true` when it does not exist. |
 

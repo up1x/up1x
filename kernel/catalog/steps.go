@@ -1,0 +1,281 @@
+package catalog
+
+import (
+	"cmp"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+
+	"github.com/up1x/up1x/kernel/expr"
+	"github.com/up1x/up1x/kernel/kinds"
+	"github.com/up1x/up1x/kernel/object"
+	"github.com/up1x/up1x/kernel/schema"
+	"github.com/up1x/up1x/kernel/similar"
+)
+
+// stepsAction checks the steps of the action i of the Composition k and compiles each
+// into a call, those of finally last. It returns nil when a step runs an action of a
+// kind that is elsewhere.
+func (in *installer) stepsAction(k *Kind, c *Composition, i int, fail func(string, string, ...any)) *ComposedAction {
+	a := &k.Spec.Actions[i]
+	ptr := fmt.Sprintf("/spec/actions/%d", i)
+	missing := len(in.missing)
+	ca := &ComposedAction{}
+	given, taken := map[string]expr.Step{}, map[string]bool{}
+	env := func(later ...string) *expr.Env {
+		return expr.New(expr.Options{}, false, expr.Inputs(k.Inputs(a.Name)), expr.Steps(maps.Clone(given), later...), expr.SelfWithDir(k.Schema), expr.Project())
+	}
+	all := slices.Concat(a.Steps, a.Finally)
+	for j := range all {
+		s := &all[j]
+		n, list, key := j, "steps", "step"
+		if j >= len(a.Steps) {
+			n, list, key = j-len(a.Steps), "finally", "finally"
+		}
+		sptr := fmt.Sprintf("%s/%s/%d", ptr, list, n)
+		cc := in.step(k, c, s, sptr, fail)
+		cc.ID, cc.Finally = cmp.Or(s.Name, fmt.Sprintf("%s-%d", key, n+1)), list == "finally"
+		if err := object.CheckName(cc.ID); err != nil {
+			fail(sptr+"/name", "name of a step: %v", err)
+		} else if taken[cc.ID] {
+			fail(sptr+"/name", "two steps of action %s are named %s; one without a name is named after its place, such as step-2", a.Name, cc.ID)
+		}
+		taken[cc.ID] = true
+		var later []string
+		for _, other := range all[j:] {
+			if _, ok := given[other.Name]; !ok && other.Name != "" {
+				later = append(later, other.Name)
+			}
+		}
+		out := cc.compile(env(later...), sptr, fail)
+		if s.Name != "" {
+			given[s.Name] = out
+		}
+		ca.Calls = append(ca.Calls, cc)
+	}
+	outputs, err := expr.CompileValues(env(), orEmpty(a.Outputs))
+	if err != nil {
+		valueProblems(err, ptr+"/outputs", fail)
+		return nil
+	}
+	ca.Outputs = outputs
+	in.stepOutputs(k, a, outputs, ptr+"/outputs", fail)
+	if len(in.missing) > missing {
+		return nil
+	}
+	return ca
+}
+
+// stepOutputs types the outputs of the action a of k by the templates outputs that give
+// them, and with them the status.outputs of the objects that a converges. Those that the
+// Definition types itself say what a may give.
+func (in *installer) stepOutputs(k *Kind, a *kinds.Action, outputs *expr.Values, ptr string, fail func(string, string, ...any)) {
+	converges := a.Name == k.Spec.Lifecycle.Converge
+	var status *schema.Schema
+	if converges {
+		status = k.StatusOutputs
+	}
+	typed := outputs.Schema(status)
+	// What the status marks is a secret for the steps that run the action too.
+	props, _ := typed["properties"].(map[string]any)
+	for name, p := range props {
+		if m, ok := p.(map[string]any); ok && root(status).Property(name).Flag(KeywordSensitive) {
+			m[KeywordSensitive] = true
+		}
+	}
+	s, err := schema.Compile(typed)
+	if err != nil {
+		fail(ptr, "%v", err)
+		return
+	}
+	k.info(a.Name).outputs = s
+	switch {
+	case !converges:
+	case status == nil:
+		k.StatusOutputs = s
+	default:
+		checkOutputs(status, s, outputs, ptr, fail)
+	}
+}
+
+// checkOutputs checks the outputs that the templates vs at ptr give, as typed describes them,
+// against status, the schema of the status.outputs that they become.
+func checkOutputs(status, typed *schema.Schema, vs *expr.Values, ptr string, fail func(string, string, ...any)) {
+	const what = "status.outputs"
+	v, err := unread(status, vs)
+	if err != nil {
+		valueProblems(err, ptr, fail)
+		return
+	}
+	ok := true
+	checkKnown(status, v, vs, ptr, what, func(ptr, format string, args ...any) {
+		ok = false
+		fail(ptr, format, args...)
+	})
+	if ok {
+		checkTypes(status.Root(), typed.Root(), ptr, what, fail)
+	}
+}
+
+// step returns the call of the step s, written at ptr, of an action of k. Its target is
+// not set when that is a problem, or of a kind that is elsewhere.
+func (in *installer) step(k *Kind, c *Composition, s *kinds.Step, ptr string, fail func(string, string, ...any)) *ComposedCall {
+	cc := &ComposedCall{Action: s.Action, Step: s}
+	t, err := s.ParseTarget()
+	switch {
+	case err != nil:
+		fail(ptr+"/target", "%v", err)
+		return cc
+	case t.Child != "":
+		if j := slices.IndexFunc(c.Children, func(ch *ChildTemplate) bool { return ch.ID == t.Child }); j >= 0 {
+			cc.Child = c.Children[j]
+			break
+		}
+		var ids []string
+		for _, ch := range c.Children {
+			ids = append(ids, ch.ID)
+		}
+		fail(ptr+"/target", "compose has no child %q%s", t.Child, choices(t.Child, ids))
+		return cc
+	case t.Field != "":
+		cc.Slot = t.Field
+		if err = in.fieldTarget(k, cc); err != nil && !in.elsewhere(err) {
+			fail(ptr+"/target", "%v", err)
+		}
+	default:
+		cc.TargetName = t.Name
+		if cc.Target, err = in.c.Referred(t.Kind); err != nil && !in.elsewhere(err) {
+			fail(ptr+"/target", "%v", err)
+		}
+	}
+	if callee := cc.Callee(); callee != nil && callee.Action(s.Action) == nil {
+		var names []string
+		if callee.Spec != nil {
+			for _, a := range callee.Spec.Actions {
+				names = append(names, a.Name)
+			}
+		}
+		fail(ptr+"/action", "%s has no action %q%s", callee.Name(), s.Action, choices(s.Action, names))
+		cc.Child, cc.Target, cc.Interface = nil, nil, nil
+	}
+	return cc
+}
+
+// fieldTarget sets the target of cc, whose Slot is a field of the spec of k: the kind of
+// the object that the field refers to, or the Interface of the slot.
+func (in *installer) fieldTarget(k *Kind, cc *ComposedCall) error {
+	n := root(k.Schema).Property(cc.Slot)
+	if !n.Known() || n.Never() {
+		return fmt.Errorf("the spec has no field %q%s", cc.Slot, choices(cc.Slot, root(k.Schema).Properties()))
+	}
+	d, isSlot := slotOf(n)
+	if d.many {
+		return fmt.Errorf("slot %s holds many objects, and a step runs an action of one; a step for each is not supported yet", cc.Slot)
+	}
+	var err error
+	if isSlot {
+		cc.Interface, err = in.c.Interface(d.iface)
+		return err
+	}
+	for _, v := range n.Keyword(KeywordRef) {
+		m, _ := v.(map[string]any)
+		if kind, ok := m["kind"].(string); ok {
+			cc.Target, err = in.c.Kind(kind)
+			return err
+		}
+	}
+	return fmt.Errorf("field %s refers to no object; a target has x-up1x-ref: {kind: <group>/<Kind>} or {interface: <group>/v<N>}", cc.Slot)
+}
+
+// choices returns what an error about name, which is none of names, ends with: the one
+// that was likely meant, or all of them.
+func choices(name string, names []string) string {
+	if len(names) == 0 {
+		return ""
+	}
+	return cmp.Or(similar.Suggest(name, names), "; there is "+strings.Join(names, ", "))
+}
+
+// compile compiles the expressions of the step that cc calls, written at ptr, over env and
+// checks them against the action. It returns what later steps read of the step.
+func (cc *ComposedCall) compile(env *expr.Env, ptr string, fail func(string, string, ...any)) expr.Step {
+	s := cc.Step
+	if when, ok := s.When.(string); ok {
+		p, err := env.Compile(when)
+		switch {
+		case err != nil && expr.IsTemplate(when):
+			fail(ptr+"/when", "when is an expression, written without ${...}")
+		case err != nil:
+			fail(ptr+"/when", "when: %v", err)
+		case !p.ReturnsBool():
+			fail(ptr+"/when", "when gives %s, not a bool", p.OutputType())
+		default:
+			cc.When = p
+		}
+	}
+	with, err := expr.CompileValues(env, orEmpty(s.With))
+	if err != nil {
+		valueProblems(err, ptr+"/with", fail)
+	}
+	cc.With = with
+	callee := cc.Callee()
+	if callee == nil {
+		return expr.Step{}
+	}
+	if with != nil {
+		cc.checkInputs(ptr+"/with", fail)
+	}
+	// What fills a slot tells how long its action may take.
+	if s.Timeout != "" && cc.Interface == nil {
+		// Its form is checked with the manifest.
+		if d, err := kinds.ParseDuration(s.Timeout); err == nil {
+			if err := callee.CheckTimeout(s.Action, d.Milliseconds()); err != nil {
+				fail(ptr+"/timeout", "%v", err)
+			}
+		}
+	}
+	out := expr.Step{Outputs: callee.Outputs(s.Action), Typed: map[string]*schema.Schema{}, Lacks: map[string]string{}}
+	for output, input := range callee.TypedOutputs(s.Action) {
+		v, ok := s.With[input]
+		if !ok {
+			out.Lacks[output] = fmt.Sprintf("the step gives %s once its with says of which type it is, such as %s: string", output, input)
+			continue
+		}
+		out.Typed[output] = nil
+		if hasTemplate(v) {
+			continue
+		}
+		if out.Typed[output], err = OutputType(v); err != nil {
+			fail(ptr+"/with/"+escapeToken(input), "%s is not the type of output %s, the name of a JSON type or a JSON Schema: %v", input, output, err)
+		}
+	}
+	return out
+}
+
+// OutputType compiles v, the type that a caller writes in an input for an output that
+// KeywordTypeFrom marks: the name of a JSON type, or a JSON Schema.
+func OutputType(v any) (*schema.Schema, error) {
+	if name, ok := v.(string); ok {
+		v = map[string]any{"type": name}
+	}
+	return schema.Compile(v)
+}
+
+// hasTemplate reports whether a string inside v is a template.
+func hasTemplate(v any) bool {
+	found := false
+	walk(schema.Node{}, v, "", func(_ schema.Node, v any, _ string) bool {
+		s, _ := v.(string)
+		found = found || expr.IsTemplate(s)
+		return !found
+	})
+	return found
+}
+
+func orEmpty(m map[string]any) map[string]any {
+	if m == nil {
+		return map[string]any{}
+	}
+	return m
+}

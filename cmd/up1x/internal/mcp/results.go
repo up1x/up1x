@@ -11,6 +11,7 @@ import (
 	"github.com/up1x/up1x/kernel/api"
 	"github.com/up1x/up1x/kernel/jcs"
 	"github.com/up1x/up1x/kernel/kinds"
+	"github.com/up1x/up1x/kernel/run"
 	"github.com/up1x/up1x/kernel/value"
 )
 
@@ -154,7 +155,7 @@ func (s *server) tellSteps(ctx context.Context, r *runInfo, o steps.Run, held ma
 		return
 	}
 	for _, c := range below {
-		step := runInfo{Run: c.Metadata.Name, Target: c.Spec.Target.Kind + "/" + c.Spec.Target.Name, Action: c.Spec.Action, Phase: c.Status.Phase}
+		step := runInfo{Run: c.Metadata.Name, Step: c.Metadata.Labels[run.LabelStep], Target: c.Spec.Target.Kind + "/" + c.Spec.Target.Name, Action: c.Spec.Action, Phase: c.Status.Phase}
 		if failed(step.Phase) {
 			step.Error = c.Status.Error
 			end, ok := held[step.Run]

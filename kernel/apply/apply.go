@@ -725,9 +725,10 @@ func (a *Applier) store(ctx context.Context, tx *store.Tx, r *Renderer, rs *righ
 	if err != nil && it.held {
 		err = r.fail(ctx, &rec, err, now)
 	}
-	if isLeft(err) {
+	if isLeft(err) || render.IsObservedChild(err) && render.IsChild(rec) {
 		// Nothing renders it any more. It stays as it was made, and may say that up1x only
-		// reads it, so that its delete only forgets it.
+		// reads it, so that its delete only forgets it. Once its parent has it again, that does
+		// not render until it no longer says so.
 		if only, serr := onlyOwnership(it.cur, rec); only || serr != nil {
 			err = serr
 		}

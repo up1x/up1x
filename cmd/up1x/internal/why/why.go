@@ -20,20 +20,25 @@ func Lines(plan map[string]any) []string {
 	}
 	var out []string
 	for _, c := range causes {
-		text := Text(c)
-		if text == "" {
-			continue
+		if text := Text(c); text != "" {
+			out = append(out, text)
 		}
-		if c.Target != "" {
-			text = c.Target + ": " + text
-		}
-		out = append(out, text)
 	}
 	return out
 }
 
-// Text returns c in words, without its target, or nothing for one that is not known here.
+// Text returns c in words, after its target when it has one, or nothing for one that is not
+// known here.
 func Text(c policy.Cause) string {
+	text := cause(c)
+	if text != "" && c.Target != "" {
+		text = c.Target + ": " + text
+	}
+	return text
+}
+
+// cause returns c in words, without its target.
+func cause(c policy.Cause) string {
 	switch c.ID {
 	case policy.PromptIrreversible:
 		if c.Assumed {

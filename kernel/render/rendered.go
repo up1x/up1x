@@ -104,7 +104,12 @@ type Action struct {
 	Traits kinds.Traits `json:"traits"`
 	// Assumed is Traits.Assumed, for what reads the action from the store.
 	Assumed bool `json:"reversibilityAssumed,omitzero"`
-	Agentic bool `json:"agentic,omitzero"`
+	// IdempotentAssumed is Traits.IdempotentAssumed, for the same.
+	IdempotentAssumed bool `json:"idempotentAssumed,omitzero"`
+	// Claim is, for an action with steps, what it says itself for this object, which holds
+	// for what its steps leave open (kinds.Traits.Filled).
+	Claim   kinds.Traits `json:"-"`
+	Agentic bool         `json:"agentic,omitzero"`
 	// CallsUnknown reports that the action runs, itself or through what it
 	// calls, an orchestrator whose plugin has not named its calls for its
 	// effective spec: Traits then hold the heaviest in their place.
@@ -192,7 +197,7 @@ func ReadRendered(rec store.Record) (Rendered, bool, error) {
 		return Rendered{}, false, fmt.Errorf("read rendered %s: %w", describe(rec.Object), err)
 	}
 	for name, a := range r.Actions {
-		a.Traits.Assumed = a.Assumed
+		a.Traits.Assumed, a.Traits.IdempotentAssumed = a.Assumed, a.IdempotentAssumed
 		r.Actions[name] = a
 	}
 	for i := range r.Calls {
@@ -207,6 +212,19 @@ func ReadRendered(rec store.Record) (Rendered, bool, error) {
 func Waits(rec store.Record) bool {
 	r, _, err := ReadRendered(rec)
 	return err != nil || r.Waiting
+}
+
+// WhyNot returns why rec, which Waits, does not render.
+func WhyNot(rec store.Record) string {
+	if r, _, err := ReadRendered(rec); err == nil && r.Failed != "" {
+		return r.Failed
+	}
+	// Its plugin may have written the condition over.
+	if c := condition(rec.Object, ConditionReady); c["reason"] == ReasonRefsNotReady {
+		msg, _ := c["message"].(string)
+		return msg
+	}
+	return "it waits for the outputs of other objects"
 }
 
 func describe(obj object.Object) string {

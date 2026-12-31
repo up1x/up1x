@@ -9,8 +9,8 @@ import (
 
 // The formats up1x adds: a path of a file or of a folder in the workspace.
 const (
-	formatFile = "up1x-file"
-	formatDir  = "up1x-dir"
+	FormatFile = "up1x-file"
+	FormatDir  = "up1x-dir"
 )
 
 // checkedFormats are the formats of JSON Schema 2020-12 that the validator
@@ -30,7 +30,7 @@ var uncheckedFormats = []string{"idn-email", "idn-hostname"}
 // formatProblem returns why a schema may not use the format name, or "".
 func formatProblem(name string) string {
 	switch {
-	case name == formatFile || name == formatDir || slices.Contains(checkedFormats, name):
+	case name == FormatFile || name == FormatDir || slices.Contains(checkedFormats, name):
 		return ""
 	case slices.Contains(uncheckedFormats, name):
 		return "format " + quote(name) + " is not supported yet"

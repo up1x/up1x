@@ -21,6 +21,7 @@ import (
 	"github.com/up1x/up1x/kernel/principal"
 	"github.com/up1x/up1x/kernel/rbac"
 	"github.com/up1x/up1x/kernel/render"
+	"github.com/up1x/up1x/kernel/secret"
 	"github.com/up1x/up1x/kernel/store"
 )
 
@@ -97,6 +98,9 @@ type Env struct {
 	// stored when it is a child of a Composition, rather than as its parent gives
 	// it now. Nil is Render and Rewrite.
 	Stored func(uid string) (RenderFunc, RewriteFunc)
+	// Judged returns an Env whose Render, RenderDelete, Rewrite, Stored and Judged take the
+	// objects of the UIDs in was as they were as a Run on them was judged. Nil is e itself.
+	Judged func(was map[string]*kinds.RunJudged) Env
 	// Rewrite writes into rec what Render gives, or that it does not render, as
 	// after every change of what rec depends on.
 	Rewrite RewriteFunc
@@ -124,6 +128,46 @@ func (e Env) on(uid string) Env {
 		e.Render, e.Rewrite = e.Stored(uid)
 	}
 	return e
+}
+
+// renderOf returns what renders the target of the Run c, below the Run root on the
+// Composition that it is in, if any: for a delete, and for the steps of one on the children,
+// as the store holds them.
+func (e Env) renderOf(c, root Created) RenderFunc {
+	if e.RenderDelete != nil && (c.Lifecycle() == LifecycleDelete || root.Lifecycle() == LifecycleDelete) {
+		return e.RenderDelete
+	}
+	return e.Render
+}
+
+// ofStep returns e for the child Run of the step id of the Run c. When that is a step of
+// finally, or c is below one, the targets of c and of the Runs above it render as they were
+// judged, not as they are now. With finally set, that holds whatever id is.
+func (e Env) ofStep(ctx context.Context, tx *store.Tx, c Created, id string, finally bool) (Env, error) {
+	was := map[string]*kinds.RunJudged{}
+	for {
+		t := c.Spec.Target
+		if k, err := e.Catalog.ForObject(t.APIVersion, t.Kind); err == nil {
+			finally = finally || ofFinally(k, c.Spec.Action, id)
+		}
+		if finally && c.Status.Judged != nil {
+			was[t.UID] = c.Status.Judged
+		}
+		parent := c.Record.Object.Metadata.Labels[LabelParentRun]
+		if parent == "" {
+			break
+		}
+		id = strings.TrimPrefix(c.Spec.IdempotencyKey, parent+"/")
+		var err error
+		if c, err = Get(ctx, tx, parent); err != nil {
+			return e, err
+		}
+	}
+	if len(was) > 0 && e.Judged != nil {
+		j := e.Judged(was)
+		e.Render, e.RenderDelete, e.Rewrite, e.Stored, e.Judged = j.Render, j.RenderDelete, j.Rewrite, j.Stored, j.Judged
+	}
+	return e, nil
 }
 
 // owner returns the name that the group owner is matched by for p: the owner
@@ -728,6 +772,8 @@ type view struct {
 	// changed explains why the digest of the Run cannot be computed again
 	// or differs, when it does.
 	changed string
+	// sealer keeps the sensitive inputs of the child Runs that the Run makes, or is nil.
+	sealer *secret.Sealer
 }
 
 // look reads the target of c and computes the digest of c again.
@@ -748,6 +794,15 @@ func lookIn(ctx context.Context, tx *store.Tx, env Env, c Created) (view, error)
 	if err != nil {
 		return view{}, err
 	}
+	if parent := c.Record.Object.Metadata.Labels[LabelParentRun]; parent != "" {
+		p, err := Get(ctx, tx, parent)
+		if err != nil {
+			return view{}, err
+		}
+		if env, err = env.ofStep(ctx, tx, p, strings.TrimPrefix(c.Spec.IdempotencyKey, parent+"/"), false); err != nil {
+			return view{}, err
+		}
+	}
 	env = env.on(root.Spec.Target.UID)
 	v := view{env: env}
 	ref := c.Spec.Target
@@ -760,11 +815,7 @@ func lookIn(ctx context.Context, tx *store.Tx, env Env, c Created) (view, error)
 		return view{}, fmt.Errorf("read target of run %s: %w", c.Record.Object.Metadata.Name, err)
 	}
 	v.rec = rec
-	renderTarget := env.Render
-	if c.Lifecycle() == LifecycleDelete && env.RenderDelete != nil {
-		renderTarget = env.RenderDelete
-	}
-	res, err := renderTarget(ctx, rec)
+	res, err := env.renderOf(c, root)(ctx, rec)
 	if err != nil {
 		v.changed = fmt.Sprintf("%s %s does not render: %v", ref.Kind, ref.Name, err)
 		return v, nil
@@ -778,6 +829,11 @@ func lookIn(ctx context.Context, tx *store.Tx, env Env, c Created) (view, error)
 		return v, nil
 	}
 	v.subject.CallerDir = c.Spec.CallerDir
+	if isStep(c) {
+		// What the action of the target leaves open is as the kind with the step said when
+		// it made c.
+		v.subject.Traits = v.subject.Traits.Filled(c.Status.Traits)
+	}
 	if v.digest, err = v.subject.Digest(); err != nil {
 		return view{}, err
 	}
@@ -1066,19 +1122,9 @@ func (x *Executor) startChecked(ctx context.Context, name string, check func(Cre
 		if s := StateOf(c.Status); s.Phase != kinds.PhasePending || s.Condition != WaitingForLock {
 			return nil
 		}
-		v, err := x.look(ctx, tx, c)
-		if err != nil {
+		v, ok, err := x.startable(ctx, tx, &c, now)
+		if err != nil || !ok {
 			return err
-		}
-		if v.changed != "" {
-			return stale(ctx, tx, &c, v, now)
-		}
-		if stop, err := inheritedChanged(ctx, tx, &c, v, now); err != nil || stop {
-			return err
-		}
-		deleting := c.Lifecycle() == LifecycleDelete && !c.Spec.DryRun
-		if marked, _ := v.rec.Object.Status[StatusDeletionRequested].(string); deleting && marked != name && !isComposedChild(c) {
-			return redeclared(ctx, tx, &c, now)
 		}
 		lease, ok, err := x.take(ctx, tx, &c, v.res.Kind, now)
 		if err != nil || !ok {
@@ -1087,8 +1133,13 @@ func (x *Executor) startChecked(ctx context.Context, name string, check func(Cre
 		if err := check(c); err != nil {
 			return err
 		}
-		if deleting {
+		if c.deletes() {
 			if err := markDeleting(ctx, tx, v.rec, now); err != nil {
+				return err
+			}
+		}
+		if c.Status.Composition && needsJudged(v.res.Kind, c.Spec.Action) {
+			if c.Status.Judged, err = judgedAs(v.res); err != nil {
 				return err
 			}
 		}
@@ -1105,6 +1156,30 @@ func (x *Executor) startChecked(ctx context.Context, name string, check func(Cre
 		return err
 	}
 	return x.first(ctx, name, unstarted)
+}
+
+// deletes reports whether c deletes its target.
+func (c Created) deletes() bool {
+	return c.Lifecycle() == LifecycleDelete && !c.Spec.DryRun
+}
+
+// startable returns the view of c, which waits for its lease, and true while c may still
+// run by the decision about it. Else it writes c as it ends then.
+func (x *Executor) startable(ctx context.Context, tx *store.Tx, c *Created, now time.Time) (view, bool, error) {
+	v, err := x.look(ctx, tx, *c)
+	if err != nil {
+		return view{}, false, err
+	}
+	if v.changed != "" {
+		return view{}, false, stale(ctx, tx, c, v, now)
+	}
+	if stop, err := inheritedChanged(ctx, tx, c, v, now); err != nil || stop {
+		return view{}, false, err
+	}
+	if marked, _ := v.rec.Object.Status[StatusDeletionRequested].(string); c.deletes() && marked != c.Record.Object.Metadata.Name && !isComposedChild(*c) {
+		return view{}, false, redeclared(ctx, tx, c, now)
+	}
+	return v, true, nil
 }
 
 // first invokes the Run named name, which just started, or fails it for unstarted.
@@ -1399,12 +1474,34 @@ func (x *Executor) failStart(ctx context.Context, name string, se *StartError) (
 // or Running between attempts becomes Cancelled, and its Inputs can no
 // longer be answered; a plugin that plans it for its approval is asked to stop,
 // and what it plans is dropped. A Run being invoked is asked to stop, and ends
-// Cancelled, or Unknown when its plugin had to be killed. A Run that has
+// Cancelled, or Unknown when its plugin had to be killed. A Run of which a step
+// ran stays Running until that has stopped and its finally steps ran; cancelled
+// again, it is Cancelled at once. A Run that has
 // ended is not changed: that is a conflict. Cancel returns the Run as it
 // stands afterwards.
 func (x *Executor) Cancel(ctx context.Context, name string) (Created, error) {
+	return x.cancel(ctx, name, cancelAsked)
+}
+
+// cancelBy is who cancels a Run, which matters for one that lets its finally steps run.
+type cancelBy int
+
+const (
+	// cancelAsked is a caller: a second time ends the Run at once.
+	cancelAsked cancelBy = iota
+	// cancelFollows is the kernel, for a Run above it that was cancelled or ended. It may do so
+	// again and again, so a Run that was cancelled already is left as it is.
+	cancelFollows
+	// cancelAtOnce is the kernel too, for a Run above it that was cancelled a second time: the Run
+	// ends at once.
+	cancelAtOnce
+)
+
+// cancel is Cancel by who.
+func (x *Executor) cancel(ctx context.Context, name string, who cancelBy) (Created, error) {
 	var c Created
 	var children []string
+	below, stopping := cancelFollows, false
 	err := x.opts.Invoker.Stop(ctx, name, func(tx *store.Tx, attempt int) error {
 		var err error
 		if c, err = Get(ctx, tx, name); err != nil {
@@ -1419,6 +1516,19 @@ func (x *Executor) Cancel(ctx context.Context, name string) (Created, error) {
 			return nil
 		}
 		children = waitedFor(c)
+		ran, open, err := stepRuns(ctx, tx, c)
+		switch {
+		case err != nil:
+			return err
+		case ran && who == cancelFollows && c.Status.Cancelling:
+			return nil
+		case ran && who != cancelAtOnce && !c.Status.Cancelling:
+			c.Status.Cancelling, stopping = true, true
+			return c.Save(ctx, tx)
+		case ran:
+			children, below = open, cancelAtOnce
+		default:
+		}
 		if err := c.Advance(Cancel, "", "cancelled", x.opts.Now()); err != nil {
 			if _, ok := errors.AsType[*TransitionError](err); ok {
 				return errorf(CodeConflict, ReasonNotCancellable, "run %s is %s; cancel it once its outcome is resolved", name, c.Status.Phase)
@@ -1434,8 +1544,15 @@ func (x *Executor) Cancel(ctx context.Context, name string) (Created, error) {
 		return c, err
 	}
 	x.see(c, x.opts.Now())
+	if stopping {
+		// The Executor looks at the Run too, but may be busy with another one. It also
+		// meets again whatever goes wrong here.
+		x.Submit(name)
+		_ = x.compose(ctx, name)
+		return c, nil
+	}
 	// An orchestrator that waited takes the Runs it waited for with it.
-	x.cancelAll(ctx, children)
+	x.cancelEach(ctx, children, below)
 	return c, nil
 }
 
@@ -1555,7 +1672,7 @@ func (x *Executor) refs(ctx context.Context, name string) error {
 			}
 			return c.Save(ctx, tx)
 		}
-		state, why, err := CheckRefs(ctx, tx, v.rec, c.Lifecycle(), v.env.Catalog)
+		state, why, err := CheckRefs(ctx, tx, v.env, v.rec, v.res, c.Lifecycle())
 		switch {
 		case err != nil:
 			return err
@@ -1577,6 +1694,11 @@ func (x *Executor) refs(ctx context.Context, name string) error {
 		default:
 		}
 		c.Status.Digest = v.digest
+		if c.Status.EffectiveDigest != "" {
+			if c.Status.EffectiveDigest, err = effectiveDigest(v.res); err != nil {
+				return err
+			}
+		}
 		if err := c.Advance(RefsReady, "", "", now); err != nil {
 			return err
 		}

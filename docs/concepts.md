@@ -218,11 +218,12 @@ Site/blog converge Succeeded in 300ms (run/…e34207c8)
 
 That works because `Site` has a field `suspend` and passes it on in its last line. Do the
 same in a kind that people should be able to stop.
-[Make a kind of your own](packages.md) shows a whole one.
+[Turn a web API into a kind](packages.md) shows a whole one. What a kind does need not come from
+other kinds: its actions are [steps](kinds.md), which run any program.
 
 ## Where to go next
 
 - [Use up1x from an AI agent](ai-agent.md)
-- [Make a kind of your own](packages.md)
+- [Make your own kind](kinds.md) out of a tool, or [out of a web API](packages.md)
 - The exact rules are in [`spec`](../spec/README.md), those of Policies in
   [`runs.md`](../spec/runs.md#policies).

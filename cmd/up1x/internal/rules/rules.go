@@ -221,19 +221,21 @@ func waitsForApproval(t *check.Target, i int, ref, action string) []check.Findin
 		if w.steps != nil {
 			what = fmt.Sprintf("the step %s of %s, which %s runs,", strings.Join(w.steps, "/"), ref, t.Name())
 		}
-		allows := true
+		kind, name, _ := strings.Cut(w.ref, "/")
+		k, err := t.Catalog.Lookup(kind)
+		steps := err == nil && k.Composition() != nil && k.Composition().Actions[w.action] != nil
+		allows := err == nil
 		var because []string
 		for _, c := range w.causes {
-			// An allow of a Composition frees none of its children.
-			allows = allows && c.Target == "" && (c.ID == policy.PromptIrreversible || c.ID == policy.PromptRoot)
+			// An allow of a Composition frees its steps, but for those of root, and none of
+			// its children.
+			allows = allows && (c.ID == policy.PromptIrreversible && (steps || c.Target == "") || c.ID == policy.PromptRoot && c.Target == "")
 			because = append(because, why.Text(c))
 		}
 		do := "approve each Run, or change what asks for it"
-		if kind, name, _ := strings.Cut(w.ref, "/"); allows {
-			if k, err := t.Catalog.Lookup(kind); err == nil {
-				do = fmt.Sprintf("to let it run, add this to policies: { name: %s, kind: %s, action: %s, via: %s, when: \"object.metadata.name == '%s'\", allow: true }",
-					allowName(strings.ToLower(k.Names.Kind), name, w.action, string(w.via)), k.Names.Kind, w.action, w.via, name)
-			}
+		if allows {
+			do = fmt.Sprintf("to let it run, add this to policies: { name: %s, kind: %s, action: %s, via: %s, when: \"object.metadata.name == '%s'\", allow: true }",
+				allowName(strings.ToLower(k.Names.Kind), name, w.action, string(w.via)), k.Names.Kind, w.action, w.via, name)
 		}
 		out = append(out, finding(t, check.LevelWarning, TriggerWaitsForApproval, fmt.Sprintf("/spec/run/%d", i),
 			fmt.Sprintf("%s waits for an approval each time: %s", what, strings.Join(because, ", and ")), do))

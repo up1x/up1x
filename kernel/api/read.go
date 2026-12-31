@@ -14,6 +14,7 @@ import (
 	"github.com/up1x/up1x/kernel/jcs"
 	"github.com/up1x/up1x/kernel/jsonrpc"
 	"github.com/up1x/up1x/kernel/kinds"
+	"github.com/up1x/up1x/kernel/manifest"
 	"github.com/up1x/up1x/kernel/object"
 	"github.com/up1x/up1x/kernel/rbac"
 	"github.com/up1x/up1x/kernel/run"
@@ -708,6 +709,8 @@ type FilesSchema struct {
 	// Schema is the JSON Schema of the documents of the files of the
 	// workspace, for editors.
 	Schema map[string]any `json:"schema"`
+	// PackageSchema is that of the documents of the files of a Package.
+	PackageSchema map[string]any `json:"packageSchema"`
 }
 
 func (s *Server) filesSchema() (FilesSchema, error) {
@@ -715,8 +718,16 @@ func (s *Server) filesSchema() (FilesSchema, error) {
 	if err != nil {
 		return FilesSchema{}, err
 	}
-	doc, err := in.Catalog.FilesSchema()
-	return FilesSchema{Schema: doc}, err
+	files, err := in.Catalog.FilesSchema()
+	if err != nil {
+		return FilesSchema{}, err
+	}
+	var builtIn []manifest.Manifest
+	for _, p := range in.Packages {
+		builtIn = append(builtIn, p.Objects(kinds.Profile(in.Project.Profile))...)
+	}
+	pkg, err := in.Catalog.PackageSchema(builtIn)
+	return FilesSchema{Schema: files, PackageSchema: pkg}, err
 }
 
 // ExpandParams are the params of api/expand.
@@ -730,11 +741,13 @@ type ExpandParams struct {
 // workspace declare, in full.
 type Expansion struct {
 	Objects []object.Object `json:"objects"`
+	// Definitions are those of the local Packages.
+	Definitions []object.Object `json:"definitions,omitzero"`
 }
 
 func (s *Server) expand(ctx context.Context, p ExpandParams) (Expansion, error) {
-	objs, err := s.Workspace.Expand(ctx, p.Entry)
-	return Expansion{Objects: objs}, err
+	objs, defs, err := s.Workspace.Expand(ctx, p.Entry)
+	return Expansion{Objects: objs, Definitions: defs}, err
 }
 
 // CheckParams are the params of api/check.

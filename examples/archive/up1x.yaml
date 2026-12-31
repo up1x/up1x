@@ -1,0 +1,10 @@
+up1x: 1
+project: { name: notes }
+packages: [./pkgs/archive]
+archives:
+  notes: { folder: notes, token: { secret: storage, key: value } }
+---
+apiVersion: up1x.dev/v1alpha1
+kind: Secret
+metadata: { name: storage }
+spec: {}

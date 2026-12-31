@@ -185,6 +185,21 @@ func (e *lcEnv) neverInvoked(parent string) {
 	}
 }
 
+// stopsAtTheSpec checks that the Run parent, whose target got another spec under it, failed
+// before it made the Run of its child app.
+func (e *lcEnv) stopsAtTheSpec(parent string) {
+	e.t.Helper()
+	c := e.settled(parent)
+	if c.Status.Phase != kinds.PhaseFailed || !strings.Contains(c.Status.Error.Message, "changed since the Run was judged") {
+		e.t.Errorf("%s = %s %+v, want Failed as the spec changed", c.Spec.Action, c.Status.Phase, c.Status.Error)
+	}
+	for _, child := range e.childRuns(parent) {
+		if strings.HasSuffix(child.Spec.Target.Name, "-app") {
+			e.t.Errorf("%s made the Run %s of app", c.Spec.Action, child.Record.Object.Metadata.Name)
+		}
+	}
+}
+
 func TestAChildWhoseReferenceChangesAfterTheJudgementIsNeverInvoked(t *testing.T) {
 	t.Parallel()
 	tests := map[string]func(e *lcEnv, pair func(email string) object.Object) []object.Object{
@@ -315,7 +330,7 @@ func TestAChildThatTheActionDoesNotCallIsCheckedByThoseThatReferToIt(t *testing.
 		"    - { id: net, template: { apiVersion: svc.example.com/v1, kind: Db, spec: { size: \"${self.spec.size}\" } } }\n"+
 			"    - { id: wait, template: "+waits+" }\n"+
 			"    - { id: app, template: { apiVersion: svc.example.com/v1, kind: Node, spec: { net: \""+byName+"\" } } }\n"+
-			"  actions:\n    - { name: begin, concurrency: none, calls: [{ id: first, child: wait, action: up }, { id: second, child: app, action: up }] }\n")
+			"  actions:\n    - { name: begin, concurrency: none, steps: [{ name: first, target: compose/wait, action: up }, { name: second, target: compose/app, action: up }] }\n")
 	e := newLifecycleEnvWith(t, files)
 	file := filepath.Join(t.TempDir(), "go")
 	crew := func(size string) object.Object {
@@ -329,7 +344,7 @@ func TestAChildThatTheActionDoesNotCallIsCheckedByThoseThatReferToIt(t *testing.
 	if err := os.Remove(file); err != nil {
 		t.Fatal(err)
 	}
-	e.neverInvoked(e.whileWaiting(crew("1"), file, func() { e.convergeFirst(crew("2")) }))
+	e.stopsAtTheSpec(e.whileWaiting(crew("1"), file, func() { e.convergeFirst(crew("2")) }))
 }
 
 // deepFiles are startFiles with those of pairFiles; the Pair starts net and
@@ -344,7 +359,7 @@ func deepFiles() map[string]string {
 	}
 	files["pkgs/svc/defs/pair.yaml"] = strings.Replace(files["pkgs/svc/defs/pair.yaml"], "  owner: { compose: true }\n",
 		"  owner: { compose: true }\n  implements: [{ interface: start.example.com/v1, actions: { start: begin } }]\n", 1) +
-		"  actions:\n    - { name: begin, calls: [{ id: first, child: net, action: up }, { id: second, child: app, action: up }] }\n"
+		"  actions:\n    - { name: begin, steps: [{ name: first, target: compose/net, action: up }, { name: second, target: compose/app, action: up }] }\n"
 	files["pkgs/svc/defs/box.yaml"] = composedKind("Box", "boxes", "net: { type: string }, host: { type: string }",
 		"    - { id: owner, template: { apiVersion: svc.example.com/v1, kind: Person, spec: { email: \"${self.spec.host}\" } } }\n"+
 			"    - { id: app, template: { apiVersion: svc.example.com/v1, kind: Node, spec: { net: \"${self.spec.net}\", owner: \"person/${self.metadata.name}-owner\" } } }\n"+
@@ -444,7 +459,7 @@ func TestAChildInTheSlotOfAnotherThatChangesAfterTheJudgementMakesItStale(t *tes
 		"    - { id: channel, template: { apiVersion: svc.example.com/v1, kind: Db, spec: { size: \"${self.spec.size}\" } } }\n"+
 			"    - { id: wait, template: "+waits+" }\n"+
 			"    - { id: app, template: { apiVersion: svc.example.com/v1, kind: Node, spec: { starter: \"db/${self.metadata.name}-channel\" } } }\n"+
-			"  actions:\n    - { name: begin, concurrency: none, calls: [{ id: first, child: channel, action: up }, { id: second, child: wait, action: up }, { id: third, child: app, action: up }] }\n")
+			"  actions:\n    - { name: begin, concurrency: none, steps: [{ name: first, target: compose/channel, action: up }, { name: second, target: compose/wait, action: up }, { name: third, target: compose/app, action: up }] }\n")
 	e := newLifecycleEnvWith(t, files)
 	file := filepath.Join(t.TempDir(), "go")
 	touch(t, file)
@@ -459,7 +474,7 @@ func TestAChildInTheSlotOfAnotherThatChangesAfterTheJudgementMakesItStale(t *tes
 	}
 	invoked := e.childInvokes("Node", "app")
 	var converge string
-	e.neverInvoked(e.whileWaiting(crew("1"), file, func() { converge = e.convergeFirst(crew("2")) }))
+	e.stopsAtTheSpec(e.whileWaiting(crew("1"), file, func() { converge = e.convergeFirst(crew("2")) }))
 	e.neverInvoked(converge)
 	if n := e.childInvokes("Node", "app"); n != invoked {
 		t.Errorf("app was invoked %d times more, want none", n-invoked)
@@ -478,8 +493,8 @@ func hostFiles() map[string]string {
 			"    - { id: config, template: { apiVersion: svc.example.com/v1, kind: App, spec: { host: \"${db.status.outputs.host}\" } } }\n"+
 			"    - { id: owner, template: { apiVersion: svc.example.com/v1, kind: Person, spec: { email: \"${db.status.outputs.host}\" } } }\n"+
 			"    - { id: wait, template: "+waits+" }\n"+
-			"  actions:\n    - { name: begin, calls: [{ id: first, child: wait, action: up }, { id: second, child: app, action: up }] }\n"+
-			"    - { name: renew, calls: [{ id: first, child: db, action: up }, { id: second, child: app, action: up }] }\n")
+			"  actions:\n    - { name: begin, steps: [{ name: first, target: compose/wait, action: up }, { name: second, target: compose/app, action: up }] }\n"+
+			"    - { name: renew, steps: [{ name: first, target: compose/db, action: up }, { name: second, target: compose/app, action: up }] }\n")
 	return files
 }
 

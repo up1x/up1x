@@ -37,6 +37,7 @@ func TestIs(t *testing.T) {
 	}{
 		{map[string]any{"apiVersion": "a/v1", "kind": "K"}, true},
 		{map[string]any{"kind": "K"}, false},
+		{map[string]any{"kind": "Definition"}, true},
 		{map[string]any{"up1x": 1}, false},
 	} {
 		if got := manifest.Is(tc.doc); got != tc.want {

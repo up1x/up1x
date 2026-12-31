@@ -73,7 +73,7 @@ place of `"-C"` and the folder. The agent then has these tools:
 | `up1x_delete` | Delete an Object |
 
 With `up1x mcp --action-tools` it also gets a tool for each Action, such as
-`command_run`, or `lamp_on` for a kind of your own.
+`command_run`, or `archive_make` for [a kind of your own](kinds.md).
 
 The agent gets what a command printed with the answer. Of a Workflow it gets each step, and what
 a step that failed printed. For a Run that takes long it calls `up1x_get` with `wait`, which
@@ -118,6 +118,25 @@ the command itself, or a workflow that runs it: read all of it.
 
 Such a Policy covers only what your files declare. A command that the agent wrote itself asks
 first, also when you are the one who runs it.
+
+### Give it one action of a kind
+
+What you allow need not be a command. When you [make a kind](kinds.md) for a tool, one Policy lets
+the agent run one action of it, with all of its steps and with inputs that the agent chooses:
+
+```yaml
+policies:
+  - { name: agents-deploy, kind: Deploy, action: ship, by: "agent:dev", allow: true }
+```
+
+It frees nothing else: `exec` of your machine, which the steps run, still asks when the agent runs
+it by itself. So does a step that runs as root.
+
+> [!WARNING]
+> Look at what the action does with its `inputs` first. When a step passes an input on as a program or
+> as a script, as in `args: [sh, -c, "${inputs.command}"]`, this Policy gives the agent a shell.
+> Give an input a list of values, as in `inputs: { properties: { to: { enum: [test, prod] } } }`, or
+> pass it on as one argument of a program that you chose.
 
 ## What an agent never does
 

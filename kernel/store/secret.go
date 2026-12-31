@@ -68,10 +68,21 @@ func (t *Tx) SetSealedSecretValue(ctx context.Context, uid, key string, sealed [
 // UID uid, or an error wrapping ErrNotFound when it has none.
 func (s *Store) SealedSecretValue(ctx context.Context, uid, key string) ([]byte, error) {
 	var sealed []byte
-	err := s.view(ctx, func(tx *sql.Tx) error {
-		return tx.QueryRowContext(ctx,
-			`SELECT sealed FROM secret_values WHERE secret = ? AND key = ?`, uid, key).Scan(&sealed)
+	err := s.view(ctx, func(tx *sql.Tx) (err error) {
+		sealed, err = sealedValue(ctx, tx, uid, key)
+		return err
 	})
+	return sealed, err
+}
+
+// SealedSecretValue is Store.SealedSecretValue within t.
+func (t *Tx) SealedSecretValue(ctx context.Context, uid, key string) ([]byte, error) {
+	return sealedValue(ctx, t.tx, uid, key)
+}
+
+func sealedValue(ctx context.Context, tx *sql.Tx, uid, key string) ([]byte, error) {
+	var sealed []byte
+	err := tx.QueryRowContext(ctx, `SELECT sealed FROM secret_values WHERE secret = ? AND key = ?`, uid, key).Scan(&sealed)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("secret %s has no value for key %s: %w", uid, key, ErrNotFound)
 	}

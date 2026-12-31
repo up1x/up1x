@@ -5,10 +5,12 @@ import (
 	"context"
 	"encoding/json/jsontext"
 	"maps"
+	"path/filepath"
 	"slices"
 	"strings"
 
 	"github.com/up1x/up1x/kernel/api"
+	"github.com/up1x/up1x/kernel/kinds"
 	"github.com/up1x/up1x/kernel/schema"
 	"github.com/up1x/up1x/kernel/storeloc"
 	"github.com/up1x/up1x/kernel/value"
@@ -357,20 +359,40 @@ func typeText(n schema.Node, depth int) string {
 	return strings.Join(types, " or ")
 }
 
-// cmdSchemaSync runs up1x schema sync, which writes the schema of the files of
-// the workspace for editors.
+// cmdSchemaSync runs up1x schema sync, which writes the schemas of the files of
+// the workspace and of those of a Package for editors.
 func cmdSchemaSync(ctx context.Context, s *session, _ *flags) error {
 	var res struct {
-		Schema jsontext.Value `json:"schema"`
+		Schema        jsontext.Value `json:"schema"`
+		PackageSchema jsontext.Value `json:"packageSchema"`
 	}
 	if err := s.call(ctx, api.MethodFilesSchema, nil, &res); err != nil {
 		return err
 	}
-	p, err := s.loc.WriteSchema(res.Schema)
+	p, err := s.loc.WriteSchema(storeloc.SchemaFile, res.Schema)
 	if err != nil {
 		return err
 	}
-	say(s.env.Stdout, "%s\n", msg(msgSchemaWritten, p, s.entry.Name,
-		"# yaml-language-server: $schema="+storeloc.MetaFolder+"/"+storeloc.SchemaFile))
+	ofPackages, err := s.loc.WriteSchema(storeloc.PackageSchemaFile, res.PackageSchema)
+	if err != nil {
+		return err
+	}
+	pkgs, err := s.listAll(ctx, kinds.APIVersion, kinds.Package)
+	if err != nil {
+		return err
+	}
+	const line = "# yaml-language-server: $schema="
+	say(s.env.Stdout, "%s\n", msg(msgSchemaWritten, p, s.entry.Name, line+storeloc.MetaFolder+"/"+storeloc.SchemaFile))
+	for _, o := range pkgs.Items {
+		source, _ := o.Status["source"].(string)
+		if !strings.HasPrefix(source, ".") {
+			continue // It is not a folder near the workspace.
+		}
+		rel, err := filepath.Rel(filepath.Join(s.loc.Workspace, source), ofPackages)
+		if err != nil {
+			return err
+		}
+		say(s.env.Stdout, "%s\n", msg(msgSchemaOfPackage, ofPackages, source, line+filepath.ToSlash(rel)))
+	}
 	return nil
 }

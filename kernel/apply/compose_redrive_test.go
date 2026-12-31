@@ -255,8 +255,8 @@ func TestARedriveOfACompositionHasTheOutputsOfTheCallsThatItReuses(t *testing.T)
 	files["pkgs/svc/defs/crew.yaml"] = composedKind("Crew", "crews", "tries: { type: string }",
 		"    - { id: db, template: { apiVersion: svc.example.com/v1, kind: Db, spec: { test: { do: succeed } } } }\n"+
 			"    - { id: web, template: { apiVersion: svc.example.com/v1, kind: App, spec: { test: { do: flaky, file: \"${self.spec.tries}\", succeedAt: 2 } } } }\n"+
-			"  actions:\n    - name: deploy\n      calls: [{ id: first, child: db, action: up }, { id: second, child: web, action: up }]\n"+
-			"      outputs: { ok: \"${calls.first.outputs.ok}\" }\n")
+			"  actions:\n    - name: deploy\n      steps: [{ name: first, target: compose/db, action: up }, { name: second, target: compose/web, action: up }]\n"+
+			"      outputs: { ok: \"${steps.first.outputs.ok}\" }\n")
 	e := newLifecycleEnvWith(t, files)
 	crew := e.object("Crew", "shop", `{"tries": "`+filepath.Join(t.TempDir(), "tries")+`"}`)
 	if _, err := e.try(apply.Request{Objects: []object.Object{crew}, SaveOnly: true}); err != nil {
@@ -350,10 +350,10 @@ func TestARedriveWithOtherInputsReusesNoCallThatTookThem(t *testing.T) {
 	files["pkgs/svc/defs/crew.yaml"] = composedKind("Crew", "crews", "tries: { type: string }",
 		"    - { id: db, template: { apiVersion: svc.example.com/v1, kind: Db, spec: { test: { do: succeed } } } }\n"+
 			"    - { id: web, template: { apiVersion: svc.example.com/v1, kind: App, spec: { test: { do: flaky, file: \"${self.spec.tries}\", succeedAt: 9 } } } }\n"+
-			"  actions:\n    - name: bill\n"+inputs+"      calls: [{ id: invoice, child: db, action: up }, { id: notify, child: web, action: up }]\n")
+			"  actions:\n    - name: bill\n"+inputs+"      steps: [{ name: invoice, target: compose/db, action: up, with: { customer: \"${inputs.customer}\" } }, { name: notify, target: compose/web, action: up, with: { customer: \"${inputs.customer}\" } }]\n")
 	files["pkgs/svc/defs/firm.yaml"] = composedKind("Firm", "firms", "tries: { type: string }",
 		"    - { id: crew, template: { apiVersion: svc.example.com/v1, kind: Crew, spec: { tries: \"${self.spec.tries}\" } } }\n"+
-			"  actions:\n    - name: bill\n"+inputs+"      calls: [{ id: all, child: crew, action: bill, with: { customer: \"${inputs.customer}\" } }]\n")
+			"  actions:\n    - name: bill\n"+inputs+"      steps: [{ name: all, target: compose/crew, action: bill, with: { customer: \"${inputs.customer}\" } }]\n")
 	for kind, db := range map[string]string{"Crew": "shop-db", "Firm": "shop-crew-db"} {
 		t.Run(kind, func(t *testing.T) {
 			t.Parallel()
@@ -419,7 +419,7 @@ func TestARedriveChecksWhatItReusesAgainAfterItsApproval(t *testing.T) {
 	files["pkgs/svc/defs/crew.yaml"] = composedKind("Crew", "crews", "tries: { type: string }",
 		"    - { id: first, template: { apiVersion: svc.example.com/v1, kind: App, spec: { db: db/box, test: { do: succeed } } } }\n"+
 			"    - { id: second, template: { apiVersion: svc.example.com/v1, kind: Db, spec: { test: { do: flaky, file: \"${self.spec.tries}\", succeedAt: 2 } } } }\n"+
-			"  actions:\n    - { name: deploy, calls: [{ id: one, child: first, action: up }, { id: two, child: second, action: up }] }\n")
+			"  actions:\n    - { name: deploy, steps: [{ name: one, target: compose/first, action: up }, { name: two, target: compose/second, action: up }] }\n")
 	e := newLifecycleEnvWith(t, files)
 	e.converge(e.object("Db", "box", `{"size": 1}`))
 	crew := e.object("Crew", "shop", `{"tries": "`+filepath.Join(t.TempDir(), "tries")+`"}`)

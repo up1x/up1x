@@ -456,38 +456,75 @@ func (d *installedKinds) action(kind, name string) InstallAction {
 		return unknown
 	}
 	a := &spec.Actions[i]
-	ia := InstallAction{Name: name, Traits: a.Traits.Complete(), Agentic: a.Agentic}
+	// What leads back to the action is not known either.
+	d.known[id] = unknown
+	var overrides []kinds.OverrideSet
+	for _, o := range d.l.spec.Traits {
+		if k, err := d.l.cat.Kind(o.Kind); err == nil && k.Name() == kind && o.Action == name {
+			overrides = append(overrides, o.Set)
+		}
+	}
+	heavier := func(t kinds.Traits) kinds.Traits {
+		for _, w := range a.TraitsWhen {
+			t = t.Heavier(w.Set)
+		}
+		for _, o := range overrides {
+			t = t.Heavier(o.Traits)
+		}
+		return t
+	}
+	ia := InstallAction{Name: name, Traits: heavier(a.Traits.Complete()), Agentic: a.Agentic}
 	switch {
 	case a.Orchestrates:
-		ia.Traits = kinds.Worst()
+		ia.Traits = heavier(kinds.Worst())
 	case spec.Owner.Compose:
 		var ts []kinds.Traits
-		for _, c := range a.Calls {
-			t := kinds.Worst() // of a slot, which may lead to anything
-			if j := slices.IndexFunc(spec.Compose, func(ch kinds.Child) bool { return c.Child != "" && ch.ID == c.Child }); j >= 0 {
-				of := spec.Compose[j].Template
-				group, _, _ := strings.Cut(of.APIVersion, "/")
-				t = d.action(group+"/"+of.Kind, c.Action).Traits
+		for _, s := range slices.Concat(a.Steps, a.Finally) {
+			t, err := s.ParseTarget()
+			if err != nil {
+				return unknown
 			}
-			ts = append(ts, t)
+			ts = append(ts, d.action(d.target(spec, t), s.Action).Traits.Filled(ia.Traits))
 		}
-		ia.Traits = kinds.Worst(ts...)
+		steps := kinds.Worst(ts...)
 		if a.Traits != nil {
-			ia.Traits = ia.Traits.Heavier(*a.Traits)
+			steps = steps.Heavier(*a.Traits)
 		}
+		ia.Traits = heavier(steps)
 	}
-	for _, w := range a.TraitsWhen {
-		ia.Traits = ia.Traits.Heavier(w.Set)
-	}
-	for _, o := range d.l.spec.Traits {
-		if k, err := d.l.cat.Kind(o.Kind); err != nil || k.Name() != kind || o.Action != name {
-			continue
-		}
-		ia.Traits = ia.Traits.Heavier(o.Set.Traits)
-		ia.Agentic = ia.Agentic || o.Set.Agentic != nil && *o.Set.Agentic
+	for _, o := range overrides {
+		ia.Agentic = ia.Agentic || o.Agentic != nil && *o.Agentic
 	}
 	d.known[id] = ia
 	return ia
+}
+
+// target returns the name of the kind that t, the target of a step of a kind with spec,
+// is of, or "" for that of a slot, which may lead to anything.
+func (d *installedKinds) target(spec *kinds.DefinitionSpec, t kinds.StepTarget) string {
+	switch {
+	case t.Child != "":
+		for _, ch := range spec.Compose {
+			if ch.ID == t.Child {
+				group, _, _ := strings.Cut(ch.Template.APIVersion, "/")
+				return group + "/" + ch.Template.Kind
+			}
+		}
+	case t.Field != "":
+		props, _ := spec.Versions[0].Schema.Spec["properties"].(map[string]any)
+		field, _ := props[t.Field].(map[string]any)
+		ref, _ := field[catalog.KeywordRef].(map[string]any)
+		kind, _ := ref["kind"].(string)
+		return kind
+	case t.Kind != "":
+		singular, group, qualified := strings.Cut(t.Kind, ".")
+		for name, s := range d.specs {
+			if !s.Abstract && s.Names.AsSingular() == singular && (!qualified || s.Group == group) {
+				return name
+			}
+		}
+	}
+	return ""
 }
 
 // packageChanges returns how each Package that changes says differs from

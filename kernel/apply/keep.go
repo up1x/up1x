@@ -3,6 +3,7 @@ package apply
 import (
 	"context"
 	"errors"
+	"maps"
 	"time"
 
 	"github.com/up1x/up1x/kernel/object"
@@ -74,7 +75,7 @@ func (a *Applier) keepOne(ctx context.Context, tx *store.Tx, r *Renderer, rs *ri
 		}
 	}
 	failed := failure(rec) != ""
-	kept, err := run.KeepChildren(ctx, tx, r.Env(run.Env{Policies: a.Policies, Catalog: a.Catalog, Owner: a.Owner}), rec, by, j, now)
+	kept, err := run.KeepChildren(ctx, tx, a.env(r), rec, by, j, now)
 	if err != nil {
 		return err
 	}
@@ -98,7 +99,8 @@ func (a *Applier) keepOne(ctx context.Context, tx *store.Tx, r *Renderer, rs *ri
 // forgetGone forgets the children of the Composition parent, rendered as res, that it
 // no longer has, and those of the Compositions in it, and adds their keys to gone. One
 // that a Run was invoked on, and whose kind has a delete, stays, as what it made may
-// exist.
+// exist. So does one that is observed, or has a child that is: forgotten, it would come
+// back as one that up1x deletes.
 func (a *Applier) forgetGone(ctx context.Context, tx *store.Tx, parent store.Record, res *render.Result, gone map[object.Key]bool) error {
 	recs, err := childrenOf(ctx, tx, parent, res)
 	if err != nil {
@@ -113,6 +115,15 @@ func (a *Applier) forgetGone(ctx context.Context, tx *store.Tx, parent store.Rec
 			}
 			continue
 		}
+		tree := map[object.Key]bool{rec.Object.Key(): true}
+		if err := treeKeys(ctx, tx, rec, tree); err != nil {
+			return err
+		}
+		if kept, err := anyObserved(ctx, tx, tree); err != nil {
+			return err
+		} else if kept {
+			continue
+		}
 		if !a.onlyForgotten(rec) {
 			invoked, err := run.Invoked(ctx, tx, rec)
 			if err != nil {
@@ -122,15 +133,22 @@ func (a *Applier) forgetGone(ctx context.Context, tx *store.Tx, parent store.Rec
 				continue
 			}
 		}
-		if err := treeKeys(ctx, tx, rec, gone); err != nil {
-			return err
-		}
-		gone[rec.Object.Key()] = true
+		maps.Copy(gone, tree)
 		if err := forgetObject(ctx, tx, rec); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// anyObserved reports whether an object of keys says that it is observed.
+func anyObserved(ctx context.Context, tx *store.Tx, keys map[object.Key]bool) (bool, error) {
+	for key := range keys {
+		if rec, err := tx.Get(ctx, key); err != nil || rec.Object.Metadata.Observed() {
+			return err == nil, err
+		}
+	}
+	return false, nil
 }
 
 // childrenOf returns the records of the children of the Composition parent, rendered as

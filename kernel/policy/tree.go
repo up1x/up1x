@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -113,14 +114,17 @@ type Node struct {
 	// Context is the rendering of the target, whose digest the decision
 	// freezes, or nil for a node whose context is not frozen.
 	Context *render.Result
-	// Inputs are the inputs of the action of the node, when they are not
-	// those of the Run of the parent: the inputs of a call. A value of
-	// them not known yet is marked as expr.Unknown marks it.
-	Inputs    map[string]any
-	HasInputs bool
-	// Slot reports a target that fills a slot: an object of its own rather
-	// than a child of the Composition.
-	Slot bool
+	// Step marks a step of the action of the node above. Inputs are then its inputs, where
+	// a value not known yet is marked as expr.Unknown marks it, When is its when, unless
+	// that is known, and Finally tells that it is one of finally.
+	Step    bool
+	Inputs  map[string]any
+	When    string
+	Finally bool
+	// Slot reports a target that is an object of its own rather than a child of the
+	// Composition, and Chosen one that the spec of the Composition names, not its
+	// Definition: whoever runs the action needs the right to run that of the target too.
+	Slot, Chosen bool
 	// Pending are the JSON Pointers, within the effective spec of the
 	// target, of values known now that the Run gives again before it
 	// reaches the node: those a child reads from the outputs of the other
@@ -196,7 +200,7 @@ func (n *Node) judged(req Request) (Subject, Request) {
 		}
 		s.Object.Spec, _ = spec.(map[string]any)
 	}
-	if n.HasInputs {
+	if n.Step {
 		req.Inputs = n.Inputs
 		s.Unknown = append(slices.Clip(s.Unknown), unknownAttributes(n.Inputs, "run", "inputs")...)
 	}
@@ -261,7 +265,8 @@ func (set *Set) NeedRuntimeValue(n *Node, req Request) []string {
 // with the
 // principal and the surface of the Run of its parent. Any deny denies the
 // whole Run, naming the node; the obligations of all nodes merge into one
-// set. What the profile serve denies an agent is not judged of an orchestrator,
+// set. An allow that frees an action frees its steps with it, but for what is asked of root.
+// What the profile serve denies an agent is not judged of an orchestrator,
 // nor of what a Composition has from one: its steps are judged as they come. A decision that depends on a value not known yet is an *Error with
 // the reason ReasonPolicyNeedsRuntimeValue.
 func (set *Set) EvaluateTree(nodes []Node, req Request) (TreeDecision, error) {
@@ -269,9 +274,13 @@ func (set *Set) EvaluateTree(nodes []Node, req Request) (TreeDecision, error) {
 	var requires []*Policy
 	var defaults []Obligation
 	var causes []Cause
+	allows := map[string][]*Policy{}
 	for i, n := range nodes {
 		s, r := n.judged(req)
 		s.own = ownTraits(nodes, i)
+		if n.Step {
+			s.above = allows[parentOf(n.Name)]
+		}
 		d, matched, def, err := set.evaluate(s, r)
 		if err != nil {
 			if pe, ok := errors.AsType[*Error](err); ok {
@@ -284,6 +293,7 @@ func (set *Set) EvaluateTree(nodes []Node, req Request) (TreeDecision, error) {
 			d.Node = n.Name
 			return TreeDecision{Decision: d}, nil
 		}
+		allows[n.Name] = d.allows
 		out.Matched = append(out.Matched, d.Matched...)
 		for _, c := range d.Causes {
 			if i > 0 {
@@ -322,9 +332,18 @@ func (set *Set) EvaluateTree(nodes []Node, req Request) (TreeDecision, error) {
 	return out, nil
 }
 
-// ofTree returns causes, those of the nodes of a tree, without those of the Composition
-// at the top that it has from another node, which tells more, and with who asks for the
-// Run and who chose its inputs once, whichever nodes that is about.
+// parentOf returns the name of the node above that named name: a path, or "." for the
+// Composition at the top.
+func parentOf(name string) string {
+	if above, _, ok := strings.CutLast(name, "/"); ok {
+		return above
+	}
+	return "."
+}
+
+// ofTree returns causes, those of the nodes of a tree, each once, without those of the
+// Composition at the top that it has from another node, which tells more, and with who asks
+// for the Run and who chose its inputs once, whichever nodes that is about.
 func ofTree(causes []Cause) []Cause {
 	var out []Cause
 	for _, c := range causes {
@@ -341,7 +360,9 @@ func ofTree(causes []Cause) []Cause {
 		}):
 			continue
 		}
-		out = append(out, c)
+		if !slices.ContainsFunc(out, func(o Cause) bool { return reflect.DeepEqual(o, c) }) {
+			out = append(out, c)
+		}
 	}
 	return out
 }

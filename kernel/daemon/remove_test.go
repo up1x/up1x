@@ -71,8 +71,10 @@ func use(t *testing.T, dir string, kr keyring) *used {
 		t.Fatal(err)
 	}
 	u.summary(u.scope)
-	if _, err := loc.WriteSchema([]byte("{}")); err != nil {
-		t.Fatal(err)
+	for _, name := range []string{storeloc.SchemaFile, storeloc.PackageSchemaFile} {
+		if _, err := loc.WriteSchema(name, []byte("{}")); err != nil {
+			t.Fatal(err)
+		}
 	}
 	copied := filepath.Join(loc.Dir, "plugins", "dev", "tmp", "up1x-dir-left")
 	if err := os.MkdirAll(filepath.Join(copied, "sub"), 0o700); err != nil {
@@ -328,7 +330,7 @@ func TestARemovalLeavesWhatUp1xDidNotWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := tree(t, u.loc.Workspace, outside)
-	for _, name := range []string{storeloc.IDFile, storeloc.StorePathFile} {
+	for _, name := range []string{storeloc.IDFile, storeloc.StorePathFile, storeloc.PackageSchemaFile} {
 		delete(before, filepath.Join(meta, name))
 	}
 	if _, err := toRemove(t, u.loc.Workspace).Remove(kr); err != nil {

@@ -5,6 +5,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/up1x/up1x/kernel/object"
 )
 
 // DefaultTimeout bounds one invoke of an Action that sets no timeout.
@@ -60,9 +62,10 @@ type Action struct {
 	// LogsFrom takes the logs setting from a field of the object's spec.
 	LogsFrom    *FieldRef `json:"logsFrom,omitzero"`
 	Interactive bool      `json:"interactive,omitzero"`
-	// Calls maps an Action of a Composition to calls of its children or
-	// slots, run in the order written.
-	Calls []Call `json:"calls,omitzero"`
+	// Steps are what an Action of a Composition does, run in the order written,
+	// and Finally the steps that run once those ended, however they did.
+	Steps   []Step `json:"steps,omitzero"`
+	Finally []Step `json:"finally,omitzero"`
 }
 
 // TraitsWhen makes an Action's traits heavier when When, a CEL expression
@@ -120,16 +123,51 @@ func SpecField(spec map[string]any, path string) (any, bool) {
 	return v, true
 }
 
-// Call is one step of an Action of a Composition. Exactly one of Child and
-// Slot is set.
-type Call struct {
-	ID     string `json:"id"`
-	Child  string `json:"child,omitzero"`
-	Slot   string `json:"slot,omitzero"`
-	Action string `json:"action,omitzero"`
-	// With sets the inputs of the call that the parent's inputs of the same
-	// name do not.
+// Step is one step of an Action of a Composition: it runs Action on the object that
+// Target names, as up1x run <target> <action> does.
+type Step struct {
+	// Name is what the steps after it read its phase and outputs by: steps.<name>.
+	Name string `json:"name,omitzero"`
+	// Target is written as ParseTarget reads it.
+	Target string `json:"target"`
+	Action string `json:"action"`
+	// With holds the inputs of the Run.
 	With map[string]any `json:"with,omitzero"`
+	// When says whether the step runs: a bool, or a CEL expression that gives one.
+	// Without it, the step runs.
+	When any `json:"when,omitzero"`
+	// Timeout is that of the Run, in place of the timeout of Action.
+	Timeout string `json:"timeout,omitzero"`
+}
+
+// StepTarget is what the target of a Step names: a child, a field of the spec, or an
+// object by its kind and name.
+type StepTarget struct {
+	// Child is the id of a child of the Composition, for compose/<id>.
+	Child string
+	// Field is a field at the top of the spec, for ${self.spec.<field>}: that of the
+	// object, or of the slot, that it refers to.
+	Field string
+	// Kind is a kind as a reference writes it, and Name the name of an object of it.
+	Kind, Name string
+}
+
+// ParseTarget reads the target of the step.
+func (s *Step) ParseTarget() (StepTarget, error) {
+	if inner, ok := strings.CutPrefix(s.Target, "${"); ok && strings.HasSuffix(inner, "}") {
+		field, ok := strings.CutPrefix(strings.TrimSpace(strings.TrimSuffix(inner, "}")), "self.spec.")
+		if ok && field != "" && !strings.ContainsAny(field, ".[](){} ") {
+			return StepTarget{Field: field}, nil
+		}
+	}
+	kind, name, ok := strings.Cut(s.Target, "/")
+	switch {
+	case !ok || kind == "" || strings.Contains(kind, "${") || object.CheckName(name) != nil:
+		return StepTarget{}, fmt.Errorf("a target is <kind>/<name>, such as host/local, compose/<id> for a child of the Composition, or ${self.spec.<field>} for the object that a field at the top of the spec refers to, not %q", s.Target)
+	case kind == "compose":
+		return StepTarget{Child: name}, nil
+	}
+	return StepTarget{Kind: kind, Name: name}, nil
 }
 
 // TimeoutOrDefault returns the timeout of one invoke, DefaultTimeout when

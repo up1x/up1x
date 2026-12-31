@@ -103,10 +103,16 @@ func addSecrets(ctx context.Context, r *sdk.Request, env map[string]string) erro
 		return invalid("InvalidSpec", ps[0].Message)
 	}
 	secrets, _ := r.Object.Spec["secrets"].(map[string]any)
+	return resolveInto(ctx, r, secrets, "InvalidSpec", env)
+}
+
+// resolveInto adds to env the variables that secrets names, each a reference {secret, key},
+// with the values of the Secrets. One that is no reference is refused with the reason invalidReason.
+func resolveInto(ctx context.Context, r *sdk.Request, secrets map[string]any, invalidReason string, env map[string]string) error {
 	for _, name := range slices.Sorted(maps.Keys(secrets)) {
 		ref, ok := sdk.SecretRefOf(secrets[name])
 		if !ok {
-			return invalid("InvalidSpec", "secrets."+name+" is not {secret, key}")
+			return invalid(invalidReason, "secrets."+name+" is not {secret, key}")
 		}
 		v, err := r.ResolveSecret(ctx, ref)
 		if err != nil {

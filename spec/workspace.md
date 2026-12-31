@@ -76,6 +76,7 @@ user, or is open to other users, is refused.
 | `workspace-id` | The id of the workspace: a version 7 UUID, on one line. |
 | `store-path` | The absolute path of the store folder, on one line. |
 | `schema.json` | The JSON Schema of the files of the workspace, for editors, once `up1x schema sync` wrote it ([`cli.md`](cli.md#completion-in-editors)). It may be removed at any time. |
+| `package-schema.json` | The same for the files of a Package. |
 
 The store, the backup of its key, the socket of the kernel and its lock
 file are never in this folder, so `git clean -fdx` and folders synced by
@@ -191,7 +192,8 @@ starts on it. It reads the store itself, by the Definitions installed there, so 
 Packages of the workspace may be gone too. An object whose kind has a `lifecycle.delete`,
 or no Definition, keeps the workspace unless `--force` is given: without the store up1x
 can no longer delete what it made. So does a store folder that is missing, as nothing
-tells then what was made.
+tells then what was made, and one with a [folder of an object](store.md#folders-of-objects) that
+holds something, of an object that is gone too. The command names each with its size.
 
 A store that cannot be opened or read, as when another up1x wrote it or its file is
 damaged, needs `--force` too. Of such a store the command reads only what each version has
@@ -208,7 +210,7 @@ Once the user said yes, it removes in this order:
    the stores of this up1x folder are looked at: one that `up1x store restore` made under
    another `UP1X_HOME` loses the key too, so the command says that the key goes before it
    asks;
-3. `store-path`, `schema.json`, the `.gitignore` that up1x wrote and `workspace-id`, and
+3. `store-path`, `schema.json`, `package-schema.json`, the `.gitignore` that up1x wrote and `workspace-id`, and
    then `.up1x` if nothing else is in it;
 4. the store folder, with `summary.json` last.
 

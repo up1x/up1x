@@ -25,9 +25,9 @@ func check(t *testing.T, files map[string]string, name string) (yamlval.Errors, 
 func TestWhatOtherPackagesBringIsNotCheckedForAPackageAlone(t *testing.T) {
 	const missing = "is checked only when a workspace installs them all"
 	compose := siteChildren + "  composeStatus:\n    outputs: { url: \"${web.status.outputs.url}\" }\n" +
-		"  actions:\n    - name: deploy\n      calls:\n        - { id: up, child: web, action: deploy }\n"
-	ownChildren := "  compose: []\n  actions:\n    - name: tell\n      calls:\n        - { id: a, slot: notifier, action: send }\n" +
-		"      outputs: { x: \"${calls.a.outputs.y}\" }\n"
+		"  actions:\n    - name: deploy\n      steps:\n        - { name: up, target: compose/web, action: deploy }\n"
+	ownChildren := "  compose: []\n  actions:\n    - name: tell\n      steps:\n        - { name: a, target: \"${self.spec.notifier}\", action: send }\n" +
+		"      outputs: { x: \"${steps.a.outputs.y}\" }\n"
 	implements := definition("chat.example.com", "Room", "rooms", "  owner: { data: true }\n  implements: [{ interface: notify.example.com/v1, actions: { send: say } }]\n")
 	for name, c := range map[string]struct {
 		files map[string]string
@@ -52,12 +52,12 @@ func TestWhatOtherPackagesBringIsNotCheckedForAPackageAlone(t *testing.T) {
 const readTraits = "{ effect: read, reversibility: reversible, idempotent: true, dryRun: false, privilege: user, runsPrograms: false }"
 
 // resolver is a Composition body that implements an Interface whose action
-// resolve writes. Its own makes calls and says that it reads, which holds only
+// resolve writes. Its own has steps and says that it reads, which holds only
 // if they do.
-func resolver(children, calls string) string {
+func resolver(children, steps string) string {
 	return "  versions: [{ name: v1, served: true, storage: true, schema: { spec: { type: object, properties: { store: { type: string, x-up1x-ref: { interface: vault.example.com/v1 } } } } } }]\n" +
 		"  implements: [{ interface: ask.example.com/v1 }]\n  compose: " + children + "\n  actions:\n" +
-		"    - name: resolve\n      traits: " + readTraits + "\n      calls: " + calls + "\n"
+		"    - name: resolve\n      traits: " + readTraits + "\n      steps: " + steps + "\n"
 }
 
 func TestTheTraitsOfACompositionAloneAreNotGuessed(t *testing.T) {
@@ -86,16 +86,16 @@ func TestTheTraitsOfACompositionAloneAreNotGuessed(t *testing.T) {
 		files map[string]string
 		want  string
 	}{
-		"a child of another Package": {pkg(map[string]string{"site": resolver(remote, "[{ id: a, child: web, action: look }]")}), ""},
-		"a slot of another Package":  {pkg(map[string]string{"site": resolver("[]", "[{ id: a, slot: store, action: read }]")}), ""},
+		"a child of another Package": {pkg(map[string]string{"site": resolver(remote, "[{ name: a, target: compose/web, action: look }]")}), ""},
+		"a slot of another Package":  {pkg(map[string]string{"site": resolver("[]", "[{ name: a, target: \"${self.spec.store}\", action: read }]")}), ""},
 		"a child that has such a child": {pkg(map[string]string{
-			"site":  resolver(own("Inner"), "[{ id: a, child: it, action: look }]"),
-			"inner": "  compose: " + remote + "\n  actions: [{ name: look, traits: " + readTraits + ", calls: [{ id: a, child: web, action: look }] }]\n",
+			"site":  resolver(own("Inner"), "[{ name: a, target: compose/it, action: look }]"),
+			"inner": "  compose: " + remote + "\n  actions: [{ name: look, traits: " + readTraits + ", steps: [{ name: a, target: compose/web, action: look }] }]\n",
 		}), ""},
-		"its own child that reads":   {pkg(map[string]string{"site": resolver(own("Own"), "[{ id: a, child: it, action: look }]")}), "has a lighter effect"},
-		"its own child that changes": {pkg(map[string]string{"site": resolver(own("Own"), "[{ id: a, child: it, action: change }]")}), ""},
-		"a slot in another action": {pkg(map[string]string{"site": resolver(own("Own"), "[{ id: a, child: it, action: look }]") +
-			"    - { name: other, calls: [{ id: a, slot: store, action: read }] }\n"}), "has a lighter effect"},
+		"its own child that reads":   {pkg(map[string]string{"site": resolver(own("Own"), "[{ name: a, target: compose/it, action: look }]")}), "has a lighter effect"},
+		"its own child that changes": {pkg(map[string]string{"site": resolver(own("Own"), "[{ name: a, target: compose/it, action: change }]")}), ""},
+		"a slot in another action": {pkg(map[string]string{"site": resolver(own("Own"), "[{ name: a, target: compose/it, action: look }]") +
+			"    - { name: other, steps: [{ name: a, target: \"${self.spec.store}\", action: read }] }\n"}), "has a lighter effect"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := check(t, c.files, "stack")

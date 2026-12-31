@@ -207,7 +207,7 @@ func TestTheApprovalOfAnActionStaysAsItIsOnceTheChildIsStored(t *testing.T) {
 		"  lifecycle: { converge: up, delete: down }\n", "").Replace(files["pkgs/svc/defs/node.yaml"])
 	files["pkgs/svc/defs/team.yaml"] = composedKind("Team", "teams", "email: { type: string }",
 		"    - { id: step, template: { apiVersion: svc.example.com/v1, kind: Step, spec: {} } }\n") +
-		"  actions:\n    - { name: go, calls: [{ id: step, child: step, action: up }] }\n"
+		"  actions:\n    - { name: go, steps: [{ name: step, target: compose/step, action: up }] }\n"
 	e := newLifecycleEnvWith(t, files)
 	team := e.object("Team", "shop", `{}`)
 	e.apply(team)

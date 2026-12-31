@@ -109,6 +109,10 @@ type Subject struct {
 	// Traits: those that do not come from an orchestrator alone, whose steps are
 	// each judged as a Run of their own.
 	own *kinds.Traits
+	// above, for a step, are the allow Policies that matched the action with that step, and
+	// those above that one in turn. They free the step as they free that action, but for
+	// what is asked of root: its Definition says what the step does.
+	above []*Policy
 	// Unknown are the attributes not known yet, for a child of a
 	// Composition whose spec reads the outputs of another child.
 	Unknown []expr.Attribute
@@ -166,6 +170,9 @@ type Decision struct {
 	// Matched are the Policies that matched the Run, in the order of the
 	// set, each with what it decides.
 	Matched []Match
+
+	// allows are those that free it, and Subject.above of its steps.
+	allows []*Policy
 }
 
 // Match is a Policy that matched a Run, and what it decides.
@@ -216,10 +223,16 @@ func (set *Set) evaluate(s Subject, req Request) (Decision, []*Policy, *Obligati
 	if err != nil || d.Denied {
 		return d, nil, nil, err
 	}
-	causes, denied := set.defaults(s, req, allows)
+	var above []*Policy
+	if !s.APIContribution {
+		// As one that names the step itself, an allow does not free what the API shaped.
+		above = s.above
+	}
+	causes, denied := set.defaults(s, req, allows, above)
 	if denied != "" {
 		return Decision{Denied: true, Message: denied, Matched: d.Matched}, nil, nil, nil
 	}
+	d.allows = slices.Concat(allows, above)
 	d.Causes = set.causes(s, req, requires, causes)
 	return d, requires, set.defaultObligation(causes), nil
 }
@@ -247,10 +260,15 @@ func (set *Set) causes(s Subject, req Request, requires []*Policy, defaults []Ca
 		if p.Spec.Decision != kinds.DecisionAllow {
 			continue
 		}
-		if ok, err := set.matches(p, without, req, true); err != nil || !ok {
+		var own, above []*Policy
+		if slices.Contains(s.above, p) {
+			above = []*Policy{p}
+		} else if ok, err := set.matches(p, without, req, true); err != nil || !ok {
 			continue
+		} else {
+			own = []*Policy{p}
 		}
-		if less, _ := set.defaults(s, req, []*Policy{p}); len(less) < len(defaults) {
+		if less, _ := set.defaults(s, req, own, above); len(less) < len(defaults) {
 			out = append(out, Cause{ID: CauseAllow, Policy: p.Name, Contributions: s.Contributions})
 		}
 	}
@@ -350,7 +368,7 @@ func (set *Set) Frees(p *Policy, s Subject, req Request) bool {
 		return false
 	}
 	asks := func(allows ...*Policy) bool {
-		causes, denied := set.defaults(s, req, allows)
+		causes, denied := set.defaults(s, req, allows, nil)
 		return len(causes) > 0 || denied != ""
 	}
 	return asks() && !asks(p)
@@ -542,17 +560,17 @@ func (set *Set) SelfApprove(written *bool) bool {
 }
 
 // defaults returns why the Run has the default obligation, nothing when it has none, or
-// why the profile denies it. allows are the allow Policies that matched.
-func (set *Set) defaults(s Subject, req Request, allows []*Policy) ([]Cause, string) {
+// why the profile denies it. allows are the allow Policies that matched, and above those of
+// Subject.above that count.
+func (set *Set) defaults(s Subject, req Request, allows, above []*Policy) ([]Cause, string) {
 	jt := judged(nil, s, req)
 	t := jt.Complete()
-	names := func(p *Policy) bool {
-		return slices.ContainsFunc(p.Spec.Match.Actions, func(a string) bool {
-			return a == s.Action || (s.Implements != nil && a == s.Implements.Action)
-		})
-	}
+	// One that matched names the action when it names any, and one of above that with the step.
+	names := func(p *Policy) bool { return len(p.Spec.Match.Actions) > 0 }
 	agentNamed := func(p *Policy) bool { return slices.Contains(p.Spec.Match.Principals, req.Principal.String()) }
-	freed := func(f func(*Policy) bool) bool { return slices.ContainsFunc(allows, f) }
+	freed := func(f func(*Policy) bool) bool {
+		return slices.ContainsFunc(allows, f) || slices.ContainsFunc(above, f)
+	}
 
 	irreversible := t.Reversibility == kinds.Irreversible
 	root := t.Privilege == kinds.PrivilegeRoot
@@ -572,7 +590,7 @@ func (set *Set) defaults(s Subject, req Request, allows []*Policy) ([]Cause, str
 	if irreversible && !typed && !freed(func(p *Policy) bool { return names(p) || slices.Contains(p.traits().Reversibility, kinds.Irreversible) }) {
 		causes = append(causes, Cause{ID: PromptIrreversible, Assumed: t.Assumed})
 	}
-	if root && !freed(func(p *Policy) bool { return names(p) || p.namesRoot() }) {
+	if root && !slices.ContainsFunc(allows, func(p *Policy) bool { return names(p) || p.namesRoot() }) {
 		causes = append(causes, Cause{ID: PromptRoot})
 	}
 	// A program does all that the user can, such as answer an approval, so one that comes
@@ -590,7 +608,7 @@ func (set *Set) defaults(s Subject, req Request, allows []*Policy) ([]Cause, str
 		}
 	}
 	if agent {
-		agentRoot := root && !freed(func(p *Policy) bool { return agentNamed(p) && p.namesRoot() })
+		agentRoot := root && !slices.ContainsFunc(allows, func(p *Policy) bool { return agentNamed(p) && p.namesRoot() })
 		agentIrreversible := irreversible && !typed && !freed(agentNamed)
 		agentWrite := t.Effect == kinds.EffectWrite && !freed(agentNamed)
 		switch {

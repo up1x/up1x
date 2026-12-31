@@ -8,4 +8,4 @@ lamps:
   desk: { url: "http://127.0.0.1:8000/desk" }
 
 policies:
-  - { name: people-turn-lamps-on, kind: [Lamp, HttpApi], action: [on, post], allow: true }
+  - { name: people-turn-lamps-on, kind: Lamp, action: on, allow: true }

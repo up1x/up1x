@@ -76,7 +76,7 @@ func install(in *installer, project *manifest.Manifest, pkgs []*packages.Package
 			in.annotations(k)
 		}
 	}
-	// The traits of the actions of a Composition follow from its calls,
+	// The traits of the actions of a Composition follow from its steps,
 	// which the Interfaces it implements check.
 	in.compositions()
 	for _, k := range in.c.kinds {
@@ -184,6 +184,11 @@ func (in *installer) elsewhere(err error) bool {
 		return false
 	}
 	group, _, ok := strings.Cut(nf.Name, "/")
+	if nf.Reference {
+		// Without its group, any Package may have it.
+		_, group, _ = strings.Cut(nf.Name, ".")
+		ok = true
+	}
 	if !ok || group == kinds.Group || in.groups[group] != nil || in.c.builtIn[group] {
 		return false
 	}

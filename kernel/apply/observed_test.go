@@ -286,3 +286,234 @@ func TestAChildThatItsCompositionNoLongerHasMayBeObservedAndIsThenOnlyForgotten(
 		})
 	}
 }
+
+// observedLeft applies obj, a Composition whose child extra with has and without does not, with
+// each of these in turn: with, without, and with again. It says that extra is observed while obj
+// does not have it, once a Run of action on it was invoked. It returns the env of now.
+func observedLeft(t *testing.T, with, without map[string]string, obj, extra object.Object, action string) *lcEnv {
+	t.Helper()
+	e := newLifecycleEnvWith(t, with)
+	e.converge(obj)
+	rec, ok := e.lookup(extra)
+	if !ok {
+		t.Fatalf("%s is not stored", extra.Metadata.Name)
+	}
+	if e.invoked(rec) == 0 {
+		e.succeeded(e.request(rec.Object, action))
+	}
+	e.stop()
+	e, _ = newEnvOn(t, e.store, without, nil)
+	e.converge(obj)
+	e.apply(observed(extra))
+	e.stop()
+	e, _ = newEnvOn(t, e.store, with, nil)
+	return e
+}
+
+func TestACompositionDoesNotRenderWhileAChildOfItIsObserved(t *testing.T) {
+	t.Parallel()
+	one := func(id, kind string) string {
+		return "    - { id: " + id + ", template: { apiVersion: svc.example.com/v1, kind: " + kind + ", spec: { size: 3 } } }\n"
+	}
+	extra := one("extra", "Db")
+	bySteps := func(more string, on ...string) map[string]string {
+		var steps string
+		for _, id := range on {
+			steps += "        - { target: compose/" + id + ", action: notify }\n"
+		}
+		files := convergeFiles("size: { type: integer }", one("box", "Node")+more, makeAndDrop,
+			"    - name: make\n      steps:\n"+steps+"    - name: drop\n      steps:\n"+steps)
+		files["pkgs/svc/defs/crew.yaml"] = composedKind("Crew", "crews", "size: { type: integer }", one("job", "Job"))
+		return files
+	}
+	nested := func(more string) map[string]string {
+		files := crewFiles(crewBox)
+		files["pkgs/svc/defs/box.yaml"] = composedKind("Box", "boxes", "size: { type: integer }", one("db", "Db")+more)
+		return files
+	}
+	of := func(kind, name string, spec map[string]any) object.Object {
+		return object.Object{APIVersion: "svc.example.com/v1", Kind: kind, Metadata: object.Meta{Name: name}, Spec: spec}
+	}
+	for name, tc := range map[string]struct {
+		with, without map[string]string
+		obj, extra    object.Object
+		action        string
+		// converges is how often a converge of obj runs an action of extra.
+		converges int
+	}{
+		"one that converges its children": {crewFiles(extra), crewFiles(""), of("Crew", "shop", nil), of("Db", "shop-extra", nil), "up", 1},
+		"one inside another, that converges by steps": {
+			bySteps(one("extra", "Node"), "box", "extra"), bySteps("", "box"), of("Crew", "shop", nil), of("Node", "shop-job-extra", nil), "notify", 1,
+		},
+		"one without a converge": {leftFiles(leftSteps), leftFiles(""), of("Team", "shop", map[string]any{"email": "a"}), of("Step", "shop-ran", nil), "up", 0},
+		"one inside another":     {nested(extra), nested(""), of("Crew", "shop", nil), of("Db", "shop-box-extra", nil), "up", 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := observedLeft(t, tc.with, tc.without, tc.obj, tc.extra, tc.action)
+			rec, _ := e.lookup(tc.extra)
+			invoked, runs := e.invoked(rec), len(e.runsOn(tc.obj))
+			refused := func(what string, err error) {
+				t.Helper()
+				if err == nil {
+					t.Errorf("%s worked", what)
+					return
+				}
+				for _, want := range []string{tc.extra.Kind + "/" + tc.extra.Metadata.Name, "up1x.dev/ownership"} {
+					if !strings.Contains(err.Error(), want) {
+						t.Errorf("%s: %q does not name %s", what, err, want)
+					}
+				}
+			}
+			untouched := func() {
+				t.Helper()
+				if n, m := e.invoked(rec), len(e.runsOn(tc.obj)); n != invoked || m != runs {
+					t.Errorf("%d Runs on the child were invoked, and its parent has %d; want %d and %d as before", n, m, invoked, runs)
+				}
+			}
+			_, err := e.try(apply.Request{Objects: []object.Object{tc.obj}})
+			refused("the apply", err)
+			_, err = e.delete(tc.obj)
+			refused("the delete", err)
+			_, err = e.tryRequest(rec.Object, tc.action)
+			refused("a Run on the child", err)
+			_, err = e.try(apply.Request{Objects: []object.Object{says(tc.extra, "managed")}})
+			refused("the apply of the child as managed", err)
+			untouched()
+
+			// Without the annotation up1x manages it again.
+			if _, err := e.try(apply.Request{Objects: []object.Object{tc.extra}}); err != nil {
+				t.Fatalf("apply of the child without the annotation: %v", err)
+			}
+			if rec, _ := e.lookup(tc.extra); rec.Object.Metadata.Observed() || rec.Object.Status[apply.StatusOwnership] != nil {
+				t.Errorf("the child is still observed: %v %v", rec.Object.Metadata.Annotations, rec.Object.Status)
+			}
+			untouched()
+			e.converge(tc.obj)
+			if n := e.invoked(rec) - invoked; n != tc.converges {
+				t.Errorf("the converge ran %d actions of the child, want %d", n, tc.converges)
+			}
+			e.succeeded(e.deletes(1, tc.obj)[0])
+			e.gone(tc.obj, tc.extra)
+			if n := e.invoked(rec) - invoked - tc.converges; n != 1 {
+				t.Errorf("the delete ran %d actions of the child, want one", n)
+			}
+		})
+	}
+}
+
+// observedCrew is the Crew shop with the labels labels, whose Db shop-extra is observed, on the
+// store of one whose Definition has no extra: do is what happens there.
+func observedCrew(t *testing.T, labels map[string]string, do func(e *lcEnv, crew object.Object)) (e *lcEnv, crew, extra object.Object) {
+	t.Helper()
+	with := crewFiles("    - { id: extra, template: { apiVersion: svc.example.com/v1, kind: Db, spec: { size: 3 } } }\n")
+	e = newLifecycleEnvWith(t, with)
+	crew, extra = e.object("Crew", "shop", `{}`), e.object("Db", "shop-extra", `{}`)
+	crew.Metadata.Labels = labels
+	e.converge(crew)
+	e.stop()
+	e, _ = newEnvOn(t, e.store, crewFiles(""), nil)
+	e.converge(crew)
+	e.apply(observed(extra))
+	if do != nil {
+		do(e, crew)
+	}
+	e.stop()
+	e, _ = newEnvOn(t, e.store, with, nil)
+	return e, crew, extra
+}
+
+func TestACompositionSaysThatAChildOfItIsObservedUntilThatIsManagedAgain(t *testing.T) {
+	t.Parallel()
+	e, crew, extra := observedCrew(t, nil, nil)
+	if made := e.outputs(e.object("Db", "shop-db", `{}`), map[string]any{"host": "db.local"}); len(made) != 0 {
+		t.Errorf("a child that drifts made the Runs %v, want none", made)
+	}
+	e.failsToRender(crew, "child extra is Db/shop-extra, which is observed")
+	// It stays as it was, so an apply of it as it is only says so again.
+	res := e.apply(crew)
+	if len(res.Runs) != 0 || len(res.Changes) != 1 || len(res.Changes[0].Warnings) != 1 || !strings.Contains(res.Changes[0].Warnings[0], "Db/shop-extra") {
+		t.Errorf("apply = %+v with the Runs %v, want a warning that names the child", res.Changes, res.Runs)
+	}
+	if _, err := e.delete(crew); err == nil || !strings.Contains(err.Error(), "Db/shop-extra") {
+		t.Errorf("delete = %v, want it refused", err)
+	}
+	e.apply(extra)
+	e.converge(crew)
+	if rec, _ := e.lookup(crew); condition(rec, render.ConditionReady)["reason"] == render.ReasonRenderFailed {
+		t.Errorf("the Crew still does not render: %v", rec.Object.Status)
+	}
+}
+
+func TestADeleteThatWaitedDoesNotReachAChildThatIsObserved(t *testing.T) {
+	t.Parallel()
+	var deletion string
+	e, crew, extra := observedCrew(t, map[string]string{"hold": "yes"}, func(e *lcEnv, crew object.Object) {
+		deletion = e.deletes(1, crew)[0]
+		e.awaiting(deletion)
+	})
+	rec, _ := e.lookup(extra)
+	invoked := e.invoked(rec)
+	_ = e.answer(deletion, kinds.AnswerApprove) // The Executor may have ended it already.
+	e.endsUnstarted(deletion)
+	if n := e.invoked(rec); n != invoked {
+		t.Errorf("%d Runs on the child were invoked, want none", n-invoked)
+	}
+	if _, ok := e.lookup(crew); !ok {
+		t.Error("the Crew is gone")
+	}
+}
+
+func TestAnApplyKeepsWhatSaysThatAChildLeftIsObserved(t *testing.T) {
+	t.Parallel()
+	card := "    - { id: badge, template: { apiVersion: svc.example.com/v1, kind: Badge, spec: {} } }\n"
+	files := func(more string) map[string]string {
+		files := leftFiles(more)
+		files["pkgs/svc/defs/badge.yaml"] = composedKind("Badge", "badges", "size: { type: integer }", "    - { id: step, template: { apiVersion: svc.example.com/v1, kind: Step, spec: {} } }\n")
+		return files
+	}
+	e := newLifecycleEnvWith(t, files(leftSteps+card))
+	team := e.object("Team", "shop", `{"email": "a@example.com"}`)
+	e.converge(team)
+	ran, idle, inner := e.object("Step", "shop-ran", `{}`), e.object("Step", "shop-idle", `{}`), e.object("Step", "shop-badge-step", `{}`)
+	// Each was run, so that all of them are left.
+	for _, step := range []object.Object{ran, idle, inner} {
+		rec, _ := e.lookup(step)
+		e.succeeded(e.request(rec.Object, "up"))
+	}
+	e.stop()
+	e, _ = newEnvOn(t, e.store, files(""), nil)
+	for _, step := range []object.Object{ran, inner} {
+		// Before the Team is applied again nothing of it is forgotten.
+		e.apply(observed(step))
+	}
+	e.converge(team)
+	e.converge(team)
+	for _, step := range []object.Object{ran, inner} {
+		if rec, ok := e.lookup(step); !ok || !rec.Object.Metadata.Observed() {
+			t.Errorf("%s: there %t with %v, want it still observed", step.Metadata.Name, ok, rec.Object.Metadata.Annotations)
+		}
+	}
+}
+
+func TestACompositionLeftIsNotDeletedWhileAChildOfItIsObserved(t *testing.T) {
+	t.Parallel()
+	e := newLifecycleEnvWith(t, crewFiles(crewBox))
+	crew, box, inner := e.object("Crew", "shop", `{}`), e.object("Box", "shop-box", `{}`), e.object("Db", "shop-box-db", `{}`)
+	e.converge(crew)
+	e.stop()
+	e, _ = newEnvOn(t, e.store, crewFiles(""), nil)
+	e.converge(crew)
+	e.apply(observed(inner))
+	rec, _ := e.lookup(inner)
+	invoked := e.invoked(rec)
+	if _, err := e.delete(box); err == nil || !strings.Contains(err.Error(), "Db/shop-box-db") {
+		t.Errorf("delete = %v, want it refused with the name of the child", err)
+	}
+	e.apply(inner)
+	if n := e.invoked(rec); n != invoked {
+		t.Errorf("%d Runs on the child were invoked, want none", n-invoked)
+	}
+	e.succeeded(e.deletes(1, box)[0])
+	e.gone(box, inner)
+}

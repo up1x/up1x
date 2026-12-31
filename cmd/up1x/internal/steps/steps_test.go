@@ -234,3 +234,53 @@ func TestAnErrorLosesNoRunThatEnded(t *testing.T) {
 		t.Errorf("ended = %q, want each once", got)
 	}
 }
+
+func TestWhatFollowsFromARunIsWholeOnceItAndItsStepsAreSettled(t *testing.T) {
+	t.Parallel()
+	with := func(r steps.Run, label, value string) steps.Run {
+		r.Metadata.Labels = map[string]string{label: value}
+		return r
+	}
+	ended := func(r steps.Run) steps.Run { r.Status.Phase = kinds.PhaseSucceeded; return r }
+	done := func(name string) steps.Run { return ended(named(name, kinds.RunStatus{})) }
+	outputs := func(r steps.Run) steps.Run { return with(r, run.LabelSettle, run.SettleOutputs) }
+	runs := named("a", kinds.RunStatus{Phase: kinds.PhaseRunning})
+	denied := jsonrpc.NewError(jsonrpc.CodeDenied, "Forbidden", "no")
+	for name, tc := range map[string]struct {
+		run   steps.Run
+		below []steps.Run
+		err   error
+		want  string
+		all   bool
+	}{
+		"a Run without steps":              {run: done("r"), want: "of-r", all: true},
+		"one that was not written yet":     {run: with(done("r"), run.LabelSettle, run.SettlePending)},
+		"one whose step gave an output":    {run: ended(composition("r")), below: []steps.Run{done("a"), done("b")}, want: "of-r of-a", all: true},
+		"one whose step is not taken in":   {run: ended(composition("r")), below: []steps.Run{outputs(done("a"))}},
+		"one cancelled before its step":    {run: ended(composition("r")), below: []steps.Run{outputs(runs)}, want: "of-r", all: true},
+		"Runs that the caller may not see": {run: done("r"), err: denied, all: true},
+	} {
+		call := func(_ context.Context, _ string, params, result any) error {
+			p, _ := params.(api.ListParams)
+			items := []steps.Run{}
+			if by, ok := strings.CutPrefix(p.LabelSelector, run.LabelCausedBy+"="); ok && by != "b" {
+				items = append(items, done("of-"+by))
+			} else if p.LabelSelector == run.LabelChildOf+"=r" {
+				items = tc.below
+			}
+			b, err := jcs.Marshal(map[string]any{"items": items, "resourceVersion": "1"})
+			if err != nil || tc.err != nil {
+				return errors.Join(err, tc.err)
+			}
+			return value.Unmarshal(b, result)
+		}
+		caused, all, err := steps.Caused(t.Context(), call, tc.run)
+		var got []string
+		for _, r := range caused {
+			got = append(got, r.Metadata.Name)
+		}
+		if err != nil || strings.Join(got, " ") != tc.want || all != tc.all {
+			t.Errorf("%s: Caused = %q %t %v, want %q %t", name, got, all, err, tc.want, tc.all)
+		}
+	}
+}

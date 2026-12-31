@@ -104,6 +104,9 @@ func (s *session) backup(ctx context.Context, path string, withKey bool) error {
 		return err
 	}
 	say(s.env.Stdout, "%s\n", msg(msgBackupWritten, res.Path))
+	if len(res.Folders) > 0 {
+		say(s.env.Stderr, "warning: %s\n", msg(msgBackupFolders, folderList(res.Folders)))
+	}
 	if !res.WithKey {
 		say(s.env.Stderr, "warning: %s\n", msg(msgBackupWithoutKey))
 	}

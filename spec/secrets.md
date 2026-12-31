@@ -36,8 +36,9 @@ Values go with their Secret: deleting the Secret deletes them.
 Only the plugin of a Run gets a value, when it has the permission
 `secret:resolve`, with the call `secret/resolve`, and only of
 a key that the target of the Run or an object it refers to directly
-refers to ([`protocol/README.md`](protocol/README.md)). On a server it is given
-only when someone who may use the Secret applied that object
+refers to ([`protocol/README.md`](protocol/README.md)), or that a step got from the
+Run that made it ([below](#secrets-of-steps)). On a server it is given
+only when someone who may use the Secret applied the object that refers to it
 ([`rbac.md`](rbac.md#the-secrets-granted-to-an-object)). Each call, given
 or refused, is recorded in the audit log without the value, but for one that the missing
 permission refuses, which is not recorded. As a refused call
@@ -76,6 +77,37 @@ A plugin also resolves the temporary Secrets of its own Run: those of its
 sensitive inputs and of the answers to its `secret` Inputs
 ([`runs.md`](runs.md)).
 
+### Secrets of steps
+
+The target of a [step](package.md#steps) is often an object that refers to no Secret, such as
+`host/local`. So a step passes on a reference `{secret, key}` in an input that the action of its
+target marks `x-up1x-sensitive`, and its Run resolves that reference when one of these holds:
+
+- The effective spec of the object whose action has the step refers to it. A step of `finally`
+  goes by the spec that was judged, as its expressions do ([`runs.md`](runs.md#finally)).
+- It names the temporary Secret of a sensitive input of the Run of that action.
+- A step before it, of the same Run of that action, succeeded and gave the reference in an output that its
+  action marks `x-up1x-sensitive`. A retry that reuses that step counts as the same Run. So one step
+  logs in, and the next ones, those of `finally` too, use the token.
+- That Run is a step itself, which got the reference in such an input under these same rules.
+
+Any other reference is refused with `SecretNotReferenced`: one that the kind writes itself, one
+that the caller gives as an input, the temporary Secret of another Run, the Secret that the kernel
+keeps for what a step of another Run gave, and one that an output without the mark holds, such as `value` of
+`exec` of a Host, as a program could then ask for any Secret by printing its name. A field marked
+`x-up1x-privilege-secret` passes nothing on. On a server the Secret is one granted to the object
+that refers to it, as that object is when the step asks: `finally` gets none that its object does
+not refer to any more. What a step before it made, which the kernel keeps for the target of that step, takes no
+grant. When that target gave a reference of its own spec instead, the Secret is one granted to that target.
+
+A step that gives such a reference to an input without the mark, also inside a list or an object,
+fails with `InvalidInputs`, before the first step where that is known then. A value that is no
+reference, such as one that an earlier step gave, is kept in a temporary Secret of the Run of the
+step.
+
+The temporary Secrets of a Run last until that Run is final, so `finally` still gets what was
+typed, also after a cancel and when another kernel goes on with the Run.
+
 ## Secrets the kernel keeps
 
 The kernel keeps sensitive values in Secrets of its own, written by the
@@ -111,6 +143,15 @@ that gave it. Only the kernel writes its value: `api/setSecretValue` and
   its reference, and never makes it up. When something else has that name
   as well, the outputs are refused (`SecretNameTaken`, a Run fails with
   `InvalidOutput`), and none of them is kept.
+- **Sensitive outputs of steps.** An output of an action with [steps](package.md#steps) is
+  sensitive when its expression gives a field that refers to a Secret, such as
+  `${steps.x.outputs.token}`, `${inputs.password}` or `${self.spec.password}`, also behind a
+  condition or a default, or when `schema.status` marks an output of the converge
+  `x-up1x-sensitive`. The value is kept as above, for the object that has the action: the Secret
+  of the target of a step changes with the next Run there, and that of an input goes with its Run.
+  A reference that the effective spec of the object holds stays as it is. A reference to a Secret that the
+  kernel keeps for something else, which a program wrote into an output that only the status marks, fails the Run. A reference to a Secret
+  in an output that is not marked, as in a list, fails the Run.
 - **Sensitive inputs** are each kept in a temporary Secret of their own,
   `<run>-input-<field>-<hash>`: `<run>-input-<field>` is cut as a name that is
   too long (below), and the hash is that of the JSON Pointer of the input, as

@@ -229,7 +229,7 @@ func placeOf(ctx context.Context, tx *store.Tx, cat *catalog.Catalog, rec store.
 		if err != nil {
 			return place{}, err
 		}
-		p := place{key: render.SingularOf(pk) + "/" + ref.Object.Name, kind: pk, uid: ref.UID, digest: ref.Digest}
+		p := place{key: pk.Singular() + "/" + ref.Object.Name, kind: pk, uid: ref.UID, digest: ref.Digest}
 		if ref.Missing {
 			return p, nil
 		}
@@ -250,7 +250,7 @@ func placeOf(ctx context.Context, tx *store.Tx, cat *catalog.Catalog, rec store.
 	}
 	if render.HasPrivilegeSecret(k) {
 		return place{
-			key: render.SingularOf(k) + "/" + rec.Object.Metadata.Name, rec: &rec, kind: k,
+			key: k.Singular() + "/" + rec.Object.Metadata.Name, rec: &rec, kind: k,
 			uid: rec.Object.Metadata.UID, digest: rendered.Digest,
 		}, nil
 	}

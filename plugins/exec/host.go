@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/user"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -58,6 +60,9 @@ func hostExec(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
 	for k, v := range env {
 		p.env[k], _ = v.(string)
 	}
+	if err := addStepSecrets(ctx, r, h, p.env); err != nil {
+		return nil, err
+	}
 	if in, ok := r.Inputs["stdin"]; ok {
 		if p.stdin, err = inputText(in); err != nil {
 			return nil, err
@@ -84,6 +89,21 @@ func hostExec(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
 	}
 	res.Outputs["value"] = valueOf(typ, text)
 	return res, nil
+}
+
+// addStepSecrets adds to env the variables of inputs.secrets. The kernel gives what the step
+// that r runs may have, and also the key of the Host h, which is for ssh alone.
+func addStepSecrets(ctx context.Context, r *sdk.Request, h *remote, env map[string]string) error {
+	secrets, _ := r.Inputs["secrets"].(map[string]any)
+	for _, name := range slices.Sorted(maps.Keys(secrets)) {
+		if _, both := env[name]; both {
+			return invalid("InvalidInput", name+" is in env and in secrets; write it in one of them")
+		}
+		if ref, _ := sdk.SecretRefOf(secrets[name]); h != nil && h.identity != nil && ref == *h.identity {
+			return &sdk.Error{Code: sdk.CodeDenied, Reason: "SecretNotReferenced", Message: "secrets." + name + " refers to the key that up1x logs in to " + h.name + " with, which no program gets"}
+		}
+	}
+	return resolveInto(ctx, r, secrets, "InvalidInput", env)
 }
 
 // valueOf reads text, what a program wrote, as typ says: as a text for string, and else as

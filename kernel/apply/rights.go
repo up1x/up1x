@@ -647,7 +647,7 @@ func (rs *rights) sourceUses(rec store.Record) (render.Uses, error) {
 	const path = "/source/ref"
 	keys := strings.Join(spec.ValueKeys(), "\x00")
 	kindName, name, _ := strings.Cut(spec.Source.Ref, "/")
-	k, err := render.KindNamed(rs.cat, kindName)
+	k, err := rs.cat.Referred(kindName)
 	if err != nil {
 		// The kind may come later, with Secrets that nobody knows yet.
 		return render.Uses{Later: map[string]string{path: spec.Source.Ref + " " + keys}}, nil //nolint:nilerr // It counts as not known.

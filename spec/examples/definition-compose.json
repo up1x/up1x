@@ -25,11 +25,11 @@
     "actions": [
       {
         "name": "deploy",
-        "calls": [
-          {"id": "main", "child": "svc", "action": "deploy"},
-          {"id": "notify", "slot": "notifier", "action": "send", "with": {"text": "Deployed at ${calls.main.outputs.url}"}}
+        "steps": [
+          {"name": "main", "target": "compose/svc", "action": "deploy"},
+          {"target": "${self.spec.notifier}", "action": "send", "with": {"text": "Deployed at ${steps.main.outputs.url}"}}
         ],
-        "outputs": {"url": "${calls.main.outputs.url}"}
+        "outputs": {"url": "${steps.main.outputs.url}"}
       }
     ]
   }

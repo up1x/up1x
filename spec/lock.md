@@ -55,7 +55,8 @@ packages:
   followed by the lowercase hex SHA-256 of the canonical JSON
   ([RFC 8785](https://www.rfc-editor.org/rfc/rfc8785)) of its `schema`,
   the object with `spec` and `status` as written, or `{}` when the
-  Definition writes none.
+  Definition writes none. It is the same for
+  [the short form](package.md#definitions-in-the-short-form) of a Definition.
 - `proposals` are the policy proposals of a Package that the root files
   refer to (`package: <package>/<name>`), sorted by name. `digest` is
   `sha256:` followed by the lowercase hex SHA-256 of the canonical JSON of

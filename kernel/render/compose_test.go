@@ -105,9 +105,9 @@ spec:
     outputs: { url: "${web.status.outputs.url}" }
   actions:
     - name: deploy
-      calls:
-        - { id: up, child: web, action: deploy }
-        - { id: tell, slot: notifier, action: send, with: { text: "up at ${calls.up.outputs.url}" } }
+      steps:
+        - { name: up, target: compose/web, action: deploy }
+        - { name: tell, target: "${self.spec.notifier}", action: send, with: { text: "up at ${steps.up.outputs.url}" } }
 `
 	return files
 }

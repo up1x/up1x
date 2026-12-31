@@ -126,14 +126,14 @@ Run ran, so it is refused before any step runs, with `-32018` and a hint to
   covers its children, without the values that one reads from another,
   which the Run may have changed itself.
 - `RetryChainGone`: a Run of that chain is gone, or, for a Composition,
-  the Run of a call.
-- `StepChanged`: a call of a Composition that succeeded would run with
-  another digest now, or is no longer made. A call of a Composition whose
-  own children read outputs that this call changed is among those. For an
+  the Run of a step.
+- `StepChanged`: a step of a Composition that succeeded would run with
+  another digest now, or is no longer made. A step on a Composition whose
+  own children read outputs that this step changed is among those. For an
   orchestrator this is told only when it asks for the step.
 
 A step that did not succeed and has steps of its own, those of an
-orchestrator or the calls of a Composition, is redriven in turn, to any
+orchestrator or of a Composition, is redriven in turn, to any
 depth: its new child Run has the earlier one as its `spec.retryOf`. What
 refuses a redrive holds for it too, before any step of the outer Run runs;
 one whose target is gone, or does not render, is `StepChanged`. A new try
@@ -194,7 +194,7 @@ plugin, and for a Composition those of the kinds of all of its children; the dig
 `spec.fromScope`. A Run whose digest changes before it starts goes stale.
 
 A Run on a child of a Composition that no Run on that Composition made, be it
-asked for by a caller, a plugin or an event, retried, or made by a call of a
+asked for by a caller, a plugin or an event, retried, or made by a step on a
 slot, takes the child as the store holds it, which is what its plugin gets. A
 change of the parent counts once the parent converged. When the schema of the
 child no longer takes what is stored, or adds to it, no such Run is made until
@@ -209,9 +209,14 @@ Run `up1x.dev/target: <uid>`, and a Run that takes part in deduplication
 `up1x.dev/dedup: <hash>`, a hash of its key scope that never shows the key.
 A Run that a plugin made outside a Run without an event, a controller's,
 is labelled `up1x.dev/controller: <hash>`, a hash of its target, action
-and `onBehalfOf`. Every child Run, a step of an orchestrator, a call of a Composition or one
+and `onBehalfOf`. Every child Run, a step of an orchestrator or of a Composition or one
 that resolves a Secret, is labelled `up1x.dev/child-of: <parentRun>`, the name in its
-`spec.parentRun`: a client lists by it what a Run made, one level at a time. Only the
+`spec.parentRun`: a client lists by it what a Run made, one level at a time. One that is a
+step also has `up1x.dev/step: <name>`, or `step-<n>` for a step of a Composition without a
+name. A converge of an object that is due as another Run changed an output that the object
+reads is labelled `up1x.dev/caused-by: <run>`, the name in its `spec.causedBy.run`. The kernel
+makes it once that Run has ended, in the write that takes the label `up1x.dev/settle` from it, so that
+a client finds all that follows from a Run without that label. Only the
 kernel writes the labels of a Run, so no key, manifest or plugin makes another Run look like
 a step.
 `status.traits` holds the effective traits of the action, frozen when the
@@ -256,7 +261,12 @@ never frees a target whose spec or Overlays were written through the API. A
 built-in object of a Package counts as one of the root files for an allow whose
 `match.names` has it, and so do the children of a Composition that is one, each
 by its own name; any other allow does not free it when the Package declares a
-part of its spec. A Run on a child itself is judged by the Composition at the
+part of its spec. An allow that matches an action with [steps](package.md#steps) removes from
+those steps what it removes from that action, and from the steps of what they run in turn, as
+the Definition of the kind says what they do and not whoever runs the action. It does not
+remove what is asked of a step for `privilege: root`, which needs an allow of its own, nor
+anything of a step whose target was written through the API. Every deny and every require
+that matches a step counts. A Run on a child itself is judged by the Composition at the
 top in the same way. A child that is stored with what a write through the API
 gave stays as such until its Composition converges, whatever took that write over.
 A dry run is judged as a read unless a Policy matches `dryRun: true`.
@@ -444,14 +454,16 @@ with the target and its effective spec (`spec`), the action, its inputs, its
 effective traits, the objects it refers to, and the note that the plugin gives no
 preview. So the approval of a Command holds the `argv` or the `script` that will
 run. A Secret stays the reference `{secret, key}`. For a Run on a Composition `nodes`
-lists each node of its tree, with the spec of each that an approval is asked of and, for
-a call of an action, the `inputs` that the call gives it; a value in them that is known
+lists each node of its tree, with the spec of each that an approval is asked of, when it has
+one. A step has its name in `step`, the `inputs` that it gives its action, its `when` while
+that depends on what an earlier step gives, and `finally: true` when it is one of
+[`finally`](#finally). A value in the inputs that is known
 only once the Run is under way is `{"up1x.dev/unknown": [<attribute>]}`, and a literal
 that the action marks `x-up1x-sensitive` is `***`.
 In both, `why` says why the approval is asked for, as the kernel sees it: a list of
 `{id, target, assumed, agents, policy, message, contributions}`. `target` names, as `<Kind>/<name>`,
 the node of the tree of a Composition that it is about, when that is not the target of the
-Run. A client leaves out an `id` that it does not know.
+Run. The same cause of several nodes on one target is there once. A client leaves out an `id` that it does not know.
 
 | `id` | Meaning |
 | --- | --- |
@@ -522,7 +534,8 @@ The literal value of an input that the schema of the action marks
 digest nor the Store holds the value ([`secrets.md`](secrets.md)). A
 reference given for such an input is kept as it is. A Run reached through
 its idempotency key compares its inputs without the sensitive ones. The
-Run resolves its temporary Secrets with `secret/resolve`; they are deleted
+Run resolves its temporary Secrets with `secret/resolve`, and so do its steps
+that it passes them on to ([`secrets.md`](secrets.md#secrets-of-steps)); they are deleted
 when the Run becomes final, however it ends, and with the Run.
 
 ## Plans
@@ -635,14 +648,18 @@ yet. Once `api/cancel` answered without an error, the Run is not invoked again
 by itself and makes no more children, those that resolve a Secret included,
 however the invoke that was under way ends ([below](#invoking-a-run)). Only the
 kernel that took the cancel knows of it until then: when that stops before the
-invoke has ended, the next one resolves the Run as any other that was Running. A Run in the phase Unknown, until the kernel has
+invoke has ended, the next one resolves the Run as any other that was Running.
+A Run of an action with [steps](#finally) of which one ran stays Running, with
+`status.cancelling: true`, until its `finally` ended; cancelled again, it is Cancelled at
+once. A Run in the phase Unknown, until the kernel has
 resolved it, is not cancelled (code `-32018`, reason `NotCancellable`).
 A Run that has ended is not changed (code `-32018`, reason `Finished`).
 
 When the kernel starts, it kills the plugin processes that a previous
 kernel left, makes the Runs that were Running Unknown and resolves them
 as below, and takes up every Run that has not ended. Finished Runs past
-their retention are removed every hour, once their outcome is settled. The
+their retention are removed every hour, once their outcome is settled and each
+Run above them has ended, which reads there what is done. The
 target of one that was invoked, other than a dry run, keeps that it was, which a
 delete reads
 ([`apply.md`](apply.md#delete)). So does that of a Run that `api/delete`
@@ -664,9 +681,9 @@ Run that waits only for a person does not.
 Runs of a converge, a delete or an adopt carry the label
 `up1x.dev/lifecycle`.
 A Run without it that changed `status.outputs` of its target carries
-`up1x.dev/settle: outputs`, and keeps it after it ended while an orchestrator
-above it has not; until then it is not removed, and a retry of that orchestrator
-waits for it. When one of either, or any Run on a Composition,
+`up1x.dev/settle: outputs`, and keeps it after it ended while a Run above it, of an
+orchestrator or of an action with steps, has not; until then it is not removed, and a retry
+of that Run waits for it ([`apply.md`](apply.md#converge)). When one of either, or any Run on a Composition,
 that is not a dry run ends, it gets the label `up1x.dev/settle: pending` in the same write, and the executor then
 writes its outcome into its target, in one transaction that also removes
 the label; a kernel that restarts takes these up again.
@@ -839,7 +856,7 @@ before anything runs.
 ## Runs on a Composition
 
 A Run on a Composition, `status.composition: true`, invokes no plugin:
-it makes one child Run per call of its action, in the order they are
+it makes one child Run per step of its action, in the order they are
 written, or per child for its converge and delete (see
 [`apply.md`](apply.md)).
 
@@ -850,9 +867,9 @@ written, or per child for its converge and delete (see
   approval covers the tree. The approval is about a summary of intent
   with `nodes`: each node, its target, action, traits, and `policies`,
   the Policies that ask for it (an empty name for a default obligation).
-  A node is named by its path: the ids of its calls or children from the
+  A node is named by its path: the names of its steps or ids of its children from the
   top, joined by `/`; the Run itself is `.`.
-- **Values not known yet.** The outputs of calls that have not run, the
+- **Values not known yet.** The outputs of steps that have not run, the
   outputs of children not written yet, and the values a child reads from
   the other children, itself or by way of its parent, and those it takes
   from the UID of a parent that does not exist yet, count as not known
@@ -874,9 +891,9 @@ written, or per child for its converge and delete (see
     alone, since its own child Run checks its context; in a field listed
     in `unknown` it does not count at all;
   - one that is no node, as a child without a converge or one that the
-    action does not call, counts by its name and the digest of its
+    action runs nothing on, counts by its name and the digest of its
     effective spec, without its UID. What it reads from other children is
-    replaced by the marker there when the Run calls all of those, and
+    replaced by the marker there when the Run runs an action of all of those, and
     changes it itself. That digest also covers how writes through the API
     shaped it from outside the tree, itself or by way of its children and
     of others that are no node and that it refers to;
@@ -904,32 +921,81 @@ written, or per child for its converge and delete (see
   lease, and before each attempt, the kernel computes the context of its
   target again;
   one that changed makes it Stale, never invoked, and its parent Failed.
-- **Calls.** The inputs of a call are the inputs of the parent that its
-  action takes by the same name, and those its `with` sets, which may
-  read `inputs` and `calls.<id>.outputs` of the calls before it. The
-  `outputs` of the action map the outputs of the calls onto those of the
-  parent. `status.calls` lists each child Run, `{id, run, phase}`.
+- **Steps.** The [steps](package.md#steps) of an action run in the order written, each once the
+  one before succeeded. The id of a step is its name, or `step-<n>` without one.
+  `status.calls` lists each child Run, `{id, run, phase}`, and how far the steps are is read from
+  the child Runs alone.
+  - A step whose `when` gives `false` is skipped: it has no child Run, and its phase in
+    `steps` is `Skipped`. So is one whose `when` or `with` reads an output of a step that
+    was skipped, unless the expression gives a default, as in
+    `steps.x.outputs.?value.orValue(0)`, or asks with `has()`. An output of the action that
+    reads one is left out.
+  - An error in an expression fails the step, and never skips it.
+  - When the tree is judged, a step that the spec and the inputs already skip is no node, and
+    a child that only such a step runs counts as one that is no node. A `when` that
+    reads what an earlier step gives is not known yet, and its step is judged as one that runs.
+    An error that is known by then, such as a target that does not exist, an empty slot, or a
+    `timeout` longer than what fills the slot takes, fails the Run before its first step. Later
+    it fails the step.
+  - The child Run has the `timeout` of the step in `spec.timeoutMs`, and in `status.traits` the
+    traits that the step was judged by, with what the action that holds it
+    [says of it](package.md#steps). So a step that is idempotent only by that runs again by
+    itself once its outcome is unknown.
+  - An action whose steps lead back to it, on the same object, is refused: it would never end.
+  - The steps read the spec that was judged. Once another one is effective, no further
+    step runs, and the Run fails, after [`finally`](#finally).
+  - A new child Run is a [retry](#runs-of-an-orchestrator) only of the same step: another one
+    may run the same action of the same target after one that failed.
 - **Failure.** A child Run that ends other than Succeeded fails the
   parent with the reason `CallFailed`. The message says why, such as
-  `call tell failed: sh exited with exit code 7`, and `error.details` holds
-  `succeeded`, the ids of the calls that succeeded, and `failed`, the id
-  of the call that did not. The calls after it never run. A Composition that
+  `step tell failed: sh exited with exit code 7`, and `error.details` holds
+  `succeeded`, the ids of the steps that succeeded, and `failed`, the id
+  of the first one that did not. The steps after it never run, but for those of
+  [`finally`](#finally). A Composition that
   no longer renders, as with an output that a child just wrote, fails the
   parent in the same way, once the child Runs it made have ended.
 - **Unknown.** A parent whose kernel stopped is resolved as an
   orchestrator: it runs again by itself, up to 3 attempts and without a
-  backoff, and never asks an Input. It goes on from its first call: a
+  backoff, and never asks an Input. It goes on from its first step: a
   child Run already there is found again by its key, whatever its phase,
   and not made twice; a child Run that was Unknown follows its own rules,
   and its parent waits for it.
-- **Redrive.** In a redrive, a call that succeeded in an earlier Run counts
+- **Redrive.** In a redrive, a step that succeeded in an earlier Run counts
   as made: `status.calls` names the child Run of that one, its outputs are
-  those the calls after it read, and its target is not invoked. The Run is
+  those the steps after it read, and its target is not invoked. The Run is
   judged for all of its tree again. Before it makes its first child Run, it is
   checked once more as the retry was, with its own inputs, which an
   orchestrator may have given it otherwise than the earlier Run: it fails
   then, with the reason of that refusal.
 - A dry run of a Composition is refused with `-32016`, reason `NotSupported`, and makes no Run.
+
+### finally
+
+The steps under `finally` run in order once those under `steps` ended: all succeeded, one
+failed, or the Run was cancelled. They are judged and approved with the others, so nothing of
+a Run that is denied, rejected, or cancelled before it starts runs. They read the phase of
+each step in `steps`, which is `Skipped` for one that did not come to run.
+
+- One that fails does not hold up the next. The Run ends as its `steps` did. When these
+  succeeded and one of `finally` failed, it fails with that one. The message names each that
+  failed, the first of `steps` first.
+- **They go by what was judged.** `status.judged` keeps the effective spec that the target had
+  as the Run started, with its labels, annotations and contributions through the API, until the
+  Run ends. When the target has another spec since, does not render, or is gone, the steps left
+  of `steps` do not run, and those of `finally` do as if nothing had changed. Once the target is
+  gone, one on a child of it fails.
+- **Cancel.** The step that runs is cancelled, those after it are skipped, and `finally`
+  runs. The Run is Cancelled then, but it Succeeded when all of `steps` had, and Failed when
+  one of them failed. While `finally` runs, the first cancel changes nothing else. A second
+  one cancels the step that runs, those below it too, and the Run is Cancelled at once. The
+  cancel is in the Store: a kernel that starts goes on with it. A cancel of an orchestrator
+  above reaches the Run as the first one does, and its `finally` runs though the orchestrator
+  ended.
+- A step whose outcome is unknown keeps `finally` waiting until a person says how it ended, a
+  cancelled Run too.
+- **Redrive.** Once a step of `finally` ran, a retry is refused with `-32018`, reason
+  `StepChanged`, unless it is `--from-start`: what it cleaned up may be what the steps left
+  need. That holds as well for a Run above it that would redrive it.
 
 ## Runs that resolve a Secret
 

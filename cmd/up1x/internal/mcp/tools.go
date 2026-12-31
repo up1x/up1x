@@ -158,7 +158,7 @@ var tools = []tool{
 	},
 	{
 		Name:        "up1x_cancel",
-		Description: "Cancel a Run that has not ended, with its steps. What it did so far stays. Returns the Run as up1x_get does.",
+		Description: "Cancel a Run that has not ended, with its steps. What it did so far stays, but for what its steps under finally clean up, which still run. A second cancel ends it at once. Returns the Run as up1x_get does.",
 		InputSchema: inputs([]string{"up1x_target"}, map[string]any{"up1x_target": text("The Run, as run/<id>.")}),
 		Annotations: changes, call: withArgs("up1x_cancel", (*server).cancel),
 	},
@@ -565,7 +565,9 @@ func (s *server) changed(ctx context.Context, res *apply.Result) any {
 
 // runInfo is how a Run stands.
 type runInfo struct {
-	Run    string `json:"run"`
+	Run string `json:"run"`
+	// Step is the name of the step that the Run is.
+	Step   string `json:"step,omitzero"`
 	Target string `json:"target,omitzero"`
 	Action string `json:"action,omitzero"`
 	// Phase is the last one known, and empty when none is.
@@ -620,7 +622,7 @@ func (s *server) settle(ctx context.Context, runs []runInfo) []runInfo {
 		st, err := s.await(ctx, r.Run, deadline)
 		if o := st.run; o.Metadata.Name != "" {
 			*r = runInfo{
-				Run: r.Run, Target: o.Spec.Target.Kind + "/" + o.Spec.Target.Name, Action: o.Spec.Action, Phase: o.Status.Phase,
+				Run: r.Run, Step: o.Metadata.Labels[run.LabelStep], Target: o.Spec.Target.Kind + "/" + o.Spec.Target.Name, Action: o.Spec.Action, Phase: o.Status.Phase,
 				DryRun: o.Spec.DryRun, Plan: o.Status.Plan, Outputs: o.Status.Outputs, Error: o.Status.Error, Next: st.next, Why: st.why,
 			}
 		}
@@ -689,8 +691,11 @@ func (s *server) next(ctx context.Context, r steps.Run, open []steps.Run, stuck 
 		rests = true
 	}
 	goes := cmp.Or(run.WaitsFor(r.Status), "goes on")
+	if r.Status.Cancelling {
+		goes = "is cancelled, and ends once the step that runs stopped and its finally steps, if any, ran"
+	}
 	for _, step := range open {
-		title := step.Spec.Target.Kind + "/" + step.Spec.Target.Name + " " + step.Spec.Action
+		title := steps.Title(step)
 		if step.Status.Phase == kinds.PhaseAwaitingInput {
 			next += "A person answers its step " + title + " in their own terminal: up1x approve " + step.Metadata.Name + ". "
 			why = append(why, s.why(ctx, step.Metadata.Name)...)

@@ -30,9 +30,9 @@ func flowFiles() map[string]string {
 		"  group: svc.example.com\n  names: { kind: Flow, plural: flows, singular: flow }\n  owner: { plugin: svc }\n" +
 		"  versions: [{ name: v1, served: true, storage: true, schema: { spec: { type: object, properties: { test: { type: object } } }, status: { type: object } } }]\n" +
 		"  actions: [{ name: notify, orchestrates: true }]\n"
-	f["pkgs/svc/defs/site.yaml"] += "    - name: swap\n      calls:\n" +
-		"        - { id: first, child: db, action: notify, with: { do: secret, status: { outputs: { host: db.swapped } } } }\n" +
-		"        - { id: second, child: web, action: notify, with: { do: succeed } }\n"
+	f["pkgs/svc/defs/site.yaml"] += "    - name: swap\n      steps:\n" +
+		"        - { name: first, target: compose/db, action: notify, with: { do: secret, status: { outputs: { host: db.swapped } } } }\n" +
+		"        - { name: second, target: compose/web, action: notify, with: { do: succeed } }\n"
 	return f
 }
 

@@ -236,8 +236,11 @@ gets `-32010`, reason `Forbidden`. Besides:
   object is gone, a rule without a `when` grants for a system event, and
   otherwise only an owner has such a Run made.
 
-A Run on a Composition needs `run` on each object in a slot that it calls;
-otherwise the Run is Denied. Its own children need nothing more.
+A Run on a Composition needs `run` on each object that a step finds through a field of the
+spec, `target: "${self.spec.<field>}"`, a slot too, as whoever wrote the spec chose it; otherwise the
+Run is Denied. So does the same of a kind that a step runs in turn. The children of the
+Composition, and an object that a step names as `<kind>/<name>`, need nothing more: the right to
+run the action holds for what its Definition says it does.
 
 ## Sources read from the server
 

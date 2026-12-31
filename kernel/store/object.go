@@ -60,8 +60,9 @@ type Record struct {
 	DependsOn []object.Key `json:"dependsOn,omitzero"`
 
 	// Calls are the keys of the other objects that an orchestrator inside the
-	// Composition may call: the object renders again after them, but it does not
-	// wait for them, and they may refer to it.
+	// Composition, or a step of an action, may call: the object renders again after
+	// them, but it waits only for those that the steps of its converge run on, and they
+	// may refer to it.
 	Calls []object.Key `json:"calls,omitzero"`
 
 	// Composed holds, for an object whose kind is a Composition, the digest
@@ -584,7 +585,7 @@ func list(ctx context.Context, tx *sql.Tx, opts ListOptions) (Page, error) {
 
 // indexedLabels are the labels that the schema has an index on, which SQLite uses only for
 // the expression that the index was made with.
-var indexedLabels = []string{"up1x.dev/child-of", "up1x.dev/target"}
+var indexedLabels = []string{"up1x.dev/caused-by", "up1x.dev/child-of", "up1x.dev/target"}
 
 // listQuery returns the query that gives the records that opts selects, and one more than its
 // limit, with its arguments.

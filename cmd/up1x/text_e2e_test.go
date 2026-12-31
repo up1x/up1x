@@ -23,7 +23,7 @@ spec:
   actions:
     - name: show
       inputs: { type: object, properties: { count: { type: integer } } }
-      calls: [{ id: it, child: cmd, action: run, with: { count: "${inputs.count}", ports: ["${inputs.count}"] } }]
+      steps: [{ name: it, target: compose/cmd, action: run, with: { count: "${inputs.count}", ports: ["${inputs.count}"] } }]
   compose:
     - id: cmd
       template:

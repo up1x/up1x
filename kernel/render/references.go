@@ -110,12 +110,12 @@ func (r *Renderer) resolveRef(d refDecl, item any) (ObjectRef, error) {
 		if err != nil {
 			return ObjectRef{}, err
 		}
-		if kindName != singularOf(k) && kindName != singularOf(k)+"."+k.Group {
-			return ObjectRef{}, fmt.Errorf("reference %q names a %s, but the field refers to a %s; write it %s/<name>", s, kindName, k.Name(), singularOf(k))
+		if kindName != k.Singular() && kindName != k.Singular()+"."+k.Group {
+			return ObjectRef{}, fmt.Errorf("reference %q names a %s, but the field refers to a %s; write it %s/<name>", s, kindName, k.Name(), k.Singular())
 		}
 		return refTo(k, name), nil
 	}
-	k, err := r.kindByName(kindName)
+	k, err := r.Catalog.Referred(kindName)
 	if err != nil {
 		return ObjectRef{}, fmt.Errorf("reference %q: %w", s, err)
 	}
@@ -243,7 +243,7 @@ func (p *Prepared) callAt(v any, ptr string, ref ObjectRef, action string) []str
 			if !ok || !calls || name != ref.Name {
 				continue
 			}
-			if k, err := p.r.kindByName(kind); err == nil && refTo(k, name) == ref {
+			if k, err := p.r.Catalog.Referred(kind); err == nil && refTo(k, name) == ref {
 				out = append(out, at)
 			}
 		}

@@ -97,7 +97,8 @@ up1x workspace remove --force
 up1x apply
 ```
 
-The first command shows what goes, and asks: the Runs, the logs and the values of Secrets.
+The first command shows what goes, and asks: the Runs, the logs and the values of Secrets, and the
+files that actions keep in the store. Copy those that you still need before you say yes.
 It also prints the `up1x adopt --from-scope` that takes over what up1x made there, such as
 containers, once you applied. If you installed the kernel service, run
 `up1x kernel install-service --uninstall` first. Set the values of your Secrets again with
@@ -123,6 +124,10 @@ do the other workspaces. The next `up1x apply` starts anew.
 If the list says `folder missing`, give the path from it to the last two commands:
 `up1x workspace remove -C <path>`. It names what up1x made that is still there, which
 `--force` leaves behind.
+
+An action of a kind may keep files in the store, such as the state of a tool. No backup has
+those, so the command names their folders and stops. Copy what you still need, then add
+`--force`.
 
 ### All of up1x
 

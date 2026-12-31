@@ -11,12 +11,9 @@ import (
 	"github.com/up1x/up1x/kernel/yamlval"
 )
 
-func TestTheFilesSchemaDescribesEveryDocumentOfAWorkspace(t *testing.T) {
-	r := mustInstall(t, with(webPackage(), map[string]string{"up1x.yaml": workspaceFile("", "web")}))
-	doc, err := r.cat.FilesSchema()
-	if err != nil {
-		t.Fatal(err)
-	}
+// general returns a general validator of the schema doc.
+func general(t *testing.T, doc map[string]any) *jsonschema.Schema {
+	t.Helper()
 	b, err := jcs.Marshal(doc)
 	if err != nil {
 		t.Fatal(err)
@@ -33,6 +30,16 @@ func TestTheFilesSchemaDescribesEveryDocumentOfAWorkspace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return s
+}
+
+func TestTheFilesSchemaDescribesEveryDocumentOfAWorkspace(t *testing.T) {
+	r := mustInstall(t, with(webPackage(), map[string]string{"up1x.yaml": workspaceFile("", "web")}))
+	doc, err := r.cat.FilesSchema()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := general(t, doc)
 	const web, kernel = "apiVersion: web.example.com/v1\nkind: WebApp\n", "apiVersion: up1x.dev/v1alpha1\n"
 	want := map[string]bool{
 		"up1x: 1\nproject: { name: shop, description: d, profile: local }\npackages: [./x]\ninclude: [a/*.yaml]\n":            true,

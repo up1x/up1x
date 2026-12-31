@@ -141,7 +141,7 @@ func TestLogsFollowsWhatRuns(t *testing.T) {
 		t.Errorf("logs --follow = %d, want the whole log:\n%s", code, step.screen())
 	}
 	// A program that does not end its last line leaves none for what follows.
-	if code := whole.ends(); code != 0 || !strings.Contains(whole.screen(), "begun\r\nover\r\nWorkflow/release run ") ||
+	if code := whole.ends(); code != 0 || !strings.Contains(whole.screen(), "begun\r\nover\r\nrelease: Workflow/release run ") ||
 		strings.Count(whole.screen(), "begun") != 1 || strings.Count(whole.screen(), "third") != 1 || !strings.HasSuffix(whole.screen(), "third\r\n") {
 		t.Errorf("logs --follow of the Workflow = %d, want the logs of all its steps once:\n%s", code, whole.screen())
 	}
@@ -156,7 +156,7 @@ func TestLogsOfAWorkflowHaveThoseOfItsStepsInOrder(t *testing.T) {
 	}
 	w.must("run", "release")
 	r := w.must("logs", "release")
-	const steps = "Command/one run Succeeded AGO\nCommand/two run Succeeded AGO\nCommand/three run Succeeded AGO\n"
+	const steps = "one: Command/one run Succeeded AGO\ntwo: Command/two run Succeeded AGO\nthree: Command/three run Succeeded AGO\n"
 	if got := agoRun.ReplaceAllString(r.stderr, "AGO"); r.stdout != "first\nsecond\nthird\n" || got != "Workflow/release run Succeeded AGO\n"+steps {
 		t.Errorf("logs of the Workflow = %q %q, want those of its steps in order", r.stdout, got)
 	}
@@ -170,7 +170,7 @@ func TestLogsOfAWorkflowHaveThoseOfItsStepsInOrder(t *testing.T) {
 			return slices.IndexFunc([]string{"   one ", "   two ", "   three "}, func(s string) bool { return strings.Contains(l, s) })
 		}
 		return order(a) - order(b)
-	}) || !strings.Contains(table[3], "   three ") {
+	}) || !strings.Contains(table[3], "   three ") || strings.Fields(table[0])[1] != "STEP" {
 		t.Errorf("get run --runs = %q, want its three steps", table)
 	}
 	// A Workflow in it has its steps below it.

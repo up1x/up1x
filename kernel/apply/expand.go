@@ -8,6 +8,7 @@ import (
 
 	"github.com/up1x/up1x/kernel/kinds"
 	"github.com/up1x/up1x/kernel/object"
+	"github.com/up1x/up1x/kernel/packages"
 )
 
 // Expand returns the objects that the root files of the workspace declare,
@@ -15,14 +16,15 @@ import (
 // the Project, with what is written under its shorthand keys and its
 // policies as objects of their own, which name their kinds as group/Kind. As
 // the documents of one entry file they declare what the root files declare.
-// A policy that a Package proposes stays the reference it is.
+// A policy that a Package proposes stays the reference it is. definitions are the
+// Definitions of the local Packages, in full too, which no entry file declares.
 //
 // It stores and fetches nothing, so a Package from git that is not in the
 // cache is an error, as is one that the user does not trust.
-func (w *Workspace) Expand(ctx context.Context, entry string) ([]object.Object, error) {
+func (w *Workspace) Expand(ctx context.Context, entry string) (objs, definitions []object.Object, err error) {
 	l, err := w.load(ctx, loadOptions{entry: entry, trusted: true, offline: true})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer func() { _ = l.root.Close() }()
 
@@ -39,12 +41,20 @@ func (w *Workspace) Expand(ctx context.Context, entry string) ([]object.Object, 
 		}
 		obj := object.Object{APIVersion: kinds.APIVersion, Kind: kinds.Policy, Metadata: p.Metadata}
 		if obj.Spec, err = toValue(p.Spec); err != nil {
-			return nil, fmt.Errorf("write Policy %s: %w", p.Name, err)
+			return nil, nil, fmt.Errorf("write Policy %s: %w", p.Name, err)
 		}
 		out = append(out, obj)
 	}
 	out[0].Spec = expandedProject(out[0].Spec)
-	return out, nil
+	for _, p := range l.pkgs {
+		if p.Source.Kind != packages.Local {
+			continue
+		}
+		for _, d := range p.Definitions {
+			definitions = append(definitions, d.Object)
+		}
+	}
+	return out, definitions, nil
 }
 
 // expandedProject returns spec, that of a Project, without what Expand

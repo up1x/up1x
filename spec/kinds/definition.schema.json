@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Definition spec",
-  "description": "The spec of a Definition: a kind, its schema and its actions. An Interface is a Definition with abstract set. Definitions come only from Packages.",
+  "description": "The spec of a Definition: a kind, its schema and its actions. An Interface is a Definition with abstract set. Definitions come only from Packages, whose files may leave out group, versions, owner and defaultAction where they follow from the rest.",
   "type": "object",
   "required": ["group", "names", "versions"],
   "properties": {
@@ -120,7 +120,7 @@
     },
     "versions": {
       "type": "array",
-      "description": "The versions of the kind. Exactly one version is supported.",
+      "description": "The versions of the kind. Exactly one version is supported. The file of a Package may write schema, the JSON Schema of the spec, in place of them: the version is then v1.",
       "minItems": 1,
       "items": {
         "type": "object",
@@ -302,6 +302,37 @@
         }
       }
     },
+    "step": {
+      "type": "object",
+      "required": ["target", "action"],
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "The name by which the steps after it and the outputs read it, as steps.<name>.outputs and steps.<name>.phase. Unique within the action."
+        },
+        "target": {
+          "type": "string",
+          "description": "The object: <kind>/<name> such as host/local, compose/<id> for a child of compose, or ${self.spec.<field>} for the object that a field at the top of the spec refers to."
+        },
+        "action": {
+          "type": "string",
+          "description": "The action of the target to run."
+        },
+        "with": {
+          "type": "object",
+          "description": "The inputs of the action. Values may hold ${...} expressions over inputs, steps, self and project."
+        },
+        "when": {
+          "type": ["string", "boolean"],
+          "minLength": 1,
+          "description": "Whether the step runs: a CEL expression without ${...}, or true or false. A step that does not run has the phase Skipped."
+        },
+        "timeout": {
+          "$ref": "#/$defs/duration",
+          "description": "How long the action may take in this step, in place of its own timeout and at most its maxTimeout."
+        }
+      }
+    },
     "action": {
       "type": "object",
       "required": ["name"],
@@ -417,34 +448,20 @@
           "const": false,
           "description": "Whether the action needs a terminal. Interactive actions are not supported."
         },
-        "calls": {
+        "steps": {
           "type": "array",
-          "description": "For an action of a Composition, the calls of actions of its children or slots, run in the order written.",
+          "minItems": 1,
+          "description": "For a kind with owner compose, what the action does: steps, run in the order written.",
           "items": {
-            "type": "object",
-            "required": ["id"],
-            "properties": {
-              "id": {
-                "type": "string",
-                "description": "The id of the call within the action."
-              },
-              "child": {
-                "type": "string",
-                "description": "The id of the child to call. Exactly one of child and slot is written."
-              },
-              "slot": {
-                "type": "string",
-                "description": "The slot to call: a field that refers to an object implementing an Interface."
-              },
-              "action": {
-                "type": "string",
-                "description": "The action to call."
-              },
-              "with": {
-                "type": "object",
-                "description": "Inputs of the call that the inputs of the same name of this action do not set."
-              }
-            }
+            "$ref": "#/$defs/step"
+          }
+        },
+        "finally": {
+          "type": "array",
+          "minItems": 1,
+          "description": "Steps that run once those of steps ended, also when one failed or the Run was cancelled.",
+          "items": {
+            "$ref": "#/$defs/step"
           }
         }
       }

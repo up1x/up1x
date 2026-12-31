@@ -1,0 +1,160 @@
+package apply_test
+
+import (
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/up1x/up1x/kernel/kinds"
+	"github.com/up1x/up1x/kernel/object"
+	"github.com/up1x/up1x/kernel/run"
+)
+
+// probedFiles are convergeFiles of a Job with the action make and those of actions, whose Node
+// converges by up, which does what its spec says, as a Host does by its probe. There are
+// also the kinds Team, whose action tell runs a step on the Node box, and Crew, which has a
+// Job as its child and converges as that does.
+func probedFiles(props, compose, actions string) map[string]string {
+	files := convergeFiles(props, compose, "{ converge: make }", actions)
+	files["pkgs/svc/defs/node.yaml"] = strings.NewReplacer("  owner: { plugin: svc }\n", "  owner: { plugin: svc }\n  lifecycle: { converge: up }\n",
+		"size: { type: integer }", "size: { type: integer }, job: { type: string, x-up1x-ref: { kind: svc.example.com/Job } }, test: { type: object, additionalProperties: true }").Replace(files["pkgs/svc/defs/node.yaml"]) +
+		"    - { name: up, traits: { effect: write, reversibility: reversible, idempotent: true, privilege: user, runsPrograms: false } }\n"
+	files["pkgs/svc/defs/team.yaml"] = strings.TrimSuffix(composedKind("Team", "teams", "note: { type: string }", ""), "  compose:\n") +
+		"  actions:\n    - { name: tell, steps: [{ target: node/box, action: notify }] }\n"
+	files["pkgs/svc/defs/crew.yaml"] = composedKind("Crew", "crews", "note: { type: string }",
+		"    - { id: job, template: { apiVersion: svc.example.com/v1, kind: Job, spec: {} } }\n")
+	return files
+}
+
+const teamInside = "    - { id: in, template: { apiVersion: svc.example.com/v1, kind: Team, spec: {} } }\n"
+
+func TestAConvergeByStepsWaitsForThatOfWhatItRunsStepsOn(t *testing.T) {
+	t.Parallel()
+	const steps = "    - name: make\n      steps: "
+	for name, tt := range map[string]struct{ props, compose, actions, spec, kind string }{
+		"a step":                                {actions: steps + "[{ target: node/box, action: notify }]\n"},
+		"a step of finally":                     {actions: steps + "[{ target: node/free, action: notify }]\n      finally: [{ target: node/box, action: notify }]\n"},
+		"a step of another kind":                {actions: steps + "[{ target: team/blue, action: tell }]\n"},
+		"a step of a child":                     {compose: teamInside, actions: steps + "[{ target: compose/in, action: tell }]\n"},
+		"a step of a kind that a field chooses": {props: "team: { type: string, x-up1x-ref: { kind: svc.example.com/Team } }", actions: steps + "[{ target: \"${self.spec.team}\", action: tell }]\n", spec: `{"team": "team/blue"}`},
+		"a step of a child that converges":      {actions: steps + "[{ target: node/box, action: notify }]\n", kind: "Crew"},
+	} {
+		for ends, phase := range map[string]kinds.Phase{"succeeds": kinds.PhaseSucceeded, "fails": kinds.PhaseFailed} {
+			t.Run(name+" that "+ends, func(t *testing.T) {
+				t.Parallel()
+				e := newLifecycleEnvWith(t, probedFiles(tt.props, tt.compose, tt.actions))
+				e.converge(e.object("Node", "free", `{}`), e.object("Team", "blue", `{}`))
+				file := filepath.Join(t.TempDir(), "go")
+				test := `{"do": "wait", "file": "` + file + `"}`
+				if phase == kinds.PhaseFailed {
+					test = `{"do": "fail"}`
+				}
+				kind, spec := "Job", "{}"
+				if tt.kind != "" {
+					kind = tt.kind
+				}
+				if tt.spec != "" {
+					spec = tt.spec
+				}
+				box, shop := e.object("Node", "box", `{"test": `+test+`}`), e.object(kind, "shop", spec)
+				res := e.apply(box, shop)
+				up, made := res.Changes[0].Converge, res.Changes[1].Converge
+				if !made.WaitingForRefs {
+					t.Error("make does not wait while box converges")
+				}
+				touch(t, file)
+				was, c := e.settled(up.Name), e.settled(made.Name)
+				if was.Status.Phase != phase || c.Status.Phase != phase {
+					t.Fatalf("up = %s %+v, make = %s %+v; want both %s", was.Status.Phase, was.Status.Error, c.Status.Phase, c.Status.Error, phase)
+				}
+				if phase == kinds.PhaseSucceeded {
+					if at(t, c.Status.StartedAt).Before(at(t, was.Status.FinishedAt)) {
+						t.Errorf("make started at %v, before box converged at %v", c.Status.StartedAt, was.Status.FinishedAt)
+					}
+				} else if want := "the converge of Node box, which it refers to, ended Failed (Run " + up.Name + ")"; c.Status.Error.Reason != run.ReasonRefsFailed || c.Status.Error.Message != want || c.Status.StartedAt != "" {
+					t.Errorf("make = %+v, started %q; want %s: %s", c.Status.Error, c.Status.StartedAt, run.ReasonRefsFailed, want)
+				}
+			})
+		}
+	}
+}
+
+func TestAConvergeByStepsWaitsForNothingThatItsStepsDoNotNeed(t *testing.T) {
+	t.Parallel()
+	const free = "    - { name: make, steps: [{ target: node/free, action: notify }] }\n"
+	for name, tt := range map[string]struct{ compose, actions string }{
+		"what another action runs on":         {actions: free + "    - { name: publish, steps: [{ target: node/box, action: notify }] }\n"},
+		"what a step that is skipped runs on": {actions: strings.Replace(free, "}] }", "}, { target: node/box, action: notify, when: false }] }", 1)},
+		"what a child runs on in no step":     {compose: teamInside, actions: free},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := newLifecycleEnvWith(t, probedFiles("", tt.compose, tt.actions))
+			e.converge(e.object("Node", "free", `{}`))
+			file := filepath.Join(t.TempDir(), "go")
+			box, shop := e.object("Node", "box", `{"test": {"do": "wait", "file": "`+file+`"}}`), e.object("Job", "shop", `{}`)
+			e.apply(box, shop)
+			if c := e.settled(e.runs(shop, run.LifecycleConverge)[0].Record.Object.Metadata.Name); c.Status.Phase != kinds.PhaseSucceeded {
+				t.Errorf("make = %s %+v, want it not to wait for box", c.Status.Phase, c.Status.Error)
+			}
+			touch(t, file)
+			if c := e.settled(e.runs(box, run.LifecycleConverge)[0].Record.Object.Metadata.Name); c.Status.Phase != kinds.PhaseSucceeded {
+				t.Errorf("up of box = %s %+v, want Succeeded", c.Status.Phase, c.Status.Error)
+			}
+		})
+	}
+}
+
+func TestAConvergeByStepsRunsOnWhatNeverHasOutputs(t *testing.T) {
+	t.Parallel()
+	e := newLifecycleEnvWith(t, convergeFiles("", "", "{ converge: make }", "    - { name: make, steps: [{ target: node/box, action: notify }] }\n"))
+	res := e.apply(e.object("Node", "box", `{}`), e.object("Job", "shop", `{}`))
+	if len(res.Runs) != 1 || res.Changes[1].Converge.WaitingForRefs {
+		t.Fatalf("apply = %+v, want the converge of the Job, which waits for nothing", res.Changes)
+	}
+	if c := e.settled(res.Runs[0]); c.Status.Phase != kinds.PhaseSucceeded {
+		t.Errorf("make = %s %+v, want Succeeded", c.Status.Phase, c.Status.Error)
+	}
+}
+
+func TestTwoConvergesThatWaitForEachOtherBothRun(t *testing.T) {
+	t.Parallel()
+	files := probedFiles("note: { type: string }", "", "    - { name: make, steps: [{ target: node/box, action: up }] }\n")
+	e := newLifecycleEnvWith(t, files)
+	e.converge(e.object("Node", "box", `{}`), e.object("Job", "shop", `{}`))
+	file := filepath.Join(t.TempDir(), "go")
+	box := func(size string) object.Object {
+		return e.object("Node", "box", `{"job": "job/shop", "size": `+size+`, "test": {"do": "wait", "file": "`+file+`"}}`)
+	}
+	job := e.object("Job", "shop", `{"note": "b"}`)
+	e.apply(box("1"))
+	e.eventually("box to converge", func() bool { return exists(file + ".started") })
+	e.apply(job)
+	e.apply(box("2"))
+	touch(t, file)
+	for _, obj := range []object.Object{job, box("2")} {
+		runs := e.runs(obj, run.LifecycleConverge)
+		if c := e.settled(runs[len(runs)-1].Record.Object.Metadata.Name); c.Status.Phase != kinds.PhaseSucceeded {
+			t.Errorf("the converge of %s = %s %+v, want Succeeded", obj.Metadata.Name, c.Status.Phase, c.Status.Error)
+		}
+	}
+}
+
+func TestAConvergeWaitsForNothingThatWaitsForItsChild(t *testing.T) {
+	t.Parallel()
+	tries := filepath.Join(t.TempDir(), "tries")
+	files := probedFiles("", "", "    - { name: make, steps: [{ name: one, target: node/box, action: notify, with: { do: flaky, file: \""+tries+"\", succeedAt: 2 } }], outputs: { phase: \"${steps.one.phase}\" } }\n")
+	e := newLifecycleEnvWith(t, files)
+	box, crew := e.object("Node", "box", `{"job": "job/shop-job"}`), e.object("Crew", "shop", `{}`)
+	// The first converge fails, and leaves the child without outputs.
+	for _, name := range e.apply(e.object("Node", "box", `{}`), crew).Runs {
+		e.settled(name)
+	}
+	e.apply(box, crew)
+	for _, obj := range []object.Object{crew, box} {
+		runs := e.runs(obj, run.LifecycleConverge)
+		if c := e.settled(runs[len(runs)-1].Record.Object.Metadata.Name); len(runs) != 2 || c.Status.Phase != kinds.PhaseSucceeded {
+			t.Errorf("the last of %d converges of %s = %s %+v, want the second to succeed", len(runs), obj.Metadata.Name, c.Status.Phase, c.Status.Error)
+		}
+	}
+}

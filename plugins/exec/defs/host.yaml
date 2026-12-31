@@ -106,7 +106,15 @@ spec:
             type: object
             additionalProperties: { type: string }
             propertyNames: { pattern: "^[^=\\s]+$" }
-            description: Environment variables added to those of the user. They are not secret.
+            description: Environment variables added to those of the user. What is secret goes in secrets.
+          secrets:
+            type: object
+            propertyNames: { pattern: "^[A-Za-z_][A-Za-z0-9_]*$" }
+            additionalProperties:
+              type: object
+              x-up1x-ref: { kind: up1x.dev/Secret }
+              x-up1x-sensitive: true
+            description: "Environment variables whose values are secret, by name. A step passes on a Secret that its object refers to, or an input marked x-up1x-sensitive. A name is in env or in secrets, not in both."
           stdin: { description: "What the program reads on standard input: a text as it is, any other value as JSON." }
           dir: { type: string, description: "The folder to run in, relative to the workspace. A Host with ssh has none." }
       outputs:
@@ -139,7 +147,15 @@ spec:
             type: object
             additionalProperties: { type: string }
             propertyNames: { pattern: "^[^=\\s]+$" }
-            description: Environment variables added to those of the user. They are not secret.
+            description: Environment variables added to those of the user. What is secret goes in secrets.
+          secrets:
+            type: object
+            propertyNames: { pattern: "^[A-Za-z_][A-Za-z0-9_]*$" }
+            additionalProperties:
+              type: object
+              x-up1x-ref: { kind: up1x.dev/Secret }
+              x-up1x-sensitive: true
+            description: "Environment variables whose values are secret, by name. A step passes on a Secret that its object refers to, or an input marked x-up1x-sensitive. A name is in env or in secrets, not in both."
           stdin: { description: "What the program reads on standard input: a text as it is, any other value as JSON." }
           dir: { type: string, description: "The folder to run in, relative to the workspace. A Host with ssh has none." }
       outputs:

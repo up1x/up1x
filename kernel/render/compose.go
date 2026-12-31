@@ -126,11 +126,20 @@ func (res *Result) Child(apiVersion, kind, name string) *Child {
 	return nil
 }
 
-// Slot returns the object in the slot field of the spec of res, and false
-// when the slot is empty or names no object.
+// Target returns the object that the call c, of no child of res, is on: the one that its
+// step names, or that a field of the spec refers to. It is false when that names none.
+func (res *Result) Target(c *catalog.ComposedCall) (ObjectRef, bool) {
+	if c.TargetName != "" {
+		return refTo(c.Target, c.TargetName), true
+	}
+	return res.Slot(c.Slot)
+}
+
+// Slot returns the object that field, a slot at the top of the spec of res or a field
+// that refers to a kind, names, and false when it is empty or names no object.
 func (res *Result) Slot(field string) (ObjectRef, bool) {
 	at := appendToken("", field)
-	i := slices.IndexFunc(res.References, func(r Reference) bool { return r.Via == ViaSlot && r.Path == at })
+	i := slices.IndexFunc(res.References, func(r Reference) bool { return r.Via != ViaRefs && r.Path == at })
 	if i < 0 || res.References[i].Missing {
 		return ObjectRef{}, false
 	}
@@ -191,7 +200,7 @@ func (p *Prepared) renderChildren(ctx context.Context, res *Result, comp *catalo
 		}
 	}
 	if err := ps.err(); err != nil {
-		return err
+		return withObserved(err, slices.ContainsFunc(errs, IsObservedChild))
 	}
 	if err := res.orderChildren(); err != nil && !p.r.Cycles && !res.holds(p.r.Stored) {
 		// What is stored may hold one that the Definition no longer has, or that a
@@ -199,7 +208,10 @@ func (p *Prepared) renderChildren(ctx context.Context, res *Result, comp *catalo
 		return err
 	}
 	p.adoptChildren(res, objs)
-	res.Status = p.composeStatus(comp, objs, res.Children, self)
+	if !p.kind.ConvergesBySteps() {
+		// Otherwise the Run of the converge writes it.
+		res.Status = p.composeStatus(comp, objs, res.Children, self)
+	}
 	if p.left() {
 		// Nothing converges it, and its templates may read what is not stored.
 		return nil
@@ -210,6 +222,21 @@ func (p *Prepared) renderChildren(ctx context.Context, res *Result, comp *catalo
 	}
 	res.StableDigest = stable
 	return nil
+}
+
+// IsObservedChild reports whether err is why a Composition does not render of which a child, or
+// one of theirs in turn, is observed: neither a converge nor a delete may reach that one.
+func IsObservedChild(err error) bool {
+	e, ok := errors.AsType[*Error](err)
+	return ok && e.observedChild
+}
+
+// withObserved sets in err, an *Error, what IsObservedChild reports.
+func withObserved(err error, observed bool) error {
+	if e, ok := errors.AsType[*Error](err); ok {
+		e.observedChild = observed
+	}
+	return err
 }
 
 // renderOne renders the child i of comp for the parent self, or for its delete.
@@ -342,16 +369,8 @@ func (r *Renderer) RenderLeft(ctx context.Context, rec store.Record) (*Result, e
 	if err != nil {
 		return nil, err
 	}
-	key, _ := ParentKey(rec)
-	of := &childOf{
-		parent: ObjectRef{APIVersion: key.APIVersion, Kind: key.Kind, Name: key.Name}, labels: stored.Labels,
-		known: rec.Effective, lasting: rec.Effective, left: true, contributed: stored.APIContribution,
-	}
-	for _, c := range stored.APIContribution {
-		if c.Ref != nil && *c.Ref == of.parent && c.Via != nil {
-			of.contribution = append(of.contribution, *c.Via)
-		}
-	}
+	of := childAs(rec, stored, rec.Effective)
+	of.left, of.contributed = true, stored.APIContribution
 	obj := rec.Object
 	obj.Spec, obj.Status = rec.Effective, nil
 	p, err := r.prepare(ctx, Input{Object: obj, Files: rec.Files, Calls: staticCalls(stored.Calls), CallsFor: stored.CallsFor, Composed: stored.Composed}, of)
@@ -366,15 +385,57 @@ func (r *Renderer) RenderLeft(ctx context.Context, rec store.Record) (*Result, e
 	return res, nil
 }
 
+// childAs returns the childOf of rec, the record of a child, with the effective spec spec
+// and the rest as was has it, rather than as the parent gives it now.
+func childAs(rec store.Record, was Rendered, spec map[string]any) *childOf {
+	key, _ := ParentKey(rec)
+	of := &childOf{parent: ObjectRef{APIVersion: key.APIVersion, Kind: key.Kind, Name: key.Name}, labels: was.Labels, known: spec, lasting: spec}
+	for _, c := range was.APIContribution {
+		if c.Ref != nil && *c.Ref == of.parent && c.Via != nil {
+			of.contribution = append(of.contribution, *c.Via)
+		}
+	}
+	return of
+}
+
+// RenderAs renders rec as it was once: with the effective spec spec, and with the labels,
+// the annotations and what shaped it that was holds. The objects that it refers to, and its
+// children, are those of now.
+func (r *Renderer) RenderAs(ctx context.Context, rec store.Record, was Rendered, spec map[string]any) (*Result, error) {
+	k, err := r.Catalog.ForObject(rec.Object.APIVersion, rec.Object.Kind)
+	if err != nil {
+		return nil, &Error{Problems: []schema.Problem{{Pointer: "/kind", Message: err.Error()}}}
+	}
+	in := Input{Object: rec.Object, Files: heldFiles(k, spec, rec.Files)}
+	in.Object.Status = nil
+	in.Object.Metadata.Labels, in.Object.Metadata.Annotations = PlainValues(was.Labels), PlainValues(was.Annotations)
+	if in.Object.Spec, err = filePaths(k, spec); err != nil {
+		return nil, err
+	}
+	var of *childOf
+	if IsChild(rec) {
+		of = childAs(rec, was, spec)
+	} else {
+		in.Stored = &was
+	}
+	p, err := r.prepare(ctx, in, of)
+	if err != nil {
+		return nil, err
+	}
+	return p.Render(ctx)
+}
+
 // childObjects returns the objects that the children of comp are now. A
 // child is named as its template names it, or <parent>-<id>. Two children
 // with the same name, and a child whose name an object other than a child
-// of this parent has, are problems.
+// of this parent has, are problems. So is a child that says that it is observed, as it can
+// while its parent does not have it: rendered, it would be converged and deleted.
 func (p *Prepared) childObjects(ctx context.Context, comp *catalog.Composition) ([]childObject, error) {
 	parent := p.in.Object
 	objs := make([]childObject, len(comp.Children))
 	seen := map[ObjectRef]string{}
 	var ps problems
+	var observed bool
 	for i, t := range comp.Children {
 		name := childName(parent.Metadata.Name, t)
 		if err := object.CheckName(name); err != nil {
@@ -395,10 +456,16 @@ func (p *Prepared) childObjects(ctx context.Context, comp *catalog.Composition) 
 			ps.add("/metadata/name", "child %s is named %s, but another object already has that name; name the child in its template, or rename that object", t.ID, ref)
 			continue
 		}
+		if ok && tgt.Object.Metadata.Observed() {
+			observed = true
+			ps.add("", "child %s is %s/%s, which is observed, so up1x only reads it; apply that object without the annotation %s first, and it is converged and deleted with its parent again",
+				t.ID, ref.Kind, ref.Name, object.AnnotationOwnership)
+			continue
+		}
 		objs[i] = childObject{ref: ref, target: tgt, exists: ok}
 	}
 	if err := ps.err(); err != nil {
-		return nil, err
+		return nil, withObserved(err, observed)
 	}
 	return objs, nil
 }
@@ -494,7 +561,7 @@ func (p *Prepared) judgedTraits(ctx context.Context, res *Result) (map[string]ki
 	out := map[string]kinds.Traits{}
 	for i := range p.kind.Spec.Actions {
 		a := &p.kind.Spec.Actions[i]
-		t, err := p.traits(ctx, res, a, self)
+		t, _, err := p.traits(ctx, res, a, self)
 		if err != nil {
 			return nil, err
 		}
@@ -529,6 +596,9 @@ func (p *Prepared) adoptChildren(res *Result, objs []childObject) {
 	deps, called := map[ObjectRef]bool{}, map[ObjectRef]bool{}
 	for _, d := range res.DependsOn {
 		deps[d] = true
+	}
+	for _, d := range res.Called {
+		called[d] = true
 	}
 	for i, c := range res.Children {
 		deps[objs[i].ref] = true
@@ -721,7 +791,7 @@ func (p *Prepared) unwritten(children []*Child) []string {
 // ParentLabel returns the value of LabelParent of the children of the object
 // rendered as res, whose name is name.
 func (res *Result) ParentLabel(name string) string {
-	return singularOf(res.Kind) + "/" + name
+	return res.Kind.Singular() + "/" + name
 }
 
 // ConditionTrue reports whether obj has the condition of type typ with the
@@ -819,13 +889,15 @@ func compositeDigest(spec map[string]any, children []*Child) (string, error) {
 // derived from its calls: the heaviest of the traits of the actions that
 // they call. A call of a slot has the traits of the action of the object in
 // the slot, and the heaviest traits of all when the slot is empty or that
-// object has not been rendered. Traits that the Definition writes for the
-// action only make them heavier.
-func (p *Prepared) composedTraits(ctx context.Context, res *Result, comp *catalog.Composition, a *kinds.Action) kinds.Traits {
+// object has not been rendered. A step on another object has those of its action
+// too, and until that is rendered the heaviest that the Definition of its kind
+// allows. Traits that the Definition writes for the action only make them heavier, but for
+// what those leave open, which is as claim says, its Action.Claim.
+func (p *Prepared) composedTraits(ctx context.Context, res *Result, comp *catalog.Composition, a *kinds.Action, claim kinds.Traits) kinds.Traits {
 	var ts []kinds.Traits
 	if ca := comp.Actions[a.Name]; ca != nil {
 		for _, c := range ca.Calls {
-			ts = append(ts, p.callee(ctx, res, c).Traits)
+			ts = append(ts, p.callee(ctx, res, c).Traits.Filled(claim))
 		}
 	}
 	out := kinds.Worst(ts...)
@@ -838,13 +910,26 @@ func (p *Prepared) composedTraits(ctx context.Context, res *Result, comp *catalo
 // worstTraits are the heaviest traits of all.
 var worstTraits = kinds.Worst()
 
+// lightestTraits are those of what does not run, as a call of an absent child.
+var lightestTraits = kinds.Traits{
+	Effect: kinds.EffectNone, Reversibility: kinds.Reversible, Idempotent: new(true), DryRun: new(true), Privilege: kinds.PrivilegeUser, RunsPrograms: new(false),
+}
+
 // callee returns what the action that the call c calls is for its target.
 func (p *Prepared) callee(ctx context.Context, res *Result, c *catalog.ComposedCall) Action {
 	worst := Action{Traits: worstTraits}
+	if c.Target != nil {
+		// The Definition of the target tells what its action may be at most, but not
+		// what the root files say of an object that is not known.
+		worst.Traits = c.Target.HeaviestTraits(c.Action).Written()
+	}
 	if c.Child != nil {
 		i := slices.IndexFunc(res.Children, func(ch *Child) bool { return ch.ID == c.Child.ID })
 		if i < 0 {
 			return worst
+		}
+		if res.Children[i].Absent {
+			return Action{Traits: lightestTraits}
 		}
 		if t, ok := res.Children[i].Judged[c.Action]; ok {
 			a := res.Children[i].Result.Actions[c.Action]
@@ -853,7 +938,7 @@ func (p *Prepared) callee(ctx context.Context, res *Result, c *catalog.ComposedC
 		}
 		return worst
 	}
-	ref, ok := res.Slot(c.Slot)
+	ref, ok := res.Target(c)
 	if !ok {
 		return worst
 	}
@@ -861,15 +946,19 @@ func (p *Prepared) callee(ctx context.Context, res *Result, c *catalog.ComposedC
 	if err != nil {
 		return worst
 	}
-	im := k.Implementation(c.Interface)
-	if im == nil {
-		return worst
+	action := c.Action
+	if c.Interface != nil {
+		im := k.Implementation(c.Interface)
+		if im == nil {
+			return worst
+		}
+		action = im.Actions[c.Action]
 	}
 	t, ok, err := p.r.Objects.Get(ctx, k, ref.Name)
 	if err != nil || !ok {
 		return worst
 	}
-	if a, ok := t.Actions[im.Actions[c.Action]]; ok {
+	if a, ok := t.Actions[action]; ok {
 		return a
 	}
 	return worst
@@ -884,9 +973,7 @@ func lifecycleTraits(res *Result) map[string]kinds.Traits {
 	for _, c := range res.Children {
 		if c.Absent && c.Result.Kind.Lifecycle().Delete != "" {
 			// Nothing runs for it.
-			byStep[LifecycleDelete] = append(byStep[LifecycleDelete], kinds.Traits{
-				Effect: kinds.EffectNone, Reversibility: kinds.Reversible, Idempotent: new(true), DryRun: new(true), Privilege: kinds.PrivilegeUser, RunsPrograms: new(false),
-			})
+			byStep[LifecycleDelete] = append(byStep[LifecycleDelete], lightestTraits)
 		}
 		if c.Absent {
 			continue
@@ -917,11 +1004,11 @@ const (
 // child c, and false when it has no such step.
 func childLifecycle(c *Child, step string) (kinds.Traits, bool) {
 	res := c.Result
-	if res.Kind.Composition() != nil {
+	lc := res.Kind.Spec.Lifecycle
+	if res.Kind.Composition() != nil && lc == (kinds.Lifecycle{}) {
 		t, ok := res.Lifecycle[step]
 		return t, ok
 	}
-	lc := res.Kind.Spec.Lifecycle
 	action := lc.Converge
 	if step == LifecycleDelete {
 		action = lc.Delete
