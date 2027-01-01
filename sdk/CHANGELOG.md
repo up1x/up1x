@@ -4,7 +4,9 @@ What changes in the Go SDK for up1x plugins, `github.com/up1x/up1x/sdk`, for tho
 write one. [The changelog of up1x](https://github.com/up1x/up1x/blob/main/CHANGELOG.md)
 has the rest.
 
-## Unreleased
+## 0.1.0-alpha.3
+
+A plugin reads ownership from an annotation, and can take what a program under sudo writes.
 
 ### Upgrade notes
 
