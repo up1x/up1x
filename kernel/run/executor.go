@@ -157,7 +157,7 @@ func (e Env) ofStep(ctx context.Context, tx *store.Tx, c Created, id string, fin
 		if parent == "" {
 			break
 		}
-		id = strings.TrimPrefix(c.Spec.IdempotencyKey, parent+"/")
+		id, _ = stepOf(c.Spec)
 		var err error
 		if c, err = Get(ctx, tx, parent); err != nil {
 			return e, err
@@ -660,7 +660,11 @@ func (x *Executor) step(ctx context.Context, name string) error {
 	case s.Phase == kinds.PhasePending && s.Condition == WaitingForLock:
 		err = x.start(ctx, name)
 	case s.Phase == kinds.PhaseRunning && c.Status.Composition:
-		err = x.compose(ctx, name)
+		var rests bool
+		if rests, err = x.compose(ctx, name); rests && x.Draining() {
+			// Its next try may be hours away: the next kernel makes it.
+			err = x.leave(ctx, c)
+		}
 	case s.Phase == kinds.PhaseRunning && s.Condition == WaitingForChildren:
 		err = x.resume(ctx, name)
 	case s.Phase == kinds.PhaseAwaitingInput && s.Awaiting == AwaitingRequest && c.Status.Orchestrator:
@@ -799,7 +803,8 @@ func lookIn(ctx context.Context, tx *store.Tx, env Env, c Created) (view, error)
 		if err != nil {
 			return view{}, err
 		}
-		if env, err = env.ofStep(ctx, tx, p, strings.TrimPrefix(c.Spec.IdempotencyKey, parent+"/"), false); err != nil {
+		id, _ := stepOf(c.Spec)
+		if env, err = env.ofStep(ctx, tx, p, id, false); err != nil {
 			return view{}, err
 		}
 	}
@@ -1548,7 +1553,7 @@ func (x *Executor) cancel(ctx context.Context, name string, who cancelBy) (Creat
 		// The Executor looks at the Run too, but may be busy with another one. It also
 		// meets again whatever goes wrong here.
 		x.Submit(name)
-		_ = x.compose(ctx, name)
+		_, _ = x.compose(ctx, name)
 		return c, nil
 	}
 	// An orchestrator that waited takes the Runs it waited for with it.

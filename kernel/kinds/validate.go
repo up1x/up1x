@@ -243,16 +243,62 @@ func checkDurations(s any, ps *problems) {
 			if own, ownErr := a.TimeoutOrDefault(); a.MaxTimeout != "" && err == nil && ownErr == nil && longest < own {
 				ps.add(at+"/maxTimeout", fmt.Sprintf("maxTimeout %s is shorter than the timeout of action %s, %s", a.MaxTimeout, a.Name, DurationText(own)))
 			}
-			for j, step := range a.Steps {
-				check(fmt.Sprintf("%s/steps/%d/timeout", at, j), step.Timeout)
-			}
-			for j, step := range a.Finally {
-				check(fmt.Sprintf("%s/finally/%d/timeout", at, j), step.Timeout)
+			CheckSteps(a.Steps, at+"/steps", ps.add)
+			CheckSteps(a.Finally, at+"/finally", ps.add)
+			for _, step := range PlaceSteps(a.Steps, a.Finally) {
+				list := "/steps"
+				if step.Finally {
+					list = "/finally"
+				}
+				check(at+list+step.Pointer+"/timeout", step.Timeout)
+				if step.Retry != nil {
+					check(at+list+step.Pointer+"/retry/backoff", step.Retry.Backoff)
+				}
 			}
 		}
 	case *PolicySpec:
 		if s.Require != nil {
 			check("/spec/require/input/expiresIn", s.Require.Input.ExpiresIn)
+		}
+	}
+}
+
+// CheckSteps adds what is wrong with which fields the steps of list, written at ptr, have
+// together. It needs no kind, so it holds wherever steps are written.
+func CheckSteps(list []StepItem, ptr string, add func(ptr, msg string)) {
+	one := func(s *Step, at string) {
+		for _, f := range []struct{ name, value string }{{"target", s.Target}, {"action", s.Action}} {
+			if f.value == "" {
+				add(at, fmt.Sprintf("missing required field %q: a step runs an action of a target", f.name))
+			}
+		}
+	}
+	for i := range list {
+		s, at := &list[i], fmt.Sprintf("%s/%d", ptr, i)
+		if s.Parallel == nil {
+			one(&s.Step, at)
+			continue
+		}
+		for _, f := range []struct {
+			name string
+			set  bool
+		}{
+			{"name", s.Name != ""},
+			{"target", s.Target != ""},
+			{"action", s.Action != ""},
+			{"with", s.With != nil},
+			{"when", s.When != nil},
+			{"timeout", s.Timeout != ""},
+			{"needs", s.Needs != nil},
+			{"retry", s.Retry != nil},
+			{"continueOnError", s.ContinueOnError},
+		} {
+			if f.set {
+				add(at+"/"+f.name, fmt.Sprintf("an item with parallel has no %s of its own; write it in the steps that run side by side", f.name))
+			}
+		}
+		for j := range s.Parallel {
+			one(&s.Parallel[j], fmt.Sprintf("%s/parallel/%d", at, j))
 		}
 	}
 }

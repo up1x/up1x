@@ -121,9 +121,7 @@ func printApproval(line lineFunc, name string, r runObject, plan map[string]any)
 			continue
 		}
 		line("  %s%v of %v:", stepHead(n), n["action"], n["target"])
-		if when, _ := n["when"].(string); when != "" {
-			printValue(line, "    ", "when:", when)
-		}
+		printTurn(line, n)
 		if !isEmpty(n["spec"]) {
 			printValue(line, "    ", "spec:", n["spec"])
 		}
@@ -156,6 +154,20 @@ func printApproval(line lineFunc, name string, r runObject, plan map[string]any)
 	line("  traits: %s", traitsText(r.Status.Traits, false))
 	if note, _ := plan["note"].(string); note != "" {
 		line("  note: %s", note)
+	}
+}
+
+// printTurn writes with line when the step of the node n runs, if it is one: on which
+// condition, beside which others, and how often again.
+func printTurn(line lineFunc, n map[string]any) {
+	if when, _ := n["when"].(string); when != "" {
+		printValue(line, "    ", "when:", when)
+	}
+	if others, _ := n["alongside"].([]any); len(others) > 0 {
+		printValue(line, "    ", "may run at the same time as:", others)
+	}
+	if n["retries"] != nil {
+		line("    when it fails, it runs again, %v times at most", n["retries"])
 	}
 }
 

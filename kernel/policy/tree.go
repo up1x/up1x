@@ -116,11 +116,15 @@ type Node struct {
 	Context *render.Result
 	// Step marks a step of the action of the node above. Inputs are then its inputs, where
 	// a value not known yet is marked as expr.Unknown marks it, When is its when, unless
-	// that is known, and Finally tells that it is one of finally.
-	Step    bool
-	Inputs  map[string]any
-	When    string
-	Finally bool
+	// that is known, and Finally tells that it is one of finally. Retries is how often it
+	// runs again at most when it fails, and Alongside are the steps of its action that may run
+	// while it does.
+	Step      bool
+	Inputs    map[string]any
+	When      string
+	Finally   bool
+	Retries   int
+	Alongside []string
 	// Slot reports a target that is an object of its own rather than a child of the
 	// Composition, and Chosen one that the spec of the Composition names, not its
 	// Definition: whoever runs the action needs the right to run that of the target too.

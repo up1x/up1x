@@ -57,6 +57,10 @@ type call struct {
 	claim           kinds.Traits
 	when            string
 	finally, chosen bool
+	// retries is how often a step runs again at most, and alongside are the ids of the steps
+	// that may run while it does.
+	retries   int
+	alongside []string
 }
 
 // what names the call c, whose path in the tree that is judged, or id, is name.
@@ -244,7 +248,7 @@ func treeNodes(ctx context.Context, tx *store.Tx, env Env, parent policy.Subject
 // nodeOf returns the node name of the call c of a Composition whose own subject is parent,
 // and whose children are in tree. A target that is no child starts a tree, still empty.
 func nodeOf(ctx context.Context, tx *store.Tx, env Env, parent policy.Subject, c call, name string, tree policy.Tree) (policy.Node, error) {
-	n := policy.Node{Name: name, Context: c.result(), Step: c.step, Inputs: c.inputs, When: c.when, Finally: c.finally, Slot: c.child == nil, Chosen: c.chosen, Tree: tree}
+	n := policy.Node{Name: name, Context: c.result(), Step: c.step, Inputs: c.inputs, When: c.when, Finally: c.finally, Retries: c.retries, Alongside: c.alongside, Slot: c.child == nil, Chosen: c.chosen, Tree: tree}
 	var err error
 	if c.child != nil {
 		n.Pending = c.child.Pending
@@ -642,24 +646,26 @@ func (x *Executor) judgeTree(ctx context.Context, tx *store.Tx, c *Created, v vi
 
 // treeSummary returns the summary of intent of the Run c on a Composition:
 // that of a single Run, with each node of its tree, its target, action and
-// traits, of a step its inputs, its when unless that is known, and whether it is one of
-// finally, and of one that an approval is asked for its spec and the Policies that ask for it.
+// traits, of a step its inputs, its when unless that is known, whether it is one of
+// finally, which steps may run beside it and how often it may run again, and of one that an approval is asked for its spec and the Policies that ask for it.
 func treeSummary(c Created, v view, nodes []policy.Node, requires map[string][]string) (map[string]any, error) {
 	plan, err := Summary(c, v.res.Spec, c.Status.Traits, v.subject.Refs)
 	if err != nil {
 		return nil, err
 	}
 	type node struct {
-		Name     string         `json:"name"`
-		Step     string         `json:"step,omitzero"`
-		When     string         `json:"when,omitzero"`
-		Finally  bool           `json:"finally,omitzero"`
-		Target   string         `json:"target"`
-		Action   string         `json:"action"`
-		Spec     map[string]any `json:"spec,omitzero"`
-		Inputs   any            `json:"inputs,omitzero"`
-		Traits   kinds.Traits   `json:"traits"`
-		Policies []string       `json:"policies,omitzero"`
+		Name      string         `json:"name"`
+		Step      string         `json:"step,omitzero"`
+		When      string         `json:"when,omitzero"`
+		Finally   bool           `json:"finally,omitzero"`
+		Alongside []string       `json:"alongside,omitzero"`
+		Retries   int            `json:"retries,omitzero"`
+		Target    string         `json:"target"`
+		Action    string         `json:"action"`
+		Spec      map[string]any `json:"spec,omitzero"`
+		Inputs    any            `json:"inputs,omitzero"`
+		Traits    kinds.Traits   `json:"traits"`
+		Policies  []string       `json:"policies,omitzero"`
 	}
 	list := make([]node, 0, len(nodes))
 	for _, n := range nodes {
@@ -671,6 +677,7 @@ func treeSummary(c Created, v view, nodes []policy.Node, requires map[string][]s
 		}
 		if n.Step {
 			nd.Step, nd.When, nd.Finally = n.Name[strings.LastIndexByte(n.Name, '/')+1:], n.When, n.Finally
+			nd.Alongside, nd.Retries = n.Alongside, n.Retries
 			if len(n.Inputs) > 0 {
 				if nd.Inputs, err = shownInputs(n); err != nil {
 					return nil, err
@@ -816,7 +823,7 @@ func nodePath(ctx context.Context, tx *store.Tx, env Env, c Created) (path strin
 			slices.Reverse(ids)
 			return strings.Join(ids, "/"), c, root, nil
 		}
-		id := strings.TrimPrefix(c.Spec.IdempotencyKey, parent+"/")
+		id, _ := stepOf(c.Spec)
 		ids = append(ids, id)
 		p, err := Get(ctx, tx, parent)
 		if err != nil {
@@ -877,86 +884,94 @@ func childRuns(ctx context.Context, tx *store.Tx, parent string) (map[string]Cre
 	}
 }
 
+// moved is how composeIn moved a Run on.
+type moved struct {
+	// made are the names of the child Runs that it made.
+	made []string
+	// rests reports that nothing of the Run is under way, as each step that is left waits for
+	// the time of its next try.
+	rests bool
+}
+
 // compose moves on the Running Run named name on a Composition: it makes
-// the child Run of its next call, waits for it to end and its outcome to be
+// the child Runs of its next calls, waits for them to end and their outcome to be
 // written, and ends once all of them succeeded, or one did not. A kernel
 // that starts again goes on from the first call: the child Runs already
-// there are found again by their keys and are not made twice.
-func (x *Executor) compose(ctx context.Context, name string) error {
-	err := x.composeWith(ctx, name, nil)
+// there are found again by their keys and are not made twice. It reports whether the Run
+// rests, as moved has it.
+func (x *Executor) compose(ctx context.Context, name string) (rests bool, err error) {
+	rests, err = x.composeWith(ctx, name, nil)
 	if !errors.Is(err, ErrNeedsSealer) {
-		return err
+		return rests, err
 	}
 	// A step gives a sensitive input what an earlier one gave.
 	sealer, err := x.opts.Invoker.sealer(ctx)
 	if err != nil {
-		return err
+		return false, err
 	}
 	return x.composeWith(ctx, name, sealer)
 }
 
 // composeWith is compose, with sealer for what the child Runs keep in Secrets.
-func (x *Executor) composeWith(ctx context.Context, name string, sealer *secret.Sealer) error {
-	var made, unwanted string
+func (x *Executor) composeWith(ctx context.Context, name string, sealer *secret.Sealer) (bool, error) {
+	var m moved
+	var unwanted []string
 	err := x.opts.Store.Tx(ctx, func(tx *store.Tx) error {
 		var err error
-		if unwanted, err = x.unwantedStep(ctx, tx, name); err != nil || unwanted != "" {
+		if unwanted, err = x.unwantedSteps(ctx, tx, name); err != nil || len(unwanted) > 0 {
 			return err
 		}
-		made, err = x.composeIn(ctx, tx, name, map[render.ObjectRef]bool{}, sealer)
+		m, err = x.composeIn(ctx, tx, name, map[render.ObjectRef]bool{}, sealer)
 		return err
 	})
 	if err != nil {
-		return err
+		return false, err
 	}
-	if made != "" {
+	for _, made := range m.made {
 		x.Submit(made)
 	}
-	if unwanted != "" {
-		x.cancelAll(ctx, []string{unwanted})
-	}
-	return nil
+	x.cancelAll(ctx, unwanted)
+	return m.rests, nil
 }
 
-// composeIn moves on the Run named name, as compose does, within tx, and
-// returns the child Run it made. kept is that of its keepers.
-func (x *Executor) composeIn(ctx context.Context, tx *store.Tx, name string, kept map[render.ObjectRef]bool, sealer *secret.Sealer) (string, error) {
+// composeIn moves on the Run named name, as compose does, within tx. kept is that of its keepers.
+func (x *Executor) composeIn(ctx context.Context, tx *store.Tx, name string, kept map[render.ObjectRef]bool, sealer *secret.Sealer) (moved, error) {
 	now := x.opts.Now()
 	c, err := Get(ctx, tx, name)
 	if err != nil || c.Status.Phase != kinds.PhaseRunning || !c.Status.Composition {
-		return "", err
+		return moved{}, err
 	}
 	v, err := x.look(ctx, tx, c)
 	if err != nil {
-		return "", err
+		return moved{}, err
 	}
 	v.sealer = sealer
 	children, err := childRuns(ctx, tx, name)
 	if err != nil {
-		return "", err
+		return moved{}, err
 	}
 	if v.res == nil && (c.Status.Judged == nil || len(children) == 0) {
-		return "", failUnrendered(ctx, tx, &c, children, v.changed, now)
+		return moved{}, failUnrendered(ctx, tx, &c, children, v.changed, now)
 	}
 	earlier, err := redrivenCalls(ctx, tx, c, v, children)
 	if e, ok := errors.AsType[*Error](err); ok {
-		return "", failRedrive(ctx, tx, &c, e, now)
+		return moved{}, failRedrive(ctx, tx, &c, e, now)
 	}
 	if err != nil {
-		return "", err
+		return moved{}, err
 	}
 	if c.Status.Judged != nil || stepsOf(v.res.Kind, c.Spec.Action) != nil {
 		return x.writtenSteps(ctx, tx, &c, v, children, earlier, kept, now)
 	}
 	by, err := authorOf(ctx, tx, c, v.rec)
 	if err != nil {
-		return "", err
+		return moved{}, err
 	}
 	k := &keeper{c: c, v: v, by: by, now: now, kept: kept, stale: map[render.ObjectRef]bool{}}
 	for _, cl := range lifecycleCalls(v.res, c.Spec.Action) {
 		if cl.action == "" {
 			if err := k.keepCall(ctx, tx, cl); err != nil {
-				return "", failCall(ctx, tx, &c, cl, err, now)
+				return moved{}, failCall(ctx, tx, &c, cl, err, now)
 			}
 			continue
 		}
@@ -964,21 +979,21 @@ func (x *Executor) composeIn(ctx context.Context, tx *store.Tx, name string, kep
 			return x.composeAgain(ctx, tx, k)
 		}
 		cl.retryOf = earlier[cl.id]
-		if made, next, err := x.runCall(ctx, tx, &c, v, cl, children, now); err != nil || !next {
-			return made, err
+		if m, next, err := x.runCall(ctx, tx, &c, v, cl, children, now); err != nil || !next {
+			return m, err
 		}
 	}
 	if len(k.stale) > 0 {
 		return x.composeAgain(ctx, tx, k)
 	}
 	if n := k.notJudged; n != "" {
-		return "", failCompose(ctx, tx, &c, n, fmt.Sprintf("child %s changed after the decision of the Run, so it was not stored", n), now)
+		return moved{}, failCompose(ctx, tx, &c, n, fmt.Sprintf("child %s changed after the decision of the Run, so it was not stored", n), now)
 	}
 	// A converge keeps the generation that Raised gave it.
 	if err := c.Advance(Succeeded, "", "", now); err != nil {
-		return "", err
+		return moved{}, err
 	}
-	return "", c.Save(ctx, tx)
+	return moved{}, c.Save(ctx, tx)
 }
 
 // failRedrive fails the Run c on a Composition, before it made a child, as a retry
@@ -1033,9 +1048,9 @@ func redrivenCalls(ctx context.Context, tx *store.Tx, c Created, v view, childre
 }
 
 // composeAgain is composeIn once the pass of k wrote a child.
-func (x *Executor) composeAgain(ctx context.Context, tx *store.Tx, k *keeper) (string, error) {
+func (x *Executor) composeAgain(ctx context.Context, tx *store.Tx, k *keeper) (moved, error) {
 	if err := k.renderAgain(ctx, tx); err != nil {
-		return "", err
+		return moved{}, err
 	}
 	return x.composeIn(ctx, tx, k.c.Record.Object.Metadata.Name, k.kept, k.v.sealer)
 }
@@ -1043,21 +1058,21 @@ func (x *Executor) composeAgain(ctx context.Context, tx *store.Tx, k *keeper) (s
 // runCall finds the child Run of the call cl of the Run c among children, by key,
 // or makes it and returns its name. It reports whether c goes on to its next
 // call at once, as followChild does.
-func (x *Executor) runCall(ctx context.Context, tx *store.Tx, c *Created, v view, cl call, children map[string]Created, now time.Time) (string, bool, error) {
+func (x *Executor) runCall(ctx context.Context, tx *store.Tx, c *Created, v view, cl call, children map[string]Created, now time.Time) (moved, bool, error) {
 	key := c.Record.Object.Metadata.Name + "/" + cl.id
 	if child, ok := children[key]; ok {
 		next, err := followChild(ctx, tx, c, cl, child, now)
-		return "", next, err
+		return moved{}, next, err
 	}
 	child, skip, err := x.makeChild(ctx, tx, *c, v, cl, key, now)
 	if err != nil {
-		return "", false, failCall(ctx, tx, c, cl, err, now)
+		return moved{}, false, failCall(ctx, tx, c, cl, err, now)
 	}
 	if skip {
-		return "", true, nil
+		return moved{}, true, nil
 	}
 	noteCall(c, cl.id, child)
-	return child.Record.Object.Metadata.Name, false, c.Save(ctx, tx)
+	return moved{made: []string{child.Record.Object.Metadata.Name}}, false, c.Save(ctx, tx)
 }
 
 // followChild records the child Run child of the call cl in c, and reports
@@ -1562,8 +1577,8 @@ func failCall(ctx context.Context, tx *store.Tx, c *Created, cl call, err error,
 // it runs: its outcome comes first, as that of any call does.
 func failUnrendered(ctx context.Context, tx *store.Tx, c *Created, children map[string]Created, why string, now time.Time) error {
 	open := false
-	for key, child := range children {
-		noteCall(c, strings.TrimPrefix(key, c.Record.Object.Metadata.Name+"/"), child)
+	for id, child := range lastTries(children, c.Record.Object.Metadata.Name) {
+		noteCall(c, id, child.Created)
 		open = open || !child.Status.Phase.Final() || child.Unsettled()
 	}
 	if open {

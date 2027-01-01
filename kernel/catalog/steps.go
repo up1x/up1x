@@ -26,16 +26,14 @@ func (in *installer) stepsAction(k *Kind, c *Composition, i int, fail func(strin
 	env := func(later ...string) *expr.Env {
 		return expr.New(expr.Options{}, false, expr.Inputs(k.Inputs(a.Name)), expr.Steps(maps.Clone(given), later...), expr.SelfWithDir(k.Schema), expr.Project())
 	}
-	all := slices.Concat(a.Steps, a.Finally)
-	for j := range all {
-		s := &all[j]
-		n, list, key := j, "steps", "step"
-		if j >= len(a.Steps) {
-			n, list, key = j-len(a.Steps), "finally", "finally"
+	all := kinds.PlaceSteps(a.Steps, a.Finally)
+	for j, s := range all {
+		sptr := ptr + "/steps" + s.Pointer
+		if s.Finally {
+			sptr = ptr + "/finally" + s.Pointer
 		}
-		sptr := fmt.Sprintf("%s/%s/%d", ptr, list, n)
-		cc := in.step(k, c, s, sptr, fail)
-		cc.ID, cc.Finally = cmp.Or(s.Name, fmt.Sprintf("%s-%d", key, n+1)), list == "finally"
+		cc := in.step(k, c, s.Step, sptr, fail)
+		cc.ID, cc.Finally = s.ID, s.Finally
 		if err := object.CheckName(cc.ID); err != nil {
 			fail(sptr+"/name", "name of a step: %v", err)
 		} else if taken[cc.ID] {
@@ -49,11 +47,14 @@ func (in *installer) stepsAction(k *Kind, c *Composition, i int, fail func(strin
 			}
 		}
 		out := cc.compile(env(later...), sptr, fail)
+		cc.after(all[:j], s.Item, later, sptr, fail)
+		cc.checkRetry(a, sptr, fail)
 		if s.Name != "" {
 			given[s.Name] = out
 		}
 		ca.Calls = append(ca.Calls, cc)
 	}
+	besides(ca.Calls)
 	outputs, err := expr.CompileValues(env(), orEmpty(a.Outputs))
 	if err != nil {
 		valueProblems(err, ptr+"/outputs", fail)
@@ -122,6 +123,9 @@ func checkOutputs(status, typed *schema.Schema, vs *expr.Values, ptr string, fai
 // not set when that is a problem, or of a kind that is elsewhere.
 func (in *installer) step(k *Kind, c *Composition, s *kinds.Step, ptr string, fail func(string, string, ...any)) *ComposedCall {
 	cc := &ComposedCall{Action: s.Action, Step: s}
+	if s.Target == "" || s.Action == "" {
+		return cc // kinds.CheckSteps says so.
+	}
 	t, err := s.ParseTarget()
 	switch {
 	case err != nil:
@@ -160,6 +164,68 @@ func (in *installer) step(k *Kind, c *Composition, s *kinds.Step, ptr string, fa
 		cc.Child, cc.Target, cc.Interface = nil, nil, nil
 	}
 	return cc
+}
+
+// after sets After of the step cc, which is in the item item of its list and written at ptr
+// after the steps earlier. later are the names of itself and of those after it.
+func (cc *ComposedCall) after(earlier []kinds.PlacedStep, item int, later []string, ptr string, fail func(string, string, ...any)) {
+	var names []string
+	for _, e := range earlier {
+		if e.Name != "" {
+			names = append(names, e.Name)
+		}
+		before := cc.Step.Needs == nil && e.Finally == cc.Finally && e.Item == item-1
+		if before || e.Name != "" && (slices.Contains(cc.Step.Needs, e.Name) || cc.reads("steps", e.Name)) {
+			cc.After = append(cc.After, e.ID)
+		}
+	}
+	for i, name := range cc.Step.Needs {
+		at := fmt.Sprintf("%s/needs/%d", ptr, i)
+		switch {
+		case slices.Contains(names, name):
+		case slices.Contains(later, name):
+			fail(at, "the step %s is not written before this one, and a step waits only for those that are", name)
+		default:
+			fail(at, "no step is named %q%s", name, choices(name, names))
+		}
+	}
+}
+
+// besides sets Alongside of each of calls, whose After is set: those of its list that neither
+// wait for it nor it for them, by way of others too.
+func besides(calls []*ComposedCall) {
+	above := map[string]map[string]bool{}
+	for i, cc := range calls {
+		up := map[string]bool{}
+		for _, id := range cc.After {
+			up[id] = true
+			maps.Copy(up, above[id])
+		}
+		above[cc.ID] = up
+		for _, other := range calls[:i] {
+			if other.Finally == cc.Finally && !up[other.ID] {
+				cc.Alongside = append(cc.Alongside, other.ID)
+				other.Alongside = append(other.Alongside, cc.ID)
+			}
+		}
+	}
+}
+
+// checkRetry refuses a retry of the step cc, written at ptr, of the action a, when what it
+// runs is never idempotent. What only a Run tells is checked there.
+func (cc *ComposedCall) checkRetry(a *kinds.Action, ptr string, fail func(string, string, ...any)) {
+	callee := cc.Callee()
+	if cc.Step.Retry == nil || callee == nil || !callee.traitsKnown(cc.Action, map[*kinds.Action]bool{}) {
+		return
+	}
+	t := cc.leastTraits(map[*kinds.Action]bool{}).Filled(a.Traits.Complete())
+	switch {
+	case *t.Idempotent:
+	case t.IdempotentAssumed:
+		fail(ptr+"/retry", "nobody says that %s of %s is idempotent, and only such an action is retried; write idempotent: true in the traits of action %s if what the step does may run again", cc.Action, callee.Name(), a.Name)
+	default:
+		fail(ptr+"/retry", "%s of %s is not idempotent, and only such an action is retried", cc.Action, callee.Name())
+	}
 }
 
 // fieldTarget sets the target of cc, whose Slot is a field of the spec of k: the kind of

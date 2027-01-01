@@ -299,6 +299,38 @@ func TestAMistakeInAStepIsRefusedWhereItIsWritten(t *testing.T) {
 			`{ target: host/local, action: exec, with: { args: ["${steps.clean.phase}"] } }`, `, finally: [{ name: clean, target: host/local, action: look }]`,
 			`"${steps.clean.phase}"`, "the step clean runs later",
 		},
+		"needs of no step": {
+			run + `, { needs: [sise], target: host/local, action: look }`, "",
+			`sise`, `no step is named "sise"; did you mean "size"?`,
+		},
+		"needs of a later step": {
+			`{ needs: [size], target: host/local, action: look }, ` + run, "",
+			`size], target`, "the step size is not written before this one",
+		},
+		"needs of itself": {
+			`{ name: a, needs: [a], target: host/local, action: look }`, "",
+			`a], target`, "the step a is not written before this one",
+		},
+		"needs of a later step beside it": {
+			`{ parallel: [{ name: a, needs: [b], target: host/local, action: look }, { name: b, target: host/local, action: look }] }`, "",
+			`b], target`, "the step b is not written before this one",
+		},
+		"mistake in a step of parallel": {
+			`{ parallel: [{ target: host/local, action: look }, { target: host/local, action: exce }] }`, "",
+			`action: exce`, `did you mean "exec"?`,
+		},
+		"a step without a name after parallel": {
+			`{ parallel: [{ target: host/local, action: look }, { name: b, target: host/local, action: look }] }, { name: step-4, target: host/local, action: look }, { target: host/local, action: look, when: true }`, "",
+			`{ target: host/local, action: look, when: true }`, "two steps of action make are named step-4",
+		},
+		"retry of what nobody says is idempotent": {
+			`{ target: host/local, action: wipe, retry: { max: 1 } }`, "",
+			`retry: { max: 1 }`, "nobody says that wipe of tool.example.com/Host is idempotent",
+		},
+		"retry of what is not idempotent, though it may fail": {
+			`{ target: host/local, action: wipe, continueOnError: true, retry: { max: 1 } }`, `, traits: { idempotent: false }`,
+			`retry: { max: 1 }`, "wipe of tool.example.com/Host is not idempotent",
+		},
 		"steps as a whole": {
 			run + `, { target: host/local, action: exec, with: { args: ["${size(steps)}"] } }`, "",
 			`"${size(steps)}"`, "steps is used only with a key",
@@ -366,6 +398,29 @@ func TestStepsReadTheFilesAndFoldersOfTheEffectiveSpec(t *testing.T) {
 	}
 	if diff := cmp.Diff(map[string]string{"path": "string", "bytes": "integer", "page": "object"}, got); diff != "" {
 		t.Errorf("types (-want +got):\n%s", diff)
+	}
+}
+
+func TestAStepWaitsForTheItemBeforeUnlessItSaysOtherwise(t *testing.T) {
+	t.Parallel()
+	look := func(name, more string) string {
+		return "{ name: " + name + ", target: host/local, action: look" + more + " }"
+	}
+	k := compiled(t, mustInstall(t, stepFiles("  actions:\n    - name: make\n      steps:\n        - "+look("a", "")+
+		"\n        - parallel: ["+look("b", "")+", { target: host/local, action: wipe, retry: { max: 2, backoff: 1m } }, "+look("c", ", when: steps.b.phase == 'Failed'")+"]"+
+		"\n        - "+look("d", "")+"\n        - "+look("e", ", needs: []")+"\n        - "+look("f", ", needs: [a, c]")+
+		"\n      finally:\n        - "+look("g", "")+"\n        - "+look("h", ", needs: []")+"\n      traits: { idempotent: true }\n")), "Backup")
+	type waits struct{ After, Alongside string }
+	got := map[string]waits{}
+	for _, cc := range k.Composition().Actions["make"].Calls {
+		got[cc.ID] = waits{strings.Join(cc.After, " "), strings.Join(cc.Alongside, " ")}
+	}
+	want := map[string]waits{
+		"a": {"", "e"}, "b": {"a", "step-3 e"}, "step-3": {"a", "b c e f"}, "c": {"a b", "step-3 e"}, "d": {"b step-3 c", "e f"},
+		"e": {"", "a b step-3 c d f"}, "f": {"a c", "step-3 d e"}, "g": {"", "h"}, "h": {"", "g"},
+	}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("what each step waits for (-want +got):\n%s", diff)
 	}
 }
 

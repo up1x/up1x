@@ -479,7 +479,7 @@ func (d *installedKinds) action(kind, name string) InstallAction {
 		ia.Traits = heavier(kinds.Worst())
 	case spec.Owner.Compose:
 		var ts []kinds.Traits
-		for _, s := range slices.Concat(a.Steps, a.Finally) {
+		for _, s := range kinds.PlaceSteps(a.Steps, a.Finally) {
 			t, err := s.ParseTarget()
 			if err != nil {
 				return unknown

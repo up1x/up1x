@@ -304,7 +304,7 @@
     },
     "step": {
       "type": "object",
-      "required": ["target", "action"],
+      "description": "A step, which has a target and an action.",
       "properties": {
         "name": {
           "type": "string",
@@ -330,6 +330,44 @@
         "timeout": {
           "$ref": "#/$defs/duration",
           "description": "How long the action may take in this step, in place of its own timeout and at most its maxTimeout."
+        },
+        "needs": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "The names of the steps that this one runs after, in place of those of the item written before it. Steps written before it only; [] runs it at once. It also waits for each step that it reads."
+        },
+        "retry": {
+          "type": "object",
+          "required": ["max"],
+          "description": "Runs the step again when it fails. Only for an action that is idempotent.",
+          "properties": {
+            "max": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 10,
+              "description": "How many times at most, after the first."
+            },
+            "backoff": {
+              "$ref": "#/$defs/duration",
+              "description": "How long to wait before each new try. Without it, the next one runs at once."
+            }
+          }
+        },
+        "continueOnError": {
+          "type": "boolean",
+          "description": "true: the others go on when the step fails, and the action does not fail for it. Its phase stays Failed."
+        }
+      }
+    },
+    "stepItem": {
+      "type": "object",
+      "allOf": [{ "$ref": "#/$defs/step" }],
+      "properties": {
+        "parallel": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/step" },
+          "description": "Steps that run side by side, in place of a step. The item after it waits for all of them."
         }
       }
     },
@@ -453,7 +491,7 @@
           "minItems": 1,
           "description": "For a kind with owner compose, what the action does: steps, run in the order written.",
           "items": {
-            "$ref": "#/$defs/step"
+            "$ref": "#/$defs/stepItem"
           }
         },
         "finally": {
@@ -461,7 +499,7 @@
           "minItems": 1,
           "description": "Steps that run once those of steps ended, also when one failed or the Run was cancelled.",
           "items": {
-            "$ref": "#/$defs/step"
+            "$ref": "#/$defs/stepItem"
           }
         }
       }

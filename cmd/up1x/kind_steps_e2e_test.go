@@ -91,6 +91,29 @@ func TestAKindOfStepsNeedsNoPluginAndNoCommand(t *testing.T) {
 	}
 }
 
+func TestAKindRunsStepsSideBySideAgainAndPastOneThatMayFail(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	w.write("up1x.yaml", "up1x: 1\nproject: { name: shop }\npackages: [./pkgs/meet]\nmeetings: { all: {} }\n")
+	meets := func(name, mine, other string) string {
+		return "            - { name: " + name + ", target: host/local, action: exec, with: { args: [sh, -c, 'touch " + mine + "; while [ ! -e " + other + " ]; do sleep 0.1; done'] }, timeout: 1m }\n"
+	}
+	w.write("pkgs/meet/up1x-package.yaml", "package: { name: meet, version: 1.0.0 }\n---\nkind: Definition\nmetadata: { name: meetings.meet.example.com }\nspec:\n"+
+		"  names: { kind: Meeting, plural: meetings }\n  shorthand: meetings\n  actions:\n    - name: hold\n      traits: { reversibility: reversible, idempotent: true }\n      steps:\n"+
+		"        - { name: bad, continueOnError: true, target: host/local, action: exec, with: { args: [\"false\"] } }\n"+
+		"        - parallel:\n"+meets("a", "a", "b")+meets("b", "b", "a")+
+		"        - { name: try, retry: { max: 2, backoff: 1s }, target: host/local, action: exec, with: { args: [sh, -c, 'echo >>tries; test $(wc -l <tries) -ge 2'] } }\n"+
+		"      outputs: { bad: \"${steps.bad.phase}\" }\n")
+	w.must("apply")
+	r := w.must("run", "meeting/all", "hold")
+	if r.stdout != "bad: Failed\n" {
+		t.Errorf("outputs = %q, want that bad failed", r.stdout)
+	}
+	if got := steady(r.stderr); strings.Count(got, "\ntry: Host/local exec") != 2 || !strings.HasSuffix(got, "try: Host/local exec Succeeded in T\nMeeting/all hold Succeeded in T\n") {
+		t.Errorf("run said %q, want each try of the last step", got)
+	}
+}
+
 // TestExpandPrintsTheShortFormOfADefinitionInFull uses the two Definitions that the
 // specification says are the same.
 func TestExpandPrintsTheShortFormOfADefinitionInFull(t *testing.T) {

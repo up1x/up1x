@@ -1,6 +1,7 @@
 package kinds
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strings"
@@ -62,10 +63,11 @@ type Action struct {
 	// LogsFrom takes the logs setting from a field of the object's spec.
 	LogsFrom    *FieldRef `json:"logsFrom,omitzero"`
 	Interactive bool      `json:"interactive,omitzero"`
-	// Steps are what an Action of a Composition does, run in the order written,
-	// and Finally the steps that run once those ended, however they did.
-	Steps   []Step `json:"steps,omitzero"`
-	Finally []Step `json:"finally,omitzero"`
+	// Steps are what an Action of a Composition does, run in the order written
+	// unless they say otherwise, and Finally the steps that run once those ended,
+	// however they did.
+	Steps   []StepItem `json:"steps,omitzero"`
+	Finally []StepItem `json:"finally,omitzero"`
 }
 
 // TraitsWhen makes an Action's traits heavier when When, a CEL expression
@@ -123,14 +125,21 @@ func SpecField(spec map[string]any, path string) (any, bool) {
 	return v, true
 }
 
+// StepItem is an item of the steps of an Action: a step, or with Parallel, and nothing else,
+// several that run side by side.
+type StepItem struct {
+	Step     `json:",embed"`
+	Parallel []Step `json:"parallel,omitzero"`
+}
+
 // Step is one step of an Action of a Composition: it runs Action on the object that
 // Target names, as up1x run <target> <action> does.
 type Step struct {
 	// Name is what the steps after it read its phase and outputs by: steps.<name>.
 	Name string `json:"name,omitzero"`
 	// Target is written as ParseTarget reads it.
-	Target string `json:"target"`
-	Action string `json:"action"`
+	Target string `json:"target,omitzero"`
+	Action string `json:"action,omitzero"`
 	// With holds the inputs of the Run.
 	With map[string]any `json:"with,omitzero"`
 	// When says whether the step runs: a bool, or a CEL expression that gives one.
@@ -138,6 +147,58 @@ type Step struct {
 	When any `json:"when,omitzero"`
 	// Timeout is that of the Run, in place of the timeout of Action.
 	Timeout string `json:"timeout,omitzero"`
+	// Needs are the names of the steps that it runs after, in place of those of the item
+	// written before it. Empty, it runs after none.
+	Needs []string `json:"needs,omitzero"`
+	// Retry runs it again when it fails.
+	Retry *StepRetry `json:"retry,omitzero"`
+	// ContinueOnError lets the others go on when it fails.
+	ContinueOnError bool `json:"continueOnError,omitzero"`
+}
+
+// StepRetry says how often a step that fails runs again, at most, and how long after it
+// ended.
+type StepRetry struct {
+	Max     int    `json:"max"`
+	Backoff string `json:"backoff,omitzero"`
+}
+
+// PlacedStep is a step with its place among the others.
+type PlacedStep struct {
+	*Step
+	// ID is its name, or step-<n> or finally-<n> without one, the nth of its list.
+	ID string
+	// Pointer is where its list has it, such as /2 or /2/parallel/0.
+	Pointer string
+	// Item is the index of the item of the list that it is, or is in with others.
+	Item int
+	// Finally tells that the list is that of finally.
+	Finally bool
+}
+
+// PlaceSteps returns each step of the lists steps and finally, in the order written.
+func PlaceSteps(steps, finally []StepItem) []PlacedStep {
+	var out []PlacedStep
+	for _, list := range []struct {
+		items []StepItem
+		id    string
+	}{{steps, "step"}, {finally, "finally"}} {
+		n := 0
+		add := func(s *Step, item int, ptr string) {
+			n++
+			out = append(out, PlacedStep{Step: s, ID: cmp.Or(s.Name, fmt.Sprintf("%s-%d", list.id, n)), Pointer: ptr, Item: item, Finally: list.id == "finally"})
+		}
+		for i := range list.items {
+			it, ptr := &list.items[i], fmt.Sprintf("/%d", i)
+			if it.Parallel == nil {
+				add(&it.Step, i, ptr)
+			}
+			for j := range it.Parallel {
+				add(&it.Parallel[j], i, fmt.Sprintf("%s/parallel/%d", ptr, j))
+			}
+		}
+	}
+	return out
 }
 
 // StepTarget is what the target of a Step names: a child, a field of the spec, or an

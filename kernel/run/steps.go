@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -196,7 +197,24 @@ func (p *progress) call(ctx context.Context, tx *store.Tx, env Env, res *render.
 				"with: %s holds a reference to a Secret, which only an input that the action marks %s takes", at, catalog.KeywordSensitive)
 		}
 	}
+	if err := c.mayRepeat(cc.Step.Retry); err != nil {
+		return c, false, err
+	}
 	return c, true, c.bound(cc.Step.Timeout)
+}
+
+// mayRepeat notes in the call c of a step how often retry, if any, runs it again, which only
+// an idempotent action takes.
+func (c *call) mayRepeat(retry *kinds.StepRetry) error {
+	target := c.result()
+	if retry == nil || target == nil {
+		return nil
+	}
+	c.retries = retry.Max
+	if info, ok := actionOf(target, c.action); ok && !*info.Traits.Filled(c.claim).Idempotent {
+		return errorf(CodeDenied, ReasonRetryNotIdempotent, "it has a retry, but %s of %s is not idempotent there, and only such an action is retried", c.action, target.Kind.Name())
+	}
+	return nil
 }
 
 // bound sets the timeout of the call c of a step, unless timeout is empty.
@@ -240,6 +258,14 @@ func (p *progress) judgedSteps(ctx context.Context, tx *store.Tx, env Env, res *
 			continue
 		}
 		out = append(out, c)
+	}
+	for i, c := range out {
+		cc := p.steps.Calls[slices.IndexFunc(p.steps.Calls, func(cc *catalog.ComposedCall) bool { return cc.ID == c.id })]
+		for _, other := range out {
+			if slices.Contains(cc.Alongside, other.id) {
+				out[i].alongside = append(out[i].alongside, other.id)
+			}
+		}
 	}
 	return out, failed
 }
@@ -414,99 +440,294 @@ func (e *ending) fail(id, why string) {
 	e.why = append(e.why, "step "+id+why)
 }
 
-// add notes in p and e how the step id ended, whose Run child is final. stopped is whether a
-// cancel ended it.
-func (e *ending) add(p *progress, id string, child Created, stopped bool) {
-	phase := child.Status.Phase
-	p.end(id, string(phase), child.Status.Outputs)
-	if stopped && phase == kinds.PhaseCancelled {
-		e.cancelled = true
-	} else if phase != kinds.PhaseSucceeded {
-		e.fail(id, " failed: "+whyEnded(child.Status))
-	}
-}
-
 // writtenSteps is stepsIn once the children of the target of c are written, as writeInner does
 // before the first step. kept is that of composeIn.
-func (x *Executor) writtenSteps(ctx context.Context, tx *store.Tx, c *Created, v view, children map[string]Created, earlier map[string]string, kept map[render.ObjectRef]bool, now time.Time) (string, error) {
+func (x *Executor) writtenSteps(ctx context.Context, tx *store.Tx, c *Created, v view, children map[string]Created, earlier map[string]string, kept map[render.ObjectRef]bool, now time.Time) (moved, error) {
 	self := refOf(v.rec.Object)
 	if v.res == nil || len(v.res.Children) == 0 || len(children) > 0 || kept[self] ||
 		c.Lifecycle() != LifecycleConverge || !render.IsChild(v.rec) {
 		return x.stepsIn(ctx, tx, c, v, children, earlier, now)
 	}
 	if err := writeInner(ctx, tx, *c, v, now); err != nil {
-		return "", err
+		return moved{}, err
 	}
 	kept[self] = true
 	return x.composeIn(ctx, tx, c.Record.Object.Metadata.Name, kept, v.sealer)
 }
 
 // stepsIn is composeIn for the Running Run c of an action with steps, whose target v holds:
-// it makes the child Run of the next step, whose name it returns, waits for that to end, or
-// ends c. Once a step failed, or c was cancelled, only those of finally still run. earlier
+// it makes the child Run of each step whose turn has come, waits for those under way to end,
+// or ends c. Once a step failed, or c was cancelled, only those of finally still run. earlier
 // holds, by step, the Runs that c redrives in turn.
-func (x *Executor) stepsIn(ctx context.Context, tx *store.Tx, c *Created, v view, children map[string]Created, earlier map[string]string, now time.Time) (string, error) {
-	name := c.Record.Object.Metadata.Name
+func (x *Executor) stepsIn(ctx context.Context, tx *store.Tx, c *Created, v view, children map[string]Created, earlier map[string]string, now time.Time) (moved, error) {
 	was, err := judgedView(ctx, tx, *c, v)
 	if err != nil {
-		return "", err
+		return moved{}, err
 	}
 	if was.res == nil || stepsOf(was.res.Kind, c.Spec.Action) == nil {
-		return "", failUnrendered(ctx, tx, c, children, cmp.Or(was.changed, v.changed), now)
+		return moved{}, failUnrendered(ctx, tx, c, children, cmp.Or(was.changed, v.changed), now)
 	}
 	// A step that is no longer as it was judged does not run, so that all read what was.
 	p := newProgress(tx, was.env, was.rec.Object, was.res, c.Spec.Action, c.Spec.Inputs)
-	var end ending
-	for _, cc := range p.steps.Calls {
-		key := name + "/" + cc.ID
-		stopped := c.Status.Cancelling && !cc.Finally
-		if child, ok := children[key]; ok {
-			noteCall(c, cc.ID, child)
-			if !child.Status.Phase.Final() || child.Unsettled() {
-				return "", c.Save(ctx, tx)
+	r := &stepRound{
+		x: x, c: c, v: v, was: was, p: p, now: now, earlier: earlier,
+		ran: lastTries(children, c.Record.Object.Metadata.Name), open: map[string]bool{}, again: map[string]bool{}, rests: true,
+	}
+	n := slices.IndexFunc(p.steps.Calls, func(cc *catalog.ComposedCall) bool { return cc.Finally })
+	if n < 0 {
+		n = len(p.steps.Calls)
+	}
+	for _, calls := range [][]*catalog.ComposedCall{p.steps.Calls[:n], p.steps.Calls[n:]} {
+		r.follow(calls)
+		for {
+			ready, err := r.ready(ctx, tx, calls)
+			if err != nil {
+				return moved{}, err
 			}
-			p.gave(was.env.Catalog, child)
-			end.add(p, cc.ID, child, stopped)
+			if len(ready) == 0 {
+				break
+			}
+			if err := r.run(ctx, tx, ready); err != nil {
+				return moved{}, err
+			}
+		}
+		if len(r.open) > 0 {
+			return moved{made: r.made, rests: r.rests}, c.Save(ctx, tx)
+		}
+	}
+	return moved{}, endSteps(ctx, tx, c, was, p, r.end, now)
+}
+
+// stepTry is the child Run of a try of a step, the first one with try 0.
+type stepTry struct {
+	Created
+	try int
+}
+
+// lastTries returns the last try of each step among children, the child Runs of the Run
+// named parent by key, by the step.
+func lastTries(children map[string]Created, parent string) map[string]stepTry {
+	out := map[string]stepTry{}
+	for key, c := range children {
+		step, _ := stepOf(kinds.RunSpec{IdempotencyKey: key, ParentRun: parent})
+		try, _ := strconv.Atoi(strings.TrimPrefix(key, parent+"/"+step+"/"))
+		if last, ok := out[step]; !ok || try > last.try {
+			out[step] = stepTry{c, try}
+		}
+	}
+	return out
+}
+
+// stepRound is one look at the steps of the Running Run c.
+type stepRound struct {
+	x *Executor
+	c *Created
+	// v holds the target of c as it is, and was as it was judged, which finally goes by.
+	v, was  view
+	p       *progress
+	end     ending
+	earlier map[string]string
+	now     time.Time
+	// ran are the last tries of the steps that ran, and made the names of the child Runs
+	// that this look made.
+	ran  map[string]stepTry
+	made []string
+	// open are the steps that have not ended, and again those of which the last try failed
+	// and another one is to come. rests is whether nothing of those open is under way: each
+	// waits for the time of its next try.
+	open, again map[string]bool
+	rests       bool
+}
+
+// stopped reports whether a cancel keeps the step cc from running.
+func (r *stepRound) stopped(cc *catalog.ComposedCall) bool {
+	return r.c.Status.Cancelling && !cc.Finally
+}
+
+// over reports whether the step cc does not run as another one failed, or c was cancelled.
+func (r *stepRound) over(cc *catalog.ComposedCall) bool {
+	return !cc.Finally && (r.end.failed != "" || r.end.cancelled)
+}
+
+// failed notes that the step cc ended in phase, and why. The others go on when it may fail.
+func (r *stepRound) failed(cc *catalog.ComposedCall, phase kinds.Phase, why string) {
+	r.p.end(cc.ID, string(phase), nil)
+	if !cc.Step.ContinueOnError {
+		r.end.fail(cc.ID, why)
+	}
+}
+
+// ended notes how the step cc ended, whose last try t is final.
+func (r *stepRound) ended(cc *catalog.ComposedCall, t stepTry) {
+	switch phase := t.Status.Phase; {
+	case phase == kinds.PhaseSucceeded:
+		r.p.end(cc.ID, string(phase), t.Status.Outputs)
+	case r.stopped(cc) && (phase == kinds.PhaseCancelled || r.again[cc.ID]):
+		r.p.end(cc.ID, string(phase), nil)
+		r.end.cancelled = true
+	default:
+		r.failed(cc, phase, " failed: "+whyEnded(t.Status))
+	}
+}
+
+// follow notes how each of calls that ran stands. One that failed runs again, if it is to,
+// only while none of the others ended the Run.
+func (r *stepRound) follow(calls []*catalog.ComposedCall) {
+	stop := false
+	for _, cc := range calls {
+		t, ok := r.ran[cc.ID]
+		if !ok {
 			continue
 		}
-		if !cc.Finally && (end.failed != "" || end.cancelled) {
-			p.end(cc.ID, phaseSkipped, nil)
+		noteCall(r.c, cc.ID, t.Created)
+		switch phase := t.Status.Phase; {
+		case !phase.Final() || t.Unsettled():
+			r.open[cc.ID], r.rests = true, false
+		case cc.Step.Retry != nil && t.try < cc.Step.Retry.Max && (phase == kinds.PhaseFailed || phase == kinds.PhaseCancelled || phase == kinds.PhaseExpired):
+			r.again[cc.ID] = true
+		case phase != kinds.PhaseSucceeded && !cc.Step.ContinueOnError:
+			stop = true
+		default:
+		}
+	}
+	for _, cc := range calls {
+		t, ok := r.ran[cc.ID]
+		if !ok || r.open[cc.ID] {
 			continue
 		}
-		at := v
+		if !r.again[cc.ID] || !cc.Finally && (stop || r.stopped(cc)) {
+			r.p.gave(r.was.env.Catalog, t.Created)
+			r.ended(cc, t)
+			delete(r.again, cc.ID)
+		}
+	}
+}
+
+// readyStep is a step whose turn has come, and what it calls.
+type readyStep struct {
+	cc *catalog.ComposedCall
+	call
+}
+
+// ready returns those of calls whose turn has come. It tells each before the first one runs,
+// so that none starts once it is known that another one fails, and notes those that are
+// skipped or fail.
+func (r *stepRound) ready(ctx context.Context, tx *store.Tx, calls []*catalog.ComposedCall) ([]readyStep, error) {
+	var out []readyStep
+	waits := false
+	for _, cc := range calls {
+		switch {
+		case r.p.ended[cc.ID] != nil:
+			continue
+		case r.again[cc.ID] && r.over(cc):
+			r.ended(cc, r.ran[cc.ID])
+			delete(r.open, cc.ID)
+			continue
+		case r.open[cc.ID]:
+			continue
+		case r.again[cc.ID] && r.now.Before(retryAt(cc, r.ran[cc.ID])):
+			r.open[cc.ID], waits = true, true
+			continue
+		case r.over(cc):
+			r.p.end(cc.ID, phaseSkipped, nil)
+			continue
+		case slices.ContainsFunc(cc.After, func(id string) bool { return r.p.ended[id] == nil }):
+			continue
+		}
+		at := r.v
 		if cc.Finally {
-			at = was
+			at = r.was
 		}
-		cl, runs, err := nextStep(ctx, tx, *c, at, p, cc)
-		if err == nil && runs && !stopped && cc.ReadsDir() {
-			err = p.makeDir()
+		cl, runs, err := nextStep(ctx, tx, *r.c, at, r.p, cc)
+		e, failed := errors.AsType[*Error](err)
+		switch {
+		case err != nil && !failed:
+			return nil, err
+		case r.stopped(cc):
+			// The cancel changed nothing about a step that is skipped anyway.
+			r.end.cancelled = runs || failed
+			r.p.end(cc.ID, phaseSkipped, nil)
+		case failed:
+			r.failed(cc, kinds.PhaseFailed, ": "+e.Message)
+		case !runs:
+			r.p.end(cc.ID, phaseSkipped, nil)
+		case r.passed(cc):
+			r.failed(cc, kinds.PhaseFailed, ": it could not run when its turn came")
+		default:
+			out = append(out, readyStep{cc, cl})
+		}
+	}
+	if (len(out) > 0 || waits) && r.over(calls[0]) {
+		// One after it failed: now all that are left are skipped.
+		return r.ready(ctx, tx, calls)
+	}
+	return out, nil
+}
+
+// passed reports whether the turn of the step cc, which has no child Run, is over, as one
+// that waits for it ran: it failed then, as its target was not there, and no longer runs
+// though it could now.
+func (r *stepRound) passed(cc *catalog.ComposedCall) bool {
+	if r.again[cc.ID] {
+		return false
+	}
+	return slices.ContainsFunc(r.p.steps.Calls, func(other *catalog.ComposedCall) bool {
+		t, ok := r.ran[other.ID]
+		return ok && t.Spec.ParentRun == r.c.Record.Object.Metadata.Name &&
+			(slices.Contains(other.After, cc.ID) || other.Finally && !cc.Finally)
+	})
+}
+
+// retryAt returns when the step cc, whose last try t failed, runs again.
+func retryAt(cc *catalog.ComposedCall, t stepTry) time.Time {
+	// The kernel wrote the one, and install checked the other.
+	ended, _ := time.Parse(time.RFC3339Nano, t.Status.FinishedAt)
+	wait, _ := time.ParseDuration(cc.Step.Retry.Backoff)
+	return ended.Add(wait)
+}
+
+// run makes the child Run of each of steps, until one fails.
+func (r *stepRound) run(ctx context.Context, tx *store.Tx, steps []readyStep) error {
+	for _, s := range steps {
+		cc := s.cc
+		if r.over(cc) {
+			return nil
+		}
+		at := r.v
+		if cc.Finally {
+			at = r.was
+		}
+		key := r.c.Record.Object.Metadata.Name + "/" + cc.ID
+		if r.again[cc.ID] {
+			key = fmt.Sprintf("%s/%d", key, r.ran[cc.ID].try+1)
+		} else {
+			s.retryOf = r.earlier[cc.ID]
+		}
+		var err error
+		if cc.ReadsDir() {
+			err = r.p.makeDir()
 		}
 		var child Created
-		if err == nil && runs && !stopped {
-			var gone bool
-			cl.retryOf = earlier[cc.ID]
-			child, gone, err = x.makeChild(ctx, tx, *c, at, cl, key, now)
-			runs = !gone
+		var gone bool
+		if err == nil {
+			child, gone, err = r.x.makeChild(ctx, tx, *r.c, at, s.call, key, r.now)
 		}
 		e, failed := errors.AsType[*Error](err)
 		switch {
 		case err != nil && !failed:
-			return "", err
-		case stopped:
-			// The cancel changed nothing about a step that is skipped anyway.
-			end.cancelled = runs || failed
-			p.end(cc.ID, phaseSkipped, nil)
+			return err
 		case failed:
-			end.fail(cc.ID, ": "+e.Message)
-			p.end(cc.ID, string(kinds.PhaseFailed), nil)
-		case !runs:
-			p.end(cc.ID, phaseSkipped, nil)
+			r.failed(cc, kinds.PhaseFailed, ": "+e.Message)
+		case gone:
+			r.p.end(cc.ID, phaseSkipped, nil)
 		default:
-			noteCall(c, cc.ID, child)
-			return child.Record.Object.Metadata.Name, c.Save(ctx, tx)
+			noteCall(r.c, cc.ID, child)
+			r.made = append(r.made, child.Record.Object.Metadata.Name)
+			r.open[cc.ID], r.rests = true, false
+			delete(r.again, cc.ID)
 		}
 	}
-	return "", endSteps(ctx, tx, c, was, p, end, now)
+	return nil
 }
 
 // writeInner writes the children of the target of the Run c, which v holds, a converge by steps
@@ -545,7 +766,11 @@ func nextStep(ctx context.Context, tx *store.Tx, c Created, v view, p *progress,
 	if t := v.rec.Object; cc.Child != nil && t.Metadata.ResourceVersion == "" {
 		return call{}, false, errorf(CodeInvalidInput, ReasonCallFailed, "%s %s, whose child it runs on, is gone", t.Kind, t.Metadata.Name)
 	}
-	return p.call(ctx, tx, v.env, v.res, cc)
+	cl, runs, err := p.call(ctx, tx, v.env, v.res, cc)
+	if err == nil && runs && cl.missing != "" {
+		err = errorf(CodeInvalidInput, ReasonCallFailed, "%s", cl.missing)
+	}
+	return cl, runs, err
 }
 
 // endSteps ends the Run c, whose steps, those of finally too, ended as end says. v holds its
@@ -637,34 +862,37 @@ func stepRuns(ctx context.Context, tx *store.Tx, c Created) (ran bool, open []st
 	return ran, open, err
 }
 
-// unwantedStep returns the child Run of the step that still runs of the Run named name, which
-// was cancelled, or "". A step of finally runs on, and one whose outcome is unknown is left to
+// unwantedSteps returns the child Runs of the steps that still run of the Run named name,
+// when that was cancelled. A step of finally runs on, and one whose outcome is unknown is left to
 // the person who tells it. Each look at the Run asks, so that a kernel that starts stops the
-// step as well when the one that took the cancel did not come to it.
-func (x *Executor) unwantedStep(ctx context.Context, tx *store.Tx, name string) (string, error) {
+// steps as well when the one that took the cancel did not come to them.
+func (x *Executor) unwantedSteps(ctx context.Context, tx *store.Tx, name string) ([]string, error) {
 	c, err := Get(ctx, tx, name)
 	if err != nil || !c.Status.Cancelling {
-		return "", err
+		return nil, err
 	}
 	v, err := x.look(ctx, tx, c)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	k, err := v.env.Catalog.ForObject(c.Spec.Target.APIVersion, c.Spec.Target.Kind)
 	if err != nil {
-		return "", nil //nolint:nilerr // composeIn ends a Run whose kind is gone
+		return nil, nil //nolint:nilerr // composeIn ends a Run whose kind is gone
 	}
 	children, err := childRuns(ctx, tx, name)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	for key, child := range children {
+	var out []string
+	for _, child := range children {
 		s := StateOf(child.Status)
-		if !s.Phase.Final() && !child.Status.Cancelling && s.Phase != kinds.PhaseUnknown && s.Awaiting != AwaitingUnknown && !ofFinally(k, c.Spec.Action, strings.TrimPrefix(key, name+"/")) {
-			return child.Record.Object.Metadata.Name, nil
+		id, _ := stepOf(child.Spec)
+		if !s.Phase.Final() && !child.Status.Cancelling && s.Phase != kinds.PhaseUnknown && s.Awaiting != AwaitingUnknown && !ofFinally(k, c.Spec.Action, id) {
+			out = append(out, child.Record.Object.Metadata.Name)
 		}
 	}
-	return "", nil
+	slices.Sort(out)
+	return out, nil
 }
 
 // needsJudged reports whether a Run of action of the kind k keeps what its target was as it

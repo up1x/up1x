@@ -164,6 +164,14 @@ goes to your storage only then:
 - `traits` says what up1x cannot know of a program: that you can undo what it does, and that it
   may run again. [Below](#6-say-who-is-asked) is what that changes.
 
+Steps run one after the other. Three keys change that, and a fourth lets one fail:
+
+- `parallel: [...]`, as an item of its own, holds steps that run side by side.
+- `needs: [size]` runs a step after `size`, in place of the item before it.
+- `retry: { max: 3, backoff: 30s }` runs a step that failed again, when `traits` say
+  `idempotent: true`.
+- `continueOnError: true` goes on when the step fails.
+
 `send.sh` stands for the program of your storage:
 
 ```sh

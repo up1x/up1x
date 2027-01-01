@@ -129,6 +129,11 @@ func TestThePackageSchemaComparesEachStepWithItsTarget(t *testing.T) {
 		"{ action: exec }":                                                                                 false,
 		"{ target: host/local, action: look, if: self.spec.a }":                                            false,
 		"{ target: host/local, action: look, inputs: {} }":                                                 false,
+		"{ target: host/local, action: look, needs: [], continueOnError: true, retry: { max: 1 } }":        true,
+		"{ parallel: [{ target: host/local, action: look }, { target: backup/a, action: make }] }":         true,
+		"{ parallel: [{ target: host/local, action: exek }] }":                                             false,
+		"{ parallel: [{ target: host/local }] }":                                                           false,
+		"{ parallel: [{ target: host/local, action: look }], when: true }":                                 false,
 	} {
 		if got := valid(step(text)); got != want {
 			t.Errorf("valid(%s) = %t, want %t", text, got, want)

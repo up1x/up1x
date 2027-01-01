@@ -670,6 +670,17 @@ actions:
 - **timeout** takes the place of the timeout of the action, and is at most its
   `maxTimeout`. For a slot that is checked when a Run is judged, of the action that fills it. The action that holds the steps has no
   `timeout`, `timeoutFrom` or `maxTimeout`.
+- **parallel**, alone in an item, holds steps that run side by side. The next item waits for all
+  of them. They have no `parallel` of their own.
+- **needs** names the steps that the step runs after, in place of those of the item before it:
+  only steps written before it in the action, and `[]` runs it at once. Without `needs` too, a step waits for
+  each one that it reads.
+- **continueOnError: true** lets the others go on when the step fails, and the action succeed.
+- **retry: `{max, backoff}`** runs the step again when it fails, `max` times at most, 1 to 10, each
+  `backoff` after the last try ended, such as `30s`, or at once. Only an idempotent action takes
+  it: one that is never idempotent, also by the `traits` below, is refused when the kind is
+  installed, and one that is not for its target when a Run is judged. How these four
+  work is in [`runs.md`](runs.md#runs-on-a-composition).
 - **traits** of the action that holds the steps make it heavier, as everywhere. Its
   `reversibility` and `idempotent` also hold for each of its steps whose own action does not say
   them, such as `exec` of a Host: who writes the kind knows what the program does. What that
@@ -678,8 +689,8 @@ actions:
   step runs in turn, of which that kind says it. A `traitsWhen` and the root files make what the
   action says heavier here too.
 - **name** is unique in the action, `finally` included. A step without one is named after its
-  place in its list, `step-2` or `finally-1`, which no other step may be named, and which
-  no expression reads.
+  place among the steps of its list, those in `parallel` counted one by one: `step-2` or
+  `finally-1`, which no other step may be named, and which no expression or `needs` reads.
 - **finally** is a second list of steps, which run once those of `steps` ended, however they
   did ([`runs.md`](runs.md#finally)).
 - **Expressions** read `inputs`, `steps`, `self`, with `self.dir`, and `project`

@@ -29,6 +29,7 @@ one plugin starts with its name.
 - `exec`: `exec` and `exec-root` of a Host take `env`, `secrets`, `stdin` and `dir`, and `write` writes a file.
 - [Make your own kind](https://github.com/up1x/up1x/blob/main/docs/kinds.md) out of any tool: its actions are `steps`, which run programs and actions of other objects, and read what the steps before gave.
 - A step is skipped when its `when` does not hold, and the steps under `finally` clean up, also when one failed or you cancel the Run.
+- Steps of a kind run side by side with `parallel`, wait for others with `needs`, run again with `retry`, and may fail with `continueOnError`, as those of a Workflow do.
 - `lifecycle` of such a kind may name actions with steps, which `up1x apply` and `up1x delete` run, and `refs` reads the outputs of the converge.
 - A step passes on Secrets, secret inputs and secret outputs to inputs marked `x-up1x-sensitive`, and what an action gives of them stays in a Secret.
 - Steps keep files, such as the state of a tool, in `self.dir`, a folder that outlives the object. No backup has it, and `up1x workspace remove` deletes it only with `--force`: [the rules](https://github.com/up1x/up1x/blob/main/spec/store.md#folders-of-objects).

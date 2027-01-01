@@ -88,6 +88,10 @@ type ComposedCall struct {
 	Step    *kinds.Step
 	When    *expr.Program
 	Finally bool
+	// After are the IDs of the steps, all before it in Calls, that end before it runs: those
+	// that it needs, or else those of the item before, and those that it reads. One of
+	// finally waits for all of steps too. Alongside are those that may run while it does.
+	After, Alongside []string
 }
 
 // Callee returns the kind whose action the call calls: that of the child or of the
@@ -103,8 +107,12 @@ func (cc *ComposedCall) Callee() *Kind {
 }
 
 // ReadsDir reports whether the step reads self.dir, the folder of the object that has it.
-func (cc *ComposedCall) ReadsDir() bool {
-	return cc.With.Reads("self", "dir") || cc.When != nil && cc.When.Reads("self", "dir")
+func (cc *ComposedCall) ReadsDir() bool { return cc.reads("self", "dir") }
+
+// reads reports whether an expression of the step reads what path names, as
+// expr.Program.Reads does.
+func (cc *ComposedCall) reads(path ...string) bool {
+	return cc.With != nil && cc.With.Reads(path...) || cc.When != nil && cc.When.Reads(path...)
 }
 
 // Composition returns what install compiled for the kind, or nil when its
@@ -155,7 +163,7 @@ func (in *installer) uses(k *Kind, fn func(*Kind)) {
 		}
 	}
 	for _, a := range k.Spec.Actions {
-		for _, s := range slices.Concat(a.Steps, a.Finally) {
+		for _, s := range kinds.PlaceSteps(a.Steps, a.Finally) {
 			t, err := s.ParseTarget()
 			cc := &ComposedCall{Slot: t.Field}
 			switch {

@@ -457,7 +457,8 @@ run. A Secret stays the reference `{secret, key}`. For a Run on a Composition `n
 lists each node of its tree, with the spec of each that an approval is asked of, when it has
 one. A step has its name in `step`, the `inputs` that it gives its action, its `when` while
 that depends on what an earlier step gives, and `finally: true` when it is one of
-[`finally`](#finally). A value in the inputs that is known
+[`finally`](#finally). `alongside` names the steps of the same action that may run while it
+does, and `retries` is how often it runs again at most when it fails. A value in the inputs that is known
 only once the Run is under way is `{"up1x.dev/unknown": [<attribute>]}`, and a literal
 that the action marks `x-up1x-sensitive` is `***`.
 In both, `why` says why the approval is asked for, as the kernel sees it: a list of
@@ -914,17 +915,31 @@ written, or per child for its converge and delete (see
   The object in a slot starts a tree of its own, and its context holds its
   `apiVersion`, `kind`, name and UID besides: another object in the slot,
   or one made again with the same name, changes it.
-- **Child Runs.** A child Run has the key `<parentRun>/<id>`, the labels
+- **Child Runs.** A child Run has the key `<parentRun>/<id>`, or `<parentRun>/<id>/<n>` for
+  the nth retry of a step, the labels
   `up1x.dev/parent-run` and [`up1x.dev/child-of`](#target-and-labels), `spec.parentRun`, the depth of its parent, its
   origin principal, surface and `onBehalfOf`, and `createdBy: kernel`.
   It is not judged again: where it would be judged, again as it takes its
   lease, and before each attempt, the kernel computes the context of its
   target again;
   one that changed makes it Stale, never invoked, and its parent Failed.
-- **Steps.** The [steps](package.md#steps) of an action run in the order written, each once the
-  one before succeeded. The id of a step is its name, or `step-<n>` without one.
-  `status.calls` lists each child Run, `{id, run, phase}`, and how far the steps are is read from
-  the child Runs alone.
+- **Steps.** The [steps](package.md#steps) of an action run in the order written, each once
+  those of the item before ended, or those that it `needs`, and those that it reads. The id of
+  a step is its name, or `step-<n>` without one.
+  `status.calls` lists the last child Run of each step, `{id, run, phase}`, and how far the steps
+  are is read from the child Runs alone.
+  - Steps whose turn has come start together. What each runs, and its inputs, are told for all
+    of them first, so none starts when that fails for one. Once a step failed, those that run go
+    on to their end, and no other one starts or is retried.
+  - `continueOnError: true`: the step does not fail the Run, and the others go on. Its phase
+    stays as it ended, such as `Failed`, and it gives no outputs, so a step that reads one is
+    skipped. A step that could not run when its turn came does not run later.
+  - `retry: {max, backoff}` runs a step that is Failed, Cancelled or Expired again with a new
+    child Run, up to `max` times, each `backoff` after the one before finished. One with steps of
+    its own starts from its first. A kernel that is asked to stop does not wait for a backoff: the
+    next one goes on, as the time follows from `finishedAt`. An action that is not idempotent for
+    this target, with what the action that holds the step says of it, fails the Run before its
+    first step with the reason `RetryNotIdempotent`, whatever `continueOnError` says.
   - A step whose `when` gives `false` is skipped: it has no child Run, and its phase in
     `steps` is `Skipped`. So is one whose `when` or `with` reads an output of a step that
     was skipped, unless the expression gives a default, as in
@@ -935,8 +950,8 @@ written, or per child for its converge and delete (see
     a child that only such a step runs counts as one that is no node. A `when` that
     reads what an earlier step gives is not known yet, and its step is judged as one that runs.
     An error that is known by then, such as a target that does not exist, an empty slot, or a
-    `timeout` longer than what fills the slot takes, fails the Run before its first step. Later
-    it fails the step.
+    `timeout` longer than what fills the slot takes, fails the Run before its first step, also
+    for a step with `continueOnError`, as it cannot be judged. Later it fails the step.
   - The child Run has the `timeout` of the step in `spec.timeoutMs`, and in `status.traits` the
     traits that the step was judged by, with what the action that holds it
     [says of it](package.md#steps). So a step that is idempotent only by that runs again by
@@ -951,7 +966,7 @@ written, or per child for its converge and delete (see
   `step tell failed: sh exited with exit code 7`, and `error.details` holds
   `succeeded`, the ids of the steps that succeeded, and `failed`, the id
   of the first one that did not. The steps after it never run, but for those of
-  [`finally`](#finally). A Composition that
+  [`finally`](#finally), which wait for those still running beside it. A Composition that
   no longer renders, as with an output that a child just wrote, fails the
   parent in the same way, once the child Runs it made have ended.
 - **Unknown.** A parent whose kernel stopped is resolved as an
@@ -971,8 +986,8 @@ written, or per child for its converge and delete (see
 
 ### finally
 
-The steps under `finally` run in order once those under `steps` ended: all succeeded, one
-failed, or the Run was cancelled. They are judged and approved with the others, so nothing of
+The steps under `finally` run once those under `steps` ended, in order, or as their own
+`parallel` and `needs` say: all succeeded, one failed, or the Run was cancelled. They are judged and approved with the others, so nothing of
 a Run that is denied, rejected, or cancelled before it starts runs. They read the phase of
 each step in `steps`, which is `Skipped` for one that did not come to run.
 
@@ -984,10 +999,10 @@ each step in `steps`, which is `Skipped` for one that did not come to run.
   Run ends. When the target has another spec since, does not render, or is gone, the steps left
   of `steps` do not run, and those of `finally` do as if nothing had changed. Once the target is
   gone, one on a child of it fails.
-- **Cancel.** The step that runs is cancelled, those after it are skipped, and `finally`
-  runs. The Run is Cancelled then, but it Succeeded when all of `steps` had, and Failed when
+- **Cancel.** The steps that run are cancelled, those after them are skipped, none is retried,
+  and `finally` runs. The Run is Cancelled then, but it Succeeded when all of `steps` had, and Failed when
   one of them failed. While `finally` runs, the first cancel changes nothing else. A second
-  one cancels the step that runs, those below it too, and the Run is Cancelled at once. The
+  one cancels the steps that run, those below them too, and the Run is Cancelled at once. The
   cancel is in the Store: a kernel that starts goes on with it. A cancel of an orchestrator
   above reaches the Run as the first one does, and its `finally` runs though the orchestrator
   ended.

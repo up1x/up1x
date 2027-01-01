@@ -322,10 +322,9 @@ func earlierCalls(ctx context.Context, tx *store.Tx, chain []string) (map[string
 		if err != nil {
 			return nil, err
 		}
-		for key, child := range children {
-			id := strings.TrimPrefix(key, name+"/")
+		for id, child := range lastTries(children, name) {
 			if first, ok := out[id]; !ok || (first.Status.Phase != kinds.PhaseSucceeded && child.Status.Phase == kinds.PhaseSucceeded) {
-				out[id] = child
+				out[id] = child.Created
 			}
 		}
 	}

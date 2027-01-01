@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -54,12 +55,12 @@ func TestAnApprovalShowsWhatWillRun(t *testing.T) {
 		},
 		"the steps of an action": {
 			map[string]any{"spec": map[string]any{}, "nodes": []any{
-				map[string]any{"name": "size", "step": "size", "target": "Host/a", "action": "exec", "inputs": map[string]any{"args": []any{"ls"}}, "traits": map[string]any{"effect": "read", "reversibility": "reversible", "privilege": "user"}},
+				map[string]any{"name": "size", "step": "size", "alongside": []any{"tell", "b"}, "retries": json.Number("2"), "target": "Host/a", "action": "exec", "inputs": map[string]any{"args": []any{"ls"}}, "traits": map[string]any{"effect": "read", "reversibility": "reversible", "privilege": "user"}},
 				map[string]any{"name": "up/tell", "step": "tell", "when": "steps.size.outputs.value > 0 \x1b[2J", "target": "Host/a", "action": "exec", "spec": map[string]any{}, "policies": []any{"look"}, "traits": map[string]any{"effect": "read", "reversibility": "reversible", "privilege": "user"}},
 				map[string]any{"name": "tidy", "step": "tidy", "finally": true, "target": "Host/a", "action": "exec", "policies": []any{""}, "traits": map[string]any{"effect": "read", "reversibility": "reversible", "privilege": "user"}},
 			}},
 			nil,
-			"  step size: exec of Host/a:\n    inputs:\n      args: [\"ls\"]\n    traits: read, reversible, not idempotent, no dry run, user\n" +
+			"  step size: exec of Host/a:\n    may run at the same time as: [\"tell\",\"b\"]\n    when it fails, it runs again, 2 times at most\n    inputs:\n      args: [\"ls\"]\n    traits: read, reversible, not idempotent, no dry run, user\n" +
 				"  step up/tell: exec of Host/a:\n    when: \"steps.size.outputs.value > 0 \\u001b[2J\"\n    traits: read, reversible, not idempotent, no dry run, user\n" +
 				"  finally tidy: exec of Host/a:\n    traits: read, reversible, not idempotent, no dry run, user\n" + tail,
 		},

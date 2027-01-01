@@ -3,6 +3,7 @@ package catalog
 import (
 	"cmp"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -57,6 +58,12 @@ func (c *Catalog) PackageSchema(builtIn []manifest.Manifest) (map[string]any, er
 	step := member(def, "$defs", "step")
 	step["allOf"] = c.stepRules(defs)
 	member(step, "properties", "target")["examples"] = c.targets(builtIn)
+	step["required"] = []any{"target", "action"}
+	item := member(def, "$defs", "stepItem")
+	item["if"], item["then"], item["else"] = map[string]any{"required": []any{"parallel"}}, map[string]any{"maxProperties": 1}, item["allOf"].([]any)[0]
+	delete(item, "allOf")
+	// An editor offers in a new item only what is here, not what else leads to.
+	maps.Copy(member(item, "properties"), member(step, "properties"))
 
 	manifestOf := manifestSchema(kinds.APIVersion, kinds.Definition, kinds.Definition)
 	manifestOf["required"] = []any{"kind", "metadata", "spec"}
