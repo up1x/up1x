@@ -398,7 +398,7 @@
           "properties": {
             "spec": {
               "type": "object",
-              "description": "The effective spec, which the steps of finally go by. Without finally it is left out."
+              "description": "The effective spec, which the steps of finally go by, and how a Run ends whose steps are from the spec."
             },
             "rendered": {
               "type": "object",

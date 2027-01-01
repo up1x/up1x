@@ -901,10 +901,8 @@ type moved struct {
 	// rests reports that nothing of the Run is under way, as each step that is left waits for
 	// the time of its next try.
 	rests bool
-	// again asks for another look at once, as the Run was told to stop its steps, and cancel
-	// are the names of the child Runs that it left behind as it ended.
-	again  bool
-	cancel []string
+	// again asks for another look at once, as the Run was told to stop its steps.
+	again bool
 }
 
 // compose moves on the Running Run named name on a Composition: it makes
@@ -944,7 +942,7 @@ func (x *Executor) composeWith(ctx context.Context, name string, sealer *secret.
 	for _, made := range m.made {
 		x.Submit(made)
 	}
-	x.cancelAll(ctx, slices.Concat(unwanted, m.cancel))
+	x.cancelAll(ctx, unwanted)
 	if m.again {
 		return x.composeWith(ctx, name, sealer)
 	}
@@ -968,7 +966,7 @@ func (x *Executor) composeIn(ctx context.Context, tx *store.Tx, name string, kep
 		return moved{}, err
 	}
 	if c.Status.Orchestrator {
-		if m, done, err := x.stepsFromSpec(ctx, tx, &c, v, children, now); err != nil || done {
+		if m, done, err := x.stepsFromSpec(ctx, tx, &c, v, now); err != nil || done {
 			return m, err
 		}
 	}
@@ -1020,8 +1018,8 @@ func (x *Executor) composeIn(ctx context.Context, tx *store.Tx, name string, kep
 	return moved{}, c.Save(ctx, tx)
 }
 
-// cannotGoOn reports whether the target of c, which v holds, no longer renders, and c has no
-// finally to run as it was judged, or no step that ran before it.
+// cannotGoOn reports whether the target of c, which v holds, no longer renders, and c does not
+// keep what that was as it was judged, or no step of it ran.
 func cannotGoOn(ctx context.Context, tx *store.Tx, c Created, v view) (bool, error) {
 	if v.res != nil || !c.keepsSpec() {
 		return v.res == nil, nil

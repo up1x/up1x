@@ -72,7 +72,8 @@ workflows:
   the details `{failed, succeeded}`. `onFailure: compensate` and `forEach` are
   not supported yet: the apply refuses them as a value and a field that it does not know.
 - A Run whose Workflow has another effective spec than the one it was judged by is Stale, after
-  `finally`, which goes by the spec that was judged.
+  `finally`, which goes by the spec that was judged. Neither that nor the `timeout` changes how a Run ends whose
+  steps all succeeded.
 
 Expressions in `with`, `when`, `ask.prompt` and `outputs` are CEL, kept as
 written (`x-up1x-template: false`) and evaluated when the turn of the step comes

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"reflect"
-	"slices"
 	"time"
 
 	"github.com/up1x/up1x/kernel/expr"
@@ -19,7 +18,7 @@ import (
 // its target, which v holds, what is not for one whose steps its Definition writes: it ends a
 // dry run with the plan, and stops c once what it was judged by changed or it ran past its
 // bound. It reports whether there is no more to do.
-func (x *Executor) stepsFromSpec(ctx context.Context, tx *store.Tx, c *Created, v view, children map[string]Created, now time.Time) (moved, bool, error) {
+func (x *Executor) stepsFromSpec(ctx context.Context, tx *store.Tx, c *Created, v view, now time.Time) (moved, bool, error) {
 	if x.Draining() && StateOf(c.Status).Condition == WaitingForChildren {
 		// Drain may have come after the Executor looked whether it did.
 		if left, err := nothingWaits(ctx, tx, *c); err != nil || left {
@@ -45,26 +44,19 @@ func (x *Executor) stepsFromSpec(ctx context.Context, tx *store.Tx, c *Created, 
 		}
 		return moved{again: true}, true, err
 	}
-	var open []string
-	for _, child := range children {
-		if !child.Status.Phase.Final() {
-			open = append(open, child.Record.Object.Metadata.Name)
-		}
-	}
-	slices.Sort(open)
 	if event == DigestChanged {
-		return moved{cancel: open}, true, stale(ctx, tx, c, v, now)
+		return moved{}, true, stale(ctx, tx, c, v, now)
 	}
 	if err := c.Advance(event, "", why, now); err != nil {
 		return moved{}, true, err
 	}
-	return moved{cancel: open}, true, c.Save(ctx, tx)
+	return moved{}, true, c.Save(ctx, tx)
 }
 
 // stopSteps makes c, of an action that takes its steps from the spec, stop them and run those
-// of finally before it ends by e, because of why, and reports whether it does. It does not when
-// there is no finally, or no step ran: then c ends at once. The caller saves c, and ends the
-// Inputs that it waited for.
+// of finally before it ends by e, because of why, and reports whether it does. When they all
+// succeeded, c does too. It does not when no step ran: then c ends at once. The caller saves c,
+// and ends the Inputs that it waited for.
 func stopSteps(ctx context.Context, tx *store.Tx, c *Created, e Event, why string, now time.Time) (bool, error) {
 	if !c.Status.Orchestrator || !c.keepsSpec() || c.Status.Cancelling {
 		return false, nil

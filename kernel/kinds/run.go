@@ -217,8 +217,8 @@ type RunContext struct {
 
 // RunJudged is what the target of a Run was as it was judged.
 type RunJudged struct {
-	// Spec is the effective spec, for an action with finally, or with a step on a child whose
-	// action has it: those of finally go by it, whatever became of the target since.
+	// Spec is the effective spec: the steps of finally go by it, and the outputs of an action
+	// that takes its steps from the spec, whatever became of the target since.
 	Spec map[string]any `json:"spec,omitzero"`
 	// Rendered holds with it, as the record of the object does, the labels and the
 	// annotations, each with its origin, and how writes through the API shaped it.

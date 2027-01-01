@@ -873,7 +873,9 @@ plugin is asked for its calls, which are its steps. What is above holds for it, 
 - **finally** runs also when the Run goes past its bound, when what it was judged by changed, and when a question
   is rejected or expires: what runs is cancelled, and the Run ends after `finally`, as Failed
   `Timeout`, Stale, Denied or Expired. Those of `finally` are as the spec that was judged has them, and run for
-  who wrote that. Without `finally`, or before any step ran or any question was answered, the Run ends at once.
+  who wrote that. Before any step ran or any question was answered, the Run ends at once.
+- **Once all of its steps succeeded**, with `finally` or without, the Run ends as they did: neither its bound nor
+  another spec makes it fail, and its outputs are those of the spec that was judged.
 
 ## Runs on a Composition
 

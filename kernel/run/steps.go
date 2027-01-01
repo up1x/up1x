@@ -965,9 +965,9 @@ func (x *Executor) unwantedSteps(ctx context.Context, tx *store.Tx, name string)
 	return out, nil
 }
 
-// needsJudged reports whether a Run of an action with the steps a keeps what its target was as
-// it was judged: it has finally, or a step on a child whose action does, which the child
-// cannot tell without its parent.
+// needsJudged reports whether a Run of an action with the steps a, which its Definition writes,
+// keeps what its target was as it was judged: it has finally, or a step on a child whose action
+// does, which the child cannot tell without its parent.
 func needsJudged(a *catalog.ComposedAction) bool {
 	return a != nil && slices.ContainsFunc(a.Calls, func(cc *catalog.ComposedCall) bool {
 		if cc.Finally {
@@ -981,14 +981,15 @@ func needsJudged(a *catalog.ComposedAction) bool {
 	})
 }
 
-// keepsSpec reports whether c keeps what its target was as it was judged, as needsJudged says.
+// keepsSpec reports whether c keeps what its target was as it was judged, as needsJudged says,
+// or as its steps are from the spec: once those succeeded it ends by them, whatever came since.
 func (c Created) keepsSpec() bool { return c.Status.Judged != nil && c.Status.Judged.Spec != nil }
 
 // judgedAs returns the RunStatus.Judged of the Run c, whose target v holds.
 func judgedAs(ctx context.Context, tx *store.Tx, c Created, v view) (*kinds.RunJudged, error) {
 	j, res := &kinds.RunJudged{}, v.res
 	var err error
-	if needsJudged(res.Steps(c.Spec.Action)) {
+	if c.Status.Orchestrator || needsJudged(res.Steps(c.Spec.Action)) {
 		j.Spec = orEmpty(res.Spec)
 		if j.Rendered, err = toMap(render.Rendered{Labels: res.Labels, Annotations: res.Annotations, APIContribution: res.APIContribution}); err != nil {
 			return nil, err

@@ -250,6 +250,76 @@ func TestFinallyOfASpecRunsHoweverTheStepsEnded(t *testing.T) {
 	}
 }
 
+// TestARunWhoseStepsAllSucceededEndsWithThat leaves the Run of a Plan to the next kernel once its
+// last step succeeded, so that what comes then finds no step left to stop.
+func TestARunWhoseStepsAllSucceededEndsWithThat(t *testing.T) {
+	t.Parallel()
+	spec := func(finally, out string) string {
+		return `{"timeout": "1h", "steps": [{"name": "a", "target": "node/box", "action": "notify"}, {"name": "b", "target": "node/box", "action": "again", "with": {"do": "wait", "file": "DIR/b"}}]` +
+			finally + `, "outputs": {"was": "${'` + out + ` ' + steps.b.phase}"}}`
+	}
+	const undo = `, "finally": [{"name": "undo", "target": "node/box", "action": "notify"}]`
+	later := map[string]func(e planned) (ahead time.Duration){
+		"another spec": func(e planned) time.Duration { e.planOn(spec("", "new")); return 0 },
+		"no object": func(e planned) time.Duration {
+			obj := e.object("Plan", "shop", `{}`)
+			e.forget(obj.Key())
+			return 0
+		},
+		"past the bound": func(planned) time.Duration { return 61 * time.Minute },
+	}
+	for what, then := range later {
+		for with, finally := range map[string]string{"without finally": "", "with finally": undo} {
+			t.Run(what+" "+with, func(t *testing.T) {
+				t.Parallel()
+				e := newPlanEnv(t, "")
+				name := e.goes(e.planOn(spec(finally, "old")), `{}`)
+				e.begun(e.dir, "b")
+				e.executor.Drain()
+				touch(t, filepath.Join(e.dir, "b"))
+				e.eventually("the Executor to end", e.executor.Ended)
+				e.stop()
+				if got := e.ran(name); got != "a Succeeded, b Succeeded" || e.run(name).Status.Phase.Final() {
+					t.Fatalf("the kernel left the Run %s after %s, want it to go on after both", e.run(name).Status.Phase, got)
+				}
+				ahead := then(e)
+				e.restart(func(o *run.ExecutorOptions) { o.Now = func() time.Time { return time.Now().Add(ahead) } })
+				e.executor.Submit(name)
+				c := e.settled(name)
+				want := "a Succeeded, b Succeeded"
+				if finally != "" {
+					want += ", undo Succeeded"
+				}
+				if got := e.ran(name); c.Status.Phase != kinds.PhaseSucceeded || got != want || c.Status.Outputs["was"] != "old Succeeded" {
+					t.Errorf("run = %s %+v with %v after %s, want Succeeded with the outputs that were judged after %s", c.Status.Phase, c.Status.Error, c.Status.Outputs, got, want)
+				}
+			})
+		}
+	}
+	t.Run("another spec while finally runs", func(t *testing.T) {
+		t.Parallel()
+		e := newPlanEnv(t, "")
+		clean := func(what string) string {
+			return `, "finally": [{"name": "undo", "target": "node/box", "action": "notify", "with": {"do": "wait", "file": "DIR/undo", "args": ["` + what + `"]}}]`
+		}
+		touch(t, filepath.Join(e.dir, "b"))
+		name := e.goes(e.planOn(spec(clean("old"), "old")), `{}`)
+		e.begun(e.dir, "undo")
+		e.planOn(spec(clean("new"), "new"))
+		e.recheck()
+		e.executor.Submit(name)
+		e.eventually("the kernel to see the other spec", func() bool { return e.run(name).Status.EndsAs != nil })
+		touch(t, filepath.Join(e.dir, "undo"))
+		c := e.settled(name)
+		if c.Status.Phase != kinds.PhaseSucceeded || c.Status.Outputs["was"] != "old Succeeded" {
+			t.Errorf("run = %s %+v with %v, want Succeeded with the outputs that were judged", c.Status.Phase, c.Status.Error, c.Status.Outputs)
+		}
+		if diff := cmp.Diff([]any{"old"}, e.stepRuns(name)[2].Spec.Inputs["args"]); diff != "" {
+			t.Errorf("what undo got (-want +got):\n%s", diff)
+		}
+	})
+}
+
 func TestARetryOfARunKeepsItsStepsAndAnswers(t *testing.T) {
 	t.Parallel()
 	e := newPlanEnv(t, "")
