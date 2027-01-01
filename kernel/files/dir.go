@@ -46,7 +46,7 @@ func (r *Reader) readDir(ctx context.Context, root *os.Root, p, clean string) (m
 	if err := r.keep(ctx, digest, p, func(w io.Writer) error { return writeTar(w, root, entries) }); err != nil {
 		return nil, err
 	}
-	return map[string]any{"path": p, "digest": digest, "files": int64(len(entries)), "size": total}, nil
+	return map[string]any{"path": p, "digest": digest, "files": number(int64(len(entries))), "size": number(total)}, nil
 }
 
 // list returns the files of the snapshot of the folder clean, in the order

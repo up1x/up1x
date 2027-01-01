@@ -1,6 +1,8 @@
 package apply_test
 
 import (
+	"cmp"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -37,12 +39,20 @@ func TestAConvergeByStepsWaitsForThatOfWhatItRunsStepsOn(t *testing.T) {
 		"a step of another kind":                {actions: steps + "[{ target: team/blue, action: tell }]\n"},
 		"a step of a child":                     {compose: teamInside, actions: steps + "[{ target: compose/in, action: tell }]\n"},
 		"a step of a kind that a field chooses": {props: "team: { type: string, x-up1x-ref: { kind: svc.example.com/Team } }", actions: steps + "[{ target: \"${self.spec.team}\", action: tell }]\n", spec: `{"team": "team/blue"}`},
-		"a step of a child that converges":      {actions: steps + "[{ target: node/box, action: notify }]\n", kind: "Crew"},
+		"a step that reads self.dir":            {actions: steps + "[{ target: node/box, action: notify, with: { args: [\"${self.dir}/a.tar\"] } }]\n"},
+		"a step that reads a folder": {
+			props: "folder: { type: string, format: up1x-dir }", spec: `{"folder": "pages"}`,
+			actions: steps + "[{ target: node/box, action: notify, with: { args: [\"${self.dir}/${self.spec.folder.digest}.tar\", \"${self.spec.folder.path}\"] } }]\n",
+		},
+		"a step of a child that converges": {actions: steps + "[{ target: node/box, action: notify }]\n", kind: "Crew"},
 	} {
 		for ends, phase := range map[string]kinds.Phase{"succeeds": kinds.PhaseSucceeded, "fails": kinds.PhaseFailed} {
 			t.Run(name+" that "+ends, func(t *testing.T) {
 				t.Parallel()
 				e := newLifecycleEnvWith(t, probedFiles(tt.props, tt.compose, tt.actions))
+				if err := os.Mkdir(filepath.Join(e.store.Workspace(), "pages"), 0o755); err != nil {
+					t.Fatal(err)
+				}
 				e.converge(e.object("Node", "free", `{}`), e.object("Team", "blue", `{}`))
 				file := filepath.Join(t.TempDir(), "go")
 				test := `{"do": "wait", "file": "` + file + `"}`
@@ -79,21 +89,63 @@ func TestAConvergeByStepsWaitsForThatOfWhatItRunsStepsOn(t *testing.T) {
 	}
 }
 
+func TestAConvergeWhoseStepsCannotBeToldWaitsForWhatTheyRunOn(t *testing.T) {
+	t.Parallel()
+	const broken, ofTeam = "{ name: a, target: node/free, action: notify, with: { args: [\"${self.spec.note}\"] } }", "{ name: a, target: team/blue, action: tell, when: self.spec.note == 'a' }"
+	for name, tt := range map[string]struct{ steps, want string }{
+		"its with":                      {strings.Replace(broken, "free", "box", 1), "step a: with: "},
+		"its when":                      {"{ name: a, target: node/box, action: notify, when: self.spec.note == 'a' }", "step a: when: "},
+		"that of a step before":         {broken + ", { target: node/box, action: notify }", "step a: with: "},
+		"what one reads of such a step": {broken + ", { target: node/box, action: notify, when: steps.a.outputs.ok }", "step a: with: "},
+		"one of another kind":           {ofTeam, "step a: when: "},
+	} {
+		for ends, reason := range map[string]string{"wait": run.ReasonCallFailed, "fail": run.ReasonRefsFailed} {
+			t.Run(name+" and "+ends, func(t *testing.T) {
+				t.Parallel()
+				e := newLifecycleEnvWith(t, probedFiles("note: { type: string }", "", "    - { name: make, steps: ["+tt.steps+"] }\n"))
+				e.converge(e.object("Node", "free", `{}`), e.object("Team", "blue", `{}`))
+				file := filepath.Join(t.TempDir(), "go")
+				box, shop := e.object("Node", "box", `{"test": {"do": "`+ends+`", "file": "`+file+`"}}`), e.object("Job", "shop", `{}`)
+				if res := e.apply(shop, box); !res.Changes[0].Converge.WaitingForRefs {
+					t.Error("make does not wait while box converges")
+				}
+				touch(t, file)
+				up, c := e.onlyRun(box), e.onlyRun(shop)
+				if c.Status.Phase != kinds.PhaseFailed || c.Status.Error.Reason != reason || reason == run.ReasonCallFailed && !strings.HasPrefix(c.Status.Error.Message, tt.want) {
+					t.Fatalf("make = %s %+v, want %s %s", c.Status.Phase, c.Status.Error, reason, tt.want)
+				}
+				if s := c.Status.StartedAt; s != "" && at(t, s).Before(at(t, up.Status.FinishedAt)) {
+					t.Errorf("make started at %s, before box converged at %s", s, up.Status.FinishedAt)
+				}
+			})
+		}
+	}
+}
+
 func TestAConvergeByStepsWaitsForNothingThatItsStepsDoNotNeed(t *testing.T) {
 	t.Parallel()
 	const free = "    - { name: make, steps: [{ target: node/free, action: notify }] }\n"
-	for name, tt := range map[string]struct{ compose, actions string }{
+	for name, tt := range map[string]struct{ props, spec, compose, actions string }{
 		"what another action runs on":         {actions: free + "    - { name: publish, steps: [{ target: node/box, action: notify }] }\n"},
 		"what a step that is skipped runs on": {actions: strings.Replace(free, "}] }", "}, { target: node/box, action: notify, when: false }] }", 1)},
 		"what a child runs on in no step":     {compose: teamInside, actions: free},
+		"what a step that a folder skips runs on": {
+			props: "folder: { type: string, format: up1x-dir }", spec: `{"folder": "pages"}`,
+			actions: strings.Replace(free, "}] }", "}, { target: node/box, action: notify, when: self.spec.folder.files > 0 }] }", 1),
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			e := newLifecycleEnvWith(t, probedFiles("", tt.compose, tt.actions))
+			e := newLifecycleEnvWith(t, probedFiles(tt.props, tt.compose, tt.actions))
+			if err := os.Mkdir(filepath.Join(e.store.Workspace(), "pages"), 0o755); err != nil {
+				t.Fatal(err)
+			}
 			e.converge(e.object("Node", "free", `{}`))
 			file := filepath.Join(t.TempDir(), "go")
-			box, shop := e.object("Node", "box", `{"test": {"do": "wait", "file": "`+file+`"}}`), e.object("Job", "shop", `{}`)
-			e.apply(box, shop)
+			box, shop := e.object("Node", "box", `{"test": {"do": "wait", "file": "`+file+`"}}`), e.object("Job", "shop", cmp.Or(tt.spec, "{}"))
+			if res := e.apply(box, shop); res.Changes[1].Converge.WaitingForRefs {
+				t.Error("make waits for box as it is applied")
+			}
 			if c := e.settled(e.runs(shop, run.LifecycleConverge)[0].Record.Object.Metadata.Name); c.Status.Phase != kinds.PhaseSucceeded {
 				t.Errorf("make = %s %+v, want it not to wait for box", c.Status.Phase, c.Status.Error)
 			}

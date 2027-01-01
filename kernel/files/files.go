@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -12,6 +13,7 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 
@@ -200,8 +202,11 @@ func (r *Reader) readFile(ctx context.Context, root *os.Root, p, clean string) (
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"path": p, "digest": digest, "size": n}, nil
+	return map[string]any{"path": p, "digest": digest, "size": number(n)}, nil
 }
+
+// number returns n as the value model has it, which expressions read.
+func number(n int64) json.Number { return json.Number(strconv.FormatInt(n, 10)) }
 
 // keep stores the content that write writes as a blob, unless content with
 // digest is stored already. Content that is not what was hashed changed

@@ -136,11 +136,17 @@ func (p *progress) eval(f func(vars map[string]any, unknown ...expr.Attribute) (
 
 // call returns the call of the step cc of the Composition rendered as res, and false when it
 // is skipped: its when says so, or it reads what a step that did not succeed did not give.
-// A step of which that is not known yet counts as one that runs. An *Error is of the step.
+// A step of which that is not known yet counts as one that runs. An *Error is of the step, and
+// comes with the call as far as it is known, its target at least.
 func (p *progress) call(ctx context.Context, tx *store.Tx, env Env, res *render.Result, cc *catalog.ComposedCall) (call, bool, error) {
 	c := call{id: cc.ID, action: cc.Action, step: true, claim: p.claim, finally: cc.Finally, chosen: cc.Slot != ""}
 	if cc.Step.When == false {
 		return c, false, nil
+	}
+	if cc.Child != nil {
+		c.child = res.ChildByID(cc.Child.ID)
+	} else if err := otherCall(ctx, tx, env, res, cc, &c); err != nil {
+		return c, false, err
 	}
 	if cc.When != nil {
 		v, err := p.eval(cc.When.Eval)
@@ -158,11 +164,6 @@ func (p *progress) call(ctx context.Context, tx *store.Tx, env Env, res *render.
 		} else if !runs {
 			return c, false, nil
 		}
-	}
-	if cc.Child != nil {
-		c.child = res.ChildByID(cc.Child.ID)
-	} else if err := otherCall(ctx, tx, env, res, cc, &c); err != nil {
-		return c, false, err
 	}
 	// What a slot takes is what its Interface says, whichever object fills it.
 	var takes, own *schema.Schema
@@ -217,13 +218,19 @@ func (c *call) bound(timeout string) error {
 }
 
 // judgedSteps returns the calls of the steps that a Run may make, as far as that is known
-// before the first one ran.
+// before the first one ran. With the *Error of the first step that cannot be told, they hold
+// each of those too.
 func (p *progress) judgedSteps(ctx context.Context, tx *store.Tx, env Env, res *render.Result, prefix string) ([]call, error) {
 	var out []call
+	var failed error
 	for _, cc := range p.steps.Calls {
 		c, runs, err := p.call(ctx, tx, env, res, cc)
 		if e, ok := errors.AsType[*Error](err); ok {
-			return nil, errorf(e.Code, e.Reason, "step %s: %s", prefix+cc.ID, e.Message)
+			if failed == nil {
+				failed = errorf(e.Code, e.Reason, "step %s: %s", prefix+cc.ID, e.Message)
+			}
+			out = append(out, c)
+			continue
 		}
 		if err != nil {
 			return nil, err
@@ -234,13 +241,14 @@ func (p *progress) judgedSteps(ctx context.Context, tx *store.Tx, env Env, res *
 		}
 		out = append(out, c)
 	}
-	return out, nil
+	return out, failed
 }
 
 // runsOn adds to on the objects that the steps of a Run of action on the Composition obj,
 // rendered as res, run on, other than its children, and those of the actions with steps that
-// these steps run in turn, as far as that is known before the first one ran. What it cannot
-// tell fails the Run once that is judged. above holds the actions on the way from the top.
+// these steps run in turn, as far as that is known before the first one ran. A step whose when
+// or inputs it cannot tell, which fails the Run once that is judged, counts as one that runs.
+// above holds the actions on the way from the top.
 func runsOn(ctx context.Context, tx *store.Tx, env Env, obj object.Object, res *render.Result, action string, inputs map[string]any, above []calledAction, on *[]store.Record) error {
 	this := calledAction{refOf(obj), action}
 	if res.Kind.Composition() == nil || slices.Contains(above, this) {
@@ -251,10 +259,7 @@ func runsOn(ctx context.Context, tx *store.Tx, env Env, obj object.Object, res *
 	if stepsOf(res.Kind, action) != nil {
 		var err error
 		calls, err = newProgress(tx, env, obj, res, action, inputs).judgedSteps(ctx, tx, env, res, "")
-		if _, ok := errors.AsType[*Error](err); ok {
-			return nil
-		}
-		if err != nil {
+		if _, ok := errors.AsType[*Error](err); err != nil && !ok {
 			return err
 		}
 	}

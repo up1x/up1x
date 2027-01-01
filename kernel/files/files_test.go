@@ -2,12 +2,14 @@ package files_test
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -129,7 +131,7 @@ func TestAFileIsKeptAsABlobOfItsContent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if v["path"] != "conf/app.ini" || v["size"] != int64(8) {
+	if v["path"] != "conf/app.ini" || v["size"] != json.Number("8") {
 		t.Errorf("value = %v", v)
 	}
 	data, err := st.GetBlob(t.Context(), v["digest"].(string), 0, 100)
@@ -187,7 +189,7 @@ func TestAFileOrAFolderAboveItsBoundIsRefused(t *testing.T) {
 	wantRefusal(t, "a folder of 10001 files", err, "a folder may hold at most 10000")
 	// Files that are ignored do not count; the ignore file itself does.
 	write(t, dir, map[string]string{"many/.up1xignore": "f0000[01]\n"})
-	if v, err := read(t, st, files.FormatDir, "many"); err != nil || v["files"] != int64(files.MaxDirFiles) {
+	if v, err := read(t, st, files.FormatDir, "many"); err != nil || v["files"] != json.Number(strconv.Itoa(files.MaxDirFiles)) {
 		t.Errorf("with one file ignored: %v, %v", v, err)
 	}
 }
@@ -224,7 +226,7 @@ func TestIgnoredFilesAreLeftOutOfTheSnapshot(t *testing.T) {
 	if diff := cmp.Diff(want, got); diff != "" {
 		t.Errorf("snapshot (-want +got):\n%s", diff)
 	}
-	if v["files"] != int64(len(want)) {
+	if v["files"] != json.Number(strconv.Itoa(len(want))) {
 		t.Errorf("files = %v, want %d", v["files"], len(want))
 	}
 }

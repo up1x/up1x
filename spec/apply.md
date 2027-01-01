@@ -370,7 +370,8 @@ that these steps run on, those of `finally` too, and that the actions with steps
 converge of such an object, or of the Composition that it is a child of, and not for its outputs, which a step
 does not read: an observed Host is ready at once. It does not wait for
 what only another action of the kind runs on, for the target of a step that its `when` is known to skip, nor for an object
-that itself waits for the target of the converge, by what it refers to or calls. A target of a step that does not
+that itself waits for the target of the converge, by what it refers to or calls. A step whose `when` or `with` fails to
+evaluate counts as one that runs, and fails the Run once it is judged. A target of a step that does not
 exist fails the Run once it is judged, with the step.
 A converge that only stops its target
 ([`suspend: true`](#stopping)) waits for none of them, as what is broken must not keep
