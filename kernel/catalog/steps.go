@@ -6,6 +6,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/up1x/up1x/kernel/expr"
 	"github.com/up1x/up1x/kernel/kinds"
@@ -21,19 +22,60 @@ func (in *installer) stepsAction(k *Kind, c *Composition, i int, fail func(strin
 	a := &k.Spec.Actions[i]
 	ptr := fmt.Sprintf("/spec/actions/%d", i)
 	missing := len(in.missing)
+	inputs := k.Inputs(a.Name)
+	if a.Inputs == nil && a.InputsFrom == nil {
+		inputs = noInputs()
+	}
+	ca := in.compileSteps(k, c, writtenSteps{
+		action: a, all: kinds.PlaceSteps(a.Steps, a.Finally), outputs: a.Outputs, inputs: inputs,
+		stepsAt: ptr + "/steps", finallyAt: ptr + "/finally", outputsAt: ptr + "/outputs",
+	}, fail)
+	if ca == nil {
+		return nil
+	}
+	in.stepOutputs(k, a, ca.Outputs, ptr+"/outputs", fail)
+	if len(in.missing) > missing {
+		return nil
+	}
+	return ca
+}
+
+// writtenSteps are the steps of an action, those of finally last, and its outputs, with the
+// JSON Pointers of where their lists are written.
+type writtenSteps struct {
+	action                        *kinds.Action
+	all                           []kinds.PlacedStep
+	outputs                       map[string]any
+	inputs                        *schema.Schema
+	stepsAt, finallyAt, outputsAt string
+	// fromSpec tells that the spec of an object holds them: they name each target by its
+	// kind and name, do not read self, and may ask.
+	fromSpec bool
+}
+
+// compileSteps compiles the steps w of an action of k, or returns nil when their outputs do
+// not compile.
+func (in *installer) compileSteps(k *Kind, c *Composition, w writtenSteps, fail func(string, string, ...any)) *ComposedAction {
 	ca := &ComposedAction{}
 	given, taken := map[string]expr.Step{}, map[string]bool{}
 	env := func(later ...string) *expr.Env {
-		return expr.New(expr.Options{}, false, expr.Inputs(k.Inputs(a.Name)), expr.Steps(maps.Clone(given), later...), expr.SelfWithDir(k.Schema), expr.Project())
-	}
-	all := kinds.PlaceSteps(a.Steps, a.Finally)
-	for j, s := range all {
-		sptr := ptr + "/steps" + s.Pointer
-		if s.Finally {
-			sptr = ptr + "/finally" + s.Pointer
+		vars := []expr.Var{expr.Inputs(w.inputs), expr.Steps(maps.Clone(given), later...), expr.Project()}
+		if !w.fromSpec {
+			vars = append(vars, expr.SelfWithDir(k.Schema))
 		}
-		cc := in.step(k, c, s.Step, sptr, fail)
-		cc.ID, cc.Finally = s.ID, s.Finally
+		return expr.New(expr.Options{}, false, vars...)
+	}
+	a, all := w.action, w.all
+	for j, s := range all {
+		sptr := w.stepsAt + s.Pointer
+		if s.Finally {
+			sptr = w.finallyAt + s.Pointer
+		}
+		cc := in.step(k, c, s.Step, sptr, w.fromSpec, fail)
+		cc.ID, cc.Finally, cc.Pointer = s.ID, s.Finally, sptr
+		if cc.Finally && s.Ask != nil {
+			fail(sptr+"/ask", "a step of finally asks nobody, as the others may have been cancelled; it is not supported yet")
+		}
 		if err := object.CheckName(cc.ID); err != nil {
 			fail(sptr+"/name", "name of a step: %v", err)
 		} else if taken[cc.ID] {
@@ -48,23 +90,22 @@ func (in *installer) stepsAction(k *Kind, c *Composition, i int, fail func(strin
 		}
 		out := cc.compile(env(later...), sptr, fail)
 		cc.after(all[:j], s.Item, later, sptr, fail)
-		cc.checkRetry(a, sptr, fail)
+		if !w.fromSpec {
+			// What the target is for that object tells otherwise, as it is rendered.
+			cc.checkRetry(a, sptr, fail)
+		}
 		if s.Name != "" {
 			given[s.Name] = out
 		}
 		ca.Calls = append(ca.Calls, cc)
 	}
 	besides(ca.Calls)
-	outputs, err := expr.CompileValues(env(), orEmpty(a.Outputs))
+	outputs, err := expr.CompileValues(env(), orEmpty(w.outputs))
 	if err != nil {
-		valueProblems(err, ptr+"/outputs", fail)
+		valueProblems(err, w.outputsAt, fail)
 		return nil
 	}
 	ca.Outputs = outputs
-	in.stepOutputs(k, a, outputs, ptr+"/outputs", fail)
-	if len(in.missing) > missing {
-		return nil
-	}
 	return ca
 }
 
@@ -120,14 +161,21 @@ func checkOutputs(status, typed *schema.Schema, vs *expr.Values, ptr string, fai
 }
 
 // step returns the call of the step s, written at ptr, of an action of k. Its target is
-// not set when that is a problem, or of a kind that is elsewhere.
-func (in *installer) step(k *Kind, c *Composition, s *kinds.Step, ptr string, fail func(string, string, ...any)) *ComposedCall {
+// not set when that is a problem, or of a kind that is elsewhere. With fromSpec, the spec of an
+// object holds s.
+func (in *installer) step(k *Kind, c *Composition, s *kinds.Step, ptr string, fromSpec bool, fail func(string, string, ...any)) *ComposedCall {
 	cc := &ComposedCall{Action: s.Action, Step: s}
 	if s.Target == "" || s.Action == "" {
 		return cc // kinds.CheckSteps says so.
 	}
 	t, err := s.ParseTarget()
 	switch {
+	case fromSpec && (err != nil || t.Kind == ""):
+		fail(ptr+"/target", "a target is written literally as <kind>/<name>, such as command/build, not %q", s.Target)
+		return cc
+	case fromSpec && expr.IsTemplate(s.Action):
+		fail(ptr+"/action", "an action is written literally, without ${...}, not %q", s.Action)
+		return cc
 	case err != nil:
 		fail(ptr+"/target", "%v", err)
 		return cc
@@ -280,6 +328,18 @@ func (cc *ComposedCall) compile(env *expr.Env, ptr string, fail func(string, str
 			cc.When = p
 		}
 	}
+	if s.Ask != nil {
+		with, err := expr.CompileValues(env, map[string]any{"prompt": s.Ask.Prompt})
+		if err != nil {
+			valueProblems(err, ptr+"/ask", fail)
+		} else if v, err := unread(PromptSchema(), with); err != nil {
+			valueProblems(err, ptr+"/ask", fail)
+		} else {
+			checkKnown(PromptSchema(), v, with, ptr+"/ask", "the question", fail)
+		}
+		cc.With = with
+		return expr.Step{Outputs: answerSchema()}
+	}
 	with, err := expr.CompileValues(env, orEmpty(s.With))
 	if err != nil {
 		valueProblems(err, ptr+"/with", fail)
@@ -290,7 +350,7 @@ func (cc *ComposedCall) compile(env *expr.Env, ptr string, fail func(string, str
 		return expr.Step{}
 	}
 	if with != nil {
-		cc.checkInputs(ptr+"/with", fail)
+		cc.checkInputs(cc.withAt(ptr), fail)
 	}
 	// What fills a slot tells how long its action may take.
 	if s.Timeout != "" && cc.Interface == nil {
@@ -326,6 +386,28 @@ func OutputType(v any) (*schema.Schema, error) {
 		v = map[string]any{"type": name}
 	}
 	return schema.Compile(v)
+}
+
+// answerSchema describes the outputs of a step that asks.
+var answerSchema = sync.OnceValue(func() *schema.Schema { return mustCompile("value") })
+
+// PromptSchema describes the With of a step that asks.
+var PromptSchema = sync.OnceValue(func() *schema.Schema { return mustCompile("prompt") })
+
+// noInputs describes the inputs of an action that takes none.
+var noInputs = sync.OnceValue(func() *schema.Schema { return mustCompile() })
+
+// mustCompile returns the schema of an object whose members, names alone, are text.
+func mustCompile(names ...string) *schema.Schema {
+	props := map[string]any{}
+	for _, name := range names {
+		props[name] = map[string]any{"type": "string"}
+	}
+	s, err := schema.Compile(map[string]any{"type": "object", "properties": props, "additionalProperties": false})
+	if err != nil {
+		panic(err)
+	}
+	return s
 }
 
 // hasTemplate reports whether a string inside v is a template.

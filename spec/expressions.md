@@ -49,9 +49,11 @@ objects an expression refers to are known before it runs. `refs.name` is
 the same as `refs["name"]`, also for a name with dashes: `refs.toko-web`
 is read as `refs["toko-web"]`, outside string literals.
 
-In an action with steps ([`package.md`](package.md#steps)):
+In an action with steps ([`package.md`](package.md#steps)), of which those that
+[the spec of an object holds](package.md#steps-from-the-spec) have no `self`:
 
-- `steps` holds the steps before, by name, as `{phase, outputs}`. It is indexed with a
+- `steps` holds the steps before, by name, as `{phase, outputs}`. An expression reads one of the
+  two, never a step whole. It is indexed with a
   string literal only, and `steps.name` is the same as `steps["name"]`, also for a name
   with dashes. The type of `outputs` comes from the outputs of the action that the step
   runs. An output marked `x-up1x-type-from` has the type that the step writes in the
@@ -130,7 +132,7 @@ Where the schema of a value takes only a string, a whole number or a bool
 that a string of one expression gives becomes its text, as inside other
 text: with a `port` of 8080, `argv: [serve, "${self.spec.port}"]` gives
 `"8080"`. This holds for the spec of an object, for the template of a child
-and the `with` of a step of a kind, for the outputs of a
+and the `with` of a step, for the outputs of a
 Composition, and for those of a converge by steps with a `schema.status`. As
 for the types of variables, only the schemas that always apply say what a
 value takes. Nothing else changes:
@@ -140,8 +142,8 @@ value takes. Nothing else changes:
 - A number or a bool written without an expression is an error there, as in
   `argv: [serve, 8080]`: YAML reads `1.10` as `1.1` before up1x sees it.
 - A place that also takes a number or a bool gets that.
-- The `with` of a step of a Workflow and of a Trigger is evaluated by their
-  plugins, which do not know what the target takes: write `string(...)`
+- The `with` of a Trigger is evaluated by its
+  plugin, which does not know what the target takes: write `string(...)`
   there.
 
 ## Values not known yet

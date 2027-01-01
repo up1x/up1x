@@ -222,8 +222,8 @@ own, whose Run then does ([`apply.md`](apply.md#compositions)):
 - the condition `Ready`: `True` when `composeStatus.ready` gives `true`,
   or, without it, when each child exists and its condition `Ready` is
   `True`. A child without that condition counts as ready when its kind has no
-  `lifecycle.converge`, as such a kind may never write it: `Command`, `HttpApi`,
-  `Workflow`. When no child has a converge, a child whose spec reads a value that is not
+  `lifecycle.converge`, as such a kind may never write it: `Command`, `HttpApi`.
+  When no child has a converge, a child whose spec reads a value that is not
   known yet is not written ([`apply.md`](apply.md#compositions)), and the condition is
   `False` with a message that names it, also with `composeStatus.ready`. Otherwise it is `False` with the reason `ChildrenNotReady`, or
   `Suspended` when the parent has `suspend: true` and every child that is not ready

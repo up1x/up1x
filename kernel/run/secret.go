@@ -14,6 +14,7 @@ import (
 	"github.com/up1x/up1x/kernel/kinds"
 	"github.com/up1x/up1x/kernel/object"
 	"github.com/up1x/up1x/kernel/plugin"
+	"github.com/up1x/up1x/kernel/principal"
 	"github.com/up1x/up1x/kernel/render"
 	"github.com/up1x/up1x/kernel/secret"
 	"github.com/up1x/up1x/kernel/store"
@@ -385,9 +386,10 @@ func auditTargetOf(o object.Object) *store.AuditTarget {
 	return &store.AuditTarget{APIVersion: o.APIVersion, Kind: o.Kind, Name: o.Metadata.Name}
 }
 
-// isStep reports whether c is a step of a Run on a Composition.
+// isStep reports whether c is a step that the kernel runs, of an action of a Composition or one
+// that takes its steps from the spec.
 func isStep(c Created) bool {
-	return isComposedChild(c) && c.Record.Object.Metadata.Labels[LabelStep] != ""
+	return c.Spec.CreatedBy == principal.Kernel && c.Record.Object.Metadata.Labels[LabelStep] != ""
 }
 
 // notGranted returns the error with which a server refuses the Secret named name

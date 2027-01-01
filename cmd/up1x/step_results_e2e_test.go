@@ -104,7 +104,7 @@ func TestRunTellsHowEachStepEnded(t *testing.T) {
 	r := w.up1x(nil, "run", "ci")
 	const want = "test: Command/test run Succeeded in T\n" +
 		"kaput ***\nbroken: Command/broken run Failed in T\nup1x: ExitCode: sh exited with exit code 3\n" +
-		"Workflow/ci run Failed in T\nup1x: StepFailed: step broken failed: sh exited with exit code 3; the steps that succeeded: [test]\n"
+		"Workflow/ci run Failed in T\nup1x: CallFailed: step broken failed: sh exited with exit code 3; the steps that succeeded: [test]\n"
 	if got := steady(r.stderr); r.code != 1 || r.stdout != "" || got != want {
 		t.Errorf("run = %d %q %q, want 1 and\n%q", r.code, r.stdout, got, want)
 	}
@@ -153,8 +153,8 @@ func TestTheEndOfAWorkflowOfAWorkflowNamesTheDeepestStepThatFailed(t *testing.T)
 	r := w.up1x(nil, "run", "outer")
 	const want = "test: Command/test run Succeeded in T\n" +
 		"kaput ***\nbroken: Command/broken run Failed in T\nup1x: ExitCode: sh exited with exit code 3\n" +
-		"ci: Workflow/ci run Failed in T\nup1x: StepFailed: step broken failed: sh exited with exit code 3; the steps that succeeded: [test]\n" +
-		"Workflow/outer run Failed in T\nup1x: StepFailed: step ci failed: step broken failed: sh exited with exit code 3; the steps that succeeded: [test]\n"
+		"ci: Workflow/ci run Failed in T\nup1x: CallFailed: step broken failed: sh exited with exit code 3; the steps that succeeded: [test]\n" +
+		"Workflow/outer run Failed in T\nup1x: CallFailed: step ci failed: step broken failed: sh exited with exit code 3; the steps that succeeded: [test]\n"
 	if got := steady(r.stderr); r.code != 1 || r.stdout != "" || got != want {
 		t.Errorf("run = %d %q %q, want 1 and\n%q", r.code, r.stdout, got, want)
 	}
@@ -168,7 +168,7 @@ func TestEachOfTwoStepsThatFailSideBySideIsTold(t *testing.T) {
 	for _, want := range []string{
 		"kaput ***\nbroken: Command/broken run Failed in T\nup1x: ExitCode: sh exited with exit code 3\n",
 		"worse\nworse: Command/worse run Failed in T\nup1x: ExitCode: sh exited with exit code 4\n",
-		"up1x: StepFailed: step broken failed: sh exited with exit code 3; step worse failed: sh exited with exit code 4\n",
+		"up1x: CallFailed: step broken failed: sh exited with exit code 3; step worse failed: sh exited with exit code 4\n",
 	} {
 		if r.code != 1 || strings.Count(got, want) != 1 {
 			t.Errorf("run = %d %q, want %q once", r.code, got, want)
@@ -204,7 +204,7 @@ func TestASecretInTheErrorOfAStepIsShownNowhere(t *testing.T) {
 	}
 	r := w.up1x(nil, "run", "tells")
 	const want = "kaput ***\nleaks: Command/leaks run Failed in T\nup1x: ExitCode: ./*** exited with exit code 6\n" +
-		"Workflow/tells run Failed in T\nup1x: StepFailed: step leaks failed: ./*** exited with exit code 6\n"
+		"Workflow/tells run Failed in T\nup1x: CallFailed: step leaks failed: ./*** exited with exit code 6\n"
 	if got := steady(r.stderr); r.code != 1 || r.stdout != "" || got != want {
 		t.Errorf("run = %d %q %q, want 1 and\n%q", r.code, r.stdout, got, want)
 	}

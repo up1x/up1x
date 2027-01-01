@@ -676,6 +676,38 @@ func TestAnErrorAboutAnObjectOfAFileSaysWhereItIsWritten(t *testing.T) {
 	}
 }
 
+func TestAMistakeInTheStepsOfASpecIsFoundAtItsLine(t *testing.T) {
+	t.Parallel()
+	const entry = "plans:\n  w:\n    inputs: { properties: { version: { type: string } } }\n    steps:\n" +
+		"      - name: a\n        target: host/local\n        action: exec\n        with:\n          args: [echo, \"${inputs.version}\"]\n          output: string\n" +
+		"      - target: host/local\n        action: exec\n        with:\n          args:\n            - echo\n            - \"${steps.a.outputs.value}\"\n"
+	plan := strings.NewReplacer("svc.example.com", "site.example.com").Replace(planKind)
+	for _, tt := range []struct{ was, is, want string }{
+		{"outputs.value", "outputs.valu", `up1x.yaml:22:15: Plan/w: /spec/steps/1/with/args/1: ${steps.a.outputs.valu}: undefined field 'valu'; did you mean "value"?`},
+		{"steps.a.", "steps.b.", `up1x.yaml:22:15: Plan/w: /spec/steps/1/with/args/1: ${steps.b.outputs.value}: undefined field 'b'; there is a`},
+		{"inputs.version", "inputs.versio", `up1x.yaml:15:24: Plan/w: /spec/steps/0/with/args/1: ${inputs.versio}: undefined field 'versio'; did you mean "version"?`},
+		{"output: string", "outpt: string", `up1x.yaml:16:11: Plan/w: /spec/steps/0/with/outpt: `},
+		{"        with:\n          args:\n            - echo\n            - \"${steps.a.outputs.value}\"\n", "", `up1x.yaml:17:9: Plan/w: /spec/steps/1: `},
+	} {
+		e := newOfficial(t, "")
+		e.write("pkgs/site/defs/plan.yaml", plan)
+		e.write("up1x.yaml", officialEntry+entry)
+		if _, err := e.try(apply.WorkspaceRequest{DryRun: true}); err != nil {
+			t.Fatal(err)
+		}
+		e.write("up1x.yaml", officialEntry+strings.Replace(entry, tt.was, tt.is, 1))
+		if _, err := e.try(apply.WorkspaceRequest{DryRun: true}); err == nil || !strings.Contains(err.Error(), tt.want) {
+			t.Errorf("apply = %v, want %s", err, tt.want)
+		}
+		line, _, _ := strings.Cut(strings.TrimPrefix(tt.want, "up1x.yaml:"), ": ")
+		if !slices.ContainsFunc(e.check(nil), func(f check.Finding) bool {
+			return f.Level == check.LevelError && f.File == "up1x.yaml" && fmt.Sprintf("%d:%d", f.Line, f.Column) == line
+		}) {
+			t.Errorf("check finds %+v, want an error at %s", e.check(nil), line)
+		}
+	}
+}
+
 func TestAStepWithAKeyThatNoStepHasIsRefusedWhereItIsWritten(t *testing.T) {
 	t.Parallel()
 	e := newOfficial(t, "")

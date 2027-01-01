@@ -25,7 +25,8 @@ The Packages `events`, `exec`, `flow`, `http` and `runtime` are part of the up1x
 program and installed in every workspace, without an item in `packages`: one that
 names one of them, such as `exec@^0.1`, is an error. Each has the version of up1x,
 and nothing is fetched for it. Its plugin is a process like any other
-([`plugins.md`](plugins.md)), which starts when it is first needed. `up1x get
+([`plugins.md`](plugins.md)), which starts when it is first needed; `flow` has none, as the
+kernel runs the steps of a Workflow. `up1x get
 packages` shows them with the source `built-in`.
 
 The program of the plugin is up1x itself, so its manifest has no `plugin.entry`.
@@ -540,7 +541,8 @@ its line and column, all at once.
 - **Fields of the spec that actions read.** `timeoutFrom.path`,
   `logsFrom.path` and `inputsFrom.path` are written `spec.<field>`, with
   more fields after dots, and name a field of the spec schema. An action
-  with `inputsFrom` has no `inputs`.
+  with `inputsFrom` has no `inputs`. So are those of `stepsFrom`, `finallyFrom` and
+  `outputsFrom` ([below](#steps-from-the-spec)).
 - **maxTimeout.** The longest timeout that a step, or a plugin with `run/create`, may
   give a Run of the action in place of the timeout that the action has. It is not
   shorter than `timeout`. When it is not written, it is `timeoutFrom.max`, or
@@ -621,7 +623,7 @@ its line and column, all at once.
   for an action that says it is agentic.
 
 An action with `orchestrates: true` runs other actions as child Runs; only
-a kind of a plugin has one, never a Composition. Its traits come from the
+a kind of a plugin has one, never a Composition, whose actions with `stepsFrom` do the same. Its traits come from the
 calls that the plugin names for each object, not from the Definition
 alone (see [`runs.md`](runs.md#runs-of-an-orchestrator)), so it needs no
 permission `privileged` for them.
@@ -706,6 +708,43 @@ actions:
 A kind is checked after the kinds that its steps run. Of kinds whose steps run each other, one
 takes the outputs of the other as anything. An object depends on each `<kind>/<name>` that a step
 of its kind names, so objects whose steps lead back to them are refused as a cycle.
+
+### Steps from the spec
+
+An action of a kind whose owner is `compose` may take its steps from the spec of each object, so
+that who writes the object writes the steps:
+
+```yaml
+actions:
+  - name: run
+    inputsFrom: { path: spec.inputs }
+    stepsFrom: { path: spec.steps }
+    finallyFrom: { path: spec.finally }
+    outputsFrom: { path: spec.outputs }
+    timeoutFrom: { path: spec.timeout, max: 168h }
+```
+
+- Each of `stepsFrom`, `finallyFrom` and `outputsFrom` names a field that the schema of the spec
+  marks `x-up1x-template: false`, and the last two go with `stepsFrom`. Such an action has no
+  `steps`, `finally`, `outputs`, `timeout` or `maxTimeout`. `timeoutFrom` bounds a whole Run.
+- The steps have the form [above](#steps), and are checked as the object is rendered, by
+  `up1x check` and by an apply, which name the line of a mistake. Their `target` is
+  `<kind>/<name>` alone, and their expressions read `inputs`, `steps` and `project`, not `self`. The
+  outputs of a step that runs such an action may be anything. The `with` of a step is compared with
+  the inputs of its action also where the target has `inputsFrom`, once that target is there; an apply that
+  gives the target other inputs than such a step gives it is refused.
+- Where the schema does not say what the items of those fields are, they are steps for
+  `up1x explain` and for the schema of `up1x schema sync`. The names in its `$defs` that begin with
+  `up1x.` are for those, in any kind.
+- **ask**, in place of `target`, `action`, `with`, `timeout` and `retry`, asks a person:
+  `{type, prompt, options}`, with `type` `text` or `choice`, and `options` for a choice. The answer is
+  `steps.<name>.outputs.value`. An approval is never asked so: it is a Policy on what the step
+  runs. Only these steps ask, and not those of `finally`.
+- The action orchestrates: each step is judged as it comes, not with the Run above it, whose
+  traits are the heaviest of its steps
+  ([`runs.md`](runs.md#steps-from-the-spec-of-an-object)).
+
+Not supported yet: such an action in `lifecycle`.
 
 ### A lifecycle by steps
 

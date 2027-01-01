@@ -148,9 +148,11 @@ func (e Env) ofStep(ctx context.Context, tx *store.Tx, c Created, id string, fin
 	for {
 		t := c.Spec.Target
 		if k, err := e.Catalog.ForObject(t.APIVersion, t.Kind); err == nil {
-			finally = finally || ofFinally(k, c.Spec.Action, id)
+			if comp := k.Composition(); comp != nil {
+				finally = finally || ofFinally(comp.Actions[c.Spec.Action], id)
+			}
 		}
-		if finally && c.Status.Judged != nil {
+		if finally && c.keepsSpec() {
 			was[t.UID] = c.Status.Judged
 		}
 		parent := c.Record.Object.Metadata.Labels[LabelParentRun]
@@ -834,7 +836,7 @@ func lookIn(ctx context.Context, tx *store.Tx, env Env, c Created) (view, error)
 		return v, nil
 	}
 	v.subject.CallerDir = c.Spec.CallerDir
-	if isStep(c) {
+	if isStep(c) && isComposedChild(c) {
 		// What the action of the target leaves open is as the kind with the step said when
 		// it made c.
 		v.subject.Traits = v.subject.Traits.Filled(c.Status.Traits)
@@ -988,10 +990,16 @@ func (x *Executor) judgeIn(ctx context.Context, tx *store.Tx, name string, plan 
 	if c.password, err = x.opts.Invoker.needPassword(ctx, tx, c, v); err != nil {
 		return false, err
 	}
+	if c.Status.Composition && c.Status.Orchestrator {
+		// Who wrote its steps counts as it is judged, not as it starts or makes one.
+		if c.Status.Judged, err = judgedAs(ctx, tx, c, v); err != nil {
+			return false, err
+		}
+	}
 	switch {
 	case isComposedChild(c):
 		return false, x.inherit(ctx, tx, &c, v, now)
-	case c.Status.Composition:
+	case c.Status.Composition && !c.Status.Orchestrator:
 		return false, x.judgeTree(ctx, tx, &c, v, now)
 	default:
 	}
@@ -1143,8 +1151,8 @@ func (x *Executor) startChecked(ctx context.Context, name string, check func(Cre
 				return err
 			}
 		}
-		if c.Status.Composition && needsJudged(v.res.Kind, c.Spec.Action) {
-			if c.Status.Judged, err = judgedAs(v.res); err != nil {
+		if c.Status.Composition && !c.Status.Orchestrator && needsJudged(v.res.Steps(c.Spec.Action)) {
+			if c.Status.Judged, err = judgedAs(ctx, tx, c, v); err != nil {
 				return err
 			}
 		}
@@ -1528,6 +1536,12 @@ func (x *Executor) cancel(ctx context.Context, name string, who cancelBy) (Creat
 		case ran && who == cancelFollows && c.Status.Cancelling:
 			return nil
 		case ran && who != cancelAtOnce && !c.Status.Cancelling:
+			if err := staleInputs(ctx, tx, name); err != nil {
+				return err
+			}
+			if err := c.unask(x.opts.Now()); err != nil {
+				return err
+			}
 			c.Status.Cancelling, stopping = true, true
 			return c.Save(ctx, tx)
 		case ran:
@@ -1594,7 +1608,7 @@ func (x *Executor) Recheck(ctx context.Context) error {
 			if err != nil || v.changed == "" {
 				return err
 			}
-			if err := stale(ctx, tx, &c, v, now); err != nil {
+			if err := endChanged(ctx, tx, &c, v, now); err != nil {
 				return err
 			}
 			x.see(c, now)
@@ -1605,6 +1619,22 @@ func (x *Executor) Recheck(ctx context.Context) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// endChanged makes the Run c Stale, as what it was judged by changed, which v tells, after its
+// finally if that is to run.
+func endChanged(ctx context.Context, tx *store.Tx, c *Created, v view, now time.Time) error {
+	stops, err := stopSteps(ctx, tx, c, DigestChanged, v.changed, now)
+	if err != nil {
+		return err
+	}
+	if !stops {
+		return stale(ctx, tx, c, v, now)
+	}
+	if err := staleInputs(ctx, tx, c.Record.Object.Metadata.Name); err != nil {
+		return err
+	}
+	return c.Save(ctx, tx)
 }
 
 // judgedNotInvoked reports whether a Run in state s has been judged and

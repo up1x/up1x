@@ -1,6 +1,7 @@
 package kinds
 
 import (
+	"bytes"
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
@@ -250,9 +251,8 @@ func checkDurations(s any, ps *problems) {
 				if step.Finally {
 					list = "/finally"
 				}
-				check(at+list+step.Pointer+"/timeout", step.Timeout)
-				if step.Retry != nil {
-					check(at+list+step.Pointer+"/retry/backoff", step.Retry.Backoff)
+				if step.Ask != nil {
+					ps.add(at+list+step.Pointer+"/ask", "ask is not supported yet in the steps of a kind; a Workflow asks")
 				}
 			}
 		}
@@ -264,9 +264,25 @@ func checkDurations(s any, ps *problems) {
 }
 
 // CheckSteps adds what is wrong with which fields the steps of list, written at ptr, have
-// together. It needs no kind, so it holds wherever steps are written.
+// together, and with their durations. It needs no kind, so it holds wherever steps are written.
 func CheckSteps(list []StepItem, ptr string, add func(ptr, msg string)) {
+	duration := func(at, d string) {
+		if d == "" {
+			return
+		}
+		if _, err := ParseDuration(d); err != nil {
+			add(at, err.Error())
+		}
+	}
 	one := func(s *Step, at string) {
+		duration(at+"/timeout", s.Timeout)
+		if s.Retry != nil {
+			duration(at+"/retry/backoff", s.Retry.Backoff)
+		}
+		if s.Ask != nil {
+			checkAsk(s, at, add)
+			return
+		}
 		for _, f := range []struct{ name, value string }{{"target", s.Target}, {"action", s.Action}} {
 			if f.value == "" {
 				add(at, fmt.Sprintf("missing required field %q: a step runs an action of a target", f.name))
@@ -292,6 +308,7 @@ func CheckSteps(list []StepItem, ptr string, add func(ptr, msg string)) {
 			{"needs", s.Needs != nil},
 			{"retry", s.Retry != nil},
 			{"continueOnError", s.ContinueOnError},
+			{"ask", s.Ask != nil},
 		} {
 			if f.set {
 				add(at+"/"+f.name, fmt.Sprintf("an item with parallel has no %s of its own; write it in the steps that run side by side", f.name))
@@ -301,6 +318,113 @@ func CheckSteps(list []StepItem, ptr string, add func(ptr, msg string)) {
 			one(&s.Parallel[j], fmt.Sprintf("%s/parallel/%d", at, j))
 		}
 	}
+}
+
+// checkAsk adds what is wrong with the step s, written at at, that asks.
+func checkAsk(s *Step, at string, add func(ptr, msg string)) {
+	for _, f := range []struct {
+		name string
+		set  bool
+	}{
+		{"target", s.Target != ""},
+		{"action", s.Action != ""},
+		{"with", s.With != nil},
+		{"timeout", s.Timeout != ""},
+		{"retry", s.Retry != nil},
+	} {
+		if f.set {
+			add(at+"/"+f.name, fmt.Sprintf("a step asks or runs an action, not both, so one with ask has no %s", f.name))
+		}
+	}
+	a := s.Ask
+	switch {
+	case a.Type == InputApproval:
+		add(at+"/ask/type", "an approval is never asked with ask: write a Policy that requires it of the step, with via: orchestrator")
+	case a.Type != InputText && a.Type != InputChoice:
+		add(at+"/ask/type", fmt.Sprintf("ask is of type %s or %s, not %q", InputText, InputChoice, a.Type))
+	case a.Type == InputChoice && len(a.Options) == 0:
+		add(at+"/ask/options", "a choice lists its options")
+	case a.Type == InputText && len(a.Options) > 0:
+		add(at+"/ask/options", "only a choice has options")
+	}
+	if strings.TrimSpace(a.Prompt) == "" {
+		add(at+"/ask/prompt", "the question is empty")
+	}
+}
+
+// StepDefPrefix begins the name of each of StepDefs, and of no definition that a kind writes.
+const StepDefPrefix = "up1x."
+
+// StepItemRef refers to the schema of an item of a list of steps, one of StepDefs.
+const StepItemRef = "#/$defs/" + StepDefPrefix + "stepItem"
+
+// StepDefs are the schemas of a step that the spec of an object holds, by their names under
+// $defs: those of an action of a Definition. The caller changes none of them.
+var StepDefs = sync.OnceValues(func() (map[string]any, error) {
+	b, err := spec.KindSchema(Definition)
+	if err != nil {
+		return nil, err
+	}
+	const defs = `"#/$defs/`
+	doc, err := value.Decode(bytes.ReplaceAll(b, []byte(defs), []byte(defs+StepDefPrefix)))
+	if err != nil {
+		return nil, fmt.Errorf("schema of steps: %w", err)
+	}
+	m, _ := doc.(map[string]any)
+	all, _ := m["$defs"].(map[string]any)
+	out := map[string]any{}
+	for _, name := range []string{"duration", "step", "stepItem"} {
+		out[StepDefPrefix+name] = all[name]
+	}
+	step, _ := all["step"].(map[string]any)
+	step["description"] = "A step, which has a target and an action, or asks."
+	fields, _ := step["properties"].(map[string]any)
+	for name, text := range map[string]string{
+		"target": "The object to run the action on, written literally as <kind>/<name>, such as command/build.",
+		"with":   "The inputs of the action. Values may hold ${...} expressions over inputs, steps and project.",
+		"ask":    "Asks a person, in place of an action: the answer is steps.<name>.outputs.value. An approval is a Policy, never an ask.",
+	} {
+		fields[name].(map[string]any)["description"] = text
+	}
+	return out, nil
+})
+
+// stepsSchema is the schema of a list of steps.
+var stepsSchema = sync.OnceValues(func() (*schema.Schema, error) {
+	defs, err := StepDefs()
+	if err != nil {
+		return nil, err
+	}
+	return schema.Compile(map[string]any{"type": "array", "items": map[string]any{"$ref": StepItemRef}, "$defs": defs})
+})
+
+// ReadSteps reads v, a list of steps that the spec of an object holds at ptr, and adds what
+// is wrong with their form.
+func ReadSteps(v any, ptr string, add func(ptr, msg string)) ([]StepItem, error) {
+	s, err := stepsSchema()
+	if err != nil {
+		return nil, err
+	}
+	if err := s.Validate(v); err != nil {
+		ve, ok := errors.AsType[*schema.ValidationError](err)
+		if !ok {
+			return nil, err
+		}
+		for _, p := range ve.Problems {
+			add(ptr+p.Pointer, p.Message)
+		}
+		return nil, nil
+	}
+	var list []StepItem
+	if err := value.UnmarshalValue(v, &list); err != nil {
+		if se, ok := errors.AsType[*jsonv2.SemanticError](err); ok {
+			ptr += string(se.JSONPointer)
+		}
+		add(ptr, err.Error())
+		return nil, nil
+	}
+	CheckSteps(list, ptr, add)
+	return list, nil
 }
 
 // checkVersion adds a problem when the version of a Package is not a

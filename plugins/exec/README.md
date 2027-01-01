@@ -44,7 +44,7 @@ hello siti
 
 `host/local` is your machine, and `up1x run host/local -- df -h` runs a program on it without
 a `Command`. With `output`, what the program writes becomes the output `value`, which the next
-step of a [Workflow](../flow/README.md) reads:
+step of a [Workflow](../../docs/workflows.md) reads:
 
 ```yaml
 workflows:

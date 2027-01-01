@@ -98,24 +98,56 @@ func takes(n schema.Node, t string) bool {
 
 // checkInputs checks the inputs that the step gives, with at ptr.
 func (cc *ComposedCall) checkInputs(ptr string, fail func(string, string, ...any)) {
-	callee, what := cc.Callee(), "kind"
+	s, called := cc.Callee().Inputs(cc.Action), cc.Callee().Action(cc.Action)
+	cc.checkWith(s, s == nil && called.Inputs == nil && called.InputsFrom == nil, ptr, fail)
+}
+
+// withAt returns where a problem with the inputs of the step written at ptr is: at the step
+// itself when it gives none.
+func (cc *ComposedCall) withAt(ptr string) string {
+	if cc.Step.With == nil {
+		return ptr
+	}
+	return ptr + "/with"
+}
+
+// CheckWritten checks what the step, which the spec of an object holds, gives an action that
+// takes the JSON Schema of its inputs from the spec of its target: doc is what that holds, or
+// nil for an action without inputs. known reports whether it is known what that holds.
+func (cc *ComposedCall) CheckWritten(known bool, doc map[string]any, fail func(string, string, ...any)) {
+	called := cc.Callee().Action(cc.Action)
+	if !known || called.InputsFrom == nil {
+		return
+	}
+	var s *schema.Schema
+	if doc != nil {
+		var err error
+		if s, err = schema.Compile(doc); err != nil {
+			return // The target says so.
+		}
+	}
+	cc.checkWith(s, s == nil, cc.withAt(cc.Pointer), fail)
+}
+
+// checkWith checks the inputs that the step gives, with at ptr, against s, the schema of what
+// the action takes, if it is known. none reports that it takes nothing.
+func (cc *ComposedCall) checkWith(s *schema.Schema, none bool, ptr string, fail func(string, string, ...any)) {
+	what := "kind"
 	if cc.Interface != nil {
 		what = "Interface"
 	}
-	what = fmt.Sprintf("action %s of %s %s", cc.Action, what, callee.Name())
-	vs := cc.With
-	s := callee.Inputs(cc.Action)
-	v, err := unread(s, vs)
+	what = fmt.Sprintf("action %s of %s %s", cc.Action, what, cc.Callee().Name())
+	v, err := unread(s, cc.With)
 	if err != nil {
 		valueProblems(err, ptr, fail)
 		return
 	}
 	inputs, _ := v.(map[string]any)
 	if s == nil {
-		if called := callee.Action(cc.Action); len(inputs) > 0 && called.Inputs == nil && called.InputsFrom == nil {
+		if len(inputs) > 0 && none {
 			fail(ptr, "%s takes no inputs", what)
 		}
 		return
 	}
-	checkKnown(s, inputs, vs, ptr, what, fail)
+	checkKnown(s, inputs, cc.With, ptr, what, fail)
 }

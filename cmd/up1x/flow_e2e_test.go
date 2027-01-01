@@ -157,11 +157,12 @@ func TestAWorkflowIsNoProgramAndTheApplyRefusesWhatWouldMakeItOne(t *testing.T) 
 		"    steps:\n      - { name: a, target: \"${inputs.kind}/check\", action: run }\n": "written literally",
 		// An approval is a Policy.
 		"    steps:\n      - { name: a, ask: { type: approval, prompt: Deploy? } }\n": "write a Policy",
-		// Steps that need each other.
-		"    steps:\n      - { name: a, target: command/check, action: run, needs: [b] }\n      - { name: b, target: command/check, action: run, needs: [a] }\n": "cycle",
+		// A step waits for one written before it alone.
+		"    steps:\n      - { name: a, target: command/check, action: run, needs: [b] }\n      - { name: b, target: command/check, action: run, needs: [a] }\n": "not written before",
 		// Only an idempotent action is retried.
 		"    steps:\n      - { name: a, target: command/check, action: run, retry: { max: 2 } }\n": "not idempotent",
-		"    onFailure: compensate\n    steps:\n" + step:                                           "compensate is not supported yet",
+		"    onFailure: compensate\n    steps:\n" + step:                                           "/spec/onFailure: value must be 'stop'",
+		"    steps:\n      - { name: a, target: command/check, action: run, forEach: [1, 2] }\n":   "/spec/steps/0/forEach: unknown field",
 	} {
 		w.write("up1x.yaml", wf(lines))
 		if r := w.up1x(nil, "apply"); r.code == 0 || !strings.Contains(r.stdout+r.stderr, want) {
@@ -173,7 +174,6 @@ func TestAWorkflowIsNoProgramAndTheApplyRefusesWhatWouldMakeItOne(t *testing.T) 
 func TestTheFirstRunOfAWorkflowThatRunsOthersSucceedsRightAfterItsPackageIsInstalled(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
-	// The plugin names no calls in the apply that installs its Package.
 	w.write("up1x.yaml", releaseRoot+"workflows:\n"+
 		"  outer: { steps: [{ name: middle, target: workflow/middle, action: run }, { name: check, target: command/check, action: run }] }\n"+
 		"  middle: { steps: [{ name: inner, target: workflow/inner, action: run }] }\n"+
@@ -184,34 +184,25 @@ func TestTheFirstRunOfAWorkflowThatRunsOthersSucceedsRightAfterItsPackageIsInsta
 	}
 }
 
-func TestWorkflowsThatRunEachOtherEndFailedWithinTheDepthOfRuns(t *testing.T) {
+func TestWorkflowsThatRunEachOtherAreRefusedAndAChainEndsWithinTheDepthOfRuns(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
-	w.write("up1x.yaml", releaseRoot+"workflows:\n"+
-		"  ping: { steps: [{ name: pong, target: workflow/pong, action: run }] }\n"+
-		"  pong: { steps: [{ name: ping, target: workflow/ping, action: run }] }\n")
+	calls := func(name, target string) string {
+		return "  " + name + ": { steps: [{ name: " + target + ", target: workflow/" + target + ", action: run }] }\n"
+	}
+	w.write("up1x.yaml", releaseRoot+"workflows:\n"+calls("ping", "pong")+calls("pong", "ping"))
+	if r := w.up1x(nil, "apply"); r.code == 0 || !strings.Contains(r.stderr, "depend on each other in a cycle") {
+		t.Errorf("apply = %d %q, want it refused, as they would never end", r.code, r.stderr)
+	}
+	chain := "workflows:\n  w7: { steps: [{ name: end, target: command/check, action: run }] }\n"
+	for i := range 7 {
+		chain += calls(fmt.Sprintf("w%d", i), fmt.Sprintf("w%d", i+1))
+	}
+	w.write("up1x.yaml", releaseRoot+chain)
 	w.must("apply")
-	r := w.up1x(nil, "run", "workflow/ping")
-	parent := runNameOf(w.object("run/" + runName(t, r.stdout+r.stderr)))
-	var st map[string]any
-	if !eventually(func() bool { st = w.runStatus(parent); return st["phase"] == "Failed" }) {
-		t.Fatalf("status of ping = %v, want Failed", st)
-	}
-	if n := w.runs(); n > 6 {
-		t.Errorf("Runs = %d, want at most one per depth", n)
-	}
-	var reasons []string
-	var list struct{ Items []map[string]any }
-	if err := json.Unmarshal([]byte(w.must("get", "runs", "-o", "json").stdout), &list); err != nil {
-		t.Fatal(err)
-	}
-	for _, r := range list.Items {
-		e, _ := r["status"].(map[string]any)["error"].(map[string]any)
-		reason, _ := e["reason"].(string)
-		reasons = append(reasons, reason)
-	}
-	if !slices.Contains(reasons, "DepthExceeded") && !slices.Contains(reasons, "HeldByAncestor") {
-		t.Errorf("reasons = %v, want the depth or the lease to stop the loop", reasons)
+	r := w.up1x(nil, "run", "workflow/w0")
+	if r.code != 1 || !strings.Contains(r.stderr, "at most 5 deep") || len(w.runsOf("check", "run")) != 0 {
+		t.Errorf("run = %d %q, want the depth of Runs to stop it before its end", r.code, r.stderr)
 	}
 }
 
@@ -231,9 +222,6 @@ func TestAWorkflowThatRetriesAnotherTakesAChangeOfItWhileItsStepsAreIdempotent(t
 			with := func(description, steps string) {
 				w.write("up1x.yaml", releaseRoot+"workflows:\n"+callers+"  c: { outputs: { is: "+description+" }, steps: ["+steps+"] }\n")
 			}
-			// The plugin names no calls in the apply that installs its Package.
-			w.write("up1x.yaml", releaseRoot)
-			w.must("apply")
 			with("first", probe)
 			w.must("apply")
 			with("second", probe)
@@ -253,52 +241,39 @@ func TestAWorkflowThatRetriesAnotherTakesAChangeOfItWhileItsStepsAreIdempotent(t
 	}
 }
 
-func TestARedriveWhoseAnswerDiffersReusesNoStepOfAWorkflowWithinIt(t *testing.T) {
+func TestARedriveKeepsTheAnswerAndTheStepsOfAWorkflowWithinIt(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
-	// The plugin names no calls in the apply that installs its Package.
-	w.write("up1x.yaml", releaseRoot)
-	w.must("apply")
 	customer := "inputs: { type: object, properties: { customer: { type: string } } }"
 	w.write("up1x.yaml", releaseRoot+
 		"  invoice: { argv: [sh, -c, 'echo \"$UP1X_INPUT_CUSTOMER\" >> invoices'], "+customer+" }\n"+
-		"  notify: { argv: [sh, -c, 'exit 1'] }\n"+
+		"  notify: { argv: [sh, -c, 'test -e mended'] }\n"+
 		"workflows:\n"+
 		"  bill:\n    inputs: { properties: { customer: { type: string } } }\n    steps:\n"+
 		"      - { name: invoice, target: command/invoice, action: run, with: { customer: \"${inputs.customer}\" } }\n"+
 		"      - { name: notify, target: command/notify, action: run }\n"+
 		"  sell:\n    steps:\n      - { name: who, ask: { type: text, prompt: \"Who buys?\" } }\n"+
-		"      - { name: bill, target: workflow/bill, action: run, with: { customer: \"${steps.who.outputs.value}\" } }\n")
+		"      - { name: bill, target: workflow/bill, action: run, with: { customer: \"${steps.who.outputs.value}\" } }\n"+
+		"    outputs: { who: \"${steps.who.outputs.value}\" }\n")
 	w.must("apply")
-	// sold answers the Run that args make with the customer, and returns its name
-	// once it failed.
-	sold := func(customer string, args ...string) string {
-		r := w.up1x(nil, args...)
-		if r.code != 4 {
-			t.Fatalf("up1x %v = %d %q %q, want 4: awaiting the customer", args, r.code, r.stdout, r.stderr)
-		}
-		name := runNameOf(w.object("run/" + runName(t, r.stderr)))
-		var ins []input
-		if !eventually(func() bool { ins = w.inputs(name); return len(ins) == 1 }) {
-			t.Fatalf("Inputs = %v, want the customer", ins)
-		}
-		w.answer(ins[0].name, customer)
-		if !eventually(func() bool { p := w.runStatus(name)["phase"]; return p == "Failed" || p == "Succeeded" }) {
-			t.Fatalf("status = %v, want it ended", w.runStatus(name))
-		}
-		return name
+	r := w.up1x(nil, "run", "workflow/sell")
+	if r.code != 4 {
+		t.Fatalf("run = %d %q %q, want 4: awaiting the customer", r.code, r.stdout, r.stderr)
 	}
-	old := sold("anna", "run", "workflow/sell")
-	again := sold("budi", "run", "retry", old)
-	inner := w.childRuns(again)["bill"]
-	st, _ := inner["status"].(map[string]any)
-	msg := fmt.Sprint(st["error"])
-	if phaseOf(inner) != "Failed" || !strings.Contains(msg, "would run otherwise now") {
-		t.Errorf("the Workflow within = %s %s, want it Failed as its invoice would differ", phaseOf(inner), msg)
+	old := runNameOf(w.object("run/" + runName(t, r.stderr)))
+	w.answer(w.inputs(old)[0].name, "anna")
+	if !eventually(func() bool { return w.runStatus(old)["phase"] == "Failed" }) {
+		t.Fatalf("status = %v, want it Failed as nobody was notified", w.runStatus(old))
+	}
+	w.write("mended", "")
+	r = w.must("run", "retry", old)
+	again := runNameOf(w.object("run/" + runName(t, r.stderr)))
+	if out, _ := w.runStatus(again)["outputs"].(map[string]any); out["who"] != "anna" || len(w.inputs(again)) != 0 {
+		t.Errorf("outputs = %v after %d questions, want the answer of before without another", out, len(w.inputs(again)))
 	}
 	out, err := os.ReadFile(filepath.Join(w.ws, "invoices"))
 	if err != nil || string(out) != "anna\n" {
-		t.Errorf("invoices = %q %v, want that of anna alone", out, err)
+		t.Errorf("invoices = %q %v, want that of anna once", out, err)
 	}
 }
 
@@ -306,21 +281,21 @@ func TestAStepOfAWorkflowThatNamesWhatDoesNotExistIsWarnedOf(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
 	entry := func(target string) string {
-		return releaseRoot + "workflows:\n  tidy:\n    steps:\n      - { name: look, target: host/local, action: probe }\n      - { name: check, action: run, target: " + target + ", with: { a: " + target + " } }\n"
+		return releaseRoot + "workflows:\n  tidy:\n    steps:\n      - { name: look, target: host/local, action: probe }\n      - { name: check, action: run, target: " + target + ", with: { tag: " + target + " } }\n"
 	}
-	w.write("up1x.yaml", entry("command/check"))
+	w.write("up1x.yaml", entry("command/build"))
 	w.must("apply")
 	if r := w.must("check"); strings.Contains(r.stdout, "MissingReference") {
 		t.Errorf("check = %q, want nothing missing", r.stdout)
 	}
-	w.write("up1x.yaml", entry("command/chek"))
+	w.write("up1x.yaml", entry("command/buid"))
 	for _, args := range [][]string{{"apply", "--dry-run"}, {"apply"}} {
-		if r := w.must(args...); !strings.Contains(r.stdout, "warning: refers to Command/chek, which does not exist; did you mean Command/check?") {
+		if r := w.must(args...); !strings.Contains(r.stdout, "warning: refers to Command/buid, which does not exist; did you mean Command/build?") {
 			t.Errorf("%v = %q, want a warning of the target", args, r.stdout)
 		}
 	}
-	lines := strings.Count(strings.Split(w.entry(), "command/chek")[0], "\n") + 1
-	if r := w.must("check"); !strings.Contains(r.stdout, fmt.Sprintf("up1x.yaml:%d:", lines)) || !strings.Contains(r.stdout, "MissingReference: Workflow/tidy refers to Command/chek") {
+	lines := strings.Count(strings.Split(w.entry(), "command/buid")[0], "\n") + 1
+	if r := w.must("check"); !strings.Contains(r.stdout, fmt.Sprintf("up1x.yaml:%d:", lines)) || !strings.Contains(r.stdout, "MissingReference: Workflow/tidy refers to Command/buid") {
 		t.Errorf("check = %q, want the step at line %d", r.stdout, lines)
 	}
 }

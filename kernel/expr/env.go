@@ -359,6 +359,14 @@ func selectKeys(ast *celast.AST, name string) ([]string, error) {
 	example := map[string]string{"refs": `refs["service/db"]`, "steps": `steps["build"]`}[name]
 	var msgs []string
 	keys := map[string]bool{}
+	// read are the expressions of which a field is read.
+	read := map[int64]bool{}
+	use := func(e celast.Expr, key string) {
+		keys[key] = true
+		if name == "steps" && !read[e.ID()] {
+			msgs = append(msgs, fmt.Sprintf("steps.%s is not read whole, only its outputs and its phase, such as steps.%s.phase", key, key))
+		}
+	}
 	fac := celast.NewExprFactory()
 	visit(ast.Expr(), nil, func(e celast.Expr, bound map[string]bool) bool {
 		if bound[name] {
@@ -372,11 +380,15 @@ func selectKeys(ast *celast.AST, name string) ([]string, error) {
 		case celast.SelectKind:
 			s := e.AsSelect()
 			if isIdent(s.Operand(), name) {
-				keys[s.FieldName()] = true
+				use(e, s.FieldName())
 				return false
 			}
+			read[s.Operand().ID()] = true
 		case celast.CallKind:
 			c := e.AsCall()
+			if c.FunctionName() == operators.OptSelect {
+				read[c.Args()[0].ID()] = true
+			}
 			if (c.FunctionName() != operators.Index && c.FunctionName() != operators.OptIndex) || len(c.Args()) != 2 || !isIdent(c.Args()[0], name) {
 				return true
 			}
@@ -385,7 +397,7 @@ func selectKeys(ast *celast.AST, name string) ([]string, error) {
 				msgs = append(msgs, fmt.Sprintf("the key of %s is a string literal, such as %s", name, example))
 				return false
 			}
-			keys[key] = true
+			use(e, key)
 			e.SetKindCase(fac.NewSelect(e.ID(), c.Args()[0], key))
 			return false
 		default:

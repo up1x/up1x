@@ -2,12 +2,15 @@ package catalog_test
 
 import (
 	"bytes"
+	"slices"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/santhosh-tekuri/jsonschema/v6"
 
 	"github.com/up1x/up1x/kernel/jcs"
+	"github.com/up1x/up1x/kernel/kinds"
+	"github.com/up1x/up1x/kernel/manifest"
 	"github.com/up1x/up1x/kernel/yamlval"
 )
 
@@ -35,7 +38,7 @@ func general(t *testing.T, doc map[string]any) *jsonschema.Schema {
 
 func TestTheFilesSchemaDescribesEveryDocumentOfAWorkspace(t *testing.T) {
 	r := mustInstall(t, with(webPackage(), map[string]string{"up1x.yaml": workspaceFile("", "web")}))
-	doc, err := r.cat.FilesSchema()
+	doc, err := r.cat.FilesSchema(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,5 +81,58 @@ func TestTheFilesSchemaDescribesEveryDocumentOfAWorkspace(t *testing.T) {
 	}
 	if diff := cmp.Diff(want, got); diff != "" {
 		t.Errorf("valid (-want +got):\n%s", diff)
+	}
+}
+
+func TestTheFilesSchemaComparesEachStepThatAnObjectHoldsWithItsTarget(t *testing.T) {
+	t.Parallel()
+	official := officialPackages(t)
+	var builtIn []manifest.Manifest
+	for _, p := range official {
+		builtIn = append(builtIn, p.Objects(kinds.ProfileLocal)...)
+	}
+	cat := installOfficial(t).cat
+	doc, err := cat.FilesSchema(builtIn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again, err := cat.FilesSchema(builtIn); err != nil || !cmp.Equal(doc, again) {
+		t.Errorf("the schema is another one the second time: %v", err)
+	}
+	s := general(t, doc)
+	const exec = "target: host/local, action: exec, with: "
+	for step, want := range map[string]bool{
+		"{ name: a, " + exec + "{ args: [ls] } }": true,
+		"{ " + exec + "{ args: [\"${inputs.a}\"], output: integer }, when: \"steps.a.phase == 'Failed'\", timeout: 5m }": true,
+		"{ " + exec + "{ arg: [ls] } }":                                                             false,
+		"{ " + exec + "{ args: ls } }":                                                              false,
+		"{ target: host/local, action: exek }":                                                      false,
+		"{ target: host/local }":                                                                    false,
+		"{ action: exec }":                                                                          false,
+		"{ target: command/build, action: run, with: { anything: 1 } }":                             true,
+		"{ target: workflow/other, action: run }":                                                   true,
+		"{ target: later/a, action: anything }":                                                     true,
+		"{ name: q, ask: { type: choice, prompt: Where, options: [a] } }":                           true,
+		"{ name: q, ask: { prompt: Where } }":                                                       false,
+		"{ name: q, asks: { type: text, prompt: Where } }":                                          false,
+		"{ parallel: [{ target: host/local, action: probe }, { target: command/a, action: run }] }": true,
+		"{ parallel: [{ target: host/local, action: exek }] }":                                      false,
+		"{ parallel: [{ target: host/local, action: probe }], when: true }":                         false,
+		"{ target: command/a, action: run, forEach: [1] }":                                          false,
+	} {
+		for _, list := range []string{"steps: [" + step + "]", "steps: [{ target: command/a, action: run }], finally: [" + step + "]"} {
+			docs, err := yamlval.Parse("up1x.yaml", []byte("up1x: 1\nproject: { name: shop }\nworkflows: { w: { "+list+" } }\n"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := s.Validate(docs[0].Value) == nil; got != want {
+				t.Errorf("valid(%s) = %t, want %t", list, got, want)
+			}
+		}
+	}
+	step := doc["$defs"].(map[string]any)["flow.up1x.dev.Workflow"].(map[string]any)["$defs"].(map[string]any)["up1x.step"].(map[string]any)
+	targets := step["properties"].(map[string]any)["target"].(map[string]any)["examples"].([]any)
+	if !slices.Contains(targets, any("host/local")) || !slices.Contains(targets, any("workflow/")) || slices.Contains(targets, any("compose/")) {
+		t.Errorf("targets = %v, want those of every kind, and none of a child", targets)
 	}
 }

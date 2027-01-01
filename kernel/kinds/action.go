@@ -68,6 +68,12 @@ type Action struct {
 	// however they did.
 	Steps   []StepItem `json:"steps,omitzero"`
 	Finally []StepItem `json:"finally,omitzero"`
+	// StepsFrom, FinallyFrom and OutputsFrom take Steps, Finally and the outputs, a map from
+	// names to ${...} expressions, from fields of the object's spec instead. Such an Action
+	// orchestrates: each of its steps is judged as it comes.
+	StepsFrom   *FieldRef `json:"stepsFrom,omitzero"`
+	FinallyFrom *FieldRef `json:"finallyFrom,omitzero"`
+	OutputsFrom *FieldRef `json:"outputsFrom,omitzero"`
 }
 
 // TraitsWhen makes an Action's traits heavier when When, a CEL expression
@@ -154,6 +160,17 @@ type Step struct {
 	Retry *StepRetry `json:"retry,omitzero"`
 	// ContinueOnError lets the others go on when it fails.
 	ContinueOnError bool `json:"continueOnError,omitzero"`
+	// Ask asks a person, in place of running an action. Only a step of a spec has it.
+	Ask *StepAsk `json:"ask,omitzero"`
+}
+
+// StepAsk is the question of a step: its answer is steps.<name>.outputs.value.
+type StepAsk struct {
+	// Type is InputText or InputChoice.
+	Type   string `json:"type"`
+	Prompt string `json:"prompt"`
+	// Options are what there is to choose from, for InputChoice.
+	Options []string `json:"options,omitzero"`
 }
 
 // StepRetry says how often a step that fails runs again, at most, and how long after it

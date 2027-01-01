@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/up1x/up1x/kernel/expr"
@@ -88,7 +89,7 @@ func (k *Kind) TypedOutputs(action string) map[string]string {
 // a Composition runs no plugin, so none bounds it.
 func (k *Kind) CheckTimeout(action string, ms int64) error {
 	a := k.Action(action)
-	if a == nil || ms == 0 || k.Spec.Owner.Compose {
+	if a == nil || ms == 0 || k.Spec.Owner.Compose && a.TimeoutFrom == nil {
 		return nil
 	}
 	longest, err := a.LongestTimeout()
@@ -314,6 +315,18 @@ func (d *definition) fieldRefs() {
 		}
 		if a.LogsFrom != nil {
 			check("logsFrom", a.LogsFrom.Path)
+		}
+		for _, f := range []struct {
+			name string
+			from *kinds.FieldRef
+		}{{"stepsFrom", a.StepsFrom}, {"finallyFrom", a.FinallyFrom}, {"outputsFrom", a.OutputsFrom}} {
+			if f.from == nil {
+				continue
+			}
+			check(f.name, f.from.Path)
+			if n, ok := d.specField(f.from.Path); ok && !slices.Contains(n.Keyword(KeywordTemplate), any(false)) {
+				d.add(at+"/"+f.name+"/path", fmt.Sprintf("%s.path names a field whose ${...} read what the steps give, which the kernel leaves as they are written only where the schema marks the field %s: false", f.name, KeywordTemplate))
+			}
 		}
 		if a.InputsFrom != nil {
 			check("inputsFrom", a.InputsFrom.Path)

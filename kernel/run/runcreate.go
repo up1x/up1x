@@ -139,15 +139,25 @@ func (iv *Invoker) createRun(ctx context.Context, inst *plugin.Instance, p plugi
 // that its new child Run child, which no Policy has judged yet, cannot be undone,
 // or "" when nobody wrote that, it was there already, or b is no orchestrator.
 func stepWarning(ctx context.Context, tx *store.Tx, b *binding, child Created) (string, error) {
-	if t := child.Status.Traits; b == nil || child.Existing || child.Spec.DryRun || t.Reversibility != kinds.Irreversible || t.Assumed {
+	text := cannotUndo(child)
+	if b == nil || text == "" {
 		return "", nil
 	}
 	if c, err := Get(ctx, tx, b.run); err != nil || !c.Status.Orchestrator {
 		return "", err
 	}
+	return b.masker.Text(text), nil
+}
+
+// cannotUndo returns the line that says that the child Run child, just made for a step, cannot
+// be undone, or "" when nobody wrote that or it was there already.
+func cannotUndo(child Created) string {
+	if t := child.Status.Traits; child.Existing || child.Spec.DryRun || t.Reversibility != kinds.Irreversible || t.Assumed {
+		return ""
+	}
 	step, _ := stepOf(child.Spec)
 	t := child.Spec.Target
-	return b.masker.Text(fmt.Sprintf("up1x: step %s runs %s of %s %s, which cannot be undone\n", step, child.Spec.Action, t.Kind, t.Name)), nil
+	return fmt.Sprintf("up1x: step %s runs %s of %s %s, which cannot be undone\n", step, child.Spec.Action, t.Kind, t.Name)
 }
 
 // targetKind returns the kind of the target t of run/create. A target

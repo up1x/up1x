@@ -224,8 +224,9 @@ The web server is gone, and you can delete the folder. The log of what ran stays
 
 - [Make your own kind](kinds.md) out of a tool that you use, or [out of a web API](packages.md), and
   run it with the same commands.
+- [Chain steps into a workflow](workflows.md), which runs your commands in order and asks in between.
 - [How up1x works](concepts.md) explains Policies, Secrets, and commands that you can run
   from any folder.
 - `up1x explain command` and `up1x explain service` list what each may have.
 - The finished file is in [`examples/runtime`](../examples/runtime/README.md), and the
-  [README](../README.md#read-more) leads to schedules, workflows and more.
+  [README](../README.md#read-more) leads to schedules and more.

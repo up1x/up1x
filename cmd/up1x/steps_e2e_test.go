@@ -474,7 +474,7 @@ func TestOnAServerAStepIsToldOnlyToWhoMaySeeItsTarget(t *testing.T) {
 	}{"joko": {joko.up1x, false, false}, "ani": {ani.up1x, true, false}, "siti": {siti.up1x, true, true}} {
 		r := tc.up1x("run", "breaks")
 		if r.code != 1 || strings.Contains(r.stderr, "Command/broken run Failed") != tc.step || strings.Contains(r.stderr, "hidden") != tc.log ||
-			!strings.Contains(r.stderr, "up1x: StepFailed: step broken failed: sh exited with exit code 3\n") {
+			!strings.Contains(r.stderr, "up1x: CallFailed: step broken failed: sh exited with exit code 3\n") {
 			t.Errorf("run by %s = %d %q %q, want the step told: %t, and its log: %t", who, r.code, r.stdout, r.stderr, tc.step, tc.log)
 		}
 	}

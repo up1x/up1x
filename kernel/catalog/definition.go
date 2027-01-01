@@ -6,6 +6,7 @@ import (
 	"maps"
 	"regexp"
 	"slices"
+	"strings"
 
 	"github.com/up1x/up1x/kernel/kinds"
 	"github.com/up1x/up1x/kernel/manifest"
@@ -219,6 +220,10 @@ func (d *definition) actions() {
 // steps checks what goes with the steps of the action a, written at at.
 func (d *definition) steps(a *kinds.Action, at string) {
 	list := "steps"
+	if a.StepsFrom != nil || a.FinallyFrom != nil || a.OutputsFrom != nil {
+		d.stepsFrom(a, at)
+		return
+	}
 	switch {
 	case len(a.Steps) == 0 && len(a.Finally) == 0:
 		return
@@ -235,6 +240,35 @@ func (d *definition) steps(a *kinds.Action, at string) {
 	}{{"timeout", a.Timeout != ""}, {"timeoutFrom", a.TimeoutFrom != nil}, {"maxTimeout", a.MaxTimeout != ""}} {
 		if f.set {
 			d.add(at+"/"+f.name, fmt.Sprintf("action %q has steps, each of which has a timeout of its own, so it has no %s", a.Name, f.name))
+		}
+	}
+}
+
+// stepsFrom checks what goes with the action a, written at at, that takes its steps, those of
+// finally or its outputs from the spec.
+func (d *definition) stepsFrom(a *kinds.Action, at string) {
+	if a.StepsFrom == nil {
+		d.add(at, fmt.Sprintf("action %q takes finally or outputs from the spec without stepsFrom, which goes with them", a.Name))
+		return
+	}
+	if !d.spec.Owner.Compose {
+		d.add(at+"/stepsFrom", fmt.Sprintf("action %q has stepsFrom, which only a kind with owner: { compose: true } has", a.Name))
+	}
+	if lc := d.spec.Lifecycle; a.Name != "" && (a.Name == lc.Converge || a.Name == lc.Delete || a.Name == lc.Adopt) {
+		d.add(at+"/stepsFrom", fmt.Sprintf("action %q of the lifecycle takes its steps from the spec, which is not supported yet; write steps", a.Name))
+	}
+	for _, f := range []struct {
+		name, why string
+		set       bool
+	}{
+		{"steps", "takes its steps from the spec", len(a.Steps) > 0},
+		{"finally", "takes its steps from the spec, so those of finally come from there through finallyFrom", len(a.Finally) > 0},
+		{"outputs", "takes its steps from the spec, so its outputs come from there through outputsFrom", a.Outputs != nil},
+		{"timeout", "has steps, each of which has a timeout of its own, and timeoutFrom bounds them all", a.Timeout != ""},
+		{"maxTimeout", "has steps, each of which has a timeout of its own, and timeoutFrom bounds them all", a.MaxTimeout != ""},
+	} {
+		if f.set {
+			d.add(at+"/"+f.name, fmt.Sprintf("action %q %s, so it has no %s", a.Name, f.why, f.name))
 		}
 	}
 }
@@ -258,6 +292,7 @@ func (d *definition) schemas() {
 	}
 	d.kind.SchemaDigest = digest
 	if len(s.Versions) > 0 {
+		d.stepDefs()
 		v := s.Versions[0].Schema
 		if v.Spec != nil {
 			d.kind.Schema = d.compile("/spec/versions/0/schema/spec", v.Spec, roleSpec)
@@ -290,6 +325,63 @@ func (d *definition) schemas() {
 			d.compile(fmt.Sprintf("/spec/events/%d/schema", i), e.Schema, roleEvent)
 		}
 	}
+}
+
+// stepDefs refuses the names of the definitions of steps among those of the schema of the spec,
+// and then describes the steps there.
+func (d *definition) stepDefs() {
+	for name := range member(d.spec.Versions[0].Schema.Spec, "$defs") {
+		if strings.HasPrefix(name, kinds.StepDefPrefix) {
+			d.add("/spec/versions/0/schema/spec/$defs/"+escapeToken(name), fmt.Sprintf("$defs has %s, but names that begin with %s are those of up1x", name, kinds.StepDefPrefix))
+		}
+	}
+	if err := describeSteps(d.spec); err != nil {
+		d.add("/spec/versions/0/schema/spec", err.Error())
+	}
+}
+
+// describeSteps describes the steps in the fields of the spec that the actions of s take them
+// from, where its schema does not, so that editors and up1x explain know them.
+func describeSteps(s *kinds.DefinitionSpec) error {
+	doc := s.Versions[0].Schema.Spec
+	described := false
+	for _, a := range s.Actions {
+		for _, from := range []*kinds.FieldRef{a.StepsFrom, a.FinallyFrom} {
+			if from == nil {
+				continue
+			}
+			names, _ := kinds.SpecPath(from.Path)
+			if out := withItems(doc, names); out != nil {
+				doc, described = out, true
+			}
+		}
+	}
+	if !described {
+		return nil
+	}
+	defs, err := kinds.StepDefs()
+	if err != nil {
+		return err
+	}
+	s.Versions[0].Schema.Spec = merged(doc, map[string]any{"$defs": merged(member(doc, "$defs"), defs)})
+	return nil
+}
+
+// withItems returns a copy of the schema doc in which the items of the field at names are steps,
+// or nil when there is no such field or doc says what they are.
+func withItems(doc map[string]any, names []string) map[string]any {
+	if doc == nil || len(names) == 0 && doc["items"] != nil {
+		return nil
+	}
+	if len(names) == 0 {
+		return merged(doc, map[string]any{"items": map[string]any{"$ref": kinds.StepItemRef}})
+	}
+	props := member(doc, "properties")
+	field := withItems(member(props, names[0]), names[1:])
+	if field == nil {
+		return nil
+	}
+	return merged(doc, map[string]any{"properties": merged(props, map[string]any{names[0]: field})})
 }
 
 // compile compiles the schema doc written at ptr, which plays role, and

@@ -134,8 +134,8 @@ type Request struct {
 	// Composed reports a child Run of a Run on a Composition, whose key is
 	// <parentRun>/<id>: it inherits the decision of its parent.
 	Composed bool
-	// Step is the name of the step of the action of a Composition that a child Run is, or
-	// empty for a child that its converge or its delete runs, and Claim what that action says
+	// Step is the name of the step that a child Run that the kernel makes is, or
+	// empty for a child that the converge or the delete of a Composition runs, and Claim what that action says
 	// of its steps, for what the action of the target leaves open.
 	Step  string
 	Claim kinds.Traits
@@ -217,7 +217,7 @@ func runnable(ctx context.Context, tx *store.Tx, req *Request, k *catalog.Kind, 
 	if !ok {
 		return info, errorf(CodeInvalidInput, ReasonUnknownAction, "%s has no action %s%s", k.Name(), action, k.MeantAction(action))
 	}
-	if req.DryRun && k.Composition() != nil {
+	if req.DryRun && k.Composition() != nil && !k.Orchestrates(action) {
 		return info, errorf(CodeInvalidInput, ReasonNotSupported, "a dry run of %s of %s, a Composition, is not supported yet", action, k.Name())
 	}
 	if err := k.CheckTimeout(action, req.TimeoutMs); err != nil {
@@ -596,16 +596,16 @@ func prior(ctx context.Context, tx *store.Tx, req Request, spec kinds.RunSpec, d
 	if found, ok, err = redriven(ctx, tx, req, spec, digest); err != nil || ok || !req.Orchestrated && !req.Composed || mayRetry(traits) {
 		return found, ok, err
 	}
-	return Created{}, false, noRetry(ctx, tx, spec, req.Composed)
+	return Created{}, false, noRetry(ctx, tx, spec, req.Composed || req.Step != "")
 }
 
 // noRetry refuses a new child Run, spec, on an action
 // that is not idempotent, when an earlier child of the same parent on the
 // same target and action failed, was cancelled or expired, or went stale after
 // it was invoked. A plugin that orchestrates writes the key as it likes, so the new
-// one would run the action again whatever its key. The kernel writes that of a child of a
-// Composition, composed, so there only the same step again is.
-func noRetry(ctx context.Context, tx *store.Tx, spec kinds.RunSpec, composed bool) error {
+// one would run the action again whatever its key. The kernel writes that of a step that it
+// runs itself, byKernel, so there only the same step again is.
+func noRetry(ctx context.Context, tx *store.Tx, spec kinds.RunSpec, byKernel bool) error {
 	step, _ := stepOf(spec)
 	runs, err := withLabels(ctx, tx, map[string]string{LabelTarget: spec.Target.UID})
 	if err != nil {
@@ -617,7 +617,7 @@ func noRetry(ctx context.Context, tx *store.Tx, spec kinds.RunSpec, composed boo
 			(p != kinds.PhaseFailed && p != kinds.PhaseCancelled && p != kinds.PhaseExpired && (p != kinds.PhaseStale || !c.Status.Invoked)) {
 			continue
 		}
-		if other, _ := stepOf(c.Spec); composed && other != step {
+		if other, _ := stepOf(c.Spec); byKernel && other != step {
 			continue
 		}
 		return errorf(CodeDenied, ReasonRetryNotIdempotent,
@@ -665,7 +665,7 @@ func SubjectOf(rec store.Record, res *render.Result, action string, inputs map[s
 		Traits:          info.Traits,
 		TimeoutMs:       info.TimeoutMs,
 		TotalTimeoutMs:  info.TotalTimeoutMs,
-		Calls:           res.Calls,
+		Calls:           res.CallsOf(action),
 		SchemaVersion:   res.Kind.APIVersion(),
 		SchemaDigest:    res.Kind.SchemaDigest,
 		PolicyDigest:    policyDigest,

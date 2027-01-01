@@ -111,6 +111,9 @@ workflows:
   passes:
     inputs: { properties: { password: { type: string, x-up1x-sensitive: true } } }
     steps: [{ name: login, target: command/login, action: run, with: { password: "${inputs.password}" } }]
+  outer:
+    inputs: { properties: { password: { type: string, x-up1x-sensitive: true } } }
+    steps: [{ name: passes, target: workflow/passes, action: run, with: { password: "${inputs.password}" } }]
   signs: { steps: [{ name: login, target: command/login, action: run, with: { password: { secret: db, key: value } } }] }
 ---
 apiVersion: up1x.dev/v1alpha1
@@ -159,9 +162,11 @@ func TestASecretInputReachesTheCommandAndNothingElse(t *testing.T) {
 			t.Errorf("up1x run login --with %s = %d %q, want it to fail and say why", in, r.code, r.stderr)
 		}
 	}
-	// The value that the kernel keeps for the Run of a Workflow is not that of its steps.
-	if r := w.up1x(nil, "run", "passes", "--with", "password=hunter2-value"); r.code != 1 || !strings.Contains(r.stderr, "which the spec of command/login does not, nor, for a step, the object or the Run whose step it is") {
-		t.Errorf("a secret input of a Workflow passed on = %d %q, want it to fail and say why", r.code, r.stderr)
+	// A Workflow passes on the secret input that it got, also through another.
+	for _, name := range []string{"passes", "outer"} {
+		w.must("run", name, "--with", "password=hunter2-value")
+		rs := w.runsOf("login", "run")
+		wantRan("the Workflow "+name, w.must("logs", runNameOf(rs[len(rs)-1])).stdout, "password ***, login \n")
 	}
 	if got := w.got(); got != strings.Repeat("right\n", ran) {
 		t.Errorf("the Command ran with a Secret that it does not name: %q", got)

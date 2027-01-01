@@ -23,6 +23,7 @@ func probedFiles(props, compose, actions string) map[string]string {
 		"    - { name: up, traits: { effect: write, reversibility: reversible, idempotent: true, privilege: user, runsPrograms: false } }\n"
 	files["pkgs/svc/defs/team.yaml"] = strings.TrimSuffix(composedKind("Team", "teams", "note: { type: string }", ""), "  compose:\n") +
 		"  actions:\n    - { name: tell, steps: [{ target: node/box, action: notify }] }\n"
+	files["pkgs/svc/defs/plan.yaml"] = planKind
 	files["pkgs/svc/defs/crew.yaml"] = composedKind("Crew", "crews", "note: { type: string }",
 		"    - { id: job, template: { apiVersion: svc.example.com/v1, kind: Job, spec: {} } }\n")
 	return files
@@ -44,7 +45,8 @@ func TestAConvergeByStepsWaitsForThatOfWhatItRunsStepsOn(t *testing.T) {
 			props: "folder: { type: string, format: up1x-dir }", spec: `{"folder": "pages"}`,
 			actions: steps + "[{ target: node/box, action: notify, with: { args: [\"${self.dir}/${self.spec.folder.digest}.tar\", \"${self.spec.folder.path}\"] } }]\n",
 		},
-		"a step of a child that converges": {actions: steps + "[{ target: node/box, action: notify }]\n", kind: "Crew"},
+		"a step that the spec of an object holds": {actions: steps + "[{ target: plan/blue, action: run }]\n"},
+		"a step of a child that converges":        {actions: steps + "[{ target: node/box, action: notify }]\n", kind: "Crew"},
 	} {
 		for ends, phase := range map[string]kinds.Phase{"succeeds": kinds.PhaseSucceeded, "fails": kinds.PhaseFailed} {
 			t.Run(name+" that "+ends, func(t *testing.T) {
@@ -54,6 +56,9 @@ func TestAConvergeByStepsWaitsForThatOfWhatItRunsStepsOn(t *testing.T) {
 					t.Fatal(err)
 				}
 				e.converge(e.object("Node", "free", `{}`), e.object("Team", "blue", `{}`))
+				if name == "a step that the spec of an object holds" {
+					e.apply(e.object("Plan", "blue", `{"steps": [{"target": "node/box", "action": "notify"}]}`))
+				}
 				file := filepath.Join(t.TempDir(), "go")
 				test := `{"do": "wait", "file": "` + file + `"}`
 				if phase == kinds.PhaseFailed {

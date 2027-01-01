@@ -1089,6 +1089,44 @@ func TestAnOrchestratorWhoseCallsAreNotKnownAsksForThemBeforeItIsJudged(t *testi
 	}
 }
 
+func TestACallNamesItsTargetAsAReferenceDoes(t *testing.T) {
+	e, a := newFlowEnv(t, "")
+	e.start()
+	target := e.step("a", `{"do": "succeed"}`)
+	spec := func(call string) string {
+		return `{"test": {"do": "orchestrate", "steps": [{"id": "one", "target": {"apiVersion": "flows.example.com/v1", "kind": "Step", "name": "a"}, "action": "do"}], "calls": [` + call + `]}}`
+	}
+	const call = `{"target": "step/a", "action": "do"}`
+	wantCalls := func(f store.Record) {
+		t.Helper()
+		r, _, err := render.ReadRendered(e.objectRecord(f.Object.Key()))
+		want := render.StaticCall{APIVersion: "flows.example.com/v1", Kind: "Step", Name: "a", Action: "do"}
+		if err != nil || len(r.Calls) != 1 || r.Calls[0].StaticCall != want || r.Calls[0].UID != target.Object.Metadata.UID {
+			t.Errorf("calls = %+v (%v), want the one of Step a", r.Calls, err)
+		}
+	}
+	// An apply asks the plugin, and a Run does for an object that no apply asked about.
+	f := e.mustFlow(a, spec(call))
+	wantCalls(f)
+	e.awaitPhase(e.submit(f, "run", runOptions{}), kinds.PhaseSucceeded)
+	g := e.objectOf("flows.example.com/Flow", "g", spec(call))
+	e.awaitPhase(e.submit(g, "run", runOptions{}), kinds.PhaseSucceeded)
+	wantCalls(g)
+	for name, tt := range map[string]struct{ call, msg string }{
+		"no-kind": {`{"target": "stp/a", "action": "do"}`, "target stp/a: "},
+		"no-name": {`{"target": "step", "action": "do"}`, "a target is <kind>/<name>"},
+		"twice":   {`{"target": "step/a", "name": "a", "action": "do"}`, "also by kind and name"},
+	} {
+		if _, err := e.flow(a, principal.User("budi"), spec(tt.call)); err == nil || !strings.Contains(err.Error(), tt.msg) {
+			t.Errorf("apply with the call %s: err = %v, want %q", tt.call, err, tt.msg)
+		}
+		f := e.objectOf("flows.example.com/Flow", name, spec(tt.call))
+		if c := e.awaitPhase(e.submit(f, "run", runOptions{}), kinds.PhaseFailed); c.Status.Error.Reason != run.ReasonInvalidSpec || !strings.Contains(c.Status.Error.Message, tt.msg) {
+			t.Errorf("run with the call %s: error = %+v, want %q", tt.call, c.Status.Error, tt.msg)
+		}
+	}
+}
+
 func TestAnOrchestratorWhoseCallsDoNotRenderFailsBeforeItIsJudged(t *testing.T) {
 	e, _ := newFlowEnv(t, "")
 	f := e.objectOf("flows.example.com/Flow", "f", `{"test": {"do": "orchestrate", "steps": [], "calls": [{"apiVersion": "flows.example.com/v1", "kind": "Nope", "name": "x", "action": "do"}]}}`)

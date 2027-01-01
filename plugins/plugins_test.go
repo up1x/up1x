@@ -16,8 +16,9 @@ func TestAPluginThatIsNotNamedOrNotThereIsAMistakeInTheCall(t *testing.T) {
 		args []string
 		want string
 	}{
-		"no name":         {nil, "needs the name of a plugin of up1x: events, exec, flow, http, runtime"},
+		"no name":         {nil, "needs the name of a plugin of up1x: events, exec, http, runtime"},
 		"an unknown name": {[]string{"nothing"}, `no plugin "nothing"`},
+		"one without":     {[]string{"flow"}, `no plugin "flow"`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

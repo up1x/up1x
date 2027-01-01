@@ -73,7 +73,11 @@ func (u Unattended) Evaluate(ctx context.Context, tx *store.Tx, env Env, owner p
 	if err != nil {
 		return policy.Decision{}, err
 	}
-	if k.Spec != nil {
+	switch {
+	case k.Spec == nil:
+	case k.Spec.Owner.Plugin == "":
+		req.CreatedBy = principal.Kernel
+	default:
 		req.CreatedBy = principal.CreatedByPlugin(k.Spec.Owner.Plugin)
 	}
 	last := u.Steps[len(u.Steps)-1]
@@ -85,7 +89,7 @@ func (u Unattended) Evaluate(ctx context.Context, tx *store.Tx, env Env, owner p
 	if err != nil {
 		return policy.Decision{}, err
 	}
-	if in := res.Inputs(last.Action); in != nil && stepsOf(res.Kind, last.Action) != nil {
+	if in := res.Inputs(last.Action); in != nil && res.Steps(last.Action) != nil {
 		req.Inputs = map[string]any{}
 		for _, name := range in.Root().Properties() {
 			req.Inputs[name] = map[string]any{expr.UnknownKey: []any{"inputs." + name}}

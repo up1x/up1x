@@ -30,6 +30,8 @@ func TestAScheduleThatWillNotRunByItselfIsWarnedOf(t *testing.T) {
 	const root = "up1x: 1\nproject: { name: shop }\n" +
 		"commands:\n  backup: { argv: [\"true\"] }\n  tidy: { argv: [\"true\"] }\n" +
 		"workflows:\n  night:\n    steps:\n      - { name: look, target: host/local, action: probe }\n      - parallel:\n          - { name: clean, target: command/tidy, action: run }\n" +
+		"  morning: { steps: [{ target: workflow/tidies, action: run }] }\n" +
+		"  tidies: { steps: [{ target: host/local, action: probe }], finally: [{ target: command/tidy, action: run }] }\n" +
 		"sources:\n  nightly: { type: cron, schedule: \"0 2 * * *\" }\npackages: [./pkgs/site]\nsites: { blog: {} }\n"
 	w.write("pkgs/site/up1x-package.yaml", publishPackage)
 	trigger := func(target, action string) string {
@@ -38,7 +40,7 @@ func TestAScheduleThatWillNotRunByItselfIsWarnedOf(t *testing.T) {
 	allow := func(via string) string {
 		return "policies:\n  - { name: save-runs, kind: Command, action: run, via: " + via + ", allow: true }\n"
 	}
-	// allowIf is allow for the Runs that the plugin by makes at depth for the Trigger.
+	// allowIf is allow for the Runs that by makes at depth for the Trigger.
 	allowIf := func(via, by string, depth int) string {
 		return strings.Replace(allow(via), "allow: true", fmt.Sprintf(`when: "run.createdBy == '%s' && run.depth == %d && run.onBehalfOf == 'trigger.events.up1x.dev/save'", allow: true`, by, depth), 1)
 	}
@@ -55,8 +57,11 @@ func TestAScheduleThatWillNotRunByItselfIsWarnedOf(t *testing.T) {
 		"a Workflow":                                     {trigger("workflow/night", "run"), "the step clean of workflow/night, which Trigger/save runs, waits for an approval each time: nothing says that it can be undone", `via: orchestrator, when: "object.metadata.name == 'tidy'", allow: true }`},
 		"a Workflow whose step a Policy allows":          {trigger("workflow/night", "run") + allow("orchestrator"), "", ""},
 		"a Command that a Policy allows for the Trigger": {trigger("command/backup", "run") + allowIf("event", "plugin:events", 0), "", ""},
-		"a Workflow whose step a Policy allows for it":   {trigger("workflow/night", "run") + allowIf("orchestrator", "plugin:flow", 1), "", ""},
-		"a Workflow that a Policy denies":                {trigger("workflow/night", "run") + "policies: [{ name: no, kind: Workflow, action: run, deny: not at night }]\n", "", ""},
+		"a Workflow whose step a Policy allows for it":   {trigger("workflow/night", "run") + allowIf("orchestrator", "kernel", 1), "", ""},
+		"finally of a Workflow": {
+			trigger("workflow/morning", "run"), "the step step-1/finally-1 of workflow/morning, which Trigger/save runs, waits for an approval each time: nothing says that it can be undone", "allow: true }",
+		},
+		"a Workflow that a Policy denies": {trigger("workflow/night", "run") + "policies: [{ name: no, kind: Workflow, action: run, deny: not at night }]\n", "", ""},
 		"steps of a kind": {
 			trigger("site/blog", "publish"),
 			"the Run of site/blog that Trigger/save makes waits for an approval each time: Host/local: nothing says that it can be undone",

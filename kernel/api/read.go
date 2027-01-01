@@ -718,13 +718,13 @@ func (s *Server) filesSchema() (FilesSchema, error) {
 	if err != nil {
 		return FilesSchema{}, err
 	}
-	files, err := in.Catalog.FilesSchema()
-	if err != nil {
-		return FilesSchema{}, err
-	}
 	var builtIn []manifest.Manifest
 	for _, p := range in.Packages {
 		builtIn = append(builtIn, p.Objects(kinds.Profile(in.Project.Profile))...)
+	}
+	files, err := in.Catalog.FilesSchema(builtIn)
+	if err != nil {
+		return FilesSchema{}, err
 	}
 	pkg, err := in.Catalog.PackageSchema(builtIn)
 	return FilesSchema{Schema: files, PackageSchema: pkg}, err

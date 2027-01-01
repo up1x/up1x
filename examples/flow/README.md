@@ -1,7 +1,7 @@
 # flow
 
-A release in three steps, with the kind `Workflow` of the Package
-[`flow`](../../plugins/flow/README.md): it builds, runs two checks side by side, and
+A release in three steps, with the kind
+[`Workflow`](../../docs/workflows.md): it builds, runs two checks side by side, and
 deploys. A Policy makes the last step wait for your approval.
 
 ```sh

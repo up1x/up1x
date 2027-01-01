@@ -47,7 +47,12 @@ func byHand(ctx context.Context, tx *store.Tx, c Created, env Env) (bool, error)
 		if err != nil || !ok {
 			return false, err
 		}
-		if own, err := shapedByHand(ctx, tx, env, s.Principal, rec); err != nil || !own {
+		if j := next.Status.Judged; j != nil && next.Status.Orchestrator {
+			// Its steps are those of the spec that was judged, whoever shaped it since.
+			if !j.ByHand {
+				return false, nil
+			}
+		} else if own, err := shapedByHand(ctx, tx, env, s.Principal, rec); err != nil || !own {
 			return false, err
 		}
 		c = next
@@ -222,6 +227,9 @@ func agentsAbove(ctx context.Context, tx *store.Tx, c Created, env Env) (wrote, 
 				var more []string
 				more, err = agentsOf(ctx, tx, env, rec)
 				*made = append(*made, more...)
+				if j := next.Status.Judged; j != nil {
+					*made = append(*made, j.Agents...)
+				}
 			}
 		case inputs && s.RetryOf != "":
 			made = &chose

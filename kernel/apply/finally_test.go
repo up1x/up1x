@@ -87,8 +87,8 @@ func TestFinallyRunsHoweverTheStepsEnded(t *testing.T) {
 			kinds.PhaseFailed,
 			[]any{"Failed", "Skipped", "Skipped"},
 		},
-		{`{"two": "fail"}`, "one Succeeded, two Failed, undo Succeeded, finally-3 Succeeded", "step two failed: failed on purpose", kinds.PhaseFailed, []any{"Succeeded", "Skipped", "Failed"}},
-		{`{"undo": "fail"}`, "one Succeeded, two Succeeded, undo Failed, finally-3 Succeeded", "step undo failed: failed on purpose", kinds.PhaseFailed, []any{"Succeeded", "Skipped", "Succeeded"}},
+		{`{"two": "fail"}`, "one Succeeded, two Failed, undo Succeeded, finally-3 Succeeded", "step two failed: failed on purpose; the steps that succeeded: [one]", kinds.PhaseFailed, []any{"Succeeded", "Skipped", "Failed"}},
+		{`{"undo": "fail"}`, "one Succeeded, two Succeeded, undo Failed, finally-3 Succeeded", "step undo failed: failed on purpose; the steps that succeeded: [one, two]", kinds.PhaseFailed, []any{"Succeeded", "Skipped", "Succeeded"}},
 		{
 			`{"one": "fail", "undo": "fail"}`, "one Failed, undo Failed, failed Succeeded, finally-3 Succeeded",
 			"step one failed: failed on purpose; step undo failed: failed on purpose", kinds.PhaseFailed,
@@ -127,7 +127,7 @@ func TestFinallyRunsWhenTheTargetOfAStepIsGone(t *testing.T) {
 	touch(t, file)
 	c := e.settled(name)
 	const gone = ": its target is Node other, which does not exist"
-	if c.Status.Phase != kinds.PhaseFailed || c.Status.Error.Message != "step last"+gone+"; step gone"+gone || stepsRun(c) != "wait Succeeded, undo Succeeded, end Succeeded" {
+	if c.Status.Phase != kinds.PhaseFailed || c.Status.Error.Message != "step last"+gone+"; step gone"+gone+"; the steps that succeeded: [wait]" || stepsRun(c) != "wait Succeeded, undo Succeeded, end Succeeded" {
 		t.Errorf("go = %s %+v after %q, want it to fail at last, then at gone", c.Status.Phase, c.Status.Error, stepsRun(c))
 	}
 	if diff := cmp.Diff([]any{"Failed"}, e.toldBy(name, "undo")); diff != "" {
@@ -572,7 +572,7 @@ func TestFinallyGoesByTheSpecThatWasJudged(t *testing.T) {
 			}
 			touch(t, file)
 			c := e.settled(name)
-			if c.Status.Phase != kinds.PhaseFailed || c.Status.Error.Message != tt.message || stepsRun(c) != tt.steps || c.Status.Judged != nil {
+			if c.Status.Phase != kinds.PhaseFailed || c.Status.Error.Message != tt.message+"; the steps that succeeded: [pack]" || stepsRun(c) != tt.steps || c.Status.Judged != nil {
 				t.Fatalf("go = %s %+v after %q, want it to fail with %q after %q", c.Status.Phase, c.Status.Error, stepsRun(c), tt.message, tt.steps)
 			}
 			if diff := cmp.Diff([]any{"/srv/a", "Succeeded", "Failed"}, e.toldBy(name, "clean")); diff != "" {
@@ -620,5 +620,29 @@ func TestTheFinallyOfAStepOnAChildGoesByTheSpecThatWasJudged(t *testing.T) {
 	}
 	if diff := cmp.Diff([]any{"/srv/a"}, e.toldBy(in.Record.Object.Metadata.Name, "undo")); diff != "" {
 		t.Errorf("what finally cleans up (-want +got):\n%s", diff)
+	}
+}
+
+func TestAStepThatMayFailDoesNotHideThatTheSpecChanged(t *testing.T) {
+	t.Parallel()
+	for name, tt := range map[string]struct{ finally, spec, message, steps string }{
+		"another spec":                {"", `{"file": "FILE", "folder": "/srv/b"}`, "the spec of Job shop changed since the Run was judged", "pack Succeeded"},
+		"another spec, with finally":  {"      finally: [{ name: undo, target: node/box, action: notify }]\n", `{"file": "FILE", "folder": "/srv/b"}`, "the spec of Job shop changed since the Run was judged", "pack Succeeded, undo Succeeded"},
+		"a spec that does not render": {"      finally: [{ name: undo, target: node/box, action: notify }]\n", `{"file": "FILE", "folder": "${refs['app/none'].status.outputs.host}"}`, "Job shop does not render", "pack Succeeded, undo Succeeded"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			file := filepath.Join(t.TempDir(), "go")
+			spec := strings.ReplaceAll(tt.spec, "FILE", file)
+			e, job := newJobEnv(t, "file: { type: string }, folder: { type: string }", `{"file": "`+file+`", "folder": "/srv/a"}`,
+				"    - name: go\n      steps: [{ name: pack, target: node/box, action: notify, with: { do: wait, file: \"${self.spec.file}\" } }, { name: next, continueOnError: true, target: node/box, action: notify }]\n"+tt.finally)
+			name := e.begin(job, nil, file)
+			e.saves(spec)
+			touch(t, file)
+			c := e.settled(name)
+			if c.Status.Phase != kinds.PhaseFailed || !strings.HasPrefix(c.Status.Error.Message, "step next: "+tt.message) || stepsRun(c) != tt.steps {
+				t.Errorf("go = %s %+v after %s, want it to fail with %q after %s", c.Status.Phase, c.Status.Error, stepsRun(c), tt.message, tt.steps)
+			}
+		})
 	}
 }

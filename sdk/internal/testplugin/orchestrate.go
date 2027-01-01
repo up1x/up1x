@@ -180,7 +180,7 @@ func count(v any) int {
 }
 
 // calls names the calls of an object from spec.test.steps, or from
-// spec.test.calls when it is given, each {apiVersion, kind, name, action,
+// spec.test.calls when it is given, each {target, apiVersion, kind, name, action,
 // retry, timeoutMs, field}.
 func calls(_ context.Context, o sdk.Object) ([]sdk.StaticCall, error) {
 	t, _ := o.Spec["test"].(map[string]any)
@@ -189,6 +189,7 @@ func calls(_ context.Context, o sdk.Object) ([]sdk.StaticCall, error) {
 		for _, c := range list {
 			m, _ := c.(map[string]any)
 			sc := sdk.StaticCall{}
+			sc.Target, _ = m["target"].(string)
 			sc.APIVersion, _ = m["apiVersion"].(string)
 			sc.Kind, _ = m["kind"].(string)
 			sc.Name, _ = m["name"].(string)

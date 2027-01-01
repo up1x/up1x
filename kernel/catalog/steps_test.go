@@ -211,6 +211,14 @@ func TestAMistakeInAStepIsRefusedWhereItIsWritten(t *testing.T) {
 			`{ target: host/local, action: exec, with: { args: ["${inputs.nte}"] } }`, `, inputs: { type: object, properties: { note: { type: string } } }`,
 			`"${inputs.nte}"`, `undefined field 'nte'; did you mean "note"?`,
 		},
+		"input of an action that takes none": {
+			`{ target: host/local, action: exec, with: { args: ["${inputs.any}"] } }`, "",
+			`"${inputs.any}"`, `undefined field 'any'`,
+		},
+		"input of an action that takes none, in outputs": {
+			`{ target: host/local, action: look }`, `, outputs: { any: "${inputs.any}" }`,
+			`any: "${inputs.any}"`, `undefined field 'any'`,
+		},
 		"name of an action": {
 			`{ target: host/local, action: exce }`, "",
 			`action: exce`, `tool.example.com/Host has no action "exce"; did you mean "exec"?`,
@@ -502,12 +510,22 @@ func TestAStepOfFinallyReadsEveryStep(t *testing.T) {
 func TestWhatGoesWithSteps(t *testing.T) {
 	t.Parallel()
 	const step = "steps: [{ target: host/local, action: look }]"
+	const plain = "  versions: [{ name: v1, schema: { spec: { type: object, properties: { list: { type: array, x-up1x-template: false } } } } }]\n"
 	for name, tt := range map[string]struct{ body, msg string }{
-		"finally alone":    {"  actions: [{ name: make, finally: [{ target: host/local, action: look }] }]\n", "has finally without steps"},
-		"timeout":          {"  actions: [{ name: make, " + step + ", timeout: 1h }]\n", "so it has no timeout"},
-		"output of status": {"  versions: [{ name: v1, schema: { status: { type: object, properties: { size: { type: integer } } } } }]\n  lifecycle: { converge: make }\n  actions: [{ name: make, " + step + ", outputs: { size: \"${self.metadata.name}\" } }]\n", "status.outputs: the expression gives string, want integer"},
-		"composeStatus":    {"  lifecycle: { converge: make }\n  composeStatus: { ready: \"true\" }\n  actions: [{ name: make, " + step + " }]\n", "so there is no composeStatus"},
-		"adopt":            {"  lifecycle: { adopt: make }\n  actions: [{ name: make, " + step + " }]\n", "an adopt by steps is not supported yet"},
+		"finally alone":                         {"  actions: [{ name: make, finally: [{ target: host/local, action: look }] }]\n", "has finally without steps"},
+		"timeout":                               {"  actions: [{ name: make, " + step + ", timeout: 1h }]\n", "so it has no timeout"},
+		"output of status":                      {"  versions: [{ name: v1, schema: { status: { type: object, properties: { size: { type: integer } } } } }]\n  lifecycle: { converge: make }\n  actions: [{ name: make, " + step + ", outputs: { size: \"${self.metadata.name}\" } }]\n", "status.outputs: the expression gives string, want integer"},
+		"composeStatus":                         {"  lifecycle: { converge: make }\n  composeStatus: { ready: \"true\" }\n  actions: [{ name: make, " + step + " }]\n", "so there is no composeStatus"},
+		"steps from a field that is not there":  {"  actions: [{ name: make, stepsFrom: { path: spec.list } }]\n", "names no field of the spec schema"},
+		"steps from a field that is rendered":   {"  versions: [{ name: v1, schema: { spec: { type: object, properties: { list: { type: array } } } } }]\n  actions: [{ name: make, stepsFrom: { path: spec.list } }]\n", "x-up1x-template: false"},
+		"steps from the spec and written":       {plain + "  actions: [{ name: make, stepsFrom: { path: spec.list }, " + step + " }]\n", "takes its steps from the spec, so it has no steps"},
+		"steps from the spec, and outputs":      {plain + "  actions: [{ name: make, stepsFrom: { path: spec.list }, outputs: { a: b } }]\n", "through outputsFrom, so it has no outputs"},
+		"steps from the spec, and a timeout":    {plain + "  actions: [{ name: make, stepsFrom: { path: spec.list }, timeout: 1h }]\n", "so it has no timeout"},
+		"finally from the spec alone":           {plain + "  actions: [{ name: make, finallyFrom: { path: spec.list } }]\n", "without stepsFrom"},
+		"a converge with steps from the spec":   {plain + "  lifecycle: { converge: make }\n  actions: [{ name: make, stepsFrom: { path: spec.list } }]\n", "not supported yet"},
+		"steps from the spec that orchestrates": {plain + "  actions: [{ name: make, orchestrates: true, stepsFrom: { path: spec.list } }]\n", "orchestrates"},
+		"steps under a name that up1x gives":    {"  versions: [{ name: v1, schema: { spec: { type: object, $defs: { up1x.step: { type: object } }, properties: { list: { type: array, x-up1x-template: false, items: { $ref: \"#/$defs/up1x.step\" } } } } } }]\n  actions: [{ name: make, stepsFrom: { path: spec.list } }]\n", "names that begin with up1x. are those of up1x"},
+		"adopt":                                 {"  lifecycle: { adopt: make }\n  actions: [{ name: make, " + step + " }]\n", "an adopt by steps is not supported yet"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -519,6 +537,9 @@ func TestWhatGoesWithSteps(t *testing.T) {
 	files := stepFiles(backup)
 	files["pkgs/tool/defs/host.yaml"] += "    - { name: all, " + step + ", traits: " + userTraits + " }\n"
 	wantProblem(t, install(t, files, nil).err, "pkgs/tool/defs/host.yaml", "has steps, which only a kind with owner: { compose: true } has")
+	files = stepFiles(backup)
+	files["pkgs/tool/defs/host.yaml"] += "    - { name: all, stepsFrom: { path: spec.os }, traits: " + userTraits + " }\n"
+	wantProblem(t, install(t, files, nil).err, "pkgs/tool/defs/host.yaml", "has stepsFrom, which only a kind with owner: { compose: true } has")
 }
 
 func TestALifecycleByStepsHasNoChildWithOneOfItsOwn(t *testing.T) {

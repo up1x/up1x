@@ -323,7 +323,8 @@ func (r *Renderer) prepare(ctx context.Context, in Input, child *childOf) (*Prep
 	for _, t := range p.refs {
 		deps[refTo(t.kind, t.name)] = true
 	}
-	for _, ref := range slices.Concat(r.callTargets(in), stepTargets(k)) {
+	p.specCalls()
+	for _, ref := range slices.Concat(r.callTargets(p.in), stepTargets(k)) {
 		deps[ref] = true
 	}
 	walk(k.Schema.Root(), p.spec.Value(), "", func(n schema.Node, v any, ptr string) bool {
@@ -423,6 +424,22 @@ type Result struct {
 	// inputs holds the compiled inputs schemas that actions take from the
 	// spec, by action.
 	inputs map[string]*schema.Schema
+	// specSteps holds the steps that actions take from the spec, by action, and specCalls
+	// which of Calls are theirs.
+	specSteps map[string]*catalog.ComposedAction
+	specCalls map[string][]Call
+}
+
+// Steps returns the steps of the action, which its Definition writes or the spec holds, or nil
+// when it has none.
+func (res *Result) Steps(action string) *catalog.ComposedAction {
+	if s := res.specSteps[action]; s != nil {
+		return s
+	}
+	if comp := res.Kind.Composition(); comp != nil {
+		return comp.Actions[action]
+	}
+	return nil
 }
 
 // Status is the status the kernel writes for an object of a kind that it

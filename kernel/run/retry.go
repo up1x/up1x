@@ -225,7 +225,7 @@ func redrivableCalls(ctx context.Context, tx *store.Tx, env Env, rec store.Recor
 	if err != nil {
 		return err
 	}
-	if stepsOf(res.Kind, old.Spec.Action) != nil {
+	if res.Steps(old.Spec.Action) != nil {
 		if err := redrivableSteps(ctx, tx, env, rec, res, old, inputs, earlier, runs); err != nil {
 			return err
 		}

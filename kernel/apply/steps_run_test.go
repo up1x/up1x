@@ -161,7 +161,7 @@ func TestWhenTellsWhetherAStepRuns(t *testing.T) {
 	// One that cannot be told is no step to skip. When that shows before the first step, none runs.
 	for action, want := range map[string]struct{ ran, msg string }{
 		"broken": {"", "step second: when: no such key: level"},
-		"late":   {"first Succeeded", "step second: when: no such key: ok"},
+		"late":   {"first Succeeded", "step second: when: no such key: ok; the steps that succeeded: [first]"},
 		"odd":    {"", "step first: when gives yes, not a bool"},
 	} {
 		c := e.runWith(job, action, `{}`)
@@ -266,7 +266,7 @@ func TestAStepWhoseTargetIsNotThereFails(t *testing.T) {
 		}
 		touch(t, file)
 		c := e.settled(name)
-		if c.Status.Phase != kinds.PhaseFailed || c.Status.Error.Message != "step last: its target is Node other, which does not exist" || stepsRun(c) != "wait Succeeded" {
+		if c.Status.Phase != kinds.PhaseFailed || c.Status.Error.Message != "step last: its target is Node other, which does not exist; the steps that succeeded: [wait]" || stepsRun(c) != "wait Succeeded" {
 			t.Errorf("begin = %s %+v after %q, want it to fail at last", c.Status.Phase, c.Status.Error, stepsRun(c))
 		}
 	})

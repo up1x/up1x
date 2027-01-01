@@ -12,6 +12,9 @@ one plugin starts with its name.
 - Write `when` in place of `if` in `policies`, in the steps of a Workflow and in `traitsWhen` of a Definition.
 - In `policies`, write `effect: write` in place of `when: write`, also for `none` and `read`, and `reversibility: irreversible` in place of `when: irreversible`.
 - In an action of a kind that you compose, write `steps` in place of `calls`: `{ name: up, target: compose/<child>, action: up }`. Give the inputs of a step in its `with`.
+- In a Workflow, a step reads and `needs` only steps written before it, and Workflows that run each other refuse the apply.
+- A Workflow that fails has the reason `CallFailed` in place of `StepFailed`, and its steps have `run.createdBy == 'kernel'` in place of `plugin:flow` in a Policy.
+- A `backoff` or `timeout` of a step is of whole hours, minutes and seconds: write `1s` in place of `500ms`.
 - Write `metadata: { annotations: { up1x.dev/ownership: observed } }` in place of `metadata: { ownership: observed }`, for what up1x only reads.
 
 ### Added
@@ -23,13 +26,15 @@ one plugin starts with its name.
 - `up1x kernel stop` stops the kernel of the workspace once no Run is Running.
 - `up1x workspace remove` forgets one workspace, with its store, and leaves your own files.
 - Expressions have functions on text, such as `split`, `trim`, `replace` and `lowerAscii`: [the list](https://github.com/up1x/up1x/blob/main/spec/expressions.md#functions-on-text).
-- A whole number or a bool from `${...}` becomes text where only text fits, as in `argv`. In the `with` of a Trigger or of a step of a Workflow, write `string(...)`.
+- A whole number or a bool from `${...}` becomes text where only text fits, as in `argv`. In the `with` of a Trigger, write `string(...)`.
 - An item of `policies` matches one or more values of `effect` and `reversibility`, also both at once.
 - `exec`: with `output: integer`, or another type, `exec` of a Host gives what the program writes to the next steps of a Workflow, as the output `value`.
 - `exec`: `exec` and `exec-root` of a Host take `env`, `secrets`, `stdin` and `dir`, and `write` writes a file.
 - [Make your own kind](https://github.com/up1x/up1x/blob/main/docs/kinds.md) out of any tool: its actions are `steps`, which run programs and actions of other objects, and read what the steps before gave.
 - A step is skipped when its `when` does not hold, and the steps under `finally` clean up, also when one failed or you cancel the Run.
 - Steps of a kind run side by side with `parallel`, wait for others with `needs`, run again with `retry`, and may fail with `continueOnError`, as those of a Workflow do.
+- A kind that you compose may take its steps from the spec of each object, as a Workflow does, with [`stepsFrom`](https://github.com/up1x/up1x/blob/main/spec/package.md#steps-from-the-spec).
+- A Workflow has `finally` too, and passes on its secret inputs to its steps.
 - `lifecycle` of such a kind may name actions with steps, which `up1x apply` and `up1x delete` run, and `refs` reads the outputs of the converge.
 - A step passes on Secrets, secret inputs and secret outputs to inputs marked `x-up1x-sensitive`, and what an action gives of them stays in a Secret.
 - Steps keep files, such as the state of a tool, in `self.dir`, a folder that outlives the object. No backup has it, and `up1x workspace remove` deletes it only with `--force`: [the rules](https://github.com/up1x/up1x/blob/main/spec/store.md#folders-of-objects).
@@ -37,13 +42,18 @@ one plugin starts with its name.
 - One `allow` of an action of a kind frees its steps too, but for those of root, and an approval shows each step with its inputs and its `when`.
 - On a server, the right to run an action of a kind covers the objects that its steps name.
 - A Definition may leave out `apiVersion`, `group`, `versions`, `owner` and `defaultAction` where they follow from the rest: [the short form](https://github.com/up1x/up1x/blob/main/spec/package.md#definitions-in-the-short-form), which `up1x expand` prints in full.
-- `up1x schema sync` gives completion in the files of a Package too: the targets of a step, their actions with what they give, and their inputs.
+- `up1x schema sync` gives completion in the steps of a Workflow, and in the files of a Package: the targets of a step, their actions with what they give, and their inputs.
 - An action with `maxTimeout` lets a step of a Workflow give it more time than it has by itself: 24h for a Command and for `exec` of a Host.
 - An output marked `x-up1x-type-from` has the type that the caller writes in an input of the action.
 - `exec`: a Command with an input marked `x-up1x-args: true` takes arguments, such as `up1x run test -- -run TestX`.
 
 ### Changed
 
+- The kernel runs the steps of a Workflow itself, without a plugin.
+- `up1x check` and `up1x apply` name the line of a mistake in the steps of a Workflow: an input, an output or a step that is not there, or a value of the wrong type.
+- A step of a Workflow that reads an output of one that did not succeed is skipped, in place of failing. The name of a step is optional.
+- `up1x run retry` of a Workflow keeps your answers to its questions.
+- A Workflow that you cancel ends once the step that runs stopped.
 - `up1x apply` also waits for the objects that read the outputs of what it applied, and its exit code tells how these ended.
 - What up1x prints of a step, also in `up1x logs`, `up1x get <run> --runs` and over MCP, begins with its name: `build: Command/build run Succeeded`.
 - `up1x approve` of a step of a Workflow then stays with that Workflow in a terminal, and asks about its next steps in place.

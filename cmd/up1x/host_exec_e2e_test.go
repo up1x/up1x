@@ -124,8 +124,8 @@ func TestTheTimeoutOfAStepIsAtMostWhatItsActionTakes(t *testing.T) {
 	}
 	w.write("up1x.yaml", root("25h"))
 	const want = "timeout 25h is longer than 24h, the longest that action exec of exec.up1x.dev/Host takes"
-	if r := w.up1x(nil, "apply"); r.code == 0 || !strings.Contains(r.stderr, "up1x.yaml:9:") || !strings.Contains(r.stderr, want) {
-		t.Errorf("apply = %d %q %q, want %q at the line of the step", r.code, r.stdout, r.stderr, want)
+	if r := w.up1x(nil, "apply"); r.code == 0 || !strings.Contains(r.stderr, "up1x.yaml:12:") || !strings.Contains(r.stderr, want) {
+		t.Errorf("apply = %d %q %q, want %q at its line", r.code, r.stdout, r.stderr, want)
 	}
 }
 

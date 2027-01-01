@@ -84,7 +84,7 @@ func (c *Created) Advance(e Event, lifecycle, message string, now time.Time) err
 		st.Waiting = nil
 	}
 	if o.Phase.Final() {
-		st.Cancelling, st.Judged = false, nil
+		st.Cancelling, st.EndsAs, st.Judged = false, nil, nil
 		st.FinishedAt = now.UTC().Format(time.RFC3339Nano)
 		if o.Phase != kinds.PhaseSucceeded {
 			st.Error = &kinds.RunError{Code: o.Code, Reason: o.Reason, Message: cutText(message), Retryable: o.Retryable}

@@ -5,6 +5,7 @@ import (
 	"maps"
 
 	"github.com/up1x/up1x/kernel/kinds"
+	"github.com/up1x/up1x/kernel/manifest"
 	"github.com/up1x/up1x/kernel/object"
 	"github.com/up1x/up1x/kernel/schema"
 	"github.com/up1x/up1x/kernel/value"
@@ -22,8 +23,9 @@ const labelPattern = "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
 // FilesSchema returns one JSON Schema for each document of the files of a
 // workspace: the short form, or a manifest of a kind that a file may declare.
 // It is for editors: it accepts what the kernel accepts and rejects unknown
-// fields, but the kernel checks more.
-func (c *Catalog) FilesSchema() (map[string]any, error) {
+// fields, but the kernel checks more. Where the spec of an object holds steps, they are as
+// in PackageSchema, which says what builtIn are.
+func (c *Catalog) FilesSchema(builtIn []manifest.Manifest) (map[string]any, error) {
 	project, err := kernelSpec(kinds.Project)
 	if err != nil {
 		return nil, err
@@ -47,6 +49,7 @@ func (c *Catalog) FilesSchema() (map[string]any, error) {
 		}
 		documents = append(documents, manifestSchema(kinds.APIVersion, kind, kind))
 	}
+	var rules []any
 	for _, k := range c.Kinds() {
 		if k.Schema == nil || k.Abstract() {
 			continue
@@ -55,6 +58,13 @@ func (c *Catalog) FilesSchema() (map[string]any, error) {
 		def := k.Group + "." + k.Names.Kind
 		s := k.Schema.Embed("/$defs/"+def, "/$defs/template")
 		defs[def] = s
+		if step, item := stepsIn(s); step != nil {
+			if rules == nil {
+				rules = c.stepRules(defs)
+			}
+			step["anyOf"] = []any{map[string]any{"required": []any{"ask"}}, map[string]any{"required": []any{"target", "action"}}}
+			completeSteps(step, item, rules, c.targets(builtIn))
+		}
 		documents = append(documents, manifestSchema(k.APIVersion(), k.Names.Kind, def))
 		if k.Shorthand == "" {
 			continue
@@ -72,6 +82,14 @@ func (c *Catalog) FilesSchema() (map[string]any, error) {
 		"oneOf":       documents,
 		"$defs":       defs,
 	}, nil
+}
+
+// stepsIn returns the schemas of a step and of an item of a list of them in s, the schema of the
+// spec of a kind whose objects hold steps, as Embed gives it, or nil.
+func stepsIn(s any) (step, item map[string]any) {
+	doc, _ := s.(map[string]any)
+	defs := member(doc, "$defs")
+	return member(defs, kinds.StepDefPrefix+"step"), member(defs, kinds.StepDefPrefix+"stepItem")
 }
 
 // manifestMeta returns the schema of the metadata of a manifest: itemMeta, that of an object

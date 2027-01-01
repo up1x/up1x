@@ -98,7 +98,7 @@ func (p *Prepared) traits(ctx context.Context, res *Result, a *kinds.Action, sel
 	if claim, err = heavier(a.Traits.Complete()); err != nil {
 		return claim, claim, err
 	}
-	if comp := p.kind.Composition(); comp != nil {
+	if comp := p.kind.Composition(); comp != nil && !a.Orchestrates {
 		traits, err = heavier(p.composedTraits(ctx, res, comp, a, claim))
 		return traits, claim, err
 	}

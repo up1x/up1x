@@ -80,7 +80,7 @@ does. It is then only in the store. You run a command among them as one of your 
 
 Kinds come in Packages. Five are part of up1x, so their kinds are there in every workspace:
 [`exec`](../plugins/exec/README.md) has the kind Command, [`runtime`](../plugins/runtime/README.md)
-the kind Service, and [`events`](../plugins/events/README.md), [`flow`](../plugins/flow/README.md)
+the kind Service, and [`events`](../plugins/events/README.md), [`flow`](workflows.md)
 and [`http`](../plugins/http/README.md) have those for schedules, workflows and web APIs. Others you
 list under `packages`: a folder of your own, such as [`./pkgs/lamp`](packages.md), or a git
 repository.

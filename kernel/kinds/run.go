@@ -184,9 +184,12 @@ type RunStatus struct {
 	// step that runs is stopped, those after it are skipped, and those of finally run
 	// before it ends.
 	Cancelling bool `json:"cancelling,omitzero"`
-	// Judged is, while a Run runs of an action with finally, or with a step on a child
-	// whose action has it, what the target was as the Run started. Those of finally go by
-	// it, whatever became of the target since.
+	// EndsAs is how such a Run ends once those ran, when it was stopped otherwise than by a
+	// cancel.
+	EndsAs *RunEnding `json:"endsAs,omitzero"`
+	// Judged is what the target of a Run was as it was judged, until the Run ends, of an
+	// action with finally, with a step on a child whose action has it, or that takes its
+	// steps from the spec.
 	Judged *RunJudged `json:"judged,omitzero"`
 	// Orchestrator reports a Run of an action that runs other actions as
 	// child Runs.
@@ -214,11 +217,26 @@ type RunContext struct {
 
 // RunJudged is what the target of a Run was as it was judged.
 type RunJudged struct {
-	// Spec is the effective spec.
-	Spec map[string]any `json:"spec"`
-	// Rendered holds, as the record of the object does, the labels and the annotations,
-	// each with its origin, and how writes through the API shaped it.
-	Rendered map[string]any `json:"rendered"`
+	// Spec is the effective spec, for an action with finally, or with a step on a child whose
+	// action has it: those of finally go by it, whatever became of the target since.
+	Spec map[string]any `json:"spec,omitzero"`
+	// Rendered holds with it, as the record of the object does, the labels and the
+	// annotations, each with its origin, and how writes through the API shaped it.
+	Rendered map[string]any `json:"rendered,omitzero"`
+	// The rest is there for an action that takes its steps from the spec, and holds whoever
+	// wrote that since. Principal is whom the steps run for: that of the Run, or an agent when
+	// one wrote the spec. Agents are the agents that wrote it, and ByHand reports that there
+	// are none, and that no write through the API shaped it but what a person applied at the
+	// command line.
+	Principal string   `json:"principal,omitzero"`
+	Agents    []string `json:"agents,omitzero"`
+	ByHand    bool     `json:"byHand,omitzero"`
+}
+
+// RunEnding is what stopped a Run, by the name of the event, and the message about it.
+type RunEnding struct {
+	Event   string `json:"event"`
+	Message string `json:"message"`
 }
 
 // RunCall is a child Run of a Run on a Composition.

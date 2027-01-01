@@ -37,10 +37,10 @@ lint:
 vet:
 	@$(call each,go vet ./...)
 
-# The tests of kernel/apply take longer than the 10 minutes that Go gives a package, on
-# the runners of macOS in CI.
+# The tests of kernel/apply take about 20 minutes on the runners of macOS in CI, and Go
+# gives a package 10.
 test:
-	@$(call each,go test -race -timeout 20m ./...)
+	@$(call each,go test -race -timeout 30m ./...)
 
 # test-cmd, test-kernel and test-modules are the parts of test, which CI runs
 # side by side. test-kernel is every package of the main module that test-cmd
@@ -49,7 +49,7 @@ test-cmd:
 	go test -race ./cmd/...
 
 test-kernel:
-	@all=$$(go list ./...) && cmd=$$(go list ./cmd/...) && go test -race -timeout 20m $$(echo "$$all" | grep -vxF "$$cmd")
+	@all=$$(go list ./...) && cmd=$$(go list ./cmd/...) && go test -race -timeout 30m $$(echo "$$all" | grep -vxF "$$cmd")
 
 test-modules: MODULES := $(filter-out .,$(MODULES))
 test-modules:

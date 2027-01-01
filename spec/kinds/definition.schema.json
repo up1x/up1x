@@ -356,6 +356,27 @@
         "continueOnError": {
           "type": "boolean",
           "description": "true: the others go on when the step fails, and the action does not fail for it. Its phase stays Failed."
+        },
+        "ask": {
+          "type": "object",
+          "required": ["type", "prompt"],
+          "description": "Asks a person, in place of an action: the answer is steps.<name>.outputs.value. Only for steps that the spec of an object holds. An approval is a Policy, never an ask.",
+          "properties": {
+            "type": {
+              "type": "string",
+              "description": "text or choice."
+            },
+            "prompt": {
+              "type": "string",
+              "description": "The question. It may hold ${...} expressions over inputs, steps and project."
+            },
+            "options": {
+              "type": "array",
+              "minItems": 1,
+              "items": { "type": "string" },
+              "description": "What there is to choose from, for a choice."
+            }
+          }
         }
       }
     },
@@ -500,6 +521,39 @@
           "description": "Steps that run once those of steps ended, also when one failed or the Run was cancelled.",
           "items": {
             "$ref": "#/$defs/stepItem"
+          }
+        },
+        "stepsFrom": {
+          "type": "object",
+          "description": "For a kind with owner compose, takes the steps from a field of the spec of the object. Each step is then judged as it comes, and its target is <kind>/<name>.",
+          "required": ["path"],
+          "properties": {
+            "path": {
+              "type": "string",
+              "description": "The field, such as spec.steps, marked x-up1x-template: false."
+            }
+          }
+        },
+        "finallyFrom": {
+          "type": "object",
+          "description": "Takes the steps of finally from a field of the spec, for an action with stepsFrom.",
+          "required": ["path"],
+          "properties": {
+            "path": {
+              "type": "string",
+              "description": "The field, such as spec.finally, marked x-up1x-template: false."
+            }
+          }
+        },
+        "outputsFrom": {
+          "type": "object",
+          "description": "Takes the outputs, names mapped to ${...} expressions, from a field of the spec, for an action with stepsFrom.",
+          "required": ["path"],
+          "properties": {
+            "path": {
+              "type": "string",
+              "description": "The field, such as spec.outputs, marked x-up1x-template: false."
+            }
           }
         }
       }

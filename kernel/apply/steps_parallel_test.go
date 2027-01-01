@@ -133,7 +133,7 @@ func TestAStepThatFailsBesideAnotherLetsThatEndAndFinallyWaitsForBoth(t *testing
 	e.eventually("bad to fail", func() bool { return e.keys(name) == "bad Failed, slow Running" })
 	touch(t, filepath.Join(dir, "slow"))
 	c := e.settled(name)
-	if want := "bad Failed, slow Succeeded, undo Succeeded"; c.Status.Phase != kinds.PhaseFailed || stepsRun(c) != want || c.Status.Error.Message != "step bad failed: failed on purpose" {
+	if want := "bad Failed, slow Succeeded, undo Succeeded"; c.Status.Phase != kinds.PhaseFailed || stepsRun(c) != want || c.Status.Error.Message != "step bad failed: failed on purpose; the steps that succeeded: [slow]" {
 		t.Errorf("go = %s %+v after %s, want it to fail at bad after %s", c.Status.Phase, c.Status.Error, stepsRun(c), want)
 	}
 	if diff := cmp.Diff([]any{"Failed", "Succeeded", "Skipped", "Skipped"}, e.toldBy(name, "undo")); diff != "" {
@@ -147,7 +147,7 @@ func TestNoneOfParallelStartsWhenOneOfThemCannotRun(t *testing.T) {
 		"        - { name: one, target: node/box, action: notify, with: { outputs: { value: 1 } } }\n"+
 		"        - parallel: [{ name: fine, target: node/box, action: notify }, { name: odd, when: steps.one.outputs.ok, target: node/box, action: notify }]\n")
 	c := e.runWith(job, "go", `{}`)
-	if c.Status.Phase != kinds.PhaseFailed || c.Status.Error.Message != "step odd: when: no such key: ok" || stepsRun(c) != "one Succeeded" {
+	if c.Status.Phase != kinds.PhaseFailed || c.Status.Error.Message != "step odd: when: no such key: ok; the steps that succeeded: [one]" || stepsRun(c) != "one Succeeded" {
 		t.Errorf("go = %s %+v after %s, want it to fail at odd before fine runs", c.Status.Phase, c.Status.Error, stepsRun(c))
 	}
 }

@@ -559,7 +559,11 @@ func (iv *Invoker) planOrchestrator(ctx context.Context, name string, tg target,
 		if err := running(c); err != nil {
 			return err
 		}
-		return planCalls(ctx, tx, &c, tg.rec, iv.catalog.Load(), iv.opts.Now())
+		r, _, err := render.ReadRendered(tg.rec)
+		if err != nil {
+			return err
+		}
+		return planCalls(ctx, tx, &c, r.Calls, r.CallsFor != "", iv.catalog.Load(), iv.opts.Now())
 	})
 	return c, err
 }

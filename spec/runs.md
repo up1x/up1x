@@ -854,6 +854,27 @@ before anything runs.
   to 3 attempts, and finds its children again by their keys. A Run on a
   Composition is never Unknown for a kernel that stopped, and does the same. It may ask for an Input with `input/request`.
 
+### Steps from the spec of an object
+
+A Run of an action with [`stepsFrom`](package.md#steps-from-the-spec) is one of an orchestrator, of
+which the kernel itself runs the steps, as [those of a Composition](#runs-on-a-composition). No
+plugin is asked for its calls, which are its steps. What is above holds for it, and this:
+
+- A child has the kernel in `createdBy`. Only the same step again is a retry, which the traits of its action
+  have to allow: another step on the same target and action is not. A server judges each child by the
+  right of its origin principal to run that action.
+- Who wrote the spec is told as the Run is judged, and holds for each of its steps: a spec that is
+  written again, or back to what it was, changes neither whom they run for nor which are asked about.
+- **ask.** A question is asked once no other step is under way, as an Input of the Run, with the
+  name of the step in the label `up1x.dev/step`. The Run then is AwaitingInput. A redrive keeps
+  the answers of the Run that it retries.
+- **Bound.** `timeoutFrom`, or the `timeout` of a step above that runs the action, bounds the
+  whole Run, but for its `finally`.
+- **finally** runs also when the Run goes past its bound, when what it was judged by changed, and when a question
+  is rejected or expires: what runs is cancelled, and the Run ends after `finally`, as Failed
+  `Timeout`, Stale, Denied or Expired. Those of `finally` are as the spec that was judged has them, and run for
+  who wrote that. Without `finally`, or before any step ran or any question was answered, the Run ends at once.
+
 ## Runs on a Composition
 
 A Run on a Composition, `status.composition: true`, invokes no plugin:
@@ -934,6 +955,8 @@ written, or per child for its converge and delete (see
   - `continueOnError: true`: the step does not fail the Run, and the others go on. Its phase
     stays as it ended, such as `Failed`, and it gives no outputs, so a step that reads one is
     skipped. A step that could not run when its turn came does not run later.
+    When its turn comes after the spec of the target changed, the Run fails all the same: that is
+    no failure of the step.
   - `retry: {max, backoff}` runs a step that is Failed, Cancelled or Expired again with a new
     child Run, up to `max` times, each `backoff` after the one before finished. One with steps of
     its own starts from its first. A kernel that is asked to stop does not wait for a backoff: the
@@ -963,9 +986,10 @@ written, or per child for its converge and delete (see
     may run the same action of the same target after one that failed.
 - **Failure.** A child Run that ends other than Succeeded fails the
   parent with the reason `CallFailed`. The message says why, such as
-  `step tell failed: sh exited with exit code 7`, and `error.details` holds
-  `succeeded`, the ids of the steps that succeeded, and `failed`, the id
-  of the first one that did not. The steps after it never run, but for those of
+  `step tell failed: sh exited with exit code 7; the steps that succeeded: [build, test]`, and
+  `error.details` holds `succeeded`, the ids of the steps that succeeded, and `failed`, the id
+  of the first one that did not. Of an action with steps, both leave out those of
+  [`finally`](#finally) that succeeded, and count a question that was answered. The steps after it never run, but for those of
   [`finally`](#finally), which wait for those still running beside it. A Composition that
   no longer renders, as with an output that a child just wrote, fails the
   parent in the same way, once the child Runs it made have ended.

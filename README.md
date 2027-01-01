@@ -58,8 +58,8 @@ curl -fsSL https://raw.githubusercontent.com/up1x/up1x/main/install.sh | UP1X_VE
 This puts the program into `~/.local/bin`. [Install up1x](docs/install.md) has what you
 need first, other ways, and how to update and remove it.
 
-That one program is all there is: the plugins that run commands, services, schedules,
-workflows and web APIs are in it.
+That one program is all there is: what runs commands, services, schedules,
+workflows and web APIs is in it.
 
 ## Read more
 
@@ -67,6 +67,7 @@ workflows and web APIs are in it.
 | --- | --- |
 | try up1x step by step | [Get started](docs/getting-started.md) |
 | use a tool of my own with it | [Make your own kind](docs/kinds.md) |
+| chain steps into a workflow | [Chain steps into a workflow](docs/workflows.md) |
 | use a web API with it | [Turn a web API into a kind](docs/packages.md) |
 | install, update or remove up1x | [Install](docs/install.md) |
 | understand its words, such as Object, Run and Policy | [How up1x works](docs/concepts.md) |
@@ -77,7 +78,6 @@ workflows and web APIs are in it.
 | run services, with Docker or without | [`runtime`](plugins/runtime/README.md) |
 | call a web API | [`http`](plugins/http/README.md) |
 | run something on a schedule or an event | [`events`](plugins/events/README.md) |
-| chain steps into a workflow | [`flow`](plugins/flow/README.md) |
 | share a workspace with other people | [Running a server](docs/serve.md) |
 | write a plugin or a client | [`spec`](spec/README.md) |
 | work on up1x itself | [Contributing](CONTRIBUTING.md) |

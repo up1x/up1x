@@ -1,4 +1,4 @@
-// Package bundled gives the kernel the plugins that are part of up1x, which it
+// Package bundled gives the kernel the Packages that are part of up1x, which it
 // knows by no name.
 package bundled
 
@@ -7,7 +7,7 @@ import (
 	"github.com/up1x/up1x/plugins"
 )
 
-// Packages returns the Packages of the plugins that are part of up1x.
+// Packages returns the Packages that are part of up1x.
 func Packages() []packages.Bundle {
 	all := plugins.All()
 	out := make([]packages.Bundle, len(all))

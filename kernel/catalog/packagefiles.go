@@ -51,19 +51,14 @@ func (c *Catalog) PackageSchema(builtIn []manifest.Manifest) (map[string]any, er
 		"type": "object", "description": "The JSON Schema of the spec, in place of versions: the kind then has the one version v1.",
 	}
 	def["not"] = map[string]any{"required": []any{"schema", "versions"}}
-	for _, d := range []string{"action", "step", "traits"} {
+	for _, d := range []string{"action", "traits"} {
 		// Not every editor knows the unevaluatedProperties where these are referred to.
 		member(def, "$defs", d)["additionalProperties"] = false
 	}
 	step := member(def, "$defs", "step")
-	step["allOf"] = c.stepRules(defs)
-	member(step, "properties", "target")["examples"] = c.targets(builtIn)
 	step["required"] = []any{"target", "action"}
-	item := member(def, "$defs", "stepItem")
-	item["if"], item["then"], item["else"] = map[string]any{"required": []any{"parallel"}}, map[string]any{"maxProperties": 1}, item["allOf"].([]any)[0]
-	delete(item, "allOf")
-	// An editor offers in a new item only what is here, not what else leads to.
-	maps.Copy(member(item, "properties"), member(step, "properties"))
+	delete(member(step, "properties"), "ask") // the steps of a kind do not ask yet
+	completeSteps(step, member(def, "$defs", "stepItem"), c.stepRules(defs), slices.Concat(c.targets(builtIn), []any{"compose/", "${self.spec."}))
 
 	manifestOf := manifestSchema(kinds.APIVersion, kinds.Definition, kinds.Definition)
 	manifestOf["required"] = []any{"kind", "metadata", "spec"}
@@ -75,6 +70,20 @@ func (c *Catalog) PackageSchema(builtIn []manifest.Manifest) (map[string]any, er
 		"oneOf":       []any{shortPackageSchema(pkg), manifestSchema(kinds.APIVersion, kinds.Package, kinds.Package), manifestOf},
 		"$defs":       defs,
 	}, nil
+}
+
+// completeSteps makes step and item, the schemas of a step and of an item of a list of them,
+// offer targets and hold each step against rules, those of stepRules.
+func completeSteps(step, item map[string]any, rules, targets []any) {
+	written, _ := step["allOf"].([]any)
+	step["allOf"] = slices.Concat(written, rules)
+	// Not every editor knows the unevaluatedProperties where it is referred to.
+	step["additionalProperties"] = false
+	member(step, "properties", "target")["examples"] = targets
+	item["if"], item["then"], item["else"] = map[string]any{"required": []any{"parallel"}}, map[string]any{"maxProperties": 1}, item["allOf"].([]any)[0]
+	delete(item, "allOf")
+	// An editor offers in a new item only what is here, not what else leads to.
+	maps.Copy(member(item, "properties"), member(step, "properties"))
 }
 
 // shortPackageSchema returns the schema of the short form of a Package whose spec pkg
@@ -176,7 +185,7 @@ func (c *Catalog) targets(builtIn []manifest.Manifest) []any {
 			begun = append(begun, names[0]+"/")
 		}
 	}
-	return slices.Concat(named, begun, []any{"compose/", "${self.spec."})
+	return slices.Concat(named, begun)
 }
 
 // withName returns the name of the definition of the schema of the inputs of a.

@@ -577,7 +577,7 @@ func TestAnOutputThatIsNotMarkedTakesNoSecret(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			e, job := newPasswordEnv(t, tokenFiles("", outputs), `{"note": "a", "password": `+dbRef+`}`)
-			const want = "outputs: output /all/0 holds a reference to a Secret, which only one that is marked x-up1x-sensitive takes"
+			const want = "outputs: output /all/0 holds a reference to a Secret, which only one that is marked x-up1x-sensitive takes; the steps that succeeded: [one]"
 			if c := e.convergedJob(job); c.Status.Phase != kinds.PhaseFailed || c.Status.Error.Message != want {
 				t.Errorf("make = %s %+v, want Failed: %s", c.Status.Phase, c.Status.Error, want)
 			}

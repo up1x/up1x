@@ -25,7 +25,7 @@ up1x 0.1.0-alpha.2 linux/arm64, commit ...
 
 If it does not, add `~/.local/bin` to your `PATH`.
 
-The plugins that run commands, services, schedules, workflows and web APIs are in it.
+What runs commands, services, schedules, workflows and web APIs is in it.
 
 ## Other ways
 

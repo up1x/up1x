@@ -78,8 +78,8 @@ func TestAStepOfAWorkflowThatRunsOutOfTimeFailsIt(t *testing.T) {
 	w.must("apply")
 
 	r := w.up1x(nil, "run", "workflow/stops")
-	if r.code != 1 || !strings.Contains(r.stderr, "up1x: StepFailed: ") {
-		t.Errorf("run = %d %q %q, want 1 and StepFailed", r.code, r.stdout, r.stderr)
+	if r.code != 1 || !strings.Contains(r.stderr, "up1x: CallFailed: step slow failed: ") {
+		t.Errorf("run = %d %q %q, want 1 and why", r.code, r.stdout, r.stderr)
 	}
 	children := w.childRuns(runNameOf(w.object("run/" + runName(t, r.stderr))))
 	if len(children) != 1 || phaseOf(children["slow"]) != "Failed" {

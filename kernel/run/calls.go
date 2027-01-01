@@ -58,11 +58,11 @@ func (a callee) calls(ctx context.Context, tx *store.Tx) ([]callee, error) {
 	if !a.res.Actions[a.action].CallsUnknown {
 		return nil, nil
 	}
-	if comp := a.res.Kind.Composition(); comp != nil {
+	if comp := a.res.Kind.Composition(); comp != nil && !a.res.Kind.Orchestrates(a.action) {
 		return a.composed(ctx, tx, comp.Actions[a.action].Calls)
 	}
 	var out []callee
-	for _, c := range a.res.Calls {
+	for _, c := range a.res.CallsOf(a.action) {
 		if c.Name == "" {
 			continue
 		}

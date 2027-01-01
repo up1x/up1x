@@ -106,10 +106,9 @@ asked ([`runs.md`](../runs.md)); `exec-root` is written `irreversible`.
   `x-up1x-sensitive: true` ([`runs.md`](../runs.md#sensitive-inputs)), also of one inside an
   object or a list, there always as text. The Run and its log do not show it. A reference
   `{secret, key}` in place of the value works for one that `spec.secrets` of the Command holds
-  too, and for one that a step of a kind passes on
+  too, and for one that a step passes on
   ([`secrets.md`](../secrets.md#secrets-of-steps)); any other, also one of its Host, fails the Run with `SecretNotReferenced` before the program starts. So does
-  a retry of a Run that was given the value itself, which is not kept, and a step of a Workflow that
-  passes on a secret input of the Workflow. An input for arguments never holds a secret: the Run
+  a retry of a Run that was given the value itself, which is not kept. An input for arguments never holds a secret: the Run
   fails with `InvalidInput` before the program starts.
 - `secrets` are variables whose values Secrets hold:
   `secrets: { TOKEN: { secret: gh, key: value } }`, with the value written by

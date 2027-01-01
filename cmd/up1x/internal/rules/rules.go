@@ -46,9 +46,6 @@ const serviceKind = "runtime.up1x.dev/Service"
 // files and URLs without a Run.
 const sourceKind = "events.up1x.dev/Source"
 
-// workflowKind is the kind whose steps run actions on other objects.
-const workflowKind = "flow.up1x.dev/Workflow"
-
 // Official returns the rules for the kinds of the official Packages.
 func Official() []check.Rule {
 	return []check.Rule{of("exec.up1x.dev/Command", command), of(serviceKind, service), of("events.up1x.dev/Trigger", trigger), of(sourceKind, source), of(kinds.Group+"/"+kinds.Role, role), networks}
@@ -156,7 +153,7 @@ func service(t *check.Target) []check.Finding {
 
 // waiting is a Run that waits for an approval.
 type waiting struct {
-	// steps are the names of the steps of Workflows that lead to it, the outermost first.
+	// steps are the names of the steps that lead to it, the outermost first.
 	steps []string
 	// ref and action are its target and action, and via the surface it is made through.
 	ref, action string
@@ -165,8 +162,8 @@ type waiting struct {
 }
 
 // waits returns the Runs that wait for an approval among the last of steps, which the
-// Trigger t leads to through the Workflows before it, and those that it makes in turn as a
-// Workflow.
+// Trigger t leads to through those before it, and those of the steps that its object holds in
+// turn, as a Workflow does, each of which is judged as it comes.
 func waits(t *check.Target, steps ...check.Step) []waiting {
 	last, via := steps[len(steps)-1], principal.Event
 	if len(steps) > 1 {
@@ -179,33 +176,26 @@ func waits(t *check.Target, steps ...check.Step) []waiting {
 	case causes != nil:
 		return []waiting{{ref: last.Ref, action: last.Action, via: via, causes: causes}}
 	}
-	flow := t.Find(last.Ref)
-	if flow == nil || flow.Kind.Name() != workflowKind || slices.ContainsFunc(steps[:len(steps)-1], func(s check.Step) bool {
+	on := t.Find(last.Ref)
+	if on == nil || on.Result == nil || slices.ContainsFunc(steps[:len(steps)-1], func(s check.Step) bool {
 		above := t.Find(s.Ref)
-		return above != nil && above.Name() == flow.Name()
+		return above != nil && above.Name() == on.Name()
 	}) {
 		return nil
 	}
+	if a := on.Kind.Action(last.Action); a == nil || a.StepsFrom == nil || on.Result.Steps(last.Action) == nil {
+		return nil
+	}
 	var out []waiting
-	var each func(items any)
-	each = func(items any) {
-		list, _ := items.([]any)
-		for _, s := range list {
-			m, _ := s.(map[string]any)
-			each(m["parallel"])
-			name, _ := m["name"].(string)
-			target, _ := m["target"].(string)
-			action, _ := m["action"].(string)
-			if target == "" {
-				continue
-			}
-			for _, w := range waits(t, append(slices.Clip(steps), check.Step{Ref: target, Action: action})...) {
-				w.steps = append([]string{name}, w.steps...)
-				out = append(out, w)
-			}
+	for _, s := range on.Result.Steps(last.Action).Calls {
+		if s.Target == nil {
+			continue // It asks a person, or its kind is not known.
+		}
+		for _, w := range waits(t, append(slices.Clip(steps), check.Step{Ref: s.Step.Target, Action: s.Action})...) {
+			w.steps = append([]string{s.ID}, w.steps...)
+			out = append(out, w)
 		}
 	}
-	each(flow.Spec["steps"])
 	return out
 }
 

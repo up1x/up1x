@@ -25,9 +25,9 @@ remove it.
 
 ## Plugins
 
-The plugins in `plugins/` are part of the program: `go build ./cmd/up1x` makes an up1x
-that has those of the working copy, in every workspace. The kernel starts each as a
-process of its own, `up1x __plugin <name>`. A plugin imports `sdk` and nothing of
+The Packages in `plugins/` are part of the program: `go build ./cmd/up1x` makes an up1x
+that has those of the working copy, in every workspace. The kernel starts the plugin of each
+as a process of its own, `up1x __plugin <name>`; `flow` has none. A plugin imports `sdk` and nothing of
 `kernel/`, and `kernel/` knows none of them by name.
 
 ## Releases

@@ -496,7 +496,7 @@ func ExpireInputs(ctx context.Context, tx *store.Tx, now time.Time) (int, error)
 		if c.Status.Phase != kinds.PhaseAwaitingInput {
 			continue
 		}
-		if err := c.Advance(InputExpired, "", "input "+in.Record.Object.Metadata.Name+" expired", now); err != nil {
+		if err := stopOr(ctx, tx, &c, InputExpired, "input "+in.Record.Object.Metadata.Name+" expired", now); err != nil {
 			return n, err
 		}
 		if err := c.Save(ctx, tx); err != nil {

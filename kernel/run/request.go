@@ -102,21 +102,7 @@ func (iv *Invoker) requestInput(ctx context.Context, inst *plugin.Instance, p pl
 		if name, err = nextInputName(ctx, tx, b.run); err != nil {
 			return err
 		}
-		now := iv.opts.Now()
-		in := kinds.InputSpec{
-			RunRef: b.run, Type: p.Type, Policies: []string{}, Prompt: b.masker.String(p.Prompt), Schema: b.masker.Map(p.Schema),
-			Quorum: 1, SelfApprove: true, Digest: c.Status.Digest,
-			ExpiresAt: now.Add(RequestExpiry).UTC().Format(time.RFC3339Nano),
-		}
-		rec, err := encodeInput(name, in, kinds.InputStatus{Phase: kinds.InputPending})
-		if err != nil {
-			return err
-		}
-		rec.Object.Metadata.Labels[LabelRequested] = "true"
-		if _, err := tx.Create(ctx, rec, nil); err != nil {
-			return fmt.Errorf("write input %s: %w", name, err)
-		}
-		return nil
+		return writeRequest(ctx, tx, c, name, "", kinds.InputSpec{Type: p.Type, Prompt: b.masker.String(p.Prompt), Schema: b.masker.Map(p.Schema)}, iv.opts.Now())
 	})
 	if e, ok := errors.AsType[*jsonrpc.Error](err); ok {
 		return nil, e
@@ -125,6 +111,25 @@ func (iv *Invoker) requestInput(ctx context.Context, inst *plugin.Instance, p pl
 		return nil, err
 	}
 	return plugin.InputRequestResult{Input: name}, nil
+}
+
+// writeRequest writes the Input named name of the Run c with the type, the prompt and the
+// schema of in, which its plugin asks for or, unless step is empty, that step of it.
+func writeRequest(ctx context.Context, tx *store.Tx, c Created, name, step string, in kinds.InputSpec, now time.Time) error {
+	in.RunRef, in.Policies, in.Quorum, in.SelfApprove, in.Digest = c.Record.Object.Metadata.Name, []string{}, 1, true, c.Status.Digest
+	in.ExpiresAt = now.Add(RequestExpiry).UTC().Format(time.RFC3339Nano)
+	rec, err := encodeInput(name, in, kinds.InputStatus{Phase: kinds.InputPending})
+	if err != nil {
+		return err
+	}
+	rec.Object.Metadata.Labels[LabelRequested] = "true"
+	if step != "" {
+		rec.Object.Metadata.Labels[LabelStep] = step
+	}
+	if _, err := tx.Create(ctx, rec, nil); err != nil {
+		return fmt.Errorf("write input %s: %w", name, err)
+	}
+	return nil
 }
 
 // nextInputName returns the name of the next Input of the Run named run:
@@ -255,7 +260,7 @@ func answerRequested(ctx context.Context, tx *store.Tx, in Input, req AnswerRequ
 		answer.Value = kinds.AnswerReject
 		in.Status.Answers = append(in.Status.Answers, answer)
 		in.Status.Phase = kinds.InputRejected
-		if err := c.Advance(InputRejected, "", "rejected by "+req.By.String(), req.Now); err != nil {
+		if err := stopOr(ctx, tx, &c, InputRejected, "rejected by "+req.By.String(), req.Now); err != nil {
 			return Input{}, err
 		}
 		out, err := saveAnswer(ctx, tx, &in, c)

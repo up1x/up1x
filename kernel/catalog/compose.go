@@ -88,6 +88,9 @@ type ComposedCall struct {
 	Step    *kinds.Step
 	When    *expr.Program
 	Finally bool
+	// Pointer is the JSON Pointer of the step in the object whose spec holds it, or in the
+	// Definition.
+	Pointer string
 	// After are the IDs of the steps, all before it in Calls, that end before it runs: those
 	// that it needs, or else those of the item before, and those that it reads. One of
 	// finally waits for all of steps too. Alongside are those that may run while it does.
@@ -232,6 +235,9 @@ func (in *installer) composition(k *Kind) {
 	ownLifecycle(k, c, fail)
 	in.composeStatus(k, c, fail)
 	for i := range k.Spec.Actions {
+		if k.Spec.Actions[i].StepsFrom != nil {
+			continue // SpecSteps compiles them for each object.
+		}
 		if ca := in.stepsAction(k, c, i, fail); ca != nil {
 			c.Actions[k.Spec.Actions[i].Name] = ca
 		}

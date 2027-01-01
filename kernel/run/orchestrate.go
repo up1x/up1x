@@ -187,10 +187,10 @@ func (x *Executor) bound(ctx context.Context, name string) error {
 			return nil
 		}
 		v, err := x.look(ctx, tx, c)
-		if err != nil || v.res == nil || remaining(c, v.res.Actions[c.Spec.Action].TotalTimeoutMs, now) > 0 {
+		if err != nil || v.res == nil || remaining(c, boundOf(c, v.res), now) > 0 {
 			return err
 		}
-		if err := c.Advance(TimedOut, "", "the Run ran past the bound of its whole run", now); err != nil {
+		if err := stopOr(ctx, tx, &c, TimedOut, pastBound, now); err != nil {
 			return err
 		}
 		if err := staleInputs(ctx, tx, name); err != nil {
@@ -203,6 +203,19 @@ func (x *Executor) bound(ctx context.Context, name string) error {
 		x.see(*ended, now)
 	}
 	return err
+}
+
+// pastBound says why a Run of an orchestrator times out.
+const pastBound = "the Run ran past the bound of its whole run"
+
+// boundOf returns the bound of the whole Run c of an orchestrator, whose target renders as res,
+// in milliseconds, or 0. The timeout that a step gives it bounds one invoke of a plugin, and
+// the kernel, which invokes none, all of its steps.
+func boundOf(c Created, res *render.Result) int64 {
+	if c.Status.Composition && c.Spec.TimeoutMs > 0 {
+		return c.Spec.TimeoutMs
+	}
+	return res.Actions[c.Spec.Action].TotalTimeoutMs
 }
 
 // unbounded is what remaining returns for a Run without a bound.
@@ -321,18 +334,14 @@ func isFinished(err error) bool {
 	return ok && e.Reason == ReasonFinished
 }
 
-// planCalls finishes the dry run of the orchestrator c, whose target rec
-// holds its calls: its plan lists each call with the effective traits of
+// planCalls finishes the dry run of the orchestrator c, whose calls are calls, if they are
+// known: its plan lists each call with the effective traits of
 // its action, with a warning for each that is said to be irreversible, and no
 // plugin is asked.
-func planCalls(ctx context.Context, tx *store.Tx, c *Created, rec store.Record, cat *catalog.Catalog, now time.Time) error {
-	r, _, err := render.ReadRendered(rec)
-	if err != nil {
-		return err
-	}
-	changes := make([]any, 0, len(r.Calls))
+func planCalls(ctx context.Context, tx *store.Tx, c *Created, calls []render.Call, known bool, cat *catalog.Catalog, now time.Time) error {
+	changes := make([]any, 0, len(calls))
 	var warnings []any
-	for _, call := range r.Calls {
+	for _, call := range calls {
 		kind := strings.ToLower(call.Kind)
 		if k, err := cat.ForObject(call.APIVersion, call.Kind); err == nil {
 			kind = k.Names.Singular
@@ -355,7 +364,7 @@ func planCalls(ctx context.Context, tx *store.Tx, c *Created, rec store.Record, 
 		changes = append(changes, map[string]any{"target": kind + "/" + name, "op": "call", "summary": summary, "traits": traits})
 	}
 	plan := map[string]any{"changes": changes}
-	if r.CallsFor == "" {
+	if !known {
 		warnings = []any{"the plugin has not named the calls of this spec yet; apply it again"}
 	}
 	if len(warnings) > 0 {

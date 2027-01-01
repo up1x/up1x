@@ -61,6 +61,8 @@ type call struct {
 	// that may run while it does.
 	retries   int
 	alongside []string
+	// ask is the question of a step that asks, in place of a target.
+	ask *kinds.StepAsk
 }
 
 // what names the call c, whose path in the tree that is judged, or id, is name.
@@ -197,7 +199,10 @@ func policyTarget(ctx context.Context, tx *store.Tx, env Env, rec store.Record, 
 // parent of these: one of them again would never end.
 func treeNodes(ctx context.Context, tx *store.Tx, env Env, parent policy.Subject, res *render.Result, action string, inputs map[string]any, prefix string, tree policy.Tree, above []calledAction) ([]policy.Node, error) {
 	above = append(slices.Clip(above), calledAction{refOf(parent.Object), action})
-	steps := stepsOf(res.Kind, action)
+	if res.Kind.Orchestrates(action) {
+		return nil, nil // Each of its steps is judged as it comes.
+	}
+	steps := res.Steps(action)
 	var cs []call
 	if steps == nil {
 		cs = lifecycleCalls(res, action)
@@ -335,7 +340,7 @@ func shapeTree(tree policy.Tree, res *render.Result) error {
 // treeOf has them.
 func calledChildren(res *render.Result, action, prefix string, isNode func(path string) bool, called map[render.ObjectRef]bool) {
 	comp := res.Kind.Composition()
-	if comp == nil {
+	if comp == nil || res.Kind.Orchestrates(action) {
 		return
 	}
 	call := func(call, id, step string) {
@@ -470,13 +475,14 @@ func decideTree(ctx context.Context, tx *store.Tx, env Env, target policy.Target
 }
 
 // Evaluate judges by the Policies of env what req asks, a Run of action on rec,
-// rendered as res, without a Run: of a Composition for all of its tree.
+// rendered as res, without a Run: of a Composition for all of its tree, unless action judges
+// each step as it comes.
 func Evaluate(ctx context.Context, tx *store.Tx, env Env, rec store.Record, res *render.Result, action string, req policy.Request) (policy.Decision, error) {
 	target, err := policyTarget(ctx, tx, env, rec, res)
 	if err != nil {
 		return policy.Decision{}, err
 	}
-	if res.Kind.Composition() != nil {
+	if res.Kind.Composition() != nil && !res.Kind.Orchestrates(action) {
 		d, _, err := decideTree(ctx, tx, env, target, action, nil, req)
 		return d.Decision, err
 	}
@@ -858,9 +864,10 @@ func isComposedChild(c Created) bool {
 	return c.Record.Object.Metadata.Labels[LabelParentRun] != ""
 }
 
-// childRuns returns the child Runs of the Run named parent, by key.
+// childRuns returns the child Runs of the Run named parent that the kernel made for its steps,
+// or for the children it converges or deletes, by key.
 func childRuns(ctx context.Context, tx *store.Tx, parent string) (map[string]Created, error) {
-	opts := store.ListOptions{APIVersion: kinds.APIVersion, Kind: kinds.Run, Labels: map[string]string{LabelParentRun: parent}}
+	opts := store.ListOptions{APIVersion: kinds.APIVersion, Kind: kinds.Run, Labels: map[string]string{LabelChildOf: parent}}
 	out := map[string]Created{}
 	for {
 		page, err := tx.List(ctx, opts)
@@ -871,6 +878,9 @@ func childRuns(ctx context.Context, tx *store.Tx, parent string) (map[string]Cre
 			c, err := Decode(rec)
 			if err != nil {
 				return nil, err
+			}
+			if !isComposedChild(c) && !isStep(c) {
+				continue
 			}
 			key := c.Spec.IdempotencyKey
 			if old, ok := out[key]; !ok || c.Record.Object.Metadata.Name > old.Record.Object.Metadata.Name {
@@ -891,6 +901,10 @@ type moved struct {
 	// rests reports that nothing of the Run is under way, as each step that is left waits for
 	// the time of its next try.
 	rests bool
+	// again asks for another look at once, as the Run was told to stop its steps, and cancel
+	// are the names of the child Runs that it left behind as it ended.
+	again  bool
+	cancel []string
 }
 
 // compose moves on the Running Run named name on a Composition: it makes
@@ -930,7 +944,10 @@ func (x *Executor) composeWith(ctx context.Context, name string, sealer *secret.
 	for _, made := range m.made {
 		x.Submit(made)
 	}
-	x.cancelAll(ctx, unwanted)
+	x.cancelAll(ctx, slices.Concat(unwanted, m.cancel))
+	if m.again {
+		return x.composeWith(ctx, name, sealer)
+	}
 	return m.rests, nil
 }
 
@@ -950,7 +967,14 @@ func (x *Executor) composeIn(ctx context.Context, tx *store.Tx, name string, kep
 	if err != nil {
 		return moved{}, err
 	}
-	if v.res == nil && (c.Status.Judged == nil || len(children) == 0) {
+	if c.Status.Orchestrator {
+		if m, done, err := x.stepsFromSpec(ctx, tx, &c, v, children, now); err != nil || done {
+			return m, err
+		}
+	}
+	if gone, err := cannotGoOn(ctx, tx, c, v); err != nil {
+		return moved{}, err
+	} else if gone {
 		return moved{}, failUnrendered(ctx, tx, &c, children, v.changed, now)
 	}
 	earlier, err := redrivenCalls(ctx, tx, c, v, children)
@@ -960,7 +984,7 @@ func (x *Executor) composeIn(ctx context.Context, tx *store.Tx, name string, kep
 	if err != nil {
 		return moved{}, err
 	}
-	if c.Status.Judged != nil || stepsOf(v.res.Kind, c.Spec.Action) != nil {
+	if c.keepsSpec() || v.res.Steps(c.Spec.Action) != nil {
 		return x.writtenSteps(ctx, tx, &c, v, children, earlier, kept, now)
 	}
 	by, err := authorOf(ctx, tx, c, v.rec)
@@ -996,9 +1020,22 @@ func (x *Executor) composeIn(ctx context.Context, tx *store.Tx, name string, kep
 	return moved{}, c.Save(ctx, tx)
 }
 
-// failRedrive fails the Run c on a Composition, before it made a child, as a retry
-// refused with e would be.
+// cannotGoOn reports whether the target of c, which v holds, no longer renders, and c has no
+// finally to run as it was judged, or no step that ran before it.
+func cannotGoOn(ctx context.Context, tx *store.Tx, c Created, v view) (bool, error) {
+	if v.res != nil || !c.keepsSpec() {
+		return v.res == nil, nil
+	}
+	ran, _, err := stepRuns(ctx, tx, c)
+	return !ran, err
+}
+
+// failRedrive fails the Run c on a Composition, which reuses steps of earlier Runs, as a retry
+// refused with e would be: before it made a child or, when one of those Runs is gone, later.
 func failRedrive(ctx context.Context, tx *store.Tx, c *Created, e *Error, now time.Time) error {
+	if err := c.wake(now); err != nil {
+		return err
+	}
 	if err := c.Advance(Failed, "", e.Message, now); err != nil {
 		return err
 	}
@@ -1545,14 +1582,22 @@ func noteCall(c *Created, id string, child Created) {
 // before any call when failed is empty, with the calls that succeeded and
 // those that did not run in its details.
 func failCompose(ctx context.Context, tx *store.Tx, c *Created, failed, msg string, now time.Time) error {
-	if err := c.Advance(Failed, "", msg, now); err != nil {
-		return err
-	}
 	var succeeded []string
 	for _, rc := range c.Status.Calls {
 		if rc.Phase == kinds.PhaseSucceeded {
 			succeeded = append(succeeded, rc.ID)
 		}
+	}
+	return failAfter(ctx, tx, c, failed, msg, succeeded, now)
+}
+
+// failAfter is failCompose with the names of the calls that succeeded.
+func failAfter(ctx context.Context, tx *store.Tx, c *Created, failed, msg string, succeeded []string, now time.Time) error {
+	if err := c.wake(now); err != nil {
+		return err
+	}
+	if err := c.Advance(Failed, "", msg, now); err != nil {
+		return err
 	}
 	details := map[string]any{"succeeded": toAny(succeeded)}
 	if failed != "" {

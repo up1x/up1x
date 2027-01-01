@@ -374,23 +374,52 @@
           "type": "boolean",
           "description": "A Running Run of an action with steps was cancelled: the step that runs is stopped, those after it are skipped, and those of finally run before it ends."
         },
-        "judged": {
+        "endsAs": {
           "type": "object",
-          "description": "What the target was as the Run started, which the steps of finally go by. Set while a Run runs of an action with finally, or with a step on a child whose action has it.",
+          "description": "How a Run of an action that takes its steps from the spec ends once those of finally ran, when it was stopped otherwise than by a cancel. cancelling is then true too.",
           "properties": {
-            "spec": {
-              "type": "object",
-              "description": "The effective spec."
+            "event": {
+              "type": "string",
+              "description": "What stopped it: TimedOut, DigestChanged, InputRejected or InputExpired."
             },
-            "rendered": {
-              "type": "object",
-              "description": "The labels, the annotations and the contributions through the API, as rendered.md has them."
+            "message": {
+              "type": "string",
+              "description": "The message of the error of the Run."
             }
           },
           "required": [
-            "spec",
-            "rendered"
+            "event",
+            "message"
           ]
+        },
+        "judged": {
+          "type": "object",
+          "description": "What the target was as the Run was judged, until the Run ends. Set for an action with finally, with a step on a child whose action has it, or that takes its steps from the spec.",
+          "properties": {
+            "spec": {
+              "type": "object",
+              "description": "The effective spec, which the steps of finally go by. Without finally it is left out."
+            },
+            "rendered": {
+              "type": "object",
+              "description": "With spec: the labels, the annotations and the contributions through the API, as rendered.md has them."
+            },
+            "principal": {
+              "type": "string",
+              "description": "For an action that takes its steps from the spec, whom the steps run for: the origin principal of the Run, or an agent when one set the spec last."
+            },
+            "agents": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "For such an action, the agents that wrote the spec."
+            },
+            "byHand": {
+              "type": "boolean",
+              "description": "For such an action, whether no agent wrote the spec, and no write through the API shaped it but what a person applied at the command line."
+            }
+          }
         },
         "contexts": {
           "type": "object",

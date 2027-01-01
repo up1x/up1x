@@ -377,6 +377,11 @@ func fromRunning(e Event) (Outcome, bool) {
 		return to(kinds.PhaseStale, ReasonDigestChanged), true
 	case TimedOut:
 		return timedOut(), true
+	case InputRejected:
+		// The steps of finally ran since.
+		return to(kinds.PhaseDenied, ReasonRejected), true
+	case InputExpired:
+		return to(kinds.PhaseExpired, ReasonExpired), true
 	default:
 	}
 	return Outcome{}, false

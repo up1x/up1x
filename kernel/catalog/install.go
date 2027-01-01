@@ -252,6 +252,11 @@ func (in *installer) check(p *packages.Package, m *manifest.Manifest) (*Kind, bo
 	d.schemas()
 	d.traitsWhen()
 	d.fieldRefs()
+	for i := range spec.Actions {
+		if a := &spec.Actions[i]; a.StepsFrom != nil {
+			a.Orchestrates = true
+		}
+	}
 	return k, ok
 }
 

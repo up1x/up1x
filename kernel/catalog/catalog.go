@@ -6,6 +6,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/up1x/up1x/kernel/kinds"
 	"github.com/up1x/up1x/kernel/manifest"
@@ -144,6 +145,9 @@ type Catalog struct {
 	contested map[string][]*Kind
 	// builtIn holds the groups of the Interfaces that the kernel brings.
 	builtIn map[string]bool
+	// fromSpec holds what SpecSteps compiled, by kind, action and digest of the spec.
+	mu       sync.Mutex
+	fromSpec map[string]*SpecSteps
 }
 
 // newCatalog returns a catalog of the kernel kinds.

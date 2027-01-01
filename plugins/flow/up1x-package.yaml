@@ -3,11 +3,4 @@ package:
   description: Workflows that run steps on other objects, in order, in parallel and after a question
   license: Apache-2.0
   repository: https://github.com/up1x/up1x
-plugin:
-  type: exec
-  protocol: "1"
-  roles:
-    kinds: [Workflow]
-    actions: true
-  permissions: ["runs:create:*"]
 definitions: ["defs/*.yaml"]

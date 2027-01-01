@@ -125,7 +125,7 @@ func TestAPluginOfUp1xThatNothingUsesNeverStarts(t *testing.T) {
 			}
 		}
 	}
-	if len(list.Items) != len(plugins.All()) || !slices.Equal(started, []string{"exec"}) {
+	if len(list.Items) != 4 || !slices.Equal(started, []string{"exec"}) {
 		t.Errorf("of %d plugins, %v started; want exec alone, for the probe of host/local", len(list.Items), started)
 	}
 	if n := w.runs(); n != 1 {
@@ -174,7 +174,7 @@ func TestTheHiddenCommandOfAPluginNeedsItsName(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
 	for _, args := range [][]string{{plugins.Command}, {plugins.Command, "nothing"}} {
-		if r := w.up1x(nil, args...); r.code != 2 || !strings.Contains(r.stderr, "events, exec, flow, http, runtime") {
+		if r := w.up1x(nil, args...); r.code != 2 || !strings.Contains(r.stderr, "events, exec, http, runtime") {
 			t.Errorf("up1x %v = %d %q, want 2 and the names of the plugins", args, r.code, r.stderr)
 		}
 	}
