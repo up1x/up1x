@@ -4,6 +4,14 @@ What changes in the Go SDK for up1x plugins, `github.com/up1x/up1x/sdk`, for tho
 write one. [The changelog of up1x](https://github.com/up1x/up1x/blob/main/CHANGELOG.md)
 has the rest.
 
+## 0.1.0-alpha.4
+
+An event about a Run names the Run that made it. The Go API is as it was.
+
+### Added
+
+- The data of the event `dev.up1x.run.phase` has `parentRun`, the Run that made this one, as a Workflow makes one for each step.
+
 ## 0.1.0-alpha.3
 
 A plugin reads ownership from an annotation, and can take what a program under sudo writes.
