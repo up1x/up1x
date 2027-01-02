@@ -531,9 +531,11 @@ func (s *Server) event(ctx context.Context, c Caller, ch store.Change) (WatchEve
 
 // Discovery is the result of api/discover.
 type Discovery struct {
+	Described
 	Kinds []KindInfo `json:"kinds"`
 	// NotLoaded says why the kernel has nothing installed, when it has not. Kinds are
-	// then those of the latest apply, for reading what is stored.
+	// then those of the latest apply, for reading what is stored, or what Source says when
+	// there was none.
 	NotLoaded string `json:"notLoaded,omitzero"`
 }
 
@@ -558,12 +560,19 @@ type KindInfo struct {
 	Columns []kinds.Column `json:"columns,omitzero"`
 }
 
-func (s *Server) discover(ctx context.Context) (Discovery, error) {
-	in, err := s.installed()
-	if err != nil {
-		return s.discoverStored(ctx, err)
+func (s *Server) discover(ctx context.Context, c Caller, p DescribeParams) (Discovery, error) {
+	_, missing := s.installed()
+	in, from, err := s.describing(ctx, c, p.Entry)
+	if je, ok := errors.AsType[*jsonrpc.Error](err); ok && je.Reason() == ReasonNotLoaded {
+		return s.discoverStored(ctx, je)
 	}
-	out := Discovery{Kinds: []KindInfo{}}
+	if err != nil {
+		return Discovery{}, err
+	}
+	out := Discovery{Described: from, Kinds: []KindInfo{}}
+	if je, ok := errors.AsType[*jsonrpc.Error](missing); ok && from.Source != SourceInstalled {
+		out.NotLoaded = je.Message
+	}
 	for _, k := range in.Catalog.Kinds() {
 		out.Kinds = append(out.Kinds, kindInfo(k))
 	}
@@ -571,24 +580,13 @@ func (s *Server) discover(ctx context.Context) (Discovery, error) {
 }
 
 // discoverStored returns the kernel kinds and those of the Definitions in the store,
-// while the kernel has nothing installed as notLoaded, its error, says. That is the
-// answer when nothing was ever applied.
-func (s *Server) discoverStored(ctx context.Context, notLoaded error) (Discovery, error) {
-	out := Discovery{Kinds: []KindInfo{}, NotLoaded: notLoaded.Error()}
-	if je, ok := errors.AsType[*jsonrpc.Error](notLoaded); ok {
-		out.NotLoaded = je.Message
-	}
+// while the kernel has nothing installed as missing, its error, says.
+func (s *Server) discoverStored(ctx context.Context, missing *jsonrpc.Error) (Discovery, error) {
+	out := Discovery{Source: SourceInstalled, Kinds: []KindInfo{}, NotLoaded: missing.Message}
 	for _, n := range kinds.KernelNames() {
 		out.Kinds = append(out.Kinds, kindInfo(&catalog.Kind{Group: kinds.Group, Version: kinds.KernelVersion, Names: n, Origin: kinds.OriginKernel}))
 	}
 	err := s.Store.Tx(ctx, func(tx *store.Tx) error {
-		_, applied, err := tx.InstalledContent(ctx)
-		if err != nil {
-			return err
-		}
-		if !applied {
-			return notLoaded
-		}
 		defs, err := listAll(ctx, tx, store.ListOptions{APIVersion: kinds.APIVersion, Kind: kinds.Definition})
 		for _, d := range defs {
 			k := &catalog.Kind{Origin: kinds.OriginPackage, Spec: &kinds.DefinitionSpec{}}
@@ -696,6 +694,11 @@ func (s *Server) schema(_ context.Context, p SchemaParams) (Schema, error) {
 	if err != nil {
 		return Schema{}, jsonrpc.NewError(jsonrpc.CodeNotFound, "NotFound", err.Error())
 	}
+	return schemaOf(k)
+}
+
+// schemaOf returns the schemas of the objects of k.
+func schemaOf(k *catalog.Kind) (Schema, error) {
 	out := Schema{APIVersion: k.APIVersion(), Kind: k.Names.Kind}
 	if k.Spec == nil {
 		b, err := spec.KindSchema(k.Names.Kind)
@@ -715,6 +718,7 @@ func (s *Server) schema(_ context.Context, p SchemaParams) (Schema, error) {
 
 // FilesSchema is the result of api/filesSchema.
 type FilesSchema struct {
+	Described
 	// Schema is the JSON Schema of the documents of the files of the
 	// workspace, for editors.
 	Schema map[string]any `json:"schema"`
@@ -722,8 +726,8 @@ type FilesSchema struct {
 	PackageSchema map[string]any `json:"packageSchema"`
 }
 
-func (s *Server) filesSchema() (FilesSchema, error) {
-	in, err := s.installed()
+func (s *Server) filesSchema(ctx context.Context, c Caller, p DescribeParams) (FilesSchema, error) {
+	in, from, err := s.describing(ctx, c, p.Entry)
 	if err != nil {
 		return FilesSchema{}, err
 	}
@@ -736,7 +740,7 @@ func (s *Server) filesSchema() (FilesSchema, error) {
 		return FilesSchema{}, err
 	}
 	pkg, err := in.Catalog.PackageSchema(builtIn)
-	return FilesSchema{Schema: files, PackageSchema: pkg}, err
+	return FilesSchema{Described: from, Schema: files, PackageSchema: pkg}, err
 }
 
 // ExpandParams are the params of api/expand.

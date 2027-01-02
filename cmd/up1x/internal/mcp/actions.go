@@ -31,6 +31,9 @@ func (s *server) actions(ctx context.Context) ([]action, error) {
 	if err := s.Call(ctx, api.MethodDiscover, nil, &d); err != nil {
 		return nil, err
 	}
+	if err := d.Installed(); err != nil {
+		return nil, err
+	}
 	taken := map[string]int{}
 	for _, t := range tools {
 		taken[t.Name]++

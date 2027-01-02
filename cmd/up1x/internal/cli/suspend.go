@@ -135,8 +135,8 @@ func (s *session) named(ctx context.Context, f *flags) ([]object.Object, error) 
 // objectsToSuspend returns every object of the kinds from Packages that have
 // suspend, or only those that are stopped to start them.
 func (s *session) objectsToSuspend(ctx context.Context, stop bool) ([]object.Object, error) {
-	var d api.Discovery
-	if err := s.call(ctx, api.MethodDiscover, nil, &d); err != nil {
+	d, err := s.discover(ctx)
+	if err != nil {
 		return nil, err
 	}
 	all := d.Kinds

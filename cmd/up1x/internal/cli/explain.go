@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json/jsontext"
+	"fmt"
 	"maps"
 	"path/filepath"
 	"slices"
@@ -13,13 +14,14 @@ import (
 	"github.com/up1x/up1x/kernel/kinds"
 	"github.com/up1x/up1x/kernel/schema"
 	"github.com/up1x/up1x/kernel/storeloc"
+	"github.com/up1x/up1x/kernel/sudoers"
 	"github.com/up1x/up1x/kernel/value"
 )
 
 // cmdAPIResources lists the installed kinds.
 func cmdAPIResources(ctx context.Context, s *session, f *flags) error {
 	var raw jsontext.Value
-	if err := s.call(ctx, api.MethodDiscover, nil, &raw); err != nil {
+	if err := s.call(ctx, api.MethodDiscover, api.DescribeParams{Entry: s.entry.Name}, &raw); err != nil {
 		return err
 	}
 	if f.output != "" {
@@ -29,6 +31,7 @@ func cmdAPIResources(ctx context.Context, s *session, f *flags) error {
 	if err := value.Unmarshal(raw, &d); err != nil {
 		return err
 	}
+	s.warnOfFiles(d.Described)
 	rows := [][]string{{"NAME", "SHORT NAMES", "GROUP", "VERSION", "KIND", "SHORTHAND", "PACKAGE", "TYPE"}}
 	for _, k := range d.Kinds {
 		group, version, _ := strings.Cut(k.APIVersion, "/")
@@ -38,6 +41,50 @@ func cmdAPIResources(ctx context.Context, s *session, f *flags) error {
 	}
 	printRows(s.env.Stdout, rows)
 	return nil
+}
+
+// known returns the kinds that can be described, before the first apply too.
+func (s *session) known(ctx context.Context) (d api.Discovery, err error) {
+	return d, s.call(ctx, api.MethodDiscover, api.DescribeParams{Entry: s.entry.Name}, &d)
+}
+
+// warnOfFiles tells in one line why an apply of the files would be refused, if d says so.
+func (s *session) warnOfFiles(d api.Described) {
+	if d.FileError != nil {
+		s.env.warn(s.env.signs(filesText(d)))
+	}
+}
+
+// filesText returns what d says of the files, which have an error.
+func filesText(d api.Described) string {
+	text := sudoers.Printable(d.FileError.Message)
+	if found := problemsOf(d.FileError.Err()); len(found) > 0 {
+		text = found[0].line()
+		if more := len(found) - 1; more > 0 {
+			text += "; " + msg(msgMoreProblems, more)
+		}
+	}
+	if d.Source == api.SourceBuiltIn {
+		text += "; " + msg(msgOnlyBuiltIn)
+	}
+	return text
+}
+
+// describedKind returns the kind that text names, before the first apply too. The error for one
+// that is not there tells of the files that may be why.
+func (s *session) describedKind(ctx context.Context, text string) (*api.KindInfo, error) {
+	d, err := s.known(ctx)
+	if err != nil {
+		return nil, err
+	}
+	k, err := findKind(d.Kinds, text)
+	if err == nil && k == nil {
+		err = noKind(d.Kinds, text)
+	}
+	if err != nil && d.FileError != nil {
+		err = fmt.Errorf("%w; %s", err, filesText(d.Described))
+	}
+	return k, err
 }
 
 // kindType returns what kind of kind k is, in a word.
@@ -55,10 +102,11 @@ func kindType(k *api.KindInfo) string {
 
 // cmdExplain describes a kind, or one field of its objects.
 func cmdExplain(ctx context.Context, s *session, f *flags) error {
-	var d api.Discovery
-	if err := s.call(ctx, api.MethodDiscover, nil, &d); err != nil {
+	d, err := s.known(ctx)
+	if err != nil {
 		return err
 	}
+	s.warnOfFiles(d.Described)
 	k, field, err := splitField(d.Kinds, f.args[0])
 	if err != nil {
 		return err
@@ -67,7 +115,7 @@ func cmdExplain(ctx context.Context, s *session, f *flags) error {
 		// It has nothing else that a Package describes.
 		field = statusOutputs
 	}
-	p := api.ExplainParams{APIVersion: k.APIVersion, Kind: k.Names.Kind, Field: field}
+	p := api.ExplainParams{APIVersion: k.APIVersion, Kind: k.Names.Kind, Field: field, Entry: s.entry.Name}
 	var raw jsontext.Value
 	if err := s.call(ctx, api.MethodExplain, p, &raw); err != nil {
 		return err
@@ -363,12 +411,14 @@ func typeText(n schema.Node, depth int) string {
 // the workspace and of those of a Package for editors.
 func cmdSchemaSync(ctx context.Context, s *session, _ *flags) error {
 	var res struct {
+		api.Described
 		Schema        jsontext.Value `json:"schema"`
 		PackageSchema jsontext.Value `json:"packageSchema"`
 	}
-	if err := s.call(ctx, api.MethodFilesSchema, nil, &res); err != nil {
+	if err := s.call(ctx, api.MethodFilesSchema, api.DescribeParams{Entry: s.entry.Name}, &res); err != nil {
 		return err
 	}
+	s.warnOfFiles(res.Described)
 	p, err := s.loc.WriteSchema(storeloc.SchemaFile, res.Schema)
 	if err != nil {
 		return err

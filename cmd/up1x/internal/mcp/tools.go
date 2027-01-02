@@ -542,12 +542,12 @@ type explainArgs struct {
 }
 
 func (s *server) explain(ctx context.Context, a explainArgs) (any, error) {
-	k, err := s.Kind(ctx, a.Kind)
+	k, err := s.DescribedKind(ctx, a.Kind)
 	if err != nil {
 		return nil, err
 	}
 	var raw jsontext.Value
-	if err := s.Call(ctx, api.MethodExplain, api.ExplainParams{APIVersion: k.APIVersion, Kind: k.Names.Kind, Field: a.Field}, &raw); err != nil {
+	if err := s.Call(ctx, api.MethodExplain, api.ExplainParams{APIVersion: k.APIVersion, Kind: k.Names.Kind, Field: a.Field, Entry: s.Entry}, &raw); err != nil {
 		return nil, err
 	}
 	v, err := value.Decode(raw)

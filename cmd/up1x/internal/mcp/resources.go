@@ -43,6 +43,9 @@ func (s *server) listResources(ctx context.Context, params map[string]any) (map[
 	if err := s.Call(ctx, api.MethodDiscover, nil, &d); err != nil {
 		return nil, err
 	}
+	if err := d.Installed(); err != nil {
+		return nil, err
+	}
 	next, cont := 0, ""
 	if c, ok := params["cursor"]; ok {
 		text, _ := c.(string)

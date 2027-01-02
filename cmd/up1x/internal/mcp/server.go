@@ -52,6 +52,10 @@ type Options struct {
 	Call func(ctx context.Context, method string, params, result any) error
 	// Kind returns the kind that a text such as command or commands names.
 	Kind func(ctx context.Context, text string) (*api.KindInfo, error)
+	// DescribedKind is Kind for up1x_explain, which describes kinds before the first apply too,
+	// as the entry file Entry gives them.
+	DescribedKind func(ctx context.Context, text string) (*api.KindInfo, error)
+	Entry         string
 	// RunName returns the full name of the Run that a short id names.
 	RunName func(ctx context.Context, ref string) (string, error)
 	// CallerDir returns the folder that the server was started in, for the Runs that ask

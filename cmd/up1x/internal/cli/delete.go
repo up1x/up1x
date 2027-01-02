@@ -127,8 +127,8 @@ func (s *session) toDelete(ctx context.Context, f *flags) ([]render.ObjectRef, e
 	if !f.all {
 		return out, nil
 	}
-	var d api.Discovery
-	if err := s.call(ctx, api.MethodDiscover, nil, &d); err != nil {
+	d, err := s.discover(ctx)
+	if err != nil {
 		return nil, err
 	}
 	objs, err := s.objectsOfPackages(ctx, d.Kinds)

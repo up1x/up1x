@@ -34,7 +34,7 @@ func fake(answer func(method string, params any) (any, error)) *server {
 		return &api.KindInfo{APIVersion: "a.example.com/v1", Names: kinds.Names{Kind: "Machine"}}, nil
 	}
 	return &server{
-		ActionTools: true, Kind: kind,
+		ActionTools: true, Kind: kind, DescribedKind: kind,
 		CallerDir: func(context.Context) (string, error) { return "/work/shop", nil },
 		RunName:   func(_ context.Context, ref string) (string, error) { return ref, nil },
 		Call: func(_ context.Context, method string, params, result any) error {

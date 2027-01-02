@@ -464,8 +464,8 @@ func (s *session) runTarget(ctx context.Context, text string) (api.Ref, error) {
 	if strings.Contains(text, "/") {
 		return s.target(ctx, text)
 	}
-	var d api.Discovery
-	if err := s.call(ctx, api.MethodDiscover, nil, &d); err != nil {
+	d, err := s.discover(ctx)
+	if err != nil {
 		return api.Ref{}, err
 	}
 	var names []string
@@ -1094,11 +1094,19 @@ func (s *session) list(ctx context.Context, p api.ListParams) (*api.List, error)
 	}
 }
 
+// discover returns the installed kinds. A workspace that was never applied has none.
+func (s *session) discover(ctx context.Context) (d api.Discovery, err error) {
+	if err := s.call(ctx, api.MethodDiscover, nil, &d); err != nil {
+		return d, err
+	}
+	return d, d.Installed()
+}
+
 // kind returns the kind that text names: its kind, singular, plural or
 // short name, ignoring case, or <plural>.<group>.
 func (s *session) kind(ctx context.Context, text string) (*api.KindInfo, error) {
-	var d api.Discovery
-	if err := s.call(ctx, api.MethodDiscover, nil, &d); err != nil {
+	d, err := s.discover(ctx)
+	if err != nil {
 		return nil, err
 	}
 	s.notLoaded = d.NotLoaded

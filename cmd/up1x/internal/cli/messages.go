@@ -45,6 +45,7 @@ const (
 	msgTrusted          = "Trusted"
 	msgNotTrusted       = "NotTrusted"
 	msgNotLoaded        = "NotLoaded"
+	msgOnlyBuiltIn      = "OnlyBuiltIn"
 	msgAgentsTrusted    = "AgentsTrusted"
 	msgAgentsNotTrusted = "AgentsNotTrusted"
 	msgStatusWaits      = "StatusWaits"
@@ -275,6 +276,7 @@ var messages = map[string]string{ //nolint:gosec // texts of messages, not crede
 	msgTrusted:            "the workspace %s is trusted",
 	msgNotTrusted:         "the workspace %s is not trusted on this machine yet; review it and run up1x apply, which asks at a terminal whether you trust it, or up1x trust",
 	msgNotLoaded:          "what is shown was stored before and may be old: %s",
+	msgOnlyBuiltIn:        "until that is fixed, only the kinds that are part of up1x are known",
 	msgAgentsTrusted:      "an agent at the command line counts as you in this workspace; up1x trust --agents=false stops that",
 	msgAgentsNotTrusted:   "an agent at the command line no longer counts as you in this workspace",
 	msgStatusWaits:        "waits for you",

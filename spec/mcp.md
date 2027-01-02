@@ -54,7 +54,7 @@ never through the connection of the agent.
 | `up1x_run` | `up1x_target`, `action`, `inputs`, `up1x_dry_run` | `api/run` |
 | `up1x_get` | `up1x_target`, `subresource`, `after`, `limit`, `continue`, `wait` | `api/get`; `after` goes with `logs`, `limit` (20) and `continue` with `runs`, [a list of Runs](#lists-of-runs), and `wait` with [a Run](#runs). The `runs` of a Run are its steps |
 | `up1x_list` | `kind`, `labelSelector`, `fieldSelector`, `limit` (50, of Runs 20), `continue` | `api/list`; of Runs [in short](#lists-of-runs) |
-| `up1x_explain` | `kind`, `field` | `api/explain` |
+| `up1x_explain` | `kind`, `field` | `api/explain`, also [before the first apply](api.md#before-the-first-apply) |
 | `up1x_apply` | `objects`, `diffId` | `api/apply`, in two steps |
 | `up1x_delete` | `up1x_target`, `up1x_dry_run` | `api/delete` |
 | `up1x_cancel` | `up1x_target` | `api/cancel` of a Run, with the rights that `up1x cancel` needs |

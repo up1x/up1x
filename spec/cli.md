@@ -248,7 +248,8 @@ standard output is a terminal. `up1x get -w` alone prints a document for each ch
 more for the error that ends it, if any, each on one line in JSON and after a `---` in YAML.
 
 `up1x get`, `up1x history`, `up1x expand`, `up1x explain` and `up1x api-resources` print what
-the API answers, exactly, and no warning. Any other command has what it would warn of in
+the API answers, exactly, and no warning. What is wrong with the files before the first apply
+is the `fileError` [of that answer](api.md#before-the-first-apply). Any other command has what it would warn of in
 `warnings`, as a list of texts.
 
 An error is a document too, as [`output.schema.json`](output.schema.json) has it, also one
@@ -705,9 +706,9 @@ English text. While `dev.officialSources` is set, every command warns
 | `up1x revert <kind>/<name> --to <n> [--save-only]` | `api/revert` ([`apply.md`](apply.md#reverting-an-object)): applies the spec of that revision and waits for the converge; `--save-only` makes no Run. A field that the files of the workspace own is not reverted: the command exits with 2 and says to change the file or git revert it. So it does for a Project, Policy, Role or RoleBinding, which only the files declare, but exits with 3. |
 | `up1x expand [-f <file>] [-o json\|yaml]` | `api/expand` ([`api.md`](api.md#expanding-the-files)): prints the objects that the files of the workspace declare, each in full, as the YAML documents of one file, and after them the Definitions of its local Packages; it writes no file. The result, without those Definitions, may stand as the entry file in place of the files it was made from. With `-o`, what the API answers. |
 | `up1x check [-f <file>] [--layer <l> \| --no-layer] [-o json\|yaml]` | `api/check` ([`check.md`](check.md)): prints what is likely not what you want in the files of the workspace and its store, sorted by file and line, each [as below](#errors-and-findings), and then how many errors and warnings there are. It exits with 2 when a finding has the level `error`, and otherwise with 0. It changes nothing, and an agent may run it. The layer is chosen as for `up1x apply`. With `-o`, what the API answers. |
-| `up1x api-resources [-o json\|yaml]` | `api/discover`: lists the installed kinds with their short names, group, version, shorthand key, the Package that brings each, and its type: `kernel`, `plugin`, `composition`, `data` or `interface`. |
-| `up1x explain <kind>[.<field>...] [-o json\|yaml]` | `api/explain` ([`api.md`](api.md#explaining-a-kind)): the fields of the spec of a kind with their types and descriptions, its actions with the heaviest traits each may have, its lifecycle, the Interfaces it implements and its events; or, with the path of a field, such as `command.spec.host`, that field, with its `x-up1x-*` keywords, and the fields in it. What a plugin writes for other objects to read is at `status.outputs`, as in `service.status.outputs.host`, with how a `${...}` reads it; `service.status` shows the same. Characters that would control the terminal are replaced. A kind that is not installed, or a field it does not have, is a usage error. |
-| `up1x schema sync [-o json\|yaml]` | `api/filesSchema`: writes the schema of the files of the workspace, with the kinds installed now, to `.up1x/schema.json`, and that of the files of a Package to `.up1x/package-schema.json`. It prints the lines [below](#completion-in-editors), which it writes to no file: one for the workspace, and one for each local Package. Run it again after the Packages change. |
+| `up1x api-resources [-o json\|yaml]` | `api/discover`: lists the installed kinds with their short names, group, version, shorthand key, the Package that brings each, and its type: `kernel`, `plugin`, `composition`, `data` or `interface`. [Before the first apply](#kinds-before-the-first-apply) it lists those of the files. |
+| `up1x explain <kind>[.<field>...] [-o json\|yaml]` | `api/explain` ([`api.md`](api.md#explaining-a-kind)): the fields of the spec of a kind with their types and descriptions, its actions with the heaviest traits each may have, its lifecycle, the Interfaces it implements and its events; or, with the path of a field, such as `command.spec.host`, that field, with its `x-up1x-*` keywords, and the fields in it. What a plugin writes for other objects to read is at `status.outputs`, as in `service.status.outputs.host`, with how a `${...}` reads it; `service.status` shows the same. Characters that would control the terminal are replaced. A kind that is not installed, or a field it does not have, is a usage error. It answers [before the first apply](#kinds-before-the-first-apply) too. |
+| `up1x schema sync [-o json\|yaml]` | `api/filesSchema`: writes the schema of the files of the workspace, with the kinds installed now, to `.up1x/schema.json`, and that of the files of a Package to `.up1x/package-schema.json`. It prints the lines [below](#completion-in-editors), which it writes to no file: one for the workspace, and one for each local Package. Run it again after the Packages change. [Before the first apply](#kinds-before-the-first-apply) the kinds are those of the files, and the lines for local Packages are left out. |
 | `up1x stop <kind>/<name>... [-o json\|yaml]`, `up1x stop --all` | `api/apply` of `suspend: true` alone ([`apply.md`](apply.md#stopping)), as the field manager `suspend`, so that nothing else of the objects changes, and no file does. It waits for the Runs that stop them. `--all` is every object of the kinds from Packages whose spec has `suspend`, and tells what it skips. An object that is stopped already is no change. With `--all` one that does not render (`RenderFailed`) is skipped. The command fails for an object that goes on all the same: with 2 when an Overlay sets its `suspend`, and with 1 while its spec does not render, as then it keeps the one it had. A kind without a boolean `suspend`, a child of a Composition, whose parent gives its spec, an object that is only observed and one that is about to be deleted are usage errors. So is one whose `suspend` something else writes, as a file of the workspace: the error is the `FieldConflict` of the kernel, and says where to change it. An agent may stop and start. |
 | `up1x start <kind>/<name>... [-o json\|yaml]`, `up1x start --all` | Takes back the `suspend` of `up1x stop`, and refuses what that does. `--all` is every object that has `suspend: true` of those. `up1x apply` starts what the files of the workspace declare too. |
 | `up1x delete <kind>/<name>... [--dry-run]`, `up1x delete --all [--dry-run]` | `api/delete` of the objects named, or of every object of the kinds from Packages. `--all` leaves out Secrets, Policies and the other kernel kinds, and the children of Compositions, which go with their parents; an agent may not use it (exit code 3). One object whose delete is not irreversible goes at once, as does one other than a Secret that is only forgotten; the command then prints each change like `up1x apply`, with its warnings below it. For any other delete it asks once first ([below](#confirming-a-delete)). At the end it names the objects that the files of the workspace still declare, which the next `up1x apply` makes again. |
@@ -822,6 +823,22 @@ forgotten.
   approves nothing more, prints the table of what is left, and exits with 4.
 - It answers nothing else: a password and what a plugin asks for are asked for as ever,
   and on a server an approval that is someone else's to give waits for them.
+
+## Kinds before the first apply
+
+`up1x explain`, `up1x api-resources` and `up1x schema sync` answer for a workspace that was
+never applied from its files, which they read as `up1x check` does: nothing is stored or
+fetched, and no program of a Package runs. When an apply of the files would be refused, one
+line on standard error says why, with the place in the file:
+
+```
+warning: up1x.yaml:6:5  command/job: /spec/dir: unknown field "dir"
+```
+
+When the files do not load at all, the answer has only the kinds that are part of up1x, and
+the line says so. A Package from outside that you do not trust yet is left out. Every other
+command that needs what is installed is refused with `WorkspaceNotLoaded`. After an apply
+the answer is what that installed.
 
 ## Completion in editors
 

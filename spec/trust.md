@@ -79,7 +79,9 @@ is trusted is fetched, to show what it may do, and confirmed before it is instal
 its plugin runs. An apply in a workspace of somebody else
 so runs what is in it, as `make` does. `up1x check`, `up1x expand` and `up1x apply
 --dry-run` show it before that, and run no program of a local Package while
-`trust.yaml` has no entry for the workspace.
+`trust.yaml` has no entry for the workspace. Neither do `up1x explain`, `up1x api-resources`
+and `up1x schema sync`, which also answer without the Packages from git that are not trusted
+([`cli.md`](cli.md#kinds-before-the-first-apply)).
 
 The first apply by its owner writes that entry, also without a Package from git. An
 agent is never the first: its apply to a workspace without an entry, but for a dry

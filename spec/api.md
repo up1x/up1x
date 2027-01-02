@@ -51,10 +51,10 @@ An object is named by `apiVersion`, `kind`, `namespace` (default
 | `api/get` | the object, `subresource`, `after`, `revision` | the object, or its subresource |
 | `api/list` | `apiVersion`, `kind`, `labelSelector`, `fieldSelector`, `reverse`, `limit`, `continue` | `items`, `resourceVersion`, `continue` |
 | `api/watch` | `apiVersion`, `kind` (both optional), `resourceVersion` | nothing until it ends; changes come as `api/watchEvent` notifications |
-| `api/discover` | | `kinds`: `apiVersion`, `names`, `origin`, `package` (the Package that brings the kind), `owner` (`plugin`, `compose` or `data`; none for a kernel kind and an Interface), `abstract`, `shorthand`, `actions`, `defaultAction`, `lifecycle`, `columns` (each with a `name` and the `path` of a field); `notLoaded`, why the kernel has nothing installed, when it has not |
+| `api/discover` | `entry` | `source` and `fileError` ([below](#before-the-first-apply)); `kinds`: `apiVersion`, `names`, `origin`, `package` (the Package that brings the kind), `owner` (`plugin`, `compose` or `data`; none for a kernel kind and an Interface), `abstract`, `shorthand`, `actions`, `defaultAction`, `lifecycle`, `columns` (each with a `name` and the `path` of a field); `notLoaded`, why the kernel has nothing installed, when it has not |
 | `api/schema` | `apiVersion`, `kind` | the schema of the object of a kernel kind, or of the spec and status of a plugin kind |
-| `api/explain` | `apiVersion`, `kind`, `field` | what there is to know of a kind ([below](#explaining-a-kind)) |
-| `api/filesSchema` | | `schema`, one JSON Schema for each document of the files of the workspace, and `packageSchema`, one for each document of the files of a Package ([below](#the-schema-of-the-files)) |
+| `api/explain` | `apiVersion`, `kind`, `field`, `entry` | what there is to know of a kind ([below](#explaining-a-kind)) |
+| `api/filesSchema` | `entry` | `source` and `fileError` ([below](#before-the-first-apply)); `schema`, one JSON Schema for each document of the files of the workspace, and `packageSchema`, one for each document of the files of a Package ([below](#the-schema-of-the-files)) |
 | `api/expand` | `entry` | `objects`, what the files of the workspace declare, and `definitions`, those of its local Packages, in full ([below](#expanding-the-files)) |
 | `api/check` | `entry`, `layer`, `noLayer` | `findings`, each with `level`, `code`, `message`, `suggestion`, `file`, `line`, `column`, `object` and `related` ([`check.md`](check.md)) |
 | `api/audit` | `since`, `until`, `run`, `privileged`, `after` | `entries`, `next` ([below](#the-audit-log)) |
@@ -125,7 +125,32 @@ describe it in several ways, `fieldSchema` is the `anyOf` of those. A kind that
 is not installed, or a field it does not have or that its schema forbids,
 fails with `-32019`.
 
+Either way it returns `source` and `fileError` too ([below](#before-the-first-apply)).
 Texts that a Package wrote come as they are; the client marks or cuts them.
+
+### Before the first apply
+
+`api/discover`, `api/explain` and `api/filesSchema` also answer for a workspace that was
+never applied. `source` tells where the kinds of the answer come from:
+
+| `source` | The kinds are |
+| --- | --- |
+| `installed` | those that the latest apply installed, whatever the files say now |
+| `files` | those that the files would install, as nothing was applied yet |
+| `builtIn` | those of the kernel and of the plugins that are part of up1x, as nothing was applied yet and the files, or a Package that they list, do not load |
+
+With `files` and `builtIn`, `fileError` is why an apply of the files would be refused, if it
+would: `code`, `reason`, `message` and `details`, as the error of `api/applyWorkspace` has
+them. The problems of the files are in `details.problems`, each with its `file`, `line` and
+`column`. Files that load but hold an object with a wrong field have the source `files` and a
+`fileError`.
+
+The files are read as [`api/check`](check.md) reads them, without a layer: nothing is
+stored or fetched, and no program of a Package runs. `entry` names the entry file, and is
+that of the kernel when it is empty. A Package from outside that the user does not trust is
+left out with its kinds, and `fileError` has the reason `WorkspaceNotTrusted`. With one that
+the user trusts and that is not in the cache, the source is `builtIn` and `fileError` has the
+reason `PackageNotFetched`: an apply fetches it.
 
 ### The schema of the files
 
@@ -268,8 +293,9 @@ Calls that need what the workspace installs, every write but
 kernel has nothing installed ([`kernel.md`](kernel.md#what-is-installed)), and fail
 with `-32020`, reason `WorkspaceNotLoaded`, `retryable: true`, when it does not
 load, except `api/applyWorkspace` and
-`api/updateLock`, which install it. `api/discover` then still gives the kinds of the
-latest apply, if there was one, and why the workspace does not load, so that what is stored can be read.
+`api/updateLock`, which install it, and the three that answer
+[before the first apply](#before-the-first-apply). After one, `api/discover` still gives the kinds of the
+latest apply, and why the workspace does not load, so that what is stored can be read.
 
 `api/apply`, `api/applyWorkspace`, `api/revert`, `api/updateLock`, `api/delete`,
 `api/adopt` and `api/run` fail with `-32020`, reason `KernelStopping`,

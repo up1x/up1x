@@ -113,6 +113,20 @@ func openWorkspace(t *testing.T) (*apply.Workspace, func(more string) []check.Fi
 	}
 }
 
+func TestWhatOnlyARuleFindsIsNoProblemOfAPreview(t *testing.T) {
+	ws, find := openWorkspace(t)
+	found := find("services: { k: { scope: system, backend: process, command: [up1x, kernel] } }\n")
+	if !slices.ContainsFunc(found, func(f check.Finding) bool {
+		return f.Code == rules.KernelInSystemService && f.Level == check.LevelError
+	}) {
+		t.Fatalf("check = %+v, want the error KernelInSystemService", found)
+	}
+	p, err := ws.Preview(t.Context(), apply.CheckRequest{Owner: principal.User("ana")})
+	if err != nil || p == nil || !p.FromFiles || p.Problem != nil {
+		t.Errorf("Preview = %+v, %v, want the kinds of the files and no problem, as an apply takes them", p, err)
+	}
+}
+
 func TestRulesOfTheOfficialKinds(t *testing.T) {
 	service := func(spec string) string { return "services:\n  web:\n    " + spec + "\n" }
 	command := func(spec string) string { return "commands:\n  show:\n    " + spec + "\n" }

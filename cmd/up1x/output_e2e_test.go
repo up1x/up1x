@@ -12,23 +12,25 @@ import (
 	"go.yaml.in/yaml/v4"
 )
 
-// document returns the one document that r, a command with -o format, printed, and fails the
-// test when it printed anything else.
+// document returns the one document that r, a command with -o format, printed on standard
+// output, and fails the test when it printed anything else.
 func document(t *testing.T, format string, r result) (doc map[string]any) {
 	t.Helper()
-	all := r.stdout + r.stderr
+	if r.stderr != "" {
+		t.Errorf("the command printed %q on standard error, want nothing", r.stderr)
+	}
 	var next any
 	var err error
 	if format == "json" {
-		err = json.Unmarshal([]byte(all), &doc)
+		err = json.Unmarshal([]byte(r.stdout), &doc)
 	} else {
-		dec := yaml.NewDecoder(strings.NewReader(all))
+		dec := yaml.NewDecoder(strings.NewReader(r.stdout))
 		if err = dec.Decode(&doc); err == nil && !errors.Is(dec.Decode(&next), io.EOF) {
 			err = errors.New("there is another document")
 		}
 	}
 	if err != nil || doc == nil {
-		t.Errorf("the command printed %q in all: %v; want one %s document", all, err, format)
+		t.Errorf("the command printed %q: %v; want one %s document", r.stdout, err, format)
 	}
 	return doc
 }

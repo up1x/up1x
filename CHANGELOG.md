@@ -19,6 +19,7 @@ What the command line prints is made to be read, and `-o json` gives a program a
 ### Added
 
 - `up1x cancel release` cancels what runs on an object by its name, as `up1x logs` takes it.
+- `up1x explain`, `api-resources`, `schema sync` and `up1x_explain` [answer before the first `up1x apply`](https://github.com/up1x/up1x/blob/main/spec/cli.md#kinds-before-the-first-apply), also when a file is wrong, and say where.
 - `up1x status`, `logs`, `approve`, `cancel`, `stop`, `start`, `adopt`, `doctor`, `schema sync` and `workspace list` take `-o json` and `-o yaml`.
 - `up1x apply -o json` tells of each Run how it ended and why it failed, and has a `summary`: [the members](https://github.com/up1x/up1x/blob/main/spec/cli.md#for-programs).
 - `up1x status` shows what failed the last time it ran in the last 7 days, such as a nightly backup, and why.

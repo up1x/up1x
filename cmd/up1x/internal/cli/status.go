@@ -59,8 +59,7 @@ func cmdStatus(ctx context.Context, s *session, f *flags) error {
 
 // readStanding reads how the workspace is.
 func (s *session) readStanding(ctx context.Context) (st standing, err error) {
-	var d api.Discovery
-	notLoaded := s.call(ctx, api.MethodDiscover, nil, &d)
+	d, notLoaded := s.discover(ctx)
 	if je, ok := errors.AsType[*jsonrpc.Error](notLoaded); notLoaded != nil && (!ok || je.Reason() != api.ReasonNotLoaded) {
 		return st, notLoaded
 	}

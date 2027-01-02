@@ -19,12 +19,15 @@ type ExplainParams struct {
 	// Field, when set, is the path of one field to explain, such as
 	// spec.host. The elements of an array are passed through.
 	Field string `json:"field,omitzero"`
+	// Entry is that of DescribeParams.
+	Entry string `json:"entry,omitzero"`
 }
 
 // Explanation is the result of api/explain: the kind with its schemas, as
 // api/schema gives them, its actions, lifecycle, Interfaces and events, or
 // only the kind and the schema of the one field that was asked for.
 type Explanation struct {
+	Described
 	APIVersion string      `json:"apiVersion"`
 	Names      kinds.Names `json:"names"`
 	Origin     string      `json:"origin"`
@@ -64,8 +67,8 @@ type ActionInfo struct {
 	Agentic      bool           `json:"agentic,omitzero"`
 }
 
-func (s *Server) explain(ctx context.Context, p ExplainParams) (Explanation, error) {
-	in, err := s.installed()
+func (s *Server) explain(ctx context.Context, c Caller, p ExplainParams) (Explanation, error) {
+	in, from, err := s.describing(ctx, c, p.Entry)
 	if err != nil {
 		return Explanation{}, err
 	}
@@ -74,13 +77,13 @@ func (s *Server) explain(ctx context.Context, p ExplainParams) (Explanation, err
 		return Explanation{}, jsonrpc.NewError(jsonrpc.CodeNotFound, "NotFound", err.Error())
 	}
 	info := kindInfo(k)
-	out := Explanation{APIVersion: info.APIVersion, Names: info.Names, Origin: info.Origin}
+	out := Explanation{Described: from, APIVersion: info.APIVersion, Names: info.Names, Origin: info.Origin}
 	if p.Field != "" {
 		out.Field = p.Field
 		out.FieldSchema, err = fieldSchema(k, p.Field)
 		return out, err
 	}
-	doc, err := s.schema(ctx, SchemaParams{APIVersion: p.APIVersion, Kind: p.Kind})
+	doc, err := schemaOf(k)
 	if err != nil {
 		return Explanation{}, err
 	}

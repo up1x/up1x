@@ -479,13 +479,21 @@ func TestAClientWithAnAgentMarkerIsAnAgent(t *testing.T) {
 func TestCallsThatNeedTheWorkspaceWaitForAnApply(t *testing.T) {
 	e := newEnv(t)
 	c := e.connect("cli")
-	err := c.call(api.MethodDiscover, nil, &api.Discovery{})
+	err := c.call(api.MethodSchema, api.SchemaParams{APIVersion: machineAPI, Kind: "Machine"}, &api.Schema{})
 	if code(err) != jsonrpc.CodeWaiting || reason(err) != api.ReasonNotLoaded {
-		t.Errorf("api/discover before an apply = %v, want Waiting %s", err, api.ReasonNotLoaded)
+		t.Errorf("api/schema before an apply = %v, want Waiting %s", err, api.ReasonNotLoaded)
 	}
-	e.applyWorkspace()
 	var d api.Discovery
 	c.must(api.MethodDiscover, nil, &d)
+	if d.Source != api.SourceFiles || d.NotLoaded == "" || reason(d.Installed()) != api.ReasonNotLoaded {
+		t.Errorf("api/discover before an apply has the source %q and says %q, want files and why nothing is installed", d.Source, d.NotLoaded)
+	}
+	e.applyWorkspace()
+	d = api.Discovery{}
+	c.must(api.MethodDiscover, nil, &d)
+	if d.Source != api.SourceInstalled || d.NotLoaded != "" || d.Installed() != nil {
+		t.Errorf("api/discover after an apply has the source %q and says %q, want installed alone", d.Source, d.NotLoaded)
+	}
 	found := false
 	for _, k := range d.Kinds {
 		if k.Names.Kind == "Machine" && len(k.Actions) == len(actionNames) {

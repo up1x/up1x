@@ -185,13 +185,13 @@ func (s *Server) handle(ctx context.Context, caller Caller, method string, param
 	case MethodCancel:
 		return callAs(ctx, caller, params, s.cancel)
 	case MethodDiscover:
-		return s.discover(ctx)
+		return callAs(ctx, caller, params, s.discover)
 	case MethodSchema:
 		return call(ctx, params, s.schema)
 	case MethodExplain:
-		return call(ctx, params, s.explain)
+		return callAs(ctx, caller, params, s.explain)
 	case MethodFilesSchema:
-		return s.filesSchema()
+		return callAs(ctx, caller, params, s.filesSchema)
 	case MethodExpand:
 		return call(ctx, params, s.expand)
 	case MethodCheck:
@@ -250,10 +250,7 @@ func (s *Server) installed() (*apply.Installed, error) {
 		if err != nil {
 			msg = err.Error()
 		}
-		return nil, &jsonrpc.Error{
-			Code: jsonrpc.CodeWaiting, Message: msg,
-			Data: &jsonrpc.ErrorData{Reason: ReasonNotLoaded, Retryable: true},
-		}
+		return nil, notLoaded(msg)
 	}
 	return in, nil
 }

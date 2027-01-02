@@ -251,3 +251,25 @@ func TestACheckOfAPackageThatIsNotFetchedIsAnError(t *testing.T) {
 		t.Errorf("the check made the cache folder: %v", err)
 	}
 }
+
+func TestAPreviewTellsOfAPackageThatIsNotFetchedRatherThanOfTheFiles(t *testing.T) {
+	e, h := newGitWorkspace(t, webappItem)
+	h.Commit("acme/webapp", gitPackage("webapp", "1.2.0", ""), "v1.2.0")
+	e.trust()
+	e.ws.Cache = filepath.Join(t.TempDir(), "empty")
+	preview := func() *apply.Preview {
+		t.Helper()
+		p, err := e.ws.Preview(t.Context(), apply.CheckRequest{Owner: owner})
+		if err != nil || p == nil || p.Installed == nil {
+			t.Fatalf("Preview = %+v, %v, want the kinds of up1x at least", p, err)
+		}
+		return p
+	}
+	if p := preview(); p.FromFiles || reasonOf(p.Problem) != apply.ReasonPackageNotFetched || !strings.Contains(p.Problem.Error(), "up1x apply") {
+		t.Errorf("the problem of files that are right = %v, want PackageNotFetched and what to run", p.Problem)
+	}
+	e.write("up1x.yaml", "up1x: 1\nproject: { name: shop\n")
+	if p := preview(); reasonOf(p.Problem) != apply.ReasonInvalidSpec || !strings.Contains(p.Problem.Error(), "up1x.yaml:") {
+		t.Errorf("the problem of a file that is no YAML = %v, want InvalidSpec and its place", p.Problem)
+	}
+}
