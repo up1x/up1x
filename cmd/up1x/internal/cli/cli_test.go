@@ -71,6 +71,8 @@ func TestMain(m *testing.M) {
 	if on := os.Getenv(programEnv); on != "" {
 		os.Exit(runProgram(on == onTerminal))
 	}
+	// The signs of the output are those for UTF-8, wherever the tests run.
+	_ = os.Setenv("LC_ALL", "C.UTF-8")
 	os.Exit(runTests(m))
 }
 
@@ -395,7 +397,7 @@ func applied(t *testing.T) *ws {
 	w := newWS(t)
 	w.must("trust")
 	r := w.must("apply")
-	if !strings.Contains(r.stdout, "Succeeded") {
+	if !strings.Contains(r.stdout, "✓ machine/m1 apply") {
 		t.Fatalf("apply printed %q, want the converge Succeeded", r.stdout)
 	}
 	return w
@@ -410,10 +412,10 @@ func TestTrustApplyAndGet(t *testing.T) {
 	}
 	// The kernel kinds have columns too, and a Run no condition Ready.
 	runs := strings.Split(w.must("get", "runs").stdout, "\n")
-	if want := []string{"NAME", "KIND", "TARGET", "ACTION", "PHASE", "PRINCIPAL", "AGE"}; !slices.Equal(strings.Fields(runs[0]), want) {
+	if want := []string{"RUN", "TARGET", "ACTION", "PHASE", "BY", "WHEN", "TOOK"}; !slices.Equal(strings.Fields(runs[0]), want) {
 		t.Errorf("get runs has the columns %q, want %v", runs[0], want)
 	}
-	if f := strings.Fields(runs[1]); len(f) != 7 || !strings.HasPrefix(f[0], "run/…") || !slices.Equal(f[1:5], []string{"Machine", "m1", "apply", "Succeeded"}) {
+	if f := strings.Fields(runs[1]); len(f) != 8 || len(f[0]) != 8 || !slices.Equal(f[1:4], []string{"machine/m1", "apply", "Succeeded"}) || !strings.HasPrefix(f[4], "user:") || f[6] != "ago" {
 		t.Errorf("get runs printed %q, want the converge of m1", runs[1])
 	}
 	if p := w.must("get", "packages").stdout; !strings.Contains(p, "./pkgs/machines") || !strings.Contains(p, "1.0.0") {
@@ -471,6 +473,33 @@ func TestARunAwaitingApprovalWithoutATerminal(t *testing.T) {
 	}
 }
 
+func TestCancelByNameListsTheRunsWhenMoreThanOneGoesOn(t *testing.T) {
+	t.Parallel()
+	w := applied(t)
+	first := w.awaited(w.up1x(opts{}, "run", "machine/m1", "risky"))
+	second := w.awaited(w.up1x(opts{}, "run", "machine/m1", "risky"))
+	short := func(run string) string { return run[len(run)-8:] }
+	r := w.up1x(opts{}, "cancel", "m/m1")
+	if r.code != cli.ExitUsage || !strings.Contains(r.stderr, "machine/m1 has 2 Runs that have not ended") ||
+		!strings.Contains(r.stderr, short(first)+" (machine/m1 risky ") || !strings.Contains(r.stderr, short(second)+" (machine/m1 risky ") {
+		t.Errorf("cancel of two = %d %q, want 2 with both ids", r.code, r.stderr)
+	}
+	w.must("cancel", short(first))
+	// One is left, which awaits an approval.
+	if r := w.must("cancel", "m1"); r.stdout != "machine/m1 risky ("+short(second)+") cancelled\n" {
+		t.Errorf("cancel m1 = %q, want the Run that is left", r.stdout)
+	}
+	for _, name := range []string{first, second} {
+		if phase, _ := w.runPhase(name); phase != "Cancelled" {
+			t.Errorf("the Run %s is %s, want Cancelled", name, phase)
+		}
+	}
+	w.awaited(w.up1x(opts{}, "run", "machine/m1", "risky"))
+	if r := w.up1x(opts{}, "cancel", "m1", "-o", "json"); r.code != 0 || !strings.Contains(r.stdout, `"phase":"Cancelled"`) {
+		t.Errorf("cancel m1 -o json = %d %s, want how the Run stands", r.code, r.stdout)
+	}
+}
+
 func TestCancelEndsARunThatAwaitsAnApproval(t *testing.T) {
 	t.Parallel()
 	w := applied(t)
@@ -479,7 +508,7 @@ func TestCancelEndsARunThatAwaitsAnApproval(t *testing.T) {
 		t.Fatalf("the Run is %s before the cancel, want AwaitingInput", phase)
 	}
 	r := w.up1x(opts{}, "cancel", name)
-	if r.code != 0 || !strings.Contains(r.stdout, name[len(name)-8:]+" cancelled") {
+	if r.code != 0 || !strings.Contains(r.stdout, "machine/m1 risky ("+name[len(name)-8:]+") cancelled\n") {
 		t.Errorf("cancel = %d %q %q, want 0 and the Run cancelled", r.code, r.stdout, r.stderr)
 	}
 	if phase, _ := w.runPhase(name); phase != "Cancelled" {
@@ -507,7 +536,7 @@ func TestCancelOfARunBeingInvokedSaysItIsRequested(t *testing.T) {
 	}
 	name := w.runningRun("run")
 	r := w.up1x(opts{}, "cancel", name)
-	if want := "cancel of run/…" + name[len(name)-8:] + " requested\n"; r.code != 0 || r.stdout != want {
+	if want := "cancel of machine/m1 (" + name[len(name)-8:] + ") requested\n"; r.code != 0 || r.stdout != want {
 		t.Errorf("cancel = %d %q %q, want 0 and %q", r.code, r.stdout, r.stderr, want)
 	}
 	<-done
@@ -620,13 +649,13 @@ func TestAnApplyPrintsTheEndOfTheLogOfARunThatFailedAlone(t *testing.T) {
 	if strings.Count(r.stderr, "line ") != 19 || strings.Contains(r.stderr, "line 10.") || !strings.Contains(r.stderr, "line 11.\n") || strings.Contains(r.stderr, "\x1b") {
 		t.Errorf("apply printed %q, want the last 20 lines without control characters", r.stderr)
 	}
-	last := strings.TrimSpace(r.stderr[strings.LastIndex(r.stderr, "up1x: FailedOnPurpose: boom"):])
-	if _, hint, ok := strings.Cut(last, "\nnext: up1x logs "); !ok || !strings.HasPrefix(w.must("logs", hint).stdout, "line 00.\n") {
-		t.Errorf("apply ended with %q, want the error and the command that prints the log", last)
+	_, last, _ := strings.Cut(r.stdout, "boom (FailedOnPurpose)\n      the whole log:  up1x logs ")
+	if hint, _, ok := strings.Cut(last, "\n"); !ok || !strings.HasPrefix(w.must("logs", hint).stdout, "line 00.\n") {
+		t.Errorf("apply printed %q, want the error and the command that prints the log", r.stdout)
 	}
-	// An agent is not told.
-	if r := w.up1x(opts{terminal: true, env: []string{"CLAUDECODE=1"}}, "run", "m/m1", "--with", "do=fail"); r.code != cli.ExitFailed || strings.Contains(r.stderr, "next:") {
-		t.Errorf("run by an agent = %d %q, want no hint", r.code, r.stderr)
+	// An agent is told the same.
+	if r := w.up1x(opts{terminal: true, env: []string{"CLAUDECODE=1"}}, "run", "m/m1", "--with", "do=fail"); r.code != cli.ExitFailed || !strings.Contains(r.stderr, "\n  the whole log:  up1x logs ") {
+		t.Errorf("run by an agent = %d %q, want where its log is", r.code, r.stderr)
 	}
 }
 
@@ -721,7 +750,17 @@ func (w *ws) awaited(r result) string {
 	if !ok {
 		w.t.Fatalf("the command printed %q %q, want what approves the Run", r.stdout, r.stderr)
 	}
-	return strings.Fields(run)[0]
+	return w.fullRun(strings.Fields(run)[0])
+}
+
+// fullRun returns the name of the Run that a command calls id.
+func (w *ws) fullRun(id string) string {
+	w.t.Helper()
+	var o struct{ Metadata struct{ Name string } }
+	if err := json.Unmarshal([]byte(w.must("get", "run/"+id, "-o", "json").stdout), &o); err != nil {
+		w.t.Fatal(err)
+	}
+	return o.Metadata.Name
 }
 
 func TestAnApprovalShowsWhatItIsAboutOnce(t *testing.T) {
@@ -734,14 +773,14 @@ func TestAnApprovalShowsWhatItIsAboutOnce(t *testing.T) {
 			w.must("apply")
 			shown := func(what, out string) {
 				t.Helper()
-				for _, want := range []string{"risky of Machine/m1, asked by user:", "traits: write, irreversible, not idempotent, no dry run, user", "note: the plugin gives no preview of this action"} {
+				for _, want := range []string{"? machine/m1 risky needs your approval ", "\n  asked by   user:", "\n  runs       as you; cannot be undone\n", "\n  note       the plugin gives no preview of this action\n"} {
 					if strings.Count(out, want) != 1 {
 						t.Errorf("%s printed %q, want %q in it once", what, out, want)
 					}
 				}
 			}
 			r := w.up1x(opts{terminal: true, stdin: "y\n"}, "run", "machine/m1", "risky")
-			if r.code != 0 || strings.Count(r.stderr, question) != 1 || strings.Index(r.stderr, "note:") > strings.Index(r.stderr, question) {
+			if r.code != 0 || strings.Count(r.stderr, question) != 1 || strings.Index(r.stderr, "  note ") > strings.Index(r.stderr, question) {
 				t.Errorf("a person on a terminal = %d %q %q, want the summary, then one question for the Policy and the default, and 0", r.code, r.stdout, r.stderr)
 			}
 			shown("the questions", r.stderr)
@@ -925,8 +964,8 @@ func TestDevelopmentModeIsWarnedEverywhere(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(cfg, "config.yaml"), []byte("dev: { officialSources: ["+w.dir+"] }\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	const warning = "\nwarning: official plugin development mode is on "
-	if r := w.up1x(opts{}, "doctor"); !strings.Contains(r.stdout, warning) || !strings.Contains("\n"+r.stderr, warning) {
+	const warning = " official plugin development mode is on "
+	if r := w.up1x(opts{}, "doctor"); !strings.Contains(r.stdout, "\n!"+warning) || !strings.Contains("\n"+r.stderr, "\nwarning:"+warning) {
 		t.Errorf("doctor = %q %q, want the warning in both", r.stdout, r.stderr)
 	}
 	if r := w.up1x(opts{}, "trust"); !strings.Contains(r.stderr, "development mode") {
@@ -1040,7 +1079,7 @@ func TestATableThatChangedWhileItWasReadIsAskedAboutAgain(t *testing.T) {
 	w.gitPackage("more", "1.0.0")
 	w.write("up1x.yaml", strings.Replace(files()["up1x.yaml"], "[./pkgs/machines]", `[./pkgs/machines, "git+https://github.com/acme/more@main"]`, 1), 0o600)
 	repo = filepath.Join(w.home(), "host", "acme", "more")
-	if r := w.up1x(opts{terminal: true, in: io.LimitReader(move, 2)}, "apply"); r.code != cli.ExitFailed || strings.Contains(r.stdout, "no changes") {
+	if r := w.up1x(opts{terminal: true, in: io.LimitReader(move, 2)}, "apply"); r.code != cli.ExitFailed || strings.Contains(r.stdout, "nothing to change") {
 		t.Errorf("apply with one answer = %d %q, want 1", r.code, r.stdout)
 	}
 }
@@ -1160,13 +1199,14 @@ func TestARunIsPrintedAloneOnStandardOutputAsAskedFor(t *testing.T) {
 		} else {
 			err = yaml.Unmarshal([]byte(r.stdout), &o)
 		}
-		if err != nil || o["kind"] != "Run" {
+		if err != nil {
 			t.Fatalf("stdout = %q, %v; want one Run in %s", r.stdout, err, format)
 		}
-		meta, _ := o["metadata"].(map[string]any)
-		st, _ := o["status"].(map[string]any)
-		name, _ = meta["name"].(string)
-		phase, _ = st["phase"].(string)
+		if format == "json" {
+			wantOutput(t, "run", r.stdout)
+		}
+		name, _ = o["run"].(string)
+		phase, _ = o["phase"].(string)
 		return name, phase
 	}
 	var failed string
@@ -1174,15 +1214,14 @@ func TestARunIsPrintedAloneOnStandardOutputAsAskedFor(t *testing.T) {
 		args  []string
 		code  int
 		phase string
-		says  string
 	}{
-		{[]string{"run"}, 0, "Succeeded", "Succeeded"},
-		{[]string{"run", "--with", "do=fail"}, cli.ExitFailed, "Failed", "Failed"},
-		{[]string{"risky"}, cli.ExitAwaiting, "AwaitingInput", "up1x approve"},
+		{[]string{"run"}, 0, "Succeeded"},
+		{[]string{"run", "--with", "do=fail"}, cli.ExitFailed, "Failed"},
+		{[]string{"risky"}, cli.ExitAwaiting, "AwaitingInput"},
 	} {
 		r := w.up1x(opts{}, append([]string{"run", "machine/m1", "-o", "json"}, tc.args...)...)
 		name, phase := read(r, "json")
-		if r.code != tc.code || phase != tc.phase || !strings.Contains(r.stderr, tc.says) {
+		if r.code != tc.code || phase != tc.phase || r.stderr != "" {
 			t.Errorf("run %v = %d, a Run that is %s, stderr %q; want %d and %s", tc.args, r.code, phase, r.stderr, tc.code, tc.phase)
 		}
 		if phase == "Failed" {
@@ -1193,8 +1232,8 @@ func TestARunIsPrintedAloneOnStandardOutputAsAskedFor(t *testing.T) {
 	if name, phase := read(r, "yaml"); r.code != cli.ExitFailed || phase != "Failed" || name == failed {
 		t.Errorf("retry = %d, the Run %s that is %s, want another that failed", r.code, name, phase)
 	}
-	for _, args := range [][]string{{"logs", failed}, {"adopt", "machine/m1"}, {"approve", failed}, {"cancel", failed}, {"doctor"}, {"store", "fork"}, {"schema", "sync"}, {"workspace", "list"}} {
-		if r := w.up1x(opts{}, append(args, "-o", "json")...); r.code != cli.ExitUsage || !strings.Contains(r.stderr, "-o") {
+	for _, args := range [][]string{{"store", "fork"}, {"init"}, {"secret", "set", "db"}, {"workspace", "remove"}} {
+		if r := w.up1x(opts{}, append(args, "-o", "json")...); r.code != cli.ExitUsage || !strings.Contains(r.stdout, "-o") {
 			t.Errorf("up1x %s -o json = %d %q, want it refused", strings.Join(args, " "), r.code, r.stderr)
 		}
 	}
@@ -1208,7 +1247,7 @@ func TestRunsThatTakeMoreThanAPageAreAllListed(t *testing.T) {
 	}
 	w.stopKernel()
 	s, _ := w.openStore()
-	before := 0
+	before, step := 0, ""
 	const more = 4 // Three have 3 MiB each, which is more than a page of 8 MiB.
 	err := s.Tx(t.Context(), func(tx *store.Tx) error {
 		page, err := tx.List(t.Context(), store.ListOptions{APIVersion: kinds.APIVersion, Kind: kinds.Run})
@@ -1225,10 +1264,12 @@ func TestRunsThatTakeMoreThanAPageAreAllListed(t *testing.T) {
 		rec.Object.Status["error"] = map[string]any{"reason": "Long", "message": strings.Repeat("x", 3<<20)}
 		for i := range more {
 			if i == more-1 {
-				// On the last page, for what a watch tells of the kind.
-				rec.Object.Status = map[string]any{"phase": "Failed", "conditions": []any{map[string]any{"type": "Ready", "status": "False"}}}
+				// On the last page, for what a watch leaves out.
+				rec.Object.Status = map[string]any{"phase": "Failed"}
+				rec.Object.Metadata.Labels = map[string]string{"up1x.dev/child-of": rec.Object.Metadata.Name}
 			}
-			rec.Object.Metadata.Name, rec.Object.Metadata.UID, rec.Object.Metadata.ResourceVersion = ids.New(), "", ""
+			step = ids.New()
+			rec.Object.Metadata.Name, rec.Object.Metadata.UID, rec.Object.Metadata.ResourceVersion = step, "", ""
 			if _, err := tx.Create(t.Context(), rec, nil); err != nil {
 				return err
 			}
@@ -1252,9 +1293,15 @@ func TestRunsThatTakeMoreThanAPageAreAllListed(t *testing.T) {
 	if err := watch.Start(); err != nil {
 		t.Fatal(err)
 	}
-	head, err := bufio.NewReader(out).ReadString('\n')
-	if err != nil || !strings.Contains(head, "READY") {
-		t.Errorf("get runs -w starts with %q, %v; want READY, which a Run on the last page has", head, err)
+	lines := bufio.NewReader(out)
+	if head, err := lines.ReadString('\n'); err != nil || !strings.HasPrefix(head, "EVENT") {
+		t.Fatalf("get runs -w starts with %q, %v", head, err)
+	}
+	// The event of its deletion does not say that it was a step: the list did.
+	w.must("delete", "run/"+step)
+	w.must("run", "machine/m1")
+	if line, err := lines.ReadString('\n'); err != nil || !strings.HasPrefix(line, "ADDED") {
+		t.Errorf("get runs -w goes on with %q, %v; want the new Run, and nothing of the step", line, err)
 	}
 	cancel()
 	_ = watch.Wait()
@@ -1284,13 +1331,13 @@ func TestAdoptTakesOverAMachineThatAnotherStoreMarked(t *testing.T) {
 	cfg, _ := json.Marshal(map[string]any{"kinds": []string{"Machine"}, "actions": []string{"apply", "remove", "run", "exec", "risky", "adopt"}})
 	w.write("pkgs/machines/bin/plugin.json", string(cfg), 0o600)
 	w.must("trust")
-	if r := w.up1x(opts{}, "apply"); r.code == 0 || !strings.Contains(r.stderr, "ScopeConflict") {
-		t.Fatalf("apply of a resource of another Store = %d %q, want the Conflict", r.code, r.stderr)
+	if r := w.up1x(opts{}, "apply"); r.code == 0 || !strings.Contains(r.stdout, "(ScopeConflict)") {
+		t.Fatalf("apply of a resource of another Store = %d %q, want the Conflict", r.code, r.stdout)
 	}
 	if r := w.up1x(opts{}, "adopt"); r.code != cli.ExitUsage {
 		t.Errorf("adopt of nothing = %d, want 2", r.code)
 	}
-	if r := w.must("adopt", "machine/m1"); !strings.Contains(r.stdout, "Succeeded") {
+	if r := w.must("adopt", "machine/m1"); !strings.Contains(r.stdout, "✓ machine/m1 adopt") {
 		t.Errorf("adopt = %q, want the Run Succeeded", r.stdout)
 	}
 	var m struct {
@@ -1305,10 +1352,15 @@ func TestAdoptTakesOverAMachineThatAnotherStoreMarked(t *testing.T) {
 	if m.Status["ownership"] != "adopted" {
 		t.Errorf("status = %v, want ownership adopted", m.Status)
 	}
-	if r := w.must("apply"); !strings.Contains(r.stdout, "Succeeded") {
+	if r := w.must("apply"); !strings.Contains(r.stdout, "✓ machine/m1 apply") {
 		t.Errorf("apply after the adopt = %q, want the converge Succeeded", r.stdout)
 	}
-	if r := w.must("adopt", "--from-scope", "other-store"); !strings.Contains(r.stdout, "Succeeded") {
+	r := w.must("adopt", "machine/m1", "-o", "json")
+	wantOutput(t, "changes", r.stdout)
+	if !strings.Contains(r.stdout, `"action":"adopt"`) || !strings.Contains(r.stdout, `"phase":"Succeeded"`) || !strings.Contains(r.stdout, `"changes":[]`) {
+		t.Errorf("adopt -o json = %s, want its Run", r.stdout)
+	}
+	if r := w.must("adopt", "--from-scope", "other-store"); !strings.Contains(r.stdout, "✓ machine/m1 adopt") {
 		t.Errorf("adopt --from-scope of a resource already ours = %q, want Succeeded", r.stdout)
 	}
 }
@@ -1341,7 +1393,7 @@ func TestALockUpdateOnTheCommandLine(t *testing.T) {
 		return string(data)
 	}
 	before := lock()
-	if r := w.must("lock", "update"); !strings.Contains(r.stdout, "no changes") {
+	if r := w.must("lock", "update"); r.stdout != "✓ nothing to change in 3 objects\n" {
 		t.Errorf("lock update without changes = %q", r.stdout)
 	}
 	w.gitPackage("crews", "1.1.0", strings.NewReplacer("size: { type: integer }", "size: { type: integer }, color: { type: string, default: red }",
@@ -1354,7 +1406,7 @@ func TestALockUpdateOnTheCommandLine(t *testing.T) {
 	for _, want := range []string{
 		`version changes from "1.0.0" to "1.1.0"`, "  was: 1.0.0\n",
 		"action go: write, irreversible, not idempotent, no dry run, user (was write, reversible, idempotent, no dry run, user)",
-		"update Crew/c1 (converge)", `add /color "red"`, "run converge: write, reversible,",
+		"  ~ crew/c1\n", `      color: (not set) -> "red"`, "run converge: write, reversible,",
 	} {
 		if !strings.Contains(r.stdout, want) {
 			t.Errorf("lock update = %s\nwant it to contain %q", r.stdout, want)
@@ -1377,8 +1429,8 @@ func TestALockUpdateOnTheCommandLine(t *testing.T) {
 			t.Errorf("%v = %d %q, want 2 and which command it is", args, r.code, r.stderr)
 		}
 	}
-	if r := w.up1x(opts{terminal: true, stdin: "n\n", env: []string{"TERM=xterm", "NO_COLOR="}}, "lock", "update", "-o", "json"); r.code != cli.ExitFailed || r.stdout != "" || !strings.Contains(r.stderr, "update Crew/c1") || strings.Contains(r.stderr, "\x1b") {
-		t.Errorf("lock update -o json = %d %q %q, want the plan on standard error, without escapes", r.code, r.stdout, r.stderr)
+	if r := w.up1x(opts{terminal: true, stdin: "n\n", env: []string{"TERM=xterm", "NO_COLOR="}}, "lock", "update", "-o", "json"); r.code != cli.ExitUsage || r.stderr != "" || !strings.Contains(r.stdout, `"lockChanges"`) || lock() != before {
+		t.Errorf("lock update -o json = %d %q %q, want the plan in the error and no question", r.code, r.stdout, r.stderr)
 	}
 	if r := w.up1x(opts{terminal: true, stdin: "y\n"}, "lock", "update", "--save-only"); r.code != 0 || !strings.Contains(r.stdout, "up1x.lock is updated") || !strings.Contains(lock(), "version: 1.1.0") {
 		t.Errorf("lock update = %d %q %q, want the new version in the lock", r.code, r.stdout, r.stderr)

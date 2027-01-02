@@ -49,7 +49,7 @@ An object is named by `apiVersion`, `kind`, `namespace` (default
 | Method | Params | Result |
 | --- | --- | --- |
 | `api/get` | the object, `subresource`, `after`, `revision` | the object, or its subresource |
-| `api/list` | `apiVersion`, `kind`, `labelSelector`, `fieldSelector`, `limit`, `continue` | `items`, `resourceVersion`, `continue` |
+| `api/list` | `apiVersion`, `kind`, `labelSelector`, `fieldSelector`, `reverse`, `limit`, `continue` | `items`, `resourceVersion`, `continue` |
 | `api/watch` | `apiVersion`, `kind` (both optional), `resourceVersion` | nothing until it ends; changes come as `api/watchEvent` notifications |
 | `api/discover` | | `kinds`: `apiVersion`, `names`, `origin`, `package` (the Package that brings the kind), `owner` (`plugin`, `compose` or `data`; none for a kernel kind and an Interface), `abstract`, `shorthand`, `actions`, `defaultAction`, `lifecycle`, `columns` (each with a `name` and the `path` of a field); `notLoaded`, why the kernel has nothing installed, when it has not |
 | `api/schema` | `apiVersion`, `kind` | the schema of the object of a kernel kind, or of the spec and status of a plugin kind |
@@ -171,12 +171,15 @@ full. Of a [step](package.md#steps) it knows the kinds that are installed now:
 
 The kernel checks more here too, such as the expressions and the names of the steps.
 
-`labelSelector` is `key=value` terms joined by commas. `fieldSelector`
+`labelSelector` is `key=value` terms joined by commas, or `!key` for the objects without that
+label: `!up1x.dev/child-of` leaves out the Runs that are steps of others. `fieldSelector`
 takes `metadata.name`, `metadata.namespace` and `status.phase`, each with
 `=`, `==` or `!=`. A page of `api/list` holds at most `limit` objects, and ends
 before the one that takes it past 8 MiB, also without a `limit`; a larger object is a
 page of its own. It gives `continue` for the next page, and none on the last one;
-every object is listed exactly once.
+every object is listed exactly once. The objects come in the order of their names, and with
+`reverse` from the last to the first. The name of a Run rises with the time that it was made, so
+`reverse` gives the newest Run first, and a Run that is made between two pages is in neither.
 
 `api/watch` from a `resourceVersion` sends every change after it first,
 then each new one: `type` (`ADDED`, `MODIFIED` or `DELETED`),

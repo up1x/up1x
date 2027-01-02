@@ -33,7 +33,7 @@ func TestTheEndOfALogTakesNoMoreThanItsBoundOnceItIsPrintable(t *testing.T) {
 		t.Cleanup(func() { _, _ = near.Close(), far.Close() })
 		var out bytes.Buffer
 		s := &session{env: &Env{Stdout: &out, Stderr: &out}, client: &daemon.Client{Conn: client}}
-		if err := s.printTail(t.Context(), "019c0000-0000-7000-8000-00001a2b3c4d"); err != nil {
+		if err := s.printTail(t.Context(), "019c0000-0000-7000-8000-00001a2b3c4d", ""); err != nil {
 			t.Fatal(err)
 		}
 		got := out.String()

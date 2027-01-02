@@ -382,7 +382,7 @@ func TestDoctorReportsAnInstalledKernelServiceThatDoesNotRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := w.up1x(nil, "doctor")
-	if !strings.Contains(r.stdout, "ok: kernel service "+svc.Name) || !strings.Contains(r.stdout, "warning: no kernel runs, though its service is installed") {
+	if !strings.Contains(r.stdout, "✓ kernel service "+svc.Name) || !strings.Contains(r.stdout, "! no kernel runs, though its service is installed") {
 		t.Errorf("doctor = %q, want the service and that its kernel does not run", r.stdout)
 	}
 }

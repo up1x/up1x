@@ -27,7 +27,7 @@ func TestExecOfAHostThatAPersonTypesIsNotAskedAbout(t *testing.T) {
 		t.Errorf("run of a Workflow of a person = %d %q, want its step to run at once", r.code, r.stderr)
 	}
 	failed := w.up1x(nil, "run", "host/local", "--", "sh", "-c", "exit 3")
-	if r := w.up1x(nil, "run", "retry", runName(t, failed.stderr)); failed.code != 1 || r.code != 1 {
+	if r := w.up1x(nil, "run", "retry", w.runName(failed.stderr)); failed.code != 1 || r.code != 1 {
 		t.Errorf("what fails and its retry = %d and %d %q, want both to run at once", failed.code, r.code, r.stderr)
 	}
 
@@ -39,13 +39,13 @@ func TestExecOfAHostThatAPersonTypesIsNotAskedAbout(t *testing.T) {
 		if r.code != 4 || r.stdout != "" {
 			t.Fatalf("%s = %d %q %q, want it to wait for an approval", what, r.code, r.stdout, r.stderr)
 		}
-		run := awaited(t, r)
+		run := w.awaited(r)
 		w.must("approve", run, "--reject")
 		return run
 	}
 	run := asked("the Run of an agent", theirs)
 	asked("the Run of an agent that a person retries", w.up1x(nil, "run", "retry", run))
-	asked("the Run of a person that an agent retries", w.up1x(agent, "run", "retry", runName(t, failed.stderr)))
+	asked("the Run of a person that an agent retries", w.up1x(agent, "run", "retry", w.runName(failed.stderr)))
 	asked("the Workflow of a person that an agent runs", w.up1x(agent, "run", "workflow/both"))
 	asked("exec-root", w.up1x(nil, "run", "host/local", "exec-root", "--", "id"))
 	asked("write by an agent", w.up1x(agent, "run", "host/local", "write", "--with", "path=a", "--with", "content=b"))
@@ -79,7 +79,7 @@ func TestTheProfileServeAsksAboutExecOfAHost(t *testing.T) {
 	w.write("up1x.yaml", strings.Replace(hostSteps, "name: shop }", "name: shop, profile: serve }", 1)+
 		"---\napiVersion: exec.up1x.dev/v1alpha1\nkind: Host\nmetadata: { name: local }\nspec: {}\n")
 	w.must("apply")
-	awaited(t, w.up1x(nil, "run", "host/local", "--", "true"))
+	w.awaited(w.up1x(nil, "run", "host/local", "--", "true"))
 }
 
 func TestAWorkflowCountsWithWhatAProgramWrites(t *testing.T) {
@@ -94,13 +94,13 @@ func TestAWorkflowCountsWithWhatAProgramWrites(t *testing.T) {
 		"    outputs: { said: \"${steps.say.outputs.value}\", few: \"${steps.few.phase}\" }\n"+
 		"  wrong: { steps: [{ name: free, target: host/local, action: exec, with: { args: [echo, not a number], output: integer } }] }\n")
 	w.must("apply")
-	run := w.object("run/" + runName(t, w.must("run", "workflow/count").stderr))
+	run := w.object("run/" + w.runName(w.must("run", "workflow/count").stderr))
 	outputs, _ := run["status"].(map[string]any)["outputs"].(map[string]any)
 	if outputs["said"] != "8" || outputs["few"] != "Skipped" {
 		t.Errorf("outputs = %v, want twice one more than the 3 lines", outputs)
 	}
 	r := w.up1x(nil, "run", "workflow/wrong")
-	if want := `step free failed: plugin returned invalid outputs: output value is not what input output asks for (got string, want integer): "not a number"`; r.code != 1 || !strings.Contains(r.stderr, want) {
+	if want := `plugin returned invalid outputs: output value is not what input output asks for (got string, want integer): "not a number"`; r.code != 1 || !strings.Contains(r.stderr, want) {
 		t.Errorf("run = %d %q, want %q", r.code, r.stderr, want)
 	}
 	// Typed by hand, the value is what the command answers.
@@ -119,7 +119,7 @@ func TestTheTimeoutOfAStepIsAtMostWhatItsActionTakes(t *testing.T) {
 	}
 	w.write("up1x.yaml", root("24h"))
 	w.must("apply")
-	if r := w.must("run", "workflow/long"); !strings.Contains(r.stderr, "Succeeded") {
+	if r := w.must("run", "workflow/long"); !strings.Contains(r.stderr, "✓ workflow/long succeeded") {
 		t.Errorf("run = %q", r.stderr)
 	}
 	w.write("up1x.yaml", root("25h"))

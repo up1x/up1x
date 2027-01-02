@@ -155,7 +155,7 @@ func TestOneYesKeepsTheScheduleOfTheExampleGoing(t *testing.T) {
 	if file, runs := m.installed(); !file || !runs {
 		t.Fatalf("service file %v, its kernel runs %v; want both\n%s", file, runs, screen)
 	}
-	if summary, question := strings.Index(screen, " in "), strings.Index(screen, asksForService); summary < 0 || question < summary {
+	if summary, question := strings.Index(screen, " created\r\n"), strings.Index(screen, asksForService); summary < 0 || question < summary {
 		t.Errorf("the question comes before what the apply did:\n%s", screen)
 	}
 	if screen := w.asksNothing(); strings.Contains(screen, "works only while") {

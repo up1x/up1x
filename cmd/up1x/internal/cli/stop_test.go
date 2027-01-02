@@ -79,7 +79,7 @@ func TestWhatAStoppingKernelDoesNotTakeGoesToTheNextOne(t *testing.T) {
 	if err := os.WriteFile(gate, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if r := <-done; r.code != 0 || !strings.Contains(r.stderr, "Succeeded") {
+	if r := <-done; r.code != 0 || !strings.Contains(r.stderr, "✓ machine/m1 succeeded") {
 		t.Errorf("run = %d %q %q, want 0", r.code, r.stdout, r.stderr)
 	}
 	if next, _, err := daemon.ReadInfo(loc.Dir); err != nil || next.PID == info.PID {
@@ -149,7 +149,7 @@ func TestARunIsWaitedForThoughItsKernelEndsMeanwhile(t *testing.T) {
 		}
 	}()
 	r := w.up1x(opts{}, "run", "machine/m1", "run")
-	if r.code != 0 || !strings.Contains(r.stderr, "Succeeded") || !cut.Load() {
+	if r.code != 0 || !strings.Contains(r.stderr, "✓ machine/m1 succeeded") || !cut.Load() {
 		t.Errorf("run = %d %q %q, cut %t, want 0", r.code, r.stdout, r.stderr, cut.Load())
 	}
 }

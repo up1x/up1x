@@ -123,7 +123,7 @@ func TestDoctorWarnsOfAKeyFile(t *testing.T) {
 		t.Errorf("key file mode %04o, want 0600", fi.Mode().Perm())
 	}
 	r := w.up1x(opts{}, "doctor")
-	if r.code != cli.ExitFailed || !strings.Contains(r.stdout, "warning: the key of the store is in the file "+path) {
+	if r.code != cli.ExitFailed || !strings.Contains(r.stdout, "! the key of the store is in the file "+path) {
 		t.Errorf("doctor = %d %q, want a warning of the key file", r.code, r.stdout)
 	}
 

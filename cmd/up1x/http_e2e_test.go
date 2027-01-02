@@ -58,10 +58,10 @@ func TestHTTPAPIGetGivesTheDecodedBody(t *testing.T) {
 	// An @ in the path of baseURL is no user.
 	w := httpWorld(t, "httpapis:\n  uji: { baseURL: \""+s.URL+"/@shop\" }\n")
 	r := w.must("run", "httpapi/uji", "get", "--with", "path=/items/1")
-	if !strings.HasPrefix(r.stdout, "body:\n") || !strings.Contains(r.stdout, "    name: pen\n") || !strings.Contains(r.stderr, "HttpApi/uji get Succeeded") {
+	if !strings.HasPrefix(r.stdout, "  body:\n") || !strings.Contains(r.stdout, "      name: pen\n") || !strings.Contains(r.stderr, "✓ httpapi/uji get succeeded") {
 		t.Errorf("run = %q %q, want the answer alone on standard output", r.stdout, r.stderr)
 	}
-	name := runName(t, r.stderr)
+	name := w.runName(r.stderr)
 	st := w.runStatus(name)
 	out, _ := st["outputs"].(map[string]any)
 	body, _ := out["body"].(map[string]any)
@@ -99,7 +99,7 @@ func TestTraitsOverrideMakesGetAWrite(t *testing.T) {
 	if r.code == 0 {
 		t.Fatalf("run get = 0 %q, want it denied as a write", r.stdout)
 	}
-	st := w.runStatus(runName(t, r.stdout+" "+r.stderr))
+	st := w.runStatus(w.runName(r.stdout + " " + r.stderr))
 	traits, _ := st["traits"].(map[string]any)
 	if st["phase"] != "Denied" || traits["effect"] != "write" {
 		t.Errorf("status = %v, want Denied with the effect write", st)
@@ -120,7 +120,7 @@ func TestACompositionOverHTTPAPIOnlyReads(t *testing.T) {
 	if got := w.readyReason("shop/demo"); !strings.HasPrefix(got, "True") {
 		t.Errorf("Ready = %s, want True", got)
 	}
-	name := runName(t, w.must("run", "shop/demo", "item", "--with", "id=1").stderr)
+	name := w.runName(w.must("run", "shop/demo", "item", "--with", "id=1").stderr)
 	st := w.runStatus(name)
 	traits, _ := st["traits"].(map[string]any)
 	if st["phase"] != "Succeeded" || traits["effect"] != "read" {
@@ -185,7 +185,7 @@ func TestTheCredentialOfAnHTTPAPINeverShows(t *testing.T) {
 		}
 	}
 	for name := range auths {
-		run := runName(t, w.must("run", "httpapi/"+name, "get", "--with", "path=/x").stderr)
+		run := w.runName(w.must("run", "httpapi/"+name, "get", "--with", "path=/x").stderr)
 		got := w.must("get", "run/"+run, "-o", "json").stdout
 		if !strings.Contains(got, "***") {
 			t.Errorf("%s: the outputs show no masked value: %s", name, got)
@@ -198,7 +198,7 @@ func TestTheCredentialOfAnHTTPAPINeverShows(t *testing.T) {
 	if r.code == 0 {
 		t.Fatalf("run httpapi/down = 0, want a failure")
 	}
-	run := runName(t, r.stdout+" "+r.stderr)
+	run := w.runName(r.stdout + " " + r.stderr)
 	if msg := w.must("get", "run/"+run, "-o", "json").stdout; !strings.Contains(msg, "RequestFailed") {
 		t.Errorf("the Run of httpapi/down: %s, want RequestFailed", msg)
 	} else {
@@ -209,7 +209,7 @@ func TestTheCredentialOfAnHTTPAPINeverShows(t *testing.T) {
 	// A change of the credential shows where it comes from, never what it is.
 	w.write("up1x.yaml", strings.Replace(w.entry(), "bearer, value: { secret: api, key: value }", "bearer, value: { secret: api, key: next }", 1))
 	r = w.up1x(nil, "apply", "--dry-run")
-	if r.code != 0 || !strings.Contains(r.stdout, "update HttpApi/bearer\n  replace /auth/value/key \"next\"\n") {
+	if r.code != 0 || !strings.Contains(r.stdout, "  ~ httpapi/bearer\n      auth.value.key: (not shown) -> \"next\"\n") {
 		t.Errorf("apply --dry-run of another key = %d %q %q, want the new key", r.code, r.stdout, r.stderr)
 	}
 	shown("the diff", r.stdout+r.stderr)
@@ -258,7 +258,7 @@ func TestACredentialThatAnAPIEchoesAsANameOrANumberNeverShows(t *testing.T) {
 		{"token", "/name", map[string]any{"***": true, "seen": map[string]any{"***": "1234567890123456789", "by ***": 1.0}}},
 		{"pin", "/number", map[string]any{"token": "***", "list": []any{"***", 7.0}}},
 	} {
-		run := runName(t, w.must("run", "httpapi/"+tc.api, "get", "--with", "path="+tc.path).stderr)
+		run := w.runName(w.must("run", "httpapi/"+tc.api, "get", "--with", "path="+tc.path).stderr)
 		out, _ := w.runStatus(run)["outputs"].(map[string]any)
 		if !reflect.DeepEqual(out["body"], tc.body) {
 			t.Errorf("%s: body = %v, want %v", tc.path, out["body"], tc.body)

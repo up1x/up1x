@@ -23,7 +23,7 @@ instead; what a field or a command does is in `up1x explain` and `up1x help`.
 | [`rbac.md`](rbac.md) | The rights that Roles give on a server: subjects, verbs, what each method and an apply need |
 | [`mcp.md`](mcp.md) | `up1x mcp`: the revisions of the Model Context Protocol it serves, its tools and resources |
 | [`agent-markers.md`](agent-markers.md) | The environment variables that mark a caller as an agent |
-| [`cli.md`](cli.md) | The command line: choosing the workspace, questions, exit codes, output, messages, and the commands |
+| [`cli.md`](cli.md) | The command line: choosing the workspace, questions, exit codes, output, messages, and the commands; what it prints with `-o` in [`output.schema.json`](output.schema.json) |
 
 ## What the kernel does
 

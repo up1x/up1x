@@ -168,7 +168,7 @@ func cmdTokenCreate(ctx context.Context, env *Env, f *flags) error {
 		return err
 	}
 	if f.output != "" {
-		return s.print(t, f.output)
+		return s.print(t)
 	}
 	// The token alone goes to stdout, so that it can be piped on.
 	say(env.Stderr, "%s\n", msg(msgTokenMade, t.ID, t.Principal, t.Expires.Format(time.RFC3339)))
@@ -188,11 +188,11 @@ func cmdTokenList(ctx context.Context, env *Env, f *flags) error {
 		return err
 	}
 	if f.output != "" {
-		return s.print(l, f.output)
+		return s.print(l)
 	}
 	rows := [][]string{{"ID", "PRINCIPAL", "CREATED", "EXPIRES"}}
 	for _, t := range l.Tokens {
-		rows = append(rows, []string{t.ID, t.Principal, t.Created.Format(time.RFC3339), t.Expires.Format(time.RFC3339)})
+		rows = append(rows, []string{t.ID, t.Principal, ago(t.Created), when(t.Expires)})
 	}
 	printRows(env.Stdout, rows)
 	return nil

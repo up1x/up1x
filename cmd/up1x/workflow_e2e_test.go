@@ -77,7 +77,7 @@ func TestAMistakeInAWorkflowIsFoundByACheckAtItsLine(t *testing.T) {
 		"  all:\n    steps:\n      - target: workflow/say\n        action: run\n        with:\n          who: ani\n"
 	entry := ownWorkflows(workflows)
 	w.write("up1x.yaml", entry)
-	if r := w.up1x(nil, "check"); strings.Contains(r.stdout, "error") {
+	if r := w.up1x(nil, "check"); r.code != 0 {
 		t.Fatalf("check = %q, want no error", r.stdout)
 	}
 	for _, tt := range []struct{ was, is, want string }{
@@ -96,7 +96,7 @@ func TestAMistakeInAWorkflowIsFoundByACheckAtItsLine(t *testing.T) {
 		before, _, _ := strings.Cut(entry, tt.was)
 		at := fmt.Sprintf("up1x.yaml:%d:", strings.Count(before, "\n")+1)
 		r := w.up1x(nil, "check")
-		if r.code == 0 || !slices.ContainsFunc(strings.Split(r.stdout, "\n"), func(line string) bool {
+		if r.code == 0 || !slices.ContainsFunc(strings.Split(unwrapped(r.stdout), "\n"), func(line string) bool {
 			return strings.Contains(line, at) && strings.Contains(line, tt.want)
 		}) {
 			t.Errorf("check with %s = %d %q, want %q at %s", tt.is, r.code, r.stdout, tt.want, at)
@@ -131,14 +131,14 @@ func TestFinallyOfAWorkflowRunsPastItsBoundAndAfterAFailure(t *testing.T) {
 		"  fails:\n    steps:\n      - { name: first, target: command/note, action: run, with: { text: first } }\n      - { name: it, target: host/local, action: exec, with: { args: [\"false\"] } }\n"+finally))
 	w.must("apply")
 	r := w.up1x(nil, "run", "long")
-	if r.code != 1 || w.notes() != "slow clean-Cancelled" || !strings.Contains(r.stderr, "Workflow/long run Failed") || !strings.Contains(r.stderr, "up1x: Timeout: ") {
+	if r.code != 1 || w.notes() != "slow clean-Cancelled" || !strings.Contains(r.stderr, "✗ workflow/long failed") || !strings.Contains(r.stderr, " (Timeout)\n") {
 		t.Errorf("run past its bound = %d %q, noted %q; want the step stopped, what cleans up, and Timeout", r.code, r.stderr, w.notes())
 	}
 	if err := os.Remove(filepath.Join(w.ws, "notes")); err != nil {
 		t.Fatal(err)
 	}
 	r = w.up1x(nil, "run", "fails")
-	if r.code != 1 || w.notes() != "first clean-Failed" || !strings.Contains(r.stderr, "up1x: CallFailed: step it failed: false exited with exit code 1; the steps that succeeded: [first]\n") {
+	if r.code != 1 || w.notes() != "first clean-Failed" || !strings.Contains(r.stderr, "✗ workflow/fails failed at it after ") {
 		t.Errorf("run that fails = %d %q, noted %q; want what cleans up, and why it failed", r.code, r.stderr, w.notes())
 	}
 }

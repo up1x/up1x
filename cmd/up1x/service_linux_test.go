@@ -111,7 +111,7 @@ func TestAServiceOfTheKernelUsesTheStoreOfTheCommandsThatUP1XHOMENames(t *testin
 		t.Fatalf("the store of the commands is %s, want %s", loc.Dir, want)
 	}
 	unit := svc.Name + ".service"
-	name := runName(t, w.must("run", "command/hello").stderr)
+	name := w.runName(w.must("run", "command/hello").stderr)
 	// Without this file the kernel finds its store by its environment alone, which is what
 	// the unit gives it.
 	if err := userServices(t.Context(), "systemctl", "--user", "stop", unit).Run(); err != nil {

@@ -258,7 +258,7 @@ func TestDoctorOnlyNotesTheStoreOfAWorkspaceRemovedElsewhere(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := w.up1x(opts{}, "doctor")
-	if !strings.Contains(r.stdout, "note: the store") || !strings.Contains(r.stdout, gone) || strings.Contains(r.stdout, "warning: the store") {
+	if !strings.Contains(r.stdout, "- the store") || !strings.Contains(r.stdout, gone) || strings.Contains(r.stdout, "! the store") {
 		t.Errorf("doctor = %q, want a note of the store %s, not a warning", r.stdout, gone)
 	}
 }

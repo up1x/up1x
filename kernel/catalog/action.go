@@ -3,6 +3,7 @@ package catalog
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/up1x/up1x/kernel/expr"
@@ -241,6 +242,73 @@ func (k *Kind) openStep(action string, seen map[*kinds.Action]bool) string {
 		}
 	}
 	return ""
+}
+
+// LightTrait is a trait that an action writes lighter than a step of it has, and that changes
+// nothing so: Written is what the action writes, and Given what the step named Step has, or one
+// below it, whose path that is then.
+type LightTrait struct{ Name, Written, Step, Given string }
+
+// LightTraits returns the effect, the privilege and runsPrograms of the action named action
+// that a step makes heavier than they are written. Steps of which only a Run tells what they do
+// do not count.
+func (k *Kind) LightTraits(action string) []LightTrait {
+	a := k.Action(action)
+	if a == nil || a.Traits == nil {
+		return nil
+	}
+	found := map[string]LightTrait{}
+	k.eachStep(action, "", map[*kinds.Action]bool{}, func(path string, t kinds.Traits) {
+		for _, name := range a.Traits.Lighter(t) {
+			if _, ok := found[name]; ok {
+				continue
+			}
+			switch lt := (LightTrait{Name: name, Step: path}); name {
+			case "effect":
+				lt.Written, lt.Given = string(a.Traits.Effect), string(t.Effect)
+				found[name] = lt
+			case "privilege":
+				lt.Written, lt.Given = string(a.Traits.Privilege), string(t.Privilege)
+				found[name] = lt
+			case "runsPrograms":
+				lt.Written, lt.Given = "false", "true"
+				found[name] = lt
+			}
+		}
+	})
+	var out []LightTrait
+	for _, name := range sortedKeys(found) {
+		out = append(out, found[name])
+	}
+	return out
+}
+
+// eachStep calls fn with the path and the least traits of each step of the action named action
+// and of those below. Of a step that has steps itself these are the ones that it writes. It
+// leaves out an orchestrator, whose traits come from what it calls for an object. seen holds
+// the actions that it looked at.
+func (k *Kind) eachStep(action, path string, seen map[*kinds.Action]bool, fn func(path string, t kinds.Traits)) {
+	a := k.Action(action)
+	if a == nil || a.Orchestrates || seen[a] {
+		return
+	}
+	seen[a] = true
+	if k.composition == nil {
+		fn(path, a.Traits.Complete())
+		return
+	}
+	ca := k.composition.Actions[action]
+	if ca == nil {
+		return
+	}
+	if path != "" && a.Traits != nil {
+		fn(path, kinds.Traits{Effect: kinds.EffectNone, Privilege: kinds.PrivilegeUser, RunsPrograms: new(false)}.Heavier(*a.Traits))
+	}
+	for _, call := range ca.Calls {
+		if to := call.Callee(); to != nil {
+			to.eachStep(call.Action, strings.TrimPrefix(path+"/"+call.ID, "/"), seen, fn)
+		}
+	}
 }
 
 // Agentic reports whether the action named action is agentic: its

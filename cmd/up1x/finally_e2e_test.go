@@ -55,12 +55,12 @@ func TestAPlainArchiveIsGoneWhenItsEncryptionFailed(t *testing.T) {
 	t.Parallel()
 	w := archives(t, "test -f plain.tar && exit 7\n")
 	r := w.up1x(nil, "run", "archive/site", "pack")
-	if r.code != 1 || !strings.Contains(r.stderr, "encrypt: Host/local exec Failed") || !strings.Contains(r.stderr, "clean: Host/local exec Succeeded") ||
-		!strings.Contains(r.stderr, "step encrypt failed: ") || strings.Contains(r.stderr, "say:") {
+	if r.code != 1 || !strings.Contains(r.stderr, "  ✗ encrypt ") || !strings.Contains(r.stderr, "  ✓ clean ") ||
+		!strings.Contains(r.stderr, "failed at encrypt after ") || !strings.Contains(r.stderr, "  start over:     up1x run retry "+w.runName(r.stderr)+" --from-start\n") || strings.Contains(r.stderr, "✓ say") {
 		t.Errorf("run = %d %q, want it to fail at encrypt and to clean up", r.code, r.stderr)
 	}
 	w.wantNoPlain()
-	if r := w.up1x(nil, "run", "retry", runName(t, r.stderr)); r.code == 0 || !strings.Contains(r.stderr, "--from-start") {
+	if r := w.up1x(nil, "run", "retry", w.runName(r.stderr)); r.code == 0 || !strings.Contains(r.stderr, "--from-start") {
 		t.Errorf("run retry = %d %q, want it refused with --from-start", r.code, r.stderr)
 	}
 }
@@ -93,7 +93,7 @@ func TestACancelStopsTheProgramOfAStepAndCleansUp(t *testing.T) {
 	}
 	// The command that follows the Run shows how it cleans up.
 	r := <-end
-	if r.code != 6 || !strings.Contains(r.stderr, "encrypt: Host/local exec Cancelled") || !strings.Contains(r.stderr, "clean: Host/local exec Succeeded") || strings.Contains(r.stderr, "say:") {
+	if r.code != 6 || !strings.Contains(r.stderr, " cancelled\n  - say ") || !strings.Contains(r.stderr, "  ✓ clean ") || strings.Contains(r.stderr, "✓ say") {
 		t.Errorf("run = %d %q, want it Cancelled once it cleaned up", r.code, r.stderr)
 	}
 	if err := syscall.Kill(pid, 0); err == nil {

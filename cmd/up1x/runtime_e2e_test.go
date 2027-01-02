@@ -335,7 +335,7 @@ func TestASuspendedContainerStaysStoppedAndRunsOnWithItsData(t *testing.T) {
 		if !eventually(func() bool { return w.readyReason("service/"+db) == "False Suspended" }) || state() != stopped {
 			t.Errorf("after stop and a restart of the kernel: container %q, Ready %q; want %q and Suspended", state(), w.readyReason("service/"+db), stopped)
 		}
-		if out := w.must("status").stdout; !strings.Contains(out, "Stopped with suspend:\n") {
+		if out := w.must("status").stdout; !strings.Contains(out, "- stopped\n      service/"+db+"\n") {
 			t.Errorf("status = %q, want the Service among the stopped", out)
 		}
 		n := len(w.runsOf(db, "apply"))

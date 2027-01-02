@@ -40,6 +40,7 @@
             }
           },
           "op": {
+            "description": "none is of an object whose spec, labels, annotations and effective spec stay as they are, also when it was rendered again.",
             "enum": [
               "create",
               "update",
@@ -68,7 +69,10 @@
                 "path": {
                   "type": "string"
                 },
-                "value": true
+                "value": true,
+                "was": {
+                  "description": "The value that the op replaces or removes, which is not a member of RFC 6902. It is not there for a field that is sensitive now, for one in the short form of a Project, and for who may not get the object as it was. A sensitive field inside it is \"***\"."
+                }
               }
             }
           },

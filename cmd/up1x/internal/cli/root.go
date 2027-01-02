@@ -36,15 +36,38 @@ type tree struct {
 	f   *flags
 	// began is set once a command was found and takes its flags and arguments.
 	began bool
+	// applies is set for up1x apply, and session once the command has one.
+	applies bool
+	session *session
 }
 
-func run(ctx context.Context, env *Env) error {
-	t := &tree{env: env, f: &flags{}}
+// excerpts shows the lines of the files that the command is about, or is nil when they are not
+// on this machine.
+func (t *tree) excerpts() *excerpts {
+	switch s := t.session; {
+	case s != nil:
+		return s.excerpts()
+	case t.applies:
+		// The file of -f, which did not become a session.
+		return &excerpts{env: t.env, dir: t.f.dir}
+	}
+	return nil
+}
+
+func (t *tree) run(ctx context.Context) error {
 	err := t.root().ExecuteContext(ctx)
 	if err == nil || t.began {
 		return err
 	}
-	// The command line was wrong.
+	// The command line was wrong, perhaps before its -o was read.
+	rest := pflag.NewFlagSet("", pflag.ContinueOnError)
+	rest.ParseErrorsAllowlist.UnknownFlags = true
+	rest.Usage = func() {}
+	t.f.outputFlag(rest)
+	args := t.env.Args
+	for len(args) > 0 && rest.Parse(args) != nil && t.f.output == "" {
+		args = args[1:] // It stopped at a flag that it cannot take.
+	}
 	if ue, ok := errors.AsType[*usageError](err); ok {
 		return ue
 	}
@@ -63,7 +86,10 @@ func (t *tree) root() *cobra.Command {
 		SilenceErrors: true, SilenceUsage: true,
 		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
 			t.began = true
-			if cmd.CommandPath() == program+" apply" {
+			if t.f.output != "" {
+				t.env = t.env.answering(t.f.output)
+			}
+			if t.applies = cmd.CommandPath() == program+" apply"; t.applies {
 				if err := t.f.readManifests(cmd.Flags(), t.env); err != nil {
 					return err
 				}
@@ -259,6 +285,7 @@ func (t *tree) bound(fn command, locate, local bool) func(*cobra.Command, []stri
 			return err
 		}
 		defer s.close()
+		t.session = s
 		if s.remote != nil && local {
 			return notThere(nameOf(cmd), s.remote.Name)
 		}

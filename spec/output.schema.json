@@ -1,0 +1,852 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Output of a command",
+  "description": "What a command of up1x prints with -o json or -o yaml, unless that is what the API answers as it is.",
+  "anyOf": [
+    {
+      "$ref": "#/$defs/run"
+    },
+    {
+      "$ref": "#/$defs/changes"
+    },
+    {
+      "$ref": "#/$defs/status"
+    },
+    {
+      "$ref": "#/$defs/workspaces"
+    },
+    {
+      "$ref": "#/$defs/findings"
+    },
+    {
+      "$ref": "#/$defs/schemas"
+    },
+    {
+      "$ref": "#/$defs/check"
+    },
+    {
+      "$ref": "#/$defs/version"
+    },
+    {
+      "$ref": "#/$defs/failure"
+    }
+  ],
+  "$defs": {
+    "failure": {
+      "type": "object",
+      "description": "What a command prints that did not do what it was called for. Next to the error is what it has to tell all the same, such as the Runs that it made.",
+      "required": [
+        "error"
+      ],
+      "properties": {
+        "error": {
+          "$ref": "#/$defs/error"
+        },
+        "run": {
+          "type": "string",
+          "description": "The name of the Run that the command made, which goes on when the command was interrupted."
+        },
+        "warnings": {
+          "$ref": "#/$defs/warnings"
+        }
+      }
+    },
+    "error": {
+      "type": "object",
+      "required": [
+        "message"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "type": "integer",
+          "description": "The code of the error, as the protocol has it. An error that neither the kernel nor the command line gave, such as that of a file that cannot be read, has none."
+        },
+        "reason": {
+          "type": "string",
+          "description": "The reason that the kernel gave, or the name of the code when it gave none. Usage, Denied and Interrupted are those of the command line itself."
+        },
+        "message": {
+          "type": "string"
+        },
+        "retryable": {
+          "type": "boolean",
+          "description": "Of the error of a Run, whether the same call may succeed later."
+        },
+        "details": {
+          "description": "What the kernel tells besides, or the table that the command would ask a person about."
+        }
+      }
+    },
+    "warnings": {
+      "type": "array",
+      "description": "What the command warns of. Without -o it goes to standard error.",
+      "items": {
+        "type": "string"
+      }
+    },
+    "run": {
+      "type": "object",
+      "description": "How a Run stands, as up1x run prints it, and up1x logs, approve and cancel. A member without a value is absent.",
+      "required": [
+        "run"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "run": {
+          "type": "string",
+          "description": "The name of the Run."
+        },
+        "step": {
+          "type": "string",
+          "description": "The name of the step that the Run is."
+        },
+        "target": {
+          "type": "string",
+          "description": "The object, as <kind>/<name> with the kind in lowercase, such as deploy/test."
+        },
+        "action": {
+          "type": "string"
+        },
+        "phase": {
+          "type": "string",
+          "description": "The phase of the Run as the command stopped waiting for it."
+        },
+        "dryRun": {
+          "type": "boolean"
+        },
+        "plan": {
+          "type": "object",
+          "description": "Of a dry run, what it would do."
+        },
+        "outputs": {
+          "type": "object"
+        },
+        "error": {
+          "$ref": "#/$defs/error"
+        },
+        "log": {
+          "type": "string",
+          "description": "The end of what the Run printed, at most 16 KiB. Of up1x logs it is all of it."
+        },
+        "steps": {
+          "type": "array",
+          "description": "The Runs that this one made, in that order. One that did not succeed also has error and log, and of up1x logs each has its log.",
+          "items": {
+            "$ref": "#/$defs/run"
+          }
+        },
+        "why": {
+          "type": "array",
+          "description": "Why the Run or a step of it asks for an approval.",
+          "items": {
+            "type": "string"
+          }
+        },
+        "next": {
+          "type": "string",
+          "description": "What to do about a Run that has not ended, and how to read what is left out."
+        },
+        "warnings": {
+          "$ref": "#/$defs/warnings"
+        }
+      }
+    },
+    "changes": {
+      "type": "object",
+      "description": "What a command changed, as up1x apply, stop, start and adopt print it, or would change for a dry run.",
+      "required": [
+        "changes",
+        "runs",
+        "summary"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "dryRun": {
+          "type": "boolean"
+        },
+        "applyId": {
+          "type": "string",
+          "description": "The id of the apply, as up1x approve --apply takes it."
+        },
+        "changes": {
+          "type": "array",
+          "description": "The objects that change. Those that stay as they are are left out, unless there is a warning about one or a dry run would make a Run for it.",
+          "items": {
+            "$ref": "#/$defs/change"
+          }
+        },
+        "runs": {
+          "type": "array",
+          "description": "The Runs that the command waited for.",
+          "items": {
+            "$ref": "#/$defs/run"
+          }
+        },
+        "summary": {
+          "type": "object",
+          "description": "How many objects were created, updated and deleted, and how many of runs did not succeed or wait for an answer.",
+          "required": [
+            "created",
+            "updated",
+            "deleted",
+            "failed",
+            "waiting"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "created": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "updated": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "deleted": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "failed": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "waiting": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        "held": {
+          "type": "array",
+          "description": "The objects that no file declares any more and that stay all the same.",
+          "items": {
+            "type": "object",
+            "required": [
+              "target",
+              "condition"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "target": {
+                "type": "string"
+              },
+              "condition": {
+                "type": "string"
+              },
+              "policy": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "prunePostponed": {
+          "type": "integer",
+          "description": "How many objects stay that no file declares any more, as the command was told to leave them."
+        },
+        "lockChanges": {
+          "type": "array",
+          "description": "How up1x.lock changes, in words.",
+          "items": {
+            "type": "string"
+          }
+        },
+        "needsConfirmation": {
+          "type": "object",
+          "description": "Of a dry run, what a person has to confirm first, as install.schema.json has it."
+        },
+        "error": {
+          "$ref": "#/$defs/error"
+        },
+        "warnings": {
+          "$ref": "#/$defs/warnings"
+        }
+      }
+    },
+    "change": {
+      "type": "object",
+      "required": [
+        "target",
+        "op"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "target": {
+          "type": "string",
+          "description": "The object, as <kind>/<name> with the kind in lowercase."
+        },
+        "op": {
+          "enum": [
+            "create",
+            "update",
+            "delete",
+            "none"
+          ]
+        },
+        "diff": {
+          "type": "array",
+          "description": "The change of the effective spec, as diff.schema.json has it.",
+          "items": {
+            "type": "object"
+          }
+        },
+        "converge": {
+          "type": "object",
+          "description": "The Run that a dry run tells of.",
+          "required": [
+            "action",
+            "traits"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "type": "string"
+            },
+            "traits": {
+              "type": "object"
+            },
+            "waitingForRefs": {
+              "type": "boolean"
+            }
+          }
+        },
+        "prune": {
+          "type": "object",
+          "description": "The Run that a dry run tells of.",
+          "required": [
+            "action",
+            "traits"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "type": "string"
+            },
+            "traits": {
+              "type": "object"
+            },
+            "waitingForRefs": {
+              "type": "boolean"
+            }
+          }
+        },
+        "droppedLabels": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "unmatchedPolicies": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "warnings": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "started": {
+          "type": "boolean"
+        }
+      }
+    },
+    "status": {
+      "type": "object",
+      "description": "How the workspace is, as up1x status prints it.",
+      "required": [
+        "kernel",
+        "waiting",
+        "failed",
+        "notReady",
+        "stopped",
+        "running",
+        "objects"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "workspace": {
+          "type": "string",
+          "description": "The path of its folder, but for the workspace of a server."
+        },
+        "project": {
+          "type": "string",
+          "description": "The name of its Project, once it was applied."
+        },
+        "kernel": {
+          "enum": [
+            "running"
+          ]
+        },
+        "notLoaded": {
+          "type": "string",
+          "description": "Why the kernel has nothing installed, and what to do about that. What is shown next to it was stored before, and may be old."
+        },
+        "trustsAgents": {
+          "type": "boolean",
+          "description": "Whether an agent at the command line counts as the user."
+        },
+        "waiting": {
+          "type": "array",
+          "description": "What awaits an answer, one for each Input.",
+          "items": {
+            "$ref": "#/$defs/waitingRun"
+          }
+        },
+        "failed": {
+          "type": "array",
+          "description": "The Runs that Failed, Expired or went Stale and are the last that ended of their action on their target, of those made in the last 7 days, the newest first. Steps, dry runs and the Runs of a lifecycle are left out.",
+          "items": {
+            "$ref": "#/$defs/failedRun"
+          }
+        },
+        "notReady": {
+          "type": "array",
+          "description": "Those of objects whose condition Ready is not True, without those that are stopped.",
+          "items": {
+            "$ref": "#/$defs/statusObject"
+          }
+        },
+        "stopped": {
+          "type": "array",
+          "description": "Those of objects that are stopped as their suspend says.",
+          "items": {
+            "$ref": "#/$defs/statusObject"
+          }
+        },
+        "running": {
+          "type": "array",
+          "description": "The Runs that have not ended, also those that await an answer.",
+          "items": {
+            "$ref": "#/$defs/statusRun"
+          }
+        },
+        "objects": {
+          "type": "array",
+          "description": "Every object of the kinds from Packages.",
+          "items": {
+            "$ref": "#/$defs/statusObject"
+          }
+        },
+        "error": {
+          "$ref": "#/$defs/error"
+        },
+        "warnings": {
+          "$ref": "#/$defs/warnings"
+        }
+      }
+    },
+    "statusObject": {
+      "type": "object",
+      "required": [
+        "target"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "target": {
+          "type": "string",
+          "description": "The object, as <kind>/<name> with the kind in lowercase."
+        },
+        "ready": {
+          "type": "string",
+          "description": "The status of its condition Ready, if it has one: True, False or Unknown."
+        },
+        "reason": {
+          "type": "string",
+          "description": "The reason of that condition."
+        },
+        "message": {
+          "type": "string",
+          "description": "The message of that condition."
+        },
+        "created": {
+          "type": "string",
+          "description": "When, as an RFC 3339 time.",
+          "format": "date-time"
+        }
+      }
+    },
+    "statusRun": {
+      "type": "object",
+      "required": [
+        "run"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "run": {
+          "type": "string",
+          "description": "The name of the Run."
+        },
+        "target": {
+          "type": "string",
+          "description": "The object, as <kind>/<name> with the kind in lowercase."
+        },
+        "action": {
+          "type": "string"
+        },
+        "phase": {
+          "type": "string"
+        },
+        "principal": {
+          "type": "string",
+          "description": "Who it runs for."
+        },
+        "onBehalfOf": {
+          "type": "string",
+          "description": "The object that a plugin made it on behalf of, such as trigger/nightly."
+        },
+        "created": {
+          "type": "string",
+          "description": "When, as an RFC 3339 time.",
+          "format": "date-time"
+        }
+      }
+    },
+    "waitingRun": {
+      "type": "object",
+      "required": [
+        "run",
+        "type",
+        "next"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "run": {
+          "type": "string",
+          "description": "The name of the Run."
+        },
+        "target": {
+          "type": "string",
+          "description": "The object, as <kind>/<name> with the kind in lowercase."
+        },
+        "action": {
+          "type": "string"
+        },
+        "phase": {
+          "type": "string"
+        },
+        "principal": {
+          "type": "string",
+          "description": "Who it runs for."
+        },
+        "onBehalfOf": {
+          "type": "string",
+          "description": "The object that a plugin made it on behalf of, such as trigger/nightly."
+        },
+        "created": {
+          "type": "string",
+          "description": "When, as an RFC 3339 time.",
+          "format": "date-time"
+        },
+        "type": {
+          "type": "string",
+          "description": "The type of the Input, such as approval."
+        },
+        "next": {
+          "type": "string",
+          "description": "The command that answers it."
+        }
+      }
+    },
+    "failedRun": {
+      "type": "object",
+      "required": [
+        "run",
+        "next"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "run": {
+          "type": "string",
+          "description": "The name of the Run."
+        },
+        "target": {
+          "type": "string",
+          "description": "The object, as <kind>/<name> with the kind in lowercase."
+        },
+        "action": {
+          "type": "string"
+        },
+        "phase": {
+          "type": "string"
+        },
+        "principal": {
+          "type": "string",
+          "description": "Who it runs for."
+        },
+        "onBehalfOf": {
+          "type": "string",
+          "description": "The object that a plugin made it on behalf of, such as trigger/nightly."
+        },
+        "created": {
+          "type": "string",
+          "description": "When, as an RFC 3339 time.",
+          "format": "date-time"
+        },
+        "error": {
+          "$ref": "#/$defs/error"
+        },
+        "next": {
+          "type": "string",
+          "description": "The command that prints its log."
+        }
+      }
+    },
+    "workspaces": {
+      "type": "object",
+      "description": "The workspaces of the user, as up1x workspace list prints them.",
+      "required": [
+        "items"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "items": {
+          "type": "array",
+          "description": "One for each workspace, by the id of its store.",
+          "items": {
+            "$ref": "#/$defs/workspace"
+          }
+        },
+        "error": {
+          "$ref": "#/$defs/error"
+        },
+        "warnings": {
+          "$ref": "#/$defs/warnings"
+        }
+      }
+    },
+    "workspace": {
+      "type": "object",
+      "required": [
+        "id",
+        "workspace",
+        "lastActive",
+        "pendingInputs",
+        "activeRuns",
+        "kernel"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "The id of its store."
+        },
+        "project": {
+          "type": "string",
+          "description": "The name of its Project, once it was applied."
+        },
+        "workspace": {
+          "type": "string",
+          "description": "The path of its folder."
+        },
+        "lastActive": {
+          "type": "string",
+          "description": "When its store last changed, or its kernel started, as an RFC 3339 time.",
+          "format": "date-time"
+        },
+        "pendingInputs": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "How many Inputs await an answer."
+        },
+        "activeRuns": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "How many Runs have not ended."
+        },
+        "kernel": {
+          "enum": [
+            "running",
+            "stopped"
+          ]
+        },
+        "service": {
+          "enum": [
+            "running",
+            "stopped"
+          ],
+          "description": "Its kernel service, when one is installed."
+        },
+        "problem": {
+          "enum": [
+            "folder missing",
+            "does not load"
+          ]
+        },
+        "notLoaded": {
+          "type": "string",
+          "description": "Why it does not load."
+        }
+      }
+    },
+    "findings": {
+      "type": "object",
+      "description": "What up1x doctor found.",
+      "required": [
+        "findings"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "findings": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "level",
+              "message"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "level": {
+                "enum": [
+                  "ok",
+                  "note",
+                  "warning"
+                ],
+                "description": "Only a warning makes the command exit with 1."
+              },
+              "message": {
+                "type": "string"
+              },
+              "next": {
+                "type": "string",
+                "description": "What to do about it, unless the message says so."
+              }
+            }
+          }
+        },
+        "error": {
+          "$ref": "#/$defs/error"
+        },
+        "warnings": {
+          "$ref": "#/$defs/warnings"
+        }
+      }
+    },
+    "check": {
+      "type": "object",
+      "description": "What up1x check found, as check.md has it.",
+      "required": [
+        "findings"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "findings": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "level",
+              "code",
+              "message"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "level": {
+                "enum": [
+                  "error",
+                  "warning"
+                ],
+                "description": "An error makes the command exit with 2."
+              },
+              "code": {
+                "type": "string",
+                "description": "The name of the check."
+              },
+              "message": {
+                "type": "string",
+                "description": "What is found."
+              },
+              "suggestion": {
+                "type": "string",
+                "description": "What to do instead."
+              },
+              "file": {
+                "type": "string",
+                "description": "The file where it is written, with line and column, unless no file of the workspace declares the object."
+              },
+              "line": {
+                "type": "integer"
+              },
+              "column": {
+                "type": "integer"
+              },
+              "object": {
+                "type": "string",
+                "description": "The object, as <Kind>/<name>."
+              },
+              "related": {
+                "type": "array",
+                "description": "Other objects that it holds for too, as <Kind>/<name>.",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "error": {
+          "$ref": "#/$defs/error"
+        },
+        "warnings": {
+          "$ref": "#/$defs/warnings"
+        }
+      }
+    },
+    "version": {
+      "type": "object",
+      "description": "The version of up1x.",
+      "required": [
+        "version",
+        "os",
+        "arch"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "type": "string",
+          "description": "The version of the release, without its v."
+        },
+        "commit": {
+          "type": "string",
+          "description": "The commit that it was built from, when it is known."
+        },
+        "os": {
+          "type": "string",
+          "description": "The system that it was built for, as Go names it."
+        },
+        "arch": {
+          "type": "string",
+          "description": "The processor that it was built for, as Go names it."
+        }
+      }
+    },
+    "schemas": {
+      "type": "object",
+      "description": "The files that up1x schema sync wrote.",
+      "required": [
+        "schema",
+        "packageSchema"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "schema": {
+          "type": "string",
+          "description": "The path of the schema of the files of the workspace."
+        },
+        "packageSchema": {
+          "type": "string",
+          "description": "The path of the schema of the files of a Package."
+        },
+        "error": {
+          "$ref": "#/$defs/error"
+        },
+        "warnings": {
+          "$ref": "#/$defs/warnings"
+        }
+      }
+    }
+  }
+}

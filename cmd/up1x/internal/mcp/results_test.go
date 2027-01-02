@@ -10,6 +10,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/up1x/up1x/cmd/up1x/internal/outcome"
 	"github.com/up1x/up1x/kernel/api"
 	"github.com/up1x/up1x/kernel/apply"
 	"github.com/up1x/up1x/kernel/jsonrpc"
@@ -36,8 +37,11 @@ func (f *family) answer(method string, params any) (any, error) {
 		return f.top, nil
 	case api.ListParams:
 		list := api.List{Items: []object.Object{}}
-		if p.LabelSelector == run.LabelChildOf+"="+runID {
+		if labels, found := strings.CutPrefix(p.LabelSelector, run.LabelChildOf+"="+runID); found {
 			for _, o := range f.below {
+				if labels == ",!"+run.LabelResolvesFor && o.Metadata.Labels[run.LabelResolvesFor] != "" {
+					continue
+				}
 				// Of what a list of ended Runs leaves out.
 				if p.FieldSelector == "" || strings.Contains(p.FieldSelector, "!=Running") == (o.Status["phase"] != "Running") {
 					list.Items = append(list.Items, o)
@@ -103,8 +107,8 @@ func TestAnAnswerWithHundredsOfStepsStaysShortAndKeepsWhatFailed(t *testing.T) {
 				continue
 			}
 			var got struct {
-				runInfo
-				Runs []runInfo `json:"runs"`
+				outcome.Run
+				Runs []outcome.Run `json:"runs"`
 			}
 			v, err := value.Decode([]byte(body))
 			if err != nil {
@@ -117,7 +121,7 @@ func TestAnAnswerWithHundredsOfStepsStaysShortAndKeepsWhatFailed(t *testing.T) {
 			if err := value.UnmarshalValue(obj, &got); err != nil {
 				t.Fatal(err)
 			}
-			r := got.runInfo
+			r := got.Run
 			if len(got.Runs) > 0 {
 				r = got.Runs[0]
 			}
@@ -171,20 +175,20 @@ func TestTheEndOfALogIsWholeLines(t *testing.T) {
 		"as much as there may be":     {[]api.Logs{printed(strings.Repeat(line, 16))}, strings.Repeat(line, 16), false},
 		"one line more":               {[]api.Logs{printed("first\n" + strings.Repeat(line, 16))}, strings.Repeat(line, 16), true},
 		"a line that is cut":          {[]api.Logs{printed("first ", strings.Repeat(line, 16))}, strings.Repeat(line, 15), true},
-		"one line that is too long":   {[]api.Logs{printed(strings.Repeat("é", maxLogEnd) + "\n")}, strings.Repeat("é", maxLogEnd/2-1) + "\n", true},
+		"one line that is too long":   {[]api.Logs{printed(strings.Repeat("é", outcome.MaxLogEnd) + "\n")}, strings.Repeat("é", outcome.MaxLogEnd/2-1) + "\n", true},
 		"a line without its end":      {[]api.Logs{printed(strings.Repeat(line, 16), "end")}, strings.Repeat(line, 15) + "end", true},
 		"pages, and streams as mixed": {[]api.Logs{{Entries: printed("a", "b\n").Entries, Next: 2}, printed("c")}, "ab\nc", false},
 	} {
 		asked := 0
 		s := fake(func(string, any) (any, error) { asked++; return tc.pages[asked-1], nil })
-		if got := s.logEnd(t.Context(), runID); got.text != tc.want || got.more != tc.more || asked != len(tc.pages) {
-			t.Errorf("%s: %d bytes from %.10q, more %t; want %d bytes and %t", name, len(got.text), got.text, got.more, len(tc.want), tc.more)
+		if got := s.reader().LogEnd(t.Context(), runID); got.Text != tc.want || got.More != tc.more || asked != len(tc.pages) {
+			t.Errorf("%s: %d bytes from %.10q, more %t; want %d bytes and %t", name, len(got.Text), got.Text, got.More, len(tc.want), tc.more)
 		}
 	}
 	// What the caller may not read is not even said to be there.
 	for err, more := range map[error]bool{jsonrpc.NewError(jsonrpc.CodeDenied, "Forbidden", "no"): false, jsonrpc.ErrClosed: true} {
 		s := fake(func(string, any) (any, error) { return nil, err })
-		if got := s.logEnd(t.Context(), runID); got.text != "" || got.more != more {
+		if got := s.reader().LogEnd(t.Context(), runID); got.Text != "" || got.More != more {
 			t.Errorf("a log that fails with %v = %+v, want more %t", err, got, more)
 		}
 	}

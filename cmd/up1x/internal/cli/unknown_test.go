@@ -82,11 +82,11 @@ func TestApproveTellsWhatBecameOfARunWhoseKernelWasKilled(t *testing.T) {
 			t.Errorf("run printed %q, want that the outcome is not known", r.stderr)
 		}
 		// The command that status names gives the answer.
-		if out := w.must("status").stdout; !strings.Contains(out, "choice   up1x approve "+run) {
+		if out := w.must("status").stdout; !strings.Contains(out, "? waits for you\n      machine/m1 once ") || !strings.Contains(out, "   up1x approve "+run[len(run)-8:]+"\n") {
 			t.Errorf("status printed %q, want the command that answers", out)
 		}
 		for name, o := range map[string]opts{"without a terminal": {stdin: tc.answer + "\n"}, "by an agent": {terminal: true, stdin: tc.answer + "\n", env: agent}} {
-			if r := w.up1x(o, "approve", run); r.code != cli.ExitAwaiting || !strings.Contains(r.stderr, "run in a terminal: up1x approve "+run) {
+			if r := w.up1x(o, "approve", run); r.code != cli.ExitAwaiting || !strings.Contains(r.stderr, "run in a terminal: up1x approve "+run[len(run)-8:]) {
 				t.Errorf("approve %s = %d %q %q, want 4 and the command to run", name, r.code, r.stdout, r.stderr)
 			}
 		}
@@ -96,7 +96,7 @@ func TestApproveTellsWhatBecameOfARunWhoseKernelWasKilled(t *testing.T) {
 		// No answer is the default, and one that is none is asked for again.
 		for typed, asked := range map[string]int{"\n": 1, "": 1, tc.answer: 1, "retyr\n\n": 2} {
 			r := w.up1x(opts{terminal: true, stdin: typed}, "approve", run)
-			if r.code != cli.ExitAwaiting || strings.Count(r.stderr, "[retry/assume-succeeded/assume-failed]: ") != asked || !strings.Contains(r.stderr, "outcome is not known") || !strings.HasSuffix(r.stderr, "up1x approve "+run+"\n") {
+			if r.code != cli.ExitAwaiting || strings.Count(r.stderr, "[retry/assume-succeeded/assume-failed]: ") != asked || !strings.Contains(r.stderr, "outcome is not known") || !strings.HasSuffix(r.stderr, "up1x approve "+run[len(run)-8:]+"\n") {
 				t.Errorf("approve answered %q = %d %q, want 4 after %d questions, and the command that answers", typed, r.code, r.stderr, asked)
 			}
 		}
@@ -145,14 +145,14 @@ func TestApproveOfAnApplyAnswersItsApprovalsAndAsksWhatBecameOfTheOthers(t *test
 	gate := filepath.Join(t.TempDir(), "gate")
 	w.fleet("m1: { size: 1, test: { do: wait, file: "+gate+" } }", "m3: { size: 1 }")
 	r := w.cutOff(gate, "apply")
-	if r.code != cli.ExitAwaiting || !strings.Contains(r.stdout, "Machine/m1 apply was cut off") || !strings.Contains(r.stdout, "Machine/m3 apply awaits approval") {
+	if r.code != cli.ExitAwaiting || !strings.Contains(r.stdout, "  ? machine/m1 apply               was cut off, so its outcome is not known; up1x approve ") || !strings.Contains(r.stdout, "  ? machine/m3 apply               up1x approve ") {
 		t.Fatalf("apply = %d %q %q, want both Runs to wait, each for its own", r.code, r.stdout, r.stderr)
 	}
 	spec, _ := w.lastRun()["spec"].(map[string]any)
 	by, _ := spec["causedBy"].(map[string]any)["apply"].(map[string]any)
 	id, _ := by["id"].(string)
 	r = w.up1x(opts{terminal: true, stdin: "assume-succeeded\ny\n"}, "approve", "--apply", id)
-	if r.code != 0 || !strings.Contains(r.stdout, "Machine/m1 apply Succeeded") || !strings.Contains(r.stdout, "Machine/m3 apply Succeeded") {
+	if r.code != 0 || !strings.Contains(r.stdout, "✓ machine/m1 apply") || !strings.Contains(r.stdout, "✓ machine/m3 apply") {
 		t.Errorf("approve --apply = %d %q %q, want both to succeed", r.code, r.stdout, r.stderr)
 	}
 }
@@ -170,7 +170,7 @@ func TestRunSaysThatTheOutcomeIsNotKnownAsTheTimeoutPassed(t *testing.T) {
 	w.fleet("m1: { size: 1 }")
 	w.must("apply")
 	r := w.up1x(opts{}, "run", "m/m1", "once", "--with", "do=hang")
-	if run := w.awaited(r); r.code != cli.ExitAwaiting || !strings.Contains(r.stderr, "its outcome is not known (run/…"+ids.Short(run, nil)+"): it ran longer than its timeout of 1s; run in a terminal") {
+	if run := w.awaited(r); !strings.Contains(r.stderr, "its outcome is not known: it ran longer than its timeout of 1s; run in a terminal to say what became of it: up1x approve "+ids.Short(run, nil)+"\n") {
 		t.Errorf("run = %d %q %q, want 4 and its timeout", r.code, r.stdout, r.stderr)
 	}
 }

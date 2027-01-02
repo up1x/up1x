@@ -48,7 +48,7 @@ func TestACommandAgainWaitsForTheRunThatIsThere(t *testing.T) {
 	}
 	// Its first Run is still there to answer.
 	r := w.up1x(opts{terminal: true, stdin: "y\ny\n"}, "delete", "m/m1")
-	if r.code != cli.ExitSucceeded || !strings.Contains(r.stdout+r.stderr, "Machine/m1 remove Succeeded") || len(w.runsOf("m1", "remove")) != 1 {
+	if r.code != cli.ExitSucceeded || !strings.Contains(r.stdout+r.stderr, "✓ machine/m1 remove") || len(w.runsOf("m1", "remove")) != 1 {
 		t.Errorf("delete again on a terminal = %d %q %q, want the question, and 0", r.code, r.stdout, r.stderr)
 	}
 }
@@ -59,13 +59,13 @@ func TestAnApplyAgainOnATerminalAsksForTheSameApproval(t *testing.T) {
 	w.fleet("m3: { size: 1 }")
 	w.awaited(w.up1x(opts{}, "apply"))
 	r := w.up1x(opts{terminal: true, stdin: "y\n"}, "apply")
-	if r.code != cli.ExitSucceeded || strings.Count(r.stdout+r.stderr, question) != 1 || !strings.Contains(r.stdout, "Machine/m3 apply Succeeded") {
+	if r.code != cli.ExitSucceeded || strings.Count(r.stdout+r.stderr, question) != 1 || !strings.Contains(r.stdout, "✓ machine/m3 apply") {
 		t.Errorf("apply again = %d %q %q, want one question, and 0", r.code, r.stdout, r.stderr)
 	}
 	if n := len(w.runsOf("m3", "apply")); n != 1 {
 		t.Errorf("%d converges, want 1", n)
 	}
-	if r := w.must("apply"); r.stdout != "no changes\n" {
+	if r := w.must("apply"); r.stdout != "✓ nothing to change in 2 objects\n" {
 		t.Errorf("apply once it succeeded printed %q, want no changes", r.stdout)
 	}
 }

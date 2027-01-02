@@ -7,9 +7,9 @@ import "fmt"
 const (
 	msgDevMode          = "DevMode"
 	msgAwaitingApproval = "AwaitingApproval"
-	msgRunEnded         = "RunEnded"
-	msgPhaseIn          = "PhaseIn"
-	msgPhaseAgo         = "PhaseAgo"
+	msgGoOnFrom         = "GoOnFrom"
+	msgStartOver        = "StartOver"
+	msgWholeLog         = "WholeLog"
 	msgCreated          = "Created"
 	msgUpdated          = "Updated"
 	msgDeleted          = "Deleted"
@@ -18,12 +18,17 @@ const (
 	msgRunCancelled     = "RunCancelled"
 	msgCancelRequested  = "CancelRequested"
 	msgCancelFinally    = "CancelFinally"
+	msgCancelWhich      = "CancelWhich"
+	msgCancelStep       = "CancelStep"
+	msgCancelNone       = "CancelNone"
+	msgCancelEnded      = "CancelEnded"
 	msgNeedsConfirm     = "NeedsConfirmation"
 	msgAgentNoConfirm   = "AgentCannotConfirm"
 	msgConfirmQuestion  = "ConfirmQuestion"
 	msgApproveNothing   = "ApproveNothing"
 	msgApproveUnnamed   = "ApproveUnnamed"
 	msgApproveQuestion  = "ApproveQuestion"
+	msgNeedsApproval    = "NeedsApproval"
 	msgPruneStays       = "PruneStays"
 	msgStepRejected     = "StepRejected"
 	msgAskRejected      = "AskRejected"
@@ -42,11 +47,30 @@ const (
 	msgNotLoaded        = "NotLoaded"
 	msgAgentsTrusted    = "AgentsTrusted"
 	msgAgentsNotTrusted = "AgentsNotTrusted"
-	msgStatusObjects    = "StatusObjects"
-	msgStatusRuns       = "StatusRuns"
-	msgStatusInputs     = "StatusInputs"
+	msgStatusWaits      = "StatusWaits"
+	msgStatusFailed     = "StatusFailed"
+	msgStatusMoreFailed = "StatusMoreFailed"
+	msgStatusNotReady   = "StatusNotReady"
+	msgStatusRunning    = "StatusRunning"
 	msgStatusNothing    = "StatusNothing"
 	msgNoChanges        = "NoChanges"
+	msgInOneObject      = "InOneObject"
+	msgInObjects        = "InObjects"
+	msgNoObject         = "NoObjectChanges"
+	msgApplied          = "Applied"
+	msgDryRun           = "DryRun"
+	msgToCreate         = "ToCreate"
+	msgToUpdate         = "ToUpdate"
+	msgToDelete         = "ToDelete"
+	msgNothingApplied   = "NothingApplied"
+	msgNothingChanged   = "NothingChanged"
+	msgMoreProblems     = "MoreProblems"
+	msgNoErrors         = "NoErrors"
+	msgError            = "Error"
+	msgWarning          = "Warning"
+	msgWouldRun         = "WouldRun"
+	msgNotSet           = "NotSet"
+	msgNotShown         = "NotShown"
 	msgMeant            = "Meant"
 	msgRunAmbiguous     = "RunAmbiguous"
 	msgRunNeedsKind     = "RunNeedsKind"
@@ -55,6 +79,9 @@ const (
 	msgRunGiveInput     = "RunGiveInput"
 	msgRunMissing       = "RunMissingInputs"
 	msgLogsNone         = "LogsNone"
+	msgStepNotShown     = "StepNotShown"
+	msgStepsNotShown    = "StepsNotShown"
+	msgNoStepsShown     = "NoStepsShown"
 	msgLogsFile         = "LogsFile"
 	msgLogsDocker       = "LogsDocker"
 	msgPrunePostponed   = "PrunePostponed"
@@ -129,6 +156,8 @@ const (
 	msgForkedNoScope       = "ForkedWithoutScope"
 	msgOrphanStore         = "OrphanStore"
 	msgOtherOrphanStore    = "OtherOrphanStore"
+	msgRelinkStore         = "RelinkStore"
+	msgRelinkOther         = "RelinkOtherStore"
 	msgAgentCannotLink     = "AgentCannotLinkStore"
 	msgNoWorkspaces        = "NoWorkspaces"
 	msgAgentCannotRemove   = "AgentCannotRemoveWorkspace"
@@ -161,12 +190,13 @@ const (
 
 var messages = map[string]string{ //nolint:gosec // texts of messages, not credentials
 	msgDevMode:          "official plugin development mode is on (dev.officialSources: %s)",
-	msgAwaitingApproval: "%s awaits approval (%s); run: up1x approve %s",
-	msgAwaitingAnswer:   "%s awaits an answer (%s); run in a terminal: up1x approve %s",
-	msgAwaitingUnknown:  "%s was cut off, so its outcome is not known (%s)%s; run in a terminal to say what became of it: up1x approve %s",
+	msgAwaitingApproval: "%s awaits approval; run: up1x approve %s",
+	msgAwaitingAnswer:   "%s awaits an answer; run in a terminal: up1x approve %s",
+	msgAwaitingUnknown:  "%s was cut off, so its outcome is not known%s; run in a terminal to say what became of it: up1x approve %s",
 	msgWaitsFor:         "%s %s",
 	msgWaitsForAnswer:   "%s waits for %s, which awaits an answer; run: up1x approve %s",
-	msgInputsCut:        "part of them is left out here",
+	msgNeedsApproval:    "%s needs your approval",
+	msgInputsCut:        "part of them is left out here; they come from the inputs of the Run, which up1x get run/%s -o yaml shows, and from the spec, which up1x get %s --rendered does",
 	msgSpecCut:          "part of it is left out here; up1x get %s --rendered shows all of it",
 	msgInitWritten:      "wrote %s; %s, run next:\n  %[3]s apply\n  %[3]s run hello",
 	msgInitInside:       "this folder was in the workspace of %s, which the commands run here no longer use",
@@ -177,7 +207,7 @@ var messages = map[string]string{ //nolint:gosec // texts of messages, not crede
 	msgInputPrompt:      "%s: ",
 	msgChoicePrompt:     "%s [%s]: ",
 	msgSkipped:          "skipped: %s",
-	msgStatusStopped:    "Stopped with suspend:",
+	msgStatusStopped:    "stopped",
 	msgNext:             "next: %s",
 	msgInterrupted:      "interrupted; %s goes on, and up1x cancel %s stops it",
 	msgInterruptedAll:   "interrupted; %d Runs go on, and up1x status shows them",
@@ -192,7 +222,7 @@ var messages = map[string]string{ //nolint:gosec // texts of messages, not crede
 	msgDeleteChanged:      "This changed since; look again:",
 	msgDeleteStopped:      "A Run is not what the table said, so nothing more was approved. What is left now, whose Runs up1x status shows:",
 	msgStillDeclared:      "still in the files, so the next up1x apply makes them again: %s",
-	msgStarts:             "%s (stopped)",
+	msgStarts:             "was stopped, starts again",
 	msgNoSuspend:          "%s cannot be stopped or started: a %s has no field suspend",
 	msgSuspendOfParent:    "%s is part of %s, which gives its spec, so it is not stopped or started by itself",
 	msgSuspendObserved:    "%s is only read (annotation up1x.dev/ownership: observed), so it is not stopped or started",
@@ -204,9 +234,9 @@ var messages = map[string]string{ //nolint:gosec // texts of messages, not crede
 	msgSuspendWaits:       "%s is not %s yet, as its spec does not render: %s",
 	msgSchemaWritten:      "wrote %s; for completion in an editor with the YAML language server, start each document of %s with this line, and those of an included file with the path from its folder:\n%s",
 	msgSchemaOfPackage:    "wrote %s; start each document of the Package file in %s with this line, and those of the files of its definitions with the path from their folder:\n%s",
-	msgRunEnded:           "%s %s (%s)",
-	msgPhaseIn:            "%s in %s",
-	msgPhaseAgo:           "%s %s ago",
+	msgGoOnFrom:           "go on from %s:",
+	msgStartOver:          "start over:",
+	msgWholeLog:           "the whole log:",
 	msgCreated:            "%d created",
 	msgUpdated:            "%d updated",
 	msgDeleted:            "%d deleted",
@@ -215,6 +245,10 @@ var messages = map[string]string{ //nolint:gosec // texts of messages, not crede
 	msgRunCancelled:       "%s cancelled",
 	msgCancelRequested:    "cancel of %s requested",
 	msgCancelFinally:      "cancel of %s requested; it ends once the step that runs stopped and its finally steps, if any, ran; to end it at once: up1x cancel %s",
+	msgCancelWhich:        "%s has %d Runs that have not ended; give the id of the one to cancel: %s",
+	msgCancelStep:         "%s runs only as a step of %s; to cancel that: up1x cancel %s",
+	msgCancelNone:         "%s has no Run to cancel",
+	msgCancelEnded:        "nothing to cancel: %s",
 	msgNeedsConfirm:       "the workspace installs Packages that need a confirmation; run up1x apply in a terminal, or up1x trust, or let a rule under trust in config.yaml of your up1x folder allow it",
 	msgAgentNoConfirm:     "an agent cannot confirm Packages; ask the owner to run up1x trust in their own terminal",
 	msgNeverTrusted:       "you have not trusted the workspace %s on %s yet",
@@ -227,7 +261,7 @@ var messages = map[string]string{ //nolint:gosec // texts of messages, not crede
 	msgLockUpdated:        "up1x.lock is updated",
 	msgApproveNothing:     "nothing awaits your answer",
 	msgApproveUnnamed:     "name the Run or, with --apply, the apply; only up1x approve alone, in a terminal, asks about all that waits",
-	msgApproveQuestion:    "Approve %s? [y = yes, n = reject, Enter = later] ",
+	msgApproveQuestion:    "Run it? [y = yes, n = reject, Enter = later] ",
 	msgPruneStays:         "%s stays, though no file declares it any more; up1x apply --retry-prune asks again",
 	msgStepRejected:       "without it %s may fail; up1x run retry %s then asks again",
 	msgAskRejected:        "up1x run retry %s asks again",
@@ -243,11 +277,30 @@ var messages = map[string]string{ //nolint:gosec // texts of messages, not crede
 	msgNotLoaded:          "what is shown was stored before and may be old: %s",
 	msgAgentsTrusted:      "an agent at the command line counts as you in this workspace; up1x trust --agents=false stops that",
 	msgAgentsNotTrusted:   "an agent at the command line no longer counts as you in this workspace",
-	msgStatusObjects:      "Objects:",
-	msgStatusRuns:         "Runs that have not ended:",
-	msgStatusInputs:       "Awaiting an answer:",
+	msgStatusWaits:        "waits for you",
+	msgStatusFailed:       "failed last time",
+	msgStatusMoreFailed:   "and %d more: up1x status -o json",
+	msgStatusNotReady:     "not ready",
+	msgStatusRunning:      "running",
 	msgStatusNothing:      "nothing to show: no object of a Package, Run or Input that you may list",
-	msgNoChanges:          "no changes",
+	msgNoChanges:          "nothing to change",
+	msgInOneObject:        " in 1 object",
+	msgInObjects:          " in %d objects",
+	msgNoObject:           "no object changes",
+	msgApplied:            "applied",
+	msgDryRun:             "dry run",
+	msgToCreate:           "%d to create",
+	msgToUpdate:           "%d to update",
+	msgToDelete:           "%d to delete",
+	msgNothingApplied:     "nothing was applied",
+	msgNothingChanged:     "nothing was changed",
+	msgMoreProblems:       "and %d more",
+	msgNoErrors:           "no errors",
+	msgError:              "error",
+	msgWarning:            "warning",
+	msgWouldRun:           "runs %s",
+	msgNotSet:             "(not set)",
+	msgNotShown:           "(not shown)",
 	msgMeant:              "; did you mean %s?",
 	msgRunAmbiguous:       "%q names more than one object: %s",
 	msgRunNeedsKind:       "%q is not run by its name alone; write its kind too: %s",
@@ -256,6 +309,9 @@ var messages = map[string]string{ //nolint:gosec // texts of messages, not crede
 	msgRunGiveInput:       "; to give an input, run: %s",
 	msgRunMissing:         "; run: %s",
 	msgLogsNone:           "%s has no Run whose log is kept",
+	msgStepNotShown:       "1 step is not shown; --all shows it",
+	msgStepsNotShown:      "%d steps are not shown; --all shows them",
+	msgNoStepsShown:       "steps are not shown; --all shows them",
 	msgLogsFile:           "up1x logs shows the log of a Run; what the program of %s writes is in %s",
 	msgLogsDocker:         "up1x logs shows the log of a Run; for what the program of %s writes, run: docker logs %s",
 	msgPrunePostponed:     "prune postponed: %d objects",
@@ -281,8 +337,10 @@ var messages = map[string]string{ //nolint:gosec // texts of messages, not crede
 	msgRelinked:           "the workspace %s now uses the store %s",
 	msgForked:             "the workspace %s has the new id %s and a new, empty store; apply to fill it, write the values of Secrets again, and take over the resources of the store it was copied from with: up1x adopt --from-scope %s",
 	msgForkedNoScope:      "the workspace %s has the new id %s and a new, empty store; apply to fill it, write the values of Secrets again, and take over the resources of the store it was copied from with up1x adopt --from-scope and its fencing scope",
-	msgOrphanStore:        "the store %s was last used by this workspace, at %s, before it lost its id; run up1x store relink %s to use it again",
-	msgOtherOrphanStore:   "the store %s was last used by the workspace %s, which no longer has its id; run up1x store relink %s there to use it again, or remove the folder %s to forget it",
+	msgOrphanStore:        "the store %s was last used by this workspace, at %s, before it lost its id",
+	msgRelinkStore:        "run up1x store relink %s to use it again",
+	msgOtherOrphanStore:   "the store %s was last used by the workspace %s, which no longer has its id",
+	msgRelinkOther:        "run up1x store relink %s there to use it again, or remove the folder %s to forget it",
 	msgAgentCannotLink:    "an agent cannot relink or fork the store of a workspace; ask its owner",
 	msgAppliesOnServer:    "applying %s on the server %s (%s), as it is there",
 	msgServerGone:         "lost the server %s (%s), trying for %s to reach it again; the Run goes on there",

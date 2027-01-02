@@ -18,8 +18,8 @@ func TestACommandAndAServiceGetSecretsThatNothingElseShows(t *testing.T) {
 	}
 	w.write("up1x.yaml", entry("value"))
 	// Without a value nothing runs, and the error names the Secret and its key.
-	if r := w.up1x(nil, "apply"); r.code != 1 || !strings.Contains(r.stderr, "SecretValueNotSet") || !strings.Contains(r.stderr, "db") {
-		t.Fatalf("apply = %d %q, want the Service to fail for the value of db", r.code, r.stderr)
+	if r := w.up1x(nil, "apply"); r.code != 1 || !strings.Contains(r.stdout, "(SecretValueNotSet)") || !strings.Contains(r.stdout, "db") {
+		t.Fatalf("apply = %d %q, want the Service to fail for the value of db", r.code, r.stdout)
 	}
 	set := func(value string) {
 		t.Helper()

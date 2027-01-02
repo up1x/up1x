@@ -60,13 +60,13 @@ func newChain(t *testing.T, root string) *world {
 }
 
 // madeLine matches the line that tells how the converge of a Link or a Gate ended.
-var madeLine = regexp.MustCompile(`(?m)^((?:Link|Gate)/\w+) make (\w+)`)
+var madeLine = regexp.MustCompile(`(?m)^  ([✓✗?]) ((?:link|gate)/\w+) make (?:.*\((Superseded)\))?`)
 
 // made returns how each converge went that out tells of, in order.
 func made(out string) string {
 	var all []string
 	for _, m := range madeLine.FindAllStringSubmatch(out, -1) {
-		all = append(all, m[1]+" "+m[2])
+		all = append(all, m[2]+" "+map[string]string{"✓": "Succeeded", "✗": "Failed", "?": "awaits"}[m[1]]+m[3])
 	}
 	return strings.Join(all, ", ")
 }
@@ -78,17 +78,17 @@ func TestAnApplyWaitsForAllThatFollowsFromItsRuns(t *testing.T) {
 		code       int
 		says       []string
 	}{
-		"all succeed": {root: chainRoot, want: "Link/a Succeeded, Link/b Succeeded, Link/c Succeeded", says: []string{"\n5 created\n"}},
+		"all succeed": {root: chainRoot, want: "link/a Succeeded, link/b Succeeded, link/c Succeeded", says: []string{"\n✓ applied: 4 created\n"}},
 		"the last one fails": {
 			root: strings.Replace(chainRoot, "echo three", "echo broken >&2; exit 3", 1), code: 1,
-			want: "Link/a Succeeded, Link/b Succeeded, Link/c Failed", says: []string{"\n5 created, 1 failed\n", "up1x: CallFailed: step run failed"},
+			want: "link/a Succeeded, link/b Succeeded, link/c Failed", says: []string{"\n✗ applied: 4 created, 1 failed\n", "\n      ✗ run "},
 		},
-		"the last one never starts": {root: strings.Replace(chainRoot, "echo two", "exit 3", 1), code: 1, want: "Link/a Succeeded, Link/b Failed"},
-		"the last one asks":         {root: lastAsks, code: 4, want: "Link/a Succeeded, Link/b Succeeded, Gate/c awaits", says: []string{", 1 awaiting", "; run: up1x approve "}},
+		"the last one never starts": {root: strings.Replace(chainRoot, "echo two", "exit 3", 1), code: 1, want: "link/a Succeeded, link/b Failed"},
+		"the last one asks":         {root: lastAsks, code: 4, want: "link/a Succeeded, link/b Succeeded, gate/c awaits", says: []string{", 1 awaiting", "  ? gate/c make                    up1x approve "}},
 		"one asks and another fails": {
 			root: lastAsks + "  d: { run: echo four, from: '${refs[\"link/a\"].status.outputs.out}' }\n" +
 				"---\napiVersion: links.example.com/v1\nkind: Link\nmetadata: { name: e }\nspec: { run: exit 5, from: '${refs[\"link/b\"].status.outputs.out}' }\n",
-			code: 1, want: "Link/a Succeeded, Link/b Succeeded, Gate/d awaits, Gate/c awaits, Link/e Failed", says: []string{"1 failed, 2 awaiting"},
+			code: 1, want: "link/a Succeeded, link/b Succeeded, gate/d awaits, gate/c awaits, link/e Failed", says: []string{"1 failed, 2 awaiting"},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -131,7 +131,7 @@ func TestOneApplyIsEnoughForWhatRunsOnAnObjectThatRendersLater(t *testing.T) {
 	w.write("pkgs/links/up1x-package.yaml", strings.Replace(linksPackage, "  actions:\n",
 		"  actions:\n    - { name: show, traits: { reversibility: reversible, idempotent: true }, steps: [{ target: host/local, action: exec, with: { args: [sh, -c, \"echo show >> shown\"] } }] }\n", 1)+showSite)
 	r := w.up1x(nil, "apply")
-	if r.code != 0 || !strings.Contains(r.stdout, "Site/step make Succeeded") || !strings.Contains(r.stdout, "Site/ref make Succeeded") || strings.Contains(r.stdout+r.stderr, "Failed") {
+	if r.code != 0 || !strings.Contains(r.stdout, "✓ site/step make") || !strings.Contains(r.stdout, "✓ site/ref make") || strings.Contains(r.stdout+r.stderr, "✗") {
 		t.Errorf("apply = %d %q %q, want it to succeed", r.code, r.stdout, r.stderr)
 	}
 	data, err := os.ReadFile(filepath.Join(w.ws, "shown"))
@@ -139,7 +139,7 @@ func TestOneApplyIsEnoughForWhatRunsOnAnObjectThatRendersLater(t *testing.T) {
 	if slices.Sort(lines); err != nil || !slices.Equal(lines, []string{"ref", "show", "step"}) {
 		t.Errorf("the converges ran %q, %v; want each once", lines, err)
 	}
-	if r := w.must("apply"); !strings.Contains(r.stdout, "no changes") {
+	if r := w.must("apply"); !strings.Contains(r.stdout, "✓ nothing to change in ") {
 		t.Errorf("apply again = %q, want no changes", r.stdout)
 	}
 }
@@ -149,27 +149,28 @@ func TestAnApplyWaitsForNothingBehindARunThatGaveTheSame(t *testing.T) {
 	w := newChain(t, chainRoot)
 	w.must("apply")
 	w.write("up1x.yaml", strings.Replace(chainRoot, "echo one", "echo  one", 1))
-	if r := w.must("apply"); made(r.stdout) != "Link/a Succeeded" {
+	if r := w.must("apply"); made(r.stdout) != "link/a Succeeded" {
 		t.Errorf("apply = %q, want the one that changed alone", r.stdout)
 	}
 }
 
-func TestAnApplyAsJSONNamesTheRunsThatFollow(t *testing.T) {
+func TestAnApplyAsJSONTellsOfTheRunsThatFollow(t *testing.T) {
 	t.Parallel()
 	w := newChain(t, strings.Replace(chainRoot, "echo three", "exit 3", 1))
 	r := w.up1x(nil, "apply", "-o", "json")
-	var res struct{ Runs []string }
+	var res struct {
+		Runs    []struct{ Target, Phase string }
+		Summary struct{ Created, Failed int }
+	}
 	if err := json.Unmarshal([]byte(r.stdout), &res); err != nil || r.code != 1 {
 		t.Fatalf("apply = %d %q %q, %v; want 1 and the answer", r.code, r.stdout, r.stderr, err)
 	}
 	var got []string
-	for _, name := range res.Runs {
-		spec, _ := w.object("run/" + name)["spec"].(map[string]any)
-		target, _ := spec["target"].(map[string]any)
-		got = append(got, fmt.Sprint(target["kind"], "/", target["name"]))
+	for _, run := range res.Runs {
+		got = append(got, run.Target+" "+run.Phase)
 	}
-	if want := []string{"Host/local", "Link/a", "Link/b", "Link/c"}; !slices.Equal(got, want) {
-		t.Errorf("the Runs are of %q, want %q", got, want)
+	if want := []string{"host/local Succeeded", "link/a Succeeded", "link/b Succeeded", "link/c Failed"}; !slices.Equal(got, want) || res.Summary.Created != 5 || res.Summary.Failed != 1 {
+		t.Errorf("the Runs = %q and the summary %+v, want %q", got, res.Summary, want)
 	}
 }
 
@@ -180,17 +181,17 @@ func TestAnApplyWhileAnotherOneGoesOnWaitsForTheSameRuns(t *testing.T) {
 	go func() { ends <- w.up1x(nil, "apply") }()
 	w.sees("two")
 	second := w.onTerminal("apply")
-	second.sees("Link/b make Running")
+	second.sees("● link/b make")
 	w.write("go-two", "")
 	w.sees("three")
 	third := w.onTerminal("apply")
-	third.sees("Link/c make Running")
+	third.sees("● link/c make")
 	w.write("go-three", "")
-	if r := <-ends; r.code != 1 || made(r.stdout) != "Link/a Succeeded, Link/b Succeeded, Link/c Failed" {
+	if r := <-ends; r.code != 1 || made(r.stdout) != "link/a Succeeded, link/b Succeeded, link/c Failed" {
 		t.Errorf("apply = %d %q %q, want it to wait for the last one", r.code, r.stdout, r.stderr)
 	}
 	for _, p := range []*typist{second, third} {
-		if code := p.ends(); code != 1 || !strings.Contains(p.plain(), "Link/c make Failed") {
+		if code := p.ends(); code != 1 || !strings.Contains(p.plain(), "✗ link/c make") {
 			t.Errorf("apply = %d, want it to wait for the last one too:\n%s", code, p.plain())
 		}
 	}
@@ -222,12 +223,12 @@ links:
   c: { run: echo three, from: '${refs["link/a"].status.outputs.out}', and: '${refs["link/b"].status.outputs.out}' }
 `
 	w := newChain(t, root)
-	if r := w.must("apply"); made(r.stdout) != "Link/a Succeeded, Link/b Succeeded, Link/c Succeeded" {
+	if r := w.must("apply"); made(r.stdout) != "link/a Succeeded, link/b Succeeded, link/c Succeeded" {
 		t.Errorf("apply = %q, want each once", r.stdout)
 	}
 	w.write("up1x.yaml", strings.Replace(root, "echo one", "echo 1", 1))
 	r := w.must("apply")
-	if got := made(r.stdout); !strings.Contains(got, "Link/c Stale") || !strings.HasSuffix(got, "Link/c Succeeded") || strings.Contains(r.stdout, "failed") {
+	if got := made(r.stdout); !strings.Contains(got, "link/c FailedSuperseded") || !strings.HasSuffix(got, "link/c Succeeded") || strings.Contains(r.stdout, "failed") {
 		t.Errorf("apply = %q, want c to run once with what both gave", r.stdout)
 	}
 }
@@ -237,11 +238,11 @@ func TestAnApplyAtATerminalAsksForWhatFollows(t *testing.T) {
 	w := newChain(t, lastAsks)
 	p := w.onTerminal("apply")
 	p.sees(question)
-	if !strings.Contains(p.plain(), "make of Gate/c") {
+	if !strings.Contains(p.plain(), "? gate/c make needs your approval") {
 		t.Errorf("the question does not say what it is about:\n%s", p.plain())
 	}
 	p.types("y\n")
-	if code := p.ends(); code != 0 || !strings.Contains(p.plain(), "Gate/c make Succeeded") {
+	if code := p.ends(); code != 0 || !strings.Contains(p.plain(), "✓ gate/c make") {
 		t.Errorf("apply = %d, want the Gate made:\n%s", code, p.plain())
 	}
 }
@@ -284,7 +285,7 @@ func TestAnApplyWaitsForAnAnswerToWhatFollows(t *testing.T) {
 		t.Fatal("nothing asks")
 	}
 	w.must("approve", waits)
-	if r := <-end; r.code != 0 || !strings.HasSuffix(made(r.stdout), "Gate/c Succeeded") {
+	if r := <-end; r.code != 0 || !strings.HasSuffix(made(r.stdout), "gate/c Succeeded") {
 		t.Errorf("apply = %d %q %q, want it to go on with the answer", r.code, r.stdout, r.stderr)
 	}
 }

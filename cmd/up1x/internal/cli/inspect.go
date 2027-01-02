@@ -3,9 +3,12 @@ package cli
 import (
 	"context"
 	"encoding/json/jsontext"
-	"fmt"
+	"regexp"
+	"strings"
 	"time"
+	"unicode/utf8"
 
+	"github.com/up1x/up1x/cmd/up1x/internal/outcome"
 	"github.com/up1x/up1x/kernel/api"
 	"github.com/up1x/up1x/kernel/check"
 	"github.com/up1x/up1x/kernel/jsonrpc"
@@ -24,7 +27,7 @@ func cmdExpand(ctx context.Context, s *session, f *flags) error {
 		return err
 	}
 	if f.output != "" {
-		return s.printRaw(raw, f.output)
+		return s.printRaw(raw)
 	}
 	var res struct {
 		Objects     []any `json:"objects"`
@@ -45,58 +48,124 @@ func cmdExpand(ctx context.Context, s *session, f *flags) error {
 }
 
 // cmdCheck writes what the checks find in the files and the store of the
-// workspace, one line each with what to do below it. An error among them is
-// a validation error.
+// workspace, and how many. An error among them is a validation error.
 func cmdCheck(ctx context.Context, s *session, f *flags) error {
 	layer, err := s.layer(f)
 	if err != nil {
 		return err
 	}
-	var raw jsontext.Value
-	if err := s.call(ctx, api.MethodCheck, api.CheckParams{Entry: s.entry.Name, Layer: layer, NoLayer: f.noLayer}, &raw); err != nil {
+	var res api.CheckResult
+	if err := s.call(ctx, api.MethodCheck, api.CheckParams{Entry: s.entry.Name, Layer: layer, NoLayer: f.noLayer}, &res); err != nil {
 		return err
 	}
-	var res api.CheckResult
-	if err := value.Unmarshal(raw, &res); err != nil {
-		return err
+	errs := 0
+	for _, x := range res.Findings {
+		if x.Level == check.LevelError {
+			errs++
+		}
 	}
 	if f.output != "" {
-		if err := s.printRaw(raw, f.output); err != nil {
+		if err := s.print(res); err != nil {
 			return err
 		}
+	} else {
+		s.printFindings(ctx, res.Findings, errs)
 	}
-	failed := false
-	for _, x := range res.Findings {
-		failed = failed || x.Level == check.LevelError
-		if f.output != "" {
-			continue
-		}
-		line := fmt.Sprintf("%s: %s: %s", x.Level, x.Code, x.Message)
-		if x.File != "" {
-			line = yamlval.Position{File: x.File, Line: x.Line, Column: x.Column}.String() + ": " + line
-		}
-		say(s.env.Stdout, "%s\n", sudoers.Printable(line))
-		if x.Suggestion != "" {
-			say(s.env.Stdout, "  %s\n", sudoers.Printable(x.Suggestion))
-		}
-	}
-	if failed {
+	if errs > 0 {
 		return &exitError{code: ExitUsage}
 	}
 	return nil
 }
 
+// printFindings writes each of found with what to do about it and, for an error, its line in the
+// file, and then how many there are, errs of them errors.
+func (s *session) printFindings(ctx context.Context, found []check.Finding, errs int) {
+	lines, shown := s.excerpts(), false
+	for _, x := range found {
+		if shown {
+			say(s.env.Stdout, "\n")
+		}
+		s.listed, shown = true, false
+		c, text := signWarning, x.Message
+		if x.Level == check.LevelError {
+			c = signFailed
+		}
+		if x.Object != "" && !strings.Contains(text, x.Object) {
+			text = x.Object + ": " + text
+		}
+		for _, name := range append([]string{x.Object}, x.Related...) {
+			if kind, of, ok := strings.Cut(name, "/"); ok {
+				text = strings.ReplaceAll(text, name, outcome.Target(kind, of))
+			}
+		}
+		pos := yamlval.Position{File: x.File, Line: x.Line, Column: x.Column}
+		text = s.env.signs(located{pos, text}.line() + " (" + sudoers.Printable(x.Code) + ")")
+		mark := s.env.signText(c)
+		say(s.env.Stdout, "%s%s\n", s.sign(c), strings.TrimPrefix(wrapped(mark+" "+text), mark))
+		if m := thenCommand.FindStringSubmatch(x.Suggestion); m != nil {
+			printHints(s, "  ", [][2]string{{m[1] + ":", s.env.signs(sudoers.Printable(m[2]))}})
+		} else if x.Suggestion != "" {
+			say(s.env.Stdout, "  %s\n", s.env.signs(sudoers.Printable(x.Suggestion)))
+		}
+		if x.Level == check.LevelError {
+			shown = lines.print(ctx, s.env.Stdout, pos)
+		}
+	}
+	s.gap()
+	c, parts := signSucceeded, []string{msg(msgNoErrors)}
+	if errs > 0 {
+		c, parts = signFailed, []string{counted(errs, msgError)}
+	}
+	if n := len(found) - errs; n > 0 {
+		parts = append(parts, counted(n, msgWarning))
+	}
+	say(s.env.Stdout, "%s %s\n", s.sign(c), strings.Join(parts, ", "))
+}
+
+// counted returns n and the message id, a word that gets an s unless n is 1.
+func counted(n int, id string) string {
+	if n == 1 {
+		return "1 " + msg(id)
+	}
+	return sprintf("%d %ss", n, msg(id))
+}
+
+// thenCommand matches a suggestion that ends with the command for it.
+var thenCommand = regexp.MustCompile(`^(.+) with (up1x [^,;:]+)$`)
+
+// mostLine is how wide a line is before wrapped breaks it.
+const mostLine = 80
+
+// wrapped returns text in lines of at most mostLine characters, where it has spaces for that, each
+// but the first with an indent.
+func wrapped(text string) string {
+	var b strings.Builder
+	n := 0
+	for i, w := range strings.Split(text, " ") {
+		size := utf8.RuneCountInString(w)
+		switch {
+		case i == 0:
+		case n+1+size > mostLine:
+			b.WriteString("\n  ")
+			n = 2
+		default:
+			b.WriteString(" ")
+			n++
+		}
+		b.WriteString(w)
+		n += size
+	}
+	return b.String()
+}
+
 // rendered writes what the kernel rendered of the object ref names, as YAML
-// unless format says otherwise.
-func (s *session) rendered(ctx context.Context, ref api.Ref, format string) error {
+// unless -o says otherwise.
+func (s *session) rendered(ctx context.Context, ref api.Ref) error {
 	var raw jsontext.Value
 	if err := s.call(ctx, api.MethodGet, api.GetParams{Ref: ref, Subresource: api.SubRendered}, &raw); err != nil {
 		return err
 	}
-	if format == "" {
-		format = "yaml"
-	}
-	return s.printRaw(raw, format)
+	return s.printRaw(raw)
 }
 
 // watchLimit bounds a watch, which ends when the user stops it: a call
@@ -104,8 +173,8 @@ func (s *session) rendered(ctx context.Context, ref api.Ref, format string) erro
 const watchLimit = 10 * 365 * 24 * time.Hour
 
 // watch writes each change of the objects of the kind k, or of the one called
-// name, from now on until ctx ends.
-func (s *session) watch(ctx context.Context, k *api.KindInfo, name, format string) error {
+// name, from now on until ctx ends. Without all, its lines leave out the steps of Runs.
+func (s *session) watch(ctx context.Context, k *api.KindInfo, name string, all bool) error {
 	// The changes follow the list, so none is missed once the head of the
 	// table is written.
 	list, err := s.listAll(ctx, k.APIVersion, k.Names.Kind)
@@ -116,6 +185,16 @@ func (s *session) watch(ctx context.Context, k *api.KindInfo, name, format strin
 		// A name that is mistyped would wait for ever.
 		if err := s.call(ctx, api.MethodGet, api.GetParams{APIVersion: k.APIVersion, Kind: k.Names.Kind, Name: name}, nil); err != nil {
 			return err
+		}
+	}
+	if s.env.doc != nil {
+		s.env.doc.streams = true
+	}
+	// The event of a deletion does not tell whether that was a step.
+	hidden := map[string]bool{}
+	for _, o := range list.Items {
+		if !all && isStep(o) {
+			hidden[o.Metadata.Name] = true
 		}
 	}
 	t := tableOf(k, list.Items)
@@ -135,15 +214,18 @@ func (s *session) watch(ctx context.Context, k *api.KindInfo, name, format strin
 		if name != "" && ev.Key.Name != name {
 			return nil, nil
 		}
-		if format != "" {
-			if format == "yaml" {
-				say(s.env.Stdout, "---\n")
-			}
-			return nil, s.printRaw(params, format)
+		if s.env.doc != nil {
+			return nil, s.env.doc.write(params)
 		}
 		o := object.Object{Kind: ev.Key.Kind, Metadata: object.Meta{Name: ev.Key.Name}}
 		if ev.Object != nil {
 			o = *ev.Object
+		}
+		if !all && isStep(o) {
+			hidden[o.Metadata.Name] = true
+		}
+		if hidden[o.Metadata.Name] {
+			return nil, nil
 		}
 		printAligned(s.env.Stdout, [][]string{append([]string{ev.Type}, t.row(o)...)}, widths)
 		return nil, nil
@@ -152,9 +234,10 @@ func (s *session) watch(ctx context.Context, k *api.KindInfo, name, format strin
 		return err
 	}
 	defer func() { _ = c.Close() }()
-	if format == "" {
-		printAligned(s.env.Stdout, [][]string{head}, widths)
+	if !all {
+		say(s.env.Stderr, "%s\n", msg(msgNoStepsShown))
 	}
+	printAligned(s.env.Stdout, [][]string{head}, widths)
 	wctx, cancel := context.WithTimeout(ctx, watchLimit)
 	defer cancel()
 	err = c.Call(wctx, api.MethodWatch, api.WatchParams{APIVersion: k.APIVersion, Kind: k.Names.Kind, ResourceVersion: list.ResourceVersion}, nil)

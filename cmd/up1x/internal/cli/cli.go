@@ -16,21 +16,18 @@ import (
 
 	"golang.org/x/term"
 
-	"go.yaml.in/yaml/v4"
-
+	"github.com/up1x/up1x/cmd/up1x/internal/outcome"
 	"github.com/up1x/up1x/cmd/up1x/internal/steps"
 	"github.com/up1x/up1x/kernel/api"
 	"github.com/up1x/up1x/kernel/daemon"
-	"github.com/up1x/up1x/kernel/jcs"
 	"github.com/up1x/up1x/kernel/jsonrpc"
 	"github.com/up1x/up1x/kernel/packages"
 	"github.com/up1x/up1x/kernel/principal"
 	"github.com/up1x/up1x/kernel/secret"
 	"github.com/up1x/up1x/kernel/storeloc"
-	"github.com/up1x/up1x/kernel/sudoers"
 	"github.com/up1x/up1x/kernel/userconfig"
-	"github.com/up1x/up1x/kernel/value"
 	"github.com/up1x/up1x/kernel/workspace"
+	"github.com/up1x/up1x/kernel/yamlval"
 )
 
 // Exit codes of up1x.
@@ -95,6 +92,11 @@ type Env struct {
 	// Sudo returns the path of the sudo that doctor asks for the rules of the
 	// user. Nil means the one of the system.
 	Sudo func() (string, error)
+
+	// doc is what a command with -o prints, and nil for any other.
+	doc *document
+	// started is when the command did.
+	started time.Time
 }
 
 func (e *Env) getenv(name string) string {
@@ -200,11 +202,30 @@ func (e *Env) readHidden(ctx context.Context) ([]byte, error) {
 }
 
 // usageError is a mistake in how up1x was called: exit code 2.
-type usageError struct{ msg string }
+type usageError struct {
+	msg string
+	// details are what the command shows a person above the message.
+	details any
+	// problems are those that msg lists, when it is about a file.
+	problems yamlval.Errors
+	// ambiguous is set when what the user named may be more than one.
+	ambiguous bool
+}
 
 func (e *usageError) Error() string { return e.msg }
 
 func usage(format string, args ...any) error { return &usageError{msg: fmt.Sprintf(format, args...)} }
+
+// wrongFile is usage for err, from reading a file that the user gave.
+func wrongFile(err error) error {
+	list, _ := errors.AsType[yamlval.Errors](err)
+	return &usageError{msg: err.Error(), problems: list}
+}
+
+// deniedError is what up1x itself denies its caller: exit code 3.
+type deniedError struct{ msg string }
+
+func (e *deniedError) Error() string { return e.msg }
 
 // exitError ends a command with a code, after the command has said why.
 type exitError struct{ code int }
@@ -212,65 +233,31 @@ type exitError struct{ code int }
 func (e *exitError) Error() string { return fmt.Sprintf("exit %d", e.code) }
 
 // Run runs up1x with env and returns its exit code.
-func Run(ctx context.Context, env *Env) int { return report(env, run(ctx, env)) }
-
-// report tells why err, if any, ended the command, and returns its exit code.
-func report(env *Env, err error) int {
-	if err == nil {
-		return ExitSucceeded
-	}
-	if ee, ok := errors.AsType[*exitError](err); ok {
-		return ee.code
-	}
-	say(env.Stderr, "up1x: %s\n", errorText(err))
-	// What the kernel tells about the error, such as the objects that keep
-	// another in use, follows as YAML.
-	if je, ok := errors.AsType[*jsonrpc.Error](err); ok && je.Data != nil && je.Data.Details != nil {
-		if b, merr := jcs.Marshal(je.Data.Details); merr == nil {
-			if v, derr := value.Decode(b); derr == nil && !tellsProblems(je.Message, v) {
-				var n yaml.Node
-				toNode(&n, v)
-				if out, yerr := yaml.Marshal(&n); yerr == nil {
-					say(env.Stderr, "%s", out)
-				}
+func Run(ctx context.Context, env *Env) int {
+	env.started = time.Now()
+	t := &tree{env: env, f: &flags{}}
+	err := t.run(ctx)
+	if t.env.doc == nil {
+		if t.f.output == "" || err == nil {
+			nothing := msgNothingChanged
+			if t.applies {
+				nothing = msgNothingApplied
 			}
+			return report(ctx, env, t.excerpts(), msg(nothing), err)
 		}
+		t.env = env.answering(t.f.output)
 	}
-	return errorCode(err)
-}
-
-// tellsProblems reports whether text, the message of an error, holds all that details
-// tell: the problems that they list, and nothing else than what each is about.
-func tellsProblems(text string, details any) bool {
-	d, _ := details.(map[string]any)
-	list, _ := d["problems"].([]any)
-	return len(list) > 0 && !slices.ContainsFunc(list, func(p any) bool {
-		m, _ := p.(map[string]any)
-		msg, ok := m["message"].(string)
-		return !ok || !strings.Contains(text, msg)
-	})
-}
-
-// errorText returns the text of err. One of the kernel may quote an object, so
-// nothing in its lines controls the terminal.
-func errorText(err error) string {
-	if _, ok := errors.AsType[*jsonrpc.Error](err); !ok {
-		return err.Error()
-	}
-	return printableLines(err.Error())
-}
-
-// printableLines is sudoers.Printable of each line of text.
-func printableLines(text string) string {
-	lines := strings.Split(text, "\n")
-	for i, l := range lines {
-		lines[i] = sudoers.Printable(l)
-	}
-	return strings.Join(lines, "\n")
+	return t.env.doc.end(ctx, err)
 }
 
 // errorCode returns the exit code of a command that err ended.
 func errorCode(err error) int {
+	if ee, ok := errors.AsType[*exitError](err); ok {
+		return ee.code
+	}
+	if _, ok := errors.AsType[*deniedError](err); ok {
+		return ExitDenied
+	}
 	if _, ok := errors.AsType[*usageError](err); ok {
 		return ExitUsage
 	}
@@ -315,6 +302,9 @@ type session struct {
 	// mu guards client and principal, as calls may come at the same time.
 	mu     sync.Mutex
 	client *daemon.Client
+	// runAs is the user that a kernel on this machine runs programs as that do not run as root,
+	// when that is not the caller: one that runs as root drops it.
+	runAs string
 	// principal is who the kernel says the caller is, and server reports that it
 	// is the kernel of a server.
 	principal string
@@ -339,17 +329,24 @@ type session struct {
 	// postponed are the Runs of which the person left a question for later.
 	postponed map[string]bool
 
+	// listed is set while the last lines on standard output are those of a list, which gap ends.
+	listed bool
 	// ended gives the steps of the Runs waited for once they ended, and passed is how far
 	// the logs of these had come before the command asked anything.
 	ended  steps.Ended
 	passed map[string]int64
+	// waited are the Runs that the command waited for, codes those of the ones that it saw
+	// end, and held the ends of their logs that it read meanwhile for the document of -o.
+	waited []string
+	codes  []int
+	held   map[string]outcome.End
 	// tellsSteps makes the command tell how each step ended, as up1x run does, also when it
 	// waits for many Runs.
 	tellsSteps bool
-	// follows is set while up1x approve waits for a step whose whole it waits for next, and
-	// failed is that step, or the one below it, that failed.
+	// follows is set while up1x approve waits for a step whose whole it waits for next.
 	follows bool
-	failed  *runObject
+	// lists are how the steps of the Runs waited for are listed, by the name of the Run.
+	lists map[string]*stepList
 
 	// patience is how long a call goes on while the kernel is away. It is zero until the
 	// command waits for a Run, as a call before that is not made twice.
@@ -376,8 +373,11 @@ func begin(env *Env, f *flags) (*session, error) {
 		return nil, principal.ErrRoot
 	}
 	s := &session{env: env, cfg: cfg, markers: principal.Markers(env.Environ), asked: map[string]bool{}, shown: map[string]bool{}}
+	if os.Getuid() == 0 {
+		s.runAs = cfg.RunAsUser()
+	}
 	s.agent = len(s.markers) > 0
-	s.styled = f.output == "" && env.styles(s.agent)
+	s.styled = f.output == "" && env.styles(env.Stdout, s.agent)
 	s.remote, err = namedContext(env, f, cfg)
 	return s, err
 }
@@ -455,10 +455,10 @@ func readConfig() (*userconfig.Config, error) {
 // warnConfig warns of what every command tells of the configuration.
 func warnConfig(env *Env, cfg *userconfig.Config) {
 	if len(cfg.OfficialSources) > 0 {
-		say(env.Stderr, "warning: %s\n", msg(msgDevMode, strings.Join(cfg.OfficialSources, ", ")))
+		env.warn(msg(msgDevMode, strings.Join(cfg.OfficialSources, ", ")))
 	}
 	for _, w := range cfg.Warnings {
-		say(env.Stderr, "warning: %s\n", w)
+		env.warn(w)
 	}
 }
 

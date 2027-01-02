@@ -44,7 +44,14 @@ Two things decide whether this backs up anything at night:
 `up1x apply` and `up1x check` warn when either is missing.
 
 The next morning `up1x logs backup` shows what it printed, and when it ran. `up1x get
-command/backup --runs` lists every time that it did.
+command/backup --runs` lists every time that it did. When it failed, `up1x status` says so with
+why, for 7 days or until it succeeds again:
+
+```
+  ✗ failed last time
+      command/backup          trigger/backup, 6h ago     up1x logs ce3e1bb4
+      exit code 1
+```
 
 - Times of a `cron` schedule that passed while the kernel did not run are handled as
   `missed` says.

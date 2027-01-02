@@ -16,6 +16,20 @@ import (
 	"github.com/up1x/up1x/kernel/storeloc"
 )
 
+// listedWorkspace is a workspace as up1x workspace list tells of it with -o.
+type listedWorkspace struct {
+	ID            string    `json:"id"`
+	Project       string    `json:"project,omitzero"`
+	Workspace     string    `json:"workspace"`
+	LastActive    time.Time `json:"lastActive"`
+	PendingInputs int       `json:"pendingInputs"`
+	ActiveRuns    int       `json:"activeRuns"`
+	Kernel        string    `json:"kernel"`
+	Service       string    `json:"service,omitzero"`
+	Problem       string    `json:"problem,omitzero"`
+	NotLoaded     string    `json:"notLoaded,omitzero"`
+}
+
 // cmdWorkspaceList runs up1x workspace list: the workspaces of the user, from
 // the summaries their kernels wrote in the up1x folder, with whether each kernel runs, and
 // with what the service manager says of their kernel services. It opens no store and starts
@@ -25,11 +39,7 @@ func cmdWorkspaceList(ctx context.Context, env *Env, _ *flags) error {
 	if err != nil {
 		return err
 	}
-	if len(stores) == 0 {
-		say(env.Stdout, "%s\n", msg(msgNoWorkspaces))
-		return nil
-	}
-	rows := [][]string{{"PROJECT", "WORKSPACE", "LAST ACTIVE", "PENDING INPUTS", "ACTIVE RUNS", "KERNEL", "SERVICE", "PROBLEM"}}
+	items := []listedWorkspace{}
 	for _, st := range stores {
 		kernel := "stopped"
 		if daemon.Runs(ctx, st.Dir) {
@@ -49,9 +59,24 @@ func cmdWorkspaceList(ctx context.Context, env *Env, _ *flags) error {
 				service = "running"
 			}
 		}
+		items = append(items, listedWorkspace{
+			ID: st.ID, Project: st.Project, Workspace: validText(st.Workspace), LastActive: st.LastActive.UTC(),
+			PendingInputs: st.PendingInputs, ActiveRuns: st.ActiveRuns,
+			Kernel: kernel, Service: service, Problem: problem, NotLoaded: validText(st.NotLoaded),
+		})
+	}
+	if env.doc != nil {
+		return env.print(map[string]any{"items": items})
+	}
+	if len(items) == 0 {
+		say(env.Stdout, "%s\n", msg(msgNoWorkspaces))
+		return nil
+	}
+	rows := [][]string{{"PROJECT", "WORKSPACE", "LAST ACTIVE", "PENDING INPUTS", "ACTIVE RUNS", "KERNEL", "SERVICE", "PROBLEM"}}
+	for _, w := range items {
 		rows = append(rows, []string{
-			st.Project, st.Workspace, st.LastActive.Local().Format(time.DateTime),
-			strconv.Itoa(st.PendingInputs), strconv.Itoa(st.ActiveRuns), kernel, service, problem,
+			w.Project, w.Workspace, ago(w.LastActive),
+			strconv.Itoa(w.PendingInputs), strconv.Itoa(w.ActiveRuns), w.Kernel, w.Service, w.Problem,
 		})
 	}
 	printRows(env.Stdout, rows)
@@ -67,7 +92,7 @@ func cmdWorkspaceRemove(ctx context.Context, env *Env, f *flags) error {
 		return err
 	}
 	if s.agent {
-		say(env.Stderr, "up1x: %s\n", msg(msgAgentCannotRemove))
+		env.fail(msg(msgAgentCannotRemove))
 		return &exitError{code: ExitDenied}
 	}
 	if s.remote != nil {

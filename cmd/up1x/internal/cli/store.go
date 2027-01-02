@@ -53,7 +53,7 @@ func (s *session) refuseAgent() error {
 	if !s.agent {
 		return nil
 	}
-	say(s.env.Stderr, "up1x: %s\n", msg(msgAgentCannotLink))
+	s.env.fail(msg(msgAgentCannotLink))
 	return &exitError{code: ExitDenied}
 }
 

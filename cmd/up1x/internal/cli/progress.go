@@ -142,31 +142,48 @@ func (s *session) tellProgress(ctx context.Context, runs []string, first []runOb
 		}
 		c.asked = time.Now()
 	}
-	var lines []string
-	line := func(r runObject) string {
-		return titleOf(r) + " " + string(r.Status.Phase) + " " + ageOfRun(r).Truncate(time.Second).String()
-	}
-	for i, r := range first {
-		if i == 0 {
-			lines = append(lines, line(r))
-		} else {
-			lines = append(lines, "  "+line(r))
-		}
-	}
+	// The screen cuts its lines, which it can where nothing but text is in them.
+	defer func(was bool) { s.styled = was }(s.styled)
+	s.styled = false
+	lines := s.progressOf(ctx, first)
 	for _, r := range c.others {
 		// Any other ended since the others were asked, or is the first now.
 		if slices.Contains(runs[1:], r.Metadata.Name) {
-			lines = append(lines, line(r))
+			lines = append(lines, s.runRow(r, ""))
 		}
 	}
 	c.draw(lines[:min(len(lines), c.most)])
 }
 
+// progressOf returns a line for each of runs, a Run and those of its steps that have not ended,
+// each step below the one that runs it. Of a Run that is told as a whole the line is that of its
+// steps, once there are some.
+func (s *session) progressOf(ctx context.Context, runs []runObject) (lines []string) {
+	top := runs[0]
+	if len(runs) == 1 || !s.whole() {
+		lines = append(lines, s.runRow(top, ""))
+	}
+	if len(runs) == 1 {
+		return lines
+	}
+	list, level := s.listOf(ctx, top), map[string]int{}
+	if !s.whole() {
+		level[top.Metadata.Name] = 1
+	}
+	above := map[string]runObject{top.Metadata.Name: top}
+	for _, r := range runs[1:] {
+		at := level[r.Spec.ParentRun]
+		level[r.Metadata.Name], above[r.Metadata.Name] = at+1, r
+		lines = append(lines, s.stepRow(list, at, stepName(above[r.Spec.ParentRun], r), r, ""))
+	}
+	return lines
+}
+
 // ageOfRun returns how long ago the Run r began to run, or was made when it has
 // not.
 func ageOfRun(r runObject) time.Duration {
-	from, err := time.Parse(time.RFC3339Nano, r.Status.StartedAt)
-	if err != nil {
+	from, ok := timeOf(r.Status.StartedAt)
+	if !ok {
 		from, _ = ids.Time(r.Metadata.Name)
 	}
 	return max(0, time.Since(from))

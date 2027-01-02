@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -48,27 +49,29 @@ func TestAnApplyShowsTheDiffAndTheResultOfEachObject(t *testing.T) {
 	w.must("apply")
 	w.fleet("m1: { size: 5 }", "m2: { size: 1 }", "m3: { size: 1 }", "m4: { size: 1, test: { do: fail } }")
 	dry := w.must("apply", "--dry-run").stdout
-	if want := "update Machine/m1 (apply)\n  replace /size 5\ncreate Machine/m2 (apply)\ncreate Machine/m3 (apply)\ncreate Machine/m4 (apply)\n"; dry != want {
+	const changes = "  + machine/m2\n  + machine/m3\n  + machine/m4\n  ~ machine/m1\n      size: 1 -> 5\n"
+	want := regexp.MustCompile(`machine/m\d`).ReplaceAllString(changes, "$0               runs apply") + "\n✓ dry run: 3 to create, 1 to update\n"
+	if dry != want {
 		t.Errorf("apply --dry-run =\n%s\nwant\n%s", dry, want)
 	}
 	r := w.up1x(opts{}, "apply")
-	if r.code != cli.ExitFailed || !strings.HasPrefix(r.stdout, dry) {
+	if r.code != cli.ExitFailed || !strings.HasPrefix(r.stdout, changes+"\n  ✓ ") {
 		t.Errorf("apply = %d %q, want 1 and the changes that the dry run told", r.code, r.stdout)
 	}
 	for _, want := range []string{
-		"\nMachine/m1 apply Succeeded in ", "s (run/…", "\nMachine/m2 apply Denied (run/…", "\nMachine/m4 apply Failed in ",
-		"\nMachine/m3 apply awaits approval (run/…", "); run: up1x approve ", "\n3 created, 1 updated, 2 failed, 1 awaiting an answer\n",
+		"\n  ✓ machine/m1 apply ", "\n  ✗ machine/m2 apply               denied by Policy no-m2: m2 is ", "\n  ✗ machine/m4 apply ",
+		"\n  ? machine/m3 apply               up1x approve ", "\n\n✗ applied: 3 created, 1 updated, 2 failed, 1 awaiting an answer\n",
 	} {
 		if !strings.Contains(r.stdout, want) {
 			t.Errorf("apply printed %q, want %q in it", r.stdout, want)
 		}
 	}
-	if strings.Contains(r.stdout+r.stderr, "\x1b") || !strings.Contains(r.stderr, "closed") {
-		t.Errorf("apply told on standard error %q, want the message of the Policy without its escape", r.stderr)
+	if strings.Contains(r.stdout+r.stderr, "\x1b") || r.stderr != "" {
+		t.Errorf("apply printed %q and %q, want the message of the Policy without its escape", r.stdout, r.stderr)
 	}
 	// An apply that only removes an object.
 	w.fleet("m2: { size: 1 }", "m3: { size: 1 }", "m4: { size: 1 }")
-	if r := w.up1x(opts{}, "apply"); !strings.Contains(r.stdout, "\nMachine/m1 remove Succeeded in ") || !strings.Contains(r.stdout, "\n1 updated, 1 deleted, 1 failed, 1 awaiting an answer\n") {
+	if r := w.up1x(opts{}, "apply"); !strings.Contains(r.stdout, "\n  ✓ machine/m1 remove ") || !strings.Contains(r.stdout, "\n\n✗ applied: 1 updated, 1 deleted, 1 failed, 1 awaiting an answer\n") {
 		t.Errorf("apply = %q, want m1 deleted", r.stdout)
 	}
 }
@@ -95,7 +98,7 @@ func TestEscapesAreWrittenOnlyToATerminalOfAPersonWhoWantsThem(t *testing.T) {
 			r := w.up1x(tc.opts, args...)
 			out += r.stdout + r.stderr
 		}
-		if strings.Contains(out, "\x1b") != tc.want || !strings.Contains(out, "Machine/m1") {
+		if strings.Contains(out, "\x1b") != tc.want || !strings.Contains(out, "machine/m1") {
 			t.Errorf("%s: printed %q, want escapes in it: %v", tc.name, out, tc.want)
 		}
 	}
@@ -137,22 +140,22 @@ func TestTheProgressOfRunsIsGoneBeforeAnApprovalIsAsked(t *testing.T) {
 		}
 	}
 	// m1 holds on, and m3 is told of beside it.
-	read("Machine/m1 apply Running ")
-	read("Machine/m3 apply AwaitingInput ")
+	read("● machine/m1 apply ")
+	read("? machine/m3 apply ")
 	if err := os.WriteFile(gate, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	read(question)
 	shown := printed.String()
-	last := max(strings.LastIndex(shown, "Machine/m1 apply Running "), strings.LastIndex(shown, "Machine/m3 apply AwaitingInput "))
-	if cleared := strings.LastIndex(shown, "\r\x1b[K"); cleared < last || !strings.Contains(shown[cleared:], "Machine/m3, asked by") {
+	last := max(strings.LastIndex(shown, "● machine/m1 apply "), strings.LastIndex(shown, "? machine/m3 apply "))
+	if cleared := strings.LastIndex(shown, "\r\x1b[K"); cleared < last || !strings.Contains(shown[cleared:], " machine/m3 apply needs your approval") {
 		t.Errorf("apply printed %q, want the progress cleared before the question", shown)
 	}
 	rest, err := io.ReadAll(out)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := cmd.Wait(); err != nil || !strings.HasSuffix(string(rest), "\n3 created\n") {
-		t.Errorf("apply ended %v with %q, want the Project and both made\n%s", err, rest, shown)
+	if err := cmd.Wait(); err != nil || !strings.HasSuffix(string(rest), "applied: 2 created\n") {
+		t.Errorf("apply ended %v with %q, want both made\n%s", err, rest, shown)
 	}
 }

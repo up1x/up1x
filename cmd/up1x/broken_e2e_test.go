@@ -22,7 +22,7 @@ func TestAWorkspaceWhoseFileDoesNotLoadIsReadAndGoesOnOnceItIsFixed(t *testing.T
 			t.Errorf("up1x %s =\n%s\n%s\nwant what is stored and one warning that names %s", strings.Join(args, " "), r.stdout, r.stderr, where)
 		}
 	}
-	if out := w.must("status").stdout; !strings.Contains(out, "Service") {
+	if out := w.must("status").stdout; !strings.Contains(out, "services ") {
 		t.Errorf("status =\n%s\nwant the Service", out)
 	}
 	if r := w.up1x(nil, "stop", "service/web"); r.code == 0 || !strings.Contains(r.stderr, where) {

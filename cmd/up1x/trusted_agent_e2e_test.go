@@ -65,7 +65,7 @@ func TestAnAgentThatAPersonTrustsWritesAppliesAndRunsUnasked(t *testing.T) {
 	if r := w.up1x(agent, "apply"); r.code != 0 {
 		t.Fatalf("apply of the Commands of an agent = %d %q", r.code, r.stderr)
 	}
-	run := awaited(t, w.up1x(agent, "run", "command/creep"))
+	run := w.awaited(w.up1x(agent, "run", "command/creep"))
 	if r := w.up1x(nil, "approve", run); r.code != 1 || !strings.Contains(r.stdout+r.stderr, "AgentCannotTrust") {
 		t.Errorf("up1x trust --agents within the program of an agent = %d %q %q, want it refused", r.code, r.stdout, r.stderr)
 	}

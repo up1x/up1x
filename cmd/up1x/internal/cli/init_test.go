@@ -100,7 +100,7 @@ func TestFromAnEmptyFolderToTheFirstCommand(t *testing.T) {
 	if r := w.up1x(opts{terminal: true, stdin: "y\n"}, "apply"); r.code != 0 {
 		t.Fatalf("apply = %d %q %q, want it done after a yes", r.code, r.stdout, r.stderr)
 	}
-	if r := w.must("check"); r.stdout != "" {
+	if r := w.must("check"); r.stdout != "✓ no errors\n" {
 		t.Errorf("check = %q, want nothing", r.stdout)
 	}
 	if r := w.must("run", "command/hello"); r.stdout != "hello from up1x\n" {
@@ -125,8 +125,8 @@ func TestFromAnEmptyFolderToTheFirstCommand(t *testing.T) {
 		t.Fatal(err)
 	}
 	w.must("trust")
-	if r := w.must("check"); r.stdout != "" {
-		t.Errorf("check of\n%s\n= %q, want nothing", text, r.stdout)
+	if r := w.must("check"); r.stdout != "✓ no errors\n" {
+		t.Errorf("check of\n%s\n= %q, want no error", text, r.stdout)
 	}
 	if out := w.must("expand").stdout; !strings.Contains(out, "kind: Service") {
 		t.Errorf("expand = %q, want the Service", out)

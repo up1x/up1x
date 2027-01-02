@@ -51,10 +51,10 @@ func (w *world) approvedRun(password string, args ...string) (run map[string]any
 		w.t.Fatalf("run %q = %d %q %q, want it to wait for approval: %t", args, r.code, r.stdout, r.stderr, !typed)
 	}
 	if typed {
-		name := runName(w.t, r.stderr)
+		name := w.runName(r.stderr)
 		return w.object("run/" + name), false, w.must("logs", name).stdout
 	}
-	name := awaited(w.t, r)
+	name := w.awaited(r)
 	for _, in := range w.inputs(name) {
 		if in.phase != "Pending" {
 			continue
@@ -137,7 +137,7 @@ func TestSudoAsksForThePasswordOnceTheRunIsApprovedAtTheTerminal(t *testing.T) {
 		k, v, _ := strings.Cut(kv, "=")
 		t.Setenv(k, v)
 	}
-	run := awaited(t, w.up1x(nil, "run", "host/local", "exec-root", "--", "id", "-u"))
+	run := w.awaited(w.up1x(nil, "run", "host/local", "exec-root", "--", "id", "-u"))
 	v, _ := identity(nil)
 	// approve is up1x approve at a terminal where a person types answer, and then the
 	// password when it is asked for, and returns what was shown before that.
@@ -153,7 +153,7 @@ func TestSudoAsksForThePasswordOnceTheRunIsApprovedAtTheTerminal(t *testing.T) {
 		})
 		return code, before, out.String()
 	}
-	if code, before, all := approve(""); code != 4 || before != "" || !strings.Contains(all, "why: it runs as root\n") {
+	if code, before, all := approve(""); code != 4 || before != "" || !strings.Contains(all, "because    it runs as root\n") {
 		t.Errorf("approve left for later = %d %q, want 4 and no password asked for", code, all)
 	}
 	if code, before, all := approve("y"); code != 0 || strings.Count(before, question) != 1 || strings.Contains(all, password) {
@@ -164,7 +164,7 @@ func TestSudoAsksForThePasswordOnceTheRunIsApprovedAtTheTerminal(t *testing.T) {
 func TestSudoAsksForThePasswordThatIsLeftWhenApproveNamesNoRun(t *testing.T) {
 	password := os.Getenv("UP1X_TEST_SUDO_PASSWORD")
 	w := sudoWorld(t)
-	run := awaited(t, w.up1x(nil, "run", "host/local", "exec-root", "--", "id", "-u"))
+	run := w.awaited(w.up1x(nil, "run", "host/local", "exec-root", "--", "id", "-u"))
 	// Without a terminal the approval is given, and the password is left.
 	if r := w.up1x(nil, "approve", run); r.code != 4 {
 		t.Fatalf("approve without a terminal = %d %q %q, want 4 as the password is missing", r.code, r.stdout, r.stderr)
@@ -279,10 +279,10 @@ spec:
 	w.must("apply")
 
 	// Without a terminal the command ends once only the password is missing.
-	whole := awaited(t, w.up1x(nil, "run", "site/blog", "look"))
+	whole := w.awaited(w.up1x(nil, "run", "site/blog", "look"))
 	r := w.up1x(nil, "approve", whole)
-	part := awaited(t, r)
-	if part == whole || !strings.Contains(r.stderr, "Site/blog look Running (run/…") {
+	part := w.awaited(r)
+	if part == whole || !strings.Contains(r.stderr, "● site/blog look is running (") {
 		t.Fatalf("approve = %d %q %q, want it to end with the part that awaits the password", r.code, r.stdout, r.stderr)
 	}
 	w.must("cancel", whole)
@@ -299,7 +299,7 @@ spec:
 		Environ: w.env, Version: v, Program: built.up1x, Terminal: func() bool { return true }, StdinTerminal: func() bool { return true },
 		ReadHidden: func() ([]byte, error) { hidden++; return []byte(password), nil },
 	})
-	if code != 0 || hidden != 1 || strings.Contains(out.String(), password) || !strings.Contains(out.String(), "Site/blog look \x1b[32mSucceeded") {
+	if code != 0 || hidden != 1 || strings.Contains(out.String(), password) || !strings.Contains(out.String(), "✓\x1b[0m site/blog look succeeded") {
 		t.Errorf("run at a terminal = %d %q, want the password asked for once and the Run to succeed", code, out.String())
 	}
 }

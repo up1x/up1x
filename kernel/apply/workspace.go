@@ -1250,7 +1250,7 @@ func (w *Workspace) applyTx(ctx context.Context, tx *store.Tx, l *loaded, req Wo
 	if err := recordLayer(ctx, tx, l.files.Project.Object.Key(), layer); err != nil {
 		return err
 	}
-	changes, err := changesSince(ctx, tx, before, touched)
+	changes, err := changesSince(ctx, tx, a.Catalog, before, touched)
 	if err != nil {
 		return err
 	}
@@ -1271,7 +1271,11 @@ func finish(ctx context.Context, tx *store.Tx, a *Applier, l *loaded, before map
 	if res.NoneActive, err = noneActive(ctx, tx, a, before); err != nil {
 		return err
 	}
-	return labelChanges(ctx, tx, l, before, res.Changes)
+	if err := labelChanges(ctx, tx, l, before, res.Changes); err != nil {
+		return err
+	}
+	dropRewrites(res.Changes)
+	return nil
 }
 
 // noneActive returns WorkspaceResult.NoneActive of an apply of a that found the records
@@ -1486,7 +1490,7 @@ func appendTargets(refs []render.ObjectRef, converges map[render.ObjectRef]*RunR
 // changesSince returns the change of each object of refs, in their order,
 // from what the store held before, as before says, to what it holds now. One
 // that the prune forgot has its change already.
-func changesSince(ctx context.Context, tx *store.Tx, before map[object.Key]store.Record, refs []render.ObjectRef) ([]Change, error) {
+func changesSince(ctx context.Context, tx *store.Tx, cat *catalog.Catalog, before map[object.Key]store.Record, refs []render.ObjectRef) ([]Change, error) {
 	out := make([]Change, 0, len(refs))
 	for _, ref := range refs {
 		key := object.Key{APIVersion: ref.APIVersion, Kind: ref.Kind, Namespace: object.DefaultNamespace, Name: ref.Name}
@@ -1501,7 +1505,7 @@ func changesSince(ctx context.Context, tx *store.Tx, before map[object.Key]store
 		if rec, ok := before[key]; ok {
 			cur = &rec
 		}
-		ch, _, err := changeOf(cur, now)
+		ch, _, err := changeOf(cat, cur, now)
 		if err != nil {
 			return nil, err
 		}

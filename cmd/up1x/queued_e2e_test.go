@@ -52,7 +52,7 @@ func TestACommandWhoseRunWaitsForAnotherSaysOnceWhichOne(t *testing.T) {
 		}
 	}
 	// Its command says so a second later, as does one at a terminal.
-	short := "waits for run/…" + holder[len(holder)-8:]
+	short := "waits for " + holder[len(holder)-8:]
 	p := w.onTerminal("run", "slow")
 	p.sees(short)
 	time.Sleep(2 * time.Second)
@@ -66,8 +66,8 @@ func TestACommandWhoseRunWaitsForAnotherSaysOnceWhichOne(t *testing.T) {
 		t.Errorf("the first run = %d %q %q, want no word of waiting", r.code, r.stdout, r.stderr)
 	}
 	r := <-second
-	want := "Command/slow run " + short + ", which runs on the same object\n"
-	if !waits || r.code != 0 || r.stdout != "started\n" || !strings.HasPrefix(r.stderr, want) || strings.Count(r.stderr, "waits for") != 1 || !strings.Contains(r.stderr, "Command/slow run Succeeded") {
+	want := "command/slow " + short + ", which runs on the same object\n"
+	if !waits || r.code != 0 || r.stdout != "started\n" || !strings.HasPrefix(r.stderr, want) || strings.Count(r.stderr, "waits for") != 1 || !strings.Contains(r.stderr, "✓ command/slow succeeded") {
 		t.Errorf("the second run = %d %q %q, want %q once, and only the program on standard output", r.code, r.stdout, r.stderr, want)
 	}
 	if code := p.ends(); code != 0 {
@@ -78,19 +78,19 @@ func TestACommandWhoseRunWaitsForAnotherSaysOnceWhichOne(t *testing.T) {
 // behind is what a command says of a Run of what that waits for the Run named holder, which
 // goes on once the Run named asks is answered.
 func behind(what, holder, asks string) string {
-	return what + " run waits for run/…" + holder[len(holder)-8:] + ", which awaits an answer; run: up1x approve " + asks + "\n"
+	return strings.ToLower(what) + " waits for " + holder[len(holder)-8:] + ", which awaits an answer; run: up1x approve " + asks[len(asks)-8:] + "\n"
 }
 
 func TestARunBehindOneThatAwaitsAnAnswerIsLeftToGoOnByItself(t *testing.T) {
 	t.Parallel()
 	w, _ := withSteps(t)
-	step := awaited(t, w.up1x(nil, "run", "release"))
+	step := w.awaited(w.up1x(nil, "run", "release"))
 	holder := runNameOf(w.lastRunOf("release"))
 	want := behind("Workflow/release", holder, step)
 	for _, args := range [][]string{{"run", "release"}, {"run", "release", "--wait", "2s"}} {
 		from := time.Now()
 		r := w.up1x(nil, args...)
-		if r.code != 4 || r.stdout != "" || !strings.HasPrefix(r.stderr, want+"Workflow/release run Pending (run/…") {
+		if r.code != 4 || r.stdout != "" || !strings.HasPrefix(r.stderr, want+"● workflow/release is pending (") {
 			t.Errorf("%q = %d %q %q, want 4, %q and that it is Pending", args, r.code, r.stdout, r.stderr, want)
 		}
 		if took := time.Since(from); len(args) > 2 && took < 2*time.Second {
@@ -102,7 +102,7 @@ func TestARunBehindOneThatAwaitsAnAnswerIsLeftToGoOnByItself(t *testing.T) {
 		t.Errorf("run at a terminal = %d, want 4 and %q:\n%s", code, want, p.screen())
 	}
 	// So is a Workflow whose step waits.
-	if r := w.up1x(nil, "run", "outer"); r.code != 4 || !strings.HasPrefix(r.stderr, "release: "+want+"Workflow/outer run Running (run/…") {
+	if r := w.up1x(nil, "run", "outer"); r.code != 4 || !strings.HasPrefix(r.stderr, "release: "+want+"● workflow/outer is running (") {
 		t.Errorf("run of a Workflow whose step waits = %d %q %q, want 4, %q and that it is Running", r.code, r.stdout, r.stderr, want)
 	}
 	a := w.agent()
@@ -148,7 +148,7 @@ func TestARunBehindOneThatWasCutOffSaysWhatAnswersIt(t *testing.T) {
 	if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
 		t.Fatal(err)
 	}
-	holder := awaited(t, <-first)
+	holder := w.awaited(<-first)
 	want := behind("Command/slow", holder, holder)
 	if r := w.up1x(nil, "run", "slow"); r.code != 4 || !strings.HasPrefix(r.stderr, want) {
 		t.Errorf("run = %d %q %q, want 4 and %q", r.code, r.stdout, r.stderr, want)
@@ -166,12 +166,12 @@ func TestACommandSaysThatTheRunItWaitsForBeganToAwaitAnAnswer(t *testing.T) {
 	holder := runNameOf(w.lastRunOf("later"))
 	// Without a terminal as its input it asks nothing.
 	p := w.typing(exec.CommandContext(t.Context(), "sh", "-c", `exec "$0" run later </dev/null`, built.up1x))
-	works := "Workflow/later run waits for run/…" + holder[len(holder)-8:] + ", which runs on the same object"
+	works := "workflow/later waits for " + holder[len(holder)-8:] + ", which runs on the same object"
 	p.sees(works)
 	if err := os.WriteFile(gate, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	want := behind("Workflow/later", holder, awaited(t, <-first))
+	want := behind("Workflow/later", holder, w.awaited(<-first))
 	code := p.ends()
 	screen := strings.ReplaceAll(p.screen(), "\r", "")
 	if code != 4 || strings.Count(screen, works) != 1 || strings.Count(screen, want) != 1 {

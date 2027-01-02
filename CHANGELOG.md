@@ -3,6 +3,46 @@
 What changes in up1x: the command line, the kernel and the plugins. A line about
 one plugin starts with its name.
 
+## Unreleased
+
+What the command line prints is made to be read, and `-o json` gives a program all of it in one document.
+
+### Upgrade notes
+
+- With `-o json` or `-o yaml` an error and the log of a Run are in the one document on standard output, and nothing is asked: read [`error`](https://github.com/up1x/up1x/blob/main/spec/cli.md#for-programs) there.
+- `up1x run -o json` prints `run`, `phase`, `log` and `steps` in place of the Run as the API has it: read that with `up1x get run/<id> -o json`.
+- In the document of `up1x apply`, `delete`, `revert` and `lock update`, also over MCP, each of `runs` has its name in `run`, and a `target` is text such as `service/web`.
+- Over MCP, `up1x_list` of Runs and `up1x_get` with the subresource `runs` give each Run in short: read one whole with `up1x_get` of `run/<id>`.
+- `up1x run` indents the `outputs` that it prints by two spaces, and `up1x apply` tells why a Run failed on standard output: read both in a script with `-o json`.
+
+### Added
+
+- `up1x cancel release` cancels what runs on an object by its name, as `up1x logs` takes it.
+- `up1x status`, `logs`, `approve`, `cancel`, `stop`, `start`, `adopt`, `doctor`, `schema sync` and `workspace list` take `-o json` and `-o yaml`.
+- `up1x apply -o json` tells of each Run how it ended and why it failed, and has a `summary`: [the members](https://github.com/up1x/up1x/blob/main/spec/cli.md#for-programs).
+- `up1x status` shows what failed the last time it ran in the last 7 days, such as a nightly backup, and why.
+- `up1x check` warns of an `effect`, `privilege` or `runsPrograms` that an action writes lighter than its steps are, which changes nothing.
+- Each `replace` and `remove` in the `diff` of a change has the old value in `was`, unless the field is sensitive.
+- `api/list` takes `reverse`, which gives the newest Run first, and `!key` in `labelSelector`.
+
+### Changed
+
+- `up1x run` lists the steps of a Workflow in columns, and tells of one that failed why, with the end of its log and [the commands to go on](https://github.com/up1x/up1x/blob/main/spec/cli.md#lines-about-runs).
+- `up1x apply` and the other commands that change objects list [the old and the new value](https://github.com/up1x/up1x/blob/main/spec/cli.md#lines-about-changes) of each field, and end with the counts.
+- An approval writes each command as you can copy it to a shell, and says in words [where and as whom it runs](https://github.com/up1x/up1x/blob/main/spec/cli.md#what-an-approval-shows) and whether it can be undone.
+- An error begins with its place in the file, shows that line unless a secret may be in it, and ends with its reason: [the form](https://github.com/up1x/up1x/blob/main/spec/cli.md#errors-and-findings).
+- `up1x status` begins with what needs you, each with the command to run next, and gives the other objects by name: [its parts](https://github.com/up1x/up1x/blob/main/spec/cli.md#the-standing-of-a-workspace).
+- `up1x get runs` leaves out the steps of other Runs unless you give `--all`, and tells what asked for a Run and how long it took.
+- An agent over MCP [gets the newest Runs first](https://github.com/up1x/up1x/blob/main/spec/mcp.md#lists-of-runs), 20 at a time and without steps.
+- `up1x check` always ends with how many errors and warnings there are.
+- A Run is written as you type it, such as `deploy/test ship` and `fd1dba1f`, and a time in a table as `5m ago`.
+- up1x writes only ASCII where the locale is not UTF-8.
+
+### Fixed
+
+- The command that `up1x run` suggests for a missing input no longer repeats a `--with` whose name is no input.
+- `up1x apply` no longer lists an object as changed when only something that it refers to changed, such as a Workflow whose Command did.
+
 ## 0.1.0-alpha.3
 
 Any tool can become a kind of your own, with its actions written as steps like those of a Workflow, and approvals and agents over MCP need fewer commands.

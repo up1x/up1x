@@ -1,7 +1,6 @@
 package mcp
 
 import (
-	"cmp"
 	"context"
 	"encoding/json/jsontext"
 	"errors"
@@ -12,8 +11,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/up1x/up1x/cmd/up1x/internal/outcome"
 	"github.com/up1x/up1x/cmd/up1x/internal/steps"
-	"github.com/up1x/up1x/cmd/up1x/internal/why"
 	"github.com/up1x/up1x/kernel/api"
 	"github.com/up1x/up1x/kernel/apply"
 	"github.com/up1x/up1x/kernel/jcs"
@@ -32,11 +31,26 @@ const (
 	pollInterval = 100 * time.Millisecond
 	// maxLogText bounds, in bytes of JSON, the log that one call returns.
 	maxLogText = 256 << 10
-	// defaultLimit is how many objects a list returns without a limit, and
-	// maxLimit the most that one may ask for.
+	// defaultLimit is how many objects a list returns without a limit, defaultRuns how many
+	// Runs, and maxLimit the most that one may ask for.
 	defaultLimit = 50
+	defaultRuns  = 20
 	maxLimit     = 500
 )
+
+// reader reads how Runs stand, for an agent.
+func (s *server) reader() outcome.Reader {
+	return outcome.Reader{Call: s.Call, Words: outcome.Words{
+		Cannot: " You cannot approve it.",
+		Again: func(run string, goes bool) string {
+			if goes {
+				return fmt.Sprintf("Read it again with up1x_get run/%s and wait %d.", run, maxWait)
+			}
+			return "Read it again with up1x_get run/" + run + "."
+		},
+		Log: allLog, Steps: allSteps,
+	}}
+}
 
 // tool is a tool with the function that answers it.
 type tool struct {
@@ -57,7 +71,7 @@ func inputs(required []string, properties map[string]any) map[string]any {
 }
 
 func limitArg(description string) map[string]any {
-	return map[string]any{"type": "integer", "minimum": 1, "maximum": maxLimit, "default": defaultLimit, "description": description}
+	return map[string]any{"type": "integer", "minimum": 1, "maximum": maxLimit, "description": description}
 }
 
 var (
@@ -91,10 +105,10 @@ var tools = []tool{
 			"up1x_target": targetText,
 			"subresource": map[string]any{
 				"enum":        []string{api.SubStatus, api.SubRendered, api.SubRuns, api.SubLogs, api.SubInput},
-				"description": "status, rendered (the effective spec), runs (the Runs on the object, or the steps of a Run) or, of a Run, logs (all of its log) or input.",
+				"description": "status, rendered (the effective spec), runs (the Runs on the object, newest first, or the steps of a Run, oldest first, each in short) or, of a Run, logs (all of its log) or input.",
 			},
 			"after":    map[string]any{"type": "integer", "minimum": 0, "description": "For logs, the next of the answer before."},
-			"limit":    limitArg("For runs, how many to return, oldest first."),
+			"limit":    limitArg(fmt.Sprintf("For runs, how many to return; %d without it.", defaultRuns)),
 			"continue": text("For runs, the continue of the page before."),
 			"wait": map[string]any{
 				"type": "integer", "minimum": 0, "maximum": maxWait, "default": 0,
@@ -104,13 +118,14 @@ var tools = []tool{
 		Annotations: readOnly, call: withArgs("up1x_get", (*server).get),
 	},
 	{
-		Name:        "up1x_list",
-		Description: "List the objects of a kind.",
+		Name: "up1x_list",
+		Description: "List the objects of a kind. Of the kind run it gives the newest first, each in short, and leaves out the steps of other Runs: " +
+			"read one whole with up1x_get of run/<id>, and its steps with the subresource runs.",
 		InputSchema: inputs([]string{"kind"}, map[string]any{
 			"kind":          text("The kind, such as command, run or definition."),
-			"labelSelector": text("key=value terms joined by commas."),
+			"labelSelector": text("key=value terms, or !key for those without the label, joined by commas."),
 			"fieldSelector": text("metadata.name, metadata.namespace or status.phase, with = or !=, joined by commas."),
-			"limit":         limitArg("How many to return."),
+			"limit":         limitArg(fmt.Sprintf("How many to return; without it %d, and of Runs %d.", defaultLimit, defaultRuns)),
 			"continue":      text("The continue of the page before."),
 		}),
 		Annotations: readOnly, call: withArgs("up1x_list", (*server).list),
@@ -313,12 +328,12 @@ func (s *server) runOn(ctx context.Context, ref api.Ref, action string, inputs m
 	if err := s.Call(ctx, api.MethodRun, api.RunParams{Target: ref, Action: action, Inputs: inputs, DryRun: dryRun, CallerDir: dir}, &res); err != nil {
 		return nil, err
 	}
-	first := runInfo{Run: res.Run.Metadata.Name, Target: ref.Kind + "/" + ref.Name, Action: action, DryRun: dryRun}
+	first := outcome.Run{Run: res.Run.Metadata.Name, Target: outcome.Target(ref.Kind, ref.Name), Action: action, DryRun: dryRun}
 	var status kinds.RunStatus
 	if err := value.UnmarshalValue(res.Run.Status, &status); err == nil {
 		first.Phase = status.Phase
 	}
-	runs := s.settle(ctx, []runInfo{first})
+	runs := s.settle(ctx, []outcome.Run{first})
 	if _, err := encode(runs[0]); err != nil {
 		shorten(runs, func() any { return runs[0] })
 	}
@@ -361,33 +376,18 @@ func (s *server) get(ctx context.Context, a getArgs) (any, error) {
 		if err := s.Call(ctx, api.MethodGet, p, &o); err != nil {
 			return nil, err
 		}
-		labels := run.LabelTarget + "=" + o.Metadata.UID
+		lp := api.ListParams{APIVersion: kinds.APIVersion, Kind: kinds.Run, LabelSelector: run.LabelTarget + "=" + o.Metadata.UID, Reverse: true, Limit: a.Limit, Continue: a.Continue}
 		if isRun(ref) {
-			labels = run.LabelChildOf + "=" + ref.Name
-		}
-		page, err := s.page(ctx, api.ListParams{APIVersion: kinds.APIVersion, Kind: kinds.Run, LabelSelector: labels, Limit: a.Limit, Continue: a.Continue})
-		if err == nil && isRun(ref) {
 			// One that reads a Secret for its parent is no step.
-			page.Items = slices.DeleteFunc(page.Items, func(o any) bool {
-				_, ok := labelsOf(o)[run.LabelResolvesFor]
-				return ok
-			})
+			lp.LabelSelector, lp.Reverse = run.LabelChildOf+"="+ref.Name+",!"+run.LabelResolvesFor, false
 		}
-		return page, err
+		return s.page(ctx, lp)
 	}
 	v, err := s.read(ctx, p)
 	if m, ok := v.(map[string]any); ok && isRun(ref) && a.Subresource == "" {
 		s.addResult(ctx, m, st.held)
 	}
 	return v, err
-}
-
-// labelsOf returns the labels of o, an object as the API gives it.
-func labelsOf(o any) map[string]any {
-	obj, _ := o.(map[string]any)
-	meta, _ := obj["metadata"].(map[string]any)
-	labels, _ := meta["labels"].(map[string]any)
-	return labels
 }
 
 // logs returns a part of the log of a Run, no longer than maxLogText.
@@ -420,7 +420,8 @@ func (s *server) logs(ctx context.Context, p api.GetParams) (any, error) {
 	return logs, nil
 }
 
-// read returns an object, or a subresource of it.
+// read returns an object, or a subresource of it. A Run comes without what the kernel keeps in
+// its status for itself.
 func (s *server) read(ctx context.Context, p api.GetParams) (any, error) {
 	var raw jsontext.Value
 	if err := s.Call(ctx, api.MethodGet, p, &raw); err != nil {
@@ -429,6 +430,15 @@ func (s *server) read(ctx context.Context, p api.GetParams) (any, error) {
 	v, err := value.Decode(raw)
 	if err != nil {
 		return nil, err
+	}
+	if isRun(p.Ref) && (p.Subresource == "" || p.Subresource == api.SubStatus) {
+		status, _ := v.(map[string]any)
+		if p.Subresource == "" {
+			status, _ = status["status"].(map[string]any)
+		}
+		for _, name := range []string{"judged", "contexts", "lease", "obligations"} {
+			delete(status, name)
+		}
 	}
 	if p.Subresource == api.SubRendered || p.Subresource == api.SubStatus {
 		return v, nil
@@ -449,10 +459,51 @@ func (s *server) list(ctx context.Context, a listArgs) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return s.page(ctx, api.ListParams{
+	p := api.ListParams{
 		APIVersion: k.APIVersion, Kind: k.Names.Kind, LabelSelector: a.LabelSelector, FieldSelector: a.FieldSelector,
 		Limit: a.Limit, Continue: a.Continue,
+	}
+	if listsRuns(p) {
+		p.Reverse = true
+		if !selectsSteps(p.LabelSelector) {
+			p.LabelSelector = strings.TrimPrefix(p.LabelSelector+",!"+run.LabelChildOf, ",")
+		}
+	}
+	return s.page(ctx, p)
+}
+
+// selectsSteps reports whether a term of selector has a label that only the steps of a Run have.
+func selectsSteps(selector string) bool {
+	return slices.ContainsFunc(strings.Split(selector, ","), func(term string) bool {
+		key, _, _ := strings.Cut(term, "=")
+		return slices.Contains([]string{run.LabelChildOf, run.LabelStep, run.LabelResolvesFor, run.LabelParentRun}, key)
 	})
+}
+
+func listsRuns(p api.ListParams) bool { return p.APIVersion == kinds.APIVersion && p.Kind == kinds.Run }
+
+// listedRun is a Run as a list has it, without what may be long.
+type listedRun struct {
+	outcome.Brief
+	// Step is the name of the step that the Run is of ParentRun.
+	Step       string          `json:"step,omitzero"`
+	DryRun     bool            `json:"dryRun,omitzero"`
+	Error      *kinds.RunError `json:"error,omitzero"`
+	ParentRun  string          `json:"parentRun,omitzero"`
+	FinishedAt string          `json:"finishedAt,omitzero"`
+}
+
+// listed returns o, a Run as the API gives it, as a list has it.
+func listed(o any) (listedRun, error) {
+	var r steps.Run
+	if err := value.UnmarshalValue(o, &r); err != nil {
+		return listedRun{}, err
+	}
+	one := []outcome.Run{outcome.Of(r)}
+	cutErrors(one)
+	return listedRun{
+		Brief: outcome.BriefOf(r), Step: one[0].Step, DryRun: one[0].DryRun, Error: one[0].Error, ParentRun: r.Spec.ParentRun, FinishedAt: r.Status.FinishedAt,
+	}, nil
 }
 
 type listPage struct {
@@ -461,10 +512,13 @@ type listPage struct {
 	Continue        string `json:"continue,omitzero"`
 }
 
-// page returns a page of the list that p asks for.
+// page returns a page of the list that p asks for, with each Run as listed gives it.
 func (s *server) page(ctx context.Context, p api.ListParams) (page listPage, err error) {
 	if p.Limit == 0 {
 		p.Limit = defaultLimit
+		if listsRuns(p) {
+			p.Limit = defaultRuns
+		}
 	}
 	if p.Limit < 0 || p.Limit > maxLimit {
 		return page, invalid(fmt.Sprintf("limit is from 1 to %d", maxLimit))
@@ -473,7 +527,11 @@ func (s *server) page(ctx context.Context, p api.ListParams) (page listPage, err
 		return page, err
 	}
 	for i, o := range page.Items {
-		page.Items[i] = markObject(o)
+		if !listsRuns(p) {
+			page.Items[i] = markObject(o)
+		} else if page.Items[i], err = listed(o); err != nil {
+			return page, err
+		}
 	}
 	return page, nil
 }
@@ -518,7 +576,7 @@ func (s *server) apply(ctx context.Context, a applyArgs) (any, error) {
 	}
 	if p.DryRun {
 		return map[string]any{
-			"dryRun": true, "diffId": res.Digest, "changes": res.Changes,
+			"dryRun": true, "diffId": res.Digest, "changes": outcome.Changes(res.Changes, true),
 			"next": "Nothing is stored yet. To apply this, call up1x_apply again with the same objects and this diffId.",
 		}, nil
 	}
@@ -541,7 +599,7 @@ func (s *server) delete(ctx context.Context, a deleteArgs) (any, error) {
 		return nil, err
 	}
 	if a.DryRun {
-		return map[string]any{"dryRun": true, "changes": res.Changes}, nil
+		return map[string]any{"dryRun": true, "changes": outcome.Changes(res.Changes, true)}, nil
 	}
 	return s.changed(ctx, &res), nil
 }
@@ -550,11 +608,11 @@ func (s *server) delete(ctx context.Context, a deleteArgs) (any, error) {
 // stored by now, so it never fails: an agent that saw an error would do it
 // again.
 func (s *server) changed(ctx context.Context, res *apply.Result) any {
-	runs := make([]runInfo, len(res.Runs))
+	runs := make([]outcome.Run, len(res.Runs))
 	for i, name := range res.Runs {
-		runs[i] = runInfo{Run: name}
+		runs[i] = outcome.Run{Run: name}
 	}
-	out := map[string]any{"applyId": res.ApplyID, "changes": res.Changes, "runs": s.settle(ctx, runs)}
+	out := map[string]any{"applyId": res.ApplyID, "changes": outcome.Changes(res.Changes, false), "runs": s.settle(ctx, runs)}
 	if _, err := encode(out); err != nil {
 		delete(out, "changes")
 		out["note"] = "This is stored. Its changes are too long to show; read the objects with up1x_get."
@@ -563,36 +621,11 @@ func (s *server) changed(ctx context.Context, res *apply.Result) any {
 	return out
 }
 
-// runInfo is how a Run stands.
-type runInfo struct {
-	Run string `json:"run"`
-	// Step is the name of the step that the Run is.
-	Step   string `json:"step,omitzero"`
-	Target string `json:"target,omitzero"`
-	Action string `json:"action,omitzero"`
-	// Phase is the last one known, and empty when none is.
-	Phase   kinds.Phase     `json:"phase,omitzero"`
-	DryRun  bool            `json:"dryRun,omitzero"`
-	Plan    map[string]any  `json:"plan,omitzero"`
-	Outputs map[string]any  `json:"outputs,omitzero"`
-	Error   *kinds.RunError `json:"error,omitzero"`
-	// Log is the end of what the Run printed, as text.
-	Log string `json:"log,omitzero"`
-	// Steps are the Runs that the Run made, in that order, each with Error and Log only
-	// when it failed.
-	Steps []runInfo `json:"steps,omitzero"`
-	// Why says why the Run asks for an approval, for the person who gives it.
-	Why []string `json:"why,omitzero"`
-	// Next is what to do about a Run that has not ended, or whose answer is
-	// not whole.
-	Next string `json:"next,omitzero"`
-}
-
 // shorten takes from runs what may be long, and their logs and steps too when answer, which
 // holds the runs, is still too long without that.
 // shortcut: thousands of Runs are still too long for one answer, split them
 // when an apply ever makes as many.
-func shorten(runs []runInfo, answer func() any) {
+func shorten(runs []outcome.Run, answer func() any) {
 	cutErrors(runs)
 	for i := range runs {
 		r := &runs[i]
@@ -606,7 +639,7 @@ func shorten(runs []runInfo, answer func() any) {
 	}
 	for i := range runs {
 		if r := &runs[i]; r.Log != "" || len(r.Steps) > 0 {
-			r.dropResult()
+			dropResult(r)
 		}
 	}
 }
@@ -614,17 +647,15 @@ func shorten(runs []runInfo, answer func() any) {
 // settle fills in how runs stand, once each has ended or waits for a person,
 // or after the settleTime, with the ends of their logs and their steps. They are made
 // already, so one that cannot be read stays as it was last known, and says so.
-func (s *server) settle(ctx context.Context, runs []runInfo) []runInfo {
+func (s *server) settle(ctx context.Context, runs []outcome.Run) []outcome.Run {
 	deadline := time.Now().Add(s.settleTime)
 	stands := make([]stand, len(runs))
 	for i := range runs {
 		r := &runs[i]
 		st, err := s.await(ctx, r.Run, deadline)
 		if o := st.run; o.Metadata.Name != "" {
-			*r = runInfo{
-				Run: r.Run, Step: o.Metadata.Labels[run.LabelStep], Target: o.Spec.Target.Kind + "/" + o.Spec.Target.Name, Action: o.Spec.Action, Phase: o.Status.Phase,
-				DryRun: o.Spec.DryRun, Plan: o.Status.Plan, Outputs: o.Status.Outputs, Error: o.Status.Error, Next: st.next, Why: st.why,
-			}
+			*r = outcome.Of(o)
+			r.Next, r.Why = st.next, st.why
 		}
 		if err != nil {
 			r.Next = "The Run is made, do not make it again. How it stands could not be read (" + err.Error() + "); read it with up1x_get run/" + r.Run + "."
@@ -636,81 +667,9 @@ func (s *server) settle(ctx context.Context, runs []runInfo) []runInfo {
 	defer cancel()
 	for i := range runs {
 		if st := stands[i]; st.run.Metadata.Name != "" {
-			s.tell(ctx, &runs[i], st.run, st.held)
+			s.reader().Tell(ctx, &runs[i], st.run, st.held)
 		}
 	}
 	trim(runs)
 	return runs
-}
-
-// why returns why the Run named run asks for an approval, as far as that can be read: it
-// only helps the agent tell the person.
-func (s *server) why(ctx context.Context, run string) []string {
-	var ins []object.Object
-	p := api.GetParams{APIVersion: kinds.APIVersion, Kind: kinds.Run, Name: run, Subresource: api.SubInput}
-	if err := s.Call(ctx, api.MethodGet, p, &ins); err != nil {
-		return nil
-	}
-	for _, in := range ins {
-		plan, _ := in.Spec["plan"].(map[string]any)
-		if in.Status["phase"] == string(kinds.InputPending) && plan != nil {
-			return why.Lines(plan)
-		}
-	}
-	return nil
-}
-
-// next says what to do about r, a Run that has not ended, and why it or its steps ask for an
-// approval. open are its steps that have not ended, and stuck whether they all wait for a
-// person, as steps.Open gives them. It reports whether nothing of r goes on until a person
-// answers.
-func (s *server) next(ctx context.Context, r steps.Run, open []steps.Run, stuck bool) (next string, why []string, rests bool, err error) {
-	name := r.Metadata.Name
-	again := " Read it again with up1x_get run/" + name
-	const cannot = " You cannot approve it."
-	if p := r.Status.Phase; p == kinds.PhaseAwaitingInput || p == kinds.PhaseUnknown {
-		if p == kinds.PhaseAwaitingInput {
-			why = s.why(ctx, name)
-		}
-		return "A person answers this in their own terminal: up1x approve " + name + "." + cannot + again + ".", why, true, nil
-	}
-	rests = stuck
-	if r.Behind, err = steps.Behind(ctx, s.Call, r); err != nil {
-		return "", nil, false, err
-	}
-	// behind tells whose answers step, a Run called title, waits for.
-	behind := func(title string, step steps.Run) {
-		next += title + " waits for run/" + run.WaitsForRun(step.Status) + ", which awaits an answer. "
-		for _, asks := range step.Behind {
-			next += "A person gives it in their own terminal: up1x approve " + asks + ". "
-			why = append(why, s.why(ctx, asks)...)
-		}
-	}
-	if len(r.Behind) > 0 {
-		behind("The Run", r)
-		rests = true
-	}
-	goes := cmp.Or(run.WaitsFor(r.Status), "goes on")
-	if r.Status.Cancelling {
-		goes = "is cancelled, and ends once the step that runs stopped and its finally steps, if any, ran"
-	}
-	for _, step := range open {
-		title := steps.Title(step)
-		if step.Status.Phase == kinds.PhaseAwaitingInput {
-			next += "A person answers its step " + title + " in their own terminal: up1x approve " + step.Metadata.Name + ". "
-			why = append(why, s.why(ctx, step.Metadata.Name)...)
-		} else if len(step.Behind) > 0 {
-			behind("Its step "+title, step)
-		} else if w := run.WaitsFor(step.Status); w != "" {
-			goes = "goes on, and its step " + title + " " + w
-		}
-	}
-	if !rests {
-		again += fmt.Sprintf(" and wait %d", maxWait)
-	}
-	again += "."
-	if next != "" {
-		return strings.TrimSpace(next) + cannot + again, why, rests, nil
-	}
-	return "The Run " + goes + "." + again, nil, false, nil
 }

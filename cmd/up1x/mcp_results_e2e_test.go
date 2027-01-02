@@ -67,12 +67,12 @@ func TestAnAgentOverMCPLearnsWhatARunPrintedAndWhyAStepFailed(t *testing.T) {
 		}
 		return out
 	}
-	const ci = `Command/test Succeeded "" "" ();Command/broken Failed "kaput ***\n" "sh exited with exit code 3" ();`
+	const ci = `command/test Succeeded "" "" ();command/broken Failed "kaput ***\n" "sh exited with exit code 3" ();`
 	runs := map[string]mcpResult{}
 	for target, want := range map[string]string{
 		`workflow/ci`:            ci,
-		`workflow/outer`:         `Workflow/ci Failed "" "step broken failed: sh exited with exit code 3; the steps that succeeded: [test]" (` + ci + `);`,
-		`app/shop","action":"go`: `Command/shop-cmd Failed "kaput\n" "sh exited with exit code 7" ();`,
+		`workflow/outer`:         `workflow/ci Failed "" "step broken failed: sh exited with exit code 3; the steps that succeeded: [test]" (` + ci + `);`,
+		`app/shop","action":"go`: `command/shop-cmd Failed "kaput\n" "sh exited with exit code 7" ();`,
 		`workflow/both`:          ``,
 		`workflow/tells`:         ``,
 	} {
@@ -83,7 +83,7 @@ func TestAnAgentOverMCPLearnsWhatARunPrintedAndWhyAStepFailed(t *testing.T) {
 		}
 		runs[target] = r
 	}
-	for _, want := range []string{`Command/broken Failed "kaput ***\n"`, `Command/worse Failed "worse\n"`} {
+	for _, want := range []string{`command/broken Failed "kaput ***\n"`, `command/worse Failed "worse\n"`} {
 		if got := told(runs["workflow/both"].Steps); len(runs["workflow/both"].Steps) != 2 || !strings.Contains(got, want) {
 			t.Errorf("the steps side by side = %s, want %s", got, want)
 		}
@@ -93,7 +93,7 @@ func TestAnAgentOverMCPLearnsWhatARunPrintedAndWhyAStepFailed(t *testing.T) {
 		t.Errorf("up1x_get = %+v, want the steps of %+v", got, outer)
 	}
 	list := a.call("up1x_get", `{"up1x_target":"run/`+runs["workflow/ci"].Run+`","subresource":"runs"}`).Items
-	if steps := runs["workflow/ci"].Steps; len(steps) != 2 || len(list) != 2 || list[0].Metadata.Name != steps[0].Run || list[1].Metadata.Name != steps[1].Run {
+	if steps := runs["workflow/ci"].Steps; len(steps) != 2 || len(list) != 2 || list[0].Run != steps[0].Run || list[1].Run != steps[1].Run || list[0].Step != "test" {
 		t.Errorf("the runs of a Run = %v, want its steps %v", list, steps)
 	}
 
@@ -134,7 +134,7 @@ func TestAnAgentOverMCPWaitsForARunOfAnother(t *testing.T) {
 		t.Fatal(err)
 	}
 	// One that awaits a person, here through its step, is not waited for.
-	awaited(t, w.up1x(nil, "run", "release"))
+	w.awaited(w.up1x(nil, "run", "release"))
 	if r, took := get(runNameOf(w.lastRunOf("release")), `,"wait":50`); took > 30*time.Second || !strings.Contains(r.Next, "up1x approve ") {
 		t.Errorf("up1x_get of a Run that awaits a person = %+v after %s, want it at once", r, took)
 	}

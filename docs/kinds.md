@@ -62,14 +62,16 @@ archives:
 
 ```console
 $ up1x apply
-create Host/local (probe)
-create Project/notes
-create Archive/notes
-Host/local probe Succeeded in 0s (run/…5bcbd2de)
-3 created
+  + host/local
+  + archive/notes
+
+  ✓ host/local probe        0.0s
+
+✓ applied: 2 created
 $ up1x run notes
-step-1: Host/local exec Succeeded in 0s (run/…bbe68b37)
-Archive/notes make Succeeded in 100ms (run/…6a1f0c52)
+  ✓ step-1    0.0s
+
+✓ archive/notes make succeeded in 0.1s
 ```
 
 A kind with one action runs that one when you name none.
@@ -111,16 +113,17 @@ With `output`, `exec` gives what the program writes, here as a whole number. Lat
 `outputs` of the action read it by the `name` of the step. up1x knows its type, and refuses the
 Run when the program writes something else.
 
-`up1x apply` takes the new version of the kind. No Object changed, so it says nothing more:
+`up1x apply` takes the new version of the kind. No Object changed, so it says just that:
 
 ```console
 $ up1x apply
-no changes
+✓ nothing to change in 3 objects
 $ up1x run notes
-step-1: Host/local exec Succeeded in 0s (run/…0c1f93aa)
-size: Host/local exec Succeeded in 0s (run/…21fcb796)
-Archive/notes make Succeeded in 200ms (run/…b6c7d2e0)
-bytes: 172
+  ✓ step-1    0.0s
+  ✓ size      0.0s
+
+✓ archive/notes make succeeded in 0.2s
+  bytes: 172
 ```
 
 ## 4. Skip a step, pass on a password, and clean up
@@ -201,12 +204,13 @@ $ up1x secret set storage
 Value of secret/storage key value:
 secret/storage key value set
 $ up1x run notes
-step-1: Host/local exec Succeeded in 0s (run/…e1720bd4)
-size: Host/local exec Succeeded in 0s (run/…f05ce6b8)
-send: Host/local exec Succeeded in 0s (run/…3d9a4c17)
-finally-1: Host/local exec Succeeded in 0s (run/…a86e52f3)
-Archive/notes make Succeeded in 300ms (run/…1f359a35)
-bytes: 172
+  ✓ step-1     0.0s
+  ✓ size       0.0s
+  ✓ send       0.0s
+  ✓ finally-1  0.0s
+
+✓ archive/notes make succeeded in 0.3s
+  bytes: 172
 $ up1x logs notes
 ...
 sending new.tgz with the token ***
@@ -263,9 +267,10 @@ once you take `blog` out of the file, the next one runs `remove`:
 ```console
 $ up1x apply
 ...
-Bundle/pages pack Succeeded in 0s (run/…4028951e)
-Site/blog publish Succeeded in 100ms (run/…d9d401a6)
-4 created
+  ✓ bundle/pages pack       0.0s
+  ✓ site/blog publish       0.1s
+
+✓ applied: 3 created
 ```
 
 The `folder` of a `Bundle` has `format: up1x-dir` next to its `type`, so `up1x apply` also looks at the

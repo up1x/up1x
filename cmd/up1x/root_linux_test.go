@@ -89,7 +89,7 @@ func TestRootKernelNeedsLeaveFromTheUser(t *testing.T) {
 	}
 	// The configuration of the user does.
 	w.config("allowRoot: true\n")
-	if r := w.must("apply"); !strings.Contains(r.stdout, "Succeeded") {
+	if r := w.must("apply"); !strings.Contains(r.stdout, "✓ ") {
 		t.Errorf("apply printed %q, want the converge Succeeded", r.stdout)
 	}
 }
@@ -110,7 +110,7 @@ func TestRootKernelRunsActionsWithPrivilegeUserAsRunAs(t *testing.T) {
 	// Even when env.allow names it, the leave to run as root never reaches
 	// a plugin.
 	w.config("env: { allow: [UP1X_ALLOW_ROOT] }\n")
-	if r := w.must("apply"); !strings.Contains(r.stdout, "Succeeded") {
+	if r := w.must("apply"); !strings.Contains(r.stdout, "✓ ") {
 		t.Errorf("apply printed %q, want the converge Succeeded", r.stdout)
 	}
 	if log := w.runLog("command/hello"); !strings.Contains(log, "hello from up1x") {
@@ -139,6 +139,16 @@ func TestRootKernelRunsActionsWithPrivilegeUserAsRunAs(t *testing.T) {
 	if _, _, log := w.approved("exec", "", "env"); strings.Contains(log, "UP1X_ALLOW_ROOT") || !strings.Contains(log, "PATH=") {
 		t.Errorf("env of an action = %q, want no UP1X_ALLOW_ROOT", log)
 	}
+	// An approval says so before it runs.
+	w.write("up1x.yaml", w.entry()+"  asks: { argv: [id, -u] }\npolicies: [{ name: ask, kind: Command, when: \"object.metadata.name == 'asks'\", approve: owner }]\n")
+	w.must("apply")
+	asks := w.awaited(w.up1x(nil, "run", "asks"))
+	if r := w.up1x([]string{"UP1X_AGENT=1"}, "approve", asks); !strings.Contains(r.stderr, "\n  runs       as nobody; ") {
+		t.Errorf("the approval shows %q, want that it runs as nobody", r.stderr)
+	}
+	if r := w.up1x(nil, "approve", asks); r.stdout != "65534\n" {
+		t.Errorf("approve = %d %q %q, want the id of nobody", r.code, r.stdout, r.stderr)
+	}
 	// A program named without a path is never one that the user may
 	// change, even where the PATH of the login shell of the user leads to
 	// a folder that runAs can reach.
@@ -158,7 +168,7 @@ func TestRootKernelRunsActionsWithPrivilegeUserAsRunAs(t *testing.T) {
 	}
 	// It has the HOME, USER and PATH of root, as sudo would set them, never
 	// those of the user, and the variables of the Run.
-	w.write("up1x.yaml", w.entry()+"  rootenv: { argv: [sh, -c, 'echo \"$HOME|$USER|$PATH|$(printenv TMPDIR || echo none)|$A\"'], env: { A: from-run }, privileged: true }\n")
+	w.write("up1x.yaml", strings.Replace(w.entry(), "policies:", "  rootenv: { argv: [sh, -c, 'echo \"$HOME|$USER|$PATH|$(printenv TMPDIR || echo none)|$A\"'], env: { A: from-run }, privileged: true }\npolicies:", 1))
 	w.must("apply")
 	want := "/root|root|/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin|none|from-run\n"
 	if run, _, log := w.approvedRun("", "command/rootenv"); failure(run) != "" || log != want {

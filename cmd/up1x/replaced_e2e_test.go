@@ -159,7 +159,7 @@ func TestARunOfTheKernelBeforeEndsWhenACommandOfTheNewUp1xReplacesIt(t *testing.
 	copyFile(t, built.up1x, w.program, 0o700)
 	w.write("up1x.yaml", entry)
 	w.must("apply")
-	awaits := awaited(t, w.up1x(nil, "run", "asks"))
+	awaits := w.awaited(w.up1x(nil, "run", "asks"))
 
 	var out strings.Builder
 	slow := exec.CommandContext(t.Context(), w.program, "run", "slow")

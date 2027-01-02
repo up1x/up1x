@@ -13,15 +13,18 @@ up1x run release --with version=1.2.0
 At `deploy` the command shows what will run and why it asks, and waits for your answer:
 
 ```console
-build: Command/build run Succeeded in 0s (run/…1f88f091)
-test: Command/test run Succeeded in 0s (run/…7663a2b1)
-lint: Command/lint run Succeeded in 0s (run/…4e6f107c)
-run/…b2a9c26c: deploy: run of Command/deploy, asked by user:dev
-  why: the Policy ask-before-deploy asks first
-...
-Approve run/…b2a9c26c? [y = yes, n = reject, Enter = later] y
-deploy: Command/deploy run Succeeded in 0s (run/…b2a9c26c)
-Workflow/release run Succeeded in 6.3s (run/…eb041965)
+  ✓ build     command/build         0.0s
+  ✓ test      command/test          0.0s
+  ✓ lint      command/lint          0.0s
+? deploy: command/deploy needs your approval    b2a9c26c
+  because    the Policy ask-before-deploy asks first
+  asked by   user:dev
+  ...
+
+Run it? [y = yes, n = reject, Enter = later] y
+  ✓ deploy    command/deploy        0.0s
+
+✓ workflow/release succeeded in 6.3s
 ```
 
 In a script, where nobody can answer, it prints the `up1x approve` command for `deploy` and

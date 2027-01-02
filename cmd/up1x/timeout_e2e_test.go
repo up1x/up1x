@@ -16,7 +16,7 @@ func TestACommandThatRunsLongerThanItsTimeoutFailsAndRunsAgainAtOnce(t *testing.
 		"  slow: { script: 'echo started; [ -e quick ] || sleep 600', timeout: 3s }\n")
 	w.must("apply")
 	r := w.up1x(nil, "run", "slow")
-	const want = "up1x: Timeout: the action ran longer than its timeout of 3s and was stopped; spec.timeout sets another\n"
+	const want = ": the action ran longer than its timeout of 3s and was stopped; spec.timeout sets another (Timeout)\n"
 	if r.code != 1 || r.stdout != "started\n" || !strings.Contains(r.stderr, want) {
 		t.Errorf("run = %d %q %q, want 1 and %q", r.code, r.stdout, r.stderr, want)
 	}
@@ -78,16 +78,16 @@ func TestAStepOfAWorkflowThatRunsOutOfTimeFailsIt(t *testing.T) {
 	w.must("apply")
 
 	r := w.up1x(nil, "run", "workflow/stops")
-	if r.code != 1 || !strings.Contains(r.stderr, "up1x: CallFailed: step slow failed: ") {
+	if r.code != 1 || !strings.Contains(r.stderr, "✗ workflow/stops failed at slow after ") {
 		t.Errorf("run = %d %q %q, want 1 and why", r.code, r.stdout, r.stderr)
 	}
-	children := w.childRuns(runNameOf(w.object("run/" + runName(t, r.stderr))))
+	children := w.childRuns(runNameOf(w.object("run/" + w.runName(r.stderr))))
 	if len(children) != 1 || phaseOf(children["slow"]) != "Failed" {
 		t.Errorf("child Runs = %v, want the first step alone, Failed", children)
 	}
 
 	r = w.must("run", "workflow/goes-on")
-	children = w.childRuns(runNameOf(w.object("run/" + runName(t, r.stderr))))
+	children = w.childRuns(runNameOf(w.object("run/" + w.runName(r.stderr))))
 	if len(children) != 2 || phaseOf(children["stuck"]) != "Failed" || phaseOf(children["next"]) != "Succeeded" {
 		t.Fatalf("child Runs = %v, want the step after the one that failed to succeed", children)
 	}

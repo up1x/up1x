@@ -35,7 +35,7 @@ func TestAWorkspaceIsChosenByTheNameOfItsProject(t *testing.T) {
 	if r := away.must("get", "-p", "shop", "machines"); !strings.Contains(r.stdout, "m1") {
 		t.Errorf("get -p shop right after the apply = %q, want m1", r.stdout)
 	}
-	if r := away.must("run", "machine/m1", "--project", "shop", "--dry-run"); !strings.Contains(r.stderr, "Machine/m1 run Succeeded") {
+	if r := away.must("run", "machine/m1", "--project", "shop", "--dry-run"); !strings.Contains(r.stderr, "✓ machine/m1") {
 		t.Errorf("run --project shop = %q %q, want that of machine/m1", r.stdout, r.stderr)
 	}
 	if got := away.mcp("-p", "shop").ok("up1x_get", map[string]any{"up1x_target": "m/m1"}); at(got, "metadata", "name") != "m1" {

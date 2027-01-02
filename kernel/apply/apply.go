@@ -142,6 +142,20 @@ type Change struct {
 	// Read reports, of an object that rendered again, that what the objects that refer
 	// to it read of it changed.
 	Read bool `json:"-"`
+	// Rewritten reports that the apply wrote the object, but nothing that a person writes of it
+	// or that its templates give: only what the kernel keeps with it, such as the digest of
+	// an object that it refers to.
+	Rewritten bool `json:"-"`
+}
+
+// dropRewrites makes each of changes that is no more than Rewritten OpNone. Before that,
+// its Op says that what refers to the object may see another one.
+func dropRewrites(changes []Change) {
+	for i := range changes {
+		if changes[i].Rewritten {
+			changes[i].Op = OpNone
+		}
+	}
 }
 
 // Result is what an apply did, or would do for a dry run: the objects it
@@ -243,8 +257,11 @@ func (res *Result) digest(ctx context.Context, tx *store.Tx) error {
 		if err != nil {
 			return err
 		}
-		meta := rec.Object.Metadata
-		states[i] = []any{ch.Target, ch.Op, ch.Diff, rec.Object.Spec, meta.Labels, meta.Annotations, rec.Effective}
+		meta, op := rec.Object.Metadata, ch.Op
+		if ch.Rewritten {
+			op = OpUpdate
+		}
+		states[i] = []any{ch.Target, op, ch.Diff, rec.Object.Spec, meta.Labels, meta.Annotations, rec.Effective}
 	}
 	d, err := jcs.Digest(states)
 	if err != nil {
@@ -349,6 +366,7 @@ func (a *Applier) apply(ctx context.Context, tx *store.Tx, req Request) (*Result
 	if err := a.convergeChanges(ctx, tx, r, req, res, now); err != nil {
 		return nil, err
 	}
+	dropRewrites(res.Changes)
 	return res, rs.seen(ctx, tx, res)
 }
 
@@ -362,7 +380,7 @@ func (a *Applier) rerenderOthers(ctx context.Context, tx *store.Tx, r *Renderer,
 	if err != nil {
 		return err
 	}
-	return addAgain(ctx, tx, items, again, res)
+	return a.addAgain(ctx, tx, items, again, res)
 }
 
 // keepApplied writes the children of the Compositions that the apply rendered and that no
@@ -386,17 +404,17 @@ func (a *Applier) keepApplied(ctx context.Context, tx *store.Tx, r *Renderer, rs
 	if err != nil {
 		return err
 	}
-	return addAgain(ctx, tx, items, again, res)
+	return a.addAgain(ctx, tx, items, again, res)
 }
 
 // addAgain adds to res, whose first changes are those of items, the changes again of
 // objects that rendered again. One of an item is then that of all of its renderings.
-func addAgain(ctx context.Context, tx *store.Tx, items []item, again []Change, res *Result) error {
+func (a *Applier) addAgain(ctx context.Context, tx *store.Tx, items []item, again []Change, res *Result) error {
 	for _, ch := range again {
 		i := slices.IndexFunc(res.Changes, func(c Change) bool { return c.Target == ch.Target })
 		if i >= len(items) {
 			ch.Diff = slices.Concat(res.Changes[i].Diff, ch.Diff)
-			ch.Read = ch.Read || res.Changes[i].Read
+			ch.Read, ch.Rewritten = ch.Read || res.Changes[i].Read, ch.Rewritten && res.Changes[i].Rewritten
 			res.Changes[i] = ch
 			continue
 		}
@@ -408,7 +426,7 @@ func addAgain(ctx context.Context, tx *store.Tx, items []item, again []Change, r
 		if err != nil {
 			return err
 		}
-		if res.Changes[i], _, err = changeOf(items[i].cur, rec); err != nil {
+		if res.Changes[i], _, err = changeOf(a.Catalog, items[i].cur, rec); err != nil {
 			return err
 		}
 	}
@@ -746,7 +764,7 @@ func (a *Applier) store(ctx context.Context, tx *store.Tx, r *Renderer, rs *righ
 		return Change{}, false, fmt.Errorf("apply %s: %w", describe(rec.Object), err)
 	}
 	it.rec = out
-	return changeOf(it.cur, out)
+	return changeOf(a.Catalog, it.cur, out)
 }
 
 // mirrorOwnership writes into the status of obj whether it is observed.
@@ -765,18 +783,21 @@ func mirrorOwnership(obj *object.Object) {
 
 // changeOf returns the change from cur, nil for a new object, to out, and
 // whether what the objects that depend on it read of it changed. It warns of
-// one that does not render.
-func changeOf(cur *store.Record, out store.Record) (Change, bool, error) {
+// one that does not render. cat is what says now which fields are sensitive.
+func changeOf(cat *catalog.Catalog, cur *store.Record, out store.Record) (Change, bool, error) {
 	ch := Change{Target: refOf(out.Object), Op: OpCreate}
 	var before map[string]any
+	from := out.Object
 	if cur != nil {
+		from = cur.Object
+		from.Spec = cur.Effective
 		before = cur.Effective
 		ch.Op = OpUpdate
 		if cur.Object.Metadata.ResourceVersion == out.Object.Metadata.ResourceVersion {
 			ch.Op = OpNone
 		}
 	}
-	d, err := diff(before, out.Effective)
+	d, err := diff(placeOf(cat, from), before, out.Effective)
 	if err != nil {
 		return Change{}, false, fmt.Errorf("diff %s: %w", describe(out.Object), err)
 	}
@@ -788,8 +809,20 @@ func changeOf(cur *store.Record, out store.Record) (Change, bool, error) {
 		return ch, true, nil
 	}
 	ch.Started = before[fieldSuspend] == true && out.Effective[fieldSuspend] != true
+	if ch.Op == OpUpdate && len(ch.Diff) == 0 {
+		if ch.Rewritten, err = sameValue(writtenOf(*cur), writtenOf(out)); err != nil {
+			return Change{}, false, err
+		}
+	}
 	same, err := sameValue(seen(*cur), seen(out))
 	return ch, !same, err
+}
+
+// writtenOf returns what a person wrote of rec, and what that gives: the effective spec, of a
+// Composition with those of its children, which the digest covers, and the labels and annotations.
+func writtenOf(rec store.Record) any {
+	meta := rec.Object.Metadata
+	return []any{rec.Object.Spec, meta.Labels, meta.Annotations, rec.Rendered["digest"], rec.Rendered["labels"], rec.Rendered["annotations"]}
 }
 
 // seen returns what the objects that refer to rec read of it: the digest
@@ -893,7 +926,7 @@ func (a *Applier) rerender(ctx context.Context, tx *store.Tx, r *Renderer, rs *r
 		if err != nil {
 			return nil, fmt.Errorf("render %s again: %w", describe(rec.Object), err)
 		}
-		ch, read, err := changeOf(&cur, out)
+		ch, read, err := changeOf(a.Catalog, &cur, out)
 		if err != nil {
 			return nil, err
 		}

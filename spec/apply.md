@@ -182,7 +182,20 @@ Not validated:
 An apply returns its changes as described by
 [`diff.schema.json`](diff.schema.json): one for each object it sends, in
 their order, then one for each object it rendered again and that changed or
-does not render. `diff` is a JSON Patch (RFC 6902) of the effective spec.
+does not render. `diff` is a JSON Patch (RFC 6902) of the effective spec, whose ops `replace` and
+`remove` also have `was`, the value that they replace or remove. `was` tells nothing of:
+
+- a field, or a whole spec, that the schema of the kind marks `x-up1x-sensitive` now. It may be from before the
+  schema did, and then it is the value itself. `was` is not there, and inside a larger value the
+  field is `"***"`. So it is for what an Overlay patches, by the schema of its target;
+- what the short form of a Project holds of another object, whose own change has it;
+- an object that the principal may not get as it was before the apply, as on a server, also when it
+  may get what it makes of it.
+
+An object of which nothing changed that someone writes or that a template gives (its spec, labels,
+annotations and effective spec, of a Composition with those of its children) has the `op` `none`, also
+when it was rendered again and the kernel stored what it keeps with it, such as the digests of
+what it refers to.
 
 ## Applying the workspace
 

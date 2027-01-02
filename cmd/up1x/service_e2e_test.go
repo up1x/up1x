@@ -313,7 +313,7 @@ func TestAServiceOfTheUserThatEndedWhileNoKernelRanIsNotReadyInTheFirstStatus(t 
 		t.Fatal("the program does not end")
 	}
 	status := w.must("status").stdout
-	if !regexp.MustCompile(`(?m)^Service +` + name + ` +False `).MatchString(status) {
+	if !regexp.MustCompile(`(?m)✗ not ready\n      service/` + name + ` `).MatchString(status) {
 		t.Errorf("the first status after the program ended says\n%s\nwant it not Ready", status)
 	}
 }
@@ -419,7 +419,7 @@ spec:
 	ready("True <nil>")
 	w.must("stop", "app/shop")
 	ready("False Suspended")
-	if out := w.must("status").stdout; !strings.Contains(out, "Stopped with suspend:\nKIND      NAME") || strings.Contains(out, "children not ready") {
+	if out := w.must("status").stdout; !strings.Contains(out, "- stopped\n      app/shop\n") || strings.Contains(out, "children not ready") {
 		t.Errorf("status of what is stopped =\n%s", out)
 	}
 	w.must("start", "app/shop")

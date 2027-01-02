@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 
 	"github.com/up1x/up1x/kernel/api"
 	"github.com/up1x/up1x/kernel/apply"
@@ -29,25 +30,59 @@ func (s *session) suspend(ctx context.Context, f *flags, stop bool) error {
 	if f.all == (len(f.args) > 0) {
 		return usage("name the objects, or give --all")
 	}
-	objs, err := s.named(ctx, f)
-	if err != nil {
-		return err
-	}
-	if f.all {
-		if objs, err = s.objectsToSuspend(ctx, stop); err != nil {
-			return err
+	return s.answering(ctx, f, func() (*apply.WorkspaceResult, error) {
+		send, err := s.toSuspend(ctx, f, stop)
+		if err != nil {
+			return nil, err
 		}
+		if len(send) == 0 {
+			conclude(s, "", false, nil)
+			return &apply.WorkspaceResult{}, nil
+		}
+		p := api.ApplyParams{FieldManager: fieldSuspend}
+		for _, o := range send {
+			if stop {
+				p.Objects = append(p.Objects, suspendOf(o, true))
+				continue
+			}
+			p.Objects = append(p.Objects, object.Object{APIVersion: o.APIVersion, Kind: o.Kind, Metadata: object.Meta{Name: o.Metadata.Name}})
+		}
+		var res apply.Result
+		if err := s.call(ctx, api.MethodApply, p, &res); err != nil {
+			return nil, err
+		}
+		printChanges(s, res.Changes, false)
+		err = s.awaitChanges(ctx, res.Runs, res.Changes, f.wait)
+		terr := s.tookEffect(ctx, send, stop)
+		switch {
+		case err == nil:
+			err = terr
+		case terr != nil && ctx.Err() == nil:
+			s.env.doc.warn(terr.Error())
+		}
+		return resultOf(res), err
+	})
+}
+
+// toSuspend returns the objects that suspend sends, without those that --all leaves out.
+func (s *session) toSuspend(ctx context.Context, f *flags, stop bool) ([]object.Object, error) {
+	objs, err := s.named(ctx, f)
+	if f.all && err == nil {
+		objs, err = s.objectsToSuspend(ctx, stop)
+	}
+	if err != nil {
+		return nil, err
 	}
 	var probes, send []object.Object
 	for _, o := range objs {
 		why := notSuspendable(o)
 		if why != "" && !f.all {
-			return usage("%s", why)
+			return nil, usage("%s", why)
 		}
 		if why == "" && f.all {
 			// By name the kernel says it, as the change of the object is refused.
 			if why, err = s.doesNotRender(ctx, o); err != nil {
-				return err
+				return nil, err
 			}
 		}
 		if why != "" {
@@ -59,36 +94,12 @@ func (s *session) suspend(ctx context.Context, f *flags, stop bool) error {
 			probes = append(probes, suspendOf(o, !is))
 		}
 	}
-	if send, err = s.notOwned(ctx, probes, send, f.all); err != nil {
-		return err
-	}
-	if len(send) == 0 {
-		say(s.env.Stdout, "%s\n", msg(msgNoChanges))
-		return nil
-	}
-	p := api.ApplyParams{FieldManager: fieldSuspend}
-	for _, o := range send {
-		if stop {
-			p.Objects = append(p.Objects, suspendOf(o, true))
-			continue
-		}
-		p.Objects = append(p.Objects, object.Object{APIVersion: o.APIVersion, Kind: o.Kind, Metadata: object.Meta{Name: o.Metadata.Name}})
-	}
-	var res apply.Result
-	if err := s.call(ctx, api.MethodApply, p, &res); err != nil {
-		return err
-	}
-	printChanges(s, res.Changes, false)
-	err = s.awaitAll(ctx, res.Runs, f.wait)
-	if terr := s.tookEffect(ctx, send, stop); err == nil {
-		err = terr
-	}
-	return err
+	return s.notOwned(ctx, probes, send, f.all)
 }
 
 // skip tells of an object that --all leaves out.
 func (s *session) skip(why string) {
-	say(s.env.Stdout, "%s\n", sudoers.Printable(msg(msgSkipped, why)))
+	s.env.note(sudoers.Printable(msg(msgSkipped, why)))
 }
 
 // suspendOf returns o as an apply of suspend alone declares it.
@@ -196,6 +207,7 @@ func (s *session) notOwned(ctx context.Context, probes, objs []object.Object, al
 		}
 		why := msg(id, c.Target.Kind+"/"+c.Target.Name, c.Owner)
 		if !all {
+			s.env.doc.warn(sudoers.Printable(why))
 			say(s.env.Stderr, "%s\n", sudoers.Printable(why))
 			continue
 		}
@@ -233,6 +245,11 @@ func (s *session) tookEffect(ctx context.Context, objs []object.Object, stop boo
 		done = "stopped"
 	}
 	var codes []int
+	var told []string
+	tell := func(code int, why string) {
+		codes, told = append(codes, code), append(told, sudoers.Printable(why))
+		s.env.fail(sudoers.Printable(why))
+	}
 	for _, o := range objs {
 		r, err := s.renderedOf(ctx, o)
 		if err != nil {
@@ -243,21 +260,25 @@ func (s *session) tookEffect(ctx context.Context, objs []object.Object, stop boo
 		}
 		name := o.Kind + "/" + o.Metadata.Name
 		if r.Generated["waiting"] != true {
-			codes = append(codes, ExitUsage)
-			say(s.env.Stderr, "up1x: %s\n", sudoers.Printable(msg(msgSuspendOverlay, name, done)))
+			tell(ExitUsage, msg(msgSuspendOverlay, name, done))
 			continue
 		}
 		// It keeps the spec that it rendered last.
-		codes = append(codes, ExitFailed)
 		var now object.Object
 		if err := s.call(ctx, api.MethodGet, api.GetParams{APIVersion: o.APIVersion, Kind: o.Kind, Name: o.Metadata.Name}, &now); err != nil {
 			return err
 		}
 		_, why := readyOf(now)
-		say(s.env.Stderr, "up1x: %s\n", sudoers.Printable(msg(msgSuspendWaits, name, done, why)))
+		tell(ExitFailed, msg(msgSuspendWaits, name, done, why))
 	}
-	if len(codes) > 0 {
-		return &exitError{code: worst(codes)}
+	code, text := worst(codes), strings.Join(told, "\n")
+	switch {
+	case code == ExitSucceeded:
+		return nil
+	case s.env.doc == nil:
+		return &exitError{code: code}
+	case code == ExitUsage:
+		return usage("%s", text)
 	}
-	return nil
+	return errors.New(text)
 }

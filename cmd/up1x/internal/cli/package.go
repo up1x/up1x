@@ -32,7 +32,7 @@ func cmdPackageBuild(ctx context.Context, env *Env, f *flags) error {
 	}
 	p, err := packages.LoadFile(ctx, dir, file)
 	if err != nil {
-		return usage("%v", err)
+		return wrongFile(err)
 	}
 	own, err := packages.LoadBundled(ctx, env.Bundles, env.Version, env.Build)
 	if err != nil {
@@ -46,7 +46,7 @@ func cmdPackageBuild(ctx context.Context, env *Env, f *flags) error {
 		say(env.Stderr, "warning: %v\n", w)
 	}
 	if err != nil {
-		return usage("%v", err)
+		return wrongFile(err)
 	}
 	if p.Spec.Plugin == nil {
 		say(env.Stdout, "%s\n%s\n", msg(msgPackageValid, p.Name(), p.Version, p.Digest), msg(msgPackageNoRelease))

@@ -92,42 +92,46 @@ func withFailing(t *testing.T) *world {
 	return w
 }
 
-// shortRun matches what a command says of the end of a Run that differs each time.
-var shortRun = regexp.MustCompile(`in [0-9.]+m?s \(run/…[0-9a-f]+\)`)
+// tookTime matches how long something took, with what fills its column up, and shortRun the id of
+// a Run in a command that up1x prints.
+var (
+	tookTime = regexp.MustCompile(`(?m)\b[0-9]+(m[0-9]+|\.[0-9])s( *$)?`)
+	shortRun = regexp.MustCompile(`(up1x logs|up1x run retry) [0-9a-f]{8}\b`)
+)
 
 // steady returns what a command said without what differs each time.
-func steady(text string) string { return shortRun.ReplaceAllString(text, "in T") }
+func steady(text string) string {
+	return shortRun.ReplaceAllString(tookTime.ReplaceAllString(text, "T"), "$1 ID")
+}
 
 func TestRunTellsHowEachStepEnded(t *testing.T) {
 	t.Parallel()
 	w := withFailing(t)
 	r := w.up1x(nil, "run", "ci")
-	const want = "test: Command/test run Succeeded in T\n" +
-		"kaput ***\nbroken: Command/broken run Failed in T\nup1x: ExitCode: sh exited with exit code 3\n" +
-		"Workflow/ci run Failed in T\nup1x: CallFailed: step broken failed: sh exited with exit code 3; the steps that succeeded: [test]\n"
+	const want = "  ✓ test      command/test          T\n" +
+		"  ✗ broken    command/broken        T   exit code 3\n      kaput ***\n\n" +
+		"✗ workflow/ci failed at broken after T\n" + "  go on from broken:  up1x run retry ID\n  the whole log:      up1x logs ID\n"
 	if got := steady(r.stderr); r.code != 1 || r.stdout != "" || got != want {
 		t.Errorf("run = %d %q %q, want 1 and\n%q", r.code, r.stdout, got, want)
 	}
 	// The error that is stored says it too.
-	if e := w.must("get", "run/"+runName(t, r.stderr), "-o", "yaml").stdout; !strings.Contains(e, "step broken failed: sh exited with exit code 3") || strings.Contains(e, "hunter2") {
+	if e := w.must("get", "run/"+w.runName(r.stderr), "-o", "yaml").stdout; !strings.Contains(e, "step broken failed: sh exited with exit code 3") || strings.Contains(e, "hunter2") {
 		t.Errorf("the Run = %s, want why its step failed", e)
 	}
 }
 
-func TestATerminalNamesTheLogOfTheStepThatFailed(t *testing.T) {
+func TestATerminalNamesTheLogOfWhatFailed(t *testing.T) {
 	t.Parallel()
 	w := withFailing(t)
 	for _, name := range []string{"ci", "outer"} {
 		p := w.onTerminal("run", name)
 		code := p.ends()
-		_, line, _ := strings.Cut(p.screen(), "Command/broken run \x1b[31mFailed")
-		line, _, _ = strings.Cut(line, "\n")
-		_, step, _ := strings.Cut(line, "(run/…")
-		step, _, _ = strings.Cut(step, ")")
-		if code != 1 || step == "" || strings.Count(p.screen(), "next: ") != 1 || !strings.HasSuffix(strings.TrimSpace(p.screen()), "next: up1x logs "+step) {
-			t.Errorf("run %s = %d, want it to end with the log of the step, %s:\n%s", name, code, step, p.screen())
+		whole := strings.TrimSpace(strings.ReplaceAll(p.screen(), "\r", ""))
+		id := runNameOf(w.lastRunOf(name))[28:]
+		if code != 1 || strings.Count(whole, "the whole log:") != 1 || !strings.HasSuffix(whole, " up1x logs "+id) {
+			t.Errorf("run %s = %d, want it to end with where its log is, %s:\n%s", name, code, id, p.screen())
 		}
-		if !strings.Contains(p.screen(), "kaput ***") || !strings.Contains(p.screen(), "sh exited with exit code 3") {
+		if !strings.Contains(p.screen(), "kaput ***") || !strings.Contains(p.screen(), "exit code 3") {
 			t.Errorf("run %s does not say why the step failed:\n%s", name, p.screen())
 		}
 	}
@@ -137,24 +141,22 @@ func TestATerminalShowsTheStepThatRuns(t *testing.T) {
 	t.Parallel()
 	w, gate := withSteps(t)
 	p := w.onTerminal("run", "held")
-	p.sees("Workflow/held run Running ")
-	p.sees("  slow: Command/slow run Running ")
+	p.sees("  ● slow      command/slow ")
 	if err := os.WriteFile(gate, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if code := p.ends(); code != 0 || !strings.Contains(p.screen(), "Command/slow run \x1b[32mSucceeded") {
+	if code := p.ends(); code != 0 || !strings.Contains(p.screen(), "✓\x1b[0m slow      command/slow ") {
 		t.Errorf("run = %d, want the end of the step:\n%s", code, p.screen())
 	}
 }
 
-func TestTheEndOfAWorkflowOfAWorkflowNamesTheDeepestStepThatFailed(t *testing.T) {
+func TestTheDeepestStepThatFailedIsToldBelowTheWorkflowThatRanIt(t *testing.T) {
 	t.Parallel()
 	w := withFailing(t)
 	r := w.up1x(nil, "run", "outer")
-	const want = "test: Command/test run Succeeded in T\n" +
-		"kaput ***\nbroken: Command/broken run Failed in T\nup1x: ExitCode: sh exited with exit code 3\n" +
-		"ci: Workflow/ci run Failed in T\nup1x: CallFailed: step broken failed: sh exited with exit code 3; the steps that succeeded: [test]\n" +
-		"Workflow/outer run Failed in T\nup1x: CallFailed: step ci failed: step broken failed: sh exited with exit code 3; the steps that succeeded: [test]\n"
+	const want = "  ✗ ci        workflow/ci           T\n" +
+		"      ✗ broken  command/broken        T   exit code 3\n          kaput ***\n\n" +
+		"✗ workflow/outer failed at ci after T\n  go on from ci:  up1x run retry ID\n  the whole log:  up1x logs ID\n"
 	if got := steady(r.stderr); r.code != 1 || r.stdout != "" || got != want {
 		t.Errorf("run = %d %q %q, want 1 and\n%q", r.code, r.stdout, got, want)
 	}
@@ -166,9 +168,9 @@ func TestEachOfTwoStepsThatFailSideBySideIsTold(t *testing.T) {
 	r := w.up1x(nil, "run", "both")
 	got := steady(r.stderr)
 	for _, want := range []string{
-		"kaput ***\nbroken: Command/broken run Failed in T\nup1x: ExitCode: sh exited with exit code 3\n",
-		"worse\nworse: Command/worse run Failed in T\nup1x: ExitCode: sh exited with exit code 4\n",
-		"up1x: CallFailed: step broken failed: sh exited with exit code 3; step worse failed: sh exited with exit code 4\n",
+		"  ✗ broken    command/broken        T   exit code 3\n      kaput ***\n",
+		"  ✗ worse     command/worse         T   exit code 4\n      worse\n",
+		"\n\n✗ workflow/both failed at broken after T\n",
 	} {
 		if r.code != 1 || strings.Count(got, want) != 1 {
 			t.Errorf("run = %d %q, want %q once", r.code, got, want)
@@ -182,14 +184,12 @@ func TestAPartOfACompositionThatFailsIsToldByRunAndByApply(t *testing.T) {
 	w.write("up1x.yaml", strings.Replace(failingRoot, "commands:\n", "apps: { shop: {} }\ncommands:\n", 1))
 	r := w.up1x(nil, "apply")
 	stdout := steady(r.stdout)
-	const step = "up1x: StartFailed: start ./***: "
-	if r.code != 1 || !strings.Contains(stdout, "Service/shop-web apply Failed in T\nApp/shop converge Failed in T\n") ||
-		!strings.HasPrefix(r.stderr, step) || !strings.Contains(r.stderr, "\nup1x: CallFailed: call web failed: start ./***: ") {
+	if r.code != 1 || !strings.Contains(stdout, "  ✗ app/shop converge       T\n      ✗ web   service/shop-web apply  T   start ./***: ") || r.stderr != "" {
 		t.Errorf("apply = %d %q %q, want why the Service failed", r.code, stdout, r.stderr)
 	}
 	r = w.up1x(nil, "run", "app/shop", "go")
-	const want = "kaput\ntell: Command/shop-cmd run Failed in T\nup1x: ExitCode: sh exited with exit code 7\n" +
-		"App/shop go Failed in T\nup1x: CallFailed: step tell failed: sh exited with exit code 7\n"
+	const want = "  ✗ tell      command/shop-cmd      T   exit code 7\n      kaput\n\n" +
+		"✗ app/shop go failed at tell after T\n  go on from tell:  up1x run retry ID\n  the whole log:    up1x logs ID\n"
 	if got := steady(r.stderr); r.code != 1 || r.stdout != "" || got != want {
 		t.Errorf("run = %d %q %q, want why the Command failed", r.code, r.stdout, got)
 	}
@@ -203,8 +203,8 @@ func TestASecretInTheErrorOfAStepIsShownNowhere(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := w.up1x(nil, "run", "tells")
-	const want = "kaput ***\nleaks: Command/leaks run Failed in T\nup1x: ExitCode: ./*** exited with exit code 6\n" +
-		"Workflow/tells run Failed in T\nup1x: CallFailed: step leaks failed: ./*** exited with exit code 6\n"
+	const want = "  ✗ leaks     command/leaks         T   exit code 6\n      kaput ***\n\n" +
+		"✗ workflow/tells failed at leaks after T\n  go on from leaks:  up1x run retry ID\n  the whole log:     up1x logs ID\n"
 	if got := steady(r.stderr); r.code != 1 || r.stdout != "" || got != want {
 		t.Errorf("run = %d %q %q, want 1 and\n%q", r.code, r.stdout, got, want)
 	}
@@ -221,12 +221,12 @@ func TestARetryTellsOnlyOfTheStepsThatItRuns(t *testing.T) {
 	t.Parallel()
 	w := withFailing(t)
 	r := w.up1x(nil, "run", "mends")
-	if got := steady(r.stderr); r.code != 1 || !strings.Contains(got, "Command/test run Succeeded in T\n") {
+	if got := steady(r.stderr); r.code != 1 || !strings.Contains(got, "  ✓ test      command/test          T\n") {
 		t.Fatalf("run = %d %q, want it to fail after the first step", r.code, r.stderr)
 	}
 	w.write("mended", "")
-	r = w.must("run", "retry", runName(t, r.stderr))
-	if got := steady(r.stderr); got != "again: Command/again run Succeeded in T\nWorkflow/mends run Succeeded in T\n" || r.stdout != "again: Succeeded\n" {
+	r = w.must("run", "retry", w.runName(r.stderr))
+	if got := steady(r.stderr); got != "  ✓ again     command/again         T\n\n✓ workflow/mends succeeded in T\n" || r.stdout != "  again: Succeeded\n" {
 		t.Errorf("retry = %q %q, want the step that ran alone, and the outputs of the Workflow", r.stdout, got)
 	}
 }
@@ -243,7 +243,7 @@ func TestApproveOfARunTellsHowEachStepEnded(t *testing.T) {
 	w.must("apply")
 	p := w.onTerminal("run", "asks")
 	p.sees("Who?")
-	if !strings.Contains(p.screen(), "Command/test run \x1b[32mSucceeded") {
+	if !strings.Contains(p.screen(), "✓\x1b[0m test      command/test") {
 		t.Errorf("the question comes before the end of the first step:\n%s", p.screen())
 	}
 	p.types(ctrlC)
@@ -251,7 +251,7 @@ func TestApproveOfARunTellsHowEachStepEnded(t *testing.T) {
 	p = w.onTerminal("approve", runNameOf(w.lastRunOf("asks")))
 	p.sees("Who?")
 	p.types("me\n")
-	if code := p.ends(); code != 0 || strings.Count(p.screen(), "Command/test run \x1b[32mSucceeded") != 2 {
+	if code := p.ends(); code != 0 || strings.Count(p.screen(), "command/test  ")-strings.Count(p.screen(), "● ") != 2 {
 		t.Errorf("approve = %d, want the end of both steps:\n%s", code, p.screen())
 	}
 }

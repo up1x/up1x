@@ -711,6 +711,35 @@ func TestListPagesGiveEveryObjectOnce(t *testing.T) {
 	}
 }
 
+func TestAListLeavesOutTheObjectsWithALabelAndStartsFromTheLast(t *testing.T) {
+	e := newEnv(t)
+	e.applyWorkspace()
+	c := e.connect("cli")
+	var all []object.Object
+	for name, labels := range map[string]map[string]string{"m0": nil, "m1": {"part": "a"}, "m2": {"env": "dev"}, "m3": {"env": "dev", "part": "b"}} {
+		m := machine(name)
+		m.Metadata.Labels = labels
+		all = append(all, m)
+	}
+	c.must(api.MethodApply, api.ApplyParams{Objects: all, SaveOnly: true}, nil)
+	for selector, want := range map[string]string{"": "m3 m2 m1 m0", "!part": "m2 m0", "env=dev, !part": "m2", "!part,!env": "m0", "part=a,!part": ""} {
+		var l api.List
+		c.must(api.MethodList, api.ListParams{APIVersion: machineAPI, Kind: "Machine", LabelSelector: selector, Reverse: true}, &l)
+		var got []string
+		for _, o := range l.Items {
+			got = append(got, o.Metadata.Name)
+		}
+		if s := strings.Join(got, " "); s != want {
+			t.Errorf("the objects that %q selects from the last one = %q, want %q", selector, s, want)
+		}
+	}
+	for _, selector := range []string{"part", "!", "!part=a", "part!=a", "=a", "!=a"} {
+		if err := c.call(api.MethodList, api.ListParams{APIVersion: machineAPI, Kind: "Machine", LabelSelector: selector}, nil); code(err) != jsonrpc.CodeInvalidParams {
+			t.Errorf("the labelSelector %q = %v, want InvalidParams", selector, err)
+		}
+	}
+}
+
 // A page ends before it outgrows a message, also when no limit is asked for.
 func TestAPageOfAListEndsBeforeItOutgrowsAMessage(t *testing.T) {
 	e := newEnv(t)

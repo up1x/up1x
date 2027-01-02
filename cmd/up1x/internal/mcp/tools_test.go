@@ -250,7 +250,7 @@ func TestTheRunsOfAnObjectComeInPages(t *testing.T) {
 	}
 	args["limit"], args["continue"] = 2, "more"
 	s.callForTest(t, "up1x_get", args)
-	want := api.ListParams{APIVersion: kinds.APIVersion, Kind: kinds.Run, LabelSelector: "up1x.dev/target=uid-1", Limit: defaultLimit}
+	want := api.ListParams{APIVersion: kinds.APIVersion, Kind: kinds.Run, LabelSelector: "up1x.dev/target=uid-1", Reverse: true, Limit: defaultRuns}
 	next := want
 	next.Limit, next.Continue = 2, "more"
 	if diff := cmp.Diff([]api.ListParams{want, next}, asked); diff != "" {

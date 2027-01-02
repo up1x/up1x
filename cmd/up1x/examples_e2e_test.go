@@ -88,14 +88,14 @@ func TestAnAgentReadsALampAndWaitsToTurnItOn(t *testing.T) {
 	w.write("up1x.yaml", strings.ReplaceAll(w.entry(), "http://127.0.0.1:8000", s.URL))
 	w.must("apply")
 	agent := []string{"UP1X_AGENT=1"}
-	if r := w.up1x(agent, "run", "kitchen"); r.code != 0 || r.stdout != "lit: false\n" {
+	if r := w.up1x(agent, "run", "kitchen"); r.code != 0 || r.stdout != "  lit: false\n" {
 		t.Errorf("run kitchen of an agent = %d %q %q, want what the lamp answers", r.code, r.stdout, r.stderr)
 	}
 	if r := w.up1x(agent, "run", "kitchen", "on"); r.code != 4 || turned.Load() != 0 {
 		t.Errorf("run kitchen on of an agent = %d %q, and the lamp was turned on %d times; want it to wait", r.code, r.stderr, turned.Load())
 	}
 	// The Policy of the example lets a person go on.
-	if r := w.up1x(nil, "run", "kitchen", "on"); r.code != 0 || r.stdout != "lit: true\n" || turned.Load() != 1 {
+	if r := w.up1x(nil, "run", "kitchen", "on"); r.code != 0 || r.stdout != "  lit: true\n" || turned.Load() != 1 {
 		t.Errorf("run kitchen on = %d %q %q, and the lamp was turned on %d times; want once", r.code, r.stdout, r.stderr, turned.Load())
 	}
 }
@@ -117,11 +117,11 @@ func TestTheReleaseOfTheExampleAsksForTheApprovalOfItsDeploy(t *testing.T) {
 	w.must(commands[0]...)
 	p := w.onTerminal(commands[1]...)
 	p.sees(question)
-	if !strings.Contains(p.screen(), ": run of Command/deploy, asked by ") {
+	if !strings.Contains(p.screen(), " deploy: command/deploy needs your approval ") {
 		t.Errorf("the question is not about deploy:\n%s", p.screen())
 	}
 	p.types("y\n")
-	if code := p.ends(); code != 0 || !strings.Contains(p.screen(), "Workflow/release run \x1b[32mSucceeded") {
+	if code := p.ends(); code != 0 || !strings.Contains(p.screen(), "✓\x1b[0m workflow/release succeeded") {
 		t.Errorf("the release = %d, want it to succeed:\n%s", code, p.screen())
 	}
 }
@@ -148,7 +148,7 @@ func TestTheReadmeShowsAWorkspaceThatWorks(t *testing.T) {
 		if r.code != 0 {
 			t.Errorf("%s = %d %q %q", command, r.code, r.stdout, r.stderr)
 		}
-		if asks := strings.Contains(r.stdout+r.stderr, "Approve run/"); asks != strings.HasPrefix(command, "up1x run kitchen on") {
+		if asks := strings.Contains(r.stdout+r.stderr, question); asks != strings.HasPrefix(command, "up1x run kitchen on") {
 			t.Errorf("%s asks for an approval: %v; want it only to turn the lamp on", command, asks)
 		}
 		n++
@@ -206,7 +206,7 @@ func TestCheckComparesAComposedKindWithTheKindsThatItUses(t *testing.T) {
 	} {
 		w.write(name, strings.Replace(string(data), tc.old, tc.wrong, 1))
 		r := w.up1x(nil, "check")
-		if out := r.stdout + r.stderr; r.code == 0 || !strings.Contains(out, name+":") || !strings.Contains(out, tc.want) {
+		if out := unwrapped(r.stdout) + r.stderr; r.code == 0 || !strings.Contains(out, name+":") || !strings.Contains(out, tc.want) {
 			t.Errorf("check with %s = %d %q, want %q", tc.wrong, r.code, out, tc.want)
 		}
 	}

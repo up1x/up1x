@@ -37,7 +37,7 @@ func withLogs(t *testing.T) (w *world, gate string) {
 }
 
 // agoRun matches what up1x logs says of a Run that differs each time.
-var agoRun = regexp.MustCompile(`[0-9]+[smhd] ago \(run/…[0-9a-f]+\)`)
+var agoRun = regexp.MustCompile(`[0-9]+[smhd] ago \([0-9a-f]+\)`)
 
 func TestLogsOfAnObjectAreThoseOfItsLastRun(t *testing.T) {
 	t.Parallel()
@@ -52,10 +52,10 @@ func TestLogsOfAnObjectAreThoseOfItsLastRun(t *testing.T) {
 	}
 	for _, name := range []string{"backup", "command/backup", "cmd/backup"} {
 		r := w.must("logs", name)
-		if want := "Command/backup run Succeeded AGO\ndone\n"; r.stdout != "backup of wednesday\n" || agoRun.ReplaceAllString(r.stderr, "AGO") != want {
+		if want := "✓ command/backup succeeded AGO\ndone\n"; r.stdout != "backup of wednesday\n" || agoRun.ReplaceAllString(r.stderr, "AGO") != want {
 			t.Errorf("logs %s = %q %q, want the last Run that was not dry, and %q", name, r.stdout, r.stderr, want)
 		}
-		if !strings.Contains(r.stderr, "(run/…"+last[len(last)-8:]+")\n") {
+		if !strings.Contains(r.stderr, "("+last[len(last)-8:]+")\n") {
 			t.Errorf("logs %s names another Run than %s: %q", name, last, r.stderr)
 		}
 	}
@@ -65,7 +65,7 @@ func TestLogsOfAnObjectAreThoseOfItsLastRun(t *testing.T) {
 	}
 
 	all := w.must("get", "command/backup", "--runs")
-	if lines := strings.Split(strings.TrimSpace(all.stdout), "\n"); len(lines) != 5 || !strings.HasPrefix(lines[0], "NAME") || strings.Contains(all.stdout, "Service") {
+	if lines := strings.Split(strings.TrimSpace(all.stdout), "\n"); len(lines) != 5 || !strings.HasPrefix(lines[0], "RUN ") || strings.Contains(all.stdout, "Service") {
 		t.Errorf("get command/backup --runs = %q, want a line for each of its four Runs", all.stdout)
 	}
 	if r := w.must("get", "command/idle", "--runs", "-o", "json"); !strings.Contains(r.stdout, `"items":[]`) {
@@ -97,12 +97,12 @@ func TestLogsSaysWhyItHasNoneOfAnObject(t *testing.T) {
 	outputs, _ := w.object("service/web")["status"].(map[string]any)["outputs"].(map[string]any)
 	file, _ := outputs["log"].(string)
 	for name, want := range map[string]string{
-		"idle":          "Command/idle has no Run whose log is kept",
-		"command/idle":  "Command/idle has no Run whose log is kept",
+		"idle":          "command/idle has no Run whose log is kept",
+		"command/idle":  "command/idle has no Run whose log is kept",
 		"twice":         `"twice" names more than one object: command/twice, workflow/twice`,
 		"bakup":         `did you mean "backup"?`,
 		"command/bakup": "did you mean command/backup?",
-		"service/web":   "what the program of Service/web writes is in " + file,
+		"service/web":   "what the program of service/web writes is in " + file,
 		"run/backup":    "invalid id reference",
 		"1a2b3c4d":      "run 1a2b3c4d: ",
 	} {
@@ -128,7 +128,7 @@ func TestLogsFollowsWhatRuns(t *testing.T) {
 	step, whole := w.onTerminal("logs", "slow", "--follow"), w.onTerminal("logs", "outer", "--follow")
 	step.sees("begun")
 	whole.sees("begun")
-	if !strings.Contains(step.screen(), "Command/slow run Running (run/…") {
+	if !strings.Contains(step.screen(), "● command/slow is running (") {
 		t.Errorf("logs --follow does not say what it follows:\n%s", step.screen())
 	}
 	if r := w.must("logs", "slow"); r.stdout != "begun\n" {
@@ -141,7 +141,7 @@ func TestLogsFollowsWhatRuns(t *testing.T) {
 		t.Errorf("logs --follow = %d, want the whole log:\n%s", code, step.screen())
 	}
 	// A program that does not end its last line leaves none for what follows.
-	if code := whole.ends(); code != 0 || !strings.Contains(whole.screen(), "begun\r\nover\r\nrelease: Workflow/release run ") ||
+	if code := whole.ends(); code != 0 || !regexp.MustCompile(`begun\r\nover\r\n  \S+ release   workflow/release +[0-9.]+s\r\n      \S+ one `).MatchString(whole.screen()) ||
 		strings.Count(whole.screen(), "begun") != 1 || strings.Count(whole.screen(), "third") != 1 || !strings.HasSuffix(whole.screen(), "third\r\n") {
 		t.Errorf("logs --follow of the Workflow = %d, want the logs of all its steps once:\n%s", code, whole.screen())
 	}
@@ -156,12 +156,12 @@ func TestLogsOfAWorkflowHaveThoseOfItsStepsInOrder(t *testing.T) {
 	}
 	w.must("run", "release")
 	r := w.must("logs", "release")
-	const steps = "one: Command/one run Succeeded AGO\ntwo: Command/two run Succeeded AGO\nthree: Command/three run Succeeded AGO\n"
-	if got := agoRun.ReplaceAllString(r.stderr, "AGO"); r.stdout != "first\nsecond\nthird\n" || got != "Workflow/release run Succeeded AGO\n"+steps {
+	const steps = "  ✓ one       command/one           T\n  ✓ two       command/two           T\n  ✓ three     command/three         T\n"
+	if got := steady(agoRun.ReplaceAllString(r.stderr, "AGO")); r.stdout != "first\nsecond\nthird\n" || got != "✓ workflow/release succeeded AGO\n"+steps {
 		t.Errorf("logs of the Workflow = %q %q, want those of its steps in order", r.stdout, got)
 	}
 	parent := runNameOf(w.lastRunOf("release"))
-	if r := w.must("logs", parent); r.stdout != "first\nsecond\nthird\n" || agoRun.ReplaceAllString(r.stderr, "AGO") != steps {
+	if r := w.must("logs", parent); r.stdout != "first\nsecond\nthird\n" || steady(r.stderr) != steps {
 		t.Errorf("logs of the Run = %q %q, want those of its steps", r.stdout, r.stderr)
 	}
 	table := strings.Split(strings.TrimSpace(w.must("get", "run/"+parent[len(parent)-8:], "--runs").stdout), "\n")

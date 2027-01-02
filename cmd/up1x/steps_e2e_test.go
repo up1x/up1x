@@ -57,8 +57,8 @@ func withSteps(t *testing.T) (w *world, gate string) {
 	return w, gate
 }
 
-// stepAwaits is what a command says of the step deploy, up to the name of its Run.
-const stepAwaits = "Command/deploy run awaits approval (run/…"
+// stepAwaits is what a command says of the step deploy, up to the command that answers.
+const stepAwaits = "? deploy: command/deploy awaits approval;"
 
 func TestAStepThatAwaitsAnApprovalEndsTheRunOfItsWorkflowWithoutATerminal(t *testing.T) {
 	t.Parallel()
@@ -76,13 +76,13 @@ func TestAStepThatAwaitsAnApprovalEndsTheRunOfItsWorkflowWithoutATerminal(t *tes
 			r := w.up1x(tc.env, "run", tc.workflow)
 			if tc.env != nil {
 				// An agent is asked about for each program.
-				if r.code != 4 || r.stdout != "" || !strings.Contains(r.stderr, " run awaits approval (run/…") {
+				if r.code != 4 || r.stdout != "" || !strings.Contains(r.stderr, " awaits approval;") {
 					t.Errorf("run = %d %q %q, want 4 and what approves the step", r.code, r.stdout, r.stderr)
 				}
 				return
 			}
-			step := awaited(t, r)
-			if r.stdout != "" || strings.Count(r.stderr, stepAwaits) != 1 || !strings.Contains(r.stderr, "Workflow/"+tc.workflow+" run Running (run/…") {
+			step := w.awaited(r)
+			if r.stdout != "" || strings.Count(r.stderr, stepAwaits) != 1 || !strings.Contains(r.stderr, "● workflow/"+tc.workflow+" is running (") {
 				t.Errorf("run = %q %q, want the step that awaits an approval once, and the Workflow", r.stdout, r.stderr)
 			}
 			if a := w.must("approve", step); a.stdout != "deployed\n" {
@@ -102,19 +102,19 @@ func TestAPersonAtTheTerminalIsAskedAboutAStepInPlace(t *testing.T) {
 		code             int
 		want             string
 	}{
-		"yes":                       {"release", "y\n", 0, "Workflow/release run \x1b[32mSucceeded"},
-		"no":                        {"release", "n\n", 1, "Workflow/release run \x1b[31mFailed"},
-		"later":                     {"release", "\n", 4, "Workflow/release run Running"},
-		"yes, two Workflows down":   {"outer", "y\n", 0, "Workflow/outer run \x1b[32mSucceeded"},
-		"no, two Workflows down":    {"outer", "n\n", 1, "Workflow/outer run \x1b[31mFailed"},
-		"later, two Workflows down": {"outer", ctrlD, 4, "Workflow/outer run Running"},
+		"yes":                       {"release", "y\n", 0, "✓\x1b[0m workflow/release succeeded"},
+		"no":                        {"release", "n\n", 1, "✗\x1b[0m workflow/release failed"},
+		"later":                     {"release", "\n", 4, "● workflow/release is running"},
+		"yes, two Workflows down":   {"outer", "y\n", 0, "✓\x1b[0m workflow/outer succeeded"},
+		"no, two Workflows down":    {"outer", "n\n", 1, "✗\x1b[0m workflow/outer failed"},
+		"later, two Workflows down": {"outer", ctrlD, 4, "● workflow/outer is running"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			w, _ := withSteps(t)
 			p := w.onTerminal("run", tc.workflow)
 			p.sees(question)
-			for _, want := range []string{"run of Command/deploy, asked by ", "why: the Policy ask asks first", `argv: ["echo","deployed"]`} {
+			for _, want := range []string{" deploy: command/deploy needs your approval ", "  because    the Policy ask asks first", "argv: echo deployed"} {
 				if !strings.Contains(p.screen(), want) {
 					t.Errorf("the question has no %q:\n%s", want, p.screen())
 				}
@@ -123,7 +123,7 @@ func TestAPersonAtTheTerminalIsAskedAboutAStepInPlace(t *testing.T) {
 			if code := p.ends(); code != tc.code || !strings.Contains(p.screen(), tc.want) || strings.Count(p.screen(), question) != 1 {
 				t.Errorf("run = %d, want %d after one question, and %q:\n%s", code, tc.code, tc.want, p.screen())
 			}
-			if later := strings.Contains(p.screen(), "\r\ndeploy: "+stepAwaits); later != (tc.code == 4) {
+			if later := strings.Contains(p.screen(), strings.Replace(stepAwaits, "?", "\r\n\x1b[33m?\x1b[0m", 1)); later != (tc.code == 4) {
 				t.Errorf("the command says that the step waits: %t\n%s", later, p.screen())
 			}
 			switch tc.code {
@@ -155,8 +155,8 @@ func TestAStepRejectedWithApproveSaysHowItsWorkflowIsRunAgain(t *testing.T) {
 	w, _ := withSteps(t)
 	for _, reject := range []bool{false, true} {
 		r := w.up1x(nil, "run", "outer")
-		step := awaited(t, r)
-		want := "without it Workflow/outer run may fail; up1x run retry " + runName(t, r.stderr) + " then asks again"
+		step := w.awaited(r)
+		want := "without it workflow/outer may fail; up1x run retry " + w.runName(r.stderr) + " then asks again"
 		said, code, denied := "", 0, 3
 		if reject {
 			denied = 0
@@ -184,7 +184,7 @@ func TestARunWhoseOutputGoesToAFileHasNoQuestionInIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if code != 4 || len(stdout) > 0 || strings.Contains(p.screen(), question) || !strings.Contains(p.screen(), stepAwaits) {
+	if code != 4 || len(stdout) > 0 || strings.Contains(p.screen(), question) || !strings.Contains(p.screen(), stepAwaits[2:]) {
 		t.Errorf("run = %d with the output %q, want 4, none, and what approves the step on the terminal:\n%s", code, stdout, p.screen())
 	}
 }
@@ -196,9 +196,9 @@ func TestAQuestionOfAWorkflowIsLeftForLater(t *testing.T) {
 		"      - { name: where, ask: { type: choice, prompt: Where, options: [staging, prod] } }\n"+
 		"      - { name: note, ask: { type: text, prompt: Note } }\n")
 	w.must("apply")
-	const waits = "Workflow/release run awaits an answer (run/…"
+	const waits = "workflow/release awaits an answer;"
 	r := w.up1x(nil, "run", "release")
-	run := awaited(t, r)
+	run := w.awaited(r)
 	if !strings.Contains(r.stderr, waits) {
 		t.Errorf("run without a terminal printed %q, want that it awaits an answer", r.stderr)
 	}
@@ -224,7 +224,7 @@ func TestAQuestionOfAWorkflowIsLeftForLater(t *testing.T) {
 			p.types(text)
 		}
 		code := p.ends()
-		later := strings.Contains(p.screen(), "\r\n"+waits) && strings.Contains(p.screen(), "run in a terminal: up1x approve "+run)
+		later := strings.Contains(p.screen(), "m "+waits) && strings.Contains(p.screen(), "run in a terminal: up1x approve "+run[len(run)-8:])
 		if code != tc.code || later != (tc.code == 4) || !strings.Contains(p.screen(), tc.asked) {
 			t.Errorf("approve answered %q = %d, want %d after %q:\n%s", tc.typed, code, tc.code, tc.asked, p.screen())
 		}
@@ -238,9 +238,9 @@ func TestAQuestionOfAWorkflowIsLeftForLater(t *testing.T) {
 	}
 	// A question that is rejected ends the Workflow, which asks it again in a retry.
 	_, run, _ = strings.CutLast(p.screen(), "up1x approve ")
-	run = strings.Fields(run)[0]
+	run = w.fullRun(strings.Fields(run)[0])
 	a := w.up1x(nil, "approve", run, "--reject")
-	if want := "up1x run retry " + run[len(run)-8:] + " asks again\n"; a.code != 0 || !strings.Contains(a.stderr, want) || !strings.Contains(a.stderr, "Workflow/release run Denied in ") {
+	if want := "up1x run retry " + run[len(run)-8:] + " asks again\n"; a.code != 0 || !strings.Contains(a.stderr, want) || !strings.Contains(a.stderr, "✗ workflow/release denied after ") {
 		t.Errorf("approve --reject = %d %q, want 0, how it ended and %q", a.code, a.stderr, want)
 	}
 	if r := w.up1x(nil, "run", "retry", run); r.code != 4 || !strings.Contains(r.stderr, waits) {
@@ -253,7 +253,7 @@ func TestAnAgentAtATerminalIsNeverAskedAboutAStep(t *testing.T) {
 	w, _ := withSteps(t)
 	w.env = append(w.env, "UP1X_AGENT=1")
 	p := w.onTerminal("run", "release")
-	if code := p.ends(); code != 4 || strings.Contains(p.screen(), question) || !strings.Contains(p.screen(), " run awaits approval (run/…") {
+	if code := p.ends(); code != 4 || strings.Contains(p.screen(), question) || !strings.Contains(p.screen(), " awaits approval;") {
 		t.Errorf("run = %d, want 4, what approves the step, and no question:\n%s", code, p.screen())
 	}
 }
@@ -264,14 +264,14 @@ func TestACommandThatWaitsGoesOnOnceAStepIsApprovedElsewhere(t *testing.T) {
 	out := filepath.Join(t.TempDir(), "stdout")
 	p := w.typing(exec.CommandContext(t.Context(), "sh", "-c", `exec "$0" run release --wait 1m </dev/null >"$1"`, built.up1x, out))
 	// An answer that comes before the command has seen the question leaves it nothing to tell.
-	p.sees(stepAwaits)
+	p.sees(stepAwaits[2:])
 	w.must("approve", w.deployStep())
 	code := p.ends()
 	stdout, err := os.ReadFile(out)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if code != 0 || string(stdout) != "deployed: Succeeded\n" || strings.Count(p.screen(), stepAwaits) != 1 || !strings.Contains(p.screen(), "Workflow/release run ") {
+	if code != 0 || string(stdout) != "  deployed: Succeeded\n" || strings.Count(p.screen(), stepAwaits[2:]) != 1 || !strings.Contains(p.screen(), "workflow/release succeeded ") {
 		t.Errorf("run = %d %q, want what the Workflow gives:\n%s", code, stdout, p.screen())
 	}
 }
@@ -298,16 +298,16 @@ func TestACommandWaitsForTheStepsThatStillRunBesidesOneThatAwaitsAnApproval(t *t
 	w, gate := withSteps(t)
 	// Without a terminal as its input it asks nothing.
 	p := w.typing(exec.CommandContext(t.Context(), "sh", "-c", `exec "$0" run both </dev/null`, built.up1x))
-	p.sees(stepAwaits)
+	p.sees(stepAwaits[2:])
 	time.Sleep(time.Second)
-	const ends = "Workflow/both run Running (run/…"
+	const ends = "● workflow/both is running ("
 	if strings.Contains(p.screen(), ends) {
 		t.Errorf("the command ends while a step runs:\n%s", p.screen())
 	}
 	if err := os.WriteFile(gate, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if code := p.ends(); code != 4 || strings.Count(p.screen(), stepAwaits) != 1 || !strings.Contains(p.screen(), ends) {
+	if code := p.ends(); code != 4 || strings.Count(p.screen(), stepAwaits[2:]) != 1 || !strings.Contains(p.screen(), ends) {
 		t.Errorf("run = %d, want 4 once the other step ended, and the approval told once:\n%s", code, p.screen())
 	}
 }
@@ -329,7 +329,7 @@ func TestACommandSaysWhichRunAStepWaitsFor(t *testing.T) {
 		t.Fatal(err)
 	}
 	<-first
-	if r := <-second; r.code != 0 || strings.Count(r.stderr, "Command/slow run waits for run/…") != 1 {
+	if r := <-second; r.code != 0 || strings.Count(r.stderr, "command/slow waits for ") != 1 {
 		t.Errorf("run = %d %q %q, want it to say once which Run its step waits for", r.code, r.stdout, r.stderr)
 	}
 }
@@ -355,8 +355,8 @@ func TestOnlyTheKernelSaysWhichRunIsAStep(t *testing.T) {
 	t.Parallel()
 	w, _ := withSteps(t)
 	r := w.up1x(nil, "run", "release")
-	step := awaited(t, r)
-	parent := runNameOf(w.object("run/" + runName(t, r.stderr)))
+	step := w.awaited(r)
+	parent := runNameOf(w.object("run/" + w.runName(r.stderr)))
 	list := func() (names []string) {
 		var got api.List
 		p := api.ListParams{APIVersion: kinds.APIVersion, Kind: kinds.Run, LabelSelector: kernelrun.LabelChildOf + "=" + parent, FieldSelector: "status.phase=AwaitingInput"}
@@ -418,8 +418,30 @@ func TestOnAServerAStepIsToldOnlyToWhoMaySeeItsTarget(t *testing.T) {
 	done := make(chan result, 1)
 	go func() { done <- joko.up1x("run", "release") }()
 	step := w.deployStep()
-	if r := joko.up1x("get", "runs"); r.code != 0 || strings.Contains(r.stdout, "deploy") {
-		t.Errorf("get runs by joko = %d %q %q, want no step", r.code, r.stdout, r.stderr)
+	// joko may list no Command, so that not even their number is told.
+	for _, args := range [][]string{{"get", "runs"}, {"get", "runs", "--all"}, {"get", "runs", "-o", "json"}} {
+		if r := joko.up1x(args...); r.code != 0 || !strings.Contains(r.stdout, "release") || strings.Contains(r.stdout, "command/deploy ") || strings.Contains(r.stdout, "up1x.dev/child-of") || r.stderr != "" {
+			t.Errorf("%q by joko = %d %q %q, want no step", args, r.code, r.stdout, r.stderr)
+		}
+	}
+	if r := ani.up1x("get", "runs"); r.code != 0 || strings.Contains(r.stdout, "deploy") || r.stderr != "2 steps are not shown; --all shows them\n" {
+		t.Errorf("get runs by ani = %d %q %q, want the two steps counted", r.code, r.stdout, r.stderr)
+	}
+	for who, steps := range map[string]int{"joko": 0, "siti": 2} {
+		p := siti
+		if who == "joko" {
+			p = joko
+		}
+		cmd := exec.CommandContext(t.Context(), built.up1x, "mcp")
+		cmd.Dir, cmd.Env = p.dir, p.env
+		a := startAgent(t, cmd)
+		list := a.call("up1x_list", `{"kind":"run","limit":1}`)
+		if len(list.Items) != 1 || list.Items[0].Target != "workflow/release" {
+			t.Fatalf("the last Run that the agent of %s lists = %+v, want the Workflow", who, list)
+		}
+		if got := a.call("up1x_get", `{"up1x_target":"run/`+list.Items[0].Run+`","subresource":"runs"}`).Items; len(got) != steps {
+			t.Errorf("the steps that the agent of %s lists = %+v", who, got)
+		}
 	}
 	time.Sleep(time.Second) // Several looks at what is below the Run.
 	if r := siti.up1x("approve", step); r.code != 0 {
@@ -431,15 +453,15 @@ func TestOnAServerAStepIsToldOnlyToWhoMaySeeItsTarget(t *testing.T) {
 
 	// Who may list the Runs of a Command knows that one waits, not what it runs.
 	r := ani.up1x("run", "release")
-	if awaited(t, r); strings.Count(r.stderr, stepAwaits) != 1 || strings.Contains(r.stdout+r.stderr, "echo") {
+	if w.awaited(r); strings.Count(r.stderr, stepAwaits) != 1 || strings.Contains(r.stdout+r.stderr, "echo") {
 		t.Errorf("run by ani = %d %q %q, want that the step waits, and nothing more", r.code, r.stdout, r.stderr)
 	}
 
 	// That Workflow waits still. Who runs it again learns that it does so for an answer only
 	// when they may know of the step that asks.
-	step = awaited(t, r)
+	step = w.awaited(r)
 	again := ani.up1x("run", "release")
-	if got := awaited(t, again); got != step || !strings.Contains(again.stderr, "Workflow/release run waits for run/…") {
+	if got := w.awaited(again); got != step || !strings.Contains(again.stderr, "workflow/release waits for ") {
 		t.Errorf("run by ani behind that = %d %q %q, want that it waits for the answer to %s", again.code, again.stdout, again.stderr, step)
 	}
 	said := filepath.Join(t.TempDir(), "stderr")
@@ -473,12 +495,12 @@ func TestOnAServerAStepIsToldOnlyToWhoMaySeeItsTarget(t *testing.T) {
 		step, log bool
 	}{"joko": {joko.up1x, false, false}, "ani": {ani.up1x, true, false}, "siti": {siti.up1x, true, true}} {
 		r := tc.up1x("run", "breaks")
-		if r.code != 1 || strings.Contains(r.stderr, "Command/broken run Failed") != tc.step || strings.Contains(r.stderr, "hidden") != tc.log ||
-			!strings.Contains(r.stderr, "up1x: CallFailed: step broken failed: sh exited with exit code 3\n") {
+		if r.code != 1 || strings.Contains(r.stderr, "✗ broken    command/broken") != tc.step || strings.Contains(r.stderr, "hidden") != tc.log ||
+			!strings.Contains(r.stderr, "✗ workflow/breaks failed at broken after ") {
 			t.Errorf("run by %s = %d %q %q, want the step told: %t, and its log: %t", who, r.code, r.stdout, r.stderr, tc.step, tc.log)
 		}
 	}
-	if r := ani.up1x("logs", "breaks"); r.code != 0 || !strings.Contains(r.stderr, "Command/broken run Failed ") || strings.Contains(r.stdout+r.stderr, "hidden") {
+	if r := ani.up1x("logs", "breaks"); r.code != 0 || !strings.Contains(r.stderr, "✗ broken    command/broken") || strings.Contains(r.stdout+r.stderr, "hidden") {
 		t.Errorf("logs by ani = %d %q %q, want the step without its log", r.code, r.stdout, r.stderr)
 	}
 

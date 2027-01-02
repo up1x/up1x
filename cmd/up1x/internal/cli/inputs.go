@@ -5,7 +5,7 @@ import (
 	"context"
 	"errors"
 	"os"
-	"regexp"
+	"slices"
 	"strings"
 
 	"go.yaml.in/yaml/v4"
@@ -17,6 +17,7 @@ import (
 	"github.com/up1x/up1x/kernel/render"
 	kernelrun "github.com/up1x/up1x/kernel/run"
 	"github.com/up1x/up1x/kernel/schema"
+	"github.com/up1x/up1x/kernel/similar"
 	"github.com/up1x/up1x/kernel/value"
 )
 
@@ -80,6 +81,8 @@ type runnable struct {
 	// or nil when the caller may not read it.
 	takes  bool
 	inputs *schema.Schema
+	// spec describes the spec of the object, when that is known.
+	spec schema.Node
 }
 
 // root returns what describes the inputs, which is nothing when that is not known.
@@ -96,6 +99,11 @@ func (s *session) toRun(ctx context.Context, ref api.Ref, action string) (r runn
 	var e api.Explanation
 	if s.call(ctx, api.MethodExplain, api.ExplainParams{APIVersion: ref.APIVersion, Kind: ref.Kind}, &e) != nil {
 		return r
+	}
+	if e.Schema != nil && e.Schema.Spec != nil {
+		if spec, err := schema.Compile(e.Schema.Spec); err == nil {
+			r.spec = spec.Root()
+		}
 	}
 	action = cmp.Or(action, e.DefaultAction)
 	for _, a := range e.Actions {
@@ -151,7 +159,7 @@ func (s *session) howToRun(ctx context.Context, err error, f *flags, p api.RunPa
 		if len(with) == 0 && args == "" {
 			return err
 		}
-		told.Message += msg(msgRunMissing, commandLine(f, p.Action, with, args))
+		told.Message += msg(msgRunMissing, commandLine(f, root, p.Action, with, args))
 	case kernelrun.ReasonUnknownAction:
 		// What stands where the action does was likely meant as an input of the default one.
 		r := s.toRun(ctx, p.Target, "")
@@ -166,17 +174,20 @@ func (s *session) howToRun(ctx context.Context, err error, f *flags, p api.RunPa
 		if len(names) != 1 {
 			names = root.Properties()
 		}
-		key, _, pair := strings.Cut(p.Action, "=")
+		key, text, pair := strings.Cut(p.Action, "=")
+		meant := declared(root, key)
 		line := ""
 		switch {
 		case len(names) == 1 && root.Property(names[0]).Flag(catalog.KeywordArgs):
-			line = commandLine(f, "", nil, shellWord(p.Action))
-		case pair && key != "":
-			line = commandLine(f, "", []string{shellWord(p.Action)}, "")
+			line = commandLine(f, root, "", nil, shellWord(p.Action))
+		case pair && meant != "":
+			line = commandLine(f, root, "", []string{shellWord(meant + "=" + text)}, "")
+		case pair && key != "" && len(names) == 1:
+			line = commandLine(f, root, "", []string{shellWord(names[0]) + "=<value>"}, "")
 		case len(names) == 1:
-			line = commandLine(f, "", []string{shellWord(names[0] + "=" + p.Action)}, "")
+			line = commandLine(f, root, "", []string{shellWord(names[0] + "=" + p.Action)}, "")
 		default:
-			line = commandLine(f, "", []string{"<name>=<value>"}, "")
+			line = commandLine(f, root, "", []string{"<name>=<value>"}, "")
 		}
 		told.Message += msg(msgRunGiveInput, line)
 	default:
@@ -188,9 +199,19 @@ func (s *session) howToRun(ctx context.Context, err error, f *flags, p api.RunPa
 // argumentsHere stands for what a person writes after --.
 const argumentsHere = "<argument>..."
 
+// declared returns the name of the input that name gives a value to, as root describes the
+// inputs: name itself when they may have it, or else the one that was likely meant, or "".
+func declared(root schema.Node, name string) string {
+	if root = root.WithBranches(); !root.Closed() || slices.Contains(root.Properties(), name) {
+		return name
+	}
+	return similar.Name(name, root.Properties())
+}
+
 // commandLine returns the up1x run of f with action, the inputs with and, after --, args.
-// The values of the other inputs may be secrets, so they are left for the person to write.
-func commandLine(f *flags, action string, with []string, args string) string {
+// The values of the other inputs may be secrets, so they are left for the person to write. One
+// that root, which describes the inputs, does not have is left out, or named as it was meant.
+func commandLine(f *flags, root schema.Node, action string, with []string, args string) string {
 	words := []string{program}
 	for _, g := range [][2]string{{"-C", f.dir}, {"-f", f.file}, {"-p", f.project}, {"--context", f.context}} {
 		if g[1] != "" {
@@ -204,12 +225,17 @@ func commandLine(f *flags, action string, with []string, args string) string {
 	if action != "" {
 		words = append(words, shellWord(action))
 	}
+	given := map[string]bool{"": true}
 	for _, w := range with {
 		words = append(words, "--with", w)
+		name, _, _ := strings.Cut(w, "=")
+		given[strings.TrimPrefix(name, "'")] = true
 	}
 	for _, kv := range f.with {
 		name, _, _ := strings.Cut(kv, "=")
-		words = append(words, "--with", shellWord(name)+"=<value>")
+		if name = declared(root, name); !given[name] {
+			words, given[name] = append(words, "--with", shellWord(name)+"=<value>"), true
+		}
 	}
 	if f.inputs != "" {
 		words = append(words, "--inputs", shellWord(f.inputs))
@@ -224,14 +250,4 @@ func commandLine(f *flags, action string, with []string, args string) string {
 		words = append(words, "--", args)
 	}
 	return strings.Join(words, " ")
-}
-
-var plainWord = regexp.MustCompile(`^[A-Za-z0-9_@%+=:,./-]+$`)
-
-// shellWord returns text as one word of a shell.
-func shellWord(text string) string {
-	if plainWord.MatchString(text) {
-		return text
-	}
-	return "'" + strings.ReplaceAll(text, "'", `'\''`) + "'"
 }

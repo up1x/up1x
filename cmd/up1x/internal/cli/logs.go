@@ -6,8 +6,8 @@ import (
 	"errors"
 	"slices"
 	"strings"
-	"time"
 
+	"github.com/up1x/up1x/cmd/up1x/internal/outcome"
 	"github.com/up1x/up1x/cmd/up1x/internal/steps"
 	"github.com/up1x/up1x/kernel/api"
 	"github.com/up1x/up1x/kernel/ids"
@@ -18,9 +18,21 @@ import (
 )
 
 func cmdLogs(ctx context.Context, s *session, f *flags) error {
-	name, err := s.loggedRun(ctx, f.args[0])
+	if f.follow && f.output != "" {
+		return usage("--follow prints a log as it comes, and -o one document; give one of them")
+	}
+	name, err := s.runOr(ctx, f.args[0], s.lastRun)
 	if err != nil {
 		return err
+	}
+	if f.output != "" {
+		reader := s.reader()
+		reader.Whole = true
+		r, err := reader.Read(ctx, name, nil)
+		if err != nil {
+			return err
+		}
+		return s.print(r)
 	}
 	out := &written{Writer: s.env.Stdout}
 	s.program = out
@@ -28,12 +40,12 @@ func cmdLogs(ctx context.Context, s *session, f *flags) error {
 	if f.follow {
 		until = name
 	}
-	return s.printLogs(ctx, name, until, out)
+	return s.printLogs(ctx, name, until, 0, nil, out)
 }
 
-// loggedRun returns the name of the Run whose log text asks for: the Run that it names, or
-// else the last one on the object that it names.
-func (s *session) loggedRun(ctx context.Context, text string) (string, error) {
+// runOr returns the name of the Run that text names, or else what of returns for the object
+// that it names. An id that more than one Run has is an error, whatever else has that name.
+func (s *session) runOr(ctx context.Context, text string, of func(context.Context, api.Ref) (string, error)) (string, error) {
 	if kind, name, ok := strings.Cut(text, "/"); ok {
 		k, err := s.kind(ctx, kind)
 		if err != nil {
@@ -46,13 +58,16 @@ func (s *session) loggedRun(ctx context.Context, text string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		return s.lastRun(ctx, ref)
+		return of(ctx, ref)
 	}
 	var noRun error
-	if _, err := ids.Resolve(strings.TrimPrefix(text, "…"), nil); !errors.Is(err, ids.ErrInvalidRef) {
+	if _, err := ids.Resolve(text, nil); !errors.Is(err, ids.ErrInvalidRef) {
 		var name string
 		if name, noRun = s.runName(ctx, text); noRun == nil {
 			return name, nil
+		}
+		if ue, ok := errors.AsType[*usageError](noRun); ok && ue.ambiguous {
+			return "", noRun
 		}
 	}
 	ref, err := s.runTarget(ctx, text)
@@ -62,21 +77,25 @@ func (s *session) loggedRun(ctx context.Context, text string) (string, error) {
 		}
 		return "", err
 	}
-	return s.lastRun(ctx, ref)
+	return of(ctx, ref)
+}
+
+// runPage is a page of a list of Runs.
+type runPage struct {
+	Items           []runObject `json:"items"`
+	ResourceVersion string      `json:"resourceVersion"`
+	Continue        string      `json:"continue"`
 }
 
 // lastRun returns the name of the last Run on the object ref that is no dry run, and says on
 // standard error which that is. A Service has a log of its program instead, and the error
 // then says where.
-//
-// shortcut: it reads every Run of the object; let api/list give the newest first when an
-// object keeps so many that this takes long.
 func (s *session) lastRun(ctx context.Context, ref api.Ref) (string, error) {
 	var o object.Object
 	if err := s.call(ctx, api.MethodGet, api.GetParams{Ref: ref}, &o); err != nil {
 		return "", err
 	}
-	name := sudoers.Printable(o.Kind + "/" + o.Metadata.Name)
+	name := sudoers.Printable(outcome.Target(o.Kind, o.Metadata.Name))
 	out, _ := o.Status["outputs"].(map[string]any)
 	if file, _ := out["log"].(string); file != "" {
 		return "", usage("%s", msg(msgLogsFile, name, sudoers.Printable(file)))
@@ -84,33 +103,58 @@ func (s *session) lastRun(ctx context.Context, ref api.Ref) (string, error) {
 	if host, _ := out["host"].(string); host != "" && out["container"] != nil {
 		return "", usage("%s", msg(msgLogsDocker, name, sudoers.Printable(host)))
 	}
-	runs, err := steps.List(ctx, s.call, kernelrun.LabelTarget+"="+o.Metadata.UID, "")
+	r, err := s.newestRun(ctx, o.Metadata.UID)
 	if err != nil {
 		return "", err
 	}
-	for _, r := range slices.Backward(runs) {
-		if !r.Spec.DryRun {
-			s.sayLogOf(r)
-			return r.Metadata.Name, nil
-		}
+	if r == nil {
+		return "", usage("%s", msg(msgLogsNone, name))
 	}
-	return "", usage("%s", msg(msgLogsNone, name))
+	say(s.env.Stderr, "%s %s\n", s.sign(signOf(r.Status.Phase)), standsText(*r))
+	return r.Metadata.Name, nil
 }
 
-// sayLogOf says on standard error that the log of the Run r comes.
-func (s *session) sayLogOf(r runObject) {
-	phase := string(r.Status.Phase)
-	if at, err := time.Parse(time.RFC3339Nano, r.Status.FinishedAt); err == nil {
-		phase = msg(msgPhaseAgo, phase, shortDuration(time.Since(at)))
+// newestRun returns the last Run on the object uid that is no dry run, or nil without one.
+func (s *session) newestRun(ctx context.Context, uid string) (*runObject, error) {
+	p := api.ListParams{APIVersion: kinds.APIVersion, Kind: kinds.Run, LabelSelector: kernelrun.LabelTarget + "=" + uid, Reverse: true, Limit: 20}
+	for {
+		var page runPage
+		if err := s.call(ctx, api.MethodList, p, &page); err != nil {
+			return nil, err
+		}
+		for i := range page.Items {
+			if !page.Items[i].Spec.DryRun {
+				return &page.Items[i], nil
+			}
+		}
+		if p.Continue = page.Continue; p.Continue == "" {
+			return nil, nil //nolint:nilnil // the caller says that there is none
+		}
 	}
-	say(s.env.Stderr, "%s\n", msg(msgRunEnded, titleOf(r), phase, shortID(r.Metadata.Name)))
+}
+
+// standsText tells how the Run r stands or ended and when, with its id.
+func standsText(r runObject) string {
+	text := titleOf(r) + " " + word(r.Status.Phase)
+	if at, ok := timeOf(r.Status.FinishedAt); ok {
+		text += " " + ago(at)
+	}
+	return text + " (" + shortID(r.Metadata.Name) + ")"
+}
+
+// sayLogOfStep says on standard error with line, that of a step, that its log comes on out.
+func (s *session) sayLogOfStep(line string, out *written) {
+	if out.inLine && s.env.isTerminal(s.env.Stdout) {
+		line, out.inLine = "\n"+line, false
+	}
+	say(s.env.Stderr, "%s\n", line)
 }
 
 // printLogs prints on out the log of the Run named name, and then those of its steps, in the
-// order they were made, each after a line on standard error that says which. Unless until is
-// empty, it goes on until the Run ends, or the one named until, which it is a step of: a step
-// may await an answer for long after that.
-func (s *session) printLogs(ctx context.Context, name, until string, out *written) error {
+// order they were made, each after its line on standard error. These are steps at level of list,
+// which is nil for that of the Run itself. Unless until is empty, it goes on until the Run ends,
+// or the one named until, which it is a step of: a step may await an answer for long after that.
+func (s *session) printLogs(ctx context.Context, name, until string, level int, list *stepList, out *written) error {
 	var own shownLog
 	told := map[string]bool{}
 	for {
@@ -131,17 +175,17 @@ func (s *session) printLogs(ctx context.Context, name, until string, out *writte
 		if err != nil {
 			return err
 		}
+		if list == nil && len(below) > 0 {
+			list = s.listOf(ctx, r)
+		}
 		for _, step := range below {
 			if told[step.Metadata.Name] {
 				continue
 			}
 			told[step.Metadata.Name] = true
-			if out.inLine && s.env.isTerminal(s.env.Stdout) {
-				say(s.env.Stderr, "\n")
-			}
-			s.sayLogOf(step)
+			s.sayLogOfStep(s.stepRow(list, level, stepName(r, step), step, s.noteOf(step, nil)), out)
 			// On a server the caller may know of a step and not read it.
-			if err := s.printLogs(ctx, step.Metadata.Name, until, out); err != nil && !steps.Refused(err) {
+			if err := s.printLogs(ctx, step.Metadata.Name, until, level+1, list, out); err != nil && !steps.Refused(err) {
 				return err
 			}
 		}
@@ -183,7 +227,7 @@ func (s *session) runsOf(ctx context.Context, ref api.Ref, format string) error 
 		list.Items = slices.DeleteFunc(list.Items, func(o object.Object) bool { return o.Metadata.Labels[kernelrun.LabelResolvesFor] != "" })
 	}
 	if format != "" {
-		return s.print(list, format)
+		return s.printAPI(list)
 	}
 	k, err := s.kind(ctx, kinds.Run)
 	if err != nil {

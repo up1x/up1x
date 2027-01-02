@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"os/exec"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -96,8 +97,8 @@ func TestCheckTellsWhatToLookAtAndFailsOnAnError(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
 	w.must("apply")
-	if r := w.must("check"); r.stdout != "" {
-		t.Errorf("check of the example printed\n%s\nwant nothing", r.stdout)
+	if r := w.must("check"); r.stdout != "✓ no errors\n" {
+		t.Errorf("check of the example printed\n%s\nwant that there are no errors", r.stdout)
 	}
 	if r := w.must("check", "-o", "json"); r.stdout != "{\"findings\":[]}\n" {
 		t.Errorf("check -o json of the example = %q, want no findings", r.stdout)
@@ -107,7 +108,7 @@ func TestCheckTellsWhatToLookAtAndFailsOnAnError(t *testing.T) {
 	w.write("up1x.yaml", strings.Replace(hello, "argv: [echo, hello from up1x]", "argv: [cat, ~/.ssh/config]", 1))
 	before, stored := tree(t, w.repo), w.object("command/hello")
 	r := w.up1x([]string{"UP1X_AGENT=1"}, "check")
-	if r.code != 0 || !strings.Contains(r.stdout, "warning: SecretInLog: Command/hello names .ssh") || !strings.HasPrefix(r.stdout, "up1x.yaml:") || !strings.Contains(r.stdout, "\n  set logs: ephemeral\n") {
+	if out := unwrapped(r.stdout); r.code != 0 || !strings.HasPrefix(out, "! up1x.yaml:") || !strings.Contains(out, "  command/hello names .ssh") || !strings.Contains(out, " (SecretInLog) set logs: ephemeral\n\n✓ no errors, 1 warning\n") {
 		t.Errorf("check by an agent = %d %q %q, want 0 and a warning with its place and what to do", r.code, r.stdout, r.stderr)
 	}
 	if diff := cmp.Diff(before, tree(t, w.repo)); diff != "" {
@@ -129,6 +130,11 @@ func TestCheckTellsWhatToLookAtAndFailsOnAnError(t *testing.T) {
 		}
 	}
 }
+
+// unwrapped returns text, what up1x check printed, with each finding in one line.
+func unwrapped(text string) string { return wrapped.ReplaceAllString(text, " $1") }
+
+var wrapped = regexp.MustCompile(`\n  (\S)`)
 
 // watcher is up1x get -w while it runs.
 type watcher struct {
@@ -262,9 +268,10 @@ func TestGetWatchPrintsEventsUntilTheKernelStops(t *testing.T) {
 	if code == 0 {
 		t.Error("get -w -o json = 0 once the kernel stopped, want a failure")
 	}
-	if len(lines) < 2 {
-		t.Errorf("get -w -o json printed %q, want a line for each change", lines)
+	if len(lines) < 3 || !strings.HasPrefix(lines[len(lines)-1], `{"error":`) {
+		t.Fatalf("get -w -o json printed %q, want a line for each change and the error that ended it", lines)
 	}
+	lines = lines[:len(lines)-1]
 	for _, l := range lines {
 		var ev struct{ Type string }
 		if err := json.Unmarshal([]byte(l), &ev); err != nil || ev.Type != "MODIFIED" {
@@ -276,10 +283,10 @@ func TestGetWatchPrintsEventsUntilTheKernelStops(t *testing.T) {
 		t.Error("get -w -o yaml = 0 once the kernel stopped, want a failure")
 	}
 	docs, err := yamlval.Parse("events", []byte(strings.Join(lines, "\n")))
-	if err != nil || len(docs) < 2 {
+	if err != nil || len(docs) < 3 || docs[len(docs)-1].Value["error"] == nil {
 		t.Fatalf("get -w -o yaml printed %d documents, %v:\n%s", len(docs), err, strings.Join(lines, "\n"))
 	}
-	for _, d := range docs {
+	for _, d := range docs[:len(docs)-1] {
 		if d.Value["type"] != "MODIFIED" {
 			t.Errorf("get -w -o yaml printed the event %v, want a MODIFIED", d.Value)
 		}

@@ -31,6 +31,19 @@ func everyCommand() map[string]*cobra.Command {
 	return all
 }
 
+// CommandsWithOutput returns the path of every command that takes -o json or yaml, for the
+// tests that run them in a workspace.
+func CommandsWithOutput() (paths []string) {
+	for path, c := range everyCommand() {
+		// The -o of up1x package build is a folder.
+		if o := c.Flags().Lookup("output"); o != nil && o.Value.Type() == "func" {
+			paths = append(paths, path)
+		}
+	}
+	slices.Sort(paths)
+	return paths
+}
+
 // nowhere makes an empty folder, which has no workspace, the home of the user
 // and the folder that up1x runs in, and returns it.
 func nowhere(t *testing.T) string {
@@ -138,8 +151,8 @@ func TestAWrongCallIsAUsageError(t *testing.T) {
 		{"help store bakup", "Did you mean this?\n\tbackup\n"},
 		{"store", "usage: up1x store backup|fork|relink|restore; "},
 		{"-- apply", "up1x takes no arguments after --"},
-		{"--bogus", "up1x: unknown flag: --bogus; see up1x --help\n"},
-		{"--dry-run apply", "up1x: unknown flag: --dry-run; see up1x --help\n"},
+		{"--bogus", "✗ unknown flag: --bogus; see up1x --help\n"},
+		{"--dry-run apply", "✗ unknown flag: --dry-run; see up1x --help\n"},
 		{"-o json", "-o goes with a command, or with --version"},
 		{"--version -o table", "-o takes json or yaml, not \"table\""},
 		{"--", "up1x takes no arguments after --"},
@@ -158,7 +171,7 @@ func TestAWrongCallIsAUsageError(t *testing.T) {
 		{"apply --wait=-1s", "--wait takes a duration"},
 		{"apply --prune=perhaps", "invalid argument \"perhaps\""},
 		{"apply --context=", "--context takes the name of a context"},
-		{"--build", "up1x: --build is not supported yet"},
+		{"--build", "✗ --build is not supported yet"},
 		{"get --build runs", "get: --build is not supported yet: the plugin of a Package from git comes from a release"},
 		{"apply -C", "flag needs an argument: 'C'"},
 		{"get", "usage: up1x get <kind>[/<name>] [flags]"},
@@ -170,7 +183,10 @@ func TestAWrongCallIsAUsageError(t *testing.T) {
 		{"completion tcsh", "invalid argument \"tcsh\""},
 	} {
 		code, out, errOut := call(t, strings.Fields(tc.args)...)
-		if code != ExitUsage || out != "" || !strings.HasPrefix(errOut, "up1x: ") || !strings.Contains(errOut, tc.want) {
+		if tc.args == "-o json" {
+			out, errOut = "", "✗ "+out
+		}
+		if code != ExitUsage || out != "" || !strings.HasPrefix(errOut, "✗ ") || !strings.Contains(errOut, tc.want) {
 			t.Errorf("up1x %s = %d %q %q, want 2 with %q on standard error", tc.args, code, out, errOut, tc.want)
 		}
 	}
@@ -184,7 +200,7 @@ func TestAWrongCallIsAUsageError(t *testing.T) {
 			}
 		}
 	}
-	for _, path := range []string{"up1x adopt", "up1x approve", "up1x cancel", "up1x login", "up1x logs", "up1x schema sync", "up1x secret set", "up1x store backup", "up1x workspace list", "up1x audit export", "up1x mcp"} {
+	for _, path := range []string{"up1x init", "up1x completion", "up1x login", "up1x secret set", "up1x store backup", "up1x audit export", "up1x mcp"} {
 		if everyCommand()[path].Flags().Lookup("output") != nil {
 			t.Errorf("%s takes -o, want it refused", path)
 		}

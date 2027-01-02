@@ -42,10 +42,10 @@ func TestATableHasTheColumnsOfItsKindReadyAndTheAge(t *testing.T) {
 		service("db", map[string]any{"build": map[string]any{"context": "."}}, map[string]any{"type": "Ready", "status": "False"}),
 		service("new", nil),
 	)
-	want := "NAME|IMAGE|PORTS|BUILD|READY|AGE\n" +
-		"web|nginx|8080:80,127.0.0.1:9:9|-|True|0s\n" +
-		"db|-|-|{\"context\":\".\"}|False|0s\n" +
-		"new|-|-|-|-|0s\n"
+	want := "NAME|IMAGE|PORTS|BUILD|READY|CREATED\n" +
+		"web|nginx|8080:80,127.0.0.1:9:9|-|True|0s ago\n" +
+		"db|-|-|{\"context\":\".\"}|False|0s ago\n" +
+		"new|-|-|-|-|0s ago\n"
 	if got != want {
 		t.Errorf("table =\n%s\nwant\n%s", got, want)
 	}
@@ -56,6 +56,40 @@ func TestATableOfObjectsWithoutTheConditionReadyDoesNotTellIt(t *testing.T) {
 	run := object.Object{Kind: kinds.Run, Metadata: object.Meta{Name: ids.New(), UID: ids.New()}, Status: map[string]any{"conditions": []any{map[string]any{"type": "WaitingForLock", "status": "True"}}}}
 	if got := tableText(&api.KindInfo{}, run); strings.Contains(got, "READY") {
 		t.Errorf("table = %q, want no READY", got)
+	}
+}
+
+func TestATableOfRunsNamesWhatAskedForThem(t *testing.T) {
+	t.Parallel()
+	run := func(phase, onBehalfOf string) object.Object {
+		spec := map[string]any{"target": map[string]any{"kind": "Deploy", "name": "test"}, "action": "ship", "principal": "user:dev"}
+		if onBehalfOf != "" {
+			spec["onBehalfOf"] = onBehalfOf
+		}
+		return object.Object{Kind: kinds.Run, Metadata: object.Meta{Name: ids.New()}, Spec: spec, Status: map[string]any{
+			"phase": phase, "startedAt": "2026-12-01T10:00:00Z", "finishedAt": "2026-12-01T10:00:03.61Z",
+		}}
+	}
+	got := tableText(
+		&api.KindInfo{APIVersion: kinds.APIVersion, Names: kinds.Names{Kind: kinds.Run}},
+		run("Succeeded", ""), run("Failed", "trigger.events.up1x.dev/nightly"), run("AwaitingInput", "service/web"), object.Object{Kind: kinds.Run, Metadata: object.Meta{Name: ids.New()}},
+	)
+	want := "RUN|TARGET|ACTION|PHASE|BY|WHEN|TOOK\n" +
+		"ID|deploy/test|ship|Succeeded|user:dev|0s ago|3.6s\n" +
+		"ID|deploy/test|ship|Failed|trigger/nightly|0s ago|3.6s\n" +
+		"ID|deploy/test|ship|AwaitingInput|service/web|0s ago|-\n" +
+		"ID|-|-|-|-|0s ago|-\n"
+	if got = regexp.MustCompile(`(?m)^[0-9a-f]{8}`).ReplaceAllString(got, "ID"); got != want {
+		t.Errorf("table =\n%s\nwant\n%s", got, want)
+	}
+}
+
+func TestATimeToComeIsTold(t *testing.T) {
+	t.Parallel()
+	for d, want := range map[time.Duration]string{50*time.Hour + time.Minute: "in 2d", -3 * time.Hour: "3h ago"} {
+		if got := when(time.Now().Add(d)); got != want {
+			t.Errorf("when of %v from now = %q, want %q", d, got, want)
+		}
 	}
 }
 
@@ -80,9 +114,6 @@ func TestAnAgeHasOneUnit(t *testing.T) {
 		if got := shortDuration(d); got != want {
 			t.Errorf("shortDuration(%v) = %s, want %s", d, got, want)
 		}
-	}
-	if got := ageOfObject(object.Object{}); got != "-" {
-		t.Errorf("the age of an object without a uid = %s, want -", got)
 	}
 }
 

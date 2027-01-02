@@ -121,7 +121,7 @@ func TestTheGuideToAKindEndsWithItsExamples(t *testing.T) {
 	// What the page says of the next applies.
 	w.write("pages/index.html", "<h1>Hi</h1>\n")
 	w.must("check")
-	if r := w.must("apply", "--dry-run"); !strings.Contains(r.stdout, "Bundle/pages") {
+	if r := w.must("apply", "--dry-run"); !strings.Contains(r.stdout, "  ~ bundle/pages  ") {
 		t.Errorf("apply --dry-run = %q %q, want the Bundle whose folder changed", r.stdout, r.stderr)
 	}
 	// The path of the folder is that from the workspace, wherever one applies.
@@ -134,7 +134,7 @@ func TestTheGuideToAKindEndsWithItsExamples(t *testing.T) {
 	}
 	entry, _, _ := strings.Cut(w.entry(), "sites:")
 	w.write("up1x.yaml", entry)
-	if r := w.must("apply"); !strings.Contains(r.stdout, "Site/blog remove Succeeded") {
+	if r := w.must("apply"); !strings.Contains(r.stdout, "✓ site/blog remove") {
 		t.Errorf("apply without the site = %q, want it removed", r.stdout)
 	}
 	if _, err := os.Stat(site); err == nil {

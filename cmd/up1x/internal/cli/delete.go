@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/up1x/up1x/cmd/up1x/internal/outcome"
 	"github.com/up1x/up1x/kernel/api"
 	"github.com/up1x/up1x/kernel/apply"
 	"github.com/up1x/up1x/kernel/jsonrpc"
@@ -41,29 +42,28 @@ type confirmedRun struct{ uid, action, traits string }
 // command shows what goes, in one table, and asks once for all of it: the yes
 // approves the Runs of the delete too.
 func cmdDelete(ctx context.Context, s *session, f *flags) error {
-	return s.answering(f, func() (any, error) { return s.delete(ctx, f) })
+	return s.answering(ctx, f, func() (*apply.WorkspaceResult, error) { return s.delete(ctx, f) })
 }
 
 // delete is cmdDelete, and returns what the API answered, or nil when nothing was
 // deleted.
-func (s *session) delete(ctx context.Context, f *flags) (any, error) {
+func (s *session) delete(ctx context.Context, f *flags) (*apply.WorkspaceResult, error) {
 	if f.all == (len(f.args) > 0) {
 		return nil, usage("name the objects, or give --all")
 	}
 	if f.all && s.agent {
-		say(s.env.Stderr, "up1x: %s\n", msg(msgAgentDeleteAll))
-		return nil, &exitError{code: ExitDenied}
+		return nil, &deniedError{msg(msgAgentDeleteAll)}
 	}
 	refs, err := s.toDelete(ctx, f)
 	if err != nil {
 		return nil, err
 	}
 	if len(refs) == 0 {
-		say(s.env.Stdout, "%s\n", msg(msgNoChanges))
-		return &apply.Result{}, nil
+		conclude(s, "", false, nil)
+		return &apply.WorkspaceResult{}, nil
 	}
 	if f.dryRun {
-		return s.dryDelete(ctx, refs, f)
+		return s.dryDelete(ctx, refs)
 	}
 	// Once it asked, it asks about whatever the delete is by then too.
 	asks := f.all || len(refs) > 1
@@ -74,7 +74,7 @@ func (s *session) delete(ctx context.Context, f *flags) (any, error) {
 		}
 		asks = asks || plan.lasting > 0
 		if asks {
-			if err := s.confirmDelete(ctx, &plan, f); err != nil {
+			if err := s.confirmDelete(ctx, &plan); err != nil {
 				return nil, err
 			}
 		}
@@ -92,25 +92,22 @@ func (s *session) delete(ctx context.Context, f *flags) (any, error) {
 			return nil, err
 		}
 		if asks {
-			return &res, s.awaitDelete(ctx, res, &plan, f)
+			return resultOf(res), s.awaitDelete(ctx, res, &plan, f)
 		}
-		if f.output == "" {
-			printChanges(s, res.Changes, false)
-		}
-		return &res, s.awaitDelete(ctx, res, nil, f)
+		printChanges(s, res.Changes, false)
+		return resultOf(res), s.awaitDelete(ctx, res, nil, f)
 	}
 }
 
 // dryDelete prints what the delete of refs would do.
-func (s *session) dryDelete(ctx context.Context, refs []render.ObjectRef, f *flags) (any, error) {
+func (s *session) dryDelete(ctx context.Context, refs []render.ObjectRef) (*apply.WorkspaceResult, error) {
 	var res apply.Result
 	if err := s.call(ctx, api.MethodDelete, api.DeleteParams{Targets: refs, DryRun: true}, &res); err != nil {
 		return nil, err
 	}
-	if f.output == "" {
-		printChanges(s, res.Changes, false)
-	}
-	return &res, nil
+	printChanges(s, res.Changes, false)
+	conclude(s, "", true, res.Changes)
+	return resultOf(res), nil
 }
 
 // toDelete returns the objects that f names, each once, or with --all every object
@@ -254,19 +251,17 @@ func (s *session) partsOf(ctx context.Context, ref render.ObjectRef) (string, er
 }
 
 // confirmDelete shows the table of plan and asks for a yes to all of it.
-func (s *session) confirmDelete(ctx context.Context, plan *deletePlan, f *flags) error {
-	if f.output != "" {
-		return usage("-o goes with --dry-run for a delete that asks first")
-	}
+func (s *session) confirmDelete(ctx context.Context, plan *deletePlan) error {
 	printRows(s.env.Stdout, plan.rows)
 	if len(plan.others) > 0 {
 		say(s.env.Stdout, "\n")
 		printChanges(s, plan.others, false)
 	}
 	if !s.interactive() {
-		return usage("%s", msg(msgDeleteNeedsConfirm))
+		return &usageError{msg: msg(msgDeleteNeedsConfirm), details: planned(&apply.WorkspaceResult{Changes: slices.Concat(plan.res.Changes, plan.others)})}
 	}
 	say(s.env.Stdout, "\n")
+	s.listed = false
 	if yes, err := s.ask(ctx, plan.question()); err != nil {
 		return err
 	} else if !yes {
@@ -324,6 +319,7 @@ func (s *session) awaitDelete(ctx context.Context, res apply.Result, plan *delet
 			}
 		}
 	}
+	all := res.Changes
 	res.Changes = gone
 	codes, err := s.awaitEach(ctx, runs, f.wait)
 	if errors.Is(err, errOtherDelete) {
@@ -332,6 +328,7 @@ func (s *session) awaitDelete(ctx context.Context, res apply.Result, plan *delet
 	if err != nil {
 		return err
 	}
+	conclude(s, "", false, all)
 	s.tellDeclared(ctx, res.Changes, runs, codes)
 	return s.exit(codes)
 }
@@ -387,7 +384,7 @@ func (s *session) tellDeclared(ctx context.Context, changes []apply.Change, runs
 		if slices.ContainsFunc(ex.Objects, func(o object.Object) bool {
 			return o.APIVersion == c.Target.APIVersion && o.Kind == c.Target.Kind && o.Metadata.Name == c.Target.Name
 		}) {
-			back = append(back, c.Target.Kind+"/"+c.Target.Name)
+			back = append(back, outcome.Target(c.Target.Kind, c.Target.Name))
 		}
 	}
 	if len(back) > 0 {

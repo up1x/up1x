@@ -298,9 +298,11 @@ func (rs *rights) patched(name string, key object.Key, err error) error {
 // mayTell reports whether a refusal may name the object of key, and what it
 // holds, to the principal: it sent the object, or may get it as it was.
 func (rs *rights) mayTell(key object.Key) bool {
-	if rs.sent[key] {
-		return true
-	}
+	return rs.sent[key] || rs.knew(key)
+}
+
+// knew reports whether the principal may get the object of key as the apply found it.
+func (rs *rights) knew(key object.Key) bool {
 	rec, ok := rs.before[key]
 	err := store.ErrNotFound
 	if ok {
@@ -352,6 +354,7 @@ func (a *Applier) unpatching(ctx context.Context, tx *store.Tx, req DeleteReques
 	if err := neededToGo(ctx, tx, c.judge, overlays, changes); err != nil {
 		return nil, err
 	}
+	dropRewrites(changes)
 	res.Changes, res.Runs = append(res.Changes, changes...), append(res.Runs, openRuns(changes)...)
 	if rs != nil {
 		// The principal named these.

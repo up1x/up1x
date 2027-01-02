@@ -275,8 +275,8 @@ func TestDiffMatchesItsSchema(t *testing.T) {
 	res := e.apply(root, upik, e.object("Host", "build", `{"image": "dev:2", "workdir": "/src"}`), e.object("Command", "deploy", `{"host": "host/build"}`))
 	matchesSchema(t, spec.DiffSchema(), res)
 	want := []apply.PatchOp{
-		{Op: "remove", Path: "/env"},
-		{Op: "replace", Path: "/image", Value: "dev:2"},
+		{Op: "remove", Path: "/env", Was: map[string]any{"A": "1"}},
+		{Op: "replace", Path: "/image", Value: "dev:2", Was: "dev:1"},
 		{Op: "add", Path: "/workdir", Value: "/src"},
 	}
 	if diff := cmp.Diff(want, res.Changes[0].Diff); diff != "" {

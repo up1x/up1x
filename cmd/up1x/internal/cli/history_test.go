@@ -40,7 +40,7 @@ func TestHistoryAndRevertOfAnObjectOfTheFiles(t *testing.T) {
 	}
 	lines := strings.Split(w.must("history", "m/m1").stdout, "\n")
 	if len(lines) != 4 || !strings.HasPrefix(lines[0], "REVISION   PRINCIPAL") ||
-		!strings.HasPrefix(lines[1], "1          user:") || !strings.HasPrefix(lines[2], "2          agent:") || !strings.Contains(lines[2], "up1x.yaml") {
+		!strings.HasPrefix(lines[1], "1          user:") || !strings.HasPrefix(lines[2], "2          agent:") || !strings.Contains(lines[2], "up1x.yaml") || !strings.HasSuffix(lines[1], " ago") {
 		t.Errorf("history printed\n%s\nwant a revision of the user, then one of the agent", strings.Join(lines, "\n"))
 	}
 	out := w.must("history", "m/m1", "--revision", "1").stdout
@@ -62,11 +62,11 @@ func TestRevertWaitsForItsConverge(t *testing.T) {
 	w := applied(t)
 	w.save("m2", 1)
 	w.save("m2", 2)
-	if r := w.must("revert", "m/m2", "--to", "1", "--save-only"); r.stdout != "update Machine/m2\n  replace /size 1\n" {
+	if r := w.must("revert", "m/m2", "--to", "1", "--save-only"); r.stdout != "  ~ machine/m2\n      size: 2 -> 1\n\n✓ 1 updated\n" {
 		t.Errorf("revert --save-only printed %q, want no Run", r.stdout)
 	}
 	r := w.must("revert", "m/m2", "--to", "2")
-	if !strings.HasPrefix(r.stdout, "update Machine/m2 (apply)\n  replace /size 2\nMachine/m2 apply Succeeded in ") || !strings.Contains(r.stdout, "Succeeded") {
+	if !strings.HasPrefix(r.stdout, "  ~ machine/m2\n      size: 1 -> 2\n\n  ✓ machine/m2 apply ") {
 		t.Errorf("revert printed %q, want the converge Succeeded", r.stdout)
 	}
 	if out := w.must("get", "m/m2").stdout; !strings.Contains(out, "m2     2      ") {

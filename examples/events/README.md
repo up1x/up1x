@@ -16,9 +16,9 @@ the first Run is there:
 
 ```console
 $ up1x get runs
-NAME              KIND      TARGET   ACTION   PHASE       PRINCIPAL   AGE
-run/…c6a13b64     Host      local    probe    Succeeded   user:dev    1m
-run/…fbd8e6c5     Command   note     run      Succeeded   user:dev    7s
+RUN        TARGET         ACTION   PHASE       BY                      WHEN     TOOK
+c6a13b64   host/local     probe    Succeeded   user:dev                1m ago   0.0s
+fbd8e6c5   command/note   run      Succeeded   trigger/note-the-time   7s ago   0.0s
 ```
 
 After a no it goes on until 10 minutes after your last command. `up1x kernel install-service`

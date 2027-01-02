@@ -97,10 +97,10 @@ func TestStepsPassAPasswordToProgramsAndNothingShowsIt(t *testing.T) {
 		if err := os.Remove(filepath.Join(w.ws, "got")); err != nil {
 			t.Fatal(err)
 		}
-		if tt.args[1] != "through" && r.stdout != "text: \"***\"\n" && r.stdout != "text: ***\n" {
+		if tt.args[1] != "through" && r.stdout != "  text: \"***\"\n" && r.stdout != "  text: ***\n" {
 			t.Errorf("run %s gave %q, want the password masked", tt.args[1], r.stdout)
 		}
-		logs := w.must("logs", runName(t, r.stderr))
+		logs := w.must("logs", w.runName(r.stderr))
 		for _, line := range []string{"out ***\n", "*** ***\n", "login ***\n", "gone ***\n"} {
 			if !strings.Contains(logs.stdout, line) {
 				t.Errorf("logs of %s = %q, want %q", tt.args[1], logs.stdout, line)
@@ -112,7 +112,7 @@ func TestStepsPassAPasswordToProgramsAndNothingShowsIt(t *testing.T) {
 		w.wantNoPassword(r.stdout, r.stderr, logs.stdout, logs.stderr)
 	}
 	// An approval shows the reference.
-	run := awaited(t, w.up1x([]string{"UP1X_AGENT=1"}, "run", "wrap/site", "through", "--with", "password="+typedPassword))
+	run := w.awaited(w.up1x([]string{"UP1X_AGENT=1"}, "run", "wrap/site", "through", "--with", "password="+typedPassword))
 	w.wantNoPassword(w.must("get", "run/"+run, "-o", "json").stdout)
 
 	r := w.up1x(nil, "run", "dump/site", "shown")
@@ -217,13 +217,13 @@ func TestAProgramGetsTheSecretThatTheStepBeforeItGave(t *testing.T) {
 		if err := os.Remove(filepath.Join(w.ws, "got")); err != nil {
 			t.Fatal(err)
 		}
-		logs := w.must("logs", runName(t, r.stderr))
+		logs := w.must("logs", w.runName(r.stderr))
 		if !strings.Contains(logs.stdout, "push ***\n") || !strings.Contains(logs.stdout, "logout ***\n") {
 			t.Errorf("logs of %s = %q, want the token masked", target, logs.stdout)
 		}
 		w.wantNoPassword(r.stdout, r.stderr, logs.stdout, logs.stderr)
 	}
-	run := awaited(t, w.up1x([]string{"UP1X_AGENT=1"}, "run", "ship/site", "push"))
+	run := w.awaited(w.up1x([]string{"UP1X_AGENT=1"}, "run", "ship/site", "push"))
 	w.wantNoPassword(w.must("get", "run/"+run, "-o", "json").stdout)
 	for action, want := range map[string]string{"forge": "input /secrets/TOKEN refers to key value of Secret db", "shown": "step push: with: /stdin holds a reference to a Secret"} {
 		r := w.up1x(nil, "run", "ship/site", action)

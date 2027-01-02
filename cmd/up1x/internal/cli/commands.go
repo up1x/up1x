@@ -13,8 +13,6 @@ import (
 	"strings"
 	"time"
 
-	"go.yaml.in/yaml/v4"
-
 	"github.com/up1x/up1x/cmd/up1x/internal/rules"
 	"github.com/up1x/up1x/cmd/up1x/internal/steps"
 	"github.com/up1x/up1x/kernel/api"
@@ -38,7 +36,7 @@ const pollInterval = 100 * time.Millisecond
 // cmdApply applies the files of the workspace, or the manifests of -f, and waits for the
 // Runs that this makes.
 func cmdApply(ctx context.Context, s *session, f *flags) error {
-	return s.answering(f, func() (any, error) {
+	return s.answering(ctx, f, func() (*apply.WorkspaceResult, error) {
 		if f.manifests != nil {
 			return s.applyManifests(ctx, f)
 		}
@@ -48,7 +46,7 @@ func cmdApply(ctx context.Context, s *session, f *flags) error {
 
 // applyFiles is cmdApply, and returns what the API answered, or nil when nothing was
 // applied.
-func (s *session) applyFiles(ctx context.Context, f *flags) (any, error) {
+func (s *session) applyFiles(ctx context.Context, f *flags) (*apply.WorkspaceResult, error) {
 	layer, err := s.layer(f)
 	if err != nil {
 		return nil, err
@@ -76,7 +74,7 @@ func (s *session) applyFiles(ctx context.Context, f *flags) (any, error) {
 			return nil, errors.New(msg(msgAgentNoConfirm))
 		case !s.interactive():
 			printTable(s, res.NeedsConfirmation)
-			return nil, usage("%s", msg(msgNeedsConfirm))
+			return nil, &usageError{msg: msg(msgNeedsConfirm), details: res.NeedsConfirmation}
 		}
 		printTable(s, res.NeedsConfirmation)
 		if yes, err := s.ask(ctx, msg(msgConfirmQuestion)); err != nil {
@@ -90,36 +88,37 @@ func (s *session) applyFiles(ctx context.Context, f *flags) (any, error) {
 			return nil, err
 		}
 	}
-	if f.output == "" {
-		printChanges(s, res.Changes, false, res.Held...)
-		if res.PrunePostponed > 0 {
-			say(s.env.Stdout, "%s\n", msg(msgPrunePostponed, res.PrunePostponed))
-		}
-		printWarnings(s, unsaid(res.Warnings, warned))
+	shown := res.Changes
+	if !f.dryRun {
+		shown = withoutProject(shown)
 	}
+	printChanges(s, shown, false, res.Held...)
+	if res.PrunePostponed > 0 {
+		s.listed = true
+		say(s.env.Stdout, "%s\n", msg(msgPrunePostponed, res.PrunePostponed))
+	}
+	printWarnings(s, unsaid(res.Warnings, warned))
 	stop, _ := s.tellWaits(ctx, api.CheckParams{Entry: p.Entry, Layer: p.Layer, NoLayer: p.NoLayer}, res.Changes)
 	if f.dryRun {
+		conclude(s, "", true, res.Changes)
 		return &res, nil
 	}
 	s.tellServiceLeft(res.NoneActive)
-	return &res, s.awaitApply(ctx, f, res.Changes, &res.Runs, stop)
+	return &res, s.awaitApply(ctx, f, shown, res.Runs, stop)
 }
 
 // awaitApply waits for runs, the Runs of an apply that made changes, and for those that follow
-// from them, which it adds to runs. It sums the apply up, and offers the kernel service for
+// from them. It sums the apply up, and offers the kernel service for
 // stop, what tellWaits returned.
-func (s *session) awaitApply(ctx context.Context, f *flags, changes []apply.Change, runs *[]string, stop []string) error {
-	all, codes, err := s.awaitWith(ctx, *runs, f.wait, true)
+func (s *session) awaitApply(ctx context.Context, f *flags, changes []apply.Change, runs, stop []string) error {
+	codes, err := s.awaitWith(ctx, runs, f.wait, true)
 	if err != nil {
 		return err
 	}
-	*runs = all
-	printSummary(s, changes, all, codes)
-	if f.output == "" {
-		// The kernel stops for it, so no Run is waited for any more.
-		if err := s.offerService(ctx, stop); err != nil {
-			return err
-		}
+	conclude(s, msg(msgApplied), false, changes)
+	// The kernel stops for it, so no Run is waited for any more.
+	if err := s.offerService(ctx, stop); err != nil {
+		return err
 	}
 	return s.exit(codes)
 }
@@ -151,8 +150,7 @@ func (s *session) tellWaits(ctx context.Context, p api.CheckParams, changes []ap
 		if !slices.Contains(toldByApply, x.Code) || len(of) == 0 {
 			continue
 		}
-		printWarnings(s, []string{x.Message})
-		say(s.env.Stderr, "  %s\n", sudoers.Printable(x.Suggestion))
+		s.env.warn(sudoers.Printable(x.Message), sudoers.Printable(x.Suggestion))
 		if x.Code == check.StopsWithKernel && slices.ContainsFunc(of, func(name string) bool { return started[name] }) {
 			stop = append(stop, x.Object)
 		}
@@ -182,7 +180,7 @@ func unsaid(warnings, said []string) []string {
 
 func printWarnings(s *session, warnings []string) {
 	for _, w := range warnings {
-		say(s.env.Stderr, "warning: %s\n", sudoers.Printable(w))
+		s.env.warn(sudoers.Printable(w))
 	}
 }
 
@@ -192,7 +190,7 @@ func cmdTrust(ctx context.Context, s *session, f *flags) error {
 		return err
 	}
 	if f.output != "" {
-		return s.print(res, f.output)
+		return s.print(res)
 	}
 	s.tellTrust(res)
 	trusted, err := s.agentsTrusted()
@@ -315,50 +313,76 @@ func cmdGet(ctx context.Context, s *session, f *flags) error {
 	if err != nil {
 		return err
 	}
+	if f.all && (hasName || !isRunKind(k)) {
+		return usage("usage: up1x get runs --all")
+	}
 	s.warnNotLoaded()
 	if hasName {
-		ref := api.Ref{APIVersion: k.APIVersion, Kind: k.Names.Kind, Name: name}
-		s.typed = append(s.typed, ref)
-		if k.Names.Kind == kinds.Run {
-			if ref.Name, err = s.runName(ctx, name); err != nil {
-				return err
-			}
-		}
-		if f.watch {
-			return s.watch(ctx, k, ref.Name, f.output)
-		}
-		if f.rendered {
-			return s.rendered(ctx, ref, f.output)
-		}
-		if f.runs {
-			return s.runsOf(ctx, ref, f.output)
-		}
-		var raw jsontext.Value
-		if err := s.call(ctx, api.MethodGet, api.GetParams{Ref: ref}, &raw); err != nil {
-			return err
-		}
-		if f.output != "" {
-			return s.printRaw(raw, f.output)
-		}
-		var o object.Object
-		if err := value.Unmarshal(raw, &o); err != nil {
-			return err
-		}
-		printObjects(s, k, []object.Object{o})
-		return nil
+		return s.getOne(ctx, k, name, f)
 	}
 	if f.watch {
-		return s.watch(ctx, k, "", f.output)
+		return s.watch(ctx, k, "", f.all || !isRunKind(k))
 	}
 	list, err := s.listAll(ctx, k.APIVersion, k.Names.Kind)
 	if err != nil {
 		return err
 	}
 	if f.output != "" {
-		return s.print(list, f.output)
+		return s.printAPI(list)
 	}
-	printObjects(s, k, list.Items)
+	printList(s, k, list.Items, f.all)
 	return nil
+}
+
+// getOne prints the object of the kind k called name, or what f asks for of it.
+func (s *session) getOne(ctx context.Context, k *api.KindInfo, name string, f *flags) error {
+	ref := api.Ref{APIVersion: k.APIVersion, Kind: k.Names.Kind, Name: name}
+	s.typed = append(s.typed, ref)
+	if k.Names.Kind == kinds.Run {
+		var err error
+		if ref.Name, err = s.runName(ctx, name); err != nil {
+			return err
+		}
+	}
+	if f.watch {
+		return s.watch(ctx, k, ref.Name, true)
+	}
+	if f.rendered {
+		return s.rendered(ctx, ref)
+	}
+	if f.runs {
+		return s.runsOf(ctx, ref, f.output)
+	}
+	var raw jsontext.Value
+	if err := s.call(ctx, api.MethodGet, api.GetParams{Ref: ref}, &raw); err != nil {
+		return err
+	}
+	if f.output != "" {
+		return s.printRaw(raw)
+	}
+	var o object.Object
+	if err := value.Unmarshal(raw, &o); err != nil {
+		return err
+	}
+	printObjects(s, k, []object.Object{o})
+	return nil
+}
+
+// printList writes the table of objs, every object of the kind k. Without all, it leaves out the
+// steps of Runs, and says on standard error how many there are.
+func printList(s *session, k *api.KindInfo, objs []object.Object, all bool) {
+	n := len(objs)
+	if isRunKind(k) && !all {
+		objs = slices.DeleteFunc(objs, isStep)
+	}
+	printObjects(s, k, objs)
+	switch hidden := n - len(objs); hidden {
+	case 0:
+	case 1:
+		say(s.env.Stderr, "%s\n", msg(msgStepNotShown))
+	default:
+		say(s.env.Stderr, "%s\n", msg(msgStepsNotShown, hidden))
+	}
 }
 
 // cmdAdopt takes over the resources of objects that another Store marked,
@@ -375,14 +399,16 @@ func cmdAdopt(ctx context.Context, s *session, f *flags) error {
 		}
 		p.Targets = append(p.Targets, render.ObjectRef{APIVersion: ref.APIVersion, Kind: ref.Kind, Name: ref.Name})
 	}
-	var res apply.AdoptResult
-	if err := s.call(ctx, api.MethodAdopt, p, &res); err != nil {
-		return err
-	}
-	for _, sk := range res.Skipped {
-		say(s.env.Stdout, "%s\n", sudoers.Printable(msg(msgSkipped, sk.Message)))
-	}
-	return s.awaitAll(ctx, res.Runs, f.wait)
+	return s.answering(ctx, f, func() (*apply.WorkspaceResult, error) {
+		var res apply.AdoptResult
+		if err := s.call(ctx, api.MethodAdopt, p, &res); err != nil {
+			return nil, err
+		}
+		for _, sk := range res.Skipped {
+			s.skip(sk.Message)
+		}
+		return &apply.WorkspaceResult{Runs: res.Runs}, s.awaitAll(ctx, res.Runs, f.wait)
+	})
 }
 
 func cmdRun(ctx context.Context, s *session, f *flags) error {
@@ -406,9 +432,6 @@ func cmdRun(ctx context.Context, s *session, f *flags) error {
 	var res api.RunResult
 	if err := s.call(ctx, api.MethodRun, p, &res); err != nil {
 		return s.howToRun(ctx, err, f, p)
-	}
-	if f.output != "" && f.dryRun {
-		return s.print(res, f.output)
 	}
 	return s.awaitRun(ctx, res.Run.Metadata.Name, f, false)
 }
@@ -537,6 +560,9 @@ func cmdApprove(ctx context.Context, s *session, f *flags) error {
 	if err != nil || len(runs) == 0 {
 		return err
 	}
+	if s.env.doc != nil {
+		return s.approveForDocument(ctx, f, runs, value)
+	}
 	// Of one Run that no apply made, standard output is what up1x run would write there.
 	alone, back := false, func() {}
 	if f.applyID == "" && len(runs) == 1 {
@@ -585,6 +611,40 @@ func cmdApprove(ctx context.Context, s *session, f *flags) error {
 	return err
 }
 
+// approveForDocument is cmdApprove with -o of runs, which get the answer value: the document has
+// how the one Run stands that the command names, or all those of the apply that it names.
+func (s *session) approveForDocument(ctx context.Context, f *flags, runs []string, value string) error {
+	rejected, err := s.answerRuns(ctx, runs, value, f.reject)
+	_, awaits := errors.AsType[*exitError](err)
+	if err != nil && !awaits {
+		return err
+	}
+	if s.refused != nil {
+		// Another answer counted, so the command goes on.
+		s.env.doc.warn(errorText(s.refused))
+	}
+	if f.reject && !awaits {
+		runs = rejected
+	}
+	wait := func() error {
+		if awaits {
+			// What is left needs a terminal.
+			return err
+		}
+		return s.awaitAll(ctx, runs, f.wait)
+	}
+	if f.applyID == "" {
+		err = s.printOutcome(ctx, runs[0], wait())
+	} else {
+		err = s.answering(ctx, f, func() (*apply.WorkspaceResult, error) { return &apply.WorkspaceResult{Runs: runs}, wait() })
+	}
+	if _, ended := errors.AsType[*exitError](err); f.reject && !awaits && ended {
+		// That they are Denied is what was asked for.
+		return nil
+	}
+	return err
+}
+
 // answerRuns gives each of runs the answer value, or rejects it, as up1x approve does, and
 // returns those that were rejected. It fails when an Input still waits for an answer typed
 // at a terminal, or no answer counted and the person left none for later.
@@ -610,27 +670,6 @@ func (s *session) answerRuns(ctx context.Context, runs []string, value string, r
 		return nil, usage("no Input awaits an answer")
 	}
 	return rejected, nil
-}
-
-func cmdCancel(ctx context.Context, s *session, f *flags) error {
-	name, err := s.runName(ctx, f.args[0])
-	if err != nil {
-		return err
-	}
-	var res api.RunResult
-	if err := s.call(ctx, api.MethodCancel, api.CancelParams{Run: name}, &res); err != nil {
-		return err
-	}
-	// A Run being invoked is only asked to stop, and one the caller may not
-	// read has no status.
-	text := msg(msgCancelRequested, shortID(name))
-	if res.Run.Status["phase"] == string(kinds.PhaseCancelled) {
-		text = msg(msgRunCancelled, shortID(name))
-	} else if res.Run.Status["cancelling"] == true {
-		text = msg(msgCancelFinally, shortID(name), ids.Short(name, nil))
-	}
-	say(s.env.Stdout, "%s\n", text)
-	return nil
 }
 
 // askInputs asks the person at the terminal about each pending approval of
@@ -829,8 +868,8 @@ func (s *session) answerRun(ctx context.Context, name, value string, reject bool
 				continue
 			}
 			if reject && unknown(in) {
-				err := usage("%s", msg(msgUnknownReject, shortID(name), ids.Short(name, nil)))
-				say(s.env.Stderr, "up1x: %s\n", err)
+				err := usage("%s", msg(msgUnknownReject, shortID(name), shortID(name)))
+				s.env.fail(err.Error())
 				s.refused = cmp.Or(s.refused, err)
 				continue
 			}
@@ -887,7 +926,7 @@ func (s *session) answerOf(ctx context.Context, name string, in inputObject, val
 		return p, true, nil
 	}
 	if !s.interactive() {
-		say(s.env.Stdout, "%s\n", msg(msgAwaitingInput, shortID(name), name))
+		say(s.env.Stdout, "%s\n", msg(msgAwaitingInput, shortID(name), shortID(name)))
 		return p, false, nil
 	}
 	p.Value, err = s.readAnswer(ctx, in)
@@ -1010,7 +1049,7 @@ func (s *session) runsOfApply(ctx context.Context, ref string) ([]string, error)
 // runName returns the full name of the Run that ref names: its full id, a
 // tail of at least 6 hex digits, or a unique prefix.
 func (s *session) runName(ctx context.Context, ref string) (string, error) {
-	ref = strings.TrimPrefix(strings.TrimPrefix(ref, "run/"), "…")
+	ref = strings.TrimPrefix(ref, "run/")
 	if ids.Valid(ref) {
 		return ref, nil
 	}
@@ -1024,13 +1063,14 @@ func (s *session) runName(ctx context.Context, ref string) (string, error) {
 	}
 	name, err := ids.Resolve(ref, names)
 	if err != nil {
-		return "", usage("run %s: %v", ref, err)
+		_, ambiguous := errors.AsType[*ids.AmbiguousError](err)
+		return "", &usageError{msg: fmt.Sprintf("run %s: %v", ref, err), ambiguous: ambiguous}
 	}
 	return name, nil
 }
 
-// shortID shows a Run id as run/…<last 8 hex digits>.
-func shortID(id string) string { return "run/…" + ids.Short(id, nil) }
+// shortID shows the id of a Run as its last 8 hex digits, which every command takes.
+func shortID(id string) string { return ids.Short(id, nil) }
 
 func (s *session) listAll(ctx context.Context, apiVersion, kind string) (*api.List, error) {
 	return s.list(ctx, api.ListParams{APIVersion: apiVersion, Kind: kind})
@@ -1073,7 +1113,7 @@ func (s *session) kind(ctx context.Context, text string) (*api.KindInfo, error) 
 // installed and why, so that nothing keeps what it reads up to date.
 func (s *session) warnNotLoaded() {
 	if s.notLoaded != "" {
-		say(s.env.Stderr, "warning: %s\n", msg(msgNotLoaded, printableLines(s.notLoaded)))
+		s.env.warn(msg(msgNotLoaded, printableLines(s.notLoaded)))
 	}
 }
 
@@ -1161,33 +1201,35 @@ func (s *session) meant(ctx context.Context, err error) error {
 	return err
 }
 
-// print writes v as -o asks.
-func (s *session) print(v any, format string) error {
+// print makes v the answer of a command with -o, to which its warnings are added.
+func (s *session) print(v any) error { return s.env.print(v) }
+
+// printAPI is printRaw of v, which holds what the API answered.
+func (s *session) printAPI(v any) error {
 	b, err := jcs.Marshal(v)
 	if err != nil {
 		return err
 	}
-	return s.printRaw(b, format)
+	return s.printRaw(b)
 }
 
-// printRaw writes the JSON value raw as JSON, exactly, or as YAML.
-func (s *session) printRaw(raw []byte, format string) error {
-	if format == "yaml" {
-		v, err := value.Decode(raw)
-		if err != nil {
-			return err
-		}
-		return s.printYAML(v)
+// printRaw makes the JSON value raw, what the API answered, the answer of a command with -o,
+// as it is, and prints it as YAML for any other.
+func (s *session) printRaw(raw []byte) error {
+	if d := s.env.doc; d != nil {
+		d.answer, d.exact = raw, true
+		return nil
 	}
-	say(s.env.Stdout, "%s\n", raw)
-	return nil
+	v, err := value.Decode(raw)
+	if err != nil {
+		return err
+	}
+	return s.printYAML(v)
 }
 
 // printYAML writes v, in the value model, as YAML.
 func (s *session) printYAML(v any) error {
-	var n yaml.Node
-	toNode(&n, v)
-	b, err := yaml.Marshal(&n)
+	b, err := yamlOf(v)
 	if err != nil {
 		return err
 	}

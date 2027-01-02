@@ -162,6 +162,14 @@ type ListOptions struct {
 	// given value.
 	Labels map[string]string
 
+	// Without leaves out the objects that have one of these labels, whatever its value.
+	Without []string
+
+	// Reverse gives the objects in the reverse order of their keys, and Continue then goes
+	// on before the last one of the previous page. The newest Run comes first, as the name
+	// of a Run is an id that rises with the time.
+	Reverse bool
+
 	// Limit is the most objects to return. Zero means no limit.
 	Limit int
 
@@ -170,7 +178,7 @@ type ListOptions struct {
 	Continue string
 }
 
-// Page is a list of objects in the order of their keys.
+// Page is a list of objects in the order of their keys, or in the reverse of it.
 type Page struct {
 	Items []Record
 
@@ -609,15 +617,23 @@ func listQuery(opts ListOptions) (string, []any, error) {
 		q.WriteString(` AND EXISTS (SELECT 1 FROM json_each(record, '$.object.metadata.labels') WHERE key = ? AND type = 'text' AND value = ?)`)
 		args = append(args, k, opts.Labels[k])
 	}
+	for _, k := range opts.Without {
+		q.WriteString(` AND NOT EXISTS (SELECT 1 FROM json_each(record, '$.object.metadata.labels') WHERE key = ?)`)
+		args = append(args, k)
+	}
+	after, order := ">", ""
+	if opts.Reverse {
+		after, order = "<", " DESC"
+	}
 	if opts.Continue != "" {
-		after, err := parseContinue(opts.Continue)
+		last, err := parseContinue(opts.Continue)
 		if err != nil {
 			return "", nil, err
 		}
-		q.WriteString(` AND (api_version, kind, namespace, name) > (?, ?, ?, ?)`)
-		args = append(args, after.APIVersion, after.Kind, after.Namespace, after.Name)
+		q.WriteString(` AND (api_version, kind, namespace, name) ` + after + ` (?, ?, ?, ?)`)
+		args = append(args, last.APIVersion, last.Kind, last.Namespace, last.Name)
 	}
-	q.WriteString(` ORDER BY api_version, kind, namespace, name`)
+	q.WriteString(` ORDER BY api_version` + order + `, kind` + order + `, namespace` + order + `, name` + order)
 	if opts.Limit > 0 {
 		q.WriteString(` LIMIT ?`)
 		args = append(args, opts.Limit+1)

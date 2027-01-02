@@ -14,7 +14,7 @@ project: { name: shop }
 policies: [{ name: free, action: run, allow: true }]
 commands:
   build:
-    inputs: { type: object, required: [tag], properties: { tag: { type: string } } }
+    inputs: { type: object, required: [tag], properties: { tag: { type: string }, token: { type: string } } }
     script: printf '%s' "$UP1X_INPUT_TAG" > got
   typed:
     inputs:
@@ -31,6 +31,9 @@ commands:
       $defs: { version: { anyOf: [{ type: string, pattern: "^[0-9.]+$" }, { const: latest }] } }
     script: env | grep '^UP1X_INPUT_' | sort > got
   plain: { argv: [echo, plain] }
+  ship:
+    inputs: { type: object, required: [version], properties: { version: { type: string }, region: { type: string } } }
+    script: printf '%s' "$UP1X_INPUT_VERSION" > got
 workflows:
   release:
     inputs: { type: object, required: [tag], properties: { tag: { type: string } } }
@@ -123,8 +126,20 @@ func TestRunTellsHowToGiveAnInput(t *testing.T) {
 		{"typed num=3", "to give an input, run: up1x run typed --with num=3"},
 		{"local ls", "to give an input, run: up1x run local -- ls"},
 		{"local", `missing required field "args"; run: up1x run local -- <argument>...`},
-		{"plain v2", "has no action v2; its actions: run\n"},
-		{"svc/web restart", "runtime.up1x.dev/Service has no action restart; its actions: apply\n"},
+		// An input that is not declared is not given again, but by the name that was meant.
+		{"ship --with versi=1", "; run: up1x run ship --with version=<value>"},
+		{"ship --with regon=eu", `did you mean "region"?`},
+		{"ship --with regon=eu", "; run: up1x run ship --with version=<value> --with region=<value>"},
+		{"ship --with verson=1", "; run: up1x run ship --with version=<value> ("},
+		{"ship --with region=eu --with regon=eu", "; run: up1x run ship --with version=<value> --with region=<value> ("},
+		{"ship --with zone=eu", "; run: up1x run ship --with version=<value> ("},
+		{"ship versi=1", "to give an input, run: up1x run ship --with version=<value> ("},
+		{"ship v2 --with zone=eu", "to give an input, run: up1x run ship --with version=v2 ("},
+		{"ship verson=1", "to give an input, run: up1x run ship --with version=1 ("},
+		{"typed more=1", "to give an input, run: up1x run typed --with more=1 ("},
+		{"typed v2 --with more=1", "to give an input, run: up1x run typed --with <name>=<value> --with more=<value> ("},
+		{"plain v2", "has no action v2; its actions: run (UnknownAction)\n"},
+		{"svc/web restart", "runtime.up1x.dev/Service has no action restart; its actions: apply (UnknownAction)\n"},
 	} {
 		r := w.up1x(nil, append([]string{"run"}, strings.Fields(tc.args)...)...)
 		if r.code != 2 || !strings.Contains(r.stderr, tc.want) {
@@ -137,7 +152,7 @@ func TestRunTellsHowToGiveAnInput(t *testing.T) {
 	} else if want := "run: up1x run build --with tag=v2 --with token=<value>"; !strings.Contains(r.stderr, want) {
 		t.Errorf("up1x run build v2 --with token=... = %q, want %q", r.stderr, want)
 	}
-	if r := w.up1x(nil, "-C", w.ws, "run", "build", "tag=v2"); !strings.Contains(r.stderr, "run: up1x -C "+w.ws+" run build --with tag=v2\n") {
+	if r := w.up1x(nil, "-C", w.ws, "run", "build", "tag=v2"); !strings.Contains(r.stderr, "run: up1x -C "+w.ws+" run build --with tag=v2 (UnknownAction)\n") {
 		t.Errorf("up1x -C ... run build tag=v2 = %q, want the same workspace in the command", r.stderr)
 	}
 }

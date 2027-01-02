@@ -2,9 +2,11 @@ package cli
 
 import (
 	"context"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
+	"unicode/utf16"
 
 	"github.com/up1x/up1x/kernel/api"
 	"github.com/up1x/up1x/kernel/apply"
@@ -16,12 +18,12 @@ import (
 // cmdLockUpdate resolves the Packages from git again. It shows what that changes,
 // as a dry run finds it, before anything is written.
 func cmdLockUpdate(ctx context.Context, s *session, f *flags) error {
-	return s.answering(f, func() (any, error) { return s.updateLock(ctx, f) })
+	return s.answering(ctx, f, func() (*apply.WorkspaceResult, error) { return s.updateLock(ctx, f) })
 }
 
 // updateLock is cmdLockUpdate, and returns what the API answered, or nil when nothing
 // was updated.
-func (s *session) updateLock(ctx context.Context, f *flags) (any, error) {
+func (s *session) updateLock(ctx context.Context, f *flags) (*apply.WorkspaceResult, error) {
 	p := api.UpdateLockParams{Entry: s.entry.Name, SaveOnly: f.saveOnly, NoSudoCache: f.noSudoCache}
 	if len(f.args) == 1 {
 		p.Package = f.args[0]
@@ -32,15 +34,14 @@ func (s *session) updateLock(ctx context.Context, f *flags) (any, error) {
 		if err := s.call(ctx, api.MethodUpdateLock, p, &plan); err != nil {
 			return nil, err
 		}
-		if f.output == "" || !f.dryRun && plan.NeedsConfirmation != nil {
-			printPlan(s, &plan)
-		}
+		printPlan(s, &plan)
 		if f.dryRun {
+			conclude(s, "", true, plan.Changes)
 			return &plan, nil
 		}
 		if t := plan.NeedsConfirmation; t != nil {
 			if !s.interactive() {
-				return nil, usage("%s", msg(msgNeedsConfirmLock))
+				return nil, &usageError{msg: msg(msgNeedsConfirmLock), details: planned(&plan)}
 			}
 			if yes, err := s.ask(ctx, msg(msgConfirmUpdate)); err != nil {
 				return nil, err
@@ -59,9 +60,14 @@ func (s *session) updateLock(ctx context.Context, f *flags) (any, error) {
 			continue
 		}
 		if len(res.LockChanges) > 0 {
-			say(s.env.Stdout, "%s\n", msg(msgLockUpdated))
+			s.gap()
+			say(s.env.Stdout, "%s %s\n", s.sign(signSucceeded), msg(msgLockUpdated))
+			if len(res.Runs) == 0 && summaryOf(res.Changes, nil, nil) == (summary{}) {
+				return &res, nil
+			}
+			s.listed = true
 		}
-		return &res, s.awaitAll(ctx, res.Runs, f.wait)
+		return &res, s.awaitChanges(ctx, res.Runs, res.Changes, f.wait)
 	}
 }
 
@@ -78,11 +84,13 @@ func printPlan(s *session, plan *apply.WorkspaceResult) {
 	}
 	printChanges(s, plan.Changes, true, plan.Held...)
 	if plan.PrunePostponed > 0 {
+		s.listed = true
 		say(w, "%s\n", msg(msgPrunePostponed, plan.PrunePostponed))
 	}
 }
 
-// jsonText returns v as JSON on one line, or nothing for no value.
+// jsonText returns v as JSON on one line, or nothing for no value. What a line cannot show is
+// escaped, which JSON reads as the same.
 func jsonText(v any) string {
 	if v == nil {
 		return ""
@@ -91,7 +99,20 @@ func jsonText(v any) string {
 	if err != nil {
 		return err.Error()
 	}
-	return sudoers.Printable(string(b))
+	if showsAsItIs(string(b)) {
+		return string(b)
+	}
+	var out strings.Builder
+	for _, r := range string(b) {
+		if !needsEscape(r) {
+			out.WriteRune(r)
+			continue
+		}
+		for _, unit := range utf16.Encode([]rune{r}) {
+			fmt.Fprintf(&out, `\u%04x`, unit)
+		}
+	}
+	return out.String()
 }
 
 // traitsText returns the complete traits t in a few words.

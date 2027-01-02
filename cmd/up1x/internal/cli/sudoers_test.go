@@ -37,7 +37,7 @@ func TestDoctorWarnsOfSudoWithoutAPasswordForEverything(t *testing.T) {
 	}
 	w := newWS(t)
 	const warning = "NOPASSWD: ALL); up1x doctor --sudoers"
-	if r := w.up1x(opts{}, "doctor"); r.code != 0 || strings.Contains(r.stdout, warning) || !strings.Contains(r.stdout, "note: sudo does not list your rules without a password") {
+	if r := w.up1x(opts{}, "doctor"); r.code != 0 || strings.Contains(r.stdout, warning) || !strings.Contains(r.stdout, "- sudo does not list your rules without a password") {
 		t.Errorf("doctor with rules it cannot read = %d %q, want a note and no warning", r.code, r.stdout)
 	}
 	list := func(rule string) string {

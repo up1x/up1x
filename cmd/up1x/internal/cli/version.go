@@ -11,7 +11,7 @@ func cmdVersion(env *Env, f *flags) error {
 			Commit  string `json:"commit,omitempty"`
 			OS      string `json:"os"`
 			Arch    string `json:"arch"`
-		}{env.Version, env.Commit, runtime.GOOS, runtime.GOARCH}, f.output)
+		}{env.Version, env.Commit, runtime.GOOS, runtime.GOARCH})
 	}
 	commit := ""
 	if env.Commit != "" {

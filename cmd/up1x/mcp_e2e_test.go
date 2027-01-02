@@ -47,7 +47,7 @@ func TestAnAgentRunsAndAppliesOverStdio(t *testing.T) {
 			t.Errorf("up1x_delete %s = %q, want %s", target, got, reason)
 		}
 	}
-	if r := w.must("approve", r.Run); !strings.Contains(r.stderr, "Command/bye run Succeeded") {
+	if r := w.must("approve", r.Run); !strings.Contains(r.stderr, "✓ command/bye succeeded") {
 		t.Errorf("approve printed %q, want the Run to go on", r.stderr)
 	}
 
@@ -96,6 +96,9 @@ type mcpResult struct {
 	// Of an object.
 	Status struct{ Phase string }
 	Items  []struct {
+		// Of a Run.
+		Run, Step, Target, Phase, Principal, OnBehalfOf, ParentRun string
+
 		Metadata struct{ Name string }
 		// Spec is that of an Input.
 		Spec struct {
@@ -135,7 +138,17 @@ func startAgent(t *testing.T, cmd *exec.Cmd) *mcpAgent {
 	return &mcpAgent{t: t, cmd: cmd, in: in, lines: bufio.NewReader(out)}
 }
 
-func (a *mcpAgent) request(method, params string) mcpAnswer {
+func (a *mcpAgent) request(method, params string) (out mcpAnswer) {
+	a.t.Helper()
+	line := a.line(method, params)
+	if err := json.Unmarshal(line, &out); err != nil || out.Error != nil {
+		a.t.Fatalf("%s: %v: %s", method, err, line)
+	}
+	return out
+}
+
+// line is request, and returns the answer as it is.
+func (a *mcpAgent) line(method, params string) []byte {
 	a.t.Helper()
 	const meta = `"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}`
 	if _, err := fmt.Fprintf(a.in, `{"jsonrpc":"2.0","id":1,"method":%q,"params":{%s%s}}`+"\n", method, meta, params); err != nil {
@@ -145,11 +158,7 @@ func (a *mcpAgent) request(method, params string) mcpAnswer {
 	if err != nil {
 		a.t.Fatal(err)
 	}
-	var out mcpAnswer
-	if err := json.Unmarshal(line, &out); err != nil || out.Error != nil {
-		a.t.Fatalf("%s: %v: %s", method, err, line)
-	}
-	return out
+	return line
 }
 
 // call calls a tool that has to succeed.

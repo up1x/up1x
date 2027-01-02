@@ -23,19 +23,20 @@ func cmdHistory(ctx context.Context, s *session, f *flags) error {
 	if err := s.call(ctx, api.MethodGet, p, &raw); err != nil {
 		return err
 	}
-	if f.output == "" && f.revision != 0 {
-		f.output = "yaml"
-	}
-	if f.output != "" {
-		return s.printRaw(raw, f.output)
+	if f.output != "" || f.revision != 0 {
+		return s.printRaw(raw)
 	}
 	var h api.History
 	if err := value.Unmarshal(raw, &h); err != nil {
 		return err
 	}
-	rows := [][]string{{"REVISION", "PRINCIPAL", "FIELDMANAGER", "AT"}}
+	rows := [][]string{{"REVISION", "PRINCIPAL", "FIELDMANAGER", "WHEN"}}
 	for _, r := range h.Revisions {
-		rows = append(rows, []string{strconv.FormatInt(r.Revision, 10), r.Principal, r.FieldManager, r.At})
+		at := "-"
+		if t, ok := timeOf(r.At); ok {
+			at = ago(t)
+		}
+		rows = append(rows, []string{strconv.FormatInt(r.Revision, 10), r.Principal, r.FieldManager, at})
 	}
 	printRows(s.env.Stdout, rows)
 	return nil
@@ -44,11 +45,11 @@ func cmdHistory(ctx context.Context, s *session, f *flags) error {
 // cmdRevert applies the declared spec of an earlier revision of an object,
 // and waits for the Runs of the converge.
 func cmdRevert(ctx context.Context, s *session, f *flags) error {
-	return s.answering(f, func() (any, error) { return s.revert(ctx, f) })
+	return s.answering(ctx, f, func() (*apply.WorkspaceResult, error) { return s.revert(ctx, f) })
 }
 
 // revert is cmdRevert, and returns what the API answered.
-func (s *session) revert(ctx context.Context, f *flags) (any, error) {
+func (s *session) revert(ctx context.Context, f *flags) (*apply.WorkspaceResult, error) {
 	if f.revision == 0 {
 		return nil, usage("give the revision to go back to with --to <n>; up1x history %s lists them", f.args[0])
 	}
@@ -60,8 +61,6 @@ func (s *session) revert(ctx context.Context, f *flags) (any, error) {
 	if err := s.call(ctx, api.MethodRevert, api.RevertParams{Ref: ref, Revision: f.revision, SaveOnly: f.saveOnly}, &res); err != nil {
 		return nil, err
 	}
-	if f.output == "" {
-		printChanges(s, res.Changes, false)
-	}
-	return &res, s.awaitAll(ctx, res.Runs, f.wait)
+	printChanges(s, res.Changes, false)
+	return resultOf(res), s.awaitChanges(ctx, res.Runs, res.Changes, f.wait)
 }

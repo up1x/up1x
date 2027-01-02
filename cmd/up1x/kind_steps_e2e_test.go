@@ -59,21 +59,21 @@ func TestAKindOfStepsNeedsNoPluginAndNoCommand(t *testing.T) {
 	t.Parallel()
 	w := newBackups(t)
 	r := w.must("run", "backup/site", "make")
-	const want = "step-1: Host/local exec Succeeded in T\nsize: Host/local exec Succeeded in T\nsay: Host/local exec Succeeded in T\nBackup/site make Succeeded in T\n"
+	const want = "  ✓ step-1    T\n  ✓ size      T\n  ✓ say       T\n  - empty            skipped\n\n✓ backup/site make succeeded in T\n"
 	if got := steady(r.stderr); got != want {
 		t.Errorf("run said %q, want %q", got, want)
 	}
-	if _, err := os.Stat(filepath.Join(w.ws, "site.tar")); err != nil || !strings.HasPrefix(r.stdout, "size: ") {
+	if _, err := os.Stat(filepath.Join(w.ws, "site.tar")); err != nil || !strings.HasPrefix(r.stdout, "  size: ") {
 		t.Errorf("outputs = %q and the archive: %v; want its size", r.stdout, err)
 	}
-	size := strings.TrimSpace(strings.TrimPrefix(r.stdout, "size: "))
+	size := strings.TrimSpace(strings.TrimPrefix(r.stdout, "  size: "))
 	// The log of the Run has those of its steps, each after its name.
-	logs := w.must("logs", runName(t, r.stderr))
-	if got := agoRun.ReplaceAllString(logs.stderr, "AGO"); !strings.HasSuffix(logs.stdout, size+" bytes\n") ||
-		got != "step-1: Host/local exec Succeeded AGO\nsize: Host/local exec Succeeded AGO\nsay: Host/local exec Succeeded AGO\n" {
+	logs := w.must("logs", w.runName(r.stderr))
+	if got := steady(logs.stderr); !strings.HasSuffix(logs.stdout, size+" bytes\n") ||
+		got != "  ✓ step-1    T\n  ✓ size      T\n  ✓ say       T\n" {
 		t.Errorf("logs = %q %q, want those of each step with its name", logs.stdout, logs.stderr)
 	}
-	table := strings.Split(strings.TrimSpace(w.must("get", "run/"+runName(t, r.stderr), "--runs").stdout), "\n")
+	table := strings.Split(strings.TrimSpace(w.must("get", "run/"+w.runName(r.stderr), "--runs").stdout), "\n")
 	var names []string
 	for _, row := range table {
 		names = append(names, strings.Fields(row)[1])
@@ -83,7 +83,7 @@ func TestAKindOfStepsNeedsNoPluginAndNoCommand(t *testing.T) {
 	}
 	// An agent gets the names too.
 	var steps []string
-	for _, s := range w.agent().call("up1x_get", `{"up1x_target":"run/`+runName(t, r.stderr)+`"}`).Steps {
+	for _, s := range w.agent().call("up1x_get", `{"up1x_target":"run/`+w.runName(r.stderr)+`"}`).Steps {
 		steps = append(steps, s.Step)
 	}
 	if !slices.Equal(steps, []string{"step-1", "size", "say"}) {
@@ -106,10 +106,10 @@ func TestAKindRunsStepsSideBySideAgainAndPastOneThatMayFail(t *testing.T) {
 		"      outputs: { bad: \"${steps.bad.phase}\" }\n")
 	w.must("apply")
 	r := w.must("run", "meeting/all", "hold")
-	if r.stdout != "bad: Failed\n" {
+	if r.stdout != "  bad: Failed\n" {
 		t.Errorf("outputs = %q, want that bad failed", r.stdout)
 	}
-	if got := steady(r.stderr); strings.Count(got, "\ntry: Host/local exec") != 2 || !strings.HasSuffix(got, "try: Host/local exec Succeeded in T\nMeeting/all hold Succeeded in T\n") {
+	if got := steady(r.stderr); !strings.HasPrefix(got, "  ✗ bad       T   exit code 1\n") || !strings.HasSuffix(got, "  ✗ try       T   exit code 1\n  ✓ try       T\n\n✓ meeting/all hold succeeded in T\n") {
 		t.Errorf("run said %q, want each try of the last step", got)
 	}
 }
@@ -133,7 +133,7 @@ func TestExpandPrintsTheShortFormOfADefinitionInFull(t *testing.T) {
 	const head = "package: { name: backup, version: 1.0.0 }\n---\n"
 	w.write("pkgs/backup/up1x-package.yaml", head+forms[0])
 	w.must("apply")
-	if r := w.must("run", "backup/site"); !strings.Contains(r.stderr, "Backup/site make Succeeded") {
+	if r := w.must("run", "backup/site"); !strings.Contains(r.stderr, "✓ backup/site make succeeded") {
 		t.Errorf("run = %q, want its only action", r.stderr)
 	}
 
@@ -164,10 +164,10 @@ func TestAStepWhoseProgramWritesNoSuchTypeSaysThatItRan(t *testing.T) {
 	t.Parallel()
 	w := newBackups(t)
 	r := w.up1x(nil, "run", "backup/site", "spoil")
-	if r.code != 1 || !strings.Contains(r.stderr, "CallFailed: step count failed: ") || strings.Contains(r.stderr, "after:") {
+	if r.code != 1 || !strings.Contains(r.stderr, "failed at count after ") || strings.Contains(r.stderr, "never") {
 		t.Errorf("run = %d %q, want it to fail at count", r.code, r.stderr)
 	}
-	if !strings.Contains(r.stderr, "InvalidOutput: ") || !strings.Contains(r.stderr, "many") {
+	if !strings.Contains(r.stderr, " (InvalidOutput)\n") || !strings.Contains(r.stderr, "many") {
 		t.Errorf("run said %q, want that the program ran, and what it wrote", r.stderr)
 	}
 }
@@ -202,7 +202,7 @@ func TestOneAllowLetsAnAgentRunOneActionOfAKind(t *testing.T) {
 	w.write("up1x.yaml", deployRoot)
 	w.must("apply")
 	agent := []string{"UP1X_AGENT=1"}
-	run := awaited(t, w.up1x(agent, "run", "deploy/site", "ship", "--with", "to=prod"))
+	run := w.awaited(w.up1x(agent, "run", "deploy/site", "ship", "--with", "to=prod"))
 	// The agent may tell the person of the same steps.
 	var told []string
 	for _, in := range w.agent().call("up1x_get", `{"up1x_target":"run/`+run+`","subresource":"input"}`).Items {
@@ -217,16 +217,16 @@ func TestOneAllowLetsAnAgentRunOneActionOfAKind(t *testing.T) {
 	p.sees(question)
 	shown := p.plain()
 	for _, text := range []string{
-		"  why: Host/local: nothing says that it can be undone\n",
-		"  step count: exec of Host/local:\n    inputs:\n      args: [\"echo\",\"3\"]\n",
-		"  step tell: exec of Host/local:\n    when: \"steps.count.outputs.value > 1\"\n    inputs:\n      args:\n        - \"echo\"\n        - known only once the Run is under way, from steps.count\n",
-		"  finally finally-1: exec of Host/local:\n    inputs:\n      args: [\"echo\",\"done\"]\n",
+		"  because    Host/local: nothing says that it can be undone\n",
+		"    count      echo 3\n",
+		"    tell       echo <known only once the Run is under way, from steps.count>\n               when: \"steps.count.outputs.value > 1\"\n",
+		"    finally-1  echo done\n               at the end, also when a step fails\n",
 	} {
 		if strings.Count(shown, text) != 1 {
 			t.Errorf("the approval does not show once\n%s\nbut\n%s", text, shown)
 		}
 	}
-	if strings.Contains(shown, "spec: {}") {
+	if strings.Contains(shown, "  spec ") {
 		t.Errorf("the approval shows an empty spec:\n%s", shown)
 	}
 	p.types("n\n")
@@ -236,17 +236,17 @@ func TestOneAllowLetsAnAgentRunOneActionOfAKind(t *testing.T) {
 	allow := "policies:\n  - { name: ship, kind: Deploy, action: ship, " + byAgents(t) + "allow: true }\n"
 	w.write("up1x.yaml", deployRoot+allow)
 	w.must("apply")
-	if r := w.up1x(agent, "run", "deploy/site", "ship"); r.code != 0 || !strings.Contains(r.stderr, "finally-1: Host/local exec Succeeded") {
+	if r := w.up1x(agent, "run", "deploy/site", "ship"); r.code != 0 || !strings.Contains(r.stderr, "✓ finally-1") {
 		t.Errorf("run = %d %q, want it to run without a question", r.code, r.stderr)
 	}
-	awaited(t, w.up1x(agent, "run", "host/local", "--", "echo", "hi"))
+	w.awaited(w.up1x(agent, "run", "host/local", "--", "echo", "hi"))
 	// A require of what a step runs asks all the same, and names its Policy.
 	w.write("up1x.yaml", deployRoot+allow+"  - { name: look, kind: Host, action: exec, approve: owner }\n")
 	w.must("apply")
-	run = awaited(t, w.up1x(agent, "run", "deploy/site", "ship"))
+	run = w.awaited(w.up1x(agent, "run", "deploy/site", "ship"))
 	p = w.onTerminal("approve", run)
 	p.sees(question)
-	p.wantTimes(1, "why:", "why: Host/local: the Policy look asks first")
+	p.wantTimes(1, "because ", "because    Host/local: the Policy look asks first")
 	p.types("n\n")
 	p.ends()
 }

@@ -159,6 +159,7 @@ func Run(w *Workspace) []Finding {
 	c.policies()
 	c.data()
 	c.steps()
+	c.lightTraits()
 	for i := range w.Objects {
 		c.object(&w.Objects[i])
 	}

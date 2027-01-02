@@ -66,3 +66,12 @@ var installSchema []byte
 func InstallSchema() []byte {
 	return bytes.Clone(installSchema)
 }
+
+//go:embed output.schema.json
+var outputSchema []byte
+
+// OutputSchema returns output.schema.json, the JSON Schema of what a command
+// prints with -o.
+func OutputSchema() []byte {
+	return bytes.Clone(outputSchema)
+}

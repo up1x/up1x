@@ -24,14 +24,14 @@ func TestAFileOfManifestsIsAppliedNextToTheFilesOfTheWorkspace(t *testing.T) {
 	before := w.object("command/old")["metadata"]
 
 	w.write("jobs/job.yaml", "# A job.\n"+commandManifest("job")+"---\n"+commandManifest("other"))
-	if r := w.must("apply", "-f", "jobs/job.yaml", "--dry-run"); !strings.Contains(r.stdout, "Command/job") {
+	if r := w.must("apply", "-f", "jobs/job.yaml", "--dry-run"); !strings.Contains(r.stdout, "  + command/job\n") {
 		t.Errorf("the dry run prints %q, want the Command job", r.stdout)
 	}
 	if r := w.up1x(nil, "get", "command/job"); r.code == 0 {
 		t.Error("a dry run stored the Command")
 	}
 	r := w.must("apply", "-f", "jobs/job.yaml")
-	if n := strings.Count(r.stdout, "only in the store"); n != 1 || !strings.Contains(r.stdout, "Command/job, Command/other;") || !strings.Contains(r.stdout, "include") {
+	if n := strings.Count(r.stdout, "only in the store"); n != 1 || !strings.Contains(r.stdout, "command/job, command/other;") || !strings.Contains(r.stdout, "include") {
 		t.Errorf("the apply prints %q, want one line that both are only in the store", r.stdout)
 	}
 	w.wantPrints("applied from its file", nil, "ran-job\n", "run", "job")
@@ -175,7 +175,7 @@ func TestAFileOfManifestsGoesToTheWorkspaceThatIsChosen(t *testing.T) {
 	w.wantPrints("applied from below", nil, "the folder of the workspace\n", "run", "below")
 	w.must("apply", "-C", "below", "-f", "job.yaml")
 
-	if r := w.must("-g", "apply", "-f", "job.yaml"); !strings.Contains(r.stdout, "Command/above") {
+	if r := w.must("-g", "apply", "-f", "job.yaml"); !strings.Contains(r.stdout, "command/above") {
 		t.Errorf("-g apply prints %q", r.stdout)
 	}
 	w.must("-g", "get", "command/above")

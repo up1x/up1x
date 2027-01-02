@@ -259,7 +259,7 @@ func TestSudoTellsDoctorOfAllWithoutAPassword(t *testing.T) {
 		t.Error("doctor ran the sudo of the user")
 	}
 	install(t, "tester ALL=(ALL:ALL) NOPASSWD: ALL\n")
-	if r := w.up1x(nil, "doctor"); r.code != 1 || !strings.Contains(r.stdout, "warning: sudoers lets you") || !strings.Contains(r.stdout, warning) {
+	if r := w.up1x(nil, "doctor"); r.code != 1 || !strings.Contains(r.stdout, "! sudoers lets you") || !strings.Contains(r.stdout, warning) {
 		t.Errorf("doctor = %d %q, want a warning", r.code, r.stdout)
 	}
 	// A later rule that asks for the password counts.

@@ -35,7 +35,8 @@ a whole workspace.
   `steps.<name>.phase`. [`exec` of `host/local`](../plugins/exec/README.md#a-value-from-a-program)
   runs a program and gives what it writes, as a number or an object too.
 - `when` says whether a step runs: `when: steps.test.phase == 'Succeeded'`.
-- `finally` runs once the others ended, also when one failed or you cancel the Run.
+- `finally` runs once the others ended, also when one failed or you cancel the Run with
+  `up1x cancel <name>`.
 - `retry: { max: 2, backoff: 30s }` runs a step that failed again. Only an action that may run
   twice without harm takes it, which its kind says.
 - `timeout` of a step replaces that of its action, up to 24h for a Command.
@@ -50,10 +51,26 @@ up1x run release --with version=1.2.0
 ```
 
 At a terminal it asks its question in place. Elsewhere it prints the `up1x approve` command that
-answers, and exits with 4. A line tells how each step ended, and of one that failed also why.
+answers, and exits with 4. A line tells how each step ended, and of one that failed also why:
 
-After a failure, `up1x run retry <run>` goes on with the steps that did not succeed, and keeps your
-answers. Once `finally` ran, add `--from-start`.
+```console
+$ up1x run release --with version=1.2.0
+  ✓ build      command/build         0.1s
+  ✗ test       command/test          0.1s   exit code 1
+      1 test failed
+  ✓ lint       command/lint          0.1s
+  - notes                                   skipped
+  - deploy     command/deploy               skipped
+  - tell       command/tell                 skipped
+  ✓ finally-1  host/local exec       0.0s
+
+✗ workflow/release failed at test after 0.3s
+  start over:     up1x run retry a13b790f --from-start
+  the whole log:  up1x logs a13b790f
+```
+
+Without a `finally`, `up1x run retry <run>` goes on with the steps that did not succeed, and keeps
+your answers.
 
 ## Approve a step first
 

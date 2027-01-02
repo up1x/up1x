@@ -170,7 +170,7 @@ func TestAnInterruptAtTheTrustQuestionEndsTheApply(t *testing.T) {
 			if code := p.ends(); code != 1 {
 				t.Errorf("exit code = %d, want 1\n%s", code, p.screen())
 			}
-			const interrupted = "\r\nup1x: interrupted\r\n"
+			const interrupted = "\r\n\x1b[31m✗\x1b[0m interrupted\r\n"
 			if name == "Ctrl+C" || name == "SIGTERM" {
 				p.sees(interrupted)
 			} else if strings.Contains(p.screen(), interrupted) {
@@ -203,7 +203,7 @@ func TestAnInterruptAtAnApprovalLeavesTheRunWaiting(t *testing.T) {
 	w := newWorld(t)
 	w.write("up1x.yaml", strings.Replace(w.entry(), "commands:", "policies: [{ name: ask, kind: Command, action: run, approve: owner }]\ncommands:", 1))
 	w.must("apply")
-	run := awaited(t, w.up1x(nil, "run", "command/hello"))
+	run := w.awaited(w.up1x(nil, "run", "command/hello"))
 	for _, args := range [][]string{{"approve", run}, {"run", "command/hello"}} {
 		p := w.onTerminal(args...)
 		p.sees(question)
@@ -226,7 +226,7 @@ func TestApproveGoesOnAskingAtATerminalWhileStandardErrorGoesToAFile(t *testing.
 	approve := func(run string) *typist {
 		return w.typing(exec.CommandContext(t.Context(), "sh", "-c", `exec "$0" approve "$1" 2>errors`, built.up1x, run))
 	}
-	p := approve(awaited(t, w.up1x(nil, "run", "workflow/two")))
+	p := approve(w.awaited(w.up1x(nil, "run", "workflow/two")))
 	for _, question := range []string{"First: ", "Second: "} {
 		p.sees(question)
 		p.types("answer\n")
@@ -235,7 +235,7 @@ func TestApproveGoesOnAskingAtATerminalWhileStandardErrorGoesToAFile(t *testing.
 		t.Errorf("approve of the Workflow = %d, want 0\n%s", code, p.screen())
 	}
 	// What the program prints comes there too, after the argv that is approved.
-	p = approve(awaited(t, w.up1x(nil, "run", "command/hello")))
+	p = approve(w.awaited(w.up1x(nil, "run", "command/hello")))
 	p.sees(question)
 	p.types("y\n")
 	if code := p.ends(); code != 0 || strings.Count(p.screen(), "hello from up1x") != 2 {
@@ -283,7 +283,7 @@ func TestAnInterruptBeforeAHiddenPromptReadsLeavesTheEchoOn(t *testing.T) {
 		master, terminal := openTerminal(t)
 		p := &typist{t: t, master: master}
 		var out strings.Builder
-		if code := cli.Run(ctx, &cli.Env{Args: []string{"login", "team"}, Stdin: terminal, Stdout: io.Discard, Stderr: &out}); code != 1 || !strings.Contains(out.String(), "up1x: interrupted") {
+		if code := cli.Run(ctx, &cli.Env{Args: []string{"login", "team"}, Stdin: terminal, Stdout: io.Discard, Stderr: &out}); code != 1 || !strings.Contains(out.String(), "✗ interrupted") {
 			t.Fatalf("login = %d %q, want it interrupted", code, out.String())
 		}
 		time.Sleep(20 * time.Millisecond) // for one that turns it off late

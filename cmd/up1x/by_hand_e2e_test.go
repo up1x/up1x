@@ -87,7 +87,7 @@ func TestACommandThatAPersonTypesIsNotAskedAbout(t *testing.T) {
 	if r.code != 1 {
 		t.Fatalf("run of what fails = %d %q, want 1", r.code, r.stderr)
 	}
-	if again := w.up1x(nil, "run", "retry", runName(t, r.stderr)); again.code != 1 {
+	if again := w.up1x(nil, "run", "retry", w.runName(r.stderr)); again.code != 1 {
 		t.Errorf("run retry by a person = %d %q, want it to run at once", again.code, again.stderr)
 	}
 	var list struct{ Items []any }
@@ -102,7 +102,7 @@ func TestACommandThatAPersonTypesIsNotAskedAbout(t *testing.T) {
 	// Each of these asks as before.
 	for name, r := range map[string]result{
 		"by an agent":                      w.up1x([]string{"UP1X_AGENT=1"}, "run", "command/hello"),
-		"a retry by an agent":              w.up1x([]string{"UP1X_AGENT=1"}, "run", "retry", runName(t, r.stderr)),
+		"a retry by an agent":              w.up1x([]string{"UP1X_AGENT=1"}, "run", "retry", w.runName(r.stderr)),
 		"as root":                          w.up1x(nil, "run", "command/asroot"),
 		"what its Definition says to last": w.up1x(nil, "run", "httpapi/till", "post"),
 	} {
@@ -162,7 +162,7 @@ func TestACommandThatCameThroughTheAPIIsAskedAboutWithWhatItRuns(t *testing.T) {
 	if r.code != 4 {
 		t.Fatalf("run of the Command of an agent = %d %q, want it to wait for an approval", r.code, r.stderr)
 	}
-	if r := w.must("approve", awaited(t, r)); !strings.Contains(r.stderr, `argv: ["echo","from the agent"]`) {
+	if r := w.must("approve", w.awaited(r)); !strings.Contains(r.stderr, `argv: echo 'from the agent'`) {
 		t.Errorf("approve printed %q, want what the agent wrote", r.stderr)
 	}
 	// So is one of the files that an Overlay from the API patches.
@@ -176,7 +176,7 @@ func TestACommandThatCameThroughTheAPIIsAskedAboutWithWhatItRuns(t *testing.T) {
 		t.Errorf("run of a Command that the API patched = %d %q, want it to wait for an approval", r.code, r.stderr)
 	}
 	// What the patch wrote goes with the Overlay, so that nobody runs it unasked.
-	if r := w.up1x([]string{"UP1X_AGENT=1"}, "delete", "overlay/theirs"); r.code != 0 || !strings.Contains(r.stdout, "update Command/hello\n  replace /argv [\"echo\",\"hello\"]\n") {
+	if r := w.up1x([]string{"UP1X_AGENT=1"}, "delete", "overlay/theirs"); r.code != 0 || !strings.Contains(r.stdout, "  ~ command/hello\n      argv: [\"echo\",\"patched\"] -> [\"echo\",\"hello\"]\n") {
 		t.Errorf("delete of the Overlay = %d %q %q, want how the Command changes", r.code, r.stdout, r.stderr)
 	}
 	if r := w.up1x(nil, "run", "command/hello"); r.code != 0 || r.stdout != "hello\n" {
@@ -224,7 +224,7 @@ func TestARetryIsTypedByAPersonOnlyWhenWhatItRetriesWas(t *testing.T) {
 
 	// The Run of an agent, that of a Trigger, and a retry of either.
 	r := w.up1x([]string{"UP1X_AGENT=1"}, "run", "command/hello")
-	for what, run := range map[string]string{"an agent": awaited(t, r), "a Trigger": reject("ticked")} {
+	for what, run := range map[string]string{"an agent": w.awaited(r), "a Trigger": reject("ticked")} {
 		if what == "an agent" {
 			w.must("approve", run, "--reject")
 		}
@@ -233,7 +233,7 @@ func TestARetryIsTypedByAPersonOnlyWhenWhatItRetriesWas(t *testing.T) {
 			if r.code != 4 {
 				t.Fatalf("a retry of the Run of %s = %d %q, want it to wait for an approval", what, r.code, r.stderr)
 			}
-			run = awaited(t, r)
+			run = w.awaited(r)
 			w.must("approve", run, "--reject")
 		}
 	}
@@ -289,7 +289,7 @@ func TestWhatAnAgentAppliedLastIsAskedAboutWithWhatItRuns(t *testing.T) {
 		if spec, _ := plan["spec"].(map[string]any); !reflect.DeepEqual(spec["argv"], []any{"echo", word}) {
 			t.Errorf("the approval %s shows %v, want argv [echo %s]", when, spec, word)
 		}
-		run := awaited(t, r)
+		run := w.awaited(r)
 		w.must("approve", run, "--reject")
 		return run
 	}

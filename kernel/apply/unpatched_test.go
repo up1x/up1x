@@ -48,7 +48,7 @@ func TestADeletedOverlayLeavesNothingOfItsPatch(t *testing.T) {
 	}
 	e.submit(res.Runs)
 	for name, r := range map[string]*apply.Result{"the dry run": plan, "the delete": res} {
-		if len(r.Changes) != 2 || r.Changes[1].Op != apply.OpUpdate || fmt.Sprint(r.Changes[1].Diff) != "[{replace /size 1}]" || r.Changes[1].Converge == nil {
+		if len(r.Changes) != 2 || r.Changes[1].Op != apply.OpUpdate || fmt.Sprint(r.Changes[1].Diff) != "[{replace /size 1 5}]" || r.Changes[1].Converge == nil {
 			t.Errorf("%s = %+v, want the Db updated too, with its converge", name, r.Changes)
 		}
 	}

@@ -50,17 +50,17 @@ func TestAnAnswerToAnApprovalMeansTheSameInEachCommand(t *testing.T) {
 					t.Errorf("%s answered %q = %d and the Run is %s (%s), want %d and %s\n%s", command, typed, r.code, phase, reason, want.code, want.phase, r.stderr)
 				}
 				about, _, _ := strings.Cut(r.stderr, question)
-				if strings.Contains(r.stdout, "Approve") || strings.Count(r.stderr, question) != want.asked || strings.Count(about, "\n  why: it cannot be undone\n") != 1 || strings.Count(about, "\n  spec:\n") != 1 {
+				if strings.Contains(r.stdout, "Run it") || strings.Count(r.stderr, question) != want.asked || strings.Count(about, "\n  because    it cannot be undone\n") != 1 || strings.Count(about, "\n  spec  ") != 1 {
 					t.Errorf("%s answered %q printed %q, want the Run shown and %d questions", command, typed, r.stderr, want.asked)
 				}
-				later := strings.Contains(r.stderr, "Machine/m1 risky awaits approval (run/…") && strings.HasSuffix(r.stderr, "); run: up1x approve "+run+"\n")
+				later := strings.HasSuffix(r.stderr, "machine/m1 risky awaits approval; run: up1x approve "+run[len(run)-8:]+"\n")
 				if later != (want.code == cli.ExitAwaiting) {
 					t.Errorf("%s answered %q printed %q, want how to answer later only when that is left", command, typed, r.stderr)
 				}
 				if want.code != cli.ExitAwaiting {
 					continue
 				}
-				if r := w.up1x(opts{terminal: true, stdin: "y\n"}, "approve", run); r.code != 0 || !strings.Contains(r.stderr, "Machine/m1 risky Succeeded") {
+				if r := w.up1x(opts{terminal: true, stdin: "y\n"}, "approve", run); r.code != 0 || !strings.Contains(r.stderr, "✓ machine/m1 risky") {
 					t.Errorf("approve of what was left with %q = %d %q, want the Run to end", typed, r.code, r.stderr)
 				}
 			}
@@ -80,11 +80,11 @@ func TestApproveWithoutAQuestion(t *testing.T) {
 	}
 	// Nor is a rejection a question. It ends as a no to the question does, but for the exit code.
 	told := func(r result) string {
-		return regexp.MustCompile(`run/…[0-9a-f]+`).ReplaceAllString(r.stderr, "run/…")
+		return regexp.MustCompile(`\b[0-9a-f]{8}\b`).ReplaceAllString(r.stderr, "ID")
 	}
 	run = w.awaited(w.up1x(opts{}, "run", "machine/m1", "risky"))
 	_, no, _ := strings.Cut(told(w.up1x(opts{terminal: true, stdin: "n\n"}, "approve", run)), question)
-	if !strings.HasPrefix(no, "Machine/m1 risky Denied (run/…)\n") {
+	if !strings.HasPrefix(no, "✗ machine/m1 risky denied: rejected by ") {
 		t.Errorf("approve answered with a no printed %q, want how the Run ended", no)
 	}
 	for _, terminal := range []bool{true, false} {
@@ -119,12 +119,12 @@ func TestApproveOfAnApplyAsksAboutEachRun(t *testing.T) {
 	by, _ := spec["causedBy"].(map[string]any)["apply"].(map[string]any)
 	id, _ := by["id"].(string)
 	r := w.up1x(opts{terminal: true, stdin: "n\n\n"}, "approve", "--apply", id)
-	if r.code != cli.ExitDenied || strings.Count(r.stdout, question) != 2 || strings.Count(r.stdout, "why: the Policy ask asks first\n") != 2 ||
-		strings.Count(r.stdout, " apply Denied") != 1 || strings.Count(r.stdout, " apply awaits approval") != 1 {
+	if r.code != cli.ExitDenied || strings.Count(r.stdout, question) != 2 || strings.Count(r.stdout, "because    the Policy ask asks first\n") != 2 ||
+		strings.Count(r.stdout, "denied: rejected by ") != 1 || strings.Count(r.stdout, "  ? machine/m2 apply               up1x approve ") != 1 {
 		t.Errorf("approve --apply = %d %q %q, want two questions, the first Run denied and the second left", r.code, r.stdout, r.stderr)
 	}
 	r = w.up1x(opts{terminal: true, stdin: "y\n"}, "approve", w.awaited(result{code: cli.ExitAwaiting, stdout: r.stdout}))
-	if r.code != 0 || !strings.Contains(r.stdout, " apply Succeeded") {
+	if r.code != 0 || !strings.Contains(r.stdout, "✓ machine/m") {
 		t.Errorf("approve = %d %q %q, want the Run that was left to end", r.code, r.stdout, r.stderr)
 	}
 	// Those of an apply are rejected as each of them is.
@@ -133,7 +133,7 @@ func TestApproveOfAnApplyAsksAboutEachRun(t *testing.T) {
 	spec, _ = w.lastRun()["spec"].(map[string]any)
 	by, _ = spec["causedBy"].(map[string]any)["apply"].(map[string]any)
 	id, _ = by["id"].(string)
-	if r := w.up1x(opts{}, "approve", "--apply", id, "--reject"); r.code != 0 || strings.Count(r.stdout, " apply Denied (run/…") != 2 {
+	if r := w.up1x(opts{}, "approve", "--apply", id, "--reject"); r.code != 0 || strings.Count(r.stdout, "denied: rejected by ") != 2 {
 		t.Errorf("approve --apply --reject = %d %q %q, want 0 and how both ended", r.code, r.stdout, r.stderr)
 	}
 }
@@ -145,7 +145,7 @@ func TestApproveOfARunOfAnApplySaysWhatTheApplyWould(t *testing.T) {
 	w.write("up1x.yaml", entry+"policies: [{ name: ask, kind: Machine, action: apply, approve: owner }]\n"+
 		"---\napiVersion: machines.example.com/v1\nkind: Machine\nmetadata: { name: m1 }\nspec: { size: 1, test: { do: log, lines: [from the plugin] } }\n", 0o600)
 	r := w.must("approve", w.awaited(w.up1x(opts{}, "apply")))
-	if !strings.Contains(r.stdout, "Machine/m1 apply Succeeded") || strings.Contains(r.stdout+r.stderr, "\nfrom the plugin\n") {
+	if !strings.Contains(r.stdout, "✓ machine/m1 apply") || strings.Contains(r.stdout+r.stderr, "\nfrom the plugin\n") {
 		t.Errorf("approve = %q %q, want how the Run ended and not its log", r.stdout, r.stderr)
 	}
 }
@@ -166,7 +166,7 @@ func TestApproveOfAPartFollowsTheApplyOfItsComposition(t *testing.T) {
 		t.Fatal(err)
 	}
 	r = w.up1x(opts{terminal: true, stdin: "retry\n"}, "approve", w.awaited(r))
-	if r.code != 0 || strings.Count(r.stderr, "Machine/c-one apply Succeeded in ") != 1 || strings.Count(r.stderr, "Crew/c converge Succeeded in ") != 1 {
+	if r.code != 0 || strings.Count(r.stderr, "✓ c-one     machine/c-one apply") != 1 || strings.Count(r.stderr, "✓ crew/c converge") != 1 {
 		t.Errorf("approve = %d %q %q, want the end of the part and of the whole", r.code, r.stdout, r.stderr)
 	}
 }

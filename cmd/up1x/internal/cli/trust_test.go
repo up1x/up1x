@@ -30,7 +30,7 @@ func TestAWorkspaceWhoseAgentsAreTrustedSaysSo(t *testing.T) {
 		if r := w.must("status"); strings.HasPrefix(r.stdout, line) != want {
 			t.Errorf("%s: status = %q, want it told first: %t", when, r.stdout, want)
 		}
-		if r := w.up1x(opts{}, "doctor"); strings.Contains(r.stdout, "note: "+line) != want {
+		if r := w.up1x(opts{}, "doctor"); strings.Contains(r.stdout, "- "+line) != want {
 			t.Errorf("%s: doctor = %q, want it noted: %t", when, r.stdout, want)
 		}
 	}
@@ -210,7 +210,7 @@ func TestAnApplyAtATerminalAsksWhetherToTrustTheWorkspace(t *testing.T) {
 		t.Errorf("a no left trust.yaml %q and up1x.lock %q", read(record), read(lock))
 	}
 	r := w.up1x(yes, "apply")
-	if r.code != 0 || !strings.HasPrefix(r.stdout, never) || strings.Count(r.stdout, "[y/N]") != 1 || !strings.Contains(r.stdout, "the workspace "+w.dir+" is trusted\n") || !strings.Contains(r.stdout, "Succeeded") {
+	if r.code != 0 || !strings.HasPrefix(r.stdout, never) || strings.Count(r.stdout, "[y/N]") != 1 || !strings.Contains(r.stdout, "the workspace "+w.dir+" is trusted\n") || !strings.Contains(r.stdout, "✓ machine/m1 apply") {
 		t.Errorf("apply answered with yes = %d %q %q, want one question, the table and the apply", r.code, r.stdout, r.stderr)
 	}
 	trusted := read(record)
@@ -226,8 +226,8 @@ func TestAnApplyAtATerminalAsksWhetherToTrustTheWorkspace(t *testing.T) {
 	if r := w.up1x(opts{terminal: true, stdin: "\n"}, "apply"); r.code != cli.ExitFailed || !strings.HasPrefix(r.stdout, changed) || read(record) != trusted {
 		t.Errorf("apply with a changed lock = %d %q %q, want the question and trust.yaml as it was", r.code, r.stdout, r.stderr)
 	}
-	if r := w.up1x(yes, "apply", "-o", "json"); r.code != 0 || !strings.HasPrefix(r.stdout, "{") || !strings.Contains(r.stderr, changed) {
-		t.Errorf("apply -o json = %d %q %q, want the answer alone on standard output", r.code, r.stdout, r.stderr)
+	if r := w.up1x(yes, "apply", "-o", "json"); r.code != cli.ExitDenied || !strings.Contains(r.stdout, "WorkspaceNotTrusted") || r.stderr != "" || read(record) != trusted {
+		t.Errorf("apply -o json = %d %q %q, want it refused and no question", r.code, r.stdout, r.stderr)
 	}
 }
 

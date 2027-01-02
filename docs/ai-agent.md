@@ -19,11 +19,11 @@ or a service of its own outside a container, the Run waits, and `up1x` exits wit
 
 ```console
 $ UP1X_AGENT=1 up1x run reset
-Command/reset run awaits approval (run/…d0b8a9b9); run: up1x approve 01a2b75a-d3f6-702b-9361-1b94d0b8a9b9
+? command/reset awaits approval; run: up1x approve d0b8a9b9
 ```
 
-You run that `up1x approve` in your own terminal. It shows what will run and why it asks, and
-then you answer: `y` runs it, `n` rejects it, and Enter leaves it waiting. After a yes it prints
+You run that `up1x approve` in your own terminal. It shows what will run, each command as you
+would type it, and why it asks, and then you answer: `y` runs it, `n` rejects it, and Enter leaves it waiting. After a yes it prints
 what the command prints. `up1x status` lists all that waits, and `up1x approve` without an id
 asks you about each of these, the oldest first.
 When a step of a Workflow waits, the agent gets the `up1x approve` of that step. After your

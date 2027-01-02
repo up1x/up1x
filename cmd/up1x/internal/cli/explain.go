@@ -23,7 +23,7 @@ func cmdAPIResources(ctx context.Context, s *session, f *flags) error {
 		return err
 	}
 	if f.output != "" {
-		return s.printRaw(raw, f.output)
+		return s.printRaw(raw)
 	}
 	var d api.Discovery
 	if err := value.Unmarshal(raw, &d); err != nil {
@@ -73,7 +73,7 @@ func cmdExplain(ctx context.Context, s *session, f *flags) error {
 		return err
 	}
 	if f.output != "" {
-		return s.printRaw(raw, f.output)
+		return s.printRaw(raw)
 	}
 	var e api.Explanation
 	if err := value.Unmarshal(raw, &e); err != nil {
@@ -380,6 +380,9 @@ func cmdSchemaSync(ctx context.Context, s *session, _ *flags) error {
 	pkgs, err := s.listAll(ctx, kinds.APIVersion, kinds.Package)
 	if err != nil {
 		return err
+	}
+	if s.env.doc != nil {
+		return s.print(map[string]string{"schema": validText(p), "packageSchema": validText(ofPackages)})
 	}
 	const line = "# yaml-language-server: $schema="
 	say(s.env.Stdout, "%s\n", msg(msgSchemaWritten, p, s.entry.Name, line+storeloc.MetaFolder+"/"+storeloc.SchemaFile))

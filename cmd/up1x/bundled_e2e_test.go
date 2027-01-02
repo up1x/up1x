@@ -202,7 +202,7 @@ func TestAnApprovalOfBeforeAnotherUp1xIsStale(t *testing.T) {
 	w := newWorld(t)
 	w.write("up1x.yaml", strings.Replace(w.entry(), "commands:", "policies: [{ name: ask, kind: Command, action: run, approve: owner }]\ncommands:", 1))
 	w.must("apply")
-	run := awaited(t, w.up1x(nil, "run", "hello"))
+	run := w.awaited(w.up1x(nil, "run", "hello"))
 	w.program = built.next
 	w.must("apply")
 	if r := w.up1x(nil, "approve", run); r.code == 0 {
@@ -229,7 +229,7 @@ func TestAnApprovalOfACompositionOfBeforeAnotherUp1xIsStale(t *testing.T) {
 		kind("outer", "{ apiVersion: app.example.com/v1, kind: Inner, spec: {} }")+"  actions: [{ name: go, steps: [{ name: it, target: compose/in, action: go }] }]\n")
 	w.write("up1x.yaml", "up1x: 1\nproject: { name: shop }\npackages: [./pkgs/app]\npolicies: [{ name: ask, kind: Outer, action: go, approve: owner }]\nouters: { shop: {} }\n")
 	w.must("apply")
-	run := awaited(t, w.up1x(nil, "run", "outer/shop", "go"))
+	run := w.awaited(w.up1x(nil, "run", "outer/shop", "go"))
 	w.stopKernel()
 	w.program = built.next
 	if r := w.up1x(nil, "approve", run); r.code == 0 {
@@ -356,9 +356,9 @@ spec:
 	w.write(def, app("one"))
 	w.write("up1x.yaml", "up1x: 1\nproject: { name: shop }\npackages: [./pkgs/app]\npolicies: [{ name: ask, kind: App, action: go, approve: owner }]\napps: { shop: {} }\n")
 	w.must("apply")
-	run := awaited(t, w.up1x(nil, "run", "app/shop", "go"))
+	run := w.awaited(w.up1x(nil, "run", "app/shop", "go"))
 	w.write(def, app("two"))
-	if r := w.must("apply"); strings.Contains(r.stdout, "[y/N]") || !strings.Contains(r.stdout, "update App/shop") {
+	if r := w.must("apply"); strings.Contains(r.stdout, "[y/N]") || !strings.Contains(r.stdout, "  ~ app/shop\n") {
 		t.Errorf("apply of a changed local Package = %q, want the change without a question", r.stdout)
 	}
 	if r := w.up1x(nil, "approve", run); r.code == 0 {

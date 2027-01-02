@@ -48,7 +48,7 @@ spec:
 		r := w.atTerminal("n\n", args...)
 		var got []string
 		for line := range strings.Lines(r.stdout + r.stderr) {
-			if l, ok := strings.CutPrefix(line, "  why: "); ok {
+			if l, ok := strings.CutPrefix(line, "  because    "); ok {
 				got = append(got, strings.TrimSpace(l))
 			}
 		}
@@ -112,7 +112,7 @@ func TestAnApprovalTellsAProgramOfAnAgentFromInputsThatItChose(t *testing.T) {
 	program, inputs, asks, wrote := "it runs a program that comes from "+who, who+" chose its inputs", who+" asks for it", who+" wrote its spec last"
 	check := func(name string, by, args []string, want ...string) {
 		t.Helper()
-		run := awaited(t, w.up1x(by, append([]string{"run"}, args...)...))
+		run := w.awaited(w.up1x(by, append([]string{"run"}, args...)...))
 		spec, _ := w.object("input/" + run + "-0")["spec"].(map[string]any)
 		plan, _ := spec["plan"].(map[string]any)
 		got := why.Lines(plan)

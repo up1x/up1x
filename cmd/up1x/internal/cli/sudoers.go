@@ -16,7 +16,7 @@ import (
 
 // sudoWarning warns when sudoers lets the user run everything as root
 // without a password, and says so when sudo does not tell.
-func sudoWarning(ctx context.Context, s *session, warn func(string, ...any)) {
+func sudoWarning(ctx context.Context, s *session, x *examination) {
 	find := s.env.Sudo
 	if find == nil {
 		// As the plugins do: one in the PATH may be of any program of the user.
@@ -24,7 +24,7 @@ func sudoWarning(ctx context.Context, s *session, warn func(string, ...any)) {
 	}
 	path, err := find()
 	if err != nil {
-		say(s.env.Stdout, "note: there is no sudo that doctor can trust, which actions with privilege root need: %v\n", err)
+		x.note("", "there is no sudo that doctor can trust, which actions with privilege root need: %v", err)
 		return
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -34,11 +34,11 @@ func sudoWarning(ctx context.Context, s *session, warn func(string, ...any)) {
 	cmd.Env = append(os.Environ(), "LC_ALL=C")
 	out, err := cmd.Output()
 	if err != nil {
-		say(s.env.Stdout, "note: sudo does not list your rules without a password, so doctor cannot tell whether one lets you run everything without it (NOPASSWD: ALL)\n")
+		x.note("", "sudo does not list your rules without a password, so doctor cannot tell whether one lets you run everything without it (NOPASSWD: ALL)")
 		return
 	}
 	if sudoers.PasswordlessAll(string(out)) {
-		warn("sudoers lets you, and so every program that you run, do anything as root without a password (NOPASSWD: ALL); up1x doctor --sudoers suggests rules for single commands instead")
+		x.warn("up1x doctor --sudoers suggests rules for single commands instead", "sudoers lets you, and so every program that you run, do anything as root without a password (NOPASSWD: ALL)")
 	}
 }
 
@@ -53,6 +53,9 @@ func suggestSudoers(ctx context.Context, s *session, output string) error {
 	}
 	if os.Getuid() == 0 {
 		comment("up1x runs as root, so actions with privilege root run without sudo and need no rules.")
+		if output != "" {
+			return s.print(api.SudoRules{User: "root", Actions: []api.SudoAction{}})
+		}
 		return nil
 	}
 	var res api.SudoRules
@@ -60,7 +63,7 @@ func suggestSudoers(ctx context.Context, s *session, output string) error {
 		return err
 	}
 	if output != "" {
-		return s.print(res, output)
+		return s.print(res)
 	}
 	var rules, places []string
 	actions, rest := map[string][]string{}, []api.SudoAction(nil)

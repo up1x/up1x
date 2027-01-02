@@ -16,7 +16,7 @@ func TestAnObjectThatDidNotChangeIsPrintedOnlyWithItsWarning(t *testing.T) {
 		{Target: render.ObjectRef{Kind: "Db", Name: "db"}, Op: apply.OpNone},
 		{Target: render.ObjectRef{Kind: "App", Name: "web"}, Op: apply.OpNone, Warnings: []string{"it does not render"}},
 	}, false)
-	if want := "none App/web\n  warning: it does not render\n"; out.String() != want {
+	if want := "  ! app/web\n      warning: it does not render\n"; out.String() != want {
 		t.Errorf("changes = %q, want %q", out.String(), want)
 	}
 }

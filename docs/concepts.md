@@ -116,17 +116,18 @@ id, a phase and a log.
 
 ```console
 $ up1x get runs
-NAME              KIND      TARGET   ACTION   PHASE       PRINCIPAL   AGE
-run/…bee03fb2     Host      local    probe    Succeeded   user:dev    1s
+RUN        TARGET          ACTION   PHASE       BY          WHEN     TOOK
+bee03fb2   host/local      probe    Succeeded   user:dev    1s ago   0.0s
 ...
-run/…53a37448     Command   hello    run      Succeeded   user:dev    1s
+53a37448   command/hello   run      Succeeded   user:dev    1s ago   0.0s
 ...
-run/…a87744a4     Command   reset    run      Succeeded   agent:dev   0s
+a87744a4   command/reset   run      Succeeded   agent:dev   0s ago   0.0s
 $ up1x logs 53a37448
 hello from up1x
 ```
 
-`PRINCIPAL` says who asked for it: you, or an agent of yours.
+`BY` says who asked for it: you, an agent of yours, or a Trigger. A step of a Workflow is a Run
+too, which `up1x get runs --all` also shows.
 
 ## Schedules and the kernel
 
@@ -184,7 +185,7 @@ encrypted. In a log it shows as `***`, if it has at least six characters:
 ```console
 $ up1x run whoami
 token ***
-Command/whoami run Succeeded in 0s (run/…2a57b8b4)
+✓ command/whoami succeeded in 0.0s
 ```
 
 ## Compositions
@@ -211,9 +212,12 @@ called `blog-web`, and belongs to `blog`: you stop `blog`, not the Service by it
 
 ```console
 $ up1x stop site/blog
-update Site/blog (converge)
-  replace /suspend true
-Site/blog converge Succeeded in 300ms (run/…e34207c8)
+  ~ site/blog
+      suspend: false -> true
+
+  ✓ site/blog converge      0.3s
+
+✓ 1 updated
 ```
 
 That works because `Site` has a field `suspend` and passes it on in its last line. Do the

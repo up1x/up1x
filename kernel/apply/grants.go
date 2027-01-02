@@ -287,8 +287,15 @@ func (rs *rights) seen(ctx context.Context, tx *store.Tx, res *Result) error {
 			ref := *ch.Converge
 			ref.Name, ch.Converge = "", &ref
 		}
+		known := err == nil && rs.mayTell(key)
+		if !rs.knew(key) {
+			ch.Diff = slices.Clone(ch.Diff)
+			for i := range ch.Diff {
+				ch.Diff[i].Was = nil
+			}
+		}
 		switch _, sent := rs.sent[key]; {
-		case rs.sent[key] || err == nil && rs.mayTell(key):
+		case rs.sent[key] || known:
 			changes = append(changes, ch)
 		case sent:
 			c := Change{Target: ch.Target, Op: ch.Op, Converge: ch.Converge, Prune: ch.Prune}

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"cmp"
 	"context"
-	"encoding/json/jsontext"
 	"errors"
 	"io"
 	"regexp"
@@ -12,10 +11,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/up1x/up1x/cmd/up1x/internal/outcome"
 	"github.com/up1x/up1x/cmd/up1x/internal/steps"
 	"github.com/up1x/up1x/kernel/api"
+	"github.com/up1x/up1x/kernel/apply"
 	"github.com/up1x/up1x/kernel/daemon"
-	"github.com/up1x/up1x/kernel/ids"
 	"github.com/up1x/up1x/kernel/kinds"
 	kernelrun "github.com/up1x/up1x/kernel/run"
 	"github.com/up1x/up1x/kernel/sudoers"
@@ -24,15 +24,14 @@ import (
 // awaitRun waits for the Run named name, whose log goes to standard output and
 // standard error as the plugin wrote it. What the command says itself goes to
 // standard error, so that standard output is what the program printed and nothing
-// else. With -o the log goes to standard error too, and the Run is then printed as
-// it is, alone on standard output. With questions, which up1x approve asked on standard
-// output as standard error is no terminal, all goes to standard output, and what is asked
-// next is asked there too.
+// else. With -o how the Run stands is the document instead, with the end of its log. With questions,
+// which up1x approve asked on standard output as standard error is no terminal, all goes to
+// standard output, and what is asked next is asked there too.
 func (s *session) awaitRun(ctx context.Context, name string, f *flags, questions bool) error {
-	out := &written{Writer: s.env.Stdout}
-	if f.output != "" {
-		out.Writer = s.env.Stderr
+	if s.env.doc != nil {
+		return s.printOutcome(ctx, name, s.awaitAll(ctx, []string{name}, f.wait))
 	}
+	out := &written{Writer: s.env.Stdout}
 	s.program = out
 	back := func() {}
 	if !questions {
@@ -41,25 +40,10 @@ func (s *session) awaitRun(ctx context.Context, name string, f *flags, questions
 	err := s.awaitAll(ctx, []string{name}, f.wait)
 	back()
 	s.program = nil
-	switch {
-	case f.output != "":
-	case err != nil || out.any:
-		return err
-	default:
-		return s.printOutputs(ctx, name)
-	}
-	if _, ok := errors.AsType[*exitError](err); err != nil && !ok {
+	if err != nil || out.any {
 		return err
 	}
-	var raw jsontext.Value
-	ref := api.Ref{APIVersion: kinds.APIVersion, Kind: kinds.Run, Name: name}
-	if err := s.call(ctx, api.MethodGet, api.GetParams{Ref: ref}, &raw); err != nil {
-		return err
-	}
-	if err := s.printRaw(raw, f.output); err != nil {
-		return err
-	}
-	return err
+	return s.printOutputs(ctx, name)
 }
 
 // written is a writer that knows whether anything was written to it, and whether that ended
@@ -77,8 +61,8 @@ func (w *written) Write(b []byte) (int, error) {
 }
 
 // printOutputs prints the outputs of the Run named name, which succeeded and whose program
-// wrote nothing to its standard output, as YAML: they are then what it gave. The exit code
-// alone says nothing.
+// wrote nothing to its standard output, as YAML: they are then what it gave. They are indented
+// below the conclusion, which is the same YAML. The exit code alone says nothing.
 func (s *session) printOutputs(ctx context.Context, name string) error {
 	var r runObject
 	if err := s.call(ctx, api.MethodGet, api.GetParams{APIVersion: kinds.APIVersion, Kind: kinds.Run, Name: name}, &r); err != nil {
@@ -86,7 +70,17 @@ func (s *session) printOutputs(ctx context.Context, name string) error {
 	}
 	for k := range r.Status.Outputs {
 		if k != "exitCode" {
-			return s.printYAML(r.Status.Outputs)
+			b, err := yamlOf(r.Status.Outputs)
+			if err != nil {
+				return err
+			}
+			for line := range strings.Lines(string(b)) {
+				if line != "\n" {
+					line = "  " + line
+				}
+				say(s.env.Stdout, "%s", line)
+			}
+			return nil
 		}
 	}
 	return nil
@@ -104,34 +98,21 @@ func (s *session) toStderr() (back func()) {
 	return func() { s.env, s.styled = env, styled }
 }
 
-// answering does what a command does, with do, which returns what the API answered, or
-// nil when it did nothing, and the exit code of the Runs as an *exitError, or why it could
-// not wait for them. With -o the command then prints that answer, alone on standard
-// output, and says all else on standard error.
-func (s *session) answering(f *flags, do func() (answer any, err error)) error {
-	if f.output == "" {
-		_, err := do()
-		return err
-	}
-	back := s.toStderr()
-	answer, err := do()
-	back()
-	if answer == nil {
-		return err
-	}
-	return cmp.Or(s.print(answer, f.output), err)
-}
-
 // printHeld prints what the log of the Run named name holds after what l says
-// was printed. The logs of a Run that are ephemeral are gone soon after it
-// ended. Of one that ended it prints all that is left.
+// was printed, or keeps its end for the document of a command with -o. The logs of a Run
+// that are ephemeral are gone soon after it ended. Of one that ended it prints all that is
+// left.
 func (s *session) printHeld(ctx context.Context, name string, l *shownLog, ended bool) error {
-	out := s.env.Stdout
+	out, errOut := s.env.Stdout, s.env.Stderr
 	if s.program != nil {
 		out = s.program
 	}
+	if s.env.doc != nil {
+		out, errOut = &l.tail, &l.tail
+		defer func() { s.held[name] = l.tail.End() }()
+	}
 	for !l.done {
-		logs, err := s.printLog(ctx, name, &l.after, out, s.env.Stderr)
+		logs, err := s.printLog(ctx, name, &l.after, out, errOut)
 		if err != nil {
 			return err
 		}
@@ -152,6 +133,8 @@ type shownLog struct {
 	prints, done bool
 	// ended is set once the Run is known to have ended.
 	ended bool
+	// tail is what the document of a command with -o may have of it.
+	tail outcome.Tail
 }
 
 // printsLog reports whether a command that waits for r prints its log: up1x run
@@ -195,24 +178,32 @@ const (
 	tailBytes = 16 << 10
 )
 
-// printTail prints the end of the log of the Run named name, which failed, on
-// standard error. It is part of what the command says of many Runs, so nothing in
-// it controls the terminal.
+// printTail prints the end of the log of the Run named name, which failed, on standard
+// error, each line behind indent. It is part of what the command says of many Runs, so
+// nothing in it controls the terminal or passes for a line of the command.
 //
 // shortcut: it reads the whole log for its end; let api/get take a tail when the logs
 // of failed Runs take long to read.
-func (s *session) printTail(ctx context.Context, name string) error {
+func (s *session) printTail(ctx context.Context, name, indent string) error {
 	var tail tailWriter
-	for after, ended := int64(0), false; !ended; {
-		logs, err := s.printLog(ctx, name, &after, &tail, &tail)
-		if err != nil {
-			return err
+	if held, ok := s.held[name]; ok {
+		_, _ = tail.Write([]byte(held.Text))
+	} else {
+		for after, ended := int64(0), false; !ended; {
+			logs, err := s.printLog(ctx, name, &after, &tail, &tail)
+			if err != nil {
+				return err
+			}
+			ended = logs.Ended
 		}
-		ended = logs.Ended
 	}
 	// What stands in for a control character is longer than that.
-	if text := steps.LogEnd([]byte(printableLines(strings.TrimSuffix(string(tail), "\n"))), tailBytes); len(text) > 0 {
-		say(s.env.Stderr, "%s\n", text)
+	text := steps.LogEnd([]byte(printableLines(strings.TrimSuffix(string(tail), "\n"))), tailBytes)
+	if len(text) == 0 {
+		return nil
+	}
+	for line := range strings.SplitSeq(string(text), "\n") {
+		say(s.env.Stderr, "%s\n", strings.TrimRight(indent+s.env.signs(line), " "))
 	}
 	return nil
 }
@@ -243,21 +234,36 @@ func (s *session) awaitAll(ctx context.Context, runs []string, wait time.Duratio
 	return s.exit(codes)
 }
 
+// awaitChanges is awaitAll for the Runs that changes made, and concludes the command.
+func (s *session) awaitChanges(ctx context.Context, runs []string, changes []apply.Change, wait time.Duration) error {
+	codes, err := s.awaitEach(ctx, runs, wait)
+	if err != nil {
+		return err
+	}
+	conclude(s, "", false, changes)
+	return s.exit(codes)
+}
+
 // awaitEach waits for each Run and returns the exit code that each gives. On a
 // terminal it tells meanwhile how they go. The Runs go on without the command, so from
 // here on it outlasts a restart of the kernel.
 func (s *session) awaitEach(ctx context.Context, runs []string, wait time.Duration) ([]int, error) {
-	_, codes, err := s.awaitWith(ctx, runs, wait, false)
-	return codes, err
+	return s.awaitWith(ctx, runs, wait, false)
 }
 
 // awaitWith is awaitEach, and with follow waits too for what follows from each Run that ended,
-// as steps.Caused says, and for what follows from that in turn. It returns all the Runs that it
-// waited for, with the code of each.
-func (s *session) awaitWith(ctx context.Context, runs []string, wait time.Duration, follow bool) ([]string, []int, error) {
+// as steps.Caused says, and for what follows from that in turn. It returns the code of each Run
+// that it waited for; waited and codes of s have these Runs and codes, as far as it came.
+func (s *session) awaitWith(ctx context.Context, runs []string, wait time.Duration, follow bool) ([]int, error) {
+	if len(runs) > 0 {
+		s.gap()
+	}
+	defer func() { s.listed = s.listed || len(runs) > 0 }()
 	defer s.showProgress()()
 	s.patience, s.unsure = cmp.Or(s.patience, daemon.StartTimeout), map[api.AnswerParams]string{}
+	s.held = map[string]outcome.End{}
 	codes, ended := []int{}, []runObject{}
+	defer func() { s.waited, s.codes = runs, codes }()
 	shown := map[string]*shownLog{}
 	for _, name := range runs {
 		shown[name] = &shownLog{after: s.passed[name]}
@@ -276,10 +282,10 @@ func (s *session) awaitWith(ctx context.Context, runs []string, wait time.Durati
 			}
 		}
 		if err != nil && ctx.Err() != nil {
-			return nil, nil, interrupted(runs[i:])
+			return nil, interrupted(runs[i:])
 		}
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		codes = append(codes, code)
 	}
@@ -288,7 +294,7 @@ func (s *session) awaitWith(ctx context.Context, runs []string, wait time.Durati
 			codes[i] = ExitSucceeded
 		}
 	}
-	return runs, codes, nil
+	return codes, nil
 }
 
 // causedBy returns the Run named name, which await waited for, and once it ended the names of
@@ -330,7 +336,7 @@ func replaced(r runObject, runs []runObject) bool {
 // runs, which stops none of them.
 func interrupted(runs []string) error {
 	if len(runs) == 1 {
-		return errors.New(msg(msgInterrupted, shortID(runs[0]), ids.Short(runs[0], nil)))
+		return errors.New(msg(msgInterrupted, shortID(runs[0]), shortID(runs[0])))
 	}
 	return errors.New(msg(msgInterruptedAll, len(runs)))
 }
@@ -354,6 +360,9 @@ func (s *session) exit(codes []int) error {
 func (s *session) uncounted() error {
 	if s.answered > 0 || len(s.postponed) > 0 || s.refused == nil {
 		return nil
+	}
+	if s.env.doc != nil {
+		return s.refused
 	}
 	return &exitError{code: errorCode(s.refused)}
 }
@@ -383,14 +392,13 @@ func (s *session) await(ctx context.Context, runs []string, wait time.Duration, 
 		phase := r.Status.Phase
 		switch {
 		case phase.Final():
-			if err := s.printEnd(ctx, name, r, shown[name].prints); err != nil {
+			if err := s.printEnd(ctx, r, shown[name].prints); err != nil {
 				return 0, err
 			}
-			s.hintLog(r, below.failed)
 			s.ended.Skip(name)
 			return phaseCode(phase), nil
 		case phase == kinds.PhaseUnknown:
-			s.printPhase(name, r)
+			s.tellOpen(r)
 			return ExitUnknown, nil
 		case phase == kinds.PhaseAwaitingInput:
 			if answered, over, err = s.askOwn(ctx, name, r, &own, wait); err != nil {
@@ -404,7 +412,7 @@ func (s *session) await(ctx context.Context, runs []string, wait time.Duration, 
 				return 0, err
 			}
 			if over {
-				s.printPhase(name, r)
+				s.tellOpen(r)
 				return ExitAwaiting, nil
 			}
 		}
@@ -456,8 +464,6 @@ type stepsWait struct {
 	// answer, as steps.Open says, or when the Run itself is behind one.
 	open  []runObject
 	rests bool
-	// failed is the last step that failed, rather than one that runs it.
-	failed *runObject
 }
 
 // lookBelow reads into w the steps of the Run r as they are now, and into r whose answers it
@@ -476,32 +482,43 @@ func (s *session) lookBelow(ctx context.Context, r *runObject, w *stepsWait) (er
 	return s.tellEnded(ctx, *r, w)
 }
 
-// tellEnded prints how each step of the Run r ended, once it did, when the command waits for
-// that Run alone or tellsSteps is set, and else those that did not succeed, once r did not either.
+// tellEnded lists the steps of the Run r itself that ended, once each did, when the command
+// waits for that Run alone or tellsSteps is set. Those further down are only told below one
+// that failed. Of any that failed it keeps the end of a log that the kernel lets go of soon.
 func (s *session) tellEnded(ctx context.Context, r runObject, w *stepsWait) error {
-	all, phase := s.program != nil || s.tellsSteps, r.Status.Phase
-	if !all && (!phase.Final() || phase == kinds.PhaseSucceeded) {
+	if !s.whole() && s.env.doc == nil {
 		return nil
 	}
+	var own []runObject
 	for _, above := range append(slices.Clone(w.open), r) {
 		ended, err := s.ended.Below(ctx, s.call, above)
 		if err != nil {
 			return err
 		}
 		for _, step := range ended {
-			if !all && step.Status.Phase == kinds.PhaseSucceeded {
-				continue
-			}
-			if err := s.printEnd(ctx, step.Metadata.Name, step, false); err != nil {
-				return err
-			}
-			if phaseCode(step.Status.Phase) == ExitFailed && (w.failed == nil || !steps.Has(step)) {
-				w.failed = &step
+			s.hold(ctx, step)
+			if step.Spec.ParentRun == r.Metadata.Name {
+				own = append(own, step)
 			}
 		}
 	}
-	return nil
+	if s.env.doc != nil || !steps.Has(r) {
+		return nil
+	}
+	return s.tellSteps(ctx, r, own)
 }
+
+// hold keeps the end of the log of the Run r, which failed, when the kernel lets go of it soon.
+func (s *session) hold(ctx context.Context, r runObject) {
+	name := r.Metadata.Name
+	if _, held := s.held[name]; !held && outcome.Failed(r.Status.Phase) && r.Status.Logs == kinds.LogsEphemeral {
+		s.held[name] = s.reader().LogEnd(ctx, name)
+	}
+}
+
+// whole reports whether the command tells of each Run that it waits for as a whole, with its
+// steps, as up1x run does, rather than in a line of a list.
+func (s *session) whole() bool { return s.program != nil || s.tellsSteps }
 
 // askSteps asks the person at the terminal what the steps that w holds ask, and tells once of
 // each question that is left to someone else, and of r, the Run above them, and each step that
@@ -566,7 +583,11 @@ func (q *queue) tell(s *session, r runObject) (asks bool) {
 			return false
 		}
 		q.told = true
-		say(s.env.Stderr, "%s\n", msg(msgWaitsForAnswer, titleOf(r), shortID(kernelrun.WaitsForRun(r.Status)), strings.Join(r.Behind, " and up1x approve ")))
+		asks := make([]string, len(r.Behind))
+		for i, name := range r.Behind {
+			asks[i] = shortID(name)
+		}
+		say(s.env.Stderr, "%s\n", msg(msgWaitsForAnswer, stepTitle(r), shortID(kernelrun.WaitsForRun(r.Status)), strings.Join(asks, " and up1x approve ")))
 		return true
 	}
 	why := kernelrun.WaitsFor(r.Status)
@@ -577,7 +598,7 @@ func (q *queue) tell(s *session, r runObject) (asks bool) {
 		q.since = time.Now()
 	case time.Since(q.since) >= queueQuiet:
 		q.told = true
-		say(s.env.Stderr, "%s\n", msg(msgWaitsFor, titleOf(r), shortRuns(sudoers.Printable(why))))
+		say(s.env.Stderr, "%s\n", msg(msgWaitsFor, stepTitle(r), shortRuns(sudoers.Printable(why))))
 	}
 	return false
 }
@@ -616,37 +637,47 @@ func addNew(seen map[string]bool, inputs []inputObject) bool {
 }
 
 // printAwaiting prints what answers pending, the Inputs that the Run r, named name, awaits.
+// In a list it is the line of r.
 func (s *session) printAwaiting(pending []inputObject, name string, r runObject) {
-	if !slices.ContainsFunc(pending, unknown) {
+	asksOutcome := slices.ContainsFunc(pending, unknown)
+	if !s.whole() {
+		note := "up1x approve " + shortID(name)
+		if asksOutcome {
+			note = word(kinds.PhaseUnknown) + afterWord(kinds.PhaseUnknown, kernelrun.ConditionMessage(r.Status, kernelrun.ConditionAwaitingInput)) + "; " + note
+		}
+		say(s.env.Stdout, "%s\n", s.row(0, signWaits, []column{{stepTitle(r), titleWidth}, {"", tookWidth}}, note))
+		return
+	}
+	if !asksOutcome {
 		id := msgAwaitingApproval
 		if slices.ContainsFunc(pending, requested) {
 			id = msgAwaitingAnswer
 		}
-		say(s.env.Stdout, "%s\n", msg(id, titleOf(r), shortID(name), name))
+		say(s.env.Stdout, "%s %s\n", s.sign(signWaits), msg(id, stepTitle(r), shortID(name)))
 		return
 	}
 	why := kernelrun.ConditionMessage(r.Status, kernelrun.ConditionAwaitingInput)
 	if why != "" {
 		why = ": " + sudoers.Printable(why)
 	}
-	say(s.env.Stdout, "%s\n", msg(msgAwaitingUnknown, titleOf(r), shortID(name), why, name))
+	say(s.env.Stdout, "%s %s\n", s.sign(signWaits), msg(msgAwaitingUnknown, stepTitle(r), why, shortID(name)))
 }
 
-// printEnd prints how the Run r, named name, ended: the end of its log when it failed
-// and logged says that its log was not printed, what the plan of a dry run warns of, and
-// the error of one that did not succeed.
-func (s *session) printEnd(ctx context.Context, name string, r runObject, logged bool) error {
-	if phaseCode(r.Status.Phase) == ExitFailed && !logged {
-		// What a kernel that went away did not tell is still in the log.
-		if err := s.printTail(ctx, name); err != nil && !s.away(err) && !steps.Refused(err) {
-			return err
-		}
+// printEnd prints how the Run r, which the command waited for, ended, as tellRun says; logged
+// says that its log was printed. What the plan of a dry run warns of follows. For the document
+// of a command with -o it only keeps the end of a log that the kernel lets go of soon.
+func (s *session) printEnd(ctx context.Context, r runObject, logged bool) error {
+	if s.env.doc != nil {
+		s.hold(ctx, r)
+		return nil
 	}
 	if s.screen != nil && s.screen.inLine {
 		// The program did not end its last line.
 		say(s.env.Stderr, "\n")
 	}
-	s.printPhase(name, r)
+	if err := s.tellRun(ctx, r, logged); err != nil {
+		return err
+	}
 	if r.Spec.DryRun {
 		list, _ := r.Status.Plan["warnings"].([]any)
 		for _, w := range list {
@@ -654,29 +685,7 @@ func (s *session) printEnd(ctx context.Context, name string, r runObject, logged
 			printWarnings(s, []string{text})
 		}
 	}
-	if r.Status.Error != nil && r.Status.Phase != kinds.PhaseSucceeded {
-		say(s.env.Stderr, "up1x: %s\n", sudoers.Printable(r.Status.Error.Reason+": "+r.Status.Error.Message))
-	}
 	return nil
-}
-
-// hintLog tells where the log of the Run r is when it failed, or that of its step failed. Of
-// a step whose whole is followed that is told once the whole ended.
-func (s *session) hintLog(r runObject, failed *runObject) {
-	if phaseCode(r.Status.Phase) != ExitFailed {
-		return
-	}
-	if s.follows {
-		s.failed = cmp.Or(failed, &r)
-		return
-	}
-	failed = cmp.Or(failed, s.failed)
-	if failed != nil {
-		r = *failed
-	}
-	if r.Status.Logs != kinds.LogsEphemeral {
-		s.hint("up1x logs " + ids.Short(r.Metadata.Name, nil))
-	}
 }
 
 // hint tells the person at the terminal, in one line, what to run next.
@@ -684,31 +693,6 @@ func (s *session) hint(command string) {
 	if s.interactive() {
 		say(s.env.Stderr, "%s\n", msg(msgNext, command))
 	}
-}
-
-// printPhase writes the phase of the Run r, named name, which the command waits
-// for no longer, with how long the Run took when it ended.
-func (s *session) printPhase(name string, r runObject) {
-	phase := s.paint(phaseColor(r.Status.Phase), string(r.Status.Phase))
-	from, err := time.Parse(time.RFC3339Nano, r.Status.StartedAt)
-	to, err2 := time.Parse(time.RFC3339Nano, r.Status.FinishedAt)
-	if err == nil && err2 == nil {
-		phase = msg(msgPhaseIn, phase, tookText(to.Sub(from)))
-	}
-	say(s.env.Stdout, "%s\n", msg(msgRunEnded, titleOf(r), phase, shortID(name)))
-}
-
-// titleOf returns steps.Title of the Run r as one line.
-func titleOf(r runObject) string {
-	return sudoers.Printable(steps.Title(r))
-}
-
-// tookText returns how long something took, such as 3.2s or 1m5s.
-func tookText(d time.Duration) string {
-	if d < time.Minute {
-		return d.Round(100 * time.Millisecond).String()
-	}
-	return d.Round(time.Second).String()
 }
 
 func phaseCode(p kinds.Phase) int {

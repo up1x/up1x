@@ -456,7 +456,7 @@ func TestSummaryOfIntentBindsTheArgv(t *testing.T) {
 	traits := kinds.Traits{Effect: kinds.EffectWrite, Reversibility: kinds.Irreversible}
 	digestOf := func(argv ...any) (map[string]any, string) {
 		c.Spec.Inputs = map[string]any{"argv": argv}
-		s, err := run.Summary(c, map[string]any{"image": "nginx"}, traits, nil)
+		s, err := run.Summary(c, map[string]any{"image": "nginx"}, traits, nil, run.NoPreview)
 		if err != nil {
 			t.Fatal(err)
 		}

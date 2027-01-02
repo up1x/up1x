@@ -33,7 +33,7 @@ func (s *session) offerService(ctx context.Context, names []string) error {
 		Version:   s.env.Version, Stdout: s.env.Stdout, Stderr: s.env.Stderr,
 	}, false)
 	if err != nil {
-		say(s.env.Stderr, "warning: %s\n", msg(msgServiceFailed, errorText(err)))
+		s.env.warn(msg(msgServiceFailed, errorText(err)))
 	}
 	return nil
 }

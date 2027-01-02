@@ -11,6 +11,7 @@ import (
 
 	"github.com/spf13/pflag"
 
+	"github.com/up1x/up1x/cmd/up1x/internal/outcome"
 	"github.com/up1x/up1x/kernel/api"
 	"github.com/up1x/up1x/kernel/apply"
 	"github.com/up1x/up1x/kernel/check"
@@ -49,7 +50,7 @@ func (f *flags) readManifests(given *pflag.FlagSet, env *Env) error {
 	objs, entry, err := workspace.Manifests(name, data)
 	switch {
 	case err != nil:
-		return usage("%v", err)
+		return wrongFile(err)
 	case entry && f.file == stdinFile:
 		return usage("-f - takes manifests without a Project; an entry file is read from its folder")
 	case entry:
@@ -66,21 +67,20 @@ func (f *flags) readManifests(given *pflag.FlagSet, env *Env) error {
 
 // applyManifests stores the objects of f.manifests in the workspace, and waits for the Runs
 // that this makes. It returns what the API answered, or nil when nothing was applied.
-func (s *session) applyManifests(ctx context.Context, f *flags) (any, error) {
+func (s *session) applyManifests(ctx context.Context, f *flags) (*apply.WorkspaceResult, error) {
 	var res apply.Result
 	p := api.ApplyParams{Objects: f.manifests, Force: f.force, DryRun: f.dryRun, SaveOnly: f.saveOnly, NoSudoCache: f.noSudoCache}
 	if err := s.call(ctx, api.MethodApply, p, &res); err != nil {
 		return nil, setByFiles(err)
 	}
-	if f.output == "" {
-		printChanges(s, res.Changes, false)
-	}
+	printChanges(s, res.Changes, false)
 	stop, found := s.tellWaits(ctx, api.CheckParams{Entry: s.entry.Name}, res.Changes)
 	if f.dryRun {
-		return &res, nil
+		conclude(s, "", true, res.Changes)
+		return resultOf(res), nil
 	}
 	s.tellOnlyInStore(found, f.manifests)
-	return &res, s.awaitApply(ctx, f, res.Changes, &res.Runs, stop)
+	return resultOf(res), s.awaitApply(ctx, f, res.Changes, res.Runs, stop)
 }
 
 // tellOnlyInStore names those of objs of which found says that no file declares them.
@@ -89,7 +89,7 @@ func (s *session) tellOnlyInStore(found []check.Finding, objs []object.Object) {
 	for _, o := range objs {
 		name := o.Kind + "/" + o.Metadata.Name
 		if slices.ContainsFunc(found, func(x check.Finding) bool { return x.Code == check.OnlyInStore && x.Object == name }) {
-			names = append(names, name)
+			names = append(names, outcome.Target(o.Kind, o.Metadata.Name))
 		}
 	}
 	if len(names) > 0 {

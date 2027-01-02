@@ -246,14 +246,17 @@ func (s *Server) logs(ctx context.Context, rec store.Record, after int64) (Logs,
 type ListParams struct {
 	APIVersion string `json:"apiVersion"`
 	Kind       string `json:"kind"`
-	// LabelSelector is a comma separated list of key=value.
+	// LabelSelector is a comma separated list of key=value, or of !key for the objects
+	// without that label.
 	LabelSelector string `json:"labelSelector,omitzero"`
 	// FieldSelector is a comma separated list of field=value or
 	// field!=value, over metadata.name, metadata.namespace and
 	// status.phase.
 	FieldSelector string `json:"fieldSelector,omitzero"`
-	Limit         int    `json:"limit,omitzero"`
-	Continue      string `json:"continue,omitzero"`
+	// Reverse lists the objects from the last name to the first, so the newest Run first.
+	Reverse  bool   `json:"reverse,omitzero"`
+	Limit    int    `json:"limit,omitzero"`
+	Continue string `json:"continue,omitzero"`
 }
 
 // List is the result of api/list.
@@ -274,7 +277,7 @@ func (s *Server) list(ctx context.Context, c Caller, p ListParams) (List, error)
 	if p.Limit < 0 {
 		return List{}, invalid("limit must not be negative")
 	}
-	labels, err := parseLabels(p.LabelSelector)
+	labels, without, err := parseLabels(p.LabelSelector)
 	if err != nil {
 		return List{}, err
 	}
@@ -296,7 +299,7 @@ func (s *Server) list(ctx context.Context, c Caller, p ListParams) (List, error)
 				return err
 			}
 		}
-		opts := store.ListOptions{APIVersion: p.APIVersion, Kind: p.Kind, Labels: labels, Limit: p.Limit, Continue: p.Continue}
+		opts := store.ListOptions{APIVersion: p.APIVersion, Kind: p.Kind, Labels: labels, Without: without, Reverse: p.Reverse, Limit: p.Limit, Continue: p.Continue}
 		if page, err = tx.List(ctx, opts); err != nil || j == nil {
 			return err
 		}
@@ -354,20 +357,26 @@ func listed(ctx context.Context, tx *store.Tx, j *rbac.Judge, opts store.ListOpt
 	return nil
 }
 
-func parseLabels(sel string) (map[string]string, error) {
+// parseLabels returns the labels that the objects that sel selects have, and those that they
+// do not have.
+func parseLabels(sel string) (labels map[string]string, without []string, err error) {
 	if sel == "" {
-		return nil, nil
+		return nil, nil, nil
 	}
-	out := map[string]string{}
+	labels = map[string]string{}
 	for term := range strings.SplitSeq(sel, ",") {
 		k, v, ok := strings.Cut(strings.TrimSpace(term), "=")
-		v = strings.TrimPrefix(v, "=")
-		if !ok || k == "" || strings.HasSuffix(k, "!") {
-			return nil, invalid("labelSelector term %q is not key=value", term)
+		name, absent := strings.CutPrefix(k, "!")
+		if ok == absent || name == "" || strings.HasSuffix(k, "!") {
+			return nil, nil, invalid("labelSelector term %q is not key=value or !key", term)
 		}
-		out[k] = v
+		if absent {
+			without = append(without, name)
+		} else {
+			labels[k] = strings.TrimPrefix(v, "=")
+		}
 	}
-	return out, nil
+	return labels, without, nil
 }
 
 type fieldTerm struct {

@@ -187,8 +187,11 @@ func TestAnMCPClientWithoutInitializeCallsTools(t *testing.T) {
 		t.Fatalf("up1x_run = %v, want Succeeded", r)
 	}
 	name, _ := r["run"].(string)
-	if l := c.ok("up1x_list", map[string]any{"kind": "run", "fieldSelector": "metadata.name=" + name}); at(l, "items", "0", "spec", "client") != "test-client/1.0" {
-		t.Errorf("the Run = %v, want the claimed client", l)
+	if l := c.ok("up1x_list", map[string]any{"kind": "run", "fieldSelector": "metadata.name=" + name}); at(l, "items", "0", "run") != name {
+		t.Errorf("the Runs of that name = %v, want the Run", l)
+	}
+	if o := c.ok("up1x_get", map[string]any{"up1x_target": "run/" + name}); at(o, "spec", "client") != "test-client/1.0" {
+		t.Errorf("the Run = %v, want the claimed client", o)
 	}
 	if l := c.ok("up1x_get", map[string]any{"up1x_target": "run/" + name[len(name)-8:], "subresource": "logs"}); l["ended"] != true {
 		t.Errorf("logs = %v", l)
@@ -369,7 +372,7 @@ func TestAToolOfAnActionMarksTheTextOfItsPackage(t *testing.T) {
 	if at(risky, "annotations", "destructiveHint") != true || at(byName["machine_run"], "annotations", "idempotentHint") != true || at(byName["machine_run"], "annotations", "destructiveHint") != false {
 		t.Errorf("annotations = %v and %v, want those of the traits", at(risky, "annotations"), at(byName["machine_run"], "annotations"))
 	}
-	if r := c.ok("machine_run", map[string]any{"up1x_target": "m1"}); r["phase"] != "Succeeded" || r["target"] != "Machine/m1" {
+	if r := c.ok("machine_run", map[string]any{"up1x_target": "m1"}); r["phase"] != "Succeeded" || r["target"] != "machine/m1" {
 		t.Errorf("machine_run = %v", r)
 	}
 	if r := c.ok("machine_run", map[string]any{"up1x_target": "m1", "up1x_dry_run": true}); r["dryRun"] != true {

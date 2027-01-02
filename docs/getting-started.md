@@ -34,11 +34,12 @@ commands:
 
 ```console
 $ up1x apply
-create Host/local (probe)
-create Project/my-site
-create Command/hello
-Host/local probe Succeeded in 100ms (run/…bcb212d3)
-3 created
+  + host/local
+  + command/hello
+
+  ✓ host/local probe        0.1s
+
+✓ applied: 2 created
 ```
 
 Now run the command:
@@ -46,11 +47,11 @@ Now run the command:
 ```console
 $ up1x run hello
 hello from up1x
-Command/hello run Succeeded in 0s (run/…b251114b)
+✓ command/hello succeeded in 0.0s
 ```
 
-`Host/local` is your own machine. Whatever up1x does is a Run, with an id such as
-`b251114b` and a log.
+`Host/local` is your own machine. Whatever up1x does is a Run, with an id and
+a log: `up1x get runs` lists them.
 
 ## 2. Start a web server
 
@@ -72,10 +73,11 @@ Apply the file:
 
 ```console
 $ up1x apply
-update Project/my-site
-create Service/web (apply)
-Service/web apply Succeeded in 300ms (run/…24828f9b)
-1 created, 1 updated
+  + service/web
+
+  ✓ service/web apply       0.3s
+
+✓ applied: 1 created
 ```
 
 The first time takes longer, as Docker downloads the image. Now open
@@ -93,17 +95,23 @@ services:
     ports: ["127.0.0.1:8090:80"]
 ```
 
-With `--dry-run`, `up1x apply` only shows what it would do. Without it, it does that:
+With `--dry-run`, `up1x apply` only shows what it would do, also with the Project, which is the
+file as a whole. Without it, it does that:
 
 ```console
 $ up1x apply --dry-run
-update Project/my-site
-update Service/web (apply)
-  replace /ports ["127.0.0.1:8090:80"]
+  ~ project/my-site
+  ~ service/web              runs apply
+      ports: ["127.0.0.1:8080:80"] -> ["127.0.0.1:8090:80"]
+
+✓ dry run: 2 to update
 $ up1x apply
-...
-Service/web apply Succeeded in 400ms (run/…107b7b13)
-2 updated
+  ~ service/web
+      ports: ["127.0.0.1:8080:80"] -> ["127.0.0.1:8090:80"]
+
+  ✓ service/web apply       0.4s
+
+✓ applied: 1 updated
 ```
 
 The web server now answers at port 8090. To go back, change the file back to 8080, and
@@ -112,8 +120,9 @@ apply it again:
 ```console
 $ up1x apply
 ...
-Service/web apply Succeeded in 400ms (run/…39cd350b)
-2 updated
+  ✓ service/web apply       0.4s
+
+✓ applied: 1 updated
 ```
 
 ## 4. Ask before a dangerous command
@@ -143,18 +152,20 @@ Now up1x shows what will run, and why it asks:
 
 ```console
 $ up1x apply
-...
-create Command/reset
-1 created, 1 updated
+  + command/reset
+
+✓ applied: 1 created
 $ up1x run reset
-run/…c79705ee: run of Command/reset, asked by user:dev
-  why: the Policy ask-before-reset asks first
-  spec:
-    argv: ["echo","the database is empty"]
-    ...
-Approve run/…c79705ee? [y = yes, n = reject, Enter = later] y
+? command/reset needs your approval             c79705ee
+  because    the Policy ask-before-reset asks first
+  asked by   user:dev
+  runs       as you; cannot be undone
+  spec       argv: echo 'the database is empty'
+             ...
+
+Run it? [y = yes, n = reject, Enter = later] y
 the database is empty
-Command/reset run Succeeded in 0s (run/…c79705ee)
+✓ command/reset succeeded in 0.0s
 ```
 
 `n` rejects the Run, and nothing runs. With Enter alone it goes on waiting, and up1x prints the
@@ -167,24 +178,26 @@ yourself to see what an agent sees. Its Run waits, and the command exits with co
 
 ```console
 $ UP1X_AGENT=1 up1x run reset
-Command/reset run awaits approval (run/…d0b8a9b9); run: up1x approve 01a2b75a-d3f6-702b-9361-1b94d0b8a9b9
+? command/reset awaits approval; run: up1x approve d0b8a9b9
 ```
 
 An agent cannot approve it. You can, with the id that your own command printed:
 
 ```console
-$ UP1X_AGENT=1 up1x approve 01a2b75a-d3f6-702b-9361-1b94d0b8a9b9
+$ UP1X_AGENT=1 up1x approve d0b8a9b9
 ...
-up1x: Denied (-32010, AgentAnswer): an agent never answers an approval; the owner answers with up1x approve from their own terminal
-$ up1x approve 01a2b75a-d3f6-702b-9361-1b94d0b8a9b9
-run/…d0b8a9b9: run of Command/reset, asked by agent:dev
-  why: nothing says that it can be undone
-  why: agent:dev asks for it
-  why: the Policy ask-before-reset asks first
+✗ an agent never answers an approval; the owner answers with up1x approve from their own terminal (AgentAnswer)
+$ up1x approve d0b8a9b9
+? command/reset needs your approval             d0b8a9b9
+  because    nothing says that it can be undone
+  because    agent:dev asks for it
+  because    the Policy ask-before-reset asks first
+  asked by   agent:dev
   ...
-Approve run/…d0b8a9b9? [y = yes, n = reject, Enter = later] y
+
+Run it? [y = yes, n = reject, Enter = later] y
 the database is empty
-Command/reset run Succeeded in 0s (run/…d0b8a9b9)
+✓ command/reset succeeded in 0.0s
 ```
 
 `up1x approve` without an id asks about all that waits, one Run after the other.
@@ -204,8 +217,10 @@ Host      local   yes          up1x only forgets it and runs nothing
 Service   web     yes          Stop the program and remove its container or service. Volumes stay.
 
 4 objects will be deleted. Delete them all? [y/N] y
-Service/web remove Succeeded in 100ms (run/…eb39aae6)
-still in the files, so the next up1x apply makes them again: Command/hello, Command/reset, Service/web
+  ✓ service/web remove      0.1s
+
+✓ 4 deleted
+still in the files, so the next up1x apply makes them again: command/hello, command/reset, service/web
 ```
 
 The web server is gone, and you can delete the folder. The log of what ran stays in
@@ -213,10 +228,11 @@ The web server is gone, and you can delete the folder. The log of what ran stays
 
 ## When something goes wrong
 
-- `up1x status` shows what is not ready and why, and what waits for your answer.
+- `up1x status` shows first what waits for your answer, what failed the last time, and what is not
+  ready, each with why or with the command to run next. That also tells of what a schedule ran at night.
 - `up1x logs <name>` shows what a command or a workflow printed the last time, such as
   `up1x logs hello`. For one before that, `up1x get command/hello --runs` lists them all, and
-  `up1x logs b251114b` shows the one with that id.
+  `up1x logs <id>` shows the one with that id.
 - `up1x check` finds likely mistakes in your files.
 - `up1x doctor` finds what may be wrong with the workspace and your machine.
 

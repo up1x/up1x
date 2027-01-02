@@ -1094,28 +1094,35 @@ func TestAPageOfAListNamesNoHiddenObject(t *testing.T) {
 		all = append(all, m)
 	}
 	e.mustAs(siti, api.MethodApply, api.ApplyParams{Objects: all, SaveOnly: true}, nil)
-	for p, want := range map[principal.Principal]string{budi: "a-dev d-dev dev f-dev", siti: "a-dev b-prod c-prod d-dev dev e-prod f-dev g-prod prod"} {
+	type caller struct {
+		principal.Principal
+		reverse bool
+	}
+	for p, want := range map[caller]string{
+		{budi, false}: "a-dev d-dev dev f-dev", {siti, false}: "a-dev b-prod c-prod d-dev dev e-prod f-dev g-prod prod",
+		{budi, true}: "f-dev dev d-dev a-dev", {siti, true}: "prod g-prod f-dev e-prod dev d-dev c-prod b-prod a-dev",
+	} {
 		var got []string
 		next := ""
 		for {
 			var l api.List
-			e.mustAs(p, api.MethodList, api.ListParams{APIVersion: machineAPI, Kind: "Machine", Limit: 1, Continue: next}, &l)
+			e.mustAs(p.Principal, api.MethodList, api.ListParams{APIVersion: machineAPI, Kind: "Machine", Reverse: p.reverse, Limit: 1, Continue: next}, &l)
 			for _, o := range l.Items {
 				got = append(got, o.Metadata.Name)
 			}
 			if len(l.Items) != 1 {
-				t.Fatalf("a page of %s holds %d objects, want 1", p, len(l.Items))
+				t.Fatalf("a page of %s holds %d objects, want 1", p.Principal, len(l.Items))
 			}
 			if next = l.Continue; next == "" {
 				break
 			}
 			token, err := base64.RawURLEncoding.DecodeString(next)
-			if err != nil || strings.Contains(string(token), "prod") && p == budi {
-				t.Errorf("the token of %s after %s is %s (%v)", p, got[len(got)-1], token, err)
+			if err != nil || strings.Contains(string(token), "prod") && p.Principal == budi {
+				t.Errorf("the token of %s after %s is %s (%v)", p.Principal, got[len(got)-1], token, err)
 			}
 		}
 		if s := strings.Join(got, " "); s != want {
-			t.Errorf("%s lists %s, want %s", p, s, want)
+			t.Errorf("%v lists %s, want %s", p, s, want)
 		}
 	}
 }

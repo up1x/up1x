@@ -535,6 +535,32 @@ func TestListFiltersAndPages(t *testing.T) {
 		t.Errorf("paged services (-want +got):\n%s", diff)
 	}
 
+	// The last ones first, without the services of a tier, while new ones are made.
+	paged = nil
+	opts = store.ListOptions{APIVersion: "runtime.up1x.dev/v1", Kind: "Service", Limit: 1, Reverse: true}
+	for i := range 10 {
+		p, err := s.List(t.Context(), opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		paged = append(paged, names(p)...)
+		if opts.Continue = p.Continue; opts.Continue == "" {
+			break
+		}
+		create(t, s, service(fmt.Sprintf("svc-%d", 5+i), nil), alice)
+	}
+	if diff := cmp.Diff([]string{"svc-4", "svc-3", "svc-2", "svc-1", "svc-0"}, paged); diff != "" {
+		t.Errorf("services from the last one (-want +got):\n%s", diff)
+	}
+	opts = store.ListOptions{APIVersion: "runtime.up1x.dev/v1", Kind: "Service", Reverse: true, Without: []string{"none", "tier"}}
+	without, err := s.List(t.Context(), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := names(without); slices.Contains(got, "svc-0") || !slices.Contains(got, "svc-5") {
+		t.Errorf("services without a tier = %q, want those without one alone", got)
+	}
+
 	for name, opts := range map[string]store.ListOptions{
 		"kind without apiVersion": {Kind: "Service"},
 		"negative limit":          {Limit: -1},

@@ -133,7 +133,7 @@ func TestTwoPeopleShareAServerOverTLS(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
 	w.write("up1x.yaml", w.entry()+"policies:\n  - { name: hello-runs-freely, kind: Command, action: run, when: \"object.metadata.name == 'hello'\", allow: true }\n"+
-		"  - { name: ops-agree, kind: Command, action: run, approve: ops }\n"+"groups: { ops: [\"user:joko\"] }\n"+
+		"  - { name: ops-agree, kind: Command, action: run, approve: ops }\n"+"  - { name: exec-runs-freely, kind: Host, action: exec, allow: true }\n"+"groups: { ops: [\"user:joko\"] }\n"+
 		// The Package brings the Host of this machine to a local kernel only.
 		"---\napiVersion: exec.up1x.dev/v1alpha1\nkind: Host\nmetadata: { name: local }\nspec: {}\n"+
 		"---\napiVersion: up1x.dev/v1alpha1\nkind: Role\nmetadata: { name: ops }\nspec: { rules: [{ kinds: [exec.up1x.dev/Command], verbs: [get, list, watch, approve] }] }\n"+
@@ -192,6 +192,9 @@ func TestTwoPeopleShareAServerOverTLS(t *testing.T) {
 	if r = siti.up1x("run", "command/hello", "run"); r.code != 4 {
 		t.Fatalf("run by siti = %d %q %q, want 4", r.code, r.stdout, r.stderr)
 	}
+	if r = siti.up1x("run", "host/local", "exec", "--with", `args=["false"]`); r.code != 1 {
+		t.Fatalf("exec by siti = %d %q %q, want 1", r.code, r.stdout, r.stderr)
+	}
 	var list struct {
 		Items []struct {
 			Metadata struct{ Name string }
@@ -208,11 +211,12 @@ func TestTwoPeopleShareAServerOverTLS(t *testing.T) {
 		}
 	}
 	// joko sees the Commands and what waits for him, but not the Host.
-	if r = joko.up1x("status"); r.code != 0 || !strings.Contains(r.stdout, "Command   hello") || strings.Contains(r.stdout, "local") ||
-		!strings.Contains(r.stdout, "Command/hello   run") || !strings.Contains(r.stdout, "up1x approve "+waiting) {
+	if r = joko.up1x("status"); r.code != 0 || !strings.Contains(r.stdout, "  commands   hello\n") || strings.Contains(r.stdout, "local") ||
+		!strings.Contains(r.stdout, "? waits for you\n      command/hello  ") || !strings.Contains(r.stdout, "up1x approve "+waiting[len(waiting)-8:]+"\n") ||
+		strings.Contains(r.stdout, "failed") {
 		t.Errorf("status by joko = %d %q %q, want what he may list", r.code, r.stdout, r.stderr)
 	}
-	if r = siti.up1x("status"); r.code != 0 || !strings.Contains(r.stdout, "local") {
+	if r = siti.up1x("status"); r.code != 0 || !strings.Contains(r.stdout, "  hosts      local\n") || !strings.Contains(r.stdout, "✗ failed last time\n      host/local exec  ") {
 		t.Errorf("status by siti = %d %q %q, want the Host too", r.code, r.stdout, r.stderr)
 	}
 	if r = siti.up1x("approve", waiting); r.code != 3 {
@@ -224,6 +228,17 @@ func TestTwoPeopleShareAServerOverTLS(t *testing.T) {
 	if r = siti.up1x("logs", waiting); r.code != 0 || !strings.Contains(r.stdout, "hello from the team") {
 		t.Errorf("logs by siti = %d %q", r.code, r.stdout)
 	}
+
+	// The lines of the files of the server are not shown, nor those of a file here with the name of one.
+	entry := w.entry()
+	w.write("up1x.yaml", strings.Replace(entry, "argv: [", "argv: [5, ", 1))
+	if err := os.WriteFile(filepath.Join(siti.dir, "up1x.yaml"), []byte(w.entry()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if r = siti.up1x("apply"); r.code != 2 || !strings.Contains(r.stderr, "✗ up1x.yaml:") || !strings.Contains(r.stderr, "\n  nothing was applied (InvalidSpec)\n") || strings.Contains(r.stderr, " | ") {
+		t.Errorf("apply of a mistake by siti = %d %q, want 2 and its place without the line", r.code, r.stderr)
+	}
+	w.write("up1x.yaml", entry)
 
 	// Commands that need this machine say so, and so does a revoked token.
 	if r = siti.up1x("doctor"); r.code != 2 || !strings.Contains(r.stderr, "this machine") {
@@ -271,7 +286,7 @@ func TestACommandThatWaitsForItsRunOutlastsARestartOfTheServer(t *testing.T) {
 	// Whoever waits finds nobody there for a while.
 	time.Sleep(time.Second)
 	w.server("--listen", address)
-	if err := cmd.Wait(); err != nil || out.String() != "done\n" || !strings.Contains(errOut.String(), "Command/slow run Succeeded") {
+	if err := cmd.Wait(); err != nil || out.String() != "done\n" || !strings.Contains(errOut.String(), "✓ command/slow succeeded") {
 		t.Errorf("the command ended with %v, %q and %q; want what became of the Run", err, out.String(), errOut.String())
 	}
 }

@@ -24,7 +24,7 @@ up1x run httpapi/lights get --with path=/states/light.kitchen
 ```
 
 `up1x run` prints what came back, the `status`, the `headers` and the decoded `body`, as
-YAML; with `-o json` it is in the Run, under `status.outputs`.
+YAML; with `-o json` it is in `outputs`.
 
 - A `path` that leaves `baseURL` fails the Run with `PathOutsideBaseURL`
   before anything is sent, and a redirect is followed only within the

@@ -99,25 +99,34 @@ func (w *ws) runsOf(name, action string) []string {
 func TestStopLastsUntilStartOrTheNextApply(t *testing.T) {
 	t.Parallel()
 	w := newStoppable(t)
-	const stopped = "update Machine/m1 (apply)\n  replace /suspend true\nMachine/m1 apply Succeeded in "
+	const stopped = "  ~ machine/m1\n      suspend: false -> true\n\n  ✓ machine/m1 apply "
 	if r := w.must("stop", "machine/m1"); !strings.HasPrefix(r.stdout, stopped) || !w.suspended("machine/m1") || len(w.runsOf("m1", "apply")) != 2 {
 		t.Fatalf("stop printed %q after %d converges, want %q", r.stdout, len(w.runsOf("m1", "apply")), stopped)
 	}
-	if r := w.must("stop", "machine/m1"); r.stdout != "no changes\n" {
+	if r := w.must("stop", "machine/m1", "-o", "json"); !strings.Contains(r.stdout, `"changes":[],"runs":[],"summary":{`) {
+		t.Errorf("stop again -o json printed %q, want no changes", r.stdout)
+	}
+	if out := w.must("status", "-o", "json").stdout; !strings.Contains(out, `"stopped":[{"created":"`) || strings.Count(out, `"target":"machine/m1"`) != 2 {
+		t.Errorf("status -o json = %s, want m1 among those that are stopped and all", out)
+	}
+	if r := w.must("stop", "machine/m1"); r.stdout != "✓ nothing to change in 1 object\n" {
 		t.Errorf("stop again printed %q, want no changes", r.stdout)
 	}
-	if out := w.must("status").stdout; !strings.Contains(out, "\nStopped with suspend:\nKIND      NAME   AGE\nMachine   m1     ") || strings.Count(out, " m1 ") != 1 {
+	if out := w.must("status").stdout; !strings.Contains(out, "  - stopped\n      machine/m1\n\n") || strings.Count(out, "machine/m1") != 1 {
 		t.Errorf("status printed %q, want m1 by itself", out)
 	}
 
 	// Neither a new start of the kernel nor an apply that only looks or stores
 	// starts it.
 	w.stopKernel()
-	const starts = "start Machine/m1 (stopped)\n  replace /suspend false\n"
-	if r := w.must("apply", "--dry-run"); r.stdout != starts || !w.suspended("machine/m1") {
-		t.Errorf("apply --dry-run printed %q, want %q and it left stopped", r.stdout, starts)
+	const (
+		starts   = "  ~ machine/m1               was stopped, starts again\n      suspend: true -> false\n"
+		wouldRun = "  ~ machine/m1               was stopped, starts again, runs apply\n      suspend: true -> false\n\n✓ dry run: 1 to update\n"
+	)
+	if r := w.must("apply", "--dry-run"); r.stdout != wouldRun || !w.suspended("machine/m1") {
+		t.Errorf("apply --dry-run printed %q, want %q and it left stopped", r.stdout, wouldRun)
 	}
-	if r := w.must("apply", "--save-only"); r.stdout != "no changes\n" || !w.suspended("machine/m1") {
+	if r := w.must("apply", "--save-only"); !strings.HasPrefix(r.stdout, "✓ nothing to change in ") || !w.suspended("machine/m1") {
 		t.Errorf("apply --save-only printed %q, want it left stopped", r.stdout)
 	}
 	if r := w.must("apply"); !strings.HasPrefix(r.stdout, starts) || w.suspended("machine/m1") || len(w.runsOf("m1", "apply")) != 3 {
@@ -128,7 +137,7 @@ func TestStopLastsUntilStartOrTheNextApply(t *testing.T) {
 	if r := w.must("start", "m/m1", "m/m2"); !strings.HasPrefix(r.stdout, starts) || w.suspended("machine/m1") || w.suspended("machine/m2") {
 		t.Errorf("start printed %q, want both started", r.stdout)
 	}
-	if r := w.must("start", "m/m1"); r.stdout != "no changes\n" {
+	if r := w.must("start", "m/m1"); r.stdout != "✓ nothing to change in 1 object\n" {
 		t.Errorf("start again printed %q, want no changes", r.stdout)
 	}
 }
@@ -138,7 +147,7 @@ func TestStopAndStartRefuseWhatTheyCannotDo(t *testing.T) {
 	w := newStoppable(t)
 	w.machines("m1: { size: 1, suspend: true }", "m2: { size: 1 }\n---\napiVersion: machines.example.com/v1\nkind: Machine\nmetadata: { name: seen, annotations: { up1x.dev/ownership: observed } }\nspec: { size: 1 }")
 	w.must("apply")
-	if out := w.must("apply").stdout; out != "no changes\n" || !w.suspended("machine/m1") {
+	if out := w.must("apply").stdout; out != "✓ nothing to change in 6 objects\n" || !w.suspended("machine/m1") {
 		t.Errorf("apply printed %q, want m1 left stopped, as its file says", out)
 	}
 	const inFile = "Machine/m1: up1x.yaml writes suspend, so change it there and run up1x apply\n"
@@ -168,7 +177,16 @@ func TestStopAndStartRefuseWhatTheyCannotDo(t *testing.T) {
 		}
 	}
 
-	r := w.must("stop", "--all")
+	if r := w.up1x(opts{}, "stop", "m/m1", "-o", "json"); r.code != cli.ExitUsage || !strings.Contains(r.stdout, `"reason":"FieldConflict"`) || !strings.Contains(r.stdout, `"warnings":["`+strings.TrimSpace(inFile)) {
+		t.Errorf("stop -o json of one that a file stops = %d %s, want 2 and where to change it", r.code, r.stdout)
+	}
+	r := w.must("stop", "--all", "-o", "json")
+	wantOutput(t, "changes", r.stdout)
+	if !strings.Contains(r.stdout, `"updated":2,`) || !strings.Contains(r.stdout, `"skipped: `+strings.TrimSpace(inFile)+`"`) {
+		t.Errorf("stop --all -o json = %s, want the two that it stops, and what it skips as warnings", r.stdout)
+	}
+	w.must("start", "--all")
+	r = w.must("stop", "--all")
 	if !w.suspended("m/m2") || !w.suspended("site/shop") || !strings.Contains(r.stdout, "skipped: "+inFile) || !strings.Contains(r.stdout, "skipped: Machine/shop-db is part of site/shop") || strings.Contains(r.stdout, "Note") {
 		t.Errorf("stop --all printed %q, want it to stop m2 and the Site, and say what it skips", r.stdout)
 	}
@@ -181,7 +199,7 @@ func TestStopAndStartRefuseWhatTheyCannotDo(t *testing.T) {
 	if r := w.up1x(opts{}, "start", "m/m2"); r.code != cli.ExitUsage || !strings.Contains(r.stderr, "Machine/m2 is not started, as an Overlay sets its suspend") {
 		t.Errorf("start of one that an Overlay stops = %d %q, want 2 that says so", r.code, r.stderr)
 	}
-	if r := w.must("start", "--all"); !strings.HasSuffix(r.stdout, "no changes\n") {
+	if r := w.must("start", "--all"); !strings.HasSuffix(r.stdout, "✓ nothing to change\n") {
 		t.Errorf("start --all again printed %q, want no changes", r.stdout)
 	}
 }
@@ -196,6 +214,14 @@ func TestStopAndStartFailForAnObjectThatGoesOnAsItWas(t *testing.T) {
 	r := w.up1x(opts{}, "stop", "m/m2")
 	if r.code != cli.ExitUsage || !strings.Contains(r.stderr, "Machine/m2 is not stopped, as an Overlay sets its suspend") {
 		t.Errorf("stop of one that an Overlay keeps on = %d %q %q, want 2 that says so", r.code, r.stdout, r.stderr)
+	}
+	for object, why := range map[string]string{"m/m2": "Machine/m2 is not stopped, as an Overlay", "m/m3": "Machine/m3 is not stopped yet"} {
+		was := w.up1x(opts{}, "stop", object)
+		r := w.up1x(opts{}, "stop", object, "-o", "json")
+		wantOutput(t, "changes", r.stdout)
+		if r.code != was.code || !strings.Contains(r.stdout, `"message":"`+why) {
+			t.Errorf("stop %s -o json = %d %s, want %d and that it goes on", object, r.code, r.stdout, was.code)
+		}
 	}
 	r = w.up1x(opts{}, "stop", "m/m1", "m/m3")
 	if r.code != cli.ExitFailed || !strings.Contains(r.stderr, "Machine/m3 is not stopped yet") || !strings.Contains(r.stderr, "machine/m1") || strings.Contains(r.stderr, "Machine/m1 is not") || !w.suspended("m/m1") {
@@ -214,7 +240,7 @@ func TestOneObjectThatDoesNotRenderHoldsUpNoOtherOfStopAll(t *testing.T) {
 	w.must("apply")
 	w.machines(give("big"), reads, "m3: { size: 1 }")
 	w.up1x(opts{}, "apply")
-	if out := w.must("status").stdout; !strings.Contains(out, "Machine   m2         False") {
+	if out := w.must("status").stdout; !strings.Contains(out, "✗ not ready\n      machine/m2 ") {
 		t.Fatalf("status = %q, want m2 not to render", out)
 	}
 	r := w.must("stop", "--all")
@@ -237,7 +263,7 @@ func TestACompositionThatPassesItsSuspendOnStopsItsChildThroughItsConverge(t *te
 	if n := len(w.runsOf("shop", "converge")); n != runs+1 {
 		t.Errorf("%d converges of the Site, want one more than %d", n, runs)
 	}
-	if r := w.must("apply"); !strings.Contains(r.stdout, "start Site/shop (stopped)\n") || w.suspended("m/shop-web") {
+	if r := w.must("apply"); !strings.Contains(r.stdout, "  ~ site/shop                was stopped, starts again\n") || w.suspended("m/shop-web") {
 		t.Errorf("apply printed %q, want the Site and its child started", r.stdout)
 	}
 }

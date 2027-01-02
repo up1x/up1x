@@ -4,6 +4,7 @@ package why
 import (
 	"strings"
 
+	"github.com/up1x/up1x/kernel/jcs"
 	"github.com/up1x/up1x/kernel/policy"
 	"github.com/up1x/up1x/kernel/render"
 	"github.com/up1x/up1x/kernel/run"
@@ -11,18 +12,28 @@ import (
 )
 
 // Lines returns a line for each cause that plan, the plan of an approval, holds. One that
-// a newer kernel wrote and that is not known here is left out. The names in them come from
+// a newer kernel wrote and that is not known here is there as it is, as JSON. The names in them come from
 // objects, so whoever prints them makes them printable.
 func Lines(plan map[string]any) []string {
-	var causes []policy.Cause
-	if err := value.UnmarshalValue(plan[run.PlanWhy], &causes); err != nil {
-		return nil
+	causes, ok := plan[run.PlanWhy].([]any)
+	if !ok && plan[run.PlanWhy] != nil {
+		causes = []any{plan[run.PlanWhy]}
 	}
 	var out []string
-	for _, c := range causes {
-		if text := Text(c); text != "" {
-			out = append(out, text)
+	for _, v := range causes {
+		var c policy.Cause
+		text := ""
+		if err := value.UnmarshalValue(v, &c); err == nil {
+			text = Text(c)
 		}
+		if text == "" {
+			b, err := jcs.Marshal(v)
+			if err != nil {
+				b = []byte(err.Error())
+			}
+			text = string(b)
+		}
+		out = append(out, text)
 	}
 	return out
 }

@@ -15,7 +15,6 @@ import (
 	"github.com/up1x/up1x/kernel/api"
 	"github.com/up1x/up1x/kernel/apply"
 	"github.com/up1x/up1x/kernel/daemon"
-	"github.com/up1x/up1x/kernel/ids"
 	"github.com/up1x/up1x/kernel/jsonrpc"
 	"github.com/up1x/up1x/kernel/kinds"
 	"github.com/up1x/up1x/kernel/render"
@@ -43,7 +42,7 @@ func TestChangesShowTheirFieldsInColorOnlyWhereItMay(t *testing.T) {
 			c.Converge = &apply.RunRef{Action: "up", Traits: light}
 		}),
 		change(apply.OpUpdate, "web", func(c *apply.Change) {
-			c.Diff = []apply.PatchOp{{Op: "add", Path: "/a", Value: true}, {Op: "remove", Path: "/b"}, {Op: "replace", Path: "/ports", Value: []any{"9:80"}}}
+			c.Diff = []apply.PatchOp{{Op: "add", Path: "/a", Value: true}, {Op: "remove", Path: "/b", Was: "x"}, {Op: "replace", Path: "/ports", Value: []any{"9:80"}, Was: []any{"8:80"}}}
 			c.Warnings = []string{"careful"}
 		}),
 		change(apply.OpDelete, "old", func(c *apply.Change) { c.Prune = &apply.RunRef{Action: "down", Traits: light} }),
@@ -51,33 +50,42 @@ func TestChangesShowTheirFieldsInColorOnlyWhereItMay(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
 		styled, plan bool
+		env          string
 		want         string
 	}{
-		{name: "plain", want: `create App/new (up)
-update App/web
-  add /a true
-  remove /b
-  replace /ports ["9:80"]
-  warning: careful
-delete App/old (prune, reversible)
+		{name: "plain", want: `  + app/new                  runs up
+  ~ app/web
+      a: (not set) -> true
+      b: "x" -> (not set)
+      ports: ["8:80"] -> ["9:80"]
+      warning: careful
+  - app/old                  runs down (reversible)
 `},
-		{name: "a plan", plan: true, want: `create App/new (up)
-  add /image "a"
-  run up: read, reversible, idempotent, dry run, user
-update App/web
-  add /a true
-  remove /b
-  replace /ports ["9:80"]
-  warning: careful
-delete App/old (prune, reversible)
-  run down: read, reversible, idempotent, dry run, user
+		{name: "a plan", plan: true, want: `  + app/new
+      image: "a"
+      run up: read, reversible, idempotent, dry run, user
+  ~ app/web
+      a: (not set) -> true
+      b: "x" -> (not set)
+      ports: ["8:80"] -> ["9:80"]
+      warning: careful
+  - app/old
+      run down: read, reversible, idempotent, dry run, user
 `},
-		{name: "in color", styled: true, want: "\x1b[32mcreate\x1b[0m App/new (up)\n\x1b[33mupdate\x1b[0m App/web\n" +
-			"  \x1b[32madd\x1b[0m /a true\n  \x1b[31mremove\x1b[0m /b\n  \x1b[33mreplace\x1b[0m /ports [\"9:80\"]\n  \x1b[33mwarning:\x1b[0m careful\n" +
-			"\x1b[31mdelete\x1b[0m App/old (prune, reversible)\n"},
+		{name: "in color", styled: true, want: "  \x1b[32m+\x1b[0m app/new                  runs up\n  \x1b[33m~\x1b[0m app/web\n" +
+			"      a: (not set) -> true\n      b: \"x\" -> (not set)\n      ports: [\"8:80\"] -> [\"9:80\"]\n      \x1b[33mwarning:\x1b[0m careful\n" +
+			"  \x1b[31m-\x1b[0m app/old                  runs down (reversible)\n"},
+		{name: "in ASCII", env: "LC_ALL=C", want: `  +      app/new                  runs up
+  ~      app/web
+      a: (not set) -> true
+      b: "x" -> (not set)
+      ports: ["8:80"] -> ["9:80"]
+      warning: careful
+  -      app/old                  runs down (reversible)
+`},
 	} {
 		var out bytes.Buffer
-		printChanges(&session{env: &Env{Stdout: &out}, styled: tc.styled}, changes, tc.plan)
+		printChanges(&session{env: &Env{Stdout: &out, Environ: []string{tc.env}}, styled: tc.styled}, changes, tc.plan)
 		if out.String() != tc.want {
 			t.Errorf("%s: changes =\n%q\nwant\n%q", tc.name, out.String(), tc.want)
 		}
@@ -91,7 +99,7 @@ func TestNothingOfAnObjectOrARunControlsTheTerminalAlsoInColor(t *testing.T) {
 		var out bytes.Buffer
 		s := &session{env: &Env{Stdout: &out, Stderr: &out}, styled: styled}
 		printChanges(s, []apply.Change{change(apply.OpUpdate, evil, func(c *apply.Change) {
-			c.Diff = []apply.PatchOp{{Op: "replace", Path: "/" + evil, Value: map[string]any{evil: []any{evil}}}, {Op: "remove", Path: evil}}
+			c.Diff = []apply.PatchOp{{Op: "replace", Path: "/" + evil, Value: map[string]any{evil: []any{evil}}}, {Op: "remove", Path: "/b", Was: evil}}
 			c.Warnings = []string{evil}
 			c.Converge = &apply.RunRef{Action: evil}
 			c.Prune = &apply.RunRef{Action: evil}
@@ -100,15 +108,15 @@ func TestNothingOfAnObjectOrARunControlsTheTerminalAlsoInColor(t *testing.T) {
 			Spec:   kinds.RunSpec{Target: kinds.ObjectRef{Kind: evil, Name: evil}, Action: evil},
 			Status: kinds.RunStatus{Phase: kinds.PhaseFailed, Error: &kinds.RunError{Reason: evil, Message: evil}},
 		}
-		if err := s.printEnd(t.Context(), ids.New(), r, true); err != nil {
+		if err := s.printEnd(t.Context(), r, true); err != nil {
 			t.Fatal(err)
 		}
 		screen := &screen{out: &out, width: 400, most: 10}
 		screen.draw([]string{titleOf(r)})
-		// The error of the kernel keeps its two lines.
-		report(s.env, jsonrpc.NewError(jsonrpc.CodeConflict, "", evil))
-		if got := colors.ReplaceAllString(out.String(), ""); strings.ContainsAny(got, "\x1b\r\u202e") || strings.Count(got, "\n") != 10 {
-			t.Errorf("styled %v: printed %q, want 10 lines without control characters", styled, got)
+		// The error of the kernel is one line.
+		report(t.Context(), s.env, nil, "", jsonrpc.NewError(jsonrpc.CodeConflict, "", evil))
+		if got := colors.ReplaceAllString(out.String(), ""); strings.ContainsAny(got, "\x1b\r\u202e") || strings.Count(got, "\n") != 12 {
+			t.Errorf("styled %v: printed %q, want 12 lines without control characters", styled, got)
 		}
 	}
 }
@@ -134,30 +142,96 @@ func TestTheRefusalOfAnAnswerNeverControlsTheTerminal(t *testing.T) {
 	}
 }
 
-func TestTheSummaryOfAnApplyCountsWhatIsNotZero(t *testing.T) {
+func TestTheConclusionCountsWhatIsNotZero(t *testing.T) {
 	t.Parallel()
 	pruned := func(run string) func(*apply.Change) {
 		return func(c *apply.Change) { c.Prune = &apply.RunRef{Name: run} }
 	}
+	project := apply.Change{Target: render.ObjectRef{APIVersion: kinds.APIVersion, Kind: kinds.Project, Name: "shop"}, Op: apply.OpUpdate}
 	changes := []apply.Change{
 		change(apply.OpCreate, "a", nil), change(apply.OpCreate, "b", nil), change(apply.OpUpdate, "c", nil), change(apply.OpNone, "d", nil),
-		change(apply.OpDelete, "forgotten", nil), change(apply.OpDelete, "gone", pruned("r1")), change(apply.OpDelete, "kept", pruned("r2")), change(apply.OpDelete, "asked", pruned("r3")),
+		change(apply.OpDelete, "forgotten", nil), change(apply.OpDelete, "gone", pruned("r1")), change(apply.OpDelete, "kept", pruned("r2")), change(apply.OpDelete, "asked", pruned("r3")), project,
 	}
-	for _, tc := range []struct {
+	for name, tc := range map[string]struct {
 		changes []apply.Change
 		runs    []string
 		codes   []int
+		dry     bool
 		want    string
 	}{
-		{changes, []string{"r1", "r2", "r3", "r4"}, []int{ExitSucceeded, ExitFailed, ExitAwaiting, ExitUnknown}, "2 created, 1 updated, 2 deleted, 2 failed, 1 awaiting an answer\n"},
-		{changes[:1], []string{"r"}, []int{ExitSucceeded}, "1 created\n"},
-		{changes[3:4], []string{"r"}, []int{ExitSucceeded}, ""},
-		{nil, []string{"r"}, []int{ExitDenied}, "1 failed\n"},
+		"all at once":      {changes, []string{"r1", "r2", "r3", "r4"}, []int{ExitSucceeded, ExitFailed, ExitAwaiting, ExitUnknown}, false, "✗ applied: 2 created, 1 updated, 2 deleted, 2 failed, 1 awaiting an answer\n"},
+		"what succeeded":   {changes[:1], []string{"r"}, []int{ExitSucceeded}, false, "✓ applied: 1 created\n"},
+		"what waits":       {changes[:1], []string{"r"}, []int{ExitAwaiting}, false, "? applied: 1 created, 1 awaiting an answer\n"},
+		"only a Run":       {changes[3:4], []string{"r"}, []int{ExitSucceeded}, false, "✓ applied: no object changes\n"},
+		"a Run denied":     {nil, []string{"r"}, []int{ExitDenied}, false, "✗ applied: 1 failed\n"},
+		"only the Project": {[]apply.Change{project, changes[3]}, nil, nil, false, "✓ applied: 1 updated\n"},
+		"nothing":          {[]apply.Change{changes[3], changes[3]}, nil, nil, false, "✓ nothing to change in 2 objects\n"},
+		"nothing of one":   {changes[3:4], nil, nil, true, "✓ nothing to change in 1 object\n"},
+		"nothing at all":   {nil, nil, nil, false, "✓ nothing to change\n"},
+		"a dry run":        {changes[:5], nil, nil, true, "✓ dry run: 2 to create, 1 to update, 1 to delete\n"},
 	} {
 		var out bytes.Buffer
-		printSummary(&session{env: &Env{Stdout: &out}}, tc.changes, tc.runs, tc.codes)
+		conclude(&session{env: &Env{Stdout: &out}, waited: tc.runs, codes: tc.codes}, "applied", tc.dry, withoutProject(tc.changes))
 		if out.String() != tc.want {
-			t.Errorf("summary = %q, want %q", out.String(), tc.want)
+			t.Errorf("%s: the conclusion = %q, want %q", name, out.String(), tc.want)
+		}
+	}
+}
+
+func TestAFieldThatChangesTellsWhatItWasAndWhatItIs(t *testing.T) {
+	t.Parallel()
+	long := strings.Repeat("x", 60)
+	for name, tc := range map[string]struct {
+		op   apply.PatchOp
+		want string
+	}{
+		"added":               {apply.PatchOp{Op: "add", Path: "/size", Value: 1}, "      size: (not set) -> 1\n"},
+		"replaced":            {apply.PatchOp{Op: "replace", Path: "/size", Value: 2, Was: 1}, "      size: 1 -> 2\n"},
+		"removed":             {apply.PatchOp{Op: "remove", Path: "/size", Was: 2}, "      size: 2 -> (not set)\n"},
+		"emptied":             {apply.PatchOp{Op: "replace", Path: "/size", Was: 2}, "      size: 2 -> null\n"},
+		"sensitive":           {apply.PatchOp{Op: "replace", Path: "/password", Value: map[string]any{"secret": "s", "key": "k"}}, "      password: (not shown) -> {\"key\":\"k\",\"secret\":\"s\"}\n"},
+		"sensitive, removed":  {apply.PatchOp{Op: "remove", Path: "/password"}, "      password: (not shown) -> (not set)\n"},
+		"in an object":        {apply.PatchOp{Op: "replace", Path: "/env/MODE", Value: "b", Was: "a"}, "      env.MODE: \"a\" -> \"b\"\n"},
+		"an object":           {apply.PatchOp{Op: "add", Path: "/env", Value: map[string]any{"A": []any{"1"}}}, "      env: (not set) -> {\"A\":[\"1\"]}\n"},
+		"with a dot":          {apply.PatchOp{Op: "replace", Path: "/env/a.b", Value: "b", Was: "a"}, "      /env/a.b: \"a\" -> \"b\"\n"},
+		"with a slash":        {apply.PatchOp{Op: "replace", Path: "/env/a~1b", Value: "b", Was: "a"}, "      /env/a~1b: \"a\" -> \"b\"\n"},
+		"that is long":        {apply.PatchOp{Op: "replace", Path: "/a", Value: long + "b", Was: long}, "      a:\n        - \"" + long + "\"\n        + \"" + long + "b\"\n"},
+		"that is long, added": {apply.PatchOp{Op: "add", Path: "/a", Value: long + long}, "      a:\n        + \"" + long + long + "\"\n"},
+		"of many lines":       {apply.PatchOp{Op: "replace", Path: "/script", Value: "one\nthree\n", Was: "one\n\n+ two\n"}, "      script:\n        - | one\n        - |\n        - | + two\n        + | one\n        + | three\n"},
+		"of one line more":    {apply.PatchOp{Op: "replace", Path: "/script", Value: "one\ntwo", Was: "one"}, "      script:\n        - \"one\"\n        + | one\n        + | two\n"},
+		"the newline at the end": {
+			apply.PatchOp{Op: "replace", Path: "/script", Value: "one\ntwo\n", Was: "one\ntwo"},
+			"      script:\n        - \"one\\ntwo\"\n        + \"one\\ntwo\\n\"\n",
+		},
+	} {
+		var out bytes.Buffer
+		printDiff(&session{env: &Env{Stdout: &out}}, []apply.PatchOp{tc.op}, false)
+		if out.String() != tc.want {
+			t.Errorf("%s: the field =\n%s\nwant\n%s", name, out.String(), tc.want)
+		}
+	}
+}
+
+func TestTheProjectIsToldWhenNothingElseChanges(t *testing.T) {
+	t.Parallel()
+	project := apply.Change{Target: render.ObjectRef{APIVersion: kinds.APIVersion, Kind: kinds.Project, Name: "shop"}, Op: apply.OpUpdate}
+	warned := project
+	warned.Warnings = []string{"careful"}
+	same, other := change(apply.OpNone, "a", nil), change(apply.OpUpdate, "a", nil)
+	ofOthers, own := project, project
+	ofOthers.Diff = []apply.PatchOp{{Op: "replace", Path: "/commands/a/argv", Value: 1}}
+	own.Diff = []apply.PatchOp{{Op: "add", Path: "/policies", Value: 1}}
+	anew := own
+	anew.Op = apply.OpCreate
+	for name, tc := range map[string]struct {
+		changes []apply.Change
+		want    int
+	}{
+		"alone": {[]apply.Change{project, same}, 2}, "beside another": {[]apply.Change{project, other}, 1}, "with a warning": {[]apply.Change{warned, other}, 2},
+		"with what another holds": {[]apply.Change{ofOthers, other}, 1}, "with a field of its own": {[]apply.Change{own, other}, 2}, "as a new one": {[]apply.Change{anew, other}, 1},
+	} {
+		if got := withoutProject(tc.changes); len(got) != tc.want {
+			t.Errorf("%s: told are %v, want %d", name, got, tc.want)
 		}
 	}
 }
@@ -178,12 +252,12 @@ func TestEscapesAreOnlyForAPersonAtATerminalThatTakesThem(t *testing.T) {
 		{"a dumb terminal", true, false, []string{"TERM=dumb"}, false},
 	} {
 		e := &Env{Terminal: func() bool { return tc.terminal }, Environ: tc.environ}
-		if got := e.styles(tc.agent); got != tc.want {
+		if got := e.styles(nil, tc.agent); got != tc.want {
 			t.Errorf("%s: escapes are allowed: %v, want %v", tc.name, got, tc.want)
 		}
 	}
 	// A buffer is no terminal, whatever stdin is.
-	if (&Env{Stdout: &bytes.Buffer{}}).styles(false) {
+	if (&Env{}).styles(&bytes.Buffer{}, false) {
 		t.Error("escapes go to what is no terminal")
 	}
 }
@@ -306,24 +380,24 @@ func TestARunThatEndedLeavesTheScreenAtOnce(t *testing.T) {
 	shown := map[string]*shownLog{"a": {}, "b": {}, "c": {}}
 	names := func() (names []string) {
 		for _, l := range s.screen.lines {
-			names = append(names, strings.Fields(l)[0])
+			names = append(names, strings.Fields(l)[1])
 		}
 		return names
 	}
 	s.tellProgress(t.Context(), []string{"a", "b", "c"}, []runObject{run("a")}, shown)
-	if got := names(); !slices.Equal(got, []string{"Job/a", "Job/b", "Job/c"}) {
+	if got := names(); !slices.Equal(got, []string{"job/a", "job/b", "job/c"}) {
 		t.Fatalf("lines = %q, want one for each Run", got)
 	}
 	// The command printed how a and b ended, less than a second later.
 	s.tellProgress(t.Context(), []string{"c"}, []runObject{run("c")}, shown)
-	if got := names(); !slices.Equal(got, []string{"Job/c"}) {
+	if got := names(); !slices.Equal(got, []string{"job/c"}) {
 		t.Errorf("lines = %q, want c alone", got)
 	}
 }
 
 func TestHowLongARunTook(t *testing.T) {
 	t.Parallel()
-	for d, want := range map[time.Duration]string{0: "0s", 3249 * time.Millisecond: "3.2s", 59900 * time.Millisecond: "59.9s", 65400 * time.Millisecond: "1m5s"} {
+	for d, want := range map[time.Duration]string{0: "0.0s", 59960 * time.Millisecond: "1m0s", 3249 * time.Millisecond: "3.2s", 59900 * time.Millisecond: "59.9s", 65400 * time.Millisecond: "1m5s"} {
 		if got := tookText(d); got != want {
 			t.Errorf("tookText(%v) = %s, want %s", d, got, want)
 		}

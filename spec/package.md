@@ -689,7 +689,8 @@ actions:
   action, its Interface, a `traitsWhen` that holds or the root files say stays, and so do the
   `effect`, `privilege` and `runsPrograms` of the step. They do not reach the steps of what a
   step runs in turn, of which that kind says it. A `traitsWhen` and the root files make what the
-  action says heavier here too.
+  action says heavier here too. Of an `effect`, a `privilege` or `runsPrograms` that is written
+  lighter than a step has, `up1x check` warns ([`check.md`](check.md#objects)).
 - **name** is unique in the action, `finally` included. A step without one is named after its
   place among the steps of its list, those in `parallel` counted one by one: `step-2` or
   `finally-1`, which no other step may be named, and which no expression or `needs` reads.

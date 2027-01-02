@@ -187,7 +187,7 @@ func TestADeleteThatAskedOnceAsksAgainWhateverTheObjectIsByThen(t *testing.T) {
 		var out bytes.Buffer
 		s := sessionOn(t, kernel, &out, true, "")
 		s.env.Stdin = &lines{text: typed}
-		code := report(s.env, cmdDelete(t.Context(), s, &flags{args: []string{"machine/m"}}))
+		code := report(t.Context(), s.env, nil, "", cmdDelete(t.Context(), s, &flags{args: []string{"machine/m"}}))
 		if code != want.code || strings.Join(expects, " ") != want.expects || strings.Count(out.String(), "[y/N]") != 2 || !strings.Contains(out.String(), "Machine   m      yes ") {
 			t.Errorf("typed %q: delete = %d after the deletes that expect %q, printed %q; want %d after %q, and two questions", typed, code, expects, out.String(), want.code, want.expects)
 		}
@@ -263,10 +263,10 @@ func TestADeleteWhoseRunIsAnotherOneStopsAndShowsWhatIsLeft(t *testing.T) {
 
 func TestDoctorDoesNotWarnOfWhatIsStopped(t *testing.T) {
 	t.Parallel()
-	var got []string
+	x := &examination{env: &Env{Stdout: io.Discard}}
 	st := daemon.Status{LoginShell: true, NotReady: []daemon.NotReady{{Object: "Service/web", Reason: "Suspended"}, {Object: "Service/db", Reason: "Unhealthy"}}}
-	statusWarnings(&session{env: &Env{}}, st, func(format string, args ...any) { got = append(got, sprintf(format, args...)) })
-	if len(got) != 1 || !strings.Contains(got[0], "Service/db") {
-		t.Errorf("doctor warns of %q, want Service/db alone", got)
+	statusWarnings(&session{env: &Env{}}, st, x)
+	if len(x.found) != 1 || !strings.Contains(x.found[0].Message, "Service/db") {
+		t.Errorf("doctor warns of %q, want Service/db alone", x.found)
 	}
 }

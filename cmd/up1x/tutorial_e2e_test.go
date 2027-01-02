@@ -111,15 +111,15 @@ func TestTheTutorialEndsWithItsExample(t *testing.T) {
 			file = w.entry()
 			w.write("up1x.yaml", inTest(file))
 		}},
-		{command: "up1x apply", want: "create Command/hello"},
+		{command: "up1x apply", want: "  + command/hello\n"},
 		{command: "up1x run hello", want: "hello from up1x"},
-		{command: "up1x apply", want: "create Service/web (apply)", after: serves(0)},
-		{command: "up1x apply --dry-run", want: "update Service/web (apply)", after: serves(0)},
-		{command: "up1x apply", want: "Service/web apply Succeeded", after: serves(1)},
-		{command: "up1x apply", undo: true, want: "Service/web apply Succeeded", after: serves(0)},
-		{command: "up1x apply", want: "create Command/reset"},
-		{command: "up1x run reset", typed: "y\n", want: "why: the Policy ask-before-reset asks first"},
-		{command: "UP1X_AGENT=1 up1x run reset", code: 4, want: "Command/reset run awaits approval"},
+		{command: "up1x apply", want: "  + service/web\n", after: serves(0)},
+		{command: "up1x apply --dry-run", want: "  ~ service/web  ", after: serves(0)},
+		{command: "up1x apply", want: "✓ service/web apply ", after: serves(1)},
+		{command: "up1x apply", undo: true, want: "✓ service/web apply ", after: serves(0)},
+		{command: "up1x apply", want: "  + command/reset\n"},
+		{command: "up1x run reset", typed: "y\n", want: "because    the Policy ask-before-reset asks first"},
+		{command: "UP1X_AGENT=1 up1x run reset", code: 4, want: "command/reset awaits approval"},
 		{command: "UP1X_AGENT=1 up1x approve", code: 3, want: "AgentAnswer"},
 		{command: "up1x approve", typed: "y\n", want: "the database is empty\n"},
 		{command: "up1x delete --all", typed: "y\n", want: "4 objects will be deleted. Delete them all? [y/N]"},
@@ -168,7 +168,7 @@ func TestTheTutorialEndsWithItsExample(t *testing.T) {
 				t.Errorf("the page does not have %q in what %s prints", step.want, command)
 			}
 			if got.code == 4 {
-				asked = awaited(t, got)
+				asked = w.awaited(got)
 			}
 			if step.after != nil {
 				step.after(w)

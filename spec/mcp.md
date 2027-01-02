@@ -52,8 +52,8 @@ never through the connection of the agent.
 | Tool | Arguments | Does |
 | --- | --- | --- |
 | `up1x_run` | `up1x_target`, `action`, `inputs`, `up1x_dry_run` | `api/run` |
-| `up1x_get` | `up1x_target`, `subresource`, `after`, `limit`, `continue`, `wait` | `api/get`; `after` goes with `logs`, `limit` (50) and `continue` with `runs`, which come in pages, and `wait` with [a Run](#runs). The `runs` of a Run are its steps |
-| `up1x_list` | `kind`, `labelSelector`, `fieldSelector`, `limit` (50), `continue` | `api/list` |
+| `up1x_get` | `up1x_target`, `subresource`, `after`, `limit`, `continue`, `wait` | `api/get`; `after` goes with `logs`, `limit` (20) and `continue` with `runs`, [a list of Runs](#lists-of-runs), and `wait` with [a Run](#runs). The `runs` of a Run are its steps |
+| `up1x_list` | `kind`, `labelSelector`, `fieldSelector`, `limit` (50, of Runs 20), `continue` | `api/list`; of Runs [in short](#lists-of-runs) |
 | `up1x_explain` | `kind`, `field` | `api/explain` |
 | `up1x_apply` | `objects`, `diffId` | `api/apply`, in two steps |
 | `up1x_delete` | `up1x_target`, `up1x_dry_run` | `api/delete` |
@@ -78,8 +78,12 @@ says so.
 ### Runs
 
 `up1x_run`, `up1x_apply` and `up1x_delete` answer how each Run they made
-stands: `run`, `target`, `action`, `phase`, and `outputs`, `plan` or `error`.
-`up1x_get` of a Run and `up1x_cancel` answer the object. Both forms also have these:
+stands: `run`, `target` as `<kind>/<name>`, `action`, `phase`, and `outputs`, `plan` or `error`.
+`up1x run -o json` gives [the same members](cli.md#for-programs), in
+[`output.schema.json`](output.schema.json).
+`up1x_get` of a Run and `up1x_cancel` answer the object, without `judged`, `contexts`, `lease` and
+`obligations` in its status, which the kernel keeps for itself: `up1x get run/<id> -o json` has
+them. Both forms also have these:
 
 | Member | Is |
 | --- | --- |
@@ -124,10 +128,31 @@ last phase known, if any, and `next` says so. When the answer would be too
 long, `outputs`, `plan`, the details of errors and `changes` are left out,
 and `next` or `note` says so.
 
+### Lists of Runs
+
+`up1x_list` of Runs gives the newest first and leaves out the steps of other Runs, unless the
+`labelSelector` asks for a label that only steps have, such as `up1x.dev/child-of=<run>`. `up1x_get` with
+the subresource `runs` gives the Runs on an object, those that are steps too, also the newest
+first, and of a Run its steps in the order that they were made. `continue` goes on in the same
+order, and a Run that is made meanwhile changes nothing of the pages to come.
+
+Each Run is told in short: `run`, `step`, `target`, `action`, `phase`, `dryRun` and `error` as
+above, the texts of `error` cut to 200 characters and without its details, and these:
+
+| Member | Is |
+| --- | --- |
+| `principal` | On whose behalf the Run runs. |
+| `onBehalfOf` | The object that a plugin made the Run for, such as `trigger/nightly`. |
+| `parentRun` | The Run that this one is a step of. |
+| `created`, `finishedAt` | When the Run was made, and when it ended. |
+
+`up1x_get` of `run/<id>` gives the rest.
+
 ### The two steps of an apply
 
-1. Without `diffId`, the call is a dry run. It returns `changes`
-   ([`apply.md`](apply.md#diff)) and `diffId`.
+1. Without `diffId`, the call is a dry run. It returns `changes`, as
+   [`up1x apply --dry-run -o json`](cli.md#for-programs) does, with what each field
+   [was](apply.md#diff), and `diffId`.
 2. With the same `objects` and the `diffId`, the objects are applied, in the
    name of the field manager `mcp`, and converged.
 

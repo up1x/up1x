@@ -8,7 +8,7 @@ import (
 	"github.com/up1x/up1x/cmd/up1x/internal/why"
 )
 
-func TestEachCauseIsALineAndAnUnknownOneIsNone(t *testing.T) {
+func TestEachCauseIsALineAndAnUnknownOneIsShownAsItIs(t *testing.T) {
 	t.Parallel()
 	list := []any{
 		map[string]any{"id": "approval.irreversible"},
@@ -25,7 +25,7 @@ func TestEachCauseIsALineAndAnUnknownOneIsNone(t *testing.T) {
 			map[string]any{"ref": map[string]any{"kind": "Host", "name": "h"}, "via": map[string]any{"declaredBy": "mcp"}},
 		}},
 		map[string]any{"id": "approval.allow", "policy": "free"},
-		map[string]any{"id": "approval.later"},
+		map[string]any{"id": "approval.later", "by": "budi"},
 	}
 	want := []string{
 		"it cannot be undone",
@@ -38,6 +38,7 @@ func TestEachCauseIsALineAndAnUnknownOneIsNone(t *testing.T) {
 		"the Policy pay asks first: ask finance",
 		"the Policy free, which would allow it, does not count: its field env was written through mcp, and the Overlay patch, written through the API, patches it, and it refers to Host/h, and there the object was written through mcp",
 		"the Policy free, which would allow it, does not count: something of it was written through the API",
+		`{"by":"budi","id":"approval.later"}`,
 	}
 	if diff := cmp.Diff(want, why.Lines(map[string]any{"why": list})); diff != "" {
 		t.Errorf("Lines (-want +got):\n%s", diff)

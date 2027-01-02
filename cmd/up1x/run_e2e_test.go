@@ -44,17 +44,17 @@ func TestRunPrintsWhatTheProgramWroteAloneOnStandardOutput(t *testing.T) {
 		"colors": `printf '\033[31mred\033[0m\n'`,
 		"many":   "i=0; while [ $i -lt 5000 ]; do echo line $i of the output of the program; i=$((i+1)); done",
 	})
-	if r := w.must("run", "command/hello"); r.stdout != "hello from up1x\n" || !strings.Contains(r.stderr, "Command/hello run Succeeded") {
+	if r := w.must("run", "command/hello"); r.stdout != "hello from up1x\n" || !strings.Contains(r.stderr, "✓ command/hello succeeded") {
 		t.Errorf("run = %q %q, want the output of the program alone on standard output", r.stdout, r.stderr)
 	}
 	r := w.up1x(nil, "run", "command/broken")
-	if r.code != 1 || r.stdout != "out\n" || !strings.HasPrefix(r.stderr, "err\n") || !strings.Contains(r.stderr, "\nup1x: ExitCode: ") {
+	if r.code != 1 || r.stdout != "out\n" || !strings.HasPrefix(r.stderr, "err\n") || !strings.Contains(r.stderr, "\n✗ command/broken failed after ") {
 		t.Errorf("run of what fails = %d %q %q, want 1, each output in its place and the error", r.code, r.stdout, r.stderr)
 	}
 	if strings.Contains(r.stderr, "next:") {
 		t.Errorf("run without a terminal printed %q, want no hint", r.stderr)
 	}
-	if again := w.up1x(nil, "run", "retry", runName(t, r.stderr)); again.code != 1 || again.stdout != "out\n" {
+	if again := w.up1x(nil, "run", "retry", w.runName(r.stderr)); again.code != 1 || again.stdout != "out\n" {
 		t.Errorf("run retry = %d %q %q, want the output of the program", again.code, again.stdout, again.stderr)
 	}
 	if r := w.must("run", "command/colors"); r.stdout != "\x1b[31mred\x1b[0m\n" {
@@ -64,9 +64,9 @@ func TestRunPrintsWhatTheProgramWroteAloneOnStandardOutput(t *testing.T) {
 		t.Errorf("run printed %d lines, want all 5000", strings.Count(r.stdout, "\n"))
 	}
 	r = w.must("run", "command/hello", "-o", "json")
-	var run struct{ Status struct{ Phase string } }
-	if err := json.Unmarshal([]byte(r.stdout), &run); err != nil || run.Status.Phase != "Succeeded" || !strings.Contains(r.stderr, "hello from up1x\n") {
-		t.Errorf("run -o json = %q %q, %v; want the Run alone on standard output, and the log on the other", r.stdout, r.stderr, err)
+	var run struct{ Phase, Log string }
+	if err := json.Unmarshal([]byte(r.stdout), &run); err != nil || run.Phase != "Succeeded" || run.Log != "hello from up1x\n" || r.stderr != "" {
+		t.Errorf("run -o json = %q %q, %v; want the Run alone", r.stdout, r.stderr, err)
 	}
 }
 
@@ -111,14 +111,14 @@ func TestApprovePrintsWhatRunPrints(t *testing.T) {
 	// ended is what the command says at the end of a Run, whose name and time differ.
 	ended := func(r result) string {
 		_, after, _ := strings.Cut(r.stderr, "err\n")
-		return regexp.MustCompile(`in [0-9.]+m?s|run/…[0-9a-f]+`).ReplaceAllString(after, "")
+		return regexp.MustCompile(`[0-9.]+m?s|[0-9a-f]{8}`).ReplaceAllString(after, "")
 	}
 	for _, name := range []string{"works", "broken"} {
 		ran := w.up1x(nil, "run", "command/"+name)
 		if ran.stdout != "out\n" || !strings.HasPrefix(ran.stderr, "err\n") {
 			t.Fatalf("run %s = %d %q %q", name, ran.code, ran.stdout, ran.stderr)
 		}
-		run := awaited(t, w.up1x(agent, "run", "command/"+name))
+		run := w.awaited(w.up1x(agent, "run", "command/"+name))
 		if r := w.up1x(agent, "approve", run); r.code != 3 || strings.Contains(r.stdout+r.stderr, "err\n") {
 			t.Errorf("approve by an agent = %d %q %q, want a refusal", r.code, r.stdout, r.stderr)
 		}
@@ -127,7 +127,7 @@ func TestApprovePrintsWhatRunPrints(t *testing.T) {
 			t.Errorf("approve %s = %d %q %q, want what run gave: %d %q %q", name, r.code, r.stdout, r.stderr, ran.code, ran.stdout, ran.stderr)
 		}
 
-		run = awaited(t, w.up1x(agent, "run", "command/"+name))
+		run = w.awaited(w.up1x(agent, "run", "command/"+name))
 		p := w.onTerminal("approve", run)
 		p.sees(question)
 		p.types("\n")
@@ -137,7 +137,7 @@ func TestApprovePrintsWhatRunPrints(t *testing.T) {
 		p = w.onTerminal("approve", run)
 		p.sees(question)
 		p.types("y\n")
-		p.sees("Command/" + name + " run")
+		p.sees(" command/" + name + " ")
 		if code := p.ends(); code != ran.code || !strings.Contains(p.screen(), "out\r\n") || !strings.Contains(p.screen(), "err\r\n") {
 			t.Errorf("approve %s at a terminal = %d, want %d and the output:\n%s", name, code, ran.code, p.screen())
 		}
@@ -147,7 +147,7 @@ func TestApprovePrintsWhatRunPrints(t *testing.T) {
 func TestApproveAsksAlsoWhenItsStandardErrorIsAFile(t *testing.T) {
 	t.Parallel()
 	w := scripted(t, map[string]string{"works": "echo out"})
-	run := awaited(t, w.up1x([]string{"UP1X_AGENT=1"}, "run", "command/works"))
+	run := w.awaited(w.up1x([]string{"UP1X_AGENT=1"}, "run", "command/works"))
 	p := w.typing(exec.CommandContext(t.Context(), "sh", "-c", `"$0" approve "$1" 2>/dev/null`, built.up1x, run))
 	p.sees(question)
 	p.types("n\n")
@@ -165,7 +165,7 @@ func TestAProgramThatIsNotApprovedNeverRuns(t *testing.T) {
 		code  int
 		phase string
 	}{"n\n": {3, "Denied"}, "\n": {4, "AwaitingInput"}, ctrlD: {4, "AwaitingInput"}, "y" + ctrlD + ctrlD: {4, "AwaitingInput"}} {
-		run := awaited(t, w.up1x(agent, "run", "command/marks"))
+		run := w.awaited(w.up1x(agent, "run", "command/marks"))
 		p := w.onTerminal("approve", run)
 		p.sees(question)
 		p.types(typed)
@@ -181,12 +181,12 @@ func TestAProgramThatIsNotApprovedNeverRuns(t *testing.T) {
 func TestARunApprovedElsewhereWhileTheQuestionIsOpenIsFollowed(t *testing.T) {
 	t.Parallel()
 	w := scripted(t, map[string]string{"works": "echo out"})
-	run := awaited(t, w.up1x([]string{"UP1X_AGENT=1"}, "run", "command/works"))
+	run := w.awaited(w.up1x([]string{"UP1X_AGENT=1"}, "run", "command/works"))
 	p := w.onTerminal("approve", run)
 	p.sees(question)
 	w.must("approve", run)
 	p.types("\n")
-	if code := p.ends(); code != 0 || !strings.Contains(p.screen(), "Command/works run \x1b[32mSucceeded") || strings.Contains(p.screen(), "awaits approval") {
+	if code := p.ends(); code != 0 || !strings.Contains(p.screen(), "✓\x1b[0m command/works succeeded") || strings.Contains(p.screen(), "awaits approval") {
 		t.Errorf("approve left for later = %d, want how the Run ended meanwhile:\n%s", code, p.screen())
 	}
 }
@@ -201,7 +201,7 @@ func TestTheApprovalOfACommandShowsItsScriptAndIsAskedOnce(t *testing.T) {
 	}
 	w.write("up1x.yaml", entry("echo second"))
 	w.must("apply")
-	run := awaited(t, w.up1x(nil, "run", "command/reset"))
+	run := w.awaited(w.up1x(nil, "run", "command/reset"))
 	var list struct {
 		Items []struct {
 			Spec struct {
@@ -217,11 +217,11 @@ func TestTheApprovalOfACommandShowsItsScriptAndIsAskedOnce(t *testing.T) {
 		t.Fatalf("Inputs = %+v, want one that names the Policy", list.Items)
 	}
 	r := w.must("approve", run)
-	if !strings.Contains(r.stderr, "\n    env:\n      WHERE: \"here\"\n") || !strings.Contains(r.stderr, "\n    script:\n      | echo first\n      | echo second\n") {
+	if !strings.Contains(r.stderr, "  spec       env:\n               WHERE: \"here\"\n") || !strings.Contains(r.stderr, "\n             script:\n               | echo first\n               | echo second\n") {
 		t.Errorf("approve printed %q, want the script as it is and its environment", r.stderr)
 	}
 	// What was asked about is what runs: another script takes another approval.
-	run = awaited(t, w.up1x(nil, "run", "command/reset"))
+	run = w.awaited(w.up1x(nil, "run", "command/reset"))
 	w.write("up1x.yaml", entry("rm -rf data"))
 	w.must("apply")
 	if r := w.up1x(nil, "approve", run); r.code == 0 {
@@ -239,9 +239,9 @@ func TestAMistypedFieldIsToldOnceWithItsLine(t *testing.T) {
 	line := strings.Count(w.entry(), "\n")
 	for _, args := range [][]string{{"apply"}, {"apply", "--dry-run"}} {
 		r := w.up1x(nil, args...)
-		told := strings.TrimPrefix(r.stderr, "up1x: ")
-		if want := fmt.Sprintf("InvalidInput (-32016, InvalidSpec): up1x.yaml:%d:5: Command/wrong: /spec/scrpt: unknown field \"scrpt\"; did you mean \"script\"?\n", line); r.code != 2 || told != want {
-			t.Errorf("%v = %d %q, want 2 and %q", args, r.code, told, want)
+		// What is under a mistyped name may be a secret, so the line is not shown.
+		if want := fmt.Sprintf("✗ up1x.yaml:%d:5  command/wrong: /spec/scrpt: unknown field \"scrpt\"; did you mean \"script\"?\n\n  nothing was applied (InvalidSpec)\n", line); r.code != 2 || r.stderr != want {
+			t.Errorf("%v = %d %q, want 2 and %q", args, r.code, r.stderr, want)
 		}
 	}
 	w.write("up1x.yaml", strings.Replace(w.entry(), "commands:", "command:", 1))
@@ -269,7 +269,7 @@ func TestRunFailsWhenItsOutputCannotBeWritten(t *testing.T) {
 		cmd := exec.CommandContext(t.Context(), built.up1x, args...)
 		var told strings.Builder
 		cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr = w.ws, w.env, out, &told
-		if err := cmd.Run(); cmd.ProcessState.ExitCode() != 1 || !strings.Contains(told.String(), "up1x: print the log of run/…") {
+		if err := cmd.Run(); cmd.ProcessState.ExitCode() != 1 || !strings.Contains(told.String(), "✗ print the log of ") {
 			t.Errorf("%v = %v %q, want 1 and why", args, err, told.String())
 		}
 	}
@@ -303,29 +303,34 @@ func TestAnApplyPrintsAChangeOnceUnderTheObjectThatItMakes(t *testing.T) {
 	const head, web = "up1x: 1\nproject: { name: shop }\n", "services: { web: { backend: process, command: [sleep, \"3600\"] } }\n"
 	w.write("up1x.yaml", head)
 	w.must("apply")
-	const changed = "update Service/web (apply)\n  replace /command [\"sleep\",\"3601\"]\n"
+	const changed = "  ~ service/web\n      command: [\"sleep\",\"3600\"] -> [\"sleep\",\"3601\"]\n"
+	const back = "  ~ service/web\n      command: [\"sleep\",\"3601\"] -> [\"sleep\",\"3600\"]\n"
 	for _, step := range []struct {
 		name, file string
-		plan       string // what a dry run prints
+		project    string // what only a dry run prints, as no field of the Project itself changes
+		says       string
 	}{
-		{"a new service", head + web, "update Project/shop\ncreate Service/web (apply)\n"},
-		{"another command", head + strings.Replace(web, "3600", "3601", 1), "update Project/shop\n" + changed},
+		{"a new service", head + web, "  ~ project/shop\n", "  + service/web\n"},
+		{"another command", head + strings.Replace(web, "3600", "3601", 1), "  ~ project/shop\n", changed},
 		{
 			"another command and a description", strings.Replace(head, "shop", "shop, description: Sells", 1) + web,
-			"update Project/shop\n  add /description \"Sells\"\n" + strings.Replace(changed, "3601", "3600", 1),
+			"", "  ~ project/shop\n      description: (not set) -> \"Sells\"\n" + back,
 		},
-		{"no service", head, "delete Service/web (prune, reversible)\nupdate Project/shop\n  remove /description\n"},
+		{"no service", head, "", "  ~ project/shop\n      description: \"Sells\" -> (not set)\n  - service/web\n"},
 		{
 			"a policy", head + "policies: [{ name: closed, kind: Command, action: run, deny: closed }]\n",
-			"update Project/shop\n  add /policies [{\"action\":\"run\",\"deny\":\"closed\",\"kind\":\"Command\",\"name\":\"closed\"}]\n",
+			"", "  ~ project/shop\n      policies: (not set) -> [{\"action\":\"run\",\"deny\":\"closed\",\"kind\":\"Command\",\"name\":\"closed\"}]\n",
 		},
-		{"a package", head + "packages: [./pkgs/notes]\n", "  add /packages [\"./pkgs/notes\"]\n"},
+		{"a package", head + "packages: [./pkgs/notes]\n", "", "      packages: (not set) -> [\"./pkgs/notes\"]\n"},
 	} {
 		w.write("up1x.yaml", step.file)
 		for _, args := range [][]string{{"apply", "--dry-run"}, {"apply"}} {
 			r := w.must(args...)
-			if !strings.Contains(r.stdout, step.plan) || strings.Contains(r.stdout, "/services") {
-				t.Errorf("%s: %v printed\n%s\nwant\n%s", step.name, args, r.stdout, step.plan)
+			dry := len(args) > 1
+			got := regexp.MustCompile(` +runs .*`).ReplaceAllString(r.stdout, "")
+			if !strings.Contains(got, step.says) || strings.Contains(got, "services") ||
+				step.project != "" && strings.Contains(got, step.project) != dry {
+				t.Errorf("%s: %v printed\n%s\nwant\n%s%s", step.name, args, r.stdout, step.project, step.says)
 			}
 		}
 	}

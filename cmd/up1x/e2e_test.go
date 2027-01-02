@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -132,7 +133,7 @@ func newWorldOf(t *testing.T, example string) *world {
 	w.cfg = filepath.Join(home, ".up1x", "config.yaml")
 	w.env = []string{
 		"HOME=" + home, "UP1X_HOME=", "USER=" + os.Getenv("USER"), "LOGNAME=" + os.Getenv("USER"),
-		"PATH=" + os.Getenv("PATH"), "SHELL=/bin/sh", "LANG=C",
+		"PATH=" + os.Getenv("PATH"), "SHELL=/bin/sh", "LANG=C.UTF-8",
 		"XDG_RUNTIME_DIR=" + run, "TMPDIR=" + os.TempDir(),
 	}
 	t.Cleanup(w.stopKernel)
@@ -335,7 +336,7 @@ func TestTheFoundation(t *testing.T) {
 
 	// 2. Without a terminal and without a question the kernel starts, host/local is
 	// made, and its converge probe succeeds without an Input. Nothing is locked.
-	if r := w.must("apply"); !strings.Contains(r.stdout, "Succeeded") {
+	if r := w.must("apply"); !strings.Contains(r.stdout, "✓ host/local probe") {
 		t.Errorf("apply printed %q, want the converge Succeeded", r.stdout)
 	}
 	// The install makes one Run, the probe of host/local; the Command makes
@@ -357,7 +358,7 @@ func TestTheFoundation(t *testing.T) {
 
 	// 3. The command runs without approval, and its log shows its output.
 	r := w.must("run", "command/hello")
-	name := runName(t, r.stderr)
+	name := w.runName(r.stderr)
 	if logs := w.must("logs", name); !strings.Contains(logs.stdout, "hello from up1x") {
 		t.Errorf("logs = %q, want the output of the command", logs.stdout)
 	}
@@ -373,34 +374,59 @@ func TestTheFoundation(t *testing.T) {
 // runLog runs the default action of ref and returns the log of its Run.
 func (w *world) runLog(ref string) string {
 	w.t.Helper()
-	return w.must("logs", runName(w.t, w.must("run", ref).stderr)).stdout
+	return w.must("logs", w.runName(w.must("run", ref).stderr)).stdout
 }
 
-// runName returns the name of the Run that a command printed, as the last word of
-// it that is run/ with an id, or the first that is an id.
-func runName(t *testing.T, out string) string {
-	t.Helper()
-	if _, id, ok := strings.CutLast(out, "run/…"); ok {
-		return id[:8]
+// printedRun matches what a command prints of the Run that it waited for when that did not
+// succeed.
+var printedRun = regexp.MustCompile(`(?:\(|up1x logs |up1x approve |up1x run retry )([0-9a-f]{8})\b`)
+
+// runName returns the name of the last Run that a command printed in out, or else, as it prints
+// none that succeeded, that of the last one that is no step.
+func (w *world) runName(out string) string {
+	w.t.Helper()
+	if all := printedRun.FindAllStringSubmatch(out, -1); all != nil {
+		return all[len(all)-1][1]
 	}
-	for f := range strings.FieldsSeq(out) {
-		f = strings.TrimPrefix(strings.Trim(f, ".,:()"), "run/")
-		if len(f) >= 8 && strings.Trim(f, "0123456789abcdef-…") == "" {
-			return strings.TrimPrefix(f, "…")
+	last := ""
+	for _, r := range w.allRuns() {
+		if spec, _ := r["spec"].(map[string]any); spec["parentRun"] == nil {
+			last = max(last, runNameOf(r))
 		}
 	}
-	t.Fatalf("no Run name in %q", out)
-	return ""
+	if last == "" {
+		w.t.Fatalf("no Run name in %q, and no Run", out)
+	}
+	return last
+}
+
+// allRuns returns every Run of the workspace.
+func (w *world) allRuns() []map[string]any { return w.allOf("runs") }
+
+// allOf returns every object of the kind that plural names.
+func (w *world) allOf(plural string) []map[string]any {
+	w.t.Helper()
+	var list struct{ Items []map[string]any }
+	if err := json.Unmarshal([]byte(w.must("get", plural, "-o", "json").stdout), &list); err != nil {
+		w.t.Fatal(err)
+	}
+	return list.Items
 }
 
 // awaited returns the name of the Run that r, of up1x run, says awaits an approval.
-func awaited(t *testing.T, r result) string {
-	t.Helper()
+func (w *world) awaited(r result) string {
+	w.t.Helper()
 	_, after, ok := strings.Cut(r.stderr, "up1x approve ")
 	if !ok || r.code != 4 {
-		t.Fatalf("run = %d %q %q, want 4 and what approves it", r.code, r.stdout, r.stderr)
+		w.t.Fatalf("run = %d %q %q, want 4 and what approves it", r.code, r.stdout, r.stderr)
 	}
-	return strings.Fields(after)[0]
+	return w.fullRun(strings.Fields(after)[0])
+}
+
+// fullRun returns the name of the Run that a command calls id.
+func (w *world) fullRun(id string) string {
+	w.t.Helper()
+	return runNameOf(w.object("run/" + id))
 }
 
 func TestInputsReachTheCommandWithTheirDefaults(t *testing.T) {
@@ -411,7 +437,7 @@ func TestInputsReachTheCommandWithTheirDefaults(t *testing.T) {
 			"    inputs:\n      type: object\n      properties:\n"+
 			"        who: { type: string }\n        place: { type: string, default: up1x }\n", 1))
 	w.must("apply")
-	name := runName(t, w.must("run", "command/hello", "--with", "who=world").stderr)
+	name := w.runName(w.must("run", "command/hello", "--with", "who=world").stderr)
 	if logs := w.must("logs", name).stdout; !strings.Contains(logs, "hello world from up1x") {
 		t.Errorf("logs = %q, want the input given with --with and the default of the other", logs)
 	} // An input the command does not declare is refused before any Run.
@@ -457,7 +483,7 @@ func TestTheOutputOfAnEphemeralCommandIsPrintedAndNeverStored(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Whoever asks the next kernel is told, rather than shown nothing.
-	if r := w.must("logs", runName(t, r.stderr[strings.LastIndex(strings.TrimSpace(r.stderr), "\n")+1:])); r.stdout != "" || !strings.Contains(r.stderr, "no longer held") {
+	if r := w.must("logs", w.runName(r.stderr[strings.LastIndex(strings.TrimSpace(r.stderr), "\n")+1:])); r.stdout != "" || !strings.Contains(r.stderr, "no longer held") {
 		t.Errorf("logs after a restart = %q and %q, want a note that they are no longer held", r.stdout, r.stderr)
 	}
 }
@@ -470,7 +496,7 @@ func TestARunWithoutAllowAwaitsApproval(t *testing.T) {
 	if r.code != 4 || !strings.Contains(r.stderr, "up1x approve") {
 		t.Fatalf("run httpapi/uji post = %d %q, want 4 and the approve command", r.code, r.stderr)
 	}
-	name := awaited(t, r)
+	name := w.awaited(r)
 	if a := w.up1x(nil, "approve", name); a.code != 0 {
 		t.Errorf("approve = %d %s %s", a.code, a.stdout, a.stderr)
 	}
@@ -489,7 +515,7 @@ func TestAnAllowThatNamesTheBuiltInHostFreesItsCommands(t *testing.T) {
 	}
 	w.write("up1x.yaml", strings.Replace(w.entry(), "match: { names: [host/local]", "match: { principals: [\"agent:"+strings.TrimPrefix(w.envValue("USER"), "user:")+"\"], names: [host/local]", 1))
 	w.must("apply")
-	if r := w.up1x(agent, "run", "host/local", "--", "true"); r.code != 0 || !strings.Contains(r.stderr, "Succeeded") {
+	if r := w.up1x(agent, "run", "host/local", "--", "true"); r.code != 0 || !strings.Contains(r.stderr, "✓ host/local exec succeeded") {
 		t.Errorf("run printed %q, want it to succeed without an approval", r.stderr)
 	}
 }
@@ -507,7 +533,7 @@ func TestChangingTheEnvOfACommandMakesItsWaitingRunStale(t *testing.T) {
 	if r.code != 4 || !strings.Contains(r.stderr, "up1x approve") {
 		t.Fatalf("run command/deploy = %d %q, want it to wait for approval", r.code, r.stderr)
 	}
-	name := awaited(t, r)
+	name := w.awaited(r)
 	// The approval is asked for the env it was judged with.
 	w.write("up1x.yaml", command("production"))
 	w.must("apply")
@@ -865,7 +891,7 @@ func TestAMissingToolIsWarnedOfByDoctor(t *testing.T) {
 	w.write("up1x.yaml", strings.Replace(w.entry(), "commands:", "packages: [./pkgs/notes]\ncommands:", 1))
 	const warning = "tool up1x-no-such-tool is not on PATH"
 	w.must("apply")
-	if r := w.up1x(nil, "doctor"); r.code != 1 || !strings.Contains(r.stdout, "warning: Package notes: "+warning) {
+	if r := w.up1x(nil, "doctor"); r.code != 1 || !strings.Contains(r.stdout, "! Package notes: "+warning) {
 		t.Errorf("doctor = %d %q, want a warning of the tool", r.code, r.stdout)
 	}
 }

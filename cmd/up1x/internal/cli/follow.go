@@ -64,9 +64,7 @@ func (s *session) unnamed(ctx context.Context, inputs []inputObject) error {
 		if err != nil {
 			return err
 		}
-		var b strings.Builder
-		printRows(&b, inputRows(inputs, runs))
-		text += "\n" + msg(msgStatusInputs) + "\n" + strings.TrimSuffix(b.String(), "\n")
+		text += "\n  " + msg(msgStatusWaits) + "\n      " + strings.Join(s.statusLines(waitingLines(inputs, runs)), "\n      ")
 	}
 	return usage("%s", text)
 }
@@ -131,6 +129,7 @@ func (s *session) pass(ctx context.Context, r runObject) error {
 			return err
 		}
 	}
+	s.passSteps(ctx, r)
 	var after int64
 	for {
 		logs, err := s.printLog(ctx, r.Metadata.Name, &after, io.Discard, io.Discard)
@@ -174,6 +173,9 @@ func (s *session) awaitStep(ctx context.Context, step, whole string, f *flags, q
 	s.follows = false
 	if ended, ok := errors.AsType[*exitError](err); err != nil && (!ok || ended.code == ExitAwaiting) {
 		return err
+	}
+	if l := s.lists[whole]; l != nil {
+		l.any = true // The line of the step is above those of the whole.
 	}
 	return s.awaitRun(ctx, whole, f, questions)
 }

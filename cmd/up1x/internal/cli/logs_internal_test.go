@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json/jsontext"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +15,39 @@ import (
 	kernelrun "github.com/up1x/up1x/kernel/run"
 	"github.com/up1x/up1x/kernel/value"
 )
+
+func TestAnIDThatIsOfTwoRunsIsNeverTheNameOfAnObject(t *testing.T) {
+	t.Parallel()
+	const id = "abc12345"
+	s := sessionOn(t, func(_ context.Context, method string, params jsontext.Value) (any, error) {
+		var p api.ListParams
+		switch {
+		case method == api.MethodDiscover:
+			return api.Discovery{Kinds: []api.KindInfo{{APIVersion: "exec.up1x.dev/v1alpha1", Package: "exec", DefaultAction: "run", Names: kinds.Names{Kind: "Command", Plural: "commands", Singular: "command"}}}}, nil
+		case method != api.MethodList:
+			t.Errorf("the command calls %s %s", method, params)
+			return map[string]any{}, nil
+		}
+		if err := value.Unmarshal(params, &p); err != nil {
+			return nil, err
+		}
+		names := []string{id}
+		if p.Kind == kinds.Run {
+			names = []string{"01a2b0d9-2424-7b3b-b295-0000" + id, "01a2b0d9-2424-7b3b-b296-0000" + id}
+		}
+		items := []object.Object{}
+		for _, name := range names {
+			items = append(items, object.Object{APIVersion: p.APIVersion, Kind: p.Kind, Metadata: object.Meta{Name: name, UID: "u-1"}})
+		}
+		return map[string]any{"items": items}, nil
+	}, new(bytes.Buffer), false, "")
+	for name, cmd := range map[string]command{"logs": cmdLogs, "cancel": cmdCancel} {
+		err := cmd(t.Context(), s, &flags{args: []string{id}})
+		if _, ok := errors.AsType[*usageError](err); !ok || !strings.Contains(err.Error(), "matches 2 ids") {
+			t.Errorf("%s %s = %v, want that two Runs have that id", name, id, err)
+		}
+	}
+}
 
 func TestLogsFollowsARunNoLongerThanItRunsWhileAStepOfItAwaitsAnAnswer(t *testing.T) {
 	t.Parallel()

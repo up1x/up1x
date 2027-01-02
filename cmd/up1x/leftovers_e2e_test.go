@@ -48,7 +48,7 @@ func TestDoctorNotesWhatOnlyTheStoreHolds(t *testing.T) {
 	before := w.up1x(nil, "doctor")
 	w.agent().apply(`{"apiVersion":"exec.up1x.dev/v1alpha1","kind":"Command","metadata":{"name":"bye"},"spec":{"argv":["echo","bye"]}}`)
 	r := w.up1x(nil, "doctor")
-	const note = "note: Command/bye is only in the store: no file of the workspace declares it; copy it into a file with up1x get command/bye -o yaml\n"
+	const note = "- Command/bye is only in the store: no file of the workspace declares it; copy it into a file with up1x get command/bye -o yaml\n"
 	if strings.Contains(before.stdout, "only in the store") || !strings.Contains(r.stdout, note) || r.code != before.code {
 		t.Errorf("doctor = %d %q, and %d %q before; want the note, and the same exit code", r.code, r.stdout, before.code, before.stdout)
 	}
@@ -93,15 +93,15 @@ func TestLogsOfAnObjectSaysWhereItsProgramWrites(t *testing.T) {
 		t.Fatalf("outputs = %v, want the log file", outputs)
 	}
 	for arg, want := range map[string]string{
-		"service/web":   "what the program of Service/web writes is in " + file,
-		"command/hello": "Command/hello has no Run whose log is kept",
+		"service/web":   "what the program of service/web writes is in " + file,
+		"command/hello": "command/hello has no Run whose log is kept",
 		"service/wbe":   "did you mean service/web?",
 	} {
 		if r := w.up1x(nil, "logs", arg); r.code != 2 || !strings.Contains(r.stderr, want) {
 			t.Errorf("logs %s = %d %q, want 2 with %q", arg, r.code, r.stderr, want)
 		}
 	}
-	run := runName(t, w.must("run", "command/hello").stderr)
+	run := w.runName(w.must("run", "command/hello").stderr)
 	if r := w.must("logs", "run/"+run); r.stdout != "hello\n" {
 		t.Errorf("logs of a Run = %q", r.stdout)
 	}

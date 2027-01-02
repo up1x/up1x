@@ -89,9 +89,9 @@ type flags struct {
 // The flags below have values with rules of their own. Each registers one that
 // more than one command takes, or whose value is checked as it is read.
 
-// outputFlag registers -o, for a command that can print what the API answers.
+// outputFlag registers -o, for a command that can answer in one document.
 func (f *flags) outputFlag(fs *pflag.FlagSet) {
-	fs.FuncP("output", "o", "print what the API answers, as `json|yaml`", func(v string) error {
+	fs.FuncP("output", "o", "print one document, as `json|yaml`, and nothing else", func(v string) error {
 		if !slices.Contains([]string{"json", "yaml"}, v) {
 			return usage("-o takes json or yaml, not %q", v)
 		}

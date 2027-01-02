@@ -11,14 +11,14 @@ import (
 	"time"
 
 	"github.com/up1x/up1x/cmd/up1x/internal/cli"
-	"github.com/up1x/up1x/kernel/apply"
 )
 
 // wantAnswer fails the test unless r ended with code and printed one JSON value alone,
-// what the API answered, with n Runs in it.
+// as the spec has the changes of a command, with n Runs in it.
 func wantAnswer(t *testing.T, what string, r result, code, n int) {
 	t.Helper()
-	var res apply.WorkspaceResult
+	var res struct{ Runs []struct{ Run string } }
+	wantOutput(t, "changes", r.stdout)
 	if err := json.Unmarshal([]byte(r.stdout), &res); err != nil {
 		t.Errorf("%s printed %q: %v; want one JSON value", what, r.stdout, err)
 	}
@@ -31,11 +31,7 @@ func TestACommandThatPrintsTheAnswerExitsAsItsRunsDo(t *testing.T) {
 	t.Parallel()
 	w := newFleet(t)
 	w.fleet("m1: { size: 1, test: { do: fail } }")
-	r := w.up1x(opts{}, "apply", "-o", "json")
-	wantAnswer(t, "an apply that fails", r, cli.ExitFailed, 1)
-	if !strings.Contains(r.stderr, "Machine/m1 apply Failed in ") {
-		t.Errorf("the apply told %q, want how its Run ended on standard error", r.stderr)
-	}
+	wantAnswer(t, "an apply that fails", w.up1x(opts{}, "apply", "-o", "json"), cli.ExitFailed, 1)
 	w.fleet("m1: { size: 1 }", "m3: { size: 1 }")
 	wantAnswer(t, "an apply that awaits an approval", w.up1x(opts{}, "apply", "-o", "json"), cli.ExitAwaiting, 2)
 	wantAnswer(t, "a dry run", w.up1x(opts{}, "apply", "-o", "json", "--dry-run"), cli.ExitSucceeded, 0)
@@ -78,8 +74,8 @@ func TestACommandThatStopsWaitingStillPrintsTheAnswer(t *testing.T) {
 		}()
 		r := w.inProcess(ctx, opts{}, slices.Insert(args, 1, "-C", w.dir))
 		wantAnswer(t, strings.Join(args, " "), r, cli.ExitFailed, 1)
-		if !strings.Contains(r.stderr, "up1x: ") {
-			t.Errorf("up1x %v says %q, want why it ended", args, r.stderr)
+		if !strings.Contains(r.stdout, `"reason":"Interrupted"`) {
+			t.Errorf("up1x %v says %q, want why it ended", args, r.stdout)
 		}
 		// The Run ends, and the next one waits anew.
 		if err := os.WriteFile(gate, nil, 0o600); err != nil {
@@ -99,7 +95,7 @@ func TestACommandThatStopsWaitingStillPrintsTheAnswer(t *testing.T) {
 	stopped("delete", "machine/m1", "-o", "json")
 }
 
-func TestWhatIsNoAnswerNeverGoesToStandardOutput(t *testing.T) {
+func TestWhatNeedsAConfirmationIsInTheError(t *testing.T) {
 	t.Parallel()
 	w := newWS(t)
 	w.gitPackage("blog", "1.0.0")
@@ -111,14 +107,14 @@ func TestWhatIsNoAnswerNeverGoesToStandardOutput(t *testing.T) {
 	refused := func(want string, args ...string) {
 		t.Helper()
 		r := w.up1x(opts{}, args...)
-		if r.code != cli.ExitUsage || r.stdout != "" || !strings.Contains(r.stderr, want) {
-			t.Errorf("up1x %v = %d %q %q, want 2 with the table on standard error alone", args, r.code, r.stdout, r.stderr)
+		if r.code != cli.ExitUsage || r.stderr != "" || !strings.Contains(r.stdout, `{"error":`) || !strings.Contains(r.stdout, want) {
+			t.Errorf("up1x %v = %d %q %q, want 2 with the table in the error", args, r.code, r.stdout, r.stderr)
 		}
 	}
-	refused("was: 1.0.0", "lock", "update", "-o", "json")
+	refused(`"was":{`, "lock", "update", "-o", "json")
 	wantAnswer(t, "lock update --dry-run", w.up1x(opts{}, "lock", "update", "--dry-run", "-o", "json"), cli.ExitSucceeded, 0)
 	w.list(blog, "github.com/acme/more@^1")
-	refused("added more 1.0.0", "apply", "-o", "json")
+	refused(`"change":"added"`, "apply", "-o", "json")
 }
 
 func TestAnApplyNamesWhatItKeepsThoughNoFileDeclaresIt(t *testing.T) {
@@ -133,12 +129,12 @@ func TestAnApplyNamesWhatItKeepsThoughNoFileDeclaresIt(t *testing.T) {
 	w.must("apply")
 	w.write("up1x.yaml", entry+policies, 0o600)
 	// The one is denied and the other rejected.
-	const stays = "Machine/m2 stays, though no file declares it any more; up1x apply --retry-prune asks again\n"
+	const stays = "machine/m2 stays, though no file declares it any more; up1x apply --retry-prune asks again\n"
 	if r := w.up1x(opts{terminal: true, stdin: "n\n"}, "apply"); r.code != cli.ExitDenied || strings.Count(r.stdout, stays) != 1 {
 		t.Fatalf("apply = %d %q %q, want 3 and what asks again", r.code, r.stdout, r.stderr)
 	}
-	want := "keep Machine/m1: no file declares it any more, but the Policy keep-m1 denies its delete\n" +
-		"keep Machine/m2: no file declares it any more, but its delete was rejected; up1x apply --retry-prune asks again\n"
+	want := "  ! machine/m1               no file declares it any more, but the Policy keep-m1 denies its delete\n" +
+		"  ! machine/m2               no file declares it any more, but its delete was rejected; up1x apply --retry-prune asks again\n\n✓ nothing to change in 1 object\n"
 	for _, args := range [][]string{{"apply"}, {"apply", "--dry-run"}} {
 		if r := w.must(args...); r.stdout != want {
 			t.Errorf("up1x %v printed %q, want %q", args, r.stdout, want)
@@ -165,7 +161,7 @@ func TestAnApplyNamesTheLabelsAndPoliciesThatALayerTakesAlong(t *testing.T) {
 		"spec: { target: { kind: Machine, name: m1 }, patch: { metadata: { labels: { env: prod, tier: front } } } }\n", 0o600)
 	w.must("trust")
 	w.must("apply", "--layer", "prod")
-	want := "update Machine/m1\n  loses the labels: env, tier\n  these Policies no longer apply to it: ask-prod\n"
+	want := "  ~ machine/m1\n      loses the labels: env, tier\n      these Policies no longer apply to it: ask-prod\n"
 	for _, args := range [][]string{{"apply", "--no-layer", "--dry-run"}, {"apply", "--no-layer"}} {
 		if r := w.must(args...); !strings.Contains(r.stdout, want) {
 			t.Errorf("up1x %v printed %q, want %q in it", args, r.stdout, want)

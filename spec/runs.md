@@ -451,8 +451,8 @@ after its `expiresIn`, 24 hours unless a Policy says otherwise.
 An approval is about a plan: the plan of a dry run of the action, or, for
 an action without a dry run, a summary of intent that the kernel writes
 with the target and its effective spec (`spec`), the action, its inputs, its
-effective traits, the objects it refers to, and the note that the plugin gives no
-preview. So the approval of a Command holds the `argv` or the `script` that will
+effective traits, the objects it refers to, and, when a plugin runs the action, the note that
+it gives no preview. So the approval of a Command holds the `argv` or the `script` that will
 run. A Secret stays the reference `{secret, key}`. For a Run on a Composition `nodes`
 lists each node of its tree, with the spec of each that an approval is asked of, when it has
 one. A step has its name in `step`, the `inputs` that it gives its action, its `when` while
@@ -464,7 +464,7 @@ that the action marks `x-up1x-sensitive` is `***`.
 In both, `why` says why the approval is asked for, as the kernel sees it: a list of
 `{id, target, assumed, agents, policy, message, contributions}`. `target` names, as `<Kind>/<name>`,
 the node of the tree of a Composition that it is about, when that is not the target of the
-Run. The same cause of several nodes on one target is there once. A client leaves out an `id` that it does not know.
+Run. The same cause of several nodes on one target is there once. A client shows a cause whose `id` it does not know as it is.
 
 | `id` | Meaning |
 | --- | --- |

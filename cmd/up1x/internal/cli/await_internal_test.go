@@ -65,7 +65,7 @@ func TestARunIsSaidToWaitForAnotherOnceItDidForASecond(t *testing.T) {
 		Phase:      kinds.PhasePending,
 		Conditions: []any{map[string]any{"type": kernelrun.WaitingForLock, "message": "waits for run/01a2b0d9-2424-7b3b-b295-881fe9b241ef, which runs on the same object"}},
 	}}
-	const line = "Command/slow run waits for run/…e9b241ef, which runs on the same object\n"
+	const line = "command/slow waits for e9b241ef, which runs on the same object\n"
 	for _, tc := range []struct {
 		what  string
 		waits time.Duration
@@ -100,7 +100,7 @@ func TestAnAnswerThatARunWaitsForIsToldEachTimeItIsAnother(t *testing.T) {
 		Phase:      kinds.PhasePending,
 		Conditions: []any{map[string]any{"type": kernelrun.WaitingForLock, "message": "waits for run/01a2b0d9-2424-7b3b-b295-881fe9b241ef, which runs on the same object"}},
 	}}
-	const waits = "Workflow/release run waits for run/…e9b241ef, which awaits an answer; run: up1x approve "
+	const waits = "workflow/release waits for e9b241ef, which awaits an answer; run: up1x approve "
 	var out bytes.Buffer
 	var q queue
 	s := &session{env: &Env{Stderr: &out}}
@@ -256,8 +256,8 @@ func TestWhoStopsWaitingIsToldThatTheRunGoesOn(t *testing.T) {
 	}
 	const first, second = "01a2b0d9-2424-7b3b-b295-881fe9b241ef", "01a2b0d9-2424-7b3b-b295-881fe9b241f0"
 	for want, runs := range map[string][]string{
-		"interrupted; run/…e9b241ef goes on, and up1x cancel e9b241ef stops it": {first},
-		"interrupted; 2 Runs go on, and up1x status shows them":                 {first, second},
+		"interrupted; e9b241ef goes on, and up1x cancel e9b241ef stops it": {first},
+		"interrupted; 2 Runs go on, and up1x status shows them":            {first, second},
 	} {
 		ctx, stop := context.WithCancel(t.Context())
 		s := sessionOn(t, kernel, &bytes.Buffer{}, false, "")
@@ -423,7 +423,7 @@ func TestAnAnswerOutlastsARestartOfTheServer(t *testing.T) {
 				return typed.Read(b)
 			}))
 			defer s.close()
-			code := report(s.env, s.awaitAll(t.Context(), []string{name}, 0))
+			code := report(t.Context(), s.env, nil, "", s.awaitAll(t.Context(), []string{name}, 0))
 			mu.Lock()
 			defer mu.Unlock()
 			if got := strings.Join(sent, " "); code != tc.code || got != tc.sent {
@@ -453,7 +453,7 @@ func TestWhatACommandTellsOfItsRunOutlastsARestartOfTheServer(t *testing.T) {
 		code     int
 	}{
 		"the end of the log of one that failed": {kinds.PhaseFailed, api.SubLogs, "boom", ExitFailed},
-		"what one awaits":                       {kinds.PhaseAwaitingInput, api.SubInput, "awaits approval", ExitAwaiting},
+		"what one awaits":                       {kinds.PhaseAwaitingInput, api.SubInput, "up1x approve e9b241ef", ExitAwaiting},
 	} {
 		t.Run(what, func(t *testing.T) {
 			t.Parallel()
@@ -478,7 +478,7 @@ func TestWhatACommandTellsOfItsRunOutlastsARestartOfTheServer(t *testing.T) {
 			var out bytes.Buffer
 			s := x.client(&out, false, strings.NewReader(""))
 			defer s.close()
-			code := report(s.env, s.awaitAll(t.Context(), []string{name}, 0))
+			code := report(t.Context(), s.env, nil, "", s.awaitAll(t.Context(), []string{name}, 0))
 			if code != tc.code || !strings.Contains(out.String(), tc.want) || strings.Count(out.String(), "lost the server team") != 1 {
 				t.Errorf("the command ends with %d and says %q, want %d, %q, and that it lost the server", code, out.String(), tc.code, tc.want)
 			}
@@ -533,7 +533,7 @@ func TestTheTimeToAnswerBeginsWithTheQuestion(t *testing.T) {
 			var out bytes.Buffer
 			s := x.client(&out, false, strings.NewReader(""))
 			defer s.close()
-			code := report(s.env, s.awaitAll(t.Context(), []string{name}, wait))
+			code := report(t.Context(), s.env, nil, "", s.awaitAll(t.Context(), []string{name}, wait))
 			if took := time.Since(start) - last; code != tc.code || code == ExitAwaiting && took < wait {
 				t.Errorf("the command ends with %d, %s after the last question, want %d, and not before %s without an answer\n%s", code, took, tc.code, wait, out.String())
 			}

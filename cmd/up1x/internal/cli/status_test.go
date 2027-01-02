@@ -2,6 +2,8 @@ package cli_test
 
 import (
 	"encoding/json"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -25,32 +27,57 @@ func TestStatusTellsWhatIsReadyWhatRunsAndWhatWaits(t *testing.T) {
 	before := runs()
 	for name, o := range map[string]opts{"a person": {}, "an agent": {env: []string{"CLAUDECODE=1"}}} {
 		r := w.up1x(o, "status")
-		objects, rest, ok1 := strings.Cut(r.stdout, "\nRuns that have not ended:\n")
-		under, waiting, ok2 := strings.Cut(rest, "\nAwaiting an answer:\n")
-		if r.code != 0 || !ok1 || !ok2 {
-			t.Fatalf("status by %s = %d %q %q, want three parts", name, r.code, r.stdout, r.stderr)
+		if r.code != 0 || r.stderr != "" {
+			t.Errorf("status by %s = %d %q, want 0", name, r.code, r.stderr)
 		}
-		if lines := strings.Split(objects, "\n"); lines[0] != "Objects:" || !strings.HasPrefix(lines[2], "Machine   m4     False") || !strings.Contains(lines[2], "failed on purpose") || !strings.Contains(objects, "Machine   m1 ") {
-			t.Errorf("status by %s has the objects %q, want m4 first, with why", name, objects)
-		}
-		if strings.Count(under, "\n") != 2 || !strings.Contains(under, "Machine/m3   apply    AwaitingInput") {
-			t.Errorf("status by %s has the Runs %q, want that of m3 alone", name, under)
-		}
-		if strings.Count(waiting, "\n") != 2 || !strings.Contains(waiting, "Machine/m3   apply    approval   up1x approve ") {
-			t.Errorf("status by %s has the Inputs %q, want that of m3 with its command", name, waiting)
+		want := regexp.MustCompile(`^shop  \S+, kernel running
+
+  \? waits for you
+      machine/m3 apply        user:\S+, \d+s ago +up1x approve [0-9a-f]{8}
+  ✗ not ready
+      machine/m4              .*failed on purpose.*
+
+  machines   m1  m3  m4
+$`)
+		if !want.MatchString(r.stdout) {
+			t.Errorf("status by %s =\n%s\nwant what waits, what failed once as not ready, and the names", name, r.stdout)
 		}
 	}
 	if n := runs(); n != before {
 		t.Errorf("status made %d Runs", n-before)
 	}
-	if r := w.up1x(opts{}, "status", "-o", "json"); r.code != cli.ExitUsage {
-		t.Errorf("status -o json = %d, want 2", r.code)
+	out := w.must("status", "-o", "json").stdout
+	wantOutput(t, "status", out)
+	type object struct{ Target, Ready, Reason, Message, Created string }
+	type run struct{ Run, Target, Action, Phase, Principal, Created, Type, Next string }
+	var doc struct {
+		Workspace, Project, Kernel string
+		Objects, NotReady, Stopped []object
+		Running, Waiting, Failed   []run
+	}
+	if err := json.Unmarshal([]byte(out), &doc); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasSuffix(doc.Workspace, filepath.Base(w.dir)) || doc.Project != "shop" || doc.Kernel != "running" || len(doc.Objects) != 3 || len(doc.Stopped) != 0 {
+		t.Errorf("status = %s, want the workspace and its three objects", out)
+	}
+	if x := doc.NotReady; len(x) != 1 || x[0].Target != "machine/m4" || x[0].Ready != "False" || !strings.Contains(x[0].Message, "failed on purpose") || x[0].Created == "" {
+		t.Errorf("status has %+v for not Ready, want m4, with why", x)
+	}
+	if doc.Failed == nil || len(doc.Failed) != 0 {
+		t.Errorf("status has %+v for what failed, want a list without the converge of m4", doc.Failed)
+	}
+	if x := doc.Running; len(x) != 1 || x[0].Target != "machine/m3" || x[0].Phase != "AwaitingInput" || x[0].Principal == "" {
+		t.Errorf("status has the Runs %+v, want that of m3", x)
+	}
+	if x := doc.Waiting; len(x) != 1 || x[0].Target != "machine/m3" || x[0].Action != "apply" || x[0].Type != "approval" || x[0].Next != "up1x approve "+x[0].Run {
+		t.Errorf("status has %+v for what waits, want that of m3 with its command", x)
 	}
 	// The command that status names gives the answer.
 	line := w.must("status").stdout
-	approve := strings.Fields(line[strings.LastIndex(line, "up1x approve "):])
+	approve := strings.Fields(regexp.MustCompile(`up1x approve \S+`).FindString(line))
 	w.must(approve[1:]...)
-	if out := w.must("status").stdout; strings.Contains(out, "Runs") || strings.Contains(out, "Awaiting") {
+	if out := w.must("status").stdout; strings.Contains(out, "waits for you") || strings.Contains(out, "● running") {
 		t.Errorf("status = %q once nothing runs, want the objects alone", out)
 	}
 }
@@ -66,8 +93,53 @@ func TestStatusOfAWorkspaceThatIsNotSetUpNamesTheNextCommand(t *testing.T) {
 		if r := w.must("status"); !strings.Contains(r.stdout, step.want) || r.stderr != "" {
 			t.Errorf("status = %q %q, want %q", r.stdout, r.stderr, step.want)
 		}
+		out := w.must("status", "-o", "json").stdout
+		wantOutput(t, "status", out)
+		if told := strings.Contains(out, `"notLoaded":"`); told != (step.next != "") || told && !strings.Contains(out, "run up1x apply") {
+			t.Errorf("status -o json = %s, want why there is nothing only before the apply", out)
+		}
 		if step.next != "" {
 			w.must(step.next)
 		}
+	}
+}
+
+func TestStatusTellsARunThatFailedAndNotOneThatAPersonEnded(t *testing.T) {
+	t.Parallel()
+	w := newFleet(t)
+	w.fleet("m1: { size: 1 }")
+	w.must("apply")
+	failed := func() (runs []struct {
+		Run, Target, Action, Phase, Next string
+		Error                            struct{ Reason, Message string }
+	},
+	) {
+		var doc struct {
+			Failed *[]struct {
+				Run, Target, Action, Phase, Next string
+				Error                            struct{ Reason, Message string }
+			}
+		}
+		out := w.must("status", "-o", "json").stdout
+		wantOutput(t, "status", out)
+		if err := json.Unmarshal([]byte(out), &doc); err != nil || doc.Failed == nil {
+			t.Fatalf("status = %s %v, want failed", out, err)
+		}
+		return *doc.Failed
+	}
+	w.must("approve", w.awaitedRun("risky"), "--reject")
+	w.must("cancel", w.awaitedRun("risky"))
+	if x := failed(); len(x) != 0 {
+		t.Errorf("status has %+v for what failed, want neither the Run that was rejected nor the one that was cancelled", x)
+	}
+	w.up1x(opts{}, "approve", w.awaitedRun("risky", "--with", "do=fail"))
+	x := failed()
+	if len(x) != 1 || x[0].Target != "machine/m1" || x[0].Action != "risky" || x[0].Phase != "Failed" || !strings.Contains(x[0].Error.Message, "failed on purpose") || x[0].Next != "up1x logs "+x[0].Run {
+		t.Fatalf("status has %+v for what failed, want the Run that did", x)
+	}
+	w.must(strings.Fields(x[0].Next)[1:]...)
+	w.must("approve", w.awaitedRun("risky"))
+	if x := failed(); len(x) != 0 {
+		t.Errorf("status has %+v for what failed once it succeeded", x)
 	}
 }

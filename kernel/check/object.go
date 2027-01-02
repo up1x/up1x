@@ -25,6 +25,7 @@ const (
 	DataNearLimit           = "DataNearLimit"
 	StopsWithKernel         = "StopsWithKernel"
 	ConvergeAsks            = "ConvergeAsks"
+	TraitsTooLight          = "TraitsTooLight"
 	suggestionForDataLimits = "keep data this large in a database, and let a Package bring it"
 )
 
@@ -136,6 +137,22 @@ func (c *checker) data() {
 				Level: LevelWarning, Code: DataNearLimit, Suggestion: suggestionForDataLimits,
 				Message: fmt.Sprintf("there are %d objects of the data kind %s; it may have %d", n, k.Name(), MaxDataObjects),
 			})
+		}
+	}
+}
+
+// lightTraits finds the traits of an action that say that it does less than its steps do.
+func (c *checker) lightTraits() {
+	for _, k := range c.w.Catalog.Kinds() {
+		if k.Composition() == nil {
+			continue
+		}
+		for i, a := range k.Spec.Actions {
+			for _, t := range k.LightTraits(a.Name) {
+				c.warn(k.Definition.Position(fmt.Sprintf("/spec/actions/%d/traits/%s", i, t.Name)), TraitsTooLight, describe(k.Definition.Object),
+					fmt.Sprintf("the %s %s of %s changes nothing: its step %s has %s, and an action is as heavy as its steps", t.Name, t.Written, a.Name, t.Step, t.Given),
+					"leave it out: up1x explain shows what the steps make of it")
+			}
 		}
 	}
 }

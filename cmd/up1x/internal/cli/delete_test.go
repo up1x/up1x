@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"github.com/up1x/up1x/cmd/up1x/internal/cli"
-	"github.com/up1x/up1x/kernel/apply"
 )
 
 const (
@@ -27,8 +26,8 @@ func TestAnObjectThatNeverRanAndWaitsForAnotherIsForgottenWithAWarning(t *testin
 	w.must("trust")
 	w.must("apply", "--save-only")
 
-	want := "delete Machine/m2\n  warning: " + neverRun + "\n"
-	const again = "still in the files, so the next up1x apply makes them again: Machine/m2\n"
+	want := "  - machine/m2\n      warning: " + neverRun + "\n"
+	const again = "\n✓ 1 deleted\nstill in the files, so the next up1x apply makes them again: machine/m2\n"
 	if r := w.must("delete", "machine/m2"); r.stdout != want+again {
 		t.Errorf("delete printed %q, want %q", r.stdout, want+again)
 	}
@@ -36,11 +35,16 @@ func TestAnObjectThatNeverRanAndWaitsForAnotherIsForgottenWithAWarning(t *testin
 	if r := w.must("apply", "--dry-run"); !strings.Contains(r.stdout, strings.Replace(want, "m2", "m3", 1)) {
 		t.Errorf("apply --dry-run printed %q, want the warning on Machine/m3", r.stdout)
 	}
-	var res apply.WorkspaceResult
+	var res struct {
+		Changes []struct {
+			Target   string
+			Warnings []string
+		}
+	}
 	if err := json.Unmarshal([]byte(w.must("apply", "--dry-run", "-o", "json").stdout), &res); err != nil {
 		t.Fatal(err)
 	}
-	if len(res.Changes) == 0 || res.Changes[0].Target.Name != "m3" || len(res.Changes[0].Warnings) != 1 || res.Changes[0].Warnings[0] != neverRun {
+	if len(res.Changes) == 0 || res.Changes[0].Target != "machine/m3" || len(res.Changes[0].Warnings) != 1 || res.Changes[0].Warnings[0] != neverRun {
 		t.Errorf("changes of apply --dry-run -o json = %+v, want the warning on Machine/m3", res.Changes)
 	}
 	w.must("apply")
@@ -65,8 +69,8 @@ func TestAnObjectThatRanAndWaitsForAnotherIsNotDeleted(t *testing.T) {
 		}
 		r := w.up1x(opts{}, args...)
 		out := r.stdout + r.stderr
-		if r.code == 0 || !strings.Contains(out, "RefsNotReady") || !strings.Contains(out, "Machine/m2") || !strings.Contains(out, "machine/m1") || strings.Contains(out, "InternalError") {
-			t.Errorf("%v = %d %q, want RefsNotReady that names Machine/m2 and machine/m1", args, r.code, out)
+		if r.code == 0 || !strings.Contains(out, "RefsNotReady") || !strings.Contains(strings.ToLower(out), "machine/m2") || !strings.Contains(out, "machine/m1") || strings.Contains(out, "InternalError") {
+			t.Errorf("%v = %d %q, want RefsNotReady that names machine/m2 and machine/m1", args, r.code, out)
 		}
 	}
 	if r := w.must("get", "machines"); !strings.Contains(r.stdout, "m2") {
@@ -172,14 +176,14 @@ func TestADeleteOfSeveralObjectsAsksOnceForAllOfThem(t *testing.T) {
 	}
 	for _, want := range []string{
 		"Site      shop   yes          Delete the objects it is made of: Machine/shop-web, Machine/shop-db.\n", "Note      n1     yes          up1x only forgets it and runs nothing\n",
-		"\n6 objects will be deleted, 2 of them for good. ", "still in the files, so the next up1x apply makes them again: ", "Machine/web",
+		"\n6 objects will be deleted, 2 of them for good. ", "still in the files, so the next up1x apply makes them again: ", "machine/web, machine/data",
 	} {
 		if !strings.Contains(r.stdout, want) {
 			t.Errorf("delete --all printed %q, want %q in it", r.stdout, want)
 		}
 	}
 	// What others need goes after them, and each approval was answered.
-	order := func(name string) int { return strings.Index(r.stdout, "Machine/"+name+" remove Succeeded") }
+	order := func(name string) int { return strings.Index(r.stdout, "✓ machine/"+name+" remove") }
 	if web := order("web"); web < 0 || order("net") < web || order("data") < web || order("logs") < web {
 		t.Errorf("delete --all printed %q, want web to go first", r.stdout)
 	}
@@ -195,7 +199,7 @@ func TestADeleteOfSeveralObjectsAsksOnceForAllOfThem(t *testing.T) {
 	if len(answered) != 2 || answered["data"] != 1 || answered["logs"] != 1 {
 		t.Errorf("the audit log has the answers %v, want one for data and one for logs", answered)
 	}
-	if r := w.up1x(opts{terminal: true}, "delete", "--all"); r.code != 0 || r.stdout != "no changes\n" {
+	if r := w.up1x(opts{terminal: true}, "delete", "--all"); r.code != 0 || r.stdout != "✓ nothing to change\n" {
 		t.Errorf("delete --all of nothing = %d %q, want no changes", r.code, r.stdout)
 	}
 
@@ -214,11 +218,11 @@ func TestADeleteOfAnOverlayTellsWhatItPatchedAndWaitsForThat(t *testing.T) {
 	w.must("apply", "--prune=false")
 	r := w.up1x(opts{terminal: true, stdin: "y\n"}, "delete", "overlay/big", "m/net")
 	const table = "KIND      NAME   REVERSIBLE   EFFECT\nOverlay   big    yes          What it patches loses the patch.\nMachine   net    yes          Switch it off.\n" +
-		"\nupdate Machine/web (apply)\n  replace /size 1\n\n2 objects will be deleted. Delete them all? [y/N] "
+		"\n  ~ machine/web              runs apply\n      size: 5 -> 1\n\n2 objects will be deleted. Delete them all? [y/N] "
 	if r.code != 0 || !strings.HasPrefix(r.stdout, table) {
 		t.Fatalf("delete = %d %q %q, want it to start with %q", r.code, r.stdout, r.stderr, table)
 	}
-	for _, want := range []string{"Machine/net remove Succeeded", "Machine/web apply Succeeded"} {
+	for _, want := range []string{"✓ machine/net remove", "✓ machine/web apply"} {
 		if !strings.Contains(r.stdout, want) {
 			t.Errorf("delete printed %q, want %q in it", r.stdout, want)
 		}
@@ -230,7 +234,7 @@ func TestADeleteOfOneObjectAsksOnlyWhenItCannotBeBroughtBack(t *testing.T) {
 	w := newBundle(t)
 	w.machines("net: {}", "data: { data: true }")
 	w.must("apply", "--prune=false")
-	if r := w.up1x(opts{env: []string{"CLAUDECODE=1"}}, "delete", "site/shop"); r.code != 0 || !strings.HasPrefix(r.stdout, "delete Site/shop (prune, reversible)\n") || strings.Contains(r.stdout, "[y/N]") {
+	if r := w.up1x(opts{env: []string{"CLAUDECODE=1"}}, "delete", "site/shop"); r.code != 0 || !strings.HasPrefix(r.stdout, "  - site/shop\n\n  ✓ site/shop delete ") || strings.Contains(r.stdout, "[y/N]") {
 		t.Errorf("delete of a Site by an agent = %d %q %q, want it gone without a question", r.code, r.stdout, r.stderr)
 	}
 	w.up1x(opts{terminal: true, stdin: "y\n"}, "delete", "m/web", "m/logs")
@@ -337,7 +341,7 @@ func TestADeleteOnAServerLeavesTheApprovalOfOthersToThem(t *testing.T) {
 		"---\napiVersion: up1x.dev/v1alpha1\nkind: RoleBinding\nmetadata: { name: owners }\nspec: { role: owner, subjects: [\""+me+"\"] }\n", 0o600)
 	w.serve()
 	r := w.up1x(opts{terminal: true, in: asWritten("y\ny\n")}, "delete", "--all")
-	if r.code != cli.ExitAwaiting || strings.Count(r.stdout, "[y/N]") != 1 || !strings.Contains(r.stdout, "Machine/m1 remove awaits approval") || !strings.Contains(r.stdout, "Machine/m2 remove Succeeded") {
+	if r.code != cli.ExitAwaiting || strings.Count(r.stdout, "[y/N]") != 1 || !strings.Contains(r.stdout, "  ? machine/m1 remove              up1x approve ") || !strings.Contains(r.stdout, "✓ machine/m2 remove") {
 		t.Errorf("delete --all = %d %q %q, want one question, m2 gone, and m1 waiting for finance", r.code, r.stdout, r.stderr)
 	}
 	if out := w.must("get", "machines").stdout; !strings.Contains(out, "m1") || strings.Contains(out, "m2") {

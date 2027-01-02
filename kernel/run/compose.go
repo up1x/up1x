@@ -655,7 +655,7 @@ func (x *Executor) judgeTree(ctx context.Context, tx *store.Tx, c *Created, v vi
 // traits, of a step its inputs, its when unless that is known, whether it is one of
 // finally, which steps may run beside it and how often it may run again, and of one that an approval is asked for its spec and the Policies that ask for it.
 func treeSummary(c Created, v view, nodes []policy.Node, requires map[string][]string) (map[string]any, error) {
-	plan, err := Summary(c, v.res.Spec, c.Status.Traits, v.subject.Refs)
+	plan, err := Summary(c, v.res.Spec, c.Status.Traits, v.subject.Refs, previewNote(v.res.Kind))
 	if err != nil {
 		return nil, err
 	}

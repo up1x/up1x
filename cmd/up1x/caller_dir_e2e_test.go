@@ -86,14 +86,14 @@ func TestTheFolderOfTheCallerIsPartOfWhatIsApproved(t *testing.T) {
 		t.Fatal(err)
 	}
 	entry := filepath.Join(w.ws, "up1x.yaml")
-	run := awaited(t, w.up1x(nil, "-C", link, "-f", entry, "run", "asks"))
+	run := w.awaited(w.up1x(nil, "-C", link, "-f", entry, "run", "asks"))
 
 	// The link leads elsewhere by the time of the answer, which comes from elsewhere too.
 	if err := errors.Join(os.Remove(link), os.Symlink(other, link)); err != nil {
 		t.Fatal(err)
 	}
 	p := w.onTerminal("approve", run)
-	p.sees("runs from: \"" + shop + "\"")
+	p.sees("runs from  \"" + shop + "\"")
 	p.sees(question)
 	p.types("y\n")
 	p.ends()
@@ -109,7 +109,7 @@ func TestTheFolderOfTheCallerIsPartOfWhatIsApproved(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(sub, "done"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	again := awaited(t, w.from(other, "-f", entry, "run", "retry", run))
+	again := w.awaited(w.from(other, "-f", entry, "run", "retry", run))
 	w.must("approve", again)
 	if !eventually(func() bool { return w.up1x(nil, "logs", again).stdout == sub+"\n" }) {
 		t.Errorf("the retry printed %q, want %s", w.up1x(nil, "logs", again).stdout, sub)
@@ -147,7 +147,7 @@ spec:
 		}
 	}
 	if r := w.from(shop, "-f", entry, "run", "site/blog", "tidy"); r.code == 4 {
-		w.must("approve", awaited(t, r), "--wait", "1m")
+		w.must("approve", w.awaited(r), "--wait", "1m")
 	}
 	for name, want := range map[string]string{"format": shop, "tidy": shop, "plain": "", "here": "", "blog-format": shop, "blog": shop} {
 		action := "run"
@@ -195,7 +195,7 @@ spec:
 	run := func(dir string, args ...string) {
 		t.Helper()
 		if r := w.from(dir, append([]string{"-f", filepath.Join(w.ws, "up1x.yaml"), "run"}, args...)...); r.code == 4 {
-			w.up1x(nil, "approve", awaited(t, r), "--wait", "1m")
+			w.up1x(nil, "approve", w.awaited(r), "--wait", "1m")
 		}
 	}
 	run(shop, "site/blog", "ship")

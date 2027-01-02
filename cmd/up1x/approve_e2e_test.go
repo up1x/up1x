@@ -54,7 +54,7 @@ func asking(t *testing.T) (w *world, gate string) {
 // approval.
 func (w *world) byAgent(name string) string {
 	w.t.Helper()
-	return awaited(w.t, w.up1x([]string{"UP1X_AGENT=1"}, "run", name))
+	return w.awaited(w.up1x([]string{"UP1X_AGENT=1"}, "run", name))
 }
 
 // answers types each of typed once the command asks once more.
@@ -72,8 +72,8 @@ func (p *typist) answers(typed ...string) {
 func (p *typist) plain() string {
 	text := regexp.MustCompile("[^\n]*\r\x1b\\[K").ReplaceAllString(p.screen(), "")
 	text = regexp.MustCompile("\x1b\\[[0-9;]*[A-Za-z]").ReplaceAllString(text, "")
-	text = regexp.MustCompile(`( in [0-9.ms]+)? \(run/…[0-9a-f]+\)\r?\n`).ReplaceAllString(text, "\n")
-	return strings.ReplaceAll(text, "\r", "")
+	text = strings.ReplaceAll(text, "\r", "")
+	return regexp.MustCompile(`(?m)( in| after)? +[0-9.ms]+s$| \([0-9a-f]{8}\)$`).ReplaceAllString(text, "")
 }
 
 // wantTimes fails the test unless each of texts is n times on the screen.
@@ -99,43 +99,43 @@ func TestApproveOfAStepFollowsItsWorkflow(t *testing.T) {
 			"release",
 			[]string{"y\n", "y\n", "y\n"},
 			0,
-			[]string{"\ntested\n", "Command/test run Succeeded\n", "Command/build run Succeeded\n", "Command/deploy run Succeeded\n", "Workflow/release run Succeeded\n", "deployed: Succeeded\n"},
+			[]string{"\ntested\n", "✓ test      command/test\n", "✓ build     command/build\n", "✓ deploy    command/deploy\n", "✓ workflow/release succeeded\n", "deployed: Succeeded\n"},
 			nil,
 		},
 		"the one at the top of nested ones": {
 			"outer",
 			[]string{"y\n", "y\n", "y\n"},
 			0,
-			[]string{"Command/test run Succeeded\n", "Workflow/release run Succeeded\n", "Workflow/outer run Succeeded\n"},
+			[]string{"✓ test      command/test\n", "✓ release   workflow/release\n", "✓ workflow/outer succeeded\n"},
 			nil,
 		},
 		"a no to the first step": {
 			"release",
 			[]string{"n\n"},
 			3,
-			[]string{"Command/test run Denied\n", "up1x run retry "},
-			[]string{"Workflow/release run Failed"},
+			[]string{"✗ command/test denied: ", "up1x run retry "},
+			[]string{"✗ workflow/release"},
 		},
 		"a no to the second step": {
 			"release",
 			[]string{"y\n", "n\n"},
 			1,
-			[]string{"Command/build run Denied\n", "Workflow/release run Failed\n", "up1x run retry "},
+			[]string{"✗ build     command/build ", "✗ workflow/release failed at build\n", "without it workflow/release may fail; up1x run retry "},
 			nil,
 		},
 		"a step that fails": {
 			"breaks",
 			[]string{"y\n"},
 			1,
-			[]string{"\nno\n", "Command/broken run Failed\n", "Workflow/breaks run Failed\n", "next: "},
+			[]string{"\nno\n", "✗ broken    command/broken ", "✗ workflow/breaks failed at broken\n", "the whole log:"},
 			nil,
 		},
 		"a step that may fail": {
 			"forgives",
 			[]string{"y\n"},
 			0,
-			[]string{"Command/broken run Failed\n", "Workflow/forgives run Succeeded\n"},
-			[]string{"next: "},
+			[]string{"✗ broken    command/broken ", "✓ workflow/forgives succeeded\n"},
+			[]string{"the whole log:"},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -149,8 +149,8 @@ func TestApproveOfAStepFollowsItsWorkflow(t *testing.T) {
 			p.wantTimes(len(tc.typed), question)
 			p.wantTimes(1, tc.once...)
 			p.wantTimes(0, tc.never...)
-			if tc.workflow == "breaks" && !strings.HasSuffix(p.plain(), "next: up1x logs "+runNameOf(w.lastRunOf("broken"))[28:]+"\n") {
-				t.Errorf("approve does not end with the log of the step that failed:\n%s", p.plain())
+			if tc.workflow == "breaks" && !strings.HasSuffix(p.plain(), "the whole log:      up1x logs "+runNameOf(w.lastRunOf("breaks"))[28:]+"\n") {
+				t.Errorf("approve does not end with where the whole log is:\n%s", p.plain())
 			}
 		})
 	}
@@ -164,13 +164,13 @@ func TestApproveWithoutANameGoesOnWithAWorkflowThatWasLeft(t *testing.T) {
 	if code := p.ends(); code != 4 || phaseOf(w.lastRunOf("release")) != "Running" {
 		t.Errorf("approve = %d and the Workflow is %s, want 4 and it still waits:\n%s", code, phaseOf(w.lastRunOf("release")), p.plain())
 	}
-	p.wantTimes(1, "Command/build run awaits approval (run/…", "Workflow/release run Running\n")
+	p.wantTimes(1, "? build: command/build awaits approval;", "● workflow/release is running\n")
 	p = w.onTerminal("approve")
 	p.answers("y\n", "y\n")
 	if code := p.ends(); code != 0 {
 		t.Errorf("approve = %d, want 0:\n%s", code, p.plain())
 	}
-	p.wantTimes(1, "\nbuilt\n", "Command/build run Succeeded\n", "Command/deploy run Succeeded\n", "Workflow/release run Succeeded\n")
+	p.wantTimes(1, "\nbuilt\n", "✓ build     command/build\n", "✓ deploy    command/deploy\n", "✓ workflow/release succeeded\n")
 	// What was over before is not told again.
 	p.wantTimes(0, "Command/test run", "step test runs")
 
@@ -189,10 +189,10 @@ func TestApproveWithoutANameAsksAboutEachRunTheOldestFirst(t *testing.T) {
 	if code := p.ends(); code != 4 {
 		t.Errorf("approve = %d, want 4:\n%s", code, p.plain())
 	}
-	if text := p.plain(); strings.Index(text, "of Command/test, asked by") > strings.Index(text, "of Command/build, asked by") {
+	if text := p.plain(); strings.Index(text, "? command/test needs your approval") > strings.Index(text, "? command/build needs your approval") {
 		t.Errorf("the second Run is asked about first:\n%s", text)
 	}
-	p.wantTimes(1, "Command/test run awaits approval", "Command/build run Succeeded\n")
+	p.wantTimes(1, "? command/test awaits approval", "✓ command/build succeeded\n")
 	if a, b := phaseOf(w.object("run/"+first)), phaseOf(w.object("run/"+second)); a != "AwaitingInput" || b != "Succeeded" {
 		t.Errorf("the Runs are %s and %s, want the first to wait and the second Succeeded", a, b)
 	}
@@ -208,17 +208,17 @@ func TestApproveWithoutANameFollowsAWorkflowOfManyRunsOnce(t *testing.T) {
 		"both approved": {
 			[]string{"y\n", "y\n"},
 			0,
-			[]string{"Command/test run Succeeded\n", "Command/build run Succeeded\n", "Workflow/both run Succeeded\n"},
+			[]string{"✓ test      command/test\n", "✓ build     command/build\n", "✓ workflow/both succeeded\n"},
 		},
 		"one left": {
 			[]string{"\n", "y\n"},
 			4,
-			[]string{" run awaits approval (", " run Succeeded\n", "Workflow/both run Running\n"},
+			[]string{" awaits approval;", "  ✓ ", "● workflow/both is running\n"},
 		},
 		"one rejected": {
 			[]string{"n\n", "y\n"},
 			1,
-			[]string{" run Denied\n", " run Succeeded\n", "Workflow/both run Failed\n"},
+			[]string{" denied: rejected by ", "  ✓ ", "✗ workflow/both failed at "},
 		},
 		"both rejected": {
 			[]string{"n\n", "n\n"}, 3, nil,
@@ -254,7 +254,7 @@ func TestApproveWithoutANameApprovesNothingUnasked(t *testing.T) {
 		if code != 2 || strings.Contains(out, question) {
 			t.Errorf("approve %s = %d, want 2 and no question:\n%s", what, code, out)
 		}
-		for _, want := range []string{"up1x approve " + runs[0], "up1x approve " + runs[1], "Command/test", "Command/build"} {
+		for _, want := range []string{"up1x approve " + runs[0][len(runs[0])-8:], "up1x approve " + runs[1][len(runs[1])-8:], "command/test", "command/build"} {
 			if !strings.Contains(out, want) {
 				t.Errorf("approve %s does not list %q:\n%s", what, want, out)
 			}
@@ -305,7 +305,7 @@ func TestAnInterruptWhileApproveFollowsStopsNoRun(t *testing.T) {
 // shortName is the name of the Run r as commands write it.
 func shortName(r map[string]any) string {
 	name := runNameOf(r)
-	return "run/…" + name[len(name)-8:]
+	return name[len(name)-8:]
 }
 
 func TestApproveIntoAPipeWaitsForItsStepAlone(t *testing.T) {
@@ -330,7 +330,7 @@ func TestApproveWithoutANameAsksWhatAWorkflowAsks(t *testing.T) {
 	w.write("up1x.yaml", "up1x: 1\nproject: { name: shop }\ncommands:\n  test: { argv: [echo, tested] }\n"+
 		"workflows:\n  asks:\n    steps:\n      - { name: where, ask: { type: choice, prompt: Where, options: [staging, prod] } }\n")
 	w.must("apply")
-	awaited(t, w.up1x(nil, "run", "asks"))
+	w.awaited(w.up1x(nil, "run", "asks"))
 	w.byAgent("test")
 	p := w.onTerminal("approve")
 	p.sees("Where [staging/prod]: ")
@@ -339,5 +339,5 @@ func TestApproveWithoutANameAsksWhatAWorkflowAsks(t *testing.T) {
 	if code := p.ends(); code != 0 {
 		t.Errorf("approve = %d, want 0:\n%s", code, p.plain())
 	}
-	p.wantTimes(1, "Workflow/asks run Succeeded\n", "Command/test run Succeeded\n")
+	p.wantTimes(1, "✓ workflow/asks succeeded\n", "✓ where     Where                 prod\n", "✓ command/test succeeded\n")
 }

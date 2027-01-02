@@ -1015,7 +1015,7 @@ func (x *Executor) judgeIn(ctx context.Context, tx *store.Tx, name string, plan 
 	case needsDiff && !withDiff:
 		return true, nil
 	case !needsDiff:
-		if plan, err = Summary(c, v.res.Spec, c.Status.Traits, v.subject.Refs); err != nil {
+		if plan, err = Summary(c, v.res.Spec, c.Status.Traits, v.subject.Refs, previewNote(v.res.Kind)); err != nil {
 			return false, err
 		}
 	default:
@@ -1044,6 +1044,14 @@ func notSupported(c Created, k *catalog.Kind) string {
 		return fmt.Sprintf("running %s of %s, which no plugin runs, is not supported yet", c.Spec.Action, k.Name())
 	}
 	return ""
+}
+
+// previewNote returns the note of a summary of intent for an object of the kind k.
+func previewNote(k *catalog.Kind) string {
+	if k.Spec == nil || k.Spec.Owner.Plugin == "" {
+		return ""
+	}
+	return NoPreview
 }
 
 // failDiff fails the Run named name, Pending, whose plugin did not give the

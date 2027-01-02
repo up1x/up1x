@@ -83,16 +83,18 @@ Apply it, and ask the lamp in the kitchen:
 
 ```console
 $ up1x apply
-create Host/local (probe)
-create Project/lamps
-create Lamp/desk
-create Lamp/kitchen
-Host/local probe Succeeded in 100ms (run/…2f0c4b1e)
-4 created
+  + host/local
+  + lamp/desk
+  + lamp/kitchen
+
+  ✓ host/local probe        0.1s
+
+✓ applied: 3 created
 $ up1x run kitchen
-ask: HttpApi/kitchen-api get Succeeded in 100ms (run/…5b0c7e42)
-Lamp/kitchen show Succeeded in 100ms (run/…188be99d)
-lit: false
+  ✓ ask       httpapi/kitchen-api get  0.1s
+
+✓ lamp/kitchen show succeeded in 0.1s
+  lit: false
 ```
 
 You never wrote that `show` only reads. up1x knows it from the `get` that it runs, and so it
@@ -100,13 +102,16 @@ runs without a question. A `post` may do anything, so `on` asks first:
 
 ```console
 $ up1x run kitchen on
-run/…7bf76d1c: on of Lamp/kitchen, asked by user:dev
-  why: HttpApi/kitchen-api: it cannot be undone
+? lamp/kitchen on needs your approval           7bf76d1c
+  because    HttpApi/kitchen-api: it cannot be undone
+  asked by   user:dev
   ...
-Approve run/…7bf76d1c? [y = yes, n = reject, Enter = later] y
-turn: HttpApi/kitchen-api post Succeeded in 100ms (run/…91d3a6f0)
-Lamp/kitchen on Succeeded in 100ms (run/…7bf76d1c)
-lit: true
+
+Run it? [y = yes, n = reject, Enter = later] y
+  ✓ turn      httpapi/kitchen-api post  0.1s
+
+✓ lamp/kitchen on succeeded in 0.1s
+  lit: true
 ```
 
 The lamps are now in `up1x get lamps` and `up1x status`, `up1x explain lamp` describes them,
@@ -124,9 +129,10 @@ policies:
 
 ```console
 $ up1x run desk on
-turn: HttpApi/desk-api post Succeeded in 100ms (run/…c81f2b7a)
-Lamp/desk on Succeeded in 100ms (run/…ecb16c94)
-lit: true
+  ✓ turn      httpapi/desk-api post  0.1s
+
+✓ lamp/desk on succeeded in 0.1s
+  lit: true
 ```
 
 An AI agent may read the lamps, and still waits for you to turn one on, because the Policy
@@ -134,11 +140,12 @@ does not name it:
 
 ```console
 $ UP1X_AGENT=1 up1x run desk
-ask: HttpApi/desk-api get Succeeded in 0s (run/…0e47d9c5)
-Lamp/desk show Succeeded in 0s (run/…58decb08)
-lit: true
+  ✓ ask       httpapi/desk-api get  0.0s
+
+✓ lamp/desk show succeeded in 0.0s
+  lit: true
 $ UP1X_AGENT=1 up1x run desk on
-Lamp/desk on awaits approval (run/…10cd8ec3); run: up1x approve 01a2b75e-5804-734a-8e65-1caf10cd8ec3
+? lamp/desk on awaits approval; run: up1x approve 10cd8ec3
 ```
 
 Over [`up1x mcp --action-tools`](ai-agent.md#without-a-shell), it gets the tools `lamp_show`

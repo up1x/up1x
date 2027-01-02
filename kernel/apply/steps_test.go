@@ -232,3 +232,66 @@ spec:
 		}
 	}
 }
+
+func TestCheckFindsTraitsThatAreLighterThanTheSteps(t *testing.T) {
+	t.Parallel()
+	e := newOfficial(t, "")
+	e.write("pkgs/site/defs/reader.yaml", `apiVersion: up1x.dev/v1alpha1
+kind: Definition
+metadata: { name: readers.site.example.com }
+spec:
+  group: site.example.com
+  names: { kind: Reader, plural: readers }
+  abstract: true
+  versions: [{ name: v1 }]
+  actions: [{ name: read, traits: { effect: read, privilege: user, runsPrograms: false } }]
+`)
+	const run = "steps: [{ name: run, target: host/local, action: exec, with: { args: [ls] } }] }\n"
+	for name, tt := range map[string]struct {
+		play string
+		want []string
+	}{
+		"only reads, it says": {"{ name: play, traits: { effect: read }, " + run, []string{"effect read of play", "its step run has write"}},
+		"each of the three": {
+			"{ name: play, traits: { effect: none, privilege: user, runsPrograms: false }, steps: [{ target: host/local, action: exec-root, with: { args: [ls] } }] }\n",
+			[]string{"effect none of play", "privilege user of play", "runsPrograms false of play"},
+		},
+		"in what a step runs": {"{ name: play, traits: { effect: read }, steps: [{ name: in, target: playbook/other, action: other }] }\n    - { name: other, " + run, []string{"its step in/run has write"}},
+		"what a step says": {"{ name: play, traits: { effect: read, privilege: user }, steps: [{ name: in, target: playbook/other, action: other }] }\n" +
+			"    - { name: other, traits: { effect: write }, steps: [{ target: host/local, action: probe }] }\n", []string{"effect read of play changes nothing: its step in has write"}},
+		"in finally":        {"{ name: play, traits: { effect: read }, steps: [{ target: host/local, action: probe }], finally: [{ name: end, target: host/local, action: exec, with: { args: [ls] } }] }\n", []string{"its step end has write"}},
+		"as heavy":          {"{ name: play, traits: { effect: write, privilege: user, runsPrograms: true }, " + run, nil},
+		"heavier":           {"{ name: play, traits: { effect: write, privilege: root, runsPrograms: true }, steps: [{ target: host/local, action: probe }] }\n", nil},
+		"what it may say":   {"{ name: play, traits: { reversibility: reversible, idempotent: true }, " + run, nil},
+		"nothing":           {"{ name: play, " + run, nil},
+		"what fills a slot": {"{ name: play, traits: { effect: read, privilege: user, runsPrograms: false }, steps: [{ target: \"${self.spec.reader}\", action: read }] }\n", nil},
+		"what a Workflow runs": {"{ name: play, traits: { effect: read }, steps: [{ name: in, target: playbook/other, action: other }] }\n" +
+			"    - { name: other, steps: [{ target: workflow/any, action: run }] }\n", nil},
+	} {
+		e.write("pkgs/site/defs/playbook.yaml", `apiVersion: up1x.dev/v1alpha1
+kind: Definition
+metadata: { name: playbooks.site.example.com }
+spec:
+  group: site.example.com
+  names: { kind: Playbook, plural: playbooks, singular: playbook }
+  owner: { compose: true }
+  versions: [{ name: v1, schema: { spec: { type: object, properties: { reader: { type: string, x-up1x-ref: { interface: site.example.com/v1 } } } } } }]
+  actions:
+    - `+tt.play)
+		var got []string
+		for _, f := range e.check(nil) {
+			switch {
+			case f.Code == check.TraitsTooLight && (f.File != "pkgs/site/defs/playbook.yaml" || f.Line != 10 || f.Column < 20 || f.Object != "Definition/playbooks.site.example.com"):
+				t.Errorf("%s: check finds %+v, want it at the trait", name, f)
+			case f.Code == check.TraitsTooLight:
+				got = append(got, f.Message)
+			case f.Level == check.LevelError:
+				t.Errorf("%s: check finds %+v", name, f)
+			}
+		}
+		all := strings.Join(got, "\n")
+		if tt.want == nil && got != nil || slices.ContainsFunc(tt.want, func(w string) bool { return !strings.Contains(all, w) }) {
+			t.Errorf("%s: check finds %q, want %q", name, got, tt.want)
+		}
+	}
+}

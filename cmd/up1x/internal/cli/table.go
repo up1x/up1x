@@ -7,18 +7,22 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
+	"github.com/up1x/up1x/cmd/up1x/internal/outcome"
 	"github.com/up1x/up1x/kernel/api"
 	"github.com/up1x/up1x/kernel/ids"
 	"github.com/up1x/up1x/kernel/jcs"
 	"github.com/up1x/up1x/kernel/kinds"
 	"github.com/up1x/up1x/kernel/object"
+	kernelrun "github.com/up1x/up1x/kernel/run"
 	"github.com/up1x/up1x/kernel/sudoers"
 	"github.com/up1x/up1x/kernel/value"
 )
 
 // objectTable is a table of objects of a kind: their names, the columns of the
 // kind, whether each is Ready when ready is set, and how long ago it was made.
+// That of Runs has columns of its own.
 type objectTable struct {
 	kind  *api.KindInfo
 	ready bool
@@ -30,7 +34,17 @@ func tableOf(k *api.KindInfo, objs []object.Object) objectTable {
 	return objectTable{kind: k, ready: slices.ContainsFunc(objs, func(o object.Object) bool { return isReady(o) != "" })}
 }
 
+// runHead are the columns of a table of Runs.
+var runHead = []string{"RUN", "TARGET", "ACTION", "PHASE", "BY", "WHEN", "TOOK"}
+
+func isRunKind(k *api.KindInfo) bool {
+	return k.APIVersion == kinds.APIVersion && k.Names.Kind == kinds.Run
+}
+
 func (t objectTable) head() []string {
+	if isRunKind(t.kind) {
+		return slices.Clone(runHead)
+	}
 	head := []string{"NAME"}
 	for _, c := range t.kind.Columns {
 		head = append(head, strings.ToUpper(c.Name))
@@ -38,13 +52,16 @@ func (t objectTable) head() []string {
 	if t.ready {
 		head = append(head, "READY")
 	}
-	return append(head, "AGE")
+	return append(head, "CREATED")
 }
 
 // row returns the row of o, with - for what o does not have.
 func (t objectTable) row(o object.Object) []string {
+	if isRunKind(t.kind) {
+		return runCells(o)
+	}
 	name := o.Metadata.Name
-	if o.Kind == kinds.Run || o.Kind == kinds.Input {
+	if o.Kind == kinds.Input {
 		name = shortID(o.Metadata.Name)
 	}
 	row := []string{name}
@@ -59,8 +76,41 @@ func (t objectTable) row(o object.Object) []string {
 	if t.ready {
 		row = append(row, cmp.Or(isReady(o), "-"))
 	}
-	return append(row, ageOfObject(o))
+	created := "-"
+	if at, ok := ids.Time(o.Metadata.UID); ok {
+		created = ago(at)
+	}
+	return append(row, created)
 }
+
+// runCells returns the row of o, a Run, below runHead. Of one that was deleted there is only
+// the name.
+func runCells(o object.Object) []string {
+	var r runObject
+	_ = convert(o, &r) // Without it, there is - in each column.
+	target, took, made := "", "", ""
+	if t := r.Spec.Target; t.Kind != "" {
+		target = outcome.Target(t.Kind, t.Name)
+	}
+	if r.Status.Phase.Final() {
+		took = tookOf(r)
+	}
+	if at, ok := ids.Time(o.Metadata.Name); ok {
+		made = ago(at)
+	}
+	row := []string{shortID(o.Metadata.Name), target, r.Spec.Action, string(r.Status.Phase), askedBy(r), made, took}
+	for i, c := range row {
+		row[i] = cmp.Or(c, "-")
+	}
+	return row
+}
+
+// askedBy returns who or what asked for the Run r: the object that a plugin made it on behalf
+// of, such as trigger/nightly, or else its principal.
+func askedBy(r runObject) string { return cmp.Or(outcome.BehalfOf(r.Spec), r.Spec.Principal) }
+
+// isStep reports whether o is a Run that another one made.
+func isStep(o object.Object) bool { return o.Metadata.Labels[kernelrun.LabelChildOf] != "" }
 
 // printObjects writes the table of objs, objects of the kind k.
 func printObjects(s *session, k *api.KindInfo, objs []object.Object) {
@@ -100,16 +150,6 @@ func readyCondition(o object.Object) map[string]any {
 	return nil
 }
 
-// ageOfObject returns how long ago o was made, which its uid tells, or - for
-// one without a uid.
-func ageOfObject(o object.Object) string {
-	made, ok := ids.Time(o.Metadata.UID)
-	if !ok {
-		return "-"
-	}
-	return shortDuration(time.Since(made))
-}
-
 // shortDuration returns d in the largest unit that it fills, such as 3m or 12d.
 func shortDuration(d time.Duration) string {
 	switch {
@@ -137,7 +177,7 @@ func printAligned(w io.Writer, rows [][]string, widths []int) {
 		safe[n] = make([]string, len(r))
 		for i, c := range r {
 			safe[n][i] = sudoers.Printable(c)
-			widths[i] = max(widths[i], len(safe[n][i]))
+			widths[i] = max(widths[i], utf8.RuneCountInString(safe[n][i]))
 		}
 	}
 	for _, r := range safe {

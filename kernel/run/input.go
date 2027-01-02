@@ -52,7 +52,8 @@ const (
 )
 
 // NoPreview is the note of a summary of intent: the plugin cannot show what
-// the action would do before it runs.
+// the action would do before it runs. An action that no plugin runs has none: its steps are
+// there.
 const NoPreview = "the plugin gives no preview of this action"
 
 // LabelRun is the label of an Input that holds the name of its Run.
@@ -82,9 +83,9 @@ func CheckPlan(plan map[string]any) error {
 // Summary returns the summary of intent of the Run c, which an approval of
 // an action without a dry run is about: its target with spec, its effective spec,
 // its action and inputs, the effective traits of its action, the objects its
-// target refers to, and the note that the plugin gives no preview. A Secret is in
+// target refers to, and note, unless it is empty. A Secret is in
 // spec by its name alone.
-func Summary(c Created, spec map[string]any, traits kinds.Traits, refs []SubjectRef) (map[string]any, error) {
+func Summary(c Created, spec map[string]any, traits kinds.Traits, refs []SubjectRef, note string) (map[string]any, error) {
 	type summary struct {
 		Target kinds.ObjectRef `json:"target"`
 		Action string          `json:"action"`
@@ -94,11 +95,11 @@ func Summary(c Created, spec map[string]any, traits kinds.Traits, refs []Subject
 		CallerDir string       `json:"callerDir,omitzero"`
 		Traits    kinds.Traits `json:"traits"`
 		Refs      []SubjectRef `json:"refs,omitzero"`
-		Note      string       `json:"note"`
+		Note      string       `json:"note,omitzero"`
 	}
 	return toMap(summary{
 		Target: c.Spec.Target, Action: c.Spec.Action, Spec: spec, Inputs: c.Spec.Inputs, CallerDir: c.Spec.CallerDir,
-		Traits: traits.Complete(), Refs: refs, Note: NoPreview,
+		Traits: traits.Complete(), Refs: refs, Note: note,
 	})
 }
 

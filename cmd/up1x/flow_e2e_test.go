@@ -80,7 +80,7 @@ func TestTheReleaseOfTheShopAsksWaitsForApprovalAndGoesOnPastAMessageThatFailed(
 	if r.code != 4 {
 		t.Fatalf("run = %d %q %q, want 4: awaiting the notes", r.code, r.stdout, r.stderr)
 	}
-	parent := runName(t, r.stderr)
+	parent := w.runName(r.stderr)
 	parent = runNameOf(w.object("run/" + parent))
 	var ins []input
 	if !eventually(func() bool { ins = w.inputs(parent); return len(ins) == 1 }) {
@@ -260,14 +260,14 @@ func TestARedriveKeepsTheAnswerAndTheStepsOfAWorkflowWithinIt(t *testing.T) {
 	if r.code != 4 {
 		t.Fatalf("run = %d %q %q, want 4: awaiting the customer", r.code, r.stdout, r.stderr)
 	}
-	old := runNameOf(w.object("run/" + runName(t, r.stderr)))
+	old := runNameOf(w.object("run/" + w.runName(r.stderr)))
 	w.answer(w.inputs(old)[0].name, "anna")
 	if !eventually(func() bool { return w.runStatus(old)["phase"] == "Failed" }) {
 		t.Fatalf("status = %v, want it Failed as nobody was notified", w.runStatus(old))
 	}
 	w.write("mended", "")
 	r = w.must("run", "retry", old)
-	again := runNameOf(w.object("run/" + runName(t, r.stderr)))
+	again := runNameOf(w.object("run/" + w.runName(r.stderr)))
 	if out, _ := w.runStatus(again)["outputs"].(map[string]any); out["who"] != "anna" || len(w.inputs(again)) != 0 {
 		t.Errorf("outputs = %v after %d questions, want the answer of before without another", out, len(w.inputs(again)))
 	}
@@ -295,7 +295,7 @@ func TestAStepOfAWorkflowThatNamesWhatDoesNotExistIsWarnedOf(t *testing.T) {
 		}
 	}
 	lines := strings.Count(strings.Split(w.entry(), "command/buid")[0], "\n") + 1
-	if r := w.must("check"); !strings.Contains(r.stdout, fmt.Sprintf("up1x.yaml:%d:", lines)) || !strings.Contains(r.stdout, "MissingReference: Workflow/tidy refers to Command/buid") {
+	if r := w.must("check"); !strings.Contains(r.stdout, fmt.Sprintf("! up1x.yaml:%d:", lines)) || !strings.Contains(unwrapped(r.stdout), "  workflow/tidy refers to Command/buid") || !strings.Contains(r.stdout, "(MissingReference)") {
 		t.Errorf("check = %q, want the step at line %d", r.stdout, lines)
 	}
 }

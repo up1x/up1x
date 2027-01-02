@@ -59,12 +59,13 @@ func (t *tree) daily() []*cobra.Command {
 		with(&cobra.Command{
 			Use:     "get <kind>[/<name>]",
 			Short:   "Show the objects of a kind, or one object",
-			Example: example("up1x get services", "up1x get svc/web -o yaml", "up1x get runs -w", "up1x get svc/web --rendered", "up1x get cmd/backup --runs"),
+			Example: example("up1x get services", "up1x get svc/web -o yaml", "up1x get runs", "up1x get runs -w", "up1x get svc/web --rendered", "up1x get cmd/backup --runs"),
 			Args:    nargs(1, 1), RunE: t.in(cmdGet), ValidArgsFunction: t.objectNames(1),
 		}, f.outputFlag, func(fs *pflag.FlagSet) {
 			fs.BoolVar(&f.rendered, "rendered", false, "show the spec and the traits that are in effect")
 			fs.BoolVarP(&f.watch, "watch", "w", false, "show each change from now on, until interrupted")
 			fs.BoolVar(&f.runs, "runs", false, "show the Runs on the object, or the steps of a Run")
+			fs.BoolVar(&f.all, "all", false, "show every Run, the steps of others too")
 		}),
 		run,
 		with(&cobra.Command{
@@ -73,7 +74,7 @@ func (t *tree) daily() []*cobra.Command {
 			Long:    "Prints the log of a Run, and then those of its steps. Of an object it takes the last Run\nthat was no dry run, and says which that is.",
 			Example: example("up1x logs backup", "up1x logs workflow/release --follow", "up1x logs 1a2b3c4d"),
 			Args:    nargs(1, 1), RunE: t.in(cmdLogs), ValidArgsFunction: t.objectNames(1),
-		}, func(fs *pflag.FlagSet) {
+		}, f.outputFlag, func(fs *pflag.FlagSet) {
 			fs.BoolVar(&f.follow, "follow", false, "print what comes until the Run ends")
 		}),
 		with(&cobra.Command{
@@ -82,17 +83,17 @@ func (t *tree) daily() []*cobra.Command {
 			Long:    "Approves a Run, or every Run of an apply, and answers what its plugin asked for,\nor what became of one that was cut off. In a terminal it then goes on with the workflow\nthat the Run is a step of, and without a name it asks about all that waits, one after\nthe other. An agent cannot approve.",
 			Example: example("up1x approve", "up1x approve 1a2b3c4d", "up1x approve 1a2b3c4d --reject", "up1x approve --apply 5e6f7a8b"),
 			Args:    nargs(0, 1), RunE: t.in(cmdApprove),
-		}, f.waitFlag, func(fs *pflag.FlagSet) {
+		}, f.outputFlag, f.waitFlag, func(fs *pflag.FlagSet) {
 			fs.BoolVar(&f.reject, "reject", false, "reject it instead")
 			fs.StringVar(&f.applyID, "apply", "", "answer every Run of the apply with this `id`")
 		}),
-		{
+		with(&cobra.Command{
 			Use:     "status",
 			Short:   "Show how the workspace is, on one screen",
 			Long:    "Shows the objects of the workspace, those that are not Ready first, the Runs that have\nnot ended, and what awaits an answer. It changes nothing.",
 			Example: example("up1x status"),
 			Args:    nargs(0, 0), RunE: t.in(cmdStatus),
-		},
+		}, f.outputFlag),
 	}
 }
 
@@ -100,12 +101,13 @@ func (t *tree) daily() []*cobra.Command {
 func (t *tree) objects() []*cobra.Command {
 	f := t.f
 	return []*cobra.Command{
-		{
-			Use:     "cancel <run>",
+		with(&cobra.Command{
+			Use:     "cancel <run> | [<kind>/]<name>",
 			Short:   "Stop a Run",
-			Example: example("up1x cancel 1a2b3c4d"),
-			Args:    nargs(1, 1), RunE: t.in(cmdCancel),
-		},
+			Long:    "Stops the Run with that id, or the only one of an object that has not ended. What a\nworkflow runs as a step is stopped with the workflow.",
+			Example: example("up1x cancel release", "up1x cancel deploy/prod", "up1x cancel 1a2b3c4d"),
+			Args:    nargs(1, 1), RunE: t.in(cmdCancel), ValidArgsFunction: t.objectNames(1),
+		}, f.outputFlag),
 		with(&cobra.Command{
 			Use:   "stop <kind>/<name>... | --all",
 			Short: "Stop objects for now, and keep all that they have",
@@ -115,13 +117,13 @@ func (t *tree) objects() []*cobra.Command {
 			Example: example("up1x stop svc/web", "up1x stop svc/web trigger/nightly", "up1x stop --all"),
 			Args:    nargs(0, math.MaxInt), RunE: t.in(cmdStop), ValidArgsFunction: t.objectNames(math.MaxInt),
 			SuggestFor: []string{"down"},
-		}, f.waitFlag, f.allFlag),
+		}, f.outputFlag, f.waitFlag, f.allFlag),
 		with(&cobra.Command{
 			Use:     "start <kind>/<name>... | --all",
 			Short:   "Start what up1x stop stopped",
 			Example: example("up1x start svc/web", "up1x start --all"),
 			Args:    nargs(0, math.MaxInt), RunE: t.in(cmdStart), ValidArgsFunction: t.objectNames(math.MaxInt),
-		}, f.waitFlag, f.allFlag),
+		}, f.outputFlag, f.waitFlag, f.allFlag),
 		with(&cobra.Command{
 			Use:   "delete <kind>/<name>... | --all",
 			Short: "Delete objects, and what they made",
@@ -140,7 +142,7 @@ func (t *tree) objects() []*cobra.Command {
 			Long:    "Takes over the resources of objects that are marked as those of another store. With\n--from-scope and no object, it takes over those of every object that it can.",
 			Example: example("up1x adopt svc/web", "up1x adopt --from-scope 01a2b3c4"),
 			Args:    nargs(0, math.MaxInt), RunE: t.in(cmdAdopt),
-		}, f.waitFlag, f.sudoCacheFlag, func(fs *pflag.FlagSet) {
+		}, f.outputFlag, f.waitFlag, f.sudoCacheFlag, func(fs *pflag.FlagSet) {
 			fs.StringVar(&f.fromScope, "from-scope", "", "take over what the store with this fencing `scope` marked")
 		}),
 		with(&cobra.Command{
@@ -243,18 +245,18 @@ func (t *tree) workspace() []*cobra.Command {
 			fs.BoolVar(&f.privileged, "privileged", false, "only the entries of Runs with privilege root")
 		})),
 		t.store(),
-		under("schema", "Help an editor with the files of the workspace", &cobra.Command{
+		under("schema", "Help an editor with the files of the workspace", with(&cobra.Command{
 			Use:     "sync",
 			Short:   "Write the schema of the files, for completion in an editor",
 			Example: example("up1x schema sync"),
 			Args:    nargs(0, 0), RunE: t.here(cmdSchemaSync),
-		}),
-		under("workspace", "List the workspaces on this machine", &cobra.Command{
+		}, f.outputFlag)),
+		under("workspace", "List the workspaces on this machine", with(&cobra.Command{
 			Use:     "list",
 			Short:   "List your workspaces, and what waits in each",
 			Example: example("up1x workspace list"),
 			Args:    nargs(0, 0), RunE: t.alone(cmdWorkspaceList),
-		}, with(&cobra.Command{
+		}, f.outputFlag), with(&cobra.Command{
 			Use:   "remove",
 			Short: "Forget the workspace, and leave its files",
 			Long: "Stops the kernel, shows what up1x keeps of the workspace, and asks before it removes that:\n" +
