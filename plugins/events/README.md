@@ -53,6 +53,30 @@ why, for 7 days or until it succeeds again:
       exit code 1
 ```
 
+## Tell me when something fails
+
+This Trigger reads the events of the kernel, and runs `notify` once for each Run that failed
+and is no step of another, whoever asked for it:
+
+```yaml
+commands:
+  notify: { inputs: { properties: { text: { type: string } } }, script: echo "$UP1X_INPUT_TEXT" }
+triggers:
+  failed:
+    system: true
+    when: event.type == 'dev.up1x.run.phase' && event.data.phase == 'Failed' && !has(event.data.parentRun)
+    run: [{ target: command/notify, action: run, with: { text: "${event.data.target.kind}/${event.data.target.name} failed: up1x logs ${event.data.run}" } }]
+policies:
+  - { name: notify-unattended, kind: Command, action: run, via: event, when: "object.metadata.name == 'notify'", allow: true }
+```
+
+Put the program that sends you a message in `notify`. A step that fails has a Run of its own,
+with the Run above it in `parentRun`: without `!has(event.data.parentRun)` a Workflow would tell
+of its failure once more for each step that failed. When `notify` itself fails, the Trigger does
+not run it again for that.
+
+## Good to know
+
 - Times of a `cron` schedule that passed while the kernel did not run are handled as
   `missed` says.
 - Each event has an id that is the same for the same happening, and the

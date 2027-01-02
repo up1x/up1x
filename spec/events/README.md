@@ -38,6 +38,10 @@ the store, from the object as it stands when the change is handled, so a
 condition that passed quickly may be left out, never the last one. Their
 `id` is the same for the same happening, so none is logged twice.
 
+The data of `dev.up1x.run.phase` has `parentRun`, the name of the Run above it, when the Run
+has a `parentRun` in its spec, as a step has. With `!has(event.data.parentRun)` in
+its `when`, a Trigger passes over each Run that another Run made.
+
 | Type | When | `id` | `data` |
 | --- | --- | --- | --- |
 | `dev.up1x.object.changed` | an object is added, modified or deleted | `<uid>/<resourceVersion>` | [`object.changed.data`](object.changed.data.schema.json) |

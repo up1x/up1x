@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
+
 	"github.com/up1x/up1x/kernel/events"
 	"github.com/up1x/up1x/kernel/kinds"
 	"github.com/up1x/up1x/kernel/run"
@@ -475,6 +477,47 @@ func phaseEvents(t *testing.T, st *store.Store, name string) []string {
 		}
 	}
 	return out
+}
+
+func TestThePhaseEventsOfAChildRunNameItsParent(t *testing.T) {
+	t.Parallel()
+	e := newCreateEnv(t, mayCreate, nil)
+	host := e.machine("ctl", "")
+	e.machine("web", "")
+	child := e.made(e.create(host, map[string]any{"target": webRef(), "action": "read"}, runOptions{}))
+	parents := map[string]map[any]bool{}
+	got, _, err := e.store.EventsAfter(t.Context(), 0, events.SourceSystem, 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, g := range got {
+		var ev struct {
+			Type string         `json:"type"`
+			Run  string         `json:"up1xrun"`
+			Data map[string]any `json:"data"`
+		}
+		if err := json.Unmarshal(g.JSON, &ev); err != nil {
+			t.Fatal(err)
+		}
+		if ev.Type != events.TypeRunPhase {
+			continue
+		}
+		if parents[ev.Run] == nil {
+			parents[ev.Run] = map[any]bool{}
+		}
+		parent, has := ev.Data["parentRun"]
+		if !has {
+			parent = "none"
+		}
+		parents[ev.Run][parent] = true
+	}
+	want := map[string]map[any]bool{
+		child.Spec.ParentRun:              {"none": true},
+		child.Record.Object.Metadata.Name: {child.Spec.ParentRun: true},
+	}
+	if diff := cmp.Diff(want, parents); diff != "" {
+		t.Errorf("parentRun in the events of each Run (-want +got):\n%s", diff)
+	}
 }
 
 func TestARunThatEntersAPhaseTwiceMakesTwoEvents(t *testing.T) {

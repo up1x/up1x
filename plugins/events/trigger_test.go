@@ -68,6 +68,18 @@ func TestAWhenOnAFieldTheEventsOfTheSourceLackIsRefusedAtItsField(t *testing.T) 
 	}
 }
 
+func TestATriggerMayReadTheParentOfARun(t *testing.T) {
+	t.Parallel()
+	for when, field := range map[string]string{
+		"has(event.data.parentRun)":  "",
+		"event.data.parentRun != ''": "",
+		"event.data.parent != ''":    "/spec/when",
+	} {
+		spec := map[string]any{"system": true, "when": when, "run": runOne()}
+		wantProblems(t, validateTrigger(triggerObject(spec), nil), field, "no event of the source has data.parent")
+	}
+}
+
 func TestATemplateOfWithIsCheckedAtApplyAtItsField(t *testing.T) {
 	t.Parallel()
 	run := func(with map[string]any) []any {

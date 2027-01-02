@@ -8,9 +8,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/google/go-cmp/cmp"
 
 	"github.com/up1x/up1x/kernel/daemon"
 	"github.com/up1x/up1x/kernel/store"
@@ -384,5 +387,115 @@ func TestDoctorReportsAnInstalledKernelServiceThatDoesNotRun(t *testing.T) {
 	r := w.up1x(nil, "doctor")
 	if !strings.Contains(r.stdout, "✓ kernel service "+svc.Name) || !strings.Contains(r.stdout, "! no kernel runs, though its service is installed") {
 		t.Errorf("doctor = %q, want the service and that its kernel does not run", r.stdout)
+	}
+}
+
+// failures is a workspace with the Trigger that the README of the Package events shows for
+// Runs that failed, and a Command, a Workflow and a kind with steps that fail. script is what
+// the Command that the Trigger runs does.
+func failures(t *testing.T, script string) *world {
+	t.Helper()
+	var recipe string
+	for _, block := range blocks(t, "plugins/events/README.md", "yaml") {
+		if strings.Contains(block, "system: true") {
+			recipe = block
+		}
+	}
+	const prints = `script: echo "$UP1X_INPUT_TEXT"`
+	for _, part := range []string{"commands:\n", "policies:\n", prints} {
+		if strings.Count(recipe, part) != 1 {
+			t.Fatalf("the recipe of the README has %q %d times, want once:\n%s", part, strings.Count(recipe, part), recipe)
+		}
+	}
+	w := newWorld(t)
+	w.write("pkgs/backup/up1x-package.yaml", backupPackage)
+	w.write("up1x.yaml", "up1x: 1\nproject: { name: shop }\npackages: [./pkgs/backup]\nbackups: { site: { folder: site } }\n"+
+		"workflows:\n  night: { steps: [{ target: command/backup, action: run }] }\n"+
+		"  weekly: { steps: [{ target: backup/site, action: spoil }] }\n"+
+		strings.NewReplacer(
+			prints, script,
+			"commands:\n", "commands:\n  backup: { argv: [\"false\"] }\n  last: { argv: [\"false\"] }\n",
+			"policies:\n", "policies:\n  - { name: others, kind: [Command, Backup, Host], action: [run, spoil, exec], when: \"object.metadata.name != 'notify'\", allow: true }\n",
+		).Replace(recipe))
+	w.must("check")
+	w.must("apply")
+	return w
+}
+
+// fails runs target, and returns the name of its Run, which failed.
+func (w *world) fails(target string) string {
+	w.t.Helper()
+	r := w.up1x(nil, "run", target)
+	if r.code != 1 {
+		w.t.Fatalf("run %s = %d %q %q, want it to fail", target, r.code, r.stdout, r.stderr)
+	}
+	_, name, _ := strings.Cut(target, "/")
+	return runNameOf(w.lastRunOf(name))
+}
+
+// told returns the texts that the Trigger of failures gave to its Command, sorted, once one of
+// them is about the Run last. The Trigger handles events in their order, so none is to come for
+// what failed before last.
+func (w *world) told(last string) (texts []string) {
+	w.t.Helper()
+	if !eventually(func() bool {
+		texts = nil
+		for _, r := range w.triggerRuns("notify") {
+			in, _ := r["spec"].(map[string]any)["inputs"].(map[string]any)
+			texts = append(texts, fmt.Sprint(in["text"]))
+		}
+		return slices.ContainsFunc(texts, func(s string) bool { return strings.HasSuffix(s, last) })
+	}) {
+		w.t.Fatalf("told %q, want of %s too", texts, last)
+	}
+	slices.Sort(texts)
+	return texts
+}
+
+func TestTheTriggerOfTheReadmeTellsOnceOfEachRunThatFailed(t *testing.T) {
+	t.Parallel()
+	w := failures(t, `script: echo "$UP1X_INPUT_TEXT"`)
+	command := w.fails("command/backup")
+	flat := w.fails("workflow/night")
+	nested := w.fails("workflow/weekly")
+	last := w.fails("command/last")
+	want := []string{
+		"Command/backup failed: up1x logs " + command,
+		"Command/last failed: up1x logs " + last,
+		"Workflow/night failed: up1x logs " + flat,
+		"Workflow/weekly failed: up1x logs " + nested,
+	}
+	if diff := cmp.Diff(want, w.told(last)); diff != "" {
+		t.Errorf("told (-want +got):\n%s", diff)
+	}
+	// Each of them ran, and nobody was asked.
+	var printed []string
+	for _, r := range w.triggerRuns("notify") {
+		name := runNameOf(r)
+		if !eventually(func() bool { return w.runStatus(name)["phase"] == "Succeeded" }) {
+			t.Fatalf("the Run %s of notify is %v, want it to succeed", name, w.runStatus(name))
+		}
+		log, _ := document(t, "json", w.must("logs", name, "-o", "json"))["log"].(string)
+		printed = append(printed, strings.TrimSuffix(log, "\n"))
+	}
+	slices.Sort(printed)
+	if diff := cmp.Diff(want, printed); diff != "" {
+		t.Errorf("notify printed (-want +got):\n%s", diff)
+	}
+	w.must("logs", command)
+}
+
+func TestTheTriggerOfTheReadmeDoesNotTellThatItsOwnCommandFailed(t *testing.T) {
+	t.Parallel()
+	w := failures(t, "script: exit 3")
+	first := w.fails("command/backup")
+	w.told(first)
+	if !eventually(func() bool { return w.runStatus(runNameOf(w.triggerRuns("notify")[0]))["phase"] == "Failed" }) {
+		t.Fatal("the Command that tells did not fail")
+	}
+	last := w.fails("command/last")
+	want := []string{"Command/backup failed: up1x logs " + first, "Command/last failed: up1x logs " + last}
+	if diff := cmp.Diff(want, w.told(last)); diff != "" {
+		t.Errorf("told (-want +got):\n%s", diff)
 	}
 }

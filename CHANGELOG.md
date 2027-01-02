@@ -25,6 +25,7 @@ What the command line prints is made to be read, and `-o json` gives a program a
 - `up1x status` shows what failed the last time it ran in the last 7 days, such as a nightly backup, and why.
 - `up1x check` warns of an `effect`, `privilege` or `runsPrograms` that an action writes lighter than its steps are, which changes nothing.
 - Each `replace` and `remove` in the `diff` of a change has the old value in `was`, unless the field is sensitive.
+- `events`: a Trigger can [tell you once of each Run that failed](https://github.com/up1x/up1x/blob/main/plugins/events/README.md#tell-me-when-something-fails), as `dev.up1x.run.phase` has the `parentRun` of a step.
 - `api/list` takes `reverse`, which gives the newest Run first, and `!key` in `labelSelector`.
 
 ### Changed

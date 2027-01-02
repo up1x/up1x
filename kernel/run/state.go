@@ -213,9 +213,13 @@ func (c *Created) SaveAside(ctx context.Context, tx *store.Tx) error {
 func (c *Created) phaseEvent(ctx context.Context, tx *store.Tx, e store.AuditEntry) error {
 	name := c.Record.Object.Metadata.Name
 	id := fmt.Sprintf("%s/%s/%d", c.Record.Object.Metadata.UID, e.Phase, e.Seq)
-	ev := events.System(events.TypeRunPhase, id, kinds.Run, name, name, map[string]any{
+	data := map[string]any{
 		"run": name, "phase": e.Phase, "reason": e.Reason, "action": c.Spec.Action, "target": c.Spec.Target,
-	}, e.At)
+	}
+	if c.Spec.ParentRun != "" {
+		data["parentRun"] = c.Spec.ParentRun
+	}
+	ev := events.System(events.TypeRunPhase, id, kinds.Run, name, name, data, e.At)
 	if err := events.Append(ctx, tx, ev, c.Spec.Depth); err != nil {
 		return fmt.Errorf("write run %s: %w", name, err)
 	}

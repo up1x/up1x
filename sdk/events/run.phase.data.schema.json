@@ -20,6 +20,10 @@
     "target": {
       "type": "object",
       "description": "The target of the Run as its spec names it."
+    },
+    "parentRun": {
+      "type": "string",
+      "description": "The name of the Run that made this one, as a Workflow makes one for each step. Left out when no Run did."
     }
   },
   "required": [
