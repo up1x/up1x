@@ -188,8 +188,8 @@ type RunStatus struct {
 	// cancel.
 	EndsAs *RunEnding `json:"endsAs,omitzero"`
 	// Judged is what the target of a Run was as it was judged, until the Run ends, of an
-	// action with finally, with a step on a child whose action has it, or that takes its
-	// steps from the spec.
+	// action with finally or with outputs that read self, with a step on a child whose action
+	// has finally, or that takes its steps from the spec.
 	Judged *RunJudged `json:"judged,omitzero"`
 	// Orchestrator reports a Run of an action that runs other actions as
 	// child Runs.
@@ -217,8 +217,8 @@ type RunContext struct {
 
 // RunJudged is what the target of a Run was as it was judged.
 type RunJudged struct {
-	// Spec is the effective spec: the steps of finally go by it, and the outputs of an action
-	// that takes its steps from the spec, whatever became of the target since.
+	// Spec is the effective spec: the steps of finally and the outputs of the action go by it,
+	// whatever became of the target since.
 	Spec map[string]any `json:"spec,omitzero"`
 	// Rendered holds with it, as the record of the object does, the labels and the
 	// annotations, each with its origin, and how writes through the API shaped it.

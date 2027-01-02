@@ -42,6 +42,7 @@ What the command line prints is made to be read, and `-o json` gives a program a
 
 - The command that `up1x run` suggests for a missing input no longer repeats a `--with` whose name is no input.
 - `up1x apply` no longer lists an object as changed when only something that it refers to changed, such as a Workflow whose Command did.
+- The `outputs` of an action with steps are those of the spec that its steps ran with, also when you apply another one meanwhile.
 
 ## 0.1.0-alpha.3
 

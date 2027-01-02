@@ -231,6 +231,10 @@ func TestAMistakeInAStepIsRefusedWhereItIsWritten(t *testing.T) {
 			`{ target: host/local, action: exec, with: { args: ["${self.spec.foldr}"] } }`, "",
 			`"${self.spec.foldr}"`, `undefined field 'foldr'; did you mean "folder"?`,
 		},
+		"status of the object": {
+			`{ target: host/local, action: look }`, `, outputs: { ready: "${self.status.ready}" }`,
+			`ready: "${self.status.ready}"`, `undefined field 'status'`,
+		},
 		"folder in place of its path": {
 			`{ target: host/local, action: exec, with: { args: [tar, "${self.spec.site}"] } }`, "",
 			`"${self.spec.site}"`, `the expression gives object, want string`,

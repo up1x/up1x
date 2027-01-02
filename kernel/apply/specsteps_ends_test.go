@@ -537,7 +537,7 @@ func TestARetryWhoseEarlierRunIsGoneFailsWhileItWaits(t *testing.T) {
 }
 
 // forget deletes the object of key from the store, and nothing else.
-func (e planned) forget(key object.Key) {
+func (e *lcEnv) forget(key object.Key) {
 	e.t.Helper()
 	if err := e.store.Tx(e.t.Context(), func(tx *store.Tx) error {
 		rec, err := tx.Get(e.t.Context(), key)

@@ -547,7 +547,8 @@ func lastTries(children map[string]Created, parent string) map[string]stepTry {
 type stepRound struct {
 	x *Executor
 	c *Created
-	// v holds the target of c as it is, and was as it was judged, which finally goes by.
+	// v holds the target of c as it is, and was as it was judged, which finally and the
+	// outputs go by.
 	v, was  view
 	p       *progress
 	end     ending
@@ -966,9 +967,14 @@ func (x *Executor) unwantedSteps(ctx context.Context, tx *store.Tx, name string)
 }
 
 // needsJudged reports whether a Run of an action with the steps a, which its Definition writes,
-// keeps what its target was as it was judged: it has finally, or a step on a child whose action
-// does, which the child cannot tell without its parent.
+// keeps what its target was as it was judged: its outputs read that, or runsFinally says so.
 func needsJudged(a *catalog.ComposedAction) bool {
+	return a != nil && a.Outputs.Reads("self") || runsFinally(a)
+}
+
+// runsFinally reports whether the steps a have finally, or a step on a child whose action
+// does, which the child cannot tell without its parent.
+func runsFinally(a *catalog.ComposedAction) bool {
 	return a != nil && slices.ContainsFunc(a.Calls, func(cc *catalog.ComposedCall) bool {
 		if cc.Finally {
 			return true
@@ -977,7 +983,7 @@ func needsJudged(a *catalog.ComposedAction) bool {
 			return false
 		}
 		comp := cc.Child.Kind.Composition()
-		return comp != nil && needsJudged(comp.Actions[cc.Action])
+		return comp != nil && runsFinally(comp.Actions[cc.Action])
 	})
 }
 
@@ -1022,8 +1028,8 @@ func judgedAs(ctx context.Context, tx *store.Tx, c Created, v view) (*kinds.RunJ
 	return j, err
 }
 
-// judgedView returns v, which holds the target of the Run c, as the steps of finally of c go
-// by it: as it was as c was judged, also when it is gone since. It has no res, and says why in
+// judgedView returns v, which holds the target of the Run c, as the steps of finally and the
+// outputs of c go by it: as it was as c was judged, also when it is gone since. It has no res, and says why in
 // changed, when even that does not render, as its kind changed.
 func judgedView(ctx context.Context, tx *store.Tx, c Created, v view) (view, error) {
 	if !c.keepsSpec() {

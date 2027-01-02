@@ -394,11 +394,11 @@
         },
         "judged": {
           "type": "object",
-          "description": "What the target was as the Run was judged, until the Run ends. Set for an action with finally, with a step on a child whose action has it, or that takes its steps from the spec.",
+          "description": "What the target was as the Run was judged, until the Run ends. Set for an action with finally or with outputs that read self, with a step on a child whose action has finally, or that takes its steps from the spec.",
           "properties": {
             "spec": {
               "type": "object",
-              "description": "The effective spec, which the steps of finally go by, and how a Run ends whose steps are from the spec."
+              "description": "The effective spec, which the steps of finally and the outputs go by, and how a Run ends whose steps are from the spec."
             },
             "rendered": {
               "type": "object",

@@ -984,6 +984,11 @@ written, or per child for its converge and delete (see
   - An action whose steps lead back to it, on the same object, is refused: it would never end.
   - The steps read the spec that was judged. Once another one is effective, no further
     step runs, and the Run fails, after [`finally`](#finally).
+  - The outputs read the spec that was judged too. When they read `self`, `status.judged`
+    keeps that spec until the Run ends, and once all steps succeeded the Run succeeds with
+    them, also when the target has another spec since, does not render, or is gone. So
+    `status.outputs` after a converge is of the spec that it ran with, until the next
+    converge.
   - A new child Run is a [retry](#runs-of-an-orchestrator) only of the same step: another one
     may run the same action of the same target after one that failed.
 - **Failure.** A child Run that ends other than Succeeded fails the
