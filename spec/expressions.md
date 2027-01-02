@@ -62,7 +62,7 @@ In an action with steps ([`package.md`](package.md#steps)), of which those that
   `up1x-dir` is `{path, digest, files, size}`, as
   [the effective spec](rendered.md#files-and-folders) holds them, so a change of the content
   changes what the steps read. `path` is as the spec writes it, relative to the workspace,
-  and that is where `exec` of `host/local` runs a program without `dir`. The program finds there
+  and that is where `exec` of `host/local` runs a program without `workdir`. The program finds there
   what the workspace holds by then, the ignored files too, and not the snapshot of the apply.
   A Host with `ssh` does not have it.
 - `self` also has `dir`, the path of [the folder that up1x keeps for the

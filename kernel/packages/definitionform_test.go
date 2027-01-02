@@ -26,8 +26,8 @@ spec:
   actions:
     - name: make
       steps:
-        - { target: host/local, action: exec, with: { args: [tar, -czf, "${self.dir}/all.tgz", "${self.spec.folder}"] } }
-        - { name: size, target: host/local, action: exec, with: { args: [sh, -c, "wc -c < all.tgz"], output: integer } }
+        - { target: host/local, action: exec, with: { argv: [tar, -czf, "${self.dir}/all.tgz", "${self.spec.folder}"] } }
+        - { name: size, target: host/local, action: exec, with: { argv: [sh, -c, "wc -c < all.tgz"], output: integer } }
       outputs: { size: "${steps.size.outputs.value}" }
 `,
 		`apiVersion: up1x.dev/v1alpha1
@@ -50,8 +50,8 @@ spec:
   actions:
     - name: make
       steps:
-        - { target: host/local, action: exec, with: { args: [tar, -czf, "${self.dir}/all.tgz", "${self.spec.folder}"] } }
-        - { name: size, target: host/local, action: exec, with: { args: [sh, -c, "wc -c < all.tgz"], output: integer } }
+        - { target: host/local, action: exec, with: { argv: [tar, -czf, "${self.dir}/all.tgz", "${self.spec.folder}"] } }
+        - { name: size, target: host/local, action: exec, with: { argv: [sh, -c, "wc -c < all.tgz"], output: integer } }
       outputs: { size: "${steps.size.outputs.value}" }
 `,
 	},

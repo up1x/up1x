@@ -16,9 +16,7 @@ Runs fail with these reasons, besides those of
 | `runIn: caller` on a Host with `ssh` | -32016 | `CallerDirOnRemoteHost` |
 | the folder of the caller is another one since the Run was made, through a symbolic link | -32016 | `FolderChanged` |
 | the folder that it runs in is gone | -32016 | `FolderNotFound` |
-| `dir` of a Host is absolute, or leads out of the workspace | -32016 | `WorkdirOutsideWorkspace` |
-| `dir` of a Host does not exist | -32016 | `WorkdirNotFound` |
-| `dir` for a Host with `ssh`, which has no folder of the workspace | -32016 | `WorkdirOnRemoteHost` |
+| `workdir` for a Host with `ssh`, which has no folder of the workspace | -32016 | `WorkdirOnRemoteHost` |
 | the program wrote more than the 1 MiB that `output` takes | -32603 | `InvalidOutput` |
 | what the program wrote is not of the type that `output` says | -32016 | `InvalidOutput` |
 | `write` could not write the file | -32603 | `WriteFailed` |
@@ -35,7 +33,7 @@ asked ([`runs.md`](../runs.md)); `exec-root` is written `irreversible`.
 
 ## Host and Command
 
-- `Host` has the actions `exec`, which runs a program from `args`,
+- `Host` has the actions `exec`, which runs the program in `argv`,
   `exec-root`, which runs it as root, `write`, which writes a file, and
   `probe`, its converge, which
   writes `os`, `arch`, `hostname` and `user` into `status.outputs`, with
@@ -58,7 +56,7 @@ asked ([`runs.md`](../runs.md)); `exec-root` is written `irreversible`.
     starts. A name that `env` has too fails it with `InvalidInput`. The program gets them as it gets
     `env`, also as root and over `ssh`, and the log and `value` have `***` in their place;
   - `stdin`, what the program reads: a text as it is, any other value as JSON;
-  - `dir`, a folder of the workspace to run in, by the rules of `workdir` below. A Host with
+  - `workdir`, a folder of the workspace to run in, by the rules of that of a Command. A Host with
     `ssh` takes none.
 - `exec`, `exec-root` and `write` have `concurrency: none`, so those of one Host run side by
   side. Each fails with `Locked` while the Host is being probed ([`runs.md`](../runs.md)).

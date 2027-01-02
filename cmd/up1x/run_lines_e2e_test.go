@@ -49,10 +49,10 @@ spec:
     - name: ship
       inputs: { type: object, properties: { version: { type: string } } }
       steps:
-        - { name: test, target: host/local, action: exec, with: { args: [echo, tested] } }
-        - { name: pack, target: host/local, action: exec, with: { args: [echo, packed] } }
-        - { name: size, target: host/local, action: exec, with: { args: [echo, "884"], output: integer } }
-        - { name: send, target: host/local, action: exec, with: { args: [sh, send.sh, "${self.metadata.name}"] } }
+        - { name: test, target: host/local, action: exec, with: { argv: [echo, tested] } }
+        - { name: pack, target: host/local, action: exec, with: { argv: [echo, packed] } }
+        - { name: size, target: host/local, action: exec, with: { argv: [echo, "884"], output: integer } }
+        - { name: send, target: host/local, action: exec, with: { argv: [sh, send.sh, "${self.metadata.name}"] } }
       outputs: { bytes: "${steps.size.outputs.value}" }
 `
 

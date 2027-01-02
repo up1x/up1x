@@ -55,7 +55,7 @@ func rightPassword() string { return os.Getenv("UP1X_TEST_SUDO_PASSWORD") }
 
 func (k *kernel) execRoot(args ...string) outcome {
 	k.t.Helper()
-	return k.invokeRoot("Host", "local", "exec-root", nil, map[string]any{"args": args}, k.t.TempDir())
+	return k.invokeRoot("Host", "local", "exec-root", nil, map[string]any{"argv": args}, k.t.TempDir())
 }
 
 func TestSudoRunsAsRootAndUserProgramsCannot(t *testing.T) {
@@ -70,7 +70,7 @@ func TestSudoRunsAsRootAndUserProgramsCannot(t *testing.T) {
 	// A user program of the same plugin cannot use sudo at all: what stops
 	// it here is no_new_privs. That sudo kept no credentials either, which
 	// is what counts where there is no no_new_privs, is checked below.
-	if o := k.invoke("Host", "local", "exec", nil, map[string]any{"args": []string{"/usr/bin/sudo", "-n", "id", "-u"}}, t.TempDir()); reason(o) != "ExitCode" || o.logs["stdout"] != "" {
+	if o := k.invoke("Host", "local", "exec", nil, map[string]any{"argv": []string{"/usr/bin/sudo", "-n", "id", "-u"}}, t.TempDir()); reason(o) != "ExitCode" || o.logs["stdout"] != "" {
 		t.Errorf("exec sudo -n id -u = %v, logs %v, want a failure", o.err, o.logs)
 	}
 	o = k.execRoot("sh", "-c", "ls /run/sudo/ts/* 2>/dev/null | wc -l")
@@ -93,8 +93,8 @@ func TestSudoGivesWhatTheProgramWritesAsAValue(t *testing.T) {
 		t.Fatal(err)
 	}
 	o := k.invokeRoot("Host", "local", "exec-root", nil, map[string]any{
-		"args": []string{"sh", "-c", `printf '{"who": "%s", "env": "%s", "in": %s, "dir": "%s"}' "$(id -u)" "$GREETING" "$(cat)" "$(basename "$PWD")"; echo err >&2`},
-		"env":  map[string]any{"GREETING": "hi"}, "stdin": []any{1}, "dir": "sub", "output": "object",
+		"argv": []string{"sh", "-c", `printf '{"who": "%s", "env": "%s", "in": %s, "dir": "%s"}' "$(id -u)" "$GREETING" "$(cat)" "$(basename "$PWD")"; echo err >&2`},
+		"env":  map[string]any{"GREETING": "hi"}, "stdin": []any{1}, "workdir": "sub", "output": "object",
 	}, ws)
 	want := map[string]any{"who": "0", "env": "hi", "in": []any{json.Number("1")}, "dir": "sub"}
 	if got := valueIn(o); o.err != nil || !reflect.DeepEqual(got, want) || o.logs["stdout"] != "" || !strings.Contains(o.logs["stderr"], "err\n") {

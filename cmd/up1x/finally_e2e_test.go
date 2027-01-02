@@ -31,11 +31,11 @@ spec:
   actions:
     - name: pack
       steps:
-        - { name: tar, target: host/local, action: exec, with: { args: [tar, -cf, plain.tar, "${self.spec.folder}"] } }
-        - { name: encrypt, target: host/local, action: exec, with: { args: [sh, encrypt.sh] } }
-        - { name: say, target: host/local, action: exec, with: { args: [echo, packed] } }
+        - { name: tar, target: host/local, action: exec, with: { argv: [tar, -cf, plain.tar, "${self.spec.folder}"] } }
+        - { name: encrypt, target: host/local, action: exec, with: { argv: [sh, encrypt.sh] } }
+        - { name: say, target: host/local, action: exec, with: { argv: [echo, packed] } }
       finally:
-        - { name: clean, target: host/local, action: exec, with: { args: [rm, plain.tar] } }
+        - { name: clean, target: host/local, action: exec, with: { argv: [rm, plain.tar] } }
 `)
 	w.write("encrypt.sh", encrypt)
 	w.write("site/index.html", "hello\n")

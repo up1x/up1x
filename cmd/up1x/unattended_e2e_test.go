@@ -128,9 +128,9 @@ spec:
   actions:
     - name: publish
       inputs: { type: object, required: [note], properties: { note: { type: string } } }
-      steps: [{ target: host/local, action: exec, when: inputs.note != 'no', with: { args: [echo, "${inputs.note}"] } }]
-    - { name: check, traits: { reversibility: reversible }, steps: [{ target: host/local, action: exec, with: { args: [echo, ok] } }] }
-    - { name: install, traits: { reversibility: reversible }, steps: [{ target: host/local, action: exec-root, with: { args: [echo, ok] } }] }
+      steps: [{ target: host/local, action: exec, when: inputs.note != 'no', with: { argv: [echo, "${inputs.note}"] } }]
+    - { name: check, traits: { reversibility: reversible }, steps: [{ target: host/local, action: exec, with: { argv: [echo, ok] } }] }
+    - { name: install, traits: { reversibility: reversible }, steps: [{ target: host/local, action: exec-root, with: { argv: [echo, ok] } }] }
 `
 
 func TestThePolicyThatACheckSuggestsLetsItsTargetRunAlone(t *testing.T) {

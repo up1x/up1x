@@ -27,8 +27,8 @@ spec:
   lifecycle: { converge: apply, delete: remove }
   schema: { type: object, properties: { ports: { type: array, items: { type: string } }, env: { type: object, additionalProperties: { type: string } }, token: %s } }
   actions:
-    - { name: apply, traits: { reversibility: reversible, idempotent: true }, steps: [{ target: host/local, action: exec, with: { args: [sh, apply.sh, "${self.metadata.name}"] } }] }
-    - { name: remove, traits: { reversibility: reversible, idempotent: true }, steps: [{ target: host/local, action: exec, with: { args: [echo, removed] } }] }
+    - { name: apply, traits: { reversibility: reversible, idempotent: true }, steps: [{ target: host/local, action: exec, with: { argv: [sh, apply.sh, "${self.metadata.name}"] } }] }
+    - { name: remove, traits: { reversibility: reversible, idempotent: true }, steps: [{ target: host/local, action: exec, with: { argv: [echo, removed] } }] }
 `
 
 func withCaches(t *testing.T) *world {

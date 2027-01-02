@@ -32,7 +32,7 @@ workflows:
     inputs: { properties: { version: { type: string } } }
     steps:
       - { name: one, target: command/fine, action: run, continueOnError: true }
-      - { name: two, target: host/local, action: exec, when: "inputs.version != ''", with: { args: [echo, "${inputs.version}"] } }
+      - { name: two, target: host/local, action: exec, when: "inputs.version != ''", with: { argv: [echo, "${inputs.version}"] } }
     outputs: { done: "yes" }
 ships:
   prod: { from: app, keep: 3, server: { secret: server, key: token } }
@@ -65,23 +65,23 @@ spec:
       keep: { type: integer }
       server: { type: object, x-up1x-ref: { kind: up1x.dev/Secret } }
   actions:
-    - { name: apply, traits: { reversibility: reversible, idempotent: true }, steps: [{ name: make, target: host/local, action: exec, with: { args: [echo, made] } }] }
-    - { name: remove, traits: { reversibility: reversible, idempotent: true }, steps: [{ name: wipe, target: host/local, action: exec, with: { args: [echo, wiped, "${self.metadata.name}"] } }] }
+    - { name: apply, traits: { reversibility: reversible, idempotent: true }, steps: [{ name: make, target: host/local, action: exec, with: { argv: [echo, made] } }] }
+    - { name: remove, traits: { reversibility: reversible, idempotent: true }, steps: [{ name: wipe, target: host/local, action: exec, with: { argv: [echo, wiped, "${self.metadata.name}"] } }] }
     - name: ship
       traits: { reversibility: reversible, idempotent: true }
       inputs: { type: object, properties: { version: { type: string } } }
       steps:
         - { name: test, target: command/fine, action: run }
-        - { name: pack, target: host/local, action: exec, with: { args: [echo, "${self.spec.from}", "${inputs.version}"], env: { LEVEL: "9" }, output: string } }
-        - { name: check, target: host/local, action: exec-root, with: { args: [echo, checked] } }
+        - { name: pack, target: host/local, action: exec, with: { argv: [echo, "${self.spec.from}", "${inputs.version}"], env: { LEVEL: "9" }, output: string } }
+        - { name: check, target: host/local, action: exec-root, with: { argv: [echo, checked] } }
         - name: send
           target: host/local
           action: exec
           when: steps.pack.outputs.value != ''
           retry: { max: 3 }
-          with: { args: [sh, send.sh, "${steps.pack.outputs.value}"], secrets: { TOKEN: "${self.spec.server}" }, stdin: "a\nb\n" }
+          with: { argv: [sh, send.sh, "${steps.pack.outputs.value}"], secrets: { TOKEN: "${self.spec.server}" }, stdin: "a\nb\n" }
       finally:
-        - { name: tidy, target: host/local, action: exec, with: { args: [echo, tidied] } }
+        - { name: tidy, target: host/local, action: exec, with: { argv: [echo, tidied] } }
 ---
 kind: Definition
 metadata: { name: crews.plans.example.com }
@@ -126,7 +126,7 @@ func notShown(path string, v any, text string) (missing []string) {
 			} else {
 				missing = append(missing, notShown(path+"."+k, e, text)...)
 			}
-			if k != "up1x.dev/unknown" && k != "args" && k != "secret" {
+			if k != "up1x.dev/unknown" && k != "argv" && k != "secret" {
 				has(k)
 			}
 		}
@@ -384,10 +384,10 @@ spec:
       traits: { reversibility: reversible }
       inputs: { type: object, properties: { version: { type: string } } }
       steps:
-        - { name: test, target: host/local, action: exec, with: { args: [sh, -c, "cd app && python3 -m unittest -q"] } }
-        - { name: pack, target: host/local, action: exec, with: { args: [tar, -czf, "${self.dir}/app-${inputs.version}.tgz", app] } }
-        - { name: size, target: host/local, action: exec, with: { args: [sh, -c, 'wc -c < "$0"', "${self.dir}/app-${inputs.version}.tgz"], output: integer } }
-        - { name: send, target: host/local, action: exec, with: { args: [sh, send.sh, "${self.dir}/app-${inputs.version}.tgz", "${self.metadata.name}"], secrets: { TOKEN: "${self.spec.server}" } } }
+        - { name: test, target: host/local, action: exec, with: { argv: [sh, -c, "cd app && python3 -m unittest -q"] } }
+        - { name: pack, target: host/local, action: exec, with: { argv: [tar, -czf, "${self.dir}/app-${inputs.version}.tgz", app] } }
+        - { name: size, target: host/local, action: exec, with: { argv: [sh, -c, 'wc -c < "$0"', "${self.dir}/app-${inputs.version}.tgz"], output: integer } }
+        - { name: send, target: host/local, action: exec, with: { argv: [sh, send.sh, "${self.dir}/app-${inputs.version}.tgz", "${self.metadata.name}"], secrets: { TOKEN: "${self.spec.server}" } } }
 `
 
 func TestAnApprovalOfStepsIsWhatAPersonWouldType(t *testing.T) {

@@ -125,7 +125,7 @@ func TestRunTellsHowToGiveAnInput(t *testing.T) {
 		{"typed v2", "to give an input, run: up1x run typed --with <name>=<value>"},
 		{"typed num=3", "to give an input, run: up1x run typed --with num=3"},
 		{"local ls", "to give an input, run: up1x run local -- ls"},
-		{"local", `missing required field "args"; run: up1x run local -- <argument>...`},
+		{"local", `missing required field "argv"; run: up1x run local -- <argument>...`},
 		// An input that is not declared is not given again, but by the name that was meant.
 		{"ship --with versi=1", "; run: up1x run ship --with version=<value>"},
 		{"ship --with regon=eu", `did you mean "region"?`},

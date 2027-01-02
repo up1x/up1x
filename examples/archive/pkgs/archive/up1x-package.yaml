@@ -17,16 +17,16 @@ spec:
       steps:
         - target: host/local
           action: exec
-          with: { args: [tar, -czf, "${self.dir}/new.tgz", "${self.spec.folder}"] }
+          with: { argv: [tar, -czf, "${self.dir}/new.tgz", "${self.spec.folder}"] }
         - name: size
           target: host/local
           action: exec
-          with: { args: [sh, -c, 'wc -c < "$0"', "${self.dir}/new.tgz"], output: integer }
+          with: { argv: [sh, -c, 'wc -c < "$0"', "${self.dir}/new.tgz"], output: integer }
         - name: send
           when: has(self.spec.token) && steps.size.outputs.value < 1000000
           target: host/local
           action: exec
-          with: { args: [sh, send.sh, "${self.dir}/new.tgz"], secrets: { TOKEN: "${self.spec.token}" } }
+          with: { argv: [sh, send.sh, "${self.dir}/new.tgz"], secrets: { TOKEN: "${self.spec.token}" } }
       finally:
-        - { target: host/local, action: exec, with: { args: [rm, -f, "${self.dir}/new.tgz"] } }
+        - { target: host/local, action: exec, with: { argv: [rm, -f, "${self.dir}/new.tgz"] } }
       outputs: { bytes: "${steps.size.outputs.value}" }

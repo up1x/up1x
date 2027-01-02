@@ -21,7 +21,7 @@ workflows:
       - { name: deploy, target: command/deploy, action: run, with: { version: "${inputs.version}" } }
       - { name: tell, target: command/tell, action: run, with: { text: "${steps.notes.outputs.value}" }, continueOnError: true }
     finally:
-      - { target: host/local, action: exec, with: { args: [rm, -rf, build] } }
+      - { target: host/local, action: exec, with: { argv: [rm, -rf, build] } }
     outputs: { told: "${steps.tell.phase}" }
     timeout: 1h
 ```

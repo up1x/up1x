@@ -59,12 +59,12 @@ func on(user, address string, become map[string]any) map[string]any {
 
 func (k *kernel) sshExec(spec map[string]any, args ...string) outcome {
 	k.t.Helper()
-	return k.invoke("Host", "server", "exec", spec, map[string]any{"args": args}, k.t.TempDir())
+	return k.invoke("Host", "server", "exec", spec, map[string]any{"argv": args}, k.t.TempDir())
 }
 
 func (k *kernel) sshRoot(spec map[string]any, args ...string) outcome {
 	k.t.Helper()
-	return k.invokeRoot("Host", "server", "exec-root", spec, map[string]any{"args": args}, k.t.TempDir())
+	return k.invokeRoot("Host", "server", "exec-root", spec, map[string]any{"argv": args}, k.t.TempDir())
 }
 
 func TestSSHArgumentsArriveAsTheyAreOnTheHost(t *testing.T) {
@@ -93,7 +93,7 @@ func TestSSHCommandsGetTheirArgumentsAndSecretInputs(t *testing.T) {
 func TestSSHGivesWhatTheProgramWritesAsAValue(t *testing.T) {
 	k := sshPlugin(t, sshPassword())
 	inputs := func(args ...string) map[string]any {
-		return map[string]any{"args": args, "env": map[string]any{"GREETING": "hi"}, "stdin": map[string]any{"a": 1}, "output": "object"}
+		return map[string]any{"argv": args, "env": map[string]any{"GREETING": "hi"}, "stdin": map[string]any{"a": 1}, "output": "object"}
 	}
 	script := []string{"sh", "-c", `printf '{"who": "%s", "env": "%s", "in": %s}' "$(id -un)" "$GREETING" "$(cat)"; echo err >&2`}
 	for name, o := range map[string]outcome{
@@ -429,7 +429,7 @@ func TestSSHCancelAndTimeoutLeaveNothing(t *testing.T) {
 	}
 	spec := on("srvkey", "localhost", nil)
 	spec["ssh"].(map[string]any)["identity"] = map[string]any{"secret": "deploy-key", "key": "private"}
-	args := map[string]any{"args": []string{"sh", "-c", "echo started; exec sleep 600"}}
+	args := map[string]any{"argv": []string{"sh", "-c", "echo started; exec sleep 600"}}
 	for _, how := range []string{"cancel", "timeout"} {
 		tmp := t.TempDir()
 		k := startProgram(t, "PATH=/usr/bin:/bin", "HOME="+os.Getenv("HOME"), "USER="+os.Getenv("USER"), "LANG=C.UTF-8", "TMPDIR="+tmp)
@@ -530,7 +530,7 @@ func TestSSHIdentityFromASecretNeverTouchesTheDisk(t *testing.T) {
 			}
 		})
 	}
-	if o := k2.invoke("Host", "server", "exec", spec, map[string]any{"args": []string{"sh", "-c", "id -un; sleep 1"}}, t.TempDir()); o.err != nil || o.logs["stdout"] != "srvkey\n" {
+	if o := k2.invoke("Host", "server", "exec", spec, map[string]any{"argv": []string{"sh", "-c", "id -un; sleep 1"}}, t.TempDir()); o.err != nil || o.logs["stdout"] != "srvkey\n" {
 		t.Errorf("with the identity = %v %v", o.err, o.logs)
 	}
 	left, _ := filepath.Glob(filepath.Join(tmp, "up1x-ssh-*"))

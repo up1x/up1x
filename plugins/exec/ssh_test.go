@@ -149,7 +149,7 @@ var awkward = []string{"", " ", "a b", "it's", `"double"`, "$HOME", "$(id)", "`i
 func TestRemoteArgumentsArriveAsTheyAre(t *testing.T) {
 	k, dir := fakeSSH(t)
 	argv := append([]string{"printf", `%s\000`}, awkward...)
-	o := k.invoke("Host", "server", "exec", server, map[string]any{"args": argv}, t.TempDir())
+	o := k.invoke("Host", "server", "exec", server, map[string]any{"argv": argv}, t.TempDir())
 	if o.err != nil {
 		t.Fatalf("exec = %v, logs %v", o.err, o.logs)
 	}
@@ -360,7 +360,7 @@ func TestRemoteToolsComeFromFixedFoldersOnly(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(dir, "dirs"), []byte(dir+" "+fixed), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		o := k.invoke("Host", "server", "exec", server, map[string]any{"args": []string{"sh", "-c", `printf %s "$NNP"`}}, t.TempDir())
+		o := k.invoke("Host", "server", "exec", server, map[string]any{"argv": []string{"sh", "-c", `printf %s "$NNP"`}}, t.TempDir())
 		if reason(o) != tc.reason || o.logs["stdout"] != tc.stdout {
 			t.Errorf("%s: exec = %v, stdout %q", name, o.err, o.logs["stdout"])
 		}
@@ -438,7 +438,7 @@ func TestRemoteNoiseBeforeTheScriptSendsNothing(t *testing.T) {
 func TestARemoteProgramThatRunsOutOfTimeIsNotSaidToHaveEnded(t *testing.T) {
 	t.Parallel()
 	k, _ := fakeSSH(t)
-	p := invokeParams("Host", "server", "exec", server, map[string]any{"args": []string{"sh", "-c", "echo started; exec sleep 600"}}, t.TempDir())
+	p := invokeParams("Host", "server", "exec", server, map[string]any{"argv": []string{"sh", "-c", "echo started; exec sleep 600"}}, t.TempDir())
 	p["deadline"] = time.Now().Add(5 * time.Second).UTC().Format(time.RFC3339)
 	_, o := k.call("action/invoke", p)
 	if reason(o) != "Cancelled" || ended(o) || !strings.Contains(o.logs["stderr"], "may still run") {
@@ -459,7 +459,7 @@ func TestADoasHostWithoutNopassRunsNothing(t *testing.T) {
 	} {
 		spec := map[string]any{"ssh": server["ssh"], "become": become}
 		k.password = "x"
-		if o := k.invokeRoot("Host", "server", "exec-root", spec, map[string]any{"args": []string{"id", "-u"}}, t.TempDir()); reason(o) != "InvalidHost" || !strings.Contains(o.err["message"].(string), "nopass") {
+		if o := k.invokeRoot("Host", "server", "exec-root", spec, map[string]any{"argv": []string{"id", "-u"}}, t.TempDir()); reason(o) != "InvalidHost" || !strings.Contains(o.err["message"].(string), "nopass") {
 			t.Errorf("%s: exec-root = %v", name, o.err)
 		}
 	}

@@ -192,7 +192,7 @@ func TestTwoPeopleShareAServerOverTLS(t *testing.T) {
 	if r = siti.up1x("run", "command/hello", "run"); r.code != 4 {
 		t.Fatalf("run by siti = %d %q %q, want 4", r.code, r.stdout, r.stderr)
 	}
-	if r = siti.up1x("run", "host/local", "exec", "--with", `args=["false"]`); r.code != 1 {
+	if r = siti.up1x("run", "host/local", "exec", "--with", `argv=["false"]`); r.code != 1 {
 		t.Fatalf("exec by siti = %d %q %q, want 1", r.code, r.stdout, r.stderr)
 	}
 	var list struct {

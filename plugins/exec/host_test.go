@@ -44,16 +44,16 @@ func TestWhatAProgramWritesIsReadAsTheTypeOfOutput(t *testing.T) {
 		{"integer", "", ""},
 		{"object", "{} }", "{} }"},
 	} {
-		o := k.invoke("Host", "local", "exec", nil, map[string]any{"args": []any{"printf", "%s", tt.wrote}, "output": tt.output}, t.TempDir())
+		o := k.invoke("Host", "local", "exec", nil, map[string]any{"argv": []any{"printf", "%s", tt.wrote}, "output": tt.output}, t.TempDir())
 		if got := valueIn(o); o.err != nil || !reflect.DeepEqual(got, tt.want) || o.logs["stdout"] != "" {
 			t.Errorf("%q as %v = %#v %v, log %q; want %#v and an empty log", tt.wrote, tt.output, got, o.err, o.logs["stdout"], tt.want)
 		}
 	}
-	o := k.invoke("Host", "local", "exec", nil, map[string]any{"args": []any{"sh", "-c", "echo only >&2"}, "output": "string"}, t.TempDir())
+	o := k.invoke("Host", "local", "exec", nil, map[string]any{"argv": []any{"sh", "-c", "echo only >&2"}, "output": "string"}, t.TempDir())
 	if valueIn(o) != "" || o.logs["stderr"] != "only\n" {
 		t.Errorf("what writes on standard error alone = %v, logs %v; want an empty value", valueIn(o), o.logs)
 	}
-	o = k.invoke("Host", "local", "exec", nil, map[string]any{"args": []any{"echo", "a"}}, t.TempDir())
+	o = k.invoke("Host", "local", "exec", nil, map[string]any{"argv": []any{"echo", "a"}}, t.TempDir())
 	if outputs, _ := o.result["outputs"].(map[string]any); len(outputs) != 1 || o.logs["stdout"] != "a\n" {
 		t.Errorf("without output = %v, logs %v; want the log alone", outputs, o.logs)
 	}
@@ -61,7 +61,7 @@ func TestWhatAProgramWritesIsReadAsTheTypeOfOutput(t *testing.T) {
 
 func TestAProgramThatFailedHasWhatItWroteInTheLog(t *testing.T) {
 	t.Parallel()
-	o := start(t).invoke("Host", "local", "exec", nil, map[string]any{"args": []any{"sh", "-c", "echo why; exit 3"}, "output": "integer"}, t.TempDir())
+	o := start(t).invoke("Host", "local", "exec", nil, map[string]any{"argv": []any{"sh", "-c", "echo why; exit 3"}, "output": "integer"}, t.TempDir())
 	if reason(o) != "ExitCode" || o.logs["stdout"] != "why\n" {
 		t.Errorf("exec = %v, logs %v; want ExitCode, and why", o.err, o.logs)
 	}
@@ -71,7 +71,7 @@ func TestAProgramThatWritesTooMuchHasNoValue(t *testing.T) {
 	t.Parallel()
 	k := start(t)
 	writes := func(n string) outcome {
-		return k.invoke("Host", "local", "exec", nil, map[string]any{"args": []any{"sh", "-c", "head -c " + n + " /dev/zero | tr '\\0' x"}, "output": "string"}, t.TempDir())
+		return k.invoke("Host", "local", "exec", nil, map[string]any{"argv": []any{"sh", "-c", "head -c " + n + " /dev/zero | tr '\\0' x"}, "output": "string"}, t.TempDir())
 	}
 	if o := writes("1048576"); o.err != nil || len(valueIn(o).(string)) != maxCaptured {
 		t.Errorf("1 MiB = %v, want it as the value", o.err)
@@ -94,7 +94,7 @@ func TestAProgramThatWritesTooMuchHasNoValue(t *testing.T) {
 func TestAProgramThatLeavesAnotherOneStillGivesItsValue(t *testing.T) {
 	t.Parallel()
 	began := time.Now()
-	o := start(t).invoke("Host", "local", "exec", nil, map[string]any{"args": []any{"sh", "-c", "sleep 20 & echo 5"}, "output": "integer"}, t.TempDir())
+	o := start(t).invoke("Host", "local", "exec", nil, map[string]any{"argv": []any{"sh", "-c", "sleep 20 & echo 5"}, "output": "integer"}, t.TempDir())
 	if o.err != nil || valueIn(o) != json.Number("5") || !strings.Contains(o.logs["stderr"], "still runs") || time.Since(began) > 15*time.Second {
 		t.Errorf("exec = %v %v after %s, logs %v; want 5 at once, and a word on the other", valueIn(o), o.err, time.Since(began), o.logs)
 	}
@@ -110,7 +110,7 @@ func TestExecTakesVariablesInputAndAFolder(t *testing.T) {
 		t.Fatal(err)
 	}
 	run := func(more map[string]any) outcome {
-		in := map[string]any{"args": []any{"sh", "-c", `printf '%s|%s|%s' "$GREETING" "$(cat)" "$(basename "$(pwd)")"`}, "output": "string"}
+		in := map[string]any{"argv": []any{"sh", "-c", `printf '%s|%s|%s' "$GREETING" "$(cat)" "$(basename "$(pwd)")"`}, "output": "string"}
 		maps.Copy(in, more)
 		return k.invoke("Host", "local", "exec", nil, in, ws)
 	}
@@ -118,18 +118,18 @@ func TestExecTakesVariablesInputAndAFolder(t *testing.T) {
 		more map[string]any
 		want string
 	}{
-		{map[string]any{"env": map[string]any{"GREETING": "hi $HOME"}, "stdin": "a\nb", "dir": "sub"}, "hi $HOME|a\nb|sub"},
-		{map[string]any{"stdin": map[string]any{"a": []any{1, "x&y"}}, "dir": "sub/."}, `|{"a":[1,"x&y"]}|sub`},
-		{map[string]any{"stdin": true, "dir": "./sub"}, "|true|sub"},
+		{map[string]any{"env": map[string]any{"GREETING": "hi $HOME"}, "stdin": "a\nb", "workdir": "sub"}, "hi $HOME|a\nb|sub"},
+		{map[string]any{"stdin": map[string]any{"a": []any{1, "x&y"}}, "workdir": "sub/."}, `|{"a":[1,"x&y"]}|sub`},
+		{map[string]any{"stdin": true, "workdir": "./sub"}, "|true|sub"},
 	} {
 		if o := run(tt.more); o.err != nil || valueIn(o) != tt.want {
 			t.Errorf("exec with %v = %q %v, want %q", tt.more, valueIn(o), o.err, tt.want)
 		}
 	}
 	for dir, want := range map[string]string{"..": "WorkdirOutsideWorkspace", "/tmp": "WorkdirOutsideWorkspace", "link": "WorkdirOutsideWorkspace", "none": "WorkdirNotFound"} {
-		o := run(map[string]any{"dir": dir})
-		if msg, _ := o.err["message"].(string); reason(o) != want || !strings.HasPrefix(msg, "dir "+dir) {
-			t.Errorf("dir %s = %v, want %s", dir, o.err, want)
+		o := run(map[string]any{"workdir": dir})
+		if msg, _ := o.err["message"].(string); reason(o) != want || !strings.HasPrefix(msg, "workdir "+dir) {
+			t.Errorf("workdir %s = %v, want %s", dir, o.err, want)
 		}
 	}
 }
@@ -187,7 +187,7 @@ func TestAHostWithSSHGivesAValueToo(t *testing.T) {
 		t.Fatal(err)
 	}
 	in := func(script string) map[string]any {
-		return map[string]any{"args": []string{"sh", "-c", script}, "env": map[string]any{"N": "4"}, "stdin": map[string]any{"a": 1}, "output": "object"}
+		return map[string]any{"argv": []string{"sh", "-c", script}, "env": map[string]any{"N": "4"}, "stdin": map[string]any{"a": 1}, "output": "object"}
 	}
 	const script = `printf '{"n": %s, "in": %s}' "$N" "$(cat)"; echo err >&2`
 	want := map[string]any{"n": json.Number("4"), "in": map[string]any{"a": json.Number("1")}}
@@ -202,11 +202,11 @@ func TestAHostWithSSHGivesAValueToo(t *testing.T) {
 	if o := k.invoke("Host", "server", "exec", server, in("echo why; exit 3"), t.TempDir()); reason(o) != "ExitCode" || o.logs["stdout"] != "why\n" {
 		t.Errorf("what fails = %v, logs %q; want what it wrote in the log", o.err, o.logs)
 	}
-	if o := k.invoke("Host", "server", "exec", server, map[string]any{"args": []string{"no-such-program"}, "output": "string"}, t.TempDir()); reason(o) != "StartFailed" || o.logs["stdout"] != "" {
+	if o := k.invoke("Host", "server", "exec", server, map[string]any{"argv": []string{"no-such-program"}, "output": "string"}, t.TempDir()); reason(o) != "StartFailed" || o.logs["stdout"] != "" {
 		t.Errorf("what is not there = %v, logs %q", o.err, o.logs)
 	}
-	if o := k.invoke("Host", "server", "exec", server, map[string]any{"args": []string{"pwd"}, "dir": "sub"}, t.TempDir()); reason(o) != ReasonWorkdirOnRemoteHost {
-		t.Errorf("exec with dir = %v, want it refused", o.err)
+	if o := k.invoke("Host", "server", "exec", server, map[string]any{"argv": []string{"pwd"}, "workdir": "sub"}, t.TempDir()); reason(o) != ReasonWorkdirOnRemoteHost {
+		t.Errorf("exec with workdir = %v, want it refused", o.err)
 	}
 	if o := k.invoke("Host", "server", "write", server, map[string]any{"path": "a", "content": "b"}, t.TempDir()); reason(o) != "NotSupported" || !strings.Contains(o.err["message"].(string), "not supported yet") {
 		t.Errorf("write = %v, want it refused", o.err)

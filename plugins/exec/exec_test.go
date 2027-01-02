@@ -288,7 +288,7 @@ func reason(o outcome) string {
 func TestExecRunsArgvWithoutAShell(t *testing.T) {
 	t.Parallel()
 	k := start(t)
-	o := k.invoke("Host", "local", "exec", nil, map[string]any{"args": []string{"printf", "%s", "a b; echo $HOME"}}, t.TempDir())
+	o := k.invoke("Host", "local", "exec", nil, map[string]any{"argv": []string{"printf", "%s", "a b; echo $HOME"}}, t.TempDir())
 	if o.err != nil {
 		t.Fatalf("exec = %v", o.err)
 	}
@@ -310,7 +310,7 @@ const (
 func TestTheLogHoldsWhatIsNotWholeUTF8(t *testing.T) {
 	t.Parallel()
 	k := start(t)
-	o := k.invoke("Host", "local", "exec", nil, map[string]any{"args": []string{"sh", "-c", brokenText}}, t.TempDir())
+	o := k.invoke("Host", "local", "exec", nil, map[string]any{"argv": []string{"sh", "-c", brokenText}}, t.TempDir())
 	if o.err != nil || o.logs["stdout"] != brokenLog {
 		t.Errorf("exec = %v, stdout %q, want %q", o.err, o.logs["stdout"], brokenLog)
 	}
@@ -336,11 +336,11 @@ func TestProbeWritesTheFactsOfTheMachine(t *testing.T) {
 func TestAHostOtherThanLocalNeedsSSH(t *testing.T) {
 	t.Parallel()
 	k := start(t)
-	if o := k.invoke("Host", "faraway", "exec", nil, map[string]any{"args": []string{"true"}}, t.TempDir()); reason(o) != "UnsupportedHost" {
+	if o := k.invoke("Host", "faraway", "exec", nil, map[string]any{"argv": []string{"true"}}, t.TempDir()); reason(o) != "UnsupportedHost" {
 		t.Errorf("exec on another host = %v", o.err)
 	}
 	ssh := map[string]any{"ssh": map[string]any{"address": "server"}}
-	if o := k.invoke("Host", "local", "exec", ssh, map[string]any{"args": []string{"true"}}, t.TempDir()); reason(o) != "InvalidHost" {
+	if o := k.invoke("Host", "local", "exec", ssh, map[string]any{"argv": []string{"true"}}, t.TempDir()); reason(o) != "InvalidHost" {
 		t.Errorf("exec on host/local with ssh = %v", o.err)
 	}
 }
@@ -450,7 +450,7 @@ func TestAProgramFromAnAgentIsMarkedAsItsWhateverTheSpecSays(t *testing.T) {
 			t.Errorf("%s: a Command of an agent sees %q (%v), want the mark once", name, o.logs["stdout"], o.err)
 		}
 	}
-	if o := k.invokeFor("user", "Host", "local", "exec", map[string]any{}, map[string]any{"args": printMark}, ws); o.err != nil || o.logs["stdout"] != "1 1\n" {
+	if o := k.invokeFor("user", "Host", "local", "exec", map[string]any{}, map[string]any{"argv": printMark}, ws); o.err != nil || o.logs["stdout"] != "1 1\n" {
 		t.Errorf("exec of an agent sees %q (%v), want the mark once", o.logs["stdout"], o.err)
 	}
 	// What a person has it run is not marked, and what they write in the spec stays.
@@ -666,7 +666,7 @@ func TestACommandThatSucceededBeforeItWasStoppedSucceeds(t *testing.T) {
 func TestTheLogHasAllThatAProgramWritesBeforeItEnds(t *testing.T) {
 	t.Parallel()
 	const size = 5_000_000
-	o := start(t).invoke("Host", "local", "exec", nil, map[string]any{"args": []string{"sh", "-c", "head -c 5000000 /dev/zero | tr '\\0' x; echo end >&2"}}, t.TempDir())
+	o := start(t).invoke("Host", "local", "exec", nil, map[string]any{"argv": []string{"sh", "-c", "head -c 5000000 /dev/zero | tr '\\0' x; echo end >&2"}}, t.TempDir())
 	if o.err != nil || o.logs["stdout"] != strings.Repeat("x", size) || o.logs["stderr"] != "end\n" {
 		t.Errorf("exec = %v, %d bytes and %q; want %d and only its own line", o.err, len(o.logs["stdout"]), o.logs["stderr"], size)
 	}

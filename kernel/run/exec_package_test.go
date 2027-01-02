@@ -74,7 +74,7 @@ func TestExecPackageRunsCommandsThroughTheKernel(t *testing.T) {
 		t.Errorf("host outputs = %v", out)
 	}
 
-	c = e.invoke(e.start(host, "exec", map[string]any{"args": []any{"printf", "%s", "a b"}}))
+	c = e.invoke(e.start(host, "exec", map[string]any{"argv": []any{"printf", "%s", "a b"}}))
 	wantPhase(t, c, kinds.PhaseSucceeded, "")
 	if got := logText(t, e, c); got != "a b" {
 		t.Errorf("log = %q", got)

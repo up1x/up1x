@@ -11,13 +11,13 @@ import (
 // hostSteps is a workspace whose Workflow both runs a program on this machine.
 const hostSteps = "up1x: 1\nproject: { name: shop }\n" +
 	"workflows:\n  both:\n    steps:\n" +
-	"      - { name: say, target: host/local, action: exec, with: { args: [echo, mine] } }\n"
+	"      - { name: say, target: host/local, action: exec, with: { argv: [echo, mine] } }\n"
 
 func TestExecOfAHostThatAPersonTypesIsNotAskedAbout(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
 	const ticks = "sources:\n  second: { type: cron, schedule: \"* * * * * *\", timezone: UTC }\n" +
-		"triggers:\n  on-second: { source: source/second, run: [{ target: host/local, action: exec, with: { args: [echo, ticked] } }], throttle: { per: \"'all'\", window: 1h } }\n"
+		"triggers:\n  on-second: { source: source/second, run: [{ target: host/local, action: exec, with: { argv: [echo, ticked] } }], throttle: { per: \"'all'\", window: 1h } }\n"
 	w.write("up1x.yaml", hostSteps)
 	w.must("apply")
 	if r := w.up1x(nil, "run", "host/local", "--", "echo", "hello"); r.code != 0 || r.stdout != "hello\n" {
@@ -61,7 +61,7 @@ func TestExecOfAHostThatAPersonTypesIsNotAskedAbout(t *testing.T) {
 	}
 	asked("a Workflow whose step an agent wrote", w.up1x(nil, "run", "workflow/both"))
 	web := object.Object{APIVersion: "flow.up1x.dev/v1alpha1", Kind: "Workflow", Metadata: object.Meta{Name: "web"}, Spec: map[string]any{
-		"steps": []any{map[string]any{"name": "say", "target": "host/local", "action": "exec", "with": map[string]any{"args": []any{"id"}}}},
+		"steps": []any{map[string]any{"name": "say", "target": "host/local", "action": "exec", "with": map[string]any{"argv": []any{"id"}}}},
 	}}
 	if err := w.caller("web").Call(t.Context(), api.MethodApply, api.ApplyParams{Objects: []object.Object{web}}, nil); err != nil {
 		t.Fatal(err)
@@ -87,12 +87,12 @@ func TestAWorkflowCountsWithWhatAProgramWrites(t *testing.T) {
 	w := newWorld(t)
 	w.write("in/three", "a\nb\nc\n")
 	w.write("up1x.yaml", "up1x: 1\nproject: { name: shop }\nworkflows:\n  count:\n    steps:\n"+
-		"      - { name: lines, target: host/local, action: exec, timeout: 10m, with: { dir: in, args: [sh, -c, 'wc -l < three'], output: integer } }\n"+
-		"      - { name: few, target: host/local, action: exec, when: \"steps.lines.outputs.value > 3\", with: { args: [\"false\"] } }\n"+
-		"      - { name: next, target: host/local, action: exec, with: { args: [cat], stdin: { next: \"${steps.lines.outputs.value + 1}\" }, output: { type: object, required: [next], properties: { next: { type: integer } } } } }\n"+
-		"      - { name: say, target: host/local, action: exec, with: { args: [sh, -c, 'echo \"$NEXT\"'], env: { NEXT: \"${string(steps.next.outputs.value.next * 2)}\" }, output: string } }\n"+
+		"      - { name: lines, target: host/local, action: exec, timeout: 10m, with: { workdir: in, argv: [sh, -c, 'wc -l < three'], output: integer } }\n"+
+		"      - { name: few, target: host/local, action: exec, when: \"steps.lines.outputs.value > 3\", with: { argv: [\"false\"] } }\n"+
+		"      - { name: next, target: host/local, action: exec, with: { argv: [cat], stdin: { next: \"${steps.lines.outputs.value + 1}\" }, output: { type: object, required: [next], properties: { next: { type: integer } } } } }\n"+
+		"      - { name: say, target: host/local, action: exec, with: { argv: [sh, -c, 'echo \"$NEXT\"'], env: { NEXT: \"${string(steps.next.outputs.value.next * 2)}\" }, output: string } }\n"+
 		"    outputs: { said: \"${steps.say.outputs.value}\", few: \"${steps.few.phase}\" }\n"+
-		"  wrong: { steps: [{ name: free, target: host/local, action: exec, with: { args: [echo, not a number], output: integer } }] }\n")
+		"  wrong: { steps: [{ name: free, target: host/local, action: exec, with: { argv: [echo, not a number], output: integer } }] }\n")
 	w.must("apply")
 	run := w.object("run/" + w.runName(w.must("run", "workflow/count").stderr))
 	outputs, _ := run["status"].(map[string]any)["outputs"].(map[string]any)
@@ -115,7 +115,7 @@ func TestTheTimeoutOfAStepIsAtMostWhatItsActionTakes(t *testing.T) {
 	root := func(timeout string) string {
 		return "up1x: 1\nproject: { name: shop }\ncommands:\n  tidy: { argv: [\"true\"] }\nworkflows:\n  long:\n    steps:\n" +
 			"      - { name: a, target: command/tidy, action: run, timeout: 24h }\n" +
-			"      - name: b\n        target: host/local\n        action: exec\n        timeout: " + timeout + "\n        with: { args: [\"true\"] }\n"
+			"      - name: b\n        target: host/local\n        action: exec\n        timeout: " + timeout + "\n        with: { argv: [\"true\"] }\n"
 	}
 	w.write("up1x.yaml", root("24h"))
 	w.must("apply")
@@ -133,7 +133,7 @@ func TestTwoProgramsRunOnAHostAtOnce(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
 	step := func(name, mine, other string) string {
-		return "          - { name: " + name + ", target: host/local, action: exec, with: { args: [sh, -c, 'touch " + mine + "; while [ ! -e " + other + " ]; do sleep 0.1; done'] } }\n"
+		return "          - { name: " + name + ", target: host/local, action: exec, with: { argv: [sh, -c, 'touch " + mine + "; while [ ! -e " + other + " ]; do sleep 0.1; done'] } }\n"
 	}
 	w.write("up1x.yaml", "up1x: 1\nproject: { name: shop }\nworkflows:\n  meet:\n    steps:\n      - parallel:\n"+step("a", "a", "b")+step("b", "b", "a")+"    timeout: 1m\n")
 	w.must("apply")

@@ -142,7 +142,7 @@ func TestCheckFindsWhatAFileLikelyDoesNotWant(t *testing.T) {
 		{
 			"an allow of the Host of this machine by its name",
 			policy("kind: Host, action: exec-root, when: \"object.metadata.name == 'local'\", allow: true"),
-			policy("kind: Host, action: exec-root, when: \"object.metadata.name == 'local' && run.inputs[?'args'].orValue([]) == ['uptime']\", allow: true"),
+			policy("kind: Host, action: exec-root, when: \"object.metadata.name == 'local' && run.inputs[?'argv'].orValue([]) == ['uptime']\", allow: true"),
 			"warning AllowsAnyCommand up1x.yaml:8",
 		},
 		{
@@ -679,15 +679,15 @@ func TestAnErrorAboutAnObjectOfAFileSaysWhereItIsWritten(t *testing.T) {
 func TestAMistakeInTheStepsOfASpecIsFoundAtItsLine(t *testing.T) {
 	t.Parallel()
 	const entry = "plans:\n  w:\n    inputs: { properties: { version: { type: string } } }\n    steps:\n" +
-		"      - name: a\n        target: host/local\n        action: exec\n        with:\n          args: [echo, \"${inputs.version}\"]\n          output: string\n" +
-		"      - target: host/local\n        action: exec\n        with:\n          args:\n            - echo\n            - \"${steps.a.outputs.value}\"\n"
+		"      - name: a\n        target: host/local\n        action: exec\n        with:\n          argv: [echo, \"${inputs.version}\"]\n          output: string\n" +
+		"      - target: host/local\n        action: exec\n        with:\n          argv:\n            - echo\n            - \"${steps.a.outputs.value}\"\n"
 	plan := strings.NewReplacer("svc.example.com", "site.example.com").Replace(planKind)
 	for _, tt := range []struct{ was, is, want string }{
-		{"outputs.value", "outputs.valu", `up1x.yaml:22:15: Plan/w: /spec/steps/1/with/args/1: ${steps.a.outputs.valu}: undefined field 'valu'; did you mean "value"?`},
-		{"steps.a.", "steps.b.", `up1x.yaml:22:15: Plan/w: /spec/steps/1/with/args/1: ${steps.b.outputs.value}: undefined field 'b'; there is a`},
-		{"inputs.version", "inputs.versio", `up1x.yaml:15:24: Plan/w: /spec/steps/0/with/args/1: ${inputs.versio}: undefined field 'versio'; did you mean "version"?`},
+		{"outputs.value", "outputs.valu", `up1x.yaml:22:15: Plan/w: /spec/steps/1/with/argv/1: ${steps.a.outputs.valu}: undefined field 'valu'; did you mean "value"?`},
+		{"steps.a.", "steps.b.", `up1x.yaml:22:15: Plan/w: /spec/steps/1/with/argv/1: ${steps.b.outputs.value}: undefined field 'b'; there is a`},
+		{"inputs.version", "inputs.versio", `up1x.yaml:15:24: Plan/w: /spec/steps/0/with/argv/1: ${inputs.versio}: undefined field 'versio'; did you mean "version"?`},
 		{"output: string", "outpt: string", `up1x.yaml:16:11: Plan/w: /spec/steps/0/with/outpt: `},
-		{"        with:\n          args:\n            - echo\n            - \"${steps.a.outputs.value}\"\n", "", `up1x.yaml:17:9: Plan/w: /spec/steps/1: `},
+		{"        with:\n          argv:\n            - echo\n            - \"${steps.a.outputs.value}\"\n", "", `up1x.yaml:17:9: Plan/w: /spec/steps/1: `},
 	} {
 		e := newOfficial(t, "")
 		e.write("pkgs/site/defs/plan.yaml", plan)

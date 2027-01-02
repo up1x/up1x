@@ -102,7 +102,7 @@ func TestStatusTellsNothingOfAnObjectThatIsGone(t *testing.T) {
 	w := newWorld(t)
 	const rest = "up1x: 1\nproject: { name: shop }\npackages: [./pkgs/deploy]\ncommands:\n  fine: { argv: [echo, fine] }\n"
 	w.write("pkgs/deploy/up1x-package.yaml", shipPackage+strings.Replace(fmt.Sprintf(cachePackage, "{}"), "  actions:\n", "  actions:\n"+
-		"    - { name: check, traits: { reversibility: reversible }, steps: [{ target: host/local, action: exec, with: { args: [\"false\"] } }] }\n", 1))
+		"    - { name: check, traits: { reversibility: reversible }, steps: [{ target: host/local, action: exec, with: { argv: [\"false\"] } }] }\n", 1))
 	w.write("apply.sh", "")
 	w.write("up1x.yaml", rest+"  backup: { argv: [\"false\"] }\ncaches: { web: {} }\npolicies: [{ name: ask, kind: Cache, action: remove, approve: owner }]\n")
 	w.must("apply")

@@ -72,7 +72,7 @@ func TestAMistakeInAWorkflowIsFoundByACheckAtItsLine(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
 	const workflows = "  say:\n    inputs: { required: [who], properties: { who: { type: string } } }\n    steps:\n" +
-		"      - name: hi\n        target: host/local\n        action: exec\n        with:\n          args: [echo, \"${inputs.who}\"]\n          output: string\n" +
+		"      - name: hi\n        target: host/local\n        action: exec\n        with:\n          argv: [echo, \"${inputs.who}\"]\n          output: string\n" +
 		"      - name: kept\n        target: command/note\n        action: run\n        with:\n          text: ${steps.hi.outputs.value}\n" +
 		"  all:\n    steps:\n      - target: workflow/say\n        action: run\n        with:\n          who: ani\n"
 	entry := ownWorkflows(workflows)
@@ -108,7 +108,7 @@ func TestAnotherProgramOnTheSameHostRunsAfterOneThatMayFail(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
 	exec := func(name, more, script string) string {
-		return "      - { name: " + name + ", target: host/local, action: exec" + more + ", with: { args: [sh, -c, '" + script + "'] } }\n"
+		return "      - { name: " + name + ", target: host/local, action: exec" + more + ", with: { argv: [sh, -c, '" + script + "'] } }\n"
 	}
 	w.write("up1x.yaml", ownWorkflows("  goes-on:\n    steps:\n"+exec("a", ", continueOnError: true", "echo a >> notes; exit 3")+exec("b", "", "echo b >> notes")+
 		"  again:\n    steps:\n"+exec("a", ", retry: { max: 1 }", "exit 3")))
@@ -128,7 +128,7 @@ func TestFinallyOfAWorkflowRunsPastItsBoundAndAfterAFailure(t *testing.T) {
 	w := newWorld(t)
 	const finally = "    finally:\n      - { name: clean, target: command/note, action: run, when: \"steps.it.phase != 'Succeeded'\", with: { text: \"clean-${steps.it.phase}\" } }\n"
 	w.write("up1x.yaml", ownWorkflows("  long:\n    timeout: 2s\n    steps:\n      - { name: it, target: command/slow, action: run }\n      - { name: next, target: command/note, action: run, with: { text: next } }\n"+finally+
-		"  fails:\n    steps:\n      - { name: first, target: command/note, action: run, with: { text: first } }\n      - { name: it, target: host/local, action: exec, with: { args: [\"false\"] } }\n"+finally))
+		"  fails:\n    steps:\n      - { name: first, target: command/note, action: run, with: { text: first } }\n      - { name: it, target: host/local, action: exec, with: { argv: [\"false\"] } }\n"+finally))
 	w.must("apply")
 	r := w.up1x(nil, "run", "long")
 	if r.code != 1 || w.notes() != "slow clean-Cancelled" || !strings.Contains(r.stderr, "✗ workflow/long failed") || !strings.Contains(r.stderr, " (Timeout)\n") {

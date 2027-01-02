@@ -33,7 +33,7 @@ spec:
     - name: make
       ` + claim + `
       steps:
-        - { name: run, target: host/local, action: exec, with: { args: [sh, -c, "${self.spec.run}"], output: string } }
+        - { name: run, target: host/local, action: exec, with: { argv: [sh, -c, "${self.spec.run}"], output: string } }
       outputs: { out: "${steps.run.outputs.value}" }
 `
 }
@@ -121,7 +121,7 @@ spec:
       traits: { reversibility: reversible, idempotent: true }
       steps:
         - { target: link/b, action: show, when: self.spec.on }
-        - { target: host/local, action: exec, with: { args: [sh, -c, "echo ${self.metadata.name} >> shown"] } }
+        - { target: host/local, action: exec, with: { argv: [sh, -c, "echo ${self.metadata.name} >> shown"] } }
 `
 
 func TestOneApplyIsEnoughForWhatRunsOnAnObjectThatRendersLater(t *testing.T) {
@@ -129,7 +129,7 @@ func TestOneApplyIsEnoughForWhatRunsOnAnObjectThatRendersLater(t *testing.T) {
 	w := newChain(t, strings.Replace(chainRoot, "  c: { run: echo three, from: '${refs[\"link/b\"].status.outputs.out}' }\n",
 		"sites:\n  step: {}\n  ref: { link: link/b, \"on\": false }\n", 1))
 	w.write("pkgs/links/up1x-package.yaml", strings.Replace(linksPackage, "  actions:\n",
-		"  actions:\n    - { name: show, traits: { reversibility: reversible, idempotent: true }, steps: [{ target: host/local, action: exec, with: { args: [sh, -c, \"echo show >> shown\"] } }] }\n", 1)+showSite)
+		"  actions:\n    - { name: show, traits: { reversibility: reversible, idempotent: true }, steps: [{ target: host/local, action: exec, with: { argv: [sh, -c, \"echo show >> shown\"] } }] }\n", 1)+showSite)
 	r := w.up1x(nil, "apply")
 	if r.code != 0 || !strings.Contains(r.stdout, "✓ site/step make") || !strings.Contains(r.stdout, "✓ site/ref make") || strings.Contains(r.stdout+r.stderr, "✗") {
 		t.Errorf("apply = %d %q %q, want it to succeed", r.code, r.stdout, r.stderr)

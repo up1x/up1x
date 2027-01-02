@@ -53,18 +53,18 @@ workflows:
       - name: used
         target: host/local
         action: exec
-        with: { args: [sh, -c, "df -P / | awk 'NR == 2 { print int($5) }'"], output: integer }
+        with: { argv: [sh, -c, "df -P / | awk 'NR == 2 { print int($5) }'"], output: integer }
       - name: prune
         when: steps.used.outputs.value > 80
         target: host/local
         action: exec
-        with: { args: [docker, system, prune, --force] }
+        with: { argv: [docker, system, prune, --force] }
         timeout: 1h
 ```
 
 - `output` is `string`, `integer`, `number`, `boolean`, `object` or `array`, or a JSON Schema.
   All but a string is read as JSON. What does not fit fails the Run with `InvalidOutput`.
-- `env`, `stdin` and `dir` give the program variables, its input, and a folder of the
+- `env`, `stdin` and `workdir` give the program variables, its input, and a folder of the
   workspace to run in.
 - `write` writes a file: `with: { path: out/report.json, content: { ok: true } }`.
 - As for a Command, you are not asked about a program that you type yourself. up1x asks

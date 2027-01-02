@@ -230,7 +230,7 @@ func TestExecGetsSecretsAsVariables(t *testing.T) {
 	keyed["ssh"] = map[string]any{"address": "10.0.0.9", "identity": refTo("key")}
 	k.secrets = map[string]string{"s/value": "hunter2-value", "key/value": "hunter2-key"}
 	inputs := func(script string, secrets, env map[string]any) map[string]any {
-		return map[string]any{"args": []any{"sh", "-c", script}, "secrets": secrets, "env": env}
+		return map[string]any{"argv": []any{"sh", "-c", script}, "secrets": secrets, "env": env}
 	}
 	for name, tt := range map[string]struct {
 		host   string

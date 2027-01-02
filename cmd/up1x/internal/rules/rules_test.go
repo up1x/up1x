@@ -133,14 +133,14 @@ func TestRulesOfTheOfficialKinds(t *testing.T) {
 		{"a key in the env of a Service", service("{ backend: docker, image: db, env: { api_key: x } }"), service("{ backend: docker, image: db, env: { API_KEY: \"\" }, secrets: { DB_PASSWORD: { secret: db, key: value } } }") + aSecret, "warning SecretInSpec up1x.yaml:11"},
 		{
 			"an event beside the word event",
-			trigger("{ target: host/local, action: exec, with: { args: [echo, \"${'event ' + event.type}\"] } }"),
-			trigger("{ target: host/local, action: exec, with: { args: [echo, \"${'event'}\"] } }"),
+			trigger("{ target: host/local, action: exec, with: { argv: [echo, \"${'event ' + event.type}\"] } }"),
+			trigger("{ target: host/local, action: exec, with: { argv: [echo, \"${'event'}\"] } }"),
 			"warning EventInArguments up1x.yaml:14",
 		},
 		{
 			"an event in the arguments of a command",
-			trigger("{ target: host/local, action: exec, with: { args: [echo, \"${event.data.name}\"] } }"),
-			trigger("{ target: host/local, action: exec, with: { args: [echo, \"$${event.data.name}\"] } }"),
+			trigger("{ target: host/local, action: exec, with: { argv: [echo, \"${event.data.name}\"] } }"),
+			trigger("{ target: host/local, action: exec, with: { argv: [echo, \"$${event.data.name}\"] } }"),
 			"warning EventInArguments up1x.yaml:14",
 		},
 		{

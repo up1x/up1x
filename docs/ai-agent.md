@@ -134,7 +134,7 @@ it by itself. So does a step that runs as root.
 
 > [!WARNING]
 > Look at what the action does with its `inputs` first. When a step passes an input on as a program or
-> as a script, as in `args: [sh, -c, "${inputs.command}"]`, this Policy gives the agent a shell.
+> as a script, as in `argv: [sh, -c, "${inputs.command}"]`, this Policy gives the agent a shell.
 > Give an input a list of values, as in `inputs: { properties: { to: { enum: [test, prod] } } }`, or
 > pass it on as one argument of a program that you chose.
 

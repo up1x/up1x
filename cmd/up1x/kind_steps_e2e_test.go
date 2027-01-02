@@ -34,15 +34,15 @@ spec:
   actions:
     - name: make
       steps:
-        - { target: host/local, action: exec, with: { args: [tar, -cf, "${self.metadata.name}.tar", "${self.spec.folder}"] } }
-        - { name: size, target: host/local, action: exec, with: { args: [sh, -c, "wc -c < ${self.metadata.name}.tar"], output: integer }, timeout: 10m }
-        - { name: say, target: host/local, action: exec, when: steps.size.outputs.value > 0, with: { args: [echo, "${steps.size.outputs.value} bytes"] } }
-        - { name: empty, target: host/local, action: exec, when: steps.size.outputs.value == 0, with: { args: [echo, empty] } }
+        - { target: host/local, action: exec, with: { argv: [tar, -cf, "${self.metadata.name}.tar", "${self.spec.folder}"] } }
+        - { name: size, target: host/local, action: exec, with: { argv: [sh, -c, "wc -c < ${self.metadata.name}.tar"], output: integer }, timeout: 10m }
+        - { name: say, target: host/local, action: exec, when: steps.size.outputs.value > 0, with: { argv: [echo, "${steps.size.outputs.value} bytes"] } }
+        - { name: empty, target: host/local, action: exec, when: steps.size.outputs.value == 0, with: { argv: [echo, empty] } }
       outputs: { size: "${steps.size.outputs.value}" }
     - name: spoil
       steps:
-        - { name: count, target: host/local, action: exec, with: { args: [echo, many], output: integer } }
-        - { name: after, target: host/local, action: exec, with: { args: [echo, never] } }
+        - { name: count, target: host/local, action: exec, with: { argv: [echo, many], output: integer } }
+        - { name: after, target: host/local, action: exec, with: { argv: [echo, never] } }
 `
 
 func newBackups(t *testing.T) *world {
@@ -96,13 +96,13 @@ func TestAKindRunsStepsSideBySideAgainAndPastOneThatMayFail(t *testing.T) {
 	w := newWorld(t)
 	w.write("up1x.yaml", "up1x: 1\nproject: { name: shop }\npackages: [./pkgs/meet]\nmeetings: { all: {} }\n")
 	meets := func(name, mine, other string) string {
-		return "            - { name: " + name + ", target: host/local, action: exec, with: { args: [sh, -c, 'touch " + mine + "; while [ ! -e " + other + " ]; do sleep 0.1; done'] }, timeout: 1m }\n"
+		return "            - { name: " + name + ", target: host/local, action: exec, with: { argv: [sh, -c, 'touch " + mine + "; while [ ! -e " + other + " ]; do sleep 0.1; done'] }, timeout: 1m }\n"
 	}
 	w.write("pkgs/meet/up1x-package.yaml", "package: { name: meet, version: 1.0.0 }\n---\nkind: Definition\nmetadata: { name: meetings.meet.example.com }\nspec:\n"+
 		"  names: { kind: Meeting, plural: meetings }\n  shorthand: meetings\n  actions:\n    - name: hold\n      traits: { reversibility: reversible, idempotent: true }\n      steps:\n"+
-		"        - { name: bad, continueOnError: true, target: host/local, action: exec, with: { args: [\"false\"] } }\n"+
+		"        - { name: bad, continueOnError: true, target: host/local, action: exec, with: { argv: [\"false\"] } }\n"+
 		"        - parallel:\n"+meets("a", "a", "b")+meets("b", "b", "a")+
-		"        - { name: try, retry: { max: 2, backoff: 1s }, target: host/local, action: exec, with: { args: [sh, -c, 'echo >>tries; test $(wc -l <tries) -ge 2'] } }\n"+
+		"        - { name: try, retry: { max: 2, backoff: 1s }, target: host/local, action: exec, with: { argv: [sh, -c, 'echo >>tries; test $(wc -l <tries) -ge 2'] } }\n"+
 		"      outputs: { bad: \"${steps.bad.phase}\" }\n")
 	w.must("apply")
 	r := w.must("run", "meeting/all", "hold")
@@ -189,10 +189,10 @@ spec:
     - name: ship
       inputs: { type: object, properties: { to: { type: string, default: test } } }
       steps:
-        - { name: count, target: host/local, action: exec, with: { args: [echo, "3"], output: integer } }
-        - { name: tell, target: host/local, action: exec, when: steps.count.outputs.value > 1, with: { args: [echo, "${steps.count.outputs.value} to ${inputs.to}"] } }
+        - { name: count, target: host/local, action: exec, with: { argv: [echo, "3"], output: integer } }
+        - { name: tell, target: host/local, action: exec, when: steps.count.outputs.value > 1, with: { argv: [echo, "${steps.count.outputs.value} to ${inputs.to}"] } }
       finally:
-        - { target: host/local, action: exec, with: { args: [echo, done] } }
+        - { target: host/local, action: exec, with: { argv: [echo, done] } }
 `
 
 func TestOneAllowLetsAnAgentRunOneActionOfAKind(t *testing.T) {
@@ -285,7 +285,7 @@ spec:
           target: host/local
           action: exec
           with:
-            args: [sh, -c, "printf '[' && for h in $1; do printf '%s\"%s.local\"' \"$sep\" $h; sep=,; done && printf ']'", sh, "${self.spec.hosts.join(' ')}"]
+            argv: [sh, -c, "printf '[' && for h in $1; do printf '%s\"%s.local\"' \"$sep\" $h; sep=,; done && printf ']'", sh, "${self.spec.hosts.join(' ')}"]
             output: { type: array, items: { type: string } }
       outputs: { servers: "${steps.run.outputs.value}" }
 ---
@@ -303,12 +303,12 @@ spec:
     - name: apply
       traits: { reversibility: reversible, idempotent: true }
       steps:
-        - { target: host/local, action: exec, with: { args: [sh, -c, "echo \"$1\" >> \"$0/state\"", "${self.dir}", "${self.spec.servers.join(' ')}"] } }
+        - { target: host/local, action: exec, with: { argv: [sh, -c, "echo \"$1\" >> \"$0/state\"", "${self.dir}", "${self.spec.servers.join(' ')}"] } }
       outputs: { state: "${self.dir}/state" }
     - name: destroy
       traits: { reversibility: reversible, idempotent: true }
       steps:
-        - { target: host/local, action: exec, with: { args: [sh, -c, "cp \"$0/state\" destroyed", "${self.dir}"] } }
+        - { target: host/local, action: exec, with: { argv: [sh, -c, "cp \"$0/state\" destroyed", "${self.dir}"] } }
 `
 
 func TestOneApplyRunsAToolWithWhatAnotherOneGave(t *testing.T) {

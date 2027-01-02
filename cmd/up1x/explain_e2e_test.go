@@ -45,7 +45,7 @@ func TestExplainShowsAFieldAndAKind(t *testing.T) {
 		"command.spec.host":               {"KIND:        Command", "FIELD: spec.host <string>", "The Host to run on.", "x-up1x-privilege-scope: true", `default: "host/local"`},
 		"commands.exec.up1x.dev.spec.env": {"FIELD: spec.env <map[string]string>"},
 		"command":                         {"PACKAGE:     exec", "  argv <[]string>", "The program and its arguments", "  run (default): write, irreversible, not idempotent, no dry run, root", "Run the command.", "spec.inputs"},
-		"host":                            {"LIFECYCLE:   converge runs", "  exec (default): ", "    input args <[]string> -required-"},
+		"host":                            {"LIFECYCLE:   converge runs", "  exec (default): ", "    input argv <[]string> -required-"},
 		"definition.spec.actions.traits":  {"FIELD: spec.actions.traits <object>", "  effect <string>", `one of: "none","read","write"`},
 		"run.spec.target":                 {"TYPE:        kernel", "  name <string>"},
 		"project":                         {"  packages <[]string>"},
@@ -215,7 +215,7 @@ kind: Definition
 metadata: { name: plants.tools.example.com }
 spec:
   names: { kind: Plant, plural: plants }
-  actions: [{ name: water, steps: [{ target: host/local, action: exec, with: { args: [echo, wet] } }] }]
+  actions: [{ name: water, steps: [{ target: host/local, action: exec, with: { argv: [echo, wet] } }] }]
 `
 	const garden = `---
 kind: Definition

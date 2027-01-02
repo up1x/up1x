@@ -28,7 +28,7 @@ const (
 	ReasonInvalidOutput = "InvalidOutput"
 )
 
-// hostExec runs the program of inputs.args in the workspace, for the
+// hostExec runs the program of inputs.argv in the workspace, for the
 // actions exec and exec-root: the traits of the Run say whether it runs as
 // root. With inputs.output, what the program writes becomes the output value, of the type
 // that it says, in place of the log. The kernel checks that type.
@@ -37,24 +37,24 @@ func hostExec(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	args, err := stringList(r.Inputs["args"], "args")
+	argv, err := stringList(r.Inputs["argv"], "argv")
 	if err != nil {
 		return nil, err
 	}
-	if len(args) == 0 {
-		return nil, invalid("NoProgram", "args names no program")
+	if len(argv) == 0 {
+		return nil, invalid("NoProgram", "argv names no program")
 	}
-	p := program{argv: args, env: map[string]string{}}
-	dir, _ := r.Inputs["dir"].(string)
+	p := program{argv: argv, env: map[string]string{}}
+	workdir, _ := r.Inputs["workdir"].(string)
 	switch {
-	case h == nil && dir == "":
+	case h == nil && workdir == "":
 		p.dir = r.Workspace
 	case h == nil:
-		if p.dir, err = inWorkspace(r.Workspace, "dir", dir); err != nil {
+		if p.dir, err = inWorkspace(r.Workspace, "workdir", workdir); err != nil {
 			return nil, err
 		}
-	case dir != "":
-		return nil, invalid(ReasonWorkdirOnRemoteHost, "dir is a folder of the workspace, which "+h.name+" does not have; the program runs in the home of the user there")
+	case workdir != "":
+		return nil, invalid(ReasonWorkdirOnRemoteHost, "workdir is a folder of the workspace, which "+h.name+" does not have; the program runs in the home of the user there")
 	}
 	env, _ := r.Inputs["env"].(map[string]any)
 	for k, v := range env {
@@ -76,13 +76,13 @@ func hostExec(ctx context.Context, r *sdk.Request) (*sdk.Result, error) {
 	res, err := runOn(ctx, r, h, p)
 	text := strings.ToValidUTF8(string(p.stdout.b), "\uFFFD")
 	if err == nil && p.stdout.more {
-		err = sdk.Errorf(ReasonInvalidOutput, fmt.Sprintf("%s wrote more than %d KiB, the most that output takes; have it write to a file", args[0], maxCaptured>>10))
+		err = sdk.Errorf(ReasonInvalidOutput, fmt.Sprintf("%s wrote more than %d KiB, the most that output takes; have it write to a file", argv[0], maxCaptured>>10))
 	}
 	if err != nil {
 		// It has no value then, and what it wrote may say why. What was cut may end within a
 		// secret, which the kernel would not know to mask.
 		if p.stdout.more {
-			text = fmt.Sprintf("up1x: what %s wrote is not in this log, as it is more than %d KiB\n", args[0], maxCaptured>>10)
+			text = fmt.Sprintf("up1x: what %s wrote is not in this log, as it is more than %d KiB\n", argv[0], maxCaptured>>10)
 		}
 		_ = r.Log("stdout", text)
 		return nil, err

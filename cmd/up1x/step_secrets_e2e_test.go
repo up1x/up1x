@@ -17,13 +17,13 @@ const (
 func newDumps(t *testing.T) *world {
 	t.Helper()
 	steps := func(from string) string {
-		const exec = "target: host/local, action: exec, with: { secrets: { PGPASSWORD: \"${FROM}\" }, args: "
+		const exec = "target: host/local, action: exec, with: { secrets: { PGPASSWORD: \"${FROM}\" }, argv: "
 		return strings.ReplaceAll(`
       steps:
         - { name: print, `+exec+`[sh, -c, 'echo "out $PGPASSWORD"; echo "err $PGPASSWORD" >&2; echo "$PGPASSWORD" >>got'] } }
         - { name: text, `+exec+`[sh, -c, 'echo "$PGPASSWORD"'], output: string } }
         - { name: json, `+exec+`[sh, -c, 'echo "{\"was\": \"$PGPASSWORD\"}"'], output: object } }
-        - { name: again, target: host/local, action: exec, with: { args: [echo, "${steps.text.outputs.value}", "${steps.json.outputs.value.was}"] } }
+        - { name: again, target: host/local, action: exec, with: { argv: [echo, "${steps.text.outputs.value}", "${steps.json.outputs.value.was}"] } }
         - { name: login, target: command/login, action: run, with: { password: "${FROM}" } }
       finally:
         - { name: clean, `+exec+`[sh, -c, 'echo "$PGPASSWORD" >>got; echo "gone $PGPASSWORD"'] } }
@@ -56,7 +56,7 @@ spec:
     - name: typed
       inputs: { type: object, required: [password], properties: { password: { type: string, x-up1x-sensitive: true } } }`+steps("inputs.password")+`
     - name: shown
-      steps: [{ name: show, target: host/local, action: exec, with: { args: [touch, ran], stdin: "${self.spec.password}" } }]
+      steps: [{ name: show, target: host/local, action: exec, with: { argv: [touch, ran], stdin: "${self.spec.password}" } }]
 ---
 apiVersion: up1x.dev/v1alpha1
 kind: Definition
@@ -171,7 +171,7 @@ spec:
   schema: { type: object, properties: { password: { type: object, x-up1x-ref: { kind: up1x.dev/Secret } } } }
   actions:
     - name: login
-      steps: [{ target: host/local, action: exec, with: { args: [echo, hello] } }]
+      steps: [{ target: host/local, action: exec, with: { argv: [echo, hello] } }]
       outputs: { token: "${self.spec.password}" }
 ---
 kind: Definition
@@ -184,17 +184,17 @@ spec:
     - name: push
       steps:
         - { name: login, target: login/site, action: login }
-        - { name: push, target: host/local, action: exec, with: { secrets: { TOKEN: "${steps.login.outputs.token}" }, args: [sh, -c, 'echo "$TOKEN" >>got; echo "push $TOKEN"'] } }
+        - { name: push, target: host/local, action: exec, with: { secrets: { TOKEN: "${steps.login.outputs.token}" }, argv: [sh, -c, 'echo "$TOKEN" >>got; echo "push $TOKEN"'] } }
       finally:
-        - { name: logout, target: host/local, action: exec, with: { secrets: { TOKEN: "${steps.login.outputs.token}" }, args: [sh, -c, 'echo "$TOKEN" >>got; echo "logout $TOKEN"'] } }
+        - { name: logout, target: host/local, action: exec, with: { secrets: { TOKEN: "${steps.login.outputs.token}" }, argv: [sh, -c, 'echo "$TOKEN" >>got; echo "logout $TOKEN"'] } }
     - name: forge
       steps:
-        - { name: says, target: host/local, action: exec, with: { args: [echo, '{"secret": "db", "key": "value"}'], output: object } }
-        - { name: push, target: host/local, action: exec, with: { secrets: { TOKEN: "${steps.says.outputs.value}" }, args: [touch, ran] } }
+        - { name: says, target: host/local, action: exec, with: { argv: [echo, '{"secret": "db", "key": "value"}'], output: object } }
+        - { name: push, target: host/local, action: exec, with: { secrets: { TOKEN: "${steps.says.outputs.value}" }, argv: [touch, ran] } }
     - name: shown
       steps:
         - { name: login, target: login/site, action: login }
-        - { name: push, target: host/local, action: exec, with: { args: [touch, ran], stdin: "${steps.login.outputs.token}" } }
+        - { name: push, target: host/local, action: exec, with: { argv: [touch, ran], stdin: "${steps.login.outputs.token}" } }
 `
 
 func TestAProgramGetsTheSecretThatTheStepBeforeItGave(t *testing.T) {

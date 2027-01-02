@@ -89,9 +89,9 @@ spec:
       description: Run a program with arguments, without a shell.
       inputs:
         type: object
-        required: [args]
+        required: [argv]
         properties:
-          args:
+          argv:
             type: array
             minItems: 1
             items: { type: string }
@@ -116,7 +116,7 @@ spec:
               x-up1x-sensitive: true
             description: "Environment variables whose values are secret, by name. A step passes on a Secret that its object refers to, or an input marked x-up1x-sensitive. A name is in env or in secrets, not in both."
           stdin: { description: "What the program reads on standard input: a text as it is, any other value as JSON." }
-          dir: { type: string, description: "The folder to run in, relative to the workspace. A Host with ssh has none." }
+          workdir: { type: string, description: "The folder to run in, relative to the workspace. A Host with ssh has none." }
       outputs:
         type: object
         properties:
@@ -130,9 +130,9 @@ spec:
       description: Run a program with arguments as root, through sudo, or as become says on a Host with ssh, and without a shell.
       inputs:
         type: object
-        required: [args]
+        required: [argv]
         properties:
-          args:
+          argv:
             type: array
             minItems: 1
             items: { type: string }
@@ -157,7 +157,7 @@ spec:
               x-up1x-sensitive: true
             description: "Environment variables whose values are secret, by name. A step passes on a Secret that its object refers to, or an input marked x-up1x-sensitive. A name is in env or in secrets, not in both."
           stdin: { description: "What the program reads on standard input: a text as it is, any other value as JSON." }
-          dir: { type: string, description: "The folder to run in, relative to the workspace. A Host with ssh has none." }
+          workdir: { type: string, description: "The folder to run in, relative to the workspace. A Host with ssh has none." }
       outputs:
         type: object
         properties:

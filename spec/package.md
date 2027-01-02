@@ -104,7 +104,7 @@ spec:
     properties: { folder: { type: string } }
   actions:
     - name: make
-      steps: [{ target: host/local, action: exec, with: { args: [tar, -czf, "${self.dir}/all.tgz", "${self.spec.folder}"] } }]
+      steps: [{ target: host/local, action: exec, with: { argv: [tar, -czf, "${self.dir}/all.tgz", "${self.spec.folder}"] } }]
 ```
 
 It is the same as this one, which up1x stores, checks and takes the digest of its schema from:
@@ -127,7 +127,7 @@ spec:
           properties: { folder: { type: string } }
   actions:
     - name: make
-      steps: [{ target: host/local, action: exec, with: { args: [tar, -czf, "${self.dir}/all.tgz", "${self.spec.folder}"] } }]
+      steps: [{ target: host/local, action: exec, with: { argv: [tar, -czf, "${self.dir}/all.tgz", "${self.spec.folder}"] } }]
 ```
 
 - `spec.schema` stands only in the files of a Package. With `spec.versions` it is an error.
@@ -646,14 +646,14 @@ actions:
       - name: size
         target: host/local
         action: exec
-        with: { args: [sh, -c, "cat ${self.spec.folder}/* | wc -c"], output: integer }
+        with: { argv: [sh, -c, "cat ${self.spec.folder}/* | wc -c"], output: integer }
       - target: "${self.spec.host}"
         action: exec
         when: self.spec.compress && steps.size.outputs.value > 1000
-        with: { args: [gzip, -kf, "${self.dir}/index.html"] }
+        with: { argv: [gzip, -kf, "${self.dir}/index.html"] }
         timeout: 30m
     finally:
-      - { target: host/local, action: exec, with: { args: [rm, -rf, "${self.dir}/tmp"] } }
+      - { target: host/local, action: exec, with: { argv: [rm, -rf, "${self.dir}/tmp"] } }
     outputs: { size: "${steps.size.outputs.value}" }
 ```
 

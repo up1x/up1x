@@ -80,10 +80,10 @@ spec:
         - name: facts
           target: host/local
           action: exec
-          with: { args: [cat, "${self.spec.file}"], output: { type: object, properties: { servers: { type: array, items: { type: string } } } } }
+          with: { argv: [cat, "${self.spec.file}"], output: { type: object, properties: { servers: { type: array, items: { type: string } } } } }
         - target: host/local
           action: exec
-          with: { args: [echo, "${` + step + `}"] }
+          with: { argv: [echo, "${` + step + `}"] }
       outputs: { servers: "${steps.facts.outputs.value.servers}" }
 `
 	}
@@ -129,7 +129,7 @@ spec:
   schema: { properties: { file: { type: string } } }
   actions:
     - name: read
-      steps: [{ target: host/local, action: exec, with: { args: [cat, "${self.spec.fil}"] } }]
+      steps: [{ target: host/local, action: exec, with: { argv: [cat, "${self.spec.fil}"] } }]
 `
 	e := newOfficial(t, "")
 	e.write("pkgs/site/up1x-package.yaml", lamp)
@@ -200,14 +200,14 @@ spec:
 func TestCheckFindsAConvergeOfWhichNobodySaysThatItCanBeUndone(t *testing.T) {
 	t.Parallel()
 	e := newOfficial(t, "")
-	const play = "steps: [{ name: run, target: host/local, action: exec, with: { args: [ls] } }] }\n"
+	const play = "steps: [{ name: run, target: host/local, action: exec, with: { argv: [ls] } }] }\n"
 	for name, tt := range map[string]struct {
 		play, more, step string
 	}{
 		"nobody says it":            {play: "{ name: play, " + play, step: "run"},
 		"the kind does":             {play: "{ name: play, traits: { reversibility: reversible }, " + play},
 		"it only reads":             {play: "{ name: play, steps: [{ target: host/local, action: probe }] }\n"},
-		"it cannot, as is written":  {play: "{ name: play, steps: [{ target: host/local, action: exec-root, with: { args: [ls] } }] }\n"},
+		"it cannot, as is written":  {play: "{ name: play, steps: [{ target: host/local, action: exec-root, with: { argv: [ls] } }] }\n"},
 		"nobody says it of another": {play: "{ name: play, traits: { reversibility: reversible }, steps: [{ name: in, target: playbook/other, action: other }] }\n", more: "    - { name: other, " + play, step: "in/run"},
 		"nor of what it is not":     {play: "{ name: play, traits: { reversibility: reversible }, " + play, more: "    - { name: other, " + play},
 	} {
@@ -233,6 +233,43 @@ spec:
 	}
 }
 
+func TestAStepToAHostTakesTheNamesOfACommandOnly(t *testing.T) {
+	t.Parallel()
+	e := newOfficial(t, "")
+	for name, tt := range map[string]struct {
+		with, want string
+	}{
+		"argv and workdir": {"argv: [ls]\n            workdir: sub", ""},
+		"args":             {"argv: [ls]\n            args: [ls]", `unknown field "args"`},
+		"dir":              {"argv: [ls]\n            dir: sub", `unknown field "dir"`},
+	} {
+		for _, action := range []string{"exec", "exec-root"} {
+			e.write("pkgs/site/defs/playbook.yaml", `apiVersion: up1x.dev/v1alpha1
+kind: Definition
+metadata: { name: playbooks.site.example.com }
+spec:
+  group: site.example.com
+  names: { kind: Playbook, plural: playbooks, singular: playbook }
+  owner: { compose: true }
+  versions: [{ name: v1, schema: { spec: { type: object } } }]
+  actions:
+    - name: play
+      steps:
+        - target: host/local
+          action: `+action+`
+          with:
+            `+tt.with+"\n")
+			found := slices.DeleteFunc(e.check(nil), func(f check.Finding) bool { return f.Level != check.LevelError })
+			switch {
+			case tt.want == "" && len(found) > 0:
+				t.Errorf("%s of %s: check finds %+v, want nothing", name, action, found)
+			case tt.want != "" && (len(found) != 1 || found[0].File != "pkgs/site/defs/playbook.yaml" || found[0].Line != 16 || !strings.Contains(found[0].Message, tt.want)):
+				t.Errorf("%s of %s: check finds %+v, want %s at the field", name, action, found, tt.want)
+			}
+		}
+	}
+}
+
 func TestCheckFindsTraitsThatAreLighterThanTheSteps(t *testing.T) {
 	t.Parallel()
 	e := newOfficial(t, "")
@@ -246,20 +283,20 @@ spec:
   versions: [{ name: v1 }]
   actions: [{ name: read, traits: { effect: read, privilege: user, runsPrograms: false } }]
 `)
-	const run = "steps: [{ name: run, target: host/local, action: exec, with: { args: [ls] } }] }\n"
+	const run = "steps: [{ name: run, target: host/local, action: exec, with: { argv: [ls] } }] }\n"
 	for name, tt := range map[string]struct {
 		play string
 		want []string
 	}{
 		"only reads, it says": {"{ name: play, traits: { effect: read }, " + run, []string{"effect read of play", "its step run has write"}},
 		"each of the three": {
-			"{ name: play, traits: { effect: none, privilege: user, runsPrograms: false }, steps: [{ target: host/local, action: exec-root, with: { args: [ls] } }] }\n",
+			"{ name: play, traits: { effect: none, privilege: user, runsPrograms: false }, steps: [{ target: host/local, action: exec-root, with: { argv: [ls] } }] }\n",
 			[]string{"effect none of play", "privilege user of play", "runsPrograms false of play"},
 		},
 		"in what a step runs": {"{ name: play, traits: { effect: read }, steps: [{ name: in, target: playbook/other, action: other }] }\n    - { name: other, " + run, []string{"its step in/run has write"}},
 		"what a step says": {"{ name: play, traits: { effect: read, privilege: user }, steps: [{ name: in, target: playbook/other, action: other }] }\n" +
 			"    - { name: other, traits: { effect: write }, steps: [{ target: host/local, action: probe }] }\n", []string{"effect read of play changes nothing: its step in has write"}},
-		"in finally":        {"{ name: play, traits: { effect: read }, steps: [{ target: host/local, action: probe }], finally: [{ name: end, target: host/local, action: exec, with: { args: [ls] } }] }\n", []string{"its step end has write"}},
+		"in finally":        {"{ name: play, traits: { effect: read }, steps: [{ target: host/local, action: probe }], finally: [{ name: end, target: host/local, action: exec, with: { argv: [ls] } }] }\n", []string{"its step end has write"}},
 		"as heavy":          {"{ name: play, traits: { effect: write, privilege: user, runsPrograms: true }, " + run, nil},
 		"heavier":           {"{ name: play, traits: { effect: write, privilege: root, runsPrograms: true }, steps: [{ target: host/local, action: probe }] }\n", nil},
 		"what it may say":   {"{ name: play, traits: { reversibility: reversible, idempotent: true }, " + run, nil},

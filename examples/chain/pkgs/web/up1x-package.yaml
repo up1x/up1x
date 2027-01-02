@@ -17,7 +17,7 @@ spec:
       steps:
         - target: host/local
           action: exec
-          with: { args: [tar, -cf, "${self.dir}/${self.spec.folder.digest}.tar", -C, "${self.spec.folder.path}", .] }
+          with: { argv: [tar, -cf, "${self.dir}/${self.spec.folder.digest}.tar", -C, "${self.spec.folder.path}", .] }
       outputs: { file: "${self.dir}/${self.spec.folder.digest}.tar" }
 ---
 kind: Definition
@@ -35,11 +35,11 @@ spec:
       description: Unpack the bundle into public/<name>.
       traits: { reversibility: reversible, idempotent: true }
       steps:
-        - { target: host/local, action: exec, with: { args: [mkdir, -p, "public/${self.metadata.name}"] } }
-        - { target: host/local, action: exec, with: { args: [tar, -xf, "${self.spec.bundle}", -C, "public/${self.metadata.name}"] } }
+        - { target: host/local, action: exec, with: { argv: [mkdir, -p, "public/${self.metadata.name}"] } }
+        - { target: host/local, action: exec, with: { argv: [tar, -xf, "${self.spec.bundle}", -C, "public/${self.metadata.name}"] } }
       outputs: { folder: "public/${self.metadata.name}" }
     - name: remove
       description: Take public/<name> away.
       traits: { reversibility: reversible, idempotent: true }
       steps:
-        - { target: host/local, action: exec, with: { args: [rm, -rf, "public/${self.metadata.name}"] } }
+        - { target: host/local, action: exec, with: { argv: [rm, -rf, "public/${self.metadata.name}"] } }

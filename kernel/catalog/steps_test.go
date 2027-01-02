@@ -22,9 +22,9 @@ const hostActions = `  actions:
     - name: exec
       inputs:
         type: object
-        required: [args]
+        required: [argv]
         properties:
-          args: { type: array, items: { type: string }, x-up1x-args: true }
+          argv: { type: array, items: { type: string }, x-up1x-args: true }
           output: { anyOf: [{ enum: [string, integer, number, boolean, object, array] }, { type: object }] }
       outputs:
         type: object
@@ -78,16 +78,16 @@ const backup = `  compose:
         - name: cek-ukuran
           target: host/local
           action: exec
-          with: { args: [sh, -c, "wc -c < ${self.spec.folder}"], output: integer }
+          with: { argv: [sh, -c, "wc -c < ${self.spec.folder}"], output: integer }
         - when: self.spec.compress && steps.cek-ukuran.outputs.value > 10
           target: "${self.spec.host}"
           action: exec
-          with: { args: [gzip, "${self.dir}/x", "${steps['cek-ukuran'].outputs.value}"] }
+          with: { argv: [gzip, "${self.dir}/x", "${steps['cek-ukuran'].outputs.value}"] }
           timeout: 10h
-        - { name: list, target: compose/box, action: exec, with: { args: [ls], output: { type: object, properties: { files: { type: array, items: { $ref: "#/$defs/file" } } }, $defs: { file: { type: object, properties: { path: { type: string } } } } } } }
+        - { name: list, target: compose/box, action: exec, with: { argv: [ls], output: { type: object, properties: { files: { type: array, items: { $ref: "#/$defs/file" } } }, $defs: { file: { type: object, properties: { path: { type: string } } } } } } }
         - { target: "${self.spec.notifier}", action: send, with: { text: "${inputs.note} of ${project.name}: ${steps.list.outputs.value.files[0].path}" }, when: true }
       finally:
-        - { name: clean, target: host/local, action: exec, with: { args: [rm, "${steps.list.phase}"] }, when: steps.cek-ukuran.phase == 'Failed' }
+        - { name: clean, target: host/local, action: exec, with: { argv: [rm, "${steps.list.phase}"] }, when: steps.cek-ukuran.phase == 'Failed' }
       outputs: { size: "${steps.cek-ukuran.outputs.value}", files: "${steps.list.outputs.value.files}", label: "${self.metadata.name}-1", any: "${dyn(1)}" }
 `
 
@@ -181,14 +181,14 @@ func wantAt(t *testing.T, err error, files map[string]string, file, text, msg st
 
 func TestAMistakeInAStepIsRefusedWhereItIsWritten(t *testing.T) {
 	t.Parallel()
-	run := `{ name: size, target: host/local, action: exec, with: { args: [ls], output: integer } }`
+	run := `{ name: size, target: host/local, action: exec, with: { argv: [ls], output: integer } }`
 	for name, tt := range map[string]struct {
 		// steps are the items of steps, and rest what follows them in the action.
 		steps, rest string
 		at, msg     string
 	}{
 		"name of an output": {
-			run + `, { target: host/local, action: exec, with: { args: ["${steps.size.outputs.exitCod}"] } }`, "",
+			run + `, { target: host/local, action: exec, with: { argv: ["${steps.size.outputs.exitCod}"] } }`, "",
 			`"${steps.size.outputs.exitCod}"`, `undefined field 'exitCod'; did you mean "exitCode"?`,
 		},
 		"name of an output in outputs": {
@@ -196,7 +196,7 @@ func TestAMistakeInAStepIsRefusedWhereItIsWritten(t *testing.T) {
 			`sum: "${steps.size.outputs.total}"`, `undefined field 'total'; there is exitCode, value`,
 		},
 		"name of a step": {
-			run + `, { target: host/local, action: exec, with: { args: ["${steps.sise.outputs.exitCode}"] } }`, "",
+			run + `, { target: host/local, action: exec, with: { argv: ["${steps.sise.outputs.exitCode}"] } }`, "",
 			`"${steps.sise.outputs.exitCode}"`, `undefined field 'sise'; did you mean "size"?`,
 		},
 		"name of a step with a dash": {
@@ -204,15 +204,15 @@ func TestAMistakeInAStepIsRefusedWhereItIsWritten(t *testing.T) {
 			`when: "steps.cek-sehta.phase == 'Failed'"`, `undefined field 'cek-sehta'; did you mean "cek-sehat"?`,
 		},
 		"name of an input": {
-			`{ target: host/local, action: exec, with: { args: [ls], outptu: integer } }`, "",
+			`{ target: host/local, action: exec, with: { argv: [ls], outptu: integer } }`, "",
 			`outptu: integer`, `outptu`,
 		},
 		"name of an input of the action": {
-			`{ target: host/local, action: exec, with: { args: ["${inputs.nte}"] } }`, `, inputs: { type: object, properties: { note: { type: string } } }`,
+			`{ target: host/local, action: exec, with: { argv: ["${inputs.nte}"] } }`, `, inputs: { type: object, properties: { note: { type: string } } }`,
 			`"${inputs.nte}"`, `undefined field 'nte'; did you mean "note"?`,
 		},
 		"input of an action that takes none": {
-			`{ target: host/local, action: exec, with: { args: ["${inputs.any}"] } }`, "",
+			`{ target: host/local, action: exec, with: { argv: ["${inputs.any}"] } }`, "",
 			`"${inputs.any}"`, `undefined field 'any'`,
 		},
 		"input of an action that takes none, in outputs": {
@@ -224,11 +224,11 @@ func TestAMistakeInAStepIsRefusedWhereItIsWritten(t *testing.T) {
 			`action: exce`, `tool.example.com/Host has no action "exce"; did you mean "exec"?`,
 		},
 		"kind of a target": {
-			`{ target: hots/local, action: exec, with: { args: [ls] } }`, "",
+			`{ target: hots/local, action: exec, with: { argv: [ls] } }`, "",
 			`target: hots/local`, `no kind from a Package is named "hots"; did you mean "host"?`,
 		},
 		"field of the spec": {
-			`{ target: host/local, action: exec, with: { args: ["${self.spec.foldr}"] } }`, "",
+			`{ target: host/local, action: exec, with: { argv: ["${self.spec.foldr}"] } }`, "",
 			`"${self.spec.foldr}"`, `undefined field 'foldr'; did you mean "folder"?`,
 		},
 		"status of the object": {
@@ -236,11 +236,11 @@ func TestAMistakeInAStepIsRefusedWhereItIsWritten(t *testing.T) {
 			`ready: "${self.status.ready}"`, `undefined field 'status'`,
 		},
 		"folder in place of its path": {
-			`{ target: host/local, action: exec, with: { args: [tar, "${self.spec.site}"] } }`, "",
+			`{ target: host/local, action: exec, with: { argv: [tar, "${self.spec.site}"] } }`, "",
 			`"${self.spec.site}"`, `the expression gives object, want string`,
 		},
 		"file in place of its path": {
-			`{ target: host/local, action: exec, with: { args: ["--page=${self.spec.page}"] } }`, "",
+			`{ target: host/local, action: exec, with: { argv: ["--page=${self.spec.page}"] } }`, "",
 			`"--page=${self.spec.page}"`, `${self.spec.page} gives up1x.File, but inside other text`,
 		},
 		"field of a folder": {
@@ -248,7 +248,7 @@ func TestAMistakeInAStepIsRefusedWhereItIsWritten(t *testing.T) {
 			`when: self.spec.site.digets != ''`, `undefined field 'digets'; did you mean "digest"?`,
 		},
 		"field that only a folder has": {
-			`{ target: host/local, action: look }`, `, finally: [{ target: host/local, action: exec, with: { args: ["${self.spec.page.files}"] } }]`,
+			`{ target: host/local, action: look }`, `, finally: [{ target: host/local, action: exec, with: { argv: ["${self.spec.page.files}"] } }]`,
 			`"${self.spec.page.files}"`, `undefined field 'files'; there is digest, path, size`,
 		},
 		"when that is no bool": {
@@ -260,19 +260,19 @@ func TestAMistakeInAStepIsRefusedWhereItIsWritten(t *testing.T) {
 			`when: "${self.spec.compress}"`, "without ${...}",
 		},
 		"type of an input": {
-			`{ target: host/local, action: exec, with: { args: "${self.spec.keep}" } }`, "",
-			`args: "${self.spec.keep}"`, `the expression gives integer, want array`,
+			`{ target: host/local, action: exec, with: { argv: "${self.spec.keep}" } }`, "",
+			`argv: "${self.spec.keep}"`, `the expression gives integer, want array`,
 		},
 		"use of a value of another type": {
-			run + `, { target: host/local, action: exec, with: { args: ["${steps.size.outputs.value + 'x'}"] } }`, "",
+			run + `, { target: host/local, action: exec, with: { argv: ["${steps.size.outputs.value + 'x'}"] } }`, "",
 			`"${steps.size.outputs.value + 'x'}"`, "no matching overload",
 		},
 		"value without output": {
-			`{ name: size, target: host/local, action: exec, with: { args: [ls] } }, { target: host/local, action: exec, with: { args: ["${steps.size.outputs.value}"] } }`, "",
+			`{ name: size, target: host/local, action: exec, with: { argv: [ls] } }, { target: host/local, action: exec, with: { argv: ["${steps.size.outputs.value}"] } }`, "",
 			`"${steps.size.outputs.value}"`, "the step gives value once its with says of which type it is, such as output: string",
 		},
 		"type of the value": {
-			`{ target: host/local, action: exec, with: { args: [ls], output: { type: strng } } }`, "",
+			`{ target: host/local, action: exec, with: { argv: [ls], output: { type: strng } } }`, "",
 			`output: { type: strng }`, "is not the type of output value",
 		},
 		"input for an action that takes none": {
@@ -281,11 +281,11 @@ func TestAMistakeInAStepIsRefusedWhereItIsWritten(t *testing.T) {
 		},
 		"input that is required": {
 			`{ target: host/local, action: exec, with: { output: string } }`, "",
-			`with: { output: string }`, `missing required field "args"`,
+			`with: { output: string }`, `missing required field "argv"`,
 		},
 		"input that is required, without with": {
 			`{ target: host/local, action: exec }`, "",
-			`{ target: host/local, action: exec }`, `missing required field "args"`,
+			`{ target: host/local, action: exec }`, `missing required field "argv"`,
 		},
 		"two steps of one name": {
 			run + `, { name: "size", target: host/local, action: look }`, "",
@@ -300,15 +300,15 @@ func TestAMistakeInAStepIsRefusedWhereItIsWritten(t *testing.T) {
 			`name: Size`, "name of a step",
 		},
 		"a step that reads a later one": {
-			`{ target: host/local, action: exec, with: { args: ["${steps.size.phase}"] } }, ` + run, "",
+			`{ target: host/local, action: exec, with: { argv: ["${steps.size.phase}"] } }, ` + run, "",
 			`"${steps.size.phase}"`, "the step size runs later, and a step reads only those before it",
 		},
 		"a step that reads itself": {
-			`{ name: size, target: host/local, action: exec, with: { args: ["${steps.size.phase}"] } }`, "",
+			`{ name: size, target: host/local, action: exec, with: { argv: ["${steps.size.phase}"] } }`, "",
 			`"${steps.size.phase}"`, "the step size runs later",
 		},
 		"a step that reads one of finally": {
-			`{ target: host/local, action: exec, with: { args: ["${steps.clean.phase}"] } }`, `, finally: [{ name: clean, target: host/local, action: look }]`,
+			`{ target: host/local, action: exec, with: { argv: ["${steps.clean.phase}"] } }`, `, finally: [{ name: clean, target: host/local, action: look }]`,
 			`"${steps.clean.phase}"`, "the step clean runs later",
 		},
 		"needs of no step": {
@@ -344,11 +344,11 @@ func TestAMistakeInAStepIsRefusedWhereItIsWritten(t *testing.T) {
 			`retry: { max: 1 }`, "wipe of tool.example.com/Host is not idempotent",
 		},
 		"steps as a whole": {
-			run + `, { target: host/local, action: exec, with: { args: ["${size(steps)}"] } }`, "",
+			run + `, { target: host/local, action: exec, with: { argv: ["${size(steps)}"] } }`, "",
 			`"${size(steps)}"`, "steps is used only with a key",
 		},
 		"a key of steps that is not literal": {
-			run + `, { target: host/local, action: exec, with: { args: ["${steps[self.spec.folder].phase}"] } }`, "",
+			run + `, { target: host/local, action: exec, with: { argv: ["${steps[self.spec.folder].phase}"] } }`, "",
 			`"${steps[self.spec.folder].phase}"`, "the key of steps is a string literal",
 		},
 		"target without a name": {
@@ -380,7 +380,7 @@ func TestAMistakeInAStepIsRefusedWhereItIsWritten(t *testing.T) {
 			`target: compose/web`, `compose has no child "web"; there is box`,
 		},
 		"timeout past the longest": {
-			`{ target: host/local, action: exec, with: { args: [ls] }, timeout: 25h }`, "",
+			`{ target: host/local, action: exec, with: { argv: [ls] }, timeout: 25h }`, "",
 			`timeout: 25h`, "timeout 25h is longer than 24h",
 		},
 		"timeout past that of the action": {
@@ -399,8 +399,8 @@ func TestAMistakeInAStepIsRefusedWhereItIsWritten(t *testing.T) {
 func TestStepsReadTheFilesAndFoldersOfTheEffectiveSpec(t *testing.T) {
 	t.Parallel()
 	k := compiled(t, mustInstall(t, stepFiles("  actions:\n    - name: make\n      steps:\n"+
-		"        - { target: host/local, action: exec, when: self.spec.site.files > 0, with: { args: [tar, \"${self.spec.site.path}\", \"${self.spec.page.path}\", \"${self.spec.page.size}\"] } }\n"+
-		"      finally: [{ target: host/local, action: exec, with: { args: [rm, \"${self.dir}/${self.spec.site.digest}\"] } }]\n"+
+		"        - { target: host/local, action: exec, when: self.spec.site.files > 0, with: { argv: [tar, \"${self.spec.site.path}\", \"${self.spec.page.path}\", \"${self.spec.page.size}\"] } }\n"+
+		"      finally: [{ target: host/local, action: exec, with: { argv: [rm, \"${self.dir}/${self.spec.site.digest}\"] } }]\n"+
 		"      outputs: { path: \"${self.spec.site.path}\", bytes: \"${self.spec.site.size}\", page: \"${self.spec.page}\" }\n")), "Backup")
 	got := map[string]string{}
 	outputs := k.Outputs("make").Root()
@@ -439,7 +439,7 @@ func TestAStepWaitsForTheItemBeforeUnlessItSaysOtherwise(t *testing.T) {
 // statusFiles are stepFiles whose Backup says that the outputs of its objects are status, and
 // converges by an action that gives outputs.
 func statusFiles(status, outputs string) map[string]string {
-	files := stepFiles("  lifecycle: { converge: make }\n  actions:\n    - name: make\n      steps: [{ name: size, target: host/local, action: exec, with: { args: [ls], output: integer } }]\n      outputs: " + outputs + "\n")
+	files := stepFiles("  lifecycle: { converge: make }\n  actions:\n    - name: make\n      steps: [{ name: size, target: host/local, action: exec, with: { argv: [ls], output: integer } }]\n      outputs: " + outputs + "\n")
 	files[backupFile] = strings.Replace(files[backupFile], "      schema:\n", "      schema:\n        status: "+status+"\n", 1)
 	return files
 }
@@ -507,7 +507,7 @@ func TestAStepOfFinallyReadsEveryStep(t *testing.T) {
 	t.Parallel()
 	mustInstall(t, stepFiles("  actions:\n    - name: make\n      steps:\n"+
 		"        - { name: a, target: host/local, action: look }\n        - { name: b, target: host/local, action: look }\n"+
-		"      finally:\n        - { name: c, target: host/local, action: exec, with: { args: [\"${steps.a.phase}\", \"${steps.b.phase}\"] } }\n"+
+		"      finally:\n        - { name: c, target: host/local, action: exec, with: { argv: [\"${steps.a.phase}\", \"${steps.b.phase}\"] } }\n"+
 		"        - { target: host/local, action: look, when: \"steps.c.phase == 'Failed' && steps.b.phase == 'Skipped'\" }\n"))
 }
 
@@ -573,7 +573,7 @@ func TestALifecycleByStepsHasNoChildWithOneOfItsOwn(t *testing.T) {
 }
 
 func TestAStepOfAKindThatAnotherPackageBringsIsNotCheckedForAPackageAlone(t *testing.T) {
-	body := "  actions:\n    - name: make\n      steps:\n        - { name: a, target: %, action: exec, with: { args: [ls], output: integer } }\n" +
+	body := "  actions:\n    - name: make\n      steps:\n        - { name: a, target: %, action: exec, with: { argv: [ls], output: integer } }\n" +
 		"        - { target: \"${self.spec.host}\", action: look, when: steps.a.outputs.value > 1 }\n      outputs: { count: \"${steps.a.outputs.value}\" }\n"
 	for _, target := range []string{"host/local", "host.tool.example.com/local"} {
 		t.Run(target, func(t *testing.T) {
@@ -626,7 +626,7 @@ func TestTheTraitsOfAnActionAreTheHeaviestOfItsSteps(t *testing.T) {
 	t.Parallel()
 	steps := map[string]string{
 		"reads":   "steps: [{ target: host/local, action: look }]",
-		"writes":  "steps: [{ target: host/local, action: look }, { target: \"${self.spec.host}\", action: exec, with: { args: [ls] } }]",
+		"writes":  "steps: [{ target: host/local, action: look }, { target: \"${self.spec.host}\", action: exec, with: { argv: [ls] } }]",
 		"finally": "steps: [{ target: host/local, action: look }], finally: [{ target: host/local, action: wipe }]",
 		"kind":    "steps: [{ target: backup/other, action: finally }]",
 	}
@@ -663,7 +663,7 @@ func TestAnActionWithStepsImplementsAnInterfaceWithTheirTraits(t *testing.T) {
 
 func TestAnActionSaysWhatItsStepsLeaveOpen(t *testing.T) {
 	t.Parallel()
-	const run = "steps: [{ name: run, target: host/local, action: exec, with: { args: [ls] } }]"
+	const run = "steps: [{ name: run, target: host/local, action: exec, with: { argv: [ls] } }]"
 	files := stepFiles("  actions:\n" +
 		"    - { name: open, " + run + " }\n" +
 		"    - { name: said, traits: { reversibility: reversible, idempotent: true, privilege: user, runsPrograms: false }, " + run + " }\n" +
@@ -697,7 +697,7 @@ func TestAnActionSaysOfItsStepsNoLessThanTheInterfaceThatItImplements(t *testing
 	t.Parallel()
 	files := func(traits string) map[string]string {
 		files := stepFiles("  implements: [{ interface: notify.example.com/v1 }]\n" +
-			"  actions: [{ name: send, " + traits + "inputs: { properties: { text: { type: string } } }, steps: [{ target: host/local, action: exec, with: { args: [ls] } }] }]\n")
+			"  actions: [{ name: send, " + traits + "inputs: { properties: { text: { type: string } } }, steps: [{ target: host/local, action: exec, with: { argv: [ls] } }] }]\n")
 		files["pkgs/tool/defs/host.yaml"] = strings.Replace(files["pkgs/tool/defs/host.yaml"], "effect: write, reversibility: reversible,", "effect: write,", 1)
 		files["pkgs/notify/defs/notifier.yaml"] = strings.Replace(files["pkgs/notify/defs/notifier.yaml"], "reversibility: reversible", "reversibility: irreversible", 1)
 		return files

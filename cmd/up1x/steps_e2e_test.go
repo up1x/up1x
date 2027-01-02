@@ -373,7 +373,7 @@ func TestOnlyTheKernelSaysWhichRunIsAStep(t *testing.T) {
 	}
 	// An agent that asks for a Run with the key of a step makes none.
 	host := api.Ref{APIVersion: "exec.up1x.dev/v1alpha1", Kind: "Host", Name: "local"}
-	p := api.RunParams{Target: host, Action: "exec", Inputs: map[string]any{"args": []any{"id"}}, IdempotencyKey: parent + "/deploy"}
+	p := api.RunParams{Target: host, Action: "exec", Inputs: map[string]any{"argv": []any{"id"}}, IdempotencyKey: parent + "/deploy"}
 	var made api.RunResult
 	if err := w.caller("mcp").Call(t.Context(), api.MethodRun, p, &made); err != nil {
 		t.Fatal(err)

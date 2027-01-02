@@ -22,7 +22,7 @@ spec:
 const shortActions = `  actions:
     - name: make
       steps:
-        - { name: size, target: host/local, action: exec, with: { args: [ls, "${self.spec.folder}"], output: integer } }
+        - { name: size, target: host/local, action: exec, with: { argv: [ls, "${self.spec.folder}"], output: integer } }
         - { target: "${self.spec.host}", action: look }
       outputs: { size: "${steps.size.outputs.value}" }
 `

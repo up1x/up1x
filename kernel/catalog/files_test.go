@@ -102,10 +102,10 @@ func TestTheFilesSchemaComparesEachStepThatAnObjectHoldsWithItsTarget(t *testing
 	s := general(t, doc)
 	const exec = "target: host/local, action: exec, with: "
 	for step, want := range map[string]bool{
-		"{ name: a, " + exec + "{ args: [ls] } }": true,
-		"{ " + exec + "{ args: [\"${inputs.a}\"], output: integer }, when: \"steps.a.phase == 'Failed'\", timeout: 5m }": true,
+		"{ name: a, " + exec + "{ argv: [ls] } }": true,
+		"{ " + exec + "{ argv: [\"${inputs.a}\"], output: integer }, when: \"steps.a.phase == 'Failed'\", timeout: 5m }": true,
 		"{ " + exec + "{ arg: [ls] } }":                                                             false,
-		"{ " + exec + "{ args: ls } }":                                                              false,
+		"{ " + exec + "{ argv: ls } }":                                                              false,
 		"{ target: host/local, action: exek }":                                                      false,
 		"{ target: host/local }":                                                                    false,
 		"{ action: exec }":                                                                          false,

@@ -14,6 +14,7 @@ What the command line prints is made to be read, and `-o json` gives a program a
 - In the document of `up1x apply`, `delete`, `revert` and `lock update`, also over MCP, each of `runs` has its name in `run`, and a `target` is text such as `service/web`.
 - Over MCP, `up1x_list` of Runs and `up1x_get` with the subresource `runs` give each Run in short: read one whole with `up1x_get` of `run/<id>`.
 - `up1x run` indents the `outputs` that it prints by two spaces, and `up1x apply` tells why a Run failed on standard output: read both in a script with `-o json`.
+- `exec`: `exec` and `exec-root` of a Host take `argv` and `workdir` in place of `args` and `dir`, as a Command does: rename them in your steps and policies.
 
 ### Added
 

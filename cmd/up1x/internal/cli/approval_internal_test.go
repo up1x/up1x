@@ -32,7 +32,7 @@ func TestAnApprovalShowsWhatWillRun(t *testing.T) {
 	root := obj{"name": ".", "target": "Deploy/prod", "action": "ship", "traits": writes, "policies": []any{"ask-prod"}}
 	later := obj{expr.UnknownKey: []any{"steps.size"}}
 	known, err := schema.Compile(obj{"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object", "properties": obj{
-		"args":    obj{"type": "array", "items": obj{"type": "string"}, "x-up1x-args": true},
+		"argv":    obj{"type": "array", "items": obj{"type": "string"}, "x-up1x-args": true},
 		"env":     obj{"type": "object", "additionalProperties": obj{"type": "string"}},
 		"secrets": obj{"type": "object", "additionalProperties": obj{"type": "object", "x-up1x-ref": obj{"kind": "up1x.dev/Secret"}, "x-up1x-sensitive": true}},
 	}})
@@ -90,9 +90,9 @@ func TestAnApprovalShowsWhatWillRun(t *testing.T) {
 		"steps that are all alike, whose inputs have the spec": {
 			deploy, "ship", light,
 			obj{"spec": obj{"from": "app", "to": obj{"env": "prod"}, "key": obj{"secret": "server"}}, "why": []any{obj{"id": "approval.policy", "policy": "ask-prod"}}, "nodes": []any{
-				root, step("test", obj{"inputs": obj{"args": []any{"sh", "-c", "cd app && python3 -m unittest -q"}}}),
-				step("pack", obj{"inputs": obj{"args": []any{"tar", "-czf", "/prod/app-1.2.tgz", "app"}}}),
-				step("send", obj{"inputs": obj{"args": []any{"sh", "send.sh", later, "***", "prod"}, "secrets": obj{"TOKEN": obj{"secret": "server"}}, "dir": "a b"}}),
+				root, step("test", obj{"inputs": obj{"argv": []any{"sh", "-c", "cd app && python3 -m unittest -q"}}}),
+				step("pack", obj{"inputs": obj{"argv": []any{"tar", "-czf", "/prod/app-1.2.tgz", "app"}}}),
+				step("send", obj{"inputs": obj{"argv": []any{"sh", "send.sh", later, "***", "prod"}, "secrets": obj{"TOKEN": obj{"secret": "server"}}, "workdir": "a b"}}),
 			}},
 			obj{"version": "1.2"},
 			`? deploy/prod ship needs your approval          1a2b3c4d
@@ -103,15 +103,15 @@ func TestAnApprovalShowsWhatWillRun(t *testing.T) {
     test     sh -c 'cd app && python3 -m unittest -q'
     pack     tar -czf /prod/app-1.2.tgz app
     send     sh send.sh <known only once the Run is under way, from steps.size> '***' prod
-             dir: "a b"
              secrets:
                TOKEN: from secret/server
+             workdir: "a b"
 `,
 		},
 		"a part of a path, which is not that value": {
 			deploy, "ship", light,
 			obj{"spec": obj{"root": "/srv", "user": "app"}, "nodes": []any{
-				root, step("pack", obj{"inputs": obj{"args": []any{"tar", "-xf", "/srv/app-1.2.tgz", "--owner=app"}}}),
+				root, step("pack", obj{"inputs": obj{"argv": []any{"tar", "-xf", "/srv/app-1.2.tgz", "--owner=app"}}}),
 			}},
 			nil,
 			`? deploy/prod ship needs your approval          1a2b3c4d
@@ -150,7 +150,7 @@ func TestAnApprovalShowsWhatWillRun(t *testing.T) {
 		"a spec of which the steps do not show all": {
 			deploy, "ship", light,
 			obj{"spec": obj{"from": "app", "keep": json.Number("3"), "size": "steps.size"}, "nodes": []any{
-				root, step("pack", obj{"inputs": obj{"args": []any{"tar", "app", "3", later}}}),
+				root, step("pack", obj{"inputs": obj{"argv": []any{"tar", "app", "3", later}}}),
 			}},
 			nil,
 			`? deploy/prod ship needs your approval          1a2b3c4d
@@ -167,9 +167,9 @@ func TestAnApprovalShowsWhatWillRun(t *testing.T) {
 			kinds.Traits{Effect: kinds.EffectWrite, Reversibility: kinds.Irreversible, Privilege: kinds.PrivilegeRoot},
 			obj{"nodes": []any{
 				root,
-				step("size", obj{"alongside": []any{"tell", "b"}, "retries": json.Number("2"), "inputs": obj{"args": []any{"ls"}}}),
-				step("up/tell", obj{"action": "exec-root", "when": "steps.size.outputs.value > 0 \x1b[2J", "inputs": obj{"args": []any{"id"}}, "inputsCut": true, "traits": obj{"effect": "write", "reversibility": "irreversible", "privilege": "root"}}),
-				step("far", obj{"target": "Host/web", "inputs": obj{"args": []any{"id"}}}),
+				step("size", obj{"alongside": []any{"tell", "b"}, "retries": json.Number("2"), "inputs": obj{"argv": []any{"ls"}}}),
+				step("up/tell", obj{"action": "exec-root", "when": "steps.size.outputs.value > 0 \x1b[2J", "inputs": obj{"argv": []any{"id"}}, "inputsCut": true, "traits": obj{"effect": "write", "reversibility": "irreversible", "privilege": "root"}}),
+				step("far", obj{"target": "Host/web", "inputs": obj{"argv": []any{"id"}}}),
 				step("facts", obj{"action": "probe", "traits": reads}),
 				step("tidy", obj{"finally": true, "target": "Command/tidy", "action": "run", "policies": []any{""}, "spec": obj{"argv": []any{"rm", "a b"}, "host": "host/local"}}),
 			}},
@@ -199,7 +199,7 @@ func TestAnApprovalShowsWhatWillRun(t *testing.T) {
 		},
 		"steps that are alike while the Run is not": {
 			deploy, "ship", heavy,
-			obj{"nodes": []any{root, step("one", obj{"inputs": obj{"args": []any{"id"}}})}},
+			obj{"nodes": []any{root, step("one", obj{"inputs": obj{"argv": []any{"id"}}})}},
 			nil,
 			`? deploy/prod ship needs your approval          1a2b3c4d
   asked by   agent:budi
@@ -231,7 +231,7 @@ func TestAnApprovalShowsWhatWillRun(t *testing.T) {
 		"the spec of a Workflow": {
 			kinds.ObjectRef{Kind: "Workflow", Name: "release"},
 			"run", heavy,
-			obj{"spec": obj{"steps": []any{obj{"name": "tell", "target": "host/local", "action": "exec", "with": obj{"args": []any{"echo", "${inputs.a}"}}}}}},
+			obj{"spec": obj{"steps": []any{obj{"name": "tell", "target": "host/local", "action": "exec", "with": obj{"argv": []any{"echo", "${inputs.a}"}}}}}},
 			nil,
 			`? workflow/release needs your approval          1a2b3c4d
   asked by   agent:budi
@@ -242,7 +242,7 @@ func TestAnApprovalShowsWhatWillRun(t *testing.T) {
                  name: "tell"
                  target: "host/local"
                  with:
-                   args: ["echo","${inputs.a}"]
+                   argv: ["echo","${inputs.a}"]
 `,
 		},
 		"the plan of a plugin, and what is not known here": {

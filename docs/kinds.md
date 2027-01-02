@@ -39,7 +39,7 @@ spec:
       steps:
         - target: host/local
           action: exec
-          with: { args: [tar, -czf, notes.tgz, "${self.spec.folder}"] }
+          with: { argv: [tar, -czf, notes.tgz, "${self.spec.folder}"] }
 ```
 
 - The `name` is the plural, and after it a domain name of yours, so that your kind never clashes
@@ -101,11 +101,11 @@ Replace the `actions`. The archive now goes to a folder that up1x keeps for each
       steps:
         - target: host/local
           action: exec
-          with: { args: [tar, -czf, "${self.dir}/new.tgz", "${self.spec.folder}"] }
+          with: { argv: [tar, -czf, "${self.dir}/new.tgz", "${self.spec.folder}"] }
         - name: size
           target: host/local
           action: exec
-          with: { args: [sh, -c, 'wc -c < "$0"', "${self.dir}/new.tgz"], output: integer }
+          with: { argv: [sh, -c, 'wc -c < "$0"', "${self.dir}/new.tgz"], output: integer }
       outputs: { bytes: "${steps.size.outputs.value}" }
 ```
 
@@ -144,25 +144,25 @@ goes to your storage only then:
       steps:
         - target: host/local
           action: exec
-          with: { args: [tar, -czf, "${self.dir}/new.tgz", "${self.spec.folder}"] }
+          with: { argv: [tar, -czf, "${self.dir}/new.tgz", "${self.spec.folder}"] }
         - name: size
           target: host/local
           action: exec
-          with: { args: [sh, -c, 'wc -c < "$0"', "${self.dir}/new.tgz"], output: integer }
+          with: { argv: [sh, -c, 'wc -c < "$0"', "${self.dir}/new.tgz"], output: integer }
         - name: send
           when: has(self.spec.token) && steps.size.outputs.value < 1000000
           target: host/local
           action: exec
-          with: { args: [sh, send.sh, "${self.dir}/new.tgz"], secrets: { TOKEN: "${self.spec.token}" } }
+          with: { argv: [sh, send.sh, "${self.dir}/new.tgz"], secrets: { TOKEN: "${self.spec.token}" } }
       finally:
-        - { target: host/local, action: exec, with: { args: [rm, -f, "${self.dir}/new.tgz"] } }
+        - { target: host/local, action: exec, with: { argv: [rm, -f, "${self.dir}/new.tgz"] } }
       outputs: { bytes: "${steps.size.outputs.value}" }
 ```
 
 - A step whose `when` does not hold is skipped, and so is one that reads what a skipped step did
   not give. The first step that fails ends the action.
 - The steps of `finally` run last, also when a step failed or you cancelled the Run.
-- `secrets` gives the program the value as a variable. Never put it in `args`, `env` or `stdin`. In
+- `secrets` gives the program the value as a variable. Never put it in `argv`, `env` or `stdin`. In
   the log and the outputs, `***` takes its place, if it has at least six characters.
 - `traits` says what up1x cannot know of a program: that you can undo what it does, and that it
   may run again. [Below](#6-say-who-is-asked) is what that changes.
@@ -238,14 +238,14 @@ it away. These are the last lines of a kind `Site`, which unpacks a file into `p
       description: Unpack the bundle into public/<name>.
       traits: { reversibility: reversible, idempotent: true }
       steps:
-        - { target: host/local, action: exec, with: { args: [mkdir, -p, "public/${self.metadata.name}"] } }
-        - { target: host/local, action: exec, with: { args: [tar, -xf, "${self.spec.bundle}", -C, "public/${self.metadata.name}"] } }
+        - { target: host/local, action: exec, with: { argv: [mkdir, -p, "public/${self.metadata.name}"] } }
+        - { target: host/local, action: exec, with: { argv: [tar, -xf, "${self.spec.bundle}", -C, "public/${self.metadata.name}"] } }
       outputs: { folder: "public/${self.metadata.name}" }
     - name: remove
       description: Take public/<name> away.
       traits: { reversibility: reversible, idempotent: true }
       steps:
-        - { target: host/local, action: exec, with: { args: [rm, -rf, "public/${self.metadata.name}"] } }
+        - { target: host/local, action: exec, with: { argv: [rm, -rf, "public/${self.metadata.name}"] } }
 ```
 
 The file comes from a second kind, `Bundle`, whose converge packs a folder. An Object reads the
